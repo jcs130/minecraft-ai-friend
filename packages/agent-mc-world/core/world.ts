@@ -4931,9 +4931,10 @@ export class MinecraftWorld implements World {
     if (goals.some(g=>g.blueprint || (g.kind==='build' && g.target))) return [];
     const now=Date.now();
     const sites=(this.blueprints?.listBindings?.() ?? []).filter(site=>
-      site.startedAt!=null && site.startedAt<=now && site.updatedAt>=now-30*60_000 && site.updatedAt<=now
-      && (site.matchedCells !== null ? site.matchedCells>0 && site.matchedCells<site.totalCells
-        : site.doneSteps>0 && site.doneSteps<site.total));
+      site.updatedAt>=now-30*60_000 && site.updatedAt<=now
+      && (site.startedAt==null ? this.blueprints.binding?.(site.key)?.protectExisting === true
+        : site.startedAt<=now && (site.matchedCells !== null ? site.matchedCells>0 && site.matchedCells<site.totalCells
+          : site.doneSteps>0 && site.doneSteps<site.total)));
     return sites.length===1 ? [sites[0].key] : [];
   }
 
@@ -8509,15 +8510,18 @@ export class MinecraftWorld implements World {
     if (!design) {
       return { text: `[mc_blueprint 失败] 蓝图「${key}」未装载，先用 {} 查看已装载列表或 catalog 导入模板。`, failed: true };
     }
+    const live = this.localProjectReading(key);
+    const site = this.blueprints.binding(key);
+    const estimate = !live && (site?.startedAt != null || site?.protectExisting);
     const prepPlan = buildBlueprintPrepPlan({
       key: design.key,
       name: design.name,
       sizeXYZ: design.blueprint.size_xyz,
-      steps: this.blueprintRemainingBill(design.key),
+      steps: live?.remaining ?? this.blueprintRemainingBill(design.key),
     }, stockCtx);
     const personal=personalWithdrawals(samples,prepPlan.withdraw,prepPlan.chestWithdrawals ?? []);
     return {
-      text: personal.text+formatBlueprintPrepPlan(prepPlan, {
+      text: (live ? live.text+'\n' : estimate ? '未能完整复测工地。以下为估算，补采或换料前回原址复核。\n' : '') + personal.text+formatBlueprintPrepPlan(prepPlan, {
         dimension: stockCtx.dimension,
         furnaceAt: stockCtx.furnaceAt,
       }),
@@ -9307,19 +9311,24 @@ export class MinecraftWorld implements World {
       + coda;
   }
 
-  /** Small irrigated sites can change while nobody is building. Keep goal text
-   * grounded without writing progress from a passive read or scanning large sites. */
-  private currentIrrigation(key: string) {
+  /** Rebuild the sparse bill on an explicit read after e.g. reconnect. A cursor
+   * describes a prefix only. Do not write a survey, grant permissions or advance a task. */
+  private localProjectReading(key: string, irrigationOnly = false) {
     const b = this.blueprints.binding(key), design = this.blueprints.get(key);
     const bot = this.bridge?.bot, p = bot?.entity?.position;
-    if (!b?.startedAt || !design || !bot || !p || typeof bot.blockAt !== 'function'
+    if (!b || (b.startedAt == null && !b.protectExisting) || !design || !bot?.game || !p || typeof bot.blockAt !== 'function'
+      || (irrigationOnly && !design.plan.steps.some(s => s.item === 'water_bucket'))
       || this.blueprints.realm !== this.realmKey() || this.blueprints.dimension !== normalizeDimension(bot.game.dimension)
-      || !design.plan.steps.some(s => s.item === 'water_bucket')
       || design.blueprint.size_xyz.reduce((n,v) => n*v,1) > 1536
       || Math.hypot(p.x-b.anchor[0], p.y-b.anchor[1], p.z-b.anchor[2]) > 40) return null;
     const d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}));
     if (d.unknown) return null;
     const remaining = remainingPlacementBillSteps(d.remaining, d.placements);
+    const pct = Math.round(100 * d.matched / Math.max(1, d.total));
+    if (!design.plan.steps.some(s => s.item === 'water_bucket')) {
+      const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格。已扣除实测符合的格子。';
+      return { remaining, text, summary: text, pct };
+    }
     const water = remaining.filter(s => s.item === 'water_bucket').reduce((n,s) => n+s.cells,0);
     const needs = billForSteps(remaining).lines
       .filter(l => l.need > 0 && l.item !== 'water_bucket').map(l => l.item + '×' + l.need);
@@ -9331,7 +9340,12 @@ export class MinecraftWorld implements World {
       + (needs.length > 0 ? '；其余待施工用料 ' + needs.slice(0,4).join('、') + (needs.length > 4 ? '等' : '') : '；其余用料无需再收集')
       + (blocks ? '；占格 ' + blocks + '。如继续，核准后用原蓝图 build confirm:true 按格处理，勿整片挖' : '');
     const summary = '全图 ' + d.matched + '/' + d.total + ' 格，待补源水 ' + water + ' 格' + (blocks ? '，占格 ' + blocks : '');
-    return { remaining, text, summary };
+    return { remaining, text, summary, pct };
+  }
+
+  /** Avoid surveying ordinary projects on every tick. */
+  private currentIrrigation(key: string) {
+    return this.localProjectReading(key, true);
   }
 
   protected blueprintNoteOf(key: string): string | null {
@@ -9422,8 +9436,8 @@ export class MinecraftWorld implements World {
       const cursor = binding?.cursor ?? 0;
       const progress = blueprintProgress(current.plan.steps, cursor);
       const eff = this.blueprints.effectiveProgress(current, binding);
-      const pct = eff.pct;
-      const live = this.currentIrrigation(op.key);
+      const live = this.localProjectReading(op.key);
+      const pct = live?.pct ?? eff.pct;
       const remBill = live?.remaining ?? this.blueprintRemainingBill(op.key);
       const billNote = live?.text ?? this.blueprints.noteOf(op.key, remBill);
       const top = materialsTop(current.plan);
@@ -9431,16 +9445,16 @@ export class MinecraftWorld implements World {
       const carriedAll = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .reduce((map, it) => map.set(it.name, (map.get(it.name) ?? 0) + it.count), new Map<string, number>());
       const smartSub = short ? suggestBlueprintSubstitute(short.item, carriedAll) : null;
-      const resumeNote = binding && binding.startedAt === null && anchor
-        ? '（先前已建好的方块仍在现场，build/dryRun 会自动跳过已建格只补剩余格）'
+      const resumeNote = !live && binding && binding.startedAt === null && anchor
+        ? '（保留原址，先 dryRun 复测已建格与占格）'
         : '';
       const replaceHint = short?.item === 'water_bucket'
         ? '\n空桶可重复从 level=0 源水取水，水渠不换成建材。'
         : short
         ? smartSub && smartSub.to !== short.item
-          ? `\n缺料同类替代建议（${smartSub.note}，保留锚点并立即生效）：mc_blueprint {"replace_material":{"key":"${op.key}","from":"${short.item}","to":"${smartSub.to}"}}`
+          ? `\n缺料同类替代建议（${smartSub.note}，保留锚点并立即生效）：mc_blueprint {"replace_material":{"key":"${op.key}","only_unbuilt":true,"from":"${short.item}","to":"${smartSub.to}"}}`
           : `\n缺料「${short.item}」为专用功能方块，请先凑齐原料合成（勿用圆石/木板等普通块替换）`
-        : `\n一键整图换料（须保持同类：床换床、门换门、楼梯换楼梯、实体建材互换）：mc_blueprint {"replace_material":{"key":"${op.key}","from":"<旧方块id>","to":"<同类方块id>"}}`;
+        : `\n一键整图换料（须保持同类：床换床、门换门、楼梯换楼梯、实体建材互换）：mc_blueprint {"replace_material":{"key":"${op.key}","only_unbuilt":true,"from":"<旧方块id>","to":"<同类方块id>"}}`;
       const blueprintSummary = {
         key: current.key, name: current.name,
         siteMode: current.blueprint.site_mode, sizeXYZ: current.blueprint.size_xyz,
@@ -9453,7 +9467,8 @@ export class MinecraftWorld implements World {
           + `${current.blueprint.size_xyz.join('×')} [${blueprintModeText(current.blueprint)}]，`
           + `版本 ${current.versionId}，摘要 ${current.contentHash}；`
           + `${current.plan.placeCells} 格/${progress.steps.total} 步，`
-          + (anchor ? `锚点 [${anchor.join(',')}]，实测 ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）` : '当前世界未开工')
+          + (!anchor ? '当前世界未开工' : live ? '当前实测 '+pct+'%' : binding?.startedAt == null
+            ? '原址待复测' : `锚点 [${anchor.join(',')}]，实测 ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）`)
           + (billNote ? `（${billNote}）` : '')
           + resumeNote
           + `；用料 top: ${top}。`
@@ -9519,32 +9534,10 @@ export class MinecraftWorld implements World {
       if (!live) { unavailable = true; return false; }
       return normalizeBlockName(live.name) === blockIdOf(fromId);
     };
-    let preserveBuilt = op.onlyUnbuilt === true;
-    let autoPreserved = false;
-    if (op.onlyUnbuilt === undefined && anchor && bot
-      && op.replacements.every((r) => r.y_min === undefined && r.y_max === undefined)) {
-      const fromIds = new Set(op.replacements.map((r) => blockIdOf(normalizeBlockName(r.from))));
-      let totalMatching = 0;
-      let matchedBuilt = 0;
-      for (let y = 0; y < current.blueprint.layers.length; y++) {
-        const plane = current.blueprint.layers[y]!;
-        for (let z = 0; z < plane.length; z++) {
-          const row = plane[z]!;
-          for (let x = 0; x < row.length; x++) {
-            const id = blockIdOf(row[x]!);
-            if (!fromIds.has(id)) continue;
-            totalMatching++;
-            if (matchesBuiltInWorld(x, y, z, id)) matchedBuilt++;
-          }
-        }
-      }
-      // On any already-started blueprint, preserve built lower/existing cells by default unless
-      // the caller explicitly passes only_unbuilt:false or 100% of matching cells are already built.
-      if (matchedBuilt > 0 && totalMatching > matchedBuilt) {
-        preserveBuilt = true;
-        autoPreserved = true;
-      }
-    }
+    // A fully finished material (e.g. all foundation blocks) is just as
+    // valuable as a partly built wall. Check each rule once, including y ranges.
+    const guarded = !!bot && !!binding && (binding.startedAt != null || binding.protectExisting === true);
+    const preserveBuilt = op.onlyUnbuilt === true || (guarded && op.onlyUnbuilt !== false);
     const result = prepareBlueprintMaterialReplace(
       current.blueprint,
       op.replacements,
@@ -9555,7 +9548,7 @@ export class MinecraftWorld implements World {
     // At a distant supply chest, unloaded blocks cannot prove that existing
     // cells are empty. Keep the old plan until the worksite can be read again.
     // Offline design editing has no body or live block read contract.
-    if (bot && binding?.startedAt != null && op.onlyUnbuilt !== false && unavailable) {
+    if (bot && preserveBuilt && unavailable) {
       return {text:'[mc_blueprint 未改图] 已开工，工地未完整加载，无法区分已建格与缺料。回到原锚点附近再换料；只有确实要整图重做才用 only_unbuilt:false。',failed:true};
     }
     const { blueprint, plan, metrics, changedCells, preservedCells, appliedSummary } = result;
@@ -9567,12 +9560,13 @@ export class MinecraftWorld implements World {
     };
     const promoted = this.blueprintPromote(draft);
     if (!promoted.ok) return { text: promoted.receipt, failed: true };
+    const autoPreserved = op.onlyUnbuilt === undefined && preservedCells > 0;
     const head = autoPreserved
-      ? `[mc_blueprint] 「${op.key}」已一键换料（${appliedSummary.join('、')}，共改 ${changedCells} 格未建部分），并自动保留了现场已建好的 ${preservedCells} 格下层方块（避免拆已建墙重来；若确实要连已建部分一起全拆换料请加 only_unbuilt:false）。锚点已保留，直接用 mc_do build {"blueprint":"${op.key}","confirm":true} 续建剩余部分即可。\n`
+      ? `[mc_blueprint] 「${op.key}」已一键换料（${appliedSummary.join('、')}，共改 ${changedCells} 格未建部分），并自动保留了现场已建好的 ${preservedCells} 格下层方块（避免拆已建墙重来；若确实要连已建部分一起全拆换料请加 only_unbuilt:false）。锚点已保留，先 dryRun 复测；保留冲突格只补空位用 skipConflicts:true。\n`
       : preservedCells > 0
-        ? `[mc_blueprint] 「${op.key}」已按 only_unbuilt:true 换料（${appliedSummary.join('、')}，共改 ${changedCells} 格未建部分，保留已建 ${preservedCells} 格），锚点已保留，直接用 mc_do build {"blueprint":"${op.key}","confirm":true} 续建剩余部分即可。\n`
+        ? `[mc_blueprint] 「${op.key}」已按 only_unbuilt:true 换料（${appliedSummary.join('、')}，共改 ${changedCells} 格未建部分，保留已建 ${preservedCells} 格），锚点已保留，先 dryRun 复测；保留冲突格只补空位用 skipConflicts:true。\n`
         : `[mc_blueprint] 「${op.key}」已一键换料（${appliedSummary.join('、')}，共改 ${changedCells} 格），已生效且保留原工地锚点；`
-          + `若现场已有少量旧材质方块造成冲突，直接用 mc_do build {"blueprint":"${op.key}","confirm":true} 替换旧块并续建（或加 skipConflicts:true 保留旧块只补未建格）。\n`;
+          + `先 dryRun 核对旧块，保留占格只补空位用 skipConflicts:true；仅明确允许拆改时单独用 confirm:true。\n`;
     return {
       text: head + promoted.receipt,
       meta: {

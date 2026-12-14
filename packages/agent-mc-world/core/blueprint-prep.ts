@@ -344,7 +344,7 @@ export function formatBlueprintPrepPlan(
   if (plan.substitutions.length > 0) {
     const subRows = plan.substitutions.slice(0, compact ? 2 : 5)
       .map((s) => `${s.from}(缺${s.missing})→可换 ${s.suggestedTo}（${s.reason}）`);
-    lines.push(`⑤ 本地快捷换料（可选，0 消耗）：${subRows.join('；')} — 用 mc_blueprint {"replace_material":{"key":"${plan.key}","from":"${plan.substitutions[0]!.from}","to":"${plan.substitutions[0]!.suggestedTo}"}}`);
+    lines.push(`⑤ 本地快捷换料（可选，0 消耗）：${subRows.join('；')} — 用 mc_blueprint {"replace_material":{"key":"${plan.key}","only_unbuilt":true,"from":"${plan.substitutions[0]!.from}","to":"${plan.substitutions[0]!.suggestedTo}"}}`);
   }
 
   if (!compact && plan.readyToExecuteLocal) {
