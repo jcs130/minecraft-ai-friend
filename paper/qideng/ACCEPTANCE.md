@@ -10,6 +10,8 @@
 
 | 对应检查 | 复验命令 | 应独立核对 |
 |---|---|---|
+| 生存世界 | `python -B frontier/replay.py --accept-eula` | [实测](reports/FRONTIER.md) · 全新世界、双数据包、24 条室内路线、22 段道路、特产补货、三组首领和夜袭、重启后不复制 |
+| 店主 | `python -B residents/shop_replay.py --accept-eula` | [实测](reports/SHOPS.md) · 15 人私聊与报价、普通右键、实际消费 1 颗绿宝石、特产标记 |
 | P0 | `python -B core/it/lab.py --accept-eula` | 两次协议登录、指令、任务 1→0；P0 报告为历史 0.1.0，当前核心 0.2.0 摘要见 P1 |
 | P1-01、02、06 | `python -B core/it/tea.py --accept-eula` | 两段距离均 ≤1.5、柜台与原槽、背包、唯一签收、拒绝与重逢 |
 | P0-02、P1-03、05 | `python -B core/it/edges.py --accept-eula` | 卸载后不加载、原版警钟、跨世界、断连、换身与满包 |

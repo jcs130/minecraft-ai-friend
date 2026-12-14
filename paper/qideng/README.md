@@ -2,6 +2,12 @@
 
 **独立验收候选 · 2026-12-14**　开发分支 `feat/qideng-pure-paper-26.3`，从主仓 `3643ab0f8` 分出。新服只使用 Paper 插件和原版游戏能力。P0、P1 已有可重放的服务器实测，P2–P4 已有分模块实现，仍待异机验收。仓库其他目录仍包含旧项目，仓库根目录的启动入口不适用于这个新服。
 
+## 新世界 · 灯河驿路
+
+新服采用 [三座城镇和地下城](frontier/README.md) 的生存世界。进入后用 `/trail` 查路，或下载[交互导览](frontier/guide.html)离线打开。五个栖灯插件与 BetonQuest、Simple Voice Chat 及两个世界数据包一同启用。当前公开实例的店主使用本地对话和可选提示音。P1 茶摊的单伙伴绑定仍需管理员配置，未分配给首位登录者。成长系统仍缺常驻角色控制器。
+
+新世界复验见[生成与遭遇](reports/FRONTIER.md)、[店主与交易](reports/SHOPS.md)和[运行检查](reports/INSTANCE.md)。独立验收只需运行回环脚本。仅实际部署时阅读 [Windows 常驻管理](frontier/ops/README.md)。
+
 ## 另一台电脑从这里复核
 
 先读[逐项判据和命令](ACCEPTANCE.md)以及[联合实测记录](reports/CITY.md)。使用独立检出目录，记录 `git rev-parse HEAD`。安装 JDK 25 与 Python 3.10+，设置 `JAVA_HOME` 或确保 java、javac 在 PATH 中。进入 `paper/qideng` 后执行以下命令。开服命令仅限已经同意 [Minecraft EULA](https://aka.ms/MinecraftEULA) 的测试者。
