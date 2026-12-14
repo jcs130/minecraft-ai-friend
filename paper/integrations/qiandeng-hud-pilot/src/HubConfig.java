@@ -59,7 +59,7 @@ public final class HubConfig {
     private volatile List<String> changelog = List.of();
     private volatile String hubWorldName = "qiandeng-stage1";
     private volatile String wildWorldName = "";
-    private volatile boolean manageGamerules = true;
+    private volatile boolean manageGamerules = false;
     private volatile PointSpec southBridgeSpawn = new PointSpec(0.5, 97.0, 104.5, 180f, 0f);
     private volatile PointSpec plazaSpawn = new PointSpec(0.5, 97.0, 10.5, 180f, 0f);
     private volatile double skydiveTriggerY = 20.0;
@@ -69,13 +69,13 @@ public final class HubConfig {
     private volatile PointSpec dummyArm0 = new PointSpec(50.5, 97.0, 2.0, 90f, 0f);
     private volatile PointSpec dummyArm100 = new PointSpec(50.5, 97.0, 7.0, 90f, 0f);
     private volatile Map<String, LandmarkSpec> landmarks = Map.of();
-    private volatile boolean resourcePackAutoPush = true;
+    private volatile boolean resourcePackAutoPush = false;
     private volatile String resourcePackBindHost = "127.0.0.1";
     private volatile int resourcePackPort = 25974;
     private volatile String resourcePackPublicUrl = "";
     private volatile int mcpPairCodeTtlSeconds = 300;
     private volatile int mcpTokenTtlDays = 30;
-    private volatile boolean mcpEnabled = true;
+    private volatile boolean mcpEnabled = false;
     private volatile String mcpBindHost = "127.0.0.1";
     private volatile int mcpPort = 25975;
     private volatile String mcpPublicUrl = "";
@@ -91,14 +91,14 @@ public final class HubConfig {
         plugin.reloadConfig();
         FileConfiguration cfg = plugin.getConfig();
 
-        serverVersion = cfg.getString("server.version", plugin.getDescription().getVersion());
+        serverVersion = cfg.getString("server.version", plugin.getPluginMeta().getVersion());
         serverPhase = cfg.getString("server.phase", "M1");
         List<String> notes = cfg.getStringList("server.changelog");
         changelog = notes.isEmpty() ? List.of() : List.copyOf(notes);
 
         hubWorldName = cfg.getString("worlds.hub", "qiandeng-stage1");
         wildWorldName = cfg.getString("worlds.wild", "");
-        manageGamerules = cfg.getBoolean("worlds.manage-gamerules", true);
+        manageGamerules = cfg.getBoolean("worlds.manage-gamerules", false);
         warnedFallbackWorld = false;
 
         southBridgeSpawn = readPoint(cfg, "spawns.south-bridge", 0.5, 97.0, 104.5, 180f, 0f);
@@ -140,12 +140,12 @@ public final class HubConfig {
         }
         landmarks = Collections.unmodifiableMap(parsedLandmarks);
 
-        resourcePackAutoPush = cfg.getBoolean("resource-pack.auto-push", true);
+        resourcePackAutoPush = cfg.getBoolean("resource-pack.auto-push", false);
         resourcePackBindHost = cfg.getString("resource-pack.bind-host", "127.0.0.1");
         resourcePackPort = cfg.getInt("resource-pack.port", 25974);
         resourcePackPublicUrl = cfg.getString("resource-pack.public-url", "");
 
-        mcpEnabled = cfg.getBoolean("mcp.enabled", true);
+        mcpEnabled = cfg.getBoolean("mcp.enabled", false);
         mcpBindHost = cfg.getString("mcp.bind-host", "127.0.0.1");
         mcpPort = cfg.getInt("mcp.port", 25975);
         mcpPublicUrl = cfg.getString("mcp.public-url", "");
@@ -160,15 +160,12 @@ public final class HubConfig {
         if (configured != null) {
             return configured;
         }
-        List<World> all = Bukkit.getWorlds();
-        if (all.isEmpty()) return null;
-        World fallback = all.get(0);
         if (!warnedFallbackWorld) {
             warnedFallbackWorld = true;
             plugin.getLogger().warning("Configured worlds.hub='" + hubWorldName
-                    + "' not found; falling back to default world '" + fallback.getName() + "'");
+                    + "' unavailable. No fallback world will be used.");
         }
-        return fallback;
+        return null;
     }
 
     public World resolveWildWorld() {

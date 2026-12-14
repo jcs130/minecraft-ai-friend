@@ -485,7 +485,7 @@ public final class HubStore implements PlayerProgressProvider {
     }
 
     private static String todayString() {
-        return LocalDate.now().toString();
+        return LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString();
     }
 
     @Override

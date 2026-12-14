@@ -1,0 +1,190 @@
+package org.qiandengji.hudpilot;
+
+import city.qideng.session.Session;
+import java.util.*;
+import java.util.logging.Level;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.*;
+import org.bukkit.command.*;
+import org.bukkit.entity.*;
+import org.bukkit.event.*;
+import org.bukkit.event.player.*;
+import org.bukkit.event.server.ServerLoadEvent;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.util.Vector;
+
+/** The only entry point for the Paper 26.3 port. Never adopt a fallback hub. */
+public final class SkyCity extends JavaPlugin implements Listener {
+    static final NamespacedKey KEY = new NamespacedKey("qideng","sky");
+    private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","tea","commissions",
+            "stargaze","forge","profile","status");
+    private final NamespacedKey origin = new NamespacedKey("qideng","sky_origin");
+    private final Set<UUID> returning = new HashSet<>();
+    private World sky;
+    private Location plaza, bridge;
+    private HubStore store;
+    private SkyCourt court;
+    private SkyMenus menus;
+    private SkyLandmarks landmarks;
+    private boolean ready;
+
+    @Override public void onEnable() {
+        saveDefaultConfig();
+        register(this);
+        register(new IslandGuard());
+    }
+
+    private void register(Listener listener) {
+        getServer().getPluginManager().registerEvents(listener,this);
+    }
+
+    @EventHandler public void loaded(ServerLoadEvent e) {
+        if (ready || e.getType()!=ServerLoadEvent.LoadType.STARTUP) return;
+        try {
+            sky=SkyGenerator.open(this);
+            if (!KEY.equals(sky.getKey()) || sky!=Bukkit.getWorld(KEY) || sky==Bukkit.getWorlds().getFirst())
+                throw new IllegalStateException("Unexpected dimension");
+            bridge=new Location(sky,.5,97,104.5,180,0);
+            plaza=new Location(sky,.5,97,10.5,180,0);
+            if (!safe(bridge) || !safe(plaza)) throw new IllegalStateException("Sky landing obstructed");
+            var content=new ContentRegistry(this);
+            store=new HubStore(getDataFolder().toPath().resolve("sky.db"));
+            court=new SkyCourt(this,sky,store);
+            landmarks=new SkyLandmarks(this,sky);
+            menus=new SkyMenus(this,sky,store,content,court,landmarks);
+            register(court);
+            register(menus);
+            register(landmarks);
+            landmarks.spawn(menus);
+            Bukkit.getScheduler().runTaskTimer(this,this::rescue,5,5);
+            ready=true;
+            getLogger().info(status()+" "+content.summaryCounts());
+        } catch(Exception | LinkageError error) {
+            getLogger().log(Level.SEVERE,"Sky unavailable, no fallback world",error);
+        }
+    }
+
+    String status() {
+        return "SKY ready="+ready+" key="+(sky==null?"none":sky.getKey())+
+                (landmarks==null?"":" "+landmarks.status());
+    }
+
+    @Override public void onDisable() {
+        ready=false;
+        if(court!=null) court.close();
+        if(landmarks!=null) landmarks.close();
+        if(store!=null) store.flushAndClose();
+    }
+
+    static boolean safe(Location at) {
+        var feet=at.getBlock();
+        var below=feet.getRelative(0,-1,0);
+        return at.getWorld().getWorldBorder().isInside(at) && feet.isEmpty()
+            && feet.getRelative(0,1,0).isEmpty() && below.getType().isSolid()
+            && !Set.of(Material.MAGMA_BLOCK,Material.CACTUS,Material.CAMPFIRE,Material.SOUL_CAMPFIRE,
+                Material.POINTED_DRIPSTONE).contains(below.getType());
+    }
+
+    private boolean move(Player p,Location at) {
+        if (!safe(at) || !p.teleport(at)) {
+            p.sendMessage("目的地暂时无法安全落脚，请用 /spawn 返回云津里。");
+            return false;
+        }
+        p.setFallDistance(0);
+        p.setVelocity(new Vector());
+        return true;
+    }
+
+    private void rescue() {
+        for (var p : sky.getPlayers()) {
+            if (!Session.ready(p) || p.isDead()) continue;
+            if (p.getY()<20 && move(p,plaza)) {
+                var profile=store.loadOrCreate(p.getUniqueId(),p.getName());
+                if(store.recordCommissionProgress(p.getUniqueId(),"m1_skydive",1)
+                        && SkyMenus.active(profile,"FEATHER")) store.addProfessionExp(p.getUniqueId(),"botany",1);
+                p.sendMessage("星风把你送回了广场。跃空演练完成！");
+            }
+        }
+    }
+
+    private void remember(Player p,Location loc) {
+        String s=loc.getWorld().getUID()+" "+loc.getX()+" "+loc.getY()+" "+loc.getZ()+
+            " "+loc.getYaw()+" "+loc.getPitch();
+        p.getPersistentDataContainer().set(origin,PersistentDataType.STRING,s);
+    }
+
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void travel(PlayerTeleportEvent event) {
+        if (!ready || event.getTo().getWorld()!=sky || event.getFrom().getWorld()==sky) return;
+        Player p=event.getPlayer();
+        if (Session.ready(p)) remember(p,event.getFrom());
+    }
+
+    private void back(Player p) {
+        String s=p.getPersistentDataContainer().get(origin,PersistentDataType.STRING);
+        if (s==null) {
+            p.sendMessage("没有登岛前的落点。请用 /spawn 返回云津里。");
+            return;
+        }
+        String[] fields=s.split(" ");
+        World target=Bukkit.getWorld(UUID.fromString(fields[0]));
+        if(target==null || target==sky) {
+            p.sendMessage("原维度不可用，请用 /spawn 返回云津里。");
+            return;
+        }
+        Location at=new Location(target,Double.parseDouble(fields[1]),Double.parseDouble(fields[2]),
+                Double.parseDouble(fields[3]),Float.parseFloat(fields[4]),Float.parseFloat(fields[5]));
+        UUID id=p.getUniqueId();
+        if (!returning.add(id)) return;
+        target.getChunkAtAsync(at,false).whenComplete((chunk,err)->{
+            if(!isEnabled()) return;
+            Bukkit.getScheduler().runTask(this,()->{
+                if(!returning.remove(id) || !Session.ready(p) || p.getWorld()!=sky || p.isDead()
+                    || p.isInsideVehicle() || !p.hasPermission("qideng.travel")) return;
+                if(err!=null || chunk==null || !chunk.isLoaded()) {
+                    p.sendMessage("原落点暂时不可用，请用 /spawn 回城。");
+                    return;
+                }
+                if(move(p,at)) p.sendMessage("已返回登岛前的位置。");
+            });
+        });
+    }
+
+    @EventHandler public void quit(PlayerQuitEvent e) { returning.remove(e.getPlayer().getUniqueId()); }
+    @EventHandler public void change(PlayerChangedWorldEvent e) {
+        if (e.getFrom()==sky) returning.remove(e.getPlayer().getUniqueId());
+    }
+
+    @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args) {
+        if (sender==Bukkit.getConsoleSender()) { sender.sendMessage(status()); return true; }
+        if (!(sender instanceof Player p) || !Session.ready(p)) return true;
+        if (!ready || !p.hasPermission("qideng.travel") || p.isDead() || p.isInsideVehicle()) {
+            p.sendMessage("浮空岛暂不可用，请稍后再试。");
+            return true;
+        }
+        String action=args.length==0?"":args[0].toLowerCase(Locale.ROOT);
+        if(args.length>1 || (!action.isEmpty() && !ACTIONS.contains(action))) {
+            p.sendMessage("用 /sky 登岛，/sky warp 查看地标，/sky back 返回。");
+        } else if(p.getWorld()!=sky) {
+            if(!action.isEmpty()) { p.sendMessage("先输入 /sky 前往浮空岛。"); return true; }
+            var profile=store.loadOrCreate(p.getUniqueId(),p.getName());
+            boolean first=profile.ftueStep()==0;
+            if (move(p,first?bridge:plaza)) {
+                if(first) store.setFtueStep(p.getUniqueId(),1);
+                p.sendMessage(Component.text(first?"浮空岛 · 南引桥　沿桥找林汐":"浮空岛 · 星泉广场",NamedTextColor.GOLD)
+                    .append(Component.text(" 〔地标〕",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/sky warp")))
+                    .append(Component.text(" 〔返回〕",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/sky back"))));
+            }
+        } else if (action.equals("back")) back(p);
+        else if (action.equals("plaza")) move(p,plaza);
+        else menus.open(p,action);
+        return true;
+    }
+
+    @Override public List<String> onTabComplete(CommandSender s,Command c,String label,String[] args) {
+        return args.length==1 ? ACTIONS.stream().filter(a->a.startsWith(args[0])).toList() : List.of();
+    }
+}

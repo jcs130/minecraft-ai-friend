@@ -1,0 +1,121 @@
+landmarks:
+  npc_linxi:
+    enabled: true
+    kind: "NPC"
+    appearance: "LIBRARIAN"
+    title: "§6✦ 林汐 · 云城接引官 ✦"
+    subtitle: "§7右键打开浮岛导览"
+    scale: 1.0
+    x: 0.5
+    y: 97.0
+    z: 99.5
+    yaw: 0.0
+    pitch: 0.0
+  npc_suli:
+    enabled: true
+    kind: "NPC"
+    appearance: "BUTCHER"
+    title: "§a✦ 苏璃 · 茶饮烘焙店主 ✦"
+    subtitle: "§7右键打开茶馆菜单与伴侣喂食"
+    scale: 1.0
+    x: -9.5
+    y: 97.0
+    z: 29.5
+    yaw: -90.0
+    pitch: 0.0
+  npc_vera:
+    enabled: true
+    kind: "NPC"
+    appearance: "CARTOGRAPHER"
+    title: "§b✦ 薇拉 · 星光学者 ✦"
+    subtitle: "§7右键查看人物面板与符文图鉴"
+    scale: 1.0
+    x: -10.5
+    y: 97.0
+    z: 15.5
+    yaw: -90.0
+    pitch: 0.0
+  npc_mia:
+    enabled: true
+    kind: "NPC"
+    appearance: "CLERIC"
+    title: "§e✦ 米娅 · 冒险者公会主管 ✦"
+    subtitle: "§7右键打开今日 3 选 2 委托板"
+    scale: 1.0
+    x: 9.5
+    y: 97.0
+    z: 29.5
+    yaw: 90.0
+    pitch: 0.0
+  npc_barton:
+    enabled: true
+    kind: "NPC"
+    appearance: "WEAPONSMITH"
+    title: "§6✦ 巴顿 · 锻造炼金宗师 ✦"
+    subtitle: "§7右键打开巴顿铁匠工坊"
+    scale: 1.0
+    x: 9.5
+    y: 97.0
+    z: 16.5
+    yaw: 90.0
+    pitch: 0.0
+  npc_allen:
+    enabled: true
+    kind: "NPC"
+    appearance: "ARMORER"
+    title: "§c✦ 艾伦 · 斗技场裁判官 ✦"
+    subtitle: "§7右键挑战四守卫"
+    scale: 1.0
+    x: 28.5
+    y: 97.0
+    z: 3.0
+    yaw: 90.0
+    pitch: 0.0
+  arena_weapon_rack:
+    enabled: true
+    kind: "PEDESTAL"
+    appearance: "DIAMOND_SWORD"
+    title: "§6✦ 擂台装备陈列架 ✦"
+    subtitle: "§7右键查看巴顿工坊"
+    scale: 0.72
+    x: 36.5
+    y: 96.0
+    z: 1.5
+    yaw: 90.0
+    pitch: 0.0
+  arena_spar_pedestal:
+    enabled: true
+    kind: "PEDESTAL"
+    appearance: "AMETHYST_BLOCK"
+    title: "§c✦ 试炼碑 ✦"
+    subtitle: "§7右键发起一对一试炼"
+    scale: 0.56
+    x: 36.5
+    y: 96.0
+    z: 7.5
+    yaw: 90.0
+    pitch: 0.0
+  stargaze_altar:
+    enabled: true
+    kind: "PEDESTAL"
+    appearance: "NETHER_STAR"
+    title: "§b✦ 每日观星祈愿台 ✦"
+    subtitle: "§7右键祈愿领取 30 分钟星运赐福"
+    scale: 0.65
+    x: -62.5
+    y: 97.0
+    z: 22.5
+    yaw: -90.0
+    pitch: 0.0
+  nw_spire_seal:
+    enabled: true
+    kind: "PEDESTAL"
+    appearance: "AMETHYST_CLUSTER"
+    title: "§d✦ 西北星环圣塔 · 封印中 ✦"
+    subtitle: "§7星塔尚未开启 · 右键返回导览"
+    scale: 0.75
+    x: -67.5
+    y: 110.0
+    z: -76.5
+    yaw: 0.0
+    pitch: 0.0

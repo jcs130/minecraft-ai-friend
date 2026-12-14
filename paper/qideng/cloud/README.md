@@ -1,0 +1,53 @@
+# 栖灯云城 · 独立浮岛与协作开发
+
+开发分支为 [`feat/qideng-pure-paper-26.3`](https://github.com/jcs130/minecraft-ai-friend/tree/feat/qideng-pure-paper-26.3)。两位开发者从这里同步，提交前先拉取最新提交，保留对方的提交历史。功能改动同时更新可重放测试和[验收记录](../ACCEPTANCE.md)。仓库其他历史服务器的启动脚本不适用。
+
+[合并点 77feabf82](https://github.com/jcs130/minecraft-ai-friend/commit/77feabf82e3b3ef800aa44dc4c62a0346ae7192d) 保留了 [CN-Zephyr 的两个提交](https://github.com/CN-Zephyr/minecraft-ai-friend/tree/62428eeaaba8c66d9962da5f0cded8ca80ddef85)、[3 个资产文件](../../../assets/cloud-city/)、[3 篇设计文档](../../../docs/cloud-city/)与 [23 个原型文件](../../integrations/qiandeng-hud-pilot/)。两套入口分开构建。新增 Paper 行为放在本目录，通用账本、目录解析、内容表与蓝图沿用合入路径。
+
+## 浮空岛
+
+验证通过后输入 `/sky`，或在 `/menu` 点「浮空岛」。第一次从南引桥往北走，右键林汐看地图。以后登岛会直接到星泉广场。岛上禁止拆建，掉到云海下方会回到广场。
+
+| 想去哪里 | 操作 |
+|---|---|
+| 岛上地标 | `/sky warp` 或 `/hub warp`，点图标前往。西北星环圣塔目前只开放外景 |
+| 星泉广场 | `/sky plaza` |
+| 苏璃茶馆、米娅公会 | `/sky tea` 分享茶点，`/sky commissions` 查看三张日单，最多领两份奖励 |
+| 观瀑亭、薇拉档案馆 | `/sky stargaze` 选一项半小时赐福，`/sky profile` 看灯币、星徽和伙伴羁绊 |
+| 巴顿工坊、东斗技场 | `/sky forge` 装配擂台专用装备，`/sky arena` 任选一位守卫。空手也能打，走出擂台退出 |
+| 登岛前的位置 | `/sky back`。如果落点已被堵住，用 `/spawn` 回云津里 |
+
+岛上不发试玩装备到生存背包。新档有 100 灯币，同一件装备再次装配免费。擂台单独计算体力，每名守卫每日首胜奖励 35 灯币和 5 星徽。
+
+## 运行边界和依赖核对
+
+| 来自哪里 | 26.3 的实际处理 |
+|---|---|
+| `cloud/src/main` | 新入口 `QidengSky`，依赖 QidengAccess 和 QidengCommons。和其他玩家一样，Agent 需先验证并具有常规出行权限。站点 NPC 用原生村民，交互台用 Interaction、ItemDisplay 和 TextDisplay。 |
+| `HubStore.java`、`ContentRegistry.java`、`content.yml` | 从合并的 Pilot 目录直接构建。Paper 自带 SQLite JDBC，账本在 `plugins/QidengSky/sky.db`。WAL 和单线程队列，部分读写同步等待。按上海日期刷新，同档案跨重启。新服没有开放市场、邮箱交易或令牌签发。 |
+| `qiandeng-v3.schem` | SHA-256 为 `44dd2468b161e8e0029c5b6a86fbf5174259f21b61932966518a89e8533d1be7`。仅解析这个固定的 Sponge v3 蓝图。区块生成器按需取块，首次写入牌、旗和画。没有使用 FAWE、WorldEdit、Multiverse 或自定义客户端。Ouranix v1.5.3 和其客户端仅重建时需要。 |
+| 原型 16 个 Java 源文件 | JDK 25，Paper #277 提供 Adventure、JOML、Gson、SQLite。适配新版 Attribute、GameRules、TooltipDisplay、模型编号分量、插件元数据和实体清理。原型单服入口与新服互斥，找不到指定世界即停止解析。仅在独立开发环境显式开启 `qiandeng.pilot.standalone`，旧版权限、首登送装、`/spawn`、包拦截及全局 HUD 不装入栖灯。 |
+| PacketEvents 2.15.1 | 全量编译 PacketBridge 需要。上游用于过滤伤害粒子及技能弹体，栖灯原有验证组件已有该依赖。岛屿 JAR 不注册这套全局拦截。 |
+| MythicMobs 与两份 YAML | 原型以命令调用演武矿傀，缺失时尝试原版铁傀儡。示例配置保留在 `mythicmobs/`，没有安装到线上。四守卫由独立插件按对战者生成，其他玩家不可见。 |
+| Floodgate | 上游反射识别基岩玩家以选择降级界面，不包含 Geyser 桥接。当前未装，未验证基岩客户端。 |
+| HUD 和 VFX | 原 Java2D 资源生成器依赖字体，旧资源包格式 34，有全局 HUD、字体、核心着色器和物品模型替换。26.3 使用原生菜单、粒子和私有 BossBar，不推送旧包。 |
+| MCP 与 HTTP | 旧版 HTTP 分发及 MCP 配对、令牌与策略提案使用 JDK HTTP Server。新入口不装载这两个服务，不使用 25974 或 25975 端口。单服原型的世界规则、推包及 MCP 默认也关闭。 |
+| 仅策划选型 | Geyser、ViaVersion、ProtocolLib、WorldGuard、CoreProtect、GrimAC、Chunky、FancyNpcs、Vault 等不是此原型直接调用的依赖。新服保留既有 LuckPerms、HuskHomes、GSit、BetonQuest、AuthMe 和 Simple Voice Chat。 |
+
+岛上以 `qideng:sky` 键和唯一存档标记识别，路径为 `<level-name>/dimensions/qideng/sky`。只对本维度施加保护、阻止非自定义生物生成。原有主世界、下界、末地由原插件管理。出生点、原有主城、背包、账号及 600 秒野外苦力怕修复策略保留。缺少身份标记、蓝图不符或落点阻塞时，停止开放登岛入口。不要手工预建目录、覆盖旧存档或同时装入 QiandengHudPilot.jar。
+
+原型目录含 16 个委托模板。当前用 4 个 M1 事件生成 3 张日单，最多领 2 份。已接入擂台伤害、观星、跃空、分享茶点。5 种茶点可提升档案中纱织的羁绊，其余 3 项炼金内容未发放。16 武器、12 防具套装、8 符文仅解锁擂台配装，虚拟伤害加成合计上限 5。强化、回收、全服经济、实体伙伴和塔内副本未上线。
+
+## 独立复验
+
+从仓库根目录进入 `paper/qideng`。使用 JDK 25、Python 3.10+ 和普通用户权限。最后一步仅在同意 Minecraft EULA 后执行。每个回环实例自行申请本机端口并使用全新数据。
+
+```sh
+python -B ../../assets/cloud-city/build_qiandeng_v3.py --validate-only
+python -B build.py pilot-check
+python -B cloud/it.py --accept-eula
+```
+
+第一条只检查几何布局。第二条使用和账号模块一致的 PacketEvents 校验值，全量编译原型并执行账本与装备自测，不发布旧插件。第三条重建 15 插件测试环境，执行协议客户端测试和两次正常开关服，并在停服后用 `sky_verify.py` 比对 MCA。也可以执行 `python -B build.py cloud` 单独生成 `cloud/build/qideng-cloud.jar`。
+
+可在本地控制台用 `sky status` 核对维度和 NPC 数。预期 `SKY ready=true key=qideng:sky npcs=6 pedestals=4 actors=24`。测试不能代替实际客户端的视觉、语音和多用户联机验收。

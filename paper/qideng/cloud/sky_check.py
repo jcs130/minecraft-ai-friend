@@ -1,0 +1,309 @@
+"""Cross-dimension protocol 777 checks, exclusively for commons.replay's disposable access Lab."""
+from contextlib import contextmanager
+import io
+import math
+from pathlib import Path
+import re
+import struct
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "commons"))
+from checks import _inventory, _position, _watch
+from client import _readint, _varint
+
+HOME = "minecraft:overworld"
+SKY = "qideng:sky"
+DEPARTURE = (.5, 71., 22.5)  # distinct from /spawn, on the village approach
+SPAWN = (.5, 71., .5)
+BRIDGE = (.5, 97., 104.5)
+PLAZA = (.5, 97., 10.5)
+
+
+def _chunk(pose):
+    return math.floor(pose[0]) >> 4, math.floor(pose[2]) >> 4
+
+
+def _require(lab, clause):
+    lab.send("execute " + clause)
+    line = lab.wait("Test passed|Test failed|Unknown dimension|position is not loaded", 12)
+    if "Test passed" not in line:
+        raise AssertionError(clause)
+
+
+def _where(lab, dimension, pos):
+    x, y, z = pos
+    _require(lab, f"at QdCity if dimension {dimension}")
+    _require(lab, f"in {dimension} positioned {x} {y} {z} if entity @a[name=QdCity,distance=..0.25]")
+    if dimension == SKY:
+        floor = "smooth_quartz" if pos == BRIDGE else "cracked_stone_bricks"
+        _require(lab, f"in {SKY} if block 0 96 {math.floor(z)} {floor}")
+    else:
+        _require(lab, f"in {dimension} unless block {math.floor(x)} {math.floor(y)-1} {math.floor(z)} air")
+
+
+class _Travel:
+    """Retain only dimension, position, chunk coordinates and the fixed protection marker."""
+    def __init__(self, p, world):
+        self.p = p
+        self.receive_original = p._receive
+        self.send_original = p._send
+        self.world = world
+        self.epoch = self.loaded = self.denials = 0
+        self.positions = []
+        self.chunks = set()
+        self.ack = None
+
+    def send(self, ident, payload=b""):
+        self.send_original(ident, payload)
+        if self.p.phase == "play" and ident == 0:  # AcceptTeleportation includes resolved pose in 26.3
+            buf = io.BytesIO(payload)
+            self.ack = _readint(buf), struct.unpack(">dddff", buf.read())
+
+    def receive(self, ident, buf):
+        if self.p.phase != "play":
+            return self.receive_original(ident, buf)
+        if ident == 0x54:  # Respawn / CommonPlayerSpawnInfo
+            data = io.BytesIO(buf.getvalue()[buf.tell():])
+            _readint(data)  # registered DimensionType id, not the level key
+            length = _readint(data)
+            if not 1 <= length <= 256:
+                raise ValueError("invalid dimension key length")
+            self.world = data.read(length).decode("ascii")
+            self.epoch += 1
+            self.chunks.clear()
+        elif ident == 0x2E:  # LevelChunkWithLight
+            self.chunks.add(struct.unpack_from(">ii", buf.getvalue(), buf.tell()))
+        elif ident == 0x49:
+            teleport = _readint(io.BytesIO(buf.getvalue()[buf.tell():]))
+            self.ack = None
+        elif ident in (0x59, 0x7C) and "浮空岛已保护".encode() in buf.getvalue():
+            self.denials += 1
+        self.receive_original(ident, buf)  # preserve the base peer's keepalive, chunk batch and pose replies
+        if ident == 0x49:
+            if self.ack is None or self.ack[0] != teleport or self.ack[1][:3] != self.p.pose[:3]:
+                raise AssertionError("missing or incorrect teleport confirmation")
+            self.positions.append((self.epoch, self.ack[1]))
+        if self.loaded < self.epoch and self.positions:
+            epoch, pose = self.positions[-1]
+            if epoch == self.epoch and _chunk(pose) in self.chunks:
+                self.p._send(0x2C)  # PlayerLoaded once per respawn, without resetting login readiness
+                self.loaded = epoch
+
+    def arrive(self, lab, command, dimension, pos, yaw=None):
+        generation, count = self.epoch, len(self.positions)
+        crossing = self.world != dimension
+        if command:
+            self.p.command(command)
+        else:
+            lab.send("execute in minecraft:overworld run tp QdCity 0.5 71 22.5 0 0")
+            lab.wait("Teleported QdCity", 35)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            self.p.check()
+            if len(self.positions) > count:
+                epoch, pose = self.positions[-1]
+                if (epoch == self.epoch == self.loaded and self.world == dimension
+                        and (epoch > generation) == crossing and (pos is None or math.dist(pose[:3], pos) < .1)
+                        and (not command or _chunk(pose) in self.chunks)):
+                    if yaw is not None and abs((pose[3] - yaw + 180) % 360 - 180) > .1:
+                        raise AssertionError(("wrong arrival yaw", pose[3]))
+                    _where(lab, dimension, pos or pose[:3])
+                    if command == "sky":
+                        self.p.wait("浮空岛 · 南引桥" if pos == BRIDGE else "浮空岛 · 星泉广场")
+                    elif command == "sky back":
+                        self.p.wait("已返回登岛前的位置")
+                    elif command == "spawn":
+                        self.p.wait("驿站抵达 · 云津里")
+                    print("PASS", command or "departure", dimension, pose[:3], "yaw", pose[3],
+                          "loaded epoch", epoch, "chunk", _chunk(pose), flush=True)
+                    return
+            time.sleep(.05)
+        raise TimeoutError((command, dimension, self.world, self.epoch, self.loaded,
+                            self.positions[-1:], pos is not None and _chunk(pos) in self.chunks))
+
+
+@contextmanager
+def _observe(lab, p, world=HOME):
+    with _watch(lab, p) as packet:
+        if world == SKY:
+            # The caller issued /sky before installing this observer. The base peer has
+            # acknowledged the position but only sends PlayerLoaded at initial login.
+            for _ in range(600):
+                p.check()
+                if math.dist(p.pose[:3], PLAZA) < .1:
+                    break
+                time.sleep(.05)
+            _where(lab, SKY, PLAZA)
+            p._send(0x2C)
+        else:
+            _require(lab, "at QdCity if dimension minecraft:overworld")
+        _require(lab, "if entity @a[name=QdCity,gamemode=survival]")
+        wire = _Travel(p, world)
+        p._send, p._receive = wire.send, wire.receive
+        try:
+            yield wire, packet
+        finally:
+            p._receive, p._send = wire.receive_original, wire.send_original
+
+
+def _denied(wire, previous):
+    for _ in range(50):
+        if wire.denials > previous:
+            return
+        wire.p.check()
+        time.sleep(.05)
+    raise AssertionError("missing 浮空岛已保护 feedback")
+
+
+def _protection(lab, wire, packet):
+    p = wire.p
+    # One air cell above the existing bridge. Never replace bridge blocks or the cloud compass.
+    _require(lab, f"in {SKY} if block 0 96 103 smooth_quartz")
+    _require(lab, f"in {SKY} if block 0 97 103 air")
+    inventory = _inventory(lab)
+    slot = next((i for i in range(8) if f"Slot: {i}b" not in inventory), None)
+    if slot is None:
+        raise AssertionError("test needs a free non-compass hotbar slot")
+    try:
+        lab.send(f"execute in {SKY} run setblock 0 97 103 torch keep")
+        _require(lab, f"in {SKY} if block 0 97 103 torch")
+        lab.send(f"item replace entity QdCity hotbar.{slot} with minecraft:bricks 2")
+        _require(lab, f"if items entity QdCity hotbar.{slot} minecraft:bricks")
+        p._send(0x36, struct.pack(">h", slot))
+        previous = wire.denials
+        p._send(0x29, b"\0" + _position(0, 97, 103) + b"\3" + _varint(71))
+        packet(0x04, 71)
+        _denied(wire, previous)
+        _require(lab, f"in {SKY} if block 0 97 103 torch")
+        lab.send(f"execute in {SKY} run setblock 0 97 103 air")
+        _require(lab, f"in {SKY} if block 0 97 103 air")
+        time.sleep(1.2)
+        previous = wire.denials
+        hit = _position(0, 96, 103) + struct.pack(">Bfff??", 1, .5, 1., .5, False, False)
+        p._send(0x42, b"\0" + hit + _varint(72))
+        packet(0x04, 72)
+        _denied(wire, previous)
+        _require(lab, f"in {SKY} if block 0 97 103 air")
+        lab.send(f"data get entity QdCity Inventory[{{Slot:{slot}b}}]")
+        stack = lab.wait("QdCity has the following entity data:")
+        if '"minecraft:bricks"' not in stack or not re.search(r"count: 2\b", stack):
+            raise AssertionError("protected placement consumed a brick")
+        print("PASS sky protection, two denials, torch intact and bricks unspent", flush=True)
+    finally:
+        p._send(0x36, struct.pack(">h", 0))
+        lab.send(f"execute if items entity QdCity hotbar.{slot} minecraft:bricks run item replace entity QdCity hotbar.{slot} with air")
+        lab.send(f"execute in {SKY} run setblock 0 97 103 air")
+
+
+def _menu(p, packet, command="hub warp", marker="中心星泉广场", slot=None, receipt=None):
+    p.command(command)
+    menu, screen = packet(0x3C)
+    try:
+        if command == "hub warp" and "浮空岛 · 星光罗盘".encode() not in screen.getvalue():
+            raise AssertionError("wrong hub menu")
+        _, contents = packet(0x12, menu)
+        state = _readint(contents)
+        size = 54 if command == "sky forge" else 27
+        if _readint(contents) != size + 36 or marker.encode() not in contents.getvalue():
+            raise AssertionError(("wrong inventory size or missing marker", command, size, marker))
+        if slot is not None:
+            # Server-side menu handlers defer actions by a tick. Keep the original window
+            # open until its own receipt has arrived, without predicting inventory changes.
+            click = struct.pack(">hBBBB", slot, 0, 0, 0, 0)
+            p._send(0x12, _varint(menu) + _varint(state) + click)
+            if receipt is not None:
+                p.wait(receipt, 12)
+        print("PASS", command, size, "slots", marker, receipt or "", flush=True)
+    finally:
+        if slot is None:
+            p._send(0x13, _varint(menu))
+
+
+def _rescue(lab, wire):
+    before = len(wire.positions)
+    lab.send(f"execute in {SKY} run tp QdCity 0.5 16 10.5 180 0")
+    lab.wait("Teleported QdCity", 25)
+    for _ in range(200):
+        wire.p.check()
+        poses = [pos for epoch, pos in wire.positions[before:] if epoch == wire.epoch]
+        if poses and poses[0][1] < 20:
+            if len(poses) > 1 and math.dist(poses[-1][:3], PLAZA) < .1:
+                _where(lab, SKY, PLAZA)
+                wire.p.wait("跃空演练完成")
+                print("PASS void rescue Y", poses[0][1], "to", poses[-1][:3], flush=True)
+                return
+        time.sleep(.05)
+    raise AssertionError(("void rescue missing", wire.positions[before:]))
+
+
+def check_sky(lab, p):
+    with _observe(lab, p) as (wire, packet):
+        wire.arrive(lab, None, HOME, DEPARTURE)
+        wire.arrive(lab, "sky", SKY, BRIDGE, yaw=180)
+        _protection(lab, wire, packet)
+        wire.arrive(lab, "sky plaza", SKY, PLAZA)
+        _menu(p, packet)
+        wire.arrive(lab, "sky back", HOME, DEPARTURE)
+        wire.arrive(lab, "sky", SKY, PLAZA)
+        _rescue(lab, wire)
+        wire.arrive(lab, "spawn", HOME, SPAWN)
+        p.check()
+
+
+def check_sky_restart(lab, p):
+    with _observe(lab, p) as (wire, _):
+        wire.arrive(lab, None, HOME, DEPARTURE)
+        wire.arrive(lab, "sky", SKY, PLAZA)
+        wire.arrive(lab, "sky back", HOME, DEPARTURE)
+        p.check()
+
+
+def _tea_trip(lab, wire):
+    # We attached after /sky. Both chunks can already be cached at the client.
+    p = wire.p
+    for target, radius in (((-9.5, 97., 29.5), 5), (PLAZA, .1)):
+        before = len(wire.positions)
+        if target == PLAZA:
+            p.command("sky plaza")
+        else:
+            with _watch(lab, p) as packet:
+                _menu(p, packet, "sky warp", "苏璃茶馆", 13)
+        for _ in range(240):
+            p.check()
+            if len(wire.positions) > before:
+                epoch, pose = wire.positions[-1]
+                if epoch == wire.epoch and wire.world == SKY and math.dist(pose[:3], target) < radius:
+                    break
+            time.sleep(.05)
+        else:
+            raise AssertionError(("missing sky warp confirmation", target, wire.positions[before:]))
+        if target == PLAZA:
+            _where(lab, SKY, PLAZA)
+        else:
+            _require(lab, f"in {SKY} positioned -9.5 97 29.5 if entity @a[name=QdCity,distance=..5]")
+            _require(lab, "at QdCity if entity @e[type=villager,tag=qd_sky_landmark,distance=..5]")
+        print("PASS sky", "plaza" if target == PLAZA else "warp slot 13 苏璃", pose[:3], flush=True)
+
+
+def check_services(lab, p):
+    """The caller has returned to the sky plaza via /sky after the initial visit."""
+    with _observe(lab, p, SKY) as (wire, _):
+        for args in (("sky tea", "云雾红茶", 10, "分享了云雾红茶，纱织的羁绊"),
+                     ("sky stargaze", "锋芒赐福", 16, "锋芒赐福 · 赐福已生效")):
+            with _watch(lab, p) as packet:
+                _menu(p, packet, *args)
+        for _ in range(2):
+            with _watch(lab, p) as packet:
+                _menu(p, packet, "sky forge", "凡铁巨剑", 0, "擂台已装配「凡铁巨剑」")
+        _tea_trip(lab, wire)
+        guard = "@e[tag=qd_sky_guardian,distance=..32]"
+        court = f"in {SKY} positioned 50 96 4"
+        _require(lab, f"{court} unless entity {guard}")
+        with _watch(lab, p) as packet:
+            _menu(p, packet, "sky arena", "重剑猛攻傀儡", 10, "重剑猛攻傀儡入场")
+        _require(lab, f"at QdCity if entity {guard}")
+        wire.arrive(lab, "sky back", HOME, None)
+        _require(lab, f"{court} unless entity {guard}")
+        print("PASS guardian appeared by QdCity and was removed on return", flush=True)
+        p.check()

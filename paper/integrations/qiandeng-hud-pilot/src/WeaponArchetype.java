@@ -21,7 +21,7 @@ import org.bukkit.plugin.Plugin;
 
 /**
  * Defines Qiandeng Cloud City's four zero-mod weapon archetypes, T3 gear stats,
- * native 1.21.1 attributes, and PDC metadata helpers aligned with CONTENT-TABLES-AND-FTUE v1.1.
+ * native Paper attributes, and PDC metadata helpers aligned with CONTENT-TABLES-AND-FTUE v1.1.
  */
 public enum WeaponArchetype {
     GREATSWORD(
@@ -207,26 +207,26 @@ public enum WeaponArchetype {
     static void applyNativeWeaponAttributes(Plugin plugin, ItemMeta meta, WeaponArchetype arch) {
         switch (arch) {
             case GREATSWORD -> {
-                meta.addAttributeModifier(Attribute.PLAYER_SWEEPING_DAMAGE_RATIO,
+                meta.addAttributeModifier(Attribute.SWEEPING_DAMAGE_RATIO,
                         new AttributeModifier(key(plugin, "gs_sweep"), 0.65,
                                 AttributeModifier.Operation.ADD_NUMBER, EquipmentSlotGroup.MAINHAND));
-                meta.addAttributeModifier(Attribute.GENERIC_ATTACK_KNOCKBACK,
+                meta.addAttributeModifier(Attribute.ATTACK_KNOCKBACK,
                         new AttributeModifier(key(plugin, "gs_kb"), 0.60,
                                 AttributeModifier.Operation.ADD_NUMBER, EquipmentSlotGroup.MAINHAND));
-                meta.addAttributeModifier(Attribute.GENERIC_ATTACK_SPEED,
+                meta.addAttributeModifier(Attribute.ATTACK_SPEED,
                         new AttributeModifier(key(plugin, "gs_as"), -3.09,
                                 AttributeModifier.Operation.ADD_NUMBER, EquipmentSlotGroup.MAINHAND));
             }
             case SPEAR -> {
-                meta.addAttributeModifier(Attribute.PLAYER_ENTITY_INTERACTION_RANGE,
+                meta.addAttributeModifier(Attribute.ENTITY_INTERACTION_RANGE,
                         new AttributeModifier(key(plugin, "sp_reach"), 0.75,
                                 AttributeModifier.Operation.ADD_NUMBER, EquipmentSlotGroup.MAINHAND));
-                meta.addAttributeModifier(Attribute.GENERIC_ATTACK_SPEED,
+                meta.addAttributeModifier(Attribute.ATTACK_SPEED,
                         new AttributeModifier(key(plugin, "sp_as"), -2.57,
                                 AttributeModifier.Operation.ADD_NUMBER, EquipmentSlotGroup.MAINHAND));
             }
             case CROSSBOW -> {
-                meta.addAttributeModifier(Attribute.GENERIC_MOVEMENT_SPEED,
+                meta.addAttributeModifier(Attribute.MOVEMENT_SPEED,
                         new AttributeModifier(key(plugin, "cb_spd"), 0.05,
                                 AttributeModifier.Operation.MULTIPLY_SCALAR_1, EquipmentSlotGroup.MAINHAND));
                 if (meta instanceof CrossbowMeta cm) {

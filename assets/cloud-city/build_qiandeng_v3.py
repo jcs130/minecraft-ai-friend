@@ -23,7 +23,6 @@ OUT_DIR = OURANIX_ROOT / "outputs"
 RENDER_DIR = OUT_DIR / "renders"
 
 sys.path.insert(0, str(SCRIPTS_DIR))
-from ouranix_mcp_client import OuranixMCP  # noqa: E402
 
 WORLD_ID = "qiandeng_v3"
 WORLD_TITLE = "Qiandeng_Cloud_City_v3"
@@ -5451,10 +5450,6 @@ def stage_d_polish_and_export(mcp: OuranixMCP, layout_summary: Optional[Dict[str
 
     out_schem = OUT_DIR / "qiandeng-v3.schem"
     shutil.copy2(raw_schem, out_schem)
-    fawe_dir = OURANIX_ROOT.parent / "workbench-server" / "plugins" / "FastAsyncWorldEdit" / "schematics"
-    fawe_dir.mkdir(parents=True, exist_ok=True)
-    fawe_schem = fawe_dir / "qiandeng-v3.schem"
-    shutil.copy2(raw_schem, fawe_schem)
 
     sha256_schem = hashlib.sha256(out_schem.read_bytes()).hexdigest()
     summary = {
@@ -5465,7 +5460,6 @@ def stage_d_polish_and_export(mcp: OuranixMCP, layout_summary: Optional[Dict[str
         "save_world": save_json,
         "export_schem": exp_json,
         "schem_sha256": sha256_schem,
-        "fawe_schem": str(fawe_schem),
     }
     (OUT_DIR / "qiandeng-v3-report.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
     print(f"[EXPORT_OK] schem={out_schem} sha256={sha256_schem}")
@@ -5481,6 +5475,7 @@ def main() -> int:
     if args.validate_only:
         return 0
 
+    from ouranix_mcp_client import OuranixMCP
     mcp = OuranixMCP()
     if args.stage in ("A", "B", "C", "D", "all"):
         stage_a_terrain(mcp, capture_previews=args.stage == "A")

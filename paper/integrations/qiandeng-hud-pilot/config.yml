@@ -11,7 +11,7 @@ server:
 worlds:
   hub: "qiandeng-stage1"
   wild: ""
-  manage-gamerules: true
+  manage-gamerules: false
 
 spawns:
   south-bridge:
@@ -181,13 +181,13 @@ landmarks:
     pitch: 0.0
 
 resource-pack:
-  auto-push: true
+  auto-push: false
   bind-host: "127.0.0.1"
   port: 25974
   public-url: ""
 
 mcp:
-  enabled: true
+  enabled: false
   bind-host: "127.0.0.1"
   port: 25975
   public-url: ""

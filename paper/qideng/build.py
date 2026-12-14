@@ -9,6 +9,8 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
+PILOT = ROOT.parent / "integrations/qiandeng-hud-pilot"
+SCHEMATIC = ROOT.parents[1] / "assets/cloud-city/qiandeng-v3.schem"
 PAPER = "7b1ede07ecd07adea3b6fa1f6438a4e05c9ad7884306f9f91529e702be66c425"
 VANILLA = "d052f14d7a173734fba553711e5b570162e2f2a313267ee31a21b975a679be64"
 PAPER_URL = f"https://fill-data.papermc.io/v1/objects/{PAPER}/paper-26.3-277.jar"
@@ -40,11 +42,12 @@ def prepare(cache):
 
 
 def build(module="core", cache=ROOT / ".lab", extra=()):
-    source = ROOT / module / "src/main"
+    pilot_check = module == "pilot-check"
+    source = ROOT / ("cloud" if pilot_check else module) / "src/main"
     if not source.is_dir() or source.resolve().parents[2] != ROOT:
         raise ValueError("unknown module")
     paper, vanilla = prepare(cache)
-    target = ROOT / module / "build"
+    target = source.parents[1] / "build"
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as tmp:
         work = Path(tmp)
@@ -59,14 +62,33 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                             jar.write_bytes(bundle.read(path))
                             libs.append(jar)
         classes = work / "out"
+        sources = sorted((source / "java").rglob("*.java")) + [ROOT / "shared/city/qideng/session/Session.java"]
+        if module == "cloud":
+            sources += [PILOT / "src" / f for f in ("HubStore.java", "ContentRegistry.java")]
+        if pilot_check:
+            sources = sorted((PILOT / "src").glob("*.java"))
+            if len(sources) < 16:
+                raise ValueError("missing upstream Pilot classes")
+            packets = "packetevents-spigot-2.15.1.jar"
+            extra = [fetch(cache / packets, "https://cdn.modrinth.com/data/HYKaKraK/versions/qayhOCO2/" + packets,
+                           "7574f06ce5bbe2fc6c342c220465eeba4bae95b1aa9765d7ae2c636f370ddd53")]
+        classpath = os.pathsep.join(map(str, [*libs, *extra]))
         args = ["--release", "25", "-encoding", "UTF-8", "-proc:none", "-d", classes,
-                "-cp", os.pathsep.join(map(str, [*libs, *extra])),
-                *sorted((source / "java").rglob("*.java")),
-                ROOT / "shared/city/qideng/session/Session.java"]
+                "-cp", classpath, *sources]
         argfile = work / "args"
         argfile.write_text("\n".join('"' + str(x).replace("\\", "/") + '"' for x in args), "utf-8")
         subprocess.run([jdk("javac"), "-version"], check=True)
         subprocess.run([jdk("javac"), "@" + str(argfile)], check=True)
+        if pilot_check:
+            # Exercise upstream tests without loading its single-world plugin or starting network services.
+            for test in ("HubStore", "EquipmentEngine"):
+                cp = os.pathsep.join([str(classes), classpath])
+                runner = work / "test_args"
+                runner.write_text('-cp\n"' + cp.replace("\\", "/") + '"\n', "utf-8")
+                subprocess.run([jdk("java"), "-Djava.io.tmpdir=" + str(work), "@" + str(runner),
+                                "org.qiandengji.hudpilot." + test, str(PILOT / "content.yml")], check=True)
+            print("PASS compiled", len(sources), "Pilot sources with PacketEvents 2.15.1", flush=True)
+            return
         name = "qideng-" + module + ".jar"
         with zipfile.ZipFile(work / name, "w") as out:
             for root in [classes, source / "resources"]:
@@ -78,6 +100,14 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                         entry = zipfile.ZipInfo(item.relative_to(root).as_posix())
                         entry.create_system = 0  # keep hashes identical across Windows and POSIX
                         out.writestr(entry, raw)
+            if module == "cloud":
+                raw = SCHEMATIC.read_bytes()
+                if hashlib.sha256(raw).hexdigest() != "44dd2468b161e8e0029c5b6a86fbf5174259f21b61932966518a89e8533d1be7":
+                    raise ValueError("unexpected v3 island asset")
+                for resource, data in [(SCHEMATIC.name, raw), ("content.yml", (PILOT / "content.yml").read_bytes().replace(b"\r\n", b"\n"))]:
+                    entry = zipfile.ZipInfo(resource)
+                    entry.create_system = 0
+                    out.writestr(entry, data)
         (work / name).replace(target / name)
     print(name, hashlib.sha256((target / name).read_bytes()).hexdigest(), flush=True)
     return target / name

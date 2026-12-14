@@ -1,5 +1,7 @@
 # 千灯云城浮岛主城资产（`qiandeng-v3`）
 
+在 [栖灯 Paper 26.3 开发分支](../../paper/qideng/cloud/README.md)中，构建直接打包本目录的 `.schem`。运行 `python -B build_qiandeng_v3.py --validate-only` 可离线检查布局。重建时由作者自行导出并复核，不再自动向工作台服务器的 FAWE 目录写文件。
+
 本目录包含《栖灯云城》轻量新服基准主城浮空岛的成品世界结构蓝图与程序化生成脚本。
 
 ## 文件说明

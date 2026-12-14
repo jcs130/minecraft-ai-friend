@@ -1,5 +1,7 @@
 package org.qiandengji.hudpilot;
 
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.TooltipDisplay;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -44,7 +46,6 @@ import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
-import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -54,7 +55,7 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 
 /**
- * Pure Paper 1.21.1 closed-loop Chest GUIs and interactive gameplay listeners:
+ * Pure Paper closed-loop Chest GUIs and interactive gameplay listeners:
  * - Blacksmith Barton workshop (forge 16 weapons / 12 armor sets, 8 runes, +1..+5 enhance, full repair, atomic recycle)
  * - Teahouse Suli & 8 real consumable items (buy/craft, right-click consume, companion feed bond & dialogue bubbles)
  * - East Arena 4-Guardian 1v1 duels (Elo + match replay logging + non-lethal safe defeat)
@@ -442,7 +443,7 @@ public final class HubGameplayMenus implements Listener {
     }
 
     private void applyConsumableEffect(Player player, ContentRegistry.ConsumableSpec spec) {
-        var maxAttr = player.getAttribute(Attribute.GENERIC_MAX_HEALTH);
+        var maxAttr = player.getAttribute(Attribute.MAX_HEALTH);
         double maxHp = maxAttr != null ? maxAttr.getValue() : 20.0;
         switch (spec.id()) {
             case "tea_cloud_black" -> {
@@ -566,7 +567,7 @@ public final class HubGameplayMenus implements Listener {
             player.teleport(playerSpot);
         }
 
-        var maxAttr = player.getAttribute(Attribute.GENERIC_MAX_HEALTH);
+        var maxAttr = player.getAttribute(Attribute.MAX_HEALTH);
         if (maxAttr != null) {
             player.setHealth(maxAttr.getValue());
         }
@@ -581,7 +582,6 @@ public final class HubGameplayMenus implements Listener {
             mob.customName(Component.text("§c[" + tpl.strategy() + "] " + tpl.displayName()));
             mob.setCustomNameVisible(true);
             mob.setPersistent(false);
-            mob.setRemoveWhenFarAway(true);
             if (mob instanceof Zombie z) {
                 z.setShouldBurnInDay(false);
                 z.setAdult();
@@ -589,9 +589,10 @@ public final class HubGameplayMenus implements Listener {
                 sk.setShouldBurnInDay(false);
             }
             if (mob instanceof Mob m) {
+                m.setPersistenceRequired(false);
                 m.setTarget(player);
             }
-            var attr = mob.getAttribute(Attribute.GENERIC_MAX_HEALTH);
+            var attr = mob.getAttribute(Attribute.MAX_HEALTH);
             if (attr != null) {
                 attr.setBaseValue(tpl.maxHp());
                 mob.setHealth(tpl.maxHp());
@@ -689,7 +690,7 @@ public final class HubGameplayMenus implements Listener {
         if ((victim.getHealth() - event.getFinalDamage()) > 0.5) return;
 
         event.setCancelled(true);
-        var maxAttr = victim.getAttribute(Attribute.GENERIC_MAX_HEALTH);
+        var maxAttr = victim.getAttribute(Attribute.MAX_HEALTH);
         victim.setHealth(maxAttr != null ? maxAttr.getValue() : 20.0);
         victim.setFireTicks(0);
 
@@ -1104,8 +1105,12 @@ public final class HubGameplayMenus implements Listener {
                 lore.add(Component.text(ln).decoration(TextDecoration.ITALIC, false));
             }
             meta.lore(lore);
-            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES, ItemFlag.HIDE_ENCHANTS, ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
             is.setItemMeta(meta);
+            // Keep the icon's title and lore visible while suppressing vanilla item details.
+            is.setData(DataComponentTypes.TOOLTIP_DISPLAY, TooltipDisplay.tooltipDisplay()
+                    .addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS, DataComponentTypes.ENCHANTMENTS,
+                            DataComponentTypes.POTION_CONTENTS, DataComponentTypes.CHARGED_PROJECTILES,
+                            DataComponentTypes.FOOD));
         }
         return is;
     }

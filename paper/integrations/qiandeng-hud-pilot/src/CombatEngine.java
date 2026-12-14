@@ -67,7 +67,7 @@ import org.joml.AxisAngle4f;
 import org.joml.Vector3f;
 
 /**
- * Modular Fire-and-Sword inspired Paper 1.21.1 Combat Engine synchronized with Qiandeng HUD:
+ * Modular Fire-and-Sword inspired Paper combat engine synchronized with Qiandeng HUD:
  * - 4 weapon archetypes (Greatsword, Spear, Arcane Staff, Crossbow)
  * - LMB 3-hit combos, RMB active skills with 3D TextDisplay/ItemDisplay VFX
  * - Crouch shield block & 0.35s Perfect Parry with counter-strike & emerald aura
@@ -319,7 +319,7 @@ public final class CombatEngine implements Listener, CommandExecutor, TabComplet
             st.lastTargetId = null;
             return null;
         }
-        var maxAttr = le.getAttribute(Attribute.GENERIC_MAX_HEALTH);
+        var maxAttr = le.getAttribute(Attribute.MAX_HEALTH);
         double maxD = (maxAttr != null && maxAttr.getValue() > 0.0) ? maxAttr.getValue() : 20.0;
         int maxHp = Math.max(1, (int) Math.round(maxD));
         int hp = Math.max(0, Math.min(maxHp, (int) Math.round(le.getHealth())));

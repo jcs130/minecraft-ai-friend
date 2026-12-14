@@ -74,6 +74,9 @@ public final class Commons extends JavaPlugin implements Listener {
     }
     static void menu(Player p) {
         p.sendMessage(Component.text("栖灯城务手册　·　点击青色文字",NamedTextColor.GOLD));
+        if (Bukkit.getPluginManager().isPluginEnabled("QidengSky"))
+            p.sendMessage(link("〔浮空岛〕","sky").append(link(" 〔岛上地标〕","sky warp"))
+                .append(link(" 〔离岛返程〕","sky back")));
         p.sendMessage(link("〔杉岚宿〕","warp cherry").append(link(" 〔云津里〕","warp village"))
             .append(link(" 〔白石镇〕","warp plains")).append(link(" 〔回城〕","spawn")));
         p.sendMessage(link("〔我的家〕","homelist").append(link(" 〔背包〕","bp"))

@@ -45,7 +45,7 @@ public final class Frontier extends JavaPlugin implements Listener {
 
     @EventHandler public void init(WorldInitEvent event) {
         World w=event.getWorld();
-        if (w.getEnvironment()!=World.Environment.NORMAL) return;
+        if (w.getEnvironment()!=World.Environment.NORMAL || w.getKey().toString().equals("qideng:sky")) return;
         if (active!=null || !w.getName().equals(getConfig().getString("world"))
             || w.getSeed()!=getConfig().getLong("seed")) {
             getLogger().warning("World or seed mismatch; not generating frontier in "+w.getName());
@@ -86,7 +86,9 @@ public final class Frontier extends JavaPlugin implements Listener {
         if (active!=null) {
             encounters.close();
             villages.close();
-            active.getPopulators().remove(terrain);
+            // Paper drains chunk workers after disabling plugins. They may still be
+            // iterating this list. Valley is stateless and may finish with its world.
+            if (!org.bukkit.Bukkit.isStopping()) active.getPopulators().remove(terrain);
             active=null;
         }
     }

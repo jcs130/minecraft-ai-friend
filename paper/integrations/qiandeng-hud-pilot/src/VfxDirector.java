@@ -1,5 +1,7 @@
 package org.qiandengji.hudpilot;
 
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.CustomModelData;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
@@ -19,7 +21,6 @@ import org.bukkit.entity.ItemDisplay;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.util.Transformation;
 import org.bukkit.util.Vector;
@@ -28,7 +29,7 @@ import org.joml.Vector3f;
 
 /**
  * Choreographs true 3D curved-mesh ItemDisplay VFX (CMD 9100..9149), frame sequences,
- * far-field tangent sparks, and layered combat audio for zero-mod Paper 1.21.1.
+ * far-field tangent sparks, and layered combat audio for zero-mod Paper.
  */
 public final class VfxDirector {
     private static final int CMD_GS_SLASH_BASE = 9100; // 9100..9105
@@ -58,11 +59,8 @@ public final class VfxDirector {
 
     public static ItemStack vfxItem(int customModelData) {
         ItemStack is = new ItemStack(Material.ECHO_SHARD);
-        ItemMeta meta = is.getItemMeta();
-        if (meta != null) {
-            meta.setCustomModelData(customModelData);
-            is.setItemMeta(meta);
-        }
+        // The first float carries the original integral frame ID in the modern item model.
+        is.setData(DataComponentTypes.CUSTOM_MODEL_DATA, CustomModelData.customModelData().addFloat(customModelData));
         return is;
     }
 

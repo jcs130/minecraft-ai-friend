@@ -40,7 +40,7 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$out_dir" "$work/gen" "$work/plugin"
 
-"$javac_cmd" --release 21 -encoding UTF-8 -proc:none -d "$work/gen" \
+"$javac_cmd" --release 25 -encoding UTF-8 -proc:none -d "$work/gen" \
     "$root/src/VfxPackBuilder.java" \
     "$root/src/HudPackGenerator.java"
 "$java_cmd" -cp "$work/gen" org.qiandengji.hudpilot.HudPackGenerator "$out_dir/qiandeng-hud.zip"
@@ -51,7 +51,7 @@ if [ "$pack_size" -ge 524288 ]; then
     exit 1
 fi
 
-"$javac_cmd" --release 21 -encoding UTF-8 -proc:none -cp "$cp" -d "$work/plugin" \
+"$javac_cmd" --release 25 -encoding UTF-8 -proc:none -cp "$cp" -d "$work/plugin" \
     "$root/src/WeaponArchetype.java" \
     "$root/src/PacketBridge.java" \
     "$root/src/VfxDirector.java" \

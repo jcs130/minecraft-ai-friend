@@ -1,7 +1,7 @@
 name: QiandengHudPilot
 version: 0.9.0
 main: org.qiandengji.hudpilot.QiandengHudPlugin
-api-version: '1.21'
+api-version: '26.3'
 softdepend:
   - packetevents
   - MythicMobs

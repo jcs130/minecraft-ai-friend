@@ -180,6 +180,14 @@ public final class QiandengHudPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onEnable() {
+        // This single-world entry point is only for standalone development of the original Pilot.
+        if (!Boolean.getBoolean("qiandeng.pilot.standalone")
+                || Bukkit.getPluginManager().getPlugin("QidengAccess") != null
+                || Bukkit.getPluginManager().getPlugin("QidengSky") != null) {
+            getLogger().severe("Use QidengSky on the shared 26.3 server. Standalone Pilot disabled.");
+            Bukkit.getPluginManager().disablePlugin(this);
+            return;
+        }
         hubConfig = new HubConfig(this);
         contentRegistry = new ContentRegistry(this);
         getLogger().info("ContentRegistry loaded " + contentRegistry.summaryCounts());
@@ -188,7 +196,7 @@ public final class QiandengHudPlugin extends JavaPlugin implements Listener {
         try {
             packBytes = loadPackBytes();
             packSha1Hex = sha1Hex(packBytes);
-            startPackHttpServer();
+            if (autoPushPack) startPackHttpServer();
         } catch (Exception ex) {
             getLogger().warning("Resource pack HTTP server disabled: " + ex.getMessage());
         }
@@ -801,7 +809,7 @@ public final class QiandengHudPlugin extends JavaPlugin implements Listener {
         int stam;
         HudDemo tier;
         if (st.liveMode) {
-            var maxAttr = player.getAttribute(Attribute.GENERIC_MAX_HEALTH);
+            var maxAttr = player.getAttribute(Attribute.MAX_HEALTH);
             double rawMax = (maxAttr != null && maxAttr.getValue() > 0.0) ? maxAttr.getValue() : 20.0;
             double ratio = Math.max(0.0, Math.min(1.0, player.getHealth() / rawMax));
             hp = Math.max(1, (int) Math.round(ratio * maxHp));

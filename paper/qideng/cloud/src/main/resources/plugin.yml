@@ -1,0 +1,9 @@
+name: QidengSky
+version: '0.9.0-qd1'
+main: org.qiandengji.hudpilot.SkyCity
+api-version: '26.3'
+depend: [QidengAccess, QidengCommons]
+commands:
+  sky:
+    description: 浮空岛 · 登岛、地标、委托与返程
+    aliases: [hub]

@@ -95,7 +95,7 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
         // Never expand the original audience. The console is deliberately not a chat recipient.
         event.viewers().removeIf(a -> !(a instanceof Player listener) || !hears(p, listener, global));
         String world = switch (p.getWorld().getEnvironment()) {
-            case NORMAL -> "主世界";
+            case NORMAL -> p.getWorld().getKey().toString().equals("qideng:sky") ? "浮空岛" : "主世界";
             case NETHER -> "下界";
             case THE_END -> "末地";
             default -> "异境";

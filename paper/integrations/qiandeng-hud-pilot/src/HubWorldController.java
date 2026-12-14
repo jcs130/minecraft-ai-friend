@@ -14,7 +14,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.Difficulty;
 import org.bukkit.GameMode;
-import org.bukkit.GameRule;
+import org.bukkit.GameRules;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -64,7 +64,7 @@ import org.joml.AxisAngle4f;
 import org.joml.Vector3f;
 
 /**
- * Pure Paper 1.21.1 controller for Cloud City P1/P2 zero-command landmarks,
+ * Pure Paper controller for Cloud City P1/P2 zero-command landmarks,
  * config-driven coordinates, multi-world isolated Sky-Dive, Cloud Compass,
  * and native 27-slot Chest GUIs.
  */
@@ -121,10 +121,10 @@ public final class HubWorldController implements Listener, CommandExecutor, TabC
             if (world.getDifficulty() == Difficulty.PEACEFUL) {
                 world.setDifficulty(Difficulty.NORMAL);
             }
-            world.setGameRule(GameRule.FALL_DAMAGE, false);
-            world.setGameRule(GameRule.DO_FIRE_TICK, false);
-            world.setGameRule(GameRule.KEEP_INVENTORY, true);
-            world.setGameRule(GameRule.DO_MOB_SPAWNING, false);
+            world.setGameRule(GameRules.FALL_DAMAGE, false);
+            world.setGameRule(GameRules.FIRE_SPREAD_RADIUS_AROUND_PLAYER, 0); // formerly doFireTick=false
+            world.setGameRule(GameRules.KEEP_INVENTORY, true);
+            world.setGameRule(GameRules.SPAWN_MOBS, false);
         }
         Bukkit.getScheduler().runTaskLater(plugin, this::spawnHubLandmarks, 20L);
     }
