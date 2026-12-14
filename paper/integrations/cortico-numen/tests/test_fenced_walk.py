@@ -350,7 +350,40 @@ class FencedWalk(IsolatedAsyncioTestCase):
     async def test_stdio_cross_world_rejects_wrong_level_and_overlapping_columns(self):
         await self.replay("minecraft:overworld")
 
-    async def replay(self, current):
+    async def test_stdio_empty_battle_between_two_idle_samples_releases_only_independent_work(self):
+        legacy = self.body.receipt(RID, "move", "unknown", "restored_dispatch_query_original_receipt")
+        self.journal.settle(BODY, legacy)
+        self.unknown = legacy
+        await self.replay("minecraft:overworld", quiet=True)
+
+    async def test_null_battle_needs_two_consistent_live_reads(self):
+        await self.stop("pause_after")
+        world = "minecraft:overworld"
+        now = time.time_ns() // 1_000_000
+        base = dict(dimension=world, sampledAt=now-100, health=16)
+        self.session.extra_facts = base
+        self.session.battlefield = {}
+        self.assertIsNone(await self.proof())
+        self.session.battlefield = {"battlefield": None}
+        # Model intervening work, death, transfer, expiry, duplicate samples,
+        # loss of the seat, or a reply for another role/server.
+        for mismatch in (dict(workPending=True), dict(workPending=None), dict(fenced=False),
+                         dict(ready=False), dict(health=0), dict(health=None), dict(health=True),
+                         dict(epoch=self.port.epoch+1), dict(roleUuid=OWNER), dict(serverId="wrong"),
+                         dict(mode="paused"), dict(protocol=None), dict(sampledAt=now-100),
+                         dict(sampledAt=now-101), dict(sampledAt=now+60000), dict(sampledAt=None),
+                         dict(dimension=WORLD), dict(worldKey=WORLD), dict(dimension=None)):
+            self.session.extra_facts = base
+            second = dict(base, sampledAt=now) | mismatch
+            self.session.after_read = lambda: setattr(self.session, "extra_facts", second)
+            self.assertIsNone(await self.proof(), mismatch)
+        self.session.extra_facts = base
+        second = dict(base, sampledAt=now)
+        self.assertEqual((await self.proof())["currentWorldKey"], world)
+        self.assertEqual(self.session.ops[-3:], [("facts", None), ("battlefield", None), ("facts", None)])
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+
+    async def replay(self, current, quiet=False):
         # Timed host probes read only the original receipt. Replay two model
         # proposals through the real dispatch gate with an isolated actuator.
         await self.stop("pause_after")
@@ -387,6 +420,11 @@ class FencedWalk(IsolatedAsyncioTestCase):
                 return
             index = row.get("id", -1) + 1
             self.change_level(current)
+            if quiet:
+                self.session.battlefield = {"battlefield": None}
+                self.session.extra_facts.update(sampledAt=time.time_ns() // 1_000_000 - 10, health=14)
+                self.session.after_read = lambda: self.session.extra_facts.update(
+                    sampledAt=time.time_ns() // 1_000_000)
             self.session.extra_facts["workPending"] = index == 7
             stream.put(json.dumps(dict(id=index, **sequence[index])) + "\n" if index < len(sequence) else "")
         with (patch.object(hosted, "load_body", return_value=(self.cfg, self.journal, self.body)),
