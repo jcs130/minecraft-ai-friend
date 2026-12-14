@@ -2369,7 +2369,7 @@ class NpcHost:
             # A completed appointment is not a perpetual authorization. An approach
             # with no life proposal can also end naturally on a fresh distance check.
             review = (self.continuous_life and status == "active" and arrived
-                      and life_state.review_at <= time.time() and not (context.agenda or {}).get("current"))
+                      and life_state is not None and life_state.review_at <= time.time() and not (context.agenda or {}).get("current"))
             ended = status == "completed" or (status is None and arrived)
             if ended or review or (self.continuous_life and status == "idle"):
                 if time.monotonic() < self.next_life_choice:

@@ -754,6 +754,7 @@ class HostedMcpPort:
                             self.seen.discard(key)
                             continue
                         if (self.lost or self.closing or self.transport_recovering or self.generation() != lease
+                                or not isinstance(hearing_facts, dict)
                                 or not self._confirmed(hearing_facts, "harness", self.owned_epoch)
                                 or hearing_facts.get("serverId") != self.cfg["serverId"]
                                 or hearing_facts.get("ready") is not True or dialogue.get("speakerKind") != "player"):

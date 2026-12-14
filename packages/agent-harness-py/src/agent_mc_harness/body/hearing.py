@@ -50,9 +50,10 @@ def social_capture(row: dict[str, Any], listener: str, now: int) -> dict[str, An
             or type(row.get("schemaVersion")) is not int or row["schemaVersion"] != 1
             or row.get("medium") != "voice" or row.get("channel") != "nearby"
             or row.get("maidId") != listener or row.get("listenerId") != listener or speaker == listener
-            or any(not isinstance(v, str) or not re.fullmatch(_UUID, v) for v in (speaker, listener, order, utterance))
+            or not isinstance(utterance, str) or not re.fullmatch(_UUID, utterance)
+            or any(not isinstance(v, str) or not re.fullmatch(_UUID, v) for v in (speaker, listener, order))
             or order == utterance or row.get("eventId", order) != order or row.get("conversationId", order) != order
-            or any(type(t) is not int for t in (observed, received, at))
+            or type(observed) is not int or type(received) is not int or type(at) is not int
             or not now - 120_000 <= observed <= received <= at <= now):
         return None
     return _capture(row, utterance, observed, received)
