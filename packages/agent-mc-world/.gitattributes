@@ -7,3 +7,6 @@ core/** whitespace=-blank-at-eof
 
 # Unified-diff context lines preserve a literal space for an empty source line.
 examples/*.patch whitespace=-blank-at-eol
+
+# Keep the activity sample source identical to its reviewed SDK manifest on Windows.
+src/client/body-activity.ts text eol=lf

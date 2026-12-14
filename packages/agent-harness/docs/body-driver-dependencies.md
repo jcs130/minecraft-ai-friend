@@ -52,3 +52,9 @@ An unknown outcome requires lookup by the original ID. Never resend it as a new 
 ## Promotion evidence
 
 Record the core commit, package version, archive SHA-256, host commit and test counts together. Both hosts must consume the same archive bytes. Confirm Viewer inclusion for a release and run the public export check in the installed host. Retain a previous release until runtime receipts are confirmed. Report simulated transitions separately from live observations. A successful source checkout alone does not qualify a host for promotion.
+
+Run the transport-independent byte comparison with Python 3.11 or newer. Use the two expected digests from the build receipts. The installed path is the package itself. The check reads both archives without extracting them. It allows npm to remove a CR only on the hashbang line of a bin entry and reports every such change.
+
+```sh
+python scripts/verify-body-distributions.py "$SDK_TGZ" "$WORLD_TGZ" "$HOST/node_modules/agent-mc-world" "$SDK_SHA256" "$WORLD_SHA256"
+```
