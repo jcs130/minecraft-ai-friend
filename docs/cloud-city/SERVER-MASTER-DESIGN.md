@@ -1,10 +1,10 @@
 # 《栖灯云城》（暂定名）轻量新服总大纲与系统策划书 v1.5
 
-> **文档状态**：评审定稿候选 v1.5（2026-12-12 进度同步，收口跨文档工程一致性：并入实机验证通过的可选 `< 512 KB` 星轨 HUD `v0.5.0` / 3D `ItemDisplay` 战斗特效方案、明确 M1/M2 分阶段 FTUE、补齐 SQLite 11 张核心表、统一材料词典、重平衡重剑 DPS，并明确插件主导跳岛与基岩假人皮肤延时规范；配套可编码细案见 [DAILY-EXPERIENCE-AND-MECHANICS.md](./DAILY-EXPERIENCE-AND-MECHANICS.md)）  
+> **文档状态**：评审定稿候选 v1.5（2026-12-14 进度同步：已完成 `QiandengHudPilot v0.9.0` M1 主城全闭环实装，涵盖 11 表 SQLite WAL、`content.yml` 全配表、巴顿铁匠工坊 / 苏璃茶馆 / 东斗技场 4 守卫 1v1 擂台、8 区传送、`/mycli` 同源只读接口与回环 MCP 桥接；配套可编码细案见 [DAILY-EXPERIENCE-AND-MECHANICS.md](./DAILY-EXPERIENCE-AND-MECHANICS.md)）  
 > **技术路线**：纯 `Paper 1.21.1` 零 Mod 架构（原生 Java + 非强制 `< 512 KB` 可选 UI/特效包自动降级 + Geyser/Floodgate 基岩 + MCP Agent 通用接入）  
 > **核心玩法**：AI 伙伴 / 女仆陪伴与策略擂台 × 野外轻战斗收集与定时公共微事件 × 自由 5 专业与纯原版高打击感演出（圣塔肉鸽 `P3+` 远期预留）  
 > **主城基准资产**：[qiandeng-v3.schem](../../assets/cloud-city/qiandeng-v3.schem)（`164 × 133 × 199`，`444,682` 非空气方块，`148` 种纯净 `1.21.1` 原版基础方块，SHA-256 `44dd2468b161e8e0029c5b6a86fbf5174259f21b61932966518a89e8533d1be7`）  
-> **现有代码原型**：`QiandengjiMaidArena v0.3.0`（斗技场与 MCP 原型，独立工作台插件未随本分支引入）｜[QiandengHudPilot v0.5.0](../../paper/integrations/qiandeng-hud-pilot/src/QiandengHudPlugin.java)（`376.0 KB < 512 KB` 纯原版零 Mod 默认 `LIVE` 双情境 HUD / 右上角目标追踪 / 3 标签罗盘 GUI / 3D 全息终端 / 34 模型 3D 战斗特效实机验证原型）
+> **现有代码进度**：`QiandengjiMaidArena v0.3.0`（早期独立工作台原型，核心能力已吸收并整合升级）｜[QiandengHudPilot v0.9.0](../../paper/integrations/qiandeng-hud-pilot/src/QiandengHudPlugin.java)（`376.0 KB < 512 KB` 双态 HUD 与 34 模型 3D 特效、`RECOVERY_COMPASS` 全槽位罗盘、11 表 SQLite WAL、[content.yml](../../paper/integrations/qiandeng-hud-pilot/content.yml) 全配表、巴顿工坊/苏璃茶馆/东斗技场 4 守卫闭环、`Pending Inbox` 与 `/recycle`、`/mycli --json` 与回环 MCP 配对桥接，已通过 4 套离线单测及 11 步实机 Mineflayer E2E 验收）
 
 ---
 
@@ -398,7 +398,7 @@ flowchart LR
 纯 `Paper 1.21.1` 生态天然拆分为 **「轻量 UI/刀光资源包」**、**「怪物行为/技能引擎」** 与 **「重型 3D 骨骼模型」** 三层，彼此解耦、按阶段克制启用：
 
 - **P1–P2 可选自愿轻量 UI/特效包（`< 512 KB`，实测 `376.0 KB`，非强制自动降级）**：
-  - 由 [HudPackGenerator.java](../../paper/integrations/qiandeng-hud-pilot/src/HudPackGenerator.java) 与 [VfxPackBuilder.java](../../paper/integrations/qiandeng-hud-pilot/src/VfxPackBuilder.java) 通过纯 Java 4D RGBA Median-Cut 量化自动构建（`v0.5.0` 实测 `384,997 bytes / 376.0 KB`，`34` 个 3D `ItemDisplay` 模型，`colorType=3` + `tRNS`），为 Java 端提供默认实时 `LIVE` 星轨魔导左上角 HUD、战斗/探索双情境底栏、右上角对称目标追踪条（5s `DPS` 与 6s 自动隐藏）、10 态赐福与公共微事件胶囊、54 格 3 标签透明玻璃「云城罗盘」菜单、3D 旋转全息投影终端与 3D 立体战斗特效；
+  - 由 [HudPackGenerator.java](../../paper/integrations/qiandeng-hud-pilot/src/HudPackGenerator.java) 与 [VfxPackBuilder.java](../../paper/integrations/qiandeng-hud-pilot/src/VfxPackBuilder.java) 通过纯 Java 4D RGBA Median-Cut 量化自动构建（`v0.9.0` 实测 `384,997 bytes / 376.0 KB`，`34` 个 3D `ItemDisplay` 模型，`colorType=3` + `tRNS`），为 Java 端提供默认实时 `LIVE` 星轨魔导左上角 HUD、战斗/探索双情境底栏、右上角对称目标追踪条（5s `DPS` 与 6s 自动隐藏）、10 态赐福与公共微事件胶囊、54 格 3 标签透明玻璃「云城罗盘」菜单、3D 旋转全息投影终端与 3D 立体战斗特效；
   - 服务端设 `required=false`，并监听 `PlayerResourcePackStatusEvent`（`DECLINED` / `FAILED_DOWNLOAD`）与 Floodgate 基岩端标识，**拒包或基岩端自动毫秒级切入 `HudStyle.FALLBACK`**（原生 BossBar + 原版箱子 GUI + `DUST` 主骨架），保证“零强制资源包、进服即可玩”。
 - **P1–P2 自定义怪物行为骨架（`MythicMobs 5.x` 免费版）**：
   - 行为层锁定 **`MythicMobs 5.x` 免费版**（已满足 ~95% 自定义刷怪、属性、装备、掉落与技能触发需要）；因六维伤害公式、头顶 `TextDisplay` 读条、假方块红圈与幂等掉落均由自研 Java 插件接管，无需购买 Premium 数学公式/自定义伤害包，亦不选用强绑定自有封闭数值与经济循环、会与自研回执冲突的 `EliteMobs`。
@@ -441,6 +441,8 @@ flowchart LR
 | **P1 · 主城日常骨架、地基底座与女仆擂台上线** | `2–3` 周 | 1. 导入 `qiandeng-v3.schem` 至 `hub_cloud_city`，落盘 **SQLite（WAL 异步）11 张核心表、`LuckPerms` 最小权限矩阵、`GrimAC`（配 Geyser 规则）与 `PlayerMoveEvent` 主导跌落回城调度（数据包应急备份）**<br>2. 上线 `QiandengHubCore` 与 `QiandengCombatVFX`：云城罗盘、可选自愿 `< 512 KB` 星轨 UI/3D 全息终端/3D 特效包及拒包/基岩 `FALLBACK` 双 BossBar 自动降级、`Interaction` 3D 点击盒、**西北观星祈愿台（4 种 30 分钟星运 Buff）& 每日气象轮换**、零冲突跨端动作循环（潜行举盾 / `F` 键与基岩「轻风羽符」闪避 / 手弩 `F` 切齐射）、`Unbreakable` 软耐久、原生武器 `Attributes`、**东斗技场测伤木桩与免费试挥架**与 `DUST` 主骨架剑气<br>3. 完成 `QiandengjiMaidArena v1.0` 8 项升级与 `setPersistent(false)` 临时投影、协议级 `Player` 皮肤女仆实体（Tab 延时 `2–5` tick 移出）、三层冷启动队列与 **同场地相位并发**、云端 `/maidarena pair` 短码与 `revoke`、`maid_scout_opponent` 与 **M1 主城 3 步闭环 FTUE** | 1. Java 原版（加载可选包与拒包 `FALLBACK` 双分支）、基岩（UDP `19132`，验证假人皮肤稳定）、Mineflayer 三端零报错走通 M1 3 步 FTUE、观星台祈愿与跳崖回城 0 摔落伤害；`5–10` 人灰度压测无刷物与误踢<br>2. 免费试挥架 + 木桩实测跳字/DPS/潜行盾反、手弩 `F` 切三连齐射、可选包 3D 刀光与基岩 `DUST` 剑气完整可见；多人同时相位打镜像 `0` 排队冲突；实机完成云端短码配对、N.E.K.O. 侦察提议与对战回放闭环<br>3. `spark` 实测满粒子压测下 `p95 MSPT < 35 ms` |
 | **P2 · 跃云野外三区、自由 5 专业、微事件与完全体日常** | `3–4` 周 | 1. 开放 `wild_gather`（安全溪谷 / 晶矿谷 / 暮光林地），正式启用 **「云海信仰之跃」（`PlayerMoveEvent` 跃下 `Y < 20` 跨维缓降空降野外）**、节点 `180–600s` 再生与 **M2 完整跃云 5 步 FTUE**<br>2. 上线 **自由全修 5 专业、`120 / 360` 高产精力、钓鱼尺寸图鉴与本周鱼王榜、`T1–T4` 装备（重平衡重剑数值）与 `+1 → +5` 保底不碎装强化**、4 商铺全功能（含 NPC 平价烹饪辅料/晶水瓶直售与高阶核心保底兑换）、每日 `3 选 2` 委托、交易行（`5%` 税）、**原子 `quoteId` 回收与 `Pending Inbox`**<br>3. 上线 **`MythicMobs 5.x` 免费版野外巡逻怪 & 每 `20–30` 分钟定时公共微事件（星辉陨落 / 游荡精英 + `BlockDisplay` 地刺 + 独立宝箱）**，以及女仆随行助战/拾取与 **羁绊好感（`Lv.1–10`）** | 1. 完整跑通「观星祈愿 → 跳下空岛入野采矿/打微事件 → 回城 4 商铺打造强化/喂茶点 → 交 `3 选 2` 委托 → 满包自动落入 `Pending Inbox`」完整日常闭环<br>2. `quoteId` 原子回收、交易税、并发锁账、跨维女仆暂存与掉线重连全部 `0` 刷币/吞货/碎装<br>3. 15 分钟轻日常与 45 分钟深度循环内测留存达标，基岩端降级与 `GrimAC` 兼容性验收通过 |
 | **P3 · 赛季荣誉、策略传播与远期扩展窗口（含爬塔解冻）** | 长线迭代 | 1. 开启 `30` 天轻量赛季天梯、周末杯赛、`west_gallery` 前 3 名实体雕像与 **10 位策略分享码 + 名人堂回放碑**<br>2. **视双世界日常留存决定是否解冻第五节 `QiandengSpireTower`（西北圣塔轻肉鸽爬塔 Act 1）** 及无痛叠挂开源 `BetterModel`（MIT）3D 骨骼 Boss<br>3. 视需要开放 `home_plots` 浮空专属星屿地皮与多 Agent 标准化赛题 | 1. 完整走通赛季结算、「星辉印」纯外观兑换与分享码一键复刻/N.E.K.O. 解析闭环<br>2. 解冻扩展模块均先在独立灰度服压测达标并维持主城稳定 `20.0 TPS` |
+
+> **当前实现进度（2026-12-14 · `QiandengHudPilot v0.9.0`）**：[paper/integrations/qiandeng-hud-pilot/](../../paper/integrations/qiandeng-hud-pilot/README.md) 已完成 M1 主城全闭环实装并验证通过（4 套离线 Java 单测 + 11 步实机 Mineflayer E2E 全通），包括 11 表 SQLite WAL 持久化、[content.yml](../../paper/integrations/qiandeng-hud-pilot/content.yml) 全配表、南引桥林汐 FTUE、观星祈愿台与空岛防坠保护、巴顿铁匠工坊（16 武器 / 12 防具 / 8 符文 / +1~+5 强化 / 一键整修 / 原子 `/recycle`）、苏璃茶馆（8 种实物茶点消费与伴侣喂食气泡）、东斗技场 4 守卫 1v1 擂台（Elo、`arena_matches` 与安全收刀保护）、8 区快捷传送、`Pending Inbox`、`/mycli [--json]` 与回环 `127.0.0.1:25975` MCP 配对/二次确认桥接。待推进的 M2/联调事项：`wild_gather` 野外三生态区与定时公共微事件、交易行前端挂单界面、Geyser 基岩端实机联调与多人灰度压测。
 
 ---
 

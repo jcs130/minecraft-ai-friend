@@ -1,8 +1,8 @@
 # 《栖灯云城》首期内容配表与 FTUE 对话脚本 v1.1
 
-> **文档状态**：可导表配置草案 v1.1（2026-12-11，严格对齐 `v1.2` 日常机制、`v1.5` 总策划书、重剑站桩 DPS 校核、统一材料词典、NPC 基础辅料直售与 `M1/M2` 分阶段 FTUE）  
+> **文档状态**：可导表配置草案 v1.1（2026-12-14 实装同步：文中 18 种材料、16 把武器、12 套防具、8 枚战术符文、8 种茶点消耗品、5 级强化与 16 份每日委托模板已全量导出至运行时 [content.yml](../../paper/integrations/qiandeng-hud-pilot/content.yml)，并由 `QiandengHudPilot v0.9.0` 的 `ContentRegistry.java` 与 `EquipmentEngine.java` 直接加载驱动）  
 > **适用阶段**：`M1–M2` 首期开发（双运行世界 `hub_cloud_city` + `wild_gather`，不含爬塔副本）  
-> **关联文档**：核心机制 [DAILY-EXPERIENCE-AND-MECHANICS.md](./DAILY-EXPERIENCE-AND-MECHANICS.md)｜总策划书 [SERVER-MASTER-DESIGN.md](./SERVER-MASTER-DESIGN.md)｜主城基准 [qiandeng-v3.schem](../../assets/cloud-city/qiandeng-v3.schem)｜UI 与 3D 刀光原型 [QiandengHudPlugin.java](../../paper/integrations/qiandeng-hud-pilot/src/QiandengHudPlugin.java)
+> **关联文档**：核心机制 [DAILY-EXPERIENCE-AND-MECHANICS.md](./DAILY-EXPERIENCE-AND-MECHANICS.md)｜总策划书 [SERVER-MASTER-DESIGN.md](./SERVER-MASTER-DESIGN.md)｜主城基准 [qiandeng-v3.schem](../../assets/cloud-city/qiandeng-v3.schem)｜UI 与主城插件 [QiandengHudPlugin.java](../../paper/integrations/qiandeng-hud-pilot/src/QiandengHudPlugin.java)｜运行时配表 [content.yml](../../paper/integrations/qiandeng-hud-pilot/content.yml)｜目录加载 [ContentRegistry.java](../../paper/integrations/qiandeng-hud-pilot/src/ContentRegistry.java)
 
 ---
 
