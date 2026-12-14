@@ -147,3 +147,26 @@ test('an unverified operation retains its conflict lock after probes retire with
     assert.equal(r.conflict({op:'act',verb:'move',request_id:'next_move'}),undefined);
   } finally { Date.now=real; r.close(); }
 });
+
+test('a refused quote and an empty stock list move the planner on; skipped retries are not extra outcomes',async()=>{
+  const {r,notices,journal}=setup();
+  journal('read0001','a',Date.now()-1000);
+  const quote={kind:'gameplay_command',reason:'not_recyclable_or_protected',
+    receipt:{type:'MC_ARENA_ECONOMY',action:'quote',scope:'bag',slot:13}};
+  for(const [id,extra] of [['quote001',' 71'],['quote002','']] as const){
+    const skip=id==='quote002';
+    r.receipt({op:'act',verb:'command',request_id:id,args:{line:'/mycli trade recycle quote bag 13'+extra}},
+      {request_id:id,verb:'command',terminal:true,status:skip?'blocked_by_safety':'rejected',
+       dispatch_skipped:skip,data:quote});
+    r.end();
+  }
+  assert.ok(!notices.some(n=>n.e.meta.reason==='route_replan'));
+  r.receipt({op:'act',verb:'command',request_id:'empty001',args:{line:'/mycli trade recycle list'}},
+    {request_id:'empty001',verb:'command',terminal:true,status:'completed',
+      data:{kind:'gameplay_command',reason:'recycle_empty',
+        receipt:{type:'MC_ARENA_ECONOMY',action:'list',total:0,eligibleSlots:[]}}});
+  r.end();
+  const plan=notices.filter(n=>n.e.meta.reason==='route_replan');
+  assert.equal(plan.length,1);
+  assert.match(await plan[0].e.render(),/story:b/);
+});

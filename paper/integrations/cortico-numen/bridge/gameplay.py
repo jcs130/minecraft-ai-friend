@@ -14,6 +14,7 @@ from dataclasses import replace
 from agent_mc_harness.body import adventure, commission_craft, village_commissions
 from agent_mc_harness.body.base import ArgumentError
 from agent_mc_harness.body.numen import ITEM, NumenBody, PortResult
+from goal_attempts import QUOTE_ID, recycle_args, recycle_slot
 from team_travel import locate_target, team_receipt, team_travel, unconfirmed
 from toolkit import program
 from agent_mc_harness.models import ActionReceipt, BodyAction, Capabilities, NativeAction
@@ -170,6 +171,162 @@ ECONOMY_REJECTION = re.compile(
     r"^\[(insufficient_balance|invalid_offer_or_quantity|shop_offer_expired|shop_stock_unavailable|"
     r"shop_stock_pending|wallet_limit|shop_survival_required|economy_error|recycle_error)\]\s*(.*)$"
 )
+RECYCLE_DENIALS = {
+    "quote": {"not_recyclable_or_protected", "invalid_slot", "invalid_source", "invalid_quantity",
+              "usage_quote_chest_or_bag_slot_count"},
+    "sell": {"quote_expired", "quote_unknown_or_consumed", "item_changed", "wallet_limit", "usage_sell_quote_id"},
+    "list": {"usage_recycle_list_page"},
+}
+RECYCLE_PENDING = {"recycle_pending", "recycle_unverified", "money_pending", "money_unverified",
+                   "economy_unavailable", "receipt_unavailable"}
+RECYCLE_NEXT = "/mycli journal mine --json"
+
+
+def _recycle_text(lines, operation, args):
+    """Parse only EconomyPresentation's private, operation-specific lines."""
+    if len(lines) == 1 and (m := re.fullmatch(r"\[([a-z_]+)\] .+", lines[0])):
+        return [{"action": operation, "success": False, "reason": m[1]}]
+    if operation == "list" and lines:
+        end = re.fullmatch(r"【装备回收】第(\d+)/(\d+)页，共(\d+)项；.*", lines[-1])
+        if end:
+            rows = []
+            for line in lines[:-1]:
+                m = re.fullmatch(r"(bag|chest) 槽(\d+) · .+；单价 \d+金币。报价：/mycli trade recycle quote \1 \2 1", line)
+                if not m:
+                    return []
+                rows.append({"action": "recycle_list", "source": m[1], "slot": int(m[2]), "success": True})
+            return [*rows, {"action": "recycle_list_end", "page": int(end[1]), "pages": int(end[2]),
+                            "total": int(end[3]), "success": True}]
+    if len(lines) == 1 and operation == "quote" and len(args) in (3, 4):
+        m = re.fullmatch(r"【回收报价】.+ ×(\d+)，可得 (\d+) 金币；尚未卖出，5分钟有效；不同槽位报价互不覆盖。"
+                         r"确认：/mycli trade recycle sell ([a-f0-9-]+)；取消无需操作。", lines[0])
+        if m:
+            return [{"action": "quote", "success": True, "quantity": int(m[1]), "price": int(m[2]),
+                     "quoteId": m[3], "source": args[1], "slot": args[2]}]
+    if len(lines) == 1 and operation == "sell" and len(args) == 2:
+        m = re.fullmatch(r"【回收成功】.+ ×(\d+)；金币 \+(\d+)，余额 \d+(?:\.\d+)?。购买补给：/mycli trade shop list", lines[0])
+        if m:
+            return [{"action": "sell", "success": True, "quantity": int(m[1]), "earned": int(m[2]), "quoteId": args[1]}]
+    return []
+
+
+def _recycle_outcome(args, lines, body_id):
+    operation = args[0]
+    record = {"type": "MC_ARENA_ECONOMY", "action": operation}
+    slot = recycle_slot(*args[1:3]) if operation == "quote" and len(args) in (3, 4) else None
+    if slot:
+        record.update(scope=args[1], slot=int(args[2]))
+    count = sum(line.startswith("MC_ARENA_ECONOMY ") for line in lines)
+    if count:
+        rows = list(_records(lines, "MC_ARENA_ECONOMY"))
+        # ArenaEconomy issues its own UUID, shared by all rows on one page.
+        # The Numen request ID is a different value and is checked separately.
+        if (len(rows) != count or not isinstance(rows[0].get("requestId"), str)
+                or not QUOTE_ID.fullmatch(rows[0]["requestId"])
+                or any(row.get("requestId") != rows[0]["requestId"] or type(row.get("pending")) is not bool
+                       or any(k in row and (not body_id or row[k] != body_id) for k in ("actorUuid", "playerUuid", "ownerUuid"))
+                       for row in rows)
+                or any(s.startswith(("[", "【回收成功】", "【回收报价】", "【装备回收】")) for s in lines)):
+            return None
+        record["serverRequestId"] = rows[0]["requestId"]
+    else:
+        rows = _recycle_text(lines, operation, args)
+    if not rows:
+        return None
+    last = rows[-1]
+    if len(rows) == 1 and (last.get("action") == operation
+                           or (operation == "list" and last.get("action") == "recycle_list")):
+        reason = last.get("reason")
+        if last.get("success") is False and isinstance(reason, str):
+            if operation == "sell" and "quoteId" in last and args[1:] != [last["quoteId"]]:
+                return None
+            if operation == "quote" and ("slot" in last or "source" in last) and (
+                    not slot or recycle_slot(last.get("source"), last.get("slot")) != slot):
+                return None
+            if reason in RECYCLE_PENDING:
+                return "unknown", reason, record
+            if reason in RECYCLE_DENIALS[operation] | {"observer_read_only", "invalid_argument"} and not last.get("pending"):
+                return "rejected", reason, record
+    if any(r.get("success") is not True or r.get("pending") or (count and r.get("reason") != "ok") for r in rows):
+        return None
+    if operation == "list":
+        total = last.get("total")
+        page = int(args[1]) if len(args) == 2 else 1
+        if (len(args) > 2 or not 1 <= page <= 48 or last.get("action") != "recycle_list_end"
+                or type(total) is not int or not 0 <= total <= 576 or last.get("page") != page
+                or last.get("pages") != max(1, (total + 11) // 12)):
+            return None
+        slots = [recycle_slot(r.get("source"), r.get("slot")) for r in rows[:-1] if r.get("action") == "recycle_list"]
+        if (None in slots or len(set(slots)) != len(rows) - 1
+                or len(slots) != min(12, max(0, total - 12 * (page - 1)))):
+            return None
+        record.update(total=total, page=page, eligibleSlots=slots)
+        return "completed", "recycle_listed" if total else "recycle_empty", record
+    quantity, quote = last.get("quantity"), last.get("quoteId")
+    if (len(rows) != 1 or last.get("action") != operation or not isinstance(quote, str)
+            or not QUOTE_ID.fullmatch(quote) or type(quantity) is not int or quantity <= 0):
+        return None
+    if (operation == "quote" and slot and recycle_slot(last.get("source"), last.get("slot")) == slot
+            and (len(args) == 3 or int(args[3]) == quantity)
+            and type(last.get("price")) is int and last["price"] > 0):
+        return "completed", "recycle_quoted", {**record, "quoteId": quote, "quantity": quantity,
+                                               "price": last["price"], "sold": False}
+    if (operation == "sell" and args[1:] == [quote] and type(last.get("earned")) is int and last["earned"] > 0):
+        return "completed", "recycle_sold", {**record, "quoteId": quote, "quantity": quantity,
+                                            "earned": last["earned"], "sold": True}
+    return None
+
+
+def _recycle_receipt(action, receipt, args, body_id):
+    native = receipt.data if isinstance(receipt.data, dict) else {}
+    rid = action.request_id
+    matched = (receipt.request_id == rid and receipt.verb == "command" and native.get("id", rid) == rid
+               and native.get("reason") != "native_execution_interrupted")
+    if matched and receipt.status != "completed":
+        return receipt
+    outcome = None
+    lines = []
+    if matched and receipt.terminal:
+        try:
+            text = receipt.text
+            if "message" in native:
+                payload = json.loads(native["message"])
+                text = payload["message"] if payload.get("success") is True else ""
+            echo = 'numen_command_receipt = {command = "'
+            head = text.partition("stdout:\n")[0]
+            if head.count(echo) == 1 and echo + action.args["line"].strip() + '",' in head:
+                lines = [s for s in _stdout(text) if s]
+                outcome = _recycle_outcome(args, lines, body_id)
+        except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+            pass
+    status, reason, record = outcome or ("unknown", "recycle_effect_unconfirmed",
+                                         {"type": "MC_ARENA_ECONOMY", "action": args[0]})
+    data = {"kind": "gameplay_command", "reason": reason, "receipt": record}
+    text = "\n".join(lines)
+    if outcome and any(s.startswith("MC_ARENA_ECONOMY ") for s in lines):
+        # Do not feed serialized inventory blobs into the next model turn.
+        compact = []
+        for row in _records(lines, "MC_ARENA_ECONOMY"):
+            if isinstance(row.get("item"), dict):
+                row["item"].pop("serializedItemBase64", None)
+            compact.append("MC_ARENA_ECONOMY " + json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+        text = "\n".join(compact)
+    if status == "unknown":
+        text = "回收结果待核实，只查原请求，不要重复报价或出售。"
+        data.update(next_safe_read="numen_result", next_safe_args={"requestId": rid})
+    elif reason == "recycle_empty":
+        text = "当前背包和个人箱没有可回收装备。停止报价和重复查表，改做另一项在办任务。"
+        data.update(next_safe_command=RECYCLE_NEXT)
+    elif reason == "not_recyclable_or_protected":
+        text = "此槽物品受保护或不可回收。不要改数量反复报价，保留物品，换一个任务。"
+        data.update(next_safe_command=RECYCLE_NEXT)
+    elif reason == "usage_sell_quote_id":
+        text = "未出售。sell 只接受一张已核实的报价 ID，不能用物品名和数量。先从可回收列表选择装备报价。"
+        data.update(next_safe_command="/mycli trade recycle list")
+    elif status == "rejected":
+        data.update(next_safe_command="/mycli trade recycle list")
+    return ActionReceipt(request_id=rid, verb="command", status=status, terminal=status != "unknown",
+                         text=text, execution_id=receipt.execution_id if matched else None, data=data)
 
 
 def _records(lines: list[str], tag: str):
@@ -374,6 +531,8 @@ def gameplay_receipt(action: BodyAction, receipt: ActionReceipt, body_id=None) -
     even when Numen successfully ran the player command. The original
     body request still owns any eventual receipt.
     """
+    if action.verb == "command" and (recycle := recycle_args(action.args.get("line", ""))):
+        return _recycle_receipt(action, receipt, recycle, body_id)
     if team_travel(action):
         data = receipt.data if isinstance(receipt.data, dict) else {}
         if (receipt.request_id != action.request_id or data.get("id", action.request_id) != action.request_id
@@ -417,6 +576,10 @@ def gameplay_receipt(action: BodyAction, receipt: ActionReceipt, body_id=None) -
 def command_display(action: BodyAction, view: dict, body_id=None) -> dict:
     """Show the command output once. The journal retains the native transcript."""
     data = view.get("data")
+    if (action.verb == "command" and view.get("status") == "completed"
+            and not (isinstance(data, dict) and data.get("kind") == "gameplay_command")
+            and recycle_args(action.args.get("line", ""))):
+        return gameplay_receipt(action, ActionReceipt.model_validate(view), body_id).model_dump(mode="json")
     if (action.verb != "command" or view.get("status") != "completed" or not isinstance(data, dict)
             or data.keys() - {"id", "state", "message"} or data.get("id") != action.request_id):
         return view

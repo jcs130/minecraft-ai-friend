@@ -11,6 +11,19 @@ const worldKey = (v: unknown): v is string => typeof v === 'string' && /^[a-z0-9
 const requestId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]{8,48}$/.test(v);
 const coordinate = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && Math.abs(v) <= 30_000_000;
 
+// Only a verified empty list is a repeatable read. Quotes replace previous
+// offers on the server, and failures must keep Cortico's failed-tool semantics.
+export function emptyRecycleList(op:Row,r:Row) {
+  const line=record(op.args)?.line, data=record(r.data), receipt=record(data?.receipt);
+  return op.op==='act' && op.verb==='command' && typeof line==='string'
+    && /^\/mycli trade recycle list(?: 1)?(?: --json)?$/.test(line)
+    && requestId(op.request_id) && r.request_id===op.request_id && r.verb==='command'
+    && r.status==='completed' && r.terminal===true && !r.dispatch_skipped
+    && data?.kind==='gameplay_command' && data.reason==='recycle_empty'
+    && receipt?.type==='MC_ARENA_ECONOMY' && receipt.action==='list' && receipt.total===0
+    && Array.isArray(receipt.eligibleSlots) && !receipt.eligibleSlots.length;
+}
+
 interface Sequence {
   id: string;
   accepted: boolean;
@@ -109,6 +122,9 @@ export class NumenTurnPoll {
       return;
     }
     if (op.op === 'status') return this.status(r, started, now);
+    if (emptyRecycleList(op,r)) {
+      return {repeatReadKey:sha256(JSON.stringify([this.run,this.body,'recycle_empty']))};
+    }
     if (op.op === 'act' && op.verb === 'native' && op.name === 'survey') {
       const s = record(record(r.data)?.survey), args = record(op.args);
       if (!requestId(op.request_id) || op.request_id !== r.request_id || r.status !== 'completed'
