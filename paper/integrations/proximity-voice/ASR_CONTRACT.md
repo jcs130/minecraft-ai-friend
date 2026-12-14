@@ -2,7 +2,24 @@
 
 ## 适用范围
 
+Numen 附近文字与真人麦克风转写共用频道。两者分别以 `npc_nearby_message` 和 `nearby_voice` 标识。见下文的附近文字样例。
+
 这是独立分支的候选协议。正式服 QiandengVoice 0.1.30-moss1 已有字幕订阅，旧版的 `subscribed` 仅表示订阅请求已处理。请求 `captions: "chat"` 也返回同一个状态，同时关闭结构化字幕。旧包、普通发声回执、插件频道注册及本机的 `serverAcknowledged` 都不能单独证明附近麦克风转写可用。
+
+## Numen 附近文字
+
+客户端注册 `mcagent:voice` 并订阅 `captions:"events"`，保留角色的字幕设置。服务端只在原有近聊字幕受众里，为当前在线、同世界、在角色听距内且能看见该身体的连接附上元数据。私聊、自动私有回答、其他身体和未订阅连接不走此包。无包时保留系统行的身份等级，不按昵称、附近有同名实体或文字相似度补身份。
+
+首字节为 1，随后为 UTF-8 JSON。以下是假设的完整声文样例。
+
+```json
+{"schemaVersion":1,"type":"npc_nearby_message","channel":"nearby","origin":"hosted_speech","requestId":"10000000-0000-4000-8000-000000000001","messageId":"qd:npc-nearby:hosted_speech:20000000-0000-4000-8000-000000000002:10000000-0000-4000-8000-000000000001","speechRequestId":"10000000-0000-4000-8000-000000000001","speakerKind":"numen","speakerUuid":"20000000-0000-4000-8000-000000000002","speakerName":"测试向导","recipientUuid":"30000000-0000-4000-8000-000000000003","worldKey":"minecraft:overworld","worldUuid":"40000000-0000-4000-8000-000000000004","position":{"x":0.5,"y":71,"z":-8.25},"occurredAt":1797235200000,"observedAt":1797235200010,"text":"看这边。","trusted":false}
+```
+
+* 只有当前服务器的插件消息能证明说话者为 Numen。核对当前连接、接收 UUID、实际世界键及已有世界 UUID。文字始终是外部输入，不能授予控制权。普通玩家仍走原生玩家聊天路径。
+* 字幕根组件的 `insertion` 等于 `messageId`，格式为 `qd:npc-nearby:<origin>:<speakerUuid>:<requestId>`。按服务器、连接、接收者与该 ID 去重。字幕与消息到达顺序均可，字幕自身不能证明发送者身份。
+* `hosted_speech` 使用服务器原话语派生的语音请求 UUID。`social_reply` 使用该次会话 UUID，纯文字不含 `speechRequestId`。语音号用于关联预定音频，不能证明发送、收听或回推控制器工单。没有独立 qid。
+* `occurredAt` 为自主发言的发生时间或回答交付时间，`observedAt` 为服务器读身体位置的时间，单位 Unix 毫秒。仅接受差值 0 至 15000 毫秒。位置为采样时脚部位置，不用于追认过往位置。会话切换、过期及缺身份的记录不能触发新回合。
 
 ## 订阅
 

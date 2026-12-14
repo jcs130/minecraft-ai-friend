@@ -558,7 +558,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(!NpcDialoguePolicy.fresh(occurredAt,System.currentTimeMillis()))return "{\"state\":\"skipped\",\"reason\":\"stale_speech\"}";
         NpcDialoguePolicy.text(text);
         npcs.said(actor,original,text,occurredAt);
-        npcs.nearbySpokenText(player,profile,request,text);
+        npcs.nearbySpokenText(player,profile,request,text,occurredAt);
         submitText(player,request,text,profile.voice(),profile.range());
         return "{\"state\":\"submitted\",\"requestId\":\""+request+"\",\"actualHearingVerified\":false}";
     }
@@ -990,6 +990,35 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         if(state.equals("playing"))return;
         p.sendMessage("[语音] "+state+(reason.isEmpty()?"":"（"+reason+"）"+VoiceDiagnostics.hint(reason))+"。查询：/voice status "+request);
     }
+    void nearbyCaption(Player recipient, Entity source, NpcDialoguePolicy.Profile profile, UUID request,
+                       boolean social, boolean speech, String text, long occurredAt) {
+        // The callers have already admitted exactly this recipient. Metadata
+        // additionally requires an opted-in current session and line of sight.
+        NpcNearbyMessage message = null;
+        try {
+            UUID listener = recipient.getUniqueId();
+            if ("numen".equals(profile.kind()) && eventCaptions.contains(listener)
+                    && recipient.getListeningPluginChannels().contains(CHANNEL)
+                    && Bukkit.getPlayer(listener) == recipient && wantsCaptions(recipient)
+                    && !npcs.configured(listener) && npcs.live(profile.id()) == source) {
+                message = NpcNearbyMessage.sample(recipient, source, profile, request, social, speech, text,
+                        occurredAt, System.currentTimeMillis());
+            }
+        } catch (RuntimeException unavailable) {
+            getLogger().fine("NPC nearby metadata unavailable for request " + request);
+        }
+        if (message == null) {
+            recipient.sendMessage("[附近] " + profile.display() + "：" + text);
+            return;
+        }
+        recipient.sendMessage(message.caption());
+        try {
+            if (Bukkit.getPlayer(message.recipientUuid()) == recipient) send(recipient, message.payload());
+        } catch (RuntimeException unavailable) {
+            getLogger().fine("NPC nearby packet unavailable for request " + request);
+        }
+    }
+
     void sendNpcPrivateReply(Player recipient, NpcPrivateReply reply) {
         if (!recipient.getUniqueId().equals(reply.recipientUuid()) || Bukkit.getPlayer(reply.recipientUuid()) != recipient
                 || !recipient.getListeningPluginChannels().contains(CHANNEL)) return;

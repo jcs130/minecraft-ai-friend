@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from agent_mc_harness.body.hosted_mcp import HostedMcpPort
+from fenced_walk import CorticoHostedPort as HostedMcpPort, UnresolvedColumns, walk_occupancy
 from agent_mc_harness.body.numen import measured_attack, measured_inventory
 from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.models import BodyAction, Scope
@@ -146,6 +146,7 @@ async def serve(file):
             actions_in_flight.discard(task)
 
     attempts = GoalAttempts(journal, body_id)
+    columns = UnresolvedColumns(journal, body_id)
     progression = ProgressGate(journal, body_id)
     skills = SkillSequence(body, journal, body_id, control, in_flight, send, attempts=attempts)
 
@@ -296,8 +297,15 @@ async def serve(file):
                 else:
                     body.restore_request(structured_command(action))
                     result = gameplay_receipt(action, await body.result(rid), body_id)
+                # Restoring a request in a fresh adapter can return an empty
+                # unknown. Do not overwrite a durable walk fingerprint with it.
+                if (action.name == DIRECT_WALK and original and original.status == result.status == "unknown"
+                        and original.data and not result.data):
+                    result = original
                 result = settle_once(result, team=team_travel(action))
-            return receipt_view(action, result)
+                occupancy = await walk_occupancy(body.port, action, result)
+            view = receipt_view(action, result)
+            return {**view, "walkOccupancy": occupancy} if occupancy and control.state() == "ready" else view
         if op != "act":
             raise ValueError("unknown_operation")
         verb = message.get("verb")
@@ -471,7 +479,14 @@ async def serve(file):
                 return receipt_view(action, skipped)
         else:
             speech.interrupt()
+        column = action.name == DIRECT_WALK and action.args.get("column") is True
+        if column and (blocked := columns.conflict(action.args)):
+            return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
+                    "reason": "original_action_still_unverified", "retry_allowed": False,
+                    "original_request_id": blocked, "next_safe_read": "numen_result"}
         journal.begin(body_id, action)
+        if column:
+            columns.pending.add(rid)
         if scope:
             speech.remember(action, scope, arrived)
         if goal is not None:

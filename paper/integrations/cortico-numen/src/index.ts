@@ -296,7 +296,7 @@ class NumenWorld implements World {
             const sequence = wire.result as Row | undefined;
             return sequence
               ? {text: JSON.stringify(sequence), ...(wire.pollSignals as TurnPollSignals | undefined), ...(['failed', 'rejected', 'unknown'].includes(String(sequence.status)) ? {failed: true as const} : {})}
-              : {text: JSON.stringify({status: wire.error && wire.error !== 'body_request_failed' ? 'rejected' : 'unknown',
+              : {text: JSON.stringify({status: details.op==='skill_submit' && wire.error && wire.error !== 'body_request_failed' ? 'rejected' : 'unknown',
                   reason: wire.error ?? 'bridge_response_unavailable_query_numen_queue', request_id: details.request_id}), failed: true};
           } catch (error) {
             return {text: error instanceof Error ? error.message : 'Skill request rejected.', failed: true};
@@ -338,7 +338,7 @@ class NumenWorld implements World {
         const result = wire.result as Row | undefined;
         if (!result) {
           return {failed: true, text: JSON.stringify({
-            status: wire.error && wire.error !== 'body_request_failed' ? 'failed' : 'unknown', reason: wire.error ?? 'bridge_response_unavailable',
+            status: verb!=='result' && wire.error && wire.error !== 'body_request_failed' ? 'failed' : 'unknown', reason: wire.error ?? 'bridge_response_unavailable',
             request_id: details.request_id, conversationId: details.conversation_id, retry_allowed: false,
           })};
         }
@@ -364,7 +364,9 @@ class NumenWorld implements World {
         if (observer && observer === this.recovery) {
           try {
             row.pollSignals=observer.polls.receipt(input,row.result);
-            observer.receipt(input,row.result ?? (row.error && row.error!=='body_request_failed' ?
+            // Failure to look up an original ID is not a rejection of the write.
+            const lookup=input.op==='result' || input.op==='skill_status';
+            observer.receipt(input,row.result ?? (!lookup && row.error && row.error!=='body_request_failed' ?
               {request_id:input.request_id,status:'rejected',terminal:true} : undefined));
             row.result=observer.vertical.receipt(input,row.result);
           } catch {

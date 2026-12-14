@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { NumenTurnPoll, emptyRecycleList } from './turn-poll.ts';
 import { NumenVerticalRoute } from './vertical-route.ts';
 import { ActionMonitor, type ProgressSignal } from 'agent-mc-world/autonomy';
@@ -15,6 +16,21 @@ const guidance = {
 const terminal=new Set(['completed','failed','blocked_by_safety','rejected','cancelled','expired']);
 const digest = (s:string) => createHash('sha256').update(s).digest('hex');
 
+// Match the direct bridge schema. A goto step, a 3-D waypoint or a move
+// with extra arguments cannot inherit the two-block column arrival rule.
+function directColumn(op:Row) {
+  if (op.op!=='act' || op.verb!=='move' || op.name!==undefined || op.steps!==undefined ||
+      typeof op.request_id!=='string' || !/^[\w-]{8,48}$/.test(op.request_id)) return;
+  const args=op.args as Row | undefined;
+  if (!args || args.column!==true || Object.keys(args).length!==4) return;
+  const {x,z,dimension}=args;
+  if (typeof x!=='number' || typeof z!=='number' || !Number.isSafeInteger(x) || !Number.isSafeInteger(z) ||
+      Math.max(Math.abs(x),Math.abs(z))>30_000_000 || typeof dimension!=='string' ||
+      dimension.length>128 || !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(dimension)) return;
+  return {x,z,dimension,column:true};
+}
+type Column = NonNullable<ReturnType<typeof directColumn>>;
+
 /** One controller per attachment. Only the host may schedule an inference. */
 export class NumenRecovery {
   readonly polls=new NumenTurnPoll();
@@ -27,6 +43,9 @@ export class NumenRecovery {
   // automatic readback budget. A stale watch must not own a live job slot.
   private readonly uncertain=new Map<string,string[]>();
   private readonly parked=new Set<string>();
+  private body?:string;
+  private readonly columns=new Map<string,{target:Column;released:boolean;latest?:symbol}>();
+  private readonly lookups=new WeakMap<Row,symbol>();
   private actions(op:Row):string[] {
     const names=op.op==='skill_submit' && Array.isArray(op.steps) ? op.steps.map(s=>s?.skill) :
       op.op==='act' ? [op.verb==='native'?op.name:op.verb] : [];
@@ -35,12 +54,22 @@ export class NumenRecovery {
 
   conflict(op:Row) {
     const actions=this.actions(op);
+    const next=directColumn(op);
     for(const [id,held] of this.uncertain) {
       // A timed-out merchant menu can still be running in the native body.
       // Let original result reads and explicit stops through. While probing,
       // don't send fresh work into a busy Lua call.
       if (held.includes('trade') && this.monitor.has(id) && id!==op.request_id
           && actions.length && op.verb!=='stop') return id;
+      if (held.includes('move') && actions.includes('move')) {
+        const walk=this.columns.get(id);
+        // Do not spend the last slot on an untrackable write, or waive
+        // another unresolved movement when a previous walk was stopped.
+        if (this.active && walk?.released && next && id!==op.request_id && this.uncertain.size<64 &&
+            next.dimension===walk.target.dimension &&
+            Math.max(Math.abs(next.x-walk.target.x),Math.abs(next.z-walk.target.z))>4) continue;
+        return id;
+      }
       if(id!==op.request_id && actions.some(action=>held.includes(action))) return id;
     }
   }
@@ -51,7 +80,44 @@ export class NumenRecovery {
   }
   private get session() { return this.activities.session; }
 
-  bind(body:unknown) { this.polls.bind(body); }
+  bind(body:unknown) {
+    // Rebinding never transfers stop evidence. Within the same body a
+    // fresh result can prove the same target again, even after retirement.
+    this.epochReadback++;
+    if (this.body && body===this.body) {
+      for (const walk of this.columns.values()) {
+        walk.released=false;
+        walk.latest=undefined;
+      }
+    } else this.columns.clear();
+    this.body=typeof body==='string' && body.trim() ? body : undefined;
+    this.polls.bind(body);
+  }
+
+  private beginLookup(id:string) {
+    const token=Symbol();
+    const walk=this.columns.get(id);
+    if (walk) walk.latest=token;
+    return token;
+  }
+
+  // Only a result lookup can separate occupancy from effects. Never read
+  // the action response, native data, event text or a skill queue as proof.
+  private stoppedColumn(id:string,r:Row | undefined,token:symbol) {
+    const walk=this.columns.get(id);
+    if (!walk || walk.latest!==token) return false;
+    walk.released=false;
+    const held=this.uncertain.get(id);
+    if (!this.active || held?.length!==1 || held[0]!=='move' ||
+        r?.request_id!==id || r.dispatch_skipped===true || r.status!=='unknown' ||
+        r.terminal!==false || r.retry_allowed!==false || (r.verb!==undefined && r.verb!=='move')) return false;
+    const proof=r.walkOccupancy as Row | undefined;
+    if (proof?.requestId!==id || proof.state!=='released' || proof.reason!=='confirmed_stop' ||
+        proof.effects!=='unknown' || !isDeepStrictEqual(proof.target,walk.target)) return false;
+    this.park(id,'move');
+    walk.released=true;
+    return true;
+  }
 
   /** Host owns the wake source. Sample only after a full quiet period and
    * revalidate ownership and the native queue before rendering each wake. */
@@ -70,9 +136,17 @@ export class NumenRecovery {
       const query=this.monitor.take(now);
       if (query) {
         const generation=this.epochReadback;
+        const token=this.beginLookup(query.id);
         const receipt=await read(query.id).catch(()=>undefined) as Row | undefined;
         if (!this.active || generation!==this.epochReadback || !this.monitor.has(query.id)) return;
-        if (receipt?.request_id===query.id && receipt.terminal===true && terminal.has(String(receipt.status))) {
+        if (this.stoppedColumn(query.id,receipt,token)) {
+          this.host.pushDeferred({
+            type:'numen.recovery',origin:'internal',senderKey:'numen',
+            meta:{stage:'walk_released',requestId:query.id},
+            render:()=>this.active && generation===this.epochReadback && this.columns.get(query.id)?.released
+              ? '原步行 '+query.id+' 已确认停步，实际效果仍未知，不得重发。可按需选择同世界、不与原范围重合的新水平目标。' : null,
+          },{trigger:'piggyback'});
+        } else if (receipt && this.isTerminal(query.id,receipt)) {
           if (!this.settled(query.id,receipt)) return;
           // Expose only the exact terminal status. Native detail remains in
           // numen_result, including any untrusted server text.
@@ -87,7 +161,7 @@ export class NumenRecovery {
           this.host.pushDeferred({
             type:'numen.recovery',origin:'internal',senderKey:'numen',
             meta:{stage:'reconcile',requestId:query.id},
-            render:()=>this.active && generation===this.epochReadback && this.uncertain.has(query.id)
+            render:()=>this.active && generation===this.epochReadback && this.uncertain.has(query.id) && !this.columns.get(query.id)?.released
               ? '身体请求 '+query.id+' 尚无终态，停止自动查询。仅用 numen_result 核对原编号，不得重发。' : null,
           },{trigger:'flush'});
         }
@@ -118,6 +192,7 @@ export class NumenRecovery {
   private suspend() {
     this.interrupt();
     this.epochReadback++;
+    this.columns.clear();
     this.polls.reset();
     this.monitor.reset();
     this.session.hold();
@@ -134,7 +209,14 @@ export class NumenRecovery {
     if (['abandon','放弃'].includes(words[2]) && (!key || words[3]==='--json')) return 'verify_exact_active_contract';
   }
 
+  private isTerminal(id:string,r:Row) {
+    return r.request_id===id && r.dispatch_skipped!==true && r.terminal===true &&
+      typeof r.status==='string' && terminal.has(r.status) &&
+      (!this.columns.has(id) || r.verb===undefined || r.verb==='move');
+  }
+
   private settled(id:string,r:Row) {
+    this.columns.delete(id);
     this.parked.delete(id);
     const kind=this.monitor.finish(id);
     if (this.uncertain.delete(id)) this.session.resolve(id);
@@ -171,7 +253,8 @@ export class NumenRecovery {
     if (!this.active || typeof id!=='string' || r.request_id!==id || r.dispatch_skipped===true) return;
     const now=Date.now();
     if (op.op==='result' || op.op==='skill_status') {
-      if (r.terminal===true && terminal.has(String(r.status))) this.settled(id,r);
+      if (op.op==='skill_status' && this.columns.has(id)) return;
+      if (this.isTerminal(id,r)) this.settled(id,r);
       return;
     }
     if (op.op==='act' && op.verb==='native' && op.name==='trade'
@@ -263,6 +346,8 @@ export class NumenRecovery {
 
   submitted(op:Row) {
     this.polls.submitted(op);
+    if (this.active && op.op==='result' && typeof op.request_id==='string')
+      this.lookups.set(op,this.beginLookup(op.request_id));
     if (!this.active || op.op!=='skill_submit' || typeof op.request_id!=='string' ||
         !/^[A-Za-z0-9_-]{8,48}$/.test(op.request_id) || !Array.isArray(op.steps) ||
         !op.steps.length || op.steps.length>6 || this.sequences.size>=16 || this.sequences.has(op.request_id)) return;
@@ -321,6 +406,22 @@ export class NumenRecovery {
 
   receipt(op:Row, raw:unknown) {
     const r=raw as Row | undefined;
+    const id=op.request_id;
+    if (this.active && typeof id==='string') {
+      if (op.op==='result') {
+        this.stoppedColumn(id,r,this.lookups.get(op) ?? this.beginLookup(id));
+        this.lookups.delete(op);
+      }
+      const target=directColumn(op);
+      if (target && !this.sequences.has(id) && !this.uncertain.has(id) && !this.monitor.has(id) &&
+          this.uncertain.size<64 && (!r || (r.request_id===id && r.dispatch_skipped!==true &&
+            (r.verb===undefined || r.verb==='move') &&
+            (r.status==='unknown' || (r.status==='accepted' && r.terminal===false))))) {
+        this.columns.set(id,{target,released:false});
+        // Keep a newly admitted column locked until its own result arrives.
+        if (r?.status==='accepted') this.uncertain.set(id,['move']);
+      }
+    }
     if (op.op==='skill_submit' && typeof op.request_id==='string' &&
         (!r || r.request_id!==op.request_id || !['accepted','running','pending'].includes(String(r.status)) && r.terminal!==true)) {
       if (this.sequences.delete(op.request_id) && (!r || (r.request_id===op.request_id && r.status==='unknown')))

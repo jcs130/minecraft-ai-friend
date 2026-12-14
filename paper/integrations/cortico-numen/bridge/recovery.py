@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from agent_mc_harness.body.hosted_mcp import HostedMcpPort
+from fenced_walk import CorticoHostedPort as HostedMcpPort
 
 TRANSPORT_RECOVERING = "transport_recovering"
 

@@ -363,13 +363,20 @@ final class NpcSocial {
                     source.player().sendMessage(privateReply.caption(profile.display()));
                     plugin.sendNpcPrivateReply(source.player(), privateReply);
                     submitted.addProperty("messageId", privateReply.messageId());
-                } else if(caption){source.player().sendMessage(line);plugin.hostedNpcBubble(profile,source.player(),reply);}
+                } else if(caption){
+                    if (privateDialogue) source.player().sendMessage(line);
+                    else plugin.nearbyCaption(source.player(), body, profile, request, true, !"text".equals(mode), reply, deliveredAt);
+                    plugin.hostedNpcBubble(profile,source.player(),reply);
+                }
                 Map<UUID,Player> heard=new HashMap<>();
                 heard.put(source.player().getUniqueId(),source.player());
                 if(!privateDialogue) for (Player nearby : body.getWorld().getPlayers()) {
                     if (nearby!=source.player() && (source.audience()==null||source.audience().stream().anyMatch(captured->captured==nearby))
                             && residents.hears(nearby, body, profile)){
-                        if(caption){nearby.sendMessage(line);plugin.hostedNpcBubble(profile,nearby,reply);}
+                        if(caption){
+                            plugin.nearbyCaption(nearby, body, profile, request, true, !"text".equals(mode), reply, deliveredAt);
+                            plugin.hostedNpcBubble(profile,nearby,reply);
+                        }
                         heard.put(nearby.getUniqueId(),nearby);
                     }
                 }

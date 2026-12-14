@@ -422,11 +422,11 @@ final class NpcConversations implements Listener {
                 ("villager-nearby-tts\0"+voice+"\0"+text).getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
         catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
     }
-    void nearbySpokenText(Player source,NpcDialoguePolicy.Profile profile,UUID request,String text){
+    void nearbySpokenText(Player source,NpcDialoguePolicy.Profile profile,UUID request,String text,long occurredAt){
         for(Player listener:source.getWorld().getPlayers()){
             if(configured(listener.getUniqueId()) || !hears(listener,source,profile) || !plugin.wantsCaptions(listener))continue;
             if(delivered.add(listener.getUniqueId(),source.getUniqueId(),"speech_"+request,System.currentTimeMillis())) {
-                listener.sendMessage("[附近] "+profile.display()+"："+text);
+                plugin.nearbyCaption(listener, source, profile, request, false, true, text, occurredAt);
                 plugin.hostedNpcBubble(profile,listener,text);
             }
         }
