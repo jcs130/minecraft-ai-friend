@@ -10,6 +10,8 @@
 
 ## 新世界 · 灯河驿路
 
+主世界野外苦力怕炸出的坑在 **10 分钟** 后开始修复。保留玩家已经补过的格子，人在坑里时暂缓。手挖和 TNT 不自动恢复。主城和特色副本仍防炸。详见[爆炸恢复实测](reports/REPAIRS.md)与[地标范围及入口核验](reports/LANDMARKS.md)。
+
 新服采用 [三座城镇和地下城](frontier/README.md) 的生存世界。进入后用 `/trail` 查路，或下载[交互导览](frontier/guide.html)离线打开。栖灯插件与 BetonQuest、Simple Voice Chat 及两个世界数据包一同启用。当前公开实例的店主与居民使用本地对话和可选提示音。P1 茶摊的单伙伴绑定仍需管理员配置，未分配给首位登录者。成长系统仍缺常驻角色控制器。
 
 新世界复验见[生成与遭遇](reports/FRONTIER.md)、[店主与交易](reports/SHOPS.md)和[运行检查](reports/INSTANCE.md)。独立验收只需运行回环脚本。仅实际部署时阅读 [Windows 常驻管理](frontier/ops/README.md)。

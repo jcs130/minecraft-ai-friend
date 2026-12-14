@@ -10,7 +10,7 @@
 
 | 对应检查 | 复验命令 | 应独立核对 |
 |---|---|---|
-| 野外爆炸修复 | `python -B commons/replay.py --accept-eula` | [修复规则](frontier/README.md) · 测试缩短为 4 秒，常驻 600 秒。观察野外坑、主城防炸、空箱、掉落、玩家补砖、占位暂缓及重启续修 |
+| 野外爆炸修复 | `python -B commons/replay.py --accept-eula` | [实测与上线记录](reports/REPAIRS.md) · 测试缩短为 4 秒，常驻 600 秒。观察野外坑、主城防炸、空箱、掉落、玩家补砖、占位暂缓及重启续修 |
 | 城务与建筑保护 | `python -B commons/replay.py --accept-eula` | [城务实测](reports/COMMONS.md)和[地标实测](reports/LANDMARKS.md) · 私聊、同意传送、3/5/8 个家、背包、三镇交易与居民重启。另核对主城、神龛保护，矿洞与矿井可挖，起始与城外地宫门柱提示、穿门和范围外同材质拆建 |
 | 独立账号 | `python -B access/replay.py --accept-eula` | [实测](reports/ACCESS.md) · 10 插件同服、注册、同地址双账号、未登录指令与语音权限、错误登录、重启和缺包拒绝 |
 | 生存世界 | `python -B frontier/replay.py --accept-eula` | [实测](reports/FRONTIER.md) · 全新世界、双数据包、24 条室内路线、22 段道路、特产补货、三组首领和夜袭、重启后不复制 |
