@@ -31,6 +31,20 @@ function directColumn(op:Row) {
 }
 type Column = NonNullable<ReturnType<typeof directColumn>>;
 
+// Only for comparing the horizontal footprint. Keep the original 3-D
+// destination, walking policy and arrival check in the skill sequence.
+function walkingWaypoint(op:Row) {
+  if (op.op!=='skill_submit' || Object.keys(op).length!==3 || typeof op.request_id!=='string' ||
+      !/^[\w-]{8,48}$/.test(op.request_id) || !Array.isArray(op.steps) || op.steps.length!==1) return;
+  const step=op.steps[0];
+  if (step?.skill!=='goto' || step.walkOnly!==true || !Array.isArray(step.at) || step.at.length!==3 ||
+      !step.at.every((v:unknown)=>typeof v==='number' && Number.isSafeInteger(v) && Math.abs(v)<=30_000_000) ||
+      Object.keys(step).some(k=>!['skill','at','walkOnly','dimension'].includes(k)) ||
+      ('dimension' in step && (typeof step.dimension!=='string' || step.dimension.length>128 ||
+        !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(step.dimension)))) return;
+  return {x:step.at[0],z:step.at[2],dimension:step.dimension};
+}
+
 // A recovery_check is the bridge's lease-scoped read, never a model/tool payload.
 // The shared SDK applies its freshness budget to the *native* sample time.
 type ReadySeat = SeatCheck & {idleWork:{bodyReady:true;sampledAtMs:number;worldKey:string}};
@@ -66,7 +80,7 @@ export class NumenRecovery {
 
   conflict(op:Row) {
     const actions=this.actions(op);
-    const next=directColumn(op);
+    const next=directColumn(op) ?? walkingWaypoint(op);
     for(const [id,held] of this.uncertain) {
       // A timed-out merchant menu can still be running in the native body.
       // Let original result reads and explicit stops through. While probing,
@@ -78,7 +92,7 @@ export class NumenRecovery {
         // Do not spend the last slot on an untrackable write, or waive
         // another unresolved movement when a previous walk was stopped.
         if (this.active && walk?.released && next && id!==op.request_id && this.uncertain.size<64 &&
-            next.dimension===(walk.currentWorldKey ?? walk.target.dimension) &&
+            (next.dimension===undefined || next.dimension===(walk.currentWorldKey ?? walk.target.dimension)) &&
             Math.max(Math.abs(next.x-walk.target.x),Math.abs(next.z-walk.target.z))>4) continue;
         return id;
       }
@@ -120,7 +134,7 @@ export class NumenRecovery {
 
   blockedAdvice(id:string) {
     const walk=this.columns.get(id);
-    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。仅可在当前世界选择与原坐标不重合的新水平目标，执行前会再次核对身体是否空闲。'};
+    if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。在当前世界选与原目标水平相隔超过4格的新位置，可用单步绝对坐标 goto 并指定 walkOnly:true。执行前会再次核对身体是否空闲。'};
     if (walk || this.parked.has(id)) return {nextCheck:'原单无终态。不要再循环查询或尝试派发。先整理已有记忆和计划，等待原生回执或控制状态变化。'};
     return {next_safe_read:'numen_result'};
   }

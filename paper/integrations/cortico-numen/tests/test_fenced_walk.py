@@ -383,6 +383,59 @@ class FencedWalk(IsolatedAsyncioTestCase):
         self.assertEqual(self.session.ops[-3:], [("facts", None), ("battlefield", None), ("facts", None)])
         self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
 
+    async def test_single_waypoint_checks_original_world_fence_and_pins_y(self):
+        import queue
+        await self.stop("pause_after")
+        frames, seen = [], []
+        current = "minecraft:overworld"
+        stream = queue.Queue()
+
+        class Control:
+            attached = False
+            def __init__(self, body, config, journal, active, emit):
+                self.emit = emit
+            def state(self): return "ready"
+            async def run(self, **kwargs):
+                self.emit({"control": "ready", "body": BODY})
+
+        async def submit(skills, rid, steps, can_submit):
+            seen.append((rid, steps, can_submit()))
+            return {"request_id": rid, "status": "accepted"}
+
+        def go(key, **extra):
+            step = dict(skill="goto", at=[-314, 68, -2], walkOnly=True)
+            return dict(op="skill_submit", request_id=key, steps=[step | extra])
+
+        sequence = [
+            go("before_lookup"), dict(op="result", request_id=RID),
+            go("too_close", at=[TARGET["x"] + 4, 90, TARGET["z"]]), go("rel_step", at=["~1", 68, 3]),
+            go("denied_world", dimension=WORLD), go("after_transfer"), go("while_busy"),
+            go("new_independent"),
+        ]
+
+        def emit(row):
+            frames.append(row)
+            if row.get("control") != "ready" and "id" not in row:
+                return
+            index = row.get("id", -1) + 1
+            self.change_level(WORLD if index == 5 else current)
+            self.session.extra_facts["workPending"] = index == 6
+            stream.put(json.dumps(dict(id=index, **sequence[index])) + "\n" if index < len(sequence) else "")
+
+        with (patch.object(hosted, "load_body", return_value=(self.cfg, self.journal, self.body)),
+              patch.object(hosted, "Control", Control), patch.object(hosted, "send", emit),
+              patch.object(hosted.SkillSequence, "submit_with_read_back", submit),
+              patch.object(hosted.sys, "stdin", SimpleNamespace(readline=lambda _: stream.get(timeout=3)))):
+            await hosted.serve(self.file)
+        data = {row["id"]: row["result"] for row in frames if "id" in row}
+        self.assertEqual(data[1]["walkOccupancy"]["currentWorldKey"], current)
+        for i in (0, 2, 3, 4, 5, 6):
+            self.assertEqual(data[i]["original_request_id"], RID)
+            self.assertTrue(data[i]["dispatch_skipped"])
+        self.assertEqual(seen, [("new_independent", [dict(skill="goto", walkOnly=True,
+                                                          at=[-314, 68, -2], dimension=current)], True)])
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+
     async def replay(self, current, quiet=False):
         # Timed host probes read only the original receipt. Replay two model
         # proposals through the real dispatch gate with an isolated actuator.

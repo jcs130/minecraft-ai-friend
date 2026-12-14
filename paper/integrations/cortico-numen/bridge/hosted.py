@@ -98,6 +98,23 @@ def load_body(file):
     )
 
 
+def single_waypoint(steps):
+    """Do not infer a footprint for relative, mutable or multi-step paths."""
+    if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
+        return None
+    step = steps[0]
+    at = step.get("at")
+    if (step.get("skill") != "goto" or step.get("walkOnly") is not True
+            or set(step) - {"skill", "at", "walkOnly", "dimension"}
+            or not isinstance(at, list) or len(at) != 3
+            or not all(type(v) is int and abs(v) <= 30_000_000 for v in at)):
+        return None
+    if "dimension" in step and (not isinstance(step["dimension"], str) or len(step["dimension"]) > 128
+                                or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", step["dimension"])):
+        return None
+    return step
+
+
 async def serve(file):
     config, journal, body = load_body(file)
     body_id = config["bodyId"]
@@ -106,9 +123,11 @@ async def serve(file):
     event_task = control_task = social_task = None
     actions_in_flight = set()
     columns = UnresolvedColumns(journal, body_id)
+    stopped_levels = {}
 
     def publish_control(frame):
         if frame.get("control") == "ready" and frame.get("body") == body_id:
+            stopped_levels.clear()
             frame = {**frame, "pendingColumns": columns.restore()}
         send(frame)
 
@@ -273,15 +292,46 @@ async def serve(file):
             if actions_in_flight and not skills.busy:
                 return {"request_id": rid, "status": "rejected", "reason": "body_busy"}
             steps = message.get("steps")
-            if saved_action(rid) is None and isinstance(steps, list):
+            saved = saved_action(rid)
+            waypoint = single_waypoint(steps)
+            pending = tuple(columns.outstanding()) if waypoint else ()
+            pinned = None
+            if saved is not None and saved.name == SEQUENCE and waypoint and "dimension" not in waypoint:
+                # An exact retry may omit the world that this bridge pinned on
+                # first submission. Reuse only the same stored request.
+                previous = single_waypoint(saved.args.get("steps"))
+                if previous and previous == dict(waypoint, dimension=previous.get("dimension")):
+                    steps = [previous]
+            if saved is None and isinstance(steps, list):
                 if blocked := craft_conflict(journal, body_id, rid, steps=steps):
                     return blocked
                 moves = any(isinstance(s, dict) and s.get("skill") == "goto" for s in steps)
-                if blocked := await unavailable_walk(rid, sequence=moves):
+                target = None
+                if pending:
+                    # Compare against *every* original column. The current level
+                    # must agree with the result read and an independent idle
+                    # sample. Never project the requested Y onto a column walk.
+                    world = stopped_levels.get(pending[0])
+                    if (world and waypoint.get("dimension", world) == world
+                            and all(stopped_levels.get(key) == world for key in pending)):
+                        x, _, z = waypoint["at"]
+                        target = dict(x=x, z=z, dimension=world, column=True)
+                        steps = [dict(waypoint, dimension=world)]
+                        pinned = (body.port, body.port.generation(), world)
+                if blocked := await unavailable_walk(rid, target=target, sequence=moves):
                     return blocked
+
+            def can_submit():
+                if pinned:
+                    port, generation, world = pinned
+                    if (port is not body.port or generation != port.generation() or not owns_social_body()
+                            or tuple(columns.outstanding()) != pending
+                            or any(stopped_levels.get(key) != world for key in pending)):
+                        return False
+                return not actions_in_flight or skills.busy
+
             speech.interrupt()
-            return await skills.submit_with_read_back(rid, message.get("steps"),
-                                                      can_submit=lambda: not actions_in_flight or skills.busy)
+            return await skills.submit_with_read_back(rid, steps, can_submit=can_submit)
         if op in {"social_reply", "social_result"}:
             if social is None:
                 return {"status": "rejected", "reason": "social_dialogue_not_configured", "terminal": True}
@@ -340,10 +390,12 @@ async def serve(file):
                         and action.args.get("column") is True):
                     # A matching old launch + two confirmed stops is not a
                     # terminal. Never round-trip it through journal.settle().
+                    stopped_levels.pop(rid, None)
                     occupancy = await columns.check_result(body.port, action, original)
                     if occupancy and owns_social_body() and journal.receipt(body_id, rid) == original:
+                        stopped_levels[rid] = occupancy.get("currentWorldKey", action.args["dimension"])
                         return {**receipt_view(action, original), "walkOccupancy": occupancy,
-                                "nextCheck": "原步行已停止，效果未知。不要重发或循环查单。可在当前世界选择与原坐标不重合的新水平目标。"}
+                                "nextCheck": "原步行已停止，效果未知。不要重发或循环查单。可在当前世界选择相隔超过4格的新位置，单步绝对坐标 goto 须指定 walkOnly:true。"}
                 if travel_target(action) is not None:
                     result = await read_travel(body, body_id, action)
                     return receipt_view(action, settle_once(result))
