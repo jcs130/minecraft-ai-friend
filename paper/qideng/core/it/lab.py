@@ -1,6 +1,7 @@
 """Loopback-only test runner. Each run owns a new world, stdin pipe and port."""
 import argparse
 import contextlib
+import json
 import os
 from pathlib import Path
 import queue
@@ -44,12 +45,17 @@ class Lab:
         for jar in plugins:
             shutil.copy(jar, self.home / "plugins")
         (self.home / "eula.txt").write_text("eula=true\n", "ascii")
+        names = ("QdTea", "QdOther", "QdGrowth", "QdVoice", "QdNear", "QdFar", "QdMute", "QdCity")
+        (self.home / "whitelist.json").write_text(json.dumps([
+            {"uuid": str(Client(0, name).uuid), "name": name} for name in names
+        ]), "ascii")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
         (self.home / "server.properties").write_text(f"""server-ip=127.0.0.1
 server-port={self.port}
 online-mode=false
+white-list=true
 enforce-secure-profile=false
 enable-rcon=false
 enable-query=false
@@ -63,6 +69,7 @@ view-distance=4
 simulation-distance=4
 level-name=lab
 level-type=minecraft:flat
+generator-settings={{"biome":"minecraft:plains","layers":[{{"block":"minecraft:bedrock","height":1}},{{"block":"minecraft:dirt","height":2}},{{"block":"minecraft:grass_block","height":1}}]}}
 level-seed=2603277
 generate-structures=false
 difficulty=peaceful
