@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import io
 import math
 from pathlib import Path
+import queue
 import re
 import struct
 import sys
@@ -10,7 +11,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "commons"))
 from checks import _inventory, _position, _watch
-from client import _readint, _varint
+from client import _readint, _string, _varint
 
 HOME = "minecraft:overworld"
 SKY = "qideng:sky"
@@ -18,6 +19,9 @@ DEPARTURE = (.5, 71., 22.5)  # distinct from /spawn, on the village approach
 SPAWN = (.5, 71., .5)
 BRIDGE = (.5, 97., 104.5)
 PLAZA = (.5, 97., 10.5)
+PACK_URL = (r"https://raw\.githubusercontent\.com/jcs130/minecraft-ai-friend/"
+            r"[0-9a-f]{40}/paper/qideng/cloud/release/qideng-sky-26\.3\.zip")
+PACK_SHA1 = "a3623656f7939f96d799d6b88cc09b34ab21355b"
 
 
 def _chunk(pose):
@@ -55,6 +59,7 @@ class _Travel:
         self.chunks = set()
         self.entities = {}
         self.ack = None
+        self.packs = queue.Queue()
         self.tea_dialogs = 0
         self.next_command = time.monotonic() + 1.25
 
@@ -91,6 +96,8 @@ class _Travel:
         elif ident == 0x49:
             teleport = _readint(io.BytesIO(buf.getvalue()[buf.tell():]))
             self.ack = None
+        elif ident in (0x51, 0x52):  # ResourcePackPop / ResourcePackPush, play phase
+            self.packs.put((ident, io.BytesIO(buf.getvalue()[buf.tell():])))
         elif ident == 0x8F and self.world == SKY:  # ClientboundShowDialog, not system chat
             if all(s.encode() in buf.getvalue() for s in ("苏璃", "想问什么？", "打开茶点", "稍后再来")):
                 self.tea_dialogs += 1
@@ -238,9 +245,63 @@ def _menu(p, packet, command="hub warp", marker="中心星泉广场", slot=None,
             if receipt is not None:
                 p.wait(receipt, 12)
         print("PASS", command, size, "slots", marker, receipt or "", flush=True)
+        return contents.read()
     finally:
         if slot is None:
             p._send(0x13, _varint(menu))
+
+
+def _resource_pack(wire, packet):
+    """Exercise the server's optional pack handshake without fetching or rendering the ZIP."""
+    p = wire.p
+    p._guard()
+
+    def request(command, expected):
+        p.command(command)
+        try:
+            ident, data = wire.packs.get(timeout=8)
+        except queue.Empty:
+            p.check()
+            raise TimeoutError(("missing resource pack packet", command, hex(expected))) from None
+        if ident != expected:
+            raise AssertionError(("unexpected resource pack packet", command, hex(ident)))
+        return data
+
+    def push():
+        data = request("sky pack", 0x52)
+        uid = data.read(16)
+        url = data.read(_readint(data)).decode("utf-8")
+        digest = data.read(_readint(data)).decode("ascii")
+        if not re.fullmatch(PACK_URL, url) or digest != PACK_SHA1 or data.read(1) != b"\0":
+            raise AssertionError("expected the pinned optional sky pack URL, SHA-1 and required=false")
+        print("PASS optional pack push", url, digest, flush=True)
+        return uid, url
+
+    def compass(stage, loaded=False):
+        items = _menu(p, packet)
+        models = ("qideng_sky:tea_bloom", "qideng_sky:plaza_halo", "qideng_sky:sky_seal")
+        if loaded:
+            missing = [key for key in models if _string(key) not in items]
+            if missing:
+                raise AssertionError(("missing compass item models", missing))
+        elif b"qideng_sky:" in items or b"qiandeng:vfx/" in items:
+            raise AssertionError(("custom compass model without a loaded pack", stage))
+        print("PASS sky pack", stage, ", ".join(models) if loaded else "vanilla compass", flush=True)
+
+    compass("initial")
+    if not wire.packs.empty():
+        raise AssertionError("unexpected resource pack packet before opt-in")
+    uid, url = push()
+    p._send(0x32, uid + _varint(1))  # ServerboundResourcePack: DECLINED
+    compass("declined")
+    if push() != (uid, url):
+        raise AssertionError("sky pack identity changed on retry")
+    for status, stage in ((3, "accepted"), (4, "downloaded"), (0, "successfully loaded")):
+        p._send(0x32, uid + _varint(status))
+        compass(stage, loaded=status == 0)
+    if request("sky pack off", 0x51).read() != b"\1" + uid:
+        raise AssertionError("sky pack off must remove only the offered UUID")
+    compass("removed")
 
 
 def _rescue(lab, wire):
@@ -270,6 +331,7 @@ def check_sky(lab, p):
         print("PASS self skin status, invalid non-ASCII name refused, clear", flush=True)
         wire.arrive(lab, None, HOME, DEPARTURE)
         wire.arrive(lab, "sky", SKY, BRIDGE, yaw=180)
+        _resource_pack(wire, packet)
         _protection(lab, wire, packet)
         wire.arrive(lab, "sky plaza", SKY, PLAZA)
         _menu(p, packet)

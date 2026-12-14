@@ -14,7 +14,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 /** Vanilla client menus. Nothing displayed here is a transferable survival item. */
 final class SkyMenus implements Listener {
-    private final JavaPlugin plugin;
+    private final SkyCity plugin;
     private final World sky;
     private final HubStore db;
     private final ContentRegistry catalog;
@@ -27,7 +27,7 @@ final class SkyMenus implements Listener {
     private static final Material[] ICONS={Material.DIAMOND_PICKAXE,Material.FISHING_ROD,Material.FEATHER,Material.IRON_SWORD};
     private static final String[] TYPES={"weapon","armor","rune"};
 
-    SkyMenus(JavaPlugin plugin,World sky,HubStore db,ContentRegistry catalog,SkyCourt court,SkyLandmarks sites) {
+    SkyMenus(SkyCity plugin,World sky,HubStore db,ContentRegistry catalog,SkyCourt court,SkyLandmarks sites) {
         this.plugin=plugin; this.sky=sky; this.db=db; this.catalog=catalog; this.court=court; this.sites=sites;
     }
 
@@ -102,6 +102,17 @@ final class SkyMenus implements Listener {
         page.add(22,Material.WRITABLE_BOOK,"和身边的人聊聊","面对角色潜行右键，或用 /sky talk",()->p.performCommand("sky talk"));
         page.add(23,Material.OAK_DOOR,"离岛返程","/sky back",()->p.performCommand("sky back"));
         page.add(24,Material.MAP,"查看今日委托","/sky commissions",()->board(p));
+        if(plugin.pack.active(p)) {
+            Map.of(10,"plaza_halo",13,"tea_bloom",20,"sky_seal").forEach((slot,key)->{
+                var icon=Objects.requireNonNull(page.inv.getItem(slot));
+                icon.editMeta(meta->meta.setItemModel(new NamespacedKey("qideng_sky",key)));
+                page.inv.setItem(slot,icon);
+            });
+            page.add(18,Material.FIREWORK_STAR,"预览浮岛特效","仅自己可见 · /sky pack preview",()->plugin.pack.command(p,"preview"));
+            page.add(26,Material.BARRIER,"关闭浮岛资源包","回到原版图标 · /sky pack off",()->plugin.pack.command(p,"off"));
+        } else {
+            page.add(18,Material.FIREWORK_STAR,"可选浮岛资源包","从 GitHub 下载 · 233 KiB · /sky pack",()->plugin.pack.command(p,""));
+        }
         p.openInventory(page.inv);
     }
 
@@ -157,6 +168,7 @@ final class SkyMenus implements Listener {
                 db.recordCommissionProgress(p.getUniqueId(),"m1_stargaze",1);
                 p.sendMessage(STARS[n]+" · 赐福已生效，持续 30 分钟。");
                 p.spawnParticle(Particle.END_ROD,p.getLocation().add(0,1,0),25,.5,.6,.5,.025);
+                plugin.pack.flash(p,p.getLocation().add(0,.15,0),"sr_halo");
             });
         }
         show(p,page);
@@ -182,6 +194,7 @@ final class SkyMenus implements Listener {
                 db.recordCommissionProgress(s.uuid(),"m1_tea_bond",1);
                 p.sendMessage("分享了"+tea.name()+"，纱织的羁绊提升了。");
                 p.spawnParticle(Particle.HEART,p.getLocation().add(0,1.7,0),6,.3,.2,.3,0);
+                plugin.pack.flash(p,p.getLocation().add(0,.2,0),"sr_bloom");
             });
         }
         show(p,page);

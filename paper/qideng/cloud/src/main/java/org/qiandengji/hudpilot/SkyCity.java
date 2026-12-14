@@ -20,7 +20,8 @@ import org.bukkit.util.Vector;
 public final class SkyCity extends JavaPlugin implements Listener {
     static final NamespacedKey KEY = new NamespacedKey("qideng","sky");
     private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","tea","commissions",
-            "stargaze","forge","profile","status","talk");
+            "stargaze","forge","profile","status","talk","pack");
+    final SkyPack pack=new SkyPack(this);
     private final NamespacedKey origin = new NamespacedKey("qideng","sky_origin");
     private final Set<UUID> returning = new HashSet<>();
     private World sky;
@@ -36,6 +37,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
     @Override public void onEnable() {
         saveDefaultConfig();
         register(this);
+        register(pack);
         register(new IslandGuard());
         skins=new PlayerSkins(this);
         register(skins);
@@ -77,11 +79,12 @@ public final class SkyCity extends JavaPlugin implements Listener {
 
     String status() {
         return "SKY ready="+ready+" key="+(sky==null?"none":sky.getKey())+
-                (landmarks==null?"":" "+landmarks.status())+" agents="+(ready?landmarks.cast.size():0)+" brain=local";
+                (landmarks==null?"":" "+landmarks.status())+" agents="+(ready?landmarks.cast.size():0)+" brain=local pack=optional";
     }
 
     @Override public void onDisable() {
         ready=false;
+        pack.close();
         if(skins!=null) skins.close();
         if(court!=null) court.close();
         if(landmarks!=null) landmarks.close();
@@ -175,7 +178,9 @@ public final class SkyCity extends JavaPlugin implements Listener {
             return true;
         }
         String action=args.length==0?"":args[0].toLowerCase(Locale.ROOT);
-        if(action.equals("talk") && p.getWorld()==sky) {
+        if(action.equals("pack") && args.length<=2 && p.getWorld()==sky) {
+            pack.command(p,args.length==1?"":args[1]);
+        } else if(action.equals("talk") && p.getWorld()==sky) {
             agents.command(p,args);
         } else if(args.length>1 || (!action.isEmpty() && !ACTIONS.contains(action))) {
             p.sendMessage("用 /sky 登岛，/sky warp 查看地标，/sky back 返回。");
@@ -209,6 +214,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
     @Override public List<String> onTabComplete(CommandSender s,Command c,String label,String[] args) {
         if(args.length==2 && args[0].equalsIgnoreCase("talk"))
             return Arrays.stream(SkyRole.values()).map(r->r.name).filter(n->n.startsWith(args[1])).toList();
+        if(args.length==2 && args[0].equalsIgnoreCase("pack")) return List.of("preview","off");
         return args.length==1 ? ACTIONS.stream().filter(a->a.startsWith(args[0])).toList() : List.of();
     }
 }

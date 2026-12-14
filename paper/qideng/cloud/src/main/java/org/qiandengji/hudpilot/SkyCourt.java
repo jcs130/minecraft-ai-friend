@@ -96,14 +96,14 @@ final class SkyCourt implements Listener {
         @Override public Inventory getInventory() { return inventory; }
     }
 
-    private final JavaPlugin plugin;
+    private final SkyCity plugin;
     private final World sky;
     private final HubStore store;
     private final Map<UUID, Match> players = new HashMap<>(), guardians = new HashMap<>();
     private final BukkitTask timer;
     private boolean closed;
 
-    SkyCourt(JavaPlugin plugin, World sky, HubStore store) {
+    SkyCourt(SkyCity plugin, World sky, HubStore store) {
         this.plugin = plugin;
         this.sky = sky;
         this.store = store;
@@ -260,6 +260,7 @@ final class SkyCourt implements Listener {
         if (m.blocking()) m.hp = Math.max(0, m.hp - 4);
         label(m);
         p.spawnParticle(Particle.CRIT, m.body.getLocation().add(0, 1.3, 0), 8, .25, .25, .25, .05);
+        plugin.pack.flash(p,m.body.getLocation().add(0,1.2,0),m.hits%3==0?"sr_hit":"fx_hit");
         p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_CRIT, .55f, m.blocking() ? .55f : 1.1f);
         var profile = store.getProfile(p.getUniqueId());
         if (profile != null && profile.ftueStep() == 1 && m.hits == 3) {
