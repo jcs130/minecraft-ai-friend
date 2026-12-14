@@ -4627,8 +4627,12 @@ export class MinecraftWorld implements World {
         }
         const terminal = { status: 'noop', code: cooldown.dedup ? 'CHAT_DUPLICATE' : 'CHAT_RATE_LIMITED',
           sent: false, terminal: true, retryable: false, goal_completed: false };
-        if (cooldown.dedup) return { text: '[Minecraft] ' + cooldown.reason, data: terminal,
-          meta: {chatDelivery: {protocol:'agent-mc/chat-delivery/v1', status:'rejected', dispatchStarted:false}} };
+        if (cooldown.dedup) {
+          const until = name === 'mc_chat' && parsed?.channel === 'public' && !activeInv && !bound
+            ? this.publicSpeechDrafts.duplicateRestUntil(parsed.text, now, cooldown.remainingMs) : undefined;
+          return { text: '[Minecraft] ' + cooldown.reason, data: until ? { ...terminal, unsolicitedQuietUntil: until } : terminal,
+            meta: {chatDelivery: {protocol:'agent-mc/chat-delivery/v1', status:'rejected', dispatchStarted:false}} };
+        }
         // Keep failed/rejected for clients that infer sends from success. A policy
         // noop is final for this unsolicited draft, not a failed transport to retry.
         if (name === 'mc_chat' && parsed?.channel === 'public' && cooldown.publicLimit
@@ -7491,7 +7495,8 @@ export class MinecraftWorld implements World {
   /** A pack may bind a goal to an actual attempt. An arbitrary goal label is never proof of success. */
   protected extensionGoalScope(_goal: MinecraftGoal): string | undefined { return undefined; }
   protected extensionGoalRejection(_goal: MinecraftGoal, _action: 'milestone' | 'done',
-    _milestone?: string, _attempt?: string): string | null { return null; }
+    _milestone?: string, _attempt?: string,
+    _checkpoint?: { do: string; judgment: string | null; claim: string }): string | null { return null; }
 
   private bindGoalAttempts(table: GoalTable): boolean {
     let changed = false;
@@ -7568,7 +7573,12 @@ export class MinecraftWorld implements World {
         const step = op.kind === 'milestone'
           ? [goal.plan.steps[op.step - 1]?.do, op.judgment].filter(Boolean).join(' ')
           : undefined;
-        const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope);
+        // Pass the registered acceptance criterion separately from the model's
+        // claim. Keep the legacy summary intact for existing server packs.
+        const registered = op.kind === 'milestone' ? goal.plan.steps[op.step - 1] : undefined;
+        const checkpoint = registered && op.kind === 'milestone'
+          ? { do: registered.do, judgment: registered.judgment, claim: op.judgment } : undefined;
+        const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope, checkpoint);
         if (issue) return '#' + goal.slot + ' 验收未通过：' + issue;
         const finalBuild = op.kind === 'done' || (step && /(?:完工|竣工|验收整|完成.*(?:建筑|蓝图|施工)|盖完|(?:蓝图|建筑|房屋|施工|房子|小屋).{0,16}(?:完成|建成|验收通过)|100\s*[%％]|build to completion)/iu.test(step));
         if (claimsShelter(goal, step)) {

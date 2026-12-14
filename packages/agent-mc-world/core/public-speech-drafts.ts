@@ -7,20 +7,39 @@ const keyOf = (text: string) => text.normalize('NFKC').toLowerCase().trim()
 export class PublicSpeechDrafts {
   private readonly drafts = new Map<string, Draft>();
   private lastInput = -Infinity;
+  private repeat?: { key: string; at: number; restUntil?: number };
 
   reset(): void {
     this.drafts.clear();
+    this.repeat = undefined;
     this.lastInput = -Infinity;
   }
 
   // A delayed transcript from before the draft is not a fresh invitation.
   input(at: number): void {
     this.lastInput = Math.max(this.lastInput, at);
+    if (this.repeat && this.repeat.at <= at) this.repeat = undefined;
     for (const [key, draft] of this.drafts) if (draft.at <= at) this.drafts.delete(key);
   }
 
   currentReceipt(sentAt: string): boolean {
     return Date.parse(sentAt) > this.lastInput;
+  }
+
+  // A terminal receipt only ends a single turn. Repeated unsolicited retries
+  // after unrelated wakeups may briefly retire the tool from discovery.
+  // Never schedule a resend, extend a mute on each call or reject a new input.
+  duplicateRestUntil(text: string, now: number, remainingMs: number): number | undefined {
+    const key = keyOf(text);
+    if (!key || remainingMs <= 0) return undefined;
+    const prior = this.repeat;
+    if (!prior || prior.key !== key || now < prior.at || now - prior.at >= 30_000
+      || (prior.restUntil !== undefined && prior.restUntil <= now)) {
+      this.repeat = { key, at: now };
+      return undefined;
+    }
+    prior.restUntil ??= now + Math.min(15_000, remainingMs);
+    return prior.restUntil;
   }
 
   find(text: string, now = Date.now()): Draft | undefined {

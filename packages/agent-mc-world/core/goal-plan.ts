@@ -851,6 +851,38 @@ function accessUnresolved(step: GoalPlanStep, note: string): boolean {
   return result === 'outside';
 }
 
+// Arrival, sending an invite, getting a reply and actually setting off are
+// separate milestones. Reject an explicit mismatch, never infer consent.
+function missingSocialResult(step: GoalPlanStep, note: string): string | null {
+  const criterion = step.judgment ?? '';
+  const survey = /(?:是否|有没有|能否|有无).{0,14}(?:答复|回复|回应|回话|出发|同行)|\b(?:whether|check if)\b/iu;
+  if (survey.test(criterion) || survey.test(step.do)) return null;
+  const travel = /(?:一起|一同|共同|结伴|同行|两人|双方).{0,6}(?:走到|前往|移动|出发|抵达|到达|上路)|\b(?:set off|travel(?:led)?|depart(?:ed)?) together\b/iu;
+  const exchange = /(?:收到|等到|等待|听到|听取|对方|有人|玩家).{0,10}(?:回复|回应|回话|答复|回答|确认)|已交流|相互交流|双方对话|商量好|达成一致|\b(?:reply from|receive .{0,8}reply|conversation)\b/iu;
+  const send = /(?:发送|发出).{0,8}(?:消息|问候|私聊)|邀约|邀请|打招呼|问候|说话|\b(?:invite|greet|say hello)\b/iu;
+  const required = travel.test(criterion) || exchange.test(criterion) || send.test(criterion) ? criterion : step.do;
+  const journey = travel.test(required) && !/(?:同意|约定|约好|商量|答应|计划|邀请).{0,10}(?:同行|一起|共同|结伴|出发)/u.test(required);
+  const reply = exchange.test(required);
+  if (!journey && !reply && !send.test(required)) return null;
+
+  const nearby = /贴近|接近|靠近|走近|身边|在场|在附近|看见|看到|视野出现|\b(?:nearby|approached|next to)\b/iu.test(note);
+  const invited = /已.{0,6}(?:邀请|邀约|发出|打招呼|问候)|已发(?:送|了|出)|发了|\b(?:invited|sent|greeted)\b/iu.test(note);
+  const waiting = /(?:等(?!到)|尚未|还没|未|没有|没等到).{0,12}(?:回复|答复|回应|回话|回答|答应)|\b(?:waiting for .{0,10}reply|no (?:reply|response))\b/iu.test(note);
+  const answered = note.split(/[，,。；;！!\n]|(?:但是?|随后|后来|最终|\bbut\b)/iu).some(part =>
+    !/(?:等待|未|还没|没有|等他|等她|等对方|\bnot\b)/iu.test(part)
+    && /(?:回复|回话|回答|答复|回应)(?:了|说|道|[：:])|(?:收到|等到|听到|已有|已给出).{0,8}(?:回复|回应|答复)|已(?:经)?(?:交流|沟通|对话)|答应|拒绝|明确同意|\b(?:replied|responded|declined)\b/iu.test(part));
+  if (journey) {
+    const planned = /约好|同意|答应|准备|计划|等.{0,8}出发|还没出发|尚未出发|\bagreed to\b/iu;
+    const moved = /(?:已经?|实际|随后|正在)(?:同行|(?:一起|一同|结伴|共同)(?:走|移动|出发|抵达|到达))|(?:同行|走了|移动了?)\s*\d+\s*格|\b(?:travelled|departed|set off) together\b/iu;
+    if ((nearby || invited || waiting || planned.test(note)) && !moved.test(note)) return '结伴出发或同行的实际进展';
+  } else if (reply) {
+    if ((nearby || invited || waiting) && !answered) return '对方的实际回应，走近或发出邀约不足以证明已交流';
+  } else if (nearby && !invited && !answered && !/发言|说了|问了|说过|打了招呼|聊了/u.test(note)) {
+    return '实际发言，走近并不代表已打招呼';
+  }
+  return null;
+}
+
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
@@ -914,6 +946,10 @@ export function recordGoalJudgment(
   }
   if (accessUnresolved(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };
+  }
+  const missing = missingSocialResult(step, trimmed);
+  if (missing) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步还缺${missing}。保留待办，按真实反馈登记，无需重复邀约` };
   }
   step.state = 'judged';
   step.evidence = { judgedAt: at, note: trimmed };

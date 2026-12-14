@@ -4,6 +4,27 @@ import { PublicSpeechDrafts } from '../core/public-speech-drafts.ts';
 
 const voiceId = '10000000-0000-4000-8000-000000000001';
 const text = 'Alex，来第1层集合！';
+
+it('offers a short non-sliding disclosure break only on repeated public retries across turns', async () => {
+  const r = await setup();
+  await r.send(text);
+  r.clock.mockReturnValue(r.now + 5_000);
+  const one = await r.send(text);
+  expect(one.data?.code).toBe('CHAT_DUPLICATE');
+  expect(one.data).not.toHaveProperty('unsolicitedQuietUntil');
+  r.clock.mockReturnValue(r.now + 6_000);
+  const two = await r.send(text);
+  expect(two.data).toMatchObject({code:'CHAT_DUPLICATE', unsolicitedQuietUntil:r.now+21_000});
+  r.clock.mockReturnValue(r.now + 13_000);
+  expect((await r.send(text)).data?.unsolicitedQuietUntil).toBe(r.now+21_000);
+  expect(r.said).toHaveLength(1);
+  const drafts = new PublicSpeechDrafts();
+  drafts.duplicateRestUntil(text, 10, 7000);
+  expect(drafts.duplicateRestUntil(text, 20, 7000)).toBe(7020);
+  drafts.input(50);
+  expect(drafts.duplicateRestUntil(text, 60, 7000)).toBeUndefined();
+  expect(drafts.duplicateRestUntil('different', 70, 7000)).toBeUndefined();
+});
 const fixtures: ReturnType<typeof methodHarness>[] = [];
 afterEach(() => {
   vi.restoreAllMocks();

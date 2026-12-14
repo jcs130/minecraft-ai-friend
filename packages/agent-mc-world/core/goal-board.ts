@@ -547,6 +547,10 @@ export function applyGoal(
     if (op.step !== undefined) {
       const targetStep = hit.plan.steps[op.step - 1];
       if (!targetStep) return `#${op.slot} 未标记阻塞：没有第 ${op.step} 步。`;
+      if (targetStep.state !== 'pending') {
+        const correction = targetStep.state === 'judged' ? '若原判断错误，先用 reopen 重开该步。' : '若现场已变，请重新核验。';
+        return `#${op.slot} 未标记阻塞：第 ${op.step} 步已有完成记录。请核对目标与当前待办步骤。${correction}`;
+      }
       targetStep.blocker = { reason: op.reason, blockedAt: stamp.at };
     }
     hit.status = 'blocked';
