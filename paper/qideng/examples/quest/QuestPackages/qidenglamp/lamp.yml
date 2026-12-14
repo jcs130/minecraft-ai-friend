@@ -1,0 +1,198 @@
+# 栖灯云城 · 第七盏灯不亮
+# 面向 BetonQuest 3.3.0。仅对玩家个人设置进度标签。道具只查验，不扣除。
+items:
+  logbook: "simple BOOK"
+  bread: "simple BREAD"
+  line: "simple STRING"
+  sheet: "simple PAPER"
+
+menus:
+  lampbook:
+    title: "南桥夜航簿"
+    height: 1
+    command: "/qdlamp"
+    slots:
+      4: "readbook"
+
+menu_items:
+  readbook:
+    item: "logbook"
+    amount: 1
+    text:
+      - "第七盏灯不亮"
+      - "左键翻开，继续上次的故事。"
+    click:
+      left: "startlamp"
+    close: true
+
+conditions:
+  tea: "tag route_tea"
+  pier: "tag route_pier"
+  heardtea: "tag heard_tea"
+  heardpier: "tag heard_pier"
+  rescued: "tag returned"
+  posted: "tag end_posted"
+  steward: "tag end_steward"
+  together: "tag end_together"
+  hasbread: "item bread:1"
+  hasline: "item line:1"
+  haspaper: "item sheet:1"
+
+actions:
+  startlamp: "conversation nightlog"
+  routea: "tag add route_tea"
+  routeb: "tag add route_pier"
+  learntea: "tag add heard_tea"
+  learnpier: "tag add heard_pier"
+  land: "tag add returned"
+  post: "tag add end_posted"
+  sign: "tag add end_steward"
+  rotate: "tag add end_together"
+
+conversations:
+  nightlog:
+    quester: "南桥夜航簿"
+    conversationIO: "tellraw"
+    first: "sharedend,postend,signend,hearing,beacon,beaconpier,needbread,needline,arrival"
+    NPC_options:
+      arrival:
+        text: "一 · 南桥。城里给新来的旅人一盏灯，给你却是一根烧黑的灯芯。桥头的告示写着，补亮第七盏灯，明早领赏。你的伙伴把耳朵贴在桥板上。雾里有人敲了六下，停了很久。"
+        pointers: "choosea,chooseb"
+      needbread:
+        conditions: "tea"
+        text: "二 · 两份夜宵。青禾在茶摊收拾笼屉。她只肯给送夜宵的人看账簿。随身带一份普通面包，翻开夜航簿给她看。"
+        pointers: "showbread,later"
+      needline:
+        conditions: "pier"
+        text: "二 · 断掉的铃。小乔蹲在码头，脚边的铃铛少了牵线。随身带一根普通的线，翻开夜航簿，请她演示雾里的信号。"
+        pointers: "showline,later"
+      teaproof:
+        text: "青禾翻出一张油纸。过去七晚，阿澈总买两份夜宵，一份自己吃，一份留给桥下等船的人。油纸背面写着「六盏亮，走南汊。七盏亮，走直道」。直道的浮桥昨晚断了。"
+        pointers: "tobeacon"
+      pierproof:
+        text: "小乔把线绕上铃舌，敲了六下。她摊开航图，六声是叫船走南汊，七声才准直行。直道的浮桥昨晚断了。她今夜特意拧灭了第七盏灯，却被人当成偷灯油的。"
+        pointers: "tobeacon"
+      beacon:
+        conditions: "heardtea"
+        text: "三 · 雾中的答复。伙伴从桥缝捡起一枚湿透的船票。雾里又敲了六声。阿澈还在等回信，取赏的火折子就在你手里。"
+        pointers: "keepdark,lightall,recall"
+      beaconpier:
+        conditions: "heardpier"
+        text: "三 · 雾中的答复。伙伴按住了传声铃。船身擦过断桥的声音从脚底传来，雾里又敲了六声。"
+        pointers: "keepdark,lightall,recall"
+      correction:
+        text: "火星刚跳起来，伙伴用尾巴掸灭了它。灯芯旁的小铜牌被擦亮了，上面刻着「七灯直行」。直道尽头只剩半截桥。"
+        pointers: "keepdark,recall"
+      chart:
+        text: "你沿着桥栏摸到一块旧航图。六灯引向南汊，七灯指向直道。断口就在直道上。"
+        pointers: "keepdark"
+      home:
+        text: "四 · 船靠岸了。六点灯火沿着南汊一盏盏映上船舷。阿澈把一个裹着毛毯的孩子抱下船。孩子问，明天换一个人守桥，他也知道要留一盏黑着吗？"
+        pointers: "hearcase"
+      hearing:
+        conditions: "rescued"
+        text: "五 · 谁来守桥。公会撤了悬赏，仍想找一个人负全责。你可以立公开航牌，亲自值夜，或带齐两份证言和一张纸，提出轮值。缺的证言可以在这里补听。"
+        pointers: "asktea,askpier,whylocked,topost,tosign,torotate,later"
+      teaagain:
+        text: "青禾把第二份夜宵分给了等在桥下的人。账页上还有七个名字，每个后面都画着一只小碗。原来街坊们一直轮流给夜船留饭。"
+        pointers: "hearcase"
+      pieragain:
+        text: "小乔指着桥上的刻痕。旧航图是给识字的领航员画的，小孩子只能听铃。她愿意教街坊听懂那六声。"
+        pointers: "hearcase"
+      needed:
+        text: "轮值需要听过青禾和小乔两个人的证言，再带一张普通纸来写名册。背包里的物品只作查验。可以先合上夜航簿。"
+        pointers: "hearcase,later"
+      confirmpost:
+        text: "立一块谁都能看的航牌。没人需要熬整夜，但雾最厚时，船上看不清字。要这样结束今晚的故事吗？"
+        pointers: "finalpost,hearcase"
+      confirmsign:
+        text: "在守桥人的空栏里写下自己的名字。你愿意把南桥的夜晚留给自己吗？这只是故事里的约定。"
+        pointers: "finalsign,hearcase"
+      confirmrotate:
+        text: "纸上有七个空格。青禾认领了第一夜，小乔认领了第二夜。你的伙伴把爪子往印泥里一按。要把这张轮值表挂出去吗？"
+        pointers: "finalrotate,hearcase"
+      postend:
+        conditions: "posted"
+        text: "终章 · 人人识路。天亮后，孩子把两条航线画成了鱼和燕子。后来，连看不懂字的人也学会了朝燕子那边走。第七盏灯下，终于多了一块说明它为何熄灭的牌子。"
+      signend:
+        conditions: "steward"
+        text: "终章 · 一人一灯。第二夜你来接班，栏杆上已经搁着两份热面包。伙伴往旁边挪了挪，给你腾出一个能看见所有归船的位置。"
+      sharedend:
+        conditions: "together"
+        text: "终章 · 七家夜饭。第七晚，孩子也来值班了。七户人家端来七碗不同的汤。桥上仍只亮六盏，最后一点光来自船头，阿澈正提着灯向你们挥手。"
+      pause:
+        text: "伙伴把灯芯夹进书页。准备好后再用 /qdlamp 继续。"
+    player_options:
+      choosea:
+        text: "先到茶摊。阿澈每天都在那里订夜宵。"
+        actions: "routea"
+        pointers: "needbread"
+      chooseb:
+        text: "先找修灯的小乔，问问那六声是什么意思。"
+        actions: "routeb"
+        pointers: "needline"
+      showbread:
+        text: "给青禾看面包，问她第二份夜宵给谁。"
+        conditions: "hasbread"
+        actions: "learntea"
+        pointers: "teaproof"
+      showline:
+        text: "用线比一比打结的位置，请她拉响铃铛。"
+        conditions: "hasline"
+        actions: "learnpier"
+        pointers: "pierproof"
+      later:
+        text: "合上夜航簿，稍后继续。"
+        pointers: "pause"
+      tobeacon:
+        text: "和伙伴回桥头，给阿澈回信。"
+        pointers: "beacon,beaconpier"
+      keepdark:
+        text: "留下六盏灯，敲六下铃，指向南汊。"
+        actions: "land"
+        pointers: "home"
+      lightall:
+        text: "照公会告示把七盏灯全点亮。"
+        pointers: "correction"
+      recall:
+        text: "等一等，再和伙伴核对航图。"
+        pointers: "chart"
+      hearcase:
+        text: "回到公会的长桌旁。"
+        pointers: "hearing"
+      asktea:
+        text: "给青禾看面包，听她说完夜宵的故事。"
+        conditions: "!heardtea,hasbread"
+        actions: "learntea"
+        pointers: "teaagain"
+      askpier:
+        text: "带着线请小乔讲讲传声铃。"
+        conditions: "!heardpier,hasline"
+        actions: "learnpier"
+        pointers: "pieragain"
+      whylocked:
+        text: "让伙伴帮我核对轮值需要的东西。"
+        pointers: "needed"
+      topost:
+        text: "提议为所有人立一块航牌。"
+        pointers: "confirmpost"
+      tosign:
+        text: "我来守夜。"
+        pointers: "confirmsign"
+      torotate:
+        text: "请两位证人一起写轮值表。"
+        conditions: "heardtea,heardpier,haspaper"
+        pointers: "confirmrotate"
+      finalpost:
+        text: "决定了，把航图交给孩子。"
+        actions: "post"
+        pointers: "postend"
+      finalsign:
+        text: "决定了，在空栏里签名。"
+        actions: "sign"
+        pointers: "signend"
+      finalrotate:
+        text: "决定了，把伙伴的爪印也留下来。"
+        conditions: "heardtea,heardpier,haspaper"
+        actions: "rotate"
+        pointers: "sharedend"

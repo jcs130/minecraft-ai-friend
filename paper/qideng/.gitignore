@@ -1,0 +1,27 @@
+# Isolated development only
+.gradle/
+**/.gradle/
+**/build/
+**/out/
+**/__pycache__/
+**/*.pyc
+**/.venv/
+**/run/
+**/server/
+**/world*/
+**/runtime/
+**/secrets/
+**/evidence-private/
+**/logs/
+**/recordings/
+**/plugins/
+**/.env*
+**/eula.txt
+**/server.properties
+**/*.local.*
+**/*.sqlite*
+**/*.db*
+**/*.log
+**/*.jsonl
+**/*.jar
+**/*.zip

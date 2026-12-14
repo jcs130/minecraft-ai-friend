@@ -1,0 +1,10 @@
+name: WalkDemo
+version: '1.0.0'
+main: city.demo.WalkDemo
+api-version: '26.3'
+commands:
+  qdwalk:
+    permission: city.demo.walk
+permissions:
+  city.demo.walk:
+    default: op
