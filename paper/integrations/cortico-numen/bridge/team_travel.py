@@ -43,9 +43,18 @@ def team_travel(action):
         "meet_character", "meet_partner"}
 
 
+OFFER_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+ENTRY_LINE = re.compile(r"/?mycli dungeon enter ([a-z0-9_]{1,48})(?: --confirm (" + OFFER_ID + r"))?(?: --json)?")
+
+
 def structured_command(action):
     # Keep the original intent and ID in dispatch. Only request richer output
     # where both grammars have the same semantics (传送 is legacy-only).
+    if action.verb == "command" and ENTRY_LINE.fullmatch(line := action.args["line"]):
+        # The GUI offer is invisible to a hosted body. Ask for the same
+        # server decision in JSON. Never choose, invent or submit a token.
+        if not line.endswith(" --json"):
+            return action.model_copy(update={"args": {"line": line + " --json"}})
     if action.verb == "command" and locate_target(line := action.args["line"]):
         words = line.split()
         if len(words) == 4 and words[2].lower() == "tp" and len(line) <= 249:
