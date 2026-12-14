@@ -16,6 +16,7 @@ from install import artifacts, provision
 from checks import check_pack, check_build, check_restored
 from life_check import check_life, check_life_restart
 from landmark_check import check_landmarks
+from repair_check import check_repair, hold_repair, finish_repair
 
 
 class Citizen(Peer):
@@ -34,6 +35,8 @@ class Citizen(Peer):
 def setup(args):
     lab, udp = city(args)
     world.provision(lab, args)
+    with (lab.home / "plugins/QidengFrontier/config.yml").open("a", encoding="ascii") as config:
+        config.write("creeper-repair-seconds: 4\n")
     folder = lab.home / "plugins/QidengResidents"
     folder.mkdir()
     (folder / "config.yml").write_text("frontier-shops: true\ntown-life: true\n", "ascii")
@@ -151,18 +154,20 @@ def main():
             social(lab, p)
             check_build(lab, p)
             check_landmarks(lab, p)
+            check_repair(lab, p)
             check_pack(lab, p)
             check_life(lab, p)
             p.command("rank")
             p.wait("乡贤 · 家 8")
             home_limit(p, 6, 8)
             test(lab, "commonscheck", "basic=1 unsafe=0 posts=6 born=6")
-            time.sleep(5)
+            hold_repair(lab, p)
         with lab.run():
             p = enter(lab, again=True)
             p.command("rank")
             p.wait("乡贤 · 家 8")
             home_limit(p, 9, 8)
+            finish_repair(lab, p)
             check_restored(lab, p)
             check_life_restart(lab, p)
             test(lab, "commonscheck", "basic=1 unsafe=0 posts=6 born=0")

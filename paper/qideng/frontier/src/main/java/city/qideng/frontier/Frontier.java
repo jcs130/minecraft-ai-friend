@@ -17,6 +17,7 @@ public final class Frontier extends JavaPlugin implements Listener {
     private Valley terrain;
     private Encounters encounters;
     private Villages villages;
+    private Repairs repairs;
     private boolean lab;
 
     static boolean managed(World w) { return w != null && w==active; }
@@ -37,6 +38,9 @@ public final class Frontier extends JavaPlugin implements Listener {
         villages=new Villages(this);
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getPluginManager().registerEvents(new TownGuard(),this);
+        int delay=getConfig().getInt("creeper-repair-seconds",0);
+        if(delay<0 || delay>86400) throw new IllegalArgumentException("creeper-repair-seconds must be 0..86400");
+        repairs=new Repairs(this,delay);
     }
 
     @EventHandler public void init(WorldInitEvent event) {
@@ -63,6 +67,7 @@ public final class Frontier extends JavaPlugin implements Listener {
         }
         villages.start();
         encounters.start();
+        repairs.start(w);
         long biomes=Registry.BIOME.stream().filter(b -> b.getKey().getNamespace().equals("terralith")).count();
         long sites=Registry.STRUCTURE.stream().filter(b -> Registry.STRUCTURE.getKeyOrThrow(b).getNamespace().equals("nova_structures")).count();
         getLogger().info("FRONTIER ready biomes="+biomes+" structures="+sites);
@@ -91,7 +96,7 @@ public final class Frontier extends JavaPlugin implements Listener {
         if (active==null) { sender.sendMessage("FRONTIER inactive"); return true; }
         if (sender.hasPermission("qideng.frontier.inspect") && args.length>0) {
             if (args[0].equals("status")) {
-                sender.sendMessage("FRONTIER "+villages.status()+" "+encounters.status());
+                sender.sendMessage("FRONTIER "+villages.status()+" "+encounters.status()+" "+repairs.status());
                 return true;
             }
             if (lab && sender==Bukkit.getConsoleSender() && args[0].equals("audit")) {

@@ -58,7 +58,7 @@ motd=\\u6816\\u706f\\u4e91\\u57ce
 """, "ascii")
     (server / "eula.txt").write_text("eula=true\n", "ascii")
     for name, content in {
-        "QidengFrontier/config.yml": f"enabled: true\nworld: {WORLD}\nseed: {SEED}\n",
+        "QidengFrontier/config.yml": f"enabled: true\nworld: {WORLD}\nseed: {SEED}\ncreeper-repair-seconds: 600\n",
         "QidengResidents/config.yml": "frontier-shops: true\n",
         "voicechat/voicechat-server.properties": "bind_address=\nvoice_host=\nport=24633\n"
                                                 "force_voice_chat=false\nallow_recording=false\n",
