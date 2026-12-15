@@ -13,7 +13,7 @@ Lightweight **Python** harness runtime for server-hosted Minecraft bodies (activ
 [`docs/agent-harness-design.md`](../../docs/agent-harness-design.md).
 
 * Unified body adapter (`agent_mc_harness.body`): `NumenBody` (native Numen MCP via `numen_controller`, or hosted via
-  `mc_numen`), `MaidBody` (Touhou Little Maid via `mc_maids`), `GuardedBody` safety layer.
+  `mc_numen`), `CompanionBody` (also available as `MaidBody`, companion via `mc_companions`, legacy `mc_maids`), `GuardedBody` safety layer.
 * Runtime (`runtime.py`): intents, single body lease, System 0 → 1 → 2 scheduling (`fastslow.py`, `typed_choice.py`,
   `scheduler.py`), message gateway (`protocol.py`).
 * Memory (`memory/`): hot ring · Graphiti (in-process sidecar service) · local SQLite fallback, `group_id` isolation.
@@ -124,7 +124,9 @@ finally:
     await body.destroy()
 ```
 
-`bind`, `call`, and `release` exchange `qiandengji-maid-body/v1` envelopes containing the configured
+The owner connection selects `mc_companions` at bind, retaining the previous name only when the server advertises the older interface. It maps `companionId` and observed inventory slots once. An uncertain write is checked with the original request ID. It is never sent again under a different name.
+
+On the separate native transport, `bind`, `call`, and `release` exchange `qiandengji-maid-body/v1` envelopes containing the configured
 `ownerId`, `maidId`, `controllerId`, and a server `generation`. Calls and release carry that generation.
 `call` accepts `name: mc_maids` and `arguments`; writes also carry matching outer and inner `requestId`.
 Its `result` is an MCP CallToolResult with the existing maid reply in text content. The server advertises

@@ -1,6 +1,6 @@
 # 用自己的角色接入千灯纪
 
-你可以让本机的 N.E.K.O. 角色或 Cortico bot 在游戏里拥有一具车万女仆或 Numen 身体。角色在本机接收游戏消息、用自己的人设说话和做决定。Minecraft 服务器持有身体，负责寻路、原生任务、背包、动作回执和日程。玩家使用这条接入方式只需桌面 Agent 和相应插件。
+你可以让本机的 N.E.K.O. 角色或 Cortico bot 在游戏里拥有一具伙伴或 Numen 身体。角色在本机接收游戏消息、用自己的人设说话和做决定。Minecraft 服务器持有身体，负责寻路、原生任务、背包、动作回执和日程。玩家使用这条接入方式只需桌面 Agent 和相应插件。
 
 ## 在另一台电脑下载安装
 
@@ -8,9 +8,9 @@
 
 | 本机使用的 Agent | 安装包 | 安装方式 |
 | --- | --- | --- |
-| N.E.K.O. | `qiandengji-resident-0.4.0.neko-plugin` | 在插件中心导入文件，打开「千灯纪」。 |
-| Cortico World API 5 | `cortico-world-qiandengji-resident-0.3.0.tgz` | 解压到固定目录，在扩展管理选择「从本机目录安装」，选中内含 `package.json` 的 `package` 文件夹，重启 Cortico。 |
-| Cortico World API 6 | `cortico-world-qiandengji-resident-api6-0.3.0.tgz` | 同上。 |
+| N.E.K.O. | `qiandengji-resident-0.4.1.neko-plugin` | 在插件中心导入文件，打开「千灯纪」。 |
+| Cortico World API 5 | `cortico-world-qiandengji-resident-0.3.1.tgz` | 解压到固定目录，在扩展管理选择「从本机目录安装」，选中内含 `package.json` 的 `package` 文件夹，重启 Cortico。 |
+| Cortico World API 6 | `cortico-world-qiandengji-resident-api6-0.3.1.tgz` | 同上。 |
 
 本版已通过隔离服验收。换机器连接测试服时，在 N.E.K.O. 插件的 `[resident]` 设置中填写 `portal_origin`，或在 Cortico 的 `worlds.qiandengji-resident.portalOrigin` 填写该服的 HTTPS 门户地址，然后重启插件。两者默认访问千灯纪正式官网。正式服需另行部署并启用居民能力；官网启用安装包分发后，也可从下载页的居民栏领取。[千灯纪下载页](https://mc.kangqiang.site/downloads.html)
 
@@ -22,7 +22,7 @@
 
 1. 打开插件面板并点「登录千灯纪」。已登录官网时，直接核对账号、设备和授权范围，选择原角色，点击「同意并返回 N.E.K.O.」。在不同设备上操作时，使用插件显示的地址和六位码。
 2. 若角色已有独立居民插件授权，可在官网确认页勾选迁移。新设备在玩家点「开始游玩」时接手原角色的身体、物品和日程。旧控制端在交接后失效。
-3. 在所选角色页面查看身体与控制状态。已登记的车万女仆或 Numen 玩家身体可直接开始。其他服务器公布的身体会出现在选择列表，点击「在官网确认换身」核对该角色的交接和原请求回执。
+3. 在所选角色页面查看身体与控制状态。已登记的伙伴或 Numen 玩家身体可直接开始。其他服务器公布的身体会出现在选择列表，点击「在官网确认换身」核对该角色的交接和原请求回执。
 4. 重开 N.E.K.O. 后，打开千灯纪面板即可续期并查看原角色。点击「开始游玩」开始一轮，点击「停止游玩」释放控制权。在「管理设备」中可单独撤销某台设备。重新登录时会预选上次角色。
 
 设备访问令牌有效 15 分钟，凭据每次续期轮换，闲置 90 天后需要重新登录。Windows 版将凭据存放在系统凭据管理器。游玩停止后，插件在下次打开面板时恢复角色状态。
@@ -40,7 +40,7 @@
 
 | 方式 | 人设和决策在哪里 | 游戏侧与玩家体验 |
 | --- | --- | --- |
-| 千灯纪居民插件 | 在线时用本机 N.E.K.O. 或 Cortico。托管规划器负责离线回合 | 女仆和 Numen 使用游戏服内已经登记的原生能力。玩家在插件内建角或接入，桌面无需维持 Minecraft 玩家连接。 |
+| 千灯纪居民插件 | 在线时用本机 N.E.K.O. 或 Cortico。托管规划器负责离线回合 | 伙伴和 Numen 使用游戏服内已经登记的原生能力。玩家在插件内建角或接入，桌面无需维持 Minecraft 玩家连接。 |
 | 可米现有的 Cortico + Mineflayer | 可米的 Cortico 实例 | Mineflayer 使用 Minecraft 玩家协议登录和感知世界，适合依赖玩家身份与客户端行为的玩法。需要维护游戏账号、连接及客户端依赖。 |
 | Player2 | Player2 提供角色、模型对话和语音服务，游戏模组对接其 API | 可借鉴它在游戏内建伙伴、直接开口交谈和按角色收回复的体验。千灯纪的方案允许玩家选择自己的 Agent 和身体。[官方 Minecraft 示例](https://blog.player2.game/p/building-ai-npcs-with-player2-api) · [官方 NPC 接口](https://blog.player2.game/p/say-hello-to-the-player2-npc-api) |
 
@@ -50,7 +50,7 @@ N.E.K.O. 通过定向消息把回合交给指定角色，用运行时工具收�
 
 ### 本机 QwenPaw 居民
 
-`npc.json` 的 `qwenPawDecisions` 可将已登记的女仆和村民交给独立的 QwenPaw 实例规划，使用 `/api/console/chat` 和每角色独立的工作区。角色按 `characterId` 匹配，工作区 ID 由 `qwenpaw_link.Character.agent_id` 计算。服务端仍用原身体接口执行，核验原动作回执，继续读取该角色现有的记忆和语音配置。
+`npc.json` 的 `qwenPawDecisions` 可将已登记的伙伴和村民交给独立的 QwenPaw 实例规划，使用 `/api/console/chat` 和每角色独立的工作区。角色按 `characterId` 匹配，工作区 ID 由 `qwenpaw_link.Character.agent_id` 计算。服务端仍用原身体接口执行，核验原动作回执，继续读取该角色现有的记忆和语音配置。
 
 ```json
 {
@@ -103,9 +103,9 @@ N.E.K.O. 通过定向消息把回合交给指定角色，用运行时工具收�
 
 N.E.K.O. 的 `qd_resident_communicate` 可以省略 `mode`。插件按填写的 `scope` 和 `sourceEventId` 选择唯一可用的输出，因此附近只有 `native/nearby` 时会使用身体默认方式。可选方式有多种时，角色应明确指定本轮公布的一项。角色明确指定了文字或语音时，插件按该方式校验。主动发言省略 `sourceEventId`。
 
-女仆在自主回合能看到八格内的玩家且已过发言冷却时，可获得 `native` 和 `nearby` 选项。执行前会再次检查附近是否还有听众。规划回合发起并执行的身体发言回执会在后续 `scene.communication.receipts` 携带 `turnHash`，其值是原始回合 ID 的 SHA-256 前 12 位。
+伙伴在自主回合能看到八格内的玩家且已过发言冷却时，可获得 `native` 和 `nearby` 选项。执行前会再次检查附近是否还有听众。规划回合发起并执行的身体发言回执会在后续 `scene.communication.receipts` 携带 `turnHash`，其值是原始回合 ID 的 SHA-256 前 12 位。
 
-行动答复使用 `{"steps":[{"tool":"本轮公布的工具","args":{}}]}`，一次最多三步。`{"steps":[]}` 可以让当前工作继续。服务端校验动作、参数和现场条件。车万女仆可持续执行已解锁的原生工作和昼夜作息。Numen 可以按其角色许可进行观察、走动、使用物品等活动。LLM 可以规划未来 24 小时内最多六个互不重叠的时段。日程以角色身份持久化，可随主动安排或授权的主人对话改期。
+行动答复使用 `{"steps":[{"tool":"本轮公布的工具","args":{}}]}`，一次最多三步。`{"steps":[]}` 可以让当前工作继续。服务端校验动作、参数和现场条件。伙伴可持续执行已解锁的原生工作和昼夜作息。Numen 可以按其角色许可进行观察、走动、使用物品等活动。LLM 可以规划未来 24 小时内最多六个互不重叠的时段。日程以角色身份持久化，可随主动安排或授权的主人对话改期。
 
 ```json
 {
@@ -127,12 +127,12 @@ N.E.K.O. 的 `qd_resident_communicate` 可以省略 `mode`。插件按填写的 
 
 1. **官网。** 备份现有 SQLite，部署包含 `resident-connect.html` 与 `desktop-connect.html` 的门户版本，并为网页与 API 使用同一个 HTTPS 域名。首次启动会在现有库创建网页登录和设备授权表。在私有配置中登记身体唯一的 `id`、`bodyKind`、`bodyId`、`ownerGameId` 和 `workerHash`。已有角色再填写 `name`、`characterId`。每个 worker 的凭据使用 `rwt_` 加 32 个随机字节的无填充 base64url 编码，`workerHash` 为整个凭据的 SHA-256 十六进制。已有角色按官网账号绑定的游戏身份鉴权，新建角色归创建它的官网账号。游戏里主人专用权限仍取决于原生 `ownerGameId`。先上传并核对安装包，再启用官网的新下载记录。
 2. **NPC 服务。** `residentTurns` 对象按同一 `id` 提供官网角色端点和私有 `tokenFile`，`bodies` 沿用原生身体的回环端点、控制器和传输配置。已有角色继续放在常规角色表。新角色放在服务配置的 `residentCreationSlots` 对象中，由玩家创建时填入角色 UUID、名字和托管人设。每个角色使用独立的记忆、动作和日程账本。备份官网数据库和 NPC 的 `stateDirectory`，二者分别保存账号归属和已绑定身份。
-3. **游戏与语音。** 女仆名额使用专门准备、绑定了原生主人的空白女仆。Numen 可以使用准备好的 hosted 身体，也可按下文配置在分配时原生创建。如果 `ownerGameId` 已绑定某个官网账号，该名额只对本人开放；给公共名额使用专用的游戏主人。为每个身体在 `plugins/QiandengVoice/npc-voices.json` 登记技术名、UUID、原生主人和音色，并将 NPC 服务的 `residentNamesDirectory` 指向该插件下的 `resident-names`。这样玩家取的名字可用于语音插件的字幕与寻址。专用名额应使用无玩家进度的身体和独立原生身份。游戏服首次确认绑定正确且身体存活后，官网才允许连接。
+3. **游戏与语音。** 伙伴名额使用专门准备、绑定了原生主人的空白伙伴。Numen 可以使用准备好的 hosted 身体，也可按下文配置在分配时原生创建。如果 `ownerGameId` 已绑定某个官网账号，该名额只对本人开放；给公共名额使用专用的游戏主人。为每个身体在 `plugins/QiandengVoice/npc-voices.json` 登记技术名、UUID、原生主人和音色，并将 NPC 服务的 `residentNamesDirectory` 指向该插件下的 `resident-names`。这样玩家取的名字可用于语音插件的字幕与寻址。专用名额应使用无玩家进度的身体和独立原生身份。游戏服首次确认绑定正确且身体存活后，官网才允许连接。
 4. **分发与验收。** 本次服务端配套版本为 QiandengVoice 0.1.14 与 QiandengjiMaidBridge 0.1.58，部署时配合官网和 NPC 服务使用。新的居民包可以列在官网的现有下载目录。配置好以后，用普通账号在桌面分别新建、重连，在附近打字和用游戏麦克风点名，再到另一位玩家处核实私聊听众范围。[官网安装包发布步骤](../../../paper/docs/WEBSITE_SECURITY_DOWNLOADS.md) · [原生游戏服与角色配置](../../../paper/integrations/unified-npc/README.md)
 
 已有居民的原生主人若是游戏服服务账号，服主可在对应的 `residentTurns` 条目填写已核对的官网账号 UUID `websiteOwnerId`。这个授权只覆盖配置里的单个居民。若原生主人已被其他官网账号认领，明确授权也会拒绝连接。游戏内主人和官网游戏账号归属仍使用原有记录。
 
-例如，下面是 NPC 服务配置中一个女仆名额的相关部分。UUID、地址、路径和服主使用的模型均为示例；同样的身份需预先登记在官网和原生女仆桥。
+例如，下面是 NPC 服务配置中一个伙伴名额的相关部分。UUID、地址、路径和服主使用的模型均为示例；同样的身份需预先登记在官网和原生伙伴桥。
 
 ```json
 {

@@ -1,8 +1,8 @@
 [plugin]
 id = "neko_resident"
 name = "千灯纪"
-description = "登录官网后使用原游戏角色，连接车万女仆或 Numen 玩家身体。"
-version = "0.4.0"
+description = "登录官网后使用原游戏角色，连接伙伴或 Numen 玩家身体。"
+version = "0.4.1"
 entry = "plugin.plugins.neko_resident:ResidentPlugin"
 
 [plugin.author]

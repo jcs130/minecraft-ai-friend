@@ -43,6 +43,12 @@ export const packageReleases = Object.freeze([
 
 const aliases=Object.freeze({'/downloads/java-client':'desktop-client-pack','/downloads/android-client':'android-client-pack','/downloads/android-native-client':'android-native-client-pack','/downloads/maid-client':'maids-client-pack','/downloads/maid-mods':'maids-client-mods','/downloads/cortico-lite':'cortico-lite','/downloads/cortico':'cortico-world','/downloads/dsh':'dsh-adapter','/downloads/neko':'neko-base','/downloads/audio':'shared-audio','/downloads/browser':'shared-browser'});
 const previousResidentPackages = Object.freeze([
+  Object.freeze({id:'resident-neko',version:'0.4.0',filename:'qiandengji-resident-0.4.0.neko-plugin',bytes:99920,
+    sha256:'e52e4e5bb19896f4f877a6084234f1d21d84bec4035aee5e6a2946d5b35f0519'}),
+  Object.freeze({id:'resident-cortico-api5',version:'0.3.0',filename:'cortico-world-qiandengji-resident-0.3.0.tgz',bytes:10828,
+    sha256:'1b80fec2374ed1c903be931e65b9b532a4771486f7726bdffcd56f053eead42f'}),
+  Object.freeze({id:'resident-cortico-api6',version:'0.3.0',filename:'cortico-world-qiandengji-resident-api6-0.3.0.tgz',bytes:11173,
+    sha256:'d7ea292d5dcefc85c598753c0c0366c15f9fc3e3d6f2bf9171ed0f023e77da47'}),
   Object.freeze({id:'resident-neko',version:'0.3.1',filename:'qiandengji-resident-0.3.1.neko-plugin',bytes:54858,
     sha256:'eca225e804d3575a8e61ca7c878bb46a3821e96421b255a2c0e5218adb1f2531'}),
   Object.freeze({id:'resident-neko',version:'0.3.2',filename:'qiandengji-resident-0.3.2.neko-plugin',bytes:64040,

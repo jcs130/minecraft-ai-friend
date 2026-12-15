@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { JSDOM } from 'jsdom';
 import { siteFixture } from './helpers.mjs';
-import { packageReleases } from '../src/download-catalog.mjs';
+import { packageAt, packageReleases } from '../src/download-catalog.mjs';
 import { loadConfig } from '../src/config.mjs';
 
 const baseUrl = 'https://our-downloads.example.test/qiandengji/releases/';
@@ -155,5 +155,23 @@ test('retired edition filenames are unavailable even with every current release 
     const reply = await fetch(f.origin + '/downloads/' + filename, {method:'HEAD', redirect:'manual'});
     assert.equal(reply.status, 404, filename);
     assert.equal(reply.headers.get('location'), null);
+  }
+});
+
+test('published resident links keep their original hashes after the companion rollout', async t => {
+  const f = await siteFixture(t, { downloads: { baseUrl, enabledPackages } });
+  for (const [filename, hashPrefix] of [
+    ['qiandengji-resident-0.4.0.neko-plugin', 'e52e4e5bb19896f4'],
+    ['cortico-world-qiandengji-resident-0.3.0.tgz', '1b80fec2374ed1c9'],
+    ['cortico-world-qiandengji-resident-api6-0.3.0.tgz', 'd7ea292d5dcefc85'],
+  ]) {
+    assert.equal(packageReleases.some(row => row.filename === filename), false);
+    const originalHash = packageAt('/downloads/' + filename).sha256;
+    assert.equal(originalHash.slice(0, 16), hashPrefix);
+    assert.match(originalHash, /^[a-f0-9]{64}$/);
+    const reply = await fetch(f.origin + '/downloads/' + filename, { method: 'HEAD', redirect: 'manual' });
+    assert.equal(reply.status, 307);
+    assert.equal(reply.headers.get('location'), baseUrl + originalHash + '/' + filename);
+    assert.equal(reply.headers.get('x-checksum-sha256'), originalHash);
   }
 });

@@ -655,7 +655,7 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any, *, enforce_
         step = Step.model_validate(value)
         if step.tool not in role.allowed_tools or step_support(step, context.capabilities):
             raise ValueError("action_not_in_current_body_catalogue")
-        if any(key in step.args for key in ("maidId", "ownerId", "companion", "roleUuid", "requestId", "generation",
+        if any(key in step.args for key in ("companionId", "maidId", "ownerId", "companion", "roleUuid", "requestId", "generation",
                                              "residentId", "bodyId", "controllerId")):
             raise ValueError("model_cannot_change_body_or_request_identity")
         if waiting_for_respawn and step.tool not in RESPAWN_SAFE_TOOLS:

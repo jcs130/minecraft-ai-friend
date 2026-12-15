@@ -30,7 +30,9 @@ interface MaidReply { ok: boolean; action?: string; requestId?: string; status?:
 
 export interface MaidAdapterOptions extends BodyAdapterOptions {
   connection: MaidConnectionLike;
-  /** Exact maid UUID. If omitted, spawn binds the only owned maid from `list` (fails when there are 0 or several). */
+  /** Exact companion UUID. Without it, only a single verified owned body can be bound. */
+  companionId?: string;
+  /** @deprecated Use companionId. Retained for established body bindings. */
   maidId?: string;
   serverId: string;
   timeoutMs?: number;
@@ -47,8 +49,8 @@ const ACTIONS: Partial<Record<ActionVerb, ActionSupport & { action: string }>> =
   follow: { action: 'follow', native: '/qdmaid follow', async: false, args: [], notes: 'follows the owner (the authenticated player) only' },
   stay: { action: 'stay', native: '/qdmaid stay', async: false, args: [] },
   sit: { action: 'sit', native: '/qdmaid sit', async: false, args: [] },
-  recall: { action: 'recall', native: '/qdmaid recall', async: false, args: [], notes: 'teleports/brings the maid to the owner; reports actual arrival' },
-  chat: { action: 'speak', native: '/qdmaid speak', async: false, args: ['text'], notes: 'the maid says host-provided text (≤140 chars)' },
+  recall: { action: 'recall', native: '/qdmaid recall', async: false, args: [], notes: 'brings the companion to the owner; reports actual arrival' },
+  chat: { action: 'speak', native: '/qdmaid speak', async: false, args: ['text'], notes: 'the companion says host-provided text (≤140 chars)' },
   equip: { action: 'equip', native: '/qdmaid equip', async: false, args: ['hand', 'slot'] },
   transfer: { action: 'transfer', native: '/qdmaid transfer', async: false, args: ['direction', 'slot', 'count', 'playerSlot'] },
   craft: { action: 'make', native: '/qdmaid make (workshop)', async: true, args: ['workshopId', 'recipeId', 'quantity', 'inventory'], notes: 'read workshop first; settles via receipt' },
@@ -62,6 +64,13 @@ const RESOURCE_KEY = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/;
 const key = (v: unknown) => typeof v === 'string' && RESOURCE_KEY.test(v) ? v : null;
 const uuid = (v: unknown) => typeof v === 'string' && UUID.test(v) ? v.toLowerCase() : null;
 const generation = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : null;
+
+// Keep the original v1 request, owner and memory namespace. A supplied alias must agree.
+function companionId(d?: { companionId?: unknown; maidId?: unknown }): string | null {
+  if (!d) return null;
+  const id = uuid(d.companionId === undefined ? d.maidId : d.companionId);
+  return d.maidId !== undefined && uuid(d.maidId) !== id ? null : id;
+}
 
 /** Legacy dimension/position can be a registration record, including while the NPC is unloaded. */
 function currentLevel(ctx: Record<string, any> | null) {
@@ -84,7 +93,12 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private resultTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(private readonly options: MaidAdapterOptions) { super(options.now, options.hearing); this.maidId = options.maidId?.toLowerCase() ?? null; }
+  constructor(private readonly options: MaidAdapterOptions) {
+    super(options.now, options.hearing);
+    this.maidId = companionId(options);
+    if (this.maidId === null && (options.companionId !== undefined || options.maidId !== undefined))
+      throw new ArgumentError('Invalid or conflicting companion identity');
+  }
 
   private owner(): string | null { return this.options.connection._client.uuid ?? this.options.connection.player?.uuid ?? null; }
 
@@ -110,15 +124,20 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
       const { action: _a, ...support } = s; actions[verb] = support;
     }
     actions.stop = { native: '/qdmaid stay', async: false, args: [], notes: 'stop = switch to stay mode (no generic cancel in TLM)' };
+    const parameters = MAID_TOOL.parameters;
+    const routingKeys = new Set(['action', 'requestId', 'maidId', 'companionId']);
+    const schema = { ...parameters, properties: Object.fromEntries(Object.entries(parameters.properties)
+      .filter(([key]) => !routingKeys.has(key))),
+      required: parameters.required.filter(key => !routingKeys.has(key)) };
     const nativeActions: NativeActionInfo[] = ALL_ACTIONS.map(a => ({ name: a, readOnly: !WRITES.has(a) || a === 'brain',
-      description: `qiandengji-maids/v1 ${a}`, schema: MAID_TOOL.parameters as unknown as Record<string, unknown> }));
+      description: `Companion ${a}`, schema }));
     const events: BodyEventKind[] = ['dialogue', 'death', 'respawn', 'lifecycle', 'action_result', 'safety', ...(this.options.pollMs ? ['status', 'dimension'] as BodyEventKind[] : [])];
     return { protocol: BODY_PROTOCOL, kind: 'maid', transport: this.port ? `maid-${this.port.transport}` : 'maid', actions, nativeActions, events,
       snapshot: ['lifeState', 'dimension', 'position', 'inventory', 'text'],
       lifecycle: { spawn: 'bind-existing', reconnect: true, destroy: 'detach' }, perception: this.options.pollMs ? 'push+poll' : 'push',
       safety: { antiCheatStop: true, paceLimits: true, nativeGuards: ['maid-port command pacing (80ms plugin / 1.1s chat)', 'max 8 pending', 'TLM ownership', 'no automatic retry/recreate'] },
       limits: ['Autonomous NPC: no direct move/attack/mine/place; use modes (follow/stay/sit/task/schedule) and recall.',
-        'Never creates or recreates a maid; spawn only binds an existing owned maid.', 'Uses the owner connection; when it closes the port closes (no auto reconnect inside maid-port).'] };
+        'Only binds an existing owned companion.', 'Uses the owner connection; when it closes the port closes (no auto reconnect inside maid-port).'] };
   }
 
   protected connected(): boolean { return !!this.port && (this.state === 'ready' || this.state === 'dead'); }
@@ -131,12 +150,18 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     }
     if (!this.maidId) {
       const list = await this.port.request({ action: 'list' }) as MaidReply;
-      const owned = ((list.ok ? list.data?.maids : null) ?? []) as Array<{ maidId?: string; name?: string }>;
-      if (owned.length !== 1 || !UUID.test(owned[0]!.maidId ?? '')) throw new Error(owned.length ? 'several owned maids: configure maidId' : `no owned maid found (${list.reason ?? list.error ?? 'empty list'})`);
-      this.maidId = owned[0]!.maidId!.toLowerCase(); this.name = owned[0]!.name ?? null;
+      const rows = list.ok && list.data ? ('companions' in list.data ? list.data.companions : list.data.maids) : undefined;
+      if (!Array.isArray(rows) || rows.length !== 1 || !companionId(rows[0])) throw new Error('Expected one owned companion or a configured companionId');
+      if (list.data?.companions !== undefined && list.data?.maids !== undefined &&
+          (!Array.isArray(list.data.maids) || list.data.maids.length !== 1 || companionId(list.data.maids[0]) !== companionId(rows[0]) ||
+           (list.data.maids[0]?.ownerId !== undefined && uuid(list.data.maids[0].ownerId) !== uuid(this.owner()))))
+        throw new Error('Conflicting companion rosters');
+      if (rows[0].ownerId !== undefined && (!uuid(this.owner()) || uuid(rows[0].ownerId) !== uuid(this.owner())))
+        throw new Error('Companion owner mismatch');
+      this.maidId = companionId(rows[0]); this.name = rows[0].name ?? null;
     }
     const ctx = await this.port.request({ action: 'context', maidId: this.maidId }) as MaidReply;
-    if (!this.validContext(ctx)) throw new Error(`maid context unavailable: ${ctx.reason ?? ctx.error ?? ctx.status ?? 'unverified context'}`);
+    if (!this.validContext(ctx)) throw new Error(`companion context unavailable: ${ctx.reason ?? ctx.error ?? ctx.status ?? 'unverified context'}`);
     this.applyContext(ctx);
     if (this.options.pollMs) { this.pollTimer = setInterval(() => void this.poll(), this.options.pollMs); this.pollTimer.unref?.(); }
     const rms = this.options.resultPollMs ?? 3000;
@@ -155,9 +180,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
   }
 
   private validContext(reply: MaidReply): boolean {
-    return reply.ok && this.mine(reply) && (reply.data?.ownerId === undefined
-      || (!!uuid(this.owner()) && uuid(reply.data.ownerId) === uuid(this.owner())))
-      && !!observation(reply.sampledAt, this.now()).current;
+    return reply.ok && this.mine(reply) && !!observation(reply.sampledAt, this.now()).current;
   }
 
   private applyContext(reply: MaidReply): void {
@@ -171,9 +194,9 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     if (data.lifeState === 'dead' && this.state === 'ready') this.state = 'dead';
     if (data.lifeState === 'alive' && this.state === 'dead') this.state = 'ready';
     if (prev && prev.lifeState !== data.lifeState) this.emit({ kind: data.lifeState === 'dead' ? 'death' : data.lifeState === 'alive' ? 'respawn' : 'status',
-      text: `女仆 ${this.name ?? this.maidId} ${prev.lifeState} → ${data.lifeState}`, data: { lifeState: data.lifeState } });
+      text: `伙伴 ${this.name ?? this.maidId} ${prev.lifeState} → ${data.lifeState}`, data: { lifeState: data.lifeState } });
     const from = currentLevel(prev).worldKey, to = currentLevel(data).worldKey;
-    if (from && to && from !== to) this.emit({ kind: 'dimension', text: `女仆世界 ${from} → ${to}`, data: { from, to } });
+    if (from && to && from !== to) this.emit({ kind: 'dimension', text: `伙伴世界 ${from} → ${to}`, data: { from, to } });
   }
 
   async poll(): Promise<void> {
@@ -184,7 +207,10 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     } catch (error) { this.fail(error); }
   }
 
-  private mine(v: MaidReply): boolean { return !!this.maidId && typeof v.data?.maidId === 'string' && v.data.maidId.toLowerCase() === this.maidId; }
+  private mine(v: MaidReply): boolean {
+    return !!this.maidId && companionId(v.data) === this.maidId &&
+      (v.data?.ownerId === undefined || (!!uuid(this.owner()) && uuid(v.data.ownerId) === uuid(this.owner())));
+  }
 
   private onDialogue(v: MaidReply): void {
     if (!this.mine(v)) return;
@@ -200,11 +226,11 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     if (d.lifeState === 'dead') {
       if (this.state === 'ready') this.state = 'dead';
       const death = d.death ?? {};
-      this.emit({ kind: 'death', text: `[女仆·死亡] ${death.name ?? this.name ?? ''}${death.position ? ` @ ${JSON.stringify(death.position)}` : ''}`, data: { lifeState: 'dead', death, eventId: v.requestId }, raw: v });
+      this.emit({ kind: 'death', text: `[伙伴·死亡] ${death.name ?? this.name ?? ''}${death.position ? ` @ ${JSON.stringify(death.position)}` : ''}`, data: { lifeState: 'dead', death, eventId: v.requestId }, raw: v });
     } else if (d.recovery) {
       if (this.state === 'dead') this.state = 'ready';
-      this.emit({ kind: 'respawn', text: `[女仆·恢复] ${d.recovery.name ?? this.name ?? ''}（观察时间，不是实际复活时间）`, data: { lifeState: d.lifeState, recovery: d.recovery }, raw: v });
-    } else this.emit({ kind: 'lifecycle', text: `女仆状态 ${d.lifeState}`, data: { lifeState: d.lifeState }, raw: v });
+      this.emit({ kind: 'respawn', text: `[伙伴·恢复] ${d.recovery.name ?? this.name ?? ''}（观察时间，不是实际复活时间）`, data: { lifeState: d.lifeState, recovery: d.recovery }, raw: v });
+    } else this.emit({ kind: 'lifecycle', text: `伙伴状态 ${d.lifeState}`, data: { lifeState: d.lifeState }, raw: v });
     // A recovery announcement is not a new loaded context.
     if (this.lastContext) this.lastContext = { ...this.lastContext, lifeState: d.lifeState, loaded: false };
   }
@@ -226,7 +252,9 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     const base = { maidId: this.maidId, requestId: a.requestId };
     if (a.verb === 'native') {
       const act = a.name!;
-      const extra = { ...args }; delete extra.maidId; delete extra.requestId; delete extra.action;
+      if (('maidId' in args || 'companionId' in args) && companionId(args) !== this.maidId)
+        throw new ArgumentError('companionId must match the bound body');
+      const extra = { ...args }; delete extra.companionId; delete extra.maidId; delete extra.requestId; delete extra.action;
       return act === 'list' || act === 'nearby' ? { action: act, ...(WRITES.has(act) ? { requestId: a.requestId } : {}), ...extra }
         : { action: act, maidId: this.maidId, ...(WRITES.has(act) && !(act === 'brain' && extra.choice === undefined) ? { requestId: a.requestId } : {}), ...extra };
     }
@@ -236,7 +264,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     switch (a.verb) {
       case 'follow': case 'stay': case 'sit': case 'recall':
         only(args, a.verb === 'follow' ? ['player'] : [], a.verb);
-        if (a.verb === 'follow' && args.player !== undefined) throw new ArgumentError('a maid only follows its owner; omit player');
+        if (a.verb === 'follow' && args.player !== undefined) throw new ArgumentError('a companion only follows its owner; omit player');
         return { action: s.action, ...base };
       case 'chat': only(args, ['text'], 'chat'); return { action: 'speak', ...base, text: str(args.text, 'text', 140) };
       case 'equip': only(args, ['hand', 'slot'], 'equip'); return { action: 'equip', ...base, hand: args.hand ?? 'main', slot: optInt(args.slot, 'slot', 0, 255) };
@@ -267,16 +295,19 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     if (r.status === 'not_dispatched') return this.receipt(requestId, verb, 'rejected', `not dispatched: ${r.reason ?? r.error ?? 'refused'}`, { data: r });
     if (!r.ok) {
       const unknown = r.status === 'unknown' || r.status === 'unavailable';
-      return this.receipt(requestId, verb, unknown ? 'unknown' : 'failed', r.error ?? r.reason ?? 'maid bridge refused', { executionId: requestId, data: r });
+      return this.receipt(requestId, verb, unknown ? 'unknown' : 'failed', r.error ?? r.reason ?? 'companion bridge refused', { executionId: requestId, data: r });
     }
     const d = r.data ?? {};
+    if ((('companionId' in d || 'maidId' in d) && !this.mine(r)) ||
+        (d.ownerId !== undefined && (!uuid(this.owner()) || uuid(d.ownerId) !== uuid(this.owner()))))
+      return this.receipt(requestId, verb, 'unknown', 'Companion identity mismatch');
     if (action === 'context') {
-      if (!this.validContext(r)) return this.receipt(requestId, verb, 'unknown', 'Unverified maid context');
+      if (!this.validContext(r)) return this.receipt(requestId, verb, 'unknown', 'Unverified companion context');
       this.applyContext(r);
     }
     if (WRITES.has(action) && ((d.operationId !== undefined && d.operationId !== requestId)
       || (d.action !== undefined && d.action !== action) || (d.requestId !== undefined && d.requestId !== requestId)))
-      return this.receipt(requestId, verb, 'unknown', 'Maid action or original request ID mismatch');
+      return this.receipt(requestId, verb, 'unknown', 'Companion action or original request ID mismatch');
     const status = typeof d.status === 'string' ? d.status : null;
     // chat/make/cast may be pending: settle later through chat-result or receipt.
     if (status && ['pending', 'reserved', 'running', 'accepted'].includes(status)) return this.receipt(requestId, verb, 'accepted', `${action} ${status}`, { executionId: requestId, data: d });
@@ -314,7 +345,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
     const [c, i] = await Promise.all([port.request({ action: 'context', maidId: this.maidId }),
       port.request({ action: 'inventory', maidId: this.maidId }).catch(() => null)]) as [MaidReply, MaidReply | null];
     signal?.throwIfAborted();
-    if (port !== this.port || !c.ok || !this.mine(c)) throw new Error('No matching maid context');
+    if (port !== this.port || !c.ok || !this.mine(c)) throw new Error('No matching companion context');
     const ctx = c.data!, now = this.now();
     const live = ctx.lifeState === 'alive' && ctx.loaded === true;
     const level = currentLevel(ctx);
@@ -326,7 +357,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
       position: Array.isArray(p) && p.length === 3 ? { x: p[0], y: p[1], z: p[2] } : p,
       dimension: level.dimension, health: live ? ctx.health : null, inventory: bag,
     });
-    if (current && !this.validContext(c)) throw new Error('Maid context identity mismatch');
+    if (current && !this.validContext(c)) throw new Error('Companion context identity mismatch');
     if (current) this.applyContext(c);
     else this.lastContext = null;
     return { sampledAt, lifeState: !current ? 'unknown' : live ? 'alive' : ctx.lifeState === 'dead' ? 'dead'
@@ -336,7 +367,7 @@ export class MaidBodyAdapter extends BaseBodyAdapter {
       inventory: current?.inventory ?? null, entities: null, text: current ? summarize('context', ctx) : null, raw: ctx };
   }
 
-  protected healthExtra() { return { extra: { transport: this.port?.transport ?? null, workshop: this.port?.workshopSupported ?? false, maidId: this.maidId } }; }
+  protected healthExtra() { return { extra: { transport: this.port?.transport ?? null, workshop: this.port?.workshopSupported ?? false, companionId: this.maidId } }; }
 }
 
 /** Walk is a private controller operation. A historical result is not a new movement capability. */
@@ -371,7 +402,7 @@ function backpackCounts(data: Record<string, unknown>): Record<string, number> |
 }
 
 function summarize(action: string, d: Record<string, any>): string {
-  if (action === 'context') return `女仆 ${d.name ?? d.maidId ?? ''}：${d.lifeState ?? '状态未知'}${d.mode ? `，模式 ${d.mode}` : ''}，${currentLevel(d).worldKey ?? '未核实当前世界'}`;
+  if (action === 'context') return `伙伴 ${d.name ?? companionId(d) ?? ''}：${d.lifeState ?? '状态未知'}${d.mode ? `，模式 ${d.mode}` : ''}，${currentLevel(d).worldKey ?? '未核实当前世界'}`;
   if (action === 'receipt') return `receipt ${d.action ?? ''} ${d.status ?? 'ok'}`;
   return `${action} ok${d.status ? ` (${d.status})` : ''}`;
 }

@@ -3,7 +3,7 @@ import type { PluginSurfaceProps } from "@neko/plugin-ui"
 
 type Resident = { id: string, characterId: string, name: string, bodyKind: string, bodyId?: string, state: string }
 type Body = {characterId: string, name: string, activeKind: string | null, status: string, pendingRequestId: string | null}
-const bodyNames: Record<string, string> = {maid: "车万女仆", numen: "Numen", mineflayer: "Mineflayer 玩家", villager: "村民"}
+const bodyNames: Record<string, string> = {maid: "伙伴", numen: "Numen", mineflayer: "Mineflayer 玩家", villager: "村民"}
 const statuses: Record<string, string> = {ready:"可用", switching:"交接中", recovery_required:"待核实",
   completed:"已完成", blocked:"本次未执行"}
 type State = { role?: string, localRoles?: string[], resident?: string, connected?: boolean, authorized?: boolean,
@@ -43,11 +43,11 @@ export default function ResidentPanel(props: PluginSurfaceProps<State>) {
   const deviceCharacter = device?.character
   const selectedMode = [playMode, device?.preferredMode, deviceCharacter?.bodyKind]
     .find(value => value && device?.modes?.includes(value)) || ""
-  const modeNames: Record<string,string> = {maid:"车万女仆", numen:"玩家模式（Numen）", mineflayer:"玩家模式", villager:"村民"}
+  const modeNames: Record<string,string> = {maid:"伙伴", numen:"玩家模式（Numen）", mineflayer:"玩家模式", villager:"村民"}
   const controlNames: Record<string,string> = {this_device:"本机", other_device:"另一台已授权设备",
     resident_plugin:"原居民插件", game_server:"服务器控制端"}
   const toast = useToast()
-  const label = (kind: string) => kind === "maid" ? "车万女仆" : "Numen"
+  const label = (kind: string) => kind === "maid" ? "伙伴" : "Numen"
 
   async function call(entry: string, args: Record<string, unknown>) {
     setBusy(true)
