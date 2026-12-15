@@ -40,6 +40,32 @@ public final class TimingTest {
             expect(!EncounterSite.natural(material));
         for (var material : List.of(Material.AIR, Material.DIRT, Material.GRASS_BLOCK, Material.FERN, Material.GRAVEL))
             expect(EncounterSite.natural(material));
+        for (var system : List.of("#water", "#lava", "#vine", "#gravity", "#amethyst", "#enderman")) {
+            expect(EncounterSite.incidental(system,1,39,64));
+            expect(!EncounterSite.incidental(system,1,40,64));
+            expect(!EncounterSite.incidental(system,1,65,64));
+            expect(!EncounterSite.incidental(system,0,-54,64));
+        }
+        for (var source : List.of("QA", "#piston", "#tnt", "#unknown", "#waterPlayer", "", "#WATER"))
+            expect(!EncounterSite.incidental(source,1,-64,64));
+        expect(!EncounterSite.incidental(null,1,-64,64));
+        for (int i=-16;i<16;i++) for (int k=-16;k<16;k++)
+            expect(new PatrolSites.Site(i,70,k).contained() ==
+                    (((i-6)>>4)==((i+6)>>4) && ((k-6)>>4)==((k+6)>>4)));
+        var anchor = new PatrolSites.Site(-264,65,360);
+        expect(anchor.eligible(-1116,-600,760,1500,0,0,2000));
+        expect(!anchor.eligible(-1116,-600,1400,1500,0,0,2000));
+        expect(!anchor.eligible(-1116,-600,760,900,0,0,2000));
+        expect(!anchor.eligible(-1116,-600,760,1500,0,0,360));
+        expect(!anchor.eligible(-1116,-600,760,1500,0,0,Double.NaN));
+        expect(!new PatrolSites.Site(Integer.MIN_VALUE,63,0).eligible(8,1,760,1500,0,0,3000));
+        expect(PatrolRoute.blocks(-3,-1,0,3)==5);
+        expect(PatrolRoute.bearing(0,3).equals("正南"));
+        expect(PatrolRoute.bearing(0,-3).equals("正北"));
+        expect(PatrolRoute.bearing(2,-2).equals("东北"));
+        expect(PatrolRoute.bearing(-8,0).equals("正西"));
+        expect(PatrolRoute.bearing(-10,10).equals("西南"));
+        expect(PatrolRoute.bearing(0,0).equals("原地"));
         var patrol = EncounterLead.options("qd_pillager_patrol");
         var undead = EncounterLead.options("qd_undead_patrol");
         expect(patrol.size()==1 && patrol.getFirst().site.equals("illager_camp"));

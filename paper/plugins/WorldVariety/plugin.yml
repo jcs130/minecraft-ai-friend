@@ -1,5 +1,5 @@
 name: WorldVariety
-version: 0.1.1
+version: 0.1.2
 main: org.afuhome.worldvariety.WorldVarietyPlugin
 api-version: '1.21'
 depend: [OlEncounters, VillagerLife, Citizens, Sentinel, WorldGuard, MythicMobs]

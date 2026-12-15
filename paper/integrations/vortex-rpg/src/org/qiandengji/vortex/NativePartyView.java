@@ -17,9 +17,14 @@ final class NativePartyView {
         out.put("selfUuid",p.getUniqueId().toString());out.put("partyId",null);
         out.put("members",List.of());out.put("memberCount",0);
         var invite=manager.pendingInviteOf(p.getUniqueId());
-        out.put("pendingInvite",invite.map(i->Map.of("inviterUuid",i.inviterId().toString(),"inviter",name(i.inviterId()),
-            "expiresInSeconds",Math.max(0,(i.expiresAtEpochMillis()-System.currentTimeMillis()+999)/1000),
-            "acceptCommand","/mycli guild party accept","declineCommand","/mycli guild party decline")).orElse(null));
+        out.put("pendingInvite",invite.map(i->{
+            var row=new LinkedHashMap<>(PartyTransition.invitation(i));
+            row.put("inviter",name(i.inviterId()));
+            row.put("expiresInSeconds",Math.max(0,(i.expiresAtEpochMillis()-System.currentTimeMillis()+999)/1000));
+            row.put("acceptCommand","/mycli guild party accept "+row.get("inviteId"));
+            row.put("declineCommand","/mycli guild party decline "+row.get("inviteId"));
+            return row;
+        }).orElse(null));
         if(party.isEmpty()) {
             if(invite.isPresent()) next(out,"invited","收到 "+name(invite.get().inviterId())+" 的有效组队邀请；本人接受后才算入队，不要另建队","/mycli guild party accept");
             else next(out,"not_in_party","尚未组队；口头约定不会建队。发起者先 create，再 invite <在线名字>；对方本人 accept。先查可见玩家名","/mycli locate list");
