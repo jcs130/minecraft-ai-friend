@@ -57,6 +57,7 @@ export interface SimpleVoiceChatContext {
   /** Optional live server capability probe for mode:'auto'. */
   serverSvcProbe?(): { supported: boolean; channelPrefix: 'voicechat' | 'vc' };
   speaker?(uuid:string):VoiceSpeaker | undefined;
+  hasCaption?(speakerUuid:string, channelUuid:string, capturedAt:number):boolean;
   /** Resolve a server-attested locational channel to the current visible projection, never by name. */
   positionVoiceSpeaker?(channelUuid:string):string | undefined;
   /** Current listener feet, only while the world is ready. Never used to infer speaker identity. */
@@ -319,6 +320,7 @@ export class SimpleVoiceChatLane {
           onError:(code,detail)=>this.asr.notifyTranscriptionError(code,detail),
           onSuccess:()=>this.asr.notifyTranscriptionSuccess(),
           speaker:live.speaker,
+          hasCaption:live.hasCaption,
           deliver:live.deliver,
           current:live.stillCurrent,
           scope:live.hearingScope,

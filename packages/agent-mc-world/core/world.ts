@@ -762,6 +762,8 @@ export class MinecraftWorld implements World {
   private exploreAnchor: { scope: string; x: number; z: number; lastX: number; lastZ: number } | null = null;
   private strayWindowTimer: ReturnType<typeof setTimeout> | null = null;
   private lastAddressedSelfAt = 0;
+  private namedReply?:{name:string;at:number};
+  private lastOutreachRefusal?:{target:string;last:number;at:number};
   private lastAdvisoryPublicAt = 0;
   private lastOutboundMcChatAt = 0;
   private lastGlobalUnsolicitedWhisperAt = 0;
@@ -837,6 +839,8 @@ export class MinecraftWorld implements World {
     this.chatClassifierQueue = Promise.resolve();
     this.pendingChatClassifications = 0;
     this.lastAddressedSelfAt = this.lastAdvisoryPublicAt = this.publicRepliesSinceAddress = 0;
+    this.namedReply=undefined;
+    this.lastOutreachRefusal=undefined;
     this.lastDirectSpeakerAt.clear();
     this.lastWhisperFrom.clear();
     this.speakerRepliesSinceIncoming.clear();
@@ -1007,10 +1011,50 @@ export class MinecraftWorld implements World {
     ].filter(Boolean);
   }
 
+  /** A known non-player speaker can receive one addressed response. A
+   * caption is not a player whisper and does not reset unrelated budgets. */
+  protected noteNamedReplyOpportunity(speaker:string|undefined,now=Date.now()):void {
+    const name=speaker?.trim();
+    if(!name||name.length>64||/[\r\n]/u.test(name))return;
+    this.namedReply={name,at:now};
+  }
+
+  private namedResponse(text:string,now:number):boolean {
+    const window=this.namedReply;
+    if(!window||now<window.at||now-window.at>30_000)return false;
+    const others=Object.keys(this.bridge?.bot?.players??{});
+    if(others.some(account=>account.toLowerCase()===window.name.toLowerCase()))return false;
+    return gameChatAddress(text,[window.name],others)==='self';
+  }
+
+  private repeatedOutreachPause(to:string,now:number):number|undefined {
+    const target=to.trim().toLowerCase();
+    const last=this.lastUnsolicitedWhisperTo.get(target);
+    const until=this.nextUnsolicitedWhisper();
+    // An advisory pause after two refusals for the SAME recipient only
+    // while new proactive whispers to *everyone* are already unavailable.
+    // Keep ordinary replies, pending conversations and other channels live.
+    if(last===undefined||now<last||now>=until||now-last>=900_000
+      ||this.policy.get().chatListen==='all'||now-this.lastAddressedSelfAt<=120_000
+      ||now-this.lastAdvisoryPublicAt<=90_000||this.namedReply&&now-this.namedReply.at<=30_000)return;
+    for(const [key,at] of this.lastWhisperFrom){
+      if(now-at<600_000&&(this.speakerRepliesSinceIncoming.get(key)?.lastSentAt??-Infinity)<at)return;
+    }
+    const previous=this.lastOutreachRefusal;
+    if(!previous||previous.target!==target||previous.last!==last||now<previous.at||now-previous.at>120_000){
+      this.lastOutreachRefusal={target,last,at:now};
+      return;
+    }
+    return Math.min(until,previous.at+120_000);
+  }
+
   protected noteDirectChatAddress(speaker?: string, channel: 'public' | 'private' = 'public', now = Date.now()): void {
-    if (channel === 'public') this.publicSpeechDrafts?.input(now);
-    this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
-    this.publicRepliesSinceAddress = 0;
+    this.lastOutreachRefusal=undefined;
+    if (channel === 'public') {
+      this.publicSpeechDrafts?.input(now);
+      this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
+      this.publicRepliesSinceAddress = 0;
+    }
     if (speaker) {
       const key = speaker.trim().toLowerCase();
       if (key) {
@@ -1269,6 +1313,7 @@ export class MinecraftWorld implements World {
       return { remainingMs, publicLimit: 'burst', reason: '刚刚发过游戏消息，勿高频连发；本条已跳过，请直接继续下一步行动或 end_turn，勿重试 mc_chat。' };
     }
     if (parsed.channel === 'public') {
+      if(this.namedResponse(parsed.text,now))return null;
       if (now - this.lastAddressedSelfAt <= 120_000) {
         if (this.publicRepliesSinceAddress >= 1 && now - this.lastPublicReplyAt < 10_000) {
           const remainingMs = 10_000 - (now - this.lastPublicReplyAt);
@@ -1326,8 +1371,7 @@ export class MinecraftWorld implements World {
       const lastOutTo = this.lastUnsolicitedWhisperTo.get(key);
       if (lastOutTo !== undefined && now - lastOutTo < 900_000) {
         const remainingMs = 900_000 - (now - lastOutTo);
-        const waitSec = Math.ceil(remainingMs / 1000);
-        return { remainingMs, reason: `${parsed.to} 没有私聊找你，主动私聊冷却中（15 分钟内最多 1 条，还需 ${waitSec} 秒）。不要因为对方在附近或公屏发言就频繁私聊打扰。` };
+        return { remainingMs, reason: `${parsed.to} 的上一条主动私聊已发出，主动私聊冷却中。没有新私聊，不能推定对方答应或到场。` };
       }
       const globalUntil=this.nextUnsolicitedWhisper();
       if (globalUntil > now) {
@@ -1361,7 +1405,9 @@ export class MinecraftWorld implements World {
     }
     if (delivery.channel === 'public') {
       if (delivery.text) this.publicChatFloor.recordBotPublic(delivery.text, now);
-      if (now - this.lastAddressedSelfAt <= 120_000 || now - this.lastAdvisoryPublicAt <= 90_000) {
+      if(delivery.text&&this.namedResponse(delivery.text,now)){
+        this.namedReply=undefined;
+      } else if (now - this.lastAddressedSelfAt <= 120_000 || now - this.lastAdvisoryPublicAt <= 90_000) {
         this.publicRepliesSinceAddress++;
         this.lastPublicReplyAt = now;
         this.lastAdvisoryPublicAt = 0;
@@ -4681,6 +4727,14 @@ export class MinecraftWorld implements World {
         }
         const terminal = { status: 'noop', code: cooldown.dedup ? 'CHAT_DUPLICATE' : 'CHAT_RATE_LIMITED',
           sent: false, terminal: true, retryable: false, goal_completed: false };
+        if (name==='mc_chat'&&parsed?.channel==='private'&&parsed.to&&!activeInv&&!bound
+            &&!routing?.invitationId&&!args.reply&&!args.replyTo&&!args.replyToMessageId
+            &&now-(this.lastUnsolicitedWhisperTo.get(parsed.to.toLowerCase())??-Infinity)<900_000){
+          const outreachQuietUntil=this.repeatedOutreachPause(parsed.to,now);
+          return {text:'[游戏聊天] '+cooldown.reason+' 本次未发送、未排队，联络到此结束。保留约定，先做独立事项，收到回应再跟进，勿改道催促。',
+            failed:true,data:{...terminal,...(outreachQuietUntil&&outreachQuietUntil>now?{outreachQuietUntil}:{})},
+            meta:{chatDelivery:{protocol:'agent-mc/chat-delivery/v1',status:'rejected',dispatchStarted:false}}};
+        }
         if (cooldown.dedup) {
           const unsolicited = name === 'mc_chat' && parsed?.channel === 'public' && !activeInv && !bound;
           const until = unsolicited
@@ -4743,7 +4797,7 @@ export class MinecraftWorld implements World {
         );
       }
       if (delivery?.channel === 'private' && delivery.to) {
-        if (/组队|一起(?:去|来|打|做|玩|跑|刷|过|挑战|试炼)|要不要.{0,6}(?:来|去|打)|join (?:me|us)|team up/iu.test(text)) this.noteGoalContact?.(delivery.to);
+        if (/组队|一起(?:去|来|打|做|玩|跑|刷|过|开|挑战|试炼|集合)|(?:要不要|方便|愿意|要不).{0,8}(?:来|去|打|集合|碰面|汇合)|join (?:me|us)|team up/iu.test(delivery.text??text)) this.noteGoalContact?.(delivery.to);
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
       }
       if (!this.shuttingDown && dispatchStarted && !text.trimStart().startsWith('/')) {
@@ -5000,6 +5054,8 @@ export class MinecraftWorld implements World {
       : this.proximityVoice.canSpeak();
   }
   protected simpleVoiceChatGate(_bot: Bot): boolean { return true; }
+  /** Suppress duplicate local transcription only. Never mutes public playback or grants speaker identity. */
+  protected extensionHasVoiceCaption(_bot:Bot,_speakerUuid:string,_channelUuid:string,_capturedAt:number):boolean { return false; }
   /** Only a server-attested, current-world channel binding may identify a visible speaker. */
   protected extensionPositionVoiceSpeaker(_bot: Bot, _channelUuid: string): string | undefined { return undefined; }
   /** Server-attested voice projections. Null rejects a known projection,
@@ -13000,6 +13056,7 @@ export class MinecraftWorld implements World {
             || (distance !== null && this.isSoleNearbyPlayer(bot, uuid, distance));
           return { name: resolved.name, uuid, soleNearbyAtStart, ...(serverTranscribed ? { serverTranscribed: true } : {}) };
         },
+        hasCaption:(speaker,channel,at)=>this.extensionHasVoiceCaption(bot,speaker,channel,at),
         positionVoiceSpeaker: channelUuid => this.extensionPositionVoiceSpeaker(bot,channelUuid),
         listenerPosition: () => this.bridge?.connectionState?.ready === true && bot.entity?.isValid !== false
           ? bot.entity?.position : undefined,

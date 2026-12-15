@@ -10,6 +10,36 @@ function fixture(recognize:()=>Promise<string>=async()=> '一起去钓鱼',overr
   return {hearing,delivered,decoded,send};
 }
 describe('native SVC hearing',()=>{
+  it('pairs an in-flight segment to a server caption by source, channel and capture time only',async()=>{
+    const recognition=Promise.withResolvers<string>();
+    const stamp=Date.now();
+    let active=false;
+    const transcribe=vi.fn(()=>recognition.promise);
+    const f=fixture(transcribe,{hasCaption:(speaker,channel,when)=>{
+      if(channel==='unsupported')throw Error('optional source unavailable');
+      return active&&speaker==='speaker'&&channel==='original'&&when>=stamp&&when<stamp+3_000;
+    }});
+    const say=(speakerUuid:string,channelUuid:string,base=0)=>{
+      for(let n=1;n<=10;n++)f.hearing.receive({kind:'nearby',bytes:1,heard:'unknown',
+        opus:Buffer.from([n]),speakerUuid,channelUuid,sequence:String(n+base),ended:n===10});
+    };
+    try {
+      say('speaker','original');
+      await vi.waitFor(()=>expect(transcribe).toHaveBeenCalledOnce());
+      active=true;
+      recognition.resolve('heard');
+      await vi.waitFor(()=>expect(f.hearing.status().processing).toBe(false));
+      expect(f.delivered).toHaveLength(0);
+      const decoded=f.decoded.length;
+      say('speaker','original',100);
+      expect(f.decoded.length).toBe(decoded);
+      say('speaker','unrelated');
+      say('other','original');
+      say('third','unsupported');
+      await vi.waitFor(()=>expect(f.delivered.map(r=>r.speaker.uuid)).toEqual(['speaker','other','third']));
+    } finally {f.hearing.close();}
+  });
+
   it('uses server captions for acknowledged players only, including in-flight ASR',async()=>{
     const recognition=Promise.withResolvers<string>();
     let acknowledged=false;

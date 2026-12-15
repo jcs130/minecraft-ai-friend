@@ -73,3 +73,46 @@ it('keeps real rejections and private cooldowns separate from public suppression
     expect(r.said).toEqual(['谁带了面包？']);
   } finally { r.close(); }
 });
+
+it('a companion caption permits one addressed reply, not a public invitation to someone else', async () => {
+  const r=await setup();
+  const start=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(start);
+  try {
+    await r.send('我在码头这里');
+    clock.mockReturnValue(start+10_000);
+    r.world.noteNamedReplyOpportunity('伙伴甲');
+    suppressed(await r.send('Alex，准备集合吗？'), 'spacing');
+    expect(await r.send('伙伴甲，收到！')).toMatchObject({meta:{chatDelivery:{status:'sent'}}});
+    clock.mockReturnValue(start+22_000);
+    suppressed(await r.send('伙伴甲，你还在吗？'), 'spacing');
+    r.world.noteDirectChatAddress('Alex','private');
+    suppressed(await r.send('有人来集合吗？'), 'spacing');
+    expect((await r.send('我在桥头',{to:'Alex'})).failed).not.toBe(true);
+  } finally {clock.mockRestore();r.close();}
+});
+
+it('two stalled direct drafts pause proactive disclosure, without resending or hiding a real reply', async () => {
+  const r=await setup();
+  const start=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(start);
+  try {
+    const contact=vi.spyOn(r.world,'noteGoalContact');
+    const say=(text:string)=>r.send(text,{to:'Alex',proactive:true});
+    expect((await say('你方便来集合点吗？我们一起开第一场')).failed).not.toBe(true);
+    expect(contact).toHaveBeenCalledWith('Alex');
+    clock.mockReturnValue(start+7_000);
+    const once=await say('我在桥头，等你过来');
+    expect(once.data).not.toHaveProperty('outreachQuietUntil');
+    expect(once.text).toContain('本次未发送');
+    expect(once.text).not.toMatch(/还需.*秒/u);
+    clock.mockReturnValue(start+12_000);
+    const again=await say('先来碰面可以吗');
+    expect(again).toMatchObject({failed:true,data:{outreachQuietUntil:start+127_000,terminal:true,retryable:false,sent:false}});
+    expect(r.said).toHaveLength(1);
+    clock.mockReturnValue(start+30_000);
+    expect((await say('那你在哪边？')).data?.outreachQuietUntil).toBe(start+127_000);
+    r.world.noteDirectChatAddress('Alex','private');
+    expect((await say('明白，我过去')).failed).not.toBe(true);
+    expect(r.said).toHaveLength(2);
+    expect(contact).toHaveBeenCalledTimes(1);
+  } finally {clock.mockRestore();r.close();}
+});
