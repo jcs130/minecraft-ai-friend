@@ -763,7 +763,7 @@ export class MinecraftWorld implements World {
   private strayWindowTimer: ReturnType<typeof setTimeout> | null = null;
   private lastAddressedSelfAt = 0;
   private namedReply?:{name:string;at:number};
-  private lastOutreachRefusal?:{target:string;last:number;at:number};
+  private lastOutreachRefusal?:{last:number;at:number};
   private lastAdvisoryPublicAt = 0;
   private lastOutboundMcChatAt = 0;
   private lastGlobalUnsolicitedWhisperAt = 0;
@@ -1027,22 +1027,21 @@ export class MinecraftWorld implements World {
     return gameChatAddress(text,[window.name],others)==='self';
   }
 
-  private repeatedOutreachPause(to:string,now:number):number|undefined {
-    const target=to.trim().toLowerCase();
-    const last=this.lastUnsolicitedWhisperTo.get(target);
+  private repeatedOutreachPause(now:number):number|undefined {
+    const last=this.lastGlobalUnsolicitedWhisperAt;
     const until=this.nextUnsolicitedWhisper();
-    // An advisory pause after two refusals for the SAME recipient only
-    // while new proactive whispers to *everyone* are already unavailable.
-    // Keep ordinary replies, pending conversations and other channels live.
-    if(last===undefined||now<last||now>=until||now-last>=900_000
+    // The same global send window blocks new proactive DMs even when the
+    // caller rotates targets. This is a bounded disclosure hint, never a
+    // queued retry. Incoming conversations still take precedence.
+    if(last<=0||now<last||now>=until
       ||this.policy.get().chatListen==='all'||now-this.lastAddressedSelfAt<=120_000
       ||now-this.lastAdvisoryPublicAt<=90_000||this.namedReply&&now-this.namedReply.at<=30_000)return;
     for(const [key,at] of this.lastWhisperFrom){
       if(now-at<600_000&&(this.speakerRepliesSinceIncoming.get(key)?.lastSentAt??-Infinity)<at)return;
     }
     const previous=this.lastOutreachRefusal;
-    if(!previous||previous.target!==target||previous.last!==last||now<previous.at||now-previous.at>120_000){
-      this.lastOutreachRefusal={target,last,at:now};
+    if(!previous||previous.last!==last||now<previous.at||now-previous.at>=120_000){
+      this.lastOutreachRefusal={last,at:now};
       return;
     }
     return Math.min(until,previous.at+120_000);
@@ -1237,7 +1236,7 @@ export class MinecraftWorld implements World {
   }
 
   private outboundChatCooldown(line: string, now = Date.now()): {
-    reason: string; remainingMs: number; dedup?: boolean; draftKey?: string; publicLimit?: 'burst' | 'spacing' | 'quota';
+    reason: string; remainingMs: number; dedup?: boolean; draftKey?: string; publicLimit?: 'burst' | 'spacing' | 'quota'; globalWhisper?: true;
   } | null {
     const parsed = chatDeliveryMessage(line);
     if (!parsed) return null;
@@ -1376,8 +1375,7 @@ export class MinecraftWorld implements World {
       const globalUntil=this.nextUnsolicitedWhisper();
       if (globalUntil > now) {
         const remainingMs = globalUntil-now;
-        const waitSec = Math.ceil(remainingMs / 1000);
-        return { remainingMs, reason: `最近已主动私聊过玩家（全局主动私聊冷却 5 分钟，还需 ${waitSec} 秒），不要频繁主动私聊别人。` };
+        return { remainingMs, globalWhisper:true, reason:'主动私聊冷却中，换收件人也不能提前发送。' };
       }
     }
     return null;
@@ -4728,8 +4726,9 @@ export class MinecraftWorld implements World {
           sent: false, terminal: true, retryable: false, goal_completed: false };
         if (name==='mc_chat'&&parsed?.channel==='private'&&parsed.to&&!activeInv&&!bound
             &&!routing?.invitationId&&!args.reply&&!args.replyTo&&!args.replyToMessageId
-            &&now-(this.lastUnsolicitedWhisperTo.get(parsed.to.toLowerCase())??-Infinity)<900_000){
-          const outreachQuietUntil=this.repeatedOutreachPause(parsed.to,now);
+            &&now-(this.lastWhisperFrom.get(parsed.to.toLowerCase())??-Infinity)>600_000
+            &&(cooldown.globalWhisper||now-(this.lastUnsolicitedWhisperTo.get(parsed.to.toLowerCase())??-Infinity)<900_000)){
+          const outreachQuietUntil=this.repeatedOutreachPause(now);
           return {text:'[游戏聊天] '+cooldown.reason+' 本次未发送、未排队，联络到此结束。保留约定，先做独立事项，收到回应再跟进，勿改道催促。',
             ...(cooldown.dedup?{}:{failed:true}),data:{...terminal,...(outreachQuietUntil&&outreachQuietUntil>now?{outreachQuietUntil}:{})},
             meta:{chatDelivery:{protocol:'agent-mc/chat-delivery/v1',status:'rejected',dispatchStarted:false}}};
