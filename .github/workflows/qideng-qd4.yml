@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd10
+name: Publish Qideng Paper 26.3 qd11
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'ec705026bf19a50473a115790fdc85c51ef39bd9'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'b4e0421782ca591ec2c2a6e2e73ea8f130c8e40d'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,27 +17,28 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ec705026bf19a50473a115790fdc85c51ef39bd9
+          ref: b4e0421782ca591ec2c2a6e2e73ea8f130c8e40d
           persist-credentials: false
           sparse-checkout: paper/qideng/cloud/release
-      - name: Check the three fixed archives before publishing
+      - name: Check the four fixed archives before publishing
         working-directory: paper/qideng/cloud/release
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          unzip -tq qideng-paper-26.3-qd10.zip
+          unzip -tq qideng-paper-26.3-qd11.zip
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
+          unzip -tq qideng-lookbook-26.3.zip
       - name: Publish only the Qideng prerelease
         working-directory: paper/qideng/cloud/release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd10 \
+          gh release create qideng-paper-26.3-qd11 \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd10 开发预发布" \
-            --notes "千灯纪 · 栖灯云城 qd10。店主问候后为交易短暂停留。个人伙伴支持单独授权的现场问答，默认无托管账号。本机语音按收听和私聊分开预加载。20 插件回环实测，原版玩家保留正常交互，衣装和语音均可选。依赖与复验见 [发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/ec705026bf19a50473a115790fdc85c51ef39bd9/paper/qideng/cloud/release)。" \
-            qideng-paper-26.3-qd10.zip qideng-sky-26.3.zip qideng-folk-26.3.zip SHA256SUMS
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd11 开发预发布" \
+            --notes "千灯纪 · 栖灯云城 qd11。40 位居民共用名册，浮岛六人可私聊、回忆、指路和互通信件。默认本地规则，可按角色选择本机模型。个人语音须主动开启。附独立离线图鉴，解压后直接打开，含 40 位居民和 3 套行装。Windows 隐藏窗口 Vulkan 客户端曾间歇退出，普通客户端可不装模组。依赖与复验见 [发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/b4e0421782ca591ec2c2a6e2e73ea8f130c8e40d/paper/qideng/cloud/release)。" \
+            qideng-paper-26.3-qd11.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip SHA256SUMS
