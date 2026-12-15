@@ -68,19 +68,22 @@ export function extractExecutionDiagnostic(receipt?: ExecutionReceipt): Executio
   const decision = failing?.decision as { reason?: unknown } | undefined;
   // Native task reports project a SkillBlocked code through StepDecision.reason.
   // Some decisions carry prose there instead, so only accept an identifier as a code.
-  const nativeCode = typeof decision?.reason === 'string' && /^[a-z][a-z0-9_-]{1,63}$/u.test(decision.reason)
+  const nativeCode = typeof decision?.reason === 'string' && /^(?:[a-z][a-z0-9_-]{1,63}|noStand|noSupport)$/u.test(decision.reason)
     ? decision.reason : undefined;
   // The first line of a route report is only its destination. Its diagnostic
   // lives below the dry-run disclaimer. Never persist the whole route menu.
   const heading = /^探路到\s*.*[:：]$/u.test(String(failing?.why ?? '').trim());
   const detail = (failing?.detail as { text?: unknown } | undefined)?.text;
   const route = heading ? [decision?.reason, detail].filter(v => typeof v === 'string')
-    .map(v => v.slice(0, 2500)).join('\n') : '';
-  const routeProblem = /目标那一格站不进人/u.test(route)
+    .map(v => v.slice(0, 2500)).join('\n') : failing?.skill==='goto' &&
+        typeof decision?.reason==='string' &&
+        /^(?:目标那一格站不进人|目标附近有能容身的空位 \([^)]{1,64}\)，但脚下缺少支撑|目标封在一个约)/u.test(decision.reason)
+      ? decision.reason.slice(0, 120) : '';
+  const routeProblem = nativeCode === 'noStand' || /目标那一格站不进人/u.test(route)
     ? { code: 'noStand', reason: '目标格被占，若只需水平接近改用二维 [x,z]，精确落脚先核对高度' }
-    : /脚下缺少支撑/u.test(route)
+    : nativeCode === 'noSupport' || /脚下缺少支撑/u.test(route)
       ? { code: 'noSupport', reason: '目标脚下缺少支撑，若只需水平接近改用二维 [x,z]，精确落脚先核对高度' }
-      : /目标封在一个约/u.test(route)
+      : nativeCode === 'sealed' || /目标封在一个约/u.test(route)
         ? { code: 'sealed', reason: '目标封在死角，先核对可达入口' } : undefined;
   const code = cleanDiagText(failing?.code, 64) ?? nativeCode ?? cleanDiagText(ev.code, 64) ?? routeProblem?.code;
   const reason = routeProblem?.reason ?? cleanDiagText((heading ? undefined : failing?.why) ?? failing?.reason, 160)

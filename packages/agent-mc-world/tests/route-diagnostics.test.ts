@@ -2,7 +2,9 @@ import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Executor, type SkillCall, type TaskReport } from '../core/executor.ts';
-import type { RouteProbe } from '../core/skill-context.ts';
+import { SkillBlocked, type RouteProbe } from '../core/skill-context.ts';
+import { withRouteScene } from '../core/travel.ts';
+import { extractExecutionDiagnostic } from '../core/operation-experience.ts';
 import { diagnoseTargetSpace } from '../core/terrain.ts';
 
 beforeEach(() => vi.useFakeTimers());
@@ -135,4 +137,24 @@ describe('long travel diagnostic scope', () => {
     expect(bot.pathfinder.goto).toHaveBeenCalled();
     expect(reports[0].kind).toBe('done');
   });
+});
+
+it('projects a typed height diagnostic for the actual destination, even with no menu header', () => {
+  const {bot} = routeRig();
+  const ctx = { probeTarget: () => ({kind:'noSupport', at:{x:6,y:88,z:9}}) };
+  const cause = new SkillBlocked('unreachable');
+  const failure = withRouteScene(bot as never,ctx as never,cause,{x:5,y:88,z:8},[],undefined,{}) as SkillBlocked;
+  expect(failure.code).toBe('noSupport');
+  expect(failure.message).toContain('at:[5,8]');
+  expect(failure.message).not.toContain('at:[6,9]');
+  const diagnostic = (reason:string, skill='goto') => extractExecutionDiagnostic({
+    kind:'task', id:'x:1', terminal:true, goalCompleted:false, phase:'blocked',
+    evidence:{steps:[{skill,outcome:'fail',step:1,why:failure.message.slice(0,40),decision:{reason}}]},
+  });
+  expect(diagnostic('noSupport')).toMatchObject({code:'noSupport',reason:expect.stringContaining('二维')});
+  expect(diagnostic(failure.message)).toMatchObject({code:'noSupport'});
+  expect(diagnostic(failure.message,'chat').code).toBeUndefined();
+  const interrupted = new SkillBlocked('teleport', [], 'local','navigation-location-changed');
+  const incident = withRouteScene(bot as never,ctx as never,interrupted,{x:5,y:88,z:8},[],undefined,{}) as SkillBlocked;
+  expect(incident.code).toBe('navigation-location-changed');
 });

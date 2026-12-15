@@ -218,7 +218,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { coordinateGoalPlan, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { coordinateGoalPlan, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -5539,9 +5539,16 @@ export class MinecraftWorld implements World {
             note: '回执超出字符预算；请缩小 bounds 或减少目标格、射线。' };
           return { text: JSON.stringify(minimal), data: minimal, ...(failed ? { failed: true } : {}) };
         };
+        if (args.mode === 'camp' || args.mode === 'scene_graph') {
+          const fields = args.mode === 'camp' ? ['mode','detail'] : ['mode','detail','radius'];
+          if (Object.keys(args).some(k=>!fields.includes(k))
+              || args.detail !== undefined && args.detail !== 'summary' && args.detail !== 'full') {
+            return reply(spatialArgumentDiagnostic(args, `${args.mode} 只接受 ${fields.join('、')}，detail 可取 summary/full，均返回有界现场读数。`), true);
+          }
+        }
         if (args.mode === 'camp') {
           const bot = this.connectionReadiness().ready ? this.bridge?.bot : null;
-          if (!bot || Object.keys(args).length !== 1) {
+          if (!bot) {
             return { text: '已登录后用 mc_observe {mode:"camp"} 读取营地，参数只需 mode。', failed: true };
           }
           try {
@@ -5562,13 +5569,12 @@ export class MinecraftWorld implements World {
         }
         if (args.mode === 'scene_graph') {
           const bot = this.connectionReadiness().ready ? this.bridge?.bot : null;
-          const keys = Object.keys(args);
-          if (!bot || keys.some(k => k !== 'mode' && k !== 'radius')) {
+          if (!bot) {
             return { text: '已登录后用 mc_observe {mode:"scene_graph", radius?:8..28} 读取三维营地拓扑。', failed: true };
           }
-          const radius = args.radius === undefined ? 16 : Number(args.radius);
-          if (!Number.isSafeInteger(radius) || radius < 8 || radius > 28) {
-            return { text: 'scene_graph 的 radius 必须是 8..28 的整数。', failed: true };
+          const radius = args.radius === undefined ? 16 : args.radius;
+          if (typeof radius !== 'number' || !Number.isSafeInteger(radius) || radius < 8 || radius > 28) {
+            return reply(spatialArgumentDiagnostic(args, 'radius 必须是 8..28 的整数。'), true);
           }
           try {
             return reply(observeSceneGraph(bot, {
@@ -14437,6 +14443,16 @@ export class MinecraftWorld implements World {
         });
       }
     }
+    // Only credit a threshold crossing backed by this task's own samples.
+    let goalMilestone: ReturnType<typeof taskMilestoneProgress> | undefined;
+    if (firstTerminal && !workSubtask && !isScoutOrDryRun && reportBot?.entity) {
+      try {
+        if (this.connectionReadiness().ready) goalMilestone = taskMilestoneProgress(this.goalTable().list,reportedSteps,{
+          dimension:worldDimensionOf(reportBot),realm:this.realmKey(),
+          connectionGeneration:this.connectionGeneration,observedAt:Date.now(),
+        });
+      } catch { /* An unavailable goal read must not suppress the terminal. */ }
+    }
     const taskMeta: Record<string, unknown> = {
       taskPhase,
       ...(taskSkills.length ? { taskSkills } : {}),
@@ -14457,7 +14473,7 @@ export class MinecraftWorld implements World {
     this.emit('minecraft.task', `[执行器] ${reportText}${queue}`, !workSubtask && r.kind !== 'cancelled',
       {...(workSubtask ? { trigger: 'piggyback' as const } : {}), execution: r.taskId === undefined ? undefined : {kind:'task',id:`${this.executionEpoch}:${r.taskId}`,
         phase:taskPhase,
-        terminal:!['suspended','resumed','reflex'].includes(r.kind),goalCompleted:false,evidence:{receipt:reportText,steps:r.steps??[],...(r.progress?{progress:r.progress}:{})}},
+        terminal:!['suspended','resumed','reflex'].includes(r.kind),goalCompleted:false,evidence:{receipt:reportText,steps:r.steps??[],...(goalMilestone?{goalMilestone}:{}),...(r.progress?{progress:r.progress}:{})}},
         meta: taskMeta });
     if (r.kind === 'done' && r.lastSkill === 'goto'
       && (this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).afterArrival
