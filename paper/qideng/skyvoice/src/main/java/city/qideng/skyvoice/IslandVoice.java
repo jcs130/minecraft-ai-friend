@@ -3,6 +3,7 @@ package city.qideng.skyvoice;
 import city.qideng.voice.QidengVoice;
 import city.qideng.voice.CompanionCast;
 import city.qideng.voice.SkySpeech;
+import city.qideng.voice.FolkConversation;
 import java.io.*;
 import java.nio.*;
 import java.nio.file.*;
@@ -73,7 +74,17 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         timer.shutdownNow();
     }
 
-    @Override public LivingEntity nearest(Player p) { return active?sky.nearestActor(p):null; }
+    private FolkConversation folk() {
+        var r=Bukkit.getServicesManager().getRegistration(FolkConversation.class);
+        return r!=null && r.getPlugin().isEnabled()
+            && r.getPlugin()==Bukkit.getPluginManager().getPlugin("QidengSociety")?r.getProvider():null;
+    }
+    @Override public LivingEntity nearest(Player p) {
+        if(!active) return null;
+        if(p.getWorld().getKey().equals(new NamespacedKey("qideng","sky"))) return sky.nearestActor(p);
+        var service=folk();
+        return service!=null?service.focus(p):null;
+    }
 
     @Override public void listen(Player player,LivingEntity speaker,short[] pcm) {
         if (!active || speaker==null || nearest(player)!=speaker || pcm.length<9600 || pcm.length>288000) {
@@ -92,6 +103,8 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
     }
 
     @Override public void cancel(UUID id) {
+        var service=folk();
+        if(service!=null) service.withdraw(id);
         Request job=pending.remove(id);
         if (job==null) return;
         job.cancelled=true;
@@ -121,7 +134,12 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
                         || player!=Bukkit.getPlayer(id) || nearest(player)!=speaker) return;
                 if (result.isBlank() || System.nanoTime()>=deadline) {
                     player.sendMessage("刚才没听清，再说一次，或用 /sky talk。");
-                } else sky.hear(player,speaker,result);
+                } else if(player.getWorld().getKey().equals(new NamespacedKey("qideng","sky"))) {
+                    sky.hear(player,speaker,result);
+                } else {
+                    var service=folk();
+                    if(service!=null) service.hear(player,speaker,result);
+                }
             });
         }
     }

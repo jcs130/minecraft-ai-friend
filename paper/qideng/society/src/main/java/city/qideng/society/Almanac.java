@@ -1,0 +1,234 @@
+package city.qideng.society;
+
+import io.papermc.paper.dialog.Dialog;
+import io.papermc.paper.registry.data.dialog.ActionButton;
+import io.papermc.paper.registry.data.dialog.DialogBase;
+import io.papermc.paper.registry.data.dialog.action.DialogAction;
+import io.papermc.paper.registry.data.dialog.body.DialogBody;
+import io.papermc.paper.registry.data.dialog.input.DialogInput;
+import io.papermc.paper.registry.data.dialog.type.DialogType;
+import java.time.Duration;
+import java.util.*;
+import java.util.function.BiConsumer;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickCallback;
+import net.kyori.adventure.text.event.ClickEvent;
+import org.bukkit.*;
+import org.bukkit.entity.Player;
+import org.bukkit.event.*;
+import org.bukkit.event.player.PlayerResourcePackStatusEvent;
+import static city.qideng.society.Cast.Person;
+import static net.kyori.adventure.text.format.NamedTextColor.*;
+
+/** Vanilla, one-use dialogs. Possessing a button is never proof of proximity or identity. */
+final class Almanac implements Listener {
+    private static final UUID PACK=UUID.fromString("858fe47f-5308-48a3-81f5-ca46ca34d15d");
+    private static final String SHA="82206e4aad19b06392263f17f84f053f990a1a32";
+    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/29f22e318753e000b7a4e4fee70b4ead1d10b4b3/paper/qideng/cloud/release/qideng-folk-26.3.zip";
+    private static final List<String> AREAS=List.of("云津里","杉岚宿","白石镇","百工渡");
+    private final Set<UUID> requested=new HashSet<>();
+    private final Map<UUID,UUID> windows=new HashMap<>();
+    private final Map<UUID,Long> clicks=new HashMap<>(),packs=new HashMap<>();
+    private final Society plugin;
+    Almanac(Society plugin) { this.plugin=plugin; }
+    void invalidate(UUID id) { windows.remove(id); }
+    void leave(Player p) {
+        var id=p.getUniqueId();
+        requested.remove(id); windows.remove(id); clicks.remove(id); packs.remove(id);
+    }
+
+    private void pack(Player p,boolean off) {
+        var id=p.getUniqueId();
+        if(plugin.faces==null) { p.sendMessage("本服暂未启用居民外观。"); return; }
+        if(off) {
+            requested.remove(id);
+            plugin.faces.pack(p,false);
+            p.removeResourcePack(PACK);
+            p.sendMessage("已恢复原版人物与职业配色。");
+            return;
+        }
+        if(plugin.faces.loaded(p)) { p.sendMessage("灯河百相已启用，/folk pack off 关闭。"); return; }
+        long now=System.currentTimeMillis();
+        if(packs.getOrDefault(id,0L)>now) { p.sendMessage("请稍后重试。"); return; }
+        packs.put(id,now+3000);
+        requested.add(id);
+        p.addResourcePack(PACK,URL,HexFormat.of().parseHex(SHA),
+            "灯河百相 · 34 套原创居民衣装，约 72 KiB，来自 GitHub。可选，拒绝不影响交谈与交易。",false);
+    }
+    @EventHandler public void status(PlayerResourcePackStatusEvent e) {
+        if(!PACK.equals(e.getID()) || plugin.faces==null) return;
+        var p=e.getPlayer();
+        if(!requested.contains(p.getUniqueId())) return;
+        switch(e.getStatus()) {
+            case ACCEPTED, DOWNLOADED -> {}
+            case SUCCESSFULLY_LOADED -> {
+                if(!plugin.ready(p) || plugin.faces.loaded(p)) return;
+                plugin.faces.pack(p,true);
+                p.sendMessage("灯河百相已启用，/folk pack off 关闭。");
+            }
+            default -> {
+                requested.remove(p.getUniqueId());
+                plugin.faces.pack(p,false);
+                if(plugin.ready(p)) p.sendMessage("居民资源包未启用，沿用原版人物与职业配色。");
+            }
+        }
+    }
+    private Person find(String text) {
+        if(text==null || text.isBlank()) return null;
+        var a=plugin.actors.get(text);
+        if(a!=null) return a.person();
+        for(var person:plugin.cast.people.values())
+            if(person.id().equalsIgnoreCase(text) || person.name().equals(text)) return person;
+        return null;
+    }
+    void command(Player p,String[] args) {
+        var id=p.getUniqueId();
+        long now=System.currentTimeMillis();
+        if(clicks.getOrDefault(id,0L)>now) {
+            p.sendActionBar(Component.text("请稍候再操作居民簿。",YELLOW));
+            return;
+        }
+        clicks.put(id,now+240);
+        String action=args.length>0?args[0]:"list";
+        switch(action) {
+            case "pack" -> pack(p,args.length>1 && "off".equalsIgnoreCase(args[1]));
+            case "forget" -> confirm(p);
+            case "list" -> directory(p,"云津里");
+            case "news" -> gazette(p);
+            case "near" -> {
+                var a=plugin.target(p,true);
+                if(a==null) a=plugin.target(p,false);
+                if(a==null) p.sendMessage("请走近一位居民再试。");
+                else page(p,a.person());
+            }
+            case "talk" -> {
+                var person=args.length>1?find(args[1]):null;
+                if(person==null) { p.sendMessage("例如 /folk talk 木槿 还记得我吗"); return; }
+                if(args.length==2) { page(p,person); return; }
+                plugin.life.speak(p,plugin.actors.get(person.id()),String.join(" ",Arrays.copyOfRange(args,2,args.length)),false);
+            }
+            case "memory" -> memories(p,args.length>1?args[1]:null);
+            default -> {
+                Person person=find(action);
+                if(person!=null) page(p,person);
+                else if(AREAS.contains(action)) directory(p,action);
+                else p.sendMessage("/folk near · /folk 木槿 · /folk news · /folk memory · /folk forget · /folk pack");
+            }
+        }
+    }
+    private final class Page {
+        final UUID id,nonce=UUID.randomUUID();
+        final List<ActionButton> actions=new ArrayList<>();
+        Page(Player p) { id=p.getUniqueId(); windows.put(id,nonce); }
+        void add(String title,BiConsumer<Player,String> callback) {
+            var action=DialogAction.customClick((view,audience)->{
+                if(!(audience instanceof Player p) || !id.equals(p.getUniqueId()) || !plugin.isEnabled()) return;
+                String words=view.getText("words");
+                Bukkit.getScheduler().runTask(plugin,()->{
+                    if(windows.remove(id,nonce) && plugin.ready(p)) callback.accept(p,words==null?"":words.strip());
+                });
+            },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());
+            actions.add(ActionButton.create(Component.text(title),null,140,action));
+        }
+        void show(Player p,String title,String story,boolean input) {
+            var base=DialogBase.builder(Component.text(title,GOLD)).pause(false).canCloseWithEscape(true)
+                .body(List.of(DialogBody.plainMessage(Component.text(story),300)));
+            if(input) base.inputs(List.of(DialogInput.text("words",285,Component.text("想说的话 · 仅本机处理，别填私人信息"),true,"",80,null)));
+            p.showDialog(Dialog.create(factory->factory.empty().base(base.build())
+                .type(DialogType.multiAction(actions,null,2))));
+        }
+    }
+    private void directory(Player p,String district) {
+        var menu=new Page(p);
+        for(String d:AREAS) menu.add((district.equals(d)?"◆ ":"")+d,(u,w)->directory(u,d));
+        for(var person:plugin.cast.people.values()) if(person.district().equals(district))
+            menu.add(person.title(),(u,w)->page(u,person));
+        menu.add("眼前的人",(u,w)->command(u,new String[]{"near"}));
+        menu.add("灯河镇报",(u,w)->gazette(u));
+        menu.add("我的交往记录",(u,w)->memories(u,null));
+        boolean enabled=plugin.faces!=null && plugin.faces.loaded(p);
+        menu.add(enabled?"关闭居民衣装":"可选衣装 · 72 KiB",(u,w)->pack(u,enabled));
+        menu.add("合卷",(u,w)->{});
+        menu.show(p,"灯河百相 · "+district,"三镇一渡，共三十四位。点名字翻看小传，走到身边再说话。"
+            +"\n普通右键照常交易或看进度。/folk near 可直接找眼前的人。",false);
+    }
+    private void gazette(Player p) {
+        var menu=new Page(p);
+        var entries=plugin.diary.recent(plugin.cast,null,6);
+        StringBuilder text=new StringBuilder("只记居民之间的公开往来，每对街坊列最近一件事。");
+        if(entries.isEmpty()) text.append("\n\n今天还没收着消息。去街口走走，或请工匠拜访朋友吧。");
+        for(var row:entries) text.append("\n\n").append(row.text(plugin.cast));
+        if(!entries.isEmpty()) {
+            for(String id:List.of(entries.getFirst().a(),entries.getFirst().b())) {
+                var person=plugin.cast.people.get(id);
+                menu.add("认识"+person.name(),(u,w)->page(u,person));
+            }
+        }
+        menu.add("返回名录",(u,w)->directory(u,"云津里"));
+        menu.add("合卷",(u,w)->{});
+        menu.show(p,"灯河镇报 · 三镇一渡",text.toString(),false);
+    }
+    private String locate(Person x) {
+        if(x.dock()) return "东桥铜钟附近，输入 /workshop go";
+        int i=x.index()%4;
+        int center=switch(x.district()) { case "杉岚宿"->-112;case "白石镇"->112;default->0; };
+        if(x.shop() && !x.distant()) return "铺子在 X "+Cast.x(x)+"  Z "+Cast.z(x)+" 附近";
+        if(x.walker()) return "常走 X "+(center+(i%2==0?1:-1)*(i<2?4:5))+"  Z "+(i<2?"5 至 13":"22 至 28");
+        return x.district();
+    }
+    private void page(Player p,Person x) {
+        var a=plugin.actors.get(x.id());
+        boolean near=plugin.near(p,a);
+        var friend=plugin.cast.people.get(x.friend());
+        var memory=plugin.diary.get(x.id(),Life.key(p));
+        String detail=x.district()+"　·　"+locate(x)+"\n\n"+x.story()+"\n"+x.nature()+"。\n心愿　"+x.wish()
+            +"\n与你　"+(memory.visits()==0?"还没聊过":memory.describe());
+        for(var row:plugin.diary.recent(plugin.cast,x.id(),1)) detail+="\n街坊　"+row.text(plugin.cast);
+        var menu=new Page(p);
+        if(near) {
+            menu.add("说给"+x.name()+"听",(u,w)->plugin.life.speak(u,a,w,false));
+            menu.add("听一段往事",(u,w)->plugin.life.speak(u,a,"能讲一段你的故事吗",false));
+            if(friend!=null) menu.add(x.dock()?"去找"+friend.name():"捎信给"+friend.name(),
+                (u,w)->plugin.life.invite(u,a));
+            menu.add("语音交谈说明",(u,w)->u.sendMessage("连接语音后 /qdvoice on 收听。面向居民，"
+                +"/qdvoice talk 开启本机私聊，/qdvoice stop 停止。输入和转写只在本机处理。"));
+        } else detail+="\n走到对方身边，输入 /folk near 开始聊天。";
+        if(friend!=null) menu.add("认识"+friend.name(),(u,w)->page(u,friend));
+        menu.add("返回名录",(u,w)->directory(u,x.distant()?"云津里":x.district()));
+        menu.add("合卷",(u,w)->{});
+        menu.show(p,x.title(),detail,near);
+    }
+    private void memories(Player p,String only) {
+        Person selected=find(only);
+        if(only!=null && selected==null) { p.sendMessage("没有找到这位居民。"); return; }
+        var people=new LinkedHashMap<>(plugin.cast.people);
+        plugin.actors.values().forEach(a->people.put(a.id(),a.person()));
+        p.sendMessage(Component.text("与你的往来 · 仅你可见",GOLD));
+        int count=0;
+        for(Person x:people.values()) {
+            if(selected!=null && !selected.equals(x)) continue;
+            var m=plugin.diary.get(x.id(),Life.key(p));
+            if(m.visits()==0) continue;
+            p.sendMessage(Component.text(x.name()+"　"+m.describe(),AQUA).clickEvent(ClickEvent.runCommand("/folk "+x.id())));
+            count++;
+        }
+        if(count==0) p.sendMessage("这里还没有交往记录。");
+        p.sendMessage(Component.text("「清除所有居民对我的交往记录」",GRAY).clickEvent(ClickEvent.runCommand("/folk forget")));
+    }
+    private void confirm(Player p) {
+        var menu=new Page(p);
+        menu.add("保留记录",(u,w)->{});
+        menu.add("确认清除",(u,w)->{
+            var id=u.getUniqueId();
+            plugin.life.cancel(id,false);
+            plugin.residents.forgetVisitor(u);
+            plugin.diary.forget(Life.key(u)).thenAccept(ok->{
+                if(plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin,()->{
+                    if(plugin.ready(u)) u.sendMessage(ok?"已清除居民对你的交往记录。":"保存失败，请稍后再次清除。");
+                });
+            });
+        });
+        menu.show(p,"清除居民记忆","删除三镇、各地商铺和工坊与你的所有交往记录，无法撤销。"
+            +"其他玩家、伙伴、交易和居民彼此的经历都会保留。",false);
+    }
+}

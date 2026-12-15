@@ -1,10 +1,14 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[开发预发布 qd5](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd5)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD5.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+**[开发预发布 qd6](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd6)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD6.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
 
 **联合开发入口**　两位开发者均以 `feat/qideng-pure-paper-26.3` 为基线。已合并 CN-Zephyr 云城 v0.9.0 的完整历史和文件。登录后用 `/sky` 前往独立浮空岛，`/sky warp` 看地标，`/sky back` 返回。参阅[玩法、源码分工和插件兼容矩阵](cloud/README.md)。
 
 **独立验收候选 · 2026-12-15**　开发分支 `feat/qideng-pure-paper-26.3`，从主仓 `3643ab0f8` 分出。新服只使用 Paper 插件和原版游戏能力。P0、P1 已有可重放的服务器实测，P2–P4 已有分模块实现，仍待异机验收。参阅[浮岛实测与上线记录](reports/SKY.md)。仓库其他目录仍包含旧项目，仓库根目录的启动入口不适用于这个新服。
+
+## 三镇一渡与个人伙伴
+
+输入 `/folk` 认识 34 位[灯河居民](society/README.md)。用 `/folk pack` 申请独立衣装包，`/folk near` 跟眼前的人聊天，`/folk news` 看镇报，`/folk memory` 看自己的交往记录。保持原版右键交易。居民会根据当下工作、彼此记忆和玩家说的话安排活动，支持逐角色选择本机模型。个人伙伴用 `/partner` 邀请，照护和收听另行同意。见[伙伴与托管玩家](agents/README.md)、[Cortico](agents/CORTICO.md)和[复验](reports/AGENTS_PORT.md)。默认没有托管角色。
 
 ## 百工渡与守渡队
 

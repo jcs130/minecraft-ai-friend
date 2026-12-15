@@ -1,0 +1,226 @@
+package city.qideng.society;
+
+import city.qideng.frontier.Frontier;
+import city.qideng.residents.Residents;
+import city.qideng.session.Session;
+import city.qideng.voice.*;
+import city.qideng.workshop.Workshop;
+import com.destroystokyo.paper.event.entity.EntityAddToWorldEvent;
+import com.destroystokyo.paper.event.entity.EntityRemoveFromWorldEvent;
+import io.papermc.paper.event.player.PlayerTrackEntityEvent;
+import java.util.*;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.*;
+import org.bukkit.command.*;
+import org.bukkit.entity.*;
+import org.bukkit.event.*;
+import org.bukkit.event.player.*;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.plugin.ServicePriority;
+import org.bukkit.plugin.java.JavaPlugin;
+import static city.qideng.society.Cast.Person;
+
+/** Authoritative identities and player/observer boundary. No entity spawning or world scans. */
+public final class Society extends JavaPlugin implements Listener,FolkConversation {
+    record Actor(Person person,UUID uuid,long generation,long nativeGeneration) {
+        String id() { return person.id(); }
+        String peer() { return "a:"+id(); }
+        String name() { return person.name(); }
+        Villager body() { return Bukkit.getEntity(uuid) instanceof Villager v && v.isValid() && !v.isDead()?v:null; }
+    }
+    final Map<String,Actor> actors=new LinkedHashMap<>();
+    final Map<UUID,Actor> bodies=new HashMap<>();
+    private long serial=System.currentTimeMillis();
+    Cast cast;
+    Residents residents;
+    Workshop yard;
+    Frontier frontier;
+    QidengVoice voice;
+    Diary diary;
+    Faces faces;
+    Brain brain;
+    Life life;
+    Almanac book;
+
+    @Override public void onEnable() {
+        try {
+            saveDefaultConfig();
+            residents=getPlugin(Residents.class);
+            frontier=getPlugin(Frontier.class);
+            yard=getPlugin(Workshop.class);
+            voice=getPlugin(QidengVoice.class);
+            cast=new Cast(this);
+            var config=getConfig();
+            var routes=new HashMap<String,String>();
+            var models=config.getConfigurationSection("models");
+            if(models!=null) for(String key:models.getKeys(false)) {
+                if(!cast.people.containsKey(key)) throw new IllegalArgumentException("role");
+                routes.put(key,models.getString(key));
+            }
+            diary=new Diary(getDataFolder().toPath(),getLogger());
+            brain=new Brain(config.getBoolean("local-model",false),routes);
+            life=new Life(this,Math.clamp(config.getInt("ambient-seconds",35),15,300));
+            if(config.getBoolean("visuals",true) && Bukkit.getUnsafe().getProtocolVersion()==777) {
+                faces=new Faces();
+                faces.start();
+            }
+            book=new Almanac(this);
+            if(!residents.socialVisits(this,true)) throw new IllegalStateException("requires town-life");
+            Bukkit.getPluginManager().registerEvents(this,this);
+            Bukkit.getPluginManager().registerEvents(book,this);
+            Bukkit.getServicesManager().register(FolkConversation.class,this,this,ServicePriority.Normal);
+            Bukkit.getScheduler().runTaskTimer(this,life::tick,5,5);
+            getLogger().info("FOLK ready=true cast="+cast.people.size()+" visuals="+(faces!=null)
+                +" voices=local-only overrides="+routes.size()+" "+brain.status());
+        } catch(Exception | LinkageError err) {
+            getLogger().severe("FOLK disabled, check prerequisites, roster and local storage: "+err.getClass().getSimpleName());
+            Bukkit.getPluginManager().disablePlugin(this);
+        }
+    }
+    @Override public void onDisable() {
+        Bukkit.getServicesManager().unregisterAll(this);
+        if(residents!=null) residents.socialVisits(this,false);
+        if(brain!=null) brain.close();
+        if(faces!=null) faces.close();
+        if(diary!=null) diary.close();
+        bodies.clear(); actors.clear();
+    }
+    boolean ready(Player p) {
+        return p!=null && p.isOnline() && p==Bukkit.getPlayer(p.getUniqueId()) && !p.isDead()
+            && p.isValid() && p.getGameMode()!=GameMode.SPECTATOR && !p.hasMetadata("NPC")
+            && Session.ready(p) && p.hasPermission("qideng.residents.talk") && p.hasPermission("qideng.society.use");
+    }
+    @EventHandler public void added(EntityAddToWorldEvent e) {
+        if(e.getEntity() instanceof Villager v) bind(v);
+    }
+    @EventHandler(priority=EventPriority.LOWEST) public void tracking(PlayerTrackEntityEvent e) {
+        if(e.getEntity() instanceof Villager v) bind(v);
+    }
+    private Actor bind(Villager v) {
+        UUID uuid=v.getUniqueId();
+        var current=bodies.get(uuid);
+        if(current!=null) return current;
+        Person p;
+        long nativeGen=0;
+        var tags=v.getScoreboardTags();
+        if(tags.contains("qd_pier")) {
+            p=cast.people.get(yard.job(v));
+            if(p==null || !p.dock()) return null;
+        } else if(tags.contains("qd_worker")) {
+            String home=frontier.registeredHouse(v);
+            if(home==null || residents.registerShop(v)==null) return null;
+            p=cast.merchant(v,home,residents.residentName(uuid));
+            nativeGen=residents.bodyGeneration(uuid);
+        } else if(tags.contains("qd_resident")) {
+            p=cast.people.get(residents.characterId(uuid));
+            if(p==null || !p.walker() || !p.name().equals(residents.residentName(uuid))) return null;
+            nativeGen=residents.bodyGeneration(uuid);
+        } else return null;
+        if(p==null || nativeGen<0 || actors.containsKey(p.id())) return null;
+        var a=new Actor(p,uuid,++serial,nativeGen);
+        actors.put(a.id(),a);
+        bodies.put(uuid,a);
+        if(faces!=null) faces.issue(v,p);
+        return a;
+    }
+    @EventHandler public void removed(EntityRemoveFromWorldEvent e) {
+        if(!(e.getEntity() instanceof Villager v)) return;
+        var a=bodies.remove(v.getUniqueId());
+        if(a==null) return;
+        if(faces!=null) faces.retire(v);
+        actors.remove(a.id(),a);
+        life.retire(a);
+    }
+    boolean valid(Actor a) {
+        if(a==null || actors.get(a.id())!=a) return false;
+        var v=a.body();
+        if(v==null || !v.isTicking() || v.isSleeping() || v.isTrading() || v.isInsideVehicle()
+                || Boolean.TRUE.equals(v.getMemory(org.bukkit.entity.memory.MemoryKey.IS_PANICKING))) return false;
+        if(a.person.dock()) return a.id().equals(yard.job(v));
+        return a.nativeGeneration==residents.bodyGeneration(a.uuid)
+            && (!a.person.shop() || frontier.registeredHouse(v)!=null);
+    }
+    boolean visible(Player p,Villager v,int meters) {
+        return v!=null && p.getWorld()==v.getWorld() && p.getLocation().distanceSquared(v.getLocation())<=meters*meters
+            && p.canSee(v) && p.hasLineOfSight(v);
+    }
+    boolean near(Player p,Actor a) {
+        return ready(p) && valid(a) && (!a.person.dock() || p.hasPermission("qideng.workshop.use"))
+            && visible(p,a.body(),a.person.shop()?4:a.person.dock()?6:8) && a.body().hasLineOfSight(p);
+    }
+    Actor target(Player p,boolean looking) {
+        if(!ready(p)) return null;
+        double best=Double.MAX_VALUE;
+        Actor choice=null;
+        var eye=p.getEyeLocation();
+        for(Actor a:actors.values()) {
+            var v=a.body();
+            if(v==null || v.getWorld()!=p.getWorld()) continue;
+            var delta=v.getEyeLocation().toVector().subtract(eye.toVector());
+            double d=delta.lengthSquared();
+            if(d>81 || d<.001) continue;
+            double dot=delta.normalize().dot(eye.getDirection());
+            if(looking && dot<.958) continue;
+            double score=looking?(1-dot)*400+d*.03:d;
+            if(score<best && near(p,a)) { best=score; choice=a; }
+        }
+        return choice;
+    }
+    @Override public LivingEntity focus(Player p) {
+        Actor a=target(p,true);
+        return a==null?null:a.body();
+    }
+    @Override public long generation(Player p,LivingEntity v) {
+        Actor a=bodies.get(v.getUniqueId());
+        return near(p,a) && a.body()==v?a.generation:-1;
+    }
+    @Override public void hear(Player p,LivingEntity v,String words) {
+        if(focus(p)==v) life.speak(p,bodies.get(v.getUniqueId()),words,true);
+    }
+    @Override public void withdraw(UUID id) { life.cancel(id,true); }
+
+    private void leave(Player p) {
+        life.cancel(p.getUniqueId(),false);
+        book.leave(p);
+    }
+    @EventHandler public void quit(PlayerQuitEvent e) { leave(e.getPlayer()); }
+    @EventHandler public void change(PlayerChangedWorldEvent e) {
+        life.cancel(e.getPlayer().getUniqueId(),false);
+        book.invalidate(e.getPlayer().getUniqueId());
+    }
+    @EventHandler(priority=EventPriority.MONITOR) public void hint(PlayerInteractAtEntityEvent e) {
+        Player p=e.getPlayer();
+        if(e.getHand()!=EquipmentSlot.HAND || !p.isSneaking() || !(e.getRightClicked() instanceof Villager v)) return;
+        var a=bodies.get(v.getUniqueId());
+        if(a==null || a.person.dock() || !near(p,a)) return;
+        p.sendMessage(Component.text("「和"+a.name()+"聊聊」",NamedTextColor.AQUA)
+            .clickEvent(ClickEvent.runCommand("/folk "+a.id())));
+    }
+
+    @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args) {
+        if(sender==Bukkit.getConsoleSender()) {
+            String info="FOLK ready=true cast="+cast.people.size()+" bound="+actors.size()+" bonds="+diary.size()
+                +" db="+diary.state()+" "+brain.status()+" "+life.status()+" "+(faces==null?"visuals=false":faces.status());
+            if(args.length==2 && args[0].equals("where")) {
+                var a=actors.get(args[1]);
+                if(a!=null && a.body()!=null) {
+                    var pos=a.body().getLocation();
+                    info+=" actor="+a.id()+" eid="+a.body().getEntityId()+" x="+pos.getBlockX()
+                        +" y="+pos.getBlockY()+" z="+pos.getBlockZ()+" gen="+a.generation();
+                }
+            }
+            sender.sendMessage(info);
+        } else if(sender instanceof Player p && ready(p)) book.command(p,args);
+        return true;
+    }
+    @Override public List<String> onTabComplete(CommandSender s,Command c,String label,String[] args) {
+        if(!(s instanceof Player p) || !ready(p) || args.length==0 || args.length>2) return List.of();
+        var values=new ArrayList<String>();
+        if(args.length==1) values.addAll(List.of("near","list","talk","pack","news","memory","forget"));
+        if(args.length==2 && args[0].equals("pack")) return List.of("off");
+        if(args.length==1 || Set.of("talk","memory").contains(args[0])) values.addAll(cast.people.keySet());
+        return values.stream().filter(v->v.startsWith(args[args.length-1])).toList();
+    }
+}

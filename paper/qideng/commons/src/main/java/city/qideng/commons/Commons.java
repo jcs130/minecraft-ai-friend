@@ -62,6 +62,9 @@ public final class Commons extends JavaPlugin implements Listener {
             if (greeted.add(p.getUniqueId())) {
                 p.sendMessage(link("【栖灯手册】","menu").append(Component.text(
                     " /menu 查看驿站、私聊与等级。三镇受保护，南行到 Z 58 可建造。",NamedTextColor.YELLOW)));
+                if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
+                    p.sendMessage(link("【灯河百相】","folk").append(Component.text(" 到身边输入 /folk near　",NamedTextColor.YELLOW))
+                        .append(link("〔可选居民皮肤〕","folk pack")));
             }
             ranks.scan(p);
             if (p.getWorld()==world) for(int i=0;i<3;i++) nearby[i]|=inTown(p,i);
@@ -74,6 +77,11 @@ public final class Commons extends JavaPlugin implements Listener {
     }
     static void menu(Player p) {
         p.sendMessage(Component.text("栖灯城务手册　·　点击青色文字",NamedTextColor.GOLD));
+        if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
+            p.sendMessage(link("〔灯河百相〕","folk").append(link(" 〔眼前的人〕","folk near"))
+                .append(link(" 〔居民衣装〕","folk pack")).append(link(" 〔我的往来〕","folk memory")));
+        if (Bukkit.getPluginManager().isPluginEnabled("QidengAgents"))
+            p.sendMessage(link("〔邀请伙伴〕","partner").append(Component.text("  结伴、拜师与照护设置",NamedTextColor.YELLOW)));
         if (workshop())
             p.sendMessage(link("〔百工渡〕","workshop go").append(link(" 〔七行工坊簿〕","workshop"))
                 .append(Component.text("  潜行右键定工，敲钟看演练",NamedTextColor.YELLOW)));

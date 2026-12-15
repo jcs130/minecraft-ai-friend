@@ -52,6 +52,7 @@ final class Town {
     static final class Memory {
         private final LinkedHashMap<UUID, Boolean> met = new LinkedHashMap<>();
         boolean knows(UUID peer) { return met.containsKey(peer); }
+        void forget(UUID peer) { met.remove(peer); }
         void remember(UUID peer) {
             met.putLast(peer, true);
             if (met.size() > 32) met.pollFirstEntry();

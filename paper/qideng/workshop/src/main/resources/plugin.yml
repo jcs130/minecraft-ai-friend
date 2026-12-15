@@ -1,6 +1,6 @@
 name: QidengWorkshop
 main: city.qideng.workshop.Workshop
-version: '0.1.0'
+version: '0.2.0'
 api-version: '26.3'
 depend: [QidengAccess, QidengFrontier]
 softdepend: [QidengCommons]

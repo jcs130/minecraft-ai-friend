@@ -45,6 +45,38 @@ public final class Residents extends JavaPlugin implements Listener {
     private Trial trial;
     private boolean lab;
     private int turn, tick;
+    private org.bukkit.plugin.Plugin society;
+
+    /** Keep the private hello/work selector. Yield only ambient visits while Society owns them. */
+    public boolean socialVisits(org.bukkit.plugin.Plugin owner, boolean attached) {
+        if (!Bukkit.isPrimaryThread() || trial != null || town == null || owner == null
+                || owner != Bukkit.getPluginManager().getPlugin("QidengSociety")) return false;
+        society = attached ? owner : null;
+        return true;
+    }
+
+    public void forgetVisitor(Player p) {
+        if (!Bukkit.isPrimaryThread() || !Session.ready(p) || roster == null) return;
+        UUID peer = p.getUniqueId();
+        invalidate(peer);
+        for (var r : roster.people.values()) r.memory.forget(peer);
+        if (shops != null) shops.forget(peer);
+    }
+
+    public String registerShop(Villager body) {
+        if (!Bukkit.isPrimaryThread() || shops == null || trial != null || body == null
+                || !isEnabled() || !body.isValid()) return null;
+        var resident = shops.approach(body);
+        return resident == null ? null : resident.profile.id();
+    }
+
+    /** One of three destinations inside an existing checked lane. No coordinates from the model. */
+    public boolean takeWalk(UUID body, long generation, String choice) {
+        String id = characterId(body);
+        var r = id == null ? null : roster.people.get(id);
+        return r != null && r.generation == generation && town != null && trial == null
+            && r.pending == null && town.intent(r, choice);
+    }
 
     @Override public void onEnable() {
         lab = Boolean.getBoolean("qideng.lab") && "127.0.0.1".equals(getServer().getIp());
@@ -268,6 +300,7 @@ public final class Residents extends JavaPlugin implements Listener {
     @EventHandler public void tick(ServerTickEndEvent event) {
         for (Selector.Answer answer; (answer = answers.poll()) != null;) receive(answer);
         if (trial == null) {
+            if (society != null && society.isEnabled()) return;
             if (++tick % 200 == 0 && !roster.people.isEmpty() && !Bukkit.getOnlinePlayers().isEmpty()) {
                 var nearby = crowd();
                 if (nearby.size() >= 2) {

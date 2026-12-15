@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import csv
 import itertools
+import hashlib
+import zipfile
 import re
 import subprocess
 import sys
@@ -17,8 +19,40 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def verify_archives():
+    directory = ROOT / "cloud/release"
+    listing = (directory / "SHA256SUMS").read_text("ascii").splitlines()
+    tracked = set()
+    for line in listing:
+        digest, name = line.split("  ")
+        require(re.fullmatch(r"qideng-(?:paper-26\.3-qd[0-9]+|sky-26\.3|folk-26\.3)\.zip", name), name)
+        require(name not in tracked, "duplicate asset")
+        tracked.add(name)
+        source = directory / name
+        require(hashlib.sha256(source.read_bytes()).hexdigest() == digest, name + " checksum")
+        with zipfile.ZipFile(source) as z:
+            names = set(z.namelist())
+            require(len(names) == len(z.namelist()) and z.testzip() is None, name + " contents")
+            if name.startswith("qideng-paper-"):
+                modules = set("access agents cloud commons core frontier growth residents skyvoice society voice workshop".split())
+                entries = {f"plugins/qideng-{m}.jar" for m in modules} | {"README.md", "LICENSE"}
+                require(names == entries | {"SHA256SUMS"}, "unexpected Paper bundle files")
+                checks = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n}\n" for n in sorted(entries))
+                require(z.read("SHA256SUMS") == checks.encode("ascii"), "inner SHA256SUMS")
+            if name.startswith("qideng-folk-"):
+                actors = (ROOT / "society/src/main/resources/people.yml").read_text("utf8")
+                keys = set(re.findall(r'^  - "([a-z0-9]+)\|', actors, re.M))
+                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys}
+                require(names == textures | {"pack.mcmeta"} and len({z.read(k) for k in textures}) == 34,
+                        "expected 34 different resident textures")
+    require(len(tracked) == 3 and {"qideng-sky-26.3.zip", "qideng-folk-26.3.zip"} <= tracked, "release set")
+    print("OK: 3 verified releases, 12 plugins, 34 unique resident skins", flush=True)
+
+
 def verify_bundle():
+    verify_archives()
     docs = [ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
+            ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

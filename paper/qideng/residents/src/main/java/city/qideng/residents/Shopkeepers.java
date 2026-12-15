@@ -114,5 +114,8 @@ final class Shopkeepers {
 
     int pending() { return (int) active.values().stream().filter(e -> e.talker.pending != null).count(); }
     int size() { return active.size(); }
+    void forget(UUID id) {
+        for (var e : active.values()) e.talker.memory.forget(id);
+    }
     void clear() { active.clear(); }
 }
