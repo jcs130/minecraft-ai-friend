@@ -23,6 +23,7 @@ interface PendingClick {
   button: number;
   mode: number;
   nativeSettled: boolean;
+  localPlacement?: 'inline' | 'vetoed';
   createdSeq: number;
   expectedSlots: Map<number, string>;
   expectedCursor: string;
@@ -39,6 +40,7 @@ interface SyncState {
   transportSeq: number;
   authority: WeakMap<Window, { seq: number; fullSeq: number; items: unknown[]; cursor: unknown }>;
   pending: PendingClick | null;
+  lastPickupSeq?: number;
   click(slot: number, button: number, mode: number): Promise<void>;
   diag?: MinecraftLog;
   decode?: (value: unknown) => Window['selectedItem'];
@@ -255,6 +257,14 @@ function confirmPendingClick(bot: Bot, state: SyncState, source: 'window_items' 
     return;
   }
   state.phase = 'ready'; state.reason = undefined; state.pending = null;
+  // A following left click can be vetoed after Mineflayer predicted its
+  // destination locally, but before it wrote a packet. Only an immediately
+  // preceding, fully acknowledged player pickup can witness that prediction.
+  if (source === 'window_items' && window === bot.inventory && pending.mode === 0 && pending.button === 0
+    && pending.slot >= window.inventoryStart && pending.slot < window.inventoryEnd
+    && pending.expectedSlots.get(pending.slot) === 'null' && pending.expectedCursor !== 'null') {
+    state.lastPickupSeq = frame.fullSeq;
+  }
   record(state, 'click-confirmed', { packetSeq: frame.seq, sentSeq: pending.sentSeq,
     windowId: window.id, windowSerial: windowSerial(state, window), slot: pending.slot, stateId, source });
   pending.complete();
@@ -296,9 +306,15 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
     if (name === 'window_click' && pending) {
       // A native click can wait (for example after digging) before writing.
       // Revalidate the originating operation at this actual dispatch boundary.
-      pending.beforeDispatch?.();
-      if (pending.sent || activeWindow(bot) !== pending.window || packet.windowId !== pending.window.id
-        || packet.slot !== pending.slot || packet.mouseButton !== pending.button || packet.mode !== pending.mode) {
+      const matchesClick = () => !pending.sent && activeWindow(bot) === pending.window && packet.windowId === pending.window.id
+        && packet.slot === pending.slot && packet.mouseButton === pending.button && packet.mode === pending.mode;
+      try { pending.beforeDispatch?.(); }
+      catch (error) {
+        if (pending.localPlacement === 'inline' && state.phase === 'pending' && matchesClick()
+          && seq === pending.createdSeq + 1 && state.packetSeq === seq) pending.localPlacement = 'vetoed';
+        throw error;
+      }
+      if (!matchesClick()) {
         state.phase = 'quarantined'; state.reason = '窗口变化或有并发库存点击';
         const error = new InventoryClickSyncError(state.reason, 'window-replaced');
         pending.complete(error);
@@ -448,10 +464,28 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
       windowSerial: window ? windowSerial(state, window) : null });
   });
   onConnectionEnd(bot, () => {
+    state.lastPickupSeq = undefined;
     if (!state.pending) return;
     state.phase = 'quarantined'; state.reason = '连接结束，库存点击未完成';
     state.pending.complete(new InventoryClickSyncError(state.reason, 'quarantined'));
   });
+}
+
+/** No server reply is due for a synchronous veto. The older frame is usable
+ * only if the whole view agreed immediately before the prediction, down to
+ * stack components and cursor. Any intervening packet disarms this path. */
+function canUndoPlacement(bot: Bot, state: SyncState, click: PendingClick): boolean {
+  const w = click.window;
+  if (!click.beforeDispatch || w !== bot.inventory || click.mode !== 0 || click.button !== 0
+    || click.slot < w.inventoryStart || click.slot >= w.inventoryEnd || !w.selectedItem
+    || state.lastPickupSeq !== click.createdSeq || !state.decode) return false;
+  const frame = state.authority.get(w);
+  if (!frame || frame.fullSeq !== click.createdSeq || frame.items.length !== w.slots.length) return false;
+  const matches = (local: Window['selectedItem'], raw: unknown) => {
+    const actual = state.decode!(raw);
+    return actual && local ? actual.count === local.count && sameInventoryStack(actual, local) : !actual && !local;
+  };
+  return matches(w.selectedItem, frame.cursor) && frame.items.every((item, i) => matches(w.slots[i], item));
 }
 
 /** A delayed native click must settle before a newer window snapshot can release its reservation. */
@@ -459,12 +493,16 @@ function restoreUnsentInventoryClick(bot: Bot, state: SyncState, pending: Pendin
   if (pending.sent || !pending.nativeSettled || state.pending !== pending || state.phase !== 'quarantined') return;
   const window = activeWindow(bot);
   const frame = state.authority.get(window);
-  if (!frame || frame.fullSeq <= pending.createdSeq || !state.decode) return;
+  if (!frame || !state.decode) return;
+  const localVeto = pending.localPlacement === 'vetoed' && pending.window === window
+    && state.packetSeq === pending.createdSeq + 1 && frame.fullSeq === pending.createdSeq
+    && state.lastPickupSeq === pending.createdSeq;
+  if (!localVeto && frame.fullSeq <= pending.createdSeq) return;
   // A blocked native closure may already have changed the local window optimistically.
   // Reapply the complete server view and every subsequent server slot/cursor update.
   applyAuthoritativeFrame(state,window,frame);
   state.phase = 'ready'; state.reason = undefined; state.pending = null;
-  record(state, 'click-unsent-recovered', { packetSeq: state.packetSeq, snapshotSeq: frame.seq,
+  record(state, 'click-unsent-recovered', { packetSeq: state.packetSeq, snapshotSeq: frame.seq, localVeto,
     windowId: window.id, windowSerial: windowSerial(state, window) });
 }
 
@@ -485,6 +523,7 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
   const pending: PendingClick = { window, sent: false, sentSeq: 0, slot, button, mode, beforeDispatch,
     nativeSettled: false, createdSeq: state.packetSeq, expectedSlots: new Map(), beforeSlots: new Map(),
     expectedCursor: 'null', complete };
+  if (canUndoPlacement(bot, state, pending)) pending.localPlacement = 'inline';
   state.phase = 'pending'; state.pending = pending;
   const timer = setTimeout(() => {
     if (state.pending !== pending) return;
@@ -516,7 +555,9 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
   }, INVENTORY_CLICK_CONFIRM_MS);
   // Mineflayer can resolve optimistically or keep waiting for an unchanged result slot.
   // Neither determines the result of this server snapshot barrier.
-  void state.click(slot, button, mode).then(() => {
+  const native = state.click(slot, button, mode);
+  if (pending.localPlacement === 'inline') pending.localPlacement = undefined;
+  void native.then(() => {
     pending.nativeSettled = true;
     if (!pending.sent) {
       state.phase = 'quarantined'; state.reason = '原生点击尚未发出，保留库存同步屏障';
