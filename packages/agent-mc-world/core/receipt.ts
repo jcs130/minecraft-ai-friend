@@ -62,6 +62,30 @@ export type BlueprintCall = Extract<SkillCall, { skill: 'build'; blueprint: stri
 /** 整平地基与地坪技能 */
 export type LevelCall = Extract<SkillCall, { skill: 'level' }>;
 
+type ExtensionCommand = Extract<SkillCall, {skill:'chat'}>;
+const commandViews = new WeakMap<ExtensionCommand, {command:string; label:string}>();
+
+/**
+ * For an extension's validated slash command. Keep its public intent separate
+ * from chat and from execution evidence. Neither the wire text nor the internal
+ * presentation can be changed through model-supplied step fields.
+ */
+export function createServerCommandStep(command:string, operation:{tool:string;action:string;operationId:string}):ExtensionCommand {
+  const {tool,action,operationId}=operation;
+  if (typeof command!=='string'||!/^\/[^/\s]/u.test(command)||/[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)||command.length>256
+    ||typeof tool!=='string'||!/^[a-z][a-z0-9_-]{0,63}$/.test(tool)
+    ||typeof action!=='string'||!/^[a-z][a-z0-9_-]{0,47}$/.test(action)
+    ||typeof operationId!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(operationId)) throw Error('invalid server command step');
+  const step:ExtensionCommand={skill:'chat',text:command};
+  commandViews.set(step,{command,label:`提交 ${tool} ${action} · operationId=${operationId}`});
+  return step;
+}
+export function serverCommandView(step:SkillCall):string|undefined {
+  if (step.skill!=='chat') return;
+  const view=commandViews.get(step);
+  if (view?.command===step.text) return view.label;
+}
+
 /** heldItem 由调用方提供，供 use 未指定 item 时呈现实际手持物。 */
 export function describeSkill(c: SkillCall, heldItem?: string | null): string {
   if (c.skill === 'cleanup') return c.dryRun ? '检查临时垫脚' : '清理临时垫脚';
@@ -204,7 +228,7 @@ export function describeSkill(c: SkillCall, heldItem?: string | null): string {
       const spot = anchorsText([c.at]);
       return c.item ? `从 ${spot} 的容器取出 ${c.count ?? 1} 个${zhName(c.item)}` : `掏空 ${spot} 的容器`;
     }
-    case 'chat': return `说: ${c.text}`;
+    case 'chat': return serverCommandView(c) ?? `说: ${c.text}`;
     case 'menu_click': return typeof c.slot === 'number' && c.slot >= 0 ? `点菜单第 ${c.slot} 格` : `点菜单「${c.name ?? ''}」`;
     case 'menu_close': return '关闭服务端菜单';
     case 'swap_hands': return '按交换主副手键（F）';

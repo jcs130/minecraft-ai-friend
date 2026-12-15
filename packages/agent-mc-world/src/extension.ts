@@ -2,6 +2,7 @@
 export { metaOf, entityCustomName, entityIdentityNote } from '../core/animal-state.ts';
 export { bindEntityIdentityResolver, observedEntityIdentity, observedEntityLabel,
   type EntityIdentity, type EntityIdentityResolver } from '../core/entity-identity.ts';
+export { createServerCommandStep } from '../core/receipt.ts';
 export { chatDeliveryMessage, playerChatLine } from '../core/chat-delivery.ts';
 export { PLAYER_COMMAND_TOOL, playerCommandTool } from '../core/player-command.ts';
 export { sendChat, type ChatDispatch } from '../core/executor.ts';

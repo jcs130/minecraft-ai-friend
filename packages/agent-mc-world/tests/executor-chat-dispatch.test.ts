@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { Executor, sendChat, type TaskReport, type ChatDispatchContext } from '../core/executor.ts';
+import { createServerCommandStep, describeSkill } from '../core/receipt.ts';
 import { configureChatDedup } from '../core/chat-dedup.ts';
 import { ServerActionWait } from '../core/server-action-wait.ts';
 import type { InventoryCommandDispatch } from '../core/command-inventory-arrival.ts';
@@ -111,4 +112,39 @@ it('does not notify dispatch for input rejected by validation or duplicate speec
   sendChat(r.bot, 'hello there', r.dispatch);
   expect(() => sendChat(r.bot, 'hello there', r.dispatch)).toThrow('本次未重复发送');
   expect(r.dispatch).toHaveBeenCalledTimes(1); expect(r.chat).toHaveBeenCalledTimes(1);
+});
+
+it('separates extension dispatch from chat and from proof that the requested change happened',async()=>{
+  vi.useFakeTimers();
+  const r=harness(), wire='/example transfer 14 take 3';
+  const op={tool:'mc_exchange',action:'transfer',operationId:'op-07'};
+  const step=createServerCommandStep(wire,op);
+  expect(Object.keys(step)).toEqual(['skill','text']);
+  expect(JSON.parse(JSON.stringify(step))).toEqual({skill:'chat',text:wire});
+  expect(describeSkill({...step})).toContain(wire);
+  expect(describeSkill({skill:'chat',text:'请看 '+wire})).toBe('说: 请看 '+wire);
+  const hold=r.exec.pauseForExternal('another body owner');
+  const a=r.exec.submitDetailed([step],'append');
+  expect(a.accepted).toBe(true);
+  expect(a.receipt).toContain('mc_exchange transfer');
+  expect(a.receipt).not.toContain(wire);
+  expect(r.exec.status().waiting[0]?.label).toContain('operationId=op-07');
+  expect(r.chat).not.toHaveBeenCalled();
+  r.exec.resumeAfterExternal(hold);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(r.chat.mock.calls).toEqual([[wire]]);
+  const done=r.reports.find(v=>v.kind==='done'&&v.taskId===a.taskId);
+  expect(done?.text).toContain('mc_exchange transfer');
+  expect(done?.text).toContain('仅确认指令已发出');
+  expect(done?.text).not.toContain(wire);
+  expect(done?.text).not.toContain('已向游戏聊天发送');
+});
+it('does not borrow a command label after a mutation or let an extension label authorize a chat line',()=>{
+  const op={tool:'mc_exchange',action:'transfer',operationId:'op-08'};
+  const step=createServerCommandStep('/example val',op);
+  step.text='unrelated';
+  expect(describeSkill(step)).toBe('说: unrelated');
+  for (const s of ['hello','/','//hello','/do\n/again','/'+ 'a'.repeat(256)])
+    expect(()=>createServerCommandStep(s,op)).toThrow();
+  expect(()=>createServerCommandStep('/example x',{...op,action:'action assumed done'})).toThrow();
 });
