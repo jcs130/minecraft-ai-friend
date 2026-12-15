@@ -269,7 +269,9 @@ export interface MinecraftConfigSection {
   dohResolvers?: string[];
   /** Per-address TCP connect timeout in milliseconds, default 8000. */
   connectTimeoutMs?: number;
-  /** Consecutive failed reconnects before automatic reconnect stops; default 5. */
+  /** Opt in to capped, jittered retries for transient failures beyond the normal limit. */
+  reconnectMode?: 'bounded' | 'persistent';
+  /** Consecutive failed reconnects before stopping or entering slow recovery. Default 5. */
   maxReconnectAttempts?: number;
   /** Selected entry of `servers`; AGENT_MC_SERVER overrides it for one start. Switching needs a world restart. */
   server?: string;

@@ -1,4 +1,5 @@
 import type { Bot } from 'mineflayer';
+import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldRequestFacts } from '../src/contracts/host.ts';
 import { normalizeDimension } from './escape.ts';
 import type { QueueStatus } from './executor.ts';
@@ -9,6 +10,7 @@ import type { WorldSnapshot } from './terrain.ts';
 import { goalOwnerKind } from './travel.ts';
 
 interface WorldDecisionFactInputs {
+  onlineAccounts?: ReadonlySet<string>;
   snap: WorldSnapshot;
   bot: Bot | null;
   threats: WorldSnapshot['entities'];
@@ -31,7 +33,7 @@ interface WorldDecisionFactInputs {
 /** Project current evidence for fast classification and route stability consumers. */
 export function projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
   connectionReadiness, realmKey, restriction, fighting, environment, fleeHealth,
-  connectionGeneration, routePositionEpoch, journeyPolicy,
+  connectionGeneration, routePositionEpoch, journeyPolicy, onlineAccounts,
 }: WorldDecisionFactInputs): Required<Pick<WorldRequestFacts, 'decision' | 'decisionStability'>> {
   return {
     decision: { sampledAtMs: Date.now(), state: {
@@ -76,7 +78,13 @@ export function projectWorldDecisionFacts({ snap, bot, threats, running, queue, 
           const entity = reading.entityId === undefined ? undefined : bot?.entities[reading.entityId];
           const position = entity?.position;
           const health = (entity as {health?:unknown}|undefined)?.health;
+          const player = reading.kind === 'player' && reading.visible && onlineAccounts?.has(reading.name)
+            ? bot?.players?.[reading.name] : undefined;
+          const verified = player && entity && entity.isValid !== false && entity.type === 'player'
+            && player.entity === entity && entity.username === reading.name
+            && trustedGameChatSender(entity.uuid, player.uuid) && trustedGameChatSender(reading.uuid, player.uuid);
           return { id:reading.entityId??null,name:reading.name,kind:reading.kind,visible:reading.visible??null,
+            ...(verified ? { playerVerified: true as const } : {}),
             position:position?[position.x,position.y,position.z] as [number,number,number]:null,
             health:typeof health==='number'&&Number.isFinite(health)?health:null,note:reading.note??null,item:reading.item??null };
         }).sort((a,b)=>(a.id??-1)-(b.id??-1)),

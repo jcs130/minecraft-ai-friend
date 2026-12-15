@@ -2,7 +2,11 @@
 
 `mc_query {}` lists read-only queries explicitly declared by the installed server extension. A definition validates arguments, builds one command and matches attributed replies. The generic core never infers read-only permissions from words such as `status` or `info`.
 
-`mc_query {query:"declared-id",arguments:[]}` sends without taking the body queue or cancelling navigation. It waits up to 350 ms for a matched reply, so a fast server response can return in the same tool invocation instead of requiring another model round. Otherwise it returns the original request ID and an honest `sent` state; read `mc_query {requestId:"..."}` later. This short observation window does not renew the five-second query deadline. One query may be in flight per connection; duplicates reuse its identity, and recent replies are briefly reusable. There is no automatic resend. History is bounded and a disconnect/respawn invalidates outstanding work.
+`mc_query {query:"declared-id",arguments:[]}` sends without taking the body queue or cancelling navigation. It waits up to 350 ms for a matched reply. When `data.phase` is `replied` and the result is complete, use `data.reply` directly. Do not resend the query or read that result again. If the phase is `sent`, follow `next_safe_read` later using `mc_query_receipt` with the original `data.requestId`.
+
+In MCP, copy `structuredContent.data.requestId` exactly. `structuredContent.control.requestId` belongs to the SDK call. A receipt lookup checks local history only. An unknown or expired ID returns `found:false` and `requestedQuerySent:false` without guessing a different ID or issuing any command.
+
+The short observation window does not renew the five-second query deadline. One query may be in flight per connection. Duplicates reuse its identity, and recent replies are briefly reusable. There is no automatic resend. History is bounded and a disconnect or respawn invalidates outstanding work.
 
 SDK consumers may keep using synchronous `ServerQueryLane.call()`, or explicitly select `callAndWait(...,{waitMs,signal})`. `waitMs` is an integer from 0 to 1,000; zero returns immediately. Cancelling the short read wait preserves the original query and request ID with `readWaitAborted:true`; it does not report completion or replay the command. Connection resets still settle the underlying query as cancelled. A busy response for another query is never converted into the requested result.
 

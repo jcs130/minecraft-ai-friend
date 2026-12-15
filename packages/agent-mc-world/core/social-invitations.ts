@@ -87,6 +87,14 @@ export function isMeetingClaim(text: string): boolean {
   return ARRIVAL_CLAIM_RE.test(text) || PROGRESS_CLAIM_RE.test(text);
 }
 
+/** Apply the same withdrawal boundary to verified public, private and spoken turns. */
+export function declinesInvitation(text: string, directed = true): boolean {
+  // A-not-A questions contain the negated substring without refusing anything.
+  const body = text.normalize('NFKC').replace(/要不要|用不用|需不需要/gu, '');
+  if (/(?:不用|不必|不要|无需|别)(?:再)?(?:过?来(?!无恙)|找我|跟[着随]?我|靠近)|取消(?:约定|邀约|会面)|\b(?:don['’]?t (?:come|follow)|cancel (?:the )?(?:meeting|invitation))\b/iu.test(body)) return true;
+  return directed && /(?:不用|不必|不要|无需|别)(?:再)?(?:一起|帮|给)|不缺|不需要|先不找|算了|\b(?:no need|never mind|nevermind|don['’]?t help)\b/iu.test(body);
+}
+
 function normKey(value: string): string {
   return value.normalize('NFKC').trim().toLowerCase();
 }
@@ -243,12 +251,17 @@ export class SocialInvitationBook {
   }
 
   /** Read-only projection. A snapshot must never expire, save or replay an invitation. */
-  pendingHere(scope: SocialScope, world: string, at = this.now()): string[] {
+  activeHere(scope: SocialScope, world: string, at = this.now()): SocialInvitationRecord[] {
     const store = this.loadStore(scope);
     return Object.values(store.invitations)
-      .filter(i => i.worldKey === world && i.serverRealm === scope.realm && i.expiresAt > at && !isTerminal(i.status))
-      .sort((a,b) => b.acceptedAt - a.acceptedAt).slice(0,3)
-      .map(i => i.inviter + '（' + (i.channel === 'private' ? '私下约定，勿外传；' : '')
+      .filter(i => i.worldKey === world && i.serverRealm === scope.realm && i.acceptedAt <= at && i.expiresAt > at && !isTerminal(i.status))
+      .sort((a,b) => b.acceptedAt - a.acceptedAt).map(cloneRecord);
+  }
+
+  pendingHere(scope: SocialScope, world: string, at = this.now(), visible = (_: SocialInvitationRecord) => true): string[] {
+    return this.activeHere(scope, world, at)
+      .filter(i => i.channel === 'public' && i.unknownDeliveryAt === undefined && visible(i)).slice(0,3)
+      .map(i => i.inviter + '（'
         + (i.status === 'blocked' ? '受阻，待重新核对' : '已约见，未核实会合') + '）');
   }
 
@@ -258,12 +271,12 @@ export class SocialInvitationBook {
     return Object.values(store.invitations).map(cloneRecord);
   }
 
-  activeFor(scope: SocialScope, inviterOrUuid: string, at = this.now()): SocialInvitationRecord | null {
+  activeFor(scope: SocialScope, inviterOrUuid: string, at = this.now(), channel?: SocialInvitationRecord['channel']): SocialInvitationRecord | null {
     const store = this.loadStore(scope);
     if (this.expireDue(store, at)) this.saveStore(scope, store);
     const needle = normKey(inviterOrUuid);
     const matches = Object.values(store.invitations)
-      .filter(rec => !isTerminal(rec.status)
+      .filter(rec => !isTerminal(rec.status) && (!channel || rec.channel === channel)
         && (normKey(rec.inviter) === needle || (rec.inviterUuid && normKey(rec.inviterUuid) === needle)))
       .sort((a, b) => b.acceptedAt - a.acceptedAt);
     return matches[0] ? cloneRecord(matches[0]) : null;
@@ -423,8 +436,7 @@ export class SocialInvitationBook {
         : undefined;
     if (!rec) return input.invitationId ? { allowed: false, reason: 'unknown_invitation' } : { allowed: true };
 
-    if (rec.unknownDeliveryAt !== undefined
-      && rec.telemetry.clientSend?.messagePreview === input.text.slice(0, 80)) {
+    if (rec.unknownDeliveryAt !== undefined) {
       return { allowed: false, reason: 'unknown_previous_delivery', invitationId: rec.invitationId, status: rec.status };
     }
     const dist = input.playerDistanceBlocks ?? null;
@@ -481,7 +493,8 @@ export class SocialInvitationBook {
     const now = input.at ?? this.now();
     const store = this.loadStore(scope);
     const rec = store.invitations[invitationId];
-    if (!rec || isTerminal(rec.status) || rec.unknownDeliveryAt !== undefined) return null;
+    if (!rec || rec.channel !== input.channel || rec.expiresAt <= now || isTerminal(rec.status)
+      || rec.unknownDeliveryAt !== undefined || (input.channel === 'private' && normKey(input.to ?? '') !== normKey(rec.inviter))) return null;
     rec.pendingFollowUp = {
       channel: input.channel,
       ...(input.to ? { to: input.to } : {}),
@@ -515,6 +528,7 @@ export class SocialInvitationBook {
     for (const rec of Object.values(store.invitations)) {
       if (!rec.pendingFollowUp) continue;
       if (isTerminal(rec.status) || rec.serverRealm !== currentRealm || rec.unknownDeliveryAt !== undefined
+        || rec.pendingFollowUp.channel !== rec.channel
         || rec.pendingFollowUp.receiptVersion !== rec.taskReceiptVersion) {
         rec.pendingFollowUp = undefined;
         changed = true;

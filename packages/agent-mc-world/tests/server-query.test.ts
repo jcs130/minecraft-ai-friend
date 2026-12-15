@@ -109,7 +109,7 @@ describe('read-only server query lane', () => {
     expect(lane.call({ query: 'inventory' }, [query], context)).toMatchObject({ failed: true,
       data: { goal_completed: false, queryDefinition: { id: 'inventory', argumentsSchema: query.argumentsSchema } } });
     expect(send).not.toHaveBeenCalled();
-    expect(serverQueryTool([query]).parameters.properties.query).toMatchObject({ enum: ['inventory'] });
+    expect(serverQueryTool([query]).parameters).toHaveProperty('properties.query.enum', ['inventory']);
     expect(serverQueryTool([])).toBe(SERVER_QUERY_TOOL);
     expect(SERVER_QUERY_TOOL.parameters.properties.query).not.toHaveProperty('enum');
   });
@@ -159,9 +159,12 @@ describe('read-only server query lane', () => {
     const requestId = sent.data!.requestId;
     const read = {tool:'mc_query_receipt', arguments:{requestId}};
     expect(sent.data?.next_safe_read).toEqual(read);
+    expect(sent.text).toContain('data.requestId');
+    expect(sent.text).toContain('control.requestId');
     for (const schema of [SERVER_QUERY_RECEIPT_TOOL.parameters, compactToolSchema(SERVER_QUERY_RECEIPT_TOOL, SERVER_QUERY_RECEIPT_TOOL.parameters).schema]) {
       const valid = new Ajv({strict:false}).compile(schema as object);
       expect(valid({requestId})).toBe(true);
+      expect(valid({requestId:'server:legacy/id-9'})).toBe(true);
       for (const args of [{}, {query:'status'}, {requestId, query:'status'}]) expect(valid(args)).toBe(false);
     }
     expect(lane.call({query:'inventory', arguments:['personal'],requestId}, definitions,context)).toMatchObject({
@@ -175,7 +178,9 @@ describe('read-only server query lane', () => {
     const received = lane.readReceipt({requestId});
     expect(received.data).toMatchObject({requestId,phase:'replied',query:'status'});
     expect(lane.call({requestId},definitions,null)).toEqual(received);
-    expect(JSON.parse(serverQueryContextNotice(received.data)!).next_safe_read).toEqual(read);
+    const notice=JSON.parse(serverQueryContextNotice(received.data)!);
+    expect(notice.next_safe_read).toEqual(read);
+    expect(notice.detail).toContain('only if you lack the original result');
     expect(send).toHaveBeenCalledOnce();
   });
 
@@ -196,8 +201,8 @@ describe('read-only server query lane', () => {
     const { lane } = setup();
     expect(lane.call({}, definitions, null).data?.queries).toEqual(definitions.map(({ id, description }) => ({ id, description })));
     expect(SERVER_QUERY_TOOL).toMatchObject({ name: 'mc_query', tags: ['read'] });
-    expect(SERVER_QUERY_TOOL.barrierAfter).not.toBe(true);
-    expect(SERVER_QUERY_TOOL.endsTurn).not.toBe(true);
+    expect(SERVER_QUERY_TOOL).not.toHaveProperty('barrierAfter',true);
+    expect(SERVER_QUERY_TOOL).not.toHaveProperty('endsTurn',true);
   });
 
   it('returns sent immediately, leaves body-free observation pending, then correlates only matching server feedback', () => {

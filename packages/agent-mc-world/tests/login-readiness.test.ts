@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import mineflayer from 'mineflayer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Bridge } from '../core/bridge.ts';
+import { Bridge, type BridgeOptions } from '../core/bridge.ts';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,29 +13,178 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function scopedLoginRig(confirmation: 'plugin' | 'mc-auth-success' = 'plugin', session = false, onServerReady?: import('../core/bridge.ts').BridgeOptions['onServerReady']) {
+function scopedLoginRig(confirmation: 'plugin' | 'mc-auth-success' = 'plugin', session = false, onServerReady?: BridgeOptions['onServerReady'],
+  policy: Pick<BridgeOptions, 'reconnectMode' | 'autoReconnect' | 'maxReconnectAttempts'> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'login-reconnect-')), configFile = join(dir, 'accounts.json');
   writeFileSync(configFile, JSON.stringify({ enabled: true, accounts: [{ server: 'example.test:25565', username: 'tester',
     credentialEnv: 'AGENT_MC_RECONNECT_FIXTURE', command: 'login', timeoutMs: 1000 }] }));
   vi.stubEnv('AGENT_MC_RECONNECT_FIXTURE', 'private-reconnect-fixture');
-  const bots = Array.from({ length: 3 }, () => {
+  const bots = Array.from({ length: policy.reconnectMode === 'persistent' ? 10 : 3 }, () => {
     const bot = Object.assign(new EventEmitter(), { _client: new EventEmitter(), loadPlugin() {},
       chat: vi.fn(), quit: vi.fn(), entity: { position: { x: 0, y: 64, z: 0 } },
       world: { getColumnAt: vi.fn((_position: { x: number; y: number; z: number }) => null as object | null) } });
     bot.quit.mockImplementation((reason?: string) => { bot.emit('end', reason); });
     return bot;
   });
-  const create = vi.spyOn(mineflayer, 'createBot');
+  const create = vi.spyOn(mineflayer, 'createBot').mockImplementation(() => { throw Error('Unexpected connection attempt'); });
   for (const bot of bots) create.mockReturnValueOnce(bot as never);
   const log = { info: vi.fn(), warn() {}, error() {}, debug() {}, trace() {}, emit() {}, child() { return this; } };
   const onSpawn = vi.fn(), onDisconnect = vi.fn();
   const bridge = new Bridge({ host: 'example.test', port: 25565, username: 'tester', version: '1.21.1', viewerPort: 0,
-    onServerReady, loginConfigFile: () => session ? '' : configFile, loginConfirmation: () => confirmation, log: log as never, onSpawn, onDisconnect });
+    ...policy, onServerReady, loginConfigFile: () => session ? '' : configFile, loginConfirmation: () => confirmation, log: log as never, onSpawn, onDisconnect });
   bridges.push(bridge); Object.assign(bridge, { installSpawnGear() {} });
   const message = (index: number, text: string) => bots[index]!.emit('message', { toString: () => text }, 'system');
   return { bridge, bots, create, log, onSpawn, onDisconnect, message,
     close: async () => { await bridge.stop(); rmSync(dir, { recursive: true, force: true }); } };
 }
+
+describe('opt-in persistent recovery', () => {
+  function rig(autoReconnect = true) {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    return scopedLoginRig('mc-auth-success', true, undefined,
+      { reconnectMode: 'persistent', maxReconnectAttempts: 2, autoReconnect });
+  }
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('recovers after Server closed and two limbo deaths, then resets only in the authenticated world', async () => {
+    const r = rig();
+    try {
+      r.bridge.start();
+      r.bots[0]!.world.getColumnAt.mockReturnValue({});
+      r.bots[0]!.emit('spawn'); r.message(0, 'MC_AUTH_SUCCESS');
+      expect(r.bridge.connected).toBe(true);
+      r.bots[0]!.emit('kicked', 'Server closed');
+      r.bots[0]!.emit('end', 'socketClosed');
+      await vi.advanceTimersByTimeAsync(2700);
+      for (const attempt of [1, 2]) {
+        const bot = r.bots[attempt]!;
+        bot.emit('spawn'); bot.emit('death');
+        await vi.advanceTimersByTimeAsync(10_000);
+        bot.emit('death');
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(bot.quit).toHaveBeenCalledOnce();
+        expect(r.bridge.connectionState).toMatchObject({ phase: 'retrying', reconnects: attempt + 1 });
+        await vi.advanceTimersByTimeAsync(attempt === 1 ? 9000 : 27_000);
+      }
+      expect(r.create).toHaveBeenCalledTimes(4);
+      expect(r.onDisconnect).toHaveBeenCalledTimes(3);
+      expect(r.onDisconnect).toHaveBeenLastCalledWith(expect.stringContaining('未进入世界'), true, 2);
+      const body = r.bots[3]!;
+      body.emit('spawn'); r.message(3, 'MC_AUTH_SUCCESS');
+      expect(r.bridge.connectionState).toMatchObject({ ready: false, reconnects: 3 });
+      body.world.getColumnAt.mockReturnValue({}); body.emit('chunkColumnLoad', {});
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(r.bridge.connectionState).toMatchObject({ phase: 'online', ready: true, reconnects: 0 });
+      expect(r.onSpawn).toHaveBeenCalledTimes(2);
+      expect(r.create).toHaveBeenCalledTimes(4);
+      for (const bot of r.bots) expect(bot.chat).not.toHaveBeenCalled();
+    } finally { await r.close(); }
+  });
+  it('bounds the maintenance backoff, ignores stale events and stops the pending timer', async () => {
+    const r = rig();
+    try {
+      r.bridge.start();
+      for (const [i, wait] of [2700, 4500, 27000, 54000, 108000, 216000, 270000, 270000].entries()) {
+        r.bots[i]!.emit('kicked', 'Server is restarting');
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(r.create).toHaveBeenCalledTimes(i + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        r.bots[i]!.emit('end', 'socketClosed');
+        expect(r.create).toHaveBeenCalledTimes(i + 2);
+      }
+      r.bots[8]!.emit('end', 'socketClosed');
+      await r.bridge.stop();
+      r.bridge.reconnectNow('server ready');
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(r.create).toHaveBeenCalledTimes(9);
+      expect(r.bridge.connectionState.phase).toBe('stopped');
+    } finally { await r.close(); }
+  });
+  it('retries strict login success without a world and cancels the old timer on a server-ready signal', async () => {
+    const r = rig();
+    try {
+      r.bridge.start();
+      r.bots[0]!.emit('spawn'); r.message(0, 'MC_AUTH_SUCCESS');
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(r.bots[0]!.quit).toHaveBeenCalledOnce();
+      r.bridge.reconnectNow('running');
+      r.bridge.reconnectNow('duplicate');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(r.create).toHaveBeenCalledTimes(2);
+      expect(r.onSpawn).not.toHaveBeenCalled();
+    } finally { await r.close(); }
+  });
+  it('retains the backoff across short lives and resets it after a stable minute', async () => {
+    const r = rig();
+    try {
+      r.bridge.start();
+      for (const [i, delay] of [2700, 9000, 27_000, 2700].entries()) {
+        const bot = r.bots[i]!;
+        bot.world.getColumnAt.mockReturnValue({});
+        bot.emit('spawn'); r.message(i, 'MC_AUTH_SUCCESS');
+        expect(r.bridge.connectionState).toMatchObject({ phase: 'online', reconnects: 0 });
+        if (i === 3) await vi.advanceTimersByTimeAsync(60_000);
+        bot.emit('end', 'socketClosed');
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(r.create).toHaveBeenCalledTimes(i + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(r.create).toHaveBeenCalledTimes(i + 2);
+      }
+    } finally { await r.close(); }
+  });
+  it('does not strand a session-only login in a silent lobby, or override a later rejection', async () => {
+    const r = rig();
+    try {
+      r.bridge.start(); r.bots[0]!.emit('spawn');
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(r.bots[0]!.quit).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(2700);
+      r.bots[1]!.emit('error', new Error('ECONNRESET'));
+      r.bots[1]!.emit('end', 'MC_AUTH_FAILED');
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(r.onDisconnect).toHaveBeenLastCalledWith(expect.stringContaining('MC_AUTH_FAILED'), false, 1);
+      expect(r.create).toHaveBeenCalledTimes(2);
+    } finally { await r.close(); }
+  });
+  it.each(['Wrong password', '§c密码错误', 'You logged in from another location', '账号在其他位置登录',
+    'multiplayer.disconnect.duplicate_login', 'multiplayer.disconnect.banned', 'multiplayer.disconnect.not_whitelisted',
+    'multiplayer.disconnect.incompatible', '被服务器断开(版本):版本不匹配',
+    'You are banned during maintenance', '未加入白名单'])('does not retry an explicit rejection: %s', async reason => {
+    const r = rig();
+    try {
+      r.bridge.start(); r.bots[0]!.emit('kicked', { text: reason });
+      r.bridge.reconnectNow('server ready');
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(r.onDisconnect).toHaveBeenCalledWith(expect.any(String), false, 0);
+      expect(r.bridge.connectionState.phase).toBe('stopped');
+      expect(r.create).toHaveBeenCalledOnce();
+    } finally { await r.close(); }
+  });
+  it('retains a blocked receipt even if end beats the queued login handler', async () => {
+    const r = rig();
+    try {
+      r.bridge.start(); r.message(0, 'Wrong password'); r.bots[0]!.emit('end', 'socketClosed');
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(r.onDisconnect).toHaveBeenCalledWith(expect.any(String), false, 0);
+      expect(r.create).toHaveBeenCalledOnce();
+    } finally { await r.close(); }
+  });
+  it('keeps the configured budget for unknown kicks and respects autoReconnect=false', async () => {
+    for (const auto of [true, false]) {
+      const r = rig(auto);
+      try {
+        r.bridge.start();
+        for (let i = 0; i <= (auto ? 2 : 0); i++) {
+          r.bots[i]!.emit('kicked', 'custom server rule');
+          await vi.advanceTimersByTimeAsync(600_000);
+        }
+        expect(r.bridge.connectionState.phase).toBe('stopped');
+        expect(r.onDisconnect).toHaveBeenLastCalledWith(expect.any(String), false, auto ? 2 : 0);
+      } finally { await r.close(); vi.restoreAllMocks(); }
+    }
+  });
+});
 
 describe('login readiness', () => {
   it.each(['configuration', 'play-awaiting-position'])('defers World activation until its bot getter is usable: %s', async boundary => {

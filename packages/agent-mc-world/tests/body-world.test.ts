@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createBodyAdapterWorld, createMinecraftTaskAgentTool, createMinecraftTaskVerifier, MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS,
   MinecraftTaskWorker, nullLogger, runMinecraftTask, validateMinecraftDoneChecks, BODY_PROTOCOL,
-  type BodyAdapter, type BodyEvent, type BodyIdentity, type ActionReceipt } from '../src/client/index.ts';
+  type BodyAdapter, type BodyEvent, type BodyIdentity, type BodySnapshot, type BodySocialSample,
+  type BodyHearingCapture, type MinecraftClientOptions, type ActionReceipt } from '../src/client/index.ts';
 import { classifyWake } from '../src/client/context-budget.ts';
 import { nativeActivity } from '../src/client/body-activity.ts';
 
@@ -14,8 +15,8 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function driver() {
-  const identity: BodyIdentity = { kind: 'numen', name: 'A', bodyId: 'a', ownerId: 'owner',
+function driver(kind: BodyIdentity['kind'] = 'numen') {
+  const identity: BodyIdentity = { kind, name: 'A', bodyId: 'a', ownerId: 'owner',
     world: { serverId: 'one', worldKey: 'sky', dimension: 'minecraft:overworld' },
     scope: { realm: 'one', account: 'numen:a', agent: 'test' }, generation: 'v1' };
   const seen: string[] = [];
@@ -25,8 +26,8 @@ function driver() {
   const receipt = (requestId: string): ActionReceipt => ({ requestId, verb: 'move',
     terminal: true, status: state.finished ? 'completed' : 'unknown', text: 'test', retryAllowed: false });
   const adapter: BodyAdapter = {
-    kind: 'numen', identity: () => identity, lifecycle: () => 'ready',
-    capabilities: () => ({ protocol: BODY_PROTOCOL, kind: 'numen', transport: 'fixture', actions: {
+    kind, identity: () => identity, lifecycle: () => 'ready',
+    capabilities: () => ({ protocol: BODY_PROTOCOL, kind, transport: 'fixture', actions: {
       move: { native: 'walk', args: [], async: true } }, nativeActions: [], events: ['whisper'], snapshot: ['position'],
       lifecycle: { spawn: 'attach', reconnect: true, destroy: 'release' }, perception: 'poll',
       safety: { antiCheatStop: false, paceLimits: false, nativeGuards: [] }, limits: [] }),
@@ -42,19 +43,149 @@ function driver() {
   };
   return { adapter, state, seen, writes, identity, publish: (event: BodyEvent) => emit?.(event),
     send: (bodyId: string) => emit?.({ kind: 'whisper', bodyId,
-    bodyKind: 'numen', severity: 1, at: new Date().toISOString(), text: 'hello', data: { uname: 'B' } }) };
+    bodyKind: kind, severity: 1, at: new Date().toISOString(), text: 'hello', data: { uname: 'B' } }) };
 }
 
-async function fixture(d = driver(), selected: { bodyId: string; serverId: string } | null = { bodyId: 'a', serverId: 'one' }) {
+async function fixture(d = driver(), selected: { bodyId: string; serverId: string } | null = { bodyId: 'a', serverId: 'one' },
+  companions?: MinecraftClientOptions['companions']) {
   const dir = await mkdtemp(join(tmpdir(), 'core-body-'));
   const wakes: string[] = [];
   const world = createBodyAdapterWorld(d.adapter, selected ?? undefined);
-  const client = new MinecraftAgentClient({ dataDir: dir, log: nullLogger(),
+  const client = new MinecraftAgentClient({ dataDir: dir, log: nullLogger(), companions,
     cfg: { ...structuredClone(MINECRAFT_CLIENT_DEFAULTS), host: 'test.invalid', username: 'Body' },
     eventObservers: [e => wakes.push(classifyWake(e).category)] }, world);
   const close = async () => { await client.disconnect(); await rm(dir, { recursive: true, force: true, maxRetries: 3 }); };
   return { ...d, world, client, wakes, close };
 }
+
+describe('native peer observations through the public body client', () => {
+  async function socialFixture(kind: BodyIdentity['kind'], companions?: MinecraftClientOptions['companions']) {
+    const d = driver(kind);
+    Object.assign(d.identity.world, {uuid: 'world-uuid', instanceId: 'room-1'});
+    const sample = await d.adapter.snapshot();
+    const row = { kind: 'player', visible: true, verified: true, account: 'Alex', position: [2, 66, 3] } as const;
+    const frame: BodySocialSample = { bodyKind:kind, bodyId:'a', generation:'v1', serverId:'one',
+      worldKey:'sky', worldId:'world-uuid', instanceId:'room-1', sampledAtMs: Date.parse(sample.sampledAt), players:[row] };
+    const snapshot: BodySnapshot = { ...sample, workPending: false, socialPeers: frame };
+    let hear!: (input: BodyHearingCapture) => void;
+    const adapter: BodyAdapter = { ...d.adapter, snapshot: async () => snapshot,
+      capabilities: () => ({ ...d.adapter.capabilities(), snapshot: ['position','socialPeers'] }),
+      hearing: { subscribe(fn) { hear = fn; return () => {}; } } };
+    const f = await fixture({ ...d, adapter }, undefined, companions);
+    return { ...f, row, frame, snapshot, hear: (input: BodyHearingCapture) => hear(input),
+      read: () => f.client.refreshFacts(new AbortController().signal),
+      peers: () => f.client.status().facts?.socialPeers };
+  }
+  it.each(['mineflayer','numen','maid'] as const)('projects only verified visible players for %s', async kind => {
+    const f = await socialFixture(kind);
+    try {
+      await f.client.connect();
+      const seen = await f.client.call('mc_body', { op:'observe' });
+      expect(seen.failed).not.toBe(true);
+      const actual = { worldKey: 'sky', sampledAtMs: f.frame.sampledAtMs, players:[{ account:'Alex', position:[2,66,3] }] };
+      expect(f.peers()).toEqual(actual);
+      expect(f.world.requestFacts?.()).toHaveProperty('socialPeers', actual);
+      expect(f.client.currentFacts().socialPeers).toEqual(actual);
+      expect(f.client.currentFacts().parts.some(p => p.key === 'communication')).toBe(false);
+      expect(f.client.currentFacts().decisionStability?.route).toBeUndefined();
+      expect(f.client.currentFacts().socialRequest).toBeUndefined();
+      Object.assign(f.row, { account: 'Edited' });
+      expect(f.peers()).toEqual(actual);
+      f.identity.world.instanceId = 'room-2';
+      expect(f.peers()).toBeUndefined();
+      await f.read();
+      expect(f.peers()).toBeUndefined();
+      expect(f.writes).toEqual([]);
+    } finally { await f.close(); }
+  });
+  it.each(['mineflayer','numen','maid'] as const)('shares opt-in guidance for the same permitted peer on %s', async kind => {
+    const f = await socialFixture(kind, { allowedPeers:['Alex'], canSpeak:true, canWalk:true, range:6 });
+    const communication = () => f.client.currentFacts().parts.filter(p => p.key === 'communication').map(p => p.text);
+    try {
+      await f.client.connect();
+      const other = { ...f.row, account:'BlindSpot', position:[0,65,6] as const };
+      f.frame.players=[other, f.row];
+      await f.read();
+      expect(communication()).toEqual([expect.stringMatching(/Alex.*实见 3\.0 格.*先听同伴/u)]);
+      expect(communication()[0]).not.toContain('BlindSpot');
+      expect(f.client.currentFacts().decisionStability?.route).toBeUndefined();
+      f.snapshot.workPending=true;
+      await f.read();
+      expect(communication()).toEqual([]);
+      f.snapshot.workPending=false;
+      f.frame.players=[other];
+      await f.read();
+      expect(communication()).toEqual([]);
+      expect(f.writes).toEqual([]);
+    } finally { await f.close(); }
+  });
+  it('never infers an account or grants a turn from entities, prose, events or hearing', async () => {
+    const f = await socialFixture('maid');
+    try {
+      await f.client.connect();
+      Object.assign(f.snapshot, { socialPeers: null, entities: f.frame.players, raw:f.frame, text:JSON.stringify(f.frame) });
+      await f.read();
+      f.publish({ bodyId:'a', bodyKind:'maid', kind:'dialogue', severity:2, at:f.snapshot.sampledAt,
+        text:'A help me', data:{uname:'Alex',address:'self',socialPeers:f.frame} });
+      f.hear({ ...f.frame, channel:'nearby-voice', source:'server-transcript', observedAt:f.frame.sampledAtMs,
+        speaker:'Alex', speakerId:'speaker-1', listenerId:'a', utteranceId:'turn-1', text:'A help me' });
+      await vi.waitFor(() => expect(f.wakes.length).toBeGreaterThanOrEqual(2));
+      expect(f.peers()).toBeUndefined();
+      expect(f.client.currentFacts().socialRequest).toBeUndefined();
+      expect(f.writes).toEqual([]);
+    } finally { await f.close(); }
+  });
+  it('rejects mismatched stamps, ambiguous sightings, absent coordinates and stale copies', async () => {
+    const f = await socialFixture('numen');
+    try {
+      await f.client.connect();
+      const frames = [{bodyId:'other'}, {bodyKind:'mineflayer'}, {serverId:'other'}, {worldKey:'minecraft:overworld'},
+        {worldId:'other'}, {instanceId:null}, {generation:'v2'}, {sampledAtMs:f.frame.sampledAtMs-1},
+        {players:[f.row,{...f.row,account:'alex'}]}, {players:'Alex'}, {players:[]},
+        ...[{kind:'npc'}, {account:'A'}, {account:'display name'}, {position:[1,2]}, {position:[0,,2]},
+          {position:[0,Infinity,2]}, {position:['1',2,3]}, {verified:false}, {visible:false}].map(bad=>({players:[{...f.row,...bad}]}))];
+      for (const bad of frames) {
+        f.snapshot.socialPeers = { ...f.frame, ...bad } as BodySocialSample;
+        await f.read();
+        expect(f.peers(), JSON.stringify(bad)).toBeUndefined();
+      }
+      f.snapshot.socialPeers=f.frame;
+      f.snapshot.position=null;
+      await f.read();
+      expect(f.peers()).toBeUndefined();
+      f.snapshot.position={x:0,y:65,z:5};
+      await f.read();
+      expect(f.peers()).toBeDefined();
+      const clock=vi.spyOn(Date,'now').mockReturnValue(f.frame.sampledAtMs+3501);
+      try {
+        expect(f.peers()).toBeUndefined();
+        await f.read();
+        expect(f.peers()).toBeUndefined();
+      } finally { clock.mockRestore(); }
+    } finally { await f.close(); }
+  });
+  it('invalidates cached and in-flight samples on respawn or handoff', async () => {
+    const f = await socialFixture('mineflayer');
+    try {
+      await f.client.connect();
+      await f.read();
+      expect(f.peers()).toBeDefined();
+      const respawn = () => f.publish({ kind:'respawn', bodyId:'a', bodyKind:'mineflayer', text:'respawn',
+        data:{}, severity:1, at:f.snapshot.sampledAt });
+      respawn();
+      expect(f.peers()).toBeUndefined();
+      const late=deferred<BodySnapshot>();
+      const poll=vi.spyOn(f.adapter,'snapshot').mockReturnValueOnce(late.promise);
+      const read=f.read();
+      await vi.waitFor(() => expect(poll).toHaveBeenCalled());
+      respawn(); late.resolve(f.snapshot);
+      await expect(read).rejects.toThrow(/superseded/i);
+      expect(f.peers()).toBeUndefined();
+      f.identity.generation='v2';
+      expect(f.peers()).toBeUndefined();
+    } finally { await f.close(); }
+  });
+});
 
 describe('adapter ownership and result semantics', () => {
   it('compares activity with the clock after sampling, without accepting future or stale readings', () => {
