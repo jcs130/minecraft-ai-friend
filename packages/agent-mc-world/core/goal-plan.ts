@@ -1,5 +1,6 @@
 import { diffBlueprint } from './blueprint-plan.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
+import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
 import type { PositionXYZ } from './blueprint.ts';
 
 const GOAL_PLAN_MAX_STEPS = 12;
@@ -531,6 +532,58 @@ function intervalVerdict(min: number, max: number, wanted: GoalCompare): CheckVe
 
 function inRegion(position: readonly [number, number, number], region: Region): boolean {
   return position.every((part, axis) => part >= region.min[axis] && part <= region.max[axis]);
+}
+
+/** A task label, never a completion claim. Match the executor's own readback
+ * to a newly verified step. A coincident judgment, held condition or earlier
+ * verification cannot give the current action training credit. */
+export function taskMilestoneProgress(
+  goals: ReadonlyArray<{ slot:number; revision?:number; plan:GoalPlan; status?:string; recoveredAt?:number }>,
+  steps: ReadonlyArray<{ outcome:string; skill?:string; observedEffect?:ObservedEffect }>,
+  scope: Pick<GoalProbeContext,'realm'|'dimension'|'connectionGeneration'|'observedAt'>,
+): { advanced:boolean; slot?:number; revision?:number; step?:number; source?:GoalProbe['source'] } {
+  const effects = steps.flatMap(step => {
+    const e=step.observedEffect;
+    return e && e.schema==='agent-mc-observed-effect/v1' && e.skill===step.skill && e.dimension===scope.dimension &&
+      (step.outcome==='ok'||step.outcome==='partial') ? [e] : [];
+  });
+  for (const goal of goals) {
+    if (goal.status && goal.status!=='active') continue;
+    for (const [index,step] of goal.plan.steps.entries()) {
+      const proof=step.evidence, at=step.completedAt;
+      if (step.state!=='verified' || step.verify?.length!==1 || !proof || !('verdict' in proof) || proof.verdict!=='ok' ||
+          proof.realm!==scope.realm || proof.dimension!==scope.dimension ||
+          proof.connectionGeneration!==scope.connectionGeneration || at===null || !Number.isFinite(at) ||
+          !Number.isFinite(proof.observedAt) || proof.observedAt<at || proof.observedAt>scope.observedAt || at>scope.observedAt) continue;
+      for (const probe of step.verify) {
+        if (!effects.some(e => {
+          const first=Date.parse(e.before.at), last=Date.parse(e.after.at);
+          if (!Number.isFinite(first+last) || first>last || last>scope.observedAt ||
+              at<=first || (goal.recoveredAt!==undefined && goal.recoveredAt>=first)) return false;
+          if (probe.source==='position') {
+            const a=e.before.position, b=e.after.position;
+            return e.changed.position===true && probe.region.dimension===scope.dimension && a!==null && b!==null &&
+              !inRegion(a,probe.region) && inRegion(b,probe.region);
+          }
+          if (probe.source==='inventory') {
+            const a=e.before.inventory,b=e.after.inventory;
+            const item=probe.item.replace(/^minecraft:/,'');
+            if (!a||!b||e.changed.inventory!==true||(!Object.hasOwn(a,item)&&!Object.hasOwn(b,item)))return false;
+            const from=a[item]??0,to=b[item]??0;
+            return !compare(from,probe.count)&&compare(to,probe.count);
+          }
+          if (probe.source==='block') {
+            const key=probe.is.replace(/^minecraft:/,'');
+            return e.changed.target===true && !!e.at && e.at.every((v,i)=>v===probe.at[i]) &&
+              !!e.before.target && e.before.target.name!==key && e.after.target?.name===key;
+          }
+          return false;
+        }))continue;
+        return {advanced:true,slot:goal.slot,revision:goal.revision??1,step:index+1,source:probe.source};
+      }
+    }
+  }
+  return {advanced:false};
 }
 
 function regionObservable(region: Region, world: CheckWorld): boolean {

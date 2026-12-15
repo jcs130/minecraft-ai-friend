@@ -111,6 +111,27 @@ describe('P2-B lightweight 3D camp scene graph', () => {
     const tool = r.world.tools().find(t => t.name === 'mc_observe')!;
     const out = await tool.handler({ mode: 'scene_graph', radius: 12 }, { role: 'test', log: r.host.log }) as { text: string; data?: any };
     expect(out.data?.protocol).toBe('agent-mc-scene-graph/v1');
+    const query = async (args:Record<string,unknown>) => tool.handler(args,{role:'test',log:r.host.log}) as Promise<any>;
+    for(const detail of ['summary','full']) {
+      expect((await query({mode:'scene_graph',detail})).data?.protocol).toBe(out.data.protocol);
+      expect((await query({mode:'camp',detail})).failed).not.toBe(true);
+    }
+    for (const [args,path] of [
+      [{mode:'scene_graph',radius:'9'},'/radius'],
+      [{mode:'scene_graph',format:'dense'},'/format'],
+      [{mode:'camp',radius:12},'/radius'],
+      [{mode:'camp',detail:['full']},'/detail'],
+      [{mode:'summary',radius:8},'/radius'],
+      [{mode:'full'},'/mode'],
+      [{mode:'voxels',bounds:[0,70,0,0,71,0]},'/bounds'],
+      [{mode:'voxels',bounds:[0,0,0,0,1,0],cursor:'a'.repeat(500)},'/bounds'],
+    ] as const) {
+      const rejected=await query(args);
+      expect(rejected.failed).toBe(true);
+      expect(rejected.data).toMatchObject({reason:'invalid_spatial_query',executed:false,errors:[{path}]});
+      expect(rejected.text).not.toContain('a'.repeat(500));
+      expect((await query(rejected.data.minimal_legal_example)).failed).not.toBe(true);
+    }
     expect(out.text.length).toBeLessThanOrEqual(7500);
   });
 });

@@ -27,7 +27,7 @@ import { RAILWAY_TOOL_DECL } from '../src/railway.ts';
 import { CHECK_BOX_CELL_CAP, CHECK_MAX_ASSERTS, CHECK_SEALED_VOLUME_CAP } from './check.ts';
 import { GOAL_PLAN_SCHEMA } from './goal-plan.ts';
 import { QUEUE_SCHEMA, SCOUT_SKILL_DOC, SCOUT_STEP_SCHEMA, SKILL_STEP_SCHEMA, SKILL_HELP_MAX_SKILLS, SKILL_SIGNATURE_DOC } from './skills.ts';
-import { SPATIAL_QUERY_SCHEMA, SPATIAL_QUERY_EXAMPLE } from './spatial-observation.ts';
+import { IMMEDIATE_SPATIAL_SCHEMA, SPATIAL_QUERY_EXAMPLE } from './spatial-query-schema.ts';
 import { VOXEL_QUERY_DOC } from './voxel-query-contract.ts';
 import { TOOL_HELP_TOOL } from '../src/client/tool-help.ts';
 import { POLICY_DOC, POLICY_SCHEMA } from './policy.ts';
@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Await terminal minecraft.task without polling. Use only skill enum. eat:item; build:material + anchors:[[x,y,z]]/on or blueprint + at; take:item+count or at+all:true; stow:item+count; harvest:block; attack:target; chat:text. needs references earlier steps only. '
+      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Await terminal minecraft.task without polling. goto:at[x,z] for surface, [x,y,z] if feet Y known. look:at[x,y,z]. flight:at. Use only skill enum. eat:item; build:material + anchors:[[x,y,z]]/on or blueprint + at; take:item+count or at+all:true; stow:item+count; harvest:block; attack:target; chat:text. needs references earlier steps only. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -238,15 +238,9 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). rays:[[pitch,yaw,range]] e.g. [[0,0,24]], relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute triples, max 4. Only voxels accepts format, bounds (6 offsets, each ±16 incl Y) OR cursor alone, never both. detail:"full" reads raw page arrays; follow exact next_safe_read. modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). rays:[[pitch,yaw,range]] e.g. [[0,0,24]], relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute triples, max 4. voxels: bounds=[-2,-1,-2,2,2,2] as offsets from feet (all ±16 incl Y); for pages use {mode:"voxels",cursor} alone. format is voxels only. detail:"full" (not mode) reads raw page arrays; follow exact next_safe_read. modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
-    parameters: { ...SPATIAL_QUERY_SCHEMA, properties: {
-      ...SPATIAL_QUERY_SCHEMA.properties,
-      mode: { type: 'string', enum: ['summary', 'voxels', 'rays', 'sites', 'camp', 'scene_graph'],
-        description: 'summary gives a compact nearby digest + change delta; camp surveys immediate camp footing/hazards; scene_graph builds a 3D topology of structures, deduplicated storage, lighting, facilities and open buildable pads.' },
-      radius: { type: 'integer', minimum: 8, maximum: 28,
-        description: 'scene_graph only: horizontal scan radius in blocks (default 16).' },
-    } },
+    parameters: IMMEDIATE_SPATIAL_SCHEMA,
   },
   {
     name: 'mc_scout',

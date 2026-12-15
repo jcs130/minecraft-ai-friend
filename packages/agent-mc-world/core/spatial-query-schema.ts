@@ -18,6 +18,8 @@ export const SPATIAL_QUERY_MUTUAL_EXCLUSION_RULES = [
   { if: { required: ['mode'], properties: { mode: { const: 'rays' } } }, then: { properties: { bounds: false, sites: false, cursor: false, format: false } } },
   { if: { required: ['mode'], properties: { mode: { const: 'voxels' } } }, then: { properties: { rays: false, sites: false } } },
   { if: { required: ['cursor'] }, then: { properties: { bounds: false } } },
+  { if: { required: ['radius'] }, then: { required: ['mode'], properties: { mode: { const: 'scene_graph' } } } },
+  { if: { required: ['mode'], properties: { mode: { enum: ['camp','scene_graph'] } } }, then: { properties: { bounds: false, rays: false, sites: false, cursor: false, format: false } } },
 ] as const;
 export const SPATIAL_QUERY_SCHEMA = { type: 'object', required: ['mode'], additionalProperties: false,
   examples: [SPATIAL_QUERY_EXAMPLE],
@@ -37,7 +39,19 @@ export const SPATIAL_QUERY_SCHEMA = { type: 'object', required: ['mode'], additi
     description: `${SPATIAL_RAY_BOUNDS_DOC}. Angles are relative and range is in blocks. [0,0,24] looks ahead. Each result includes its worldBearing. Default 3×5 fan at 24 blocks. Collision rays stop at glass even though vision can pass through it.` },
 } };
 
+// The immediate tool also exposes camp and scene graph. Queued skill inputs
+// keep their narrower contract; both still share the ray and bounds checks.
+export const IMMEDIATE_SPATIAL_SCHEMA = { ...SPATIAL_QUERY_SCHEMA, properties: {
+  ...SPATIAL_QUERY_SCHEMA.properties,
+  mode: { type: 'string', enum: ['summary', 'voxels', 'rays', 'sites', 'camp', 'scene_graph'],
+    description: 'summary gives a compact nearby digest + change delta; camp surveys immediate camp footing/hazards; scene_graph builds a 3D topology of structures, deduplicated storage, lighting, facilities and open buildable pads.' },
+  radius: { type: 'integer', minimum: 8, maximum: 28,
+    description: 'scene_graph only: horizontal scan radius in blocks (default 16).' },
+} };
+
 export function spatialLegalExampleForMode(mode: unknown): Record<string, unknown> {
+  if (mode === 'scene_graph' || mode === 'camp') return { mode };
+  if (mode === 'full') return { mode: 'summary', detail:'full' };
   if (mode === 'rays') return { mode: 'rays', rays: [[0, 0, 16]] };
   if (mode === 'sites') return { mode: 'sites', sites: [[0, 64, 0]] };
   if (mode === 'summary') return { mode: 'summary' };
@@ -45,13 +59,29 @@ export function spatialLegalExampleForMode(mode: unknown): Record<string, unknow
 }
 
 export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem: string) {
-  const fields = ['cursor','bounds','format','rays','sites','mode'];
-  const field = Object.keys(args).find(k => !(k in SPATIAL_QUERY_SCHEMA.properties))
-    ?? fields.find(f => problem.includes(f)) ?? 'mode';
+  const schema = IMMEDIATE_SPATIAL_SCHEMA.properties;
+  const byMode:Record<string,string[]> = {
+    summary:[], camp:[], scene_graph:['radius'], voxels:['cursor','format','bounds'], sites:['sites'], rays:['rays'],
+  };
+  const mode=typeof args.mode === 'string' ? args.mode : '';
+  const valid=Object.hasOwn(byMode,mode);
+  const allowed=['mode','detail', ...(valid?byMode[mode]!:[])];
+  // Never infer the offending field from a list of allowed alternatives in
+  // the message ("mode … rays" used to send a bogus /rays repair).
+  const field = !valid ? 'mode'
+    : Object.keys(args).find(k=>!allowed.includes(k))
+      ?? (args.detail!==undefined && args.detail!=='full' && args.detail!=='summary' ? 'detail' : undefined)
+      ?? (args.cursor!==undefined && args.bounds!==undefined ? 'bounds' : undefined)
+      ?? allowed.find(k=>problem.startsWith(k)||problem.startsWith('observe.'+k))
+      ?? (mode==='scene_graph'?'radius':'mode');
+  const expected = Object.hasOwn(schema,field) && allowed.includes(field)
+    ? schema[field as keyof typeof schema]
+    : { allowed_fields:allowed, additionalProperties:false };
+  const hint = !valid ? 'mode 取 summary/voxels/rays/sites/camp/scene_graph，full 是 detail 的值。'
+    : field === 'radius' && mode !== 'scene_graph' ? 'radius 仅限 mode:"scene_graph"，8..28 整数。'
+    : field === 'bounds' && args.cursor!==undefined ? '续页仅提交 mode:"voxels" 和原 cursor，不带 bounds。' : problem;
   return { status: 'invalid_arguments', reason: 'invalid_spatial_query', completed: 0, remaining: null,
     retryable: false, retry_after: null, next_safe_read: null,
-    errors: [{ path: `/${field}`, expected: SPATIAL_QUERY_SCHEMA.properties[field as keyof typeof SPATIAL_QUERY_SCHEMA.properties]
-      ?? { allowed_fields: Object.keys(SPATIAL_QUERY_SCHEMA.properties), additionalProperties: false },
-      problem, actual: args[field] ?? null }],
+    errors: [{ path: `/${field}`, problem:hint, expected, actual: field==='cursor' && typeof args.cursor==='string' ? '(cursor)' : args[field] ?? null }],
     minimal_legal_example: spatialLegalExampleForMode(args.mode), executed: false };
 }
