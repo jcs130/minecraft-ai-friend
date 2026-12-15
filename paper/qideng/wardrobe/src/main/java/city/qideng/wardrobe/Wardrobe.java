@@ -1,0 +1,317 @@
+package city.qideng.wardrobe;
+
+import city.qideng.session.Session;
+import city.qideng.society.Society;
+import io.papermc.paper.event.player.PlayerUntrackEntityEvent;
+import java.io.IOException;
+import java.util.*;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.*;
+import org.bukkit.command.*;
+import org.bukkit.entity.Player;
+import org.bukkit.event.*;
+import org.bukkit.event.player.*;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.plugin.messaging.PluginMessageListener;
+import static city.qideng.wardrobe.Rack.Look;
+
+/** Paper owns accounts and permissions. Only authenticated observers can opt in to these local looks. */
+public final class Wardrobe extends JavaPlugin implements Listener,PluginMessageListener {
+    private enum Phase { VERSION, KEY, REQUEST, SENDING, LOADING, READY, STOPPED }
+    private record Shown(int entity,UUID world,Look look) {}
+    private static final class Viewer {
+        final Player player;
+        final Wire.Link channel=new Wire.Link();
+        final Map<UUID,Shown> seen=new HashMap<>();
+        final Deque<byte[]> pending=new ArrayDeque<>();
+        Phase phase=Phase.VERSION;
+        long deadline,cooldown;
+        Viewer(Player p,long now){player=p;deadline=now+400;}
+    }
+    private final Map<UUID,Viewer> viewers=new LinkedHashMap<>();
+    private final Map<UUID,Long> next=new HashMap<>();
+    private final Set<UUID> invited=new HashSet<>();
+    private final Map<UUID,Long> attempted=new HashMap<>();
+    private NamespacedKey enabled,wear,plain;
+    private Society society;
+    private Rack outfits;
+    private int cycles;
+    private long uniforms;
+    private long versions,answers,catalogs,requests,models,rejected,applied,resets,timeouts;
+
+    @Override public void onEnable(){
+        try {
+            if(Bukkit.getUnsafe().getProtocolVersion()!=777) throw new IllegalStateException("requires protocol 777");
+            enabled=new NamespacedKey(this,"listen");
+            wear=new NamespacedKey(this,"wear");
+            plain=new NamespacedKey(this,"plain");
+            society=getPlugin(Society.class);
+            Society.class.getMethod("updateResidentLooks",Player.class,boolean.class);
+            outfits=new Rack(getDataFolder().toPath());
+            var messenger=getServer().getMessenger();
+            messenger.registerOutgoingPluginChannel(this,Wire.CHANNEL);
+            messenger.registerIncomingPluginChannel(this,Wire.CHANNEL,this);
+            getServer().getPluginManager().registerEvents(this,this);
+            getServer().getScheduler().runTaskTimer(this,this::tick,10,2);
+            getLogger().info("WARDROBE ready=true outfits="+outfits.items.size()+" uploads=false opt-in=true");
+        } catch(Exception ex) {
+            getLogger().severe("Wardrobe startup failed: "+ex.getClass().getSimpleName()+" "+ex.getMessage());
+            Bukkit.getPluginManager().disablePlugin(this);
+        }
+    }
+    @Override public void onDisable(){
+        for(var view:viewers.values()) finish(view);
+        viewers.clear();next.clear();invited.clear();attempted.clear();
+        Bukkit.getScheduler().cancelTasks(this);
+        HandlerList.unregisterAll((Listener)this);
+        getServer().getMessenger().unregisterIncomingPluginChannel(this);
+        getServer().getMessenger().unregisterOutgoingPluginChannel(this);
+    }
+    private static boolean valid(Player p) {
+        return p!=null&&p.isOnline()&&Session.ready(p)&&p.hasPermission("qideng.wardrobe.use");
+    }
+    private static boolean present(Player p) {
+        return p.getListeningPluginChannels().contains(Wire.CHANNEL);
+    }
+    private static boolean eligible(Player p) {return valid(p)&&present(p);}
+    private Look choice(Player p) {
+        return Look.find(p.getPersistentDataContainer().get(wear,PersistentDataType.STRING));
+    }
+    private boolean opted(Player p) {
+        return p.getPersistentDataContainer().getOrDefault(enabled,PersistentDataType.BYTE,(byte)0)==1;
+    }
+    private boolean residents(Player p) {
+        return !p.getPersistentDataContainer().has(plain,PersistentDataType.BYTE);
+    }
+    private void send(Viewer v,byte[] bytes) throws IOException {
+        var p=v.player;
+        Wire.require(viewers.get(p.getUniqueId())==v&&eligible(p)&&opted(p));
+        p.sendPluginMessage(this,Wire.CHANNEL,bytes);
+    }
+    private void start(Player p,long now) {
+        if(attempted.getOrDefault(p.getUniqueId(),0L)>now)return;
+        attempted.put(p.getUniqueId(),now+600);
+        var v=new Viewer(p,now);
+        viewers.put(p.getUniqueId(),v);
+        try {send(v,Wire.version());versions++;}
+        catch(Exception ex) {stop(v);}
+    }
+    private void stop(Viewer v) {
+        finish(v);
+        rejected++;
+        if(valid(v.player))v.player.sendMessage("衣装同步没有完成。可继续使用普通皮肤，/ysm off 关闭同步。");
+    }
+    @Override public void onPluginMessageReceived(String channel,Player p,byte[] raw) {
+        if(!Bukkit.isPrimaryThread()||!Wire.CHANNEL.equals(channel)||raw.length>Wire.LIMIT)return;
+        var v=viewers.get(p.getUniqueId());
+        if(v==null||v.player!=p||v.phase==Phase.STOPPED||!eligible(p)||!opted(p))return;
+        long now=Bukkit.getCurrentTick();
+        try {
+            var message=Wire.read(raw);
+            if(message.id()==52&&v.phase==Phase.VERSION) {
+                Wire.require(Wire.supported(message));
+                answers++;v.phase=Phase.KEY;
+                send(v,v.channel.begin());
+            } else if(message.id()==2&&v.phase==Phase.KEY) {
+                var data=v.channel.index(outfits,message);
+                v.phase=Phase.REQUEST;send(v,data);catalogs++;
+            } else if(message.id()==2&&v.phase==Phase.REQUEST) {
+                v.pending.addAll(v.channel.request(outfits,message));
+                v.phase=Phase.SENDING;v.deadline=now+400;
+                requests++;
+            } else if(message.id()==5&&v.phase==Phase.READY&&v.cooldown<=now) {
+                v.cooldown=now+20;
+                var picked=Wire.choose(message);
+                change(p,picked.look());
+            }
+        } catch(Exception ex) {
+            if(v.phase==Phase.READY||v.phase==Phase.LOADING||v.phase==Phase.SENDING) rejected++;
+            else stop(v);
+        }
+    }
+    private static boolean tracked(Player listener,Player body) {
+        return listener==body || listener.getWorld()==body.getWorld()&&listener.canSee(body)
+                &&body.isTrackedBy(listener);
+    }
+    private static boolean same(Player body,Shown previous) {
+        return body!=null&&body.getEntityId()==previous.entity()
+            &&body.getWorld().getUID().equals(previous.world());
+    }
+    private void finish(Viewer v){
+        if(v.phase==Phase.READY) society.updateResidentLooks(v.player,false);
+        if(v.phase==Phase.READY && eligible(v.player)&&opted(v.player)) {
+            for(var entry:v.seen.entrySet()) {
+                var body=Bukkit.getPlayer(entry.getKey());
+                if(same(body,entry.getValue())&&tracked(v.player,body))try {
+                    send(v,Wire.show(body.getEntityId(),null));resets++;
+                } catch(Exception ignored) { break; }
+            }
+        }
+        v.pending.clear();v.seen.clear();v.phase=Phase.STOPPED;
+    }
+    private void sync(Viewer v) throws IOException {
+        var p=v.player;
+        // Player outfits cannot take a resident ID. Resident appearances only come from Society.
+        for(var it=v.seen.entrySet().iterator();it.hasNext();){
+            var e=it.next();
+            var body=Bukkit.getPlayer(e.getKey());
+            if(!same(body,e.getValue())||!tracked(p,body))it.remove();
+            else if(!valid(body)||body.getGameMode()==GameMode.SPECTATOR||choice(body)==null) {
+                send(v,Wire.show(body.getEntityId(),null));resets++;it.remove();
+            }
+        }
+        for(Player body:Bukkit.getOnlinePlayers()) {
+            if(!valid(body)||!tracked(p,body)||body.getGameMode()==GameMode.SPECTATOR)continue;
+            var l=choice(body);
+            if(l==null)continue;
+            var show=new Shown(body.getEntityId(),body.getWorld().getUID(),l);
+            if(!show.equals(v.seen.get(body.getUniqueId()))){
+                send(v,Wire.show(show.entity(),l));
+                v.seen.put(body.getUniqueId(),show);
+                applied++;
+            }
+        }
+        for(var row:society.updateResidentLooks(p,residents(p)).entrySet()) {
+            send(v,Wire.uniform(row.getKey(),row.getValue(),outfits));
+            uniforms++;
+        }
+    }
+    private void tick(){
+        long now=Bukkit.getCurrentTick();
+        // At most three small frames per viewer and twelve in total per two ticks.
+        int budget=12;
+        for(var v:viewers.values()) {
+            if(budget==0)break;
+            if(v.phase!=Phase.SENDING||!eligible(v.player)||!opted(v.player))continue;
+            if(v.deadline<=now){timeouts++;stop(v);continue;}
+            try {
+                for(int n=0;n<3&&budget>0&&!v.pending.isEmpty();n++) {
+                    send(v,v.pending.removeFirst());models++;budget--;
+                }
+                if(v.pending.isEmpty()){v.phase=Phase.LOADING;v.deadline=now+60;}
+            } catch(Exception ex){stop(v);}
+        }
+        if(cycles++%5!=0)return;
+        for(Player p:Bukkit.getOnlinePlayers()) {
+            UUID id=p.getUniqueId();
+            var v=viewers.get(id);
+            if(!eligible(p)||!opted(p)) {
+                if(v!=null){finish(v);viewers.remove(id);}
+                if(eligible(p)&&invited.add(id))p.sendMessage(Component.text(
+                    "〔栖灯衣装〕 /ysm 查看三套行装与居民衣装。同步需本人开启。",NamedTextColor.AQUA)
+                    .clickEvent(ClickEvent.runCommand("/ysm")));
+                continue;
+            }
+            if(v==null||v.player!=p){start(p,now);continue;}
+            if(v.phase==Phase.STOPPED)continue;
+            if(v.phase==Phase.LOADING&&v.deadline<=now){
+                v.phase=Phase.READY;
+                p.sendMessage("栖灯衣装目录已发送。用 /ysm 选择，/ysm off 关闭。");
+            }
+            if(v.phase==Phase.READY) {
+                try {sync(v);}catch(Exception ex){stop(v);}
+            } else if(v.deadline<=now) {
+                timeouts++;stop(v);
+            }
+        }
+    }
+    @EventHandler public void untracked(PlayerUntrackEntityEvent e){
+        var v=viewers.get(e.getPlayer().getUniqueId());
+        if(v!=null&&e.getEntity() instanceof Player other)v.seen.remove(other.getUniqueId());
+    }
+    @EventHandler public void channelGone(PlayerUnregisterChannelEvent e){
+        if(!Wire.CHANNEL.equals(e.getChannel()))return;
+        var v=viewers.remove(e.getPlayer().getUniqueId());
+        if(v!=null)finish(v);
+    }
+    @EventHandler public void quit(PlayerQuitEvent e){
+        var id=e.getPlayer().getUniqueId();
+        viewers.remove(id);next.remove(id);invited.remove(id);attempted.remove(id);
+        for(var v:viewers.values())v.seen.remove(id);
+    }
+    @EventHandler public void changeWorld(PlayerChangedWorldEvent e){forget(e.getPlayer());}
+    @EventHandler public void spawn(PlayerRespawnEvent e){forget(e.getPlayer());}
+    private void forget(Player p) {
+        for(var v:viewers.values())if(v.player==p)v.seen.clear();else v.seen.remove(p.getUniqueId());
+    }
+    private void change(Player p,Look selected) {
+        if(!valid(p))return;
+        var d=p.getPersistentDataContainer();
+        if(selected==null)d.remove(wear);
+        else d.set(wear,PersistentDataType.STRING,selected.key);
+        p.sendMessage(selected==null?"已收起栖灯衣装。":"已选择「"+selected.name+"」。只对开启同步的兼容客户端展示。");
+    }
+    private static Component button(String name,String arg){
+        return Component.text("〔"+name+"〕",NamedTextColor.AQUA)
+            .clickEvent(ClickEvent.runCommand("/ysm "+arg));
+    }
+    private void menu(Player p) {
+        var selected=choice(p);
+        p.sendMessage(Component.text("栖灯行装 · "+(selected==null?"普通皮肤":selected.name),NamedTextColor.GOLD));
+        if(present(p)){
+            p.sendMessage("开启后会切换至本服目录，含三套行装、34 位地面居民和浮岛六人的衣装。关闭后重连可回到客户端独立模式。");
+            p.sendMessage(opted(p)?button("关闭同步并收起衣装","off"):button("开启同步","on"));
+            if(opted(p))p.sendMessage(residents(p)?button("居民改用普通皮肤","residents off"):button("显示居民立体衣装","residents on"));
+        } else p.sendMessage("当前客户端未声明 ModernYSM 通道。仍可选装供已开启同步的朋友观看。");
+        Component row=Component.empty();
+        for(var l:Look.values())row=row.append(button(l.name,"wear "+l.key));
+        p.sendMessage(row.append(button("普通皮肤","clear")));
+        p.sendMessage("原版皮肤用 /skin。三镇与百工渡的居民衣装用 /folk pack。");
+    }
+    @Override public boolean onCommand(CommandSender sender,Command cmd,String alias,String[] args) {
+        if(sender instanceof ConsoleCommandSender) {
+            long visible=Bukkit.getOnlinePlayers().stream().filter(Wardrobe::eligible).count();
+            sender.sendMessage("WARDROBE ready=true outfits="+outfits.items.size()+" clients="+visible+
+                " versions="+versions+" answers="+answers+" catalogs="+catalogs+" requests="+requests+
+                " models="+models+" rejected="+rejected+" timeouts="+timeouts+
+                " active="+viewers.values().stream().filter(v->v.phase==Phase.READY).count()+
+                " applied="+applied+" resets="+resets+" uniforms="+uniforms);
+            return true;
+        }
+        if(!(sender instanceof Player p)||!valid(p))return true;
+        long now=Bukkit.getCurrentTick();
+        UUID id=p.getUniqueId();
+        if(next.getOrDefault(id,0L)>now)return true;
+        next.put(id,now+8);
+        if(args.length==1 && args[0].equalsIgnoreCase("on")){
+            if(!present(p)){menu(p);return true;}
+            if(opted(p)){
+                p.sendMessage("已开启同步。若连接中断，请重新进服。");
+                return true;
+            }
+            if(attempted.getOrDefault(id,0L)>now){
+                p.sendMessage("刚刚切换过目录，请稍后再试。");return true;
+            }
+            p.getPersistentDataContainer().set(enabled,PersistentDataType.BYTE,(byte)1);
+            invited.add(id);
+            p.sendMessage("已同意切换至栖灯模型目录。正在与本机客户端连接。");
+        } else if(args.length==1&&args[0].equalsIgnoreCase("off")){
+            var v=viewers.get(id);
+            if(v!=null)finish(v);
+            viewers.remove(id);
+            invited.add(id);
+            p.getPersistentDataContainer().remove(enabled);
+            change(p,null);
+            p.sendMessage("已关闭同步。重连可回到客户端独立模式。");
+        } else if(args.length==2&&args[0].equalsIgnoreCase("residents")&&
+                (args[1].equalsIgnoreCase("on")||args[1].equalsIgnoreCase("off"))){
+            if(!opted(p)||!present(p)){menu(p);return true;}
+            if(args[1].equalsIgnoreCase("on"))p.getPersistentDataContainer().remove(plain);
+            else p.getPersistentDataContainer().set(plain,PersistentDataType.BYTE,(byte)1);
+            p.sendMessage(residents(p)?"居民将显示立体衣装。":"居民已切回普通外观。");
+        } else if(args.length==1&&args[0].equalsIgnoreCase("clear"))change(p,null);
+        else if(args.length==2&&args[0].equalsIgnoreCase("wear")&&Look.find(args[1])!=null)change(p,Look.find(args[1]));
+        else menu(p);
+        return true;
+    }
+    @Override public List<String> onTabComplete(CommandSender s,Command c,String alias,String[] args){
+        if(!(s instanceof Player p)||!valid(p))return List.of();
+        if(args.length==1)return List.of("on","wear","residents","clear","off");
+        if(args.length==2&&"residents".equalsIgnoreCase(args[0]))return List.of("on","off");
+        if(args.length==2&&"wear".equalsIgnoreCase(args[0]))return List.of("jade","dusk","maple");
+        return List.of();
+    }
+}

@@ -13,6 +13,8 @@ import org.lwjgl.sdl.SDLVideo;
 public final class LabClient implements ClientModInitializer {
     boolean registered;
     long joined;
+    long watchUntil;
+    String focus="";
     long start=System.nanoTime();
     String prev="";
     private static void info(String s){System.out.println("QDLAB "+s);}
@@ -26,7 +28,7 @@ public final class LabClient implements ClientModInitializer {
         var screen=c.gui.screen();
         String state=(screen==null?"-":screen.getClass().getSimpleName())+" world="+(c.level!=null)+" ready="+c.isGameLoadFinished();
         if(!state.equals(prev)) { prev=state; info("hidden "+state); }
-        if(System.nanoTime()-start>150_000_000_000L || Files.exists(Path.of("close.lab"))) {
+        if(System.nanoTime()-start>300_000_000_000L || Files.exists(Path.of("close.lab"))) {
             info("done"); c.stop(); return;
         }
         if(!c.isGameLoadFinished()) return;
@@ -42,6 +44,11 @@ public final class LabClient implements ClientModInitializer {
             info("joined");
         }
         try {
+            if(System.nanoTime()<watchUntil) for(var target:c.level.players()) {
+                if(!target.getGameProfile().name().startsWith(focus)||c.player.distanceTo(target)>7) continue;
+                c.player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES,
+                    target.position().add(0,1.13,0));
+            }
             var input=Path.of("scene.lab");
             if(!Files.exists(input)) return;
             String task=Files.readString(input).trim();
@@ -57,9 +64,57 @@ public final class LabClient implements ClientModInitializer {
                 case "clear" -> c.getConnection().sendCommand("folk pack off");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
                 case "exit" -> c.gui.setScreen(null);
+                case "receive" -> c.getConnection().sendCommand("ysm on");
+                case "leave" -> c.getConnection().sendCommand("ysm off");
+                case "personal" -> c.getConnection().sendCommand("ysm wear dusk");
+                case "residents" -> c.getConnection().sendCommand("ysm residents on");
+                case "normal" -> c.getConnection().sendCommand("ysm residents off");
+                case "watch","seller" -> {
+                    focus=task.equals("seller")?"沈穗·":"木槿·";
+                    watchUntil=System.nanoTime()+4_000_000_000L;
+                }
+                case "trade","guide" -> {
+                    if(c.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit &&
+                            hit.getEntity() instanceof net.minecraft.world.entity.player.Player target &&
+                            target.getGameProfile().name().startsWith(task.equals("trade")?"沈穗·":"林汐") && c.player.distanceTo(target)<3) {
+                        info(task+" hit "+target.getId());
+                        c.gameMode.interact(c.player,target,hit,net.minecraft.world.InteractionHand.MAIN_HAND);
+                    } else info(task+" miss");
+                }
+                case "close" -> c.player.closeContainer();
+                case "pick" -> {
+                    try {
+                        var pkg="com.elfmcys.yesstevemodel.network.";
+                        var packet=Class.forName(pkg+"message.C2SRequestSwitchModelPacket");
+                        var msg=packet.getConstructor(String.class,String.class).newInstance("qideng_maple","cloth");
+                        Class.forName(pkg+"NetworkHandler").getMethod("sendToServer",Object.class).invoke(null,msg);
+                    } catch(ReflectiveOperationException e) {throw new RuntimeException(e);}
+                }
                 case "go" -> c.getConnection().sendCommand("workshop go");
                 default -> {
                     if(!task.matches("shot-[a-z]{2,16}"))throw new IllegalArgumentException();
+                    if(task.startsWith("shot-peer")) {
+                        try {
+                            var cls=Class.forName("com.elfmcys.yesstevemodel.capability.PlayerCapability");
+                            var method=cls.getMethod("get",net.minecraft.world.entity.player.Player.class);
+                            long labels=c.level.getScoreboard().getTeamNames().stream().filter(n->n.startsWith("qdsk")).count();
+                            info(task+" listed="+c.getConnection().getListedOnlinePlayers().size()+" profiles="+
+                                c.getConnection().getOnlinePlayers().size()+" labels="+labels);
+                            for(var p:c.level.players()) {
+                                var cap=((java.util.Optional<?>)method.invoke(null,p)).orElseThrow();
+                                String name=p.getGameProfile().name();
+                                String who=p==c.player?"self":name.equals("QdOther")?"peer":"folk="+name;
+                                if(cls.getMethod("getModelAssembly").invoke(cap)==null) {
+                                    info(task+" "+who+" active=false texture=none id="+p.getId());
+                                    continue;
+                                }
+                                info(task+" "+who+" active="+cls.getMethod("isModelActive").invoke(cap)+
+                                    " texture="+cls.getMethod("getCurrentTextureName").invoke(cap)+
+                                    " disabled="+cls.getMethod("isForceDisabled").invoke(cap)+
+                                    " model="+cls.getMethod("getModelId").invoke(cap)+" id="+p.getId());
+                            }
+                        } catch(ReflectiveOperationException e) {throw new RuntimeException(e);}
+                    }
                     int mannequins=0,custom=0;
                     for(var e:c.level.entitiesForRendering()) if(e instanceof Mannequin m) {
                         mannequins++;

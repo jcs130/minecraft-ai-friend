@@ -10,11 +10,12 @@ def trial():
     parse=argparse.ArgumentParser()
     parse.add_argument('--client-home',type=Path,required=True)
     parse.add_argument('--modern-ysm',type=Path)
+    parse.add_argument('--vulkan',action='store_true')
     parse.add_argument('--cache',type=Path,required=True)
     parse.add_argument('--accept-eula',required=True,action='store_true')
     args=parse.parse_args()
     args.cache=args.cache.resolve()
-    tmp=g.prep(args.client_home,args.cache,args.modern_ysm)
+    tmp=g.prep(args.client_home,args.cache,args.modern_ysm,args.vulkan)
     output('GPU',tmp.name)
     lab,udp=t.prepare(args)
     def log():return (tmp/'client-lab.log').read_text('utf-8',errors='replace')
@@ -86,6 +87,8 @@ def trial():
                 code=g.stop(p,tmp)
                 output('client',code,[l[l.index("QDLAB"):] for l in log().splitlines() if 'QDLAB' in l][-10:])
             assert code==0
+            if args.vulkan:
+                assert 'using graphics backend vulkan' in log().lower()
             yard.send(lab,'list','There are 0 of a max',20)
             yard.send(lab,'save-all flush','Saved the game',40)
         t.clean(lab)

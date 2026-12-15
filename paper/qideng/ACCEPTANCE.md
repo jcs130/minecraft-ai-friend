@@ -2,6 +2,15 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd9 复验入口
+
+先核对[实测](reports/QD9.md)、[灯河百相](society/README.md)和[栖灯行装复建步骤](wardrobe/README.md)。使用独立目录、空白世界、合成账号和本机回环。无需从任何线上实例复制账号、模型目录标识、存档或配置。
+
+1. `python -B verify.py --quest` 检查归档内容、13 个栖灯插件、34 张居民纹理和 43 个立体模型。按[上一阶段](reports/QD8.md)复建 19 个原有插件，再用 `python -B wardrobe/assemble.py --cache .lab` 构建第 20 个。核对输出的校验值与[清单](cloud/release/SHA256SUMS)内对应归档。
+2. 普通客户端复核登录前无权限，登录后不强制下载。执行 `/folk pack` 并分别拒绝和接受，检查交易、档案、卸载与恢复。没有安装模组的观察者不应收到衣装握手。
+3. 在已安装匹配 ModernYSM 的隔离客户端输入 `/ysm on`，观察另一位普通玩家选择三套衣装、跨世界、重新进入和收起。启用与关闭居民衣装，检查实体 ID、Tab、普通观察者、商人窗口和浮岛导览。检查 `/ysm off` 后的档案清理与普通外观。
+4. 按行装说明运行 `--tour`，对照 34 位地面居民和六位浮岛角色。另用 `society/it/village.py --wardrobe` 检查居民双人隔离、工作与重启。只有已备好本机推理服务才加 `--local-model`。写明 Java、客户端版本、渲染后端、退出码、测试目录及未覆盖项。只交付脱敏摘要，不上传含账号的日志。
+
 ## qd8 复验入口
 
 先读[本机实测](reports/QD8.md)和[独立账号增量](reports/AGENTS_PORT.md)。在另一台机器重构 QidengAgents 0.1.2，核对十二个自研插件及两份资源包。不要从正式服务器复制账号或世界。

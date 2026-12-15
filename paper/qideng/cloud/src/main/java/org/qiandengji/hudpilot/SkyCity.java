@@ -200,6 +200,20 @@ public final class SkyCity extends JavaPlugin implements Listener {
         return true;
     }
 
+    /** Existing landmark owners only. Signs, displays and unaffiliated entities never qualify. */
+    public record StageRole(String key,String name,Mannequin body) {}
+    public List<StageRole> visibleCast(Player p) {
+        if(!Bukkit.isPrimaryThread() || !ready || !isEnabled() || p==null || !p.isOnline()
+                || p.getWorld()!=sky || p.isDead() || !Session.ready(p) || !p.hasPermission("qideng.travel")
+                || p.getGameMode()==GameMode.SPECTATOR) return List.of();
+        var roles=new ArrayList<StageRole>();
+        for(var entry:landmarks.cast.entrySet()) {
+            var m=entry.getValue();
+            if(!m.isValid() || m.getWorld()!=sky || !m.isTrackedBy(p) || !p.canSee(m)) continue;
+            roles.add(new StageRole(entry.getKey().id,entry.getKey().name,m));
+        }
+        return List.copyOf(roles);
+    }
     public LivingEntity nearestActor(Player p) {
         return ready?agents.nearest(p):null;
     }

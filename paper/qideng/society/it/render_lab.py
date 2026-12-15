@@ -6,7 +6,7 @@ jdk=Path(os.environ['JAVA_HOME'])/'bin'
 def check(f,h):
     assert f.is_file() and hashlib.new('sha256' if len(h)==64 else 'sha1',f.read_bytes()).hexdigest()==h,f
     return f.resolve()
-def prep(cl,cache,ysm=None):
+def prep(cl,cache,ysm=None,vulkan=False):
     if os.name!='nt' or not __debug__:
         raise RuntimeError("Run the Windows lab with assertions enabled")
     cl=cl.resolve(strict=True)
@@ -65,6 +65,10 @@ def prep(cl,cache,ysm=None):
             assert addr.is_global
             allowed.write(str(addr)+' '+host+'\n')
     (tmp/'options.txt').write_text('fullscreen:false\npauseOnLostFocus:false\nskipMultiplayerWarning:true\nonboardAccessibility:false\nsoundCategory_master:0.0\nrenderDistance:4\nsimulationDistance:5\nmaxFps:30\nguiScale:2\nenableVsync:false\nlang:zh_cn\nnarrator:0\ntutorialStep:none\njoinedFirstServer:true\nshowAutosaveIndicator:false\n','utf8')
+    if vulkan:
+        with (tmp/'options.txt').open('a',encoding='ascii') as settings:
+            # Pin the 26.3 settings schema so legacy options conversion cannot reset the choice.
+            settings.write('version:5023\npreferredGraphicsBackend:"vulkan"\n')
     classpath('cp',cp)
     return tmp
 def start(tmp,cl,port):

@@ -22,19 +22,22 @@ from sky_verify import nbt, chunks
 
 LOCAL = "--local-model" in sys.argv
 RULES = "--rules-only" in sys.argv
+WARDROBE = "--wardrobe" in sys.argv
+if WARDROBE:
+    sys.argv.remove("--wardrobe")
 if LOCAL:
     sys.argv.remove("--local-model")
 if RULES:
     sys.argv.remove("--rules-only")
 
 
-def prepare(args, local=False, interval=300):
+def prepare(args, local=False, interval=300, wardrobe=WARDROBE):
     lab, udp = yard.setup(args)
     plugins = lab.home / "plugins"
     def jar(name):
         return plugins / f"qideng-{name}.jar"
     pe = plugins / "packetevents-spigot-2.15.1.jar"
-    deps = [jar(n) for n in ("residents", "frontier", "workshop", "voice")]
+    deps = [jar(n) for n in ("residents", "frontier", "workshop", "voice", "cloud")]
     for path in (yard.build.build("society", args.cache, [pe, *deps]),
                  yard.build.build("agents", args.cache, [jar("residents"), jar("growth"), jar("voice")])):
         shutil.copy2(path, plugins)
@@ -42,7 +45,9 @@ def prepare(args, local=False, interval=300):
     folder.mkdir()
     (folder / "config.yml").write_text(
         f"local-model: {str(local).lower()}\nambient-seconds: {interval}\nvisuals: true\n", "ascii")
-    assert len(list(plugins.glob("*.jar"))) == 19
+    if wardrobe:
+        shutil.copy2(ROOT/"wardrobe/build/qideng-wardrobe.jar",plugins)
+    assert len(list(plugins.glob("*.jar"))) == 19+int(wardrobe)
     return lab, udp
 
 

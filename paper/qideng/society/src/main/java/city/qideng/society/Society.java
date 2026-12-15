@@ -87,6 +87,15 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         if(diary!=null) diary.close();
         bodies.clear(); actors.clear();
     }
+    /**
+     * Optional ModernYSM viewer. Return only newly presented bodies, never a world directory.
+     * The caller supplies no entity IDs, skin names, positions, or profile data.
+     */
+    public Map<Integer,String> updateResidentLooks(Player p,boolean show) {
+        if(!Bukkit.isPrimaryThread() || !isEnabled() || faces==null || p==null
+                || !p.isOnline() || Bukkit.getPlayer(p.getUniqueId())!=p) return Map.of();
+        return faces.update(this,p,show && ready(p) && p.hasPermission("qideng.wardrobe.use"),bodies);
+    }
     boolean ready(Player p) {
         return p!=null && p.isOnline() && p==Bukkit.getPlayer(p.getUniqueId()) && !p.isDead()
             && p.isValid() && p.getGameMode()!=GameMode.SPECTATOR && !p.hasMetadata("NPC")
