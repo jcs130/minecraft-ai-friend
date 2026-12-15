@@ -55,3 +55,16 @@ python -B society/it/speech.py --cache .lab --accept-eula --local-model
 ```
 
 语音测试还需按[语音说明](../skyvoice/README.md)配置 `QIDENG_LOCAL_SPEECH`、授权的千灯纪音色和本机识别模型。协议测试会模拟资源包成功与拒绝两类回执，真机需另验实际渲染、语音空间感和按键。见[本次结果](../reports/QD6.md)。
+
+### 客户端解码与真实交易的交叉检查
+
+`python -B society/it/merchant.py --accept-eula --cache .lab` 在同一回环中开启临时托管买家和一个接受衣装包的独立观察者，核对交易与外观使用的实体 ID。需要 Agents 0.1.1 或更新版本。完整进程退出后测试身份随实验结束，不向线上发包。
+
+如已持有原版 Java 26.3 的本机发行文件，可额外执行下列命令。最后一个参数使用上一步输出的独立测试样本目录，仅含受管村民外观元数据。检查器只读本机已有客户端 JAR、版本 JSON 与 libraries，不需要玩家登录或打开游戏，不下载客户端。
+
+```powershell
+python -B society/it/appearance.py --accept-eula --cache .lab
+python -B society/check_client.py --jar "<26.3.jar>" --version "<26.3.json>" --libraries "<libraries>" --samples "<folk-client-check>"
+```
+
+客户端自带的实体数据编解码器、人物皮肤覆盖、资源包管理器和 PNG 解码器将复验 68 条协议样本，并交换浮岛包与衣装包的优先顺序。此项不负责 GPU 渲染、着色器或客户端模组兼容性。
