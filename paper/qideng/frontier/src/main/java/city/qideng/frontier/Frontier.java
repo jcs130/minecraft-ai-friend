@@ -32,6 +32,10 @@ public final class Frontier extends JavaPlugin implements Listener {
     public boolean attendStore(org.bukkit.entity.Villager body,boolean counter) {
         return registeredHouse(body)!=null && villages.attend(body,counter);
     }
+    /** A brief pause after the registered shopkeeper has actually replied to this visitor. */
+    public boolean acknowledgeVisitor(org.bukkit.entity.Villager body,Player visitor) {
+        return registeredHouse(body)!=null && visitor!=null && villages.listen(body,visitor);
+    }
     static boolean scoped(World w) {
         if (w==null || active==null) return false;
         return w==active || w.getKey().equals(NamespacedKey.minecraft("the_nether"))

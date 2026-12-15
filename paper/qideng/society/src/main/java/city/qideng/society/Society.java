@@ -2,6 +2,7 @@ package city.qideng.society;
 
 import city.qideng.frontier.Frontier;
 import city.qideng.residents.Residents;
+import city.qideng.residents.ResidentSpeechEvent;
 import city.qideng.session.Session;
 import city.qideng.voice.*;
 import city.qideng.workshop.Workshop;
@@ -195,6 +196,12 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         book.leave(p);
     }
     @EventHandler public void quit(PlayerQuitEvent e) { leave(e.getPlayer()); }
+    @EventHandler(priority=EventPriority.MONITOR) public void answered(ResidentSpeechEvent e) {
+        var v=e.getSpeaker();
+        var a=bodies.get(v.getUniqueId());
+        if(a!=null && a.person.shop() && a.body()==v && a.nativeGeneration()==e.getGeneration()
+                && near(e.getListener(),a)) frontier.acknowledgeVisitor(v,e.getListener());
+    }
     @EventHandler public void change(PlayerChangedWorldEvent e) {
         life.cancel(e.getPlayer().getUniqueId(),false);
         book.invalidate(e.getPlayer().getUniqueId());

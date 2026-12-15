@@ -1,6 +1,6 @@
 name: QidengFrontier
 main: city.qideng.frontier.Frontier
-version: '0.3.1'
+version: '0.3.2'
 api-version: '26.3'
 load: STARTUP
 description: 栖灯云城 · 灯河驿路与遗迹

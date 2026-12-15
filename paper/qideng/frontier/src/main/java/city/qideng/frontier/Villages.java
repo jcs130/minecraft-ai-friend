@@ -9,6 +9,7 @@ import java.util.*;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.*;
+import org.bukkit.entity.Player;
 import org.bukkit.entity.Villager;
 import org.bukkit.entity.Villager.Profession;
 import org.bukkit.entity.memory.MemoryKey;
@@ -56,6 +57,8 @@ final class Villages implements Listener {
         }
     }
     private final Map<UUID,Room> rooms = new HashMap<>();
+    private record Greeting(Villager body,Player visitor,int start) {}
+    private final Map<UUID,Greeting> listening = new HashMap<>();
     private final Set<String> registeredJobs = new HashSet<>();
     private Connection db;
     private BukkitTask timer;
@@ -96,6 +99,7 @@ final class Villages implements Listener {
     void close() {
         if (timer != null) timer.cancel();
         timer = null;
+        listening.clear();
         HandlerList.unregisterAll(this);
         if (db != null) {
             try { db.close(); }
@@ -137,14 +141,48 @@ final class Villages implements Listener {
         rooms.put(id,new Room(key,Integer.parseInt(parts[1]),Integer.parseInt(parts[2])));
         homes.put(key,id);
     }
+    private boolean attentive(Villager v,Player p) {
+        var room=rooms.get(v.getUniqueId());
+        return room!=null && v.isValid() && v.isTicking() && !v.isDead()
+            && !v.isTrading() && !v.isSleeping() && !v.isInsideVehicle() && v.getNoDamageTicks()==0
+            && !Boolean.TRUE.equals(v.getMemory(MemoryKey.IS_PANICKING))
+            && room.inside(v.getLocation()) && house(v)!=null
+            && p.isOnline() && !p.isDead() && p.getWorld()==v.getWorld()
+            && p.getGameMode()!=GameMode.SPECTATOR && Session.ready(p)
+            && p.getLocation().distanceSquared(v.getLocation())<=16
+            && p.canSee(v) && p.hasLineOfSight(v) && v.hasLineOfSight(p);
+    }
+    boolean listen(Villager v,Player p) {
+        if(!attentive(v,p)) return false;
+        var pause=new Greeting(v,p,Bukkit.getCurrentTick());
+        listening.put(v.getUniqueId(),pause);
+        faceVisitor(pause);
+        return true;
+    }
+    // Suppress only new paths. No frozen AI flag, teleport or persisted villager state.
+    private void faceVisitor(Greeting pause) {
+        var v=pause.body;
+        var key=v.getUniqueId();
+        if(listening.get(key)!=pause) return;
+        if(Bukkit.getCurrentTick()-pause.start>=60 || !attentive(v,pause.visitor)) {
+            listening.remove(key,pause);
+            return;
+        }
+        if(v.getPathfinder().hasPath()) v.getPathfinder().stopPathfinding();
+        v.lookAt(pause.visitor);
+        Bukkit.getScheduler().runTaskLater(plugin,()->faceVisitor(pause),2);
+    }
     // The vanilla brain still owns trading, work, sleeping and POIs. A distant bell, empty bed
     // or another shop must not lure a keeper away from the only registered site for that UUID.
     @EventHandler(ignoreCancelled=true)
     public void shopPath(com.destroystokyo.paper.event.entity.EntityPathfindEvent event) {
         if(!(event.getEntity() instanceof Villager v) || !Frontier.managed(v.getWorld())) return;
         var room=rooms.get(v.getUniqueId());
+        var pause=listening.get(v.getUniqueId());
+        if(pause!=null && (pause.body!=v || Bukkit.getCurrentTick()-pause.start>=60
+                || !attentive(v,pause.visitor))) listening.remove(v.getUniqueId(),pause);
         if(room!=null && room.key.equals(v.getPersistentDataContainer().get(home,PersistentDataType.STRING))
-                && !room.inside(event.getLoc())) event.setCancelled(true);
+                && (!room.inside(event.getLoc()) || listening.containsKey(v.getUniqueId()))) event.setCancelled(true);
     }
     boolean attend(Villager v,boolean counter) {
         var room=rooms.get(v.getUniqueId());
@@ -156,6 +194,7 @@ final class Villages implements Listener {
             var to=new Location(v.getWorld(),cell[0]+.5,cell[1],cell[2]+.5);
             if(!to.getBlock().isEmpty() || !to.getBlock().getRelative(0,1,0).isEmpty()
                     || !to.getBlock().getRelative(0,-1,0).getType().isSolid()) return false;
+            listening.remove(v.getUniqueId());
             return v.getLocation().distanceSquared(to)<1 || v.getPathfinder().moveTo(to,.65);
         }
         return false;
@@ -314,6 +353,6 @@ final class Villages implements Listener {
         return "homes=" + homes.size() + " workers=" + loaded + " professions=" + jobs.size()
                 + " offers=" + offers + " specialties=" + special + " jobsites=" + working
                 + " born=" + born + " tradeEvents=" + tradeEvents + " registeredJobs=" + registeredJobs.size()
-                + " refills=" + refills;
+                + " refills=" + refills + " listening=" + listening.size();
     }
 }

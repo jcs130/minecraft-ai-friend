@@ -217,6 +217,8 @@ final class Life {
         var v=a.body();
         v.lookAt(p);
         String receipt=apply(a,contacts.target(d.action()),d.action());
+        if(a.person().shop() && (d.action()==chat || d.action()==greet || d.action()==decline))
+            city.frontier.acknowledgeVisitor(v,p);
         String line=receipt.isEmpty()?"等手上这件事忙完再说吧。":d.reply();
         if(d.action()==trade && v.getRecipeCount()>0)
             p.sendMessage(Component.text("店里有"+v.getRecipeCount()+"笔交易。普通右键打开货单。",NamedTextColor.YELLOW));
