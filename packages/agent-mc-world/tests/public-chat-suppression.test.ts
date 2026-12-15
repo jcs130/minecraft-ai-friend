@@ -116,3 +116,49 @@ it('two stalled direct drafts pause proactive disclosure, without resending or h
     expect(contact).toHaveBeenCalledTimes(1);
   } finally {clock.mockRestore();r.close();}
 });
+
+it('treats rotating unbound recipients as the same global pause without queuing a message', async () => {
+  const r=await setup();
+  const start=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(start);
+  try {
+    r.bot.players.Birch={username:'Birch',uuid:'u-birch'};
+    r.bot.players.Cedar={username:'Cedar',uuid:'u-cedar'};
+    expect((await r.send('一起去北岸吗？',{to:'Alex'})).failed).not.toBe(true);
+    clock.mockReturnValue(start+200_000);
+    const first=await r.send('来桥边一起出发吗？',{to:'Birch'});
+    expect(first).toMatchObject({failed:true,data:{code:'CHAT_RATE_LIMITED',terminal:true,retryable:false,sent:false,goal_completed:false}});
+    expect(first.data).not.toHaveProperty('outreachQuietUntil');
+    expect(first.text).toContain('未发送');
+    expect(first.text).not.toMatch(/还需|\d+ 秒|失败/u);
+    clock.mockReturnValue(start+230_000);
+    const second=await r.send('可以来山口碰面吗？',{to:'Cedar'});
+    expect(second).toMatchObject({failed:true,data:{outreachQuietUntil:start+300_000},
+      meta:{chatDelivery:{dispatchStarted:false,status:'rejected'}}});
+    expect(r.said).toHaveLength(1);
+    r.world.noteDirectChatAddress('Birch','private');
+    expect((await r.send('好，我听到了',{to:'Birch'})).failed).not.toBe(true);
+    expect(r.said).toHaveLength(2);
+    clock.mockReturnValue(start+301_000);
+    expect((await r.send('山口集合，方便吗？',{to:'Cedar'})).failed).not.toBe(true);
+    expect(r.said).toHaveLength(3);
+  } finally {clock.mockRestore();r.close();}
+});
+
+it('does not collapse a real incoming conversation into an unsolicited pause', async () => {
+  const r=await setup();
+  const start=Date.now(),clock=vi.spyOn(Date,'now').mockReturnValue(start);
+  try {
+    r.bot.players.Birch={username:'Birch',uuid:'u-birch'};
+    expect((await r.send('往哪走？',{to:'Alex'})).failed).not.toBe(true);
+    clock.mockReturnValue(start+7_000);
+    await r.send('一起去北边？',{to:'Birch'});
+    r.world.noteDirectChatAddress('Alex','private');
+    for (const text of ['南门会面如何','桥上见吗']) {
+      const attempt=await r.send(text,{to:'Birch'});
+      expect(attempt.data).not.toHaveProperty('outreachQuietUntil');
+      expect(attempt.data).toMatchObject({sent:false,retryable:false});
+    }
+    expect((await r.send('我在河边等你',{to:'Alex'})).failed).not.toBe(true);
+    expect(r.said).toHaveLength(2);
+  } finally {clock.mockRestore();r.close();}
+});
