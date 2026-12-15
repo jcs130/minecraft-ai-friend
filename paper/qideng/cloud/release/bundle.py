@@ -7,7 +7,7 @@ from io import BytesIO
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","cloud","commons","core","frontier","growth","residents","skyvoice","voice")
-NAME="qideng-paper-26.3-qd3.zip"
+NAME="qideng-paper-26.3-qd4.zip"
 
 
 def manifest(files):

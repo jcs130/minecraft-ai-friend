@@ -43,7 +43,7 @@ def main():
     speech=os.getenv("QIDENG_LOCAL_SPEECH")
     if speech:
         home=Path(speech).resolve(strict=True)
-        paths=[]
+        paths=["tts.cast=qiandeng"] if (home/"tts/qiandeng.local.json").is_file() else []
         for mode in ("asr","tts"):
             binary=home/(mode+"-env")/("Scripts/python.exe" if os.name=="nt" else "bin/python")
             paths.extend([f"{mode}.python={binary.as_posix()}",f"{mode}.home={(home/mode).as_posix()}"])
@@ -56,7 +56,9 @@ def main():
             base.test(lab,"skyvoice status",f"SKYVOICE local={str(bool(speech)).lower()} asr=false tts=false pending=0")
             if speech:
                 base.test(lab,"skyvoice probe","SKYVOICE probe=PASS synthetic=true packets=0",45)
-                base.test(lab,"skyvoice status","SKYVOICE local=true asr=true tts=true pending=0")
+                cast="qiandeng" if "tts.cast=qiandeng" in paths else "builtin"
+                base.test(lab,"skyvoice status",f"SKYVOICE local=true asr=true tts=true pending=0 text=true cast={cast}")
+                print("PASS cast="+cast,flush=True)
                 print("PASS anonymous pipes, local synthetic Mandarin task round trip",flush=True)
             base.test(lab,"qdvoice codec","QDVOICE codec=PASS frames=50 samples=48000 .*packets=0 segment=true")
             p=base.enter(lab)

@@ -1,8 +1,10 @@
-# 栖灯云城 Paper 26.3 · qd3 开发预发布
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd4 开发预发布
+
+相对 [qd3](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd3)，仅更新 QidengSkyVoice 至 0.1.1。已有 qd3 可只替换该插件。千灯纪的六个居民音色通过本机 `tts.cast=qiandeng` 启用，[配音表与准备方法](../../cloud/speech/README.md)另列。包内不含定制编码，缺少授权文件的独立安装保留内置预设即可。
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯插件更新包](qideng-paper-26.3-qd3.zip) 内含九个栖灯插件、MIT 许可、使用说明与 SHA-256 清单。
+- [栖灯插件更新包](qideng-paper-26.3-qd4.zip) 内含九个栖灯插件、MIT 许可、使用说明与 SHA-256 清单。
 - [可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含三个菜单图标和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
 - [外部文件摘要](SHA256SUMS) 用于下载后校验。
 

@@ -50,7 +50,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         var services=Bukkit.getServicesManager();
         services.register(SkySpeech.class,this,this,ServicePriority.Normal);
         services.register(SkyNarrator.class,this,this,ServicePriority.Normal);
-        getLogger().info("SKYVOICE local=true capture=false text=true");
+        getLogger().info("SKYVOICE local=true capture=false text=true cast="+tts.cast());
     }
 
     @Override public void onDisable() {
@@ -168,7 +168,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
             } catch (RejectedExecutionException e) { probing.set(false); }
         }
         sender.sendMessage("SKYVOICE local="+active+" asr="+(active && asr.running())+" tts="+
-                (active && tts.running())+" pending="+pending.size()+" text=true");
+                (active && tts.running())+" pending="+pending.size()+" text=true cast="+(active?tts.cast():"off"));
         return true;
     }
 }

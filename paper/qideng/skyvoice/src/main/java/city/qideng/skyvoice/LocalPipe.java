@@ -22,7 +22,16 @@ final class LocalPipe implements AutoCloseable {
             throw new IOException("missing runtime");
         this.timer=timer;
         limit=mode.equals("asr") ? 4096 : 768000;
-        builder=new ProcessBuilder(python.toString(),"-I","-B","server.py",mode,model.toString())
+        String worker=mode;
+        if (mode.equals("tts")) {
+            String cast=paths.getProperty("tts.cast","builtin").trim();
+            if (cast.equals("qiandeng")) {
+                if (!Files.isRegularFile(model.resolve("qiandeng.local.json"), LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("missing local cast");
+                worker="tts-qiandeng";
+            } else if (!cast.equals("builtin")) throw new IOException("unknown cast");
+        }
+        builder=new ProcessBuilder(python.toString(),"-I","-B","server.py",worker,model.toString())
                 .directory(dir.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
         var allowed=Set.of("SYSTEMROOT","WINDIR","PATH","TEMP","TMP","LANG","LC_ALL");
         builder.environment().keySet().removeIf(k->!allowed.contains(k.toUpperCase(Locale.ROOT)));
@@ -73,5 +82,6 @@ final class LocalPipe implements AutoCloseable {
         }
     }
     boolean running() { return process!=null && process.isAlive(); }
+    String cast() { return builder.command().contains("tts-qiandeng") ? "qiandeng" : "builtin"; }
     public void close() { closed=true; kill(process); }
 }

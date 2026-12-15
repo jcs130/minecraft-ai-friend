@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import sys
@@ -11,8 +12,7 @@ RATE = 48_000
 MAX_SAMPLES = 6 * RATE
 RUNTIME_SHA256 = "dcde8c2b35e3cc84de285a57b29927f663eaaaa33b1563d1eaae08e4225be79c"
 
-# The public model has three Mandarin female presets. The tea house and archive
-# share the warm radio voice, with different pacing. Never load user recordings.
+# Standalone installations without a private cast retain the public presets.
 CAST = {
     "linxi": ("Xiaoyu", 1.00),
     "suli": ("Lingyu", 1.05),
@@ -21,6 +21,46 @@ CAST = {
     "barton": ("Weiguo", 0.97),
     "allen": ("Junhao", 1.06),
 }
+
+# Public NPC aliases only. The six authorized code sequences stay outside Git.
+QIANDENG = {
+    "linxi": "qdj-public-glass-bead-seller",
+    "suli": "qdj-public-pear-basket-sorter",
+    "vera": "qdj-public-book-indexer",
+    "mia": "qdj-public-grain-sieve-maker",
+    "barton": "qdj-public-gate-cobbler",
+    "allen": "qdj-public-mountain-hunter",
+}
+
+
+def unique_keys(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("duplicate cast entry")
+    return values
+
+
+def load_cast(folder):
+    path = folder / "qiandeng.local.json"
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError("invalid cast location")
+    with path.open("rb") as stream:
+        data = stream.read(131073)
+    if len(data) > 131072:
+        raise ValueError("oversized cast")
+    bank = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
+    if not isinstance(bank, dict) or bank.keys() != set(QIANDENG.values()):
+        raise ValueError("expected the six assigned voices")
+    seen = set()
+    for codes in bank.values():
+        if not isinstance(codes, list) or not 8 <= len(codes) <= 128 or not all(
+                isinstance(row, list) and len(row) == 16 and
+                all(type(n) is int and 0 <= n < 1024 for n in row) for row in codes):
+            raise ValueError("invalid MOSS audio codes")
+        seen.add(tuple(map(tuple, codes)))
+    if len(seen) != len(QIANDENG):
+        raise ValueError("duplicate voice")
+    return bank
 
 
 def recognizer(folder):
@@ -47,13 +87,13 @@ def recognizer(folder):
     return recognize
 
 
-def synthesizer(folder):
+def synthesizer(folder, *, custom=False):
+    bank = load_cast(folder) if custom else None
     import numpy as np
     import onnxruntime as ort
     import sentencepiece as sp
 
-    # Load only this checked public CPU runtime. Do not import the other deployment's
-    # wrapper, add the model directory to sys.path, or open a reference voice bank.
+    # Load only this checked public CPU runtime. No other service is needed.
     path = folder / "ort_cpu_runtime.py"
     source = path.read_bytes()
     if hashlib.sha256(source).hexdigest() != RUNTIME_SHA256:
@@ -92,12 +132,17 @@ def synthesizer(folder):
     if config["sample_rate"] != RATE or config["downsample_rate"] != 3840:
         raise ValueError("unexpected audio format")
     tokenizer = sp.SentencePieceProcessor(model_file=str(engine.manifest_dir / "tokenizer.model"))
-    voices = {v["voice"]: v["prompt_audio_codes"] for v in engine.list_builtin_voices()
-              if v["group"].startswith("Chinese ")}
+    if custom:
+        cast = {role: (alias, 1.0) for role, alias in QIANDENG.items()}
+        voices = bank
+    else:
+        cast = CAST
+        voices = {v["voice"]: v["prompt_audio_codes"] for v in engine.list_builtin_voices()
+                  if v["group"].startswith("Chinese ")}
 
     def speak(line):
         role, encoded = line.split(b" ", 1)
-        voice, speed = CAST[role.decode("ascii")]
+        voice, speed = cast[role.decode("ascii")]
         text = " ".join(base64.b64decode(encoded, validate=True).decode("utf-8").split())
         if not text or "\x00" in text or len(text) > 512:
             raise ValueError
@@ -117,8 +162,14 @@ def synthesizer(folder):
         finally:
             decoder.reset()
         raw = np.concatenate(chunks)
-        positions = np.arange(0, len(raw), speed)[:MAX_SAMPLES]
-        pcm = np.interp(positions, np.arange(len(raw)), raw)
+        if custom:
+            # Preserve the original pitch and the soft limiter of the NPC service.
+            pcm = raw[:MAX_SAMPLES]
+            hot = np.abs(pcm) > 0.84
+            pcm[hot] = np.sign(pcm[hot]) * (0.84 + 0.14 * np.tanh((np.abs(pcm[hot]) - 0.84) / 0.14))
+        else:
+            positions = np.arange(0, len(raw), speed)[:MAX_SAMPLES]
+            pcm = np.interp(positions, np.arange(len(raw)), raw)
         if len(pcm) < RATE // 5 or not np.isfinite(pcm).all() or np.max(np.abs(pcm)) < 0.01:
             raise ValueError
         pcm[-960:] *= np.linspace(1, 0, 960)
@@ -140,7 +191,11 @@ def main():
                       OPENBLAS_NUM_THREADS="1", HF_HUB_OFFLINE="1")
     try:
         mode, directory = sys.argv[1:]
-        process = {"asr": recognizer, "tts": synthesizer}[mode](Path(directory).resolve(strict=True))
+        folder = Path(directory).resolve(strict=True)
+        if mode == "tts-qiandeng":
+            process = synthesizer(folder, custom=True)
+        else:
+            process = {"asr": recognizer, "tts": synthesizer}[mode](folder)
     except Exception:
         reply.write(b"-\n")
         reply.flush()

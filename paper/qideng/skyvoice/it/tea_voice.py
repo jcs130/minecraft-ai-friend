@@ -57,7 +57,8 @@ def runtime(home, mode):
 
 
 def offline(home, mode, data):
-    cmd = [runtime(home, mode), "-I", "-B", ROOT / "cloud/speech/server.py", mode, home / mode]
+    worker = "tts-qiandeng" if mode == "tts" and (home / "tts/qiandeng.local.json").is_file() else mode
+    cmd = [runtime(home, mode), "-I", "-B", ROOT / "cloud/speech/server.py", worker, home / mode]
     proc = subprocess.run(cmd, input=data + b"\n", stdout=subprocess.PIPE, timeout=30, check=True)
     response = proc.stdout.strip()
     if not response or response == b"-":
@@ -138,7 +139,8 @@ def converse(lab, udp, player, npc, question, cp, home):
             player.wait("talk=false")
             print(base.test(lab, "qdvoice status",
                             "QDVOICE ready=true .*active=0 submitted=1 .*failed=0 .*capture=false", 8))
-            base.test(lab, "skyvoice status", "SKYVOICE local=true asr=true tts=true pending=0")
+            cast = "qiandeng" if (home / "tts/qiandeng.local.json").is_file() else "builtin"
+            base.test(lab, "skyvoice status", f"SKYVOICE local=true asr=true tts=true pending=0 text=true cast={cast}")
             player.command("qdvoice off")
             player.wait("state=OPT_OUT")
             player.check()
@@ -198,6 +200,9 @@ def replay(args, folder, home):
     for mode in ("asr", "tts"):
         paths.extend([f"{mode}.python={runtime(home, mode).as_posix()}", f"{mode}.home={(home / mode).as_posix()}"])
     config = plugins / "QidengSkyVoice/local.properties"
+    if (home / "tts/qiandeng.local.json").is_file():
+        paths.append("tts.cast=qiandeng")
+        print("Testing local Qiandeng cast", flush=True)
     config.parent.mkdir()
     config.write_text("\n".join(paths) + "\n", "utf-8")
     cp = compile_peer(folder, plugins / base.voice.SVC_NAME, args.cache)

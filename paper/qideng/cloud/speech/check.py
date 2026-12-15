@@ -36,6 +36,7 @@ def tts_line(role, sentence):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--qiandeng", action="store_true", help="require local NPC codes")
     for arg in ("asr_python", "asr_models", "tts_python", "tts_models"):
         ap.add_argument(arg, type=Path)
     args = ap.parse_args()
@@ -44,7 +45,8 @@ def main():
     tests = [tts_line(role, line) for role, line in LINES.items()]
     tests += [tts_line(role, "你好，欢迎来到云城。") for role in LINES]
     tests.append(tts_line("linxi", "下午好，欢迎来到云城。你可以到南边的码头喝茶，或者到东边的擂台报名参加比武。" * 4))
-    replies = exchange(args.tts_python, "tts", args.tts_models, negative + tests)
+    mode = "tts-qiandeng" if args.qiandeng else "tts"
+    replies = exchange(args.tts_python, mode, args.tts_models, negative + tests)
     if replies[:len(negative)] != [b"-"] * len(negative):
         raise RuntimeError("TTS accepted invalid data")
     samples = [base64.b64decode(x, validate=True) for x in replies[len(negative):]]

@@ -8,7 +8,9 @@
 
 ## 异机复验顺序
 
-当前 [qd3 开发预发布](reports/QD3.md) 的资源包握手包含在浮岛集成测试中。图形客户端还需实测从 GitHub 下载、自选加载、三个图标、`/sky pack preview` 和关闭后清理。另一名未加载的玩家应继续看到原版图标且看不到私有预览。
+[qd4](reports/QD4.md) 增加千灯纪六套定制音色。执行 `python -B cloud/speech/test_cast.py`。有授权的本机按[配音设置](cloud/speech/README.md)准备六项，在回环中核对 `cast=qiandeng`、合成提问、茶馆私有回音和重启。没有授权文件的机器可复验 `cast=builtin` 和损坏配置的拒绝路径，请单独标记定制听感未验。真人戴耳机按顺序与六位角色交谈，记录米娅听感、发音、串音与打断效果。请勿在验收日志或仓库上传音色文件。
+
+沿用 [qd3](reports/QD3.md) 的资源包握手测试。图形客户端还需实测从 GitHub 下载、自选加载、三个图标、`/sky pack preview` 和关闭后清理。另一名未加载的玩家应继续看到原版图标且看不到私有预览。
 
 从目标分支单独克隆，先记录提交号与工具版本。不要在现役工作目录切分支，不执行仓库根目录的服务脚本。以下命令从 `paper/qideng` 运行，开服前须已同意 [Minecraft EULA](https://aka.ms/MinecraftEULA)。使用 JDK 25 和普通 Python 3.10+，关闭 Python 优化模式。首轮只跑核心，后续各项各建自己的新世界，避免交叉污染。
 

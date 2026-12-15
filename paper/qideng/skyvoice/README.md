@@ -8,6 +8,7 @@ JDK 25，Paper 26.3 #277，SVC 2.6.25。使用 [模型文件清单](../cloud/spe
 
 ```powershell
 python -B voice/test.py
+python -B cloud/speech/test_cast.py
 python -B voice/replay.py --cache .lab --accept-eula
 python -B cloud/it.py --cache .lab --accept-eula
 # 可选，改为自己准备的独立模型根目录
@@ -39,4 +40,4 @@ tts.home=D:/Qideng/speech/tts
 
 QidengVoice 在主线程核验会话与距离，SVC 仅在本次明确同意后提供语音帧。最多六秒 48 kHz 单声道，停顿分句。QidengSkyVoice 以一个工作线程和三条排队上限送到本机 Paraformer。返回后复查身份和原来可见的最近角色。私聊停用、改目标或有新发言时，撤销过期任务，清空待处理音频，丢弃迟到结果。进程管道超时会结束该进程，下次请求重建。插件不记录语音波形或转写内容，不把玩家语音交给游戏命令系统。
 
-本地规则给出文字与菜单，MOSS 合成其中一句较短的提示，完整内容看字幕。六个配音配置使用五款普通话预设，苏璃和薇拉用同一款的两种速度。SVC 只向本轮玩家发送来源实体的语音。网络已发送的帧无法收回。低端 CPU 或多人同时发言可能排队或只收到文字。未对其他世界的居民开启语音转写。
+本地规则给出文字与菜单，MOSS 合成其中一句较短的提示，完整内容看字幕。千灯纪线上配置另加 `tts.cast=qiandeng`，使用[六套定制音色](../cloud/speech/README.md)。未设置时使用内置预设。两种回环测试会检测测试环境的 `tts/qiandeng.local.json` 并为临时实例选择对应模式。SVC 只向本轮玩家发送来源实体的语音。网络已发送的帧无法收回。低端 CPU 或多人同时发言可能排队或只收到文字。未对其他世界的居民开启语音转写。
