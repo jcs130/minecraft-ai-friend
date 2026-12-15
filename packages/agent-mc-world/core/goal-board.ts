@@ -67,7 +67,7 @@ function nextGoalSlot(table: GoalTable): number | undefined {
   return undefined;
 }
 
-const GOAL_BOARD_FULL = `目标板 ${GOAL_SLOTS}/${GOAL_SLOTS} 已满，本次未登记。已有任务可以直接使用动作工具推进。需要查阅已有目标时用空参数查询。`;
+const GOAL_BOARD_FULL = `目标板 ${GOAL_SLOTS}/${GOAL_SLOTS} 已满，本次未登记。可直接行动。用 {} 核对，优先推进或修订原目标，确已取消才用 drop:{slot,expectedRevision,reason} 腾格。`;
 
 /** 登记时刻。现实时刻是主口径(跨场次可对账),游戏内天数只够当一句现场描述 */
 export interface GoalStamp {
@@ -91,7 +91,7 @@ function goalBody(g: MinecraftGoal): string {
     : '';
   const statusTag = g.status === 'blocked'
     ? `[阻塞${compactReason ? `:${compactReason}` : ''}]`
-    : g.status === 'paused' ? '[暂停]' : '';
+    : g.status === 'paused' ? `[暂停${compactReason ? ':' + compactReason : ''}]` : '';
   const showNext = g.status !== 'blocked' && g.status !== 'paused' && Boolean(plan.next);
   const review = g.plan.steps.findIndex(judgmentNeedsReview);
   const facts = [
@@ -134,11 +134,11 @@ export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: Blueprin
     (g.kind === 'build' || Boolean(g.blueprint))
     && /缺|羊毛|材料|蓝图/u.test(g.blockerReason ?? ''));
   const pivotHint = allStalled
-    ? '（当前无活跃目标：勿反复重试阻塞坐标；'
+    ? '（当前无活跃目标：先排障，暂时无解可做别的；条件变化后核实再 resume。'
       + (stalledBuildWithMaterial
         ? '若建造目标因缺稀缺材料阻塞，可直接用 mc_blueprint {"replace_material":{"key":"<蓝图键>","from":"<缺料英文id>","to":"<已有建材英文id>"}} 一键换料并 mc_goal {"resume":<槽位号>} 恢复施工，勿干等玩家上线；'
         : '')
-      + '可整理背包、用 mc_observe {mode:"scene_graph"} 勘察营地空地并构思/施工蓝图，或新开探索方向）'
+      + '可整理背包或用 mc_observe {mode:"scene_graph"} 勘察）'
     : '';
   return `目标:${rendered}${pivotHint}`;
 }
@@ -167,7 +167,7 @@ type GoalOp =
   | { kind: 'pause'; slot: number; reason?: string }
   | { kind: 'resume'; slot: number }
   | { kind: 'anchorSign'; slot: number; pos: readonly [number, number, number]; dimension?: string; text?: string }
-  | { kind: 'drop'; slot: number };
+  | { kind: 'drop'; slot: number; confirmation?: { expectedRevision: number; reason: string } };
 
 function nonNegativeNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
@@ -198,12 +198,17 @@ function resolveGoalStep(
           const alias = goal.plan.steps.findIndex(s => s.id === trimmed.slice(1));
           if (alias >= 0) return alias + 1;
         }
+        // Keep numeric and declared id handles stable. Never infer a step
+        // from a substring, its order of completion or a partial label.
+        const matches = goal.plan.steps.flatMap((step, index) => step.do === trimmed ? [index + 1] : []);
+        if (matches.length === 1) return matches[0];
+        if (matches.length > 1) return { error: `${fieldLabel} 步骤重名，请用序号 ${matches.join('、')} 或 id 明确指定。` };
         const ids = goal.plan.steps.map((s, i) => (s.id ? `${i + 1}(${s.id})` : `${i + 1}`)).join('、');
         return { error: `${fieldLabel} 找不到步骤 "${trimmed}"（#${slot} 可用步骤：${ids}）` };
       }
     }
   }
-  return { error: `${fieldLabel} 要一个从 1 开始的里程碑号或已声明的步骤 id` };
+  return { error: `${fieldLabel} 要从 1 开始的序号、步骤 id 或唯一完整步骤文字` };
 }
 
 // An unbound procurement list can drift into a second slot after a handoff.
@@ -236,7 +241,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       error: `mc_goal 有未知字段: ${extras.join(', ')}。顶层每次只选一项：{} 查询；`
         + 'add:{text,plan:[{do,verify|judgment}],kind?,target?}；'
         + 'revise:{slot,expectedRevision,text,plan,reason}；'
-        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/resume/anchorSign；done:槽位号；drop:槽位号。',
+        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/resume/anchorSign；done:槽位号；drop:{slot,expectedRevision,reason}。',
     };
   }
   const given = operations.filter((k) => args[k] !== undefined && args[k] !== null);
@@ -430,6 +435,18 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       ? { kind: which, slot, step: resolvedStep, judgment: note, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
       : { kind: which, slot, step: resolvedStep, reason: note };
   }
+  if (which === 'drop' && typeof args.drop === 'object' && args.drop !== null && !Array.isArray(args.drop)) {
+    const body = args.drop as Record<string, unknown>;
+    const { slot, expectedRevision } = body;
+    const reason = optionalText(body.reason);
+    if (Object.keys(body).some(k => !['slot', 'expectedRevision', 'reason'].includes(k))
+      || typeof slot !== 'number' || !Number.isInteger(slot) || slot < 1 || slot > GOAL_SLOTS
+      || typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1
+      || typeof reason !== 'string' || reason.length > 2000) {
+      return { error: '明确撤销用 drop:{slot,expectedRevision,reason}，说明撤销依据（1..2000 字）。临时受阻用 block。' };
+    }
+    return { kind: 'drop', slot, confirmation: { expectedRevision, reason } };
+  }
   const n = args[which];
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > GOAL_SLOTS) {
     return { error: `${which} 要一个 1..${GOAL_SLOTS} 的槽位号,给的是 ${JSON.stringify(n)}` };
@@ -605,13 +622,13 @@ export function applyGoal(
     hit.status = 'blocked';
     delete hit.recheckHold;
     hit.blockerReason = op.reason;
-    return `已将 #${op.slot} 标记为阻塞（${op.reason}），施工用料仍按当前目标和工地实测核算，预留见 mc_bag。${PWSR_OVERNIGHT_NOTE}`;
+    return `已将 #${op.slot}${op.step ? ' 第' + op.step + '步' : ''} 标记为阻塞（${op.reason}）。先排障或换方法，暂时无解可做别的；条件变化后核实再用 {"resume":${op.slot}}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'pause') {
     hit.status = 'paused';
     delete hit.recheckHold;
-    if (op.reason !== undefined) hit.blockerReason = op.reason;
-    return `已暂停 #${op.slot}${op.reason ? `（${op.reason}）` : ''}，可随时用 resume 恢复。${PWSR_OVERNIGHT_NOTE}`;
+    if (op.reason !== undefined && !hit.blockerReason) hit.blockerReason = op.reason;
+    return `已暂停 #${op.slot}${hit.blockerReason ? `（${hit.blockerReason}）` : ''}，条件变化后核实再用 {"resume":${op.slot}}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'resume') {
     if ((hit.status ?? 'active') === 'active' && !hit.blockerReason && !hit.plan.steps.some(step => step.blocker)) {
@@ -631,6 +648,18 @@ export function applyGoal(
     const dim = op.dimension ?? world ?? 'overworld';
     hit.signAnchor = { x: op.pos[0], y: op.pos[1], z: op.pos[2], dimension: dim, ...(op.text ? { text: op.text } : {}) };
     return `已登记 #${op.slot} 的告示牌锚点 (${op.pos.join(',')}) [${dim}]。${PWSR_OVERNIGHT_NOTE}`;
+  }
+  if (op.kind === 'drop') {
+    const revision = hit.revision ?? 1;
+    if (op.confirmation && op.confirmation.expectedRevision !== revision) {
+      return `[mc_goal 失败] #${hit.slot} 未撤销，expectedRevision 与当前 v${revision} 不符。用 {} 核对。`;
+    }
+    if (!op.confirmation && (hit.status === 'blocked' || hit.status === 'paused' || hit.plan.steps.some(s => s.blocker))) {
+      return `[mc_goal 失败] #${hit.slot} v${revision} 未撤销。先排障，暂时无解可做别的；条件变化后核实再用 {"resume":${hit.slot}}。仅确已取消才用 drop:{slot,expectedRevision,reason}。`;
+    }
+  }
+  if (hit.status === 'paused' && (op.kind === 'milestone' || op.kind === 'done')) {
+    return `[mc_goal 失败] #${hit.slot} 已暂停，先确认可继续再用 {"resume":${hit.slot}} 恢复核验。`;
   }
   // A goal-wide hold must be cleared explicitly. Step-scoped blockers are
   // handled by the plan, so unrelated branches can still make progress.
@@ -667,7 +696,7 @@ export function applyGoal(
     ? hit.plan.steps.some(step => step.judgment)
       ? '已按宿主判断结案；判断原文已登记，系统未独立证明目标完成'
       : '已按现场条件核验结案；只证明所列条件，不判定条件与目标的语义关系'
-    : '撤了(不是干完,是不干了)';
+    : '撤了(不是干完,是不干了)' + (op.confirmation ? '，原因：' + op.confirmation.reason : '');
   // 蓝图那一条的游标摆在最前面:她按这个数决定"这算不算干完"
   const head = hit.blueprint
     ? `蓝图「${hit.blueprint}」现在${note?.(hit.blueprint) ?? '待装载'};` : '';

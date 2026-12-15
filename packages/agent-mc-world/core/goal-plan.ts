@@ -621,6 +621,14 @@ function evaluateGoalStep(step: GoalPlanStep, ctx: GoalProbeContext): GoalEviden
   };
 }
 
+/** Inspect one held condition on request. This is neither progress nor proof
+ * that an unrelated blocker (such as authorization) has gone away. */
+export function heldGoalCheck(plan: GoalPlan, ctx: GoalProbeContext): number | null {
+  const step = plan.steps.find(s => s.blocker && s.verify?.length) ?? goalPlanSummary(plan).next;
+  return step?.state === 'pending' && step.verify?.length && evaluateGoalStep(step, ctx).verdict === 'ok'
+    ? plan.steps.indexOf(step) + 1 : null;
+}
+
 function hasDag(plan: GoalPlan): boolean {
   return plan.steps.some(s => (s.dependsOn?.length ?? 0) > 0);
 }

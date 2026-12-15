@@ -37,8 +37,28 @@ export function matchesPlan(plan:RecoveryPlan,s:RecoveryStep) {
   return !!e && !!a && s.skill===n.skill && e.skill===s.skill && (!n.item||a.item===n.item)
     && (!n.binding||a.site?.binding===n.binding)
     && (!n.count||a.count===n.count) && (!n.fuel||a.fuel===n.fuel)
+    && (n.skill!=='goto'||!!n.horizontal===!!a.horizontal)
     && (!n.at || (n.horizontal?e.at?.[0]===n.at[0]&&e.at?.[2]===n.at[2]&&a.horizontal===true:eq(n.at,e.at)))
     && (n.exact===undefined || !!a.exact===n.exact);
+}
+/** The generic probes ask for a change before retrying. A passing mob, a
+ * sub-block drift, or an unrelated inventory update cannot prove a new route. */
+export function changedApproach(plan:RecoveryPlan,failed:RecoveryStep,retry:RecoveryStep):boolean {
+  const old=failed.observedEffect, next=retry.observedEffect;
+  if(!old||!next)return false;
+  const a=old.after,b=next.before;
+  if(plan.probe==='inventory'){
+    if(plan.next.skill==='take')return position(old.at)&&position(next.at)&&!eq(old.at,next.at);
+    const prior=a.inventory;
+    if(!prior||!b.inventory)return false;
+    // Require the replenished input to actually be used by the operation.
+    return Object.entries(b.inventory).some(([item,count])=>item!==plan.next.item && count>(prior[item]??0)
+      && (plan.next.skill!=='smelt'||item===retry.practiceInput?.fuel) && (change(next,item)??0)<0);
+  }
+  if(plan.probe!=='inspect')return true;
+  if(plan.next.binding)return retry.practiceInput?.site?.exact===true;
+  return !!(position(a.position)&&position(b.position)&&!eq(cell(a.position),cell(b.position))
+    ||a.target&&b.target&&(a.target.name!==b.target.name||a.target.stateId!==b.target.stateId));
 }
 export function verifiedEffect(plan:RecoveryPlan,s:RecoveryStep) {
   if (!matchesPlan(plan,s)||s.outcome!=='ok') return false;

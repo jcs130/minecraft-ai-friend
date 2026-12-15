@@ -8,6 +8,32 @@ const plan = [{do:'先盘点',judgment:'现场记录'}, {do:'送到工地',judgm
 const text = '备料 hut-v3 蓝图材料（木板62、原木53、圆石88）';
 const other = '小屋备料：hut-v3 蓝图所需材料（原木53、木板62、圆石88），另带工具';
 const scope = {realm:'test',account:'account',agent:'fixture'};
+it('checks fresh conditions on query without advancing or selecting held work', () => {
+  const h = methodHarness('1.21.1');
+  try {
+    const w = h.world as any;
+    const step = {do:'Recover',verify:{source:'status',field:'health',equals:'>=15'}};
+    h.bot.health = 8;
+    w.setGoal({add:{text:'Recover',plan:[step]}});
+    w.setGoal({block:{slot:1,step:'Recover',reason:'Await recovery'}});
+    const held = structuredClone(w.goalTable().list[0]);
+    expect(held).toMatchObject({status:'blocked',plan:{steps:[{state:'pending',evidence:{verdict:'bad'}}]}});
+    expect(w.setGoal({})).not.toContain('所列条件当前符合');
+    h.bot.health = 20;
+    expect(w.setGoal({})).toContain('所列条件当前符合');
+    expect(w.coordinateGoalPlans(true).join('')).toContain('核实原阻碍');
+    expect(w.coordinateGoalPlans(true)).toEqual([]);
+    h.bot.health = 8;
+    expect(w.coordinateGoalPlans(true)).toEqual([]);
+    h.bot.health = 20;
+    expect(w.coordinateGoalPlans(true)).toHaveLength(1);
+    expect(w.goalTable().list[0]).toEqual(held);
+    expect(w.sceneGoals(null,Date.now()).first).toBeUndefined();
+    w.setGoal({resume:1});
+    expect(w.goalTable().list[0].plan.steps[0].state).toBe('verified');
+    expect(h.exec.status().running).toBeNull();
+  } finally { h.close(); }
+});
 function send(table:GoalTable, args:Record<string,unknown>, at:number) {
   const op = parseGoal(args,table);
   if ('error' in op) throw Error(op.error);
