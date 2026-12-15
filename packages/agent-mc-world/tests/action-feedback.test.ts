@@ -232,3 +232,25 @@ it('respects a one-tool selector with a valid upper bound and still reports the 
   for (const args of [{name:'mc_bags',limit:9},{limit:2},{name:'mc_bags',query:'items'},{path:'/a'}])
     expect(actionFeedback(readToolHelp(tools,args)).outcomeKind).toBe('fail_schema');
 });
+
+it('retains height guidance briefly only for the same scope and adds live stock only for an unqueued meal',()=>{
+  const w=new ActionWindow();
+  w.recordFootingMiss('a',200);
+  expect(w.recentFootingMiss('a',199)).toBe(false);
+  expect(w.recentFootingMiss('b',201)).toBe(false);
+  expect(w.recentFootingMiss('a',90199)).toBe(true);
+  expect(w.recentFootingMiss('a',90200)).toBe(false);
+  const ready={at:200,checkFooting:true as const,gates:[],routineItem:'bread'};
+  const none = {at:200,checkFooting:true as const,noRoutineFood:true as const,
+    gates:[{tool:'cast:heal',until:3000}]};
+  const state = actionStateText(undefined,none,300)!;
+  expect(state).toContain('可用常规口粮 0');
+  expect(state.split('\n').length).toBeLessThanOrEqual(3);
+  expect(state.length).toBeLessThanOrEqual(148);
+  const label=actionStateText(undefined,ready,300)!;
+  expect(label).toContain('口粮候选 bread');
+  expect(label).toContain('[x,z]');
+  expect(actionStateText(undefined,{...ready,routineItem:'bad\ncommand'},300)).not.toContain('口粮候选');
+  expect(actionStateText({running:null,hold:'combat',waiting:[{id:1,skill:'eat'}],observedAt:200},ready,300)).not.toContain('bread');
+  expect(actionStateText(undefined,ready,10200)).toBeNull();
+});

@@ -88,20 +88,32 @@ export function pausedMeals(bot: Bot, stacks: readonly FoodStack[], options?: { 
   return new Set(held.keys());
 }
 
-/** Small live signal for an urgent supply decision. No selection or side effects.
- * Counts are ordinary registry candidates only, never proof of edibility. */
-export function mealReadiness(bot: Bot, synced: boolean) {
-  if (!synced || !bot.inventory || !Number.isInteger(bot.food) || bot.food < 0 || bot.food > 6 || !canRead(bot)) return;
+/** A confirmed inventory is evidence of stock only. A routine item is not a consumption receipt. */
+export function mealSnapshot(bot: Bot, synced: boolean) {
+  if (!synced || !bot.inventory || !Number.isInteger(bot.food) || bot.food < 0 || bot.food > 17 || !canRead(bot)) return;
   const foods = bot.registry?.foodsByName;
   if (!foods || !Object.keys(foods).length) return;
   const stacks = itemsInReach(bot), held = pausedMeals(bot, stacks, { readOnly: true });
   let candidates = 0, paused = 0;
+  const routine: FoodStack[] = [];
   for (const stack of stacks) {
     if (!Number.isSafeInteger(stack.count) || stack.count < 1 || !isRoutineFoodStack(stack, foods)) continue;
     if (held.has(stack.name)) paused += stack.count;
-    else candidates += stack.count;
+    else {
+      candidates += stack.count;
+      if (/^[a-z_]{1,26}$/.test(stack.name) && !itemCustomName(stack)) routine.push(stack);
+    }
   }
-  return { food: bot.food, candidates, paused };
+  // Never ask the emergency selector to pick from the full inventory here.
+  const item = chooseRoutineFood(bot.food, routine, foods) ?? routine[0]?.name;
+  return { food: bot.food, candidates, paused, item };
+}
+
+/** Keep the low-food wake independent of the optional live stock hint. */
+export function mealReadiness(bot: Bot, synced: boolean) {
+  if (bot.food > 6) return;
+  const sample = mealSnapshot(bot, synced);
+  return sample && { food: sample.food, candidates: sample.candidates, paused: sample.paused };
 }
 
 export function routineMeal(bot: Bot): string | null {

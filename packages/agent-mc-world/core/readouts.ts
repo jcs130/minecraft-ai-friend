@@ -382,7 +382,7 @@ export function liveQueueSample(q: QueueStatus, observedAt: number): import('../
     id: r.id, stepIndex: r.stepIndex, stepCount: r.stepCount, skill: r.skill,
     elapsedMs: r.elapsedMs, taskElapsedMs: r.taskElapsedMs, pos: r.pos, count: r.count,
     ...(r.travel ? { travel: r.travel } : {}),
-  } : null, waiting: q.waiting.map(({ id }) => ({ id })), hold: q.hold ?? null };
+  } : null, waiting: q.waiting.map(({ id, skill }) => ({ id, ...(skill ? { skill } : {}) })), hold: q.hold ?? null };
 }
 
 export const TASK_DELIVERY_HINT = '任务会继续，终态由事件流送达。无新需求可结束本轮，无需轮询或重交。';

@@ -676,8 +676,16 @@ export function applyGoal(
     return `#${op.slot} ${op.kind === 'done' ? '还不能结案' : '判断没登记'}：仍有阻塞记录，解除后用 resume 恢复再核验。`;
   }
   if (op.kind === 'milestone') {
-    const evidence = op.evidenceId && currentExploration(hit, world).find(e => e.id === op.evidenceId && e.step === op.step);
-    if (op.evidenceId && !evidence) return '判断未登记：观察编号不属于当前世界、目标版本或步骤。请用 mc_goal {} 核对。';
+    const sightings = op.evidenceId ? currentExploration(hit, world).filter(e => e.step === op.step) : [];
+    const evidence = op.evidenceId && sightings.find(e => e.id === op.evidenceId);
+    if (op.evidenceId && !evidence) {
+      const last = sightings.at(-1);
+      const correction = last
+        ? '用 mc_goal {} 对照观察记录，仅在确实相符时引用。最近一条 ' + sighting(last)
+        : '本步无可引用的地标编号。不要猜 evidenceId。普通判断有实据时省略此字段，写入 judgment；未核实则继续。';
+      return '判断未登记：观察编号不属于当前世界、目标版本或步骤。#' + op.slot + ' v' +
+        (hit.revision ?? 1) + ' 第' + op.step + '步。' + correction;
+    }
     const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
