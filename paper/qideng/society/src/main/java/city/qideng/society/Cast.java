@@ -13,11 +13,13 @@ final class Cast {
                   String friend,String emblem,int coat,int trim,int index,String voice) {
         boolean shop() { return key.matches("s[0-2][0-4]"); }
         boolean walker() { return key.matches("r[0-9]{2}"); }
-        boolean dock() { return !shop() && !walker(); }
+        boolean island() { return district.equals("浮空岛"); }
+        boolean dock() { return !shop() && !walker() && !island(); }
         String title() { return name+" · "+job; }
         boolean distant() { return !id.equals(key); }
     }
     final Map<String,Person> people=new LinkedHashMap<>();
+    final Map<String,Person> directory=new LinkedHashMap<>();
     Cast(Society plugin) throws IOException {
         var config=new YamlConfiguration();
         try(var stream=plugin.getResource("people.yml")) {
@@ -35,6 +37,7 @@ final class Cast {
             if(people.put(p.key,p)!=null) throw new IOException("duplicate actor");
         }
         if(people.size()!=34) throw new IOException("incomplete cast");
+        directory.putAll(people);
         for(var p:people.values()) if(!people.containsKey(p.friend) || p.friend.equals(p.id))
             throw new IOException("unresolved friend");
     }

@@ -1,5 +1,6 @@
 """Real loopback SVC, opt-in local recognition, model and private entity sound, using a synthetic voice."""
 import base64
+import array
 from difflib import SequenceMatcher
 import hashlib
 import os
@@ -15,6 +16,14 @@ import village as test
 from village import yard, ROOT, _single, _move, _settled, _position
 sys.path.insert(0,str(ROOT / "skyvoice/it"))
 import tea_voice as tea
+import sky_check as sky
+
+ISLAND="--island" in sys.argv
+if ISLAND:
+    sys.argv.remove("--island")
+ACTOR="苏璃" if ISLAND else "木槿"
+MEMORY="苏璃" if ISLAND else "r01"
+TAIL="松饼|茶|蓝色|桂花|篮|香|杯|风|甜" if ISLAND else "薄荷|船|药|夜航|蓝色|香"
 
 INTERRUPT="--interrupt" in sys.argv
 if INTERRUPT:
@@ -30,16 +39,22 @@ class Caption:
         self.text = ""
 
     def search(self, frame):
-        if "木槿　" not in frame or self.require not in frame:
+        marker="【苏璃】" if ISLAND else "木槿　"
+        if marker not in frame or self.require not in frame or (ISLAND and "/sky tea" not in frame):
             return False
-        self.text = "".join(re.findall("[一-鿿]", frame.replace("木槿　", "")))
+        # The public line “闻潮 对 木槿　…” has the same suffix as a private label.
+        # It is a subtitle only, so it cannot be the entity audio being checked.
+        if not ISLAND and ("〔镇邮〕" in frame or " 对 木槿　" in frame or " 致 木槿　" in frame):
+            return False
+        body=frame.split(marker,1)[1].split("〔",1)[0]
+        self.text = "".join(re.findall("[一-鿿]", body))
         return bool(self.text)
 
     def compare(self, transcribed):
         actual = "".join(re.findall("[一-鿿]", transcribed))
         similarity = SequenceMatcher(None, self.text, actual, autojunk=False).ratio()
         print("synthetic caption and received audio", len(self.text), len(actual), round(similarity, 3),
-              "story marker", bool(re.search("薄荷|船|药|夜航|蓝色|香", self.text)), flush=True)
+              "story marker", bool(re.search(TAIL, self.text)), flush=True)
         assert similarity >= .55, "recovered audio did not match the actual caption"
 
 
@@ -47,6 +62,12 @@ def transcribe(home, encoded):
     # Preserve the microphone's six-second limit. Test longer *outgoing* replies in 20 ms frame groups.
     raw=base64.b64decode(encoded,validate=True)
     assert len(raw)%1920==0
+    samples=array.array("h",raw)
+    if sys.byteorder!="little":
+        samples.byteswap()
+    clipped=samples.count(32767)+samples.count(-32768)
+    print("SVC decoded peak",max(max(samples),-min(samples)),"saturated",clipped,"of",len(samples),flush=True)
+    assert clipped==0, "decoded synthetic speech reached the PCM limit"
     frames=len(raw)//1920
     batches=(frames+299)//300
     parts=[]
@@ -63,10 +84,11 @@ def run(args, folder, home):
         digest, name = line.split(maxsplit=1)
         assert hashlib.sha256((home / name).read_bytes()).hexdigest() == digest
     assert (home / "tts/qiandeng.local.json").is_file()
-    words = "你好，我喜欢蓝色，请你说说薄荷的故事。"
+    story="茶馆" if ISLAND else "薄荷"
+    words = "你好，我喜欢蓝色，请你说说"+story+"的故事。"
     question = tea.offline(home, "tts", b"mia " + base64.b64encode(words.encode()))
     decoded = base64.b64decode(tea.offline(home, "asr", question), validate=True).decode()
-    assert "蓝色" in decoded and "薄荷" in decoded, "unexpected synthetic input"
+    assert "蓝色" in decoded and story in decoded, "unexpected synthetic input"
     follow = tea.offline(home, "tts", b"mia " + base64.b64encode("请问你还记得我喜欢什么颜色吗？".encode()))
     lab, udp = test.prepare(args, test.LOCAL)
     plugins = lab.home / "plugins"
@@ -93,13 +115,22 @@ def run(args, folder, home):
             p, view = test.enter(lab)
             lab.send("weather clear")
             lab.send("time set 1000")
-            _move(lab, "4.5 71 7.5 180 0")
-            _settled(lab, 0, False)
-            _position(lab, 5)
-            who = _single(lab, "qd_resident_r01")
-            view.check_face(who, "r01", False)
-            yard.send(lab, "tp QdCity 4.5 71 7.5 facing entity @e[tag=qd_resident_r01,limit=1] eyes",
-                      "Teleported QdCity")
+            if ISLAND:
+                with sky._observe(lab,p) as (wire,_):
+                    wire.arrive(lab,None,sky.HOME,sky.DEPARTURE)
+                    wire.arrive(lab,"sky",sky.SKY,sky.BRIDGE,yaw=180)
+                    sky._warp(lab,wire,13,"苏璃",(-9.5,97.,29.5))
+                    who=tea.speaker_uuid(lab,wire)
+                    assert test.stats(lab)["island"]==6
+                print("PASS verified the tea house speaker on the guest's client",flush=True)
+            else:
+                _move(lab, "4.5 71 7.5 180 0")
+                _settled(lab, 0, False)
+                _position(lab, 5)
+                who = _single(lab, "qd_resident_r01")
+                view.check_face(who, "r01", False)
+                yard.send(lab, "tp QdCity 4.5 71 7.5 facing entity @e[tag=qd_resident_r01,limit=1] eyes",
+                          "Teleported QdCity")
             cmd = [tea.build.jdk("java"), "-XX:ActiveProcessorCount=2", "-Xmx192m", "-cp", cp,
                    "TeaPeer", str(udp), str(who)]
             with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=folder) as peer:
@@ -121,7 +152,7 @@ def run(args, folder, home):
                         # With rules selected this asks for the full multi-phrase biography.
                         write(b"interrupt")
                         full=Caption()
-                        test.cmd(p,"talk 木槿 能讲一段你的故事吗",full)
+                        test.cmd(p,"talk "+ACTOR+" 能讲一段你的故事吗",full)
                         assert len(full.text)>25
                         assert peer.stdout.readline().strip()==b"PLAYING"
                         p.command("qdvoice off")
@@ -132,9 +163,11 @@ def run(args, folder, home):
                         assert peer.wait(10)==0
                         yard.send(lab,"qdvoice status","active=0 submitted=1 stopped=1 failed=0 .*capture=false .*clauses=1")
                         print("PASS early opt-out prevented a prefetched second phrase",quiet.decode(),flush=True)
+                        yard.detach(lab,p)
+                        yard.send(lab,"save-all flush","Saved the game",40)
                         return
                     p.command("qdvoice talk")
-                    p.wait("已同意本次居民私聊")
+                    p.wait("已同意本次浮岛私聊" if ISLAND else "已同意本次居民私聊")
                     p.wait("talk=true")
                     processes("true", "true")
                     yard.send(lab, "qdvoice status", "capture=true")
@@ -150,7 +183,7 @@ def run(args, folder, home):
                     assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true", reply), reply
                     print("PASS", reply.decode(), flush=True)
                     audio = peer.stdout.readline().strip()
-                    test.cmd(p, "memory r01", re.compile("上回聊到薄荷.*对方喜欢蓝色"))
+                    test.cmd(p, "memory "+MEMORY, "对方喜欢蓝色" if ISLAND else re.compile("上回聊到薄荷.*对方喜欢蓝色"))
                     print(yard.send(lab, "qdvoice status", "submitted=1 .*failed=0 .*capture=true"), flush=True)
                     write(b"second " + follow)
                     assert re.fullmatch(rb"SENT frames=\d+", peer.stdout.readline().strip())
@@ -170,14 +203,19 @@ def run(args, folder, home):
                 finally:
                     if peer.poll() is None:
                         peer.kill()
-            test.cmd(p, "memory r01", "对方喜欢蓝色")
+            test.cmd(p, "memory "+MEMORY, "对方喜欢蓝色")
             status = test.stats(lab)
-            assert status["private"] == 2 and (not test.LOCAL or status["local"] >= 2)
+            if ISLAND:
+                assert status["islandTurns"]==2 and (not test.LOCAL or status["islandLocal"]==2)
+            else:
+                assert status["private"] == 2 and (not test.LOCAL or status["local"] >= 2)
+            yard.detach(lab,p)
+            yard.send(lab,"save-all flush","Saved the game",40)
     finally:
         yard.base.assert_clean(lab)
     result = transcribe(home, audio)
     caption.compare(result)
-    assert re.search("薄荷|船|药|夜航|蓝色|香", result), "unexpected local ASR after playback"
+    assert re.search(TAIL, result), "unexpected local ASR after playback"
     confirmed = transcribe(home, second)
     answer.compare(confirmed)
     assert "蓝" in confirmed
@@ -185,6 +223,12 @@ def run(args, folder, home):
 
 
 if __name__ == "__main__":
+    if not ISLAND:
+        probe=Caption()
+        assert not probe.search("闻潮 对 木槿　我在等你。")
+        assert not probe.search("〔镇邮〕闻潮 致 木槿　我在等你。")
+        assert probe.search("木槿　你喜欢蓝色。") and probe.text=="你喜欢蓝色"
+        print("PASS private captions distinguished from public conversation and mail",flush=True)
     args = yard.base.options()
     home = Path(os.environ["QIDENG_LOCAL_SPEECH"]).resolve(strict=True)
     with tempfile.TemporaryDirectory(dir=args.cache) as tmp:

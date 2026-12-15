@@ -69,7 +69,7 @@ final class Diary implements AutoCloseable {
                 case "捎了信"->"互通书信，谈到"+topic;
                 default->"碰面聊了"+topic;
             };
-            return cast.people.get(a).name()+"和"+cast.people.get(b).name()+mode+"。往来 "+visits+" 回"
+            return cast.directory.get(a).name()+"和"+cast.directory.get(b).name()+mode+"。往来 "+visits+" 回"
                 +(favors>0?"，合作 "+favors+" 次":"");
         }
     }
@@ -78,9 +78,9 @@ final class Diary implements AutoCloseable {
         var result=new ArrayList<Dispatch>();
         for(var e:rows.entrySet()) {
             String a=e.getKey().actor,peer=e.getKey().peer;
-            if(!peer.startsWith("a:") || !cast.people.containsKey(a)) continue;
+            if(!peer.startsWith("a:") || !cast.directory.containsKey(a)) continue;
             String b=peer.substring(2);
-            if(a.compareTo(b)>=0 || !cast.people.containsKey(b)
+            if(a.compareTo(b)>=0 || !cast.directory.containsKey(b)
                     || who!=null && !who.equals(a) && !who.equals(b)) continue;
             var m=e.getValue();
             if(get(b,"a:"+a).visits()==0) continue;

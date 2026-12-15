@@ -77,7 +77,7 @@ final class Almanac implements Listener {
         if(text==null || text.isBlank()) return null;
         var a=plugin.actors.get(text);
         if(a!=null) return a.person();
-        for(var person:plugin.cast.people.values())
+        for(var person:plugin.cast.directory.values())
             if(person.id().equalsIgnoreCase(text) || person.name().equals(text)) return person;
         return null;
     }
@@ -102,6 +102,8 @@ final class Almanac implements Listener {
             case "list" -> directory(p,"云津里");
             case "news" -> gazette(p);
             case "near" -> {
+                var stage=plugin.island==null?null:plugin.island.nearby(p,null);
+                if(stage!=null) { page(p,stage); return; }
                 var a=plugin.target(p,true);
                 if(a==null) a=plugin.target(p,false);
                 if(a==null) p.sendMessage("请走近一位居民再试。");
@@ -111,13 +113,15 @@ final class Almanac implements Listener {
                 var person=args.length>1?find(args[1]):null;
                 if(person==null) { p.sendMessage("例如 /folk talk 木槿 还记得我吗"); return; }
                 if(args.length==2) { page(p,person); return; }
-                plugin.life.speak(p,plugin.actors.get(person.id()),String.join(" ",Arrays.copyOfRange(args,2,args.length)),false);
+                String question=String.join(" ",Arrays.copyOfRange(args,2,args.length));
+                if(person.island()) plugin.island.speak(p,person,question);
+                else plugin.life.speak(p,plugin.actors.get(person.id()),question,false);
             }
             case "memory" -> memories(p,args.length>1?args[1]:null);
             default -> {
                 Person person=find(action);
                 if(person!=null) page(p,person);
-                else if(AREAS.contains(action)) directory(p,action);
+                else if(AREAS.contains(action) || action.equals("浮空岛") && plugin.island!=null) directory(p,action);
                 else p.sendMessage("/folk near · /folk 木槿 · /folk news · /folk memory · /folk forget · /folk pack");
             }
         }
@@ -147,7 +151,8 @@ final class Almanac implements Listener {
     private void directory(Player p,String district) {
         var menu=new Page(p);
         for(String d:AREAS) menu.add((district.equals(d)?"◆ ":"")+d,(u,w)->directory(u,d));
-        for(var person:plugin.cast.people.values()) if(person.district().equals(district))
+        if(plugin.island!=null) menu.add((district.equals("浮空岛")?"◆ ":"")+"浮空岛",(u,w)->directory(u,"浮空岛"));
+        for(var person:plugin.cast.directory.values()) if(person.district().equals(district))
             menu.add(person.title(),(u,w)->page(u,person));
         menu.add("眼前的人",(u,w)->command(u,new String[]{"near"}));
         menu.add("灯河镇报",(u,w)->gazette(u));
@@ -155,7 +160,7 @@ final class Almanac implements Listener {
         boolean enabled=plugin.faces!=null && plugin.faces.loaded(p);
         menu.add(enabled?"关闭居民衣装":"可选衣装 · 72 KiB",(u,w)->pack(u,enabled));
         menu.add("合卷",(u,w)->{});
-        menu.show(p,"灯河百相 · "+district,"三镇一渡，共三十四位。点名字翻看小传，走到身边再说话。"
+        menu.show(p,"灯河百相 · "+district,(plugin.island==null?"三镇一渡，共三十四位。":"三镇一渡和浮空岛，共四十位。")+"点名字翻看小传，走到身边再说话。"
             +"\n普通右键照常交易或看进度。/folk near 可直接找眼前的人。",false);
     }
     private void gazette(Player p) {
@@ -166,15 +171,16 @@ final class Almanac implements Listener {
         for(var row:entries) text.append("\n\n").append(row.text(plugin.cast));
         if(!entries.isEmpty()) {
             for(String id:List.of(entries.getFirst().a(),entries.getFirst().b())) {
-                var person=plugin.cast.people.get(id);
+                var person=plugin.cast.directory.get(id);
                 menu.add("认识"+person.name(),(u,w)->page(u,person));
             }
         }
         menu.add("返回名录",(u,w)->directory(u,"云津里"));
         menu.add("合卷",(u,w)->{});
-        menu.show(p,"灯河镇报 · 三镇一渡",text.toString(),false);
+        menu.show(p,plugin.island==null?"灯河镇报 · 三镇一渡":"灯河镇报 · 三镇一渡与浮空岛",text.toString(),false);
     }
     private String locate(Person x) {
+        if(x.island()) return plugin.island.locate(x);
         if(x.dock()) return "东桥铜钟附近，输入 /workshop go";
         int i=x.index()%4;
         int center=switch(x.district()) { case "杉岚宿"->-112;case "白石镇"->112;default->0; };
@@ -184,14 +190,22 @@ final class Almanac implements Listener {
     }
     private void page(Player p,Person x) {
         var a=plugin.actors.get(x.id());
-        boolean near=plugin.near(p,a);
-        var friend=plugin.cast.people.get(x.friend());
+        boolean near=x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a);
+        var friend=plugin.cast.directory.get(x.friend());
         var memory=plugin.diary.get(x.id(),Life.key(p));
         String detail=x.district()+"　·　"+locate(x)+"\n\n"+x.story()+"\n"+x.nature()+"。\n心愿　"+x.wish()
             +"\n与你　"+(memory.visits()==0?"还没聊过":memory.describe());
         for(var row:plugin.diary.recent(plugin.cast,x.id(),1)) detail+="\n街坊　"+row.text(plugin.cast);
         var menu=new Page(p);
-        if(near) {
+        if(near && x.island()) {
+            menu.add("说给"+x.name()+"听",(u,w)->plugin.island.speak(u,x,w));
+            menu.add("听一段往事",(u,w)->plugin.island.speak(u,x,"能讲一段你的故事吗"));
+            if(friend!=null) {
+                menu.add("请给"+friend.name()+"捎信",(u,w)->plugin.island.letter(u,x));
+                menu.add("指指"+friend.name()+"的位置",(u,w)->plugin.island.speak(u,x,"请指一下你那位朋友的方向"));
+            }
+            menu.add("打开私聊窗口",(u,w)->plugin.island.speak(u,x,""));
+        } else if(near) {
             menu.add("说给"+x.name()+"听",(u,w)->plugin.life.speak(u,a,w,false));
             menu.add("听一段往事",(u,w)->plugin.life.speak(u,a,"能讲一段你的故事吗",false));
             if(friend!=null) menu.add(x.dock()?"去找"+friend.name():"捎信给"+friend.name(),
@@ -208,7 +222,7 @@ final class Almanac implements Listener {
     private void memories(Player p,String only) {
         Person selected=find(only);
         if(only!=null && selected==null) { p.sendMessage("没有找到这位居民。"); return; }
-        var people=new LinkedHashMap<>(plugin.cast.people);
+        var people=new LinkedHashMap<>(plugin.cast.directory);
         plugin.actors.values().forEach(a->people.put(a.id(),a.person()));
         p.sendMessage(Component.text("与你的往来 · 仅你可见",GOLD));
         int count=0;
@@ -231,6 +245,7 @@ final class Almanac implements Listener {
             var id=u.getUniqueId();
             String role=only==null?null:only.id();
             plugin.life.forget(id,role);
+            if(plugin.island!=null && (only==null || only.island())) plugin.island.forget(u,only);
             if(only==null) plugin.residents.forgetVisitor(u);
             else {
                 var a=plugin.actors.get(role);
@@ -244,7 +259,7 @@ final class Almanac implements Listener {
                 });
             });
         });
-        String scope=only==null?"三镇、各地商铺和工坊":only.title();
+        String scope=only==null?"三镇、商铺、工坊和浮空岛":only.title();
         menu.show(p,"清除居民记忆","删除"+scope+"与你的所有交往记录，无法撤销。"
             +"其他玩家、伙伴、交易和居民彼此的经历都会保留。",false);
     }

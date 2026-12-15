@@ -23,7 +23,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
             "stargaze","forge","profile","status","talk","pack");
     final SkyPack pack=new SkyPack(this);
     private final NamespacedKey origin = new NamespacedKey("qideng","sky_origin");
-    private final Set<UUID> returning = new HashSet<>();
+    private final Map<UUID,UUID> returning = new HashMap<>();
     private World sky;
     private Location plaza, bridge;
     private HubStore store;
@@ -84,6 +84,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
 
     @Override public void onDisable() {
         ready=false;
+        returning.clear();
         pack.close();
         if(skins!=null) skins.close();
         if(court!=null) court.close();
@@ -135,6 +136,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if (Session.ready(p)) remember(p,event.getFrom());
     }
 
+    boolean returning(Player p) { return returning.containsKey(p.getUniqueId()); }
     private void back(Player p) {
         String s=p.getPersistentDataContainer().get(origin,PersistentDataType.STRING);
         if (s==null) {
@@ -150,11 +152,13 @@ public final class SkyCity extends JavaPlugin implements Listener {
         Location at=new Location(target,Double.parseDouble(fields[1]),Double.parseDouble(fields[2]),
                 Double.parseDouble(fields[3]),Float.parseFloat(fields[4]),Float.parseFloat(fields[5]));
         UUID id=p.getUniqueId();
-        if (!returning.add(id)) return;
+        UUID trip=UUID.randomUUID();
+        if (returning.putIfAbsent(id,trip)!=null) return;
+        agents.depart(p);
         target.getChunkAtAsync(at,false).whenComplete((chunk,err)->{
             if(!isEnabled()) return;
             Bukkit.getScheduler().runTask(this,()->{
-                if(!returning.remove(id) || !Session.ready(p) || p.getWorld()!=sky || p.isDead()
+                if(!returning.remove(id,trip) || Bukkit.getPlayer(id)!=p || !Session.ready(p) || p.getWorld()!=sky || p.isDead()
                     || p.isInsideVehicle() || !p.hasPermission("qideng.travel")) return;
                 if(err!=null || chunk==null || !chunk.isLoaded()) {
                     p.sendMessage("原落点暂时不可用，请用 /spawn 回城。");
@@ -202,6 +206,19 @@ public final class SkyCity extends JavaPlugin implements Listener {
 
     /** Existing landmark owners only. Signs, displays and unaffiliated entities never qualify. */
     public record StageRole(String key,String name,Mannequin body) {}
+    public List<SkyDialogue.Portrait> portraits() {
+        return Arrays.stream(SkyRole.values()).map(SkyRole::portrait).toList();
+    }
+    /** Resident book input. Identity, sight, travel rights and story selection still belong to SkyAgents. */
+    public boolean converse(Player p,StageRole person,String words,boolean dialog) {
+        if(!Bukkit.isPrimaryThread() || !ready || !isEnabled() || person==null
+                || !visibleCast(p).contains(person)) return false;
+        return agents.fromBook(p,person,words,dialog);
+    }
+    public void forgetService(Player p,String key) {
+        if(Bukkit.isPrimaryThread() && ready && isEnabled() && p!=null && p.isOnline()
+                && p==Bukkit.getPlayer(p.getUniqueId()) && Session.ready(p)) agents.forgetService(p,key);
+    }
     public List<StageRole> visibleCast(Player p) {
         if(!Bukkit.isPrimaryThread() || !ready || !isEnabled() || p==null || !p.isOnline()
                 || p.getWorld()!=sky || p.isDead() || !Session.ready(p) || !p.hasPermission("qideng.travel")
@@ -218,11 +235,15 @@ public final class SkyCity extends JavaPlugin implements Listener {
         return ready?agents.nearest(p):null;
     }
     public void hear(Player p,LivingEntity speaker,String words) {
-        if(ready && speaker instanceof Mannequin npc && agents.nearest(p)==npc) agents.talk(p,npc,words,false);
+        if(ready && speaker instanceof Mannequin npc && agents.nearest(p)==npc) agents.talk(p,npc,words,false,true);
     }
     void say(Player p,LivingEntity speaker,String role,String words) {
         var service=Bukkit.getServicesManager().load(SkyNarrator.class);
         if(service!=null) service.say(p,speaker,role,words);
+    }
+    void narrate(Player p,LivingEntity speaker,String role,String words) {
+        var service=Bukkit.getServicesManager().load(SkyNarrator.class);
+        if(service!=null) service.converse(p,speaker,role,words);
     }
 
     @Override public List<String> onTabComplete(CommandSender s,Command c,String label,String[] args) {

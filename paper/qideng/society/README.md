@@ -1,6 +1,6 @@
 # 灯河百相
 
-三镇一渡的 34 人共用一张居民簿，各人有自己的名字、职业、外观、脾气、旧事、心愿、熟人和经历。云津里、杉岚宿和白石镇各有四名街坊、五位店主，百工渡有七名工匠。[人设表](src/main/resources/people.yml)中的首列是稳定角色 ID。浮岛六位居民由[原有系统](../cloud/AGENTS-AND-UI.md)管理，个人伙伴由[伙伴插件](../agents/README.md)管理。
+三镇一渡与浮空岛的 40 位居民共用一张居民簿。各人有自己的名字、职业、外观、脾气、旧事、心愿、熟人和经历。云津里、杉岚宿和白石镇各有四名街坊、五位店主，百工渡有七名工匠。[地面人设表](src/main/resources/people.yml)中的首列是稳定角色 ID。浮岛六位沿用 [SkyRole](../cloud/src/main/java/org/qiandengji/hudpilot/SkyRole.java) 的身份、身体和服务。个人伙伴由[伙伴插件](../agents/README.md)管理。
 
 ## 在城里试一试
 
@@ -9,15 +9,23 @@
 | 认人 | `/folk` 打开原版居民簿，按地区翻页。输入 `/folk 木槿` 或 `/folk r01` 看小传、出没地、最近的邻里往来和你们的记忆。 |
 | 看衣装 | 用 `/folk pack` 单独申请 34 套衣装，接受后从 GitHub 获取约 72 KiB。`/folk pack off` 只卸下这一个包。拒绝仍可看原版人物和职业配色。 |
 | 立体衣装 | 使用匹配的 ModernYSM 模组时，`/ysm on` 可开启[栖灯行装](../wardrobe/README.md)。用 `/ysm residents off` 切回当前的普通外观，保留原交易和对话。 |
-| 聊天 | 走近并看向居民，`/folk near` 选眼前的人，在对话框写一句话，点“说给…听”。店主 4 格、工匠 6 格、街坊 8 格，需要互相可见。普通右键保留原交互。登记店主回答问候后面向访客停留约三秒，方便衔接交易。 |
+| 聊天 | 走近并看向居民，`/folk near` 选眼前的人，在对话框写一句话，点“说给…听”。店主 4 格、工匠 6 格、街坊和岛上居民 8 格，需要互相可见。普通右键保留原交互。登记店主回答问候后面向访客停留约三秒，方便衔接交易。 |
 | 改变行动 | 在桥头对木槿说“我喜欢蓝色，能去棚下避雨吗”。她会自行决定是否动身。下次再问“还记得我喜欢什么颜色吗”。另可用 `/folk talk 木槿 你小时候是怎么认路的`。 |
 | 介绍街坊 | 在沈穗身边说“请你捎信给江舟，问问鱼行最近的生意吧”。只向同区、已加载、64 格内的居民提出联系。收信人自己回答。两人交流时不转发玩家原话。 |
 | 看工匠协作 | 用 `/workshop go` 到百工渡，在锦书的页面点“去找白绒”。等工单空闲，观察两人走近、交谈、接受或婉拒。羊毛足、双方在桶旁且锦书还缺料时，白绒可以亲自备六团。 |
 | 看镇报 | `/folk news` 只列居民之间实际完成的往来。每对街坊显示最近一件，最多六对。点击名字看小传。没有新往来时会显示空报。 |
 | 看和清除自己的记录 | `/folk memory`、`/folk memory 木槿`。`/folk forget 闻潮` 只清除与闻潮的记录，或 `/folk forget` 全部清除。两者都要再次确认。清除居民记忆不影响伙伴档案、交易和街坊关系。 |
-| 语音 | 连上 Simple Voice Chat 并退出语音组，`/qdvoice on` 允许收听。面向居民再 `/qdvoice talk` 开启本机语音识别，`/qdvoice stop` 停止，`/qdvoice off` 关闭。自定义声音沿用千灯纪本机六套音色，34 人按角色复用。 |
+| 语音 | 连上 Simple Voice Chat 并退出语音组，`/qdvoice on` 允许收听。面向居民再 `/qdvoice talk` 开启本机语音识别，`/qdvoice stop` 停止，`/qdvoice off` 关闭。自定义声音沿用千灯纪本机六套音色，40 人按角色复用。 |
 
 请勿把密码、联系方式或私人信息写在命令或对话里。对话框只送给服务器。服务器及其他插件可能有独立日志。不要把离线游戏连接视为保密通道。
+
+## 在浮空岛认识苏璃
+
+输入 `/sky` 登岛，在 `/sky warp` 选择茶馆。普通右键打开茶点，潜行右键私聊。`/folk 浮空岛` 可以查六位的小传。`/folk near` 打开最近一人的档案。对苏璃说“我喜欢蓝色”，再问“我喜欢什么颜色”。换一个人说话，对方不会读到这条记录。
+
+点“指指米娅的位置”，苏璃会转身指向公会，显示米娅所在的坐标。点“请给米娅捎信”，两人各自决定要不要聊，旁人只有在能看见其中一人、离她不超过十格时才能看见这封公开信和回信。信里不会转述玩家原话。林汐和薇拉、巴顿和艾伦也各有往来。无人旁观时不安排新信件，同一对居民两次通信至少间隔半分钟。
+
+[岛上居民](src/main/java/city/qideng/society/IslandLife.java)与地面居民共用本机模型队列与日记。自动通信服从同一间隔，每封信最多一问一答，有私聊时让路。`/folk news` 只显示已完成的通信摘要。原来的上次服务主题和个人交往记录分别保存在玩家存档与居民日记里。`/folk forget 苏璃` 确认后清除这两项，不改变余额、任务、羁绊、居民之间的通信或她对其他玩家的记忆。
 
 ## 改口、追问和清除
 
@@ -42,6 +50,7 @@
 local-model: true
 models:
   r01: qwen4-35b-a3b-nvfp4
+  suli: qwen4-35b-a3b-nvfp4
 ambient-seconds: 35
 visuals: true
 ```
@@ -61,9 +70,13 @@ python -B society/it/memories.py --cache .lab --accept-eula --local-model
 python -B society/it/neighbors.py --cache .lab --accept-eula --local-model
 python -B society/it/speech.py --cache .lab --accept-eula --local-model
 python -B society/it/speech.py --cache .lab --accept-eula --interrupt
+python -B society/it/island.py --cache .lab --accept-eula --local-model
+python -B society/it/sky_letters.py --cache .lab --accept-eula --local-model
+python -B society/it/speech.py --cache .lab --accept-eula --island --local-model --wardrobe
+python -B society/it/speech.py --cache .lab --accept-eula --island --interrupt --wardrobe
 ```
 
-语音测试还需按[语音说明](../skyvoice/README.md)配置 `QIDENG_LOCAL_SPEECH`、授权的千灯纪音色和本机识别模型。协议测试会模拟资源包成功与拒绝两类回执，真机需另验实际渲染、语音空间感和按键。见[本次结果](../reports/QD6.md)。
+岛上测试须先按照[行装说明](../wardrobe/README.md)构建行装 JAR。去掉 `--local-model` 可复验规则版。语音测试还需按[语音说明](../skyvoice/README.md)配置 `QIDENG_LOCAL_SPEECH`、授权的千灯纪音色和本机识别模型。协议测试会模拟资源包成功与拒绝两类回执，真机需另验实际渲染、语音空间感和按键。见[本次结果](../reports/QD6.md)。
 
 ### 客户端解码与真实交易的交叉检查
 

@@ -273,6 +273,23 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         return play(p, npc, 0, () -> npc.isValid() ? 0 : -1, line, synth, 12_000);
     }
 
+    /** Read one complete island story on a single revocable channel. */
+    public boolean replyIslandStory(Player p, LivingEntity npc, String line, SpeechSynthesizer synth) {
+        if (Thread.currentThread() != serverThread || !isEnabled() || p == null || npc == null
+                || !p.getWorld().getKey().equals(SKY) || !(npc instanceof org.bukkit.entity.Mannequin)
+                || npc.getWorld() != p.getWorld() || !npc.isValid() || !npc.isTrackedBy(p)
+                || !p.canSee(npc) || !p.hasLineOfSight(npc)
+                || synth == null || line == null || line.isBlank() || line.length() > 96) return false;
+        LongSupplier current=()-> {
+            var talk=talks.get(p.getUniqueId());
+            if(talk!=null && !npc.getUniqueId().equals(talk.target)) return -1;
+            return p.isOnline() && !p.isDead() && p.getGameMode()!=org.bukkit.GameMode.SPECTATOR
+                && p.hasPermission("qideng.travel") && npc.isValid() && npc.getWorld()==p.getWorld()
+                && npc.isTrackedBy(p) && distance(p,npc)<=64 && p.hasLineOfSight(npc) ? 0 : -1;
+        };
+        return play(p, npc, 0, current, Phrases.split(line), synth, 12_000);
+    }
+
     private static <T> T provider(Class<T> type, String pluginName) {
         var registration = Bukkit.getServicesManager().getRegistration(type);
         if (registration == null || !registration.getPlugin().isEnabled()

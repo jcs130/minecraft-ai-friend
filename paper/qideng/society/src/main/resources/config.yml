@@ -1,6 +1,7 @@
 # Only 127.0.0.1:18110 can be used. No network discovery, forwarding or API key.
 local-model: false
-# Optional per-character local model aliases, for example r01: qwen4-35b-a3b-nvfp4
+# Optional local aliases by resident ID, including linxi, suli, vera, mia, barton and allen.
+# Example under models, r01: qwen4-35b-a3b-nvfp4
 models: {}
 # No autonomous inference in unoccupied districts.
 ambient-seconds: 35

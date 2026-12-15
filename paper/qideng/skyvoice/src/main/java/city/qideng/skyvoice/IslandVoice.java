@@ -177,6 +177,9 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
             if (raw.length<19200 || raw.length>576000 || raw.length%2!=0) throw new IOException("empty audio");
             short[] pcm=new short[raw.length/2];
             ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm);
+            // A decoded Opus peak can exceed the TTS limiter. Keep equal headroom across
+            // the six voices and between clauses. Microphone audio never passes here.
+            for(int i=0;i<pcm.length;i++) pcm[i]=(short)(pcm[i]*4/5);
             return pcm;
         } finally { Arrays.fill(raw,(byte)0); }
     }
@@ -194,6 +197,12 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         if (!active || !role.matches("linxi|suli|vera|mia|barton|allen")) return;
         cancel(p.getUniqueId());
         voice.reply(p,source,excerpt(text),line->speak(role,line));
+    }
+
+    @Override public void converse(Player p,LivingEntity source,String role,String text) {
+        if (!active || !role.matches("linxi|suli|vera|mia|barton|allen")) return;
+        cancel(p.getUniqueId());
+        voice.replyIslandStory(p,source,text,line->speak(role,line));
     }
 
     @Override public boolean onCommand(CommandSender sender,Command command,String alias,String[] args) {

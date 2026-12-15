@@ -63,6 +63,7 @@ public final class LabClient implements ClientModInitializer {
                 }
                 case "clear" -> c.getConnection().sendCommand("folk pack off");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
+                case "skybook" -> c.getConnection().sendCommand("folk 林汐");
                 case "exit" -> c.gui.setScreen(null);
                 case "receive" -> c.getConnection().sendCommand("ysm on");
                 case "leave" -> c.getConnection().sendCommand("ysm off");

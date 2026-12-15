@@ -1,10 +1,10 @@
 name: QidengSociety
 main: city.qideng.society.Society
-version: '0.3.1'
+version: '0.4.0'
 api-version: '26.3'
 depend: [packetevents, QidengAccess, QidengFrontier, QidengResidents, QidengWorkshop, QidengVoice]
 softdepend: [QidengSky, QidengSkyVoice]
-description: 千灯纪 · 灯河百相，三镇与百工渡的居民社会
+description: 千灯纪 · 灯河百相，三镇、百工渡与浮空岛的居民社会
 commands:
   folk:
     description: 查看居民、近处说话、管理自己的交往记录和可选皮肤

@@ -155,6 +155,7 @@ final class Life {
     private String apply(Actor a,Actor b,Act act) {
         Villager v=a.body();
         switch(act) {
+            case point -> { return ""; }
             case shelter,market,wait_here -> {
                 if(!city.residents.takeWalk(a.uuid(),a.nativeGeneration(),act==wait_here?"wait":act.name())) return "";
                 walks++;

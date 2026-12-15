@@ -44,6 +44,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     Brain brain;
     Life life;
     Almanac book;
+    IslandBook island;
 
     @Override public void onEnable() {
         try {
@@ -53,11 +54,15 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
             yard=getPlugin(Workshop.class);
             voice=getPlugin(QidengVoice.class);
             cast=new Cast(this);
+            if(Bukkit.getPluginManager().isPluginEnabled("QidengSky")) {
+                try { island=IslandLife.connect(this); }
+                catch(LinkageError incompatible) { getLogger().warning("Island book unavailable, use paired QidengSky"); }
+            }
             var config=getConfig();
             var routes=new HashMap<String,String>();
             var models=config.getConfigurationSection("models");
             if(models!=null) for(String key:models.getKeys(false)) {
-                if(!cast.people.containsKey(key)) throw new IllegalArgumentException("role");
+                if(!cast.directory.containsKey(key)) throw new IllegalArgumentException("role");
                 routes.put(key,models.getString(key));
             }
             diary=new Diary(getDataFolder().toPath(),getLogger());
@@ -68,13 +73,15 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
                 faces.start();
             }
             book=new Almanac(this);
+            if(island!=null) island.start();
             if(!residents.socialVisits(this,true)) throw new IllegalStateException("requires town-life");
             Bukkit.getPluginManager().registerEvents(this,this);
             Bukkit.getPluginManager().registerEvents(book,this);
             Bukkit.getServicesManager().register(FolkConversation.class,this,this,ServicePriority.Normal);
             Bukkit.getScheduler().runTaskTimer(this,life::tick,5,5);
             getLogger().info("FOLK ready=true cast="+cast.people.size()+" visuals="+(faces!=null)
-                +" voices=local-only overrides="+routes.size()+" "+brain.status());
+                +" voices=local-only overrides="+routes.size()+" "+brain.status()
+                +" island="+(cast.directory.size()-cast.people.size())+" directory="+cast.directory.size());
         } catch(Exception | LinkageError err) {
             getLogger().severe("FOLK disabled, check prerequisites, roster and local storage: "+err.getClass().getSimpleName());
             Bukkit.getPluginManager().disablePlugin(this);
@@ -189,10 +196,14 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     @Override public void hear(Player p,LivingEntity v,String words) {
         if(focus(p)==v) life.speak(p,bodies.get(v.getUniqueId()),words,true);
     }
-    @Override public void withdraw(UUID id) { life.cancel(id,true); }
+    @Override public void withdraw(UUID id) {
+        life.cancel(id,true);
+        if(island!=null) island.withdraw(id,true);
+    }
 
     private void leave(Player p) {
         life.cancel(p.getUniqueId(),false);
+        if(island!=null) island.withdraw(p.getUniqueId(),false);
         book.leave(p);
     }
     @EventHandler public void quit(PlayerQuitEvent e) { leave(e.getPlayer()); }
@@ -204,6 +215,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     }
     @EventHandler public void change(PlayerChangedWorldEvent e) {
         life.cancel(e.getPlayer().getUniqueId(),false);
+        if(island!=null) island.withdraw(e.getPlayer().getUniqueId(),false);
         book.invalidate(e.getPlayer().getUniqueId());
     }
     @EventHandler(priority=EventPriority.MONITOR) public void hint(PlayerInteractAtEntityEvent e) {
@@ -218,7 +230,8 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     @Override public boolean onCommand(CommandSender sender,Command command,String label,String[] args) {
         if(sender==Bukkit.getConsoleSender()) {
             String info="FOLK ready=true cast="+cast.people.size()+" bound="+actors.size()+" bonds="+diary.size()
-                +" db="+diary.state()+" "+brain.status()+" "+life.status()+" "+(faces==null?"visuals=false":faces.status());
+                +" db="+diary.state()+" "+brain.status()+" "+life.status()+" "+(faces==null?"visuals=false":faces.status())
+                +(island==null?" island=0":" "+island.status());
             if(args.length==2 && args[0].equals("where")) {
                 var a=actors.get(args[1]);
                 if(a!=null && a.body()!=null) {
@@ -236,7 +249,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         var values=new ArrayList<String>();
         if(args.length==1) values.addAll(List.of("near","list","talk","pack","news","memory","forget"));
         if(args.length==2 && args[0].equals("pack")) return List.of("off");
-        if(args.length==1 || Set.of("talk","memory","forget").contains(args[0])) values.addAll(cast.people.keySet());
+        if(args.length==1 || Set.of("talk","memory","forget").contains(args[0])) values.addAll(cast.directory.keySet());
         return values.stream().filter(v->v.startsWith(args[args.length-1])).toList();
     }
 }

@@ -7,4 +7,9 @@ import org.bukkit.entity.Player;
 @FunctionalInterface
 public interface SkyNarrator {
     void say(Player listener, LivingEntity source, String role, String text);
+
+    /** A private conversation has no menu instructions. Read every sentence when supported. */
+    default void converse(Player listener, LivingEntity source, String role, String text) {
+        say(listener,source,role,text);
+    }
 }

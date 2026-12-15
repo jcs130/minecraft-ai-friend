@@ -25,6 +25,14 @@
 - 未启用的观察者照常看 34 位地面居民的人形，接受独立 `/folk pack` 后可看专属皮肤。浮岛沿用六种普通人形。其他野生村民、远镇分铺、个人伙伴和交互板都不套用这批模型。模型开关不授权聊天、照护、模型推理或语音。
 - 选择和接收开关写入自己的 Paper 玩家数据。插件目录中的 `catalog.bin` 是 120 字节的服务器缓存标识，随实例备份，勿随包分发。新目录会产生新标识。控制台 `ysm` 仅输出接收、下发、拒绝与超时计数。服务端计数无法证明客户端已经渲染。
 
+## 离线图鉴
+
+从开发预发布取 `qideng-lookbook-26.3.zip`，解压后用浏览器打开 `qideng-lookbook.html`。按地区、名字、职业或掌故搜索，点熟人翻到对方的小传。拖动转身或用左右键，空格暂停，双击回正。选择一套行旅衣装可以复制游戏内换装指令。
+
+`python -B wardrobe/lookbook.py` 从 [地面人设](../society/src/main/resources/people.yml)、[浮岛人设](../cloud/src/main/java/org/qiandengji/hudpilot/SkyRole.java)和 [43 套原始造型](models.py)重建 `wardrobe/build/lookbook.html`。只用 Python 标准库，不需要服务器、声音或模型服务。图鉴用浏览器脚本绘制立体方块、前后衣纹和四种动作，无外部脚本、字体和请求。它展示设计数据，游戏里的光照、动作混合和遮挡以实际客户端为准。
+
+可用 `python -B wardrobe/it/lookbook.py --browser "浏览器可执行文件路径"` 调用支持无头模式的 Chromium 系浏览器。每次建立空白临时配置，检查 43 套服装共 172 个姿势、7 个筛选按钮和熟人跳转。验证页面从源码即时生成，读取结果后即关闭浏览器。
+
 ## 复建与验收
 
 从 `paper/qideng` 操作。先按[居民说明](../society/README.md)运行一次 `society/it/village.py` 构建原有依赖。显卡复验仅在具有合法 26.3 客户端文件和对应资源的 Windows 机器执行，客户端布局见[实景记录](../reports/QD8.md)。命令中的 `--accept-eula` 只供已经同意 Minecraft EULA 的服主使用。
