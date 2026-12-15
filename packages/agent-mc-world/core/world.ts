@@ -1193,7 +1193,7 @@ export class MinecraftWorld implements World {
   }
 
   private outboundChatCooldown(line: string, now = Date.now()): {
-    reason: string; remainingMs: number; dedup?: boolean; publicLimit?: 'burst' | 'spacing' | 'quota';
+    reason: string; remainingMs: number; dedup?: boolean; draftKey?: string; publicLimit?: 'burst' | 'spacing' | 'quota';
   } | null {
     const parsed = chatDeliveryMessage(line);
     if (!parsed) return null;
@@ -1238,6 +1238,10 @@ export class MinecraftWorld implements World {
         const remainingMs = Math.max(1_000, dedupWindowMs - (now - dup.at));
         return {
           dedup: true,
+          // The same sent line can reject several differently worded drafts.
+          // Share its identity only for the short disclosure pause. Never
+          // extend the send cooldown, return the key, or group private replies.
+          ...(parsed.channel === 'public' ? { draftKey: 'sent:' + dup.at + ':' + dup.norm } : {}),
           remainingMs,
           reason: '近期已发过相同或几乎相同的消息，本次已跳过；请直接继续手头行动或 end_turn，勿重试 mc_chat。',
         };
@@ -4680,7 +4684,7 @@ export class MinecraftWorld implements World {
         if (cooldown.dedup) {
           const unsolicited = name === 'mc_chat' && parsed?.channel === 'public' && !activeInv && !bound;
           const until = unsolicited
-            ? this.publicSpeechDrafts.duplicateRestUntil(parsed.text, now, cooldown.remainingMs) : undefined;
+            ? this.publicSpeechDrafts.duplicateRestUntil(cooldown.draftKey ?? parsed.text, now, cooldown.remainingMs) : undefined;
           return { text: '[Minecraft] ' + cooldown.reason, data: unsolicited
             ? { ...terminal, unsolicitedDraft: true, ...(until ? { unsolicitedQuietUntil: until } : {}) } : terminal,
             meta: {chatDelivery: {protocol:'agent-mc/chat-delivery/v1', status:'rejected', dispatchStarted:false}} };

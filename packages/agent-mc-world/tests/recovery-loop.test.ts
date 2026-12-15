@@ -317,3 +317,49 @@ it('repeated soil conflicts trigger a read-only comparison, never clear permissi
   expect(verifiedEffect(plan,{...soil(),outcome:'ok'})).toBe(false);
   expect(verifiedEffect(plan,{...soil(true),outcome:'partial'})).toBe(false);
 });
+
+function placement(ok:boolean):RecoveryStep {
+  const base=step();
+  const e=base.observedEffect!;
+  const target={name:'air',stateId:0};
+  return {skill:'build',outcome:ok?'ok':'fail',detail:{text:ok?'放下了灯笼':'接近阶段受阻'},
+    practiceInput:{item:'lantern',count:1},
+    observedEffect:{...e,skill:'build',at:[5,67,5],
+      before:{...e.before,position:[1,62,5],inventory:{lantern:1},target},
+      after:{...e.after,position:ok?[4,65,5]:[1,62,5],inventory:ok?{}:{lantern:1},
+        target:ok?{name:'lantern',stateId:3}:target},
+      status:ok?'changed':'unchanged',changed:{target:ok,inventory:ok,position:ok,window:false}}};
+}
+async function pendingPlacement(){
+  const {loop}=setup(async()=>({order:['inspect'],revision:'e'.repeat(64),calls:4,trials:6}));
+  loop.observe(task(1,placement(false)));
+  loop.observe(task(2,placement(false)));
+  await loop.idle();
+  expect(loop.observe(task(3,placement(false)))?.applied).toBe('inspect');
+  clock+=500;
+  return loop;
+}
+it.each(['blocked','partial'])('credits a final verified build in a %s task only to the recovery probe',async phase=>{
+  const loop=await pendingPlacement();
+  const s=placement(true);
+  const receipt={...task(4),phase,evidence:{steps:[step(),s]}};
+  loop.observe(receipt);
+  loop.observe(receipt);
+  expect(receipt.phase).toBe(phase);
+  expect(s.observedEffect?.goalVerified).toBe(false);
+  expect(loop.snapshot().slots.support?.method).toMatchObject({wins:1,adopted:false});
+});
+it.each(['unobserved-tail','no-consumption','sub-block','wrong-cell','unknown-before','foreign','partial-step','no-change'])
+('does not learn from a mixed placement without complete final evidence (%s)',async variant=>{
+  const loop=await pendingPlacement();
+  const s=placement(true),e=s.observedEffect!;
+  if(variant==='no-consumption')e.after.inventory={lantern:1};
+  if(variant==='sub-block')e.after.position=[1.5,62,5];
+  if(variant==='wrong-cell')e.at=[6,67,5];
+  if(variant==='unknown-before')e.before.target=null;
+  if(variant==='foreign')e.dimension='minecraft:other';
+  if(variant==='partial-step')s.outcome='partial';
+  if(variant==='no-change')e.changed.target=false;
+  loop.observe({...task(4),phase:'blocked',evidence:{steps:[step(),s,...(variant==='unobserved-tail'?[{}]:[])]}});
+  expect(loop.snapshot().slots.support?.method).toMatchObject({wins:0,adopted:false});
+});
