@@ -4732,7 +4732,7 @@ export class MinecraftWorld implements World {
             &&now-(this.lastUnsolicitedWhisperTo.get(parsed.to.toLowerCase())??-Infinity)<900_000){
           const outreachQuietUntil=this.repeatedOutreachPause(parsed.to,now);
           return {text:'[游戏聊天] '+cooldown.reason+' 本次未发送、未排队，联络到此结束。保留约定，先做独立事项，收到回应再跟进，勿改道催促。',
-            failed:true,data:{...terminal,...(outreachQuietUntil&&outreachQuietUntil>now?{outreachQuietUntil}:{})},
+            ...(cooldown.dedup?{}:{failed:true}),data:{...terminal,...(outreachQuietUntil&&outreachQuietUntil>now?{outreachQuietUntil}:{})},
             meta:{chatDelivery:{protocol:'agent-mc/chat-delivery/v1',status:'rejected',dispatchStarted:false}}};
         }
         if (cooldown.dedup) {

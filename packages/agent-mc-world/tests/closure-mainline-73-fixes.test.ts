@@ -116,6 +116,8 @@ describe('closure-mainline-73 intelligence & protocol fixes', () => {
     nowSpy.mockReturnValue(baseNow + 220_000);
     const dmDup = await mcChat.handler(whisper, { ...ctx, callId: 'd2' });
     expect(dmDup.failed).toBeUndefined();
+    expect(dmDup.data).toMatchObject({code:'CHAT_DUPLICATE',terminal:true,retryable:false,sent:false});
+    expect(dmDup.meta).toMatchObject({chatDelivery:{status:'rejected',dispatchStarted:false}});
     expect(dmDup.text).toContain('勿重试 mc_chat');
     expect(r.said).toHaveLength(sentBeforeDuplicate);
     // Target whispers again at +230s -> unlocks reply
