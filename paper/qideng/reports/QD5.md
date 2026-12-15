@@ -35,3 +35,11 @@ python -B workshop/it/yard.py --accept-eula --cache .lab
 ## 包校验
 
 栖灯更新包 `qideng-paper-26.3-qd5.zip` 的 SHA-256 为 `2676bfdfc583ede54000c5bc6018ae973e5d3219c23912ab91e9f021013d1e35`。百工渡 JAR 为 `ade94caaa8e30d0bf44c41d8e806f921e9cc3b98e22cf9423659ca960c8c069f`。两个独立测试目录内十七个 JAR 逐字节相同。对照 qd4，变化为新增 Workshop，更新 Commons、Residents、Voice 和 SkyVoice。原浮岛包保持不变。
+
+## 上线与回读
+
+北京时间 2026-12-15 15:33，两次确认新服在线人数为零，正常停服，退出码 0。回退快照 `before-qd5-20261215-153358` 的 674 个文件全部比对通过。只更新预检列出的五个插件及百工渡配置。新服 15:34:31 启动完成，监督和登录启动有效，状态 Paper 26.3、协议 777，TCP 25633 和 UDP 24633 在同一进程，定制配音保留，十七个 JAR 及语音工作进程脚本与实测一致。未访问旧服进程、地图或玩家身份。
+
+空服首次启动时确认插件启用，尚未看见工坊完工日志。只读比较停服快照和测试世界的 X 32–44、Y 62–81、Z 5–31 共 7,020 格，归一化 NBT 默认状态后仅有 903 格不同。原来是空气 892 格、水 8 格、云杉木栅栏 3 格，三处下面都是深色橡木。未冒用玩家进服触发建造。
+
+[预发布](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd5) 的归档固定取自 [4db1081e](https://github.com/jcs130/minecraft-ai-friend/commit/4db1081e4767ddac2f8494eae6a22773857da2f5)。首次创建标签收到 403。保持原权限和归档不变，将标签落在仅更改发布配置的发布提交 [d6461968](https://github.com/jcs130/minecraft-ai-friend/commit/d64619689191734117882cc2db5e0ca1a143c110)，完成发布。重新下载两个压缩包及 SHA256SUMS，均与本机逐字节相同。
