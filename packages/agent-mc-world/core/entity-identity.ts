@@ -1,6 +1,15 @@
 import { zhEntity } from './names.ts';
 import { minecraftTextComponent } from './text-component.ts';
 
+/** A player-shaped packet can carry a display-only profile. This conservative
+ * filter does not authenticate a companion, ownership or a player identity.
+ * Offline servers can have ordinary accounts with plain non-ASCII names. */
+export function displayOnlyPlayerProfile(username: string, uuid?: string): boolean {
+  const name = username.trim();
+  return !name || /[§\u0000-\u001f\s·•]/u.test(name) || /^\[(?:伙伴|NPC)\]/i.test(name)
+    || (typeof uuid === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-2[0-9a-f]{3}-/i.test(uuid));
+}
+
 /** Server-attested semantic identity. Protocol entity type remains unchanged. */
 export interface EntityIdentity {
   uuid: string;

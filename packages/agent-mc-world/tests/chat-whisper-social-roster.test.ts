@@ -238,6 +238,43 @@ describe('SocialRosterBook and terrain player descriptions', () => {
     expect(reloaded.getProfile(scope, 'LittleFish0510')?.aliases).toContain('大肥鱼');
   });
 
+  it('keeps display-only bodies visible without inventing social identities or exposing their render UUID', () => {
+    const r = methodHarness('1.21.1');
+    rigs.push(r);
+    const uuid = 'a1111111-2222-4111-8111-111111111111';
+    const snap = snapshotFromBot(r.bot, { scanBlocks: false });
+    const item = { name: '§b[伙伴] §f示例', kind:'player' as const, entityId:25, uuid,
+      note:'entityId=25，名字「[伙伴] 示例」，UUID='+uuid, direction:null, distance:2, dy:0, visible:true };
+    snap.entities = [item, { ...item, name:'普通账号', uuid:undefined, entityId:26, note:'entityId=26' }];
+    const describe = vi.fn((_name: string) => '已认识');
+    const life = narrateWorldSegments(snap,null,null,'current',describe).find(s=>s.key==='life')!;
+    for (const text of [life.text, life.commentaryText]) {
+      expect(text).toContain('[伙伴] 示例（外观显示名');
+      expect(text).toContain('entityId=25');
+      expect(text).toContain('普通账号（玩家，已认识');
+      expect(text).not.toContain(uuid);
+    }
+    expect(describe.mock.calls.every(([name])=>name==='普通账号')).toBe(true);
+    expect(item.note).toContain(uuid);
+    expect(item.kind).toBe('player');
+  });
+
+  it('separates tracked display bodies from accounts, invalidating comparison on new evidence', () => {
+    const r = methodHarness('1.21.1');
+    rigs.push(r);
+    const snap = snapshotFromBot(r.bot, { scanBlocks: false });
+    const obs = { source:'nearby-entity-tracking',visibility:'occluded' };
+    snap.entities = [{ name:'Display',kind:'player',entityId:33,visible:false,observation:obs,
+      distance:4,direction:null,dy:0 }] as typeof snap.entities;
+    const life = (projected:boolean) => narrateWorldSegments(snap,null,null,'current',
+      ()=>'已认识',false,name=>projected&&name==='Display').find(s=>s.key==='life')!;
+    const before=life(false),after=life(true);
+    expect(before.text).toContain('玩家已认识');
+    expect(after.text).toContain('视线被遮挡，外观显示名');
+    expect(after.text).not.toContain('已认识');
+    expect(before.cmp).not.toBe(after.cmp);
+  });
+
   it('injects describePlayer details into terrain.ts player segments', () => {
     const r = methodHarness('1.21.1');
     rigs.push(r);
