@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd13
+name: Publish Qideng Paper 26.3 qd14
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '1235e3eb589756d875633228d5c9b7de34006ed0'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '80c0e6a64f1a511e980bf3cc9b4cb83c3d202441'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 1235e3eb589756d875633228d5c9b7de34006ed0
+          ref: 80c0e6a64f1a511e980bf3cc9b4cb83c3d202441
           persist-credentials: false
           sparse-checkout: paper/qideng/cloud/release
       - name: Check the five fixed archives before publishing
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          unzip -tq qideng-paper-26.3-qd13.zip
+          unzip -tq qideng-paper-26.3-qd14.zip
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
           unzip -tq qideng-lookbook-26.3.zip
@@ -36,10 +36,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd13 \
+          gh release create qideng-paper-26.3-qd14 \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd13 开发预发布" \
-            --notes "千灯纪 · 栖灯云城 qd13。修正本机托管玩家首登、会合和靠近原店主时的身份核对。附可选 Cortico World 0.1.5，保持在 Paper 插件目录外，默认不绑定账号。已有 qd12 的服务器可仅更新托管端，其余玩家玩法和 40 位居民均保留。全员个人记忆、普通交易与两套框架已在隔离服复测。普通客户端无需安装托管工具。语音与立体衣装自愿启用。详见[发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/1235e3eb589756d875633228d5c9b7de34006ed0/paper/qideng/cloud/release)和[复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/1235e3eb589756d875633228d5c9b7de34006ed0/paper/qideng/reports/QD13.md)。" \
-            qideng-paper-26.3-qd13.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd14 开发预发布" \
+            --notes "千灯纪 · 栖灯云城 qd14。看着居民说话或打字，也可先叫名字。双手空着按潜行与交换副手键进入居民簿。每日编剧独立更新 40 位居民的目标与近况，脚本处理街坊日常。附 111 套本机音色的路由与校验表，私有声音编码与模型不分发。语音需本人同意。含可选 Cortico World 0.1.5，默认无托管账号。详见[发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/80c0e6a64f1a511e980bf3cc9b4cb83c3d202441/paper/qideng/cloud/release)与[复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/80c0e6a64f1a511e980bf3cc9b4cb83c3d202441/paper/qideng/reports/QD14.md)。" \
+            qideng-paper-26.3-qd14.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS
