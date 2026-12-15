@@ -154,6 +154,12 @@ export function renderFoodReserveReadout(
     + '仅计已同步的随身物品，未计仓库或食物原料；当前不饿不表示已有储备。';
 }
 
+/** Only an ordinary meal is a substitute for a previously unconfirmed one. */
+export function isRoutineFoodStack(stack: FoodStack, foods: Record<string, FoodValue | undefined>): boolean {
+  return stack.count > 0 && (foods[stack.name]?.foodPoints ?? 0) > 0
+    && !RISKY_FOODS.has(stack.name) && !SPECIAL_FOODS.has(stack.name);
+}
+
 /** Keep hunger above the natural regeneration threshold without spending combat supplies. */
 export function chooseRoutineFood(
   hunger: number,
@@ -163,9 +169,7 @@ export function chooseRoutineFood(
   if (!Number.isFinite(hunger) || hunger > 16 || hunger < 0) return null;
   const missing = 20 - hunger;
   const available = new Set(stacks.filter(stack => stack.count > 0 && foods[stack.name]?.foodPoints).map(stack => stack.name));
-  const choices = stacks.filter((stack) => stack.count > 0 && foods[stack.name]?.foodPoints
-    && !RISKY_FOODS.has(stack.name)
-    && !SPECIAL_FOODS.has(stack.name)
+  const choices = stacks.filter((stack) => isRoutineFoodStack(stack, foods)
     // Do not waste raw ingredients to save a few overflow points while their cooked food is available.
     && !(FOOD_COOKING[stack.name] && available.has(FOOD_COOKING[stack.name])));
   choices.sort((a, b) => {

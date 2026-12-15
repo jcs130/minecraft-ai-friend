@@ -154,7 +154,7 @@ export function createTurnPoll(sha256: (data:string) => string) {
       || (args.detail ?? 'summary')!=='summary' || args.cursor!=null) return;
     const data=object(reply.data), anchor=data?.query_anchor;
     if (!data || (data.detail ?? 'summary')!=='summary' || data.next_safe_read!=null || data.next_cursor!=null
-      || !['complete','partial','unchanged','throttled','ok'].includes(String(data.status))
+      || !['complete','partial','unchanged','throttled','reused','ok'].includes(String(data.status))
       || !Array.isArray(anchor) || anchor.length!==3 || !anchor.every(Number.isSafeInteger)) return;
     return observationKey(run, scope, {...args, detail:'summary'}, anchor);
   }
@@ -249,6 +249,15 @@ export class ObservationDisclosure {
     }
     const key=JSON.stringify([scope,anchor]);
     if (key!==this.key) { this.samples=[]; this.until=0; this.key=key; }
+    // The engine has already sampled the moving scene. Offer actions on the
+    // next request without claiming an unchanged read or hiding a continuation.
+    if (data.summaryPoll==='active_combat' && data.mode==='summary' && data.changed===true
+        && (data.status==='complete'||data.status==='partial') && data.next_safe_read==null
+        && data.next_cursor==null && object(data.readout)?.continuationAvailable!==true
+        && Object.keys(args).every(k=>(k==='mode'||k==='detail') && args[k]==='summary')) {
+      this.samples=[]; this.until=now+1500;
+      return false;
+    }
     const repeated=data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status));
     this.samples=this.samples.filter(s=>now>=s.at && now-s.at<=30000).slice(-15);
     this.samples.push({at:now,same:repeated});

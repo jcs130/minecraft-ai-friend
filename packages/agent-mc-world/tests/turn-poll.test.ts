@@ -63,6 +63,7 @@ test('summary hints follow observed world, parameters and anchor, not field orde
   const data={status:'complete',query_anchor:[-871,62,388],visible:2};
   const key=repeatReadKey('r','mc_observe',{b:1,a:2},{data},scope)!;
   assert.equal(key.length,64);
+  assert.equal(key,repeatReadKey('r','mc_observe',{a:2,b:1},{data:{...data,status:'reused',changed:false}},scope));
   assert.equal(key,repeatReadKey('r','mc_observe',{a:2,b:1,detail:'summary'},{data:{...data,visible:3,status:'throttled'}},scope));
   assert.notEqual(key,repeatReadKey('r','mc_observe',{a:3,b:1},{data},scope));
   assert.notEqual(key,repeatReadKey('r','mc_observe',{a:2,b:1},{data},{...scope,world:'other'}));
@@ -198,4 +199,19 @@ test('pending work cannot be subscribed without a fresh correlated event source'
   for(const missing of [{emitsTerminalEvent:false},{id:''},{stepIndex:-1},{run:''},
     {observedAt:0},{observedAt:6002},{scope:{scope:'b'}},{travel:{destination:[1,NaN]}}])
     assert.equal(read(missing),undefined);
+});
+
+test('a combat burst rotates only the next brief disclosure, without claiming unchanged results',()=>{
+  const g=new ObservationDisclosure();
+  const sample={summaryPoll:'active_combat',query_anchor:[1,2,3],status:'complete',mode:'summary',changed:true};
+  const take=(patch={},args={mode:'summary'})=>g.record(g.epoch,'s',args,{...sample,...patch},5000);
+  assert.equal(take(),false);
+  assert.equal(g.available(6100),false);
+  assert.equal(g.available(6500),true);
+  g.reset();
+  for(const patch of [{next_safe_read:{}},{readout:{continuationAvailable:true}},{summaryPoll:null},{status:'blocked'}]){
+    take(patch);assert.equal(g.available(5100),true);
+  }
+  take({},{mode:'sites'});assert.equal(g.available(5100),true);
+  take();g.reset();assert.equal(g.available(5001),true);
 });
