@@ -1,7 +1,7 @@
 import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CombatSession } from '../core/combat.ts';
-import { automaticMealStep, routineMeal } from '../core/auto-meal.ts';
+import { automaticMealStep, pauseAutomaticMeal, routineMeal } from '../core/auto-meal.ts';
 import { consumeHeldFood } from '../core/skills-craft.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -89,6 +89,87 @@ it('changes food promptly in an emergency and shares native rejection evidence w
   await vi.advanceTimersByTimeAsync(100);
   expect(r.consume).toHaveBeenCalledTimes(2);
   expect(r.bot.heldItem?.name).toBe('bread');
+});
+
+it('keeps the same unconfirmed cod behind fresh food after another meal and later hunger loss', async () => {
+  const r = rig(16);
+  r.cod.count = 1;
+  Object.assign(r.cod, { customName: 'Eel' });
+  r.bag.push(r.stack('cooked_beef', 2));
+  expect(routineMeal(r.bot)).toBe('cod'); // Lower overflow would normally win.
+  r.tick();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(r.consume).toHaveBeenCalledTimes(1);
+  expect(routineMeal(r.bot)).toBe('cooked_beef');
+  r.bot.food = 20;
+  r.observe();
+  for (const hunger of [16, 15]) {
+    r.bot.food = hunger;
+    r.observe();
+    expect(routineMeal(r.bot)).toBe('cooked_beef');
+  }
+  vi.setSystemTime(Date.now() + 31_000);
+  r.tick();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(r.bot.heldItem?.name).toBe('cooked_beef');
+  expect(r.consume).toHaveBeenCalledTimes(2);
+});
+
+it('shares fallback priority with combat and preserves an emergency when no fresh safe meal remains', () => {
+  const r = rig(16);
+  const combat = Object.create(CombatSession.prototype) as { combatFood(bot: Bot): { name: string } | null };
+  const steak = r.stack('cooked_beef');
+  r.bag.push(steak, r.stack('pufferfish'), r.stack('rotten_flesh'));
+  pauseAutomaticMeal(r.bot, steak.name);
+  r.bot.food = 6;
+  expect(combat.combatFood(r.bot)?.name).toBe('cod');
+  expect(routineMeal(r.bot)).toBe('cod');
+  r.cod.count = 0;
+  expect(combat.combatFood(r.bot)?.name).toBe('cooked_beef');
+  expect(routineMeal(r.bot)).toBe('cooked_beef');
+  pauseAutomaticMeal(r.bot, steak.name);
+  expect(routineMeal(r.bot)).toBe('rotten_flesh');
+});
+
+it('does not treat ordinary food as a substitute for low-health combat supplies', () => {
+  const r = rig(16);
+  const combat = Object.create(CombatSession.prototype) as { combatFood(bot: Bot): { name: string } | null };
+  r.bot.health = 5;
+  r.bag.push(r.stack('golden_apple'));
+  pauseAutomaticMeal(r.bot, 'golden_apple');
+  expect(combat.combatFood(r.bot)?.name).toBe('cod');
+  r.bot.food = 20;
+  expect(combat.combatFood(r.bot)?.name).toBe('golden_apple');
+});
+
+it('distinguishes a replacement variant from splitting or moving an unchanged stack into the offhand', () => {
+  const r = rig(15);
+  const custom = { components: [{ type: 'custom_name', data: 'Eel' }] };
+  Object.assign(r.cod, custom);
+  r.bag.push(r.stack('cooked_beef'));
+  pauseAutomaticMeal(r.bot, 'cod');
+  r.cod.count = 1;
+  r.bot.inventory.slots[45] = { ...r.stack('cod'), ...custom } as never;
+  r.bot.food = 16;
+  expect(routineMeal(r.bot)).toBe('cooked_beef');
+  r.bot.inventory.slots[45] = null;
+  r.bag[0] = r.stack('cod', 2);
+  expect(routineMeal(r.bot)).toBe('cod');
+});
+
+it('restores ordinary priority after a confirmed explicit meal even if the stock is replenished', async () => {
+  const r = rig(16);
+  r.bag.push(r.stack('cooked_beef'));
+  pauseAutomaticMeal(r.bot, 'cod');
+  r.bot.food = 15;
+  expect(routineMeal(r.bot)).toBe('cooked_beef');
+  r.consume.mockImplementationOnce(async () => { r.cod.count--; r.bot.food += 2; });
+  expect(r.exec.submitDetailed([{ skill: 'eat', item: 'cod' }], 'append').accepted).toBe(true);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(r.bot.food).toBe(17);
+  r.cod.count++;
+  r.bot.food = 15;
+  expect(routineMeal(r.bot)).toBe('cod');
 });
 
 it('does not turn an uncorroborated lost item into permission to consume the remainder', async () => {

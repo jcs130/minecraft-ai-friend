@@ -16,6 +16,37 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+import {CombatSummaryCadence} from '../core/observe-reuse.ts';
+
+it('rotates only rapid combat summaries, with immediate damage, hazard and time resets',()=>{
+  const c=new CombatSummaryCadence();
+  for(const [i,h] of [20,20,20,14,14,14,14].entries())expect(c.record(i*900,h,true)).toBe(false);
+  expect(c.record(6400,14,true)).toBe(true);
+  for(const [i,h] of [14,14,14,14,14,14,14,10].entries())expect(c.record(8000+i*500,h,i!==3)).toBe(false);
+  for(let i=0;i<10;i++)expect(c.record(14000+i*3000,20,true)).toBe(false);
+});
+
+it('keeps changed summaries and explicit reads available when combat shifts the anchor',async()=>{
+  const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  const ctx={role:'main',log:r.host.log};
+  (world as any).combat={active:true};
+  r.bot.health=20;
+  const sample=async(i:number,args:Record<string,string>={})=>{
+    r.bot.entity.position=new Vec3(i*3,64,0);
+    return await tool.handler({mode:'summary',...args},ctx) as any;
+  };
+  for(let i=0;i<3;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
+  const fourth=await sample(3);
+  expect(fourth.data).toMatchObject({summaryPoll:'active_combat',changed:true,query_anchor:[9,64,0]});
+  expect(fourth.data.readout).toEqual(fourth.meta.observation);
+  expect(JSON.parse(fourth.text).note).toContain('自动战斗');
+  for(let i=4;i<7;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
+  expect((await sample(7,{detail:'full'})).data.summaryPoll).toBeUndefined();
+  expect((await sample(8)).data.summaryPoll).toBeUndefined();
+  (world as any).combat=undefined;
+  for(let i=9;i<14;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
+});
+
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'mc-obs-mem-gate-'));
   dirs.push(dir);

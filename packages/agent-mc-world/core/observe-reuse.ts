@@ -5,6 +5,26 @@
 
 import { createHash } from 'node:crypto';
 
+// A moving fight generates new anchors and revisions. Count polling cadence,
+// never pretend fresh observations are identical or a pending action.
+export class CombatSummaryCadence {
+  private samples: number[] = [];
+  private health = 0;
+  reset() { this.samples = []; this.health = 0; }
+  record(now: number, health: number, eligible: boolean): boolean {
+    if (!eligible || !Number.isFinite(health) || health <= 10 || health < this.health) {
+      this.reset();
+      return false;
+    }
+    this.health = health;
+    this.samples = this.samples.filter(t => now >= t && now - t <= 6500);
+    this.samples.push(now);
+    if (this.samples.length < 4) return false;
+    this.samples = [];
+    return true;
+  }
+}
+
 type Bounds = [number, number, number, number, number, number];
 
 export interface ObserveHistoryEntry {

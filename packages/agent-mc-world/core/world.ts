@@ -235,7 +235,7 @@ import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
   buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
-  WaterPollWindow, type ObserveHistoryEntry,
+  CombatSummaryCadence, WaterPollWindow, type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
@@ -1906,6 +1906,7 @@ export class MinecraftWorld implements World {
     lastFullObservedAtMs?: number;
     fullRepeatCount?: number;
   }>();
+  private readonly combatSummaryCadence = new CombatSummaryCadence();
   private readonly waterPollWindow = new WaterPollWindow();
   private readonly recentObserveHistory: ObserveHistoryEntry[] = [];
   /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
@@ -5315,7 +5316,20 @@ export class MinecraftWorld implements World {
       mc_do: async (args, ctx) => this.enqueueTool('mc_do', args, (raw) => parseSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller, ctx),
       mc_observe: async (args, ctx) => {
         ctx.signal?.throwIfAborted();
+        const plainSummary = (args.mode ?? 'summary') === 'summary' && (args.detail ?? 'summary') === 'summary'
+          && Object.keys(args).every(k => k === 'mode' || k === 'detail');
+        if (!plainSummary) this.combatSummaryCadence.reset();
+        let rotateSummary = false;
         const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>) => {
+          if (rotateSummary && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
+              && (data.status === 'partial' || data.status === 'complete')) {
+            // Advice for tool discovery only. Preserve all facts and SDK reads.
+            const display = { ...(textData ?? data), note: '自动战斗中，已连续扫描。按最新读数应对危险，否则结束本轮等战况变化。' };
+            if (JSON.stringify(display).length <= SPATIAL_TOOL_TEXT_CAP) {
+              textData = display;
+              data = { ...data, summaryPoll: 'active_combat' };
+            }
+          }
           const text = JSON.stringify(textData ?? data);
           if (text.length <= SPATIAL_TOOL_TEXT_CAP) return { text, data, ...(failed ? { failed: true } : {}),
             ...(observation === undefined ? {} : { meta: { observation } }) };
@@ -5395,6 +5409,7 @@ export class MinecraftWorld implements World {
             this.recentObserveHistory.length = 0;
             this.resetObserveCounters();
             this.waterPollWindow.reset();
+            this.combatSummaryCadence.reset();
             this.observeScope = scope;
           }
           const hasCursor = 'cursor' in query && typeof (query as { cursor?: unknown }).cursor === 'string';
@@ -5458,6 +5473,11 @@ export class MinecraftWorld implements World {
               });
             }
           }
+          rotateSummary = this.combatSummaryCadence.record(nowMs, bot.health, Boolean(
+            plainSummary && parsed.mode === 'summary' && this.combat?.active && !this.reflexes?.environmentOwnerKind
+            && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
+            && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
+          ));
           const withinFullBurst = detail === 'full' && !hasCursor
             && unchanged
             && previous?.lastFullObservedAtMs !== undefined
@@ -5630,7 +5650,7 @@ export class MinecraftWorld implements World {
             ...(next ? { next_safe_read: next } : {}),
             note: activeSubmap
               ? `刚才对周围的环视印象仍有效（距原处 ${activeSubmap.horizontalDist.toFixed(1)} 格），直接结合印象行动，勿反复扫体素。`
-              : !next && this.consecutiveObserveCount >= 5
+              : unchanged && !next && this.consecutiveObserveCount >= 5
                 ? '已连续观察多次，无变化；场景未变时可直接行动或结束本轮。'
                 : '仅摘要；明细传 detail:"full"。',
           };
