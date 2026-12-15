@@ -99,6 +99,9 @@ final class AgentChannel implements PluginMessageListener, Listener {
             }
             boolean available=nearby.enabled(p);
             facts.put("nearbyChat",available);
+            boolean questions=partners!=null && partners.enabled && role.personalCompanion() && Partners.eligible(p);
+            facts.put("canConsultCompanion",questions);
+            if(questions && op.equals("listen"))facts.put("companion",partners.view(p));
             if(!available)view.events.removeIf(e->e.get("type").equals("nearby_chat"));
             row.put("facts",facts);
             row.put("events",List.copyOf(view.events));
@@ -127,10 +130,40 @@ final class AgentChannel implements PluginMessageListener, Listener {
         }
         p.sendPluginMessage(plugin,CHANNEL,raw);
     }
-    void reply(Player p,LivingEntity body,String actor,long generation,String line,String intent,boolean queued){
-        if(partners!=null&&partners.generation(p,body)==generation)
-            record(p,"partner_reply",false,Map.of("uuid",body.getUniqueId(),"actorId",actor,
-                "bodyGeneration",generation,"intent",intent,"text",line,"voiceQueued",queued));
+    void reply(Player p,LivingEntity body,String actor,long generation,String line,String intent,
+               boolean queued,String operationId){
+        if(partners==null||partners.generation(p,body)!=generation)return;
+        var detail=new LinkedHashMap<String,Object>();
+        detail.put("uuid",body.getUniqueId());detail.put("actorId",actor);
+        detail.put("bodyGeneration",generation);detail.put("intent",intent);
+        detail.put("text",line);detail.put("voiceQueued",queued);
+        if(operationId!=null)detail.put("operationId",operationId);
+        record(p,"partner_reply",false,detail);
+    }
+
+    // An ordinary authenticated command, with no authority to create, recall,
+    // enable or grant consent. A previous generation must never answer.
+    void consult(Player p,String[] a)throws java.sql.SQLException {
+        var watch=watches.get(p.getUniqueId());
+        var seat=seats.seat(p);
+        if(partners==null || !partners.enabled || !Partners.eligible(p) || watch==null || seat==null
+                || !seat.offer().role().personalCompanion() || watch.generation!=seat.generation()
+                || !p.getWorld().getUID().equals(watch.world) || !a[5].matches("[A-Za-z0-9_-]{8,48}")
+                || !a[1].matches("buddy_[a-f0-9]{32}") || !a[4].matches("[a-z]{3,10}"))return;
+        PartnerPolicy.Intent intent;
+        UUID body;
+        long gen;
+        try{
+            intent=PartnerPolicy.Intent.valueOf(a[4].toUpperCase(Locale.ROOT));
+            body=UUID.fromString(a[2]);gen=Long.parseLong(a[3]);
+        }catch(IllegalArgumentException invalid){return;}
+        if(gen<1 || intent==PartnerPolicy.Intent.NONE || !body.toString().equals(a[2]))return;
+        var s=partners.onboardSeat(p);
+        if(s!=null && s.profile!=null && s.profile.actor().equals(a[1]) && s.body!=null
+                && s.body.getUniqueId().equals(body) && partners.generation(p,s.body)==gen
+                && partners.answer(s,intent,a[5]))return;
+        // Return no profile or coordinates on failure, even to other hosted players.
+        record(p,"partner_reply",true,Map.of("operationId",a[5],"intent",a[4]));
     }
     void record(Player p,String type,boolean cancelled,Map<String,Object> detail){
         var view=watches.get(p.getUniqueId());

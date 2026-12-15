@@ -15,7 +15,7 @@ def run(lab,seat,social=False):
     entry=Path(os.environ["QIDENG_TS_LAUNCH"]).resolve()
     framework=Path(os.environ["QIDENG_FRAMEWORK"]).resolve()
     node=os.environ["QIDENG_NODE"]
-    with lab.run(),synthetic(lab,seat) as profile:
+    with lab.run(),synthetic(lab,seat,companion=not social) as profile:
         if social:
             from nearby import Neighbor,move
             guest=Neighbor(lab,"QdOther").start()
@@ -113,6 +113,8 @@ if __name__=="__main__":
         lab,seat=environment(options())
     else:
         lab,seat=prepare_run(options())
+        conf=lab.home/"plugins/QidengAgents/config.yml"
+        conf.write_text(conf.read_text("ascii").replace("account: QdCity","account: QdCity\n    personal-companion: true"),"ascii")
     try:
         run(lab,seat,social)
     finally:

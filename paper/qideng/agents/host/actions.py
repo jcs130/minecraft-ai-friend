@@ -124,7 +124,7 @@ def local_line(name,text,ref):
 
 class Actions:
     actions=("observe","inventory","move","follow","look","equip","place","mine","eat",
-             "interact","attack","talk","stop","respawn","hotbar","open","close","transfer","craft","trade","greet","say")
+             "interact","attack","talk","stop","respawn","hotbar","open","close","transfer","craft","trade","greet","say","consult")
 
     def __init__(self,wire):
         self.wire=wire
@@ -190,6 +190,8 @@ class Actions:
             return Screen(self,t,row).run()
         if f["menu"]!="CRAFTING" or self.wire.window or f.get("crafting"):
             fail("menu_open")
+        if action=="consult":
+            return self.consult(t,row,target,args)
         if action=="say":
             return self.say(t,row,target,args)
         if action=="move":
@@ -228,6 +230,40 @@ class Actions:
         if action in ("attack","interact","talk","greet"):
             return self.entity(t,row,action,target,args)
         fail("unsupported_action")
+
+    def consult(self,t,row,target,args):
+        """One finite prompt, for the same personal body, through normal command permission."""
+        schema(target,"uuid","generation","companionId")
+        schema(args,"topic")
+        facts=row["facts"]
+        if facts.get("canConsultCompanion") is not True:
+            fail("companion_questions_disabled")
+        body=facts.get("companion")
+        uid=target["uuid"]
+        generation=target["generation"]
+        actor=target["companionId"]
+        if (not isinstance(body,dict) or body.get("state")!="present"
+                or not message_id(uid) or uid!=body.get("bodyUuid")
+                or type(generation) is not int or not 0<generation<=9007199254740991
+                or type(body.get("generation")) is not int or generation!=body["generation"]
+                or not isinstance(actor,str) or not re.fullmatch(r"buddy_[a-f0-9]{32}",actor)
+                or actor!=body.get("actorId")):
+            fail("companion_not_current")
+        if math.dist(body["position"],facts["position"])>8:
+            fail("out_of_reach")
+        topic=args["topic"]
+        if topic not in ("hello","work","care","direction","health","safety","food","teach","memory"):
+            fail("unknown_topic")
+        rid=t.request["requestId"]
+        self._send(t,7,string(f"partner consult {actor} {uid} {generation} {topic} {rid}"))
+        end,e=self.await_event(t,row["sequence"],"partner_reply",2,operationId=rid,intent=topic)
+        if (e.get("uuid")!=uid or e.get("actorId")!=actor or e.get("cancelled") is not False
+                or type(e.get("bodyGeneration")) is not int or e["bodyGeneration"]!=generation
+                or not isinstance(e.get("text"),str) or not 0<len(e["text"].strip())<=96
+                or type(e.get("occurredAt")) is not int or not row["sampledAt"]<=e["occurredAt"]<=end["sampledAt"]
+                or type(e.get("voiceQueued")) is not bool):
+            raise Outcome("unknown","companion_receipt_mismatch")
+        return mark(end,event=compact_event(e),answered=True)
 
     def say(self,t,row,target,args):
         schema(target,"uuid")

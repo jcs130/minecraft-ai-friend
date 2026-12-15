@@ -39,3 +39,11 @@
 - `agents/it/outing.py --local-model` 仅两个回环合成玩家。17 时 46 分，现有本机模型选择北行和接受邀请，邀请和回复的两端消息编号相同。实走 3 步、跟随 5 步，最终相距 1.41 格。达到对话上限后未继续发话，无悬而未决的动作。
 - `agents/it/partner.py` 重新核对随行、拜师、照护至 13 点生命、暂停撤销和重连。成长账本只记一次。19 插件 `society/it/merchant.py` 在三镇各付一枚绿宝石、各一次交易事件，同一店主在观察者与交易侧实体 ID 一致，停服后 15 间店铺与主人一一对应。
 - 协作者曾观察到两位访客同时下线即停服时 HuskHomes 保存出现一次 SQLite 忙。另有一次传往新区域后立即停服，Paper 世界装饰在异步线程触发 POI 错误。此轮本分支未重现。保留观察，测试用分步离开、确认人数与存盘完成，不据此变更内核和第三方插件。
+
+## 0.1.3 · 伙伴现场问答
+
+2026-12-15 从协作者 `1863f96888cfb1605631a6a7bb9dff6a33fd05ff`（父 `b11d697e`）接收 `agents/`，本分支逐文件比对一致。重建插件 SHA-256 为 `265e24e95fdad64907bf8c26cd347e8bb096690eeb3a3c2b0f336500efa3b5fd`。Cortico 可选包 `cortico-world-qideng-0.1.3.tgz` 为 `4f06dc0fa5c9e33870185402c051501e048d31ebcfdce75c6340f155de036af4`。正式服保持 `hosted: {}`。普通玩家仍然从 `/partner` 手动邀请。经单独绑定的托管角色也须逐个开启 `personal-companion`，只可以向本人已邀请、身边当前一代的伙伴提问，不能自动邀请、同意照护或开声音。
+
+- 从 `paper/qideng` 运行 `python -B agents/assemble.py --cache .lab`、`python -B -m unittest discover -s agents/tests` 和 `python -B agents/verify_recipes.py --cache .lab`。40 项单测及 40 个原版配方通过。
+- `agents/it/consult.py`、`partner.py`、`nearby.py` 分别带 `--accept-eula --cache .lab`。Paper #277 的普通测试号在认证前无控制权。原操作号只读回查时没有第二条回复，回执不含私聊正文。跨主人、旧实体、暂停后调用均被拒绝。跟随传送换代，解除暂停和重连保留角色身份。照护只在显式同意后生效，生命值恢复到 13，成长只记一次。点名其他玩家时伙伴不抢话，离场后不得继续旁听或发送。
+- 按 [CORTICO.md](../agents/CORTICO.md) 分别在官方和 jcs130 两套 0.2.21 框架运行 `verify_world.py --bundle … --accept-eula` 和带 `--social` 的版本。四次均完成逐文件验包和真实客户端往返。提问只产生一个外部事件，回复不会唤醒自身，停止后访客仍在线。此次没有修改两套框架或迁入真实账号。

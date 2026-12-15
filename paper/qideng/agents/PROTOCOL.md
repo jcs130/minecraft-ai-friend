@@ -119,3 +119,26 @@ sample 仅在空闲时返回 `type=snapshot`，不能代替收据。看向或寻
 - 正常 `submit` 中指定 `action="say"`，`target={"uuid":"对方实际 UUID"}` 和 `args={"text":"好，一起去看桥。","replyTo":"原消息 UUID"}`。主动招呼时 replyTo 使用空字符串。文字至多 80 字，不带账号前缀，不能含命令、密钥、链接或二次点名。接收者须仍在当前可见场景。
 - 发话分两步。宿主向当前登录的插件通道登记摘要与 operationId，3 秒内发送一条真实普通聊天，服务器再次核对原听众、代次、世界和摘要。插件收据本身不代发消息。成功的 `evidence.event` 为 chat_sent，含 operationId、listenerUuid、messageId、scope、replyTo。首发 depth=0，回应按原号逐轮加一。深度 2 只旁收不再唤醒。每条同源回复只允许一次，发话后 4 秒内不回复、15 秒内不主动问候。
 - 每个角色保持独立登录和收据。两边都是托管玩家时，发话方 chat_sent 和收件人 nearby_chat 共享同一 messageId。共享消息标识不授予读别人收据的权限。未核实发送结果，仍需按原 requestId 对账。
+
+## 伙伴问答
+
+服务器、宿主和 World 都要使用 0.1.3 或更高的兼容版本。服务端 `hosted.<actor>.personal-companion` 默认关闭。开放只允许询问。普通玩家侧仍由本人邀请、暂停、召回、学习、开关声音和同意照护。
+
+1. 本人观察需有 `facts.canConsultCompanion=true`、`facts.companion.state="present"`。角色 ID、当前身体、正数代次分别取 actorId、bodyUuid、generation。可见性用当前世界和原实体判断，服务端在发话时复核同一代次、双方视线和 8 格距离。
+2. 使用原操作信封，action 为 `consult`。以下只列动作部分，身份为合成样例。
+
+```json
+{
+  "action": "consult",
+  "target": {
+    "companionId": "buddy_1234567890abcdef1234567890abcdef",
+    "uuid": "10d472fb-6012-4758-a430-864895bb2ca2",
+    "generation": 2
+  },
+  "args": {"topic": "safety"}
+}
+```
+
+3. 话题限 `hello`、`work`、`care`、`direction`、`health`、`safety`、`food`、`teach`、`memory`。宿主通过当前普通玩家身份提交，不能指定回复、声音参数或代办账号。
+4. 仅本人的 `partner_reply` 事件中，operationId 对应请求号，intent 对应话题，actorId、uuid、bodyGeneration 分别对应原伙伴、身体和代次。occurredAt 是服务端毫秒时间戳。cancelled 为真时不披露原伙伴信息和台词。voiceQueued 只代表声音排队。服务端不向他人转发。
+5. 宿主校验回执后只给动作结果、证据和原操作号，正文只送到本人的外部事件。失败或丢包时按原 ID 核对，不能因为没听到声音再次派单。

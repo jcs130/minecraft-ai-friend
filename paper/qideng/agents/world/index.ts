@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import type { World, WorldHost, ToolDef, ToolOutcome, ToolCallContext, RunPhase } from 'cortico/core/types.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
-import { Seat, hash, shortId, preflight, type Config, type Scene, type Row, type Receipt } from './seat.ts';
+import { Seat, record, hash, shortId, preflight, type Config, type Scene, type Row, type Receipt } from './seat.ts';
 import { Continuity, visible } from './continuity.ts';
 import { directed } from './nearby.ts';
 import { splitAction, tools } from './tools.ts';
@@ -44,8 +44,9 @@ class PlayerWorld implements World {
     await host.pushEvent({type:'qideng.'+type,source:this.id,origin:'internal',senderKey:this.id,
       ts:nowIso(this.timezone),text:JSON.stringify(data)},{trigger:wake?'flush':'piggyback'});
   }
-  private async external(s:Scene){
-    if(!this.host||s.leaseId!==this.seat?.binding?.leaseId)return;
+  private async external(s:Scene,expectedSeq?:unknown):Promise<boolean>{
+    let delivered=false;
+    if(!this.host||s.leaseId!==this.seat?.binding?.leaseId)return false;
     for(const e of s.events){
       if(!Number.isSafeInteger(e.seq)||Number(e.seq)<=this.lastEvent||Number(e.seq)>=s.sequence)continue;
       this.lastEvent=Number(e.seq);
@@ -56,7 +57,7 @@ class PlayerWorld implements World {
         await this.host.pushEvent({type:'qideng.nearby',origin:'external',ts:nowIso(this.timezone),
             source:this.id,senderKey:heard.senderKey,text:heard.text,meta:heard.meta},
             {trigger:wake?'debounce':'piggyback'}).catch(()=>{});
-        if(!this.host||s.leaseId!==this.seat?.binding?.leaseId)return;
+        if(!this.host||s.leaseId!==this.seat?.binding?.leaseId)return delivered;
         if(wake)this.nextListen=Date.now()+2000;
         continue;
       }
@@ -66,15 +67,27 @@ class PlayerWorld implements World {
         ||Date.now()-Number(e.occurredAt)>30000||!Number.isSafeInteger(e.bodyGeneration)
         ||Number(e.bodyGeneration)<=0) continue;
       // This speech is external, regardless of whether another agent or an authored line produced it.
-      const speaking=String(e.characterId??e.actorId??'');
+      const companion=e.type==='partner_reply';
+      const speaking=String(companion?e.actorId??'':e.characterId??'');
       if(!/^[A-Za-z0-9_-]{2,48}$/.test(speaking))continue;
-      await this.host.pushEvent({type:'qideng.conversation',origin:'external',ts:nowIso(this.timezone),source:this.id,
-        senderKey:'resident/'+speaking, text:e.text, meta:{characterId:speaking,bodyUuid:e.uuid,generation:e.bodyGeneration,
+      if(companion) {
+        const partner=s.facts.companion;
+        if(s.facts.canConsultCompanion!==true||!record(partner)||partner.state!=='present'
+            || partner.actorId!==speaking||partner.generation!==e.bodyGeneration||partner.bodyUuid!==e.uuid
+            || !/^buddy_[a-f0-9]{32}$/.test(speaking))continue;
+      }
+      const accepted=await this.host.pushEvent({type:'qideng.conversation',origin:'external',ts:nowIso(this.timezone),source:this.id,
+        senderKey:(companion?'companion/':'resident/')+speaking, text:e.text,
+        meta:{...(companion?{speakerKind:'companion',companionId:speaking}:{speakerKind:'resident',characterId:speaking}),
+          bodyUuid:e.uuid,generation:e.bodyGeneration,
           eventId:hash([s.bootId,s.actorId,s.generation,e.seq]),scope:'self',worldKey:s.worldKey,
           occurredAt:e.occurredAt,operationId:e.operationId,topic:e.topic??e.intent}},
-          {trigger:this.cfg.continuous&&!this.core.muted?'debounce':'piggyback'}).catch(()=>{});
-      if(!this.host||s.leaseId!==this.seat?.binding?.leaseId)return;
+          // A reply to our own question cannot start another conversation on its own.
+          {trigger:!companion&&this.cfg.continuous&&!this.core.muted&&!this.core.blocked.length?'debounce':'piggyback'}).then(()=>true,()=>false);
+      if(accepted&&e.seq===expectedSeq)delivered=true;
+      if(!this.host||s.leaseId!==this.seat?.binding?.leaseId)return delivered;
     }
+    return delivered;
   }
   async start(host:WorldHost){
     if(this.seat)throw Error('Already attached');
@@ -208,14 +221,18 @@ class PlayerWorld implements World {
       const feedback=core.result(r);
       if(r.status==='completed'&&!r.replayed&&['move','follow','place','mine','eat','respawn','craft','transfer','trade'].includes(verb)
            &&(Number(r.evidence.steps)>0||!['move','follow'].includes(verb)))this.notice=false;
-      if(verb==='talk'&&r.status==='completed'){
+      if((verb==='talk'||verb==='consult')&&r.status==='completed'&&!r.replayed){
         const spoken=await seat.sample().catch(()=>undefined);
         const event=spoken && spoken.worldUuid===view.row.worldUuid && spoken.worldKey===view.row.worldKey ?
-          spoken.events.find(e=>e.type==='resident_reply' && e.operationId===id &&
-            e.uuid===action.target.uuid && e.bodyGeneration===action.target.generation && e.topic===action.args.topic):undefined;
+          spoken.events.find(e=>(verb==='talk'?e.type==='resident_reply'&&e.topic===action.args.topic:
+            e.type==='partner_reply'&&e.actorId===action.target.companionId&&e.intent===action.args.topic)
+            && e.cancelled===false && e.operationId===id &&
+            e.uuid===action.target.uuid && e.bodyGeneration===action.target.generation):undefined;
         if(event&&spoken){
-          await this.external(spoken);
-          return output(r,feedback,{externalSpeechEvent:true});
+          // The original action can be verified even if the host rejected the external
+          // event. Do not reissue the question and do not claim delivery in that case.
+          const delivered=await this.external(spoken,event.seq).catch(()=>false);
+          return output(r,feedback,{externalSpeechEvent:delivered});
         }
       }
       if(verb==='greet' && r.status==='completed'&&!r.replayed && r.evidence.heard===true){
@@ -245,7 +262,7 @@ const paper:WorldDefinition<Config>={
     tools:describeTools(tools,Object.fromEntries(tools.map(t=>[t.name,t.description]))),
     events:[
       {type:'qideng.nearby',description:'已认证的玩家在附近频道明确叫到本角色。正文来自外部。'},
-      {type:'qideng.conversation',description:'本角色亲耳听到的外部居民回答。'},
+      {type:'qideng.conversation',description:'当前连接收到的居民或本人伙伴回答。伙伴的答复不会单独唤醒。'},
       {type:'qideng.ready',description:'当前本地普通玩家已认证。'},
       {type:'qideng.offline',description:'身体已离线，没有自动重连。'},
       {type:'qideng.receipt',description:'原请求状态或核对上限。'},

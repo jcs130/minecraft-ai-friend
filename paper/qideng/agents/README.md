@@ -22,6 +22,7 @@ python -B -m unittest discover -s agents/tests
 python -B agents/it/replay.py --accept-eula --cache .lab
 python -B agents/it/process_player.py --accept-eula --cache .lab
 python -B agents/it/partner.py --accept-eula --cache .lab
+python -B agents/it/consult.py --accept-eula --cache .lab
 python -B agents/it/lifecycle.py --accept-eula --cache .lab
 python -B agents/it/survival.py --accept-eula --cache .lab
 python -B agents/verify_recipes.py --cache .lab
@@ -42,6 +43,8 @@ python -B agents/it/outing.py --accept-eula --cache .lab
 在附近频道点名或近处看向伙伴提问，或用 `/partner ask work`、`/partner ask safety`。在现有聊天最终通过后才响应，排除全城喊话、命令、被取消的内容与歧义目标。提示读取现场的视线、敌对目标、时间、生命、食物、装备和职业，不以历史聊天猜库存。个人回答只给本人。连接 SVC 后仍须 `/qdvoice on`，关掉可用 `/qdvoice off`。是否实际收听以客户端收帧为准。
 
 与登记药师互相可见、伙伴离药师不超过 3 格时点拜师。再点同意照护。当前生命不高于最大值六成、已学、已授权、距离及冷却合格时，走 GrowthService 普通治疗事件，每次消耗 8 点法力。换身体、换职业、下线、跨世界或暂停后要重新授权。默认不借用本人或公用箱子的物品。
+
+托管玩家需要和个人伙伴商量时，管理员可逐个席位打开 `hosted.<actor>.personal-companion`。默认关闭。玩家须已主动邀请本人伙伴，模型只能问现场问题，无法代替玩家同意照护或开语音。详见 [伙伴问答](PROTOCOL.md#伙伴问答)。
 
 ## 托管绑定
 

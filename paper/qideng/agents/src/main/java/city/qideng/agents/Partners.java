@@ -320,6 +320,9 @@ final class Partners implements Listener,AutoCloseable {
     }
 
     boolean answer(Seat s,Intent intent) throws SQLException {
+        return answer(s,intent,null);
+    }
+    boolean answer(Seat s,Intent intent,String operationId) throws SQLException {
         if(generation(s.owner,s.body)<1||!Scene.visible(s.owner,s.body,8)||!s.body.hasLineOfSight(s.owner))return false;
         long now=System.currentTimeMillis();
         if(now<s.nextQuestion)return false;
@@ -328,10 +331,13 @@ final class Partners implements Listener,AutoCloseable {
         Sight scene=sense(s,g);
         String text=line(s.profile.persona(),intent,scene,s.profile.days()>1||s.profile.care()>0,
                          intent==Intent.DIRECTION?nearby(s.owner):"");
-        return say(s,text,intent.name().toLowerCase(Locale.ROOT),true);
+        return say(s,text,intent.name().toLowerCase(Locale.ROOT),true,operationId);
     }
 
     private boolean say(Seat s,String line,String intent,boolean direct){
+        return say(s,line,intent,direct,null);
+    }
+    private boolean say(Seat s,String line,String intent,boolean direct,String operationId){
         long gen=generation(s.owner,s.body);
         if(gen<1||line.isBlank()||line.length()>96||!Scene.visible(s.owner,s.body,8)||!s.body.hasLineOfSight(s.owner))return false;
         var now=System.currentTimeMillis();
@@ -342,7 +348,7 @@ final class Partners implements Listener,AutoCloseable {
         boolean queued=false;
         try { queued=voice.offer(s.owner,s.body,gen,s.profile.persona().voice,line); }
         catch(RuntimeException | LinkageError problem) { plugin.getLogger().fine("Voice declined. Text delivered."); }
-        channel.reply(s.owner,s.body,s.profile.actor(),gen,line,intent,queued);
+        channel.reply(s.owner,s.body,s.profile.actor(),gen,line,intent,queued,operationId);
         return true;
     }
 

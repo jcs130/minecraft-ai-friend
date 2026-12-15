@@ -23,7 +23,7 @@ import org.bukkit.plugin.java.JavaPlugin;
  */
 final class Seats implements Listener, AutoCloseable {
     static final Gson JSON = new Gson();
-    record Role(String id,String account,UUID body,Set<String> storage,boolean nearbyChat) {}
+    record Role(String id,String account,UUID body,Set<String> storage,boolean nearbyChat,boolean personalCompanion) {}
     record Offer(Role role,UUID id,int port,long created,long expires) {}
     record Taken(Offer offer,long generation,UUID lease) {}
     private final Map<String,Role> roles = new HashMap<>();
@@ -59,7 +59,8 @@ final class Seats implements Listener, AutoCloseable {
             if(storage.size()>32||storage.stream().anyMatch(k->!k.matches(
                     "[a-z0-9_.-]{1,32}:[a-z0-9_/.-]{1,96}@-?[0-9]{1,8},-?[0-9]{1,4},-?[0-9]{1,8}")))
                 throw new IllegalArgumentException("Invalid storage binding "+id);
-            var r=new Role(id,account,uuid,storage,Boolean.TRUE.equals(roster.get(id+".nearby-chat")));
+            var r=new Role(id,account,uuid,storage,Boolean.TRUE.equals(roster.get(id+".nearby-chat")),
+                    Boolean.TRUE.equals(roster.get(id+".personal-companion")));
             if(roles.put(id,r)!=null||accounts.put(account.toLowerCase(Locale.ROOT),r)!=null||ids.put(uuid,r)!=null)
                 throw new IllegalArgumentException("Duplicate hosted role binding");
             if(Bukkit.getPlayer(uuid)!=null)throw new IllegalStateException("Managed character already online");

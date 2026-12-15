@@ -220,6 +220,11 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
     private void problem(Player p,Exception error){partners.fault(p,error);p.sendMessage("伙伴服务暂停，未确认的请求请先查看状态。");}
     @Override public boolean onCommand(CommandSender sender,Command cmd,String label,String[] args){
         if(!(sender instanceof Player p)||!Partners.usable(p))return true;
+        if(args.length==6&&args[0].equals("consult")){
+            try{partners.channel.consult(p,args);}
+            catch(SQLException failure){problem(p,failure);}
+            return true;
+        }
         if(args.length==5&&args[0].equals("visit")){
             partners.channel.visit(p,args);
             return true;
