@@ -2,6 +2,16 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd13 复验入口
+
+见[实测记录](reports/QD13.md)及[本机扩展说明](agents/CORTICO.md)。使用干净目录、Paper 26.3 #277、JDK 25、Python 3.10+ 和独立回环世界。所有带 `--accept-eula` 的测试须由测试机操作者确认已接受 Minecraft EULA。不要复制正式世界、凭据或居民日记。
+
+1. 在 `paper/qideng` 下运行 `python -B verify.py --quest`。核对五个归档、自研插件、扩展文件与提示内容。用 `python -B agents/assemble.py --cache .lab` 编译，再运行 `python -B -m unittest discover -s agents/tests` 与 `python -B core/it/test_spawn.py`。
+2. 运行 `python -B agents/it/frontier_trade.py --drift --cache .lab --accept-eula`。检查三次实际扣款、实物变体、店主身份、实体代次和对应单据。店主在交谈后移动时，应先靠近原店主，再重核货单。新身体不得沿用之前的观察。
+3. 运行 `python -B agents/it/outing.py --cache .lab --accept-eula`。本机模型已就绪时加 `--local-model` 再跑一次。核对同一邀请与回复、原方向与落点、双方步数、末距、停止和首登坐标。分别统计托管账号与普通旁观号的 `moved too quickly`。保留失败轮，方向不可达时不要改选另一条路来通过。
+4. 按[框架步骤](agents/CORTICO.md)将 `--bundle` 指向 `cloud/release/cortico-world-qideng-0.1.5.tgz`。分别验普通与 `--social`，检查关闭后普通访客仍在。没有配套 SDK 时把框架项记为未测，继续独立的服务器测试。
+5. 按 qd12 → qd11 的流程继续验居民、衣装、语音与异地联网。普通玩家可以不装任何托管工具。异机记录中不要包含玩家原话、语音、实际地址与登录信息。
+
 ## qd12 复验入口
 
 从 `paper/qideng` 使用已同意 EULA 的独立回环世界和合成访客，沿用 qd11 的 20 插件组合。按[行装构建](wardrobe/README.md)准备依赖，更新 QidengFrontier、QidengSociety、QidengAgents 后再运行[逐人走访和中断测试](society/README.md)。实测范围和已知限制见[本轮记录](reports/QD12.md)。

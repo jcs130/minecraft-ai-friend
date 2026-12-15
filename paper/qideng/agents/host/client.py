@@ -84,6 +84,10 @@ class HostedPlayer:
     def act(self,request_id,verb,*,target=None,args=None,timeout=12000):
         if self.latest is None and verb!="observe":
             raise RuntimeError("observation required")
+        if verb in ("follow","interact","greet") and isinstance(target,dict) and set(target)=={"uuid"}:
+            seen=next((e for e in self.latest["facts"].get("entities",()) if e.get("uuid")==target["uuid"]),None)
+            if seen and "characterId" in seen:
+                target={**target,"generation":seen.get("bodyGeneration"),"characterId":seen["characterId"]}
         return self.call("submit",request=operation(self.latest or self.ready,request_id,verb,
                                                     target=target,args=args,timeout=timeout))
 

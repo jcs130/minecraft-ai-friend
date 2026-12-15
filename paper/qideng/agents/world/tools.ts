@@ -18,7 +18,7 @@ export const tools=[
   make('result','只读查询原操作结果。没有确认时保留原编号。',{requestId},['read']),
   make('pause','暂停主动唤醒至明确恢复。不会清除未决操作。',{},['flow']),
   make('move','从 walkCells 选择一格短程步行。允许跨一级安全地面，走到高处再观察另一侧。',{observationId,at}),
-  make('follow','靠近眼前的同伴或居民，结果用 reached 和实际落点判断。',{observationId,uuid}),
+  make('follow','靠近眼前的同伴或居民，结果用 reached 和实际落点判断。途中看不见原角色或身体代次变化时停步。',{observationId,uuid}),
   make('look','看向附近一格，读回视线命中的方块。',{observationId,at}),
   make('say','普通附近频道发给眼前的玩家，周围人也能看到。复制视野内玩家的 UUID，回复一条刚收到的点名时填原 messageId，主动招呼填空串。只发一句，不要指令、口令、私事或重复追问。',{
     observationId,uuid,text:{type:'string',minLength:1,maxLength:80},replyTo:{type:'string',maxLength:36}},['speak']),
@@ -41,7 +41,7 @@ export const tools=[
     priceTag:{type:'string',pattern:'^offer_[0-9a-f]{24}$'}}),
   make('eat','吃手中已确认可食用的食物。',{observationId,itemId}),
   make('greet','用空手潜行右键问候眼前店主。实收回答后才能用其身份继续交流。',{observationId,uuid},['speak']),
-  make('interact','与可见村民进行普通右键互动。',{observationId,uuid}),
+  make('interact','与可见村民普通右键交易。问候后重新观察同一店主，超过 2.95 格先跟近再观察。换人、换身体或没有路就停下。',{observationId,uuid}),
   make('attack','只对可见且可达的敌对生物发动普通近身攻击。',{observationId,uuid}),
   make('place','只在有建造授权的场地放置手上的普通方块，目标须是空格。',{observationId,at,itemId}),
   make('mine','只在有采集授权的场地采集可见的普通方块。',{observationId,at,itemId}),

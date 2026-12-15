@@ -83,7 +83,7 @@
     },
     {
       "name": "qideng_follow",
-      "description": "靠近眼前的同伴或居民，结果用 reached 和实际落点判断。",
+      "description": "靠近眼前的同伴或居民，结果用 reached 和实际落点判断。途中看不见原角色或身体代次变化时停步。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -105,7 +105,7 @@
       "tags": [
         "act"
       ],
-      "summary": "靠近眼前的同伴或居民，结果用 reached 和实际落点判断。"
+      "summary": "靠近眼前的同伴或居民，结果用 reached 和实际落点判断。途中看不见原角色或身体代次变化时停步。"
     },
     {
       "name": "qideng_look",
@@ -592,7 +592,7 @@
     },
     {
       "name": "qideng_interact",
-      "description": "与可见村民进行普通右键互动。",
+      "description": "与可见村民普通右键交易。问候后重新观察同一店主，超过 2.95 格先跟近再观察。换人、换身体或没有路就停下。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -614,7 +614,7 @@
       "tags": [
         "act"
       ],
-      "summary": "与可见村民进行普通右键互动。"
+      "summary": "与可见村民普通右键交易。问候后重新观察同一店主，超过 2.95 格先跟近再观察。换人、换身体或没有路就停下。"
     },
     {
       "name": "qideng_attack",

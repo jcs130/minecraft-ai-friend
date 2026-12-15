@@ -22,21 +22,28 @@ def require(ok, message):
 
 
 def verify_archives():
+    from agents.verify_world import check_bundle
+    from cloud.release.bundle import MODULES, NAME, WORLD, verify_plugin
     directory = ROOT / "cloud/release"
+    expected = {NAME, WORLD, "qideng-sky-26.3.zip", "qideng-folk-26.3.zip", "qideng-lookbook-26.3.zip"}
+    version = json.loads((ROOT / "agents/package.json").read_text("utf8"))["version"]
+    require(WORLD == f"cortico-world-qideng-{version}.tgz", "Cortico release version")
     listing = (directory / "SHA256SUMS").read_text("ascii").splitlines()
     tracked = set()
     for line in listing:
         digest, name = line.split("  ")
-        require(re.fullmatch(r"qideng-(?:paper-26\.3-qd[0-9]+|sky-26\.3|folk-26\.3|lookbook-26\.3)\.zip", name), name)
+        require(name in expected, name)
         require(name not in tracked, "duplicate asset")
         tracked.add(name)
         source = directory / name
         require(hashlib.sha256(source.read_bytes()).hexdigest() == digest, name + " checksum")
+        if name == WORLD:
+            check_bundle(source)
+            continue
         with zipfile.ZipFile(source) as z:
             names = set(z.namelist())
             require(len(names) == len(z.namelist()) and z.testzip() is None, name + " contents")
             if name.startswith("qideng-paper-"):
-                from cloud.release.bundle import MODULES, NAME, verify_plugin
                 require(name==NAME and len(MODULES)==13,"current Paper update")
                 modules = set(MODULES)
                 for module in MODULES:
@@ -60,8 +67,8 @@ def verify_archives():
                 require(len(data)==len({r["id"] for r in data})==len({r["texture"] for r in data})==43,"portrait set")
                 require(len([r for r in data if r["friend"]])==40 and
                         sum(len(r["poses"]) for r in data)==172,"guide contacts and poses")
-    require(len(tracked) == 4 and {"qideng-sky-26.3.zip", "qideng-folk-26.3.zip", "qideng-lookbook-26.3.zip"} <= tracked, "release set")
-    print("OK: 4 verified archives, 13 plugins, 34 ground skins, 43 optional models and offline guide", flush=True)
+    require(tracked == expected, "release set")
+    print("OK: 5 verified archives, 13 plugins, 34 ground skins, 43 optional models, offline guide and Cortico World", flush=True)
 
 
 def verify_bundle():
@@ -69,7 +76,8 @@ def verify_bundle():
     docs = [ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
             ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md", ROOT / "reports/QD7.md", ROOT / "reports/QD8.md",
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
-            ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/ISLAND_SOCIETY.md",
+            ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/QD13.md",
+            ROOT / "reports/ISLAND_SOCIETY.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

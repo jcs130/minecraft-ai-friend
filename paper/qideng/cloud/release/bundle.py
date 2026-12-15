@@ -9,8 +9,9 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd12.zip"
+NAME="qideng-paper-26.3-qd13.zip"
 GUIDE="qideng-lookbook-26.3.zip"
+WORLD="cortico-world-qideng-0.1.5.tgz"
 
 
 def manifest(files):
@@ -62,6 +63,9 @@ def archive(path,files):
 
 
 def main():
+    sys.path.insert(0,str(ROOT))
+    from agents.verify_world import check_bundle
+    check_bundle(HERE/WORLD)
     out=ROOT/"cloud/build"
     files={}
     for module in MODULES:
@@ -82,7 +86,7 @@ def main():
     sys.path.insert(0,str(ROOT/"wardrobe"))
     from lookbook import make
     archive(out/GUIDE,{"qideng-lookbook.html":make(),"LICENSE":files["LICENSE"]})
-    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,out/GUIDE,HERE/"qideng-sky-26.3.zip",HERE/"qideng-folk-26.3.zip")})
+    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,out/GUIDE,HERE/"qideng-sky-26.3.zip",HERE/"qideng-folk-26.3.zip",HERE/WORLD)})
     (out/"SHA256SUMS").write_bytes(sums)
     print(sums.decode("ascii"),end="")
 

@@ -56,6 +56,23 @@ def find_entity(facts,uid):
     return next((e for e in facts.get("entities",()) if e["uuid"]==uid),None)
 
 
+def bind_actor(target,seen):
+    """Pin a registered body, also across path segments and the turn to face it."""
+    if set(target)=={"uuid"}:
+        return
+    schema(target,"uuid","generation","characterId")
+    if (type(target["generation"]) is not int or not 0<target["generation"]<=9007199254740991 or
+            not isinstance(target["characterId"],str) or not target["characterId"] or
+            not seen or type(seen.get("bodyGeneration")) is not int or
+            (seen["bodyGeneration"],seen.get("characterId"))!=(target["generation"],target["characterId"])):
+        fail("resident_changed")
+
+
+def unchanged_body(now,seen):
+    return bool(now and not now.get("hostile") and all(type(now.get(k)) is type(seen.get(k)) and now.get(k)==seen.get(k) for k in
+                ("uuid","entityId","type","characterId","bodyGeneration")))
+
+
 def standing(pos):
     return tuple(math.floor(n+(.005 if i==1 else 0)) for i,n in enumerate(pos))
 
@@ -271,8 +288,8 @@ class Actions:
             schema(args)
             return self.move(t,row,cell(target["at"]))
         if action=="follow":
-            schema(target,"uuid")
             schema(args)
+            bind_actor(target,find_entity(f,target.get("uuid")))
             return self.follow(t,row,target["uuid"])
         if action=="look":
             schema(target,"at")
@@ -382,7 +399,7 @@ class Actions:
                 return after
         raise Outcome("failed","look_not_observed",mark(after,yaw=facts["yaw"],pitch=facts["pitch"]))
 
-    def move(self,t,row,goal):
+    def move(self,t,row,goal,*,following=None):
         start=row["facts"]["position"]
         if not row["facts"]["onGround"] or row["facts"].get("inWater") or abs(round(start[1])-start[1])>.001:
             fail("level_ground_required")
@@ -411,6 +428,7 @@ class Actions:
                     # Do not clip a ledge when starting off-centre. Recheck
                     # both endpoints after ordinary centring on this block.
                     row=self._stride(t,index,origin,center(here))
+                    self.check_follow(row,following,index)
                     f=row["facts"]
                     origin=f["position"]
                     if ((here,nxt) not in step_pairs(f) or not f["onGround"]
@@ -420,6 +438,7 @@ class Actions:
             elif math.dist(origin,dest)>1.6:
                 raise Outcome("failed","path_changed",mark(row,steps=index,position=origin))
             row=self._stride(t,index,origin,dest)
+            self.check_follow(row,following,index+1)
         return mark(row,before=start,after=row["facts"]["position"],steps=len(path),elevationSteps=changes)
 
     def _stride(self,t,index,origin,dest):
@@ -433,6 +452,11 @@ class Actions:
                 standing(f["position"])!=standing(dest) or math.dist(f["position"],dest)>.2):
             raise Outcome("failed","walk_not_observed",mark(row,steps=index,position=f["position"]))
         return row
+
+    @staticmethod
+    def check_follow(row,original,steps):
+        if original and not unchanged_body(find_entity(row["facts"],original["uuid"]),original):
+            raise Outcome("failed","follow_target_changed",mark(row,steps=steps,position=row["facts"]["position"]))
 
     def follow(self,t,row,uid):
         f=row["facts"]
@@ -449,8 +473,9 @@ class Actions:
                    math.dist(center(c),pos)<math.dist(f["position"],pos)-.3),None)
         if not goal:
             fail("no_visible_approach")
-        proof=self.move(t,row,goal)
+        proof=self.move(t,row,goal,following=who.copy())
         end=self._read(t)
+        self.check_follow(end,who,proof["steps"])
         who=find_entity(end["facts"],uid)
         d=math.dist(end["facts"]["position"],who["position"]) if who else None
         return {**proof,"uuid":uid,"reached":d is not None and d<=2.5,"remaining":d}
@@ -572,6 +597,9 @@ class Actions:
         if act=="talk":
             schema(target,"uuid","generation")
             schema(args,"topic")
+        elif act in ("interact","greet"):
+            schema(args)
+            bind_actor(target,find_entity(row["facts"],target.get("uuid")))
         else:
             schema(target,"uuid")
             schema(args)
@@ -614,6 +642,7 @@ class Actions:
         aimed=self.face(t,row,point)
         now=find_entity(aimed["facts"],uid)
         if (not now or now["entityId"]!=seen["entityId"] or
+                (act in ("interact","greet") and not unchanged_body(now,seen)) or
                 math.dist(aimed["facts"]["position"],now["position"])>2.95):
             fail("entity_moved")
         eid=vi(now["entityId"])

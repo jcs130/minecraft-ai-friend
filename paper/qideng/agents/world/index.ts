@@ -215,6 +215,17 @@ class PlayerWorld implements World {
       if(!view||view.id!==input.observationId||Date.now()-view.row.sampledAt>30000)return fail('observe_current_world');
       if(!ctx.callId)return fail('host_call_id_required');
       if(ctx.signal?.aborted||seat!==this.seat)return fail('cancelled');
+      if(['follow','interact','greet'].includes(verb)){
+        const entities=view.row.facts.entities;
+        const seen=Array.isArray(entities)?entities.find(e=>record(e)&&e.uuid===action.target.uuid):undefined;
+        if(!record(seen))return fail('entity_not_visible');
+        if(seen.characterId!==undefined){
+          if(typeof seen.characterId!=='string'||!seen.characterId||!Number.isSafeInteger(seen.bodyGeneration)
+              ||Number(seen.bodyGeneration)<=0)return fail('resident_changed');
+          action.target.characterId=seen.characterId;
+          action.target.generation=seen.bodyGeneration;
+        }
+      }
       this.token=undefined;
       submitted=true;
       const r=await seat.submit(view.row,id,verb,action.target,action.args,ctx.signal);
