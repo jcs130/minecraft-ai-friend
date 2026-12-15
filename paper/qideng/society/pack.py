@@ -259,7 +259,7 @@ def main():
     files.update(stations.resources())
     files["pack.mcmeta"] = json.dumps({"pack": {
         "min_format": [97, 1], "max_format": [97, 1],
-        "description": "千灯纪 · 灯河百相 · 同行、灯河六章、西街公会与试炼塔 · 26.3"}}).encode()
+        "description": "千灯纪 · 灯河百相 · 同行、灯河六章、西街公会与七盏归灯 · 26.3"}}).encode()
     with ZipFile(out / PACK, "w") as pack:
         for name, data in sorted(files.items()):
             info = ZipInfo(name)

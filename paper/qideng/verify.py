@@ -79,7 +79,7 @@ def verify_archives():
                         "missing, duplicate or mismatched story atlas")
                 import stations
                 banners = stations.resources()
-                require(len(banners)==7 and all(z.read(k)==v for k,v in banners.items()), "guild location art")
+                require(len(banners)==22 and all(z.read(k)==v for k,v in banners.items()), "guild location art")
                 require(names == textures | folio | set(desk) | set(chapters) | set(banners) | {"pack.mcmeta", font} and
                         len({z.read(k) for k in textures}) == 36, "unexpected resident pack files")
                 providers = json.loads(z.read(font))["providers"]

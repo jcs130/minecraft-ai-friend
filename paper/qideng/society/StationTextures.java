@@ -9,7 +9,7 @@ class StationTextures {
     public static void main(String[] args) throws IOException {
         Path source=Path.of(args[0]), output=Path.of(args[1]);
         Files.createDirectories(output);
-        for(String id:new String[]{"alia","qiyue"}) {
+        for(String id:new String[]{"alia","qiyue","ferry","chart","station","bell","lights"}) {
             var art=ImageIO.read(source.resolve(id+".png").toFile());
             if(art.getWidth()!=art.getHeight()*3) throw new IOException("expected panoramic illustration");
             var strip=new BufferedImage(576,192,BufferedImage.TYPE_INT_RGB);

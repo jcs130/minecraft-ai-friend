@@ -381,6 +381,8 @@ def main():
     city(art,surface)
     tower(art,surface)
     ruins(art,root,read(af/"dungeons.yml")["sites"])
+    from plaza import finish
+    finish(art)
     art.write(dest,data)
 
 
