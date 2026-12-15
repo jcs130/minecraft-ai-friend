@@ -74,6 +74,9 @@ public final class Commons extends JavaPlugin implements Listener {
     }
     static void menu(Player p) {
         p.sendMessage(Component.text("栖灯城务手册　·　点击青色文字",NamedTextColor.GOLD));
+        if (workshop())
+            p.sendMessage(link("〔百工渡〕","workshop go").append(link(" 〔七行工坊簿〕","workshop"))
+                .append(Component.text("  潜行右键定工，敲钟看演练",NamedTextColor.YELLOW)));
         if (Bukkit.getPluginManager().isPluginEnabled("QidengSky"))
             p.sendMessage(link("〔浮空岛〕","sky").append(link(" 〔岛上地标〕","sky warp"))
                 .append(link(" 〔离岛返程〕","sky back")));
@@ -114,6 +117,10 @@ public final class Commons extends JavaPlugin implements Listener {
                 else p.sendMessage("用法 /spawn");
             }
             case "warp" -> {
+                if (args.length==1 && workshop() && (args[0].equalsIgnoreCase("yard") || args[0].equals("百工渡"))) {
+                    travel(p,3);
+                    return true;
+                }
                 int i=args.length==1?KEYS.indexOf(args[0].toLowerCase(Locale.ROOT)):-1;
                 if (i<0 && args.length==1) i=Arrays.asList(TOWNS).indexOf(args[0]);
                 if (i<0) menu(p);
@@ -128,7 +135,12 @@ public final class Commons extends JavaPlugin implements Listener {
     }
 
     @Override public List<String> onTabComplete(CommandSender s,Command c,String alias,String[] args) {
-        return c.getName().equals("warp") && args.length==1 ? KEYS : List.of();
+        if(!c.getName().equals("warp") || args.length!=1) return List.of();
+        return workshop()?List.of("village","cherry","plains","yard"):KEYS;
+    }
+
+    private static boolean workshop() {
+        return Bukkit.getPluginManager().isPluginEnabled("QidengWorkshop");
     }
 
     @EventHandler(priority=EventPriority.HIGH,ignoreCancelled=true)
@@ -148,10 +160,11 @@ public final class Commons extends JavaPlugin implements Listener {
         }
         Location origin=p.getLocation();
         if (pending.putIfAbsent(p.getUniqueId(),origin)!=null) return;
-        p.sendMessage("驿站出发 · "+TOWNS[i]+"，请原地等候 3 秒。");
+        String destination=i==3?"百工渡":TOWNS[i];
+        p.sendMessage("驿站出发 · "+destination+"，请原地等候 3 秒。");
         Bukkit.getScheduler().runTaskLater(this,()-> {
             if (pending.get(p.getUniqueId())!=origin) return;
-            Location to=new Location(world,X[i]+.5,Y[i],.5,0,0);
+            Location to=i==3?new Location(world,37.5,72,3.5,0,0):new Location(world,X[i]+.5,Y[i],.5,0,0);
             world.getChunkAtAsync(to,true).whenComplete((chunk,error)-> {
                 if(!isEnabled()) return;
                 Bukkit.getScheduler().runTask(this,()->{
@@ -163,7 +176,7 @@ public final class Commons extends JavaPlugin implements Listener {
                         || !to.getBlock().getRelative(0,-1,0).getType().isSolid() || !p.teleport(to)) {
                         p.sendMessage("驿站落点暂不可用。"); return;
                     }
-                    p.sendMessage("驿站抵达 · "+TOWNS[i]);
+                    p.sendMessage("驿站抵达 · "+destination);
                 });
             });
         },60);

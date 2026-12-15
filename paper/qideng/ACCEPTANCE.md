@@ -16,6 +16,8 @@
 
 | 对应检查 | 复验命令 | 应独立核对 |
 |---|---|---|
+| 百工渡 | `python -B workshop/it/yard.py --accept-eula --cache .lab` 与 `python -B workshop/it/soak.py --accept-eula --cache .lab` | [开发实测](reports/QD5.md) · 双人互斥、交接、原生按钮、配方、演练、实物旗纹和重启不重发。图形端再核对手持物、脚步、气泡、旁观和声音。 |
+| 伙伴语音接口 | `python -B skyvoice/it/companion.py --accept-eula --cache .lab` | [联测](reports/BINDING.md) · 未绑定、错代次、撤销、单听众与本机音色。缺少本机音色时只测文字。 |
 | 合成普通话客户端 | 按[本地语音环境](skyvoice/README.md)准备缓存与模型，`python -X utf8 -B skyvoice/it/tea_voice.py --accept-eula --cache .lab` | [开发侧实测](reports/SKY-AGENTS.md) · 登录前拒绝语音、协议握手、主动授权、苏璃委托字幕、人形声道、连续帧与结束标志、本机回读、关闭与返程 |
 | 浮岛居民 | `python -B voice/test.py`，按[语音说明](skyvoice/README.md)选择模型，再运行下一行的浮岛集成测试 | 原版客户端观察六套服装、四处交互台、对话框、本人换肤和重启记忆。两名 SVC 客户端验证仅本人听到问答、改目标、静音、小组、停用和跨世界。记录设备、首音、口音与同音词偏差，不上传录音 |
 | 独立浮空岛 | `python -B build.py pilot-check` 和 `python -B cloud/it.py --accept-eula` | [依赖矩阵与复验](cloud/README.md) · 上游 16 源文件、账本和装备自测。核对新账号跨维、拒绝拆建、回原地、跃空救援、双次装配扣款、离场清理、背包和重启后 MCA 逐格比对 |
