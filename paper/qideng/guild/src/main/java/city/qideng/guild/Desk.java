@@ -1,0 +1,180 @@
+package city.qideng.guild;
+
+import static city.qideng.guild.Ledger.*;
+import static city.qideng.guild.Expeditions.*;
+import static net.kyori.adventure.text.Component.text;
+import static net.kyori.adventure.text.format.NamedTextColor.*;
+import io.papermc.paper.dialog.Dialog;
+import io.papermc.paper.registry.data.dialog.ActionButton;
+import io.papermc.paper.registry.data.dialog.DialogBase;
+import io.papermc.paper.registry.data.dialog.action.DialogAction;
+import io.papermc.paper.registry.data.dialog.body.DialogBody;
+import io.papermc.paper.registry.data.dialog.type.DialogType;
+import java.time.Duration;
+import java.util.*;
+import java.util.function.Consumer;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickCallback;
+import net.kyori.adventure.text.format.TextColor;
+import org.bukkit.*;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+
+/** All confirmations are short-lived, bound to one viewer, and revalidated at execution. */
+final class Desk {
+    final Guild g;
+    final Map<UUID,UUID> windows=new HashMap<>();
+    static final TextColor IVORY=TextColor.color(0xf9eac9), GOLDEN=TextColor.color(0xf1c56f), TEAL=TextColor.color(0x83e1ce),
+        MUTED=TextColor.color(0xafbece), ROSE=TextColor.color(0xffaaa2);
+    Desk(Guild g) { this.g=g; }
+    void close(UUID id) { windows.remove(id); }
+    void action(Player p,Runnable task) {
+        if(!g.allowed(p)) return;
+        try {
+            if(g.checked.add(p.getUniqueId())) g.vault.enter(p);
+            task.run();
+        } catch(Refused e) {
+            p.sendMessage(text(e.getMessage(),GOLD));
+        } catch(RuntimeException e) {
+            g.getLogger().log(java.util.logging.Level.SEVERE,"Guild action unavailable",e);
+            p.sendMessage("公会这次没能办完。请稍后核对会籍和个人箱。");
+        }
+    }
+    final class Panel {
+        final Player viewer;
+        final UUID id,nonce=UUID.randomUUID();
+        final List<ActionButton> buttons=new ArrayList<>();
+        final List<DialogBody> lines=new ArrayList<>();
+        Panel(Player p) { viewer=p; id=p.getUniqueId(); windows.put(id,nonce); }
+        Panel key(String label,Consumer<Player> click) { return key(label,null,IVORY,click); }
+        Panel key(String label,String hint,TextColor ink,Consumer<Player> click) {
+            var act=DialogAction.customClick((response,audience)->{
+                if(!(audience instanceof Player p) || viewer!=p || !id.equals(p.getUniqueId()) || !g.isEnabled()) return;
+                Bukkit.getScheduler().runTask(g,()->{
+                    if(windows.remove(id,nonce)) action(p,()->click.accept(p));
+                });
+            },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(100)).build());
+            buttons.add(ActionButton.create(text(label,ink),hint==null?null:text(hint,IVORY),144,act));
+            return this;
+        }
+        Panel line(String s) { return line(s,IVORY); }
+        Panel line(String s,TextColor color) {
+            lines.add(DialogBody.plainMessage(text(s,color),294)); return this;
+        }
+        Panel badge(Material mat,String title,String detail) {
+            return badge(new ItemStack(mat),title,detail);
+        }
+        Panel badge(ItemStack stack,String title,String detail) {
+            var token=text(title,GOLDEN).appendNewline().append(text(detail,TEAL));
+            lines.add(DialogBody.item(stack,DialogBody.plainMessage(token,238),true,false,32,32));
+            return this;
+        }
+        Panel back() { return key("返回公会",null,MUTED,Desk.this::home); }
+        void open(String title) { open(title,2); }
+        void open(String title,int columns) {
+            var base=DialogBase.builder(text(title,GOLDEN)).pause(false).canCloseWithEscape(true).body(lines).build();
+            viewer.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(buttons,null,columns))));
+        }
+    }
+    Ledger.Page data(Player p) { return g.db.page(p.getUniqueId()); }
+    void home(Player p) {
+        var b=new Panel(p);
+        var u=data(p);
+        b.badge(Material.GOLD_NUGGET,"阿莉娅  ·  "+Charter.grade(u.grade)+"     声望 "+u.fame,
+            "公会西街  "+Guild.xyz(HALL)+"   |   远征 "+u.clears);
+        b.line(g.charter.next(u),MUTED);
+        var run=g.runs.of(p);
+        if(run!=null) b.key("回到队伍",run.title(),TEAL,this::trial);
+        b.key("远征图册",q->index(q,0)).key("试炼塔",this::trial)
+            .key("个人箱 · "+u.pocket.size(),q->pocket(q,0)).key("旅程印记",this::diary);
+        if(!g.hall(p)) b.key("回公会",q->g.car(q,null));
+        b.key("行旅手册",q->q.performCommand("qidengcommons:menu"));
+        b.open("冒险者公会  ·  千灯纪");
+    }
+    void diary(Player p) {
+        var b=new Panel(p);
+        var u=data(p);
+        b.badge(Material.WRITABLE_BOOK,"会籍 · "+Charter.grade(u.grade),g.charter.next(u));
+        b.line("交付 "+u.deliveries+"   登塔 "+u.towerHigh+"   登顶 "+u.summits+"   协作 "+u.teams,TEAL);
+        String cert=String.join(" · ",u.certificates.stream().map(Charter.PROOFS::get).filter(Objects::nonNull).toList());
+        if(!cert.isEmpty()) b.line(cert);
+        for(String msg:u.diary.stream().limit(6).toList()) b.line("◇ "+msg,MUTED);
+        b.key("个人箱",q->pocket(q,0)).back().open("行旅簿  /  近况");
+    }
+    void index(Player p,int page) {
+        var list=g.routes.sites();
+        var b=new Panel(p);
+        b.badge(Material.FILLED_MAP,"远征图册   "+(page+1)+" / 2","在公会与各处驿站乘车，到场再选难度。");
+        for(var s:list.subList(8*page,Math.min(list.size(),8*page+8))) {
+            boolean known=data(p).marks.containsKey(s.id()+"/"+s.rooms().size());
+            b.key((known?"◆ ":"◇ ")+s.shortName(),s.name()+" · "+Guild.xyz(s.gate()),known?TEAL:IVORY,q->site(q,s,0,0));
+        }
+        b.key(page==0?"下一页":"上一页",q->index(q,1-page)).back().open("千灯纪  /  远征图册");
+    }
+    void trial(Player p) {
+        var r=g.runs.of(p);
+        if(r==null) { site(p,g.routes.find("trial"),0,0); return; }
+        var b=new Panel(p);
+        b.badge(r.site.icon(),r.title(),r.status());
+        b.line(String.join(" · ",r.players().stream().map(Player::getName).toList()));
+        if(r.phase!=Runs.Phase.MUSTER) b.line(r.room().tip(),MUTED);
+        if(p.getUniqueId().equals(r.lead())) {
+            if(r.phase==Runs.Phase.MUSTER) b.key("确认出发",q->g.runs.launch(q,r));
+            if(r.phase==Runs.Phase.PASSAGE || r.phase==Runs.Phase.REST) b.key("继续前行",q->g.runs.advance(q,r));
+        }
+        b.key("个人箱",q->pocket(q,0)).key("队伍近况",this::trial);
+        b.key("离开本次",null,ROSE,q->{
+            var ask=new Panel(q);
+            ask.line("已结算的奖励保留。离队后不能中途归队。");
+            ask.key("确认离队",m->{ if(g.runs.of(m)==r) g.runs.leave(m); }).key("留下",this::trial).open("收队");
+        });
+        b.back().open(r.phase==Runs.Phase.REST?"第七层  /  灯火驿站":"同行  /  "+r.site.shortName());
+    }
+    void site(Player p,Site s,int diff,int start) {
+        if(g.runs.of(p)!=null) { trial(p); return; }
+        var b=new Panel(p);
+        var r=g.runs.at(s);
+        boolean at=g.near(p,s.gate(),s.tower()?14:8);
+        b.badge(s.icon(),s.name()+"  ·  "+s.rooms().size()+(s.tower()?" 层":" 室"),"集合  "+Guild.xyz(s.gate()));
+        b.line(s.tower()?"祁岳    前六层走完可从驿站接续。十层、十五层有首领。":
+            "首捷秘宝  ·  "+s.relic()+"    "+s.rooms().getFirst().tip(),IVORY);
+        if(r!=null) b.line(r.title()+"  "+r.status(),TEAL);
+        if(!at) {
+            b.key("乘驿车前往",q->g.car(q,s));
+            b.key("指引方向",q->g.bearing(q,s.shortName(),s.gate()));
+        } else if(r!=null) {
+            if(r.phase==Runs.Phase.MUSTER) b.key("加入队伍",q->g.runs.add(q,r));
+            b.key("刷新队伍",q->site(q,s,diff,start));
+        } else {
+            b.line("本次  ·  "+Runs.MODES[diff]+"   从"+s.rooms().get(start).name()+"出发",TEAL);
+            for(int d=0;d<3;d++) {
+                int mode=d;
+                b.key((d==diff?"◆ ":"")+Runs.MODES[d],null,d==diff?GOLDEN:IVORY,q->site(q,s,mode,start));
+            }
+            if(s.tower() && data(p).towerHigh>=6)
+                b.key(start==0?"改从驿站":"改从一层",q->site(q,s,diff,start==0?6:0));
+            b.key("独自出发",null,TEAL,q->g.runs.create(q,s,diff,start,false));
+            b.key("发起组队",q->{ g.runs.create(q,s,diff,start,true); trial(q); });
+        }
+        b.key("远征图册",q->index(q,g.routes.sites().indexOf(s)/8)).back().open("集合  /  "+s.shortName());
+    }
+    void pocket(Player p,int index) {
+        var b=new Panel(p);
+        var items=new ArrayList<>(data(p).pocket.entrySet());
+        int start=Math.max(0,Math.min((Math.max(0,items.size()-1)/6)*6,index));
+        b.badge(Material.ENDER_CHEST,"公会个人箱   "+(start/6+1)+" / "+Math.max(1,(items.size()+5)/6),
+            "每次最多领一组。背包满时物品会留在这里。");
+        for(var e:items.subList(start,Math.min(start+6,items.size()))) {
+            String kind=e.getKey();
+            b.key(g.vault.label(kind)+" ×"+e.getValue(),"领取到背包",TEAL,q->{
+                int n=g.vault.claim(q,kind);
+                q.sendMessage("已领取 "+g.vault.label(kind)+" ×"+n+"。");
+                pocket(q,start);
+            });
+        }
+        if(start>0) b.key("上一页",q->pocket(q,start-6));
+        if(start+6<items.size()) b.key("下一页",q->pocket(q,start+6));
+        if(g.runs.of(p)!=null) b.key("队伍近况",this::trial);
+        b.back().open("千灯纪  /  个人箱");
+    }
+}
