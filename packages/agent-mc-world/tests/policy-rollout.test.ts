@@ -9,6 +9,8 @@ import { MotorPolicyShadow } from '../src/learning/motor-shadow.ts';
 import { gameplayFromExperience,type GameplayRecord } from '../src/learning/assessment.ts';
 import { encodeGameplay,decodeGameplay } from '../src/learning/archive.ts';
 import { FEATURE_COUNT,MOTOR_ACTIONS,MOTOR_PROTOCOL } from '../src/motor/policy.ts';
+import { FastDecisionTrace, plannerAttribution } from '../src/decisions/decision-evidence.ts';
+import { approachWitness } from '../src/learning/decision-chain.ts';
 import { OperationExperienceBook } from '../core/operation-experience.ts';
 
 const scope='a'.repeat(64),now=Date.now(),at=new Date(now).toISOString();
@@ -25,6 +27,41 @@ const project=(r:any)=>gameplayFromExperience(r,scope,createHash('sha256').updat
 const window={scopeKey:scope,from:new Date(now-10000).toISOString(),to:new Date(now+10000).toISOString()};
 
 describe('incremental learned policy rollout and evidence',()=>{
+  it('requires motion and fresh same-world proof, independently of a successful return',()=>{
+    const label=plannerAttribution({model:'fast-planner',revision:'r1',sessionId:'session',callId:'dispatch-1'});
+    const end=new Date(now+1000).toISOString();
+    const row=project(raw({attribution:label,updatedAt:end,after:{...observation,position:{x:5.2,y:64,z:.7},at:end},
+      stepEffects:[{step:1,status:'changed',skill:'goto',at:[5,64,0],coverage:'client-visible-only',changed:{position:true}}]}));
+    const tracking=new PolicyUsageWindow(scope);
+    tracking.observe(row);tracking.observe(row);
+    expect(tracking.status(now+2000).decisionChains.byPolicy).toMatchObject([
+      {policyId:'fast-planner',decisions:1,submitted:1,executed:1,measured:1,successes:1,goalSuccess:1}]);
+    for(const patch of [{decisionId:null},{effects:[]},{executionId:null},{terminal:false},{phase:'cancelled'},
+        {intents:[{skill:'goto'}]}, {after:{...row.after,at}}, {after:{...row.after,dimension:'another-level'}},
+        {after:{...row.after,position:[-44,11,2]}},{policy:{...policy,mode:'shadow'}}]){
+      expect(approachWitness({...row,...patch} as GameplayRecord)).toBeNull();
+    }
+  });
+  it('persists scoped fast choices without turning shadow proposals into dispatches',()=>{
+    const data:any[]=[];let current='body-a';
+    const trace=new FastDecisionTrace({scope:()=>current,model:'small-v1',revision:'policy.r1',record:d=>data.push(d)});
+    const request={state:{name:'never-persist'},questions:{tactic:{criteria:{leave:'private text',stay:'rule'}}}};
+    const id='c:7', send=(mode:string)=>trace.report('requested',{decisionId:id,mode,request});
+    const done=()=>trace.report('result',{decisionId:id,probabilities:{leave:.8,stay:.2},choice:'leave',outcome:'shadow',elapsedMs:27});
+    send('shadow');expect(trace.attribution(id)).toBeUndefined();
+    done();done();expect(data).toHaveLength(1);
+    expect(data[0]).toMatchObject({selected:'leave',policy:{mode:'shadow',policyId:'small-v1'}});
+    expect(JSON.stringify(data)).not.toMatch(/never-persist|private text/);
+    const row=project(raw({kind:'decision',decision:data[0],execution:null,attribution:{decisionId:id,policy:data[0].policy}}));
+    const result=summarizePolicyUsage([row],window);
+    expect(result.decisionChains.byPolicy[0]).toMatchObject({selected:1,submitted:0,executed:0,measured:0,goalSuccess:null});
+    expect(result.selectionEvents).toBe(0);
+    send('act');expect(trace.attribution(id)?.policy?.policyId).toBe('small-v1');
+    current='body-b';expect(trace.attribution(id)).toBeUndefined();done();
+    expect(data).toHaveLength(1);
+    send('act');trace.report('result',{decisionId:id,choice:'bogus',outcome:'invalid'});
+    expect(data[1].selected).toBeNull();
+  });
   it('assigns one reproducible cohort per episode, and never dispatches a proposal',()=>{
     const req={scopeKey:scope,experimentId:'trial',episodeId:'ep',mode:'canary' as const,candidateFraction:.1,baseline,candidate,eligible:true};
     const chosen=selectPolicyProposal(req);

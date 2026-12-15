@@ -3,6 +3,7 @@ import { io, type Socket } from 'socket.io-client';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { Vec3 } from 'vec3';
+import { normalizeDimension } from '../../core/escape.ts';
 import { experienceHash } from '../../core/operation-experience.ts';
 import { GAMEPLAY_PROTOCOL, sanitizeGameObservation, type GameplayRecord } from './assessment.ts';
 import { GameplayArchive } from './archive.ts';
@@ -40,6 +41,8 @@ export class ViewerGameplayObserver {
   private oversizedColumns=0;
   private bindingAt=0;
   private bindingRead=false;
+  private worldRevision?: number;
+  private readonly viewerBinding:boolean;
   private identityTimer?:ReturnType<typeof setInterval>;
   constructor(private readonly options:ViewerObserverOptions,private readonly scopeKey:string,private readonly archive:GameplayArchive|null,
     private readonly onObservation?:(row:GameplayRecord)=>Promise<void>){
@@ -47,19 +50,22 @@ export class ViewerGameplayObserver {
     if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||url.username||url.password||url.search||!['','/'].includes(url.pathname))throw Error('Select one explicit localhost viewer URL');
     if(!/^[\w.-]{1,64}$/.test(options.expectedUsername)||!/^[a-f0-9-]{32,36}$/i.test(options.expectedUuid))throw Error('Actual viewer player identity required');
     if(options.sampleMs!==undefined&&(!Number.isInteger(options.sampleMs)||options.sampleMs<100||options.sampleMs>10000))throw Error('Viewer sampleMs must be 100..10000');
+    this.viewerBinding=!!options.connectionRead && options.connectionRead.url===new URL('/healthz',url).href;
     if(options.connectionRead){const identity=new URL(options.connectionRead.url);
-      if(identity.protocol!=='http:'||identity.hostname!=='127.0.0.1'||identity.username||identity.password||identity.search||!/(?:\/state|\.state|\/status)$/.test(identity.pathname)
+      if(this.viewerBinding&&options.connectionRead.method==='POST')throw Error('Viewer health is read-only');
+      if(identity.protocol!=='http:'||identity.hostname!=='127.0.0.1'||identity.username||identity.password||identity.search||identity.hash||!this.viewerBinding&&!/(?:\/state|\.state|\/status)$/.test(identity.pathname)
         ||!['GET','POST'].includes(options.connectionRead.method??'GET')||!/^[\w.:[\]-]+:\d+$/.test(options.connectionRead.expectedAddress))throw Error('Configure one explicit read-only local connection-state endpoint');}
   }
   status(){return {connected:this.socket?.connected??false,actorMatched:this.actorMatched,scopeConfirmed:this.scopeConfirmed,
     samples:this.samples,sourceAgeMs:this.receivedAt?Date.now()-this.receivedAt:null,loadedColumns:this.chunks.size,failures:this.failures,reconnects:this.reconnects,
     receivedColumns:this.receivedColumns,missingPositionColumns:this.missingPositionColumns,oversizedColumns:this.oversizedColumns,
     serializedColumns:this.serialized.size,serializedBytes:this.serializedBytes,cachedBlockUpdates:this.cachedUpdates,evictedColumns:this.evictedColumns,
-    bindingSource:this.options.connectionRead?'host-connection-state-and-viewer-identity':'same-scope-live-operation',bindingAgeMs:this.bindingAt?Date.now()-this.bindingAt:null,
+    bindingSource:this.viewerBinding?'viewer-join-and-pinned-identity':this.options.connectionRead?'host-connection-state-and-viewer-identity':'same-scope-live-operation',bindingAgeMs:this.bindingAt?Date.now()-this.bindingAt:null,
     exactControlsKnown:false,serverTruthKnown:false,motorImitationReady:false};}
   confirmScope(row:GameplayRecord){
+    if(this.options.connectionRead)return;
     const state=row.after??row.before,p=this.avatar?.entity?.pos;
-    if(row.kind==='operation'&&row.scopeKey===this.scopeKey&&this.actorMatched&&Date.parse(row.updatedAt)>=this.connectedAt&&state&&state.dimension===this.dimension
+    if(row.kind==='operation'&&row.scopeKey===this.scopeKey&&this.actorMatched&&Date.parse(row.updatedAt)>=this.connectedAt&&state&&state.dimension&&normalizeDimension(state.dimension)===this.dimension
       &&state.position&&p&&Date.now()-Date.parse(state.at)<5000&&Math.hypot(state.position[0]-p.x,state.position[1]-p.y,state.position[2]-p.z)<16)this.scopeConfirmed=true;
   }
   start(){if(this.timer||this.stopped)throw Error('Viewer observer is single use');this.timer=setInterval(()=>{void this.sample();},this.options.sampleMs??500);
@@ -101,38 +107,56 @@ export class ViewerGameplayObserver {
         max:[Math.floor(p.x)+radius,Math.floor(p.y)+above,Math.floor(p.z)+radius]},
       blockAt:(x,y,z)=>this.chunks.get(`${Math.floor(x/16)},${Math.floor(z/16)}`)?.getBlock(new Vec3((x%16+16)%16,y,(z%16+16)%16))});
   }
-  private reset(){this.avatar=null;this.actorPosition=null;this.clearColumns();this.actorMatched=false;this.scopeConfirmed=false;this.bindingAt=0;this.version=null;this.dimension=null;this.epoch=randomUUID();this.sequence=0;}
+  private reset(){this.avatar=null;this.actorPosition=null;this.clearColumns();this.actorMatched=false;this.scopeConfirmed=false;this.bindingAt=0;this.version=null;this.dimension=null;this.worldRevision=undefined;this.epoch=randomUUID();this.sequence=0;}
   private async refreshBinding(){
     const check=this.options.connectionRead;if(!check||this.bindingRead||this.stopped||!this.socket?.connected)return;this.bindingRead=true;
-    try{const method=check.method??'GET';const response=await fetch(check.url,{method,signal:AbortSignal.timeout(4000),
+    const epoch=this.epoch;
+    try{const method=check.method??'GET';const response=await fetch(check.url,{method,redirect:'error',signal:AbortSignal.timeout(4000),
       ...(method==='POST'?{headers:{'Content-Type':'application/json'},body:'{"args":[]}'}:{})});
       if(!response.ok)throw Error('Connection read unavailable');const value=await response.json() as any;
+      if(epoch!==this.epoch||this.stopped||!this.socket?.connected)return;
+      if(this.viewerBinding){
+        const join=value.serverJoin;
+        const matched=value.ok===true&&value.version==='1.21.1'&&typeof join?.address==='string'&&Number.isInteger(join.port)
+          &&join.address+':'+join.port===check.expectedAddress;
+        this.bindingAt=matched?Date.now():0;
+        this.scopeConfirmed=matched&&this.actorMatched;
+        return;
+      }
       const address=value.address??(typeof value.server?.host==='string'&&Number.isInteger(value.server?.port)?`${value.server.host}:${value.server.port}`:null);
       const live=value.reachable===true||['connected','ready'].includes(value.connection?.phase);
       const actual=value.server?.actualVersion;if(address!==check.expectedAddress||!live||(actual&&actual!==this.version)){
         this.bindingAt=0;this.scopeConfirmed=false;return;}
       if(value.server?.username&&value.server.username!==this.options.expectedUsername){this.bindingAt=0;this.scopeConfirmed=false;return;}
       this.bindingAt=Date.now();this.scopeConfirmed=this.actorMatched;
-    }catch{this.failures++;if(Date.now()-this.bindingAt>30000)this.scopeConfirmed=false;}finally{this.bindingRead=false;}
+    }catch{this.failures++;if(epoch===this.epoch){this.bindingAt=0;this.scopeConfirmed=false;}}finally{this.bindingRead=false;}
   }
   private async connect(){
     if(this.stopped)return;
     try{
-      const response=await fetch(new URL('/healthz',this.options.url),{signal:AbortSignal.timeout(4000)});
+      const response=await fetch(new URL('/healthz',this.options.url),{redirect:'error',signal:AbortSignal.timeout(4000)});
       if(!response.ok)throw Error('Viewer unavailable');
       const info=await response.json() as any;
       if(info.ok!==true||info.version!=='1.21.1'||!Number.isInteger(info.viewers)||info.viewers<0
         ||!Number.isSafeInteger(info.maxSessions)||info.maxSessions<0
         ||(info.maxSessions>0&&info.viewers>=info.maxSessions))throw Error('Viewer unavailable/busy or incompatible');
+      if(this.viewerBinding&&(!info.serverJoin||info.serverJoin.address+':'+info.serverJoin.port!==this.options.connectionRead!.expectedAddress))throw Error('Viewer server mismatch');
       if(this.stopped)return;
       this.reset();this.connectedAt=Date.now();
       const socket=this.socket=io(this.options.url,{transports:['websocket'],reconnection:false,timeout:4000,
         query:this.options.worldCells===false?{overlay:'1'}:{},extraHeaders:{Origin:new URL(this.options.url).origin}});
       socket.on('version',value=>{if(value!=='1.21.1')socket.disconnect();else{this.version=value;this.Chunk=require('prismarine-chunk')(value);}});
-      socket.on('biome',value=>{if(typeof value?.dimension==='string'&&/^[\w:./-]{1,120}$/.test(value.dimension)){
-        if(this.dimension&&this.dimension!==value.dimension){this.clearColumns();this.avatar=null;this.actorPosition=null;this.scopeConfirmed=false;}
-        this.dimension=value.dimension;
-      }});
+      socket.on('biome',value=>{
+        const key=value?.worldKey??value?.dimension;
+        const world=typeof key==='string'&&/^[\w:./-]{1,120}$/.test(key)?normalizeDimension(key):null;
+        const revision=Number.isSafeInteger(value?.worldRevision)?value.worldRevision:undefined;
+        if(this.dimension && (this.dimension!==world || this.worldRevision!==revision)){
+          this.clearColumns();this.avatar=null;this.actorPosition=null;this.scopeConfirmed=false;
+          this.epoch=randomUUID();this.sequence=0;this.bindingAt=0;this.connectedAt=Date.now();
+          void this.refreshBinding();
+        }
+        this.dimension=world;this.worldRevision=revision;
+      });
       socket.on('playerEntity',entity=>this.match(entity));
       socket.on('avatarState',value=>{
         if(!this.match(value?.entity))return;const at=value?.capturedAt;

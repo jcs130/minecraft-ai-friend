@@ -79,6 +79,8 @@ describe('mc_goal usability and player goal-suggestion handoff', () => {
       expect(parameterValidator(tool.parameters)(result.data.minimal_legal_example)).toBe(true);
     }
     expect(outline.validate({ revise: { ...change, expectedRevision: 21, reason: 'field check' } })).toBeUndefined();
+    expect(outline.validate({ revise: { ...change, expectedRevision: 21 } })).toBeUndefined();
+    expect(parseGoal({ revise: { ...change, expectedRevision: 21 } })).toMatchObject({ kind:'revise', reason:expect.any(String) });
     expect(outline.validate({ milestone: { slot: 2 } })!.data.minimal_legal_example).toHaveProperty('milestone');
   });
 

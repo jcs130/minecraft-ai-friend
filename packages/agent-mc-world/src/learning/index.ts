@@ -10,6 +10,7 @@ export * from './viewer-observer.ts';
 export * from './recording.ts';
 export * from './rollout.ts';
 export * from './policy-statistics.ts';
+export * from './decision-chain.ts';
 export * from './motor-shadow.ts';
 export * from './practice.ts';
 export * from './practice-feedback.ts';

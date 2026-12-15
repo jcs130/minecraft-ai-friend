@@ -5,7 +5,7 @@ import { OperationFollower } from './follower.ts';
 import { ViewerGameplayObserver, type ViewerObserverOptions } from './viewer-observer.ts';
 import { MotorPolicyShadow, type MotorShadowOptions } from './motor-shadow.ts';
 import { PolicyUsageWindow } from './policy-statistics.ts';
-export type GameplayRecordingConfig=ArchiveOptions & { sourceDirectory:string;statusFile:string;viewer?:ViewerObserverOptions;sealEveryMs?:number;motorShadow?:MotorShadowOptions };
+export type GameplayRecordingConfig=ArchiveOptions & { sourceDirectory:string;statusFile:string;recentIndexOnly?:boolean;viewer?:ViewerObserverOptions;sealEveryMs?:number;motorShadow?:MotorShadowOptions };
 async function canonicalTarget(path:string):Promise<string>{
   const target=resolve(path);try{return await realpath(target);}catch(error){
     if((error as NodeJS.ErrnoException).code!=='ENOENT'||dirname(target)===target)throw error;
@@ -25,7 +25,7 @@ export async function startGameplayRecording(config:GameplayRecordingConfig) {
   const observer=config.viewer?new ViewerGameplayObserver(config.viewer,config.scopeKey,archive,row=>shadow?.observe(row)??Promise.resolve()):undefined;
   const follower=new OperationFollower(config.sourceDirectory,config.scopeKey,archive,config.directory,row=>{
     observer?.confirmScope(row);usage.observe(row);shadow?.observeOperation(row);
-  });
+  },config.recentIndexOnly===true);
   let stopped=false,errors=0,sealing=false,reconciling=false;
   const timers:ReturnType<typeof setInterval>[]=[];
   const statusFile=resolve(config.statusFile);

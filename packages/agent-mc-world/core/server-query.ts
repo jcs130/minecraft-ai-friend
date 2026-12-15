@@ -21,6 +21,27 @@ export type ServerQueryDefinition = {
     { data?: unknown; ok?: boolean; partial?: boolean } | null;
 };
 
+/** Resolve only an unambiguous round trip through active, allowlisted query encoders.
+ * Never derive permission from a path suffix or from model-authored metadata. */
+export function exactServerRead(command: string, definitions: readonly ServerQueryDefinition[]):
+  { query: string; arguments: string[] } | null {
+  if (command.length > 256 || !/^\/[^\s]+(?: [^\s]+)*$/u.test(command) || /[\p{Cc}]/u.test(command)) return null;
+  const words = command.split(' ');
+  let match: { query: string; arguments: string[] } | null = null;
+  for (const def of definitions) {
+    const { minItems = 0, maxItems = 0 } = def.argumentsSchema ?? {};
+    for (let n = minItems; n <= Math.min(maxItems, words.length - 1, 16); n++) {
+      const args = words.slice(words.length - n);
+      try {
+        if (def.command(args) !== command) continue;
+      } catch { continue; }
+      if (match) return null;
+      match = { query: def.id, arguments: args };
+    }
+  }
+  return match;
+}
+
 /** Keep mounted tools and offline discovery on the configured protocol's same facts. */
 export function serverQueryTool(definitions: readonly ServerQueryDefinition[]): Omit<ToolDef, 'handler'> {
   if (!definitions.length) return SERVER_QUERY_TOOL;

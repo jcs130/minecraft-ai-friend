@@ -1,0 +1,117 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { ActionWindow, actionFeedback, actionStateText } from '../core/action-feedback.ts';
+import { exactServerRead, type ServerQueryDefinition } from '../core/server-query.ts';
+import { playerCommandTool } from '../core/player-command.ts';
+import { expiredHoldNotice, parseGoal, type MinecraftGoal } from '../core/goal-board.ts';
+import { methodHarness } from './method-harness.ts';
+import { minecraftToolDecls } from '../core/world-declarations.ts';
+
+const clean: Array<() => void> = [];
+afterEach(() => { while (clean.length) clean.pop()!(); vi.useRealTimers(); });
+function rig() {
+  const r = methodHarness('1.21.11');
+  clean.push(r.close);
+  const call = async (name: string, args: Record<string, unknown>) => await r.world.tools().find(t => t.name === name)!
+    .handler(args, {role:'test',log:r.host.log,round:3}) as any;
+  return { ...r, call };
+}
+it('diagnoses structured outcomes independent of receipt words and never labels a denied submission successful', () => {
+  const text = 'VOICE_BUSY';
+  expect(actionFeedback({text}).outcomeKind).toBe('ok');
+  for (const [code, expected] of Object.entries({ CHAT_RATE_LIMITED:'fail_cooldown', CAST_COOLDOWN:'fail_cooldown',
+    body_busy:'fail_busy', VOICE_BUSY:'fail_busy', 'queue.pending':'fail_duplicate', login_required:'fail_auth_guard',
+    invalid_spatial_query:'fail_schema' })) {
+    expect(actionFeedback({ text:'', failed:true, data:{code} }).outcomeKind).toBe(expected);
+  }
+  expect(actionFeedback({ text:'', failed:true, meta:{ admission:{kind:'correction'} } }).outcomeKind).toBe('fail_schema');
+  expect(actionFeedback({ text:'', data:{ status:'reused' } }).outcomeKind).toBe('ok_reused');
+});
+it('stops the third matching busy draft without extending cooldown or blocking another target, new evidence or another World', () => {
+  const w = new ActionWindow(), outcome = { text:'', failed:true as const, data:{code:'body_busy'} };
+  for (const id of ['other','changed','expired','blocked']) {
+    expect(w.note('A',id,outcome,0).terminalNoRetry).toBeUndefined();
+    expect(w.note('A',id,outcome,500).terminalNoRetry).toBe(true);
+  }
+  expect(w.check('A','different',true,900)).toBeNull();
+  expect(w.check('A','blocked',true,900)).toMatchObject({failed:true,feedback:{throttled:true},data:{sent:false,terminal:true}});
+  expect(w.check('A','changed',false,900)).toBeNull();
+  expect(w.check('A','changed',true,950)).toBeNull();
+  expect(w.check('A','expired',true,10_000)).toBeNull();
+  w.note('A','other',outcome,11000); w.note('A','other',outcome,11001);
+  expect(w.check('B','other',true,11002)).toBeNull();
+});
+it('invalidates a compact admission poll on actual queue change and never hides explicit or historical reads', async () => {
+  vi.useFakeTimers();
+  const r = rig();
+  const a = await r.call('mc_do',{steps:[{skill:'control',keys:['sneak'],durationMs:2000,mode:'ground'}]});
+  expect(a.execution).toMatchObject({terminal:false,phase:'accepted'});
+  expect(a.text).toContain('[队列]');
+  const poll = await r.call('mc_queue',{});
+  expect(poll.feedback).toMatchObject({outcomeKind:'ok_reused',redundantPoll:true});
+  expect(poll.text).toContain('刚受理');
+  r.bot.entity.position.x = 6;
+  const next = await r.call('mc_queue',{});
+  expect(next.data.current.running.pos.x).toBe(6);
+  expect(next.feedback.terminalNoRetry).toBe(true);
+  expect((await r.call('mc_queue',{detail:'full'})).feedback?.redundantPoll).toBeUndefined();
+  r.exec.submitDetailed([{skill:'chat',text:'hold'}],'append');
+  const changed = await r.call('mc_queue',{});
+  expect(changed.feedback?.redundantPoll).toBeUndefined();
+  expect(changed.data.current.waiting).toHaveLength(1);
+});
+it('spares a running task when a model resubmits the identical request repeatedly', async () => {
+  vi.useFakeTimers();
+  const r = rig();
+  const args = {steps:[{skill:'control',keys:['sneak'],durationMs:2000,mode:'ground'}]};
+  await r.call('mc_do',args);
+  const before = r.exec.status();
+  const a = await r.call('mc_do',args);
+  expect(actionFeedback(a).outcomeKind).toBe('fail_duplicate');
+  const b = await r.call('mc_do',args);
+  expect(b.feedback.terminalNoRetry).toBe(true);
+  expect((await r.call('mc_do',args)).feedback).toMatchObject({outcomeKind:'fail_duplicate',throttled:true});
+  expect(r.exec.status()).toEqual(before);
+});
+it('emits a bounded, time-aware state and drops expired gate data', () => {
+  const queue = {observedAt:1000,waiting:[],hold:null,running:{ id:12,stepIndex:1,stepCount:2,skill:'goto',pos:null,count:null,
+    elapsedMs:3000,taskElapsedMs:3000,travel:{destination:[-408,-512],dimension:'test'} }};
+  const state = {at:1000,gates:[{tool:'chat',until:40000},{tool:'cast:sample',until:13000},{tool:'voice',busy:true as const}]};
+  expect(actionStateText(queue,state,2000)).toBe('[STATE] busy_task=#12 goto(-408,-512) 4s\ncooldown: mc_chat(38s),mc_cast:sample(11s),mc_voice(busy)');
+  expect(actionStateText(queue,state,15000)).toBeNull();
+  expect(actionStateText(queue,{...state,gates:[{tool:'voice',until:3000}]},4000)).not.toContain('voice');
+});
+it('routes only canonical single-meaning reads before a busy body and never retries via chat', async () => {
+  const def: ServerQueryDefinition = { id:'sample', description:'sample', argumentsSchema:{type:'array',minItems:1,maxItems:1,items:{type:'string'}},
+    command: args => args[0] === 'mine' ? '/fixture status mine' : null, matchReply: () => null };
+  const read = '/fixture status mine';
+  expect(exactServerRead(read,[def])).toEqual({query:'sample',arguments:['mine']});
+  expect(exactServerRead(read,[def,def])).toBeNull();
+  expect(exactServerRead(read,[])).toBeNull();
+  for (const line of [read+' now',read+'\n/fixture transfer','/fixture transfer mine','/fixture status unknown'])
+    expect(exactServerRead(line,[def])).toBeNull();
+  const bot = { _client:{state:'play'}, chat:vi.fn() };
+  const tool = playerCommandTool({ currentBot:()=>bot as never, rules:()=>({commands:true}) as never, busy:()=>true,
+    routeRead: command => exactServerRead(command,[def]) ? Promise.resolve({ text:'query', failed:true as const }) : null });
+  expect(await tool.handler({action:'run',command:read},{} as never)).toMatchObject({text:'query',failed:true});
+  expect(await tool.handler({action:'run',command:'/fixture transfer mine'},{} as never)).toMatchObject({data:{reason:'body_busy'}});
+  expect(bot.chat).not.toHaveBeenCalled();
+});
+it('keeps revision checks and attribution, only relaxes the optional revision explanation', () => {
+  const revise = {slot:1,expectedRevision:2,text:'new goal',plan:[{do:'inspect',judgment:'observed'}]};
+  expect(parseGoal({ revise })).toMatchObject({kind:'revise',reason:'修订计划，未提供原因'});
+  expect(parseGoal({revise:{...revise,expectedRevision:0}})).toHaveProperty('error');
+  const defs = minecraftToolDecls();
+  const params = (name:string) => defs.find(t=>t.name===name)!.parameters as any;
+  expect(Object.keys(params('mc_do').properties)[0]).toBe('queue');
+  expect(params('mc_goal').properties.revise.required).not.toContain('reason');
+  expect(params('mc_goal').properties.drop.anyOf ?? params('mc_goal').properties.drop.required).toBeDefined();
+});
+it('does not close a held goal or flag active work and recently blocked goals', () => {
+  const time = 90_000_000;
+  const old = {slot:3,at:1,status:'blocked',blockerReason:'等待队友',plan:{steps:[]}} as unknown as MinecraftGoal;
+  expect(expiredHoldNotice([old],time)).toContain('#3 v1');
+  expect(old.status).toBe('blocked');
+  for (const other of [{status:'active' as const},{lastProgressAt:time-1000},{blockedSince:time-5000},{blockerReason:'need more wood'}]) {
+    expect(expiredHoldNotice([{...old,...other}],time)).toBeNull();
+  }
+});

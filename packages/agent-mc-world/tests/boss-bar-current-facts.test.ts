@@ -5,6 +5,18 @@ import { bossBarChange, EventCondenser, readBossBarHud, type BossBarReading } fr
 
 describe('event admission for one observer', () => {
   const read = (title: string, id = 'a', progress = 0.4): BossBarReading => ({ title, id, progress, kind: 'status' });
+  it('separates labeled minute/second ticks from progress, resets and actual stage changes',()=>{
+    const bar=(clock:string,n=.4)=>read('Encore: '+clock+' left','same',n);
+    expect(bossBarChange(bar('9m 1s'),bar('9m'))).toBeNull();
+    expect(bossBarChange(bar('9m'),bar('8m 59s'))).toBeNull();
+    expect(bossBarChange(bar('1m'),bar('59s'))).toBeNull();
+    expect(bossBarChange(bar('12s'),bar('10s'))).toBe('deadline');
+    expect(bossBarChange(bar('7s'),bar('8m'))).toBe('timer-restarted');
+    expect(bossBarChange(bar('9m'),bar('8m 59s',.2))).toBe('progress');
+    expect(bossBarChange(bar('9m'),bar('8m 79s'))).toBe('stage');
+    expect(bossBarChange(read('12m'),read('11m'))).toBe('stage');
+    expect(bossBarChange(bar('9m'),bar('8m 59s'),10,false)).toBe('stage');
+  });
   it('keeps a watched deadline and a timer reset, while preserving objective and coordinate changes', () => {
     const countdown = (t: string) => read('采集 1/5｜剩余约' + t);
     expect(bossBarChange(countdown('03:00'), countdown('02:50'))).toBeNull();

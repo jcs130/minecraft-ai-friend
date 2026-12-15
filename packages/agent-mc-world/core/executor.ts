@@ -1915,6 +1915,7 @@ interface RoundaboutSnapshot {
   times: number;
   spanMs: number;
   ranBefore: number;
+  samePlaceAndSteps: number;
 }
 
 function priorOutcomeNote(prev: PriorOutcome, now: number, round: RoundaboutSnapshot | null): string {
@@ -1937,10 +1938,10 @@ function priorOutcomeNote(prev: PriorOutcome, now: number, round: RoundaboutSnap
 
 /** 成功的同类任务没有失败旧账，仍把重复提交次数交给模型判断。 */
 function repeatedSubmissionNote(round: RoundaboutSnapshot): string | null {
-  if (round.times < 6) return null;
+  if (round.samePlaceAndSteps < 6) return null;
   const spanMin = Math.round(round.spanMs / 60_000);
   const span = spanMin >= 1 ? `${spanMin} 分钟内` : '这几分钟里';
-  return `这是${span}第 ${round.times} 次提交同类任务(技能和目标类型相同，坐标与参数可能不同；次数未判定有无进展)`;
+  return `这是${span}第 ${round.samePlaceAndSteps} 次提交同类任务(起点格和整单参数相同，进展以实际回执为准)`;
 }
 
 /** 拦截重生锚破坏后，在此窗口内原样重发同一任务视为确认。 */
@@ -2284,6 +2285,8 @@ export interface TaskAdmissionDecision {
   taskId?: number;
   retryAfterMs?: number;
   completedImmediately?: true;
+  sameShapeCount?: number;
+  repeatWarning?: true;
   rejection?: TaskAdmissionRejection;
 }
 
@@ -2469,7 +2472,7 @@ export class Executor {
     attempts: number; at: number; evidence: string; after: TaskObservation | null;
   }>();
   /** 同类签名在 15 分钟内的提交时刻及开跑首步次数，不据此推断目标未推进。 */
-  private readonly roundabout = new Map<string, { submits: Array<{ id: number; at: number; started: boolean }> }>();
+  private readonly roundabout = new Map<string, { submits: Array<{ id: number; at: number; started: boolean; context?: string }> }>();
   /** 实际成功的步骤按目标技能归并；启用 fallback 前也保留窗口内事实。 */
   private readonly successfulIntents = new Map<string, number[]>();
   /** 原样重试的失败账；换目标、站位或维度后重新计数。 */
@@ -2716,10 +2719,10 @@ export class Executor {
    */
   submit(steps: SkillCall[], mode: QueueMode = 'replace', wrote?: unknown,
     onDecision?: (accepted: boolean, retryAfterMs?: number, completedImmediately?: true,
-      rejection?: TaskAdmissionRejection, taskId?: number) => void, beforeEnqueue?: () => void,
+      rejection?: TaskAdmissionRejection, taskId?: number, count?: number, repeatWarning?: true) => void, beforeEnqueue?: () => void,
     source: 'mc_do' | 'mc_scout' = 'mc_do'): string {
     const decision = this.submitDetailed(steps, mode, wrote, beforeEnqueue, source);
-    onDecision?.(decision.accepted, decision.retryAfterMs, decision.completedImmediately, decision.rejection, decision.taskId);
+    onDecision?.(decision.accepted, decision.retryAfterMs, decision.completedImmediately, decision.rejection, decision.taskId, decision.sameShapeCount, decision.repeatWarning);
     return decision.receipt;
   }
 
@@ -2868,7 +2871,7 @@ export class Executor {
     }
     // 受理了才进打转账;没接的那几单不算她"下过一次"。快照要在 pump 之前取
     const sig = taskSignature(task.steps);
-    const round = this.noteSubmitted(sig, at, id);
+    const round = this.noteSubmitted(sig, at, id, task.priorContext);
     this.noteStorageIntent(task.steps, at);
     if ([6, 10, 15].includes(round.times)) {
       this.opts.diag?.write({ lane: 'task', event: 'repeated-intent', taskId: id,
@@ -2959,19 +2962,22 @@ export class Executor {
       this.hikeNote(task.steps, frozen?.origin ?? null),
     ].filter(Boolean);
     /** 回执先列重要现场事实和警告，受理状态置后。 */
+    const prior = this.priorNote(task, at, round);
+    const repeat = prior ? null : repeatedSubmissionNote(round);
     const warn = [
       // 受理试算只读并报告否定结果，不改变执行。
       precheck,
       history.length ? `复核提示（本单照常受理）：${history.slice(0, 4).join('；')}` : null,
       // 同一件事上次的下场:补的是已经滑出上下文的那一段
-      this.priorNote(task, at, round) ?? repeatedSubmissionNote(round),
+      prior ?? repeat,
       // 相对锚点转为绝对坐标的差异优先呈现。
       echo.hoist,
     ].filter(Boolean);
     const receipt = `[${this.clock(at)}] ${warn.length > 0 ? `⚠ ${warn.join(';')} → ` : ''}` +
       `${place}。${echo.tail ?? ''}` +
       `${notes.length > 0 ? `\n${notes.join(';')}。` : ''}`;
-    return { receipt, accepted: true, taskId: id };
+    return { receipt, accepted: true, taskId: id, sameShapeCount: round.times,
+      ...(repeat || (prior && round.samePlaceAndSteps >= 2) ? { repeatWarning: true as const } : {}) };
   }
 
   /** 同一整单已经在途时不再入队；换坐标或数量的修正计划照常受理。 */
@@ -4791,7 +4797,7 @@ export class Executor {
    * 记录窗口内同类签名的提交与首步开跑次数，仅报告事实。
    * 必须在 pump() 前取快照，避免将本次开跑计入先前尝试。
    */
-  private noteSubmitted(sig: string, at: number, id: number): RoundaboutSnapshot {
+  private noteSubmitted(sig: string, at: number, id: number, context?: string): RoundaboutSnapshot {
     for (const [k, v] of this.roundabout) {
       v.submits = v.submits.filter((submission) => at - submission.at <= PRIOR_OUTCOME_WINDOW_MS);
       if (v.submits.length === 0) this.roundabout.delete(k);
@@ -4799,9 +4805,10 @@ export class Executor {
     const entry = this.roundabout.get(sig) ?? { submits: [] };
     const ranBefore = entry.submits.filter((submission) => submission.started).length;
     const first = entry.submits[0]?.at ?? at;
-    entry.submits.push({ id, at, started: false });
+    entry.submits.push({ id, at, started: false, context });
     this.roundabout.set(sig, entry);
-    return { times: entry.submits.length, spanMs: at - first, ranBefore };
+    return { times: entry.submits.length, spanMs: at - first, ranBefore,
+      samePlaceAndSteps: context ? entry.submits.filter(v => v.context === context).length : 0 };
   }
 
   /** 这一签名的单真开跑了(第 1 步进了执行循环) */

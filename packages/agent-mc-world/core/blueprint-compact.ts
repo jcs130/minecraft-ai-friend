@@ -49,7 +49,7 @@ export const BLUEPRINT_OPS_SCHEMA = {
 export const BLUEPRINT_SUBMIT_TOOL = {
   name: 'mc_blueprint_submit',
   tags: ['write'],
-  description: 'Submit the current design job as one compact blueprint, either via declarative ops (preferred for buildings) or raw palette+layers. Saves the design only; does not build.',
+  description: 'Require key, job_id from design, site_mode:new|retrofit, size_xyz:[x,y,z], plus either ops or palette+layers. Saves design only, does not build.',
   parameters: {
     type: 'object',
     properties: {

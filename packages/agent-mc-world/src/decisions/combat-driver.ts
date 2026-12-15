@@ -1,3 +1,5 @@
+import { FastDecisionTrace, type DecisionRecorder } from './decision-evidence.ts';
+import type { OperationAttribution } from '../../core/operation-experience.ts';
 import type { ToolOutcome } from '../contracts/index.ts';
 import type { CombatExecutionPolicy } from '../../core/combat-decision-types.ts';
 import type { CombatDecisionAttention } from './combat-attention.ts';
@@ -10,7 +12,8 @@ import { COMBAT_DECISION_DEFAULTS } from './defaults.ts';
 import { CombatDecisionLoop, usesHostDecision, type CombatDecisionOptions, type CombatDecisionConfig, type CombatDecisionFrame } from './combat-decision.ts';
 
 export interface HostCombatPort {
-  call(args: Record<string, unknown>, signal: AbortSignal): Promise<string | ToolOutcome>;
+  recorder?: DecisionRecorder;
+  call(args: Record<string, unknown>, signal: AbortSignal, attribution?: OperationAttribution): Promise<string | ToolOutcome>;
   report(event: string, data: Record<string, unknown>): void;
   /** Acknowledge delivery to the task owner. Return false or reject if nothing was delivered. */
   attention?: (evidence: CombatDecisionAttention) => boolean | void | Promise<boolean | void>;
@@ -51,19 +54,25 @@ export class HostCombatDriver {
   private readonly loop: CombatDecisionLoop;
   constructor(private readonly cfg: () => HostCombatConfig, private readonly port: HostCombatPort,
     fetchImpl?: typeof fetch) {
+    const trace = new FastDecisionTrace(port.recorder);
     this.loop = new CombatDecisionLoop({ config: () => hostCombatConfig(cfg()), sample: () => this.frame,
       refresh: () => this.refresh(), fetchImpl,
       request: port.decisions ? (input, options) => port.decisions!.request(input, options) : undefined,
       apply: async (candidate, frame, decision) => {
         if (this.lifetime.signal.aborted) return false;
+        const attribution = trace.attribution(decision.decisionId);
+        if (port.recorder && !attribution) return false;
         const value = await port.call({ choice: { candidate, decisionId: decision.decisionId, tacticRevision: frame.tacticRevision,
-          connectionGeneration: frame.battlefield.connectionGeneration } }, this.lifetime.signal);
+          connectionGeneration: frame.battlefield.connectionGeneration } }, this.lifetime.signal, attribution);
         return !this.lifetime.signal.aborted && typeof value !== 'string'
           && (value.meta?.receipt as { accepted?: boolean } | undefined)?.accepted === true;
       },
       // The game loop never stops its rule controller while the host model thinks.
       fallback: () => port.report('fallback', { policy: 'continue-game-rules', goalCompleted: false }),
-      report: (event, data) => port.report(event, data),
+      report: (event, data) => {
+        try { trace.report(event, data); } catch { port.report('evidence-unavailable', {event}); }
+        port.report(event, data);
+      },
       attention: evidence => port.attention?.(evidence),
       attentionInShadow: port.attentionInShadow === true && !!port.attention,
     });

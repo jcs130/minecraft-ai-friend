@@ -12,11 +12,11 @@ import { GameplayArchive, decodeGameplay } from '../src/learning/archive.ts';
 import { ViewerGameplayObserver } from '../src/learning/viewer-observer.ts';
 
 const scope='a'.repeat(64),uuid='12345678-1234-1234-1234-123456789abc';
-async function fixture({actualUuid=uuid,address='test.invalid:25565',initialChunk=null as string|null,viewers=0,maxSessions=2,recording=true}={}) {
+async function fixture({actualUuid=uuid,address='test.invalid:25565',initialChunk=null as string|null,viewers=0,maxSessions=2,recording=true,viewerBinding=false}={}) {
   const directory=await mkdtemp(join(tmpdir(),'mc-gameplay-viewer-'));
   const requests:string[]=[],inbound:string[]=[];
   const http=createServer((req,res)=>{
-    if(req.url==='/healthz'){res.setHeader('content-type','application/json');res.end(JSON.stringify({ok:true,version:'1.21.1',viewers,maxSessions}));}
+    if(req.url==='/healthz'){res.setHeader('content-type','application/json');res.end(JSON.stringify({ok:true,version:'1.21.1',viewers,maxSessions,serverJoin:{address:address.split(':')[0],port:Number(address.split(':')[1])}}));}
     else if(req.url==='/state'){requests.push(req.method!);res.setHeader('content-type','application/json');res.end(JSON.stringify({address,reachable:true}));}
     else{res.writeHead(404);res.end();}
   });
@@ -35,7 +35,7 @@ async function fixture({actualUuid=uuid,address='test.invalid:25565',initialChun
   const url=`http://127.0.0.1:${(http.address() as any).port}`;
   const archive=new GameplayArchive({directory,scopeKey:scope});await archive.start();
   const observer=new ViewerGameplayObserver({url,expectedUsername:'Test',expectedUuid:uuid,sampleMs:100,
-    connectionRead:{url:url+'/state',expectedAddress:'test.invalid:25565'}},scope,recording?archive:null);
+    connectionRead:{url:url+(viewerBinding?'/healthz':'/state'),expectedAddress:'test.invalid:25565'}},scope,recording?archive:null);
   const tick=setInterval(()=>io.emit('avatarState',avatar()),40);
   observer.start();
   const frames=async()=>{
@@ -159,3 +159,25 @@ it('bounds serialized footprint and decodes only the local nine columns',async()
     expect(status.evictedColumns).toBeGreaterThan(0);expect(status.loadedColumns).toBeLessThanOrEqual(9);
   }finally{await f.close();}
 },10000);
+
+it('pins the same viewer join badge and records the actual world rather than the dimension type',async()=>{
+  const f=await fixture({viewerBinding:true});
+  try{
+    await expect.poll(()=>f.observer.status().samples,{timeout:4000}).toBeGreaterThan(0);
+    const start=f.observer.status().samples;
+    f.io.emit('biome',{dimension:'overworld',worldKey:'example:garden',worldRevision:2});
+    await expect.poll(()=>f.observer.status().samples,{timeout:4000}).toBeGreaterThan(start+1);
+    const rows=(await f.frames()).filter(x=>x.kind==='observation');
+    expect(rows.at(-1)?.observation?.dimension).toBe('example:garden');
+    expect(rows.at(-1)?.run).not.toBe(rows[0]?.run);
+    expect(f.inbound).toEqual([]);expect(f.requests).toEqual([]);
+  }finally{await f.close();}
+});
+it('refuses a foreign viewer join badge, even if the player matches',async()=>{
+  const f=await fixture({viewerBinding:true,address:'another.invalid:25565'});
+  try{
+    await expect.poll(()=>f.observer.status().failures).toBeGreaterThan(0);
+    expect(f.observer.status()).toMatchObject({connected:false,scopeConfirmed:false,samples:0});
+    expect(await f.frames()).toEqual([]);
+  }finally{await f.close();}
+});
