@@ -7737,6 +7737,8 @@ export class MinecraftWorld implements World {
   /** A pack may bind a goal to an actual attempt. An arbitrary goal label is never proof of success. */
   protected extensionGoalIdentity(_goal: GoalCandidate): string | undefined { return undefined; }
   protected extensionGoalAdmission(_goal: GoalCandidate, _others: readonly MinecraftGoal[], _slot?: number): string | null { return null; }
+  /** A server pack can require evidence before dropping an outstanding obligation. */
+  protected extensionGoalDropRejection(_goal: Readonly<MinecraftGoal>): string | null { return null; }
   protected extensionGoalScope(_goal: MinecraftGoal): string | undefined { return undefined; }
   protected extensionGoalRejection(_goal: MinecraftGoal, _action: 'milestone' | 'done',
     _milestone?: string, _attempt?: string,
@@ -7772,6 +7774,15 @@ export class MinecraftWorld implements World {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
+    if (op.kind === 'drop') {
+      const goal = table.list.find(g => g.slot === op.slot);
+      // A revision check and a reason express intent, not cancellation by
+      // the owner of an external commitment. Never bypass its evidence gate.
+      if (goal && (!op.confirmation || op.confirmation.expectedRevision === (goal.revision ?? 1))) {
+        const refusal = this.extensionGoalDropRejection?.(goal);
+        if (refusal) return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销。${refusal}`;
+      }
+    }
     if (op.kind === 'drop' && !op.confirmation) {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal && (goal.status ?? 'active') === 'active') {

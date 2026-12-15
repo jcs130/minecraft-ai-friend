@@ -257,3 +257,37 @@ it('archives a delayed old-map terminal while settling its original task handle'
   expect(state.taskReadouts.size).toBe(0);
   expect(state.lastFinishedTask).toBeNull();
 });
+
+it('keeps a verified outstanding commitment even after an explicit local drop until the pack reports release',async()=>{
+  const dir=directory(),w=world(dir);await call(w,{add:{text:'Shared project',plan}});
+  const inspected:number[]=[];
+  const deny=(goal:{slot:number})=>{inspected.push(goal.slot);return 'waiting for real receipt';};
+  Object.assign(w,{extensionGoalDropRejection:deny});
+  const drop={slot:1,expectedRevision:1,reason:'a partner is still away'};
+  await call(w,{drop:{...drop,expectedRevision:2}});
+  expect(inspected).toHaveLength(0);
+  for(const mode of ['active','blocked','paused']){
+    if(mode!=='active')await call(w,{[mode==='blocked'?'block':'pause']:{slot:1,reason:'waiting'}});
+    for(const value of [1,drop]){
+      expect(await call(w,{drop:value})).toMatchObject({failed:true,text:expect.stringContaining('waiting for real receipt')});
+      expect(w.goalsNow()).toHaveLength(1);
+      expect(world(dir).goalsNow()).toHaveLength(1);
+    }
+  }
+  expect(inspected).toHaveLength(6);
+  Object.assign(w,{extensionGoalDropRejection:()=>null});
+  expect(await call(w,{drop:{...drop,reason:'project cancelled by owner'}})).toContain('project cancelled by owner');
+  expect(world(dir).goalsNow()).toHaveLength(0);
+});
+
+it('does not let a stated success bypass completion checks using the cancellation field',async()=>{
+  const w=world();await call(w,{add:{text:'Finish a journey',plan}});
+  await call(w,{pause:{slot:1,reason:'No route'}});
+  const attempt=(reason:string)=>call(w,{drop:{slot:1,expectedRevision:1,reason}});
+  for(const text of ['路走完了，目标达成','任务已完成。','Goal completed.']){
+    expect(await attempt(text)).toMatchObject({failed:true,text:expect.stringContaining('done')});
+  }
+  expect(w.goalsNow()).toHaveLength(1);
+  expect(await attempt('目标未完成，委托人已明确取消')).toContain('委托人已明确取消');
+  expect(w.goalsNow()).toHaveLength(0);
+});
