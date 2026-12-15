@@ -72,7 +72,7 @@ export class NutritionNeedObserver {
 export function nutritionNeedText(need:NutritionNeed):string {
   return `[补给观察 ${need.id}] 饥饿 ${need.food}/20；按已同步物品和当前注册表识别，随身常规口粮 ${need.routineUnits} 个，`
     +`有风险食物 ${need.riskyUnits} 个，特殊补给 ${need.specialUnits} 个，未分类 ${need.unclassifiedUnits} 个（不代表不可吃）。`
-    +(need.pausedRoutineUnits ? `其中常规口粮有 ${need.pausedRoutineUnits} 个进食未确认，同种数量和饥饿不变时暂停自动使用。请核对背包，优先换用其他口粮或补给。` : '')
+    +(need.pausedRoutineUnits ? `其中常规口粮有 ${need.pausedRoutineUnits} 个进食未确认，已暂停自动使用；命名变体未扣减时不能仅凭饥饿变化重试。请核对背包，优先换用其他口粮或补给。` : '')
     +'原料和未知物品不算现成口粮；没有自动代选危险或特殊食物。请结合当前任务、食物帮助与现场选择进食或补给。'
     +'原任务仍保留；需要插入短行动时用 afterCheckpoint，不要为了查看状态撤销赶路，也不要把受理当成吃到了。';
 }
@@ -102,16 +102,18 @@ export function renderFoodReserveReadout(
   synced: boolean,
   nameOf: (name: string) => string = (name) => name,
   knownItems: Readonly<Record<string, unknown>> = {},
+  paused?: ReadonlySet<string>,
 ): string {
   if (!synced) return '口粮储备：物品栏尚未同步，数量未知。';
   if (Object.keys(foods).length === 0) return '口粮储备：食物注册表尚不可用，未分类。';
   const totals = new Map<string, number>();
-  const nonfoods = new Set<string>(), unknown = new Set<string>();
+  const nonfoods = new Set<string>(), unknown = new Set<string>(), unconfirmed = new Set<string>();
   const carriedCounts = new Map<string, number>();
   for (const stack of stacks) {
     if (!Number.isSafeInteger(stack.count) || stack.count <= 0) continue;
     carriedCounts.set(stack.name, (carriedCounts.get(stack.name) ?? 0) + stack.count);
     if (Object.hasOwn(foods, stack.name) && (foods[stack.name]?.foodPoints ?? 0) > 0) {
+      if (paused?.has(stack.name)) { unconfirmed.add(stack.name); continue; }
       totals.set(stack.name, (totals.get(stack.name) ?? 0) + stack.count);
     } else if (Object.hasOwn(knownItems, stack.name)) nonfoods.add(stack.name);
     else unknown.add(stack.name);
@@ -128,6 +130,7 @@ export function renderFoodReserveReadout(
   };
   const edibleCount = [...totals].reduce((sum, [name, amount]) => sum + (name === 'ominous_bottle' ? 0 : amount), 0);
   const clarification = `随身可食性（版本注册表）：已识别可直接进食 ${edibleCount} 个`
+    + (unconfirmed.size ? `；进食未确认，已从可用口粮中扣除 ${examples(unconfirmed)}` : '')
     + (nonfoods.size ? `；不可直接吃 ${examples(nonfoods)}` : '')
     + (unknown.size ? `；未知 ${examples(unknown)}` : '') + '。';
   const normal: string[] = [], risky: string[] = [], special: string[] = [];

@@ -10,6 +10,10 @@ export type ServerQueryDefinition = {
   argumentsSchema?: { type: 'array'; minItems: number; maxItems: number;
     items: { type: 'string'; pattern?: string; maxLength?: number; description?: string } };
   command(arguments_: readonly string[]): string | null;
+  /** Reverse lookup for typed read commands. A pack may declare a final
+   * formatting flag optional on input. Only command() can produce the wire
+   * form. Set false on discovery aliases to avoid competing for one command. */
+  commandRoute?: false | { optionalFormatFlag: string };
   /** Opt-in bounded multi-message replies. Partial rows never settle a query. */
   maxReplyParts?: number;
   /** Optional deterministic view of a successful reply. Receives a detached
@@ -29,11 +33,18 @@ export function exactServerRead(command: string, definitions: readonly ServerQue
   const words = command.split(' ');
   let match: { query: string; arguments: string[] } | null = null;
   for (const def of definitions) {
+    if (def.commandRoute === false) continue;
+    const flag = def.commandRoute?.optionalFormatFlag;
+    if (flag !== undefined && !/^--[a-z][a-z0-9-]{0,31}$/.test(flag)) continue;
+    const suffix = flag ? ' ' + flag : '';
+    const explicit = !!flag && words.at(-1) === flag;
+    const end = words.length - Number(explicit);
     const { minItems = 0, maxItems = 0 } = def.argumentsSchema ?? {};
-    for (let n = minItems; n <= Math.min(maxItems, words.length - 1, 16); n++) {
-      const args = words.slice(words.length - n);
+    for (let n = minItems; n <= Math.min(maxItems, end - 1, 16); n++) {
+      const args = words.slice(end - n, end);
       try {
-        if (def.command(args) !== command) continue;
+        const wire = def.command(Object.freeze([...args]));
+        if (!wire || (wire !== command && !(flag && !explicit && wire === command + suffix))) continue;
       } catch { continue; }
       if (match) return null;
       match = { query: def.id, arguments: args };

@@ -37,7 +37,9 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
     if (data?.repeatWarning === true) return flag('ok_repeat_warn');
     return { outcomeKind: 'ok' };
   }
-  if (status === 'invalid_arguments' || kind === 'correction' || data?.validationErrors ||
+  // "correction" is also the executor's hint for a missing physical
+  // precondition (stock, permission, landing). It is not a schema rejection.
+  if (status === 'invalid_arguments' || (kind === 'correction' && !status && !code) || data?.validationErrors ||
     /^(?:arguments\.|invalid_(?:arguments|spatial_query|parameters)|BAD_ARGUMENTS|SCHEMA_)/.test(code)) return flag('fail_schema');
   if (/^(?:CHAT_RATE_LIMITED|PUBLIC_CHAT_SUPPRESSED|LOCAL_COMMAND_PACING|CAST_COOLDOWN|cooldown|rate_limit)/i.test(code))
     return flag('fail_cooldown');

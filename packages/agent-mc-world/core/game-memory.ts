@@ -846,7 +846,7 @@ export class GameMemoryBook {
     if (action === 'remember') {
       const missing = NOTE_FIELDS.filter(field => args[field] == null
         || typeof args[field] === 'string' && !(args[field] as string).trim());
-      if (missing.length) throw new Error(JSON.stringify({
+      if (missing.length) throw new MemoryInputError(JSON.stringify({
         error: 'INCOMPLETE_MEMORY_NOTE', written: false, missing, keepSuppliedFields: true,
         required: NOTE_FIELDS,
         hint: 'One call, all fields at top level. summary = short headline, content = facts. source is required; use {kind:"agent_note"} for your own note. Do not invent evidence.',
@@ -858,7 +858,7 @@ export class GameMemoryBook {
         || typeof args[field] === 'string' && !(args[field] as string).trim());
       if (missing.length) {
         const previous = existing.versions.at(-1)!;
-        throw new Error(JSON.stringify({error:'INCOMPLETE_MEMORY_REVISION',written:false,missing,
+        throw new MemoryInputError(JSON.stringify({error:'INCOMPLETE_MEMORY_REVISION',written:false,missing,
           id:existing.id,expectedRevision:previous.revision,previousKind:previous.kind,
           next:{action:'revise',keepSuppliedFields:true,fill:missing},
           ...(missing.includes('source')?{sourceHint:'source is required for the revised claim. For your own assessment use {kind:"agent_note",reference:"<actual task or receipt>"}.'}:{}),

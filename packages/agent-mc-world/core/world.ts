@@ -2452,8 +2452,10 @@ export class MinecraftWorld implements World {
     const offhand = snap.equipment.find(piece => piece.slot === 'offhand');
     const stacks = [...snap.inventory,
       ...(offhand?.count === undefined ? [] : [{ name: offhand.name, count: offhand.count }])];
-    return renderFoodReserveReadout(stacks, this.bridge?.bot?.registry?.foodsByName ?? {}, snap.invSynced,
-      includeIds ? name => `${zhName(name)} (${name})` : zhName, this.bridge?.bot?.registry?.itemsByName ?? {});
+    const bot = this.bridge?.bot;
+    const paused = bot?.inventory && snap.invSynced ? pausedMeals(bot, itemsInReach(bot), { readOnly: true }) : undefined;
+    return renderFoodReserveReadout(stacks, bot?.registry?.foodsByName ?? {}, snap.invSynced,
+      includeIds ? name => `${zhName(name)} (${name})` : zhName, bot?.registry?.itemsByName ?? {}, paused);
   }
 
   /** 已有快照及最近执行终态；只读已有状态，不扫描、不推进增量基线。 */
@@ -2654,6 +2656,7 @@ export class MinecraftWorld implements World {
       });
     const options = minecraftOptionsFromSnapshot(snap, bot?.registry?.foodsByName ?? {}, {
       version: bot?.version,
+      pausedMeals: bot?.inventory && snap.invSynced ? pausedMeals(bot, itemsInReach(bot), { readOnly: true }) : undefined,
       freeSlots: snap.invSynced && typeof bot?.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null,
       task: running?.step ?? null, travelling: !!running?.skill && ['goto', 'find', 'follow', 'ride', 'transit'].includes(running.skill),
       restriction: this.bodyInhibitReason,
@@ -6054,6 +6057,11 @@ export class MinecraftWorld implements World {
             meta: { goalClosure: { protocol: 'agent-mc/v1', goalId: verification.task_id,
               phase: 'closed', requestedBy: 'host', verification: verification.verified_by === 'environment'
                 ? 'environment-conditions' : 'host-judgment', semanticGoalVerified: false }, taskVerification: verification } };
+        }
+        if (typeof result !== 'string' && result.failed) {
+          // Parsing already succeeded. A refused revision, stale run or missing
+          // completion proof is not a defect in the proposed argument schema.
+          return { ...result, feedback: { outcomeKind: 'fail_precondition' as const, code: 'goal.' + op.kind } };
         }
         return result;
       },
@@ -10832,9 +10840,10 @@ export class MinecraftWorld implements World {
       outcomeKind: repeatWarning ? 'ok_repeat_warn' as const : 'ok' as const}} : {}), data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
       reason: rejection?.rule ?? null, ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
       remaining: admitted ? completedImmediately ? 0 : null : parsed.steps.length, retryable:false, retry_after:null,
-      next_safe_read: rejection?.existingTask ? null : recipeRead ?? (craftCorrection ? { tool:'mc_help', arguments:{ skill:recoverySkill } } : null)
-        ?? { tool:'mc_queue', arguments:admittedTaskId === undefined
-        ? rejection?.review ? { taskId:rejection.review.latestTaskId, detail:true } : {} : { taskId:admittedTaskId } },
+      // A queued task pushes its terminal result. Polling is not its next
+      // recovery step. Only point to a known historical result for review.
+      next_safe_read: admitted || rejection?.existingTask ? null : recipeRead ?? (craftCorrection ? { tool:'mc_help', arguments:{ skill:recoverySkill } } : null)
+        ?? (rejection?.review ? { tool:'mc_queue', arguments:{ taskId:rejection.review.latestTaskId, detail:true } } : null),
       goal_completed:false }, ...(admission ? { meta: { admission } } : {}), ...(execution ? {execution} : {}),
       ...(!admitted ? { failed: true, ...(rejection?.rule === 'task.no-observed-effect' ? { endsTurn:true } : {}) } : {})};
   }

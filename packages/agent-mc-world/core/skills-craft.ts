@@ -1,6 +1,6 @@
 import { ShowPacer, withShowPacer } from './show.ts';
 import { nativeFoodId } from './nutrition.ts';
-import { confirmMeal, pauseAutomaticMeal } from './auto-meal.ts';
+import { confirmMeal, namedMealRetryMs, pauseAutomaticMeal } from './auto-meal.ts';
 /**
  * 合成、吃喝与换装:craft、eat、equip。
  *
@@ -600,6 +600,7 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
   const saturationBefore = bot.foodSaturation;
   const effectsBefore = activeEffects(bot);
   const bagBefore = invCount(bot, (n) => n === foodName);
+  let namedNoDebit = false;
   const emptyBefore = drink ? invCount(bot, (n) => n === drink.empty) : 0;
   const entityBefore = bot.entity;
   let windowChanged = Boolean(bot.currentWindow), completed = false;
@@ -647,7 +648,9 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     checkState();
     const bagAfter = invCount(bot, n => n === foodName), removed = bagBefore - bagAfter;
     if (removed !== 1) {
-      throw unconfirmed(`${zhName(foodName)}随身数量 ${bagBefore} → ${bagAfter}，一次应只消耗一个；饥饿 ${before} → ${bot.food}/20`);
+      namedNoDebit = removed === 0 && bot.heldItem?.name === foodName && !!itemCustomName(bot.heldItem);
+      const qualifier = namedNoDebit ? '命名变体未扣减，原版 ID 不能证明可食；换其他口粮或补给。' : '';
+      throw unconfirmed(`${qualifier}${zhName(foodName)}随身数量 ${bagBefore} → ${bagAfter}，一次应只消耗一个；饥饿 ${before} → ${bot.food}/20`);
     }
     if (!confirmed()) throw unconfirmed(`食物少了一个，但未收到本人进食完成或营养变化，饥饿 ${before} → ${bot.food}/20`);
     if (drink) {
@@ -663,7 +666,7 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     return `吃了一个${zhName(foodName)},饥饿 ${before} → ${bot.food}/20${newEffectText(bot, effectsBefore)}`;
   } catch (error) {
     if (!drink && error instanceof SkillBlocked && error.code === 'food-consumption-unconfirmed'
-      && bot.entity === entityBefore && !(bot.health <= 0)) pauseAutomaticMeal(bot, foodName);
+      && bot.entity === entityBefore && !(bot.health <= 0)) pauseAutomaticMeal(bot, foodName, namedNoDebit);
     throw error;
   } finally {
     bot._client?.removeListener('entity_status', onStatus);
@@ -721,7 +724,12 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
     }
   }
   // eat 的 item 是完整物品 id。这里不做后缀或模糊匹配，避免把另一样食物替换进来。
-  const food = itemsInReach(bot).find((item) => item.name === itemName && item.count > 0);
+  const stacks = itemsInReach(bot);
+  const retryMs = namedMealRetryMs(bot, itemName, stacks);
+  if (retryMs) throw new SkillBlocked(`命名 ${itemName} 连续未扣减，未再次使用；换其他口粮或补给。相同存量冷却 ${Math.ceil(retryMs / 1000)} 秒`,
+    [], 'server', 'food-consumption-unconfirmed');
+  const matching = stacks.filter(item => item.name === itemName && item.count > 0);
+  const food = matching.find(item => !itemCustomName(item)) ?? matching[0];
   if (!food) {
     // 手边还有什么能吃是她下一单要用的事实;一样都没有就是「包里没有任何食物」那一句
     throw new SkillBlocked(`包里没有点名的${zhName(itemName)};${edibleInBag(bot) ?? '包里没有任何食物'}`);

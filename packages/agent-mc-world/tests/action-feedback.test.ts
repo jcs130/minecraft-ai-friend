@@ -115,3 +115,27 @@ it('does not close a held goal or flag active work and recently blocked goals', 
     expect(expiredHoldNotice([{...old,...other}],time)).toBeNull();
   }
 });
+
+it('only omits a registered final format flag, including on reads with subjects', () => {
+  const def:ServerQueryDefinition={id:'view',description:'view',commandRoute:{optionalFormatFlag:'--structured'},
+    argumentsSchema:{type:'array',minItems:1,maxItems:1,items:{type:'string'}},
+    command: a=>a.length===1&&a[0]==='ore'?'/fixture view ore --preview --structured':null,matchReply:()=>null};
+  const plain={...def,command:a=>a.length===1&&a[0]==='ore'?'/fixture view --preview ore --structured':null} satisfies ServerQueryDefinition;
+  const line='/fixture view --preview ore';
+  for(const form of [line,line+' --structured']) {
+    expect(exactServerRead(form,[plain,{...plain,id:'other',commandRoute:false}])).toEqual({query:'view',arguments:['ore']});
+    expect(exactServerRead(form,[plain,plain])).toBeNull();
+  }
+  expect(exactServerRead(line,[{...plain,commandRoute:undefined}])).toBeNull();
+  for(const bad of ['/fixture view ore','/fixture view other',line+' --structured --structured',line+'\n/fixture change',line+' --apply'])
+    expect(exactServerRead(bad,[def,plain])).toBeNull();
+});
+
+it('keeps an executor refusal out of schema corrections even if it offers remediation', () => {
+  for (const rule of ['extension.admission','take.capacity','build.missingMaterial','flight.landing-unavailable']) {
+    expect(actionFeedback({ failed:true, text:'', data:{status:'blocked',reason:rule},
+      meta:{admission:{kind:'correction',rule}} })).toEqual({outcomeKind:'fail_precondition',code:rule});
+  }
+  expect(actionFeedback({ failed:true,text:'',data:{status:'invalid_arguments',reason:'steps.illegal'},
+    meta:{admission:{kind:'correction',rule:'steps.illegal'}} }).outcomeKind).toBe('fail_schema');
+});

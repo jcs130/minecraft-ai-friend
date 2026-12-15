@@ -18,7 +18,7 @@ import { matchItemName, type ChestBook } from './chests.ts';
 import { equipDestOf, equippedAlready } from './tools.ts';
 import { itemsInReach, offHandItem, playerInvIn, wornItemNamed } from './inventory.ts';
 import { DRINKABLES } from './item-facts.ts';
-import { pausedMeals } from './auto-meal.ts';
+import { namedMealRetryMs, pausedMeals } from './auto-meal.ts';
 import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId } from './nutrition.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
@@ -184,6 +184,9 @@ function precheckEat(
   if (DRINKABLES[call.item]) return null;
   if (bot.food >= 20) return null;
   const paused = pausedMeals(bot, stacks, { readOnly: true });
+  const retryMs = namedMealRetryMs(bot, call.item, stacks);
+  if (retryMs > 0) return { level: 'hard', rule: 'eat.namedUnconfirmed',
+    text: `命名 ${call.item} 连续未扣减，未再次使用；优先换其他口粮或补给。相同存量冷却 ${Math.ceil(retryMs / 1000)} 秒。` + (edibleInBag(bot) ?? '') };
   const caution = paused.has(call.item) ? `上次${zhName(call.item)}进食未确认，请核对背包和饥饿读数；` : '';
   const cooked = FOOD_COOKING[call.item];
   if (cooked && foods[cooked] && !paused.has(cooked) && stacks.some(item => item.count > 0 && item.name === cooked)) {
