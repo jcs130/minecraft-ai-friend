@@ -21,6 +21,11 @@ public final class Frontier extends JavaPlugin implements Listener {
     private boolean lab;
 
     public World adventureWorld() { return active; }
+    /** Read-only site preview for the guild. Grants no permission and never loads an unvisited chunk. */
+    public boolean outsideEstate(Location at) {
+        return Bukkit.isPrimaryThread() && at!=null && managed(at.getWorld()) && at.isChunkLoaded()
+            && !Heritage.protectedAt(at.getWorld(),at.getBlockX(),at.getBlockY(),at.getBlockZ());
+    }
     public void registerEstate(World target,String title,int[] box,int[] entrance) {
         if (!Bukkit.isPrimaryThread() || !managed(target)) throw new IllegalStateException("unmanaged estate");
         Estates.add(title,box,entrance);

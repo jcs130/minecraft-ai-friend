@@ -111,7 +111,7 @@ final class Desk {
         b.line(g.market.brief(g.db.town()),TEAL);
         g.arcs.buttons(b,p,"alia");
         b.key("街坊来信 · "+u.active.size(),q->g.arcs.index(q,0)).key("交易板 · 买卖",q->g.market.board(q,0,0))
-            .key("灯河晨报",g.market::paper);
+            .key("灯河晨报",g.market::paper).key(u.field==null?"公会委托":g.jobs.step(u.field)==null?"公会委托 · 复命":"公会委托 · 在办",g.jobs.notices::index);
         b.key("远征图册",q->index(q,0)).key("试炼塔",this::trial)
             .key("个人箱 · "+u.pocket.size(),q->pocket(q,0)).key("旅程印记",this::diary);
         if(!g.hall(p)) {
@@ -194,7 +194,7 @@ final class Desk {
             b.key("独自出发",null,TEAL,q->g.runs.create(q,s,diff,start,false));
             b.key("发起组队",q->{ g.runs.create(q,s,diff,start,true); trial(q); });
         }
-        if(s.tower()) g.arcs.buttons(b,p,"qiyue");
+        if(s.tower()) { g.arcs.buttons(b,p,"qiyue"); b.key("祁岳的研修簿",g.jobs.skills::page); }
         b.key("远征图册",q->index(q,g.routes.sites().indexOf(s)/8)).back().open("集合  /  "+s.shortName());
     }
     void pocket(Player p,int index) {
@@ -205,8 +205,12 @@ final class Desk {
             "每次最多领一组。背包满时物品会留在这里。");
         for(var e:items.subList(start,Math.min(start+6,items.size()))) {
             String kind=e.getKey();
-            b.key(g.vault.label(kind)+" ×"+e.getValue(),"领取到背包",TEAL,q->{
+            var field=data(p).field;
+            boolean goal=field!=null && field.job.equals("companion_trial") && field.stage==1;
+            boolean trial=data(p).towerSupplies.containsKey(kind);
+            b.key((goal && trial?"✦ ":"")+g.vault.label(kind)+" ×"+e.getValue(),trial?"领取试炼物资到背包":"领取到背包",TEAL,q->{
                 int n=g.vault.claim(q,kind);
+                if(goal && trial) g.jobs.changed(q);
                 q.sendMessage("已领取 "+g.vault.label(kind)+" ×"+n+"。");
                 pocket(q,start);
             });

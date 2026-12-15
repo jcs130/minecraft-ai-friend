@@ -112,6 +112,11 @@ final class Arcs implements Listener {
         int last=u.latestChoices.getOrDefault(id,seed);
         String witness=link.witness(seed);
         if(volume==1 || volume%3==0) partner=witness;
+        var patron=g.jobs.rules.patrons.get(u.patronNotes.get(id));
+        if(patron!=null && volume>1 && volume%3!=0) {
+            String recipient=g.jobs.rules.patrons.get(patron.next()).actor();
+            if(!recipient.equals(id)) partner=recipient;
+        }
         String second=partner;
         List<String> candidates=switch(p.id()) {
             case "bridge" -> List.of("deep_mineworks","bunker","frost_keep","ember_foundry");
@@ -131,6 +136,7 @@ final class Arcs implements Listener {
             last==2?"上趟探路的人捎回了"+g.market.who(witness)+"的回条。":
             c.wet?"晨雨把取货人都赶到了檐下。":"上回的活儿做完了。"+g.market.who(second)+"又来等下一批。")+
             "这次公会要办「"+p.title()+"」。"+(urgent?"还缺"+g.vault.label(a.raw())+"。":"货已备齐。");
+        if(patron!=null && volume>1 && volume%3!=0) premise=patron.ending()+" "+premise;
         String demand=urgent?a.raw():a.item();
         int quantity=urgent?Math.max(1,a.in()/2):Math.max(1,a.out()/2);
         String receiver=urgent?id:partner;
@@ -457,7 +463,7 @@ final class Arcs implements Listener {
     }
 
     record Work(UUID player,Material item) {}
-    record Batch(int before,List<Arc> eligible,int limit) {}
+    record Batch(int before,List<Arc> eligible,int limit,String signed,int output) {}
     final Map<Work,Batch> crafts=new HashMap<>();
     static int held(Player p,Material m) {
         var cursor=p.getItemOnCursor();
@@ -474,19 +480,22 @@ final class Arcs implements Listener {
         var u=g.desk.data(p);
         var list=u.active.values().stream().filter(a->a.target().type().equals("craft") &&
             a.target().target().equals(m.name())).toList();
-        if(list.isEmpty()) return;
+        var signed=g.jobs.matches(p,"craft");
+        if(signed!=null && g.jobs.step(signed).item()!=m) signed=null;
+        if(list.isEmpty() && signed==null) return;
         var work=new Work(p.getUniqueId(),m);
         var batch=crafts.get(work);
         int cap=event.isShiftClick()?64:result.getAmount();
         if(batch!=null) {
-            crafts.put(work,new Batch(batch.before(),batch.eligible(),batch.limit()+cap)); return;
+            crafts.put(work,new Batch(batch.before(),batch.eligible(),batch.limit()+cap,batch.signed(),batch.output())); return;
         }
-        crafts.put(work,new Batch(held(p,m),list,cap));
+        crafts.put(work,new Batch(held(p,m),list,cap,signed==null?null:signed.key(),Math.max(1,result.getAmount())));
         Bukkit.getScheduler().runTask(g,()->{
             var b=crafts.remove(work);
             if(!g.allowed(p) || b==null || g.db.failed()) return;
             int delta=Math.min(b.limit(),held(p,m)-b.before());
-            if(delta>0) count(p,b.eligible(),delta,"craft:"+m);
+            if(delta>0 && !b.eligible().isEmpty()) count(p,b.eligible(),delta,"craft:"+m);
+            if(b.signed()!=null && delta>=b.output()) g.jobs.credit(p,b.signed(),delta/b.output());
         });
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
@@ -497,6 +506,8 @@ final class Arcs implements Listener {
             !Set.of(Material.COD,Material.SALMON,Material.PUFFERFISH,Material.TROPICAL_FISH).contains(item.getItemStack().getType())) return;
         var list=g.desk.data(p).active.values().stream().filter(a->a.target().type().equals("fish")).toList();
         if(!list.isEmpty()) count(p,list,1,"fish");
+        var job=g.jobs.matches(p,"fish");
+        if(job!=null) g.jobs.credit(p,job.key(),1);
     }
     private void count(Player p,List<Arc> list,int n,String reason) {
         g.desk.action(p,()->{

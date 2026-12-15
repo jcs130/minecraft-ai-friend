@@ -11,6 +11,14 @@ import static city.qideng.guild.TrialRewardPolicy.*;
 public final class PolicyCheck {
     public static void main(String[] args) throws Exception {
         council();
+        var coverage=new SurveyMovement();
+        assert coverage.sample("A",true,1.25,1200).distance()==1.25;
+        assert coverage.sample("A",false,1.25,1200).distance()==.75;
+        assert coverage.sample("A",false,2,3000).milliseconds()==0;
+        coverage.sample("B",true,1,500);
+        assert coverage.sample("A",false,1,900).distance()==0;
+        assert new SurveyMovement().sample("B",false,1,700).distance()==0;
+        System.out.println("PASS fresh coverage, per-block time and distance caps, no renewed credit on revisit or restart");
         Path file=Path.of(args[0]).resolve("test.sqlite");
         UUID first=UUID.randomUUID(),second=UUID.randomUUID();
         String stamp;
@@ -38,6 +46,23 @@ public final class PolicyCheck {
             assert db.page(second).count("TORCH")==4;
             assert db.pending(first)==null && db.pending(second)==null;
             assert db.page(first).count("BREAD")==3;
+            db.update(first,"cooperation",(p,c)->{
+                p.field=new Field(); p.field.job="companion_trial"; p.field.ticket="test1"; p.field.stage=1;
+                p.give("COPPER_INGOT",4); p.towerSupplies.put("COPPER_INGOT",4);
+            });
+            Field stale=db.page(first).field.copy();
+            Field changed=stale.copy(); changed.placed.put("0,80,0","TORCH"); db.checkpoint(first,changed);
+            assert db.page(first).field.placed.size()==1;
+            db.reconcile(first,db.prepare(first,"BREAD",-1).stamp());
+            assert db.page(first).field.stage==1;
+            db.prepare(first,"COPPER_INGOT",-2);
+            db.reconcile(first,"unsaved");
+            assert db.page(first).field.stage==1 && db.page(first).towerSupplies.get("COPPER_INGOT")==4;
+            String done=db.prepare(first,"COPPER_INGOT",-2).stamp();
+            db.reconcile(first,done); db.reconcile(first,done);
+            db.checkpoint(first,stale);
+            assert db.page(first).field.stage==2 && db.page(first).towerSupplies.get("COPPER_INGOT")==2;
+            assert db.page(first).count("COPPER_INGOT")==2;
         }
         var one=payout(Daily.EMPTY,true,0,2);
         assert one.items() && one.coins()==2;

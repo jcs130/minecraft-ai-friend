@@ -74,7 +74,7 @@ final class Gazette implements Listener {
         sample.setItemStack(new ItemStack(Material.valueOf(project.need())));
         page.text(text("灯河晨报   第 "+c.season+" 期",GOLD).appendNewline()
             .append(text(project.title(),WHITE)).appendNewline()
-            .append(text(g.vault.label(project.need())+"   "+c.progress+" / "+c.need,AQUA)).appendNewline()
+            .append(text("城议   "+c.progress+" / "+c.need,AQUA)).appendNewline()
             .append(text("轻触读报",YELLOW)));
         for(int i=0;i<lamps.size();i++) {
             var d=lamps.get(i);

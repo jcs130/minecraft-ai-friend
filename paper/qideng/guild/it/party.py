@@ -4,11 +4,11 @@ from village import _varint
 import uuid
 
 
-def point(lab):
+def point(lab,level=1):
     tag="@e[tag=qd_test_first,limit=1]"
     yard.send(lab,"tag @e[tag=qd_guild_wave,limit=1] add qd_test_first","Added tag")
     yard.send(lab,"data merge entity "+tag+" {NoAI:1b,Silent:1b}","Modified")
-    yard.send(lab,"tp "+tag+" -39.5 69 -61.5","Teleported")
+    yard.send(lab,f"tp {tag} -39.5 {SITES[0]['rooms'][level-1]['center'][1]} -61.5","Teleported")
     time.sleep(.5)
     line=yard.send(lab,"data get entity "+tag+" UUID","has the following")
     arr=re.search(r"\[I;\s*([-,\d\s]+)\]",line)

@@ -56,7 +56,10 @@ final class Prizes {
                 text="首捷 · "+site.relic();
             }
         }
-        if(goods) for(var prize:room.loot()) u.give(prize.kind().name(),prize.count());
+        if(goods) for(var prize:room.loot()) {
+            u.give(prize.kind().name(),prize.count());
+            if(site.tower()) change(u.towerSupplies,prize.kind().name(),prize.count());
+        }
         if(end) ++u.clears;
         if(team) ++u.teams;
         u.worked(town.day);

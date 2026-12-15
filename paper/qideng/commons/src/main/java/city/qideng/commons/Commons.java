@@ -182,7 +182,7 @@ public final class Commons extends JavaPlugin implements Listener {
             }
             default -> {
                 if (label.equalsIgnoreCase("mycli") && args.length>0 && args[0].equalsIgnoreCase("guild") && guild()) {
-                    if(args.length==2 && args[1].matches("trial|box|leave|status|board|quests"))
+                    if(args.length==2 && args[1].matches("trial|box|leave|status|board|quests|jobs"))
                         p.performCommand("qidengguild:qdguild "+args[1]);
                     else p.performCommand("qidengguild:qdguild");
                 }

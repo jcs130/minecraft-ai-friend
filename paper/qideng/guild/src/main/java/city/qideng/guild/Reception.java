@@ -22,7 +22,7 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 final class Reception implements GuildDoor, Listener {
     final Guild g;
     private static final Pattern BUSINESS=Pattern.compile(
-        ".*(?:委托|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事).*");
+        ".*(?:委托|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事).*");
     static final Map<String,int[]> PLACES=Map.of("alia",new int[]{-44,75,-12},"qiyue",new int[]{-40,91,-68});
     private final Map<String,Villager> staff=new HashMap<>();
     private final Map<UUID,String> guides=new HashMap<>();
@@ -61,6 +61,7 @@ final class Reception implements GuildDoor, Listener {
             else b.line("在店 "+g.vault.label(craft.item())+" ×"+c.reserves.getOrDefault(id,0)+"    往来 "+u.esteem.getOrDefault(id,0),TEAL);
             g.arcs.buttons(b,p,id);
             for(var o:g.market.local(c,id)) g.market.orderButton(b,o,u,c);
+            g.jobs.buttons(b,p,id);
             if(live==null) b.key("带我认路",q->guide(q,id));
             b.key("交易板",q->g.market.board(q,1,0)).back().open("街坊手帖  /  "+r.name());
         });
@@ -85,7 +86,15 @@ final class Reception implements GuildDoor, Listener {
                 default -> g.arcs.line(u,id,g.market.policy.crafts.get(id).line());
             };
             g.society.guildLine(p,id,speech);
-            if(id.equals("alia") && words.matches(".*(缺货|收购|交货|清单|买卖).*")) g.market.board(p,0,0);
+            if((id.equals("alia") || id.equals("qiyue")) && words.contains("研修")) g.jobs.skills.page(p);
+            else if((words.contains("复命") || words.contains("公会单") || words.contains("公会委托")) &&
+                (id.equals("alia") || g.jobs.rules.clients.containsKey(id))) {
+                if(id.equals("alia")) {
+                    if(u.field!=null) g.jobs.notices.show(p,g.charter.find(u.field.job));
+                    else g.jobs.notices.index(p);
+                } else g.jobs.notices.show(p,g.jobs.rules.clients.get(id));
+            }
+            else if(id.equals("alia") && words.matches(".*(缺货|收购|交货|清单|买卖).*")) g.market.board(p,0,0);
             else if(id.equals("alia") && words.contains("箱")) g.desk.pocket(p,0);
             else if(id.equals("alia") && words.contains("副本")) g.desk.index(p,0);
             else if(words.matches(".*(交货|交差|接着讲|还有下文|我回来了).*") && g.arcs.at(u,id)) g.arcs.showNext(p,id);
@@ -127,9 +136,10 @@ final class Reception implements GuildDoor, Listener {
         if(same) { guides.remove(p.getUniqueId()); p.sendMessage("已收起路签。"); return; }
         if(r!=null && r.district().equals("浮空岛")) {
             guides.remove(p.getUniqueId());
-            p.sendMessage(g.market.where(id)+"。在岛上可从行旅手册选任务指引。");
+            p.sendMessage(g.market.where(id)+"。先从手册前往浮空岛，在岛上选择任务指引。");
             if(p.getWorld()!=g.world) {
                 String route=switch(id) {
+                    case "linxi" -> "npc_linxi";
                     case "suli" -> "npc_suli";
                     case "barton" -> "npc_barton";
                     case "vera" -> "npc_vera";

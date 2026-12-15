@@ -14,8 +14,10 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 public final class Guild extends JavaPlugin implements Listener {
     World world;
+    Frontier frontier;
     boolean lab,active;
-    volatile boolean installing;
+    volatile boolean installing,held;
+    Jobs jobs;
     Atlas atlas;
     Expeditions routes;
     city.qideng.society.Society society;
@@ -33,7 +35,8 @@ public final class Guild extends JavaPlugin implements Listener {
     final Set<UUID> transit=new HashSet<>(),checked=new HashSet<>();
     @Override public void onEnable() {
         try {
-            Frontier frontier=(Frontier)Bukkit.getPluginManager().getPlugin("QidengFrontier");
+            Bukkit.getPluginManager().registerEvents(this,this);
+            frontier=(Frontier)Bukkit.getPluginManager().getPlugin("QidengFrontier");
             world=Objects.requireNonNull(frontier.adventureWorld(),"Frontier must opt in first");
             lab=Boolean.getBoolean("qideng.lab") && Bukkit.getIp().equals("127.0.0.1");
             byte[] raw;
@@ -43,19 +46,19 @@ public final class Guild extends JavaPlugin implements Listener {
             var folder=getDataFolder().toPath();
             Files.createDirectories(folder);
             if(!Files.isRegularFile(folder.resolve(Atlas.FILE))) {
+                if(Files.exists(folder.resolve("districts.installed"))) throw new java.io.IOException("Installed atlas missing");
                 getLogger().warning("No local atlas. No terrain will change.");
                 return;
             }
             atlas=new Atlas(this,frontier,folder,raw);
-            Bukkit.getPluginManager().registerEvents(this,this);
             installing=true;
             atlas.start();
         } catch(Exception|LinkageError ex) { failure(ex); }
     }
     @EventHandler(priority=EventPriority.HIGHEST)
     public void joining(AsyncPlayerPreLoginEvent event) {
-        if(installing) event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER,
-            net.kyori.adventure.text.Component.text("公会街正在铺路，请稍后再来。"));
+        if(installing || held) event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER,
+            net.kyori.adventure.text.Component.text(held?"公会街正在检修，暂未开放。":"公会街正在铺路，请稍后再来。"));
     }
     boolean allowed(Player p) {
         return p!=null && active && p.isOnline() && p.isValid() && !p.isDead()
@@ -71,6 +74,7 @@ public final class Guild extends JavaPlugin implements Listener {
             society=getPlugin(city.qideng.society.Society.class);
             market=new Market(this);
             arcs=new Arcs(this);
+            jobs=new Jobs(this);
             reception=new Reception(this);
             newsstand=new Gazette(this);
             world.setMetadata("qideng-guild",new org.bukkit.metadata.FixedMetadataValue(this,true));
@@ -81,11 +85,14 @@ public final class Guild extends JavaPlugin implements Listener {
         } catch(Exception|LinkageError ex) { failure(ex); }
     }
     void failure(Throwable ex) {
+        held=Files.exists(getDataFolder().toPath().resolve(Atlas.FILE)) ||
+            Files.exists(getDataFolder().toPath().resolve("districts.installed"));
         installing=false;
         active=false;
         getLogger().log(java.util.logging.Level.SEVERE,"GUILD inactive; inspect before retrying",ex);
     }
     @Override public void onDisable() {
+        if(jobs!=null) jobs.stop();
         if(runs!=null) runs.shutdown();
         if(world!=null) world.removeMetadata("qideng-guild",this);
         if(newsstand!=null) newsstand.close();
@@ -154,6 +161,7 @@ public final class Guild extends JavaPlugin implements Listener {
     void checkPlayers() {
         if(!active || db.failed()) return;
         relics.prune();
+        jobs.tick();
         market.tick();
         reception.tick();
         newsstand.tick();
@@ -164,6 +172,7 @@ public final class Guild extends JavaPlugin implements Listener {
                     p.sendMessage("你停在上一场远征的遗迹中。打开手册的公会页即可返回大厅。");
             }
             arcs.tick(p);
+            jobs.visit(p);
         }
     }
     void guide(Player p,String id) { reception.guide(p,id); }
@@ -172,14 +181,16 @@ public final class Guild extends JavaPlugin implements Listener {
         if(town.day==Ledger.today() && (site.tower() || floor==site.rooms().size()))
             Council.contribute(u,town,"ruin",team?3:2,team?"convoy":site.id().equals(town.pressure)?"watch":"survey");
         arcs.cleared(u,town,site,floor);
+        jobs.cleared(u,site,floor,team);
     }
-    void changed(Player p) { arcs.changed(p); }
+    void changed(Player p) { arcs.changed(p); jobs.changed(p); }
     void traded(Ledger.Page u,Ledger.Town c,Ledger.Order o) {
         u.activity.merge(Council.sale(o)?"buy":"deliver",1,Integer::sum);
     }
     void rest(Player p) { desk.trial(p); }
     @EventHandler public void quit(PlayerQuitEvent e) {
         UUID id=e.getPlayer().getUniqueId();
+        if(jobs!=null) jobs.drop(id);
         if(db!=null) db.forget(id);
         if(desk!=null) desk.close(id);
         if(reception!=null) reception.leave(id);
@@ -236,6 +247,7 @@ public final class Guild extends JavaPlugin implements Listener {
             else if(args.length==1 && args[0].equals("box")) desk.pocket(p,0);
             else if(args.length==1 && args[0].equals("status")) desk.diary(p);
             else if(args.length==1 && args[0].equals("board")) market.board(p,0,0);
+            else if(args.length==1 && args[0].equals("jobs")) jobs.notices.index(p);
             else if(args.length==1 && args[0].equals("quests")) arcs.index(p,0);
             else if(args.length==1 && args[0].equals("leave")) runs.leave(p);
             else if(args.length==1 && routes.find(args[0])!=null) desk.site(p,routes.find(args[0]),0,0);

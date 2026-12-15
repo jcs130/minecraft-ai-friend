@@ -539,6 +539,11 @@
    "bonus":"BREAD",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[
+    "sword_parry"
+   ],
    "steps":[
     {
      "label":"持剑迎敌",
@@ -564,6 +569,11 @@
    "bonus":"GOLDEN_APPLE",
    "count":1,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[
+    "sword_arc"
+   ],
    "steps":[
     {
      "label":"苔径磨剑",
@@ -591,6 +601,13 @@
    "bonus":"DIAMOND",
    "count":1,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[
+    "sword_arc",
+    "sword_step",
+    "sword_parry"
+   ],
    "steps":[
     {
      "label":"五次化解",
@@ -630,6 +647,9 @@
    "bonus":"HONEY_BOTTLE",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"为同伴抚愈",
@@ -656,6 +676,9 @@
    "bonus":"ARROW",
    "count":12,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"秘法协战",
@@ -692,6 +715,9 @@
    "bonus":"BREAD",
    "count":6,
    "once":false,
+   "project":true,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"架桥",
@@ -712,6 +738,9 @@
    "bonus":"TORCH",
    "count":8,
    "once":false,
+   "project":true,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"铺路",
@@ -732,6 +761,9 @@
    "bonus":"BREAD",
    "count":4,
    "once":false,
+   "project":true,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"铺装",
@@ -752,6 +784,9 @@
    "bonus":"REDSTONE",
    "count":8,
    "once":false,
+   "project":true,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"装置调试",
@@ -772,6 +807,9 @@
    "bonus":"LANTERN",
    "count":2,
    "once":false,
+   "project":true,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"建岗亭",
@@ -792,6 +830,9 @@
    "bonus":"OAK_SIGN",
    "count":4,
    "once":false,
+   "project":true,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"筑塔与留言墙",
@@ -812,6 +853,9 @@
    "bonus":"IRON_INGOT",
    "count":8,
    "once":false,
+   "project":true,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"连通桥面",
@@ -839,6 +883,9 @@
    "bonus":"COOKED_COD",
    "count":2,
    "once":false,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"河边垂钓",
@@ -866,6 +913,9 @@
    "bonus":"BREAD",
    "count":3,
    "once":false,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"制作火把",
@@ -892,6 +942,9 @@
    "bonus":"BREAD",
    "count":2,
    "once":false,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"制作石镐",
@@ -919,6 +972,9 @@
    "bonus":"APPLE",
    "count":2,
    "once":false,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"登高",
@@ -938,6 +994,9 @@
    "bonus":"COOKED_BEEF",
    "count":4,
    "once":false,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"共同过关",
@@ -964,6 +1023,9 @@
    "bonus":"EXPERIENCE_BOTTLE",
    "count":3,
    "once":false,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"遗迹踏查",
@@ -991,6 +1053,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"下界地貌调查",
@@ -1022,6 +1087,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"要塞通路勘察",
@@ -1054,6 +1122,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"堡垒内部调查",
@@ -1086,6 +1157,9 @@
    "bonus":"BREAD",
    "count":6,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"林海走查",
@@ -1117,6 +1191,9 @@
    "bonus":"BREAD",
    "count":6,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"蓝光林地走查",
@@ -1148,6 +1225,9 @@
    "bonus":"ENDER_PEARL",
    "count":4,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"虚空岛屿踏查",
@@ -1179,6 +1259,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":3,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"紫影高塔内部勘察",
@@ -1212,6 +1295,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"宅邸深处的路线",
@@ -1238,6 +1324,9 @@
    "bonus":"ENDER_PEARL",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"要塞回廊测绘",
@@ -1263,6 +1352,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"沉入长明灯的回廊",
@@ -1288,6 +1380,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":2,
    "once":true,
+   "project":false,
+   "rank":3,
+   "skills":[],
    "steps":[
     {
      "label":"无声古城调查",
@@ -1313,6 +1408,9 @@
    "bonus":"BREAD",
    "count":4,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"黄沙神殿走查",
@@ -1339,6 +1437,9 @@
    "bonus":"BREAD",
    "count":5,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"藤蔓神庙内部调查",
@@ -1365,6 +1466,9 @@
    "bonus":"COOKED_COD",
    "count":4,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"沉船船舱走查",
@@ -1391,6 +1495,9 @@
    "bonus":"TORCH",
    "count":12,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"废弃矿道踏查",
@@ -1417,6 +1524,9 @@
    "bonus":"BREAD",
    "count":3,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"残门遗址勘察",
@@ -1447,6 +1557,9 @@
    "bonus":"BREAD",
    "count":3,
    "once":false,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"寻图、调查与归来",
@@ -1472,6 +1585,9 @@
    "bonus":"BREAD",
    "count":3,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"林营外围踏查",
@@ -1499,6 +1615,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":1,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"王陵清场",
@@ -1526,6 +1645,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":1,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"古堡清场",
@@ -1553,6 +1675,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":1,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"祭坛清场",
@@ -1580,6 +1705,9 @@
    "bonus":"GOLDEN_APPLE",
    "count":1,
    "once":true,
+   "project":false,
+   "rank":0,
+   "skills":[],
    "steps":[
     {
      "label":"圣所清场",
@@ -1597,5 +1725,219 @@
     }
    ]
   }
- ]
+ ],
+ "works":{
+  "north_river":{
+   "size":[
+    3,
+    5,
+    18
+   ],
+   "deck":0,
+   "palette":[
+    "OAK_PLANKS",
+    "ANDESITE_SLAB",
+    "STONE_BRICKS"
+   ],
+   "parts":{},
+   "outputs":[],
+   "start":[
+    1,
+    0,
+    0
+   ],
+   "finish":[
+    1,
+    0,
+    17
+   ]
+  },
+  "north_road":{
+   "size":[
+    3,
+    1,
+    7
+   ],
+   "deck":0,
+   "palette":[
+    "STONE_BRICKS",
+    "COBBLESTONE",
+    "ANDESITE",
+    "DIRT_PATH"
+   ],
+   "parts":{},
+   "outputs":[],
+   "start":[],
+   "finish":[]
+  },
+  "guild_approach":{
+   "size":[
+    3,
+    1,
+    7
+   ],
+   "deck":0,
+   "palette":[
+    "STONE_BRICKS",
+    "COBBLESTONE",
+    "ANDESITE",
+    "DIRT_PATH"
+   ],
+   "parts":{},
+   "outputs":[],
+   "start":[],
+   "finish":[]
+  },
+  "guild_gate_demo":{
+   "size":[
+    7,
+    4,
+    6
+   ],
+   "deck":0,
+   "palette":[
+    "OAK_PLANKS",
+    "STONE_BRICKS",
+    "PISTON",
+    "REDSTONE_LAMP"
+   ],
+   "parts":{
+    "PISTON":2,
+    "REDSTONE_LAMP":2,
+    "STONE_BUTTON":1,
+    "REDSTONE_WIRE":8
+   },
+   "outputs":[
+    {
+     "offset":[
+      5,
+      0,
+      2
+     ],
+     "kind":"PISTON"
+    },
+    {
+     "offset":[
+      5,
+      0,
+      3
+     ],
+     "kind":"PISTON"
+    },
+    {
+     "offset":[
+      2,
+      0,
+      2
+     ],
+     "kind":"REDSTONE_LAMP"
+    },
+    {
+     "offset":[
+      2,
+      0,
+      3
+     ],
+     "kind":"REDSTONE_LAMP"
+    }
+   ],
+   "start":[],
+   "finish":[]
+  },
+  "watch_post":{
+   "size":[
+    7,
+    6,
+    5
+   ],
+   "deck":0,
+   "palette":[
+    "OAK_PLANKS",
+    "OAK_LOG",
+    "OAK_FENCE",
+    "OAK_STAIRS",
+    "OAK_SLAB",
+    "STONE_BRICKS",
+    "COBBLESTONE",
+    "GLASS_PANE",
+    "LANTERN"
+   ],
+   "parts":{},
+   "outputs":[],
+   "start":[],
+   "finish":[]
+  },
+  "drawbridge":{
+   "size":[
+    7,
+    5,
+    24
+   ],
+   "deck":0,
+   "palette":[
+    "OAK_PLANKS",
+    "OAK_SLAB",
+    "STONE_BRICKS"
+   ],
+   "parts":{
+    "STICKY_PISTON":2,
+    "REDSTONE_LAMP":1,
+    "LEVER":1,
+    "REDSTONE_WIRE":8
+   },
+   "outputs":[
+    {
+     "offset":[
+      1,
+      0,
+      11
+     ],
+     "kind":"STICKY_PISTON"
+    },
+    {
+     "offset":[
+      1,
+      0,
+      12
+     ],
+     "kind":"STICKY_PISTON"
+    }
+   ],
+   "start":[
+    3,
+    0,
+    0
+   ],
+   "finish":[
+    3,
+    0,
+    23
+   ]
+  },
+  "sky_view":{
+   "size":[
+    19,
+    17,
+    15
+   ],
+   "deck":1,
+   "palette":[
+    "OAK_PLANKS",
+    "OAK_LOG",
+    "OAK_FENCE",
+    "OAK_STAIRS",
+    "OAK_SLAB",
+    "STONE_BRICKS",
+    "COBBLESTONE",
+    "GLASS_PANE",
+    "LANTERN",
+    "OAK_SIGN",
+    "CHEST"
+   ],
+   "parts":{},
+   "outputs":[],
+   "start":[],
+   "finish":[]
+  }
+ }
 }

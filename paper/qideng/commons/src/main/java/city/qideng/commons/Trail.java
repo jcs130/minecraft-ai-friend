@@ -26,6 +26,7 @@ final class Trail implements Listener {
         YARD("yard","百工渡铜钟","到铜钟旁查看守渡演练条件","右键铜钟查看演练"),
         MENTOR("mentor","木槿步道","带伙伴去云津里找药师木槿","木槿在步道上，靠近后右键伙伴"),
         GUILD("npc_mia","米娅公会","查看今天可选的三张委托","右键米娅核对今日进度"),
+        BRIDGE("npc_linxi","南引桥","找林汐打听星泉和公会委托","右键林汐或当面问她有没有委托"),
         STARS("stargaze_altar","观瀑亭","查看四种星运赐福","右键祈愿台，选新赐福会替换旧的"),
         TEA("npc_suli","苏璃茶馆","查看给纱织分享茶点的花费","右键苏璃，选购前先看标价"),
         LIBRARY("npc_vera","星光书阁","向薇拉查阅自己的浮岛档案","右键薇拉查看职业和羁绊"),
@@ -43,7 +44,7 @@ final class Trail implements Listener {
     }
 
     private static final List<Route> TOWNS=List.of(Route.VILLAGE,Route.CHERRY,Route.PLAINS,Route.YARD,Route.MENTOR);
-    private static final List<Route> ISLAND=List.of(Route.GUILD,Route.STARS,Route.TEA,Route.LIBRARY,Route.FORGE,Route.COURT);
+    private static final List<Route> ISLAND=List.of(Route.GUILD,Route.STARS,Route.TEA,Route.LIBRARY,Route.FORGE,Route.COURT,Route.BRIDGE);
     private static final NamespacedKey SKY=new NamespacedKey("qideng","sky");
     private static final NamespacedKey PIER=new NamespacedKey("qidengworkshop","pier");
     private static final List<String> BEARINGS=List.of("正前方","右前方","右侧","右后方","正后方","左后方","左侧","左前方");

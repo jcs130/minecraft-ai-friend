@@ -7,7 +7,7 @@ import java.time.*;
 import java.util.*;
 import java.util.function.BiConsumer;
 
-/** Single main-thread writer. Readers see a committed snapshot. No raw messages, names or coordinates. */
+/** Single main-thread writer. Readers see a committed snapshot. No raw messages or names. Site and survey evidence is private to the contract. */
 final class Ledger implements AutoCloseable {
     static final Gson JSON=new Gson();
     static final ZoneId CALENDAR=ZoneId.of("Asia/Shanghai");
@@ -18,6 +18,7 @@ final class Ledger implements AutoCloseable {
         long opening;
         String mandate="",choice="",focus="",legacy="",benefit="";
         Map<String,Integer> works=new TreeMap<>();
+        Map<String,Integer> built=new TreeMap<>();
         int contracts,turns;
         Map<String,Integer> reserves=new TreeMap<>(),activity=new TreeMap<>();
         List<String> worklog=new ArrayList<>();
@@ -49,14 +50,26 @@ final class Ledger implements AutoCloseable {
         Step target() { return position>=0 && position<steps.size()?steps.get(position):null; }
     }
     static final class Field {
-        String job="",realm="",survey="",route="";
-        int stage,points,seconds,low=999,high=-999,metres,anchorX,anchorZ,returnX,returnZ;
-        boolean mapped;
-        Set<String> cells=new LinkedHashSet<>(),biomes=new HashSet<>(),sections=new HashSet<>();
-        List<String> placed=new ArrayList<>();
+        String job="",ticket="",realm="",survey="",route="";
+        int stage,points,seconds,low=999,high=-999,metres,anchorX,anchorY,anchorZ,returnX,returnZ,mapId=-1;
+        double stride,millis;
+        boolean mapped,anchored,opened;
+        Set<String> cells=new LinkedHashSet<>(),biomes=new HashSet<>(),sections=new HashSet<>(),path=new HashSet<>();
+        Map<String,String> placed=new LinkedHashMap<>();
+        Set<String> pulsed=new HashSet<>();
+        String key() { return ticket+"/"+stage; }
+        Field copy() { return JSON.fromJson(JSON.toJson(this),Field.class); }
     }
     static final class Page {
         Field field;
+        String school="",lastJob="";
+        Map<String,String> patronNotes=new LinkedHashMap<>();
+        int mana=20;
+        boolean gestures;
+        double aided;
+        long recovery;
+        Set<String> lessons=new LinkedHashSet<>(),destinations=new LinkedHashSet<>();
+        Map<String,Integer> towerSupplies=new LinkedHashMap<>();
         int grade,fame,deliveries,spending,daysServed,visits,chapters,hunts,clears,teams,towerHigh,bosses,summits;
         long lastDay,serial;
         String tracking="",lastRoute="",lastVerdict="",lastTrade="",guide="",focus="";
@@ -95,6 +108,16 @@ final class Ledger implements AutoCloseable {
         void take(String kind,int n) {
             check(n>0 && count(kind)>=n,"这份物资还没备齐。");
             give(kind,-n);
+            used(kind,n,false);
+        }
+        void used(String kind,int count,boolean withdrawn) {
+            int remaining=towerSupplies.getOrDefault(kind,0);
+            if(remaining<1) return;
+            change(towerSupplies,kind,-Math.min(count,remaining));
+            if(withdrawn && field!=null && field.job.equals("companion_trial") && field.stage==1) {
+                ++field.stage;
+                log("携手同行 · 已领取塔内物资，可回公会复命");
+            }
         }
         void earn(int stars,int coins) {
             fame=Math.addExact(fame,stars);
@@ -184,7 +207,23 @@ final class Ledger implements AutoCloseable {
         if(transfer==null) return;
         boolean applied=transfer.stamp().equals(lastSaved);
         transact(id,"inventory:"+transfer.stamp(),applied?"transfer":"not_saved",transfer,
-            (u,c)->{if(applied) u.give(transfer.kind(),transfer.amount());});
+            (u,c)->{
+                if(!applied) return;
+                u.give(transfer.kind(),transfer.amount());
+                if(transfer.amount()<0) u.used(transfer.kind(),-transfer.amount(),true);
+            });
+    }
+
+    // Only unsubmitted fieldwork. Never touch rewards, issue numbers or the receipt stream here.
+    void checkpoint(UUID id,Field field) {
+        available();
+        if(writing) throw new IllegalStateException("nested checkpoint");
+        Page before=page(id);
+        if(before.field==null || !before.field.key().equals(field.key())) return;
+        Page copy=JSON.fromJson(JSON.toJson(before),Page.class);
+        copy.field=field.copy();
+        try { save(id.toString(),copy); loaded.put(id,copy); }
+        catch(SQLException ex) { throw stop(ex); }
     }
 
     boolean update(UUID id,String reason,BiConsumer<Page,Town> operation) {
