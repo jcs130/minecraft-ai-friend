@@ -323,6 +323,7 @@ import {
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
 import { chatDeliveryMessage, playerChatLine } from './chat-delivery.ts';
+import { isPrivateEcho, notePlayerLine, trackWhisperEchoes } from './private-echo.ts';
 import { playerCommandTool } from './player-command.ts';
 import { observeCampLayout } from './spatial-camp.ts';
 import { observeSceneGraph } from './scene-graph.ts';
@@ -3987,6 +3988,7 @@ export class MinecraftWorld implements World {
       }
       const message = chatDeliveryMessage(text);
       if (!message) return;
+      if(bot)notePlayerLine(bot,message.channel,message.text);
       const audience = message.channel === 'public' ? this.extensionChatAudience(text) : undefined;
       delivery = { protocol: 'agent-mc/chat-delivery/v1', id: `${this.executionEpoch}:chat:${++this.chatDeliverySequence}`,
         status: 'sent', sentAt: new Date().toISOString(), ...message, boundary: 'client-transport', recipientRead: 'unknown',
@@ -11454,6 +11456,7 @@ export class MinecraftWorld implements World {
 
   /** 聊天、欢迎说明与屏幕大字可早于 spawn；不依赖实体或背包装配。 */
   protected hookMessageEvents(bot: any): void {
+    trackWhisperEchoes(bot);
     configureChatDedup(bot, () => this.cfg.chatDuplicateWindowMs ?? MINECRAFT_DEFAULTS.chatDuplicateWindowMs);
     let miningLimits = resolveMiningLimits(this.cfg.miningLimits);
     let movementPace = resolveMovementPace(this.cfg.movementPace);
@@ -11682,6 +11685,10 @@ export class MinecraftWorld implements World {
       }
       if (position !== 'chat' && position !== 'system') return;
       if (matchedChatMessages.has(jsonMsg)) return;
+      if (isPrivateEcho(bot,jsonMsg,position,sender,bot.player?.uuid)) {
+        markMatched(jsonMsg); this.chatClaimed.add(jsonMsg);
+        return;
+      }
       const outgoing = chatProvenance.outgoingWhisper(jsonMsg, bot.players, this.chatName(), bot.player?.uuid, bot.registry);
       if (outgoing) {
         markMatched(jsonMsg); this.chatClaimed.add(jsonMsg);

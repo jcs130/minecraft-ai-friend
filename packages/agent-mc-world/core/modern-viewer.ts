@@ -111,6 +111,7 @@ import { createViewerContentBridge, supportsViewerContentVersion } from './viewe
 import { viewerPhotoPage } from './viewer-photo-page.mjs';
 import { minecraftTextComponent } from './text-component.ts';
 import { incomingPrivateParts, outgoingPrivateParts, MinecraftChatProvenance } from '../src/chat-provenance.ts';
+import { isPrivateEcho } from './private-echo.ts';
 import type { EventEmitter } from 'node:events';
 import { isRaining } from './terrain.ts';
 import { observeStatusEffects, remainingEffectTicks } from './status-effects.ts';
@@ -126,11 +127,13 @@ export { viewerItem } from './viewer-state.ts';
 export function viewerChatPacket(message: { translate?: string; toString(): string }, position: string, registry?: unknown,
   identity?: {
     players: mineflayer.Bot['players']; self: string; uuid?: string; sender?: string | null;
+    connection?:object;
     classifySystem?: (rawText: string) => { kind: 'chat'; sender: string; body: string; text: string; senderKind: 'companion' } | 'suppress' | null;
   }) {
   if (position !== 'chat' && position !== 'system') return null;
   if (message.translate === 'commands.message.display.outgoing' || outgoingPrivateParts(message, registry)) return null;
   if (identity) {
+    if(isPrivateEcho(identity.connection,message,position,identity.sender,identity.uuid))return null;
     const provenance = new MinecraftChatProvenance();provenance.observe(message, position, identity.sender);
     if (provenance.outgoingWhisper(message, identity.players, identity.self, identity.uuid, registry)) return null;
     if (provenance.incomingWhisper(message, identity.players, registry)) return {kind:'whisper', text:message.toString()};
@@ -876,7 +879,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   };
   const onViewerMessage = (message: { translate?: string; toString(): string }, position: string, sender?: string | null) => {
     const packet = viewerChatPacket(message, position, bot.registry, {
-      players: bot.players, self: bot.username, uuid: bot.player?.uuid, sender,
+      connection: bot, players: bot.players, self: bot.username, uuid: bot.player?.uuid, sender,
       classifySystem: maids?.classifySystemChat ? (text) => maids.classifySystemChat!(text) : undefined,
     });
     if (packet) publishGameMessage(packet.kind, packet.text, packet.sender && packet.body !== undefined ? {sender:packet.sender,body:packet.body,senderKind:(packet as {senderKind?:string}).senderKind} : undefined);
