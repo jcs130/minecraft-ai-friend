@@ -241,7 +241,11 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
       bot.entity.position.set(160, 64, 0);
       bot.emit('move');
       overlay.socket.emit('requestMissingChunks', { chunks: [{ x: 160, z: 0 }] });
-      await expect.poll(() => viewer.states[1]).toEqual({ streamed: 1, expected: 81, retried: 1 });
+      // A periodic snapshot can precede the debounced position update.
+      // Match the single actual repair, independent of intervening idle ticks.
+      await expect.poll(() => viewer.states.filter(s => s.retried !== 0))
+        .toEqual([{ streamed: 1, expected: 81, retried: 1 }]);
+      expect(destinationReads).toBeGreaterThanOrEqual(2);
       expect(viewer.chunks).toEqual(['0,0', '160,0']);
       expect(overlay.chunks).toEqual([]);
       expect(overlay.states).toEqual([]);
