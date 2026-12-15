@@ -2,6 +2,15 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd8 复验入口
+
+先读[本机实测](reports/QD8.md)和[独立账号增量](reports/AGENTS_PORT.md)。在另一台机器重构 QidengAgents 0.1.2，核对十二个自研插件及两份资源包。不要从正式服务器复制账号或世界。
+
+1. 用 `agents/it/nearby.py` 复核登录、真正听众、点名、喊话与私聊排除，站在伙伴旁看向伙伴并点名另一位玩家。伙伴不能抢答。
+2. 用 `agents/it/outing.py` 和 `agents/it/partner.py` 复核两人邀请、接话、移动、到达后稳定停下、暂停和重连。使用规则即可。仅已配置同机模型的实验环境可选 `--local-model`。不能用正式角色。
+3. [实际画面测试](reports/QD8.md)在独立 Windows 游戏目录分两轮运行，分别带和不带 ModernYSM，查看同一居民更衣、回退和私有档案。有条件时换不同显卡、分辨率复验，关注资源重载是否会导致客户端异常退出。
+4. 跑完下方 qd7 的回归，包含 `society/it/merchant.py`。记录操作、期望、实测、版本、截屏或脱敏证据及未覆盖项。保持 `hosted: {}`，未授权角色不得取得控制权。
+
 ## qd7 复验入口
 
 在第二台机器单独填写结果。先核对[安装清单](cloud/release/SHA256SUMS)，按[居民说明](society/README.md)在独立缓存运行回环测试。对照[本次报告](reports/QD7.md)、[首次上线记录](reports/QD6.md)和[伙伴测试](reports/AGENTS_PORT.md)。请勿导入正式账号、世界、数据库、声音或服务器密钥。
