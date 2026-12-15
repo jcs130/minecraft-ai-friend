@@ -1,9 +1,9 @@
 name: QidengAgents
 main: city.qideng.agents.Agents
-version: '0.1.1'
+version: '0.1.2'
 api-version: '26.3'
 depend: [QidengResidents, QidengGrowth]
-softdepend: [QidengAccess, QidengVoice]
+softdepend: [QidengAccess, QidengVoice, QidengCommons]
 commands:
   partner:
     description: 伙伴、附近居民与协作设置

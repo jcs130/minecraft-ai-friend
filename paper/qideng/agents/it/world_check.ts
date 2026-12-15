@@ -4,6 +4,7 @@ import type { ToolCallContext, WorldHost } from 'cortico/core/types.ts';
 import type { WorldContext } from 'cortico/world.ts';
 import qideng from '../world/index.ts';
 import { validReceipt, validScene, type Config, type Row, type Scene } from '../world/seat.ts';
+import { directed } from '../world/nearby.ts';
 import { Continuity } from '../world/continuity.ts';
 
 const uid='52cc0b8a-a0e0-4793-9387-6ccdeca4c629';
@@ -14,6 +15,21 @@ const scene:Scene={
     position:[0.5,70,0.5],walkCells:[[1,70,0],[0,70,1]],entities:[],inventory:[]},
 };
 const packet={...scene,schemaVersion:1,type:'snapshot'};
+const viewer={...scene,sequence:3,facts:{...scene.facts,nearbyChat:true}};
+const guest='c5003fed-7d77-4adf-97b6-1bd03b9872fa';
+const line={type:'nearby_chat',scope:'nearby',speakerName:'Guest',text:'@QdCity 在吗？',messageId:guest,
+  speakerKind:'player',listenerUuid:uid,speakerUuid:guest,seq:2,cancelled:false,worldKey:scene.worldKey,
+  worldUuid:scene.worldUuid,addressed:true,occurredAt:scene.sampledAt,expiresAt:scene.sampledAt+30000,depth:0};
+assert.equal(directed(viewer,line,scene.sampledAt)?.senderKey,'player/'+guest);
+for(const bad of [{text:'!@QdCity hello'},{text:'/msg Example'},{addressed:false},{listenerUuid:guest},
+  {worldKey:'demo:other'},{speakerUuid:uid},{speakerUuid:null},{speakerKind:'npc'},{worldUuid:guest},
+  {occurredAt:scene.sampledAt+1000},{expiresAt:scene.sampledAt+31000},{seq:3},{messageId:'not_an_id'},
+  {scope:'private'},{cancelled:true},{depth:3},{replyTo:uid}])
+  assert(!directed(viewer,{...line,...bad},scene.sampledAt));
+assert(!directed(viewer,line,scene.sampledAt+30001));
+assert(!directed(scene,line,scene.sampledAt));
+assert.equal(directed(viewer,{...line,depth:2,replyTo:uid,speakerKind:'hosted_player'},scene.sampledAt)?.meta.canWake,false);
+console.log('PASS directed nearby, external identity, listener, channel, clock and bounded social turns');
 assert(validScene(packet,scene,0,scene.sampledAt));
 for(const changed of [{bootId:'other'},{bodyUuid:'other'},{generation:0},{actorId:'other'},
   {worldKey:'overworld'},{worldUuid:undefined},{sampledAt:scene.sampledAt-1501},{sequence:0}]){
@@ -55,14 +71,16 @@ assert.equal(qideng.defaults().enabled,false);
 assert.equal(qideng.defaults().continuous,false);
 console.log('PASS Cortico + shared Core, identity, read streak, world change, four bounded probes, wake and hold');
 
-if(process.argv[2]==='--fixture'){
+if(process.argv[2]==='--fixture'||process.argv[2]==='--social'){
+  const social=process.argv[2]==='--social';
   // Profiles here are generated only by the guarded process_player fixture, not supplied by the model.
   const [profile,python,bodyUuid]=process.argv.slice(3);
-  const cfg:Config={...qideng.defaults(),enabled:true,python,profile,realm:'test-city',actor:'kirito_test',bodyUuid};
+  const cfg:Config={...qideng.defaults(),enabled:true,continuous:social,python,profile,realm:'test-city',actor:'kirito_test',bodyUuid};
   const ctx={id:'qideng',timezone:'Asia/Shanghai',cfg} as WorldContext<Config>;
   const world=qideng.create(ctx);
   const events:Row[]=[];
-  const host={pushEvent:async (e:Row)=>{events.push(e);return e;}} as unknown as WorldHost;
+  const triggers:Array<unknown>=[];
+  const host={pushEvent:async (e:Row,o:Row)=>{events.push(e);triggers.push(o?.trigger);return e;}} as unknown as WorldHost;
   const toolList=world.tools();
   let serial=0;
   async function invoke(name:string,input:Row={},failure=false, callId='step_'+(++serial),signal?:AbortSignal){
@@ -82,6 +100,41 @@ if(process.argv[2]==='--fixture'){
     assert(!toolList.some(t=>t.name.includes('command')));
     console.log('ONLINE');
     for await (const _ of process.stdin){break;}
+    if(social){
+      const peer=process.argv[6];
+      const delay=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+      assert(world.onRunPhase);
+      world.onRunPhase({state:'idle',running:[],enteredAt:new Date().toISOString()});
+      const letters=()=>events.filter(e=>e.type==='qideng.nearby');
+      for(let i=0;i<90&&!letters().length;i++)await delay(100);
+      world.onRunPhase({state:'model',running:[],enteredAt:new Date().toISOString()});
+      assert.equal(letters().length,1);
+      const ev=letters()[0];
+      assert.equal(triggers[events.indexOf(ev)],'debounce');
+      assert.equal(ev.origin,'external');
+      assert.equal(ev.senderKey,'player/'+peer);
+      const meta=ev.meta as Row;
+      assert.equal(meta.listenerUuid,bodyUuid);
+      assert.equal(meta.speakerUuid,peer);
+      assert.equal(meta.scope,'nearby');
+      assert.equal(ev.text,'@QdCity 要去看桥吗？');
+      await delay(200);
+      const before=await invoke('observe');
+      assert(!JSON.stringify(before).includes('要去看桥'));
+      assert(before.facts.entities.some((e:Row)=>e.uuid===peer&&e.type==='minecraft:player'));
+      const sent=await invoke('say',{observationId:before.observationId,uuid:peer,
+        text:'好，一起去看桥。',replyTo:meta.messageId});
+      assert.equal(sent.evidence.event.listenerUuid,peer);
+      assert.equal(sent.evidence.event.replyTo,meta.messageId);
+      assert.equal(sent.evidence.event.operationId,sent.requestId);
+      const check=await invoke('result',{requestId:sent.requestId});
+      assert(check.replayed);
+      assert(!JSON.stringify(check).includes('一起去看桥'));
+      await invoke('observe');
+      assert.equal(letters().length,1);
+      assert.equal((await invoke('pause')).autonomousWake,false);
+      console.log('PASS idle subscription, attributed single event, nearby speech, durable ID, hold');
+    }else{
     const start=await invoke('observe');
     const move={at:[9,-60,8],observationId:start.observationId};
     const cancelled=await invoke('move',move,true,'preabort',AbortSignal.abort());
@@ -132,6 +185,7 @@ if(process.argv[2]==='--fixture'){
     assert(!('text' in answer.evidence.event));
     assert.equal((await invoke('pause')).autonomousWake,false);
     console.log('PASS correct resident, single external speech event, no duplicate text, explicit pause');
+    }
   }finally{
     await world.stop();
   }

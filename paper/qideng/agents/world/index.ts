@@ -5,6 +5,7 @@ import { nowIso } from 'cortico/core/util.ts';
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 import { Seat, hash, shortId, preflight, type Config, type Scene, type Row, type Receipt } from './seat.ts';
 import { Continuity, visible } from './continuity.ts';
+import { directed } from './nearby.ts';
 import { splitAction, tools } from './tools.ts';
 
 const environment=fileURLToPath(new URL('./ENV_PROMPT.md',import.meta.url));
@@ -21,6 +22,7 @@ class PlayerWorld implements World {
   private phase?:RunPhase;
   private token?:{row:Scene;id:string};
   private lastEvent=0;
+  private nextListen=0;
   private timer?:NodeJS.Timeout;
   private checking=false;
   private busy=false;
@@ -47,6 +49,17 @@ class PlayerWorld implements World {
     for(const e of s.events){
       if(!Number.isSafeInteger(e.seq)||Number(e.seq)<=this.lastEvent||Number(e.seq)>=s.sequence)continue;
       this.lastEvent=Number(e.seq);
+      if(e.type==='nearby_chat'){
+        const heard=directed(s,e,Date.now());
+        if(!heard)continue;
+        const wake=this.cfg.continuous&&!this.core.muted&&!this.core.blocked.length&&heard.meta.canWake;
+        await this.host.pushEvent({type:'qideng.nearby',origin:'external',ts:nowIso(this.timezone),
+            source:this.id,senderKey:heard.senderKey,text:heard.text,meta:heard.meta},
+            {trigger:wake?'debounce':'piggyback'}).catch(()=>{});
+        if(!this.host||s.leaseId!==this.seat?.binding?.leaseId)return;
+        if(wake)this.nextListen=Date.now()+2000;
+        continue;
+      }
       if(!['resident_reply','partner_reply'].includes(String(e.type))||e.cancelled!==false
         ||typeof e.text!=='string'||e.text.length>500 ||!e.text.trim() || typeof e.uuid!=='string'
         ||!Number.isSafeInteger(e.occurredAt)||Number(e.occurredAt)>s.sampledAt
@@ -75,6 +88,7 @@ class PlayerWorld implements World {
     this.host=host;
     this.phase=undefined;
     this.lastEvent=0;
+    this.nextListen=0;
     this.notice=false;
     try {
       await seat.start();
@@ -120,8 +134,17 @@ class PlayerWorld implements World {
         }
         return;
       }
-      if(!this.cfg.continuous || this.notice || core.muted || core.blocked.length)return;
+      if(!this.cfg.continuous || core.muted || core.blocked.length)return;
       const idle=this.phase?.state==='idle' && !this.phase.running.length;
+      if(idle&&seat.methods.has('say')&&now>=this.nextListen){
+        this.nextListen=now+2000;
+        const eventView=await seat.sample(true);
+        if(seat!==this.seat||!seat.binding||this.busy||core.muted)return;
+        const cursor=this.lastEvent;
+        await this.external(eventView);
+        if(cursor!==this.lastEvent||seat!==this.seat||this.phase?.state!=='idle'||this.phase.running.length)return;
+      }
+      if(this.notice)return;
       const cue=core.idle(now,!!idle);
       if(!cue||!idle)return;
       // An idle clock is advisory. Recheck the actual body and the host phase before waking.
@@ -221,6 +244,7 @@ const paper:WorldDefinition<Config>={
   describe:{
     tools:describeTools(tools,Object.fromEntries(tools.map(t=>[t.name,t.description]))),
     events:[
+      {type:'qideng.nearby',description:'已认证的玩家在附近频道明确叫到本角色。正文来自外部。'},
       {type:'qideng.conversation',description:'本角色亲耳听到的外部居民回答。'},
       {type:'qideng.ready',description:'当前本地普通玩家已认证。'},
       {type:'qideng.offline',description:'身体已离线，没有自动重连。'},

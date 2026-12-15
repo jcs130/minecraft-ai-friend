@@ -130,7 +130,8 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
         if(!Partners.usable(p)||!p.hasPermission("qideng.chat.local")||!e.viewers().contains(p))return;
         String line=PlainTextComponentSerializer.plainText().serialize(e.message()).strip();
         String original=e.signedMessage().message().strip();
-        if(!line.equals(original)||line.length()>128||line.isBlank()||line.startsWith("!")||
+        if(!line.equals(original)||!line.equals(PlainTextComponentSerializer.plainText().serialize(e.originalMessage()).strip())
+                ||NearbyChat.addressesAccount(line)||line.length()>128||line.isBlank()||line.startsWith("!")||
             line.startsWith("！")||line.startsWith("/")||line.indexOf('§')!=-1||line.chars().anyMatch(Character::isISOControl))return;
         // The final audience is already limited by QidengCommons. Never consume global or private messages.
         UUID origin=p.getWorld().getUID();
@@ -150,6 +151,16 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
         else if(named.isEmpty()&&intent!=Intent.NONE){
             var result=p.rayTraceEntities(5);
             if(result!=null&&result.getHitEntity() instanceof Villager face&&Scene.visible(p,face,5))v=face;
+            // Some Paper builds omit non-colliding bodies in the entity query.
+            // Preserve the exact ray and reject any nearer block, entity or other owner.
+            else if(result==null&&s!=null&&s.body!=null&&partners.generation(p,s.body)>0
+                    &&Scene.visible(p,s.body,5)){
+                var eye=p.getEyeLocation();
+                var hit=s.body.getBoundingBox().rayTrace(eye.toVector(),eye.getDirection(),5);
+                var barrier=p.rayTraceBlocks(5,FluidCollisionMode.NEVER);
+                if(hit!=null&&(barrier==null||hit.getHitPosition().distanceSquared(eye.toVector())
+                        <barrier.getHitPosition().distanceSquared(eye.toVector())))v=s.body;
+            }
         }
         if(v==null)return;
         UUID body=v.getUniqueId();

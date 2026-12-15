@@ -377,7 +377,7 @@ class LocalPlayer:
         self.block_counter+=1
         return vi(self.block_counter)
 
-    def _query(self,op,detail,timeout):
+    def _query(self,op,detail,timeout,*,intent=None):
         with self.dialog:
             if self.stop.is_set():
                 raise ConnectionError(self.failure or "detached")
@@ -386,6 +386,8 @@ class LocalPlayer:
                 time.sleep(delay)
             rid=str(uuid.uuid4())
             q=dict(schemaVersion=1,op=op,reservation=self.token,detail=bool(detail),requestId=rid)
+            if op=="chatIntent" and intent is not None:
+                q.update({k:intent[k] for k in ("operationId","listenerUuid","digest","replyTo","expiresAt","worldKey","worldUuid")})
             if self.session is not None:
                 q.update({k:self.session[k] for k in ("generation","leaseId")})
             self.last=time.monotonic()
@@ -407,6 +409,14 @@ class LocalPlayer:
                 self.sequence=row["sequence"]
                 return row
             raise TimeoutError("no authoritative response")
+
+    def listen(self):
+        if self.session is None:
+            raise ConnectionError("not authenticated")
+        row=self._query("listen",False,2)
+        if row["type"]!="snapshot" or not row.get("worldKey") or not row.get("worldUuid"):
+            raise ValueError("unknown dimension")
+        return row
 
     def read(self, detail=True):
         if self.session is None:

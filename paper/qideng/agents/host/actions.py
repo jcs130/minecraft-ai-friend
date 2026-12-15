@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from collections import deque
+import hashlib
+import unicodedata
 import math
 import re
 import struct
 import time
 
-from .contract import Outcome, fail
+from .contract import Outcome, fail, now_ms
 from .wire777 import vi, string
 
 
@@ -102,9 +104,27 @@ def compact_event(e):
     return {k:v for k,v in e.items() if k not in ("text","name","line")}
 
 
+def message_id(v):
+    return isinstance(v,str) and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",v) is not None
+
+
+def local_line(name,text,ref):
+    if not isinstance(ref,str) or (ref and not message_id(ref)):
+        fail("invalid_reply_reference")
+    if not isinstance(text,str) or not 1<=len(text)<=80 or text!=text.strip():
+        fail("invalid_chat_text")
+    normalized=unicodedata.normalize("NFKC",text).casefold()
+    # No selectors, commands, markup, hidden characters, credentials or URLs.
+    if any(unicodedata.category(c)[0]=="C" or c in "@/§\\<>#" for c in normalized) or (
+            normalized.startswith(("!",".")) or re.search(
+              r"(?:https?:|www\.|(?:^|\W)(?:login|register|reg|passwd|password|changepass|token|bearer|apikey)(?:\W|$)|口令|令牌|密码|验证码|密钥)",normalized)):
+        fail("unsafe_chat_text")
+    return "@"+name+" "+text
+
+
 class Actions:
     actions=("observe","inventory","move","follow","look","equip","place","mine","eat",
-             "interact","attack","talk","stop","respawn","hotbar","open","close","transfer","craft","trade","greet")
+             "interact","attack","talk","stop","respawn","hotbar","open","close","transfer","craft","trade","greet","say")
 
     def __init__(self,wire):
         self.wire=wire
@@ -170,6 +190,8 @@ class Actions:
             return Screen(self,t,row).run()
         if f["menu"]!="CRAFTING" or self.wire.window or f.get("crafting"):
             fail("menu_open")
+        if action=="say":
+            return self.say(t,row,target,args)
         if action=="move":
             schema(target,"at")
             schema(args)
@@ -206,6 +228,33 @@ class Actions:
         if action in ("attack","interact","talk","greet"):
             return self.entity(t,row,action,target,args)
         fail("unsupported_action")
+
+    def say(self,t,row,target,args):
+        schema(target,"uuid")
+        schema(args,"text","replyTo")
+        if row["facts"].get("nearbyChat") is not True:
+            fail("nearby_disabled")
+        who=find_entity(row["facts"],target["uuid"])
+        if not who or who.get("type")!="minecraft:player" or not re.fullmatch(r"[A-Za-z0-9_]{1,16}",who.get("name","")):
+            fail("target_not_visible")
+        text,ref=args["text"],args["replyTo"]
+        line=local_line(who["name"],text,ref)
+        request=t.request
+        intent={"operationId":request["requestId"],"listenerUuid":who["uuid"],"replyTo":ref,
+                "digest":hashlib.sha256(line.encode("utf8")).hexdigest(),
+                **{k:request[k] for k in ("expiresAt","worldKey","worldUuid")}}
+        self._check(t)
+        expect=t.verify(self.wire._query("chatIntent",False,2,intent=intent))
+        if expect.get("type")!="chat_expectation" or expect.get("operationId")!=request["requestId"]:
+            fail("chat_unconfirmed")
+        if expect["reason"]!="expected":
+            fail(expect["reason"])
+        self._send(t,0x09,string(line)+struct.pack(">qq",now_ms(),0)+bytes(6))
+        result,event=self.await_event(t,expect["sequence"],"chat_sent",3,
+                operationId=request["requestId"],listenerUuid=who["uuid"])
+        if not message_id(event.get("messageId")) or event.get("scope")!="nearby" or event.get("replyTo")!=ref:
+            raise Outcome("unknown","uncorrelated_speech")
+        return mark(result,event=compact_event(event),acceptedByChannel=True)
 
     def face(self,t,row,point):
         yaw,pitch=facing(row["facts"],point)

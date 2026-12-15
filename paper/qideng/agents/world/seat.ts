@@ -137,9 +137,9 @@ export class Seat {
     return result;
   }
 
-  async sample(){
+  async sample(eventsOnly=false){
     const bound=this.binding!;
-    const row=await this.call({op:'sample'},4000);
+    const row=await this.call({op:eventsOnly?'listen':'sample'},4000);
     if(!validScene(row,bound,this.sequence,Date.now())) throw Error('Stale or unavailable observation');
     this.sequence=row.sequence;
     return row;

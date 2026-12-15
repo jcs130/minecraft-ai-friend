@@ -39,7 +39,8 @@ def prepare_run(args,storage=(),extras=()):
 
 def register(lab,wire):
     # Registration is only for this freshly created synthetic Lab whitelist.
-    Peer(lab,"QdCity")._guard()
+    name=wire.expected["account"]
+    Peer(lab,name)._guard()
     assert wire.socket.getpeername()==("127.0.0.1", lab.port)
     try:
         wire._query("hello",False,.85)
@@ -49,7 +50,7 @@ def register(lab,wire):
         raise AssertionError("session issued before authentication")
     state=lab._access_accounts
     pw=state.generate()
-    state.passwords["QdCity"]=pw
+    state.passwords[name]=pw
     wire._packet(7,string("register "+pw+" "+pw))
 
 

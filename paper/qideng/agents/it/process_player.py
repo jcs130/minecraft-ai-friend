@@ -21,13 +21,13 @@ def synthetic(lab,seat):
         wire.connect(before_auth=lambda p:register(lab,p))
     finally:
         wire.close()
-    lab.wait("QdCity left the game",10)
-    Peer(lab,"QdCity")._guard()
+    lab.wait(seat[3]+" left the game",10)
+    Peer(lab,seat[3])._guard()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp)
         cfg=tmp/"local.json"
         auth=tmp/"access.local"
-        auth.write_text(lab._access_accounts.passwords["QdCity"],"ascii")
+        auth.write_text(lab._access_accounts.passwords[seat[3]],"ascii")
         auth.chmod(0o600)
         cfg.write_text(json.dumps({"schemaVersion":1,"seatDirectory":str(seat[0]),"serverId":seat[1],
             "actorId":seat[2],"account":seat[3],"bodyUuid":seat[4],

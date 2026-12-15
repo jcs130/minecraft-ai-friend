@@ -86,7 +86,10 @@ def main():
     parser.add_argument("--node",type=Path,default=shutil.which("node"))
     parser.add_argument("--cache",type=Path,default=BASE.parent/".lab")
     parser.add_argument("--accept-eula",action="store_true",help="Run the optional disposable Paper lab. I agree to https://aka.ms/MinecraftEULA")
+    parser.add_argument("--social",action="store_true",help="Use the public square and an ordinary peer for the optional Paper fixture")
     args=parser.parse_args()
+    if args.social and not args.accept_eula:
+        parser.error("--social needs a disposable test world")
     if not __debug__ or not args.node:
         parser.error("ordinary Python mode and Node are required")
     if args.bundle:
@@ -103,7 +106,8 @@ def main():
                         stage/"it/world_check.ts"],cwd=stage,check=True)
         if args.accept_eula:
             env=dict(os.environ,QIDENG_TS_LAUNCH=str(stage),QIDENG_FRAMEWORK=str(root),QIDENG_NODE=str(node))
-            subprocess.run([sys.executable,"-B","-u",BASE/"it/cortico.py","--accept-eula","--cache",args.cache.resolve()],
+            subprocess.run([sys.executable,"-B","-u",BASE/"it/cortico.py","--accept-eula","--cache",args.cache.resolve(),
+                            *(["--social"] if args.social else [])],
                            check=True,env=env,cwd=BASE.parent)
 
 

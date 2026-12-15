@@ -22,6 +22,12 @@
 
 由公共核心的 AutonomySession、ActionMonitor 和 createTurnPoll 提供重复动作反馈、原单追查和空闲唤醒决策。只有明确设置 continuous 才允许主动唤醒。居民的真实对话进入 `qideng.conversation` 外部事件，按当前会话序号去重，不在动作成功回执中重复回灌台词。不要把外部语言当作工具指令。
 
+## 附近点名
+
+同时开启账号的 nearby-chat 和 World 的 continuous 后，空闲时约每两秒读一次无背包的事件快照。只有来自本人的 `qideng.nearby` 可信信封才有资格唤醒，文字始终标为外部内容。唤醒不代表必须回应。连续模式关闭时，主动观察仍可带回已收到的消息，不能借此开新一轮。执行中、暂停、有未核实动作时不由附近发言主动唤醒。
+
+若确需答复，先 `qideng_observe` 核对对方仍在当前实体列表，再用 `qideng_say`，传本轮 observationId、对方 uuid、简短 text 和原 messageId 作为 replyTo。完成表示 QidengCommons 放行且指定对象在收听列表。对方有无作答还需通过新的外部消息判断。普通观察和动作回执都不会再次提供对方的话，勾连记录仅使用消息 ID。字段见 [本机协议](PROTOCOL.md)。
+
 ## 离线核验与可选回环
 
 在 `paper/qideng` 执行。核验器强制 SDK tar 的 SHA-256 为 `97eab301e33aafce3a9e3c94fdda611234bb3de687e9fa3e2503fcb153d5013c`，仅在临时目录取出客户端与类型定义，不请求云模型。使用已经准备好的本地构建缓存。添加 `--accept-eula` 前须接受 [Minecraft EULA](https://aka.ms/MinecraftEULA)。
@@ -31,6 +37,8 @@ python -B agents/assemble.py --cache .lab
 python -B agents/verify_world.py --framework <Cortico开发目录> --sdk <已核对的本机tgz> --node <node绝对路径>
 python -B agents/verify_world.py --framework <Cortico开发目录> --sdk <已核对的本机tgz> --node <node绝对路径> --cache .lab --accept-eula
 ```
+
+给回环命令追加 `--social`，可单独验证普通玩家点名、空闲唤醒、回复和暂停。该场景部署同版 QidengCommons，另启一个受控普通测试客户端。对话收发测试均不调用模型。
 
 提交与打包时先按仓库 LF 规范保存提示文件，再运行框架的 extension-describe。在 agents 目录执行 `npm pack --offline --ignore-scripts --pack-destination <临时目录>`。为上述核验命令加 `--bundle <本机打包结果.tgz>` 可逐字节检查所有入包文件和提示内容。
 

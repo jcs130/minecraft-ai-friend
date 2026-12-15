@@ -222,10 +222,17 @@ final class Partners implements Listener,AutoCloseable {
         if(body.isSleeping())body.wakeup();
         if(distance2>4.5*4.5){
             if(s.staleSince==0)s.staleSince=now;
-            if(Scene.withinLoaded(body.getLocation(),p.getLocation()))body.getPathfinder().moveTo(p,1.06);
+            if(Scene.withinLoaded(body.getLocation(),p.getLocation())){
+                if(!body.isAware())body.setAware(true);
+                body.getPathfinder().moveTo(p,1.06);
+            }
         }else{
             s.staleSince=0;
-            if(distance2<3.5&&body.getPathfinder().hasPath())body.getPathfinder().stopPathfinding();
+            if(distance2<=2.75*2.75||!body.getPathfinder().hasPath()){
+                if(body.getPathfinder().hasPath())body.getPathfinder().stopPathfinding();
+                if(body.isAware())body.setAware(false);
+                if(body.hasLineOfSight(p))body.lookAt(p);
+            }
         }
         if(!Scene.visible(p,body,8)||!body.hasLineOfSight(p))return;
         if(!authorized(s)&&now<s.nextHint)return;

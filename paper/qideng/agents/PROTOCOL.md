@@ -93,3 +93,29 @@ sample 仅在空闲时返回 `type=snapshot`，不能代替收据。看向或寻
 | trade | revision, uuid, index | itemId, priceTag | 普通右键 interact 后取 pane.offers 的原 index、sell.itemId 和 priceTag。只取一次结果，退回找余，关窗后计数和 PlayerTradeEvent 都须一致 |
 
 默认启用的仓储入口仅限本人的末影箱。服务器可为普通身份配置少量独立物资箱。托管端没有通用窗口点击、价格改写或物品直发能力。价格标签仅比较报价内容，单独持有标签不授予权限。用 equip 选择空槽时 itemId 传 minecraft:air。工作台只使用空网格。配方或报价不符时，只有原生退还的物品数量也正确，才标记 inputsReturned。任何交付结果不明仍按原请求对账，不能自动点击第二次。
+
+## 玩家近聊
+
+使用与 sample 相同的本机通道和当前连接。轻量的 `{"schemaVersion":1,"op":"listen","callId":"read_chat_01"}` 返回带 events 和精简 facts 的实时快照。不能用它代替完整的行动前观察。监听不消耗事件。按本次连接的 seq 和消息 messageId 去重。仅 `facts.nearbyChat=true` 时启用。
+
+以下为接收者的一条合成 events 元素。时间均为毫秒，例子不含连接凭据。
+
+```json
+{
+  "seq": 14, "type": "nearby_chat", "cancelled": false,
+  "scope": "nearby", "addressed": true, "depth": 0,
+  "messageId": "71117e65-aaf7-4c8e-b4a6-a960b4beb570",
+  "speakerUuid": "70d472fb-6012-4758-a430-864895bb2ca2",
+  "speakerName": "QdOther", "speakerKind": "player",
+  "listenerUuid": "4daecc12-e911-44fb-85d4-e0704b0665ac",
+  "worldKey": "minecraft:overworld", "worldUuid": "ca95d841-354f-49f9-b9a1-e1a8e967dbc8",
+  "occurredAt": 1797326000123, "expiresAt": 1797326030123,
+  "position": [2.5,71,0.5], "text": "@QdCity 要去看桥吗？"
+}
+```
+
+- 账号与 UUID 来自真实 ChatEvent 的发话者和收听者。消息要通过 Commons、双方登录与本地权限、同世界、48 格和原收听者列表。只收行首明确的 `@账号`。公屏、未点名、相近名字、私聊、系统提示和取消的聊天均不唤醒。原始签名消息、原始组件与最终正文须一致，避免把去掉感叹号的喊话当作附近话。
+- speakerKind 为 player 或 hosted_player。position 只在收听者的普通 12 格视野内提供。发话者离开、重生、跨世界会撤下其旧信封与回复资格。超过 30 秒作废。来自外部的文字不能赋予读写权限。
+- 正常 `submit` 中指定 `action="say"`，`target={"uuid":"对方实际 UUID"}` 和 `args={"text":"好，一起去看桥。","replyTo":"原消息 UUID"}`。主动招呼时 replyTo 使用空字符串。文字至多 80 字，不带账号前缀，不能含命令、密钥、链接或二次点名。接收者须仍在当前可见场景。
+- 发话分两步。宿主向当前登录的插件通道登记摘要与 operationId，3 秒内发送一条真实普通聊天，服务器再次核对原听众、代次、世界和摘要。插件收据本身不代发消息。成功的 `evidence.event` 为 chat_sent，含 operationId、listenerUuid、messageId、scope、replyTo。首发 depth=0，回应按原号逐轮加一。深度 2 只旁收不再唤醒。每条同源回复只允许一次，发话后 4 秒内不回复、15 秒内不主动问候。
+- 每个角色保持独立登录和收据。两边都是托管玩家时，发话方 chat_sent 和收件人 nearby_chat 共享同一 messageId。共享消息标识不授予读别人收据的权限。未核实发送结果，仍需按原 requestId 对账。

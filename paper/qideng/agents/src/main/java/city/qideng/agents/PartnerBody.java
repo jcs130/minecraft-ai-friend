@@ -58,6 +58,9 @@ final class PartnerBody {
             body.setRemoveWhenFarAway(false);
             body.setInvulnerable(true);
             body.setCollidable(false);
+            // This temporary role is not a town resident. Do not claim beds,
+            // run a village schedule or wander off while the owner is talking.
+            body.setAware(false);
             body.setSilent(true);
             name(body,profile);
         });

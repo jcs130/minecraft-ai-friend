@@ -18,11 +18,12 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 
-/** Read-only wire. Never interprets a client command as a Bukkit action or a receipt. */
+/** Observation and one-shot speech correlation. Never performs gameplay or dispatches chat. */
 final class AgentChannel implements PluginMessageListener, Listener {
     static final String CHANNEL="qideng:agent";
     Partners partners;
     private final Seats seats;
+    private final NearbyChat nearby;
     private final JavaPlugin plugin;
     private final Residents residents;
     private final Map<UUID,Watch> watches=new HashMap<>();
@@ -40,6 +41,7 @@ final class AgentChannel implements PluginMessageListener, Listener {
         plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin,CHANNEL);
         plugin.getServer().getMessenger().registerIncomingPluginChannel(plugin,CHANNEL,this);
         plugin.getServer().getPluginManager().registerEvents(this,plugin);
+        nearby=new NearbyChat(plugin,seats,this);
     }
     @Override public void onPluginMessageReceived(String channel,Player p,byte[] data){
         if(!CHANNEL.equals(channel)||data.length<2||data.length>768||!Bukkit.isPrimaryThread()
@@ -55,7 +57,7 @@ final class AgentChannel implements PluginMessageListener, Listener {
             id=q.get("requestId").getAsString();
             if(!id.matches("[a-zA-Z0-9_-]{8,64}")||q.get("schemaVersion").getAsInt()!=1
                     ||!seat.offer().id().toString().equals(q.get("reservation").getAsString()))return;
-            if(!op.equals("hello")&&(!op.equals("read")||
+            if(!op.equals("hello")&&(!Set.of("read","listen","chatIntent").contains(op)||
                     !seat.lease().toString().equals(q.get("leaseId").getAsString())||
                     seat.generation()!=q.get("generation").getAsLong()))return;
         }catch(RuntimeException invalid){return;}
@@ -78,11 +80,26 @@ final class AgentChannel implements PluginMessageListener, Listener {
         row.put("leaseId",seat.lease());row.put("generation",seat.generation());
         row.put("worldKey",world.getKey().toString());row.put("worldUuid",world.getUID());
         row.put("sequence",++view.seq);row.put("sampledAt",now);
-        if(op.equals("read")) {
+        if(op.equals("chatIntent")){
+            row.put("type","chat_expectation");
+            row.put("reason",nearby.expect(p,q,now));
+            if(q.has("operationId") && q.get("operationId").isJsonPrimitive())
+                row.put("operationId",q.get("operationId").getAsString());
+        }
+        if(op.equals("read")||op.equals("listen")) {
             boolean detail=q.has("detail")&&q.get("detail").isJsonPrimitive()&&q.get("detail").getAsBoolean();
             view.events.removeIf(r->now-(long)r.get("occurredAt")>30000);
-            var facts=Scene.observe(p,residents,detail,role,view.revision);
-            if(partners!=null)facts.put("companion",partners.view(p));
+            var facts=new LinkedHashMap<String,Object>();
+            if(op.equals("listen")){
+                facts.put("position",Scene.xyz(p.getLocation()));
+                facts.put("alive",!p.isDead()&&p.getHealth()>0);
+            }else{
+                facts.putAll(Scene.observe(p,residents,detail,role,view.revision));
+                if(partners!=null)facts.put("companion",partners.view(p));
+            }
+            boolean available=nearby.enabled(p);
+            facts.put("nearbyChat",available);
+            if(!available)view.events.removeIf(e->e.get("type").equals("nearby_chat"));
             row.put("facts",facts);
             row.put("events",List.copyOf(view.events));
         }
@@ -115,7 +132,7 @@ final class AgentChannel implements PluginMessageListener, Listener {
             record(p,"partner_reply",false,Map.of("uuid",body.getUniqueId(),"actorId",actor,
                 "bodyGeneration",generation,"intent",intent,"text",line,"voiceQueued",queued));
     }
-    private void record(Player p,String type,boolean cancelled,Map<String,Object> detail){
+    void record(Player p,String type,boolean cancelled,Map<String,Object> detail){
         var view=watches.get(p.getUniqueId());
         if(view==null||!Session.ready(p)||seats.seat(p)==null||!p.getWorld().getUID().equals(view.world))return;
         var row=new LinkedHashMap<>(detail);
@@ -157,8 +174,14 @@ final class AgentChannel implements PluginMessageListener, Listener {
                 "revision",w.revision,"item",Scene.stack(e.getTrade().getResult(),2)));
     }
 
-    @EventHandler public void quit(PlayerQuitEvent e){watches.remove(e.getPlayer().getUniqueId());}
+    void forgetSpeaker(UUID id){
+        for(var view:watches.values()){
+            view.events.removeIf(row->"nearby_chat".equals(row.get("type"))&&id.equals(row.get("speakerUuid")));
+        }
+    }
+    @EventHandler public void quit(PlayerQuitEvent e){nearby.clear(e.getPlayer());watches.remove(e.getPlayer().getUniqueId());}
     private void changed(Player player){
+        nearby.clear(player);
         // Sequence numbers order the connection. Clear stale spatial facts but
         // never reset the sequence on respawn or a same-connection world change.
         var watch=watches.get(player.getUniqueId());

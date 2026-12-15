@@ -59,7 +59,8 @@ def welcome(ctrl):
     row=ctrl.driver.read()
     return {"type":"ready","schemaVersion":1,"bodyKind":"paper_player","protocol":777,
             **{k:row[k] for k in (*IDENTITY,*WORLD,"sequence","sampledAt")},
-            "methods":list(ctrl.driver.actions),"unresolvedRequestIds":ctrl.journal.pending()}
+            "methods":[m for m in ctrl.driver.actions if m!="say" or row["facts"].get("nearbyChat") is True],
+            "unresolvedRequestIds":ctrl.journal.pending()}
 
 
 EOF=object()
@@ -159,13 +160,13 @@ def serve(ctrl,fd=None,write=None):
                         inflight.add_done_callback(lambda _, flag=begun:flag.set())
                         # A cancel cannot slip between accepting a request and installing its turn.
                         begun.wait()
-                    elif op=="sample" and not keys:
+                    elif op in {"sample","listen"} and not keys:
                         if inflight is not None:
                             write(message(tag,{"type":"rejected","reason":"busy"}))
                             continue
                         try:
                             # No action, no persistence. This also refreshes both world identifiers after travel.
-                            snap=ctrl.driver.read()
+                            snap=ctrl.driver.read() if op=="sample" else ctrl.driver.wire.listen()
                         except Exception:
                             write(message(tag,{"type":"rejected","reason":"sample_unavailable"}))
                         else:

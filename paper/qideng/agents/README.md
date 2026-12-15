@@ -27,6 +27,8 @@ python -B agents/it/survival.py --accept-eula --cache .lab
 python -B agents/verify_recipes.py --cache .lab
 python -B agents/it/economy.py --accept-eula --cache .lab
 python -B agents/it/frontier_trade.py --accept-eula --cache .lab
+python -B agents/it/nearby.py --accept-eula --cache .lab
+python -B agents/it/outing.py --accept-eula --cache .lab
 ```
 
 语音单独运行 `python -B agents/it/voice_partner.py --accept-eula --cache .lab`。按原项目 [本机语音](../cloud/speech/README.md) 准备六个本机角色并设置环境变量 `QIDENG_LOCAL_SPEECH` 指向本机运行目录。用受控测试客户端接收 SVC 再离线识别，未授权的录音入口保持关闭。所有测试都须保留 Python 断言，勿用 -O。首次下载依赖和世界解包需要额外时间。生产不装 `it/` 的任何文件。
@@ -53,7 +55,10 @@ hosted:
     account: TestTraveler
     uuid: "<由本服验证的该测试角色 UUID>"
     storage: []
+    nearby-chat: false
 ```
+
+普通托管玩家的点名近聊默认关闭。只有安装同服 QidengCommons、通过登录与本地频道权限校验，且这个角色设置了 `nearby-chat: true`，才可使用。玩家输入 `@游戏账号 想去桥边吗？` 即可。**附近的人也能看见这句话和答复**，不要在这里交流隐私。托管者可以选择不回答。玩家对城镇居民的问候及伙伴的个人语音继续走各自入口。
 
 只有本服明确分配给该角色的实体单箱或木桶才可列入 storage，条目格式例如 "minecraft:overworld@10,67,20"。默认不登记任何箱子。这个许可仅供托管动作检查，不能绕过本服的开箱、容器或领地权限。个人末影箱按玩家原有权限使用。不接受双箱、动态菜单或其他角色私有背包。原生存档和经营者的资产不随卸载插件删除。
 

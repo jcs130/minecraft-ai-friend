@@ -20,6 +20,8 @@ export const tools=[
   make('move','短程步行到可见且可走的格子，目标来自 walkCells。',{observationId,at}),
   make('follow','靠近眼前的同伴或居民，结果用 reached 和实际落点判断。',{observationId,uuid}),
   make('look','看向附近一格，读回视线命中的方块。',{observationId,at}),
+  make('say','普通附近频道发给眼前的玩家，周围人也能看到。复制视野内玩家的 UUID，回复一条刚收到的点名时填原 messageId，主动招呼填空串。只发一句，不要指令、口令、私事或重复追问。',{
+    observationId,uuid,text:{type:'string',minLength:1,maxLength:80},replyTo:{type:'string',maxLength:36}},['speak']),
   make('talk','向附近登记居民打招呼或询问工作。读取同一居民的真实回复。',{
     observationId,uuid,generation,topic:{type:'string',enum:['hello','work']}},['speak']),
   make('equip','选择自己的快捷栏物品。选择空槽时填 minecraft:air。',{observationId,slot:{type:'integer',minimum:0,maximum:8},itemId}),
