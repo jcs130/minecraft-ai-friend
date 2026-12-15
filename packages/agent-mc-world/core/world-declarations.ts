@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Wait for terminal minecraft.task. eat:item; build:material + anchors/on or blueprint + at; take:item+count or at+all:true; stow:item+count; harvest:block. '
+      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Await terminal minecraft.task without polling. Use only skill enum. eat:item; build:material + anchors:[[x,y,z]]/on or blueprint + at; take:item+count or at+all:true; stow:item+count; harvest:block; attack:target; chat:text. needs references earlier steps only. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -238,7 +238,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate read. radius 8..28 only for scene_graph. rays:[[pitch,yaw,range]] relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute, max 4. voxels bounds:6 offsets. Detail defaults to summary; use detail:"full" for raw page arrays and follow next_safe_read for omitted geometry. modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). rays:[[pitch,yaw,range]] e.g. [[0,0,24]], relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute triples, max 4. Only voxels accepts format, bounds (6 offsets, each ±16 incl Y) OR cursor alone, never both. detail:"full" reads raw page arrays; follow exact next_safe_read. modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
     parameters: { ...SPATIAL_QUERY_SCHEMA, properties: {
       ...SPATIAL_QUERY_SCHEMA.properties,
@@ -929,9 +929,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_queue',
     tags: ['read', 'snapshot'],
     description:
-      'Read the Minecraft work queue right now: the task being executed and which step it is on, '
-      + 'the tasks waiting behind it, and how the most recent finished task ended. Read-only and '
-      + 'instant — it changes nothing. Ask this instead of re-submitting a task to check progress. '
+      'Inspect a missing historical receipt or recover queue state after a gap. Read-only. '
+      + 'Prefer current state and task events to polling or resubmitting. '
       + 'Default output includes a compact historical terminal summary; taskId reads that task’s full original receipt (latest 64 tasks in this World), '
       + 'or detail:"full" expands the latest receipt. Task terminal events arrive automatically; queued work continues without polling or another model turn. '
       + 'Once per turn: asking again in the same turn returns a one-line pointer to the answer above.',
