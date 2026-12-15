@@ -159,7 +159,7 @@ type GoalOp =
       progress: { current: number; total: number | null; unit: string | null } | null;
       plan: GoalPlan;
     }
-  | { kind: 'revise'; slot:number; expectedRevision:number; text:string; plan:GoalPlan; reason:string; progress?: GoalProgressRevision | null; blueprint?: string | null; target?: string | null; projectId?: string | null; siteId?: string | null; structureId?: string | null }
+  | { kind: 'revise'; slot:number; expectedRevision:number; text:string; plan:GoalPlan; reason:string; restartAttempt?:boolean; progress?: GoalProgressRevision | null; blueprint?: string | null; target?: string | null; projectId?: string | null; siteId?: string | null; structureId?: string | null }
   | { kind: 'done'; slot: number }
   | { kind: 'milestone'; slot: number; step: number; judgment: string; evidenceId?: string }
   | { kind: 'reopen'; slot: number; step: number; reason: string }
@@ -194,6 +194,10 @@ function resolveGoalStep(
       if (goal) {
         const idx = goal.plan.steps.findIndex((s) => s.id === trimmed);
         if (idx >= 0) return idx + 1;
+        if (/^#[^#]/.test(trimmed)) {
+          const alias = goal.plan.steps.findIndex(s => s.id === trimmed.slice(1));
+          if (alias >= 0) return alias + 1;
+        }
         const ids = goal.plan.steps.map((s, i) => (s.id ? `${i + 1}(${s.id})` : `${i + 1}`)).join('、');
         return { error: `${fieldLabel} 找不到步骤 "${trimmed}"（#${slot} 可用步骤：${ids}）` };
       }
@@ -299,8 +303,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     const value=args.revise;
     if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason, blueprint?, target?, progress?, projectId?, siteId?, structureId?}'};
     const r=value as Record<string,unknown>;
-    const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','blueprint','target','progress','projectId','siteId','structureId'].includes(k));
-    if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, blueprint, target, progress, projectId, siteId, structureId)`};
+    const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','blueprint','target','progress','projectId','siteId','structureId','restartAttempt'].includes(k));
+    if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, blueprint, target, progress, projectId, siteId, structureId, restartAttempt)`};
     if(!Number.isInteger(r.slot) || Number(r.slot)<1 || Number(r.slot)>GOAL_SLOTS || !Number.isInteger(r.expectedRevision) || Number(r.expectedRevision)<1)
       return {error:'Invalid goal slot or expectedRevision'};
     for (const field of ['text', 'reason'] as const) {
@@ -311,6 +315,10 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
         return {error:`revise.${field} 有 ${r[field].length} 字符，超过 2000；本次未修订，原目标和版本保留。`};
       }
     }
+    if (r.restartAttempt !== undefined && typeof r.restartAttempt !== 'boolean')
+      return {error:'revise.restartAttempt 必须是布尔值'};
+    if (r.restartAttempt && (r.progress != null || typeof r.target !== 'string' || !r.target.trim() || r.blueprint != null))
+      return {error:'重新挑战需要指定当前 target 和完整 plan，不能沿用进度或绑定蓝图'};
     let progress: GoalProgressRevision | null | undefined;
     if (r.progress === null) progress = null;
     else if (r.progress !== undefined) {
@@ -342,7 +350,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (parsedSiteId && typeof parsedSiteId === 'object') return { error: 'revise.siteId 要字符串或 null' };
     if (parsedStructureId && typeof parsedStructureId === 'object') return { error: 'revise.structureId 要字符串或 null' };
     const plan=parseGoalPlan(r.plan,'revise.plan');if('error' in plan)return plan;
-    return {kind:'revise',slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:(r.reason as string).trim(),
+    return {kind:'revise',...(r.restartAttempt===true?{restartAttempt:true}:{}),slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:(r.reason as string).trim(),
       ...(progress !== undefined ? {progress} : {}),
       ...(parsedBlueprint !== undefined ? { blueprint: parsedBlueprint } : {}),
       ...(parsedTarget !== undefined ? { target: parsedTarget } : {}),
@@ -505,6 +513,7 @@ export function applyGoal(
   survey?: GoalSurvey,
   world?: string | null,
   materialSummary?: (g: MinecraftGoal) => string | null,
+  confirmedNewAttempt?: string,
 ): string {
   if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note, world, materialSummary);
   if (op.kind === 'add') {
@@ -553,7 +562,14 @@ export function applyGoal(
     const revision=hit.revision??1;
     if(revision!==op.expectedRevision)return `#${op.slot} 未修订：expectedRevision ${op.expectedRevision} 与当前 ${revision} 不符。`;
     if (hit.blueprint && op.progress !== undefined) return `#${op.slot} 未修订：蓝图目标的进度以蓝图游标为准，不另设登记计数。`;
+    if(op.restartAttempt && (hit.blueprint || !confirmedNewAttempt?.trim() || confirmedNewAttempt.length>160
+      || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
+      return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
     const before=structuredClone({text:hit.text,plan:hit.plan,progress:hit.progress??null,revision});
+    if(op.restartAttempt){
+      hit.evidenceScope=confirmedNewAttempt;
+      hit.progress=null;
+    }
     if (op.progress === null) hit.progress = null;
     else if (op.progress !== undefined) hit.progress = {
       current: op.progress.current,
@@ -574,7 +590,7 @@ export function applyGoal(
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
       ...(hit.recheckHold ? { status: 'blocked', previousBlocker: hit.blockerReason ?? null,
         next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
-      hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
+      ...(op.restartAttempt?{attemptRestarted:true}:{}),hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
   }
   if (op.kind === 'block') {
     if (op.step !== undefined) {

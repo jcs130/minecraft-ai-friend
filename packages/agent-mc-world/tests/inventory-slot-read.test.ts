@@ -1,5 +1,6 @@
 import { describe,it,expect } from 'vitest';
 import { methodHarness } from './method-harness.ts';
+import { REPEATED_QUERY_RECEIPT } from '../core/round.ts';
 
 describe('exact inventory slot reads through the public tool',()=>{
   it.each(['1.20.6','1.21.1'])('reads self slots, including stacks and hotbar, without executing or reading a container (%s)',async version=>{
@@ -38,6 +39,48 @@ describe('exact inventory slot reads through the public tool',()=>{
       expect(moved.text).toContain('windowSlot');
       expect(r.exec.status()).toEqual(before);expect(r.said).toEqual([]);
     }finally{r.close()}
+  });
+  it.each(['1.21.1', '1.21.11'])('filters slot JSON by registry food and preserves whole-bag space and stack evidence (%s)', async version => {
+    const r = methodHarness(version);
+    try {
+      const slots = r.bot.inventory.slots as any[];
+      for (let i = 9; i < 44; i++) slots[i] = { name: 'stone', count: 64, lore: ['unrelated'.repeat(12)] };
+      slots[9] = { name: 'bread', count: 3, customName: '午餐', lore: ['一份'] };
+      slots[10] = { name: 'torch', count: 20 };
+      slots[11] = { name: 'ominous_bottle', count: 1 };
+      slots[12] = { name: 'cod_bucket', count: 1 };
+      slots[36] = { name: 'pufferfish', count: 1 };
+      slots[45] = { name: 'apple', count: 2 };
+      const tool = r.world.tools().find(t => t.name === 'mc_bag')!;
+      const ctx = { role: 'test', log: r.host.log, round: 1 };
+      const read = async (args: Record<string, string>) => await tool.handler({ detail: 'slots', ...args }, ctx) as any;
+      const all = await read({});
+      const food = await read({ category: 'food' });
+      expect(JSON.parse(food.text)).toEqual(food.data);
+      expect(food.text.length).toBeLessThan(all.text.length / 5);
+      expect(food.data).toMatchObject({ category: 'food', freeSlots: 1, emptyWindowSlots: [44], occupied: [
+        { windowSlot: 9, inventorySlot: 9, name: 'bread', displayName: '午餐', lore: ['一份'], count: 3 },
+        { windowSlot: 36, inventorySlot: 0, name: 'pufferfish', count: 1 },
+      ] });
+      expect(food.data.occupied).toEqual(all.data.occupied.filter((s: any) => [9, 36].includes(s.windowSlot)));
+      expect(await read({ category: '食物' })).toEqual({ text: REPEATED_QUERY_RECEIPT, data: food.data });
+      slots[9].count = 2;
+      expect(JSON.parse((await read({ category: 'food' })).text).occupied[0].count).toBe(2);
+      expect((await read({ category: 'food', item: '午餐' })).data.occupied).toHaveLength(1);
+      expect((await read({ category: 'food', item: 'torch' })).data).toMatchObject({ occupied: [], freeSlots: 1 });
+      expect((await read({ category: 'consumable', item: 'torch' })).data.occupied).toMatchObject([{ name: 'torch' }]);
+      expect((await read({ detail: 'storage', category: 'food' })).data.category).toBe('consumable');
+    } finally { r.close(); }
+  });
+  it('reports unknown food when the connection has no food registry', async () => {
+    const r = methodHarness('1.21.1');
+    try {
+      r.bot.registry = { ...r.bot.registry, foodsByName: {} };
+      const tool = r.world.tools().find(t => t.name === 'mc_bag')!;
+      const result = await tool.handler({ detail: 'slots', category: 'food' }, { role: 'test', log: r.host.log });
+      expect(typeof result === 'string' ? result : result.text).toContain('食物未知');
+      expect(typeof result === 'string' ? undefined : result.data).toBeUndefined();
+    } finally { r.close(); }
   });
   it('does not label initial unsynchronized inventory as 36 empty slots',async()=>{
     const r=methodHarness('1.21.1');try{

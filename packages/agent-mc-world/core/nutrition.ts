@@ -10,7 +10,7 @@ export interface FoodStack { name: string; count: number }
 export interface FoodValue { foodPoints?: number; saturation?: number }
 /** Vanilla's namespace is optional in Mineflayer registry keys; other namespaces remain distinct. */
 export const nativeFoodId = (id: string): string => id.startsWith('minecraft:') ? id.slice(10) : id;
-const SPECIAL_FOODS = new Set(['golden_apple', 'enchanted_golden_apple']);
+export const SPECIAL_FOODS: ReadonlySet<string> = new Set(['golden_apple', 'enchanted_golden_apple']);
 
 /** Ordinary nutrition cannot justify interrupting active work at full hunger.
  * Never infer use semantics for drinks, status foods or custom items. */

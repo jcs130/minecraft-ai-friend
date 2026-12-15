@@ -21,16 +21,23 @@ import { narrateInventorySync } from './inventory-window-sync.ts';
 import { inventoryCursorRecoveryHint } from './inventory-click-sync.ts';
 import { itemCustomName, itemEvidenceFields, itemLoreText } from './item-display.ts';
 import { carriedItemVariant } from './carried-inventory.ts';
+import { nativeFoodId, type FoodValue } from './nutrition.ts';
 import { readDurability, readEnchants, type ItemLike, type EnchantRegistry } from './item-facts.ts';
 
 /** Both Java numbering schemes refer to the same stack in the player's own inventory. */
 export function inventorySlotReadout(
   slots: readonly ((ItemLike & { count: number }) | null | undefined)[],
-  query?: string, registry?: (NameRegistry & EnchantRegistry) | null,
+  query?: string, registry?: (NameRegistry & EnchantRegistry & { foodsByName?: Record<string, FoodValue | undefined> }) | null,
+  category?: ItemCategory | 'food',
 ) {
   const wanted = query?.trim().toLowerCase().replace(/^minecraft:/, '');
   const occupied = slots.slice(9, 45).flatMap((it, index) => {
     if (!it || it.count <= 0) return [];
+    if (category === 'food') {
+      const id = nativeFoodId(it.name);
+      // Some Java registry versions list fish buckets and ominous bottles with nutrition.
+      if (id === 'ominous_bottle' || id.endsWith('_bucket') || !((registry?.foodsByName?.[id]?.foodPoints ?? 0) > 0)) return [];
+    } else if (category && classifyItem(it, registry).category !== category) return [];
     const displayName = itemCustomName(it);
     if (wanted && !matchItemName(wanted, it.name, registry) && zhName(it.name) !== wanted
       && displayName?.trim().toLowerCase() !== wanted) return [];
@@ -47,9 +54,10 @@ export function inventorySlotReadout(
   });
   const emptyWindowSlots = Array.from({ length: 36 }, (_, i) => i + 9).filter(i => !slots[i] || slots[i]!.count <= 0);
   return { protocol: 'agent-mc/inventory-slots/v1', scope: 'self', slotSpace: 'player-window',
-    range: [9, 44], filter: query?.trim() || null, occupied,
+    range: [9, 44], filter: query?.trim() || null, ...(category ? { category } : {}), occupied,
     emptyWindowSlots, freeSlots: emptyWindowSlots.length,
-    note: '同一堆有两种编号。要本人随身槽 0–35 用 inventorySlot；要本人窗口槽 9–44 用 windowSlot。容器内槽另查。count 是这堆的实数；若要腾格，移走整堆后复查 freeSlots。' };
+    note: '同一堆有两种编号。要本人随身槽 0–35 用 inventorySlot；要本人窗口槽 9–44 用 windowSlot。容器内槽另查。count 是这堆的实数；若要腾格，移走整堆后复查 freeSlots。'
+      + (category === 'food' ? '按当前注册表筛选，含风险食物，未核实服务器组件覆盖。' : '') };
 }
 
 const WORN_ORDER: readonly GearSlot[] = ['head', 'chest', 'legs', 'feet'];
