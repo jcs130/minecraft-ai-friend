@@ -2,7 +2,7 @@ import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CombatSession } from '../core/combat.ts';
 import { automaticMealStep, pauseAutomaticMeal, routineMeal } from '../core/auto-meal.ts';
-import { mealReadiness, namedMealRetryMs, pausedMeals } from '../core/auto-meal.ts';
+import { mealReadiness, mealSnapshot, namedMealRetryMs, pausedMeals } from '../core/auto-meal.ts';
 import { precheckStep, type PrecheckDeps } from '../core/precheck.ts';
 import { renderFoodReserveReadout } from '../core/nutrition.ts';
 import { consumeHeldFood, skillEat } from '../core/skills-craft.ts';
@@ -286,5 +286,26 @@ it('keeps uncertain meals distinct from usable candidates in an urgent, read-onl
   expect(mealReadiness(r.bot, true)).toEqual(stalled);
   r.bot.food = 10;
   expect(mealReadiness(r.bot,true)).toBeUndefined();
+  expect(r.consume).not.toHaveBeenCalled();
+});
+
+it('exposes a real routine item before starvation, without promoting a pause, custom name or a risky fallback', () => {
+  const named = rig(17);
+  Object.assign(named.cod, {customName:'Special catch'});
+  expect(mealSnapshot(named.bot,true)?.item).toBeUndefined();
+  const r = rig(17);
+  expect(mealSnapshot(r.bot,false)).toBeUndefined();
+  expect(mealSnapshot(r.bot,true)?.item).toBe('cod');
+  expect(mealReadiness(r.bot,true)).toBeUndefined();
+  pauseAutomaticMeal(r.bot,'cod');
+  r.bag.push(r.stack('spider_eye'), r.stack('rotten_flesh'), r.stack('golden_apple'));
+  expect(mealSnapshot(r.bot,true)?.item).toBeUndefined();
+  r.bag.push(r.stack('bread'));
+  expect(mealSnapshot(r.bot,true)?.item).toBe('bread');
+  r.bot.food=20;
+  expect(mealSnapshot(r.bot,true)).toBeUndefined();
+  const empty = rig(0);
+  empty.bag.splice(0, empty.bag.length, empty.stack('rotten_flesh'), empty.stack('golden_apple'));
+  expect(mealSnapshot(empty.bot,true)?.item).toBeUndefined();
   expect(r.consume).not.toHaveBeenCalled();
 });

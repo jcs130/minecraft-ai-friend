@@ -286,7 +286,7 @@ import { WorksBook } from './works.ts';
 import { CombatSession } from './combat.ts';
 
 import { ordinaryFullMeal, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
-import { automaticMealStep, mealReadiness, pausedMeals, routineMeal } from './auto-meal.ts';
+import { automaticMealStep, mealSnapshot, pausedMeals, routineMeal } from './auto-meal.ts';
 
 import {
   BowController,
@@ -5195,8 +5195,14 @@ export class MinecraftWorld implements World {
     const notes = this.memoryWindow && this.activeMemoryWindow(true);
     if (notes && notes.attempts + notes.pending >= notes.limit) gates.unshift({tool:'memory:write',busy:true});
     const bot = this.bridge?.bot;
-    const meal = bot && mealReadiness(bot, this.bridge?.invSynced === true);
-    return { at, gates, ...(meal ? {meal:{...meal, pending:this.executor?.hasPendingEat?.() ?? false}} : {}) };
+    const stock = bot && mealSnapshot(bot, this.bridge?.invSynced === true);
+    const pending = stock ? !!this.executor?.hasPendingEat?.() : false;
+    return { at, gates,
+      ...(this.actionWindow?.recentFootingMiss(this.actionScope(),at) ? {checkFooting:true as const} : {}),
+      ...(stock?.item && !pending ? {routineItem: stock.item} : {}),
+      ...(stock && !stock.candidates && !pending && stock.food > 6 && stock.food <= 16
+        ? {noRoutineFood: true as const} : {}),
+      ...(stock && stock.food <= 6 ? {meal:{food:stock.food,candidates:stock.candidates,paused:stock.paused,pending}} : {}) };
   }
 
   private guardedTool(tool: ToolDef): ToolDef {
@@ -5609,7 +5615,15 @@ export class MinecraftWorld implements World {
         const explicitDense = args.format === 'dense';
         const parsed = parseSpatialObservation(args.mode === 'voxels' && args.format === undefined && args.cursor === undefined ? {...args,format:'dense'} : args);
         if ('error' in parsed) {
-          return reply(spatialArgumentDiagnostic(args, parsed.error), true);
+          const diagnostic = spatialArgumentDiagnostic(args, parsed.error);
+          // A bounds error used to repeat the entire paging manual even for a single
+          // bad height. Keep the schema and actual values on the SDK response.
+          const error = diagnostic.errors[0];
+          if (error?.path === '/bounds' && args.mode === 'voxels') {
+            return reply(diagnostic, true, undefined, { ...diagnostic,
+              errors: [{ path: error.path, problem: error.problem }] });
+          }
+          return reply(diagnostic, true);
         }
         const bot = this.bridge?.bot;
         if (!bot?.entity?.position) {
@@ -14496,6 +14510,10 @@ export class MinecraftWorld implements World {
           connectionGeneration:this.connectionGeneration,observedAt:Date.now(),
         });
       } catch { /* An unavailable goal read must not suppress the terminal. */ }
+    }
+    if (firstTerminal && !workSubtask && !isScoutOrDryRun && failedSkills.includes('goto')
+        && (diag.code === 'noStand' || diag.code === 'noSupport')) {
+      (this.actionWindow ??= new ActionWindow()).recordFootingMiss(this.actionScope(), Date.now());
     }
     const taskMeta: Record<string, unknown> = {
       taskPhase,

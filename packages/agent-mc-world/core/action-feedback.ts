@@ -17,6 +17,9 @@ export type ActionGate = { tool: string; until?: number; busy?: true };
 export type ActionReadiness = {
   at: number;
   gates: ActionGate[];
+  routineItem?: string;
+  noRoutineFood?: true;
+  checkFooting?: true;
   meal?: { food: number; candidates: number; paused: number; pending?: boolean };
 };
 
@@ -73,6 +76,16 @@ export class ActionWindow {
   private blocks = new Map<string, Block>();
   private scope = '';
   private admitted?: { at: number; stamp: string; id: number };
+  private footing?: { at: number; scope: string };
+
+  recordFootingMiss(scope: string, at: number) {
+    this.footing = { scope, at };
+  }
+
+  recentFootingMiss(scope: string, at: number) {
+    const miss = this.footing;
+    return !!miss && miss.scope === scope && at >= miss.at && at - miss.at < 90_000;
+  }
   private prune(scope: string, now: number) {
     if (this.scope !== scope) { this.blocks.clear(); this.admitted = undefined; this.scope = scope; }
     for (const [id, entry] of this.blocks) if (now < entry.first || now >= entry.until) this.blocks.delete(id);
@@ -138,7 +151,7 @@ export function actionStateText(
   const seconds = (n: number) => Math.max(0, Math.ceil(n / 1000)) + 's';
   const skill = running?.skill && /^[a-z_]{1,20}$/.test(running.skill) ? running.skill : 'task';
   const busy = running ? '#' + running.id + ' ' + skill + where + ' ' + seconds(running.taskElapsedMs + now - q!.observedAt)
-    : q?.hold ? 'held' : q ? 'none' : '?';
+    : q?.hold ? 'held' : q?.waiting.length ? 'queued' : q ? 'none' : '?';
   const lines = ['[STATE] busy_task=' + busy + (q?.waiting.length ? ' +' + q.waiting.length : '')];
   const meal = ready?.meal;
   const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
@@ -163,5 +176,23 @@ export function actionStateText(
   } else if (gates.some(label => label.startsWith(prefix + '_cast:'))) {
     lines.push('技能冷却中，勿重发。');
   }
+  // A reflex may hold all work, leaving no running step to identify it.
+  // Keep the queue glance bounded and never render the user-supplied label.
+  for (const w of q?.waiting.slice(0, 2) ?? []) {
+    if (!Number.isSafeInteger(w.id) || w.id < 1 || typeof w.skill !== 'string' || !/^[a-z_]{1,20}$/.test(w.skill)) continue;
+    const entry = ' #' + w.id + ':' + w.skill;
+    if (lines.join('\n').length + entry.length > 148) break;
+    lines[0] += entry;
+  }
+  const hint = (line: string) => {
+    if (lines.join('\n').length + 1 + line.length > 148) return;
+    if (lines.length < 3) lines.push(line);
+    else lines[2] += ' ' + line;
+  };
+  if (!meal?.pending && running?.skill !== 'eat' && !q?.waiting.some(w => w.skill === 'eat')) {
+    if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
+    else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
+  }
+  if (ready?.checkFooting) hint('赶路goto用[x,z]；精确Y先查sites，勿猜高度');
   return lines.join('\n');
 }

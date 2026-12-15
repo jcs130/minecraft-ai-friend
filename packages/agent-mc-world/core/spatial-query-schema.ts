@@ -77,8 +77,15 @@ export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem:
   const expected = Object.hasOwn(schema,field) && allowed.includes(field)
     ? schema[field as keyof typeof schema]
     : { allowed_fields:allowed, additionalProperties:false };
+  const offset = SPATIAL_QUERY_LIMITS.offset;
+  const outside = field === 'bounds' && args.cursor === undefined && Array.isArray(args.bounds)
+      && args.bounds.length === 6 && args.bounds.every(Number.isSafeInteger)
+    ? args.bounds.flatMap((n, i) => Math.abs(n) > offset ? [['xmin','ymin','zmin','xmax','ymax','zmax'][i] + '=' + n] : [])
+    : [];
   const hint = !valid ? 'mode 取 summary/voxels/rays/sites/camp/scene_graph，full 是 detail 的值。'
     : field === 'radius' && mode !== 'scene_graph' ? 'radius 仅限 mode:"scene_graph"，8..28 整数。'
+    : outside.length ? outside.join(',') + ' 超界。bounds 是脚下相对偏移，每项 -' + offset + '..' + offset
+      + '，含高度。远处地形可用 rays，已知绝对落脚格用 sites。本次未读取。'
     : field === 'bounds' && args.cursor!==undefined ? '续页仅提交 mode:"voxels" 和原 cursor，不带 bounds。' : problem;
   return { status: 'invalid_arguments', reason: 'invalid_spatial_query', completed: 0, remaining: null,
     retryable: false, retry_after: null, next_safe_read: null,

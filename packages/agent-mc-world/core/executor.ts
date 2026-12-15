@@ -1833,6 +1833,11 @@ function labelOf(task: QueuedTask): string {
   return task.steps.map((c) => describeSkill(c)).join(';');
 }
 
+function waitingStep(task: QueuedTask) {
+  const skill = !task.program && task.steps[task.resumeFrom ?? 0]?.skill;
+  return { id: task.id, ...(skill ? { skill } : {}) };
+}
+
 /** 步骤尚未结束时，账本不能用于断言这一步没有发生效果。 */
 function cancelledNote(
   who: string,
@@ -2234,7 +2239,7 @@ export interface QueueStatus {
     count: { done: number; total: number } | null;
     pos: { x: number; y: number; z: number } | null;
   } | null;
-  waiting: Array<{ id: number; label: string }>;
+  waiting: Array<{ id: number; label: string; skill?: string }>;
   /** 身体当前被反射或战斗持有的原因；未占用时为 null，供受理及队列回执共用。 */
   hold?: string | null;
 }
@@ -2643,11 +2648,11 @@ export class Executor {
           }
         : null,
       waiting: [
-        ...(this.frozen ? [{ id: this.frozen.id, label: `${labelOf(this.frozen)}(被打断,待续)` }] : []),
-        ...this.queue.map((q) => ({ id: q.id, label: labelOf(q)
+        ...(this.frozen ? [{ ...waitingStep(this.frozen), label: `${labelOf(this.frozen)}(被打断,待续)` }] : []),
+        ...this.queue.map((q) => ({ ...waitingStep(q), label: labelOf(q)
           + (q.checkpointContinuation ? '(检查点待续)' : q.checkpointOwnerId !== undefined ? '(等待检查点)' : '') })),
         ...(this.checkpointDrain?.continuation
-          ? [{ id: this.checkpointDrain.continuation.id,
+          ? [{ ...waitingStep(this.checkpointDrain.continuation),
             label: `${labelOf(this.checkpointDrain.continuation)}(检查点收尾后待续)` }] : []),
       ],
       // 与受理句读同一份来源(见 submit 里的 hold),两处不再各说各的
