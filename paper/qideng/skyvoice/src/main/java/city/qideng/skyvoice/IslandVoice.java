@@ -1,6 +1,7 @@
 package city.qideng.skyvoice;
 
 import city.qideng.voice.QidengVoice;
+import city.qideng.voice.CompanionCast;
 import city.qideng.voice.SkySpeech;
 import java.io.*;
 import java.nio.*;
@@ -50,6 +51,15 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         var services=Bukkit.getServicesManager();
         services.register(SkySpeech.class,this,this,ServicePriority.Normal);
         services.register(SkyNarrator.class,this,this,ServicePriority.Normal);
+        if ("qiandeng".equals(tts.cast())) {
+            services.register(CompanionCast.class,role->{
+                if (!active || role==null || !role.matches("linxi|suli|vera|mia|barton|allen")) return null;
+                return text->{
+                    if (!active) throw new IOException("cast offline");
+                    return speak(role,excerpt(text));
+                };
+            },this,ServicePriority.Normal);
+        }
         getLogger().info("SKYVOICE local=true capture=false text=true cast="+tts.cast());
     }
 

@@ -39,3 +39,13 @@ python -B build.py voice --extra residents/build/qideng-residents.jar --extra .l
 控制台 `qdvoice codec` 仅在内存用 SVC 编解码 50 帧合成铃声，检查非零信号与 48,000 个解码样本。`codec_ms` 是整段编解码时长。`qdvoice status` 的 `submitted` 统计首帧提交次数，`last_first_frame_ms` 表示最后一次从收到事件到服务端提交首帧的时间，未提交时值为 -1。客户端是否听见和首音时延需另行实测。
 
 两轮均以原版协议 777 测试身份检查文字回退，不模拟客户端完成 SVC 登录。真实收听验收还需在单机回环配置下用不同测试身份分别核对近处同意者、远处、未同意、静音、组内、无语音客户端，再检查播放中打断与离开。只记合成场景的判定和时延，不上传日志、录音、原始话语或私人对话。
+
+## 已绑定伙伴的单人回复
+
+`QidengVoice 0.4.1` 提供 `boolean replyCompanion(Player owner, LivingEntity companion, long generation, String role, String line)`。仅从主线程为已有角色台词调用。成功表示进入编码队列。调用方先展示文本，返回失败或中途失效都保留文字。
+
+- 可选插件 `QidengAgents` 通过 Bukkit 服务注册 `city.qideng.voice.CompanionBinding`。其 `generation(Player owner, LivingEntity body)` 只在当前有效的主人、身体和授权下返回正数，解绑、暂停和失效返回 -1。此方法每次播放都会调用，无阻塞、无区块加载。仅支持非玩家 Mob。
+- 只信任 `QidengSkyVoice` 注册的 `CompanionCast`。必须已经启用本机 `tts.cast=qiandeng`。角色仅限 `linxi`、`suli`、`vera`、`mia`、`barton` 和 `allen`。调用方用预设台词，单行上限 96 个 UTF-16 单元，实际播读一个短句。
+- 听众需要完成登录并主动 `/qdvoice on`，处于同世界可见且视线相通的位置。收听距离、静音、小组和 SVC 连接检查沿用居民语音。退出、取消、换身或改代次会中断。已在私聊或有回复时拒绝插播。此入口不开麦、不转写。
+
+测试方法和收听结果见[伙伴接口联测](../reports/BINDING.md)。

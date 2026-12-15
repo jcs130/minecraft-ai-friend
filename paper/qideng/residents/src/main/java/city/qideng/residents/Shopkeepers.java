@@ -44,7 +44,7 @@ final class Shopkeepers {
 
     private record Entry(String home, Resident talker) {}
     private final LinkedHashMap<String, Entry> active = new LinkedHashMap<>();
-    private long serial;
+    private long serial = System.currentTimeMillis();
 
     static String id(UUID body) { return "shop-" + body; }
 

@@ -59,7 +59,7 @@ final class Town {
     }
 
     record Plan(Context input, UUID body, UUID world, UUID peer, long generation,
-                long submitted, long deadline, Fault fault) {
+                long submitted, long deadline, Fault fault, int range) {
         Result check(long now, long current, String choice) {
             if (generation != current) return Result.STALE;
             if (now - deadline >= 0) return Result.EXPIRED;

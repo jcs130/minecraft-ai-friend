@@ -106,33 +106,48 @@ public final class TeaPeer {
         timeout=System.nanoTime()+25_000_000_000L;
         while(System.nanoTime()<timeout && !input.ready())poll();
         if(!input.ready())throw new IOException("no microphone input");
-        byte[] audio=Base64.getDecoder().decode(input.readLine());
-        if(audio.length<19200||audio.length>576000||audio.length%2!=0)throw new IOException("bad fixture");
-        var source=ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
-        int n=0;
-        long start=System.nanoTime();
-        while(source.hasRemaining()){
-            short[] pcm=new short[960];
-            source.get(pcm,0,Math.min(source.remaining(),960));
-            send(new MicPacket(encoder.encode(pcm),false,n++));
-            LockSupport.parkNanos(Math.max(0,start+n*20_000_000L-System.nanoTime()));
+        String fixture=input.readLine();
+        if (!"listen".equals(fixture)) {
+            byte[] audio=Base64.getDecoder().decode(fixture);
+            if(audio.length<19200||audio.length>576000||audio.length%2!=0)throw new IOException("bad fixture");
+            var source=ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+            int n=0;
+            long start=System.nanoTime();
+            while(source.hasRemaining()){
+                short[] pcm=new short[960];
+                source.get(pcm,0,Math.min(source.remaining(),960));
+                send(new MicPacket(encoder.encode(pcm),false,n++));
+                LockSupport.parkNanos(Math.max(0,start+n*20_000_000L-System.nanoTime()));
+            }
+            Arrays.fill(audio,(byte)0);
+            send(new MicPacket(new byte[0],false,n));
+            System.out.println("SENT frames="+n);
+            System.out.flush();
         }
-        Arrays.fill(audio,(byte)0);
-        send(new MicPacket(new byte[0],false,n));
-        System.out.println("SENT frames="+n);
-        System.out.flush();
-        timeout=System.nanoTime()+35_000_000_000L;
-        while(!complete && System.nanoTime()<timeout){
-            poll();
-            if(frames>0 && System.nanoTime()-lastTime>1_500_000_000L)break;
+        for (int part=0;part<2;part++) {
+            timeout=System.nanoTime()+35_000_000_000L;
+            while(!complete && System.nanoTime()<timeout){
+                poll();
+                if(frames>0 && System.nanoTime()-lastTime>1_500_000_000L)break;
+            }
+            if(!complete || frames<10 || peak<64) throw new IOException("missing or incomplete audible feedback");
+            System.out.println("RECEIVED entity=true frames="+frames+" peak="+peak+" flushed="+complete);
+            System.out.println(Base64.getEncoder().encodeToString(feedback.toByteArray()));
+            System.out.flush();
+            timeout=System.nanoTime()+35_000_000_000L;
+            while(!input.ready() && System.nanoTime()<timeout) poll();
+            if(!input.ready()) throw new IOException("missing client control");
+            String next=input.readLine();
+            if("stop".equals(next)) return;
+            if(!"again".equals(next) || !"listen".equals(fixture) || part!=0)
+                throw new IOException("unexpected client control");
+            frames=peak=0;
+            lastTime=lastSeq=0;
+            channel=null;
+            complete=false;
+            feedback.reset();
         }
-        if(!complete || frames<10 || peak<64) throw new IOException("missing or incomplete audible feedback");
-        System.out.println("RECEIVED entity=true frames="+frames+" peak="+peak+" flushed="+complete);
-        System.out.println(Base64.getEncoder().encodeToString(feedback.toByteArray()));
-        System.out.flush();
-        timeout=System.nanoTime()+35_000_000_000L;
-        while(!input.ready() && System.nanoTime()<timeout) poll();
-        if(!input.ready() || !"stop".equals(input.readLine())) throw new IOException("no test completion signal");
+        throw new IOException("no test completion signal");
     }
     public static void main(String[] args) throws Exception {
         // In the separate client JVM there is no Bukkit plugin to initialize codec logging.

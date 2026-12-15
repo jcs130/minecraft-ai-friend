@@ -67,3 +67,11 @@ python -B residents/replay.py --accept-eula
 - 工作者接收只读场景、职业与本次有限选项。两个决策线程共用最多 12 个排队位置。主线程复查请求、身体代次、世界、距离、可见性、玩家权限、交易与避险。无效响应不执行动作，模型故障时保留原版日程。角色只会说出本地候选台词。
 - 其他插件可在主线程通过 `Residents.characterId(UUID)`、`bodyId(String)`、`bodyGeneration(UUID)` 查询有效绑定。玩家收到文字时触发 `ResidentSpeechEvent`，可选语音插件只可向该名已同意的听众发声。文本回复不依赖语音插件。
 - 实际模型仅在新测试服单独启用 `-Dqideng.qwen=true` 后读取进程环境 `QIDENG_QWEN_URL`（完整 chat completions 路径，HTTPS 或本机 IPv4 回环 HTTP）、`QIDENG_QWEN_MODEL` 和可选 `QIDENG_QWEN_KEY`。使用独立授权。请求只有当前人设、话题、天气、昼夜、是否见过和本次候选。模型仅返回如 `{"candidate":"work"}` 的选择。连接上限 2 秒，请求上限 3 秒，计划从提交起有效 4 秒。真实 Qwen4、图像输入和长上下文仍需独立环境复测。
+
+### 与伙伴和托管玩家对接
+
+`QidengResidents 0.3.1` 提供主线程只读查询 `String residentName(UUID body)`。仅返回已登记且当前加载的居民名。店主要先被原有交互识别。离线、换身、未登记和异步查询返回空。不要根据名字认领身体。
+
+`boolean requestConversation(Player listener, UUID body, long generation, String topic)` 只接受 `hello` 或 `work`。调用者从 `bodyGeneration` 取当前正数代次，失效值为 -1。普通居民 8 格，店主 4 格，保持双向视线。验证账号、角色、权限与距离后排队，回包再次检查。返回 true 只表示入队成功。原有 `/qdr talk` 仍可在十格内使用。
+
+调用方负责玩家主动选择、点名和频率。正文只由本模块发送，同一听众只发一次 `ResidentSpeechEvent`。不要在桥接层另写一份回复或另播一遍。参阅[联测记录](../reports/BINDING.md)。

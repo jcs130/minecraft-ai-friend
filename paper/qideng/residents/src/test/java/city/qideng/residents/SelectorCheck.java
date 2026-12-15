@@ -19,7 +19,7 @@ public final class SelectorCheck {
     static Plan plan() {
         long now = System.nanoTime();
         return new Plan(new Context(PEOPLE.getFirst(), Topic.HELLO, false, false, false),
-            BODY, WORLD, PEER, 123, now, now + TimeUnit.SECONDS.toNanos(4), Fault.NONE);
+            BODY, WORLD, PEER, 123, now, now + TimeUnit.SECONDS.toNanos(4), Fault.NONE, 10);
     }
 
     static void check(boolean ok) {

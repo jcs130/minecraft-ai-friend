@@ -124,7 +124,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 if (!p.hasPermission("qideng.voice.use")) { gate.leave(id); break; }
                 gate.bind(p, id);
                 gate.join(id);
-                p.sendMessage("本次会话只听居民的私人语音。/qdvoice talk 同意浮岛 NPC 本机转写，最长每句 6 秒。");
+                p.sendMessage("本次会话只听居民与已绑定伙伴的私人语音。/qdvoice talk 同意浮岛 NPC 本机转写，最长每句 6 秒。");
             }
             case "talk" -> talk(p);
             case "off" -> { cancel(id); gate.leave(id); }
@@ -265,6 +265,45 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 || !p.getWorld().getKey().equals(SKY) || npc instanceof Player
                 || synth == null || line == null || line.isBlank()) return false;
         return play(p, npc, 0, () -> npc.isValid() ? 0 : -1, line, synth, 12_000);
+    }
+
+    private static <T> T provider(Class<T> type, String pluginName) {
+        var registration = Bukkit.getServicesManager().getRegistration(type);
+        if (registration == null || !registration.getPlugin().isEnabled()
+                || registration.getPlugin() != Bukkit.getPluginManager().getPlugin(pluginName)) return null;
+        return registration.getProvider();
+    }
+
+    /**
+     * A short local line for one consenting owner. No nearby broadcast, microphone or remote renderer.
+     * True means accepted by the encoder. The binding and voice ticket must remain live through playback.
+     */
+    public boolean replyCompanion(Player owner, LivingEntity companion, long generation, String role, String line) {
+        if (Thread.currentThread() != serverThread || !isEnabled() || !ready() || owner == null
+                || !(companion instanceof org.bukkit.entity.Mob) || generation <= 0
+                || role == null || !role.matches("linxi|suli|vera|mia|barton|allen")
+                || line == null || line.isBlank() || line.length() > 96 || line.chars().anyMatch(Character::isISOControl)
+                || turns.containsKey(owner.getUniqueId()) || talks.containsKey(owner.getUniqueId())) return false;
+        var binding = provider(CompanionBinding.class, "QidengAgents");
+        var cast = provider(CompanionCast.class, "QidengSkyVoice");
+        if (binding == null || cast == null) return false;
+        LongSupplier current = () -> {
+            if (binding != provider(CompanionBinding.class, "QidengAgents")
+                    || cast != provider(CompanionCast.class, "QidengSkyVoice")
+                    || owner != Bukkit.getPlayer(owner.getUniqueId()) || companion != Bukkit.getEntity(companion.getUniqueId())
+                    || owner.isDead() || owner.getGameMode() == org.bukkit.GameMode.SPECTATOR
+                    || owner.hasMetadata("NPC") || !Session.ready(owner)
+                    || owner.getWorld() != companion.getWorld() || !owner.canSee(companion)
+                    || !owner.hasLineOfSight(companion)) return -1;
+            return binding.generation(owner, companion);
+        };
+        try {
+            if (current.getAsLong() != generation) return false;
+            var synth = cast.select(role);
+            return synth != null && play(owner, companion, generation, current, line, synth, 12_000);
+        } catch (RuntimeException | LinkageError unavailable) {
+            return false;
+        }
     }
 
     private boolean play(Player p, LivingEntity body, long generation, LongSupplier liveGeneration,

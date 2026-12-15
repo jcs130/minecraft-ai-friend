@@ -33,7 +33,7 @@ final class Roster {
         final Profile profile;
         final UUID bodyId;
         final Memory memory = new Memory();
-        long generation;
+        long generation = System.currentTimeMillis();
         Plan pending;
 
         Resident(Profile profile, UUID bodyId) {

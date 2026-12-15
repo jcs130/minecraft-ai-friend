@@ -93,7 +93,7 @@ public final class Residents extends JavaPlugin implements Listener {
 
     /** Read-only, server thread only. Never loads chunks. */
     public String characterId(UUID body) {
-        if (!isEnabled()) return null;
+        if (!Bukkit.isPrimaryThread() || !isEnabled() || roster == null || body == null) return null;
         for (var r : roster.people.values()) {
             if (r.bodyId.equals(body) && roster.body(r) != null) return r.profile.id();
         }
@@ -105,7 +105,7 @@ public final class Residents extends JavaPlugin implements Listener {
     }
 
     public UUID bodyId(String id) {
-        if (!isEnabled()) return null;
+        if (!Bukkit.isPrimaryThread() || !isEnabled() || roster == null || id == null) return null;
         var v = resolve(find(id));
         return v == null ? null : v.getUniqueId();
     }
@@ -113,6 +113,26 @@ public final class Residents extends JavaPlugin implements Listener {
     public long bodyGeneration(UUID body) {
         String id = characterId(body);
         return id == null ? -1 : find(id).generation;
+    }
+
+    /** A registered, currently loaded body's display name. No discovery or chunk loads. */
+    public String residentName(UUID body) {
+        String id = characterId(body);
+        return id == null ? null : find(id).profile.name();
+    }
+
+    /** Request an existing topic. True means queued, never a promise of delivery or sound. */
+    public boolean requestConversation(Player listener, UUID body, long generation, String topic) {
+        if (!Bukkit.isPrimaryThread() || trial != null || generation <= 0 || listener == null
+                || listener != Bukkit.getPlayer(listener.getUniqueId()) || listener.hasMetadata("NPC")) return false;
+        Topic intent = "hello".equals(topic) ? Topic.HELLO : "work".equals(topic) ? Topic.WORK : null;
+        if (intent == null) return false;
+        String id = characterId(body);
+        if (id == null) return false;
+        var r = find(id);
+        var v = resolve(r);
+        return r != null && r.generation == generation && v != null && body.equals(v.getUniqueId())
+            && submit(r, v, listener, intent, Fault.NONE, id.startsWith("shop-") ? 4 : 8);
     }
 
     @EventHandler public void removed(EntityRemoveEvent event) {
@@ -146,17 +166,24 @@ public final class Residents extends JavaPlugin implements Listener {
         if (!near(v, peer, 10) || !v.isTicking() || v.isSleeping() || v.isTrading()
             || Boolean.TRUE.equals(v.getMemory(MemoryKey.IS_PANICKING)) || !v.hasLineOfSight(peer)) return false;
         if (topic == Topic.VISIT) return peer instanceof Villager && characterId(peer.getUniqueId()) != null;
-        return peer instanceof Player p && p.isOnline() && Session.ready(p) && p.hasPermission(TALK) && p.canSee(v);
+        if (!(peer instanceof Player p) || !p.isOnline() || p.isDead() || p.getGameMode() == GameMode.SPECTATOR
+            || !Session.ready(p) || !p.hasPermission(TALK) || !p.canSee(v) || !p.hasLineOfSight(v)) return false;
+        String id = characterId(v.getUniqueId());
+        return id != null && (!id.startsWith("shop-") || near(v, p, 4));
     }
 
     private boolean submit(Resident r, Villager v, Entity peer, Topic topic, Fault fault) {
-        if (r.pending != null || !allowed(v, peer, topic)) return false;
+        return submit(r, v, peer, topic, fault, 10);
+    }
+
+    private boolean submit(Resident r, Villager v, Entity peer, Topic topic, Fault fault, int range) {
+        if (r.pending != null || !near(v, peer, range) || !allowed(v, peer, topic)) return false;
         var world = v.getWorld();
         var input = new Context(r.profile, topic, r.memory.knows(peer.getUniqueId()),
             world.hasStorm(), !world.isDayTime());
         long now = System.nanoTime();
         var plan = new Plan(input, r.bodyId, world.getUID(), peer.getUniqueId(), r.generation,
-            now, fault == Fault.EXPIRED ? now - 1 : now + TimeUnit.SECONDS.toNanos(4), fault);
+            now, fault == Fault.EXPIRED ? now - 1 : now + TimeUnit.SECONDS.toNanos(4), fault, range);
         try {
             workers.execute(() -> answers.add(selector.select(plan)));
         } catch (RejectedExecutionException busy) {
@@ -177,6 +204,7 @@ public final class Residents extends JavaPlugin implements Listener {
         var v = resolve(r);
         var target = Bukkit.getEntity(plan.peer());
         boolean shop = r.profile.id().startsWith("shop-");
+        if (plan.range() < 10 && !near(v, target, plan.range())) return;
         if (shop && (!near(v, target, 4) || !(target instanceof Player p)
                 || p.getGameMode() == GameMode.SPECTATOR)) return;
         Result result = reply.result();
