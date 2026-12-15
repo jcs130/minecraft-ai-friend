@@ -182,7 +182,7 @@ import {
 import { HANDHELD_SUFFIXES, equipDestOf } from './tools.ts';
 import { dimensionOf } from './cell-facts.ts';
 import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './navigation-boundary.ts';
-import { fmtDur } from './receipt.ts';
+import { fmtDur, serverCommandView } from './receipt.ts';
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
   findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, releaseBody,
@@ -1464,6 +1464,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             + (snap.items.length > 12 ? `等 ${snap.items.length} 类` : '');
         } else windowNote = '；2 秒内未打开窗口';
       }
+      if (serverCommandView(call)) return `仅确认指令已发出${windowNote}，效果待查原操作回执`;
       return `已向游戏聊天发送: ${call.text}${windowNote}；实际广播、命令或私聊结果以服务端回执为准`;
     }
   }
@@ -2140,7 +2141,7 @@ function receiptStep(step: SkillCall): Record<string, unknown> {
 
 function echoDiff(steps: readonly SkillCall[], wrote: unknown): EchoParts {
   if (!Array.isArray(wrote) || wrote.length !== steps.length) {
-    const publicSteps = steps.map(receiptStep);
+    const publicSteps = steps.map(step=>serverCommandView(step) ?? receiptStep(step));
     return { hoist: null, tail: JSON.stringify(publicSteps.length === 1 ? publicSteps[0] : publicSteps) };
   }
   const hoisted: string[] = [];
@@ -6002,7 +6003,7 @@ export class Executor {
      * 再报一遍这一步的用时就是同一个数说两遍(README「一件事只说一遍」)。
      */
     const stepLabel = (i: number): string =>
-      `${task.steps.length > 1 ? `第 ${i + 1} 步 ` : ''}${JSON.stringify(receiptStep(task.steps[i]))}`;
+      `${task.steps.length > 1 ? `第 ${i + 1} 步 ` : ''}${serverCommandView(task.steps[i]) ?? JSON.stringify(receiptStep(task.steps[i]))}`;
     const trialOrigins = new Map<number, string>();
     const stepHead = (i: number, stepStart: number): string =>
       (task.steps.length > 1
@@ -6152,7 +6153,7 @@ export class Executor {
       const n = e.to - e.from + 1;
       const rootWhy = e.rootOutcome === 'noop' ? '没什么可做的' : '没做成';
       return `第 ${e.from + 1}~${e.to + 1} 步 没跑(第 ${e.root} 步${rootWhy},这 ${n} 步一环扣一环都要用它的产出):`
-        + e.calls.map((c) => JSON.stringify(receiptStep(c))).join(';');
+        + e.calls.map((c) => serverCommandView(c) ?? JSON.stringify(receiptStep(c))).join(';');
     };
     /**
      * 无事可做的步:陈述句单独成段,不进「没做成」那一堆。
