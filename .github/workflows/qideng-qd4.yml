@@ -8,8 +8,8 @@ permissions: {}
 
 jobs:
   publish:
-    # Only the transition from the tested qd5 revision. Do not publish future development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '4db1081e4767ddac2f8494eae6a22773857da2f5'
+    # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '048047a22f25876f178a24c34ab27d9ea9866e72'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -35,7 +35,7 @@ jobs:
           set -eu
           gh release create qideng-paper-26.3-qd5 \
             --repo jcs130/minecraft-ai-friend \
-            --target 4db1081e4767ddac2f8494eae6a22773857da2f5 \
+            --target "$GITHUB_SHA" \
             --prerelease --latest=false \
             --title "千灯纪 · 栖灯云城 Paper 26.3 qd5 开发预发布" \
             --notes "新增百工渡七行工坊、守渡演练、织旗和结界。通过十九种药方、六层旗纹、双人库存和重启验收。含居民、伙伴的受限对话和语音接口。百工渡需在匹配的栖灯世界显式开启。依赖与复验见 [发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/4db1081e4767ddac2f8494eae6a22773857da2f5/paper/qideng/cloud/release)。" \
