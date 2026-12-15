@@ -36,11 +36,12 @@ def verify_archives():
             names = set(z.namelist())
             require(len(names) == len(z.namelist()) and z.testzip() is None, name + " contents")
             if name.startswith("qideng-paper-"):
-                from cloud.release.bundle import MODULES, NAME, verify_wardrobe
+                from cloud.release.bundle import MODULES, NAME, verify_plugin
                 require(name==NAME and len(MODULES)==13,"current Paper update")
                 modules = set(MODULES)
-                with zipfile.ZipFile(io.BytesIO(z.read("plugins/qideng-wardrobe.jar"))) as clothes:
-                    verify_wardrobe(clothes)
+                for module in MODULES:
+                    with zipfile.ZipFile(io.BytesIO(z.read(f"plugins/qideng-{module}.jar"))) as plugin:
+                        verify_plugin(module,plugin)
                 entries = {f"plugins/qideng-{m}.jar" for m in modules} | {"README.md", "LICENSE"}
                 require(names == entries | {"SHA256SUMS"}, "unexpected Paper bundle files")
                 checks = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n}\n" for n in sorted(entries))
@@ -68,7 +69,7 @@ def verify_bundle():
     docs = [ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
             ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md", ROOT / "reports/QD7.md", ROOT / "reports/QD8.md",
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
-            ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/ISLAND_SOCIETY.md",
+            ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/ISLAND_SOCIETY.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

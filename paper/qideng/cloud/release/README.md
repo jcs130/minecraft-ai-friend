@@ -1,10 +1,14 @@
-# 千灯纪 · 栖灯云城 Paper 26.3 · qd11 开发预发布
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd12 开发预发布
 
-相对 [qd10](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd10)，仅更新 QidengSky 0.9.0-qd11、QidengSociety 0.4.0、QidengVoice 0.5.3 和 QidengSkyVoice 0.2.2。三镇一渡和浮空岛共 40 位居民可查阅、交谈与单独清除记忆。岛上居民可以指路、主动写信并分句朗读个人回答。仅开启本机推理的服主使用语言模型。账号、世界、经济与六套定制音色留在各自实例。
+相对 [qd11](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd11)，更新 QidengFrontier 0.3.3、QidengSociety 0.4.1 和 QidengAgents 0.1.4。前两者请一起更新。现在 15 位店主接到访客问题后会先停下听完，仍可随时打开交易。离开、失去视线或开始交易会结束等候。店主在回答时还会检查身份、距离、视线与交易状态，作废的回答不会记入日记。
+
+[托管玩家](../../agents/README.md)能在看得见、可通行的相邻格之间上下一级台阶。登高后要重新观察另一侧。顶上有低梁、落脚点不安全或证据不足时会停下。服主机仍须单独启用托管并为每个合成角色配置身份。默认名单为空，个人伙伴继续由本人邀请。
+
+三镇一渡和浮空岛共 40 位居民可查阅、交谈与单独清除记忆。岛上居民可以指路、写信并分句朗读。仅在服主开启本机推理时使用语言模型。账号、世界、经济与六套定制音色留在各自实例。
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯插件更新包](qideng-paper-26.3-qd11.zip) 内含十三个栖灯插件、自研项目许可、编解码库许可、使用说明与 SHA-256 清单。
+- [栖灯插件更新包](qideng-paper-26.3-qd12.zip) 内含十三个栖灯插件、自研项目许可、编解码库许可、使用说明与 SHA-256 清单。
 - [灯河百相衣装包](qideng-folk-26.3.zip) 供 34 位居民使用。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
 - [浮岛可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含三个菜单图标和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
 - [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民与 3 套个人衣装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。
@@ -27,4 +31,4 @@
 3. 检查 `FOLK ready=true cast=34` 与同一行的 `island=6 directory=40`、`Agent services ready` 和 `WARDROBE ready=true outfits=43`。镇民活动与商人登记依赖已配置的 Residents 与 Frontier。发行包采用本地规则。只在已备好本机模型的实例按[接入说明](../../society/README.md)设置 `local-model: true`。默认不绑定任何托管账号。控制器源码、[可选 Cortico World](../../agents/CORTICO.md)及 SDK 单独管理。
 4. 外部依赖沿用 AuthMe 6.0.1、LuckPerms 5.5.95、HuskHomes 4.11.2、GSit 3.9.0、BetonQuest 3.3.0、PacketEvents 2.15.1 与 Simple Voice Chat 2.6.25。未捆绑 Paper、Minecraft、第三方插件、世界、账号、密钥、语音模型或解释器。不要仅靠本包创建离线公网服。
 
-从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD11.md)。要复建更新包，先构建十三个对应模块，行装需使用 `python -B wardrobe/assemble.py --cache .lab`，再从 paper/qideng 运行 `python -B cloud/release/bundle.py`，输出到 cloud/build。
+从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD12.md)。要复建更新包，先构建十三个对应模块，行装需使用 `python -B wardrobe/assemble.py --cache .lab`，再从 paper/qideng 运行 `python -B cloud/release/bundle.py`，输出到 cloud/build。

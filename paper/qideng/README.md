@@ -1,8 +1,10 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[开发预发布 qd11](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd11)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD11.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+**[开发预发布 qd12](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd12)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD12.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
 
-**这轮可体验**　用 `/folk 浮空岛` 查六人小传。在茶馆用 `/folk 苏璃` 对她说“我喜欢蓝色”，再问“还记得我喜欢什么颜色吗”。还可以请她指指米娅的位置或写封公开信。详见[本机实测与隐私边界](reports/ISLAND_SOCIETY.md)和[可下载的离线立体图鉴](cloud/release/qideng-lookbook-26.3.zip)。[三件 CraftEngine 物品的实机实验](cloud/craftengine/README.md)保持独立。
+**店主和托管玩家**　走到三镇的店主身边，用 `/folk near` 说话。店主听到后会停步，普通右键仍可开货单。用 `/folk memory` 查看与所有人的往来。另有[托管玩家短途行走](agents/README.md)更新，支持可见且能安全落脚的一级台阶，默认没有托管账号。
+
+**岛上互动**　用 `/folk 浮空岛` 查六人小传。在茶馆用 `/folk 苏璃` 对她说“我喜欢蓝色”，再问“还记得我喜欢什么颜色吗”。还可以请她指指米娅的位置或写封公开信。详见[本机实测与隐私边界](reports/ISLAND_SOCIETY.md)和[可下载的离线立体图鉴](cloud/release/qideng-lookbook-26.3.zip)。[三件 CraftEngine 物品的实机实验](cloud/craftengine/README.md)保持独立。
 
 **联合开发入口**　两位开发者均以 `feat/qideng-pure-paper-26.3` 为基线。已合并 CN-Zephyr 云城 v0.9.0 的完整历史和文件。登录后用 `/sky` 前往独立浮空岛，`/sky warp` 看地标，`/sky back` 返回。参阅[玩法、源码分工和插件兼容矩阵](cloud/README.md)。
 

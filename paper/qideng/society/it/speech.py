@@ -58,6 +58,26 @@ class Caption:
         assert similarity >= .55, "recovered audio did not match the actual caption"
 
 
+def transcription_windows(samples):
+    """Prefer a nearby pause to splitting a syllable. Every 20 ms packet is used once."""
+    if not samples or len(samples)%960:
+        raise ValueError("expected whole mono SVC frames")
+    total=len(samples)//960
+    count=(total+299)//300
+    start=0
+    for remaining in range(count-1,0,-1):
+        center=start+(total-start)//(remaining+1)
+        lo=max(start+1,center-50,total-remaining*300)
+        hi=min(start+300,center+50,total-remaining)
+        def energy(i):
+            audio=samples[(i-2)*960:(i+2)*960]
+            return sum(x*x for x in audio),abs(i-center)
+        end=min(range(lo,hi+1),key=energy)
+        yield start,end
+        start=end
+    yield start,total
+
+
 def transcribe(home, encoded):
     # Preserve the microphone's six-second limit. Test longer *outgoing* replies in 20 ms frame groups.
     raw=base64.b64decode(encoded,validate=True)
@@ -68,12 +88,8 @@ def transcribe(home, encoded):
     clipped=samples.count(32767)+samples.count(-32768)
     print("SVC decoded peak",max(max(samples),-min(samples)),"saturated",clipped,"of",len(samples),flush=True)
     assert clipped==0, "decoded synthetic speech reached the PCM limit"
-    frames=len(raw)//1920
-    batches=(frames+299)//300
     parts=[]
-    for i in range(batches):
-        start=frames*i//batches
-        end=frames*(i+1)//batches
+    for start,end in transcription_windows(samples):
         response=tea.offline(home,"asr",base64.b64encode(raw[start*1920:end*1920]))
         parts.append(base64.b64decode(response,validate=True).decode())
     return "".join(parts)
@@ -215,9 +231,9 @@ def run(args, folder, home):
         yard.base.assert_clean(lab)
     result = transcribe(home, audio)
     caption.compare(result)
-    assert re.search(TAIL, result), "unexpected local ASR after playback"
     confirmed = transcribe(home, second)
     answer.compare(confirmed)
+    assert re.search(TAIL, result), "unexpected local ASR after playback"
     assert "蓝" in confirmed
     print("PASS synthetic ASR, model turn, per-actor local cast, received Mandarin and opt out", flush=True)
 

@@ -328,12 +328,12 @@ def revisit(lab, initial):
     yard.detach(lab, p)
 
 
-def clean(lab):
+def clean(lab, extra_private=()):
     for path in (lab.home / "logs").glob("*.log*"):
         with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as f:
             for line in f:
                 assert b"/ERROR]" not in line and b"Failed to handle packet" not in line, path.name
-                for private in ("我喜欢蓝色", "我喜欢红色", "还记得我喜欢什么颜色吗"):
+                for private in ("我喜欢蓝色", "我喜欢红色", "还记得我喜欢什么颜色吗", *extra_private):
                     assert private.encode() not in line, "private input logged"
     print("PASS clean Paper logs, no private questions", flush=True)
 

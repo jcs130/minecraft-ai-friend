@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.sql.*;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.*;
@@ -57,7 +58,7 @@ final class Villages implements Listener {
         }
     }
     private final Map<UUID,Room> rooms = new HashMap<>();
-    private record Greeting(Villager body,Player visitor,int start) {}
+    private record Greeting(Villager body,Player visitor,int start,BooleanSupplier pending) {}
     private final Map<UUID,Greeting> listening = new HashMap<>();
     private final Set<String> registeredJobs = new HashSet<>();
     private Connection db;
@@ -152,19 +153,25 @@ final class Villages implements Listener {
             && p.getLocation().distanceSquared(v.getLocation())<=16
             && p.canSee(v) && p.hasLineOfSight(v) && v.hasLineOfSight(p);
     }
-    boolean listen(Villager v,Player p) {
+    boolean listen(Villager v,Player p,BooleanSupplier pending) {
         if(!attentive(v,p)) return false;
-        var pause=new Greeting(v,p,Bukkit.getCurrentTick());
+        var pause=new Greeting(v,p,Bukkit.getCurrentTick(),pending);
         listening.put(v.getUniqueId(),pause);
         faceVisitor(pause);
-        return true;
+        return listening.get(v.getUniqueId())==pause;
+    }
+    private boolean keepListening(Greeting pause) {
+        // Maximum six seconds of local inference. A delivered greeting has its own three-second window.
+        return Bukkit.getCurrentTick()-pause.start<(pause.pending==null?60:120)
+            && attentive(pause.body,pause.visitor)
+            && (pause.pending==null || pause.pending.getAsBoolean());
     }
     // Suppress only new paths. No frozen AI flag, teleport or persisted villager state.
     private void faceVisitor(Greeting pause) {
         var v=pause.body;
         var key=v.getUniqueId();
         if(listening.get(key)!=pause) return;
-        if(Bukkit.getCurrentTick()-pause.start>=60 || !attentive(v,pause.visitor)) {
+        if(!keepListening(pause)) {
             listening.remove(key,pause);
             return;
         }
@@ -179,8 +186,7 @@ final class Villages implements Listener {
         if(!(event.getEntity() instanceof Villager v) || !Frontier.managed(v.getWorld())) return;
         var room=rooms.get(v.getUniqueId());
         var pause=listening.get(v.getUniqueId());
-        if(pause!=null && (pause.body!=v || Bukkit.getCurrentTick()-pause.start>=60
-                || !attentive(v,pause.visitor))) listening.remove(v.getUniqueId(),pause);
+        if(pause!=null && (pause.body!=v || !keepListening(pause))) listening.remove(v.getUniqueId(),pause);
         if(room!=null && room.key.equals(v.getPersistentDataContainer().get(home,PersistentDataType.STRING))
                 && (!room.inside(event.getLoc()) || listening.containsKey(v.getUniqueId()))) event.setCancelled(true);
     }
@@ -353,6 +359,7 @@ final class Villages implements Listener {
         return "homes=" + homes.size() + " workers=" + loaded + " professions=" + jobs.size()
                 + " offers=" + offers + " specialties=" + special + " jobsites=" + working
                 + " born=" + born + " tradeEvents=" + tradeEvents + " registeredJobs=" + registeredJobs.size()
-                + " refills=" + refills + " listening=" + listening.size();
+                + " refills=" + refills + " listening=" + listening.size()
+                + " awaiting=" + listening.values().stream().filter(p->p.pending!=null).count();
     }
 }

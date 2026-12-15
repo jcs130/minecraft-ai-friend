@@ -34,7 +34,11 @@ public final class Frontier extends JavaPlugin implements Listener {
     }
     /** A brief pause after the registered shopkeeper has actually replied to this visitor. */
     public boolean acknowledgeVisitor(org.bukkit.entity.Villager body,Player visitor) {
-        return registeredHouse(body)!=null && visitor!=null && villages.listen(body,visitor);
+        return registeredHouse(body)!=null && visitor!=null && villages.listen(body,visitor,null);
+    }
+    /** The caller owns a specific queued question. Its validity is checked only on the server thread. */
+    public boolean awaitReply(org.bukkit.entity.Villager body,Player visitor,java.util.function.BooleanSupplier pending) {
+        return registeredHouse(body)!=null && visitor!=null && pending!=null && villages.listen(body,visitor,pending);
     }
     static boolean scoped(World w) {
         if (w==null || active==null) return false;

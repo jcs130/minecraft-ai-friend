@@ -2,6 +2,15 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd12 复验入口
+
+从 `paper/qideng` 使用已同意 EULA 的独立回环世界和合成访客，沿用 qd11 的 20 插件组合。按[行装构建](wardrobe/README.md)准备依赖，更新 QidengFrontier、QidengSociety、QidengAgents 后再运行[逐人走访和中断测试](society/README.md)。实测范围和已知限制见[本轮记录](reports/QD12.md)。
+
+1. 先用规则执行 `society/it/census.py`，若有本机推理服务再用 `--local-model`。需收到 40 位本人的独立回答，15 位店主均进入等候。重启后核对 40 行交往记录。本人确认清除后个人记录为零，苏璃和米娅的两条街坊关系仍在。
+2. 单独执行 `society/it/shop_wait.py --local-model`。离开青岚、向鲁本打开交易时，等候应释放，旧答复不会出现在个人日记中。再上前告诉同一店主另一个喜好，重启前应各留一条新记录。两项模型测试均核对是否采用本机回答，另记超时与回退。
+3. 使用 `society/it/courtesy.py`、`society/it/merchant.py --wardrobe` 和 `society/it/approach.py --wardrobe` 复核原生问候、普通交易、三镇商品、实际扣款及交易单据。均加 `--cache .lab --accept-eula`，最后再按 qd11 步骤检查资源包、语音和异机接入。
+4. 从 [QidengAgents](agents/README.md) 复建 0.1.4。执行 `python -B -m unittest discover -s agents/tests`，再跑 `agents/it/steps.py`、`survival.py`、`outing.py`、`consult.py` 和 `partner.py`，使用同样的缓存与授权参数。原地看不到台阶另一侧时应拒绝直达。上去后重新取景再下台阶，增加低梁或更换岩浆块后仍应拒绝。依 [Cortico 复核](agents/CORTICO.md)用同一份 0.1.4 包测普通模式及 `--social`。只用隔离身份。
+
 ## qd11 复验入口
 
 核对[发行记录](reports/QD11.md)和[人物、记忆与声音](reports/ISLAND_SOCIETY.md)。本轮继续使用 Paper 26.3 #277、JDK 25、空白本机世界和合成访客。沿用前轮依赖，不向本机以外发送问话，不启用真实托管身份。

@@ -34,7 +34,7 @@ final class Life {
         int step;
         Meet(Actor a,Actor b,boolean letter) { this.a=a; this.b=b; this.letter=letter; }
     }
-    private int pulses,turn,privateCount,approaches,exchanges,letters,helped,walks,rejected,planned;
+    private int pulses,turn,privateCount,approaches,exchanges,letters,helped,walks,rejected,planned,shopQuestions;
     private long timeline;
     private Actor deciding;
     Life(Society city,int interval) { this.city=city; this.interval=interval; timeline=now()+14_000; }
@@ -42,7 +42,7 @@ final class Life {
     String status() {
         return "pending="+privateTalk.size()+" private="+privateCount+" visits="+approaches+" pairs="+exchanges
             +" letters="+letters+" shared="+helped+" moving="+walks+" dropped="+rejected
-            +" meetings="+meetings.size()+" planned="+planned;
+            +" meetings="+meetings.size()+" planned="+planned+" shopQuestions="+shopQuestions;
     }
     void retire(Actor actor) {
         var meet=busy.get(actor.id());
@@ -208,7 +208,14 @@ final class Life {
         if(!city.brain.submit(request,decision->answer(turn,contacts,request,decision))) {
             privateTalk.remove(p.getUniqueId());
             p.sendMessage("排队的人有点多，稍后再聊。");
-        } else p.sendActionBar(Component.text(a.name()+"在听",NamedTextColor.AQUA));
+        } else {
+            // Do not let a shopkeeper walk behind the counter between accepting and answering.
+            // The turn's identity matters even when the same player starts a new conversation.
+            if(a.person().shop() && city.frontier.awaitReply(a.body(),p,
+                    ()->city.isEnabled() && privateTalk.get(p.getUniqueId())==turn && now()<=turn.due && city.valid(a)))
+                shopQuestions++;
+            p.sendActionBar(Component.text(a.name()+"在听",NamedTextColor.AQUA));
+        }
     }
     private void answer(Turn t,Contacts contacts,Input request,Decision d) {
         var p=t.player;

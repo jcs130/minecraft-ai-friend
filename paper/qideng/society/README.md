@@ -72,11 +72,22 @@ python -B society/it/speech.py --cache .lab --accept-eula --local-model
 python -B society/it/speech.py --cache .lab --accept-eula --interrupt
 python -B society/it/island.py --cache .lab --accept-eula --local-model
 python -B society/it/sky_letters.py --cache .lab --accept-eula --local-model
+python -B society/it/census.py --cache .lab --accept-eula
+python -B society/it/census.py --cache .lab --accept-eula --local-model
+python -B society/it/shop_wait.py --cache .lab --accept-eula --local-model
+python -B society/it/approach.py --cache .lab --accept-eula --wardrobe
+python -B society/it/test_speech.py
 python -B society/it/speech.py --cache .lab --accept-eula --island --local-model --wardrobe
 python -B society/it/speech.py --cache .lab --accept-eula --island --interrupt --wardrobe
 ```
 
-岛上测试须先按照[行装说明](../wardrobe/README.md)构建行装 JAR。去掉 `--local-model` 可复验规则版。语音测试还需按[语音说明](../skyvoice/README.md)配置 `QIDENG_LOCAL_SPEECH`、授权的千灯纪音色和本机识别模型。协议测试会模拟资源包成功与拒绝两类回执，真机需另验实际渲染、语音空间感和按键。见[本次结果](../reports/QD6.md)。
+全员走访 `census.py` 会启用 20 个插件。合成访客在三镇和百工渡由测试控制台移到每位实际居民身边，登岛后通过原有地标菜单走访六位岛民。问话由普通玩家打开档案、提交对话框并接收私聊。脚本逐人检查职业、往事、心愿和首访状态，轮换四种颜色，并请苏璃和米娅互通书信。重启后用一次 `/folk memory` 核对每条记录的姓名、次数、偏好和可点击的档案 ID。由本人确认清除后，再从镇报和只读数据库核实两人的书信仍在。资源包协议回执仅用于检查 34 个地面外观与实际实体的对应关系。实际渲染另见下文。
+
+开启 `--local-model` 时另查每次有效回复的本机计数。模型不可用、超时、回答被拒绝而转入规则，或并发回退导致来源难以确定时，脚本不会把这一轮计为全员模型通过。遇到移动中的店主还应检查距离、双向视线、实体代次与 `dropped`，保留首轮结果。
+
+全员走访和岛上测试须先按照[行装说明](../wardrobe/README.md)构建行装 JAR。去掉 `--local-model` 可复验规则版。语音测试还需按[语音说明](../skyvoice/README.md)配置 `QIDENG_LOCAL_SPEECH`、授权的千灯纪音色和本机识别模型。协议测试会模拟资源包成功与拒绝两类回执，真机需另验实际渲染、语音空间感和按键。见[本次结果](../reports/QD6.md)。
+
+回录长于六秒的回答时，验证脚本在中点附近优先选择能量最低的停顿分段，保持每一帧原始采样，只送往本机识别。每段至多六秒。离线测试检查边界、整帧覆盖和原样保留。识别仍可能受发音和用词影响，门槛包括字幕匹配、故事词以及第二段偏好回忆，结果需分别看。
 
 ### 客户端解码与真实交易的交叉检查
 
@@ -93,8 +104,14 @@ python -B society/check_client.py --jar "<26.3.jar>" --version "<26.3.json>" --l
 
 ## 问候和交易
 
-Society 0.3.1 需配套 Frontier 0.3.2。只在实际发出私聊回复、店主身份和代次仍有效时，才由 Frontier 暂停该店主当前路径并拦截新路径。普通寒暄、婉拒和招手同样适用。明确要去柜台时执行原来的移动意图。打开交易、访客离线、离开四格、失去视线、店主遇险或到达 60 刻上限都会释放。没有写入冻结标志，未延长交易距离。
+自 qd12 起请一起安装 QidengSociety 0.4.1 和 QidengFrontier 0.3.3。访客在四格内与店主彼此可见、身份和实体代次都有效，提交的问题进入队列后，店主会先停步朝向访客。等候绑定该次提问，最多 120 刻。交谈取消、访客离开或失去视线、进入交易、店主遇险时提前释放。回复时再次核对身份、距离、视线和交易状态。无效回答不发送、不配音、不写交往记录。仅浏览档案不触发停步。
+
+店主答复普通寒暄、招手或婉拒后另留 60 刻，便于访客打开货单。明确去柜台时按原有路径前往。期间不更改村民 AI 标志、工作点、有效交易距离或定价。控制台 `trail status` 的 `listening` 是停步中的店主数，`awaiting` 是其中等候回答的人数。`folk` 的 `shopQuestions` 是本次启动成功开启等候的累计问题数。
+
+`shop_wait.py` 需要本机模型，分别在青岚和鲁本等候回答时离开及开货单，再与相同店主交谈。它核对迟到回答作废、记忆只写入一次、原交易和本机模型计数。为区分模型与规则结果，建议与 `census.py --local-model` 依次运行。
 
 2026-12-15，在 Paper 26.3 #277 的 20 插件隔离服，曾复现沈穗答话后离开 2.95 格托管交互范围，动作按原门槛拒绝。修正后再次运行 `society/it/merchant.py --wardrobe --accept-eula --cache .lab`，三镇均完成同一店主的问候和一笔真实特产交易，旁观者看到的衣装和实际店主共用实体编号。另以 `python -B society/it/courtesy.py --accept-eula --cache .lab` 复验，等待店铺区块进入更新后，由真实协议的潜行点击触发，各次收到对应店主的回答。三人答复后观察 1.15 秒，位移均为零。千代约三秒后恢复寻路，艾妲在访客离开后和沈穗在打开交易后各约 0.2 秒内释放。关服后 15 位店主仍在各自店内。
+
+另用 `approach.py` 让买家从门内走向当前可见的店主，先核对身份与代次。未在互动范围内时读回拒绝，再通过普通移动靠近。只对明确在发出前被拒的距离或目标变化做有限次重新观察，不重发交易。买家按实际打开的货单成交，由另一名访客同时观察衣装与实体对应。
 
 前两次过早操作新商铺的测试中有一次未看到停留，一次没收到预期问候。后者在新区块未生成完立即停服时同时出现 Paper 的异步 POI 报错。测试现核验实际姓名前缀，失败也先退出访客并执行存盘。没有修改服务端内核或放宽权限。

@@ -9,12 +9,23 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd11.zip"
+NAME="qideng-paper-26.3-qd12.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 
 
 def manifest(files):
     return "".join(f"{sha256(data).hexdigest()}  {name}\n" for name,data in sorted(files.items())).encode()
+
+
+def verify_plugin(module,contents):
+    """Reject an old local build before pairing plugins with new cross-plugin methods."""
+    if module not in MODULES or contents.namelist().count("plugin.yml")!=1 or contents.testzip():
+        raise ValueError(f"invalid plugin archive: {module}")
+    source=(ROOT/module/"src/main/resources/plugin.yml").read_bytes().replace(b"\r\n",b"\n")
+    if b"name: Qideng" not in source or contents.read("plugin.yml").replace(b"\r\n",b"\n")!=source:
+        raise ValueError(f"stale plugin descriptor: {module}")
+    if module=="wardrobe":
+        verify_wardrobe(contents)
 
 
 def verify_wardrobe(contents):
@@ -57,10 +68,7 @@ def main():
         name=f"qideng-{module}.jar"
         jar=(ROOT/module/"build"/name).read_bytes()
         with ZipFile(BytesIO(jar)) as contents:
-            if contents.testzip() or b"name: Qideng" not in contents.read("plugin.yml"):
-                raise ValueError(name)
-            if module=="wardrobe":
-                verify_wardrobe(contents)
+            verify_plugin(module,contents)
             for path in (() if module=="wardrobe" else contents.namelist()):
                 if not path.endswith(".class") and path not in {
                     "plugin.yml","config.yml","server.py","qiandeng-v3.schem","content.yml"} and not (
