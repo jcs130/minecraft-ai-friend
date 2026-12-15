@@ -1,3 +1,4 @@
+import { observedBlock } from './perception-sight.ts';
 import { onConnectionEnd } from './connection-end.ts';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
@@ -364,6 +365,15 @@ function routeObstruction(bot: Bot, positions: Vec3[]): string | undefined {
     if (obstruction) return obstruction;
   }
   return undefined;
+}
+
+/** Only refuse a visible, loaded air cell. Terrain outside sight, partial blocks
+ * and hazardous footing are still checked by the actual flight planner. */
+export function missingLandingFloor(bot: Bot, cell: readonly unknown[]): boolean {
+  if (cell.length !== 3 || !cell.every(Number.isSafeInteger) || typeof bot.blockAt !== 'function') return false;
+  const [x,y,z] = cell as [number,number,number];
+  const below = new Vec3(x, y - 1, z);
+  return observedBlock(bot, below) && /^(?:minecraft:)?(?:cave_|void_)?air$/.test(bot.blockAt(below, false)?.name ?? '');
 }
 
 function hasSupport(bot: Bot, pos: Vec3): boolean {

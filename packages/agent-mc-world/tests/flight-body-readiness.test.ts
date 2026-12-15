@@ -263,3 +263,22 @@ it('keeps an old landing blocked when a world change happens after physics was r
   expect(r.reports.at(-1)?.kind).toBe('blocked');
   expect(r.bot.entity.position.x).toBe(20.5);
 });
+
+it('preflights an exposed air landing before waiting or interrupting a journey', async () => {
+  const r = await rig();
+  const flight: SkillCall = {skill:'flight',at:[1,68,0]};
+  expect(r.exec.submitDetailed([flight], 'replace')).toMatchObject({accepted:false,rejection:{rule:'flight.unsupported-target'}});
+  r.submit({skill:'goto',at:[4,64,0]});
+  expect(r.exec.submitDetailed([{...flight,land:true}], 'now')).toMatchObject({accepted:false,rejection:{rule:'flight.unsupported-target'}});
+  expect(r.reports.some(report => report.kind === 'cancelled')).toBe(false);
+  expect(r.exec.submitDetailed([{...flight,land:false}], 'append')).toMatchObject({accepted:true});
+});
+it('defers unknown or changeable footing to flight execution', async () => {
+  for (const action of [
+    {skill:'flight',at:[1,64,0]}, {skill:'flight',at:[1,68,0],dryRun:true},
+    {skill:'flight',at:['~1','~4','~']}, {skill:'flight',at:[120,68,0]},
+  ] as SkillCall[]) {
+    const r = await rig();
+    expect(r.exec.submitDetailed([action], 'append').rejection?.rule).not.toBe('flight.unsupported-target');
+  }
+});
