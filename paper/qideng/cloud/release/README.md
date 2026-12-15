@@ -1,12 +1,13 @@
-# 千灯纪 · 栖灯云城 Paper 26.3 · qd10 开发预发布
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd11 开发预发布
 
-相对 [qd9](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd9)，更新 QidengAgents 0.1.3、QidengFrontier 0.3.2、QidengSociety 0.3.1、QidengVoice 0.5.2 和 QidengSkyVoice 0.2.1。登记店主答话后会停留约三秒。普通玩家仍用 `/partner` 邀请伙伴，托管问答另外授权，默认无托管账号。接入本机语音后，允许收听才预载合成，允许私聊才预载识别。匹配六个千灯纪音色，未附带模型、声音样本或运行环境。
+相对 [qd10](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd10)，仅更新 QidengSky 0.9.0-qd11、QidengSociety 0.4.0、QidengVoice 0.5.3 和 QidengSkyVoice 0.2.2。三镇一渡和浮空岛共 40 位居民可查阅、交谈与单独清除记忆。岛上居民可以指路、主动写信并分句朗读个人回答。仅开启本机推理的服主使用语言模型。账号、世界、经济与六套定制音色留在各自实例。
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯插件更新包](qideng-paper-26.3-qd10.zip) 内含十三个栖灯插件、自研项目许可、编解码库许可、使用说明与 SHA-256 清单。
+- [栖灯插件更新包](qideng-paper-26.3-qd11.zip) 内含十三个栖灯插件、自研项目许可、编解码库许可、使用说明与 SHA-256 清单。
 - [灯河百相衣装包](qideng-folk-26.3.zip) 供 34 位居民使用。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
 - [浮岛可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含三个菜单图标和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
+- [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民与 3 套个人衣装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。
 - [外部文件摘要](SHA256SUMS) 用于下载后校验。
 
 ## 玩法
@@ -17,13 +18,13 @@
 
 用 `/workshop go` 到[百工渡](../../workshop/README.md)。潜行右键七位工匠，右键木桶查看公仓。等队员收到装备和药箭，到铜钟旁用 `/workshop drill`。
 
-用 `/sky` 登岛，`/sky warp` 找地标，潜行右键角色或输入 `/sky talk`。六位角色按本地规则给出个人指引，记住上次谈过的服务。装有匹配版本 Simple Voice Chat 的玩家退出语音小组，靠近并看向角色，用 `/qdvoice on` 开启收听，再用 `/qdvoice talk` 选择本机识别，`/qdvoice stop` 结束私聊。仅文字玩法也能使用全部业务菜单。`/skin help` 查看自选正版签名皮肤的操作。
+用 `/sky` 登岛，`/sky warp` 找地标，潜行右键角色或输入 `/sky talk`。用 `/folk 浮空岛` 查看六位居民。到茶馆输入 `/folk 苏璃`，在她的档案留言、请她指路或给米娅捎信。个人闲聊用居民日记，业务建议与上次服务仍由原有岛上规则提供。装有匹配版本 Simple Voice Chat 的玩家退出语音小组，靠近并看向角色，用 `/qdvoice on` 开启收听，再用 `/qdvoice talk` 选择本机识别，`/qdvoice stop` 结束私聊。仅文字玩法也能使用全部业务菜单。`/skin help` 查看自选正版签名皮肤的操作。
 
 ## 更新已有栖灯服
 
 1. 只在独立栖灯目录使用。确认无人在线，正常停服并备份世界、插件和数据库，再逐项核对包内 SHA-256 和原有依赖。
 2. 将包内 plugins 下的十三个插件装入栖灯实例。新码头默认关闭。仅在已完成 Frontier 主城建设、确认东桥南侧空地可用后，在 `plugins/QidengWorkshop/config.yml` 写两行 `enabled: true` 与 `world: qideng`。保留原有配置、账号、玩家数据、维度标记和账本。启动后检查 `SKY ready=true`、`agents=6`、`pack=optional` 以及 `YARD ready=true`。旧权限组仅补齐缺少的语音发言与收听权限。
-3. 检查 `FOLK ready=true cast=34`、`Agent services ready` 和 `WARDROBE ready=true outfits=43`。镇民活动与商人登记依赖已配置的 Residents 与 Frontier。发行包采用本地规则。只在已备好本机模型的实例按[接入说明](../../society/README.md)设置 `local-model: true`。默认不绑定任何托管账号。控制器源码、[可选 Cortico World](../../agents/CORTICO.md)及 SDK 单独管理。
+3. 检查 `FOLK ready=true cast=34` 与同一行的 `island=6 directory=40`、`Agent services ready` 和 `WARDROBE ready=true outfits=43`。镇民活动与商人登记依赖已配置的 Residents 与 Frontier。发行包采用本地规则。只在已备好本机模型的实例按[接入说明](../../society/README.md)设置 `local-model: true`。默认不绑定任何托管账号。控制器源码、[可选 Cortico World](../../agents/CORTICO.md)及 SDK 单独管理。
 4. 外部依赖沿用 AuthMe 6.0.1、LuckPerms 5.5.95、HuskHomes 4.11.2、GSit 3.9.0、BetonQuest 3.3.0、PacketEvents 2.15.1 与 Simple Voice Chat 2.6.25。未捆绑 Paper、Minecraft、第三方插件、世界、账号、密钥、语音模型或解释器。不要仅靠本包创建离线公网服。
 
-从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD10.md)。要复建更新包，先构建十三个对应模块，行装需使用 `python -B wardrobe/assemble.py --cache .lab`，再从 paper/qideng 运行 `python -B cloud/release/bundle.py`，输出到 cloud/build。
+从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD11.md)。要复建更新包，先构建十三个对应模块，行装需使用 `python -B wardrobe/assemble.py --cache .lab`，再从 paper/qideng 运行 `python -B cloud/release/bundle.py`，输出到 cloud/build。

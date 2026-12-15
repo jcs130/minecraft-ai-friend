@@ -6,6 +6,7 @@ import csv
 import itertools
 import hashlib
 import io
+import json
 import zipfile
 import re
 import subprocess
@@ -26,7 +27,7 @@ def verify_archives():
     tracked = set()
     for line in listing:
         digest, name = line.split("  ")
-        require(re.fullmatch(r"qideng-(?:paper-26\.3-qd[0-9]+|sky-26\.3|folk-26\.3)\.zip", name), name)
+        require(re.fullmatch(r"qideng-(?:paper-26\.3-qd[0-9]+|sky-26\.3|folk-26\.3|lookbook-26\.3)\.zip", name), name)
         require(name not in tracked, "duplicate asset")
         tracked.add(name)
         source = directory / name
@@ -50,8 +51,16 @@ def verify_archives():
                 textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys}
                 require(names == textures | {"pack.mcmeta"} and len({z.read(k) for k in textures}) == 34,
                         "expected 34 different resident textures")
-    require(len(tracked) == 3 and {"qideng-sky-26.3.zip", "qideng-folk-26.3.zip"} <= tracked, "release set")
-    print("OK: 3 verified releases, 13 plugins, 34 unique resident skins, 43 optional animated models", flush=True)
+            if name.startswith("qideng-lookbook-"):
+                require(names=={"qideng-lookbook.html","LICENSE"},"unexpected guide files")
+                page=z.read("qideng-lookbook.html").decode("utf8")
+                require("connect-src 'none'" in page,"guide must run offline")
+                data=json.loads(page.split('<script id="data" type="application/json">',1)[1].split("</script>",1)[0])
+                require(len(data)==len({r["id"] for r in data})==len({r["texture"] for r in data})==43,"portrait set")
+                require(len([r for r in data if r["friend"]])==40 and
+                        sum(len(r["poses"]) for r in data)==172,"guide contacts and poses")
+    require(len(tracked) == 4 and {"qideng-sky-26.3.zip", "qideng-folk-26.3.zip", "qideng-lookbook-26.3.zip"} <= tracked, "release set")
+    print("OK: 4 verified archives, 13 plugins, 34 ground skins, 43 optional models and offline guide", flush=True)
 
 
 def verify_bundle():
@@ -59,7 +68,7 @@ def verify_bundle():
     docs = [ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
             ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md", ROOT / "reports/QD7.md", ROOT / "reports/QD8.md",
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
-            ROOT / "reports/QD10.md",
+            ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/ISLAND_SOCIETY.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

@@ -1,8 +1,8 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[开发预发布 qd10](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd10)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD10.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+**[开发预发布 qd11](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd11)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD11.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
 
-**这轮可体验**　双手空着潜行右键店主，等他回答后松开潜行再右键交易。用 `/partner` 管理自己的伙伴，用 `/qdvoice on` 收听本机会话。预加载不会自动开启私聊。另有[三件 CraftEngine 物品的实机对照实验](cloud/craftengine/README.md)，保持独立。
+**这轮可体验**　用 `/folk 浮空岛` 查六人小传。在茶馆用 `/folk 苏璃` 对她说“我喜欢蓝色”，再问“还记得我喜欢什么颜色吗”。还可以请她指指米娅的位置或写封公开信。详见[本机实测与隐私边界](reports/ISLAND_SOCIETY.md)和[可下载的离线立体图鉴](cloud/release/qideng-lookbook-26.3.zip)。[三件 CraftEngine 物品的实机实验](cloud/craftengine/README.md)保持独立。
 
 **联合开发入口**　两位开发者均以 `feat/qideng-pure-paper-26.3` 为基线。已合并 CN-Zephyr 云城 v0.9.0 的完整历史和文件。登录后用 `/sky` 前往独立浮空岛，`/sky warp` 看地标，`/sky back` 返回。参阅[玩法、源码分工和插件兼容矩阵](cloud/README.md)。
 
@@ -12,9 +12,9 @@
 
 输入 `/ysm` 打开[栖灯行装](wardrobe/README.md)。匹配的 ModernYSM 客户端可用 `/ysm on` 开启 43 套本服模型的同步。三套个人行装可选，34 位地面居民与六位浮岛角色各有专属衣装。想保留人物原貌可用 `/ysm residents off`，想停止同步可用 `/ysm off`。普通客户端继续使用 `/skin` 和可选的 `/folk pack`。
 
-## 三镇一渡与个人伙伴
+## 四十位居民与个人伙伴
 
-输入 `/folk` 认识 34 位[灯河居民](society/README.md)。用 `/folk pack` 申请独立衣装包，`/folk near` 跟眼前的人聊天，`/folk news` 看镇报，`/folk memory` 看自己的交往记录，`/folk forget 木槿` 只清除与她的往来。保持原版右键交易。居民会根据当下工作、彼此记忆和玩家说的话安排活动，支持逐角色选择本机模型。个人伙伴用 `/partner` 邀请，照护和收听另行同意。见[伙伴与托管玩家](agents/README.md)、[Cortico](agents/CORTICO.md)和[复验](reports/AGENTS_PORT.md)。默认没有托管角色。
+输入 `/folk` 认识 40 位[灯河居民](society/README.md)。用 `/folk pack` 申请 34 位地面居民的衣装包，`/folk near` 跟眼前的人聊天，`/folk news` 看镇报，`/folk memory` 看自己的交往记录，`/folk forget 木槿` 只清除与她的往来。保持原版右键交易。居民会根据当下工作、彼此记忆和玩家说的话安排活动，支持逐角色选择本机模型。个人伙伴用 `/partner` 邀请，照护和收听另行同意。见[伙伴与托管玩家](agents/README.md)、[Cortico](agents/CORTICO.md)和[复验](reports/AGENTS_PORT.md)。默认没有托管角色。
 
 ## 百工渡与守渡队
 

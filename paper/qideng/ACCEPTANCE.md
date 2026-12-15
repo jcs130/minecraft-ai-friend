@@ -2,6 +2,16 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd11 复验入口
+
+核对[发行记录](reports/QD11.md)和[人物、记忆与声音](reports/ISLAND_SOCIETY.md)。本轮继续使用 Paper 26.3 #277、JDK 25、空白本机世界和合成访客。沿用前轮依赖，不向本机以外发送问话，不启用真实托管身份。
+
+1. 从 `paper/qideng` 运行 `python -B verify.py --quest`，核对四个归档。按[复建顺序](wardrobe/README.md)准备插件，运行 `python -B society/check.py --cache .lab`。行装复建后再做以下 20 插件联测。
+2. 依[命令表](society/README.md)执行 `island.py`、`sky_letters.py`。分别用规则和可用的本机模型验证六位身份、两位玩家记忆、原菜单价格、互通信件、回城取消和重启清除。控制台预期 `cast=34 island=6`，各项计数不能串到地面镇邮。
+3. 具备本机音色和 ASR 时运行 `speech.py` 的地面、`--island`、`--island --interrupt` 三种组合。验证来源实体、偏好追问、逐段朗读、撤销和无额外收听人。测试机也需使用合成话语。
+4. 用[离线图鉴](wardrobe/README.md)检验 43 套造型及熟人跳转。实机另带匹配的 ModernYSM 执行 `viewer.py --tour`。核对林汐的居民簿与原有地标菜单、三镇交易和回城外观。保留普通客户端与 Windows 两种渲染后端的复核记录。若意外关闭，请登记当时阶段、后端和退出码。
+5. 外网由第二台设备实际连接游戏和 UDP 语音复验，分别记下使用的网络、登录与收发结果。请勿提交真实 IP、账号数据、音频或玩家原话。
+
 ## qd10 复验入口
 
 请核对[本轮实测与边界](reports/QD10.md)。在自己的隔离目录完成下列测试，保留原有 qd9 复验。不得使用真实托管账号或复制生产凭据。

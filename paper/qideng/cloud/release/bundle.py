@@ -4,11 +4,13 @@ from hashlib import sha256
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 from io import BytesIO
 import re
+import sys
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd10.zip"
+NAME="qideng-paper-26.3-qd11.zip"
+GUIDE="qideng-lookbook-26.3.zip"
 
 
 def manifest(files):
@@ -37,6 +39,17 @@ def verify_wardrobe(contents):
         raise ValueError("unexpected wardrobe resource")
 
 
+def archive(path,files):
+    with ZipFile(path,"w") as bundle:
+        for name,data in sorted(files.items()):
+            entry=ZipInfo(name)
+            entry.create_system=0
+            bundle.writestr(entry,data,compress_type=ZIP_DEFLATED,compresslevel=9)
+    with ZipFile(path) as bundle:
+        if set(bundle.namelist())!=set(files) or any(bundle.read(k)!=v for k,v in files.items()):
+            raise ValueError("archive mismatch")
+
+
 def main():
     out=ROOT/"cloud/build"
     files={}
@@ -57,15 +70,11 @@ def main():
     for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md"):
         files[source.name]=source.read_bytes().replace(b"\r\n",b"\n")
     files["SHA256SUMS"]=manifest(files)
-    with ZipFile(out/NAME,"w") as bundle:
-        for name,data in sorted(files.items()):
-            entry=ZipInfo(name)
-            entry.create_system=0
-            bundle.writestr(entry,data,compress_type=ZIP_DEFLATED,compresslevel=9)
-    with ZipFile(out/NAME) as bundle:
-        if set(bundle.namelist())!=set(files) or any(bundle.read(k)!=v for k,v in files.items()):
-            raise ValueError("archive mismatch")
-    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,HERE/"qideng-sky-26.3.zip",HERE/"qideng-folk-26.3.zip")})
+    archive(out/NAME,files)
+    sys.path.insert(0,str(ROOT/"wardrobe"))
+    from lookbook import make
+    archive(out/GUIDE,{"qideng-lookbook.html":make(),"LICENSE":files["LICENSE"]})
+    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,out/GUIDE,HERE/"qideng-sky-26.3.zip",HERE/"qideng-folk-26.3.zip")})
     (out/"SHA256SUMS").write_bytes(sums)
     print(sums.decode("ascii"),end="")
 
