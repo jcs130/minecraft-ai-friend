@@ -15,7 +15,7 @@ test('delivered nearby maid speech keeps its original speaker, owner visibility 
  await fs.writeFile(file,line(row)+line(row)+line({...row,operationId:'private',delivered:0})+line({...row,ownerName:'Unknown'}));
  const response=await f.admin.request('/world/events?kind=chat');assert.equal(response.status,200);assert.equal(response.data.total,1);
  const event=response.data.items?.[0]??response.data.events?.[0];assert.ok(event,'HTTP event present');
- assert.equal(event.source,'minecraft.maid-nearby-chat');assert.equal(event.title,'肥鱼（女仆·艾恩葛朗特） 说');assert.equal(event.playerName,'ag_Alpha');
+ assert.equal(event.source,'minecraft.maid-nearby-chat');assert.equal(event.title,'肥鱼（伙伴·艾恩葛朗特） 说');assert.equal(event.playerName,'ag_Alpha');
  const restart=new WorldCatalog(f.config,f.game,f.portal.store);await restart.collect();assert.equal((await restart.events({kind:'chat'})).total,1);
  const pending=(await restart.pendingEvents()).filter(e=>e.source==='minecraft.maid-nearby-chat');assert.equal(pending.length,1);
  restart.acknowledgeEvents(pending.map(e=>e.id));assert.equal((await restart.pendingEvents()).filter(e=>e.source==='minecraft.maid-nearby-chat').length,0);

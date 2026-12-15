@@ -93,8 +93,8 @@ test('the resident can choose a body and reload an interrupted switch without a 
   assert.deepEqual(reads, [{characterId:kirito.characterId, requestId:original.requestId}]);
   done = true;
   await page.click('#handoff-check');
-  await page.waitForFunction(() => document.querySelector('#handoff-result').textContent === '已切换到车万女仆。');
-  assert.match(await page.$eval('#handoff-current', el => el.textContent), /当前身体 · 车万女仆/);
+  await page.waitForFunction(() => document.querySelector('#handoff-result').textContent === '已切换到伙伴身体。');
+  assert.match(await page.$eval('#handoff-current', el => el.textContent), /当前身体 · 伙伴身体/);
   assert.equal(posts.length, 1);
   assert.ok(reads.every(row => row.requestId === original.requestId));
   assert.equal(await noOverflow(page), true);

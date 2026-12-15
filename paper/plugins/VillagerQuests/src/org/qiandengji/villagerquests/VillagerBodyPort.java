@@ -83,6 +83,7 @@ final class VillagerBodyPort implements Listener {
     private HttpServer server;
     private volatile String token;
     private Plugin voice;
+    private Method speakCaptioned;
     private Method bindVoice, speakReply, speakReplyDirect, speakNearby, nearbyAudience, speechStatus, recordManagedReply, finishPrivateReply;
     private boolean voiceWarning;
     private Plugin bubbles;
@@ -774,10 +775,19 @@ final class VillagerBodyPort implements Listener {
         }
         JsonArray delivered = new JsonArray(), bubbled = new JsonArray();
         boolean bubbleApi = !direct && connectBubbles();
-        String caption = "[" + plugin.name(binding.residentId()) + "] " + text;
+        String speakerName = plugin.name(binding.residentId());
+        String caption = "[" + speakerName + "] " + text;
+        // Same deterministic operation as the voice ledger. This is an insertion
+        // on the existing public line, never a second caption or a chat signature.
+        String messageId = reply ? null : "qdv:" + UUID.nameUUIDFromBytes(
+                ("npc-speech-v1\0" + binding.bodyId() + "\0" + operationId).getBytes(StandardCharsets.UTF_8));
+        Map<UUID,Player> captioned = new LinkedHashMap<>();
         for (Player player : audience) {
             try {
-                player.sendMessage(caption);
+                if (messageId != null && player.getListeningPluginChannels().contains("mcagent:voice")) {
+                    player.sendMessage(net.kyori.adventure.text.Component.text(caption).insertion(messageId));
+                    captioned.put(player.getUniqueId(), player);
+                } else player.sendMessage(caption);
                 delivered.add(player.getUniqueId().toString());
                 if (bubbleApi && Boolean.TRUE.equals(managedBubble.invoke(bubbles, binding.residentId(), view.villager, player, text))) {
                     bubbled.add(player.getUniqueId().toString());
@@ -797,6 +807,7 @@ final class VillagerBodyPort implements Listener {
         data.add("observation", observation);
         JsonObject textDelivery = new JsonObject();
         textDelivery.addProperty("state", "delivered");
+        if (!captioned.isEmpty()) textDelivery.addProperty("messageId",messageId);
         textDelivery.add("deliveredPlayers", delivered);
         textDelivery.addProperty("bubbleApiAvailable", bubbleApi);
         textDelivery.add("bubbleQueuedPlayers", bubbled);
@@ -816,6 +827,9 @@ final class VillagerBodyPort implements Listener {
                     if (speakReply == null) throw new NoSuchMethodException("speakVillagerReply");
                     raw = (String) speakReply.invoke(this.voice, plugin, binding.bodyId(), listenerId, eventId, text);
                 }
+            } else if (speakCaptioned != null && !captioned.isEmpty()) {
+                raw = (String) speakCaptioned.invoke(this.voice, plugin, binding.bodyId(), operationId, text, now,
+                        speakerName, Map.copyOf(captioned));
             } else {
                 if (speakNearby == null) throw new NoSuchMethodException("speakVillagerNearby");
                 raw = (String) speakNearby.invoke(this.voice, plugin, binding.bodyId(), operationId, text, now);
@@ -959,7 +973,7 @@ final class VillagerBodyPort implements Listener {
     private void connectVoice() throws ReflectiveOperationException {
         if (voice == null || !voice.isEnabled()) {
             voice = Bukkit.getPluginManager().getPlugin("QiandengVoice");
-            bindVoice = speakReply = speakReplyDirect = speakNearby = nearbyAudience = speechStatus = recordManagedReply = finishPrivateReply = null;
+            speakCaptioned = bindVoice = speakReply = speakReplyDirect = speakNearby = nearbyAudience = speechStatus = recordManagedReply = finishPrivateReply = null;
             voiceWarning = false;
         }
         if (voice == null || !voice.isEnabled()) throw new NoSuchMethodException("QiandengVoice");
@@ -972,6 +986,12 @@ final class VillagerBodyPort implements Listener {
                     String.class, String.class, boolean.class);
         } catch (NoSuchMethodException olderVoice) {
             speakReplyDirect = null;
+        }
+        try {
+            speakCaptioned = api.getMethod("speakCaptionedVillagerNearby", Plugin.class, UUID.class,
+                    String.class, String.class, long.class, String.class, Map.class);
+        } catch (NoSuchMethodException legacy) {
+            speakCaptioned = null;
         }
         try {
             speakNearby = api.getMethod("speakVillagerNearby", Plugin.class, UUID.class, String.class, String.class, long.class);

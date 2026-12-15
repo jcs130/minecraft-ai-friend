@@ -5,4 +5,7 @@ caption-distance-cap: 48.0
 max-concurrent-speech: 16
 max-utterance-seconds: 15
 captions-default: true
+# Send the source of a public caption to subscribed, eligible SVC listeners only.
+# False disables the optional association without silencing audio or chat.
+npc-spoken-text: true
 goddess-private-voice: feiyu-tlm-changchun-cn-20261111

@@ -11,7 +11,7 @@ const sharedPlay = browserLogin && params.get('play') === '1' && !!playerDisclos
 const bodyRead = browserLogin && params.get('bodyRead') === '1' && byId('body-view-permission');
 if (bodyRead) byId('body-view-permission').hidden = false;
 const browserId = location.hash.slice(1);
-const bodies = {maid: '车万女仆', numen: 'Numen'};
+const bodies = {maid: '伙伴身体', numen: 'Numen'};
 const flow = byId('flow'), kind = byId('kind'), role = byId('role');
 const status = byId('status'), result = byId('result');
 let session, catalog, loading, poll, expiry, busy = false, selected = params.get('resident');
@@ -26,7 +26,7 @@ if (bodyManagement) {
 kind.value = params.get('bodyKind') === 'numen' ? 'numen' : 'maid';
 if (legacy) {
   byId('title').textContent = '连接居民身体';
-  byId('intro').textContent = '选择车万女仆或 Numen，获取仅供这个居民使用的连接码。';
+  byId('intro').textContent = '选择伙伴身体或 Numen，获取仅供这个居民使用的连接码。';
 }
 if (sharedPlay) {
   byId('title').textContent = '授权千灯纪游戏插件';
@@ -36,7 +36,7 @@ if (sharedPlay) {
 
 const errors = {
   INVALID_BROWSER_LOGIN: '数字有误，请核对本机插件里的 6 位数字。',
-  MAID_ONLY: '新建角色使用车万女仆。已有 Numen 可从居民列表连接。',
+  MAID_ONLY: '新建角色使用伙伴身体。已有 Numen 可从居民列表连接。',
   BROWSER_LOGIN_EXPIRED: '请求已失效，请回到插件重新打开网页登录。',
   INVALID_RESIDENT_PROFILE: '请检查角色名和人设。名字最多 24 个文字、数字、空格、短横线、下划线或间隔号。',
   NO_BODY_CAPACITY: '这种身体暂时没有空位，可稍后刷新或选择另一种身体。',

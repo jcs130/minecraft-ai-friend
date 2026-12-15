@@ -31,6 +31,15 @@ test('authored companion profiles are independent, revisioned and attributed by 
     assert.equal(saved.appliedRevision,0);
     assert.throws(() => profiles.update(owner,playerId,edit),{reason:'COMPANION_PROFILE_CHANGED'});
     assert.equal(profiles.poll({guides:[body]}).profiles[0].maidId, maidId);
+    const {maidId:companionId,...record}=body;
+    assert.equal(saved.companionId,companionId);
+    const current=profiles.poll({guides:[{...record,companionId}]}).profiles[0];
+    assert.equal(current.companionId,companionId);
+    assert.equal(current.maidId,undefined);
+    for (const invalid of [null, '', [companionId], randomUUID(), playerId]) {
+      assert.throws(()=>profiles.poll({guides:[{...body,companionId:invalid}]}),{reason:'COMPANION_ROSTER_INVALID'});
+    }
+    assert.equal(profiles.list(owner)[0].revision,saved.revision);
     assert.throws(() => profiles.poll({guides:[{...body,maidId:randomUUID()}]}),{reason:'COMPANION_BODY_CHANGED'});
     profiles.poll({guides:[{...body,name:saved.name,profileRevision:1}]});
     assert.equal(profiles.list(owner)[0].actualName,saved.name);

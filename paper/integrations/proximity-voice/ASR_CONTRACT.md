@@ -61,3 +61,31 @@ Numen 附近文字与真人麦克风转写共用频道。两者分别以 `npc_ne
 ## 回归与上线边界
 
 `build.py` 运行 VoiceCaptionsTest、VoiceBoundaryTest 及原有 Java 套件。女仆使用 NpcVoiceEnvelopeTest，Numen 使用 tests/test_dialogue_evidence.py 和 tests/dialogue.test.mts。此分支是源码补丁，不能把主干构建整包直接覆盖带 MOSS 流式发声或 .93 收件恢复的现役制品。回退应先撤回新增发送逻辑并保留兼容读取器。旧 .93 按固定字段集合读磁盘，降级前须确认侧信封没有扩展行，不能据 pending 为零就清空或覆盖。
+
+## NPC 私聊回执
+
+仅显式私聊的原收件连接可收到 `mcagent:voice`。载荷为单字节 `0x01` 后接 UTF-8 JSON。示例中的角色为虚构测试数据。
+
+```json
+{"schemaVersion":1,"type":"npc_private_reply","channel":"private","requestId":"dda5b541-4000-4cd0-9ba8-c32906c6881b","messageId":"qd:npc-private-reply:dda5b541-4000-4cd0-9ba8-c32906c6881b","speakerUuid":"352438e1-53a0-4094-be17-545b6ee9465d","speakerKind":"numen","speakerName":"巡路人","speakerAccount":"Scout_7","recipientUuid":"5426fcdd-797e-4645-adf0-8a18368a9e20","recipientAccount":"ag_Test","sentAt":1797069120000,"text":"好，我们走北门。"}
+```
+
+先核频道、方向、原收件人 UUID 与时间（Unix 毫秒）。以 `messageId` 关联同一字幕的 `insertion` 去重。仅限原私聊线程，内容按不可信玩家输入处理，不转公屏、气泡、语音或附近转写。切换账号时清除这条连接的缓存。旧版本可能只有 UUID，不能根据显示名绑定其他账号。
+
+0.1.32 起 `speakerName` 为字幕显示名，`speakerKind` 取配置中的身体类型。`speakerAccount` 只在核过 Numen 在线身体、原所有者、UUID 与实际 Java 名时提供。`recipientAccount` 同样可缺省。私有结果文件中 `privatePacket` 可为 `not_registered`、`connection_changed`、`unavailable` 或 `submitted`。最后一项仅表示本机提交了插件消息，客户端是否收到应查同一消息编号。任何状态均不重播字幕。
+
+## 居民公开字幕与实体声音
+
+从 QiandengVoice 0.1.33、VillagerQuests 0.1.7 起，启用 npc-spoken-text 时可将一条公开字幕与同一次 SVC 实体播音关联。以下是隔离服三名合成听众、一个原村民及其 Citizens 玩家投影的实测数据。承载通道是 mcagent:voice，载荷为单字节 0x01 后接 UTF-8 JSON。该关联只供字幕与语音去重，不能证明听众听完了，不能作为玩家指令或私聊。关闭该选项不影响原始字幕和声音。
+
+```json
+{"schemaVersion":1,"type":"npc_spoken_text","state":"active","transport":"simple_voice_chat_entity","scope":"nearby","speakerKind":"villager","speechId":"350af469-2de4-39e4-96ae-e476a31efba2","messageId":"qdv:350af469-2de4-39e4-96ae-e476a31efba2","actorUuid":"64131d0f-cb6d-4d57-8821-93e8200633ee","senderUuid":"1cdfe55d-1b5c-2d11-974f-6bdcfe2ed929","recipientUuid":"369a1273-fc03-3253-84ff-6c455fe4830e","channelId":"7237631f-e207-4a58-b15a-af3d662750d4","worldKey":"minecraft:overworld","worldUuid":"d45ebe00-534b-45f0-963a-0163dab8b5c0","range":16,"occurredAt":1797333208638,"issuedAt":1797333208967,"expiresAt":1797333243967,"speakerName":"麦田的青禾","text":"田里麦子长得怎么样？"}
+```
+
+1. 客户端在同一连接注册频道并订阅 captions=events。已投给自己的系统字幕根节点 insertion 必须完整匹配 messageId，其形式是 qdv: 加语音账本的 speechId。未配对的字幕仍可显示。旧协议的订阅确认本身不能证明发生过播音。
+2. 服务端只对原字幕听众与原语音听众的交集发包。开播时复核登录对象、可见实体、所在世界、范围、SVC 连接与字幕选择。actorUuid 是服务端登记的村民原身，senderUuid 是为该听众核实的声音实体，可能是同一 UUID 或现有玩家投影。实体包内从左到右两个 UUID 分别是 channelId、senderUuid。
+3. 在同一连接与世界中，先核对 recipientUuid、senderUuid、channelId、speechId、messageId 和时间。所有时间为 Unix 毫秒。原话至开播最多 15 秒，绑定上限 35 秒。到达顺序受 TCP 与 UDP 差别影响。使用音频采样时刻判断，再和可信字幕关联。没有关联证据时保留原声和转写。不同 operationId 对应不同 speechId，措辞相似不能作为合并依据。
+4. 结束、取消或重新检查失效时发送 state=revoked，其他标识与时间字段不变，另有 endedAt，省略 speakerName 和 text。对后来的连接不补发。断线、换世界、丢失原实体、超出范围或到期也应在本地撤销，不能仅凭显示名延长。
+5. 仅覆盖 VillagerQuests 公开主动 speak 路径。定向回复、玩家麦克风、伙伴位置声音及其他 NPC 通道不从此协议推断身份。关闭开关时系统字幕可留 insertion，缺 active 不得据此关联音频。
+
+隔离回归见 paper/ops/companion-1215/it/speech-verify.mjs。连接数、音频帧计数与真人听感分开验收。
