@@ -39,7 +39,7 @@ final class Runs implements Listener {
         final UUID id;
         final int recommended;
         int victories;
-        boolean helped,hit,finished;
+        boolean helped,hit,finished,passedSix;
         Member(UUID id,Page page) {
             this.id=id;
             recommended=TrialChallenge.recommended(page.grade/3,page.towerHigh);
@@ -55,7 +55,7 @@ final class Runs implements Listener {
         final Set<UUID> projectiles=new HashSet<>();
         final Set<Long> tickets=new HashSet<>();
         Phase phase=Phase.MUSTER;
-        int stage,firstStage,tier,waiting,round;
+        int stage,firstStage,tier,waiting,round,kills,witches;
         UUID standard;
         TrialChallenge.Tactic tactic=TrialChallenge.Tactic.NONE;
         long deadline=clock+20*60;
@@ -162,6 +162,7 @@ final class Runs implements Listener {
     private void enter(Run r,int stage) {
         r.phase=Phase.ARRIVING;
         r.stage=stage;
+        r.kills=r.witches=0;
         r.deadline=clock+20*25;
         r.waiting=0;
         r.changedMove=false;
@@ -210,7 +211,10 @@ final class Runs implements Listener {
             r.phase=Phase.REST;
             r.deadline=clock+20*240;
             r.say("驿站停留四分钟。点补给箱或公会手册，可以整备、领取物资、继续或返城。");
-            for(Player p:r.players()) g.rest(p);
+            for(Player p:r.players()) {
+                if(r.members.get(p.getUniqueId()).passedSix) g.jobs.rest(p);
+                g.rest(p);
+            }
             return;
         }
         r.phase=Phase.FIGHT;
@@ -360,6 +364,8 @@ final class Runs implements Listener {
         if(!(e.getDamageSource().getCausingEntity() instanceof Player p) || !r.present(p)) {
             stop(r,"守卫意外消失，本间不结算。"); return;
         }
+        ++r.kills;
+        if(e.getEntity() instanceof Witch) ++r.witches;
         if(id.equals(r.standard)) r.say(r.tactic.name+"已退场，阵势解除。");
         if(r.mobs.isEmpty()) {
             r.phase=Phase.ARRIVING;
@@ -381,11 +387,14 @@ final class Runs implements Listener {
         clearShots(r);
         List<Member> helpers=r.members.values().stream().filter(m->(m.hit || m.helped) && r.present(m.player())).toList();
         if(helpers.isEmpty()) { stop(r,"本场没有可确认的在场贡献。"); return; }
+        // Snapshot grades once, so a teammate's promotion never depends on settlement order.
+        var novices=helpers.stream().filter(m->g.db.page(m.id).grade<6).toList();
         boolean signal=true;
         for(Member m:helpers) {
             Player p=m.player();
             boolean team=helpers.size()>=2;
             boolean lead=signal;
+            var evidence=Rotation.Room.sample(p,r.kills,r.witches,novices.stream().anyMatch(n->n!=m));
             boolean qualify=r.site.tower() || !r.last() || m.victories>=Math.max(1,r.stage);
             if(!qualify) { p.sendMessage("本次缺少前面房间的参与记录。"); continue; }
             String[] line={""};
@@ -399,11 +408,12 @@ final class Runs implements Listener {
                     u.cooldown.put("run:"+r.site.id(),System.currentTimeMillis()+45_000);
                 }
                 g.charter.record(u,proof.toArray(String[]::new));
-                g.cleared(u,c,r.site,r.stage+1,team);
+                g.cleared(u,c,r.site,r.stage+1,team,evidence);
             });
             if(paid) {
                 signal=false;
                 ++m.victories;
+                if(r.site.tower() && r.stage==5) m.passedSix=true;
                 p.sendMessage(text("结算 · "+line[0],GREEN));
                 g.changed(p);
             }

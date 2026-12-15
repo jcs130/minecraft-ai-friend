@@ -49,6 +49,28 @@ def check():
                     assert w*d==21 and step["target"]==80
                 if step["goal"]=="bridge":
                     assert w*d>=step["target"]>=d and diagram["start"][2]==0 and diagram["finish"][2]==d-1
+    daily=json.loads((RES/"duties.json").read_text("utf8"))
+    actors=records("rotations.tsv")
+    assert len(daily)==len(actors)==36 and len({r["id"] for r in daily})==36
+    assert {r["id"] for r in daily}=={a[0] for a in actors} and not jobs.keys()&{a[0] for a in actors}
+    assert not any(a[0]=="harvest_home" for a in actors)
+    assert {r["dim"] for r in daily}==set(range(6)) and all(r["duty"] for r in daily)
+    assert all(r["steps"][0]["target"]>=1 and 0<=r["rank"]<6 for r in daily)
+    assert all(a in people and k!=n and n in jobs.keys()|{x[0] for x in actors}
+               and v in {x[2] for x in lines} for k,a,v,n,_,_ in actors)
+    assert len({row[4] for row in lines+actors})==len({row[5] for row in lines+actors})==76
+    all_links=links|{j:(a,v,n) for j,a,v,n,_,_ in actors}
+    assert sum(all_links[n][0]!=a for k,a,v,n,_,_ in actors)>=24
+    for row in daily:
+        step=row["steps"][0]
+        if step["goal"]=="explore":assert step["site"] in sites and step["site"]!="trial"
+        if step["goal"]=="structure":assert step["structures"] in (["nova_structures:desert_ruins"],["nova_structures:ruin_town"])
+        if step["goal"]=="claims":assert step["target"]==3
+    for key in ("mobs","elite"):
+        rooms=sites["trial"]["rooms"]
+        floors=[i+1 for i,r in enumerate(rooms) if any(e["kind"]=="WITCH" for e in r[key] or r["mobs"])]
+        assert floors[:3]==([6,9,12] if key=="mobs" else [5,9,12])
+    print("PASS 36 standing notices, six families, 76 follow-ups, witch hints for both encounter tables",flush=True)
     print("PASS old charter",len(jobs),"jobs, 40 distinct patrons and continuations, 66 goals, 7 relative plans",flush=True)
 
 

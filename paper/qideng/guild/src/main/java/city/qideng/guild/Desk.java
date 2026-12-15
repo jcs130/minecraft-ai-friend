@@ -206,7 +206,8 @@ final class Desk {
         for(var e:items.subList(start,Math.min(start+6,items.size()))) {
             String kind=e.getKey();
             var field=data(p).field;
-            boolean goal=field!=null && field.job.equals("companion_trial") && field.stage==1;
+            boolean goal=field!=null && (field.job.equals("companion_trial") && field.stage==1 ||
+                field.job.equals("treasure_keeper") && field.stage==0);
             boolean trial=data(p).towerSupplies.containsKey(kind);
             b.key((goal && trial?"✦ ":"")+g.vault.label(kind)+" ×"+e.getValue(),trial?"领取试炼物资到背包":"领取到背包",TEAL,q->{
                 int n=g.vault.claim(q,kind);

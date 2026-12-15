@@ -8,7 +8,7 @@ import org.bukkit.Material;
 import city.qideng.guild.Ledger.Page;
 
 /** Port of the 18 grades, with unique evidence per group and a fresh, server-observed act for promotion. */
-record Charter(List<Grade> grades,List<Job> quests,Map<String,Plan> works) {
+record Charter(List<Grade> grades,List<Job> quests,Map<String,Plan> works,List<Job> duties) {
     record Output(int[] offset,Material kind) {}
     record Plan(int[] size,int deck,List<Material> palette,Map<Material,Integer> parts,
                 List<Output> outputs,int[] start,int[] finish) {
@@ -27,7 +27,7 @@ record Charter(List<Grade> grades,List<Job> quests,Map<String,Plan> works) {
     }
     record Grade(int fame,List<List<String>> groups,List<String> fresh) {}
     record Job(String id,String title,Material icon,String discipline,int fame,int coins,Material bonus,int count,
-               boolean once,boolean project,int rank,List<String> skills,List<Goal> steps) {
+               boolean once,boolean project,int rank,List<String> skills,List<Goal> steps,boolean duty,int dim) {
         Goal at(int i) { return i>=0 && i<steps.size()?steps.get(i):null; }
     }
     record Goal(String label,String goal,int target,String dimension,String site,String biome,Material item,int floor,
@@ -52,8 +52,16 @@ record Charter(List<Grade> grades,List<Job> quests,Map<String,Plan> works) {
         for(int i=0;i<18;i++) if(c.grades.get(i).fame()!=g.routes.grades()[i]) throw new IOException("grade mismatch");
         if(c.works.size()!=7 || !c.works.values().stream().allMatch(Plan::valid))
             throw new IOException("invalid building plan");
+        try(var input=Objects.requireNonNull(g.getResource("duties.json"))) {
+            Job[] rotation=new Gson().fromJson(new InputStreamReader(input,StandardCharsets.UTF_8),Job[].class);
+            if(rotation.length!=36 || Arrays.stream(rotation).map(Job::dim).distinct().count()!=6)
+                throw new IOException("incomplete rotation");
+            c=new Charter(c.grades,c.quests,c.works,List.of(rotation));
+        }
         Set<String> ids=new HashSet<>();
-        for(var job:c.quests) {
+        for(var job:c.all()) {
+            if(job.duty!=c.duties.contains(job) || job.dim<0 || job.dim>5 || job.duty && job.steps.size()!=1)
+                throw new IOException("notice "+job.id);
             if(!ids.add(job.id) || job.icon==null || !job.icon.isItem() || job.fame<0 || job.bonus==null
                 || !job.bonus.isItem() || job.count<1 || job.coins<0 || job.steps.isEmpty()) throw new IOException("job "+job.id);
             if(job.rank<0 || job.rank>5 || !Set.of("","warrior","priest","mage").contains(job.discipline)
@@ -62,14 +70,17 @@ record Charter(List<Grade> grades,List<Job> quests,Map<String,Plan> works) {
             for(Goal s:job.steps) if(s.target<1 || s.target>256 || !JobRules.GOALS.contains(s.goal)
                 || job.project && !c.works.containsKey(s.site)
                 || Set.of("site_clear","explore").contains(s.goal) && g.routes.find(s.site)==null
-                || Set.of("floor","party_floor").contains(s.goal) && (s.floor<1 || s.floor>15 || s.floor==7)
+                || Rotation.FLOORS.contains(s.goal) && (s.floor<1 && !job.id.equals("pair_teach") ||
+                    s.floor>15 || s.floor==7 && !job.id.equals("trial_seven"))
                 || (Set.of("craft","donate").contains(s.goal) && s.item==null))
                 throw new IOException("objective "+job.id);
         }
         return c;
     }
+    List<Job> all() { return java.util.stream.Stream.concat(quests.stream(),duties.stream()).toList(); }
     Job find(String id) {
         for(Job j:quests) if(j.id.equals(id)) return j;
+        for(Job j:duties) if(j.id.equals(id)) return j;
         return null;
     }
     static String grade(int n) { return GRADES.get(n/3)+NUMERALS.get(n%3); }

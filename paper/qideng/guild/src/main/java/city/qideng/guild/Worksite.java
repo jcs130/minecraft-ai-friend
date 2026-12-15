@@ -111,8 +111,8 @@ final class Worksite implements Listener {
                 d.pulsed.clear();
                 forget(p.getUniqueId());
             }
-            if(jobs.step(d).goal().equals("lanterns") && lights(d,p)>=4) {
-                jobs.credit(p,d.key(),4);
+            if(jobs.step(d).goal().equals("lanterns") && lights(d,p)>=jobs.step(d).target()) {
+                jobs.credit(p,d.key(),jobs.step(d).target());
                 end(d);
             }
         });
@@ -121,7 +121,7 @@ final class Worksite implements Listener {
         int count=0;
         for(String k:f.placed.keySet()) {
             Tile t=Tile.parse(k);
-            if(t.near(p) && owned(f,t.loaded(g.world)) && ++count>=4) break;
+            if(t.near(p) && owned(f,t.loaded(g.world)) && ++count>=jobs.step(f).target()) break;
         }
         return count;
     }
@@ -329,7 +329,7 @@ final class Worksite implements Listener {
     }
     String explain(Goal s) {
         return switch(s.goal()) {
-            case "lanterns" -> "在可建设的地方亲手放四支火把或灯笼，四处要同时照亮，彼此不超过 32 格。";
+            case "lanterns" -> "在可建设的地方亲手放 "+s.target()+" 支火把或灯笼，需同时在你周围 32 格内点亮。";
             case "build" -> "新增 "+s.target()+" 格图纸用料。"+(s.site().equals("sky_view")?
                 "平台高至少三格，放橡木牌和箱子，高四格起设四根橡木栏杆。":"岗亭高至少三格。");
             case "road" -> "铺满 3×7 方格的 80%（17 格）。路面用石砖、圆石、安山岩或铲出的土径，上方两格净空。";
@@ -339,7 +339,7 @@ final class Worksite implements Listener {
     }
     void controls(Desk.Panel b,Player p,Field f,Goal s) {
         if(s.goal().equals("lanterns")) {
-            b.line("仍点亮   "+lights(f,p)+" / 4",TEAL);
+            b.line("仍点亮   "+lights(f,p)+" / "+s.target(),TEAL);
             return;
         }
         Plan plan=g.charter.works().get(s.site());

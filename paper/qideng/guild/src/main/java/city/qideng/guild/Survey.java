@@ -24,7 +24,7 @@ final class Survey implements Listener {
         MapCursor.Type.RED_X,"buried_treasure",MapCursor.Type.TRIAL_CHAMBERS,"trial_chambers");
     private static final class Walk {
         Location prev;
-        long last;
+        long last,lastRidge;
         String key;
         SurveyMovement record=new SurveyMovement();
         int cx=Integer.MIN_VALUE,cz;
@@ -37,7 +37,11 @@ final class Survey implements Listener {
     }
     void forget(UUID id) { walking.remove(id); }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
-    public void teleport(PlayerTeleportEvent e) { forget(e.getPlayer().getUniqueId()); }
+    public void teleport(PlayerTeleportEvent e) {
+        forget(e.getPlayer().getUniqueId());
+        if(e.getFrom().getWorld()!=e.getTo().getWorld() || e.getFrom().distanceSquared(e.getTo())>0.25)
+            Footpath.interrupt(jobs,e.getPlayer());
+    }
     @EventHandler public void respawn(PlayerRespawnEvent e) { forget(e.getPlayer().getUniqueId()); }
     static boolean nativeWorld(World at,World home,String realm) {
         if(realm==null || realm.equals("overworld")) return at==home;
@@ -144,7 +148,10 @@ final class Survey implements Listener {
         for(Player p:Bukkit.getOnlinePlayers()) {
             if(!jobs.eligible(p)) { forget(p.getUniqueId()); continue; }
             Field f=jobs.field(p); Goal s=jobs.step(f);
-            if(s==null || !(isSurvey(s) || s.goal().equals("peak")) || p.isFlying() || p.isInsideVehicle() || p.isGliding()
+            boolean foot=s!=null && Footpath.WALKS.contains(s.goal());
+            boolean mounted=p.isFlying() || p.isInsideVehicle() || p.isGliding();
+            if(foot && (mounted || p.getWorld()!=g.world)) Footpath.interrupt(jobs,p);
+            if(s==null || !(foot || isSurvey(s) || s.goal().equals("peak")) || mounted
                 || !nativeWorld(p.getWorld(),g.world,s.dimension()) || f.mapped && !original(p,f)) {
                 forget(p.getUniqueId()); continue;
             }
@@ -158,11 +165,20 @@ final class Survey implements Listener {
             w.last=now; w.prev=here;
             if(prev==null || prev.getWorld()!=here.getWorld() || duration>1500 || duration<50) continue;
             double moved=prev.distance(here);
-            if(moved<0.2 || moved>duration*0.024+2) continue;
+            if(moved>duration*0.024+2) { if(foot) Footpath.interrupt(jobs,p); continue; }
+            if(foot) { Footpath.walk(jobs,p,f,s,prev,here); continue; }
+            if(moved<0.2) continue;
             if(s.goal().equals("peak")) {
                 if(here.getBlockY()>=120 && prev.getBlockY()>=120 &&
                    (prev.getBlockX()!=here.getBlockX() || prev.getBlockZ()!=here.getBlockZ()) &&
-                   (p.isOnGround() || p.isInWater())) jobs.credit(p,f.key(),1);
+                   (p.isOnGround() || p.isInWater())) {
+                    if(f.job.equals("high_peak")) {
+                        if(!p.isOnGround() || now-w.lastRidge<1500) continue;
+                        w.lastRidge=now;
+                        if(!Footpath.ridge(here)) continue;
+                    }
+                    jobs.credit(p,f.key(),1);
+                }
                 continue;
             }
             if(f.mapped && measured(f,s)) continue;

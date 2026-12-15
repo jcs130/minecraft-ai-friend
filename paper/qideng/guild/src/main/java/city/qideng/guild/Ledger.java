@@ -53,7 +53,7 @@ final class Ledger implements AutoCloseable {
         String job="",ticket="",realm="",survey="",route="";
         int stage,points,seconds,low=999,high=-999,metres,anchorX,anchorY,anchorZ,returnX,returnZ,mapId=-1;
         double stride,millis;
-        boolean mapped,anchored,opened;
+        boolean mapped,anchored,opened,broken,crossed,turn;
         Set<String> cells=new LinkedHashSet<>(),biomes=new HashSet<>(),sections=new HashSet<>(),path=new HashSet<>();
         Map<String,String> placed=new LinkedHashMap<>();
         Set<String> pulsed=new HashSet<>();
@@ -82,7 +82,7 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> pity=new TreeMap<>();
         Map<String,Integer> activity=new TreeMap<>();
         Map<String,Integer> memoirs=new TreeMap<>();
-        Map<String,Integer> repeat=new TreeMap<>();
+        Map<String,Integer> repeat=new TreeMap<>(),lastFame=new TreeMap<>();
         Map<String,Integer> chaptersRead=new TreeMap<>();
         Map<String,Integer> originChoices=new TreeMap<>(),latestChoices=new TreeMap<>();
         Map<String,Long> cooldown=new HashMap<>();
@@ -114,6 +114,11 @@ final class Ledger implements AutoCloseable {
             int remaining=towerSupplies.getOrDefault(kind,0);
             if(remaining<1) return;
             change(towerSupplies,kind,-Math.min(count,remaining));
+            if(withdrawn && field!=null && field.job.equals("treasure_keeper") && field.stage==0 && ++field.points==3) {
+                ++field.stage;
+                field.points=0;
+                log("宝箱整理师 · 已领取三份试炼物资，可回公会复命");
+            }
             if(withdrawn && field!=null && field.job.equals("companion_trial") && field.stage==1) {
                 ++field.stage;
                 log("携手同行 · 已领取塔内物资，可回公会复命");

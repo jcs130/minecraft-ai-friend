@@ -82,9 +82,38 @@ final class Jobs implements Listener {
         if(s.goal().equals("explore") && g.near(p,g.routes.find(s.site()).gate(),8)) credit(p,f.key(),1);
         else if(s.goal().equals("map_hunt") && Survey.arrived(f,s,p,g.world)) credit(p,f.key(),1);
     }
-    void cleared(Page u,Expeditions.Site site,int floor,boolean team) {
-        if(u.field!=null && JobRules.tracks(step(u.field),site,floor,team))
-            JobRules.progress(u,g.charter.find(u.field.job),1);
+    void cleared(Page u,Expeditions.Site site,int floor,boolean team,Rotation.Room room) {
+        Goal s=step(u.field);
+        if(s==null) return;
+        Job j=g.charter.find(u.field.job);
+        int n=j.duty() && site.tower()?room.score(s,u.field,floor,team):JobRules.tracks(s,site,floor,team)?1:0;
+        if(n>0) JobRules.progress(u,j,n);
+    }
+    void rest(Player p) {
+        Field f=matches(p,"floor");
+        if(f!=null && step(f).floor()==7) credit(p,f.key(),1);
+    }
+    private void broken(Player p,String kind,String why) {
+        // PlayerDeathEvent runs with a dead player. Only a pre-checked, authenticated ticket can be marked.
+        if(!g.active || !g.checked.contains(p.getUniqueId()) || g.db.failed()) return;
+        Field f=field(p);
+        Goal s=step(f);
+        if(s==null || f.broken || !s.goal().equals(kind)) return;
+        g.db.update(p.getUniqueId(),"attempt ended",(u,c)->{
+            check(u.field!=null && u.field.key().equals(f.key()),"这份记录已更新。");
+            u.field.broken=true;
+            u.log(why);
+        });
+        p.sendMessage(text(why+"   可在委托页退回，再试一次。",ROSE));
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void eat(PlayerItemConsumeEvent event) {
+        if(event.getItem().hasData(io.papermc.paper.datacomponent.DataComponentTypes.FOOD))
+            broken(event.getPlayer(),"fast_floor","你吃了点东西，斋戒试炼到此结束。");
+    }
+    @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
+    public void fell(org.bukkit.event.entity.PlayerDeathEvent event) {
+        broken(event.getEntity(),"no_death","这次没能平安回来，先养好伤。");
     }
     void credit(Player p,String key,int amount) {
         if(!eligible(p) || amount<1) return;
@@ -111,12 +140,14 @@ final class Jobs implements Listener {
         check(eligible(p) && g.playing(p) && g.runs.of(p)==null,"请在主世界以生存身份接单，远征结束后再来。");
         Field f=new Field();
         f.job=j.id(); f.ticket=UUID.randomUUID().toString();
+        if(j.id().equals("pilgrimage")) Footpath.origin(f,p.getLocation());
         if(j.at(0).goal().equals("map_hunt")) Survey.bindMap(f,p,g.world);
         g.db.update(p.getUniqueId(),"sign "+j.id(),(u,c)->{
             String blocked=rules.unavailable(u,j,u.day);
             check(blocked.isEmpty(),blocked);
             if(f.mapped) check(!u.destinations.contains(f.route) && u.destinations.size()<256,"这处已经来过了，请换一张图。");
             u.field=f;
+            if(j.id().equals("erudite")) JobRules.progress(u,j,j.at(0).target());
             u.aided=0;
             u.log("签下「"+j.title()+"」");
         });
@@ -167,9 +198,10 @@ final class Jobs implements Listener {
         notices.report(p,j);
     }
     void buttons(Desk.Panel b,Player p,String actor) {
-        Job j=rules.clients.get(actor);
-        if(j==null) return;
         Field f=field(p);
+        Job client=rules.clients.get(actor);
+        Job j=f!=null && rules.patrons.get(f.job).actor().equals(actor)?g.charter.find(f.job):client;
+        if(j==null) return;
         String tag=f!=null && f.job.equals(j.id())?(step(f)==null?"复命":"在办"):
             g.desk.data(p).repeat.containsKey(j.id())?"回看":"公会单";
         b.key(tag+" · "+Notices.shorter(j),j.title(),GOLDEN,q->notices.show(q,j));

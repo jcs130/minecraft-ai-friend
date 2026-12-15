@@ -6,36 +6,47 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import static city.qideng.guild.Ledger.*;
 
-/** The original 40 contracts share one signature slot, parallel to the four personal letter threads. */
+/** Market contracts and rotating notices share one signature slot, parallel to the four personal letter threads. */
 final class JobRules {
     static final Set<String> GOALS=Set.of("floor","party_floor","site_clear","melee_kills","parry","healing",
         "mark_kills","bridge","road","build","redstone","lanterns","craft","fish","donate","claims",
-        "peak","explore","map_hunt","structure","biome","dimension","return");
+        "peak","explore","map_hunt","structure","biome","dimension","return","witch_kills","kills",
+        "stone_floor","fast_floor","light_floor","no_death","biome_border","erudite","prayer_road","pilgrimage");
     record Patron(String actor,String vote,String next,String opening,String ending) {}
     final Map<String,Patron> patrons=new LinkedHashMap<>();
     final Map<String,Job> clients=new LinkedHashMap<>();
     final Charter charter;
+    final Rotation rotation;
     JobRules(Guild g) throws IOException {
         charter=g.charter;
-        try(var in=new BufferedReader(new InputStreamReader(Objects.requireNonNull(g.getResource("patrons.tsv")),StandardCharsets.UTF_8))) {
+        rotation=new Rotation(charter);
+        for(String file:List.of("patrons.tsv","rotations.tsv")) load(g,file);
+        if(clients.size()!=charter.quests().size() || patrons.size()!=clients.size()+charter.duties().size())
+            throw new IOException("missing patron");
+    }
+    private void load(Guild g,String file) throws IOException {
+        boolean duty=file.equals("rotations.tsv");
+        try(var in=new BufferedReader(new InputStreamReader(Objects.requireNonNull(g.getResource(file)),StandardCharsets.UTF_8))) {
             for(String line:in.lines().toList()) {
                 if(line.isBlank() || line.startsWith("#")) continue;
                 String[] a=line.split("\\|",-1);
                 if(a.length!=6 || Arrays.stream(a).anyMatch(String::isBlank)
                     || charter.find(a[0])==null || charter.find(a[3])==null || a[0].equals(a[3])
                     || !g.market.policy.crafts.containsKey(a[1]) || !Council.PROJECTS.containsKey(a[2])
-                    || clients.put(a[1],charter.find(a[0]))!=null
+                    || charter.find(a[0]).duty()!=duty
+                    || !duty && clients.put(a[1],charter.find(a[0]))!=null
                     || patrons.put(a[0],new Patron(a[1],a[2],a[3],a[4],a[5]))!=null)
                     throw new IOException("invalid patron record "+a[0]);
             }
         }
-        if(patrons.size()!=charter.quests().size()) throw new IOException("missing patron");
     }
     String unavailable(Page u,Job job,long day) {
         if(job.once() && u.repeat.containsKey(job.id())) return "已归档";
         if(u.day==day && u.daily.containsKey("job:"+job.id())) return "明晨五时再见";
         // Legacy min-rank refers to a whole metal. Each has three grades.
         if(u.grade/3<job.rank()) return "需要 "+Charter.grade(3*job.rank());
+        if(job.id().equals("erudite") && rotation.history(u)<3)
+            return "先办过三类委托 · 已有 "+rotation.history(u)+" 类";
         if(!job.discipline().isEmpty() && !job.discipline().equals(u.school))
             return "先到祁岳处选修"+Vocations.title(job.discipline());
         if(!u.lessons.containsAll(job.skills())) return job.id().equals("sword_road_trial")?
@@ -48,9 +59,11 @@ final class JobRules {
             case "bridge","build","road","redstone" -> "shelter_basic";
             case "party_floor" -> "cooperation_basic";
             case "healing" -> "support_advanced";
-            case "melee_kills","mark_kills","floor","parry" -> "combat_basic";
+            case "melee_kills","mark_kills","floor","parry","kills","witch_kills","light_floor","fast_floor","stone_floor","no_death" -> "combat_basic";
             case "site_clear" -> "conquest_basic";
-            case "fish","craft" -> "inventory_basic";
+            case "fish","craft","donate" -> "inventory_basic";
+            case "lanterns" -> "shelter_basic";
+            case "claims","erudite" -> "";
             default -> "survey_basic";
         };
     }
@@ -89,7 +102,9 @@ final class JobRules {
         u.worked(u.day);
         u.lastJob=j.id();
         u.patronNotes.put(a.actor(),j.id());
-        u.earn(j.fame(),j.coins());
+        int fame=j.fame()+rotation.bonus(u,j,u.day);
+        u.earn(fame,j.coins());
+        u.lastFame.put(j.id(),fame);
         u.give(j.bonus().name(),j.count());
         u.field=null;
         ++c.contracts;
@@ -101,9 +116,9 @@ final class JobRules {
             case "healer_trial" -> u.lessons.add("care_master");
             case "mage_trial" -> u.lessons.add("star_master");
         }
-        charter.record(u,proof(j));
+        if(!proof(j).isEmpty()) charter.record(u,proof(j));
         Council.contribute(u,c,"contract",j.project()?3:2,a.vote());
-        u.log("复命 · "+j.title()+"   声望 +"+j.fame()+"   绿宝石 +"+j.coins());
+        u.log("复命 · "+j.title()+"   声望 +"+fame+"   绿宝石 +"+j.coins());
         if(j.project() || c.contracts%4==0) c.news("公会存档「"+j.title()+"」。"+a.ending());
     }
 }

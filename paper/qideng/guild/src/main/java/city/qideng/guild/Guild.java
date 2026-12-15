@@ -176,12 +176,12 @@ public final class Guild extends JavaPlugin implements Listener {
         }
     }
     void guide(Player p,String id) { reception.guide(p,id); }
-    void cleared(Ledger.Page u,Ledger.Town town,Expeditions.Site site,int floor,boolean team) {
+    void cleared(Ledger.Page u,Ledger.Town town,Expeditions.Site site,int floor,boolean team,Rotation.Room evidence) {
         u.activity.merge(site.id(),1,Integer::sum);
         if(town.day==Ledger.today() && (site.tower() || floor==site.rooms().size()))
             Council.contribute(u,town,"ruin",team?3:2,team?"convoy":site.id().equals(town.pressure)?"watch":"survey");
         arcs.cleared(u,town,site,floor);
-        jobs.cleared(u,site,floor,team);
+        jobs.cleared(u,site,floor,team,evidence);
     }
     void changed(Player p) { arcs.changed(p); jobs.changed(p); }
     void traded(Ledger.Page u,Ledger.Town c,Ledger.Order o) {

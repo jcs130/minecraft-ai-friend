@@ -22,7 +22,7 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 final class Reception implements GuildDoor, Listener {
     final Guild g;
     private static final Pattern BUSINESS=Pattern.compile(
-        ".*(?:委托|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事).*");
+        ".*(?:委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事).*");
     static final Map<String,int[]> PLACES=Map.of("alia",new int[]{-44,75,-12},"qiyue",new int[]{-40,91,-68});
     private final Map<String,Villager> staff=new HashMap<>();
     private final Map<UUID,String> guides=new HashMap<>();
@@ -86,7 +86,10 @@ final class Reception implements GuildDoor, Listener {
                 default -> g.arcs.line(u,id,g.market.policy.crafts.get(id).line());
             };
             g.society.guildLine(p,id,speech);
-            if((id.equals("alia") || id.equals("qiyue")) && words.contains("研修")) g.jobs.skills.page(p);
+            if(words.matches(".*(轮值|今天轮到|今日轮班).*")) g.jobs.notices.daily(p);
+            else if(u.field!=null && words.matches(".*(公会单|复命|交差|交任务).*") &&
+                g.jobs.rules.patrons.get(u.field.job).actor().equals(id)) g.jobs.notices.show(p,g.charter.find(u.field.job));
+            else if((id.equals("alia") || id.equals("qiyue")) && words.contains("研修")) g.jobs.skills.page(p);
             else if((words.contains("复命") || words.contains("公会单") || words.contains("公会委托")) &&
                 (id.equals("alia") || g.jobs.rules.clients.containsKey(id))) {
                 if(id.equals("alia")) {
