@@ -1,0 +1,8 @@
+--- a/NativeMaidMagicSupport.java
++++ b/NativeMaidMagicSupport.java
+@@ -135 +135 @@
+-        if (free < 0) throw new CompatibilityException("maid_inventory_full", "女仆已解锁背包没有空位。请先整理背包。");
++        if (free < 0) throw new CompatibilityException("maid_inventory_full", "伙伴已解锁背包没有空位。请先整理背包。");
+@@ -465 +465 @@
+-        data.addProperty("nextCommand", "/qdmaid cast " + maid.getUUID() + " <requestId> <spellId>");
++        data.addProperty("nextCommand", "/qdcompanion cast " + maid.getUUID() + " <requestId> <spellId>");

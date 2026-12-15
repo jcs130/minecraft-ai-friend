@@ -50,6 +50,11 @@ final class DailyBoardManager implements Listener {
             String description, String beneficiary, Material icon, String goal, Material item,
             int target, int floor, int fame, int emeralds, Material bonus, int bonusCount,
             int chest) {
+        // Preserve the original board snapshot and signature, even when reading a pre-update card.
+        String condition() {
+            return "party_floor".equals(goal) && CompanionTrial.permitsCompanion(id)
+                    ? CompanionTrial.partyHint(floor) : description;
+        }
         GuildManager.Contract contract() {
             GuildManager.Goal kind = GuildManager.Goal.valueOf(goal.toUpperCase(Locale.ROOT));
             int dim = switch (kind) {
@@ -57,7 +62,7 @@ final class DailyBoardManager implements Listener {
                 case PARTY_FLOOR -> 3;
                 default -> 1;
             };
-            return new GuildManager.Contract(id, title, description, icon, kind, target, floor, 0,
+            return new GuildManager.Contract(id, title, condition(), icon, kind, target, floor, 0,
                     fame, emeralds, bonus, bonusCount, item == null ? null : item.name(), dim);
         }
         Map<String, Object> save() {
@@ -380,11 +385,13 @@ final class DailyBoardManager implements Listener {
         for (Card card : cards) {
             JsonObject data = new JsonObject();
             data.addProperty("id", card.id()); data.addProperty("title", card.title());
-            data.addProperty("description", card.description()); data.addProperty("goal", card.goal());
+            data.addProperty("description", card.condition()); data.addProperty("goal", card.goal());
+            if ("party_floor".equals(card.goal())) GuildContractRuns.partyRequirement(data, card.id(), card.floor());
             data.addProperty("item", card.item() == null ? "" : card.item().name());
             data.addProperty("target", card.target()); data.addProperty("floor", card.floor());
             data.addProperty("fame", card.fame()); data.addProperty("emeralds", card.emeralds());
             data.addProperty("beneficiary", card.beneficiary());
+            plugin.guild().describeOffer(player, card.id(), data);
             array.add(data);
         }
         full.add("cards", array);

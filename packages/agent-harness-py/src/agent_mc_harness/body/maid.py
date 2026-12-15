@@ -482,6 +482,12 @@ class MaidBody(BaseBody):
                     if not self._native or "release_rendezvous" not in self._actions or not UUID.fullmatch(target):
                         raise ArgumentError("Use a current compass UUID and a native bridge with targeted navigation.")
                     args["targetUuid"] = target
+                if "trackCharacter" in action.args:
+                    if (action.args["trackCharacter"] is not True or not args.get("targetUuid")
+                            or not args.get("dimension")
+                            or "trackCharacter" not in self._schema.get("properties", {})):
+                        raise ArgumentError("Tracking needs a current target, dimension and native tracking support.")
+                    args["trackCharacter"] = True
             if action.verb == "craft":
                 obj(action.args, "workshopId", str)
                 obj(action.args, "recipeId", str)

@@ -279,7 +279,10 @@ class VillagerBody(BaseBody):
         for key in names:
             if key in action.args:
                 args[key] = action.args[key]
-        if set(action.args) - set(names):
+        # This planner-only flag is never forwarded to the wire. A greeting cannot accidentally
+        # become a reply to an unrelated message received during model inference.
+        opening = native == "speak" and action.args.get("nearbyOpening") is True and set(action.args) == {"text", "nearbyOpening"}
+        if not opening and set(action.args) - set(names):
             raise ArgumentError("unexpected villager action arguments")
         if native == "context":
             try:
@@ -302,7 +305,8 @@ class VillagerBody(BaseBody):
                     raise ArgumentError("silent completion requires an empty reply and its original event/listener")
             elif not 1 <= len(text) <= 140 or not text.isprintable() or text.startswith("/") or "§" in text:
                 raise ArgumentError("text must be 1..140 printable characters without commands or formatting")
-            await self._bind_speech(args, action)
+            if not opening:
+                await self._bind_speech(args, action)
         elif native == "walk":
             args["x"], args["y"], args["z"] = xyz(action.args)
         args["requestId"] = request_id

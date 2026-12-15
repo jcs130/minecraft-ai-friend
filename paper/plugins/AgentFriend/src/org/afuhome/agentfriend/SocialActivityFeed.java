@@ -94,6 +94,8 @@ final class SocialActivityFeed implements Listener {
             for (JsonObject row : events) {
                 String cat = row.has("category") ? row.get("category").getAsString() : "";
                 boolean involvesSelf = selfId.equals(text(row, "actorUuid")) || selfId.equals(text(row, "targetUuid"));
+                // Party locations and confirmations are never public history, including legacy rows.
+                if ("party".equals(cat) && !involvesSelf) continue;
                 if (normalized.equals("all") || (normalized.equals("mine") && involvesSelf) || normalized.equals(cat)) {
                     matched.add(row.deepCopy());
                 }

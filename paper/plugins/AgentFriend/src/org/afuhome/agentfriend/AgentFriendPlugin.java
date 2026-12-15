@@ -120,8 +120,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             Map.entry("conjure_oak_log", 4.0), Map.entry("conjure_cobblestone", 4.0),
             Map.entry("conjure_crafting_table", 4.0), Map.entry("conjure_chest", 4.0),
             Map.entry("conjure_cake", 4.0), Map.entry("conjure_glass", 4.0));
-    // Every public compass destination has a matching Essentials warp. Keep the
-    // whitelist here so player commands cannot turn arbitrary warp names into skills.
+    // Restrict public travel to this directory. The guild and the story camp use their own fixed public entrances.
     private record PublicPlace(String id, int slot, Material icon, String title, String hint) { }
     private record GiftIdea(String id, Material icon, String title) { }
     private record FocusSpell(String id, int slot, Material icon, String title, String hint) { }
@@ -169,7 +168,8 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             new PublicPlace("moonlight", 7, Material.GLOW_BERRIES, "§5月光林", "高地树林与夜色"),
             new PublicPlace("ship", 8, Material.OAK_BOAT, "§9海上大船", "落在甲板，别跳进海里"),
             new PublicPlace("guild", 9, Material.LECTERN, "§6冒险者公会", "村庄大厅；右键任务板接单"),
-            new PublicPlace("village", 10, Material.BELL, "§a出生村庄", "安全出生点"),
+            new PublicPlace("village", 10, Material.BELL, "§a千灯主城 · 初始村庄", "主城广场和冒险者公会"),
+            new PublicPlace(StoryContact.CAMP, 28, Material.SOUL_CAMPFIRE, "§6旅人营地 · 灯芽", "千灯新村，报到和领取新兵包"),
             new PublicPlace("cherry", 11, Material.CHERRY_SAPLING, "§d樱花林", "探索樱花树林"),
             new PublicPlace("plains", 12, Material.MAP, "§e平原村庄", "探索另一座村庄"),
             new PublicPlace("aincrad", 27, Material.ENDER_EYE, "§6艾恩葛朗特", "独立世界的主城与楼层冒险；不是出生村试炼塔"));
@@ -1006,10 +1006,10 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
 
     private boolean guideWithinReach(Player owner, com.google.gson.JsonObject status) {
         if (!status.has("loaded") || !status.get("loaded").getAsBoolean()) return false;
-        var guideId = status.getAsJsonObject("guide").get("maidId");
+        var guideId = CompanionFields.bodyId(status.getAsJsonObject("guide"));
         if (guideId == null) return false;
         try {
-            var body = Bukkit.getEntity(UUID.fromString(guideId.getAsString()));
+            var body = Bukkit.getEntity(guideId);
             return body instanceof LivingEntity && body.isValid() && !body.isDead() && owner.canSee(body)
                     && body.getWorld().equals(owner.getWorld())
                     && body.getLocation().distanceSquared(owner.getLocation()) <= 24 * 24;
@@ -1050,7 +1050,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                     } catch (Exception ignored) { /* Fall back to manual compass recall hint below. */ }
                 }
                 if (announce) {
-                    p.sendMessage("§e[我的伙伴] §f专属伙伴「" + name + "」目前不在身边，可打开罗盘 → 我的引导伙伴 召回。");
+                    p.sendMessage("§e[我的伙伴] §f专属伙伴「" + name + "」目前不在身边，可打开罗盘 → 我的伙伴 召回。");
                 }
             }
             return st;
@@ -1081,16 +1081,16 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 p.getWorld().spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.2, 0), 18, 0.7, 0.5, 0.7, 0.03);
                 p.getWorld().spawnParticle(Particle.HEART, p.getLocation().add(0, 1.8, 0), 6, 0.4, 0.3, 0.4, 0.01);
                 if (announce) {
-                    p.sendTitle("§6✦ 专属引导妖精降临", "§e" + maidName + " 已来到你身边", 10, 65, 15);
-                    p.sendMessage("§6[千灯纪 · 伙伴] §e「" + maidName + "」§f作为你的专属引导妖精来到身边！看着她开麦或打字叫「伙伴」即可直接对话，她会根据你的状态与现场随时用语音和文字为你引路。");
+                    p.sendTitle("§6✦ 专属伙伴到来", "§e" + maidName + " 已来到你身边", 10, 65, 15);
+                    p.sendMessage("§6[千灯纪 · 伙伴] §e「" + maidName + "」§f作为你的专属伙伴来到身边！看着她开麦或打字叫「伙伴」即可直接对话，她会根据你的状态与现场随时用语音和文字为你引路。");
                 }
                 if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(p);
             } else if (hasGuide) {
                 if (!isRetry) {
                     Bukkit.getScheduler().runTaskLater(this, () -> trySummonGuideCompanion(p, announce, true), 40L);
                 } else if (announce) {
-                    p.sendMessage("§e[千灯纪 · 伙伴] §f你的专属伙伴「" + maidName + "」暂未加载到身边，可打开罗盘「我的引导伙伴」一键召回。");
-                    p.sendMessage(net.kyori.adventure.text.Component.text(" [打开我的引导伙伴] ", net.kyori.adventure.text.format.NamedTextColor.AQUA)
+                    p.sendMessage("§e[千灯纪 · 伙伴] §f你的专属伙伴「" + maidName + "」暂未加载到身边，可打开罗盘「我的伙伴」一键召回。");
+                    p.sendMessage(net.kyori.adventure.text.Component.text(" [打开我的伙伴] ", net.kyori.adventure.text.format.NamedTextColor.AQUA)
                             .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu")));
                 }
             }
@@ -1103,7 +1103,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             } else {
                 getLogger().info("Auto-summon guide companion deferred for " + p.getName() + ": " + msg);
                 if (announce) {
-                    p.sendMessage("§e[千灯纪 · 伙伴] §f专属引导伙伴暂未现身（" + (msg.isBlank() ? "请站到开阔的实心地面" : msg) + "），站稳后打开罗盘「我的引导伙伴」即可召唤。");
+                    p.sendMessage("§e[千灯纪 · 伙伴] §f专属伙伴暂未现身（" + (msg.isBlank() ? "请站到开阔的实心地面" : msg) + "），站稳后打开罗盘「我的伙伴」即可召唤。");
                     p.sendMessage(net.kyori.adventure.text.Component.text(" [打开伙伴召唤] ", net.kyori.adventure.text.format.NamedTextColor.AQUA)
                             .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu")));
                 }
@@ -1146,13 +1146,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         }
         return true;
     }
-    boolean expressTravelToVillage(Player p) {
-        if (p == null || !p.isOnline() || isObserver(p)) return false;
-        if (isDowned(p) || dungeonParticipant(p) || pvpParticipant(p) || (siteDungeons != null && siteDungeons.isParticipant(p))) {
-            p.sendMessage("§e请先结束当前战斗或副本，再乘马车前往主城。");
-            return false;
-        }
-        if (p.isInsideVehicle()) p.leaveVehicle();
+    Location villageCarriageArrival() {
         Location dest = null;
         try {
             var ess = (Essentials) Bukkit.getPluginManager().getPlugin("Essentials");
@@ -1162,6 +1156,16 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             World w = Bukkit.getWorld("world");
             if (w != null) dest = new Location(w, -543.5, 67.0, -439.5, 0f, 0f);
         }
+        return dest;
+    }
+    boolean expressTravelToVillage(Player p) {
+        if (p == null || !p.isOnline() || isObserver(p)) return false;
+        if (isDowned(p) || dungeonParticipant(p) || pvpParticipant(p) || (siteDungeons != null && siteDungeons.isParticipant(p))) {
+            p.sendMessage("§e请先结束当前战斗或副本，再乘马车前往主城。");
+            return false;
+        }
+        if (p.isInsideVehicle()) p.leaveVehicle();
+        Location dest = villageCarriageArrival();
         if (dest == null || dest.getWorld() == null) {
             p.sendMessage("§e主城坐标暂未就绪，请稍后再试。");
             return false;
@@ -1348,9 +1352,9 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     ProtectionArea pvpProtectionArea(Location at) { return pvpArena.protectionArea(at); }
     boolean deniesArenaEdit(Block block) { return arenaBuilt && inBuild(block.getLocation()); }
     void guildMobDefeated(Player player, org.bukkit.entity.EntityType type) { if (guild != null) guild.onDungeonMobDefeated(player, type); }
-    void guildFloorCleared(Player player, int floor, int partySize) {
-        if(partySize>=2&&skillAssessments!=null)skillAssessments.proof(player,"party_clear","trial_floor:"+floor+":"+System.currentTimeMillis());
-        if (guild != null) guild.onDungeonFloorCleared(player, floor, partySize);
+    void guildFloorCleared(Player player, int floor, java.util.List<Player> team, long companionHit, String run) {
+        if(team.size()>=2&&skillAssessments!=null)skillAssessments.proof(player,"party_clear","trial_floor:"+run+":"+floor);
+        if (guild != null) guild.onDungeonFloorCleared(player, floor, team, companionHit, run);
         if (dailyBoard != null) dailyBoard.onFloorCleared(player, floor);
         if (worldLife != null && worldLife.story() != null) worldLife.story().refreshNow(player);
     }
@@ -1739,7 +1743,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                 if (!communication.compact(player)) {
                     if (human) {
                         player.playSound(player.getLocation(), Sound.BLOCK_NOTE_BLOCK_CHIME, 0.8f, 1.15f);
-                        player.sendMessage(ChatColor.GOLD + "✦ 欢迎来到千灯纪！右侧栏与脚下光粒会一直为你引路，系统也会在安全地面为你唤醒专属引导妖精伙伴。");
+                        player.sendMessage(ChatColor.GOLD + "✦ 欢迎来到千灯纪！右侧栏与脚下光粒会一直为你引路，系统也会在安全地面为你唤醒专属伙伴伙伴。");
                         player.sendMessage(ChatColor.AQUA + "营地引路人「阿晴」可打开入门指南。手持指南针右键，在主线页领新兵装备或乘免费马车；潜行右键打开施法轮盘。");
                         player.sendMessage(net.kyori.adventure.text.Component.text(" [打开冒险大厅] ", net.kyori.adventure.text.format.NamedTextColor.GOLD)
                                 .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/mycli menu"))
@@ -2514,7 +2518,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             }
             case "combat", "战斗" -> {
                 p.sendMessage(ChatColor.GOLD + "【战斗与冒险】选职业 /mycli profession list，公会委托 /mycli guild board，试炼塔 /mycli goto arena，艾恩葛朗特 /warp aincrad（首层副本入口 -315,67,-5）。");
-                p.sendMessage(ChatColor.GRAY + "专属引导伙伴开启护卫后会自动配合作战并切换武器/法术；血量低时及时使用 /mycli cast selfheal 或食物。");
+                p.sendMessage(ChatColor.GRAY + "专属伙伴开启护卫后会自动配合作战并切换武器/法术；血量低时及时使用 /mycli cast selfheal 或食物。");
             }
             case "team", "队友" -> {
                 p.sendMessage(ChatColor.AQUA + "【结伴】先 /mycli guild party status 看真实成员或邀请。发起者 create，再 invite <在线名字>，对方本人 accept；聊天答应不会自动入队。");
@@ -2976,6 +2980,25 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             Material.ROTTEN_FLESH, Material.SPIDER_EYE, Material.POISONOUS_POTATO,
             Material.PUFFERFISH, Material.CHICKEN, Material.SUSPICIOUS_STEW);
 
+    /** A read-only hint for WorldVariety. Never enumerate private or user warps. */
+    public Map<String,Object> publicPatrolApproach(Location destination) {
+        if (!Bukkit.isPrimaryThread() || !isEnabled() || destination==null || destination.getWorld()==null)
+            return Map.of();
+        double best = Double.POSITIVE_INFINITY;
+        Map<String,Object> answer = Map.of();
+        for (PublicPlace place : PUBLIC_PLACES) {
+            Location landing=publicWarp(place.id());
+            if (landing==null || landing.getWorld()!=destination.getWorld()) continue;
+            double distance=Math.hypot(landing.getX()-destination.getX(),landing.getZ()-destination.getZ());
+            if (!Double.isFinite(distance) || distance>=best) continue;
+            best=distance;
+            answer=Map.of("id",place.id(),"title",ChatColor.stripColor(place.title()),
+                    "worldKey",landing.getWorld().getKey().toString(),"x",landing.getBlockX(),
+                    "y",landing.getBlockY(),"z",landing.getBlockZ());
+        }
+        return answer;
+    }
+
     private List<PublicPlace> availablePublicPlaces() {
         var places = new ArrayList<PublicPlace>();
         for (PublicPlace place : PUBLIC_PLACES) {
@@ -2989,6 +3012,10 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
 
     private Location publicWarp(String id) {
         if (id.equals("guild")) return guildHall.destination();
+        if (StoryContact.CAMP.equals(id)) {
+            var story = worldLife == null ? null : worldLife.story();
+            return story == null ? null : story.campArrival();
+        }
         Essentials essentials = essentials();
         if (essentials == null) return null;
         try {
@@ -4771,6 +4798,8 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         }
         if (bypassBlockProtection(event.getPlayer(), event.getBlock().getLocation())) return;
         Block block = event.getBlock();
+        // Never call breakNaturally before the dungeon damage guard sees a protected cell.
+        if (dungeonBuildPolicy != null && DungeonBuildPolicy.fixedArena(dungeonBuildPolicy.domain(block.getLocation()))) return;
         if (event.getPlayer().getGameMode() != GameMode.SURVIVAL
                 || !inVillage(block.getLocation()) || !VILLAGE_WEEDS.contains(block.getType())) return;
         if (guildStorage.deniesEdit(event.getPlayer(), block)) {

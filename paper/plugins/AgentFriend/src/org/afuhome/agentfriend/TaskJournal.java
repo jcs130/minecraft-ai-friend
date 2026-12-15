@@ -48,6 +48,8 @@ final class TaskJournal implements Listener {
         if (withOffers) {
             for (JsonObject result : plugin.lifeGuild().completionHistory(p)) addHistory(rows, "contract_history", result,
                     text(result, "state", "").equals("completed") ? "/mycli arena stash list" : "/mycli life status");
+            for (JsonObject result : GuildContractRuns.history(plugin.getConfig(), p.getUniqueId()))
+                addHistory(rows, "contract_history", result, "/mycli journal history");
             for (JsonObject result : plugin.taskMarket().journalHistory(p)) addHistory(rows, "contract_history", result,
                     "/mycli tasks info " + result.get("id").getAsString());
         }
@@ -159,7 +161,7 @@ final class TaskJournal implements Listener {
         List<String> args = new ArrayList<>(Arrays.stream(raw).filter(s -> !s.equals("--json")).toList());
         if (!args.isEmpty() && args.getFirst().equalsIgnoreCase("tasks")) args.remove(1);
         if (Arrays.stream(raw).anyMatch(s -> s.equals("--help") || s.equals("-h"))) {
-            p.sendMessage("/mycli journal [mine|ready|available|history|story|all|guild|skills] [页码] [--json]；journal menu；journal submit <itemId>。查询不接单、不领奖。");
+            p.sendMessage("/mycli journal [mine|ready|available|history|story|all|guild|skills] [页码] [--json]；journal menu；提交请用当前条目的 journalSubmitCommand。查询不接单、不领奖。");
             return;
         }
         if (args.size() == 3 && args.get(1).equalsIgnoreCase("submit")) {
@@ -224,7 +226,7 @@ final class TaskJournal implements Listener {
     }
     private static String shortText(String text) { return text.length() > 180 ? text.substring(0, 180) + "…" : text; }
     private void submit(Player p, String id) {
-        JsonObject row = rows(p, false).stream().filter(r -> r.get("itemId").getAsString().equals(id)).findFirst().orElse(null);
+        JsonObject row = rows(p, false).stream().filter(r -> TaskJournalModel.submitKey(r).equals(id)).findFirst().orElse(null);
         if (row == null || !row.has("submitCommand") || !TaskJournalModel.ready(row)
                 || Boolean.TRUE.equals(DurableConfigStore.audit(plugin).get("commitUnknown"))) {
             plugin.communication().error(p, "TASK_NOT_SUBMITTABLE", "当前没有可提交的本人事项；先查询任务中心，不重放旧领取。", false, "/mycli journal");
@@ -255,7 +257,7 @@ final class TaskJournal implements Listener {
         Inventory inventory = Bukkit.createInventory(null, 27, "任务中心");
         List<String> ids = new ArrayList<>(); int slot = 0;
         for (JsonElement value : out.getAsJsonArray("items")) {
-            JsonObject row = value.getAsJsonObject(); ids.add(row.get("itemId").getAsString());
+            JsonObject row = value.getAsJsonObject(); ids.add(TaskJournalModel.submitKey(row));
             boolean submit = TaskJournalModel.ready(row) && row.has("submitCommand");
             inventory.setItem(slot++, icon(submit ? Material.EMERALD : Material.BOOK,
                     text(row, "title", "任务"), localized(row), shortText(text(row, "nextAction", "")),
@@ -282,7 +284,7 @@ final class TaskJournal implements Listener {
             if (!p.isOnline()) return;
             if (slot < menu.ids().size()) {
                 String id = menu.ids().get(slot);
-                JsonObject row = rows(p).stream().filter(r -> r.get("itemId").getAsString().equals(id)).findFirst().orElse(null);
+                JsonObject row = rows(p).stream().filter(r -> TaskJournalModel.submitKey(r).equals(id)).findFirst().orElse(null);
                 if (row != null && row.has("submitCommand") && TaskJournalModel.ready(row)) submit(p, id);
                 else command(p, new String[]{"journal", menu.filter(), Integer.toString(menu.page())});
             } else if (slot == 22 && plugin.worldLife() != null && plugin.worldLife().story() != null) plugin.worldLife().story().openJournal(p);

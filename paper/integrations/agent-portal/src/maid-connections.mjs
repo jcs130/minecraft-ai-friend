@@ -1,3 +1,4 @@
+import { companionIdOf } from './companion-identity.mjs';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { digest } from './store.mjs';
 
@@ -13,12 +14,12 @@ export function validateMaidConnections(settings, publicOrigin) {
   }
   for (const row of settings.bindings) {
     if (!row || typeof row.ownerId !== 'string' || !uuid.test(row.ownerId)
-        || typeof row.maidId !== 'string' || !uuid.test(row.maidId) || typeof row.name !== 'string'
+        || !companionIdOf(row) || row.ownerId === companionIdOf(row) || typeof row.name !== 'string'
         || !row.name.trim() || row.name.length > 64 || /[\u0000-\u001f\u007f]/.test(row.name)) {
       throw new Error('Invalid registered maid binding');
     }
   }
-  if (new Set(settings.bindings.map(row => row.maidId)).size !== settings.bindings.length) {
+  if (new Set(settings.bindings.map(row => companionIdOf(row))).size !== settings.bindings.length) {
     throw new Error('Duplicate registered maid binding');
   }
   if (settings.enabled) {
@@ -37,7 +38,10 @@ export class MaidConnections {
     this.origin = config.publicOrigin;
     this.store = store;
     this.now = now;
-    this.bindings = new Map(this.config.bindings.map(row => [row.maidId, row]));
+    this.bindings = new Map(this.config.bindings.map(row => {
+      const companionId = companionIdOf(row);
+      return [companionId, { ...row, companionId }];
+    }));
     store.db.exec(`CREATE TABLE IF NOT EXISTS maid_connections(
       id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, confirmation TEXT NOT NULL,
       owner_id TEXT REFERENCES owners(id) ON DELETE CASCADE,
@@ -89,7 +93,7 @@ export class MaidConnections {
 
   preview(id, owner) {
     const request = this.pending(id);
-    return { expiresAt: request.expires_at, maids: this.available(owner.id).map(row => ({ id: row.maidId, name: row.name })) };
+    return { expiresAt: request.expires_at, maids: this.available(owner.id).map(row => ({ id: row.companionId, name: row.name })) };
   }
 
   approve(id, { owner, session }, body) {
@@ -104,14 +108,15 @@ export class MaidConnections {
           || !timingSafeEqual(Buffer.from(body.confirmationCode), Buffer.from(row.confirmation))) {
         throw fail(403, 'CONFIRMATION_MISMATCH', '请输入桌面插件显示的连接码');
       }
-      const maid = this.available(owner.id).find(choice => choice.maidId === body.maidId);
-      if (!maid) throw fail(404, 'MAID_NOT_OWNED', '请选择自己已登记的女仆');
+      const idOfBody = companionIdOf(body);
+      const maid = idOfBody && this.available(owner.id).find(choice => choice.companionId === idOfBody);
+      if (!maid) throw fail(404, 'MAID_NOT_OWNED', '请选择自己已登记的伙伴');
       const ownership = db.prepare('SELECT created_at FROM ownerships WHERE owner_id=? AND agent_uuid=?')
         .get(owner.id, maid.ownerId);
       const expiresAt = Math.min(current.expires_at, now + grantLifetime);
       db.prepare(`UPDATE maid_connections SET owner_id=?, session_hash=?, owner_uuid=?, maid_uuid=?,
         ownership_created_at=?, expires_at=?, confirmation='' WHERE id=?`)
-        .run(owner.id, session.id_hash, maid.ownerId, maid.maidId, ownership.created_at, expiresAt, id);
+        .run(owner.id, session.id_hash, maid.ownerId, maid.companionId, ownership.created_at, expiresAt, id);
       this.store.audit(owner.id, 'maid.connection.approved', id);
       return { name: maid.name, expiresAt };
     });
@@ -119,7 +124,7 @@ export class MaidConnections {
 
   check(authorization) {
     const token = /^Bearer (mdw_[A-Za-z0-9_-]{43})$/.exec(authorization || '')?.[1];
-    const expired = () => fail(401, 'MAID_CONNECTION_DENIED', '女仆连接凭据无效或已失效');
+    const expired = () => fail(401, 'MAID_CONNECTION_DENIED', '伙伴连接凭据无效或已失效');
     if (!token) throw expired();
     const now = this.now();
     const { db } = this.store;
@@ -141,7 +146,7 @@ export class MaidConnections {
     const connections = this.store.db.prepare(`SELECT id, maid_uuid, expires_at FROM maid_connections
       WHERE owner_id=? AND expires_at>? ORDER BY expires_at DESC`).all(owner.id, this.now());
     return { connections: connections.map(row => ({
-      id: row.id, name: this.bindings.get(row.maid_uuid)?.name || '女仆', expiresAt: row.expires_at,
+      id: row.id, name: this.bindings.get(row.maid_uuid)?.name || '伙伴', expiresAt: row.expires_at,
     })) };
   }
 
@@ -155,11 +160,15 @@ export class MaidConnections {
   }
 }
 
-const route = '/api/v1/maid-connect';
+const legacy = '/api/v1/maid-connect';
+const current = '/api/v1/companion-connect';
 
 export async function maidConnectionRoute({ req, res, pathname, connections, browserAuth, csrf, jsonBody, respond, rate, address }) {
+  // Both paths share the same grants, rate keys, browser checks and revocation.
+  const neutral = pathname === current || pathname.startsWith(current + '/');
+  const route = neutral ? current : legacy;
   if (pathname !== route && !pathname.startsWith(route + '/')) return false;
-  if (!connections.config.enabled) throw fail(404, 'NOT_FOUND', '女仆官网连接暂未开放');
+  if (!connections.config.enabled) throw fail(404, 'NOT_FOUND', '伙伴官网连接暂未开放');
   if (!req.portalOrigin.secure || req.portalOrigin.origin !== connections.origin) {
     throw fail(403, 'MAID_CONNECT_HTTPS_REQUIRED', '请使用千灯纪官网的 HTTPS 连接页');
   }
@@ -176,7 +185,10 @@ export async function maidConnectionRoute({ req, res, pathname, connections, bro
       respond(res, 201, connections.start(await jsonBody(req, 1024)));
     } else {
       const checked = connections.check(req.headers.authorization);
-      respond(res, checked.status, checked.data);
+      if (neutral && checked.data.state === 'approved') {
+        const { maidId, ...rest } = checked.data;
+        respond(res, checked.status, { ...rest, companionId: maidId });
+      } else respond(res, checked.status, checked.data);
     }
     return true;
   }
@@ -186,7 +198,9 @@ export async function maidConnectionRoute({ req, res, pathname, connections, bro
   if (req.method === 'GET' && !tail) {
     respond(res, 200, connections.list(context.owner));
   } else if (req.method === 'GET' && match && uuid.test(match[1])) {
-    respond(res, 200, connections.preview(match[1], context.owner));
+    const preview = connections.preview(match[1], context.owner);
+    respond(res, 200, neutral ? { expiresAt: preview.expiresAt, companions: preview.maids.map(
+      row => ({ companionId: row.id, name: row.name })) } : preview);
   } else if ((req.method === 'POST' && match && uuid.test(match[1]))
            || (req.method === 'DELETE' && revoke && uuid.test(revoke[1]))) {
     if (req.headers.origin !== connections.origin) throw fail(403, 'INVALID_ORIGIN', '请从千灯纪官网确认授权');
@@ -200,7 +214,7 @@ export async function maidConnectionRoute({ req, res, pathname, connections, bro
       respond(res, 200, connections.revoke(revoke[1], context.owner));
     }
   } else {
-    throw fail(404, 'NOT_FOUND', '未找到女仆连接操作');
+    throw fail(404, 'NOT_FOUND', '未找到伙伴连接操作');
   }
   return true;
 }

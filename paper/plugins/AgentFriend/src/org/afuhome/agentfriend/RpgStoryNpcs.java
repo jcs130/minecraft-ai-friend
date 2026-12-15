@@ -100,7 +100,7 @@ final class RpgStoryNpcs implements Listener {
     }
     JsonObject view(String id){var n=content.npc(id);if(n==null)return null;var out=new JsonObject();out.addProperty("id",n.id());out.addProperty("name",n.name());out.addProperty("role",n.role());
         var e=entity(id);var at=target(id);out.addProperty("loaded",e!=null);out.addProperty("positionSource",retired?"story_site":e==null?"registered_spawn":"live_entity");
-        if(at!=null){out.addProperty("world",at.getWorld().getKey().toString());out.addProperty("x",at.getX());out.addProperty("y",at.getY());out.addProperty("z",at.getZ());}
+        if(at!=null){out.addProperty("world",at.getWorld().getKey().toString());out.addProperty("worldKey",at.getWorld().getKey().toString());out.addProperty("x",at.getX());out.addProperty("y",at.getY());out.addProperty("z",at.getZ());}
         out.addProperty("talkRange",8);
         out.addProperty("nextAction",retired?"到剧情地点8格内，用旅途手记选择话题。":e==null?"这是登记位置；走近后重查，实体仍缺失请联系服主，不要挖掘寻找。":"走到人物8格内选择话题交谈。");
         out.addProperty("nextCommand",retired||e!=null?"/mycli world story talk "+id:"/mycli world story info "+id);

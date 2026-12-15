@@ -1,0 +1,90 @@
+--- a/NativeMaidCompanionSupport.java
++++ b/NativeMaidCompanionSupport.java
+@@ -71,3 +71,48 @@
+-    boolean rescuing(EntityMaid maid){return maid.getUUID().equals(rescuing);}
+-    boolean rescueEligible(EntityMaid maid,Player owner){return eligible(maid,owner)&&maid.getHealth()>0
+-        && (automaticTask(maid)||maid.getTask().getUid().toString().equals(MaidCompanionActions.IDLE));}
++    // Guidance, dialogue, native combat and a trial rescue have independent authority.
++    // A personal guide keeps its existing ResidentCombat executor. It may only
++    // approach a casualty confirmed by the arena on this tick. No second brain,
++    // weapon swap, party seat, spawn, teleport, animation or extra reward.
++    private final Map<UUID,Integer> guideRescues = new java.util.HashMap<>();
++
++    boolean rescuing(EntityMaid maid) {
++        return maid.getUUID().equals(rescuing) || Bukkit.getCurrentTick() - guideRescues.getOrDefault(
++                maid.getUUID(), Bukkit.getCurrentTick() - 100) < 25;
++    }
++
++    private static boolean rescueTask(EntityMaid maid) {
++        String task = maid.getTask().getUid().toString();
++        if (MaidCompanionActions.IDLE.equals(task) || automaticTask(maid)) return true;
++        // Only the exact attack task delegated by ResidentCombat from an idle
++        // body. A hand-selected job, even on a guide, cannot be interrupted.
++        var data = maid.getPersistentData();
++        return maid.getTask() instanceof IAttackTask
++                && MaidCompanionActions.IDLE.equals(data.getString("tlm_resident_combat_task"))
++                && task.equals(data.getString("tlm_resident_combat_task_applied"));
++    }
++
++    boolean rescueEligible(EntityMaid maid, Player owner) {
++        return eligible(maid, owner) && maid.getHealth() > 0 && rescueTask(maid);
++    }
++
++    private void observeGuide(EntityMaid maid) {
++        UUID id = maid.getUUID();
++        guideRescues.remove(id);
++        Player player = owner(maid);
++        if (!plugin.trialPartner(player,maid) || !rescueEligible(maid,player)) return;
++        Location down = rescueTarget(maid,player);
++        if (down == null || down.getWorld() != player.getWorld()) return;
++        if (guideRescues.size() >= 32)
++            guideRescues.entrySet().removeIf(e -> Bukkit.getCurrentTick() - e.getValue() >= 25);
++        guideRescues.put(id,Bukkit.getCurrentTick());
++        // Never compete with a running native job. Nearby bodies can channel a
++        // rescue in place while the native guard finishes combat.
++        if (!MaidCompanionActions.IDLE.equals(maid.getTask().getUid().toString())) return;
++        if (maid.getBukkitEntity().getLocation().distanceSquared(down) > 6.25) {
++            net.minecraft.world.entity.ai.behavior.BehaviorUtils.setWalkAndLookTargetMemories(maid,
++                new net.minecraft.core.BlockPos(down.getBlockX(),down.getBlockY(),down.getBlockZ()),.55F,2);
++        } else {
++            maid.getNavigation().stop();
++            maid.getBrain().eraseMemory(MemoryModuleType.WALK_TARGET);
++        }
++    }
++
+@@ -104 +149 @@
+-                notified.sendActionBar(net.kyori.adventure.text.Component.text("引导伙伴受到保护，玩家无法伤害"));
++                notified.sendActionBar(net.kyori.adventure.text.Component.text("伙伴受到保护，玩家无法伤害"));
+@@ -139 +184,3 @@
+-            if(!Bukkit.isPrimaryThread() || trialDamage==null || !body.isInvulnerable()
++            // Personal guides can be protected by event handlers without the NBT
++            // invulnerable flag. Let AgentFriend verify the registered body and room.
++            if(!Bukkit.isPrimaryThread() || trialDamage==null
+@@ -141 +188 @@
+-                    || !authoredMob(mob) || !plugin.sharedDialogueEnabled(body))return;
++                    || !authoredMob(mob))return;
+@@ -143 +190 @@
+-            if(partner==null)return;
++            if(!plugin.trialPartner(partner,body))return;
+@@ -350,2 +397,4 @@
+-        if(plugin.nativeExclusive(maid.getUUID())&&!plugin.nativeGuard(maid.getUUID()))return;
+-        if (!plugin.sharedDialogueEnabled(maid)) return;
++        if (!plugin.sharedDialogueEnabled(maid) || plugin.nativeExclusive(maid.getUUID()) && !plugin.nativeGuard(maid.getUUID())) {
++            observeGuide(maid);
++            return;
++        }
+@@ -538 +587 @@
+-            case "rpg_staff_required" -> "先把真正的 Vortex 学徒法杖放进女仆可用背包槽或主手。";
++            case "rpg_staff_required" -> "先把真正的 Vortex 学徒法杖放进伙伴可用背包槽或主手。";
+@@ -541 +590 @@
+-            case "rpg_mana_low" -> "女仆的魔力不足，等她恢复。";
++            case "rpg_mana_low" -> "伙伴的魔力不足，等她恢复。";
+@@ -545 +594 @@
+-            case "rpg_guard_unavailable", "paused_by_owner_or_world" -> "先结束驻守或手动工作，让女仆在同维度随行。倒地、救援与休整时暂停施法。";
++            case "rpg_guard_unavailable", "paused_by_owner_or_world" -> "先结束驻守或手动工作，让伙伴在同维度随行。倒地、救援与休整时暂停施法。";
+@@ -548 +597 @@
+-        result.addProperty("nextStep", "/qdmaid context " + maid.getUUID() + " 查看 companion.rpg 后再决定。");
++        result.addProperty("nextStep", "/qdcompanion context " + maid.getUUID() + " 查看 companion.rpg 后再决定。");
+@@ -723 +772 @@
+-            : "请把可用近战武器、带弹药的弓弩或 Vortex 学徒法杖放入女仆已解锁的背包槽。先查 inventory；武器可由护卫自动换上。");
++            : "请把可用近战武器、带弹药的弓弩或 Vortex 学徒法杖放入伙伴已解锁的背包槽。先查 inventory；武器可由护卫自动换上。");

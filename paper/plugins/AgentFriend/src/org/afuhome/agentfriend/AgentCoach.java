@@ -198,6 +198,7 @@ final class AgentCoach implements Listener {
 
     @EventHandler public void onQuit(PlayerQuitEvent event) {
         sessions.remove(event.getPlayer().getUniqueId());
+        lastDeathLocations.remove(event.getPlayer().getUniqueId());
         onboarding.forget(event.getPlayer());
     }
     void guide(Player p, boolean full) { onboarding.guide(p, full); }
@@ -214,7 +215,7 @@ final class AgentCoach implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR) public void onDeath(PlayerDeathEvent event) {
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) public void onDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
         if (!plugin.isObserver(player) && player.getLocation().getWorld() != null) {
             lastDeathLocations.put(player.getUniqueId(), player.getLocation().clone());
@@ -246,16 +247,12 @@ final class AgentCoach implements Listener {
                     || !deathLoc.getWorld().equals(at.getWorld())
                     || deathLoc.distanceSquared(at) > 120.0 * 120.0);
             if (farFromCity || farFromDeath) {
-                String where = bedOrAnchor ? "重生点" : "千灯新村营地";
-                String deathNote = "";
-                if (deathLoc != null && deathLoc.getWorld() != null) {
-                    int dist = deathLoc.getWorld().equals(at.getWorld()) ? (int) Math.round(deathLoc.distance(at)) : -1;
-                    deathNote = dist > 0
-                            ? "（距阵亡点约 " + dist + " 格，背包与装备已保留）"
-                            : "（跨世界阵亡，背包与装备已保留）";
-                }
-                player.sendMessage("§e[回城指引] 你已在" + where + "重生" + deathNote
-                        + "。快速返回：千灯主城 /mycli goto village、试炼塔 /mycli goto arena、归乡 /mycli cast home，或使用广场公共传送牌。");
+                // Death drops are determined by the final death event, not the respawn world.
+                if (player.isDead()) return;
+                Integer distance = deathLoc == null || deathLoc.getWorld() == null ? null
+                        : deathLoc.getWorld().equals(at.getWorld()) ? (int)Math.round(deathLoc.distance(at)) : -1;
+                player.sendMessage("§e[回城指引] " + DeathNotice.route(bedOrAnchor, distance)
+                        + " 快速返回可用 /mycli goto village 前往主城，/mycli goto arena 前往试炼塔，或使用公共传送牌。");
             }
         }, 20L);
     }

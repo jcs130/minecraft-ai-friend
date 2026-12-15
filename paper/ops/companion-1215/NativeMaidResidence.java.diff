@@ -1,0 +1,8 @@
+--- a/NativeMaidResidence.java
++++ b/NativeMaidResidence.java
+@@ -627 +627 @@
+-            out.addProperty("nextStep", "正在按原 UUID 重查最后确认的区块。未加载时不会判定死亡；可用 /qdmaid recall 主动召回。");
++            out.addProperty("nextStep", "正在按原 UUID 重查最后确认的区块。未加载时不会判定死亡；可用 /qdcompanion recall 主动召回。");
+@@ -629 +629 @@
+-            out.addProperty("nextStep", "你的伙伴会自动寻找附近安全落点，支持跨维度和副本。也可用 /qdmaid recall 主动召回。");
++            out.addProperty("nextStep", "你的伙伴会自动寻找附近安全落点，支持跨维度和副本。也可用 /qdcompanion recall 主动召回。");

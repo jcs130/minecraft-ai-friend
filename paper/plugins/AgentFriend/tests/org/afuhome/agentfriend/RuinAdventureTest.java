@@ -294,7 +294,32 @@ public final class RuinAdventureTest {
         reject(() -> RuinAdventure.restore(site, 0, 1, site, false, "", false, tooMany));
     }
 
+    private static void workingInstallations() {
+        var a=RuinAdventure.create("deep_mineworks").installed(true);
+        check(a.needsCart(), "physical cart required");
+        check(!a.tick(List.of(pos(5,3))) && !a.defeat("CAVE_SPIDER", false), "standing cannot replace rail travel");
+        check(a.step().contains("已清蜘蛛"),"death before arrival retained");
+        check(a.arrived() && !a.arrived() && !a.needsCart(), "one terminal arrival");
+        equal(Boon.REVEAL,a.boon(1));
+        equal(Boon.NONE,a.boon(2));
+        a.beginAttempt();
+        check(!a.arrived() && !a.needsCart() && !a.won(),"cart alone gives no benefit");
+        check(!a.defeat("SPIDER",false) && a.defeat("CAVE_SPIDER",false),"only the matching mob counts");
+        a.beginAttempt();
+        check(a.needsCart() && !a.won(),"replacement attempt requires new evidence");
+        check(!RuinAdventure.create("deep_mineworks").arrived(),"legacy gallery cannot claim physical evidence");
+        for(String option:List.of("seal","escort","direct")){
+            var ballot=RuinAdventure.create("sunken_dynasty").installed(true);
+            if(!option.equals("direct"))equal("recorded",ballot.vote(A,option));
+            ballot.lock(PARTY);
+            var restored=restart(ballot,1).installed(true);
+            equal(option,restored.route());
+            check(restored.procession().contains(option.equals("seal")?"北门":"东门"),"route survives original checkpoint");
+        }
+    }
+
     public static void main(String[] args) {
+        workingInstallations();
         trials();
         ballot();
         bridge("escort");

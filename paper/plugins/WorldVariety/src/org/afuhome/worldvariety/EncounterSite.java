@@ -58,15 +58,42 @@ final class EncounterSite {
         return logger instanceof CoreProtect core && core.isEnabled() ? core.getAPI() : null;
     }
 
-    /** One bounded async placement lookup. Do not inspect, print or cache player data. */
-    static boolean noPlacements(CoreProtectAPI history, Location c) {
-        if (history == null || !history.isEnabled()) return false;
+    // Ignore only documented environmental sources strictly below the
+    // 24-block safety envelope. Unknown, null, player or machinery always deny.
+    private static final Set<String> UNDERGROUND = Set.of(
+            "#water", "#lava", "#gravity", "#amethyst", "#vine", "#enderman");
+    static boolean incidental(String source, int action, int block, int floor) {
+        return action == 1 && source != null && UNDERGROUND.contains(source)
+                && (long)block < (long)floor - 24;
+    }
+
+    /** Bounded async query. Never retain or log player identity or returned rows. */
+    static String placements(CoreProtectAPI history, Location c) {
+        if (history == null || !history.isEnabled()) return "history_unavailable";
         var rows = history.performPartialLookup(Integer.MAX_VALUE, null, null, null, null,
-                new ArrayList<>(List.of(1)), 24, c, 0, 1);
-        return rows != null && rows.isEmpty() && history.isEnabled();
+                new ArrayList<>(List.of(1)), 24, c, 0, 513);
+        if (rows == null || !history.isEnabled()) return "history_unavailable";
+        if (rows.size()>512) return "history_limit";
+        for (var raw : rows) {
+            var row = history.parseResult(raw);
+            if (row == null || !incidental(row.getPlayer(),row.getActionId(),row.getY(),c.getBlockY()))
+                return "block_history";
+        }
+        return CLEAR;
     }
 
     static String chunks(Location center) {
+        String status = generated(center);
+        if (!CLEAR.equals(status)) return status;
+        World w = center.getWorld();
+        int x = center.getBlockX(), z = center.getBlockZ();
+        for (int cx=(x-RADIUS)>>4; cx<=(x+RADIUS)>>4; cx++)
+            for (int cz=(z-RADIUS)>>4; cz<=(z+RADIUS)>>4; cz++)
+                if (!w.isChunkLoaded(cx, cz)) return "unloaded";
+        return CLEAR;
+    }
+
+    static String generated(Location center) {
         World w = center.getWorld();
         int x = center.getBlockX(), y = center.getBlockY(), z = center.getBlockZ();
         if (w == null || y-BELOW < w.getMinHeight() || y+ABOVE >= w.getMaxHeight()) return "bounds";
@@ -74,9 +101,6 @@ final class EncounterSite {
         for (int cx=(x-19)>>4; cx<=(x+19)>>4; cx++)
             for (int cz=(z-19)>>4; cz<=(z+19)>>4; cz++)
                 if (!w.isChunkGenerated(cx, cz)) return "ungenerated";
-        for (int cx=(x-RADIUS)>>4; cx<=(x+RADIUS)>>4; cx++)
-            for (int cz=(z-RADIUS)>>4; cz<=(z+RADIUS)>>4; cz++)
-                if (!w.isChunkLoaded(cx, cz)) return "unloaded";
         return CLEAR;
     }
 

@@ -258,6 +258,26 @@ public class ExamCompletionProbe {
    Map<String,Object> data=new LinkedHashMap<>(Map.of("id","synthetic_crypt","reason","time_limit","rewardStatus","daily_limit"));Manager.outcomeGuidance(data);check(data.get("nextAction")!=null&&!data.get("nextAction").toString().contains("本场已通关"));
   });
   for(String reward:List.of("ready","claimed"))test("existing reward guidance preserved "+reward,()->{Map<String,Object> data=new HashMap<>(Map.of("id","synthetic_crypt","rewardStatus",reward));Manager.outcomeGuidance(data);check(data.get("nextCommands").equals(reward.equals("ready")?List.of("/mycli dungeon claim synthetic_crypt"):List.of("/mycli arena rewards","/mycli arena stash")));});
+  for (String name : List.of("undead_crypt","creeping_crypt","illager_camp")) {
+    for (String status : List.of("ready","claimed","daily_limit","missing_participation","previous_reward_pending")) {
+      test("personal reward source "+name+" "+status,()->{
+        Map<String,Object> data=new HashMap<>(Map.of("id",name,"reason","completed","rewardStatus",status));
+        Manager.outcomeGuidance(data);
+        String next=data.get("nextAction").toString();
+        check(!next.contains("掉落")&&!next.contains("外哨")&&!next.contains("现场开箱"));
+        if(status.equals("ready")||status.equals("claimed"))check(data.get("rewardDelivery").equals("personal_stash"));
+        if(status.equals("ready"))check(data.get("nextCommands").equals(List.of("/mycli dungeon claim "+name)));
+        if(status.equals("claimed"))check(!next.contains("再领取")&&data.get("nextCommands").equals(List.of("/mycli arena rewards","/mycli arena stash")));
+      });
+    }
+  }
+  for(String delivery:List.of("on_site_chest","on_site_drop","unknown"))test("field delivery "+delivery,()->{
+    Map<String,Object> data=new HashMap<>(Map.of("id","undead_crypt","reason","completed","rewardStatus","issued_on_site","rewardDelivery",delivery));
+    Manager.outcomeGuidance(data);
+    check(data.get("nextAction").toString().contains("开箱")==delivery.equals("on_site_chest"));
+    check(data.get("nextAction").toString().contains("掉落")==delivery.equals("on_site_drop"));
+    check(data.get("nextCommands").equals(List.of("/mycli dungeon info undead_crypt")));
+  });
   test("malformed historical site cannot become a command",()->{Map<String,Object> data=new HashMap<>(Map.of("id","bad\ncommand","rewardStatus","ready"));Manager.outcomeGuidance(data);check(data.get("nextCommands").equals(List.of("/mycli dungeon list")));});
   for(Definition definition:List.of(new Definition("contract_record",List.of("native_clear")),new Definition("contract_record",List.of("survey")),new Definition("contract_record",List.of("project")),new Definition("native_lesson",List.of("native_clear")),new Definition("flight_route",List.of("native_clear")),new Definition("support_route",List.of("native_clear")),new Definition("leap_route",List.of("native_clear"))))
   for(String event:List.of("teleport","quit","shutdown"))test(definition.primitive()+"/"+definition.proofs().getFirst()+" actual handler "+event,()->{

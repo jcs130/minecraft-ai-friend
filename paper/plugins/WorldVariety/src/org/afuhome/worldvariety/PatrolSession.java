@@ -20,6 +20,7 @@ final class PatrolSession {
     private final Set<UUID> members = new HashSet<>(), fought = new HashSet<>();
     private final Map<UUID, LivingEntity> enemies = new HashMap<>();
     private final long deadline;
+    private final PatrolRoute publicStop;
     private long nextWave, unattended;
     private int wave;
     private boolean done;
@@ -27,6 +28,7 @@ final class PatrolSession {
     PatrolSession(EncounterDefinition definition, Location center, long now) {
         this.definition = definition;
         this.center = center.clone();
+        publicStop = PatrolRoute.closest(this.center);
         var options = EncounterLead.options(definition.id());
         if (options.size()!=1) throw new IllegalArgumentException("unknown patrol");
         lead = options.getFirst();
@@ -38,12 +40,21 @@ final class PatrolSession {
                 && p.getLocation().distanceSquared(center) <= (double)radius*radius;
     }
 
+    int joinRadius() { return definition.joinRadius(); }
+
     boolean member(Player p) { return members.contains(p.getUniqueId()); }
 
+    String joinIssue(Player p) {
+        if (done || System.currentTimeMillis()>=deadline) return "expired";
+        if (member(p)) return "already_joined";
+        if (p.isDead() || p.getGameMode()!=GameMode.SURVIVAL || p.hasMetadata("NPC")) return "requires_live_player";
+        if (p.getWorld()!=center.getWorld()) return "other_world";
+        if (!near(p,definition.joinRadius())) return "outside_join_radius";
+        return null;
+    }
+
     boolean join(Player p) {
-        if (done || System.currentTimeMillis()>=deadline || !near(p,definition.joinRadius()) || p.isDead() || p.getGameMode()!=GameMode.SURVIVAL) return false;
-        members.add(p.getUniqueId());
-        return true;
+        return joinIssue(p)==null && members.add(p.getUniqueId());
     }
 
     boolean leave(Player p) { return members.remove(p.getUniqueId()); }
@@ -57,10 +68,11 @@ final class PatrolSession {
     }
 
     void announce() {
-        String line = "野外遭遇 · "+definition.name()+"  "+where()+"。到附近报名，靠近至 64 格迎战。";
+        String line = "野外遭遇 · "+definition.name()+"  "+where()+"。";
         for (var player : center.getWorld().getPlayers()) {
             if (player.getGameMode()!=GameMode.SURVIVAL || player.hasMetadata("NPC")) continue;
-            player.sendMessage(Component.text(line, NamedTextColor.YELLOW)
+            var nav=PatrolRoute.navigation(player,center,publicStop,false,joinIssue(player)==null,false);
+            player.sendMessage(Component.text(line+PatrolRoute.hint(nav)+"。"+definition.joinRadius()+" 格内报名，64 格内迎战。", NamedTextColor.YELLOW)
                     .append(Component.text(" [查看]",NamedTextColor.AQUA)
                             .clickEvent(ClickEvent.runCommand("/mycli world events status"))));
         }
@@ -83,15 +95,28 @@ final class PatrolSession {
         row.addProperty("remainingEnemies",enemies.size());
         row.addProperty("expiresAt",deadline); row.addProperty("joinRadius",definition.joinRadius());
         row.addProperty("combatRadius",64); row.addProperty("joined",member(p));
-        row.addProperty("canJoin",!member(p) && near(p,definition.joinRadius()) && !p.isDead() && p.getGameMode()==GameMode.SURVIVAL);
+        String issue=joinIssue(p);
+        row.addProperty("canJoin",issue==null);
+        if (issue!=null) row.addProperty("joinReason",issue);
+        var nav=PatrolRoute.navigation(p,center,publicStop,member(p),issue==null,present(p));
+        if ("requires_live_player".equals(issue) || "expired".equals(issue)) nav.addProperty("step","unavailable");
+        row.add("navigation",nav);
+        row.addProperty("remainingSeconds",Math.max(0L,(deadline-System.currentTimeMillis())/1000L));
+        row.addProperty("contributed",fought.contains(p.getUniqueId()));
+        row.addProperty("eligibleIfClearedNow",present(p) && fought.contains(p.getUniqueId()) && System.currentTimeMillis()<deadline && !done);
         row.addProperty("rewardRule","报名并实际造成伤害，清场时仍在 64 格内。每人面包×4、铁锭×2、绿宝石×1。");
         p.sendMessage("§6"+definition.name()+" §f"+where()+" §7"+(wave==0?"等待开战":"第 "+wave+"/2 波，余敌 "+enemies.size()));
+        p.sendMessage("§7"+PatrolRoute.hint(nav)+"。剩余 "+row.get("remainingSeconds").getAsLong()+" 秒。");
         p.sendMessage("§7"+row.get("rewardRule").getAsString());
+        if (issue!=null && !member(p)) {
+            p.sendMessage("§e在 "+definition.joinRadius()+" 格内报名，靠近至 64 格开战。");
+            return row;
+        }
         String action=member(p)?"leave":"join";
         String label=member(p)?"[退出巡逻]":"[参加巡逻]";
         p.sendMessage(Component.text("步行到 96 格内报名，靠近至 64 格开战。",NamedTextColor.YELLOW)
                 .append(Component.text(label,NamedTextColor.AQUA)
-                        .clickEvent(ClickEvent.runCommand("/mycli world events "+action))));
+                        .clickEvent(ClickEvent.runCommand("/mycli world events "+action+" "+id))));
         return row;
     }
 

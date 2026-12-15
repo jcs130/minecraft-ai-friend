@@ -35,6 +35,8 @@ final class GuideCompanionMenu {
             return message(buttons,"领一位冒险伙伴。她可以陪你找路、练技能，也能听懂附近的文字和语音。");
         }
         var guide=state.getAsJsonObject("guide");
+        var companionId=CompanionFields.bodyId(guide);
+        if(companionId==null)return message(buttons,"伙伴身份暂未核实，请稍后重新打开。");
         if(!bool(guide,"confirmed"))return message(buttons,"正在核对原伙伴的领取记录。");
         var rpg=state.has("rpg")?state.getAsJsonObject("rpg"):new JsonObject();
         String summary=guide.get("name").getAsString();
@@ -63,7 +65,7 @@ final class GuideCompanionMenu {
                     if(pageIndex>0)buttons.add(action(28,"voices:"+(pageIndex-1),"ARROW","上一页"));
                     if(start+CONTENT.length<voices.size())buttons.add(action(30,"voices:"+(pageIndex+1),"ARROW","下一页"));
                     return message(buttons,summary+" · 声音选择\n中文聊天使用中文音色；非中文声音包保留原音效，聊天不硬用日语声线读中文。");
-                }catch(Exception unavailable){return message(buttons,"靠近你的伙伴后选择声音包。也可输入 /qdmaid guide voice。");}
+                }catch(Exception unavailable){return message(buttons,"靠近你的伙伴后选择声音包。也可输入 /qdcompanion guide voice。");}
             }
             buttons.add(action(10,"recall","ENDER_PEARL","召回原伙伴"));
             if(bool(state,"loaded")){
@@ -81,8 +83,7 @@ final class GuideCompanionMenu {
             bondLore.add("点击在聊天栏回顾共同经历与协作升级指引");
             buttons.add(new Button(22,Action.GUIDE_ACTION,"bond-memory","WRITABLE_BOOK","共同经历与友情羁绊",bondLore));
             String instruction=bool(state,"loaded")?"靠近后叫她的名字或开麦即可语音对话。":"原伙伴暂未加载，可以尝试召回。";
-            String maidId=guide.get("maidId").getAsString();
-            buttons.add(button(4,Action.NONE,"LANTERN",summary,bondLine,instruction,"伙伴 UUID "+maidId));
+            buttons.add(button(4,Action.NONE,"LANTERN",summary,bondLine,instruction,"伙伴 UUID "+companionId));
             return summary+"\n"+bondLine+"\n"+instruction;
         }
         if(!bool(rpg,"available"))return message(buttons,summary+" · 正在读取职业档案。");
@@ -213,7 +214,7 @@ final class GuideCompanionMenu {
             return;
         }
         if(payload.equals("rename-help")){
-            actor.sendMessage("§b先在铁砧上给命名牌改名，再拿着它使用你的伙伴。也可输入 /qdmaid guide rename <新名字>。");
+            actor.sendMessage("§b先在铁砧上给命名牌改名，再拿着它使用你的伙伴。也可输入 /qdcompanion guide rename <新名字>。");
             return;
         }
         String[] args=payload.split(":",2);

@@ -2,7 +2,7 @@ const at = id => document.getElementById(id);
 const base = '/api/v1/desktop-devices';
 const flow = location.hash.slice(1);
 const preferred = new URLSearchParams(location.search).get('character');
-const modeLabel = {maid:'车万女仆', numen:'玩家模式（Numen）', mineflayer:'玩家模式', villager:'村民'};
+const modeLabel = {maid:'伙伴身体', numen:'玩家模式（Numen）', mineflayer:'玩家模式', villager:'村民'};
 let session, preview, busy = false;
 
 async function request(path, payload) {

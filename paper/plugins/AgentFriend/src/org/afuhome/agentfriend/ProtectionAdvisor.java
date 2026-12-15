@@ -43,10 +43,14 @@ final class ProtectionAdvisor implements Listener {
     private final Map<UUID, Long> lastQuery = new HashMap<>();
     private final Map<UUID, Notice> notices = new HashMap<>();
     private final ProtectionNotices groupedNotices = new ProtectionNotices();
-    private record Notice(String key, long at) { }
+    private final PublicStructureGuards structures;
+    private final DeniedDigSync digSync;
+    private record Notice(String key, int tick) { }
 
     ProtectionAdvisor(AgentFriendPlugin plugin) {
         this.plugin = plugin;
+        structures = new PublicStructureGuards(plugin.getLogger());
+        digSync = new DeniedDigSync(plugin);
         Bukkit.getMessenger().registerOutgoingPluginChannel(plugin, CHANNEL);
         Bukkit.getPluginManager().registerEvents(this, plugin);
     }
@@ -56,9 +60,25 @@ final class ProtectionAdvisor implements Listener {
         lastQuery.clear();
         notices.clear();
         groupedNotices.clear();
+        digSync.close();
     }
 
-    void forget(Player player) { lastQuery.remove(player.getUniqueId()); notices.remove(player.getUniqueId()); groupedNotices.forget(player.getUniqueId()); }
+    void forget(Player player) {
+        digSync.forget(player);
+        lastQuery.remove(player.getUniqueId());
+        notices.remove(player.getUniqueId());
+        groupedNotices.forget(player.getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void worldChanged(org.bukkit.event.player.PlayerChangedWorldEvent event) {
+        digSync.forget(event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void respawned(org.bukkit.event.player.PlayerRespawnEvent event) {
+        digSync.forget(event.getPlayer());
+    }
 
     void command(Player player, String[] args) {
         ProtectionQuery.Request query;
@@ -217,6 +237,7 @@ final class ProtectionAdvisor implements Listener {
         JsonArray commands = new JsonArray();
         if (reason.startsWith("unknown_")) {
             String hint = switch (reason) {
+                case "unknown_public_structure_rule" -> "公共设施规则暂时无法判定，先换到明确允许操作的地块。";
                 case "unknown_rate_limited" -> "查询太快；等待retryAfterMs后再查询，可用 protect batch 合并多个目标。";
                 case "unknown_invalid_y" -> "Y坐标越界；使用 " + at.getWorld().getMinHeight() + " 至 " + (at.getWorld().getMaxHeight() - 1) + " 的整数Y坐标重新查询。";
                 case "unknown_out_of_range" -> "目标超过16格；先步行到目标16格内再查询，不要隔空操作。";
@@ -230,6 +251,17 @@ final class ProtectionAdvisor implements Listener {
         }
         Map<String, ProtectionArea> areas = new LinkedHashMap<>();
         for (ProtectionArea area : forced) if (area != null) areas.put(area.id(), area);
+        if (reason.equals(PublicStructureGuards.REASON)) {
+            var match = structures.lookup(player, action, at);
+            if (match != null && match.box() != null) {
+                ProtectionArea guard = match.box().area(at);
+                add(areas, guard);
+                data.addProperty("policySource", "ConditionalEvents");
+                data.addProperty("ruleId", guard.id());
+                // Keep the exact inclusive rule in compact responses too.
+                data.add("ruleBounds", guard.json());
+            }
+        }
         boolean edit = List.of("break", "place", "bucket", "fertilize", "harvest", "damage", "display").contains(action);
         ProtectionArea land = plugin.lands().protectionArea(at);
         if (land != null) {
@@ -266,8 +298,11 @@ final class ProtectionAdvisor implements Listener {
         boolean tagged = List.of("pickup", "display", "inventory").contains(action)
                 && !areas.isEmpty() && areas.values().stream().noneMatch(a -> a.contains(at));
         String next;
-        if (reason.startsWith("housing_")) {
+        if (reason.equals(PublicStructureGuards.REASON)) {
+            next = "这是受保护的公共设施。停止范围内同类拆建，保留原建筑；换到范围外后先查询目标格。";
+        } else if (reason.startsWith("housing_")) {
             next = switch (reason) {
+                case "housing_outside_assigned_plot" -> "这一格在宅地外。入口也可能在边界外，请回本人地块内选格。锄地查土块，播种查上方，工程和副本须另外核准。";
                 case "housing_public_road" -> "新宅地区公共道路和设施受保护，请在已分配宅地或获准工程范围内施工。";
                 case "housing_land_permission_denied" -> "这个地块属于其他角色，请先核对主人和现有施工授权。";
                 case "housing_assignment_expired" -> "本人的新宅地分配已到期，请联系服主确认新的施工范围。";
@@ -286,7 +321,9 @@ final class ProtectionAdvisor implements Listener {
         else if (reason.equals("site_dungeon") || reason.equals("dungeon")) {
             next = plugin.siteDungeons().campRescueLatch(at.getBlock())
                     ? "黑旗林营的牢笼可救援。先用入口路牌开始清剿；清掉守卫后，面对牢笼围栏按「使用」打开牢门。"
-                    : "副本外壳和公共机关受保护。参赛队员可在开放的房间内临时搭建、使用工作台和拆除方块，重置期间请等待。野外遗迹在无人时恢复。";
+                    : plugin.dungeonBuildPolicy()!=null && DungeonBuildPolicy.fixedArena(plugin.dungeonBuildPolicy().domain(at))
+                    ? "副本全程禁止挖掘，包括墙体、地面和照明。请沿路标和通道前进，使用按钮或机关，勿在这里挖路。"
+                    : "这处野外遗迹的边界受保护。请绕行，使用已有入口。";
             commands.add(ProtectionQuery.DUNGEON_DISCOVERY_COMMAND);
             commands.add("/mycli dungeon info <ID> --verbose");
         }
@@ -355,18 +392,35 @@ final class ProtectionAdvisor implements Listener {
         if (!physicalDenial && manager.getRegion("__global__") != null) data.addProperty("globalProtection", true);
     }
 
+    private static String noticeKey(String action, String world, int x, int y, int z) {
+        return action + ":" + world + ":" + x + ":" + y + ":" + z;
+    }
+
+    private boolean alreadyReported(Player player, String key) {
+        Notice last = notices.get(player.getUniqueId());
+        return last != null && last.tick() == Bukkit.getCurrentTick() && last.key().equals(key);
+    }
+
     boolean explain(Player player, JsonObject data) {
-        String key = data.get("action").getAsString() + ":" + data.get("world").getAsString() + ":" + data.get("x") + ":" + data.get("y") + ":" + data.get("z");
-        long now = System.currentTimeMillis(); Notice last = notices.get(player.getUniqueId());
-        // MONITOR can observe the same cancelled event after a more specific
-        // guild/land handler has already explained it. Do not duplicate it.
-        if (data.get("reason").getAsString().equals("worldguard") && last != null && last.key().equals(key) && now - last.at() < 100) return false;
-        notices.put(player.getUniqueId(), new Notice(key, now));
-        if (!groupedNotices.allow(player.getUniqueId(), data, now)) return false;
-        if (!machine(player, false)) {
+        String action = data.get("action").getAsString();
+        String key = noticeKey(action, data.get("world").getAsString(), data.get("x").getAsInt(),
+                data.get("y").getAsInt(), data.get("z").getAsInt());
+        if (alreadyReported(player, key)) return false;
+        notices.put(player.getUniqueId(), new Notice(key, Bukkit.getCurrentTick()));
+        if (!data.has("sequence")) plugin.communication().stamp(player, data);
+        if (action.equals("break") || action.equals("place")) {
+            data.addProperty("cancelled", true);
+            data.addProperty("readOnly", false);
+            data.addProperty("eventId", data.get("sessionId").getAsString() + ":" + data.get("sequence").getAsLong());
+        }
+        boolean compact = machine(player, false);
+        // Human chat uses a rolling area notice. An actual agent operation always
+        // needs a cell-specific terminal even if the same rule denied its neighbour.
+        boolean show = groupedNotices.allow(player.getUniqueId(), data, System.currentTimeMillis());
+        if (show && !compact) {
             for (String line : ProtectionChat.summary(data)) player.sendMessage(line);
         }
-        return true;
+        return show || compact || player.getListeningPluginChannels().contains(CHANNEL);
     }
 
     private void detailedText(Player player, JsonObject data) {
@@ -385,29 +439,71 @@ final class ProtectionAdvisor implements Listener {
     }
 
     void denied(Player player, String action, Location at, String reason, ProtectionArea... forced) {
+        refusal(player, action, at, reason, null, forced);
+    }
+
+    private void refusal(Player player, String action, Location at, String reason, String observedEvent, ProtectionArea... forced) {
         JsonObject data = new JsonObject(); data.addProperty("schemaVersion", 1); data.addProperty("kind", "building");
         data.addProperty("action", action); data.addProperty("status", "deny"); data.addProperty("allowed", false); data.addProperty("reason", reason);
         data.addProperty("world", at.getWorld().getKey().toString());
         data.addProperty("x", at.getBlockX()); data.addProperty("y", at.getBlockY()); data.addProperty("z", at.getBlockZ());
-        plugin.lands().fields(data, at); enrich(player, data, at, forced);
+        if (observedEvent != null) data.addProperty("eventType", observedEvent);
+        if (reason.equals("event_cancelled")) {
+            data.addProperty("policyKnown", false);
+            data.addProperty("actionLabel", actionLabel(action));
+            data.addProperty("retrySameAction", false);
+            data.addProperty("nextAction","本次操作被取消，原因未确认。仅停止这一格，不据此判断整片区域。");
+        } else {
+            plugin.lands().fields(data, at);
+            enrich(player, data, at, forced);
+        }
         if (!explain(player, data)) return;
         send(player, data); chatReceipt(player, "MC_PROTECTION", data);
     }
 
-    // Includes WorldGuard-only denials (bells, extra regions). Never cancel or un-cancel an event here.
-    private void cancelled(Player p, String action, Block b) {
-        try {
-            if (!plugin.lands().stateAllows(p, action, b.getLocation())) denied(p, action, b.getLocation(), "worldguard");
-        } catch (RuntimeException | LinkageError unavailable) { /* Existing cancelling handler remains authoritative. */ }
+    // Observe the real outcome only. A generic cancellation is not evidence
+    // of WorldGuard policy, nor of any persistent exclusion zone.
+    private void cancelled(Player p, String action, Block b, String type) {
+        Location at = b.getLocation();
+        // Even a repeated attempt with a rate-limited chat notice needs its own correction.
+        var policy = plugin.dungeonBuildPolicy();
+        boolean arenaDig = "break".equals(action) && policy != null && DungeonBuildPolicy.fixedArena(policy.domain(at));
+        if (arenaDig) digSync.remember(p, at);
+        if (alreadyReported(p, noticeKey(action, at.getWorld().getKey().toString(), b.getX(), b.getY(), b.getZ()))) return;
+        boolean mutation = type.equals("BlockBreakEvent") || type.equals("BlockPlaceEvent");
+        if (mutation) {
+            var facility = structures.lookup(p, action, at);
+            if (facility != null && facility.box() != null) {
+                refusal(p, action, at, facility.reason(), type, facility.box().area(at));
+                return;
+            }
+        }
+        // Another guard may have cancelled at an earlier priority. Report our own
+        // rule only when the same cell is independently covered for this player.
+        if (arenaDig) {
+            String reason = policy.denial(p, action, at);
+            if (reason != null) {
+                refusal(p, action, at, reason, type);
+                return;
+            }
+        }
+        boolean deniedByRegion = false;
+        try { deniedByRegion = !plugin.lands().stateAllows(p, action, at); }
+        catch (RuntimeException | LinkageError unavailable) { /* report only the actual cancellation */ }
+        if (deniedByRegion) refusal(p, action, at, "worldguard", type);
+        else if ((mutation || type.equals("BlockDamageEvent")) && (machine(p, false) || p.getListeningPluginChannels().contains(CHANNEL)))
+            refusal(p, action, at, "event_cancelled", type);
     }
-    @EventHandler(priority = EventPriority.MONITOR) public void onDamage(BlockDamageEvent e) { if (e.isCancelled()) cancelled(e.getPlayer(), "break", e.getBlock()); }
-    @EventHandler(priority = EventPriority.MONITOR) public void onBreak(BlockBreakEvent e) { if (e.isCancelled()) cancelled(e.getPlayer(), "break", e.getBlock()); }
-    @EventHandler(priority = EventPriority.MONITOR) public void onPlace(BlockPlaceEvent e) { if (e.isCancelled()) cancelled(e.getPlayer(), "place", e.getBlock()); }
+    @EventHandler(priority = EventPriority.MONITOR) public void onDamage(BlockDamageEvent e) { if (e.isCancelled()) cancelled(e.getPlayer(), "break", e.getBlock(),"BlockDamageEvent"); }
+    @EventHandler(priority = EventPriority.MONITOR) public void onBreak(BlockBreakEvent e) { if (e.isCancelled()) cancelled(e.getPlayer(), "break", e.getBlock(),"BlockBreakEvent"); }
+    @EventHandler(priority = EventPriority.MONITOR) public void onPlace(BlockPlaceEvent e) { if (e.isCancelled()) cancelled(e.getPlayer(), "place", e.getBlock(),"BlockPlaceEvent"); }
     @EventHandler(priority = EventPriority.MONITOR) public void onUse(PlayerInteractEvent e) {
-        if (e.getClickedBlock() != null && e.useInteractedBlock() == org.bukkit.event.Event.Result.DENY
-                && e.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK
-                && !isReadOnlyCampGuide(e, e.getClickedBlock()))
-            cancelled(e.getPlayer(), plugin.guildStorage().physicalContainer(e.getClickedBlock()) ? "container" : "use", e.getClickedBlock());
+        if (e.getClickedBlock() == null || e.useInteractedBlock() != org.bukkit.event.Event.Result.DENY) return;
+        if (e.getAction() == org.bukkit.event.block.Action.LEFT_CLICK_BLOCK)
+            cancelled(e.getPlayer(), "break", e.getClickedBlock(), "PlayerInteractEvent");
+        if (e.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK && !isReadOnlyCampGuide(e,e.getClickedBlock()))
+            cancelled(e.getPlayer(), plugin.guildStorage().physicalContainer(e.getClickedBlock()) ? "container" : "use",
+                    e.getClickedBlock(), "PlayerInteractEvent");
     }
 
     // The guide plugin owns the private screen. The physical interaction stays cancelled.
@@ -438,6 +534,8 @@ final class ProtectionAdvisor implements Listener {
             return "unknown_out_of_range";
         if (!player.getWorld().isChunkLoaded(x >> 4, z >> 4)) return "unknown_unloaded_chunk";
         Block block = player.getWorld().getBlockAt(x, y, z);
+        var facility = structures.lookup(player, action, block.getLocation());
+        if (facility != null) return facility.reason();
         HousingPolicy housing = plugin.housing();
         if (housing != null) {
             String denial = housing.denial(player, action, block.getLocation());

@@ -1,0 +1,44 @@
+--- a/MaidBodyControl.java
++++ b/MaidBodyControl.java
+@@ -18 +18 @@
+-        keys.addAll(switch(action){case "rendezvous","release_rendezvous"->Set.of("targetUuid");case "walk"->Set.of("x","y","z","dimension","worldKey","worldUuid","targetUuid");case "receipt"->Set.of("operationId","operationAction");
++        keys.addAll(switch(action){case "rendezvous","release_rendezvous"->Set.of("targetUuid");case "walk"->Set.of("x","y","z","dimension","worldKey","worldUuid","targetUuid","trackCharacter");case "receipt"->Set.of("operationId","operationAction");
+@@ -25 +25 @@
+-    static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","worldKey","worldUuid","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.remove("targetUuid");if(!WRITES.contains(action))fields.remove("requestId");return fields;}
++    static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","worldKey","worldUuid","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.removeAll(Set.of("targetUuid","trackCharacter"));if(!WRITES.contains(action))fields.remove("requestId");return fields;}
+@@ -30,0 +31,4 @@
++        if (input.has("trackCharacter") && (!input.has("targetUuid") || !input.has("dimension")
++                || !input.get("trackCharacter").isJsonPrimitive()
++                || !input.getAsJsonPrimitive("trackCharacter").isBoolean()
++                || !input.get("trackCharacter").getAsBoolean())) throw new Fault(400,"INVALID_trackCharacter");
+@@ -283,0 +288,11 @@
++        boolean tracking=target.has("trackCharacter");
++        if(tracking) {
++            var yes=new JsonPrimitive(true);
++            if(!yes.equals(target.get("trackCharacter")) || !yes.equals(observation.get("trackedCharacter"))
++                    || !yes.equals(observation.get("lineOfSight"))
++                    || !target.has("targetUuid") || !target.get("targetUuid").equals(observation.get("targetUuid"))
++                    || !observation.has("targetPosition") || !observation.get("targetPosition").isJsonObject())return false;
++            target=observation.getAsJsonObject("targetPosition");
++            if(!sameWalkPositionWorld(row,target)
++                    || !java.util.Objects.equals(position.get("instanceId"),target.get("instanceId")))return false;
++        }
+@@ -293 +308,8 @@
+-        return Math.sqrt(distanceSquared)<=WALK_ARRIVAL_RADIUS;
++        double measured=Math.sqrt(distanceSquared);
++        if(!tracking)return measured<=WALK_ARRIVAL_RADIUS;
++        // A tracked walk never claims to have reached the initial coordinate.
++        // Independently check the original identity, both physical worlds and the final live sample.
++        var claimed=observation.get("distance");
++        return measured<=3 && claimed!=null && claimed.isJsonPrimitive()
++                && claimed.getAsJsonPrimitive().isNumber() && claimed.getAsDouble()>=0
++                && Math.abs(measured-claimed.getAsDouble())<1e-6;
+@@ -297 +319,3 @@
+-        var position=observation.getAsJsonObject("actualPosition");
++        return sameWalkPositionWorld(row,observation.getAsJsonObject("actualPosition"));
++    }
++    private static boolean sameWalkPositionWorld(JsonObject row,JsonObject position) {
+@@ -375,0 +400,3 @@
++        var tracking=enabled.deepCopy();
++        tracking.addProperty("description","Only true with walk + dimension + targetUuid for a selected travel companion. Same loaded living entity within 96 blocks. Success requires a verified line of sight and distance <= 3, not arrival at the initial hint.");
++        p.add("trackCharacter",tracking);

@@ -1,0 +1,11 @@
+--- a/CompanionAvatars.java
++++ b/CompanionAvatars.java
+@@ -130 +130 @@
+-            Map.entry("afu_neko_whitecat", "白猫女仆 · 结衣同款"),
++            Map.entry("afu_neko_whitecat", "白猫 · 结衣同款"),
+@@ -132 +132 @@
+-            Map.entry("afu_rem", "雷姆 · 蓝发女仆"),
++            Map.entry("afu_rem", "雷姆 · 蓝发"),
+@@ -826 +826 @@
+-        if (raw.isEmpty()) raw = "引导伙伴";
++        if (raw.isEmpty()) raw = "伙伴";

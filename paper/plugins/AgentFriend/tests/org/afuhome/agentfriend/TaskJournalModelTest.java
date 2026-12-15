@@ -113,6 +113,9 @@ public final class TaskJournalModelTest {
         check(TaskJournalModel.trialEnding(trial).equals("expired"), "original reconnect timeout is an expiry");
         trial.addProperty("reason", "party_defeated");
         check(TaskJournalModel.trialEnding(trial).equals("failed"), "party defeat stays a failure");
+        trial.addProperty("outcome", "cancelled");
+        trial.addProperty("reason", "player_left");
+        check(TaskJournalModel.trialEnding(trial).equals("cancelled"), "leaving is not a party wipe");
         var archived = record("dungeon_history", "crypt", source("completed"));
         var reward = record("site_reward", "crypt", source("ready"));
         var separate = source("expired");

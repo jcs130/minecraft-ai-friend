@@ -254,6 +254,11 @@ final class DungeonManager implements Listener {
     private final Map<UUID, Long> lastMobMovedAt = new HashMap<>();
     private final Map<UUID, Long> lastMobAttackAt = new HashMap<>();
     private final Map<UUID, Long> lastMobProjectileAt = new HashMap<>();
+    private final Map<UUID, Long> lastMobHurtAt = new HashMap<>();
+    private record WalkAttempt(long at, BoundedMobNavigation.Result result) {}
+    private final Map<UUID, WalkAttempt> recoveryWalkAt = new HashMap<>();
+    private final Map<UUID, Long> nextOutsideCheck = new HashMap<>();
+    private long nextMobRecovery;
     private final ArenaEconomy economy;
     private final DungeonWaveCatalog waveCatalog;
     private List<DungeonWaveCatalog.Enemy> activeWave = List.of();
@@ -419,6 +424,9 @@ final class DungeonManager implements Listener {
     }
 
     private void persistRun() {
+        persistRun(null);
+    }
+    private void persistRun(UUID withdrawing) {
         if (!active) return;
         RunCheckpoint checkpoint = checkpoint();
         long revision = committedRun == null || !runId.equals(committedRun.run()) ? 1
@@ -444,6 +452,8 @@ final class DungeonManager implements Listener {
             config.set(RUN_STATE + ".paused-at", pausedAt);
             config.set(RUN_STATE + ".saved-at", System.currentTimeMillis());
             config.set(RUN_STATE + ".revision", revision);
+            if (withdrawing != null)
+                recordEnding(withdrawing, revision, "cancelled", "player_left", System.currentTimeMillis(), false, false);
         });
         committedRun = checkpoint;
         runRevision = revision;
@@ -636,7 +646,7 @@ final class DungeonManager implements Listener {
     }
     boolean deniesEdit(Location at) { return inBuild(at); }
 
-    boolean editableInterior(Player player, Location at) {
+    boolean mayUseInteriorContainer(Player player, Location at) {
         if (!active || pausedAt != 0 || !committedCurrentRun() || !isParticipant(player)
                 || !inFloor(player.getLocation(), floor) || !inFloor(at, floor)) return false;
         int y = Y[floor - 1], x = at.getBlockX(), z = at.getBlockZ();
@@ -797,20 +807,27 @@ final class DungeonManager implements Listener {
         boolean mayEnter() { return ready() || reason.equals("equipment_missing"); }
     }
 
+    // Freeze the check-in and the absences together. Once the first teleport
+    // happens, checking the platform again would report the wrong guests.
+    private record PlatformGroup(List<Admission> attendees, Set<UUID> absent) {
+        String absenceNotice() {
+            return "还有 " + absent.size() + " 位队友未在平台报到。等队友进入围墙再开场，或确认仅让名单中可入场者先走。";
+        }
+    }
     private record MemberCheck(UUID id, String reason, List<String> missing) {}
-    private record EntryOffer(UUID token, long until, UUID world, int floor, String difficulty, List<MemberCheck> members) {}
+    private record EntryOffer(UUID token, long until, UUID world, int floor, String difficulty, List<MemberCheck> members, Set<UUID> absent) {}
     private final Map<UUID, EntryOffer> entryOffers = new HashMap<>();
     private static final long ENTRY_REVIEW_MS = 45_000;
 
     private static String entryCommand(int floor) { return "/mycli arena " + (floor == REST_FLOOR ? "rest" : "start"); }
-    private static List<MemberCheck> memberChecks(List<Admission> assembly) {
-        return assembly.stream().map(a -> new MemberCheck(a.player().getUniqueId(), a.reason(), a.missingEquipment())).toList();
+    private static List<MemberCheck> memberChecks(PlatformGroup assembly) {
+        return assembly.attendees().stream().map(a -> new MemberCheck(a.player().getUniqueId(), a.reason(), a.missingEquipment())).toList();
     }
-    private EntryOffer currentOffer(Player starter, int targetFloor, List<Admission> assembly) {
+    private EntryOffer currentOffer(Player starter, int targetFloor, PlatformGroup assembly) {
         EntryOffer offer = entryOffers.get(starter.getUniqueId());
         return offer != null && offer.until() > System.currentTimeMillis() && offer.floor() == targetFloor
             && offer.world().equals(starter.getWorld().getUID()) && offer.difficulty().equals(entryDifficulty(starter, assembly).id)
-            && offer.members().equals(memberChecks(assembly)) ? offer : null;
+            && offer.absent().equals(assembly.absent()) && offer.members().equals(memberChecks(assembly)) ? offer : null;
     }
     String menuOffer(Player player) {
         if (active || !onLobbyPlatform(player)) return null;
@@ -820,15 +837,15 @@ final class DungeonManager implements Listener {
     }
 
     // A preview has no game effects. Confirmation rechecks the whole party on the server thread.
-    private List<Player> reviewEntry(Player starter, List<Admission> assembly, int targetFloor, String confirmation) {
+    private List<Player> reviewEntry(Player starter, PlatformGroup assembly, int targetFloor, String confirmation) {
         entryOffers.values().removeIf(o -> o.until() <= System.currentTimeMillis());
-        var self = assembly.stream().filter(a -> a.player().getUniqueId().equals(starter.getUniqueId())).findFirst();
+        var self = assembly.attendees().stream().filter(a -> a.player().getUniqueId().equals(starter.getUniqueId())).findFirst();
         if (self.isEmpty() || !self.get().mayEnter()) {
             entryOffers.remove(starter.getUniqueId());
-            reportAssembly(starter, self.isEmpty() ? List.of(admission(starter)) : assembly, false, targetFloor, false);
+            reportAssembly(starter, self.isEmpty() ? new PlatformGroup(List.of(admission(starter)), Set.of()) : assembly, false, targetFloor, false);
             return List.of();
         }
-        boolean issues = assembly.stream().anyMatch(a -> !a.ready());
+        boolean issues = !assembly.absent().isEmpty() || assembly.attendees().stream().anyMatch(a -> !a.ready());
         Difficulty planned = entryDifficulty(starter, assembly);
         Difficulty recommended = recommendedDifficulty(starter);
         boolean underleveledManual = "manual".equals(difficultyMode(starter))
@@ -840,7 +857,7 @@ final class DungeonManager implements Listener {
         if (!accepted && (issues || underleveledManual || confirmation != null)) {
             if (offer == null) {
                 offer = new EntryOffer(UUID.randomUUID(), System.currentTimeMillis() + ENTRY_REVIEW_MS,
-                    starter.getWorld().getUID(), targetFloor, planned.id, memberChecks(assembly));
+                    starter.getWorld().getUID(), targetFloor, planned.id, memberChecks(assembly), assembly.absent());
                 entryOffers.put(starter.getUniqueId(), offer);
             }
             var receipt = assemblyReceipt(assembly, "confirmation_required", false, targetFloor);
@@ -861,7 +878,8 @@ final class DungeonManager implements Listener {
                 starter.sendMessage("§a一键切回推荐难度并开场：" + recommendedCmd + "  （或在难度菜单点星标按钮）");
             }
             starter.sendMessage("§e[试炼集结] 尚未传送。请核对" + planned.label + "难度第" + targetFloor + "层的入场名单：");
-            for (Admission entry : assembly) {
+            if (!assembly.absent().isEmpty()) starter.sendMessage("§e[试炼集结] " + assembly.absenceNotice());
+            for (Admission entry : assembly.attendees()) {
                 String message = "[试炼集结] " + entry.player().getName() + "：" + (entry.ready() ? "准备就绪"
                     : entry.detail() + (entry.mayEnter() ? "；确认后可带缺装入场" : "；确认后仍留在原地"));
                 starter.sendMessage(message);
@@ -872,7 +890,7 @@ final class DungeonManager implements Listener {
             return List.of();
         }
         entryOffers.clear();
-        return assembly.stream().filter(Admission::mayEnter).map(Admission::player).toList();
+        return assembly.attendees().stream().filter(Admission::mayEnter).map(Admission::player).toList();
     }
     private static void addOffer(com.google.gson.JsonObject receipt, EntryOffer offer) {
         receipt.addProperty("requiresConfirmation", true);
@@ -905,15 +923,17 @@ final class DungeonManager implements Listener {
 
     // Accepted party members still have to gather on the platform. Physical
     // companions enter via their admitted partner's existing owner-bound transfer.
-    private List<Admission> platformAssembly(Player starter) {
+    private PlatformGroup platformAssembly(Player starter) {
         var party = plugin.nativeRpg().selected() ? plugin.nativeRpg().party(starter) : null;
         Set<UUID> allowed = TrialGuide.acceptedParty(starter.getUniqueId(), party);
-        return ResidentCli.online().stream().filter(this::onLobbyPlatform)
+        var checkedIn = ResidentCli.online().stream().filter(this::onLobbyPlatform)
             .filter(p -> allowed.contains(p.getUniqueId()) && !plugin.isObserver(p)
                     && !p.hasMetadata("NPC") && p.getGameMode() != GameMode.SPECTATOR)
             .filter(p -> p.getUniqueId().equals(starter.getUniqueId()) || plugin.trialRescue()==null
                     || !plugin.trialRescue().accompanying(p,Set.of(starter.getUniqueId())))
             .sorted(java.util.Comparator.comparing(Player::getName)).map(this::admission).toList();
+        return new PlatformGroup(checkedIn, TrialGuide.absent(starter.getUniqueId(), allowed,
+                checkedIn.stream().map(a -> a.player().getUniqueId()).toList()));
     }
 
     private boolean needsFirstHunt(Player starter) {
@@ -922,9 +942,9 @@ final class DungeonManager implements Listener {
         return stage != null && stage.kind() == RpgStoryRules.Kind.KILL_HOSTILE && stage.id().equals("first_hunt");
     }
 
-    private int scheduledFirstFloor(Player starter, List<Admission> assembly) {
+    private int scheduledFirstFloor(Player starter, PlatformGroup assembly) {
         if (entryDifficulty(starter, assembly) != Difficulty.NORMAL) return 1;
-        List<Player> entrants = assembly.stream().filter(Admission::mayEnter).map(Admission::player).toList();
+        List<Player> entrants = assembly.attendees().stream().filter(Admission::mayEnter).map(Admission::player).toList();
         return !entrants.isEmpty() && entrants.stream().anyMatch(p -> p.getUniqueId().equals(starter.getUniqueId()))
                 && entrants.stream().allMatch(this::mayContinueFirstHunt) ? 2 : 1;
     }
@@ -953,16 +973,22 @@ final class DungeonManager implements Listener {
         return active && floor == 1 && onboardingPractice;
     }
 
-    private com.google.gson.JsonObject assemblyReceipt(List<Admission> assembly, String phase, boolean started, int targetFloor) {
+    private com.google.gson.JsonObject assemblyReceipt(PlatformGroup assembly, String phase, boolean started, int targetFloor) {
         var out = new com.google.gson.JsonObject();
         out.addProperty("schemaVersion", 1); out.addProperty("phase", phase);
         out.addProperty("groupRule", TrialGuide.GROUP_RULE); out.addProperty("runStarted", started);
+        out.addProperty("absentCount", assembly.absent().size());
+        out.addProperty("registeredCount", assembly.attendees().size() + assembly.absent().size());
+        if (!assembly.absent().isEmpty()) {
+            out.addProperty("absenceReason", "party_member_not_checked_in");
+            if (!started) out.addProperty("absenceHint", assembly.absenceNotice());
+        }
         if (started) out.addProperty("onboardingPractice", isOnboardingPractice());
         out.addProperty("targetFloor", targetFloor); out.addProperty("world", world() == null ? "unknown" : world().getName());
         out.add("bounds", new com.google.gson.Gson().toJsonTree(Map.of("min", List.of(X-11, LOBBY_Y, Z-11),
             "maxBlock", List.of(X+11, LOBBY_Y+8, Z+11))));
         var rows = new com.google.gson.JsonArray(); int ready = 0, admissible = 0, entered = 0;
-        for (Admission entry : assembly) {
+        for (Admission entry : assembly.attendees()) {
             Player p = entry.player();
             boolean arrived = started && participants.contains(p.getUniqueId()) && inFloor(p.getLocation(), targetFloor);
             boolean reportingTransfer = phase.equals("result") && entry.mayEnter();
@@ -988,15 +1014,16 @@ final class DungeonManager implements Listener {
         List<String> lines = new ArrayList<>(List.of("发起人与已接受组队的队友须在围墙内集合", "装备不齐可二次确认入场；观战角色不参赛"));
         var assembly = platformAssembly(viewer);
         if (onLobbyPlatform(viewer)) lines.add("本队从第 " + scheduledFirstFloor(viewer, assembly) + " 层开场");
-        for (Admission entry : assembly.stream().limit(8).toList())
+        if (onLobbyPlatform(viewer) && !assembly.absent().isEmpty()) lines.add("§e" + assembly.absenceNotice());
+        for (Admission entry : assembly.attendees().stream().limit(8).toList())
             lines.add(entry.player().getName() + "：" + (entry.ready() ? "已就绪" : entry.detail()));
-        if (assembly.size() > 8) lines.add("其余 " + (assembly.size()-8) + " 人见 /mycli arena status --json");
+        if (assembly.attendees().size() > 8) lines.add("其余 " + (assembly.attendees().size()-8) + " 人见 /mycli arena status --json");
         if (!onLobbyPlatform(viewer)) lines.add("请先进入围墙内集合平台或站在管理员「祁岳」旁；桥上不计入队伍");
         lines.add("点击时重新检查；全队采用你选定的难度");
         return lines.toArray(String[]::new);
     }
 
-    private void reportAssembly(Player starter, List<Admission> assembly, boolean started, int targetFloor, boolean attempted) {
+    private void reportAssembly(Player starter, PlatformGroup assembly, boolean started, int targetFloor, boolean attempted) {
         var receipt = assemblyReceipt(assembly, attempted ? "result" : "blocked", started, targetFloor);
         starter.sendMessage("§6[试炼集结] " + (started ? "已入场 " + receipt.get("enteredCount").getAsInt() + " 人，从第 " + targetFloor + " 层开场。" : "本场未启动。")
             + "仅发起人与平台上的已组队队友入场，各自伙伴随行。未入场者可补齐条件后再支援队友。");
@@ -1099,7 +1126,7 @@ final class DungeonManager implements Listener {
             var count=presentBodies();
             out.addProperty("presentCount",count.total());
             out.addProperty("presentPlayers",count.players());
-            out.addProperty("presentMaidAgents",count.maids());
+            CompanionFields.present(out,count.maids());
             TrialChallenge.Tactic tactic = currentTactic();
             if (tactic != TrialChallenge.Tactic.NONE) {
                 out.add("tacticalObjective", JSON.toJsonTree(Map.of("type", tactic.name().toLowerCase(Locale.ROOT),
@@ -1133,10 +1160,12 @@ final class DungeonManager implements Listener {
             var receipt = assemblyReceipt(roster, "preview", false, targetFloor);
             receipt.addProperty("difficulty", entryDifficulty(player, roster).id);
             var offer = currentOffer(player, targetFloor, roster);
+            if (!active && !roster.absent().isEmpty()) out.addProperty("partyWarning", roster.absenceNotice());
             if (!active && offer != null) {
                 addOffer(receipt, offer);
                 out.addProperty("nextCommand", receipt.get("nextCommand").getAsString());
-                out.addProperty("nextAction", "核对点名名单，确认后缺装队员可一起进入第 " + targetFloor + " 层。");
+                out.addProperty("nextAction", !roster.absent().isEmpty() ? roster.absenceNotice()
+                        : "核对点名名单，确认后缺装队员可一起进入第 " + targetFloor + " 层。");
             }
             out.add("assembly", receipt);
         }
@@ -1208,7 +1237,7 @@ final class DungeonManager implements Listener {
             else
                 player.sendMessage("§6[试炼塔] "+(isParticipant(player)?"本人参赛中，第"+floor+"/"+maxFloor()+"层":active?"本人未参赛；已有队伍挑战":guide.get("startDescription").getAsString())+"。清层自动下楼，全部通关自动返回入口，奖励到个人箱。详情可用 --json 或 --verbose。");
             if(guide.has("presentCount"))player.sendMessage("§7本层在场 "+guide.get("presentCount").getAsInt()
-                +" 位，其中引导伙伴 Agent "+guide.get("presentMaidAgents").getAsInt()+" 位。");
+                +" 位，其中伙伴 "+guide.get("presentCompanions").getAsInt()+" 位。");
             showGuidance(player);showOuting(player,outing(player,false));return;
         }
         switch (sub) {
@@ -1360,8 +1389,8 @@ final class DungeonManager implements Listener {
                 plugin.getConfig().getInt(SUMMIT_AWARDS + player.getUniqueId(), -1), clearedMilestone(player));
     }
 
-    private Difficulty entryDifficulty(Player starter, List<Admission> assembly) {
-        return partyDifficulty(starter, assembly.stream().filter(Admission::mayEnter).map(Admission::player).toList());
+    private Difficulty entryDifficulty(Player starter, PlatformGroup assembly) {
+        return partyDifficulty(starter, assembly.attendees().stream().filter(Admission::mayEnter).map(Admission::player).toList());
     }
     String recommendedDifficultyLabel(Player player) { return recommendedDifficulty(player).label; }
     String selectedDifficultyLabel(Player player) {
@@ -1481,7 +1510,7 @@ final class DungeonManager implements Listener {
             starter.sendMessage(ChatColor.YELLOW + "试炼暂不可开场，还需 " + ((remainingCooldown + 999) / 1000) + " 秒。");
             return;
         }
-        List<Admission> assembly = platformAssembly(starter);
+        PlatformGroup assembly = platformAssembly(starter);
         int targetFloor = scheduledFirstFloor(starter, assembly);
         List<Player> group = reviewEntry(starter, assembly, targetFloor, confirmation);
         if (group.isEmpty()) return;
@@ -1531,7 +1560,7 @@ final class DungeonManager implements Listener {
             starter.sendMessage(ChatColor.YELLOW + "试炼暂不可开场，还需 " + ((remainingCooldown + 999) / 1000) + " 秒。");
             return;
         }
-        List<Admission> assembly = onLobbyPlatform(starter) ? platformAssembly(starter) : List.of(admission(starter));
+        PlatformGroup assembly = onLobbyPlatform(starter) ? platformAssembly(starter) : new PlatformGroup(List.of(admission(starter)), Set.of());
         List<Player> group = reviewEntry(starter, assembly, REST_FLOOR, confirmation);
         if (group.isEmpty()) return;
         participants.clear(); mobs.clear();
@@ -1703,8 +1732,20 @@ final class DungeonManager implements Listener {
         }
         if (player.teleport(landing)) {
             if (bossBar != null && !ResidentCli.isResident(player.getUniqueId())) bossBar.removePlayer(player);
-            if (participants.remove(player.getUniqueId())) persistRun();
-            player.sendMessage(ChatColor.GREEN + "已返回地面，未领取的奖励留在个人箱子里。");
+            UUID id = player.getUniqueId();
+            if (active && participants.contains(id)) {
+                if (participants.size() == 1) {
+                    // Finish while the recipient is still registered. The tick loop
+                    // must never interpret an empty roster as a party wipe.
+                    finish(false, "player_left", "你已主动离场，已结算的奖励保留。");
+                } else {
+                    participants.remove(id);
+                    try { persistRun(id); }
+                    catch (RuntimeException failure) { participants.add(id); throw failure; }
+                    sendEnding(player);
+                }
+            }
+            player.sendMessage(ChatColor.GREEN + "已返回地面，已结算的奖励保留。");
         }
     }
 
@@ -1804,22 +1845,23 @@ final class DungeonManager implements Listener {
                 lastMobMovedAt.remove(id);
                 lastMobAttackAt.remove(id);
                 lastMobProjectileAt.remove(id);
+                lastMobHurtAt.remove(id);
+                recoveryWalkAt.remove(id);
+                nextOutsideCheck.remove(id);
                 plugin.getLogger().info("Dungeon mob removed from count: floor=" + floor
                         + ", id=" + id + ", state=" + (e == null ? "missing" : e.isDead() ? "dead" : "invalid")
                         + ", lastDamage=" + lastMobDamage.getOrDefault(id, "none"));
                 return true;
             }
             if (!inFloor(e.getLocation(), floor)) {
-                Location before = e.getLocation();
-                boolean rescued = e.teleport(center(floor));
-                plugin.getLogger().warning("Dungeon mob outside floor: floor=" + floor + ", id=" + id
-                        + ", type=" + e.getType() + ", at=" + LocationOutput.fields(before)
-                        + ", rescued=" + rescued);
+                if (living instanceof Mob mob) recoverOutsideMob(mob, now);
+                return false; // keep the original entity and objective on a failed or delayed return
             }
             if (living instanceof Mob mob) {
                 Player nearest = nearestParticipant(mob.getLocation());
                 if (nearest != null && !validParticipantTarget(mob.getTarget())) mob.setTarget(ResidentCli.living(nearest));
-                recoverStuckMob(mob, nearest, now);
+                Player target=validParticipantTarget(mob.getTarget()) ? ResidentCli.fromEntity(mob.getTarget()) : nearest;
+                recoverStuckMob(mob, target, now);
             }
             return false;
         });
@@ -1866,7 +1908,7 @@ final class DungeonManager implements Listener {
         }
     }
 
-    @EventHandler public void onParticipantDeath(PlayerDeathEvent event) {
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true) public void onParticipantDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
         if (bossBar != null && !ResidentCli.isResident(player.getUniqueId())) bossBar.removePlayer(player);
         if (!active || !participants.contains(player.getUniqueId())
@@ -1876,6 +1918,17 @@ final class DungeonManager implements Listener {
         plugin.getConfig().set(DEATH_GUIDE + id, true);
         plugin.saveConfig(); // Retain the guidance if the player disconnects before respawning.
         sendDeathGuide(player);
+        // Vanilla can respawn a solo player before the next one-second trial tick.
+        // Finish only the original encounter. Never teleport a dead or already respawned player.
+        if (participants.size() == 1 && committedCurrentRun()) {
+            String endedRun = runId;
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!active || !endedRun.equals(runId) || !committedCurrentRun() || cleared
+                        || participants.size()!=1 || !participants.contains(id)) return;
+                if (plugin.trialRescue()!=null && plugin.trialRescue().hasPendingCompanionRescue(rescueKey())) return;
+                finish(false, "party_defeated", "本场唯一参赛者阵亡，已通关的楼层奖励保留。");
+            });
+        }
     }
 
     @EventHandler public void onParticipantRespawn(PlayerRespawnEvent event) {
@@ -1890,7 +1943,7 @@ final class DungeonManager implements Listener {
                     || !plugin.getConfig().getBoolean(DEATH_GUIDE + id, false)) return;
             sendDeathGuide(player);
             player.sendTitle(ChatColor.GOLD + "试炼奖励在入口",
-                    ChatColor.YELLOW + "不用返回死亡地点", 5, 70, 15);
+                    ChatColor.YELLOW + "随身物品请核对死亡结果", 5, 70, 15);
             plugin.getConfig().set(DEATH_GUIDE + id, null);
             plugin.saveConfig();
         }, delayTicks);
@@ -1981,11 +2034,17 @@ final class DungeonManager implements Listener {
     }
 
     private void spawn() {
+        // A chunk can be visible before its saved entities arrive on hybrid servers.
+        sweepStaleMobs(world(), floor);
         spawned = true;
         lastMobPosition.clear();
         lastMobMovedAt.clear();
         lastMobAttackAt.clear();
         lastMobProjectileAt.clear();
+        lastMobHurtAt.clear();
+        recoveryWalkAt.clear();
+        nextOutsideCheck.clear();
+        nextMobRecovery=0;
         Theme theme = THEMES.get(floor - 1);
         int[][] spots = floor == BOSS_FLOOR
                 ? new int[][]{{0,10},{-9,-7},{9,-7},{-9,7},{9,7}}
@@ -2140,44 +2199,110 @@ final class DungeonManager implements Listener {
                     mob.getAttribute(Attribute.GENERIC_ARMOR).getBaseValue() + difficulty.armor);
     }
 
-    private void recoverStuckMob(Mob mob, Player target, long now) {
-        if (target == null) return;
+    // Floor centre is also the arrival point of players. An escaped enemy must
+    // never use it as an unconditional fallback, even if every landing is busy.
+    private void recoverOutsideMob(Mob mob, long now) {
         UUID id = mob.getUniqueId();
-        Location current = mob.getLocation();
-        Location prior = lastMobPosition.put(id, current.clone());
-        if (prior == null || prior.getWorld() != current.getWorld() || prior.distanceSquared(current) > 0.25) {
-            lastMobMovedAt.put(id, now);
+        if (now < nextMobRecovery || now < nextOutsideCheck.getOrDefault(id, 0L)
+                || mob.isInsideVehicle() || !mob.getPassengers().isEmpty()) return;
+        Location origin = mob.getLocation(), centre = center(floor);
+        Player target = nearestParticipant(centre);
+        if (target == null || !sameWorld(origin)) return;
+        nextOutsideCheck.put(id, now + 5_000);
+        nextMobRecovery = now + 750;
+        Location at = target.getLocation();
+        Location base = new Location(centre.getWorld(), at.getBlockX() + .5, centre.getY(), at.getBlockZ() + .5);
+        boolean rescued = false;
+        for (int i = 0; i < TrialMobRecovery.size(); i++) {
+            int[] offset = TrialMobRecovery.offset(id, i);
+            Location candidate = base.clone().add(offset[0], 0, offset[1]);
+            if (!recoverySpot(mob, target, candidate)) continue;
+            if (mob.teleport(candidate) && inFloor(mob.getLocation(), floor)) {
+                mob.setTarget(ResidentCli.living(target));
+                lastMobPosition.put(id, mob.getLocation());
+                lastMobMovedAt.put(id, now);
+                recoveryWalkAt.remove(id);
+                nextOutsideCheck.remove(id);
+                rescued = true;
+            }
+            break;
+        }
+        plugin.getLogger().warning("Dungeon mob outside floor: floor=" + floor + ", id=" + id
+                + ", type=" + mob.getType() + ", at=" + LocationOutput.fields(origin)
+                + ", rescued=" + rescued + (rescued ? ", to=" + LocationOutput.fields(mob.getLocation()) : ""));
+    }
+
+    private void recoverStuckMob(Mob mob, Player target, long now) {
+        if (target==null || !mob.hasAI() || mob.isInsideVehicle() || !mob.getPassengers().isEmpty()) return;
+        UUID id=mob.getUniqueId();
+        Location current=mob.getLocation(), at=target.getLocation();
+        if (current.getWorld()!=at.getWorld() || !inFloor(current,floor)) return;
+        // Compare against the last point of meaningful progress, not the preceding tick.
+        Location prior=lastMobPosition.get(id);
+        if (prior==null || prior.getWorld()!=current.getWorld() || prior.distanceSquared(current)>.25) {
+            lastMobPosition.put(id,current);
+            lastMobMovedAt.put(id,now);
+            recoveryWalkAt.remove(id);
             return;
         }
-        if (current.distanceSquared(target.getLocation()) <= 36
-                || now - lastMobAttackAt.getOrDefault(id, 0L) < 12_000
-                || now - lastMobMovedAt.getOrDefault(id, now) < 12_000) return;
-        // Line of sight and launched projectiles do not prove the mob can hit.
-        // A witch may stand in view and lob potions that always land short.
-        // Keep recent hits in place; rescue a stationary mob that has not hit.
-        // Never teleport onto a player or into a hazard.
-        int[][] offsets = {{5,0},{-5,0},{0,5},{0,-5},{4,4},{-4,4},{4,-4},{-4,-4}};
-        for (int[] offset : offsets) {
-            Location candidate = target.getLocation().getBlock().getLocation()
-                    .add(offset[0] + 0.5, 0, offset[1] + 0.5);
-            if (!inFloor(candidate, floor)) continue;
-            Block feet = candidate.getBlock();
-            Material below = feet.getRelative(0, -1, 0).getType();
-            if (!below.isSolid() || below == Material.MAGMA_BLOCK
-                    || feet.getType() == Material.LAVA || feet.getType() == Material.FIRE
-                    || !feet.isPassable() || !feet.getRelative(0, 1, 0).isPassable()) continue;
+        long moved=lastMobMovedAt.getOrDefault(id,now);
+        if (now<nextMobRecovery || now-moved<12_000 || current.distanceSquared(at)<=36) return;
+        Long shot=lastMobProjectileAt.get(id);
+        WalkAttempt attempted = recoveryWalkAt.get(id);
+        var step=TrialMobRecovery.step(now,moved,lastMobAttackAt.get(id),lastMobHurtAt.get(id),
+                shot,attempted==null?null:attempted.at(),current.distanceSquared(at),shot!=null && now-shot<8_000
+                        && mob.hasLineOfSight(ResidentCli.living(target)));
+        if (step==TrialMobRecovery.Step.WAIT) return;
+        nextMobRecovery=now+750; // never flood the pathfinder with a whole stalled wave
+        boolean walk=step==TrialMobRecovery.Step.WALK;
+        if (walk) recoveryWalkAt.put(id,new WalkAttempt(now, BoundedMobNavigation.Result.NO_LANDING));
+        else {
+            recoveryWalkAt.remove(id);
+            lastMobMovedAt.put(id,now); // includes cancelled teleports and no valid landing
+        }
+        for (int i=0;i<TrialMobRecovery.size();i++) {
+            int[] offset=TrialMobRecovery.offset(id,i);
+            Location candidate=at.getBlock().getLocation().add(offset[0]+.5,0,offset[1]+.5);
+            if (!recoverySpot(mob,target,candidate)) continue;
+            if (walk) {
+                var result=BoundedMobNavigation.walk(mob,candidate,p->inFloor(p,floor));
+                recoveryWalkAt.put(id,new WalkAttempt(now,result));
+                plugin.getLogger().info("Dungeon mob recovery path: floor="+floor+", id="+id
+                        +", type="+mob.getType()+", result="+result);
+                return; // one path request at most, including disjoint or invalid paths
+            }
             if (mob.teleport(candidate)) {
                 mob.setTarget(ResidentCli.living(target));
-                lastMobPosition.put(id, candidate.clone());
-                lastMobMovedAt.put(id, now);
-                plugin.getLogger().warning("Dungeon stationary mob repositioned: floor=" + floor
-                        + ", id=" + id + ", type=" + mob.getType()
-                        + ", from=" + LocationOutput.fields(current)
-                        + ", to=" + LocationOutput.fields(candidate));
+                Location reached=mob.getLocation();
+                lastMobPosition.put(id,reached);
+                plugin.getLogger().warning("Dungeon stationary mob repositioned: floor="+floor
+                        +", id="+id+", type="+mob.getType()+", from="+LocationOutput.fields(current)
+                        +", to="+LocationOutput.fields(reached)+", priorPath="+attempted.result());
             }
             return;
         }
-        lastMobMovedAt.put(id, now);
+    }
+
+    private boolean recoverySpot(Mob mob, Player target, Location point) {
+        if (!inFloor(point,floor)) return false;
+        World world=point.getWorld();
+        int x=point.getBlockX(),z=point.getBlockZ();
+        double margin=Math.max(1.25,mob.getWidth()/2+.5);
+        int pad=(int)Math.ceil(margin);
+        for(int i=(x-pad)>>4; i<=(x+pad)>>4; i++)for(int j=(z-pad)>>4; j<=(z+pad)>>4; j++)
+            if(!world.isChunkLoaded(i,j))return false;
+        Block beneath=point.getBlock().getRelative(0,-1,0);
+        if (!beneath.getType().isSolid() || isHazardBlock(beneath.getType()) || beneath.isLiquid()) return false;
+        for(int y=0;y<Math.ceil(mob.getHeight());y++){
+            Block part=point.getBlock().getRelative(0,y,0);
+            if (part.isLiquid() || !isPassableAir(part.getType()) || !part.isPassable()) return false;
+        }
+        if(mob.collidesAt(point) || !ResidentCli.living(target).hasLineOfSight(point.clone().add(0,mob.getEyeHeight(),0)))
+            return false;
+        // Reject occupied landings even for non-colliding NPCs and teammates.
+        return world.getNearbyEntities(point,margin,Math.max(2.0,mob.getHeight()),margin,
+                entity->entity instanceof LivingEntity && !entity.getUniqueId().equals(mob.getUniqueId())
+                        && entity.isValid() && !entity.isDead()).isEmpty();
     }
 
     private boolean validParticipantTarget(LivingEntity target) {
@@ -2286,6 +2411,9 @@ final class DungeonManager implements Listener {
         if (event instanceof EntityDamageByEntityEvent attack) {
             Entity actor = attacker(attack.getDamager());
             source += actor == null ? ":unknown" : ":" + actor.getType().name();
+            if (actor instanceof LivingEntity && !trialMob(actor) && event.getFinalDamage()>0
+                    && mobs.contains(event.getEntity().getUniqueId()) && inFloor(actor.getLocation(),floor))
+                lastMobHurtAt.put(event.getEntity().getUniqueId(),System.currentTimeMillis());
         }
         lastMobDamage.put(event.getEntity().getUniqueId(), source);
     }
@@ -2547,14 +2675,19 @@ final class DungeonManager implements Listener {
         int credited = 0;
         int itemRecipients = 0, coinRecipients = 0, pendingCoins = 0;
         boolean replayed = false;
-        int partySize = 0;
-        for (UUID id : participants) {
-            Player player = ResidentCli.find(id);
-            if (player != null && !player.isDead() && inFloor(player.getLocation(), floor)) partySize++;
-        }
-        for (UUID id : participants) {
+        // Use the same actual, de-duplicated, present seats for proof and awards.
+        // A stand-in for a maid, a spectator or an absent teammate cannot be a second participant.
+        var finishers = new ArrayList<Player>();
+        for (UUID id : rescueSeats()) {
             Player p = ResidentCli.find(id);
-            if (p == null || p.isDead() || !inFloor(p.getLocation(), floor)) continue;
+            if (p == null || !p.isOnline() || p.isDead() || plugin.isDowned(p) || plugin.isObserver(p)
+                    || (p.getGameMode() != GameMode.SURVIVAL && p.getGameMode() != GameMode.ADVENTURE)
+                    || !inFloor(p.getLocation(), floor)) continue;
+            finishers.add(p);
+        }
+        var team = List.copyOf(finishers);
+        for (Player p : team) {
+            UUID id = p.getUniqueId();
             String path = FLOOR_PAYOUTS + id + "." + floor;
             if (runId.equals(plugin.getConfig().getString(path + ".run"))) {
                 economy.deliverTrialCoins(p);
@@ -2562,9 +2695,9 @@ final class DungeonManager implements Listener {
                 continue;
             }
             // Practice still counts for exploration and accepted contracts.
-            plugin.guildFloorCleared(p, floor, partySize);
-            if(partySize<2&&plugin.trialRescue()!=null)
-                plugin.trialRescue().companionClear(p,rescueKey()+":"+floor,at->inFloor(at,floor));
+            long companionHit = team.size() < 2 && plugin.trialRescue() != null
+                    ? plugin.trialRescue().companionClear(p, rescueKey()+":"+floor, at->inFloor(at,floor)) : 0L;
+            plugin.guildFloorCleared(p, floor, team, companionHit, runId);
             String claimPath = DAILY_CLAIMS + id + "." + floor;
             boolean firstClear = !plugin.getConfig().contains(claimPath);
             Difficulty recommended = rewardReference(p);
@@ -2740,6 +2873,23 @@ final class DungeonManager implements Listener {
                 + " clear=1" + DungeonLoot.enchantmentFields(cache.item())));
     }
 
+    private void recordEnding(UUID id, long revision, String outcome, String reason,
+                              long endedAt, boolean won, boolean returnPending) {
+        var config = plugin.getConfig();
+        config.set(OWN_OUTCOME + id, null);
+        config.createSection(OWN_OUTCOME + id, Map.of(
+                "run", runId, "revision", revision, "floor", floor, "outcome", outcome,
+                "status", won ? "completed" : "cancelled", "reason", reason, "endedAt", endedAt,
+                "returnPending", returnPending));
+    }
+
+    private void sendEnding(Player player) {
+        var receipt = ownOutcome(player);
+        receipt.addProperty("schemaVersion", TRIAL_SCHEMA_VERSION);
+        receipt.addProperty("activityType", "trial_tower");
+        player.sendMessage("MC_TRIAL_RESULT " + receipt);
+    }
+
     private void finish(boolean won, String reason, String message) {
         if (!active) return;
         Set<UUID> endedParticipants = Set.copyOf(participants);
@@ -2747,7 +2897,8 @@ final class DungeonManager implements Listener {
         long revision = committedRun != null && runId.equals(committedRun.run())
                 ? Math.incrementExact(runRevision) : 1;
         boolean practiceCompleted = won && isOnboardingPractice();
-        String outcome = practiceCompleted ? "practice_completed" : won ? "won" : "failed";
+        String outcome = practiceCompleted ? "practice_completed" : won ? "won"
+                : "player_left".equals(reason) ? "cancelled" : "failed";
         boolean practiceFailure = isOnboardingPractice() && !won && reason.equals("party_defeated");
         boolean updateGlobalCooldown = !practiceCompleted && !practiceFailure;
         boolean escortOut = !won && reason.equals("party_defeated")
@@ -2759,11 +2910,7 @@ final class DungeonManager implements Listener {
             config.set("dungeon-last-finish-reason", reason);
             config.set("dungeon-last-participants", endedParticipants.stream().map(UUID::toString).toList());
             for (UUID id : endedParticipants) {
-                config.set(OWN_OUTCOME + id, null);
-                config.createSection(OWN_OUTCOME + id, Map.of(
-                        "run", runId, "revision", revision, "floor", floor, "outcome", outcome,
-                        "status", won ? "completed" : "cancelled", "reason", reason, "endedAt", endedAt,
-                        "returnPending", won || escortOut));
+                recordEnding(id, revision, outcome, reason, endedAt, won, won || escortOut);
                 if (practiceCompleted && runId.equals(config.getString(FLOOR_PAYOUTS + id + ".1.run")))
                     config.set(PRACTICE_CLEAR + id, runId);
                 if (practiceFailure) config.set(OWN_OUTCOME + id + ".practiceRetryAt", endedAt + PRACTICE_RETRY_MS);
@@ -2788,10 +2935,7 @@ final class DungeonManager implements Listener {
             if (player == null || !player.isOnline()) continue;
             player.sendMessage((won ? ChatColor.GREEN : ChatColor.YELLOW) + "【试炼塔·结算】" + message);
             if (practiceFailure) player.sendMessage("§e首战练习可在 20 秒后再试，已经获得的主线击杀进度保留。");
-            var receipt = ownOutcome(player);
-            receipt.addProperty("schemaVersion", TRIAL_SCHEMA_VERSION);
-            receipt.addProperty("activityType", "trial_tower");
-            player.sendMessage("MC_TRIAL_RESULT " + receipt);
+            sendEnding(player);
             if (won) {
                 player.sendMessage(practiceCompleted
                         ? "§a现在自动返回地面试炼平台，奖励已经登记。"
@@ -3615,25 +3759,51 @@ final class DungeonManager implements Listener {
         bossId = null;
         for (UUID id : mobs) {
             Entity e = Bukkit.getEntity(id);
-            if (e != null) e.remove();
+            if (e instanceof Mob && trialMob(e)) e.remove();
         }
         mobs.clear();
         lastMobDamage.clear();
         lastMobPosition.clear();
         lastMobMovedAt.clear();
         lastMobAttackAt.clear();
+        lastMobProjectileAt.clear();
+        lastMobHurtAt.clear();
+        recoveryWalkAt.clear();
+        nextOutsideCheck.clear();
+        nextMobRecovery=0;
         World w = world();
         if (w == null || !built) return;
-        // The arena's four chunks may have unloaded while every player was disconnected.
-        // Load them before looking for tagged mobs, or old mobs return beside the retried wave.
-        for (int number = 1; number <= maxFloor(); number++) {
-            int radius = radius(number), fx = floorX(number), fz = floorZ(number);
-            for (int cx = (fx - radius) >> 4; cx <= (fx + radius) >> 4; cx++)
-                for (int cz = (fz - radius) >> 4; cz <= (fz + radius) >> 4; cz++)
-                    w.getChunkAt(cx, cz);
-            for (Entity e : w.getNearbyEntities(new Location(w, fx + 0.5, Y[number - 1] + 4,
-                    fz + 0.5), radius + 2, 8, radius + 2))
-                if (e.getScoreboardTags().contains(MOB_TAG)) e.remove();
+        // Never force terrain loads to look for a past encounter. Late entity batches
+        // are reconciled on arrival. The current wave is the only owner of live IDs.
+        for (int number = 1; number <= maxFloor(); number++) sweepStaleMobs(w, number);
+    }
+
+    private void sweepStaleMobs(World w, int number) {
+        if (w == null) return;
+        int reach = radius(number) + 2;
+        for (Entity entity : w.getNearbyEntities(new Location(w, floorX(number)+0.5, Y[number-1]+4,
+                floorZ(number)+0.5), reach, 8, reach)) retireOldMob(entity, "floor");
+    }
+
+    private void retireOldMob(Entity entity, String source) {
+        if (!(entity instanceof Mob) || !trialMob(entity) || mobs.contains(entity.getUniqueId())
+                || !Byte.valueOf((byte)1).equals(entity.getPersistentDataContainer().get(mobKey, PersistentDataType.BYTE)))
+            return;
+        plugin.getLogger().info("Retiring untracked trial mob: id=" + entity.getUniqueId() + ", source=" + source);
+        entity.remove();
+    }
+
+    @EventHandler public void onTrialEntitiesLoad(EntitiesLoadEvent event) {
+        if (!built || !event.getWorld().equals(world())) return;
+        for (Entity entity : event.getEntities()) {
+            if (!(entity instanceof Mob) || !trialMob(entity)) continue;
+            // The load callback may occur inside the native entity manager. Re-read
+            // the actual entity and the current wave after that transaction finishes.
+            UUID id = entity.getUniqueId();
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                Entity current = Bukkit.getEntity(id);
+                if (current != null && current.getWorld().equals(world())) retireOldMob(current, "load");
+            });
         }
     }
 
@@ -3984,6 +4154,7 @@ final class DungeonManager implements Listener {
             case "won" -> "已通关";
             case "practice_completed" -> "首战练习已完成";
             case "failed" -> "已结束";
+            case "cancelled" -> "已主动离场";
             default -> "已有记录";
         };
         return "最近一场 · 第 " + outcome.get("floor").getAsInt() + " 层 · " + result;

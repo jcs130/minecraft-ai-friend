@@ -1,3 +1,4 @@
+import {companionIdOf} from './companion-identity.mjs';
 import {UUID} from './game-data.mjs';
 
 const fail = (status, reason, message) => Object.assign(new Error(message), {status, reason});
@@ -34,7 +35,7 @@ export class PlayerCompanions {
       if (!row) return [];
       const online = this.now() - row.observed_at < 35_000;
       return [{
-        playerId:id, name:row.name ?? row.body_name, persona:row.persona ?? '',
+        playerId:id, companionId:row.body_uuid, name:row.name ?? row.body_name, persona:row.persona ?? '',
         actualName:row.body_name, bodyKind:'maid', observedAt:new Date(row.observed_at).toISOString(),
         online, active:online && !!row.active, loaded:online && !!row.loaded, level:row.level,
         profession:row.profession, soundPackId:row.sound_pack, revision:row.revision,
@@ -63,7 +64,8 @@ export class PlayerCompanions {
       throw fail(400, 'COMPANION_ROSTER_INVALID', '伙伴目录格式无效。');
     const seen = new Set();
     const records = body.guides.map(row => {
-      if (!UUID.test(row?.ownerId ?? '') || !UUID.test(row.maidId ?? '') || row.ownerId === row.maidId
+      const companionId = companionIdOf(row);
+      if (!companionId || typeof row.ownerId !== 'string' || !UUID.test(row.ownerId) || row.ownerId === companionId
           || seen.has(row.ownerId) || !text(row.name,24) || !numeric(row.profileRevision)
           || typeof row.loaded !== 'boolean' || typeof row.active !== 'boolean'
           || (row.level != null && (!numeric(row.level) || row.level > 10000))
@@ -71,7 +73,7 @@ export class PlayerCompanions {
           || (row.soundPackId != null && !/^[a-z0-9_.:-]{1,96}$/i.test(row.soundPackId)))
         throw fail(400, 'COMPANION_ROSTER_INVALID', '伙伴身份或游戏状态无效。');
       seen.add(row.ownerId);
-      return row;
+      return {...row, companionId};
     });
     const profiles = this.store.transaction(() => {
       const update = this.db.prepare(`INSERT INTO player_companions
@@ -87,11 +89,14 @@ export class PlayerCompanions {
         WHERE body_uuid=excluded.body_uuid`);
       const next = [];
       for (const row of records) {
-        const result = update.run(row.ownerId,row.maidId,row.name,this.now(),Number(row.loaded),Number(row.active),
+        const result = update.run(row.ownerId,row.companionId,row.name,this.now(),Number(row.loaded),Number(row.active),
           row.level ?? null,row.profession ?? null,row.soundPackId ?? null,row.profileRevision,row.profileRevision);
         if (!result.changes) throw fail(409, 'COMPANION_BODY_CHANGED', '伙伴身体与原归属不一致。');
         const profile = this.db.prepare('SELECT revision,name,persona FROM player_companions WHERE owner_uuid=?').get(row.ownerId);
-        if (profile.name !== null) next.push({ownerId:row.ownerId,maidId:row.maidId,...profile});
+        if (profile.name !== null) {
+          const identity = Object.hasOwn(row,'maidId') ? {maidId:row.companionId} : {companionId:row.companionId};
+          next.push({ownerId:row.ownerId,...identity,...profile});
+        }
       }
       return next;
     });

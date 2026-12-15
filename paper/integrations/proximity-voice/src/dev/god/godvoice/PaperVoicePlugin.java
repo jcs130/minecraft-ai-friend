@@ -80,6 +80,11 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         final ResidentDialogueContract.AudioReuse reuseAudio;
         AudioPlayer player;SpeechFrames frames;OpusEncoder encoder;boolean cancelled;String cancelReason="PLAYBACK_INTERRUPTED";
         UUID channel;VoiceDelivery delivery;
+        Map<UUID,Player> captioned;
+        Map<UUID,ResidentSpeechProof> spoken;
+        UUID captionWorld;
+        long captionAt;
+        String captionName;
         boolean waitingForTurn;
         Job(UUID a,UUID s,UUID r,String f,String t,String v,byte[] b,PrivateRecipient recipient,Map<UUID,Player> audience,double range,
             VillagerReply villager,ResidentDialogueContract.AudioReuse reuseAudio){
@@ -468,6 +473,11 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     }
     /** Speak from a controlled villager to the currently eligible nearby listeners, never the whole server. */
     public String speakVillagerNearby(Plugin caller,UUID actor,String operation,String text,long occurredAt){
+        return speakCaptionedVillagerNearby(caller,actor,operation,text,occurredAt,null,null);
+    }
+
+    public String speakCaptionedVillagerNearby(Plugin caller,UUID actor,String operation,String text,long occurredAt,
+                                               String captionName,Map<UUID,Player> delivered){
         if(!villagerBridge(caller))throw new IllegalArgumentException("VILLAGER_VOICE_BRIDGE_REQUIRED");
         var profile=npcs.profile(actor);
         if(profile==null||!profile.kind().equals("villager")||profile.residentId()==null)
@@ -493,8 +503,18 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         npcs.said(actor,operation,text,occurredAt);
         // VillagerQuests owns the one text caption and recipient-scoped bubble for this operation.
         // This API owns only SVC audio, so voice-connected players never receive duplicate captions.
-        submit(new Job(actor,null,request,fingerprint,text,profile.voice(),null,null,Map.copyOf(audience),profile.range(),null,
-                ResidentDialogueContract.AudioReuse.NONE));
+        var job=new Job(actor,null,request,fingerprint,text,profile.voice(),null,null,Map.copyOf(audience),profile.range(),null,
+                ResidentDialogueContract.AudioReuse.NONE);
+        if(delivered!=null && captionName!=null && !captionName.isBlank() && getConfig().getBoolean("npc-spoken-text",true)){
+            var captioned=new HashMap<UUID,Player>();
+            audience.forEach((id,p)->{if(delivered.get(id)==p)captioned.put(id,p);});
+            job.captioned=Map.copyOf(captioned);
+            job.captionAt=occurredAt;
+            job.captionName=captionName;
+            job.captionWorld=body.getWorld().getUID();
+            job.spoken=new HashMap<>();
+        }
+        submit(job);
         return "{\"state\":\"submitted\",\"requestId\":\""+request+"\",\"actualHearingVerified\":false}";
     }
     boolean explainFolkwaysUnavailable(Player speaker, Entity body, NpcDialoguePolicy.Profile profile) {
@@ -757,6 +777,79 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         job.waitingForTurn=false;
         return true;
     }
+// This metadata accompanies existing public VillagerQuests captions only.
+    // Private replies, player microphones and unverified legacy callers never enter this path.
+    private boolean eligibleSpeechPeer(Job job,Player p,Entity body,Entity speaker,
+                                       NpcDialoguePolicy.Profile profile,double range) {
+        if (p==null || speaker==null || body==null || profile==null || !profile.kind().equals("villager")
+                || job.captioned==null || job.captioned.get(p.getUniqueId())!=p
+                || job.recipient!=null || job.villager!=null || job.session!=null
+                || job.audience==null || job.audience.get(p.getUniqueId())!=p
+                || Bukkit.getPlayer(p.getUniqueId())!=p || !eventCaptions.contains(p.getUniqueId())
+                || !p.getListeningPluginChannels().contains(CHANNEL) || !wantsCaptions(p) || !connectedVoice(p)
+                || npcs.configured(p.getUniqueId()) || npcs.live(job.actor)!=body || !npcs.hostedReady(body)
+                || p.getWorld()!=body.getWorld() || speaker.getWorld()!=body.getWorld()
+                || !speaker.isValid() || speaker.isDead() || !job.actor.equals(body.getUniqueId())
+                || !NpcConversations.hearsNearbyListener(p,body,profile))return false;
+        Entity visible=FolkwaysAvatars.visibleFor(p,body);
+        return visible!=null && speaker.getUniqueId().equals(visible.getUniqueId())
+                && p.getLocation().distanceSquared(body.getLocation())<=range*range
+                && p.getLocation().distanceSquared(visible.getLocation())<=range*range;
+    }
+
+    private void bindSpokenText(Job job, Entity speaker) {
+        if(job.captioned==null || job.captioned.isEmpty() || job.channel==null || job.cancelled)return;
+        try {
+            Entity body=source(job);
+            var profile=npcs.profile(job.actor);
+            if(body==null||profile==null||!body.getWorld().getUID().equals(job.captionWorld))return;
+            double range=(float)Math.min(job.range,Math.min(distanceCap,api.getVoiceChatDistance()));
+            long now=System.currentTimeMillis();
+            if(!NpcDialoguePolicy.fresh(job.captionAt,now))return;
+            for(Player p:job.captioned.values()){
+                try {
+                    if(!eligibleSpeechPeer(job,p,body,speaker,profile,range))continue;
+                    var proof=new ResidentSpeechProof(job.request,job.actor,speaker.getUniqueId(),p.getUniqueId(),
+                            job.channel,body.getWorld().getKey().toString(),job.captionWorld,range,job.captionAt,now);
+                    send(p,proof.active(job.captionName,job.text));
+                    job.spoken.put(p.getUniqueId(),proof);
+                } catch(RuntimeException | LinkageError ignored) { /* unsupported recipient */ }
+            }
+            if(!job.spoken.isEmpty())Bukkit.getScheduler().runTaskLater(this,()->recheckSpeech(job,speaker),5L);
+        } catch(RuntimeException | LinkageError ignored) { /* keep ordinary sound playback */ }
+    }
+
+    private void recheckSpeech(Job job,Entity speaker) {
+        if(job.spoken==null || job.spoken.isEmpty())return;
+        try {
+            Entity body=source(job);
+            var profile=npcs.profile(job.actor);
+            long now=System.currentTimeMillis();
+            for(var key:List.copyOf(job.spoken.keySet())){
+                Player p=job.captioned.get(key);
+                var proof=job.spoken.get(key);
+                if(job.cancelled || !eligibleSpeechPeer(job,p,body,speaker,profile,proof.range())
+                        || !proof.valid(p.getWorld().getUID(),speaker.getUniqueId(),
+                                p.getLocation().distanceSquared(body.getLocation()),now))
+                    revokeSpokenText(job,key);
+            }
+            if(!job.spoken.isEmpty())Bukkit.getScheduler().runTaskLater(this,()->recheckSpeech(job,speaker),5L);
+        }catch(RuntimeException | LinkageError failure) { revokeSpokenText(job); }
+    }
+
+    private void revokeSpokenText(Job job,UUID listener) {
+        var proof=job.spoken.remove(listener);
+        Player p=job.captioned.get(listener);
+        try {
+            if(proof!=null && p!=null && Bukkit.getPlayer(listener)==p && p.isOnline()
+                    && p.getListeningPluginChannels().contains(CHANNEL))
+                send(p,proof.revoke(System.currentTimeMillis()));
+        }catch(RuntimeException | LinkageError ignored){ /* never send to a new connection */ }
+    }
+    private void revokeSpokenText(Job job) {
+        if(job.spoken!=null)for(UUID key:List.copyOf(job.spoken.keySet()))revokeSpokenText(job,key);
+    }
+
     private void play(Job job,short[] pcm){
         var lane=lanes.get(job.actor);if(lane==null||lane.current()!=job)return;
         if(!live(job)||api==null){finish(job,"cancelled","ACTOR_OR_VOICE_SESSION_CHANGED");return;}
@@ -801,12 +894,14 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
             job.delivery=new VoiceDelivery();deliveries.put(job.channel,job.delivery);
             job.frames=new SpeechFrames(pcm);job.encoder=api.createEncoder();job.player=api.createAudioPlayer(channel,job.encoder,job.frames);
             job.player.setOnStopped(()->{try{job.encoder.close();}finally{main(()->finish(job,job.frames.completed()&&!job.cancelled?"sent":"cancelled",job.frames.completed()&&!job.cancelled?VoiceDelivery.completionReason(job.delivery.summary()):job.cancelReason));}});
+            bindSpokenText(job,speaker);
             job.player.startPlaying();if(job.recipient==null)reply(Bukkit.getPlayer(job.actor),job.request,"playing","");
         }catch(Exception failure){if(job.encoder!=null)job.encoder.close();finish(job,"failed","VOICE_PLAYBACK_UNAVAILABLE");}
     }
     private void finish(Job job,String state,String reason){
         SpeechLane<Job> lane=lanes.get(job.actor);if(lane==null||lane.current()!=job)return;
         turns.end(job.actor,job.request,System.currentTimeMillis());
+        revokeSpokenText(job);
         if(job.channel!=null)deliveries.remove(job.channel);
         lane.finish(job);terminal(job,state,reason);outstanding.decrementAndGet();begin(job.actor);
     }
@@ -1019,14 +1114,18 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
         }
     }
 
-    void sendNpcPrivateReply(Player recipient, NpcPrivateReply reply) {
-        if (!recipient.getUniqueId().equals(reply.recipientUuid()) || Bukkit.getPlayer(reply.recipientUuid()) != recipient
-                || !recipient.getListeningPluginChannels().contains(CHANNEL)) return;
+    String sendNpcPrivateReply(Player recipient, NpcPrivateReply reply) {
+        if (!reply.matches(recipient.getUniqueId(), Bukkit.getPlayer(reply.recipientUuid()) == recipient)) {
+            return "connection_changed";
+        }
         try {
+            if (!recipient.getListeningPluginChannels().contains(CHANNEL)) return "not_registered";
             send(recipient, reply.payload());
+            return "submitted"; // Local transport accepted the call. No client ACK is implied.
         } catch (RuntimeException unavailable) {
-            // The private caption was already sent. A supplemental packet must never replay it.
+            // Never resend an already delivered caption or log its contents.
             getLogger().fine("NPC private reply packet unavailable for request " + reply.requestId());
+            return "unavailable";
         }
     }
 
@@ -1154,6 +1253,7 @@ public final class PaperVoicePlugin extends JavaPlugin implements Listener,Plugi
     }
 
     @Override public void onDisable(){
+        for(var lane:lanes.values()){Job j=lane.current();if(j!=null)revokeSpokenText(j);}
         if(residentDialogue!=null)residentDialogue.close();
         stopping=true;presence.close();closeCaptures();
         for(var lane:lanes.values()){Job job=lane.current();if(job!=null){job.cancelled=true;if(job.frames!=null)job.frames.cancel();if(job.player!=null)job.player.stopPlaying();}}

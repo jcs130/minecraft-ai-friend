@@ -13,7 +13,7 @@ async function api(path, options = {}) {
 
 async function render(row) {
   byId('name').textContent = row.actualName;
-  byId('body').textContent = row.bodyKind === 'maid' ? '车万女仆' : row.bodyKind;
+  byId('body').textContent = row.bodyKind === 'maid' ? '伙伴身体' : row.bodyKind;
   byId('presence').textContent = row.active ? '同行中' : row.online ? '等待伙伴连接' : '离线';
   byId('level').textContent = row.level == null ? '未读回' : 'Lv. ' + row.level;
   byId('profession').textContent = row.profession || '未选职业';

@@ -6,7 +6,7 @@ const line=value=>'[20:05:06] [Server thread/INFO]: [QiandengjiMaidBridge] QD_PU
 test('only a delivered original maid public line enters the conversation as its own speaker',()=>{
  const row=parsePublicDialogue(line(data),'2026-11-09');
  assert.ok(row);assert.equal(row.source,'minecraft.maid-nearby-chat');assert.equal(row.playerName,'ag_Example');
- assert.equal(row.title,'肥鱼（女仆·艾恩葛朗特） 说');assert.equal(row.body,data.text);
+ assert.equal(row.title,'肥鱼（伙伴·艾恩葛朗特） 说');assert.equal(row.body,data.text);
  assert.equal(row.eventIdentity,'maid:'+data.maidUuid+':'+data.operationId);
  assert.equal(publicDialogueSource(row),true);
  assert.equal(publicDialogueSource({...row,source:'plugin.private-chat'}),false);
@@ -25,4 +25,13 @@ test('commands, private replies, malformed identities and zero listeners never b
  const quoted=parsePublicDialogue('[20:05:06] [Server thread/INFO]: <ag_Example> QD_PUBLIC_MAID '+JSON.stringify(data),'2026-11-09');
  assert.equal(quoted.source,'minecraft.public-chat');assert.equal(quoted.playerName,'ag_Example');assert.equal(quoted.eventIdentity,undefined);
  assert.equal(parsePublicDialogue('[20:05:06] [Arbitrary worker/INFO]: [QiandengjiMaidBridge] QD_PUBLIC_MAID '+JSON.stringify(data),'2026-11-09'),null);
+});
+
+test('public companion titles survive migration and aliases share the original event ID',()=>{
+ const current=parsePublicDialogue(line(data),'2026-11-09');
+ const {maidUuid:companionId,...fields}=data;
+ assert.deepEqual(parsePublicDialogue(line({...fields,companionId}),'2026-11-09'),current);
+ assert.equal(parsePublicDialogue(line({...data,companionId:'22222222-2222-4222-8222-222222222222'}),'2026-11-09'),null);
+ assert(publicDialogueSource({...current,title:'肥鱼（女仆·艾恩葛朗特） 说'}));
+ assert(publicDialogueSource(current));
 });

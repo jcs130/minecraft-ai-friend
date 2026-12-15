@@ -5,7 +5,7 @@ p=argparse.ArgumentParser();p.add_argument('--server',type=Path,required=True);p
 assert hashlib.sha256(a.base.read_bytes()).hexdigest()=='cecdf5b5f4c43d68ce77c2df28845bbd56f45dded28e6daf7cc125cc2959e2c8'
 assert not a.output.exists()and a.server.resolve()not in a.output.resolve().parents
 root=Path(__file__).resolve().parent;out=a.output.parent/(a.output.stem+'.build');out.mkdir();classes=out/'classes';classes.mkdir();(out/'empty').mkdir()
-names=['VortexBridge','NativeParties'];src=[root/'src/org/qiandengji/vortex'/(n+'.java')for n in names]
+names=['VortexBridge','NativeParties','PartyTransition'];src=[root/'src/org/qiandengji/vortex'/(n+'.java')for n in names]
 cp=os.pathsep.join(map(str,[a.base,*sorted((a.server/'plugins').glob('*.jar')),*sorted((a.server/'libraries').rglob('*.jar')),*sorted((a.server/'versions').rglob('*.jar'))]))
 args=['-proc:none','-implicit:none','-encoding','UTF-8','--release','21','-sourcepath',str(out/'empty'),'-cp',cp,'-d',str(classes),*map(str,src)]
 af=out/'javac.args';af.write_text('\n'.join('"'+s.replace('\\','/')+'"'for s in args),encoding='utf8')

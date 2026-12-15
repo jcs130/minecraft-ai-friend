@@ -521,7 +521,7 @@ chapters:
         title: 远征「失落王朝陵墓」，击败沙冕守陵人
         kind: SITE_CLEAR
         reference: sunken_dynasty
-        description: 在罗盘「遗迹地下城」或使用 /mycli dungeon travel sunken_dynasty 前往失落王朝陵墓 (-259,63,386)，清完三室击败沙冕守陵人并回入口结算！
+        description: 罗盘 → 遗迹地下城 → 失落王朝陵墓。到镜湖码头按石钮开场，击败沙冕守陵人并清完三室后自动登记通关。用罗盘回到该副本页领取奖励。
         next-command: /mycli dungeon info sunken_dynasty
         target:
           world: aincrad

@@ -39,7 +39,7 @@ final class SoulTalismanGuidance implements Listener {
         String key=BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
         if(EMPTY.equals(key)) {
             event.setCancelled(true);
-            explain(player,"魂符不再收纳女仆；用技能罗盘召回已有伙伴。物品未消耗。");
+            explain(player,"魂符不再收纳伙伴；用技能罗盘召回已有伙伴。物品未消耗。");
         } else if("minecraft:cake".equals(key)&&maid.getOwnerUUID()==null&&
                 (plugin.primaryPartner(player.getUniqueId())!=null||!plugin.registeredBodies(player.getUniqueId()).isEmpty())) {
             event.setCancelled(true);
@@ -53,7 +53,7 @@ final class SoulTalismanGuidance implements Listener {
         String key=BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
         if(plugin.singlePlayerPartner()&&(INIT.equals(key)||FILLED.equals(key))) {
             event.setUseItemInHand(Event.Result.DENY);
-            explain(event.getPlayer(),"每人只有一位伙伴。请用技能罗盘领取或召回；魂符未消耗，也没有放出女仆。");
+            explain(event.getPlayer(),"每人只有一位伙伴。请用技能罗盘领取或召回；魂符未消耗，也没有放出伙伴。");
             return;
         }
         if(!INIT.equals(key))return;
@@ -63,7 +63,7 @@ final class SoulTalismanGuidance implements Listener {
         long now=System.currentTimeMillis();if(now-last.getOrDefault(actor,0L)<2000)return;
         if(last.size()>256)last.clear();last.put(actor,now);
         String name=Bukkit.getOfflinePlayer(owner).getName();
-        event.getPlayer().sendMessage("§e[魂符归属不符] 这枚初始魂符属于 "+(name==null?owner:name)+"，你当前是 "+event.getPlayer().getName()+"。魂符未消耗，也没有放出女仆。");
-        event.getPlayer().sendMessage("§7请使用绑定本人或未绑定的初始魂符；共享箱拿到的他人初始魂符不能代用。首次领取有问题请联系服主核对，不要重复右键。已经收纳女仆的魂符不可改绑。");
+        event.getPlayer().sendMessage("§e[魂符归属不符] 这枚初始魂符属于 "+(name==null?owner:name)+"，你当前是 "+event.getPlayer().getName()+"。魂符未消耗，也没有放出伙伴。");
+        event.getPlayer().sendMessage("§7请使用绑定本人或未绑定的初始魂符；共享箱拿到的他人初始魂符不能代用。首次领取有问题请联系服主核对，不要重复右键。已经收纳伙伴的魂符不可改绑。");
     }
 }

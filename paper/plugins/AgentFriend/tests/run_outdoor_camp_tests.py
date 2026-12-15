@@ -513,6 +513,8 @@ def main():
     inputs = {name: (root / f'src/org/afuhome/agentfriend/{name}.java').read_bytes()
               for name in ('SiteDungeonManager', 'CampOutpost', 'EncounterDesign', 'SiteRewardPolicy')}
     source = inputs['SiteDungeonManager'].decode('utf8')
+    if 'RuinExitPath' in source:
+        inputs['RuinExitPath'] = (root / 'src/org/afuhome/agentfriend/RuinExitPath.java').read_bytes()
     if 'RuinAdventure.restore(' in source:
         inputs['RuinAdventure'] = (root / 'src/org/afuhome/agentfriend/RuinAdventure.java').read_bytes()
     has_rejoin_window = 'private record RejoinWindow(' in source
@@ -540,13 +542,14 @@ def main():
         'private boolean rewardEligible(Run r, UUID id)', 'private void completeCamp(Run r)', 'private String siteRewardSlot(Run r,UUID id,String day)',
     ]
     records = [method(source, signature) for signature in [
-        'private record Room(', 'private record Site(', 'private enum Mode {', 'private static final class Run {']]
+        'private record Room(', 'private record Installation(', 'private record Site(', 'private enum Mode {', 'private static final class Run {']]
     java = args.output / 'SiteDungeonManager.java'
     java_sources = [str(java)]
-    if 'RuinAdventure' in inputs:
-        adventure = args.output / 'RuinAdventure.java'
-        adventure.write_text(inputs['RuinAdventure'].decode('utf8').split('\n', 1)[1], encoding='utf8')
-        java_sources.append(str(adventure))
+    for name in ('RuinAdventure', 'RuinExitPath'):
+        if name in inputs:
+            support = args.output / f'{name}.java'
+            support.write_text(inputs[name].decode('utf8').split('\n', 1)[1], encoding='utf8')
+            java_sources.append(str(support))
     if has_rejoin_window:
         records.append(method(source, 'private record RejoinWindow('))
         signatures.extend(['private Location checkpoint(Run r)', 'private boolean atStation(Site site,Location at)',

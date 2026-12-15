@@ -28,7 +28,10 @@ def main():
              "AgentCliRecoveryTest", "GuildAdventureGuideTest", "GuildRankPointsTest", "GuildPromotionLedgerTest",
              "AdventureChoiceTest", "AtomicConfigFileTest",
              "DurableConfigFilesTest", "EconomyPresentationTest", "StashGuidanceCatalogTest", "DungeonEnchantmentsTest",
-             "WeaponSkillRollsTest", "EchoCitadelTest", "CryptBuildingRulesTest", "TaskJournalModelTest",
+             "WeaponSkillRollsTest", "EchoCitadelTest", "CryptBuildingRulesTest", "TaskJournalModelTest", "GuildContractRunsTest", "PublicStructureGuardsTest",
+             "TrialGuideTest", "CompanionTrialTest", "CompanionFieldsTest",
+             "TrialMobRecoveryTest", "StoryContactTest", "RuinExitPathTest", "DungeonBoundariesTest",
+             "DungeonPieceInteriorTest", "ProtectionQueryTest", "DungeonProtectionGuidanceTest",
              "LegacyPointSourcePolicyTest", "DungeonAdviceTest", "WaypointTravelReceiptTest"]
     suffix = ".exe" if os.name == "nt" else ""
     tool = lambda name: str(args.jdk / "bin" / (name + suffix)) if args.jdk else name

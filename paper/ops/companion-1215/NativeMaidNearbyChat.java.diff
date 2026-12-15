@@ -1,0 +1,7 @@
+--- a/NativeMaidNearbyChat.java
++++ b/NativeMaidNearbyChat.java
+@@ -53,2 +53,2 @@
+-            String vocative=MaidAddressing.partnerAddressed("女仆",text);
+-            if(vocative==null&&plugin.guideDialogue(actor,maid))vocative=MaidAddressing.partnerAddressed("伙伴",text);
++            String vocative=MaidAddressing.partnerAddressed("伙伴",text);
++            if(vocative==null)vocative=MaidAddressing.partnerAddressed("女仆",text); // Legacy spoken address, never a display label.

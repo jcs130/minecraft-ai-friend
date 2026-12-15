@@ -38,7 +38,12 @@ final class RpgStoryRules {
             if(kind==Kind.VISIT_AREA)parseArea(reference);
         }
     }
-    record AreaSpec(String world, double x, double y, double z, double radius) { }
+    record AreaSpec(String world, double x, double y, double z, double radius) {
+        boolean contains(String current, double px, double py, double pz) {
+            double dx=px-x,dy=py-y,dz=pz-z;
+            return world.equals(current) && dx*dx+dy*dy+dz*dz<=radius*radius;
+        }
+    }
     record ContractGuidance(String state,String reason,String nextCommand) {
         boolean inProgress() { return state.equals("in_progress"); }
         boolean canAccept() { return state.equals("ready_to_accept"); }

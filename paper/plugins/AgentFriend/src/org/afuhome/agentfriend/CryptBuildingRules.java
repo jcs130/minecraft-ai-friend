@@ -50,7 +50,10 @@ record CryptBuildingRules(UUID world, List<Box> boxes, Set<Material> materials, 
     }
 
     boolean permits(UUID worldId, int x, int y, int z, Material before, Material placed) {
-        return world.equals(worldId) && AIR.contains(before) && materials.contains(placed)
-                && boxes.stream().anyMatch(box -> box.contains(x, y, z));
+        return AIR.contains(before) && materials.contains(placed) && reserved(worldId, x, y, z);
+    }
+
+    boolean reserved(UUID worldId, int x, int y, int z) {
+        return world.equals(worldId) && boxes.stream().anyMatch(box -> box.contains(x, y, z));
     }
 }

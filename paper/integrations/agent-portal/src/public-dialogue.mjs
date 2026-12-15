@@ -1,3 +1,4 @@
+import {companionIdOf} from './companion-identity.mjs';
 // Publication policy for game speech, never a dump of command/authentication
 // logs. Filter before persistence and again at the cloud trust boundary.
 const sensitive = /(?:MC_AUTH_|^MC_[A-Z_]+\s*\{|\/(?:[\w-]+:)?(?:login|register|changepassword|changepass|password|2fa|totp|auth)\b|password|passwd|api[ _-]?key|authorization|bearer\s|(?:sk[-_]|(?:srv|obs|pub|pat)_)[A-Za-z0-9_-]{16}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]+\.|密码|口令|验证码|密钥|令牌)/i;
@@ -12,19 +13,20 @@ const dimensions={'minecraft:overworld':'主世界','minecraft:the_nether':'下�
 export function publicDialogueSource(row){
   if(!row||!publicDialogueText(row.body)||!publicDialogueText(row.title,400))return false;
   if(row.source==='minecraft.public-chat')return true;
-  return row.source===maidSource&&/^.{1,32}（女仆·[^\r\n（）]{1,96}） 说$/u.test(row.title);
+  return row.source===maidSource&&/^.{1,32}（(?:伙伴|女仆)·[^\r\n（）]{1,96}） 说$/u.test(row.title);
 }
 function maidDialogue(content,occurredAt){
   if(!content.startsWith('[QiandengjiMaidBridge] QD_PUBLIC_MAID '))return null;
   let row;try{row=JSON.parse(content.slice('[QiandengjiMaidBridge] QD_PUBLIC_MAID '.length));}catch{return null;}
-  if(row?.schemaVersion!==1||!Number.isSafeInteger(row.delivered)||row.delivered<1||row.delivered>256
-    ||!/^\.?[A-Za-z0-9_]{1,16}$/.test(row.ownerName||'')||!(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/).test(row.maidUuid||'')
+  const companionId=companionIdOf(row,'maidUuid');
+  if(!companionId||row?.schemaVersion!==1||!Number.isSafeInteger(row.delivered)||row.delivered<1||row.delivered>256
+    ||!/^\.?[A-Za-z0-9_]{1,16}$/.test(row.ownerName||'')
     ||!(/^[A-Za-z0-9_-]{1,64}$/).test(row.operationId||'')||typeof row.name!=='string'||row.name.length>32
     ||row.name!==publicDialogueText(row.name,32)||/[（）]/.test(row.name)
     ||!(/^[a-z0-9_.-]+:[a-z0-9_./-]{1,80}$/).test(row.dimension||''))return null;
   const body=publicDialogueText(row.text,1000);if(!body)return null;
-  const title=row.name+'（女仆·'+(dimensions[row.dimension]||row.dimension)+'） 说';
-  return{kind:'chat',playerName:row.ownerName,title,body,occurredAt,precision:'second',source:maidSource,eventIdentity:'maid:'+row.maidUuid+':'+row.operationId};
+  const title=row.name+'（伙伴·'+(dimensions[row.dimension]||row.dimension)+'） 说';
+  return{kind:'chat',playerName:row.ownerName,title,body,occurredAt,precision:'second',source:maidSource,eventIdentity:'maid:'+companionId+':'+row.operationId};
 }
 
 // Actual Paper vanilla or the deployed official EssentialsXChat envelopes. A forged join line inside a chat

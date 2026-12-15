@@ -1,5 +1,5 @@
 const api = '/api/v1/character-bodies';
-const names = {numen:'Numen', maid:'车万女仆', villager:'村民', mineflayer:'Mineflayer 玩家'};
+const names = {numen:'Numen', maid:'伙伴身体', villager:'村民', mineflayer:'Mineflayer 玩家'};
 const messages = {
   SOURCE_NOT_READY:'原身体仍在使用。请稍后重新查看可选身体。',
   TARGET_NOT_READY:'目标身体暂未准备好。可以继续使用原身体。',

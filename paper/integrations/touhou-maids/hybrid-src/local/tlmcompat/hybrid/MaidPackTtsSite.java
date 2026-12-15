@@ -56,7 +56,7 @@ final class MaidPackTtsSite extends TTSSiliconflowSite implements AutoCloseable 
         var owner = maid.getOwner();
         if (closed || !plugin.personalDialogue(maid) || owner == null || maid.isSilent()
             || !id().equals(maid.getAiChatManager().ttsSite) || !MODEL.equals(config.model())) {
-            callback.onFailure(null, new IllegalStateException("当前女仆未启用按声音包合成"), 409);
+            callback.onFailure(null, new IllegalStateException("当前伙伴未启用按声音包合成"), 409);
             return;
         }
         String pack = maid.getSoundPackId();
@@ -76,7 +76,7 @@ final class MaidPackTtsSite extends TTSSiliconflowSite implements AutoCloseable 
                         if (closed || maid.getOwner() != owner || maid.level() != level || !plugin.personalDialogue(maid)) return;
                         if (!maid.isSilent() && id().equals(maid.getAiChatManager().ttsSite)
                             && pack.equals(maid.getSoundPackId()) && voice.equals(plugin.personal.selectedVoice(maid))) callback.onSuccess(audio);
-                        else callback.onFailure(null, new IllegalStateException("合成期间声音包或女仆状态已改变"), 409);
+                        else callback.onFailure(null, new IllegalStateException("合成期间声音包或伙伴状态已改变"), 409);
                     });
                 } catch (Exception error) {
                     if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin, () -> {

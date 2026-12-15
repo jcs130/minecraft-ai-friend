@@ -1,0 +1,229 @@
+--- a/HybridMaidPlugin.java
++++ b/HybridMaidPlugin.java
+@@ -235 +235 @@
+-        observation.addProperty("nextCommand", "/qdmaid receipt " + maidId + " " + operation);
++        observation.addProperty("nextCommand", "/qdcompanion receipt " + maidId + " " + operation);
+@@ -428,0 +429 @@
++        out.addProperty("companionId", id.toString());
+@@ -554,0 +556,17 @@
++    /** Authorize only the canonical, loaded partner. Presentation, an AI profile,
++     * a nearby resident or a matching display name cannot establish ownership. */
++    boolean trialPartner(Player actor, EntityMaid body) {
++        if (!Bukkit.isPrimaryThread() || actor == null || body == null || !actor.isOnline()
++                || !body.isAlive() || body.isRemoved() || body.isNoAi()
++                || body.getPersistentData().contains(CompanionRespawn.TAG)
++                || body.getPersistentData().getBoolean(local.qdj.maids.brain.ResidentBodyAccess.DOWNED)) return false;
++        UUID id = body.getUUID(), player = actor.getUniqueId();
++        if (!player.equals(body.getOwnerUUID()) || nativeMaid(Bukkit.getEntity(id)) != body
++                || !id.equals(primaryPartner(player)) || !registeredBodies(player).contains(id)
++                || guideRecallPending(id) || bodyPort != null && bodyPort.busy(id)
++                || local.qdj.maids.brain.ResidentBodyAccess.managesCompanionMovement(id)) return false;
++        if (nativeControlled(id) && !nativeGuard(id) && !nativeTravelAllowed(id)) return false;
++        if (guides != null && guides.known(id)) return guides.confirmedPartner(actor,body);
++        return sharedDialogueEnabled(body) && (!nativeExclusive(id) || nativeGuard(id));
++    }
++
+@@ -558 +576 @@
+-            && sharedDialogueEnabled(maid) && companion!=null && companion.rescueEligible(maid,owner);
++            && trialPartner(owner,maid) && companion!=null && companion.rescueEligible(maid,owner);
+@@ -747 +765 @@
+-    public String playerGuideStatus(Player actor){return guides.status(actor,guidesEnabled()).toString();}
++    public String playerGuideStatus(Player actor){return MaidChatReply.view(guides.status(actor,guidesEnabled()),false).toString();}
+@@ -865 +883 @@
+-            JsonObject data=new JsonObject();data.addProperty("message",error instanceof CompatibilityException?error.getMessage():"这次交谈暂时不可用，请稍后重新靠近并查询 /qdmaid nearby；不要连续重发。");reply(actor,"chat",operation,data,code);
++            JsonObject data=new JsonObject();data.addProperty("message",error instanceof CompatibilityException?error.getMessage():"这次交谈暂时不可用，请稍后重新靠近并查询 /qdcompanion nearby；不要连续重发。");reply(actor,"chat",operation,data,code);
+@@ -972,2 +990,10 @@
+-        UUID owner = guideOwner(maid.getUUID());
+-        return owner == null ? !guides.known(maid.getUUID()) : party.contains(owner) || party.contains(maid.getUUID());
++        UUID id = maid.getUUID();
++        if (party.contains(id)) return true; // actor enrolled in its own right
++        UUID owner = maid.getOwnerUUID();
++        if (owner == null || !party.contains(owner) || !id.equals(primaryPartner(owner))
++                || !registeredBodies(owner).contains(id)) return false;
++        if (guides != null && guides.known(id)) {
++            Player participant = Bukkit.getPlayer(owner);
++            return participant != null && guides.confirmedPartner(participant,maid);
++        }
++        return sharedDialogueEnabled(maid) || nativeGuard(id);
+@@ -1092,2 +1118,2 @@
+-                conversation.addProperty("ownerWorkCommand","/qdmaid chat "+id+" <requestId> <工作要求>");
+-                conversation.addProperty("meaning","同维度附近交谈。绑定伙伴可以让她跟随、护卫或短等。短等60秒后自动跟随。交谈自然收尾后可以直接继续行动。需要立即切换时用 /qdmaid follow。应用模式后用位置确认实际到达。");
++                conversation.addProperty("ownerWorkCommand","/qdcompanion chat "+id+" <requestId> <工作要求>");
++                conversation.addProperty("meaning","同维度附近交谈。绑定伙伴可以让她跟随、护卫或短等。短等60秒后自动跟随。交谈自然收尾后可以直接继续行动。需要立即切换时用 /qdcompanion follow。应用模式后用位置确认实际到达。");
+@@ -1127 +1153 @@
+-        data.add("slots",slots);NativeMaidInventory.layout(maid).entrySet().forEach(e->data.add(e.getKey(),e.getValue()));data.add("mainHand",item(maid.getMainHandItem()));data.add("offHand",item(maid.getOffhandItem()));data.add("equipment",NativeMaidInventory.equipment(maid));data.addProperty("nextStep","只用 usableSlotIndexes 中的槽；freeSlotIndexes 才是空槽，锁定槽不是空位。先 transfer put 把物品放进女仆背包，再 equip main|off|head|chest|legs|feet <maidSlot>；空背包槽可卸下对应装备。");
++        data.add("slots",slots);NativeMaidInventory.layout(maid).entrySet().forEach(e->data.add(e.getKey(),e.getValue()));data.add("mainHand",item(maid.getMainHandItem()));data.add("offHand",item(maid.getOffhandItem()));data.add("equipment",NativeMaidInventory.equipment(maid));data.addProperty("nextStep","只用 usableSlotIndexes 中的槽；freeSlotIndexes 才是空槽，锁定槽不是空位。先 transfer put 把物品放进伙伴背包，再 equip main|off|head|chest|legs|feet <maidSlot>；空背包槽可卸下对应装备。");
+@@ -1148 +1174 @@
+-                return finishRecallFailure(id, request, "unknown", "recall_interrupted", "召回记录中断，请查看原引导伙伴的位置和这张回执。");
++                return finishRecallFailure(id, request, "unknown", "recall_interrupted", "召回记录中断，请查看原伙伴的位置和这张回执。");
+@@ -1192 +1218 @@
+-        if(maid==null||!maid.isAlive()||maid.isRemoved()||!records().has(id.toString()))throw new CompatibilityException("unavailable","引导伙伴当前不在现场；用 /qdmaid nearby 查询附近可见引导伙伴。");
++        if(maid==null||!maid.isAlive()||maid.isRemoved()||!records().has(id.toString()))throw new CompatibilityException("unavailable","伙伴当前不在现场；用 /qdcompanion nearby 查询附近可见伙伴。");
+@@ -1291,3 +1317,3 @@
+-                throw new CompatibilityException("bad_arguments", "/qdmaid cast <女仆ID> <请求ID> <技能ID>；用 context 看 companion.rpg.spells。");
+-            }
+-            if (companion == null) throw new CompatibilityException("rpg_unavailable", "原生女仆护卫尚未就绪。");
++                throw new CompatibilityException("bad_arguments", "/qdcompanion cast <伙伴ID> <请求ID> <技能ID>；用 context 看 companion.rpg.spells。");
++            }
++            if (companion == null) throw new CompatibilityException("rpg_unavailable", "伙伴护卫尚未就绪。");
+@@ -1301 +1327 @@
+-                throw new CompatibilityException("bad_arguments", "/qdmaid recall <女仆ID> [请求ID]");
++                throw new CompatibilityException("bad_arguments", "/qdcompanion recall <伙伴ID> [请求ID]");
+@@ -1315 +1341 @@
+-                    throw new CompatibilityException("maid_busy", "女仆正在执行动作或工单。请先等原动作结束，再按最新的背包状态操作。");
++                    throw new CompatibilityException("maid_busy", "伙伴正在执行动作或工单。请先等原动作结束，再按最新的背包状态操作。");
+@@ -1390,2 +1416,2 @@
+-            observation.addProperty("meaning","留言已进入外部宿主收件箱，等待宿主读取和处理。与原生引导伙伴模型直接交谈请使用 chat。当前留言通过原请求回执与 inbox 核对，勿重复投递。");
+-            observation.addProperty("directChatCommand","/qdmaid chat "+id+" <newRequestId> <newMessage>");
++            observation.addProperty("meaning","留言已进入外部宿主收件箱，等待宿主读取和处理。与原生伙伴模型直接交谈请使用 chat。当前留言通过原请求回执与 inbox 核对，勿重复投递。");
++            observation.addProperty("directChatCommand","/qdcompanion chat "+id+" <newRequestId> <newMessage>");
+@@ -1400 +1426 @@
+-            throw new CompatibilityException("recall_pending", "正在加载原引导伙伴。请查原请求 " + loadingRecalls.get(id) + "。");
++            throw new CompatibilityException("recall_pending", "正在加载原伙伴。请查原请求 " + loadingRecalls.get(id) + "。");
+@@ -1431 +1457 @@
+-                throw new CompatibilityException("maid_unavailable", "未在已知区块找到原引导伙伴。请先查看最近一次位置。");
++                throw new CompatibilityException("maid_unavailable", "未在已知区块找到原伙伴。请先查看最近一次位置。");
+@@ -1435 +1461 @@
+-            state.addProperty("message", "正在加载原引导伙伴，请按原请求查询。");
++            state.addProperty("message", "正在加载原伙伴，请按原请求查询。");
+@@ -1474 +1500 @@
+-            throw new CompatibilityException("maid_busy", "请先关上引导伙伴背包或让乘客下来，再召回。");
++            throw new CompatibilityException("maid_busy", "请先关上伙伴背包或让乘客下来，再召回。");
+@@ -1511 +1537 @@
+-                    attempted ? "召回结果待核对，请查看原引导伙伴的位置和这张回执。" : "此次未移动引导伙伴，请查看原位置和这张回执。");
++                    attempted ? "召回结果待核对，请查看原伙伴的位置和这张回执。" : "此次未移动伙伴，请查看原位置和这张回执。");
+@@ -1528 +1554 @@
+-            rejected.addProperty("message", "本次未确认女仆到达，请用 context 和原请求回执查询位置。");
++            rejected.addProperty("message", "本次未确认伙伴到达，请用 context 和原请求回执查询位置。");
+@@ -1566,0 +1593 @@
++        boolean standard=MaidChatReply.STANDARD.equalsIgnoreCase(label);
+@@ -1589 +1616 @@
+-                    throw new CompatibilityException("maid_busy", "请等女仆背包关闭或原生工作结束，再发放初始法杖。");
++                    throw new CompatibilityException("maid_busy", "请等伙伴背包关闭或原生工作结束，再发放初始法杖。");
+@@ -1617 +1644 @@
+-                sender.sendMessage("Usage: /qdmaid avatar status | /qdmaid avatar skin <maidUUID> <skinId>");
++                sender.sendMessage("Usage: /qdcompanion avatar status | /qdcompanion avatar skin <companionId> <skinId>");
+@@ -1630 +1657 @@
+-                reply(actor,action,correlation,create(target,name),null);return true;
++                reply(standard,actor,action,correlation,create(target,name),null);return true;
+@@ -1636 +1663 @@
+-                    actor.sendMessage("QD_GUIDE "+playerGuideStatus(actor));
++                    actor.sendMessage("QD_GUIDE "+MaidChatReply.guide(playerGuideStatus(actor),standard));
+@@ -1643 +1670 @@
+-                    actor.sendMessage("QD_GUIDE "+playerGuideAction(actor,verb,""));
++                    actor.sendMessage("QD_GUIDE "+MaidChatReply.guide(playerGuideAction(actor,verb,""),standard));
+@@ -1645 +1672 @@
+-                    actor.sendMessage("QD_GUIDE "+playerGuideAction(actor,verb,""));
++                    actor.sendMessage("QD_GUIDE "+MaidChatReply.guide(playerGuideAction(actor,verb,""),standard));
+@@ -1655 +1682 @@
+-                            actor.sendMessage(Component.text("[伙伴] 当前玩家皮肤："+playerSkinLabel(cur)+"（"+cur+"）。也可输入 /qdmaid guide skin <皮肤ID> 切换。",NamedTextColor.AQUA));
++                            actor.sendMessage(Component.text("[伙伴] 当前玩家皮肤："+playerSkinLabel(cur)+"（"+cur+"）。也可输入 /qdcompanion guide skin <皮肤ID> 切换。",NamedTextColor.AQUA));
+@@ -1662 +1689 @@
+-                    }else throw new CompatibilityException("bad_arguments","用法：/qdmaid guide skin [皮肤ID]");
++                    }else throw new CompatibilityException("bad_arguments","用法：/qdcompanion guide skin [皮肤ID]");
+@@ -1665,2 +1692,2 @@
+-                    actor.sendMessage("QD_GUIDE "+playerGuideAction(actor,verb,String.join(" ",Arrays.copyOfRange(args,2,args.length))));
+-                else throw new CompatibilityException("bad_arguments","罗盘 → 伙伴；改名也可用 /qdmaid guide rename <新名字>。");
++                    actor.sendMessage("QD_GUIDE "+MaidChatReply.guide(playerGuideAction(actor,verb,String.join(" ",Arrays.copyOfRange(args,2,args.length))),standard));
++                else throw new CompatibilityException("bad_arguments","罗盘 → 伙伴；改名也可用 /qdcompanion guide rename <新名字>。");
+@@ -1673,3 +1700,3 @@
+-                    JsonObject row=new JsonObject();row.addProperty("maidId",maid.getUUID().toString());row.addProperty("name",maid.getName().getString());row.addProperty("owned",actor.getUniqueId().equals(owner(maid)));row.addProperty("publicChatEnabled",social.enabled(maid));row.addProperty("ownerNearbyChat",ownerDialogue(actor,maid)&&personalModelReady());row.addProperty("chatCommand","/qdmaid chat "+maid.getUUID()+" <requestId> <话语>");populateProjectionAndAppearance(actor, maid, row);rows.add(row);if(rows.size()>=16)break;
+-                }
+-                JsonObject result=new JsonObject();result.add("maids",rows);reply(actor,action,correlation,result,null);return true;
++                    JsonObject row=new JsonObject();row.addProperty("maidId",maid.getUUID().toString());row.addProperty("name",maid.getName().getString());row.addProperty("owned",actor.getUniqueId().equals(owner(maid)));row.addProperty("publicChatEnabled",social.enabled(maid));row.addProperty("ownerNearbyChat",ownerDialogue(actor,maid)&&personalModelReady());row.addProperty("chatCommand","/qdcompanion chat "+maid.getUUID()+" <requestId> <话语>");populateProjectionAndAppearance(actor, maid, row);rows.add(row);if(rows.size()>=16)break;
++                }
++                JsonObject result=new JsonObject();result.add("maids",rows);reply(standard,actor,action,correlation,result,null);return true;
+@@ -1681 +1708 @@
+-                JsonObject result=new JsonObject();result.add("maids",list);result.addProperty("page",page);result.addProperty("hasMore",(long)(page+1)*8<rows.size());reply(actor,action,correlation,result,null);return true;
++                JsonObject result=new JsonObject();result.add("maids",list);result.addProperty("page",page);result.addProperty("hasMore",(long)(page+1)*8<rows.size());reply(standard,actor,action,correlation,result,null);return true;
+@@ -1687 +1714 @@
+-                if (owned.size() != 1) throw new CompatibilityException("maid_selection_required", "用 /qdmaid list 查女仆ID，再用 /qdmaid recall <女仆ID> [请求ID]。");
++                if (owned.size() != 1) throw new CompatibilityException("maid_selection_required", "用 /qdcompanion list 查伙伴ID，再用 /qdcompanion recall <伙伴ID> [请求ID]。");
+@@ -1689,3 +1716,3 @@
+-                reply(actor,action,correlation,dispatch(actor,action,id,correlation,null),null);return true;
+-            }
+-            if(args.length<2)throw new CompatibilityException("bad_arguments","Read /qdmaid help");UUID id=UUID.fromString(args[1]);
++                reply(standard,actor,action,correlation,dispatch(actor,action,id,correlation,null),null);return true;
++            }
++            if(args.length<2)throw new CompatibilityException("bad_arguments","Read /qdcompanion help");UUID id=UUID.fromString(args[1]);
+@@ -1695 +1722 @@
+-                reply(actor,action,correlation,dispatch(actor,action,id,correlation,String.join(" ",Arrays.copyOfRange(args,2,args.length))),null);return true;
++                reply(standard,actor,action,correlation,dispatch(actor,action,id,correlation,String.join(" ",Arrays.copyOfRange(args,2,args.length))),null);return true;
+@@ -1698 +1725 @@
+-                correlation=request(args,2);humanConversation(actor,correlation);action="receipt";reply(actor,action,correlation,receipt(actor.getUniqueId(),id,correlation),null);return true;
++                correlation=request(args,2);humanConversation(actor,correlation);action="receipt";reply(standard,actor,action,correlation,receipt(actor.getUniqueId(),id,correlation),null);return true;
+@@ -1707,2 +1734,2 @@
+-            reply(actor,action,correlation,dispatch(actor,action,id,operation,value),null);
+-        }catch(Throwable error){String code=error instanceof CompatibilityException compat?compat.code():"invalid_request";if(sender instanceof Player actor){JsonObject details=new JsonObject();details.addProperty("message",error instanceof CompatibilityException?error.getMessage():"参数不正确；请用 /qdmaid help 查询示例。");reply(actor,action,correlation,details,code);}else sender.sendMessage("QD_MAID error="+code);getLogger().fine(action+": "+error);}
++            reply(standard,actor,action,correlation,dispatch(actor,action,id,operation,value),null);
++        }catch(Throwable error){String code=error instanceof CompatibilityException compat?compat.code():"invalid_request";if(sender instanceof Player actor){JsonObject details=new JsonObject();details.addProperty("message",error instanceof CompatibilityException?error.getMessage():"参数不正确；请用 /qdcompanion help 查询示例。");reply(standard,actor,action,correlation,details,code);}else sender.sendMessage("QD_MAID error="+code);getLogger().fine(action+": "+error);}
+@@ -1712,0 +1740,3 @@
++        reply(false,actor,action,request,data,error);
++    }
++    private void reply(boolean standard,Player actor,String action,String request,JsonObject data,String error){
+@@ -1724 +1754,11 @@
+-        if(data!=null)result.add("data",data);if(error!=null){result.addProperty("error",error);result.addProperty("nextStep",guidance(action,error));}byte[] bytes=result.toString().getBytes(StandardCharsets.UTF_8);if(bytes.length>24000)throw new IllegalStateException("Response budget exceeded");
++        if(data!=null)result.add("data",data);if(error!=null){result.addProperty("error",error);result.addProperty("nextStep",guidance(action,error));}
++        result=MaidChatReply.envelope(result,standard,actor.getListeningPluginChannels().contains(CHANNEL));
++        byte[] bytes=result.toString().getBytes(StandardCharsets.UTF_8);
++        if(bytes.length>24000) {
++            // The action might already have run. Do not report a rejection or dispatch it again.
++            result.remove("data");
++            result.addProperty("ok",false);
++            result.addProperty("error","response_too_large");
++            result.addProperty("nextStep","回执超过通道容量。保留原请求编号核对，不要重复操作。");
++            bytes=result.toString().getBytes(StandardCharsets.UTF_8);
++        }
+@@ -1738,2 +1778,2 @@
+-        event.getPlayer().sendMessage(Component.text("[与 "+maid.getName().getString()+" 交谈] 点击后输入话语并回车",NamedTextColor.AQUA).clickEvent(ClickEvent.suggestCommand("/qdmaid say "+maid.getUUID()+" ")));
+-        if(event.getPlayer().getUniqueId().equals(owner(maid)))event.getPlayer().sendMessage(Component.text("[选择女仆运行方式]",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdmaid brain-menu "+maid.getUUID())));
++        event.getPlayer().sendMessage(Component.text("[与 "+maid.getName().getString()+" 交谈] 点击后输入话语并回车",NamedTextColor.AQUA).clickEvent(ClickEvent.suggestCommand("/qdcompanion say "+maid.getUUID()+" ")));
++        if(event.getPlayer().getUniqueId().equals(owner(maid)))event.getPlayer().sendMessage(Component.text("[选择伙伴运行方式]",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdcompanion brain-menu "+maid.getUUID())));
+@@ -1772,2 +1812,2 @@
+-        actor.sendMessage(Component.text("[与 "+maid.getName().getString()+" 交谈] 点击后输入话语并回车",NamedTextColor.AQUA).clickEvent(ClickEvent.suggestCommand("/qdmaid say "+id+" ")));
+-        if(actor.getUniqueId().equals(owner(maid)))actor.sendMessage(Component.text("[选择伙伴运行方式]",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdmaid brain-menu "+id)));
++        actor.sendMessage(Component.text("[与 "+maid.getName().getString()+" 交谈] 点击后输入话语并回车",NamedTextColor.AQUA).clickEvent(ClickEvent.suggestCommand("/qdcompanion say "+id+" ")));
++        if(actor.getUniqueId().equals(owner(maid)))actor.sendMessage(Component.text("[选择伙伴运行方式]",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdcompanion brain-menu "+id)));
+@@ -1809 +1849 @@
+-            actor.sendMessage(Component.text("[女仆动作] 已切换为"+mode+"。可查询当前位置。",NamedTextColor.AQUA));
++            actor.sendMessage(Component.text("[伙伴动作] 已切换为"+mode+"。可查询当前位置。",NamedTextColor.AQUA));
+@@ -1814 +1854 @@
+-        String name="女仆";
++        String name="伙伴";
+@@ -1817 +1857 @@
+-        if(!status.equals("replied")&&data.has("maidId"))actor.sendMessage(Component.text("[查询这次对话]",NamedTextColor.GRAY).clickEvent(ClickEvent.runCommand("/qdmaid result "+data.get("maidId").getAsString()+" "+operation)));
++        if(!status.equals("replied")&&data.has("maidId"))actor.sendMessage(Component.text("[查询这次对话]",NamedTextColor.GRAY).clickEvent(ClickEvent.runCommand("/qdcompanion result "+data.get("maidId").getAsString()+" "+operation)));
+@@ -1821,5 +1861,5 @@
+-            case "maid_slot_unavailable","slot_full","slot_rejected","player_slot_full","player_inventory_full","item_missing","bad_slot_or_count","bad_transfer","bad_equipment","wrong_armor","binding_curse","player_slot_required","mod_item_requires_native_client"->"用 /qdmaid receipt <maidId> <原requestId> 查状态和原因；rejected 表示此次未转移物品。再 inventory 查最新可用槽及物品，改正后使用新的requestId；unknown 不得重投。";
+-            case "maid_dead","unloaded"->"/qdmaid list 查看本人女仆真实状态；context <UUID> 查询死亡、遗物位置或未加载原因。";
+-            case "not_owned","owner_mismatch"->"装备、工作和运行方式由主人管理；附近交谈用 /qdmaid nearby 找真实maidId，再用 chat <maidId> <requestId> <话语>。本人女仆用 list。";
+-            case "out_of_range"->"先核对同一维度与实际距离；公开伙伴交谈24格、访客8格，原生本人chat仍16格。用 /qdmaid nearby 查可见对象；context仅供主人查询。";
+-            case "chat_busy","chat_unresolved"->"她正在处理对话或整理记忆。若是你刚发的一条，用 /qdmaid receipt <UUID> <原requestId> 查询；若是别人发起，稍后再说新话。pending 不是回复。";
++            case "maid_slot_unavailable","slot_full","slot_rejected","player_slot_full","player_inventory_full","item_missing","bad_slot_or_count","bad_transfer","bad_equipment","wrong_armor","binding_curse","player_slot_required","mod_item_requires_native_client"->"用 /qdcompanion receipt <companionId> <原requestId> 查状态和原因；rejected 表示此次未转移物品。再 inventory 查最新可用槽及物品，改正后使用新的requestId；unknown 不得重投。";
++            case "maid_dead","unloaded"->"/qdcompanion list 查看自己的伙伴状态；context <UUID> 查询死亡、遗物位置或未加载原因。";
++            case "not_owned","owner_mismatch"->"装备、工作和运行方式由绑定玩家管理；附近交谈用 /qdcompanion nearby 找伙伴的 companionId，再用 chat <companionId> <requestId> <话语>。本人伙伴用 list。";
++            case "out_of_range"->"先核对同一维度与实际距离；公开伙伴交谈24格、访客8格，原生本人chat仍16格。用 /qdcompanion nearby 查可见对象；context仅供主人查询。";
++            case "chat_busy","chat_unresolved"->"她正在处理对话或整理记忆。若是你刚发的一条，用 /qdcompanion receipt <UUID> <原requestId> 查询；若是别人发起，稍后再说新话。pending 不是回复。";
+@@ -1827 +1867 @@
+-            default->"/qdmaid help 查询真实用法。每次写操作保留唯一 requestId；结果不明先 receipt，不重复转移物品。";
++            default->"/qdcompanion help 查询真实用法。每次写操作保留唯一 requestId；结果不明先 receipt，不重复转移物品。";
+@@ -1831 +1871 @@
+-        actor.sendMessage("§b召回伙伴：/qdmaid recall <女仆ID> [请求ID]。只有一位时可用 /qdmaid recall；支持跨维度和副本，直接到本人附近继续随行。");
++        actor.sendMessage("§b召回伙伴：/qdcompanion recall <伙伴ID> [请求ID]。只有一位时可用 /qdcompanion recall；支持跨维度和副本，直接到本人附近继续随行。");
+@@ -1833,2 +1873,2 @@
+-            "智能：/qdmaid brain <UUID> 查看当前运行方式；brain <UUID> <requestId> <返回的选项ID> 切换。brain-menu <UUID> 打开真人选择菜单，保留原身份和记忆。",
+-            "女仆：先 /qdmaid list 找本人 maidId；/qdmaid context <UUID> 查看生命、维度、位置和死亡遗物。",
++            "智能：/qdcompanion brain <UUID> 查看当前运行方式；brain <UUID> <requestId> <返回的选项ID> 切换。brain-menu <UUID> 打开真人选择菜单，保留原身份和记忆。",
++            "伙伴：先 /qdcompanion list 找本人的 companionId；/qdcompanion context <UUID> 查看生命、维度、位置和死亡遗物。",
+@@ -1836,4 +1876,4 @@
+-            "装备：/qdmaid inventory <UUID> 看 usableSlotIndexes（可用）与 freeSlotIndexes（空槽）；默认只有0–5可用，底层36槽不代表已解锁。transfer <UUID> <requestId> put <女仆槽> <数量> <本人槽0-35>；再 equip <UUID> <新requestId> main|off|head|chest|legs|feet <女仆槽>。空槽用于卸装；rejected回执表示此次未转移物品。",
+-            "工位：/qdmaid workshop <UUID> 查工位及配方；make <UUID> <requestId> <工位ID> <配方ID> [成品数量|once] [chest|backpack]。pending 表示已接单，按 receipt 查成品数量。",
+-            "行为：/qdmaid tasks <UUID> 查原生工作与条件；/qdmaid task <UUID> <requestId> <任务ID>。follow/stay/sit 同样用 <UUID> <requestId>。应用模式不等于完成任务。",
+-            "施法：/qdmaid context <UUID> 看 companion.rpg.spells 的法杖技能、等级和冷却；护卫会自动选招。/qdmaid cast <UUID> <requestId> <技能ID> 按当前有效目标施放。用原请求 ID 查命中或治疗回执。",
++            "装备：/qdcompanion inventory <UUID> 看 usableSlotIndexes（可用）与 freeSlotIndexes（空槽）；默认只有0–5可用，底层36槽不代表已解锁。transfer <UUID> <requestId> put <伙伴槽> <数量> <本人槽0-35>；再 equip <UUID> <新requestId> main|off|head|chest|legs|feet <伙伴槽>。空槽用于卸装；rejected回执表示此次未转移物品。",
++            "工位：/qdcompanion workshop <UUID> 查工位及配方；make <UUID> <requestId> <工位ID> <配方ID> [成品数量|once] [chest|backpack]。pending 表示已接单，按 receipt 查成品数量。",
++            "行为：/qdcompanion tasks <UUID> 查原生工作与条件；/qdcompanion task <UUID> <requestId> <任务ID>。follow/stay/sit 同样用 <UUID> <requestId>。应用模式不等于完成任务。",
++            "施法：/qdcompanion context <UUID> 看 companion.rpg.spells 的法杖技能、等级和冷却；护卫会自动选招。/qdcompanion cast <UUID> <requestId> <技能ID> 按当前有效目标施放。用原请求 ID 查命中或治疗回执。",
+@@ -1841 +1881 @@
+-            "真人：/qdmaid menu <UUID> 或右键本人女仆，管理原背包及装备。talk 仅为外部宿主留言箱，不是原生模型对话。死亡后先查看 context，不自动补发/复活。"
++            "真人：/qdcompanion menu <UUID> 或右键本人伙伴，管理原背包及装备。talk 仅为外部宿主留言箱，不是原生模型对话。死亡后先查看 context，不自动补发/复活。"

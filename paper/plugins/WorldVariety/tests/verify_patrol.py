@@ -30,7 +30,24 @@ def check(data):
     assert location["worldKey"]=="minecraft:overworld" and location["id"]==data["id"]
     assert active["optionalDungeons"]==end["optionalDungeons"]
     actions = [(e["action"], e["status"]) for e in events if e["type"]=="encounter_result"]
-    assert actions == [("join","success"),("leave","success"),("join","success"),("join","denied")]
+    if "navigation" in location:
+        assert not location["canJoin"] and location["joinReason"]=="outside_join_radius"
+        assert active["nextAction"]=="approach" and "nextCommand" not in active
+        nav=location["navigation"]
+        assert nav["sameWorld"] and nav["horizontalBlocks"]>96 and nav["bearing"] and nav["step"]=="approach"
+        assert not location["joined"] and not location["eligibleIfClearedNow"]
+        if "publicStop" in nav:
+            option=nav["publicStop"]
+            assert option["command"]=="/mycli goto "+option["id"] and option["optional"]
+            assert option["horizontalBlocks"]+96<nav["horizontalBlocks"]
+        assert any(v.get("nextCommand")=="/mycli world events join "+data["id"] for v in statuses)
+        replies=[(e["action"],e["status"],e.get("reason"),e.get("joined")) for e in events if e["type"]=="encounter_result"]
+        assert replies==[("join","denied","outside_join_radius",False),("join","denied","encounter_changed",False),
+                         ("join","success",None,True),("join","denied","already_joined",True),("leave","success",None,False),
+                         ("join","success",None,True),("join","denied","no_encounter",None)],replies
+        assert all(e["id"]==data["id"] for e in events if e["type"]=="encounter_result" and e.get("reason")!="no_encounter")
+    else:
+        assert actions == [("join","success"),("leave","success"),("join","success"),("join","denied")]
     print("PASS",data["profile"],"enemies",enemies,"reward +4,+2,+1","lead",site)
 
 

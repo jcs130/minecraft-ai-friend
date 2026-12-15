@@ -359,9 +359,12 @@ final class NpcSocial {
                     +profile.display()+"："+reply;
                 boolean caption=explicitPrivate || NpcDialoguePolicy.replyCaption(profile.kind(),mode);
                 if(explicitPrivate){
-                    var privateReply = new NpcPrivateReply(request, profile.id(), source.player().getUniqueId(), deliveredAt, reply);
-                    source.player().sendMessage(privateReply.caption(profile.display()));
-                    plugin.sendNpcPrivateReply(source.player(), privateReply);
+                    var account = body instanceof Player actor ? actor : null;
+                    var privateReply = NpcPrivateReply.of(request, profile,
+                            account == null ? null : account.getUniqueId(), account == null ? null : account.getName(),
+                            source.player().getUniqueId(), source.player().getName(), deliveredAt, reply);
+                    source.player().sendMessage(privateReply.caption());
+                    submitted.addProperty("privatePacket", plugin.sendNpcPrivateReply(source.player(), privateReply));
                     submitted.addProperty("messageId", privateReply.messageId());
                 } else if(caption){
                     if (privateDialogue) source.player().sendMessage(line);

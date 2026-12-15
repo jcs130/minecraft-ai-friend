@@ -1,0 +1,14 @@
+--- a/NativeMaidWorkshop.java
++++ b/NativeMaidWorkshop.java
+@@ -280 +280 @@
+-                throw new CompatibilityException("workshop_not_allowed", "请用 /qdmaid workshop 查看本人女仆获准的工位与配方。");
++                throw new CompatibilityException("workshop_not_allowed", "请用 /qdcompanion workshop 查看本人伙伴获准的工位与配方。");
+@@ -326 +326 @@
+-            "用法 /qdmaid make <女仆ID> <请求ID> <工位ID> <配方ID> [成品数量|once] [chest|backpack]。例如 home minecraft:torch 4 chest。");
++            "用法 /qdcompanion make <伙伴ID> <请求ID> <工位ID> <配方ID> [成品数量|once] [chest|backpack]。例如 home minecraft:torch 4 chest。");
+@@ -410 +410 @@
+-            throw new CompatibilityException("workshop_context_changed", "伙伴、女仆或维度已变化，工单停止。");
++            throw new CompatibilityException("workshop_context_changed", "同行者、伙伴或维度已变化，工单停止。");
+@@ -579 +579 @@
+-                    .clickEvent(ClickEvent.runCommand("/qdmaid receipt " + job.maid.getUUID() + " " + job.request))));
++                    .clickEvent(ClickEvent.runCommand("/qdcompanion receipt " + job.maid.getUUID() + " " + job.request))));
