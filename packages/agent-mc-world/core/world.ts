@@ -3742,7 +3742,7 @@ export class MinecraftWorld implements World {
         this.simpleVoiceChat?.disconnect('Minecraft disconnected');
         this.serverQueries.reset('游戏连接已断开，查询结果未知；重连后需重新读取');
         this.pendingDeathCause = null;
-        this.bodyInhibitReason = null; this.bodyInhibitHold = null;
+        this.bodyInhibitReason = null; this.bodyInhibition = undefined;
         this.hearingDetach?.();this.hearingDetach=null;this.attention.reset();
         this.methods.cancelForDisconnect('游戏连接已断开，原方法坐标和权限作废');
         this.visualInFlight?.controller.abort(new Error('游戏连接已断开'));
@@ -4831,7 +4831,16 @@ export class MinecraftWorld implements World {
   }
 
   protected bodyInhibitReason: string | null = null;
-  private bodyInhibitHold: QueueHoldToken | null = null;
+  // Recovery can arrive during a teleport, before the destination column.
+  // Bridge.bot is then deliberately null. Retain the original owner and
+  // exact lease, without granting control on a timer or to a new connection.
+  private bodyInhibition?: {
+    bot: Bot | null;
+    generation: number;
+    hold: QueueHoldToken | null;
+    awaitingWorld: boolean;
+  };
+
 
   private restrictedWorld(bot = this.bridge?.bot): string | null {
     const rule = this.cfg?.serverSafety?.worldRestriction;
@@ -4905,19 +4914,38 @@ export class MinecraftWorld implements World {
   /** Optional server adapters translate authoritative incapacitation/recovery into this generic lifecycle. */
   protected setBodyInhibited(reason: string | null, pose: 'downed' | null = null): void {
     if (this.bridge?.bot) setViewerBodyState(this.bridge.bot, !!reason, pose);
+    const owner = this.bodyInhibition;
+    // A new denial, even for the same reason, revokes a pending recovery.
+    if (reason && owner) owner.awaitingWorld = false;
     if (reason === this.bodyInhibitReason) return;
     const previous = this.bodyInhibitReason;
+    if (!reason && owner) {
+      if (this.shuttingDown || this.connectionGeneration !== owner.generation) return;
+      if (!this.bridge?.connected || !this.bridge.bot) {
+        if (!owner.awaitingWorld) {
+          owner.awaitingWorld = true;
+          this.diag.write({ lane: 'body', event: 'recovery-awaiting-world',
+            msg: '已收到身体恢复回执，等待传送落点加载后再继续任务',
+            data: { previous, connectionGeneration: owner.generation } });
+        }
+        return;
+      }
+      if (owner.bot && this.bridge.bot !== owner.bot) return;
+    }
     this.bodyInhibitReason = reason;
     if (reason) {
-      this.bodyInhibitHold = this.executor?.pauseForExternal(reason) ?? null;
+      this.bodyInhibition = {
+        bot: this.bridge?.bot ?? null, generation: this.connectionGeneration, awaitingWorld: false,
+        hold: this.executor?.pauseForExternal(reason) ?? null,
+      };
       this.interruptIdle('body-inhibited');
       this.methods.stop(reason);
       this.reflexes?.inhibit();
       this.combat?.inhibit();
       releaseBody(this.bridge?.bot, reason, this.diag, 'link');
     } else {
-      const hold = this.bodyInhibitHold;
-      this.bodyInhibitHold = null;
+      const hold = owner?.hold;
+      this.bodyInhibition = undefined;
       if (!this.shuttingDown && this.bridge?.connected) {
         if (!this.restrictedWorld()) this.reflexes?.start();
         if (hold) this.executor?.resumeAfterExternal(hold);
@@ -10657,7 +10685,7 @@ export class MinecraftWorld implements World {
     this.serverQueries.reset('游戏连接代次已改变，原查询结果未知');
     this.pendingDeathCause = null;
     this.deathRespawnConfirmation = null;
-    this.bodyInhibitReason = null; this.bodyInhibitHold = null;
+    this.bodyInhibitReason = null; this.bodyInhibition = undefined;
     if (!this.restrictedWorld()) this.reflexes?.start();
     this.initialSceneStop?.();
     const bot = this.bridge?.bot;
@@ -12932,6 +12960,7 @@ export class MinecraftWorld implements World {
   }
 
   protected worldTick(): void {
+    if (this.bodyInhibition?.awaitingWorld && this.bridge?.connected) this.setBodyInhibited(null);
     this.proximityVoice.sync();
     // 1s 心跳里做昼夜检测(转换点不能等节流窗口),节流窗口做世界摘要
     void this.syncManagedServerLifecycle();
