@@ -447,7 +447,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     }
     // Keep cancellation separate from success. A short, explicit claim of
     // completion must use the real completion checks, even on a paused slot.
-    if (/(?:^|[，,。；;！!\s])(?:本次|本)?(?:目标(?:已|已经)?(?:达成|完成)|任务(?:已|已经)?完成|(?:goal|task) (?:achieved|completed|done))[。！.!\s]*$/iu.test(reason)) {
+    if (/(?:^|[，,。；;！!\s])(?:本次|本|此|该|当前)?(?:目标(?:已|已经)?(?:达成|完成)|任务(?:已|已经)?完成|(?:goal|task) (?:achieved|completed|done))[。！.!\s]*$/iu.test(reason)) {
       return { error: '目标达成须先核验，再用 done 标记。drop 只用于撤销，不能代替验收；暂停时先核实条件、按需 resume。' };
     }
     return { kind: 'drop', slot, confirmation: { expectedRevision, reason } };

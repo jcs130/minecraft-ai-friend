@@ -768,7 +768,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const agentVisuals = createViewerAgentBridge(bot, { getFlightState: () => flightState(bot) });
   // Container serialization is already supplied by this host; preserve its richer trade/property state.
   const observer = serverProtocol?.createObserver?.(bot) ?? null;
-  let maids: import('./viewer-extension.ts').ViewerMaidBridge | null = null;
+  let companions: import('./viewer-extension.ts').ViewerCompanionBridge | null = null;
 
   const origin = `http://127.0.0.1:${options.port}`;
   const sessions = new Set<() => void>();
@@ -856,7 +856,8 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       ...(identity && { sender: identity.sender, body: identity.body.slice(0, maxLen), ...(identity.senderKind ? { senderKind: identity.senderKind } : {}) }),
     });
   };
-  maids = serverProtocol?.createMaids?.(bot, {
+  const createCompanions = serverProtocol?.createCompanions ?? serverProtocol?.createMaids;
+  companions = createCompanions?.call(serverProtocol, bot, {
     assetsDir: root,
     onChat: msg => publishGameMessage(msg.kind, msg.text,
       msg.sender && msg.body !== undefined ? { sender: msg.sender, body: msg.body, senderKind: msg.senderKind } : undefined),
@@ -880,7 +881,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   const onViewerMessage = (message: { translate?: string; toString(): string }, position: string, sender?: string | null) => {
     const packet = viewerChatPacket(message, position, bot.registry, {
       connection: bot, players: bot.players, self: bot.username, uuid: bot.player?.uuid, sender,
-      classifySystem: maids?.classifySystemChat ? (text) => maids.classifySystemChat!(text) : undefined,
+      classifySystem: companions?.classifySystemChat ? (text) => companions.classifySystemChat!(text) : undefined,
     });
     if (packet) publishGameMessage(packet.kind, packet.text, packet.sender && packet.body !== undefined ? {sender:packet.sender,body:packet.body,senderKind:(packet as {senderKind?:string}).senderKind} : undefined);
     // An explicitly configured extension may extract state from its system replies.
@@ -1203,11 +1204,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
           svcPlaybackDrainSubscribers: options.svcViewerAudio?.drainSubscribers ?? 0,
           serverJoin: join ? viewerServerJoin(join.address, join.port, join.title) : null,
           appearance: appearance ? { states: appearance.snapshot().length } : null,
-          maids: maids?.snapshot ? { states: maids.snapshot().length } : null })); return;
+          companions: companions?.snapshot ? { states: companions.snapshot().length } : null })); return;
       }
-      const maidAssetHash = /^\/api\/server-appearance\/assets\/([a-f0-9]{64})\.json$/.exec(pathname)?.[1];
-      if (maidAssetHash && maids?.resolveAsset) {
-        const bytes = await maids.resolveAsset(maidAssetHash);
+      const companionAssetHash = /^\/api\/server-appearance\/assets\/([a-f0-9]{64})\.json$/.exec(pathname)?.[1];
+      if (companionAssetHash && companions?.resolveAsset) {
+        const bytes = await companions.resolveAsset(companionAssetHash);
         if (!bytes) { res.writeHead(404); res.end(); return; }
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
@@ -1385,7 +1386,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const stopContent = content?.subscribeSocket(socket);
     const stopAgentVisuals = agentVisuals.subscribeSocket(socket);
     const stopAppearance = appearance?.subscribeSocket(socket);
-    const stopMaids = maids?.subscribeSocket(socket);
+    const stopCompanions = companions?.subscribeSocket(socket);
     const stopObserver = observer?.subscribeSocket(socket);
     // WorldView owns chunks and block updates. Its stock entity packets omit villager
     // metadata, so the bounded stream below publishes entities separately.
@@ -2174,7 +2175,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       stopContent?.();
       stopAgentVisuals();
       stopAppearance?.();
-      stopMaids?.();
+      stopCompanions?.();
       stopObserver?.();
       captureLease?.stop();
       if (captureKey && captureLeases.get(captureKey) === captureLease) captureLeases.delete(captureKey);
@@ -2287,7 +2288,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     bot.off('spawn',registerViewerState);
     agentVisuals.dispose();
     appearance?.dispose();
-    maids?.dispose();
+    companions?.dispose();
     observer?.dispose();
     first.close(); third.close();
     throw error;
@@ -2405,7 +2406,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       bot.off('spawn',registerViewerState);
       agentVisuals.dispose();
       appearance?.dispose();
-      maids?.dispose();
+      companions?.dispose();
       observer?.dispose();
       speechRelay?.close();
       stopInventoryPreview();

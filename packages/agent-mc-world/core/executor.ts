@@ -82,7 +82,7 @@ import {crossFire,fireRoutes,fireRouteGeometryCurrent,intentionalFireCrossing,ty
 import { sendDeduplicatedChat } from './chat-dedup.ts';
 import { needsCommandPacingWait, withCommandPacing } from './server-profiles.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
-import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight, unsupportedLanding } from './flight.ts';
+import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight, missingLandingFloor, unsupportedLanding } from './flight.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambooTower,
   temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
 import type { ScaffoldBook } from './scaffold-book.ts';
@@ -2833,6 +2833,7 @@ export class Executor {
       // A queued landing may follow a future flight. Only preflight an immediate takeover.
       ?? refusal(mode === 'now' && task.steps[0]?.skill === 'land' && botForInspection
         ? unsupportedLanding(botForInspection) : null, 'flight.landing-unavailable', 'correction')
+      ?? refusal(this.knownEmptyLanding(task.steps[0], botForInspection), 'flight.unsupported-target', 'correction')
       ?? refusal(this.duplicateEscapeNote(task.steps), 'combat.already-escaping', 'wait')
       ?? refusal(this.repeatedBlockedTargetNote(task.steps, at), 'navigation.repeated-blocked-target', 'repeat')
       ?? refusal(this.duplicateActiveCombatAttackNote(task.steps), 'combat.already-engaging', 'wait')
@@ -2973,6 +2974,16 @@ export class Executor {
   }
 
   /** 同一整单已经在途时不再入队；换坐标或数量的修正计划照常受理。 */
+  private knownEmptyLanding(step: SkillCall | undefined, bot: Bot | null): string | null {
+    if (!bot || step?.skill !== 'flight' || step.land === false || step.dryRun || !Array.isArray(step.at)) return null;
+    // An earlier build, script or transfer can invalidate the current sighting.
+    const transit = (work: QueuedTask | null) => !work || (!work.program && work.steps.every(s =>
+      s.skill === 'goto' || s.skill === 'swim' || s.skill === 'look' || s.skill === 'flight' || s.skill === 'land'));
+    if (!transit(this.task) || !transit(this.frozen) || !this.queue.every(transit)) return null;
+    if (!missingLandingFloor(bot, step.at)) return null;
+    return '未排队。飞行落点正下方可见为空气。若只需到附近，用 goto [x,z] 自动找地面，已有同向行程就等它到达。落地需先核实支撑，确需悬停才用 land:false。';
+  }
+
   private duplicatePendingNote(steps: readonly SkillCall[], mode: QueueMode) {
     const keep=(id:number,text:string)=>({text:text+'。终态由事件流送达，无新需求可结束本轮，无需轮询或重交。',
       existingTask:{id,phase:this.task?.id===id?'running' as const:'waiting' as const}});

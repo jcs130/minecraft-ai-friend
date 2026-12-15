@@ -222,9 +222,9 @@ const EXCLUDED_WORKER_FACT_PARTS = new Set([
 
 const ROLE_EXTRA_SUFFIXES: Record<MinecraftTaskRole, readonly string[] | null> = {
   builder: ['blueprint', 'check', 'script', 'review_view', 'map', 'memory'],
-  gatherer: ['map', 'memory', 'script', 'options', 'query', 'query_receipt', 'guide', 'maids'],
-  explorer: ['map', 'memory', 'options', 'review_view', 'query', 'query_receipt', 'guide', 'skills', 'task_action', 'cast', 'maids', 'combat_tactic', 'flight_plan', 'railway'],
-  maintenance: ['script', 'map', 'memory', 'blueprint', 'query', 'query_receipt', 'maids', 'railway'],
+  gatherer: ['map', 'memory', 'script', 'options', 'query', 'query_receipt', 'guide', 'companions'],
+  explorer: ['map', 'memory', 'options', 'review_view', 'query', 'query_receipt', 'guide', 'skills', 'task_action', 'cast', 'companions', 'combat_tactic', 'flight_plan', 'railway'],
+  maintenance: ['script', 'map', 'memory', 'blueprint', 'query', 'query_receipt', 'companions', 'railway'],
   general: null,
 };
 
@@ -239,6 +239,11 @@ function filterToolsForRole(
   const extra = ROLE_EXTRA_SUFFIXES[role];
   if (!extra) return tools;
   const allowed = new Set([...ROLE_BASE_SUFFIXES, ...extra].map(suffix => `${prefix}_${suffix}`));
+  // Keep existing companion-capable roles working with pre-migration server packs.
+  // A pack that supplies both names contributes only its canonical tool.
+  if (extra.includes('companions') && !tools.some(t => t.name === prefix + '_companions')) {
+    allowed.add(prefix + '_maids');
+  }
   const filtered = tools.filter(tool => allowed.has(tool.name));
   return filtered.length > 0 ? filtered : tools;
 }

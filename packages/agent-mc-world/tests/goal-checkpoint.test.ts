@@ -284,7 +284,7 @@ it('does not let a stated success bypass completion checks using the cancellatio
   const w=world();await call(w,{add:{text:'Finish a journey',plan}});
   await call(w,{pause:{slot:1,reason:'No route'}});
   const attempt=(reason:string)=>call(w,{drop:{slot:1,expectedRevision:1,reason}});
-  for(const text of ['路走完了，目标达成','任务已完成。','Goal completed.']){
+  for(const text of ['路走完了，目标达成','任务已完成。','此目标已完成','该任务已经完成！','当前目标已达成','Goal completed.']){
     expect(await attempt(text)).toMatchObject({failed:true,text:expect.stringContaining('done')});
   }
   expect(w.goalsNow()).toHaveLength(1);
