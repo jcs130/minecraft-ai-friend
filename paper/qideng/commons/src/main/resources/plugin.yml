@@ -1,12 +1,12 @@
 name: QidengCommons
 main: city.qideng.commons.Commons
-version: '0.1.4'
+version: '0.2.0'
 api-version: '26.3'
 depend: [QidengAccess, QidengFrontier, LuckPerms]
 softdepend: [QidengResidents, GSit]
 commands:
   menu:
-    description: 栖灯城务手册
+    description: 栖灯行旅手册、任务指引、好友与聊天
     aliases: [mycli]
   rank:
     description: 居住等级与个人进度

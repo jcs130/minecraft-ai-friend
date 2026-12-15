@@ -64,6 +64,8 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                             libs.append(jar)
         classes = work / "out"
         sources = sorted((source / "java").rglob("*.java")) + [ROOT / "shared/city/qideng/session/Session.java"]
+        if module in ("commons", "society"):
+            sources.append(ROOT / "shared/city/qideng/ui/Painted.java")
         if module == "cloud":
             sources += [PILOT / "src" / f for f in ("HubStore.java", "ContentRegistry.java")]
         if pilot_check:

@@ -18,6 +18,17 @@ public final class LabClient implements ClientModInitializer {
     long start=System.nanoTime();
     String prev="";
     private static void info(String s){System.out.println("QDLAB "+s);}
+    private static net.minecraft.client.gui.components.AbstractWidget locate(
+            net.minecraft.client.gui.components.events.GuiEventListener item,String caption) {
+        if(item instanceof net.minecraft.client.gui.components.AbstractWidget w
+            && w.getMessage().getString().contains(caption)) return w;
+        if(item instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container)
+            for(var child:container.children()) {
+                var found=locate(child,caption);
+                if(found!=null) return found;
+            }
+        return null;
+    }
     public void onInitializeClient(){
         info("loaded");
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
@@ -63,6 +74,16 @@ public final class LabClient implements ClientModInitializer {
                 }
                 case "clear" -> c.getConnection().sendCommand("folk pack off");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
+                case "handbook","return-book","letter-book" -> c.getConnection().sendCommand("menu");
+                case "choose-route","choose-friend","write-letter" -> {
+                    String text=switch(task) { case "choose-route"->"杉岚宿驿站"; case "choose-friend"->"QdOther"; default->"私聊"; };
+                    var w=locate(screen,text);
+                    if(w==null) throw new IllegalStateException("missing control "+task);
+                    var event=new net.minecraft.client.input.MouseButtonEvent(w.getX()+w.getWidth()/2,
+                        w.getY()+w.getHeight()/2,new net.minecraft.client.input.MouseButtonInfo(1,0));
+                    if(!screen.mouseClicked(event,false)) throw new IllegalStateException("miss "+task);
+                    screen.mouseReleased(event);
+                }
                 case "skybook" -> c.getConnection().sendCommand("folk 林汐");
                 case "miabook" -> c.getConnection().sendCommand("folk 米娅");
                 case "folio-chat","folio-skill","folio-quest","folio-list","folio-more","folio-voice" -> {
@@ -106,8 +127,8 @@ public final class LabClient implements ClientModInitializer {
                 case "go" -> c.getConnection().sendCommand("workshop go");
                 default -> {
                     if(!task.matches("shot-[a-z]{2,16}"))throw new IllegalArgumentException();
-                    if(task.matches("shot-(book|island|skill|quest|guild|islandquest|plain|whisper|journal|more)")) {
-                        String expected=task.matches("shot-(plain|whisper|journal|more)")?"MultiButtonDialogScreen":"DialogListDialogScreen";
+                    if(task.matches("shot-(book|island|skill|quest|guild|islandquest|home|route|channel|plain|whisper|journal|more|guide|friends|contact|letter|local)")) {
+                        String expected=task.matches("shot-(plain|whisper|journal|more|guide|friends|contact|letter|local)")?"MultiButtonDialogScreen":"DialogListDialogScreen";
                         if(screen==null || !screen.getClass().getSimpleName().equals(expected))
                             throw new IllegalStateException("missing "+expected+" for "+task);
                         info("page "+task+" "+screen.getTitle().getString());

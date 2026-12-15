@@ -91,7 +91,7 @@ def social(lab, p):
     test(lab, "tp QdOther 0.5 71 0.5", "Teleported QdOther")
     p.say("QdLocalTest")
     q.wait("QdLocalTest")
-    p.command("menu")
+    p.command("menu tools")
     p.wait("栖灯城务手册")
     p.command("rank")
     p.wait("旅人 · 家 3")

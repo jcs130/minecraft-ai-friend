@@ -24,6 +24,9 @@ public final class Commons extends JavaPlugin implements Listener {
     private Ranks ranks;
     private Packs packs;
     private Chat chat;
+    private Trail trail;
+    private Friends friends;
+    private Handbook book;
     private Posts posts;
     World world;
 
@@ -35,7 +38,10 @@ public final class Commons extends JavaPlugin implements Listener {
         packs=new Packs(this);
         chat=new Chat(this);
         posts=new Posts(this);
-        for (Listener handler : List.of(this,ranks,posts,packs,chat))
+        trail=new Trail(this);
+        friends=new Friends(this);
+        book=new Handbook(this,trail,friends);
+        for (Listener handler : List.of(this,ranks,posts,packs,chat,trail,friends,book))
             Bukkit.getPluginManager().registerEvents(handler,this);
         getCommand("backpack").setExecutor(packs);
         getCommand("shout").setExecutor(chat);
@@ -43,6 +49,8 @@ public final class Commons extends JavaPlugin implements Listener {
     }
 
     @Override public void onDisable() {
+        if (trail!=null) trail.shutdown();
+        if (friends!=null) friends.shutdown();
         if (packs!=null) packs.shutdown();
         if (chat!=null) chat.shutdown();
         pending.clear();
@@ -56,15 +64,17 @@ public final class Commons extends JavaPlugin implements Listener {
     }
 
     private void tick() {
+        trail.tick();
         boolean[] nearby=new boolean[3];
         for (Player p:Bukkit.getOnlinePlayers()) {
             if (!Session.ready(p) || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
             if (greeted.add(p.getUniqueId())) {
-                p.sendMessage(link("【栖灯手册】","menu").append(Component.text(
-                    " 点这里找驿站、私聊和家。南行到 Z 58 可建造。",NamedTextColor.YELLOW)));
+                p.sendMessage(link("【栖灯手册】","menu").append(link("  〔任务指引〕","menu journey"))
+                    .append(link("  〔好友〕","menu friends")).append(link("  〔聊天〕","menu chat"))
+                    .append(link("  〔城务与回家〕","menu tools")));
                 if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety")) {
                     p.sendMessage(link("【灯河百相】","folk").append(Component.text(" 看着居民打字，或叫名字问好。　",NamedTextColor.YELLOW))
-                        .append(link("〔可选居民皮肤〕","folk pack")));
+                        .append(link("〔启用图绘与衣装〕","folk pack")));
                     p.sendMessage(Component.text("双手空着时，按 ",NamedTextColor.GRAY)
                         .append(Component.keybind("key.sneak").color(NamedTextColor.AQUA))
                         .append(Component.text(" + "))
@@ -88,6 +98,7 @@ public final class Commons extends JavaPlugin implements Listener {
             .hoverEvent(Component.text(hint,NamedTextColor.YELLOW))
             .clickEvent(ClickEvent.suggestCommand(prefix));
     }
+    void handbook(Player p) { book.open(p,new String[0]); }
     static void menu(Player p) {
         p.sendMessage(Component.text("栖灯城务手册　·　轻点青色文字",NamedTextColor.GOLD));
         if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
@@ -159,7 +170,8 @@ public final class Commons extends JavaPlugin implements Listener {
             }
             default -> {
                 if (Arrays.equals(args,new String[]{"status"})) ranks.show(p);
-                else menu(p);
+                else if (label.equalsIgnoreCase("mycli") || Arrays.equals(args,new String[]{"tools"})) menu(p);
+                else book.open(p,args);
             }
         }
         return true;

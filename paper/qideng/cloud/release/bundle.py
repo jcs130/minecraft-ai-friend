@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd15.zip"
+NAME="qideng-paper-26.3-qd16.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.5.tgz"
 

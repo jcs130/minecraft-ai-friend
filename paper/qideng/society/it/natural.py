@@ -75,7 +75,7 @@ def ground(lab, p, q, view):
     booklet(lab, p, view)
     t._move(lab, "4.5 71 7.5 facing entity @e[tag=qd_resident_r01,limit=1] eyes")
     before = t.stats(lab, "r01")
-    p.command("menu")
+    p.command("menu tools")
     p.wait("栖灯城务手册")
     p.wait("语音设置")
     p.wait("申请传送")
@@ -88,6 +88,10 @@ def ground(lab, p, q, view):
     q.wait("QdWhisper")
     assert t.stats(lab)["private"] == before["private"]
 
+    # The resident walks while menus, channel controls and the private-message round trip run.
+    # Refresh the actual line of sight immediately before testing a gaze-only sentence.
+    t._move(lab, "4.5 71 2.5 0 9")
+    time.sleep(.35)
     p.say(PRIVATE[0])
     p.say(PRIVATE[1])
     p.wait("稍等片刻", 10)
@@ -95,7 +99,7 @@ def ground(lab, p, q, view):
                     "one private gaze answer, second message throttled", 15, "r01")
     t.cmd(p, "memory r01", "对方喜欢蓝色")
     t.cmd(q, "memory r01", "还没有交往记录")
-    t._move(lab, "4.5 71 7.5 0 0")
+    t._move(lab, "4.5 71 7.5 90 -65")
     time.sleep(.7)
     for body in ("QdPublic", "木槿的药铺在哪 QdMention"):
         p.say(body)

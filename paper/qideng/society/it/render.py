@@ -11,6 +11,7 @@ def trial():
     parse.add_argument('--client-home',type=Path,required=True)
     parse.add_argument('--modern-ysm',type=Path)
     parse.add_argument('--vulkan',action='store_true')
+    parse.add_argument('--handbook',action='store_true',help='exercise the route HUD and a second synthetic contact')
     parse.add_argument('--local-folio',action='store_true',help='preload unpublished artwork only in this temporary client')
     parse.add_argument('--cache',type=Path,required=True)
     parse.add_argument('--accept-eula',required=True,action='store_true')
@@ -36,8 +37,13 @@ def trial():
     def scene(name,delay=1.4):
         path=tmp/'scene.lab'
         assert not path.exists()
+        matches=len(re.findall('QDLAB accepted '+re.escape(name)+r'\b',log()))
         f=tmp/'scene.tmp';f.write_text(name,'ascii');f.rename(path)
-        wait('accepted '+name)
+        stop=time.monotonic()+12
+        while len(re.findall('QDLAB accepted '+re.escape(name)+r'\b',log()))<=matches:
+            if p.poll() is not None: raise RuntimeError(('closed',p.returncode,name))
+            if time.monotonic()>stop: raise TimeoutError(name)
+            time.sleep(.1)
         if name.startswith('shot-'):
             wait('recorded '+name)
             assert (tmp/'screenshots'/(name+'.png')).is_file()
@@ -107,6 +113,40 @@ def trial():
                 scene('folio-more')
                 scene('shot-more')
                 scene('exit')
+                if args.handbook:
+                    q,other=t.enter(lab,"QdOther",2)
+                    try:
+                        q.command('menu friends')
+                        other.choose(other.page('好友簿'),'QdCity')
+                        other.choose(other.page('QdCity'),'加为好友')
+                        q.wait('已向 QdCity 发出好友邀请')
+                        scene('handbook')
+                        scene('shot-home')
+                        scene('folio-chat')
+                        scene('shot-guide')
+                        scene('choose-route')
+                        scene('shot-route')
+                        scene('folio-chat',3)
+                        scene('shot-compass')
+                        scene('return-book')
+                        scene('folio-skill')
+                        scene('shot-friends')
+                        scene('choose-friend')
+                        scene('shot-contact')
+                        scene('write-letter')
+                        scene('shot-letter')
+                        scene('exit')
+                        scene('letter-book')
+                        scene('folio-quest')
+                        scene('shot-channel')
+                        scene('folio-chat')
+                        scene('shot-local')
+                        scene('exit')
+                    finally:
+                        q.close()
+                        lab.wait("QdOther left the game",20)
+                        lab.peers.remove(q)
+                        yard.send(lab,'save-all flush','Saved the game',40)
                 scene('clear',4)
                 assert t.stats(lab)['packs']==0
                 stage()

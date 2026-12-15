@@ -1,6 +1,8 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[开发预发布 qd15](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd15)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD15.md) · [40 人实测](reports/QD12.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+**[开发预发布 qd16](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd16)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD16.md) · [40 人实测](reports/QD12.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+
+**[行旅手册](commons/README.md)**　右键三镇问路使，或在欢迎消息点「栖灯手册」。点「任务指引」选路签，点「好友簿」看邀请和在线旅人，点「聊天」选择附近、全服或私信。家、传送和语音设置在「城务」。原版客户端可用。
 
 **[五地画册](society/FOLIO.md)**　打开居民簿，点击「启用图绘与衣装」。40 位居民各有一张立绘，点「技能」或「任务」查条件、去处与玩法规则。拒绝下载也能查看文字版。
 

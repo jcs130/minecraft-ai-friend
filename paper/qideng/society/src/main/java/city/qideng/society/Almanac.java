@@ -1,5 +1,6 @@
 package city.qideng.society;
 
+import city.qideng.ui.Painted;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.registry.data.dialog.ActionButton;
 import io.papermc.paper.registry.data.dialog.DialogBase;
@@ -71,6 +72,7 @@ final class Almanac implements Listener {
     void invalidate(UUID id) { windows.remove(id); }
     void leave(Player p) {
         var id=p.getUniqueId();
+        p.removeMetadata(Painted.LOADED,plugin);
         requested.remove(id); windows.remove(id); clicks.remove(id); packs.remove(id);
     }
 
@@ -79,7 +81,7 @@ final class Almanac implements Listener {
         if(plugin.faces==null) { p.sendMessage("本服暂未启用居民外观。"); return; }
         if(off) {
             requested.remove(id);
-            plugin.faces.pack(p,false);
+            plugin.faces.pack(p,false); p.removeMetadata(Painted.LOADED,plugin);
             p.removeResourcePack(PACK);
             p.sendMessage("已恢复原版人物与职业配色。");
             return;
@@ -101,11 +103,12 @@ final class Almanac implements Listener {
             case SUCCESSFULLY_LOADED -> {
                 if(!plugin.ready(p) || plugin.faces.loaded(p)) return;
                 plugin.faces.pack(p,true);
+                if(plugin.faces.loaded(p)) p.setMetadata(Painted.LOADED,new org.bukkit.metadata.FixedMetadataValue(plugin,true));
                 p.sendMessage("灯河百相已启用。双手空着对准居民按潜行与交换副手键，翻开画册。");
             }
             default -> {
                 requested.remove(p.getUniqueId());
-                plugin.faces.pack(p,false);
+                plugin.faces.pack(p,false); p.removeMetadata(Painted.LOADED,plugin);
                 if(plugin.ready(p)) p.sendMessage("居民资源包未启用，沿用原版人物与职业配色。");
             }
         }
@@ -171,14 +174,14 @@ final class Almanac implements Listener {
         final UUID id,nonce=UUID.randomUUID();
         final List<ActionButton> actions=new ArrayList<>();
         Page(Player p) { id=p.getUniqueId(); windows.put(id,nonce); }
-        Folio.Tab tab(int icon,String label,String tip,java.util.function.Consumer<Player> action) {
+        Painted.Tab tab(int icon,String label,String tip,java.util.function.Consumer<Player> action) {
             var click=DialogAction.customClick((view,audience)->{
                 if(!(audience instanceof Player p) || !id.equals(p.getUniqueId()) || !plugin.isEnabled()) return;
                 Bukkit.getScheduler().runTask(plugin,()->{
                     if(windows.remove(id,nonce) && plugin.ready(p)) action.accept(p);
                 });
             },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());
-            return new Folio.Tab(icon,label,tip,ClickEvent.custom(click.id(),click.additions()));
+            return new Painted.Tab(icon,label,tip,ClickEvent.custom(click.id(),click.additions()));
         }
         void add(String title,BiConsumer<Player,String> callback) {
             var action=DialogAction.customClick((view,audience)->{
@@ -211,6 +214,8 @@ final class Almanac implements Listener {
         var menu=new Page(p);
         for(String d:AREAS) menu.add((district.equals(d)?"◆ ":"")+d,(u,w)->directory(u,d));
         if(plugin.island!=null) menu.add((district.equals("浮空岛")?"◆ ":"")+"浮空岛",(u,w)->directory(u,"浮空岛"));
+        if(Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))
+            menu.add("行旅手册 · 任务与好友",(u,w)->u.performCommand("qidengcommons:menu"));
         menu.add("眼前的人",(u,w)->command(u,new String[]{"near"}));
         for(var person:plugin.cast.directory.values()) if(person.district().equals(district))
             menu.add(person.title(),(u,w)->page(u,person));
@@ -257,7 +262,29 @@ final class Almanac implements Listener {
     }
     private enum Section { PERSON, SKILL, QUEST }
     private void page(Player p,Person x) { section(p,x,Section.PERSON); }
+    // Fixed links into the live itinerary. Commons rechecks the destination before tracking.
+    private String guide(Person x) {
+        if(x.distant() || !Bukkit.getPluginManager().isPluginEnabled("QidengCommons")) return null;
+        String id=switch(x.key()) {
+            case "r01" -> "mentor";
+            case "r02","r03","r04","r09","r10","r11","r12" -> "lamp";
+            case "linxi","mia" -> "npc_mia";
+            case "vera" -> "stargaze_altar";
+            case "suli" -> "npc_suli";
+            case "allen","barton" -> "npc_allen";
+            default -> switch(x.district()) {
+                case "云津里" -> "village";
+                case "杉岚宿" -> "cherry";
+                case "白石镇" -> "plains";
+                default -> "yard";
+            };
+        };
+        if(id.equals("lamp") && Bukkit.getPluginManager().isPluginEnabled("BetonQuest")) return "qdlamp";
+        return "qidengcommons:menu journey "+(id.equals("lamp")?"village":id);
+    }
     private void section(Player p,Person x,Section section) {
+        String link=section==Section.QUEST?guide(x):null;
+        String label="qdlamp".equals(link)?"夜航簿":"任务指引";
         var lesson=switch(section) {
             case SKILL -> Lessons.skill(x);
             case QUEST -> Lessons.quest(x);
@@ -266,6 +293,7 @@ final class Almanac implements Listener {
         if(plugin.faces==null || !plugin.faces.loaded(p) || !Folio.supported(x)) {
             if(lesson==null) { detail(p,x); return; }
             var plain=new Page(p);
+            if(link!=null) plain.add(label,(u,w)->u.performCommand(link));
             plain.add("返回小传",(u,w)->page(u,x));
             boolean skill=section==Section.SKILL;
             plain.add(skill?"任务介绍":"技能介绍",(u,w)->section(u,x,skill?Section.QUEST:Section.SKILL));
@@ -276,7 +304,7 @@ final class Almanac implements Listener {
         var a=plugin.actors.get(x.id());
         boolean near=x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a);
         var menu=new Page(p);
-        var tabs=new ArrayList<Folio.Tab>();
+        var tabs=new ArrayList<Painted.Tab>();
         if(lesson!=null) {
             tabs.add(menu.tab(6,"小传","回到"+x.name()+"的画册",u->page(u,x)));
         } else if(near) {
@@ -288,7 +316,8 @@ final class Almanac implements Listener {
             menu.tab(1,"技能",Lessons.skill(x).title(),u->section(u,x,Section.SKILL)));
         tabs.add(section==Section.QUEST?menu.tab(8,"手记","今日手记与街坊往来",u->journal(u,x)):
             menu.tab(2,"任务",Lessons.quest(x).title(),u->section(u,x,Section.QUEST)));
-        tabs.add(menu.tab(3,"语音","查看收听与交谈设置",u->plugin.voice.openPanel(u)));
+        tabs.add(link==null?menu.tab(3,"语音","查看收听与交谈设置",u->plugin.voice.openPanel(u)):
+            menu.tab(5,label,"查看地点或翻开故事，不会自动接单",u->u.performCommand(link)));
         tabs.add(menu.tab(4,"名录","翻看"+x.district()+"的居民",u->directory(u,x.district())));
         tabs.add(menu.tab(5,"更多","完整小传、交往记录与其他操作",u->detail(u,x)));
         Folio.show(p,x,near,locate(x),tabs,lesson);

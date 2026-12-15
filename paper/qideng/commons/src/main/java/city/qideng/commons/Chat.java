@@ -47,12 +47,12 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
         lastShout.clear();
     }
 
-    private static boolean sensitive(String body) {
+    static boolean sensitive(String body) {
         String normalized = Normalizer.normalize(body, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "");
         return CREDENTIAL.matcher(normalized).find();
     }
 
-    private static void warning(Player player) {
+    static void warning(Player player) {
         player.sendMessage(Component.text("这条消息可能包含登录口令，已拦截。请使用账号命令。", NamedTextColor.RED));
     }
 
@@ -156,7 +156,7 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
             return;
         }
         Player listener = plugin.getServer().getPlayerExact(privateLine.group(1));
-        if (listener != null && !Session.ready(listener)) {
+        if (listener == null || !Session.ready(listener) || !sender.canSee(listener) || !listener.canSee(sender)) {
             event.setCancelled(true);
             sender.sendMessage("对方暂时无法接收私信。");
         }

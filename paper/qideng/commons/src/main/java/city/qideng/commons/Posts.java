@@ -84,7 +84,7 @@ final class Posts implements Listener {
         e.setCancelled(true);
         if (e.getHand()==EquipmentSlot.HAND && target.getScoreboardTags().contains(GUIDE)
                 && Session.ready(e.getPlayer()) && target.getWorld()==e.getPlayer().getWorld()
-                && target.getLocation().distanceSquared(e.getPlayer().getLocation())<25) Commons.menu(e.getPlayer());
+                && target.getLocation().distanceSquared(e.getPlayer().getLocation())<25) plugin.handbook(e.getPlayer());
     }
     @EventHandler public void leash(PlayerLeashEntityEvent e) {
         if (official(e.getEntity())) e.setCancelled(true);
