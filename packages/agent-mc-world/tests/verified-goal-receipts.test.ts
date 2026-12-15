@@ -65,3 +65,18 @@ it('verifies a numerical completion claim even under a generic construction chec
     expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
   } finally {h.close();}
 });
+
+it('honours registered site criteria even if the later claim is generic or explicitly pending',()=>{
+  const h=methodHarness('1.21.1');
+  const w=h.world as any;
+  try {
+    w.setGoal({add:{text:'小屋',plan:[{do:'续推',judgment:'施工至 159/159 格'}]}});
+    w.goalTable().list[0].blueprint='site-b';
+    w.blueprints.get=()=>({plan:{placeCells:159}});
+    w.goalConstructionCheck=()=>({verdict:'unknown',text:'不能核实'});
+    expect(w.setGoal({milestone:{slot:1,step:1,judgment:'已点亮'}})).toContain('尚未验收');
+    w.goalConstructionCheck=()=>({verdict:'ok',text:'已对账'});
+    expect(w.setGoal({milestone:{slot:1,step:1,judgment:'等待现场验收结果'}})).toContain('等待验收');
+    expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+  } finally {h.close();}
+});

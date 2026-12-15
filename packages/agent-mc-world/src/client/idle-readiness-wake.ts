@@ -33,6 +33,9 @@ export class IdleReadinessWakePolicy {
   private lastCueAtMs: number | null = null;
   private retryIssued = false;
   private rechecks = 0;
+  private firstRefusal: number | null = null;
+  private retryEdge: number | null = null;
+  private lastRecovery: number | null = null;
   private readonly initialIdleMs: number;
   private readonly retryAfterCueMs: number;
   private readonly recheckAfterRetryMs: number | undefined;
@@ -64,6 +67,24 @@ export class IdleReadinessWakePolicy {
     this.lastCueAtMs = null;
     this.retryIssued = false;
     this.rechecks = 0;
+    this.clearRefusals();
+    this.lastRecovery = null;
+  }
+
+  /** A new directed conversation invalidates the previous outbound draft. */
+  clearRefusals(): void {
+    this.firstRefusal = this.retryEdge = null;
+  }
+
+  /** A rejected retry is new evidence of a stuck plan, not body work.
+   * Two refusals can buy one fresh decision, never a timer-driven poll. */
+  noteRefusal(nowMs: number): void {
+    if (!Number.isFinite(nowMs) || this.idleSinceMs == null || nowMs < this.idleSinceMs
+      || this.lastRecovery != null && nowMs - this.lastRecovery < 120_000) return;
+    if (this.firstRefusal == null || nowMs < this.firstRefusal || nowMs - this.firstRefusal > 90_000) {
+      this.firstRefusal = nowMs;
+      this.retryEdge = null;
+    } else if (this.retryEdge == null) this.retryEdge = nowMs;
   }
 
   sample({ nowMs, ready, busy, recheck, waitingUntilMs }: IdleReadinessSample): IdleReadinessCue | null {
@@ -84,6 +105,13 @@ export class IdleReadinessWakePolicy {
     }
     const elapsedMs = nowMs - this.lastCueAtMs;
     if (this.retryIssued) {
+      if (this.retryEdge != null && this.recheckAfterRetryMs !== undefined
+        && nowMs >= this.retryEdge && nowMs - this.retryEdge < 90_000
+        && elapsedMs >= this.recheckAfterRetryMs) {
+        this.lastRecovery = this.lastCueAtMs = nowMs;
+        this.clearRefusals();
+        return 'recheck';
+      }
       if (!recheck || this.rechecks >= this.maxRechecks || this.recheckAfterRetryMs === undefined
         || elapsedMs < this.recheckAfterRetryMs) return null;
       this.lastCueAtMs = nowMs;
