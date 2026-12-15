@@ -111,7 +111,7 @@ final class MaidCompanionActions {
 
     static void requireFishingSetup(EntityMaid maid) {
         if (!fishingRod(maid)) {
-            throw new CompatibilityException("fishing_rod_required", "请在女仆装备菜单给主手装鱼竿。此次未切换任务。");
+            throw new CompatibilityException("fishing_rod_required", "请在伙伴装备菜单给主手装鱼竿。此次未切换任务。");
         }
         var level = maid.level();
         List<Entity> seats = fishingSeat(maid) ? List.of(maid.getVehicle()) : level.getEntities(maid,
@@ -215,7 +215,7 @@ final class MaidCompanionActions {
         current.addProperty("guardWeaponReady", armed);
         result.add("current", current);
         if (mode.equals("guard") && !armed) {
-            result.addProperty("nextStep", "已恢复随行。请用 inventory/transfer 或女仆菜单把武器放入可用背包槽；弓弩还需弹药，也可以用 Vortex 学徒法杖。");
+            result.addProperty("nextStep", "已恢复随行。请用 inventory/transfer 或伙伴菜单把武器放入可用背包槽；弓弩还需弹药，也可以用 Vortex 学徒法杖。");
         }
         result.addProperty("goalCompleted", false);
         return result;

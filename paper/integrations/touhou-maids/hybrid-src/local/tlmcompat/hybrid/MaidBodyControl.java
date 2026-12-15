@@ -15,19 +15,23 @@ final class MaidBodyControl {
     static final Set<String> BAG_ACTIONS=Set.of("bag_clean","bag_store","bag_donate");
     static Set<String> fields(String action){
         var keys=new HashSet<>(Set.of("action","maidId","requestId"));
-        keys.addAll(switch(action){case "rendezvous","release_rendezvous"->Set.of("targetUuid");case "walk"->Set.of("x","y","z","dimension","worldKey","worldUuid","targetUuid");case "receipt"->Set.of("operationId","operationAction");
+        keys.addAll(switch(action){case "rendezvous","release_rendezvous"->Set.of("targetUuid");case "walk"->Set.of("x","y","z","dimension","worldKey","worldUuid","targetUuid","trackCharacter");case "receipt"->Set.of("operationId","operationAction");
             case "task"->Set.of("taskId");case "equip"->Set.of("hand","slot");case "schedule"->Set.of("schedule");
             case "cast"->Set.of("spellId");case "pickup"->Set.of("enabled");case "speak"->Set.of("text");case "ack"->Set.of("eventId");
             case "bag_clean","bag_store","bag_donate"->Set.of("dryRun");
             case "join_dungeon"->Set.of("siteId","runId","targetUuid");
             case "make"->Set.of("workshopId","recipeId","quantity","inventory");default->Set.of();});return keys;
     }
-    static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","worldKey","worldUuid","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.remove("targetUuid");if(!WRITES.contains(action))fields.remove("requestId");return fields;}
+    static Set<String> requiredFields(String action){var fields=new HashSet<>(fields(action));fields.removeAll(Set.of("maidId","dimension","worldKey","worldUuid","operationAction","quantity","dryRun"));if(action.equals("walk"))fields.removeAll(Set.of("targetUuid","trackCharacter"));if(!WRITES.contains(action))fields.remove("requestId");return fields;}
     static void validateShape(JsonObject input){String action=string(input,"action");
         if(!READS.contains(action)&&!WRITES.contains(action))throw new Fault(400,"UNSUPPORTED_ACTION");keys(input,fields(action));
         if(input.has("dryRun")&&(!input.get("dryRun").isJsonPrimitive()||!input.getAsJsonPrimitive("dryRun").isBoolean()))throw new Fault(400,"INVALID_dryRun");
         for(String field:new TreeSet<>(requiredFields(action)))if(!input.has(field))throw new Fault(400,"INVALID_"+field);
         if (input.has("targetUuid")) uuid(input, "targetUuid");
+        if (input.has("trackCharacter") && (!input.has("targetUuid") || !input.has("dimension")
+                || !input.get("trackCharacter").isJsonPrimitive()
+                || !input.getAsJsonPrimitive("trackCharacter").isBoolean()
+                || !input.get("trackCharacter").getAsBoolean())) throw new Fault(400,"INVALID_trackCharacter");
         if (action.equals("join_dungeon")) {
             uuid(input,"runId");
             if(!string(input,"siteId").matches("[a-z0-9_]{1,32}"))throw new Fault(400,"INVALID_siteId");
@@ -281,6 +285,17 @@ final class MaidBodyControl {
                 || !observation.getAsJsonPrimitive("arrived").isBoolean() || !observation.get("arrived").getAsBoolean())return false;
         var position=observation.getAsJsonObject("actualPosition");
         var target=JsonParser.parseString(string(row,"arguments")).getAsJsonObject();
+        boolean tracking=target.has("trackCharacter");
+        if(tracking) {
+            var yes=new JsonPrimitive(true);
+            if(!yes.equals(target.get("trackCharacter")) || !yes.equals(observation.get("trackedCharacter"))
+                    || !yes.equals(observation.get("lineOfSight"))
+                    || !target.has("targetUuid") || !target.get("targetUuid").equals(observation.get("targetUuid"))
+                    || !observation.has("targetPosition") || !observation.get("targetPosition").isJsonObject())return false;
+            target=observation.getAsJsonObject("targetPosition");
+            if(!sameWalkPositionWorld(row,target)
+                    || !java.util.Objects.equals(position.get("instanceId"),target.get("instanceId")))return false;
+        }
         double distanceSquared=0;
         for(String axis:List.of("x","y","z")) {
             var actual=position.get(axis);
@@ -290,11 +305,20 @@ final class MaidBodyControl {
             double d=actual.getAsDouble()-expected.getAsDouble();
             distanceSquared+=d*d;
         }
-        return Math.sqrt(distanceSquared)<=WALK_ARRIVAL_RADIUS;
+        double measured=Math.sqrt(distanceSquared);
+        if(!tracking)return measured<=WALK_ARRIVAL_RADIUS;
+        // A tracked walk never claims to have reached the initial coordinate.
+        // Independently check the original identity, both physical worlds and the final live sample.
+        var claimed=observation.get("distance");
+        return measured<=3 && claimed!=null && claimed.isJsonPrimitive()
+                && claimed.getAsJsonPrimitive().isNumber() && claimed.getAsDouble()>=0
+                && Math.abs(measured-claimed.getAsDouble())<1e-6;
     }
     private static boolean sameWalkWorld(JsonObject row,JsonObject observation) {
         if(!observation.has("actualPosition")||!observation.get("actualPosition").isJsonObject())return false;
-        var position=observation.getAsJsonObject("actualPosition");
+        return sameWalkPositionWorld(row,observation.getAsJsonObject("actualPosition"));
+    }
+    private static boolean sameWalkPositionWorld(JsonObject row,JsonObject position) {
         for(String key:List.of("worldKey","worldUuid")) {
             var actual=position.get(key);
             if(actual==null || !actual.isJsonPrimitive() || !actual.getAsJsonPrimitive().isString()
@@ -351,6 +375,9 @@ final class MaidBodyControl {
         for(String k:List.of("x","y","z")){var field=new JsonObject();field.addProperty("type","number");field.addProperty("description","Absolute world coordinate in blocks; all x,y,z required for walk. Loaded destination within 96 blocks, no digging or teleporting.");p.add(k,field);}
         var slot=new JsonObject();slot.addProperty("type","integer");slot.addProperty("minimum",0);p.add("slot",slot);
         var enabled=new JsonObject();enabled.addProperty("type","boolean");p.add("enabled",enabled);p.add("dryRun",enabled.deepCopy());
+        var tracking=enabled.deepCopy();
+        tracking.addProperty("description","Only true with walk + dimension + targetUuid for a selected travel companion. Same loaded living entity within 96 blocks. Success requires a verified line of sight and distance <= 3, not arrival at the initial hint.");
+        p.add("trackCharacter",tracking);
         schema.add("properties",p);var required=new JsonArray();required.add("action");schema.add("required",required);
         // Branch-specific fields and requirements are the same definition used by the executor.
         var branches=new JsonArray();for(var element:values){String name=element.getAsString();var branch=new JsonObject();var properties=new JsonObject();var constant=new JsonObject();constant.addProperty("const",name);properties.add("action",constant);branch.add("properties",properties);

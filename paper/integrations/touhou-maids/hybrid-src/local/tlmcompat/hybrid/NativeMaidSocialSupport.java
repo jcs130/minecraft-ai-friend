@@ -60,8 +60,8 @@ final class NativeMaidSocialSupport implements org.bukkit.event.Listener {
     boolean busy(UUID id){return pending.containsKey(id);}
     void validate(Player actor,EntityMaid maid){
         plugin.requireNearby(actor,maid,MaidConversationRange.speaker(maid,actor));
-        if(!maid.isAlive()||maid.isRemoved())throw new CompatibilityException("unavailable","女仆当前不在现场，请重新靠近后查询 nearby。");
-        if(!plugin.nearbyDialogue(actor,maid))throw new CompatibilityException("public_chat_not_enabled","这位女仆未向你开放附近智能交谈。");
+        if(!maid.isAlive()||maid.isRemoved())throw new CompatibilityException("unavailable","伙伴当前不在现场，请重新靠近后查询 nearby。");
+        if(!plugin.nearbyDialogue(actor,maid))throw new CompatibilityException("public_chat_not_enabled","这位伙伴未向你开放附近智能交谈。");
         int wait=chatRate.retryAfterSeconds(actor.getUniqueId(),System.nanoTime());
         if(wait>0)throw new CompatibilityException("chat_cooldown","近30秒已连续交谈6次，请等约"+wait+"秒再说新话。这句未送入模型；此前已发送的内容只查原回执，不要重复发送。");
     }
@@ -98,9 +98,9 @@ final class NativeMaidSocialSupport implements org.bukkit.event.Listener {
         boolean partnerAction=allowsActions(call);
         observation.addProperty("conversation","nearby_visitor");observation.addProperty("partnerActions",partnerAction);
         observation.addProperty("meaning",partnerAction?"已送达当前模型。绑定伙伴可请求跟随、护卫、短等或原生钓鱼。动作设置和实际进展分别查询。":"对话已提交，回复会显示在附近。");
-        observation.addProperty("nextCommand","/qdmaid receipt "+maid.getUUID()+" "+operation);
+        observation.addProperty("nextCommand","/qdcompanion receipt "+maid.getUUID()+" "+operation);
         JsonObject result=receipts.finish(maid.getUUID(),operation,"pending",observation);
-        if(deliveredTo==null&&!proactive)for(UUID id:call.listeners){Player listener=Bukkit.getPlayer(id);if(listener!=null)listener.sendMessage(net.kyori.adventure.text.Component.text("[附近·女仆] "+actor.getName()+" → "+maid.getName().getString()+"："+text,net.kyori.adventure.text.format.NamedTextColor.AQUA));}
+        if(deliveredTo==null&&!proactive)for(UUID id:call.listeners){Player listener=Bukkit.getPlayer(id);if(listener!=null)listener.sendMessage(net.kyori.adventure.text.Component.text("[附近·伙伴] "+actor.getName()+" → "+maid.getName().getString()+"："+text,net.kyori.adventure.text.format.NamedTextColor.AQUA));}
         List<LLMMessage> messages=new ArrayList<>();
         messages.add(LLMMessage.systemChat(maid,sceneFacts(maid,actor)));
         if(cue!=null){
@@ -332,7 +332,7 @@ final class NativeMaidSocialSupport implements org.bukkit.event.Listener {
                 }
                 // One identical packet for the actor and bystanders. Existing Eye mirrors
                 // can then recognize their direct nearby copy and omit the mirrored copy.
-                var line=net.kyori.adventure.text.Component.text("[附近·女仆] "+call.maid.getName().getString()+"："+spoken,net.kyori.adventure.text.format.NamedTextColor.AQUA);
+                var line=net.kyori.adventure.text.Component.text("[附近·伙伴] "+call.maid.getName().getString()+"："+spoken,net.kyori.adventure.text.format.NamedTextColor.AQUA);
                 for(UUID listenerId:call.listeners){Player listener=Bukkit.getPlayer(listenerId);if(listener!=null&&listener==call.connections.get(listenerId)&&MaidConversationRange.hears(call.maid,listener)&&listener.canSee(actor)&&listener.canSee(call.maid.getBukkitEntity())){listener.sendMessage(line);delivered++;}}
             }
             if(actor!=null)plugin.reply(actor,"chat-result",call.operation,receipt,null);

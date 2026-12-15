@@ -1,0 +1,16 @@
+--- a/NativeMaidSocialSupport.java
++++ b/NativeMaidSocialSupport.java
+@@ -63,2 +63,2 @@
+-        if(!maid.isAlive()||maid.isRemoved())throw new CompatibilityException("unavailable","女仆当前不在现场，请重新靠近后查询 nearby。");
+-        if(!plugin.nearbyDialogue(actor,maid))throw new CompatibilityException("public_chat_not_enabled","这位女仆未向你开放附近智能交谈。");
++        if(!maid.isAlive()||maid.isRemoved())throw new CompatibilityException("unavailable","伙伴当前不在现场，请重新靠近后查询 nearby。");
++        if(!plugin.nearbyDialogue(actor,maid))throw new CompatibilityException("public_chat_not_enabled","这位伙伴未向你开放附近智能交谈。");
+@@ -101 +101 @@
+-        observation.addProperty("nextCommand","/qdmaid receipt "+maid.getUUID()+" "+operation);
++        observation.addProperty("nextCommand","/qdcompanion receipt "+maid.getUUID()+" "+operation);
+@@ -103 +103 @@
+-        if(deliveredTo==null&&!proactive)for(UUID id:call.listeners){Player listener=Bukkit.getPlayer(id);if(listener!=null)listener.sendMessage(net.kyori.adventure.text.Component.text("[附近·女仆] "+actor.getName()+" → "+maid.getName().getString()+"："+text,net.kyori.adventure.text.format.NamedTextColor.AQUA));}
++        if(deliveredTo==null&&!proactive)for(UUID id:call.listeners){Player listener=Bukkit.getPlayer(id);if(listener!=null)listener.sendMessage(net.kyori.adventure.text.Component.text("[附近·伙伴] "+actor.getName()+" → "+maid.getName().getString()+"："+text,net.kyori.adventure.text.format.NamedTextColor.AQUA));}
+@@ -335 +335 @@
+-                var line=net.kyori.adventure.text.Component.text("[附近·女仆] "+call.maid.getName().getString()+"："+spoken,net.kyori.adventure.text.format.NamedTextColor.AQUA);
++                var line=net.kyori.adventure.text.Component.text("[附近·伙伴] "+call.maid.getName().getString()+"："+spoken,net.kyori.adventure.text.format.NamedTextColor.AQUA);

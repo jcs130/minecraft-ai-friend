@@ -208,6 +208,11 @@ final class GuideCompanions implements Listener {
         return maid!=null&&maid.getOwnerUUID()!=null&&maid.getOwnerUUID().equals(owner(maid.getUUID()))
             &&maid.getOwnerUUID().toString().equals(maid.getPersistentData().getString(MARKER));
     }
+    boolean confirmedPartner(Player actor, EntityMaid body) {
+        var guide=owners.get(actor.getUniqueId());
+        return available && guide!=null && guide.confirmed && guide.body.equals(body.getUUID())
+                && guide.owner.equals(owner(guide.body)) && loaded(guide)==body;
+    }
     private EntityMaid loaded(Guide guide) {
         var maid=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(guide.body));
         if(maid==null||!maid.isAlive()||!guide.owner.equals(maid.getOwnerUUID())||!canonical(guide))return null;
@@ -336,7 +341,7 @@ final class GuideCompanions implements Listener {
         if (now - recallHintTimes.getOrDefault(owner, 0L) < RECALL_HINT_MILLIS) return;
         recallHintTimes.put(owner, now);
         actor.sendMessage(Component.text("[伙伴] 尚未确认原伙伴到达。请站到平地后 ", NamedTextColor.YELLOW)
-            .append(Component.text("[召回伙伴]", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdmaid guide recall"))));
+            .append(Component.text("[召回伙伴]", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdcompanion guide recall"))));
     }
 
     void seen(EntityMaid maid) throws Exception {

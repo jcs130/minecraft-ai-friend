@@ -50,8 +50,8 @@ final class NativeMaidNearbyChat implements Listener {
         if(direct!=null)return new Address(direct,partner);
         if(plugin.ownerDialogue(actor,maid)||plugin.guideDialogue(actor,maid)){
             if (addressesSomeoneElse(actor, maid, text)) return null;
-            String vocative=MaidAddressing.partnerAddressed("女仆",text);
-            if(vocative==null&&plugin.guideDialogue(actor,maid))vocative=MaidAddressing.partnerAddressed("伙伴",text);
+            String vocative=MaidAddressing.partnerAddressed("伙伴",text);
+            if(vocative==null)vocative=MaidAddressing.partnerAddressed("女仆",text); // Legacy spoken address, never a display label.
             if(vocative!=null){
                 if(facing||onlyNearbyPersonalMaid(actor,maid))return new Address(vocative,true);
                 return null;

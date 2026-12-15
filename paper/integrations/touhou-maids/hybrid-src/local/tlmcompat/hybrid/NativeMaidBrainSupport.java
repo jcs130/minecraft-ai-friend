@@ -153,7 +153,7 @@ public final class NativeMaidBrainSupport implements Listener,AutoCloseable {
         JsonObject result=new JsonObject();result.addProperty("maidId",maid.getUUID().toString());result.addProperty("conversationOwner","original_tlm");
         boolean ownDialogue=plugin.personalDialogue(maid)&&personalSite()!=null;
         result.addProperty("sharedModelEnabled",allowed(maid)||ownDialogue);result.addProperty("physicalController","original_maid_ai");
-        result.addProperty("nextCommand","/qdmaid brain "+maid.getUUID());
+        result.addProperty("nextCommand","/qdcompanion brain "+maid.getUUID());
         JsonArray choices=new JsonArray();String selected="external_or_unconfigured";
         if(isScoped(maid)&&ownerId.equals(maid.getOwnerUUID()))for(var entry:binding.getAsJsonObject("choices").entrySet()){
             JsonObject row=entry.getValue().getAsJsonObject(),choice=new JsonObject();String siteId=row.get("site").getAsString();LLMSite site=AvailableSites.getLLMSite(siteId);
@@ -162,15 +162,15 @@ public final class NativeMaidBrainSupport implements Listener,AutoCloseable {
             if(maid.getAiChatManager().getLLMSite()!=null&&siteId.equals(maid.getAiChatManager().getLLMSite().id()))selected=entry.getKey();
         }
         result.addProperty("selected",selected);result.add("choices",choices);
-        result.addProperty("meaning","运行方式与模型分别显示；配置可选不等于本轮调用成功。动作由原生女仆执行，以真实位置/工作/装备验收。");
+        result.addProperty("meaning","运行方式与模型分别显示；配置可选不等于本轮调用成功。动作由原生伙伴执行，以真实位置/工作/装备验收。");
         if(ownDialogue){result.addProperty("dialogueModel",binding.getAsJsonObject("choices").getAsJsonObject("native").get("model").getAsString());result.addProperty("dialogueAudience","owner");}
-        else if(!isScoped(maid))result.addProperty("reason","当前女仆沿用原生交互或已配置的托管身份。");
+        else if(!isScoped(maid))result.addProperty("reason","当前伙伴沿用原生交互或已配置的托管身份。");
         return result;
     }
     public void validate(EntityMaid maid,String choice){
-        if(!allowed(maid))throw new CompatibilityException("brain_not_enabled","此女仆尚未启用共享 Harness；原生行为照常，先查询 brain。");
+        if(!allowed(maid))throw new CompatibilityException("brain_not_enabled","此伙伴尚未启用共享 Harness；原生行为照常，先查询 brain。");
         JsonObject row=binding.getAsJsonObject("choices").getAsJsonObject(choice);
-        if(row==null)throw new CompatibilityException("brain_choice_unknown","运行方式不存在；/qdmaid brain "+maid.getUUID()+" 返回当前有效选项。");
+        if(row==null)throw new CompatibilityException("brain_choice_unknown","运行方式不存在；/qdcompanion brain "+maid.getUUID()+" 返回当前有效选项。");
         LLMSite site=AvailableSites.getLLMSite(row.get("site").getAsString());
         if(site==null||!site.enabled()||!local.qdj.maids.brain.MaidBrainControl.isRoutedSite(site.id(),maidId))throw new CompatibilityException("brain_unavailable","该运行方式尚未配置就绪；保留当前选择，请查询 brain 或联系服主检查 Harness 服务。");
     }
@@ -181,24 +181,24 @@ public final class NativeMaidBrainSupport implements Listener,AutoCloseable {
     }
     private final class Menu implements InventoryHolder {
         final UUID owner,maid;final Inventory inventory;final Map<Integer,String> buttons=new HashMap<>();
-        Menu(Player player,EntityMaid entity){owner=player.getUniqueId();maid=entity.getUUID();inventory=Bukkit.createInventory(this,27,Component.text("女仆 · 运行方式"));}
+        Menu(Player player,EntityMaid entity){owner=player.getUniqueId();maid=entity.getUUID();inventory=Bukkit.createInventory(this,27,Component.text("伙伴 · 运行方式"));}
         @Override public Inventory getInventory(){return inventory;}
     }
     public void open(Player player,EntityMaid maid){
         Menu menu=new Menu(player,maid);JsonObject info=describe(maid);int slot=10;
-        if(info.getAsJsonArray("choices").isEmpty())throw new CompatibilityException("brain_not_enabled","此女仆尚未配置共享运行方式；原生工作仍可使用。");
+        if(info.getAsJsonArray("choices").isEmpty())throw new CompatibilityException("brain_not_enabled","此伙伴尚未配置共享运行方式；原生工作仍可使用。");
         for(JsonElement element:info.getAsJsonArray("choices")){
             JsonObject row=element.getAsJsonObject();String choice=row.get("id").getAsString();ItemStack item=new ItemStack(row.get("configured").getAsBoolean()?Material.PAPER:Material.BARRIER);var meta=item.getItemMeta();
             meta.displayName(Component.text((choice.equals(info.get("selected").getAsString())?"✓ ":"")+row.get("label").getAsString()));
-            meta.lore(List.of(Component.text("模型："+row.get("model").getAsString()),Component.text("切换保留原女仆、记忆和物品；对话中需等待。")));item.setItemMeta(meta);menu.inventory.setItem(slot,item);menu.buttons.put(slot,choice);slot+=2;
+            meta.lore(List.of(Component.text("模型："+row.get("model").getAsString()),Component.text("切换保留原伙伴、记忆和物品；对话中需等待。")));item.setItemMeta(meta);menu.inventory.setItem(slot,item);menu.buttons.put(slot,choice);slot+=2;
         }
         player.openInventory(menu.inventory);
     }
     @EventHandler public void click(InventoryClickEvent event){
         if(!(event.getView().getTopInventory().getHolder() instanceof Menu menu))return;event.setCancelled(true);
         if(!(event.getWhoClicked() instanceof Player actor)||!actor.getUniqueId().equals(menu.owner)||!menu.buttons.containsKey(event.getRawSlot()))return;
-        try{plugin.dispatch(actor,"brain",menu.maid,"brain_"+UUID.randomUUID().toString().replace("-",""),menu.buttons.get(event.getRawSlot()));actor.sendMessage("[女仆] 已选择运行方式；下一次对话使用此选择。行为效果仍需查询状态。");actor.closeInventory();}
-        catch(Exception error){actor.sendMessage("[女仆] 未切换："+error.getMessage());}
+        try{plugin.dispatch(actor,"brain",menu.maid,"brain_"+UUID.randomUUID().toString().replace("-",""),menu.buttons.get(event.getRawSlot()));actor.sendMessage("[伙伴] 已选择运行方式；下一次对话使用此选择。行为效果仍需查询状态。");actor.closeInventory();}
+        catch(Exception error){actor.sendMessage("[伙伴] 未切换："+error.getMessage());}
     }
     @EventHandler public void drag(InventoryDragEvent event){if(event.getView().getTopInventory().getHolder() instanceof Menu)event.setCancelled(true);}
     @Override public void close(){

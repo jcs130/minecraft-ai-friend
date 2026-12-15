@@ -1,0 +1,126 @@
+--- a/NativeMaidBodyActions.java
++++ b/NativeMaidBodyActions.java
+@@ -26 +26,2 @@
+-                        long deadline,double bestRemaining,UUID character){
++                        long deadline,double bestRemaining,UUID character,
++                        org.bukkit.entity.LivingEntity tracked, Vec3 requested, int redirects){
+@@ -30 +31,6 @@
+-                    deadline,remaining,character);
++                    deadline,remaining,character,tracked,requested,redirects);
++        }
++        Walk redirect(Vec3 destination,Vec3 current) {
++            // Following a moving player must not manufacture progress or extend the original deadline.
++            return new Walk(owner,request,destination,start,dimension,until,deadline,current.distanceTo(destination),
++                    character,tracked,requested,redirects+1);
+@@ -119,0 +126,2 @@
++        org.bukkit.entity.LivingEntity tracked=null;
++        Vec3 requested=null;
+@@ -157 +165,10 @@
+-                var route=checkWalkRoute(maid,pos,!input.has("targetUuid"));
++                if(input.has("trackCharacter")){
++                    requested=target;
++                    tracked=NativeMaidRendezvous.walkingTarget(id,socialTarget,maid.getBukkitEntity().getWorld());
++                    if(tracked==null || point(tracked).distanceTo(target)>4 || point(tracked).distanceTo(maid.position())>96)
++                        return blocked(owner,id,input,"team_target_moved_or_unavailable");
++                    target=alongside(maid,point(tracked),maid.position());
++                    if(target==null)return reject(owner,id,input,"path_blocked",walkGuidance(maid,pos,null,"no_safe_approach"));
++                    pos=BlockPos.containing(target);
++                }
++                var route=tracked==null?checkWalkRoute(maid,pos,!input.has("targetUuid")):new WalkRoute(true,null);
+@@ -276 +293 @@
+-                            now+30_000,now+120_000,maid.position().distanceTo(target),socialTarget));
++                            now+30_000,now+120_000,maid.position().distanceTo(target),socialTarget,tracked,requested,0));
+@@ -407,0 +425 @@
++                data.addProperty("canTrackCharacter",true);
+@@ -694,0 +713 @@
++            if(walk.tracked!=null && failure==null && now>walk.until)failure="walk_timeout";
+@@ -705 +724,33 @@
+-                    if(!NativeMaidRendezvous.walkingNear(id,walk.character,from,to)) {
++                    if(walk.tracked!=null){
++                        var person=NativeMaidRendezvous.walkingTarget(id,walk.character,world);
++                        if(person!=walk.tracked || point(person).distanceTo(walk.start)>96
++                                || point(person).distanceTo(maid.position())>96 || point(person).distanceTo(walk.target)>14){
++                            finishWalk(id,maid,"cancelled","team_target_moved_or_unavailable",false);
++                            continue;
++                        }
++                        Vec3 at=point(person);
++                        if(maid.position().distanceTo(at)<=3 && person.hasLineOfSight(maid.getBukkitEntity())){
++                            finishWalk(id,maid,"completed","alongside",true);
++                            continue;
++                        }
++                        if(arrived || at.distanceTo(walk.target)>2.75){
++                            if(walk.redirects>=12){
++                                finishWalk(id,maid,"cancelled","tracking_leg_exhausted",false);
++                                continue;
++                            }
++                            var next=alongside(maid,at,walk.start);
++                            if(next==null || arrived && next.distanceTo(maid.position())<=MaidBodyControl.WALK_ARRIVAL_RADIUS){
++                                finishWalk(id,maid,"failed","no_reachable_native_path",false);
++                                continue;
++                            }
++                            walk=walk.redirect(next,maid.position());
++                            walks.put(id,walk);
++                            remaining=maid.position().distanceTo(next);
++                            arrived=false;
++                            var pos=BlockPos.containing(next);
++                            var schedule=maid.getSchedulePos();
++                            schedule.setWorkPos(pos);schedule.setIdlePos(pos);schedule.setSleepPos(pos);
++                            var nav=maid.getNavigation();nav.stop();
++                            maid.restrictTo(pos,(int)Math.ceil(remaining)+4);
++                        }
++                    } else if(!NativeMaidRendezvous.walkingNear(id,walk.character,from,to)) {
+@@ -852,0 +904,20 @@
++        if(walk.tracked!=null){
++            observed.addProperty("trackedCharacter",true);
++            observed.addProperty("targetUuid",walk.character.toString());
++            observed.addProperty("redirects",walk.redirects);
++            observed.addProperty("arrivedAtRequestedPoint",maid!=null && walk.dimension.equals(maid.level().dimension().location().toString())
++                    && maid.position().distanceTo(walk.requested)<=MaidBodyControl.WALK_ARRIVAL_RADIUS);
++            if(arrived){
++                var at=point(walk.tracked);
++                var target=new JsonObject();
++                var world=walk.tracked.getWorld();
++                target.addProperty("worldKey",world.getKey().toString());
++                target.addProperty("dimension",world.getKey().toString());
++                target.addProperty("worldUuid",world.getUID().toString());
++                target.add("instanceId",JsonNull.INSTANCE);
++                target.addProperty("x",at.x);target.addProperty("y",at.y);target.addProperty("z",at.z);
++                observed.add("targetPosition",target);
++                observed.addProperty("distance",maid.position().distanceTo(at));
++                observed.addProperty("lineOfSight",walk.tracked.hasLineOfSight(maid.getBukkitEntity()));
++            }
++        }
+@@ -857 +928 @@
+-                || reason.equals("companion_released") || reason.equals("no_reachable_native_path"))){
++                || reason.equals("tracking_leg_exhausted") || reason.equals("companion_released") || reason.equals("no_reachable_native_path"))){
+@@ -873,0 +945,30 @@
++    private static Vec3 point(org.bukkit.entity.LivingEntity entity) {
++        var p=entity.getLocation();
++        return new Vec3(p.getX(),p.getY(),p.getZ());
++    }
++    // Prefer the near side of the player, without pathfinding to an occupied or unstable foot cell.
++    // Inspect loaded cells only and cap expensive path calculations per redirect.
++    private static Vec3 alongside(EntityMaid maid,Vec3 other,Vec3 origin) {
++        var level=maid.level();
++        var centre=BlockPos.containing(other);
++        var options=new ArrayList<Vec3>();
++        for (int y : new int[]{0,1,-1}) for(int x=-1;x<=1;x++)for(int z=-1;z<=1;z++){
++            if(x==0&&z==0)continue;
++            var pos=centre.offset(x,y,z);
++            Vec3 feet=Vec3.atBottomCenterOf(pos);
++            if(level.isOutsideBuildHeight(pos) || level.isOutsideBuildHeight(pos.above())
++                    || !level.getWorldBorder().isWithinBounds(pos) || !level.hasChunksAt(pos.offset(-1,-1,-1),pos.offset(1,2,1))
++                    || feet.distanceTo(origin)>96 || feet.distanceTo(maid.position())>96 || feet.distanceTo(other)>2.7
++                    || !nativeSafeWalk(maid,pos) || !level.getFluidState(pos).isEmpty()
++                    || !loadedClearance(maid,maid.getBoundingBox().move(feet.subtract(maid.position()))))continue;
++            options.add(feet);
++        }
++        options.sort(Comparator.comparingDouble(v->maid.position().distanceToSqr(v)));
++        int tried=0;
++        for(var feet:options){
++            if(++tried>3)break;
++            if(checkWalkRoute(maid,BlockPos.containing(feet),false).reachable())return feet;
++        }
++        return null;
++    }
++

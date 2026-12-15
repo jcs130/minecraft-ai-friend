@@ -1,0 +1,8 @@
+--- a/MaidPackTtsSite.java
++++ b/MaidPackTtsSite.java
+@@ -59 +59 @@
+-            callback.onFailure(null, new IllegalStateException("当前女仆未启用按声音包合成"), 409);
++            callback.onFailure(null, new IllegalStateException("当前伙伴未启用按声音包合成"), 409);
+@@ -79 +79 @@
+-                        else callback.onFailure(null, new IllegalStateException("合成期间声音包或女仆状态已改变"), 409);
++                        else callback.onFailure(null, new IllegalStateException("合成期间声音包或伙伴状态已改变"), 409);

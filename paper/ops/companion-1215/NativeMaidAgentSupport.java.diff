@@ -1,0 +1,39 @@
+--- a/NativeMaidAgentSupport.java
++++ b/NativeMaidAgentSupport.java
+@@ -154 +154 @@
+-        marker.addProperty("vanillaName","[女仆墓碑]");
++        marker.addProperty("vanillaName","[伙伴墓碑]");
+@@ -183 +183 @@
+-            context.addProperty("dialogueCommand","/qdmaid chat "+id+" <requestId> <对她说的话>");
++            context.addProperty("dialogueCommand","/qdcompanion chat "+id+" <requestId> <对她说的话>");
+@@ -185,2 +185,2 @@
+-            context.addProperty("helpCommand","/qdmaid help");
+-            context.addProperty("equipmentCommand","/qdmaid inventory "+id);
++            context.addProperty("helpCommand","/qdcompanion help");
++            context.addProperty("equipmentCommand","/qdcompanion inventory "+id);
+@@ -190 +190 @@
+-            context.addProperty("nextStep","当前未加载。可用 /qdmaid recall "+id+" 尝试从最后确认的位置召回原伙伴，再查询当前状态。");return;
++            context.addProperty("nextStep","当前未加载。可用 /qdcompanion recall "+id+" 尝试从最后确认的位置召回原伙伴，再查询当前状态。");return;
+@@ -193 +193 @@
+-        death.addProperty("nextStep",death.get("tombstoneRegistered").getAsBoolean()?"当前死亡有本次原生证据。墓碑在所列位置，不存在单独的遗物箱：遗物都在墓碑里。未装模组的客户端看到的是带[女仆墓碑]名牌的盔甲架；靠近后本结果的 tombstone 字段列出实体编号、遗物和取回方法。原生胶片复活需模组祭坛，不要重复创建替代女仆。":"已观察到本次死亡，但原墓碑尚未确认或已取走；查询原状态，不自动补发物品或新建女仆。");
++        death.addProperty("nextStep",death.get("tombstoneRegistered").getAsBoolean()?"当前死亡有本次原生证据。墓碑在所列位置，不存在单独的遗物箱：遗物都在墓碑里。未装模组的客户端看到的是带[伙伴墓碑]名牌的盔甲架；靠近后本结果的 tombstone 字段列出实体编号、遗物和取回方法。原生胶片复活需模组祭坛，不要重复创建替代伙伴。":"已观察到本次死亡，但原墓碑尚未确认或已取走；查询原状态，不自动补发物品或新建伙伴。");
+@@ -203 +203 @@
+-        actor.sendMessage(recovered?"[女仆·恢复] "+d.get("name").getAsString()+" 已再次确认原UUID存活；观察于 "+d.get("observedAt").getAsString()+"，不是实际复活时间。当前状态用 /qdmaid context "+id+" 查询；勿按旧墓碑重复复活。":"[女仆·死亡] "+d.get("name").getAsString()+" 已发生本次死亡。位置："+d.get("dimension").getAsString()+" "+d.get("position")+"。查询 /qdmaid context "+id+"；先核对本次遗物与胶片。");
++        actor.sendMessage(recovered?"[伙伴·恢复] "+d.get("name").getAsString()+" 已再次确认原UUID存活；观察于 "+d.get("observedAt").getAsString()+"，不是实际复活时间。当前状态用 /qdcompanion context "+id+" 查询；勿按旧墓碑重复复活。":"[伙伴·死亡] "+d.get("name").getAsString()+" 已发生本次死亡。位置："+d.get("dimension").getAsString()+" "+d.get("position")+"。查询 /qdcompanion context "+id+"；先核对本次遗物与胶片。");
+@@ -208 +208 @@
+-        if(pending.containsKey(maid.getUUID()))throw new CompatibilityException("chat_busy","上一条原生对话尚未结束；用 /qdmaid receipt 查询原 requestId，勿重复发送。");
++        if(pending.containsKey(maid.getUUID()))throw new CompatibilityException("chat_busy","上一条原生对话尚未结束；用 /qdcompanion receipt 查询原 requestId，勿重复发送。");
+@@ -218 +218 @@
+-        if(!ready)throw new CompatibilityException("chat_not_configured","服主尚未启用这位女仆的原生模型；chat 不会退回留言箱或冒充回复。");
++        if(!ready)throw new CompatibilityException("chat_not_configured","服主尚未启用这位伙伴的原生模型；chat 不会退回留言箱或冒充回复。");
+@@ -229,2 +229,2 @@
+-        observed.addProperty("meaning","已交给原生女仆模型，尚未收到回复；查询原 operationId，不自动重发。");
+-        observed.addProperty("nextCommand","/qdmaid receipt "+maid.getUUID()+" "+operation);
++        observed.addProperty("meaning","已交给原生伙伴模型，尚未收到回复；查询原 operationId，不自动重发。");
++        observed.addProperty("nextCommand","/qdcompanion receipt "+maid.getUUID()+" "+operation);
+@@ -268 +268 @@
+-            maid.getAiChatManager().getHistory().add(LLMMessage.systemChat(maid,"[服务器状态] 本轮模型收尾失败："+reason+"。不是女仆回复，未确认目标完成；原生执行记录保留，请查询原回执和当前状态，勿重放本轮动作。"));
++            maid.getAiChatManager().getHistory().add(LLMMessage.systemChat(maid,"[服务器状态] 本轮模型收尾失败："+reason+"。不是伙伴回复，未确认目标完成；原生执行记录保留，请查询原回执和当前状态，勿重放本轮动作。"));
+@@ -287 +287 @@
+-            else {observation.addProperty("reply",reply.length()>4000?reply.substring(0,4000):reply);observation.addProperty("textPresentation","original_tlm");observation.addProperty("meaning","已读到原生模型回复；文字由原生女仆显示，本回执不重复刷屏；提到的游戏行动仍须查询世界状态验收。");}
++            else {observation.addProperty("reply",reply.length()>4000?reply.substring(0,4000):reply);observation.addProperty("textPresentation","original_tlm");observation.addProperty("meaning","已读到原生模型回复；文字由原生伙伴显示，本回执不重复刷屏；提到的游戏行动仍须查询世界状态验收。");}

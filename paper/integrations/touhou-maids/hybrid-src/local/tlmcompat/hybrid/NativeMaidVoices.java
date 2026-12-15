@@ -123,7 +123,7 @@ final class NativeMaidVoices implements AutoCloseable {
         String selection=owner.getUniqueId()+":"+maid.getSoundPackId();
         if(selection.equals(missingNotices.put(maid.getUUID(),selection)))return;
         if(missingNotices.size()>256)missingNotices.remove(missingNotices.keySet().iterator().next());
-        owner.sendMessage("[女仆语音] 当前声音包尚未导入服务器，暂用文字回复。可在女仆的声音包菜单更换。");
+        owner.sendMessage("[伙伴语音] 当前声音包尚未导入服务器，暂用文字回复。可在伙伴的声音包菜单更换。");
     }
     boolean serviceReady(){return api!=null;}
     JsonObject replyState(EntityMaid maid,String operation,String spoken){

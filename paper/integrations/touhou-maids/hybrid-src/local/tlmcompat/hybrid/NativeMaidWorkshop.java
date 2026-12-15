@@ -277,7 +277,7 @@ final class NativeMaidWorkshop {
             Site site = sites.get(order.site);
             if (site == null || !site.maid.equals(id) || !site.owner.equals(actor.getUniqueId())
                     || !site.recipes.contains(order.recipe)) {
-                throw new CompatibilityException("workshop_not_allowed", "请用 /qdmaid workshop 查看本人女仆获准的工位与配方。");
+                throw new CompatibilityException("workshop_not_allowed", "请用 /qdcompanion workshop 查看本人伙伴获准的工位与配方。");
             }
             if (jobs.containsKey(id)) throw new CompatibilityException("workshop_busy", "她已有一张工单，请先查询当前进度。");
             if (!(maid.level() instanceof ServerLevel level) || !site.world.equals(actor.getWorld().getUID())
@@ -323,7 +323,7 @@ final class NativeMaidWorkshop {
 
     private static CompatibilityException badOrder() {
         return new CompatibilityException("bad_workshop_order",
-            "用法 /qdmaid make <女仆ID> <请求ID> <工位ID> <配方ID> [成品数量|once] [chest|backpack]。例如 home minecraft:torch 4 chest。");
+            "用法 /qdcompanion make <伙伴ID> <请求ID> <工位ID> <配方ID> [成品数量|once] [chest|backpack]。例如 home minecraft:torch 4 chest。");
     }
 
     private static MaidWorkshopRecipes.Plan plan(Job job) {
@@ -407,7 +407,7 @@ final class NativeMaidWorkshop {
                 || !owner.getUniqueId().equals(maid.getOwnerUUID()) || !maid.isAlive() || maid.isRemoved()
                 || !job.site.world.equals(owner.getWorld().getUID()) || maid.level() != job.level
                 || MaidCompanionActions.revision(maid) != job.revision) {
-            throw new CompatibilityException("workshop_context_changed", "伙伴、女仆或维度已变化，工单停止。");
+            throw new CompatibilityException("workshop_context_changed", "同行者、伙伴或维度已变化，工单停止。");
         }
         if (!maid.getPersistentData().getString("qiandengji_auto_defence_task").isEmpty()
                 || maid.getTarget() != null && maid.getTarget().isAlive()) {
@@ -576,7 +576,7 @@ final class NativeMaidWorkshop {
         if (job.owner.isOnline()) {
             job.owner.sendMessage(Component.text("[" + job.maid.getName().getString() + "] ")
                 .append(message).append(Component.text(" [工单 " + job.request + "]")
-                    .clickEvent(ClickEvent.runCommand("/qdmaid receipt " + job.maid.getUUID() + " " + job.request))));
+                    .clickEvent(ClickEvent.runCommand("/qdcompanion receipt " + job.maid.getUUID() + " " + job.request))));
         }
     }
 

@@ -147,7 +147,7 @@ public final class NativeMaidAgentSupport implements Listener {
         JsonObject marker=new JsonObject();
         marker.addProperty("entityId",grave.getId());
         marker.addProperty("vanillaAppearance","armor_stand");
-        marker.addProperty("vanillaName","[女仆墓碑]");
+        marker.addProperty("vanillaName","[伙伴墓碑]");
         JsonArray at=new JsonArray();at.add(grave.getX());at.add(grave.getY());at.add(grave.getZ());marker.add("position",at);
         JsonArray items=new JsonArray();int stacks=0;var held=grave.getItems();
         for(int slot=0;slot<held.getSlots();slot++){
@@ -176,17 +176,17 @@ public final class NativeMaidAgentSupport implements Listener {
             boolean personal=plugin.personalDialogue(maid)&&actor.equals(maid.getOwnerUUID());
             boolean ready=personal?AIConfig.LLM_ENABLED.get()&&plugin.personalModelReady():configured(maid);
             context.addProperty("dialogueMode",ready?(personal?"owner_nearby_model":"native_model"):"not_configured");
-            context.addProperty("dialogueCommand","/qdmaid chat "+id+" <requestId> <对她说的话>");
+            context.addProperty("dialogueCommand","/qdcompanion chat "+id+" <requestId> <对她说的话>");
             if(ready)context.addProperty("inferenceOwner",personal?"personal_owner_dialogue":"original_tlm");
-            context.addProperty("helpCommand","/qdmaid help");
-            context.addProperty("equipmentCommand","/qdmaid inventory "+id);
+            context.addProperty("helpCommand","/qdcompanion help");
+            context.addProperty("equipmentCommand","/qdcompanion inventory "+id);
             return;
         }
         if(!context.has("death")) {
-            context.addProperty("nextStep","当前未加载。可用 /qdmaid recall "+id+" 尝试从最后确认的位置召回原伙伴，再查询当前状态。");return;
+            context.addProperty("nextStep","当前未加载。可用 /qdcompanion recall "+id+" 尝试从最后确认的位置召回原伙伴，再查询当前状态。");return;
         }
         JsonObject death=context.getAsJsonObject("death");annotateGrave(death,found);context.addProperty("name",death.get("name").getAsString());
-        death.addProperty("nextStep",death.get("tombstoneRegistered").getAsBoolean()?"当前死亡有本次原生证据。墓碑在所列位置，不存在单独的遗物箱：遗物都在墓碑里。未装模组的客户端看到的是带[女仆墓碑]名牌的盔甲架；靠近后本结果的 tombstone 字段列出实体编号、遗物和取回方法。原生胶片复活需模组祭坛，不要重复创建替代女仆。":"已观察到本次死亡，但原墓碑尚未确认或已取走；查询原状态，不自动补发物品或新建女仆。");
+        death.addProperty("nextStep",death.get("tombstoneRegistered").getAsBoolean()?"当前死亡有本次原生证据。墓碑在所列位置，不存在单独的遗物箱：遗物都在墓碑里。未装模组的客户端看到的是带[伙伴墓碑]名牌的盔甲架；靠近后本结果的 tombstone 字段列出实体编号、遗物和取回方法。原生胶片复活需模组祭坛，不要重复创建替代伙伴。":"已观察到本次死亡，但原墓碑尚未确认或已取走；查询原状态，不自动补发物品或新建伙伴。");
         context.addProperty("nextStep",death.get("nextStep").getAsString());
     }
     public void notifyOwner(Player actor,UUID id,JsonObject context) {
@@ -196,12 +196,12 @@ public final class NativeMaidAgentSupport implements Listener {
         if(recovered&&!d.get("persisted").getAsBoolean())return;
         String event=d.get("eventId").getAsString();
         if(!notified.computeIfAbsent(actor.getUniqueId(),ignored->new HashSet<>()).add(id+":"+event))return;
-        actor.sendMessage(recovered?"[女仆·恢复] "+d.get("name").getAsString()+" 已再次确认原UUID存活；观察于 "+d.get("observedAt").getAsString()+"，不是实际复活时间。当前状态用 /qdmaid context "+id+" 查询；勿按旧墓碑重复复活。":"[女仆·死亡] "+d.get("name").getAsString()+" 已发生本次死亡。位置："+d.get("dimension").getAsString()+" "+d.get("position")+"。查询 /qdmaid context "+id+"；先核对本次遗物与胶片。");
+        actor.sendMessage(recovered?"[伙伴·恢复] "+d.get("name").getAsString()+" 已再次确认原UUID存活；观察于 "+d.get("observedAt").getAsString()+"，不是实际复活时间。当前状态用 /qdcompanion context "+id+" 查询；勿按旧墓碑重复复活。":"[伙伴·死亡] "+d.get("name").getAsString()+" 已发生本次死亡。位置："+d.get("dimension").getAsString()+" "+d.get("position")+"。查询 /qdcompanion context "+id+"；先核对本次遗物与胶片。");
         plugin.reply(actor,"lifecycle",event,context,null);
     }
     public void validateIdle(EntityMaid maid) {
         plugin.validatePublicIdle(maid);
-        if(pending.containsKey(maid.getUUID()))throw new CompatibilityException("chat_busy","上一条原生对话尚未结束；用 /qdmaid receipt 查询原 requestId，勿重复发送。");
+        if(pending.containsKey(maid.getUUID()))throw new CompatibilityException("chat_busy","上一条原生对话尚未结束；用 /qdcompanion receipt 查询原 requestId，勿重复发送。");
         var manager=maid.getAiChatManager();
         if(manager.historySummaryRunning)throw new CompatibilityException("chat_busy","原生对话正在整理记忆，请稍后查询状态。");
         LLMMessage last=manager.getHistory().peek();
@@ -211,7 +211,7 @@ public final class NativeMaidAgentSupport implements Listener {
     public void validateChat(Player actor,EntityMaid maid) {
         validateIdle(maid);
         boolean ready=plugin.ownerDialogue(actor,maid)?AIConfig.LLM_ENABLED.get()&&plugin.personalModelReady():configured(maid);
-        if(!ready)throw new CompatibilityException("chat_not_configured","服主尚未启用这位女仆的原生模型；chat 不会退回留言箱或冒充回复。");
+        if(!ready)throw new CompatibilityException("chat_not_configured","服主尚未启用这位伙伴的原生模型；chat 不会退回留言箱或冒充回复。");
         var tokens=((net.neoforged.neoforge.attachment.IAttachmentHolder)(Object)((CraftPlayer)actor).getHandle()).getData(com.github.tartaricacid.touhoulittlemaid.init.InitDataAttachment.CHAT_TOKENS);
         if(tokens.get()>=AIConfig.MAX_TOKENS_PER_PLAYER.get())throw new CompatibilityException("chat_budget_exhausted","原模组本角色对话额度不足，请联系服主查看模型额度；没有发送请求。");
     }
@@ -222,8 +222,8 @@ public final class NativeMaidAgentSupport implements Listener {
         Pending call=new Pending(actor.getUniqueId(),operation,text,maid,seen,System.nanoTime()+120_000_000_000L);
         pending.put(maid.getUUID(),call);
         JsonObject observed=new JsonObject();observed.addProperty("maidId",maid.getUUID().toString());
-        observed.addProperty("meaning","已交给原生女仆模型，尚未收到回复；查询原 operationId，不自动重发。");
-        observed.addProperty("nextCommand","/qdmaid receipt "+maid.getUUID()+" "+operation);
+        observed.addProperty("meaning","已交给原生伙伴模型，尚未收到回复；查询原 operationId，不自动重发。");
+        observed.addProperty("nextCommand","/qdcompanion receipt "+maid.getUUID()+" "+operation);
         JsonObject result=receipts.finish(maid.getUUID(),operation,"pending",observed);
         startingOperation.set(operation);
         try{maid.getAiChatManager().chat(text,new ChatClientInfo("zh_cn",maid.getName().getString(),List.of()),((CraftPlayer)actor).getHandle());}
@@ -261,7 +261,7 @@ public final class NativeMaidAgentSupport implements Listener {
         }
         LLMMessage last=maid.getAiChatManager().getHistory().peek();
         if(last!=null&&last.role()!=Role.SYSTEM&&(last.toolCalls()==null||last.toolCalls().isEmpty()))
-            maid.getAiChatManager().getHistory().add(LLMMessage.systemChat(maid,"[服务器状态] 本轮模型收尾失败："+reason+"。不是女仆回复，未确认目标完成；原生执行记录保留，请查询原回执和当前状态，勿重放本轮动作。"));
+            maid.getAiChatManager().getHistory().add(LLMMessage.systemChat(maid,"[服务器状态] 本轮模型收尾失败："+reason+"。不是伙伴回复，未确认目标完成；原生执行记录保留，请查询原回执和当前状态，勿重放本轮动作。"));
     }
     private void tick() {
         persistLifecycle();
@@ -280,7 +280,7 @@ public final class NativeMaidAgentSupport implements Listener {
             if(reply==null&&reason==null)continue;
             JsonObject observation=new JsonObject();observation.addProperty("maidId",id.toString());observation.addProperty("retryAllowed",false);
             if(reason!=null){observation.addProperty("reason",reason);observation.addProperty("meaning","未确认原生回复；不是成功，也不要换 requestId 自动重试。");}
-            else {observation.addProperty("reply",reply.length()>4000?reply.substring(0,4000):reply);observation.addProperty("textPresentation","original_tlm");observation.addProperty("meaning","已读到原生模型回复；文字由原生女仆显示，本回执不重复刷屏；提到的游戏行动仍须查询世界状态验收。");}
+            else {observation.addProperty("reply",reply.length()>4000?reply.substring(0,4000):reply);observation.addProperty("textPresentation","original_tlm");observation.addProperty("meaning","已读到原生模型回复；文字由原生伙伴显示，本回执不重复刷屏；提到的游戏行动仍须查询世界状态验收。");}
             try {
                 JsonObject receipt=receipts.finish(id,p.operation,reason==null?"replied":"unknown",observation);
                 pending.remove(id);modelFailures.remove(id);Player actor=Bukkit.getPlayer(p.actor);
