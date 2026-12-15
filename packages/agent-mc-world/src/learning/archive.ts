@@ -25,7 +25,8 @@ const observation=(value:GameObservation|null)=>{const o=sanitizeGameObservation
   voxels:o.voxels??[],stateIds:o.stateIds??[],controls:o.controls??[],controlsKnown:o.controlsKnown===true }):null;};
 export function encodeGameplay(record:GameplayRecord):Uint8Array {
   const frame=Object.assign(new GameplayRecordT(),record,{
-    intents:record.intents.map(x=>Object.assign(new IntentT(),x)),effects:record.effects.map(x=>Object.assign(new EffectT(),x,{at:x.at??[]})),
+    intents:record.intents.map(({horizontalAt,...x})=>Object.assign(new IntentT(),x,
+      !x.at && x.skill==='goto' && horizontalAt?.length===2 && horizontalAt.every(Number.isFinite) ? {at:horizontalAt} : {})),effects:record.effects.map(x=>Object.assign(new EffectT(),x,{at:x.at??[]})),
     before:observation(record.before),after:observation(record.after),observation:observation(record.observation),
     assessment:Object.assign(new AssessmentT(),record.assessment,{signals:record.assessment.signals.map(x=>new SignalT(x.name,x.value))}),
     decision:record.decision?Object.assign(new DecisionT(),record.decision,{candidates:record.decision.candidates.map(x=>new CandidateT(x.id,x.ready,x.probability))}):null,
@@ -42,7 +43,12 @@ export function decodeGameplay(bytes:Uint8Array):GameplayRecord {
     if(row[key].position.length!==3)row[key].position=null;
     if(row[key].velocity.length!==3)row[key].velocity=null;
   }
-  row.intents=row.intents.map((value:any)=>Object.fromEntries(Object.entries(value).filter(([key,v]:[string,any])=>v!==null&&(!['at','toward'].includes(key)||v.length===3))));
+  // The wire vector carries either XYZ or XZ. Legacy readers ignore non-XYZ vectors.
+  row.intents=row.intents.map((value:any)=>{
+    if (value.skill==='goto' && value.at.length===2 && value.at.every(Number.isFinite))
+      value.horizontalAt = Array.from(value.at);
+    return Object.fromEntries(Object.entries(value).filter(([key,v]:[string,any])=>v!==null&&(!['at','toward'].includes(key)||v.length===3)));
+  });
   row.effects=row.effects.map((value:any)=>({...value,at:value.at.length===3?value.at:null}));
   return row;
 }

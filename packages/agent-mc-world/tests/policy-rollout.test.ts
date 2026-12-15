@@ -158,7 +158,55 @@ describe('incremental learned policy rollout and evidence',()=>{
       await shadow.observe({...sample,observation:{...sample.observation!,dimension:null}},now);expect(frames).toHaveLength(1);
       await shadow.observe(sample,now+2000);expect(frames).toHaveLength(1);
       shadow.observeOperation(project(raw()));await shadow.observe(sample,now);expect(frames).toHaveLength(1);
+      const flat={...target,sourceId:'9'.repeat(64),intents:[{skill:'goto',horizontalAt:[5,0] as [number,number]}]};
+      shadow.observeOperation(flat);
+      await shadow.observe(sample,now);
+      expect(shadow.status()).toMatchObject({evaluated:1,horizontalTargetFrames:1,executedActions:0,bodyControlCalls:0});
+      expect(frames).toHaveLength(1);
       await expect(MotorPolicyShadow.load({...opts,sha256:'0'.repeat(64)},async()=>{})).rejects.toThrow(/hash/);
     }finally{await rm(dir,{recursive:true,force:true});}
+  });
+});
+
+describe('scoped horizontal goal assessment',()=>{
+  const label=plannerAttribution({model:'fast-planner',revision:'r1',sessionId:'session',callId:'dispatch-xz'});
+  const end=new Date(now+1000).toISOString();
+  const capture=(patch:Record<string,unknown>={})=>project(raw({attribution:label,updatedAt:end,
+    parameters:[{skill:'goto',at:[-5.2,6.7]}],after:{...observation,position:{x:-3.01,y:120,z:6.1},at:end},
+    stepEffects:[{step:1,status:'changed',skill:'goto',at:[-6,0,6],coverage:'client-visible-only',changed:{position:true,target:false}}],
+    ...patch}));
+  it('uses the two-block XZ arrival radius, keeps a distinct evaluator, and round trips via MCL1',()=>{
+    const row=decodeGameplay(encodeGameplay(capture()));
+    expect(row.intents[0].horizontalAt).toEqual([-5.2,6.7]);
+    expect(row.intents[0].at).toBeUndefined();
+    expect(row.effects[0]).toMatchObject({at:null,target:null,position:true});
+    expect(row.assessment).toMatchObject({goalVerified:false,reasons:expect.arrayContaining(['horizontal-target-progress'])});
+    expect(row.assessment.signals).toContainEqual({name:'horizontalDistanceAfter',value:2});
+    expect(approachWitness(row)).toMatchObject({evaluatorId:'goto-xz-within-2',success:true});
+    const tally=new PolicyUsageWindow(scope);
+    tally.observe(row);tally.observe(row);
+    expect(tally.status(now+2000).decisionChains.byPolicy[0]).toMatchObject({submitted:1,executed:1,goalSuccess:1,measured:1,
+      byEvaluator:[{evaluatorId:'goto-xz-within-2',measured:1,successes:1}]});
+  });
+  it('never counts no-op, wrong step, cross-world, shadow, conflicting or stale outcomes',()=>{
+    const row=capture();
+    const far={...row.after!,position:[-3,80,6]};
+    for (const patch of [{before:row.after},{phase:'blocked',after:{...row.after,position:row.before!.position}},{effects:[]},{effects:[{...row.effects[0],step:2}]},
+      {policy:{...row.policy,mode:'shadow'}},{intents:[{...row.intents[0],at:[-6,0,6]}]},
+      {after:far},{after:{...row.after,dimension:'elsewhere'}},{after:{...row.after,at}},
+      {phase:'partial'},{phase:'blocked'},{executionId:null},{operations:['goto','goto']}])
+      expect(approachWitness({...row,...patch} as GameplayRecord)).toBeNull();
+    expect(approachWitness({...row,after:far,phase:'blocked'} as GameplayRecord)).toMatchObject({success:false});
+  });
+  it('preserves real zero-altitude positions and rejects non-numeric or non-goto XZ',()=>{
+    const stored=decodeGameplay(encodeGameplay(capture({parameters:[{skill:'goto',at:[-6,0,6]}]})));
+    expect(stored.intents[0].at).toEqual([-6,0,6]);
+    expect(stored.effects[0].at).toEqual([-6,0,6]);
+    expect(approachWitness(stored)).toBeNull();
+    for(const item of [{skill:'goto',at:['~',6]},{skill:'goto',at:[NaN,1]},{skill:'dig',at:[-6,6]},{skill:'goto'}]){
+      const row=decodeGameplay(encodeGameplay(capture({parameters:[item]})));
+      expect(row.intents[0].horizontalAt).toBeUndefined();
+      expect(approachWitness(row)).toBeNull();
+    }
   });
 });

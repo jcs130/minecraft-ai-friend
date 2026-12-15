@@ -58,6 +58,23 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
     return { ...tool, description: tool.description + ' 自主探路可单独传 explore；系统一选方向或判断指定终点并直接提交寻路，只需一次调用。',
       parameters: { ...tool.parameters, required: [], properties: { ...properties, explore:schema } },
       handler: async (args,ctx) => {
+        // The optional exploration decorator owns this syntax. Never suggest
+        // this option on hosts where only native steps are available.
+        if (Object.keys(args).length===1 && Array.isArray(args.steps) && args.steps.length===1) {
+          const step=args.steps[0];
+          if(step && typeof step==='object' && !Array.isArray(step) && step.skill==='explore') {
+            const {skill:_,...value}=step;
+            const valid=Object.keys(value).every(k=>['direction','distance','at'].includes(k))
+              && !('error' in candidates(value,[0,0,0]));
+            const hint='探路是顶层 explore，不能写成 steps 中的技能。本次未执行。';
+            const example={explore:valid ? value : {}};
+            return {failed:true,text:hint+(valid ? ' 顶层格式 '+JSON.stringify(example) : ' 传 direction 与 distance，或单独传 at。'),
+              data:{status:'invalid_arguments',executed:false,reason:'arguments.explore',
+                errors:[{path:'/steps/0/skill',expected:'top-level explore',problem:hint,actual:'explore'}],
+                ...(valid?{minimal_legal_example:example}:{})},
+              meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}}};
+          }
+        }
         if (!Object.hasOwn(args,'explore')) return tool.handler(args,ctx);
         if (Object.keys(args).some(k=>k!=='explore' && k!=='lessonRef')) return refused('探路单独传 explore，不混入 steps 或 queue。');
         const host=getHost(), initial=facts(), scene=available(initial);

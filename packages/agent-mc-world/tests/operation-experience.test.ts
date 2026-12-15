@@ -452,3 +452,14 @@ it('retries a held comparison snapshot without failing the authoritative write',
     expect(attempts).toBe(2);
   } finally { vi.mocked(rename).mockImplementation(actual.rename); }
 });
+
+it('preserves only explicit numeric XZ goto coordinates and keeps Y=0 unambiguous',()=>{
+  const book=new OperationExperienceBook(dir());
+  const steps=[{skill:'goto',at:[-5,6]},{skill:'goto',at:[-5,0,6]},{skill:'goto',at:['~',6]},
+    {skill:'dig',at:[-5,6]},{skill:'goto',at:[Infinity,6]},{skill:'goto',at:[-5,6],toward:[-1,4]}];
+  const row=book.begin(scope,'run','xz-preservation','mc_do',{steps},sample());
+  expect(book.get(scope,row.id).parameters).toEqual([
+    {skill:'goto',at:[-5,6]},{skill:'goto',at:[-5,0,6]},{skill:'goto'},
+    {skill:'dig'},{skill:'goto'},{skill:'goto',at:[-5,6]},
+  ]);
+});

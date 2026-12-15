@@ -254,3 +254,9 @@ it('retains height guidance briefly only for the same scope and adds live stock 
   expect(actionStateText({running:null,hold:'combat',waiting:[{id:1,skill:'eat'}],observedAt:200},ready,300)).not.toContain('bread');
   expect(actionStateText(undefined,ready,10200)).toBeNull();
 });
+
+it('only discloses a known combat category, never an arbitrary hold reason',()=>{
+  const q={running:null,waiting:[{id:3,skill:'goto'}],observedAt:50};
+  expect(actionStateText({...q,hold:'战斗:private'},undefined,60)).toBe('[STATE] busy_task=held(自动战斗) +1 #3:goto');
+  expect(actionStateText({...q,hold:'private'},undefined,60)).toBe('[STATE] busy_task=held +1 #3:goto');
+});

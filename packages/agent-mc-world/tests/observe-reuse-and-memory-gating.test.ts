@@ -16,7 +16,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-import {CombatSummaryCadence} from '../core/observe-reuse.ts';
+import {CombatSummaryCadence, TravelSummaryCadence} from '../core/observe-reuse.ts';
 
 it('rotates only rapid combat summaries, with immediate damage, hazard and time resets',()=>{
   const c=new CombatSummaryCadence();
@@ -368,4 +368,60 @@ it('rejects a redundant immediate meal before it interrupts a live build, leavin
     expect(result.data).toMatchObject({reason:'already_full',executed:false,retryable:false,runningTaskId:42});
     expect(result.meta.admission.dispatched).toBe(false);
   } finally { executor.status=status; }
+});
+
+it('distinguishes fresh travel progress from polling, preserves evidence and never assumes arrival', async()=>{
+  const c=new TravelSummaryCadence();
+  const scan=(ms:number,x:number,p={},hp=20)=>c.record(ms,hp,{task:8,step:0,dimension:'a',destination:[50,0],anchor:[x,64,0],...p});
+  expect([scan(0,0),scan(2,2),scan(4,4)]).toEqual([false,false,true]);
+  for(const [i,x] of [9,11,11,12,10,13].entries())expect(scan(10+i,x)).toBe(false);
+  expect(scan(30,14,{dimension:'b'})).toBe(false);
+  expect(scan(31,15,{task:10})).toBe(false);
+  expect(scan(32,17,{step:1})).toBe(false);
+  expect(scan(34,20,{step:1})).toBe(false);
+  expect(scan(35,22,{step:1},12)).toBe(false);
+  for (const [i,x] of [24,27,30].entries()) expect(scan(40+i*7000,x)).toBe(false);
+  expect(scan(15_000,46)).toBe(false);
+  const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  const ctx={role:'main',log:r.host.log};
+  r.bot.health=20;
+  const exec=(world as any).executor, real=exec.status.bind(exec);
+  exec.status=()=>({...real(), running:{skill:'goto',id:1,stepIndex:0,travel:{destination:[80,0],dimension:'minecraft:overworld'}}});
+  const scanNow=async(i:number,args:Record<string,string>={})=>{
+    r.bot.entity.position=new Vec3(i*4,64,0);
+    return await tool.handler({mode:'summary',...args},ctx) as any;
+  };
+  for (let i=0;i<2;i++)expect((await scanNow(i)).data.summaryPoll).toBeUndefined();
+  const third=await scanNow(2);
+  expect(third.data).toMatchObject({summaryPoll:'advancing_travel',changed:true,query_anchor:[8,64,0]});
+  expect(third.data.readout).toEqual(third.meta.observation);
+  expect(JSON.parse(third.text).note).toContain('未验到达');
+  for (let i=3;i<5;i++)expect((await scanNow(i)).data.summaryPoll).toBeUndefined();
+  expect((await scanNow(5,{detail:'full'})).data.summaryPoll).toBeUndefined();
+  expect((await scanNow(6)).data.summaryPoll).toBeUndefined();
+  exec.status=real;
+});
+
+it('paces slow combat checks only with the same suspended task, preserving health loss and all unheld reads',()=>{
+  const c=new CombatSummaryCadence();
+  const at=(s:number,id?:number,health=20)=>c.record(s*1000,health,true,id);
+  expect([at(0,1),at(5,1),at(10,1),at(15,1)]).toEqual([false,false,false,true]);
+  for(const [i,id] of [1,1,1,2,2,2,3,3,3].entries())expect(at(20+4*i,id)).toBe(false);
+  expect(at(56,3,13)).toBe(false);
+  for(let i=0;i<6;i++)expect(at(60+4*i)).toBe(false);
+});
+
+it('offers an exact wrapper for a bare numeric goto without moving or losing fields in a larger request',async()=>{
+  const {r,world}=fixture(),go=world.tools().find(t=>t.name==='mc_do')!;
+  const ctx={role:'main',log:r.host.log};
+  for(const at of [[7,-9],[7,0,-9]]){
+    const original={skill:'goto',at};
+    const result=await go.handler(original,ctx) as any;
+    expect(result.failed).toBe(true);
+    expect(result.data).toMatchObject({status:'invalid_arguments',executed:false,minimal_legal_example:{steps:[original]}});
+    expect(result.text).toContain(JSON.stringify({steps:[original]}));
+    for(const extra of [{queue:'now'},{exact:true},{fake:true}])
+      expect((await go.handler({...original,...extra},ctx) as any).data?.minimal_legal_example).not.toEqual({steps:[original]});
+    expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+  }
 });
