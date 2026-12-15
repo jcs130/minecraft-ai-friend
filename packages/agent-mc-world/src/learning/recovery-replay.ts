@@ -50,9 +50,10 @@ export function makeRecoveryReplay(binding:PracticeBinding, train:ReplayFrame, h
     const frame=frames[fixtures.findIndex(f=>f.snapshotId===fixture.snapshotId)];
     if (!frame) throw Error('Unknown observation');
     const startedAt=Date.now(),order=parseProbeOrder(candidate);
-    // Counterfactual control removes the strongest signal. The program must degrade to
-    // the next supported read or abstain without assuming an absent game fact.
-    const subsets=[frame.options,frame.options.filter(p=>p!==choices.find(c=>frame.options.includes(c))),[]];
+    // Remove each strongest remaining signal in turn. For three-probe scenes
+    // the last fallback used to be untested. Empty input must still abstain.
+    const present=choices.filter(p=>frame.options.includes(p));
+    const subsets=Array.from({length:present.length+1},(_,i)=>present.slice(i));
     const passed=order && order.every(p=>choices.includes(p)) ? subsets.filter(options=>
       selectProbe(order,{...frame,options})===choices.find(c=>options.includes(c))).length:0;
     const candidateHash=procedureHash(candidate);

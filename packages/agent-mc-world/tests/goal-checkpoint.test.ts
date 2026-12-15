@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { MinecraftAgentClient, nullLogger } from '../src/client/index.ts';
 import { createMinecraftMcpServer } from '../src/mcp/server.ts';
+import { goalAttention } from '../core/goal-attention.ts';
 
 const dirs: string[] = [];
 function directory() { const d = mkdtempSync(join(tmpdir(), 'mc-goals-')); dirs.push(d); return d; }
@@ -67,6 +68,49 @@ it('restores scoped goals with identity and host history, but without mechanical
   expect(restored.plan.steps[2].verify?.[0]).toMatchObject({ region: { dimension: 'minecraft:the_nether' } });
   expect(JSON.stringify(await call(second, {}))).toContain('未重放动作');
   expect(String(JSON.stringify(await call(second, { done: 1 })))).toContain('还不能结案');
+});
+
+it('protects held work across restart, switches attention, then resumes or explicitly cancels the same revision', async () => {
+  const dir = directory(), first = world(dir);
+  await call(first, { add: { text: 'Prepare', plan } });
+  await call(first, { milestone: { slot: 1, step: plan[0].do, judgment: 'Saw invitation' } });
+  const original = first.goalsNow()[0];
+  expect(await call(first, { block: { slot: 1, step: ' Carry iron ', reason: 'Missing iron' } })).toContain('第2步');
+  expect(await call(first, { drop: 1 })).toMatchObject({ failed: true, text: expect.stringContaining('resume') });
+  await call(first, { add: { text: 'Other work', plan } });
+  await call(first, { pause: 1 });
+  const second = world(dir);
+  const goals = second.goalsNow();
+  expect(goals[0]).toMatchObject({ at: original.at, status: 'paused', blockerReason: 'Missing iron' });
+  expect(goals[0].plan.steps[0].evidence).toMatchObject({ note: 'Saw invitation' });
+  expect(goals[0].plan.steps[1].blocker).toMatchObject({ reason: 'Missing iron' });
+  expect(goalAttention(goals, Date.now()).first?.slot).toBe(2);
+  expect(await call(second, { drop: 1 })).toMatchObject({ failed: true });
+  await call(second, { resume: 1 });
+  expect(goals[0].plan.steps[1].blocker).toBeUndefined();
+  expect(goalAttention(goals, Date.now()).first?.slot).toBe(1);
+  await call(second, { block: { slot: 1, reason: 'Delivery cancelled' } });
+  for (const drop of [{slot:1,expectedRevision:2,reason:'Cancelled'}, {slot:1,expectedRevision:1,reason:'  '}, {slot:1,reason:'Cancelled'}]) {
+    expect(await call(second, { drop })).toMatchObject({ failed: true });
+    expect(second.goalsNow()).toHaveLength(2);
+  }
+  expect(await call(second, { drop: { slot: 1, expectedRevision: 1, reason: 'Request withdrawn' } })).toContain('Request withdrawn');
+  expect(world(dir).goalsNow().map(g => g.slot)).toEqual([2]);
+});
+
+it('a rejected ambiguous block cannot silently convert the next bare drop into a permanent loss', async () => {
+  const w = world();
+  await call(w, { add: { text: 'Repeat', plan: [plan[0], { ...plan[0], id: 'next' }] } });
+  const before = structuredClone(w.goalsNow());
+  for (const step of [plan[0].do, 'Read the', 3]) {
+    expect(await call(w, { block: { slot: 1, step, reason: 'Missing reply' } })).toMatchObject({ failed: true });
+    expect(await call(w, { drop: 1 })).toMatchObject({ failed: true });
+    expect(w.goalsNow()).toEqual(before);
+  }
+  expect(await call(w, { block: { slot: 1, step: '#next', reason: 'Await reply' } })).toContain('第2步');
+  await call(w, { resume: 1 });
+  await call(w, { drop: 1 });
+  expect(w.goalsNow()).toHaveLength(0);
 });
 
 it('saves criteria-only revisions and removed goals rather than resurrecting old intentions', async () => {
@@ -136,6 +180,14 @@ it('the real SDK/MCP tool transport restores the goal without connecting Minecra
       expect(JSON.stringify(result)).toContain('Transport goal');
       if (!initial) expect(JSON.stringify(result)).toContain('意图恢复自');
       expect(w.goalsNow()).toHaveLength(1);
+      if (!initial) {
+        const goal = (args: Record<string, unknown>) => client.callTool({ name: 'mc_goal', arguments: args });
+        expect((await goal({ block: { slot: 1, step: plan[0].do, reason: 'No invitation' } })).isError).not.toBe(true);
+        expect((await goal({ drop: 1 })).isError).toBe(true);
+        expect(w.goalsNow()[0].status).toBe('blocked');
+        expect((await goal({ drop: { slot: 1, expectedRevision: 1, reason: 'Request cancelled' } })).isError).not.toBe(true);
+        expect(w.goalsNow()).toHaveLength(0);
+      }
     } finally { await client.close(); await server.close(); await runtime.disconnect(); }
   }
 });

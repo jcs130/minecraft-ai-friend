@@ -217,7 +217,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { coordinateGoalPlan, goalPlanSummary, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { coordinateGoalPlan, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -5841,7 +5841,7 @@ export class MinecraftWorld implements World {
         }
       },
       mc_goal: async (args) => {
-        const op = parseGoal(args, this.goalTable());
+        const op = this.parseGoalRequest(args, this.goalTable());
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`
           + (args.revise ? ' 修订格式 revise:{slot,expectedRevision,text,reason,plan:[{do,judgment}]}，填真实依据。' : '')), failed: true,
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
@@ -7746,10 +7746,32 @@ export class MinecraftWorld implements World {
     return changed;
   }
 
+  // An invalid step must not mutate the plan. Remember only the in-memory
+  // object that was addressed so a subsequent bare slot drop can't erase it.
+  private readonly rejectedGoalBlocks = new WeakSet<MinecraftGoal>();
+
+  private parseGoalRequest(args: Record<string, unknown>, table: GoalTable) {
+    const op = parseGoal(args, table);
+    if ('error' in op && Object.keys(args).length === 1 && args.block && typeof args.block === 'object') {
+      const { slot } = args.block as Record<string, unknown>;
+      const goal = table.list.find(g => g.slot === slot);
+      if (goal) this.rejectedGoalBlocks.add(goal);
+    }
+    return op;
+  }
+
   protected setGoal(args: Record<string, unknown>): string {
     const table = this.goalTable();
-    const op = parseGoal(args, table);
+    const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
+    if (op.kind === 'drop' && !op.confirmation) {
+      const goal = table.list.find(g => g.slot === op.slot);
+      if (goal && (goal.status ?? 'active') === 'active') {
+        const reason = this.rejectedGoalBlocks.has(goal) ? '上次阻塞未登记'
+          : this.goalConflict(goal, table.list.filter(g => g !== goal), goal.slot);
+        if (reason) return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销（${reason}）。用 block:{slot,reason} 记录后先排障，或 pause 暂放。仅确已取消才用 drop:{slot,expectedRevision,reason}。`;
+      }
+    }
     const writeState = (): string => JSON.stringify(table.list.map((goal) => ({
       slot: goal.slot,
       revision: goal.revision,
@@ -7914,6 +7936,11 @@ export class MinecraftWorld implements World {
         ? `材料就绪: ${readyKinds}/${bill.lines.length} 项在账齐备`
         : `材料就绪: ${readyKinds}/${bill.lines.length} 项齐备，按历史账尚缺 ${missing.join('、')}${missingCount > 4 ? ' 等' : ''}`;
     }, confirmedNewAttempt);
+    if (op.kind === 'block' || op.kind === 'pause' || op.kind === 'resume' || op.kind === 'revise' || op.kind === 'milestone') {
+      const goal = table.list.find(g => g.slot === op.slot);
+      if (goal && op.kind === 'block' && goal.status !== 'blocked') this.rejectedGoalBlocks.add(goal);
+      else if (goal && this.rejectedGoalBlocks.has(goal) && writeBefore !== writeState()) this.rejectedGoalBlocks.delete(goal);
+    }
     if(op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{'))
       this.emit('minecraft.goal.revision',receipt,false,{trigger:'piggyback',meta:{goalRevision:JSON.parse(receipt)}});
 
@@ -7949,6 +7976,15 @@ export class MinecraftWorld implements World {
       }
     }
     if (op.kind === 'query') {
+      const bot = this.bridge?.bot;
+      const held = table.list.filter(g => g.status === 'paused' || g.status === 'blocked');
+      if (held.length && bot?.entity && !nativeBodyBlockedReason(bot)) {
+        const ctx = this.goalProbeContext(bot);
+        for (const goal of held) {
+          const step = heldGoalCheck(goal.plan, ctx);
+          if (step) receipt += `\n#${goal.slot} 第${step}步所列条件当前符合，未推进。核实原阻碍解除后用 {"resume":${goal.slot}}。`;
+        }
+      }
       const unfinished = this.prioritizedUnfinishedBlueprints(this.bridge?.bot?.entity?.position ?? null)
         .filter(({ binding: b }) => b.cursor > 0 || (b.matchedCells ?? 0) > 0)
         .slice(0, 3)
@@ -8278,8 +8314,10 @@ export class MinecraftWorld implements World {
     };
   }
 
+  private readonly satisfiedHold = new WeakMap<MinecraftGoal, string>();
+
   /** 同一份现读依次协调全部 plan；返回的只是状态边沿，不周期复述。 */
-  protected coordinateGoalPlans(): string[] {
+  protected coordinateGoalPlans(notifyHeld = false): string[] {
     const list = this.goalTable().list;
     if (list.length === 0) return [];
     const bot = this.bridge?.bot;
@@ -8288,7 +8326,18 @@ export class MinecraftWorld implements World {
     const notices: string[] = [];
     let moved = false;
     for (const goal of list) {
-      if (goal.status === 'paused') continue;
+      // Only the live event path consumes the edge. A successful probe isn't proof
+      // of permission or completion. Never let an unrelated goal read swallow it.
+      if (notifyHeld && goal.status === 'blocked' && !nativeBodyBlockedReason(bot)) {
+        const step = heldGoalCheck(goal.plan, ctx);
+        const key = [goal.revision, goal.resumedAt, step, goal.blockerReason].join('/');
+        if (!step) this.satisfiedHold.delete(goal);
+        else if (this.satisfiedHold.get(goal) !== key) {
+          this.satisfiedHold.set(goal,key);
+          notices.push('#'+goal.slot+' 第'+step+'步条件现已符合，核实原阻碍解除后用 mc_goal {"resume":'+goal.slot+'}，未自动推进。');
+        }
+      }
+      if (goal.status === 'paused' || (goal.status === 'blocked' && !goal.plan.steps.some(s => s.blocker))) continue;
       const coordinated = coordinateGoalPlan(goal.plan, ctx);
       if (coordinated.transitions.some(transition => transition.kind === 'advance')) goal.lastProgressAt = ctx.observedAt;
       if (coordinated.transitions.some((transition) => transition.kind === 'advance' || transition.kind === 'regress')) {
@@ -8335,7 +8384,7 @@ export class MinecraftWorld implements World {
   }
 
   protected publishGoalPlanEdges(trigger: 'piggyback' | 'debounce'): void {
-    const notices = this.coordinateGoalPlans();
+    const notices = this.coordinateGoalPlans(true);
     const table = this.goalTable();
     if (this.bindGoalAttempts(table)) {
       try { this.goalCheckpoints.save(this.goalCheckpointScope(), table.list); }
@@ -12689,7 +12738,7 @@ export class MinecraftWorld implements World {
       this.idleMovementAnchor = { generation, position: bot.entity.position.clone() };
     }
     const presentation = this.idleContext.snapshot({ now: Date.now(), lastTask: this.lastFinishedTask,
-      goals: this.goals().list.map(goal => ({ slot: goal.slot, intention: goal.text,
+      goals: this.goals().list.filter(g => g.status !== 'paused' && g.status !== 'blocked').map(goal => ({ slot: goal.slot, intention: goal.text,
         nextStep: goalPlanSummary(goal.plan).next?.do ?? '' })) });
     const sample = sampleIdleActions(bot, {
       allowMovement: (this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).allowMovement && this.canWander(),

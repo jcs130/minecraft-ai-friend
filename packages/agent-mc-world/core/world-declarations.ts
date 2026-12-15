@@ -379,9 +379,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       'Optionally track projects in this world in five slots (#1..#5). '
       + 'Operations (one per call): {} lists slots; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
       + 'revise:{slot,expectedRevision,text,plan,reason}; milestone:{slot,step,judgment,evidenceId?}; '
-      + 'reopen:{slot,step,reason}; block:{slot,reason,step?}; pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; drop:slot. Actions can run without a slot. '
-      + 'Targets can be builds, gathered items, entity kills or captures, exploration, transport, farming, '
-      + 'redstone work, survival time, or any other project. '
+      + 'reopen:{slot,step,reason}; block:{slot,reason,step?}; pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; drop:{slot,expectedRevision,reason}. Actions can run without a slot. '
+      + 'Try alternatives when blocked. Keep the slot while doing other work. Recheck before resuming. '
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
       + 'the supplied predicate; it does not check its semantic relevance. Use judgment with actual '
       + 'evidence for understood information, conversation and server command results. '
@@ -464,7 +463,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           description: '完成当前最前面的 judgment 里程碑；机械里程碑不能用它代填。',
           properties: {
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
-            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '从 1 开始的里程碑序号，或步骤 id。' },
+            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '1 起序号、id 或唯一完整步骤文字。' },
             judgment: { type: 'string', description: '现场复看后的明确判断及依据。' },
             evidenceId: { type: 'string', description: '可选。引用本世界当前步骤的历史观察编号（mc_goal 空参查），绑定原始位置和时间。' },
           },
@@ -475,7 +474,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           description: '显式撤回一项已经登记的 judgment 里程碑。',
           properties: {
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
-            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '从 1 开始的里程碑序号，或步骤 id。' },
+            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '1 起序号、id 或唯一完整步骤文字。' },
             reason: { type: 'string', description: '为什么需要重新判断。' },
           },
           required: ['slot', 'step', 'reason'],
@@ -486,7 +485,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           properties: {
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
             reason: { type: 'string' },
-            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '可选。从 1 开始的里程碑序号，或步骤 id。' },
+            step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '1 起序号、id 或唯一完整步骤文字。' },
           },
           required: ['slot', 'reason'],
         },
@@ -513,7 +512,14 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           type: 'integer',
           description: '明确结案,槽位号 1..5。plan 的每项里程碑都有新鲜旁证后才受理。',
         },
-        drop: { type: 'integer', description: '这一格不干了(不是干完),槽位号 1..5。' },
+        drop: {
+          anyOf: [{ type: 'integer', minimum: 1, maximum: GOAL_SLOTS }, {
+            type: 'object', additionalProperties: false, required: ['slot', 'expectedRevision', 'reason'],
+            properties: { slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
+              expectedRevision: { type: 'integer', minimum: 1 }, reason: { type: 'string', minLength: 1, maxLength: 2000 } },
+          }],
+          description: '永久撤销。仅活动目标可只给槽位号。',
+        },
       },
       required: [],
     },

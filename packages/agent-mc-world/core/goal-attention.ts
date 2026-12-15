@@ -70,9 +70,10 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention>):
       + ' 下一步:' + clip(plan.next.do, 64)
     : '目标:暂无可执行步骤，核验待验项目或重新评估阻碍';
   const hold = ordered.find(g => g.status === 'blocked' && g.recheckHold)
-    ?? ordered.find(g => g.status === 'blocked');
-  const why = hold ? ' · ' + ref(hold) + (hold.recheckHold ? '已改计划，旧阻塞待核实:' : '阻塞:')
-    + clip(hold.blockerReason ?? '查原目标', 24) + (hold.recheckHold ? '，确认解除才用 resume' : '') : '';
+    ?? ordered.find(g => g.status === 'blocked')
+    ?? (!first ? ordered.find(g => g.status === 'paused') : undefined);
+  const why = hold ? ' · ' + ref(hold) + (hold.recheckHold ? '已改计划，旧阻塞待核实:' : hold.status === 'paused' ? '暂停:' : '阻塞:')
+    + clip(hold.blockerReason ?? '查原目标', 24) + '，条件变化核实后 resume' : '';
   const rest = ordered.filter(g => g !== first).map(g => ref(g) + ' ' + clip(g.text, 25));
   return [clip(head + ' · ' + index + why, 265), ...rest].join(' · ');
 }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { procedureHash } from '../../core/support/procedure.ts';
 import { preferred, selectProbe, type Probe, type FailureKind, type RecoveryTrainer, type ReplayFrame } from './recovery-replay.ts';
-import { RecoveryHistory, matchesPlan, verifiedEffect, type RecoveryStep, type RecoveryPlan, type Incident } from './recovery-method.ts';
+import { RecoveryHistory, changedApproach, matchesPlan, verifiedEffect, type RecoveryStep, type RecoveryPlan, type Incident } from './recovery-method.ts';
 
 type Sample=ReplayFrame & {at:number};
 interface Method {
@@ -11,7 +11,7 @@ interface Method {
   trials:number; calls:number; adopted:boolean;
 }
 interface Slot {
-  samples:Sample[]; next:number; excluded:Probe[]; method?:Method;
+  samples:Sample[]; next:number; excluded:Probe[]; excludedUntil?:number; method?:Method;
 }
 interface RecordEntry {
   at:number; kind:FailureKind; event:string; job?:string; ref?:string; probe?:Probe; source?:string;
@@ -40,6 +40,7 @@ interface Pending {
   before:RecoveryStep;
 }
 const minute=60_000;
+const withdrawalBackoff=10*minute, exclusionWindow=60*minute;
 const keyOf=(scope:RecoveryOptions['scope'])=>procedureHash([scope.server,scope.agent,scope.world]);
 function validOrder(kind:FailureKind,order:Probe[]){
   return Array.isArray(order)&&order.length>0&&order.length<=5&&new Set(order).size===order.length&&order.every(p=>preferred[kind].includes(p));
@@ -70,6 +71,9 @@ export class RecoveryLoop {
     for(const [kind,slot] of Object.entries(this.state.slots)){
       if(!Object.hasOwn(preferred,kind)||!slot||!Array.isArray(slot.samples)||!Array.isArray(slot.excluded)
         ||slot.method&&!validOrder(kind as FailureKind,slot.method.order))throw Error('Invalid recovery program');
+      // Older v1 ledgers only recorded the retry deadline. Freeze a conservative
+      // bound before a later launch can move that deadline again.
+      if(slot.excluded.length)slot.excludedUntil??=slot.next+exclusionWindow-withdrawalBackoff;
     }
   }
   private save(){
@@ -101,9 +105,7 @@ export class RecoveryLoop {
       }
       if(receipt.phase==='completed' && verifiedEffect(plan,step)){
         // For generic inspection, an unchanged retry with no new supporting evidence is not credit.
-        if((plan.probe==='inspect'||plan.probe==='inventory')&&
-          procedureHash([trial.before.observedEffect?.after.target,trial.before.observedEffect?.after.inventory,trial.before.observedEffect?.after.position])===
-          procedureHash([observed.before.target,observed.before.inventory,observed.before.position])){
+        if(!changedApproach(plan,trial.before,step)){
           this.note(kind,'unconfirmed',details);continue;
         }
         method.wins++;method.losses=0;
@@ -116,35 +118,48 @@ export class RecoveryLoop {
         this.note(kind,'negative',details);
         if(method.losses>=2){
           this.note(kind,'withdrawn',details);
-          slot.excluded=[plan.probe];delete slot.method;slot.samples=[];slot.next=now+10*minute;
+          slot.excluded=[plan.probe];slot.excludedUntil=now+exclusionWindow;
+          delete slot.method;slot.samples=[];slot.next=now+withdrawalBackoff;
         }
       }else this.note(kind,'unconfirmed',details);
     }
     this.pending=remaining;
   }
   private launch(kind:FailureKind,slot:Slot,now:number){
-    const available=slot.samples.filter(s=>s.options.some(p=>!slot.excluded.includes(p)));
+    const prior=slot.method;
+    const available=(prior?slot.samples.slice(-2):slot.samples).filter(s=>s.options.some(p=>!slot.excluded.includes(p)));
     if(available.length<2||this.busy||slot.next>now)return;
+    // A candidate can pass replay with just one probe and then encounter only
+    // scenes where that probe is unavailable. Refit on two new misses, never
+    // evict a verified method or interrupt an outstanding field comparison.
+    if(prior && (prior.adopted||prior.wins||this.pending.some(t=>t.kind===kind)
+      ||available.some(s=>s.at<prior.created||selectProbe(prior.order,s))))return;
     this.state.starts=this.state.starts.filter(t=>now-t<60*minute);
     if(this.state.starts.length>=3||this.state.starts.some(t=>now-t<2*minute))return;
     const id='recover-'+randomUUID();
     const [first,last]=available.slice(-2);
     const samples:[ReplayFrame,ReplayFrame]=[first,last];
+    const excluded=[...slot.excluded],previousLosses=prior?.losses;
     this.state.starts.push(now);slot.next=now+15*minute;slot.samples=[];
     this.note(kind,'training',{job:id,ref:last.ref,source:first.ref});
     this.save();
     const signal=this.controller.signal;
     this.busy=Promise.resolve().then(async()=>{
       signal.throwIfAborted();
-      const result=await this.options.train({id,scopeKey:this.state.key,samples,excluded:[...slot.excluded]},signal);
+      const result=await this.options.train({id,scopeKey:this.state.key,samples,excluded},signal);
       signal.throwIfAborted();
-      if(!validOrder(kind,result.order)||result.order.some(p=>slot.excluded.includes(p))
+      if(!validOrder(kind,result.order)||result.order.some(p=>excluded.includes(p))
+        ||samples.some(s=>!selectProbe(result.order,s))
         ||!/^[a-f0-9]{64}$/.test(result.revision))throw Error('Invalid candidate');
+      if(slot.method!==prior||prior?.wins||prior?.losses!==previousLosses||this.pending.some(t=>t.kind===kind)){
+        this.note(kind,'superseded',{job:id});this.save();return;
+      }
+      if(prior)this.note(kind,'unavailable',{job:prior.id});
       slot.method={id,...result,created:this.clock(),wins:0,losses:0,adopted:false};
       this.note(kind,'candidate',{job:id});
       this.save();
     }).catch(()=>{
-      delete slot.method;
+      if(slot.method?.id===id)slot.method=prior;
       if(!signal.aborted){
         this.note(kind,'declined',{job:id});
         try{this.save();}catch{/* preserve old ledger */}
@@ -154,16 +169,21 @@ export class RecoveryLoop {
   private apply(incident:Incident,step:RecoveryStep,now:number):RecoveryDelivery|undefined{
     const {frame,plans}=incident,{kind,ref}=frame;
     const slot=this.state.slots[kind]??={samples:[],next:0,excluded:[]};
+    if(slot.excluded.length && slot.excludedUntil!==undefined && now>=slot.excludedUntil){
+      for(const probe of slot.excluded)this.note(kind,'cooldown-ended',{probe,ref});
+      slot.excluded=[];delete slot.excludedUntil;slot.samples=[];
+    }
     slot.samples=slot.samples.filter(s=>now>=s.at&&now-s.at<=15*minute).slice(-5);
     slot.samples.push({...frame,at:now});
     this.note(kind,'observed',{ref});
     if(slot.method&&now-slot.method.created>7*24*60*minute){
-      delete slot.method;slot.excluded=[];
+      delete slot.method;
     }
     const method=slot.method;
     if(!method){this.launch(kind,slot,now);return;}
     const probe=selectProbe(method.order,frame),plan=plans.find(p=>p.probe===probe);
-    if(!plan||this.pending.some(t=>t.kind===kind && now-t.opened<45_000))return;
+    if(!plan){this.launch(kind,slot,now);return;}
+    if(this.pending.some(t=>t.kind===kind && now-t.opened<45_000))return;
     this.pending=this.pending.filter(t=>t.kind!==kind);
     this.pending.push({kind,job:method.id,plan,opened:now,source:ref,before:step});
     this.note(kind,method.adopted?'reused':'field-test',{job:method.id,ref,probe});

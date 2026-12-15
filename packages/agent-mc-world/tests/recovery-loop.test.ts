@@ -1,9 +1,9 @@
 import {it,expect,afterEach} from 'vitest';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {RecoveryLoop, type RecoveryReceipt} from '../src/learning/recovery-loop.ts';
-import {RecoveryHistory,verifiedEffect,type RecoveryStep} from '../src/learning/recovery-method.ts';
+import {RecoveryHistory,changedApproach,verifiedEffect,type RecoveryStep} from '../src/learning/recovery-method.ts';
 import {makeRecoveryReplay,parseProbeOrder,type RecoveryTrainer} from '../src/learning/recovery-replay.ts';
 import {assessPracticeTrial} from '../src/learning/practice.ts';
 import {recoveryInput,soilConflictEvidence} from '../core/recovery-input.ts';
@@ -52,6 +52,42 @@ it('ignores duplicate, cancelled, nonterminal, cross-world, exact and unknown ev
   loop.observe(task(5,{...step(),practiceInput:{exact:true}}));loop.observe(task(6,{...step(),observedEffect:undefined}));
   await loop.idle();expect(loop.snapshot().events.map(e=>e.event)).toEqual(['observed']);
 });
+it('exercises the last fallback after losing both stronger signals, then abstains',async()=>{
+  const frame={kind:'height' as const,ref:'a',options:['last-footing','horizontal','inspect'] as const};
+  const one={...frame,options:[...frame.options]};
+  const binding={instanceId:'b',realm:'lab',account:'self',agent:'test',isolated:true as const};
+  const {practice,fixtures,baseline}=makeRecoveryReplay(binding,one,{...one,ref:'b'});
+  for(const order of [one.options.slice(0,2),one.options]){
+    const trial=await practice.execute({trialId:'case',methodId:'test',candidate:{...baseline,params:{order}},fixture:fixtures[1],durationMs:100},new AbortController().signal);
+    expect(trial.replay).toEqual({checks:4,passed:order.length===3?4:3});
+  }
+});
+it('does not infer route inspection from inventory churn, sub-block drift or a 2D target with the same coordinates',()=>{
+  const failed=step(),retry=step(true);
+  const plan=new RecoveryHistory().incident(failed,'ref',clock)!.plans.find(p=>p.probe==='inspect')!;
+  const before=retry.observedEffect!.before;
+  before.inventory={stone:1};before.position=[1.5,60,5.1];
+  expect(changedApproach(plan,failed,retry)).toBe(false);
+  before.position=[4,60,5];
+  expect(changedApproach(plan,failed,retry)).toBe(true);
+  retry.observedEffect!.after.position=[20,30,5];
+  expect(verifiedEffect(plan,retry)).toBe(false);
+  retry.practiceInput!.horizontal=false;
+  expect(verifiedEffect(plan,retry)).toBe(true);
+});
+it('checks both a replenished ingredient and its actual consumption, ignoring unrelated gains',()=>{
+  const failed=step();
+  failed.skill=failed.observedEffect!.skill='craft';
+  failed.practiceInput={item:'torch',count:4};failed.why='缺少材料';
+  const plan=new RecoveryHistory().incident(failed,'ref',clock)!.plans[0];
+  const retry=structuredClone(failed),e=retry.observedEffect!;
+  retry.outcome='ok';e.before.inventory={coal:1};e.after.inventory={coal:1,torch:4};
+  expect(changedApproach(plan,failed,retry)).toBe(false);
+  e.after.inventory={torch:4};
+  expect(changedApproach(plan,failed,retry)).toBe(true);
+  failed.observedEffect!.after.inventory=null;
+  expect(changedApproach(plan,failed,retry)).toBe(false);
+});
 it('replays in the background once, requires a later matching real effect twice, then reuses after restart',async()=>{
   const {loop,opts}=setup();await trained(loop);
   expect(loop.observe(task(3))?.applied).toBe('horizontal');
@@ -84,6 +120,92 @@ it('withdraws a method after two matching field failures and excludes its failed
   }
   expect(loop.snapshot().slots.height?.method).toBeUndefined();
   expect(loop.snapshot().slots.height?.excluded).toEqual(['horizontal']);
+});
+it('relearns a missing fallback after cooldown from two fresh incidents, then requires two real gains before reuse',async()=>{
+  const {loop,opts}=setup(async input=>({
+    order:input.excluded.includes('inventory')?['storage']:['storage','inventory'],
+    revision:'a'.repeat(64),calls:4,trials:6
+  }));
+  function stock(source:number,success=false,known=false):RecoveryStep{
+    const s=step(),e=s.observedEffect!;
+    e.skill=s.skill='take';e.at=[source,64,7];
+    s.practiceInput={item:'coal',count:2,...(known?{sources:[[8,64,7] as [number,number,number]]}:{})};
+    s.outcome=success?'ok':'fail';s.why=success?null:'没有找到';
+    if(success){e.changed.inventory=true;e.after.inventory={coal:2};e.status='changed';}
+    return s;
+  }
+  // v1 ledgers could retain an exclusion after training a storage-only candidate.
+  loop.observe(task(1,stock(1)));
+  const saved=loop.snapshot(),slot=saved.slots.stock!;
+  slot.samples=[];slot.excluded=['inventory'];slot.next=clock+10*60_000;
+  writeFileSync(join(opts.directory,saved.key+'.json'),JSON.stringify(saved));
+  loop.close();
+  const active=new RecoveryLoop(opts);
+  clock+=11*60_000;
+  active.observe(task(2,stock(1,false,true)));active.observe(task(3,stock(1,false,true)));
+  await active.idle();
+  expect(active.snapshot().slots.stock?.method?.order).toEqual(['storage']);
+  clock+=46*60_000;
+  active.observe(task(4,stock(1)));active.observe(task(5,stock(1)));
+  expect(active.snapshot().starts).toHaveLength(1);
+  clock+=4*60_000;
+  active.observe(task(6,stock(1)));active.observe(task(6,stock(1)));
+  expect(active.snapshot().starts).toHaveLength(1);
+  active.observe(task(7,stock(1)));await active.idle();
+  expect(active.snapshot().slots.stock?.method).toMatchObject({order:['storage','inventory'],wins:0,adopted:false});
+  expect(active.observe(task(8,stock(1)))?.applied).toBe('inventory');
+  clock+=300;active.observe(task(9,stock(2,true)));
+  expect(active.snapshot().slots.stock?.method).toMatchObject({wins:1,adopted:false});
+  expect(active.observe(task(10,stock(1)))?.applied).toBe('storage');
+  clock+=300;active.observe(task(11,stock(2,true)));
+  expect(active.snapshot().slots.stock?.method).toMatchObject({wins:2,adopted:true});
+  active.close();
+  expect(new RecoveryLoop(opts).observe(task(12,stock(1)))?.adopted).toBe(true);
+});
+it('preserves the current candidate if the new replay fails or still lacks a matching probe',async()=>{
+  let calls=0;
+  const {loop}=setup(async()=>{
+    if(++calls===2)throw Error('offline');
+    return {order:['horizontal'],revision:'b'.repeat(64),calls:4,trials:6};
+  });
+  await trained(loop);
+  const old=loop.snapshot().slots.height?.method;
+  for(const n of [10,20]){
+    clock+=16*60_000;
+    loop.observe(task(n,step(false,2)));loop.observe(task(n+1,step(false,2)));await loop.idle();
+    expect(loop.snapshot().slots.height?.method).toEqual(old);
+  }
+  expect(calls).toBe(3);
+});
+it('keeps new field evidence for the existing method if it becomes applicable during retraining',async()=>{
+  let release!:()=>void;
+  const latch=new Promise<void>(done=>{release=done;});
+  let calls=0;
+  const {loop}=setup(async()=>{
+    if(++calls===1)return {order:['horizontal'],revision:'b'.repeat(64),calls:4,trials:6};
+    await latch;
+    return {order:['inspect'],revision:'c'.repeat(64),calls:4,trials:6};
+  });
+  await trained(loop);
+  const old=loop.snapshot().slots.height?.method;
+  clock+=16*60_000;
+  loop.observe(task(3,step(false,2)));loop.observe(task(4,step(false,2)));
+  await Promise.resolve();
+  expect(loop.observe(task(5))?.job).toBe(old?.id);
+  clock+=300;loop.observe(task(6,step(true)));
+  release();await loop.idle();
+  expect(loop.snapshot().slots.height?.method).toEqual({...old,wins:1});
+  expect(loop.snapshot().events.at(-1)?.event).toBe('superseded');
+});
+it('does not promote even after verification if the host declines',async()=>{
+  const {opts}=setup();
+  const loop=new RecoveryLoop({...opts,adopt:()=>false});
+  await trained(loop);
+  for(const n of [3,5]){
+    loop.observe(task(n));clock+=300;loop.observe(task(n+1,step(true)));
+  }
+  expect(loop.snapshot().slots.height?.method).toMatchObject({wins:2,adopted:false});
+  expect(loop.observe(task(7))?.adopted).toBe(false);
 });
 it('cancels in-flight training on detach without resurrecting a late result',async()=>{
   let resolve!:()=>void;
