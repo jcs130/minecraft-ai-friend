@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter, once} from 'node:events';
-import {createMaidPort,maidCommand,MAID_CHANNEL,MAID_REQUEST_CHANNEL} from '../agent/maid-port.mjs';
+import {createMaidPort,createCompanionPort,COMPANION_TOOL,maidCommand,MAID_CHANNEL,MAID_REQUEST_CHANNEL} from '../agent/maid-port.mjs';
 const maid='e3228ffc-eb42-441d-a08c-3e5948a307e8', recipient='fce37da4-0183-4f20-a160-3fe49d871878';
 const envelope=(action,id,data)=>({schema:1,protocol:'qiandengji-maids/v1',recipientUuid:recipient,action,requestId:id,ok:true,sampledAt:new Date().toISOString(),data});
 test('nearby discovery has no invented maid identity and accepts its authenticated catalogue',async()=>{
@@ -169,4 +169,95 @@ test('persisted recovery remains a lifecycle observation, separate from a contex
   assert.deepEqual(life[0].data.recovery,recovery);
   bot.emit('messagestr','QD_MAID '+JSON.stringify(envelope('context','ctx-recovery',{maidId:maid,lifeState:'unloaded_or_unavailable',recovery})),'system',{},null);
   assert.equal((await result).data.lifeState,'unloaded_or_unavailable');assert.equal(writes,1);port.close();
+});
+
+const advertisedCompanion = {requestChannel:MAID_REQUEST_CHANNEL, companionFields:true, companionCommand:'/qdcompanion'};
+function companionRig(options, legacy = false) {
+  const bot = client(), sent = [];
+  bot.chat = value => sent.push(['chat',value]);
+  bot._client.write = (_,p) => {
+    if (p.channel===MAID_REQUEST_CHANNEL) sent.push(['payload',JSON.parse(p.data).command]);
+  };
+  const port = (legacy ? createMaidPort : createCompanionPort)(bot, options);
+  const deliver = value => bot._client.emit('custom_payload',{channel:MAID_CHANNEL,data:Buffer.from(JSON.stringify(value))});
+  const hello = patch => envelope('transport','hello',{...advertisedCompanion,...patch});
+  return {port,bot,sent,hello,deliver};
+}
+test('one public companion schema works on a legacy server without a new capability or second write',async()=>{
+  assert.equal(COMPANION_TOOL.name,'mc_companions');
+  assert.doesNotMatch(JSON.stringify(COMPANION_TOOL),/maid/i);
+  const {port,sent,deliver} = companionRig();
+  try {
+    const query = port.request({action:'nearby',requestId:'see'});
+    assert.deepEqual(sent,[['chat','/qdmaid nearby see']]);
+    deliver(envelope('nearby','see',{maids:[{maidId:maid,name:'Maid',taskId:'resource:maid',fullOriginalEntityMaid:true}]}));
+    assert.deepEqual((await query).data,{companions:[{companionId:maid,name:'Maid',taskId:'resource:maid',originalEntity:true}]});
+    assert.equal((await port.request({action:'follow',maidId:maid,companionId:recipient,requestId:'no'})).status,'not_dispatched');
+    assert.equal(sent.length,1);
+  } finally {port.close();}
+});
+test('only a complete native handshake for this recipient and request channel changes the command on this connection',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout'],now:2_000_000_000_000});
+  const {port,bot,hello,deliver,sent}=companionRig();
+  try {
+    bot.emit('messagestr','QD_MAID '+JSON.stringify(hello()),'system',null,null);
+    assert.equal(port.transport,'rate_limited_command');
+    for (const packet of [{...hello(),recipientUuid:maid}, hello({requestChannel:'unrelated'}), hello({companionFields:'true'}),hello({companionCommand:'/other'}),hello({companionFields:false})]) {
+      deliver(packet);
+      assert.equal(port.companionFields,false);
+    }
+    deliver(hello());
+    assert.equal(port.companionFields,true);
+    const list = port.request({action:'list',requestId:'list1'});
+    deliver(envelope('list','list1',{companions:[{companionId:maid}]}));
+    assert.equal((await list).data.companions[0].companionId,maid);
+    const ctx = port.request({action:'context',companionId:maid,requestId:'context1'});
+    deliver(envelope('context','context1',{companionId:maid,sessionKey:'stale'}));
+    t.mock.timers.tick(80);
+    deliver(envelope('context','context1',{companionId:recipient}));
+    deliver(envelope('context','context1',{companionId:recipient,maidId:maid}));
+    deliver(envelope('context','context1',{companionId:maid,sessionKey:'kept',taskId:'namespace:maid'}));
+    assert.deepEqual((await ctx).data,{companionId:maid,sessionKey:'kept',taskId:'namespace:maid'});
+    const result = port.request({action:'receipt',companionId:maid,operationId:'first-op',operationAction:'follow',requestId:'poll1'});
+    t.mock.timers.tick(80);
+    deliver(envelope('receipt','poll1',{companionId:maid,operationId:'bad',action:'follow'}));
+    deliver(envelope('receipt','poll1',{companionId:maid,operationId:'first-op',action:'follow',status:'applied'}));
+    assert.equal((await result).data.operationId,'first-op');
+    assert.equal(sent.length,3);
+    assert.match(sent[0][1],/^\/qdcompanion list /);
+    assert.deepEqual(sent[1],['payload','/qdcompanion context '+maid+' context1']);
+    assert.deepEqual(sent[2],['payload','/qdcompanion receipt '+maid+' first-op poll1']);
+    bot._client.emit('end');
+    assert.equal(port.companionFields,false);
+    const next=createCompanionPort(bot);
+    assert.equal(next.companionFields,false);
+    next.close();
+  } finally {port.close();}
+});
+test('compatibility listener, retained op and original speech survive a mid-flight handshake',async()=>{
+  const updates=[];
+  const {port,deliver,sent,hello}=companionRig({onLifecycle:e=>updates.push(e)},true);
+  try {
+    const send=port.request({action:'chat',maidId:maid,text:'literal /qdmaid text',requestId:'talk1'});
+    deliver(hello());
+    deliver(envelope('chat','talk1',{companionId:maid,status:'pending'}));
+    assert.equal((await send).data.maidId,maid);
+    assert.deepEqual(sent,[['chat','/qdmaid chat '+maid+' talk1 literal /qdmaid text']]);
+    const send2=port.request({action:'chat',maidId:maid,text:'literal /qdmaid text',requestId:'talk2'});
+    assert.deepEqual(sent[1],['payload','/qdcompanion chat '+maid+' talk2 literal /qdmaid text']);
+    deliver(envelope('chat','talk2',{companionId:maid,status:'pending'}));
+    await send2;
+    deliver(envelope('lifecycle','event',{companionId:maid,recovery:{companionId:maid}}));
+    assert.equal(updates[0].data.recovery.maidId,maid);
+    assert.equal(sent.length,2);
+  } finally {port.close();}
+});
+test('new command length is checked before sending; no speculative fallback',async()=>{
+  const {port,deliver,sent,hello}=companionRig();
+  try {
+    deliver(hello());
+    const req={action:'task',requestId:'op',companionId:maid,taskId:'example:'+'a'.repeat(192)};
+    assert.equal((await port.request(req)).status,'not_dispatched');
+    assert.deepEqual(sent,[]);
+  } finally {port.close();}
 });
