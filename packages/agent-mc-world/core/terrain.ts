@@ -35,7 +35,7 @@ import { readWorldIdentity } from './world-scope.ts';
 import type { WorldIdentityObservation } from '../src/contracts/world-scope.ts';
 import { signTextSnapshot, type SignTextSnapshot } from './sign-read.ts';
 import { entityMaxHealth } from './entity-max-health.ts';
-import { entityDisplayLabel, entityIdentityOwnedBySelf, observedEntityIdentity, type EntityIdentity } from './entity-identity.ts';
+import { displayOnlyPlayerProfile, entityDisplayLabel, entityIdentityOwnedBySelf, observedEntityIdentity, type EntityIdentity } from './entity-identity.ts';
 export { WATER_BLOCKS } from './fluid-blocks.ts';
 export { BURNING_BLOCKS, SCORCHING_FLOOR } from './hazard-geometry.ts';
 
@@ -425,6 +425,7 @@ export function narrateWorldSegments(
   inventoryDetail: 'full' | 'current' = 'full',
   describePlayer?: (username: string) => string | null,
   working = false,
+  displayOnlyPlayer: (username: string, uuid?: string) => boolean = displayOnlyPlayerProfile,
 ): SnapshotSegment[] {
   const p = s.position;
   const segs: SnapshotSegment[] = [];
@@ -518,7 +519,19 @@ export function narrateWorldSegments(
     e.kind !== 'player' && e.kind !== 'hostile' && !e.customName && !e.identity
     && (!e.note || /^entityId=\d+$/.test(e.note))
     && SWARM_AMBIENT_MOBS.has(e.name);
+  // Player packets are also used for NPCs and projections. Keep raw observations
+  // intact but never use these labels as social roster keys or message addresses.
+  const displayOnly = new Set(s.entities.filter(e => e.kind === 'player'
+    && displayOnlyPlayer(e.name, e.uuid)));
+  const displayNote = '外观显示名，不能据此私聊或认定队友';
+  const shownName = (e: EntityInfo) => displayOnly.has(e)
+    ? e.name.replace(/§[0-9a-fk-or]/gi, '').trim() || '人形实体'
+    : e.identity?.label ?? zhEntity(e.name);
   const formatVisibleEntity = (e: (typeof seenMobs)[number]): string => {
+    if (displayOnly.has(e)) {
+      const ref = e.entityId === undefined ? '' : `，entityId=${e.entityId}`;
+      return `${whereIs(e.direction, e.distance, e.dy)}有${shownName(e)}（${displayNote}${ref}）`;
+    }
     const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
     const notes = [e.kind === 'hostile' ? '敌对种类，攻击意图未确认' : e.kind === 'player' ? `玩家，${playerTag}` : '', e.note].filter(Boolean);
     const tag = notes.length > 0 ? `（${notes.join('，')}）` : '';
@@ -563,6 +576,10 @@ export function narrateWorldSegments(
       }).join('、') + '。');
     }
     if (tracked.length) lines.push('近处未直视：' + tracked.map(e => {
+      if (displayOnly.has(e)) {
+        const visibility = e.observation?.visibility === 'occluded' ? '视线被遮挡' : '视线未验证';
+        return `${whereIs(e.direction,e.distance,e.dy)}有${shownName(e)}（${visibility}，${displayNote}）`;
+      }
       const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
       return `${whereIs(e.direction,e.distance,e.dy)}有${e.identity?.label ?? zhEntity(e.name)}（${e.observation?.visibility === 'occluded' ? '视线被遮挡' : '视线未验证'}${e.kind === 'player' ? `，玩家${playerTag}` : ''}${e.identity && e.note ? `，${e.note}` : ''}）`;
     }).join('、') + '；不代表可以攻击、交互或抵达。');
@@ -586,6 +603,7 @@ export function narrateWorldSegments(
     }),
   ].sort();
   const lifeCmp = [
+    ...[...displayOnly].map(e => '显示实体:' + (e.entityId ?? e.name)).sort(),
     ...(s.entityObservation ? [`范围:${s.entityObservation.view}|${s.entityObservation.range}|${s.entityObservation.nearbyOccludedRange}`] : []),
     ...lifeEntities,
     `省略:${s.entitiesOmitted}`,

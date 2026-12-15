@@ -329,7 +329,7 @@ import { observeCampLayout } from './spatial-camp.ts';
 import { observeSceneGraph } from './scene-graph.ts';
 import { compileBlueprintOps } from './blueprint-dsl.ts';
 import { entityCustomName, tamedByMe, type FactEntity } from './animal-state.ts';
-import { observedEntityIdentity, observedEntityLabel, entityIdentityContext, entityIdentityOwnedBySelf, companionPresenceChange } from './entity-identity.ts';
+import { displayOnlyPlayerProfile, observedEntityIdentity, observedEntityLabel, entityIdentityContext, entityIdentityOwnedBySelf, companionPresenceChange } from './entity-identity.ts';
 import type { ChatDeliveryReceipt } from '../src/contracts/chat-delivery.ts';
 import type { ChatDispatchContext } from './executor.ts';
 import { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.ts';
@@ -1629,7 +1629,15 @@ export class MinecraftWorld implements World {
         : '个人重生点尚未核实；未核实不表示没有重生点。';
     const working = Boolean(this.executor?.status()?.running || this.combat?.active || this.reflexes?.environmentOwnerKind);
     return [...narrateWorldSegments(snap, this.nearMarkNote(snap.position), null, 'current',
-      username => this.socialRoster.describePlayer(this.socialScope(), username), working),
+      username => this.socialRoster.describePlayer(this.socialScope(), username), working,
+      (name, uuid) => {
+        if (this.isLikelyFakeNpcPlayerName(name, uuid)) return true;
+        if (!uuid || !this.bridge?.bot) return false;
+        // A revoked projection is still not a player. A missing optional
+        // classifier must not break observation or disclose a roster match on error.
+        try { return this.extensionPositionVoiceIdentity(this.bridge.bot, uuid) !== undefined; }
+        catch { return true; }
+      }),
       {key:'carriedInventory' as const,text,cmp:text},
       {key:'respawn' as const,text:respawn,cmp:respawn}];
   }
@@ -1778,16 +1786,7 @@ export class MinecraftWorld implements World {
   /** Optional server-extension hook to classify server-specific NPC player entries (e.g. Qiandengji village NPCs). */
   protected isExtensionNpcPlayer(_username: string, _uuid?: string): boolean { return false; }
   private isLikelyFakeNpcPlayerName(username: string, uuid?: string): boolean {
-    const trimmed = username.trim();
-    if (!trimmed) return true;
-    // Citizens2 / RPG server NPCs often use UUID version 2 (xxxxxxxx-xxxx-2xxx-...).
-    if (typeof uuid === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-2[0-9a-f]{3}-/i.test(uuid)) return true;
-    // Minecraft formatting codes (§), middots (·/•, e.g. §6石匠·阿石), control chars, whitespace,
-    // or bracketed companion/NPC tags ([伙伴]/[NPC]) are never real Java/Bedrock accounts.
-    // Note: plain CJK names are allowed on generic offline Paper servers (with blink-debounce);
-    // server packs with stationary CJK NPCs filter them via isExtensionNpcPlayer().
-    if (/[§\u0000-\u001f\s·•]/u.test(trimmed) || /^\[(?:伙伴|NPC)\]/i.test(trimmed)) return true;
-    return this.isExtensionNpcPlayer(trimmed, uuid);
+    return displayOnlyPlayerProfile(username, uuid) || this.isExtensionNpcPlayer(username.trim(), uuid);
   }
   private needsNpcBlinkDebounce(username: string): boolean {
     return !/^[.*]?[A-Za-z0-9_]{3,16}$/.test(username.trim());
