@@ -383,6 +383,8 @@ def main():
     ruins(art,root,read(af/"dungeons.yml")["sites"])
     from plaza import finish
     finish(art)
+    from shore import fit
+    fit(art)
     art.write(dest,data)
 
 

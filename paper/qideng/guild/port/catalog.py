@@ -18,7 +18,7 @@ MUSTER={"undead_crypt":[-691,68,-425],
     "frost_keep":[575,66,957],
     "jungle_covenant":[-783,69,342],
     "sky_watch":[127,71,872],
-    "sunken_dynasty":[63,64,694],
+    "sunken_dynasty":[39,64,694],
     "tide_sanctum":[-574,65,419],
     "void_citadel":[-937,65,659],
     "winter_manor":[677,67,451]}

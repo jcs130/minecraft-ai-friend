@@ -63,15 +63,23 @@ def tour(lab,p,scene,stand):
     lab.wait("Spectator")
     yard.send(lab,"effect give QdCity minecraft:night_vision infinite 0 true","Applied|Gave")
     lab.send("time set 4500")
+    # Authored pillars often occupy the diagonal between a spawn and the centre.
+    # Use an open aisle for the closed rooms and show the route for outdoor sites.
+    angles={
+        "rooma":(-2,1,7,0,0,10),"roomb":(2,1,8,0,0,11),"roomc":(2,.28,6,0,0,5),
+        "roomd":(-17,15,10,-3,-3,33),"roome":(-2,1,7,0,0,10),
+        "roomf":(20,12,14,0,-15,21),"roomg":(-7,1,2,0,0,8),
+        "roomh":(2,1,7,0,0,9),"roomi":(-7,.7,2,0,0,8),"roomj":(2,.8,7,0,0,9),
+        "roomk":(-13,13,-16,9,3,27),"rooml":(-25,23,26,-11,-6,34),
+        "roomm":(-2,1,7,0,0,12),"roomn":(13,10,14,-6,-9,21),
+        "roomo":(-7,1,2,0,0,8),
+    }
     def chamber(r,shot):
         x,y,z=r["center"]
-        points=r["spawns"]
-        if points:
-            a,_,b=max(points,key=lambda w:abs(w[0]-x)+abs(w[2]-z)*.7)
-            x0,z0=x+.5+.83*(a-x),z+.5+.83*(b-z)
-        else:x0,z0=x+5.5,z+5.5
-        yaw=-math.degrees(math.atan2(x+.5-x0,z+.5-z0))
-        stand(f"{x0:.2f} {y+.65} {z0:.2f} {yaw:.2f} 6")
+        dx,dy,dz,tx,tz,pitch=angles.get(shot,(8,1.1,7,0,0,6))
+        yaw=-math.degrees(math.atan2(tx-dx,tz-dz))
+        stand(f"{x+dx+.5:.2f} {y+dy:.2f} {z+dz+.5:.2f} {yaw:.2f} {pitch}")
+        time.sleep(1.7)
         scene("shot-"+shot,1)
     for key,num in [("moss",1),("ice",3),("stop",7),("chime",10),("summit",15)]:
         chamber(SITES[0]["rooms"][num-1],"tower"+key)

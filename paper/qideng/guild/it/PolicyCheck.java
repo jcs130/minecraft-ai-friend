@@ -12,6 +12,7 @@ public final class PolicyCheck {
     public static void main(String[] args) throws Exception {
         council();
         witnesses();
+        if(args.length==2) samples(Path.of(args[1]));
         var coverage=new SurveyMovement();
         assert coverage.sample("A",true,1.25,1200).distance()==1.25;
         assert coverage.sample("A",false,1.25,1200).distance()==.75;
@@ -93,6 +94,44 @@ public final class PolicyCheck {
     static void refused(Runnable r) {
         try { r.run(); throw new AssertionError("invalid handover accepted"); }
         catch(Refused expected) { /* personal or global limit */ }
+    }
+    /** Offline guide. No player rows are read, and route choices come directly from the server policy. */
+    static void samples(Path path) throws Exception {
+        var locations=new ArrayList<Serial.Echo>();
+        for(String line:read("echoes.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
+            var f=line.split("\\|");
+            locations.add(new Serial.Echo(f[0],f[1],f[2],f[3],f[4],f[5]));
+        }
+        var craft=new ArrayList<String>();
+        for(String line:read("trades.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank())
+            craft.add(line.split("\\|")[0]);
+        var out=new StringBuilder("# civic|weather|first|cup|busy|shop|gate1|gate2|cause1|cause2\n");
+        var reasons=new LinkedHashMap<String,Integer>();
+        int size=0;
+        for(String project:PATH) for(int wet=0;wet<=1;wet++) for(int first=1;first<=2;first++)
+            for(int cup=1;cup<=2;cup++) for(String shop:craft) for(int busy=0;busy<=1;busy++) {
+                Page u=new Page(); Town c=new Town();
+                c.situation=project; c.season=11; c.wet=wet==1; c.pressure="void_citadel";
+                u.serialStory.first=first; u.serialStory.merchant=shop; u.lastTrade=shop;
+                if(busy==1) {
+                    var baseline=Serial.assign(u,c,locations);
+                    c.incidents.put(baseline.site(),7);
+                    u.activity.put(baseline.site(),2);
+                }
+                var a=Serial.assign(u,c,locations);
+                u.serialStory.visits.add(a);
+                u.serialStory.cup=cup;
+                var b=Serial.assign(u,c,locations);
+                assert !a.site().equals(b.site());
+                int x=reasons.computeIfAbsent(a.reason(),k->reasons.size());
+                int y=reasons.computeIfAbsent(b.reason(),k->reasons.size());
+                out.append(project+"|"+wet+"|"+first+"|"+cup+"|"+busy+"|"+shop+"|"+a.site()+"|"+b.site()+"|"+x+"|"+y+"\n");
+                size++;
+            }
+        for(var entry:reasons.entrySet()) out.append("@"+entry.getValue()+"|"+entry.getKey()+"\n");
+        assert size==4480;
+        Files.writeString(path,out,StandardCharsets.UTF_8);
+        System.out.println("PASS "+size+" pairs from Serial.assign, on a synthetic city ledger");
     }
     static void witnesses() throws Exception {
         var locations=new ArrayList<Serial.Echo>();
