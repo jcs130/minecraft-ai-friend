@@ -23,6 +23,7 @@ python -B agents/it/replay.py --accept-eula --cache .lab
 python -B agents/it/process_player.py --accept-eula --cache .lab
 python -B agents/it/partner.py --accept-eula --cache .lab
 python -B agents/it/lifecycle.py --accept-eula --cache .lab
+python -B agents/it/survival.py --accept-eula --cache .lab
 ```
 
 语音单独运行 `python -B agents/it/voice_partner.py --accept-eula --cache .lab`。按原项目 [本机语音](../cloud/speech/README.md) 准备六个本机角色并设置环境变量 `QIDENG_LOCAL_SPEECH` 指向本机运行目录。用受控测试客户端接收 SVC 再离线识别，未授权的录音入口保持关闭。所有测试都须保留 Python 断言，勿用 -O。首次下载依赖和世界解包需要额外时间。生产不装 `it/` 的任何文件。
@@ -68,3 +69,5 @@ hosted:
 ```
 
 从 `paper/qideng/agents` 执行 `python -E -s -B -m host --profile <私有配置路径>`。每个真实角色一个进程，标准输入输出用 UTF-8 单行 JSON。上层使用 [协议与示例](PROTOCOL.md)。入口仅维护原登录和驱动玩家身体，不启动多人共用的决策循环，也不在账户之间复制记忆。受控本地拜访技能在 `host/visit.py`。详见 [隔离验收](REPORT.md)。
+
+要让原有大脑使用此身体，请按 [Cortico 接入和复验](CORTICO.md) 操作。

@@ -1,0 +1,130 @@
+/** Run under the normal Cortico framework resolver and pinned agent-mc-world. */
+import assert from 'node:assert/strict';
+import type { ToolCallContext, WorldHost } from 'cortico/core/types.ts';
+import type { WorldContext } from 'cortico/world.ts';
+import qideng from '../world/index.ts';
+import { validReceipt, validScene, type Config, type Row, type Scene } from '../world/seat.ts';
+import { Continuity } from '../world/continuity.ts';
+
+const uid='52cc0b8a-a0e0-4793-9387-6ccdeca4c629';
+const scene:Scene={
+  serverId:'lab',bodyUuid:uid,actorId:'local',leaseId:uid,bootId:uid,generation:1,sequence:1,
+  worldKey:'minecraft:overworld',worldUuid:uid,sampledAt:1_000_000,events:[],
+  facts:{alive:true,health:20,food:20,fireTicks:-20,menu:'CRAFTING',onGround:true,
+    position:[0.5,70,0.5],walkCells:[[1,70,0],[0,70,1]],entities:[],inventory:[]},
+};
+const packet={...scene,schemaVersion:1,type:'snapshot'};
+assert(validScene(packet,scene,0,scene.sampledAt));
+for(const changed of [{bootId:'other'},{bodyUuid:'other'},{generation:0},{actorId:'other'},
+  {worldKey:'overworld'},{worldUuid:undefined},{sampledAt:scene.sampledAt-1501},{sequence:0}]){
+  assert(!validScene({...packet,...changed},scene,0,scene.sampledAt));
+}
+const id='original_123';
+const receipt={...packet,action:'move',evidence:{sequence:3,before:[0.5,70,.5],after:[1.5,70,.5],steps:1},
+  status:'completed',requestId:id,reason:'verified',verified:true,terminal:true,retryAllowed:false};
+assert(validReceipt(receipt,id,scene));
+for(const changed of [{requestId:'other_12345'},{leaseId:'other'},{verified:false},{terminal:false},
+  {worldKey:'none'},{retryAllowed:true},{evidence:{}}]){
+  assert(!validReceipt({...receipt,...changed},id,scene));
+}
+const core=new Continuity();
+const time=scene.sampledAt;
+let read;
+for(let i=0;i<6;i++) read=core.read(scene,'read_'+i,time+i);
+assert(read?.streak && read.streak>=4);
+assert(read?.advice?.stage);
+const changed=core.read({...scene,worldKey:'demo:valley'},'view_7',time+11);
+assert.equal(changed.streak,0);
+assert.notEqual(read?.repeatReadKey,changed.repeatReadKey);
+const watch=new Continuity();
+watch.pending(id,'move',time);
+assert.equal(watch.idle(time+50000,true),null);
+let t=time,tries=0;
+while(t<time+100_000){
+  if(watch.due(t))tries++;
+  t+=1000;
+}
+assert.equal(tries,4);
+assert.deepEqual(watch.blocked,[id]);
+assert(watch.resolved(receipt));
+assert.equal(watch.idle(t,true),null);
+assert.equal(watch.idle(t+10000,true),'initial');
+watch.hold();
+assert.equal(watch.idle(t+100000,true),null);
+assert.equal(qideng.defaults().enabled,false);
+assert.equal(qideng.defaults().continuous,false);
+console.log('PASS Cortico + shared Core, identity, read streak, world change, four bounded probes, wake and hold');
+
+if(process.argv[2]==='--fixture'){
+  // Profiles here are generated only by the guarded process_player fixture, not supplied by the model.
+  const [profile,python,bodyUuid]=process.argv.slice(3);
+  const cfg:Config={...qideng.defaults(),enabled:true,python,profile,realm:'test-city',actor:'kirito_test',bodyUuid};
+  const ctx={id:'qideng',timezone:'Asia/Shanghai',cfg} as WorldContext<Config>;
+  const world=qideng.create(ctx);
+  const events:Row[]=[];
+  const host={pushEvent:async (e:Row)=>{events.push(e);return e;}} as unknown as WorldHost;
+  const toolList=world.tools();
+  let serial=0;
+  async function invoke(name:string,input:Row={},failure=false, callId='step_'+(++serial),signal?:AbortSignal){
+    const tool=toolList.find(t=>t.name==='qideng_'+name);
+    assert(tool);
+    const req={role:'main',callId,signal} as ToolCallContext;
+    const result=await tool.handler(input,req);
+    assert(typeof result==='object');
+    const r=JSON.parse(result.text);
+    assert.strictEqual(!!result.failed,failure,name+' '+r.reason);
+    assert(!('leaseId' in r));
+    return r;
+  }
+  await world.start(host);
+  try{
+    assert.equal(events[0].type,'qideng.ready');
+    assert(!toolList.some(t=>t.name.includes('command')));
+    console.log('ONLINE');
+    for await (const _ of process.stdin){break;}
+    const start=await invoke('observe');
+    const move={at:[9,-60,8],observationId:start.observationId};
+    const cancelled=await invoke('move',move,true,'preabort',AbortSignal.abort());
+    assert(cancelled.dispatchSkipped);
+    const changed=await invoke('move',move,false,'first-step');
+    assert.deepEqual(changed.evidence.after,[9.5,-60,8.5]);
+    const replay=await invoke('move',move,true,'first-step');
+    assert.equal(replay.reason,'observe_current_world');
+    const receipt=await invoke('result',{requestId:changed.requestId});
+    assert.equal(receipt.replayed,true);
+    assert.deepEqual(receipt.evidence,changed.evidence);
+    console.log('PASS official World actual move, pre-abort, stale view and original ID');
+    const current=await invoke('observe');
+    console.log('TRAVEL');
+    // No stdin reuse; the fixture uses an isolated barrier file, never a timestamp guess.
+    const { readFile }=await import('node:fs/promises');
+    const marker=profile+'.travel';
+    for(let i=0;i<240 && await readFile(marker,'utf8').catch(()=>'')!=='ready';i++)
+      await new Promise(resolve=>setTimeout(resolve,50));
+    const denied=await invoke('move',{at:[10,-60,8],observationId:current.observationId},true);
+    assert.equal(denied.reason,'body_or_world_changed');
+    const next=await invoke('observe');
+    assert.equal(next.worldKey,'minecraft:the_end');
+    console.log('PASS regular action rejected across worlds');
+    for(let i=0;i<240 && await readFile(marker,'utf8').catch(()=>'')!=='talk';i++)
+      await new Promise(resolve=>setTimeout(resolve,50));
+    const atHome=await invoke('observe');
+    const who=atHome.facts.entities.find((e:Row)=>e.characterId==='r01');
+    assert(who);
+    const answer=await invoke('talk',{uuid:who.uuid,generation:who.bodyGeneration,
+      observationId:atHome.observationId,topic:'work'});
+    assert.equal(answer.evidence.event.operationId,answer.requestId);
+    assert.equal(answer.externalSpeechEvent,true);
+    const after=await invoke('observe');
+    assert.equal(events.filter(e=>e.type==='qideng.conversation').length,1);
+    const message=events.find(e=>e.type==='qideng.conversation');
+    assert.equal(message?.origin,'external');
+    assert.equal(message?.senderKey,'resident/r01');
+    assert(!JSON.stringify(after).includes(String(message?.text)));
+    assert(!('text' in answer.evidence.event));
+    assert.equal((await invoke('pause')).autonomousWake,false);
+    console.log('PASS correct resident, single external speech event, no duplicate text, explicit pause');
+  }finally{
+    await world.stop();
+  }
+}

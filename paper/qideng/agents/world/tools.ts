@@ -1,0 +1,43 @@
+import type { ToolDef } from 'cortico/core/types.ts';
+import type { Row } from './seat.ts';
+
+const observationId={type:'string',description:'Copy the latest Paper observationId for this body and world.'};
+const requestId={type:'string',description:'Original server-host request ID. Never use a new ID to retry an unknown write.'};
+const uuid={type:'string',description:'Visible entity UUID, not a nickname.'};
+const generation={type:'integer',minimum:1,description:'Positive bodyGeneration from this resident sighting.'};
+const itemId={type:'string',pattern:'^minecraft:[a-z0-9_]+$'};
+const at={type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'Integer x,y,z in the observed world.'};
+const make=(name:string,description:string,props:Row,tags:ToolDef['tags']=['act']): Omit<ToolDef,'handler'> => ({
+  name:'qideng_'+name,description,tags,barrierAfter:true,
+  parameters:{type:'object',properties:props,required:Object.keys(props),additionalProperties:false},
+});
+export const tools=[
+  make('observe','查看本人背包、所在世界、视野、伙伴和最近事件。接下来的一个动作使用返回的 observationId。',{},['read','snapshot']),
+  make('result','只读查询原操作结果。没有确认时保留原编号。',{requestId},['read']),
+  make('pause','暂停主动唤醒至明确恢复。不会清除未决操作。',{},['flow']),
+  make('move','短程步行到可见且可走的格子，目标来自 walkCells。',{observationId,at}),
+  make('follow','靠近眼前的同伴或居民，结果用 reached 和实际落点判断。',{observationId,uuid}),
+  make('look','看向附近一格，读回视线命中的方块。',{observationId,at}),
+  make('talk','向附近登记居民打招呼或询问工作。读取同一居民的真实回复。',{
+    observationId,uuid,generation,topic:{type:'string',enum:['hello','work']}},['speak']),
+  make('equip','切换到自己快捷栏的物品。',{observationId,slot:{type:'integer',minimum:0,maximum:8},itemId}),
+  make('eat','吃手中已确认可食用的食物。',{observationId,itemId}),
+  make('interact','与可见村民进行普通右键互动。',{observationId,uuid}),
+  make('attack','只对可见且可达的敌对生物发动普通近身攻击。',{observationId,uuid}),
+  make('place','只在有建造授权的场地放置手上的普通方块，目标须是空格。',{observationId,at,itemId}),
+  make('mine','只在有采集授权的场地采集可见的普通方块。',{observationId,at,itemId}),
+  make('respawn','在确认死亡后走原生复活路径。',{observationId}),
+];
+export function splitAction(verb:string,input:Row) {
+  const target:Row={},args:Row={};
+  const tool=tools.find(t=>t.name==='qideng_'+verb);
+  if(!tool || !tool.tags.some(tag=>tag==='act'||tag==='speak'))return;
+  const fields=tool.parameters.required as string[];
+  if(Object.keys(input).length!==fields.length||!fields.every(key=>Object.hasOwn(input,key)))return;
+  for(const [k,v] of Object.entries(input)){
+    if(k==='observationId')continue;
+    if(['at','uuid','generation','slot'].includes(k))target[k]=v;
+    else args[k]=v;
+  }
+  return {target,args};
+}
