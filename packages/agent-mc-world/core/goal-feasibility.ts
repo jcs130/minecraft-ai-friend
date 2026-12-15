@@ -10,6 +10,8 @@ export interface GoalRequirement {
   invite: string;
   verify: string;
   busy?: boolean;
+  /** An outstanding invitation may outlive the local direct-chat reply window. */
+  waitingUntil?: number;
 }
 export type GoalPartner = { account: string; familiarity: number; directContact?: boolean; availableAt?: number };
 export type GoalAdjustment = {
@@ -51,6 +53,9 @@ export class GoalFeasibility {
     const head=need.label+' '+need.confirmed+'/'+need.required+(shortfalls?'，此前人数不足 '+shortfalls+' 场':'');
     if (need.busy) return {phase:'engaged',shortfalls,cue:head+'。先处理本场，结算再核。'};
     if (need.confirmed>=need.required) return {phase:'ready',shortfalls,cue:head+'。'+need.verify};
+    if (Number.isSafeInteger(need.waitingUntil) && now < need.waitingUntil!) {
+      return {phase:'waiting',shortfalls,cue:head+'。已提交邀请，尚未确认。先推进独立目标，勿催问或抢先开场。'};
+    }
     // Merely sharing a tab list can inflate familiarity. Never prompt cold
     // outreach when the roster knows there has been no personal interaction.
     const candidates=online.filter(p=>p.directContact!==false&&accountName.test(p.account)).sort((a,b)=>

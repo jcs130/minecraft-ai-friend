@@ -195,6 +195,8 @@ import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSen
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { goalAttention, goalContinuityLine } from './goal-attention.ts';
+type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
+  Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
 import type { MinecraftChatDraftContextMessage } from '../src/contracts/host.ts';
 import {
@@ -282,7 +284,8 @@ import { claimsShelter, shelterIssue } from './shelter-survey.ts';
 import { WorksBook } from './works.ts';
 import { CombatSession } from './combat.ts';
 
-import { ordinaryFullMeal, chooseRoutineFood, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
+import { ordinaryFullMeal, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
+import { automaticMealStep, pausedMeals, routineMeal } from './auto-meal.ts';
 
 import {
   BowController,
@@ -1651,6 +1654,7 @@ export class MinecraftWorld implements World {
   private readonly svcRequestToInvitation = new Map<string, string>();
   private readonly fastChatBatchDraftVersions = new Map<string, { version: number; invitations: (string | undefined)[] }>();
   private lastIncomingWhisper: { bot: WeakRef<Bot>; route: string; account: string; uuid: string; at: number } | null = null;
+  private lastSummaryTerminal?: { task: object; at: number };
   private lastRunningQueuePoll: { taskId: number; at: number; count: number; lastFinishedAt: number | null } | null = null;
   private recentInspireIds: string[] = [];
   private readonly methodLibraries = new Map<string, MethodLibrary>();
@@ -2443,18 +2447,46 @@ export class MinecraftWorld implements World {
     });
     return this.feasibility.evaluate(this.requirementScope(need),need,online,now);
   }
+  /** Derive a view without mutating the saved plan or granting verification.
+   * A server pack may recognize two differently worded goals as one exclusive
+   * assignment. Generic topic/target equality alone is never a unique ID. */
+  private goalConflict(goal: GoalCandidate, existing: readonly MinecraftGoal[], slot?: number): string | null {
+    const issue = this.extensionGoalAdmission?.(goal, existing, slot);
+    if (issue) return issue;
+    const key = this.extensionGoalIdentity?.(goal);
+    const fields = ['kind','target','projectId','blueprint','siteId','structureId'] as const;
+    const duplicate = existing.find(other => key
+      ? key === this.extensionGoalIdentity?.(other)
+      : !this.extensionGoalIdentity?.(other) && goal.text.trim() === other.text.trim()
+        && fields.every(k => (goal[k] ?? null) === (other[k] ?? null)));
+    return duplicate ? '已挂同类目标 #' + duplicate.slot + ' v' + (duplicate.revision ?? 1)
+      + '，不要重建。查原槽位，条件变化时用 revise 更新。' : null;
+  }
+
   private sceneGoals(snap: WorldSnapshot | null, now: number, goals = this.goalTable().list) {
     const bot = this.bridge?.bot;
     const need = this.extensionGoalRequirement?.(now);
     const adjustment = need && this.goalAdjustment(now,need);
-    const held = need && adjustment && adjustment.phase !== 'ready' && adjustment.phase !== 'engaged'
-      ? goals.filter(g=>need.slots.includes(g.slot)) : [];
-    const view = goalAttention(held.length ? goals.filter(g=>!held.includes(g)) : goals, now, bot?.players && readWorldIdentity(bot).key ? {
+    const waiting = need && adjustment && adjustment.phase !== 'ready' && adjustment.phase !== 'engaged';
+    const held: MinecraftGoal[] = [];
+    const deferred: string[] = [];
+    const considered: MinecraftGoal[] = [];
+    for (const goal of goals) {
+      const reason = this.goalConflict?.(goal, considered, goal.slot);
+      if (reason) {
+        deferred.push('#' + goal.slot + ' ' + reason);
+        held.push({ ...goal, status: 'blocked', blockerReason: reason });
+      } else {
+        considered.push(goal);
+        if (waiting && need.slots.includes(goal.slot)) held.push(goal);
+      }
+    }
+    const view = goalAttention(held.length ? considered.filter(g=>!held.includes(g)) : goals, now, bot?.players && readWorldIdentity(bot).key ? {
       recent: this.playerObservations?.recentEncounters?.(bot, now) ?? [],
       players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
     if (held.length) view.ordered=[...view.ordered,...held];
-    return {...view, adjustment};
+    return {...view, adjustment, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -2472,8 +2504,8 @@ export class MinecraftWorld implements World {
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
-        ? goalContinuityLine(attention) : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld())) },
+      { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
+        ? goalContinuityLine(attention) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     if (materials) parts.push({key:'goalMaterials',text:materials});
     const last = this.lastFinishedTask;
@@ -3821,6 +3853,7 @@ export class MinecraftWorld implements World {
     this.methods.stop('Minecraft World 已停止');
     this.methodTerminals.clear();
     this.taskReadouts.clear();
+    this.lastSummaryTerminal = undefined;
     this.lastFinishedTask = null;
     this.taskProgressReading.clear();
     this.taskProgressStallState = null;
@@ -5026,8 +5059,14 @@ export class MinecraftWorld implements World {
       rules: () => this.cfg.serverSafety,
       policyInstalled: true,
       commandAdmission: command => this.extensionCommandAdmission(command),
-      busy: bot => !!(this.executor?.status().running || this.bodyInhibitReason || this.combat?.active
-        || this.reflexes?.envActive || bot.currentWindow || bot.isSleeping || bot.usingHeldItem),
+      busy: bot => {
+        const running = this.executor?.status().running;
+        if (running) return '任务 #' + running.id + ' 仍在执行，等终态，勿轮询';
+        if (this.bodyInhibitReason || this.combat?.active || this.reflexes?.envActive) return '身体由安全动作占用，先避险';
+        if (bot.currentWindow) return '窗口 #' + bot.currentWindow.id + ' 尚未关闭，用 mc_command {action:"window"} 读取，操作完再关窗';
+        if (bot.isSleeping || bot.usingHeldItem) return '正在休息或使用物品，等动作结束';
+        return false;
+      },
     });
     const handlers: Record<string, ToolDef['handler']> = {
       [commands.name]: async (args, ctx) => {
@@ -5974,6 +6013,16 @@ export class MinecraftWorld implements World {
             this.lastRunningQueuePoll = null;
           }
         }
+        // A terminal receipt is immutable. Refresh the *current* body and
+        // waiting queue every time; only suppress identical historical text.
+        if (args.taskId === undefined && args.detail !== 'full' && readout.progress && this.lastFinishedTask) {
+          const task = this.lastFinishedTask, now = Date.now();
+          const previous = this.lastSummaryTerminal;
+          if (previous?.task === task && now >= previous.at && now - previous.at < 30_000 && task.taskId != null) {
+            compactPollText ??= readout.progress + ' 历史 #' + task.taskId + ' ' + task.kind
+              + ' 未变，原文用 mc_queue {"taskId":' + task.taskId + '}。';
+          } else this.lastSummaryTerminal = {task, at:now};
+        }
         const rawText = compactPollText ?? (repeated && readout.progress ? readout.progress : readout.text);
         const text=this.toolLog('mc_queue',args,rawText);
         if(!readout.data)return text;
@@ -6464,8 +6513,8 @@ export class MinecraftWorld implements World {
         ? `活跃蓝图:${activeBp.key} 锚点:${JSON.stringify(activeBinding.anchor)} 游标:${activeBinding.cursor}/${activeBp.plan.steps.length}`
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
-      const goalsLine = ((focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
-        ? goalContinuityLine(focus) : goalSnapshotLine(focus.ordered, (k) => this.blueprints.noteOf(k), this.goalWorld()))).slice(0, 600);
+      const goalsLine = ((focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
+        ? goalContinuityLine(focus) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered, (k) => this.blueprints.noteOf(k), this.goalWorld()))).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
       const last = this.lastFinishedTask;
       const lastTaskLine = renderLastTaskReadout(last
@@ -7654,6 +7703,8 @@ export class MinecraftWorld implements World {
   });
 
   /** A pack may bind a goal to an actual attempt. An arbitrary goal label is never proof of success. */
+  protected extensionGoalIdentity(_goal: GoalCandidate): string | undefined { return undefined; }
+  protected extensionGoalAdmission(_goal: GoalCandidate, _others: readonly MinecraftGoal[], _slot?: number): string | null { return null; }
   protected extensionGoalScope(_goal: MinecraftGoal): string | undefined { return undefined; }
   protected extensionGoalRejection(_goal: MinecraftGoal, _action: 'milestone' | 'done',
     _milestone?: string, _attempt?: string,
@@ -7701,6 +7752,16 @@ export class MinecraftWorld implements World {
         note: step.evidence && 'note' in step.evidence ? step.evidence.note : null,
       })),
     })));
+    if (op.kind === 'add' || op.kind === 'revise' || op.kind === 'resume') {
+      const old = op.kind === 'add' ? undefined : table.list.find(g => g.slot === op.slot);
+      const next = op.kind === 'add' ? { ...op, kind: op.trackingKind }
+        : old && op.kind === 'revise' && op.expectedRevision === (old.revision ?? 1)
+          ? { ...old, ...op, kind: old.kind } : op.kind === 'resume' ? old : undefined;
+      if (next) {
+        const conflict = this.goalConflict(next, table.list.filter(g => g !== old), old?.slot);
+        if (conflict) return '[mc_goal 失败] ' + conflict;
+      }
+    }
     const revisionBefore = op.kind==='revise' ? table.list.find(g=>g.slot===op.slot)?.revision??1 : 0;
     const writeBefore = writeState();
     if (op.kind === 'query' || op.kind === 'milestone' || op.kind === 'done') {
@@ -10958,6 +11019,7 @@ export class MinecraftWorld implements World {
     // Old receipts remain in the append-only event stream, never in the next world's live snapshot.
     this.lastFinishedTask = null;
     this.taskReadouts?.clear();
+    this.lastSummaryTerminal = undefined;
     this.taskProgressReading?.clear();
     this.taskProgressStallState = null;
     this.taskRecovery?.clear();
@@ -12961,26 +13023,28 @@ export class MinecraftWorld implements World {
   protected autoEatTick(bot: Bot): void {
     if (!this.resolveAutoEat()) return;
     const now = Date.now();
-    if (now - this.lastAutoEatAttemptAt < 30_000 || this.bridge?.invSynced === false
+    const interval = bot.food <= 6 ? 5_000 : 30_000;
+    if (now - this.lastAutoEatAttemptAt < interval || this.bridge?.invSynced === false
       || this.combat?.active || this.reflexes?.envActive || now < this.escapeHoldUntil
       || !this.executor || !bot.entity?.onGround) return;
     if (this.executor.hasPendingEat() || this.executor.status().hold) return;
-    const foods = (bot.registry?.foodsByName ?? {}) as Record<string, { foodPoints?: number; saturation?: number }>;
-    const item = chooseRoutineFood(bot.food ?? 20, itemsInReach(bot), foods);
+    const item = routineMeal(bot);
     if (!item) return;
     if (hazardTouch(bot).touching) return;
     this.lastAutoEatAttemptAt = now;
-    this.interruptIdle('eat');
-    const result = this.executor.submitDetailed([{ skill: 'eat', item }], 'afterCheckpoint');
+    const step = automaticMealStep(item, () => this.bridge?.bot === bot && this.bridge.invSynced !== false
+      && this.resolveAutoEat() && routineMeal(bot) === item);
+    const result = this.executor.submitDetailed([step], 'afterCheckpoint', undefined, () => this.interruptIdle('eat'));
     this.diag.write({ lane: 'body', event: result.accepted ? 'auto-eat' : 'auto-eat-refused',
-      msg: result.receipt, data: { item, food: bot.food, connectionGeneration: this.connectionGeneration } });
+      taskId: result.taskId, msg: result.receipt, data: { item, food: bot.food, connectionGeneration: this.connectionGeneration } });
   }
   protected nutritionNeeds = new NutritionNeedObserver();
   /** Edge-triggered evidence lets the host reason during movement; it never starts a second body or model loop. */
   protected nutritionTick(bot:Bot):void {
     const queue=this.executor?.status(),food=typeof bot.food==='number'?bot.food:null;
+    const stacks = itemsInReach(bot), synced = this.bridge?.invSynced === true;
     const need=(this.nutritionNeeds??=new NutritionNeedObserver()).observe({scope:this.journeyScope(),generation:String(this.connectionGeneration),
-      atMs:Date.now(),food,synced:this.bridge?.invSynced===true,stacks:itemsInReach(bot),
+      atMs:Date.now(),food,synced,stacks,paused: synced ? pausedMeals(bot, stacks) : undefined,
       foods:bot.registry?.foodsByName??{},knownItems:bot.registry?.itemsByName??{},travelling:!!queue?.running?.travel,pendingMeal:this.executor?.hasPendingEat()??false});
     if(need)this.emit('minecraft.event',`[Minecraft] ${nutritionNeedText(need)}`,need.urgency==='critical'||need.urgency==='starving',
       {trigger:need.urgency==='critical'||need.urgency==='starving'?'flush':'debounce',meta:{nutritionNeed:need}});

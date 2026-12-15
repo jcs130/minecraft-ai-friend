@@ -1,0 +1,67 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { methodHarness } from './method-harness.ts';
+import { goalContinuityLine } from '../core/goal-attention.ts';
+import { recordExploration, wantsExploration } from '../core/goal-exploration.ts';
+
+const plan = [{do:'核对交付', judgment:'journal 已结算'}];
+const rigs: ReturnType<typeof methodHarness>[] = [];
+const setup = () => {
+  const r = methodHarness('1.21.1');
+  rigs.push(r);
+  return r;
+};
+afterEach(() => { for(const r of rigs.splice(0)) r.close(); vi.useRealTimers(); });
+
+it('keeps one slot per exclusive server identity across aliases, with independent subgoals', () => {
+  const w = setup().world as any;
+  w.extensionGoalIdentity = (g:any) => /订单|交付/.test(g.text) ? 'order:9' : undefined;
+  w.extensionGoalScope = (g:any) => w.extensionGoalIdentity(g);
+  w.setGoal({add:{text:'交付样本', target:'port', plan}});
+  expect(w.goalClosure({add:{text:'完成本周订单', plan}})).toMatchObject({failed:true, text:expect.stringContaining('#1 v1')});
+  w.setGoal({add:{text:'收集样本', target:'port', plan}});
+  const revise = {expectedRevision:1, text:'订单进展', plan, reason:'更新计划'};
+  expect(w.goalClosure({revise:{...revise,slot:2}})).toMatchObject({failed:true});
+  expect(w.goalClosure({revise:{...revise,slot:1}})).toContain('goal-revision');
+  expect(w.goalTable().list).toMatchObject([{revision:2,evidenceScope:'order:9'},{revision:1}]);
+});
+it('does not persist an availability conflict as a goal, or erase a pre-existing goal on projection', () => {
+  const w=setup().world as any;
+  w.setGoal({add:{text:'调查地点',plan}});
+  w.setGoal({add:{text:'领取订单',plan}});
+  const before = structuredClone(w.goalTable().list);
+  let availableOnly=true;
+  w.extensionGoalAdmission = (g:any)=>availableOnly && g.text.includes('订单') ? '尚未接取' : null;
+  expect(w.goalClosure({add:{text:'交付订单',plan}})).toMatchObject({failed:true});
+  const view=w.sceneGoals(null,Date.now());
+  expect(view.first.slot).toBe(1);
+  expect(goalContinuityLine(view)).toContain('尚未接取');
+  expect(w.goalTable().list).toEqual(before);
+  availableOnly=false;
+  expect(w.sceneGoals(null,Date.now()).deferred).toBe('');
+});
+it('separates an authoritative counter from a geographically observed landmark', () => {
+  const w=setup().world as any;
+  w.setGoal({add:{text:'探索附近',kind:'explore',plan}});
+  const g=w.goalTable().list[0];
+  expect(wantsExploration(g)).toBe(false);
+  expect(recordExploration(g,[{world:'minecraft:overworld',source:'visible-block',label:'bell',
+    at:[0,64,1],observer:[0,64,0],seenAt:g.at+10}])).toEqual([]);
+  g.plan.steps[0].do='调查地标';
+  expect(wantsExploration(g)).toBe(true);
+});
+it('refreshes the body while avoiding a repeat of the same terminal across adjacent turns',async()=>{
+  vi.useFakeTimers();
+  const r=setup(), w=r.world as any;
+  const queue=r.world.tools().find(t=>t.name==='mc_queue')!;
+  const call=async(round:number,args={})=>await queue.handler(args,{role:'test',log:r.host.log,round}) as any;
+  w.onTaskReport({kind:'blocked',taskId:7,text:'任务#7脚前无支撑'});
+  expect((await call(1)).text).toContain('脚前无支撑');
+  w.onTurnEnded();
+  const next=await call(2);
+  expect(next.text).toContain('历史 #7');
+  expect(next.text).not.toContain('脚前无支撑');
+  expect(next.data.last.taskId).toBe(7);
+  expect((await call(3,{taskId:7})).text).toContain('脚前无支撑');
+  w.onTaskReport({kind:'done',taskId:8,text:'任务#8已抵达'});
+  expect((await call(4)).text).toContain('已抵达');
+});

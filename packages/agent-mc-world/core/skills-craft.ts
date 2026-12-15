@@ -1,5 +1,6 @@
 import { ShowPacer, withShowPacer } from './show.ts';
 import { nativeFoodId } from './nutrition.ts';
+import { confirmMeal, pauseAutomaticMeal } from './auto-meal.ts';
 /**
  * 合成、吃喝与换装:craft、eat、equip。
  *
@@ -626,7 +627,8 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     try { await bot.consume(); } catch (err) {
       checkState();
       const message = (err as Error).message;
-      if (message === 'Food is full') return `饥饿已经是 ${bot.food}/20,吃不下,没吃`;
+      if (message === 'Food is full' && bot.food === 20) return `饥饿已经是 ${bot.food}/20,吃不下,没吃`;
+      if (!drink) pauseAutomaticMeal(bot, foodName);
       throw new SkillBlocked(`吃不下去: ${zhErrorText(message)}`);
     }
     const confirmed = (): boolean => completed || bot.food > before
@@ -654,8 +656,13 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
         : `,但包里的${zhName(drink.empty)}还是 ${emptyAfter} 个`;
       return `喝了${drink.label},${drink.effect}${back}`;
     }
+    confirmMeal(bot, foodName);
     noteAte(bot);
     return `吃了一个${zhName(foodName)},饥饿 ${before} → ${bot.food}/20${newEffectText(bot, effectsBefore)}`;
+  } catch (error) {
+    if (!drink && error instanceof SkillBlocked && error.code === 'food-consumption-unconfirmed'
+      && bot.entity === entityBefore && !(bot.health <= 0)) pauseAutomaticMeal(bot, foodName);
+    throw error;
   } finally {
     bot._client?.removeListener('entity_status', onStatus);
     bot.removeListener('windowOpen', onWindow);

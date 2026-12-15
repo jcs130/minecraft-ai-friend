@@ -26,7 +26,7 @@ export function playerCommandTool(options: {
   activeProfile?(): string | undefined;
   currentBot(): Bot | null;
   rules(): ServerSafetyRules | undefined;
-  busy(bot: Bot): boolean;
+  busy(bot: Bot): boolean | string;
   /** Standalone Minecraft world has already applied the active profile on bot.chat. */
   policyInstalled?: boolean;
   commandAdmission?(command:string):string|null;
@@ -71,7 +71,15 @@ export function playerCommandTool(options: {
       if (AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase())) return fail('账号登录由连接层处理。');
       const rules = options.rules();
       if (!rules?.commands) return fail('当前连接没有配置原生命令规则。可以查询补全和当前服资料。');
-      if (options.busy(bot)) return fail('身体或窗口正在忙，命令没有发送。只读查询请改用 mc_query（不占身体队列），或在已有动作结束后再发命令。');
+      const checkBusy = () => {
+        const state = options.busy(bot);
+        if (state) return {
+          ...fail('身体或窗口正在忙，命令没有发送。' + (typeof state === 'string' ? state + '。' : '') + '只读查询请改用 mc_query，状态变化前勿重发。'),
+          data: { status:'not_dispatched', reason:'body_busy', terminal:true, retryable:false, sent:false },
+        };
+      };
+      const blocked = checkBusy();
+      if (blocked) return blocked;
       let entry = options.policyInstalled ? undefined : commandSenders.get(bot);
       if (!options.policyInstalled && entry?.rules !== rules) {
         const sender = { chat: (value: string) => bot.chat(value) };
@@ -84,7 +92,7 @@ export function playerCommandTool(options: {
         if (options.currentBot() !== bot || bot._client?.state !== 'play' || ctx?.signal?.aborted) {
           return fail('等待命令间隔期间连接或请求已变更，命令未发送。');
         }
-        if (options.busy(bot)) return fail('身体或窗口正在忙，命令没有发送。只读查询请改用 mc_query（不占身体队列），或在已有动作结束后再发命令。');
+        const changed = checkBusy(); if (changed) return changed;
         const denied = options.commandAdmission?.(command);
         if (denied) return fail(denied);
         const disarm = armSingleSale(bot, command, options);

@@ -63,6 +63,8 @@ import { SkillBlocked } from './skill-context.ts';
 import { heldInventoryCursor, itemsInReach } from './inventory.ts';
 import { inventoryStackKind } from './inventory-click-sync.ts';
 import { RISKY_FOODS } from './nutrition.ts';
+import { pausedMeals } from './auto-meal.ts';
+import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import {
   RANGED_EXIT_RANGE,
   RANGED_ENTER_RANGE,
@@ -2357,7 +2359,10 @@ export class CombatSession {
   }
 
   private combatFood(bot: Bot): ReturnType<Bot['inventory']['items']>[number] | null {
-    const items = itemsInReach(bot);
+    if (bot.currentWindow || bot.inventory.selectedItem || !inventoryReadConfirmed(bot)) return null;
+    const carried = itemsInReach(bot);
+    const held = pausedMeals(bot, carried);
+    const items = carried.filter(item => !held.has(item.name));
     if ((bot.health ?? 20) <= 10) {
       const apple = items.find((item) => item.name === 'golden_apple' && item.count > 0);
       if (apple) return apple;
