@@ -28,6 +28,7 @@ public final class Guild extends JavaPlugin implements Listener {
     Arcs arcs;
     Parcels parcels;
     Bulletin bulletin;
+    Apprentices apprentices;
     Ledger db;
     Charter charter;
     Runs runs;
@@ -80,6 +81,11 @@ public final class Guild extends JavaPlugin implements Listener {
             parcels=new Parcels(this);
             jobs=new Jobs(this);
             lanterns=new Lanterns(this);
+            apprentices=new Apprentices(market.policy,getResource("practices.tsv"));
+            for(var lesson:apprentices.courses.values()) {
+                parcels.validate(lesson.first());
+                parcels.validate(lesson.second());
+            }
             bulletin=new Bulletin(this);
             reception=new Reception(this);
             newsstand=new Gazette(this);

@@ -44,6 +44,7 @@ final class Council {
         int permitted=u.day==c.day?u.daily.getOrDefault("order:"+o.key(),0):0;
         int world=left(c,o);
         int cap=common(o)?2:sale(o)?3:1;
+        if(!common(o) && Apprentices.master(u,o.issuer())) ++cap;
         if(sale(o)) world=Math.min(world,c.reserves.getOrDefault(o.issuer(),0)/o.count());
         return Math.max(0,Math.min(cap-permitted,world));
     }

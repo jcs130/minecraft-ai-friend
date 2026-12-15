@@ -238,6 +238,44 @@ public final class PolicyCheck {
         }
         System.out.println("PASS "+count+" public continuations, stock-stale, simultaneous stories, first reply, late answer, no self renewal");
     }
+    static void school(Council policy) throws Exception {
+        var school=new Apprentices(policy,PolicyCheck.class.getResourceAsStream("/practices.tsv"));
+        int count=0;
+        for(var work:policy.crafts.values()) for(boolean rain:new boolean[]{false,true}) {
+            var u=new Page(); var t=new Town(); policy.dawn(t,330,rain,Map.of());
+            String id=work.id();
+            var a=new Arc(); a.origin=id;
+            int first=school.next(u,t,id);
+            a.practice=first;
+            Apprentices.finish(u,a);
+            Apprentices.finish(u,a);
+            t.wet=!t.wet;
+            assert school.next(u,t,id)==3-first;
+            assert Apprentices.marks(u,id)==first;
+            a.practice=Apprentices.ROAD;
+            a.steps.add(new Step("gate",t.pressure,1,"","gate"));
+            Apprentices.finish(u,a);
+            assert u.recentSites.get(id).equals(t.pressure) && school.next(u,t,id)==3-first;
+            Order buy=t.offers.get("sale:"+id), delivery=t.offers.get("take:"+id);
+            t.reserves.put(id,4*work.out());
+            assert room(t,u,buy)==3 && room(t,u,delivery)==1;
+            a.practice=school.next(u,t,id); Apprentices.finish(u,a);
+            assert Apprentices.master(u,id) && school.next(u,t,id)==first;
+            assert !Apprentices.master(u,work.friend()) && room(t,u,buy)==4 && room(t,u,delivery)==2;
+            // The membership does not replenish a sold-out store or exempt somebody from the daily cap.
+            u.give("EMERALD",100);
+            for(int i=0;i<4;i++) policy.exchange(u,t,buy,330);
+            assert room(t,u,buy)==0 && room(t,new Page(),buy)==0;
+            u.give(work.raw(),3*work.in());
+            policy.exchange(u,t,delivery,330);
+            policy.exchange(u,t,delivery,330);
+            refused(()->policy.exchange(u,t,delivery,330));
+            refused(()->policy.exchange(u,t,buy,330));
+            assert room(t,new Page(),buy)==2 && u.count(work.raw())==work.in();
+            ++count;
+        }
+        System.out.println("PASS "+count+" profession tracks, unique marks, last gate, per-store privileges and global shortages");
+    }
     static void council() throws Exception {
         var raw=new ArrayList<Craft>();
         for(String line:read("trades.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
@@ -256,6 +294,7 @@ public final class PolicyCheck {
         assert policy.crafts.size()==40;
         relays(policy);
         news(policy);
+        school(policy);
         for(Craft a:raw) {
             var c=new Town();
             var p=new Page();

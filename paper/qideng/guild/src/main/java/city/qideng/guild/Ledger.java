@@ -51,7 +51,7 @@ final class Ledger implements AutoCloseable {
         Relay.Terms relay;
         Ripples.Ticket dispatch;
         String id="",title="",origin="",chapter="",cause="",choice="",verdict="",situation="";
-        int season,phase,position,branch;
+        int season,phase,position,branch,practice;
         List<Step> steps=new ArrayList<>();
         Step target() { return position>=0 && position<steps.size()?steps.get(position):null; }
     }
@@ -73,6 +73,7 @@ final class Ledger implements AutoCloseable {
         String referral="";
         int relays,dispatchCount;
         Map<String,String> recentSites=new TreeMap<>();
+        Map<String,Integer> apprentice=new TreeMap<>(),lastPractice=new TreeMap<>();
         Serial.Record serialStory=new Serial.Record();
         String school="",lastJob="";
         Map<String,String> patronNotes=new LinkedHashMap<>();
