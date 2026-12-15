@@ -261,3 +261,33 @@ describe('combat duplicate-attack deduplication & proximity exit wording', () =>
     expect(emitted.some((t) => t.includes('已与僵尸拉开距离'))).toBe(false);
   });
 });
+
+describe('pending combat batch admission', () => {
+  it('keeps the original waiting order and accepts changed orders', () => {
+    const bot = makeBotAt([0, 64, 0], (_x,y)=> y<=63?'stone':'air');
+    const log = { child() { return this; }, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {} } as never;
+    let id=0;
+    const reports=vi.fn();
+    const exec=new Executor({ getBot:()=>bot, nextId:()=>++id, report:reports, log,
+      busyWith:()=> 'busy', bodyState:()=>({combatActive:true,environmentOwnerKind:null}) });
+    const a={skill:'attack',mode:'melee',target:'zombie'} as const;
+    const b={...a,target:'spider'} as const;
+    try {
+      const original=exec.submitDetailed([a,b]);
+      expect(original.accepted).toBe(true);
+      const next=exec.submitDetailed([b,a]);
+      expect(next).toMatchObject({accepted:false,rejection:{rule:'queue.pending',existingTask:{id:1,phase:'waiting'}}});
+      expect(reports).not.toHaveBeenCalled();
+      expect(exec.submitDetailed([b,{...a,times:1}]).accepted).toBe(true);
+      expect(exec.submitDetailed([b,{...a,target:'skeleton'}]).accepted).toBe(true);
+      expect(exec.submitDetailed([a]).accepted).toBe(true);
+    } finally {exec.shutdown();}
+  });
+  it('requires a named item for armor requests without interfering with an explicit free hand', async()=>{
+    const {parseSteps}=await import('../core/skills.ts');
+    for(const c of [{slot:0,target:'chest'},{target:'legs'},{windowSlot:35}]){
+      expect(parseSteps([{skill:'equip',...c}])).toMatchObject({error:expect.stringContaining('item')});
+    }
+    expect(parseSteps([{skill:'equip'}])).toMatchObject({steps:[{skill:'equip'}]});
+  });
+});

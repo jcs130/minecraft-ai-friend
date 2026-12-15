@@ -5,7 +5,7 @@ import { chooseRoutineFood, type FoodStack } from './nutrition.ts';
 import type { SkillCall } from './skills.ts';
 
 // The same native action serves explicit meals, combat and routine checkpoints.
-// Only automatic selection consults this evidence. No timeout replays an unknown use.
+// This evidence affects automatic selection and advice, never an explicit use.
 type Reading = { count: number; hunger: number };
 const unconfirmed = new WeakMap<Bot, Map<string, Reading | null>>();
 
@@ -30,9 +30,11 @@ export function confirmMeal(bot: Bot, item: string): void {
   unconfirmed.get(bot)?.delete(item);
 }
 
-export function pausedMeals(bot: Bot, stacks: readonly FoodStack[]): Set<string> {
-  const held = unconfirmed.get(bot);
-  if (!held?.size) return new Set();
+export function pausedMeals(bot: Bot, stacks: readonly FoodStack[], options?: { readOnly: boolean }): Set<string> {
+  const saved = unconfirmed.get(bot);
+  if (!saved?.size) return new Set();
+  // A dry run can describe the current pause without committing a new baseline or clearing evidence.
+  const held = options?.readOnly ? new Map(saved) : saved;
   if (canRead(bot)) {
     for (const [item, read] of held) {
       const count = amount(stacks, item);

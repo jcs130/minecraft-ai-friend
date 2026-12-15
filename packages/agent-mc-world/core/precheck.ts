@@ -18,7 +18,8 @@ import { matchItemName, type ChestBook } from './chests.ts';
 import { equipDestOf, equippedAlready } from './tools.ts';
 import { itemsInReach, offHandItem, playerInvIn, wornItemNamed } from './inventory.ts';
 import { DRINKABLES } from './item-facts.ts';
-import { RISKY_FOODS, foodRiskReference, nativeFoodId } from './nutrition.ts';
+import { pausedMeals } from './auto-meal.ts';
+import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId } from './nutrition.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
 import { zhDimension, zhEntity, zhName } from './names.ts';
@@ -169,46 +170,68 @@ function precheckEat(
   if (!foods[call.item] && !DRINKABLES[call.item]) {
     return { level: 'hard', text: notFoodText(bot, call.item), rule: 'eat.notFood' };
   }
-  if (!itemsInReach(bot).some((i) => i.name === call.item && i.count > 0)) {
+  const stacks = itemsInReach(bot);
+  if (!stacks.some((i) => i.name === call.item && i.count > 0)) {
+    if (DRINKABLES[call.item]) {
+      return { level: 'hard', text: `包里没有点名的${zhName(call.item)}（${call.item}）`, rule: 'eat.noStock' };
+    }
     const edible = edibleInBag(bot);
     return edible
       ? { level: 'hard', text: `包里没有点名的${zhName(call.item)};${edible}`, rule: 'eat.noStock' }
       : { level: 'hard', text: rationText(bot, deps), rule: 'eat.none' };
   }
-  // 吃饱了是这一步的正常结局,执行器不会调用 consume()。
+  // 饮品不依赖饥饿值，不建议用其他口粮替代。
+  if (DRINKABLES[call.item]) return null;
   if (bot.food >= 20) return null;
+  const paused = pausedMeals(bot, stacks, { readOnly: true });
+  const caution = paused.has(call.item) ? `上次${zhName(call.item)}进食未确认，请核对背包和饥饿读数；` : '';
   const cooked = FOOD_COOKING[call.item];
-  if (cooked && itemsInReach(bot).some(item => item.count > 0 && item.name === cooked)) {
+  if (cooked && foods[cooked] && !paused.has(cooked) && stacks.some(item => item.count > 0 && item.name === cooked)) {
     return { level: 'soft', rule: 'eat.cookedAvailable',
-      text: `包里已有${zhName(cooked)}，通常比${zhName(call.item)}补更多饥饿与饱和；仍按点名物品进食，不自动替换。生熟对比可查 mc_knowledge get food/${call.item}` };
+      text: caution + `包里已有${zhName(cooked)}，通常比${zhName(call.item)}补更多饥饿与饱和；仍按点名物品进食，不自动替换。生熟对比可查 mc_knowledge get food/${call.item}` };
   }
   if (RISKY_FOODS.has(call.item)) {
-    const safer = itemsInReach(bot).find((item) => item.count > 0 && foods[item.name]
-      && !RISKY_FOODS.has(item.name) && item.name !== 'golden_apple'
-      && item.name !== 'enchanted_golden_apple');
+    const safer = stacks.find((item) => item.count > 0 && foods[item.name] && !paused.has(item.name)
+      && !RISKY_FOODS.has(item.name) && !SPECIAL_FOODS.has(item.name));
     const reference = foodRiskReference(call.item)!;
     return { level: 'soft', rule: safer ? 'eat.riskyWithSafe' : 'eat.risky',
-      text: `${reference.caution}（Java ${reference.source.version} 原版参考，服务器/物品组件可能覆盖）。`
+      text: caution + `${reference.caution}（Java ${reference.source.version} 原版参考，服务器/物品组件可能覆盖）。`
         + (safer ? `包里还有${zhName(safer.name)}；` : '未见常规安全替代口粮；')
         + `仍会按点名物品进食，不自动替换；详情查 mc_knowledge ${reference.knowledgeId}，事后核对状态效果` };
   }
-  return null;
+  return caution ? { level: 'soft', rule: 'eat.unconfirmed', text: caution + '仍按点名物品进食，不自动替换。' } : null;
 }
 
-/** 分别报告背包与副手的可食物，空清单返回 null。 */
+/** Keep explicit choices visible, separately from routine recovery suggestions. */
 export function edibleInBag(bot: Bot): string | null {
   const foods = (bot.registry?.foodsByName ?? {}) as Record<string, unknown>;
+  const bag = bot.inventory.items();
+  const off = offHandItem(bot);
+  const paused = pausedMeals(bot, off ? [...bag, off] : bag, { readOnly: true });
   const counts = new Map<string, number>();
-  for (const it of bot.inventory.items()) {
+  for (const it of bag) {
     if (it.count > 0 && foods[it.name]) counts.set(it.name, (counts.get(it.name) ?? 0) + it.count);
   }
   // eat takes exact registry IDs. Recovery feedback must expose those IDs,
   // otherwise copying our localized observation repeats the same failed call.
   const label = (name: string): string => zhName(name) === name ? name : `${zhName(name)}(${name})`;
-  const parts = counts.size > 0
-    ? [`包里能吃的有:${[...counts].map(([n, c]) => `${label(n)}×${c}`).join('、')}`] : [];
-  const off = offHandItem(bot);
-  if (off && off.count > 0 && foods[off.name]) parts.push(`副手能吃的有:${label(off.name)}×${off.count}`);
+  const parts: string[] = [], other: string[] = [];
+  const describe = (where: string, entries: Iterable<[string, number]>): void => {
+    const routine: string[] = [];
+    for (const [name, count] of entries) {
+      const notes = [];
+      if (paused.has(name)) notes.push('进食未确认，先核对');
+      if (RISKY_FOODS.has(name)) notes.push('有风险');
+      if (SPECIAL_FOODS.has(name)) notes.push('特殊补给');
+      const item = `${label(name)}×${count}`;
+      if (notes.length) other.push(`${where}${item}（${notes.join('，')}）`);
+      else routine.push(item);
+    }
+    if (routine.length) parts.push(`${where}能吃的有:${routine.join('、')}`);
+  };
+  describe('包里', counts);
+  if (off && off.count > 0 && foods[off.name]) describe('副手', [[off.name, off.count]]);
+  if (other.length) parts.push(`不建议作常规口粮：${other.join('、')}`);
   return parts.length > 0 ? parts.join(';') : null;
 }
 

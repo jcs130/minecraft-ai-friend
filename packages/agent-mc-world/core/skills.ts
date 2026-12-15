@@ -1067,6 +1067,8 @@ function parseEquip(c: Record<string, unknown>, at: string): ParseResult {
   }
   const hand: { hand?: 'main' | 'off' } = c.hand === 'main' || c.hand === 'off' ? { hand: c.hand } : {};
   if (!item) {
+    if (c.slot !== undefined || c.target !== undefined || c.windowSlot !== undefined)
+      return { error: `${at} equip 按 item 指定要穿戴的物品英文 ID，护甲会按类型穿到对应部位。slot、windowSlot 或 target 不能替代 item；未执行空手操作` };
     if (pick) return { error: `${at} equip 的 pick 是从同 id 的几件里挑一件,要和 item 一起给` };
     return { step: { skill: 'equip', ...hand } };
   }

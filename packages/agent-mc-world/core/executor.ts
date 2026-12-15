@@ -89,6 +89,7 @@ import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { mealStillNeeded } from './auto-meal.ts';
+import { nativeFoodId } from './nutrition.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
 import { taskEffectProgress, type TaskEffectProgress } from './task-effect-progress.ts';
 import { NoEffectPlanBook, type NoEffectPlanReview } from './no-effect-plans.ts';
@@ -2589,7 +2590,7 @@ export class Executor {
     const bot = this.opts.getBot();
     if (!bot) return false;
     const edible = (step: SkillCall | undefined): step is Extract<SkillCall, { skill: 'eat' }> =>
-      step?.skill === 'eat' && Boolean(bot.registry?.foodsByName?.[step.item] || DRINKABLES[step.item]);
+      step?.skill === 'eat' && Boolean(bot.registry?.foodsByName?.[nativeFoodId(step.item)] || DRINKABLES[nativeFoodId(step.item)]);
     const current = this.task?.steps[this.task.stepIndex];
     // Keep ownership through receipt settlement, even if the last item was consumed.
     if (this.task && !this.task.flag.aborted && edible(current)) return true;
@@ -2598,7 +2599,7 @@ export class Executor {
       if (!next.checkpointRequest && (index !== 0 || this.task || this.frozen)) return false;
       const step = next.steps[next.resumeFrom ?? 0];
       return edible(step) && mealStillNeeded(step)
-        && itemsInReach(bot).some(item => item.name === step.item && item.count > 0);
+        && itemsInReach(bot).some(item => item.name === nativeFoodId(step.item) && item.count > 0);
     });
   }
 
@@ -2983,6 +2984,20 @@ export class Executor {
     const pending = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
       .find((task) => task && exactTaskKey(task.steps) === key);
     if (pending) return keep(pending.id,`任务#${pending.id} 已在队列里；原任务与队列保留`);
+    // Reordering generic mob types while a combat session owns the body
+    // used to cancel the same waiting batch on every observation. Keep
+    // deliberate changes of target, cardinality, tactics and immediate orders.
+    if (mode === 'replace' && steps.length > 1 && this.queue.length === 1
+      && this.opts.bodyState?.().combatActive && steps.every(s => s.skill === 'attack'
+        && !s.weapon && !s.noRetreat && s.entityId === undefined && s.times === undefined
+        && this.opts.getBot()?.registry?.entitiesByName?.[s.target]?.type === 'hostile')) {
+      const waiting = this.queue[0]!;
+      if (!waiting.program && !waiting.checkpointRequest && !waiting.resumeFrom && waiting.steps.length === steps.length) {
+        const signature = (batch: readonly SkillCall[]) => JSON.stringify(batch.map(s => exactTaskKey([s])).sort());
+        if (signature(waiting.steps) === signature(steps)) return keep(waiting.id,
+          `自主战斗仍在进行，任务#${waiting.id} 已排入相同目标和打法，仅顺序不同，保留原单。确需立即变更顺序可用 queue:"now"`);
+      }
+    }
     // Replace may revise an unstarted task. It cannot replace the running
     // task, so resubmitting that route with one extra stop would walk it twice.
     const predecessor = mode === 'append' ? this.queue.at(-1) ?? active : active;
@@ -3401,8 +3416,9 @@ export class Executor {
     for (const [index, step] of steps.entries()) {
       if (bot && step.skill === 'eat' && step.item && this.opts.precheck?.() !== false
         && Object.keys(bot.registry?.foodsByName ?? {}).length > 0
-        && bot.registry?.itemsByName?.[step.item] && !bot.registry?.foodsByName?.[step.item]) {
-        return `第 ${index + 1} 步${notFoodText(bot, step.item)}；本单未入队，原队列保留`;
+        && bot.registry?.itemsByName?.[nativeFoodId(step.item)] && !bot.registry?.foodsByName?.[nativeFoodId(step.item)]
+        && !DRINKABLES[nativeFoodId(step.item)]) {
+        return `第 ${index + 1} 步${notFoodText(bot, nativeFoodId(step.item))}；本单未入队，原队列保留`;
       }
       if (step.skill === 'craft' && step.grid && step.item) {
         return `合成同时写了 item 和 grid；实际只会按 grid 摆，item 会被忽略。若要做${zhName(step.item)}，只写 item 走官方配方；若要试自摆配方，只写 grid。原队列保留`;

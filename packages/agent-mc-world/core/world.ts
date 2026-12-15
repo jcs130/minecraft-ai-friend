@@ -5935,13 +5935,15 @@ export class MinecraftWorld implements World {
           return {text:carriedInventoryText(reading) + detailHint, data:reading ? {...reading} : {protocol:'agent-mc-carried-inventory/v1',kind:'unknown',usedSlots:null,freeSlots:null,
             next_safe_read:{tool:'mc_bag',arguments:{detail:'slots'}}}};
         }
-        let category: ItemCategory | undefined;
+        let category: ItemCategory | 'food' | undefined;
         if (typeof args.category === 'string' && args.category.trim()) {
-          const parsedCategory = parseItemCategory(args.category);
+          // The warehouse alias "food" includes torches and arrows. For carried slots use the food registry.
+          const parsedCategory = args.detail === 'slots' && /^(food|食物)$/i.test(args.category.trim())
+            ? 'food' : parseItemCategory(args.category);
           if (!parsedCategory) {
             return {
               failed: true,
-              text: 'category 不认识；请填 weapon_gear(武器装备)、tool(工具)、consumable(消耗品)、material(耗材/建材)、misc(杂物) 或 special(特殊/纪念品)。',
+              text: 'category 不认识；请填 weapon_gear(武器装备)、tool(工具)、consumable(消耗品)、material(耗材/建材)、misc(杂物) 或 special(特殊/纪念品)。查随身食物用 detail:"slots", category:"food"。',
             };
           }
           category = parsedCategory;
@@ -7416,7 +7418,7 @@ export class MinecraftWorld implements World {
   }
 
   /** mc_bag:背包现读。与快照走同一份渲染口径(见 readouts.renderBagReadout) */
-  protected bagReadout(item?: string, slots=false, storageHistory=false, category?: ItemCategory): { stamp: string; text: string; data?: Record<string,unknown> } {
+  protected bagReadout(item?: string, slots=false, storageHistory=false, category?: ItemCategory | 'food'): { stamp: string; text: string; data?: Record<string,unknown> } {
     const snap = this.snapshot({ scanBlocks: false });
     if (!snap) {
       return {
@@ -7425,12 +7427,14 @@ export class MinecraftWorld implements World {
         ...(item?.trim() && !slots ? {data:this.carriedItem(item, false)} : {}),
       };
     }
-    if(slots){
+    if (slots || category === 'food') {
       if(!snap.invSynced)return {stamp:bagStamp(snap),text:renderBagReadout(snap)};
       const bot=this.bridge?.bot;
       if(!bot?.inventory?.slots || bot.inventory.slots.length<45)
         return {stamp:'slots:unavailable',text:'[背包槽位] 本人玩家窗口尚未完整同步；槽位未知，不能据汇总或当前容器槽号推算。'};
-      const data=inventorySlotReadout(bot.inventory.slots,item,bot.registry);
+      if (category === 'food' && !Object.keys(bot.registry?.foodsByName ?? {}).length)
+        return {stamp:'slots:food:unavailable',text:'[背包槽位] 食物注册表尚不可用，随身食物未知。可去掉 category 查看全部槽位。'};
+      const data=inventorySlotReadout(bot.inventory.slots,item,bot.registry,category);
       const text=JSON.stringify(data);
       return {stamp:`slots:${text}`,text,data};
     }
@@ -7752,6 +7756,7 @@ export class MinecraftWorld implements World {
         note: step.evidence && 'note' in step.evidence ? step.evidence.note : null,
       })),
     })));
+    let confirmedNewAttempt: string | undefined;
     if (op.kind === 'add' || op.kind === 'revise' || op.kind === 'resume') {
       const old = op.kind === 'add' ? undefined : table.list.find(g => g.slot === op.slot);
       const next = op.kind === 'add' ? { ...op, kind: op.trackingKind }
@@ -7760,6 +7765,11 @@ export class MinecraftWorld implements World {
       if (next) {
         const conflict = this.goalConflict(next, table.list.filter(g => g !== old), old?.slot);
         if (conflict) return '[mc_goal 失败] ' + conflict;
+        if (op.kind === 'revise' && op.restartAttempt && old) {
+          // Derive the new key from current server evidence only. Never trust
+          // an id in the proposed plan or carry judgments between attempts.
+          confirmedNewAttempt = this.extensionGoalScope({...old, ...op, kind:old.kind, progress:null, evidenceScope:undefined}) ?? undefined;
+        }
       }
     }
     const revisionBefore = op.kind==='revise' ? table.list.find(g=>g.slot===op.slot)?.revision??1 : 0;
@@ -7883,7 +7893,7 @@ export class MinecraftWorld implements World {
       return missingCount === 0
         ? `材料就绪: ${readyKinds}/${bill.lines.length} 项在账齐备`
         : `材料就绪: ${readyKinds}/${bill.lines.length} 项齐备，按历史账尚缺 ${missing.join('、')}${missingCount > 4 ? ' 等' : ''}`;
-    });
+    }, confirmedNewAttempt);
     if(op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{'))
       this.emit('minecraft.goal.revision',receipt,false,{trigger:'piggyback',meta:{goalRevision:JSON.parse(receipt)}});
 

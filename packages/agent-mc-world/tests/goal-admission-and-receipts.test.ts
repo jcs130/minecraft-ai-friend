@@ -65,3 +65,28 @@ it('refreshes the body while avoiding a repeat of the same terminal across adjac
   w.onTaskReport({kind:'done',taskId:8,text:'任务#8已抵达'});
   expect((await call(4)).text).toContain('已抵达');
 });
+
+it('requires an explicit validated new attempt and resets progress without adding another slot',()=>{
+ const w=setup().world as any;
+ let scope:string|undefined='attempt:a';
+ w.extensionGoalScope=(g:any)=>g.target==='current'||g.target==='old'?scope:undefined;
+ w.setGoal({add:{text:'原计划',target:'old',plan:[{id:'first',...plan[0]},...plan]}});
+ expect(w.setGoal({milestone:{slot:1,step:'#first',judgment:'已核验'}})).not.toContain('找不到步骤');
+ const revise={slot:1,expectedRevision:1,text:'新计划',reason:'更换场次',target:'current',plan,restartAttempt:true};
+ const get=()=>w.goalTable().list[0],prev=JSON.stringify(get());
+ expect(get().evidenceScope).toBe('attempt:a');
+ for(const invalid of [{},{restartAttempt:'yes'},{evidenceScope:'forged'},{progress:{current:1}},{target:'unknown'},{expectedRevision:7}]){
+   w.setGoal({revise:{...revise,...invalid}});
+   expect(JSON.stringify(get())).toBe(prev);
+ }
+ scope=undefined;
+ w.setGoal({revise});
+ expect(JSON.stringify(get())).toBe(prev);
+ scope='attempt:b';
+ const result=JSON.parse(w.setGoal({revise}));
+ expect(result).toMatchObject({attemptRestarted:true,goalCompleted:false});
+ expect(get()).toMatchObject({evidenceScope:'attempt:b',revision:2,target:'current',progress:null});
+ expect(w.goalTable().list).toHaveLength(1);
+ expect(get().plan.steps[0].evidence).toBeFalsy();
+ expect(JSON.stringify(get().plan)).not.toContain('已核验');
+});

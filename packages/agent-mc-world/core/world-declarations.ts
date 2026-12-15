@@ -441,6 +441,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         revise: {type:'object',additionalProperties:false,required:['slot','expectedRevision','text','plan','reason'],
           description:'Host-authored revision of an existing goal; preserves identity and returns both original and replacement plans and recorded counts. New milestones require fresh evidence. Numeric progress is a host report, not a live world reading or proof of completion.',
           properties:{slot:{type:'integer',minimum:1,maximum:GOAL_SLOTS},expectedRevision:{type:'integer',minimum:1},
+            restartAttempt:{type:'boolean',description:'仅已确认本人新场次时配合 target 和新 plan；不沿用原进度。'},
             text:{type:'string',minLength:1,maxLength:2000},reason:{type:'string',minLength:1,maxLength:2000},plan:GOAL_PLAN_SCHEMA,
             blueprint:{anyOf:[{type:'string'},{type:'null'}]},
             target:{anyOf:[{type:'string'},{type:'null'}]},
@@ -881,7 +882,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'Set item to a material ID, Chinese material name, or exact custom display name to count current carried stock. Use detail:"storage" with item to also locate equipment, open container and historical chest records, or detail:"storage" (optionally with category:"weapon_gear"|"tool"|"consumable"|"material"|"misc"|"special") without item for a structured warehouse overview. '
       + 'To recall a specific chest or look for items mentioned in a question, use detail:"storage" with at:[x,y,z] and/or query. Counts are the last window totals, not trade amounts. '
       + 'Closed virtual backpacks are not included. Chest locations and counts are historical until reopened; they remain available when carried inventory is still syncing. '
-      + 'Use detail:"slots" for both identifiers of each carried stack: inventorySlot for player inventory 0–35, windowSlot for the player window 9–44. Use the field required by the transfer. item optionally filters stacks; freeSlots always covers the entire carried inventory. '
+      + 'Use detail:"slots" for both identifiers of each carried stack: inventorySlot for player inventory 0–35, windowSlot for the player window 9–44. Use the field required by the transfer. item and category filter stacks together; freeSlots always covers the entire carried inventory. '
       + 'Use detail:"equipment" by itself for exact enchantments and durability of worn items and the offhand. '
       + 'Use detail:"changes" for the latest confirmed net change across carried slots, or item alone for a typed current carried quantity. '
       + 'Read game guidebooks and custom books in your synced inventory without opening them: detail:"book" lists books, then pass windowSlot and page (1-based) to read a page. '
@@ -890,7 +891,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     parameters: { type: 'object', properties: {
       item: { type: 'string', description: 'Optional focused stock lookup by material ID, Chinese material name, or exact custom display name.' },
       detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp','equipment'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage gives a categorized warehouse overview or locates a specific item; book lists or reads carried books; equipment expands worn items and the offhand.' },
-      category: { type: 'string', description: 'For detail:storage without item. Filter remembered chests by item category: weapon_gear(武器装备), tool(实用工具), consumable(消耗品), material(耗材建材), misc(杂物), or special(特殊珍贵).' },
+      category: { type: 'string', description: 'For detail:slots or detail:storage without item. Filter by weapon_gear(武器装备), tool(实用工具), consumable(消耗品), material(耗材建材), misc(杂物), or special(特殊珍贵). Slots also accept food(食物) for registry foods including risky items.' },
       at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'For detail:storage. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
       query:{type:'string',maxLength:512,description:'For detail:storage. Find last opened chests by item names in a short question, independently of the carried bag.'},
       camp: {type:'string',maxLength:64,description:'Registered camp name for detail:camp.'},
