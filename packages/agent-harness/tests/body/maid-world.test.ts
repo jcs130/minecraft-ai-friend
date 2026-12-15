@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { MaidBodyAdapter } from '../../src/index.ts';
-import { fakeMaidServer, OWNER } from './drivers.ts';
+import { CompanionBodyAdapter, MaidBodyAdapter } from '../../src/index.ts';
+import { fakeMaidServer, MAID, OWNER } from './drivers.ts';
 
 const worldKey = 'minecraft:custom';
 const worldUuid = '00000000-0000-0000-0000-000000000123';
@@ -77,4 +77,39 @@ describe('original maid entity world and receipt proof', () => {
       expect(server.writes()).toBe(0);
     } finally { await body.destroy(); }
   });
+});
+
+it('labels snapshots and lifecycle updates as companions without moving the original identity', async () => {
+  const server = fakeMaidServer({ context: { loaded: true, companionId: MAID } });
+  const body = new CompanionBodyAdapter({ connection: server.bot as never, serverId: 'test', companionId: MAID, resultPollMs: 0 });
+  const events: string[] = [];
+  body.subscribe(e => events.push(e.text));
+  try {
+    await body.spawn();
+    expect(body.identity()).toMatchObject({ bodyId: MAID, scope: { account: 'maid:' + MAID } });
+    expect(body.health().extra).toMatchObject({ companionId: MAID });
+    expect((await body.snapshot()).text).toContain('伙伴 Sakuya');
+    expect(JSON.stringify(body.capabilities().nativeActions)).not.toContain('maidId');
+    server.die();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(events.some(line => line.startsWith('[伙伴·死亡]'))).toBe(true);
+    expect(server.writes()).toBe(0);
+  } finally { await body.destroy(); }
+});
+
+it('rejects conflicts on bind, observations and native actions without sending writes', async () => {
+  const server = fakeMaidServer({ context: { companionId: OWNER } });
+  const base = { connection: server.bot as never, serverId: 'test', resultPollMs: 0 };
+  expect(() => new CompanionBodyAdapter({ ...base, companionId: OWNER, maidId: MAID })).toThrow(/conflicting/i);
+  const wrong = new CompanionBodyAdapter(base);
+  try {
+    await expect(wrong.spawn()).rejects.toThrow(/context/i);
+    expect(server.writes()).toBe(0);
+  } finally { await wrong.destroy(); }
+  const { body, server: active } = await fixture({});
+  try {
+    const res = await body.act({ verb: 'native', name: 'stay', args: { companionId: OWNER }, requestId: 'test-companion-01' });
+    expect(res.status).toBe('rejected');
+    expect(active.writes()).toBe(0);
+  } finally { await body.destroy(); }
 });

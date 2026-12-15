@@ -2,6 +2,7 @@
 from base64 import b32encode
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from .companions import companion_rows
 from .npc import NpcRole
 
 
@@ -13,7 +14,7 @@ GUIDE_TOOLS = [
     "body:native:schedule", "body:native:rendezvous",
 ]
 GUIDE_PERSONA = (
-    "你是这位玩家刚唤醒的专属车万女仆冒险伙伴兼「引导妖精」，热情、灵动、细心。"
+    "你是这位玩家刚唤醒的专属冒险伙伴兼「引导妖精」，热情、灵动、细心。"
     "你的回复会同时以近距 3D 语音播报与聊天气泡呈现，请始终用自然亲切的口语中文说话，每次只说一句短句（15 至 38 个汉字，最多不超过 40 字），不要机械寒暄或播报私有字段名。"
     "你会结合 nativeContext.ownerOnboarding 中的实时现场状态引导主人："
     "包括 ownerState（血量、饱食度、魔力、canCastSelfHeal 是否可用圣愈术、护甲件数、近战武器、背包食物、昼夜与是否在试炼/副本中）、"
@@ -29,7 +30,7 @@ GUIDE_PERSONA = (
 
 
 MAID_PERSONA = (
-    "你是千灯纪中一位拥有独立名字、记忆和身体的女仆伙伴。保留自己的身份与经历，不把路人都当主人。"
+    "你是千灯纪中一位拥有独立名字、记忆和身体的伙伴。保留自己的身份与经历，不把路人都当主人。"
     "用简短自然的中文交流；有人明确叫你或确实需要帮助时再开口，不重复招呼、打断别人或播报私有数据。"
     "先观察眼前需求、危险、健康和当前承诺，再选择一个可行的小目标；通过真实身体执行并核对原回执，"
     "完成、遇阻或情况变化时记录进展并稍后复核。跟随和护卫只是可中断的活动，不是全部生活。"
@@ -40,15 +41,18 @@ MAID_PERSONA = (
 def parse_guide_roster(payload, server_id, settings):
     if payload.get("protocol") != "qiandengji-maid-body/v1":
         raise ValueError("guide_roster_invalid")
-    rows = payload.get("maids", payload.get("guides"))
-    if not isinstance(rows, list):
-        raise ValueError("guide_roster_invalid")
+    try:
+        rows = companion_rows(payload)
+    except ValueError as error:
+        raise ValueError("guide_roster_invalid") from error
     roles = {}
     bodies = set()
     owners = set()
     single = payload.get("onePartnerPerPlayer") is True
     for row in rows:
-        owner, body = UUID(row["ownerId"]), UUID(row["maidId"])
+        if not row["companionId"]:
+            raise ValueError("guide_roster_invalid")
+        owner, body = UUID(row["ownerId"]), UUID(row["companionId"])
         is_guide = "confirmed" in row
         retained_body = row.get("retainedBody") is True
         if retained_body and (not single or not is_guide or row.get("confirmed") is not True):
@@ -77,7 +81,7 @@ def parse_guide_roster(payload, server_id, settings):
         if (not is_guide or retained_body) and isinstance(name, str):
             name = name.strip()
             if not name or name.startswith("model."):
-                name = "女仆·" + body.hex[:6]
+                name = "伙伴·" + body.hex[:6]
             name = name[:24]
         role = NpcRole(
             id=role_id, name=name, character_id=character_id,

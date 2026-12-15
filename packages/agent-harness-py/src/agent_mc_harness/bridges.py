@@ -1,4 +1,4 @@
-"""Tool bridges: the agent-mc-world MCP surface (``mc_maids``, ``mc_numen``, ``mc_events``) as seen from Python.
+"""Tool bridges: the agent-mc-world MCP surface (``mc_companions``, ``mc_numen``, ``mc_events``) as seen from Python.
 
 A bridge is anything with agent-mc-autonomy's ``MinecraftBridge`` interface: ``open()``, ``close()``, ``tools`` and
 ``call(name, arguments, request_id=...) -> CallToolResult dict``. Two real ones exist:

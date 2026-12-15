@@ -95,7 +95,7 @@ class BodyIdentity(Model):
 
 
 class ActionSupport(Model):
-    native: str  # body's own operation, e.g. `lua numen.move.to`, `mc_maids follow`
+    native: str  # body's own operation, e.g. `lua numen.move.to`, `mc_companions follow`
     async_: bool = Field(default=False, alias="async")
     args: list[str] = Field(default_factory=list)
     notes: str | None = None

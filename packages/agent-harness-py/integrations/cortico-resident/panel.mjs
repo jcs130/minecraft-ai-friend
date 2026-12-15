@@ -14,7 +14,7 @@ export default {panels: {pair: {async mount(ctx) {
     </section>
     <section class="choices" hidden>
       <label>接入方式 <select name="flow"><option value="connect">连接已有角色</option><option value="create">新建角色</option></select></label>
-      <label>身体 <select name="body"><option value="maid">车万女仆</option><option value="numen">Numen</option></select></label>
+      <label>身体 <select name="body"><option value="maid">伙伴</option><option value="numen">Numen</option></select></label>
       <p class="availability"></p>
       <form class="create" hidden>
         <p><label>角色名 <input name="name" maxlength="24" required></label></p>

@@ -62,7 +62,7 @@ def test_untranslated_maid_name_cannot_block_other_partners():
     guide = claim()
     roles = parse_guide_roster({"protocol": "qiandengji-maid-body/v1", "maids": [auto, guide]}, "test", {"model": "fixture"})
     assert len(roles) == 2
-    assert next(r for r in roles.values() if r.body_id == body).name == "女仆·" + body.hex[:6]
+    assert next(r for r in roles.values() if r.body_id == body).name == "伙伴·" + body.hex[:6]
 
 
 def test_existing_partner_keeps_her_body_scope_and_never_inherits_duplicate_guide_memory():

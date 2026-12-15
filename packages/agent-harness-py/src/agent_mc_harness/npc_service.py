@@ -22,6 +22,7 @@ from .body.numen import NumenBody
 from .body.villager import VillagerBody
 from .bridges import NativeMaidBridge, NativeVillagerBridge
 from .companion_adventure import CompanionAdventure
+from .companions import companion_id
 from .guide_roles import GUIDE_PERSONA, parse_guide_roster
 from .journal import ActionJournal
 from .memory.companion import CompanionRecall
@@ -520,17 +521,23 @@ async def serve(path: Path):
                             # Don't submit adopted originals into the old binding; a single
                             # body conflict would also roll back unrelated players' profiles.
                             portal_guides = [row for row in roster.get("guides", []) if row.get("retainedBody") is not True]
-                            posted = await guide_portal.post(portal_endpoint, json={"guides": portal_guides})
+                            # The existing portal accepts only its original v1 fields. Do not mutate the roster.
+                            portal_rows = [{**{k: v for k, v in row.items() if k != "companionId"}, "maidId": companion_id(row)}
+                                           for row in portal_guides]
+                            posted = await guide_portal.post(portal_endpoint, json={"guides": portal_rows})
                             posted.raise_for_status()
-                            wanted = {row["maidId"]:row for row in posted.json()["profiles"]}
+                            wanted = {companion_id(profile): profile for profile in posted.json()["profiles"]}
                             for row in portal_guides:
-                                profile = wanted.get(row["maidId"])
+                                body_id = companion_id(row)
+                                if not body_id:
+                                    continue
+                                profile = wanted.get(body_id)
                                 if not profile or profile["ownerId"] != row["ownerId"]:
                                     continue
                                 revision = profile["revision"]
                                 if revision > row.get("profileRevision", 0):
                                     applied = await guide_client.post(guide_endpoint, json={
-                                        "operation":"guide_profile","ownerId":row["ownerId"],"maidId":row["maidId"],
+                                        "operation":"guide_profile","ownerId":row["ownerId"],"maidId":body_id,
                                         "profileRevision":revision,"name":profile["name"],
                                     })
                                     applied.raise_for_status()
@@ -539,7 +546,7 @@ async def serve(path: Path):
                                     row["name"] = profile["name"]
                                 elif revision < row.get("profileRevision", 0):
                                     continue
-                                profiles[row["maidId"]] = profile["persona"]
+                                profiles[body_id] = profile["persona"]
                             online = parse_guide_roster(roster, settings["serverId"], guide_config)
                         except (httpx.HTTPError, ValueError, KeyError, TypeError) as failure:
                             status["guidePortal"] = {"state":"unavailable","reason":type(failure).__name__}

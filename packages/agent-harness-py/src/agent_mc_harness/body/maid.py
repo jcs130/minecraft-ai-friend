@@ -1,11 +1,10 @@
 """Touhou Little Maid (qiandengji-maids/v1) adapter.
 
-The owner-connection transport drives the maid through its OWNER's authenticated connection. From Python
-that connection is an agent-mc-world runtime whose host registered touhou-maids ``MAID_TOOL`` (``mc_maids``,
-agent/maid-port.mjs) as an extra tool; we reach it with an agent-mc-autonomy ``MinecraftBridge`` (or the numen-hosting
+The owner-connection transport drives a companion through its owner's authenticated connection. From Python
+that connection is an agent-mc-world runtime advertising ``mc_companions`` (legacy v1: ``mc_maids``); we reach it with an agent-mc-autonomy ``MinecraftBridge`` (or the numen-hosting
 core RPC). Everything protocol-specific stays in maid-port: command building/validation (``maidCommand``), transport
 negotiation (plugin message vs. rate-limited ``/qdmaid``), reply matching, pacing and the 8-pending limit. This adapter
-only maps unified verbs to ``mc_maids`` actions, keeps requestIds, reconciles with ``receipt`` and turns
+only maps unified verbs to companion actions, keeps requestIds, reconciles with ``receipt`` and turns
 ``inbox``/``context``/lifecycle envelopes into body events. The action list and schema are read from the live tool,
 not copied.
 
@@ -36,6 +35,7 @@ from ..bridges import (
     json_text,
     maid_read_only,
 )
+from ..companions import COMPANION_TOOLS, LEGACY_TOOL, companion_id, companion_rows, owner_reply, tool_arguments
 from ..models import (
     ActionReceipt,
     ActionStatus,
@@ -57,12 +57,12 @@ from .numen import classify_envelope
 
 UUID = re.compile(r"^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 READS = MAID_READS
-# unified verb -> (mc_maids action, argument names passed through, async?)
+# unified verb -> (companion action, argument names passed through, async?)
 VERBS: dict[str, tuple[str, tuple[str, ...], bool]] = {
     "move": ("walk", ("x", "y", "z"), True),
     "follow": ("follow", (), False), "stay": ("stay", (), False), "sit": ("sit", (), False), "recall": ("recall", (), True),
     "chat": ("speak", ("text",), False), "equip": ("equip", ("slot", "hand"), False),
-    "transfer": ("transfer", ("direction", "slot", "count", "playerSlot"), False),
+    "transfer": ("transfer", ("direction", "slot", "count", "playerSlot", "playerWindowSlot"), False),
     "craft": ("make", ("workshopId", "recipeId", "quantity", "inventory"), True), "cast": ("cast", ("spellId",), True),
     "pickup": ("pickup", ("enabled",), False), "observe": ("context", (), False), "inventory": ("inventory", (), False),
     "stop": ("stay", (), False),
@@ -78,7 +78,7 @@ DIRECT_CAST_REFUSALS = frozenset({
 
 def native_argument_schema(schema: dict[str, Any], action: str) -> dict[str, Any]:
     """Expose only this action's arguments; identity and request routing belong to the host."""
-    routing = {"action", "maidId", "requestId"}
+    routing = {"action", "companionId", "maidId", "requestId", "ownerId"}
     props = schema.get("properties", {})
     branch = next((row for row in schema.get("oneOf", [])
                    if row.get("properties", {}).get("action", {}).get("const") == action), None)
@@ -177,14 +177,19 @@ def legacy_cast_outcome(receipt: Any, *, owner: str, maid: str | None, request: 
 class MaidBody(BaseBody):
     kind = "maid"
 
-    def __init__(self, bridge: ToolBridge, *, scope: Scope, owner_id: str, maid_id: str | None = None, server_id: str | None = None,
+    def __init__(self, bridge: ToolBridge, *, scope: Scope, owner_id: str, companion_id: str | None = None,
+                 maid_id: str | None = None, server_id: str | None = None,
                  world_key: str | None = None, open_bridge: bool = True, poll_seconds: float | None = None, result_poll_seconds: float = 3.0,
                  context_poll_seconds: float = 10.0) -> None:
         super().__init__()
         if not UUID.match(owner_id):
             raise ValueError("owner_id must be the owner's UUID")
-        if maid_id is not None and not UUID.match(maid_id):
-            raise ValueError("maid_id must be the original maid UUID")
+        if companion_id is not None:
+            if maid_id is not None and companion_id.lower() != maid_id.lower():
+                raise ValueError("companion_identity_conflict")
+            maid_id = companion_id
+        if maid_id is not None and not UUID.fullmatch(maid_id):
+            raise ValueError("companion_id must be the original body UUID")
         self.bridge, self.scope, self.owner_id = bridge, scope, owner_id.lower()
         self.maid_id = maid_id.lower() if maid_id else None
         self._native = isinstance(bridge, NativeMaidBridge)
@@ -198,6 +203,7 @@ class MaidBody(BaseBody):
         self.last_inbox_delay_ms: float | None = None
         self.cursor = EventCursor(bridge)
         self._identity: BodyIdentity | None = None
+        self._tool_name = LEGACY_TOOL
         self._schema: dict[str, Any] = {}
         self._actions: list[str] = []
         self._tasks: list[asyncio.Task[None]] = []
@@ -211,6 +217,10 @@ class MaidBody(BaseBody):
         self._inputs: OrderedDict[str, BodyAction] = OrderedDict()
 
     # ---- discovery --------------------------------------------------------------------------------
+    @property
+    def companion_id(self) -> str | None:
+        return self.maid_id
+
     def identity(self) -> BodyIdentity | None:
         return self._identity
 
@@ -223,7 +233,7 @@ class MaidBody(BaseBody):
                     args = (*args, "dimension")
                     if "release_rendezvous" in actions:
                         args = (*args, "targetUuid")
-                acts[verb] = ActionSupport(native=f"mc_maids {native}", args=list(args), async_=is_async,
+                acts[verb] = ActionSupport(native=f"mc_companions {native}", args=list(args), async_=is_async,
                                            notes="mode setting, not arrival/completion" if verb in ("follow", "stay", "sit") else None)
         props = self._schema.get("properties", {})
         native_actions = [NativeAction(name=a, read_only=a in READS and (a != "brain" or "choice" not in props),
@@ -234,12 +244,12 @@ class MaidBody(BaseBody):
         elif "inbox" in actions:
             events.append("dialogue")
         return Capabilities(
-            kind="maid", transport=self.bridge.transport if isinstance(self.bridge, NativeMaidBridge) else "mc_maids (maid-port via owner connection)",
+            kind="maid", transport=self.bridge.transport if isinstance(self.bridge, NativeMaidBridge) else "companion (owner connection)",
             actions=acts, native_actions=native_actions,
             events=events,
             snapshot=["life_state", "dimension", "position", "health", "inventory", "text"],
             lifecycle=LifecycleCaps(spawn="bind-existing", reconnect=True, destroy="detach"), perception="poll",
-            safety=SafetyCaps(native_guards=["server controller generation" if self._native else "maid-port pacing and max 8 pending", "TLM ownership",
+            safety=SafetyCaps(native_guards=["server controller generation" if self._native else "companion request pacing and max 8 pending", "TLM ownership",
                                              "no automatic retry or recreate", "owner-only shared inference"]),
             limits=["movement only through advertised native actions; tasks use the original native AI",
                     "stop = stay", "craft only via workshop make (after the workshop handshake)",
@@ -249,7 +259,11 @@ class MaidBody(BaseBody):
     # ---- tool calls -------------------------------------------------------------------------------
     async def _maids(self, args: dict[str, Any], request_id: str | None = None) -> tuple[Any, dict[str, Any]]:
         try:
-            result = await self.bridge.call("mc_maids", args, request_id=request_id)
+            try:
+                routed = tool_arguments(args, self._tool_name in COMPANION_TOOLS)
+            except ValueError as exc:
+                raise ArgumentError(str(exc)) from exc
+            result = await self.bridge.call(self._tool_name, routed, request_id=request_id)
         except ControlChanged:
             self._set_state("error", "server control changed; explicit handoff required")
             raise
@@ -263,7 +277,23 @@ class MaidBody(BaseBody):
             except ValueError:
                 reply = None
         else:
-            reply = json_text(result)
+            reply = owner_reply(result, args, self.maid_id, self.owner_id)
+            if reply is None:
+                reply = json_text(result)
+        if isinstance(reply, dict) and reply.get("ok") is True:
+            data = reply.get("data")
+            if not isinstance(data, dict):
+                data = {}
+            try:
+                same_body = companion_id(data, self.maid_id) == self.maid_id
+            except ValueError:
+                same_body = False
+            if (not same_body or str(data.get("ownerId", self.owner_id)).lower() != self.owner_id
+                    or str(reply.get("recipientUuid", self.owner_id)).lower() != self.owner_id
+                    or reply.get("action", args["action"]) != args["action"]
+                    or (request_id and (reply.get("operationId", request_id) != request_id
+                                        or data.get("operationId", request_id) != request_id))):
+                reply = {"ok": False, "status": "unknown", "reason": "companion_reply_identity_mismatch"}
         if reply is None:
             reply = {"ok": False, "status": "unknown", "reason": "unstructured_reply_query_original_request"}
         if args["action"] == "inventory" and isinstance(reply, dict):
@@ -273,7 +303,7 @@ class MaidBody(BaseBody):
                 reply = {key: value for key, value in reply.items() if key != "data"}
             elif (reply_status(reply, bool(result.get("isError"))) != "completed"
                   or reply.get("action", "inventory") != "inventory"
-                  or not isinstance(data, dict) or str(data.get("maidId", "")).lower() != self.maid_id
+                  or not isinstance(data, dict) or companion_id(data) != self.maid_id
                   or str(data.get("ownerId", self.owner_id)).lower() != self.owner_id
                   or not isinstance(data.get("slots"), list)):
                 reply = {"ok": False, "status": "failed", "reason": "inventory_observation_unconfirmed"}
@@ -287,23 +317,30 @@ class MaidBody(BaseBody):
         try:
             if self.open_bridge and not self.bridge.tools:
                 await self.bridge.open()
-            tool = next((t for t in self.bridge.tools if t.get("name") == "mc_maids"), None)
+            # Choose on bind, never by retrying a write with the other name.
+            tools = {t.get("name"): t for t in self.bridge.tools}
+            tool = next((tools[name] for name in (*COMPANION_TOOLS, LEGACY_TOOL) if name in tools), None)
             if tool is None:
-                raise RuntimeError("transport does not expose mc_maids; check the configured server or owner bridge")
+                raise RuntimeError("transport does not expose mc_companions; check the configured server or owner bridge")
+            self._tool_name = tool["name"]
             self._schema = tool.get("inputSchema") or tool.get("parameters") or {}
             self._actions = list(self._schema.get("properties", {}).get("action", {}).get("enum", []))
-            listed, _ = await self._maids({"action": "list"})
-            maids = [m for m in ((listed.get("data") or {}).get("maids") or []) if isinstance(m, dict)] if isinstance(listed, dict) else []
-            ids = [str(m.get("maidId") or m.get("id") or "").lower() for m in maids]
+            listed, outcome = await self._maids({"action": "list"})
+            if outcome.get("isError") or not isinstance(listed, dict) or listed.get("ok") is not True or not isinstance(listed.get("data"), dict):
+                raise RuntimeError("owned companion list unavailable")
+            rows = companion_rows(listed["data"], legacy_id=self._tool_name == LEGACY_TOOL)
+            ids = [str(m.get("companionId") or "").lower() for m in rows]
+            if any(not UUID.fullmatch(uid) for uid in ids) or len(ids) != len(set(ids)):
+                raise RuntimeError("invalid owned companion identity")
             if self.maid_id is None:
                 if len(ids) != 1:
-                    raise RuntimeError(f"bind needs exactly one owned maid or an explicit maid_id (found {len(ids)}); never creating one")
+                    raise RuntimeError(f"bind needs exactly one owned companion or an explicit body UUID (found {len(ids)}); never creating one")
                 self.maid_id = ids[0]
-            elif (ids or self._native) and self.maid_id not in ids:
-                raise RuntimeError("configured maid is not owned by this connection")
-            entry = next((m for m in maids if str(m.get("maidId") or m.get("id") or "").lower() == self.maid_id), {})
+            elif self.maid_id not in ids:
+                raise RuntimeError("configured companion is not owned by this connection")
+            entry = rows[ids.index(self.maid_id)]
             if entry.get("ownerId", self.owner_id) != self.owner_id:
-                raise RuntimeError("listed maid owner does not match configured identity")
+                raise RuntimeError("listed companion owner does not match configured identity")
             await self._read_context(emit=False)
             if "workshop" in self._actions:
                 try:
@@ -326,7 +363,7 @@ class MaidBody(BaseBody):
         self._identity = BodyIdentity(kind="maid", body_id=self.maid_id, name=entry.get("name"), owner_id=self.owner_id,
                                       world=WorldRef(server_id=self.server_id, world_key=self.world_key, dimension=self._context.get("dimension")),
                                       scope=self.scope, generation=self.bridge.generation if isinstance(self.bridge, NativeMaidBridge) else f"bind-{self._generation}")
-        self._set_state("dead" if self._life == "dead" else "ready", "maid bound (existing entity)")
+        self._set_state("dead" if self._life == "dead" else "ready", "companion bound (existing entity)")
         self._tasks = []
         if self.poll_seconds > 0:
             self._tasks.append(asyncio.create_task(self._loop(self.poll_seconds, self.poll_once), name="maid-events"))
@@ -352,7 +389,7 @@ class MaidBody(BaseBody):
             else:
                 with contextlib.suppress(Exception):
                     await self.bridge.close()
-        self._set_state("destroyed", "detached; the maid keeps its native AI and data")
+        self._set_state("destroyed", "detached; the companion keeps its native AI and data")
 
     async def _halt_tasks(self) -> None:
         tasks, self._tasks = self._tasks, []
@@ -410,8 +447,9 @@ class MaidBody(BaseBody):
         if action.verb == "native":
             name = str(action.name)
             args = {**action.args, "action": name}
-            if "maidId" in args and args["maidId"] != self.maid_id:
-                raise ArgumentError("action maidId must match the bound original body")
+            for key in ("companionId", "maidId"):
+                if key in args and args.pop(key) != self.maid_id:
+                    raise ArgumentError("action companionId must match the bound original body")
             if "ownerId" in args and args["ownerId"] != self.owner_id:
                 raise ArgumentError("action ownerId must match the bound owner")
             if {"controllerId", "generation", "operation"}.intersection(args):
@@ -432,7 +470,7 @@ class MaidBody(BaseBody):
             if action.verb == "chat":
                 text = obj(action.args, "text", str)
                 if not 1 <= len(text) <= 140:
-                    raise ArgumentError("text must be 1..140 characters (maid speak limit)")
+                    raise ArgumentError("text must be 1..140 characters (companion speech limit)")
             if action.verb == "cast":
                 obj(action.args, "spellId", str)
             if action.verb == "move":
@@ -456,7 +494,7 @@ class MaidBody(BaseBody):
         if args["action"] == "make":
             inventory = args.setdefault("inventory", "chest")
             if inventory not in ("chest", "backpack"):
-                raise ArgumentError("inventory must be 'chest' (workshop supply chest) or 'backpack' (maid backpack)")
+                raise ArgumentError("inventory must be 'chest' (workshop supply chest) or 'backpack' (companion backpack)")
         write = not maid_read_only(args)
         if write:
             args["requestId"] = request_id
@@ -510,7 +548,7 @@ class MaidBody(BaseBody):
 
     async def stop(self, reason: str | None = None) -> ActionReceipt:
         if "stop" not in self.capabilities().actions:
-            return self.receipt("stop_unsupported", "stop", "unsupported", "mc_maids has no stay action")
+            return self.receipt("stop_unsupported", "stop", "unsupported", "companion has no stay action")
         return await self.act(BodyAction(verb="stop", request_id=new_request_id("stop")))
 
     async def result(self, request_id: str) -> ActionReceipt:
@@ -576,15 +614,15 @@ class MaidBody(BaseBody):
     async def _read_context(self, emit: bool = True) -> None:
         if not self.maid_id:
             return
-        reply, _ = await self._maids({"action": "context", "maidId": self.maid_id})
-        if isinstance(reply, dict) and reply.get("ok"):
+        reply, outcome = await self._maids({"action": "context", "maidId": self.maid_id})
+        if not outcome.get("isError") and isinstance(reply, dict) and reply.get("ok"):
             data = reply.get("data") or {}
             if data.get("maidId", self.maid_id) != self.maid_id or data.get("ownerId", self.owner_id) != self.owner_id:
                 raise RuntimeError("context_identity_mismatch")
             self._apply_context(data, emit=emit)
-        elif self._native:
+        elif self._native or self._tool_name in COMPANION_TOOLS or (isinstance(reply, dict) and reply.get("reason") == "companion_reply_identity_mismatch"):
             self._apply_context({"lifeState": "unknown"}, emit=emit)
-            raise RuntimeError("maid_context_unavailable")
+            raise RuntimeError("companion_context_unavailable")
 
     def _apply_context(self, data: dict[str, Any], emit: bool) -> None:
         previous = dict(self._context)
@@ -599,9 +637,9 @@ class MaidBody(BaseBody):
             new_life = "unloaded" if life == "unloaded_or_unavailable" else "unknown"
         if emit and new_life != self._life:
             if new_life == "dead":
-                self.emit("death", "maid died", data={"death": data.get("death")})
+                self.emit("death", "companion died", data={"death": data.get("death")})
             elif self._life == "dead" and new_life == "alive":
-                self.emit("respawn", "maid alive again", data={"recovery": data.get("recovery")})
+                self.emit("respawn", "companion alive again", data={"recovery": data.get("recovery")})
         if emit and previous.get("dimension") and previous.get("dimension") != self._context["dimension"]:
             self.emit("dimension", f"dimension {self._context['dimension']}", data={"dimension": self._context["dimension"]})
         self._life = new_life
@@ -623,7 +661,7 @@ class MaidBody(BaseBody):
         return BodySnapshot(life_state=self._life, position=position, dimension=self._context.get("dimension"),
                             health=_number(raw.get("health")), max_health=_number(raw.get("maxHealth")),
                             inventory=(inv or {}).get("data") if isinstance(inv, dict) else None,
-                            text=f"maid {self.maid_id} lifeState={self._context.get('lifeState')}", raw=self._context.get("raw"))
+                            text=f"companion {self.maid_id} lifeState={self._context.get('lifeState')}", raw=self._context.get("raw"))
 
     def _fresh(self, key: str) -> bool:
         if key in self._seen:
@@ -720,7 +758,11 @@ class MaidBody(BaseBody):
         if str(envelope.get("recipientUuid", "")).lower() != self.owner_id:
             return False
         data = envelope.get("data") or {}
-        if self.maid_id and str(data.get("maidId", self.maid_id)).lower() != self.maid_id:
+        try:
+            if (not isinstance(data, dict) or not self.maid_id or companion_id(data) != self.maid_id
+                    or str(data.get("ownerId", self.owner_id)).lower() != self.owner_id):
+                return False
+        except ValueError:
             return False
         action, key = envelope.get("action"), str(data.get("eventId") or envelope.get("requestId"))
         if not self._fresh(f"{action}:{key}"):
@@ -729,7 +771,7 @@ class MaidBody(BaseBody):
             self.emit("dialogue", str(data.get("text") or "")[:1000], severity=2, data={k: data.get(k) for k in ("eventId", "sessionKey", "speaker")}, raw=envelope)
         elif action == "lifecycle":
             dead = bool(data.get("death")) and not data.get("recovery")
-            self.emit("death" if dead else "respawn", "maid death" if dead else "maid recovered", data={"eventId": data.get("eventId")}, raw=envelope)
+            self.emit("death" if dead else "respawn", "companion death" if dead else "companion recovered", data={"eventId": data.get("eventId")}, raw=envelope)
             self._life = "dead" if dead else "alive"
             self._state = "dead" if dead and self._state == "ready" else ("ready" if not dead and self._state == "dead" else self._state)
         elif action == "chat-result":
@@ -743,9 +785,13 @@ class MaidBody(BaseBody):
 
     def health(self):
         h = super().health()
-        h.extra = {"maidId": self.maid_id, "lifeState": self._life, "workshop": self.workshop,
+        h.extra = {"companionId": self.maid_id, "lifeState": self._life, "workshop": self.workshop,
                    "inboxPollSeconds": self.poll_seconds, "lastInboxDelayMs": self.last_inbox_delay_ms}
         return h
+
+
+# Preferred SDK name. The legacy class and its memory partition remain valid.
+CompanionBody = MaidBody
 
 
 def _number(value: Any) -> float | None:
