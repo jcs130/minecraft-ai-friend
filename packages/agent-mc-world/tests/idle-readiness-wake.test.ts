@@ -179,3 +179,20 @@ it('permits one fresh recovery on repeated refusals after exhausting ordinary cu
   expect(sample(230_050)).toBeNull();
   expect(sample(230_051,true)).toBeNull();
 });
+
+it('uses only live hunger evidence in idle guidance, retaining the goal without replaying an unsafe route', () => {
+  const idleWork = { sampledAtMs: 2_000, goal: { slot: 2, revision: 7, text: '爬山', next: '照旧登顶', completed: 1, total: 3 },
+    meal: { food: 0, candidates: 0, paused: 3 } };
+  const line = describeIdleWork(currentIdleWork({ idleWork }, 3_000)).join(' ');
+  expect(line).toContain('候选 0 件，另有 3 件暂停尝试');
+  expect(line).toContain('mc_options {"intent":"food"}');
+  expect(line).toContain('#2 v7（1/3）');
+  expect(line).not.toContain('照旧登顶');
+  expect(describeIdleWork(currentIdleWork({ idleWork }, 12_001))).toEqual([]);
+  const render = (patch: object) => describeIdleWork({ ...idleWork, meal: { ...idleWork.meal, ...patch } }).join(' ');
+  expect(render({ pending: true })).toContain('勿重发');
+  expect(render({ pending: true })).not.toContain('mc_options');
+  expect(render({ candidates: 1 })).toContain('核对口粮');
+  expect(render({ food: 9 })).toContain('照旧登顶');
+  expect(render({ food: -1 })).toContain('照旧登顶');
+});

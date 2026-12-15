@@ -5,6 +5,8 @@ const nonProgressSkills = new Set(['observe', 'probe', 'check', 'look', 'menu_cl
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
   sampledAtMs: number;
+  /** Same fresh, optional signal as request readiness. Never authorizes consumption. */
+  meal?: NonNullable<WorldRequestFacts['readiness']>['meal'];
   /** An agent-pinned historical intention, never a proof of progress. */
   intention?: { id: string; revision: number; summary: string };
   /** Freshly sampled native idle state. Not authorization to continue a one-shot task. */
@@ -73,6 +75,17 @@ export function currentIdleWork(facts: WorldRequestFacts | Pick<WorldRequestFact
 
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const lines: string[] = [];
+  const meal = work?.meal;
+  if (meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
+    && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    // A stale route is a bad wake-up instruction when survival is at risk. Keep its identity, not the old directions.
+    const goal = work?.goal;
+    const keep = goal ? `原目标 #${goal.slot} v${goal.revision}（${goal.completed}/${goal.total}）保留待核。` : '';
+    const action = meal.pending ? '进食待确认，勿重发。'
+      : meal.candidates > 0 ? '核对口粮后尝试补给，以实际饱食变化为准。'
+      : '用 mc_options {"intent":"food"} 比较可行补给，已查过就先做安全的一步并核实结果。';
+    return [`饥饿 ${meal.food}/20，常规口粮候选 ${meal.candidates} 件${meal.paused ? '，另有 ' + meal.paused + ' 件暂停尝试' : ''}。${action}${keep}仍须遵守授权、暂停和等待条件。`];
+  }
   if (work?.intention && !work.goal) {
     lines.push('上次自己留下的计划（历史记录，先核对现况与原单，再决定续做、调整或归档）：' + work.intention.summary);
   }

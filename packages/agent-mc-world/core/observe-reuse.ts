@@ -171,7 +171,7 @@ export function buildObserveHistoryEntry(input: {
     coverageKey: JSON.stringify([coverage?.unloadedCount ?? null, coverage?.omittedDetailCount ?? null,
       coverage?.remainingCount === undefined ? null : coverage.remainingCount > 0]),
     materials: materialsMapFromSummary(summary),
-    openExitsKey: JSON.stringify(Array.isArray(summary.openExits) ? [...summary.openExits].sort() : []),
+    openExitsKey: JSON.stringify([Array.isArray(summary.openExits) ? [...summary.openExits].sort() : [], summary.nearFeet ?? null]),
   };
 }
 

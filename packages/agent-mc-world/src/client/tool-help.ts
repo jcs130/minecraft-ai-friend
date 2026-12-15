@@ -143,7 +143,16 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
     const prefix=tools.find(t=>t.name.endsWith('_script'))?.name.slice(0,-7) ?? tools.find(t=>t.name.endsWith('_bag'))?.name.slice(0,-4);
     const alias=prefix ? mineflayerCallHelp(args.name,prefix) : undefined;
     const tool = tools.find(tool => tool.name === (alias?.canonicalTool ?? args.name));
-    if (!tool) throw new Error(`Unknown Minecraft tool ${args.name}; omit name for the actual catalogue`);
+    if (!tool) {
+      // Correct a pluralization typo using only this reader's current tools.
+      // Never substitute the suggested call or enumerate a hidden catalogue.
+      const name = args.name;
+      const similar = tools.filter(t => t.name === name + 's' || name === t.name + 's');
+      const suggestion = similar.length === 1 ? {name:similar[0].name} : undefined;
+      return {failed:true, data:{status:'invalid_arguments',code:'invalid_tool_name',executed:false},
+        text:JSON.stringify({protocol, error:`Unknown Minecraft tool ${name.slice(0,96)}; omit name for the actual catalogue`,
+          ...(suggestion ? {suggestedHelp:suggestion} : {}), executed:false})};
+    }
     const path = args.path as string ?? '';
     const node = schemaAt(exactParameters(tool.parameters), path);
     const identity = { protocol, name: tool.name, path };

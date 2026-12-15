@@ -14,7 +14,11 @@ export type ActionFeedback = {
   sameShapeCount?: number;
 };
 export type ActionGate = { tool: string; until?: number; busy?: true };
-export type ActionReadiness = { at: number; gates: ActionGate[] };
+export type ActionReadiness = {
+  at: number;
+  gates: ActionGate[];
+  meal?: { food: number; candidates: number; paused: number; pending?: boolean };
+};
 
 function field(value: unknown, key: string): unknown {
   return value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined;
@@ -129,15 +133,28 @@ export function actionStateText(
   const busy = running ? '#' + running.id + ' ' + skill + where + ' ' + seconds(running.taskElapsedMs + now - q!.observedAt)
     : q?.hold ? 'held' : q ? 'none' : '?';
   const lines = ['[STATE] busy_task=' + busy + (q?.waiting.length ? ' +' + q.waiting.length : '')];
+  const meal = ready?.meal;
+  const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
+    && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0);
   const gates: string[] = [];
   for (const gate of ready?.gates ?? []) {
     if (!/^[a-z_]{1,16}(?::[a-z0-9_.-]{1,20})?$/.test(gate.tool)) continue;
     const left = (gate.until ?? 0) - now;
     if (!gate.busy && left <= 0) continue;
     const label = prefix + '_' + gate.tool + '(' + (gate.busy ? 'busy' : seconds(left)) + ')';
-    if (gates.join(',').length + label.length < 80) gates.push(label);
+    if (gates.join(',').length + label.length < (urgent ? 55 : 75)) gates.push(label);
     if (gates.length === 3) break;
   }
-  if (gates.length) lines.push('cooldown: ' + gates.join(','));
+  if (gates.length) {
+    lines.push('cooldown: ' + gates.join(','));
+  }
+  if (urgent) {
+    const units = (v: number) => v > 999 ? '999+' : v;
+    const advice = meal.pending ? '进食待核' : meal.candidates ? '先核对口粮' : '先找补给 ' + prefix + '_options food';
+    lines.push('饥饿' + meal.food + '/20 常规候选' + units(meal.candidates)
+      + (meal.paused ? ' 暂停' + units(meal.paused) : '') + ' ' + advice);
+  } else if (gates.some(label => label.startsWith(prefix + '_cast:'))) {
+    lines.push('技能冷却中，勿重发。');
+  }
   return lines.join('\n');
 }
