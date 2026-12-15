@@ -57,8 +57,25 @@ def verify_archives():
                 actors = (ROOT / "society/src/main/resources/people.yml").read_text("utf8")
                 keys = set(re.findall(r'^  - "([a-z0-9]+)\|', actors, re.M))
                 textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys}
-                require(names == textures | {"pack.mcmeta"} and len({z.read(k) for k in textures}) == 34,
-                        "expected 34 different resident textures")
+                art_root = "assets/qideng/textures/folio/"
+                plates = keys | {"linxi","suli","vera","mia","barton","allen","west","east"}
+                plates |= {f"tab{i}" for i in range(9)}
+                folio = {art_root + k + ".png" for k in plates}
+                font = "assets/qideng/font/folio.json"
+                require(names == textures | folio | {"pack.mcmeta", font} and
+                        len({z.read(k) for k in textures}) == 34, "unexpected resident pack files")
+                providers = json.loads(z.read(font))["providers"]
+                bitmaps = providers[:-1]
+                require(len(bitmaps) == len(folio) == 51 and providers[-1]["type"] == "space" and
+                        len({p["chars"][0] for p in bitmaps}) == 51 and
+                        all(p["type"] == "bitmap" and p["file"].startswith("qideng:folio/") for p in bitmaps) and
+                        {p["file"].replace("qideng:", "assets/qideng/textures/") for p in bitmaps} == folio,
+                        "expected one distinct glyph per folio sprite")
+                faces = {k:z.read(art_root+k+".png") for k in plates
+                         if not k.startswith("tab") and k not in ("west","east")}
+                require(len(set(faces.values())) == 40 and all(
+                    data == (ROOT / "society/portraits" / (k+".png")).read_bytes()
+                    for k,data in faces.items()), "expected the 40 original illustrations")
             if name.startswith("qideng-lookbook-"):
                 require(names=={"qideng-lookbook.html","LICENSE"},"unexpected guide files")
                 page=z.read("qideng-lookbook.html").decode("utf8")
