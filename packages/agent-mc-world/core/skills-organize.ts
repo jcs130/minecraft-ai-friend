@@ -100,8 +100,14 @@ async function performMove(bot: Bot, win: Window, move: OrganizationMove, ctx: S
         || organizationSlotState(cells(win)[move.to]) !== move.destination)
         throw new SkillBlocked('派发前源槽或目标槽已变化，整理点击未发送');
     });
-    if (win.selectedItem) owned = organizationSlotState(win.selectedItem);
+    if (organizationSlotState(win.selectedItem) !== move.source || cells(win)[move.from])
+      throw new SkillBlocked('取起后源槽或光标已变化，保留现场；目标槽未点击');
+    owned = move.source;
     checkAbort(ctx); sameWindow(bot, win);
+    // The server may have changed a different slot while acknowledging
+    // the pickup. Do not even start its local prediction in that case.
+    if (organizationSlotState(cells(win)[move.to]) !== move.destination)
+      throw new SkillBlocked('取起后目标槽已变化，停止本次交换；目标槽未点击');
     await clickInventoryConfirmed(bot, move.to, 0, 0, win, () => {
       sameWindow(bot, win, false); checkAbort(ctx);
       if (organizationSlotState(win.selectedItem) !== organizationSlotState(carried)

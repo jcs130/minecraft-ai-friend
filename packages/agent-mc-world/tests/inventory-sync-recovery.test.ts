@@ -758,3 +758,109 @@ it('defers closeStrayWindow while a container click is pending and closes once s
     await world.stop();
   }
 });
+
+describe('a local destination veto immediately after a confirmed pickup',()=>{
+  async function picked(version='1.21.1'){
+    const r=rig(version);
+    r.full(0,46,{22:r.raw('oak_log',8),10:r.raw('dirt',5)});
+    const first=clickInventoryConfirmed(r.bot,22,0,0,r.bot.inventory);
+    r.full(0,46,{10:r.raw('dirt',5)},r.raw('oak_log',8));
+    await first;
+    expect(r.bot.inventory.selectedItem?.count).toBe(8);
+    return r;
+  }
+  const veto=()=>{throw new Error('destination changed locally')};
+  it.each(['1.20.6','1.21.1','1.21.11'])('restores only the locally predicted click on %s, without waiting for another frame',async version=>{
+    const r=await picked(version);
+    await expect(clickInventoryConfirmed(r.bot,10,0,0,r.bot.inventory,veto)).rejects.toThrow('destination changed');
+    expect(r.write.mock.calls.map(([,p])=>p.slot)).toEqual([22]);
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+    expect(r.bot.inventory.selectedItem).toMatchObject({name:'oak_log',count:8});
+    expect(r.bot.inventory.slots[10]).toMatchObject({name:'dirt',count:5});
+    expect(r.bot.inventory.slots[22]).toBeNull();
+    const cleanup=clickInventoryConfirmed(r.bot,22,0,0,r.bot.inventory);
+    expect(inventoryClickState(r.bot).phase).toBe('pending');
+    r.full(0,46,{22:r.raw('oak_log',8),10:r.raw('dirt',5)});
+    await cleanup;
+    expect(r.bot.inventory.selectedItem).toBeNull();
+    expect(r.write.mock.calls.map(([,p])=>p.slot)).toEqual([22,22]);
+  });
+
+  it('does not trust an older pickup when the server or the client view has since changed',async()=>{
+    for(const change of ['slot','local','packetDuringVeto','window'] as const){
+      const r=await picked();
+      if(change==='slot')r.slot(0,11,r.raw('stone',2));
+      if(change==='local')r.bot.inventory.slots[10]!.count=4;
+      if(change==='window')r.open();
+      const op=clickInventoryConfirmed(r.bot,10,0,0,undefined,()=>{
+        if(change==='packetDuringVeto')r.slot(0,10,r.raw('dirt',7));
+        veto();
+      });
+      await expect(op).rejects.toThrow();
+      expect(r.write.mock.calls.filter(([k])=>k==='window_click')).toHaveLength(1);
+      expect(inventoryClickState(r.bot).phase).toBe('quarantined');
+      if(change!=='window'){
+        r.full(0,46,{10:r.raw('dirt',6)},r.raw('oak_log',8));
+        expect(inventoryClickState(r.bot).phase).toBe('ready');
+        expect(r.bot.inventory.slots[10]?.count).toBe(6);
+      }
+    }
+  });
+
+  it.each(['changed-at-ack','veto-on-prediction'])('stops sorting and returns only its confirmed cursor on %s',async mode=>{
+    const r=rig('1.21.1'), w=r.bot.inventory;
+    r.full(0,46,{22:r.raw('oak_log',8)});
+    const accept=(w as any).acceptClick.bind(w);
+    (w as any).acceptClick=(click:any,...args:any[])=>{
+      const touched=accept(click,...args);
+      // Reproduce a destination prediction that differs from the approved move.
+      if(mode==='veto-on-prediction'&&click.slot===9&&w.slots[9])w.slots[9]!.count=1;
+      return touched;
+    };
+    const remaining:Record<number,unknown>=mode==='changed-at-ack'?{9:r.raw('dirt',2)}:{};
+    let writes=0;
+    r.write.mockImplementation((name,pkt)=>{
+      if(name!=='window_click')return;
+      writes++;
+      if(pkt.slot!==22||writes>2)throw Error('unapproved destination or replay');
+      const pickup=writes===1;
+      queueMicrotask(()=>pickup?r.full(0,46,remaining,r.raw('oak_log',8)):r.full(0,46,{...remaining,22:r.raw('oak_log',8)}));
+    });
+    await expect(skillOrganize(r.bot,{skill:'organize',sort:true},{aborted:()=>false} as SkillContext))
+      .rejects.toThrow(mode==='changed-at-ack'?'取起后目标槽已变化':'整理期间目标槽或材料光标变化');
+    expect(r.write.mock.calls.filter(([k])=>k==='window_click').map(([,p])=>p.slot)).toEqual([22,22]);
+    expect(w.selectedItem).toBeNull();
+    expect(w.slots[22]).toMatchObject({name:'oak_log',count:8});
+    if(mode==='changed-at-ack')expect(w.slots[9]).toMatchObject({name:'dirt',count:2});
+    else expect(w.slots[9]).toBeNull();
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+    expect(inventoryReadConfirmed(r.bot)).toBe(true);
+  });
+
+  it('never treats an actually sent destination click as a local veto',async()=>{
+    vi.useFakeTimers();
+    const r=await picked();
+    const op=clickInventoryConfirmed(r.bot,10,0,0,r.bot.inventory,()=>{});
+    const rejected=expect(op).rejects.toMatchObject({reason:'quarantined'});
+    await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS+1);
+    await rejected;
+    expect(inventoryClickState(r.bot).phase).toBe('quarantined');
+    expect(r.write.mock.calls.map(([,p])=>p.slot)).toEqual([22,10]);
+    r.full(0,46,{10:r.raw('oak_log',8)},r.raw('dirt',5));
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+    expect(r.bot.inventory.selectedItem?.name).toBe('dirt');
+  });
+  it('a delayed native write needs a fresh snapshot even if it eventually fails locally',async()=>{
+    vi.useFakeTimers();
+    const r=await picked();
+    r.bot.lastDigTime=Date.now();
+    const op=clickInventoryConfirmed(r.bot,36,0,0,r.bot.inventory,veto);
+    const rejected=expect(op).rejects.toThrow('destination changed');
+    await vi.advanceTimersByTimeAsync(2500);
+    await rejected;
+    expect(inventoryClickState(r.bot).phase).toBe('quarantined');
+    expect(r.write.mock.calls.map(([,p])=>p.slot)).toEqual([22]);
+    r.full(0,46,{10:r.raw('dirt',5)},r.raw('oak_log',8));
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+  });
+});
