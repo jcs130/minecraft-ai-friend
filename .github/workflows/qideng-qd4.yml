@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd12
+name: Publish Qideng Paper 26.3 qd13
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '0489f26f874ed17d9821645dbe039556319fd5b7'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '1235e3eb589756d875633228d5c9b7de34006ed0'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,28 +17,29 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 0489f26f874ed17d9821645dbe039556319fd5b7
+          ref: 1235e3eb589756d875633228d5c9b7de34006ed0
           persist-credentials: false
           sparse-checkout: paper/qideng/cloud/release
-      - name: Check the four fixed archives before publishing
+      - name: Check the five fixed archives before publishing
         working-directory: paper/qideng/cloud/release
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          unzip -tq qideng-paper-26.3-qd12.zip
+          unzip -tq qideng-paper-26.3-qd13.zip
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
           unzip -tq qideng-lookbook-26.3.zip
+          gzip -t cortico-world-qideng-0.1.5.tgz
       - name: Publish only the Qideng prerelease
         working-directory: paper/qideng/cloud/release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd12 \
+          gh release create qideng-paper-26.3-qd13 \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd12 开发预发布" \
-            --notes "千灯纪 · 栖灯云城 qd12。三镇 15 位店主会停步听完问题，40 位居民可分别交谈和记忆。托管玩家能在可见的一级台阶间步行，默认不登记任何账号。请配套更新 QidengFrontier、QidengSociety 和 QidengAgents。本机推理超时会回退到规则。个人语音和立体衣装均需主动开启，含离线立体图鉴。Windows 隐藏窗口 Vulkan 客户端曾间歇退出。依赖与复验见 [发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/0489f26f874ed17d9821645dbe039556319fd5b7/paper/qideng/cloud/release)。" \
-            qideng-paper-26.3-qd12.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip SHA256SUMS
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd13 开发预发布" \
+            --notes "千灯纪 · 栖灯云城 qd13。修正本机托管玩家首登、会合和靠近原店主时的身份核对。附可选 Cortico World 0.1.5，保持在 Paper 插件目录外，默认不绑定账号。已有 qd12 的服务器可仅更新托管端，其余玩家玩法和 40 位居民均保留。全员个人记忆、普通交易与两套框架已在隔离服复测。普通客户端无需安装托管工具。语音与立体衣装自愿启用。详见[发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/1235e3eb589756d875633228d5c9b7de34006ed0/paper/qideng/cloud/release)和[复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/1235e3eb589756d875633228d5c9b7de34006ed0/paper/qideng/reports/QD13.md)。" \
+            qideng-paper-26.3-qd13.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS
