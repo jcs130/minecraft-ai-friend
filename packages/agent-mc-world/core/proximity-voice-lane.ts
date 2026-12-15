@@ -114,6 +114,7 @@ export class ProximityVoiceLane {
   private readonly broadcastReads = new Set<string>();
   constructor(private readonly options: {
     config(): ProximityVoiceConfig;
+    speechRejection?(text:string): ToolOutcome | undefined;
     context(): ProximityVoiceContext | null;
     blob(handle:string): {bytes:Uint8Array;mime:string} | null;
     hearing(row:NearbyVoiceHearing,world:ProximityVoiceContext['world']):void;
@@ -271,6 +272,9 @@ export class ProximityVoiceLane {
       // Preserve fingerprints of old captionless uploads and speech across upgrades.
       const fingerprint=hash(JSON.stringify(action==='upload'&&args.text!==undefined?[action,hash(bytes!),args.text]:[action,action==='speak'?args.text:hash(bytes!)]));
       const existing=this.receipts.get(requestId);if(existing){if(existing.fingerprint!==fingerprint)throw Error('VOICE_REQUEST_ID_REUSED_WITH_DIFFERENT_CONTENT');return this.outcome(existing);}
+      // Existing request IDs above are ledger reads, not new speech.
+      const refusal=action==='speak' && this.options.speechRejection?.(args.text as string);
+      if(refusal)return refusal;
       if(this.active)throw Error('VOICE_BUSY_READ_EXISTING_REQUEST_'+this.active.requestId);
       const config=structuredClone(this.options.config());
       if(!['game-only','live-and-game'].includes(config.outputMode))throw Error('VOICE_OUTPUT_MODE_INVALID');

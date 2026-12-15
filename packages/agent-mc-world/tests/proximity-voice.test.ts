@@ -394,3 +394,22 @@ describe('paired nearby text and latency',()=>{
    expect((await voice.upload(wav(3),{requestId:id,signal:abort.signal})).state).toBe('unknown');expect(frames).toBe(1);expect(ops).not.toContain('finish');voice.close();
  });
 });
+
+it('rejects unverified new speech before either output, preserving idempotent reads of an earlier request',async()=>{
+  const f=laneFixture({speechSource:'server',caption:true});
+  let blocked=false;
+  const refusal={failed:true,text:'not confirmed',data:{sent:false,terminal:true}};
+  (f.lane as any).options.speechRejection=()=>blocked?refusal:undefined;
+  const args={action:'speak',requestId:randomUUID(),text:'大家都到了'};
+  try{
+    expect((await f.lane.call(args)).failed).toBeUndefined();
+    await eventually(()=>f.changes.some(r=>r.game.state==='sent'&&r.nearbyText?.state==='sent'));
+    blocked=true;
+    expect((await f.lane.call(args)).data).toMatchObject({game:{state:'sent'}});
+    const other=randomUUID();
+    expect(await f.lane.call({...args,requestId:other})).toEqual(refusal);
+    expect((await f.lane.call({action:'status',requestId:other})).text).toContain('VOICE_REQUEST_NOT_IN_THIS_CLIENT_LEDGER');
+    expect(f.texts).toHaveLength(1);
+    expect(f.ops.filter(op=>op==='say')).toHaveLength(1);
+  }finally{await f.lane.stop();}
+});
