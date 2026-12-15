@@ -56,7 +56,7 @@ def verify_archives():
             if name.startswith("qideng-folk-"):
                 actors = (ROOT / "society/src/main/resources/people.yml").read_text("utf8")
                 keys = set(re.findall(r'^  - "([a-z0-9]+)\|', actors, re.M))
-                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys}
+                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys | {"alia","qiyue"}}
                 art_root = "assets/qideng/textures/folio/"
                 plates = keys | {"linxi","suli","vera","mia","barton","allen","west","east"}
                 plates |= {f"tab{i}" for i in range(9)}
@@ -77,8 +77,11 @@ def verify_archives():
                 require(len(chapters)==77 and len({e["chars"][0] for e in frames})==76 and
                         all(z.read(k)==raw for k,raw in chapters.items()) and len(set(chapters.values()))==77,
                         "missing, duplicate or mismatched story atlas")
-                require(names == textures | folio | set(desk) | set(chapters) | {"pack.mcmeta", font} and
-                        len({z.read(k) for k in textures}) == 34, "unexpected resident pack files")
+                import stations
+                banners = stations.resources()
+                require(len(banners)==7 and all(z.read(k)==v for k,v in banners.items()), "guild location art")
+                require(names == textures | folio | set(desk) | set(chapters) | set(banners) | {"pack.mcmeta", font} and
+                        len({z.read(k) for k in textures}) == 36, "unexpected resident pack files")
                 providers = json.loads(z.read(font))["providers"]
                 bitmaps = providers[:-1]
                 require(len(bitmaps) == len(folio) == 51 and providers[-1]["type"] == "space" and
@@ -100,7 +103,7 @@ def verify_archives():
                 require(len([r for r in data if r["friend"]])==40 and
                         sum(len(r["poses"]) for r in data)==172,"guide contacts and poses")
     require(tracked == expected, "release set")
-    print("OK: 5 verified archives, 13 plugins, 34 ground skins, 43 optional models, offline guide and Cortico World", flush=True)
+    print("OK: 5 verified archives, 13 plugins, 36 ground skins, 43 optional models, offline guide and Cortico World", flush=True)
 
 
 def verify_bundle():
