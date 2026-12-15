@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd8
+name: Publish Qideng Paper 26.3 qd9
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '874937085bbc93574eab9f8166de5f3943a3f859'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '39cb12cbe7322179afd94cd6595f2ea8262e758f'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 874937085bbc93574eab9f8166de5f3943a3f859
+          ref: 39cb12cbe7322179afd94cd6595f2ea8262e758f
           persist-credentials: false
           sparse-checkout: paper/qideng/cloud/release
       - name: Check the three fixed archives before publishing
@@ -25,7 +25,7 @@ jobs:
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          unzip -tq qideng-paper-26.3-qd8.zip
+          unzip -tq qideng-paper-26.3-qd9.zip
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
       - name: Publish only the Qideng prerelease
@@ -34,10 +34,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd8 \
+          gh release create qideng-paper-26.3-qd9 \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd8 开发预发布" \
-            --notes "栖灯云城 qd8。QidengAgents 0.1.2 新增明确点名的近聊与结伴同行，改善伙伴停步和抢答处理。默认无托管账号。两套 Cortico 及装有和未装 ModernYSM 的真实客户端均已复验，含普通皮肤和可选居民衣装。依赖与复验见 [发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/874937085bbc93574eab9f8166de5f3943a3f859/paper/qideng/cloud/release)。" \
-            qideng-paper-26.3-qd8.zip qideng-sky-26.3.zip qideng-folk-26.3.zip SHA256SUMS
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd9 开发预发布" \
+            --notes "千灯纪 · 栖灯云城 qd9。登录后用 /ysm 自愿开启三套个人行装、34 位地面居民与浮岛六人的立体外观。普通玩家保留原版皮肤、资源包、交易与语音。已在 Paper 26.3 #277、20 插件组合中用普通客户端以及 ModernYSM 2.6.6.6-5 的 OpenGL、Vulkan 客户端复验。依赖与复验见 [发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/39cb12cbe7322179afd94cd6595f2ea8262e758f/paper/qideng/cloud/release)。" \
+            qideng-paper-26.3-qd9.zip qideng-sky-26.3.zip qideng-folk-26.3.zip SHA256SUMS
