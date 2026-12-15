@@ -116,10 +116,14 @@ def observation_scope(port, snapshot):
                 or not re.fullmatch(r"[a-zA-Z0-9_.:/-]{1,128}", instance)))):
         raise ValueError("unverified_world_key")
     # Same digest as numenCorePort. Never expose the raw boot fence.
-    lease = dict(boot=port.boot, epoch=port.epoch, serverId=cfg["serverId"], bodyId=cfg["bodyId"])
-    generation = hashlib.sha256(json.dumps(lease, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+    generation = lease_digest(cfg, port.boot, port.epoch)
     return dict(worldKey=key, worldUuid=world_uuid.lower() if world_uuid else None, instanceId=instance,
                 generation=generation)
+
+
+def lease_digest(cfg, boot, epoch):
+    lease = dict(boot=boot, epoch=epoch, serverId=cfg["serverId"], bodyId=cfg["bodyId"])
+    return hashlib.sha256(json.dumps(lease, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
 def goto_coordinate_valid(value):
@@ -615,7 +619,7 @@ class SkillSequence:
             return None
 
     async def reconcile_last_walk(self):
-        """At attachment, recover only a locally final refusal of the last single walk."""
+        """Read a locally terminal native child only. Never restart a sequence or its tail."""
         if self.busy or self.control.state() != "ready" or not self.latest:
             return
         parent = self.latest
@@ -641,7 +645,30 @@ class SkillSequence:
         if port.body != self.body_id:
             return
         cached = port.ledger.get(rid, port.task_connection)
-        if cached and cached.get("status") == "rejected" and cached.get("execution_id") is None:
+        if (cached and cached.get("status") == "completed" and not receipt.terminal
+                and steps[0].get("walkOnly") is True and not child.name
+                and self._matches_walk(steps[0], step, child, receipt, pending_read=True)):
+            # A background finish may have arrived after the last poll. The walk
+            # ledger proves native execution only. Never award arrival from here.
+            signature = hashlib.sha256(json.dumps(["lua", {"code": bounded_goto_code(
+                child.args, legacy=True)}], sort_keys=True).encode()).hexdigest()
+            connection = cached["data"].get("connection")
+            if (not connection or cached["data"].get("fingerprint") != signature
+                    or receipt.execution_id not in (None, cached["execution_id"])
+                    or step.get("generation") not in (lease_digest(port.cfg, connection, 2),
+                        lease_digest(port.cfg, port.boot, port.epoch) if connection == port.task_connection else None)):
+                return
+            self.body.restore_request(child)
+            final = await self.body.result(rid)
+            if (self.body.port is port and self.control.state() == "ready" and not self.busy
+                    and self.latest == parent and self.state(parent) == view
+                    and self.journal.receipt(self.body_id, rid) == receipt
+                    and self.journal.action(self.body_id, rid) == child and final.request_id == rid
+                    and final.verb == "move" and final.status == "completed" and final.terminal
+                    and final.data == cached["data"] and final.text == cached["text"][:4000]
+                    and port.ledger.get(rid, port.task_connection) == cached):
+                self.journal.settle(self.body_id, final)
+        elif cached and cached.get("status") == "rejected" and cached.get("execution_id") is None:
             # HostedMcpPort.result reads this immutable terminal record before any RPC.
             # Use the normal receipt path, never dispatch a walk or resume a tail.
             await self.read_back(parent)
@@ -676,7 +703,7 @@ class SkillSequence:
         return child if self._last_dispatch(rid) else None
 
     @staticmethod
-    def _matches_walk(step, entry, child, receipt):
+    def _matches_walk(step, entry, child, receipt, *, pending_read=False):
         origin, dimension = entry.get("origin_scene"), entry.get("dimension")
         if (not dimension or entry.get("worldKey") != dimension or not entry.get("generation")
                 or not isinstance(origin, dict) or origin.get("dimension") != dimension
@@ -693,7 +720,10 @@ class SkillSequence:
         data = receipt.data if isinstance(receipt.data, dict) else {}
         return (entry.get("skill") == "goto" and entry.get("target") == expected.args and child == expected
                 and data.get("originalRequestId", child.request_id) == child.request_id
-                and data.get("targetReached", True) is True
+                # A pending admission explicitly says not reached. It can
+                # authorize a read of the same child, never an arrival.
+                and (data.get("targetReached", True) is True or
+                     (pending_read and hosted_walk_pending(child, receipt)))
                 and all(data.get(k, dimension) == dimension for k in ("worldKey", "world_key"))
                 and all(k not in data or data[k] == entry.get(k)
                         for k in ("generation", "worldUuid", "instanceId")))

@@ -355,3 +355,61 @@ test('a certified column permits only independent, single absolute walk-only way
   assert.equal(r.conflict(go()),id);
   r.close();
 });
+
+test('a late single-step walk may retire occupancy only from its own fresh bridge proof',async()=>{
+  const clock=Date.now;
+  let now=clock();
+  try{
+    Date.now=()=>now;
+    const at=[origin.x,62,origin.z];
+    const waypoint=(rid:string,patch:object={})=>({op:'skill_submit',request_id:rid,
+      steps:[{skill:'goto',walkOnly:true,at:at.slice(),...patch}]});
+    const one=waypoint(id);
+    const next=waypoint('other_walk',{at:[at[0]+5,at[1],at[2]]});
+    const proof={requestId:id,at,effects:'unknown',state:'released'};
+    const idle=(items:object[],age=0)=>({idle:true,idleWork:{bodyReady:true,worldKey:origin.dimension,sampledAtMs:now-age},
+      releasedWaypoints:items});
+    const accepted={request_id:id,status:'accepted',terminal:false};
+    const unknown={...accepted,status:'unknown'};
+    for(const outcomeFirst of [false,true]){
+      let gate:any=false;
+      const r=new NumenRecovery({pushDeferred(){}},async()=>gate);
+      r.bind('qa-body');
+      r.submitted(one);
+      if(!outcomeFirst) r.receipt(one,accepted);
+      r.sequence({...unknown, ...idle([proof])},true);
+      if(outcomeFirst) r.receipt(one,accepted);
+      assert.equal(r.conflict(next),id);
+      let reads=0;
+      const sample=async()=>{now+=5000;await r.observeIdle(async req=>{reads++;assert.equal(req,id);return unknown;});};
+      for(let i=0;i<80;i++) await sample();
+      assert.equal(reads,4);
+      for(const bad of [idle([]),idle([proof,proof]),idle([proof],10_001),idle([proof],-1),
+        ...[{requestId:'other_one'},{at:[at[0],63,at[2]]},{effects:'ok'},{state:'running'}].map(p=>idle([{...proof,...p}]))]){
+        gate=bad;
+        await r.observeIdle(async()=>unknown);
+        assert.equal(r.conflict(next),id);
+      }
+      gate=idle([proof]);
+      await r.observeIdle(async()=>unknown);
+      assert.equal(r.conflict(next),undefined);
+      assert.equal(r.conflict(proposal),undefined);
+      assert.equal(r.conflict({...next,request_id:id}),id);
+      for(const extra of [{at:[at[0]+4,90,at[2]]},{walkOnly:false},{dimension:'minecraft:aincrad'},
+                         {at:['~6',62,at[2]]}, {radius:1}]) {
+        assert.equal(r.conflict(waypoint('new_move',{at:[at[0]+9,62,at[2]],...extra})),id);
+      }
+      assert.equal(r.conflict({...next,steps:[...next.steps,...next.steps]}),id);
+      assert.equal(reads,4);
+      gate=idle([proof],10_001);
+      await r.observeIdle(async()=>unknown);
+      assert.equal(r.conflict(next),id);
+      gate=idle([proof]);
+      await r.observeIdle(async()=>unknown);
+      assert.equal(r.conflict(next),undefined);
+      r.bind('qa-body');
+      assert.equal(r.conflict(next),id);
+      r.close();
+    }
+  }finally{Date.now=clock;}
+});

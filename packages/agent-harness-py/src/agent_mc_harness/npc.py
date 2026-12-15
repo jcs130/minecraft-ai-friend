@@ -743,6 +743,36 @@ class ModelClient:
         await self.http.aclose()
 
 
+def _villager_speech(steps: list[Step], body_id: str, dialogue, addressed, has_sources: bool) -> list[Step]:
+    """Keep model text separate from the exact server envelope, including when a newer event arrives."""
+    source = addressed[-1] if addressed else dialogue[-1] if dialogue else None
+    binding = None
+    if source is not None and source.body_id == body_id and source.body_kind == "villager":
+        data = source.data
+        event_id, speaker = data.get("eventId"), data.get("speakerId")
+        if (data.get("serverAttributed") is True and data.get("listenerId") == body_id
+                and data.get("bodyId") == body_id and isinstance(event_id, str) and event_id
+                and isinstance(speaker, str) and UUID_STRING.fullmatch(speaker)):
+            binding = {"eventId": event_id, "listenerId": speaker}
+    result = []
+    for step in steps:
+        if step.tool != "body:chat":
+            result.append(step)
+            continue
+        # Missing or conflicting identity is never a licence to broadcast a private reply.
+        supplied = {k: v for k, v in step.args.items() if k != "text"}
+        if binding is not None:
+            if supplied and supplied != binding:
+                continue
+            args = binding
+        elif source is None and not has_sources and not supplied:
+            args = {"nearbyOpening": True}
+        else:
+            continue
+        result.append(step.model_copy(update={"args": {"text": step.args["text"], **args}}))
+    return result
+
+
 class NpcPlanner:
     def __init__(self, role: NpcRole, model: ModelClient, *, semaphore=None, role_lock=None, fast=None,
                  resident_turns=None, paw_decisions=None):
@@ -1249,6 +1279,11 @@ class NpcPlanner:
                                   "native": native_catalogue, "nativeSchemas": schemas,
                                   "limits": caps.limits} if caps else None,
                  "life": context.life_view}
+        if role.body_kind == "villager" and caps and "chat" in facts["capabilities"]["actions"]:
+            # Native reply IDs and silent acknowledgements belong to the host, not the model.
+            facts["capabilities"]["actions"]["chat"].update(
+                args=["text"], notes="body:chat takes only text. The server binds any reply to its speaker. "
+                "Without current dialogue this is an audible nearby greeting. To stay quiet omit the step.")
         if idle_work:
             facts["idleWork"] = idle_work
             facts["goal"] = (
@@ -1554,18 +1589,8 @@ class NpcPlanner:
         with validate_resident_decision(intent.resident_turn_hash, "validate_actions"):
             # The host rechecks a repeated cast against fresh body facts after model latency.
             steps = reviewed_steps(role, context, plan["steps"], enforce_cast_review=False)
-        if role.body_kind == "villager" and context.dialogue and any(step.tool == "body:chat" for step in steps):
-            source = addressed[-1] if addressed else context.dialogue[-1]
-            event_id, speaker = source.data.get("eventId"), source.data.get("speakerId")
-            if (source.body_kind == "villager" and source.data.get("listenerId") == str(role.body_id)
-                    and isinstance(event_id, str) and event_id
-                    and isinstance(speaker, str) and UUID_STRING.fullmatch(speaker)):
-                for step in steps:
-                    if step.tool == "body:chat":
-                        step.args.update(eventId=event_id, listenerId=speaker)
-            else:
-                # A reply with no exact original target must never silently become public proactive speech.
-                steps = [step for step in steps if step.tool != "body:chat"]
+        if role.body_kind == "villager" and any(step.tool == "body:chat" for step in steps):
+            steps = _villager_speech(steps, str(role.body_id), context.dialogue, addressed, bool(intent.source_events))
         delivery = response.get("residentCommunication", {}) if provider == "desktop" else {}
         if (source := delivery.get("sourceEventId")) and source in intent.source_events:
             intent.source_events = [source]

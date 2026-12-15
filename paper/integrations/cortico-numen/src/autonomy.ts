@@ -42,12 +42,14 @@ function walkingWaypoint(op:Row) {
       Object.keys(step).some(k=>!['skill','at','walkOnly','dimension'].includes(k)) ||
       ('dimension' in step && (typeof step.dimension!=='string' || step.dimension.length>128 ||
         !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(step.dimension)))) return;
-  return {x:step.at[0],z:step.at[2],dimension:step.dimension};
+  return {x:step.at[0],y:step.at[1],z:step.at[2],dimension:step.dimension};
 }
 
 // A recovery_check is the bridge's lease-scoped read, never a model/tool payload.
 // The shared SDK applies its freshness budget to the *native* sample time.
-type ReadySeat = SeatCheck & {idleWork:{bodyReady:true;sampledAtMs:number;worldKey:string}};
+type Waypoint = NonNullable<ReturnType<typeof walkingWaypoint>>;
+type Landing = {target:Waypoint;released:boolean;currentWorldKey?:string};
+type ReadySeat = SeatCheck & {releasedWaypoints?:unknown;idleWork:{bodyReady:true;sampledAtMs:number;worldKey:string}};
 export function verifiedSeatCheck(raw:unknown, now=Date.now()):ReadySeat | false {
   const gate=raw as ReadySeat | undefined;
   if (gate?.idle!==true || typeof gate.idleWork?.worldKey!=='string' ||
@@ -71,6 +73,8 @@ export class NumenRecovery {
   private readonly parked=new Set<string>();
   private body?:string;
   private readonly columns=new Map<string,{target:Column;released:boolean;latest?:symbol;currentWorldKey?:string}>();
+  // A skill waypoint is never evidence about a direct column, or vice versa.
+  private readonly landings=new Map<string,Landing>();
   private readonly lookups=new WeakMap<Row,symbol>();
   private actions(op:Row):string[] {
     const names=op.op==='skill_submit' && Array.isArray(op.steps) ? op.steps.map(s=>s?.skill) :
@@ -88,7 +92,7 @@ export class NumenRecovery {
       if (held.includes('trade') && this.monitor.has(id) && id!==op.request_id
           && actions.length && op.verb!=='stop') return id;
       if (held.includes('move') && actions.includes('move')) {
-        const walk=this.columns.get(id);
+        const walk=this.columns.get(id) ?? this.landings.get(id);
         // Do not spend the last slot on an untrackable write, or waive
         // another unresolved movement when a previous walk was stopped.
         if (this.active && walk?.released && next && id!==op.request_id && this.uncertain.size<64 &&
@@ -111,12 +115,19 @@ export class NumenRecovery {
     // fresh result can prove the same target again, even after retirement.
     this.epochReadback++;
     if (this.body && body===this.body) {
+      for (const walk of this.landings.values()) {
+        walk.released=false;
+        walk.currentWorldKey=undefined;
+      }
       for (const walk of this.columns.values()) {
         walk.released=false;
         walk.latest=undefined;
         walk.currentWorldKey=undefined;
       }
-    } else this.columns.clear();
+    } else {
+      this.columns.clear();
+      this.landings.clear();
+    }
     this.body=typeof body==='string' && body.trim() ? body : undefined;
     this.polls.bind(body);
   }
@@ -133,7 +144,7 @@ export class NumenRecovery {
   }
 
   blockedAdvice(id:string) {
-    const walk=this.columns.get(id);
+    const walk=this.columns.get(id) ?? this.landings.get(id);
     if (walk?.released) return {nextCheck:'旧动作已停但结果未知。禁止重试同一目标。在当前世界选与原目标水平相隔超过4格的新位置，可用单步绝对坐标 goto 并指定 walkOnly:true。执行前会再次核对身体是否空闲。'};
     if (walk || this.parked.has(id)) return {nextCheck:'原单无终态。不要再循环查询或尝试派发。先整理已有记忆和计划，等待原生回执或控制状态变化。'};
     return {next_safe_read:'numen_result'};
@@ -227,11 +238,23 @@ export class NumenRecovery {
       if (ready) for (const walk of this.columns.values()) {
         if (walk.released) walk.currentWorldKey=ready.idleWork.worldKey;
       }
+      // Only a fresh, native, lease-scoped read can release a *single*
+      // walkOnly waypoint. No tool response or model message can do so.
+      const evidence=ready && this.body && Array.isArray(ready.releasedWaypoints)
+        ? ready.releasedWaypoints.slice(0,64) : [];
+      for (const [id,walk] of this.landings) {
+        const proof=evidence.filter(p=>p?.requestId===id);
+        const target=walk.target;
+        walk.released=!!ready && proof.length===1 && proof[0].state==='released' && proof[0].effects==='unknown'
+          && isDeepStrictEqual(proof[0].at,[target.x,target.y,target.z])
+          && isDeepStrictEqual(this.uncertain.get(id),['move']);
+        walk.currentWorldKey=ready && walk.released ? ready.idleWork.worldKey : undefined;
+      }
       // The host independently checks the lease, native queue and journal
       // head. A parked request itself is never converted to success.
       if (gate && gate.idle && this.parked.size) {
         for (const id of this.parked) {
-          const walk=this.columns.get(id);
+          const walk=this.columns.get(id) ?? this.landings.get(id);
           if (walk && !walk.released) continue;
           this.session.resolve(id);
           this.parked.delete(id);
@@ -254,6 +277,7 @@ export class NumenRecovery {
     this.interrupt();
     this.epochReadback++;
     this.columns.clear();
+    this.landings.clear();
     this.polls.reset();
     this.monitor.reset();
     this.session.hold();
@@ -278,6 +302,7 @@ export class NumenRecovery {
 
   private settled(id:string,r:Row) {
     this.columns.delete(id);
+    this.landings.delete(id);
     this.parked.delete(id);
     const kind=this.monitor.finish(id);
     if (this.uncertain.delete(id)) this.session.resolve(id);
@@ -402,8 +427,16 @@ export class NumenRecovery {
   close() { this.active=false; clearInterval(this.timer); this.suspend(); }
 
   // The native bridge can deliver a sequence event before its submit promise
-  // resolves. Record only the requested skill names, scoped to this attachment.
-  private sequences = new Map<string,{expected:string[];scope:string}>();
+  // resolves. Keep the requested skill names and a bounded walk footprint.
+  private sequences = new Map<string,{expected:string[];scope:string;waypoint?:Waypoint}>();
+
+  private holdSequence(id:string, actions:string[], waypoint?:Waypoint) {
+    if (waypoint && this.body && !this.columns.has(id) && !this.uncertain.has(id)
+        && this.uncertain.size<64 && actions.length===1 && actions[0]==='move') {
+      this.landings.set(id,{target:waypoint,released:false});
+    }
+    this.trackUnknown(id,'sequence',actions);
+  }
 
   submitted(op:Row) {
     this.polls.submitted(op);
@@ -412,7 +445,7 @@ export class NumenRecovery {
     if (!this.active || op.op!=='skill_submit' || typeof op.request_id!=='string' ||
         !/^[A-Za-z0-9_-]{8,48}$/.test(op.request_id) || !Array.isArray(op.steps) ||
         !op.steps.length || op.steps.length>6 || this.sequences.size>=16 || this.sequences.has(op.request_id)) return;
-    this.sequences.set(op.request_id,{expected:op.steps.map(s=>s?.skill),scope:this.scope()});
+    this.sequences.set(op.request_id,{expected:op.steps.map(s=>s?.skill),scope:this.scope(),waypoint:walkingWaypoint(op)});
   }
 
   sequence(raw:unknown, nativeEvent=false) {
@@ -426,7 +459,7 @@ export class NumenRecovery {
       // longer owns an event slot. Its children stay in the durable journal.
       if (nativeEvent && r.status==='unknown') {
         this.sequences.delete(r.request_id);
-        this.trackUnknown(r.request_id,'sequence',this.actions({op:'skill_submit',steps:expected.map(skill=>({skill}))}));
+        this.holdSequence(r.request_id,this.actions({op:'skill_submit',steps:expected.map(skill=>({skill}))}),tracked.waypoint);
       }
       return;
     }
@@ -485,8 +518,9 @@ export class NumenRecovery {
     }
     if (op.op==='skill_submit' && typeof op.request_id==='string' &&
         (!r || r.request_id!==op.request_id || !['accepted','running','pending'].includes(String(r.status)) && r.terminal!==true)) {
+      const tracked=this.sequences.get(op.request_id);
       if (this.sequences.delete(op.request_id) && (!r || (r.request_id===op.request_id && r.status==='unknown')))
-        this.trackUnknown(op.request_id,'sequence',this.actions(op));
+        this.holdSequence(op.request_id,this.actions(op),tracked?.waypoint);
     }
     if (op.op==='act' && op.verb==='native' && op.name==='trade' && typeof op.request_id==='string'
         && (!r || r.request_id!==op.request_id)) this.trackUnknown(op.request_id,'trade');

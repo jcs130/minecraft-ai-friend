@@ -636,3 +636,29 @@ def test_follow_blocked_walk_after_recent_rendezvous_waits_instead_of_looping(lo
     moved_peer = compass(player(x=24), x=14)
     leg3 = tracking.next_step(moved_peer, can_teleport=True)
     assert leg3.tool == "body:move" and leg3.args["x"] == 24
+
+
+@pytest.mark.parametrize("mode,flag,x,tracking", [
+    ("follow", True, 12, True), ("follow", 1, 12, False), ("follow", False, 12, False),
+    ("approach", True, 12, False), ("follow", True, 150, False),
+])
+def test_follow_only_opt_in_and_no_redirect_for_distant_waypoints(loop, mode, flag, x, tracking):
+    navigation, _ = loop
+    snap = compass(player(x=x))
+    snap.raw.update(socialNavigationTargetUuid="", canTrackCharacter=flag)
+    assert navigation.choose(mode, ALICE, snap, travel="walk")
+    leg = navigation.next_step(snap)
+    assert leg.tool == "body:move" and leg.args["targetUuid"] == ALICE
+    assert ("trackCharacter" in leg.args) is tracking
+    if tracking:
+        assert leg.args["trackCharacter"] is True
+        navigation.settle_walk(leg, blocked_walk(reason="no_reachable_native_path"))
+        assert navigation.next_step(snap) is None
+
+
+def test_missing_tracking_fact_does_not_upgrade_previous_contract(loop):
+    navigation, _ = loop
+    snap = compass(player())
+    snap.raw["socialNavigationTargetUuid"] = ""
+    assert navigation.choose("follow", ALICE, snap)
+    assert "trackCharacter" not in navigation.next_step(snap).args

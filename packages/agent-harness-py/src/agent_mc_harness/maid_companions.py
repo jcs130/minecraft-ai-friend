@@ -372,7 +372,7 @@ class MaidCompanions:
         observation = detail.get("observation")
         observation = observation if isinstance(observation, dict) else {}
         reason = observation.get("reason") or detail.get("reason") or receipt.text
-        if reason not in ("path_blocked", "walk_timeout"):
+        if reason not in ("path_blocked", "walk_timeout", "no_reachable_native_path"):
             return
         origin = _point(observation.get("actualPosition")) or self.last_origin
         self.blocked_walk = _BlockedWalk(receipt.request_id, self.target, step.args["dimension"], origin,
@@ -474,4 +474,6 @@ class MaidCompanions:
         args = {**dict(zip("xyz", destination, strict=True)), "dimension": snapshot.dimension}
         if tagged and "characterDirectory" in raw:
             args["targetUuid"] = player.uuid
+            if self.mode == "follow" and raw.get("canTrackCharacter") is True and not remote:
+                args["trackCharacter"] = True
         return Step(tool="body:move", args=args)

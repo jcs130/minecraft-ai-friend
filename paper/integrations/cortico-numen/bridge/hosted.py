@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fenced_walk import CorticoHostedPort as HostedMcpPort, UnresolvedColumns, _stop, HOSTED_STOP, lease
-from minecraft_skills import bounded_goto_code, goto_scene
+from minecraft_skills import bounded_goto_code, goto_scene, lease_digest
 from agent_mc_harness.body.numen import measured_attack, measured_inventory
 from agent_mc_harness.journal import ActionJournal
 from agent_mc_harness.models import BodyAction, Scope
@@ -190,26 +190,61 @@ def stopped_waypoint(port, parent):
         action, saved = journal.action(body, parent), journal.receipt(body, parent)
         if (action.request_id != parent or action.name != SEQUENCE or action.verb != "native"
                 or saved.request_id != parent or saved.verb != SEQUENCE or saved.terminal or saved.retry_allowed
-                or saved.status != "unknown" or saved.data["reason"] != "arrival_position_unverified"
+                or saved.status != "unknown" or saved.data["reason"] not in {
+                    "arrival_position_unverified", "step_not_verified"}
                 or saved.data["steps_completed"] != 0 or len(saved.data["outcomes"]) != 1):
             return None
         step = single_waypoint(action.args["steps"])
         entry = saved.data["outcomes"][0]
         rid = "csk_" + hashlib.sha256(f"{parent}:1".encode()).hexdigest()[:36]
-        if (not step or "dimension" not in step or entry["request_id"] != rid or entry["status"] != "unknown"
-                or entry["dimension"] != step["dimension"] or "arrival" in entry):
+        delayed = saved.data["reason"] == "step_not_verified"
+        if (not step or entry["request_id"] != rid or entry["status"] != ("accepted" if delayed else "unknown")
+                or entry["dimension"] != step.get("dimension", entry["dimension"]) or "arrival" in entry):
             return None
         child, rec = journal.action(body, rid), journal.receipt(body, rid)
         if (child.request_id != rid or child.verb != "move" or child.name or rec.request_id != rid
-                or rec.verb != "move" or not rec.terminal or rec.status != "completed" or rec.execution_id is not None
+                or rec.verb != "move" or not rec.terminal or rec.status != "completed" or rec.retry_allowed
                 or not SkillSequence._matches_walk(step, entry, child, rec)):
             return None
         # Skill walks retain the wire fingerprint of the first driver.
         code = bounded_goto_code(child.args, legacy=True)
         signature = hashlib.sha256(json.dumps(["lua", {"code": code}], sort_keys=True).encode()).hexdigest()
         boot = rec.data["connection"]
-        if (not boot or ":" in boot or boot in (port.boot, port.task_connection)
-                or rec.data != {"connection": boot, "fingerprint": signature}):
+        if (not boot or ":" in boot or rec.data != {"connection": boot, "fingerprint": signature}
+                or port.cfg["bodyId"] != body):
+            return None
+        if delayed:
+            # Walk-only actions have no inventory/terrain effect. Require the
+            # original command in both ledgers, a terminal child, and the exact
+            # issuing lease. No later position can prove an earlier arrival.
+            native = port.ledger.get(rid, boot)
+            if (not native or native["status"] != "completed" or native["data"] != rec.data
+                    or native["text"][:4000] != rec.text or rec.execution_id not in (None, native["execution_id"])):
+                return None
+            task = native["execution_id"]
+            if task is not None and (not re.fullmatch(r"t[0-9]+", task) or db.execute(
+                    "SELECT COUNT(*) FROM calls WHERE body=? AND epoch=? AND task=?",
+                    (body, boot, task)).fetchone()[0] != 1):
+                return None
+            # First window starts at epoch 2. halt rotates the task connection.
+            # Reconstruct subsequent generations from their confirmed stop.
+            generation = lease_digest(port.cfg, boot, 2)
+            if entry["generation"] != generation:
+                prior = db.execute(
+                    "SELECT c.id,c.epoch,c.status,s.boot,s.pause_epoch,s.pause_confirmed "
+                    "FROM calls c LEFT JOIN hosted_stops s ON s.id=c.id WHERE c.body=? "
+                    "AND c.fingerprint=? AND c.rowid < (SELECT rowid FROM calls WHERE id=?) "
+                    "ORDER BY c.rowid DESC LIMIT 1", (body, HOSTED_STOP, rid)).fetchone()
+                last_stop = _stop(port, prior)
+                if not last_stop or entry["generation"] != lease_digest(port.cfg, last_stop[0], last_stop[1]+1):
+                    return None
+            if boot == port.task_connection and entry["generation"] != lease_digest(port.cfg, port.boot, port.epoch):
+                return None
+            seq = journal.db.execute("SELECT id FROM dispatch WHERE body=? AND rowid >= "
+                                     "(SELECT rowid FROM dispatch WHERE body=? AND id=?) ORDER BY rowid LIMIT 2",
+                                     (body, body, parent)).fetchall()
+            return step["at"] if seq == [(parent,), (rid,)] else None
+        if boot in (port.boot, port.task_connection) or rec.execution_id is not None:
             return None
         window = db.execute("SELECT id,epoch,status,task,fingerprint FROM calls WHERE body=? AND rowid >= "
                             "(SELECT rowid FROM calls WHERE body=? AND id=?) ORDER BY rowid LIMIT 2",
@@ -274,7 +309,8 @@ async def serve(file):
         landings.clear()
         for parent, in journal.db.execute(
                 "SELECT id FROM dispatch WHERE body=? AND json_extract(receipt,'$.status')='unknown' "
-                "AND json_extract(receipt,'$.data.reason')='arrival_position_unverified'", (body_id,)):
+                "AND json_extract(receipt,'$.data.reason') IN ('arrival_position_unverified','step_not_verified')",
+                (body_id,)):
             if at := stopped_waypoint(body.port, parent):
                 landings[parent] = at
 
@@ -400,7 +436,20 @@ async def serve(file):
                 return await dispatch(message, arrived)
         return await dispatch(message)
 
+    async def refresh_walk():
+        if skills.busy or actions_in_flight or not owns_social_body():
+            return
+        parent = skills.latest
+        if not parent or skills.state().get("status") != "unknown":
+            return
+        if parent not in landings:
+            with in_flight():
+                await skills.reconcile_last_walk()
+        if at := stopped_waypoint(body.port, parent):
+            landings[parent] = at
+
     async def idle_sample():
+        await refresh_walk()
         from autonomy import idle_owned_body
         def locally_idle():
             # A stopped recipe only clears the local occupancy check. Every
@@ -421,10 +470,12 @@ async def serve(file):
             return evidence
 
     async def unavailable_walk(rid, *, target=None, sequence=False, waypoint=None):
+        await refresh_walk()
         pending = next(columns.outstanding(), None)
         # Keep the same native gate even when there is no unfinished walk.
         craft = unresolved(journal, body_id) if not pending and skills.state().get("status") == "unknown" else ()
-        if not pending and not craft and not landings:
+        unverified = skills.latest if skills.state().get("status") == "unknown" else None
+        if not pending and not craft and not landings and not unverified:
             return None
         held = next(iter(landings), None)
         conflict = ((columns.conflict(target) or landing_conflict(target, landings))
@@ -454,7 +505,7 @@ async def serve(file):
             return None
         return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
                 "reason": "original_action_still_unverified", "retry_allowed": False,
-                "original_request_id": conflict or pending or held or craft[0],
+                "original_request_id": conflict or unverified or pending or held or craft[0],
                 "nextCheck": "勿重试或换编号。保留原单，等新回执或控制变化。可以整理现有记录和计划。"}
 
     async def dispatch(message, arrived=None):
@@ -463,8 +514,17 @@ async def serve(file):
             evidence = await idle_sample()
             if not evidence:
                 return {"idle": False}
+            # Refresh the dispatch pin only after validating every outstanding
+            # stop and a fresh native level. A missing original lookup cannot
+            # acquire a stop from this path.
+            for rid in columns.outstanding():
+                if rid in stopped_levels:
+                    stopped_levels[rid] = evidence["worldKey"]
             from objective_evidence import read_objective_evidence
-            return {"idle": True, "idleWork": evidence,
+            released = [dict(requestId=rid, at=at, effects="unknown", state="released")
+                        for rid, at in reversed(landings.items())
+                        if stopped_waypoint(body.port, rid) == at][:64]
+            return {"idle": True, "idleWork": evidence, "releasedWaypoints": released,
                     "history": read_objective_evidence(journal, body_id, config["serverId"])}
         if op in {"skill_submit", "skill_status"}:
             rid = message.get("request_id")
@@ -492,24 +552,33 @@ async def serve(file):
                     return blocked
                 moves = any(isinstance(s, dict) and s.get("skill") == "goto" for s in steps)
                 target = None
-                if pending:
+                if waypoint:
+                    await refresh_walk()
+                if waypoint and (pending or landings):
                     # Compare against *every* original column. The current level
                     # must agree with the result read and an independent idle
                     # sample. Never project the requested Y onto a column walk.
-                    world = stopped_levels.get(pending[0])
+                    if pending:
+                        world = stopped_levels.get(pending[0])
+                    else:
+                        # Even with no 2-D walks, pin the level before checking
+                        # an independent 3-D target against a retired landing.
+                        idle = await idle_sample()
+                        world = idle.get("worldKey") if idle else None
                     if (world and waypoint.get("dimension", world) == world
                             and all(stopped_levels.get(key) == world for key in pending)):
                         x, _, z = waypoint["at"]
                         target = dict(x=x, z=z, dimension=world, column=True)
                         steps = [dict(waypoint, dimension=world)]
-                        pinned = (body.port, body.port.generation(), world)
+                        pinned = (body.port, body.port.generation(), world, tuple(landings))
                 if blocked := await unavailable_walk(rid, target=target, sequence=moves, waypoint=waypoint):
                     return blocked
 
             def can_submit():
                 if pinned:
-                    port, generation, world = pinned
+                    port, generation, world, anchors = pinned
                     if (port is not body.port or generation != port.generation() or not owns_social_body()
+                            or anchors != tuple(landings)
                             or tuple(columns.outstanding()) != pending
                             or any(stopped_levels.get(key) != world for key in pending)):
                         return False
