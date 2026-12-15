@@ -4676,9 +4676,11 @@ export class MinecraftWorld implements World {
         const terminal = { status: 'noop', code: cooldown.dedup ? 'CHAT_DUPLICATE' : 'CHAT_RATE_LIMITED',
           sent: false, terminal: true, retryable: false, goal_completed: false };
         if (cooldown.dedup) {
-          const until = name === 'mc_chat' && parsed?.channel === 'public' && !activeInv && !bound
+          const unsolicited = name === 'mc_chat' && parsed?.channel === 'public' && !activeInv && !bound;
+          const until = unsolicited
             ? this.publicSpeechDrafts.duplicateRestUntil(parsed.text, now, cooldown.remainingMs) : undefined;
-          return { text: '[Minecraft] ' + cooldown.reason, data: until ? { ...terminal, unsolicitedQuietUntil: until } : terminal,
+          return { text: '[Minecraft] ' + cooldown.reason, data: unsolicited
+            ? { ...terminal, unsolicitedDraft: true, ...(until ? { unsolicitedQuietUntil: until } : {}) } : terminal,
             meta: {chatDelivery: {protocol:'agent-mc/chat-delivery/v1', status:'rejected', dispatchStarted:false}} };
         }
         // Keep failed/rejected for clients that infer sends from success. A policy
@@ -7862,7 +7864,15 @@ export class MinecraftWorld implements World {
           ? { do: registered.do, judgment: registered.judgment, claim: op.judgment } : undefined;
         const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope, checkpoint);
         if (issue) return '#' + goal.slot + ' 验收未通过：' + issue;
-        const finalBuild = op.kind === 'done' || (step && /(?:完工|竣工|验收整|完成.*(?:建筑|蓝图|施工)|盖完|(?:蓝图|建筑|房屋|施工|房子|小屋).{0,16}(?:完成|建成|验收通过)|100\s*[%％]|build to completion)/iu.test(step));
+        const criterion = [step, registered?.judgment].filter(Boolean).join(' ');
+        const fullCount = /(?:^|\D)([1-9]\d{0,6})\s*\/\s*\1(?!\d)/u.exec(criterion);
+        const finalBuild = op.kind === 'done' || (goal.blueprint && fullCount &&
+          Number(fullCount[1]) === this.blueprints.get(goal.blueprint)?.plan.placeCells)
+          || /(?:完工|竣工|验收整|完成.*(?:建筑|蓝图|施工)|盖完|(?:蓝图|建筑|房屋|施工|房子|小屋).{0,16}(?:完成|建成|验收通过)|100\s*[%％]|蓝图(?:整体验收|全部到位)|(?:^|[、，, ])验收(?:[。 ，]|$)|build to completion)/iu.test(criterion);
+        if (goal.blueprint && checkpoint && finalBuild &&
+          /(?:等待|待|尚未|还没|未通过|准备|延期|等候|稍后|尚需).{0,20}(?:验收|审评|复核|评审)|(?:验收|审评|复核|评审).{0,10}(?:等待|未出|尚未|未通过|不通过|待定)/u.test(checkpoint.claim)) {
+          return '#' + goal.slot + ' 尚在等待验收，不能将待办写成完成。保留此步，先处理其他可推进事项。';
+        }
         if (claimsShelter(goal, step)) {
           const result = this.checkManualShelter(goal);
           if (result.defect) return '#' + goal.slot + ' 住所尚未验收：' + result.defect + ' 只记录实际完成的部分；改计划用 revise，放弃用 drop。';
@@ -7920,12 +7930,14 @@ export class MinecraftWorld implements World {
     const before = op.kind === 'done' ? this.coordinateGoalPlans() : [];
     const closingGoal = op.kind === 'done' || op.kind === 'drop' ? table.list.find(goal => goal.slot === op.slot) : null;
     const day = (this.bridge?.bot as { time?: { day?: number } } | null | undefined)?.time?.day;
+    const verifiedDesigns = new Set<string>(); // synchronously scoped to this read only
     let receipt = applyGoal(table, op, {
       day: typeof day === 'number' ? Math.floor(day) : null,
       realTime: nowIso(this.timezone),
       at: Date.now(),
-    }, (k) => this.blueprintNoteOf(k), (k) => verifiedSite ?? this.goalDoneSurvey(k), this.goalWorld(), (g) => {
+    }, (k) => this.blueprintNoteOf(k, op.kind === 'query', verifiedDesigns), (k) => verifiedSite ?? this.goalDoneSurvey(k), this.goalWorld(), (g) => {
       if (!g.blueprint || !this.blueprints.get(g.blueprint)) return null;
+      if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint);
       if (remaining.length === 0) return '材料就绪: 无剩余放置材料';
       const bill = billForSteps(remaining, this.stockNow());
@@ -8012,7 +8024,11 @@ export class MinecraftWorld implements World {
     const site = this.checkSite(key);
     const visible = this.checkWorld(bot);
     const bound = this.blueprints?.binding?.(key);
-    if (site?.anchor && bound?.startedAt && bound.cursor === site.plan.steps.length
+    // The cursor counts steps performed by this job. A hand placement or
+    // another builder may finish the same bound work after an interruption.
+    // Only disclose a *successful* complete match; failures use normal sight.
+    if (site?.anchor && bound?.startedAt && Number.isSafeInteger(bound.cursor)
+      && bound.cursor > 0 && bound.cursor <= site.plan.steps.length
       && site.plan.placeCells > 0 && bot.entity?.position && this.goalWorld()
       && this.blueprints.realm === this.realmKey()
       && this.blueprints.dimension === normalizeDimension(bot.game.dimension)) {
@@ -9560,7 +9576,7 @@ export class MinecraftWorld implements World {
       || this.blueprints.realm !== this.realmKey() || this.blueprints.dimension !== normalizeDimension(bot.game.dimension)
       || design.blueprint.size_xyz.reduce((n,v) => n*v,1) > 1536
       || Math.hypot(p.x-b.anchor[0], p.y-b.anchor[1], p.z-b.anchor[2]) > 40) return null;
-    const d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}));
+    const d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}), { checkAir: true });
     if (d.unknown) return null;
     const remaining = remainingPlacementBillSteps(d.remaining, d.placements);
     const pct = Math.round(100 * d.matched / Math.max(1, d.total));
@@ -9587,7 +9603,18 @@ export class MinecraftWorld implements World {
     return this.localProjectReading(key, true);
   }
 
-  protected blueprintNoteOf(key: string): string | null {
+  protected blueprintNoteOf(key: string, explicitRead = false, verifiedDesigns?: Set<string>): string | null {
+    // Don't scan ordinary buildings while rendering passive snapshots.
+    if (explicitRead) {
+      const b = this.blueprints.binding(key), bot = this.bridge?.bot;
+      if (b?.startedAt && b.cursor > 0 && bot?.entity) {
+        const survey = this.goalConstructionCheck(key, bot);
+        if (survey.verdict === 'ok') {
+          verifiedDesigns?.add(key);
+          return '当前实测优先于旧计划与施工游标，勿重复补块。' + survey.text;
+        }
+      }
+    }
     const live = this.currentIrrigation(key);
     if (live) return live.text;
     const remaining = this.blueprintRemainingBill(key);

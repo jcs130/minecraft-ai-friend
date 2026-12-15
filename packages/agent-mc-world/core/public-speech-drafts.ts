@@ -33,12 +33,14 @@ export class PublicSpeechDrafts {
     const key = keyOf(text);
     if (!key || remainingMs <= 0) return undefined;
     const prior = this.repeat;
-    if (!prior || prior.key !== key || now < prior.at || now - prior.at >= 30_000
-      || (prior.restUntil !== undefined && prior.restUntil <= now)) {
+    if (!prior || prior.key !== key || now < prior.at || (prior.restUntil === undefined
+      ? now - prior.at >= 90_000 : prior.restUntil <= now)) {
       this.repeat = { key, at: now };
       return undefined;
     }
-    prior.restUntil ??= now + Math.min(15_000, remainingMs);
+    // A heartbeat can repeat a draft once a minute. Cover its next tick,
+    // without extending the break on every retry or silencing new input.
+    prior.restUntil ??= now + Math.min(now - prior.at >= 30_000 ? 70_000 : 15_000, remainingMs);
     return prior.restUntil;
   }
 

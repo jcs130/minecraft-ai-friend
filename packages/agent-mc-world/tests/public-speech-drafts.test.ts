@@ -11,6 +11,7 @@ it('offers a short non-sliding disclosure break only on repeated public retries 
   r.clock.mockReturnValue(r.now + 5_000);
   const one = await r.send(text);
   expect(one.data?.code).toBe('CHAT_DUPLICATE');
+  expect(one.data).toHaveProperty('unsolicitedDraft',true);
   expect(one.data).not.toHaveProperty('unsolicitedQuietUntil');
   r.clock.mockReturnValue(r.now + 6_000);
   const two = await r.send(text);
@@ -153,4 +154,14 @@ it('keeps later attempts isolated from old failures, late admissions and unrelat
   expect(drafts.find(text)?.requestId).toBe('next');
   drafts.failed('svc', 'next');
   expect(drafts.find(text)).toBeUndefined();
+});
+
+it('suppresses the next minute-spaced unsolicited duplicate without extending the deadline or hiding a new input', () => {
+  const drafts = new PublicSpeechDrafts();
+  expect(drafts.duplicateRestUntil(text, 1_000, 180_000)).toBeUndefined();
+  expect(drafts.duplicateRestUntil(text,61_000,119_000)).toBe(131_000);
+  expect(drafts.duplicateRestUntil(text,70_000,110_000)).toBe(131_000);
+  expect(drafts.duplicateRestUntil(text,121_000,59_000)).toBe(131_000);
+  drafts.input(122_000);
+  expect(drafts.duplicateRestUntil(text,123_000,57_000)).toBeUndefined();
 });

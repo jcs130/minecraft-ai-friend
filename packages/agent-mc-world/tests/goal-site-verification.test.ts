@@ -3,13 +3,13 @@ import { MinecraftWorld } from '../core/world.ts';
 import { compileBlueprint } from '../core/blueprint-plan.ts';
 import type { NormalizedBlueprint } from '../core/blueprint.ts';
 
-function job() {
+function job(twoSteps = false) {
   const blueprint: NormalizedBlueprint = {
     site_mode: 'new', size_xyz: [3, 1, 1],
-    layers: [[['minecraft:stone', 'minecraft:air', 'minecraft:stone']]],
+    layers: [[['minecraft:stone', 'minecraft:air', twoSteps ? 'minecraft:lantern' : 'minecraft:stone']]],
   };
   const plan = compileBlueprint(blueprint);
-  const state: (string | null)[] = ['stone', 'air', 'stone'];
+  const state: (string | null)[] = ['stone', 'air', twoSteps ? 'lantern' : 'stone'];
   const read = vi.fn(({ x }: {x: number}) => state[x] ? { name: state[x] } : null);
   const position = { x: 0, y: 64, z: 1 };
   const bot = { entity: { position }, game: { dimension: 'overworld' }, blockAt: read };
@@ -55,4 +55,21 @@ it('never extends checks to remote, unstarted, unfinished or cross-world jobs', 
     expect(check().verdict).toBe('unknown');
     expect(read).not.toHaveBeenCalled();
   }
+});
+
+it('accepts a confirmed manual last placement without moving the cursor or leaking hidden discrepancies', () => {
+  const {check,world,book,bound,state} = job(true);
+  expect(bound.cursor).toBeGreaterThan(1);
+  bound.cursor--;
+  const cursor = bound.cursor;
+  expect(check().verdict).toBe('ok');
+  expect(world.blueprintNoteOf('home', true)).toContain('2/2');
+  for (const mismatch of ['gold_block',null,'air']) {
+    state[2] = mismatch;
+    expect(check().verdict).not.toBe('ok');
+    expect(check().text).not.toMatch(/gold|金块|灯笼/);
+  }
+  state[2] = 'lantern'; state[1] = 'stone';
+  expect(check().verdict).not.toBe('ok');
+  expect(book.binding().cursor).toBe(cursor);
 });

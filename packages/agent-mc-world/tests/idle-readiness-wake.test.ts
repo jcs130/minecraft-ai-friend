@@ -159,3 +159,23 @@ describe('idle work progress evidence', () => {
     expect(lines[1]).toContain('身体可以同时做别的事');
   });
 });
+
+it('permits one fresh recovery on repeated refusals after exhausting ordinary cues, without polling or waking a held body', () => {
+  const p = new IdleReadinessWakePolicy({initialIdleMs:10, retryAfterCueMs:20, recheckAfterRetryMs:25, maxRechecks:1});
+  const sample=(nowMs:number, busy=false, waitingUntilMs?:number)=>p.sample({nowMs,ready:true,busy,waitingUntilMs,recheck:true});
+  expect([sample(0), sample(10), sample(30), sample(55), sample(150)]).toEqual([null,'initial','retry','recheck',null]);
+  p.noteRefusal(155);
+  expect(sample(165)).toBeNull();
+  p.noteRefusal(60_155);
+  expect(sample(60_160)).toBe('recheck');
+  p.noteRefusal(60_180); p.noteRefusal(60_220);
+  expect(sample(120_250)).toBeNull();
+  expect(sample(190_250)).toBeNull();
+  p.noteRefusal(190_260); p.noteRefusal(190_270);
+  p.clearRefusals();
+  expect(sample(190_280)).toBeNull();
+  p.noteRefusal(190_290); p.noteRefusal(190_300);
+  expect(sample(190_320,false,230_000)).toBeNull();
+  expect(sample(230_050)).toBeNull();
+  expect(sample(230_051,true)).toBeNull();
+});
