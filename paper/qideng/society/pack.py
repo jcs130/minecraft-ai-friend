@@ -247,9 +247,11 @@ def main():
     files.update(resources())
     import desk
     files.update(desk.resources())
+    import stories
+    files.update(stories.resources())
     files["pack.mcmeta"] = json.dumps({"pack": {
         "min_format": [97, 1], "max_format": [97, 1],
-        "description": "千灯纪 · 灯河百相 · 联系人、行旅地图与居民画册 · 26.3"}}).encode()
+        "description": "千灯纪 · 灯河百相 · 同行、灯河六章与居民画册 · 26.3"}}).encode()
     with ZipFile(out / PACK, "w") as pack:
         for name, data in sorted(files.items()):
             info = ZipInfo(name)

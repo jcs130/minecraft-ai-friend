@@ -71,7 +71,13 @@ def verify_archives():
                         len(entries[-1]["advances"])==641 and all(
                             "assets/qideng/textures/"+e["file"][7:] in names for e in entries[:-1]),
                         "missing or overlapping chat icons")
-                require(names == textures | folio | set(desk) | {"pack.mcmeta", font} and
+                import stories
+                chapters = stories.resources()
+                frames = json.loads(chapters["assets/qideng/font/story.json"])["providers"]
+                require(len(chapters)==53 and len({e["chars"][0] for e in frames})==52 and
+                        all(z.read(k)==raw for k,raw in chapters.items()) and len(set(chapters.values()))==53,
+                        "missing, duplicate or mismatched story atlas")
+                require(names == textures | folio | set(desk) | set(chapters) | {"pack.mcmeta", font} and
                         len({z.read(k) for k in textures}) == 34, "unexpected resident pack files")
                 providers = json.loads(z.read(font))["providers"]
                 bitmaps = providers[:-1]
