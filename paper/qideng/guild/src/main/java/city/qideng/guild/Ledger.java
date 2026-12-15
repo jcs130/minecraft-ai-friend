@@ -21,6 +21,8 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> built=new TreeMap<>();
         int contracts,turns;
         Set<String> handoffs=new LinkedHashSet<>(),routes=new LinkedHashSet<>();
+        // Only a store key becomes public. No author, exact sale, individual route or personal choices.
+        Set<String> newLeads=new TreeSet<>(),dispatches=new LinkedHashSet<>(),filed=new TreeSet<>();
         Map<String,Integer> lamps=new TreeMap<>();
         Map<String,Integer> reserves=new TreeMap<>(),activity=new TreeMap<>();
         List<String> worklog=new ArrayList<>();
@@ -47,6 +49,7 @@ final class Ledger implements AutoCloseable {
     record Step(String type,String target,int amount,String name,String line) {}
     static final class Arc {
         Relay.Terms relay;
+        Ripples.Ticket dispatch;
         String id="",title="",origin="",chapter="",cause="",choice="",verdict="",situation="";
         int season,phase,position,branch;
         List<Step> steps=new ArrayList<>();
@@ -68,7 +71,8 @@ final class Ledger implements AutoCloseable {
         Map<String,Relay.Receipt> slips=new LinkedHashMap<>();
         Map<String,Integer> relayPaths=new LinkedHashMap<>();
         String referral="";
-        int relays;
+        int relays,dispatchCount;
+        Map<String,String> recentSites=new TreeMap<>();
         Serial.Record serialStory=new Serial.Record();
         String school="",lastJob="";
         Map<String,String> patronNotes=new LinkedHashMap<>();

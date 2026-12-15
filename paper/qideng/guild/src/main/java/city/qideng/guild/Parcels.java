@@ -19,12 +19,13 @@ final class Parcels {
     Parcels(Guild owner) throws IOException {
         g=owner;
         rules=new Relay(g.market.policy,g.getResource("relays.tsv"));
-        for(Tale tale:rules.stories.values()) for(Task t:List.of(tale.one(),tale.two())) {
-            if(t.type().equals("fish")) continue;
-            Material m=Material.valueOf(t.item());
-            if((t.type().equals("inspect")?!m.isBlock():!m.isItem()) || m.name().equals(g.vault.label(m.name())))
-                throw new IOException("unsupported trade task "+m.name());
-        }
+        for(Tale tale:rules.stories.values()) for(Task t:List.of(tale.one(),tale.two())) validate(t);
+    }
+    void validate(Task t) throws IOException {
+        if(t.type().equals("fish")) return;
+        Material m=Material.valueOf(t.item());
+        if((t.type().equals("inspect")?!m.isBlock():!m.isItem()) || m.name().equals(g.vault.label(m.name())))
+            throw new IOException("unsupported trade task "+m.name());
     }
     void button(Desk.Panel b,Page u,Town c,String id) {
         var r=rules.pending(u,c,id);
@@ -32,7 +33,7 @@ final class Parcels {
         var t=rules.stories.get(id);
         b.key("顺路 · "+t.title(),t.ask(),GOLDEN,q->preview(q,id));
     }
-    private String request(Task task) {
+    String request(Task task) {
         if(task.type().equals("fish")) return "钓鱼 ×"+task.n();
         String name=g.vault.label(task.item());
         return switch(task.type()) {

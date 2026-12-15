@@ -18,7 +18,7 @@ import org.bukkit.inventory.ItemStack;
 /** Playable follow-ups. A signed route is frozen. Later town changes affect the NEXT route only. */
 final class Arcs implements Listener {
     static final Set<String> PREQUELS=Set.of("r01","r02","r05","r09","mia","suli");
-    static final Set<String> SOCIAL=Set.of("talk","give","dawn","night");
+    static final Set<String> SOCIAL=Set.of("talk","give","supply","dawn","night");
     record Route(String actor,String title,String premise,String first,String second,String voteA,String voteB,
                  List<Node> nodes) {
         String name(int branch) { return branch==1?first:second; }
@@ -202,6 +202,7 @@ final class Arcs implements Listener {
         for(var a:u.active.values()) if(here(a,id) && !id.equals(a.origin))
             b.key("接着讲 · "+a.title,hint(a),GOLDEN,q->show(q,a.origin));
         if(!stories.containsKey(id)) return;
+        g.bulletin.invite(b,u,g.db.town(),id);
         g.parcels.button(b,u,g.db.town(),id);
         var a=u.active.get(id);
         if(a!=null) b.key("续 · "+a.title,hint(a),GOLDEN,q->show(q,id));
@@ -220,6 +221,7 @@ final class Arcs implements Listener {
             hint(a),a.origin.equals(u.tracking)?GOLDEN:TEAL,q->show(q,a.origin));
         if(!u.referral.isEmpty() && g.market.residents.containsKey(u.referral))
             b.key("介绍信 · "+g.market.who(u.referral),"去这家做一笔生意，接下一趟能多得 2 声望。",TEAL,q->g.reception.open(q,u.referral));
+        g.bulletin.headline(b,c);
         var list=new ArrayList<>(stories.keySet());
         var project=current(c);
         list.sort(Comparator.comparingInt((String k)->k.equals(project.lead())?0:k.equals(project.second())?1:
@@ -297,6 +299,7 @@ final class Arcs implements Listener {
         return switch(t.type()) {
             case "talk" -> "找"+g.market.who(t.target())+"聊聊";
             case "dawn","night" -> (t.type().equals("dawn")?"清晨":"夜里")+"找"+g.market.who(t.target());
+            case "supply" -> "给"+g.market.who(t.target())+"补"+g.vault.label(t.name());
             case "give" -> "给"+g.market.who(t.target())+" "+g.vault.label(t.name())+" ×"+t.amount();
             case "gate" -> "到达"+g.routes.find(t.target()).shortName()+"集合处";
             case "clear" -> "清到"+g.routes.find(t.target()).shortName()+"最后一间";
@@ -331,15 +334,24 @@ final class Arcs implements Listener {
         if(SOCIAL.contains(t.type())) {
             String target=t.target();
             var proof=g.society.present(p,target);
-            boolean give=t.type().equals("give");
+            boolean give=t.type().equals("give") || t.type().equals("supply");
             b.line(g.market.where(target),GOLDEN);
-            if(Set.of("dawn","night").contains(t.type()) || a.relay!=null && give && a.position==1) b.line(t.line());
+            if(Set.of("dawn","night").contains(t.type()) || (a.relay!=null || a.dispatch!=null) && t.type().equals("give")) b.line(t.line());
             int have=give?u.count(t.name())+Vault.plain(p,Material.valueOf(t.name())):0;
-            if(give) b.line("要交 "+g.vault.label(t.name())+" ×"+t.amount()+"。已有 "+have+"，先取个人箱再取普通背包物资。",TEAL);
+            boolean supply=t.type().equals("supply");
+            if(supply) {
+                b.line("整批出售或少量捐助，任选一种即可。",GOLDEN);
+                var c=g.db.town();
+                Order o=c.offers.get("take:"+t.target());
+                if(o!=null && o.kind().equals(t.name()) && room(c,u,o)>0)
+                    b.key("出售"+g.vault.label(t.name())+" ×"+o.count()+"  +"+o.coins(),"确认成交即可记入本封来信。",TEAL,q->g.market.quote(q,o));
+                else b.line("本期收购已满，可以直接捐助。",MUTED);
+            }
+            if(give) b.line((supply?"捐助 ":"要交 ")+g.vault.label(t.name())+" ×"+t.amount()+"。已有 "+have+"，先取个人箱再取普通背包物资。",TEAL);
             if(proof==null) b.key("带我认路",q->g.guide(q,target));
             else if(!time(t)) b.line("还没到约好的时候。按主世界的日升日落算。",ROSE);
-            else if(give && have<t.amount()) b.line("还差 "+(t.amount()-have)+" 份。",ROSE);
-            else b.key(give?"确认交给"+g.market.who(target):"听"+g.market.who(target)+"说",null,TEAL,q->speak(q,a,proof));
+            else if(give && have<t.amount()) b.line((supply?"捐助":"")+"还差 "+(t.amount()-have)+" 份。",ROSE);
+            else b.key(supply?"捐给"+g.market.who(target):give?"确认交给"+g.market.who(target):"听"+g.market.who(target)+"说",null,TEAL,q->speak(q,a,proof));
         } else {
             b.line(t.line());
             if(t.type().equals("inspect")) {
@@ -354,6 +366,7 @@ final class Arcs implements Listener {
                 else b.key("查看驿车与集合点",q->g.desk.site(q,site,0,0));
             }
         }
+        if(a.dispatch!=null) b.line("续闻 · 回报  "+a.dispatch.fame()+" 声望   "+a.dispatch.coins()+" 绿宝石",MUTED);
         if(a.relay!=null) {
             var x=a.relay;
             b.line("顺路 · 回报  "+x.fame()+" 声望   "+x.fare()+" 绿宝石",MUTED);
@@ -388,7 +401,7 @@ final class Arcs implements Listener {
         String id=t.target();
         check(SOCIAL.contains(t.type()) && proof!=null && proof.equals(g.society.present(p,id)) && time(t),
             "你们错开了，请照约定的时间地点再见一面。");
-        boolean give=t.type().equals("give");
+        boolean give=t.type().equals("give") || t.type().equals("supply");
         if(give) g.vault.deposit(p,t.name(),t.amount());
         g.db.apply(p.getUniqueId(),"arc:"+a.id+"/"+a.position,"dialogue:"+id,(u,c)->{
             var cur=live(u,a);
@@ -403,6 +416,7 @@ final class Arcs implements Listener {
         if(t.type().equals("talk") || give) g.society.guildLine(p,id,t.line());
         var u=g.desk.data(p);
         if(u.active.containsKey(a.origin)) show(p,a.origin);
+        else if(a.dispatch!=null) g.bulletin.finish(p,a);
         else if(a.relay!=null) g.parcels.finish(p,a);
         else {
             var b=g.desk.new Panel(p);
@@ -414,6 +428,14 @@ final class Arcs implements Listener {
             b.key("灯河晨报",g.market::paper).key("回到来信",q->index(q,0)).back().open("灯下归档  /  "+g.market.who(id));
         }
     }
+    // Only an actual sale on the open step counts. One letter per issuer, no retroactive credit.
+    void traded(Page u,Town c,Order o) {
+        if(!o.side().equals("take")) return;
+        var a=u.active.get(o.issuer());
+        if(a==null || !a.target().type().equals("supply") || !a.target().target().equals(o.issuer())
+                || !a.target().name().equals(o.kind()) || a.target().amount()>o.count()) return;
+        advance(u,c,a,1);
+    }
     private void advance(Page u,Town c,Arc a,int amount) {
         var t=a.target();
         int need=t.type().equals("craft") || t.type().equals("fish")?t.amount():1;
@@ -421,6 +443,10 @@ final class Arcs implements Listener {
         a.phase=0;
         ++a.position;
         if(a.target()!=null) return;
+        if(a.dispatch!=null) {
+            g.bulletin.rules.close(u,c,a,g.market.who(a.dispatch.tomorrow()));
+            return;
+        }
         if(a.relay!=null) {
             g.parcels.rules.close(u,c,a,g.market.who(a.origin),g.market.who(a.relay.recipient()));
             return;

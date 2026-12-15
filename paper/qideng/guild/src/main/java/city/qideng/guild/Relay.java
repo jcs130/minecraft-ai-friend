@@ -118,6 +118,7 @@ final class Relay {
         push(u.completed,msg+"　"+a.steps.getLast().line(),16);
         if(c.day==u.day) {
             contribute(u,c,"relay",2,a.verdict);
+            c.newLeads.add(a.origin);
             if(c.handoffs.add(x.recipient)) c.news(from+"和"+to+"接通了「"+a.title+"」的捎货线。");
         }
     }

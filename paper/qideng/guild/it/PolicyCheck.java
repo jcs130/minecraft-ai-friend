@@ -171,10 +171,11 @@ public final class PolicyCheck {
             var next=policy.crafts.get(craft.friend());
             c.reserves.remove(next.id()); c.put(next.raw(),next.in()*2+8);
             policy.dawn(c,302,false,Map.of());
+            assert c.newLeads.isEmpty() && c.dispatches.equals(Set.of(craft.id()));
             assert c.handoffs.isEmpty() && c.routes.equals(Set.of(next.id())) && c.made.get(next.id())==2;
             assert c.offers.get("sale:"+next.id()).coins()==next.cost()-1;
             policy.dawn(c,303,false,Map.of());
-            assert c.routes.isEmpty();
+            assert c.routes.isEmpty() && c.dispatches.isEmpty();
             ++count;
         }
         var u=new Page(); var c=new Town();
@@ -188,6 +189,54 @@ public final class PolicyCheck {
         u.date(261);
         assert u.slips.isEmpty();
         System.out.println("PASS "+count+" professional return plans, two receipt types, handoff, overnight, replays, one-issue discounts");
+    }
+    static void news(Council policy) throws Exception {
+        var r=new Ripples(policy,PolicyCheck.class.getResourceAsStream("/ripples.tsv"));
+        int count=0;
+        for(String k:r.columns.keySet()) for(int n:new int[]{1,2}) for(boolean wet:new boolean[]{false,true}) {
+            var c=new Town(); var a=new Page(); var b=new Page(); var late=new Page();
+            a.date(401); b.date(401); late.date(401);
+            policy.dawn(c,400,false,Map.of());
+            assert !r.free(a,c,k);
+            c.newLeads.add(k);
+            policy.dawn(c,401,wet,Map.of());
+            String shop=r.shop(k);
+            var craft=policy.crafts.get(shop);
+            var original=r.terms(c,k,n);
+            assert original.scarce();
+            var steps=Collections.nCopies(5,new Step("talk",shop,1,"","test"));
+            c.put(craft.raw(),craft.in());
+            refused(()->r.sign(a,c,original,"","","",steps));
+            var x=r.terms(c,k,n); var y=r.terms(c,k,3-n);
+            assert !x.scarce() && x.site().equals(c.pressure);
+            assert x.vote().equals(n==1?c.situation:wet?"bridge":"survey");
+            var aa=r.sign(a,c,x,"","","",steps);
+            var bb=r.sign(b,c,y,"","","",steps);
+            var cc=r.sign(late,c,y,"","","",steps);
+            assert !r.free(a,c,k);
+            refused(()->r.sign(a,c,y,"","","",steps));
+            refused(()->r.close(a,c,aa,"name"));
+            aa.position=bb.position=cc.position=5;
+            r.close(a,c,aa,"name");
+            int progress=c.progress;
+            assert progress==2 && c.filed.equals(Set.of(k)) && c.newLeads.isEmpty();
+            assert c.handoffs.equals(Set.of(x.tomorrow()));
+            refused(()->r.close(a,c,aa,"name"));
+            r.close(b,c,bb,"name");
+            assert c.progress==progress && c.handoffs.equals(Set.of(x.tomorrow()));
+            assert b.fame==y.fame() && b.count("EMERALD")==y.coins() && b.dispatchCount==1;
+            assert a.fame==x.fame() && a.count("EMERALD")==x.coins() && a.dispatchCount==1;
+            assert b.chaptersRead.isEmpty() && a.chaptersRead.isEmpty() && !r.free(a,c,k);
+            policy.dawn(c,402,false,Map.of());
+            assert c.routes.equals(Set.of(x.tomorrow())) && c.dispatches.isEmpty() && c.filed.isEmpty();
+            late.date(402);
+            r.close(late,c,cc,"name");
+            assert late.fame==y.fame() && c.filed.isEmpty() && c.handoffs.isEmpty();
+            policy.dawn(c,403,false,Map.of());
+            assert c.routes.isEmpty() && c.dispatches.isEmpty();
+            ++count;
+        }
+        System.out.println("PASS "+count+" public continuations, stock-stale, simultaneous stories, first reply, late answer, no self renewal");
     }
     static void council() throws Exception {
         var raw=new ArrayList<Craft>();
@@ -206,6 +255,7 @@ public final class PolicyCheck {
         var policy=new Council(raw,board,List.of("mine","camp","hill"));
         assert policy.crafts.size()==40;
         relays(policy);
+        news(policy);
         for(Craft a:raw) {
             var c=new Town();
             var p=new Page();

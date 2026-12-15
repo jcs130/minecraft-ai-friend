@@ -119,7 +119,7 @@ def claim(lab,p,v):
     print("PASS linked lamp shop bought 16 nuggets, only receipt required, real 2x2 torch craft and bonus",flush=True)
 
 
-def next_morning(lab,args):
+def next_morning(lab,args,news,donate):
     # Prepare only this stopped, generated fixture. The clock and all production state stay untouched.
     root=lab.home.resolve(strict=True)
     if root.parent!=args.cache.resolve() or not root.name.startswith("qd-") or lab.proc.poll() is None:
@@ -164,11 +164,19 @@ def next_morning(lab,args):
         assert u["relays"]==2 and not u["daily"].get("relay") and u["slips"]["r10"]["coins"]==2
         print("PASS synthetic dawn in real Paper, paid 2, two batches per recipient, depleted input, daily space and renewed ticket",flush=True)
         depart(lab,p,0)
+        if news:
+            from bulletin import bulletin
+            bulletin(lab,donate)
 
 
 def main():
     morning="--dawn" in sys.argv
     if morning:sys.argv.remove("--dawn")
+    news="--news" in sys.argv
+    donate="--donate" in sys.argv
+    if news:sys.argv.remove("--news")
+    if donate:sys.argv.remove("--donate")
+    if donate and not news or news and not morning:raise ValueError("use --dawn --news [--donate]")
     args=yard.base.options()
     lab,udp=prepare(args)
     try:
@@ -186,7 +194,7 @@ def main():
             print("PASS actual restart before referral",flush=True)
             claim(lab,p,v)
             depart(lab,p,0)
-        if morning:next_morning(lab,args)
+        if morning:next_morning(lab,args,news,donate)
         t.clean(lab)
     finally:
         yard.base.assert_clean(lab)

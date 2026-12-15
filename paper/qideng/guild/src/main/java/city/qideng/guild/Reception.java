@@ -22,7 +22,7 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 final class Reception implements GuildDoor, Listener {
     final Guild g;
     private static final Pattern BUSINESS=Pattern.compile(
-        ".*(?:归灯|那封信|接着说|委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事|顺路|捎货|捎个|托付|捎去|送到了|小票).*");
+        ".*(?:归灯|那封信|接着说|委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事|顺路|捎货|捎个|托付|捎去|送到了|小票|续闻|昨天的事|昨天那事|昨天的货|街巷新事|昨天怎么样).*");
     static final Map<String,int[]> PLACES=Map.of("alia",new int[]{-44,75,-12},"qiyue",new int[]{-40,91,-68});
     private final Map<String,Villager> staff=new HashMap<>();
     private final Map<UUID,String> guides=new HashMap<>();
@@ -82,6 +82,7 @@ final class Reception implements GuildDoor, Listener {
                 g.lanterns.open(p);
                 return;
             }
+            if(g.bulletin.requested(p,id,words)) return;
             if(!staffer && g.parcels.requested(p,id,words)) return;
             String speech=switch(id) {
                 case "alia" -> words.contains("声望") || words.contains("晋级") || words.contains("等级")?
@@ -136,11 +137,14 @@ final class Reception implements GuildDoor, Listener {
         if(!u.referral.isEmpty()) offers.add(u.referral);
         if(u.day==c.day) for(String id:u.slips.keySet())
             if(g.parcels.rules.pending(u,c,id)!=null) offers.add(id);
+        var leads=new LinkedHashSet<String>();
+        for(String k:c.dispatches) if(g.bulletin.rules.free(u,c,k)) leads.add(g.bulletin.rules.shop(k));
+        offers.addAll(leads);
         offers.add(theme.lead()); offers.add(theme.second());
         if(!u.lastRoute.isEmpty()) offers.add(u.lastRoute);
         offers.addAll(g.market.spotlight);
         offers.removeIf(id->u.active.containsKey(id) ||
-            g.arcs.later(u,id) && !id.equals(u.referral) && g.parcels.rules.pending(u,c,id)==null);
+            !leads.contains(id) && g.arcs.later(u,id) && !id.equals(u.referral) && g.parcels.rules.pending(u,c,id)==null);
         return List.copyOf(offers);
     }
     @Override public String civicHint(String id) {

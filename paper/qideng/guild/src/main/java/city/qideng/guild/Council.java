@@ -105,6 +105,9 @@ final class Council {
             c.progress=0; c.cleared=0; c.deliveries=0; c.journeys=0; c.sales=0;
             c.votes.clear(); c.activity.clear(); c.mandate=""; c.choice="";
         }
+        c.dispatches.clear(); c.filed.clear();
+        c.dispatches.addAll(c.newLeads);
+        c.newLeads.clear();
         c.routes.clear();
         c.routes.addAll(c.handoffs);
         c.handoffs.clear();
