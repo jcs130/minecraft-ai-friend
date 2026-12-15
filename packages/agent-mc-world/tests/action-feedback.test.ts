@@ -76,7 +76,9 @@ it('emits a bounded, time-aware state and drops expired gate data', () => {
   const queue = {observedAt:1000,waiting:[],hold:null,running:{ id:12,stepIndex:1,stepCount:2,skill:'goto',pos:null,count:null,
     elapsedMs:3000,taskElapsedMs:3000,travel:{destination:[-408,-512],dimension:'test'} }};
   const state = {at:1000,gates:[{tool:'chat',until:40000},{tool:'cast:sample',until:13000},{tool:'voice',busy:true as const}]};
-  expect(actionStateText(queue,state,2000)).toBe('[STATE] busy_task=#12 goto(-408,-512) 4s\ncooldown: mc_chat(38s),mc_cast:sample(11s),mc_voice(busy)');
+  expect(actionStateText(queue,state,2000)).toBe('[STATE] busy_task=#12 goto(-408,-512) 4s\ncooldown: mc_chat(38s),mc_cast:sample(11s),mc_voice(busy)\n技能冷却中，勿重发。');
+  expect(actionStateText(queue,{...state,gates:[{tool:'voice',busy:true}]},2000)).not.toContain('技能');
+  expect(actionStateText(queue,{...state,gates:[{tool:'cast:s',until:2050}]},2050)).not.toContain('技能');
   expect(actionStateText(queue,state,15000)).toBeNull();
   expect(actionStateText(queue,{...state,gates:[{tool:'voice',until:3000}]},4000)).not.toContain('voice');
 });
@@ -138,4 +140,32 @@ it('keeps an executor refusal out of schema corrections even if it offers remedi
   }
   expect(actionFeedback({ failed:true,text:'',data:{status:'invalid_arguments',reason:'steps.illegal'},
     meta:{admission:{kind:'correction',rule:'steps.illegal'}} }).outcomeKind).toBe('fail_schema');
+});
+
+it('announces an exhausted write window without opening a fresh one or disabling reads', () => {
+  const r=rig(), world=r.world as any;
+  expect(world.memoryWindow).toBeUndefined();
+  expect(world.actionReadiness(Date.now()).gates).toEqual([]);
+  expect(world.memoryWindow).toBeUndefined();
+  const win=world.activeMemoryWindow();
+  win.attempts=win.limit-1;
+  win.pending=1;
+  const sample=world.actionReadiness(3000);
+  expect(actionStateText(undefined,sample,3000)).toContain('mc_memory:write(busy)');
+  expect(win.attempts).toBe(win.limit-1);
+  win.pending=0;
+  expect(world.actionReadiness(4000).gates).toEqual([]);
+  win.attempts=win.limit;
+  world.connectionGeneration++;
+  expect(world.actionReadiness(5000).gates).toEqual([]);
+  expect(world.memoryWindow).toBe(win);
+});
+it('keeps pending nutrition separate from decisions and forgets stale samples', () => {
+  const meal={food:0,candidates:0,paused:3}, sample={at:3000,meal,gates:[{tool:'cast:test',until:8500}]};
+  const header=actionStateText(undefined,sample,3000)!;
+  expect(header).toContain('饥饿0/20 常规候选0 暂停3 先找补给');
+  expect(header.split('\n')).toHaveLength(3);
+  expect(actionStateText(undefined,{...sample,meal:{...meal,pending:true}},3000)).toContain('进食待核');
+  expect(actionStateText(undefined,sample,14000)).toBeNull();
+  expect(actionStateText(undefined,{...sample,meal:{...meal,food:21}},3000)).not.toContain('饥饿');
 });

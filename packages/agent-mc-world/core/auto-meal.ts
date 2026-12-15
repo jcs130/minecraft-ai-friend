@@ -88,6 +88,22 @@ export function pausedMeals(bot: Bot, stacks: readonly FoodStack[], options?: { 
   return new Set(held.keys());
 }
 
+/** Small live signal for an urgent supply decision. No selection or side effects.
+ * Counts are ordinary registry candidates only, never proof of edibility. */
+export function mealReadiness(bot: Bot, synced: boolean) {
+  if (!synced || !bot.inventory || !Number.isInteger(bot.food) || bot.food < 0 || bot.food > 6 || !canRead(bot)) return;
+  const foods = bot.registry?.foodsByName;
+  if (!foods || !Object.keys(foods).length) return;
+  const stacks = itemsInReach(bot), held = pausedMeals(bot, stacks, { readOnly: true });
+  let candidates = 0, paused = 0;
+  for (const stack of stacks) {
+    if (!Number.isSafeInteger(stack.count) || stack.count < 1 || !isRoutineFoodStack(stack, foods)) continue;
+    if (held.has(stack.name)) paused += stack.count;
+    else candidates += stack.count;
+  }
+  return { food: bot.food, candidates, paused };
+}
+
 export function routineMeal(bot: Bot): string | null {
   if (!canRead(bot)) return null;
   const stacks = itemsInReach(bot);

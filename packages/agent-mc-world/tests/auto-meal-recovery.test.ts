@@ -2,7 +2,7 @@ import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CombatSession } from '../core/combat.ts';
 import { automaticMealStep, pauseAutomaticMeal, routineMeal } from '../core/auto-meal.ts';
-import { namedMealRetryMs, pausedMeals } from '../core/auto-meal.ts';
+import { mealReadiness, namedMealRetryMs, pausedMeals } from '../core/auto-meal.ts';
 import { precheckStep, type PrecheckDeps } from '../core/precheck.ts';
 import { renderFoodReserveReadout } from '../core/nutrition.ts';
 import { consumeHeldFood, skillEat } from '../core/skills-craft.ts';
@@ -267,4 +267,24 @@ it('backs off only a repeated explicit no-debit of custom variants and never tre
   expect(routineMeal(r.bot)).toBeNull();
   r.cod.count++;
   expect(check()).toBeNull();
+});
+
+it('keeps uncertain meals distinct from usable candidates in an urgent, read-only hint', () => {
+  const r = rig(0);
+  r.bag.push(r.stack('rotten_flesh'), r.stack('golden_apple'));
+  expect(mealReadiness(r.bot, false)).toBeUndefined();
+  expect(mealReadiness(r.bot, true)).toEqual({food:0,candidates:2,paused:0});
+  pauseAutomaticMeal(r.bot, 'cod');
+  const stalled = {food:0,candidates:0,paused:2};
+  expect(mealReadiness(r.bot, true)).toEqual(stalled);
+  r.bag.push(r.stack('bread',3));
+  expect(mealReadiness(r.bot, true)).toEqual({...stalled,candidates:3});
+  r.bag.pop();
+  r.cod.count = 1;
+  expect(mealReadiness(r.bot, true)).toEqual({food:0,candidates:1,paused:0});
+  r.cod.count = 2;
+  expect(mealReadiness(r.bot, true)).toEqual(stalled);
+  r.bot.food = 10;
+  expect(mealReadiness(r.bot,true)).toBeUndefined();
+  expect(r.consume).not.toHaveBeenCalled();
 });

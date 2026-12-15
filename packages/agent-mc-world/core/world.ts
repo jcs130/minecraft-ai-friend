@@ -286,7 +286,7 @@ import { WorksBook } from './works.ts';
 import { CombatSession } from './combat.ts';
 
 import { ordinaryFullMeal, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
-import { automaticMealStep, pausedMeals, routineMeal } from './auto-meal.ts';
+import { automaticMealStep, mealReadiness, pausedMeals, routineMeal } from './auto-meal.ts';
 
 import {
   BowController,
@@ -1574,13 +1574,16 @@ export class MinecraftWorld implements World {
   private lastMemoryWrite?: { scope: string; sequence: number; pos: [number, number, number] };
   private readonly scoutOrDryRunTaskIds = new Set<number>();
 
-  private activeMemoryWindow() {
+  private activeMemoryWindow(readOnly = false) {
     const bot = this.bridge?.bot;
     if (!bot?.entity) return undefined; // Offline SDK notebooks have no body to advance.
     const worldKey = readWorldIdentity(bot).key ?? '';
     const scope = JSON.stringify([this.connectionGeneration, this.realmKey(), worldKey, worldDimensionOf(bot),
       this.cfg.auth, this.cfg.username, this.cfg.memoryAgentId ?? this.botName]);
-    if (this.memoryWindow?.scope !== scope) this.memoryWindow = { scope, attempts: 0, pending: 0, limit: 3 };
+    if (this.memoryWindow?.scope !== scope) {
+      if (readOnly) return undefined;
+      this.memoryWindow = { scope, attempts: 0, pending: 0, limit: 3 };
+    }
     return this.memoryWindow;
   }
 
@@ -2731,8 +2734,9 @@ export class MinecraftWorld implements World {
         || threats.some(entity => entity.distance <= 8),
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
+    const readiness = this.actionReadiness(observedAt);
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
-      ? this.idleWorkFacts(snap, goals, observedAt, attention) : undefined;
+      ? this.idleWorkFacts(snap, goals, observedAt, attention, readiness.meal) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
       && observedJourney.journey.stepIndex === running.stepIndex && observedJourney.journey.dimension === running.travel.dimension
@@ -2764,7 +2768,7 @@ export class MinecraftWorld implements World {
         ...(mountOptions ? ['mountOptions'] as const : []),
         ...(animalOptions ? ['animalOptions'] as const : []),
       ],
-      options: this.withChallenge(options, bot), world, readiness:this.actionReadiness(observedAt), selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
+      options: this.withChallenge(options, bot), world, readiness, selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
       ...(performanceActivity ? { performanceActivity } : {}),
       ...(idleWork ? { idleWork } : {}),
       ...projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
@@ -2781,7 +2785,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention = goalAttention(goals, now)): WorldRequestFacts['idleWork'] {
+    now: number, attention = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -2829,9 +2833,10 @@ export class MinecraftWorld implements World {
         suggestedTo,
       }];
     })[0] : undefined;
-    return goal || blockedBuild || furnace
+    return goal || blockedBuild || furnace || meal
       ? {
         sampledAtMs: now,
+        ...(meal ? { meal } : {}),
         ...(goal ? { goal } : {}),
         ...(blockedBuild ? { blockedBuild } : {}),
         ...(furnace ? { furnace } : {}),
@@ -5186,7 +5191,11 @@ export class MinecraftWorld implements World {
     }
     if (this.proximityVoice?.busy) gates.push({tool:'voice',busy:true});
     gates.push(...this.extensionActionGates(at));
-    return { at, gates };
+    const notes = this.memoryWindow && this.activeMemoryWindow(true);
+    if (notes && notes.attempts + notes.pending >= notes.limit) gates.unshift({tool:'memory:write',busy:true});
+    const bot = this.bridge?.bot;
+    const meal = bot && mealReadiness(bot, this.bridge?.invSynced === true);
+    return { at, gates, ...(meal ? {meal:{...meal, pending:this.executor?.hasPendingEat?.() ?? false}} : {}) };
   }
 
   private guardedTool(tool: ToolDef): ToolDef {
@@ -5839,6 +5848,13 @@ export class MinecraftWorld implements World {
           if (!unchanged) recordFreshHistory();
           const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
           const activeSubmap = this.consecutiveObserveCount >= 2 ? this.submapKeyframes.active(this.submapScopeState(bot)) : null;
+          const pageNote = parsed.mode === 'voxels' && next
+            ? (hasCursor
+                ? '续页仍以首次坐标为中心，每页时刻不同。仅需精查特定格才续读；出行无需翻完，可直接用 goto [x,z]。'
+                : (summary.nearFeet
+                  ? 'nearFeet 为另采的附近绝对脚位，stand 有支撑和两格空气，liquid 为液体，未列处未知，不保证路径。'
+                  : '') + 'remainingCount 不是待办。出行不必翻页，可直接 goto [x,z]；核对特定格用 sites。')
+            : null;
           const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
@@ -5848,11 +5864,11 @@ export class MinecraftWorld implements World {
             summary,
             ...(footing ? { footing } : {}),
             ...(next ? { next_safe_read: next } : {}),
-            note: activeSubmap
+            note: pageNote ?? (activeSubmap
               ? `刚才对周围的环视印象仍有效（距原处 ${activeSubmap.horizontalDist.toFixed(1)} 格），直接结合印象行动，勿反复扫体素。`
               : unchanged && !next && this.consecutiveObserveCount >= 5
                 ? '已连续观察多次，无变化；场景未变时可直接行动或结束本轮。'
-                : '仅摘要；明细传 detail:"full"。',
+                : '仅摘要；明细传 detail:"full"。'),
           };
           const dataOut = delta && JSON.stringify({ ...baseDigest, delta }).length <= SPATIAL_TOOL_TEXT_CAP
             ? { ...baseDigest, delta }
@@ -5877,9 +5893,9 @@ export class MinecraftWorld implements World {
                 } : {}),
                 since: previous.observedAt,
                 observed_at: observedAt,
-                note: !next && runningTask ? '与上次读数一致。' + TASK_DELIVERY_HINT : !next && this.consecutiveObserveCount >= 3
+                note: pageNote ?? (!next && runningTask ? '与上次读数一致。' + TASK_DELIVERY_HINT : !next && this.consecutiveObserveCount >= 3
                   ? '已连续观察多次，与上次读数完全一致；场景未变时请直接行动或结束本轮。'
-                  : '与上次读数完全一致，无变化。',
+                  : '与上次读数完全一致，无变化。'),
               }
             : {
                 status: dataOut.status,
@@ -5974,7 +5990,7 @@ export class MinecraftWorld implements World {
                   ? '已暂停重复写入。' + TASK_DELIVERY_HINT
                   : window.limit === 1
                     ? '本段移动已完成 1 次笔记写入（含处理中或去重）。需完成新的实质动作终态或取得新证据后再写；更新已有记录请优先用 revise。读取仍可用，勿为解除限制而发言或传送。'
-                    : `本轮已提交 ${window.limit} 次笔记（含处理中或去重）。需完成新的实质动作终态或取得新证据后再写；若参数被拒且未执行，修正后重提。读取仍可用，勿为解除限制而发言或传送。`,
+                    : `本轮已提交 ${window.limit} 次笔记（含处理中或去重）。写入已暂停，继续处理眼前问题。需完成新的实质动作终态或取得新证据后再写；读取仍可用，勿为解除限制而发言或传送。`,
               })),
               failed: true,
             };

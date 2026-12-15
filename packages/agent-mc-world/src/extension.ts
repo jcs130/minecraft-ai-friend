@@ -111,7 +111,7 @@ export { observedEntity } from '../core/perception-sight.ts';
 export { signTextSnapshot, observedSignText, type SignTextSnapshot } from '../core/sign-read.ts';
 export { OPTIONS_TOOL, minecraftOptionsFromSnapshot, extendMinecraftOptions, relevantMinecraftOptionIntents,
   renderMinecraftOptionIndex, renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
-  hasMountScene, hasAnimalScene, readMinecraftOptions } from '../core/options.ts';
+  hasMountScene, hasAnimalScene, readMinecraftOptions, compactOptionsForText } from '../core/options.ts';
 export * from './contracts/options.ts';
 export { createMinecraftChoiceTool } from './client/choice.ts';
 export { explorationActions } from './client/exploration.ts';
