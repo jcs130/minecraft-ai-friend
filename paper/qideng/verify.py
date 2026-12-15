@@ -62,7 +62,16 @@ def verify_archives():
                 plates |= {f"tab{i}" for i in range(9)}
                 folio = {art_root + k + ".png" for k in plates}
                 font = "assets/qideng/font/folio.json"
-                require(names == textures | folio | {"pack.mcmeta", font} and
+                sys.path.insert(0,str(ROOT/"society"))
+                from desk import resources
+                desk = resources()
+                require(len(desk)==26 and all(z.read(k)==data for k,data in desk.items()), "desk art differs from source")
+                entries = json.loads(desk["assets/qideng/font/desk.json"])["providers"]
+                require(len(entries)==66 and len({e["chars"][0] for e in entries[:-1]})==65 and
+                        len(entries[-1]["advances"])==641 and all(
+                            "assets/qideng/textures/"+e["file"][7:] in names for e in entries[:-1]),
+                        "missing or overlapping chat icons")
+                require(names == textures | folio | set(desk) | {"pack.mcmeta", font} and
                         len({z.read(k) for k in textures}) == 34, "unexpected resident pack files")
                 providers = json.loads(z.read(font))["providers"]
                 bitmaps = providers[:-1]
