@@ -47,4 +47,4 @@ pwsh -NoProfile -File .\ops\Control.ps1 -Action Stop -WaitSeconds 120
 
 若 Windows 联网对话框已生成全端口 Query User 规则，请先检查 `Status` 的结果。[显式阻止优先于允许](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/rules)。核实该程序确为新服独占后，可在 Install 时附加 `-LimitQueryRules`。仅对本机 Public 配置下匹配此程序和协议的系统对话框规则，停用多余的全端口允许，或把全端口阻止限定为除对应服务端口以外的范围。Remove 附加同一参数恢复缩窄的阻止规则，不会重新打开全端口允许。其他程序与未识别规则保持原样。
 
-在源码的 `paper/qideng` 目录运行 `python -B frontier/status.py` 与 `python -B frontier/voice_status.py` 检查本机游戏状态和语音回包。游戏检查也接受 `--host ::1` 或本机实际接口地址。跨网验证必须从另一网络进行。IPv4 转发和 IPv6 入站策略由网关决定，两种协议均需核对。不要向外开放管理接口。
+在源码的 `paper/qideng` 目录运行 `python -B frontier/status.py` 与 `python -B frontier/voice_status.py` 检查本机游戏状态和语音回包。两项都接受 `--host ::1` 或本机实际接口地址。命令在发送之前先绑定相同的本地源地址。语音检查只发一次随机挑战，不采音、不登录。跨网验证必须从另一网络进行。IPv4 转发和 IPv6 入站策略由网关决定，两种协议均需核对。不要向外开放管理接口。
