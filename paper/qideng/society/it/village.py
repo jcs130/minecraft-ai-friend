@@ -369,7 +369,15 @@ def main():
             cmd(p, "pack off", "已恢复原版人物")
             assert view.packs.get(timeout=5) == (0x51, b"\x01" + uid)
             view.check_face(found["flag"], "flag", False)
-            yard.detach(lab, p, q)
+            # Keep the main player online through a save while HuskHomes persists
+            # the observer's location. Never suppress SQLite errors in clean().
+            q.check()
+            q.close()
+            lab.wait("QdOther left the game", 20)
+            lab.peers.remove(q)
+            yard.send(lab, "save-all flush", "Saved the game", 40)
+            yard.send(lab, "commonscheck", "COMMONS ready=true verified=1 basic=1 unsafe=0")
+            yard.detach(lab, p)
             end = stats(lab)
             assert end["pending"] == end["meetings"] == end["packs"] == 0, end
             if not LOCAL:
