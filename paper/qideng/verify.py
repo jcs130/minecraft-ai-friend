@@ -65,9 +65,9 @@ def verify_archives():
                 sys.path.insert(0,str(ROOT/"society"))
                 from desk import resources
                 desk = resources()
-                require(len(desk)==26 and all(z.read(k)==data for k,data in desk.items()), "desk art differs from source")
+                require(len(desk)==29 and all(z.read(k)==data for k,data in desk.items()), "desk art differs from source")
                 entries = json.loads(desk["assets/qideng/font/desk.json"])["providers"]
-                require(len(entries)==66 and len({e["chars"][0] for e in entries[:-1]})==65 and
+                require(len(entries)==69 and len({e["chars"][0] for e in entries[:-1]})==68 and
                         len(entries[-1]["advances"])==641 and all(
                             "assets/qideng/textures/"+e["file"][7:] in names for e in entries[:-1]),
                         "missing or overlapping chat icons")

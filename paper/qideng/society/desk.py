@@ -315,6 +315,12 @@ def resources():
         glyph('panel%dw'%i,0xe400+i*2,[r[:624] for r in rows])
         glyph('panel%de'%i,0xe401+i*2,[r[624:] for r in rows])
     glyph('focus',0xe408,highlight(),-2)
+    # Text bounds in 26.3 exclude runs of space glyphs. Register a drawable hit strip
+    # for each real width, with only two alpha=1 corner pixels below the UI cutout.
+    for i,w in enumerate((31,96,98)):
+        t=Tile(w-1,9)
+        t.rows[0][3]=t.rows[-1][-1]=1
+        glyph('hit'+str(w),0xe409+i,t.rows)
     for i in range(1,5):
         for side in range(2):
             glyph('line%d_%d'%(i,side),0xe410+(i-1)*2+side,bubble(i,side),-2)
