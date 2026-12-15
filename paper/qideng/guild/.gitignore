@@ -1,0 +1,7 @@
+*.qba
+*.sqlite*
+install.once
+districts.installed
+*.mca
+*.nbt
+*.schem
