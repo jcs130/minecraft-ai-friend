@@ -401,3 +401,27 @@ it('distinguishes fresh travel progress from polling, preserves evidence and nev
   expect((await scanNow(6)).data.summaryPoll).toBeUndefined();
   exec.status=real;
 });
+
+it('paces slow combat checks only with the same suspended task, preserving health loss and all unheld reads',()=>{
+  const c=new CombatSummaryCadence();
+  const at=(s:number,id?:number,health=20)=>c.record(s*1000,health,true,id);
+  expect([at(0,1),at(5,1),at(10,1),at(15,1)]).toEqual([false,false,false,true]);
+  for(const [i,id] of [1,1,1,2,2,2,3,3,3].entries())expect(at(20+4*i,id)).toBe(false);
+  expect(at(56,3,13)).toBe(false);
+  for(let i=0;i<6;i++)expect(at(60+4*i)).toBe(false);
+});
+
+it('offers an exact wrapper for a bare numeric goto without moving or losing fields in a larger request',async()=>{
+  const {r,world}=fixture(),go=world.tools().find(t=>t.name==='mc_do')!;
+  const ctx={role:'main',log:r.host.log};
+  for(const at of [[7,-9],[7,0,-9]]){
+    const original={skill:'goto',at};
+    const result=await go.handler(original,ctx) as any;
+    expect(result.failed).toBe(true);
+    expect(result.data).toMatchObject({status:'invalid_arguments',executed:false,minimal_legal_example:{steps:[original]}});
+    expect(result.text).toContain(JSON.stringify({steps:[original]}));
+    for(const extra of [{queue:'now'},{exact:true},{fake:true}])
+      expect((await go.handler({...original,...extra},ctx) as any).data?.minimal_legal_example).not.toEqual({steps:[original]});
+    expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+  }
+});

@@ -150,8 +150,10 @@ export function actionStateText(
     ? '(' + target.map(n => Math.round(n)).join(',') + ')' : '';
   const seconds = (n: number) => Math.max(0, Math.ceil(n / 1000)) + 's';
   const skill = running?.skill && /^[a-z_]{1,20}$/.test(running.skill) ? running.skill : 'task';
+  // Hold reasons may contain entity or player text. Expose a category only.
+  const held = q?.hold && /^(?:正在跟怪打$|战斗[:：])/u.test(q.hold) ? 'held(自动战斗)' : 'held';
   const busy = running ? '#' + running.id + ' ' + skill + where + ' ' + seconds(running.taskElapsedMs + now - q!.observedAt)
-    : q?.hold ? 'held' : q?.waiting.length ? 'queued' : q ? 'none' : '?';
+    : q?.hold ? held : q?.waiting.length ? 'queued' : q ? 'none' : '?';
   const lines = ['[STATE] busy_task=' + busy + (q?.waiting.length ? ' +' + q.waiting.length : '')];
   const meal = ready?.meal;
   const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
@@ -193,6 +195,6 @@ export function actionStateText(
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
   }
-  if (ready?.checkFooting) hint('赶路只填两数 goto at:[x,z]。要验高度先查sites，勿套当前Y');
+  if (ready?.checkFooting) hint('goto 放 steps 内，赶路只填 [x,z] 两数，目标高度需实测');
   return lines.join('\n');
 }

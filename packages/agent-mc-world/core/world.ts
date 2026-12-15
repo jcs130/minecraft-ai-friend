@@ -5714,7 +5714,7 @@ export class MinecraftWorld implements World {
             plainSummary && parsed.mode === 'summary' && this.combat?.active && !this.reflexes?.environmentOwnerKind
             && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
-          ));
+          ), observationQueue?.hold ? observationQueue.waiting?.[0]?.id : undefined);
           progressing = this.travelSummaryCadence.record(nowMs,bot.health,
             plainSummary && parsed.mode === 'summary' && currentTask?.skill === 'goto' && currentTask.travel
             && !this.combat?.active && !this.reflexes?.environmentOwnerKind && !observationQueue?.hold
@@ -10591,6 +10591,20 @@ export class MinecraftWorld implements World {
     }
     const mode = parseQueueMode(name === 'mc_scout' ? 'append' : args.queue);
     if ('error' in mode) return invalidArguments('arguments.queue', mode.error);
+    // Never silently execute an unwrapped command. Offer the very same
+    // numeric destination, only if it parses and no fields would be discarded.
+    if (name === 'mc_do' && args.skill === 'goto' && Array.isArray(args.at)
+        && [2,3].includes(args.at.length) && args.at.every(Number.isSafeInteger)
+        && Object.keys(args).every(k => k === 'skill' || k === 'at')) {
+      const example={steps:[{skill:'goto',at:[...args.at]}]};
+      if (!('error' in parse(example.steps))) {
+        const hint='skill 和 at 必须放在 steps 数组里。整单未提交，仍需移动时用 '+JSON.stringify(example);
+        return invalidArguments('arguments.steps', hint, {
+          path:'/steps',hint,helpArguments:{skill:'goto'},suppliedExcerpt:'',
+          errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:example,
+        });
+      }
+    }
     const misplaced = misplacedQueueFields(args);
     if (misplaced.length) {
       const expected = name === 'mc_scout' ? SCOUT_QUEUE_SCHEMA : QUEUE_SCHEMA;

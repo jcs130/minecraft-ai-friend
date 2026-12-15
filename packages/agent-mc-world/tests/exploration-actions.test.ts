@@ -81,3 +81,20 @@ describe('fast exploration through the existing body tool',()=>{
     expect(outcome).toMatchObject({failed:true,data:{status:'stale',executed:false}});
   });
 });
+
+it('returns a validated top-level exploration example without scheduling it or silently dropping other steps',async()=>{
+  const f=setup();
+  for(const v of [{direction:'north',distance:20},{at:[9,62,12]},{at:[8,-2]}]){
+    const res=await f.call({steps:[{skill:'explore',...v}]}) as any;
+    expect(res).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false,minimal_legal_example:{explore:v}}});
+    expect(res.text).toContain(JSON.stringify({explore:v}));
+  }
+  for(const v of [{direction:'up'},{distance:257},{extra:true},{at:[1,2],direction:'north'}]){
+    const res=await f.call({steps:[{skill:'explore',...v}]}) as any;
+    expect(res.data?.minimal_legal_example).toBeUndefined();
+  }
+  expect(f.native).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+  await f.call({steps:[{skill:'explore'},{skill:'observe'}]});
+  expect(f.native).toHaveBeenCalledOnce();
+});
