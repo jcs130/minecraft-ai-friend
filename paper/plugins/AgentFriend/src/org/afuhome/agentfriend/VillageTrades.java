@@ -4,7 +4,9 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.UUID;
 import java.util.Optional;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -20,7 +22,7 @@ import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.VillagerAcquireTradeEvent;
 import org.bukkit.event.entity.VillagerCareerChangeEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
-import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.MerchantRecipe;
 import org.bukkit.persistence.PersistentDataType;
@@ -47,6 +49,8 @@ final class VillageTrades implements Listener {
     private Method shopIsKeeper;
     private boolean shopResolved;
     private int nextJob;
+    private static final int MAX_PENDING = 2048;
+    private final LinkedHashSet<UUID> pending = new LinkedHashSet<>();
 
     VillageTrades(AgentFriendPlugin plugin) {
         this.plugin = plugin;
@@ -57,6 +61,7 @@ final class VillageTrades implements Listener {
         dungeonMerchantKey = new NamespacedKey(plugin, "dungeon_merchant");
         guildReceptionistKey = new NamespacedKey(plugin, "guild_receptionist");
         Bukkit.getPluginManager().registerEvents(this, plugin);
+        Bukkit.getScheduler().runTaskTimer(plugin, this::processLoaded, 2L, 2L);
         Bukkit.getScheduler().runTaskLater(plugin, this::scanLoaded, 40L);
         Bukkit.getScheduler().runTaskTimer(plugin, this::scanLoaded, 6000L, 6000L);
     }
@@ -97,17 +102,29 @@ final class VillageTrades implements Listener {
         List<Villager> villagers = new ArrayList<>();
         for (World world : Bukkit.getWorlds()) villagers.addAll(world.getEntitiesByClass(Villager.class));
         villagers.sort(Comparator.comparing(Entity::getUniqueId));
-        int assigned = 0, balanced = 0, missing = 0;
-        for (Villager villager : villagers) {
-            if (!eligible(villager)) continue;
-            if (noJob(villager)) assigned++;
-            else if (!villager.getPersistentDataContainer().has(balancedKey, PersistentDataType.INTEGER)) balanced++;
-            ensure(villager);
-            if (noJob(villager) || villager.getRecipes().isEmpty()) missing++;
+        for (Villager villager : villagers) schedule(villager);
+    }
+
+    // Retain only immutable ids. Never load chunks or keep old entity handles alive.
+    // A burst above the cap is retried on interaction and on the periodic scan.
+    private void schedule(Villager villager) {
+        if (pending.size() < MAX_PENDING) pending.add(villager.getUniqueId());
+    }
+
+    private void processLoaded() {
+        if (pending.isEmpty()) return;
+        long start = System.nanoTime();
+        for (int left = Math.min(4, pending.size()); left > 0; left--) {
+            UUID id = pending.removeFirst();
+            if (Bukkit.getEntity(id) instanceof Villager villager) {
+                try {
+                    ensure(villager);
+                } catch (RuntimeException failure) {
+                    plugin.getLogger().warning("Could not inspect villager trades " + id + ": " + failure);
+                }
+            }
+            if (pending.isEmpty() || System.nanoTime() - start >= 2_000_000L) break;
         }
-        if (assigned + balanced + missing > 0)
-            plugin.getLogger().info("Villager trades: loaded=" + villagers.size()
-                    + ", assigned=" + assigned + ", balanced=" + balanced + ", stillMissing=" + missing);
     }
 
     private void ensure(Villager villager) {
@@ -128,20 +145,20 @@ final class VillageTrades implements Listener {
             villager.getPersistentDataContainer().remove(balancedKey);
             villager.getPersistentDataContainer().remove(balancedCountKey);
         }
-        if (villager.getRecipes().isEmpty()) {
+        List<MerchantRecipe> recipes = GuildHostTrades.recipes(villager, () -> {
             villager.getPersistentDataContainer().remove(balancedKey);
             villager.getPersistentDataContainer().remove(balancedCountKey);
             villager.addTrades(2);
-        }
-        if (villager.getRecipes().isEmpty()) return;
+        });
+        if (recipes.isEmpty()) return;
         Integer version = villager.getPersistentDataContainer().get(balancedKey, PersistentDataType.INTEGER);
         Integer count = villager.getPersistentDataContainer().get(balancedCountKey, PersistentDataType.INTEGER);
         int start = version != null && version == BALANCE_VERSION && count != null ? count : 0;
-        if (start >= villager.getRecipes().size()) return;
-        if (balanceNative(villager, start)) {
+        if (start >= recipes.size()) return;
+        if (balanceNative(villager, recipes, start)) {
             villager.getPersistentDataContainer().set(balancedKey, PersistentDataType.INTEGER, BALANCE_VERSION);
             villager.getPersistentDataContainer().set(balancedCountKey, PersistentDataType.INTEGER,
-                    villager.getRecipes().size());
+                    recipes.size());
         }
     }
 
@@ -151,14 +168,14 @@ final class VillageTrades implements Listener {
                 : Math.min(24, (int) Math.ceil(input.getAmount() * 0.75)));
     }
 
-    private boolean balanceNative(Villager villager, int start) {
+    private boolean balanceNative(Villager villager, List<MerchantRecipe> recipes, int start) {
         try {
             // Bukkit setRecipes serializes all default item components into a new
             // ItemStack. Food costs then break the pinned Mineflayer 1.20.6 parser.
             // Change only the NMS ItemCost/count fields; preserve vanilla results.
             Object handle = villager.getClass().getMethod("getHandle").invoke(villager);
             List<?> nativeOffers = (List<?>) handle.getClass().getMethod("getOffers").invoke(handle);
-            List<MerchantRecipe> recipes = villager.getRecipes();
+            if (nativeOffers.size() != recipes.size()) return false;
             Class<?> costClass = Class.forName("net.minecraft.world.item.trading.ItemCost");
             Class<?> holderClass = Class.forName("net.minecraft.core.Holder");
             Class<?> predicateClass = Class.forName("net.minecraft.core.component.DataComponentPredicate");
@@ -208,16 +225,19 @@ final class VillageTrades implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onSpawn(CreatureSpawnEvent event) {
-        if (event.getEntity() instanceof Villager villager)
-            Bukkit.getScheduler().runTaskLater(plugin, () -> ensure(villager), 20L);
+        if (event.getEntity() instanceof Villager villager) {
+            // Allow shop/npc plugins to attach their metadata before assigning a job.
+            UUID id = villager.getUniqueId();
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                if (Bukkit.getEntity(id) instanceof Villager current) schedule(current);
+            }, 20L);
+        }
     }
 
-    @EventHandler public void onChunkLoad(ChunkLoadEvent event) {
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (!event.getChunk().isLoaded()) return;
-            for (Entity entity : event.getChunk().getEntities())
-                if (entity instanceof Villager villager) ensure(villager);
-        }, 2L);
+    @EventHandler public void onEntitiesLoad(EntitiesLoadEvent event) {
+        for (Entity entity : event.getEntities()) {
+            if (entity instanceof Villager villager) schedule(villager);
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -236,13 +256,13 @@ final class VillageTrades implements Listener {
                     event.getProfession().name());
         villager.getPersistentDataContainer().remove(balancedKey);
         villager.getPersistentDataContainer().remove(balancedCountKey);
-        Bukkit.getScheduler().runTask(plugin, () -> ensure(villager));
+        schedule(villager);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onAcquire(VillagerAcquireTradeEvent event) {
         if (!(event.getEntity() instanceof Villager villager)) return;
-        Bukkit.getScheduler().runTask(plugin, () -> ensure(villager));
+        schedule(villager);
     }
 
     void report(CommandSender sender) {
@@ -253,8 +273,9 @@ final class VillageTrades implements Listener {
             if (!villager.isAdult()) continue;
             adults++;
             if (noJob(villager)) noJob++;
-            if (villager.getRecipes().isEmpty()) noOffers++;
-            for (MerchantRecipe recipe : villager.getRecipes())
+            List<MerchantRecipe> recipes = GuildHostTrades.recipes(villager);
+            if (recipes.isEmpty()) noOffers++;
+            for (MerchantRecipe recipe : recipes)
                 for (ItemStack input : recipe.getIngredients())
                     if (input.getType() == Material.EMERALD)
                         maxEmeraldCost = Math.max(maxEmeraldCost, input.getAmount());

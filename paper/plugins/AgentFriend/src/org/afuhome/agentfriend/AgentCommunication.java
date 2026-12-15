@@ -282,6 +282,19 @@ final class AgentCommunication {
             String[] query=Arrays.copyOf(args,args.length+1);query[args.length]="--json";
             plugin.taskMarket().routes().command(p,query);return;
         }
+        if(root.equals("guild") && args.length==2 && args[1].equalsIgnoreCase("status")) {
+            var state = plugin.guild().progressState(p);
+            state.addProperty("schemaVersion",1);
+            state.addProperty("type","MC_GUILD_STATUS");
+            state.addProperty("actorId",p.getUniqueId().toString());
+            send(p,"MC_GUILD_STATUS",state);return;
+        }
+        if(root.equals("guild") && args.length>=2 && args[1].equalsIgnoreCase("board")) {
+            if (args.length>3 || args.length==3 && !args[2].matches("[1-9][0-9]{0,3}")) {
+                error(p,"INVALID_PAGE","看板页码从 1 开始。",false,"/mycli guild board 1 --json");return;
+            }
+            send(p,"MC_GUILD_BOARD",plugin.guild().residentBoard(p,args.length==3 ? Integer.parseInt(args[2]) : 1,true));return;
+        }
         if(root.equals("guild")&&args.length>=3&&args[1].equalsIgnoreCase("exam")
                 &&Set.of("status","info","guide","supplies","promotion","rank").contains(args[2].toLowerCase(Locale.ROOT))) {
             plugin.skillAssessments().jsonQuery(p,args);return;

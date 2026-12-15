@@ -44,8 +44,10 @@ public final class AgentMessagePolicyTest {
         for(String json:new String[]{"{\"type\":\"MC_MARKET_CHECK\"}","{\"type\":\"npc_speech\",\"schemaVersion\":1}",
                 "{\"type\":\"MC_MARKET_CHECK\",\"schemaVersion\":1} trailing","{\"type\":{},\"schemaVersion\":1}"})
             check(AgentMessagePolicy.receipt(json)==null,"not a reserved bare receipt: "+json);
-        check(AgentMessagePolicy.launcherWarning("/skin notification ignore-cracked-client https://skinsrestorer.net/docs/troubleshooting/launcher-issues"),"exact launcher notification");
-        check(!AgentMessagePolicy.launcherWarning("SkinsRestorer API error"),"keep skin failures");
+        check(AgentMessagePolicy.launcherWarning("/skin notification ignore-cracked-client","https://skinsrestorer.net/docs/troubleshooting/launcher-issues"),"exact launcher notification");
+        check(!AgentMessagePolicy.launcherWarning("SkinsRestorer API error",null),"keep skin failures");
+        check(!AgentMessagePolicy.launcherWarning(AgentMessagePolicy.IGNORE_CRACKED,AgentMessagePolicy.LAUNCHER_HELP+"?wrong"),"no substring matches");
+        check(!AgentMessagePolicy.launcherWarning(null,AgentMessagePolicy.LAUNCHER_HELP),"both actions required");
         check(AgentMessagePolicy.joinTip("[系统·技能目录] 说明"),"known unsolicited hint");
         check(!AgentMessagePolicy.joinTip("[危险] 怪物正在攻击"),"keep danger");
         for(String title:new String[]{"突袭 - 剩余2名袭击者","试炼救援 6/10秒","追踪 ag_NEKO","地下城头目"})

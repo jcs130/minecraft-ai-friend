@@ -74,8 +74,17 @@ final class SiteDungeonManager implements Listener {
         Location center(World w){return new Location(w,x+.5,y,z+.5);}
         boolean contains(Location l){return Math.abs(l.getX()-(x+.5))<=radius+2&&Math.abs(l.getZ()-(z+.5))<=radius+2&&Math.abs(l.getY()-y)<=3;}
     }
+    private record Installation(int revision,Room sealRoom,RuinExitPath exitPath) { }
     private record Site(String id,String name,String expedition,String hint,Material icon,String world,
-                        List<Room> rooms,int emeralds,Material bonus,int bonusCount,List<Integer> entry,boolean outdoor,int conquestFloor,int minimumLevel) {
+                        List<Room> rooms,int emeralds,Material bonus,int bonusCount,List<Integer> entry,boolean outdoor,int conquestFloor,int minimumLevel,Installation installation) {
+        Site(String id,String name,String expedition,String hint,Material icon,String world,List<Room> rooms,
+             int emeralds,Material bonus,int bonusCount,List<Integer> entry,boolean outdoor,int conquestFloor,int minimumLevel){
+            this(id,name,expedition,hint,icon,world,rooms,emeralds,bonus,bonusCount,entry,outdoor,conquestFloor,minimumLevel,null);
+        }
+        RuinAdventure adventure(){
+            var game=RuinAdventure.create(id);
+            return game==null?null:game.installed(installation!=null);
+        }
         boolean contains(Location l){
             if(l.getWorld()==null||!l.getWorld().getName().equals(world))return false;
             int minX=rooms.stream().mapToInt(Room::x).min().orElseThrow()-24,maxX=rooms.stream().mapToInt(Room::x).max().orElseThrow()+24;
@@ -122,7 +131,11 @@ final class SiteDungeonManager implements Listener {
             if (layout != null) beacon = BeaconExpedition.Progress.fresh();
         }
         int stages() { return beacon == null ? site.rooms.size() : BeaconExpedition.STAGES; }
-        Room roomAt(int index) { return site.rooms.get(beacon == null ? index : beacon.stop(index).ordinal()); }
+        Room roomAt(int index) {
+            if(beacon==null && index==1 && site.installation!=null && site.installation.sealRoom!=null
+                    && adventure!=null && "seal".equals(adventure.route()))return site.installation.sealRoom;
+            return site.rooms.get(beacon == null ? index : beacon.stop(index).ordinal());
+        }
         Room room() { return roomAt(Math.min(stage, stages() - 1)); }
     }
     private record RejoinWindow(DungeonReturnWindow permits,Location checkpoint) { }
@@ -150,6 +163,7 @@ final class SiteDungeonManager implements Listener {
         StorageUnavailable(Exception cause){super("data_unavailable",cause);}
     }
     private final AgentFriendPlugin plugin;
+    private final RuinLiftCart liftCart;
     private final CampOutpost campOutpost;
     private Map<String,Site> sites=Map.of();
     private BeaconLayout beaconLayout;
@@ -252,7 +266,11 @@ final class SiteDungeonManager implements Listener {
     }
     private boolean atReturnPoint(Site site,Location at){
         if(station(site)==null||!site.contains(at)||atStation(site,at)||belowEncounter(site,at))return false;
-        return groundMusters.containsKey(site.id)||site.rooms.stream().anyMatch(room->room.contains(at)&&at.getY()>=room.y-.6);
+        if(groundMusters.containsKey(site.id)||site.rooms.stream().anyMatch(room->room.contains(at)&&at.getY()>=room.y-.6))return true;
+        Installation layout=site.installation;
+        if(layout==null)return false;
+        if(layout.sealRoom!=null && layout.sealRoom.contains(at) && at.getY()>=layout.sealRoom.y-.6)return true;
+        return layout.exitPath.contains(at.getBlockX(),at.getY(),at.getBlockZ());
     }
     private boolean canReturn(Site site,Player p){
         return playing(p)&&!plugin.isDowned(p)&&!p.isInsideVehicle()&&own(p)==null
@@ -459,7 +477,7 @@ final class SiteDungeonManager implements Listener {
     }
 
     SiteDungeonManager(AgentFriendPlugin plugin){
-        this.plugin=plugin;this.campOutpost=new CampOutpost(plugin);
+        this.plugin=plugin;this.liftCart=new RuinLiftCart(plugin);this.campOutpost=new CampOutpost(plugin);
         if(!new File(plugin.getDataFolder(),"dungeons.yml").exists())plugin.saveResource("dungeons.yml",false);
         reload();plugin.getServer().getPluginManager().registerEvents(this,plugin);
         for(World world:Bukkit.getWorlds())for(Entity e:world.getEntities())if(owned(e)||e.getScoreboardTags().contains(SHOT_TAG)||isEscort(e))e.remove();
@@ -633,8 +651,8 @@ final class SiteDungeonManager implements Listener {
         if (!ready || site == null || building == null || blockedCheckpoints.contains(id) || campRescueLatch(at.getBlock())) return false;
         if (atStation(site,at)) return false;
         if (!canUseSite(id, player)) return false;
-        // Piece zero is the broad combat/search buffer. Authored structure pieces define the
-        // shell, including shared seams. A site without pieces opens just its combat rooms.
+        // Used ONLY as an additional bound for specifically reserved temporary placements.
+        // Interior geometry alone never authorizes breaking a structure.
         if (building.pieces.size() > 1)
             return DungeonBuildPolicy.insidePieces(building.pieces.subList(1, building.pieces.size()), at);
         return site.rooms.stream().anyMatch(room -> Math.abs(at.getBlockX() - room.x) < room.radius
@@ -1120,6 +1138,12 @@ final class SiteDungeonManager implements Listener {
             data.put("combatDesignVersion",1);data.put("combatElapsedMs",activeMillis(r.started,r.faultPausedMillis,System.currentTimeMillis()));
             data.put("waveEnemyCounts",r.site.rooms.stream().map(room->EncounterDesign.pressure(r.mode.id,0,room.enemies).size()).toList());
             data.put("rewardDelivery","on_site_drop");
+        } else if (wildCamp(r.site) && r.site.rooms.size()==1) {
+            data.put("rewardDelivery","on_site_chest");
+        }
+        if (reason.equals("completed") && groupStation(r.site)) {
+            data.put("exitPolicy","victory_return_to_station");
+            data.put("returnDelaySeconds",RETURN_DELAY_MS/1000);
         }
         if (r.beacon != null) {
             data.put("chapter", r.beacon.summary());
@@ -1134,7 +1158,7 @@ final class SiteDungeonManager implements Listener {
         String next="本次记录已结束；查询 "+info+" 查看当前场次与下一步，不要根据旧记录重复开团或领奖。";
         List<String> commands=List.of(info);
         if(reward.equals("ready")&&id.matches("[a-z0-9_]{1,32}")){
-            next="用 /mycli dungeon claim "+id+" 领取；奖励进入个人箱";commands=List.of("/mycli dungeon claim "+id);
+            next="罗盘 → 遗迹地下城 → 本副本 → 领取奖励。用 /mycli dungeon claim "+id+" 也可领取，开个人箱时装入。";commands=List.of("/mycli dungeon claim "+id);
         }else if(reward.equals("previous_reward_pending")&&id.matches("[a-z0-9_]{1,32}")){
             if(Boolean.FALSE.equals(data.get("earlierRewardStillPending"))){
                 next="上次的待领奖已处理，本场没有另发奖励。下次挑战前可在遗迹列表查看可领地点。";
@@ -1144,17 +1168,27 @@ final class SiteDungeonManager implements Listener {
                 commands=List.of("/mycli dungeon claim "+id);
             }
         }else if(reward.equals("claimed")){
-            next="用 /mycli arena rewards 查看奖励，/mycli arena stash 打开个人箱";commands=List.of("/mycli arena rewards","/mycli arena stash");
+            next="已领取，开个人箱时装入，箱满会保留。用 /mycli arena rewards 查奖励，/mycli arena stash 开箱。";commands=List.of("/mycli arena rewards","/mycli arena stash");
         }else if(reward.equals("daily_limit")&&"completed".equals(data.get("reason"))){
             next="本场已通关；今日奖励已领取，不会重复发奖，也无需返回首室。若正在考试，/mycli guild exam status 核对实操证明；仅 ready 时用 /mycli guild exam submit。";
             commands=List.of("/mycli guild exam status",info);
         }
-        if(BlackBannerCamp.SITE.equals(id)&&"completed".equals(data.get("reason")))
-            next=reward.equals("daily_limit")?"营地敌群已清。今日奖励已领取，本场不重复生成物品；宝箱原物品保留，可继续探索。"
-                :"营地敌群已清。新场次战利品在外哨实体宝箱里，直接开箱；无须救人或交任务。沿外哨原路离开，继续探索。";
-        if(Set.of("undead_crypt","creeping_crypt").contains(id)&&"completed".equals(data.get("reason")))
-            next=reward.equals("daily_limit")?"全部波次已清，挑战通关。今日奖励已领，本场不重复掉落；可原路离开继续探索。"
-                :"全部波次已清，挑战通关。新场次战利品掉落在本场战区，直接捡取；原路离开后继续探索。旧场次未领凭据仍按原领取方式保留。";
+        // A historical site can have both field-loot and personal receipts. Only an actual
+        // on-site issue permits the corresponding pickup instruction, never the site name alone.
+        if ("issued_on_site".equals(reward) && "completed".equals(data.get("reason"))) {
+            String delivery=Objects.toString(data.get("rewardDelivery"),"");
+            if (delivery.isEmpty() && BlackBannerCamp.SITE.equals(id)) delivery="on_site_chest";
+            if ("on_site_chest".equals(delivery)) {
+                next="战利品已放入外哨实体宝箱。到现场开箱，原物品保留。";
+            } else if ("on_site_drop".equals(delivery)) {
+                next="战利品已在本场战区掉落。到现场查看掉落物。";
+            } else {
+                next="本场已有现场发放记录。先核实发放地点，无须再领取。";
+            }
+            commands=List.of(info);
+        } else if ("ready".equals(reward) || "claimed".equals(reward)) {
+            data.put("rewardDelivery","personal_stash");
+        }
         data.put("nextAction",next);data.put("nextCommands",commands);
     }
     private void saveOutcome(UUID id,String site,Map<String,Object> data){
@@ -1180,7 +1214,7 @@ final class SiteDungeonManager implements Listener {
     }
     private void explainOutcome(Player p,Map<String,Object> data){
         String reward=Objects.toString(data.get("rewardStatus"),"run_incomplete");
-        String detail=switch(reward){case "ready"->"已生成待领奖凭据";case "claimed"->"本轮奖励已领取到个人箱";case "daily_limit"->"今日该处已经领奖，重复挑战不再发奖";case "missing_participation"->"参战登记不足，未生成凭据";case "previous_reward_pending"->"通关时仍有上一场的待领奖，本轮未另发";case "not_returned"->"历史记录没有本场待领奖凭据，请查询当前状态，不要按旧提示返程";default->"本轮未完成，未生成新凭据";};
+        String detail=switch(reward){case "ready"->"已生成待领奖凭据";case "claimed"->"本轮奖励已领取，打开个人箱可核对";case "issued_on_site"->"本场已发放现场战利品";case "daily_limit"->"今日该处已经领奖，重复挑战不再发奖";case "missing_participation"->"参战登记不足，未生成凭据";case "previous_reward_pending"->"通关时仍有上一场的待领奖，本轮未另发";case "not_returned"->"历史记录没有本场待领奖凭据，请查询当前状态，不要按旧提示返程";default->"本轮未完成，未生成新凭据";};
         Site site=sites.get(Objects.toString(data.get("id"),""));p.sendMessage("§e【"+(site==null?"遗迹远征":label(site))+"·结算】"+Objects.toString(data.get("name"),data.get("id").toString())+"："+endLabel(Objects.toString(data.get("reason")))+"；"+detail+"（参战 "+data.get("attendance")+"/"+data.get("requiredRooms")+"）。");
         if(data.get("missingRooms") instanceof List<?> missing&&!missing.isEmpty())p.sendMessage("§e缺席房间："+String.join("、",missing.stream().map(Object::toString).toList())+"。");
         p.sendMessage("§a下一步："+data.get("nextAction"));
@@ -1385,8 +1419,11 @@ final class SiteDungeonManager implements Listener {
     }
 
     private static List<Room> readRooms(ConfigurationSection c, boolean chapter) {
+        return readRooms(c,chapter,"rooms");
+    }
+    private static List<Room> readRooms(ConfigurationSection c, boolean chapter, String key) {
         List<Room> rooms=new ArrayList<>();
-        for (Map<?,?> row : c.getMapList("rooms")) {
+        for (Map<?,?> row : c.getMapList(key)) {
             if (chapter) {
                 require(rooms.size() < BeaconExpedition.Stop.values().length, "beacon_rooms_limit");
                 var stop = BeaconExpedition.Stop.values()[rooms.size()];
@@ -1441,7 +1478,31 @@ final class SiteDungeonManager implements Listener {
                 int floor=c.getInt("conquest-floor",0),minimum=c.getInt("minimum-combat-level",1);
                 require(floor>=0&&floor<=100&&minimum>=1&&minimum<=100,"conquest_bounds");
                 require(floor==0||id.equals("aincrad_"+String.format(Locale.ROOT,"%02d",floor))&&ConquestWorld.WORLD.equals(world),"conquest_identity");
-                Site s=new Site(id,name,expedition,c.getString("hint",""),Material.matchMaterial(c.getString("icon","STONE_BRICKS")),world,List.copyOf(rooms),emeralds,bonus,count,List.copyOf(entry),c.getBoolean("outdoor",false),floor,minimum);
+                Installation installation=null;
+                if(c.contains("architecture-revision")){
+                    require(c.getInt("architecture-revision")==1 && RuinAdventure.create(id)!=null,
+                            "unknown_architecture");
+                    Room seal=null;
+                    if(id.equals(RuinAdventure.VOTE_SITE)){
+                        var extra=readRooms(c,false,"seal-room");
+                        require(extra.size()==1 && rooms.size()==3 && rooms.get(1).enemies.size()==extra.getFirst().enemies.size(),
+                                "invalid_dynasty_route");
+                        seal=extra.getFirst();
+                        Room normal=rooms.get(1),last=rooms.get(2);
+                        require(seal.x==first.x && seal.y==normal.y && seal.z==last.z
+                                && normal.z==first.z && normal.x==last.x && Math.abs(first.x-last.x)>=24
+                                && Math.abs(first.z-last.z)>=24 && seal.radius==normal.radius && seal.spawnPoints.size()>=8
+                                && seal.enemies.stream().anyMatch(mob->mob.type()==EntityType.SKELETON),
+                                "invalid_seal_room");
+                    }else require(!c.contains("seal-room"),"unexpected_seal_room");
+                    var xs=rooms.stream().mapToInt(Room::x).summaryStatistics();
+                    var ys=rooms.stream().mapToInt(Room::y).summaryStatistics();
+                    var zs=rooms.stream().mapToInt(Room::z).summaryStatistics();
+                    var path=RuinExitPath.read(c.get("exit-path",List.of()), xs.getMin()-24,ys.getMin(),zs.getMin()-24,
+                            xs.getMax()+24,ys.getMax()+12,zs.getMax()+24);
+                    installation=new Installation(1,seal,path);
+                }else require(!c.contains("seal-room")&&!c.contains("exit-path"),"missing_architecture");
+                Site s=new Site(id,name,expedition,c.getString("hint",""),Material.matchMaterial(c.getString("icon","STONE_BRICKS")),world,List.copyOf(rooms),emeralds,bonus,count,List.copyOf(entry),c.getBoolean("outdoor",false),floor,minimum,installation);
                 if(!entry.isEmpty())require(s.contains(new Location(Bukkit.getWorld(world),entry.get(0),entry.get(1),entry.get(2))),"entry_outside_site");
                 require(s.icon!=null&&s.icon.isItem(),"invalid_icon");
                 for(Site prior:next.values())require(!prior.contains(first.center(Bukkit.getWorld(world)))&&!s.contains(prior.rooms.getFirst().center(Bukkit.getWorld(prior.world))),"overlapping_sites");
@@ -1715,7 +1776,7 @@ final class SiteDungeonManager implements Listener {
     }
     private void adventureMenu(Player p, Inventory inv, Map<Integer,String> choices, String id, Run r) {
         boolean mine=r!=null&&r.party.contains(p.getUniqueId());
-        var a=mine?r.adventure:RuinAdventure.create(id);
+        var a=mine?r.adventure:site(id).adventure();
         if(a==null)return;
         boolean active=mine&&r.stage==0;
         String hint=mine&&r.stage>0&&!a.voting()&&!a.won()?"选做已结束，继续清场":a.step();
@@ -1739,6 +1800,30 @@ final class SiteDungeonManager implements Listener {
     private void adventureTick(Run r, List<Player> players){
         var a=r.adventure;
         if(a==null||r.mobs.isEmpty())return;
+        if(r.stage==0 && a.needsCart() && mineLayout(r.site)){
+            long now=System.currentTimeMillis();
+            Room room=r.room();
+            for(Player p:players){
+                if(!liftCart.available(r.id,now))break;
+                var at=p.getLocation();
+                if(!r.party.contains(p.getUniqueId())||r.absent.contains(p.getUniqueId())||roomVisitor(p)
+                        ||plugin.isDowned(p)||!p.isOnGround()||!room.contains(at)||!r.site.contains(at))continue;
+                int dir=RuinLiftCart.switchAt(at.getBlockX()-room.x,at.getBlockY()-room.y,at.getBlockZ()-room.z);
+                if(dir==0)continue;
+                liftCart.depart(r.id,p.getWorld(),room.x,room.y,room.z,dir,now,
+                        ()->runs.get(r.site.id)==r && r.stage==0 && r.phase.equals("fighting") && !r.storageFault
+                                && !r.mobs.isEmpty() && r.pausedAt==0 && !r.invalid && r.fault.isEmpty(),
+                        status->{
+                    if(status.equals("moving"))tell(r,"§6【试车】矿车已从"+(dir>0?"西闸向东":"东闸向西")+"发出，等对侧亮灯。");
+                    else if(status.equals("arrived")){
+                        boolean completed=a.arrived();
+                        tell(r,"§a【试车】矿车已到对侧。"+a.step());
+                        if(completed)applyAdventure(r);
+                    }else tell(r,"§e【试车】轨道暂不可用，五秒后可重试，也可直接沿东阶清场。");
+                });
+                break;
+            }
+        }
         boolean crossing=a.atBridge(r.stage);
         if(crossing?a.bridge():a.voting()||a.won()||r.stage!=0)return;
         Room center=r.room();
@@ -1824,9 +1909,18 @@ final class SiteDungeonManager implements Listener {
 
     private void info(Player p,Site s){
         Room first=s.rooms.getFirst();
-        Map<String,Object> detail=new LinkedHashMap<>(Map.of("id",s.id,"name",s.name,"world",s.world,"start",List.of(first.x,first.y,first.z),"rooms",s.rooms.stream().map(r->Map.of("name",r.name,"center",List.of(r.x,r.y,r.z),"radius",r.radius,"enemies",r.enemies.size())).toList(),"hint",s.hint,"dailyRewardPerSite",1,"approachMana",8,"lifecycleRules",Map.of("timeLimitSeconds",TIMEOUT_MS/1000,"rescueScope","current_run_and_site","exitPolicy","standing_stay_downed_recover","instruction","有效场次且身处范围内才有存档点救援；超时、结束或退出后失效，存活者留在原地须及时撤离。")));
+        Map<String,Object> detail=new LinkedHashMap<>(Map.of("id",s.id,"name",s.name,"world",s.world,"start",List.of(first.x,first.y,first.z),"rooms",s.rooms.stream().map(r->Map.of("name",r.name,"center",List.of(r.x,r.y,r.z),"radius",r.radius,"enemies",r.enemies.size())).toList(),"hint",s.hint,"dailyRewardPerSite",1,"approachMana",8,"lifecycleRules",Map.of("timeLimitSeconds",TIMEOUT_MS/1000,"rescueScope","current_run_and_site","exitPolicy",groupStation(s)?"victory_return_to_station":"standing_stay_downed_recover","instruction",groupStation(s)
+                ?"仅本场参战者在有效场内可获救援。通关后在房间内等待 30 秒可自动回集结地，也能立即免费回程。"
+                :"仅本场参战者在有效场内可获救援。超时、结束或退出后失效，请及时撤离。")));
         var expedition=DungeonExpeditions.site(s.expedition);
-        var preview=RuinAdventure.create(s.id);
+        var preview=s.adventure();
+        if(s.installation!=null){
+            detail.put("architectureRevision",s.installation.revision);
+            var seal=s.installation.sealRoom;
+            if(seal!=null)detail.put("alternateRoom",Map.of("route","seal","stage",2,"name",seal.name,
+                "center",List.of(seal.x,seal.y,seal.z),"hint",seal.hint,"enemies",seal.enemies.size()));
+            if(mineLayout(s))detail.put("oreShuttle",RuinLiftCart.switches(first.x,first.y,first.z));
+        }
         if(preview!=null){
             var summary=preview.view(0,null,p.getUniqueId(),Set.of(),false);
             addCommission(p,s,summary);detail.put("adventure",summary);
@@ -1922,7 +2016,10 @@ final class SiteDungeonManager implements Listener {
                 } else {
                     highlightEntrance(p,s);
                     var relic=DungeonRelics.at(s.id);
-                    p.sendMessage(s.id.equals("sunken_dynasty") && s.rooms.getFirst().x == -259 && s.rooms.getFirst().z == 386 ? "§6已到镜湖码头。按脚下海晶灯上的石钮（-263,63,384）选挑战，清敌后沿金色标线过桥。" : relic==null ? "§6已到"+label(s)+"入口，站到首室后选择难度。"
+                    if (s.id.equals("sunken_dynasty") && s.rooms.getFirst().x == -259 && s.rooms.getFirst().z == 386) {
+                        p.sendMessage("§6已到镜湖码头。在海晶灯上的石钮（-263,63,384）选挑战。"
+                                + (s.installation==null ? "清敌后沿金色标线过桥。" : "首室清场前投票。护送走东门蓝灯，封印走北门金灯。"));
+                    } else p.sendMessage(relic==null ? "§6已到"+label(s)+"入口，站到首室后选择难度。"
                             : "§6已到"+s.name+"。找发光路牌和石钮，按使用键打开挑战菜单。");
                 }
             }
@@ -2212,7 +2309,7 @@ final class SiteDungeonManager implements Listener {
         for(Player member:selectMusterInvitees(ResidentCli.online(),starter.getUniqueId(),
                 plugin::isObserver,m->ResidentCli.isResident(m.getUniqueId()),
                 m->musterAdmission(site,m),m->atFirstRoom(site,m.getLocation()))){
-            member.sendMessage("§a[遗迹集结] "+site.name+" 已开启。想参加输入 "+command+" 加入并传送到集结区；观战与引导伙伴不计入集结。");
+            member.sendMessage("§a[遗迹集结] "+site.name+" 已开启。想参加输入 "+command+" 加入并传送到集结区；观战与伙伴不计入集结。");
         }
     }
     // Pure invite filter: exclude the starter, observers (spectators) and native maid residents, keep only
@@ -2317,7 +2414,7 @@ final class SiteDungeonManager implements Listener {
         var roster=List.of(starter);
         if(!starter.missing().isEmpty())p.sendMessage("§e[战备提示] 缺少 "+String.join("、",starter.missing())+"；仍可开场，注意补给。");
         Run r=new Run(s,mode,beaconLayout!=null&&s==beaconLayout.site?beaconLayout:null);r.altarTactics=s.id.equals(AltarPoison.SITE)&&plugin.nativeRpg().healingCircleEnabled();
-        if(r.beacon==null)r.adventure=RuinAdventure.create(s.id);
+        if(r.beacon==null)r.adventure=s.adventure();
         if(wildCamp(s)||sameArena(s)){r.phase="moving";r.readyAt=r.started+4000;}
         r.enemyMoves=r.beacon==null&&BOSS_SKILLS.containsKey(s.id)&&plugin.dungeonEnemyMoves().enabled();
         if(echoAvailable(s))r.echo=new EchoCitadel.Progress();
@@ -2410,6 +2507,14 @@ final class SiteDungeonManager implements Listener {
         if(r.party.contains(p.getUniqueId())){
             if(r.adventure!=null){
                 var view=r.adventure.view(r.stage,r.id,p.getUniqueId(),r.party,routeOpen(p,r));
+                if(r.site.installation!=null){
+                    fields.put("architectureRevision",r.site.installation.revision);
+                    if(r.stage==0 && mineLayout(r.site))view.put("shuttle",liftCart.evidence(r.id,target.x,target.y,target.z));
+                    if(r.site.installation.sealRoom!=null&&r.stage>0){
+                        view.put("routeRoom",r.roomAt(1).name);
+                        view.put("routeCenter",List.of(r.roomAt(1).x,r.roomAt(1).y,r.roomAt(1).z));
+                    }
+                }
                 addCommission(p,r.site,view);fields.put("adventure",view);
             }
             var present=present(r).stream().filter(member->target.contains(member.getLocation()))
@@ -2417,7 +2522,7 @@ final class SiteDungeonManager implements Listener {
             var count=CompanionTravelAccess.countPresent(target.center(Bukkit.getWorld(r.site.world)),
                 target.radius+2,3,r.party,present,target::contains);
             fields.put("presentCount",count.total());fields.put("presentPlayers",count.players());
-            fields.put("presentMaidAgents",count.maids());
+            CompanionFields.present(fields,count.maids());
         }
         fields.putAll(attendanceState(r,p.getUniqueId()));fields.put("attempt",r.attempt);fields.put("resets",r.resets);fields.put("pauseReason",r.pauseReason);fields.put("lastResetReason",r.lastResetReason);fields.put("lastResetAt",r.lastResetAt);
         fields.putAll(checkpointState(r));fields.put("bossRoomLocked",bossLocked(r));
@@ -2464,7 +2569,7 @@ final class SiteDungeonManager implements Listener {
         explainPending(p,pending);
         if(r.party.contains(p.getUniqueId())){
             p.sendMessage("§b【"+label(r.site)+"】"+r.site.name+" · "+target.name+"；参战登记 "+r.attendance.getOrDefault(p.getUniqueId(),0)+"/"+r.stages()+"，"+(r.phase.equals("returning")?"正在登记通关奖励，无须返回首室":"本段"+(r.roomParticipants.contains(p.getUniqueId())?"已记录":"尚未记录"))+"。"+(!r.fault.isEmpty()?(r.storageFault?"存储故障暂停，等待不计挑战时限；原队伍回到遗迹后自动核对恢复，也可本人用 /mycli dungeon resume。":"故障暂停，等待不计挑战时限；准备好后本人用 /mycli dungeon resume，恢复后5分钟内回场。"):r.pausedAt>0?"暂停："+pauseLabel(r.pauseReason)+"；5分钟内回场，未清段落重刷。":""));
-            p.sendMessage("§7本室在场 "+fields.get("presentCount")+" 位，其中引导伙伴 Agent "+fields.get("presentMaidAgents")+" 位。");
+            p.sendMessage("§7本室在场 "+fields.get("presentCount")+" 位，其中伙伴 "+fields.get("presentCompanions")+" 位。");
             if (fields.get("nextStep") instanceof Map<?,?> step && step.containsKey("waypoint"))
                 p.sendMessage("§7" + fields.get("nextAction"));
             if(!missingRooms(r,p.getUniqueId()).isEmpty())p.sendMessage("§e缺席房间："+String.join("、",missingRooms(r,p.getUniqueId()))+"；已有参战记录保留，实际参战者在全场通关后均可领奖。");
@@ -3415,6 +3520,7 @@ final class SiteDungeonManager implements Listener {
     }
     private void clearShots(Run r){for(var entry:new ArrayList<>(shots.entrySet()))if(entry.getValue().run==r){Entity e=Bukkit.getEntity(entry.getKey());if(e!=null)e.remove();shots.remove(entry.getKey());}}
     private void clean(Run r) {
+        liftCart.stop(r.id);
         BossBar campBar=campBars.remove(r.id);if(campBar!=null)campBar.removeAll();
         r.poison=null;
         if(r.echo!=null)r.echo.resetRoom();
@@ -3479,7 +3585,7 @@ final class SiteDungeonManager implements Listener {
                 catch(RuntimeException failure){plugin.getLogger().log(java.util.logging.Level.WARNING,"Story summary unavailable; result saved",failure);}
             }
         }
-        plugin.getLogger().info("MC_SITE_DUNGEON_END "+JSON.toJson(Map.of("site",r.site.id,"run",r.id,"reason",reason,"clearedRooms",r.stage,"endedAt",System.currentTimeMillis(),"active",false,"rescueActive",false,"exitPolicy","standing_stay_downed_recover","participants",r.party.stream().map(UUID::toString).toList())));
+        plugin.getLogger().info("MC_SITE_DUNGEON_END "+JSON.toJson(Map.of("site",r.site.id,"run",r.id,"reason",reason,"clearedRooms",r.stage,"endedAt",System.currentTimeMillis(),"active",false,"rescueActive",false,"exitPolicy",reason.equals("completed")&&groupStation(r.site)?"victory_return_to_station":reason.equals("completed")&&r.beacon!=null?"victory_return_to_briefing":"standing_stay_downed_recover","participants",r.party.stream().map(UUID::toString).toList())));
     }
     private void returnToBriefing(Run r) {
         World world = Bukkit.getWorld(r.site.world);
@@ -3556,6 +3662,7 @@ final class SiteDungeonManager implements Listener {
         // Keep old interior checkpoints byte compatible. Optional presentation
         // and spawn fields are serialized only when they actually alter rules.
         var value=JSON.toJsonTree(site).getAsJsonObject();if(!site.outdoor)value.remove("outdoor");
+        if(site.installation==null)value.remove("installation");
         for(var room:value.getAsJsonArray("rooms")){var object=room.getAsJsonObject();if(object.getAsJsonArray("spawnPoints").isEmpty())object.remove("spawnPoints");object.remove("hint");if(object.get("formation").getAsString().isBlank())object.remove("formation");}
         return JSON.toJson(value);
     }
@@ -3625,7 +3732,7 @@ final class SiteDungeonManager implements Listener {
                 require(a!=null&&layout==null,"invalid_adventure_checkpoint");
                 var votes=a.getConfigurationSection("votes");
                 r.adventure=RuinAdventure.restore(id,r.stage,a.getInt("v"),a.getString("site",""),a.getBoolean("won"),
-                        a.getString("route",""),a.getBoolean("bridge"),votes==null?Map.of():votes.getValues(false));
+                        a.getString("route",""),a.getBoolean("bridge"),votes==null?Map.of():votes.getValues(false)).installed(site.installation!=null);
             }
             r.phase=r.stage==r.stages()?"returning":"moving";r.fault=c.getString("fault","");r.pausedAt=c.getLong("pausedAt",System.currentTimeMillis());if(r.pausedAt==0)r.pausedAt=System.currentTimeMillis();
             r.faultPausedMillis=c.getLong("faultPausedMillis",0);require(r.faultPausedMillis>=0&&r.faultPausedMillis<=Math.max(0,System.currentTimeMillis()-r.started),"invalid_fault_pause");
@@ -3747,7 +3854,7 @@ final class SiteDungeonManager implements Listener {
         }
     }
     @EventHandler public void rejoin(PlayerJoinEvent e){Run r=own(e.getPlayer());if(r!=null)e.getPlayer().sendMessage("§e地下城进度保留，剩余机会 "+(MAX_FAILURES-r.failures)+"/3；dungeon status 查本场。断线不扣次数，倒地续关会自动回存档点；主动离场仍须5分钟内回场。");Bukkit.getScheduler().runTaskLater(plugin,()->{Player p=e.getPlayer();if(!p.isOnline()||p.isDead()||plugin.isObserver(p)||p.getGameMode()==GameMode.SPECTATOR)return;clearLoginIntruder(p);restoreReturn(p);Run activeRun=own(p);if(activeRun!=null&&!DungeonManager.isSafeStandSpot(p.getLocation())){Location safe=safeRejoinSpot(activeRun,p.getLocation());if(safe!=null&&p.teleport(safe)){p.setNoDamageTicks(60);p.sendMessage("§e检测到重连落点受阻，已为你调整到安全地面。");}}},5L);}
-    private Location safeRejoinSpot(Run r,Location current){World w=Bukkit.getWorld(r.site.world);if(w==null)return null;Location origin=current!=null&&w.equals(current.getWorld())?current:r.site.rooms.get(Math.min(Math.max(0,r.stage),r.site.rooms.size()-1)).center(w);for(int dy:new int[]{0,1,2,-1,3})for(int rad=0;rad<=4;rad++)for(int dx=-rad;dx<=rad;dx++)for(int dz=-rad;dz<=rad;dz++){if(Math.max(Math.abs(dx),Math.abs(dz))!=rad)continue;Location cand=new Location(w,origin.getBlockX()+dx+0.5,origin.getBlockY()+dy,origin.getBlockZ()+dz+0.5,origin.getYaw(),origin.getPitch());if(DungeonManager.isSafeStandSpot(cand))return cand;}Location roomCenter=r.site.rooms.get(Math.min(Math.max(0,r.stage),r.site.rooms.size()-1)).center(w);return DungeonManager.isSafeStandSpot(roomCenter)?roomCenter:null;}
+    private Location safeRejoinSpot(Run r,Location current){World w=Bukkit.getWorld(r.site.world);if(w==null)return null;Location origin=current!=null&&w.equals(current.getWorld())?current:r.room().center(w);for(int dy:new int[]{0,1,2,-1,3})for(int rad=0;rad<=4;rad++)for(int dx=-rad;dx<=rad;dx++)for(int dz=-rad;dz<=rad;dz++){if(Math.max(Math.abs(dx),Math.abs(dz))!=rad)continue;Location cand=new Location(w,origin.getBlockX()+dx+0.5,origin.getBlockY()+dy,origin.getBlockZ()+dz+0.5,origin.getYaw(),origin.getPitch());if(DungeonManager.isSafeStandSpot(cand))return cand;}Location roomCenter=r.room().center(w);return DungeonManager.isSafeStandSpot(roomCenter)?roomCenter:null;}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)public void spawnNatural(SpawnerSpawnEvent e){if(runs.values().stream().anyMatch(r->r.site.contains(e.getLocation())))e.setCancelled(true);}
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)public void spawnWild(CreatureSpawnEvent e){if(e.getSpawnReason()==CreatureSpawnEvent.SpawnReason.NATURAL&&runs.values().stream().anyMatch(r->r.site.contains(e.getLocation())))e.setCancelled(true);}
     private boolean campVictory(Site camp){

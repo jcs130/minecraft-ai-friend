@@ -27,6 +27,13 @@ final class TrialGuide {
         return allowed;
     }
 
+    static Set<UUID> absent(UUID starter, Set<UUID> accepted, Collection<UUID> checkedIn) {
+        var pending = new HashSet<>(accepted);
+        pending.remove(starter);
+        pending.removeAll(checkedIn);
+        return Set.copyOf(pending);
+    }
+
     static long entryCooldown(long now, long globalDeadline, long personalDeadline) {
         return Math.max(0L, Math.max(globalDeadline, personalDeadline) - now);
     }

@@ -32,7 +32,7 @@ final class AgentCliCatalog {
         Map<String, Spec> specs = new LinkedHashMap<>();
         add(specs,"journal","info","read","/mycli journal [mine|ready|available|history|story|all|guild|skills] [页码] [--json]","查询本人任务数、主线树、在办、待提交和历史","只读本人原进度；可接事项不计入已接数量；以回执页数为准","MC_JOURNAL 的 counts、taskKey、原场次和下一步");
         add(specs,"journal.menu","info","gui","/mycli journal menu [mine|ready|available|history|story|all|guild|skills] [页码]","打开原版任务中心并切换任务列表；点击提交仍走原生验收","只打开菜单；不会自动接单、晋级或领奖","原版菜单");
-        add(specs,"journal.submit","info","write","/mycli journal submit <itemId>","按当前本人事项进入原生验收并交付","itemId来自journal；缺项/未知不当作成功，不重放旧动作；不支持--json","沿用原领域持久化回执，完成后journal复查");
+        add(specs,"journal.submit","info","write","/mycli journal submit <当前提交键>","按当前本人事项进入原生验收并交付","原样使用journalSubmitCommand；缺项/未知不当作成功，不重放旧动作；不支持--json","沿用原领域持久化回执，完成后journal复查");
         add(specs,"tasks.overview","info","read","/mycli tasks overview [all|guild|skills] [页码] [--json]","journal兼容别名，汇总两组本人事项","只读、每页最多7项","MC_JOURNAL");
         add(specs,"archive","life","read","/mycli archive <动作>","公开日记、公告、照片和真实公会履历；按需查目录","已登录本人；查询不写书、不消耗资源；现有奖励委托仍用commission","私有MC_ARCHIVE；实体书可放箱子/讲台公开阅读");
         add(specs,"archive.status","life","read","/mycli archive status","查档案库是否就绪和下一步","免费只读；不产生写作或摄影证明","MC_ARCHIVE ready/state/nextCommand");
@@ -143,7 +143,7 @@ final class AgentCliCatalog {
         add(specs,"book","item","item","/mycli book","补领命格书","背包有空位；已有时不重复发放","领取结果");
         add(specs,"kit","item","item","/mycli kit","补领罗盘和命格书","背包有空位","领取结果");
         add(specs,"menu","item","gui","/mycli menu","打开技能罗盘原版箱子界面","在线玩家","原版菜单");
-        add(specs,"menu.companion","item","gui","/mycli menu companion","直接打开本人的伙伴管理页","生存或冒险角色","无界面时用 /qdmaid guide status 查看，/qdmaid guide recall 召回");
+        add(specs,"menu.companion","item","gui","/mycli menu companion","直接打开本人的伙伴管理页","生存或冒险角色","无界面时用 /qdcompanion guide status 查看，/qdcompanion guide recall 召回");
         add(specs,"protect","safety","read","/mycli protect <break|place|container|use|batch> [参数] [--verbose] [--json]","查询保护权限；多个目标用batch聚合，详情按需展开","同维度、眼睛16格内、已加载；不执行操作、不加载新区块","本人私有结果；deny停止，unknown暂缓，allow_likely仍以真实操作为准");
         add(specs,"protect.batch","safety","read","/mycli protect batch <break|place|container|use> <x,y,z> [x,y,z ...] [--verbose] [--json]","批量聚合保护结果；也可用 --box x1 y1 z1 x2 y2 z2 查询含边界范围","最多64个目标；绝对整数；同维度、眼睛16格内、已加载；重复坐标只查一次","一份MC_PROTECTION_BATCH：counts、groups按精确判定合并，indices为从0开始的闭区间；targets编码box时x最快、再z、再y；不把外包范围当整块禁区；完整规则--verbose，超大详情nextCommand分页");
         add(specs,"goto","travel","teleport","/mycli goto <公共地点ID|arena|guild|personal:名字|shared:分享码> [--request-id UUID]","传送术前往公共、本人或分享地点","安全落点；只在到达时消耗 6 魔力；活动和保护区规则生效","带原请求 UUID 时返回 MC_TRAVEL_REQUEST；pending 只表示受理，用 goto result 查询最终到达或拒绝");
@@ -246,7 +246,7 @@ final class AgentCliCatalog {
         add(specs,"dungeon.travel","adventure","teleport","/mycli dungeon travel <ID>","前往已勘察的入口或外围；沿建筑道路深入首室","8魔力、基础传送资格；不能在试炼/PvP/另一地下城内使用","沿用 MC_TRAVEL 成功回执；抵达入口不计完成");
         add(specs,"dungeon.enter","adventure","teleport","/mycli dungeon enter <ID> [--confirm <编号>]","使用地面入口，与同平台同伴抵达首室","靠近入口石钮；免费。缺装先提示，确认后仍可进入；其他活动限制照常","MC_SITE_DUNGEON_RESULT；需确认时查看 equipmentWarnings，再使用本次 nextCommand");
         add(specs,"dungeon.exit","adventure","teleport","/mycli dungeon exit <ID>","从首室返回地面入口","先结束或离开本场，再站到首室；免费","MC_SITE_DUNGEON_RESULT 返回实际落点");
-        add(specs,"dungeon.start","adventure","write","/mycli dungeon start <ID> [normal|adventure|apocalypse]","营地或墓穴内可省略ID；选一次普通、冒险或末日直接开场","不指定难度时显示三档选择；缺装备只提示，不需确认令牌；其他活动和职业限制仍生效","MC_SITE_DUNGEON_RESULT；choose_difficulty给difficultyOptions。墓穴同场连续波次，全部清完通关掉落；营地清敌后开现场宝箱，旧场次凭据保持");
+        add(specs,"dungeon.start","adventure","write","/mycli dungeon start <ID> [normal|adventure|apocalypse]","一人在首室开场，场内达标者自动同队；营地或墓穴内可省略ID，选择普通、冒险或末日","不指定难度时显示三档选择；缺装备只提示，不需确认令牌；其他活动和职业限制仍生效","MC_SITE_DUNGEON_RESULT；choose_difficulty给difficultyOptions。墓穴同场连续波次，全部清完通关掉落；营地清敌后开现场宝箱，旧场次凭据保持");
         add(specs,"dungeon.join","adventure","write","/mycli dungeon join <ID>","自愿加入当前挑战；不在场内时直接传到集结区","营地或墓穴内可省略ID；无确认令牌，缺装只提示；必须满足生存、无其他活动和安全落点等条件","MC_SITE_DUNGEON_RESULT；已参战记录离场后保留，不修改日常队伍");
         add(specs,"dungeon.leave","adventure","write","/mycli dungeon leave","退出当前在场参战，留在原地并保留贡献","倒地先等待救援；退出期间不自动加入，离开遗迹再回来即可续接","MC_SITE_DUNGEON_RESULT；同伴通关后，真实参与者仍有待领奖凭据");
         add(specs,"dungeon.resume","adventure","write","/mycli dungeon resume","在存储或房间出怪问题解决后续接本人暂停的场次；已保存房间不重刷","须为该队成员；不加cast、不传副本ID；先查dungeon status，失败不发奖","MC_SITE_DUNGEON_RESULT；status 的 fault 说明暂停原因");
@@ -306,7 +306,7 @@ final class AgentCliCatalog {
         add(specs,"arena.stash.take","storage","item","/mycli arena stash take <箱槽位1–540> [1–64]","从个人箱取到本人背包","箱槽有物品；背包有空位；远程成功取出 2 魔力","MC_STASH_TAKE moved 数量与远程 MC_STORAGE_MAGIC");
         add(specs,"arena.leave","adventure","teleport","/mycli arena leave","退出试炼返回入口","正在试炼区域内","传送或拒绝原因");
         add(specs,"guild.hall","adventure","teleport","/mycli guild hall","前往公会大厅","安全落点可用；6 魔力","成功后 MC_TRAVEL 或失败原因");
-        add(specs,"guild.board","adventure","read","/mycli guild board","列出 05:00 更新的今日动态委托与常驻任务 ID","在线玩家","本人任务、声望及 mcagent:board 今日数据");
+        add(specs,"guild.board","adventure","read","/mycli guild board [页码 --json]","列出 05:00 更新的今日动态委托与常驻任务 ID","在线玩家","本人任务、MC_GUILD_BOARD 和 mcagent:board 今日数据");
         add(specs,"guild.engineering","adventure","read","/mycli guild engineering [list|menu|任务ID]","查看可配置的远征、工程和生活任务；market 是同义入口","在线玩家；mcagent:market 单播","MC_MARKET_BOARD / MC_MARKET_DETAIL；repeat 区分每日/本人一次");
         add(specs,"guild.market","adventure","read","/mycli guild market [list|menu|任务ID]","查看千灯纪委托；探索要求真实路线，现有藏宝图/遗迹地图可接寻宝委托","探索见 exploration；寻宝见 mapHunt，不能只到坐标","MC_MARKET_BOARD / MC_MARKET_DETAIL；MC_MARKET_SURVEY 记录探索阶段达成");
         add(specs,"guild.map","adventure","read","/mycli guild map","读取主手目标地图或在途寻宝地图的真实标记与返程坐标","藏宝图/探险家/遗迹地图；普通地图无目标则明确拒绝；读取不消耗地图","MC_TREASURE_MAP / MC_TREASURE_TARGET / MC_TREASURE_RETURN；只提供原图X/Z，不揭示藏宝深度，不传送");
@@ -333,10 +333,10 @@ final class AgentCliCatalog {
         add(specs,"guild.village.accept","adventure","write","/mycli guild village accept <vq_编号>","从公会看板接取该村民的原委托","发布者仍可联系，非旁观者，遵循村民委托限制","MC_VILLAGE_GUILD status 与 card");
         add(specs,"guild.village.deliver","adventure","write","/mycli guild village deliver [vq_编号]","在发出委托的村民身边交付背包物品","只交自己的收集订单，不影响公会旧任务","MC_VILLAGE_GUILD status/counted/card");
         add(specs,"guild.join","adventure","write","/mycli guild join","注册冒险者公会","非旁观者；已入会时显示状态","入会回执");
-        add(specs,"guild.status","adventure","read","/mycli guild status","查看本人冒险者段位、声望、晋级入口与在途委托","洞穴与天然遗迹用 tasks list exploration；逐室遗迹用 dungeon list","本人状态与下一步");
+        add(specs,"guild.status","adventure","read","/mycli guild status [--json]","查看本人冒险者段位、声望、晋级入口与在途委托","洞穴与天然遗迹用 tasks list exploration；逐室遗迹用 dungeon list","本人状态与下一步");
         add(specs,"guild.accept","adventure","write","/mycli guild accept <任务ID>","接取一张公会任务；接单可自动入会；tm_map_hunt绑定主手现有目标地图","满足等级/次数限制；同一时间一单；寻宝同一目的地每人一次，复制图不能重复领奖","任务进度或拒绝原因");
-        add(specs,"guild.abandon","adventure","write","/mycli guild abandon","放弃当前公会任务","有活动任务","放弃结果");
-        add(specs,"guild.claim","adventure","item","/mycli guild claim","交付已完成任务并结算声望/奖励","活动任务已达成","声望与奖励箱结果");
+        add(specs,"guild.abandon","adventure","write","/mycli guild abandon [ID 批次]","放弃当前公会任务","有活动任务","放弃结果");
+        add(specs,"guild.claim","adventure","item","/mycli guild claim [ID 批次]","交付已完成任务并结算声望/奖励","活动任务已达成","声望与奖励箱结果");
         add(specs,"guild.rewards","storage","gui","/mycli guild rewards","打开与试炼共用的本人奖励箱","远程开启 2 魔力；实体箱旁免费","原版箱子菜单与远程 MC_STORAGE_MAGIC");
         add(specs,"guild.stash","storage","gui","/mycli guild stash","打开与试炼共用的本人私人箱","远程开启 2 魔力；实体箱旁免费","原版箱子菜单与远程 MC_STORAGE_MAGIC");
         add(specs,"guild.shared","storage","read","/mycli guild shared","门内物品服从当前领地主人；门口四类公共箱及同类扩容箱所有玩家可存取","公会服务区已建成；实体开箱前可用 protect.container 查询；交付自动使用同类空箱","原 MC_GUILD_SHARED 坐标及54格容量；新增 MC_GUILD_SHARED_OVERFLOW 坐标；满仓 MC_GUILD_DELIVERY denied/itemsDebited=false；门内无权操作 MC_GUILD_ACCESS");

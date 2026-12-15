@@ -28,6 +28,24 @@ final class CompanionTrial {
         people.removeIf(id->{UUID partner=owner(run,id);return partner!=null&&members.contains(partner);});
         return Set.copyOf(people);
     }
+    /** A cooperative floor is a feat, not a second payout seat. Only these
+     * owner-authored contracts accept a native companion. Mentoring and market
+     * steps still require the specified players. Never match a display name. */
+    static boolean permitsCompanion(String id) {
+        return "party_oath".equals(id) || "pair_deep".equals(id)
+                || (id != null && id.matches("db_[0-9]{8}_team_day"));
+    }
+    static String partyHint(int floor) {
+        return "和玩家队友一同清完试炼第 " + floor + " 层，或带自己的伙伴同场战斗并一起留到清层。伙伴无需组队邀请。";
+    }
+    static String qualification(String id, int target, int floor, boolean withPlayer, boolean withNovice,
+                                long acceptedAt, long witnessedAt, long now) {
+        if (floor < 1 || (target != 0 && target != floor)) return "";
+        if ("pair_teach".equals(id)) return withPlayer && withNovice ? "novice_teammate" : "";
+        if (withPlayer) return "teammate";
+        return permitsCompanion(id) && witnessedAt > 0 && witnessedAt >= acceptedAt && witnessedAt <= now
+                ? "companion_in_combat" : "";
+    }
     private record Witness(String room, UUID maid, long at) {}
     private final Map<UUID,Witness> hit = new HashMap<>();
     private final Set<String> spent = new HashSet<>();

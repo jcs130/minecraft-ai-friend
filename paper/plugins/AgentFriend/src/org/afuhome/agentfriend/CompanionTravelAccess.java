@@ -50,9 +50,11 @@ public final class CompanionTravelAccess {
         return plugin.trialRescue().companionTarget(partner,companion);
     }
 
-    /** Called synchronously before a protected body ignores a real dungeon monster hit. */
+    /** The registered body may have native or event-level protection. A vanilla NBT
+     * flag cannot authorize or veto a trial hit. TrialRescueManager checks the owner,
+     * room, actual enemy, live all-down window and duplicate-hit clock at impact. */
     public static boolean companionTrialDamage(Player partner, org.bukkit.entity.LivingEntity companion, Entity attacker, double amount) {
-        if(!Bukkit.isPrimaryThread() || partner==null || companion==null || !companion.isInvulnerable()
+        if(!Bukkit.isPrimaryThread() || partner==null || companion==null
                 || !(Bukkit.getPluginManager().getPlugin("AgentFriend") instanceof AgentFriendPlugin plugin)
                 || !plugin.isEnabled() || plugin.trialRescue()==null)return false;
         return plugin.trialRescue().companionDamage(partner,companion,attacker,amount);

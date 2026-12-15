@@ -25,7 +25,9 @@ public final class ProtectionQueryTest {
     }
     public static void main(String[] args) {
         var permanent=ProtectionQuery.compact(result(0,"deny","site_dungeon",null));
-        check("dungeon denial distinguishes its boundary from editable rooms",permanent.get("nextAction").getAsString().contains("外围")&&permanent.get("nextAction").getAsString().contains("房间内部")&&permanent.get("nextAction").getAsString().contains(ProtectionQuery.DUNGEON_DISCOVERY_COMMAND));
+        String denial=permanent.get("nextAction").getAsString();
+        check("no dig exception for interior rooms",denial.contains("外围") && denial.contains("房间内部")
+              &&denial.contains("禁止挖掘")&&!denial.contains("临时拆建")&&denial.contains(ProtectionQuery.DUNGEON_DISCOVERY_COMMAND));
         check("dungeon discovery is an existing read-only command",AgentCliCatalog.helpData(new String[]{"dungeon","list","--help"},List.of()).get("actionReadOnly").getAsBoolean());
         check("dungeon details are an existing read-only command",AgentCliCatalog.helpData(new String[]{"dungeon","info","--help"},List.of()).get("actionReadOnly").getAsBoolean());
         var dungeonHelp=AgentCliCatalog.helpData(new String[]{"dungeon","start","--help"},List.of());

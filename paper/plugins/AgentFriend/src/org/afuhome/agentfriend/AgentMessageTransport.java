@@ -7,8 +7,9 @@ import com.google.gson.JsonObject;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
-import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
-import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
+import io.papermc.paper.adventure.AdventureComponent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
@@ -44,17 +45,25 @@ final class AgentMessageTransport implements Listener, PluginMessageListener {
                 if (event.isCancelled() || event.isPlayerTemporary() || event.getPlayer() == null) return;
                 if(event.getPacketType()==PacketType.Play.Server.BOSS){activityBars.filter(event);return;}
                 // Action bars, danger notices and normal native chat remain untouched.
-                if (Boolean.TRUE.equals(event.getPacket().getBooleans().readSafely(0))) return;
-                WrappedChatComponent component = event.getPacket().getChatComponents().readSafely(0);
-                if (component == null) return;
-                String text = PlainTextComponentSerializer.plainText().serialize(
-                        GsonComponentSerializer.gson().deserialize(component.getJson()));
+                if (!(event.getPacket().getHandle() instanceof ClientboundSystemChatPacket packet) || packet.overlay()) return;
                 Player p = event.getPlayer(); UUID id = p.getUniqueId(); long now = System.currentTimeMillis();
-                if (now - joined.getOrDefault(id, 0L) < 10_000 && now > manual.getOrDefault(id, 0L)
-                        && AgentMessagePolicy.joinTip(text)) { event.setCancelled(true); return; }
                 boolean agent = AgentMessagePolicy.agent(p.getName());
-                if (agent && AgentMessagePolicy.launcherWarning(component.getJson())) { event.setCancelled(true); return; }
-                JsonObject frame = agent ? AgentMessagePolicy.receipt(text) : null;
+                boolean joining = now - joined.getOrDefault(id, 0L) < 10_000 && now > manual.getOrDefault(id, 0L);
+                if (!agent && !joining) return;
+                Component component=packet.content();
+                if (component==null) return;
+                // The native plain-text view never serializes item hover data. Registry-only mod
+                // components cannot round-trip through ProtocolLib's JSON serializer.
+                String text;
+                try {
+                    text=component.getString();
+                    if (agent && launcherNotice(component)) { event.setCancelled(true); return; }
+                } catch (RuntimeException | LinkageError undecodable) {
+                    return; // Preserve the untouched packet for this recipient.
+                }
+                if (joining && AgentMessagePolicy.joinTip(text)) { event.setCancelled(true); return; }
+                if (!agent || !(text.startsWith("MC_") || text.startsWith("{"))) return;
+                JsonObject frame = AgentMessagePolicy.receipt(text);
                 if (frame == null) return;
                 byte[] bytes = frame.toString().getBytes(StandardCharsets.UTF_8);
                 if (payload.contains(id) && bytes.length <= AgentMessagePolicy.MAX_BYTES) {
@@ -72,6 +81,33 @@ final class AgentMessageTransport implements Listener, PluginMessageListener {
             }
         };
         ProtocolLibrary.getProtocolManager().addPacketListener(packets);
+    }
+    // Match only the two actual link actions of this opt-out prompt. Do not inspect
+    // hover items, arbitrary text, private body content or a serialized copy of the packet.
+    static boolean launcherNotice(Component root) {
+        var pending = new ArrayDeque<Object>();
+        pending.add(root);
+        String command=null, url=null;
+        for (int left=256; left>0 && !pending.isEmpty(); left--) {
+            Object node=pending.removeLast();
+            if (node instanceof AdventureComponent wrapper) node=wrapper.adventure$component();
+            String value=null;
+            List<?> children;
+            if (node instanceof net.kyori.adventure.text.Component part) {
+                if (part.clickEvent()!=null) value=part.clickEvent().value();
+                children=part.children();
+            } else if (node instanceof Component part) {
+                var click=part.getStyle().getClickEvent();
+                if (click!=null) value=click.getValue();
+                children=part.getSiblings();
+            } else return false;
+            if (AgentMessagePolicy.IGNORE_CRACKED.equals(value)) command=value;
+            if (AgentMessagePolicy.LAUNCHER_HELP.equals(value)) url=value;
+            if (AgentMessagePolicy.launcherWarning(command,url)) return true;
+            if (children.size()+pending.size()>=left) return false;
+            pending.addAll(children);
+        }
+        return false;
     }
     void joined(Player p) {
         clearIdentity(p); // Saved evidence from an old connection is never reused.

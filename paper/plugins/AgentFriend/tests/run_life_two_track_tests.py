@@ -47,7 +47,7 @@ def main():
         raise SystemExit("Requires real Java 21")
     print("Python", sys.version.split()[0], "/", version.stderr.splitlines()[0], flush=True)
     # Compile newly introduced notification ABI too; never substitute the old baseline class.
-    support = [str(src / f"{n}.java") for n in ("AgentCommunication", "TaskTransition", "TaskJournalModel", "HousingPolicy")]
+    support = [str(src / f"{n}.java") for n in ("AgentCommunication", "TaskTransition", "TaskJournalModel", "HousingPolicy", "GuildContractRuns")]
     compile_args = ["--release", "21", "-proc:none", "-encoding", "UTF-8", "-cp", cp + os.pathsep + str(args.baseline_classes), "-d", str(compiled)] + [str(src / f"{n}.java") for n in owned] + support
     argfile = args.output / "owned-javac.args"
     argfile.write_text("\n".join(chr(34) + s.replace(chr(92), "/") + chr(34) for s in compile_args), encoding="utf-8")
@@ -59,6 +59,7 @@ def main():
         "private String today()", "private String base(Player player)", "private Contract byId(String id)",
         "private Contract active(Player player)", "private int progress(Player player)",
         "private boolean completedToday(Player player, Contract contract)", "String activeId(Player player)",
+        "List<JsonObject> completionHistory(Player player)", "private void readHistory(Player player,",
         "boolean hasActiveContract(Player player)", "boolean contractId(String id)", "List<GuildManager.Contract> catalog()",
         "String acceptanceReason(Player player, String id)", "private List<String> houseRecords(Player p)",
         "JsonObject onboardingState(Player player)", "JsonObject taskState(Player player)", "JsonObject skillState(Player player)",
@@ -83,11 +84,14 @@ def main():
         "private String base(UUID id)", "private String adventureId(Player p)", "String activeId(Player p)",
         "boolean hasAdventureContract(Player p)", "private boolean lifeActive(Player p)", "void stageLifeCompletion(Player player, String id, int gain)",
         "private static String canonicalAction(String action)", "void command(Player player, String[] args)",
-        "String acceptanceReason(Player player,String id)", "private com.google.gson.JsonObject residentBoard(Player player,int page)",
+        "String acceptanceReason(Player player,String id)", "com.google.gson.JsonObject residentBoard(Player player,int page)",
+        "com.google.gson.JsonObject residentBoard(Player player,int page,boolean compact)",
+        "private String ticket(Player player)", "private String currentToken(Player player)", "private boolean validRun(Player player)",
+        "private boolean requestedSlot(Player player, String[] args)", "void describeOffer(Player player,",
         "private void recordRankPoints(Player player, Contract quest, GuildRankPoints.Award award)", "String rankPointHint(Player player, Contract quest)",
         "GuildRankPoints.Award rankPointPreview(Player player, Contract quest)"))
     # The actual life dispatch prefix of accept is tested; non-life acceptance is deliberately outside this fixture.
-    prefix = method(guild, "private void accept(Player player, String id)").split("        releaseExpiredDaily(player);")[0]
+    prefix = method(guild, "private void accept(Player player, String id)").split("        if (expiredDaily(adventureId(player))")[0]
     guild_methods += prefix + ' throw new AssertionError("non-life acceptance outside route fixture"); }'
     guild_methods += method(guild, "private void claim(Player player,Runnable finished)")
     guild_methods += method(guild, "private void abandon(Player player)")
@@ -108,7 +112,7 @@ public class LifeTwoTrackProbe {
  static void check(boolean v){if(!v)throw new AssertionError("unexpected state");}
  static void test(String name,Runnable run){try{run.run();passed++;System.out.println("PASS "+name);}catch(Throwable e){failed++;System.out.println("FAIL "+name);e.printStackTrace(System.out);}}
  static class Player {
-  boolean isDead(){return false;}
+  boolean isOnline(){return true;} boolean isDead(){return false;}
   final UUID id;final List<String> messages=new ArrayList<>();GameMode mode=GameMode.SURVIVAL;
   Player(){this(UUID.randomUUID());}Player(UUID id){this.id=id;}UUID getUniqueId(){return id;}
   OpenInventory inventory=new OpenInventory();GameMode getGameMode(){return mode;}void sendMessage(String message){messages.add(message);}OpenInventory getOpenInventory(){return inventory;}
@@ -165,6 +169,7 @@ public class LifeTwoTrackProbe {
   void command(Player p,String[] a){}void certificates(Player p){}
  }
  static class TaskMarket {
+  List<JsonObject> journalHistory(Player p){return List.of();}String stepToken(Player p){return "";}
   boolean isMarket(String id){return id.startsWith("tm_");}void command(Player p,String[] a){}void mapInfo(Player p){}void assessment(Player p){}
   void verify(Player p,GuildManager.Contract q,Consumer<Boolean> c){c.accept(false);}void abandoned(Player p){}GuildManager.Contract active(Player p){return null;}
   List<Offer> offers(){return List.of(new Offer("tm_fixture"));}GuildManager.Contract offered(String id){return fake(id);}
@@ -231,9 +236,11 @@ public class LifeTwoTrackProbe {
   boolean expiredDaily(String id){return false;}boolean examBlocks(Player p,String id){return plugin.exams.busy(p);}int effectiveRank(Player p){return 0;}
   Contract contract(String id){return fake(id);}Contract active(Player p){return adventureId(p).isEmpty()?null:fake(adventureId(p));}
   boolean availableToday(Player p,Contract q){return true;}boolean doneToday(Player p,Contract q){return false;}List<Contract> everDoneList(Player p){return List.of();}
+  void runReceipt(Player p,String id,String run,String state){throw new AssertionError("non-life receipt");}
   boolean releaseExpiredDaily(Player p){return false;}void claim(Player p){claim(p,()->{});}void claimVerified(Player p){staticClaims++;}
   void join(Player p){plugin.config.set(base(p.id)+".joined",today());}void board(Player p){residentBoard(p,1);}void status(Player p){progressState(p);}
-  JsonObject progressState(Player p){var o=lifeActive(p)?plugin.life.taskState(p):new JsonObject();o.addProperty("activeId",activeId(p));o.addProperty("joined",member(p));o.addProperty("completed",plugin.config.getInt(base(p.id)+".completed"));o.addProperty("fame",fame(p));return o;}
+  JsonObject onboardingState(Player p){return progressState(p);}int progress(Player p){return plugin.config.getInt(base(p.id)+".active.progress");}
+  JsonObject progressState(Player p){var o=lifeActive(p)?plugin.life.taskState(p):new JsonObject();if(!o.has("status"))o.addProperty("status","none");GuildContractRuns.identify(plugin.config,p.getUniqueId(),adventureId(p),o);o.addProperty("activeId",activeId(p));o.addProperty("joined",member(p));o.addProperty("completed",plugin.config.getInt(base(p.id)+".completed"));o.addProperty("fame",fame(p));return o;}
   __GUILD_METHODS__
  }
  static String lp(Player p){return "life-guild."+p.id;}static String gp(Player p){return "guild-players."+p.id;}
@@ -283,6 +290,25 @@ public class LifeTwoTrackProbe {
   test("retired farmer new offer rejected; old farmer completion retained",()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();a.life.command(p,new String[]{"life","accept","farmer_harvest"});check(a.life.activeId(p).isEmpty());seed(a,p,"farmer_harvest",12);a.config.set(lp(p)+".reputation.farmer",50);a.life.claim(p);check(a.guild.fame(p)==3&&a.config.getInt(lp(p)+".reputation.farmer")==50);});
   test("another adventure/exam occupies shared acceptance gate",()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();a.config.set(gp(p)+".active.id","static_fixture");check(a.life.acceptanceReason(p,"author_story").equals("another_contract_active"));a.config.set(gp(p)+".active",null);a.exams.occupied=true;check(a.life.acceptanceReason(p,"builder_home").equals("exam_contract_incompatible"));a.life.accept(p,"builder_home");check(a.life.activeId(p).isEmpty());});
   test("shelter recording does not require a second contract and terminal exams stop",()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();check(a.life.recordingShelter(p)&&a.life.activeId(p).isEmpty());a.exams.state="submitted";check(!a.life.recordingShelter(p));a.exams.state="active";a.exams.exam="survey_basic";check(!a.life.recordingShelter(p));});
+  test("held daily is first, blocks alternatives, uses same personal ticket in both boards",()->{
+    var a=new AgentFriendPlugin();var p=new Player();String id="db_fixture";
+    a.config.set(gp(p)+".active.id",id);GuildContractRuns.start(a.config,p.id,id,42);
+    String run=GuildContractRuns.run(a.config,p.id,id);
+    for(boolean compact:List.of(false,true)){
+      var page=a.guild.residentBoard(p,1,compact);var rows=page.getAsJsonArray("items");var first=rows.get(0).getAsJsonObject();
+      check(first.get("id").getAsString().equals(id)&&first.get("state").getAsString().equals("in_progress")&&first.get("runId").getAsString().equals(run));
+      for(var row:rows){var entry=row.getAsJsonObject();check(!entry.get("canAccept").getAsBoolean()&&!entry.has("acceptCommand"));}
+    }
+    check(a.guild.acceptanceReason(p,"static_fixture").equals("another_contract_active"));
+    check(a.guild.requestedSlot(p,new String[]{"guild","claim",id,run}));
+    a.config.set(gp(p)+".active.runId",UUID.randomUUID().toString());
+    for(String verb:List.of("claim","abandon")){
+      String[] old={"guild",verb,id,run};
+      a.guild.command(p,old);check(a.guild.staticClaims==0&&a.guild.activeId(p).equals(id));
+      a.guild.residentCommand(p,old,r->check(!r.get("success").getAsBoolean()&&r.get("reason").getAsString().equals("active_id_mismatch")));
+    }
+    check(a.writes==0);
+  });
   test("unified resident catalogue retains static daily market and all nonretired Life IDs",()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();var board=a.guild.residentBoard(p,1);Set<String> ids=new HashSet<>();for(var row:board.getAsJsonArray("items")){var o=row.getAsJsonObject();ids.add(o.get("id").getAsString());check(o.get("acceptCommand").getAsString().equals("guild accept "+o.get("id").getAsString())&&!o.has("rankPointPreview"));}check(ids.size()==9&&ids.containsAll(List.of("static_fixture","db_fixture","tm_fixture","builder_home","angler_catch","author_story","trader_supply","tinkerer_light","gourmet_bread")));});
   for(String action:List.of("claim","交付","领取"))test("guild claim alias durable original Life settlement "+action,()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();seed(a,p,"author_story",1);a.guild.command(p,new String[]{"guild",action});check(a.guild.fame(p)==4&&a.successes==1&&a.guild.staticClaims==0);});
   for(String action:List.of("abandon","放弃"))test("guild abandon alias clears only Life slot "+action,()->{AgentFriendPlugin a=new AgentFriendPlugin();Player p=new Player();seed(a,p,"author_story",0);a.guild.command(p,new String[]{"guild",action});check(a.life.activeId(p).isEmpty()&&a.writes==1);});
@@ -332,7 +358,7 @@ public class LifeTwoTrackProbe {
     probe = args.output / "LifeTwoTrackProbe.java"
     probe.write_text(fixture, encoding="utf-8")
     archival_test = root / "tests/org/afuhome/agentfriend/GuildRankPointsTest.java"
-    subprocess.run([str(javac), "--release", "21", "-proc:none", "-encoding", "UTF-8", "-cp", cp, "-d", str(args.output), str(probe), str(src / "LifeContractSettlement.java"), str(src / "GuildRankPoints.java"), str(archival_test)], check=True)
+    subprocess.run([str(javac), "--release", "21", "-proc:none", "-encoding", "UTF-8", "-cp", cp, "-d", str(args.output), str(probe), str(src / "LifeContractSettlement.java"), str(src / "GuildContractRuns.java"), str(src / "GuildRankPoints.java"), str(archival_test)], check=True)
     subprocess.run([str(java), "-cp", str(args.output) + os.pathsep + cp, "org.afuhome.agentfriend.LifeTwoTrackProbe"], check=True)
     # Execute the untouched historical assertions, not a replacement test invented for retirement.
     subprocess.run([str(java), "-cp", str(args.output) + os.pathsep + cp, "org.afuhome.agentfriend.GuildRankPointsTest"], check=True)
@@ -341,7 +367,7 @@ public class LifeTwoTrackProbe {
         "native placement/MultiPlace MONITOR ignoreCancelled": "BlockMultiPlaceEvent" in method(life, "public void onBuild(BlockPlaceEvent event)") and bool(re.search(r'@EventHandler\(priority = EventPriority.MONITOR, ignoreCancelled = true\)\s+public void onBuild', life)),
         "Life completion never supplies shelter certificate proof": ".proof(" not in method(life, "private void claim(Player player)"),
         "Aura reads never award/transfer historical XP": not re.search(r'\b(?:add|set|give|apply)(?:Skill)?(?:Xp|XP|Experience)\s*\(', sources["FoundationGrowth"] + life),
-        "guild progress and resident UI no extra scoring": "rankPointPreview(" not in method(guild, "com.google.gson.JsonObject progressState(Player p)") and "rankPointPreview(" not in method(guild, "private com.google.gson.JsonObject residentBoard(Player player,int page)"),
+        "guild progress and resident UI no extra scoring": "rankPointPreview(" not in method(guild, "com.google.gson.JsonObject progressState(Player p)") and "rankPointPreview(" not in method(guild, "com.google.gson.JsonObject residentBoard(Player player,int page,boolean compact)"),
         "legacy scoring pure/static assertions are unchanged": "Math.min(cap, 2 * (int) delivered.stream()" in sources["GuildRankPoints"],
         "journal life projection no save/cache refresh": all(not re.search(r'\b(?:set|saveConfig|refreshHouse|put)\s*\(', method(life, s)) for s in ("JsonObject taskState(Player player)", "JsonObject skillState(Player player)")),
     }

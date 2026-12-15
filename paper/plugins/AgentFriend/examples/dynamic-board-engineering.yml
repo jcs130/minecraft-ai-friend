@@ -160,7 +160,7 @@ templates:
     floor: 2
     target: 1
     title: 结伴向前
-    description: 和至少一位队友一起通关试炼第 2 层。
+    description: 和玩家队友一同清完试炼第 2 层，或带自己的伙伴同场战斗并一起留到清层。伙伴无需组队邀请。
     icon: SHIELD
     reward: {fame: 7, emeralds: 3, bonus: GOLDEN_APPLE, bonus-count: 1}
   rainy_fish:

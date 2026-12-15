@@ -181,6 +181,17 @@ final class HousingPolicy {
         payload.addProperty("ownerUuid", player.getUniqueId().toString());
         payload.addProperty("purpose", "residence");
         payload.addProperty("boundsInclusive", true);
+        // This describes only the housing gate, never a grant to modify blocks.
+        // A block may also be subject to region, project, event and item checks.
+        boolean managed = assignments.containsKey(player.getUniqueId());
+        payload.addProperty("placementScope", managed
+                ? "assigned_plot_or_active_project_or_editable_dungeon" : "not_housing_managed");
+        if (managed) {
+            payload.addProperty("placementAcrossWorlds", true);
+            payload.addProperty("tillTarget", "soil");
+            payload.addProperty("sowTarget", "above_soil");
+            payload.addProperty("checkCommand", "/mycli protect place <x> <y> <z> --verbose --json");
+        }
         LandManager.Land land = result.land();
         if (land == null) {
             for (String key : List.of("worldKey", "plotId", "min", "max")) payload.add(key, JsonNull.INSTANCE);

@@ -9,7 +9,7 @@ final class TaskGuidance {
     }
 
     static String step(GuildManager.Goal goal, String original) {
-        if(TrialGuide.goal(goal))return original.replace("地下城","试炼塔")+"（从第1层开始，清层自动下楼；非遗迹dungeon）";
+        if(TrialGuide.goal(goal))return original.replace("地下城","试炼塔")+"（试炼塔从第1层开始，清层自动下楼。遗迹不计入。）";
         return switch (goal) {
             case PEAK -> PeakSurvey.requirement()+"先准备食物和羽落，再看周边山坡；到达后落地横向走动，再 guild status 查询、guild claim 交付。";
             case PHOTO -> photo();

@@ -84,7 +84,7 @@ final class PlayerAdventureMenus implements Listener {
     }
 
     private static void companionFallback(Player p){
-        p.sendMessage("§b看不到伙伴菜单？可用 /qdmaid guide status 核对伙伴 UUID、位置和距离，/qdmaid guide recall 召回。");
+        p.sendMessage("§b看不到伙伴菜单？可用 /qdcompanion guide status 核对伙伴 UUID、位置和距离，/qdcompanion guide recall 召回。");
     }
 
     View view(Player p,Page page,String detail){
@@ -93,7 +93,7 @@ final class PlayerAdventureMenus implements Listener {
             case STORAGE->"背包与仓库";case TRADE->"商城与交易";case SOCIAL->"队伍与伙伴";
             case MEMORIES->"留影与生活";case COMMON->"通用生存技能";case COMMON_DETAIL->"技能说明";
             case WHEEL->"施法轮盘";case WHEEL_EDIT->"配置快捷施法";case WHEEL_PICK->"选择槽位技能";
-            case CHARACTER->"我的角色";case TIDY_BAG,TIDY_STASH->"确认无损合并";case PARTY->"组队大厅";case PARTY_CONFIRM->"确认组队操作";case HELP->"聊天与入门";case ONBOARDING->"千灯纪 · 主线冒险";case GUIDE_COMPANION->"我的引导伙伴";case GUIDE_CLASS->"伙伴 · 职业";case GUIDE_SKILLS->"伙伴 · 技能";case ERROR->"入口暂不可用";
+            case CHARACTER->"我的角色";case TIDY_BAG,TIDY_STASH->"确认无损合并";case PARTY->"组队大厅";case PARTY_CONFIRM->"确认组队操作";case HELP->"聊天与入门";case ONBOARDING->"千灯纪 · 主线冒险";case GUIDE_COMPANION->"我的伙伴";case GUIDE_CLASS->"伙伴 · 职业";case GUIDE_SKILLS->"伙伴 · 技能";case ERROR->"入口暂不可用";
         };
         buttons.addAll(category(page));
         if(page==Page.HOME){

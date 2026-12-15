@@ -67,6 +67,13 @@ public final class TrialGuideTest {
         check(TrialGuide.acceptedParty(starter, roster).equals(Set.of(starter)), "invitation does not opt a visitor in");
         roster.addProperty("inParty", true);
         check(TrialGuide.acceptedParty(starter, roster).equals(Set.of(starter, member)), "only genuinely accepted canonical UUIDs are admitted");
+        var accepted=TrialGuide.acceptedParty(starter, roster);
+        check(TrialGuide.absent(starter,accepted,List.of(starter,UUID.randomUUID())).equals(Set.of(member)),
+                "a bystander cannot replace a missing party member");
+        check(TrialGuide.absent(starter,accepted,List.of(starter, member)).isEmpty(), "all accepted members checked in");
+        check(!TrialGuide.absent(starter,accepted,List.of(starter)).equals(
+                TrialGuide.absent(starter,Set.of(starter, UUID.randomUUID()), List.of(starter))),
+                "same-sized substitutions invalidate a solo offer");
         check(TrialGuide.entryCooldown(100, 90, 120) == 20, "failed first hunt has a short private retry deadline");
         check(TrialGuide.entryCooldown(100, 90, 0) == 0, "other parties do not inherit a failed first hunt cooldown");
         check(TrialGuide.entryCooldown(100, 280, 120) == 180, "ordinary global cooldown still applies");
