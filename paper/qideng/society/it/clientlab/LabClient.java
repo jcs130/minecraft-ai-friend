@@ -54,12 +54,12 @@ public final class LabClient implements ClientModInitializer {
             String task=Files.readString(input).trim();
             Files.delete(input);
             switch(task) {
-                case "on","off" -> {
-                    boolean yes=task.equals("on");
+                case "on","off","ceaccept","cedecline" -> {
+                    boolean yes=task.equals("on") || task.equals("ceaccept");
                     remote.setResourcePackStatus(yes?ServerData.ServerPackStatus.ENABLED:ServerData.ServerPackStatus.DISABLED);
                     if(yes)c.getDownloadedPackSource().allowServerPacks();
                     else c.getDownloadedPackSource().rejectServerPacks();
-                    c.getConnection().sendCommand("folk pack");
+                    if(!task.startsWith("ce"))c.getConnection().sendCommand("folk pack");
                 }
                 case "clear" -> c.getConnection().sendCommand("folk pack off");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
@@ -114,6 +114,28 @@ public final class LabClient implements ClientModInitializer {
                                     " model="+cls.getMethod("getModelId").invoke(cap)+" id="+p.getId());
                             }
                         } catch(ReflectiveOperationException e) {throw new RuntimeException(e);}
+                    }
+                    if(task.startsWith("shot-ce")) {
+                        var manager=c.getModelManager();
+                        var missing=manager.getItemModel(net.minecraft.resources.Identifier.parse("qideng_sky:no_such_item"));
+                        for(int i=0;i<36;i++) {
+                            var item=c.player.getInventory().getItem(i);
+                            var id=item.get(net.minecraft.core.component.DataComponents.ITEM_MODEL);
+                            if(id==null)continue;
+                            if(id.toString().equals("minecraft:paper")) {
+                                var data=item.get(net.minecraft.core.component.DataComponents.CUSTOM_MODEL_DATA);
+                                String tag=data==null ? null : data.getString(0);
+                                boolean sky=tag!=null && tag.matches("qideng_sky:[a-z_]+");
+                                var route=net.minecraft.resources.Identifier.parse("qideng_sky:models/item/sky/"+
+                                    (sky?tag.substring("qideng_sky:".length()):"unused")+".json");
+                                info(task+" slot="+i+" paper="+(sky?tag:"plain")+" count="+item.getCount()+
+                                    " present="+(manager.getItemModel(id)!=missing)+" custom="+c.getResourceManager().getResource(route).isPresent());
+                                continue;
+                            }
+                            if(!id.getNamespace().equals("qideng_sky"))continue;
+                            var model=manager.getItemModel(id);
+                            info(task+" slot="+i+" item="+id+" count="+item.getCount()+" present="+(model!=null && model!=missing));
+                        }
                     }
                     int mannequins=0,custom=0;
                     for(var e:c.level.entitiesForRendering()) if(e instanceof Mannequin m) {

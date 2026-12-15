@@ -27,7 +27,7 @@
 
 [ArcMenu 项目](https://github.com/FENTAIIII/ArcMenu)与[官方文档](https://wiki.myarc.icu/doc/arcmenu)展示了用单人可见 Display、视线与点选实现的空间界面，适合后续地图和档案。项目公开说明涉及 ProtocolLib，测试列表截至 26.2，本次没拿到已验证的 26.3 组合。栖灯现有 PacketEvents 和原生 Dialog 已能完成问答。未装 ArcMenu、ProtocolLib 或强制包。
 
-[CraftEngine 26.11 Beta](https://modrinth.com/plugin/craftengine/version/L1AtPEWP) 列出 26.3，可为菜单图标、道具和家具建立独立命名空间。[三个图标资源工程](craftengine/README.md) 采用合入的原始图与模型，默认关闭。完成归档和依赖引用检查。接下来需要隔离验证 CE 加载、资源包生成、接受与拒绝资源包两个客户端表现，并留意其 HTTP 分发设置。没有给线上加插件、额外端口或物品经济。
+[CraftEngine 26.11 Beta](https://modrinth.com/plugin/craftengine/version/L1AtPEWP) 列出 26.3，可为菜单图标、道具和家具建立独立命名空间。[三个图标资源工程](craftengine/README.md) 采用合入的原始图与模型，默认关闭。已在 21 插件隔离服验证 CE 启动、生成、背包和收包。独立模型在拒包时缺图，纸张兼容版用三个明确的字符串分支解决，普通纸不变。后者占用客户端的纸张模型路由，其他资源包要核对合并顺序。正式服沿用自愿加载的原生菜单，未加 CE 插件、额外端口或物品经济。
 
 ## 皮肤与可选模型
 
