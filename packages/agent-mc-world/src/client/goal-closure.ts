@@ -21,7 +21,7 @@ export function createGoalClosureHandler(options: {
     const after = options.state(args);
     if (!before || !after || before.identity !== after.identity) {
       if (before) rejected.delete(before.slot);
-      if (/^#\d+ (?:未修订|未标记阻塞|判断没登记|验收未通过|住所尚未验收|蓝图尚未验收|那一格本来就空着)/u.test(receipt)) {
+      if (/^\[mc_goal 失败\]|^判断未登记|^#\d+ 第 \d+ 步判断自相矛盾|^#\d+ (?:未修订|未标记阻塞|判断没登记|验收未通过|住所尚未验收|蓝图尚未验收|那一格本来就空着)/u.test(receipt)) {
         return {text: options.log(args, receipt), failed: true};
       }
       return options.log(args, receipt);

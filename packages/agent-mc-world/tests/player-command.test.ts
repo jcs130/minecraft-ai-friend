@@ -33,7 +33,10 @@ describe('Minecraft native player command tool', () => {
     expect(await call('window')).toMatchObject({ data: { open: false } });
     expect(await call('run', '/cd')).toMatchObject({ text: expect.stringContaining('没有配置'), failed: true });
     configured = true;
-    expect(await call('run', '/cd')).toMatchObject({ text: expect.stringContaining('正在忙'), failed: true });
+    expect(await call('run', '/cd')).toMatchObject({
+      text: expect.stringContaining('正在忙'), failed: true,
+      data: { status: 'not_dispatched', terminal: true, retryable: false, sent: false, reason: 'body_busy' },
+    });
     bot._client.state = 'configuration';
     expect(await call('suggest', '/')).toMatchObject({ failed: true });
     expect(bot.chat).not.toHaveBeenCalled();

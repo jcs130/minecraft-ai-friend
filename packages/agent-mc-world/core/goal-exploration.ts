@@ -25,7 +25,13 @@ const limit = 16;
 
 export function wantsExploration(g: MinecraftGoal): boolean {
   const step = goalPlanSummary(g.plan).next;
-  return !!step?.judgment && /探索|探险|地标|探路|\b(?:explor\w*|landmarks?|scout)\b/iu.test(
+  if (!step?.judgment) return false;
+  // A broad "explore" category is also used for progression goals. A biome
+  // sighting cannot verify a server status check, delivery or clearance.
+  const criterion = step.do + ' ' + step.judgment;
+  if (/(?:\b[\w.-]+\.status\b|\b(?:runId|partySize|journal|contract|floor)\b|交付|已提交|已受理|达标|结算|通关|清层|委托回执|领取奖励|任务回执)/iu.test(criterion)
+    && !/(?:地标|群系|地形|发现地点|地貌|探路|\b(?:landmarks?|biomes?|scout)\b)/iu.test(criterion)) return false;
+  return /探索|探险|地标|探路|\b(?:explor\w*|landmarks?|scout)\b/iu.test(
     [g.kind, g.text, step.do, step.judgment].join(' '));
 }
 
@@ -69,6 +75,7 @@ export function recordExploration(g: MinecraftGoal, observations: ExplorationObs
 }
 
 export function currentExploration(g: MinecraftGoal, world?: string | null): ExplorationEvidence[] {
+  if (!wantsExploration(g)) return [];
   const step = goalPlanSummary(g.plan).completed + 1;
   return (g.exploration ?? []).filter(e => e.world === world && e.step === step && e.revision === (g.revision ?? 1));
 }

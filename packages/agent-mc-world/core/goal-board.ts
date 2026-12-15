@@ -417,7 +417,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       return { error: `${which}.${which === 'milestone' ? 'judgment' : 'reason'} 要一句说明` };
     }
     const id = record.evidenceId;
-    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 要用当前目标给出的观察编号' };
+    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 仅用于本步地标观察的 16 位编号。普通判断省略该字段，查询回执写入 judgment，仍须核验实际结果。' };
     return which === 'milestone'
       ? { kind: which, slot, step: resolvedStep, judgment: note, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
       : { kind: which, slot, step: resolvedStep, reason: note };

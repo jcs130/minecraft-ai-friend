@@ -88,6 +88,7 @@ import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambo
 import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { mealStillNeeded } from './auto-meal.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
 import { taskEffectProgress, type TaskEffectProgress } from './task-effect-progress.ts';
 import { NoEffectPlanBook, type NoEffectPlanReview } from './no-effect-plans.ts';
@@ -1352,7 +1353,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     case 'smelt': return skillSmelt(bot, call.input, call.count, call.fuel, ctx, call.at);
     case 'brew': return skillBrew(bot, call, ctx);
     case 'enchant': return skillEnchant(bot, call, ctx);
-    case 'eat': return surfacePause(bot,ctx,check=>skillEat(bot, call.item, check));
+    case 'eat': return surfacePause(bot,ctx,check=>{
+      if (!mealStillNeeded(call)) throw new SkillNoop('检查点复核后不再需要这次自动进食，未使用物品');
+      return skillEat(bot, call.item, check);
+    });
     case 'attack': return skillAttack(bot, call.target, call.mode ?? 'auto', ctx, call.entityId, call.weapon, call.times, call.noRetreat);
     case 'equip': return skillEquip(bot, call, ctx);
     case 'pickup': return withBlueprintGain(bot, ctx, () => skillPickup(bot, ctx, call.item));
@@ -2589,10 +2593,13 @@ export class Executor {
     const current = this.task?.steps[this.task.stepIndex];
     // Keep ownership through receipt settlement, even if the last item was consumed.
     if (this.task && !this.task.flag.aborted && edible(current)) return true;
-    const next = this.queue[0];
-    const step = next?.steps[next.resumeFrom ?? 0];
-    return Boolean(next && (next.checkpointRequest || (!this.task && !this.frozen))
-      && edible(step) && itemsInReach(bot).some(item => item.name === step.item && item.count > 0));
+    // Another checkpoint request may be ahead of the meal for many ticks.
+    return this.queue.some((next, index) => {
+      if (!next.checkpointRequest && (index !== 0 || this.task || this.frozen)) return false;
+      const step = next.steps[next.resumeFrom ?? 0];
+      return edible(step) && mealStillNeeded(step)
+        && itemsInReach(bot).some(item => item.name === step.item && item.count > 0);
+    });
   }
 
   /** Coalesce only identical short-lived requests, never a changed route or a queue flush. */

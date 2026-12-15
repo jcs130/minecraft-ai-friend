@@ -16,6 +16,13 @@ it('replans from unique missing-prerequisite attempts, not snapshots, without im
   expect(f.evaluate('one',need,online,900100)?.partner).toBe('Beta');
   expect(f.evaluate('two',need,online,101)).toMatchObject({shortfalls:0,partner:'Beta'});
 });
+it('respects the actual invitation window even after a goal change, without blocking confirmed partners',()=>{
+  const f=new GoalFeasibility();
+  const pending={...need,waitingUntil:180_000};
+  expect(f.evaluate('revised',pending,online,99_000)?.phase).toBe('waiting');
+  expect(f.evaluate('revised',{...pending,confirmed:2},online,99_000)?.phase).toBe('ready');
+  expect(f.evaluate('revised',pending,online,180_000)?.phase).toBe('invite');
+});
 it('removes missing partners, respects actual changes, busy periods and expiry',()=>{
   const f=new GoalFeasibility();
   f.submitted('one','Beta',100);
