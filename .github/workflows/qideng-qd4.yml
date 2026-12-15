@@ -1,0 +1,42 @@
+name: Publish Qideng Paper 26.3 qd4
+on:
+  push:
+    branches: [feat/qideng-pure-paper-26.3]
+    paths: ['.github/workflows/qideng-qd4.yml']
+
+permissions: {}
+
+jobs:
+  publish:
+    # Only the transition from the tested qd4 revision. Do not publish future development pushes.
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '28ecd7ee4ebb136fc153c13895488fcd285f3083'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 28ecd7ee4ebb136fc153c13895488fcd285f3083
+          persist-credentials: false
+          sparse-checkout: paper/qideng/cloud/release
+      - name: Check the two fixed archives before publishing
+        working-directory: paper/qideng/cloud/release
+        run: |
+          set -eu
+          sha256sum --check --strict SHA256SUMS
+          unzip -tq qideng-paper-26.3-qd4.zip
+          unzip -tq qideng-sky-26.3.zip
+      - name: Publish only the Qideng prerelease
+        working-directory: paper/qideng/cloud/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release create qideng-paper-26.3-qd4 \
+            --repo jcs130/minecraft-ai-friend \
+            --target 28ecd7ee4ebb136fc153c13895488fcd285f3083 \
+            --prerelease --latest=false \
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd4 开发预发布" \
+            --notes "纯 Paper 版为六位浮岛角色配置独立的千灯纪本机配音。仅更新 QidengSkyVoice 0.1.1。发布包不含音色编码或模型，独立安装默认沿用内置预设。依赖与复验见 [发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/28ecd7ee4ebb136fc153c13895488fcd285f3083/paper/qideng/cloud/release)。" \
+            qideng-paper-26.3-qd4.zip qideng-sky-26.3.zip SHA256SUMS
