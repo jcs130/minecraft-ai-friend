@@ -1,3 +1,4 @@
+import { Vec3 } from 'vec3';
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
@@ -193,4 +194,39 @@ it('reports a real milk drink without treating it as a meal', async () => {
   const result = consumeHeldFood(r.bot, 'milk_bucket');
   await vi.runAllTimersAsync(); expect(await result).toContain('喝了');
   expect(lastAteOf(r.bot)).toBeNull();
+});
+
+it.each(['chest','barrel','furnace','shulker_box','cartography_table','ender_chest'])('aims off %s before the only food use, without sending clicks to a container',async name=>{
+  vi.useFakeTimers();
+  const r=foodServer();
+  Object.assign(r.bot.entity,{position:new Vec3(0,70,0),yaw:0,pitch:0});
+  const look=vi.fn(async(yaw:number,pitch:number)=>{r.bot.entity.pitch=pitch;});
+  Object.assign(r.bot,{look,world:{raycast:(_:Vec3,dir:Vec3)=>dir.y<0.1?{name}:null}});
+  r.use(()=>{
+    expect(r.bot.entity.pitch).toBeGreaterThan(0.1);
+    setTimeout(()=>{r.lose(37,1);r.health(7);r.finish();},1600);
+  });
+  const result=skillEat(r.bot,'cooked_cod');await vi.runAllTimersAsync();
+  expect(await result).toContain('饥饿 2 → 7');
+  expect(look).toHaveBeenCalledWith(0,expect.any(Number),true);
+  expect(r.packets.filter(p=>p.name==='use_item')).toHaveLength(1);
+});
+it.each(['blocked','cancelled','changed','clear'])('meal preflight respects %s sight and ownership',async scenario=>{
+  vi.useFakeTimers();
+  const r=foodServer();let cancelled=false;
+  Object.assign(r.bot.entity,{position:new Vec3(0,70,0),yaw:0,pitch:0});
+  const look=vi.fn(async(yaw:number,pitch:number)=>{
+    r.bot.entity.pitch=pitch; cancelled=scenario==='cancelled';
+  });
+  Object.assign(r.bot,{look,world:{raycast:(_:Vec3,dir:Vec3)=>scenario==='clear'?{name:'stone'}:
+    scenario==='blocked'||dir.y===0||(scenario==='changed'&&r.bot.entity.pitch!==0)?{name:'chest'}:null}});
+  r.use(()=>setTimeout(()=>{r.lose(37,1);r.health(7);r.finish();},1600));
+  const result=skillEat(r.bot,'cooked_cod',()=>{if(cancelled)throw Error('ownership changed')}).catch(e=>e);
+  await vi.runAllTimersAsync();
+  const action=await result;
+  if(scenario==='clear')expect(action).toContain('饥饿 2 → 7');
+  else if(scenario==='cancelled')expect(action.message).toBe('ownership changed');
+  else expect(action.code).toBe('target-not-ready');
+  expect(look).toHaveBeenCalledTimes(['cancelled','changed'].includes(scenario)?1:0);
+  expect(r.packets.filter(p=>p.name==='use_item')).toHaveLength(scenario==='clear'?1:0);
 });

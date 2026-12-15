@@ -18,7 +18,9 @@ import {
   invItemNamed, invSnapshot, invVariantGains, invVariantSnapshot,
   itemsInReach, namedLike, noSuchItem, offHandItem, playerInvIn,
 } from './inventory.ts';
-import { CRAFTING_STATION, ensureStation, type Station } from './placement.ts';
+import { Vec3 } from 'vec3';
+import { currentEyeHeight } from './perception-sight.ts';
+import { CRAFTING_STATION, ensureStation, isGroundedFacilityBlock, type Station } from './placement.ts';
 import { assertBlockVisibleForInteraction } from './travel.ts';
 import {
   WINDOW_SETTLE_MS, openStationWindow, putIntoStation, stationItemFacts,
@@ -669,6 +671,34 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
   }
 }
 
+// A use-item packet can also interact with the block in the crosshair.
+// Only adjust an explicit meal, before any use, never retry a lost receipt.
+// No movement/sneak input and no turn-back racing a subsequent body action.
+async function clearMealTarget(bot: Bot, checkActive?: () => void): Promise<void> {
+  const body = bot.entity;
+  if (!body?.position?.offset || !bot.world?.raycast || typeof bot.look !== 'function'
+    || !Number.isFinite(body.yaw) || !Number.isFinite(body.pitch)) return;
+  const blocked = (pitch: number) => {
+    const eye = body.position.offset(0, currentEyeHeight(bot), 0);
+    const c = Math.cos(pitch);
+    const hit = bot.world.raycast(eye, new Vec3(-Math.sin(body.yaw) * c, Math.sin(pitch), -Math.cos(body.yaw) * c), 5);
+    if (!hit) return false;
+    const name = 'name' in hit ? hit.name :
+      'position' in hit ? bot.blockAt(hit.position as Vec3)?.name : undefined;
+    return typeof name === 'string' && isGroundedFacilityBlock(name);
+  };
+  if (!blocked(body.pitch)) return;
+  const pitch = [0.18, 0.5, 0.95, -0.7].find(p => !blocked(p));
+  if (pitch === undefined) throw new SkillBlocked('准星对着交互方块，先看向空处或走开另一格再吃，未使用物品', [], 'local', 'target-not-ready');
+  checkActive?.();
+  await bot.look(body.yaw, pitch, true);
+  await sleep(60);
+  checkActive?.();
+  if (body !== bot.entity || bot.currentWindow || blocked(body.pitch)) {
+    throw new SkillBlocked('进食前方块或窗口变化，未使用物品；离开交互方块再核对', [], 'local', 'target-not-ready');
+  }
+}
+
 export async function skillEat(bot: Bot, itemName: string, checkActive?: () => void): Promise<string> {
   itemName = nativeFoodId(itemName);
   checkActive?.();
@@ -697,6 +727,7 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
     throw new SkillBlocked(`包里没有点名的${zhName(itemName)};${edibleInBag(bot) ?? '包里没有任何食物'}`);
   }
   await equipHandConfirmed(bot, food, checkActive);
+  await clearMealTarget(bot, checkActive);
   return consumeHeldFood(bot, itemName, checkActive);
 }
 
