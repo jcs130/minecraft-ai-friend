@@ -165,3 +165,43 @@ it('suppresses the next minute-spaced unsolicited duplicate without extending th
   drafts.input(122_000);
   expect(drafts.duplicateRestUntil(text,123_000,57_000)).toBeUndefined();
 });
+
+it('counts alternating paraphrases of the same rejected public invite without changing the delivery decision', async () => {
+  const r = await setup();
+  const sent = 'Alex，要不要一起过来河边码头坐小船，我在岸上等你？';
+  await r.send(sent);
+  r.clock.mockReturnValue(r.now + 5_000);
+  const one = await r.send('Alex，要不要一起过来河边码头坐小船？');
+  expect(one.data).toMatchObject({ code: 'CHAT_DUPLICATE', sent: false, terminal: true });
+  expect(one.data).not.toHaveProperty('unsolicitedQuietUntil');
+  r.clock.mockReturnValue(r.now + 11_000);
+  const two = await r.send('Alex，要不要一起过来河边码头坐小船，我带了吃的！');
+  expect(two.data).toMatchObject({ code: 'CHAT_DUPLICATE', unsolicitedQuietUntil: r.now + 26_000 });
+  expect(two.data).not.toHaveProperty('draftKey');
+  r.clock.mockReturnValue(r.now + 14_000);
+  expect((await r.send(sent)).data?.unsolicitedQuietUntil).toBe(r.now + 26_000);
+  expect(r.said).toEqual([sent]);
+  r.world.noteDirectChatAddress('Alex', 'public', r.now + 15_000);
+  r.clock.mockReturnValue(r.now + 17_000);
+  expect((await r.send(sent)).data).not.toHaveProperty('unsolicitedQuietUntil');
+});
+
+it('does not combine the first retries of different public messages or include private drafts', async () => {
+  const r = await setup();
+  const a = 'Alex，晚上一起去看看村庄的烟花好吗？';
+  const b = 'Blair，你有多余的甘蔗可以换绿宝石吗？';
+  await r.send(a);
+  r.clock.mockReturnValue(r.now + 92_000);
+  await r.send(b);
+  expect(r.said).toEqual([a,b]);
+  for (const [i,line] of [a,b].entries()) {
+    r.clock.mockReturnValue(r.now + 100_000 + 1_000*i);
+    const reply = await r.send(line);
+    expect(reply.data?.code).toBe('CHAT_DUPLICATE');
+    expect(reply.data).not.toHaveProperty('unsolicitedQuietUntil');
+  }
+  r.world.recordOutboundChatSent({channel:'private', text:b, to:'Alex'}, r.now + 105_000);
+  const pm = r.world.outboundChatCooldown('/msg Alex '+b, r.now + 110_000);
+  expect(pm?.dedup).toBe(true);
+  expect(pm).not.toHaveProperty('draftKey');
+});
