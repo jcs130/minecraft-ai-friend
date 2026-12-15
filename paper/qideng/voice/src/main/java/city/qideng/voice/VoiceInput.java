@@ -24,6 +24,7 @@ final class VoiceInput {
     VoiceInput(Decoder decoder) { this.decoder = decoder; }
 
     synchronized boolean revoked() { return revoked; }
+    synchronized boolean hasBegun() { return newUtterance; }
     synchronized void suppress(long now) {
         capped = true;
         last = now;

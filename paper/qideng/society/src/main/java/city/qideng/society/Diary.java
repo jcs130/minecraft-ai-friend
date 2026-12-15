@@ -38,6 +38,8 @@ final class Diary implements AutoCloseable {
     private final ExecutorService writer=Executors.newSingleThreadExecutor(Thread.ofPlatform().daemon().name("folk-diary").factory());
     private final AtomicBoolean failed=new AtomicBoolean();
     private final Map<Key,Bond> dirty=new HashMap<>();
+    // A single current page per public resident. Never persist prose from the players or model.
+    private final Map<String,Director.Page> pages=new HashMap<>(),pendingPages=new HashMap<>();
     private final Queue<CompletableFuture<Boolean>> barriers=new ArrayDeque<>();
     private boolean writing;
     private static final String INSERT="INSERT OR REPLACE INTO bonds VALUES(?,?,?,?,?,?,?,?,?)";
@@ -55,6 +57,13 @@ final class Diary implements AutoCloseable {
                     r.getInt(3),r.getInt(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getLong(9)));
             }
             if(rows.size()>LIMIT) throw new SQLException("too many memories");
+            st.execute("CREATE TABLE IF NOT EXISTS chapters(actor TEXT PRIMARY KEY, day INTEGER NOT NULL, "
+                +"stage INTEGER NOT NULL, peer TEXT NOT NULL, topic TEXT NOT NULL, kind TEXT NOT NULL, "
+                +"visits INTEGER NOT NULL, seen INTEGER NOT NULL)");
+            try(var r=st.executeQuery("SELECT actor,day,stage,peer,topic,kind,visits,seen FROM chapters")) {
+                while(r.next()) pages.put(r.getString(1),new Director.Page(r.getLong(2),r.getInt(3),r.getString(4),
+                    r.getString(5),r.getString(6),r.getInt(7),r.getLong(8)));
+            }
             db.setAutoCommit(false);
         } catch(SQLException error) { db.close(); throw error; }
     }
@@ -62,6 +71,35 @@ final class Diary implements AutoCloseable {
     String state() { return failed.get()?"failed":"ok"; }
     int size() { return rows.size(); }
     Bond get(String actor,String peer) { return rows.getOrDefault(new Key(actor,peer),Bond.FIRST); }
+    Director.Page page(String actor) { return pages.get(actor); }
+    /** Director sees reciprocal public records only. No per-player count, tag or observation is exported. */
+    List<Dispatch> exchanges(Set<String> cast) {
+        var result=new ArrayList<Dispatch>();
+        for(var e:rows.entrySet()) {
+            var k=e.getKey();
+            if(!k.peer.startsWith("a:") || !cast.contains(k.actor)) continue;
+            String b=k.peer.substring(2);
+            if(k.actor.equals(b) || !cast.contains(b)) continue;
+            Bond m=e.getValue(),other=get(b,"a:"+k.actor);
+            if(m.visits<=0 || other.visits<=0) continue;
+            String topic=Brain.TOPICS.contains(m.topic)?m.topic:"近况";
+            String kind=switch(m.event) {
+                case "捎了信","见了面" -> m.event.equals(other.event)?m.event:"";
+                case "收到白羊毛六团","为锦书备了六团白羊毛" -> m.favors>0 && other.favors>0
+                    && Set.of("收到白羊毛六团","为锦书备了六团白羊毛").contains(other.event)
+                    && !m.event.equals(other.event)?"交接羊毛":"";
+                default -> "";
+            };
+            if(!kind.isEmpty()) result.add(new Dispatch(k.actor,b,topic,m.visits,m.favors,kind,m.seen));
+        }
+        return result;
+    }
+    synchronized void publish(Map<String,Director.Page> changes) {
+        if(changes.isEmpty()) return;
+        pages.putAll(changes);
+        pendingPages.putAll(changes);
+        flush();
+    }
     record Dispatch(String a,String b,String topic,int visits,int favors,String action,long seen) {
         String text(Cast cast) {
             String mode=switch(action) {
@@ -123,10 +161,12 @@ final class Diary implements AutoCloseable {
     private void drain() {
         for(;;) {
             Map<Key,Bond> batch;
+            Map<String,Director.Page> edition;
             List<CompletableFuture<Boolean>> confirmations;
             synchronized(this) {
-                if(dirty.isEmpty() && barriers.isEmpty()) { writing=false; return; }
+                if(dirty.isEmpty() && barriers.isEmpty() && pendingPages.isEmpty()) { writing=false; return; }
                 batch=new HashMap<>(dirty); dirty.clear();
+                edition=new HashMap<>(pendingPages); pendingPages.clear();
                 confirmations=List.copyOf(barriers); barriers.clear();
             }
             try(var add=db.prepareStatement(INSERT);
@@ -142,6 +182,17 @@ final class Diary implements AutoCloseable {
                     }
                     q.executeUpdate();
                 }
+                if(!edition.isEmpty()) try(var write=db.prepareStatement(
+                        "INSERT OR REPLACE INTO chapters(actor,day,stage,peer,topic,kind,visits,seen) VALUES(?,?,?,?,?,?,?,?)")) {
+                    for(var item:edition.entrySet()) {
+                        var page=item.getValue();
+                        write.setString(1,item.getKey()); write.setLong(2,page.day()); write.setInt(3,page.stage());
+                        write.setString(4,page.peer()); write.setString(5,page.topic()); write.setString(6,page.kind());
+                        write.setInt(7,page.visits()); write.setLong(8,page.seen());
+                        write.addBatch();
+                    }
+                    write.executeBatch();
+                }
                 db.commit();
                 failed.set(false);
                 confirmations.forEach(f->f.complete(true));
@@ -150,6 +201,7 @@ final class Diary implements AutoCloseable {
                 if(!failed.getAndSet(true)) log.severe("FOLK diary write failed, retaining changes until retry");
                 synchronized(this) {
                     batch.forEach((k,v)->{ if(!dirty.containsKey(k)) dirty.put(k,v); });
+                    edition.forEach(pendingPages::putIfAbsent);
                     writing=false;
                     confirmations.forEach(f->f.complete(false));
                     while(!barriers.isEmpty()) barriers.remove().complete(false);
@@ -158,7 +210,7 @@ final class Diary implements AutoCloseable {
             }
         }
     }
-    synchronized void retry() { if(!dirty.isEmpty() && !writing) flush(); }
+    synchronized void retry() { if((!dirty.isEmpty() || !pendingPages.isEmpty()) && !writing) flush(); }
     @Override public void close() {
         retry();
         writer.shutdown();

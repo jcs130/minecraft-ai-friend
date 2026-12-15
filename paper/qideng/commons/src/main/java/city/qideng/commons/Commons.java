@@ -61,10 +61,18 @@ public final class Commons extends JavaPlugin implements Listener {
             if (!Session.ready(p) || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
             if (greeted.add(p.getUniqueId())) {
                 p.sendMessage(link("【栖灯手册】","menu").append(Component.text(
-                    " /menu 查看驿站、私聊与等级。三镇受保护，南行到 Z 58 可建造。",NamedTextColor.YELLOW)));
-                if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
-                    p.sendMessage(link("【灯河百相】","folk").append(Component.text(" 到身边输入 /folk near　",NamedTextColor.YELLOW))
+                    " 点这里找驿站、私聊和家。南行到 Z 58 可建造。",NamedTextColor.YELLOW)));
+                if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety")) {
+                    p.sendMessage(link("【灯河百相】","folk").append(Component.text(" 看着居民打字，或叫名字问好。　",NamedTextColor.YELLOW))
                         .append(link("〔可选居民皮肤〕","folk pack")));
+                    p.sendMessage(Component.text("双手空着时，按 ",NamedTextColor.GRAY)
+                        .append(Component.keybind("key.sneak").color(NamedTextColor.AQUA))
+                        .append(Component.text(" + "))
+                        .append(Component.keybind("key.swapOffhand").color(NamedTextColor.AQUA))
+                        .append(Component.text(" 打开")).append(link("〔居民簿〕","folk"))
+                        .hoverEvent(Component.text("潜行时按交换副手键，也可以直接点这里。"))
+                        .clickEvent(ClickEvent.runCommand("/folk")));
+                }
             }
             ranks.scan(p);
             if (p.getWorld()==world) for(int i=0;i<3;i++) nearby[i]|=inTown(p,i);
@@ -75,13 +83,25 @@ public final class Commons extends JavaPlugin implements Listener {
     private static Component link(String name,String cmd) {
         return Component.text(name,NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/"+cmd));
     }
+    private static Component fill(String label,String prefix,String hint) {
+        return Component.text("〔"+label+"〕",NamedTextColor.AQUA)
+            .hoverEvent(Component.text(hint,NamedTextColor.YELLOW))
+            .clickEvent(ClickEvent.suggestCommand(prefix));
+    }
     static void menu(Player p) {
-        p.sendMessage(Component.text("栖灯城务手册　·　点击青色文字",NamedTextColor.GOLD));
+        p.sendMessage(Component.text("栖灯城务手册　·　轻点青色文字",NamedTextColor.GOLD));
         if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
             p.sendMessage(link("〔灯河百相〕","folk").append(link(" 〔眼前的人〕","folk near"))
                 .append(link(" 〔居民衣装〕","folk pack")).append(link(" 〔我的往来〕","folk memory")));
+        else if (Bukkit.getPluginManager().isPluginEnabled("QidengResidents"))
+            p.sendMessage(link("〔居民〕","residents"));
+        Component social=Component.empty();
         if (Bukkit.getPluginManager().isPluginEnabled("QidengAgents"))
-            p.sendMessage(link("〔邀请伙伴〕","partner").append(Component.text("  结伴、拜师与照护设置",NamedTextColor.YELLOW)));
+            social=social.append(link("〔邀请伙伴〕","partner"));
+        if (Bukkit.getPluginManager().isPluginEnabled("QidengVoice"))
+            social=social.append(link("〔语音设置〕","qdvoice panel"));
+        p.sendMessage(social.append(fill("私聊","/msg ","补上玩家名、空格和消息，只发给此人"))
+            .append(fill("全服喊话","!","补上要对全服说的话，普通近聊限同世界 48 格")));
         if (workshop())
             p.sendMessage(link("〔百工渡〕","workshop go").append(link(" 〔七行工坊簿〕","workshop"))
                 .append(Component.text("  潜行右键定工，敲钟看演练",NamedTextColor.YELLOW)));
@@ -90,12 +110,15 @@ public final class Commons extends JavaPlugin implements Listener {
                 .append(link(" 〔离岛返程〕","sky back")));
         p.sendMessage(link("〔杉岚宿〕","warp cherry").append(link(" 〔云津里〕","warp village"))
             .append(link(" 〔白石镇〕","warp plains")).append(link(" 〔回城〕","spawn")));
-        p.sendMessage(link("〔我的家〕","homelist").append(link(" 〔背包〕","bp"))
-            .append(link(" 〔身份〕","rank")).append(link(" 〔居民〕","residents")).append(link(" 〔驿路〕","trail")));
-        p.sendMessage("设家 /sethome 名字　回家 /home 名字　删除 /delhome 名字");
-        p.sendMessage("申请 /tpa 玩家　邀请 /tpahere 玩家　同意 /tpaccept　拒绝 /tpdeny");
-        p.sendMessage("私聊 /msg 玩家 内容　附近 48 格　全服 !内容　坐下 /sit");
-        p.sendMessage("三镇全高保护　X -146 至 146，Z -88 至 57。城外矿洞、地堡可挖，特色建筑用 /trail entrance 查入口。");
+        p.sendMessage(link("〔我的家〕","homelist").append(fill("设家","/sethome ","给这个新家取个名字"))
+            .append(fill("回家","/home ","补上家的名字")).append(fill("删除家","/delhome ","补上要移除的家名，确认后再发送")));
+        p.sendMessage(fill("申请传送","/tpa ","补上要去拜访的玩家名")
+            .append(fill("邀请过来","/tpahere ","补上要邀请的玩家名"))
+            .append(fill("同意","/tpaccept","确认传送请求来自认识的玩家，再发送"))
+            .append(fill("拒绝","/tpdeny","发送后拒绝待处理的传送请求")));
+        p.sendMessage(link("〔背包〕","bp").append(link("〔身份〕","rank")).append(link("〔坐下〕","sit"))
+            .append(link("〔驿路〕","trail")).append(link("〔遗迹入口〕","trail entrance")));
+        p.sendMessage(Component.text("三镇保护范围　X -146 至 146，Z -88 至 57。城外矿洞、地堡可挖。",NamedTextColor.GRAY));
     }
 
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {

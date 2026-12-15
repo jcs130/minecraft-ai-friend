@@ -31,7 +31,7 @@ def main():
                     p.wait("〔回笺〕薇拉",5)
                     first=t.stats(lab)
                     assert first["islandLetters"]==first["spontaneous"]==1 and first["islandTurns"]==0
-                    assert first["mailLocal"]==(2 if t.LOCAL else 0),first
+                    assert first["mailLocal"]==0,first
                     print("PASS spontaneous two-sided letter, local decisions",first["mailLocal"],flush=True)
                     wire.arrive(lab,"sky back",sky.HOME,sky.DEPARTURE)
                     time.sleep(2*INTERVAL+1)

@@ -41,6 +41,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
             var paths=new Properties();
             paths.load(file);
             saveResource("server.py",true);
+            saveResource("cast.tsv",true);
             asr=new LocalPipe(dir,paths,"asr",timer);
             tts=new LocalPipe(dir,paths,"tts",timer);
         } catch (IOException | RuntimeException ex) {
@@ -55,7 +56,8 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         services.register(SkyNarrator.class,this,this,ServicePriority.Normal);
         if ("qiandeng".equals(tts.cast())) {
             services.register(CompanionCast.class,role->{
-                if (!active || role==null || !role.matches("linxi|suli|vera|mia|barton|allen")) return null;
+                if (!active || role==null || !role.matches("linxi|suli|vera|mia|barton|allen|"
+                        +"r(?:0[1-9]|1[0-2])|s[0-2][0-4](?:_[0-9a-f]{1,8})?|smith|armor|cleric|fletch|ward|flag|sheep")) return null;
                 return text->{
                     if (!active) throw new IOException("cast offline");
                     return speak(role,excerpt(text));
@@ -103,19 +105,44 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         return service!=null?service.focus(p):null;
     }
 
-    @Override public void listen(Player player,LivingEntity speaker,short[] pcm) {
-        if (!active || speaker==null || nearest(player)!=speaker || pcm.length<9600 || pcm.length>288000) {
+    @Override public Collection<FolkConversation.Nearby> nearbySpeakers(Player p) {
+        if(!active) return List.of();
+        if(p.getWorld().getKey().equals(new NamespacedKey("qideng","sky"))) {
+            var result=new ArrayList<FolkConversation.Nearby>();
+            for(var role:sky.visibleCast(p)) {
+                var entity=role.body();
+                if(p.getLocation().distanceSquared(entity.getLocation())<=64 && p.hasLineOfSight(entity))
+                    result.add(new FolkConversation.Nearby(role.name(),entity,entity.getEntityId()));
+            }
+            return result;
+        }
+        var service=folk();
+        return service!=null?service.nearbySpeakers(p):List.of();
+    }
+    @Override public Collection<String> speakerNames() {
+        var names=new HashSet<String>();
+        var service=folk();
+        if(service!=null) names.addAll(service.speakerNames());
+        for(var person:sky.portraits()) names.add(person.name());
+        return names;
+    }
+    @Override public boolean addressed(Player listener,LivingEntity source) {
+        return active && voice.addressed(listener,source);
+    }
+
+    @Override public void listen(Player player,UUID utterance,short[] pcm) {
+        if (!active || !voice.pending(player,this,utterance) || pcm.length<9600 || pcm.length>288000) {
             Arrays.fill(pcm,(short)0); return;
         }
         UUID id=player.getUniqueId();
         cancel(id);
-        Request job=new Request(player,speaker,id,pcm);
+        Request job=new Request(player,utterance,id,pcm);
         pending.put(id,job);
         try { input.execute(job); }
         catch (RejectedExecutionException e) {
             pending.remove(id);
             Arrays.fill(pcm,(short)0);
-            player.sendMessage("附近问话的人有点多，稍后再试，或用 /sky talk。");
+            player.sendMessage("附近问话的人有点多，稍后再试，或看向居民打字。");
         }
     }
 
@@ -130,13 +157,13 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
 
     private final class Request implements Runnable {
         final Player player;
-        final LivingEntity speaker;
+        final UUID utterance;
         final UUID id;
         final short[] pcm;
         final long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(14);
         volatile boolean cancelled;
-        Request(Player p,LivingEntity npc,UUID id,short[] pcm) {
-            this.player=p; this.speaker=npc; this.id=id; this.pcm=pcm;
+        Request(Player p,UUID utterance,UUID id,short[] pcm) {
+            this.player=p; this.utterance=utterance; this.id=id; this.pcm=pcm;
         }
         public void run() {
             String words="";
@@ -148,14 +175,18 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
             String result=words;
             if (!cancelled && active) Bukkit.getScheduler().runTask(IslandVoice.this,()->{
                 if (!pending.remove(id,this) || cancelled || !active || !player.isOnline()
-                        || player!=Bukkit.getPlayer(id) || nearest(player)!=speaker) return;
+                          || player!=Bukkit.getPlayer(id) || !voice.pending(player,IslandVoice.this,utterance)) return;
                 if (result.isBlank() || System.nanoTime()>=deadline) {
-                    player.sendMessage("刚才没听清，再说一次，或用 /sky talk。");
-                } else if(player.getWorld().getKey().equals(new NamespacedKey("qideng","sky"))) {
-                    sky.hear(player,speaker,result);
+                    player.sendMessage("刚才没听清，再说一次，或看向居民打字。");
+                    return;
+                }
+                var addressed=voice.resolve(player,IslandVoice.this,utterance,result);
+                if(addressed==null) return;
+                if(player.getWorld().getKey().equals(new NamespacedKey("qideng","sky"))) {
+                    sky.hear(player,addressed.speaker(),addressed.words());
                 } else {
                     var service=folk();
-                    if(service!=null) service.hear(player,speaker,result);
+                    if(service!=null) service.hear(player,addressed.speaker(),addressed.words());
                 }
             });
         }
@@ -178,7 +209,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
             short[] pcm=new short[raw.length/2];
             ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm);
             // A decoded Opus peak can exceed the TTS limiter. Keep equal headroom across
-            // the six voices and between clauses. Microphone audio never passes here.
+            // the local voices and between clauses. Microphone audio never passes here.
             for(int i=0;i<pcm.length;i++) pcm[i]=(short)(pcm[i]*4/5);
             return pcm;
         } finally { Arrays.fill(raw,(byte)0); }

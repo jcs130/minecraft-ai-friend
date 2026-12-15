@@ -1,5 +1,9 @@
 # 岛上居民、外观与界面
 
+## qd14 居民簿
+
+原版客户端直接使用 [Paper Dialog](https://docs.papermc.io/paper/dev/dialogs/) 的物品正文、文本框、按钮和一次性回调。看过 [ArcMenu](https://github.com/FENTAIIII/ArcMenu) 和 [FancyDialogs](https://fancyinnovations.com/docs/minecraft-plugins/fancydialogs/getting-started) 的菜单组织方式。此版没有增加外部菜单插件或强制资源包。主操作用金色，故事与语音用青色，删除记录需要二次确认。小传只放人物、心愿、作息和个人来往，公开见闻另放在今日手记。按钮依旧复核玩家身份、在场情况和一次性票据。
+
 [玩法](README.md) · [语音接入](../skyvoice/README.md) · [实测](../reports/SKY-AGENTS.md)
 
 ## 六位角色怎样作决定

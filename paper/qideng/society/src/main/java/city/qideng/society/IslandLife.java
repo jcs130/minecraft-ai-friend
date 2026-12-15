@@ -59,7 +59,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
     }
 
     private Person person(String key) { return city.cast.directory.get(key); }
-    @Override public String locate(Person x) { return cast.get(x.id()).place()+"，输入 /sky warp 查看地标"; }
+    @Override public String locate(Person x) { return cast.get(x.id()).place(); }
     private boolean seen(Player p,StageRole r,int distance) {
         var m=r.body();
         return city.ready(p) && p.hasPermission("qideng.travel") && sky.isEnabled() && m.isValid() && !m.isDead()
@@ -75,6 +75,10 @@ final class IslandLife implements SkyDialogue,IslandBook {
         }
         return null;
     }
+    @Override public org.bukkit.entity.LivingEntity tracked(Player p,Person requested) {
+        var r=body(p,requested);
+        return r==null?null:r.body();
+    }
     @Override public Person nearby(Player p,Person requested) {
         var r=body(p,requested);
         return r==null?null:person(r.key());
@@ -82,7 +86,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
     @Override public void speak(Player p,Person who,String words) {
         var r=body(p,who);
         if(r==null || !sky.converse(p,r,words,words.isBlank()))
-            p.sendMessage("请走到"+who.name()+"身边八格内，或用 /sky warp 找人。");
+            p.sendMessage("去"+locate(who)+"找"+who.name()+"吧。走近些，看着对方说话，或直接叫名字。");
     }
 
     @Override public void cancel(UUID visitor) { withdraw(visitor,false); }
@@ -99,7 +103,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
     private boolean privateScene(Turn t) {
         return city.isEnabled() && t.expires>=now() && seen(t.player,t.actor,8)
             && sky.visibleCast(t.player).contains(t.actor)
-            && (!t.spoken || sky.nearestActor(t.player)==t.actor.body());
+            && (!t.spoken || city.voice.addressed(t.player,t.actor.body()));
     }
 
     @Override public boolean ask(Player p,StageRole r,String words,boolean voice,boolean smallTalk,Predicate<Line> deliver) {
@@ -117,7 +121,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
             return true;
         }
         if(direction && !present(who.friend())) {
-            p.sendMessage(friend.name()+"这会儿不在跟前。用 /sky warp 查看地标。");
+            p.sendMessage(friend.name()+"这会儿不在跟前，去"+locate(friend)+"看看吧。");
             return true;
         }
         var turn=new Turn(p,r,voice,now()+8000L);
@@ -128,7 +132,9 @@ final class IslandLife implements SkyDialogue,IslandBook {
         String scene="你在"+cast.get(r.key()).place()+"，熟人是"+friend.name()+"，常在"+cast.get(friend.id()).place()
             +"。只谈你自己和眼前的交谈。交易、领奖、余额以服务菜单为准。";
         var options=direction?EnumSet.of(Act.point):EnumSet.of(Act.greet,Act.chat,Act.decline);
-        var input=new Input(who,Mode.PLAYER,"一位来访者",friend.name(),scene,words,memory,positive,subject(words),options);
+        var director=city.life.director;
+        scene+=director.context(who,r.body().getWorld().getTime());
+        var input=new Input(director.today(who),Mode.PLAYER,"一位来访者",friend.name(),scene,words,memory,positive,subject(words),options);
         turns.put(id,turn);
         if(!city.brain.submit(input,d->{
             if(!turns.remove(id,turn) || !privateScene(turn)) { rejected++; return; }
@@ -179,7 +185,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
         var nearby=stage.values().stream().filter(r->present(r.key()) && witness(r)).toList();
         if(nearby.isEmpty()) return;
         var a=nearby.get(Math.floorMod(cursor++,nearby.size()));
-        if(startLetter(a,true)) ambient=now()+interval;
+        if(startLetter(a,true)) ambient=now()+Director.mailInterval(interval,a.body().getWorld().getTime());
     }
 
     @Override public void letter(Player p,Person x) {
@@ -215,7 +221,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
         var other=person(b.key());
         String facts="你在"+cast.get(a.key()).place()+"，给"+cast.get(b.key()).place()+"的"+other.title()
             +"写一张公开便笺。只聊彼此的生活和旧事，不提来访者、不代送物品。";
-        return new Input(self,mode,other.name(),other.name(),facts,words,city.diary.get(a.key(),"a:"+b.key()),
+        return new Input(city.life.director.today(self),mode,other.name(),other.name(),facts,words,city.diary.get(a.key(),"a:"+b.key()),
             "",subject(words),EnumSet.of(Act.letter,Act.decline));
     }
     private void drop(Letter m) {

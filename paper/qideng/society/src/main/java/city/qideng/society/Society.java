@@ -77,6 +77,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
             if(!residents.socialVisits(this,true)) throw new IllegalStateException("requires town-life");
             Bukkit.getPluginManager().registerEvents(this,this);
             Bukkit.getPluginManager().registerEvents(book,this);
+            Bukkit.getPluginManager().registerEvents(new NaturalChat(this),this);
             Bukkit.getServicesManager().register(FolkConversation.class,this,this,ServicePriority.Normal);
             Bukkit.getScheduler().runTaskTimer(this,life::tick,5,5);
             getLogger().info("FOLK ready=true cast="+cast.people.size()+" visuals="+(faces!=null)
@@ -193,8 +194,29 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         Actor a=bodies.get(v.getUniqueId());
         return near(p,a) && a.body()==v?a.generation:-1;
     }
+    @Override public Collection<FolkConversation.Nearby> nearbySpeakers(Player p) {
+        if(!ready(p)) return List.of();
+        var result=new ArrayList<FolkConversation.Nearby>();
+        var here=p.getLocation();
+        for(Actor a:actors.values()) {
+            Villager v=a.body();
+            if(v!=null && v.getWorld()==here.getWorld() && v.getLocation().distanceSquared(here)<=64 && near(p,a))
+                result.add(new FolkConversation.Nearby(a.name(),v,a.generation()));
+        }
+        return result;
+    }
+    @Override public Collection<String> speakerNames() {
+        Set<String> names=new LinkedHashSet<>();
+        for(Person person:cast.directory.values()) names.add(person.name());
+        for(Actor a:actors.values()) names.add(a.name());
+        return names;
+    }
+    @Override public String voiceFor(Player p,LivingEntity body,long generation) {
+        if(generation<=0 || generation(p,body)!=generation) return null;
+        return bodies.get(body.getUniqueId()).person().voice();
+    }
     @Override public void hear(Player p,LivingEntity v,String words) {
-        if(focus(p)==v) life.speak(p,bodies.get(v.getUniqueId()),words,true);
+        if(voice.addressed(p,v) && generation(p,v)>0) life.speak(p,bodies.get(v.getUniqueId()),words,true);
     }
     @Override public void withdraw(UUID id) {
         life.cancel(id,true);

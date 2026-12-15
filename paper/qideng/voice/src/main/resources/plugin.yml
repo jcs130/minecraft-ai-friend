@@ -1,12 +1,12 @@
 name: QidengVoice
 main: city.qideng.voice.QidengVoice
-version: '0.5.3'
+version: '0.6.0'
 api-version: '26.3'
 softdepend: [voicechat, QidengResidents]
 commands:
   qdvoice:
     description: 私人近场语音及自愿开启的浮岛与居民本地对话
-    usage: /qdvoice status|on|talk|off|mute|unmute|test|stop
+    usage: /qdvoice panel|status|on|talk|off|mute|unmute|test|stop
 permissions:
   qideng.voice.use:
     default: true

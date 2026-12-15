@@ -235,7 +235,14 @@ public final class SkyCity extends JavaPlugin implements Listener {
         return ready?agents.nearest(p):null;
     }
     public void hear(Player p,LivingEntity speaker,String words) {
-        if(ready && speaker instanceof Mannequin npc && agents.nearest(p)==npc) agents.talk(p,npc,words,false,true);
+        if(speaker instanceof Mannequin npc && voiceTarget(p,npc)) agents.talk(p,npc,words,false,true);
+    }
+    boolean voiceTarget(Player p, LivingEntity speaker) {
+        if(!Bukkit.isPrimaryThread() || !ready || !isEnabled() || !speaker.isValid()
+                || visibleCast(p).stream().noneMatch(r->r.body()==speaker)) return false;
+        var reg=Bukkit.getServicesManager().getRegistration(SkyNarrator.class);
+        return reg!=null && reg.getPlugin()==Bukkit.getPluginManager().getPlugin("QidengSkyVoice")
+            && reg.getPlugin().isEnabled() && reg.getProvider().addressed(p,speaker);
     }
     void say(Player p,LivingEntity speaker,String role,String words) {
         var service=Bukkit.getServicesManager().load(SkyNarrator.class);

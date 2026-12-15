@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd13.zip"
+NAME="qideng-paper-26.3-qd14.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.5.tgz"
 
@@ -76,7 +76,7 @@ def main():
             for path in (() if module=="wardrobe" else contents.namelist()):
                 if not path.endswith(".class") and path not in {
                     "plugin.yml","config.yml","server.py","qiandeng-v3.schem","content.yml"} and not (
-                    module=="society" and path=="people.yml"):
+                    (module=="society" and path=="people.yml") or (module=="skyvoice" and path=="cast.tsv")):
                     raise ValueError(f"unexpected resource in {name}")
         files["plugins/"+name]=jar
     for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md"):

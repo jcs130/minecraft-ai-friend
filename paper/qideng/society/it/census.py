@@ -90,7 +90,7 @@ class Census:
         self.p.wait("〔回笺〕米娅",4)
         after=t.stats(self.lab)
         assert after["islandLetters"]==before["islandLetters"]+1
-        assert after["mailLocal"]-before["mailLocal"]==(2 if t.LOCAL else 0)
+        assert after["mailLocal"]-before["mailLocal"]==0
         assert after["islandTurns"]==before["islandTurns"]
 
     def visit(self):

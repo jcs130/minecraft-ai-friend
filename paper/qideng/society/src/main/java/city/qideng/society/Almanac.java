@@ -17,6 +17,9 @@ import org.bukkit.*;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
 import org.bukkit.event.player.PlayerResourcePackStatusEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
+import org.bukkit.inventory.ItemStack;
+import net.kyori.adventure.text.format.TextColor;
 import static city.qideng.society.Cast.Person;
 import static net.kyori.adventure.text.format.NamedTextColor.*;
 
@@ -30,6 +33,40 @@ final class Almanac implements Listener {
     private final Map<UUID,UUID> windows=new HashMap<>();
     private final Map<UUID,Long> clicks=new HashMap<>(),packs=new HashMap<>();
     private final Society plugin;
+    private static final TextColor HONEY=TextColor.color(0xffda85), JADE=TextColor.color(0x82e8ce),
+        PEARL=TextColor.color(0xf4eee1), MIST=TextColor.color(0xbfcfdc), ROSE=TextColor.color(0xffac9e);
+    private static final Map<String,Material> TOKENS=Map.ofEntries(
+        Map.entry("r01",Material.LILY_OF_THE_VALLEY),Map.entry("r02",Material.OAK_BOAT),
+        Map.entry("r03",Material.WRITABLE_BOOK),Map.entry("r04",Material.AZALEA_LEAVES),
+        Map.entry("r05",Material.MAP),Map.entry("r06",Material.CYAN_DYE),
+        Map.entry("r07",Material.SPRUCE_PLANKS),Map.entry("r08",Material.LEATHER_BOOTS),
+        Map.entry("r09",Material.LANTERN),Map.entry("r10",Material.BREAD),
+        Map.entry("r11",Material.STRING),Map.entry("r12",Material.BOOK),
+        Map.entry("s00",Material.WHEAT),Map.entry("s01",Material.FEATHER),
+        Map.entry("s02",Material.COMPASS),Map.entry("s03",Material.SALMON),
+        Map.entry("s04",Material.BREWING_STAND),Map.entry("s10",Material.LOOM),
+        Map.entry("s11",Material.BAMBOO),Map.entry("s12",Material.TROPICAL_FISH),
+        Map.entry("s13",Material.LEATHER),Map.entry("s14",Material.ANVIL),
+        Map.entry("s20",Material.CHAINMAIL_CHESTPLATE),Map.entry("s21",Material.CAMPFIRE),
+        Map.entry("s22",Material.CHISELED_STONE_BRICKS),Map.entry("s23",Material.IRON_INGOT),
+        Map.entry("s24",Material.LECTERN),Map.entry("smith",Material.BLAST_FURNACE),
+        Map.entry("armor",Material.IRON_CHESTPLATE),Map.entry("cleric",Material.AMETHYST_SHARD),
+        Map.entry("fletch",Material.FEATHER),Map.entry("sheep",Material.WHITE_WOOL),
+        Map.entry("flag",Material.CYAN_BANNER),Map.entry("ward",Material.BOOKSHELF),
+        Map.entry("suli",Material.HONEY_BOTTLE),Map.entry("linxi",Material.LANTERN),
+        Map.entry("mia",Material.PAPER),Map.entry("vera",Material.WRITABLE_BOOK),
+        Map.entry("barton",Material.ANVIL),Map.entry("allen",Material.GOLDEN_APPLE));
+
+    @EventHandler(priority=EventPriority.HIGH,ignoreCancelled=true)
+    public void shortcut(PlayerSwapHandItemsEvent e) {
+        Player p=e.getPlayer();
+        if(!p.isSneaking() || !p.getInventory().getItemInMainHand().getType().isAir()
+                || !p.getInventory().getItemInOffHand().getType().isAir() || !plugin.ready(p)) return;
+        e.setCancelled(true);
+        var ground=plugin.target(p,true);
+        var who=ground!=null?ground.person():plugin.island==null?null:plugin.island.nearby(p,null);
+        command(p,who==null?new String[0]:new String[]{who.id()});
+    }
     Almanac(Society plugin) { this.plugin=plugin; }
     void invalidate(UUID id) { windows.remove(id); }
     void leave(Player p) {
@@ -47,7 +84,7 @@ final class Almanac implements Listener {
             p.sendMessage("已恢复原版人物与职业配色。");
             return;
         }
-        if(plugin.faces.loaded(p)) { p.sendMessage("灯河百相已启用，/folk pack off 关闭。"); return; }
+        if(plugin.faces.loaded(p)) { p.sendMessage("灯河百相已启用。可在居民簿关闭衣装。"); return; }
         long now=System.currentTimeMillis();
         if(packs.getOrDefault(id,0L)>now) { p.sendMessage("请稍后重试。"); return; }
         packs.put(id,now+3000);
@@ -64,7 +101,7 @@ final class Almanac implements Listener {
             case SUCCESSFULLY_LOADED -> {
                 if(!plugin.ready(p) || plugin.faces.loaded(p)) return;
                 plugin.faces.pack(p,true);
-                p.sendMessage("灯河百相已启用，/folk pack off 关闭。");
+                p.sendMessage("灯河百相已启用。可在居民簿关闭衣装。");
             }
             default -> {
                 requested.remove(p.getUniqueId());
@@ -122,7 +159,7 @@ final class Almanac implements Listener {
                 Person person=find(action);
                 if(person!=null) page(p,person);
                 else if(AREAS.contains(action) || action.equals("浮空岛") && plugin.island!=null) directory(p,action);
-                else p.sendMessage("/folk near · /folk 木槿 · /folk news · /folk memory · /folk forget · /folk pack");
+                else directory(p,"云津里");
             }
         }
     }
@@ -138,30 +175,41 @@ final class Almanac implements Listener {
                     if(windows.remove(id,nonce) && plugin.ready(p)) callback.accept(p,words==null?"":words.strip());
                 });
             },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());
-            actions.add(ActionButton.create(Component.text(title),null,140,action));
+            TextColor ink=title.startsWith("说给") || title.startsWith("◆") ? HONEY
+                :title.startsWith("语音") || title.startsWith("听一段") || title.contains("捎信") ? JADE
+                :title.startsWith("清除") || title.startsWith("确认清除") ? ROSE
+                :title.equals("合卷") || title.startsWith("返回") ? MIST : PEARL;
+            actions.add(ActionButton.create(Component.text(title,ink),null,140,action));
         }
         void show(Player p,String title,String story,boolean input) {
-            var base=DialogBase.builder(Component.text(title,GOLD)).pause(false).canCloseWithEscape(true)
-                .body(List.of(DialogBody.plainMessage(Component.text(story),300)));
-            if(input) base.inputs(List.of(DialogInput.text("words",285,Component.text("想说的话 · 仅本机处理，别填私人信息"),true,"",80,null)));
+            show(p,title,List.of(DialogBody.plainMessage(Component.text(story,PEARL),290)),input,2);
+        }
+        void voice(Player p) {
+            add(plugin.voice.talking(p)?"语音 · 正在交谈":"语音 · 设置",(u,w)->plugin.voice.openPanel(u));
+        }
+        void show(Player p,String title,List<DialogBody> body,boolean input,int columns) {
+            var base=DialogBase.builder(Component.text(title,HONEY).decorate(net.kyori.adventure.text.format.TextDecoration.BOLD)).pause(false).canCloseWithEscape(true).body(body);
+            if(input) base.inputs(List.of(DialogInput.text("words",285,Component.text("悄悄说  ·  仅对方听见",JADE),true,"",80,null)));
             p.showDialog(Dialog.create(factory->factory.empty().base(base.build())
-                .type(DialogType.multiAction(actions,null,2))));
+                .type(DialogType.multiAction(actions,null,columns))));
         }
     }
     private void directory(Player p,String district) {
         var menu=new Page(p);
         for(String d:AREAS) menu.add((district.equals(d)?"◆ ":"")+d,(u,w)->directory(u,d));
         if(plugin.island!=null) menu.add((district.equals("浮空岛")?"◆ ":"")+"浮空岛",(u,w)->directory(u,"浮空岛"));
+        menu.add("眼前的人",(u,w)->command(u,new String[]{"near"}));
         for(var person:plugin.cast.directory.values()) if(person.district().equals(district))
             menu.add(person.title(),(u,w)->page(u,person));
-        menu.add("眼前的人",(u,w)->command(u,new String[]{"near"}));
         menu.add("灯河镇报",(u,w)->gazette(u));
         menu.add("我的交往记录",(u,w)->memories(u,null));
         boolean enabled=plugin.faces!=null && plugin.faces.loaded(p);
         menu.add(enabled?"关闭居民衣装":"可选衣装 · 72 KiB",(u,w)->pack(u,enabled));
+        menu.voice(p);
         menu.add("合卷",(u,w)->{});
-        menu.show(p,"灯河百相 · "+district,(plugin.island==null?"三镇一渡，共三十四位。":"三镇一渡和浮空岛，共四十位。")+"点名字翻看小传，走到身边再说话。"
-            +"\n普通右键照常交易或看进度。/folk near 可直接找眼前的人。",false);
+        menu.show(p,"灯河百相 · "+district,List.of(token(Material.LANTERN,
+            Component.text("走近后看着对方打字，或先叫名字。",JADE)
+            .append(Component.text("\n双手空着时，潜行加交换副手键可翻开居民簿。",MIST)))),false,2);
     }
     private void gazette(Player p) {
         var menu=new Page(p);
@@ -181,21 +229,36 @@ final class Almanac implements Listener {
     }
     private String locate(Person x) {
         if(x.island()) return plugin.island.locate(x);
-        if(x.dock()) return "东桥铜钟附近，输入 /workshop go";
+        if(x.dock()) return "东桥尽头的铜钟旁";
         int i=x.index()%4;
         int center=switch(x.district()) { case "杉岚宿"->-112;case "白石镇"->112;default->0; };
         if(x.shop() && !x.distant()) return "铺子在 X "+Cast.x(x)+"  Z "+Cast.z(x)+" 附近";
         if(x.walker()) return "常走 X "+(center+(i%2==0?1:-1)*(i<2?4:5))+"  Z "+(i<2?"5 至 13":"22 至 28");
         return x.district();
     }
+    private static DialogBody token(Material icon,Component label) {
+        return DialogBody.item(new ItemStack(icon),DialogBody.plainMessage(label,206),false,false,28,28);
+    }
+    private static Component note(String label,String value) {
+        return Component.text(label+"  ",JADE).append(Component.text(value,PEARL));
+    }
     private void page(Player p,Person x) {
         var a=plugin.actors.get(x.id());
         boolean near=x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a);
         var friend=plugin.cast.directory.get(x.friend());
         var memory=plugin.diary.get(x.id(),Life.key(p));
-        String detail=x.district()+"　·　"+locate(x)+"\n\n"+x.story()+"\n"+x.nature()+"。\n心愿　"+x.wish()
-            +"\n与你　"+(memory.visits()==0?"还没聊过":memory.describe());
-        for(var row:plugin.diary.recent(plugin.cast,x.id(),1)) detail+="\n街坊　"+row.text(plugin.cast);
+        var life=plugin.life;
+        var body=new ArrayList<DialogBody>();
+        var place=Component.text(x.district()+"  ·  "+locate(x),HONEY)
+            .append(Component.text("\n"+(near?"在你身边":"人物小传")+"  ·  "+x.nature(),MIST));
+        body.add(token(TOKENS.getOrDefault(x.key(),Material.LANTERN),place));
+        body.add(DialogBody.plainMessage(Component.text(x.story(),PEARL),232));
+        var notes=note("心愿",x.wish());
+        String goal=life.goal(x);
+        if(!goal.equals(x.wish())) notes=notes.appendNewline().append(note("今日",goal));
+        if(near) notes=notes.appendNewline().append(note("这会儿",life.schedule(x,p.getWorld().getTime())));
+        notes=notes.appendNewline().append(note("与你",memory.visits()==0?"还没聊过":memory.describe()));
+        body.add(DialogBody.plainMessage(notes,286));
         var menu=new Page(p);
         if(near && x.island()) {
             menu.add("说给"+x.name()+"听",(u,w)->plugin.island.speak(u,x,w));
@@ -210,14 +273,25 @@ final class Almanac implements Listener {
             menu.add("听一段往事",(u,w)->plugin.life.speak(u,a,"能讲一段你的故事吗",false));
             if(friend!=null) menu.add(x.dock()?"去找"+friend.name():"捎信给"+friend.name(),
                 (u,w)->plugin.life.invite(u,a));
-            menu.add("语音交谈说明",(u,w)->u.sendMessage("连接语音后 /qdvoice on 收听。面向居民，"
-                +"/qdvoice talk 开启本机私聊，/qdvoice stop 停止。输入和转写只在本机处理。"));
-        } else detail+="\n走到对方身边，输入 /folk near 开始聊天。";
+        } else body.add(DialogBody.plainMessage(Component.text("见面时看着对方打字，或先叫名字。",MIST),286));
+        menu.voice(p);
+        menu.add("今日手记",(u,w)->journal(u,x));
         if(friend!=null) menu.add("认识"+friend.name(),(u,w)->page(u,friend));
         if(memory.visits()>0) menu.add("清除与"+x.name()+"的记录",(u,w)->confirm(u,x));
         menu.add("返回名录",(u,w)->directory(u,x.distant()?"云津里":x.district()));
         menu.add("合卷",(u,w)->{});
-        menu.show(p,x.title(),detail,near);
+        menu.show(p,x.title(),body,near,2);
+    }
+    private void journal(Player p,Person x) {
+        var menu=new Page(p);
+        var notes=new ArrayList<DialogBody>();
+        notes.add(token(Material.WRITABLE_BOOK,note("今晨",plugin.life.chapter(x))));
+        notes.add(DialogBody.plainMessage(note("想做的事",plugin.life.goal(x)),286));
+        for(var row:plugin.diary.recent(plugin.cast,x.id(),3))
+            notes.add(DialogBody.plainMessage(note("街坊",row.text(plugin.cast)),286));
+        menu.add("返回小传",(u,w)->page(u,x));
+        menu.add("灯河镇报",(u,w)->gazette(u));
+        menu.show(p,x.name()+" · 今日手记",notes,false,2);
     }
     private void memories(Player p,String only) {
         Person selected=find(only);

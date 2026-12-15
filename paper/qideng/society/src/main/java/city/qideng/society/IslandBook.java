@@ -1,6 +1,7 @@
 package city.qideng.society;
 
 import java.util.UUID;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import static city.qideng.society.Cast.Person;
 
@@ -9,6 +10,7 @@ interface IslandBook {
     void start();
     String status();
     Person nearby(Player p,Person requested);
+    LivingEntity tracked(Player p,Person requested);
     String locate(Person x);
     void speak(Player p,Person x,String words);
     void letter(Player p,Person x);

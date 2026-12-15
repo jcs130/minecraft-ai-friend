@@ -1,9 +1,9 @@
 name: QidengSociety
 main: city.qideng.society.Society
-version: '0.4.1'
+version: '0.5.0'
 api-version: '26.3'
 depend: [packetevents, QidengAccess, QidengFrontier, QidengResidents, QidengWorkshop, QidengVoice]
-softdepend: [QidengSky, QidengSkyVoice]
+softdepend: [QidengSky, QidengSkyVoice, QidengCommons, QidengAgents]
 description: 千灯纪 · 灯河百相，三镇、百工渡与浮空岛的居民社会
 commands:
   folk:

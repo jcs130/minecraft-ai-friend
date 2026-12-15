@@ -32,6 +32,9 @@ def portraits():
 
 def catalog():
     at=portraits()
+    catalog=(HERE.parent/"cloud/speech/cast.tsv").read_text("utf8").splitlines()[1:]
+    cast={c[0]:c for row in catalog if (c:=row.split("\t"))[0]!="-"}
+    assert len(cast)==len(set(c[3] for c in cast.values()))==40
     files=[]
     palettes=set()
     styles={
@@ -46,11 +49,14 @@ def catalog():
             town="行旅衣装"
             place=origin
             temper,story=styles[key]
-            wish=friend=voice=""
+            wish=friend=voice=gender=""
             action="/ysm wear "+key
         else:
             row,_=models.RESIDENTS[key]
-            _,name,job,town,temper,story,wish,friend,badge,colors,_,voice=row
+            _,name,job,town,temper,story,wish,friend,badge,colors,_,marker=row
+            gender,voice=cast[key][1],cast[key][3]
+            if key not in at:
+                assert marker=={"男":"male","女":"female"}[gender]
             place=town
             if key in at:
                 place,temper,story,wish,friend=at[key]
@@ -62,12 +68,12 @@ def catalog():
         bones=json.loads(archive["main.json"])["minecraft:geometry"][0]["bones"]
         moves=json.loads(archive["main.animation.json"])["animations"]
         files.append(dict(id=key,n=i,name=name,job=job,town=town,place=place,temper=temper,story=story,wish=wish,
-                          friend=friend,voice=voice,cmd=action,style=models.SHAPE[key],crest=models.clothes.CRESTS[badge],
+                          friend=friend,voice=voice,gender=gender,cmd=action,style=models.SHAPE[key],crest=models.clothes.CRESTS[badge],
                           palette=colors.split(),texture=b64encode(texture).decode("ascii"),bones=bones,
                           poses={name:moves[name] for name in ("idle","walk","run","sneak")}))
     assert len({x["name"] for x in files})==len(files)==43
     for item in files[:40]:
-        assert item["friend"] in models.RESIDENTS and item["voice"] in at
+        assert item["friend"] in models.RESIDENTS and item["voice"]==cast[item["id"]][3]
     return files
 
 

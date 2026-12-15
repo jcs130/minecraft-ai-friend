@@ -107,10 +107,19 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
                 badge.append(name.colorIfAbsent(NamedTextColor.WHITE))
                      .append(Component.text("　", NamedTextColor.WHITE))
                      .append(text.colorIfAbsent(NamedTextColor.WHITE))));
-        if (!global && event.viewers().stream().noneMatch(a -> a != p)) {
+        event.setCancelled(false);
+    }
+
+    // A later HIGHEST listener can consume a private, face-to-face conversation.
+    // Report an empty *player* audience only after the routing decision is final.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void noAudience(ChatEvent event) {
+        String raw = event.signedMessage().message().strip();
+        if (raw.startsWith("!") || raw.startsWith("！")) return;
+        Player p = event.getPlayer();
+        if (event.viewers().contains(p) && event.viewers().stream().noneMatch(a -> a != p)) {
             p.sendMessage("附近 48 格内没有其他玩家收听。使用 !内容 可向全服喊话。");
         }
-        event.setCancelled(false);
     }
 
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {

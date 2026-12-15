@@ -2,6 +2,25 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd14 复验入口
+
+见[新版记录](reports/QD14.md)。在独立目录构建插件，准备缓存、JDK 25 和 Python。以下实服命令仅用于已同意 Minecraft EULA 的测试者，需用新世界和合成玩家。所有命令从 `paper/qideng` 执行。先按下文准备 13 个自研插件与行装包。不要与其他测试共用写入中的构建目录。
+
+```powershell
+python -B cloud/speech/test_cast.py
+python -B voice/test.py
+python -B society/it/director.py --cache .lab
+python -B society/it/natural.py --cache .lab --accept-eula --wardrobe
+python -B society/it/neighbors.py --cache .lab --accept-eula --wardrobe
+python -B society/it/sky_letters.py --cache .lab --accept-eula --wardrobe
+```
+
+- 新角色应能通过欢迎提示进入居民簿。拿纸换手仍换手，双手空着潜行换手打开居民簿。实测点今日手记和返回小传。
+- 普通玩家注视或在附近点名，木槿和苏璃各回答本人两次。核对旁人、日志与私人记忆。普通近聊、点名玩家、全服和私信分别核对。
+- 日切、事务回滚、停服多日与见闻隔离由导演测试覆盖。给邻里和书信测试增加 `--local-model` 时，自动回合的 `scripts` 增加，`local` 仅在有效玩家互动后增加。
+- 带授权音色的机器另跑 `python -B cloud/speech/audition.py <测试语音根目录>`。设置 `QIDENG_LOCAL_SPEECH` 指向该目录，执行 `python -B skyvoice/it/natural.py --cache .lab --accept-eula --wardrobe`，地面看人及追加 `--island --named` 的浮岛点名各一轮。确认同意前不采集、旧按钮无效、暂停和关闭有效。普通安装不含本机音色和模型。
+- 界面实拍用 `python -B society/it/render.py --client-home <测试客户端> --cache .lab --accept-eula --wardrobe`。按发行说明比对包哈希。
+
 ## qd13 复验入口
 
 见[实测记录](reports/QD13.md)及[本机扩展说明](agents/CORTICO.md)。使用干净目录、Paper 26.3 #277、JDK 25、Python 3.10+ 和独立回环世界。所有带 `--accept-eula` 的测试须由测试机操作者确认已接受 Minecraft EULA。不要复制正式世界、凭据或居民日记。

@@ -88,7 +88,7 @@ def town(lab, p, view, q, other):
                 p.wait("〔云笺〕",14)
                 p.wait("〔回笺〕",4)
                 mail=t.stats(lab)
-                assert mail["islandLetters"]==1 and mail["mailLocal"]==(2 if t.LOCAL else 0),mail
+                assert mail["islandLetters"]==1 and mail["mailLocal"]==0,mail
                 t.cmd(q,"news")
                 text=str(other.page("灯河镇报"))
                 assert "苏璃" in text and "米娅" in text and "互通书信" in text

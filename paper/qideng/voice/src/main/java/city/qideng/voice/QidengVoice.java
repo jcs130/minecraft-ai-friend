@@ -5,10 +5,13 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Future;
 import java.util.function.LongSupplier;
+import net.kyori.adventure.text.Component;
+import city.qideng.voice.FolkConversation.Nearby;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
 import org.bukkit.command.Command;
@@ -31,6 +34,8 @@ public final class QidengVoice extends JavaPlugin implements Listener {
     private final VoiceGate gate = new VoiceGate();
     private final Map<UUID, Turn> turns = new HashMap<>();
     private final Map<UUID, Talk> talks = new HashMap<>();
+    private final VoicePanel panel = new VoicePanel(this);
+    private int promptTick;
     private Thread serverThread;
     private Audio audio;
     private boolean replies;
@@ -66,6 +71,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         for (UUID id : List.copyOf(talks.keySet())) cancel(id);
         for (UUID id : List.copyOf(turns.keySet())) stop(id);
         gate.clear();
+        panel.clear();
         if (audio != null) audio.close();
         getLogger().info("QDVOICE closed active=" + turns.size());
     }
@@ -74,6 +80,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         var id = event.getPlayer().getUniqueId();
         cancel(id);
         gate.forget(id);
+        panel.leave(id);
     }
 
     @EventHandler public void world(PlayerChangedWorldEvent event) {
@@ -81,6 +88,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         if (talks.containsKey(id)) event.getPlayer().sendMessage("已离开居民私聊。请停顿半秒后再使用普通语音。");
         cancel(id);
         gate.leave(id);
+        panel.leave(id);
     }
 
     private boolean ready() { return audio != null && audio.ready(); }
@@ -116,6 +124,9 @@ public final class QidengVoice extends JavaPlugin implements Listener {
             return true;
         }
         var id = p.getUniqueId();
+        if(op.equals("panel")) { openPanel(p); return true; }
+        if(op.equals("pause")) { panel.invalidate(id); select(p,"stop"); return true; }
+        if(List.of("on","off","mute","unmute","talk","stop").contains(op)) panel.invalidate(id);
         if (talks.containsKey(id) && List.of("on", "off", "mute", "stop").contains(op))
             p.sendMessage("已结束居民私聊。请停顿半秒后再使用普通语音。");
         switch (op) {
@@ -128,9 +139,10 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                     SkySpeech local = provider(SkySpeech.class, "QidengSkyVoice");
                     if (local != null) local.prepareOutput();
                 }
-                p.sendMessage("本次会话只听居民与已绑定伙伴的私人语音。/qdvoice talk 同意向眼前居民说话，每句 6 秒内，仅本机转写与推理。");
+                p.sendMessage(Component.text("本次会话只听居民与已绑定伙伴的私人语音。", VoicePanel.TEXT)
+                    .append(VoicePanel.entry(" 〔语音交谈〕")));
             }
-            case "talk" -> talk(p);
+            case "talk" -> talk(p,true);
             case "off" -> { cancel(id); gate.leave(id); }
             case "mute" -> { cancel(id); gate.mute(id); }
             case "unmute" -> gate.unmute(id);
@@ -155,46 +167,146 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         return true;
     }
 
-    private void talk(Player player) {
+    public boolean talking(Player player) {
+        return Thread.currentThread()==serverThread && talks.containsKey(player.getUniqueId());
+    }
+
+    public void openPanel(Player p) {
+        if(Thread.currentThread()!=serverThread || !isEnabled() || !Session.ready(p)) return;
+        var c=connection(p.getUniqueId());
+        String state=gate.state(p.getUniqueId(),c);
+        if(state.equals("OPT_OUT") && !connected(p)) state=c!=null && c.grouped()?"GROUP":"NO_VOICE";
+        panel.show(p,state,talking(p));
+    }
+
+    void select(Player p,String choice) {
+        var id=p.getUniqueId();
+        if(choice.equals("unmute")) {
+            gate.unmute(id);
+            openPanel(p);
+            return;
+        }
+        if(choice.equals("stop") || choice.equals("off")) {
+            cancel(id);
+            if(choice.equals("off")) gate.leave(id);
+            p.sendMessage(Component.text("已结束居民私聊。请停顿半秒后再使用普通语音。", VoicePanel.TEXT)
+                .append(VoicePanel.entry(" 〔语音设置〕")));
+            return;
+        }
+        if(!p.hasPermission("qideng.voice.use") || !p.hasPermission(LISTEN) || p.isDead()
+                || p.getGameMode()==org.bukkit.GameMode.SPECTATOR || !connected(p)) {
+            p.sendMessage(Component.text("请先连接语音、退出小组并解除静音。",VoicePanel.TEXT)
+                .append(VoicePanel.entry(" 〔重新查看〕")));
+            return;
+        }
+        var service=provider(SkySpeech.class,"QidengSkyVoice");
+        if(service==null || !ready()) {
+            p.sendMessage("本机语音暂不可用。看向居民或叫名字打字就能聊天。");
+            return;
+        }
+        String previous=gate.state(id,connection(id));
+        gate.bind(p,id);
+        gate.join(id);
+        if(choice.equals("talk")) {
+            talk(p,false);
+            if(!talks.containsKey(id) && !previous.equals("READY")) gate.leave(id);
+        } else {
+            cancel(id);
+            service.prepareOutput();
+            p.sendMessage(Component.text("仅收听居民和伙伴的回答。没有开启转写。",VoicePanel.TEXT)
+                .append(VoicePanel.entry(" 〔语音设置〕")));
+        }
+    }
+
+    private boolean connected(Player p) {
+        var c=connection(p.getUniqueId());
+        return c!=null && c.installed() && c.connected() && !c.disabled() && !c.grouped() && c.range()>0
+                && !gate.state(p.getUniqueId(),c).equals("MUTED");
+    }
+
+    private void talk(Player player,boolean legacy) {
         UUID id = player.getUniqueId();
         cancel(id);
         if (!gate.allowed(id, connection(id), 0) || !player.hasPermission("qideng.voice.use")) {
-            player.sendMessage("请先连接语音、退出小组并执行 /qdvoice on。静音时请先解除静音。");
+            player.sendMessage(Component.text("请先连接语音、退出小组并解除静音。", VoicePanel.TEXT)
+                .append(VoicePanel.entry(" 〔语音交谈〕")));
             return;
         }
         if (!player.hasPermission(SPEAK) || !player.hasPermission(LISTEN)) {
-            player.sendMessage("当前账号缺少语音发言或收听权限。未开启转写，可使用 /sky talk 或 /folk near。");
+            player.sendMessage("当前账号缺少语音发言或收听权限。未开启转写，仍可打字交谈。");
             return;
         }
         try {
-            SkySpeech service = Bukkit.getServicesManager().load(SkySpeech.class);
-            LivingEntity npc = nearest(player, service);
-            if (npc == null) {
-                player.sendMessage("本机对话暂不可用，或视线内没有居民。未开启转写。");
+            SkySpeech service = provider(SkySpeech.class,"QidengSkyVoice");
+            Scene scene = scene(player,service,legacy);
+            if (scene.nearby.isEmpty()) {
+                player.sendMessage(Component.text("本机对话暂不可用，或身边没有可见居民。未开启转写。",VoicePanel.TEXT)
+                    .append(VoicePanel.entry(" 〔重新查看〕")));
                 return;
             }
-            var input = new VoiceInput(audio.decoder());
-            input.renew(npc.getUniqueId(), System.nanoTime());
+            service.prepareOutput();
             service.prepareInput();
-            gate.start(id, input);
-            talks.put(id, new Talk(player, service, input, npc.getUniqueId()));
-            player.sendMessage((player.getWorld().getKey().equals(SKY)?"已同意本次浮岛私聊。":"已同意本次居民私聊与本机推理。")
-                    + "面向近处居民说话，每句最多 6 秒，仅本机转写，不保存录音。"
-                    + "私聊期间不发给附近玩家。/qdvoice stop 结束，停顿半秒后恢复普通语音。");
+            var talk = new Talk(player,service,scene,legacy);
+            gate.start(id,talk.input);
+            talks.put(id,talk);
+            player.sendMessage(Component.text((player.getWorld().getKey().equals(SKY)?"已同意本次浮岛私聊。":"已同意本次居民私聊与本机推理。")
+                    + "看着居民说话，或先叫名字。每句最多 6 秒，仅本机转写，不保存录音。"
+                    + "私聊期间不发给附近玩家。说“结束私聊”或点这里",VoicePanel.TEXT)
+                    .append(VoicePanel.stop()));
         } catch (RuntimeException | LinkageError error) {
             cancel(id);
             player.sendMessage("无法开启私人语音，保留文字。");
         }
     }
 
-    private LivingEntity nearest(Player player, SkySpeech service) {
-        if (service == null || service != provider(SkySpeech.class,"QidengSkyVoice") || player.isDead()) return null;
-        LivingEntity npc = service.nearest(player);
-        return npc != null && !(npc instanceof Player)
-                && gate.allowed(player.getUniqueId(), connection(player.getUniqueId()), distance(player, npc)) ? npc : null;
+    private record Scene(List<Nearby> nearby,Nearby gaze) {
+        static final Scene EMPTY = new Scene(List.of(),null);
+        Scene retain(Scene next) {
+            if(this.equals(next)) return this;
+            return new Scene(nearby.stream().filter(next.nearby::contains).toList(),
+                    Objects.equals(gaze,next.gaze)?gaze:null);
+        }
+        Nearby speaker(VoiceAddress address) {
+            if(address.name().isEmpty()) return gaze;
+            Nearby result=null;
+            for(var n:nearby) if(n.name().equals(address.name())) {
+                if(result!=null) return null;
+                result=n;
+            }
+            return result;
+        }
+    }
+
+    private Scene scene(Player p,SkySpeech service,boolean legacy) {
+        if(service==null || !Session.ready(p) || p.isDead()
+                || p.getGameMode()==org.bukkit.GameMode.SPECTATOR) return Scene.EMPTY;
+        var c=connection(p.getUniqueId());
+        if(c==null || c.grouped() || !(c.range()>0)) return Scene.EMPTY;
+        double range=Math.min(8,c.range());
+        var candidates=service.nearbySpeakers(p).stream()
+            .filter(n->n.generation()>0 && !(n.body() instanceof Player) && n.body().isTrackedBy(p)
+                && distance(p,n.body())<=range*range && p.hasLineOfSight(n.body()))
+            .sorted(Comparator.comparing(n->n.body().getUniqueId())).toList();
+        if(candidates.isEmpty()) return Scene.EMPTY;
+        var eye=p.getEyeLocation();
+        var forward=eye.getDirection();
+        var known=legacy?service.nearest(p):null;
+        double best=Double.MAX_VALUE;
+        Nearby focus=null;
+        for(var n:candidates) {
+            if(known==n.body()) { focus=n; break; }
+            var ray=n.body().getEyeLocation().toVector().subtract(eye.toVector());
+            double d=ray.lengthSquared();
+            if(d<.001) continue;
+            double dot=ray.normalize().dot(forward);
+            double score=(1-dot)*400+d*.03;
+            if(dot>=.958 && score<best) { best=score; focus=n; }
+        }
+        return new Scene(candidates,focus);
     }
 
     private void cancel(UUID id) {
+        panel.invalidate(id);
         Talk talk = talks.remove(id);
         gate.stopInput(id);
         stop(id);
@@ -204,43 +316,123 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         }
     }
 
+    public record Address(LivingEntity speaker,String words) {}
+
+    public boolean pending(Player p,SkySpeech origin,UUID utterance) {
+        if(Thread.currentThread()!=serverThread || !isEnabled() || utterance==null) return false;
+        var t=talks.get(p.getUniqueId());
+        return t!=null && t.player==p && t.service==origin && utterance.equals(t.pending)
+                && !t.input.hasBegun() && !t.captured.nearby.isEmpty() && t.eligible();
+    }
+
+    /** Called by the registered local recognizer on the main thread, at most once per utterance. */
+    public Address resolve(Player p,SkySpeech origin,UUID utterance,String words) {
+        if(!pending(p,origin,utterance)) return null;
+        var t=talks.get(p.getUniqueId());
+        t.pending=null;
+        var address=VoiceAddress.parse(words,origin.speakerNames());
+        if(address.stop()) {
+            panel.invalidate(p.getUniqueId());
+            select(p,address.off()?"off":"stop");
+            return null;
+        }
+        var speaker=t.captured.speaker(address);
+        if(speaker==null || address.question().isBlank()) {
+            p.sendMessage(Component.text("没认出你在叫谁。请看向身边的居民，或先说出名字。",VoicePanel.TEXT)
+                .append(VoicePanel.stop()));
+            return null;
+        }
+        t.selected=speaker;
+        t.named=!address.name().isEmpty();
+        return addressed(p,speaker.body()) ? new Address(speaker.body(),address.question()) : null;
+    }
+
+    /** Dialogue providers recheck the same authorized, visible body on deferred replies. */
+    public boolean addressed(Player p, LivingEntity speaker) {
+        if(Thread.currentThread()!=serverThread || !isEnabled() || speaker==null) return false;
+        var t=talks.get(p.getUniqueId());
+        if(t==null || t.player!=p || t.selected==null || t.selected.body()!=speaker || !t.eligible()) return false;
+        var now=scene(p,t.service,t.legacy);
+        return t.named?now.nearby.contains(t.selected):t.selected.equals(now.gaze);
+    }
+
     private final class Talk {
         final Player player;
         final SkySpeech service;
         final VoiceInput input;
-        UUID target;
+        final boolean legacy;
+        Scene scene, captured=Scene.EMPTY;
+        Nearby selected;
+        boolean named;
+        UUID epoch, pending;
+        long nextRecognition, nextHint;
 
-        Talk(Player player, SkySpeech service, VoiceInput input, UUID target) {
+        Talk(Player player, SkySpeech service, Scene scene, boolean legacy) {
             this.player = player;
             this.service = service;
-            this.input = input;
-            this.target = target;
+            this.legacy = legacy;
+            this.scene = scene;
+            this.input = new VoiceInput(audio.decoder());
+            this.epoch = UUID.randomUUID();
+            input.renew(epoch,System.nanoTime());
+        }
+        boolean matches(LivingEntity speaker) {
+            var chosen=selected!=null?selected:scene.gaze;
+            return chosen!=null && chosen.body()==speaker;
+        }
+        boolean eligible() {
+            var id=player.getUniqueId();
+            return !input.revoked() && player.isOnline() && !player.isDead() && player==Bukkit.getPlayer(id)
+                && player.getGameMode()!=org.bukkit.GameMode.SPECTATOR && Session.ready(player)
+                && player.hasPermission("qideng.voice.use") && player.hasPermission(SPEAK)
+                && player.hasPermission(LISTEN) && service==provider(SkySpeech.class,"QidengSkyVoice")
+                && gate.allowed(id,connection(id),0);
         }
 
         boolean refresh() {
             UUID id = player.getUniqueId();
-            if (input.revoked() || !player.isOnline() || player.isDead() || !Session.ready(player)
-                    || !player.hasPermission("qideng.voice.use") || !player.hasPermission(SPEAK)
-                    || !player.hasPermission(LISTEN)
-                    || service != Bukkit.getServicesManager().load(SkySpeech.class)
-                    || !gate.allowed(id, connection(id), 0)) return false;
-            var npc = nearest(player, service);
-            UUID next = npc == null ? null : npc.getUniqueId();
+            if (!eligible()) return false;
+            var next=scene(player,service,legacy);
             long now = System.nanoTime();
-            input.renew(next, now);
-            if (input.began() || (target != null && !target.equals(next))) {
+            // An utterance can only lose possible addressees. A passer-by can neither steal
+            // the answer nor interrupt a conversation between two other people.
+            boolean began, lost;
+            synchronized(input) {
+                began=input.began();
+                if(began) captured=scene;
+                boolean hadTarget=!captured.nearby.isEmpty();
+                if(hadTarget && !scene.equals(next)) captured=captured.retain(next);
+                lost=hadTarget && captured.nearby.isEmpty();
+                if(lost || scene.nearby.isEmpty()!=next.nearby.isEmpty())
+                    epoch=next.nearby.isEmpty()?null:UUID.randomUUID();
+                input.renew(epoch,now);
+            }
+            if (began || lost || selected!=null && !(named?next.nearby.contains(selected):selected.equals(next.gaze))) {
+                selected=null;
+                named=false;
+                pending=null;
                 stop(id);
                 service.cancel(id);
             }
-            target = next;
+            scene=next;
+            if(now>=nextHint) {
+                nextHint=now+5_000_000_000L;
+                String hint=scene.nearby.isEmpty()?"身边没有居民，未转写":scene.gaze==null?"请先叫名字":scene.gaze.name();
+                player.sendActionBar(Component.text("居民私聊 · "+hint+"　说「结束私聊」退出",VoicePanel.MUTED));
+            }
             // Serialize handoff against the network thread revoking this single listener.
             synchronized (input) {
                 if (input.revoked() || talks.get(id) != this) return false;
-                short[] pcm = input.poll(target, now);
+                if (input.hasBegun()) return true;
+                short[] pcm = input.poll(epoch, now);
                 if (pcm != null) {
                     try {
-                        service.listen(player, npc, pcm);
-                        pcm = null; // The local provider owns the array after a successful handoff.
+                        if(now>=nextRecognition) {
+                            nextRecognition=now+500_000_000L;
+                            pending=UUID.randomUUID();
+                            service.listen(player,pending,pcm);
+                            pcm=null; // The local provider owns the array after a successful handoff.
+                        }
                     } finally {
                         if (pcm != null) Arrays.fill(pcm, (short) 0);
                     }
@@ -259,6 +451,15 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
     boolean play(Player p, LivingEntity body, long generation, LongSupplier liveGeneration,
                  String line, boolean test) {
+        // Native greetings and private chat must use the same registered body and voice.
+        if (!test && Thread.currentThread()==serverThread && body instanceof org.bukkit.entity.Villager
+                && liveGeneration.getAsLong()==generation) {
+            var folk=provider(FolkConversation.class,"QidengSociety");
+            if (folk!=null && provider(CompanionCast.class,"QidengSkyVoice")!=null) {
+                long epoch=folk.generation(p,body);
+                return epoch>0 && replyFolk(p,body,epoch,folk.voiceFor(p,body,epoch),line);
+            }
+        }
         if (Thread.currentThread() != serverThread) return false;
         SpeechSynthesizer synth = test ? null : Bukkit.getServicesManager().load(SpeechSynthesizer.class);
         return play(p, body, generation, liveGeneration, synth == null ? "" : line,
@@ -282,7 +483,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 || synth == null || line == null || line.isBlank() || line.length() > 96) return false;
         LongSupplier current=()-> {
             var talk=talks.get(p.getUniqueId());
-            if(talk!=null && !npc.getUniqueId().equals(talk.target)) return -1;
+            if(talk!=null && !talk.matches(npc)) return -1;
             return p.isOnline() && !p.isDead() && p.getGameMode()!=org.bukkit.GameMode.SPECTATOR
                 && p.hasPermission("qideng.travel") && npc.isValid() && npc.getWorld()==p.getWorld()
                 && npc.isTrackedBy(p) && distance(p,npc)<=64 && p.hasLineOfSight(npc) ? 0 : -1;
@@ -336,12 +537,12 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 || line.length()>96 || line.chars().anyMatch(Character::isISOControl)) return false;
         var folk=provider(FolkConversation.class,"QidengSociety");
         var cast=provider(CompanionCast.class,"QidengSkyVoice");
-        if(folk==null || cast==null) return false;
+        if(folk==null || cast==null || role==null || !role.equals(folk.voiceFor(p,speaker,generation))) return false;
         LongSupplier current=()-> {
             if(folk!=provider(FolkConversation.class,"QidengSociety") || cast!=provider(CompanionCast.class,"QidengSkyVoice"))
                 return -1;
             var turn=talks.get(p.getUniqueId());
-            if(turn!=null && !speaker.getUniqueId().equals(turn.target)) return -1;
+            if(turn!=null && !turn.matches(speaker)) return -1;
             return folk.generation(p,speaker);
         };
         if(current.getAsLong()!=generation) return false;
@@ -385,6 +586,16 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
     private void tick() {
         gate.expire(System.nanoTime());
+        if(++promptTick>=40) {
+            promptTick=0;
+            var service=provider(SkySpeech.class,"QidengSkyVoice");
+            if(service!=null && ready()) for(var p:Bukkit.getOnlinePlayers()) {
+                if(!panel.prompted(p) && !talking(p) && Session.ready(p) && connected(p)
+                        && p.hasPermission("qideng.voice.use") && p.hasPermission(SPEAK)
+                        && p.hasPermission(LISTEN) && !scene(p,service,false).nearby.isEmpty())
+                    panel.prompt(p);
+            }
+        }
         for (Talk talk : List.copyOf(talks.values())) {
             try {
                 if (talk.refresh()) continue;

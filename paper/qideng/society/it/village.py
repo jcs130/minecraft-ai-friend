@@ -239,8 +239,7 @@ def dock(lab, p, view, found):
     p.wait("已约白绒", 5)
     d = until(lab, lambda data: data["pairs"] > before["pairs"] and data["shared"] > before["shared"],
               "conversation and one physical transfer", 47, "flag")
-    if LOCAL:
-        assert d["local"] >= before["local"] + 2
+    assert d["local"] == before["local"] and d["scripts"] >= before["scripts"] + 2
     assert stock(lab, 33, 21) == white - 6
     assert stock(lab, 43, 19) == 6
 

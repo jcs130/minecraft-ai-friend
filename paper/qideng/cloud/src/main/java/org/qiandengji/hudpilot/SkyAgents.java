@@ -162,7 +162,7 @@ final class SkyAgents implements Listener {
             if(service.ask(p,person,question.strip(),voice,small,line->{
                 if(!Bukkit.isPrimaryThread() || !plugin.isEnabled() || stories()!=service
                         || !p.isOnline() || Bukkit.getPlayer(id)!=p || owner(npc)!=role || !reachable(p,npc)
-                        || voice && nearest(p)!=npc) return false;
+                        || voice && !plugin.voiceTarget(p,npc)) return false;
                 return personal(p,npc,role,line,withDialog);
             })) {
                 greetings.put(id,now+120_000_000_000L);

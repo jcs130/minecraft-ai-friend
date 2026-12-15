@@ -63,6 +63,7 @@ final class Brain implements AutoCloseable {
     private volatile int lastMillis;
     private final ConcurrentLinkedQueue<Runnable> inbox=new ConcurrentLinkedQueue<>();
     private volatile boolean closed;
+    private int scripts;
 
     Brain(boolean enabled,Map<String,String> routes) {
         this.routes=Map.copyOf(routes);
@@ -73,13 +74,20 @@ final class Brain implements AutoCloseable {
     }
     boolean idle() { return pool.getActiveCount()==0 && pool.getQueue().isEmpty(); }
     String status() { return "model="+(http!=null?"loopback":"rules")+" local="+answered+" fallback="+missed
-        +" queue="+pool.getQueue().size()+" last_ms="+lastMillis+" invalid="+invalid
+        +" scripts="+scripts+" queue="+pool.getQueue().size()+" last_ms="+lastMillis+" invalid="+invalid
         +" timeouts="+timeout+" unavailable="+unavailable+" rephrased="+rephrased
         +" incomplete="+incomplete+" style="+badLine+" recall="+badMemory; }
     void drain() {
         for(Runnable result;(result=inbox.poll())!=null;) result.run();
     }
     boolean submit(Input x,Consumer<Decision> complete) {
+        if(closed) return false;
+        if(x.mode()!=Mode.PLAYER) {
+            Decision decision=Director.script(x);
+            scripts++;
+            inbox.add(()->complete.accept(decision));
+            return true;
+        }
         try {
             long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(6);
             pool.execute(()->{

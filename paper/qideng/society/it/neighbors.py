@@ -29,8 +29,7 @@ def main():
             auto = until(lab, lambda d: d["planned"] > 0 and d["pairs"] > 0,
                          "unprompted two-sided social activity witnessed by an idle player", 95)
             assert auto["private"] == 0
-            if t.LOCAL:
-                assert auto["local"] >= 3
+            assert auto["local"] == 0 and auto["scripts"] >= 3
             _move(lab, "@e[tag=qd_worker_0_0,limit=1]")
             time.sleep(.6)
             before = stats(lab, "s00")
@@ -38,8 +37,9 @@ def main():
             view.talk(view.page("沈穗"), "请你捎信给江舟，问问鱼行最近的生意吧。")
             d = until(lab, lambda x: x["letters"] > before["letters"] and x["private"] > 0,
                       "chooses a named neighbor outside the original circle", 22)
+            assert d["scripts"] >= before["scripts"]+2
             if t.LOCAL:
-                assert d["local"] >= before["local"]+3
+                assert d["local"] >= before["local"]+1
             press(lab, p, view)
             # A second district cannot be reached by this actor, even if its chunks happen to be loaded.
             time.sleep(1.8)

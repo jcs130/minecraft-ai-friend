@@ -1,4 +1,4 @@
-# QidengSkyVoice · 浮岛本机语音
+# QidengSkyVoice · 地面与浮岛本机语音
 
 [玩家步骤](../cloud/README.md) · [模型和环境](../cloud/speech/README.md) · [SVC 权限与打断](../voice/README.md)
 
@@ -19,6 +19,13 @@ python -B skyvoice/it/tea_voice.py --cache .lab --accept-eula
 
 最后一项是[苏璃茶馆的真实 SVC 回环](it/tea_voice.py)。使用测试账号、临时端口和合成语音，完成握手、提问、字幕、实体声道收包、解码与清理。测试工具不接收公网目标。离线运行前需在缓存中备齐 Paper、Mojang、SVC、项目依赖，以及 `auth-libraries`、`commons-libraries` 和 `commons-lp`，并单独准备上述模型。该进程限制可选版本查询，Paper 或 PacketEvents 的版本查询可能报错。若出现游戏功能错误需单独处理，不能用握手成功代替对话测试。
 
+另有[原版界面与自然对话回环](it/natural.py)，使用已备好的千灯纪音色索引、上述环境变量和独立缓存。默认看向木槿，`--island` 改为苏璃，`--named` 让玩家低头并在语音开头叫出名字。脚本读取真实聊天按钮，核验旧面板无法授权、明确同意前没有转写进程、本人收到一轮角色声音、暂停后只收听以及全部关闭。
+
+```powershell
+python -B skyvoice/it/natural.py --cache .lab --accept-eula
+python -B skyvoice/it/natural.py --cache .lab --accept-eula --island --named
+```
+
 测试脚本期望语音根下有 `asr/`、`tts/`、`asr-env/`、`tts-env/`。Windows 使用两个环境的 `Scripts/python.exe`，Linux 使用 `bin/python`。测试只在全新回环实例的本地配置写绝对路径。未设置环境变量时验证未启用模型的路径。完整集成会构建所有依赖。单独构建桥接插件时，先按各模块说明构建 cloud 和 voice，再执行
 
 ```sh
@@ -38,6 +45,8 @@ tts.home=D:/Qideng/speech/tts
 
 ## 一轮对话的边界
 
-QidengVoice 在主线程核验会话与距离，SVC 仅在本次明确同意后提供语音帧。最多六秒 48 kHz 单声道，停顿分句。QidengSkyVoice 以一个工作线程和三条排队上限送到本机 Paraformer。返回后复查身份和原来可见的最近角色。私聊停用、改目标或有新发言时，撤销过期任务，清空待处理音频，丢弃迟到结果。进程管道超时会结束该进程，下次请求重建。插件不记录语音波形或转写内容，不把玩家语音交给游戏命令系统。
+QidengVoice 0.6.0 与 QidengSkyVoice 0.3.0、同批次 cloud 和 society 一起构建与部署。主线程在玩家明确同意后核验会话、组聊状态、SVC 距离和角色可见性。每句最多六秒 48 kHz 单声道，停顿分句。识别期间候选角色必须从说话开始就一直在场，核对实体、角色代次和世界。句首先叫名字可选定唯一在场角色，没有点名则只向持续注视的角色提问。旁人经过不能抢答。移出可见范围、停用私聊或有新发言时，过期结果会被丢弃。
 
-浮岛的交易、旅行、任务仍由本地规则给出菜单，MOSS 合成其中一句较短的提示，完整内容看字幕。配合 QidengSociety 0.4.0 和 QidengVoice 0.5.3 使用时，六名浮岛角色的私人闲聊会分句朗读完整答复。千灯纪线上配置另加 `tts.cast=qiandeng`，使用[六套定制音色](../cloud/speech/README.md)。未设置时使用内置预设。两种回环测试会检测测试环境的 `tts/qiandeng.local.json` 并为临时实例选择对应模式。SVC 只向本轮玩家发送来源实体的语音。网络已发送的帧无法收回。低端 CPU 或多人同时发言可能排队或只收到文字。三镇和百工渡的登记居民也通过同一套主动同意流程接入。居民间的公开信件只显示文字。
+QidengSkyVoice 以一个工作线程和三条排队上限送到本机 Paraformer。每句只接受当前登录者、本轮识别器和唯一请求编号匹配的结果，随后由地面或浮岛已有的居民流程作答。进程管道超时会结束该进程，下次请求重建。插件不记录语音波形或转写内容，不把玩家语音交给游戏命令系统。
+
+浮岛的交易、旅行、任务仍由本地规则给出菜单，MOSS 合成其中一句较短的提示，完整内容看字幕。配合本分支配套的 QidengSociety 和 QidengVoice 使用时，六名浮岛角色的私人闲聊会分句朗读完整答复。千灯纪线上配置另加 `tts.cast=qiandeng`，使用[本机定制音色](../cloud/speech/README.md)。未设置时使用内置预设。两种回环测试会检测测试环境的 `tts/qiandeng.local.json` 并为临时实例选择对应模式。SVC 只向本轮玩家发送来源实体的语音。网络已发送的帧无法收回。低端 CPU 或多人同时发言可能排队或只收到文字。三镇和百工渡的登记居民也通过同一套主动同意流程接入。居民间的公开信件只显示文字。

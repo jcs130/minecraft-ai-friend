@@ -316,11 +316,8 @@ async function select(rec){
   $('colors').replaceChildren(...ink.map(c=>{const i=document.createElement('i');i.style.backgroundColor='#'+c;return i}));
   $('cmd').textContent=rec.cmd;$('status').textContent='复制指令';
   let tip=guest?'普通客户端选好后，开启同步的朋友也能看到。输入 /ysm off 收起行装。':
-    home==='浮空岛'?'先用 /sky 登岛，再用 /sky warp 选地标。走到身边，右键办理业务，潜行右键私聊。':
-    home==='百工渡'?'用 /workshop go 前往百工渡。等到当班，走到六格内，在居民簿中与本人交谈。':
-    rec.id.startsWith('s')?'进店后右键查看货单，潜行右键打招呼。在四格内打开居民簿，可以聊聊近况。':
-    '走到八格内，打开居民簿说句话。下次见面，用 /folk memory '+rec.name+' 回顾你们的往来。';
-  $('tip').textContent=tip;
+    '走到'+(home==='百工渡'?'六':/^s\d\d$/.test(rec.id)?'四':'八')+'格内，看着对方打字，或说“'+rec.name+'，你好”。双手空着，潜行加交换副手键翻开居民簿。';
+  $('tip').textContent=guest?tip:rec.gender+'声  ·  '+tip;
   const pal=index.get(rec.friend),buddy=$('familiar');
   buddy.hidden=!pal;
   if(pal){
