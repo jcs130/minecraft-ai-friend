@@ -1,5 +1,6 @@
 """Real loopback SVC, opt-in local recognition, model and private entity sound, using a synthetic voice."""
 import base64
+from difflib import SequenceMatcher
 import hashlib
 import os
 from pathlib import Path
@@ -14,6 +15,47 @@ import village as test
 from village import yard, ROOT, _single, _move, _settled, _position
 sys.path.insert(0,str(ROOT / "skyvoice/it"))
 import tea_voice as tea
+
+INTERRUPT="--interrupt" in sys.argv
+if INTERRUPT:
+    sys.argv.remove("--interrupt")
+    if test.LOCAL:
+        raise SystemExit("Use the deterministic long biography without --local-model for --interrupt")
+
+
+class Caption:
+    """Compare the current synthetic response to its own subtitle without keeping the dialogue."""
+    def __init__(self, require=""):
+        self.require = require
+        self.text = ""
+
+    def search(self, frame):
+        if "木槿　" not in frame or self.require not in frame:
+            return False
+        self.text = "".join(re.findall("[一-鿿]", frame.replace("木槿　", "")))
+        return bool(self.text)
+
+    def compare(self, transcribed):
+        actual = "".join(re.findall("[一-鿿]", transcribed))
+        similarity = SequenceMatcher(None, self.text, actual, autojunk=False).ratio()
+        print("synthetic caption and received audio", len(self.text), len(actual), round(similarity, 3),
+              "story marker", bool(re.search("薄荷|船|药|夜航|蓝色|香", self.text)), flush=True)
+        assert similarity >= .55, "recovered audio did not match the actual caption"
+
+
+def transcribe(home, encoded):
+    # Preserve the microphone's six-second limit. Test longer *outgoing* replies in 20 ms frame groups.
+    raw=base64.b64decode(encoded,validate=True)
+    assert len(raw)%1920==0
+    frames=len(raw)//1920
+    batches=(frames+299)//300
+    parts=[]
+    for i in range(batches):
+        start=frames*i//batches
+        end=frames*(i+1)//batches
+        response=tea.offline(home,"asr",base64.b64encode(raw[start*1920:end*1920]))
+        parts.append(base64.b64decode(response,validate=True).decode())
+    return "".join(parts)
 
 
 def run(args, folder, home):
@@ -63,6 +105,22 @@ def run(args, folder, home):
                     p.command("qdvoice on")
                     p.wait("QDVOICE state=READY")
                     yard.send(lab, "qdvoice status", "capture=false")
+                    if INTERRUPT:
+                        # With rules selected this asks for the full multi-phrase biography.
+                        write(b"interrupt")
+                        full=Caption()
+                        test.cmd(p,"talk 木槿 能讲一段你的故事吗",full)
+                        assert len(full.text)>25
+                        assert peer.stdout.readline().strip()==b"PLAYING"
+                        p.command("qdvoice off")
+                        p.wait("state=OPT_OUT")
+                        write(b"revoked")
+                        quiet=peer.stdout.readline().strip()
+                        assert re.fullmatch(rb"QUIET frames=\d+",quiet),quiet
+                        assert peer.wait(10)==0
+                        yard.send(lab,"qdvoice status","active=0 submitted=1 stopped=1 failed=0 .*capture=false .*clauses=1")
+                        print("PASS early opt-out prevented a prefetched second phrase",quiet.decode(),flush=True)
+                        return
                     p.command("qdvoice talk")
                     p.wait("已同意本次居民私聊")
                     p.wait("talk=true")
@@ -73,7 +131,8 @@ def run(args, folder, home):
                     sent = peer.stdout.readline().strip()
                     assert re.fullmatch(rb"SENT frames=\d+", sent)
                     print("PASS", sent.decode(), flush=True)
-                    p.wait("木槿　", 28)
+                    caption = Caption()
+                    p.wait(caption, 28)
                     reply = peer.stdout.readline().strip()
                     assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true", reply), reply
                     print("PASS", reply.decode(), flush=True)
@@ -82,7 +141,8 @@ def run(args, folder, home):
                     print(yard.send(lab, "qdvoice status", "submitted=1 .*failed=0 .*capture=true"), flush=True)
                     write(b"second " + follow)
                     assert re.fullmatch(rb"SENT frames=\d+", peer.stdout.readline().strip())
-                    p.wait(re.compile("(?s)(?=.*木槿)(?=.*蓝色)"), 26)
+                    answer = Caption("蓝色")
+                    p.wait(answer, 26)
                     again = peer.stdout.readline().strip()
                     assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true", again), again
                     second = peer.stdout.readline().strip()
@@ -102,9 +162,12 @@ def run(args, folder, home):
             assert status["private"] == 2 and (not test.LOCAL or status["local"] >= 2)
     finally:
         yard.base.assert_clean(lab)
-    result = base64.b64decode(tea.offline(home, "asr", audio), validate=True).decode()
+    result = transcribe(home, audio)
+    caption.compare(result)
     assert re.search("薄荷|船|药|夜航|蓝色|香", result), "unexpected local ASR after playback"
-    assert "蓝" in base64.b64decode(tea.offline(home, "asr", second), validate=True).decode()
+    confirmed = transcribe(home, second)
+    answer.compare(confirmed)
+    assert "蓝" in confirmed
     print("PASS synthetic ASR, model turn, per-actor local cast, received Mandarin and opt out", flush=True)
 
 

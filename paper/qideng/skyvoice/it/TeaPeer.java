@@ -87,7 +87,7 @@ public final class TeaPeer {
         if(frames>0 && pkt.getSequenceNumber()!=lastSeq+1) throw new IOException("non-contiguous response");
         lastSeq=pkt.getSequenceNumber();
         var pcm=decoder.decode(pkt.getData());
-        if(pcm.length!=960 || ++frames>300) throw new IOException("bad frame count");
+        if(pcm.length!=960 || ++frames>1600) throw new IOException("bad frame count");
         for(short sample:pcm){
             peak=Math.max(peak,Math.abs((int)sample));
             feedback.write(sample&255);
@@ -128,12 +128,32 @@ public final class TeaPeer {
         while(System.nanoTime()<timeout && !input.ready())poll();
         if(!input.ready())throw new IOException("no microphone input");
         String fixture=input.readLine();
+        if("interrupt".equals(fixture)) {
+            timeout=System.nanoTime()+28_000_000_000L;
+            while(frames<10 && System.nanoTime()<timeout) poll();
+            if(frames<10 || complete) throw new IOException("no long utterance to interrupt");
+            System.out.println("PLAYING");
+            System.out.flush();
+            timeout=System.nanoTime()+5_000_000_000L;
+            while(!input.ready() && System.nanoTime()<timeout) poll();
+            if(!input.ready() || !"revoked".equals(input.readLine())) throw new IOException("no revocation");
+            // Allow delivery of already queued packets, then observe for a whole second phrase.
+            timeout=System.nanoTime()+250_000_000L;
+            while(System.nanoTime()<timeout) poll();
+            int before=frames;
+            timeout=System.nanoTime()+5_000_000_000L;
+            while(System.nanoTime()<timeout) poll();
+            if(before!=frames || frames>=100) throw new IOException("audio after revocation");
+            System.out.println("QUIET frames="+frames);
+            System.out.flush();
+            return;
+        }
         speak(fixture);
         for (int part=0;part<2;part++) {
             timeout=System.nanoTime()+35_000_000_000L;
             while(!complete && System.nanoTime()<timeout){
                 poll();
-                if(frames>0 && System.nanoTime()-lastTime>1_500_000_000L)break;
+                if(frames>0 && System.nanoTime()-lastTime>5_000_000_000L)break;
             }
             if(!complete || frames<10 || peak<64) throw new IOException("missing or incomplete audible feedback");
             System.out.println("RECEIVED entity=true frames="+frames+" peak="+peak+" flushed="+complete);

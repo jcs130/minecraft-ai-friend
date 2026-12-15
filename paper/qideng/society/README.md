@@ -13,10 +13,16 @@
 | 介绍街坊 | 在沈穗身边说“请你捎信给江舟，问问鱼行最近的生意吧”。只向同区、已加载、64 格内的居民提出联系。收信人自己回答。两人交流时不转发玩家原话。 |
 | 看工匠协作 | 用 `/workshop go` 到百工渡，在锦书的页面点“去找白绒”。等工单空闲，观察两人走近、交谈、接受或婉拒。羊毛足、双方在桶旁且锦书还缺料时，白绒可以亲自备六团。 |
 | 看镇报 | `/folk news` 只列居民之间实际完成的往来。每对街坊显示最近一件，最多六对。点击名字看小传。没有新往来时会显示空报。 |
-| 看和清除自己的记录 | `/folk memory`，`/folk memory 木槿`，或 `/folk forget` 后确认。清除居民记忆不影响伙伴档案、交易和街坊关系。 |
+| 看和清除自己的记录 | `/folk memory`、`/folk memory 木槿`。`/folk forget 闻潮` 只清除与闻潮的记录，或 `/folk forget` 全部清除。两者都要再次确认。清除居民记忆不影响伙伴档案、交易和街坊关系。 |
 | 语音 | 连上 Simple Voice Chat 并退出语音组，`/qdvoice on` 允许收听。面向居民再 `/qdvoice talk` 开启本机语音识别，`/qdvoice stop` 停止，`/qdvoice off` 关闭。自定义声音沿用千灯纪本机六套音色，34 人按角色复用。 |
 
 请勿把密码、联系方式或私人信息写在命令或对话里。对话框只送给服务器。服务器及其他插件可能有独立日志。不要把离线游戏连接视为保密通道。
+
+## 改口、追问和清除
+
+比如先说“我喜欢蓝色”，再说“我爱吃面包，也喜欢苹果”。下次可分开问“还记得我喜欢什么颜色吗”和“我爱吃什么”。说“我现在喜欢绿色”只更换颜色。“我不喜欢红色”不会抹去绿色。说“我不再喜欢绿色了”会移除这项偏好。
+
+记忆采用[有限词表](src/main/java/city/qideng/society/Taste.java)，按颜色、食物、饮品、植物、天气、活动和其他话题区分。每类保留最近一次明确介绍的内容，一句话同一类别最多三项。未识别的内容不会当成长期偏好。旧版的单条偏好可以直接读取。忘记一位居民时，可先输入 `/folk memory 闻潮` 查看范围，再用该页按钮确认。操作只影响这位居民对你个人的记录。
 
 ## 谁决定行动
 
@@ -24,7 +30,7 @@
 2. [Life](src/main/java/city/qideng/society/Life.java) 只安排有已验证观察者的活动。每轮选人看天气和工作，生成熟人以及一位同区候选街坊。优先补上还没见过或久未见的街坊，点名时只联系指定的人。面谈、镇邮和工坊走动均有距离、忙闲和代次检查。无人区不会为了对话加载区块。
 3. [Brain](src/main/java/city/qideng/society/Brain.java) 为主动计划、开口、接话及玩家私聊分别组装本人的人设、当下事实和本人与对方的经历。模型从这轮允许的动作中选择。每人独立上下文，可以分配独立本机模型名。默认共用本机推理服务的权重。模型不能指定实体、执行命令或直接修改背包。
 4. 主线程执行前再验身份、可见性、距离和工单。走路交还原寻路逻辑，工匠任务优先，店主只在登记店铺内活动。六团白羊毛由工坊库存接口在同一主线程实际扣入、取出和验账。只有成功交接才会增加合作次数。原版交易仍以实际商品窗口为准。
-5. [Diary](src/main/java/city/qideng/society/Diary.java) 使用本机 SQLite。玩家按角色与玩家 UUID 区分，街坊按双方角色 ID 区分。只记次数、合作次数、话题标签、一个明确说出的偏好、最近结果、约定和时间，不持久化语音或对话原文。容量 8192 条，写入合并，双方同一事务，清除需等提交后回执。镇报只读取双方都有的居民记录。
+5. [Diary](src/main/java/city/qideng/society/Diary.java) 使用本机 SQLite。玩家按角色与玩家 UUID 区分，街坊按双方角色 ID 区分。只记次数、合作次数、话题标签、分门别类的明确偏好、最近结果、约定和时间，不持久化语音或对话原文。容量 8192 条，写入合并，双方同一事务，清除需等提交后回执。镇报只读取双方都有的居民记录。
 6. [Faces](src/main/java/city/qideng/society/Faces.java) 仅在协议 777 上把已登记村民的外观送为 Mannequin，保留服务端 Villager、实体 ID、UUID、交易、寻路和声音。只有相应玩家的资源包成功回执才能切换为专属纹理。无须客户端模组。可选衣装使用[原版纹理覆盖](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-9)与[资源包回执](https://docs.papermc.io/adventure/resource-pack/)。居民簿使用 [Paper Dialog](https://docs.papermc.io/paper/dev/dialogs/)，按钮绑定本人和当次窗口，90 秒内限用一次。
 
 ## 本机设置
@@ -39,19 +45,21 @@ ambient-seconds: 35
 visuals: true
 ```
 
-未覆盖的角色使用同一个默认模型名。仅允许本机 `http://127.0.0.1:18110/v1/chat/completions`，禁代理和跳转，无密钥。服务须支持 JSON Schema。单个后台工作线程、队列两个、单次至多 3.9 秒和 16 KiB。拒绝不合约的动作或话语。模型不可用时退回本机规则，单次答复格式失败不会影响其他居民。多人聊天、账号和权限信息不作输入。操作员可用控制台 `folk` 看队列、回退和行动统计，`folk where r01` 查当代位置。自动安排间隔 15 至 300 秒，启动后首轮另有短暂等待。
+未覆盖的角色使用同一个默认模型名。仅允许本机 `http://127.0.0.1:18110/v1/chat/completions`，禁代理和跳转，无密钥。服务须支持 JSON Schema。单个后台工作线程、队列两个、同一决策最多使用 3.9 秒的推理预算，每次响应至多 16 KiB。若格式或记忆核对失败且时间充足，可在原预算内请求一次更短的表述，不重复发起游戏动作。拒绝不合约的动作或话语。模型不可用时退回本机规则，单次答复格式失败不会影响其他居民。多人聊天、账号和权限信息不作输入。操作员可用控制台 `folk` 看队列、回退和行动统计，`folk where r01` 查当代位置。自动安排间隔 15 至 300 秒，启动后首轮另有短暂等待。
 
 ## 独立复验
 
-使用 Python 3.10+、JDK 25、已填好依赖的隔离缓存和独立回环目录。从 `paper/qideng` 运行。只在接受 [Minecraft EULA](https://aka.ms/MinecraftEULA) 后使用带此参数的测试。不要将旧服玩家数据放入缓存。完整测试先编译各模块，随后可单独运行断言。规则版无需模型或音色服务。
+使用 Python 3.10+、JDK 25、已填好依赖的隔离缓存和独立回环目录。从 `paper/qideng` 运行。只在接受 [Minecraft EULA](https://aka.ms/MinecraftEULA) 后使用带此参数的测试。不要将旧服玩家数据放入缓存。跨版本测试只使用仓库内已校验的 qd6 更新包创建合成历史。完整测试先编译各模块，随后可单独运行断言。规则版无需模型或音色服务。
 
 ```powershell
 python -B society/pack.py society/build/gallery.html
 python -B society/it/village.py --cache .lab --accept-eula --rules-only
 python -B society/check.py --cache .lab
 python -B society/it/village.py --cache .lab --accept-eula --local-model
+python -B society/it/memories.py --cache .lab --accept-eula --local-model
 python -B society/it/neighbors.py --cache .lab --accept-eula --local-model
 python -B society/it/speech.py --cache .lab --accept-eula --local-model
+python -B society/it/speech.py --cache .lab --accept-eula --interrupt
 ```
 
 语音测试还需按[语音说明](../skyvoice/README.md)配置 `QIDENG_LOCAL_SPEECH`、授权的千灯纪音色和本机识别模型。协议测试会模拟资源包成功与拒绝两类回执，真机需另验实际渲染、语音空间感和按键。见[本次结果](../reports/QD6.md)。

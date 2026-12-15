@@ -1,17 +1,17 @@
-# 千灯纪 · 栖灯云城 Paper 26.3 · qd6 开发预发布
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd7 开发预发布
 
-相对 [qd5](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd5)，加入 QidengSociety 0.1.0 和 QidengAgents 0.1.0。更新 QidengCommons 0.1.3、QidengFrontier 0.3.1、QidengResidents 0.4.0、QidengWorkshop 0.2.0、QidengVoice 0.5.0 及 QidengSkyVoice 0.2.0。
+相对 [qd6](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd6)，更新 QidengSociety 0.2.0、QidengResidents 0.4.1、QidengVoice 0.5.1 和 QidengAgents 0.1.1。居民保留多类偏好，新增单人清除和分类追问。灯河居民的长回复按短句接续朗读，撤销收听时丢弃未播放部分。托管普通角色可以用自己的材料制作、用指定容器存取、按商人当前报价成交。
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯插件更新包](qideng-paper-26.3-qd6.zip) 内含十二个栖灯插件、MIT 许可、使用说明与 SHA-256 清单。
+- [栖灯插件更新包](qideng-paper-26.3-qd7.zip) 内含十二个栖灯插件、MIT 许可、使用说明与 SHA-256 清单。
 - [灯河百相衣装包](qideng-folk-26.3.zip) 供 34 位居民使用。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
 - [浮岛可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含三个菜单图标和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
 - [外部文件摘要](SHA256SUMS) 用于下载后校验。
 
 ## 玩法
 
-登录后输入 `/folk` 打开[灯河百相](../../society/README.md)。走近居民输入 `/folk near`，在原版对话框里发问。用 `/folk news` 看街坊往来，`/folk memory` 看自己的记录，`/folk forget` 二次确认后清除。商人仍可普通右键交易。`/partner` 进入[个人伙伴](../../agents/README.md)菜单，启用跟随、照护和语音分别由本人选择。
+登录后输入 `/folk` 打开[灯河百相](../../society/README.md)。走近居民输入 `/folk near`，在原版对话框里发问。用 `/folk news` 看街坊往来，`/folk memory` 看自己的记录，`/folk forget 闻潮` 二次确认后只清除这一位的记录，`/folk forget` 清除全部。商人仍可普通右键交易。`/partner` 进入[个人伙伴](../../agents/README.md)菜单，启用跟随、照护和语音分别由本人选择。
 
 用 `/workshop go` 到[百工渡](../../workshop/README.md)。潜行右键七位工匠，右键木桶查看公仓。等队员收到装备和药箭，到铜钟旁用 `/workshop drill`。
 
@@ -24,4 +24,4 @@
 3. 检查 `FOLK ready=true cast=34` 和 `Agent services ready`。镇民活动与商人登记依赖已配置的 Residents 与 Frontier。发行包采用本地规则。只在已备好本机模型的实例按[接入说明](../../society/README.md)设置 `local-model: true`。默认不绑定任何托管账号。控制器源码、[可选 Cortico World](../../agents/CORTICO.md)及 SDK 单独管理。
 4. 外部依赖沿用 AuthMe 6.0.1、LuckPerms 5.5.95、HuskHomes 4.11.2、GSit 3.9.0、BetonQuest 3.3.0、PacketEvents 2.15.1 与 Simple Voice Chat 2.6.25。未捆绑 Paper、Minecraft、第三方插件、世界、账号、密钥、语音模型或解释器。不要仅靠本包创建离线公网服。
 
-从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD6.md)。要复建更新包，先构建十二个对应模块，再从 paper/qideng 运行 `python -B cloud/release/bundle.py`，输出到 cloud/build。
+从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD7.md)。要复建更新包，先构建十二个对应模块，再从 paper/qideng 运行 `python -B cloud/release/bundle.py`，输出到 cloud/build。

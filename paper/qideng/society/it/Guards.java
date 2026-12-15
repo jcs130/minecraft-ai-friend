@@ -18,7 +18,18 @@ public final class Guards {
         if(!Guards.class.desiredAssertionStatus()) throw new IllegalStateException("enable assertions");
         var person=new Cast.Person("r01","r01","木槿","药师","云津里","温和","药师的故事","看薄荷","r02","sage",1,2,0,"suli");
         assert likes("我喜欢蓝色，请你讲讲薄荷的故事。").equals("蓝色");
-        assert likes("我喜欢面包和薄荷").equals("面包");
+        assert likes("我喜欢面包和薄荷").equals("面包、薄荷");
+        assert likes("我爱吃面包，朋友也喜欢苹果").equals("面包");
+        assert likes("我喜欢蓝色。也喜欢红色").equals("蓝色");
+        String old="蓝色";
+        var several=Taste.update(old,likes("我爱吃面包，也喜欢苹果"),"");
+        assert several.equals("蓝色、面包、苹果");
+        assert Taste.requested("还记得我喜欢什么颜色吗",several).equals(old);
+        assert Taste.requested("平时我爱吃什么",several).equals("面包、苹果");
+        assert Taste.requested("你记得我爱喝什么吗",several).isEmpty();
+        assert Taste.update(several,likes("我现在喜欢绿色"),"").equals("绿色、面包、苹果");
+        assert Taste.update(several,"",Taste.stated("我不喜欢红色",false)).equals(several);
+        assert Taste.update(several,"",Taste.stated("我不再喜欢蓝色了",false)).equals("面包、苹果");
         for(String x:List.of("我不喜欢红色","你还记得我喜欢蓝色吗","猜猜我喜欢什么","我喜欢什么颜色"))
             assert likes(x).isEmpty():x;
         for(String x:List.of("","/me","@someone","https://example.org","密码","1".repeat(8),"a\nb","§c","木".repeat(81)))
@@ -50,6 +61,11 @@ public final class Guards {
                     right,db.get("sheep","a:flag").note("羊毛","","为锦书备了六团白羊毛",true,"织旗"),
                     guest,bond,second,bond));
             }
+            var otherActor=new Key("r02",guest.peer());
+            db.record(Map.of(otherActor,bond));
+            assert db.forget(guest.peer(),guest.actor()).get(15,TimeUnit.SECONDS);
+            assert db.get("r02",guest.peer()).equals(bond);
+            assert db.get("r01",guest.peer()).equals(Bond.FIRST);
             assert db.forget(guest.peer()).get(15,TimeUnit.SECONDS);
             assert db.size()==3 && db.state().equals("ok");
         }

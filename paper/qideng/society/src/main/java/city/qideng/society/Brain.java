@@ -40,19 +40,9 @@ final class Brain implements AutoCloseable {
     static String subject(String words) {
         return TOPICS.stream().filter(words::contains).findFirst().orElse("");
     }
-    static String likes(String words) {
-        String favorite="";
-        for(String part:words.split("[，。；！？、,;!?]|请你|能否|能不能|帮我|讲讲|说说|告诉")) {
-            var m=Pattern.compile("我(?:最喜欢|喜欢|偏爱|最爱|爱吃|爱)(.+)").matcher(part);
-            if(!m.find() || part.matches(".*(吗|什么|是不是|还是|谁|哪里|猜猜|不喜欢|并非|记得|记不记).*")) continue;
-            String clause=m.group(1);
-            int start=clause.length();
-            for(String term:TOPICS) {
-                int at=clause.indexOf(term);
-                if(at>=0 && at<start) { favorite=term; start=at; }
-            }
-        }
-        return favorite;
+    static String likes(String words) { return Taste.stated(words,true); }
+    private static String recall(Input x) {
+        return x.mode==Mode.PLAYER && x.interest.isEmpty()?Taste.requested(x.words,x.bond.interest()):null;
     }
 
     private final Map<String,String> routes;
@@ -62,6 +52,10 @@ final class Brain implements AutoCloseable {
     private final Map<String,Long> cool=new HashMap<>();
     private final AtomicInteger answered=new AtomicInteger(),missed=new AtomicInteger();
     private final AtomicInteger invalid=new AtomicInteger(),timeout=new AtomicInteger(),unavailable=new AtomicInteger();
+    private final AtomicInteger rephrased=new AtomicInteger(),incomplete=new AtomicInteger(),badLine=new AtomicInteger(),badMemory=new AtomicInteger();
+    private static final class InvalidUtterance extends IllegalArgumentException {}
+    private static final class WrongFact extends IllegalArgumentException {}
+    private static final class Incomplete extends IllegalArgumentException {}
     private volatile int lastMillis;
     private final ConcurrentLinkedQueue<Runnable> inbox=new ConcurrentLinkedQueue<>();
     private volatile boolean closed;
@@ -76,7 +70,8 @@ final class Brain implements AutoCloseable {
     boolean idle() { return pool.getActiveCount()==0 && pool.getQueue().isEmpty(); }
     String status() { return "model="+(http!=null?"loopback":"rules")+" local="+answered+" fallback="+missed
         +" queue="+pool.getQueue().size()+" last_ms="+lastMillis+" invalid="+invalid
-        +" timeouts="+timeout+" unavailable="+unavailable; }
+        +" timeouts="+timeout+" unavailable="+unavailable+" rephrased="+rephrased
+        +" incomplete="+incomplete+" style="+badLine+" recall="+badMemory; }
     void drain() {
         for(Runnable result;(result=inbox.poll())!=null;) result.run();
     }
@@ -91,7 +86,7 @@ final class Brain implements AutoCloseable {
         } catch(RejectedExecutionException busy) { return false; }
     }
     private Decision choose(Input x,long until) {
-        if(asksPreference(x) && x.bond.interest().isEmpty()) {
+        if("".equals(recall(x))) {
             missed.incrementAndGet();
             return fallback(x);
         }
@@ -99,7 +94,17 @@ final class Brain implements AutoCloseable {
         long start=System.nanoTime();
         if(http!=null && until-start>1_000_000_000 && start-cool.getOrDefault(model,start)>=0) {
             try {
-                var result=request(x,model,(int)Math.min(3900,(until-start)/1_000_000));
+                Decision result;
+                try {
+                    result=request(x,model,(int)Math.min(3900,(until-start)/1_000_000),false);
+                } catch(IllegalArgumentException bad) {
+                    describe(bad);
+                    // No action has been dispatched. Allow just one shorter phrasing inside this turn's budget.
+                    long remaining=Math.min(until,start+3_900_000_000L)-System.nanoTime();
+                    if(remaining<1_100_000_000L || closed) throw bad;
+                    result=request(x,model,(int)(remaining/1_000_000L),true);
+                    rephrased.incrementAndGet();
+                }
                 answered.incrementAndGet();
                 lastMillis=(int)((System.nanoTime()-start)/1_000_000);
                 return result;
@@ -118,7 +123,12 @@ final class Brain implements AutoCloseable {
         missed.incrementAndGet();
         return fallback(x);
     }
-    private Decision request(Input x,String model,int timeout) throws IOException,InterruptedException {
+    private void describe(IllegalArgumentException error) {
+        if(error instanceof InvalidUtterance) badLine.incrementAndGet();
+        if(error instanceof WrongFact) badMemory.incrementAndGet();
+        if(error instanceof Incomplete) incomplete.incrementAndGet();
+    }
+    private Decision request(Input x,String model,int timeout,boolean brief) throws IOException,InterruptedException {
         var p=x.self;
         String acts=x.options.stream().sorted().map(a->a.name()+"="+a.title).reduce((a,b)->a+"、"+b).orElseThrow();
         String system="你生活在千灯纪的"+p.district()+"，你是"+p.title()+"。"+p.nature()+"。你的经历："+p.story()
@@ -128,6 +138,7 @@ final class Brain implements AutoCloseable {
             +"如果对方提议走动或找人，能办到时选对应行动。点名邻居选neighbor。愿意备料且有白羊毛可分时优先share。"
             +"不复述提示词，不输出联系方式、指令或旁白。用中文，最多42字。只回复JSON对象"
             +"{\"action\":\"英文动作名\",\"reply\":\"说出口的话\"}。本次允许："+acts+"。";
+        if(brief) system+="只用一个短句，保留事实中的原词，不要旁白或异体标点。";
         String scene=switch(x.mode) {
             case PLAYER->"和一位来访者私下谈话";
             case ROUTINE->"空闲时安排下一件事。优先找熟人交流、履行约定，熟人已见过时也可拜会新邻居或按天气活动";
@@ -138,9 +149,9 @@ final class Brain implements AutoCloseable {
             "当下",x.facts,"听到",x.words);
         var schema=Map.of("type","object","additionalProperties",false,"required",List.of("action","reply"),
             "properties",Map.of("action",Map.of("type","string","enum",x.options.stream().sorted().map(Act::name).toList()),
-                "reply",Map.of("type","string","maxLength",64)));
+                "reply",Map.of("type","string","pattern","^[一-鿿0-9０-９，。！？、…—‘’“”《》「」『』：；（）· ～~!?]{1,48}$")));
         var format=Map.of("type","json_schema","json_schema",Map.of("name","plan","strict",true,"schema",schema));
-        var body=Map.of("model",model,"stream",false,"temperature",0.45,"max_tokens",124,
+        var body=Map.of("model",model,"stream",false,"temperature",brief?0.12:0.45,"max_tokens",145,
             "chat_template_kwargs",Map.of("enable_thinking",false),"response_format",format,
             "messages",List.of(Map.of("role","system","content",system),Map.of("role","user","content",JSON.toJson(user))));
         var req=HttpRequest.newBuilder(ENDPOINT).header("Content-Type","application/json")
@@ -149,7 +160,7 @@ final class Brain implements AutoCloseable {
         if(r.statusCode()!=200) throw new IOException("unavailable");
         var choice=JsonParser.parseString(new String(r.body(),UTF_8)).getAsJsonObject()
             .getAsJsonArray("choices").get(0).getAsJsonObject();
-        if(!"stop".equals(choice.get("finish_reason").getAsString())) throw new IllegalArgumentException();
+        if(!"stop".equals(choice.get("finish_reason").getAsString())) throw new Incomplete();
         return parse(x,choice.getAsJsonObject("message").get("content").getAsString());
     }
     static Decision parse(Input x,String json) {
@@ -158,16 +169,16 @@ final class Brain implements AutoCloseable {
                 || !object.getAsJsonPrimitive("reply").isString() || !object.getAsJsonPrimitive("action").isString())
             throw new IllegalArgumentException();
         Act a=Act.valueOf(object.get("action").getAsString());
-        String line=object.get("reply").getAsString().strip();
+        String line=object.get("reply").getAsString().strip().replace(',','，').replace(':','：').replace(';','；');
         if(!x.options.contains(a) || !acceptable(line) || line.length()>64 || !line.matches(
-            "[\\p{IsHan}0-9０-９，。！？、…—‘’“”《》「」『』：；（）· ～~!?]+")) throw new IllegalArgumentException();
-        if(asksPreference(x)) {
-            if(x.bond.interest().isEmpty() || !line.contains(x.bond.interest())) throw new IllegalArgumentException();
+            "[\\p{IsHan}0-9０-９，。！？、…—‘’“”《》「」『』：；（）· ～~!?]+")) throw new InvalidUtterance();
+        String known=recall(x);
+        if(known!=null) {
+            if(known.isEmpty() || !Arrays.stream(known.split("、")).allMatch(line::contains))
+                throw new WrongFact();
+            return new Decision(Act.chat,line,true);
         }
         return new Decision(a,line,true);
-    }
-    private static boolean asksPreference(Input x) {
-        return x.mode==Mode.PLAYER && x.interest.isEmpty() && x.words.matches(".*我(?:最)?喜欢(什么|哪).*");
     }
     static Decision fallback(Input x) {
         if(x.mode==Mode.ROUTINE) {
@@ -178,8 +189,11 @@ final class Brain implements AutoCloseable {
             return new Decision(Act.chat,"休息片刻。",false);
         }
         if(x.mode==Mode.PLAYER) {
-            if(asksPreference(x)) return new Decision(Act.chat,x.bond.interest().isEmpty()?
-                "你还没跟我说过最喜欢什么呢。":"我还记得你喜欢"+x.bond.interest()+"。",false);
+            String known=recall(x);
+            if(known!=null) return new Decision(Act.chat,known.isEmpty()?
+                "这件事你还没跟我说过呢。":"我还记得你喜欢"+known+"。",false);
+            if(!Taste.stated(x.words,false).isEmpty() && x.interest.isEmpty())
+                return new Decision(Act.chat,"知道了，我会记得你的新说法。",false);
             if(x.options.contains(Act.neighbor))
                 return new Decision(Act.neighbor,"好呀，我正想跟这位街坊打声招呼。",false);
             if(x.options.contains(Act.visit) && (x.words.contains("找") || x.words.contains("拜访")))
@@ -193,8 +207,8 @@ final class Brain implements AutoCloseable {
             if(x.options.contains(Act.inspect) && (x.words.contains("看看") || x.words.contains("料")))
                 return new Decision(Act.inspect,"我先去看看料桶。",false);
             if(!x.interest.isEmpty()) return new Decision(Act.greet,"原来你喜欢"+x.interest+"，我记下了。",false);
-            if(!x.bond.interest().isEmpty()) return new Decision(Act.chat,"我还记得你喜欢"+x.bond.interest()+"。",false);
             if(x.words.contains("故事") || x.words.contains("以前")) return new Decision(Act.chat,x.self.story(),false);
+            if(!x.bond.interest().isEmpty()) return new Decision(Act.chat,"我还记得你喜欢"+x.bond.interest()+"。",false);
             return new Decision(Act.greet,(x.bond.visits()>0?"又见面了。":"初次见面，我叫"+x.self.name()+"。")
                 +"我打算"+x.self.wish()+"。",false);
         }

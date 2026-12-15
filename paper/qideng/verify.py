@@ -52,7 +52,7 @@ def verify_archives():
 def verify_bundle():
     verify_archives()
     docs = [ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
-            ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md",
+            ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md", ROOT / "reports/QD7.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

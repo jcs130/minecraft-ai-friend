@@ -92,7 +92,13 @@ final class Almanac implements Listener {
         String action=args.length>0?args[0]:"list";
         switch(action) {
             case "pack" -> pack(p,args.length>1 && "off".equalsIgnoreCase(args[1]));
-            case "forget" -> confirm(p);
+            case "forget" -> {
+                var person=args.length>1?find(args[1]):null;
+                if(args.length>2 || args.length==2 && person==null) {
+                    p.sendMessage("请指定一位居民，例如 /folk forget 木槿。"); return;
+                }
+                confirm(p,person);
+            }
             case "list" -> directory(p,"云津里");
             case "news" -> gazette(p);
             case "near" -> {
@@ -194,6 +200,7 @@ final class Almanac implements Listener {
                 +"/qdvoice talk 开启本机私聊，/qdvoice stop 停止。输入和转写只在本机处理。"));
         } else detail+="\n走到对方身边，输入 /folk near 开始聊天。";
         if(friend!=null) menu.add("认识"+friend.name(),(u,w)->page(u,friend));
+        if(memory.visits()>0) menu.add("清除与"+x.name()+"的记录",(u,w)->confirm(u,x));
         menu.add("返回名录",(u,w)->directory(u,x.distant()?"云津里":x.district()));
         menu.add("合卷",(u,w)->{});
         menu.show(p,x.title(),detail,near);
@@ -213,22 +220,32 @@ final class Almanac implements Listener {
             count++;
         }
         if(count==0) p.sendMessage("这里还没有交往记录。");
-        p.sendMessage(Component.text("「清除所有居民对我的交往记录」",GRAY).clickEvent(ClickEvent.runCommand("/folk forget")));
+        String which=selected==null?"所有居民":selected.name();
+        p.sendMessage(Component.text("「清除"+which+"对我的交往记录」",GRAY)
+            .clickEvent(ClickEvent.runCommand("/folk forget"+(selected==null?"":" "+selected.id()))));
     }
-    private void confirm(Player p) {
+    private void confirm(Player p,Person only) {
         var menu=new Page(p);
         menu.add("保留记录",(u,w)->{});
         menu.add("确认清除",(u,w)->{
             var id=u.getUniqueId();
-            plugin.life.cancel(id,false);
-            plugin.residents.forgetVisitor(u);
-            plugin.diary.forget(Life.key(u)).thenAccept(ok->{
+            String role=only==null?null:only.id();
+            plugin.life.forget(id,role);
+            if(only==null) plugin.residents.forgetVisitor(u);
+            else {
+                var a=plugin.actors.get(role);
+                if(only.walker()) plugin.residents.forgetVisitor(u,role);
+                if(only.shop() && a!=null) plugin.residents.forgetVisitor(u,plugin.residents.characterId(a.uuid()));
+            }
+            String name=only==null?"居民":only.name();
+            plugin.diary.forget(Life.key(u),role).thenAccept(ok->{
                 if(plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin,()->{
-                    if(plugin.ready(u)) u.sendMessage(ok?"已清除居民对你的交往记录。":"保存失败，请稍后再次清除。");
+                    if(plugin.ready(u)) u.sendMessage(ok?"已清除"+name+"对你的交往记录。":"保存失败，请稍后再次清除。");
                 });
             });
         });
-        menu.show(p,"清除居民记忆","删除三镇、各地商铺和工坊与你的所有交往记录，无法撤销。"
+        String scope=only==null?"三镇、各地商铺和工坊":only.title();
+        menu.show(p,"清除居民记忆","删除"+scope+"与你的所有交往记录，无法撤销。"
             +"其他玩家、伙伴、交易和居民彼此的经历都会保留。",false);
     }
 }

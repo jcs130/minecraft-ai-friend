@@ -55,6 +55,10 @@ final class Life {
         if(active!=null && (!voiceOnly || active.voice)) privateTalk.remove(id);
         if(!voiceOnly) throttle.remove(id);
     }
+    void forget(UUID id,String only) {
+        var active=privateTalk.get(id);
+        if(active!=null && (only==null || only.equals(active.actor.id()))) privateTalk.remove(id);
+    }
     private boolean accept(Player p,Actor a) {
         if(!city.near(p,a)) { p.sendMessage("请走近这位居民，面向对方，等交易结束再聊。"); return false; }
         UUID id=p.getUniqueId();
@@ -192,8 +196,12 @@ final class Life {
             p.sendMessage("请用一句简短的话，别填账号、密码、链接或联系方式。"); return;
         }
         var contacts=contacts(a,words);
-        var request=new Input(a.person(),Mode.PLAYER,"旅人",friendName(a),optionsScene(a,contacts),words,
-            city.diary.get(a.id(),key(p)),likes(words),subject(words),choices(a,contacts));
+        var memory=city.diary.get(a.id(),key(p));
+        var recalled=Taste.requested(words,memory.interest());
+        String facts=optionsScene(a,contacts);
+        if(recalled!=null && !recalled.isEmpty()) facts+="。这次问到的喜好是"+recalled+"，按原词回答。";
+        var request=new Input(a.person(),Mode.PLAYER,"旅人",friendName(a),facts,words,
+            memory,likes(words),subject(words),recalled==null?choices(a,contacts):Set.of(chat));
         var turn=new Turn(p,a,voice,now()+7200);
         privateTalk.put(p.getUniqueId(),turn);
         if(!city.brain.submit(request,decision->answer(turn,contacts,request,decision))) {
@@ -215,7 +223,7 @@ final class Life {
         String topic=request.subject().isEmpty()?subject(line):request.subject();
         var memory=city.diary.get(a.id(),key(p));
         city.diary.record(Map.of(new Key(a.id(),key(p)),
-            memory.note(topic,request.interest(),receipt,false,"")));
+            memory.visit(topic,request.interest(),Taste.stated(request.words(),false),receipt)));
         p.sendMessage(Component.text(a.name()+"　",NamedTextColor.GOLD).append(Component.text(line,NamedTextColor.WHITE)));
         if(d.action()!=chat && !receipt.isEmpty()) p.sendActionBar(Component.text(a.name()+" · "+receipt,NamedTextColor.GREEN));
         city.voice.replyFolk(p,v,a.generation(),a.person().voice(),line);

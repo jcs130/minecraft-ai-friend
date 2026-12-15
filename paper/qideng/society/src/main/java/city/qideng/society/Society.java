@@ -220,7 +220,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         var values=new ArrayList<String>();
         if(args.length==1) values.addAll(List.of("near","list","talk","pack","news","memory","forget"));
         if(args.length==2 && args[0].equals("pack")) return List.of("off");
-        if(args.length==1 || Set.of("talk","memory").contains(args[0])) values.addAll(cast.people.keySet());
+        if(args.length==1 || Set.of("talk","memory","forget").contains(args[0])) values.addAll(cast.people.keySet());
         return values.stream().filter(v->v.startsWith(args[args.length-1])).toList();
     }
 }

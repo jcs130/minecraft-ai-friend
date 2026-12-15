@@ -17,11 +17,18 @@ final class Diary implements AutoCloseable {
             if(visits==0) return "初次见面";
             return "见过"+visits+"回"+(favors>0?"，合作"+favors+"次":"")
                 +(topic.isEmpty()?"":"，上回聊到"+topic)+(interest.isEmpty()?"":"，对方喜欢"+interest)
-                +(event.isEmpty()?"":"，上回"+event)+(wish.isEmpty()?"":"，约好再聊"+wish);
+                +(event.isEmpty()?"":"，曾经"+event)+(wish.isEmpty()?"":"，约好再聊"+wish);
         }
         Bond note(String subject,String favorite,String outcome,boolean help,String next) {
             return new Bond(Math.min(visits+1,9999), Math.min(favors+(help?1:0),9999),
                 subject.isEmpty()?topic:subject,favorite.isEmpty()?interest:favorite,outcome,next,System.currentTimeMillis());
+        }
+        Bond visit(String subject,String added,String removed,String outcome) {
+            String liked=Taste.update(interest,added,removed);
+            // Acknowledging a follow-up must not erase a walk or an introduction.
+            String last=outcome.isEmpty() || outcome.equals("聊聊") || outcome.equals("招手")?event:outcome;
+            return new Bond(Math.min(visits+1,9999),favors,subject.isEmpty()?topic:subject,liked,last,wish,
+                System.currentTimeMillis());
         }
     }
     private static final int LIMIT=8192;
@@ -96,9 +103,10 @@ final class Diary implements AutoCloseable {
         }
         flush();
     }
-    synchronized CompletableFuture<Boolean> forget(String peer) {
+    CompletableFuture<Boolean> forget(String peer) { return forget(peer,null); }
+    synchronized CompletableFuture<Boolean> forget(String peer,String only) {
         rows.keySet().removeIf(k->{
-            if(!k.peer.equals(peer)) return false;
+            if(!k.peer.equals(peer) || only!=null && !only.equals(k.actor)) return false;
             dirty.put(k,null);
             return true;
         });

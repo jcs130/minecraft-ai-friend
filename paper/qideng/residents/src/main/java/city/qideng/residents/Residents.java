@@ -63,6 +63,16 @@ public final class Residents extends JavaPlugin implements Listener {
         if (shops != null) shops.forget(peer);
     }
 
+    /** Forget a single public identity's acquaintance without erasing the visitor's other contacts. */
+    public void forgetVisitor(Player p,String character) {
+        if (!Bukkit.isPrimaryThread() || !Session.ready(p) || roster == null || character == null) return;
+        var r=find(character);
+        if (r == null) return;
+        UUID peer=p.getUniqueId();
+        if (r.pending != null && r.pending.peer().equals(peer)) r.pending=null;
+        r.memory.forget(peer);
+    }
+
     public String registerShop(Villager body) {
         if (!Bukkit.isPrimaryThread() || shops == null || trial != null || body == null
                 || !isEnabled() || !body.isValid()) return null;

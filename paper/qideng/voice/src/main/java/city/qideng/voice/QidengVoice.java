@@ -34,7 +34,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
     private Thread serverThread;
     private Audio audio;
     private boolean replies;
-    private long submitted, stopped, failed;
+    private long submitted, stopped, failed, clauses;
     private long firstFrameMs = -1;
 
     @Override public void onEnable() {
@@ -112,7 +112,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         if (!(sender instanceof Player p)) {
             sender.sendMessage("QDVOICE ready=" + ready() + " residents=" + replies + " active=" + turns.size()
                     + " submitted=" + submitted + " stopped=" + stopped + " failed=" + failed
-                    + " last_first_frame_ms=" + firstFrameMs + " capture=" + !talks.isEmpty() + " text=true");
+                    + " last_first_frame_ms=" + firstFrameMs + " capture=" + !talks.isEmpty() + " text=true clauses="+clauses);
             return true;
         }
         var id = p.getUniqueId();
@@ -324,20 +324,25 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         };
         if(current.getAsLong()!=generation) return false;
         var synth=cast.select(role);
-        return synth!=null && play(p,speaker,generation,current,line,synth,12_000);
+        return synth!=null && play(p,speaker,generation,current,Phrases.split(line),synth,12_000);
     }
 
     private boolean play(Player p, LivingEntity body, long generation, LongSupplier liveGeneration,
                          String line, SpeechSynthesizer synth, int synthesisLimitMs) {
+        return play(p,body,generation,liveGeneration,List.of(line),synth,synthesisLimitMs);
+    }
+
+    private boolean play(Player p, LivingEntity body, long generation, LongSupplier liveGeneration,
+                         List<String> lines, SpeechSynthesizer synth, int synthesisLimitMs) {
         var id = p.getUniqueId();
         stop(id);
         if (!ready() || turns.size() >= 12 || generation != liveGeneration.getAsLong()) return false;
         var ticket = gate.begin(id, body.getUniqueId(), generation, connection(id), distance(p, body));
         if (ticket == null) return false;
         try {
-            var turn = new Turn(p, body, ticket, liveGeneration, synthesisLimitMs);
+            var turn = new Turn(p, body, ticket, liveGeneration, synthesisLimitMs, lines, synth);
             turn.channel = audio.open(body, id, turn::authorized);
-            turn.work = audio.encode(synth, line);
+            turn.work = audio.encode(synth, lines.getFirst());
             turns.put(id, turn);
             return true;
         } catch (RuntimeException | LinkageError e) {
@@ -386,6 +391,10 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         final VoiceGate.Ticket ticket;
         final LongSupplier generation;
         final int synthesisLimitMs;
+        final List<String> lines;
+        final SpeechSynthesizer synth;
+        int clause;
+        long queued;
         final long start = System.nanoTime();
         Audio.Channel channel;
         Future<byte[][]> work;
@@ -394,12 +403,15 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         boolean halfTick;
         long playbackStart;
 
-        Turn(Player listener, LivingEntity body, VoiceGate.Ticket ticket, LongSupplier generation, int synthesisLimitMs) {
+        Turn(Player listener, LivingEntity body, VoiceGate.Ticket ticket, LongSupplier generation, int synthesisLimitMs,
+             List<String> lines, SpeechSynthesizer synth) {
             this.listener = listener;
             this.body = body;
             this.ticket = ticket;
             this.generation = generation;
             this.synthesisLimitMs = synthesisLimitMs;
+            this.lines=lines;
+            this.synth=synth;
         }
 
         boolean authorized() {
@@ -411,12 +423,17 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
         boolean advance() throws Exception {
             long elapsed = (System.nanoTime() - start) / 1_000_000;
-            if (!authorized()) return false;
+            if (!authorized() || elapsed > 40000) return false;
             if (frames == null) {
-                if (elapsed > synthesisLimitMs) { failed++; return false; }
+                if (elapsed - queued > synthesisLimitMs) { failed++; return false; }
                 if (!work.isDone()) return true;
                 frames = work.get();
                 playbackStart = elapsed;
+                // Start at most one next phrase. Revocation cancels even prefetched audio.
+                if(clause+1<lines.size()) {
+                    queued=elapsed;
+                    work=audio.encode(synth,lines.get(clause+1));
+                }
             }
             if (elapsed - playbackStart > 7_000) return false;
             // 50 frames/second at 20 TPS. SVC's channel accesses Bukkit entities on send.
@@ -425,11 +442,19 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 if (!gate.current(ticket)) return false;
                 channel.send(frames[index]);
                 if (index++ == 0) {
-                    submitted++;
-                    firstFrameMs = elapsed;
+                    clauses++;
+                    if(clause==0) {
+                        submitted++;
+                        firstFrameMs = elapsed;
+                    }
                 }
             }
             if (index < frames.length) return true;
+            if(++clause<lines.size()) {
+                index=0;
+                frames=null;
+                return true;
+            }
             channel.flush();
             return false;
         }
