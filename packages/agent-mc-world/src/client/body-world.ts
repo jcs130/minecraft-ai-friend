@@ -44,6 +44,37 @@ function inventoryCounts(raw: unknown): Record<string, number> | null {
   return Object.fromEntries(counts);
 }
 
+const freshPeerFrame = (at: number, now = Date.now()) =>
+  Number.isSafeInteger(at) && at <= now && now - at <= 3500;
+
+function nativePeers(id: BodyIdentity, sample: BodySnapshot): WorldRequestFacts['socialPeers'] {
+  const frame = sample.socialPeers, p = sample.position, { world } = id;
+  const known = (value: unknown) => typeof value === 'string' && !!value && value === value.trim() && value !== '*';
+  if (!frame || sample.lifeState !== 'alive' || !p || ![p.x, p.y, p.z].every(Number.isFinite)
+    || !known(frame.bodyId) || !known(frame.generation) || !known(frame.serverId) || !known(frame.worldKey)
+    || frame.bodyKind !== id.kind || frame.bodyId !== id.bodyId || frame.generation !== id.generation
+    || frame.serverId !== world.serverId || frame.worldKey !== world.worldKey
+    || (frame.worldId ?? null) !== (world.uuid ?? null) || (frame.instanceId ?? null) !== (world.instanceId ?? null)
+    || frame.sampledAtMs !== Date.parse(sample.sampledAt) || !freshPeerFrame(frame.sampledAtMs)
+    || !Array.isArray(frame.players)) return;
+  // Keep no reference to driver-owned rows. Ambiguous duplicate accounts
+  // must not be disambiguated by picking the nearer or more visible row.
+  const self = [id.name, id.bodyId, id.scope.account].map(value => value?.toLowerCase());
+  const seen = new Set<string>();
+  const players = [];
+  for (const row of frame.players) {
+    if (typeof row?.account !== 'string' || !/^[.*]?[\p{L}\p{N}_.-]{1,32}$/u.test(row.account)) continue;
+    const key = row.account.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const pos = row.position;
+    if (self.includes(key) || row.kind !== 'player' || row.verified !== true || row.visible !== true
+      || !Array.isArray(pos) || pos.length !== 3 || ![pos[0], pos[1], pos[2]].every(Number.isFinite)) continue;
+    players.push({ account: row.account, position: [pos[0], pos[1], pos[2]] as const });
+  }
+  if (players.length) return { worldKey: frame.worldKey, sampledAtMs: frame.sampledAtMs, players };
+}
+
 function sampledFacts(id: BodyIdentity, sample: BodySnapshot): WorldRequestFacts {
   const { sampledAt: at, dimension, position, health, food, lifeState } = sample;
   const observation = operationObservation({ at, dimension, position, health, food, inventory: inventoryCounts(sample.inventory) });
@@ -52,7 +83,9 @@ function sampledFacts(id: BodyIdentity, sample: BodySnapshot): WorldRequestFacts
   // diff the body part by value, so re-sampling alone must not change it.
   const { at: observedAt, ...state } = observation;
   const body = { ...state, lifeState, maxHealth: sample.maxHealth, entities: sample.entities, text: sample.text };
+  const socialPeers = nativePeers(id, sample);
   return { text: JSON.stringify({ at: observedAt, ...body }), snapshotTypes: ['minecraft.snapshot'],
+    ...(socialPeers && { socialPeers }),
     parts: [{ key: 'body', text: JSON.stringify(body) }],
     decisionBoundary: JSON.stringify([fence(id), executionPrefix(id), dimension, lifeState]),
     experience: { scope: { ...id.scope }, observation: lifeState === 'alive' ? observation : null } };
@@ -174,7 +207,11 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
       }
     }
     const sampledAtMs = activity.performanceActivity?.observedAt ?? activity.decisionStability?.sampledAtMs;
+    // Neither an idle heartbeat nor repeated reads can renew visual evidence.
+    if (facts?.socialPeers && (adapter.lifecycle() !== 'ready' || !freshPeerFrame(facts.socialPeers.sampledAtMs)))
+      delete facts.socialPeers;
     return { ...(facts ?? { text: '', snapshotTypes: [], experience: { scope: localScope(id), observation: null } }),
+      ...(facts?.socialPeers && { socialPeers: structuredClone(facts.socialPeers) }),
       ...(sampledAtMs && (intention || activity.performanceActivity?.mode === 'idle') ? {
         idleWork: { sampledAtMs, ...(intention ? { intention } : {}),
           ...(activity.performanceActivity?.mode === 'idle' ? { bodyReady: true as const } : {}) },
@@ -266,7 +303,12 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
           || !hearing.claimNative(m.senderUuid, m.utteranceId)) return;
     }
     if (event.kind === 'dimension' || event.kind === 'respawn' || event.kind === 'connection'
-        || event.kind === 'lifecycle') { hearing?.invalidate(); vision?.invalidate(); }
+        || event.kind === 'lifecycle') {
+      ++sampleEpoch;
+      facts = null;
+      hearing?.invalidate();
+      vision?.invalidate();
+    }
     const target = host;
     const kind = event.kind === 'whisper' ? 'chat' : event.kind;
     const archived = event.data?.archiveOnly === true

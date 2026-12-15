@@ -92,7 +92,10 @@ function toolOutcomeOverIpc(out: string | ToolOutcome): string | IpcToolOutcome 
 const selectedBlobs = new AsyncLocalStorage<ReadonlyMap<string, {bytes: Uint8Array; mime: string}>>();
 const host: WorldHost = {
   pushEvent: (e, opts) => hostRpc({ kind: 'push', evt: { ...e, blobs: encodeBlobs(e.blobs) }, opts,
-    ...(e.execution?.terminal ? { requestFacts: sampleRequestFacts() } : {}),
+    // An addressed text turn may wake the host before the next periodic status.
+    ...(e.execution?.terminal || ((e.type === 'minecraft.chat' || e.type === 'minecraft.chat.intent')
+      && opts?.deliver !== false && e.meta?.replyEligibility === 'eligible'
+      && (e.meta.channel === 'public' || e.meta.channel === 'nearby')) ? { requestFacts: sampleRequestFacts() } : {}),
   }) as Promise<EventEnvelope>,
   pushDeferred: (e, opts) => {
     const renderId = deferredRenders.arm(e.type, e.render);

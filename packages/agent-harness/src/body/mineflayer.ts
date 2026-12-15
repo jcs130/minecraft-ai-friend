@@ -6,13 +6,14 @@
  * `SKILL_STEP_SCHEMA`; events are the client's own `EventEnvelope`s (via `eventObservers`) and keep their lazy facts for memory scoping.
  */
 import { parseSteps, SKILL_NAMES, SKILL_STEP_SCHEMA } from 'agent-mc-world/client';
+import * as sdk from 'agent-mc-world/client';
 import { ArgumentError, BaseBodyAdapter, type BodyAdapterOptions, hasXyz, newRequestId, only, optInt, optStr, str, xyz } from './base.ts';
 import type { ActionReceipt, ActionSupport, ActionVerb, BodyAction, BodyCapabilities, BodyEventKind, BodyIdentity, BodySnapshot,
   NativeActionInfo } from './types.ts';
 import { BODY_PROTOCOL } from './types.ts';
 import { observation } from './observation.ts';
 import { chatIdentity } from './chat.ts';
-import type { OperationObservation } from 'agent-mc-world/client';
+import type { OperationObservation, WorldRequestFacts } from 'agent-mc-world/client';
 
 /** The native execution namespaces have independent counters. */
 export type MineflayerReceipt = ActionReceipt & { executionKind?: string };
@@ -45,6 +46,32 @@ export interface MineflayerAdapterOptions extends BodyAdapterOptions {
 
 type Step = Record<string, unknown> & { skill: string };
 interface Mapping { tool: string; args: Record<string, unknown>; step?: Step }
+
+/** One status() read owns both records. The core timestamps the route first,
+ * then the experience record. Require the exact same pose within one tick
+ * and keep the earlier timestamp. Old SDKs without player evidence abstain. */
+function peerFrame(facts: WorldRequestFacts, id: BodyIdentity, current: OperationObservation, now: number): BodySnapshot['socialPeers'] {
+  const d = facts.decisionStability, route = d?.route, origin = current.position;
+  const { bodyId, generation, world: { serverId, worldKey, uuid: worldId, instanceId } } = id;
+  const at = Date.parse(current.at);
+  if (typeof sdk.visibleCompanions !== 'function' || !d || !route || !Array.isArray(route.entities)
+    || !Number.isSafeInteger(route.generation) || route.generation < 0
+    || !Number.isSafeInteger(facts.world?.revision) || !generation || !worldKey?.trim() || worldKey === '*'
+    || !facts.experience?.scope || !serverId || serverId === 'unknown' || !bodyId
+    || !Array.isArray(d.identity) || d.identity[0] !== serverId
+    || !origin || !d.position || d.position[0] !== origin.x || d.position[1] !== origin.y || d.position[2] !== origin.z
+    || at > now || at < d.sampledAtMs || at - d.sampledAtMs > 50) return;
+  const entities = route.entities.filter(e => e?.playerVerified === true && typeof e.name === 'string'
+    && e.name.toLowerCase() !== id.name?.toLowerCase());
+  if (!entities.length) return;
+  // Do not fall back to TAB membership, formatted player lists or a generic
+  // player-shaped entity. The core verifies UUID and excludes native NPCs.
+  const peers = sdk.visibleCompanions({ world: facts.world, decisionStability: { ...d, route: { ...route, entities } } },
+    entities.map(e => e.name), now);
+  if (!peers.length) return;
+  return { bodyKind: 'mineflayer', bodyId, generation, serverId, worldKey, worldId, instanceId, sampledAtMs: d.sampledAtMs,
+    players: peers.map(({ name, position }) => ({ account: name, position: [...position], kind: 'player', visible: true, verified: true })) };
+}
 
 const SKILL_CONTRACTS = (SKILL_STEP_SCHEMA as { 'x-agent-mc-skill-contracts'?: Record<string, Array<Record<string, unknown>>> })['x-agent-mc-skill-contracts'] ?? {};
 const READ_ONLY_TOOLS = ['observe', 'check', 'bag', 'map', 'scout', 'visual', 'window'];
@@ -94,14 +121,20 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
   private get prefix() { return this.client?.toolPrefix ?? 'mc'; }
 
   identity(): BodyIdentity | null {
-    const facts = (this.lastFacts?.() ?? this.client?.status().facts ?? null) as {
-      world?: { key?: string | null; dimensionType?: string | null; revision?: number; uuid?: string | null; instanceId?: string | null } | null;
-      experience?: { scope?: { realm: string; account: string; agent: string } | null } | null } | null;
+    return this.identityOf((this.client?.status().facts ?? this.lastFacts?.() ?? null) as WorldRequestFacts | null);
+  }
+
+  private identityOf(facts: WorldRequestFacts | null): BodyIdentity {
     const scope = facts?.experience?.scope ?? { realm: this.options.serverId ?? 'unknown', account: `offline:${this.options.username}`, agent: this.options.username.toLowerCase() };
+    // A level revision is connection-local. Both a reconnect into the same
+    // level and a level change in one connection invalidate earlier evidence.
+    const revision = facts?.world?.revision, connection = facts?.decisionStability?.route?.generation;
+    const generation = revision === undefined ? null
+      : Number.isSafeInteger(connection) ? `${connection}:${revision}` : String(revision);
     return { kind: 'mineflayer', bodyId: scope.account, name: this.options.username, ownerId: null,
       world: { serverId: scope.realm, worldKey: facts?.world?.key ?? null, dimension: facts?.world?.dimensionType ?? null,
         uuid: facts?.world?.uuid ?? null, instanceId: facts?.world?.instanceId ?? null },
-      scope, generation: facts?.world?.revision !== undefined ? String(facts.world.revision) : null };
+      scope, generation };
   }
 
   capabilities(): BodyCapabilities {
@@ -112,7 +145,8 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
     const tools: NativeActionInfo[] = NATIVE_TOOLS.map(t => ({ name: `tool:${p}_${t}`, readOnly: READ_ONLY_TOOLS.includes(t),
       description: `agent-mc-world ${p}_${t} tool (raw arguments)` }));
     return { protocol: BODY_PROTOCOL, kind: 'mineflayer', transport: 'agent-mc-world', actions: ACTIONS, nativeActions: [...skills, ...tools],
-      events: EVENTS, snapshot: ['position', 'dimension', 'health', 'food', 'inventory', 'entities', 'lifeState', 'text'],
+      events: EVENTS, snapshot: ['position', 'dimension', 'health', 'food', 'inventory', 'entities', 'lifeState', 'text',
+        ...(typeof sdk.visibleCompanions === 'function' ? ['socialPeers' as const] : [])],
       lifecycle: { spawn: 'connect', reconnect: true, destroy: 'disconnect' }, perception: 'push',
       safety: { antiCheatStop: true, paceLimits: true, nativeGuards: ['mining-limiter (agent-mc-world core/mining-limiter.ts)', 'movement-pace (core/movement-pace.ts)', 'combat rules'] },
       limits: ['Only structured sampled observations are usable as game evidence. Legacy text is display-only.', 'wait/command/recall/stay/sit/cast have no mineflayer mapping (use native skill:* steps).'] };
@@ -239,11 +273,10 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
 
   async snapshot(): Promise<BodySnapshot> {
     const st = this.client?.status();
-    const facts = (st?.facts ?? null) as { parts?: Array<{ key: string; text: string }>; text?: string;
-      performanceActivity?: {mode: string; observedAt: number};
-      world?: { key?: string | null; dimensionType?: string | null }; experience?: { observation?: OperationObservation | null } } | null;
+    const facts = (st?.facts ?? null) as WorldRequestFacts | null;
     const source = facts?.experience?.observation;
-    const { sampledAt, current } = observation(source?.at, this.now(), source ?? {});
+    const now = this.now();
+    const { sampledAt, current } = observation(source?.at, now, source ?? {});
     const part = (k: string) => facts?.parts?.find(x => x.key === k)?.text ?? null;
     const place = part('place'), body = part('body'), life = part('deathLifecycle');
     const pos = place ? /格 \((-?\d+), (-?\d+), (-?\d+)\)/.exec(place) : null;
@@ -254,7 +287,10 @@ export class MineflayerBodyAdapter extends BaseBodyAdapter {
     let lifeState: BodySnapshot['lifeState'] = health === null ? 'unknown' : health > 0 ? 'alive' : 'dead';
     try { const l = life ? JSON.parse(life) as { phase?: string } : null; if (l?.phase && l.phase !== 'alive') lifeState = 'dead'; } catch { /* keep */ }
     const activity = facts?.performanceActivity;
-    return { sampledAt, lifeState,
+    const socialPeers = st?.phase === 'started' && st.connection?.ready && current && facts && lifeState === 'alive'
+      ? peerFrame(facts, this.identityOf(facts), current, now.getTime()) : undefined;
+    return { sampledAt: socialPeers ? new Date(socialPeers.sampledAtMs).toISOString() : sampledAt, lifeState,
+      ...(socialPeers ? { socialPeers } : {}),
       ...(activity && current && Math.abs(Date.parse(sampledAt) - activity.observedAt) <= 1500
         ? { workPending: activity.mode !== 'idle' } : {}),
       position: source ? current?.position ?? null : pos ? { x: Number(pos[1]), y: Number(pos[2]), z: Number(pos[3]) } : null,

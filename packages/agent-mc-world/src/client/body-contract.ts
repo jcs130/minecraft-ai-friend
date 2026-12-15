@@ -83,7 +83,7 @@ export interface BodyCapabilities {
   nativeActions: NativeActionInfo[];
   events: BodyEventKind[];
   /** Snapshot fields this body can actually fill (others stay null). */
-  snapshot: Array<'position' | 'dimension' | 'health' | 'food' | 'inventory' | 'entities' | 'lifeState' | 'text'>;
+  snapshot: Array<'position' | 'dimension' | 'health' | 'food' | 'inventory' | 'entities' | 'lifeState' | 'text' | 'socialPeers'>;
   lifecycle: { spawn: 'connect' | 'attach' | 'summon' | 'bind-existing'; reconnect: boolean; destroy: 'disconnect' | 'release' | 'dismiss' | 'detach' };
   /** How events are produced: pushed by the body, or sampled by the adapter. */
   perception: 'push' | 'poll' | 'push+poll';
@@ -121,8 +121,23 @@ export interface ActionReceipt {
   retryAfterMs?: number;
 }
 
+/** Native, same-frame line-of-sight observations. The adapter must verify a
+ * real player and their account on the server, not a nickname, NPC or speech.
+ * Stamp at capture, never when the host later asks for a snapshot. */
+export interface BodySocialSample {
+  bodyKind: BodyKind; bodyId: string; generation: string;
+  serverId: string; worldKey: string; worldId?: string | null; instanceId?: string | null;
+  sampledAtMs: number;
+  players: readonly {
+    kind: 'player'; verified: true; visible: true; account: string;
+    position: readonly [number, number, number];
+  }[];
+}
+
 export interface BodySnapshot {
   sampledAt: string;
+  /** Optional. Raw entities and event text are never a substitute for this observation. */
+  socialPeers?: BodySocialSample | null;
   /** Omit when the native queue cannot be observed. Unknown does not mean idle. */
   workPending?: boolean;
   lifeState: 'alive' | 'dead' | 'unknown' | 'unloaded';

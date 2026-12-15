@@ -388,6 +388,10 @@ export function compactFacts(facts: { run?: string; observation?: Record<string,
   const out: CompactFacts = {};
   if (!facts) return out;
   if (facts.run) out.run = facts.run;
+  // Keep the original reply binding ahead of potentially large inventory and
+  // terrain. Only use the selected part: delegated workers omit social facts.
+  const social = facts.parts?.find(part => part.key === 'socialRequest' && part.text?.trim());
+  if (social) out.socialRequest = social.text;
   const o = facts.observation;
   if (o) {
     if (typeof o.at === 'string') out.at = o.at;
@@ -399,6 +403,7 @@ export function compactFacts(facts: { run?: string; observation?: Record<string,
     if (o.inventory !== undefined) out.inventory = o.inventory;
   }
   for (const part of facts.parts ?? []) {
+    if (part === social) continue;
     const text = String(part.text ?? '').trim();
     if (!text || text === '{}' || text === '[]' || text === 'null') continue;
     let value: unknown = text;

@@ -147,7 +147,9 @@ export interface BridgeOptions {
   dohResolvers?: string[];
   /** Per-address TCP connect timeout, default 8000 ms. */
   connectTimeoutMs?: number;
-  /** Consecutive failed reconnects before stopping; default MAX_RECONNECT_ATTEMPTS. */
+  /** Only transient disconnects extend beyond the normal retry budget. */
+  reconnectMode?: 'bounded' | 'persistent';
+  /** Consecutive failed reconnects before stopping or entering slow recovery. */
   maxReconnectAttempts?: number;
   keepAliveTimeoutMs?: number;
   viewDistance?: number;
@@ -238,6 +240,27 @@ const TRANSIENT_MAINTENANCE_RE = /MC_AUTH_UNAVAILABLE|Proxy shutting down|Server
 const STRICT_AUTH_RETRY_GRACE_MS = 90_000;
 /** 未完成登录/进服前在等待大厅虚空坠亡时的快速重连宽限。 */
 const LIMBO_DEATH_RECONNECT_MS = 15_000;
+// Authenticate once per connection. A rejection must win over an accompanying socket error.
+const ACCESS_REJECTED = [
+  /白名单|封禁|封号|同名在线|已在线|重复登录|(?:异地|异处|别处|另一|另外|他处|其他|其它).{0,16}(?:登[录入]|上线)/,
+  /密码(?:错误|有误|不正确)|错误的密码|拒绝了本次登录|账号配置|登录配置无效|登录未通过|二次验证|双重验证/,
+  /wrong password|(?:invalid|incorrect)[ _-](?:password|credentials|session)|password (?:is )?(?:wrong|incorrect|invalid)/i,
+  /duplicate[ _-]login|logged in (?:from another|elsewhere)|already (?:logged in|connected|online)|name_taken|white[ _-]?list|\bbanned\b|disconnect\.banned/i,
+  /unverified_username|failed to verify username|MC_AUTH_(?:FAILED|2FA)|\b(?:2fa|mfa)\b|outdated[ _-](?:client|server)/i,
+  /incompatible client|disconnect\.incompatible|^版本:|被服务器断开\(版本\)/i,
+];
+const TRANSIENT_FAILURE = [
+  /^网络:|ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|timed?[ _-]?out|socket[ _-]?closed/i,
+  /(?:connection|server)[ _-]?(?:closed|reset|refused|lost|shutdown|restarting)|keep[ _-]?alive|maintenance|temporarily unavailable|authservers_down|server_full|server is full/i,
+  /维护|服务器关闭|服务器已满|断开连接|未进入世界|滞留超时|登录确认超时|未识别到服务器登录提示/,
+];
+function accessRejected(reason: string): boolean {
+  // The built-in timeout message distinguishes an absent receipt from rejected credentials.
+  const text = reason.replace(/§[0-9a-fk-or]/gi, '').replace('不等于密码错误', '');
+  return ACCESS_REJECTED.some(pattern => pattern.test(text));
+}
+const SLOW_RETRY_CAP_MS = 300_000;
+const STABLE_CONNECTION_MS = 60_000;
 /** Consecutive reconnects after a dropped attempt; further retries need an explicit start. */
 export const MAX_RECONNECT_ATTEMPTS = 5;
 
@@ -439,6 +462,9 @@ export class Bridge {
   protected reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private protocolProbe?: AbortController;
   protected reconnectAttempt = 0;
+  // The public counter resets on activation. Do not reset backoff on a flapping connection.
+  private recoveryFailures = 0;
+  private readySince: number | null = null;
   protected lastError: Error | null = null;
   protected failure: string | null = null;
   /** 每次 connect 递增的连接世代；资源和迟到回调均据此判定归属。 */
@@ -736,6 +762,8 @@ export class Bridge {
     this.liveMovements = null;
     this.digFails.clear();
     this.reconnectAttempt = 0;
+    this.recoveryFailures = 0;
+    this.readySince = null;
     this.refusedStreak = 0;
     this.viewer = null;
     this.lastError = null;
@@ -753,7 +781,7 @@ export class Bridge {
    * 服务器进入 running 时取消退避并立即重连；已连接或正在连接时不操作。
    */
   reconnectNow(reason: string): void {
-    if (this.stopped || this._bot !== null || this.protocolProbe) return;
+    if (!this.started || this.stopped || this.opts.shuttingDown?.() || this._bot !== null || this.protocolProbe) return;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -917,6 +945,9 @@ export class Bridge {
     });
     const confirmation = this.opts.loginConfirmation?.() ?? 'plugin';
     this.loginConfirmation = confirmation;
+    const persistent = this.opts.reconnectMode === 'persistent' && this.opts.autoReconnect !== false;
+    let loginRejected = false;
+    let limboDeathPending = false;
     let strictRetryTimer: ReturnType<typeof setTimeout> | null = null;
     const clearStrictRetryTimer = (): void => {
       if (strictRetryTimer !== null) {
@@ -928,16 +959,20 @@ export class Bridge {
       if (strictRetryTimer !== null) return;
       strictRetryTimer = setTimeout(() => {
         strictRetryTimer = null;
-        if (this.stopped || this.opts.shuttingDown?.() || this._bot !== bot || this.generation !== gen || login.ready()) return;
+        if (this.stopped || this.opts.shuttingDown?.() || this._bot !== bot || this.generation !== gen ||
+          this.spawnedBot === bot || (login.ready() && !(persistent && confirmation === 'mc-auth-success'))) return;
         log.warn(`minecraft 严格登录等待超时(${Math.round(delayMs / 1000)}s)，主动断开重连: ${reasonText}`);
         endMinecraftBot(bot, reasonText);
       }, delayMs);
       strictRetryTimer.unref?.();
     };
     const onPreAuthDeath = (): void => {
-      if (this.stopped || this._bot !== bot || this.generation !== gen || this.spawnedBot === bot || login.ready()) return;
+      if (this.stopped || this._bot !== bot || this.generation !== gen || this.spawnedBot === bot ||
+        (login.ready() && !(persistent && confirmation === 'mc-auth-success')) || limboDeathPending) return;
       // Dying in a proxy auth limbo void before real world spawn means backend transfer stalled;
       // give a short grace window for late MC_AUTH_SUCCESS, then reconnect cleanly.
+      // Repeated death packets must not keep extending the same grace period.
+      limboDeathPending = persistent;
       clearStrictRetryTimer();
       armStrictReconnect(LIMBO_DEATH_RECONNECT_MS, '登录大厅异常坠亡未进入世界，将自动重连');
     };
@@ -951,9 +986,15 @@ export class Bridge {
       report: status => {
         if (this.stopped || this._bot !== bot || this.generation !== gen) return;
         log.info(`minecraft authentication ${status.status}`, { username, server: `${host}:${port}`, reason: status.reason });
+        // Socket end can race the queued blocked-login handler below.
+        if (status.status === 'blocked' || status.reason === 'server-rejected') loginRejected = true;
         if (status.status === 'confirmed') {
+          limboDeathPending = false;
           clearStrictRetryTimer();
           activate();
+          if (persistent && confirmation === 'mc-auth-success' && this.spawnedBot !== bot) {
+            armStrictReconnect(STRICT_AUTH_RETRY_GRACE_MS, '登录成功但未进入世界，将自动重连');
+          }
         }
         if (status.status === 'required') {
           this.opts.onAlarm?.('服务器系统回执要求重新登录：网络连接保留，但当前操作授权未就绪。旧在线状态已经失效；保留目标，等待新的授权确认，不重复提交未生效的动作。');
@@ -1185,7 +1226,9 @@ export class Bridge {
         || !this.protocolSpawned || !login.ready() || !configurationTransportReady(bot._client)
         || bot.entity === undefined || (confirmation === 'mc-auth-success' && !this.worldReady)) return;
       setBlueprintMcVersion(bot.version);
+      clearStrictRetryTimer();
       this.spawnedBot = bot;
+      this.readySince = Date.now();
       this.failure = null;
       this.lastError = null;
       this.reconnectAttempt = 0;
@@ -1211,6 +1254,10 @@ export class Bridge {
       this.protocolSpawned = true;
       syncClientChatEnabled();
       activate();
+      if (persistent && confirmation === 'mc-auth-success' && login.status().stage === 'disabled') {
+        // A session-only login has no credential timer to detect a stalled limbo.
+        armStrictReconnect(STRICT_AUTH_RETRY_GRACE_MS, '登录大厅等待授权超时，未进入世界，将自动重连');
+      }
       if (wasReady && login.ready()) this.opts.onRespawn?.();
     });
 
@@ -1231,15 +1278,15 @@ export class Bridge {
       heldPathAction = null;
       releaseProtectionWalk?.();
       releaseProtectionWalk = null;
-      const willReconnect = !this.stopped && this.opts.autoReconnect !== false;
-      this.opts.onDisconnect(reason, willReconnect, this.reconnectAttempt);
-      if (willReconnect) this.scheduleReconnect(reason);
-      else if (!this.stopped && this.opts.autoReconnect === false) {
-        this.stopped = true;
-        log.warn(`minecraft 自动重连已关闭，不再重试: ${reason}`);
-      }
+      if (persistent && loginRejected) this.stopped = true;
+      const attempt = this.reconnectAttempt;
+      const willReconnect = this.scheduleReconnect(reason);
+      this.opts.onDisconnect(reason, willReconnect, attempt);
     };
-    bot.once('end', (reason) => onGone(errorFailure(this.lastError, String(reason))));
+    bot.once('end', (reason) => {
+      const end = String(reason);
+      onGone(errorFailure(persistent && accessRejected(end) ? null : this.lastError, end));
+    });
     bot.once('kicked', (reason) => onGone(kickFailure(reason)));
     bot.on('error', (err) => {
       if (this.stopped || this._bot !== bot || this.generation !== gen) return;
@@ -1935,29 +1982,51 @@ export class Bridge {
     }
   }
 
-  protected scheduleReconnect(reason: string): void {
-    if (this.stopped || this.opts.shuttingDown?.() || this.reconnectTimer) return;
+  protected scheduleReconnect(reason: string): boolean {
+    if (!this.started || this.stopped || this.opts.shuttingDown?.() || this._bot || this.reconnectTimer) return false;
     if (this.opts.autoReconnect === false) {
       this.stopped = true;
       this.opts.log.warn(`minecraft 自动重连已关闭，不再重试: ${reason}`);
-      return;
+      return false;
     }
     const maxAttempts = Number.isInteger(this.opts.maxReconnectAttempts) && (this.opts.maxReconnectAttempts as number) > 0
       ? Math.min(this.opts.maxReconnectAttempts as number, 1000) : MAX_RECONNECT_ATTEMPTS;
-    if (this.reconnectAttempt >= maxAttempts) {
+    const persistent = this.opts.reconnectMode === 'persistent';
+    if (persistent && accessRejected(reason)) {
+      this.stopped = true;
+      this.opts.log.warn('minecraft 停止自动重连：登录被拒或配置不兼容，需要人工确认');
+      return false;
+    }
+    const maintenance = TRANSIENT_MAINTENANCE_RE.test(reason);
+    const transient = maintenance || TRANSIENT_FAILURE.some(pattern => pattern.test(reason));
+    if (this.reconnectAttempt >= maxAttempts && !(persistent && transient)) {
       this.stopped = true;
       this.opts.log.warn(`minecraft 停止自动重连：已连续 ${this.reconnectAttempt} 次未建立可用连接，需要明确重连`);
-      return;
+      return false;
     }
-    const delays = TRANSIENT_MAINTENANCE_RE.test(reason) ? MAINTENANCE_RECONNECT_DELAYS_MS : RECONNECT_DELAYS_MS;
-    const delay = this.refusedStreak >= REFUSED_ALARM_AT
+    const delays = maintenance ? MAINTENANCE_RECONNECT_DELAYS_MS : RECONNECT_DELAYS_MS;
+    if (this.readySince !== null && Date.now() - this.readySince >= STABLE_CONNECTION_MS) this.recoveryFailures = 0;
+    this.readySince = null;
+    const failures = persistent ? this.recoveryFailures++ : this.reconnectAttempt;
+    let delay = this.refusedStreak >= REFUSED_ALARM_AT
       ? REFUSED_DELAY_MS
-      : delays[Math.min(this.reconnectAttempt, delays.length - 1)];
+      : delays[Math.min(failures, delays.length - 1)];
+    if (persistent) {
+      const over = failures - maxAttempts;
+      if (over >= 0) delay = Math.max(delay, Math.min(SLOW_RETRY_CAP_MS, 30_000 * 2 ** Math.min(over, 4)));
+      // Keep random spread even at the cap. No two timers for the same generation.
+      delay = Math.round(delay * (0.8 + Math.random() * 0.2));
+    }
     this.reconnectAttempt++;
     this.opts.log.info(`minecraft ${delay / 1000}s 后重连(第 ${this.reconnectAttempt} 次): ${reason}`);
-    this.reconnectTimer = setTimeout(() => {
+    const generation = this.generation;
+    const timer = setTimeout(() => {
+      if (this.reconnectTimer !== timer) return;
       this.reconnectTimer = null;
+      if (generation !== this.generation || this._bot || this.protocolProbe) return;
       this.connect();
     }, delay);
+    this.reconnectTimer = timer;
+    return true;
   }
 }

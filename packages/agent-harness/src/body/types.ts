@@ -3,6 +3,6 @@ export {
   type ActionReceipt, type ActionStatus, type ActionSupport, type ActionVerb,
   type BodyAction, type BodyAdapter, type BodyCapabilities, type BodyEvent,
   type BodyEventKind, type BodyHealth, type BodyIdentity, type BodyKind,
-  type BodyLifecycleState, type BodySnapshot, type BodyWorldRef,
+  type BodyLifecycleState, type BodySnapshot, type BodySocialSample, type BodyWorldRef,
   type NativeActionInfo, type PaceCategory,
 } from 'agent-mc-world/client';

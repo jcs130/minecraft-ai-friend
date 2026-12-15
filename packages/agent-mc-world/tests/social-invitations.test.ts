@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { describe, expect, it, vi } from 'vitest';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
@@ -112,7 +113,7 @@ describe('SocialInvitationBook & world invitation tracking', () => {
           chat: (line: string) => sentLines.push(line),
         });
         world.hookMessageEvents(r.bot);
-        installWorldIdentity(r.bot);
+        installWorldIdentity(r.bot as unknown as Bot);
         r.bot._client.emit('login', { worldName: 'minecraft:overworld' });
         const mcPolicy = world.tools().find((t: any) => t.name === 'mc_policy')!;
         await mcPolicy.handler({ chatListen: 'mentioned' }, { role: 'test', log: r.host.log });
@@ -249,7 +250,7 @@ describe('SocialInvitationBook & world invitation tracking', () => {
         world.socialInvitations.recordRateLimitedFollowUp(worldScope, inv.invitationId, {
           channel: 'private', to: 'PlayerAlpha', draftText: 'private draft', reason: 'cooldown', cooldownRemainingMs: 1,
         });
-        r.bot.players.PlayerAlpha!.uuid = '22222222-2222-4222-8222-222222222222';
+        (r.bot as unknown as Bot).players.PlayerAlpha!.uuid = '22222222-2222-4222-8222-222222222222';
         world.tickSocialInvitations(r.bot, Date.now() + 2_000);
         expect(sentLines).toHaveLength(1);
         expect(world.socialInvitations.get(worldScope, inv.invitationId)?.pendingFollowUp).toBeUndefined();
@@ -318,6 +319,8 @@ describe('SocialInvitationBook & world invitation tracking', () => {
       expect(book.get(scope, invUnknown.invitationId)?.unknownDeliveryAt).toBe(now + 100);
       expect(book.evaluateSpeechClaim(scope, { invitationId: invUnknown.invitationId,
         text: '我在路上', currentTaskReceiptVersion: 1 })).toMatchObject({ allowed: false, reason: 'unknown_previous_delivery' });
+      expect(book.evaluateSpeechClaim(scope, { invitationId: invUnknown.invitationId,
+        text: '这就过来', currentTaskReceiptVersion: 1 })).toMatchObject({ allowed: false, reason: 'unknown_previous_delivery' });
       expect(book.recordRateLimitedFollowUp(scope, invUnknown.invitationId, {
         channel: 'public', draftText: '重发试试', cooldownRemainingMs: 5_000, reason: 'cooldown', at: now + 200,
       })).toBeNull();

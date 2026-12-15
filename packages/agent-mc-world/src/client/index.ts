@@ -47,6 +47,8 @@ export { CommandRepetitionGuard, type CommandSubmission } from './command-repeti
 export { MotionReviewBook, MotionReviewGate, type MotionReview, type MotionAdmission } from './motion-review.ts';
 export { DecisionReviewBook, type DecisionReview, type DecisionRound } from './decision-review.ts';
 export { AutonomyRecoveryPolicy, type AutonomyCue, type AutonomyTurn, type ProgressSignal } from './autonomy.ts';
+export { companionTurn, companionGuidance, visibleCompanions, type CompanionContext, type CompanionPolicy,
+  type CompanionContact, type CompanionTurn } from './companion-turn.ts';
 export { BlockedWorkFeedback, type BlockedWorkCue } from './blocked-work.ts';
 export { IdleReadinessWakePolicy, type IdleReadinessSample, type IdleReadinessCue, type IdleReadinessWakeOptions } from './idle-readiness-wake.ts';
 export { acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, type IdleWorkFacts } from './idle-work.ts';
