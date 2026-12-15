@@ -215,3 +215,21 @@ test('a combat burst rotates only the next brief disclosure, without claiming un
   take({},{mode:'sites'});assert.equal(g.available(5100),true);
   take();g.reset();assert.equal(g.available(5001),true);
 });
+
+test('two short-window repeat observations retire discovery, while a fresh result, new page or scope still wins',()=>{
+  const g=new ObservationDisclosure(),a={mode:'rays'},s={...a,query_anchor:[0,1,2],changed:true,status:'complete',summaryPoll:'same_ray_hits'};
+  assert.equal(g.record(g.epoch,'a',a,s,1500),false);
+  assert.equal(g.record(g.epoch,'a',a,s,9000),true);
+  assert.equal(g.available(9100),false);
+  assert.equal(g.record(g.epoch,'a',a,{...s,summaryPoll:undefined},9200),false);
+  assert.equal(g.available(9201),true);
+  for(const change of [{next_safe_read:{}},{status:'partial'},{query_anchor:[1,1,2]}]){
+    g.reset();
+    assert.equal(g.record(g.epoch,'a',a,s,10000),false);
+    assert.equal(g.record(g.epoch,'a',a,{...s,...change},11000),false);
+  }
+  g.reset();
+  assert.equal(g.record(g.epoch,'a',a,s,1000),false);
+  assert.equal(g.record(g.epoch,'a',a,s,11000),false);
+  assert.equal(g.record(g.epoch,'b',a,s,11001),false);
+});

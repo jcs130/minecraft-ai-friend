@@ -39,23 +39,24 @@ export const TOOL_HELP_TOOL = {
     path: { type: 'string', description: 'JSON pointer into the advertised input schema, e.g. /properties/steps/items. Empty means root. Use only returned child pointers.' },
     full: { type: 'boolean', description: 'Include the exact node in structured data when too large for text. Expand a smaller child path for inline details.' },
     query: { type: 'string', minLength: 1, maxLength: 200, description: 'Natural-language intent query (zh/en) to find matching Minecraft tools.' },
-    limit: { type: 'integer', minimum: 1, maximum: 8, description: 'Max tools returned for query (default 5).' },
+    limit: { type: 'integer', minimum: 1, maximum: 8, description: 'Max tools for query (default 5). An exact name selects at most one.' },
   } },
 } satisfies Omit<ToolDef, 'handler'>;
 
 type CatalogTool = ToolSchema & Partial<Pick<ToolDef, 'tags'>>;
+class HelpInputError extends Error {}
 const pointer = (base: string, key: string) => `${base}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 const container = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object';
 
 function schemaAt(schema: unknown, path: string): unknown {
   if (path === '') return schema;
-  if (!path.startsWith('/') || /~(?![01])/u.test(path)) throw new Error('path must be a JSON pointer returned by this tool');
+  if (!path.startsWith('/') || /~(?![01])/u.test(path)) throw new HelpInputError('path must be a JSON pointer returned by this tool');
   let value = schema;
   for (const encoded of path.slice(1).split('/')) {
     const key = encoded.replaceAll('~1', '/').replaceAll('~0', '~');
     if (!container(value) || !Object.hasOwn(value, key)
       || Array.isArray(value) && !/^(?:0|[1-9]\d*)$/.test(key))
-      throw new Error(`No schema node at ${path}; expand a returned child path first`);
+      throw new HelpInputError(`No schema node at ${path}; expand a returned child path first`);
     value = (value as Record<string, unknown>)[key];
   }
   return value;
@@ -99,18 +100,17 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
   const protocol = 'agent-mc-tool-help/v1';
   try {
     if (Object.keys(args).some(key => !['name', 'path', 'full', 'query', 'limit'].includes(key))) {
-      throw new Error('Only name, path, full, query and limit are accepted');
+      throw new HelpInputError('Only name, path, full, query and limit are accepted');
     }
+    const limit = args.limit === undefined ? 5 : args.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 8)
+      throw new HelpInputError('limit must be an integer 1..8');
     if (args.query !== undefined) {
       if (args.name !== undefined || args.path !== undefined || args.full !== undefined) {
-        throw new Error('query cannot be combined with name, path or full');
+        throw new HelpInputError('query cannot be combined with name, path or full');
       }
       if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200) {
-        throw new Error('query must be 1..200 non-whitespace characters');
-      }
-      const limit = args.limit === undefined ? 5 : args.limit;
-      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 8) {
-        throw new Error('limit must be an integer 1..8');
+        throw new HelpInputError('query must be 1..200 non-whitespace characters');
       }
       const ranked = rankHybridDocuments(
         tools.map(tool => ({ id: tool.name, title: tool.name, text: tool.description, tags: tool.tags ?? [], tool })),
@@ -131,15 +131,17 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
         }),
       };
     }
-    if (args.limit !== undefined) throw new Error('limit requires query');
+    // An exact name already selects at most one record. Respect a valid
+    // upper bound without losing the spelling diagnostic on an unknown name.
+    if (args.limit !== undefined && args.name === undefined) throw new HelpInputError('limit requires query or name');
     if (args.name === undefined) {
-      if (args.path !== undefined || args.full !== undefined) throw new Error('name is required with path/full');
+      if (args.path !== undefined || args.full !== undefined) throw new HelpInputError('name is required with path/full');
       return { text: JSON.stringify({ protocol, tools: tools.map(tool => ({ name: tool.name,
         descriptionExcerpt: tool.description.slice(0, 160), tags: tool.tags ?? [] })) }) };
     }
-    if (typeof args.name !== 'string' || !args.name) throw new Error('name must be an advertised tool name');
-    if (args.path !== undefined && typeof args.path !== 'string') throw new Error('path must be a JSON pointer string');
-    if (args.full !== undefined && typeof args.full !== 'boolean') throw new Error('full must be boolean');
+    if (typeof args.name !== 'string' || !args.name) throw new HelpInputError('name must be an advertised tool name');
+    if (args.path !== undefined && typeof args.path !== 'string') throw new HelpInputError('path must be a JSON pointer string');
+    if (args.full !== undefined && typeof args.full !== 'boolean') throw new HelpInputError('full must be boolean');
     const prefix=tools.find(t=>t.name.endsWith('_script'))?.name.slice(0,-7) ?? tools.find(t=>t.name.endsWith('_bag'))?.name.slice(0,-4);
     const alias=prefix ? mineflayerCallHelp(args.name,prefix) : undefined;
     const tool = tools.find(tool => tool.name === (alias?.canonicalTool ?? args.name));
@@ -171,7 +173,8 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
       : pageText.length <= TOOL_HELP_INLINE_CHARS ? pageText : JSON.stringify({ protocol, complete: false, guidance }),
       ...(args.full ? { data: selected } : {}) };
   } catch (error) {
-    return { text: JSON.stringify({ protocol, error: String(error), executed: false }), failed: true };
+    return { text: JSON.stringify({ protocol, error: String(error), executed: false }), failed: true,
+      ...(error instanceof HelpInputError ? {data:{status:'invalid_arguments',code:'invalid_tool_help',executed:false}} : {}) };
   }
 }
 

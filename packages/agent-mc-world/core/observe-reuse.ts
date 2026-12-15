@@ -327,3 +327,32 @@ export function compactFullObserveForText(
   }
   return out;
 }
+
+/** Identity of a *summary*, not a replacement for the precise readout. An
+ * idle standing/sneaking change can move the point up the same vertical face.
+ * Compare every ray (incl. direction, distance, bounds, block and state), not
+ * just the nearest one. An actor, unknown space or a page always breaks reuse.
+ */
+export function raySummaryKey(data: Record<string,unknown>): string | undefined {
+  const { rays, frame, focus } = data as {
+    rays?: Array<{ terrain?: Record<string,unknown>; first:string; entity?:unknown }>;
+    frame?: { position: unknown; yawDeg:number; pitchDeg:number };
+    focus?: { entities?:unknown[] };
+  };
+  if (data.kind !== 'rays' || data.status !== 'complete' || !frame || !focus || !rays?.length ||
+      data.next_safe_read || data.next_cursor || !Array.isArray(focus.entities) || focus.entities.length ||
+      !Array.isArray(data.unreadEntityIds) || data.unreadEntityIds.length || data.complete !== true) return;
+  const outputs = [];
+  for (const r of rays) {
+    const { terrain, ...rest } = r;
+    if (r.entity || !terrain || r.first !== terrain.kind || !Number.isFinite(terrain.distance)) return;
+    if (r.first === 'clear') { outputs.push(r); continue; }
+    if (r.first !== 'block' || !Array.isArray(terrain.cell) || !terrain.bounds || !terrain.material) return;
+    const { point, ...surface } = terrain;
+    // A change in eye Y is harmless here only if both lateral components,
+    // the actual distance and the entire collision surface stayed the same.
+    if (!Array.isArray(point) || point.length !== 3) return;
+    outputs.push({ ...rest, terrain:surface, x:point[0], z:point[2] });
+  }
+  return createHash('sha256').update(JSON.stringify([frame.position, frame.yawDeg, frame.pitchDeg, focus, outputs])).digest('hex');
+}

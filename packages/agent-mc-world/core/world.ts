@@ -236,7 +236,7 @@ import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
   buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
-  CombatSummaryCadence, WaterPollWindow, type ObserveHistoryEntry,
+  CombatSummaryCadence, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
@@ -1960,6 +1960,7 @@ export class MinecraftWorld implements World {
     observedAt: string;
     revision: string;
     summary: Record<string, unknown>;
+    raySample?: { at: number; health: number; key: string };
     lastFullObservedAtMs?: number;
     fullRepeatCount?: number;
   }>();
@@ -5238,6 +5239,13 @@ export class MinecraftWorld implements World {
       const result = await tool.handler(args, ctx);
       if (scope !== this.actionScope()) return result;
       if (typeof result === 'string') { window.note(scope,key,{text:result}); return result; }
+      if (name === 'mc_observe') {
+        const data = result.data;
+        if (args.cursor !== undefined || args.detail === 'full' || args.format === 'dense'
+          || data?.next_safe_read != null || data?.next_cursor != null
+          || (data?.readout as {continuationAvailable?:boolean}|undefined)?.continuationAvailable) return result;
+        key += ':' + JSON.stringify(data?.query_anchor ?? null);
+      }
       const feedback = window.note(scope, key, result);
       if (feedback.terminalNoRetry) return { ...result, feedback };
       return result;
@@ -5687,6 +5695,15 @@ export class MinecraftWorld implements World {
             && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
           ));
+          const rayCandidate = parsed.mode === 'rays' && !hasCursor && detail === 'summary'
+            && !wet && !runningTask && !this.combat?.active && !this.reflexes?.environmentOwnerKind
+            && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
+          const danger = rayCandidate && hazardTouch(bot);
+          const rayKey = rayCandidate && danger && !danger.touching && !danger.onFire && !danger.submerged
+            ? raySummaryKey(data) : undefined;
+          const priorRay = previous?.raySample;
+          const repeatRays = !unchanged && rayKey && priorRay && rayKey === priorRay.key
+            && priorRay.health === bot.health && nowMs >= priorRay.at && nowMs - priorRay.at < 10_000;
           const withinFullBurst = detail === 'full' && !hasCursor
             && unchanged
             && previous?.lastFullObservedAtMs !== undefined
@@ -5702,6 +5719,7 @@ export class MinecraftWorld implements World {
               observedAt: unchanged ? previous.observedAt : observedAt,
               revision: readout.revision,
               summary,
+              ...(rayKey ? {raySample:{key:rayKey, health:bot.health, at:repeatRays ? priorRay.at : nowMs}} : {}),
               ...(detail === 'full' && !hasCursor
                 ? { lastFullObservedAtMs: nowMs, fullRepeatCount: nextFullRepeat }
                 : unchanged && previous?.lastFullObservedAtMs !== undefined
@@ -5870,6 +5888,16 @@ export class MinecraftWorld implements World {
                 ? '已连续观察多次，无变化；场景未变时可直接行动或结束本轮。'
                 : '仅摘要；明细传 detail:"full"。'),
           };
+          if (repeatRays) {
+            // The origin moved vertically. Preserve the measured frame and
+            // revision. Reuse only the unchanged summary of verified hits.
+            const note = '视点有变化，逐条射线命中与距离未变。已复用摘要，可据此行动。';
+            return reply({ ...baseDigest, summaryPoll:'same_ray_hits', note }, false, readout, {
+              status:baseDigest.status, mode:'rays', detail, changed:true, summaryPoll:'same_ray_hits',
+              query_anchor:anchor, observed_at:observedAt, since:previous!.observedAt,
+              frame:compactFrameForText(data.frame, parsed.mode, anchor), note,
+            });
+          }
           const dataOut = delta && JSON.stringify({ ...baseDigest, delta }).length <= SPATIAL_TOOL_TEXT_CAP
             ? { ...baseDigest, delta }
             : baseDigest;

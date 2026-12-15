@@ -37,22 +37,23 @@ export function playerCommandTool(options: {
     handler: async (args, ctx) => {
       const fail = (text: string) => ({ text, failed: true as const });
       if (ctx?.signal?.aborted) return fail('命令请求已取消。');
+      const schema = (text:string) => ({...fail(text), data:{status:'invalid_arguments',sent:false}});
       const { action, command } = args;
-      if (Object.keys(args).some(key => key !== 'action' && key !== 'command')) return fail('请只提供 action 和 command。');
+      if (Object.keys(args).some(key => key !== 'action' && key !== 'command')) return schema('请只提供 action 和 command。');
       const bot = options.currentBot();
       if (!bot || bot._client?.state !== 'play') return { ...fail('游戏账号尚未完成登录。'), data:{code:'login_required'} };
       if (action === 'window') {
-        if (command !== undefined) return fail('读取窗口只需 action:window。');
+        if (command !== undefined) return schema('读取窗口只需 action:window。');
         const window = readOpenWindow(bot, { loreLines: 5 });
         const next = window.windowId === null ? '' : `\n已读窗口 #${window.windowId}。通过 mc_do 点选时带上 windowId:${window.windowId} 和 slot；关闭时带当前 windowId。`;
         const sale = quoteSingleSale(bot);
         return { text: (sale ? sale + '\n' : '') + renderWindowReadout(window, 2500) + (sale ? '' : next), data: { ...window, slots: window.slots.slice(0, 54) } };
       }
       if ((action !== 'suggest' && action !== 'run') || typeof command !== 'string' || !command.startsWith('/')
-        || command.length > 256 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)) return fail('请提供一条以 / 开头的单行命令。');
+        || command.length > 256 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(command)) return schema('请提供一条以 / 开头的单行命令。');
       const root = command.slice(1).split(' ', 1)[0];
-      if ((root || action === 'run') && !COMMAND_ROOT.test(root)) return fail('命令名格式无效。');
-      if (inFlight.has(bot)) return fail('正在等待同一连接的命令补全。');
+      if ((root || action === 'run') && !COMMAND_ROOT.test(root)) return schema('命令名格式无效。');
+      if (inFlight.has(bot)) return { ...fail('正在等待同一连接的命令补全。'), data:{code:'busy_completion',sent:false} };
       if (action === 'suggest') {
         inFlight.add(bot);
         try {
@@ -69,7 +70,7 @@ export function playerCommandTool(options: {
           inFlight.delete(bot);
         }
       }
-      if (AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase())) return fail('账号登录由连接层处理。');
+      if (AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase())) return { ...fail('账号登录由连接层处理。'), data:{code:'AUTH_MANAGED',sent:false} };
       const rules = options.rules();
       if (!rules?.commands) return fail('当前连接没有配置原生命令规则。可以查询补全和当前服资料。');
       const read = options.routeRead?.(command, ctx?.signal);
@@ -97,7 +98,7 @@ export function playerCommandTool(options: {
         }
         const changed = checkBusy(); if (changed) return changed;
         const denied = options.commandAdmission?.(command);
-        if (denied) return fail(denied);
+        if (denied) return { ...fail(denied), data:{status:'blocked',reason:'command_admission',sent:false} };
         const disarm = armSingleSale(bot, command, options);
         try {
           if (options.policyInstalled) {
@@ -107,7 +108,8 @@ export function playerCommandTool(options: {
           }
         } catch (error) {
           disarm?.();
-          if (error instanceof Error && /^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message)) return fail(error.message);
+          if (error instanceof Error && /^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message))
+            return { ...fail(error.message), data:{status:'blocked',code:error.message.match(/^LOCAL_[A-Z_]+/)?.[0],sent:false} };
           return fail('客户端调用出错，发送结果未知。先核对原请求的窗口、位置或服务端消息。');
         }
         return { text: `已提交 /${root} 到客户端。请依据服务端消息、窗口或位置核实实际效果。`,

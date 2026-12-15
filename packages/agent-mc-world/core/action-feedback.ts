@@ -34,6 +34,13 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
     .find((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9._-]{1,100}$/.test(v)) ?? '';
   const flag = (outcomeKind: ActionOutcomeKind): ActionFeedback =>
     ({ outcomeKind, ...(code ? { code } : {}) });
+  // A throttle can be informational on the first call and a refusal on the
+  // second. Never label either one as a fresh observation or execution error.
+  if (status === 'throttled') return {
+    ...flag(failed ? 'fail_cooldown' : 'ok_reused'), throttled:true,
+    ...(failed && data?.next_safe_read == null ? {terminalNoRetry:true as const} : {}),
+  };
+  if (!failed && (status === 'unchanged' || data?.summaryPoll === 'same_ray_hits')) return flag('ok_reused');
   if (!failed) {
     if (data?.redundantPoll === true) return { ...flag('ok_reused'), redundantPoll: true };
     if (status === 'reused' || status === 'reused-public-speech' || data?.reused === true

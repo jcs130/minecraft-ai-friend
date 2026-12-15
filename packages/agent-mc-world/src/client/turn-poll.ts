@@ -258,7 +258,8 @@ export class ObservationDisclosure {
       this.samples=[]; this.until=now+1500;
       return false;
     }
-    const repeated=data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status));
+    const repeated=(data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status)))
+      || (data.mode==='rays' && data.status==='complete' && data.summaryPoll==='same_ray_hits');
     this.samples=this.samples.filter(s=>now>=s.at && now-s.at<=30000).slice(-15);
     this.samples.push({at:now,same:repeated});
     // Never retire the tool on a page boundary or on fresh evidence.
@@ -267,7 +268,9 @@ export class ObservationDisclosure {
       this.until=0;
       return false;
     }
-    if (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2)) return false;
+    const recent=this.samples.slice(-2);
+    const hot=recent.length===2 && recent.every(v=>v.same && now-v.at<10_000);
+    if (!hot && (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2))) return false;
     this.until=now+25000;
     this.samples=[];
     return true;
