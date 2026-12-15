@@ -11,6 +11,7 @@ import java.util.UUID;
 import org.lwjgl.sdl.SDLVideo;
 
 public final class LabClient implements ClientModInitializer {
+    final LabPad pad=LabPad.fixture();
     boolean registered;
     long joined;
     long watchUntil;
@@ -20,7 +21,7 @@ public final class LabClient implements ClientModInitializer {
     private static void info(String s){System.out.println("QDLAB "+s);}
     private static net.minecraft.client.gui.components.AbstractWidget locate(
             net.minecraft.client.gui.components.events.GuiEventListener item,String caption) {
-        if(item instanceof net.minecraft.client.gui.components.AbstractWidget w
+        if(item instanceof net.minecraft.client.gui.components.AbstractButton w
             && w.getMessage().getString().contains(caption)) return w;
         if(item instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container)
             for(var child:container.children()) {
@@ -28,6 +29,56 @@ public final class LabClient implements ClientModInitializer {
                 if(found!=null) return found;
             }
         return null;
+    }
+    private static void focused(net.minecraft.client.gui.components.events.GuiEventListener item,String shot) {
+        if(item instanceof net.minecraft.client.gui.components.AbstractButton button && button.isFocused())
+            info("selected "+shot+" "+button.getMessage().getString());
+        if(item instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container)
+            for(var child:container.children()) focused(child,shot);
+    }
+    private static net.minecraft.client.gui.components.EditBox input(
+            net.minecraft.client.gui.components.events.GuiEventListener item) {
+        if(item instanceof net.minecraft.client.gui.components.EditBox box) return box;
+        if(item instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container)
+            for(var child:container.children()) {
+                var field=input(child);
+                if(field!=null) return field;
+            }
+        return null;
+    }
+    private static int top(net.minecraft.client.gui.components.events.GuiEventListener item) {
+        if(item instanceof net.minecraft.client.gui.components.FocusableTextWidget w && w.getWidth()>245) return w.getY()+4;
+        if(item instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container) {
+            for(var child:container.children()) {
+                int y=top(child);
+                if(y>=0) return y;
+            }
+        }
+        return -1;
+    }
+    private static void hit(Minecraft c,net.minecraft.client.gui.components.events.GuiEventListener item,int x,int y) {
+        if(item instanceof net.minecraft.client.gui.components.AbstractStringWidget w && w.getWidth()>245) {
+            var finder=new net.minecraft.client.gui.ActiveTextCollector.ClickableStyleFinder(c.font,x,y);
+            w.visitLines(finder);
+            var s=finder.result();
+            info("hit "+w.getX()+" "+w.getY()+" "+w.getWidth()+" "+w.getHeight()+" at "+x+" "+y+" => "
+                    +(s==null?"none":s.getClickEvent()==null?"empty":"click "+s.getHoverEvent()));
+        }
+        if(item instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container)
+            for(var child:container.children()) hit(c,child,x,y);
+    }
+    private static void key(net.minecraft.client.gui.screens.Screen screen,int code,int value) {
+        var e=new net.minecraft.client.input.KeyEvent(code,value,0);
+        screen.keyPressed(e);
+        screen.keyReleased(e);
+    }
+    private static void focus(net.minecraft.client.gui.screens.Screen screen,String label) {
+        var w=locate(screen,label);
+        if(w==null) throw new IllegalStateException("missing "+label);
+        for(int i=0;i<24 && !w.isFocused();i++) key(screen,43,9);
+        if(!w.isFocused()) throw new IllegalStateException("cannot focus "+label);
+        info("focus "+label);
+        key(screen,40,13);
     }
     public void onInitializeClient(){
         info("loaded");
@@ -38,9 +89,10 @@ public final class LabClient implements ClientModInitializer {
         if((flags & SDLVideo.SDL_WINDOW_HIDDEN)==0) throw new IllegalStateException("expected hidden window");
         var screen=c.gui.screen();
         String state=(screen==null?"-":screen.getClass().getSimpleName())+" world="+(c.level!=null)+" ready="+c.isGameLoadFinished();
+        pad.tick();
         if(!state.equals(prev)) { prev=state; info("hidden "+state); }
         if(System.nanoTime()-start>300_000_000_000L || Files.exists(Path.of("close.lab"))) {
-            info("done"); c.stop(); return;
+            pad.close(); info("done"); c.stop(); return;
         }
         if(!c.isGameLoadFinished()) return;
         if(c.level==null || c.player==null || c.getConnection()==null) return;
@@ -75,6 +127,64 @@ public final class LabClient implements ClientModInitializer {
                 case "clear" -> c.getConnection().sendCommand("folk pack off");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
                 case "handbook","return-book","letter-book" -> c.getConnection().sendCommand("menu");
+                case "joy-connect" -> pad.connect();
+                case "joy-disconnect" -> pad.close();
+                case "ink" -> input(screen).setValue("今晚在渡口碰面吧。");
+                case "post-ink" -> focus(screen,"发送");
+                case "keep-ink" -> focus(screen,"刷新");
+                case "inspect-ink" -> {
+                    if(!"今晚在渡口碰面吧。".equals(input(screen).getValue())) throw new IllegalStateException("draft lost");
+                }
+                case "witness" -> c.getConnection().sendCommand("folk stories r02");
+                case "lead-return" -> c.getConnection().sendCommand("folk stories r01");
+                case "joy-up","joy-down","joy-left","joy-right","joy-x","joy-a","joy-b" -> pad.press(task);
+                case "memory-scene" -> c.getConnection().sendCommand("folk stories r01");
+                case "mountain-scene" -> c.getConnection().sendCommand("folk stories r05");
+                case "guild-scene" -> c.getConnection().sendCommand("folk stories mia");
+                case "tea-scene" -> c.getConnection().sendCommand("folk stories suli");
+                case "pensive" -> focus(screen,"听下去");
+                case "surprise" -> focus(screen,"船娘");
+                case "again" -> focus(screen,"换个回答");
+                case "laugh" -> focus(screen,"闻一闻");
+                case "promise" -> focus(screen,"答应去找");
+                case "deliver" -> focus(screen,"回去告诉");
+                case "ending" -> focus(screen,"一起去看看");
+                case "pad-return" -> focus(screen,"返回会话");
+                case "pad" -> focus(screen,"按键选择");
+                case "pad-chat" -> focus(screen,"聊天");
+                case "pad-guide" -> focus(screen,"任务指引");
+                case "pad-add" -> focus(screen,"加为好友");
+                case "pad-quick" -> focus(screen,"快捷回复");
+                case "pad-news" -> focus(screen,"今天忙什么");
+                case "pad-task" -> focus(screen,"有任务吗");
+                case "pad-panel" -> focus(screen,"查看邀约");
+                case "road-list" -> c.getConnection().sendCommand("menu journey");
+                case "road-cherry" -> c.getConnection().sendCommand("menu journey cherry");
+                case "friends" -> c.getConnection().sendCommand("menu friends");
+                case "write-mujin" -> c.getConnection().sendCommand("menu connect r01");
+                case "turn-quest","turn-journal","turn-more","mountain-town","task-map","task-track","go-friends","go-chat","go-guide","resident-tab","avatar-mujin","avatar-wenchao","hero" -> {
+                    int[] point=switch(task) {
+                        case "go-friends" -> new int[]{156,93};
+                        case "go-chat" -> new int[]{250,93};
+                        case "go-guide" -> new int[]{52,93};
+                        case "turn-quest","turn-journal" -> new int[]{255,145};
+                        case "turn-more" -> new int[]{255,163};
+                        case "mountain-town" -> new int[]{50,42};
+                        case "task-map" -> new int[]{222,117};
+                        case "task-track" -> new int[]{55,135};
+                        case "resident-tab" -> new int[]{55,11};
+                        case "avatar-mujin" -> new int[]{17,36};
+                        case "avatar-wenchao" -> new int[]{17,63};
+                        default -> new int[]{265,12};
+                    };
+                    if(screen==null) throw new IllegalStateException("no desk "+task);
+                    var event=new net.minecraft.client.input.MouseButtonEvent(screen.width/2-156+point[0],
+                        top(screen)+point[1],new net.minecraft.client.input.MouseButtonInfo(1,0));
+                    hit(c,screen,(int)event.x(),(int)event.y());
+                    if(!screen.mouseClicked(event,false)) throw new IllegalStateException("miss "+task);
+                    screen.mouseReleased(event);
+                    info("desk click "+task);
+                }
                 case "choose-route","choose-friend","write-letter" -> {
                     String text=switch(task) { case "choose-route"->"杉岚宿驿站"; case "choose-friend"->"QdOther"; default->"私聊"; };
                     var w=locate(screen,text);
@@ -128,11 +238,16 @@ public final class LabClient implements ClientModInitializer {
                 default -> {
                     if(!task.matches("shot-[a-z]{2,16}"))throw new IllegalArgumentException();
                     if(task.matches("shot-(book|island|skill|quest|guild|islandquest|home|route|channel|plain|whisper|journal|more|guide|friends|contact|letter|local)")) {
-                        String expected=task.matches("shot-(plain|whisper|journal|more|guide|friends|contact|letter|local)")?"MultiButtonDialogScreen":"DialogListDialogScreen";
+                        String expected="MultiButtonDialogScreen";
                         if(screen==null || !screen.getClass().getSimpleName().equals(expected))
                             throw new IllegalStateException("missing "+expected+" for "+task);
                         info("page "+task+" "+screen.getTitle().getString());
                     }
+                    if(screen!=null) {
+                        info("screen "+task+" "+screen.getTitle().getString());
+                        focused(screen,task);
+                    } else info("world "+task);
+                    if(task.startsWith("shot-game") && screen!=null) throw new IllegalStateException("game input blocked");
                     if(task.startsWith("shot-peer")) {
                         try {
                             var cls=Class.forName("com.elfmcys.yesstevemodel.capability.PlayerCapability");

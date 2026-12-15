@@ -49,6 +49,7 @@ public final class Commons extends JavaPlugin implements Listener {
     }
 
     @Override public void onDisable() {
+        if (book!=null) book.shutdown();
         if (trail!=null) trail.shutdown();
         if (friends!=null) friends.shutdown();
         if (packs!=null) packs.shutdown();
@@ -65,6 +66,7 @@ public final class Commons extends JavaPlugin implements Listener {
 
     private void tick() {
         trail.tick();
+        book.tick();
         boolean[] nearby=new boolean[3];
         for (Player p:Bukkit.getOnlinePlayers()) {
             if (!Session.ready(p) || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
@@ -72,6 +74,9 @@ public final class Commons extends JavaPlugin implements Listener {
                 p.sendMessage(link("【栖灯手册】","menu").append(link("  〔任务指引〕","menu journey"))
                     .append(link("  〔好友〕","menu friends")).append(link("  〔聊天〕","menu chat"))
                     .append(link("  〔城务与回家〕","menu tools")));
+                p.sendMessage(Component.text("双手空着时，按 ",NamedTextColor.GRAY)
+                    .append(Component.keybind("key.swapOffhand").color(NamedTextColor.AQUA))
+                    .append(Component.text(" 打开手册。对准金色 ! 或青色 ? 可直接听故事。")));
                 if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety")) {
                     p.sendMessage(link("【灯河百相】","folk").append(Component.text(" 看着居民打字，或叫名字问好。　",NamedTextColor.YELLOW))
                         .append(link("〔启用图绘与衣装〕","folk pack")));

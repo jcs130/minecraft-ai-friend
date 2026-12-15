@@ -15,8 +15,9 @@ ADD, REMOVE, PROGRESS, NAME = range(4)
 
 class Bars:
     """Protocol 777 ClientboundBossEvent only. Never collect chat or authentication packets."""
-    def __init__(self, peer):
+    def __init__(self, peer, titles=(CHERRY,GUILD)):
         self.peer = peer
+        self.titles = titles
         self.events = queue.Queue()
         self.keys = set()
         self.receive = peer._receive
@@ -26,7 +27,7 @@ class Bars:
         if self.peer.phase == "play" and ident == 0x09:
             packet = buf.getvalue()[buf.tell():]
             key, op = packet[:16], packet[16]
-            if op in (ADD, NAME) and any(title.encode() in packet[17:] for title in (CHERRY, GUILD)):
+            if op in (ADD, NAME) and any(title.encode() in packet[17:] for title in self.titles):
                 self.keys.add(key)
             if key in self.keys:
                 self.events.put((key, op, packet[17:]))

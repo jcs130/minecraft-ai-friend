@@ -1,6 +1,7 @@
 package city.qideng.society;
 
 import city.qideng.ui.Painted;
+import city.qideng.ui.Desk;
 import java.util.*;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextDecoration;
@@ -14,19 +15,31 @@ final class Folio {
     static boolean supported(Person x) {
         return !x.distant() && TOWNS.contains(x.district()) && (!x.island() || ISLAND.contains(x.key()));
     }
-    static void show(Player p,Person x,boolean near,String where,List<Tab> keys,Lessons.Lesson lesson) {
+    static void show(Player p,Person x,boolean near,String where,List<Tab> keys,Lessons.Lesson lesson,boolean skill) {
         // Center every line in a 300 pixel canvas. All art fits the stock 320 px minimum GUI.
         int portrait=x.island()?34+ISLAND.indexOf(x.key()):x.index();
         Component[] lines=new Component[18];
         Arrays.fill(lines,Component.empty());
-        if(lesson==null) biography(lines,x,near,where);
-        else {
-            lines[2]=right(Component.text(lesson.title(),AMBER).decorate(TextDecoration.BOLD));
-            lines[4]=right(Component.text(lesson.subtitle(),JADE));
-            for(int i=0;i<4;i++) lines[i+6]=right(Component.text(lesson.lines().get(i),CREAM));
-            lines[11]=right(Component.text(lesson.guidance(),AMBER));
+        if(lesson==null) {
+            biography(lines,x,near,where);
+            Painted.show(p,"灯河百相  ·  居民簿",portrait,keys,lines);
+            return;
         }
-        Painted.show(p,"灯河百相  ·  "+(lesson==null?"居民簿":x.name()),portrait,keys,lines);
+        Desk d=new Desk(skill?5:x.island()?3:2);
+        if(skill) {
+            d.center(1,156,lesson.title(),AMBER).center(3,156,lesson.subtitle(),JADE);
+            for(int i=0;i<4;i++) d.text(6+2*i,43,lesson.lines().get(i),CREAM);
+            d.center(14,156,lesson.guidance(),AMBER);
+        } else {
+            d.map(x.island(),lesson.title()+"   ·   "+lesson.subtitle());
+            for(int i=0;i<4;i++) d.text(10+i,36,lesson.lines().get(i),Desk.INK);
+            d.center(14,156,lesson.guidance(),Desk.SEA);
+        }
+        for(int i=0;i<keys.size();i++) {
+            var t=keys.get(i);
+            d.chip(16+i/3*2,12+98*(i%3),true,t.text(),Desk.INK,t.click(),t.tip());
+        }
+        Painted.show(p,"灯河百相  ·  "+x.name(),d.body(),keys,3);
     }
 
     private static void biography(Component[] lines,Person x,boolean near,String where) {

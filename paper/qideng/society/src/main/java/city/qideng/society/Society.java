@@ -23,7 +23,7 @@ import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 import static city.qideng.society.Cast.Person;
 
-/** Authoritative identities and player/observer boundary. No entity spawning or world scans. */
+/** Authoritative identities and player/observer boundary. No duplicate NPCs or world scans. */
 public final class Society extends JavaPlugin implements Listener,FolkConversation {
     record Actor(Person person,UUID uuid,long generation,long nativeGeneration) {
         String id() { return person.id(); }
@@ -44,6 +44,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     Brain brain;
     Life life;
     Almanac book;
+    Stories stories;
     IslandBook island;
 
     @Override public void onEnable() {
@@ -74,6 +75,11 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
             }
             book=new Almanac(this);
             if(island!=null) island.start();
+            stories=new Stories(this);
+            if(Bukkit.getPluginManager().isPluginEnabled("QidengCommons")) {
+                try { ResidentPost.start(this); }
+                catch(LinkageError old) { getLogger().warning("Resident letters need QidengCommons 0.3"); }
+            }
             if(!residents.socialVisits(this,true)) throw new IllegalStateException("requires town-life");
             Bukkit.getPluginManager().registerEvents(this,this);
             Bukkit.getPluginManager().registerEvents(book,this);
@@ -91,6 +97,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     @Override public void onDisable() {
         Bukkit.getServicesManager().unregisterAll(this);
         if(residents!=null) residents.socialVisits(this,false);
+        if(stories!=null) stories.marks.close();
         if(brain!=null) brain.close();
         if(faces!=null) faces.close();
         if(diary!=null) diary.close();
@@ -226,6 +233,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     private void leave(Player p) {
         life.cancel(p.getUniqueId(),false);
         if(island!=null) island.withdraw(p.getUniqueId(),false);
+        stories.marks.leave(p);
         book.leave(p);
     }
     @EventHandler public void quit(PlayerQuitEvent e) { leave(e.getPlayer()); }
@@ -238,6 +246,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     @EventHandler public void change(PlayerChangedWorldEvent e) {
         life.cancel(e.getPlayer().getUniqueId(),false);
         if(island!=null) island.withdraw(e.getPlayer().getUniqueId(),false);
+        stories.marks.leave(e.getPlayer());
         book.invalidate(e.getPlayer().getUniqueId());
     }
     @EventHandler(priority=EventPriority.MONITOR) public void hint(PlayerInteractAtEntityEvent e) {

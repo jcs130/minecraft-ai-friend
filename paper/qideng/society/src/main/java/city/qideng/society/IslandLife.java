@@ -83,6 +83,13 @@ final class IslandLife implements SkyDialogue,IslandBook {
         var r=body(p,requested);
         return r==null?null:person(r.key());
     }
+    @Override public void narrate(Player p,Person who,String line) {
+        var actor=body(p,who);
+        if(actor==null) return;
+        var cast=Bukkit.getServicesManager().getRegistration(org.qiandengji.hudpilot.SkyNarrator.class);
+        if(cast!=null && cast.getPlugin().isEnabled() && cast.getPlugin()==Bukkit.getPluginManager().getPlugin("QidengSkyVoice"))
+            cast.getProvider().converse(p,actor.body(),actor.key(),line);
+    }
     @Override public void speak(Player p,Person who,String words) {
         var r=body(p,who);
         if(r==null || !sky.converse(p,r,words,words.isBlank()))

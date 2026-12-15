@@ -77,6 +77,8 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
                     "重伤时才治疗，每次消耗 8 法力|换身体、下线或跨世界后重新确认",partners.authorized(s)?"deny":"allow");
                 ui.add(22,Material.NAME_TAG,"记得我吗","查看一起走过的日子","ask memory");
             }
+            if(Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))
+                ui.add(23,Material.PAPER,"伙伴通信","加为好友、聊天、约好一起出发|只与你自己的伙伴联系","letters");
             for(var type:Persona.values()){
                 ui.add(27+type.ordinal(),type==job?Material.GLOW_INK_SAC:Material.INK_SAC,
                     (type==job?"已选 · ":"")+type.name+" · "+type.job,type.story+"|切换性格与本机配音，保留手动昵称和技能","role "+(type.ordinal()+1));
@@ -105,6 +107,9 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
                     p.closeInventory();p.sendMessage("同行状态已变化，请重新打开伙伴手册。");return;
                 }
                 if(command.equals("close")){p.closeInventory();return;}
+                if(command.equals("letters")){
+                    p.closeInventory(); p.performCommand("qidengcommons:menu connect buddy"); return;
+                }
                 apply(s,command.split(" "));
                 if(p.getOpenInventory().getTopInventory()==page.inventory)show(s);
             }catch(Exception failure){problem(p,failure);}

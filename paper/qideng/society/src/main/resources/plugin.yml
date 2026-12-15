@@ -1,6 +1,6 @@
 name: QidengSociety
 main: city.qideng.society.Society
-version: '0.5.2'
+version: '0.6.0'
 api-version: '26.3'
 depend: [packetevents, QidengAccess, QidengFrontier, QidengResidents, QidengWorkshop, QidengVoice]
 softdepend: [QidengSky, QidengSkyVoice, QidengCommons, QidengAgents]
@@ -9,7 +9,7 @@ commands:
   folk:
     description: 查看居民、近处说话、管理自己的交往记录和可选皮肤
     aliases: [society, denghe]
-    usage: /folk [姓名|near|talk|pack|news|memory|forget]
+    usage: /folk [姓名|near|talk|pack|news|stories|memory|forget]
 permissions:
   qideng.society.use:
     default: true

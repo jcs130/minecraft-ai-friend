@@ -1,11 +1,11 @@
 package city.qideng.ui;
 
 import io.papermc.paper.dialog.Dialog;
-import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.data.dialog.ActionButton;
+import io.papermc.paper.registry.data.dialog.action.DialogAction;
 import io.papermc.paper.registry.data.dialog.DialogBase;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
-import io.papermc.paper.registry.set.RegistrySet;
 import java.util.*;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
@@ -70,9 +70,19 @@ public final class Painted {
         return DialogBody.plainMessage(content,320);
     }
     public static void show(Player p,String title,int portrait,List<Tab> keys,Component[] lines) {
+        show(p,title,panel(portrait,keys,lines),keys,3);
+    }
+    /** A focusable alternative to inline bitmap hit targets. Both paths use identical one-shot callbacks. */
+    public static void show(Player p,String title,DialogBody art,List<Tab> keys,int columns) {
+        var nativeKeys=keys.stream().map(t->ActionButton.create(Component.text(t.text(),CREAM),
+            null,columns==2?139:96,DialogAction.staticAction(t.click()))).toList();
+        var chooser=DialogBase.builder(Component.text(title,AMBER)).pause(false).canCloseWithEscape(true)
+            .body(List.of(art)).build();
+        var actions=Dialog.create(f->f.empty().base(chooser).type(DialogType.multiAction(nativeKeys,null,columns)));
+        var key=ActionButton.create(Component.text("手柄  ·  按键选择",MIST),Component.text("打开可逐项聚焦的按钮",JADE),
+            136,DialogAction.staticAction(ClickEvent.showDialog(actions)));
         var base=DialogBase.builder(Component.text(title,AMBER))
-            .pause(false).canCloseWithEscape(true).body(List.of(panel(portrait,keys,lines))).build();
-        p.showDialog(Dialog.create(factory->factory.empty().base(base).type(DialogType.dialogList(
-            RegistrySet.valueSet(RegistryKey.DIALOG,List.of()),null,1,100))));
+            .pause(false).canCloseWithEscape(true).body(List.of(art)).build();
+        p.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(List.of(key),null,1))));
     }
 }

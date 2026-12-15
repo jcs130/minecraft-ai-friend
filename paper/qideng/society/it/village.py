@@ -123,7 +123,7 @@ class View(yard.Pages):
         wire = self.pages.get(timeout=10)
         assert wire[:2] == b"\x00\x0a"
         page = nbt(wire[1:2] + bytes(2) + wire[2:])
-        assert page["type"] == "minecraft:dialog_list" and not page["pause"]
+        assert page["type"] == "minecraft:multi_action" and not page["pause"] and "按键选择" in str(page["actions"])
         assert "灯河百相" in str(page["title"]) and "qideng:folio" in str(page["body"])
         return page
 

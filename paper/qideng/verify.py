@@ -74,8 +74,8 @@ def verify_archives():
                 import stories
                 chapters = stories.resources()
                 frames = json.loads(chapters["assets/qideng/font/story.json"])["providers"]
-                require(len(chapters)==53 and len({e["chars"][0] for e in frames})==52 and
-                        all(z.read(k)==raw for k,raw in chapters.items()) and len(set(chapters.values()))==53,
+                require(len(chapters)==77 and len({e["chars"][0] for e in frames})==76 and
+                        all(z.read(k)==raw for k,raw in chapters.items()) and len(set(chapters.values()))==77,
                         "missing, duplicate or mismatched story atlas")
                 require(names == textures | folio | set(desk) | set(chapters) | {"pack.mcmeta", font} and
                         len({z.read(k) for k in textures}) == 34, "unexpected resident pack files")
@@ -109,7 +109,7 @@ def verify_bundle():
             ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md", ROOT / "reports/QD7.md", ROOT / "reports/QD8.md",
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
             ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/QD13.md", ROOT / "reports/QD14.md", ROOT / "society/DIRECTOR.md",
-            ROOT / "reports/ISLAND_SOCIETY.md", ROOT / "reports/QD15.md", ROOT / "reports/QD16.md", ROOT / "society/FOLIO.md",
+            ROOT / "reports/ISLAND_SOCIETY.md", ROOT / "reports/QD15.md", ROOT / "reports/QD16.md", ROOT / "reports/QD17.md", ROOT / "society/FOLIO.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

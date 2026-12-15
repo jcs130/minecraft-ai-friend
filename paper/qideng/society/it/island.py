@@ -120,7 +120,7 @@ def town(lab, p, view, q, other):
             t.until(lab,lambda x:x["islandDropped"]>before["islandDropped"],"discarded stale answer",10)
             assert t.stats(lab)["islandTurns"]==before["islandTurns"]
         count=t.stats(lab)["islandTurns"]
-        t.cmd(p,"talk 苏璃 测试","请走到苏璃身边")
+        t.cmd(p,"talk 苏璃 测试","找苏璃吧。走近些")
         assert t.stats(lab)["islandTurns"]==count
         print("PASS left dimension, invalidated pending speech and blocked remote questions",flush=True)
 
@@ -146,6 +146,7 @@ def revisit(lab, p, view):
 
 
 def main():
+    from correspondence import depart
     args=yard.base.options()
     lab,udp=t.prepare(args,t.LOCAL,300,True)
     try:
@@ -156,7 +157,8 @@ def main():
             try:
                 town(lab,p,view,q,other)
             finally:
-                yard.detach(lab,q,p)
+                depart(lab,q,1)
+                yard.detach(lab,p)
                 yard.send(lab,"save-all flush","Saved the game",40)
         diary(lab)
         with lab.run():

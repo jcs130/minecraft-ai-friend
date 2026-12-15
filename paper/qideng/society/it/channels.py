@@ -53,6 +53,7 @@ def run(lab):
     p.wait("对方暂时无法接收私信")
     press(view,compose(view),"只发给 QdOther",LOCAL)
     q.wait(LOCAL)
+    assert LOCAL in str(view.page("只发给 QdOther")["body"])
     assert not fresh[BLOCKED[3]] and fresh[LOCAL]==1
     print("PASS same UUID, new login rejects old draft, fresh card delivers",flush=True)
     depart(lab,q,1)

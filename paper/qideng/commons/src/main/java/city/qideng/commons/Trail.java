@@ -1,6 +1,7 @@
 package city.qideng.commons;
 
 import city.qideng.session.Session;
+import city.qideng.commons.Correspondents.StoryGoal;
 import java.util.*;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
@@ -100,6 +101,15 @@ final class Trail implements Listener {
         return world.getWorldBorder().isInside(pos)?pos:null;
     }
 
+    private Location target(Player p,Route route,StoryGoal story) {
+        Location pos=target(p,route);
+        if(pos==null || story==null) return pos;
+        if(!story.route().equals(route.id()) || !story.equals(Messenger.chapter(p,story.lead()))) return null;
+        if(pos.getWorld()!=plugin.world) return pos;
+        if(!TOWNS.contains(route) || Math.abs(story.shiftX())>6 || story.shiftZ()<0 || story.shiftZ()>28) return null;
+        return pos.add(story.shiftX(),0,story.shiftZ());
+    }
+
     List<Route> routes(Player p) {
         if(!eligible(p)) return List.of();
         List<Route> options=p.getWorld()==plugin.world?TOWNS:ISLAND;
@@ -117,12 +127,14 @@ final class Trail implements Listener {
         final Player owner;
         final World world;
         final Route route;
+        final StoryGoal story;
         final BossBar bar;
         final double span;
         String label;
         int arrived;
 
-        Guide(Player p,Route route,Location goal) {
+        Guide(Player p,Route route,Location goal,StoryGoal story) {
+            this.story=story;
             this.owner=p; this.route=route; this.world=goal.getWorld();
             span=Math.max(12,p.getLocation().distance(goal));
             bar=BossBar.bossBar(Component.empty(),0,BossBar.Color.BLUE,BossBar.Overlay.PROGRESS);
@@ -135,8 +147,9 @@ final class Trail implements Listener {
             boolean near=range<=4 && Math.abs(dy)<=3;
             arrived=near?arrived+1:0;
             int distance=(int)Math.ceil(Math.hypot(range,dy));
-            String next=near?"抵达"+route.title()+" · "+route.hint():
-                route.title()+" · "+bearing(dx,dy,dz,here.getYaw())+" "+distance+" 格";
+            String title=story==null?route.title():story.title()+" · 找"+story.name();
+            String arrival=story==null?"抵达"+title+" · "+route.hint():"附近找"+story.name()+" · 双手空着看向对方，按交换副手键";
+            String next=near?arrival:title+" · "+bearing(dx,dy,dz,here.getYaw())+" "+distance+" 格";
             if(next.equals(label)) return;
             label=next;
             bar.name(Component.text(next)).color(near?BossBar.Color.GREEN:BossBar.Color.BLUE)
@@ -147,7 +160,7 @@ final class Trail implements Listener {
     private Guide current(Player p) {
         Guide g=guides.get(p.getUniqueId());
         if(g==null || g.owner!=p) return null;
-        if(eligible(p) && g.world==p.getWorld() && target(p,g.route)!=null) return g;
+        if(eligible(p) && g.world==p.getWorld() && target(p,g.route,g.story)!=null) return g;
         stop(p);
         return null;
     }
@@ -157,25 +170,39 @@ final class Trail implements Listener {
         return g==null?"未追踪":g.label;
     }
 
-    boolean tracking(Player p,String id) {
+    boolean tracking(Player p,String id) { return tracking(p,id,null); }
+
+    boolean tracking(Player p,String id,StoryGoal story) {
         Guide g=current(p);
-        return g!=null && g.route.id().equals(id);
+        return g!=null && g.route.id().equals(id) && Objects.equals(g.story,story);
     }
 
-    void toggle(Player p,String id) {
+    void toggle(Player p,String id) { toggle(p,id,null); }
+
+    void toggle(Player p,String id,StoryGoal story) {
         if(!eligible(p)) { stop(p); return; }
-        if(tracking(p,id)) { stop(p); return; }
+        if(tracking(p,id,story)) { stop(p); return; }
         // Resolve the fixed route again at click time, even if the menu is still on screen.
         for(Route route:Route.values()) if(route.id().equals(id)) {
-            Location goal=target(p,route);
+            Location goal=target(p,route,story);
             if(goal==null) return;
-            Guide next=new Guide(p,route,goal);
+            Guide next=new Guide(p,route,goal,story);
             next.display(goal);
             Guide old=guides.put(p.getUniqueId(),next);
             if(old!=null) old.owner.hideBossBar(old.bar);
             p.showBossBar(next.bar);
             return;
         }
+    }
+
+    boolean near(Player p,String id) {
+        if(!eligible(p)) return false;
+        for(var r:Route.values()) if(r.id().equals(id)) {
+            Location at=target(p,r), here=p.getLocation();
+            return at!=null && Math.hypot(at.getX()-here.getX(),at.getZ()-here.getZ())<=4
+                && Math.abs(at.getY()-here.getY())<=3;
+        }
+        return false;
     }
 
     void stop(Player p) {
@@ -187,7 +214,7 @@ final class Trail implements Listener {
     void tick() {
         for(Guide g:List.copyOf(guides.values())) {
             Player p=g.owner;
-            Location goal=eligible(p) && p.getWorld()==g.world?target(p,g.route):null;
+            Location goal=eligible(p) && p.getWorld()==g.world?target(p,g.route,g.story):null;
             if(goal==null) { stop(p); continue; }
             g.display(goal);
             if(g.arrived>=6) stop(p);

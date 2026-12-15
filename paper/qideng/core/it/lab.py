@@ -89,8 +89,12 @@ difficulty=peaceful
         self.events = queue.Queue()
         env = {k: v for k, v in os.environ.items()
                if not k.upper().startswith(("QIDENG_", "QD_", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"))}
+        # Keep SQLite JNI cleanup in this disposable instance, including when two labs start together.
+        temp = self.home / "tmp"
+        temp.mkdir(exist_ok=True)
         self.proc = subprocess.Popen(
             [jdk("java"), "-Xms512m", "-Xmx2048m", "-XX:ActiveProcessorCount=3",
+             "-Djava.io.tmpdir=" + str(temp.resolve()),
              "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
              "-Duser.language=en", "-Dqideng.lab=true",
              "-Dterminal.jline=false", "-Dterminal.ansi=false",

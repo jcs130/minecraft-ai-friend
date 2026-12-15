@@ -13,6 +13,7 @@ interface IslandBook {
     LivingEntity tracked(Player p,Person requested);
     String locate(Person x);
     void speak(Player p,Person x,String words);
+    void narrate(Player p,Person x,String line);
     void letter(Player p,Person x);
     void withdraw(UUID visitor,boolean spokenOnly);
     void forget(Player p,Person x);

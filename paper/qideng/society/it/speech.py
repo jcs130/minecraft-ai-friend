@@ -18,6 +18,9 @@ sys.path.insert(0,str(ROOT / "skyvoice/it"))
 import tea_voice as tea
 import sky_check as sky
 
+CHAPTER="--chapter" in sys.argv
+if CHAPTER:
+    sys.argv.remove("--chapter")
 ISLAND="--island" in sys.argv
 if ISLAND:
     sys.argv.remove("--island")
@@ -159,11 +162,42 @@ def run(args, folder, home):
                     tea.payload(p, "voicechat:update_state", b"\0")
                     time.sleep(.6)
                     processes("false", "false")
+                    if CHAPTER:
+                        key="suli" if ISLAND else "r01"
+                        line="头一天去公会送茶，走到桥中央，茶就冷透了。风直往篮子里钻，我急得差点哭出来。" if ISLAND else \
+                              "昨夜我又坐了趟送药的船。雾里一点灯也看不见，手一碰缆绳，倒摸着了一个老朋友。"
+                        def story():
+                            time.sleep(.5)
+                            p.command("folk stories "+key)
+                            page=view.page("听下去")
+                            assert line in str(page["body"])
+                        story()
+                        processes("false","false")
+                        yard.send(lab,"qdvoice status","active=0 submitted=0 .*capture=false")
                     p.command("qdvoice on")
                     p.wait("QDVOICE state=READY")
                     processes("false", "true")
                     yard.send(lab, "qdvoice status", "active=0 submitted=0 .*capture=false")
                     print("PASS SVC connected without starting workers, opt-in starts only TTS, no capture or audio", flush=True)
+                    if CHAPTER:
+                        write(b"listen")
+                        story()
+                        result=peer.stdout.readline().strip()
+                        assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true",result),result
+                        received=peer.stdout.readline().strip()
+                        write(b"stop")
+                        assert peer.wait(8)==0
+                        yard.send(lab,"qdvoice status","active=0 submitted=1 .*failed=0 .*capture=false")
+                        p.command("qdvoice off")
+                        p.wait("state=OPT_OUT")
+                        story()
+                        yard.send(lab,"qdvoice status","active=0 submitted=1 .*failed=0 .*capture=false")
+                        yard.detach(lab,p)
+                        caption=Caption()
+                        caption.text="".join(re.findall("[一-鿿]",line))
+                        caption.compare(transcribe(home,received))
+                        print("PASS",key,"chapter, exact caption, one entity after opt-in only, microphone off",result.decode(),flush=True)
+                        return
                     if INTERRUPT:
                         # With rules selected this asks for the full multi-phrase biography.
                         write(b"interrupt")

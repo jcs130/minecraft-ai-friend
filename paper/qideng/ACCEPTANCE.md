@@ -2,6 +2,28 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd17 复验入口
+
+请先看[灯河六章的记录和实拍](reports/QD17.md)。在独立工作树按下文准备 JDK 25、Python、缓存和各模块依赖。核对 `cloud/release/SHA256SUMS`。以下命令从 `paper/qideng` 运行。带 `--accept-eula` 的命令仅供已经接受 Minecraft EULA 的测试者使用，只在新的本地回环测试目录建立世界，使用合成账号。各脚本依次执行，避免共用写入中的构建目录。
+
+```powershell
+python -B verify.py --quest
+python -B -m unittest discover -s agents/tests
+python -B society/it/chapters.py --cache .lab --accept-eula --wardrobe
+python -B society/it/chapters.py --cache .lab --accept-eula --wardrobe --alternate
+foreach ($case in 'letters','invitations','correspondence','channels','guide','natural','village','island') {
+    python -B "society/it/$case.py" --cache .lab --accept-eula --wardrobe
+    if ($LASTEXITCODE) { throw $case }
+}
+python -B society/preview.py .lab/qd17-preview.html
+```
+
+- 两个客户端站在同一处。甲走到木槿前，双手空着按交换副手键，选择一条线索。拉远后不应能用旧按钮答应，回到现场再确认。乙隐藏标记后，不能收到甲的问号。拿着物品按键仍应正常换手。
+- 通过「打开任务指引」看路签。去找闻潮，再回木槿身边。确认开场、神态、证词和结尾，重启后查看手记和来信。第二轮使用另一组答案，六章都应有不同证词和记忆。重读不再次推进。
+- 测试旅人、居民、伙伴三类联系人。验证主动邀约、拒绝、静音、暂停伙伴后旧界面失效、地标与当面会合、跨重启同意状态和清空正文。用第二个合成访客核对隐私。不要在日志或测试数据里使用实际玩家信息。
+- 有独立测试客户端时，用 `python -B society/it/render.py --client-home <测试客户端> --cache .lab --accept-eula --wardrobe --handbook` 检查资源包和鼠标命中。把 [pad.py](society/it/pad.py) 中校验的两个可选模组放入缓存，用同样命令换成 `pad.py` 并移除 `--handbook`，验证虚拟手柄。可追加 `--modern-ysm <匹配的模组文件>` 检查两者共存。真手柄另按[安装说明](cloud/release/README.md)核对绑定、滚动和退出。
+- 有本机语音素材的测试机可将 `QIDENG_LOCAL_SPEECH` 指向隔离语音目录，运行 `python -B society/it/speech.py --cache .lab --accept-eula --wardrobe --chapter`。再追加 `--island` 验证浮岛。未同意不播放，听故事无需开麦。
+
 ## qd14 复验入口
 
 见[新版记录](reports/QD14.md)。在独立目录构建插件，准备缓存、JDK 25 和 Python。以下实服命令仅用于已同意 Minecraft EULA 的测试者，需用新世界和合成玩家。所有命令从 `paper/qideng` 执行。先按下文准备 13 个自研插件与行装包。不要与其他测试共用写入中的构建目录。

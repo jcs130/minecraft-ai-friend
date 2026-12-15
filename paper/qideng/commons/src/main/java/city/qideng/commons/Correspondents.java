@@ -1,0 +1,26 @@
+package city.qideng.commons;
+
+import java.util.Collection;
+import java.util.function.Predicate;
+import org.bukkit.entity.Player;
+
+/**
+ * Local, main-thread-only service. The provider owns identity, character and presence.
+ * The mailbox owns consent, delivery and progress. No private player chat crosses this boundary.
+ */
+public interface Correspondents {
+    record Card(String id,String name,String job,String place,int face,String revision,boolean available) {
+        public boolean companion() { return face<0; }
+    }
+    record Plan(String route,String title,String letter,String meet,String thanks) {}
+    /** A public landmark or midpoint of an authored patrol. Never a live entity or player coordinate. */
+    record StoryGoal(String lead,int stage,String title,String route,String name,String place,int shiftX,int shiftZ) {}
+    default StoryGoal chapter(Player owner,String lead) { return null; }
+    Collection<Card> roster(Player owner);
+    Card find(Player owner,String id);
+    String greeting(Player owner,Card card);
+    Plan plan(Player owner,Card card);
+    boolean together(Player owner,Card card);
+    /** A single asynchronous reply must be offered on the server thread. False means discarded. */
+    boolean write(Player owner,Card card,String words,Predicate<String> deliver);
+}

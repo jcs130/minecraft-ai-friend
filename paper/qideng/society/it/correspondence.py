@@ -135,7 +135,8 @@ def first(lab):
     press(view, message, "只发给 QdOther", LETTER)
     q.wait(LETTER)
     time.sleep(.35)
-    assert view.pages.empty() and other.pages.empty(), "unexpected dialog after private delivery"
+    history=view.page("只发给 QdOther")
+    assert LETTER in str(history["body"]) and other.pages.empty(), "sender transcript or unexpected modal"
     # A subsequent ordinary chat message must still reach both nearby players.
     p.say(PUBLIC)
     q.wait(PUBLIC)
