@@ -21,6 +21,9 @@ final class Atlas {
     private final World world;
     final String digest;
     final List<Zone> zones=new ArrayList<>();
+    record Plaque(String id,int x,int y,int z) {}
+    final Map<Long,Set<Plaque>> plaques=new HashMap<>();
+    Set<Plaque> signs(int x,int z) { return plaques.getOrDefault(key(x,z),Set.of()); }
     private final Map<Long,List<Zone>> chunks=new LinkedHashMap<>();
     private final BlockData[] palette;
     private final NamespacedKey installed;
@@ -68,6 +71,8 @@ final class Atlas {
                 try { palette[i]=Bukkit.createBlockData("minecraft:"+name); }
                 catch(IllegalArgumentException ex) { throw new IOException("unsupported state "+name,ex); }
             }
+            BitSet signs=new BitSet();
+            for(int i=0;i<palette.length;i++) if(Tag.ALL_SIGNS.isTagged(palette[i].getMaterial())) signs.set(i);
             int regions=number(in,1,320),total=0;
             for(int i=0;i<regions;i++) {
                 String id=text(in,48);
@@ -87,6 +92,11 @@ final class Atlas {
                     int value=in.readUnsignedShort();
                     if(value!=65535 && value>=palette.length) throw new IOException("palette index");
                     data[j]=(short)value;
+                    if(signs.get(value)) {
+                        int dx=q[3]+1-q[0],dz=q[5]+1-q[2];
+                        int x=q[0]+j%dx,z=q[2]+j/dx%dz,y=q[1]+j/dx/dz;
+                        plaques.computeIfAbsent(key(x>>4,z>>4),k->new LinkedHashSet<>()).add(new Plaque(id,x,y,z));
+                    }
                 }
                 var zone=new Zone(id,q,data);
                 zones.add(zone);

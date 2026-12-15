@@ -11,10 +11,16 @@ import java.util.function.BiConsumer;
 final class Ledger implements AutoCloseable {
     static final Gson JSON=new Gson();
     static final ZoneId CALENDAR=ZoneId.of("Asia/Shanghai");
-    static long today() { return LocalDate.now(CALENDAR).toEpochDay(); }
+    static long today() { return LocalDateTime.now(CALENDAR).minusHours(5).toLocalDate().toEpochDay(); }
     static final class Town {
         long day,serial;
-        int season=1,progress,cleared,deliveries,work;
+        int season=1,progress,cleared,deliveries,work,journeys,sales;
+        long opening;
+        String mandate="",choice="",focus="",legacy="",benefit="";
+        Map<String,Integer> works=new TreeMap<>();
+        int contracts,turns;
+        Map<String,Integer> reserves=new TreeMap<>(),activity=new TreeMap<>();
+        List<String> worklog=new ArrayList<>();
         String situation="",pressure="",headline="",lastResult="";
         int need;
         boolean wet;
@@ -53,7 +59,9 @@ final class Ledger implements AutoCloseable {
         Field field;
         int grade,fame,deliveries,spending,daysServed,visits,chapters,hunts,clears,teams,towerHigh,bosses,summits;
         long lastDay,serial;
-        String tracking="",lastRoute="",lastVerdict="",lastTrade="";
+        String tracking="",lastRoute="",lastVerdict="",lastTrade="",guide="",focus="";
+        int cycle,mutuals;
+        Map<String,String> memories=new TreeMap<>();
         Map<String,Integer> pocket=new LinkedHashMap<>();
         Map<String,Integer> marks=new TreeMap<>();
         Map<String,Integer> esteem=new TreeMap<>();
@@ -63,6 +71,7 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> memoirs=new TreeMap<>();
         Map<String,Integer> repeat=new TreeMap<>();
         Map<String,Integer> chaptersRead=new TreeMap<>();
+        Map<String,Integer> originChoices=new TreeMap<>(),latestChoices=new TreeMap<>();
         Map<String,Long> cooldown=new HashMap<>();
         Set<String> certificates=new LinkedHashSet<>();
         Map<String,Arc> active=new LinkedHashMap<>();

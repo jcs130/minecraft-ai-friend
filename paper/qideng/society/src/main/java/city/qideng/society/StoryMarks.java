@@ -41,6 +41,9 @@ final class StoryMarks implements Listener {
     }
     private Goal goal(Player p,Chapter chapter,boolean open) {
         String id=open || stories.state(p,chapter)>2?chapter.lead():chapter.witness();
+        return goal(p,id,chapter,open);
+    }
+    private Goal goal(Player p,String id,Chapter chapter,boolean open) {
         var x=city.cast.directory.get(id);
         if(x==null) return null;
         LivingEntity body;
@@ -55,6 +58,12 @@ final class StoryMarks implements Listener {
         return new Goal(chapter,x,body,open);
     }
     private List<Goal> local(Player p) {
+        var door=city.guild();
+        String next=door==null?null:door.nextResident(p);
+        if(next!=null) {
+            var dest=goal(p,next,null,false);
+            if(dest!=null) return List.of(dest);
+        }
         var active=stories.active(p);
         if(active!=null) {
             var dest=goal(p,active,false);
@@ -64,6 +73,11 @@ final class StoryMarks implements Listener {
         for(Chapter c:Chapter.ALL) if(stories.state(p,c)==0) {
             var g=goal(p,c,true);
             if(g!=null) goals.add(g);
+        }
+        if(door!=null) for(var id:door.newLetters(p)) {
+            if(goals.size()>=3 || goals.stream().anyMatch(row->row.person.id().equals(id))) continue;
+            var where=goal(p,id,null,true);
+            if(where!=null) goals.add(where);
         }
         return goals;
     }
@@ -130,7 +144,11 @@ final class StoryMarks implements Listener {
         }
         if(closest!=null) {
             e.setCancelled(true);
-            stories.open(p,closest.chapter);
+            if(closest.chapter!=null) stories.open(p,closest.chapter);
+            else if(city.guild()!=null) {
+                if(closest.open) city.guild().open(p,closest.person.id());
+                else city.guild().resume(p,closest.person.id());
+            }
         }
     }
 }

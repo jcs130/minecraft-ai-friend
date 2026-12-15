@@ -1,0 +1,119 @@
+"""Windows offscreen, synthetic account, real resource pack accept and decline. No live-launcher files."""
+from build_city import prepare, loaded, t, yard
+from pathlib import Path
+import argparse
+import sys
+import time
+import re
+import render_lab as g
+
+
+def output(*a):
+    print(*a,flush=True)
+
+
+def trial():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--client-home',type=Path,required=True)
+    parser.add_argument('--cache',type=Path,required=True)
+    parser.add_argument('--accept-eula',required=True,action='store_true')
+    args=parser.parse_args()
+    args.cache=args.cache.resolve()
+    tmp=g.prep(args.client_home,args.cache)
+    lab,udp=prepare(args)
+    def log():return (tmp/'client-lab.log').read_text('utf-8',errors='replace')
+    def wait(match,delay=14):
+        limit=time.monotonic()+delay
+        while time.monotonic()<limit:
+            if re.search('QDLAB '+match,log()):return
+            if p.poll() is not None:raise RuntimeError(('closed',p.returncode))
+            time.sleep(.25)
+        raise TimeoutError(match)
+    titles={
+        "shot-hall":"冒险者公会","shot-bare":"冒险者公会","shot-offers":"公会交易板",
+        "shot-notes":"街坊来信","shot-north":"试炼塔","shot-voice":"冒险者公会",
+    }
+    def scene(name,delay=1.4):
+        path=tmp/'scene.lab'
+        assert not path.exists()
+        matches=len(re.findall('QDLAB accepted '+re.escape(name)+r'\b',log()))
+        f=tmp/'scene.tmp';f.write_text(name,'ascii');f.rename(path)
+        stop=time.monotonic()+12
+        while len(re.findall('QDLAB accepted '+re.escape(name)+r'\b',log()))<=matches:
+            if p.poll() is not None: raise RuntimeError(('closed',p.returncode,name))
+            if time.monotonic()>stop: raise TimeoutError(name)
+            time.sleep(.1)
+        if name.startswith('shot-'):
+            wait('recorded '+name)
+            assert (tmp/'screenshots'/(name+'.png')).is_file()
+            if name in titles:
+                assert any("QDLAB screen "+name+" " in line and titles[name] in line for line in log().splitlines()),name
+            output(re.search('QDLAB '+name+' actors=.*',log()).group(0))
+        time.sleep(delay)
+
+    def stand(coordinates):
+        yard.send(lab,"tp QdCity "+coordinates,"Teleported QdCity")
+        time.sleep(3)
+
+    try:
+        with lab.run():
+            loaded(lab)
+            yard.base.voice.check_udp(lab.proc.pid,udp)
+            p=g.start(tmp,args.client_home,lab.port)
+            try:
+                wait("joined",110)
+                time.sleep(3)
+                yard.send(lab,"commonscheck","COMMONS ready=true verified=1 basic=1 unsafe=0")
+                lab.send("weather clear")
+                lab.send("time set 2300")
+                lab.send("effect give QdCity minecraft:resistance infinite 4 true")
+                stand("-40.5 75 -15.5 0 10")
+                scene("off",4)
+                scene("guild-west")
+                scene("shot-bare")
+                scene("exit")
+                assert t.stats(lab)["packs"]==0
+                scene("on",1)
+                t.until(lab,lambda k:k["packs"]==1,"real pack accepted",78)
+                time.sleep(3)
+                stand("-43.5 75 -14.5 0 12")
+                scene("shot-gamealia")
+                scene("guild-letters")
+                scene("shot-voice")
+                scene("exit")
+                for action,shot in [("guild-west","hall"),("guild-board","offers"),("guild-notes","notes")]:
+                    scene(action)
+                    scene("shot-"+shot)
+                    scene("exit")
+                stand("-39.5 91 -64.5 180 10")
+                scene("shot-gamekeeper")
+                scene("guild-trial")
+                scene("shot-north")
+                scene("exit")
+                stand("-39.5 73 4.5 180 -14")
+                scene("shot-gamedoor")
+                stand("-50.15 75 -12.1 90 4")
+                scene("shot-gameboard")
+                stand("-51.5 75 -12.5 180 -20")
+                scene("shot-gamesteps")
+                lab.send("gamemode spectator QdCity")
+                lab.wait("Spectator")
+                stand("-24 109 -1.5 157 32")
+                scene("shot-gamewest")
+                lab.send("time set 13500")
+                stand("-66.5 99 -14.5 -135 24")
+                scene("shot-gamelights")
+                assert "Failed to load font" not in log()
+            finally:
+                code=g.stop(p,tmp)
+                output("client",code,[l[l.index("QDLAB"):] for l in log().splitlines() if "QDLAB" in l][-5:])
+            assert code==0
+            yard.send(lab,"list","There are 0 of a max",20)
+            yard.send(lab,"save-all flush","Saved the game",50)
+        t.clean(lab)
+        output("PASS GUI",tmp.name,lab.home.name)
+    finally:
+        yard.base.assert_clean(lab)
+
+
+if __name__=="__main__":trial()

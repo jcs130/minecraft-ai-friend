@@ -117,6 +117,8 @@ final class IslandLife implements SkyDialogue,IslandBook {
         if(!Bukkit.isPrimaryThread() || !cast.containsKey(r.key()) || !seen(p,r,8)
                 || !sky.visibleCast(p).contains(r)) return false;
         var who=person(r.key());
+        var gate=city.guild();
+        if(gate!=null && acceptable(words) && gate.talk(p,who.id(),words)) return true;
         var friend=person(who.friend());
         boolean direction=words.contains("请指一下你那位朋友的方向")
             || words.contains(friend.name()) && (words.contains("指") || words.contains("在哪") || words.contains("找"));

@@ -164,6 +164,8 @@ final class Stories {
     }
     private void finale(Player p,Chapter c,int n,boolean live) {
         var menu=book.new Page(p);
+        var door=city.guild();
+        if(door!=null) menu.add("还有下文",(u,w)->door.open(u,c.lead()));
         menu.add("回看这一程",(u,w)->memory(u,c,n));
         menu.add("故事目录",(u,w)->index(u));
         menu.add("人物小传",(u,w)->book.page(u,person(c.lead())));

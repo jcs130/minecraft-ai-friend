@@ -1,0 +1,95 @@
+"""Real body identity, cross-profession handoff, prior choice and private sequel persistence."""
+from market import *
+import chapters
+
+
+def step(lab,v,who,label,expected="往来书"):
+    if who[0]=="s":
+        tag=f"qd_worker_{who[1]}_{who[2]}"
+        yard.send(lab,f"execute at @e[tag={tag},limit=1] run tp QdCity ~ ~ ~","Teleported QdCity")
+    else:visit(lab,who)
+    data=(ROOT/"society/src/main/resources/people.yml").read_text("utf8")
+    name=re.search(r'^  - "'+who+r"\|([^|]+)",data,re.M)[1]
+    dialog=ask(v,name,"我回来了","往来书")
+    press(v,dialog,label)
+    return v.page(expected)
+
+
+def episode(lab,p,v):
+    lab.send("weather clear")
+    lab.send("time set 1000")
+    artificial(lab)
+    here(lab,p,0)
+    visit(lab,"r03")
+    press(v,ask(v,"雨笺"),"读信")
+    choices=v.page("选一条路")
+    assert "追查旧账" in str(choices) and "替他补一句话" in str(choices)
+    press(v,choices,"追查旧账")
+    v.page("找山栀")
+    press(v,choices,"替他补一句话")
+    time.sleep(.4)
+    assert v.pages.empty() and saved(lab)[0]["active"]["r03"]["branch"]==1
+    step(lab,v,"r04","听山栀说")
+    give(lab,"paper",4)
+    step(lab,v,"s01","确认交给")
+    assert amount(lab,"paper")==0
+    print("PASS personal letter frozen at step 3 after first handover",flush=True)
+
+
+def continue_story(lab,p,v):
+    here(lab,p,0)
+    lab.send("time set 1000")
+    step(lab,v,"s03","听江舟说")
+    give(lab,"ink_sac",2)
+    done=step(lab,v,"r03","确认交给","灯下归档")
+    assert amount(lab,"ink_sac")==0
+    u=saved(lab)[0]
+    assert u["chaptersRead"]["r03"]==1 and not u["active"] and u["pocket"]["EMERALD"]==3
+    assert town(lab)["journeys"]==1 and u["memories"]["r03"]=="追查旧账"
+    press(v,done,"读下一封")
+    seq=v.page("第2回")
+    assert "追查旧账" in str(seq["body"]) and "探路" in str(seq["actions"])
+    press(v,seq,"探路")
+    v.page("往来书")
+    u=saved(lab)[0]
+    a=u["active"]["r03"]
+    assert a["branch"]==2 and a["situation"]==town(lab)["situation"]
+    assert len(a["steps"])>=6 and any(s["type"]=="gate" for s in a["steps"])
+    print("PASS joined residents, civic receipt and personal sequel",a["situation"],len(a["steps"]),flush=True)
+    visit(lab,"r01")
+    assert "听听前情" in str(ask(v,"木槿")["actions"])
+    chapters.read(lab,v,chapters.STORIES[0])
+    visit(lab,"r01")
+    press(v,ask(v,"木槿","还有下文吗"),"读信")
+    seq=v.page("第七码头没有船")
+    press(v,seq,"追查逆行")
+    expected="s04" if chapters.STORIES[0][-1]=="河岸的新叶" else "r02"
+    v.page("往来书")
+    a=saved(lab)[0]["active"]["r01"]
+    assert a["steps"][0]["target"]==expected and a["cause"]
+    print("PASS old narrative continued with actor",expected,flush=True)
+
+
+def main():
+    lab,udp=prepare(yard.base.options())
+    try:
+        with lab.run():
+            loaded(lab)
+            p,v=t.enter(lab)
+            episode(lab,p,v)
+            depart(lab,p,0)
+            yard.send(lab,"save-all flush","Saved the game",65)
+        first=saved(lab)[0]["active"]["r03"]
+        with lab.run():
+            loaded(lab)
+            p,v=t.enter(lab,again=True)
+            assert saved(lab)[0]["active"]["r03"]==first
+            print("PASS restart preserved exact signed steps, receipts and settlement",flush=True)
+            continue_story(lab,p,v)
+            depart(lab,p,0)
+        t.clean(lab)
+    finally:
+        yard.base.assert_clean(lab)
+
+
+if __name__=="__main__":main()

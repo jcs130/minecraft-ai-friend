@@ -29,6 +29,8 @@ def hit(v,target):
 def team(lab):
     p,v=t.enter(lab)
     q,w=t.enter(lab,"QdOther",2)
+    v.pack(True)
+    w.pack(False)
     artificial(lab,p.name)
     artificial(lab,q.name)
     s=SITES[0]

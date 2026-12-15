@@ -206,10 +206,13 @@ final class Life {
         if(!acceptable(words)) {
             p.sendMessage("请用一句简短的话，别填账号、密码、链接或联系方式。"); return;
         }
+        var desk=city.guild();
+        if(desk!=null && !a.person().distant() && desk.talk(p,a.id(),words)) return;
         var contacts=contacts(a,words);
         var memory=city.diary.get(a.id(),key(p));
         var recalled=Taste.requested(words,memory.interest());
         String facts=optionsScene(a,contacts)+director.context(a.person(),a.body().getWorld().getTime());
+        if(desk!=null && !a.person().distant()) facts+=desk.civicHint(a.id());
         if(recalled!=null && !recalled.isEmpty()) facts+="。这次问到的喜好是"+recalled+"，按原词回答。";
         Set<Act> allowed=recalled==null?choices(a,contacts):Set.of(chat);
         // An explicit errand must not silently turn into a greeting or go to a different friend.
@@ -357,7 +360,7 @@ final class Life {
     private void initiate() {
         if(deciding!=null || now()<timeline || !city.brain.idle() || !meetings.isEmpty()
                 || !privateTalk.isEmpty() || Bukkit.getOnlinePlayers().isEmpty()) return;
-        var nearby=city.actors.values().stream().filter(a->witness(a,20) && !busy.containsKey(a.id()))
+        var nearby=city.actors.values().stream().filter(a->!a.person().clerk() && witness(a,20) && !busy.containsKey(a.id()))
             .sorted(Comparator.comparingInt(a->a.person().index())).toList();
         if(nearby.isEmpty()) return;
         Actor a=nearby.get(Math.floorMod(turn++,nearby.size()));

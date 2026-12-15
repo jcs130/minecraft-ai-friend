@@ -125,6 +125,11 @@ public final class LabClient implements ClientModInitializer {
                     if(!task.startsWith("ce"))c.getConnection().sendCommand("folk pack");
                 }
                 case "clear" -> c.getConnection().sendCommand("folk pack off");
+                case "guild-west" -> c.getConnection().sendCommand("mycli guild");
+                case "guild-trial" -> c.getConnection().sendCommand("mycli guild trial");
+                case "guild-board" -> c.getConnection().sendCommand("mycli guild board");
+                case "guild-notes" -> c.getConnection().sendCommand("mycli guild quests");
+                case "guild-letters" -> c.getConnection().sendChat("阿莉娅，今天有什么委托？");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
                 case "handbook","return-book","letter-book" -> c.getConnection().sendCommand("menu");
                 case "joy-connect" -> pad.connect();

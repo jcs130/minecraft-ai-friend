@@ -47,6 +47,76 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     Stories stories;
     IslandBook island;
 
+    GuildDoor guild() {
+        var registration=Bukkit.getServicesManager().getRegistration(GuildDoor.class);
+        return registration!=null && registration.getPlugin().isEnabled()
+            && registration.getPlugin().getName().equals("QidengGuild")?registration.getProvider():null;
+    }
+    public List<GuildDoor.Resident> guildResidents() {
+        if(!Bukkit.isPrimaryThread() || !isEnabled()) return List.of();
+        return cast.directory.values().stream().filter(x->!x.distant() && !x.clerk()).map(x->
+            new GuildDoor.Resident(x.id(),x.name(),x.job(),x.district(),life.director.goal(x),x.friend(),book.locate(x))).toList();
+    }
+    public GuildDoor.Presence present(Player p,String id) {
+        if(!Bukkit.isPrimaryThread() || !ready(p)) return null;
+        var x=cast.directory.get(id);
+        LivingEntity v=stories.seen(p,x);
+        if(v==null || !v.isTrackedBy(p)) return null;
+        long n=x.island()?0:generation(p,v);
+        return n<0?null:new GuildDoor.Presence(id,v.getUniqueId(),n);
+    }
+    public GuildDoor.Memory remembered(Player p,String id) {
+        if(!Bukkit.isPrimaryThread() || !ready(p)) return null;
+        for(var c:Chapter.ALL) if(c.lead().equals(id)) {
+            int n=stories.state(p,c);
+            if(n>=5) return new GuildDoor.Memory(n-4,c.title(),c.choice(n).memory());
+        }
+        return null;
+    }
+    public boolean guildArt(Player p) {
+        return Bukkit.isPrimaryThread() && ready(p) && faces!=null && faces.loaded(p);
+    }
+    public void guildLine(Player p,String id,String line) {
+        var proof=present(p,id);
+        if(proof==null || line==null || line.isBlank() || line.length()>96 || line.chars().anyMatch(Character::isISOControl)) return;
+        var who=cast.directory.get(id);
+        p.sendMessage(Component.text(who.name()+"　",NamedTextColor.GOLD).append(Component.text(line,NamedTextColor.WHITE)));
+        if(who.island()) island.narrate(p,who,line);
+        else voice.replyFolk(p,actors.get(id).body(),proof.generation(),who.voice(),line);
+    }
+    public void guildStory(Player p,String id) {
+        if(!Bukkit.isPrimaryThread() || !ready(p)) return;
+        for(var c:Chapter.ALL) if(c.lead().equals(id)) { stories.open(p,c); return; }
+    }
+    public boolean registerClerk(Villager v,String id) {
+        if(!Bukkit.isPrimaryThread() || !isEnabled() || !id.matches("alia|qiyue")) return false;
+        var gate=guild();
+        if(gate==null || !gate.assigned(id,v)) return false;
+        var role=cast.directory.get(id);
+        if(role==null || !role.clerk()) return false;
+        var old=actors.get(id);
+        if(old!=null) return old.body()==v;
+        var a=new Actor(role,v.getUniqueId(),++serial,0);
+        actors.put(id,a);
+        bodies.put(v.getUniqueId(),a);
+        if(faces!=null) faces.issue(v,role);
+        return true;
+    }
+    public void clerkDirectory(boolean active) {
+        if(!Bukkit.isPrimaryThread() || guild()==null) return;
+        if(!active) {
+            cast.directory.remove("alia"); cast.directory.remove("qiyue");
+            return;
+        }
+        // Stable, reviewed selectors from the existing 111-voice bank. Neither replaces a lead actor.
+        cast.directory.put("alia",new Person("alia","alia","阿莉娅","公会文书","公会西街","清楚又耐心",
+            "在前线受过伤，转到公会做文书。她总给第一次来的人留一张空白回执。","等祁岳把昨夜的归队名单捎来",
+            "qiyue","seal",0x175a62,0xe3b961,40,"s24_0"));
+        cast.directory.put("qiyue",new Person("qiyue","qiyue","祁岳","试炼管理员","公会西街","沉着，先点人再出发",
+            "退役前跟过最早的登塔队。他记得有人没领补给就进了第八层。","给阿莉娅留一份完整的归队名单",
+            "alia","keep",0x35425c,0xd47c45,41,"s23_1"));
+    }
+
     @Override public void onEnable() {
         try {
             saveDefaultConfig();
@@ -163,6 +233,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         var v=a.body();
         if(v==null || !v.isTicking() || v.isSleeping() || v.isTrading() || v.isInsideVehicle()
                 || Boolean.TRUE.equals(v.getMemory(org.bukkit.entity.memory.MemoryKey.IS_PANICKING))) return false;
+        if(a.person.clerk()) { var gate=guild(); return gate!=null && gate.assigned(a.id(),v); }
         if(a.person.dock()) return a.id().equals(yard.job(v));
         return a.nativeGeneration==residents.bodyGeneration(a.uuid)
             && (!a.person.shop() || frontier.registeredHouse(v)!=null);

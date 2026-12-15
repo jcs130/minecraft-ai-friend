@@ -198,6 +198,8 @@ final class Handbook implements Listener {
             page.add("今日委托",AMBER,u->u.performCommand("sky commissions"));
         if(Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
             page.add("灯河故事",AMBER,u->u.performCommand("qidengsociety:folk stories"));
+        if(p.getWorld()==plugin.world && Commons.guild())
+            page.add("冒险者公会",AMBER,u->u.performCommand("qidengguild:qdguild"));
         int firstRoute=page.tabs.size();
         for(var r:options) page.add((trail.tracking(p,r.id())?"◆ ":"")+r.title(),
             trail.tracking(p,r.id())?AMBER:CREAM,u->route(u,r));
@@ -214,7 +216,7 @@ final class Handbook implements Listener {
                 if(target>=0) shortcuts[i]=page.tabs.get(firstRoute+target).click();
             }
             var map=new Desk(sky?3:2).map(sky,state.equals("未追踪")?"择一处地标，沿路前往":state,shortcuts);
-            // The island has ten buttons while tracking. Use two extra rows of three there.
+            // Either map can have ten buttons while tracking. Use two extra rows of three then.
             int wide=page.tabs.size()>9?4:6;
             for(int i=0;i<page.tabs.size();i++) {
                 var t=page.tabs.get(i);

@@ -104,6 +104,10 @@ public final class Commons extends JavaPlugin implements Listener {
             .clickEvent(ClickEvent.suggestCommand(prefix));
     }
     void handbook(Player p) { book.open(p,new String[0]); }
+    static boolean guild() {
+        return Bukkit.getPluginManager().isPluginEnabled("QidengGuild")
+            && Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-guild"));
+    }
     static void menu(Player p) {
         p.sendMessage(Component.text("栖灯城务手册　·　轻点青色文字",NamedTextColor.GOLD));
         if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
@@ -111,6 +115,9 @@ public final class Commons extends JavaPlugin implements Listener {
                 .append(link(" 〔居民衣装〕","folk pack")).append(link(" 〔我的往来〕","folk memory")));
         else if (Bukkit.getPluginManager().isPluginEnabled("QidengResidents"))
             p.sendMessage(link("〔居民〕","residents"));
+        if(guild()) p.sendMessage(link("〔冒险者公会〕","qidengguild:qdguild")
+            .append(link(" 〔试炼与远征〕","qidengguild:qdguild trial"))
+            .append(link(" 〔个人箱〕","qidengguild:qdguild box")));
         Component social=Component.empty();
         if (Bukkit.getPluginManager().isPluginEnabled("QidengAgents"))
             social=social.append(link("〔邀请伙伴〕","partner"));
@@ -174,7 +181,12 @@ public final class Commons extends JavaPlugin implements Listener {
                 else travel(p,i);
             }
             default -> {
-                if (Arrays.equals(args,new String[]{"status"})) ranks.show(p);
+                if (label.equalsIgnoreCase("mycli") && args.length>0 && args[0].equalsIgnoreCase("guild") && guild()) {
+                    if(args.length==2 && args[1].matches("trial|box|leave|status|board|quests"))
+                        p.performCommand("qidengguild:qdguild "+args[1]);
+                    else p.performCommand("qidengguild:qdguild");
+                }
+                else if (Arrays.equals(args,new String[]{"status"})) ranks.show(p);
                 else if (label.equalsIgnoreCase("mycli") || Arrays.equals(args,new String[]{"tools"})) menu(p);
                 else book.open(p,args);
             }

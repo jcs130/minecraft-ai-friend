@@ -18,6 +18,11 @@ public final class Guild extends JavaPlugin implements Listener {
     volatile boolean installing;
     Atlas atlas;
     Expeditions routes;
+    city.qideng.society.Society society;
+    Reception reception;
+    Gazette newsstand;
+    Market market;
+    Arcs arcs;
     Ledger db;
     Charter charter;
     Runs runs;
@@ -63,6 +68,12 @@ public final class Guild extends JavaPlugin implements Listener {
             vault=new Vault(this); desk=new Desk(this); relics=new Relics(this);
             Bukkit.getPluginManager().registerEvents(relics,this);
             runs=new Runs(this);
+            society=getPlugin(city.qideng.society.Society.class);
+            market=new Market(this);
+            arcs=new Arcs(this);
+            reception=new Reception(this);
+            newsstand=new Gazette(this);
+            world.setMetadata("qideng-guild",new org.bukkit.metadata.FixedMetadataValue(this,true));
             Bukkit.getScheduler().runTaskTimer(this,this::checkPlayers,20,20);
             active=true;
             installing=false;
@@ -76,6 +87,9 @@ public final class Guild extends JavaPlugin implements Listener {
     }
     @Override public void onDisable() {
         if(runs!=null) runs.shutdown();
+        if(world!=null) world.removeMetadata("qideng-guild",this);
+        if(newsstand!=null) newsstand.close();
+        if(reception!=null) reception.stop();
         active=false;
         installing=false;
         if(db!=null) try { db.close(); } catch(java.sql.SQLException e) { getLogger().severe("Failed to close guild ledger"); }
@@ -112,7 +126,7 @@ public final class Guild extends JavaPlugin implements Listener {
         p.sendActionBar(net.kyori.adventure.text.Component.text("◆ "+name+"   "+dir+" "+(int)Math.hypot(dx,dz)+" 格 · 高度 "+at[1],
             net.kyori.adventure.text.format.NamedTextColor.AQUA));
     }
-    private boolean station(Player p) {
+    boolean station(Player p) {
         return hall(p) || routes.sites().stream().anyMatch(s->near(p,s.gate(),s.tower()?14:8));
     }
     void car(Player p,Expeditions.Site site) {
@@ -140,23 +154,35 @@ public final class Guild extends JavaPlugin implements Listener {
     void checkPlayers() {
         if(!active || db.failed()) return;
         relics.prune();
+        market.tick();
+        reception.tick();
+        newsstand.tick();
         for(Player p:Bukkit.getOnlinePlayers()) if(allowed(p)) {
             if(checked.add(p.getUniqueId())) {
                 vault.enter(p);
                 if(playing(p) && !station(p) && atlas.at(p.getLocation())!=null && runs.of(p)==null)
                     p.sendMessage("你停在上一场远征的遗迹中。打开手册的公会页即可返回大厅。");
             }
+            arcs.tick(p);
         }
     }
+    void guide(Player p,String id) { reception.guide(p,id); }
     void cleared(Ledger.Page u,Ledger.Town town,Expeditions.Site site,int floor,boolean team) {
         u.activity.merge(site.id(),1,Integer::sum);
+        if(town.day==Ledger.today() && (site.tower() || floor==site.rooms().size()))
+            Council.contribute(u,town,"ruin",team?3:2,team?"convoy":site.id().equals(town.pressure)?"watch":"survey");
+        arcs.cleared(u,town,site,floor);
     }
-    void changed(Player p) {}
+    void changed(Player p) { arcs.changed(p); }
+    void traded(Ledger.Page u,Ledger.Town c,Ledger.Order o) {
+        u.activity.merge(Council.sale(o)?"buy":"deliver",1,Integer::sum);
+    }
     void rest(Player p) { desk.trial(p); }
     @EventHandler public void quit(PlayerQuitEvent e) {
         UUID id=e.getPlayer().getUniqueId();
         if(db!=null) db.forget(id);
         if(desk!=null) desk.close(id);
+        if(reception!=null) reception.leave(id);
         checked.remove(id); transit.remove(id); travel.remove(id);
     }
     @EventHandler(priority=EventPriority.HIGH)
@@ -176,7 +202,17 @@ public final class Guild extends JavaPlugin implements Listener {
             desk.site(p,s,offset/3,0);
         } else if(label.equals("guild") && (Tag.ALL_SIGNS.isTagged(b.getType()) || b.getType()==Material.BEACON)) {
             e.setCancelled(true);
-            desk.home(p);
+            desk.action(p,()->{
+                if(b.getX()==-36) market.board(p,0,0);
+                else desk.home(p);
+            });
+        } else if(s!=null && Tag.ALL_SIGNS.isTagged(b.getType())) {
+            e.setCancelled(true);
+            desk.action(p,()->{
+                if(s.tower() && (b.getX()==-35 || b.getX()==-43)) desk.pocket(p,0);
+                else if(runs.of(p)!=null) desk.trial(p);
+                else desk.site(p,s,0,0);
+            });
         } else if(b.getState(false) instanceof org.bukkit.block.Container) {
             if(isPublic(b)) return;
             if(s!=null && !s.tower() && b.getX()==s.gate()[0]-5 && Math.abs(b.getZ()-s.gate()[2])<=1 && b.getY()==s.gate()[1]) return;
@@ -198,6 +234,9 @@ public final class Guild extends JavaPlugin implements Listener {
         desk.action(p,()->{
             if(args.length==1 && args[0].equalsIgnoreCase("trial")) desk.trial(p);
             else if(args.length==1 && args[0].equals("box")) desk.pocket(p,0);
+            else if(args.length==1 && args[0].equals("status")) desk.diary(p);
+            else if(args.length==1 && args[0].equals("board")) market.board(p,0,0);
+            else if(args.length==1 && args[0].equals("quests")) arcs.index(p,0);
             else if(args.length==1 && args[0].equals("leave")) runs.leave(p);
             else if(args.length==1 && routes.find(args[0])!=null) desk.site(p,routes.find(args[0]),0,0);
             else desk.home(p);

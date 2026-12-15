@@ -2,11 +2,15 @@ package city.qideng.guild;
 
 import java.util.*;
 import java.nio.file.*;
+import java.nio.charset.StandardCharsets;
+import static city.qideng.guild.Ledger.*;
+import static city.qideng.guild.Council.*;
 import static city.qideng.guild.TrialRewardPolicy.*;
 
 /** Test both sides of the player-save boundary with three distinct SQLite opens. */
 public final class PolicyCheck {
     public static void main(String[] args) throws Exception {
+        council();
         Path file=Path.of(args[0]).resolve("test.sqlite");
         UUID first=UUID.randomUUID(),second=UUID.randomUUID();
         String stamp;
@@ -53,5 +57,86 @@ public final class PolicyCheck {
         assert !Charter.qualifies(groups,0,Set.of("a"),new HashSet<>());
         assert Charter.qualifies(groups,0,Set.of("b","a"),new HashSet<>());
         System.out.println("PASS atomic stock and pocket, duplicate receipt, interrupted transfer with/without stamp, daily caps, rank evidence");
+    }
+
+    static String read(String file) throws Exception {
+        try(var input=PolicyCheck.class.getResourceAsStream("/"+file)) {
+            return new String(Objects.requireNonNull(input).readAllBytes(),StandardCharsets.UTF_8);
+        }
+    }
+    static void refused(Runnable r) {
+        try { r.run(); throw new AssertionError("invalid handover accepted"); }
+        catch(Refused expected) { /* personal or global limit */ }
+    }
+    static void council() throws Exception {
+        var raw=new ArrayList<Craft>();
+        for(String line:read("trades.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
+            var f=line.split("\\|");
+            raw.add(new Craft(f[0],f[1],f[2],Integer.parseInt(f[3]),f[4],Integer.parseInt(f[5]),
+                Integer.parseInt(f[6]),Integer.parseInt(f[7]),f[8],f[9]));
+        }
+        var data=com.google.gson.JsonParser.parseString(read("expeditions.json")).getAsJsonObject();
+        var board=new ArrayList<Council.Short>();
+        for(var e:data.getAsJsonArray("board")) {
+            var p=e.getAsJsonObject();
+            board.add(new Council.Short(p.get("id").getAsString(),p.get("title").getAsString(),p.get("kind").getAsString(),
+                p.get("threshold").getAsInt(),p.get("count").getAsInt(),p.get("fame").getAsInt(),p.get("coins").getAsInt()));
+        }
+        var policy=new Council(raw,board,List.of("mine","camp","hill"));
+        assert policy.crafts.size()==40;
+        for(Craft a:raw) {
+            var c=new Town();
+            var p=new Page();
+            policy.dawn(c,100,true,Map.of());
+            assert c.situation.equals("bridge") && c.offers.size()==88;
+            Order order=c.offers.get("take:"+a.id()),sale=c.offers.get("sale:"+a.id());
+            p.give(a.raw(),a.in());
+            policy.exchange(p,c,order,100);
+            assert c.reserves.get(a.id())==2*a.out() && c.stock(a.raw())==0 && p.count(a.raw())==0;
+            assert p.fame==order.fame() && p.count("EMERALD")==order.coins();
+            refused(()->policy.exchange(p,c,order,100));
+            p.give("EMERALD",100);
+            policy.exchange(p,c,sale,100);
+            policy.exchange(p,c,sale,100);
+            assert p.count(a.item())==2*a.out() && !c.reserves.containsKey(a.id());
+            refused(()->policy.exchange(p,c,sale,100));
+            var other=new Page(); other.give("EMERALD",99);
+            refused(()->policy.exchange(other,c,sale,100));
+            policy.dawn(c,101,false,Map.of());
+            refused(()->policy.exchange(p,c,order,100));
+            assert c.offers.get("sale:"+a.id()).coins()>sale.coins();
+            int price=c.offers.get("sale:"+a.id()).coins();
+            policy.dawn(c,101,true,Map.of());
+            assert c.offers.get("sale:"+a.id()).coins()==price && !c.wet;
+        }
+        for(var wanted:PATH) {
+            var c=new Town();
+            var p=new Page();
+            policy.dawn(c,55,false,Map.of());
+            c.situation=wanted.equals("bridge")?"relief":"bridge";
+            var old=current(c);
+            c.publicGoods.put("TORCH",48);
+            c.put(old.need(),8);
+            refused(()->policy.validate(c,p,c.offers.get("supply_torches"),55));
+            for(int i=0;i<8;i++) contribute(p,c,"story",3,wanted);
+            assert c.progress==9 && c.choice.isEmpty();
+            contribute(p,c,"ruin",3,wanted);
+            assert c.progress==c.need && c.choice.equals(wanted);
+            String last=c.pressure;
+            c.incidents.put(last,5);
+            policy.dawn(c,56,false,Map.of());
+            assert c.contracts==1 && c.benefit.equals(old.id()) && c.situation.equals(wanted);
+            assert c.stock(old.need())==0 && c.publicGoods.get("TORCH")==48;
+            assert c.offers.get("sale:"+old.lead()).coins()==policy.crafts.get(old.lead()).cost()-1;
+            assert c.progress==0 && c.history.size()==1 && c.season==2 && !last.equals(c.pressure);
+            policy.dawn(c,2500,false,Map.of());
+            assert c.season==3 && c.contracts==1 && c.benefit.isEmpty();
+        }
+        var normal=new Town(); policy.dawn(normal,88,false,Map.of());
+        var inundated=new Town(); policy.dawn(inundated,88,true,Map.of());
+        assert inundated.situation.equals("bridge");
+        var routed=new Town(); routed.cleared=6; policy.dawn(routed,88,false,Map.of());
+        assert routed.situation.equals("convoy") && !routed.situation.equals(normal.situation);
+        System.out.println("PASS 40 producer pairs, shortages, sold-out and stale quotes, three civic causes, seven project outcomes, carry and caps");
     }
 }

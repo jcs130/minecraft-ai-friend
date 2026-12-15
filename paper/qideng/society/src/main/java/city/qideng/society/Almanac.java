@@ -26,9 +26,9 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 
 /** Vanilla, one-use dialogs. Possessing a button is never proof of proximity or identity. */
 final class Almanac implements Listener {
-    private static final UUID PACK=UUID.fromString("858fe47f-5308-48a3-81f5-ca46ca34d15d");
-    private static final String SHA="ceb2948fa8b82ea746a587f3bc92e2a277bfb5f3";
-    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/3f7d79b2b00cd8aa36b425436d3e61394aac25b4/paper/qideng/cloud/release/qideng-folk-26.3.zip";
+    private static final UUID PACK=UUID.fromString("2c311509-64f8-5fe6-9ae8-973a3951898a");
+    private static final String SHA="66214eaa0a7ac18947e170ba9d1be6513be7d4c4";
+    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/5e466e8eebfc489b812ba025c971bfe3f7645533/paper/qideng/cloud/release/qideng-folk-26.3.zip";
     private static final List<String> AREAS=List.of("云津里","杉岚宿","白石镇","百工渡");
     private final Set<UUID> requested=new HashSet<>();
     private final Map<UUID,UUID> windows=new HashMap<>();
@@ -216,6 +216,7 @@ final class Almanac implements Listener {
     }
     void directory(Player p,String district) {
         var menu=new Page(p);
+        if(plugin.guild()!=null) menu.add("公会西街",(u,w)->directory(u,"公会西街"));
         for(String d:AREAS) menu.add((district.equals(d)?"◆ ":"")+d,(u,w)->directory(u,d));
         if(plugin.island!=null) menu.add((district.equals("浮空岛")?"◆ ":"")+"浮空岛",(u,w)->directory(u,"浮空岛"));
         if(Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))
@@ -256,6 +257,7 @@ final class Almanac implements Listener {
     }
     static int laneZ(Person x) { return x.index()%4<2?9:25; }
     String locate(Person x) {
+        if(x.clerk()) return x.id().equals("alia")?"西街大厅 -44 75 -12":"试炼塔 -40 91 -68";
         if(x.island()) return plugin.island.locate(x);
         if(x.dock()) return "东桥尽头的铜钟旁";
         int center=switch(x.district()) { case "杉岚宿"->-112;case "白石镇"->112;default->0; };
@@ -270,7 +272,10 @@ final class Almanac implements Listener {
         return Component.text(label+"  ",JADE).append(Component.text(value,PEARL));
     }
     private enum Section { PERSON, SKILL, QUEST }
-    void page(Player p,Person x) { section(p,x,Section.PERSON); }
+    void page(Player p,Person x) {
+        if(x.clerk()) { var door=plugin.guild(); if(door!=null) door.open(p,x.id()); return; }
+        section(p,x,Section.PERSON);
+    }
     // Fixed links into the live itinerary. Commons rechecks the destination before tracking.
     private String guide(Person x) {
         if(x.distant() || !Bukkit.getPluginManager().isPluginEnabled("QidengCommons")) return null;
@@ -303,6 +308,8 @@ final class Almanac implements Listener {
         if(plugin.faces==null || !plugin.faces.loaded(p) || !Folio.supported(x)) {
             if(lesson==null) { detail(p,x); return; }
             var plain=new Page(p);
+            var door=plugin.guild();
+            if(door!=null && section==Section.QUEST && !x.distant()) plain.add("委托与买卖",(u,w)->door.open(u,x.id()));
             if(section==Section.QUEST && chapter!=null) plain.add("人物故事",(u,w)->plugin.stories.open(u,chapter));
             if(link!=null) plain.add(label,(u,w)->u.performCommand(link));
             plain.add("返回小传",(u,w)->page(u,x));
@@ -323,7 +330,10 @@ final class Almanac implements Listener {
         } else {
             tabs.add(menu.tab(6,"去哪里",locate(x),u->detail(u,x)));
         }
-        tabs.add(section==Section.SKILL?menu.tab(8,"手记","今日手记与街坊往来",u->journal(u,x)):
+        var door=plugin.guild();
+        tabs.add(section==Section.QUEST && door!=null && !x.distant()
+            ?menu.tab(2,"委托","本人委托、收购与货单",u->door.open(u,x.id()))
+            :section==Section.SKILL?menu.tab(8,"手记","今日手记与街坊往来",u->journal(u,x)):
             menu.tab(1,"技能",Lessons.skill(x).title(),u->section(u,x,Section.SKILL)));
         tabs.add(section==Section.QUEST?menu.tab(8,"手记","今日手记与街坊往来",u->journal(u,x)):
             menu.tab(2,"任务",Lessons.quest(x).title(),u->section(u,x,Section.QUEST)));
@@ -386,6 +396,8 @@ final class Almanac implements Listener {
         } else body.add(DialogBody.plainMessage(Component.text("见面时看着对方打字，或先叫名字。",MIST),286));
         menu.voice(p);
         Chapter chapter=plugin.stories.forPerson(p,x);
+        var door=plugin.guild();
+        if(door!=null && !x.distant()) menu.add("委托与买卖",(u,w)->door.open(u,x.id()));
         if(chapter!=null) menu.add("人物故事",(u,w)->plugin.stories.open(u,chapter));
         if(!x.distant() && Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))
             menu.add("加好友 · 写信",(u,w)->u.performCommand("qidengcommons:menu connect "+x.id()));

@@ -44,7 +44,8 @@ final class Desk {
         final Player viewer;
         final UUID id,nonce=UUID.randomUUID();
         final List<ActionButton> buttons=new ArrayList<>();
-        final List<DialogBody> lines=new ArrayList<>();
+        final List<Component> lines=new ArrayList<>();
+        ItemStack icon;
         Panel(Player p) { viewer=p; id=p.getUniqueId(); windows.put(id,nonce); }
         Panel key(String label,Consumer<Player> click) { return key(label,null,IVORY,click); }
         Panel key(String label,String hint,TextColor ink,Consumer<Player> click) {
@@ -59,20 +60,37 @@ final class Desk {
         }
         Panel line(String s) { return line(s,IVORY); }
         Panel line(String s,TextColor color) {
-            lines.add(DialogBody.plainMessage(text(s,color),294)); return this;
+            lines.add(text(s,color)); return this;
+        }
+        Panel panorama(int index) {
+            if(!g.society.guildArt(viewer)) return this;
+            int start=0xe600+3*index;
+            String header=Character.toString(start)+"\ue606"+Character.toString(start+1)+"\ue606"+Character.toString(start+2);
+            // Native 9px baselines reserve the full 96px banner. Controls stay in Paper's focus order.
+            var strip=Component.empty().append(Component.text(header)
+                .font(net.kyori.adventure.key.Key.key("qideng:stations"))
+                .shadowColor(net.kyori.adventure.text.format.ShadowColor.none()))
+                .append(Component.text("\n ".repeat(10)));
+            lines.add(strip);
+            return this;
         }
         Panel badge(Material mat,String title,String detail) {
             return badge(new ItemStack(mat),title,detail);
         }
         Panel badge(ItemStack stack,String title,String detail) {
             var token=text(title,GOLDEN).appendNewline().append(text(detail,TEAL));
-            lines.add(DialogBody.item(stack,DialogBody.plainMessage(token,238),true,false,32,32));
+            icon=stack;
+            lines.add(token);
             return this;
         }
         Panel back() { return key("返回公会",null,MUTED,Desk.this::home); }
         void open(String title) { open(title,2); }
         void open(String title,int columns) {
-            var base=DialogBase.builder(text(title,GOLDEN)).pause(false).canCloseWithEscape(true).body(lines).build();
+            // A single focusable region for all the static content. D-pad reaches actions in two presses.
+            var summary=Component.join(net.kyori.adventure.text.JoinConfiguration.separator(Component.text("\n\n")),lines);
+            var textBody=DialogBody.plainMessage(summary,icon==null?302:248);
+            DialogBody body=icon==null?textBody:DialogBody.item(icon,textBody,false,false,32,32);
+            var base=DialogBase.builder(text(title,GOLDEN)).pause(false).canCloseWithEscape(true).body(List.of(body)).build();
             viewer.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(buttons,null,columns))));
         }
     }
@@ -80,14 +98,28 @@ final class Desk {
     void home(Player p) {
         var b=new Panel(p);
         var u=data(p);
-        b.badge(Material.GOLD_NUGGET,"阿莉娅  ·  "+Charter.grade(u.grade)+"     声望 "+u.fame,
-            "公会西街  "+Guild.xyz(HALL)+"   |   远征 "+u.clears);
-        b.line(g.charter.next(u),MUTED);
+        b.panorama(0);
+        if(g.society.guildArt(p)) {
+            b.line("阿莉娅   ·   "+Charter.grade(u.grade)+"   声望 "+u.fame+"   |   西街 "+Guild.xyz(HALL),GOLDEN);
+        } else {
+            b.badge(Material.GOLD_NUGGET,"阿莉娅  ·  "+Charter.grade(u.grade)+"     声望 "+u.fame,
+                "公会西街  "+Guild.xyz(HALL)+"   |   远征 "+u.clears);
+            b.line(g.charter.next(u),MUTED);
+        }
         var run=g.runs.of(p);
         if(run!=null) b.key("回到队伍",run.title(),TEAL,this::trial);
+        b.line(g.market.brief(g.db.town()),TEAL);
+        g.arcs.buttons(b,p,"alia");
+        b.key("街坊来信 · "+u.active.size(),q->g.arcs.index(q,0)).key("交易板 · 买卖",q->g.market.board(q,0,0))
+            .key("灯河晨报",g.market::paper);
         b.key("远征图册",q->index(q,0)).key("试炼塔",this::trial)
             .key("个人箱 · "+u.pocket.size(),q->pocket(q,0)).key("旅程印记",this::diary);
-        if(!g.hall(p)) b.key("回公会",q->g.car(q,null));
+        if(!g.hall(p)) {
+            if(g.station(p) || g.playing(p) && g.atlas.at(p.getLocation())!=null)
+                b.key("回公会",q->g.car(q,null));
+            else if(g.playing(p)) b.key("指向公会","先去西街，厅内可搭乘驿车。",GOLDEN,q->g.guide(q,"alia"));
+            else b.line("公会在主世界，回城后再搭驿车。",MUTED);
+        }
         b.key("行旅手册",q->q.performCommand("qidengcommons:menu"));
         b.open("冒险者公会  ·  千灯纪");
     }
@@ -135,9 +167,15 @@ final class Desk {
         var b=new Panel(p);
         var r=g.runs.at(s);
         boolean at=g.near(p,s.gate(),s.tower()?14:8);
-        b.badge(s.icon(),s.name()+"  ·  "+s.rooms().size()+(s.tower()?" 层":" 室"),"集合  "+Guild.xyz(s.gate()));
-        b.line(s.tower()?"祁岳    前六层走完可从驿站接续。十层、十五层有首领。":
-            "首捷秘宝  ·  "+s.relic()+"    "+s.rooms().getFirst().tip(),IVORY);
+        if(s.tower()) b.panorama(1);
+        if(s.tower() && g.society.guildArt(p)) {
+            b.line("祁岳   ·   试炼塔 15 层    七层歇脚    十、十五层首领",GOLDEN);
+            if(!at) b.line("集合  "+Guild.xyz(s.gate()),TEAL);
+        } else {
+            b.badge(s.icon(),s.name()+"  ·  "+s.rooms().size()+(s.tower()?" 层":" 室"),"集合  "+Guild.xyz(s.gate()));
+            b.line(s.tower()?"祁岳    前六层走完可从驿站接续。十层、十五层有首领。":
+                "首捷秘宝  ·  "+s.relic()+"    "+s.rooms().getFirst().tip(),IVORY);
+        }
         if(r!=null) b.line(r.title()+"  "+r.status(),TEAL);
         if(!at) {
             b.key("乘驿车前往",q->g.car(q,s));
@@ -156,6 +194,7 @@ final class Desk {
             b.key("独自出发",null,TEAL,q->g.runs.create(q,s,diff,start,false));
             b.key("发起组队",q->{ g.runs.create(q,s,diff,start,true); trial(q); });
         }
+        if(s.tower()) g.arcs.buttons(b,p,"qiyue");
         b.key("远征图册",q->index(q,g.routes.sites().indexOf(s)/8)).back().open("集合  /  "+s.shortName());
     }
     void pocket(Player p,int index) {

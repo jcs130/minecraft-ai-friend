@@ -15,7 +15,7 @@ MODS={
 }
 
 
-def run(args,home,steps):
+def run(args,home,steps,setup=t.prepare,on_ready=None):
     controller=next(iter(MODS))
     tmp=g.prep(home,args.cache,ysm=args.modern_ysm,controller=g.check(args.cache/controller,MODS[controller]))
     config=tmp/'config'/'controlify'/'controlify.json'
@@ -23,11 +23,12 @@ def run(args,home,steps):
     config.write_text(json.dumps({"schema_version":17,"global":{"out_of_focus_input":True},"devices":{}}),"utf8")
     for name,expected in MODS.items():
         shutil.copy2(g.check(args.cache/name,expected),tmp/"mods"/name)
-    lab,udp=t.prepare(args)
+    lab,udp=setup(args)
     print("PAD LAB",tmp.name,lab.home.name,flush=True)
     def log():return (tmp/"client-lab.log").read_text("utf8",errors="replace")
     try:
         with lab.run():
+            if on_ready:on_ready(lab)
             yard.base.voice.check_udp(lab.proc.pid,udp)
             p=g.start(tmp,home,lab.port)
             def wait(value,timeout):

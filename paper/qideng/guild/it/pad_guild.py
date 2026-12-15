@@ -1,0 +1,49 @@
+"""Controlify + real client, no private profile, keyboard shortcut, slash command or autofill."""
+from build_city import prepare,loaded,t,yard
+from pathlib import Path
+import argparse
+import time
+import pad
+
+
+def route(lab,tmp,scene,log):
+    def press(keys):
+        for key in keys.split():scene("joy-"+key,.62)
+    def shot(name,title="",focus=""):
+        scene("shot-"+name,1.25)
+        out=log()
+        assert "QDLAB recorded shot-"+name in out
+        if title:assert "QDLAB screen shot-"+name+" "+title in out,(name,title)
+        else:assert "QDLAB world shot-"+name in out,name
+        if focus:assert "QDLAB selected shot-"+name+" "+focus in out,(name,focus)
+    scene("joy-connect",2)
+    shot("connected")
+    assert "Qideng Lab Gamepad" in log()
+    for hand in ("mainhand","offhand"):
+        lab.send("item replace entity QdCity weapon."+hand+" with minecraft:air")
+    t._move(lab,"0.5 71 21.5 0 0")
+    time.sleep(1.5)
+    press("x down down a down down")
+    shot("guidekey","栖灯云城  ·  行旅手册","任务指引")
+    press("a down down a down down left down")
+    shot("guildkey","任务指引  ·  灯河三镇","冒险者公会")
+    press("a down down left")
+    shot("westkey","冒险者公会","街坊来信")
+    press("a")
+    shot("note","街坊来信")
+    press("down down left a")
+    shot("witnesscard","街坊手帖")
+    press("b")
+    shot("gameback")
+    print("PASS empty hand via virtual Controlify, routes, guild, notes, contact and cancel",flush=True)
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--client-home",type=Path,required=True)
+    parser.add_argument("--cache",type=Path,required=True)
+    parser.add_argument("--modern-ysm",type=Path)
+    parser.add_argument("--accept-eula",action="store_true",required=True)
+    args=parser.parse_args()
+    args.cache=args.cache.resolve(strict=True)
+    pad.run(args,args.client_home,route,setup=prepare,on_ready=loaded)
