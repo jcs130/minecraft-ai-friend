@@ -138,5 +138,6 @@ export * from '../../core/spatial-contracts.ts';
 export { ActivityPlanner, type ActivityOption, type ActivityFrame, type ActivityAdvice } from './activity-planner.ts';
 export type { BodyVisionMode, BodyVisionFrame, BodyVisionPort } from './body-vision.ts';
 
+export { ObservationDisclosure } from './turn-poll.ts';
 export { actionFeedback, actionStateText, type ActionOutcomeKind, type ActionFeedback, type ActionReadiness } from '../../core/action-feedback.ts';
 export { exactServerRead } from '../../core/server-query.ts';

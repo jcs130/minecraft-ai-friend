@@ -4,6 +4,7 @@ import { exactServerRead, type ServerQueryDefinition } from '../core/server-quer
 import { playerCommandTool } from '../core/player-command.ts';
 import { expiredHoldNotice, parseGoal, type MinecraftGoal } from '../core/goal-board.ts';
 import { methodHarness } from './method-harness.ts';
+import { readToolHelp } from '../src/client/tool-help.ts';
 import { minecraftToolDecls } from '../core/world-declarations.ts';
 
 const clean: Array<() => void> = [];
@@ -168,4 +169,66 @@ it('keeps pending nutrition separate from decisions and forgets stale samples', 
   expect(actionStateText(undefined,{...sample,meal:{...meal,pending:true}},3000)).toContain('进食待核');
   expect(actionStateText(undefined,sample,14000)).toBeNull();
   expect(actionStateText(undefined,{...sample,meal:{...meal,food:21}},3000)).not.toContain('饥饿');
+});
+
+it('labels throttled and unchanged observations from structured state even when the text was clipped', () => {
+  expect(actionFeedback({text:'', data:{status:'throttled'}})).toMatchObject({throttled:true,outcomeKind:'ok_reused'});
+  expect(actionFeedback({text:'', failed:true, data:{status:'throttled'}})).toMatchObject({
+    throttled:true,outcomeKind:'fail_cooldown',terminalNoRetry:true,
+  });
+  expect(actionFeedback({text:'', data:{status:'unchanged'}})).toMatchObject({outcomeKind:'ok_reused'});
+  expect(actionFeedback({text:'throttled',data:{status:'complete'}})).toEqual({outcomeKind:'ok'});
+});
+
+it('returns fresh hit evidence but does not count crouching in front of the same face as a new decision', async () => {
+  const {call,bot,set} = rig();
+  set(0,65,-2,'stone');
+  const rays={mode:'rays', rays:[[0,0,5],[0,90,5]]};
+  const initial=await call('mc_observe',rays);
+  expect(initial.data.summary.blockHits).toBe(1);
+  bot.entity.eyeHeight=1.27;
+  const crouch=await call('mc_observe',rays);
+  expect(crouch.data).toMatchObject({changed:true,summaryPoll:'same_ray_hits',summary:initial.data.summary});
+  expect(crouch.data.readout.revision).not.toBe(initial.data.readout.revision);
+  expect(crouch.meta.observation).toEqual(crouch.data.readout);
+  expect(actionFeedback(crouch)).toMatchObject({outcomeKind:'ok_reused'});
+  bot.entity.eyeHeight=1.62;
+  const rest=await call('mc_observe',rays);
+  expect(rest.feedback).toMatchObject({terminalNoRetry:true,outcomeKind:'ok_reused'});
+  // A second ray changes, leaving the first hit unchanged.
+  set(-3,65,0,'glass');
+  const changed=await call('mc_observe',rays);
+  expect(changed.data.summary.blockHits).toBe(2);
+  expect(changed.data.summaryPoll).toBeUndefined();
+  expect(actionFeedback(changed).outcomeKind).toBe('ok');
+  bot.health-=1;
+  bot.entity.eyeHeight=1.27;
+  const injury=await call('mc_observe',rays);
+  expect(injury.data.summaryPoll).toBeUndefined();
+  expect(injury.feedback?.terminalNoRetry).not.toBe(true);
+  const full=await call('mc_observe',{...rays,detail:'full'});
+  expect(full.data.rays).toHaveLength(2);
+  expect(full.feedback?.terminalNoRetry).not.toBe(true);
+});
+
+it('distinguishes argument and admission rejections from command execution errors without sending',async()=>{
+  const bot={_client:{state:'play'},chat:vi.fn()};
+  const tool=playerCommandTool({currentBot:()=>bot as never,rules:()=>({commands:true}) as never,
+    busy:()=>false,commandAdmission:()=> 'a different task is still active'});
+  const run=async(command:string)=>actionFeedback(await tool.handler({action:'run',command},{} as never) as any);
+  expect((await run('invalid')).outcomeKind).toBe('fail_schema');
+  expect((await run('/login')).outcomeKind).toBe('fail_auth_guard');
+  expect((await run('/apply')).outcomeKind).toBe('fail_precondition');
+  expect(bot.chat).not.toHaveBeenCalled();
+});
+
+it('respects a one-tool selector with a valid upper bound and still reports the nearest advertised name',()=>{
+  const schema={name:'mc_bags',description:'read',parameters:{type:'object'}};
+  const tools=[schema];
+  expect(readToolHelp(tools,{name:'mc_bags',limit:5})).toEqual(readToolHelp(tools,{name:'mc_bags'}));
+  const missing=readToolHelp(tools,{name:'mc_bag',limit:3});
+  expect(missing.failed).toBe(true);
+  expect(missing.text).toContain('mc_bags');
+  for (const args of [{name:'mc_bags',limit:9},{limit:2},{name:'mc_bags',query:'items'},{path:'/a'}])
+    expect(actionFeedback(readToolHelp(tools,args)).outcomeKind).toBe('fail_schema');
 });
