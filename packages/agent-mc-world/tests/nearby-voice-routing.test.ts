@@ -42,6 +42,43 @@ function createWorldFixture(native = true) {
 }
 
 describe('nearby voice routing, address detection, fast SVC reply & cooldown handling', () => {
+
+  it('routes a companion with a temporary same-name tab entry to nearby voice without player history or private address', () => {
+    const { r, world, speakerEntity } = createWorldFixture();
+    try {
+      Object.assign(speakerEntity, {uuid:UUID_SPEAKER});
+      let ctx:any;
+      world.simpleVoiceChat={sync:(context:any)=>{ctx=context;},status:()=>({voiceChatDistance:48}),speechUpload:()=>vi.fn(),stop:vi.fn()};
+      world.extensionPositionVoiceIdentity=()=>({name:'PlayerOne'});
+      world.worldTick();
+      const recall=vi.spyOn(world.playerMemory,'recall').mockReturnValue(null);
+      const claim=vi.spyOn(world,'receiveGameChat').mockReturnValue(true);
+      const speaker=ctx.speaker(UUID_SPEAKER);
+      expect(speaker.kind).toBe('companion');
+      const say=(id:string)=>ctx.deliver({speaker,utteranceId:id,text:'一起走吗',observedAt:new Date().toISOString()});
+      say('voice-actor');
+      const index=r.host.events.findIndex(e=>e.type==='minecraft.chat'&&e.meta?.utteranceId==='voice-actor');
+      const row=r.host.events[index];
+      expect(row.text).toContain('[MC 附近语音] [伙伴] PlayerOne');
+      expect(row.text).toContain('mc_voice');
+      expect(row.senderKey).toBe('voice:companion:'+UUID_SPEAKER);
+      expect(row.meta).toMatchObject({senderKind:'companion',speaker:'PlayerOne',from:'PlayerOne',
+        channel:'nearby-voice',replyEligibility:'eligible',chatRouting:{verifiedSpeaker:null}});
+      expect(row.meta).not.toHaveProperty('uname');
+      expect(r.host.pushOpts[index]?.deliver).not.toBe(false);
+      expect(recall).not.toHaveBeenCalled();
+      expect(claim).not.toHaveBeenCalled();
+      world.extensionPositionVoiceIdentity=()=>undefined;
+      say('reassigned-during-asr');
+      expect(r.host.events.some(e=>e.meta?.utteranceId==='reassigned-during-asr')).toBe(false);
+      world.emit('minecraft.chat','actor',false,{meta:{uname:'PlayerOne',channel:'public',senderKind:'npc'}});
+      expect(recall).not.toHaveBeenCalled();
+      world.emit('minecraft.chat','human',false,{meta:{uname:'PlayerOne',channel:'public',senderUuid:UUID_SPEAKER}});
+      expect(recall).toHaveBeenCalledTimes(1);
+      expect(recall).toHaveBeenCalledWith(expect.objectContaining({name:'PlayerOne',uuid:UUID_SPEAKER}),expect.anything());
+    } finally { r.close(); }
+  });
+
   it('tracks the real level epoch independently of TCP and keeps player audio available for the viewer',()=>{
     const {r,world}=createWorldFixture();
     try {

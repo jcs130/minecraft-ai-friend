@@ -50,7 +50,7 @@ export interface MinecraftCommunicationEvent {
 }
 
 const incomingFields = [
-  'channel', 'uname', 'senderUuid', 'senderDisplayName', 'speakerOrigin', 'identityEvidence', 'chatBody', 'source',
+  'channel', 'uname', 'senderUuid', 'senderDisplayName', 'senderKind', 'speaker', 'companionOperationId', 'speakerOrigin', 'identityEvidence', 'chatBody', 'source',
   'address', 'replyTo', 'socialNote', 'messageId', 'replyEligibility', 'chatRouting',
   'connectionGeneration', 'serverRealm', 'routingExpiresAt',
   'contactIdentityVerified', 'contactRealm', 'contactAccount',

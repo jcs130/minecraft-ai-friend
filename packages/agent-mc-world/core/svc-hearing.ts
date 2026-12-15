@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { SimpleVoiceChatOptions, SimpleVoiceChatOpus } from '../src/simple-voice-chat.ts';
 
 type Frame = Parameters<NonNullable<SimpleVoiceChatOptions['onAudio']>>[0];
-export interface VoiceSpeaker { name: string; uuid: string; soleNearbyAtStart?: boolean; serverTranscribed?: boolean }
+export interface VoiceSpeaker { name: string; uuid: string; kind?: 'player' | 'companion' | 'npc'; soleNearbyAtStart?: boolean; serverTranscribed?: boolean }
 export interface VoiceTranscript {
   speaker: VoiceSpeaker; text: string; utteranceId: string; observedAt: string;
 }
@@ -111,7 +111,8 @@ export class SvcHearing {
         if(this.options.hasCaption?.(s.speaker.uuid,s.channelUuid,Date.parse(s.observedAt))===true)return false;
       } catch { /* no confirmed caption */ }
       const speaker=this.options.speaker(s.speaker.uuid);
-      return !speaker?.serverTranscribed && speaker?.uuid.toLowerCase()===s.speaker.uuid.toLowerCase() && speaker.name===s.speaker.name;
+      return !speaker?.serverTranscribed && speaker?.uuid.toLowerCase()===s.speaker.uuid.toLowerCase() && speaker.name===s.speaker.name
+        && speaker.kind===s.speaker.kind;
     }catch{return false;}
   }
   private async pump(){

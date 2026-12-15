@@ -237,7 +237,7 @@ export class MessageInbox {
     else {
       const nearbySpeaker = speakerObservation(channel, event.meta);
       const provenance = Object.fromEntries(Object.entries(event.meta ?? {}).filter(([key, value]) =>
-        ['kind', 'sender', 'senderUuid', 'sequence', 'generation', 'socialScope', 'uname', 'channel', 'identityEvidence', 'chatTransport', 'utteranceId', 'deliveryWorldKey', 'transcript', 'serverRenderedText', 'chatChannel', 'chatScope', 'chatRoutingSource', 'chatRadius', 'chatPolicyObservedAt'].includes(key)
+        ['kind', 'sender', 'senderKind', 'senderDisplayName', 'speakerId', 'senderUuid', 'sequence', 'generation', 'socialScope', 'uname', 'channel', 'identityEvidence', 'chatTransport', 'utteranceId', 'deliveryWorldKey', 'transcript', 'serverRenderedText', 'chatChannel', 'chatScope', 'chatRoutingSource', 'chatRadius', 'chatPolicyObservedAt'].includes(key)
         && ['string', 'number', 'boolean'].includes(typeof value)));
       this.state.messages.push({ id: `message_${this.state.nextId++}`, channel, source: event.source,
         senderKey: event.senderKey, firstAt: event.ts, lastAt: event.ts, text, digest,
