@@ -54,6 +54,15 @@ describe('source-owned historical gameplay evidence',()=>{
   expect(projectGameMemoryEvent({...e,source:'other',type:'other.chat'})!.id).not.toBe(first.id);
   const native=event({meta:{...e.meta,maidOperationId:'operation-a'}});
   expect(projectGameMemoryEvent(native)!.id).toBe(projectGameMemoryEvent({...native,cursor:9})!.id);
+  const old=projectGameMemoryEvent({...native,senderKey:'maid:guide',meta:{...native.meta,senderKind:'companion'}})!;
+  const revised=projectGameMemoryEvent({...native,cursor:11,senderKey:'companion:guide',
+    meta:{...e.meta,senderKind:'companion',companionOperationId:'operation-a'}})!;
+  expect(old.id).toBe(revised.id);
+  expect(old.actor.key).toBe('companion:guide');
+  expect(old.correlation).toEqual({companionOperationId:'operation-a'});
+  expect(revised.correlation).toEqual(old.correlation);
+  expect(projectGameMemoryEvent({...native,meta:{...native.meta,companionOperationId:'operation-b'}})!.id).not.toBe(old.id);
+  expect(native.meta).toHaveProperty('maidOperationId');
  });
  it('admits archive-only task terminals and measured deltas without upgrading completed to goal success',()=>{
   const r=projectGameMemoryEvent(event({type:'minecraft.task',contextDelivery:'archive-only',execution:{kind:'task',id:'task-1',

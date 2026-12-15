@@ -62,10 +62,15 @@ export function projectGameMemoryEvent(event: EventEnvelope): GameMemoryEvent | 
   const suffix=event.type.startsWith(event.source+'.')?event.type.slice(event.source.length+1):event.type.replace(/^minecraft\./,'');
   const actor={name:string(m.from??m.sender??m.username),uuid:string(m.senderUuid),key:string(event.senderKey),
     self:m.outgoing===true||m.direction==='outgoing'||delivery.protocol==='agent-mc/chat-delivery/v1',kind:string(m.senderKind)};
+  if(actor.kind==='companion'&&actor.key?.startsWith('maid:'))actor.key='companion:'+actor.key.slice(5);
   const correlation:Record<string,string|number>={};
-  for(const key of ['assignmentId','taskId','decisionId','sessionId','goalId','goalVersion','stageVersion','maidOperationId','utteranceId']){
+  for(const key of ['assignmentId','taskId','decisionId','sessionId','goalId','goalVersion','stageVersion','companionOperationId','utteranceId']){
     if(typeof m[key]==='string'||typeof m[key]==='number')correlation[key]=m[key];
   }
+  // Accept old archived receipts as input only. Keep a single canonical
+  // operation ID across old/new transport echoes, never infer completion.
+  if(correlation.companionOperationId===undefined && (typeof m.maidOperationId==='string'||typeof m.maidOperationId==='number'))
+    correlation.companionOperationId=m.maidOperationId;
   let category:GameMemoryEvent['category'], evidence:GameMemoryEvent['evidence'],text=event.text,data:Record<string,unknown>;
   if(delivery.protocol==='agent-mc/chat-delivery/v1' && typeof delivery.text==='string') {
     category='speech';evidence='client-transport';text=delivery.text;
@@ -117,7 +122,7 @@ export function projectGameMemoryEvent(event: EventEnvelope): GameMemoryEvent | 
     ...pick(clean,['execution','reason','healthDelta','goalCompleted']),
     evidenceExcerpt:JSON.stringify(clean).slice(0,5000),originalRequired:true};}
   // Logical message IDs suppress transport echo/re-delivery without merging independent identical speech.
-  const logical=correlation.messageId??correlation.maidOperationId??correlation.utteranceId;
+  const logical=correlation.messageId??correlation.companionOperationId??correlation.utteranceId;
   const id=hash(logical?[event.source,event.run??null,category,logical,actor.self]:[event.source,event.run??null,event.cursor,event.ts]);
   return {protocol:'agent-mc-event-memory/v1',id,category,evidence,
     source:{world:event.source,run:event.run??null,cursor:event.cursor,type:event.type,at:event.ts,

@@ -13053,7 +13053,7 @@ export class MinecraftWorld implements World {
           const distance = this.nativeVoiceDistance();
           const soleNearbyAtStart = resolved.kind !== 'player'
             || (distance !== null && this.isSoleNearbyPlayer(bot, uuid, distance));
-          return { name: resolved.name, uuid, soleNearbyAtStart, ...(serverTranscribed ? { serverTranscribed: true } : {}) };
+          return { name: resolved.name, uuid, kind: resolved.kind, soleNearbyAtStart, ...(serverTranscribed ? { serverTranscribed: true } : {}) };
         },
         hasCaption:(speaker,channel,at)=>this.extensionHasVoiceCaption(bot,speaker,channel,at),
         positionVoiceSpeaker: channelUuid => this.extensionPositionVoiceSpeaker(bot,channelUuid),
@@ -13070,6 +13070,9 @@ export class MinecraftWorld implements World {
           if (!svcCurrent(bot)) return;
           const liveWorld = readWorldIdentity(bot);
           const resolvedEntity = this.resolveSvcSpeaker(bot, row.speaker.uuid);
+          // A temporary tab entry can outlive the entity it represents. Do not
+          // silently upgrade an actor to a player while ASR is in flight.
+          if (row.speaker.kind && row.speaker.kind !== resolvedEntity?.kind) return;
           const playerTrusted = resolvedEntity?.kind === 'player' && resolvedEntity.name === row.speaker.name
             && trustedGameChatSender(row.speaker.uuid, bot.players[row.speaker.name]?.uuid);
           const companionOrNpcVerified = Boolean(
@@ -13094,7 +13097,7 @@ export class MinecraftWorld implements World {
             address,
             replyEligibility,
             speaker: row.speaker.name,
-            packetUuid: row.speaker.uuid,
+            packetUuid: playerTrusted ? row.speaker.uuid : undefined,
             observedAt,
             ttlMs: 18_000,
           });
@@ -13103,19 +13106,25 @@ export class MinecraftWorld implements World {
             this.reopenMemoryWindow(3);
             // Voice has its own verified reply binding. It must not unlock public text or whispers.
           }
-          const claimed = eligible && this.receiveGameChat(bot, 'nearby', row.speaker.name, row.speaker.uuid,
+          // The player lane verifies accounts against the tab list. Actor speech
+          // stays audible through the same nearby voice channel without contact access.
+          const claimed = !!playerTrusted && eligible && this.receiveGameChat(bot, 'nearby', row.speaker.name, row.speaker.uuid,
             row.text, observedAt, row.utteranceId, address, binding);
           const voiceHint = !claimed && eligible && (companionOrNpcVerified || this.canReplyInGameVoice(row.speaker.uuid, address === 'none'))
             ? '\n[系统提示，非玩家原话] 请用 mc_voice({action:"speak",text:"..."}) 在游戏内语音原频道回复。'
             : '';
-          this.emit('minecraft.chat',`[MC 附近语音] ${row.speaker.name}: ${row.text}${voiceHint}`, !claimed && eligible,
+          const actor = companionOrNpcVerified ? resolvedEntity!.kind : null;
+          const label = actor === 'companion' ? '[伙伴] ' : actor === 'npc' ? '[NPC] ' : '';
+          const speakerKey = actor ? `voice:${actor}:${row.speaker.uuid}` : row.speaker.name;
+          this.emit('minecraft.chat',`[MC 附近语音] ${label}${row.speaker.name}: ${row.text}${voiceHint}`, !claimed && eligible,
           { ...(claimed || !eligible ? { deliver: false } : {}),
-            meta:{uname:row.speaker.name,senderUuid:row.speaker.uuid,utteranceId:row.utteranceId,body:row.text,chatBody:row.text,
-            ...(companionOrNpcVerified ? { senderKind: resolvedEntity!.kind } : {}),
+            meta:{senderUuid:row.speaker.uuid,utteranceId:row.utteranceId,body:row.text,chatBody:row.text,
+            ...(actor ? { senderKind:actor, speaker:row.speaker.name, from:row.speaker.name,
+              senderDisplayName:row.speaker.name, speakerId:speakerKey } : {uname:row.speaker.name}),
             messageId:binding.messageId,replyEligibility:binding.replyEligibility,connectionGeneration:binding.connectionGeneration,
             serverRealm:binding.serverRealm,routingExpiresAt:binding.expiresAt,chatRouting:binding,
             channel:'nearby-voice',socialScope:'minecraft-server',source:'simple-voice-chat/asr',transcript:true,
-            address,observedAt:row.observedAt,deliveryWorld:liveWorld,deliveryWorldKey:liveWorld.key}},row.speaker.name);
+            address,observedAt:row.observedAt,deliveryWorld:liveWorld,deliveryWorldKey:liveWorld.key}},speakerKey);
         }});
     }else this.simpleVoiceChat?.sync();
     if (!bot?.entity || !this.host) return;
@@ -14614,7 +14623,10 @@ export class MinecraftWorld implements World {
     senderKey?: string,
   ): void {
     if (!this.host) return;
-    const player = opts?.meta?.uname;
+    // A display name (including one carried in legacy uname) must not
+    // select a player's relationship notes or their idle-chat context.
+    const actorKind = opts?.meta?.senderKind;
+    const player = actorKind === 'companion' || actorKind === 'npc' ? undefined : opts?.meta?.uname;
     // Server status/action-bar payloads share the chat transport, but are not
     // player conversation. Consumers must not interrupt a reply for every poll.
     if (type === 'minecraft.chat' && typeof player !== 'string' && !opts?.meta?.channel)

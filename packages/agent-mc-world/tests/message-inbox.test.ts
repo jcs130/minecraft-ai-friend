@@ -32,6 +32,15 @@ describe('received Minecraft messages', () => {
     expect(result).toContain('…');
     expect(inbox.readout({id:'message_1'}).text).toContain('x'.repeat(2000));
   });
+  it('retains the actor kind in voice provenance when no player account exists',()=>{
+    const inbox=new MessageInbox('companion-voice',undefined);
+    const heard={...event('[MC 附近语音] [伙伴] Guide: 继续吗？','2026-01-01T00:00:02Z','voice:companion:sample'),
+      meta:{channel:'nearby-voice',senderDisplayName:'Guide',senderKind:'companion',speakerId:'voice:companion:sample',transcript:true}};
+    expect(inbox.observe(heard)).toBe('nearby-voice');
+    const detail=inbox.readout({id:'message_1'}).text;
+    expect(detail).toContain('senderKind');
+    expect(detail).toContain('voice:companion:sample');
+  });
   it('indexes nearby voice separately from text/private chat and preserves real UUID and utterance provenance',()=>{
     const inbox=new MessageInbox('voice-fixture',undefined,{recipientNames:['Player']});
     const heard={...event('[MC 附近语音] 小鱼: @Player 一起走吗？','2026-01-01T00:00:02Z','小鱼'),
