@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { procedureHash } from '../../core/support/procedure.ts';
 import { preferred, selectProbe, type Probe, type FailureKind, type RecoveryTrainer, type ReplayFrame } from './recovery-replay.ts';
-import { RecoveryHistory, changedApproach, matchesPlan, verifiedEffect, type RecoveryStep, type RecoveryPlan, type Incident } from './recovery-method.ts';
+import { RecoveryHistory, changedApproach, confirmedPlacement, matchesPlan, verifiedEffect, type RecoveryStep, type RecoveryPlan, type Incident } from './recovery-method.ts';
 
 type Sample=ReplayFrame & {at:number};
 interface Method {
@@ -103,7 +103,12 @@ export class RecoveryLoop {
       if(!(Date.parse(observed.before.at)>trial.opened)||!(Date.parse(observed.after.at)>=Date.parse(observed.before.at))){
         remaining.push(trial);continue;
       }
-      if(receipt.phase==='completed' && verifiedEffect(plan,step)){
+      const raw=receipt.evidence?.steps;
+      // Compare against the original, unfiltered list: never promote a
+      // transient placement followed by an unobserved or destructive step.
+      const finalPlacement=(receipt.phase==='blocked'||receipt.phase==='partial')&&Array.isArray(raw)
+        &&raw.length>1&&raw.at(-1)===step&&confirmedPlacement(plan,step);
+      if(finalPlacement||receipt.phase==='completed' && verifiedEffect(plan,step)){
         // For generic inspection, an unchanged retry with no new supporting evidence is not credit.
         if(!changedApproach(plan,trial.before,step)){
           this.note(kind,'unconfirmed',details);continue;

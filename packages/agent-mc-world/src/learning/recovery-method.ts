@@ -41,6 +41,16 @@ export function matchesPlan(plan:RecoveryPlan,s:RecoveryStep) {
     && (!n.at || (n.horizontal?e.at?.[0]===n.at[0]&&e.at?.[2]===n.at[2]&&a.horizontal===true:eq(n.at,e.at)))
     && (n.exact===undefined || !!a.exact===n.exact);
 }
+/** A failed multi-step task can still end in an independently measured
+ * placement. Require both a known cell change and consumption in this exact
+ * step. Never infer completion of the containing task or blueprint. */
+export function confirmedPlacement(plan:RecoveryPlan,step:RecoveryStep):boolean {
+  const n=plan.next,e=step.observedEffect;
+  return !!(n.skill==='build'&&plan.probe==='inspect'&&!n.binding&&n.item&&position(n.at)
+    &&e?.status==='changed'&&e.before.target&&e.before.target.name!==n.item
+    &&e.changed.inventory===true&&(change(e,n.item)??0)===-1
+    &&verifiedEffect(plan,step));
+}
 /** The generic probes ask for a change before retrying. A passing mob, a
  * sub-block drift, or an unrelated inventory update cannot prove a new route. */
 export function changedApproach(plan:RecoveryPlan,failed:RecoveryStep,retry:RecoveryStep):boolean {
@@ -57,6 +67,11 @@ export function changedApproach(plan:RecoveryPlan,failed:RecoveryStep,retry:Reco
   }
   if(plan.probe!=='inspect')return true;
   if(plan.next.binding)return retry.practiceInput?.site?.exact===true;
+  // A build can approach the support face and place in one step. Require
+  // meaningful displacement from both the failed and retry start positions.
+  const end=next.after.position;
+  if(next.changed.position===true&&position(a.position)&&position(b.position)&&position(end)
+    &&distance(a.position,end)>=1&&distance(b.position,end)>=1&&confirmedPlacement(plan,retry))return true;
   return !!(position(a.position)&&position(b.position)&&!eq(cell(a.position),cell(b.position))
     ||a.target&&b.target&&(a.target.name!==b.target.name||a.target.stateId!==b.target.stateId));
 }
