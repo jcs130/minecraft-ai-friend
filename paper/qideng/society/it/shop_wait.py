@@ -30,7 +30,7 @@ def visit(lab,p,view,site,j,name,trade):
     t._settled(lab,x,False)
     time.sleep(1.5)
     uid=place(lab,view,key,tag)
-    t.cmd(p,key)
+    t.cmd(p,"detail "+key)
     page=view.page(name)
     assert "还没聊过" in str(page)
     before=t.stats(lab,key)
@@ -60,7 +60,7 @@ def visit(lab,p,view,site,j,name,trade):
           "s, discarded late local answer without memory",flush=True)
     time.sleep(1.8)
     assert place(lab,view,key,tag)==uid
-    t.cmd(p,key)
+    t.cmd(p,"detail "+key)
     page=view.page(name)
     assert "还没聊过" in str(page)
     view.talk(page,"我喜欢蓝色。能讲讲你自己的故事吗？")

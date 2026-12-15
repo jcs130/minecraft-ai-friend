@@ -11,11 +11,18 @@ def trial():
     parse.add_argument('--client-home',type=Path,required=True)
     parse.add_argument('--modern-ysm',type=Path)
     parse.add_argument('--vulkan',action='store_true')
+    parse.add_argument('--local-folio',action='store_true',help='preload unpublished artwork only in this temporary client')
     parse.add_argument('--cache',type=Path,required=True)
     parse.add_argument('--accept-eula',required=True,action='store_true')
     args=parse.parse_args()
     args.cache=args.cache.resolve()
     tmp=g.prep(args.client_home,args.cache,args.modern_ysm,args.vulkan)
+    if args.local_folio:
+        import shutil
+        (tmp/'resourcepacks').mkdir(exist_ok=True)
+        shutil.copyfile(Path(__file__).resolve().parents[1]/'build/qideng-folk-26.3.zip',tmp/'resourcepacks/folio.zip')
+        with (tmp/'options.txt').open('a',encoding='utf8') as cfg:
+            cfg.write('resourcePacks:["vanilla","file/folio.zip"]\n')
     output('GPU',tmp.name)
     lab,udp=t.prepare(args)
     def log():return (tmp/'client-lab.log').read_text('utf-8',errors='replace')
@@ -45,7 +52,8 @@ def trial():
         lab.send('tp QdCity 4.5 71 12.0 180 10')
         lab.wait('Teleported QdCity',10)
         time.sleep(3.0)
-        assert t.stats(lab,'r01')['z']==8
+        t.until(lab,lambda state:state.get('z')==8 and state.get('eid')==r['eid'],
+                'same resident at quay',24,'r01')
         return r
     try:
         with lab.run():
@@ -63,6 +71,9 @@ def trial():
                 stage()
                 scene('off',4)
                 scene('shot-base',4)
+                scene('bio')
+                scene('shot-plain')
+                scene('exit')
                 assert t.stats(lab)['packs']==0
                 scene('on',1)
                 def loaded(state):
@@ -75,6 +86,26 @@ def trial():
                 assert 'QDLAB shot-folk actors=9 custom=9' in log()
                 scene('bio')
                 scene('shot-book')
+                scene('folio-chat')
+                scene('shot-whisper')
+                scene('exit')
+                scene('bio')
+                scene('folio-skill')
+                scene('shot-skill')
+                scene('folio-quest')
+                scene('shot-quest')
+                scene('folio-quest')
+                scene('shot-journal')
+                scene('exit')
+                scene('skybook')
+                scene('shot-island')
+                scene('exit')
+                scene('miabook')
+                scene('shot-guild')
+                scene('folio-quest')
+                scene('shot-islandquest')
+                scene('folio-more')
+                scene('shot-more')
                 scene('exit')
                 scene('clear',4)
                 assert t.stats(lab)['packs']==0

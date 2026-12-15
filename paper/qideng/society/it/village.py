@@ -119,6 +119,14 @@ class View(yard.Pages):
             time.sleep(.12)
         raise AssertionError(("missing appearance", key, self.kinds.get(uid), self.window.entities.get(uid)))
 
+    def card(self):
+        wire = self.pages.get(timeout=10)
+        assert wire[:2] == b"\x00\x0a"
+        page = nbt(wire[1:2] + bytes(2) + wire[2:])
+        assert page["type"] == "minecraft:dialog_list" and not page["pause"]
+        assert "灯河百相" in str(page["title"]) and "qideng:folio" in str(page["body"])
+        return page
+
     def choose(self, dialog, title):
         for a in dialog["actions"]:
             if isinstance(a["label"], str):
@@ -194,6 +202,10 @@ def private(lab, p, view, q, other):
     time.sleep(.7)
     before = stats(lab, "r01")
     cmd(p, "r01")
+    card = view.card()
+    assert "木槿" in str(card["body"]) and "qideng:folio" in str(card["body"])
+    assert "悄悄说" in str(card["body"]) and not card.get("inputs")
+    cmd(p, "detail r01")
     dialog = view.page("木槿")
     assert "words" in str(dialog["inputs"])
     view.talk(dialog, "我喜欢蓝色，能去棚下避雨吗")
@@ -233,7 +245,7 @@ def dock(lab, p, view, found):
     assert white >= 6 and not stock(lab, 43, 19), white
     before = stats(lab, "flag")
     print("before meeting", before, "white", white, flush=True)
-    cmd(p, "flag")
+    cmd(p, "detail flag")
     page = view.page("锦书")
     view.choose(page, "去找白绒")
     p.wait("已约白绒", 5)
@@ -361,7 +373,10 @@ def main():
             end = stats(lab)
             assert end["pending"] == end["meetings"] == end["packs"] == 0, end
             if not LOCAL:
-                assert end["local"] == 0 and end["fallback"] >= 3
+                # Since qd14 only the player's question goes through Brain.choose.
+                # Neighbours use Director.script even when a model is available.
+                assert end["local"] == 0 and end["fallback"] == end["private"] == 1, end
+                assert end["scripts"] >= 2 and end["shared"] >= 1, end
             print("PASS first boot", end, flush=True)
         check_book(lab, False)
         with lab.run():

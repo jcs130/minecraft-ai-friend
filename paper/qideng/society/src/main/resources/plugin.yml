@@ -1,6 +1,6 @@
 name: QidengSociety
 main: city.qideng.society.Society
-version: '0.5.0'
+version: '0.5.1'
 api-version: '26.3'
 depend: [packetevents, QidengAccess, QidengFrontier, QidengResidents, QidengWorkshop, QidengVoice]
 softdepend: [QidengSky, QidengSkyVoice, QidengCommons, QidengAgents]

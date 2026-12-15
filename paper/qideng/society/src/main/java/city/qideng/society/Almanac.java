@@ -26,8 +26,8 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 /** Vanilla, one-use dialogs. Possessing a button is never proof of proximity or identity. */
 final class Almanac implements Listener {
     private static final UUID PACK=UUID.fromString("858fe47f-5308-48a3-81f5-ca46ca34d15d");
-    private static final String SHA="82206e4aad19b06392263f17f84f053f990a1a32";
-    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/29f22e318753e000b7a4e4fee70b4ead1d10b4b3/paper/qideng/cloud/release/qideng-folk-26.3.zip";
+    private static final String SHA="c37efc2753d1a96748373b6f4c327bd992eb963e";
+    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/66b1fa63cae77c032b15ee9ffb1134f3a432ca98/paper/qideng/cloud/release/qideng-folk-26.3.zip";
     private static final List<String> AREAS=List.of("云津里","杉岚宿","白石镇","百工渡");
     private final Set<UUID> requested=new HashSet<>();
     private final Map<UUID,UUID> windows=new HashMap<>();
@@ -90,7 +90,7 @@ final class Almanac implements Listener {
         packs.put(id,now+3000);
         requested.add(id);
         p.addResourcePack(PACK,URL,HexFormat.of().parseHex(SHA),
-            "灯河百相 · 34 套原创居民衣装，约 72 KiB，来自 GitHub。可选，拒绝不影响交谈与交易。",false);
+            "灯河百相 · 五地画册与 34 套居民衣装，约 4.4 MiB，来自 GitHub。拒绝不影响交谈与交易。",false);
     }
     @EventHandler public void status(PlayerResourcePackStatusEvent e) {
         if(!PACK.equals(e.getID()) || plugin.faces==null) return;
@@ -101,7 +101,7 @@ final class Almanac implements Listener {
             case SUCCESSFULLY_LOADED -> {
                 if(!plugin.ready(p) || plugin.faces.loaded(p)) return;
                 plugin.faces.pack(p,true);
-                p.sendMessage("灯河百相已启用。可在居民簿关闭衣装。");
+                p.sendMessage("灯河百相已启用。双手空着对准居民按潜行与交换副手键，翻开画册。");
             }
             default -> {
                 requested.remove(p.getUniqueId());
@@ -129,6 +129,10 @@ final class Almanac implements Listener {
         String action=args.length>0?args[0]:"list";
         switch(action) {
             case "pack" -> pack(p,args.length>1 && "off".equalsIgnoreCase(args[1]));
+            case "detail" -> {
+                var x=args.length==2?find(args[1]):null;
+                if(x!=null) detail(p,x); else p.sendMessage("请指定一位居民。");
+            }
             case "forget" -> {
                 var person=args.length>1?find(args[1]):null;
                 if(args.length>2 || args.length==2 && person==null) {
@@ -167,6 +171,15 @@ final class Almanac implements Listener {
         final UUID id,nonce=UUID.randomUUID();
         final List<ActionButton> actions=new ArrayList<>();
         Page(Player p) { id=p.getUniqueId(); windows.put(id,nonce); }
+        Folio.Tab tab(int icon,String label,String tip,java.util.function.Consumer<Player> action) {
+            var click=DialogAction.customClick((view,audience)->{
+                if(!(audience instanceof Player p) || !id.equals(p.getUniqueId()) || !plugin.isEnabled()) return;
+                Bukkit.getScheduler().runTask(plugin,()->{
+                    if(windows.remove(id,nonce) && plugin.ready(p)) action.accept(p);
+                });
+            },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());
+            return new Folio.Tab(icon,label,tip,ClickEvent.custom(click.id(),click.additions()));
+        }
         void add(String title,BiConsumer<Player,String> callback) {
             var action=DialogAction.customClick((view,audience)->{
                 if(!(audience instanceof Player p) || !id.equals(p.getUniqueId()) || !plugin.isEnabled()) return;
@@ -204,7 +217,7 @@ final class Almanac implements Listener {
         menu.add("灯河镇报",(u,w)->gazette(u));
         menu.add("我的交往记录",(u,w)->memories(u,null));
         boolean enabled=plugin.faces!=null && plugin.faces.loaded(p);
-        menu.add(enabled?"关闭居民衣装":"可选衣装 · 72 KiB",(u,w)->pack(u,enabled));
+        menu.add(enabled?"关闭图绘与衣装":"启用图绘与衣装",(u,w)->pack(u,enabled));
         menu.voice(p);
         menu.add("合卷",(u,w)->{});
         menu.show(p,"灯河百相 · "+district,List.of(token(Material.LANTERN,
@@ -242,7 +255,60 @@ final class Almanac implements Listener {
     private static Component note(String label,String value) {
         return Component.text(label+"  ",JADE).append(Component.text(value,PEARL));
     }
-    private void page(Player p,Person x) {
+    private enum Section { PERSON, SKILL, QUEST }
+    private void page(Player p,Person x) { section(p,x,Section.PERSON); }
+    private void section(Player p,Person x,Section section) {
+        var lesson=switch(section) {
+            case SKILL -> Lessons.skill(x);
+            case QUEST -> Lessons.quest(x);
+            case PERSON -> null;
+        };
+        if(plugin.faces==null || !plugin.faces.loaded(p) || !Folio.supported(x)) {
+            if(lesson==null) { detail(p,x); return; }
+            var plain=new Page(p);
+            plain.add("返回小传",(u,w)->page(u,x));
+            boolean skill=section==Section.SKILL;
+            plain.add(skill?"任务介绍":"技能介绍",(u,w)->section(u,x,skill?Section.QUEST:Section.SKILL));
+            plain.show(p,x.name()+" · "+lesson.title(),lesson.subtitle()+"\n\n"+
+                String.join("\n",lesson.lines())+"\n\n"+lesson.guidance(),false);
+            return;
+        }
+        var a=plugin.actors.get(x.id());
+        boolean near=x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a);
+        var menu=new Page(p);
+        var tabs=new ArrayList<Folio.Tab>();
+        if(lesson!=null) {
+            tabs.add(menu.tab(6,"小传","回到"+x.name()+"的画册",u->page(u,x)));
+        } else if(near) {
+            tabs.add(menu.tab(0,"悄悄说","打开私聊输入框，只有"+x.name()+"能听到",u->whisper(u,x)));
+        } else {
+            tabs.add(menu.tab(6,"去哪里",locate(x),u->detail(u,x)));
+        }
+        tabs.add(section==Section.SKILL?menu.tab(8,"手记","今日手记与街坊往来",u->journal(u,x)):
+            menu.tab(1,"技能",Lessons.skill(x).title(),u->section(u,x,Section.SKILL)));
+        tabs.add(section==Section.QUEST?menu.tab(8,"手记","今日手记与街坊往来",u->journal(u,x)):
+            menu.tab(2,"任务",Lessons.quest(x).title(),u->section(u,x,Section.QUEST)));
+        tabs.add(menu.tab(3,"语音","查看收听与交谈设置",u->plugin.voice.openPanel(u)));
+        tabs.add(menu.tab(4,"名录","翻看"+x.district()+"的居民",u->directory(u,x.district())));
+        tabs.add(menu.tab(5,"更多","完整小传、交往记录与其他操作",u->detail(u,x)));
+        Folio.show(p,x,near,locate(x),tabs,lesson);
+    }
+    private void whisper(Player p,Person x) {
+        var a=plugin.actors.get(x.id());
+        if(!(x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a))) {
+            p.sendMessage("等走近"+x.name()+"再聊吧。");
+            return;
+        }
+        var menu=new Page(p);
+        menu.add("说给"+x.name()+"听",(u,w)->{
+            if(w.isBlank()) { page(u,x); return; }
+            if(x.island()) plugin.island.speak(u,x,w); else plugin.life.speak(u,a,w,false);
+        });
+        menu.add("返回小传",(u,w)->page(u,x));
+        menu.show(p,x.title(),List.of(token(TOKENS.getOrDefault(x.key(),Material.LANTERN),
+            Component.text(x.nature(),MIST))),true,2);
+    }
+    private void detail(Player p,Person x) {
         var a=plugin.actors.get(x.id());
         boolean near=x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a);
         var friend=plugin.cast.directory.get(x.friend());
@@ -276,9 +342,17 @@ final class Almanac implements Listener {
         } else body.add(DialogBody.plainMessage(Component.text("见面时看着对方打字，或先叫名字。",MIST),286));
         menu.voice(p);
         menu.add("今日手记",(u,w)->journal(u,x));
+        if(Folio.supported(x)) {
+            menu.add("技能介绍",(u,w)->section(u,x,Section.SKILL));
+            menu.add("任务介绍",(u,w)->section(u,x,Section.QUEST));
+        }
         if(friend!=null) menu.add("认识"+friend.name(),(u,w)->page(u,friend));
         if(memory.visits()>0) menu.add("清除与"+x.name()+"的记录",(u,w)->confirm(u,x));
         menu.add("返回名录",(u,w)->directory(u,x.distant()?"云津里":x.district()));
+        if(plugin.faces!=null && Folio.supported(x)) {
+            if(!plugin.faces.loaded(p)) menu.add("启用图绘与衣装",(u,w)->pack(u,false));
+            else menu.add("返回画册",(u,w)->page(u,x));
+        }
         menu.add("合卷",(u,w)->{});
         menu.show(p,x.title(),body,near,2);
     }

@@ -48,6 +48,9 @@ class Census:
             assert uid not in self.skins
             self.skins.add(uid)
         t.cmd(self.p,key)
+        card=self.view.card()
+        assert name in str(card["body"]) and "qideng:folio" in str(card["body"]),key
+        t.cmd(self.p,"detail "+key)
         page=self.view.page(name)
         assert "words" in str(page.get("inputs")) and rec["job"] in str(page),key
         assert rec["story"] in str(page) and rec["wish"] in str(page),key
@@ -83,7 +86,7 @@ class Census:
     def correspondence(self):
         # Make retention after erasure observable even on a run with no ambient mail.
         before=t.stats(self.lab)
-        t.cmd(self.p,"苏璃")
+        t.cmd(self.p,"detail 苏璃")
         self.view.choose(self.view.page("苏璃"),"请给米娅捎信")
         self.p.wait("信里只聊他们自己的近况")
         self.p.wait("〔云笺〕苏璃写给米娅",14)

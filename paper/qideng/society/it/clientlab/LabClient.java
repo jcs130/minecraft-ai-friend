@@ -64,6 +64,18 @@ public final class LabClient implements ClientModInitializer {
                 case "clear" -> c.getConnection().sendCommand("folk pack off");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
                 case "skybook" -> c.getConnection().sendCommand("folk 林汐");
+                case "miabook" -> c.getConnection().sendCommand("folk 米娅");
+                case "folio-chat","folio-skill","folio-quest","folio-list","folio-more","folio-voice" -> {
+                    int col=switch(task){case "folio-chat","folio-voice"->0;case "folio-list","folio-skill"->1;default->2;};
+                    int row=task.matches("folio-(chat|skill|quest)")?0:1;
+                    if(screen==null)throw new IllegalStateException("no folio");
+                    var button=new net.minecraft.client.input.MouseButtonInfo(1,0); // SDL left
+                    var event=new net.minecraft.client.input.MouseButtonEvent(screen.width/2-8+col*59,
+                        screen.height/2+17+row*18,button);
+                    if(!screen.mouseClicked(event,false)) throw new IllegalStateException("miss "+task);
+                    info("folio click "+task);
+                    screen.mouseReleased(event);
+                }
                 case "exit" -> c.gui.setScreen(null);
                 case "receive" -> c.getConnection().sendCommand("ysm on");
                 case "leave" -> c.getConnection().sendCommand("ysm off");
@@ -94,6 +106,12 @@ public final class LabClient implements ClientModInitializer {
                 case "go" -> c.getConnection().sendCommand("workshop go");
                 default -> {
                     if(!task.matches("shot-[a-z]{2,16}"))throw new IllegalArgumentException();
+                    if(task.matches("shot-(book|island|skill|quest|guild|islandquest|plain|whisper|journal|more)")) {
+                        String expected=task.matches("shot-(plain|whisper|journal|more)")?"MultiButtonDialogScreen":"DialogListDialogScreen";
+                        if(screen==null || !screen.getClass().getSimpleName().equals(expected))
+                            throw new IllegalStateException("missing "+expected+" for "+task);
+                        info("page "+task+" "+screen.getTitle().getString());
+                    }
                     if(task.startsWith("shot-peer")) {
                         try {
                             var cls=Class.forName("com.elfmcys.yesstevemodel.capability.PlayerCapability");
