@@ -47,3 +47,19 @@ python -B society/it/village.py --cache .lab --wardrobe --accept-eula
 `assemble.py` 校验并读取固定版本的 [ModernYSM](https://github.com/hongshaoluobotou/ModernYSM/tree/924d41616ae02e8cb37e9a807bf5d033db2fc151)，编译[原创几何和动作](models.py)，用[居民人设](../society/src/main/resources/people.yml)生成贴图。模型沿用 [YSM 分组与定位规则](https://ysm.cfpa.team/wiki/tph2yetr/)。Java 编码检查在临时目录中执行。最终插件只带自研代码、原创模型、必要的 Java 编解码类及其[许可声明](src/main/resources/META-INF/NOTICE.md)，不安装客户端、第三方模型、原生库或 Web 服务。
 
 `viewer.py` 使用合成账号、新客户目录、隐藏窗口与回环测试服。检查真实客户端模型 ID、普通观察者、准星交互、跨世界和清除。加 `--tour` 覆盖三镇、百工渡和资源包共存。测试目录可能含临时登录数据，交付时仅摘录脱敏结果，不复制日志原件或存档。
+
+## 本机实拍与试听页
+
+[离线导览生成器](tools/tour/build.py)把五张游戏实拍和六段定制音色放进单个 HTML 文件。只读指定文件。没有自动播放、麦克风、安装或上传操作。页面里的名字和字幕对应本服角色，打包前逐份看过截图并核对合成音色与台词。不要使用真人录音或带有玩家信息的画面。
+
+- `--vanilla` 指向 [普通客户端](../society/it/render.py)的截图目录，读取 `shot-base.png` 与 `shot-folk.png`。
+- `--ysm` 指向 [行装客户端](it/viewer.py)的截图目录，读取 `shot-peertown.png`、`shot-peertrade.png`、`shot-skybio.png`。五张截图都使用 1100 × 680 原图。
+- `--voices` 指向本机已获授权的六段合成示例，文件名依次为 `linxi.wav`、`suli.wav`、`vera.wav`、`mia.wav`、`barton.wav`、`allen.wav`。每段上限十秒，单声道 PCM16，48 kHz。参看[音色表](../cloud/speech/README.md)与[页面台词](tools/tour/tour.html)。
+- 默认生成独立页。加 `--links` 可链接同目录的四十人图鉴、城镇导览和工坊图，缺少任一文件时停止。输出文件须用新名字。媒体和生成页保留在私有工作目录，不放入服务端、仓库和发布附件。
+
+在 `paper/qideng` 下运行。第二条命令用 Node 核对选择、试听、停止、错误处理和键盘操作的逻辑。
+
+```powershell
+python -B wardrobe/tools/tour/build.py --vanilla .lab/plain/screenshots --ysm .lab/ysm/screenshots --voices .lab/samples --out .lab/tour.html
+node wardrobe/tools/tour/test.cjs
+```

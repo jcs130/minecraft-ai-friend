@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>千灯纪 · 来栖灯走一圈</title>
+<style>
+:root{color-scheme:light;--ink:#172f31;--deep:#133b37;--jade:#1f6053;--ochre:#9c471a;--edge:#d2cbb7;--paper:#f6f2e6;--honey:#f3bc73;--serif:'Songti SC','Noto Serif SC','STSong','SimSun',serif}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background-color:var(--paper);font-family:'Microsoft YaHei UI','PingFang SC',sans-serif;line-height:1.6}
+main,header>div,footer{width:min(1240px,93vw);margin:auto}
+header{border-top:5px solid #1f5149;border-bottom:1px solid var(--edge)}
+header>div,.brand,nav,.caption,.track,.sectitle{display:flex;align-items:center}
+header>div,.caption,.sectitle{justify-content:space-between;gap:16px}
+header>div{min-height:66px}
+.brand{gap:16px;font-size:21px;letter-spacing:.16em;font-family:var(--serif);font-weight:bold}
+.lamp{width:21px;height:21px;display:inline-block;position:relative;background:linear-gradient(90deg,#cb5d28 4px,#f39741 4px 8px,#ffdf89 8px 13px,#f39741 13px 17px,#cb5d28 17px);box-shadow:inset 0 3px #6f311c,inset 0 -3px #6f311c;margin:0 2px;flex-shrink:0}
+.lamp:before,.lamp:after{content:'';position:absolute;width:11px;height:3px;background:#623828;left:5px;top:-3px}
+.lamp:after{bottom:-3px;top:auto;box-shadow:0 4px 0 -1px #b34316}
+nav{gap:20px;font-size:14px}
+a{color:var(--jade);text-decoration:none;border-bottom:1px solid transparent}
+a:hover{border-color:currentColor}
+button{font:inherit;cursor:pointer;color:inherit;background:none;border:0}
+button:focus-visible,a:focus-visible{outline:3px solid #dc7c30;outline-offset:3px}
+.intro{padding:28px 0 23px;display:flex;justify-content:space-between;align-items:end;gap:24px}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3{font-family:var(--serif);letter-spacing:.04em;font-weight:700}
+h1{font-size:clamp(33px,3.6vw,50px);line-height:1.23}
+.kicker{font-size:12px;letter-spacing:.16em;color:var(--ochre);font-weight:bold;margin-bottom:8px}
+.intro p{font-size:15px;color:#435952;max-width:32em}
+.spread{display:grid;grid-template-columns:minmax(0,1.94fr) minmax(345px,1fr);gap:24px;align-items:stretch}
+.tabs{display:flex;gap:2px;margin:0 0 11px;flex-wrap:wrap}
+.tabs button{padding:8px 15px;font-size:15px;border-bottom:2px solid transparent}
+.tabs button[aria-pressed=true]{color:var(--jade);font-weight:bold;border-color:var(--jade)}
+.tabs button:hover{background:#ede7d5}
+.shots{background:#263732;box-shadow:0 0 0 1px #d2cbb7}
+img{width:100%;height:auto;display:block;aspect-ratio:1100/680}
+[hidden]{display:none!important}
+.caption{margin-top:14px;align-items:start}
+.caption p{max-width:48em;color:#4e5f56;font-size:14px;line-height:1.7}
+.caption h2{font-size:20px;line-height:1.35;margin:0 0 5px}
+code{color:var(--jade);background:#e5eadc;white-space:nowrap;font-family:Consolas,'Microsoft YaHei UI',monospace;font-size:.94em;padding:1px 5px;user-select:all}
+.count{font:15px/1.45 Consolas,monospace;letter-spacing:.08em;white-space:nowrap;padding-top:3px;color:var(--ochre)}
+aside{background:var(--deep);color:#fff8df;border-top:5px solid #d98c4b;padding:18px 24px 19px;display:flex;flex-direction:column}
+aside h2{font-size:26px;font-weight:500}
+aside .hint{font-size:13px;color:#d2e3d5;margin:3px 0 10px}
+.small{font-size:12px;color:var(--honey)}
+#tracks audio{display:none}#tracks{display:grid;flex:1;grid-template-rows:repeat(6,1fr)}
+.track{width:100%;text-align:left;position:relative;padding:10px 2px;border-top:1px solid #ffffff2b;gap:15px}
+.track:hover,.track[aria-pressed=true]{background:#1f5048}
+.track strong{font-size:17px;letter-spacing:.07em;color:#fff7de}
+.track small{color:#e7c494;margin-left:9px;font-size:12px}
+.track em{display:block;font-size:14px;color:#deebe0;font-style:normal;line-height:1.5}
+.play{position:relative;border:1px solid #edca92;border-radius:100%;width:35px;height:35px;flex:none;display:grid;place-items:center}
+.play:before{content:'';margin-left:4px;display:block;border-left:10px solid var(--honey);border-top:6px solid transparent;border-bottom:6px solid transparent}
+[aria-pressed=true] .play{background:var(--honey)}
+[aria-pressed=true] .play:before{content:'';margin:0;background:var(--deep);width:10px;height:10px;border:0}
+.bar{position:absolute;bottom:0;left:0;width:0;height:2px;display:block;background:var(--honey)}
+#playerstatus{min-height:1.6em;color:#edca92;font-size:12px;padding-top:10px;border-top:1px solid #ffffff2b}
+.trip{margin-top:35px;border-top:1px solid var(--edge);padding:22px 0 32px}
+.trip>h2{font-size:26px}
+.stops{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px;margin-top:16px}
+article h3{font-size:19px}
+article h3 span{font:14px Consolas,monospace;color:var(--ochre);margin-right:10px}
+article p,footer{font-size:14px;line-height:1.9;color:#415750}
+article p{margin:8px 0}
+footer{border-top:1px solid var(--edge);padding:18px 0 26px;font-size:13px}
+@media(max-width:1040px){.tabs button{padding:8px 9px;font-size:14px}aside{padding:14px 16px}.intro p{max-width:26em}.track{gap:12px}.track em{font-size:13px}.spread{gap:18px}}
+@media(max-width:880px){.spread,.stops{grid-template-columns:1fr}.spread{gap:24px}.intro{align-items:start;flex-direction:column;gap:10px;padding:22px 0 13px}.intro p{max-width:none}.stops{gap:16px}#tracks{grid-template-columns:1fr 1fr;grid-template-rows:repeat(3,1fr);column-gap:18px}.trip{margin-top:24px}.tabs{gap:0}nav{gap:12px}.brand{font-size:19px}}
+@media(max-width:620px){main,header>div,footer{width:92%}header>div{flex-direction:column;gap:12px;align-items:start;padding:17px 0 11px}nav{gap:18px;font-size:13px}#tracks{grid-template-columns:1fr;grid-template-rows:repeat(6,1fr)}.tabs{display:grid;grid-template-columns:repeat(5,1fr);gap:0}.tabs button{font-size:13px;letter-spacing:0;padding:9px 0}.intro p{font-size:14px}.caption{margin-top:11px;gap:9px}.caption p{font-size:13px}.track em{font-size:14px}.count{font-size:13px}.small{letter-spacing:0}}
+@media(max-width:350px){.tabs button{font-size:12px}nav{gap:12px}.track em{font-size:13px}aside{padding:12px}}
+</style></head>
+<body>
+<header><div><div class="brand"><span class="lamp" aria-hidden="true"></span>千灯纪</div><nav aria-label="同目录离线导览"><a href="灯河百相-四十位居民与行装.html">四十人图鉴 ↗</a><a href="栖灯云城导览.html">城镇地图 ↗</a><a href="百工渡工坊图.html">工坊图 ↗</a></nav></div></header>
+<main>
+<div class="intro"><div><div class="kicker">栖灯云城　/　PAPER 26.3　·　QD12</div><h1>来栖灯走一圈</h1></div>
+<p>从云津里的药铺走到浮空岛的南桥。换一套衣装，听一句招呼，再去游戏里问问他们的故事。</p></div>
+<div class="spread">
+<section aria-label="五张游戏实拍">
+<div class="tabs" role="group" aria-label="切换游戏画面"><button type="button" aria-controls="photo0" aria-pressed="false">普通皮肤</button><button type="button" aria-controls="photo1" aria-pressed="true">专属衣装</button><button type="button" aria-controls="photo2" aria-pressed="false">立体衣装</button><button type="button" aria-controls="photo3" aria-pressed="false">店铺交易</button><button type="button" aria-controls="photo4" aria-pressed="false">浮岛来信</button></div>
+<div aria-live="polite">
+<figure id="photo0" hidden><div class="shots"><img alt="原版客户端里的木槿，身穿深绿衣裳，背后是青瓦铺面" width="1100" height="680" src="@@PHOTO0@@"></div><figcaption class="caption"><div><h2>木槿 · 云津里的码头药师</h2><p>十二岁那年，木槿跟着夜船送药，靠一串薄荷结认回码头。她一直在找教她打结的船娘。走近她，问一句「你小时候怎么认路？」</p></div><span class="count">01 / 05</span></figcaption></figure>
+<figure id="photo1" ><div class="shots"><img alt="木槿的原版资源包形象，青绿衣装、金色腰带与发饰" width="1100" height="680" src="@@PHOTO1@@"></div><figcaption class="caption"><div><h2>一身青绿，腰间一束金黄</h2><p>在原版客户端输入 <code>/folk pack</code> 并接受居民资源包，地面 34 位居民就会换上各自的衣装。用 <code>/folk pack off</code> 可以恢复。</p></div><span class="count">02 / 05</span></figcaption></figure>
+<figure id="photo2" hidden><div class="shots"><img alt="真实客户端中的木槿和旁边穿夜渡行装的合成访客" width="1100" height="680" src="@@PHOTO2@@"></div><figcaption class="caption"><div><h2>近看木槿的发结和衣袖</h2><p>装有匹配的 ModernYSM 时，输入 <code>/ysm on</code> 可以看到立体衣装。用 <code>/ysm residents off</code> 恢复普通外观。没有模组也能聊天、交易。</p></div><span class="count">03 / 05</span></figcaption></figure>
+<figure id="photo3" hidden><div class="shots"><img alt="沈穗的原版交易窗口，显示面包、小麦与干草捆的报价" width="1100" height="680" src="@@PHOTO3@@"></div><figcaption class="caption"><div><h2>沈穗 · 稻香铺掌柜</h2><p>先用 <code>/folk near</code> 向沈穗问好。她回答后会稍等几秒，走近并右键就能看当时的货单。图里的一枚绿宝石能换六个面包。</p></div><span class="count">04 / 05</span></figcaption></figure>
+<figure id="photo4" hidden><div class="shots"><img alt="林汐的居民档案，可听往事、给薇拉捎信或询问位置" width="1100" height="680" src="@@PHOTO4@@"></div><figcaption class="caption"><div><h2>林汐 · 在南桥灯台等你</h2><p>输入 <code>/sky</code> 登岛，走到南桥灯台打开 <code>/folk 林汐</code>。请林汐给薇拉捎信，看看两位熟人是否愿意聊上几句。</p></div><span class="count">05 / 05</span></figcaption></figure>
+</div></section>
+<aside><div class="sectitle"><h2>听听他们的声音</h2><span class="small">浮空岛 · 六人</span></div>
+<p class="hint">点名字试听千灯纪的定制音色，再点一次停止。</p>
+<div id="tracks">
+<button class="track" type="button" aria-pressed="false" data-name="林汐" aria-label="试听林汐，音色灯芽。风很大，先踩稳桥面。"><span class="play" aria-hidden="true"></span><span><strong>林汐</strong><small>音色 · 灯芽</small><em>风很大，先踩稳桥面。</em></span><span class="bar" aria-hidden="true"></span></button><audio preload="metadata" src="@@VOICE0@@"></audio>
+<button class="track" type="button" aria-pressed="false" data-name="苏璃" aria-label="试听苏璃，音色阿暖。先暖暖手，茶刚好。"><span class="play" aria-hidden="true"></span><span><strong>苏璃</strong><small>音色 · 阿暖</small><em>先暖暖手，茶刚好。</em></span><span class="bar" aria-hidden="true"></span></button><audio preload="metadata" src="@@VOICE1@@"></audio>
+<button class="track" type="button" aria-pressed="false" data-name="薇拉" aria-label="试听薇拉，音色艾琳。书签还夹在星图里。"><span class="play" aria-hidden="true"></span><span><strong>薇拉</strong><small>音色 · 艾琳</small><em>书签还夹在星图里。</em></span><span class="bar" aria-hidden="true"></span></button><audio preload="metadata" src="@@VOICE2@@"></audio>
+<button class="track" type="button" aria-pressed="false" data-name="米娅" aria-label="试听米娅，音色米禾。来，咱们对一下今天的单子。"><span class="play" aria-hidden="true"></span><span><strong>米娅</strong><small>音色 · 米禾</small><em>来，咱们对一下今天的单子。</em></span><span class="bar" aria-hidden="true"></span></button><audio preload="metadata" src="@@VOICE3@@"></audio>
+<button class="track" type="button" aria-pressed="false" data-name="巴顿" aria-label="试听巴顿，音色老陈。站到风箱这边，别让火星烫着。"><span class="play" aria-hidden="true"></span><span><strong>巴顿</strong><small>音色 · 老陈</small><em>站到风箱这边，别让火星烫着。</em></span><span class="bar" aria-hidden="true"></span></button><audio preload="metadata" src="@@VOICE4@@"></audio>
+<button class="track" type="button" aria-pressed="false" data-name="艾伦" aria-label="试听艾伦，音色祁岳。先看脚下，再看对手。"><span class="play" aria-hidden="true"></span><span><strong>艾伦</strong><small>音色 · 祁岳</small><em>先看脚下，再看对手。</em></span><span class="bar" aria-hidden="true"></span></button><audio preload="metadata" src="@@VOICE5@@"></audio>
+</div>
+<p id="playerstatus" role="status">离线试听 · 点击播放，不开启麦克风</p></aside>
+</div>
+<section class="trip"><h2>进城后，试试这三件事</h2><div class="stops">
+<article><h3><span>01</span>让木槿记住你</h3><p>在她面前打开 <code>/folk near</code>，说「我喜欢蓝色」。下次见面，再问她还记不记得。用 <code>/folk memory</code> 看记录，需要时用 <code>/folk forget 木槿</code> 确认清除。</p></article>
+<article><h3><span>02</span>去百工渡看一场交接</h3><p>输入 <code>/workshop go</code>，在锦书的档案里找白绒。等两人手头有空，看他们愿不愿意靠近、交谈和交接羊毛。在 <code>/folk news</code> 里读街坊近况。</p></article>
+<article><h3><span>03</span>去茶馆找苏璃</h3><p>登岛后用 <code>/sky warp</code> 选择茶馆。连上 Simple Voice Chat、退出语音组，用 <code>/qdvoice on</code> 收听。面向她输入 <code>/qdvoice talk</code> 开口，结束用 <code>/qdvoice off</code> 关闭。</p></article>
+</div></section>
+</main>
+<footer>画面来自隔离测试服，使用合成访客。音色为本机合成示例，游戏里的 40 位居民按人设共用六套声音。页面内置实拍与试听。@@LINKS@@</footer><script>
+'use strict';
+const all=q=>Array.from(document.querySelectorAll(q));
+const tabs=all('.tabs button'),photos=all('figure');
+function select(id){
+ tabs.forEach((btn,n)=>{btn.setAttribute('aria-pressed',String(n===id));photos[n].hidden=n!==id});
+}
+tabs.forEach((btn,n)=>{
+ btn.addEventListener('click',()=>select(n));
+ btn.addEventListener('keydown',event=>{
+  if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+  event.preventDefault();
+  const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(n+tabs.length+(event.key==='ArrowRight'?1:-1))%tabs.length;
+  tabs[next].focus();select(next);
+ });
+});
+const buttons=all('.track'),audio=all('audio'),bars=all('.bar'),info=document.querySelector('#playerstatus');
+let current=-1,version=0;
+function stop(message){
+ ++version;
+ if(current>=0){
+  const was=current;current=-1;
+  audio[was].pause();audio[was].currentTime=0;
+  buttons[was].setAttribute('aria-pressed','false');bars[was].style.width='0';
+ }
+ info.textContent=message||'离线试听 · 点击播放，不开启麦克风';
+}
+buttons.forEach((button,i)=>{
+ const clip=audio[i], name=button.dataset.name;
+ function finished(){if(current===i&&clip.ended)stop(name+' · 试听结束')}
+ clip.addEventListener('ended',finished);
+ clip.addEventListener('timeupdate',()=>{
+  if(current===i&&clip.duration>0)bars[i].style.width=(100*clip.currentTime/clip.duration)+'%';
+ });
+ button.addEventListener('click',async()=>{
+  if(i===current){stop(name+' · 已停止');return}
+  stop();const playing=version;current=i;
+  button.setAttribute('aria-pressed','true');info.textContent='正在试听 · '+name;
+  try{await clip.play()}catch(err){if(playing===version)stop('此设备未能播放，请检查浏览器的音频设置。')}
+ });
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')stop()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
+window.addEventListener('pagehide',()=>stop());
+</script></body></html>
