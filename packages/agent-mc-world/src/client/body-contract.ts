@@ -62,7 +62,7 @@ export interface BodyIdentity {
 }
 
 export interface ActionSupport {
-  /** The body's own operation this verb maps to (for docs/debugging), e.g. `mc_do:goto`, `move_to`, `/qdmaid follow`. */
+  /** The body's own operation this verb maps to (for docs/debugging), e.g. `mc_do:goto`, `move_to`, `follow`. */
   native: string;
   /** Accepted actions finish later with an `action_result` event (and `result(requestId)`). */
   async: boolean;

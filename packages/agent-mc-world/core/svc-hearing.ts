@@ -6,7 +6,7 @@ export interface VoiceSpeaker { name: string; uuid: string; soleNearbyAtStart?: 
 export interface VoiceTranscript {
   speaker: VoiceSpeaker; text: string; utteranceId: string; observedAt: string;
 }
-type Segment = { speaker: VoiceSpeaker; observedAt: string; frames: Map<bigint,Buffer>; last: number; stillBound?: () => boolean };
+type Segment = { speaker: VoiceSpeaker; channelUuid:string; observedAt: string; frames: Map<bigint,Buffer>; last: number; stillBound?: () => boolean };
 export interface SvcHearingOptions {
   speaker: (uuid: string) => VoiceSpeaker | undefined;
   decoder: () => SimpleVoiceChatOpus & {close?():void};
@@ -15,6 +15,8 @@ export interface SvcHearingOptions {
   current: () => boolean;
   /** Stable only within a ready world revision. Null means no live hearing context. */
   scope?: () => string | null;
+  /** A trusted transcript for this exact stream may arrive while the local recognizer is running. */
+  hasCaption?: (speakerUuid:string, channelUuid:string, capturedAt:number) => boolean;
   timeoutMs?: number;
   onError?: (code: string, detail?: string) => void;
   onSuccess?: () => void;
@@ -79,7 +81,7 @@ export class SvcHearing {
       const speaker=this.options.speaker(frame.speakerUuid);
       if(speaker?.serverTranscribed)return;
       if(!speaker || speaker.uuid.toLowerCase()!==frame.speakerUuid.toLowerCase() || this.streams.size>=4){this.counters.dropped++;return;}
-      segment={speaker:{...speaker},observedAt:new Date(now).toISOString(),frames:new Map(),last:now,stillBound};
+      segment={speaker:{...speaker},channelUuid:frame.channelUuid,observedAt:new Date(now).toISOString(),frames:new Map(),last:now,stillBound};
       this.streams.set(key,segment);
     }
     if(segment.frames.has(seq))return;
@@ -103,6 +105,11 @@ export class SvcHearing {
     try{
       if(!this.options.current() || (this.options.scope && this.options.scope()!==this.scope)
         || (s.stillBound && !s.stillBound()))return false;
+      // Do this per segment, never per Opus packet. An optional source that
+      // cannot verify its evidence must not swallow unrelated local speech.
+      try {
+        if(this.options.hasCaption?.(s.speaker.uuid,s.channelUuid,Date.parse(s.observedAt))===true)return false;
+      } catch { /* no confirmed caption */ }
       const speaker=this.options.speaker(s.speaker.uuid);
       return !speaker?.serverTranscribed && speaker?.uuid.toLowerCase()===s.speaker.uuid.toLowerCase() && speaker.name===s.speaker.name;
     }catch{return false;}
