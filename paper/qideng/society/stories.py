@@ -7,6 +7,7 @@ from desk import Tile, W, H, MINT, BRASS, IVORY, border, seal, symbol
 from pack import png
 
 CAST=('r05','r01','r02','r09','mia','suli')
+WITNESSES=('r06','r02','r01','r10','suli','mia')
 
 
 def scene():
@@ -64,5 +65,11 @@ def resources():
             data=Path(__file__).with_name('chapters').joinpath(name+'.png').read_bytes()
             assert data[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',data[16:24])==((162 if frame<4 else 228),168)
             put(name,data,0xe510+index*8+frame,112,4)
+    for index,key in enumerate(WITNESSES):
+        for frame in range(4):
+            name='clue_'+key+'_'+str(frame)
+            data=Path(__file__).with_name('chapters').joinpath(name+'.png').read_bytes()
+            assert data[:8]==b'\x89PNG\r\n\x1a\n' and struct.unpack('>II',data[16:24])==(228,168)
+            put(name,data,0xe550+index*4+frame,112,4)
     files['assets/qideng/font/story.json']=json.dumps(dict(providers=providers),separators=(',',':')).encode()
     return files
