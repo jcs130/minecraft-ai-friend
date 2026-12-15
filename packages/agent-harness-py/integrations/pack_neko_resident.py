@@ -8,6 +8,21 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 
 def package(sdk, source, destination):
+    # Importing the SDK runs log retention. Never run it against desktop user data.
+    key = "NEKO_STORAGE_SELECTED_ROOT"
+    previous = os.environ.get(key)
+    with tempfile.TemporaryDirectory(prefix="neko-resident-pack-", ignore_cleanup_errors=True) as root:
+        os.environ[key] = root
+        try:
+            _build(sdk, source, destination)
+        finally:
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
+
+
+def _build(sdk, source, destination):
     sys.path.insert(0, str(sdk.resolve()))
     from plugin.neko_plugin_cli.core import build_plugin
 

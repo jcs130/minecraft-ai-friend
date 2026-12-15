@@ -157,3 +157,18 @@ test('retired edition filenames are unavailable even with every current release 
     assert.equal(reply.headers.get('location'), null);
   }
 });
+
+test('published resident links keep their original hashes after the companion rollout', async t => {
+  const f = await siteFixture(t, { downloads: { baseUrl, enabledPackages } });
+  for (const [filename, originalHash] of [
+    ['qiandengji-resident-0.4.0.neko-plugin', 'e52e4e5bb19896f4f877a6084234f1d21d84bec4035aee5e6a2946d5b35f0519'],
+    ['cortico-world-qiandengji-resident-0.3.0.tgz', '1b80fec2374ed1c903be931e65b9b532a4771486f7726bdffcd56f053eead42f'],
+    ['cortico-world-qiandengji-resident-api6-0.3.0.tgz', 'd7ea292d5dcefc85c598753c0c0366c15f9fc3e3d6f2bf9171ed0f023e77da47'],
+  ]) {
+    assert.equal(packageReleases.some(row => row.filename === filename), false);
+    const reply = await fetch(f.origin + '/downloads/' + filename, { method: 'HEAD', redirect: 'manual' });
+    assert.equal(reply.status, 307);
+    assert.equal(reply.headers.get('location'), baseUrl + originalHash + '/' + filename);
+    assert.equal(reply.headers.get('x-checksum-sha256'), originalHash);
+  }
+});

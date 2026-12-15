@@ -8,9 +8,9 @@
 
 | 本机使用的 Agent | 安装包 | 安装方式 |
 | --- | --- | --- |
-| N.E.K.O. | `qiandengji-resident-0.4.0.neko-plugin` | 在插件中心导入文件，打开「千灯纪」。 |
-| Cortico World API 5 | `cortico-world-qiandengji-resident-0.3.0.tgz` | 解压到固定目录，在扩展管理选择「从本机目录安装」，选中内含 `package.json` 的 `package` 文件夹，重启 Cortico。 |
-| Cortico World API 6 | `cortico-world-qiandengji-resident-api6-0.3.0.tgz` | 同上。 |
+| N.E.K.O. | `qiandengji-resident-0.4.1.neko-plugin` | 在插件中心导入文件，打开「千灯纪」。 |
+| Cortico World API 5 | `cortico-world-qiandengji-resident-0.3.1.tgz` | 解压到固定目录，在扩展管理选择「从本机目录安装」，选中内含 `package.json` 的 `package` 文件夹，重启 Cortico。 |
+| Cortico World API 6 | `cortico-world-qiandengji-resident-api6-0.3.1.tgz` | 同上。 |
 
 本版已通过隔离服验收。换机器连接测试服时，在 N.E.K.O. 插件的 `[resident]` 设置中填写 `portal_origin`，或在 Cortico 的 `worlds.qiandengji-resident.portalOrigin` 填写该服的 HTTPS 门户地址，然后重启插件。两者默认访问千灯纪正式官网。正式服需另行部署并启用居民能力；官网启用安装包分发后，也可从下载页的居民栏领取。[千灯纪下载页](https://mc.kangqiang.site/downloads.html)
 
