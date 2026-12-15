@@ -58,3 +58,19 @@ it('only accounts for dispatched commands, never auth, rejection or failed sends
   expect(()=>bot.chat('/bad')).toThrow();expect(()=>bot.chat('/reject')).toThrow();
   expect(sent).toEqual(['/group Beta']);
 });
+
+it('defers an assembled roster without participation proof, even when another friend is available',()=>{
+  const f=new GoalFeasibility();
+  const full={...need,confirmed:2,participationReady:false,verify:'核实同一地点'};
+  const result=f.evaluate('one',full,online,0);
+  expect(result?.phase).toBe('defer');
+  expect(result?.cue).toContain('核实同一地点');
+  expect(result?.partner).toBeUndefined();
+  expect(f.evaluate('one',{...full,waitingUntil:180000},online,2000)?.phase).toBe('defer');
+  expect(f.evaluate('one',{...full,participationReady:true},online,3000)?.phase).toBe('ready');
+  expect(f.evaluate('one',full,online,4000)?.phase).toBe('defer');
+  expect(f.evaluate('one',{...full,busy:true},online,5000)?.phase).toBe('engaged');
+  expect(f.evaluate('one',{...need,participationReady:true},online,6000)?.phase).toBe('invite');
+  expect(f.evaluate('one',{...need,confirmed:2},online,7000)?.phase).toBe('ready');
+  expect(f.evaluate('one',full,online,need.expiresAt)).toBeUndefined();
+});

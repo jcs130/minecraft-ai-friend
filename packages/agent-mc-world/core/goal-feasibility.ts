@@ -5,7 +5,12 @@ export interface GoalRequirement {
   label: string;
   expiresAt: number;
   required: number;
+  /** Verified participants. A head count alone may not satisfy the activity. */
   confirmed: number;
+  /** Set false if the roster is sufficient but e.g. co-presence or check-in
+   * is missing, invalid or stale. Omit for head-count-only integrations.
+   * True never bypasses the required count or completes the goal. */
+  participationReady?: boolean;
   slots: readonly number[];
   invite: string;
   verify: string;
@@ -52,7 +57,13 @@ export class GoalFeasibility {
     const shortfalls=row?.attempts.size??0;
     const head=need.label+' '+need.confirmed+'/'+need.required+(shortfalls?'，此前人数不足 '+shortfalls+' 场':'');
     if (need.busy) return {phase:'engaged',shortfalls,cue:head+'。先处理本场，结算再核。'};
-    if (need.confirmed>=need.required) return {phase:'ready',shortfalls,cue:head+'。'+need.verify};
+    if (need.confirmed>=need.required) {
+      if (need.participationReady === false) {
+        return {phase:'defer',shortfalls,cue:head+'。人齐，行动条件还没核实。'+need.verify+
+          ' 暂不重复邀请。保留约定，条件未变时先推进独立事项。'};
+      }
+      return {phase:'ready',shortfalls,cue:head+'。'+need.verify};
+    }
     if (Number.isSafeInteger(need.waitingUntil) && now < need.waitingUntil!) {
       return {phase:'waiting',shortfalls,cue:head+'。已提交邀请，尚未确认。先推进独立目标，勿催问或抢先开场。'};
     }
