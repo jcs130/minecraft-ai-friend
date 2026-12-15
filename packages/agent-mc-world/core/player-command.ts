@@ -1,5 +1,5 @@
 import type { Bot } from 'mineflayer';
-import type { ToolDef } from './support/host-contract.ts';
+import type { ToolDef, ToolOutcome } from './support/host-contract.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
 import { installServerChatPolicy, needsCommandPacingWait, withCommandPacing, type ServerSafetyRules } from './server-profiles.ts';
 import { armSingleSale, quoteSingleSale } from './single-sale.ts';
@@ -12,7 +12,7 @@ const commandSenders = new WeakMap<Bot, { rules: ServerSafetyRules; sender: { ch
 export const PLAYER_COMMAND_TOOL = {
   name: 'mc_command',
   tags: ['act'],
-  description: 'Use the authenticated Minecraft player command line. suggest reads current server completions, window reads the open menu, run sends one configured player command. Read mc_knowledge source:server for this profile’s commands. Transmission does not prove the effect.',
+  description: 'Use the authenticated Minecraft player command line. suggest reads current server completions, window reads the open menu, run sends one configured player command. Use mc_query for catalogued reads even during work. Exact matches use its receipt, never a second send. Read mc_knowledge source:server for this profile’s commands. Transmission does not prove the effect.',
   parameters: {
     type: 'object', additionalProperties: false, required: ['action'],
     properties: {
@@ -30,6 +30,7 @@ export function playerCommandTool(options: {
   /** Standalone Minecraft world has already applied the active profile on bot.chat. */
   policyInstalled?: boolean;
   commandAdmission?(command:string):string|null;
+  routeRead?(command: string, signal?: AbortSignal): Promise<ToolOutcome> | null;
 }): ToolDef {
   return {
     ...PLAYER_COMMAND_TOOL,
@@ -39,7 +40,7 @@ export function playerCommandTool(options: {
       const { action, command } = args;
       if (Object.keys(args).some(key => key !== 'action' && key !== 'command')) return fail('请只提供 action 和 command。');
       const bot = options.currentBot();
-      if (!bot || bot._client?.state !== 'play') return fail('游戏账号尚未完成登录。');
+      if (!bot || bot._client?.state !== 'play') return { ...fail('游戏账号尚未完成登录。'), data:{code:'login_required'} };
       if (action === 'window') {
         if (command !== undefined) return fail('读取窗口只需 action:window。');
         const window = readOpenWindow(bot, { loreLines: 5 });
@@ -71,6 +72,8 @@ export function playerCommandTool(options: {
       if (AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase())) return fail('账号登录由连接层处理。');
       const rules = options.rules();
       if (!rules?.commands) return fail('当前连接没有配置原生命令规则。可以查询补全和当前服资料。');
+      const read = options.routeRead?.(command, ctx?.signal);
+      if (read) return read;
       const checkBusy = () => {
         const state = options.busy(bot);
         if (state) return {

@@ -46,6 +46,8 @@ export interface ToolCallContext {
   queueExternalEvents?: (events: EventEnvelope[]) => void;
 }
 export interface ToolOutcome {
+  /** Producer classification. Does not change the execution or failure state. */
+  feedback?: import('../../core/action-feedback.ts').ActionFeedback;
   text: string; blobs?: BlobInput[]; failed?: true; endsTurn?: boolean; retryAfterMs?: number; meta?: Record<string, unknown>;
   execution?: ExecutionReceipt; events?: EventEnvelope[]; control?: CallControl;
   /** Structured query data or diagnostics; task lifecycle remains separate. */
@@ -175,6 +177,8 @@ export interface LiveQueueSample {
 export interface WorldRequestFacts {
   /** Structured only. Never append this sample to the model prefix. */
   liveQueue?: LiveQueueSample;
+  /** Scoped live cooldowns. Consumers subtract their own clock and expire stale samples. */
+  readiness?: import('../../core/action-feedback.ts').ActionReadiness;
   /** Scoped unfinished work and background timers sampled with the live body. */
   idleWork?: import('../client/idle-work.ts').IdleWorkFacts;
   /** Fresh motion and queue sample, independent of model or tool descriptions. */

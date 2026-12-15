@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      'Queue Minecraft actions, get a task ID on acceptance and check the terminal minecraft.task event for completion or obstruction. '
+      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Wait for terminal minecraft.task. eat:item; build:material + anchors/on or blueprint + at; take:item+count or at+all:true; stow:item+count; harvest:block. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -202,6 +202,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     parameters: {
       type: 'object',
       properties: {
+        queue: QUEUE_SCHEMA,
         // items 是一份扁平字段池,由 skills.ts 注册表生成:每技能的必填与横向规则
         // 由签名与 mc_help 陈述,parseSteps 裁决(判别式 oneOf 见 stepSchemaOf 注释)
         steps: {
@@ -209,7 +210,6 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           description: SKILL_SIGNATURE_DOC,
           items: SKILL_STEP_SCHEMA,
         },
-        queue: QUEUE_SCHEMA,
         lessonRef: { type: 'string', description: 'Only when applying a lesson: mc-memory:<id>:<revision>.' },
       },
       examples: [{ steps: [{ skill: 'observe', ...SPATIAL_QUERY_EXAMPLE }] }],
@@ -238,7 +238,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate spatial read (never changes world or queue). Detail defaults to summary; use detail:"full" for raw page arrays and follow next_safe_read for omitted geometry. modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: 'Immediate read. radius 8..28 only for scene_graph. rays:[[pitch,yaw,range]] relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute, max 4. voxels bounds:6 offsets. Detail defaults to summary; use detail:"full" for raw page arrays and follow next_safe_read for omitted geometry. modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
     parameters: { ...SPATIAL_QUERY_SCHEMA, properties: {
       ...SPATIAL_QUERY_SCHEMA.properties,
@@ -269,7 +269,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review visuals: first/third (only modes for structure_survey), overview for seen terrain, godview 3D drone/compare (prebuild_review/build_critique), submap BEV.',
+    description: 'Use mode, purpose and optional focus (text). Review visuals: first/third (only modes for structure_survey), overview for seen terrain, godview 3D drone/compare (prebuild_review/build_critique), submap BEV.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -378,7 +378,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       description:
       'Optionally track projects in this world in five slots (#1..#5). '
       + 'Operations (one per call): {} lists slots; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
-      + 'revise:{slot,expectedRevision,text,plan,reason}; milestone:{slot,step,judgment,evidenceId?}; '
+      + 'revise:{slot,expectedRevision,text,plan,reason} (reason optional); milestone:{slot,step,judgment,evidenceId?}; '
       + 'reopen:{slot,step,reason}; block:{slot,reason,step?}; pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; drop:{slot,expectedRevision,reason}. Actions can run without a slot. '
       + 'Try alternatives when blocked. Keep the slot while doing other work. Recheck before resuming. '
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
@@ -391,6 +391,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'Without dataDir this table is temporary. Personal memories remain in your own notes.' + GOAL_CLOSURE_CONTRACT,
     parameters: {
       type: 'object',
+      additionalProperties: false,
       examples: [
         {
           add: {
@@ -437,7 +438,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           },
           required: ['text', 'plan'],
         },
-        revise: {type:'object',additionalProperties:false,required:['slot','expectedRevision','text','plan','reason'],
+        revise: {type:'object',additionalProperties:false,required:['slot','expectedRevision','text','plan'],
           description:'Host-authored revision of an existing goal; preserves identity and returns both original and replacement plans and recorded counts. New milestones require fresh evidence. Numeric progress is a host report, not a live world reading or proof of completion.',
           properties:{slot:{type:'integer',minimum:1,maximum:GOAL_SLOTS},expectedRevision:{type:'integer',minimum:1},
             restartAttempt:{type:'boolean',description:'仅已确认本人新场次时配合 target 和新 plan；不沿用原进度。'},
@@ -576,7 +577,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       key === 'catalog' || key === 'inspect' || key === 'prep' || key === 'rehearse'
       || (key === 'import_file' && (args.import_file as { list?: unknown } | undefined)?.list === true)),
     description:
-      'Manage blueprints: catalog, import_template, import_file, plan, rehearse (3D virtual build sim), prep, design, inspect, replace_material, patch, save, accept, unload.',
+      'Use one top-level operation, no action field. Manage blueprints: catalog, import_template, import_file, plan, rehearse (3D virtual build sim), prep, design, inspect, replace_material, patch, save, accept, unload.',
     parameters: {
       type: 'object',
       description: BLUEPRINT_DOC,

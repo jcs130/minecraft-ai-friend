@@ -9,7 +9,8 @@ import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction 
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
-import { extractExecutionDiagnostic, operationInventory } from './operation-experience.ts';
+import { ActionWindow, type ActionGate } from './action-feedback.ts';
+import { extractExecutionDiagnostic, operationInventory, operationActionHash } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
 import { viewerRiderLook } from './viewer-vehicle-state.ts';
@@ -35,7 +36,7 @@ import {
 } from './water-voyage.ts';
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { compactMemoryReceipt } from './memory-receipt.ts';
-import { GameMemoryBook } from './game-memory.ts';
+import { GameMemoryBook, MemoryInputError } from './game-memory.ts';
 import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
 import { resolvedPublicServerAddress } from './viewer-server-join.ts';
 import {
@@ -81,7 +82,7 @@ import { readMapDat } from './level-dat.ts';
 import { Vec3 } from 'vec3';
 import { ServerFeedbackLedger, parseServerActionDenial } from './server-feedback.ts';
 import { ProtectedRegions } from './protection-regions.ts';
-import { ServerQueryLane, serverQueryTool, serverQueryContextNotice, structuredServerReply, type ServerQueryDefinition } from './server-query.ts';
+import { exactServerRead, ServerQueryLane, serverQueryTool, serverQueryContextNotice, structuredServerReply, type ServerQueryDefinition } from './server-query.ts';
 import { supervisorEventView } from '../src/client/event-context.ts';
 import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
@@ -339,7 +340,7 @@ export { PwsrTables } from './realm-tables.ts';
 import {
   GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
-  GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice,
+  GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, expiredHoldNotice,
   goalTableStatus, GOAL_TABLE_DECL,
 } from './goal-board.ts';
 export {
@@ -1290,6 +1291,11 @@ export class MinecraftWorld implements World {
         };
       }
     }
+    return this.channelSpacing(parsed, currentEpoch, toKey, now);
+  }
+
+  private channelSpacing(parsed: NonNullable<ReturnType<typeof chatDeliveryMessage>>, currentEpoch: number, toKey: string, now: number):
+    ReturnType<MinecraftWorld['outboundChatCooldown']> {
     // Listening to everyone must not grant endless outbound turns. Allow a
     // greeting + one follow-up per channel, not a new invitation on each
     // movement packet. A real reply opens the floor again without waiting.
@@ -1312,7 +1318,7 @@ export class MinecraftWorld implements World {
       return { remainingMs, publicLimit: 'burst', reason: '刚刚发过游戏消息，勿高频连发；本条已跳过，请直接继续下一步行动或 end_turn，勿重试 mc_chat。' };
     }
     if (parsed.channel === 'public') {
-      if(this.namedResponse(parsed.text,now))return null;
+      if(parsed.text && this.namedResponse(parsed.text,now))return null;
       if (now - this.lastAddressedSelfAt <= 120_000) {
         if (this.publicRepliesSinceAddress >= 1 && now - this.lastPublicReplyAt < 10_000) {
           const remainingMs = 10_000 - (now - this.lastPublicReplyAt);
@@ -2755,7 +2761,7 @@ export class MinecraftWorld implements World {
         ...(mountOptions ? ['mountOptions'] as const : []),
         ...(animalOptions ? ['animalOptions'] as const : []),
       ],
-      options: this.withChallenge(options, bot), world, selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
+      options: this.withChallenge(options, bot), world, readiness:this.actionReadiness(observedAt), selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
       ...(performanceActivity ? { performanceActivity } : {}),
       ...(idleWork ? { idleWork } : {}),
       ...projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
@@ -5156,6 +5162,76 @@ export class MinecraftWorld implements World {
   }
 
   protected createBridge(options: ConstructorParameters<typeof Bridge>[0]): Bridge { return new Bridge(options); }
+  private actionWindow?: ActionWindow;
+  protected extensionActionGates(_now: number): ActionGate[] { return []; }
+
+  private actionScope(): string {
+    const bot = this.bridge?.bot;
+    return JSON.stringify([this.connectionGeneration, this.cfg?.activeServer, bot?.username,
+      bot ? worldDimensionOf(bot) : null, this.executionEpoch]);
+  }
+
+  private actionReadiness(at: number) {
+    const gates: ActionGate[] = [];
+    // Do not manufacture a chat message or consume a reply slot to compute a hint.
+    if (this.recentOutboundChats?.length && this.policy) {
+      const recent = this.recentOutboundChats.filter(row => row.channel === 'public');
+      if (recent.length) {
+        const left = this.channelSpacing({channel:'public', text:''}, chatInputEpoch(this.bridge?.bot,'public'), '', at)?.remainingMs ?? 0;
+        if (left > 0) gates.push({tool:'chat', until:at+left});
+      }
+    }
+    if (this.proximityVoice?.busy) gates.push({tool:'voice',busy:true});
+    gates.push(...this.extensionActionGates(at));
+    return { at, gates };
+  }
+
+  private guardedTool(tool: ToolDef): ToolDef {
+    const name = tool.name;
+    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast'].includes(name)) return tool;
+    return { ...tool, handler: async (args, ctx) => {
+      ctx?.signal?.throwIfAborted();
+      const window = this.actionWindow ??= new ActionWindow();
+      const scope = this.actionScope();
+      let key = name;
+      let live: boolean | undefined;
+      if (name === 'mc_do' || name === 'mc_command' || name === 'mc_query') {
+        key += operationActionHash(name, args);
+        const q = this.executor?.status?.();
+        if (name === 'mc_do') {
+          key += ':' + queueStamp(q ?? { running:null,waiting:[] }, this.lastFinishedTask?.at ?? null);
+          live = Boolean(q?.running || q?.waiting.length);
+        }
+        if (name === 'mc_command') live = Boolean(q?.running || this.bridge?.bot?.currentWindow);
+      } else if (name === 'mc_voice') {
+        if (args.action !== 'speak') return tool.handler(args, ctx);
+        live = !!this.proximityVoice?.busy;
+      } else if (name === 'mc_cast') {
+        key += ':' + args.spell;
+        live = this.extensionActionGates(Date.now()).some(g => g.tool === 'cast:' + args.spell);
+      } else if (name === 'mc_chat') {
+        if (args.reply || args.replyTo || args.replyToMessageId || args.invitationId) return tool.handler(args, ctx);
+        const route = typeof args.to === 'string' ? 'private:' + args.to.toLowerCase() : 'public';
+        key += ':' + route + ':' + chatInputEpoch(this.bridge?.bot, route);
+        // The channel-aware cooldown is already a pre-dispatch gate. It
+        // supplies chatDelivery, a non-sliding rest deadline and any original
+        // invitation receipt. A generic cached refusal would discard those.
+      } else if (name === 'mc_queue' && (args.taskId !== undefined || args.detail === 'full')) {
+        return tool.handler(args, ctx);
+      }
+      if (live !== undefined) {
+        const held = window.check(scope, key, live);
+        if (held) return held;
+      }
+      const result = await tool.handler(args, ctx);
+      if (scope !== this.actionScope()) return result;
+      if (typeof result === 'string') { window.note(scope,key,{text:result}); return result; }
+      const feedback = window.note(scope, key, result);
+      if (feedback.terminalNoRetry) return { ...result, feedback };
+      return result;
+    } };
+  }
+
   onTurnEnded(): void { this.readGate.reset(); }
 
   tools(): ToolDef[] {
@@ -5165,6 +5241,16 @@ export class MinecraftWorld implements World {
       rules: () => this.cfg.serverSafety,
       policyInstalled: true,
       commandAdmission: command => this.extensionCommandAdmission(command),
+      routeRead: (command, signal) => {
+        const read = exactServerRead(command, this.serverQueryDefinitions());
+        if (!read) return null;
+        const denied = this.extensionCommandAdmission(command);
+        if (denied) return Promise.resolve({ text:denied, failed:true as const, data:{status:'blocked',reason:'policy_denied'} });
+        return this.queryServer(read, signal).then(result => ({
+          ...result, text:'[只读转交] mc_query ' + JSON.stringify(read) + '\n' + result.text,
+          meta:{...result.meta, readRoute:read},
+        }));
+      },
       busy: bot => {
         const running = this.executor?.status().running;
         if (running) return '任务 #' + running.id + ' 仍在执行，等终态，勿轮询';
@@ -5836,7 +5922,7 @@ export class MinecraftWorld implements World {
       mc_visual: async (args, ctx) => this.visualObservation(args, ctx),
       mc_review_view: async (args, ctx) => {
         const review = parseSceneReview(args);
-        if (!review) return { text: SCENE_REVIEW_ARGUMENT_ERROR, failed: true };
+        if (!review) return { text: SCENE_REVIEW_ARGUMENT_ERROR, failed: true, feedback:{outcomeKind:'fail_schema',code:'review_arguments'} };
         if (this.host?.reviewMinecraftScene) return this.analyze({ ...review, op: 'view' }, ctx);
         const { outcome } = await this.captureSceneReview(review, ctx);
         if (review.purpose === 'build_critique' && outcome.blobs?.length) {
@@ -5869,6 +5955,7 @@ export class MinecraftWorld implements World {
           const window = ctx.role !== 'dream' && ['remember', 'revise'].includes(String(args.action)) ? this.activeMemoryWindow() : undefined;
           if (window && window.attempts + window.pending >= window.limit) {
             return {
+              feedback:{outcomeKind:'fail_cooldown',code:'memory_write_budget',terminalNoRetry:true},
               text: this.toolLog('mc_memory', args, JSON.stringify({
                 saved: false,
                 written: false,
@@ -5940,7 +6027,8 @@ export class MinecraftWorld implements World {
             const outcome=error.toolOutcome();
             return {...outcome,text:this.toolLog('mc_memory',args,outcome.text)};
           }
-          return { text: this.toolLog('mc_memory', args, `[mc_memory] ${String(error)}`), failed: true };
+          return { text: this.toolLog('mc_memory', args, `[mc_memory] ${String(error)}`), failed: true,
+            ...(error instanceof MemoryInputError ? {feedback:{outcomeKind:'fail_schema' as const,code:'memory_arguments'}} : {}) };
         } finally {
           if (reserved) reserved.pending--;
         }
@@ -5948,7 +6036,8 @@ export class MinecraftWorld implements World {
       mc_goal: async (args) => {
         const op = this.parseGoalRequest(args, this.goalTable());
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`
-          + (args.revise ? ' 修订格式 revise:{slot,expectedRevision,text,reason,plan:[{do,judgment}]}，填真实依据。' : '')), failed: true,
+          + (args.revise ? ' 修订格式 revise:{slot,expectedRevision,text,plan:[{do,judgment}],reason?}，填真实依据。' : '')), failed: true,
+          feedback:op.code ? {outcomeKind:'fail_precondition',code:op.code} : {outcomeKind:'fail_schema',code:'goal_arguments'},
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
         const goal = op.kind === 'done' ? this.goalTable().list.find(value => value.slot === op.slot) : null;
         const result = this.goalClosure(args);
@@ -6118,6 +6207,14 @@ export class MinecraftWorld implements World {
       mc_queue: async (args, ctx) => {
         const readout=this.queueReadout(args);
         const repeated=!this.readGate.answered('mc_queue',roundTokenOf(ctx),readout.stamp);
+        if (args.taskId === undefined && args.detail !== 'full' && readout.data && readout.progress) {
+          const recent = this.actionWindow?.recentAdmission(this.actionScope(), readout.stamp);
+          if (recent != null) {
+            const text = this.toolLog('mc_queue',args,readout.progress + ' #' + recent + ' 刚受理，队列未变，等终态事件。');
+            return {text, data:{...readout.data,redundantPoll:true,reused:true},
+              feedback:{outcomeKind:'ok_reused',code:'post_admission_poll',redundantPoll:true}};
+          }
+        }
         let compactPollText: string | null = null;
         if (args.taskId === undefined && args.detail !== 'full' && readout.progress) {
           const runningId = (readout.data?.current as { running?: { id?: number } | null } | undefined)?.running?.id ?? null;
@@ -6153,7 +6250,9 @@ export class MinecraftWorld implements World {
         const rawText = compactPollText ?? (repeated && readout.progress ? readout.progress : readout.text);
         const text=this.toolLog('mc_queue',args,rawText);
         if(!readout.data)return text;
-        return {text:args.taskId!==undefined||args.detail==='full'?'[任务读数结构] '+JSON.stringify(readout.data)+'\n'+text:text,data:readout.data};
+        return { ...(repeated && args.taskId===undefined && args.detail!=='full'
+          ? {feedback:{outcomeKind:'ok_reused' as const,code:'queue_unchanged'}} : {}),
+          text:args.taskId!==undefined||args.detail==='full'?'[任务读数结构] '+JSON.stringify(readout.data)+'\n'+text:text,data:readout.data};
       },
       mc_blocked: async (_args, ctx) => this.readOnce('mc_blocked', ctx, () => this.blockedReadout()),
       mc_stop: async () => {
@@ -6179,7 +6278,7 @@ export class MinecraftWorld implements World {
     return [...minecraftToolDecls().map((decl) => ({
       ...(decl.name === 'mc_query' ? serverQueryTool(this.serverQueryDefinitions()) : decl),
       handler: handlers[decl.name],
-    })), ...this.extensionTools()];
+    })), ...this.extensionTools()].map(tool => this.guardedTool(tool));
   }
 
   protected methodState(): Record<string, unknown> {
@@ -10617,12 +10716,15 @@ export class MinecraftWorld implements World {
     // 原文一并交过去:受理回执只回念解析+冻结之后与她所写不同的那几个字段
     let admitted = true;
     let admittedTaskId: number | undefined;
+    let sameShapeCount: number | undefined, repeatWarning: true | undefined;
     let completedImmediately = false;
     let rejection: TaskAdmissionRejection | undefined;
     const isScoutOrDryRunTask = name === 'mc_scout'
       || parsed.steps.every((step) => ('dryRun' in step && step.dryRun === true)
         || INTERNAL_TASK_SKILLS.has(step.skill) || step.skill === 'chat');
-    const accepted = this.executor.submit(parsed.steps, mode.mode, args.steps, (value, retryAfterMs, completed, rejected, taskId) => {
+    const accepted = this.executor.submit(parsed.steps, mode.mode, args.steps, (value, retryAfterMs, completed, rejected, taskId, count, warned) => {
+      sameShapeCount = count;
+      repeatWarning = warned;
       admitted = value;
       admittedTaskId = taskId;
       completedImmediately = completed === true;
@@ -10688,6 +10790,11 @@ export class MinecraftWorld implements World {
     // 受理回执附当前队列状态，与结局回执和世界快照共用渲染。
     const state = this.executor.status();
     const queue = renderQueue(state);
+    if (name === 'mc_do' && admitted && !completedImmediately && admittedTaskId != null
+      && (state.running?.id === admittedTaskId || state.waiting.some(t => t.id === admittedTaskId))) {
+      const stamp = queueStamp(state, this.lastFinishedTask?.at ?? null) + `:${this.methods?.current?.id ?? ''}:latest:summary`;
+      (this.actionWindow ??= new ActionWindow()).rememberAdmission(this.actionScope(), admittedTaskId, stamp);
+    }
     const wait = admitted && !completedImmediately && (state.running || state.waiting.length)
       ? ' ' + TASK_DELIVERY_HINT : '';
     const receipt = this.toolLog(
@@ -10721,7 +10828,8 @@ export class MinecraftWorld implements World {
     const help = recoverySkill ? readSkillHelp({ skill: recoverySkill }) : null;
     const admission = !admitted && rejection ? { accepted: false, ...rejection,
       recovery: help && 'text' in help ? [{ tool: 'mc_help', arguments: { skill: recoverySkill }, text: help.text }] : [] } : null;
-    return {text:receipt, data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
+    return {text:receipt, ...(admitted && sameShapeCount ? {feedback:{sameShapeCount,
+      outcomeKind: repeatWarning ? 'ok_repeat_warn' as const : 'ok' as const}} : {}), data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
       reason: rejection?.rule ?? null, ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
       remaining: admitted ? completedImmediately ? 0 : null : parsed.steps.length, retryable:false, retry_after:null,
       next_safe_read: rejection?.existingTask ? null : recipeRead ?? (craftCorrection ? { tool:'mc_help', arguments:{ skill:recoverySkill } } : null)
@@ -12585,7 +12693,11 @@ export class MinecraftWorld implements World {
         if (minecraftTextComponent(bar.title).trim()) hudBars.delete(key);
         return;
       }
-      const reason = bossBarChange(hudBars.get(key), current);
+      const previous = hudBars.get(key);
+      // Preserve all pre-existing ledger events. Hosts can discard raw ticks in
+      // the inference view without losing evidence or changing the HUD.
+      const reason = bossBarChange(previous, current) ??
+        (previous && previous.title !== current.title && bossBarChange(previous,current,10,false) === 'stage' ? 'timer' : null);
       hudBars.set(key, current);
       if (!reason) return;
       const name = current.kind === 'boss' ? 'Boss 血条' : '顶部状态条';
@@ -13350,14 +13462,17 @@ export class MinecraftWorld implements World {
     const since = now - this.lastGoalWriteAt;
     const sinceNotice = this.lastStaleNoticeAt === 0 ? Infinity : now - this.lastStaleNoticeAt;
     const recent = this.recentGoalActions.filter(at => now >= at && now - at <= GOAL_HIGH_CHURN_MS).length;
-    if (!isGoalBoardStale(since, this.tasksSinceGoalWrite, sinceNotice, recent, list.length > 0)) return;
+    const cleanup = now - (this.lastHoldReviewAt ?? 0) >= 6 * 3_600_000 && sinceNotice >= GOAL_HIGH_CHURN_COOLDOWN_MS
+      ? expiredHoldNotice(list, now) : null;
+    if (!cleanup && !isGoalBoardStale(since, this.tasksSinceGoalWrite, sinceNotice, recent, list.length > 0)) return;
     while (this.noticeTimes.length > 0 && now - this.noticeTimes[0] >= 3_600_000) this.noticeTimes.shift();
     if (this.noticeTimes.length >= GOAL_NOTICE_HOURLY_CAP) return;
+    if (cleanup) this.lastHoldReviewAt = now;
     this.lastStaleNoticeAt = now;
     this.noticeTimes.push(now);
     this.emit(
       'minecraft.event',
-      `[Minecraft] ${staleGoalNotice(list, since, this.tasksSinceGoalWrite, this.sceneGoals(null, now, list))}`,
+      `[Minecraft] ${cleanup ?? staleGoalNotice(list, since, this.tasksSinceGoalWrite, this.sceneGoals(null, now, list))}`,
       false,
       { trigger: 'piggyback' },
     );
@@ -13377,12 +13492,14 @@ export class MinecraftWorld implements World {
     this.tasksSinceGoalWrite = 0;
     this.recentGoalActions.length = 0;
     this.lastStaleNoticeAt = 0;
+    this.lastHoldReviewAt = 0;
     // Keep the hourly notice budget across transitions.
   }
 
   /** 上一次 mc_goal 写入(add/milestone/reopen/done/drop)的时刻;0 = 本进程还没见过 */
   protected lastGoalWriteAt = 0;
   /** 上一次陈旧提醒的时刻(冷却基准) */
+  private lastHoldReviewAt = 0;
   protected lastStaleNoticeAt = 0;
   /** 上一次记账之后收到的独立行动终态数，包含部分完成。 */
   protected tasksSinceGoalWrite = 0;

@@ -1,0 +1,141 @@
+import type { LiveQueueSample, ToolOutcome } from '../src/contracts/host.ts';
+
+export type ActionOutcomeKind = 'ok' | 'ok_reused' | 'ok_repeat_warn' | 'fail_schema' | 'fail_cooldown'
+  | 'fail_busy' | 'fail_duplicate' | 'fail_precondition' | 'fail_auth_guard' | 'fail_exec';
+
+export type ActionFeedback = {
+  outcomeKind: ActionOutcomeKind;
+  code?: string;
+  /** This observation repeated an admission receipt, not an explicit historical read. */
+  redundantPoll?: true;
+  /** This draft or identical invocation has no further retries until fresh input. */
+  terminalNoRetry?: true;
+  throttled?: true;
+  sameShapeCount?: number;
+};
+export type ActionGate = { tool: string; until?: number; busy?: true };
+export type ActionReadiness = { at: number; gates: ActionGate[] };
+
+function field(value: unknown, key: string): unknown {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>)[key] : undefined;
+}
+
+/** Classify at source from the native result, never by matching translated receipt prose. */
+export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
+  if (outcome.feedback) return outcome.feedback;
+  const { data, meta, failed } = outcome;
+  const admission = meta?.admission;
+  const status = data?.status, kind = field(admission, 'kind');
+  const code = [data?.code, data?.reason, field(admission, 'rule'), meta?.reason, status]
+    .find((v): v is string => typeof v === 'string' && /^[a-zA-Z0-9._-]{1,100}$/.test(v)) ?? '';
+  const flag = (outcomeKind: ActionOutcomeKind): ActionFeedback =>
+    ({ outcomeKind, ...(code ? { code } : {}) });
+  if (!failed) {
+    if (data?.redundantPoll === true) return { ...flag('ok_reused'), redundantPoll: true };
+    if (status === 'reused' || status === 'reused-public-speech' || data?.reused === true
+      || data?.unchanged === true || data?.deduplicated === true || status === 'noop') return flag('ok_reused');
+    if (data?.repeatWarning === true) return flag('ok_repeat_warn');
+    return { outcomeKind: 'ok' };
+  }
+  if (status === 'invalid_arguments' || kind === 'correction' || data?.validationErrors ||
+    /^(?:arguments\.|invalid_(?:arguments|spatial_query|parameters)|BAD_ARGUMENTS|SCHEMA_)/.test(code)) return flag('fail_schema');
+  if (/^(?:CHAT_RATE_LIMITED|PUBLIC_CHAT_SUPPRESSED|LOCAL_COMMAND_PACING|CAST_COOLDOWN|cooldown|rate_limit)/i.test(code))
+    return flag('fail_cooldown');
+  if (/^(?:VOICE_BUSY|body_busy|window_busy|busy|queue\.full|BODY_IN_USE)/i.test(code)) return flag('fail_busy');
+  if (kind === 'repeat' || ['queue.pending','CHAT_DUPLICATE','command_repetition_requires_inspection',
+    'combat.already-engaging','combat.already-escaping','navigation.already-satisfied'].includes(code)) return flag('fail_duplicate');
+  if (/^(?:MC_AUTH|[A-Z_]*AUTH_|not_authenticated|login_required|policy_denied|forbidden|restricted_world|permission_denied)/i.test(code))
+    return flag('fail_auth_guard');
+  if (status === 'blocked' || status === 'not_dispatched' || status === 'noop' || admission || status === 'precondition')
+    return flag('fail_precondition');
+  return flag('fail_exec');
+}
+
+const WINDOW_MS = 10_000;
+type Block = { first: number; strikes: number; until: number; feedback: ActionFeedback; failed: boolean };
+
+/** Short-lived and scoped to one connection, body and actual dimension. Blocked
+ * repeats never extend a window. A fresh live predicate always overrides history. */
+export class ActionWindow {
+  private blocks = new Map<string, Block>();
+  private scope = '';
+  private admitted?: { at: number; stamp: string; id: number };
+  private prune(scope: string, now: number) {
+    if (this.scope !== scope) { this.blocks.clear(); this.admitted = undefined; this.scope = scope; }
+    for (const [id, entry] of this.blocks) if (now < entry.first || now >= entry.until) this.blocks.delete(id);
+  }
+
+  check(scope: string, key: string, stillBlocked: boolean, now = Date.now()): ToolOutcome | null {
+    this.prune(scope, now);
+    if (!stillBlocked) { this.blocks.delete(key); return null; }
+    const prior = this.blocks.get(key);
+    if (!prior || prior.strikes < 2) return null;
+    return {
+      text: '相同请求连续受阻，本次未再次发送或排队。原任务保留，等新状态或继续其他行动。',
+      ...(prior.failed ? { failed: true as const } : {}),
+      feedback: { ...prior.feedback, terminalNoRetry: true, throttled: true },
+      data: { status: 'noop', code: prior.feedback.code, sent: false, executed: false, terminal: true,
+        retryable: false, goal_completed: false },
+    };
+  }
+
+  note(scope: string, key: string, value: ToolOutcome, now = Date.now()): ActionFeedback {
+    this.prune(scope, now);
+    const feedback = actionFeedback(value);
+    if (!['fail_cooldown', 'fail_busy', 'fail_duplicate', 'ok_reused'].includes(feedback.outcomeKind)) {
+      this.blocks.delete(key);
+      return feedback;
+    }
+    const first = this.blocks.get(key);
+    const strikes = (first?.strikes ?? 0) + 1;
+    this.blocks.set(key, { first: first?.first ?? now, strikes, until: (first?.first ?? now) + WINDOW_MS,
+      feedback, failed: value.failed === true });
+    if (this.blocks.size > 128) this.blocks.delete(this.blocks.keys().next().value!);
+    return strikes >= 2 ? { ...feedback, terminalNoRetry: true } : feedback;
+  }
+
+  rememberAdmission(scope: string, id: number, stamp: string, now = Date.now()) {
+    this.prune(scope, now);
+    this.admitted = { id, stamp, at: now };
+  }
+
+  recentAdmission(scope: string, stamp: string, now = Date.now()) {
+    this.prune(scope, now);
+    const cached = this.admitted;
+    if (!cached || now < cached.at || now - cached.at >= 5_000 || stamp !== cached.stamp) {
+      this.admitted = undefined;
+      return null;
+    }
+    return cached.id;
+  }
+}
+
+/** Model-facing state is regenerated per request from a live sample, never put in history. */
+export function actionStateText(
+  sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined, now = Date.now(), prefix = 'mc',
+): string | null {
+  const live = (at: number) => now >= at && now - at < 10_000;
+  const q = sample && live(sample.observedAt) ? sample : undefined;
+  const ready = readiness && live(readiness.at) ? readiness : undefined;
+  if (!q && !ready) return null;
+  const running = q?.running;
+  const target = running?.travel?.destination;
+  const where = target && target.length <= 3 && target.every(Number.isFinite)
+    ? '(' + target.map(n => Math.round(n)).join(',') + ')' : '';
+  const seconds = (n: number) => Math.max(0, Math.ceil(n / 1000)) + 's';
+  const skill = running?.skill && /^[a-z_]{1,20}$/.test(running.skill) ? running.skill : 'task';
+  const busy = running ? '#' + running.id + ' ' + skill + where + ' ' + seconds(running.taskElapsedMs + now - q!.observedAt)
+    : q?.hold ? 'held' : q ? 'none' : '?';
+  const lines = ['[STATE] busy_task=' + busy + (q?.waiting.length ? ' +' + q.waiting.length : '')];
+  const gates: string[] = [];
+  for (const gate of ready?.gates ?? []) {
+    if (!/^[a-z_]{1,16}(?::[a-z0-9_.-]{1,20})?$/.test(gate.tool)) continue;
+    const left = (gate.until ?? 0) - now;
+    if (!gate.busy && left <= 0) continue;
+    const label = prefix + '_' + gate.tool + '(' + (gate.busy ? 'busy' : seconds(left)) + ')';
+    if (gates.join(',').length + label.length < 80) gates.push(label);
+    if (gates.length === 3) break;
+  }
+  if (gates.length) lines.push('cooldown: ' + gates.join(','));
+  return lines.join('\n');
+}

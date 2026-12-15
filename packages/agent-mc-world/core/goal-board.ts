@@ -43,6 +43,7 @@ export interface MinecraftGoal {
   signAnchor?: { x: number; y: number; z: number; dimension: string; text?: string } | null;
   /** 最近一次推进时间戳。 */
   lastProgressAt?: number;
+  blockedSince?: number;
   /** A deliberate change of focus, distinct from a successful step. */
   resumedAt?: number;
   /** Revising a plan does not clear the previous hold or verify a new attempt. */
@@ -240,7 +241,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     return {
       error: `mc_goal 有未知字段: ${extras.join(', ')}。顶层每次只选一项：{} 查询；`
         + 'add:{text,plan:[{do,verify|judgment}],kind?,target?}；'
-        + 'revise:{slot,expectedRevision,text,plan,reason}；'
+        + 'revise:{slot,expectedRevision,text,plan,reason}（reason 可省）；'
         + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/resume/anchorSign；done:槽位号；drop:{slot,expectedRevision,reason}。',
     };
   }
@@ -306,13 +307,14 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
   }
   if (which === 'revise') {
     const value=args.revise;
-    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason, blueprint?, target?, progress?, projectId?, siteId?, structureId?}'};
+    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason?, blueprint?, target?, progress?, projectId?, siteId?, structureId?}'};
     const r=value as Record<string,unknown>;
     const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','blueprint','target','progress','projectId','siteId','structureId','restartAttempt'].includes(k));
     if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, blueprint, target, progress, projectId, siteId, structureId, restartAttempt)`};
     if(!Number.isInteger(r.slot) || Number(r.slot)<1 || Number(r.slot)>GOAL_SLOTS || !Number.isInteger(r.expectedRevision) || Number(r.expectedRevision)<1)
       return {error:'Invalid goal slot or expectedRevision'};
     for (const field of ['text', 'reason'] as const) {
+      if (field === 'reason' && r.reason === undefined) continue;
       if (typeof r[field] !== 'string' || !r[field].trim()) {
         return {error:`revise.${field} 必须是非空字符串（最多 2000 字符）；${field === 'text' ? '只改计划也须带上保留或修订后的目标 text。' : '请说明此次修订依据。'}本次未修订，原目标和版本保留。`};
       }
@@ -355,7 +357,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (parsedSiteId && typeof parsedSiteId === 'object') return { error: 'revise.siteId 要字符串或 null' };
     if (parsedStructureId && typeof parsedStructureId === 'object') return { error: 'revise.structureId 要字符串或 null' };
     const plan=parseGoalPlan(r.plan,'revise.plan');if('error' in plan)return plan;
-    return {kind:'revise',...(r.restartAttempt===true?{restartAttempt:true}:{}),slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:(r.reason as string).trim(),
+    return {kind:'revise',...(r.restartAttempt===true?{restartAttempt:true}:{}),slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:r.reason === undefined ? '修订计划，未提供原因' : (r.reason as string).trim(),
       ...(progress !== undefined ? {progress} : {}),
       ...(parsedBlueprint !== undefined ? { blueprint: parsedBlueprint } : {}),
       ...(parsedTarget !== undefined ? { target: parsedTarget } : {}),
@@ -624,6 +626,7 @@ export function applyGoal(
       }
       targetStep.blocker = { reason: op.reason, blockedAt: stamp.at };
     }
+    if (hit.status !== 'blocked' || hit.blockerReason !== op.reason) hit.blockedSince = stamp.at;
     hit.status = 'blocked';
     delete hit.recheckHold;
     hit.blockerReason = op.reason;
@@ -757,6 +760,21 @@ export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number,
   const next = goalPlanSummary(top.plan).next!.do.replace(/\s+/gu, ' ').trim();
   const brief = next.length > 72 ? next.slice(0,71).replace(/[\uD800-\uDBFF]$/u, '') + '…' : next;
   return intro + `当前 #${top.slot} v${top.revision ?? 1} 下一步:${brief}。有实证用 mc_goal 登记 milestone，受阻时标明原因或 revise，勿仅因提醒切换目标。`;
+}
+
+/** Review holds separately from current priorities. A reminder never changes the board. */
+export function expiredHoldNotice(goals: readonly MinecraftGoal[], now: number): string | null {
+  const rows = goals.flatMap(goal => {
+    if (goal.status !== 'blocked' && goal.status !== 'paused' && !goal.recheckHold) return [];
+    const reason = goal.blockerReason ?? '';
+    if (!/(?:过期|已结束|已失效|跨(?:服|世界|维度)|另一(?:个)?世界|缺少权限|未授权|无权限|等待(?:队友|其他玩家|对方|服主|服务器)|对方离线|expired|cross[-_ ](?:world|server)|external[-_ ]block|permission denied|awaiting (?:party|player|server))/iu.test(reason)) return [];
+    const stamp = Math.max(goal.at, goal.lastProgressAt ?? 0, goal.blockedSince ?? 0,
+      ...(goal.plan?.steps ?? []).map(s => s.blocker?.blockedAt ?? 0));
+    if (!Number.isFinite(stamp) || now - stamp < 86_400_000) return [];
+    return [`#${goal.slot} v${goal.revision ?? 1} (${Math.floor((now-stamp)/3_600_000)}h)`];
+  });
+  return rows.length ? '长期外部阻碍待复核 ' + rows.join('、') +
+    '。mc_goal {} 核实有效期、地点和前提，能恢复就继续，仍受阻可暂挂。仅确认失效才按版本说明原因撤销。' : null;
 }
 
 /** 目标表在「暂态:」现状一行里那一段 */

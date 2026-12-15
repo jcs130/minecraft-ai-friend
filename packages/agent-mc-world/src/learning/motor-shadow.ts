@@ -57,7 +57,7 @@ export class MotorPolicyShadow {
       if(!action)throw Error('Invalid motor policy output');
       const featureHash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
       const id=createHash('sha256').update(JSON.stringify([this.run,row.id,target.sourceId,this.options.sha256])).digest('hex');
-      const proposal:GameplayRecord={...row,id,sourceId:id,revision:id,sourceHash:id,previousRevision:null,kind:'policy-shadow',run:this.run,
+      const proposal:GameplayRecord={...row,id,sourceId:id,revision:id,sourceHash:id,previousRevision:null,kind:'policy-shadow',run:this.run,decisionId:id,sessionId:row.run,
         operations:['goto'],intents:[{skill:'goto',at:goal}],requestId:target.requestId,executionId:null,
         phase:null,terminal:null,dispatch:null,before:null,after:null,
         policy:{layer:'motor',source:'learned',policyId:'motor-mlp',revision:this.options.sha256,mode:'shadow',

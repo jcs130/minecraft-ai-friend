@@ -320,6 +320,25 @@ export class CombatAbilities {
       }) };
   }
 
+  /** Only expose finite cast timers. Missing mana is a prerequisite, not a timer. */
+  castReadyAt(spell: string, now = Date.now()): number | null {
+    const until = Math.max(this.serverReadyAt.get(spell) ?? -Infinity,
+      (this.lastSent.get(spell) ?? -Infinity) + this.cooldownOf(spell),
+      spell === this.supportSpell ? -Infinity : this.lastAny + GLOBAL_GAP_MS);
+    return Number.isFinite(until) && until > now ? until : null;
+  }
+
+  coolingSpells(now = Date.now()): { tool: string; until: number }[] {
+    const timers: { tool: string; until: number }[] = [];
+    const known = new Set([this.supportSpell, ...this.lastSent.keys(), ...this.serverReadyAt.keys()]);
+    for (const spell of known) {
+      if (!spell || (!this.serverReadyAt.has(spell) && !this.lastSent.has(spell))) continue;
+      const until = this.castReadyAt(spell, now);
+      if (until !== null) timers.push({ tool: 'cast:' + spell, until });
+    }
+    return timers;
+  }
+
   /** Stop repeated manual commands while the server-known spell is cooling down. */
   manualCastBlock(spell: string, now = Date.now()): string | null {
     const serverLeft = (this.serverReadyAt.get(spell) ?? Number.NEGATIVE_INFINITY) - now;

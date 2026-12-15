@@ -116,8 +116,9 @@ describe('OpenAI / DashScope / JSON Schema 2020-12 tool schema compatibility', (
 
     expect(byName.get('mc_scout')!({ steps: [{ skill: 'observe', mode: 'sites', sites: [[1, 64, 2]] }] })).toBe(true);
 
+    // parseGoal rejects the legacy 'action' discriminator. Keep the wire contract aligned.
+    expect(byName.get('mc_goal')!({ action: 'add', add: { text: 'Gather oak logs' } })).toBe(false);
     expect(byName.get('mc_goal')!({
-      action: 'add',
       add: {
         text: 'Gather oak logs',
         plan: [
