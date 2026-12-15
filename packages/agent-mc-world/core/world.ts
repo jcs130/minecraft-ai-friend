@@ -193,7 +193,7 @@ import {
 import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
-import { GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
+import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { goalAttention, goalContinuityLine } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
@@ -1974,6 +1974,7 @@ export class MinecraftWorld implements World {
     this.protectedRegions = new ProtectedRegions(this.dataDir ? join(this.dataDir, 'minecraft-protected-regions.json') : null);
     this.protectedRegions.load();
     this.proximityVoice = new ProximityVoiceLane({
+      speechRejection: text => this.groupArrivalRejection(text),
       config: () => this.useNativeSpeech()
         ? {enabled:true,audioProducerUrl:this.cfg.simpleVoiceChat!.publicChatArtifactUrl!,outputMode:'game-only',speechSource:'artifact'}
         : {enabled:false,audioProducerUrl:'',outputMode:'game-only',...this.cfg.proximityVoice},
@@ -3994,6 +3995,15 @@ export class MinecraftWorld implements World {
   private chatDeliverySequence = 0;
   private readonly detachedStorageWindow = new DetachedStorageWindow<NonNullable<Bot['currentWindow']>>();
   private readonly detachedStorageOpeners: readonly DetachedStorageOpener[];
+  private groupArrivalRejection(text:string,now=Date.now()): ToolOutcome | undefined {
+    if (!claimsGroupArrival(text)) return;
+    const need=this.extensionGoalRequirement?.(now);
+    // Head-count-only integrations, expired assignments and a live round
+    // supply no negative pre-entry evidence for this decision.
+    if (!need?.attempt || need.participationReady!==false || need.busy || !(now<need.expiresAt)) return;
+    return {failed:true, text:'未发送。当前合作目标只核实了名单，尚未核实共同到场。可以说本人位置或询问同伴，勿改频道重复宣称。'+need.verify,
+      data:{status:'noop',code:'GROUP_ARRIVAL_UNVERIFIED',sent:false,terminal:true,retryable:false,goal_completed:false}};
+  }
   private dispatchServerChat(text: string, send: () => void, context?: ChatDispatchContext, routed = false): ChatDeliveryReceipt | undefined {
     const restricted = this.restrictedWorld();
     if (restricted) throw new Error(restricted);
@@ -4007,6 +4017,8 @@ export class MinecraftWorld implements World {
       const blocked = this.bystanderRejection(outbound.to, bot);
       if (blocked) throw new Error(blocked.error);
     }
+    const rejection = outbound && bot && this.groupArrivalRejection(outbound.text);
+    if (rejection) throw new Error(rejection.text);
     if (outbound && bot && isMeetingClaim(outbound.text)) {
       const scope = this.socialScope();
       for (const inv of this.socialInvitations.list(scope)) {
@@ -4496,6 +4508,7 @@ export class MinecraftWorld implements World {
           const requireSoleNearby = speaker.address === 'none';
           const distance = requireSoleNearby ? this.nativeVoiceDistance() : null;
           if (requireSoleNearby && (distance === null || !this.isSoleNearbyPlayer(scene.bot, speaker.speakerUuid, distance))) return false;
+          if (this.groupArrivalRejection(text, now)) return false;
           const queued = this.simpleVoiceChat.nearbyReply({ id: batch.id, text, speakerUuid: speaker.speakerUuid }, requireSoleNearby) || false;
           if (typeof queued === 'string' && queued && activeInv) {
             this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
@@ -4690,6 +4703,8 @@ export class MinecraftWorld implements World {
       || (boundAccount && boundAccount.toLowerCase() !== activeInv.inviter.toLowerCase()))) {
       return rejected('邀约对象或世界已变更，聊天未发送');
     }
+    const unverified = parsed && this.groupArrivalRejection(parsed.text, now);
+    if (unverified) return { ...rejected(unverified.text), data:unverified.data };
     if (parsed?.channel === 'public' && this.publicSpeechDrafts.find(parsed.text, now)?.via === 'voice') {
       return { ...rejected('同一句已提交游戏语音，本次未另发文字。无需补发或换频道。'),
         data: { status: 'noop', code: 'CHAT_DUPLICATE', sent: false, terminal: true, retryable: false, goal_completed: false } };

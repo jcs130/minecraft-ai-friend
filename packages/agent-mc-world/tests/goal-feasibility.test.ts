@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {GoalFeasibility, type GoalRequirement} from '../core/goal-feasibility.ts';
+import {claimsGroupArrival, GoalFeasibility, type GoalRequirement} from '../core/goal-feasibility.ts';
 import {installServerChatPolicy} from '../core/server-profiles.ts';
 const need:GoalRequirement={attempt:'a',label:'同步开关',required:2,confirmed:1,expiresAt:2_000_000,slots:[2],invite:'联系 {account}',verify:'核实结果'};
 const online=[{account:'Alpha',familiarity:1},{account:'Beta',familiarity:2},{account:'§eFake',familiarity:3}];
@@ -65,6 +65,8 @@ it('defers an assembled roster without participation proof, even when another fr
   const result=f.evaluate('one',full,online,0);
   expect(result?.phase).toBe('defer');
   expect(result?.cue).toContain('核实同一地点');
+  expect(result?.cue).toContain('仅名单人数达标');
+  expect(result?.cue).not.toContain('人齐');
   expect(result?.partner).toBeUndefined();
   expect(f.evaluate('one',{...full,waitingUntil:180000},online,2000)?.phase).toBe('defer');
   expect(f.evaluate('one',{...full,participationReady:true},online,3000)?.phase).toBe('ready');
@@ -73,4 +75,15 @@ it('defers an assembled roster without participation proof, even when another fr
   expect(f.evaluate('one',{...need,participationReady:true},online,6000)?.phase).toBe('invite');
   expect(f.evaluate('one',{...need,confirmed:2},online,7000)?.phase).toBe('ready');
   expect(f.evaluate('one',full,online,need.expiresAt)).toBeUndefined();
+});
+
+it('recognizes an asserted group arrival, not an invite, personal arrival or a plan',()=>{
+  for (const phrase of ['Alex，集合平台人齐了，来开第2层！','我们都到齐了！','大家都到了。','大家已经都到齐了','队友都到场了','队友已经到齐啦','We are all here!']) {
+    expect(claimsGroupArrival(phrase),phrase).toBe(true);
+  }
+  for (const phrase of ['人齐了吗？','人齐了没','人齐了？','等人齐了，喊我','人齐了就开','我到了，来集合吧',
+    '大家都到了吗','人还没到齐','我以为人齐了','他说“人齐了”','材料都到齐了','物品和机器人齐了','两只伙伴都到了','不是人齐了','在线 2/2，等队友',
+    '等大家到齐再出发','装备都齐了！','When we are all here, start','Are we all here?']) {
+    expect(claimsGroupArrival(phrase),phrase).toBe(false);
+  }
 });
