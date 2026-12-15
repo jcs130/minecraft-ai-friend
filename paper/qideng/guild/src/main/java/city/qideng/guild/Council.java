@@ -105,6 +105,9 @@ final class Council {
             c.progress=0; c.cleared=0; c.deliveries=0; c.journeys=0; c.sales=0;
             c.votes.clear(); c.activity.clear(); c.mandate=""; c.choice="";
         }
+        c.routes.clear();
+        c.routes.addAll(c.handoffs);
+        c.handoffs.clear();
         c.day=day;
         c.need=12+Math.min(8,c.season-1);
         c.pressure=pressure(c,sites);
@@ -112,14 +115,20 @@ final class Council {
         c.offers.clear();
         c.headline=title(c.situation)+" · "+(rain?"晨雨未歇":"晨钟已响");
         c.focus=current(c).lead();
+        // Service yesterday's handoffs before allocating shared inputs. Issue all quotes only
+        // after production so two shops using the same raw goods see the same available stock.
+        var queue=new ArrayList<>(crafts.values());
+        Collections.rotate(queue,-Math.floorMod(day,queue.size()));
+        for(int pass=0;pass<2;pass++)
+            for(Craft a:queue) if(c.routes.contains(a.id)) produce(c,a);
+        for(Craft a:queue) if(!c.routes.contains(a.id)) produce(c,a);
         for(Craft a:crafts.values()) {
-            produce(c,a);
             boolean priority=priority(c,a);
             int remaining=c.reserves.getOrDefault(a.id,0);
             int available=Math.max(0,3-c.stock(a.raw)/Math.max(1,a.in*2));
             int demand=remaining<a.out?2:0;
             int limit=Math.min(6,available+demand+(priority?2:0));
-            boolean opened=benefits(c,a);
+            boolean opened=benefits(c,a) || c.routes.contains(a.id);
             int bonus=priority && remaining<=a.out?1:0;
             String motive=remaining<a.out?"上一批售罄，等原料到店。":priority?
                 "公会正在办「"+title(c.situation)+"」。":intentions.getOrDefault(a.id,a.line);
@@ -128,7 +137,7 @@ final class Council {
                 c.offers.put(offer.key(),offer);
             }
             int price=Math.max(a.pay,a.cost+(remaining<a.out?1:0)-(remaining>=3*a.out || opened?1:0));
-            var order=new Order("sale:"+a.id,a.id,"sale",a.title,a.item,a.out,price,0,8,opened?"上期「"+title(c.benefit)+"」办成了，这期给街坊减一枚。"+a.line:a.line);
+            var order=new Order("sale:"+a.id,a.id,"sale",a.title,a.item,a.out,price,0,8,c.routes.contains(a.id)?"昨天街坊替店里捎过货，今天减一枚。"+a.line:opened?"上期「"+title(c.benefit)+"」办成了，这期给街坊减一枚。"+a.line:a.line);
             c.offers.put(order.key(),order);
         }
         for(var s:supplies) {

@@ -186,6 +186,7 @@ final class Market implements Listener {
         b.badge(Material.valueOf(prize),"已存入个人箱",outcome);
         var craft=policy.crafts.get(o.issuer());
         if(!sale(o) && craft!=null) b.line("店内现有 "+g.vault.label(craft.item())+" ×"+g.db.town().reserves.getOrDefault(craft.id(),0));
+        if(craft!=null) g.parcels.button(b,g.db.page(id),g.db.town(),o.issuer());
         b.key("领取到背包",q->{ int n=g.vault.claim(q,prize); q.sendMessage("已领取 "+g.vault.label(prize)+" ×"+n+"。"); });
         b.key("再看一眼",q->g.reception.open(q,o.issuer()));
         b.key("个人箱",q->g.desk.pocket(q,0)).back().open("交易回执  /  "+who(o.issuer()));
@@ -228,6 +229,8 @@ final class Market implements Listener {
         b.line("牵头 "+who(project.lead())+"  ·  接应 "+who(project.second())+"   ·  "+
             "前哨关切 "+g.routes.find(c.pressure).shortName(),TEAL);
         b.line("本期交货 "+c.deliveries+"    售出 "+c.sales+"    远征 "+c.cleared+"    归档 "+c.journeys,MUTED);
+        if(!c.handoffs.isEmpty() || !c.routes.isEmpty())
+            b.line("捎货 · 今日惠及 "+c.routes.size()+" 家   新走通 "+c.handoffs.size()+" 家",TEAL);
         if(!c.lamps.isEmpty()) b.line("归灯手记   低檐 "+c.lamps.getOrDefault("lantern",0)+
             "   末班船 "+c.lamps.getOrDefault("convoy",0)+"   已点亮 "+
             c.lamps.keySet().stream().filter(k->k.startsWith("chapter")).count()+" / 7",GOLDEN);

@@ -22,7 +22,7 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 final class Reception implements GuildDoor, Listener {
     final Guild g;
     private static final Pattern BUSINESS=Pattern.compile(
-        ".*(?:归灯|那封信|接着说|委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事).*");
+        ".*(?:归灯|那封信|接着说|委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事|顺路|捎货|捎个|托付|捎去|送到了|小票).*");
     static final Map<String,int[]> PLACES=Map.of("alia",new int[]{-44,75,-12},"qiyue",new int[]{-40,91,-68});
     private final Map<String,Villager> staff=new HashMap<>();
     private final Map<UUID,String> guides=new HashMap<>();
@@ -56,6 +56,7 @@ final class Reception implements GuildDoor, Listener {
             var live=g.society.present(p,id);
             b.badge(Material.valueOf(craft.item()),r.name()+"  ·  "+r.job(),craft.title()+"  /  "+r.district());
             b.line(craft.line());
+            if(id.equals(u.referral)) b.line("上次我收了你的回条。这趟捎货，替你多记 2 声望。",TEAL);
             if(u.memories.containsKey(id)) b.line("记得你  ·  "+u.memories.get(id),GOLDEN);
             if(live==null) b.line(g.market.where(id),MUTED);
             else b.line("在店 "+g.vault.label(craft.item())+" ×"+c.reserves.getOrDefault(id,0)+"    往来 "+u.esteem.getOrDefault(id,0),TEAL);
@@ -81,6 +82,7 @@ final class Reception implements GuildDoor, Listener {
                 g.lanterns.open(p);
                 return;
             }
+            if(!staffer && g.parcels.requested(p,id,words)) return;
             String speech=switch(id) {
                 case "alia" -> words.contains("声望") || words.contains("晋级") || words.contains("等级")?
                     "你现在是"+Charter.grade(u.grade)+"。"+g.charter.next(u):
@@ -131,10 +133,14 @@ final class Reception implements GuildDoor, Listener {
         var offers=new LinkedHashSet<String>();
         if(u.chapters==0) offers.add("alia");
         if(u.active.size()>=4) return List.of();
+        if(!u.referral.isEmpty()) offers.add(u.referral);
+        if(u.day==c.day) for(String id:u.slips.keySet())
+            if(g.parcels.rules.pending(u,c,id)!=null) offers.add(id);
         offers.add(theme.lead()); offers.add(theme.second());
         if(!u.lastRoute.isEmpty()) offers.add(u.lastRoute);
         offers.addAll(g.market.spotlight);
-        offers.removeIf(id->u.active.containsKey(id) || g.arcs.later(u,id));
+        offers.removeIf(id->u.active.containsKey(id) ||
+            g.arcs.later(u,id) && !id.equals(u.referral) && g.parcels.rules.pending(u,c,id)==null);
         return List.copyOf(offers);
     }
     @Override public String civicHint(String id) {

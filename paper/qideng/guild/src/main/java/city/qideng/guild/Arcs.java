@@ -202,6 +202,7 @@ final class Arcs implements Listener {
         for(var a:u.active.values()) if(here(a,id) && !id.equals(a.origin))
             b.key("接着讲 · "+a.title,hint(a),GOLDEN,q->show(q,a.origin));
         if(!stories.containsKey(id)) return;
+        g.parcels.button(b,u,g.db.town(),id);
         var a=u.active.get(id);
         if(a!=null) b.key("续 · "+a.title,hint(a),GOLDEN,q->show(q,id));
         else if(PREQUELS.contains(id) && g.society.remembered(p,id)==null)
@@ -217,6 +218,8 @@ final class Arcs implements Listener {
             "接下的故事会保留。金色标记是你在追的那封。");
         for(var a:u.active.values()) b.key((a.origin.equals(u.tracking)?"◆ ":"")+g.market.who(a.origin)+" · "+a.title,
             hint(a),a.origin.equals(u.tracking)?GOLDEN:TEAL,q->show(q,a.origin));
+        if(!u.referral.isEmpty() && g.market.residents.containsKey(u.referral))
+            b.key("介绍信 · "+g.market.who(u.referral),"去这家做一笔生意，接下一趟能多得 2 声望。",TEAL,q->g.reception.open(q,u.referral));
         var list=new ArrayList<>(stories.keySet());
         var project=current(c);
         list.sort(Comparator.comparingInt((String k)->k.equals(project.lead())?0:k.equals(project.second())?1:
@@ -298,6 +301,7 @@ final class Arcs implements Listener {
             case "gate" -> "到达"+g.routes.find(t.target()).shortName()+"集合处";
             case "clear" -> "清到"+g.routes.find(t.target()).shortName()+"最后一间";
             case "floor" -> "参加试炼塔第 "+t.amount()+" 层清场";
+            case "inspect" -> "验看"+g.vault.label(t.target());
             case "craft" -> "亲手制作"+g.vault.label(t.target())+"  "+a.phase+" / "+t.amount();
             case "fish" -> "钓上鱼来  "+a.phase+" / "+t.amount();
             default -> "向公会问路";
@@ -329,7 +333,7 @@ final class Arcs implements Listener {
             var proof=g.society.present(p,target);
             boolean give=t.type().equals("give");
             b.line(g.market.where(target),GOLDEN);
-            if(Set.of("dawn","night").contains(t.type())) b.line(t.line());
+            if(Set.of("dawn","night").contains(t.type()) || a.relay!=null && give && a.position==1) b.line(t.line());
             int have=give?u.count(t.name())+Vault.plain(p,Material.valueOf(t.name())):0;
             if(give) b.line("要交 "+g.vault.label(t.name())+" ×"+t.amount()+"。已有 "+have+"，先取个人箱再取普通背包物资。",TEAL);
             if(proof==null) b.key("带我认路",q->g.guide(q,target));
@@ -338,6 +342,10 @@ final class Arcs implements Listener {
             else b.key(give?"确认交给"+g.market.who(target):"听"+g.market.who(target)+"说",null,TEAL,q->speak(q,a,proof));
         } else {
             b.line(t.line());
+            if(t.type().equals("inspect")) {
+                b.line("在五格内望向"+g.vault.label(t.target())+"，再按下核验。无需拆掉它。",TEAL);
+                b.key("核验眼前的"+g.vault.label(t.target()),q->examine(q,a));
+            }
             var site=g.routes.find(t.target());
             if(site!=null) {
                 b.line("集合处  "+Guild.xyz(site.gate()),GOLDEN);
@@ -346,7 +354,11 @@ final class Arcs implements Listener {
                 else b.key("查看驿车与集合点",q->g.desk.site(q,site,0,0));
             }
         }
-        if(!id.equals(u.tracking)) b.key("追踪这封信",q->{
+        if(a.relay!=null) {
+            var x=a.relay;
+            b.line("顺路 · 回报  "+x.fame()+" 声望   "+x.fare()+" 绿宝石",MUTED);
+        }
+        if(!id.equals(u.tracking) || u.serialStory.track) b.key("追踪这封信",q->{
             g.db.update(q.getUniqueId(),"track",(v,c)->{ live(v,a); v.tracking=id; v.serialStory.track=false; });
             show(q,id);
         });
@@ -391,6 +403,7 @@ final class Arcs implements Listener {
         if(t.type().equals("talk") || give) g.society.guildLine(p,id,t.line());
         var u=g.desk.data(p);
         if(u.active.containsKey(a.origin)) show(p,a.origin);
+        else if(a.relay!=null) g.parcels.finish(p,a);
         else {
             var b=g.desk.new Panel(p);
             b.badge(Material.GLOW_INK_SAC,"「"+a.title+"」  ·  "+a.choice,"声望 +12    个人箱 +3 绿宝石");
@@ -408,6 +421,10 @@ final class Arcs implements Listener {
         a.phase=0;
         ++a.position;
         if(a.target()!=null) return;
+        if(a.relay!=null) {
+            g.parcels.rules.close(u,c,a,g.market.who(a.origin),g.market.who(a.relay.recipient()));
+            return;
+        }
         u.active.remove(a.origin);
         if(u.tracking.equals(a.origin)) u.tracking=u.active.keySet().stream().findFirst().orElse("");
         u.lastRoute=a.origin; u.lastVerdict=a.verdict;
@@ -431,6 +448,18 @@ final class Arcs implements Listener {
         push(u.completed,title+"　"+t.line(),16);
         if(c.day==today()) contribute(u,c,"story",3,a.verdict);
         c.news(g.market.who(a.origin)+"的一封来信已经有了回音。");
+    }
+    private void examine(Player p,Arc a) {
+        var step=live(g.desk.data(p),a).target();
+        check(step.type().equals("inspect"),"翻开当前一页再核验。");
+        if(!g.parcels.sees(p,step)) {
+            p.sendMessage("没看清"+g.vault.label(step.target())+"。走近些，对着它再打开这封来信。");
+            return;
+        }
+        g.db.apply(p.getUniqueId(),"arc:"+a.id+"/"+a.position,"inspect:"+step.target(),(u,c)->{
+            advance(u,c,live(u,a),1);
+        });
+        show(p,a.origin);
     }
     private void visit(Player p,Arc a) {
         var t=a.target();

@@ -125,7 +125,7 @@ final class Vault {
             {"CHERRY_PLANKS","樱花木板"},{"CRAFTING_TABLE","工作台"},{"CANDLE","蜡烛"},{"SNOWBALL","雪球"},
             {"SNOW_BLOCK","雪块"},{"POINTED_DRIPSTONE","滴水石锥"},{"WHITE_BANNER","白色旗帜"},
             {"OAK_SAPLING","橡树树苗"},{"SHIELD","盾牌"},{"GLOWSTONE","荧石"},{"NETHERITE_SCRAP","下界合金碎片"},
-            {"IRON_SWORD","铁剑"},{"HONEY_BLOCK","蜂蜜块"},{"STONE_PICKAXE","石镐"},{"OAK_SIGN","橡木告示牌"},{"FLOWER_POT","花盆"},{"GLOWSTONE_DUST","荧石粉"},{"CAMPFIRE","营火"},{"SPRUCE_LOG","云杉原木"}
+            {"IRON_SWORD","铁剑"},{"HONEY_BLOCK","蜂蜜块"},{"STONE_PICKAXE","石镐"},{"OAK_SIGN","橡木告示牌"},{"FLOWER_POT","花盆"},{"GLOWSTONE_DUST","荧石粉"},{"WATER","水面"},{"BOOKSHELF","书架"},{"FURNACE","熔炉"},{"LOOM","织布机"},{"GRASS_BLOCK","草方块"},{"LECTERN","讲台"},{"CAMPFIRE","营火"},{"SPRUCE_LOG","云杉原木"}
         };
         for(String[] row:rows) LABELS.put(row[0],row[1]);
     }

@@ -39,11 +39,53 @@ def gallery(args,lab):
     db.close()
 
 
+def tour(lab,p,scene,stand):
+    from expeditions import SITES,saved
+    from market import give,visit
+    import math
+    stand("112.5 78 18.5 0 0")
+    t._settled(lab,112,False)
+    visit(lab,"r10")
+    give(lab,"emerald",6)
+    scene("guild-baker")
+    scene("shot-baker")
+    scene("guild-bread")
+    scene("shot-rate")
+    scene("guild-buy")
+    scene("shot-receipt")
+    scene("guild-parcel")
+    scene("shot-parcel")
+    scene("guild-see")
+    scene("shot-lamp")
+    assert saved(lab)[0]["active"]["r10"]["relay"]["recipient"]=="r09"
+    scene("exit")
+    lab.send("gamemode spectator QdCity")
+    lab.wait("Spectator")
+    yard.send(lab,"effect give QdCity minecraft:night_vision infinite 0 true","Applied|Gave")
+    lab.send("time set 4500")
+    def chamber(r,shot):
+        x,y,z=r["center"]
+        points=r["spawns"]
+        if points:
+            a,_,b=max(points,key=lambda w:abs(w[0]-x)+abs(w[2]-z)*.7)
+            x0,z0=x+.5+.83*(a-x),z+.5+.83*(b-z)
+        else:x0,z0=x+5.5,z+5.5
+        yaw=-math.degrees(math.atan2(x+.5-x0,z+.5-z0))
+        stand(f"{x0:.2f} {y+.65} {z0:.2f} {yaw:.2f} 6")
+        scene("shot-"+shot,1)
+    for key,num in [("moss",1),("ice",3),("stop",7),("chime",10),("summit",15)]:
+        chamber(SITES[0]["rooms"][num-1],"tower"+key)
+    for i,site in enumerate(SITES[1:]):
+        chamber(site["rooms"][-1],"room"+chr(97+i))
+    output("PASS synthetic game client, actual optional receipt and spectator survey of 15 sites, five tower floors")
+
+
 def trial():
     parser=argparse.ArgumentParser()
     parser.add_argument('--client-home',type=Path,required=True)
     parser.add_argument('--cache',type=Path,required=True)
     parser.add_argument('--accept-eula',required=True,action='store_true')
+    parser.add_argument('--expeditions',action="store_true",help="record synthetic bakery receipt and 15 spectator visits")
     parser.add_argument('--completed',help='isolated successful homecoming test name to replay archive')
     args=parser.parse_args()
     args.cache=args.cache.resolve()
@@ -98,65 +140,68 @@ def trial():
                 lab.send("weather clear")
                 lab.send("time set 2300")
                 lab.send("effect give QdCity minecraft:resistance infinite 4 true")
-                stand("-40.5 75 -15.5 0 10")
-                scene("off",4)
-                scene("guild-west")
-                scene("shot-bare")
-                scene("exit")
-                assert t.stats(lab)["packs"]==0
-                scene("on",1)
-                t.until(lab,lambda k:k["packs"]==1,"real pack accepted",78)
-                time.sleep(3)
-                stand("-43.5 75 -14.5 0 12")
-                scene("shot-gamealia")
-                scene("guild-letters")
-                scene("shot-voice")
-                scene("exit")
-                for action,shot in [("guild-west","hall"),("guild-board","offers"),("guild-notes","notes")]:
-                    scene(action)
-                    scene("shot-"+shot)
+                if args.expeditions:
+                    tour(lab,p,scene,stand)
+                else:
+                    stand("-40.5 75 -15.5 0 10")
+                    scene("off",4)
+                    scene("guild-west")
+                    scene("shot-bare")
                     scene("exit")
-                scene("guild-daily")
-                scene("shot-duty")
-                scene("exit")
-                scene("guild-west")
-                scene("guild-serial")
-                scene("shot-journey")
-                if args.completed:
-                    scene("guild-archive")
-                    for i in range(1,8):
-                        scene("guild-index")
-                        if i==1:scene("shot-contents")
-                        scene("book"+str(i))
-                        scene("shot-scroll"+str(i))
-                scene("exit")
-                stand("-39.5 91 -64.5 180 10")
-                scene("shot-gamekeeper")
-                scene("guild-trial")
-                scene("shot-north")
-                scene("exit")
-                stand("-39.5 73 4.5 180 -14")
-                scene("shot-gamedoor")
-                stand("-50.15 75 -12.1 90 4")
-                scene("shot-gameboard")
-                stand("-51.5 75 -12.5 180 -20")
-                scene("shot-gamesteps")
-                stand("-50.65 75 -19.4 -156 -15")
-                scene("shot-gamearch")
-                yard.require_count(lab,"@e[tag=qd_serial_light]",7)
-                if args.completed:
-                    lab.send("execute as @e[tag=qd_serial_light] run data get entity @s block_state")
-                    for _ in range(7):
-                        state=lab.wait("has the following entity data",12)
-                        assert "minecraft:lantern" in state and "soul_lantern" not in state,state
-                    output("PASS seven actual warm lamps")
-                lab.send("gamemode spectator QdCity")
-                lab.wait("Spectator")
-                stand("-24 109 -1.5 157 32")
-                scene("shot-gamewest")
-                lab.send("time set 13500")
-                stand("-66.5 99 -14.5 -135 24")
-                scene("shot-gamelights")
+                    assert t.stats(lab)["packs"]==0
+                    scene("on",1)
+                    t.until(lab,lambda k:k["packs"]==1,"real pack accepted",78)
+                    time.sleep(3)
+                    stand("-43.5 75 -14.5 0 12")
+                    scene("shot-gamealia")
+                    scene("guild-letters")
+                    scene("shot-voice")
+                    scene("exit")
+                    for action,shot in [("guild-west","hall"),("guild-board","offers"),("guild-notes","notes")]:
+                        scene(action)
+                        scene("shot-"+shot)
+                        scene("exit")
+                    scene("guild-daily")
+                    scene("shot-duty")
+                    scene("exit")
+                    scene("guild-west")
+                    scene("guild-serial")
+                    scene("shot-journey")
+                    if args.completed:
+                        scene("guild-archive")
+                        for i in range(1,8):
+                            scene("guild-index")
+                            if i==1:scene("shot-contents")
+                            scene("book"+str(i))
+                            scene("shot-scroll"+str(i))
+                    scene("exit")
+                    stand("-39.5 91 -64.5 180 10")
+                    scene("shot-gamekeeper")
+                    scene("guild-trial")
+                    scene("shot-north")
+                    scene("exit")
+                    stand("-39.5 73 4.5 180 -14")
+                    scene("shot-gamedoor")
+                    stand("-50.15 75 -12.1 90 4")
+                    scene("shot-gameboard")
+                    stand("-51.5 75 -12.5 180 -20")
+                    scene("shot-gamesteps")
+                    stand("-50.65 75 -19.4 -156 -15")
+                    scene("shot-gamearch")
+                    yard.require_count(lab,"@e[tag=qd_serial_light]",7)
+                    if args.completed:
+                        lab.send("execute as @e[tag=qd_serial_light] run data get entity @s block_state")
+                        for _ in range(7):
+                            state=lab.wait("has the following entity data",12)
+                            assert "minecraft:lantern" in state and "soul_lantern" not in state,state
+                        output("PASS seven actual warm lamps")
+                    lab.send("gamemode spectator QdCity")
+                    lab.wait("Spectator")
+                    stand("-24 109 -1.5 157 32")
+                    scene("shot-gamewest")
+                    lab.send("time set 13500")
+                    stand("-66.5 99 -14.5 -135 24")
+                    scene("shot-gamelights")
                 assert "Failed to load font" not in log()
             finally:
                 code=g.stop(p,tmp)

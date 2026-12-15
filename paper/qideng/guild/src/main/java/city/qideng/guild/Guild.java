@@ -26,6 +26,7 @@ public final class Guild extends JavaPlugin implements Listener {
     Lanterns lanterns;
     Market market;
     Arcs arcs;
+    Parcels parcels;
     Ledger db;
     Charter charter;
     Runs runs;
@@ -75,6 +76,7 @@ public final class Guild extends JavaPlugin implements Listener {
             society=getPlugin(city.qideng.society.Society.class);
             market=new Market(this);
             arcs=new Arcs(this);
+            parcels=new Parcels(this);
             jobs=new Jobs(this);
             lanterns=new Lanterns(this);
             reception=new Reception(this);
@@ -189,6 +191,7 @@ public final class Guild extends JavaPlugin implements Listener {
     void changed(Player p) { arcs.changed(p); jobs.changed(p); }
     void traded(Ledger.Page u,Ledger.Town c,Ledger.Order o) {
         lanterns.book.trade(u,c,o);
+        parcels.rules.offered(u,c,o);
         u.activity.merge(Council.sale(o)?"buy":"deliver",1,Integer::sum);
     }
     void rest(Player p) { desk.trial(p); }

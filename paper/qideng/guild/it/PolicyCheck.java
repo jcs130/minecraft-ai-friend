@@ -126,6 +126,69 @@ public final class PolicyCheck {
         assert sites.size()==15;
         System.out.println("PASS 56 civic/weather/fork pairs, distinct destinations, stable pinned map, 15 reachable witnesses, 35 beats. Dry="+dry.size()+" wet="+rain.size());
     }
+    static void relays(Council policy) throws Exception {
+        var routes=new Relay(policy,PolicyCheck.class.getResourceAsStream("/relays.tsv"));
+        int count=0;
+        for(var craft:policy.crafts.values()) for(boolean buy:new boolean[]{false,true}) for(int path:new int[]{1,2}) {
+            var c=new Town(); var u=new Page();
+            policy.dawn(c,300,false,Map.of());
+            var o=c.offers.get((buy?"sale:":"take:")+craft.id());
+            int countBefore=c.reserves.get(craft.id());
+            u.give(buy?"EMERALD":o.kind(),buy?o.coins():o.count());
+            ++u.serial;
+            policy.exchange(u,c,o,300);
+            routes.offered(u,c,o);
+            var stub=routes.pending(u,c,craft.id());
+            assert stub.number()==1 && buy==stub.bought() && u.active.isEmpty();
+            if(buy) assert u.count(o.kind())==o.count();
+            else assert u.count(o.kind())==0 && c.reserves.get(craft.id())==countBefore+craft.out();
+            var old=routes.terms(u,c,stub,path);
+            u.referral=craft.id();
+            refused(()->routes.sign(u,c,old,"orig","","","","x"));
+            var terms=routes.terms(u,c,stub,path);
+            assert terms.referred() && terms.fame()==old.fame()+2;
+            var arc=routes.sign(u,c,terms,"orig","got","sign","home","test");
+            assert arc.steps.size()==4 && arc.target().target().equals(craft.friend());
+            assert !u.slips.containsKey(craft.id()) && u.referral.isEmpty();
+            refused(()->routes.sign(u,c,terms,"bad","","","",""));
+            refused(()->routes.close(u,c,arc,"from","to"));
+            if(buy) {
+                assert arc.target().type().equals("give") && arc.target().amount()==o.count();
+                u.take(o.kind(),o.count());
+            } else assert arc.target().type().equals("talk");
+            // Simulate an overnight break after pickup. Event identity, counts and final payment
+            // are exercised separately on the Paper server by parcels.py.
+            u.date(301);
+            policy.dawn(c,301,false,Map.of());
+            assert u.active.get(craft.id()).relay.equals(terms);
+            assert routes.pending(u,c,craft.id())==null;
+            arc.position=4;
+            int fame=u.fame, coins=u.count("EMERALD");
+            routes.close(u,c,arc,"from","to");
+            assert u.fame-fame==terms.fame() && u.count("EMERALD")-coins==(buy?o.coins()+1:2);
+            assert u.referral.equals(craft.friend()) && u.relays==1 && u.chaptersRead.isEmpty();
+            assert u.active.isEmpty() && c.handoffs.equals(Set.of(craft.friend()));
+            var next=policy.crafts.get(craft.friend());
+            c.reserves.remove(next.id()); c.put(next.raw(),next.in()*2+8);
+            policy.dawn(c,302,false,Map.of());
+            assert c.handoffs.isEmpty() && c.routes.equals(Set.of(next.id())) && c.made.get(next.id())==2;
+            assert c.offers.get("sale:"+next.id()).coins()==next.cost()-1;
+            policy.dawn(c,303,false,Map.of());
+            assert c.routes.isEmpty();
+            ++count;
+        }
+        var u=new Page(); var c=new Town();
+        policy.dawn(c,260,false,Map.of()); u.date(c.day);
+        var order=c.offers.get("sale:r10");
+        routes.offered(u,c,order);
+        var stub=routes.pending(u,c,"r10");
+        ++u.serial;
+        routes.offered(u,c,order);
+        refused(()->routes.terms(u,c,stub,1));
+        u.date(261);
+        assert u.slips.isEmpty();
+        System.out.println("PASS "+count+" professional return plans, two receipt types, handoff, overnight, replays, one-issue discounts");
+    }
     static void council() throws Exception {
         var raw=new ArrayList<Craft>();
         for(String line:read("trades.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
@@ -142,6 +205,7 @@ public final class PolicyCheck {
         }
         var policy=new Council(raw,board,List.of("mine","camp","hill"));
         assert policy.crafts.size()==40;
+        relays(policy);
         for(Craft a:raw) {
             var c=new Town();
             var p=new Page();

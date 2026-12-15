@@ -20,6 +20,7 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> works=new TreeMap<>();
         Map<String,Integer> built=new TreeMap<>();
         int contracts,turns;
+        Set<String> handoffs=new LinkedHashSet<>(),routes=new LinkedHashSet<>();
         Map<String,Integer> lamps=new TreeMap<>();
         Map<String,Integer> reserves=new TreeMap<>(),activity=new TreeMap<>();
         List<String> worklog=new ArrayList<>();
@@ -45,6 +46,7 @@ final class Ledger implements AutoCloseable {
                  int limit,String reason) {}
     record Step(String type,String target,int amount,String name,String line) {}
     static final class Arc {
+        Relay.Terms relay;
         String id="",title="",origin="",chapter="",cause="",choice="",verdict="",situation="";
         int season,phase,position,branch;
         List<Step> steps=new ArrayList<>();
@@ -63,6 +65,10 @@ final class Ledger implements AutoCloseable {
     }
     static final class Page {
         Field field;
+        Map<String,Relay.Receipt> slips=new LinkedHashMap<>();
+        Map<String,Integer> relayPaths=new LinkedHashMap<>();
+        String referral="";
+        int relays;
         Serial.Record serialStory=new Serial.Record();
         String school="",lastJob="";
         Map<String,String> patronNotes=new LinkedHashMap<>();
@@ -97,7 +103,7 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> daily=new TreeMap<>();
         void date(long now) {
             if(day!=now) {
-                day=now; trial.clear(); daily.clear();
+                day=now; trial.clear(); daily.clear(); slips.clear();
                 cooldown.values().removeIf(end->end<=System.currentTimeMillis());
             }
         }
