@@ -18,7 +18,7 @@ import { cellKeyOf, cellText, dimensionOf, feetOf } from './cell-facts.ts';
 import { MinecraftLog } from './log.ts';
 import { zhEntity, zhName } from './names.ts';
 import { fmtDur, zhErrorText } from './receipt.ts';
-import { type Cell } from './geometry.ts';
+import { LEVEL_GOTO_RANGE, type Cell } from './geometry.ts';
 import { probabilisticDropsOf } from './inventory.ts';
 import { PLACE_REACH } from './cell-facts.ts';
 import { flightState } from './flight.ts';
@@ -398,7 +398,7 @@ export const FLEE_DEADLINE_MS = 30_000;
  * 下坠上限由 Movements.maxDropDown 控制，不由目标高度限制。
  */
 export function levelTravelGoal(x: number, z: number): InstanceType<typeof goals.GoalNearXZ> {
-  return new goals.GoalNearXZ(x, z, 2);
+  return new goals.GoalNearXZ(x, z, LEVEL_GOTO_RANGE);
 }
 
 /** 长途只把已加载的近处交给寻路器；终点进入本地视野后再精确寻路。 */

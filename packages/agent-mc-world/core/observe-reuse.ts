@@ -25,6 +25,33 @@ export class CombatSummaryCadence {
   }
 }
 
+// Count fresh progress only. A stop, turn away, damage, or task/scene
+// change invalidates the streak. Never reuse a sample or gate a tool here.
+export class TravelSummaryCadence {
+  private previous?: { key:string; distance:number; at:number; first:number; health:number; count:number };
+  reset() { this.previous = undefined; }
+  record(now:number, health:number, sample?:{ task:number; step:number; dimension:string; destination:number[]; anchor:number[] }) {
+    const dest = sample?.destination;
+    if (!sample || !dest || !sample.dimension || ![2,3].includes(dest.length) || sample.anchor.length !== 3
+        || ![now,health,sample.task,sample.step,...dest,...sample.anchor].every(Number.isFinite)
+        || health <= 10 || health < (this.previous?.health ?? 0)) {
+      this.reset();
+      return false;
+    }
+    const distance = Math.hypot(sample.anchor[0]-dest[0], sample.anchor[2]-dest[dest.length-1]);
+    if (distance <= 6) { this.reset(); return false; }
+    const key = JSON.stringify([sample.task,sample.step,sample.dimension,dest]);
+    const prev = this.previous;
+    const advancing = prev && key === prev.key && now >= prev.at && now-prev.first <= 12_000
+      && prev.distance-distance >= 0.75;
+    const count = advancing ? prev.count + 1 : 1;
+    this.previous = {key,distance,at:now,first:advancing ? prev.first : now,health,count};
+    if (count < 3) return false;
+    this.reset();
+    return true;
+  }
+}
+
 type Bounds = [number, number, number, number, number, number];
 
 export interface ObserveHistoryEntry {

@@ -236,7 +236,7 @@ import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
   buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
-  CombatSummaryCadence, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
+  CombatSummaryCadence, TravelSummaryCadence, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
@@ -1965,6 +1965,7 @@ export class MinecraftWorld implements World {
     fullRepeatCount?: number;
   }>();
   private readonly combatSummaryCadence = new CombatSummaryCadence();
+  private readonly travelSummaryCadence = new TravelSummaryCadence();
   private readonly waterPollWindow = new WaterPollWindow();
   private readonly recentObserveHistory: ObserveHistoryEntry[] = [];
   /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
@@ -5535,16 +5536,19 @@ export class MinecraftWorld implements World {
         ctx.signal?.throwIfAborted();
         const plainSummary = (args.mode ?? 'summary') === 'summary' && (args.detail ?? 'summary') === 'summary'
           && Object.keys(args).every(k => k === 'mode' || k === 'detail');
-        if (!plainSummary) this.combatSummaryCadence.reset();
-        let rotateSummary = false;
+        if (!plainSummary) { this.combatSummaryCadence.reset(); this.travelSummaryCadence.reset(); }
+        let rotateSummary = false, progressing = false;
         const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>) => {
-          if (rotateSummary && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
+          if ((rotateSummary || progressing) && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
               && (data.status === 'partial' || data.status === 'complete')) {
             // Advice for tool discovery only. Preserve all facts and SDK reads.
-            const display = { ...(textData ?? data), note: '自动战斗中，已连续扫描。按最新读数应对危险，否则结束本轮等战况变化。' };
+            const next = progressing ? '赶路在推进，未验到达。无新危险或发现就 end_turn 等终态，不必跟走连查。'
+              : '自动战斗中，已连续扫描。按最新读数应对危险，否则结束本轮等战况变化。';
+            const visible = textData ?? data;
+            const display = { ...visible, note: visible.note ? String(visible.note)+' '+next : next };
             if (JSON.stringify(display).length <= SPATIAL_TOOL_TEXT_CAP) {
               textData = display;
-              data = { ...data, summaryPoll: 'active_combat' };
+              data = { ...data, summaryPoll: progressing ? 'advancing_travel' : 'active_combat' };
             }
           }
           const text = JSON.stringify(textData ?? data);
@@ -5641,6 +5645,7 @@ export class MinecraftWorld implements World {
             this.resetObserveCounters();
             this.waterPollWindow.reset();
             this.combatSummaryCadence.reset();
+            this.travelSummaryCadence.reset();
             this.observeScope = scope;
           }
           const hasCursor = 'cursor' in query && typeof (query as { cursor?: unknown }).cursor === 'string';
@@ -5677,7 +5682,8 @@ export class MinecraftWorld implements World {
           const cacheKey = JSON.stringify([rawAnchor, query]);
           const previous = this.observeCache.get(cacheKey);
           const unchanged = previous !== undefined && previous.revision === readout?.revision;
-          const currentTask = this.executor?.status().running;
+          const observationQueue = this.executor?.status();
+          const currentTask = observationQueue?.running;
           const runningTask = Boolean(currentTask);
           const movingTask = currentTask?.skill !== undefined && PURE_MOVEMENT_SKILLS.has(currentTask.skill);
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
@@ -5709,6 +5715,13 @@ export class MinecraftWorld implements World {
             && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
           ));
+          progressing = this.travelSummaryCadence.record(nowMs,bot.health,
+            plainSummary && parsed.mode === 'summary' && currentTask?.skill === 'goto' && currentTask.travel
+            && !this.combat?.active && !this.reflexes?.environmentOwnerKind && !observationQueue?.hold
+            && !unchanged && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
+            && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
+            ? { task:currentTask.id,step:currentTask.stepIndex,anchor:currentBotAnchor,...currentTask.travel }
+            : undefined);
           const rayCandidate = parsed.mode === 'rays' && !hasCursor && detail === 'summary'
             && !wet && !runningTask && !this.combat?.active && !this.reflexes?.environmentOwnerKind
             && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;

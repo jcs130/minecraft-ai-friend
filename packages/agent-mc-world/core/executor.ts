@@ -516,6 +516,9 @@ export function deriveExpect(bot: Bot, call: SkillCall): Expectation | null {
 
 /** 这一步点名的那一格(三个数的 at / 第一个锚点);交给踩水判断,见 holdTreadWater */
 function stepTargetCell(bot: Bot, call: SkillCall): Cell | null {
+  // groundY stores an internal zero placeholder. Neither water control nor the
+  // observed effect may read this as an actual block at y=0.
+  if (call.skill === 'goto' && call.groundY) return null;
   const c = call as { at?: unknown; anchors?: unknown[] };
   const anchor = [c.at, c.anchors?.[0]].find((a) => Array.isArray(a) && a.length === 3) as Anchor | undefined;
   if (!anchor) return null;

@@ -193,6 +193,6 @@ export function actionStateText(
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
   }
-  if (ready?.checkFooting) hint('赶路goto用[x,z]；精确Y先查sites，勿猜高度');
+  if (ready?.checkFooting) hint('赶路只填两数 goto at:[x,z]。要验高度先查sites，勿套当前Y');
   return lines.join('\n');
 }

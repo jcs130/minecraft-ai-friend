@@ -158,6 +158,9 @@ function parameters(args:Record<string,unknown>):Record<string,unknown>[] {
     for(const key of ['skill','operation','spell','kind','item','block','recipe','mode']) if(name(s[key]))result[key]=s[key];
     for(const key of ['durationMs','count','targetId','distance','yawDeg','pitchDeg']) if(number(s[key])!==null)result[key]=s[key];
     for(const key of ['at','toward']) if(Array.isArray(s[key])&&s[key].length===3&&s[key].every((v:unknown)=>number(v)!==null))result[key]=s[key];
+    // A two-component goto is a horizontal intent. The executor resolves its height later.
+    if (s.skill === 'goto' && Array.isArray(s.at) && s.at.length === 2 && number(s.at[0]) !== null && number(s.at[1]) !== null)
+      result.at = [s.at[0], s.at[1]];
     if(Array.isArray(s.keys))result.keys=s.keys.filter((k:unknown)=>['forward','back','left','right','jump','sneak','sprint'].includes(String(k))).slice(0,7);
     if(typeof s.land==='boolean')result.land=s.land;
     return result;
