@@ -43,7 +43,7 @@ export { chatInputError, parseSteps, parseScoutSteps, parseNoteText, describeSki
   type ParseNote } from '../core/skills.ts';
 export { renderTemplate } from '../core/support/runtime.mjs';
 export { canSeeEntity } from '../core/terrain.ts';
-export { type ViewerServerProtocol } from '../core/viewer-extension.ts';
+export { type ViewerServerProtocol, type ViewerCompanionBridge } from '../core/viewer-extension.ts';
 export { attachConnectedViewer, type ConnectedViewerOptions } from '../core/viewer-attachment.ts';
 export { borrowTemporaryScaffoldTracker } from '../core/temporary-scaffold.ts';
 export { type ViewerCustomEvent } from '../core/viewer-presentation.ts';

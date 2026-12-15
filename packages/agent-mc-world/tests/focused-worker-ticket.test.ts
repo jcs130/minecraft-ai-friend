@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   MinecraftAgentClient,
   MINECRAFT_CLIENT_DEFAULTS,
@@ -373,6 +373,9 @@ describe('Focused Super-Agent Ticket Worker', () => {
   it('compacts nativeTools schemas (stripping x-agent-mc-skill-contracts bloat) and excludes mc_policy from gatherer role', async () => {
     const { client, close } = await createWorkerFixture();
     try {
+      const selection = client.tools();
+      const base = selection.find(t => t.name === 'mc_observe')!;
+      vi.spyOn(client, 'tools').mockReturnValue([...selection, ...['mc_companions','mc_maids'].map(name=>({...base,name}))]);
       let seenTools: readonly { name: string; parameters: unknown }[] = [];
       const result = await runMinecraftTask(client, 'Gather 4 logs', {
         role: 'gatherer',
@@ -387,6 +390,8 @@ describe('Focused Super-Agent Ticket Worker', () => {
       expect(names).toContain('mc_do');
       expect(names).toContain('mc_observe');
       expect(names).not.toContain('mc_policy');
+      expect(names).toContain('mc_companions');
+      expect(names).not.toContain('mc_maids');
       const mcDo = seenTools.find(t => t.name === 'mc_do')!;
       const serialized = JSON.stringify(mcDo.parameters);
       expect(serialized).not.toContain('x-agent-mc-skill-contracts');
