@@ -87,13 +87,34 @@ public final class TeaPeer {
         if(frames>0 && pkt.getSequenceNumber()!=lastSeq+1) throw new IOException("non-contiguous response");
         lastSeq=pkt.getSequenceNumber();
         var pcm=decoder.decode(pkt.getData());
-        if(pcm.length!=960 || ++frames>300) throw new IOException("bad frame count");
+        if(pcm.length!=960 || ++frames>1600) throw new IOException("bad frame count");
         for(short sample:pcm){
             peak=Math.max(peak,Math.abs((int)sample));
             feedback.write(sample&255);
             feedback.write((sample>>>8)&255);
         }
         lastTime=System.nanoTime();
+    }
+    private int micSequence;
+    private void speak(String fixture) throws Exception {
+        if (!"listen".equals(fixture)) {
+            byte[] audio=Base64.getDecoder().decode(fixture);
+            if(audio.length<19200||audio.length>576000||audio.length%2!=0)throw new IOException("bad fixture");
+            var source=ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+            int n=0;
+            long start=System.nanoTime();
+            while(source.hasRemaining()){
+                short[] pcm=new short[960];
+                source.get(pcm,0,Math.min(source.remaining(),960));
+                send(new MicPacket(encoder.encode(pcm),false,micSequence++));
+                ++n;
+                LockSupport.parkNanos(Math.max(0,start+n*20_000_000L-System.nanoTime()));
+            }
+            Arrays.fill(audio,(byte)0);
+            send(new MicPacket(new byte[0],false,micSequence++));
+            System.out.println("SENT frames="+n);
+            System.out.flush();
+        }
     }
     void play(BufferedReader input) throws Exception {
         send(new AuthenticatePacket(SELF,session));
@@ -107,28 +128,32 @@ public final class TeaPeer {
         while(System.nanoTime()<timeout && !input.ready())poll();
         if(!input.ready())throw new IOException("no microphone input");
         String fixture=input.readLine();
-        if (!"listen".equals(fixture)) {
-            byte[] audio=Base64.getDecoder().decode(fixture);
-            if(audio.length<19200||audio.length>576000||audio.length%2!=0)throw new IOException("bad fixture");
-            var source=ByteBuffer.wrap(audio).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
-            int n=0;
-            long start=System.nanoTime();
-            while(source.hasRemaining()){
-                short[] pcm=new short[960];
-                source.get(pcm,0,Math.min(source.remaining(),960));
-                send(new MicPacket(encoder.encode(pcm),false,n++));
-                LockSupport.parkNanos(Math.max(0,start+n*20_000_000L-System.nanoTime()));
-            }
-            Arrays.fill(audio,(byte)0);
-            send(new MicPacket(new byte[0],false,n));
-            System.out.println("SENT frames="+n);
+        if("interrupt".equals(fixture)) {
+            timeout=System.nanoTime()+28_000_000_000L;
+            while(frames<10 && System.nanoTime()<timeout) poll();
+            if(frames<10 || complete) throw new IOException("no long utterance to interrupt");
+            System.out.println("PLAYING");
             System.out.flush();
+            timeout=System.nanoTime()+5_000_000_000L;
+            while(!input.ready() && System.nanoTime()<timeout) poll();
+            if(!input.ready() || !"revoked".equals(input.readLine())) throw new IOException("no revocation");
+            // Allow delivery of already queued packets, then observe for a whole second phrase.
+            timeout=System.nanoTime()+250_000_000L;
+            while(System.nanoTime()<timeout) poll();
+            int before=frames;
+            timeout=System.nanoTime()+5_000_000_000L;
+            while(System.nanoTime()<timeout) poll();
+            if(before!=frames || frames>=100) throw new IOException("audio after revocation");
+            System.out.println("QUIET frames="+frames);
+            System.out.flush();
+            return;
         }
+        speak(fixture);
         for (int part=0;part<2;part++) {
             timeout=System.nanoTime()+35_000_000_000L;
             while(!complete && System.nanoTime()<timeout){
                 poll();
-                if(frames>0 && System.nanoTime()-lastTime>1_500_000_000L)break;
+                if(frames>0 && System.nanoTime()-lastTime>5_000_000_000L)break;
             }
             if(!complete || frames<10 || peak<64) throw new IOException("missing or incomplete audible feedback");
             System.out.println("RECEIVED entity=true frames="+frames+" peak="+peak+" flushed="+complete);
@@ -139,13 +164,14 @@ public final class TeaPeer {
             if(!input.ready()) throw new IOException("missing client control");
             String next=input.readLine();
             if("stop".equals(next)) return;
-            if(!"again".equals(next) || !"listen".equals(fixture) || part!=0)
+            if(part!=0 || ("listen".equals(fixture) ? !"again".equals(next) : next==null || !next.startsWith("second ")))
                 throw new IOException("unexpected client control");
             frames=peak=0;
             lastTime=lastSeq=0;
             channel=null;
             complete=false;
             feedback.reset();
+            if(!"listen".equals(fixture)) speak(next.substring(7));
         }
         throw new IOException("no test completion signal");
     }

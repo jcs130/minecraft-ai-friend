@@ -31,7 +31,7 @@ def png(data):
     def block(tag, payload):
         raw = tag + payload
         return struct.pack(">I", len(payload)) + raw + struct.pack(">I", zlib.crc32(raw))
-    ihdr = struct.pack(">2I5B", 64, 64, 8, 6, 0, 0, 0)
+    ihdr = struct.pack(">2I5B", len(data[0])//4, len(data), 8, 6, 0, 0, 0)
     raw = b"".join(b"\0" + bytes(row) for row in data)
     return b"\x89PNG\r\n\x1a\n" + block(b"IHDR", ihdr) + block(b"IDAT", zlib.compress(raw, 9)) + block(b"IEND", b"")
 
@@ -41,6 +41,10 @@ def shade(rgb, d):
 
 
 def skin(row, index):
+    return png(skin_pixels(row,index))
+
+
+def skin_pixels(row, index):
     _, _, _, district, _, _, _, _, insignia, colors, style, _ = row
     hair, skin, iris, coat, cuff, trim, boot = [tuple(bytes.fromhex(c)) for c in colors.split()]
     style = int(style)
@@ -215,7 +219,7 @@ def skin(row, index):
             rect(ox, oy+4, 16, length, coat, -1, 4)
             rect(ox, oy+3+length, 16, 1, cuff)
             dot(ox+5, oy+4, trim)
-    return png(data)
+    return data
 
 
 def sheet():

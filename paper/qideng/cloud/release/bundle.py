@@ -3,15 +3,38 @@ from pathlib import Path
 from hashlib import sha256
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 from io import BytesIO
+import re
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-MODULES=("access","cloud","commons","core","frontier","growth","residents","skyvoice","voice","workshop")
-NAME="qideng-paper-26.3-qd5.zip"
+MODULES=("access","agents","cloud","commons","core","frontier","growth","residents","skyvoice","society","voice","wardrobe","workshop")
+NAME="qideng-paper-26.3-qd9.zip"
 
 
 def manifest(files):
     return "".join(f"{sha256(data).hexdigest()}  {name}\n" for name,data in sorted(files.items())).encode()
+
+
+def verify_wardrobe(contents):
+    people=(ROOT/"society/src/main/resources/people.yml").read_text("utf8")
+    known=set(re.findall(r'^  - "([a-z0-9]+)\|',people,re.M))
+    island=(ROOT/"cloud/src/main/resources/config.yml").read_text("utf8")
+    known.update(re.findall(r"^  npc_([a-z]+):",island,re.M))
+    known.update(("jade","maple","dusk"))
+    rows=contents.read("outfits/roster.txt").decode("ascii").splitlines()
+    if set(rows)!=known or len(rows)!=len(known) or len(known)!=43:
+        raise ValueError("expected 43 wardrobe identifiers")
+    names=contents.namelist()
+    codecs={p:contents.read(p) for p in names if p.startswith(("rip/","META-INF/LICENSE-"))}
+    if sha256(manifest(codecs)).hexdigest()!="ed4fd93a5d0219879a7cadeef7f0cf49fcf3ce6de24ef9d30e8ffc06f13c74b4":
+        raise ValueError("unexpected ModernYSM subset or license files")
+    models={f"outfits/{key}.bin" for key in known}
+    if len({contents.read(p) for p in models})!=43 or not all(2048<=contents.getinfo(p).file_size<=65536 for p in models):
+        raise ValueError("invalid outfit set")
+    allowed=models|set(codecs)|{"outfits/roster.txt","META-INF/NOTICE.md","plugin.yml"}
+    if len(set(names))!=len(names) or not allowed<=set(names) or any(
+            not re.fullmatch(r"city/qideng/(session|wardrobe)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-allowed):
+        raise ValueError("unexpected wardrobe resource")
 
 
 def main():
@@ -23,9 +46,12 @@ def main():
         with ZipFile(BytesIO(jar)) as contents:
             if contents.testzip() or b"name: Qideng" not in contents.read("plugin.yml"):
                 raise ValueError(name)
-            for path in contents.namelist():
+            if module=="wardrobe":
+                verify_wardrobe(contents)
+            for path in (() if module=="wardrobe" else contents.namelist()):
                 if not path.endswith(".class") and path not in {
-                    "plugin.yml","config.yml","server.py","qiandeng-v3.schem","content.yml"}:
+                    "plugin.yml","config.yml","server.py","qiandeng-v3.schem","content.yml"} and not (
+                    module=="society" and path=="people.yml"):
                     raise ValueError(f"unexpected resource in {name}")
         files["plugins/"+name]=jar
     for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md"):
@@ -39,7 +65,7 @@ def main():
     with ZipFile(out/NAME) as bundle:
         if set(bundle.namelist())!=set(files) or any(bundle.read(k)!=v for k,v in files.items()):
             raise ValueError("archive mismatch")
-    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,HERE/"qideng-sky-26.3.zip")})
+    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,HERE/"qideng-sky-26.3.zip",HERE/"qideng-folk-26.3.zip")})
     (out/"SHA256SUMS").write_bytes(sums)
     print(sums.decode("ascii"),end="")
 

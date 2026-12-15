@@ -1,0 +1,5 @@
+# This folder contains only the TypeScript World adapter, never a saved world.
+!/world/
+/world/*
+!/world/*.ts
+!/world/ENV_PROMPT.md

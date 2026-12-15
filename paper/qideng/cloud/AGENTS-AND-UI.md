@@ -33,4 +33,6 @@
 
 人形使用 [SkinPatch](https://jd.papermc.io/paper/26.3/io/papermc/paper/datacomponent/item/ResolvableProfile.SkinPatchBuilder.html) 指向原版 `entity/player/slim` 或 `wide` 纹理。玩家主动执行 `/skin set` 时查询 Minecraft 服务并检查 [PlayerTextures 签名](https://jd.papermc.io/paper/26.3/org/bukkit/profile/PlayerTextures.html)、玩家名、源 UUID 与纹理域。新选择按本服 UUID 保存，重新登录时只设置 textures。支持清除，查询失败保留原选择。皮肤不证明账号归属，仍须 AuthMe 验证。
 
-[官方 YSM 版本](https://modrinth.com/mod/yes-steve-model/versions) 查到的新版未覆盖 26.3。[第三方 ModernYSM](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 提供 26.3 客户端，未收到服务端响应时可走本人本地显示。它的玩家渲染入口不能直接覆盖 Mannequin。[YSMSync](https://github.com/MEMZGBL/YSMSync/releases) 没有核验过的 26.3 对应发行组合，且还要处理登录前握手和模型下载。线上保留普通皮肤，未装同步桥。客户端自显尚待真机测试，无法保证其他人或 NPC 看到 YSM 模型。跨玩家同步与六位 NPC 的模型绑定需要分别验收。
+[第三方 ModernYSM](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 有 Fabric 26.3 客户端版本。qd9 的 [QidengWardrobe](../wardrobe/README.md) 只在登录后、本人同意且模组声明了对应通道时同步模型。保留个人主动选择的三套行装，另外 40 套只属于登记在册的居民。普通观察者继续看原人形与可选衣装包。
+
+[YSMSync](https://github.com/MEMZGBL/YSMSync) 的独立源码试验曾在合成玩家通过登录前发送数据。栖灯未安装该插件，未开放模型网页或上传。现有行装通过游戏连接分批传输。[实测与限制](../reports/QD9.md)记录了跨玩家同步、角色寻址、回退与版本范围。

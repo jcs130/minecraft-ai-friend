@@ -100,7 +100,7 @@ def social(lab, p):
     p.wait("驿站抵达 · 杉岚宿", 25)
     arrive(p, -112)
     p.say("QdRemoteTest")
-    p.wait("附近 48 格内没有其他听众")
+    p.wait("附近 48 格内没有其他玩家收听")
     try:
         q.wait("QdRemoteTest", .6)
     except TimeoutError:

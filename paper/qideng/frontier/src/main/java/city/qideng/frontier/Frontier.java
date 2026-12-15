@@ -21,6 +21,17 @@ public final class Frontier extends JavaPlugin implements Listener {
     private boolean lab;
 
     static boolean managed(World w) { return w != null && w==active; }
+
+    /** A registered store, even if its original worker is off duty. Never discovers or loads a site. */
+    public String registeredHouse(org.bukkit.entity.Villager body) {
+        if (!Bukkit.isPrimaryThread() || !isEnabled() || villages == null || body == null
+                || !managed(body.getWorld())) return null;
+        return villages.house(body);
+    }
+
+    public boolean attendStore(org.bukkit.entity.Villager body,boolean counter) {
+        return registeredHouse(body)!=null && villages.attend(body,counter);
+    }
     static boolean scoped(World w) {
         if (w==null || active==null) return false;
         return w==active || w.getKey().equals(NamespacedKey.minecraft("the_nether"))

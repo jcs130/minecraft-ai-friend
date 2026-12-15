@@ -1,0 +1,13 @@
+{
+  "name": "cortico-world-qideng",
+  "version": "0.1.2",
+  "type": "module",
+  "keywords": ["cortico-world", "minecraft", "paper"],
+  "license": "MIT",
+  "description": "A dedicated ordinary player in a local Paper 26.3 realm",
+  "engines": { "node": ">=22.15" },
+  "peerDependencies": { "agent-mc-world": "0.5.7-rc.160-preview.359" },
+  "main": "./world/index.ts",
+  "cortico": { "kind": "world", "api": 6, "tags": ["game", "external-setup", "experimental", "injection-risk"], "describe":"describe.json" },
+  "files": ["host/*.py", "world/*.ts", "world/ENV_PROMPT.md", "README.md", "PROTOCOL.md", "CORTICO.md", "REPORT.md", "describe.json","CHANGELOG.md"]
+}

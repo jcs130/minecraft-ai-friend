@@ -50,6 +50,12 @@ final class Villages implements Listener {
     private final JavaPlugin plugin;
     private final NamespacedKey home, craft, stockDay;
     private final Map<String, UUID> homes = new HashMap<>();
+    private record Room(String key,int x,int z) {
+        boolean inside(Location pos) {
+            return Math.abs(pos.getBlockX()-x)<=3 && Math.abs(pos.getBlockZ()-z)<=3;
+        }
+    }
+    private final Map<UUID,Room> rooms = new HashMap<>();
     private final Set<String> registeredJobs = new HashSet<>();
     private Connection db;
     private BukkitTask timer;
@@ -73,7 +79,7 @@ final class Villages implements Listener {
                         + " profession TEXT NOT NULL)");
                 try (var rows = stmt.executeQuery("SELECT site,body,profession FROM homes")) {
                     while (rows.next()) {
-                        homes.put(rows.getString(1), UUID.fromString(rows.getString(2)));
+                        index(rows.getString(1), UUID.fromString(rows.getString(2)));
                         registeredJobs.add(rows.getString(3));
                     }
                 }
@@ -117,6 +123,43 @@ final class Villages implements Listener {
         };
     }
 
+    String house(Villager body) {
+        if (timer == null || !body.getScoreboardTags().contains("qd_worker")) return null;
+        String key = body.getPersistentDataContainer().get(home, PersistentDataType.STRING);
+        String prefix = body.getWorld().getUID() + ":";
+        return key != null && key.startsWith(prefix) && body.getUniqueId().equals(homes.get(key))
+            ? key.substring(prefix.length()) : null;
+    }
+
+    private void index(String key,UUID id) {
+        var parts=key.split(":");
+        if(parts.length!=3) throw new IllegalArgumentException("invalid workshop key");
+        rooms.put(id,new Room(key,Integer.parseInt(parts[1]),Integer.parseInt(parts[2])));
+        homes.put(key,id);
+    }
+    // The vanilla brain still owns trading, work, sleeping and POIs. A distant bell, empty bed
+    // or another shop must not lure a keeper away from the only registered site for that UUID.
+    @EventHandler(ignoreCancelled=true)
+    public void shopPath(com.destroystokyo.paper.event.entity.EntityPathfindEvent event) {
+        if(!(event.getEntity() instanceof Villager v) || !Frontier.managed(v.getWorld())) return;
+        var room=rooms.get(v.getUniqueId());
+        if(room!=null && room.key.equals(v.getPersistentDataContainer().get(home,PersistentDataType.STRING))
+                && !room.inside(event.getLoc())) event.setCancelled(true);
+    }
+    boolean attend(Villager v,boolean counter) {
+        var room=rooms.get(v.getUniqueId());
+        if(room==null || v.isTrading() || !v.isTicking() || v.isSleeping() || v.isInsideVehicle()) return false;
+        for(Site site:Layout.near(v.getWorld().getSeed(),room.x,room.z)) {
+            if(site.kind()!=Kind.HOME || site.x()!=room.x || site.z()!=room.z) continue;
+            int[] cell=counter?site.at(-1,1,0):Layout.worker(site);
+            if(!loaded(v.getWorld(),cell)) return false;
+            var to=new Location(v.getWorld(),cell[0]+.5,cell[1],cell[2]+.5);
+            if(!to.getBlock().isEmpty() || !to.getBlock().getRelative(0,1,0).isEmpty()
+                    || !to.getBlock().getRelative(0,-1,0).getType().isSolid()) return false;
+            return v.getLocation().distanceSquared(to)<1 || v.getPathfinder().moveTo(to,.65);
+        }
+        return false;
+    }
     private void visit() {
         for (var player : Bukkit.getOnlinePlayers()) {
             World w = player.getWorld();
@@ -134,9 +177,13 @@ final class Villages implements Listener {
                 var desk = w.getBlockAt(station[0], station[1], station[2]);
                 if (homes.containsKey(key)) {
                     if(desk.getType()==block && Bukkit.getEntity(homes.get(key)) instanceof Villager v
-                            && v.getWorld()==w && v.isValid() && v.getLocation().distanceSquared(pos)<100
-                            && key.equals(v.getPersistentDataContainer().get(home, PersistentDataType.STRING)))
-                        replenish(v);
+                            && v.getWorld()==w && v.isValid()
+                            && key.equals(v.getPersistentDataContainer().get(home, PersistentDataType.STRING))) {
+                        if(v.isCollidable()) v.setCollidable(false);
+                        if(rooms.get(v.getUniqueId()).inside(v.getLocation())) replenish(v);
+                        else if(v.getLocation().distanceSquared(pos)<32*32 && !v.getPathfinder().hasPath())
+                            attend(v,false);
+                    }
                     continue;
                 }
                 if (desk.getType() == Material.WAXED_CHISELED_COPPER) {
@@ -170,6 +217,7 @@ final class Villages implements Listener {
         Villager v = pos.getWorld().spawn(pos, Villager.class, CreatureSpawnEvent.SpawnReason.CUSTOM, false, worker -> {
             worker.setAdult();
             worker.setInvulnerable(true);
+            worker.setCollidable(false);
             worker.setPersistent(true);
             worker.setPersistenceRequired(true);
             worker.setProfession(profession);
@@ -231,7 +279,7 @@ final class Villages implements Listener {
         } catch (SQLException e) {
             throw new IllegalStateException("No village reservation", e);
         }
-        homes.put(key, id);
+        index(key,id);
         registeredJobs.add(profession);
     }
 

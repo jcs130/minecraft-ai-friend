@@ -33,6 +33,24 @@ final class TownLife implements Listener {
     private final Roster roster;
     private boolean suspended;
     private int born;
+    private record Intent(long generation, int until, int z) {}
+    private final java.util.Map<String, Intent> intents = new java.util.HashMap<>();
+
+    boolean intent(Roster.Resident r, String choice) {
+        int index = PEOPLE.indexOf(r.profile);
+        var body = roster.body(r);
+        if (index < 0 || body == null || !body.isTicking() || body.isTrading()) return false;
+        var walk = Walk.of(index);
+        int goal = switch (choice) {
+            case "shelter" -> walk.shelter;
+            case "market" -> walk.start;
+            case "wait" -> body.getLocation().getBlockZ();
+            default -> -1;
+        };
+        if (!walk.clear(body.getWorld(), goal)) return false;
+        intents.put(r.profile.id(), new Intent(r.generation, Bukkit.getCurrentTick() + 300, goal));
+        return true;
+    }
 
     private record Walk(int x, int y, int start, int shelter) {
         static Walk of(int index) {
@@ -69,11 +87,11 @@ final class TownLife implements Listener {
             };
         }
 
-        void step(Villager v) {
+        void step(Villager v, int goal) {
             if (!v.isTicking() || !v.isOnGround() || v.isTrading() || v.isInsideVehicle()) return;
             Location pos = v.getLocation();
             World w = v.getWorld();
-            double delta = destination(w) + .5 - pos.getZ();
+            double delta = goal + .5 - pos.getZ();
             if (Math.abs(delta) < .15 || pos.getBlockX() != x || pos.getBlockY() != y) return;
             int dir = delta > 0 ? 1 : -1;
             if (!clear(w, pos.getBlockZ()) || !clear(w, pos.getBlockZ() + dir)) return;
@@ -118,7 +136,12 @@ final class TownLife implements Listener {
                     if (!suspended && walk.safe(w)) settle(profile, walk.at(w, walk.destination(w)));
                 } else if (resident.pending == null) {
                     var v = roster.body(resident);
-                    if (v != null && v.getWorld() == w) walk.step(v);
+                    var wish = intents.get(profile.id());
+                    if (wish != null && (wish.generation != resident.generation || wish.until - Bukkit.getCurrentTick() <= 0)) {
+                        intents.remove(profile.id());
+                        wish = null;
+                    }
+                    if (v != null && v.getWorld() == w) walk.step(v, wish == null ? walk.destination(w) : wish.z);
                 }
                 break;
             }
@@ -153,7 +176,10 @@ final class TownLife implements Listener {
             p.sendMessage(Component.text(profile.id() + " " + profile.name() + " · " + profile.role() + "  ")
                 .append(Component.text(where, NamedTextColor.GRAY))
                 .append(Component.text("  [问好]", NamedTextColor.GREEN).clickEvent(ClickEvent.runCommand(cmd + " hello")))
-                .append(Component.text(" [手艺]", NamedTextColor.YELLOW).clickEvent(ClickEvent.runCommand(cmd + " work"))));
+                .append(Component.text(" [手艺]", NamedTextColor.YELLOW).clickEvent(ClickEvent.runCommand(cmd + " work")))
+                .append(Bukkit.getPluginManager().isPluginEnabled("QidengSociety")
+                    ? Component.text(" [小传]", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/folk " + profile.id()))
+                    : Component.empty()));
         }
     }
 

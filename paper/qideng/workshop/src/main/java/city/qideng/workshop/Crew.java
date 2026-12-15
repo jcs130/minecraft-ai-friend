@@ -23,6 +23,8 @@ final class Crew {
     final List<Sheep> flock=new ArrayList<>();
     final Trades trades;
     boolean active;
+    Villager entering;
+    Job issued;
     private int completed,walks,stalls,rounds;
 
     Crew(Workshop plugin) {
@@ -38,8 +40,11 @@ final class Crew {
                 v.setProfession(j.profession);
                 v.setVillagerExperience(1);
                 v.setRotation(j.work.x()<0?-90:90,0);
+                entering=v;
+                issued=j;
             });
             workers.put(j,new Worker(j,body));
+            entering=null;
         }
         Stock wool=read(Job.SHEEP);
         for(int i=0;i<3;i++) {
@@ -66,6 +71,7 @@ final class Crew {
         flock.forEach(Entity::remove);
         flock.clear();
         workers.clear();
+        entering=null;
         active=false;
     }
     void tick() {
@@ -104,6 +110,14 @@ final class Crew {
         private Task task;
         private int nextVisit,stay;
         private Spot visit;
+        private Villager companion;
+        private boolean social;
+        boolean free() { return task==null && !mob.isTrading() && mob.isValid(); }
+        void social(Spot target,Villager peer) {
+            if(bubble!=null) { bubble.remove(); bubble=null; }
+            visit=target; companion=peer; social=true;
+            route.clear(); stay=0; expires=plugin.step+158;
+        }
         String note="开铺备料";
         String last="";
         Worker(Job job,Villager mob) {
@@ -137,7 +151,7 @@ final class Crew {
 
         void reset(String reason,int delay) {
             task=null; phase=0; hold=0; route.clear();
-            visit=null; stay=0;
+            visit=null; stay=0; social=false; companion=null;
             hand(ItemStack.empty());
             waitUntil=plugin.step+delay;
             note=reason;
@@ -172,12 +186,19 @@ final class Crew {
         private void idle() {
             if(visit!=null) {
                 if(plugin.step>=expires) {
-                    visit=null; route.clear(); stay=0;
+                    visit=null; route.clear(); stay=0; social=false; companion=null;
                 } else if(stay>0) {
-                    if(--stay==0) { visit=null; rounds++; }
+                    if(social && companion!=null && companion.isValid()) Actors.face(mob,companion.getLocation());
+                    if(--stay==0) { visit=null; rounds++; social=false; companion=null; }
                     return;
                 } else {
                     if(reach(visit)) {
+                        if(social) {
+                            Actors.face(mob,companion==null?pier.at(job.barrel):companion.getLocation());
+                            if(companion==null) mob.swingMainHand();
+                            stay=companion==null?32:90;
+                            return;
+                        }
                         var focus=switch(job) {
                             case SMITH -> Watch.HOME[0];
                             case ARMOR -> Watch.HOME[2];
@@ -233,7 +254,7 @@ final class Crew {
                     }
                     idle(); return;
                 }
-                visit=null; stay=0;
+                visit=null; stay=0; social=false; companion=null;
                 route.clear();
                 expires=plugin.step+240;
                 phase=0;

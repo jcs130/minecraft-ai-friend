@@ -38,12 +38,101 @@ public final class Workshop extends JavaPlugin implements Listener {
         for(Listener listener:List.of(this,counter,watch,new Safety(this)))
             Bukkit.getPluginManager().registerEvents(listener,this);
         Bukkit.getScheduler().runTaskTimer(this,this::pulse,20,2);
-        // Only inspect already generated bridge chunks. No tickets and no generation on a new server.
+        // Read only the two bridge chunks without generation. Temporary tickets span the paired read.
         Bukkit.getScheduler().runTaskLater(this,()->{
-            if(ready || blocked || !world.isChunkGenerated(2,0) || !world.isChunkGenerated(2,1)) return;
-            CompletableFuture.allOf(world.getChunkAtAsync(2,0,false),world.getChunkAtAsync(2,1,false))
-                .thenRun(()->{ if(isEnabled()) Bukkit.getScheduler().runTask(this,this::open); });
+            if(ready || blocked) return;
+            // Keep the first chunk until both async reads finish, even without spawn tickets.
+            CompletableFuture.allOf(hold(world,0),hold(world,1)).whenComplete((ignored,failure)->{
+                if(isEnabled()) Bukkit.getScheduler().runTask(this,()->{
+                    try {
+                        if(failure==null) open();
+                        if(!ready && !blocked) getLogger().info("YARD awaiting first visitor");
+                    } finally {
+                        world.removePluginChunkTicket(2,0,this);
+                        world.removePluginChunkTicket(2,1,this);
+                    }
+                });
+            });
         },40);
+    }
+
+    private CompletableFuture<Void> hold(World world,int z) {
+        return world.getChunkAtAsync(2,z,false).thenAccept(chunk->{
+            if(chunk!=null && isEnabled()) chunk.addPluginChunkTicket(this);
+        });
+    }
+
+    /** Only bodies issued by this active crew, including the synchronous first tracking packet. */
+    public String job(Villager v) {
+        if(!Bukkit.isPrimaryThread() || !active() || v==null || v.getWorld()!=pier.world) return null;
+        var w=crew.identify(v);
+        return w!=null?w.job.id:crew.entering==v?crew.issued.id:null;
+    }
+
+    private Crew.Worker worker(UUID id) {
+        if(!Bukkit.isPrimaryThread() || id==null || !active() || vacant>0) return null;
+        for(var w:crew.workers.values())
+            if(w.mob.getUniqueId().equals(id) && w.mob.isValid() && w.mob.isTicking()) return w;
+        return null;
+    }
+    public boolean available(UUID id) {
+        var w=worker(id);
+        return w!=null && w.free() && !crew.read(w.job).paused();
+    }
+
+    public String workReport(UUID id) {
+        var w=worker(id);
+        if(w==null) return "";
+        String report=w.status();
+        if(w.job==Job.FLAG || w.job==Job.SHEEP) {
+            var wool=crew.read(Job.SHEEP);
+            var flags=crew.read(Job.FLAG);
+            report+="。公仓白羊毛"+white(wool)+"团，锦书备料"+white(flags)+"团，旗纹"+flags.n("layers")+"层";
+        }
+        if(w.job==Job.CLERIC || w.job==Job.FLETCH) report+="。锅里还有"+crew.read(Job.CLERIC).n("doses")+"份药液";
+        return report;
+    }
+    private static int white(Stock bin) {
+        return bin.items.all(Material.WHITE_WOOL).values().stream().filter(i->i.isSimilar(
+            org.bukkit.inventory.ItemStack.of(Material.WHITE_WOOL))).mapToInt(org.bukkit.inventory.ItemStack::getAmount).sum();
+    }
+    private boolean paired(Crew.Worker a,Crew.Worker b) {
+        if(a==null || b==null || a==b || !a.free() || !b.free()) return false;
+        return !crew.read(a.job).paused() && !crew.read(b.job).paused();
+    }
+
+    /** Meeting places come only from the surveyed dock. New orders always interrupt visits. */
+    public boolean visit(UUID guest,UUID host) {
+        var a=worker(guest);
+        var b=worker(host);
+        if(!paired(a,b)) return false;
+        Spot dest=b.job.work.by(-Integer.signum(b.job.work.x()),0);
+        if(!Actors.clear(pier.at(dest))) dest=b.job.work.by(0,1);
+        if(!Actors.clear(pier.at(dest))) return false;
+        a.social(dest,b.mob); b.social(b.job.work,a.mob);
+        return true;
+    }
+    public boolean inspect(UUID id) {
+        var a=worker(id);
+        if(a==null || !available(id) || !Actors.clear(pier.at(a.job.stock))) return false;
+        a.social(a.job.stock,null);
+        return true;
+    }
+
+    /** One real batch of fleece per flag at most. Only a face-to-face accepted request can call this. */
+    public boolean offerWool(UUID shepherd,UUID maker,boolean commit) {
+        var a=worker(shepherd);
+        var b=worker(maker);
+        if(!paired(a,b) || a.job!=Job.SHEEP || b.job!=Job.FLAG || !pier.station(a.job)
+                || !pier.station(b.job) || a.mob.getLocation().distanceSquared(b.mob.getLocation())>9
+                || !a.mob.hasLineOfSight(b.mob) || a.mob.getLocation().distanceSquared(pier.at(Job.SHEEP.stock))>9
+                || b.mob.getLocation().distanceSquared(pier.at(Job.SHEEP.stock))>12) return false;
+        var wool=crew.read(Job.SHEEP);
+        var flag=crew.read(Job.FLAG);
+        if(white(flag)!=0 || !flag.has(Material.STICK,1) || !wool.spend(Material.WHITE_WOOL,6)
+                || !flag.add(org.bukkit.inventory.ItemStack.of(Material.WHITE_WOOL,6))) return false;
+        if(commit) wool.handoff(flag);
+        return true;
     }
 
     boolean ready() { return ready && !blocked; }

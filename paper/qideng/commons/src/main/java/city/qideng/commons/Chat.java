@@ -108,7 +108,7 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
                      .append(Component.text("　", NamedTextColor.WHITE))
                      .append(text.colorIfAbsent(NamedTextColor.WHITE))));
         if (!global && event.viewers().stream().noneMatch(a -> a != p)) {
-            p.sendMessage("附近 48 格内没有其他听众。使用 !内容 可向全服喊话。");
+            p.sendMessage("附近 48 格内没有其他玩家收听。使用 !内容 可向全服喊话。");
         }
         event.setCancelled(false);
     }

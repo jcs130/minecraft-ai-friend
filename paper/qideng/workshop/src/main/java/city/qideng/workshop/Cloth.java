@@ -140,17 +140,18 @@ final class Cloth {
         var cloth=bin.gear("banner");
         if(cloth.isEmpty() || bin.n("replace")==1) {
             if(!bin.has(STICK,1)) return Trades.wait(w,"缺一根木棍");
-            if(!crew.read(SHEEP).has(WHITE_WOOL,6)) return Trades.wait(w,"等牧羊人的料桶攒够六团白羊毛");
-            return new Crew.Task("接过羊毛，立好素旗",SHEEP.stock,FLAG.work,POLE.by(-1,0),
+            boolean prepared=bin.has(WHITE_WOOL,6);
+            if(!prepared && !crew.read(SHEEP).has(WHITE_WOOL,6)) return Trades.wait(w,"等牧羊人的料桶攒够六团白羊毛");
+            return new Crew.Task("接过羊毛，立好素旗",prepared?FLAG.stock:SHEEP.stock,FLAG.work,POLE.by(-1,0),
                 ItemStack.of(WHITE_WOOL),ItemStack.of(WHITE_BANNER),()->{
                     Stock wool=crew.read(SHEEP),flag=crew.read(FLAG);
                     if(!pier.station(SHEEP) || pier.block(POLE).getType()!=WHITE_BANNER
-                            || !wool.spend(WHITE_WOOL,6) || !flag.spend(STICK,1)) return false;
+                            || !(prepared?flag:wool).spend(WHITE_WOOL,6) || !flag.spend(STICK,1)) return false;
                     flag.gear("banner",ItemStack.of(WHITE_BANNER));
                     flag.set("layers",0);
                     flag.set("replace",0);
                     flag.deadline("next",System.currentTimeMillis()+LAYER_MS);
-                    wool.handoff(flag);
+                    if(prepared) flag.save(); else wool.handoff(flag);
                     hang(flag);
                     return true;
                 });

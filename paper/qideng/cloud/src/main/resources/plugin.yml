@@ -1,5 +1,5 @@
 name: QidengSky
-version: '0.9.0-qd3'
+version: '0.9.0-qd9'
 main: org.qiandengji.hudpilot.SkyCity
 api-version: '26.3'
 depend: [QidengAccess, QidengCommons]

@@ -1,10 +1,18 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[开发预发布 qd5](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd5)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD5.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+**[开发预发布 qd9](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd9)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD9.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
 
 **联合开发入口**　两位开发者均以 `feat/qideng-pure-paper-26.3` 为基线。已合并 CN-Zephyr 云城 v0.9.0 的完整历史和文件。登录后用 `/sky` 前往独立浮空岛，`/sky warp` 看地标，`/sky back` 返回。参阅[玩法、源码分工和插件兼容矩阵](cloud/README.md)。
 
 **独立验收候选 · 2026-12-15**　开发分支 `feat/qideng-pure-paper-26.3`，从主仓 `3643ab0f8` 分出。新服只使用 Paper 插件和原版游戏能力。P0、P1 已有可重放的服务器实测，P2–P4 已有分模块实现，仍待异机验收。参阅[浮岛实测与上线记录](reports/SKY.md)。仓库其他目录仍包含旧项目，仓库根目录的启动入口不适用于这个新服。
+
+## 个人行装与居民外观
+
+输入 `/ysm` 打开[栖灯行装](wardrobe/README.md)。匹配的 ModernYSM 客户端可用 `/ysm on` 开启 43 套本服模型的同步。三套个人行装可选，34 位地面居民与六位浮岛角色各有专属衣装。想保留人物原貌可用 `/ysm residents off`，想停止同步可用 `/ysm off`。普通客户端继续使用 `/skin` 和可选的 `/folk pack`。
+
+## 三镇一渡与个人伙伴
+
+输入 `/folk` 认识 34 位[灯河居民](society/README.md)。用 `/folk pack` 申请独立衣装包，`/folk near` 跟眼前的人聊天，`/folk news` 看镇报，`/folk memory` 看自己的交往记录，`/folk forget 木槿` 只清除与她的往来。保持原版右键交易。居民会根据当下工作、彼此记忆和玩家说的话安排活动，支持逐角色选择本机模型。个人伙伴用 `/partner` 邀请，照护和收听另行同意。见[伙伴与托管玩家](agents/README.md)、[Cortico](agents/CORTICO.md)和[复验](reports/AGENTS_PORT.md)。默认没有托管角色。
 
 ## 百工渡与守渡队
 
@@ -24,7 +32,7 @@
 
 主世界野外苦力怕炸出的坑在 **10 分钟** 后开始修复。保留玩家已经补过的格子，人在坑里时暂缓。手挖和 TNT 不自动恢复。主城和特色副本仍防炸。详见[爆炸恢复实测](reports/REPAIRS.md)与[地标范围及入口核验](reports/LANDMARKS.md)。
 
-新服采用 [三座城镇和地下城](frontier/README.md) 的生存世界。进入后用 `/trail` 查路，或下载[交互导览](frontier/guide.html)离线打开。栖灯插件与 BetonQuest、Simple Voice Chat 及两个世界数据包一同启用。当前公开实例的店主与居民使用本地对话和可选提示音。P1 茶摊的单伙伴绑定仍需管理员配置，未分配给首位登录者。成长系统仍缺常驻角色控制器。
+新服采用 [三座城镇和地下城](frontier/README.md) 的生存世界。进入后用 `/trail` 查路，或下载[交互导览](frontier/guide.html)离线打开。栖灯插件与 BetonQuest、Simple Voice Chat 及两个世界数据包一同启用。栖灯实例的店主与居民可用本机模型和千灯纪定制语音。P1 茶摊的单伙伴绑定仍需管理员配置，未分配给首位登录者。成长系统仍缺常驻角色控制器。
 
 新世界复验见[生成与遭遇](reports/FRONTIER.md)、[店主与交易](reports/SHOPS.md)和[运行检查](reports/INSTANCE.md)。独立验收只需运行回环脚本。仅实际部署时阅读 [Windows 常驻管理](frontier/ops/README.md)。
 

@@ -113,6 +113,9 @@ final class Counter implements Listener {
         if(p.isSneaking()) panel(p,w.job);
         else {
             tell(p,w.job.name+" · "+w.status()+"。潜行右键查看工单，邻桶可补料。");
+            if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
+                p.sendMessage(Component.text("「与"+w.job.name+"聊聊」",AQUA)
+                    .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/folk "+w.job.id)));
             w.say(w.status());
         }
     }
