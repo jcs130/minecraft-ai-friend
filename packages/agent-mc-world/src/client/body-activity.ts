@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { WorldRequestFacts } from '../contracts/host.ts';
+import { healthLimit } from '../../core/entity-max-health.ts';
 import { operationObservation } from '../../core/operation-experience.ts';
 import type { BodyAdapter, BodyIdentity } from './body-contract.ts';
 
@@ -22,7 +23,7 @@ export function nativeActivity(adapter: BodyAdapter, id: BodyIdentity, scopeId: 
 }
 
 /** Derive from a timestamped sample. Reading the current view must never renew it. */
-export function bodyActivity(facts: WorldRequestFacts | null, pending: boolean, nativePending?: boolean)
+export function bodyActivity(facts: WorldRequestFacts | null, pending: boolean, nativePending?: boolean, maxHealth?: number | null)
   : Pick<WorldRequestFacts, 'decisionStability' | 'performanceActivity'> {
   const o = operationObservation(facts?.experience?.observation);
   if (!o || !facts?.decisionBoundary) return {};
@@ -32,7 +33,7 @@ export function bodyActivity(facts: WorldRequestFacts | null, pending: boolean, 
     decisionStability: {
       sampledAtMs: observedAt, identity: scopeId, dimension: o.dimension,
       position: o.position ? [o.position.x, o.position.y, o.position.z] : null,
-      health: o.health, food: o.food, guards: { pending, nativePending: nativePending ?? null },
+      health: o.health, maxHealth: healthLimit(o.health, maxHealth), food: o.food, guards: { pending, nativePending: nativePending ?? null },
     },
   };
   if (pending || typeof nativePending === 'boolean') {

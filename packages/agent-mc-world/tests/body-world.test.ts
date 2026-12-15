@@ -718,3 +718,27 @@ describe('adapter ownership and result semantics', () => {
     } finally { await close(); }
   });
 });
+
+
+it('keeps a capacity paired with this body sample and clears it when ownership changes', async () => {
+  const d = driver(), sample = d.adapter.snapshot;
+  let maximum: number | null = 35;
+  d.adapter.snapshot = async () => ({ ...await sample(), maxHealth: maximum });
+  const f = await fixture(d);
+  try {
+    await f.client.connect();
+    const read = async () => {
+      expect((await f.client.call('mc_body', { op: 'observe' })).failed).not.toBe(true);
+      return f.client.currentFacts().decisionStability;
+    };
+    expect(await read()).toMatchObject({ health: 20, maxHealth: 35 });
+    for (maximum of [null, 0, -1, 19, NaN, Infinity]) {
+      expect(await read()).toMatchObject({ health: 20, maxHealth: null });
+    }
+    maximum = 20;
+    expect(await read()).toMatchObject({ health: 20, maxHealth: 20 });
+    d.identity.world.worldKey = 'other';
+    expect(f.client.currentFacts().decisionStability).toBeUndefined();
+    expect(d.writes).toEqual([]);
+  } finally { await f.close(); }
+});

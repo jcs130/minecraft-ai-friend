@@ -1,4 +1,5 @@
 import type { Bot } from 'mineflayer';
+import { liveHealthLimit } from './health-sources.ts';
 import type { WorldRequestFacts } from '../src/contracts/host.ts';
 import { normalizeDimension } from './escape.ts';
 import type { QueueStatus } from './executor.ts';
@@ -33,12 +34,15 @@ export function projectWorldDecisionFacts({ snap, bot, threats, running, queue, 
   connectionReadiness, realmKey, restriction, fighting, environment, fleeHealth,
   connectionGeneration, routePositionEpoch, journeyPolicy,
 }: WorldDecisionFactInputs): Required<Pick<WorldRequestFacts, 'decision' | 'decisionStability'>> {
+  const sampledAtMs = Date.now();
+  const connection = connectionReadiness();
+  const maxHealth = connection.ready ? liveHealthLimit(bot, snap.health, snap.maxHealth, sampledAtMs) : null;
   return {
-    decision: { sampledAtMs: Date.now(), state: {
-      identityObservations: identityObservations(snap, Date.now()),
-      connection: connectionReadiness(), dimension: normalizeDimension(snap.dimension),
+    decision: { sampledAtMs, state: {
+      identityObservations: identityObservations(snap, sampledAtMs),
+      connection, dimension: normalizeDimension(snap.dimension),
       position: [snap.position.x, snap.position.y, snap.position.z].map(value => Math.round(value * 10) / 10),
-      health: snap.health, food: snap.food, air: snap.inWater ? snap.oxygen : null, motion: snap.motion,
+      health: snap.health, maxHealth, food: snap.food, air: snap.inWater ? snap.oxygen : null, motion: snap.motion,
       danger: { water: snap.inWater, environment,
         hostileCount: threats.length, nearestHostile: threats.length ? Math.min(...threats.map(entity => entity.distance)) : null,
         unreportedEntities: snap.entitiesOmitted, effects: snap.effects.map(effect => [effect.name, effect.level]) },
@@ -50,9 +54,9 @@ export function projectWorldDecisionFacts({ snap, bot, threats, running, queue, 
       lastTask: last ? { kind: last.kind, at: last.at, text: last.text.length <= 160 ? last.text
         : last.text.slice(0, 50) + '…[abridged]…' + last.text.slice(-100) } : null,
     } },
-    decisionStability: { sampledAtMs: Date.now(),
+    decisionStability: { sampledAtMs,
       identity: [realmKey(), bot?.player?.uuid ?? bot?.username ?? null], dimension: normalizeDimension(snap.dimension),
-      position: [snap.position.x, snap.position.y, snap.position.z], health: snap.health, food: snap.food,
+      position: [snap.position.x, snap.position.y, snap.position.z], health: snap.health, maxHealth, food: snap.food,
       guards: { body: [snap.inWater, snap.inWater ? snap.oxygen : null],
         place: [snap.biome, snap.standingOn, snap.dimension, snap.gameMode],
         clock: [snap.timeOfDay >= 13000 && snap.timeOfDay < 23000, snap.raining, snap.light === null ? null : snap.light <= 7] },
