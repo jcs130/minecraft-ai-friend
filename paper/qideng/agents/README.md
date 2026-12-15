@@ -24,6 +24,7 @@ python -B agents/it/process_player.py --accept-eula --cache .lab
 python -B agents/it/partner.py --accept-eula --cache .lab
 python -B agents/it/consult.py --accept-eula --cache .lab
 python -B agents/it/lifecycle.py --accept-eula --cache .lab
+python -B agents/it/steps.py --accept-eula --cache .lab
 python -B agents/it/survival.py --accept-eula --cache .lab
 python -B agents/verify_recipes.py --cache .lab
 python -B agents/it/economy.py --accept-eula --cache .lab

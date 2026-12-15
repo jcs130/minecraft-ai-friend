@@ -64,23 +64,94 @@ def center(c):
     return c[0]+.5,c[1],c[2]+.5
 
 
-def walk_path(facts,goal):
+def step_pairs(facts):
+    cells=facts["walkCells"]
+    pairs=set()
+    for edge in facts.get("stepEdges",()):
+        if (not isinstance(edge,list) or len(edge)!=2 or
+                any(type(i) is not int or not 0<=i<len(cells) for i in edge)):
+            continue
+        a,b=(tuple(cells[i]) for i in edge)
+        if (len(a)!=3 or len(b)!=3 or not all(type(v) is int for v in a+b) or b[1]-a[1]!=1
+                or abs(a[0]-b[0])+abs(a[2]-b[2])!=1):
+            continue
+        pairs.update(((a,b),(b,a)))
+    return pairs
+
+
+def walk_routes(facts):
     start=standing(facts["position"])
     safe={tuple(c) for c in facts["walkCells"]}
-    if goal not in safe:
-        return None
-    q=deque([(start,[])])
-    seen={start}
+    links=step_pairs(facts)
+    q=deque([start])
+    routes={start:[]}
     while q:
-        c,path=q.popleft()
-        if c==goal:
-            return path
+        c=q.popleft()
         x,y,z=c
-        for nxt in ((x,y,z+1),(x+1,y,z),(x,y,z-1),(x-1,y,z)):
-            if nxt not in seen and nxt in safe:
-                q.append((nxt,[*path,nxt]))
-                seen.add(nxt)
-    return None
+        for dy in (0,1,-1):
+            for nxt in ((x,y+dy,z+1),(x+1,y+dy,z),(x,y+dy,z-1),(x-1,y+dy,z)):
+                if dy and (c,nxt) not in links:
+                    continue
+                if nxt not in routes and nxt in safe:
+                    routes[nxt]=[*routes[c],nxt]
+                    q.append(nxt)
+    if start not in safe:
+        del routes[start]
+    return routes
+
+
+def walk_path(facts,goal):
+    return walk_routes(facts).get(goal)
+
+
+def reachable(facts):
+    """Publish only move targets reachable in one request. Renumber edges per sample."""
+    if "walkCells" not in facts:
+        return
+    routes=walk_routes(facts) if (facts.get("onGround") and not facts.get("inWater")
+                    and abs(round(facts["position"][1])-facts["position"][1])<=.001) else {}
+    pairs=step_pairs(facts)
+    keep=[c for c in facts["walkCells"] if tuple(c) in routes and len(routes[tuple(c)])<=8]
+    indices={tuple(c):i for i,c in enumerate(keep)}
+    if "stepEdges" in facts:
+        facts["stepEdges"]=sorted([indices[a],indices[b]] for a,b in pairs if a[1]<b[1] and a in indices and b in indices)
+    facts["walkCells"]=keep
+
+
+def stride(origin,dest):
+    """Sample a centred one-block step once per client tick.
+
+    For a rise the first two samples stay behind the face. For a drop
+    the feet leave support only after the trailing edge clears the block.
+    All transitions end on the observed floor, never in mid-air.
+    """
+    dy=dest[1]-origin[1]
+    if abs(dy)<.04:
+        n=max(1,math.ceil(math.dist(origin,dest)/.17))
+        for i in range(1,n+1):
+            yield tuple(v+(w-v)*i/n for v,w in zip(origin,dest)),True
+        return
+    if (abs(abs(dy)-1)>.001 or abs(math.hypot(origin[0]-dest[0],origin[2]-dest[2])-1)>.001
+            or origin[0]!=dest[0] and origin[2]!=dest[2]):
+        raise ValueError("uncentred step")
+    y=origin[1]
+    up=dy>0
+    speed=.42 if up else 0.
+    for tick in range(1,13):
+        # Horizontal rate stays below walking speed. Use a standing jump
+        # and the normal gravity/drag sequence until support is reached.
+        fraction=(min(1.,.08*tick+max(0,tick-2)*.055) if up else min(1.,.17*tick))
+        if not up and tick<=4:
+            grounded=True
+        else:
+            y+=speed
+            speed=(speed-.08)*.98
+            grounded=y<=dest[1] and speed<0 and fraction==1.
+        if grounded and fraction==1.:
+            yield tuple(dest),True
+            return
+        yield (origin[0]+(dest[0]-origin[0])*fraction,y,origin[2]+(dest[2]-origin[2])*fraction),grounded
+    raise ValueError("no landing")
 
 
 def facing(facts,point):
@@ -139,6 +210,7 @@ class Actions:
             fail("resample_after_teleport")
         from .screens import options
         options(row["facts"])
+        reachable(row["facts"])
         return row
 
     def _check(self,t):
@@ -312,7 +384,7 @@ class Actions:
 
     def move(self,t,row,goal):
         start=row["facts"]["position"]
-        if not row["facts"]["onGround"] or abs(round(start[1])-start[1])>.04:
+        if not row["facts"]["onGround"] or row["facts"].get("inWater") or abs(round(start[1])-start[1])>.001:
             fail("level_ground_required")
         path=walk_path(row["facts"],goal)
         if path is None:
@@ -323,22 +395,44 @@ class Actions:
             path=[goal]
         if len(path)>8:
             fail("shorten_route")
+        changes=0
         for index,nxt in enumerate(path):
             f=row["facts"]
             origin=f["position"]
+            here=standing(origin)
             dest=center(nxt)
-            if not f["onGround"] or list(nxt) not in f["walkCells"] or abs(origin[1]-dest[1])>.04 or math.dist(origin,dest)>1.6:
+            if (not f["onGround"] or list(nxt) not in f["walkCells"] or f.get("inWater")
+                    or abs(origin[1]-here[1])>.001
+                    or abs(here[0]-nxt[0])+abs(here[2]-nxt[2])>1
+                    or (here[1]!=nxt[1] and (here,nxt) not in step_pairs(f))):
                 raise Outcome("failed","path_changed",mark(row,steps=index,position=origin))
-            yaw=math.degrees(math.atan2(origin[0]-dest[0],dest[2]-origin[2]))
-            n=max(1,math.ceil(math.dist(origin,dest)/.17))
-            for i in range(1,n+1):
-                loc=[v+(w-v)*i/n for v,w in zip(origin,dest)]
-                self._send(t,0x1f,struct.pack(">dddffB",*loc,yaw,0.0,1))
-                time.sleep(.055)
-            row=self._read(t)
-            if math.dist(row["facts"]["position"],dest)>.2:
-                raise Outcome("failed","walk_not_observed",mark(row,steps=index,position=row["facts"]["position"]))
-        return mark(row,before=start,after=row["facts"]["position"],steps=len(path))
+            if here[1]!=nxt[1]:
+                if math.dist(origin,center(here))>.001:
+                    # Do not clip a ledge when starting off-centre. Recheck
+                    # both endpoints after ordinary centring on this block.
+                    row=self._stride(t,index,origin,center(here))
+                    f=row["facts"]
+                    origin=f["position"]
+                    if ((here,nxt) not in step_pairs(f) or not f["onGround"]
+                            or math.dist(origin,center(here))>.001):
+                        raise Outcome("failed","path_changed",mark(row,steps=index,position=origin))
+                changes+=1
+            elif math.dist(origin,dest)>1.6:
+                raise Outcome("failed","path_changed",mark(row,steps=index,position=origin))
+            row=self._stride(t,index,origin,dest)
+        return mark(row,before=start,after=row["facts"]["position"],steps=len(path),elevationSteps=changes)
+
+    def _stride(self,t,index,origin,dest):
+        yaw=math.degrees(math.atan2(origin[0]-dest[0],dest[2]-origin[2]))
+        for loc,on_ground in stride(origin,dest):
+            self._send(t,0x1f,struct.pack(">dddffB",*loc,yaw,0.0,on_ground))
+            time.sleep(.055)
+        row=self._read(t)
+        f=row["facts"]
+        if (not f["alive"] or not f["onGround"] or f["inWater"] or
+                standing(f["position"])!=standing(dest) or math.dist(f["position"],dest)>.2):
+            raise Outcome("failed","walk_not_observed",mark(row,steps=index,position=f["position"]))
+        return row
 
     def follow(self,t,row,uid):
         f=row["facts"]
@@ -350,7 +444,8 @@ class Actions:
             return mark(row,steps=0,position=f["position"],reached=True)
         choices=sorted((c for c in f["walkCells"] if math.dist(center(c),pos)>=1.35),
                        key=lambda c:math.dist(center(c),pos))
-        goal=next((tuple(c) for c in choices if walk_path(f,tuple(c)) and
+        routes=walk_routes(f)
+        goal=next((tuple(c) for c in choices if routes.get(tuple(c)) and len(routes[tuple(c)])<=8 and
                    math.dist(center(c),pos)<math.dist(f["position"],pos)-.3),None)
         if not goal:
             fail("no_visible_approach")

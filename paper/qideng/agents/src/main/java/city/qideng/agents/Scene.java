@@ -118,7 +118,9 @@ final class Scene {
                 entities.add(seen);
             }
             row.put("entities",entities);
-            row.put("walkCells",ground(p,l,obstacles));
+            var cells=ground(p,l,obstacles);
+            row.put("walkCells",cells);
+            row.put("stepEdges",steps(p,cells,obstacles));
             row.put("focus",focus(p,role));
         }
         return row;
@@ -135,6 +137,37 @@ final class Scene {
         return Map.of("at",cell(b),"face",h.getHitBlockFace().name(),"hit",List.of(h.getHitPosition().getX(),
                 h.getHitPosition().getY(),h.getHitPosition().getZ()),"block",b.getType().getKey().toString(),
                 "storeAllowed",MenuFacts.permittedStore(role,b),"breakSpeed",b.getBreakSpeed(p),"next",cell(next),"nextEmpty",next.isEmpty());
+    }
+    // Only connect two already visible, dry, walkable cells. Do not expose
+    // hidden blocks or use another world, structure query or chunk ticket.
+    // Each pair is [lowIndex, highIndex] into this sample's walkCells.
+    private static List<List<Integer>> steps(Player p,List<List<Integer>> cells,List<BoundingBox> obstacles){
+        if(!p.isOnGround() || !p.isValid() || p.isInsideVehicle() || p.isGliding()
+            || p.isSwimming() || p.isFlying() || p.isSneaking() || p.getFoodLevel()<=6
+            || p.getFreezeTicks()>0 || p.getWidth()>.61 || p.getHeight()>1.81
+            || p.hasPotionEffect(org.bukkit.potion.PotionEffectType.LEVITATION)
+            || p.hasPotionEffect(org.bukkit.potion.PotionEffectType.SLOW_FALLING)
+            || p.hasPotionEffect(org.bukkit.potion.PotionEffectType.JUMP_BOOST)) return List.of();
+        World w=p.getWorld();
+        List<List<Integer>> edges=new ArrayList<>();
+        for(int i=0;i<cells.size();i++){
+            var low=cells.get(i);
+            int x=low.getFirst(),y=low.get(1),z=low.get(2);
+            if(y+3>=w.getMaxHeight())continue;
+            for(int j=0;j<cells.size();j++){
+                var high=cells.get(j);
+                int dx=high.getFirst(),dz=high.get(2);
+                if(high.get(1)!=y+1 || Math.abs(dx-x)+Math.abs(dz-z)!=1)continue;
+                // A standing jump peaks just above 1.25 blocks. A low beam
+                // above either endpoint invalidates the entire transition.
+                if(!clear(w.getBlockAt(x,y+2,z)) || !clear(w.getBlockAt(x,y+3,z))
+                        || !clear(w.getBlockAt(dx,y+3,dz)))continue;
+                var sweep=new BoundingBox(Math.min(x,dx)+.18,y,Math.min(z,dz)+.18,
+                        Math.max(x,dx)+.82,y+3.10,Math.max(z,dz)+.82);
+                if(obstacles.stream().noneMatch(sweep::overlaps))edges.add(List.of(i,j));
+            }
+        }
+        return edges;
     }
     private static List<List<Integer>> ground(Player p,Location center,List<BoundingBox> obstructions){
         List<List<Integer>> cells=new ArrayList<>();

@@ -70,7 +70,7 @@ export class Continuity {
     // Exclude wall clock/sequence, volatile entity IDs and sub-block motion from the read revision.
     const things=list(f.entities).map(e=>[e.uuid,e.bodyGeneration,cell(e.position)]).sort();
     const revision=hash([f.alive,f.health,f.food,f.fireTicks,f.menu,f.selectedSlot,f.inventory,
-      f.day,f.rain,things,s.events.map(e=>e.seq),f.walkCells,f.focus,f.companion]);
+      f.day,f.rain,things,s.events.map(e=>e.seq),f.walkCells,f.stepEdges,f.focus,f.companion]);
     const streak=key?this.core.inspected(key,revision,call,now):undefined;
     const advice=this.core.advise(now,opportunities(s),!!streak?.repetitive);
     return {repeatReadKey:key,advice,streak:streak?.streak,change:this.core.changeNeeded(now),
@@ -104,6 +104,9 @@ export class Continuity {
 }
 
 export function visible(s:Scene, observationId:string, feedback:Row) {
+  // The process has already filtered move targets. The edges are a
+  // per-sample transport detail and should not become model arguments.
+  const {stepEdges:_graph,...facts}=s.facts;
   return {observationId,worldKey:s.worldKey,worldUuid:s.worldUuid,sampledAt:s.sampledAt,sequence:s.sequence,
-    facts:s.facts,sceneIncomplete:!!s.sceneIncomplete,events:s.events.map(({text:_ignored,...event})=>event),feedback};
+    facts,sceneIncomplete:!!s.sceneIncomplete,events:s.events.map(({text:_ignored,...event})=>event),feedback};
 }

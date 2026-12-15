@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import math
 import uuid
 
-from .actions import center, walk_path
+from .actions import center, walk_routes
 
 
 @dataclass(frozen=True)
@@ -43,13 +43,14 @@ class Visit:
                 any(e["hostile"] and math.dist(facts["position"],e["position"])<6 for e in facts["entities"])):
             return self.pause("unsafe")
         options=[]
+        routes=walk_routes(facts)
         for e in facts["entities"]:
             if (not e.get("characterId") or e.get("bodyGeneration",0)<=0 or e["hostile"]
                     or (self.chosen and self.chosen!=(e["uuid"],e["bodyGeneration"]))):
                 continue
             distance=math.dist(facts["position"],e["position"])
             # Approach for a face-to-face exchange when a visible, clear route exists.
-            closer=any(1.35<=math.dist(center(c),e["position"])<distance-.3 and walk_path(facts,tuple(c))
+            closer=any(1.35<=math.dist(center(c),e["position"])<distance-.3 and routes.get(tuple(c)) and len(routes[tuple(c)])<=8
                        for c in facts["walkCells"])
             if closer or distance<=3.5:
                 options.append((distance,e["characterId"],e))
