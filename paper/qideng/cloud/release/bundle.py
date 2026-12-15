@@ -8,7 +8,7 @@ import re
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd9.zip"
+NAME="qideng-paper-26.3-qd10.zip"
 
 
 def manifest(files):

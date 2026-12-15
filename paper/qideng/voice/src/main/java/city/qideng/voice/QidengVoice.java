@@ -124,6 +124,10 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 if (!p.hasPermission("qideng.voice.use")) { gate.leave(id); break; }
                 gate.bind(p, id);
                 gate.join(id);
+                if (p.hasPermission(LISTEN) && gate.allowed(id, connection(id), 0)) {
+                    SkySpeech local = provider(SkySpeech.class, "QidengSkyVoice");
+                    if (local != null) local.prepareOutput();
+                }
                 p.sendMessage("本次会话只听居民与已绑定伙伴的私人语音。/qdvoice talk 同意向眼前居民说话，每句 6 秒内，仅本机转写与推理。");
             }
             case "talk" -> talk(p);
@@ -171,6 +175,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
             }
             var input = new VoiceInput(audio.decoder());
             input.renew(npc.getUniqueId(), System.nanoTime());
+            service.prepareInput();
             gate.start(id, input);
             talks.put(id, new Talk(player, service, input, npc.getUniqueId()));
             player.sendMessage((player.getWorld().getKey().equals(SKY)?"已同意本次浮岛私聊。":"已同意本次居民私聊与本机推理。")

@@ -6,6 +6,10 @@ import org.bukkit.entity.Player;
 
 /** Register a local-only implementation with Bukkit ServicesManager. All callbacks run on the main thread. */
 public interface SkySpeech {
+    /** Start a local worker off-thread, without any player identifier, text, PCM or capture permission. */
+    default void prepareOutput() {}
+    default void prepareInput() {}
+
     /** Return the visible island NPC in range and in the player's line of sight, or null. */
     LivingEntity nearest(Player listener);
 

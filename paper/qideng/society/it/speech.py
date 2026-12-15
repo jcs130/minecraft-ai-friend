@@ -81,6 +81,15 @@ def run(args, folder, home):
     try:
         with lab.run():
             yard.base.voice.check_udp(lab.proc.pid, udp)
+            def processes(asr, tts):
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    status = yard.send(lab, "skyvoice status", "SKYVOICE local=true")
+                    if f"asr={asr} tts={tts} pending=0" in status:
+                        return
+                    time.sleep(.08)
+                raise AssertionError("unexpected speech process state")
+            processes("false", "false")
             p, view = test.enter(lab)
             lab.send("weather clear")
             lab.send("time set 1000")
@@ -102,9 +111,12 @@ def run(args, folder, home):
                     assert peer.stdout.readline().strip() == b"CONNECTED"
                     tea.payload(p, "voicechat:update_state", b"\0")
                     time.sleep(.6)
+                    processes("false", "false")
                     p.command("qdvoice on")
                     p.wait("QDVOICE state=READY")
-                    yard.send(lab, "qdvoice status", "capture=false")
+                    processes("false", "true")
+                    yard.send(lab, "qdvoice status", "active=0 submitted=0 .*capture=false")
+                    print("PASS SVC connected without starting workers, opt-in starts only TTS, no capture or audio", flush=True)
                     if INTERRUPT:
                         # With rules selected this asks for the full multi-phrase biography.
                         write(b"interrupt")
@@ -124,6 +136,7 @@ def run(args, folder, home):
                     p.command("qdvoice talk")
                     p.wait("已同意本次居民私聊")
                     p.wait("talk=true")
+                    processes("true", "true")
                     yard.send(lab, "qdvoice status", "capture=true")
                     print("PASS private resident voice explicitly enabled with verified listener", flush=True)
                     time.sleep(.85)

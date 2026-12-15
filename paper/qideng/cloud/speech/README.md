@@ -1,6 +1,6 @@
 # 云城本机语音进程
 
-千灯纪纯 Paper 版用 Sherpa-ONNX 中文 Paraformer 识别，MOSS-TTS-Nano 合成。Java 按需启动两个本机 CPU 子进程，使用匿名管道，不监听端口、不存录音、不调用云服务。发言与收听由游戏插件控制。
+千灯纪纯 Paper 版用 Sherpa-ONNX 中文 Paraformer 识别，MOSS-TTS-Nano 合成。Java 允许收听时预载合成，单独允许私聊时预载识别。两者均为本机 CPU 子进程，使用匿名管道，不监听端口、不存录音、不调用云服务。发言与收听由游戏插件控制。
 
 ## 千灯纪定制配音
 

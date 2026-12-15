@@ -2,6 +2,15 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd10 复验入口
+
+请核对[本轮实测与边界](reports/QD10.md)。在自己的隔离目录完成下列测试，保留原有 qd9 复验。不得使用真实托管账号或复制生产凭据。
+
+1. 按[伙伴问答验收记录](reports/AGENTS_PORT.md)核对 40 个单测、配方、问答授权、暂停换代、重连和可选的两套 Cortico。
+2. 按[行装构建](wardrobe/README.md)准备完整依赖后，执行 `python -B society/it/courtesy.py --accept-eula --cache .lab` 以及 `python -B society/it/merchant.py --wardrobe --accept-eula --cache .lab`。三位店主在答复后都要短暂停留，分别在超时、客人离开或切入交易后释放。三镇各买一次特产，各扣一枚绿宝石。
+3. 有授权的本机模型和六个音色时，按[语音环境](skyvoice/README.md)设置 `QIDENG_LOCAL_SPEECH`，分别执行 `python -B society/it/speech.py --accept-eula --cache .lab --local-model --wardrobe` 和把 `--local-model` 改为 `--interrupt` 的用例。仅连接时不启动引擎，允许收听才预载 TTS，明确私聊后才预载识别。对照两次现场语音和中途撤销。
+4. [可选 CE 实验](cloud/craftengine/README.md)只在单独的 21 插件回环服中做。保留一张普通纸对照，兼容版拒包无缺图，接受后仅前三件物品有专属贴图。生产栈仍为 20 个插件。
+
 ## qd9 复验入口
 
 先核对[实测](reports/QD9.md)、[灯河百相](society/README.md)和[栖灯行装复建步骤](wardrobe/README.md)。使用独立目录、空白世界、合成账号和本机回环。无需从任何线上实例复制账号、模型目录标识、存档或配置。

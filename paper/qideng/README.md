@@ -1,6 +1,8 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[开发预发布 qd9](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd9)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD9.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+**[开发预发布 qd10](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd10)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD10.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+
+**这轮可体验**　双手空着潜行右键店主，等他回答后松开潜行再右键交易。用 `/partner` 管理自己的伙伴，用 `/qdvoice on` 收听本机会话。预加载不会自动开启私聊。另有[三件 CraftEngine 物品的实机对照实验](cloud/craftengine/README.md)，保持独立。
 
 **联合开发入口**　两位开发者均以 `feat/qideng-pure-paper-26.3` 为基线。已合并 CN-Zephyr 云城 v0.9.0 的完整历史和文件。登录后用 `/sky` 前往独立浮空岛，`/sky warp` 看地标，`/sky back` 返回。参阅[玩法、源码分工和插件兼容矩阵](cloud/README.md)。
 

@@ -27,6 +27,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
             new ArrayBlockingQueue<>(3),Thread.ofPlatform().daemon().name("skyvoice-asr").factory());
     private final Map<UUID,Request> pending=new HashMap<>();
     private final AtomicBoolean probing=new AtomicBoolean();
+    private long nextOutput=Long.MIN_VALUE, nextInput=Long.MIN_VALUE;
     private SkyCity sky;
     private QidengVoice voice;
     private LocalPipe asr,tts;
@@ -79,6 +80,22 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         return r!=null && r.getPlugin().isEnabled()
             && r.getPlugin()==Bukkit.getPluginManager().getPlugin("QidengSociety")?r.getProvider():null;
     }
+    // Main-thread gates select a worker. Start only the existing local process and let
+    // server.py prepare its CPU sessions. No waveform, input request or synthetic line.
+    private long prepare(LocalPipe worker,long after) {
+        long now=System.nanoTime();
+        if(!active || worker==null || now<after || worker.running()) return after;
+        try {
+            input.execute(()->{
+                if(!active || worker.running()) return;
+                try { worker.startWorker(); }
+                catch(IOException | RuntimeException ignored) { /* Retry on the real utterance. */ }
+            });
+        } catch(RejectedExecutionException ignored) { /* No user work waits for a warmup slot. */ }
+        return now+15_000_000_000L;
+    }
+    @Override public void prepareOutput() { nextOutput=prepare(tts,nextOutput); }
+    @Override public void prepareInput() { nextInput=prepare(asr,nextInput); }
     @Override public LivingEntity nearest(Player p) {
         if(!active) return null;
         if(p.getWorld().getKey().equals(new NamespacedKey("qideng","sky"))) return sky.nearestActor(p);

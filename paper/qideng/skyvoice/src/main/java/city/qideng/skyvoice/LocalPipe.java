@@ -45,13 +45,16 @@ final class LocalPipe implements AutoCloseable {
         } finally { child.destroyForcibly(); }
     }
 
-    synchronized byte[] exchange(String prefix, byte[] payload) throws IOException {
+    synchronized void startWorker() throws IOException {
         if (closed || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
         if (!running()) {
             process=builder.start();
             if (closed) { kill(process); throw new InterruptedIOException(); }
             reader=new BufferedInputStream(process.getInputStream());
         }
+    }
+    synchronized byte[] exchange(String prefix, byte[] payload) throws IOException {
+        startWorker();
         Process child=process;
         var timeout=timer.schedule(()->kill(child),12,TimeUnit.SECONDS);
         byte[] request=Base64.getEncoder().encode(payload);

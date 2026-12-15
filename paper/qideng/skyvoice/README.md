@@ -34,7 +34,7 @@ tts.python=D:/Qideng/speech/tts-env/Scripts/python.exe
 tts.home=D:/Qideng/speech/tts
 ```
 
-启动只注册服务，首次请求才创建本机独立 CPU 子进程。桥接 JAR 内含 `server.py`，每次启用重新释放。标准输入输出使用匿名管道，无语音模型监听端口。控制台 `skyvoice status` 看运行状态，`skyvoice probe` 用固定合成提问检查“任务”回读，不发送玩家包。`qdvoice codec` 单独检查 SVC 编解码和分句。若模型不可用，停服后移走 local.properties 即可停用本地桥。不要触动账号、维度标记、角色账本或玩家数据。
+启动只注册服务。仅连接 SVC 不会创建语音进程。登录后，已连接且允许收听的玩家使用 `/qdvoice on` 时会提前加载本机合成引擎，允许发言并通过现场检查后使用 `/qdvoice talk` 才预载识别。各进程只启动一次，不因多位玩家重复创建。已启动进程可以在玩家停止收听后留在内存复用，转写和播报权限仍按每位玩家当前状态检查。插件停用时关闭两者。若未能预载，首次实际请求仍会尝试创建进程。桥接 JAR 内含 `server.py`，每次启用重新释放。标准输入输出使用匿名管道，无语音模型监听端口。控制台 `skyvoice status` 看运行状态，`skyvoice probe` 用固定合成提问检查“任务”回读，不发送玩家包。`qdvoice codec` 单独检查 SVC 编解码和分句。若模型不可用，停服后移走 local.properties 即可停用本地桥。不要触动账号、维度标记、角色账本或玩家数据。
 
 ## 一轮对话的边界
 
