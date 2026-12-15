@@ -85,7 +85,7 @@ final class SkyAgents implements Listener {
             default -> "找苏璃分享茶点";
         };
         return new Scene(profile.coins(),profile.tokens(),profile.dailyFeedCount(),comp.bondLevel(),
-            comp.elo(),db.getClaimedCount(id),SkyMenus.bonus(p),profile.ftueStep(),
+            comp.elo(),db.getClaimedCount(id),menus.offenseBonus(p),profile.ftueStep(),
             profile.blessingExpiresAtMs()>System.currentTimeMillis(),!p.getWorld().isDayTime(),
             pending.title(),pending.isCompleted(),duty,profile.dailyFeedCount()>=HubStore.MAX_DAILY_FEED
                 || profile.dailyBondGained()>=HubStore.MAX_DAILY_BOND);

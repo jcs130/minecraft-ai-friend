@@ -3,6 +3,7 @@ package org.qiandengji.hudpilot;
 import city.qideng.session.Session;
 import java.util.*;
 import org.bukkit.*;
+import org.bukkit.entity.Display;
 import org.bukkit.entity.ItemDisplay;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -25,10 +26,11 @@ final class SkyPack implements Listener {
             "sp_lance_f3","sp_lance_f4","st_pillar","st_nova_f0","st_nova_f1","st_nova_f2","st_nova_f3",
             "st_crystal","cb_muzzle","cb_bolt","fx_hit","fx_aegis","sr_slash_f0","sr_slash_f1","sr_slash_f2",
             "sr_seal","sr_halo","sr_bloom","sr_hit","sr_aegis","sr_ribbon","sr_dart");
+    private static final int MAX_DISPLAYS = 3;
     private final SkyCity plugin;
     private final Set<UUID> requested=new HashSet<>(), loaded=new HashSet<>();
     private final Map<UUID,Long> next=new HashMap<>();
-    private final Map<UUID,ItemDisplay> displays=new HashMap<>();
+    private final Map<UUID,List<ItemDisplay>> displays=new HashMap<>();
 
     SkyPack(SkyCity plugin) { this.plugin=plugin; }
     boolean active(Player p) { return loaded.contains(p.getUniqueId()); }
@@ -43,8 +45,9 @@ final class SkyPack implements Listener {
         }
         if(op.equalsIgnoreCase("preview")) {
             if(!active(p)) { p.sendMessage("请先用 /sky pack 加载浮岛资源包。"); return; }
+            remove(id);
             var at=p.getLocation();
-            effect(p,at.clone().add(at.getDirection().setY(0).multiply(2.6)).add(0,.85,0),GALLERY,5);
+            playSequence(p,at.clone().add(at.getDirection().setY(0).multiply(2.6)).add(0,.85,0),0f,0f,1.5f,GALLERY,5);
             return;
         }
         if(!op.isEmpty()) { p.sendMessage("/sky pack  ·  /sky pack preview  ·  /sky pack off"); return; }
@@ -76,37 +79,50 @@ final class SkyPack implements Listener {
     }
 
     void flash(Player p,Location at,String name) {
-        if(active(p)) effect(p,at,List.of(name),9);
+        if(active(p)) playSequence(p,at,0f,0f,1.5f,List.of(name),9);
     }
 
-    private void effect(Player p,Location at,List<String> models,int ticks) {
+    void playSequence(Player p,Location at,float yawDeg,float pitchDeg,float scale,List<String> models,int frameTicks) {
         UUID id=p.getUniqueId();
-        if(!active(p) || !Session.ready(p) || p.getWorld()!=at.getWorld()
-                || !SkyCity.KEY.equals(at.getWorld().getKey()) || displays.containsKey(id)
-                || !at.isChunkLoaded()) return;
+        if(!active(p) || models.isEmpty() || !Session.ready(p) || p.getWorld()!=at.getWorld()
+                || !SkyCity.KEY.equals(at.getWorld().getKey()) || !at.isChunkLoaded()) return;
+        List<ItemDisplay> activeList=displays.computeIfAbsent(id,k->new ArrayList<>());
+        while(activeList.size()>=MAX_DISPLAYS) {
+            ItemDisplay oldest=activeList.removeFirst();
+            if(oldest.isValid()) oldest.remove();
+        }
+        Quaternionf rot=new Quaternionf().rotateY((float)Math.toRadians(-yawDeg)).rotateX((float)Math.toRadians(pitchDeg));
         ItemDisplay body=at.getWorld().spawn(at,ItemDisplay.class,d->{
             d.setVisibleByDefault(false);
             d.setPersistent(false);
             d.setInvulnerable(true);
             d.setGravity(false);
             d.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.NONE);
-            d.setTransformation(new Transformation(new Vector3f(),new Quaternionf(),new Vector3f(1.5f),new Quaternionf()));
+            d.setBrightness(new Display.Brightness(15, 15));
+            d.setTransformation(new Transformation(new Vector3f(),rot,new Vector3f(scale),new Quaternionf()));
             d.addScoreboardTag("qd_sky_effect");
             d.setItemStack(model(models.getFirst()));
         });
-        displays.put(id,body);
+        activeList.add(body);
         p.showEntity(plugin,body);
         new BukkitRunnable(){
             int index=1;
             @Override public void run() {
-                if(displays.get(id)!=body) { cancel(); return; }
+                List<ItemDisplay> current=displays.get(id);
+                if(current==null || !current.contains(body)) {
+                    if(body.isValid()) body.remove();
+                    cancel(); return;
+                }
                 if(index>=models.size() || !body.isValid() || !active(p) || !p.isOnline() || !Session.ready(p)
                         || p.getWorld()!=at.getWorld() || p.getLocation().distanceSquared(at)>144) {
-                    remove(id); cancel(); return;
+                    current.remove(body);
+                    if(current.isEmpty()) displays.remove(id);
+                    if(body.isValid()) body.remove();
+                    cancel(); return;
                 }
                 body.setItemStack(model(models.get(index++)));
             }
-        }.runTaskTimer(plugin,ticks,ticks);
+        }.runTaskTimer(plugin,frameTicks,frameTicks);
     }
     private static ItemStack model(String name) {
         var icon=ItemStack.of(Material.PAPER);
@@ -114,8 +130,8 @@ final class SkyPack implements Listener {
         return icon;
     }
     private void remove(UUID id) {
-        var d=displays.remove(id);
-        if(d!=null) d.remove();
+        var list=displays.remove(id);
+        if(list!=null) for(ItemDisplay d:list) if(d!=null && d.isValid()) d.remove();
     }
     private void reset(UUID id) { requested.remove(id); loaded.remove(id); remove(id); }
     @EventHandler public void leave(PlayerChangedWorldEvent e) { remove(e.getPlayer().getUniqueId()); }

@@ -1,6 +1,6 @@
 # 《栖灯云城》（暂定名）轻量新服总大纲与系统策划书 v1.5
 
-> **文档状态**：评审定稿候选 v1.5（2026-12-14 进度同步：已完成 `QiandengHudPilot v0.9.0` M1 主城全闭环实装，涵盖 11 表 SQLite WAL、`content.yml` 全配表、巴顿铁匠工坊 / 苏璃茶馆 / 东斗技场 4 守卫 1v1 擂台、8 区传送、`/mycli` 同源只读接口与回环 MCP 桥接；配套可编码细案见 [DAILY-EXPERIENCE-AND-MECHANICS.md](./DAILY-EXPERIENCE-AND-MECHANICS.md)）  
+> **文档状态**：评审定稿候选 v1.5（2026-12-14 进度同步：已完成 `QiandengHudPilot v0.9.0` M1 主城全闭环实装，涵盖 11 表 SQLite WAL、`content.yml` 全配表、巴顿铁匠工坊 / 苏璃茶馆 / 东斗技场 4 守卫 1v1 擂台、8 区传送、`/mycli` 同源只读接口与回环 MCP 桥接；配套可编码细案见 [DAILY-EXPERIENCE-AND-MECHANICS.md](./DAILY-EXPERIENCE-AND-MECHANICS.md)，最新 `Paper 26.3` 协作总路线图见 [ROADMAP-PAPER-26.3.md](./ROADMAP-PAPER-26.3.md)）  
 > **技术路线**：纯 `Paper 1.21.1` 零 Mod 架构（原生 Java + 非强制 `< 512 KB` 可选 UI/特效包自动降级 + Geyser/Floodgate 基岩 + MCP Agent 通用接入）  
 > **核心玩法**：AI 伙伴 / 女仆陪伴与策略擂台 × 野外轻战斗收集与定时公共微事件 × 自由 5 专业与纯原版高打击感演出（圣塔肉鸽 `P3+` 远期预留）  
 > **主城基准资产**：[qiandeng-v3.schem](../../assets/cloud-city/qiandeng-v3.schem)（`164 × 133 × 199`，`444,682` 非空气方块，`148` 种纯净 `1.21.1` 原版基础方块，SHA-256 `44dd2468b161e8e0029c5b6a86fbf5174259f21b61932966518a89e8533d1be7`）  

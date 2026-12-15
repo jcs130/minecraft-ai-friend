@@ -61,6 +61,8 @@ class _Travel:
         self.ack = None
         self.packs = queue.Queue()
         self.tea_dialogs = 0
+        self.court_dialogs = 0
+        self.forge_dialogs = 0
         self.next_command = time.monotonic() + 1.25
 
     def send(self, ident, payload=b""):
@@ -101,6 +103,10 @@ class _Travel:
         elif ident == 0x8F and self.world == SKY:  # ClientboundShowDialog, not system chat
             if all(s.encode() in buf.getvalue() for s in ("苏璃", "想问什么？", "打开茶点", "稍后再来")):
                 self.tea_dialogs += 1
+            elif all(s.encode() in buf.getvalue() for s in ("东斗技场", "重剑猛攻傀儡")):
+                self.court_dialogs += 1
+            elif all(s.encode() in buf.getvalue() for s in ("巴顿工坊", "重剑")):
+                self.forge_dialogs += 1
         elif ident in (0x59, 0x7C) and "浮空岛已保护".encode() in buf.getvalue():
             self.denials += 1
         self.receive_original(ident, buf)  # preserve the base peer's keepalive, chunk batch and pose replies
@@ -449,6 +455,21 @@ def _landmarks(lab, wire):
         print("PASS sky warp slot", slot, pose, kind, label, "right-click, inventory unchanged", flush=True)
 
 
+def _chest(lab):
+    lab.send("data get entity QdCity equipment.chest")
+    return lab.wait("QdCity has the following entity data:")
+
+
+def _wait_counter(wire, attr, previous):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        wire.p.check()
+        if getattr(wire, attr) > previous:
+            return
+        time.sleep(.05)
+    raise AssertionError(("missing dialog counter increment", attr, previous))
+
+
 def check_services(lab, p):
     """Observe from the previous world so the plaza chunk is seen before the shop visit."""
     with _observe(lab, p) as (wire, _):
@@ -456,25 +477,72 @@ def check_services(lab, p):
         _warp(lab,wire,13,"苏璃茶馆",(-9.5,97.,29.5))
         _answer(p,"苏璃","我有点累","空椅子一直给你留着","tea")
         _answer(p,"苏璃","喝茶","今天已分享0次","tea")
-        for args in (("sky tea", "云雾红茶", 10, "分享了云雾红茶，纱织的羁绊"),
-                     ("sky stargaze", "锋芒赐福", 16, "锋芒赐福 · 赐福已生效")):
-            with _watch(lab, p) as packet:
-                _menu(p, packet, *args)
-            if args[0]=="sky tea":
-                p.wait("纱织收到了！今天已分享1次")
-                print("PASS 苏璃 observed real tea purchase and responded",flush=True)
-                _answer(p,"苏璃","谢谢","", "tea")
-                wire.arrive(lab,"sky plaza",SKY,PLAZA)
+        with _watch(lab, p) as packet:
+            _menu(p, packet, "sky tea", "云雾红茶", 10, "分享了云雾红茶，纱织的羁绊")
+        p.wait("纱织收到了！今天已分享1次")
+        print("PASS 苏璃 observed real tea purchase and responded",flush=True)
+        _answer(p,"苏璃","谢谢","", "tea")
+        with _watch(lab, p) as packet:
+            _menu(p, packet, "sky tea", "品尝云雾试饮茶", 22, "已递上一盏")
+        tea_inv = _inventory(lab)
+        if '"minecraft:honey_bottle"' not in tea_inv or "sky_temp_item" not in tea_inv:
+            raise AssertionError(("missing temp teacup in hand", tea_inv))
+        wire.arrive(lab,"sky plaza",SKY,PLAZA)
+        if "honey_bottle" in _inventory(lab):
+            raise AssertionError("temp teacup leaked past teahouse")
+        print("PASS teahouse native CONSUMABLE cup issued and auto-returned", flush=True)
+
+        with _watch(lab, p) as packet:
+            _menu(p, packet, "sky stargaze", "轻羽赐福", 14, "轻羽赐福 · 赐福已生效")
+        p.command("sky glide")
+        p.wait("轻羽星翼已展开")
+        glide_chest = _chest(lab)
+        if '"minecraft:leather_chestplate"' not in glide_chest or "sky_temp_item" not in glide_chest or "glider" not in glide_chest:
+            raise AssertionError(("missing temp glider cloak", glide_chest))
+        p.command("sky glide")
+        p.wait("已收起星翼披风")
+        _require(lab, "unless items entity QdCity armor.chest minecraft:leather_chestplate")
+        if '"minecraft:gold_ingot"' not in _inventory(lab):
+            raise AssertionError("survival inventory not restored after glide off")
+        print("PASS native GLIDER cloak toggled and cleanly restored inventory", flush=True)
+
+        with _watch(lab, p) as packet:
+            _menu(p, packet, "sky stargaze", "锋芒赐福", 16, "锋芒赐福 · 赐福已生效")
         for _ in range(2):
             with _watch(lab, p) as packet:
                 _menu(p, packet, "sky forge", "凡铁巨剑", 0, "擂台已装配「凡铁巨剑」")
-        guard = "@e[tag=qd_sky_guardian,distance=..32]"
+
+        before_forge = wire.forge_dialogs
+        p.command("sky forge dialog")
+        _wait_counter(wire, "forge_dialogs", before_forge)
+        before_court = wire.court_dialogs
+        p.command("sky court")
+        _wait_counter(wire, "court_dialogs", before_court)
+        print("PASS native 0x8F forge and court Dialog menus", flush=True)
+
         court = f"in {SKY} positioned 50 96 4"
-        _require(lab, f"{court} unless entity {guard}")
+        dummy = "@e[type=minecraft:mannequin,tag=qd_sky_dummy,distance=..32]"
+        p.command("sky dummy")
+        p.wait("测伤木桩已就位")
+        _require(lab, f"at QdCity if entity {dummy}")
+        dummy_inv = _inventory(lab)
+        if '"minecraft:iron_sword"' not in dummy_inv or "sky_temp_item" not in dummy_inv:
+            raise AssertionError(("missing temp arena gear at dummy", dummy_inv))
+        p.command("sky dummy armor")
+        p.wait("切换为 ARM 100")
+        wire.arrive(lab, "sky plaza", SKY, PLAZA)
+        _require(lab, f"{court} unless entity @e[tag=qd_sky_dummy,distance=..32]")
+        print("PASS Mannequin training dummy ARM 0->100 and temp gear cleanup", flush=True)
+
+        guard = "@e[type=minecraft:mannequin,tag=qd_sky_guardian,distance=..32]"
+        _require(lab, f"{court} unless entity @e[tag=qd_sky_guardian,distance=..32]")
         with _watch(lab, p) as packet:
             _menu(p, packet, "sky arena", "重剑猛攻傀儡", 10, "重剑猛攻傀儡入场")
         _require(lab, f"at QdCity if entity {guard}")
+        arena_inv = _inventory(lab)
+        if '"minecraft:iron_sword"' not in arena_inv or "sky_temp_item" not in arena_inv:
+            raise AssertionError(("missing temp greatsword in arena", arena_inv))
         wire.arrive(lab, "sky back", HOME, None)
-        _require(lab, f"{court} unless entity {guard}")
-        print("PASS guardian appeared by QdCity and was removed on return", flush=True)
+        _require(lab, f"{court} unless entity @e[tag=qd_sky_guardian,distance=..32]")
+        print("PASS Mannequin guardian, native weapon loadout, and clean restore on return", flush=True)
         p.check()

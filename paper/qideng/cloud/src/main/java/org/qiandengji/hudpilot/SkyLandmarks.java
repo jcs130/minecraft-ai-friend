@@ -2,6 +2,8 @@ package org.qiandengji.hudpilot;
 
 import city.qideng.session.Session;
 import java.util.*;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.*;
 import org.bukkit.entity.*;
@@ -21,7 +23,9 @@ final class SkyLandmarks implements Listener {
     private final Map<UUID,String> actions=new HashMap<>();
     final Map<SkyRole,Mannequin> cast=new EnumMap<>(SkyRole.class);
     SkyAgents agents;
+    SkyGear gear;
     private final Map<String,Location> arrivals=new LinkedHashMap<>();
+    private final Map<String,String> labels=new LinkedHashMap<>();
     private SkyMenus menus;
 
     SkyLandmarks(JavaPlugin plugin, World world) { this.plugin=plugin; this.world=world; }
@@ -48,6 +52,8 @@ final class SkyLandmarks implements Listener {
         var text=LegacyComponentSerializer.legacySection();
         for(String id:cfg.getKeys(false)) {
             var s=Objects.requireNonNull(cfg.getConfigurationSection(id));
+            String plainTitle=s.getString("title",id).replaceAll("§.","").trim();
+            labels.put(id,plainTitle.isEmpty()?id:plainTitle);
             var at=new Location(world,s.getDouble("x"),s.getDouble("y"),s.getDouble("z"),(float)s.getDouble("yaw"),0);
             world.addPluginChunkTicket(at.getBlockX()>>4,at.getBlockZ()>>4,plugin);
             at=landing(at,false);
@@ -108,6 +114,10 @@ final class SkyLandmarks implements Listener {
         var p=e.getPlayer();
         if(e.getHand()==EquipmentSlot.HAND && p.getWorld()==world && Session.ready(p)
                 && p.getLocation().distanceSquared(e.getRightClicked().getLocation())<36) {
+            if(gear!=null && gear.inMode(p,"tea") && !p.isSneaking()) {
+                p.sendActionBar(Component.text("移开视线按住右键品饮试饮茶，或切换 9 号格归还",NamedTextColor.AQUA));
+                return;
+            }
             if(p.isSneaking() && e.getRightClicked() instanceof Mannequin m && agents!=null)
                 agents.talk(p,m,"",true);
             else menus.open(p,action);
@@ -116,8 +126,14 @@ final class SkyLandmarks implements Listener {
 
     void warp(Player p,String id) {
         Location loc=arrivals.get(id);
-        if(loc!=null && SkyCity.safe(loc) && p.teleport(loc)) p.setFallDistance(0);
-        else p.sendMessage("地标落点暂不可用。请用 /sky plaza 回广场。");
+        if(loc!=null && SkyCity.safe(loc) && p.teleport(loc)) {
+            p.setFallDistance(0);
+            p.playSound(p,Sound.ENTITY_ENDERMAN_TELEPORT,0.35f,1.45f);
+            p.spawnParticle(Particle.END_ROD,loc.clone().add(0,0.4,0),8,0.35,0.3,0.35,0.02);
+            p.sendActionBar(Component.text("✦ 已抵达 · "+labels.getOrDefault(id,id),NamedTextColor.AQUA));
+        } else {
+            p.sendMessage("地标落点暂不可用。请用 /sky plaza 回广场。");
+        }
     }
 
     String status() {

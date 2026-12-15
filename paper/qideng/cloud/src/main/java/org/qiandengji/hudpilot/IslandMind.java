@@ -46,8 +46,9 @@ final class IslandMind {
                     "先做「"+s.pending+"」，"+s.duty+"。"),"commissions",r);
             case BARTON -> new Plan("你有"+s.coins+"灯币，擂台加成是"+s.bonus+"。"+(s.coins<40?
                     "先打守卫攒钱，旧装备可以免费换回来。":"先看四十灯币的入门装，同一件只收一次钱。"),"forge",r);
-            case ALLEN -> new Plan("擂台积分"+s.elo+"。"+(s.training<2?"空手也能打，先试三次近身命中。":
-                    "躲开脚下的圈。重剑落地前，潜行能挡。"),"arena",r);
+            case ALLEN -> new Plan("擂台积分"+s.elo+"。"+(s.training<2
+                    ?"进场自动配发专属武装，先试三次命中；左键连击、F 键翻滚，重剑可右键举剑弹反，也能先找木桩试招。"
+                    :"注意脚下光圈，左键连击、F 键 8 向翻滚，重剑可右键举剑弹反。"),"arena",r);
         };
     }
 

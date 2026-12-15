@@ -1,89 +1,190 @@
 package org.qiandengji.hudpilot;
 
 import city.qideng.session.Session;
+import io.papermc.paper.datacomponent.item.ResolvableProfile;
+import io.papermc.paper.dialog.Dialog;
+import io.papermc.paper.registry.data.dialog.ActionButton;
+import io.papermc.paper.registry.data.dialog.DialogBase;
+import io.papermc.paper.registry.data.dialog.action.DialogAction;
+import io.papermc.paper.registry.data.dialog.body.DialogBody;
+import io.papermc.paper.registry.data.dialog.type.DialogType;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
 import net.kyori.adventure.bossbar.BossBar;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickCallback;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
-import org.bukkit.*;
-import org.bukkit.entity.*;
-import org.bukkit.event.*;
-import org.bukkit.event.entity.*;
+import net.kyori.adventure.title.Title;
+import org.bukkit.Bukkit;
+import org.bukkit.Color;
+import org.bukkit.Difficulty;
+import org.bukkit.GameMode;
+import org.bukkit.Input;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
+import org.bukkit.Sound;
+import org.bukkit.World;
+import org.bukkit.entity.Display;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Mannequin;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.TextDisplay;
+import org.bukkit.event.Event;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntityMountEvent;
+import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
+import org.bukkit.event.entity.EntityTransformEvent;
+import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
-import org.bukkit.event.player.*;
-import org.bukkit.inventory.*;
-import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerItemDamageEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.ItemFlag;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.LeatherArmorMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.profile.PlayerTextures;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.scoreboard.Scoreboard;
+import org.bukkit.scoreboard.Team;
+import org.bukkit.util.Transformation;
 import org.bukkit.util.Vector;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
-/** Private sparring on the east court. Neither health pool is a Minecraft health attribute. */
+/**
+ * Private action combat on the east court with Mannequin guardians, 4 weapon styles,
+ * native shield parry, 8-way directional dodge, 3D VFX sequences, training dummy DPS,
+ * and Paper Dialog encounter selection.
+ */
 final class SkyCourt implements Listener {
-    private static final int HEALTH = 50, LIMIT = 90;
+    private static final int LIMIT = 90, MAX_POPUPS_PER_PLAYER = 6;
     private static final double CX = 50.5, CZ = 4.5;
+    private static final long DPS_WINDOW_MS = 5_000L;
     private static final String TRAINING = "m1_arena_dummy";
+    private static final String NO_COLLIDE_TEAM = "qd_sky_court";
+
+    private enum HitKind { NORMAL, FINISHER, BLOCKED, SKILL, SHIELD_BREAK, PARRY }
 
     private enum Guardian {
-        HEAVY("heavy_greatsword", "重剑猛攻傀儡", "AGGRESSIVE_CHASE", Zombie.class,
-            Material.NETHERITE_SWORD, Material.IRON_CHESTPLATE, Material.IRON_SWORD,
-            58, 14, "重击前会停步蓄力，潜行格挡或退出红圈"),
-        IRON("iron_counter", "盾反铁壁傀儡", "GUARD_COUNTER", WitherSkeleton.class,
-            Material.SHIELD, Material.DIAMOND_CHESTPLATE, Material.TRIDENT,
-            68, 16, "举盾时会反击，潜行命中可破盾两秒"),
-        STAR("star_kite", "星法风筝傀儡", "KITE_RANGED", Skeleton.class,
-            Material.BLAZE_ROD, Material.GOLDEN_CHESTPLATE, Material.BOW,
-            48, 14, "星印锁定脚下，离开蓝圈后近身追击"),
-        SHADOW("shadow_flank", "暗影背刺傀儡", "FLANK_BURST", Zombie.class,
-            Material.CROSSBOW, Material.LEATHER_CHESTPLATE, Material.DIAMOND_SWORD,
-            52, 18, "绕侧突袭，同一片紫圈内会有两次冲击");
+        HEAVY("heavy_greatsword", "重剑猛攻傀儡", "AGGRESSIVE_CHASE", "zuri", false,
+            Material.NETHERITE_SWORD, Material.IRON_CHESTPLATE, null, Material.NETHERITE_SWORD,
+            240, 20, 32, 14, "重击前会停步蓄力，右键举剑弹反或退出红圈"),
+        IRON("iron_counter", "盾反铁壁傀儡", "GUARD_COUNTER", "noor", false,
+            Material.SHIELD, Material.DIAMOND_CHESTPLATE, null, Material.IRON_SPEAR,
+            320, 60, 26, 16, "举盾时会反击，潜行命中或重击战技可破盾两秒"),
+        STAR("star_kite", "星法风筝傀儡", "KITE_RANGED", "ari", true,
+            Material.BLAZE_ROD, Material.LEATHER_CHESTPLATE, 0x4f78d8, Material.BREEZE_ROD,
+            250, 30, 24, 14, "星印锁定脚下，离开蓝圈后用远程或突刺反制"),
+        SHADOW("shadow_flank", "暗影背刺傀儡", "FLANK_BURST", "kai", false,
+            Material.CROSSBOW, Material.LEATHER_CHESTPLATE, 0x54b8a6, Material.CROSSBOW,
+            280, 35, 18, 18, "绕侧突袭，紫圈会有两连冲击，注意 F 键闪避");
 
-        final String id, name, strategy, hint;
-        final Class<? extends Mob> type;
+        final String id, name, strategy, skin, hint;
+        final boolean slim;
         final Material icon, armor, hand;
-        final int hp, elo;
+        final Integer armorDye;
+        final int hp, arm, hitDamage, elo;
 
-        Guardian(String id, String name, String strategy, Class<? extends Mob> type, Material icon,
-                 Material armor, Material hand, int hp, int elo, String hint) {
+        Guardian(String id, String name, String strategy, String skin, boolean slim,
+                 Material icon, Material armor, Integer armorDye, Material hand,
+                 int hp, int arm, int hitDamage, int elo, String hint) {
             this.id = id;
             this.name = name;
             this.strategy = strategy;
-            this.type = type;
+            this.skin = skin;
+            this.slim = slim;
             this.icon = icon;
             this.armor = armor;
+            this.armorDye = armorDye;
             this.hand = hand;
             this.hp = hp;
+            this.arm = arm;
+            this.hitDamage = hitDamage;
             this.elo = elo;
             this.hint = hint;
         }
     }
 
+    private record HitSample(long atMs, int damage) {}
+    private record DamageRoll(int damage, boolean crit) {}
+
     private static final class Match {
         final Player player;
-        final Mob body;
+        final Mannequin body;
         final Guardian opponent;
+        final SkyMenus.ArenaStats stats;
+        final String archetype;
+        final int maxHp;
         final BossBar bar = BossBar.bossBar(Component.empty(), 1, BossBar.Color.GREEN, BossBar.Overlay.PROGRESS);
         final long started = System.nanoTime();
-        int hp = HEALTH, enemyHp, hits, age, nextHit, nextAttack = 30, impact, brokenUntil;
+        int hp, enemyHp, hits, age, nextAttack = 30, impact, brokenUntil, dodgeUntil;
+        long nextHitMs;
         boolean second;
         double markX, markZ, radius;
 
-        Match(Player player, Mob body, Guardian opponent) {
+        Match(Player player, Mannequin body, Guardian opponent, SkyMenus.ArenaStats stats) {
             this.player = player;
             this.body = body;
             this.opponent = opponent;
-            enemyHp = opponent.hp;
+            this.stats = stats;
+            this.archetype = stats.weapon().archetype();
+            this.maxHp = stats.maxHp();
+            this.hp = this.maxHp;
+            this.enemyHp = opponent.hp;
         }
 
         int seconds() { return (int) ((System.nanoTime() - started) / 1_000_000_000L); }
         boolean blocking() { return opponent == Guardian.IRON && age >= brokenUntil; }
     }
 
-    private static final class Menu implements InventoryHolder {
+    private static final class DummySession {
+        final Player player;
+        final Mannequin body;
+        SkyMenus.ArenaStats stats;
+        String archetype;
+        final BossBar bar = BossBar.bossBar(Component.empty(), 1, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS);
+        final Deque<HitSample> samples = new ArrayDeque<>();
+        int armor, totalDamage, peakHit, hits, age, dodgeUntil;
+        long nextHitMs, suppressUseUntilMs;
+
+        DummySession(Player player, Mannequin body, SkyMenus.ArenaStats stats, int armor) {
+            this.player = player;
+            this.body = body;
+            this.stats = stats;
+            this.archetype = stats.weapon().archetype();
+            this.armor = armor;
+        }
+    }
+
+    static final class Menu implements InventoryHolder {
         final Player owner;
         final Inventory inventory;
         boolean selected;
@@ -99,15 +200,23 @@ final class SkyCourt implements Listener {
     private final SkyCity plugin;
     private final World sky;
     private final HubStore store;
+    private final ContentRegistry catalog;
+    private final SkyGear gear;
     private final Map<UUID, Match> players = new HashMap<>(), guardians = new HashMap<>();
+    private final Map<UUID, DummySession> dummies = new HashMap<>(), dummyBodies = new HashMap<>();
+    private final Map<UUID, UUID> dialogTokens = new HashMap<>();
+    private final Map<UUID, Deque<TextDisplay>> popups = new HashMap<>();
     private final BukkitTask timer;
     private boolean closed;
 
-    SkyCourt(SkyCity plugin, World sky, HubStore store) {
+    SkyCourt(SkyCity plugin, World sky, HubStore store, ContentRegistry catalog, SkyGear gear) {
         this.plugin = plugin;
         this.sky = sky;
         this.store = store;
-        timer = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 2L, 2L);
+        this.catalog = catalog;
+        this.gear = gear;
+        gear.bindCourt(this);
+        this.timer = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 2L, 2L);
     }
 
     private boolean ready(Player p) {
@@ -120,7 +229,7 @@ final class SkyCourt implements Listener {
     }
 
     private boolean inside(Location loc) {
-        return loc.getWorld() == sky && loc.getX() >= 40 && loc.getX() < 61
+        return loc != null && loc.getWorld() == sky && loc.getX() >= 40 && loc.getX() < 61
             && loc.getZ() >= -6 && loc.getZ() < 15 && loc.getY() >= 95 && loc.getY() < 116;
     }
 
@@ -135,19 +244,83 @@ final class SkyCourt implements Listener {
         return item;
     }
 
+    private static NamespacedKey winDayKey(Guardian g) {
+        return new NamespacedKey("qideng", "sky_win_" + g.id);
+    }
+
+    private boolean wonToday(Player p, Guardian g) {
+        var profile = store.getProfile(p.getUniqueId());
+        if (profile == null) return false;
+        String recorded = p.getPersistentDataContainer().get(winDayKey(g), PersistentDataType.STRING);
+        return profile.lastEnergyDay().equals(recorded);
+    }
+
     void open(Player p) {
         if (!ready(p)) return;
         var menu = new Menu(p);
         int slot = 10;
         for (var g : Guardian.values()) {
-            menu.inventory.setItem(slot++, icon(g.icon, g.name + " · " + g.hp + " 体力",
-                g.hint, "每日首次战胜该守卫奖励 35 灯币、5 星徽", "积分 +" + g.elo + "，同日再胜仅作练习"));
+            boolean cleared = wonToday(p, g);
+            menu.inventory.setItem(slot++, icon(g.icon, g.name + " · " + g.hp + " 体力 · ARM " + g.arm,
+                g.hint,
+                cleared ? "✔ 今日首胜已领（可继续无压力练习）" : "★ 今日首胜可领：35 灯币 + 5 星徽",
+                "积分 +" + g.elo + (cleared ? "，今日首胜奖励已领取" : "，同日再胜仅作练习")));
         }
+        menu.inventory.setItem(14, icon(Material.ARMOR_STAND, "测伤木桩 · ARM 0 / 100",
+            "无伤练招并显示 5 秒滑动 DPS", "潜行右键木桩切换 ARM 0 / ARM 100", "退出或离开擂台自动收回试玩装备"));
         var companion = store.getCompanion(p.getUniqueId());
         menu.inventory.setItem(15, icon(Material.NETHER_STAR, "擂台积分 " + (companion == null ? 1000 : companion.elo()),
-            "限时 90 秒，虚拟体力 50，败北积分 −8", "空手也能近战，每半秒可命中一次", "走出擂台即可退出，不领取奖励"));
-        menu.inventory.setItem(22, icon(Material.BARRIER, players.containsKey(p.getUniqueId()) ? "退出切磋" : "关闭"));
+            "限时 90 秒，按工坊实装真实 HP/ARM 参战，败北积分 -8", "进场自动派发 26.3 原生战技装备，离场收回", "走出擂台即可退出，不领取奖励"));
+        menu.inventory.setItem(16, icon(Material.WRITABLE_BOOK, "原生弹窗选关 · 配装总览",
+            "打开 Paper Dialog 查看当前流派与快速挑战", "可用 /sky forge dialog 切换武器"));
+        boolean activeAny = players.containsKey(p.getUniqueId()) || dummies.containsKey(p.getUniqueId());
+        menu.inventory.setItem(22, icon(Material.BARRIER, activeAny ? "退出切磋" : "关闭"));
         p.openInventory(menu.inventory);
+    }
+
+    void openDialog(Player p) {
+        if (!ready(p)) return;
+        UUID id = p.getUniqueId();
+        UUID token = UUID.randomUUID();
+        dialogTokens.put(id, token);
+        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
+        var comp = store.getCompanion(id);
+        int elo = comp == null ? 1000 : comp.elo();
+
+        List<ActionButton> buttons = new java.util.ArrayList<>();
+        for (var g : Guardian.values()) {
+            String clearedTag = wonToday(p, g) ? " [今日已胜]" : "";
+            buttons.add(dialogButton(id, token, g.name + " (" + g.hp + " HP / ARM " + g.arm + ")" + clearedTag, () -> start(p, g)));
+        }
+        buttons.add(dialogButton(id, token, "测伤木桩 (ARM 0/100)", () -> startDummy(p, false)));
+        buttons.add(dialogButton(id, token, "流派换装", () -> plugin.openMenu(p, "forge_dialog")));
+        buttons.add(dialogButton(id, token, "稍后再来", () -> {}));
+
+        String summary = "当前配装：[" + stats.weapon().archetype() + "] " + stats.weapon().name()
+            + "  |  护甲：" + (stats.armor() != null ? stats.armor().name() : "见习轻甲")
+            + "  |  积分：" + elo
+            + "\n真实面板：" + stats.shortSummary()
+            + "\n操作：左键普攻连击（法杖/手弩可远程）、右键或 2 号格战技、F/3 号格翻滚（重剑可举剑弹反）。";
+        p.showDialog(Dialog.create(factory -> factory.empty()
+            .base(DialogBase.builder(Component.text("东斗技场 · 艾伦首席裁判", NamedTextColor.GOLD))
+                .pause(false).canCloseWithEscape(true)
+                .body(List.of(
+                    DialogBody.item(ItemStack.of(Material.SHIELD), null, false, false, 24, 24),
+                    DialogBody.plainMessage(Component.text(summary), 300)))
+                .build())
+            .type(DialogType.multiAction(buttons, null, 2))));
+    }
+
+    private ActionButton dialogButton(UUID id, UUID token, String label, Runnable action) {
+        var click = DialogAction.customClick((view, audience) -> {
+            if (!(audience instanceof Player player) || !player.getUniqueId().equals(id)) return;
+            if (!plugin.isEnabled()) return;
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!dialogTokens.remove(id, token) || !ready(player)) return;
+                action.run();
+            });
+        }, ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());
+        return ActionButton.create(Component.text(label), null, 140, click);
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -156,17 +329,27 @@ final class SkyCourt implements Listener {
         e.setCancelled(true);
         int slot = e.getRawSlot();
         if (menu.selected || menu.owner != e.getWhoClicked() || !ready(menu.owner)
-                || !e.isLeftClick() || e.isShiftClick() || (slot != 22 && (slot < 10 || slot > 13))) return;
+                || !e.isLeftClick() || e.isShiftClick()
+                || (slot != 22 && slot != 14 && slot != 16 && (slot < 10 || slot > 13))) return;
         menu.selected = true;
         Bukkit.getScheduler().runTask(plugin, () -> {
             Player p = menu.owner;
             if (!ready(p) || p.getOpenInventory().getTopInventory().getHolder() != menu) return;
             p.closeInventory();
             Match current = players.get(p.getUniqueId());
+            DummySession currentDummy = dummies.get(p.getUniqueId());
             if (slot == 22) {
                 if (current != null) stop(current, "已退出切磋。");
-            } else if (current != null) p.sendMessage("请先结束当前切磋。");
-            else start(p, Guardian.values()[slot - 10]);
+                if (currentDummy != null) stopDummy(currentDummy, "已收起测伤木桩。");
+            } else if (slot == 16) {
+                openDialog(p);
+            } else if (current != null || currentDummy != null) {
+                p.sendMessage("请先结束当前切磋或木桩演练。");
+            } else if (slot == 14) {
+                startDummy(p, false);
+            } else {
+                start(p, Guardian.values()[slot - 10]);
+            }
         });
     }
 
@@ -180,58 +363,210 @@ final class SkyCourt implements Listener {
             && sky.getBlockAt(x, y + 2, z).isEmpty();
     }
 
+    private Location entranceLoc() {
+        double x = clear(45, 96, 4) ? 45.5 : 43.5;
+        return new Location(sky, x, 96, CZ, -90, 0);
+    }
+
+    boolean isInMatch(Player p) {
+        return players.containsKey(p.getUniqueId());
+    }
+
+    boolean refreshDummyLoadout(Player p) {
+        DummySession d = dummies.get(p.getUniqueId());
+        if (d == null || !validDummy(d)) return false;
+        d.stats = SkyMenus.computeStats(p, catalog);
+        d.archetype = d.stats.weapon().archetype();
+        d.hits = 0;
+        d.nextHitMs = 0L;
+        d.samples.clear();
+        d.totalDamage = 0;
+        d.peakHit = 0;
+        gear.equipArenaLoadout(p);
+        updateDummyHud(d);
+        p.playSound(p, Sound.ITEM_ARMOR_EQUIP_IRON, 0.65f, 1.1f);
+        p.sendMessage("木桩体验武装已实时切换为 [" + d.archetype + "]（" + d.stats.shortSummary() + "）！");
+        return true;
+    }
+
+    private Team collisionTeam(boolean create) {
+        var mgr = Bukkit.getScoreboardManager();
+        if (mgr == null) return null;
+        Scoreboard sb = mgr.getMainScoreboard();
+        Team team = sb.getTeam(NO_COLLIDE_TEAM);
+        if (team == null && create) {
+            team = sb.registerNewTeam(NO_COLLIDE_TEAM);
+        }
+        if (team != null) {
+            team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
+        }
+        return team;
+    }
+
+    private void removeMannequinBody(Mannequin body) {
+        if (body == null) return;
+        Team team = collisionTeam(false);
+        if (team != null) team.removeEntity(body);
+        if (body.isValid() && !body.isDead()) body.remove();
+    }
+
+    private Mannequin spawnMannequinBody(Location loc, String skinIdKey, String skinName, boolean slim,
+                                         Material hand, Material offHand, Material chest, Integer chestDye,
+                                         boolean immovable, String tag) {
+        Mannequin body = sky.spawn(loc, Mannequin.class, m -> {
+            UUID skinId = UUID.nameUUIDFromBytes(("qideng:sky:" + skinIdKey).getBytes(StandardCharsets.UTF_8));
+            String profileName = "qd_" + skinIdKey;
+            if (profileName.length() > 16) profileName = profileName.substring(0, 16);
+            ResolvableProfile profile = ResolvableProfile.resolvableProfile()
+                .name(profileName)
+                .uuid(skinId)
+                .skinPatch(b -> b.body(Key.key("minecraft:entity/player/" + (slim ? "slim/" : "wide/") + skinName))
+                    .model(slim ? PlayerTextures.SkinModel.SLIM : PlayerTextures.SkinModel.CLASSIC))
+                .build();
+            m.setProfile(profile);
+            m.setDescription(null);
+            m.setImmovable(immovable);
+            m.setInvulnerable(false);
+            m.setGravity(false);
+            m.setSilent(true);
+            // Keep collides=true so 26.3 PIERCING_WEAPON/KINETIC_WEAPON raycasts see Mannequin as pickable;
+            // entity pushing is disabled separately via the scoreboard collision rule.
+            m.setCollidable(true);
+            m.setVisibleByDefault(false);
+            m.setPersistent(false);
+            m.addScoreboardTag(tag);
+            m.setCustomNameVisible(true);
+            var gearEquip = m.getEquipment();
+            gearEquip.clear();
+            gearEquip.setHelmet(ItemStack.of(Material.DIAMOND_HELMET));
+            ItemStack chestItem = ItemStack.of(chest);
+            if (chestDye != null && chestItem.getItemMeta() instanceof LeatherArmorMeta) {
+                chestItem.editMeta(LeatherArmorMeta.class, meta -> meta.setColor(Color.fromRGB(chestDye)));
+            }
+            gearEquip.setChestplate(chestItem);
+            gearEquip.setLeggings(ItemStack.of(Material.IRON_LEGGINGS));
+            gearEquip.setBoots(ItemStack.of(Material.IRON_BOOTS));
+            if (hand != null) gearEquip.setItemInMainHand(ItemStack.of(hand));
+            if (offHand != null) gearEquip.setItemInOffHand(ItemStack.of(offHand));
+        });
+        Team team = collisionTeam(true);
+        if (team != null) team.addEntity(body);
+        return body;
+    }
+
     private void start(Player p, Guardian g) {
         if (!eligible(p) || sky.getDifficulty() == Difficulty.PEACEFUL || store.getProfile(p.getUniqueId()) == null) {
             p.sendMessage("请以生存或冒险模式步行入场，和平难度暂停切磋。");
             return;
         }
-        // The v3 schematic's central gold block is at (50,95,4).
         if (!clear(50, 96, 4) || !clear(43, 96, 4)) {
             p.sendMessage("东斗技场尚未就绪，请靠近裁判艾伦后重试。");
             return;
         }
-        Location entrance = new Location(sky, 43.5, 96, CZ, -90, 0);
+        DummySession oldDummy = dummies.get(p.getUniqueId());
+        if (oldDummy != null) stopDummy(oldDummy, null);
+        Match oldMatch = players.get(p.getUniqueId());
+        if (oldMatch != null) stop(oldMatch, null);
+
+        Location entrance = entranceLoc();
         if (!p.teleport(entrance) || !eligible(p) || !inside(p.getLocation())) return;
-        Mob body = sky.spawn(new Location(sky, CX, 96, CZ, 90, 0), g.type,
-            CreatureSpawnEvent.SpawnReason.CUSTOM, false, mob -> {
-                mob.setVisibleByDefault(false);
-                mob.setPersistent(false);
-                mob.setCanPickupItems(false);
-                mob.setSilent(true);
-                mob.setCollidable(false);
-                mob.setAware(false);
-                mob.addScoreboardTag("qd_sky_guardian");
-                if (mob instanceof Zombie z) { z.setAdult(); z.setShouldBurnInDay(false); }
-                if (mob instanceof AbstractSkeleton sk) sk.setShouldBurnInDay(false);
-                mob.setCustomNameVisible(true);
-                var gear = mob.getEquipment();
-                gear.clear();
-                gear.setHelmet(ItemStack.of(Material.DIAMOND_HELMET));
-                gear.setChestplate(ItemStack.of(g.armor));
-                gear.setLeggings(ItemStack.of(Material.IRON_LEGGINGS));
-                gear.setBoots(ItemStack.of(Material.IRON_BOOTS));
-                gear.setItemInMainHand(ItemStack.of(g.hand));
-                if (g == Guardian.IRON) gear.setItemInOffHand(ItemStack.of(Material.SHIELD));
-                for (var slot : List.of(EquipmentSlot.HAND, EquipmentSlot.OFF_HAND, EquipmentSlot.HEAD,
-                        EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET)) gear.setDropChance(slot, 0);
-            });
+
+        Mannequin body = spawnMannequinBody(new Location(sky, CX, 96, CZ, 90, 0),
+            g.name().toLowerCase(Locale.ROOT), g.skin, g.slim, g.hand, g == Guardian.IRON ? Material.SHIELD : null,
+            g.armor, g.armorDye, false, "qd_sky_guardian");
         if (!body.isValid() || !eligible(p)) {
-            body.remove();
+            removeMannequinBody(body);
             p.sendMessage("守卫未能入场，本次挑战已取消。");
             return;
         }
-        var m = new Match(p, body, g);
+        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
+        var m = new Match(p, body, g, stats);
         players.put(p.getUniqueId(), m);
         guardians.put(body.getUniqueId(), m);
+        gear.equipArenaLoadout(p);
         label(m);
         p.showEntity(plugin, body);
         p.showBossBar(m.bar);
         p.sendMessage(Component.text("艾伦 · " + g.name + "入场！" + g.hint + "。", NamedTextColor.GOLD));
-        p.sendMessage("空手左键近战，走出擂台退出。只消耗擂台体力。");
+        p.sendMessage("已配发擂台体验武装（[" + stats.weapon().archetype() + "] " + stats.shortSummary() + "），走出擂台自动退出并归还背包。");
+    }
+
+    void startDummy(Player p, boolean heavyArmor) {
+        if (!eligible(p) || store.getProfile(p.getUniqueId()) == null) {
+            p.sendMessage("请以生存或冒险模式进入东斗技场测试木桩。");
+            return;
+        }
+        if (!clear(50, 96, 4) || !clear(43, 96, 4)) {
+            p.sendMessage("东斗技场尚未就绪，请靠近裁判艾伦后重试。");
+            return;
+        }
+        Match oldMatch = players.get(p.getUniqueId());
+        if (oldMatch != null) stop(oldMatch, null);
+        DummySession oldDummy = dummies.get(p.getUniqueId());
+        if (oldDummy != null) stopDummy(oldDummy, null);
+
+        Location entrance = entranceLoc();
+        if (!p.teleport(entrance) || !eligible(p) || !inside(p.getLocation())) return;
+
+        int armorVal = heavyArmor ? 100 : 0;
+        Mannequin body = spawnMannequinBody(new Location(sky, CX, 96, CZ, 90, 0),
+            "dummy", "steve", false, null, null,
+            heavyArmor ? Material.NETHERITE_CHESTPLATE : Material.LEATHER_CHESTPLATE,
+            heavyArmor ? null : 0x8b6a4e, true, "qd_sky_dummy");
+        if (!body.isValid() || !eligible(p)) {
+            removeMannequinBody(body);
+            p.sendMessage("测伤木桩未能就位，请稍后重试。");
+            return;
+        }
+        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
+        var d = new DummySession(p, body, stats, armorVal);
+        dummies.put(p.getUniqueId(), d);
+        dummyBodies.put(body.getUniqueId(), d);
+        gear.equipArenaLoadout(p);
+        updateDummyHud(d);
+        p.showEntity(plugin, body);
+        p.showBossBar(d.bar);
+        p.sendMessage("艾伦 · 测伤木桩已就位（当前 ARM " + armorVal + "）。潜行右键木桩或输入 /sky dummy armor 切换 ARM 0 / ARM 100，走出擂台自动收场。");
+    }
+
+    void toggleDummyArmor(Player p) {
+        DummySession d = dummies.get(p.getUniqueId());
+        if (d == null || !ready(p) || !d.body.isValid()) {
+            startDummy(p, true);
+            return;
+        }
+        d.armor = d.armor == 0 ? 100 : 0;
+        d.samples.clear();
+        d.totalDamage = 0;
+        d.peakHit = 0;
+        ItemStack chest = ItemStack.of(d.armor == 100 ? Material.NETHERITE_CHESTPLATE : Material.LEATHER_CHESTPLATE);
+        if (d.armor == 0) {
+            chest.editMeta(LeatherArmorMeta.class, meta -> meta.setColor(Color.fromRGB(0x8b6a4e)));
+        }
+        d.body.getEquipment().setChestplate(chest);
+        updateDummyHud(d);
+        p.playSound(p, Sound.BLOCK_ANVIL_USE, 0.45f, d.armor == 100 ? 0.8f : 1.3f);
+        p.sendMessage("测伤木桩已切换为 ARM " + d.armor + "，5 秒 DPS 计数已清零。");
+    }
+
+    private void updateDummyHud(DummySession d) {
+        long nowMs = System.currentTimeMillis();
+        while (!d.samples.isEmpty() && nowMs - d.samples.peekFirst().atMs() > DPS_WINDOW_MS) {
+            d.samples.removeFirst();
+        }
+        int windowSum = 0;
+        for (HitSample s : d.samples) windowSum += s.damage();
+        double dps = windowSum / 5.0;
+        String dpsText = String.format(Locale.ROOT, "%.1f", dps);
+        d.body.customName(Component.text("测伤木桩 [ARM " + d.armor + "]  累计 " + d.totalDamage, NamedTextColor.AQUA));
+        d.bar.name(Component.text("测伤木桩 [ARM " + d.armor + "] · [" + d.stats.weapon().name()
+            + "] · 5秒 DPS: " + dpsText + " · 峰值 " + d.peakHit + " · 累计 " + d.totalDamage + " · 潜行右键切甲"));
+        d.bar.progress((float) Math.min(1.0, dps / 60.0));
+        d.bar.color(d.armor == 100 ? BossBar.Color.PURPLE : BossBar.Color.BLUE);
     }
 
     private static void label(Match m) {
-        m.body.customName(Component.text(m.opponent.name + "  " + m.enemyHp + "/" + m.opponent.hp,
+        m.body.customName(Component.text(m.opponent.name + " [ARM " + m.opponent.arm + "]  " + m.enemyHp + "/" + m.opponent.hp,
             NamedTextColor.RED));
     }
 
@@ -240,40 +575,481 @@ final class SkyCourt implements Listener {
             && inside(m.player.getLocation()) && inside(m.body.getLocation());
     }
 
-    // Only a direct, uncancelled melee interaction with this exact body can score. Ignore real damage.
+    private boolean validDummy(DummySession d) {
+        return eligible(d.player) && d.body.isValid() && !d.body.isDead()
+            && inside(d.player.getLocation()) && inside(d.body.getLocation());
+    }
+
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+    public void sneakDummyInteract(PlayerInteractEntityEvent e) {
+        DummySession d = dummyBodies.get(e.getRightClicked().getUniqueId());
+        if (d == null) return;
+        e.setCancelled(true);
+        if (e.getHand() == EquipmentSlot.HAND && e.getPlayer() == d.player && d.player.isSneaking()) {
+            d.suppressUseUntilMs = System.currentTimeMillis() + 250L;
+            toggleDummyArmor(d.player);
+        }
+    }
+
+    // Only a direct, uncancelled interaction with this exact Mannequin can score. Ignore real damage.
     @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     public void hit(EntityDamageByEntityEvent e) {
-        Match m = guardians.get(e.getEntity().getUniqueId());
-        if (m == null) return;
+        UUID entityId = e.getEntity().getUniqueId();
+        Match m = guardians.get(entityId);
+        DummySession d = m == null ? dummyBodies.get(entityId) : null;
+        if (m == null && d == null) return;
         e.setCancelled(true);
+        if (e.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK) return;
+        if (m != null) {
+            if (e.getDamager() == m.player) performMatchPrimary(m, false);
+        } else if (e.getDamager() == d.player) {
+            performDummyPrimary(d, false);
+        }
+    }
+
+    private static long attackIntervalMs(String archetype) {
+        return switch (archetype) {
+            case "SPEAR" -> 680L;
+            case "CROSSBOW" -> 780L;
+            case "STAFF" -> 830L;
+            default -> 1050L;
+        };
+    }
+
+    private static DamageRoll calcHitDamage(SkyMenus.ArenaStats stats, int targetArm, double multiplier, boolean allowCrit) {
+        double panel = stats.primaryOffense();
+        boolean crit = allowCrit && ThreadLocalRandom.current().nextInt(100) < stats.critPct();
+        double mitigated = panel * multiplier * (100.0 / (100.0 + Math.max(0, targetArm)));
+        if (crit) mitigated *= 1.5;
+        return new DamageRoll(Math.max(1, (int) Math.round(mitigated)), crit);
+    }
+
+    private static int mitigateIncoming(int rawDamage, int playerArm) {
+        return Math.max(1, (int) Math.round(rawDamage * (100.0 / (100.0 + Math.max(0, playerArm)))));
+    }
+
+    private static boolean checkPrimaryTarget(Player p, LivingEntity target, String archetype, boolean rangedCheck) {
+        if (!p.canSee(target) || !p.hasLineOfSight(target)) return false;
+        if (!rangedCheck) {
+            double reachSq = "SPEAR".equals(archetype) ? 4.6 * 4.6 : "STAFF".equals(archetype) ? 4.2 * 4.2 : 3.6 * 3.6;
+            return p.getLocation().distanceSquared(target.getLocation()) <= reachSq;
+        }
+        double maxDist = "STAFF".equals(archetype) ? 10.5 : 12.5;
+        Location eye = p.getEyeLocation();
+        Vector toTarget = target.getLocation().add(0, 1.0, 0).subtract(eye).toVector();
+        double dist = toTarget.length();
+        double dot = dist > 1e-4 ? eye.getDirection().normalize().dot(toTarget.clone().normalize()) : 1.0;
+        return dist <= maxDist && dot >= 0.80;
+    }
+
+    private static void spawnRangedTrail(Player p, Location eye, Location hitLoc, String archetype) {
+        Particle ptype = "STAFF".equals(archetype) ? Particle.END_ROD : Particle.CRIT;
+        Vector step = hitLoc.toVector().subtract(eye.toVector()).multiply(1.0 / 8.0);
+        Location cur = eye.clone();
+        for (int i = 0; i < 8; i++) {
+            cur.add(step);
+            p.spawnParticle(ptype, cur, 1, 0.02, 0.02, 0.02, 0.01);
+        }
+        p.playSound(p, "STAFF".equals(archetype) ? Sound.ENTITY_EVOKER_CAST_SPELL : Sound.ITEM_CROSSBOW_SHOOT, 0.6f, 1.3f);
+    }
+
+    private boolean performMatchPrimary(Match m, boolean rangedCheck) {
         Player p = m.player;
-        if (e.getDamager() != p || e.getCause() != EntityDamageEvent.DamageCause.ENTITY_ATTACK
-                || m.age < m.nextHit || !valid(m) || !p.canSee(m.body)
-                || p.getLocation().distanceSquared(m.body.getLocation()) > 3.5 * 3.5
-                || !p.hasLineOfSight(m.body)) return;
-        m.nextHit = m.age + 10;
+        long now = System.currentTimeMillis();
+        if (now < m.nextHitMs || !valid(m) || !checkPrimaryTarget(p, m.body, m.archetype, rangedCheck)) return false;
+        m.nextHitMs = now + attackIntervalMs(m.archetype);
         m.hits++;
-        if (m.blocking() && p.isSneaking()) m.brokenUntil = m.age + 40;
-        int strike = m.blocking() ? 2 : m.hits % 3 == 0 ? 10 : 7;
-        int dealt = Math.min(m.enemyHp, strike + Math.clamp(SkyMenus.bonus(p), 0, 5));
+        double mult = m.hits % 3 == 0 ? 1.35 : 1.0;
+        boolean brokeShield = m.blocking() && p.isSneaking();
+        boolean blockedCounter = m.blocking() && !p.isSneaking();
+        DamageRoll roll = blockedCounter
+            ? calcHitDamage(m.stats, m.opponent.arm, 0.25, false)
+            : calcHitDamage(m.stats, m.opponent.arm, mult, true);
+        int reflect = blockedCounter ? mitigateIncoming(10, m.stats.arm()) : 0;
+        Location hitLoc = m.body.getLocation().add(0, 1.1, 0);
+        if (rangedCheck) spawnRangedTrail(p, p.getEyeLocation(), hitLoc, m.archetype);
+        HitKind kind = brokeShield ? HitKind.SHIELD_BREAK
+            : blockedCounter ? HitKind.BLOCKED
+            : (m.hits % 3 == 0) ? HitKind.FINISHER : HitKind.NORMAL;
+        int dealt = applyStrikeToMatch(m, roll, kind, reflect);
+        playCombatVfx(p, m.body.getLocation(), m.archetype, false, m.hits % 3 == 0);
+        if (players.get(p.getUniqueId()) == m) {
+            String critTag = roll.crit() ? " ★暴击" : "";
+            if (brokeShield) {
+                p.playSound(p, Sound.ITEM_SHIELD_BREAK, 0.75f, 1.0f);
+                p.sendActionBar(Component.text("破盾成功！连击" + critTag + " -" + dealt, NamedTextColor.GOLD));
+            } else if (blockedCounter) {
+                p.playSound(p, Sound.ITEM_SHIELD_BLOCK, 0.75f, 0.9f);
+                p.sendActionBar(Component.text("守卫举盾反击！体力 -" + reflect + "（潜行/战技破盾）", NamedTextColor.RED));
+            } else if (m.hits % 3 == 0) {
+                p.sendActionBar(Component.text("三段重击！" + critTag + " -" + dealt, NamedTextColor.GOLD));
+            } else {
+                p.sendActionBar(Component.text("连击 " + (m.hits % 3) + "/3" + critTag + " · -" + dealt, NamedTextColor.WHITE));
+            }
+        }
+        return true;
+    }
+
+    private boolean performDummyPrimary(DummySession d, boolean rangedCheck) {
+        Player p = d.player;
+        long now = System.currentTimeMillis();
+        if (now < d.nextHitMs || !validDummy(d) || !checkPrimaryTarget(p, d.body, d.archetype, rangedCheck)) return false;
+        d.nextHitMs = now + attackIntervalMs(d.archetype);
+        d.hits++;
+        double mult = d.hits % 3 == 0 ? 1.35 : 1.0;
+        DamageRoll roll = calcHitDamage(d.stats, d.armor, mult, true);
+        Location hitLoc = d.body.getLocation().add(0, 1.1, 0);
+        if (rangedCheck) spawnRangedTrail(p, p.getEyeLocation(), hitLoc, d.archetype);
+        HitKind kind = (d.hits % 3 == 0) ? HitKind.FINISHER : HitKind.NORMAL;
+        int dealt = applyStrikeToDummy(d, roll, kind);
+        playCombatVfx(p, d.body.getLocation(), d.archetype, false, d.hits % 3 == 0);
+        String suffix = (d.hits % 3 == 0 ? "（三段重击）" : "") + (roll.crit() ? " ★暴击" : "");
+        p.sendActionBar(Component.text("命中木桩" + suffix + " -" + dealt + "（ARM " + d.armor + "）",
+            roll.crit() ? NamedTextColor.GOLD : NamedTextColor.AQUA));
+        return true;
+    }
+
+    @EventHandler(priority = EventPriority.NORMAL)
+    public void interactUse(PlayerInteractEvent e) {
+        if (e.useItemInHand() == Event.Result.DENY || e.getHand() != EquipmentSlot.HAND) return;
+        Action act = e.getAction();
+        Player p = e.getPlayer();
+        if (!ready(p) || !gear.inMode(p, "arena")) return;
+        ItemStack held = e.getItem();
+        if (!SkyGear.isTempItem(held)) return;
+        String role = SkyGear.tempRole(held);
+        if (act == Action.LEFT_CLICK_AIR || act == Action.LEFT_CLICK_BLOCK) {
+            if (!"arena_weapon".equals(role)) return;
+            Match m = players.get(p.getUniqueId());
+            DummySession d = m == null ? dummies.get(p.getUniqueId()) : null;
+            if (m == null && d == null) return;
+            String archetype = m != null ? m.archetype : d.archetype;
+            if (!"STAFF".equals(archetype) && !"CROSSBOW".equals(archetype)) return;
+            e.setUseItemInHand(Event.Result.DENY);
+            if (m != null) performMatchPrimary(m, true);
+            else performDummyPrimary(d, true);
+            return;
+        }
+        if (act != Action.RIGHT_CLICK_AIR && act != Action.RIGHT_CLICK_BLOCK) return;
+        if ("arena_dodge".equals(role)) {
+            e.setUseItemInHand(Event.Result.DENY);
+            triggerDodge(p);
+            return;
+        }
+        Match m = players.get(p.getUniqueId());
+        DummySession d = m == null ? dummies.get(p.getUniqueId()) : null;
+        if (m == null && d == null) return;
+        if (d != null && System.currentTimeMillis() < d.suppressUseUntilMs) {
+            e.setUseItemInHand(Event.Result.DENY);
+            return;
+        }
+        String archetype = m != null ? m.archetype : d.archetype;
+        if ("arena_skill".equals(role) || ("arena_weapon".equals(role) && !"GREATSWORD".equals(archetype))) {
+            e.setUseItemInHand(Event.Result.DENY);
+            executeSkill(p, m, d, archetype);
+        }
+    }
+
+    private void executeSkill(Player p, Match m, DummySession d, String archetype) {
+        Key cdKey = SkyGear.cooldownKey(archetype);
+        int rem = p.getCooldown(cdKey);
+        if (rem > 0) {
+            p.sendActionBar(Component.text("战技冷却中 · 剩余 " + String.format(Locale.ROOT, "%.1fs", rem / 20.0), NamedTextColor.GRAY));
+            p.playSound(p, Sound.UI_BUTTON_CLICK, 0.3f, 0.7f);
+            return;
+        }
+
+        LivingEntity target = m != null ? m.body : d.body;
+        if (!target.isValid() || p.getWorld() != target.getWorld()) return;
+
+        int cdTicks = switch (archetype) {
+            case "SPEAR" -> 80;
+            case "STAFF" -> 90;
+            case "CROSSBOW" -> 60;
+            default -> 100;
+        };
+        double maxDist = switch (archetype) {
+            case "CROSSBOW" -> 14.5;
+            case "STAFF" -> 12.5;
+            case "SPEAR" -> 6.5;
+            default -> 4.8;
+        };
+        double minDot = switch (archetype) {
+            case "CROSSBOW" -> 0.72;
+            case "STAFF" -> 0.68;
+            case "SPEAR" -> 0.45;
+            default -> 0.25;
+        };
+
+        p.setCooldown(cdKey, cdTicks);
+        p.swingMainHand();
+
+        if ("SPEAR".equals(archetype)) {
+            Vector forward = p.getLocation().getDirection().setY(0);
+            if (forward.lengthSquared() > 1e-4) {
+                Vector dash = forward.normalize().multiply(0.85).setY(0.10);
+                p.setVelocity(dash);
+            }
+        }
+
+        Location eye = p.getEyeLocation();
+        Vector toTarget = target.getLocation().add(0, 1.0, 0).subtract(eye).toVector();
+        double dist = toTarget.length();
+        double dot = dist > 1e-4 ? eye.getDirection().normalize().dot(toTarget.clone().normalize()) : 1.0;
+
+        playCombatVfx(p, target.getLocation(), archetype, true, true);
+        if (dist <= maxDist && dot >= minDot && p.hasLineOfSight(target)) {
+            double skillMult = switch (archetype) {
+                case "GREATSWORD" -> 1.75;
+                case "SPEAR" -> 1.45;
+                case "STAFF" -> 1.65;
+                case "CROSSBOW" -> 1.55;
+                default -> 1.50;
+            };
+            SkyMenus.ArenaStats stats = m != null ? m.stats : d.stats;
+            int targetArm = m != null ? m.opponent.arm : d.armor;
+            DamageRoll roll = calcHitDamage(stats, targetArm, skillMult, true);
+            boolean breaksShield = "GREATSWORD".equals(archetype) || "SPEAR".equals(archetype) || "STAFF".equals(archetype);
+            boolean brokeShield = m != null && m.blocking() && breaksShield;
+            HitKind kind = brokeShield ? HitKind.SHIELD_BREAK : HitKind.SKILL;
+            int dealt;
+            if (m != null) {
+                m.hits++;
+                dealt = applyStrikeToMatch(m, roll, kind, 0);
+            } else {
+                dealt = applyStrikeToDummy(d, roll, kind);
+            }
+            if (m == null || players.get(p.getUniqueId()) == m) {
+                String critTag = roll.crit() ? " ★暴击" : "";
+                if (brokeShield) {
+                    p.playSound(p, Sound.ITEM_SHIELD_BREAK, 0.75f, 1.0f);
+                    p.sendActionBar(Component.text("破盾成功！战技命中 -" + dealt + critTag, NamedTextColor.GOLD));
+                } else {
+                    p.sendActionBar(Component.text("释放战技！命中 -" + dealt + critTag, NamedTextColor.GOLD));
+                }
+            }
+        } else {
+            p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_SWEEP, 0.5f, 1.3f);
+            p.sendActionBar(Component.text("战技挥空", NamedTextColor.GRAY));
+        }
+    }
+
+    void triggerDodge(Player p) {
+        if (!ready(p) || !gear.inMode(p, "arena")) return;
+        Match m = players.get(p.getUniqueId());
+        DummySession d = m == null ? dummies.get(p.getUniqueId()) : null;
+        if (m == null && d == null) return;
+        int rem = p.getCooldown(SkyGear.CD_DODGE);
+        if (rem > 0) {
+            p.sendActionBar(Component.text("翻滚冷却中 · 剩余 " + String.format(Locale.ROOT, "%.1fs", rem / 20.0), NamedTextColor.GRAY));
+            p.playSound(p, Sound.UI_BUTTON_CLICK, 0.25f, 0.7f);
+            return;
+        }
+
+        Input input = p.getCurrentInput();
+        int fwd = (input.isForward() ? 1 : 0) - (input.isBackward() ? 1 : 0);
+        int strafe = (input.isRight() ? 1 : 0) - (input.isLeft() ? 1 : 0);
+        if (fwd == 0 && strafe == 0) fwd = -1;
+
+        double rad = Math.toRadians(p.getLocation().getYaw());
+        double fx = -Math.sin(rad), fz = Math.cos(rad);
+        double rx = -Math.cos(rad), rz = -Math.sin(rad);
+        double vx = fwd * fx + strafe * rx;
+        double vz = fwd * fz + strafe * rz;
+        double len = Math.hypot(vx, vz);
+        if (len > 1e-4) {
+            vx = (vx / len) * 0.78;
+            vz = (vz / len) * 0.78;
+        }
+        p.setVelocity(new Vector(vx, 0.12, vz));
+        p.setCooldown(SkyGear.CD_DODGE, 50);
+        if (m != null) m.dodgeUntil = m.age + 12;
+        if (d != null) d.dodgeUntil = d.age + 12;
+
+        Location at = p.getLocation().add(0, 0.9, 0);
+        if (plugin.pack.active(p)) {
+            plugin.pack.playSequence(p, at, p.getLocation().getYaw(), 0f, 1.3f, List.of("sr_ribbon"), 6);
+        } else {
+            p.spawnParticle(Particle.CLOUD, at, 10, 0.3, 0.2, 0.3, 0.04);
+        }
+        p.playSound(p, Sound.ENTITY_BREEZE_WIND_BURST, 0.55f, 1.25f);
+        p.sendActionBar(Component.text("轻风翻滚！", NamedTextColor.AQUA));
+    }
+
+    private void spawnDamagePopup(Player p, Location targetBase, String text, NamedTextColor color, boolean big) {
+        if (!ready(p) || targetBase == null || targetBase.getWorld() != sky) return;
+        Deque<TextDisplay> q = popups.computeIfAbsent(p.getUniqueId(), k -> new ArrayDeque<>());
+        while (q.size() >= MAX_POPUPS_PER_PLAYER) {
+            TextDisplay old = q.removeFirst();
+            if (old != null && old.isValid()) old.remove();
+        }
+        double ox = (ThreadLocalRandom.current().nextDouble() - 0.5) * 0.7;
+        double oz = (ThreadLocalRandom.current().nextDouble() - 0.5) * 0.7;
+        Location at = targetBase.clone().add(ox, 1.85, oz);
+        float sc = big ? 1.25f : 1.0f;
+        TextDisplay td = sky.spawn(at, TextDisplay.class, d -> {
+            d.setVisibleByDefault(false);
+            d.setPersistent(false);
+            d.setInvulnerable(true);
+            d.setGravity(false);
+            d.setBillboard(Display.Billboard.CENTER);
+            d.setShadowed(true);
+            d.setSeeThrough(true);
+            d.setBackgroundColor(Color.fromARGB(0, 0, 0, 0));
+            d.setBrightness(new Display.Brightness(15, 15));
+            d.addScoreboardTag("qd_sky_dmg");
+            d.setTransformation(new Transformation(new Vector3f(), new Quaternionf(), new Vector3f(sc, sc, sc), new Quaternionf()));
+            d.text(Component.text(text, color));
+        });
+        if (!td.isValid()) return;
+        q.addLast(td);
+        p.showEntity(plugin, td);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (closed || !td.isValid()) return;
+            td.setInterpolationDelay(0);
+            td.setInterpolationDuration(12);
+            td.setTransformation(new Transformation(new Vector3f(0f, 0.65f, 0f), new Quaternionf(), new Vector3f(sc, sc, sc), new Quaternionf()));
+        }, 1L);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            Deque<TextDisplay> cur = popups.get(p.getUniqueId());
+            if (cur != null) {
+                cur.remove(td);
+                if (cur.isEmpty()) popups.remove(p.getUniqueId());
+            }
+            if (td.isValid()) td.remove();
+        }, 14L);
+    }
+
+    private void clearPopups(UUID id) {
+        Deque<TextDisplay> q = popups.remove(id);
+        if (q == null) return;
+        for (TextDisplay td : q) {
+            if (td != null && td.isValid()) td.remove();
+        }
+    }
+
+    private void playHitFeedback(Player p, Mannequin body, int dealt, DamageRoll roll, HitKind kind, int comboStep, boolean heavyArmor) {
+        body.playHurtAnimation(0f);
+        p.spawnParticle(Particle.CRIT, body.getLocation().add(0, 1.3, 0),
+            (kind == HitKind.SKILL || kind == HitKind.SHIELD_BREAK || roll.crit()) ? 14 : 8, .25, .25, .25, .05);
+        float pitch = kind == HitKind.BLOCKED ? 0.55f : heavyArmor ? 0.75f : switch (comboStep) {
+            case 1 -> 0.95f;
+            case 2 -> 1.10f;
+            default -> 1.30f;
+        };
+        p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_CRIT, 0.55f, pitch);
+        if (kind == HitKind.FINISHER || kind == HitKind.SKILL || kind == HitKind.SHIELD_BREAK) {
+            p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_STRONG, 0.45f, 1.1f);
+        }
+        if (roll.crit()) {
+            p.playSound(p, Sound.BLOCK_AMETHYST_BLOCK_CHIME, 0.45f, 1.65f);
+        }
+        String text;
+        NamedTextColor color;
+        boolean big;
+        if (roll.crit()) {
+            text = "★ -" + dealt + "!";
+            color = NamedTextColor.GOLD;
+            big = true;
+        } else {
+            switch (kind) {
+                case SHIELD_BREAK -> { text = "破盾! -" + dealt; color = NamedTextColor.AQUA; big = true; }
+                case PARRY -> { text = "弹反! -" + dealt; color = NamedTextColor.GOLD; big = true; }
+                case SKILL -> { text = "⚡ -" + dealt; color = NamedTextColor.LIGHT_PURPLE; big = true; }
+                case FINISHER -> { text = "-" + dealt + " ✦"; color = NamedTextColor.GOLD; big = false; }
+                case BLOCKED -> { text = "格挡 -" + dealt; color = NamedTextColor.GRAY; big = false; }
+                default -> { text = "-" + dealt; color = NamedTextColor.WHITE; big = false; }
+            }
+        }
+        spawnDamagePopup(p, body.getLocation(), text, color, big);
+    }
+
+    private int applyStrikeToMatch(Match m, DamageRoll roll, HitKind kind, int counterSelfCost) {
+        Player p = m.player;
+        boolean breaksShield = kind == HitKind.SHIELD_BREAK || kind == HitKind.PARRY;
+        if (m.blocking() && breaksShield) {
+            m.brokenUntil = m.age + 40;
+        }
+        int dealt = Math.min(m.enemyHp, roll.damage());
         m.enemyHp -= dealt;
-        if (m.blocking()) m.hp = Math.max(0, m.hp - 4);
+        if (counterSelfCost > 0) {
+            m.hp = Math.max(0, m.hp - counterSelfCost);
+        }
         label(m);
-        p.spawnParticle(Particle.CRIT, m.body.getLocation().add(0, 1.3, 0), 8, .25, .25, .25, .05);
-        plugin.pack.flash(p,m.body.getLocation().add(0,1.2,0),m.hits%3==0?"sr_hit":"fx_hit");
-        p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_CRIT, .55f, m.blocking() ? .55f : 1.1f);
+        playHitFeedback(p, m.body, dealt, roll, kind, (m.hits - 1) % 3 + 1, false);
         var profile = store.getProfile(p.getUniqueId());
-        if (profile != null && profile.ftueStep() == 1 && m.hits == 3) {
+        if (profile != null && profile.ftueStep() == 1 && m.hits >= 3) {
             store.setFtueStep(p.getUniqueId(), 2);
             p.sendMessage("艾伦 · 三次命中！已完成擂台入门训练。");
         }
         progress(p, dealt);
         if (m.hp == 0 || m.enemyHp == 0) finish(m, m.hp > 0);
+        return dealt;
+    }
+
+    private int applyStrikeToDummy(DummySession d, DamageRoll roll, HitKind kind) {
+        Player p = d.player;
+        int dealt = roll.damage();
+        d.totalDamage += dealt;
+        d.peakHit = Math.max(d.peakHit, dealt);
+        d.samples.addLast(new HitSample(System.currentTimeMillis(), dealt));
+        updateDummyHud(d);
+        playHitFeedback(p, d.body, dealt, roll, kind, (d.hits - 1) % 3 + 1, d.armor == 100);
+        progress(p, dealt);
+        return dealt;
+    }
+
+    private void playCombatVfx(Player p, Location targetLoc, String archetype, boolean isSkill, boolean accent) {
+        Location mid = p.getEyeLocation().add(p.getEyeLocation().getDirection().multiply(1.4));
+        Location hitLoc = targetLoc.clone().add(0, 1.2, 0);
+        float yaw = p.getLocation().getYaw();
+        float pitch = p.getLocation().getPitch();
+        if (plugin.pack.active(p)) {
+            if (isSkill) {
+                switch (archetype) {
+                    case "SPEAR" -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.6f,
+                        List.of("sp_lance_f0", "sp_lance_f1", "sp_lance_f2", "sp_lance_f3", "sp_lance_f4", "sr_hit"), 2);
+                    case "STAFF" -> {
+                        plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.5f,
+                            List.of("st_pillar", "st_nova_f0", "st_nova_f1", "st_nova_f2", "st_nova_f3"), 2);
+                    }
+                    case "CROSSBOW" -> {
+                        plugin.pack.playSequence(p, mid, yaw, pitch, 1.3f, List.of("cb_muzzle", "cb_bolt"), 2);
+                        plugin.pack.playSequence(p, hitLoc, yaw, pitch, 1.4f, List.of("sr_dart", "sr_hit"), 2);
+                    }
+                    default -> {
+                        plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.7f,
+                            List.of("gs_shock_f0", "gs_shock_f1", "gs_shock_f2", "sr_hit"), 2);
+                    }
+                }
+            } else {
+                switch (archetype) {
+                    case "SPEAR" -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.4f,
+                        List.of("sp_lance_f0", "sp_lance_f2", "fx_hit"), 2);
+                    case "STAFF" -> plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.3f,
+                        List.of("st_crystal", "sr_seal"), 2);
+                    case "CROSSBOW" -> plugin.pack.playSequence(p, hitLoc, yaw, pitch, 1.2f,
+                        List.of("cb_bolt", "fx_hit"), 2);
+                    default -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.5f,
+                        accent ? List.of("gs_slash_f0", "gs_slash_f2", "gs_slash_f4", "sr_hit")
+                               : List.of("sr_slash_f0", "sr_slash_f1", "sr_slash_f2"), 2);
+                }
+            }
+            return;
+        }
+        Particle burst = switch (archetype) {
+            case "STAFF" -> Particle.END_ROD;
+            case "CROSSBOW" -> Particle.ENCHANTED_HIT;
+            case "SPEAR" -> Particle.CRIT;
+            default -> Particle.SWEEP_ATTACK;
+        };
+        p.spawnParticle(burst, isSkill ? hitLoc : mid, isSkill ? 14 : 6, 0.35, 0.3, 0.35, 0.04);
     }
 
     private void progress(Player p, int damage) {
-        if (store.recordCommissionProgress(p.getUniqueId(), TRAINING, damage))
+        if (store.recordCommissionProgress(p.getUniqueId(), TRAINING, damage)) {
             p.sendMessage("每日试刀校验已达成，可向米娅交单。");
+        }
     }
 
     private void tick() {
@@ -286,11 +1062,27 @@ final class SkyCourt implements Listener {
             if (m.impact == 0) approach(m);
             if (m.impact != 0) resolve(m);
             if (m.hp == 0) { finish(m, false); continue; }
-            String cue = m.impact != 0 ? "离开光圈" : m.blocking() ? "潜行命中破盾" : "近战试招";
-            m.bar.name(Component.text("东斗技场  ·  " + (LIMIT - m.seconds()) + " 秒  ·  体力 "
-                + m.hp + "/" + HEALTH + "  ·  " + cue));
-            m.bar.progress((float) m.hp / HEALTH);
+            String cue;
+            if (m.impact != 0) {
+                double remSec = Math.max(0.1, (m.impact - m.age) / 20.0);
+                cue = "⚠ 蓄力 " + String.format(Locale.ROOT, "%.1fs", remSec) + " · "
+                    + ("GREATSWORD".equals(m.archetype) ? "右键弹反/闪避" : "F 键闪避/出圈");
+            } else {
+                cue = m.blocking() ? "潜行/战技破盾" : "近战/战技试招";
+            }
+            m.bar.name(Component.text("东斗技场 · " + (LIMIT - m.seconds()) + "s · 我方 "
+                + m.hp + "/" + m.maxHp + " (ARM " + m.stats.arm() + ") | "
+                + m.opponent.name + " " + m.enemyHp + "/" + m.opponent.hp + " · " + cue));
+            m.bar.progress(Math.clamp((float) m.hp / m.maxHp, 0f, 1f));
             m.bar.color(m.impact != 0 ? BossBar.Color.RED : BossBar.Color.GREEN);
+        }
+        for (DummySession d : List.copyOf(dummies.values())) {
+            if (!validDummy(d)) {
+                stopDummy(d, "已离开东斗技场，木桩已收起。");
+                continue;
+            }
+            d.age += 2;
+            if (d.age % 4 == 0) updateDummyHud(d);
         }
     }
 
@@ -299,38 +1091,47 @@ final class SkyCourt implements Listener {
         Location a = m.body.getLocation(), b = m.player.getLocation();
         double dx = b.getX() - a.getX(), dz = b.getZ() - a.getZ();
         double distance = Math.hypot(dx, dz);
-        m.body.setRotation((float) Math.toDegrees(Math.atan2(-dx, dz)), 0);
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
         if (m.age >= m.nextAttack && (g == Guardian.STAR || distance <= 3.2) && m.body.hasLineOfSight(m.player)) {
             boolean follow = g == Guardian.STAR || g == Guardian.SHADOW;
             m.markX = follow ? b.getX() : a.getX();
             m.markZ = follow ? b.getZ() : a.getZ();
             m.radius = follow ? 2.25 : 3.5;
             m.impact = m.age + (g == Guardian.HEAVY ? 22 : 16);
-            m.body.setVelocity(new Vector());
+            m.body.setRotation(yaw, 0);
             m.player.playSound(m.player, Sound.BLOCK_NOTE_BLOCK_CHIME, .7f, 1.5f);
+            String warn = "GREATSWORD".equals(m.archetype)
+                ? "⚠ 守卫蓄力！右键举剑弹反或 F 键撤离"
+                : "⚠ 危险光圈！F 键翻滚或撤出光圈";
+            m.player.sendActionBar(Component.text(warn, NamedTextColor.YELLOW));
             return;
         }
-        if (distance < .05 || !m.body.isOnGround()) return;
-        // Horizontal movement only. The ranged guardian retreats, the flanker circles in alternately.
-        double forward = distance > 1.65 ? .16 : 0;
+        if (distance < .05) {
+            m.body.setRotation(yaw, 0);
+            return;
+        }
+        double forward = distance > 1.65 ? .22 : 0;
         double side = 0;
         int sign = (m.age / 48) % 2 == 0 ? 1 : -1;
         if (g == Guardian.STAR) {
-            forward = distance < 5 ? -.1 : distance > 8 ? .1 : 0;
-            side = sign * .06;
+            forward = distance < 5 ? -.16 : distance > 8 ? .16 : 0;
+            side = sign * .10;
         } else if (g == Guardian.SHADOW) {
-            side = sign * .17;
+            side = sign * .24;
         }
         double vx = (dx * forward - dz * side) / distance;
         double vz = (dz * forward + dx * side) / distance;
-        if (Math.abs(a.getX() + vx * 2.5 - CX) > 9) vx = (CX - a.getX()) * .01;
-        if (Math.abs(a.getZ() + vz * 2.5 - CZ) > 9) vz = (CZ - a.getZ()) * .01;
-        m.body.setVelocity(new Vector(vx, 0, vz));
+        double nx = Math.clamp(a.getX() + vx, CX - 9.0, CX + 9.0);
+        double nz = Math.clamp(a.getZ() + vz, CZ - 9.0, CZ + 9.0);
+        m.body.teleport(new Location(sky, nx, 96.0, nz, yaw, 0f));
     }
 
     private void resolve(Match m) {
         Player p = m.player;
         if (m.age < m.impact) {
+            if (m.impact - m.age == 6) {
+                p.playSound(p, Sound.BLOCK_NOTE_BLOCK_BELL, 0.7f, 1.9f);
+            }
             if (m.age % 4 == 0) {
                 var dust = new Particle.DustOptions(switch (m.opponent) {
                     case STAR -> Color.AQUA;
@@ -342,22 +1143,51 @@ final class SkyCourt implements Listener {
                     p.spawnParticle(Particle.DUST, m.markX + Math.cos(angle) * m.radius, 96.15,
                         m.markZ + Math.sin(angle) * m.radius, 1, 0, 0, 0, 0, dust);
                 }
+                if (m.impact - m.age <= 6) {
+                    for (int i = 0; i < 12; i++) {
+                        double angle = i * Math.PI / 6;
+                        p.spawnParticle(Particle.DUST, m.markX + Math.cos(angle) * (m.radius * 0.5), 96.2,
+                            m.markZ + Math.sin(angle) * (m.radius * 0.5), 1, 0, 0, 0, 0, dust);
+                    }
+                }
             }
             return;
         }
+        m.body.swingMainHand();
         var loc = p.getLocation();
-        boolean block = p.isSneaking() && m.opponent == Guardian.HEAVY;
-        if (!block && Math.hypot(loc.getX() - m.markX, loc.getZ() - m.markZ) <= m.radius) {
-            int cost = switch (m.opponent) {
-                case HEAVY -> 20;
-                case IRON -> 13;
-                case STAR -> 12;
-                case SHADOW -> 10;
-            };
+        boolean inCircle = Math.hypot(loc.getX() - m.markX, loc.getZ() - m.markZ) <= m.radius;
+        boolean dodged = m.age <= m.dodgeUntil;
+        boolean parried = !dodged && (p.isBlocking() || (p.isHandRaised() && "GREATSWORD".equals(m.archetype)));
+        boolean sneakBlock = !dodged && !parried && p.isSneaking() && m.opponent == Guardian.HEAVY;
+
+        if (dodged) {
+            p.sendActionBar(Component.text("轻风闪避！", NamedTextColor.AQUA));
+        } else if (parried && inCircle) {
+            m.brokenUntil = Math.max(m.brokenUntil, m.age + 50);
+            p.playSound(p, Sound.ITEM_SHIELD_BLOCK, 0.75f, 1.25f);
+            if (plugin.pack.active(p)) {
+                plugin.pack.playSequence(p, p.getEyeLocation().add(p.getEyeLocation().getDirection().multiply(1.1)),
+                    p.getLocation().getYaw(), 0f, 1.4f, List.of("fx_aegis", "sr_aegis"), 3);
+            } else {
+                p.spawnParticle(Particle.END_ROD, p.getEyeLocation(), 12, 0.35, 0.35, 0.35, 0.04);
+            }
+            DamageRoll parryRoll = calcHitDamage(m.stats, m.opponent.arm, 0.85, true);
+            int dealt = applyStrikeToMatch(m, parryRoll, HitKind.PARRY, 0);
+            if (players.get(p.getUniqueId()) == m) {
+                String critTag = parryRoll.crit() ? " ★暴击" : "";
+                p.sendActionBar(Component.text("星盾弹反！反击 -" + dealt + critTag, NamedTextColor.GOLD));
+            }
+        } else if (!sneakBlock && inCircle) {
+            int cost = mitigateIncoming(m.opponent.hitDamage, m.stats.arm());
             m.hp = Math.max(0, m.hp - cost);
-            p.sendActionBar(Component.text("擂台体力 −" + cost, NamedTextColor.RED));
+            String armTag = m.stats.arm() > 0 ? "（护甲减伤）" : "";
+            p.sendActionBar(Component.text("擂台体力 -" + cost + armTag, NamedTextColor.RED));
             p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_STRONG, .65f, .8f);
-        } else p.sendActionBar(Component.text(block ? "成功格挡" : "成功闪避", NamedTextColor.AQUA));
+        } else {
+            p.sendActionBar(Component.text(sneakBlock ? "成功格挡" : "成功闪避", NamedTextColor.AQUA));
+        }
+
+        if (players.get(p.getUniqueId()) != m) return;
         if (m.opponent == Guardian.SHADOW && !m.second) {
             m.second = true;
             m.impact = m.age + 8;
@@ -378,7 +1208,10 @@ final class SkyCourt implements Listener {
         int delta = -8;
         try {
             if (won) {
-                String key = "arena:first:" + store.getProfile(id).lastEnergyDay() + ":" + id + ":" + g.id;
+                var profile = store.getProfile(id);
+                String day = profile.lastEnergyDay();
+                p.getPersistentDataContainer().set(winDayKey(g), PersistentDataType.STRING, day);
+                String key = "arena:first:" + day + ":" + id + ":" + g.id;
                 var payment = store.applyCurrencyDeltaAtomic(id, 35, 5, "arena_win:" + g.id, key);
                 if (payment == HubStore.CurrencyTxStatus.INSUFFICIENT_FUNDS)
                     throw new IllegalStateException("arena payment unavailable");
@@ -390,9 +1223,22 @@ final class SkyCourt implements Listener {
             String replay = "{\"guardian\":\"" + g.id + "\",\"strategy\":\"" + g.strategy
                 + "\",\"durationSec\":" + m.seconds() + ",\"hits\":" + m.hits + ",\"result\":\"" + result + "\"}";
             store.recordArenaMatch(id, rival, "GUARDIAN_1V1", won ? "ATTACKER" : "DEFENDER", delta, replay);
-            String message = !won ? "体力耗尽，安全退场。积分 −8。" : delta == 0 ? "再次胜出。今日已领取该守卫首胜奖励。"
+            String message = !won ? "体力耗尽，安全退场。积分 -8。" : delta == 0 ? "再次胜出。今日已领取该守卫首胜奖励。"
                 : "首胜！灯币 +35，星徽 +5，积分 +" + delta + "。";
-            p.sendMessage(Component.text("艾伦 · " + g.name + " · " + message, NamedTextColor.GOLD));
+            p.sendMessage(Component.text("艾伦 · " + g.name + " · " + message, NamedTextColor.GOLD)
+                .append(Component.text(" 〔再战一局〕", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/sky court")))
+                .append(Component.text(" 〔流派换装〕", NamedTextColor.GREEN).clickEvent(ClickEvent.runCommand("/sky forge dialog"))));
+            var times = Title.Times.times(Duration.ofMillis(200), Duration.ofMillis(1800), Duration.ofMillis(400));
+            p.showTitle(Title.title(
+                Component.text(won ? "切磋胜出！" : "安全退场", won ? NamedTextColor.GOLD : NamedTextColor.RED),
+                Component.text(g.name + " · " + message, NamedTextColor.WHITE),
+                times));
+            if (won) {
+                p.playSound(p, Sound.UI_TOAST_CHALLENGE_COMPLETE, 0.7f, 1.0f);
+                p.spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.2, 0), 20, 0.5, 0.6, 0.5, 0.04);
+            } else {
+                p.playSound(p, Sound.BLOCK_NOTE_BLOCK_BASS, 0.7f, 0.7f);
+            }
         } catch (RuntimeException ex) {
             plugin.getLogger().log(Level.SEVERE, "Arena settlement needs review", ex);
             p.sendMessage("擂台结算未能确认，请联系管理员核对。");
@@ -402,54 +1248,108 @@ final class SkyCourt implements Listener {
     private void stop(Match m, String message) {
         if (m == null || !players.remove(m.player.getUniqueId(), m)) return;
         guardians.remove(m.body.getUniqueId(), m);
+        clearPopups(m.player.getUniqueId());
         m.player.hideBossBar(m.bar);
-        if (m.body.isValid() && !m.body.isDead()) m.body.remove();
+        removeMannequinBody(m.body);
+        gear.exitSession(m.player);
         if (message != null && ready(m.player)) m.player.sendMessage(message);
     }
 
-    @EventHandler public void quit(PlayerQuitEvent e) { stop(players.get(e.getPlayer().getUniqueId()), null); }
-    @EventHandler public void world(PlayerChangedWorldEvent e) { stop(players.get(e.getPlayer().getUniqueId()), null); }
+    private void stopDummy(DummySession d, String message) {
+        if (d == null || !dummies.remove(d.player.getUniqueId(), d)) return;
+        dummyBodies.remove(d.body.getUniqueId(), d);
+        clearPopups(d.player.getUniqueId());
+        d.player.hideBossBar(d.bar);
+        removeMannequinBody(d.body);
+        gear.exitSession(d.player);
+        if (message != null && ready(d.player)) d.player.sendMessage(message);
+    }
+
+    private void cleanupPlayer(Player p, String reason) {
+        Match m = players.get(p.getUniqueId());
+        if (m != null) stop(m, reason);
+        DummySession d = dummies.get(p.getUniqueId());
+        if (d != null) stopDummy(d, reason);
+        clearPopups(p.getUniqueId());
+        dialogTokens.remove(p.getUniqueId());
+    }
+
+    @EventHandler public void quit(PlayerQuitEvent e) { cleanupPlayer(e.getPlayer(), null); }
+    @EventHandler public void world(PlayerChangedWorldEvent e) { cleanupPlayer(e.getPlayer(), null); }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void travel(PlayerTeleportEvent e) {
+        if (inside(e.getTo())) return;
         Match m = players.get(e.getPlayer().getUniqueId());
-        if (m != null && !inside(e.getTo())) stop(m, "离开擂台，已结束切磋。");
+        if (m != null) stop(m, "离开擂台，已结束切磋。");
+        DummySession d = dummies.get(e.getPlayer().getUniqueId());
+        if (d != null) stopDummy(d, "离开擂台，木桩已收起。");
     }
+
     @EventHandler(ignoreCancelled = true)
     public void damage(EntityDamageEvent e) {
-        if (guardians.containsKey(e.getEntity().getUniqueId()) && !(e instanceof EntityDamageByEntityEvent))
+        UUID id = e.getEntity().getUniqueId();
+        if ((guardians.containsKey(id) || dummyBodies.containsKey(id)) && !(e instanceof EntityDamageByEntityEvent))
             e.setCancelled(true);
     }
+
     @EventHandler(ignoreCancelled = true)
     public void durability(PlayerItemDamageEvent e) {
-        if (e.getPlayer().getWorld() == sky && players.containsKey(e.getPlayer().getUniqueId())) e.setCancelled(true);
+        UUID id = e.getPlayer().getUniqueId();
+        if (e.getPlayer().getWorld() == sky && (players.containsKey(id) || dummies.containsKey(id))) e.setCancelled(true);
     }
+
     @EventHandler(ignoreCancelled = true)
     public void projectile(ProjectileLaunchEvent e) {
-        if (e.getEntity().getWorld() == sky && e.getEntity().getShooter() instanceof Entity from
-                && (players.containsKey(from.getUniqueId()) || guardians.containsKey(from.getUniqueId())))
-            e.setCancelled(true);
+        if (e.getEntity().getWorld() == sky && e.getEntity().getShooter() instanceof Entity from) {
+            UUID id = from.getUniqueId();
+            if (players.containsKey(id) || guardians.containsKey(id)
+                    || dummies.containsKey(id) || dummyBodies.containsKey(id))
+                e.setCancelled(true);
+        }
     }
+
     @EventHandler(ignoreCancelled = true) public void mount(EntityMountEvent e) {
-        if (guardians.containsKey(e.getEntity().getUniqueId())) e.setCancelled(true);
+        UUID id = e.getEntity().getUniqueId();
+        if (guardians.containsKey(id) || dummyBodies.containsKey(id)) e.setCancelled(true);
     }
+
     @EventHandler(ignoreCancelled = true) public void transform(EntityTransformEvent e) {
-        if (guardians.containsKey(e.getEntity().getUniqueId())) e.setCancelled(true);
+        UUID id = e.getEntity().getUniqueId();
+        if (guardians.containsKey(id) || dummyBodies.containsKey(id)) e.setCancelled(true);
     }
+
     @EventHandler(ignoreCancelled = true) public void target(EntityTargetLivingEntityEvent e) {
-        if (guardians.containsKey(e.getEntity().getUniqueId())) e.setCancelled(true);
+        UUID id = e.getEntity().getUniqueId();
+        if (guardians.containsKey(id) || dummyBodies.containsKey(id)) e.setCancelled(true);
     }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     public void death(EntityDeathEvent e) {
-        Match m = guardians.get(e.getEntity().getUniqueId());
-        if (m == null) return;
-        e.getDrops().clear();
-        e.setDroppedExp(0);
-        stop(m, "守卫意外离场，切磋已取消。");
+        UUID id = e.getEntity().getUniqueId();
+        Match m = guardians.get(id);
+        if (m != null) {
+            e.getDrops().clear();
+            e.setDroppedExp(0);
+            stop(m, "守卫意外离场，切磋已取消。");
+            return;
+        }
+        DummySession d = dummyBodies.get(id);
+        if (d != null) {
+            e.getDrops().clear();
+            e.setDroppedExp(0);
+            stopDummy(d, "测伤木桩已重置。");
+        }
     }
 
     void close() {
         closed = true;
         timer.cancel();
         for (var m : List.copyOf(players.values())) stop(m, null);
+        for (var d : List.copyOf(dummies.values())) stopDummy(d, null);
+        for (UUID uid : List.copyOf(popups.keySet())) clearPopups(uid);
+        dialogTokens.clear();
+        Team team = collisionTeam(false);
+        if (team != null) team.unregister();
     }
 }

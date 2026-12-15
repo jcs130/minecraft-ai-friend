@@ -31,10 +31,15 @@ final class IslandGuard implements Listener {
         if (!island(e.getPlayer().getWorld())) return;
         switch(e.getAction()) {
             case RIGHT_CLICK_BLOCK -> {
-                if (e.getHand()==org.bukkit.inventory.EquipmentSlot.HAND) prevent(e,e.getPlayer());
+                if (SkyGear.isTempItem(e.getItem())) {
+                    e.setUseInteractedBlock(Event.Result.DENY);
+                } else if (e.getHand()==org.bukkit.inventory.EquipmentSlot.HAND) prevent(e,e.getPlayer());
                 else e.setCancelled(true);
             }
-            case RIGHT_CLICK_AIR, PHYSICAL -> e.setCancelled(true);
+            case RIGHT_CLICK_AIR -> {
+                if (!SkyGear.isTempItem(e.getItem())) e.setCancelled(true);
+            }
+            case PHYSICAL -> e.setCancelled(true);
             default -> {}
         }
     }
