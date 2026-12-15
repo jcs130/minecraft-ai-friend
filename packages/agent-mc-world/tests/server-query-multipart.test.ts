@@ -149,3 +149,78 @@ it('bounds both row count and aggregate size and never accepts partial rows with
   expect(lane.receive('ROW ignored', 'one', 'alice', 11)).toBe(false);
   expect(terminal).not.toHaveBeenCalled(); lane.reset('end');
 });
+
+it('pages a single projected result including its echo, without modifying SDK data or accepting projected claims', async () => {
+  const { lane, terminal, context } = setup();
+  const native = { countV1: 7, note: '原文🌱'.repeat(1850), nested: { user: 'countV1' } };
+  const presentReply = vi.fn((reply: {data?: unknown}) => {
+    const cloned = reply.data as typeof native;
+    cloned.nested.user = 'only the view';
+    return { text: 'Display counter 7', data: { longerCounterName: cloned.countV1, note: cloned.note, nested: cloned.nested },
+      requestId: 'spoof', goal_completed: true, ok: false, textTruncated: true };
+  });
+  const def = { ...definition, presentReply, matchReply: () => ({ok: true, data: native}) };
+  const waiting = lane.callAndWait({query:'pages'}, [def], context);
+  expect(lane.receive('RAW countV1 ' + 'x'.repeat(3000), 'one', 'alice', 11)).toBe(true);
+  const sent = await waiting;
+  const archived = terminal.mock.calls[0][0];
+  const requestId = sent.data!.requestId;
+  expect(archived.data.reply.data).toEqual(native);
+  expect(archived.data.reply.text).toContain('RAW countV1');
+  expect(archived.text).toContain('longerCounterName');
+  let result = sent;
+  let combined = '';
+  // Ensure the displayed view is large enough to require pagination.
+  for (let i=0;i<10;i++) {
+    const page = JSON.parse(result.text.split('\n')[1]);
+    expect(result.data).toEqual(archived.data);
+    expect(page.receiptView).toMatchObject({unit:'utf16',offset:combined.length});
+    expect(page.receiptView.note).toContain('display JSON');
+    expect(page.requestId).toBe(requestId);
+    expect(page.jsonChunk).not.toMatch(/[\uD800-\uDBFF]$/u);
+    combined+=page.jsonChunk;
+    if(!page.next_safe_read)break;
+    result=lane.readReceipt(page.next_safe_read.arguments);
+  }
+  expect(JSON.parse(combined)).toMatchObject({requestId,goal_completed:false,reply:{
+    ok:true,textTruncated:false,text:'Display counter 7',data:{longerCounterName:7,note:native.note,nested:{user:'only the view'}}}});
+  expect(archived.text.split('\n')[1]).toBe(combined);
+  expect(lane.readReceipt({requestId}).text).toBe(sent.text);
+  expect(presentReply).toHaveBeenCalledOnce();
+  expect(context.send).toHaveBeenCalledOnce();
+});
+
+it('decides whether to paginate on the projected length and preserves negative results', () => {
+  for(const ok of [true,false]){
+    const {lane,context}=setup();
+    const presentReply=vi.fn(()=>({text:'view',data:{summary:true}}));
+    const payload={source:'x'.repeat(8000)};
+    const sent=lane.call({query:'pages'}, [{...definition, presentReply,matchReply:()=>({ok,data:payload})}],context);
+    expect(lane.receive('RESULT','one','alice',11)).toBe(true);
+    const result=lane.readReceipt({requestId:sent.data!.requestId});
+    expect(result.data?.reply).toMatchObject({ok,data:payload});
+    expect(result.failed===true).toBe(!ok);
+    expect(presentReply).toHaveBeenCalledTimes(Number(ok));
+    const parsed=JSON.parse(result.text.split('\n')[1]);
+    expect(parsed.reply.data).toEqual(ok?{summary:true}:payload);
+    expect(parsed.next_safe_read).toBeUndefined();
+  }
+});
+
+it('keeps the original on broken or unbounded presentation and still settles every waiter',async()=>{
+  for(const mode of ['throw','cyclic','oversize']){
+    const {lane,context,terminal}=setup();
+    const presentReply=()=>{
+      if(mode==='throw')throw new Error('mock display');
+      const data:Record<string,unknown>={};
+      if(mode==='cyclic')data.loop=data;
+      return {text:'x'.repeat(mode==='oversize'?70000:1),data};
+    };
+    const waiting=lane.callAndWait({query:'pages'},[{...definition,presentReply,matchReply:()=>({ok:true,data:{n:2}})}],context);
+    expect(lane.receive('SOURCE','one','alice',11)).toBe(true);
+    const outcome=await waiting;
+    expect(JSON.parse(outcome.text.split('\n')[1])).toEqual(outcome.data);
+    expect(outcome.data?.reply).toMatchObject({text:'SOURCE',ok:true,data:{n:2}});
+    expect(terminal).toHaveBeenCalledOnce();
+  }
+});
