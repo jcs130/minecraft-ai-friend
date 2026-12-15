@@ -36,6 +36,29 @@ def route(lab,tmp,scene,log):
     press("b")
     shot("gameback")
     print("PASS empty hand via virtual Controlify, routes, guild, notes, contact and cancel",flush=True)
+    # A real gamepad route to the first fork. The fixture only sets the spawn and orientation.
+    t._move(lab,"-43.5 75 -14.5 0 85")
+    time.sleep(3)
+    press("x down down a down down")
+    shot("storyguide","栖灯云城  ·  行旅手册","任务指引")
+    press("a down down a down down left down")
+    shot("storyguild","任务指引  ·  灯河三镇","冒险者公会")
+    press("a down down left")
+    shot("storydesk","冒险者公会","街坊来信")
+    press("down down down down")
+    shot("storykey","冒险者公会","长篇 · 七盏归灯")
+    press("a down down left")
+    shot("storychoice","七盏归灯","让闻潮认绳结")
+    press("right")
+    shot("storyseal","七盏归灯","请雨笺查蜡印")
+    press("a down down left")
+    shot("storyaccepted","七盏归灯","指向报亭")
+    from expeditions import saved
+    story=saved(lab)[0]["serialStory"]
+    assert story["first"]==2 and story["part"]==1 and len(story["pages"])==1
+    press("b")
+    shot("storyexit")
+    print("PASS Controlify only, choose second witness, actual saved fork and close",flush=True)
 
 
 if __name__=="__main__":

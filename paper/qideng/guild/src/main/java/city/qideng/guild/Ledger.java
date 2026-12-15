@@ -20,6 +20,7 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> works=new TreeMap<>();
         Map<String,Integer> built=new TreeMap<>();
         int contracts,turns;
+        Map<String,Integer> lamps=new TreeMap<>();
         Map<String,Integer> reserves=new TreeMap<>(),activity=new TreeMap<>();
         List<String> worklog=new ArrayList<>();
         String situation="",pressure="",headline="",lastResult="";
@@ -62,6 +63,7 @@ final class Ledger implements AutoCloseable {
     }
     static final class Page {
         Field field;
+        Serial.Record serialStory=new Serial.Record();
         String school="",lastJob="";
         Map<String,String> patronNotes=new LinkedHashMap<>();
         int mana=20;

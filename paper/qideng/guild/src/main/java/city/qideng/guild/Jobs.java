@@ -191,11 +191,13 @@ final class Jobs implements Listener {
         check(g.db.apply(p.getUniqueId(),"finish:"+f.ticket,"settle "+j.id(),(u,c)->{
             check(u.field!=null && u.field.key().equals(key),"委托已经结清。");
             rules.reward(u,c,j);
+            g.lanterns.book.job(u,c,j);
         }),"这张单已经结清。");
         works.end(f);
         dirty.remove(p.getUniqueId());
         survey.forget(p.getUniqueId()); works.forget(p.getUniqueId());
         notices.report(p,j);
+        g.lanterns.changed(p);
     }
     void buttons(Desk.Panel b,Player p,String actor) {
         Field f=field(p);

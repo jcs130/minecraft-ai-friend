@@ -416,6 +416,7 @@ final class Runs implements Listener {
                 if(r.site.tower() && r.stage==5) m.passedSix=true;
                 p.sendMessage(text("结算 · "+line[0],GREEN));
                 g.changed(p);
+                if(r.last() || r.site.tower() && Set.of(2,5,9).contains(r.stage)) g.lanterns.changed(p);
             }
         }
         for(Member m:r.members.values()) if(!helpers.contains(m) && g.playing(m.player()))

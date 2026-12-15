@@ -22,7 +22,7 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 final class Reception implements GuildDoor, Listener {
     final Guild g;
     private static final Pattern BUSINESS=Pattern.compile(
-        ".*(?:委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事).*");
+        ".*(?:归灯|那封信|接着说|委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事).*");
     static final Map<String,int[]> PLACES=Map.of("alia",new int[]{-44,75,-12},"qiyue",new int[]{-40,91,-68});
     private final Map<String,Villager> staff=new HashMap<>();
     private final Map<UUID,String> guides=new HashMap<>();
@@ -59,6 +59,7 @@ final class Reception implements GuildDoor, Listener {
             if(u.memories.containsKey(id)) b.line("记得你  ·  "+u.memories.get(id),GOLDEN);
             if(live==null) b.line(g.market.where(id),MUTED);
             else b.line("在店 "+g.vault.label(craft.item())+" ×"+c.reserves.getOrDefault(id,0)+"    往来 "+u.esteem.getOrDefault(id,0),TEAL);
+            g.lanterns.invite(b,u,id);
             g.arcs.buttons(b,p,id);
             for(var o:g.market.local(c,id)) g.market.orderButton(b,o,u,c);
             g.jobs.buttons(b,p,id);
@@ -75,6 +76,11 @@ final class Reception implements GuildDoor, Listener {
         recent.put(p.getUniqueId(),now+1200);
         g.desk.action(p,()->{
             var u=g.db.page(p.getUniqueId());
+            if(words.contains("归灯") || id.equals("alia") && words.contains("那封信") ||
+                id.equals(g.lanterns.target(u)) && words.matches(".*(接着说|接着讲|然后呢|我回来了|还有下文).*")) {
+                g.lanterns.open(p);
+                return;
+            }
             String speech=switch(id) {
                 case "alia" -> words.contains("声望") || words.contains("晋级") || words.contains("等级")?
                     "你现在是"+Charter.grade(u.grade)+"。"+g.charter.next(u):
@@ -107,10 +113,15 @@ final class Reception implements GuildDoor, Listener {
     }
     @Override public String nextResident(Player p) {
         if(!g.allowed(p) || g.db.failed() || !g.checked.contains(p.getUniqueId())) return null;
-        return g.arcs.next(g.db.page(p.getUniqueId()));
+        var u=g.db.page(p.getUniqueId());
+        var id=g.lanterns.target(u);
+        return id==null?g.arcs.next(u):id;
     }
     @Override public void resume(Player p,String id) {
-        if(g.allowed(p) && g.society.present(p,id)!=null) g.desk.action(p,()->g.arcs.showNext(p,id));
+        if(g.allowed(p) && g.society.present(p,id)!=null) g.desk.action(p,()->{
+            if(id.equals(g.lanterns.target(g.desk.data(p)))) g.lanterns.open(p);
+            else g.arcs.showNext(p,id);
+        });
     }
     @Override public List<String> newLetters(Player p) {
         if(!g.allowed(p) || g.db.failed() || !g.checked.contains(p.getUniqueId())) return List.of();

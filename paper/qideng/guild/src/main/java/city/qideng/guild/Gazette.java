@@ -20,8 +20,10 @@ final class Gazette implements Listener {
     private long pending=-1;
     private String state="";
     private TextDisplay page;
+    private TextDisplay route;
     private ItemDisplay sample;
-    private List<BlockDisplay> lamps=new ArrayList<>();
+    private final List<BlockDisplay> lamps=new ArrayList<>();
+    private final List<BlockDisplay> lanterns=new ArrayList<>();
     private static final int[] KIOSK={-54,75,-12};
     Gazette(Guild g) {
         this.g=g;
@@ -58,7 +60,8 @@ final class Gazette implements Listener {
     }
     void tick() {
         boolean audience=g.world.getPlayers().stream().anyMatch(p->g.playing(p) && g.near(p,KIOSK,38));
-        if(!audience || !g.world.isChunkLoaded(-4,-1) || !g.world.isChunkLoaded(-3,-1)) {
+        if(!audience || !g.world.isChunkLoaded(-4,-1) || !g.world.isChunkLoaded(-3,-1) ||
+            !g.world.isChunkLoaded(-3,-2)) {
             if(!pieces.isEmpty()) close();
             return;
         }
@@ -68,9 +71,21 @@ final class Gazette implements Listener {
         }
         var c=g.db.town();
         var project=Council.current(c);
-        String key=c.day+"/"+c.situation+"/"+c.progress;
+        int lit=0;
+        while(lit<7 && c.lamps.containsKey("chapter"+(lit+1))) ++lit;
+        String key=c.day+"/"+c.situation+"/"+c.progress+"/"+lit;
         if(key.equals(state)) return;
         state=key;
+        route.text(text("北行 · 试炼塔",YELLOW).appendNewline()
+            .append(text("归灯   "+lit+" / 7",lit>0?GOLD:AQUA)));
+        for(int i=0;i<lanterns.size();i++) {
+            boolean on=i<lit;
+            var d=lanterns.get(i);
+            var state=(org.bukkit.block.data.type.Lantern)(on?Material.LANTERN:Material.SOUL_LANTERN).createBlockData();
+            state.setHanging(true);
+            d.setBlock(state);
+            d.setBrightness(new Display.Brightness(on?15:3,on?15:5));
+        }
         sample.setItemStack(new ItemStack(Material.valueOf(project.need())));
         page.text(text("灯河晨报   第 "+c.season+" 期",GOLD).appendNewline()
             .append(text(project.title(),WHITE)).appendNewline()
@@ -84,7 +99,13 @@ final class Gazette implements Listener {
         }
     }
     private void build() {
-        sign(-39.5,78.16,-8.74,0,1.83f,0xee38201a).text(text("✦  冒 险 者 公 会  ✦",YELLOW));
+        route=sign(-47.5,79.02,-25.94,0,1.96f,0xed0b252c);
+        for(int i=0;i<7;i++) {
+            var d=wood(-49.30+i*.5,78.40,-26.8,.6,.6,.6,Material.SOUL_LANTERN);
+            d.addScoreboardTag("qd_serial_light");
+            lanterns.add(d);
+        }
+        sign(-39.5,78.10,-7.91,0,1.83f,0xee38201a).text(text("✦  冒 险 者 公 会  ✦",YELLOW));
         // Keep the whole walking lane between the lanterns and the hall clear.
         wood(-54.99,75,-13.95,1.05,.81,3.9,Material.STRIPPED_DARK_OAK_WOOD);
         wood(-55.02,75.81,-14.01,1.21,.14,4.02,Material.SPRUCE_PLANKS);
@@ -123,11 +144,11 @@ final class Gazette implements Listener {
         Player p=event.getPlayer();
         if(event.getHand()!=EquipmentSlot.HAND || !g.playing(p) || p.getLocation().distanceSquared(e.getLocation())>25
                 || !p.hasLineOfSight(e) || pending==Bukkit.getCurrentTick()) return;
-        g.desk.action(p,()->g.market.paper(p));
+        g.desk.action(p,()->{ if(!g.lanterns.paper(p)) g.market.paper(p); });
     }
     void close() {
         pieces.forEach(Entity::remove);
-        pieces.clear(); targets.clear(); lamps.clear();
-        state=""; page=null; sample=null;
+        pieces.clear(); targets.clear(); lamps.clear(); lanterns.clear();
+        state=""; page=null; route=null; sample=null;
     }
 }

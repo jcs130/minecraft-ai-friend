@@ -282,7 +282,7 @@ final class Arcs implements Listener {
             a.cause=remembered==null?"":remembered.clue(); a.choice=r.name(branch);
             a.season=c.season; a.situation=c.situation; a.branch=branch; a.verdict=branch==1?r.voteA:r.voteB;
             a.steps.addAll(r.select(remembered==null?0:remembered.branch(),branch));
-            u.active.put(id,a); u.tracking=id;
+            u.active.put(id,a); u.tracking=id; u.serialStory.track=false;
             u.log(g.market.who(id)+" · "+r.title+" · "+a.choice);
         });
         if(r.premise.length()<=96) g.society.guildLine(p,id,r.premise);
@@ -347,7 +347,7 @@ final class Arcs implements Listener {
             }
         }
         if(!id.equals(u.tracking)) b.key("追踪这封信",q->{
-            g.db.update(q.getUniqueId(),"track",(v,c)->{ live(v,a); v.tracking=id; });
+            g.db.update(q.getUniqueId(),"track",(v,c)->{ live(v,a); v.tracking=id; v.serialStory.track=false; });
             show(q,id);
         });
         b.key("翻阅前文",q->previous(q,id)).key("回到来信",q->index(q,0)).back().open("往来书  /  "+g.market.who(id));

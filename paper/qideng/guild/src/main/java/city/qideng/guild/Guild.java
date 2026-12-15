@@ -23,6 +23,7 @@ public final class Guild extends JavaPlugin implements Listener {
     city.qideng.society.Society society;
     Reception reception;
     Gazette newsstand;
+    Lanterns lanterns;
     Market market;
     Arcs arcs;
     Ledger db;
@@ -75,6 +76,7 @@ public final class Guild extends JavaPlugin implements Listener {
             market=new Market(this);
             arcs=new Arcs(this);
             jobs=new Jobs(this);
+            lanterns=new Lanterns(this);
             reception=new Reception(this);
             newsstand=new Gazette(this);
             world.setMetadata("qideng-guild",new org.bukkit.metadata.FixedMetadataValue(this,true));
@@ -182,9 +184,11 @@ public final class Guild extends JavaPlugin implements Listener {
             Council.contribute(u,town,"ruin",team?3:2,team?"convoy":site.id().equals(town.pressure)?"watch":"survey");
         arcs.cleared(u,town,site,floor);
         jobs.cleared(u,site,floor,team,evidence);
+        lanterns.book.clear(u,town,site,floor);
     }
     void changed(Player p) { arcs.changed(p); jobs.changed(p); }
     void traded(Ledger.Page u,Ledger.Town c,Ledger.Order o) {
+        lanterns.book.trade(u,c,o);
         u.activity.merge(Council.sale(o)?"buy":"deliver",1,Integer::sum);
     }
     void rest(Player p) { desk.trial(p); }

@@ -12,15 +12,44 @@ def output(*a):
     print(*a,flush=True)
 
 
+def gallery(args,lab):
+    """Replay an already completed fixture without copying a server database or account."""
+    import hashlib,json,sqlite3,uuid
+    old=args.cache/args.completed
+    if not re.fullmatch(r"qd-[a-z_0-9]+",args.completed) or old.resolve().parent!=args.cache or old.is_symlink():
+        raise ValueError("lab only")
+    key=str(uuid.UUID(bytes=hashlib.md5(b"OfflinePlayer:QdCity").digest(),version=3))
+    path=(old/"plugins/QidengGuild/guild.sqlite").resolve(strict=True)
+    if not path.is_relative_to(old.resolve()):raise ValueError("lab only")
+    with sqlite3.connect(path.as_uri()+"?mode=ro",uri=True) as data:
+        row=data.execute("select data from guild_v1 where actor=?",(key,)).fetchone()
+        story=json.loads(row[0])["serialStory"]
+        assert story["chapter"]==8 and len(story["pages"])==35
+        lights=json.loads(data.execute("select data from guild_v1 where actor='town'").fetchone()[0])["lamps"]
+        assert all(lights.get("chapter"+str(i))==1 for i in range(1,8))
+    data.close()
+    target=lab.home/"plugins/QidengGuild/guild.sqlite"
+    if target.exists() or not lab.home.name.startswith("qd-") or lab.home.resolve().parent!=args.cache:
+        raise ValueError("new lab only")
+    target.touch(exist_ok=False)
+    with sqlite3.connect(target) as db:
+        db.execute("create table guild_v1(actor text primary key,data text not null)")
+        db.execute("insert into guild_v1 values(?,?)",(key,json.dumps({"serialStory":story})))
+        db.execute("insert into guild_v1 values(?,?)",("town",json.dumps({"lamps":lights})))
+    db.close()
+
+
 def trial():
     parser=argparse.ArgumentParser()
     parser.add_argument('--client-home',type=Path,required=True)
     parser.add_argument('--cache',type=Path,required=True)
     parser.add_argument('--accept-eula',required=True,action='store_true')
+    parser.add_argument('--completed',help='isolated successful homecoming test name to replay archive')
     args=parser.parse_args()
     args.cache=args.cache.resolve()
     tmp=g.prep(args.client_home,args.cache)
     lab,udp=prepare(args)
+    if args.completed:gallery(args,lab)
     def log():return (tmp/'client-lab.log').read_text('utf-8',errors='replace')
     def wait(match,delay=14):
         limit=time.monotonic()+delay
@@ -30,6 +59,8 @@ def trial():
             time.sleep(.25)
         raise TimeoutError(match)
     titles={
+        **{"shot-scroll"+str(i):"证词" for i in range(1,8)},
+        "shot-journey":"七盏归灯","shot-duty":"今日轮值","shot-contents":"章节目录",
         "shot-hall":"冒险者公会","shot-bare":"冒险者公会","shot-offers":"公会交易板",
         "shot-notes":"街坊来信","shot-north":"试炼塔","shot-voice":"冒险者公会",
     }
@@ -85,6 +116,20 @@ def trial():
                     scene(action)
                     scene("shot-"+shot)
                     scene("exit")
+                scene("guild-daily")
+                scene("shot-duty")
+                scene("exit")
+                scene("guild-west")
+                scene("guild-serial")
+                scene("shot-journey")
+                if args.completed:
+                    scene("guild-archive")
+                    for i in range(1,8):
+                        scene("guild-index")
+                        if i==1:scene("shot-contents")
+                        scene("book"+str(i))
+                        scene("shot-scroll"+str(i))
+                scene("exit")
                 stand("-39.5 91 -64.5 180 10")
                 scene("shot-gamekeeper")
                 scene("guild-trial")
@@ -96,6 +141,15 @@ def trial():
                 scene("shot-gameboard")
                 stand("-51.5 75 -12.5 180 -20")
                 scene("shot-gamesteps")
+                stand("-50.65 75 -19.4 -156 -15")
+                scene("shot-gamearch")
+                yard.require_count(lab,"@e[tag=qd_serial_light]",7)
+                if args.completed:
+                    lab.send("execute as @e[tag=qd_serial_light] run data get entity @s block_state")
+                    for _ in range(7):
+                        state=lab.wait("has the following entity data",12)
+                        assert "minecraft:lantern" in state and "soul_lantern" not in state,state
+                    output("PASS seven actual warm lamps")
                 lab.send("gamemode spectator QdCity")
                 lab.wait("Spectator")
                 stand("-24 109 -1.5 157 32")

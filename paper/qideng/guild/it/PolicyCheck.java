@@ -11,6 +11,7 @@ import static city.qideng.guild.TrialRewardPolicy.*;
 public final class PolicyCheck {
     public static void main(String[] args) throws Exception {
         council();
+        witnesses();
         var coverage=new SurveyMovement();
         assert coverage.sample("A",true,1.25,1200).distance()==1.25;
         assert coverage.sample("A",false,1.25,1200).distance()==.75;
@@ -92,6 +93,38 @@ public final class PolicyCheck {
     static void refused(Runnable r) {
         try { r.run(); throw new AssertionError("invalid handover accepted"); }
         catch(Refused expected) { /* personal or global limit */ }
+    }
+    static void witnesses() throws Exception {
+        var locations=new ArrayList<Serial.Echo>();
+        for(String line:read("echoes.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
+            var f=line.split("\\|");
+            locations.add(new Serial.Echo(f[0],f[1],f[2],f[3],f[4],f[5]));
+        }
+        assert locations.size()==15 && Arrays.stream(Serial.LENGTH).sum()==35;
+        Set<String> sites=new HashSet<>(),dry=new HashSet<>(),rain=new HashSet<>();
+        for(var project:PATH) for(int first:new int[]{1,2}) for(int cup:new int[]{1,2}) for(boolean wet:new boolean[]{false,true}) {
+            var u=new Page(); var c=new Town();
+            c.situation=project; c.wet=wet; c.season=11; c.pressure="void_citadel";
+            u.serialStory.first=first;
+            var a=Serial.assign(u,c,locations);
+            assert Serial.assign(u,c,locations).equals(a);
+            (wet?rain:dry).add(a.site());
+            u.serialStory.visits.add(a);
+            u.serialStory.cup=cup;
+            var b=Serial.assign(u,c,locations);
+            assert !a.site().equals(b.site()) && b.issue()==11 && b.cause().equals(project);
+            c.season++; c.situation="lantern"; c.incidents.put(a.site(),400);
+            assert u.serialStory.visit().equals(a);
+        }
+        assert dry.size()>=5 && !dry.equals(rain):"dry="+dry+" rainy="+rain;
+        for(var target:locations) {
+            var c=new Town();
+            var u=new Page(); c.situation="lantern"; u.serialStory.first=1;
+            for(var item:locations) if(!item.id().equals(target.id())) c.incidents.put(item.id(),20);
+            sites.add(Serial.assign(u,c,locations).site());
+        }
+        assert sites.size()==15;
+        System.out.println("PASS 56 civic/weather/fork pairs, distinct destinations, stable pinned map, 15 reachable witnesses, 35 beats. Dry="+dry.size()+" wet="+rain.size());
     }
     static void council() throws Exception {
         var raw=new ArrayList<Craft>();

@@ -64,7 +64,7 @@ final class Desk {
         }
         Panel panorama(int index) {
             if(!g.society.guildArt(viewer)) return this;
-            int start=0xe600+3*index;
+            int start=0xe600+3*index+(index<2?0:1);
             String header=Character.toString(start)+"\ue606"+Character.toString(start+1)+"\ue606"+Character.toString(start+2);
             // Native 9px baselines reserve the full 96px banner. Controls stay in Paper's focus order.
             var strip=Component.empty().append(Component.text(header)
@@ -120,6 +120,7 @@ final class Desk {
             else if(g.playing(p)) b.key("指向公会","先去西街，厅内可搭乘驿车。",GOLDEN,q->g.guide(q,"alia"));
             else b.line("公会在主世界，回城后再搭驿车。",MUTED);
         }
+        g.lanterns.home(b,u);
         b.key("行旅手册",q->q.performCommand("qidengcommons:menu"));
         b.open("冒险者公会  ·  千灯纪");
     }
@@ -154,6 +155,7 @@ final class Desk {
             if(r.phase==Runs.Phase.MUSTER) b.key("确认出发",q->g.runs.launch(q,r));
             if(r.phase==Runs.Phase.PASSAGE || r.phase==Runs.Phase.REST) b.key("继续前行",q->g.runs.advance(q,r));
         }
+        if(r.phase==Runs.Phase.REST) g.lanterns.invite(b,data(p),"qiyue");
         b.key("个人箱",q->pocket(q,0)).key("队伍近况",this::trial);
         b.key("离开本次",null,ROSE,q->{
             var ask=new Panel(q);
@@ -176,6 +178,7 @@ final class Desk {
             b.line(s.tower()?"祁岳    前六层走完可从驿站接续。十层、十五层有首领。":
                 "首捷秘宝  ·  "+s.relic()+"    "+s.rooms().getFirst().tip(),IVORY);
         }
+        if(at) g.lanterns.gate(b,data(p),s.id());
         if(r!=null) b.line(r.title()+"  "+r.status(),TEAL);
         if(!at) {
             b.key("乘驿车前往",q->g.car(q,s));
@@ -194,7 +197,10 @@ final class Desk {
             b.key("独自出发",null,TEAL,q->g.runs.create(q,s,diff,start,false));
             b.key("发起组队",q->{ g.runs.create(q,s,diff,start,true); trial(q); });
         }
-        if(s.tower()) { g.arcs.buttons(b,p,"qiyue"); b.key("祁岳的研修簿",g.jobs.skills::page); }
+        if(s.tower()) { g.lanterns.invite(b,data(p),"qiyue"); g.arcs.buttons(b,p,"qiyue"); b.key("祁岳的研修簿",g.jobs.skills::page); }
+        var story=data(p).serialStory;
+        if(!at && !story.done() && g.lanterns.book.beat(story).kind()==Serial.Kind.GATE && story.visit().site().equals(s.id()))
+            b.key("归灯 · 查看旧图",g.lanterns::open);
         b.key("远征图册",q->index(q,g.routes.sites().indexOf(s)/8)).back().open("集合  /  "+s.shortName());
     }
     void pocket(Player p,int index) {

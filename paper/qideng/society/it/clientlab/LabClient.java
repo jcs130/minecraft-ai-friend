@@ -129,6 +129,12 @@ public final class LabClient implements ClientModInitializer {
                 case "guild-trial" -> c.getConnection().sendCommand("mycli guild trial");
                 case "guild-board" -> c.getConnection().sendCommand("mycli guild board");
                 case "guild-notes" -> c.getConnection().sendCommand("mycli guild quests");
+                case "guild-serial" -> focus(screen,"七盏归灯");
+                case "guild-archive" -> focus(screen,"回看证词");
+                case "guild-index" -> focus(screen,"章节目录");
+                case "guild-daily" -> c.getConnection().sendChat("阿莉娅，今天谁轮值？");
+                case "book1","book2","book3","book4","book5","book6","book7" ->
+                    focus(screen,"第 "+task.charAt(4)+" 章");
                 case "guild-letters" -> c.getConnection().sendChat("阿莉娅，今天有什么委托？");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
                 case "handbook","return-book","letter-book" -> c.getConnection().sendCommand("menu");
@@ -241,7 +247,7 @@ public final class LabClient implements ClientModInitializer {
                 }
                 case "go" -> c.getConnection().sendCommand("workshop go");
                 default -> {
-                    if(!task.matches("shot-[a-z]{2,16}"))throw new IllegalArgumentException();
+                    if(!task.matches("shot-(?:[a-z]{2,16}|scroll[1-7])"))throw new IllegalArgumentException();
                     if(task.matches("shot-(book|island|skill|quest|guild|islandquest|home|route|channel|plain|whisper|journal|more|guide|friends|contact|letter|local)")) {
                         String expected="MultiButtonDialogScreen";
                         if(screen==null || !screen.getClass().getSimpleName().equals(expected))

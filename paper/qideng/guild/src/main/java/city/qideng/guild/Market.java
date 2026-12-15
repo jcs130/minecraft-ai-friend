@@ -179,6 +179,7 @@ final class Market implements Listener {
         p.sendMessage(net.kyori.adventure.text.Component.text("成交 · "+label(o)+" · 物资已存入个人箱。",TEAL));
         if(g.db.page(id).grade>rank) p.sendMessage("阿莉娅为你换上了"+Charter.grade(g.db.page(id).grade)+"会章。");
         g.changed(p);
+        g.lanterns.changed(p);
         var b=g.desk.new Panel(p);
         String outcome=sale(o)?g.vault.label(o.kind())+" ×"+o.count():o.coins()+" 绿宝石  ·  声望 +"+o.fame();
         String prize=sale(o)?o.kind():"EMERALD";
@@ -227,6 +228,9 @@ final class Market implements Listener {
         b.line("牵头 "+who(project.lead())+"  ·  接应 "+who(project.second())+"   ·  "+
             "前哨关切 "+g.routes.find(c.pressure).shortName(),TEAL);
         b.line("本期交货 "+c.deliveries+"    售出 "+c.sales+"    远征 "+c.cleared+"    归档 "+c.journeys,MUTED);
+        if(!c.lamps.isEmpty()) b.line("归灯手记   低檐 "+c.lamps.getOrDefault("lantern",0)+
+            "   末班船 "+c.lamps.getOrDefault("convoy",0)+"   已点亮 "+
+            c.lamps.keySet().stream().filter(k->k.startsWith("chapter")).count()+" / 7",GOLDEN);
         if(!c.choice.isEmpty()) b.line("明晨优先 · "+title(c.choice),GOLDEN);
         for(String news:c.news.stream().limit(3).toList()) b.line("· "+news,IVORY);
         b.key("找"+who(project.lead()),q->g.reception.open(q,project.lead()))
