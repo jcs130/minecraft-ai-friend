@@ -94,7 +94,15 @@ if(process.argv[2]==='--fixture'){
     assert.equal(receipt.replayed,true);
     assert.deepEqual(receipt.evidence,changed.evidence);
     console.log('PASS official World actual move, pre-abort, stale view and original ID');
+    const craft=await invoke('observe');
+    assert(craft.facts.craftOptions.some((c:Row)=>c.itemId==='minecraft:oak_planks'));
+    const produced=await invoke('craft',{observationId:craft.observationId,revision:craft.facts.menuRevision,
+      itemId:'minecraft:oak_planks'});
+    assert.equal(produced.evidence.crafted,4);
+    assert.equal(produced.evidence.event.type,'craft');
     const current=await invoke('observe');
+    assert.equal(current.facts.inventory.find((i:Row)=>i.itemId==='minecraft:oak_planks').count,4);
+    console.log('PASS official World craft, actual ingredients and output');
     console.log('TRAVEL');
     // No stdin reuse; the fixture uses an isolated barrier file, never a timestamp guess.
     const { readFile }=await import('node:fs/promises');

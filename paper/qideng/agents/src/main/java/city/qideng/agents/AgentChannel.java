@@ -12,6 +12,8 @@ import org.bukkit.event.*;
 import org.bukkit.event.block.*;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.player.*;
+import org.bukkit.event.inventory.*;
+import io.papermc.paper.event.player.PlayerTradeEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.plugin.messaging.PluginMessageListener;
@@ -27,7 +29,7 @@ final class AgentChannel implements PluginMessageListener, Listener {
     private record Conversation(UUID entity,long generation,String requestId,String topic,long expires){}
     private static final class Watch {
         Conversation waiting;
-        long seq,bucket;
+        long seq,bucket,revision;
         int reads;
         UUID world;
         long generation;
@@ -65,6 +67,7 @@ final class AgentChannel implements PluginMessageListener, Listener {
         if(!world.getUID().equals(view.world)||view.generation!=seat.generation()){
             view.events.clear();
             view.waiting=null;
+            view.revision++;
             view.world=world.getUID();
             view.generation=seat.generation();
         }
@@ -78,7 +81,7 @@ final class AgentChannel implements PluginMessageListener, Listener {
         if(op.equals("read")) {
             boolean detail=q.has("detail")&&q.get("detail").isJsonPrimitive()&&q.get("detail").getAsBoolean();
             view.events.removeIf(r->now-(long)r.get("occurredAt")>30000);
-            var facts=Scene.observe(p,residents,detail);
+            var facts=Scene.observe(p,residents,detail,role,view.revision);
             if(partners!=null)facts.put("companion",partners.view(p));
             row.put("facts",facts);
             row.put("events",List.copyOf(view.events));
@@ -90,6 +93,11 @@ final class AgentChannel implements PluginMessageListener, Listener {
             if(row.get("facts") instanceof Map<?,?> scene){
                 scene.remove("entities");
                 row.put("sceneIncomplete",true);
+                raw=Seats.JSON.toJson(row).getBytes(StandardCharsets.UTF_8);
+            }
+            while(raw.length>30000&&row.get("events") instanceof List<?> ev&&ev.size()>1){
+                row.put("events",ev.subList(1,ev.size()));
+                row.put("eventHistoryPartial",true);
                 raw=Seats.JSON.toJson(row).getBytes(StandardCharsets.UTF_8);
             }
             if(raw.length>30000){
@@ -117,6 +125,38 @@ final class AgentChannel implements PluginMessageListener, Listener {
         while(view.events.size()>=16)view.events.removeFirst();
         view.events.addLast(row);
     }
+    @EventHandler(priority=EventPriority.MONITOR)
+    public void opening(InventoryOpenEvent e){
+        if(!(e.getPlayer() instanceof Player p))return;
+        var w=watches.get(p.getUniqueId());
+        if(w==null)return;
+        if(!e.isCancelled())w.revision++;
+        record(p,"menu_open",e.isCancelled(),Map.of("menu",e.getView().getType().name(),"revision",w.revision));
+    }
+    @EventHandler(priority=EventPriority.MONITOR)
+    public void closing(InventoryCloseEvent e){
+        if(!(e.getPlayer() instanceof Player p))return;
+        var w=watches.get(p.getUniqueId());
+        if(w==null)return;
+        record(p,"menu_close",false,Map.of("menu",e.getView().getType().name(),"revision",w.revision++));
+    }
+    @EventHandler(priority=EventPriority.MONITOR)
+    public void click(InventoryClickEvent e){
+        if(!(e.getWhoClicked() instanceof Player p))return;
+        var w=watches.get(p.getUniqueId());
+        if(w==null)return;
+        record(p,e instanceof CraftItemEvent?"craft":"click",e.isCancelled(),
+            Map.of("menu",e.getView().getType().name(),"revision",w.revision,"slot",e.getRawSlot(),
+                   "button",e.getClick().name(),"action",e.getAction().name()));
+    }
+    @EventHandler(priority=EventPriority.MONITOR)
+    public void purchase(PlayerTradeEvent e){
+        var w=watches.get(e.getPlayer().getUniqueId());
+        if(w==null)return;
+        record(e.getPlayer(),"trade",e.isCancelled(),Map.of("uuid",e.getVillager().getUniqueId(),
+                "revision",w.revision,"item",Scene.stack(e.getTrade().getResult(),2)));
+    }
+
     @EventHandler public void quit(PlayerQuitEvent e){watches.remove(e.getPlayer().getUniqueId());}
     private void changed(Player player){
         // Sequence numbers order the connection. Clear stale spatial facts but

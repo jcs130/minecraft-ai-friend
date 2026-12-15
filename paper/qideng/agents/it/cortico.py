@@ -41,6 +41,7 @@ def run(lab,seat):
                 lab.send("time set day")
                 lab.send("tp QdCity 8.5 -60 8.5")
                 lab.wait("Teleported QdCity")
+                lab.send("give QdCity oak_log 1")
                 time.sleep(.8)
                 child.stdin.write("walk\n")
                 child.stdin.flush()

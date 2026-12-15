@@ -17,10 +17,10 @@ from host.actions import Actions
 import uuid
 
 
-def prepare_run(args):
+def prepare_run(args,storage=(),extras=()):
     roles = [BASE/mod/"build"/("qideng-"+mod+".jar") for mod in ("residents","growth","agents")]
     jars=artifacts(args.cache)
-    lab=Lab(args,extra=roles)
+    lab=Lab(args,extra=roles+list(extras))
     prepare(lab)
     wl=lab.home/"whitelist.json"
     provision(lab.home,jars)
@@ -31,7 +31,9 @@ def prepare_run(args):
     folder=lab.home/"plugins/QidengAgents"
     folder.mkdir()
     body=str(Client(0,"QdCity").uuid)
-    (folder/"config.yml").write_text("realm: test-city\nhosted:\n  kirito_test:\n    account: QdCity\n    uuid: "+body+"\npartners: true\n","ascii")
+    import json
+    stores=json.dumps(list(storage))
+    (folder/"config.yml").write_text("realm: test-city\nhosted:\n  kirito_test:\n    account: QdCity\n    uuid: "+body+"\n    storage: "+stores+"\npartners: true\n","ascii")
     return lab,(folder/"host","test-city","kirito_test","QdCity",body)
 
 

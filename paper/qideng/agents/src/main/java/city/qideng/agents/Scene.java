@@ -52,6 +52,16 @@ final class Scene {
         item.put("count",stack.getAmount());
         item.put("edible",stack.getType().isEdible());
         item.put("block",stack.getType().isBlock());
+        item.put("max",stack.getMaxStackSize());
+        boolean plain=!stack.hasItemMeta()&&stack.isSimilar(ItemStack.of(stack.getType()));
+        item.put("plain",plain);
+        if(!plain){
+            // Opaque equality witness for the merchant output. Never serialize lore, books or PDC to the wire.
+            try{
+                byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(stack.asOne().serializeAsBytes());
+                item.put("variant",HexFormat.of().formatHex(digest,0,16));
+            }catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
+        }
         return item;
     }
     static List<Map<String,Object>> contents(Inventory inv){
@@ -62,7 +72,7 @@ final class Scene {
         }
         return rows;
     }
-    static Map<String,Object> observe(Player p, Residents residents, boolean terrain) {
+    static Map<String,Object> observe(Player p, Residents residents, boolean terrain, Seats.Role role,long revision) {
         var row=new LinkedHashMap<String,Object>();
         Location l=p.getLocation();
         row.put("position",xyz(l));
@@ -76,6 +86,8 @@ final class Scene {
         row.put("inventory",contents(p.getInventory()));
         var view=p.getOpenInventory();
         row.put("menu",view.getType().name());
+        row.put("menuRevision",revision);
+        row.put("pane",MenuFacts.read(p,role,revision));
         if(view.getType()==org.bukkit.event.inventory.InventoryType.CRAFTING){
             row.put("crafting",contents(view.getTopInventory()));
         }
@@ -107,11 +119,11 @@ final class Scene {
             }
             row.put("entities",entities);
             row.put("walkCells",ground(p,l,obstacles));
-            row.put("focus",focus(p));
+            row.put("focus",focus(p,role));
         }
         return row;
     }
-    private static Map<String,Object> focus(Player p){
+    private static Map<String,Object> focus(Player p,Seats.Role role){
         var eye=p.getEyeLocation();
         if(!withinLoaded(eye,eye.clone().add(eye.getDirection().multiply(5))))return Map.of();
         var h=p.rayTraceBlocks(4.5,FluidCollisionMode.NEVER);
@@ -122,7 +134,7 @@ final class Scene {
         Block next=b.getRelative(face);
         return Map.of("at",cell(b),"face",h.getHitBlockFace().name(),"hit",List.of(h.getHitPosition().getX(),
                 h.getHitPosition().getY(),h.getHitPosition().getZ()),"block",b.getType().getKey().toString(),
-                "breakSpeed",b.getBreakSpeed(p),"next",cell(next),"nextEmpty",next.isEmpty());
+                "storeAllowed",MenuFacts.permittedStore(role,b),"breakSpeed",b.getBreakSpeed(p),"next",cell(next),"nextEmpty",next.isEmpty());
     }
     private static List<List<Integer>> ground(Player p,Location center,List<BoundingBox> obstructions){
         List<List<Integer>> cells=new ArrayList<>();

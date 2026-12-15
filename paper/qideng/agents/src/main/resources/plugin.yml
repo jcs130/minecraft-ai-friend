@@ -1,6 +1,6 @@
 name: QidengAgents
 main: city.qideng.agents.Agents
-version: '0.1.0'
+version: '0.1.1'
 api-version: '26.3'
 depend: [QidengResidents, QidengGrowth]
 softdepend: [QidengAccess, QidengVoice]

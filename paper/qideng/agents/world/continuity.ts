@@ -90,7 +90,7 @@ export class Continuity {
       }
     }
     const physical=r.status==='completed' && (Number(e.consumed)>0 || Number(e.produced)>0
-      || Number(e.transferred)>0 || (r.action==='respawn' && Number(e.health)>0)
+      || Number(e.transferred)>0 || Number(e.crafted)>0 || Number(e.received)>0 || (r.action==='respawn' && Number(e.health)>0)
       || record(e.event) && e.event.cancelled===false && ['break','hit','resident_reply'].includes(String(e.event.type)));
     if(physical && r.action!=='talk')this.core.admitted([{skill:r.action}]);
     if(physical||r.status!=='completed'||['move','follow'].includes(r.action))

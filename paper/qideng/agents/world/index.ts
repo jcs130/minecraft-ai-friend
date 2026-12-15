@@ -183,7 +183,7 @@ class PlayerWorld implements World {
       submitted=true;
       const r=await seat.submit(view.row,id,verb,action.target,action.args,ctx.signal);
       const feedback=core.result(r);
-      if(r.status==='completed'&&!r.replayed&&['move','follow','place','mine','eat','respawn'].includes(verb)
+      if(r.status==='completed'&&!r.replayed&&['move','follow','place','mine','eat','respawn','craft','transfer','trade'].includes(verb)
            &&(Number(r.evidence.steps)>0||!['move','follow'].includes(verb)))this.notice=false;
       if(verb==='talk'&&r.status==='completed'){
         const spoken=await seat.sample().catch(()=>undefined);
@@ -194,6 +194,10 @@ class PlayerWorld implements World {
           await this.external(spoken);
           return output(r,feedback,{externalSpeechEvent:true});
         }
+      }
+      if(verb==='greet' && r.status==='completed'&&!r.replayed && r.evidence.heard===true){
+        const heard=await seat.sample().catch(()=>undefined);
+        if(heard)await this.external(heard);
       }
       return output(r,feedback);
     }catch{

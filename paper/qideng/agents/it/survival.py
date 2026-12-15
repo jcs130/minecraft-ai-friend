@@ -4,8 +4,8 @@ import uuid
 from replay import (prepare_run, options, LocalPlayer, register, Controller, Actions, operation, assert_clean)
 
 
-def run_fixture(test):
-    lab,seat=prepare_run(options())
+def run_fixture(test,*,storage=(),extras=()):
+    lab,seat=prepare_run(options(),storage,extras)
     try:
         with lab.run():
             wire=LocalPlayer(*seat)

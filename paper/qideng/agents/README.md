@@ -24,6 +24,9 @@ python -B agents/it/process_player.py --accept-eula --cache .lab
 python -B agents/it/partner.py --accept-eula --cache .lab
 python -B agents/it/lifecycle.py --accept-eula --cache .lab
 python -B agents/it/survival.py --accept-eula --cache .lab
+python -B agents/verify_recipes.py --cache .lab
+python -B agents/it/economy.py --accept-eula --cache .lab
+python -B agents/it/frontier_trade.py --accept-eula --cache .lab
 ```
 
 语音单独运行 `python -B agents/it/voice_partner.py --accept-eula --cache .lab`。按原项目 [本机语音](../cloud/speech/README.md) 准备六个本机角色并设置环境变量 `QIDENG_LOCAL_SPEECH` 指向本机运行目录。用受控测试客户端接收 SVC 再离线识别，未授权的录音入口保持关闭。所有测试都须保留 Python 断言，勿用 -O。首次下载依赖和世界解包需要额外时间。生产不装 `it/` 的任何文件。
@@ -49,7 +52,10 @@ hosted:
   test_traveler:
     account: TestTraveler
     uuid: "<由本服验证的该测试角色 UUID>"
+    storage: []
 ```
+
+只有本服明确分配给该角色的实体单箱或木桶才可列入 storage，条目格式例如 "minecraft:overworld@10,67,20"。默认不登记任何箱子。这个许可仅供托管动作检查，不能绕过本服的开箱、容器或领地权限。个人末影箱按玩家原有权限使用。不接受双箱、动态菜单或其他角色私有背包。原生存档和经营者的资产不随卸载插件删除。
 
 服务端检查登录名及 OfflinePlayer UUID、当前开机标识、短时预约和实际本机源端口。只有绑定的普通生存玩家通过 Session.ready、非 OP 且有 `qideng.agents.local` 才可读。专用名额只接受已预约的本机登录。外部进程不提供注册、改密、OP、RCON、坐标传送、任意命令或发包接口。
 

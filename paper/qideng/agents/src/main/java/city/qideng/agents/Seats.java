@@ -23,7 +23,7 @@ import org.bukkit.plugin.java.JavaPlugin;
  */
 final class Seats implements Listener, AutoCloseable {
     static final Gson JSON = new Gson();
-    record Role(String id,String account,UUID body) {}
+    record Role(String id,String account,UUID body,Set<String> storage) {}
     record Offer(Role role,UUID id,int port,long created,long expires) {}
     record Taken(Offer offer,long generation,UUID lease) {}
     private final Map<String,Role> roles = new HashMap<>();
@@ -55,7 +55,11 @@ final class Seats implements Listener, AutoCloseable {
             var uuid=UUID.fromString(roster.getString(id+".uuid",""));
             var actual=UUID.nameUUIDFromBytes(("OfflinePlayer:"+account).getBytes(StandardCharsets.UTF_8));
             if(!key(id)||!account.matches("[A-Za-z0-9_]{1,16}")||!actual.equals(uuid)) throw new IllegalArgumentException("Check hosted account binding "+id);
-            var r=new Role(id,account,uuid);
+            Set<String> storage=Set.copyOf(roster.getStringList(id+".storage"));
+            if(storage.size()>32||storage.stream().anyMatch(k->!k.matches(
+                    "[a-z0-9_.-]{1,32}:[a-z0-9_/.-]{1,96}@-?[0-9]{1,8},-?[0-9]{1,4},-?[0-9]{1,8}")))
+                throw new IllegalArgumentException("Invalid storage binding "+id);
+            var r=new Role(id,account,uuid,storage);
             if(roles.put(id,r)!=null||accounts.put(account.toLowerCase(Locale.ROOT),r)!=null||ids.put(uuid,r)!=null)
                 throw new IllegalArgumentException("Duplicate hosted role binding");
             if(Bukkit.getPlayer(uuid)!=null)throw new IllegalStateException("Managed character already online");

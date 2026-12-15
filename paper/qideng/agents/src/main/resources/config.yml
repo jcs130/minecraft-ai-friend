@@ -5,5 +5,6 @@ hosted: {}
 #   example:
 #     account: SampleOnly
 #     uuid: 00000000-0000-4000-8000-000000000001
+#     storage: ["minecraft:overworld@10,67,20"] # Explicitly designated single chest or barrel only.
 # Public residents remain under QidengResidents. Only personal roles are created here.
 partners: true

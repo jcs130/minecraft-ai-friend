@@ -104,7 +104,7 @@ def compact_event(e):
 
 class Actions:
     actions=("observe","inventory","move","follow","look","equip","place","mine","eat",
-             "interact","attack","talk","stop","respawn")
+             "interact","attack","talk","stop","respawn","hotbar","open","close","transfer","craft","trade","greet")
 
     def __init__(self,wire):
         self.wire=wire
@@ -117,6 +117,8 @@ class Actions:
         row=self.wire.read(detail)
         if self.correct!=self.wire.corrections:
             fail("resample_after_teleport")
+        from .screens import options
+        options(row["facts"])
         return row
 
     def _check(self,t):
@@ -163,7 +165,10 @@ class Actions:
             fail("not_alive")
         if f.get("cursor"):
             fail("clear_cursor_first")
-        if f["menu"]!="CRAFTING" or self.wire.window:
+        if action in {"open","close","hotbar","transfer","craft","trade"}:
+            from .screens import Screen
+            return Screen(self,t,row).run()
+        if f["menu"]!="CRAFTING" or self.wire.window or f.get("crafting"):
             fail("menu_open")
         if action=="move":
             schema(target,"at")
@@ -186,7 +191,7 @@ class Actions:
             if type(slot) is not int or not 0<=slot<=8:
                 fail("hotbar_slot_required")
             before=stack(f["inventory"],slot)
-            if not before or before["itemId"]!=check_item(args["itemId"]):
+            if (before["itemId"] if before else "minecraft:air")!=check_item(args["itemId"]):
                 fail("slot_changed")
             self._send(t,0x36,struct.pack(">h",slot))
             for _ in range(4):
@@ -198,7 +203,7 @@ class Actions:
             return self.block(t,row,action,target,args)
         if action=="eat":
             return self.eat(t,row,target,args)
-        if action in ("attack","interact","talk"):
+        if action in ("attack","interact","talk","greet"):
             return self.entity(t,row,action,target,args)
         fail("unsupported_action")
 
@@ -311,7 +316,7 @@ class Actions:
         safe=re.fullmatch(r"minecraft:(?:dirt|grass_block|cobblestone|stone|stone_bricks|sandstone|"
                           r"bricks|netherrack|end_stone|sand|gravel|andesite|diorite|granite|clay|"
                           r"(?:[a-z]+_)*(?:log|planks|wool|terracotta|ore|leaves))",item)
-        if not safe:
+        if not safe and not (act=="place" and item in ("minecraft:crafting_table","minecraft:barrel","minecraft:chest","minecraft:furnace")):
             fail("unsupported_block")
         if act=="place":
             if aim["face"]!="UP" or not aim["nextEmpty"] or cell(aim["next"])!=pos or held(facts)!=before:
@@ -398,7 +403,7 @@ class Actions:
         dist=math.dist(seen["position"],f["position"])
         if act=="talk":
             key=seen.get("characterId","")
-            if (not re.fullmatch(r"[a-z0-9_-]{2,40}",key) or type(target["generation"]) is not int or
+            if (not re.fullmatch(r"[a-z0-9_-]{2,48}",key) or type(target["generation"]) is not int or
                     target["generation"]!=seen.get("bodyGeneration")):
                 fail("not_current_resident")
             if dist>(4 if key.startswith("shop-") else 8):
@@ -422,7 +427,7 @@ class Actions:
             fail("out_of_reach")
         if act=="attack" and not seen["hostile"]:
             fail("not_hostile")
-        if act=="interact" and seen["type"]!="minecraft:villager":
+        if act in ("greet","interact") and seen["type"]!="minecraft:villager":
             fail("not_a_merchant")
         point=seen["position"][:]
         point[1]+=seen["eyeHeight"]*.75
@@ -432,6 +437,28 @@ class Actions:
                 math.dist(aimed["facts"]["position"],now["position"])>2.95):
             fail("entity_moved")
         eid=vi(now["entityId"])
+        if act=="greet":
+            if held(aimed["facts"]) or stack(aimed["facts"]["inventory"],40):
+                fail("empty_hand_required")
+            # Native sneak + right-click discovers a previously unregistered shopkeeper.
+            # Don't assert which topic the resident chose, or attach a request ID to unrelated speech.
+            try:
+                self._send(t,0x2b,b"\x20")
+                time.sleep(.07)
+                self._send(t,0x1a,eid+b"\x00\x00\x01")
+            finally:
+                if not self.wire.stop.is_set():
+                    self.wire._packet(0x2b,b"\x00")
+            for _ in range(40):
+                latest=self._read(t)
+                speaker=find_entity(latest["facts"],uid)
+                if not speaker or speaker["entityId"]!=seen["entityId"] or self.wire.window:
+                    break
+                ev=event_since(latest,aimed["sequence"],"resident_reply",uuid=uid,
+                    characterId=speaker.get("characterId"),bodyGeneration=speaker.get("bodyGeneration"))
+                if ev and not ev.get("cancelled") and not ev.get("operationId") and speaker.get("bodyGeneration",0)>0:
+                    return mark(latest,event=compact_event(ev),heard=True)
+            raise Outcome("failed","no_greeting_heard")
         if act=="attack":
             if not now["hostile"]:
                 fail("not_hostile")
