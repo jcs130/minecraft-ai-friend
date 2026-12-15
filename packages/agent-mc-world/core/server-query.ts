@@ -12,6 +12,11 @@ export type ServerQueryDefinition = {
   command(arguments_: readonly string[]): string | null;
   /** Opt-in bounded multi-message replies. Partial rows never settle a query. */
   maxReplyParts?: number;
+  /** Optional deterministic view of a successful reply. Receives a detached
+   * copy once, before any text pagination. The archive and SDK data stay native;
+   * routing, outcome, truncation and proof fields are never taken from this view. */
+  presentReply?(reply: Readonly<NonNullable<ServerQueryReceipt['reply']>>):
+    { text: string; data?: unknown } | undefined;
   matchReply(text: string, args: readonly string[], username: string, parts?: readonly unknown[]):
     { data?: unknown; ok?: boolean; partial?: boolean } | null;
 };
@@ -180,6 +185,7 @@ export function structuredServerReply(component: unknown, rendered: string): str
 
 type Record_ = {
   receipt: ServerQueryReceipt;
+  presentation?: string;
   definition: ServerQueryDefinition;
   key: string;
   endedAtMs?: number;
@@ -198,8 +204,25 @@ const receiptRead = (requestId: unknown, tool = SERVER_QUERY_RECEIPT_TOOL.name, 
 const isReceiptRead = (keys: string[]) => keys.includes('requestId') && keys.every(key => key === 'requestId' || key === 'offset');
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
+/** Freeze the model view once for all readers of this request. The callback
+ * has no reference to the archive and cannot replace the receipt envelope. */
+function presentation(record: Record_): string | undefined {
+  const { receipt, definition } = record;
+  const reply = receipt.reply;
+  if (receipt.phase !== 'replied' || !definition.presentReply || !reply ||
+      reply.ok === false || reply.dataTruncated) return;
+  try {
+    const view = definition.presentReply(JSON.parse(JSON.stringify(reply)));
+    if (!view || typeof view.text !== 'string') return;
+    const projected = { ...reply, text: view.text };
+    if (reply.data !== undefined && view.data !== undefined) projected.data = view.data;
+    const json = JSON.stringify({ ...receipt, reply: projected });
+    if (Buffer.byteLength(json, 'utf8') <= MULTIPART_LIMIT) return json;
+  } catch { /* Invalid presentation must never strand a waiter or hide a server response. */ }
+}
+
 /** Page only the model's text. The SDK result and archived terminal retain the original data. */
-function receiptPageText(header: string, data: Record<string, unknown>, original: string, offset: number): string | null {
+function receiptPageText(header: string, data: Record<string, unknown>, original: string, offset: number, presented: boolean): string | null {
   const render = (value: Record<string, unknown>) => header + '\n' + JSON.stringify(value);
   const details = object(data.reply) ? data.reply : {};
   const native = object(details.data) ? details.data : {};
@@ -235,7 +258,8 @@ function receiptPageText(header: string, data: Record<string, unknown>, original
     return render({ requestId: data.requestId, query: data.query, phase: data.phase,
       outcomeUnknown: data.outcomeUnknown, requestNonce: false, goal_completed: false,
       receiptView: { unit: page.unit, offset, returned: page.returnedChars, total: page.totalChars, hasMore: page.hasMore,
-        note: 'Join the jsonChunk strings in offset order to recover the exact original JSON.' },
+        note: presented ? 'Join the jsonChunk strings in offset order to recover the complete display JSON.'
+          : 'Join the jsonChunk strings in offset order to recover the exact original JSON.' },
       jsonChunk: page.text,
       ...(page.nextOffset === null ? {} : { next_safe_read: receiptRead(data.requestId, undefined, page.nextOffset) }) });
   } catch (error) {
@@ -492,6 +516,7 @@ export class ServerQueryLane {
     record.parts = []; record.partBytes = 0;
     if (reason) record.receipt.reason = reason;
     if (this.pending === record) this.pending = undefined;
+    record.presentation = presentation(record);
     for(const settle of record.waiters??[])settle();
     record.waiters?.clear();
     try { this.onTerminal?.(this.outcome(record, {}, null)); } catch { /* A consumer's event sink cannot strand the query lane. */ }
@@ -510,12 +535,14 @@ export class ServerQueryLane {
       send_failed: 'The send operation failed; delivery and server result are unknown. No automatic retry was sent.',
     };
     const header = messages[record.receipt.phase];
-    let text = header + '\n' + JSON.stringify(data);
+    const json = record.presentation ?? archived;
+    const shown: ServerQueryReceipt = record.presentation === undefined ? original : JSON.parse(json);
+    let text = header + '\n' + JSON.stringify(shown === original ? data : { ...shown, ...extra });
     if (offset !== null) {
-      const pageable = header.length + 1 + archived.length > RECEIPT_TEXT_LIMIT &&
+      const pageable = header.length + 1 + json.length > RECEIPT_TEXT_LIMIT &&
         record.receipt.phase === 'replied' && record.receipt.reply?.ok !== false;
       if (pageable) {
-        const page = receiptPageText(header, original, archived, offset);
+        const page = receiptPageText(header, shown, json, offset, record.presentation !== undefined);
         if (page === null) return failure('Receipt offset is outside the original result. Read the same requestId without an offset or follow next_safe_read. No query was sent.');
         text = page;
       } else if (offset !== 0) {
