@@ -827,3 +827,22 @@ it('keeps a verified wait visible when an occupied slot and a closed notebook co
     expect(actionStateText(idle,s,8000)).toContain('换轮不恢复');
   }
 });
+
+it('keeps suspended goals distinct from an empty board and respects existing wait agreements',()=>{
+  const ready={at:1000,gates:[],pausedGoalsOnly:true as const};
+  const idle={observedAt:1000,waiting:[],running:null,hold:null};
+  const paused=actionStateText(idle,ready,2000)!;
+  expect(paused).toMatch(/均暂停.*约定.*短事/u);
+  expect(paused).not.toMatch(/resume|重开|邀约|协作条件|集合/u);
+  const gated=actionStateText(idle,{...ready,gates:[{tool:'memory:write',busy:true as const}]},2000)!;
+  expect(gated).toContain('mc_memory:write(busy)');
+  expect(gated).not.toContain('先推进当前目标');
+  for(const line of [
+    actionStateText(idle,{at:1000,gates:[]},2000),actionStateText(idle,ready,11000),
+    actionStateText(undefined,ready,2000),actionStateText({...idle,hold:'locked'},ready,2000),
+    actionStateText(idle,ready,2000,'mc',undefined,{observationPaused:true}),
+    actionStateText(idle,{...ready,windowId:2},2000),actionStateText(idle,{...ready,commandBusy:true},2000),
+    actionStateText(idle,{...ready,escaping:true},2000),actionStateText(idle,ready,2000,'mc',{stepCount:1}),
+    actionStateText(idle,{...ready,meal:{food:1,candidates:1,paused:0}},2000),
+  ]) expect(line??'').not.toContain('均暂停');
+});

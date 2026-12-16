@@ -2593,7 +2593,9 @@ export class MinecraftWorld implements World {
       slot, phase: adjustment.phase, expiresAt: need.expiresAt,
       ...(view.first && !view.first.recheckHold ? {other:view.first.slot} : {}),
     } : undefined;
-    return {...view, adjustment, collaboration, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    // Derived holds and stale evidence never imply an explicit pause.
+    const pausedGoalsOnly = goals.length>0 && goals.every(g=>g.status==='paused' && !g.recheckHold);
+    return {...view, adjustment, collaboration, pausedGoalsOnly, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -2782,6 +2784,7 @@ export class MinecraftWorld implements World {
     }) : undefined;
     const readiness = { ...this.actionReadiness(observedAt, queue?.running),
       ...(performanceActivity?.mode==='idle' && attention.collaboration ? {collaboration:attention.collaboration} : {}),
+      ...(performanceActivity?.mode==='idle' && attention.pausedGoalsOnly ? {pausedGoalsOnly:true as const} : {}),
       ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, attention, readiness.meal) : undefined;

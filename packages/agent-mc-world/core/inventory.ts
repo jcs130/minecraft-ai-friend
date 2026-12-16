@@ -159,12 +159,13 @@ export function noSuchItem(
   bot: Bot, item: string, pick?: string, candidates?: readonly ItemLike[],
 ): SkillBlocked {
   if (!inventoryReadConfirmed(bot)) {
-    return new SkillBlocked(`背包玩家槽还没完整同步，无法确认有没有${zhName(item)}`);
+    return new SkillBlocked(`背包玩家槽还没完整同步，无法确认有没有${zhName(item)}`, [], 'local', 'inventory-read-unconfirmed');
   }
+  const unmatched = (message:string) => new SkillBlocked(message, [], 'local', 'inventory-selector-unmatched');
   const same = candidates ?? bot.inventory.items().filter((i) => matchItemName(item, i.name, bot?.registry));
   if (pick && same.length > 0) {
     const targets = same.map((i) => pickTargetOf(i, bot.registry as never));
-    return new SkillBlocked(pickMissText('包里', item, pick, targets));
+    return unmatched(pickMissText('包里', item, pick, targets));
   }
   const stock = itemsInReach(bot);
   const hint = itemIdHint(bot, item, stock);
@@ -172,11 +173,11 @@ export function noSuchItem(
   if (isAnyBoatEntityName(item.replace(/^minecraft:/, ''))) {
     const boat = localBoatHint(bot);
     const other = [...new Set(stock.map(i => i.name).filter(isAnyBoatEntityName))].slice(0, 4);
-    return new SkillBlocked([missing, boat, other.length ? '随身其他船型：' + other.join('、') : '',
+    return unmatched([missing, boat, other.length ? '随身其他船型：' + other.join('、') : '',
       boat ? '' : '先查 mc_options intent:water 的附近船和木料；长水路可按当前配方造船'].filter(Boolean).join('；'));
   }
   const available = [...new Set(stock.map((i) => i.name))];
-  return new SkillBlocked(`${missing}${available.length > 0 ? `；可用工具物品名: ${available.join('、')}` : ''}`);
+  return unmatched(`${missing}${available.length > 0 ? `；可用工具物品名: ${available.join('、')}` : ''}`);
 }
 
 /** 「附魔书(带「无限」的)」:点名到具体一件时,受阻话里也要带上挑选词 */

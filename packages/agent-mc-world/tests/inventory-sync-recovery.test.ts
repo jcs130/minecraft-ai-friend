@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { noSuchItem } from '../core/inventory.ts';
 import { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
 import { canonicalStorageTargetKey, enableScopedStorageWindows, openStorageWindow, storageOpenBackoff } from '../core/storage-window.ts';
 import { installBorrowedCraftTransactions } from '../core/mineflayer-fixes.ts';
@@ -260,6 +261,7 @@ describe('inventory read recovery', () => {
     const r = rig(), w = r.open();
     r.full(w.id, w.inventoryStart);
     expect(inventoryReadConfirmed(r.bot)).toBe(false);
+    expect(noSuchItem(r.bot,'oak_log').code).toBe('inventory-read-unconfirmed');
     r.full(w.id, w.slots.length, { [w.inventoryStart]: r.raw('oak_log', 7) });
     expect(inventoryReadConfirmed(r.bot)).toBe(true);
     expect(r.bot.inventory.slots[9]?.count).toBe(7); // available before closing

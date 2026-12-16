@@ -16,7 +16,7 @@ export async function skillBook(bot: Bot, call: Extract<SkillCall, { skill: 'boo
   }
   const requested = call.windowSlot === undefined ? bot.heldItem : bot.inventory.slots[call.windowSlot];
   if (requested?.name !== 'writable_book') {
-    throw new SkillBlocked('这里没有可编辑的书与笔。用背包书目选择 writable_book 的槽位；已经署名的书无法改写');
+    throw new SkillBlocked('这里没有可编辑的书与笔。用背包书目选择 writable_book 的槽位；已经署名的书无法改写', [], 'local', 'book-not-writable');
   }
   const draft = readBookItem(requested);
   if (!call.title && draft && bookMatchesPages(draft, call.pages)) {

@@ -519,27 +519,44 @@ export class OperationExperienceBook {
       entries:rows.slice(Number(offset),Number(offset)+Number(limit)), historical:true, goalVerified:false};
   }
   begin(scope: GameMemoryScope, run: string, requestId: string, tool: string, args: Record<string,unknown>, before: OperationObservation | null, meta?: OperationAttribution) {
+    const {row,fresh} = this.initialRow(scope,run,requestId,tool,args,before,meta);
+    return fresh ? this.save(scope,row,true) : row;
+  }
+  private initialRow(scope: GameMemoryScope, run: string, requestId: string, tool: string, args: Record<string,unknown>,
+    before: OperationObservation | null, meta?: OperationAttribution): {row:OperationExperience;fresh:boolean} {
     bounded(run,'run'); bounded(requestId,'requestId'); bounded(tool,'tool',120);
     const a = attribution(meta), inputHash = experienceHash([tool,args,a]), id=experienceHash([operationScopeKey(scope),run,requestId]);
     const file = join(this.folder(scope),id+'.json');
     if (existsSync(file)) {
-      const old = this.readRow(scope,id,true); if (old.inputHash !== inputHash) throw new Error('Experience request ID conflict'); return old;
+      const old = this.readRow(scope,id,true); if (old.inputHash !== inputHash || old.requestId !== requestId || old.run !== run || old.tool !== tool) throw new Error('Experience request ID conflict');
+      return {row:old,fresh:false};
     }
     const at=new Date().toISOString();
-    return this.save(scope,{schema:'agent-mc-experience/v1',id,scopeKey:operationScopeKey(scope),run,requestId,at,updatedAt:at,
+    return {fresh:true,row:{schema:'agent-mc-experience/v1',id,scopeKey:operationScopeKey(scope),run,requestId,at,updatedAt:at,
       kind:'operation',tool,operations:operationNames(args),inputHash,actionHash:operationActionHash(tool,args),parameters:parameters(args),attribution:a,decision:null,
-      before:operationObservation(before),after:null,execution:null,dispatch:'pending',elapsedMs:null,goalVerified:false},true);
+      before:operationObservation(before),after:null,execution:null,dispatch:'pending',elapsedMs:null,goalVerified:false}};
   }
   decision(scope: GameMemoryScope, run: string, value: OperationDecision, before: OperationObservation | null) {
     const decision=normalizedDecision(value);
-    const row=this.begin(scope,run,`decision:${decision.id}`, 'host-decision', {},before,{controller:decision.controller??'system1',sessionId:decision.sessionId,decisionId:decision.id,policy:decision.policy});
-    if (row.decision) {if(experienceHash(row.decision)!==experienceHash(decision)) throw new Error('Decision ID conflict');return row;}
-    return this.save(scope,{...row,kind:'decision',decision,before:null,after:row.before,dispatch:'returned',elapsedMs:decision.elapsedMs??null,updatedAt:new Date().toISOString()});
+    // A decision has no admission phase. A concurrent recorder must never
+    // see a body operation between writing its identity and the proposal.
+    const {row,fresh}=this.initialRow(scope,run,`decision:${decision.id}`, 'host-decision', {},before,{controller:decision.controller??'system1',sessionId:decision.sessionId,decisionId:decision.id,policy:decision.policy});
+    if (row.decision) {
+      if (row.kind!=='decision' || row.execution || experienceHash(row.decision)!==experienceHash(decision))
+        throw new Error('Decision ID conflict');
+      return row;
+    }
+    // Only an exact pending stub from a pre-atomic writer can be finished.
+    if (row.kind!=='operation'||row.dispatch!=='pending'||row.execution||row.after||
+        row.operations.length||row.parameters.some(p=>Object.keys(p).length>0)||row.attribution.decisionId!==decision.id)
+      throw new Error('Decision ID conflict');
+    return this.save(scope,{...row,kind:'decision',decision,before:null,after:row.before,dispatch:'returned',elapsedMs:decision.elapsedMs??null,updatedAt:new Date().toISOString()},fresh);
   }
   finish(scope: GameMemoryScope, id: string, outcome: ToolOutcome | null, after: OperationObservation | null, elapsedMs: number,
     combatEffect?: CombatEffectObservation) {
     const row=this.readRow(scope,id,true);
     if (row.dispatch !== 'pending') return row;
+    if (row.kind!=='operation'||row.tool==='host-decision') throw new Error('Cannot finish a decision as an operation');
     const raw=outcome?.execution;
     const diag = raw ? extractExecutionDiagnostic(raw) : {};
     const execution = raw ? {kind:raw.kind,id:raw.id,phase:raw.phase,terminal:raw.terminal,...diag} : null;
@@ -552,6 +569,7 @@ export class OperationExperienceBook {
   }
   terminal(scope: GameMemoryScope, id: string, receipt: ExecutionReceipt, after: OperationObservation | null) {
     const row=this.readRow(scope,id,true);
+    if (row.kind!=='operation' || row.tool==='host-decision') throw new Error('Cannot attach an execution to a decision');
     if (row.execution?.terminal) return row;
     if (row.execution && (row.execution.id!==receipt.id || row.execution.kind!==receipt.kind)) throw new Error('Execution identity mismatch');
     const stepEffects = operationStepEffects(receipt);

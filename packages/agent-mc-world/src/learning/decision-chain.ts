@@ -3,6 +3,17 @@ import type { GameplayRecord, Point } from './assessment.ts';
 import type { PolicyGoalWitness } from './policy-statistics.ts';
 import { selectPolicyProposal } from './rollout.ts';
 
+/** Historical decision writers briefly published an empty operation before
+ * recording a proposal under the same source ID. Never count it as a
+ * submission, including when only this revision survived recording. */
+export function isPendingDecisionPlaceholder(row: GameplayRecord): boolean {
+  return row.kind==='operation' && row.tool==='host-decision' && row.dispatch==='pending' &&
+    !!row.decisionId && row.requestId==='decision:'+row.decisionId && !row.decision &&
+    !row.executionId && !row.phase && row.terminal!==true &&
+    row.operations.length===0 && row.effects.length===0 && row.intents.length<=1 &&
+    row.intents.every(value=>Object.entries(value).every(([k,v])=>k==='keys'&&Array.isArray(v)&&!v.length));
+}
+
 /** Local movement only. Horizontal arrivals follow GoalNearXZ and never
  * certify an altitude, another step, or the larger plan. */
 export function approachWitness(row: GameplayRecord): PolicyGoalWitness | null {
@@ -42,7 +53,7 @@ export function decisionChains(records: Iterable<GameplayRecord>, witnesses: Map
   let preview = 0;
   for (const row of records) {
     const p = row.policy;
-    if (!p || !row.decisionId) continue;
+    if (!p || !row.decisionId || isPendingDecisionPlaceholder(row)) continue;
     const key = JSON.stringify([p.policyId,p.revision,p.layer,p.mode]);
     const counter = policies.get(key) ?? {policyId:p.policyId,revision:p.revision,layer:p.layer,mode:p.mode,
       decisions:0,selected:0,submitted:0,executed:0,measured:0,successes:0,byEvaluator:new Map()};
