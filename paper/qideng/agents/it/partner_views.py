@@ -79,7 +79,7 @@ def view(lab,tmp,scene,log):
     scene("residents",4)
     scene("pet-watch",.8)
     shot("peerbuddy")
-    assert "shot-peerbuddy folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy1" in log()
+    assert "shot-peerbuddy folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=actors/qideng_buddy1" in log()
     scene("pet-tap")
     assert "pet-tap hit" in log()
     shot("buddyhome","我的伙伴")
@@ -102,7 +102,7 @@ def view(lab,tmp,scene,log):
     near()
     scene("pet-watch",.65)
     shot("peeroutfit")
-    assert "shot-peeroutfit folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy2" in log()
+    assert "shot-peeroutfit folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=actors/qideng_buddy2" in log()
     if args.art_directory:
         rows=[line.split('\t') for line in (args.art_directory/"manifest.tsv").read_text("utf8").splitlines()]
         ids={row[1]:"x"+row[0][:15] for row in rows}
@@ -130,7 +130,7 @@ def view(lab,tmp,scene,log):
                 scene("pet-watch",.7)
                 shot("peertry"+label)
                 def entity(tag):
-                    match=re.search("shot-"+tag+r" folk=麦芽·旅店学徒 active=true texture=([\w.-]+) disabled=false model=qideng_(\w+) id=(\d+)",log())
+                    match=re.search("shot-"+tag+r" folk=麦芽·旅店学徒 active=true texture=([\w.-]+) disabled=false model=(?:actors/)?qideng_(\w+) id=(\d+)",log())
                     assert match and match[1]==styles.get(match[2],"cloth"),tag
                     return match[2],match[3]
                 previous=entity(before)
@@ -155,7 +155,7 @@ def view(lab,tmp,scene,log):
             near()
             scene("pet-watch",.65)
             shot("peer"+label)
-            assert "shot-peer"+label+" folk=麦芽·旅店学徒 active=true texture="+styles.get(model,"cloth")+" disabled=false model=qideng_"+model in log()
+            assert "shot-peer"+label+" folk=麦芽·旅店学徒 active=true texture="+styles.get(model,"cloth")+" disabled=false model="+("actors/" if model.startswith("buddy") else "")+"qideng_"+model in log()
             before="peer"+label
             scene("pet-tap")
             shot("tap"+label,"我的伙伴")
@@ -203,7 +203,7 @@ def view(lab,tmp,scene,log):
         near()
         scene("pet-watch",.8)
         shot("peerbase")
-        assert "shot-peerbase folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy2" in log()
+        assert "shot-peerbase folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=actors/qideng_buddy2" in log()
         print("PASS full linked presets, matching texture, visible alias, native interaction, restore",flush=True)
     scene("pet-open")
     scene("pet-book")
@@ -241,7 +241,7 @@ def view(lab,tmp,scene,log):
     scene("exit")
     shot("peerwear")
     assert "shot-peerwear self active=true texture=cloth disabled=false model=qideng_maple" in log()
-    assert "shot-peerwear folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy2" in log()
+    assert "shot-peerwear folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=actors/qideng_buddy2" in log()
     assert "Failed to prepare lazy model: qideng_" not in log()
     print("PASS native personal wardrobe distinct from partner and temporary fittings",flush=True)
     scene("normal",2)

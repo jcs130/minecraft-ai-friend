@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 import { portraits } from './project.mjs'
 import { bridge } from './bridge.mjs'
 
-const clientPack = 'qideng-26.3-1.0.0.mrpack'
+const downloads = ['qideng-26.3-1.1.0.mrpack', 'qideng-closet-1.1.0.jar', 'qideng-26.3-1.0.0.mrpack']
 const base = '/api/v1/qideng/'
 const types = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', mjs: 'text/javascript; charset=utf-8', png: 'image/png', svg: 'image/svg+xml' }
 const json = 'application/json; charset=utf-8'
@@ -23,8 +23,10 @@ function assets () {
       files.set('/index.html', file)
     } else files.set('/qideng/' + name, file)
   }
-  const pack = readFileSync(new URL('./public/' + clientPack, import.meta.url))
-  files.set('/qideng/' + clientPack, { type: 'application/octet-stream', data: pack, download: clientPack })
+  for (const name of downloads) {
+    const data = readFileSync(new URL('./public/' + name, import.meta.url))
+    files.set('/qideng/' + name, { type: 'application/octet-stream', data, download: name })
+  }
   for (const id of portraits) {
     const data = readFileSync(new URL('../society/portraits/' + id + '.png', import.meta.url))
     files.set('/qideng/people/' + id + '.png', { type: types.png, data })

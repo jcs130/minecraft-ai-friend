@@ -1,5 +1,7 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
+**qd27**　[更新包](cloud/release/qideng-paper-26.3-qd27.zip) · [客户端 1.1.0](portal/client/README.md) · [双客户端实测与复验](reports/QD27.md)。登录后进入「我的衣橱」，原生 YSM 面板也可换装和配色。
+
 **qd26**　[更新包](cloud/release/qideng-paper-26.3-qd26.zip) · [实机图和复验](reports/QD26.md)。手柄和鼠标共用图形按钮。进入「我的伙伴 → 行囊与装备」，按底部图标选择操作，实际物品与功能图标分开。
 
 **qd25**　[更新包](cloud/release/qideng-paper-26.3-qd25.zip) · [实机图与复验](reports/QD25.md) · [副本逐处核查](guild/SITE_AUDIT.md)。登录后检查背包。跟着光点在云津里向街坊说「你好」，再到樱渡里选院子。普通近聊默认显示本机转写的附近字幕，右键交谈可私下说话。

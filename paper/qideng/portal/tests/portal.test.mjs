@@ -117,7 +117,7 @@ test('an authenticated fresh query is needed even for a previously seen work, di
 
 test('serve only the versioned client download and advertise it on both entry points', async t => {
   const { get } = await open(t)
-  const file = 'qideng-26.3-1.0.0.mrpack'
+  const file = 'qideng-26.3-1.1.0.mrpack'
   const url = '/qideng/' + file
   const expected = readFileSync(new URL('../public/' + file, import.meta.url))
   const anchors = (await (await get('/')).text()).match(/<a [^>]*\bdownload\b[^>]*>/g)
@@ -132,7 +132,13 @@ test('serve only the versioned client download and advertise it on both entry po
     assert.deepEqual(Buffer.from(await response.arrayBuffer()), method === 'GET' ? expected : Buffer.alloc(0))
   }
   assert.equal((await get(url, { method: 'POST' })).status, 405)
-  for (const path of ['/qideng/other.mrpack', '/qideng/servers.dat', '/qideng/modrinth.index.json']) {
+  for (const name of ['qideng-26.3-1.0.0.mrpack', 'qideng-closet-1.1.0.jar']) {
+    const response = await get('/qideng/' + name)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="' + name + '"')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(new URL('../public/' + name, import.meta.url)))
+  }
+  for (const path of ['/qideng/other.jar', '/qideng/other.mrpack', '/qideng/servers.dat', '/qideng/modrinth.index.json']) {
     assert.equal((await get(path)).status, 404)
   }
 })

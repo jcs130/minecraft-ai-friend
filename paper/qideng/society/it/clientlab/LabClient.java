@@ -106,6 +106,8 @@ public final class LabClient implements ClientModInitializer {
         info("loaded");
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
+    private boolean leaving;
+    private long quietSince;
     private void tick(Minecraft c){
         long flags=SDLVideo.SDL_GetWindowFlags(c.getWindow().handle());
         if((flags & SDLVideo.SDL_WINDOW_HIDDEN)==0) throw new IllegalStateException("expected hidden window");
@@ -114,12 +116,30 @@ public final class LabClient implements ClientModInitializer {
         pad.tick();
         if(!state.equals(prev)) { prev=state; info("hidden "+state); }
         if(System.nanoTime()-start>900_000_000_000L || Files.exists(Path.of("close.lab"))) {
-            pad.close(); info("done"); c.stop(); return;
+            // Unload the server pack before destroying the native font and render devices.
+            // The lab never visits the multiplayer list or pings any saved public server.
+            if(!leaving) {
+                leaving=true;
+                pad.close();
+                if(c.level!=null) {
+                    c.level.disconnect(net.minecraft.network.chat.Component.literal("Lab finished"));
+                    c.disconnectWithProgressScreen();
+                    c.gui.setScreen(new net.minecraft.client.gui.screens.TitleScreen());
+                }
+                info("left test server");
+                return;
+            }
+            if(c.gui.overlay()!=null || c.level!=null || c.getConnection()!=null)quietSince=0;
+            else if(quietSince==0)quietSince=System.nanoTime();
+            else if(System.nanoTime()-quietSince>=2_000_000_000L) {info("done");c.stop();}
+            return;
         }
         if(!c.isGameLoadFinished()) return;
         if(c.level==null || c.player==null || c.getConnection()==null) return;
         var remote=c.getCurrentServer();
-        if(remote==null || !remote.ip.equals("127.0.0.1:"+System.getProperty("lab.port")) || !"QdCity".equals(c.player.getGameProfile().name()))
+        String account=System.getProperty("lab.name","QdCity");
+        if(remote==null || !remote.ip.equals("127.0.0.1:"+System.getProperty("lab.port"))
+                || !java.util.Set.of("QdCity","QdOther").contains(account)||!account.equals(c.player.getGameProfile().name()))
             throw new IllegalStateException("unexpected test server");
         if(joined==0) {joined=System.nanoTime(); info("world");}
         if(!registered && System.nanoTime()-joined>2_500_000_000L) {
@@ -129,7 +149,15 @@ public final class LabClient implements ClientModInitializer {
                 c.getDownloadedPackSource().allowServerPacks();
             }
             String temp="Qd9"+UUID.randomUUID().toString().replace("-","").substring(0,13);
-            c.getConnection().sendCommand("register "+temp+" "+temp);
+            Path session=Path.of("rejoin.lab");
+            if(Files.isRegularFile(session,LinkOption.NOFOLLOW_LINKS)){
+                try{
+                    var token=Files.readString(session);
+                    if(!token.matches("Qd9[a-f0-9]{13}"))throw new IllegalStateException("test token");
+                    boolean reconnect=Files.isRegularFile(Path.of("return.lab"),LinkOption.NOFOLLOW_LINKS);
+                    c.getConnection().sendCommand(reconnect?"login "+token:"register "+token+" "+token);
+                }catch(java.io.IOException e){throw new IllegalStateException(e);}
+            }else c.getConnection().sendCommand("register "+temp+" "+temp);
             info("joined");
         }
         try {
@@ -168,6 +196,10 @@ public final class LabClient implements ClientModInitializer {
                 }
                 case "toggle-hud" -> net.minecraft.client.KeyMapping.click(c.options.keyToggleGui.getDefaultKey());
                 case "pet-me" -> c.getConnection().sendCommand("ysm");
+                case "my-local" -> focus(screen,"本机衣橱");
+                case "my-next" -> focus(screen,"下一页");
+                case "my-back" -> focus(screen,"上一页");
+                case "my-color" -> focus(screen,"穿上配色 2");
                 case "my-extra" -> focus(screen,"特别衣装");
                 case "my-return" -> focus(screen,"返回衣橱");
                 case "my-undo" -> focus(screen,"恢复普通皮肤");
@@ -335,6 +367,7 @@ public final class LabClient implements ClientModInitializer {
                 case "exit" -> c.gui.setScreen(null);
                 case "receive" -> c.getConnection().sendCommand("ysm on");
                 case "leave" -> c.getConnection().sendCommand("ysm off");
+                case "native-open","native-grid","native-info","native-search","native-wear" -> ClosetProbe.run(c,task);
                 case "personal" -> c.getConnection().sendCommand("ysm wear dusk");
                 case "residents" -> c.getConnection().sendCommand("ysm residents on");
                 case "normal" -> c.getConnection().sendCommand("ysm residents off");

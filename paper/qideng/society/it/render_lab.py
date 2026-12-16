@@ -78,14 +78,15 @@ def prep(cl,cache,ysm=None,vulkan=False,controller=None):
             settings.write('version:5023\npreferredGraphicsBackend:"vulkan"\n')
     classpath('cp',cp)
     return tmp
-def start(tmp,cl,port):
+def start(tmp,cl,port,name='QdCity'):
     cl=cl.resolve(strict=True)
-    name='QdCity'
+    if name not in ("QdCity","QdOther"):raise ValueError("lab account only")
     uid=uuid.UUID(bytes=hashlib.md5(('OfflinePlayer:'+name).encode('ascii'),usedforsecurity=False).digest(),version=3)
     args=[str(jdk/'java.exe'),'-XX:ErrorFile='+str(tmp/'hs-error-%p.log'),'-Xms400m','-Xmx2600m','-XX:ActiveProcessorCount=4','-Duser.home='+str(tmp),'-Djava.io.tmpdir='+str(tmp),'-Djdk.net.hosts.file='+str(tmp/'hosts.lab'),'-Djava.net.preferIPv4Stack=true','-Djava.awt.headless=true','--enable-native-access=ALL-UNNAMED']
     if type(port)!=int or not 32767<port<65536:raise ValueError('local lab port')
     if (tmp/'mods'/'controlify-4.1.0+mc26.3-universal.jar').is_file():args.append('-Dlab.controller=true')
     args.append('-Dlab.port='+str(port))
+    args.append('-Dlab.name='+name)
     args+=['@'+str(tmp/'cp'),'net.fabricmc.loader.impl.launch.knot.KnotClient','--username',name,'--uuid',uid.hex,'--version','26.3','--gameDir',str(tmp),'--assetsDir',str(cl/'assets'),'--assetIndex','34','--accessToken','0','--width','1100','--height','680']
     args+=['--quickPlayMultiplayer','127.0.0.1:'+str(port)]
     allowed={'PATH','SYSTEMROOT','WINDIR','OS','JAVA_HOME','PROCESSOR_ARCHITECTURE','SYSTEMDRIVE','NUMBER_OF_PROCESSORS','PROGRAMFILES','PROGRAMFILES(X86)','COMMONPROGRAMFILES','COMSPEC','PATHEXT','PROGRAMDATA'}

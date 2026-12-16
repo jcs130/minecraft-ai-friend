@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd26.zip"
+NAME="qideng-paper-26.3-qd27.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.6.tgz"
 
@@ -33,12 +33,12 @@ def verify_plugin(module,contents):
         "voice":("NearbyCaptions","VoiceInput","VoiceGate$Focus"),
         "society":("Greetings","NaturalChat"),
         "guild":("GuildRequest","CampGuide","CampEdges","TowerKeys"),
-        "wardrobe":("Wardrobe",),
+        "wardrobe":("Wardrobe","Covers","Wire$Selection","Wardrobe$Costumes"),
     }
     root="org/qiandengji/hudpilot" if module=="cloud" else "city/qideng/"+module
     names=contents.namelist()
     if len(set(names))!=len(names) or any(f"{root}/{k}.class" not in names for k in required.get(module,())):
-        raise ValueError(f"incomplete or duplicate qd26 classes in {module}")
+        raise ValueError(f"incomplete or duplicate qd27 classes in {module}")
     if any(n.endswith((".ysm",".qdc",".wav",".sqlite")) or "model-roles.tsv" in n or "companions/" in n for n in names):
         raise ValueError(f"owner-only files in {module}")
     if module=="commons":
@@ -97,7 +97,14 @@ def verify_wardrobe(contents):
         raise ValueError("invalid outfit set")
     ui={f"city/qideng/ui/{k}.class" for k in
         ("Desk","Glaze","Glaze$Fragment","Painted","Painted$Tab","Traveller","Traveller$Row")}
-    allowed=models|set(codecs)|ui|{"outfits/roster.txt","META-INF/NOTICE.md","plugin.yml"}
+    import sys
+    sys.path.insert(0,str(ROOT/"wardrobe"))
+    from client_index import LABELS
+    optional=contents.read("outfits/client.tsv").decode("utf8").splitlines()
+    if len(optional)!=22 or {r.split("\t")[1] for r in optional}!=set(LABELS.values())|{"雪鸢"} or any(
+            not re.fullmatch(r"[0-9a-f]{64}\t[^\t\r\n]{1,40}\t(男|女|通用)\t[a-zA-Z0-9_.,-]{1,1024}",r) for r in optional):
+        raise ValueError("unexpected client list")
+    allowed=models|set(codecs)|ui|{"outfits/client.tsv","outfits/roster.txt","META-INF/NOTICE.md","plugin.yml"}
     if len(set(names))!=len(names) or not allowed<=set(names) or any(
             not re.fullmatch(r"city/qideng/(session|wardrobe)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-allowed):
         raise ValueError("unexpected wardrobe resource")
@@ -128,7 +135,7 @@ def main():
             for path in (() if module in ("guild","wardrobe") else contents.namelist()):
                 if not path.endswith(".class") and path not in {
                     "plugin.yml","config.yml","server.py","qiandeng-v3.schem","content.yml"} and not (
-                    (module=="agents" and path in ("companions.recipes","companions.voices")) or
+                    (module=="agents" and path in ("companions.recipes","companions.voices","traveller-roles.tsv")) or
                     (module=="society" and path=="people.yml") or (module=="skyvoice" and path=="cast.tsv")):
                     raise ValueError(f"unexpected resource in {name}")
         files["plugins/"+name]=jar

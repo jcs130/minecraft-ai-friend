@@ -46,6 +46,21 @@ public final class CodecTest {
         var rack=new Rack(root);
         var again=new Rack(root);
         check(again.items.keySet().equals(rack.items.keySet()));
+        check(rack.client.size()==22 && rack.mask()==(1<<22)-1);
+        int slot=0;
+        for(var item:rack.client.values()){
+            int bit=1<<slot++;
+            String name=rack.model(item.key());
+            check(name.equals("closet/"+item.key()));
+            denied(()->Wire.choose(choice(name,item.texture()),rack,0));
+            denied(()->Wire.choose(choice("qideng_"+item.key(),item.texture()),rack,bit));
+            denied(()->Wire.choose(choice(name,"bad"),rack,bit));
+            for(String color:rack.textures.get(item.key())){
+                var selected=Wire.choose(choice(name,color),rack,bit);
+                check(selected.item()==item&&selected.texture().equals(color));
+                check(Wire.read(Wire.wear(2,item,color,rack)).id()==4);
+            }
+        }
         check(again.directory==rack.directory && rack.items.size()==49 && rack.uniforms.size()==46);
         check(rack.items.values().stream().mapToInt(c->c.bytes().length).sum()<370_000L*rack.items.size()/43); // same byte budget per outfit as the original 43
         check(Wire.read(Wire.version()).id()==51);
@@ -69,6 +84,8 @@ public final class CodecTest {
         for(var id:rack.uniforms) {
             check(Wire.read(Wire.uniform(7,id,rack)).id()==4);
             denied(()->Wire.choose(choice("qideng_"+id,"cloth")));
+            check(rack.model(id).equals("actors/qideng_"+id));
+            denied(()->Wire.choose(choice(rack.model(id),"cloth"),rack,rack.mask()));
         }
         var link=new Wire.Link();
         byte[] first=key(link);
@@ -96,7 +113,7 @@ public final class CodecTest {
             // The provided fixtures are copied to this private temp folder before any mutation.
             Path source=Path.of(args[1]),added=Files.createDirectories(root.resolve("companions"));
             var rows=Files.readAllLines(source.resolve("manifest.tsv"));
-            check(!rows.isEmpty()&&rows.size()<=8);
+            check(!rows.isEmpty()&&rows.size()<=24);
             for(var text:List.of("manifest.tsv","NOTICE.txt")) Files.copy(source.resolve(text),added.resolve(text));
             for(var row:rows){
                 String digest=row.split("\t")[0];
@@ -116,6 +133,9 @@ public final class CodecTest {
                 check(own.installed(null)==null&&own.installed("local:jade")==null);
                 check(Wire.read(Wire.uniform(7,item.key(),own)).id()==4);
                 denied(()->Wire.choose(choice("qideng_"+item.key(),"cloth")));
+                check(Wire.choose(choice("qideng_"+item.key(),item.texture()),own,0).item()==item);
+                denied(()->Wire.choose(choice("qideng_"+item.key(),"illegal"),own,own.mask()));
+                denied(()->Wire.choose(choice("closet/"+item.key(),item.texture()),own,own.mask()));
             }
             var full=new Wire.Link();
             var secret=key(full);

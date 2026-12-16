@@ -13,11 +13,11 @@ import rip.ysm.security.*;
 final class Wire {
     static final String CHANNEL="yes_steve_model:2_6_0";
     private static final String VERSION="2.6.0";
-    // Up to 57 pairs of 10-byte varlongs plus the bounded handshake envelope.
-    static final int LIMIT=1536;
+    // Up to 73 pairs of 10-byte varlongs plus the bounded handshake envelope.
+    static final int LIMIT=2048;
     private static final SecureRandom random=new SecureRandom();
     record Packet(int id,byte[] body) {}
-    record Selection(boolean clear,Rack.Look look) {}
+    record Selection(boolean clear,Rack.Look look,Rack.Fitting item,String texture) {}
 
     static void require(boolean ok) throws IOException {
         if(!ok) throw new IOException("unexpected wardrobe payload");
@@ -75,9 +75,13 @@ final class Wire {
         return appearance(entity,selected==null?null:selected.model,"cloth");
     }
     static byte[] uniform(int entity,String key,Rack rack) throws IOException {
-        require(rack.uniforms.contains(key));
-        var item=rack.local.get(key);
-        return appearance(entity,"qideng_"+key,item==null?"cloth":item.texture());
+        var item=rack.fitting(key);
+        require(rack.uniforms.contains(key)||item!=null);
+        return appearance(entity,rack.model(key),item==null?"cloth":item.texture());
+    }
+    static byte[] wear(int entity,Rack.Fitting item,String texture,Rack rack)throws IOException{
+        require(rack.fitting(item.key())==item&&rack.allows(item,texture));
+        return appearance(entity,rack.model(item.key()),texture);
     }
     private static byte[] appearance(int entity,String selected,String texture) throws IOException {
         var out=new ByteArrayOutputStream();
@@ -90,14 +94,23 @@ final class Wire {
         return wrap(4,out.toByteArray());
     }
     static Selection choose(Packet packet) throws IOException {
+        return choose(packet,null,0);
+    }
+    static Selection choose(Packet packet,Rack rack,int bits) throws IOException {
         require(packet.id()==5);
         var in=new ByteArrayInputStream(packet.body());
         String name=text(in),texture=text(in);
         require(in.available()==0);
-        if("default".equals(name)||name.isEmpty())return new Selection(true,null);
+        if("default".equals(name)||name.isEmpty())return new Selection(true,null,null,"default");
+        if(rack!=null&&name.matches("(?:qideng_|closet/)x[0-9a-f]{15}")){
+            String key=name.substring(7);
+            var item=rack.fitting(key);
+            require(item!=null&&rack.available(key,bits)&&name.equals(rack.model(key))&&rack.allows(item,texture));
+            return new Selection(false,null,item,texture);
+        }
         var l=Rack.Look.find(name);
         require(l!=null && l.model.equals(name) && "cloth".equals(texture));
-        return new Selection(false,l);
+        return new Selection(false,l,null,texture);
     }
     private static YSMByteBuf frame(int kind) {
         var out=new YSMByteBuf(Unpooled.buffer(256,30720));
@@ -132,6 +145,15 @@ final class Wire {
             }
         }
         byte[] index(Rack rack,Packet response) throws Exception {
+            return index(rack,response,false);
+        }
+        private static void folder(YSMByteBuf out,String id,String title,String detail,byte[] icon){
+            out.writeString(id+"/");out.writeVarInt(1);out.writeByteArray(icon);
+            // This release feeds these fields to YSMClientMapper.toTexture(format,width,height).
+            out.writeVarInt(2);out.writeVarInt(Covers.W);out.writeVarInt(Covers.H);out.writeVarInt(1);
+            out.writeVarInt(1);out.writeString(title);out.writeString(detail);out.writeVarInt(0);
+        }
+        byte[] index(Rack rack,Packet response,boolean local) throws Exception {
             require(exchange!=null&&!indexed&&!transferred);
             byte[] data=open(response,exchange);
             byte[] next=new byte[56];
@@ -146,11 +168,14 @@ final class Wire {
                 out.writeVarInt(rack.items.size());
                 for(var item:rack.items.values()){
                     out.writeVarLong(item.ref().a());out.writeVarLong(item.ref().b());
-                    out.writeString("qideng_"+item.key());
-                    out.writeVarInt(rack.uniforms.contains(item.key())?1:0);
+                    out.writeString(rack.model(item.key()));
+                    out.writeVarInt(rack.uniforms.contains(item.key())&&!rack.local.containsKey(item.key())?1:0);
                     out.writeVarInt(0);out.writeVarInt(32);
                 }
-                out.writeVarInt(0); // ungrouped outfits
+                // The native grid is only ten cells wide. Group locked actor models in one folder.
+                out.writeVarInt(local?2:1);
+                folder(out,"actors","街坊图鉴","角色专用 · 仅供浏览",rack.peopleIcon);
+                if(local)folder(out,"closet","本机衣橱","本机的免费内置衣装与服装包",rack.personalIcon);
                 out.writeVarInt(0);
                 indexed=true;
                 return sync(out,next);

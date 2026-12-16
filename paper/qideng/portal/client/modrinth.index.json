@@ -1,9 +1,9 @@
 {
   "formatVersion": 1,
   "game": "minecraft",
-  "versionId": "1.0.0",
+  "versionId": "1.1.0",
   "name": "千灯纪 · 栖灯云城 26.3",
-  "summary": "栖灯云城官方客户端。语音、立体行装和手柄支持，预置服务器地址。",
+  "summary": "栖灯云城官方客户端。近场语音、立体衣橱、手柄支持，预置服务器地址。",
   "dependencies": {
     "minecraft": "26.3",
     "fabric-loader": "0.20.1"

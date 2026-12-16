@@ -23,17 +23,17 @@ def scenes(site,online):
             page.locator(".friend").first.wait_for(state="attached")
             assert page.locator("#online").inner_text().endswith("人在线")
             assert page.locator(".address").first.inner_text()=="micro.kangqiang.site:25633"
-            pack_name="qideng-26.3-1.0.0.mrpack"
+            pack_name="qideng-26.3-1.1.0.mrpack"
             expected=(Path(__file__).resolve().parents[1]/"public"/pack_name).read_bytes()
             def check_download(section):
-                link=page.locator("#"+section+" a[download]")
+                link=page.locator("#"+section+' a[download][href$=".mrpack"]')
                 assert link.is_visible() and link.get_attribute("href")=="/qideng/"+pack_name
                 with page.expect_download() as event:
                     link.click()
                 download=event.value
                 assert download.suggested_filename==pack_name
                 assert download.path().read_bytes()==expected
-                assert hashlib.sha256(expected).hexdigest()=="d982ad013a4532428aef0a1a15243f4246f9ea1080b31833d35a745ae9902637"
+                assert hashlib.sha256(expected).hexdigest()=="46065a732074ab941b5d2fa78e150e70fb54e0de93eb944b525e9c8985906f62"
             check_download("home")
             for img in ("veranda","dusk","roses"):
                 assert img in page.locator("#scene").get_attribute("src")

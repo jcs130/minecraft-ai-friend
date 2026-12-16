@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "qideng_closet",
+  "name": "栖灯 · 本机衣橱",
+  "version": "1.1.0",
+  "environment": "client",
+  "description": "在栖灯云城中同时显示服务器衣装和本机 ModernYSM 免费内置衣装。",
+  "authors": [
+    "千灯纪 · 栖灯云城"
+  ],
+  "entrypoints": {
+    "client": [
+      "city.qideng.client.Closet"
+    ]
+  },
+  "mixins": ["qideng-closet.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "26.3",
+    "java": ">=25",
+    "fabric-api": "*",
+    "yes_steve_model": "2.6.6.6"
+  }
+}

@@ -26,6 +26,11 @@ final class CompanionStyles {
             var c=catalog();
             return c!=null&&c.preview(s.owner,s.body,generation,digest);
         }
+        static Choice remembered(Seat s,String digest){
+            var c=catalog();if(c==null)return null;
+            var item=c.remembered(s.owner,digest);
+            return item==null?null:new Choice(item.digest(),item.key(),item.title(),item.sex(),item.credit());
+        }
         static List<Choice> list(Seat s){
             var c=catalog();if(c==null)return List.of();
             return c.collection(s.owner).stream().map(item->new Choice(item.digest(),item.key(),
@@ -38,6 +43,7 @@ final class CompanionStyles {
     }
     List<Choice> choices(Seat s){return available()?Wardrobe.list(s):List.of();}
     boolean active(Seat s){return available()&&Wardrobe.active(s);}
+    Choice remembered(Seat s,String digest){return available()?Wardrobe.remembered(s,digest):null;}
     Choice find(Seat s,String digest){
         for(var choice:choices(s))if(choice.digest.equals(digest))return choice;
         return null;

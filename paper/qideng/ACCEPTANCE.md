@@ -1,5 +1,7 @@
 # 栖灯云城 · 服务器开发与独立验收
 
+**qd27**　[更新包](cloud/release/qideng-paper-26.3-qd27.zip) · [客户端 1.1.0](portal/client/README.md) · [双客户端实测与复验](reports/QD27.md)。登录后进入「我的衣橱」，原生 YSM 面板也可换装和配色。
+
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
 ## qd26 · 菜单与行囊

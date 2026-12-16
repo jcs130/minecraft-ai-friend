@@ -9,7 +9,7 @@ import java.util.Set;
 import java.util.HexFormat;
 
 /** Offline preflight using the same pack reader and cache builder as the pinned client.
- * No scripts or animations run here. Optional v15 CC0 inputs are serialized to the v32 server format. */
+ * No scripts or animations run here. Reviewed CC0 inputs are serialized to the v32 server format. */
 public final class PackCheck {
     public static void main(String[] args)throws Exception {
         var file=Path.of(args[0]);
@@ -27,8 +27,9 @@ public final class PackCheck {
             if((!legacy&&model.formatVersion!=32)||!p.isFree||!(p.widthScale>=.3&&p.widthScale<=1.5)
                     ||!(p.heightScale>=.3&&p.heightScale<=1.5)||!model.mainEntity.textures.containsKey(args[2]))
                 throw new IllegalArgumentException("require a compatible available companion and exact texture");
-            if(legacy&&(model.formatVersion!=15||!Set.of("CC0","CC 0","CC0-1.0").contains(model.metadata.licenseType)
-                    ||!model.functionFiles.isEmpty()))throw new IllegalArgumentException("only a reviewed CC0 v15 input");
+            if(legacy&&(!(model.formatVersion==15&&"v15-cc0".equals(args[4])||model.formatVersion==4&&"v4-cc0".equals(args[4])
+                    &&digest.equals("1c7f927ac6857c8e168ea138b9c51c8766a049c0d9d5314b44b8982ca82c05bb"))||!Set.of("CC0","CC 0","CC0-1.0").contains(model.metadata.licenseType)
+                    ||!model.functionFiles.isEmpty()))throw new IllegalArgumentException("only a reviewed CC0 input");
             // A .ysm archive and a client sync payload have different framing, even for v32.
             // Reproduce ServerModelManager's normal network serialization. Never export model parts.
             try(var normalized=YSMBinarySerializer.serialize(model,32,true)){

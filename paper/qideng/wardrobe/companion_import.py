@@ -245,7 +245,7 @@ def convert(entry,base,key):
 def original(entry,base,home,opts,hosts):
     """Only an owner's explicit list of unchanged, reviewed, local packs. No scanning or URLs."""
     label(entry)
-    legacy=entry.get("normalize")=="v15-cc0"
+    legacy=entry.get("normalize") in ("v15-cc0","v4-cc0")
     check(set(entry)-({"normalize"} if legacy else set())=={'name','gender','source','credit','sha256','variant','notice'},"unexpected pack options")
     check(re.fullmatch(r"[a-f0-9]{64}",entry['sha256']) and
           re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}",entry['variant']),"expected a pinned file and texture")
@@ -260,10 +260,10 @@ def original(entry,base,home,opts,hosts):
     normalized=home/(entry['sha256']+'.qdc')
     with verified.open('xb') as f:f.write(raw)
     subprocess.run([assemble.build.jdk('java'),'-Xmx384m','-Djava.awt.headless=true',
-                    '-Djdk.net.hosts.file='+str(hosts),*opts,'PackCheck',verified,entry['sha256'],entry['variant'],normalized,*(['v15-cc0'] if legacy else [])],
+                    '-Djdk.net.hosts.file='+str(hosts),*opts,'PackCheck',verified,entry['sha256'],entry['variant'],normalized,*([entry['normalize']] if legacy else [])],
                    cwd=home,check=True,timeout=45)
     entry['cache']=hashlib.sha256(normalized.read_bytes()).hexdigest()
-    if legacy:notes+=' (CC0 v15 serialized for the standard v32 cache.)'
+    if legacy:notes+=' (CC0 '+entry['normalize'].split('-')[0]+' serialized for the standard v32 cache.)'
     return entry['name']+' · '+entry['credit']+'\n'+notes+'\n'
 
 
@@ -272,10 +272,10 @@ def compile_pack(plan,dest,cache):
     cache=cache.resolve(strict=True)
     dest=dest.resolve()
     check(not dest.exists() and dest.parent.is_dir(),"use a fresh output folder")
-    check(plan.stat().st_size<16384,"manifest too large")
+    check(plan.stat().st_size<65536,"manifest too large")
     entries=parse(plan.read_bytes())['models']
-    check(isinstance(entries,list) and 1<=len(entries)<=8 and
-          len({row['name'] for row in entries})==len(entries),"1..8 unique model names required")
+    check(isinstance(entries,list) and 1<=len(entries)<=24 and
+          len({row['name'] for row in entries})==len(entries),"1..24 unique model names required")
     client=cache/assemble.CLIENT
     check(client.is_file() and hashlib.sha256(client.read_bytes()).hexdigest()==assemble.SHA,
           "build wardrobe/assemble.py first to prepare the pinned reader")

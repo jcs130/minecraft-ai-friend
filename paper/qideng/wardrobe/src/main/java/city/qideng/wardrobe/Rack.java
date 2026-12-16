@@ -27,16 +27,54 @@ final class Rack {
     record Fitting(String digest,String title,String sex,String credit,String texture) {
         String key(){return "x"+digest.substring(0,15);}
     }
-    final Map<String,Fitting> local=new LinkedHashMap<>();
+    // Local server packs have bytes. Client entries are only references to assets of the
+    // player's own mod. Never request, cache or distribute the contents of a client folder.
+    final Map<String,Fitting> local=new LinkedHashMap<>(),client=new LinkedHashMap<>();
+    final Map<String,List<String>> textures=new HashMap<>();
+    private final Map<String,Integer> slot=new HashMap<>();
+    int mask(){return (1<<client.size())-1;}
+    boolean available(String key,int bits){
+        Integer n=slot.get(key);
+        return n==null?local.containsKey(key):(bits&(1<<n))!=0;
+    }
+    Fitting fitting(String key){
+        Fitting localItem=local.get(key);
+        return localItem==null?client.get(key):localItem;
+    }
+    String model(String key){
+        return client.containsKey(key)?"closet/"+key:
+                (uniforms.contains(key)&&!local.containsKey(key)?"actors/":"")+"qideng_"+key;
+    }
+    boolean allows(Fitting f,String texture){
+        return f!=null&&(f.texture().equals(texture)||textures.getOrDefault(f.key(),List.of()).contains(texture));
+    }
+    private void readClient()throws IOException{
+        try(var in=Rack.class.getResourceAsStream("/outfits/client.tsv")){
+            if(in==null)throw new IOException("missing client index");
+            for(var line:new String(in.readNBytes(8192),java.nio.charset.StandardCharsets.UTF_8).lines().toList()){
+                var v=line.split("\t",-1);
+                if(v.length!=4||!v[0].matches("[0-9a-f]{64}")||v[1].isBlank()||!v[2].matches("通用|男|女"))
+                    throw new IOException("invalid client index");
+                var variants=List.of(v[3].split(",",-1));
+                if(variants.stream().anyMatch(t->!t.matches("[a-zA-Z0-9_.-]{1,48}")))throw new IOException("client textures");
+                var credit=v[1].equals("雪鸢")?"苏溟 · 雪鸢 1.0.2 · CC0":"ModernYSM · 客户端内置 · 模型详情可查作者";
+                var item=new Fitting(v[0],v[1],v[2],credit,variants.getFirst());
+                slot.put(item.key(),client.size());
+                if(client.put(item.key(),item)!=null)throw new IOException("duplicate client entry");
+                textures.put(item.key(),variants);
+            }
+            if(client.size()!=22)throw new IOException("incomplete client index");
+        }
+    }
     Fitting installed(String value){
         if(value==null||value.length()!=70||!value.startsWith("local:"))return null;
-        var f=local.get("x"+value.substring(6,21));
+        var f=fitting("x"+value.substring(6,21));
         return f!=null&&f.digest().equals(value.substring(6))?f:null;
     }
     String skipped;
     final Map<Ref,Cloth> items=new LinkedHashMap<>();
     final Set<String> uniforms=new HashSet<>();
-    final byte[] index,cache;
+    final byte[] index,cache,peopleIcon,personalIcon;
     final long directory;
 
     Rack(Path folder) throws Exception {
@@ -72,6 +110,9 @@ final class Rack {
                 if(items.put(item.ref(),item)!=null)throw new IOException("duplicate asset");
             }
         }
+        readClient();
+        peopleIcon=new Covers().draw(false);
+        personalIcon=new Covers().draw(true);
         Path path=folder.resolve("companions");
         if(!Files.notExists(path,LinkOption.NOFOLLOW_LINKS)){
             try { readPersonal(path); }
@@ -101,8 +142,8 @@ final class Rack {
         var pending=new LinkedHashMap<Ref,Cloth>();
         var found=new LinkedHashMap<String,Fitting>();
         var names=new HashSet<String>();
-        var rows=new String(bounded(folder.resolve("manifest.tsv"),8192),java.nio.charset.StandardCharsets.UTF_8).lines().toList();
-        if(rows.isEmpty()||rows.size()>8||bounded(folder.resolve("NOTICE.txt"),262144).length==0)
+        var rows=new String(bounded(folder.resolve("manifest.tsv"),24576),java.nio.charset.StandardCharsets.UTF_8).lines().toList();
+        if(rows.isEmpty()||rows.size()>24||bounded(folder.resolve("NOTICE.txt"),262144).length==0)
             throw new IOException("invalid companion collection");
         int total=0;
         for(var line:rows){
@@ -116,7 +157,7 @@ final class Rack {
             if(!texture.matches("[a-zA-Z0-9_.-]{1,48}"))throw new IOException("invalid model variant");
             var fit=new Fitting(v[0],v[1],v[2],v[3],texture);
             var file=bounded(folder.resolve(fit.digest()+(packed?".ysm":".bin")),packed?2097152:4194304);
-            if(file.length<2048||!hash(file).equals(fit.digest())||found.put(fit.key(),fit)!=null)
+            if(file.length<2048||client.containsKey(fit.key())||!hash(file).equals(fit.digest())||found.put(fit.key(),fit)!=null)
                 throw new IOException("invalid companion asset");
             // Only owner-installed, preflighted packs. Validate both the unmodified archive and its
             // sealed network representation. The normal transfer cache is built in memory.

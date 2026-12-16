@@ -1,4 +1,4 @@
-"""Isolated Windows lab. Use the release's five files, not the launcher's live profile."""
+"""Isolated Windows lab. Use the release's pinned files, not the launcher's live profile."""
 import argparse
 import hashlib
 import json
@@ -86,11 +86,19 @@ def run(args):
             assert ident not in expected
             expected[ident] = src
     assert set(expected) == {"fabric-api", "controlify", "yet_another_config_lib_v3", "yes_steve_model", "voicechat"}
+    if not args.plain:
+        expected["qideng_closet"] = pack.HELPER
     args.modern_ysm = expected["yes_steve_model"]
     original_start = g.start
 
     def start(tmp, home, port):
-        # Leave only the separate automation probe alongside the five verified client files.
+        # Keep all lab data isolated from the real client profile.
+        if not args.plain:
+            with zipfile.ZipFile(pack.PUBLIC) as z:
+                for entry in (pack.MODEL_PATH, pack.CREDIT_PATH):
+                    dest=tmp/entry.removeprefix("overrides/")
+                    dest.parent.mkdir(exist_ok=True,parents=True)
+                    dest.write_bytes(z.read(entry))
         path = tmp / "mods"
         old = path / "fabric-api-0.165.0+26.3.jar"
         if old.name != expected["fabric-api"].name:
@@ -104,7 +112,7 @@ def run(args):
         cfg = tmp / "config/voicechat/voicechat-client.properties"
         cfg.parent.mkdir(exist_ok=True)
         cfg.write_text("disabled=true\nmuted=true\nonboarding_finished=true\n", "ascii")
-        print("PASS isolated five-mod installation", flush=True)
+        print("PASS isolated installation", len(expected), flush=True)
         return original_start(tmp, home, port)
 
     def test(lab, tmp, scene, log):
@@ -137,6 +145,8 @@ def run(args):
         scene("shot-pack", 1.8)
         text = log()
         assert "Sync state: PREPARING" in text
+        if not args.plain:
+            assert "Local clothing ready 22/22" in text
         assert "Qideng Lab Gamepad" in text
         assert "QDLAB screen shot-pack 我的伙伴" in text
         assert any("selected shot-pack " in line and "工作模式" in line for line in text.splitlines())
@@ -145,10 +155,12 @@ def run(args):
         else:
             scene("exit")
         scene("leave", 2)
-        print("PASS Fabric 26.3, five loaded mods, resource pack, native partner UI and D-pad", flush=True)
+        print(f"PASS Fabric 26.3, {len(expected)} loaded mods, resource pack, native partner UI and D-pad", flush=True)
 
     def setup(opts):
         lab, udp = t.prepare(opts, wardrobe=True)
+        if args.collection:
+            shutil.copytree(args.collection, lab.home / "plugins/QidengWardrobe/companions")
         cfg = lab.home / "plugins/QidengSociety/config.yml"
         cfg.write_text(cfg.read_text("ascii").replace("offer-art-on-login: false", "offer-art-on-login: true"), "ascii")
         (lab.home / "plugins/QidengVoice/config.yml").unlink()
@@ -163,5 +175,7 @@ if __name__ == "__main__":
     for opt in ("--client-home", "--cache", "--mods"):
         p.add_argument(opt, type=Path, required=True)
     p.add_argument("--accept-eula", action="store_true", required=True)
+    p.add_argument("--plain", action="store_true", help="Test unmodified ModernYSM without the closet extension")
+    p.add_argument("--collection", type=Path, help="Reviewed standalone server-side wardrobe directory")
     p.add_argument("--satchel", action="store_true", help="Check a new companion's inventory using Controlify")
     run(p.parse_args())

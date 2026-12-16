@@ -36,7 +36,7 @@ final class Faces extends PacketListenerAbstract {
     private static final String[] BASE={"alex","ari","efe","kai","makena","noor","steve","sunny","zuri"};
     private final Map<Integer,Face> issued=new ConcurrentHashMap<>();
     private final Map<User,Map<Integer,Face>> seen=new ConcurrentHashMap<>();
-    private record Mask(UUID body,boolean island,boolean decorated) {}
+    private record Mask(UUID body,boolean island,boolean decorated,String attire) {}
     private final Map<User,Map<Integer,Mask>> models=new ConcurrentHashMap<>();
     private final Set<User> skins=ConcurrentHashMap.newKeySet();
     private final LongAdder avatars=new LongAdder(), profiles=new LongAdder(), requests=new LongAdder();
@@ -120,21 +120,32 @@ final class Faces extends PacketListenerAbstract {
             boolean personal=f.person.companion();
             if(!personal&&(a==null||!a.person().equals(f.person)))continue;
             boolean want=show && (!f.person.dock() || p.hasPermission("qideng.workshop.use"));
-            if(want==current.containsKey(id)) continue;
+            var prior=current.get(id);
+            if(want==(prior!=null)&&!(personal&&want))continue;
             Villager v=personal?(Bukkit.getEntity(f.body) instanceof Villager own?own:null):a.body();
-            if(personal&&!f.person.equals(plugin.companion(p,v,true)))continue;
+            var appearance=personal?plugin.companion(p,v,prior==null):f.person;
+            if(appearance==null||!appearance.key().equals(f.person.key())||!appearance.name().equals(f.person.name())
+                    ||!appearance.job().equals(f.person.job()))continue;
             if(v==null || v.getEntityId()!=id || v.getWorld()!=p.getWorld()
                     || !v.isTrackedBy(p) || !p.canSee(v)) continue;
+            if(want&&prior!=null){
+                // The local catalog can arrive after the companion. Update only the outfit on
+                // the same tracked body, never its generation, player profile or active job.
+                if(prior.body.equals(f.body)&&!prior.attire.equals(appearance.attire())&&
+                        current.replace(id,prior,new Mask(f.body,false,prior.decorated,appearance.attire())))
+                    changes.put(id,appearance.attire());
+                continue;
+            }
             if(want) {
                 String name=f.person.name()+"·"+f.person.job();
-                current.put(id,new Mask(f.body,false,name.length()>16));
+                current.put(id,new Mask(f.body,false,name.length()>16,appearance.attire()));
                 model(u,v,name);
             } else {
                 var old=current.remove(id);
                 if(old!=null&&old.decorated)removeTeam(u,old);
                 mannequin(u,id,f,v);
             }
-            if(want) changes.put(id,f.person.attire());
+            if(want) changes.put(id,appearance.attire());
         }
         if(p.getWorld().getKey().toString().equals("qideng:sky")) {
             var sky=Bukkit.getPluginManager().getPlugin("QidengSky");
@@ -202,7 +213,7 @@ final class Faces extends PacketListenerAbstract {
                 Mannequin m=role.body();
                 int id=m.getEntityId();
                 allowed.add(id);
-                if(current.putIfAbsent(id,new Mask(m.getUniqueId(),true,true))!=null) continue;
+                if(current.putIfAbsent(id,new Mask(m.getUniqueId(),true,true,""))!=null) continue;
                 model(u,m,role.name());
                 var prop=SpigotConversionUtil.fromBukkitItemStack(m.getEquipment().getItemInMainHand());
                 u.sendPacketSilently(new WrapperPlayServerEntityEquipment(id,

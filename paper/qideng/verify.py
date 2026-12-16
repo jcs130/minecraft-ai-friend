@@ -171,11 +171,11 @@ def verify_west_street():
                     "b8d476d4353fd2a569f8b565d41da1ccb18f9a0295ebc4da7c8d7275145b153a",
                     "garden guide differs from the 12 approved synthetic-account screenshots and commands")
         subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/client/pack.py"), "--check"], check=True)
-        portal = Path(work) / "qideng-portal-26.3-qd23.zip"
+        portal = Path(work) / "qideng-portal-26.3-qd27.zip"
         subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/package.py"), str(portal)], check=True)
         with portal.open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() ==
-                    "74470080530805f2c42a58399ae78495226637ce0a606bcf8568e8bbaa2d9e12",
+                    "aa482574d8bc4d1d492d1e686270647d366ec3b2ff756d0f6915a371408d465b",
                     "public portal changed, review the new allowlist, routes, bundle and release")
     print("OK: isolated website, 12 garden scenes, offline guild guide, 40 stores, 80 continuations, 40 collaborations, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
 
@@ -193,7 +193,7 @@ def verify_bundle():
             ROOT / "guild/STUDIO.md", ROOT / "guild/TIDES.md", ROOT / "guild/SITE.md",
             ROOT / "reports/QD21.md", ROOT / "reports/QD21A.md",
             ROOT / "reports/QD22.md", ROOT / "reports/QD22-LIVE.md",
-            ROOT / "reports/QD23.md", ROOT / "reports/QD24.md", ROOT / "reports/QD25.md", ROOT / "reports/QD26.md", ROOT / "portal/client/README.md",
+            ROOT / "reports/QD23.md", ROOT / "reports/QD24.md", ROOT / "reports/QD25.md", ROOT / "reports/QD26.md", ROOT / "reports/QD27.md", ROOT / "portal/client/README.md",
             ROOT / "agents/COMPANION.md", ROOT / "wardrobe/COMPANIONS.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:

@@ -25,6 +25,11 @@ public interface Correspondents {
     /** Immutable server catalog. Never accepts a path, model bytes or an arbitrary client selection. */
     interface PersonalWardrobe {
         java.util.List<Garment> collection(Player owner);
+        /** Identity metadata for restoring a saved role before client capabilities arrive.
+         * This is never evidence that a model can be selected, previewed or transmitted. */
+        default Garment remembered(Player owner,String digest){
+            return collection(owner).stream().filter(g->g.digest().equals(digest)).findFirst().orElse(null);
+        }
         boolean active(Player owner);
         /** A temporary owner-only projection. No changes to persisted outfits or entity identity. */
         default boolean preview(Player owner,org.bukkit.entity.Villager body,long generation,String digest){return false;}

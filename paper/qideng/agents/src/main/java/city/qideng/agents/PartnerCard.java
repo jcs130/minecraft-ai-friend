@@ -30,7 +30,7 @@ final class PartnerCard {
     private static Component line(String s,TextColor ink){return Component.text(s,ink);}
     private static int symbol(String action){
         if(action.matches("tones.*|voice|demo-.*|listen-.*|timbre-.*"))return 16;
-        if(action.matches("role-.*|look.*|costume|dress-.*|try-.*|model-.*|fit-.*|openWardrobe|useSet-.*|setPicker|previewSet-.*"))return 7;
+        if(action.matches("role-.*|look.*|costume.*|dress-.*|try-.*|model-.*|fit-.*|openWardrobe|useSet-.*|setPicker.*|previewSet-.*"))return 7;
         if(action.matches("make.*|recipe-.*|craft-.*|job-.*"))return 11;
         if(action.matches("set.*|clear.*|yes|study|wear-.*"))return 15;
         if(action.matches("tone-.*|temper|origin|wish|name"))return 8;
@@ -306,7 +306,8 @@ final class PartnerCard {
             else page.add("修改这套人设","character",JADE);
             if(s.link!=null)page.add("恢复原设定","restoreSelf",AMBER);
             else if(active&&!same&&team.styles.fits(s,garment))page.add("穿上这套 · 仅外观","dress-"+digest,CREAM);
-            page.add("返回特别行装","costume",MIST);
+            int index=team.styles.choices(s).indexOf(garment);
+            page.add("返回特别行装","costume"+Math.max(0,index)/8,MIST);
             page.add("返回伙伴","travel",MIST);
             if(page.rich&&team.models.portrait(digest)>=0){
                 var header=Traveller.profile(link.look(),team.models.portrait(digest),link.name(s)+"   ·   "+link.sheet().temper().title(),
@@ -409,6 +410,44 @@ final class PartnerCard {
             page.add(section==0?"返回伙伴":"上一页",section==0?"travel":"make"+(section-1),MIST);
             page.add(section==4?"回到首页":"下一页","make"+((section+1)%5),MIST);
             page.display(p,"伙伴工坊",3,Material.CRAFTING_TABLE,false);
+            return;
+        }
+        if(tab.matches("(?:costume|setPicker)[0-9]?")){
+            boolean preset=tab.startsWith("setPicker");
+            String root=preset?"setPicker":"costume";
+            int section=tab.equals(root)?0:Integer.parseInt(tab.substring(root.length()));
+            var items=team.styles.choices(s);
+            var g=team.styles.selected(s);
+            int count=preset?items.size()+Persona.values().length:items.size();
+            int pages=Math.max(1,(count+7)/8);
+            if(section>=pages)section=0;
+            if(preset){
+                page.row(s.link==null?"现在使用原设定":"现在跟随模型   ·   "+s.name(),AMBER);
+                page.row("逐套查看名字、性格、心愿和声音。整套采用后仍能自行修改。",CREAM);
+                page.row("切换保留职业与行囊。恢复原设定可找回原来的小名和人设。",MIST);
+            }else{
+                page.row(g==null?"未选择特别行装":"已选   "+g.title(),AMBER);
+                page.row(team.styles.active(s)?"先选一套，靠近我就能试穿。":"需连接 ModernYSM 并开启居民显示。",CREAM);
+                page.row("普通外观   "+CompanionStyles.LOOKS[s.style.outfit()]+"   ·   可随时恢复",MIST);
+            }
+            for(int n=section*8;n<Math.min(count,section*8+8);n++){
+                if(n>=items.size()){
+                    int look=n-items.size();
+                    page.add(CompanionStyles.LOOKS[look],"previewSet-base"+look);
+                }else{
+                    var item=items.get(n);
+                    page.add(item.title(),"model-"+item.digest(),item.equals(g)?AMBER:preset?JADE:CREAM);
+                }
+            }
+            if(section>0)page.add("上一页",root+(section-1),MIST);
+            if(section+1<pages)page.add("下一页",root+(section+1),JADE);
+            if(s.link!=null)page.add("恢复原设定","restoreSelf",AMBER);
+            else if(!preset)page.add("恢复普通行装","dress-",AMBER);
+            if(preset){
+                page.add("自由定制","studio",JADE);page.add("返回伙伴","travel",MIST);
+            }else page.add("返回外观","looks",MIST);
+            page.display(p,(preset?"模型与人设":"特别行装")+(pages>1?"   "+(section+1)+" / "+pages:""),
+                1,preset?Material.NAME_TAG:Material.AMETHYST_SHARD,false);
             return;
         }
         switch(tab){
@@ -564,28 +603,6 @@ final class PartnerCard {
                 page.add("保存"+title,greeting?"saveGreet":"saveManner",JADE);
                 page.add("返回定制","studio",MIST);page.add("沿用原文",greeting?"defaultGreet":"defaultManner");
                 page.display(p,"写下"+title,1,Material.WRITABLE_BOOK,true);
-            }
-            case "setPicker" -> {
-                page.row(s.link==null?"现在使用原设定":"现在跟随模型   ·   "+s.name(),AMBER);
-                page.row("先看人设再决定。每套的名字、性格、心愿和声音都可以再改。",CREAM);
-                page.row("换装不会改变职业。恢复原设定就能找回原先的小名和人设。",MIST);
-                for(var item:team.styles.choices(s))page.add(item.title(),"model-"+item.digest(),JADE);
-                for(var look:Persona.values())page.add(CompanionStyles.LOOKS[look.ordinal()],"previewSet-base"+look.ordinal());
-                if(s.link!=null)page.add("恢复原设定","restoreSelf",AMBER);
-                page.add("自由定制","studio",JADE);page.add("返回伙伴","travel",MIST);
-                page.display(p,"模型与人设",1,Material.NAME_TAG,false);
-            }
-            case "costume" -> {
-                var g=team.styles.selected(s);
-                page.row(g==null?"未选择特别行装":"已选   "+g.title(),AMBER);
-                page.row(team.styles.active(s)?"先选一套，靠近我就能试穿。":"需连接 ModernYSM 并开启居民显示。",CREAM);
-                page.row("普通外观   "+CompanionStyles.LOOKS[s.style.outfit()]+"   ·   可随时恢复",MIST);
-                if(g!=null&&g.credit().length()<=30)page.row(g.credit(),MIST);
-                for(var opt:team.styles.choices(s))page.add(opt.title(),"model-"+opt.digest(),opt.equals(g)?JADE:CREAM);
-                if(s.link==null)page.add("恢复普通行装","dress-",AMBER);
-                else page.add("恢复原设定","restoreSelf",AMBER);
-                page.add("返回外观","looks",MIST);
-                page.display(p,"特别行装",1,Material.AMETHYST_SHARD,false);
             }
             case "looks" -> {
                 int outfit=s.style.outfit();

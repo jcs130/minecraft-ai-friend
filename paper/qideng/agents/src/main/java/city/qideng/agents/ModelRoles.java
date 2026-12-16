@@ -30,15 +30,25 @@ final class ModelRoles {
     }
     private record Sketch(int portrait,String first,String again,List<String> keywords,String answer) {}
     private final Map<String,Sketch> sketches=new HashMap<>();
-    private final Map<String,Setting> curated=new HashMap<>();
+    private final Map<String,Setting> curated=new HashMap<>(),travellers=new HashMap<>();
     ModelRoles(Partners team){
         this.team=team;
+        try(var in=Objects.requireNonNull(team.plugin.getResource("traveller-roles.tsv"))){
+            for(String row:new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8).lines().toList()){
+                String[] v=row.split("\t",-1);
+                if(v.length!=7||!v[0].matches("[0-9a-f]{64}")||!PartnerPolicy.validName(v[1]))throw new IOException("traveller role");
+                var role=new Setting(v[0],v[1],sheet(Temper.valueOf(v[2]),v[5],v[6]),v[3],Integer.parseInt(v[4]));
+                if(!team.styles.matches(role.visual(),role.voice())||travellers.put(role.slot(),role)!=null)
+                    throw new IOException("traveller voice "+role.alias());
+            }
+            if(travellers.size()!=23)throw new IOException("traveller collection");
+        }catch(IOException ex){throw new java.io.UncheckedIOException(ex);}
         Path path=team.plugin.getDataFolder().toPath().resolve("model-roles.tsv");
         if(!Files.exists(path))return;
         try {
             if(!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>32768)throw new IOException();
             var rows=Files.readAllLines(path);
-            if(rows.size()>8)throw new IOException();
+            if(rows.size()>48)throw new IOException();
             for(String row:rows){
                 var v=row.split("\t",-1);
                 if((v.length!=7&&v.length!=12)||!v[0].matches("[0-9a-f]{64}")||!PartnerPolicy.validName(v[1])
@@ -71,9 +81,9 @@ final class ModelRoles {
     }
     private Setting preset(Seat s,String key){
         if(key.matches("base[0-5]"))return standard(key.charAt(4)-'0');
-        var item=team.styles.find(s,key);
+        var item=team.styles.remembered(s,key);
         if(item==null)return null;
-        var itemRole=curated.get(key);
+        var itemRole=curated.getOrDefault(key,travellers.get(key));
         if(itemRole!=null&&(item.sex().equals("通用")||item.sex().equals(CompanionStyles.sex(itemRole.visual()))))
             return itemRole;
         int base=item.sex().equals("男")?5:0;
@@ -159,6 +169,9 @@ final class ModelRoles {
     }
     void adopt(Seat s,String key)throws SQLException{
         if(key.isEmpty()&&s.link==null)return;
+        if(key.length()==64&&team.styles.find(s,key)==null){
+            s.owner.sendMessage("这套衣装还未加载。请等衣橱就绪后再试。");return;
+        }
         var target=read(s,key);
         if(!key.isEmpty()&&target==null){s.owner.sendMessage("这套衣装已收起，请重新打开衣橱。");return;}
         if(target!=null&&!target.alias().isEmpty()&&team.conflict(s.owner,target.alias())){

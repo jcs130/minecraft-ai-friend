@@ -55,7 +55,7 @@ def trial():
     def tour():
         def check(name,keys):
             scene('shot-peer'+name,.2)
-            rows=re.findall('QDLAB shot-peer'+name+r' folk=(\S+) active=true texture=cloth disabled=false model=qideng_(\w+) id=(\d+)',log())
+            rows=re.findall('QDLAB shot-peer'+name+r' folk=(\S+) active=true texture=cloth disabled=false model=actors/qideng_(\w+) id=(\d+)',log())
             got={key:int(eid) for _,key,eid in rows}
             assert set(keys)<=got.keys(),(name,got)
             for k in keys:
@@ -128,7 +128,7 @@ def trial():
                 scene('watch',.56)
                 scene('shot-peertown')
                 assert 'shot-peertown listed=2 ' in log()
-                assert re.search('shot-peertown folk=木槿·码头药师 active=true texture=cloth .*model=qideng_r01 id='+str(eid)+r'\b',log())
+                assert re.search('shot-peertown folk=木槿·码头药师 active=true texture=cloth .*model=actors/qideng_r01 id='+str(eid)+r'\b',log())
                 assert t.stats(lab,'r01')['eid']==eid
                 yard.send(lab,'list','There are 2 of a max')
                 scene('normal')
@@ -182,7 +182,7 @@ def trial():
                 yard.send(lab,'execute in qideng:sky run tp QdCity 0.5 97 102.0 180 6','Teleported QdCity',25)
                 time.sleep(3)
                 scene('shot-peersky')
-                matched=re.search(r'shot-peersky folk=林汐 active=true texture=cloth .*model=qideng_linxi id=(\d+)',log())
+                matched=re.search(r'shot-peersky folk=林汐 active=true texture=cloth .*model=actors/qideng_linxi id=(\d+)',log())
                 assert matched and 'shot-peersky listed=2 ' in log()
                 assert 'shot-peersky folk=木槿' not in log()
                 scene('skybook')
@@ -205,7 +205,7 @@ def trial():
                 time.sleep(2.5)
                 scene('shot-peerplaza')
                 for key in ('suli','vera','mia','barton','allen'):
-                    assert re.search('shot-peerplaza folk=.* active=true texture=cloth .*model=qideng_'+key+' ',log()),key
+                    assert re.search('shot-peerplaza folk=.* active=true texture=cloth .*model=actors/qideng_'+key+' ',log()),key
                 yard.send(lab,'execute in minecraft:overworld run tp QdCity 6.5 71 12.2 180 10','Teleported QdCity',25)
                 time.sleep(3)
                 scene('shot-peerland')
