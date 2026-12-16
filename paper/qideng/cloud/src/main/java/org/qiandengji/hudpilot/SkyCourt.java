@@ -184,7 +184,8 @@ final class SkyCourt implements Listener {
         final String archetype;
         final int maxHp;
         final boolean spire;
-        String enemyName;
+        final int spireAct;
+        String enemyName, spireAffix, spireAffixLabel;
         int enemyMaxHp, enemyArm, enemyHitDamage, spireWave;
         boolean awaitingBlessing;
         long blessingDeadlineMs;
@@ -201,6 +202,14 @@ final class SkyCourt implements Listener {
         Match(Player player, Mannequin body, Guardian opponent, SkyMenus.ArenaStats stats,
               boolean needsFtueTraining, boolean spire, String enemyName,
               int enemyMaxHp, int enemyArm, int enemyHitDamage, int spireWave) {
+            this(player, body, opponent, stats, needsFtueTraining, spire, spire ? 1 : 0,
+                    enemyName, enemyMaxHp, enemyArm, enemyHitDamage, spireWave, "", "");
+        }
+
+        Match(Player player, Mannequin body, Guardian opponent, SkyMenus.ArenaStats stats,
+              boolean needsFtueTraining, boolean spire, int spireAct, String enemyName,
+              int enemyMaxHp, int enemyArm, int enemyHitDamage, int spireWave,
+              String spireAffix, String spireAffixLabel) {
             this.player = player;
             this.body = body;
             this.opponent = opponent;
@@ -210,7 +219,10 @@ final class SkyCourt implements Listener {
             this.maxHp = stats.maxHp();
             this.hp = this.maxHp;
             this.spire = spire;
+            this.spireAct = spireAct;
             this.enemyName = enemyName;
+            this.spireAffix = spireAffix == null ? "" : spireAffix;
+            this.spireAffixLabel = spireAffixLabel == null ? "" : spireAffixLabel;
             this.enemyMaxHp = enemyMaxHp;
             this.enemyArm = enemyArm;
             this.enemyHitDamage = enemyHitDamage;
@@ -225,7 +237,7 @@ final class SkyCourt implements Listener {
         }
 
         int seconds() { return (int) ((System.nanoTime() - started) / 1_000_000_000L); }
-        boolean blocking() { return !spire && opponent == Guardian.IRON && age >= brokenUntil; }
+        boolean blocking() { return (!spire || "BULWARK".equals(spireAffix)) && opponent == Guardian.IRON && age >= brokenUntil; }
     }
 
     private static final class DummySession {
@@ -411,7 +423,11 @@ final class SkyCourt implements Listener {
     }
 
     void startSpire(Player p) {
-        spire.start(p);
+        spire.start(p, 1);
+    }
+
+    void startSpire(Player p, int act) {
+        spire.start(p, act);
     }
 
     void chooseSpireBlessing(Player p, String rawChoice) {
@@ -464,6 +480,7 @@ final class SkyCourt implements Listener {
         List<ActionButton> buttons = List.of(
                 dialogButton(id, token, "挑战守卫", () -> openDialog(p)),
                 dialogButton(id, token, "测伤木桩", () -> startDummy(p, false)),
+                dialogButton(id, token, "荣誉双榜", () -> plugin.openBoard(p, "elo")),
                 dialogButton(id, token, "保底强化", () -> plugin.openMenu(p, "enhance")),
                 dialogButton(id, token, "个人档案", () -> plugin.openMenu(p, "profile")),
                 dialogButton(id, token, "关闭", () -> {}));
@@ -480,7 +497,11 @@ final class SkyCourt implements Listener {
     private static String formatMatchLine(HubStore.ArenaMatchRecord rec) {
         String outcome = "ATTACKER".equals(rec.winner()) ? "胜" : "退";
         String gId = extractJsonString(PAT_GUARDIAN, rec.replayJson(), "guardian");
-        String gName = "spire_act1".equals(gId) ? "西北星环圣塔" : gId;
+        String gName = switch (gId) {
+            case "spire_act1" -> "西北星环圣塔";
+            case "spire_act2" -> "西北星环圣塔·二幕";
+            default -> gId;
+        };
         for (Guardian g : Guardian.values()) {
             if (g.id.equals(gId)) {
                 gName = g.name;
@@ -811,7 +832,7 @@ final class SkyCourt implements Listener {
     }
 
     private boolean valid(Match m) {
-        int limit = m.spire ? SkySpire.LIMIT : LIMIT;
+        int limit = m.spire ? SkySpire.limitForAct(m.spireAct) : LIMIT;
         if (!eligible(m.player) || m.seconds() >= limit || !insideFor(m, m.player.getLocation())) return false;
         if (m.awaitingBlessing && m.body == null) return true;
         return m.body != null && m.body.isValid() && !m.body.isDead() && insideFor(m, m.body.getLocation());
@@ -1461,7 +1482,7 @@ final class SkyCourt implements Listener {
         if (players.isEmpty() && dummies.isEmpty()) return;
         long now = System.currentTimeMillis();
         for (Match m : List.copyOf(players.values())) {
-            int limit = m.spire ? SkySpire.LIMIT : LIMIT;
+            int limit = m.spire ? SkySpire.limitForAct(m.spireAct) : LIMIT;
             if (!valid(m)) {
                 stop(m, m.seconds() >= limit
                     ? (limit + " 秒已到，" + (m.spire ? "圣塔试炼结束。" : "切磋结束。"))
@@ -1479,7 +1500,8 @@ final class SkyCourt implements Listener {
                     continue;
                 }
                 long waitSec = Math.max(1L, (m.blessingDeadlineMs - now + 999L) / 1_000L);
-                m.bar.name(Component.text("西北星环圣塔 W" + m.spireWave + "/3 · 已清除！请选波次赐福（" + waitSec + "s 后默认锐锋）· /sky spire bless edge|aegis|haste"));
+                String clearPrefix = m.spireAct == 2 ? "西北星环圣塔·星冕 W" : "西北星环圣塔 W";
+                m.bar.name(Component.text(clearPrefix + m.spireWave + "/3 · 已清除！请选波次赐福（" + waitSec + "s 后默认锐锋）· /sky spire bless edge|aegis|haste"));
                 m.bar.progress(Math.clamp((float) m.hp / m.maxHp, 0f, 1f));
                 m.bar.color(BossBar.Color.YELLOW);
                 continue;
@@ -1505,7 +1527,10 @@ final class SkyCourt implements Listener {
             boolean haloOn = now < m.combat.aegisHaloUntilMs;
             int activeShield = SkyCombatRules.activeShield(m.combat, now);
             String shieldTag = activeShield > 0 ? ("+盾" + activeShield) : "";
-            String areaTag = m.spire ? ("西北星环圣塔 W" + m.spireWave + "/3 · ") : "东斗技场 · ";
+            String areaTag = !m.spire ? "东斗技场 · "
+                : m.spireAct == 2
+                    ? ("西北星环圣塔·星冕[" + m.spireAffixLabel + "] W" + m.spireWave + "/3 · ")
+                    : ("西北星环圣塔 W" + m.spireWave + "/3 · ");
             m.bar.name(Component.text(areaTag + (limit - m.seconds()) + "s · 我方 "
                 + m.hp + "/" + m.maxHp + " (ARM " + m.effectiveArm() + (barkOn ? "+抗" : "") + (haloOn ? "+辉" : "") + shieldTag + ") | "
                 + m.enemyName + " " + m.enemyHp + "/" + m.enemyMaxHp + " · " + cue));
@@ -1587,7 +1612,10 @@ final class SkyCourt implements Listener {
     private void applyShieldAndCloakIncoming(Match m, long now) {
         Player p = m.player;
         int activeArm = m.effectiveArm();
-        int rawMitigated = SkyCombatRules.mitigateIncoming(m.enemyHitDamage, activeArm);
+        int rawHit = m.spire
+            ? SkyCombatRules.spireWaveHitDamage(m.enemyHitDamage, m.spireAffix, m.enemyHp, m.enemyMaxHp)
+            : m.enemyHitDamage;
+        int rawMitigated = SkyCombatRules.mitigateIncoming(rawHit, activeArm);
         SkyCombatRules.IncomingResult in = SkyCombatRules.resolveIncomingDamage(
             m.combatProfile, m.combat, m.hp, rawMitigated, now, ThreadLocalRandom.current().nextDouble());
         if (in.dodgedByCloak()) {
@@ -1711,7 +1739,9 @@ final class SkyCourt implements Listener {
         } else {
             m.impact = 0;
             m.second = false;
-            m.nextAttack = m.age + 24;
+            m.nextAttack = m.age + (m.spire
+                ? SkyCombatRules.spireNextAttackTicks(m.spireAffix, m.enemyHp, m.enemyMaxHp)
+                : 24);
         }
     }
 

@@ -25,7 +25,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
             Material.MAGMA_BLOCK, Material.CACTUS, Material.CAMPFIRE,
             Material.SOUL_CAMPFIRE, Material.POINTED_DRIPSTONE);
     private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","court","spire","report","dummy","glide","tea","commissions",
-            "stargaze","forge","enhance","alchemy","recycle","profile","status","talk","pack");
+            "stargaze","forge","enhance","alchemy","recycle","build","board","profile","status","talk","pack");
     final SkyPack pack=new SkyPack(this);
     private final NamespacedKey origin = new NamespacedKey("qideng","sky_origin");
     private final Map<UUID,UUID> returning = new HashMap<>();
@@ -36,6 +36,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
     private SkyCourt court;
     private SkyRecycle recycle;
     private SkyMenus menus;
+    private SkySocial social;
     private SkyLandmarks landmarks;
     private SkyAgents agents;
     private PlayerSkins skins;
@@ -71,10 +72,12 @@ public final class SkyCity extends JavaPlugin implements Listener {
             recycle=new SkyRecycle(this,sky,store,gear);
             landmarks=new SkyLandmarks(this,sky);
             menus=new SkyMenus(this,sky,store,content,court,landmarks,gear,recycle);
+            social=new SkySocial(this,sky,store,menus);
             register(gear);
             register(court);
             register(recycle);
             register(menus);
+            register(social);
             register(landmarks);
             landmarks.spawn(menus);
             agents=new SkyAgents(this,landmarks,store,menus);
@@ -178,6 +181,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if (gear != null) gear.exitSession(p);
         if (recycle != null) recycle.clear(p);
         if (menus != null) menus.clearDialog(p);
+        if (social != null) social.clearDialog(p);
         target.getChunkAtAsync(at,false).whenComplete((chunk,err)->{
             if(!isEnabled()) return;
             Bukkit.getScheduler().runTask(this,()->{
@@ -234,11 +238,18 @@ public final class SkyCity extends JavaPlugin implements Listener {
             }
         } else if(action.equals("recycle") && p.getWorld()==sky) {
             recycle.command(p,args);
+        } else if(action.equals("build") && p.getWorld()==sky) {
+            social.commandBuild(p,args);
+        } else if(action.equals("board") && args.length<=2 && p.getWorld()==sky) {
+            social.openBoard(p,args.length==2?args[1]:"elo");
         } else if(action.equals("spire") && p.getWorld()==sky) {
             if(args.length==1) court.openSpireDialog(p);
-            else if(args.length==2 && args[1].equalsIgnoreCase("start")) court.startSpire(p);
+            else if(args.length==2 && args[1].equalsIgnoreCase("start")) court.startSpire(p,1);
+            else if(args.length==2 && args[1].equalsIgnoreCase("act2")) court.startSpire(p,2);
+            else if(args.length==3 && args[1].equalsIgnoreCase("start") && (args[2].equalsIgnoreCase("act1") || args[2].equals("1"))) court.startSpire(p,1);
+            else if(args.length==3 && args[1].equalsIgnoreCase("start") && (args[2].equalsIgnoreCase("act2") || args[2].equals("2"))) court.startSpire(p,2);
             else if(args.length==3 && args[1].equalsIgnoreCase("bless")) court.chooseSpireBlessing(p,args[2]);
-            else p.sendMessage("用法：/sky spire [start | bless <edge|aegis|haste>]");
+            else p.sendMessage("用法：/sky spire [start [act1|act2] | act2 | bless <edge|aegis|haste>]");
         } else if(args.length>1 || (!action.isEmpty() && !ACTIONS.contains(action))) {
             p.sendMessage("用 /sky 登岛，/sky warp 查看地标，/sky back 返回。");
         } else if(p.getWorld()!=sky) {
@@ -324,6 +335,14 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if(ready && menus!=null) menus.open(p,action);
     }
 
+    void openBoard(Player p,String tab) {
+        if(ready && social!=null) social.openBoard(p,tab);
+    }
+
+    void openBuild(Player p) {
+        if(ready && social!=null) social.openBuildDialog(p);
+    }
+
     @Override public List<String> onTabComplete(CommandSender s,Command c,String label,String[] args) {
         if(args.length==2 && args[0].equalsIgnoreCase("talk"))
             return Arrays.stream(SkyRole.values()).map(r->r.name).filter(n->n.startsWith(args[1])).toList();
@@ -332,7 +351,10 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if(args.length==2 && args[0].equalsIgnoreCase("forge")) return List.of("dialog");
         if(args.length==2 && args[0].equalsIgnoreCase("enhance")) return List.of("weapon","armor");
         if(args.length==2 && args[0].equalsIgnoreCase("recycle")) return List.of("confirm","cancel");
-        if(args.length==2 && args[0].equalsIgnoreCase("spire")) return List.of("start","bless");
+        if(args.length==2 && args[0].equalsIgnoreCase("build")) return List.of("share","import");
+        if(args.length==2 && args[0].equalsIgnoreCase("board")) return List.of("elo","act1","act2");
+        if(args.length==2 && args[0].equalsIgnoreCase("spire")) return List.of("start","act2","bless");
+        if(args.length==3 && args[0].equalsIgnoreCase("spire") && args[1].equalsIgnoreCase("start")) return List.of("act1","act2");
         if(args.length==3 && args[0].equalsIgnoreCase("spire") && args[1].equalsIgnoreCase("bless")) return List.of("edge","aegis","haste");
         return args.length==1 ? ACTIONS.stream().filter(a->a.startsWith(args[0])).toList() : List.of();
     }

@@ -48,6 +48,12 @@ final class SkyUiCards {
             List<String> recentMatches
     ) {}
 
+    record BoardCardData(
+            String heading,
+            String selfLine,
+            List<String> rows
+    ) {}
+
     private SkyUiCards() {}
 
     static boolean folioLoaded(Player p) {
@@ -109,6 +115,14 @@ final class SkyUiCards {
         Painted.show(p, "浮空岛档案  ·  薇拉书阁", buildVeraProfileBody(data, tabs), tabs, 3);
     }
 
+    private static void addDeskChips(Desk desk, List<Painted.Tab> tabs) {
+        int tabLimit = Math.min(6, tabs.size());
+        for (int i = 0; i < tabLimit; i++) {
+            Painted.Tab t = tabs.get(i);
+            desk.chip(16 + (i / 3) * 2, 12 + 98 * (i % 3), true, t.text(), Desk.INK, t.click(), t.tip());
+        }
+    }
+
     static DialogBody buildCourtReportBody(ReportCardData d, List<Painted.Tab> tabs) {
         Desk desk = new Desk(5);
         desk.center(1, 156, "东 斗 技 场  ·  战 报 簿", Painted.AMBER);
@@ -124,16 +138,33 @@ final class SkyUiCards {
             }
         }
         desk.center(14, 156, Desk.clip("配装：" + d.gearLine(), 264), Painted.AMBER);
-        int tabLimit = Math.min(6, tabs.size());
-        for (int i = 0; i < tabLimit; i++) {
-            Painted.Tab t = tabs.get(i);
-            desk.chip(16 + (i / 3) * 2, 12 + 98 * (i % 3), true, t.text(), Desk.INK, t.click(), t.tip());
-        }
+        addDeskChips(desk, tabs);
         return desk.body();
     }
 
     static void showCourtReport(Player p, ReportCardData data, List<Painted.Tab> tabs) {
         Painted.show(p, "东斗技场  ·  艾伦战报簿", buildCourtReportBody(data, tabs), tabs, 3);
+    }
+
+    static DialogBody buildHonorBoardBody(BoardCardData d, List<Painted.Tab> tabs) {
+        Desk desk = new Desk(5);
+        desk.center(1, 156, Desk.clip(d.heading(), 240), Painted.AMBER);
+        desk.center(3, 156, Desk.clip(d.selfLine(), 256), Painted.JADE);
+        if (d.rows().isEmpty()) {
+            desk.center(8, 156, "暂无排行数据，前往擂台或圣塔留下首条纪录吧", Painted.CREAM);
+        } else {
+            int[] rowSlots = {5, 7, 9, 11, 13, 14};
+            int limit = Math.min(rowSlots.length, d.rows().size());
+            for (int i = 0; i < limit; i++) {
+                desk.text(rowSlots[i], 24, Desk.clip(d.rows().get(i), 260), i == 0 ? Painted.AMBER : Painted.CREAM);
+            }
+        }
+        addDeskChips(desk, tabs);
+        return desk.body();
+    }
+
+    static void showHonorBoard(Player p, BoardCardData data, List<Painted.Tab> tabs) {
+        Painted.show(p, "云城荣誉双榜  ·  星泉榜", buildHonorBoardBody(data, tabs), tabs, 3);
     }
 
     private static void verifyLayoutReachable(Runnable call) {
@@ -190,13 +221,29 @@ final class SkyUiCards {
                         "胜 · 星法风筝傀儡 · 21s · 16击 · +14分"));
         verifyLayoutReachable(() -> buildCourtReportBody(fullReport, tabs));
 
+        BoardCardData emptyBoard = new BoardCardData("云城荣誉双榜 · 擂台积分榜", "我的擂台积分：1000", List.of());
+        verifyLayoutReachable(() -> buildHonorBoardBody(emptyBoard, tabs));
+
+        BoardCardData fullBoard = new BoardCardData(
+                "云城荣誉双榜 · 圣塔二幕「星冕深层」",
+                "个人最佳：38.4s（限时 210s）",
+                List.of(
+                        "#1 QdCity · 38.4s",
+                        "#2 QdOther · 44.1s",
+                        "#3 TopRunner · 49.0s",
+                        "#4 LinXiTrial · 55.2s",
+                        "#5 BartonFan · 62.8s",
+                        "#6 VeraGuest · 70.5s"));
+        verifyLayoutReachable(() -> buildHonorBoardBody(fullBoard, tabs));
+
         String[][] glazeCases = {
             {"巴顿工坊 · 四系流派速配", "当前配装：[GREATSWORD] 精铸铁重刃 +1  |  战甲：[T1] 见习守望甲\n\n灯币余额：105（解锁后免费切换）"},
             {"巴顿强化台 · +1 → +5 保底强化", "当前灯币余额：105（强化不碎装、不掉级，失败攒保底至 100% 必成）\n\n当前武器：精铸铁重刃 +1（保底 0%/100%）"},
             {"巴顿工坊 · 原子物资回收确认", "回收批号：RQ-ABCD1234\n预估总返还：+35 灯币\n\n拟回收清单：\n· 铁锭 x7 -> +35 灯币"},
             {"东斗技场 · 艾伦首席裁判", "当前配装：[GREATSWORD] 精铸铁重刃 +1  |  护甲：见习轻甲  |  积分：1000\n\n真实面板：HP 120 · ATK 33 · ARM 0"},
             {"西北星环圣塔 · 极速试炼", "第 1 幕 · 3 波次单人速通挑战（限时 180 秒，胜利奖 50 灯币 + 10 星徽）。\n\n个人最佳记录：尚未通关"},
-            {"西北星环圣塔 · 波次赐福", "第 1/3 波已清除！请选择一项临时星塔赐福以迎战第 2 波：\n\n可选：星芒锐锋 / 圣塔壁垒 / 星辉疾奏"}
+            {"西北星环圣塔 · 波次赐福", "第 1/3 波已清除！请选择一项临时星塔赐福以迎战第 2 波：\n\n可选：星芒锐锋 / 圣塔壁垒 / 星辉疾奏"},
+            {"云城配装工坊 · 10 位分享码", "当前配装：[GREATSWORD] 星辉裁决剑 / 疾风轻履\n\n输入 /sky build share 生成 10 位配装码，/sky build import <码> 装配已解锁部分。"}
         };
         for (String[] pair : glazeCases) {
             if (buildGlazedBody(pair[0], pair[1]) == null) {

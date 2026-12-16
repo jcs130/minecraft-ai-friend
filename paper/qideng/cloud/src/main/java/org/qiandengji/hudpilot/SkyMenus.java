@@ -159,6 +159,8 @@ final class SkyMenus implements Listener {
             case "enhance" -> openEnhanceDialog(p,profile);
             case "alchemy" -> alchemy(p,profile);
             case "recycle" -> recycle.createQuote(p);
+            case "build" -> plugin.openBuild(p);
+            case "board" -> plugin.openBoard(p,"elo");
             case "arena" -> court.open(p);
             case "court" -> court.openDialog(p);
             case "spire" -> court.openSpireDialog(p);
@@ -591,7 +593,7 @@ final class SkyMenus implements Listener {
         };
     }
 
-    private static Set<String> unlockedIds(Player p) {
+    static Set<String> unlockedIds(Player p) {
         var pdc=p.getPersistentDataContainer();
         String raw=pdc.getOrDefault(KEY_UNLOCKED,PersistentDataType.STRING,"");
         Set<String> set=new HashSet<>();
@@ -848,6 +850,53 @@ final class SkyMenus implements Listener {
         icon.setData(DataComponentTypes.TOOLTIP_DISPLAY,HIDE_ATTRS);
         if(equipped) icon.setData(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE,true);
         page.add(slot,icon,()->applyOption(p,type,id,rawName,price));
+    }
+
+    record BuildImportResult(List<String> equippedNames, List<String> lockedNames) {}
+
+    private static void applyBuildSlot(
+            org.bukkit.persistence.PersistentDataContainer data,
+            Set<String> unlocked,
+            String type,
+            String id,
+            String displayName,
+            List<String> equippedNames,
+            List<String> lockedNames) {
+        if (unlocked.contains(id)) {
+            data.set(idKey(type), PersistentDataType.STRING, id);
+            data.remove(switch (type) {
+                case "weapon" -> KEY_WEAPON_LEGACY;
+                case "armor" -> KEY_ARMOR_LEGACY;
+                default -> KEY_RUNE_LEGACY;
+            });
+            equippedNames.add(displayName);
+        } else {
+            lockedNames.add(displayName);
+        }
+    }
+
+    BuildImportResult equipUnlockedBuild(Player p, String weaponId, String armorId, String runeId) {
+        Set<String> unlocked = unlockedIds(p);
+        var data = p.getPersistentDataContainer();
+        List<String> equipped = new ArrayList<>();
+        List<String> locked = new ArrayList<>();
+        if (weaponId != null && !weaponId.isBlank()) {
+            var w = catalog.weapons().get(weaponId);
+            if (w != null) applyBuildSlot(data, unlocked, "weapon", w.id(), w.name(), equipped, locked);
+        }
+        if (armorId != null && !armorId.isBlank()) {
+            var a = catalog.armors().get(armorId);
+            if (a != null) applyBuildSlot(data, unlocked, "armor", a.id(), a.name(), equipped, locked);
+        }
+        if (runeId != null && !runeId.isBlank()) {
+            var r = catalog.runes().get(runeId);
+            if (r != null) applyBuildSlot(data, unlocked, "rune", r.id(), r.name(), equipped, locked);
+        }
+        if (!equipped.isEmpty()) {
+            p.playSound(p, Sound.ITEM_ARMOR_EQUIP_IRON, 0.55f, 1.15f);
+            court.refreshDummyLoadout(p);
+        }
+        return new BuildImportResult(List.copyOf(equipped), List.copyOf(locked));
     }
 
     private void applyOption(Player p,String type,String id,String name,int price) {

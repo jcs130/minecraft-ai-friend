@@ -267,6 +267,19 @@ public final class HubStore implements PlayerProgressProvider {
             long createdAt
     ) {}
 
+    public record EloRankEntry(
+            UUID uuid,
+            String playerName,
+            int elo
+    ) {}
+
+    public record CodexRankEntry(
+            UUID uuid,
+            String playerName,
+            double bestValue,
+            long unlockedAt
+    ) {}
+
     private record CommissionTemplate(
             String id,
             String title,
@@ -1464,6 +1477,58 @@ public final class HubStore implements PlayerProgressProvider {
         });
     }
 
+    public List<EloRankEntry> listTopElo(int limit) {
+        int lim = Math.clamp(limit, 1, 20);
+        return runDbSync(() -> {
+            List<EloRankEntry> out = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT c.uuid, COALESCE(p.name, substr(c.uuid, 1, 8)) AS player_name, c.elo "
+                            + "FROM companion_state c "
+                            + "LEFT JOIN player_profiles p ON p.uuid = c.uuid "
+                            + "ORDER BY c.elo DESC, c.updated_at ASC LIMIT ?")) {
+                ps.setInt(1, lim);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new EloRankEntry(
+                                UUID.fromString(rs.getString("uuid")),
+                                rs.getString("player_name"),
+                                rs.getInt("elo")
+                        ));
+                    }
+                }
+            }
+            return Collections.unmodifiableList(out);
+        });
+    }
+
+    public List<CodexRankEntry> listTopCodex(String category, String entryId, int limit) {
+        int lim = Math.clamp(limit, 1, 20);
+        return runDbSync(() -> {
+            List<CodexRankEntry> out = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT x.uuid, COALESCE(p.name, substr(x.uuid, 1, 8)) AS player_name, x.best_value, x.unlocked_at "
+                            + "FROM player_codex x "
+                            + "LEFT JOIN player_profiles p ON p.uuid = x.uuid "
+                            + "WHERE x.category = ? AND x.entry_id = ? "
+                            + "ORDER BY x.best_value DESC, x.unlocked_at ASC LIMIT ?")) {
+                ps.setString(1, category);
+                ps.setString(2, entryId);
+                ps.setInt(3, lim);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new CodexRankEntry(
+                                UUID.fromString(rs.getString("uuid")),
+                                rs.getString("player_name"),
+                                rs.getDouble("best_value"),
+                                rs.getLong("unlocked_at")
+                        ));
+                    }
+                }
+            }
+            return Collections.unmodifiableList(out);
+        });
+    }
+
     public void issueMcpTokenHash(UUID uuid, String tokenHashSha256, long expiresAtMs) {
         long now = System.currentTimeMillis();
         runDbSync(() -> {
@@ -2111,6 +2176,11 @@ public final class HubStore implements PlayerProgressProvider {
                     throw new AssertionError("Expected max-level rejection without coin charge: " + capped);
                 }
 
+                UUID uid2 = UUID.randomUUID();
+                store.loadOrCreate(uid2, "TopRunner");
+                store.applyArenaOutcome(uid2, 120, 0);
+                store.upsertCodexBest(uid2, "fish", "creek_trout", 88.0);
+
                 store.flushAndClose();
 
                 HubStore reopened = new HubStore(db);
@@ -2134,6 +2204,19 @@ public final class HubStore implements PlayerProgressProvider {
                     List<CodexEntry> codex = reopened.getCodexEntries(uid, "fish");
                     if (codex.size() != 1 || codex.get(0).bestValue() != 42.5) {
                         throw new AssertionError("Expected monotonic max codex 42.5, got " + codex);
+                    }
+                    List<EloRankEntry> topElo = reopened.listTopElo(5);
+                    if (topElo.size() < 2 || !uid2.equals(topElo.get(0).uuid())
+                            || !"TopRunner".equals(topElo.get(0).playerName())
+                            || topElo.get(0).elo() <= topElo.get(1).elo()) {
+                        throw new AssertionError("Expected TopRunner #1 in ELO rank: " + topElo);
+                    }
+                    List<CodexRankEntry> topCodex = reopened.listTopCodex("fish", "creek_trout", 5);
+                    if (topCodex.size() != 2 || !uid2.equals(topCodex.get(0).uuid())
+                            || !"TopRunner".equals(topCodex.get(0).playerName())
+                            || topCodex.get(0).bestValue() != 88.0
+                            || !uid.equals(topCodex.get(1).uuid())) {
+                        throw new AssertionError("Expected TopRunner #1 in codex rank: " + topCodex);
                     }
                     if (reopened.getCompanion(uid).revision() != 2) {
                         throw new AssertionError("Expected companion revision 2");

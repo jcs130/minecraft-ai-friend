@@ -425,6 +425,21 @@ final class SkyCombatRules {
         return true;
     }
 
+    static int spireWaveHitDamage(int baseDamage, String affix, int enemyHp, int enemyMaxHp) {
+        if ("FRENZY".equals(affix) && enemyMaxHp > 0 && enemyHp * 2 <= enemyMaxHp) {
+            return Math.max(1, (int) Math.round(baseDamage * 1.20));
+        }
+        return baseDamage;
+    }
+
+    static int spireNextAttackTicks(String affix, int enemyHp, int enemyMaxHp) {
+        if ("HASTE".equals(affix)) return 16;
+        if ("FRENZY".equals(affix)) {
+            return (enemyMaxHp > 0 && enemyHp * 2 <= enemyMaxHp) ? 16 : 20;
+        }
+        return 24;
+    }
+
     private static void require(boolean cond, String msg) {
         if (!cond) throw new AssertionError(msg);
     }
@@ -547,6 +562,12 @@ final class SkyCombatRules {
         IncomingResult swBreak = resolveIncomingDamage(sw4, st, 100, 30, t0 + 100L, 0.99);
         require(swBreak.veilBroke() && swBreak.veilBurstDamage() == 6 && swBreak.finalHpLoss() == 6, "starweave break deals burst 6 and overflows 6");
         require(!onSkillCast(sw4, st, t0 + 5_000L) && onSkillCast(sw4, st, t0 + 18_500L) && activeShield(st, t0 + 18_500L) == 24, "starweave 18s CD refresh");
+
+        // 11. Spire Act 2 affixes: HASTE & FRENZY
+        require(spireNextAttackTicks("HASTE", 200, 260) == 16, "HASTE attack cadence 16 ticks");
+        require(spireWaveHitDamage(32, "FRENZY", 200, 320) == 32 && spireNextAttackTicks("FRENZY", 200, 320) == 20, "FRENZY >50% HP");
+        require(spireWaveHitDamage(32, "FRENZY", 160, 320) == 38 && spireNextAttackTicks("FRENZY", 160, 320) == 16, "FRENZY <=50% HP");
+        require(spireWaveHitDamage(28, "BULWARK", 100, 230) == 28 && spireNextAttackTicks("BULWARK", 100, 230) == 24, "BULWARK baseline");
 
         System.out.println("SKY_COMBAT_RULES_TESTS_PASSED");
     }
