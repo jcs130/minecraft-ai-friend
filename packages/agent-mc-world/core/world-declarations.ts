@@ -28,7 +28,7 @@ import { CHECK_BOX_CELL_CAP, CHECK_MAX_ASSERTS, CHECK_SEALED_VOLUME_CAP } from '
 import { GOAL_PLAN_SCHEMA } from './goal-plan.ts';
 import { QUEUE_SCHEMA, SCOUT_SKILL_DOC, SCOUT_STEP_SCHEMA, SKILL_STEP_SCHEMA, SKILL_HELP_MAX_SKILLS, SKILL_SIGNATURE_DOC } from './skills.ts';
 import { IMMEDIATE_SPATIAL_SCHEMA, SPATIAL_QUERY_EXAMPLE } from './spatial-query-schema.ts';
-import { VOXEL_QUERY_DOC } from './voxel-query-contract.ts';
+import { SPATIAL_QUERY_LIMITS, VOXEL_QUERY_DOC } from './voxel-query-contract.ts';
 import { TOOL_HELP_TOOL } from '../src/client/tool-help.ts';
 import { POLICY_DOC, POLICY_SCHEMA } from './policy.ts';
 import { GOAL_SLOTS } from './goal-board.ts';
@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Await terminal minecraft.task without polling. {"steps":[{"skill":"menu_close"}]}. goto:at[x,z] or [x,y,z] feet. look:at[x,y,z]. eat:item; smelt:input+fuel; harvest:block; take:item+count or at+all:true, no open; stow:item+count (no slot); build:material + anchors:[[x,y,z]]/on or blueprint + at; attack:target exact type/name; server_travel:command+at[x,y,z]; anvil repair:item+with. No goto direction, look yaw or attack selectors. menu_close, never window. needs references earlier steps only. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
+      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Await terminal minecraft.task without polling. {"steps":[{"skill":"menu_close"}]}. goto:at[x,z] or [x,y,z] feet; look:at[x,y,z]. eat/equip:item; take:item+count or at+all:true, no open; stow:item+count (no slot); build:material+anchors/on or blueprint+at. use:at(block) OR target(type)+optional entityId(int, never UUID); attack:target. server_travel:command+at[x,y,z]; anvil repair:item+with. smelt:input+fuel; harvest:block. No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -238,7 +238,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). {"mode":"rays","rays":[[0,0,24],[0,90,24]]} each [pitch,yaw,range] relative, pitch ±90°, yaw ±180°, 0<range<=64. {"mode":"sites","sites":[[1,64,2]]} absolute [x,y,z], max 4. voxels: bounds=[-2,-1,-2,2,2,2], six integer offsets from feet (-16..16, never absolute Y); dense pages start at min Y. Next page only if needed: copy next_safe_read with cursor only, omit bounds/format. detail:"full" (not mode) reads raw page arrays. modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). {"mode":"rays","rays":[[0,0,24],[0,90,24]]} 1..' + SPATIAL_QUERY_LIMITS.rays + ' [pitch,yaw,range] relative, pitch ±90°, yaw ±180° (left +90, right -90 not 270), 0<range<=64. {"mode":"sites","sites":[[1,64,2]]} absolute [x,y,z], max 4. voxels: bounds=[-2,-1,-2,2,2,2], six integer offsets from feet (-16..16, never absolute Y); dense pages start at min Y. Next page only if needed: copy next_safe_read with cursor only, omit bounds/format. detail:"full" (not mode) reads raw page arrays. modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
     parameters: IMMEDIATE_SPATIAL_SCHEMA,
   },
@@ -876,7 +876,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_bag',
     tags: ['read', 'snapshot'],
     description:
-      'Read inventory now. at:[x,y,z] alone reads past chest records, never live counts. Or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
+      'Read inventory now. windowSlot and pages only for detail:"book". detail:"slots" lists stacks, item filters by name. at:[x,y,z] alone reads past chest records, never live counts. Or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
       + 'what is in your hand, and what armour you are wearing. Read-only and instant — '
       + 'it never moves you, never touches the world and never touches the work queue. '
       + 'Use detail:"camp" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock. '
