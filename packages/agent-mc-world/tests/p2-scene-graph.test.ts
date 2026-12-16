@@ -135,3 +135,29 @@ describe('P2-B lightweight 3D camp scene graph', () => {
     expect(out.text.length).toBeLessThanOrEqual(7500);
   });
 });
+
+it('collapses only the same layout view while preserving fresh SDK output, evidence changes and full reads', async()=>{
+  const r=methodHarness('1.21.1');
+  rigs.push(r);
+  vi.spyOn(r.world,'connectionReadiness').mockReturnValue({ready:true,phase:'ready'});
+  const tool=r.world.tools().find(t=>t.name==='mc_observe')!;
+  const read=async (radius=10,detail='summary',role='test')=>await tool.handler(
+    {mode:'scene_graph',radius,detail},{role,log:r.host.log}) as any;
+  const first=await read();
+  expect(first.data.world.realm).toBeDefined();
+  expect(JSON.parse(first.text).world).not.toHaveProperty('realm');
+  expect(JSON.parse(first.text).world.dimension).toBe(first.data.world.dimension);
+  const repeat=await read();
+  expect(repeat.data.facilities).toEqual(first.data.facilities);
+  expect(repeat.text.length).toBeLessThan(320);
+  expect(JSON.parse(repeat.text).status).toBe('unchanged');
+  expect(repeat.feedback?.terminalNoRetry).not.toBe(true);
+  expect((await read()).feedback).toMatchObject({outcomeKind:'ok_reused',terminalNoRetry:true,redundantPoll:true});
+  r.set(1,64,1,'crafting_table');
+  const changed=await read();
+  expect(JSON.parse(changed.text).facilities.workstations.total).toBeGreaterThan(0);
+  expect(changed.feedback?.terminalNoRetry).not.toBe(true);
+  expect(JSON.parse((await read(10,'full')).text).facilities).toBeDefined();
+  expect(JSON.parse((await read(10,'summary','different-reader')).text).facilities).toBeDefined();
+  expect(JSON.parse((await read(11,'summary','different-reader')).text).facilities).toBeDefined();
+});

@@ -500,3 +500,36 @@ it('separates an active plan from an empty body queue, bounded and without trust
   expect(crowded.length).toBeLessThanOrEqual(148);
   expect(crowded.split('\n').length).toBeLessThanOrEqual(3);
 });
+
+it('ends the invalid spatial retry chain even if toggling dense, without blocking the next valid page',async()=>{
+  const { call }=rig();
+  const bounds=[0,46,-40,40,64,40];
+  const rejected=(extra={})=>call('mc_observe',{mode:'voxels',bounds,...extra});
+  const a=await rejected({at:[9,66,23],format:'dense'});
+  expect(a.failed).toBe(true);
+  expect(a.feedback?.terminalNoRetry).not.toBe(true);
+  for (const format of ['dense',undefined,'dense']) {
+    const b=await rejected({format});
+    expect(b.feedback).toMatchObject({terminalNoRetry:true,outcomeKind:'fail_schema'});
+    expect(JSON.parse(b.text).errors[0].path).toBe('/bounds');
+    expect(b.data.executed).toBe(false);
+  }
+  const page=await call('mc_observe',{mode:'voxels',format:'dense',bounds:[-6,-6,-6,6,10,6]});
+  expect(page.failed).toBeFalsy();
+  expect(page.data.next_safe_read).toBeTruthy();
+  expect((await call('mc_observe',page.data.next_safe_read)).failed).toBeFalsy();
+  expect((await rejected()).feedback?.terminalNoRetry).not.toBe(true);
+});
+
+it('counts only a real parameter failure, once per tool and scope and for ten seconds at most',()=>{
+  const w=new ActionWindow();
+  const bad={text:'fixture',failed:true as const,data:{status:'invalid_arguments',reason:'arguments.steps'}};
+  const note=(s:string,k:string,n:number)=>w.noteArguments(s,k,bad,n);
+  expect(note('a','mc_do',0)?.terminalNoRetry).not.toBe(true);
+  expect(note('a','mc_goal',0)?.terminalNoRetry).not.toBe(true);
+  expect(note('a','mc_do',9999)?.terminalNoRetry).toBe(true);
+  expect(note('a','mc_do',10000)?.terminalNoRetry).not.toBe(true);
+  expect(note('b','mc_do',10001)?.terminalNoRetry).not.toBe(true);
+  expect(w.noteArguments('b','mc_do',{...bad,data:{status:'blocked'}},10002)).toBeUndefined();
+  expect(note('b','mc_do',10003)?.terminalNoRetry).not.toBe(true);
+});

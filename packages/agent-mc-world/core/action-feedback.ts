@@ -127,6 +127,23 @@ export class ActionWindow {
       this.blocks.delete(key);
       return feedback;
     }
+    return this.strike(key, value, feedback, now);
+  }
+
+  // A bad dense request has no continuation to protect. Count rejections by
+  // tool even when the caller toggles output format or removes another field.
+  // Recheck corrected requests normally. Never reuse a validation failure.
+  noteArguments(scope:string, tool:string, value:ToolOutcome, now=Date.now()): ActionFeedback|undefined {
+    this.prune(scope,now);
+    const key = 'arguments:' + tool;
+    if (value.failed && value.data?.status === 'invalid_arguments') {
+      const feedback = actionFeedback(value);
+      if (feedback.outcomeKind === 'fail_schema') return this.strike(key, value, feedback, now);
+    }
+    this.blocks.delete(key);
+  }
+
+  private strike(key:string, value:ToolOutcome, feedback:ActionFeedback, now:number): ActionFeedback {
     const first = this.blocks.get(key);
     const strikes = (first?.strikes ?? 0) + 1;
     this.blocks.set(key, { first: first?.first ?? now, strikes, until: (first?.first ?? now) + WINDOW_MS,
