@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd21a
+name: Publish Qideng Paper 26.3 qd22
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'fe93a39646fb25a8ecbbb5667205f3dc201927c0'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '0cc1e5e3d2e747d4436212ed40ca379a1707800a'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: fe93a39646fb25a8ecbbb5667205f3dc201927c0
+          ref: 0cc1e5e3d2e747d4436212ed40ca379a1707800a
           persist-credentials: false
           sparse-checkout: |
             paper/qideng/cloud/release
@@ -28,6 +28,9 @@ jobs:
             paper/qideng/reports/qd19
             paper/qideng/reports/qd20
             paper/qideng/reports/qd21
+            paper/qideng/reports/qd22
+            paper/qideng/agents
+            paper/qideng/wardrobe
             paper/qideng/commons
             paper/qideng/portal
       - name: Check the five fixed archives before publishing
@@ -35,15 +38,18 @@ jobs:
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          echo '0b35845cd8e44a196cf56359aae064a5a5b42afa8cf0968de693ebcee2d0732b  qideng-paper-26.3-qd21a.zip' | sha256sum --check --strict -
-          unzip -tq qideng-paper-26.3-qd21a.zip
-          unzip -q qideng-paper-26.3-qd21a.zip -d "$RUNNER_TEMP/qideng-check"
+          echo '86f198ed9ceb057aeb0789d2c65aee03dabbca5727a44248db4c2cdb33a37545  qideng-paper-26.3-qd22.zip' | sha256sum --check --strict -
+          unzip -tq qideng-paper-26.3-qd22.zip
+          unzip -q qideng-paper-26.3-qd22.zip -d "$RUNNER_TEMP/qideng-check"
           cmp check_update.py "$RUNNER_TEMP/qideng-check/check_update.py"
           python3 -I -B -S "$RUNNER_TEMP/qideng-check/check_update.py"
+          python3 -I -B -S "$RUNNER_TEMP/qideng-check/check_update.py"
+          python3 -B -S ../../wardrobe/it/profile_pins.py
+          python3 -B -S -c "import sys, pathlib; sys.path.insert(0, '../..'); from agents.verify_world import check_bundle; check_bundle(pathlib.Path('cortico-world-qideng-0.1.6.tgz'))"
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
           unzip -tq qideng-lookbook-26.3.zip
-          gzip -t cortico-world-qideng-0.1.5.tgz
+          gzip -t cortico-world-qideng-0.1.6.tgz
           python3 -B -S ../../guild/preview.py qideng-guild-26.3-qd20.html
           echo '7e0172e2b581d170b690a79279998c2614ea9d6add5fccfbade7a152249c02b4  qideng-guild-26.3-qd20.html' | sha256sum --check --strict -
           python3 -B -S ../../commons/guide.py qideng-homes-26.3-qd21.html
@@ -56,10 +62,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd21a \
+          gh release create qideng-paper-26.3-qd22 \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd21a 开发预发布" \
-            --notes "樱渡里 qd21a。为本地登录服补齐 server/access.sha256、只读 check_update.py 与升级说明。与 qd21 的 14 个插件逐字节相同，已正常运行的 qd21 无需重复安装或重启。从 qd20a 更新时先停服备份，同时更换五个插件与配套登录摘要，核对后再开服。双手空着按 F 选「家园」或用 /家园 看四款样板院。/回家 到自家门廊，/回城 到驿站，聊天文字不会触发传送，原有 /home 名称照常可用。附十二张实机画面的离线手册。[升级与检查](https://github.com/jcs130/minecraft-ai-friend/tree/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/cloud/release) · [玩家手册](https://github.com/jcs130/minecraft-ai-friend/tree/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/commons) · [Agent 接入](https://github.com/jcs130/minecraft-ai-friend/blob/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/guild/mineflayer/HOME.md) · [家园复验](https://github.com/jcs130/minecraft-ai-friend/blob/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/reports/QD21.md) · [启动与线上记录](https://github.com/jcs130/minecraft-ai-friend/blob/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/reports/QD21A.md)" \
-            qideng-paper-26.3-qd21a.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd20.html qideng-portal-26.3-qd20.zip qideng-homes-26.3-qd21.html
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd22 开发预发布" \
+            --notes "每位验证过的新玩家和普通 Agent 都能获得独立伙伴。右键选预设或自由定制，潜行右键整理 36 格行囊和六件装备。支持采收、收纳、合成、成长和本机语音。三镇居民走访摊位，浮岛接引处添了小亭。更新 qd21a 请先停服备份，成组替换九个插件，保留原来的登录摘要。服主自备的特别模型、相册、游戏本体及本机语音未收录。压缩包用于已有的独立栖灯服。[同行手册](https://github.com/jcs130/minecraft-ai-friend/blob/0cc1e5e3d2e747d4436212ed40ca379a1707800a/paper/qideng/agents/COMPANION.md) · [构建四位原创伙伴](https://github.com/jcs130/minecraft-ai-friend/blob/0cc1e5e3d2e747d4436212ed40ca379a1707800a/paper/qideng/wardrobe/COMPANIONS.md) · [实机验收](https://github.com/jcs130/minecraft-ai-friend/blob/0cc1e5e3d2e747d4436212ed40ca379a1707800a/paper/qideng/reports/QD22.md) · [更新与预检](https://github.com/jcs130/minecraft-ai-friend/blob/0cc1e5e3d2e747d4436212ed40ca379a1707800a/paper/qideng/cloud/release/README.md)" \
+            qideng-paper-26.3-qd22.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.6.tgz SHA256SUMS qideng-guild-26.3-qd20.html qideng-portal-26.3-qd20.zip qideng-homes-26.3-qd21.html
