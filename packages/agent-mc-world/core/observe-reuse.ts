@@ -390,6 +390,20 @@ export function raySummaryKey(data: Record<string,unknown>): string | undefined 
   return createHash('sha256').update(JSON.stringify([frame.position, frame.yawDeg, frame.pitchDeg, focus, outputs])).digest('hex');
 }
 
+// A site check compares the requested geometry. A distant bystander can
+// move a fraction of a block without changing it. Preserve every actor and
+// ordering, exact close-range poses, cell changes and approach to the body.
+// This key never substitutes for an observation or removes a measured actor.
+function siteContextActors(actors: unknown) {
+  if (!Array.isArray(actors)) return actors;
+  return actors.map(actor => {
+    if (!actor || !Number.isFinite(actor.distance) || actor.distance < 4 ||
+        !Number.isSafeInteger(actor.id) || !Array.isArray(actor.position) ||
+        actor.position.length !== 3 || !actor.position.every(Number.isFinite)) return actor;
+    return { ...actor, distance:Math.floor(actor.distance), position:actor.position.map(Math.floor) };
+  });
+}
+
 // Never omit new samples or a paging cursor. The short-lived keys below
 // compare *observed cells*, not query spelling, yaw, order or wall-clock time.
 export class StationarySurvey {
@@ -405,10 +419,11 @@ export class StationarySurvey {
 
   sample(data: Record<string, unknown>, anchor: readonly number[], health: number, now: number) {
     const foot = data.focus as { cells?: unknown; footing?: unknown; entities?: unknown } | undefined;
-    const context = JSON.stringify([anchor, health, foot?.cells, foot?.footing, foot?.entities]);
+    const actors = data.kind === 'sites' ? siteContextActors(foot?.entities) : foot?.entities;
+    const context = JSON.stringify([anchor, health, foot?.cells, foot?.footing, actors]);
     if (this.context !== context) { this.reset(); this.context = context; }
     const recent = (at: number) => now >= at && now - at < 10_000;
-    if (data.kind === 'sites' && !data.next_safe_read && Array.isArray(data.sites) && data.sites.length) {
+    if (data.kind === 'sites' && !data.next_safe_read && !data.next_cursor && Array.isArray(data.sites) && data.sites.length) {
       this.lowPages = [];
       const batch = data.sites.map(s => ({ key: JSON.stringify(s.at), result: JSON.stringify(s), at: now }));
       // Look up every candidate before recording any from this request. A new

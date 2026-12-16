@@ -15,12 +15,16 @@ export type ActionFeedback = {
   repeatedAdmission?: true;
   sameShapeCount?: number;
 };
-export type ActionGate = { tool: string; until?: number; busy?: true; repeated?: true };
+export type ActionGate = { tool: string; until?: number; busy?: true; occupied?: true; repeated?: true };
 export type ActionReadiness = {
   at: number;
   gates: ActionGate[];
   /** At sample time, only a registered read could bypass the body guard on command.run. */
   commandBusy?: true;
+  /** A visible server window can block commands even with an empty action queue. */
+  windowId?: number;
+  /** Same non-stalled retreat predicate as the admission guard. */
+  escaping?: true;
   goalBoardFull?: true;
   recentDenial?: 'mc_command'|'mc_goal';
   routineItem?: string;
@@ -205,6 +209,15 @@ export function unavailableNoteChoices(readiness: ActionReadiness | undefined, n
   return undefined;
 }
 
+/** Hide only incompatible writes on a fresh sample. Request-ID lookups use
+ * status and the runtime still validates any already generated commands. */
+export function unavailableVoiceChoices(readiness: ActionReadiness | undefined, now = Date.now()) {
+  if (readiness && now >= readiness.at && now - readiness.at < 1500 &&
+      readiness.gates.some(g => g.tool === 'voice' && g.busy))
+    return { property: 'action', values: ['speak','upload'] as const };
+  return undefined;
+}
+
 // A character cap alone misses number-heavy coordinates and CJK hints.
 // Count digits and punctuation singly, grouping short Latin fragments. Leave
 // room for role framing; this is a portable estimate, not a model tokenizer.
@@ -236,6 +249,8 @@ export function actionStateText(
     : q?.hold ? held : q?.waiting.length ? 'queued' : q ? (steps!==undefined?'分步中(身体空闲)':'none') : '?';
   const lines = ['[STATE] busy_task=' + busy + (q?.waiting.length ? ' +' + q.waiting.length : '')];
   if (!compactState(lines[0]!) && where) lines[0] = lines[0]!.replace(where,'');
+  const escaping = ready?.escaping && now - ready.at < 1500;
+  if (escaping && compactState(lines[0]+' 自动撤离中，勿重复 flee')) lines[0]+=' 自动撤离中，勿重复 flee';
   const meal = ready?.meal;
   const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
     && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0);
@@ -262,12 +277,15 @@ export function actionStateText(
     }
     if (urgent && compactState(lines[0]+' 勿重交'+reserve)) lines[0]+=' 勿重交';
   }
+  const windowId = ready?.commandBusy && Number.isSafeInteger(ready.windowId) && ready.windowId! >= 0 && ready.windowId! <= 65535
+    ? ready.windowId : undefined;
+  if (windowId !== undefined && compactState(lines[0]+' 窗口#'+windowId+(urgent?'\n饥饿'+meal.food+'/20':''))) lines[0]+=' 窗口#'+windowId;
   const gates: string[] = [];
   for (const gate of ready?.gates ?? []) {
     if (!/^[a-z_]{1,16}(?::[a-z0-9_.-]{1,20})?$/.test(gate.tool)) continue;
     const left = (gate.until ?? 0) - now;
     if (!gate.busy && left <= 0) continue;
-    const label = prefix + '_' + gate.tool + '(' + (gate.busy ? 'busy' : seconds(left)) + ')';
+    const label = prefix + '_' + gate.tool + '(' + (gate.occupied ? '已占用' : gate.busy ? 'busy' : seconds(left)) + ')';
     const next = [...gates,label].join(',');
     if (next.length < (urgent ? 55 : 75) && compactState(lines[0]+'\ncooldown: '+next+(urgent?'\n饥饿'+meal.food+'/20':''))) gates.push(label);
     if (gates.length === 3) break;
@@ -296,6 +314,7 @@ export function actionStateText(
   };
   // Repeating an already listed cooldown is less important than the next destination.
   if (!urgent && gates.some(label => label.startsWith(prefix + '_cast:'))) hint('技能冷却中，勿重发。');
+  if (escaping) return lines.join('\n');
   if (q?.hold && held === 'held(自动战斗)') {
     hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
     return lines.join('\n');
@@ -317,11 +336,13 @@ export function actionStateText(
   if (ready?.recentDenial==='mc_command' && !ready.commandBusy) hint('指令未发，先用 '+prefix+'_query 查前提，勿连发');
   if (ready?.recentDenial==='mc_goal') hint('目标未改，先查 '+prefix+'_goal {}，核对原槽与凭据');
   if (ready?.goalBoardFull) hint('目标已满，核对原槽，勿 add。');
-  if (ready?.commandBusy) hint(prefix + '_command 改动等空闲，查询用 ' + prefix + '_query');
+  if (windowId !== undefined && !running && !q?.hold && !q?.waiting.length)
+    hint('改动受阻，用完窗口且光标空再 menu_close，查询用 '+prefix+'_query');
+  else if (ready?.commandBusy) hint(prefix + '_command 改动等空闲，查询用 ' + prefix + '_query');
   if (!meal?.pending && !eating) {
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
   }
-  if (steps===undefined && ready?.checkFooting && !running && !q?.waiting.length && !q?.hold) hint('赶路 goto.at 填 [x,z]，高度需实测');
+  if (windowId===undefined && steps===undefined && ready?.checkFooting && !running && !q?.waiting.length && !q?.hold) hint('赶路 goto.at 填 [x,z]，高度需实测');
   return lines.join('\n');
 }
