@@ -27,7 +27,7 @@ final class Luggage implements Listener {
         Use mode=Use.MOVE;
         Window(Seat s,long gen) {
             this.seat=s;this.gen=gen;
-            inv=Bukkit.createInventory(this,54,Component.text(s.profile.name()+"的行囊  ·  36 格与装备"));
+            inv=Bukkit.createInventory(this,54,Component.text(s.name()+"的行囊  ·  36 格与装备"));
         }
         @Override public Inventory getInventory(){return inv;}
         void key(int slot,Material icon,String title,String hint){

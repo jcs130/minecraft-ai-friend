@@ -156,6 +156,7 @@ public final class LabClient implements ClientModInitializer {
                 case "pet-rest" -> c.getConnection().sendCommand("partner off");
                 case "pet-call" -> c.getConnection().sendCommand("partner on");
                 case "pet-book" -> focus(screen,"同行手记");
+                case "pet-nickname" -> c.getConnection().sendCommand("partner name 麦芽");
                 case "pet-baker" -> c.getConnection().sendCommand("partner role 2");
                 case "pet-smith" -> c.getConnection().sendCommand("partner role 5");
                 case "pet-watch" -> {focus="麦芽·";watchUntil=System.nanoTime()+4_000_000_000L;}

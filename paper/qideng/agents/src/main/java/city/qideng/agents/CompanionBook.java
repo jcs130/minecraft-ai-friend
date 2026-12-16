@@ -7,7 +7,7 @@ import java.util.*;
 /** Personal settings and bounded milestones only. No chat, GPS history or private audio. */
 final class CompanionBook implements AutoCloseable {
     record Profile(UUID owner, String actor, int role, String alias, boolean enabled, int days, int lessons, int care) {
-        String name() { return alias.isEmpty() ? Persona.values()[role].name : alias; }
+        String display(String account) { return alias.isEmpty() ? account+"的伙伴" : alias; }
         Persona persona() { return Persona.values()[role]; }
     }
 
@@ -54,6 +54,11 @@ final class CompanionBook implements AutoCloseable {
             }
             if(!models)s.execute("ALTER TABLE companion_outfits ADD COLUMN model TEXT NOT NULL DEFAULT ''");
             s.execute("""
+                CREATE TABLE IF NOT EXISTS companion_identity(
+                    actor TEXT PRIMARY KEY REFERENCES partners(actor), temper TEXT NOT NULL, origin TEXT NOT NULL,
+                    wish TEXT NOT NULL)
+                """);
+            s.execute("""
                 CREATE TABLE IF NOT EXISTS companion_journal(
                     actor TEXT PRIMARY KEY REFERENCES partners(actor),answer INTEGER NOT NULL DEFAULT 0,
                     home INTEGER NOT NULL DEFAULT 0,wheat INTEGER NOT NULL DEFAULT 0,carrots INTEGER NOT NULL DEFAULT 0,
@@ -73,6 +78,20 @@ final class CompanionBook implements AutoCloseable {
         update("INSERT INTO companion_outfits(actor,role,outfit,voice,model) VALUES(?,?,?,?,?) "
             +"ON CONFLICT(actor,role) DO UPDATE SET outfit=excluded.outfit, voice=excluded.voice, model=excluded.model",
             p.actor(),p.role(),style.outfit(),style.voice(),style.model());
+    }
+    synchronized CharacterSheet persona(String actor)throws SQLException {
+        try(var s=db.prepareStatement("SELECT temper,origin,wish FROM companion_identity WHERE actor=?")){
+            s.setString(1,actor);
+            try(var r=s.executeQuery()){
+                return r.next()?new CharacterSheet(CharacterSheet.Temper.valueOf(r.getString(1)),r.getString(2),r.getString(3))
+                    :CharacterSheet.DEFAULT;
+            }
+        }
+    }
+    synchronized void persona(String actor,CharacterSheet value)throws SQLException {
+        update("INSERT INTO companion_identity(actor,temper,origin,wish) VALUES(?,?,?,?) "
+            +"ON CONFLICT(actor) DO UPDATE SET temper=excluded.temper,origin=excluded.origin,wish=excluded.wish",
+            actor,value.temper().name(),value.origin(),value.wish());
     }
     synchronized Journal journal(String actor) throws SQLException {
         try(var s=db.prepareStatement("SELECT answer,home,wheat,carrots,potatoes,beets,wards FROM companion_journal WHERE actor=?")){

@@ -36,6 +36,7 @@ def view(lab,tmp,scene,log):
     lab.send("weather clear")
     scene("pet-smith",2)
     scene("pet-baker",2)
+    scene("pet-nickname",2)
     near()
     shot("buddy")
     scene("receive",5)

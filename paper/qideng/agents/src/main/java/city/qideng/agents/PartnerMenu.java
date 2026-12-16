@@ -68,7 +68,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
         }else{
             var stats=partners.growth.profile(q.actor());
             var job=q.persona();
-            ui.add(4,Material.WRITABLE_BOOK,q.name()+" · "+job.job,job.story+"|同行 "+q.days()+" 天  照护 "+q.care()+
+            ui.add(4,Material.WRITABLE_BOOK,s.name()+" · "+job.job,job.story+"|同行 "+q.days()+" 天  照护 "+q.care()+
                 " 次|"+(generation>0?"已在身边 · 身体代次 "+generation:active?"正在寻找落脚处":"已暂停随行")+
                 "|改名可用 /partner name 名字","status");
             ui.add(10,active?Material.RED_BED:Material.LANTERN,active?"暂停随行":"恢复随行",
@@ -157,7 +157,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
         List<Villager> named=new ArrayList<>();
         for(Entity entity:p.getNearbyEntities(8,6,8)) {
             if(!(entity instanceof Villager v)||!Scene.visible(p,v,8))continue;
-            if(s!=null&&s.body==v&&partners.generation(p,v)>0&&(called(line,s.profile.name())||called(line,"伙伴"))){
+            if(s!=null&&s.body==v&&partners.generation(p,v)>0&&(called(line,s.name())||called(line,"伙伴"))){
                 named.add(v);continue;
             }
             String name=partners.residents.residentName(v.getUniqueId());
@@ -210,7 +210,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
             switch(a[0]){
                 case "status" -> {
                     var v=partners.view(p);
-                    p.sendMessage("伙伴 "+s.profile.name()+" · "+s.profile.persona().job+" · "+
+                    p.sendMessage("伙伴 "+s.name()+" · "+s.profile.persona().job+" · "+
                         (v.get("state").equals("present")?"已在身边":s.profile.enabled()?"暂时不在视野内":"已暂停"));
                     return;
                 }

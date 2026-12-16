@@ -47,7 +47,7 @@ final class CompanionDuty {
         if(body.isAware())body.setAware(false);
     }
     static void message(Seat s,String line){
-        s.owner.sendMessage(Component.text("〔"+s.profile.name()+"〕",NamedTextColor.AQUA).append(Component.text(line,NamedTextColor.WHITE)));
+        s.owner.sendMessage(Component.text("〔"+s.name()+"〕",NamedTextColor.AQUA).append(Component.text(line,NamedTextColor.WHITE)));
     }
     static void hint(Seat s,String line){
         if(s.task.last.equals(line))return;

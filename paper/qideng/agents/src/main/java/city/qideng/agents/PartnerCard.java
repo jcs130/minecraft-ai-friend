@@ -28,6 +28,9 @@ final class PartnerCard {
     private static Component line(String s,TextColor ink){return Component.text(s,ink);}
     private final class Sheet {
         final UUID user,key;
+        String prompt="取个小名  ·  二至六个汉字", initial="";
+        int limit=6;
+        void input(String label,String value,int size){prompt=label;initial=value;limit=size;}
         final String actor;
         final long generation,revision,stock;
         final List<ActionButton> keys=new ArrayList<>();
@@ -42,7 +45,10 @@ final class PartnerCard {
         void add(String text,String choice,TextColor color){
             var click=DialogAction.customClick((result,viewer)->{
                 if(!(viewer instanceof Player p)||!team.plugin.isEnabled()||!user.equals(p.getUniqueId()))return;
-                String typed=choice.equals("setName")?result.getText("words"):null;
+                String typed=switch(choice){
+                    case "setName","setOrigin","setWish","sendWords"->result.getText("words");
+                    default->null;
+                };
                 Bukkit.getScheduler().runTask(team.plugin,()->{
                     if(!Partners.eligible(p))return;
                     var s=team.onboardSeat(p);
@@ -73,12 +79,35 @@ final class PartnerCard {
                 layout.body(List.of(DialogBody.item(new ItemStack(icon),DialogBody.plainMessage(lines.getFirst(),235),
                     false,false,26,26),DialogBody.plainMessage(text,284)));
             }
-            if(name)layout.inputs(List.of(DialogInput.text("words",258,line("取个小名  ·  二至六个汉字",JADE),true,"",6,null)));
+            if(name)layout.inputs(List.of(DialogInput.text("words",258,line(prompt,JADE),true,initial,limit,null)));
             p.showDialog(Dialog.create(d->d.empty().base(layout.build()).type(DialogType.multiAction(keys,null,2))));
         }
     }
     private void choose(Seat s,String op,String typed) throws SQLException {
         var p=s.owner;
+        if(op.startsWith("tone-")||op.equals("setOrigin")||op.equals("setWish")
+                ||op.equals("clearOrigin")||op.equals("clearWish")){
+            var before=s.character;
+            var next=before;
+            if(op.startsWith("tone-"))
+                next=new CharacterSheet(CharacterSheet.Temper.valueOf(op.substring(5)),before.origin(),before.wish());
+            else {
+                boolean origin=op.endsWith("Origin");
+                var value=op.startsWith("clear")?"":CharacterSheet.clean(typed,origin?56:28);
+                if(value==null||op.startsWith("set")&&value.isBlank()){
+                    p.sendMessage("请写一句简短的人设，避免联系方式、密码、链接或指令。");
+                    show(s,origin?"origin":"wish");return;
+                }
+                next=new CharacterSheet(before.temper(),origin?value:before.origin(),origin?before.wish():value);
+            }
+            if(!before.equals(next)){
+                team.book.persona(s.profile.actor(),next);
+                s.character=next;
+                s.revision++;
+                p.sendMessage("已记住这份人设。名字、职业和行囊都保留了。");
+            }
+            show(s,"character");return;
+        }
         switch(op){
             case "close" -> {return;}
             case "openWardrobe" -> {p.performCommand("qidengwardrobe:ysm");return;}
@@ -148,7 +177,7 @@ final class PartnerCard {
         var page=new Sheet(s);
         var job=q.persona();
         var notes=s.notes;
-        String banner=q.name()+"   ·   "+job.job+"    "+notes.bond(q);
+        String banner=s.name()+"   ·   "+job.job+"    "+notes.bond(q);
         page.row(banner,JADE);
         if(tab.startsWith("tones")||tab.startsWith("listen-")){
             var list=team.styles.list(job);
@@ -246,7 +275,7 @@ final class PartnerCard {
             }
             case "chats" -> {
                 page.row("靠近我，叫名字或看着我说话就好。",CREAM);
-                page.row("「"+q.name()+"，附近安全吗？」",AMBER);
+                page.row("「"+s.name()+"，附近安全吗？」",AMBER);
                 page.add("打个招呼","hello");page.add("你的故事","story");
                 page.add("周围安全吗","safe");page.add("谁在附近","near");
                 page.add("还有吃的吗","food");page.add("还记得我吗","memory");
@@ -318,18 +347,49 @@ final class PartnerCard {
                 page.display(p,"挑选外观",1,Material.LEATHER_CHESTPLATE,false);
             }
             case "role" -> {
-                page.row(job.story,CREAM);
+                page.row(s.character.story(job),CREAM);
                 page.row(team.styles.title(s)+"    "+team.styles.get(s,s.style.voice()).title(),AMBER);
                 page.row("切换职业保留小名、手记与本领。换形会结束工作、照护和箱子授权。",MIST);
                 page.add("挑选外观","looks",JADE);page.add("挑选声音","tones0",JADE);
                 for(var row:Persona.values())page.add(row.name+" · "+row.job,"role-"+row.ordinal(),row==job?JADE:CREAM);
-                page.add("返回伙伴","travel",MIST);page.add("换个小名","name",AMBER);
+                page.add("伙伴人设","character",JADE);page.add("换个小名","name",AMBER);
+                page.add("返回伙伴","travel",MIST);
                 page.display(p,"行装与名字",1,Material.LEATHER_BOOTS,false);
             }
+            case "character" -> {
+                var t=s.character;
+                page.row("性格   "+t.temper().title()+"   ·   "+t.temper().style,AMBER);
+                page.row("来历   "+t.story(job),CREAM);
+                page.row("心愿   "+t.wish(job),JADE);
+                page.add("选择性格","temper",JADE);page.add("改写来历","origin");
+                page.add("写下心愿","wish");page.add("换个小名","name");
+                page.add("行装与名字","role",MIST);page.add("返回伙伴","travel",MIST);
+                page.display(p,"伙伴人设",1,Material.WRITABLE_BOOK,false);
+            }
+            case "temper" -> {
+                page.row("现在是"+s.character.temper().title()+"。性格会改变闲聊和问候。",CREAM);
+                for(var value:CharacterSheet.Temper.values())
+                    page.add(value.title(),"tone-"+value.name(),s.character.temper()==value?JADE:CREAM);
+                page.add("返回人设","character",MIST);
+                page.display(p,"选择性格",1,Material.FEATHER,false);
+            }
+            case "origin","wish" -> {
+                boolean origin=tab.equals("origin");
+                String label=origin?"来历":"心愿";
+                page.row(origin?"用第一人称写一句，我会在聊起过去时说给你听。":"写下想一起做的事。它会影响建议，不会自动执行。",CREAM);
+                page.row("只保存在本服。请不要写真实身份和联系方式。",MIST);
+                page.input(label+(origin?"  ·  最多 56 字":"  ·  最多 28 字"),
+                    origin?s.character.origin():s.character.wish(),origin?56:28);
+                page.add("保存"+label,origin?"setOrigin":"setWish",JADE);
+                page.add("返回人设","character",MIST);
+                page.add("沿用职业"+label,origin?"clearOrigin":"clearWish",AMBER);
+                page.display(p,"写下"+label,1,Material.WRITABLE_BOOK,true);
+            }
             case "name" -> {
-                page.row("小名只用于彼此称呼。我的本名是"+job.name+"。",CREAM);
+                page.input("取个小名  ·  二至六个汉字",q.alias(),6);
+                page.row("默认叫「"+p.getName()+"的伙伴」。改名不会换职业。",CREAM);
                 page.add("返回","role",MIST);page.add("用这个小名","setName",JADE);
-                page.add("恢复本名","original");
+                page.add("恢复默认名字","original");
                 page.display(p,"怎样称呼你",1,Material.NAME_TAG,true);
             }
             default -> {
@@ -340,7 +400,7 @@ final class PartnerCard {
                 page.row((!active?"休息中":!here?"正在找落脚处":t.mode.label)+"   ·   第 "+q.days()+" 天   ·   手记 "+notes.stamps(q)+" / 7",AMBER);
                 page.row(!active?"等你准备好了，再一起走。":t.mode==CompanionDuty.Mode.WAIT?"我在原地等你，随时可以叫我跟上。":
                     t.mode==CompanionDuty.Mode.FIELD?"我在照看庄稼。已经收了 "+t.count+" 株，收成在我的行囊里。":
-                    team.duty.atHome(s)?"要一起收菜吗？我会记得留种。":job.hello,CREAM);
+                    team.duty.atHome(s)?"要一起收菜吗？我会记得留种。":s.character.greeting(job,q.days()>1),CREAM);
                 if(here){
                     page.add("说说话","chats",JADE);
                     if(team.stocked(s))page.add("行囊与装备","bag",AMBER);

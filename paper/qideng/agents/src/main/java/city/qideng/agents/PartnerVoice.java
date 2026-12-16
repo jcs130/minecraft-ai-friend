@@ -28,7 +28,7 @@ final class VoiceLink {
                 if(s==null||s.body==null)return null;
                 long gen=generation(owner,s.body);
                 return gen>0&&Scene.visible(owner,s.body,8)&&s.body.hasLineOfSight(owner)?
-                    new city.qideng.voice.FolkConversation.Nearby(s.profile.name(),s.body,gen):null;
+                    new city.qideng.voice.FolkConversation.Nearby(s.name(),s.body,gen):null;
             }
             @Override public boolean voice(Player p,LivingEntity body,long lease,String key){
                 var s=partners.onboardSeat(p);

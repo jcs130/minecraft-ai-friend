@@ -22,14 +22,14 @@ final class PartnerPost implements Correspondents {
         var q=s.profile;
         long gen=team.generation(p,s.body);
         boolean near=gen>0 && Scene.visible(p,s.body,8) && s.body.hasLineOfSight(p);
-        return new Card(q.actor(),q.name(),q.persona().job,"同行伙伴",-1-q.role(),
+        return new Card(q.actor(),s.name(),q.persona().job,"同行伙伴",-1-q.role(),
             gen>0?s.body.getUniqueId()+"/"+gen:"paused",near);
     }
     @Override public Outfit outfit(Player p,org.bukkit.entity.Villager body) {
         var s=team.onboardSeat(p);
         if(s==null||body==null||s.body!=body||s.style==null)return null;
         long gen=team.generation(p,body);
-        return gen<=0?null:new Outfit(s.profile.name(),s.profile.persona().job,s.style.outfit(),gen,team.styles.model(s));
+        return gen<=0?null:new Outfit(s.name(),s.profile.persona().job,s.style.outfit(),gen,team.styles.model(s));
     }
     @Override public void redress(Player p,org.bukkit.entity.Villager body,long generation){
         var s=team.onboardSeat(p);
@@ -44,8 +44,8 @@ final class PartnerPost implements Correspondents {
         return c!=null && c.id().equals(id)?c:null;
     }
     @Override public String greeting(Player p,Card c) {
-        var q=team.onboardSeat(p).profile;
-        return q.days()>1?q.persona().again:q.persona().hello;
+        var s=team.onboardSeat(p);
+        return s.character.greeting(s.profile.persona(),s.profile.days()>1);
     }
     @Override public Plan plan(Player p,Card c) {
         // A change of profession keeps the same actor, but a different destination voids the old trip.
@@ -67,11 +67,13 @@ final class PartnerPost implements Correspondents {
             var g=team.growth.profile(c.id());
             if(g==null || !s.lease.equals(g.lease())) return false;
             var intent=PartnerPolicy.intent(words);
-            String text=PartnerPolicy.line(s.profile.persona(),intent,team.sense(s,g),
+            String script=PartnerPolicy.line(s.profile.persona(),intent,team.sense(s,g),
                 s.profile.days()>1 || s.profile.care()>0,intent==PartnerPolicy.Intent.DIRECTION?team.nearby(p):"");
+            String text=s.character.reply(s.profile.persona(),intent,s.profile.days()>1||s.profile.care()>0,script);
+            long revision=s.revision;
             // Always answer next tick, after the outgoing line is bound to the original window.
             Bukkit.getScheduler().runTask(team.plugin,()->{
-                if(together(p,c) && deliver.test(text)) s.reminders.afterConversation(System.currentTimeMillis());
+                if(revision==s.revision&&together(p,c) && deliver.test(text)) s.reminders.afterConversation(System.currentTimeMillis());
             });
             return true;
         } catch(SQLException ex) { return false; }

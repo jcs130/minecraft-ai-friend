@@ -79,10 +79,13 @@ def assert_clean(lab):
                     raise AssertionError("test password found in local Paper log")
 
 
+_LAB_USERS = ("QdCity", "QdOther", "QdLongAccount_01")
+
+
 class Peer(Client):
     def __init__(self, lab, name="QdCity"):
-        if name not in ("QdCity", "QdOther"):
-            raise ValueError("expected one of the two synthetic Lab identities")
+        if name not in _LAB_USERS:
+            raise ValueError("expected a fixed synthetic Lab identity")
         self._accounts = _accounts(lab)
         self._lab = lab
         self._events = queue.Queue(maxsize=64)
@@ -93,7 +96,7 @@ class Peer(Client):
         lab = self._lab
         _loopback(lab)
         if (_accounts(lab) is not self._accounts or not hasattr(lab, "proc") or lab.proc.poll() is not None
-                or self.port != lab.port or self.name not in ("QdCity", "QdOther")):
+                or self.port != lab.port or self.name not in _LAB_USERS):
             raise RuntimeError("no matching live loopback Lab")
         # Spigot rewrites this file on startup. Check the effective commands section.
         config = (lab.home / "spigot.yml").read_text("utf-8")

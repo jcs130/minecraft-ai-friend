@@ -48,6 +48,7 @@ final class Partners implements Listener,AutoCloseable {
         final Reminders reminders=new Reminders();
         CompanionBook.Profile profile;
         CompanionStyles.Style style;
+        CharacterSheet character=CharacterSheet.DEFAULT;
         String sample;
         long sampleTime;
         SatchelLedger.Account stock;
@@ -62,6 +63,7 @@ final class Partners implements Listener,AutoCloseable {
         UUID window;
         long lastCheck, staleSince, nextBuild, nextQuestion, nextSpeech, nextHint, nextCare;
         int batches;
+        String name(){return profile.display(owner.getName());}
         Seat(Player p,CompanionBook.Profile profile){this.owner=p;this.profile=profile;}
     }
     Partners(Agents plugin, Residents residents,GrowthService growth,AgentChannel channel) throws SQLException {
@@ -105,6 +107,7 @@ final class Partners implements Listener,AutoCloseable {
             s=new Seat(p,entry.profile());
             if(s.profile!=null){
                 s.notes=book.journal(s.profile.actor());
+                s.character=book.persona(s.profile.actor());
                 styles.load(s);
                 openStore(s);
             }
@@ -112,7 +115,7 @@ final class Partners implements Listener,AutoCloseable {
             onboard.put(id,s);
             if(s.gift){
                 p.sendMessage(Component.text("行旅赠礼  ·  ",NamedTextColor.GOLD)
-                    .append(Component.text("我是"+s.profile.name()+"，你的"+s.profile.persona().job+"。以后我们一起走吧！ ",NamedTextColor.AQUA))
+                    .append(Component.text("我是你的伙伴，擅长"+s.profile.persona().job+"的工作。右键见面，给我取个名字吧！ ",NamedTextColor.AQUA))
                     .append(openCard("认识伙伴")));
             }
         }
@@ -162,7 +165,7 @@ final class Partners implements Listener,AutoCloseable {
         long gen=generation(p,s.body);
         if(gen<=0||!Scene.visible(p,s.body,12))return Map.of("state","not_in_sight","actorId",s.profile.actor());
         return Map.of("state","present","actorId",s.profile.actor(),"bodyUuid",s.body.getUniqueId(),
-            "generation",gen,"name",s.profile.name(),"position",Scene.xyz(s.body.getLocation()),
+            "generation",gen,"name",s.name(),"position",Scene.xyz(s.body.getLocation()),
             "role",s.profile.persona().job,"careConsent",authorized(s));
     }
     boolean authorized(Seat s){
@@ -198,7 +201,7 @@ final class Partners implements Listener,AutoCloseable {
         var spot=PartnerBody.safeSpot(s.owner);
         if(spot==null)return false;
         detach(s);
-        var body=PartnerBody.create(spot,s.profile);
+        var body=PartnerBody.create(spot,s.profile,s.name());
         if(body==null)return false;
         try{
             var lease=growth.bind(s.profile.actor(),body);
@@ -210,9 +213,9 @@ final class Partners implements Listener,AutoCloseable {
             s.owner.showEntity(plugin,body);
             luggage.dress(s);
             if(!s.disclosed||recall){
-                if(!s.gift||recall)s.owner.sendMessage(Component.text("伙伴 "+s.profile.name()+" 已抵达，右键查看伙伴手册。",NamedTextColor.AQUA)
+                if(!s.gift||recall)s.owner.sendMessage(Component.text("伙伴 "+s.name()+" 已抵达，右键查看伙伴手册。",NamedTextColor.AQUA)
                     .append(openCard("同行手册")));
-                else s.owner.sendMessage(Component.text("伙伴 "+s.profile.name()+" 已抵达，右键查看伙伴手册。",NamedTextColor.GRAY)
+                else s.owner.sendMessage(Component.text("伙伴 "+s.name()+" 已抵达，右键查看伙伴手册。",NamedTextColor.GRAY)
                     .append(Component.text("〔先休息〕",NamedTextColor.AQUA)
                         .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/qidengagents:partner off"))));
                 s.gift=false;
@@ -235,7 +238,7 @@ final class Partners implements Listener,AutoCloseable {
     void recall(Seat s) throws SQLException {
         duty.follow(s);
         if(generation(s.owner,s.body)>0&&Scene.visible(s.owner,s.body,4)){
-            s.owner.sendMessage("伙伴 "+s.profile.name()+" 就在身边。");return;
+            s.owner.sendMessage("伙伴 "+s.name()+" 就在身边。");return;
         }
         if(!arrive(s,true))s.owner.sendMessage("附近暂时没有安全空位，过几秒再试。");
     }
@@ -254,9 +257,9 @@ final class Partners implements Listener,AutoCloseable {
         s.profile=book.identity(s.owner.getUniqueId(),role,alias);
         styles.load(s);
         s.revision++;
-        if(physical(s))PartnerBody.name(s.body,s.profile);
+        if(physical(s))PartnerBody.name(s.body,s.profile,s.name());
         else if(s.profile.enabled())arrive(s,false);
-        s.owner.sendMessage("伙伴手册已更新。"+s.profile.name()+" · "+s.profile.persona().job);
+        s.owner.sendMessage("伙伴手册已更新。"+s.name()+" · "+s.profile.persona().job);
     }
     void refit(Seat s) throws SQLException {
         boolean active=s.profile.enabled();
@@ -421,6 +424,7 @@ final class Partners implements Listener,AutoCloseable {
         Sight scene=sense(s,g);
         String text=line(s.profile.persona(),intent,scene,s.profile.days()>1||s.profile.care()>0,
                          intent==Intent.DIRECTION?nearby(s.owner):"");
+        text=s.character.reply(s.profile.persona(),intent,s.profile.days()>1||s.profile.care()>0,text);
         if(intent==Intent.MEMORY&&s.notes.harvests()>0)text+="在你家，我收过"+s.notes.harvests()+"株庄稼。";
         boolean sent=say(s,text,intent.name().toLowerCase(Locale.ROOT),true,operationId);
         if(sent)note(s,CompanionBook.Mark.ANSWER);
@@ -435,7 +439,7 @@ final class Partners implements Listener,AutoCloseable {
         if(gen<1||line.isBlank()||line.length()>96||!Scene.visible(s.owner,s.body,8)||!s.body.hasLineOfSight(s.owner))return false;
         var now=System.currentTimeMillis();
         s.body.lookAt(s.owner);
-        s.owner.sendMessage(Component.text("〔伙伴〕"+s.profile.name()+"  ",NamedTextColor.AQUA).append(Component.text(line,NamedTextColor.WHITE)));
+        s.owner.sendMessage(Component.text("〔伙伴〕"+s.name()+"  ",NamedTextColor.AQUA).append(Component.text(line,NamedTextColor.WHITE)));
         s.nextSpeech=now+6000;
         if(direct){s.nextQuestion=now+1600;s.reminders.afterConversation(now);}
         boolean queued=false;
