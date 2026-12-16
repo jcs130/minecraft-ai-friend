@@ -162,12 +162,39 @@ public final class VillagerBodyProtocolTest {
                 damaged.load();
                 throw new AssertionError("damaged receipt must fail closed");
             } catch (IOException expected) {
-                check(damaged.get("walk-1") == null, "damaged ledger does not authorize any replay");
+                check(damaged.get("walk-1") == null && damaged.get("walk-2") == null,
+                        "damaged ledger does not authorize any replay");
             }
+            try {
+                damaged.put(accepted);
+                throw new AssertionError("a failed load must not allow a durable receipt to be overwritten");
+            } catch (IOException expected) {
+                checks++;
+            }
+            Files.writeString(corrupt, "x".repeat(1_048_577), StandardCharsets.UTF_8);
+            expectUnavailable(interruptedRestart, "oversized receipt");
+            Files.writeString(corrupt, completed.toJson().toString(), StandardCharsets.UTF_8);
+            expectUnavailable(interruptedRestart, "duplicate operation id");
+            Files.delete(corrupt);
+            interruptedRestart.load();
+            check(interruptedRestart.get("walk-1").status() == Status.COMPLETED
+                    && interruptedRestart.get("walk-2").status() == Status.UNKNOWN,
+                    "a clean reload restores the original outcomes without replay");
+            check(interruptedRestart.put(interruptedRestart.get("walk-1")), "writes reopen after verified reload");
         } finally {
             try (var paths = Files.walk(root)) {
                 for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
             }
+        }
+    }
+
+    private static void expectUnavailable(BodyReceiptLedger ledger, String reason) throws Exception {
+        try {
+            ledger.load();
+            throw new AssertionError("load should fail on " + reason);
+        } catch (IOException expected) {
+            check(ledger.get("walk-1") == null && ledger.get("walk-2") == null,
+                    "no stale or partial receipts after " + reason);
         }
     }
 

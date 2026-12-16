@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -59,27 +60,41 @@ final class BodyReceiptLedger {
     private static final int MAX_FILE_BYTES = 1_048_576;
     private final Path directory;
     private final Map<String, Entry> entries = new HashMap<>();
+    private boolean loadFailed;
 
     BodyReceiptLedger(Path directory) {
         this.directory = directory;
     }
 
     synchronized void load() throws IOException {
+        // Publish all receipts together. Directory iteration order must never decide
+        // which authoritative results are visible after a failed restart.
         entries.clear();
-        if (Files.notExists(directory)) return;
+        loadFailed = true;
+        if (Files.notExists(directory)) {
+            loadFailed = false;
+            return;
+        }
+        Map<String, Entry> staged = new HashMap<>();
         try (var files = Files.list(directory)) {
             for (Path file : files.filter(path -> path.getFileName().toString().endsWith(".json")).toList()) {
-                if (!Files.isRegularFile(file) || Files.size(file) > MAX_FILE_BYTES) continue;
+                if (!Files.isRegularFile(file) || Files.size(file) > MAX_FILE_BYTES)
+                    throw new IOException("Unreadable or oversized body receipt: " + file.getFileName());
                 try {
                     Entry entry = parse(Files.readString(file, StandardCharsets.UTF_8));
                     if (entry == null) throw new IllegalArgumentException("receipt schema is not supported");
-                    entries.put(entry.operationId(), entry.recoverAfterRestart());
+                    if (staged.putIfAbsent(entry.operationId(), entry.recoverAfterRestart()) != null)
+                        throw new IllegalArgumentException("duplicate operation receipt");
                 } catch (RuntimeException damaged) {
                     // Fail closed: without the original receipt, replaying this operation is unsafe.
                     throw new IOException("Damaged body receipt: " + file.getFileName(), damaged);
                 }
             }
+        } catch (UncheckedIOException failedListing) {
+            throw failedListing.getCause();
         }
+        entries.putAll(staged);
+        loadFailed = false;
     }
 
     synchronized Entry get(String operationId) {
@@ -88,6 +103,7 @@ final class BodyReceiptLedger {
 
     /** Returns false if durable acknowledgement was not possible; callers must then report unknown and do nothing. */
     synchronized boolean put(Entry entry) throws IOException {
+        if (loadFailed) throw new IOException("Body receipts unavailable after failed load");
         Entry prior = entries.get(entry.operationId());
         if (prior != null) {
             boolean sameOrigin = prior.residentId().equals(entry.residentId()) && prior.bodyId().equals(entry.bodyId())
