@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyMinecraftTrace as classify, type MinecraftTraceDecision, type ScopeBoundTracePack } from '../src/learning/training-scope.ts';
+import { classifyMinecraftTrace as classify, classifyMinecraftTerminal as terminal, type MinecraftTraceDecision, type ScopeBoundTracePack } from '../src/learning/training-scope.ts';
 
 const b:ScopeBoundTracePack = {scope:'scope-a', rules:{
   tools:['mc_duel'],commandRoots:['duel'],failureCodes:['arena.capped'],
@@ -58,5 +58,61 @@ describe('offline attribution keeps capability and gate independent', () => {
     expect(failed('mc_do',undefined).bucket).toBe('unknown');
     expect(classify({tool:'mc_do',args:{}}).bucket).toBe('unknown');
     expect(classify({tool:'mc_do',args:{},gate:'pack-rule',failed:true}).bucket).toBe('unknown');
+  });
+});
+
+describe('a verified execution is independent from initial tool acceptance', () => {
+  const ids = {run:'r', scope:b.scope, source:'body', callId:'call', taskId:'body:1', operationId:'op', decisionId:'d'};
+  const submission = {...ids, tool:'mc_do', submitted:true, args:{steps:[{skill:'goto', at:[0,0]}]}, outcomeKind:'ok'};
+  const event = {...ids,terminalStatus:'blocked' as const,code:'noSupport'};
+
+  it('separates a generic landing problem, a server rule, an interruption and a runtime outage', () => {
+    expect(terminal(submission,event,b)).toMatchObject({
+      status:'blocked',decision:{bucket:'common'},failure:{bucket:'common',reason:'execution-code'},
+    });
+    expect(terminal(submission,{...event,code:'arena.capped'},b)).toMatchObject({
+      status:'blocked',decision:{bucket:'common'},failure:{bucket:'pack'},
+    });
+    expect(terminal(submission,{...event,code:'arena.capped'})).toMatchObject({failure:{bucket:'unknown'}});
+    expect(terminal({...submission,tool:'mc_duel'},event,b)).toMatchObject({
+      decision:{bucket:'pack'},failure:{bucket:'mixed',layer:'common',dependency:'pack'},
+    });
+    for (const code of ['execution-context-changed','inventory-click-sync','NETWORK_ERROR']) {
+      expect(terminal(submission,{...event,code},b)).toMatchObject({failure:{bucket:'runtime'}});
+    }
+    for (const terminalStatus of ['done','partial','cancelled'] as const) {
+      const report = terminal(submission,{...event,terminalStatus},b);
+      expect(report.status).toBe(terminalStatus);
+      expect(report).not.toHaveProperty('failure');
+    }
+  });
+
+  it('requires the exact task, optional IDs in both directions and a verified world', () => {
+    for (const key of ['source','taskId','run','callId', 'operationId','decisionId','scope']) {
+      for (const value of [undefined,' ','other']) {
+        expect(terminal(submission,{...event,[key]:value},b).status).toBe('unverified');
+        expect(terminal({...submission,[key]:value},event,b).status).toBe('unverified');
+      }
+    }
+    expect(terminal(submission,event,{...b,scope:'retired'})).toMatchObject({reason:'scope-mismatch'});
+    expect(terminal(submission,undefined,b).status).toBe('unverified');
+    expect(terminal(submission,{...event,terminalStatus:'accepted' as never},b).status).toBe('unverified');
+    expect(terminal({...submission,operationId:undefined},{...event,operationId:undefined},b).status).toBe('blocked');
+    expect(terminal({...submission,operationId:''},{...event,operationId:''},b).status).toBe('unverified');
+    for (const diff of [{submitted:false},{failed:true},{outcomeKind:'ok_reused'},{outcomeKind:'fail_busy'}]) {
+      expect(terminal({...submission,...diff},event,b)).toMatchObject({status:'unverified',reason:'not-submitted'});
+    }
+  });
+
+  it('does not treat unrecognized codes, quoted dialogue or two code owners as policy evidence', () => {
+    for (const code of [undefined, 'failed', 'noSupport: test', ' /duel start', 'arbitrary text']) {
+      const result = terminal({...submission,tool:'mc_duel'},{...event,terminalStatus:'failed',code},b);
+      expect(result).toMatchObject({status:'failed',failure:{bucket:'unknown',dependency:'pack'}});
+      if (code==='arbitrary text') expect(JSON.stringify(result)).not.toContain(code);
+    }
+    const ambiguous = {...b,rules:{...b.rules,failureCodes:['noSupport']}};
+    expect(terminal(submission,event,ambiguous)).toMatchObject({failure:{bucket:'unknown',reason:'invalid-evidence'}});
+    expect(terminal({...submission,tool:'retired'},event,b)).toMatchObject({failure:{bucket:'unknown'}});
+    expect(terminal({...submission,args:undefined},event,b)).toMatchObject({failure:{bucket:'unknown'}});
   });
 });

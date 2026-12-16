@@ -12985,6 +12985,9 @@ export class MinecraftWorld implements World {
       const text = reason === 'appeared' ? `出现了${name}:${current.title}。`
         : `${current.title}${current.progress === null ? '' : ' ' + level + ' ' + Math.round(current.progress * 100) + '%'}。`;
       this.emit('minecraft.event', '[Minecraft] ' + text, reason === 'appeared', {
+        // A tick must not enqueue a wake before the host filters the rendered text.
+        // The journal retains every emitted event. The HUD still holds the exact reading.
+        ...(reason === 'timer' ? { trigger: 'piggyback' as const, deliver: false } : {}),
         meta: { bossBar: { id: current.id, kind: current.kind, reason } },
       });
     };

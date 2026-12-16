@@ -36,7 +36,7 @@ export interface MinecraftTraceAttribution {
   dependency: 'common' | 'pack' | 'unknown';
   bucket: MinecraftTraceBucket;
   reason: 'unknown-tool' | 'invalid-evidence' | 'missing-args' | 'unresolved-command' | 'transport'
-    | 'generic-gate' | 'pack-rule' | 'tool-contract' | 'unresolved-result';
+    | 'generic-gate' | 'pack-rule' | 'tool-contract' | 'unresolved-result' | 'execution-code' | 'runtime-state';
 }
 
 const sharedTools = new Set([
@@ -126,4 +126,69 @@ export function classifyMinecraftTrace(
   // unless a pack rule itself produced the rejection. No training permission implied.
   return classify(native || (tool === 'mc_command' && cmd === 'pack' && !failed) ? 'pack' : 'common',
     dependency,'tool-contract');
+}
+
+/** Scope identifies the actual world as well as the server. Each side must be
+ * derived independently. Never fill missing terminal fields from the submission. */
+export interface MinecraftTraceIdentity {
+  run: string;
+  scope: string;
+  source: string;
+  callId: string;
+  taskId: string;
+  operationId?: string;
+  decisionId?: string;
+}
+export interface MinecraftTerminalTrace extends MinecraftTraceIdentity {
+  terminalStatus: 'done' | 'cancelled' | 'partial' | 'blocked' | 'failed';
+  /** Machine code from an authenticated execution event. Never use prose or a chat line. */
+  code?: string;
+}
+export type MinecraftTerminalReview =
+  | { status: 'unverified'; reason: 'not-submitted' | 'missing-or-conflicting' | 'scope-mismatch' }
+  | { status: 'done' | 'cancelled' | 'partial'; decision: MinecraftTraceAttribution }
+  | { status: 'blocked' | 'failed'; decision: MinecraftTraceAttribution; failure: MinecraftTraceAttribution };
+
+const executionCodes = new Set([
+  'noSupport', 'noStand', 'sealed', 'pathfinder-no-path', 'pathfinder-planning-stalled',
+  'target-not-ready', 'target-not-visible', 'route-obstructed', 'route-timeout', 'control-no-progress',
+  'food-consumption-unconfirmed', 'container-transfer-unconfirmed', 'interaction-hand-unavailable',
+  'attack-target-unconfirmed', 'shore-boat-prep-required', 'water-open-sea-no-boat', 'fishing-no-bite',
+]);
+const runtimeCodes = new Set(['inventory-click-sync', 'navigation-location-changed', 'execution-context-changed']);
+const nonempty = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
+
+/** Classify the outcome of one accepted action separately from its admission.
+ * The caller verifies the source event, original request/menu and uniqueness.
+ * Partial work, cancellation and successful execution are never failure labels.
+ * A completed action does not establish goal progress or permit training. */
+export function classifyMinecraftTerminal(
+  submission: MinecraftTraceIdentity & MinecraftTraceDecision & { submitted: boolean },
+  terminal: MinecraftTerminalTrace | undefined, binding?: ScopeBoundTracePack,
+): MinecraftTerminalReview {
+  if (submission.submitted !== true || submission.failed || !/^ok(?:_repeat_warn)?$/u.test(submission.outcomeKind ?? '')) {
+    return { status:'unverified', reason:'not-submitted' };
+  }
+  if (!terminal || !['done','cancelled','partial','blocked','failed'].includes(terminal.terminalStatus) ||
+      (['run','source','callId','taskId'] as const).some(k => !nonempty(terminal[k]) || submission[k] !== terminal[k]) ||
+      (['decisionId','operationId'] as const).some(k => submission[k] !== terminal[k] ||
+        (terminal[k] !== undefined && !nonempty(terminal[k])))) {
+    return {status:'unverified', reason:'missing-or-conflicting'};
+  }
+  if (!nonempty(terminal.scope) || submission.scope !== terminal.scope || (binding && binding.scope !== terminal.scope)) {
+    return {status:'unverified', reason:'scope-mismatch'};
+  }
+  const decision = classifyMinecraftTrace(submission,binding);
+  const status = terminal.terminalStatus;
+  if (status !== 'blocked' && status !== 'failed') return {status,decision};
+  const code = terminal.code ?? '';
+  const runtime = runtimeCodes.has(code) || transportCodes.has(code);
+  const shared = executionCodes.has(code);
+  const pack = !!code && !!binding?.rules.failureCodes?.includes(code);
+  let failure = classify('unknown',decision.dependency,'unresolved-result');
+  if (runtime) failure = classify('runtime',decision.dependency,'runtime-state');
+  else if (pack && shared) failure = classify('unknown',decision.dependency,'invalid-evidence');
+  else if (pack && decision.dependency !== 'unknown') failure = classify('pack','pack','pack-rule');
+  else if (shared && decision.dependency !== 'unknown') failure = classify('common',decision.dependency,'execution-code');
+  return {status, decision, failure};
 }
