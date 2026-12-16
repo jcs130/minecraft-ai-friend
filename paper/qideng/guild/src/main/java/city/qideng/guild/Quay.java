@@ -52,6 +52,14 @@ final class Quay {
         for(var c:tickets) c.removePluginChunkTicket(g);
         tickets.clear(); loads.clear(); jobs.clear(); running=false; loading=false;
     }
+    // Work starts at y=63. Plants can naturally grow into the water below a reserved
+    // cell between days. Never remove them, or mistake a waterlogged build for the sea.
+    private boolean seaAt(int x,int z) {
+        return switch(g.world.getBlockAt(x,62,z).getType()) {
+            case WATER,KELP,KELP_PLANT,SEAGRASS,TALL_SEAGRASS -> true;
+            default -> false;
+        };
+    }
     private void inspect() throws IOException {
         Set<Long> chunks=new LinkedHashSet<>();
         for(var a:LOTS) for(int x=a.x()>>4;x<=a.endX()>>4;x++) for(int z=a.z()>>4;z<=a.endZ()>>4;z++)
@@ -63,7 +71,7 @@ final class Quay {
         }
         for(var a:LOTS) {
             for(int x=a.x();x<=a.endX();x++) for(int z=a.z();z<=a.endZ();z++) {
-                verify(g.world.getBlockAt(x,62,z).getType()==Material.WATER,"occupied water at "+x+","+z);
+                verify(seaAt(x,z),"occupied water at "+x+","+z);
                 verify(g.frontier.outsideEstate(new Location(g.world,x,63,z)),"overlapping district at "+x+","+z);
                 for(int y=63;y<=a.height();y++) {
                     var b=g.world.getBlockAt(x,y,z);
@@ -156,8 +164,9 @@ final class Quay {
         for(var e:cells.entrySet()) if(e.getValue().phase()==n) {
             var at=e.getKey();
             var b=g.world.getBlockAt(at.x(),at.y(),at.z());
+            verify(seaAt(at.x(),at.z()),"occupied water at "+at.x()+","+at.z());
             if(resume && b.getType()==states.get(e.getValue().block()).getMaterial()) continue;
-            verify(b.getType().isAir() && g.world.getBlockAt(at.x(),62,at.z()).getType()==Material.WATER,"occupied construction cell "+at);
+            verify(b.getType().isAir(),"occupied construction cell "+at);
             jobs.addLast(at);
         }
         var sorted=new ArrayList<>(jobs);
@@ -169,7 +178,7 @@ final class Quay {
     }
     private void write(Pos at) throws IOException {
         var block=g.world.getBlockAt(at.x(),at.y(),at.z());
-        verify(block.getType().isAir(),"nonempty build step "+at);
+        verify(block.getType().isAir() && seaAt(at.x(),at.z()),"nonempty build step "+at);
         var data=states.get(plan().cells.get(at).block());
         block.setBlockData(data,false);
         verify(block.getType()==data.getMaterial(),"refused construction "+at);

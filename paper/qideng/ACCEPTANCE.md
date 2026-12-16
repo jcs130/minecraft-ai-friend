@@ -2,6 +2,18 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd20a · 海草、占位与续建
+
+按下一节准备缓存、独立测试实例和三份脱敏建筑文件。在 `paper/qideng` 执行以下检查。详情见[本版记录](reports/QD20A.md)。这些命令只处理脚本自行创建的回环实验服，不接收外部服务器地址。
+
+```text
+python -B guild/it/quay_upgrade.py --cache <cache> --accept-eula --wardrobe
+python -B guild/it/tide_veto.py --cache <cache> --accept-eula --wardrobe --waterlogged
+python -B guild/it/harbor_stages.py --cache <cache> --accept-eula --wardrobe --plants
+```
+
+第一项先用锁定的旧版故意触发一次暂停，再只换公会插件。应自动续建且不丢交付份数。第二项故意在含水台阶、装物品的木桶处各拒建一次，除此之外不应出现服务端错误。第三项应留下三处水草，完成五期、4,766 格与 11 条步行路线。关闭后的测试副本可用[海湾离线验收](guild/TIDES.md)检查。不要向线上发测试许可或代替玩家推进进度。
+
 ## qd20 · 新服、西墙与官网
 
 检出 `feat/qideng-pure-paper-26.3`。先读[本轮记录](reports/QD20.md)。以下均在开发副本运行。手记与站点的安装包只依赖公开源文件，不含世界。复核三份清单从 `paper/qideng` 执行。
