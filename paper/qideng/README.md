@@ -1,6 +1,6 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[下载 Java 26.3 客户端整合包](https://mc.kangqiang.site/qideng/qideng-26.3-1.0.0.mrpack)**　[官网指南](https://mc.kangqiang.site/#play) · [构建与复验](portal/client/README.md)。在启动器导入新实例即可使用语音、立体模型与手柄。原版仍可加入。
+**[下载 Java 26.3 客户端整合包](https://mc.kangqiang.site/qideng/qideng-26.3-1.0.0.mrpack)**　[官网指南](https://mc.kangqiang.site/#play) · [实测](reports/QD23.md) · [构建与复验](portal/client/README.md)。在启动器导入新实例即可使用语音、立体模型与手柄。原版仍可加入。
 
 **[同行伙伴 · qd22](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd22)**　[预设与自由定制](agents/COMPANION.md) · [实机记录](reports/QD22.md) · [线上结果与附件校验](reports/QD22-LIVE.md) · [独立验收](ACCEPTANCE.md) · [九件更新](cloud/release/README.md)
 

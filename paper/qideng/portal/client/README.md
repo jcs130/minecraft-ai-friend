@@ -1,6 +1,6 @@
 # 栖灯云城 · 26.3 玩家整合包
 
-[官网下载](https://mc.kangqiang.site/qideng/qideng-26.3-1.0.0.mrpack) · [进服指南](https://mc.kangqiang.site/#play) · [Modrinth 格式](https://support.modrinth.com/en/articles/8802351-modrinth-modpack-format-mrpack) · [Prism 导入说明](https://prismlauncher.org/wiki/help-pages/zip-import/)
+[上线记录](../../reports/QD23.md) · [官网下载](https://mc.kangqiang.site/qideng/qideng-26.3-1.0.0.mrpack) · [进服指南](https://mc.kangqiang.site/#play) · [Modrinth 格式](https://support.modrinth.com/en/articles/8802351-modrinth-modpack-format-mrpack) · [Prism 导入说明](https://prismlauncher.org/wiki/help-pages/zip-import/)
 
 下载后选择「添加实例 → 导入」，打开 `qideng-26.3-1.0.0.mrpack`，使用 Java 25 启动。多人游戏列表已预填「千灯纪 · 栖灯云城」和 `micro.kangqiang.site:25633`。首次按游戏提示注册，原版 Java 26.3 仍可直接加入。语音、图绘和模型同步由本人选择。使用服务器行装可在入服后输入 `/ysm` 按提示开启。
 

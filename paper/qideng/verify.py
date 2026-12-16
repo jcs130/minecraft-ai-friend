@@ -193,6 +193,7 @@ def verify_bundle():
             ROOT / "guild/STUDIO.md", ROOT / "guild/TIDES.md", ROOT / "guild/SITE.md",
             ROOT / "reports/QD21.md", ROOT / "reports/QD21A.md",
             ROOT / "reports/QD22.md", ROOT / "reports/QD22-LIVE.md",
+            ROOT / "reports/QD23.md", ROOT / "portal/client/README.md",
             ROOT / "agents/COMPANION.md", ROOT / "wardrobe/COMPANIONS.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
