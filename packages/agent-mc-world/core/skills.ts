@@ -951,6 +951,7 @@ function nameListOf(
 }
 
 function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
+  if(c.command!==undefined) return {error:`${at} use 不接收 command。服务端指令走 mc_command {action:"run",command}，只读优先 mc_query。未发指令`};
   const item = str(c.item);
   const useAt = c.at === undefined ? null : anchorOf(c.at, marks);
   if (c.at !== undefined && !useAt) {
@@ -959,9 +960,9 @@ function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): P
   const target = str(c.target);
   let entityId: number | undefined;
   if (c.entityId !== undefined) {
-    if (!target || useAt) return { error: `${at} use 的 entityId 要与 target 一起给` };
+    if (!target || useAt) return { error: `${at} use 的 entityId 要与 target 一起给。target 填现场实体类型，entityId 只用本连接数字，别取 UUID 或其前段` };
     if (typeof c.entityId !== 'number' || !Number.isInteger(c.entityId) || c.entityId < 0 || c.entityId > 2_147_483_647) {
-      return { error: `${at} use 的 entityId 要是本连接里观察到的非负整数实体 ID` };
+      return { error: `${at} use 的 entityId 要是本连接里观察到的非负整数实体 ID，不能填 UUID 或其前段` };
     }
     entityId = c.entityId;
   }
@@ -2999,7 +3000,12 @@ export function parseSteps(
   const serialized = typeof raw === 'string' ? raw : null;
   if (serialized !== null) {
     try { raw = JSON.parse(serialized); }
-    catch { return { error: 'steps 字符串不是完整 JSON 数组；请发送实际数组，不要 stringify，也不要带多余括号或代码围栏。没有修剪或执行合法前缀' }; }
+    catch {
+      // Explain the trap without accepting a prefix, looking up a guessed entity or rewriting arguments.
+      const idHint=/"entityId"\s*:/.test(serialized)
+        ? '。entityId 只能用现场数字，不能取 UUID 或前段；use 还须 target 实体类型' : '';
+      return { error: 'steps 字符串不是完整 JSON 数组；请发送实际数组，不要 stringify，也不要带多余括号或代码围栏。没有修剪或执行合法前缀'+idHint };
+    }
   }
   if (!Array.isArray(raw) || raw.length === 0) return { error: 'steps 要是一个非空的技能数组' };
   const steps: SkillCall[] = [];

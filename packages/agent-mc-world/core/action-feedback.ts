@@ -205,6 +205,13 @@ export function unavailableNoteChoices(readiness: ActionReadiness | undefined, n
   return undefined;
 }
 
+// A character cap alone misses number-heavy coordinates and CJK hints.
+// Count digits and punctuation singly, grouping short Latin fragments. Leave
+// room for role framing; this is a portable estimate, not a model tokenizer.
+function compactState(s: string) {
+  return s.length <= 148 && (s.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)?.length ?? 0) <= 68;
+}
+
 /** Model-facing state is regenerated per request from a live sample, never put in history. */
 export function actionStateText(
   sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined, now = Date.now(), prefix = 'mc',
@@ -218,7 +225,7 @@ export function actionStateText(
   if (!q && !ready && steps===undefined) return null;
   const running = q?.running;
   const target = running?.travel?.destination;
-  const where = target && target.length <= 3 && target.every(Number.isFinite)
+  const where = target && (target.length===2 || target.length===3) && target.every(n=>Number.isFinite(n)&&Math.abs(n)<=30_000_000)
     ? '(' + target.map(n => Math.round(n)).join(',') + ')' : '';
   const seconds = (n: number) => Math.max(0, Math.ceil(n / 1000)) + 's';
   const skill = running?.skill && /^[a-z_]{1,20}$/.test(running.skill) ? running.skill : 'task';
@@ -227,6 +234,7 @@ export function actionStateText(
   const busy = running ? '#' + running.id + ' ' + skill + where + ' ' + seconds(running.taskElapsedMs + now - q!.observedAt)
     : q?.hold ? held : q?.waiting.length ? 'queued' : q ? (steps!==undefined?'分步中(身体空闲)':'none') : '?';
   const lines = ['[STATE] busy_task=' + busy + (q?.waiting.length ? ' +' + q.waiting.length : '')];
+  if (!compactState(lines[0]!) && where) lines[0] = lines[0]!.replace(where,'');
   const meal = ready?.meal;
   const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
     && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0);
@@ -236,7 +244,8 @@ export function actionStateText(
     const left = (gate.until ?? 0) - now;
     if (!gate.busy && left <= 0) continue;
     const label = prefix + '_' + gate.tool + '(' + (gate.busy ? 'busy' : seconds(left)) + ')';
-    if (gates.join(',').length + label.length < (urgent ? 55 : 75)) gates.push(label);
+    const next = [...gates,label].join(',');
+    if (next.length < (urgent ? 55 : 75) && compactState(lines[0]+'\ncooldown: '+next+(urgent?'\n饥饿'+meal.food+'/20':''))) gates.push(label);
     if (gates.length === 3) break;
   }
   if (gates.length) {
@@ -245,10 +254,11 @@ export function actionStateText(
   if (urgent) {
     const units = (v: number) => v > 999 ? '999+' : v;
     const advice = meal.pending ? '进食待核' : meal.candidates ? '先核对口粮' : '先找补给 ' + prefix + '_options food';
-    lines.push('饥饿' + meal.food + '/20 常规候选' + units(meal.candidates)
-      + (meal.paused ? ' 暂停' + units(meal.paused) : '') + ' ' + advice);
-  } else if (gates.some(label => label.startsWith(prefix + '_cast:'))) {
-    lines.push('技能冷却中，勿重发。');
+    const critical = '饥饿' + meal.food + '/20';
+    const full = critical + ' 常规候选' + units(meal.candidates)
+      + (meal.paused ? ' 暂停' + units(meal.paused) : '') + ' ' + advice;
+    const message=[full,critical+' '+advice,critical].find(t=>compactState(lines.join('\n')+'\n'+t));
+    if(message) lines.push(message);
   }
   // A reflex may hold all work, leaving no running step to identify it.
   // Keep the queue glance bounded and never render the user-supplied label.
@@ -259,15 +269,17 @@ export function actionStateText(
     const where = w.skill==='goto' && Array.isArray(dest) && (dest.length===2||dest.length===3) &&
       dest.every(n=>Number.isFinite(n)&&Math.abs(n)<=30_000_000)
       ? '('+dest.map(n=>Math.round(n)).join(',')+')':'';
-    const size=lines.join('\n').length+entry.length;
-    if (size > 148) break;
-    lines[0] += entry + (size+where.length<=148 ? where : '');
+    const size=lines.join('\n')+entry;
+    if (!compactState(size)) break;
+    lines[0] += entry + (compactState(size+where) ? where : '');
   }
   const hint = (line: string) => {
-    if (lines.join('\n').length + 1 + line.length > 148) return;
+    if (!compactState(lines.join('\n')+'\n'+line)) return;
     if (lines.length < 3) lines.push(line);
     else lines[2] += ' ' + line;
   };
+  // Repeating an already listed cooldown is less important than the next destination.
+  if (!urgent && gates.some(label => label.startsWith(prefix + '_cast:'))) hint('技能冷却中，勿重发。');
   if (q?.hold && held === 'held(自动战斗)') {
     hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
     return lines.join('\n');
@@ -276,7 +288,7 @@ export function actionStateText(
   if (gates.includes(prefix + '_memory:write(busy)')) {
     hint('暂停写笔记，换轮不恢复。可读，先推进当前目标。');
   } else if (!urgent && !gates.some(g => g.startsWith(prefix + '_cast:')) && gates.some(g => g.startsWith(prefix + '_chat('))) {
-    hint('公屏冷却，勿换频道补发。');
+    hint('暂停主动公聊，勿补发或换频道。');
   }
   // Reuse the queue sample, not an inference from a translated task label.
   // Never turn a forecast into admission, a timer, or an exclusion of fresh replies.
@@ -291,6 +303,6 @@ export function actionStateText(
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
   }
-  if (steps===undefined && ready?.checkFooting && !running && !q?.waiting.length && !q?.hold) hint('goto 放 steps 内，赶路只填 [x,z] 两数，目标高度需实测');
+  if (steps===undefined && ready?.checkFooting && !running && !q?.waiting.length && !q?.hold) hint('赶路 goto.at 填 [x,z]，高度需实测');
   return lines.join('\n');
 }

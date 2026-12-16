@@ -7,6 +7,7 @@ import type { ExecutionReceipt, ToolOutcome } from '../src/contracts/host.ts';
 import type { GameMemoryScope, GameMemoryContext } from './game-memory.ts';
 import { GameMemoryBook, MemoryInputError } from './game-memory.ts';
 
+import { JournalPublisher } from './operation-publication.ts';
 import { normalizePolicyEvidence } from './policy-evidence.ts';
 
 /** A well-formed review lacks matching evidence. No positive inference was made. */
@@ -281,6 +282,8 @@ async function readExperienceJson(file: string): Promise<unknown> {
 
 /** One immutable identity per run/request; rows update atomically. A bounded recent index never deletes evidence files. */
 export class OperationExperienceBook {
+  private readonly publisher = new JournalPublisher((file, bytes) => this.replace(file, bytes));
+  publicationStatus() { return this.publisher.status(); }
   private readonly hotScopes = new Map<string, HotScope>();
   private readonly background = new Set<Promise<void>>();
   private activeWarmups = 0;
@@ -368,6 +371,7 @@ export class OperationExperienceBook {
   /** Call after stopping new operations, before releasing a shared data directory. */
   async flushSnapshots(): Promise<void> {
     while (true) {
+      await this.publisher.flush();
       for (const [scopeKey, state] of this.hotScopes) {
         if (!state.timer) continue;
         clearTimeout(state.timer);
@@ -398,37 +402,53 @@ export class OperationExperienceBook {
       await unlink(temp).catch(() => {});
     }
   }
-  private write(file: string, value: unknown) {
+  private serialize(value: unknown) {
     const bytes = JSON.stringify(value);
     if (Buffer.byteLength(bytes) > MAX_EXPERIENCE_BYTES) throw new Error('Experience size limit');
+    return bytes;
+  }
+  private write(file: string, value: unknown) { this.replace(file, this.serialize(value)); }
+  private replace(file: string, bytes: string) {
     const tmp = file + '.' + randomUUID() + '.tmp';
     try { writeFileSync(tmp,bytes,{flag:'wx',mode:0o600}); renameSync(tmp,file); }
     finally { if (existsSync(tmp)) unlinkSync(tmp); }
   }
   private save(scope: GameMemoryScope, row: OperationExperience, fresh = false) {
     const dir = this.folder(scope); mkdirSync(dir,{recursive:true});
-    this.write(join(dir,row.id+'.json'),row);
+    const file = join(dir,row.id+'.json');
     const state = this.hotScope(row.scopeKey);
+    const committed = () => {
+      // Only the durable receipt is eligible for recall.
+      if (this.hotScopes.get(row.scopeKey) !== state) return;
+      if (state.ids.includes(row.id)) state.rows.set(row.id, { comparison: comparisonOf(row), local:true });
+      state.revision++;
+      state.retries = 0;
+      this.scheduleSnapshot(dir, row.scopeKey, state);
+    };
     if (fresh) {
+      this.write(file,row);
       const path = join(dir,'recent.json');
-      const ids: string[] = existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : [];
+      const ids: string[] = existsSync(path) ? JSON.parse(this.publisher.staged(path) ?? readFileSync(path,'utf8')) : [];
       const nextIds = [...ids.filter(id=>id!==row.id),row.id].slice(-1024);
-      this.write(path, nextIds);
+      this.publisher.write(path, this.serialize(nextIds));
       this.setHotIds(state, nextIds);
       state.journalOrder = true;
+      committed();
+      void this.warmCounterexamples(scope);
+    } else {
+      this.publisher.write(file, this.serialize(row), committed);
     }
-    if (state.ids.includes(row.id)) state.rows.set(row.id, { comparison: comparisonOf(row), local:true });
-    if (fresh) void this.warmCounterexamples(scope);
-    state.revision++;
-    state.retries = 0;
-    this.scheduleSnapshot(dir, row.scopeKey, state);
     return structuredClone(row);
   }
   get(scope: GameMemoryScope, id: string): OperationExperience {
+    return this.readRow(scope,id,false);
+  }
+  private readRow(scope: GameMemoryScope, id: string, updating: boolean): OperationExperience {
     if (typeof id !== 'string' || !EXPERIENCE_ID.test(id)) throw new MemoryInputError('Invalid experience ID');
     const file = join(this.folder(scope),id+'.json');
     if (!existsSync(file)) throw new ExperienceEvidenceError('Experience not found in this game scope');
-    const row = JSON.parse(readFileSync(file,'utf8')) as OperationExperience;
+    const staged = updating ? this.publisher.staged(file) : undefined;
+    const row = JSON.parse(staged ?? readFileSync(file,'utf8')) as OperationExperience;
     if (row.schema !== 'agent-mc-experience/v1' || row.id !== id || row.scopeKey !== operationScopeKey(scope)) throw new Error('Experience identity mismatch');
     return row;
   }
@@ -503,7 +523,7 @@ export class OperationExperienceBook {
     const a = attribution(meta), inputHash = experienceHash([tool,args,a]), id=experienceHash([operationScopeKey(scope),run,requestId]);
     const file = join(this.folder(scope),id+'.json');
     if (existsSync(file)) {
-      const old = this.get(scope,id); if (old.inputHash !== inputHash) throw new Error('Experience request ID conflict'); return old;
+      const old = this.readRow(scope,id,true); if (old.inputHash !== inputHash) throw new Error('Experience request ID conflict'); return old;
     }
     const at=new Date().toISOString();
     return this.save(scope,{schema:'agent-mc-experience/v1',id,scopeKey:operationScopeKey(scope),run,requestId,at,updatedAt:at,
@@ -518,7 +538,7 @@ export class OperationExperienceBook {
   }
   finish(scope: GameMemoryScope, id: string, outcome: ToolOutcome | null, after: OperationObservation | null, elapsedMs: number,
     combatEffect?: CombatEffectObservation) {
-    const row=this.get(scope,id);
+    const row=this.readRow(scope,id,true);
     if (row.dispatch !== 'pending') return row;
     const raw=outcome?.execution;
     const diag = raw ? extractExecutionDiagnostic(raw) : {};
@@ -531,7 +551,7 @@ export class OperationExperienceBook {
       after:row.execution?.terminal?row.after:operationObservation(after),elapsedMs:count(elapsedMs),updatedAt:new Date().toISOString()});
   }
   terminal(scope: GameMemoryScope, id: string, receipt: ExecutionReceipt, after: OperationObservation | null) {
-    const row=this.get(scope,id);
+    const row=this.readRow(scope,id,true);
     if (row.execution?.terminal) return row;
     if (row.execution && (row.execution.id!==receipt.id || row.execution.kind!==receipt.kind)) throw new Error('Execution identity mismatch');
     const stepEffects = operationStepEffects(receipt);

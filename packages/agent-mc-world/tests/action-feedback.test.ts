@@ -533,3 +533,47 @@ it('counts only a real parameter failure, once per tool and scope and for ten se
   expect(w.noteArguments('b','mc_do',{...bad,data:{status:'blocked'}},10002)).toBeUndefined();
   expect(note('b','mc_do',10003)?.terminalNoRetry).not.toBe(true);
 });
+
+it('keeps admission and food in the compact header and drops lower priority tips as a unit',()=>{
+  const at=1000;
+  const q={observedAt:at,running:null,hold:null,waiting:[{id:123,skill:'goto',destination:[-490,70,-480]}]};
+  const ready={at,gates:[{tool:'chat',until:33_000},{tool:'command:accept',until:65_000}],
+    meal:{food:4,candidates:0,paused:1},goalBoardFull:true as const,checkFooting:true as const};
+  const note=actionStateText(q,ready,at)!;
+  expect(note).toMatch(/busy_task=queued.*#123:goto/);
+  expect(note).toContain('饥饿4/20');
+  expect(note).toContain('mc_chat(32s)');
+  expect(note).toContain('mc_command:accept(64s)');
+  expect(note).not.toContain('目标已满');
+  expect(note.length).toBeLessThanOrEqual(148);
+  expect(note.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)!.length).toBeLessThanOrEqual(68);
+});
+it('describes the observed ID, slot, command and signed yaw traps before acting',async()=>{
+  const { parseSteps }=await import('../core/skills.ts');
+  const bad=parseSteps('[{"skill":"use","entityId":abcd1234}]');
+  expect(bad).toMatchObject({error:expect.stringMatching(/JSON.*entityId.*UUID.*target/u)});
+  expect(parseSteps([{skill:'use',entityId:9}])).toMatchObject({error:expect.stringMatching(/target.*UUID/u)});
+  expect(parseSteps([{skill:'use',command:'/example',item:'book'}])).toMatchObject({error:expect.stringMatching(/mc_command.*mc_query/u)});
+  expect(parseSteps([{skill:'use',target:'villager',entityId:9}])).not.toHaveProperty('error');
+  const text=(name:string)=>minecraftToolDecls().find(t=>t.name===name)?.description;
+  expect(text('mc_do')).toContain('never UUID');
+  expect(text('mc_observe')).toContain('1..64 [pitch,yaw,range]');
+  expect(text('mc_observe')).toContain('left +90, right -90');
+  expect(text('mc_bag')).toContain('only for detail:"book"');
+});
+
+it('attributes malformed reads before execution, preserving live slot, book and help reads',async()=>{
+  const r=rig();
+  for(const [name,bad,ok] of [
+    ['mc_help',{skill:'not_a_skill'},{skill:'use'}],
+    ['mc_bag',{detail:'slots',windowSlot:9},{detail:'slots'}],
+  ] as const) {
+    const reject=await r.call(name,bad);
+    expect(reject.data).toMatchObject({status:'invalid_arguments',executed:false});
+    expect(actionFeedback(reject).outcomeKind).toBe('fail_schema');
+    expect((await r.call(name,bad)).feedback?.terminalNoRetry).toBe(true);
+    const valid=await r.call(name,ok);
+    expect(valid.failed).not.toBe(true);
+    expect(valid.feedback?.terminalNoRetry).not.toBe(true);
+  }
+});

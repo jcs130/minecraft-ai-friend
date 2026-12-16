@@ -5229,7 +5229,7 @@ export class MinecraftWorld implements World {
 
   private guardedTool(tool: ToolDef): ToolDef {
     const name = tool.name;
-    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast','mc_goal'].includes(name)) return tool;
+    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast','mc_goal','mc_bag','mc_help'].includes(name)) return tool;
     return { ...tool, handler: async (args, ctx) => {
       ctx?.signal?.throwIfAborted();
       const window = this.actionWindow ??= new ActionWindow();
@@ -5268,9 +5268,11 @@ export class MinecraftWorld implements World {
       if (scope !== this.actionScope()) return result;
       const change = name==='mc_command' && args.action==='run' || name==='mc_goal';
       const denial = change ? window.noteChange(scope,name,typeof result==='string'?{text:result}:result) : undefined;
-      if (name==='mc_observe' || name==='mc_do' || name==='mc_goal') {
+      const readArgumentsOnly = name==='mc_bag' || name==='mc_help';
+      if (readArgumentsOnly || name==='mc_observe' || name==='mc_do' || name==='mc_goal') {
         const rejected = window.noteArguments(scope,name,typeof result==='string'?{text:result}:result);
         if (rejected?.terminalNoRetry && typeof result!=='string') return {...result, feedback:rejected};
+        if (readArgumentsOnly) return result;
       }
       if (typeof result === 'string') { window.note(scope,key,{text:result}); return result; }
       if (name === 'mc_observe') {
@@ -5435,7 +5437,8 @@ export class MinecraftWorld implements World {
       mc_help: async (args) => {
         const help = readSkillHelp(args);
         return 'error' in help
-          ? { text: this.toolLog('mc_help', args, `[mc_help 失败] ${help.error}`), failed: true }
+          ? { text: this.toolLog('mc_help', args, `[mc_help 失败] ${help.error}`), failed: true,
+            data:{status:'invalid_arguments',code:'invalid_help_request',executed:false} }
           : this.toolLog('mc_help', args, help.text);
       },
 
@@ -6208,6 +6211,8 @@ export class MinecraftWorld implements World {
       },
       mc_check: async (args) => this.toolLog('mc_check', args, this.runCheck(args)),
       mc_bag: async (args, ctx) => {
+        const invalidBag=(text:string) => ({failed:true as const,text,
+          data:{status:'invalid_arguments',code:'invalid_bag_arguments',executed:false}});
         if (args.at!==undefined || args.query!==undefined) {
           // Coordinates select the historical chest view unambiguously. Never
           // reinterpret other modes or a free-text inventory query as storage.
@@ -6237,11 +6242,11 @@ export class MinecraftWorld implements World {
           return {text:JSON.stringify(data),data};
         }
         if (args.detail==='camp') return this.campTool(args,false);
-        if (args.camp!==undefined) return {failed:true,text:'查询营地请用 detail:"camp"。'};
+        if (args.camp!==undefined) return invalidBag('查询营地请用 detail:"camp"。');
         if (args.detail === 'equipment') {
           ctx.signal?.throwIfAborted();
           if (Object.keys(args).length !== 1)
-            return { failed: true, text: '查穿戴装备仅使用 detail:"equipment"。' };
+            return invalidBag('查穿戴装备仅使用 detail:"equipment"。');
           const snap = this.snapshot({ scanBlocks: false });
           if (!snap?.invSynced) return { failed: true, text: '当前连接的背包还未同步，穿戴装备未知。' };
           const data = { source: 'current-inventory', equipment: snap.equipment };
@@ -6252,7 +6257,7 @@ export class MinecraftWorld implements World {
         if (args.detail === 'book') {
           ctx.signal?.throwIfAborted();
           if (Object.keys(args).some(key => !['detail', 'windowSlot', 'page'].includes(key)))
-            return { failed: true, text: '读书仅使用 detail:"book"、windowSlot 和 page。' };
+            return invalidBag('读书仅使用 detail:"book"、windowSlot 和 page。');
           const slots = this.bridge?.bot?.inventory?.slots;
           if (!this.bridge?.connected || !this.bridge.invSynced || !slots || slots.length < 45)
             return { failed: true, text: '当前连接的背包还未同步，书本目录未知。' };
@@ -6269,13 +6274,13 @@ export class MinecraftWorld implements World {
           }
         }
         if (args.windowSlot !== undefined || args.page !== undefined)
-          return { failed: true, text: '书本槽位和页码仅可用于 detail:"book"。' };
+          return invalidBag('书本槽位和页码仅可用于 detail:"book"。');
         if ((args.offset !== undefined || args.revision !== undefined) && args.detail !== 'changes')
-          return {failed:true,text:'库存变化分页仅可用于 detail:"changes"。'};
+          return invalidBag('库存变化分页仅可用于 detail:"changes"。');
         if (typeof args.item === 'string' && !/^[^\p{Cc}\p{Cf}]{1,64}$/u.test(args.item.trim().replace(/^minecraft:/i,'')))
-          return {failed:true,text:'[物资查询] 物品名格式不对。'};
+          return invalidBag('[物资查询] 物品名格式不对。');
         if (args.requirements !== undefined) {
-          if (args.item !== undefined || (args.detail && args.detail !== 'summary')) return { failed: true, text: 'requirements 是独立的材料核算查询；槽号或单件定位请用另一次查询。' };
+          if (args.item !== undefined || (args.detail && args.detail !== 'summary')) return invalidBag('requirements 是独立的材料核算查询；槽号或单件定位请用另一次查询。');
           try {
             const data = readMaterialBudget(this.bridge?.bot ?? undefined, this.bridge?.invSynced === true, args.requirements);
             const text = JSON.stringify(data);
@@ -6286,7 +6291,7 @@ export class MinecraftWorld implements World {
           }
         }
         if (args.detail === 'changes') {
-          if (args.item !== undefined) return {failed:true,text:'changes 核对随身库存净变化。定位某物品请单独提供 item。'};
+          if (args.item !== undefined) return invalidBag('changes 核对随身库存净变化。定位某物品请单独提供 item。');
           let reading = this.inventoryReading(this.snapshot({scanBlocks:false}))?.reading;
           if (reading && (args.offset !== undefined || args.revision !== undefined)) {
             const page = this.carriedInventory?.page(reading,args.revision,args.offset);

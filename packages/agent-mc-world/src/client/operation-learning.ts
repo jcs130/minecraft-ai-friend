@@ -18,7 +18,11 @@ export class ClientOperationLearning {
   private scope() { return this.facts()?.experience?.scope ?? this.fallbackScope(); }
   private sample(scope?:GameMemoryScope) { const e=this.facts()?.experience;return e&&(!scope||operationScopeKey(scope)===operationScopeKey(e.scope))?e.observation:null; }
   private safe<T>(fn:()=>T):T|null {try{return fn();}catch{this.failures++;return null;}}
-  status(){return {recordingFailures:this.failures,pendingExecutions:this.pending.size,protocol:'agent-mc-experience/v1'};}
+  status(){
+    const publication = this.book.publicationStatus();
+    return {recordingFailures:this.failures + publication.failedWrites, pendingExecutions:this.pending.size,
+      protocol:'agent-mc-experience/v1',publication};
+  }
   flushSnapshots(): Promise<void> { return this.book.flushSnapshots(); }
   recordDecision(value:OperationDecision) {return this.safe(()=>this.book.decision(this.scope(),this.run,value,this.sample()));}
   validateMemoryRefs(refs:string[]){
