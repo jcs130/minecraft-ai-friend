@@ -208,6 +208,7 @@ describe('goal help on the compressed tool menu', () => {
   it('keeps required collection fields and the landmark identifier format discoverable', () => {
     const head = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_do')!.description.slice(0,440);
     for (const term of ['harvest:block+at','smelt:input+fuel','grindstone:item','实体不写 at','attack:target','anvil combine/repair:item+with']) expect(head).toContain(term);
+    for (const term of ['collect:block 勿填 at','tunnel:at[x,y,z]','server_travel:command+at']) expect(head).toContain(term);
     expect(GOAL_PLAN_OUTLINE).toMatch(/evidenceId.*16位小写十六进制/);
   });
 });

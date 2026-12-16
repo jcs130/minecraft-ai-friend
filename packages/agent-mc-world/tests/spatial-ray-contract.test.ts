@@ -145,3 +145,19 @@ it('does not silently reinterpret a legal vertical scan with zero yaw',()=>{
   const parsed=parseSpatialObservation({mode:'rays',rays:[[90,0,24],[-90,0,24]]});
   expect(parsed).not.toHaveProperty('error');
 });
+
+it('keeps forward scan, horizontal sweep and full-detail examples usable without nested help', () => {
+  const tool = MINECRAFT_TOOL_DECLS.find(d=>d.name==='mc_observe')!;
+  const {description}=compactToolSchema(tool, tool.parameters,{descriptionChars:600,parameterChars:0});
+  expect(description).toContain('detail:"full"');
+  expect(description).toContain('水平环视只改第2项');
+  const samples = [...description.matchAll(/\{"mode":"rays"[^}]*\}/g)].map(m=>JSON.parse(m[0]));
+  expect(samples).toHaveLength(2);
+  const fan=parseSpatialObservation(samples[0]);
+  if ('error' in fan || fan.mode!=='rays') throw Error('wrong default scan');
+  expect(fan.rays).toHaveLength(15);
+  expect(fan.rays.every(ray=>ray[2]===24 && Math.abs(ray[1])<=30)).toBe(true);
+  expect(parseSpatialObservation(samples[1])).toMatchObject({
+    mode:'rays',rays:[[0,0,24],[0,90,24],[0,180,24],[0,-90,24]],
+  });
+});

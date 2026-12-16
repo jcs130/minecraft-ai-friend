@@ -10852,6 +10852,19 @@ export class MinecraftWorld implements World {
       return invalidArguments('arguments.steps', `${parsed.error}\n[参数修正；示例仅演示格式，不是建议目标或自动重试]\n${JSON.stringify(visible)}\n${recoveryLine}`, correction);
     }
     if (!this.executor) return { text: this.toolLog(name, args, `[${name} 失败] World 未启动`), failed: true };
+    // The synthetic death screen has no clickable dialog. Invalidating
+    // an entire stale batch here preserves the queue even for now/replace.
+    if (parsed.steps.some(step => step.skill === 'menu_click' || step.skill === 'menu_close')) {
+      const body = this.bridge?.bot as (Bot & { deathLifecycle?: import('./death-lifecycle.ts').DeathLifecycle }) | null;
+      const phase = body?.deathLifecycle?.phase;
+      if (serverScreen(body)?.kind === 'death' || phase === 'dead' || phase === 'respawn_pending') {
+        const text = this.toolLog(name, args, '[自动重生] 这批界面操作未提交，原队列保留。等新位置同步，勿重试旧按钮。');
+        methodAdmission?.({ accepted:false, receipt:text });
+        return { text, failed:true, feedback:{ outcomeKind:'fail_busy', code:'respawn_pending', terminalNoRetry:true },
+          data:{ status:'blocked', reason:'respawn_pending', executed:false, retryable:false },
+          meta:{ admission:{ accepted:false, dispatched:false, kind:'blocked', rule:'body.respawning' } } };
+      }
+    }
     // A stopped login cannot execute a new body task. Reject before queue=replace
     // can cancel existing work or create a misleading accepted task receipt.
     if (!this.bridge?.bot && (this.bridge?.connectionState?.phase === 'stopped'
@@ -12771,6 +12784,11 @@ export class MinecraftWorld implements World {
     onServerScreen(bot, (screen) => {
       if (!screen) return;
       this.interruptIdle('server-screen');
+      if (screen.kind === 'death') {
+        // The dedicated death event already wakes the owner.
+        this.emit('minecraft.event', '[Minecraft] ' + renderScreen(screen), false);
+        return;
+      }
       if (screen.kind === 'book') {
         this.emit('minecraft.event', `[Minecraft] 打开书本《${screen.title}》，页数 ${screen.bookPageCount ?? '未知'}。用 mc_window {"bookPage":1} 读取，或用 menu_close 合上。`, true);
         return;
