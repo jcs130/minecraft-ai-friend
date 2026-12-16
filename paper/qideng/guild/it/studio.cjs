@@ -1,7 +1,14 @@
 'use strict'
 
 module.exports = async ({ a, b, out, hash, wait, lines, delay, assert }) => {
+  const site = process.argv[5] === 'site'
   const input = async scene => assert.equal((await lines.next()).value, scene)
+  const web = async word => {
+    if (site) {
+      out('WEB ' + word)
+      await input('OK')
+    }
+  }
   const messages = new Map()
   let readyToShare = false
   for (const side of [a, b]) {
@@ -82,6 +89,7 @@ module.exports = async ({ a, b, out, hash, wait, lines, delay, assert }) => {
   await say(a, '留影手账', '留影手账')
   await choose(a, '带来图画', '私人画夹')
   await choose(a, '收取图画', '私人留影')
+  await web('private')
   out('POSE')
   await input('READY')
   await delay(8100)
@@ -96,6 +104,7 @@ module.exports = async ({ a, b, out, hash, wait, lines, delay, assert }) => {
   const scope = await choose(a, '也想上官网', '官网展出确认')
   assert.ok(scope.text.includes('互联网'))
   await choose(a, '发出展出邀约', '私人留影')
+  await web('pending')
   await say(b, '艺术长廊', '艺术长廊')
   assert.ok((await choose(b, '翻阅展册', '长廊展册')).text.includes('空着'))
   await choose(b, '留影手账', '留影手账')
@@ -103,9 +112,11 @@ module.exports = async ({ a, b, out, hash, wait, lines, delay, assert }) => {
   await choose(b, /并肩/, '私人留影')
   assert.ok((await choose(b, '审阅邀请', '官网展出确认')).text.includes('互联网'))
   await choose(b, '确认官网公开', '长廊留影')
+  await web('joint')
   await choose(b, '长廊展册', '长廊展册')
   await choose(b, /并肩/, '长廊留影')
   await choose(b, '立即撤展', '私人留影')
+  await web('revoked')
   await choose(b, '删除作品', '删除作品')
   await choose(b, '确认删除', '全部作品')
   out('GROUP')
@@ -136,6 +147,7 @@ module.exports = async ({ a, b, out, hash, wait, lines, delay, assert }) => {
   await choose(a, /风在山中/, '旅途日记')
   await choose(a, '申请展出', '展出确认')
   await choose(a, '同意公开展出', '旅途日记')
+  await web('in-game')
   await choose(b, '去艺术长廊', '艺术长廊')
   await choose(b, '翻阅展册', '长廊展册')
   const publicNote = await choose(b, /风在山中/, '旅途日记')
@@ -147,4 +159,26 @@ module.exports = async ({ a, b, out, hash, wait, lines, delay, assert }) => {
   await wait(() => messages.get(b).some(x => x.includes('作品已经变更')), 'stale illustration revoked')
   await say(b, '艺术长廊', '艺术长廊')
   assert.ok((await choose(b, '翻阅展册', '长廊展册')).text.includes('空着'))
+  if (!site) return
+  await say(a, '我的相册', '我的相册')
+  await choose(a, '这张照片', '私人留影')
+  await choose(a, '申请展出', '展出确认')
+  await choose(a, '也想上官网', '官网展出确认')
+  await choose(a, '确认官网公开', '长廊留影')
+  await choose(a, '全部作品', '全部作品')
+  await choose(a, /风在山中/, '旅途日记')
+  await choose(a, '申请展出', '展出确认')
+  await choose(a, '也想上官网', '官网展出确认')
+  await choose(a, '确认官网公开', '旅途日记')
+  await web('illustrated')
+  await choose(a, '全部作品', '全部作品')
+  await choose(a, /池水无声/, '长廊留影')
+  await choose(a, '立即撤展', '私人留影')
+  await web('recall')
+  await choose(a, '申请展出', '展出确认')
+  await choose(a, '也想上官网', '官网展出确认')
+  await choose(a, '确认官网公开', '长廊留影')
+  await web('reshow')
+  await choose(a, '立即撤展', '私人留影')
+  await web('clean')
 }

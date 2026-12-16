@@ -1,0 +1,100 @@
+"""Fresh disposable views, no logged-in browser state. Never sign up, submit a form or send game actions."""
+import argparse, subprocess
+from pathlib import Path
+from browser import chromium,shot,sync_playwright
+
+def route(page,target):
+    page.evaluate("(hash) => { location.hash=hash }",target)
+    page.locator("#"+target).wait_for(state="visible")
+    page.wait_for_timeout(140)
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    assert page.locator("#top").bounding_box()["y"]==0
+
+def scenes(site,online):
+    with sync_playwright() as pw:
+        b=chromium(pw)
+        for w,h in ((1440,960),(1024,768),(768,951),(390,844),(320,663)):
+            page=b.new_page(viewport=dict(width=w,height=h),locale="zh-CN")
+            errors=[]
+            page.on("pageerror",lambda e:errors.append(type(e).__name__))
+            page.set_default_timeout(16000 if online else 4800)
+            page.goto(site+"/",wait_until="domcontentloaded")
+            page.locator(".friend").first.wait_for(state="attached")
+            assert page.locator("#online").inner_text().endswith("人在线")
+            assert page.locator(".address").first.inner_text()=="micro.kangqiang.site:25633"
+            for img in ("veranda","dusk","roses"):
+                assert img in page.locator("#scene").get_attribute("src")
+                if img=="veranda":
+                    page.locator("#scene").evaluate("e=>e.decode()")
+                    shot(page,"front-"+str(w))
+                page.locator("#next").click()
+            route(page,"tides")
+            assert page.locator("#coast .ladder button").count()==5
+            for k in (4,2,0):
+                btn=page.locator(".ladder button").nth(k)
+                name=btn.locator("b").inner_text()
+                btn.click()
+                assert page.locator(".details h2").inner_text()==name
+                assert page.locator(".materials li").count()==3
+            shot(page,"projects-"+str(w))
+            route(page,"people")
+            assert page.locator(".person").count()==40
+            page.get_by_role("button",name="浮空岛",exact=True).click()
+            assert page.locator(".person").count()==6
+            page.get_by_role("button",name="全部",exact=True).click()
+            page.locator("#search").fill("蜂蜜瓶")
+            page.locator(".person").filter(has_text="木槿").click()
+            assert page.locator("dialog .line").count()>0
+            page.keyboard.press("Escape")
+            page.locator("#search").fill("")
+            page.evaluate("scrollTo(0,0)")
+            page.locator(".person img").first.evaluate("e=>e.decode()")
+            shot(page,"directory-"+str(w))
+            route(page,"trails")
+            assert page.locator(".floors b").count()==15 and page.locator(".ruins details").count()==15
+            page.locator(".ruins summary").first.click()
+            assert page.locator(".ruins ol").first.is_visible()
+            route(page,"art")
+            page.locator("#works .empty,#works .exhibit").first.wait_for()
+            page.get_by_role("button",name="日记与书",exact=True).click()
+            page.locator("#works .empty,#works .exhibit").first.wait_for()
+            route(page,"play")
+            assert len(page.locator("#play a").all())>=6
+            page.evaluate("scrollTo(0,0)")
+            if w<960:page.locator("#menu").click()
+            page.locator("#topnav").get_by_text("首页",exact=True).click()
+            page.locator("#home").wait_for()
+            assert not errors,errors
+            print("PASS six pages",w,h,flush=True)
+            page.close()
+        if online:
+            p=b.new_page(viewport={"width":1280,"height":820},locale="zh-CN")
+            p.set_default_timeout(20000)
+            p.goto(site+"/#account",wait_until="domcontentloaded")
+            p.wait_for_url("**/station#account")
+            p.locator("#app").get_by_text("登录",exact=True).first.wait_for()
+            p.locator(".brand").first.click()
+            p.wait_for_url(site+"/")
+            p.locator("#home").wait_for()
+            assert p.locator("h1").first.inner_text()=="栖灯云城"
+            print("PASS old anonymous account entry and return to new home",flush=True)
+            p.close()
+        b.close()
+
+if __name__=="__main__":
+    a=argparse.ArgumentParser()
+    target=a.add_mutually_exclusive_group(required=True)
+    target.add_argument("--board",type=Path)
+    target.add_argument("--live",action="store_true")
+    args=a.parse_args()
+    if args.live:
+        scenes("https://mc.kangqiang.site",True)
+    else:
+        run=subprocess.Popen(["node",str(Path(__file__).with_name("preview.mjs")),str(args.board.resolve(strict=True))],
+                             stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        try:
+            port=int(run.stdout.readline().split()[-1])
+            scenes("http://127.0.0.1:"+str(port),False)
+        finally:
+            run.stdin.close()
+            run.wait(timeout=5)

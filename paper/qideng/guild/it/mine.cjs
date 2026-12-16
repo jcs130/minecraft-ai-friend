@@ -106,7 +106,7 @@ async function main () {
   out('ONE')
   const b = await connect('QdOther')
   out('READY')
-  if (process.argv[5] === 'studio') {
+  if (['studio', 'site'].includes(process.argv[5])) {
     await require('./studio.cjs')({ a, b, out, wait, hash, lines, delay, assert })
     await a.stop()
     await b.stop()

@@ -17,18 +17,27 @@ def place(lab):
     sample.save(folder/(identity("QdCity")+".png"))
 
 def test(lab,send,until):
+    def check(*states):
+        if hasattr(lab,"window"):
+            for word in states:
+                until("WEB "+word)
+                lab.window.check(word)
+                send("OK")
     for player,x in (("QdCity",-40.43),("QdOther",-39.16)):
         yard.send(lab,f"tp {player} {x} 73 2.5 180 -12","Teleported")
     send("LENS")
+    check("private")
     until("POSE")
     for player,x in (("QdCity",-40.43),("QdOther",-39.16)):
         yard.send(lab,f"tp {player} {x} 73 2.5 0 0","Teleported")
     send("READY")
+    check("pending","joint","revoked")
     until("GROUP")
     yard.send(lab,"tp QdCity -42.5 75 -15 90 8","Teleported")
     yard.send(lab,"tp QdOther -43.5 75 -13.5 90 8","Teleported")
     send("ALBUM")
     until("WALL")
+    check("in-game","illustrated","recall","reshow","clean")
     until("PASS")
     time.sleep(1.5)
     yard.send(lab,"list","There are 0 of a max")

@@ -14,7 +14,7 @@ def via(lab):
         assert hashlib.sha256(f.read_bytes()).hexdigest()==sha
         shutil.copy2(f,lab.home/"plugins"/name)
     folder=lab.home/"plugins/ViaVersion"
-    folder.mkdir()
+    if not folder.exists():folder.mkdir()
     (folder/"config.yml").write_text("check-for-updates: false\nblock-versions: ['<26.1', '26.2', '>26.3']\n","ascii")
 
 def run(lab,version,scene="wall"):
@@ -53,7 +53,7 @@ def run(lab,version,scene="wall"):
         yard.send(lab,"commonscheck","COMMONS ready=true verified=2 basic=2 unsafe=0")
         yard.send(lab,"weather clear","weather")
         yard.send(lab,"time set 1000","1000 tick")
-        if scene=="studio":
+        if scene in ("studio","site"):
             from studio import test
             test(lab,send,until)
             assert p.wait(timeout=10)==0

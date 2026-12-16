@@ -94,6 +94,7 @@ public final class Guild extends JavaPlugin implements Listener {
     boolean playing(Player p) { return allowed(p) && p.getWorld()==world; }
     Heritage gallery;
     Studio studio;
+    CityLink portal;
     Quay quay;
     Waterfront waterfront;
     void ready() {
@@ -144,6 +145,7 @@ public final class Guild extends JavaPlugin implements Listener {
             }
             square();
             active=true;
+            portal=CityLink.start(this);
             installing=false;
             getLogger().info("GUILD ready=true guild=1 tower=15 ruins=15 rooms=43");
         } catch(Exception|LinkageError ex) { failure(ex); }
@@ -158,6 +160,7 @@ public final class Guild extends JavaPlugin implements Listener {
     }
     @Override public void onDisable() {
         if(world!=null) world.removeMetadata("qideng-studio",this);
+        if(portal!=null) portal.close();
         if(waterfront!=null) waterfront.close();
         if(quay!=null) quay.stop();
         if(studio!=null) studio.close();

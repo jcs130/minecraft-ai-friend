@@ -140,6 +140,7 @@ public final class LabClient implements ClientModInitializer {
                     "1AD西街 ·×◇−-—/…∞・格，！《》,。 Ⅲ◆".codePoints().forEach(cp->row.append(Character.toString(cp)).append('=').append(c.font.width(Character.toString(cp))).append(' '));
                     info("metrics "+row);
                 }
+                case "toggle-hud" -> net.minecraft.client.KeyMapping.click(c.options.keyToggleGui.getDefaultKey());
                 case "world-events" -> c.getConnection().sendChat("世界任务");
                 case "world-harbor" -> c.getConnection().sendChat("潮汐里");
                 case "world-hunt" -> c.getConnection().sendChat("雾礁讨伐");
