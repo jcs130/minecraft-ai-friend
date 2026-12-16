@@ -238,7 +238,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). rays:[[pitch,yaw,range]] e.g. [[0,0,24]], relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute triples, max 4. voxels: bounds=[-2,-1,-2,2,2,2] as offsets from feet (all ±16 incl Y); for pages use {mode:"voxels",cursor} alone. format is voxels only. detail:"full" (not mode) reads raw page arrays. For travel prefer summary or a small visible box. Pages are optional, not a checklist; use next_safe_read only for specific missing cells. modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). rays:[[pitch,yaw,range]] e.g. [[0,0,24]], relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute triples, max 4. voxels: bounds=[-2,-1,-2,2,2,2] as offsets from feet (all ±16 incl Y); dense pages start at min Y. Use next_safe_read for a page, not wider bounds. format is voxels only. detail:"full" (not mode) reads raw page arrays. For travel prefer summary or a small visible box. Pages are optional, not a checklist; use next_safe_read only for specific missing cells. modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
     parameters: IMMEDIATE_SPATIAL_SCHEMA,
   },

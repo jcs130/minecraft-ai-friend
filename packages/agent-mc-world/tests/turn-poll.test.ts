@@ -233,3 +233,21 @@ test('two short-window repeat observations retire discovery, while a fresh resul
   assert.equal(g.record(g.epoch,'a',a,s,11000),false);
   assert.equal(g.record(g.epoch,'b',a,s,11001),false);
 });
+
+test('verified site permutations can yield once even if unknown neighbours keep the sample partial', () => {
+  const g = new ObservationDisclosure(), args={mode:'sites',sites:[[0,1,2]]};
+  const sample = {mode:'sites',query_anchor:[0,1,2],status:'partial',changed:true,
+    summaryPoll:'same_site_samples',readout:{scanComplete:true}};
+  const take=(t:number,patch={})=>g.record(g.epoch,'a',args,{...sample,...patch},t);
+  assert.equal(take(1),false);
+  assert.equal(take(100),true);
+  assert.equal(g.available(101),false);
+  assert.equal(take(102,{summaryPoll:null}),false);
+  assert.equal(g.available(102),true);
+  for (const patch of [{readout:{scanComplete:false}},{next_safe_read:args},{readout:{scanComplete:true,continuationAvailable:true}}]) {
+    g.reset();
+    assert.equal(take(110),false);
+    assert.equal(take(111,patch),false);
+    assert.equal(g.available(112),true);
+  }
+});

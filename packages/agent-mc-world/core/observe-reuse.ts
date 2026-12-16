@@ -389,3 +389,64 @@ export function raySummaryKey(data: Record<string,unknown>): string | undefined 
   }
   return createHash('sha256').update(JSON.stringify([frame.position, frame.yawDeg, frame.pitchDeg, focus, outputs])).digest('hex');
 }
+
+// Never omit new samples or a paging cursor. The short-lived keys below
+// compare *observed cells*, not query spelling, yaw, order or wall-clock time.
+export class StationarySurvey {
+  private context = '';
+  private sites = new Map<string, { result: string; at: number }>();
+  private lowPages: number[] = [];
+
+  reset() {
+    this.context = '';
+    this.sites.clear();
+    this.lowPages = [];
+  }
+
+  sample(data: Record<string, unknown>, anchor: readonly number[], health: number, now: number) {
+    const foot = data.focus as { cells?: unknown; footing?: unknown; entities?: unknown } | undefined;
+    const context = JSON.stringify([anchor, health, foot?.cells, foot?.footing, foot?.entities]);
+    if (this.context !== context) { this.reset(); this.context = context; }
+    const recent = (at: number) => now >= at && now - at < 10_000;
+    if (data.kind === 'sites' && !data.next_safe_read && Array.isArray(data.sites) && data.sites.length) {
+      this.lowPages = [];
+      const batch = data.sites.map(s => ({ key: JSON.stringify(s.at), result: JSON.stringify(s), at: now }));
+      // Look up every candidate before recording any from this request. A new
+      // coordinate, obstruction, sign, shape or landing cancels repeat status.
+      const same = batch.every(s => {
+        const last = this.sites.get(s.key);
+        return last && recent(last.at) && last.result === s.result;
+      });
+      for (const s of batch) {
+        this.sites.delete(s.key);
+        this.sites.set(s.key, s);
+      }
+      while (this.sites.size > 16) this.sites.delete(this.sites.keys().next().value!);
+      return same ? 'same_site_samples' as const : undefined;
+    }
+    this.sites.clear();
+    const coverage = data.coverage as { requestedBounds: number[]; returnedBounds: number[]; previouslyReturnedCount: number } | undefined;
+    if (data.kind === 'voxels' && data.format === 'dense' && coverage?.previouslyReturnedCount === 0 &&
+        data.next_safe_read && coverage.requestedBounds[4] >= anchor[1] && coverage.returnedBounds[4] < anchor[1]) {
+      this.lowPages = this.lowPages.filter(recent).slice(-2);
+      this.lowPages.push(now);
+      // Different low slices are not the same observation. Warn about the
+      // pattern, preserving the evidence and the ability to continue each scan.
+      if (this.lowPages.length === 3) return 'restarted_below_feet' as const;
+    } else this.lowPages = [];
+    return undefined;
+  }
+}
+
+export function densePageHint(data: Record<string, unknown>, cursor: boolean) {
+  if (data.kind !== 'voxels' || data.format !== 'dense' || !data.next_safe_read) return '';
+  const coverage = data.coverage as { origin?: number[]; returnedBounds?: number[]; requestedBounds?: number[] } | undefined;
+  const box = coverage?.returnedBounds, y = coverage?.origin?.[1];
+  if (!box || y === undefined) return '';
+  const layer = box[1] === box[4] ? box[1] : box[1] + '…' + box[4];
+  const first = '本页仅含绝对 Y=' + layer + ' 的采样，未返回处未知。';
+  if (cursor || !coverage?.requestedBounds || coverage.requestedBounds[4] < y || box[4] >= y + 1) return first;
+  const missed = box[4] < y ? '脚部层 Y=' + y : '头部层 Y=' + (y + 1);
+  if (coverage.requestedBounds[4] < y + 1 && box[4] >= y) return first;
+  return first + '尚未扫到' + missed + '。从底层分页，扩大范围会重扫底层；看身边用 summary 或 bounds:[-2,-1,-2,2,2,2]。';
+}

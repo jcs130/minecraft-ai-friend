@@ -259,7 +259,9 @@ export class ObservationDisclosure {
       return false;
     }
     const repeated=(data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status)))
-      || (data.mode==='rays' && data.status==='complete' && data.summaryPoll==='same_ray_hits');
+      || (data.mode==='rays' && data.status==='complete' && data.summaryPoll==='same_ray_hits')
+      || (data.mode==='sites' && data.summaryPoll==='same_site_samples'
+        && (data.status==='complete'||data.status==='partial') && object(data.readout)?.scanComplete===true);
     this.samples=this.samples.filter(s=>now>=s.at && now-s.at<=30000).slice(-15);
     this.samples.push({at:now,same:repeated});
     // Never retire the tool on a page boundary or on fresh evidence.
