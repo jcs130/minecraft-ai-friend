@@ -303,7 +303,7 @@ export const GAME_MEMORY_TOOL: Omit<ToolDef, 'handler'> = {
     || args.action === 'scene' && ['help','list','recall','get'].includes(String(args.operation??'help')),
   learningCall: args => args.action === 'experience' && ['reflect', 'rank', 'feedback', 'distill', ...TRAJECTORY_OPERATIONS].includes(String(args.operation))
     || args.action === 'scene' && ['upsert','archive'].includes(String(args.operation)),
-  description: 'remember/revise: top-level kind, summary <=180 chars, content <=6000, source.kind=agent_note for own notes. topic only for help. Persistent notebook isolated by server/account/agent. '
+  description: 'action:"remember" or action:"revise" with top-level kind, summary <=180 chars, content <=6000, source.kind=agent_note for own notes. topic only for help. Persistent notebook isolated by server/account/agent. '
     + 'Historical observations and attributed notes never establish current facts, permissions or goal success. '
     + 'capture only samples current runtime facts. Use action:help,topic:remember for exact arguments. '
     + 'scene/help exposes model-organized, source-attributed scene guides. Save classifications in background; recall only relevant guidance for this task. No fixed skill taxonomy or automatic success claims. '
@@ -506,6 +506,9 @@ export class GameMemoryBook {
   private readOrWrite(args: Record<string, unknown>, context: GameMemoryContext, retrieval?: NotebookHooks,
     exact?: ColdArchivedRecord | null, extra?: ReadonlyMap<string, ColdArchivedRecord>): Record<string, unknown> {
     const action = args.action ?? 'help';
+    if (args.action == null && ('summary' in args || 'content' in args) && ('kind' in args || 'source' in args)) {
+      throw new MemoryInputError('Missing action. No write. Add action:"remember" for a new note, or action:"revise" with id and expectedRevision to correct one. Both require kind,summary,content,source at top level.');
+    }
     const allowed = LOCAL_FIELDS;
     if (typeof action !== 'string' || !Object.hasOwn(allowed, action)) throw new MemoryInputError('Unknown memory action');
     for (const key of Object.keys(args)) if (key !== 'action' && !allowed[action].includes(key)) {

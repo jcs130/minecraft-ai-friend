@@ -19,6 +19,9 @@ export type ActionGate = { tool: string; until?: number; busy?: true; repeated?:
 export type ActionReadiness = {
   at: number;
   gates: ActionGate[];
+  /** At sample time, only a registered read could bypass the body guard on command.run. */
+  commandBusy?: true;
+  goalBoardFull?: true;
   routineItem?: string;
   noRoutineFood?: true;
   checkFooting?: true;
@@ -220,7 +223,13 @@ export function actionStateText(
   } else if (!urgent && !gates.some(g => g.startsWith(prefix + '_cast:')) && gates.some(g => g.startsWith(prefix + '_chat('))) {
     hint('公屏冷却，勿换频道补发。');
   }
-  if (!meal?.pending && running?.skill !== 'eat' && !q?.waiting.some(w => w.skill === 'eat')) {
+  // Reuse the queue sample, not an inference from a translated task label.
+  // Never turn a forecast into admission, a timer, or an exclusion of fresh replies.
+  const eating = running?.skill === 'eat' || q?.waiting.some(w => w.skill === 'eat');
+  if (ready && eating && !meal?.pending) hint('进食已受理，等结果。');
+  if (ready?.goalBoardFull) hint('目标已满，核对原槽，勿 add。');
+  if (ready?.commandBusy) hint(prefix + '_command 改动等空闲，查询用 ' + prefix + '_query');
+  if (!meal?.pending && !eating) {
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
   }

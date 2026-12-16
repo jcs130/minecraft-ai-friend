@@ -115,3 +115,22 @@ it('explains valid directions in the correct envelope and never strips queue int
   expect(f.native).not.toHaveBeenCalled();
   expect(f.request).not.toHaveBeenCalled();
 });
+
+it('diagnoses incompatible queued explore syntax without stripping caller priority or scheduling work', async () => {
+  const f=setup(), point={direction:'east',distance:32,goal:'private'};
+  for(const step of [{skill:'explore',...point},{skill:'explore',explore:point},{skill:'goto',direction:'east'}]){
+    for(const queue of ['now','afterCheckpoint','append']){
+      const result=await f.call({steps:[step],queue}) as any;
+      expect(result).toMatchObject({failed:true,data:{reason:'arguments.explore',executed:false,errors:[{path:'/steps/0/skill'}]}});
+      expect(result.text).toContain('顶层 explore');
+      expect(result.text).toContain('queue');
+      expect(result.data.minimal_legal_example).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain('private');
+    }
+  }
+  expect(f.native).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+  const ordinary={steps:[{skill:'goto',at:[31,12]}],queue:'afterCheckpoint'};
+  await f.call(ordinary);
+  expect(f.native.mock.calls[0]?.[0]).toEqual(ordinary);
+});
