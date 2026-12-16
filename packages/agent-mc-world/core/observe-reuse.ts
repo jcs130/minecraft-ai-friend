@@ -5,14 +5,37 @@
 
 import { createHash } from 'node:crypto';
 
+/** Only broad, fully accounted terrain fans can share combat cadence with a
+ * default summary. Keep targeted rays, entity hits and unknowns independent.
+ * This key describes the request geometry, NEVER the result of a scan. */
+export function terrainFan(args:Record<string,unknown>):string|undefined {
+  if (args.mode!=='rays' || (args.detail??'summary')!=='summary' ||
+      Object.keys(args).some(k=>k!=='mode' && k!=='detail' && k!=='rays') ||
+      !Array.isArray(args.rays) || args.rays.length<3 || args.rays.length>16) return;
+  const sectors = new Set<number>();
+  for (const v of args.rays) {
+    if (!Array.isArray(v) || v.length!==3 || !v.every(Number.isFinite)) return;
+    if (Math.abs(v[1])<=45) sectors.add((Math.round(v[0]/90)%4+4)%4);
+  }
+  if (sectors.size>=3) return JSON.stringify(args.rays);
+}
+
+export function completeTerrainFan(data:Record<string,unknown>):boolean {
+  return data.kind==='rays' && data.status==='complete' && data.complete===true
+    && Array.isArray(data.unreadEntityIds) && !data.unreadEntityIds.length
+    && Array.isArray(data.rays) && data.rays.length>=3
+    && data.rays.every(r=>!r?.entity && (r?.first==='block' || r?.first==='clear'));
+}
+
 // A moving fight generates new anchors and revisions. Count polling cadence,
 // never pretend fresh observations are identical or a pending action.
 export class CombatSummaryCadence {
   private samples: number[] = [];
   private health = 0;
   private suspended?: number;
-  reset() { this.samples = []; this.health = 0; this.suspended=undefined; }
-  record(now: number, health: number, eligible: boolean, suspended?:number): boolean {
+  private fan?: { key: string; at: number };
+  reset() { this.samples = []; this.health = 0; this.suspended=undefined; this.fan=undefined; }
+  record(now: number, health: number, eligible: boolean, suspended?:number, fan?:string): boolean {
     if(this.suspended!==suspended)this.reset();
     if (!eligible || !Number.isFinite(health) || health <= 10 || health < this.health) {
       this.reset();
@@ -23,10 +46,17 @@ export class CombatSummaryCadence {
     // normal model turn may take 4–5s. Still require four fresh, safe reads.
     this.suspended=suspended;
     const limit=suspended!==undefined && Number.isSafeInteger(suspended) && suspended>0 ? 16_000 : 6500;
+    // Allow a first explicit scan even after three summaries. A previous
+    // window, clock reset or different bearing cannot spend this allowance.
+    if (fan !== undefined) {
+      if (this.fan?.key !== fan || now < this.fan.at || now - this.fan.at > limit) this.samples = [];
+      this.fan = { key: fan, at: now };
+    }
     this.samples = this.samples.filter(t => now >= t && now - t <= limit);
     this.samples.push(now);
     if (this.samples.length < 4) return false;
     this.samples = [];
+    this.fan = undefined;
     return true;
   }
 }

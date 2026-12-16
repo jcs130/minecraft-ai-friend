@@ -216,6 +216,22 @@ test('a combat burst rotates only the next brief disclosure, without claiming un
   take();g.reset();assert.equal(g.available(5001),true);
 });
 
+test('a fresh combat fan is never a stale read; pages and entity hits stay available',()=>{
+  const g=new ObservationDisclosure();
+  const args={mode:'rays',rays:[[0,0,8],[-90,0,8],[90,0,8]]};
+  const sample={summaryPoll:'active_combat',query_anchor:[1,2,3],status:'complete',mode:'rays',changed:true,
+    summary:{entityHits:0,unknownRays:0}};
+  assert.equal(g.record(g.epoch,'s',args,sample,5000),false);
+  assert.equal(g.available(6100),false);
+  assert.equal(g.available(6500),true);
+  for(const patch of [{next_safe_read:{}},{readout:{continuationAvailable:true}},{summaryPoll:null},
+    {summary:{entityHits:1,unknownRays:0}},{status:'partial'},{summary:{entityHits:0,unknownRays:1}}]) {
+    g.reset();
+    assert.equal(g.record(g.epoch,'s',args,{...sample,...patch},6000),false);
+    assert.equal(g.available(6050),true);
+  }
+});
+
 test('two short-window repeat observations retire discovery, while a fresh result, new page or scope still wins',()=>{
   const g=new ObservationDisclosure(),a={mode:'rays'},s={...a,query_anchor:[0,1,2],changed:true,status:'complete',summaryPoll:'same_ray_hits'};
   assert.equal(g.record(g.epoch,'a',a,s,1500),false);

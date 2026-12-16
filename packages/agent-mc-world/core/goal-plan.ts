@@ -139,7 +139,7 @@ const GOAL_PROBE_SCHEMA = {
       enum: ['block', 'inventory', 'blueprint', 'position', 'entity', 'item', 'status'],
     },
     at: VEC3_SCHEMA,
-    is: { type: 'string', description: 'block 的精确方块 id。' },
+    is: { type: 'string', description: 'block 只收物理方块 id；mc_map 登记用 judgment。' },
     item: { type: 'string', description: 'inventory 查当前背包；item 查区域内当前掉落物。精确物品 id；两者都不能证明曾经领取奖励。' },
     type: { type: 'string', description: 'entity 的精确实体 id。' },
     count: COMPARE_SCHEMA,
@@ -248,6 +248,26 @@ function parseRegion(body: Record<string, unknown>, path: string, cellCap: numbe
   }
   if (errors.length || !dimension) return { error: errors.join('; ') };
   return { min, max, dimension };
+}
+
+/** Reject a known type mismatch on admission only. An incomplete registry
+ * cannot exclude a modded block. Stored plans must remain readable/editable. */
+export function goalBlockTypeIssue(plan:GoalPlan, registry?:{
+  blocksByName?: object; itemsByName?: object; entitiesByName?: object;
+}):string|undefined {
+  const blocks=registry?.blocksByName;
+  if (!blocks || !Object.hasOwn(blocks,'air') || !Object.hasOwn(blocks,'stone')) return;
+  for (const [index,step] of plan.steps.entries()) {
+    for (const probe of step.verify??[]) {
+      if (probe.source!=='block' || Object.hasOwn(blocks,probe.is)) continue;
+      const id=probe.is;
+      const kind=registry?.entitiesByName && Object.hasOwn(registry.entitiesByName,id) ? '实体'
+        : registry?.itemsByName && Object.hasOwn(registry.itemsByName,id) ? '物品' : undefined;
+      if (kind) return '第 '+(index+1)+' 步的 '+id+' 是当前注册表的'+kind+'，不能用作方块核验。'
+        +(id==='marker' ? 'mc_map 登记地标用 judgment 引用写入回执，证明到访另用 position。'
+          : '请按实际条件用 inventory、entity 或物理方块 id。');
+    }
+  }
 }
 
 function parseProbe(value: unknown, path: string): GoalProbe | { error: string } {

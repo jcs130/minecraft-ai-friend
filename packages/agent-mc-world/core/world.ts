@@ -218,7 +218,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { coordinateGoalPlan, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { coordinateGoalPlan, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -236,7 +236,7 @@ import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
   buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
-  CombatSummaryCadence, TravelSummaryCadence, StationarySurvey, densePageHint, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
+  CombatSummaryCadence, TravelSummaryCadence, StationarySurvey, terrainFan, completeTerrainFan, densePageHint, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
@@ -5365,7 +5365,13 @@ export class MinecraftWorld implements World {
           return {
             text: resolved.error,
             failed: true,
-            ...(resolved.rejection ? { data: { chatRoutingRejection: resolved.rejection }, meta: { chatRoutingRejection: resolved.rejection } } : {}),
+            ...(resolved.rejection ? {
+              // Implicit replies bypass the proactive rate window. Preserve
+              // that route but still classify a missing binding before send.
+              feedback: { outcomeKind:'fail_precondition' as const, code:'chat.'+resolved.rejection.reason },
+              data: { status:'not_dispatched', sent:false, code:'chat.'+resolved.rejection.reason, chatRoutingRejection:resolved.rejection },
+              meta: { chatRoutingRejection:resolved.rejection },
+            } : {}),
           };
         }
         const chat = playerChatLine(resolved.args);
@@ -5597,7 +5603,11 @@ export class MinecraftWorld implements World {
         ctx.signal?.throwIfAborted();
         const plainSummary = (args.mode ?? 'summary') === 'summary' && (args.detail ?? 'summary') === 'summary'
           && Object.keys(args).every(k => k === 'mode' || k === 'detail');
-        if (!plainSummary) { this.combatSummaryCadence.reset(); this.travelSummaryCadence.reset(); }
+        const fan = terrainFan(args);
+        if (!plainSummary) {
+          if (!fan) this.combatSummaryCadence.reset();
+          this.travelSummaryCadence.reset();
+        }
         let rotateSummary = false, progressing = false;
         const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>): ToolOutcome => {
           if ((rotateSummary || progressing) && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
@@ -5792,11 +5802,14 @@ export class MinecraftWorld implements World {
               });
             }
           }
+          const fanRisk = fan && this.combat?.active && !wet && completeTerrainFan(data) ? hazardTouch(bot) : null;
+          const standardScan = plainSummary && parsed.mode === 'summary' && historyEntry;
           rotateSummary = this.combatSummaryCadence.record(nowMs, bot.health, Boolean(
-            plainSummary && parsed.mode === 'summary' && this.combat?.active && !this.reflexes?.environmentOwnerKind
-            && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
+            (standardScan || (fanRisk && !fanRisk.touching && !fanRisk.onFire && !fanRisk.submerged))
+            && this.combat?.active && !this.reflexes?.environmentOwnerKind
+            && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
-          ), observationQueue?.hold ? observationQueue.waiting?.[0]?.id : undefined);
+          ), observationQueue?.hold ? observationQueue.waiting?.[0]?.id : undefined, fan);
           progressing = this.travelSummaryCadence.record(nowMs,bot.health,
             plainSummary && parsed.mode === 'summary' && currentTask?.skill === 'goto' && currentTask.travel
             && !this.combat?.active && !this.reflexes?.environmentOwnerKind && !observationQueue?.hold
@@ -8146,8 +8159,12 @@ export class MinecraftWorld implements World {
   // object that was addressed so a subsequent bare slot drop can't erase it.
   private readonly rejectedGoalBlocks = new WeakSet<MinecraftGoal>();
 
-  private parseGoalRequest(args: Record<string, unknown>, table: GoalTable) {
+  private parseGoalRequest(args: Record<string, unknown>, table: GoalTable): ReturnType<typeof parseGoal> {
     const op = parseGoal(args, table);
+    if (!('error' in op) && (op.kind==='add' || op.kind==='revise')) {
+      const issue=goalBlockTypeIssue(op.plan,this.bridge?.bot?.registry);
+      if (issue) return {error:issue};
+    }
     // Keep capacity authoritative, including malformed adds. A valid proposal
     // can still point to its existing slot without running any goal mutation.
     if ('error' in op && op.code === 'GOAL_BOARD_FULL') {

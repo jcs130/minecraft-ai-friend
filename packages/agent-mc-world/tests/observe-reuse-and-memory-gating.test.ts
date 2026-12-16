@@ -17,7 +17,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-import {CombatSummaryCadence, TravelSummaryCadence} from '../core/observe-reuse.ts';
+import {CombatSummaryCadence, TravelSummaryCadence, terrainFan, completeTerrainFan} from '../core/observe-reuse.ts';
 
 it('rotates only rapid combat summaries, with immediate damage, hazard and time resets',()=>{
   const c=new CombatSummaryCadence();
@@ -46,6 +46,61 @@ it('keeps changed summaries and explicit reads available when combat shifts the 
   expect((await sample(8)).data.summaryPoll).toBeUndefined();
   (world as any).combat=undefined;
   for(let i=9;i<14;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
+});
+
+it('paces interleaved broad terrain scans only after bringing back each real reading',async()=>{
+  const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  (world as any).combat={active:true};
+  r.bot.health=20;
+  let x=0;
+  const sample=async(args:Record<string,unknown>)=>{
+    r.bot.entity.position=new Vec3(++x*3,64,0);
+    return await tool.handler({mode:'summary',...args},{role:'main',log:r.host.log}) as any;
+  };
+  const fan={mode:'rays',rays:[[0,0,12],[0,90,12],[-90,0,12],[90,0,12]]};
+  for(const args of [fan,{},fan])expect((await sample(args)).data.summaryPoll).toBeUndefined();
+  const fresh=await sample(fan);
+  expect(fresh.data).toMatchObject({summaryPoll:'active_combat',mode:'rays',changed:true,query_anchor:[12,64,0],
+    summary:{checked:4,entityHits:0,unknownRays:0}});
+  expect(fresh.data.readout).toEqual(fresh.meta.observation);
+  expect(JSON.parse(fresh.text)).toMatchObject({note:expect.stringContaining('自动战斗'),summary:{checked:4}});
+  const aimed={mode:'rays',rays:[[0,0,10]]};
+  for(const args of [fan,fan,{},aimed,fan,{},fan,{...fan,detail:'full'},fan]) {
+    expect((await sample(args)).data.summaryPoll).toBeUndefined();
+  }
+});
+
+it('does not retain a previous fan across a pause or a completed window',()=>{
+  const c=new CombatSummaryCadence();
+  const read=(at:number,fan?:string)=>c.record(at,20,true,undefined,fan);
+  expect(read(0,'a')).toBe(false);
+  for(const t of [6900,7000,7100])expect(read(t)).toBe(false);
+  expect(read(7200,'a')).toBe(false);
+  for(const t of [7300,7400])expect(read(t)).toBe(false);
+  expect(read(7500,'a')).toBe(true);
+  for(const t of [7600,7700,7800])expect(read(t)).toBe(false);
+  expect(read(7900,'a')).toBe(false);
+});
+
+it('excludes targeted, unread, unsafe and changed fan scans from rotation',()=>{
+  const c=new CombatSummaryCadence();
+  const fan={mode:'rays',rays:[[0,0,24],[90,0,24],[-90,0,24]]};
+  const pattern=terrainFan(fan);
+  expect(pattern).toBeTruthy();
+  for(const args of [{...fan,cursor:'page'},{...fan,detail:'full'},{...fan,rays:[[0,0,4],[5,0,4],[0,90,4]]}])expect(terrainFan(args)).toBeUndefined();
+  const clear={first:'clear'}, data={kind:'rays',complete:true,status:'complete',unreadEntityIds:[],rays:[clear,clear,clear]};
+  expect(completeTerrainFan(data)).toBe(true);
+  for(const patch of [{complete:false},{status:'partial'},{unreadEntityIds:[3]},
+    {rays:[clear,{first:'entity'},clear]},{rays:[clear,{...clear,entity:{}},clear]},{rays:[clear,{first:'unknown'},clear]}])
+    expect(completeTerrainFan({...data,...patch})).toBe(false);
+  for(let i=0;i<3;i++)expect(c.record(500*i,20,true,3)).toBe(false);
+  expect(c.record(1500,20,true,3,pattern)).toBe(false);
+  expect(c.record(2000,20,true,3,pattern)).toBe(false);
+  expect(c.record(2500,20,true,3)).toBe(false);
+  expect(c.record(3000,20,true,3,'other')).toBe(false);
+  expect(c.record(3500,20,true,3,'other')).toBe(false);
+  expect(c.record(4000,20,true,3)).toBe(false);
+  expect(c.record(4500,17,true,3,'other')).toBe(false);
 });
 
 function fixture() {

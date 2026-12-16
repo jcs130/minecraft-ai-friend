@@ -12,6 +12,27 @@ const setup = () => {
 };
 afterEach(() => { for(const r of rigs.splice(0)) r.close(); vi.useRealTimers(); });
 
+it('refuses entity and item names as physical goal blocks without modifying an existing goal', async()=>{
+  const r=setup(), w=r.world as any;
+  const cmd=w.tools().find((t:any)=>t.name==='mc_goal')!;
+  const call=(args:unknown)=>cmd.handler(args,{role:'main',log:r.host.log});
+  const check=(is:string)=>({text:'记录勘查地点',plan:[{do:'核对目标格',verify:{source:'block',at:[1,64,2],is}}]});
+  for(const is of ['marker','minecraft:marker','bread']) {
+    const out=await call({add:check(is)});
+    expect(out).toMatchObject({failed:true,feedback:{outcomeKind:'fail_schema'}});
+    if (is.includes('marker')) expect(out.text).toMatch(/mc_map.*judgment.*position/u);
+  }
+  expect(w.goalTable().list).toHaveLength(0);
+  await call({add:check('chest')});
+  expect(await call({revise:{slot:1,expectedRevision:1,...check('marker')}})).toMatchObject({failed:true});
+  expect(w.goalTable().list).toMatchObject([{revision:1,plan:{steps:[{verify:[{is:'chest'}]}]}}]);
+  const {goalBlockTypeIssue}=await import('../core/goal-plan.ts');
+  const custom={...w.goalTable().list[0].plan,steps:[{verify:[{source:'block',is:'example:marker'}]}]};
+  expect(goalBlockTypeIssue(custom,r.bot.registry)).toBeUndefined();
+  const incomplete={blocksByName:{},entitiesByName:{'example:marker':{}}};
+  expect(goalBlockTypeIssue(custom,incomplete)).toBeUndefined();
+});
+
 it('keeps one slot per exclusive server identity across aliases, with independent subgoals', () => {
   const w = setup().world as any;
   w.extensionGoalIdentity = (g:any) => /订单|交付/.test(g.text) ? 'order:9' : undefined;
