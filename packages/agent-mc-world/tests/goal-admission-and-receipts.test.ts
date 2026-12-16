@@ -116,6 +116,8 @@ it('retains a complete object and judgment example when hiding goal step fields'
   const {GOAL_PLAN_OUTLINE:guide}=await import('../src/client/index.ts');
   const {parseGoal}=await import('../core/goal-board.ts');
   expect(guide).toContain('仅判断步');
+  expect(guide).toContain('暂缓用 pause:slot');
+  expect(guide).toContain('永久撤销才用 drop:');
   expect(guide).toContain('自动核验');
   expect(guide).toContain('reason 写在 revise 内');
   const [stock,handOff]=guide.slice(guide.indexOf('{"add"')).split('。')[0]!.split(' 或 ').map(x=>parseGoal(JSON.parse(x)));
