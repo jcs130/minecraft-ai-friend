@@ -98,3 +98,20 @@ it('returns a validated top-level exploration example without scheduling it or s
   await f.call({steps:[{skill:'explore'},{skill:'observe'}]});
   expect(f.native).toHaveBeenCalledOnce();
 });
+
+it('explains valid directions in the correct envelope and never strips queue intent or echoes objectives',async()=>{
+  const f=setup(), geometry={direction:'east',distance:32};
+  for(const args of [geometry,{steps:[{skill:'goto',...geometry}]},{steps:[{skill:'explore',explore:{...geometry,goal:'private'}}]}]){
+    const res=await f.call(args) as any;
+    expect(res).toMatchObject({failed:true,data:{status:'invalid_arguments',reason:'arguments.explore',
+      executed:false,minimal_legal_example:{explore:geometry}}});
+    expect(JSON.stringify(res)).not.toContain('private');
+  }
+  for (const args of [{explore:geometry,queue:'now'},{explore:{distance:null}},{explore:{constructor:'private'}}]){
+    const res=await f.call(args) as any;
+    expect(res).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false}});
+    expect(res.data.minimal_legal_example).toBeUndefined();
+  }
+  expect(f.native).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+});

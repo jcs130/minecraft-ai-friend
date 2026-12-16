@@ -3283,6 +3283,9 @@ export class Executor {
     const bot = this.opts.getBot();
     if (!bot?.entity) return null;
     const target = findEntity(bot, first.target, 32, candidate => canSeeEntity(bot, candidate));
+    if (!target && /^(?:nearest[_-]?(?:hostile|enemy|mob)|@e|@p)$/i.test(first.target)) {
+      return 'target 是可见实体的实际类型或玩家名，不解析选择器。用现场精确英文类型，可另传 entityId；未执行，保留当前任务。';
+    }
     return target ? null : `附近 32 格内没看见${zhEntity(first.target)}；即时攻击没有可执行目标，本次不打断当前任务或撤销待办。目标出现后再按现场决定`;
   }
 

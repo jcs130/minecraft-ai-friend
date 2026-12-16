@@ -2278,7 +2278,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   {
     name: 'attack',
     doc: `{"skill":"attack","target":"对手的玩家名","entityId":42,"mode":"melee","weapon":"unarmed","times":3} 约定空手切磋：每击确认主手为空，最多挥三下就收手。对玩家选 auto/melee 且省略 weapon 时按当前主手顺手执行（主手已拿武器就继续用该武器，空手或拿着杂物则保持空手、不会偷拔剑）；约好空手或指定剑可明确写 weapon:"unarmed" 或武器 ID。times 统计挥击/发射，命中和胜负另看回执。
-{"skill":"attack","target":"zombie"}             攻击最近的该目标。mode 不写/auto = 8 格切可用远程、5.5 格切回近战，两者都不可用时明确受阻，不降级为空手。
+{"skill":"attack","target":"zombie"}             只按可见实体的英文类型或名字匹配最近的同类，不解析选择器。mode 不写/auto = 8 格切可用远程、5.5 格切回近战，两者都不可用时明确受阻，不降级为空手。
 {"skill":"attack","target":"zombie","entityId":42} 精确指定现场观察到的这一只；target 是英文类型或玩家名，编号另填 entityId，不把 "42" 写成 target。
                                                  ID 只在当前连接有效；失效、类型不符或被遮挡时不改打附近同类，重新观察。
 {"skill":"attack","target":"skeleton","entityId":42,"mode":"ranged","weapon":"crossbow"}  指定弩，可用已装填箭的弩，或用普通箭、光灵箭、药箭装填。

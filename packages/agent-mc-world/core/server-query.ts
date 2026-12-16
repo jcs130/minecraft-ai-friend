@@ -13,7 +13,9 @@ export type ServerQueryDefinition = {
   /** Reverse lookup for typed read commands. A pack may declare a final
    * formatting flag optional on input. Only command() can produce the wire
    * form. Set false on discovery aliases to avoid competing for one command. */
-  commandRoute?: false | { optionalFormatFlag: string };
+  commandRoute?: false | { optionalFormatFlag: string;
+    /** Exact, argument-free, read-only spellings mapped to command([]). Never transmitted. */
+    fixedReadAliases?: readonly string[] };
   /** Opt-in bounded multi-message replies. Partial rows never settle a query. */
   maxReplyParts?: number;
   /** Optional deterministic view of a successful reply. Receives a detached
@@ -44,13 +46,39 @@ export function exactServerRead(command: string, definitions: readonly ServerQue
       const args = words.slice(end - n, end);
       try {
         const wire = def.command(Object.freeze([...args]));
-        if (!wire || (wire !== command && !(flag && !explicit && wire === command + suffix))) continue;
+        if (!wire) continue;
+        if (wire !== command && !(flag && !explicit && wire === command + suffix)) {
+          // An alias cannot drop an argument, confirmation, preview or safety flag.
+          if (n || minItems || maxItems || !def.commandRoute?.fixedReadAliases?.some(alias =>
+            typeof alias === 'string' && /^\/[a-z0-9:_-]+(?: [a-z0-9_]+)+$/.test(alias)
+              && alias + (explicit ? suffix : '') === command)) continue;
+        }
       } catch { continue; }
       if (match) return null;
       match = { query: def.id, arguments: args };
     }
   }
   return match;
+}
+
+/** An offline index, never a server completion or permission grant. Use only
+ * canonical zero-argument commands at token boundaries. Do not echo prefixes. */
+export function matchingReadIds(prefix: string, definitions: readonly ServerQueryDefinition[]): string[] {
+  if (!/^\/[a-z0-9:_-]+(?: [a-z0-9_-]+)* ?$/.test(prefix) || prefix.length > 128) return [];
+  const key = prefix.trimEnd();
+  const safe = (id:string) => /^[a-zA-Z0-9._-]{1,80}$/.test(id);
+  const exact = exactServerRead(key, definitions);
+  if (exact && safe(exact.query)) return [exact.query];
+  const ids = new Set<string>();
+  for (const def of definitions) {
+    if (def.commandRoute === false || def.argumentsSchema?.minItems || !safe(def.id)) continue;
+    try {
+      const wire = def.command([]);
+      if (wire?.startsWith(key + ' ') && exactServerRead(wire, definitions)?.query === def.id) ids.add(def.id);
+      if (ids.size >= 5) break;
+    } catch { /* a pack without a no-argument form cannot supply a hint */ }
+  }
+  return [...ids];
 }
 
 /** Keep mounted tools and offline discovery on the configured protocol's same facts. */
@@ -98,7 +126,7 @@ function queryArgumentFailure(message: string, definition: ServerQueryDefinition
   const queryDefinition = queryContract(definition);
   const next_safe_read = { tool: 'mc_query', arguments: {} };
   return { text: message + '\n' + JSON.stringify({ queryDefinition, next_safe_read }), failed: true,
-    data: { goal_completed: false, queryDefinition, next_safe_read } };
+    data: { status:'invalid_arguments',code:'query_arguments',sent:false,goal_completed: false, queryDefinition, next_safe_read } };
 }
 
 export type ServerQueryContext = {
@@ -311,7 +339,7 @@ function queryInputFailure(message: string, definitions: readonly ServerQueryDef
     rule: 'Choose one form. arguments is optional and query-specific. requestId is returned by a sent query; never invent it or combine it with query. Only registered queries are supported. For the suggested read, use next_safe_read directly.',
   };
   return { text: message + '\n' + JSON.stringify({ recovery, next_safe_read }), failed: true,
-    data: { goal_completed: false, recovery, next_safe_read } };
+    data: { status:'invalid_arguments',code:'query_input',sent:false,goal_completed: false, recovery, next_safe_read } };
 }
 const scopeKey = (context: Pick<ServerQueryContext, 'generation' | 'username'>) => JSON.stringify([context.generation, context.username]);
 

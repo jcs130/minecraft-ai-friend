@@ -30,6 +30,7 @@ export function playerCommandTool(options: {
   /** Standalone Minecraft world has already applied the active profile on bot.chat. */
   policyInstalled?: boolean;
   commandAdmission?(command:string):string|null;
+  suggestReads?(command: string): string[];
   routeRead?(command: string, signal?: AbortSignal): Promise<ToolOutcome> | null;
 }): ToolDef {
   return {
@@ -65,7 +66,14 @@ export function playerCommandTool(options: {
             .filter((item): item is string => typeof item === 'string').slice(0, 32) : [];
           return { text: JSON.stringify({ command, suggestions, source: 'server-completion', executes: false }) };
         } catch {
-          return fail('当前服务器未返回命令补全。可以查看该服的资料；补全超时不代表指令不存在。');
+          if (options.currentBot() !== bot || bot._client.state !== 'play' || ctx?.signal?.aborted) {
+            return fail('查询期间连接或请求已变更。');
+          }
+          const reads = AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase()) ? [] : options.suggestReads?.(command) ?? [];
+          const hint = reads.length ? '本服只读目录 mc_query 的 query 可核对 ' + reads.join('、') + '，未执行。'
+            : '补全超时不代表指令不存在，查本服资料，勿重复请求。';
+          return { ...fail('当前服务器未返回命令补全。' + hint), data:{status:'unconfirmed',code:'completion_unconfirmed',
+            executed:false, ...(reads.length ? {source:'registered-read-index',queryIds:reads} : {})} };
         } finally {
           inFlight.delete(bot);
         }
