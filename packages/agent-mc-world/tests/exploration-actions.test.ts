@@ -117,8 +117,10 @@ it('returns a validated top-level exploration example without scheduling it or s
   }
   expect(f.native).not.toHaveBeenCalled();
   expect(f.request).not.toHaveBeenCalled();
-  await f.call({steps:[{skill:'explore'},{skill:'observe'}]});
-  expect(f.native).toHaveBeenCalledOnce();
+  const mixed=await f.call({steps:[{skill:'explore'},{skill:'observe'}]}) as any;
+  expect(mixed).toMatchObject({failed:true,data:{reason:'arguments.explore',executed:false,errors:[{path:'/steps/0/skill'}]}});
+  expect(mixed.data.minimal_legal_example).toBeUndefined();
+  expect(f.native).not.toHaveBeenCalled();
 });
 
 it('explains valid directions in the correct envelope and never strips queue intent or echoes objectives',async()=>{
@@ -155,4 +157,25 @@ it('diagnoses incompatible queued explore syntax without stripping caller priori
   const ordinary={steps:[{skill:'goto',at:[31,12]}],queue:'afterCheckpoint'};
   await f.call(ordinary);
   expect(f.native.mock.calls[0]?.[0]).toEqual(ordinary);
+});
+
+it('locates a misplaced exploration in a compound route without suggesting a replacement batch',async()=>{
+  const f=setup();
+  for (const middle of [{skill:'explore',direction:'east',distance:16,goal:'private'},
+                         {skill:'explore',explore:{at:[12,30]}},
+                         {skill:'goto',direction:'north',distance:12}]){
+    const args={steps:[{skill:'look',at:[1,63,2]},middle,{skill:'observe',needs:[2]}],queue:'afterCheckpoint'};
+    const before=JSON.stringify(args);
+    const result=await f.call(args) as any;
+    expect(result).toMatchObject({failed:true,data:{reason:'arguments.explore',executed:false,errors:[{path:'/steps/1/skill'}]}});
+    expect(result.text).toMatch(/顶层 explore.*queue.*goto/);
+    expect(result.data.minimal_legal_example).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(JSON.stringify(args)).toBe(before);
+  }
+  expect(f.native).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+  const valid={steps:[{skill:'goto',at:[3,5]},{skill:'look',at:[2,3,4]}]};
+  await f.call(valid);
+  expect(f.native.mock.calls[0]?.[0]).toEqual(valid);
 });

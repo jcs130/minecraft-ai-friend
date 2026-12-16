@@ -1395,7 +1395,10 @@ function parseOrganize(c: Record<string, unknown>, at: string, marks?: MarkLooku
   return { step: out };
 }
 
-const TAKE_ITEM_ALL_CONFLICT = '保留 item 和原容器位置，删除 all；定量取物要写 count（1–64），已有数量沿用。整箱取会转移其他物品。';
+const TAKE_MAX = 1728;
+const TAKE_ITEM_ALL_CONFLICT = `保留 item 和原容器位置，删除 all；定量取物要写 count（1–${TAKE_MAX}），已有数量沿用。整箱取会转移其他物品。`;
+const TAKE_SOURCE_CONFLICT = 'take 的 from:open 不能与 at 或 all:true 一起用。定量取物保留 item+count，指定容器用 at，已开窗口用 from:"open"，核实来源后只选一个。';
+const TAKE_MODE_MISSING = 'take 点名容器后还要说明操作:定量取物写 item+count;仅明确整箱才写 all:true';
 
 /** `take` 的两种操作必须显式区分：定量取物，或取指定容器的可取物。 */
 function parseTake(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
@@ -1411,7 +1414,7 @@ function parseTake(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
   const all = c.all === true;
   if (item && all) return { error: `${at} /all ${TAKE_ITEM_ALL_CONFLICT}` };
   if (fromOpen && (takeAt || all)) {
-    return { error: `${at} take 的 from:open 不能与 at 或 all:true 一起用` };
+    return { error: `${at} ${TAKE_SOURCE_CONFLICT}` };
   }
   if (c.all !== undefined && c.all !== true) {
     return { error: `${at} take 的 all 只认 true;取指定容器的可取物写 all:true` };
@@ -1424,15 +1427,17 @@ function parseTake(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
     return { step: { skill: 'take', at: takeAt, all: true } };
   }
   if (!item) {
+    if (fromOpen || c.count != null || c.pick != null)
+      return { error: `${at} /item take 定量取物需要 item+count。按容器记录确认物品，保留原数量和来源，不可用 all 替代。` };
     return { error: takeAt
-      ? `${at} take 点名容器后还要说明操作:定量取物写 item+count;取当前可取物写 all:true`
+      ? `${at} ${TAKE_MODE_MISSING}`
       : `${at} take 要 item+count(定量取物),或 at+all:true(取指定容器的可取物)` };
   }
   if (c.count === undefined || c.count === null) {
-    return { error: `${at} take 定量取物必须写 count(1-1728),不再默认成 1` };
+    return { error: `${at} take 定量取物必须写 count(1-${TAKE_MAX}),不再默认成 1。保留原物品和来源` };
   }
-  const count = intIn(c.count, 1, 1728, 1);
-  if (count === null) return { error: `${at} take 的 count 要在 1-1728 之间` };
+  const count = intIn(c.count, 1, TAKE_MAX, 1);
+  if (count === null) return { error: `${at} take 的 count 要在 1-${TAKE_MAX} 之间` };
   const pick = str(c.pick);
   return {
     step: {
@@ -2417,7 +2422,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     parse: parseTake,
     fields: [
       { key: 'item', kind: 'string', hint: '物品英文 id', doc: '定量取物时与 count 一起写' },
-      { key: 'count', kind: 'opaque', schema: { type: 'integer', minimum: 1, maximum: 1728 }, doc: '定量取物必须显式写(1-1728,支持跨多组自动连取);不默认数量' },
+      { key: 'count', kind: 'opaque', schema: { type: 'integer', minimum: 1, maximum: TAKE_MAX }, doc: `定量取物必须显式写(1-${TAKE_MAX},支持跨多组自动连取);不默认数量` },
       { key: 'at', kind: 'anchor', error: `take 的 at 要 [x,y,z](${RELATIVE_HINT})`, doc: '点名哪一格容器' },
       { key: 'from', kind: 'enum', values: ['open'], error: 'from 只认 open', doc: '从当前打开的容器窗口取;不写 = 找附近箱子' },
       { key: 'all', kind: 'flag', doc: '整箱取。只想取一种物品用 item+count 并省略 all；炉子有原料时保留原料和燃料' },
@@ -2509,7 +2514,7 @@ const SKILL_DOC_TAIL = `坐标写成 [x,y,z];at 是一个坐标,anchors 是一�
 until 名单认带井号的 ${UNTIL_CATEGORY_DOC}。
 **写一个真实物品 id 就只认它自己**:obsidian 不会拿哭泣的黑曜石顶,torch 不是灵魂火把,
 chest 不是末影箱,dirt 不是土径 —— 要"随便哪种木板"就写裸类别名 planks。
-take 的 count 为 1-1728(支持跨多组一次取足),其余技能 count 一律 1-64;distance:flee 1-128,find 1-1024(不给 direction 时站着扫,最远 ${FIND_STATIC_MAX})。
+take 的 count 为 1-${TAKE_MAX}(支持跨多组一次取足),其余技能 count 一律 1-64;distance:flee 1-128,find 1-1024(不给 direction 时站着扫,最远 ${FIND_STATIC_MAX})。
 "needs" 声明这一步依赖哪些更早的步(序号 1 起);"needs":[] = 独立步。缺省见字段说明。
 容器窗口在每单结束时关闭；from/into:"open" 的搬运和开窗步骤须在同一次 mc_do.steps 中，不能跨单沿用窗口。
 每一步都会核验:判据由执行器按 (skill, 参数) 推,达成与落空都写进回执
@@ -2755,7 +2760,8 @@ function skillGenerationContracts(skills: readonly SkillSpec[]): Record<string, 
     } else if (spec.name === 'control') {
       variants = [{ ...variant(Object.keys(fields), []), anyOf: ['keys', 'yawDeg', 'pitchDeg'].map(key => ({ required: [key] })) }];
     } else if (spec.name === 'take') {
-      variants = [variant(['item', 'count', 'at', 'from', 'pick'], ['item', 'count']),
+      variants = [variant(['item', 'count', 'at', 'pick'], ['item', 'count']),
+        variant(['item', 'count', 'from', 'pick'], ['item', 'count', 'from']),
         variant(['at', 'all'], ['at', 'all'], { all: { type: 'boolean', const: true } })];
     } else if (spec.name === 'observe') {
       variants = [variant(['mode','format','bounds'], ['mode'], { mode: { const: 'voxels' } }),
@@ -3027,9 +3033,13 @@ export function parseSteps(
         // A missing field is certain only if every legal form needs it. For
         // example, leave the choice between craft.item and craft.grid to the caller.
         const variants = skillGenerationContracts([spec])[spec.name];
+        // Quantity, an open window or a selector is never a request to empty
+        // a container. Surface missing fields together with a source conflict.
+        const relevant = spec.name === 'take' && item.all == null && (item.from === 'open' || item.count != null || item.pick != null)
+          ? variants.filter(form => (form.required as string[]).includes('item')) : variants;
         for (const field of spec.fields) {
           if (item[field.key] != null || path === `/steps/${i}/${field.key}`) continue;
-          if (!variants.every(form => (form.required as string[]).includes(field.key))) continue;
+          if (!relevant.length || !relevant.every(form => (form.required as string[]).includes(field.key))) continue;
           errors.push(`第 ${i + 1} 步 /${field.key} 是 ${spec.name} 的必填字段`);
           if (errors.length === MAX_STEP_ERRORS) break;
         }
@@ -3062,11 +3072,15 @@ function locateStepProblem(value: unknown, error: string) {
   // step itself conflicts; neither branch is a safe automatic repair.
   const useConflict = spec?.name === 'use' && error.endsWith(USE_TARGET_CONFLICT);
   const missingType = spec?.name === 'use' && error.endsWith(USE_MISSING_TYPE);
-  const field = useConflict ? undefined : missingType ? 'target' : filterConflict ? 'all' : /^第 \d+ 步 \/([\w]+) /.exec(error)?.[1] ?? spec?.fields.find(f => error.includes(f.key))?.key
+  const takeChoice = spec?.name === 'take' && (error.endsWith(TAKE_SOURCE_CONFLICT) || error.endsWith(TAKE_MODE_MISSING));
+  const field = useConflict || takeChoice ? undefined : missingType ? 'target' : filterConflict ? 'all' : /^第 \d+ 步 \/([\w]+) /.exec(error)?.[1] ?? spec?.fields.find(f => error.includes(f.key))?.key
     ?? (item && !spec ? 'skill' : undefined);
   const path = field ? `${base}/${field}` : base;
   const declaration = spec?.fields.find(f => f.key === field);
-  const expected = useConflict ? 'at OR target [+entityId]' : filterConflict ? {absent:true} : declaration ? fieldSchema(declaration) : hint;
+  const expected = useConflict ? 'at OR target [+entityId]' : takeChoice
+    ? (item.count != null || item.pick != null
+      ? 'item + count with at OR from:"open"' : 'item + count [at OR from:"open"] OR at + all:true')
+    : filterConflict ? {absent:true} : declaration ? fieldSchema(declaration) : hint;
   return { item, spec, path, hint, filterConflict, useConflict, missingType, problem: {
     path, expected, problem: error,
     actual: field ? item?.[field] ?? null : index >= 0 ? item : value ?? null,
@@ -3096,6 +3110,9 @@ export function describeSkillInputCorrection(raw: unknown, error: string, additi
       const {all: _all, ...targeted} = item;
       chosen = Number.isInteger(targeted.count) ? targeted : null;
     }
+    // A registry example must not replace an inventory selector, source
+    // or quantity. Leave the explicit alternatives in the help contract.
+    if (spec?.name === 'take' && !filterConflict) chosen = null;
     // A face specification addresses a support block. Converting it to
     // a destination cell would move the build and may remove a constraint.
     const ambiguousAnchor = spec?.name === 'build' && path.endsWith('/anchors')
