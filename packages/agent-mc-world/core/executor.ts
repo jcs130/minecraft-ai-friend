@@ -223,6 +223,7 @@ import {
 import { spatialObservationText } from './spatial-observation.ts';
 import { stepDecision, type StepDecision } from './step-decision.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
+import { observedBlock } from './perception-sight.ts';
 import { skillExcavate, skillTunnel } from './skills-dig.ts';
 import { skillHarvest, REPLANT_SEEDS } from './skills-harvest.ts';
 import { reachCell, withMovementPosture } from './travel.ts';
@@ -3299,13 +3300,20 @@ export class Executor {
     return target ? null : `附近 32 格内没看见${zhEntity(first.target)}；即时攻击没有可执行目标，本次不打断当前任务或撤销待办。目标出现后再按现场决定`;
   }
 
-  /** 已观测到的窗口和访问失败，不再作为当前存物计划的可用目标。 */
-  private storageAlternativeNote(bot: Bot, wrong: Cell): string {
-    const visible = findContainers(bot, 32)
-      .filter((spot) => spot.x !== wrong.x || spot.y !== wrong.y || spot.z !== wrong.z)
-      .slice(0, 3);
-    if (visible.length) return `附近实际看见的容器: ${visible.map((spot) =>
-      `${zhName(spot.name)}(${spot.x},${spot.y},${spot.z})`).join('、')}；请先核验容量与访问权限，不要逐格猜坐标`;
+  /** Candidates identify visible containers only. Never open one or infer its contents. */
+  private storageAlternativeNote(bot: Bot, wrong: Cell, intent: 'take' | 'stow' = 'stow'): string {
+    const visible: string[] = [];
+    const range = intent === 'take' ? 6 : 32;
+    try {
+      for (const spot of findContainers(bot, range)) {
+        if (spot.d > range || (spot.x === wrong.x && spot.y === wrong.y && spot.z === wrong.z)
+          || !CONTAINER_FIND.includes(spot.name) || !observedBlock(bot, spot)) continue;
+        visible.push(`${zhName(spot.name)}(${spot.x},${spot.y},${spot.z})`);
+        if (visible.length === 3) break;
+      }
+    } catch { return '本次无法确认附近容器，稍后用 find target:"chest" 核对实际方块坐标'; }
+    if (visible.length) return `附近实际看见的容器: ${visible.join('、')}；请先核验${intent === 'take' ? '物品' : '容量'}与访问权限，不要逐格猜坐标`;
+    if (intent === 'take') return '先用 find target:"chest" 核对实际方块坐标，勿逐格猜';
     const known = knownChestNote(bot, this.chestBook());
     return known
       ? `32 格内没观察到容器；${known}。先去现场核验，不要逐格猜坐标`
@@ -3437,7 +3445,10 @@ export class Executor {
       if (!CONTAINER_FIND.includes(block.name) && !FURNACE_KINDS.has(block.name)
         && block.name !== 'brewing_stand') {
         this.chestBook()?.forget(dimensionOf(bot), target);
-        return { text: `目标格 (${target.x},${target.y},${target.z}) 当前是${zhName(block.name)}，不是可取物容器。先 find chest 核对实际方块坐标；本单不入队，原队列保留`,
+        const pos = bot.entity.position;
+        const feet = target.x === Math.floor(pos.x) && target.y === Math.floor(pos.y) && target.z === Math.floor(pos.z);
+        const cue = feet ? '这里是自己脚下的格子。query_anchor 是观察原点，不能据此认定箱位。' : '';
+        return { text: `目标格 (${target.x},${target.y},${target.z}) 当前是${zhName(block.name)}，不是可取物容器。${cue}${this.storageAlternativeNote(bot, target, 'take')}；本单不入队，原队列保留`,
           retryAfterMs: 8_000, step, proof: 'not-container' };
       }
       if (!step.item) continue;
