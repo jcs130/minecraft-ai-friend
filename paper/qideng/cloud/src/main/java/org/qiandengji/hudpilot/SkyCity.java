@@ -21,6 +21,9 @@ import org.bukkit.util.Vector;
 /** The only entry point for the Paper 26.3 port. Never adopt a fallback hub. */
 public final class SkyCity extends JavaPlugin implements Listener {
     static final NamespacedKey KEY = new NamespacedKey("qideng","sky");
+    private static final Set<Material> HAZARDOUS_FLOOR = Set.of(
+            Material.MAGMA_BLOCK, Material.CACTUS, Material.CAMPFIRE,
+            Material.SOUL_CAMPFIRE, Material.POINTED_DRIPSTONE);
     private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","court","dummy","glide","tea","commissions",
             "stargaze","forge","profile","status","talk","pack");
     final SkyPack pack=new SkyPack(this);
@@ -104,8 +107,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
         var below=feet.getRelative(0,-1,0);
         return at.getWorld().getWorldBorder().isInside(at) && feet.isEmpty()
             && feet.getRelative(0,1,0).isEmpty() && below.getType().isSolid()
-            && !Set.of(Material.MAGMA_BLOCK,Material.CACTUS,Material.CAMPFIRE,Material.SOUL_CAMPFIRE,
-                Material.POINTED_DRIPSTONE).contains(below.getType());
+            && !HAZARDOUS_FLOOR.contains(below.getType());
     }
 
     private boolean move(Player p,Location at) {
@@ -186,6 +188,14 @@ public final class SkyCity extends JavaPlugin implements Listener {
         });
     }
 
+    @EventHandler public void join(PlayerJoinEvent e) {
+        if (!ready || store == null) return;
+        UUID id = e.getPlayer().getUniqueId();
+        String name = e.getPlayer().getName();
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            if (isEnabled() && ready) store.loadOrCreate(id, name);
+        });
+    }
     @EventHandler public void quit(PlayerQuitEvent e) { returning.remove(e.getPlayer().getUniqueId()); }
     @EventHandler public void change(PlayerChangedWorldEvent e) {
         if (e.getFrom()==sky) returning.remove(e.getPlayer().getUniqueId());
@@ -254,6 +264,10 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if(Bukkit.isPrimaryThread() && ready && isEnabled() && p!=null && p.isOnline()
                 && p==Bukkit.getPlayer(p.getUniqueId()) && Session.ready(p)) agents.forgetService(p,key);
     }
+    public boolean hasTemporaryLoadout(Player p) {
+        return ready && gear != null && gear.hasActiveSession(p);
+    }
+
     public List<StageRole> visibleCast(Player p) {
         if(!Bukkit.isPrimaryThread() || !ready || !isEnabled() || p==null || !p.isOnline()
                 || p.getWorld()!=sky || p.isDead() || !Session.ready(p) || !p.hasPermission("qideng.travel")

@@ -33,12 +33,20 @@ final class SkyMenus implements Listener {
     private final SkyLandmarks sites;
     private final SkyGear gear;
     private final Map<UUID,UUID> dialogTokens=new HashMap<>();
+    static final NamespacedKey KEY_WEAPON_ID=new NamespacedKey("qideng","sky_weapon_id");
+    static final NamespacedKey KEY_ARMOR_ID=new NamespacedKey("qideng","sky_armor_id");
+    static final NamespacedKey KEY_RUNE_ID=new NamespacedKey("qideng","sky_rune_id");
+    private static final NamespacedKey KEY_WEAPON_LEGACY=new NamespacedKey("qideng","sky_weapon");
+    private static final NamespacedKey KEY_ARMOR_LEGACY=new NamespacedKey("qideng","sky_armor");
+    private static final NamespacedKey KEY_RUNE_LEGACY=new NamespacedKey("qideng","sky_rune");
+    private static final NamespacedKey KEY_UNLOCKED=new NamespacedKey("qideng","sky_unlocked");
     private static final NamespacedKey BLADE=new NamespacedKey("qideng","sky_edge_until");
+    private static final TooltipDisplay HIDE_ATTRS=TooltipDisplay.tooltipDisplay()
+            .addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS).build();
     private static final String[] BUFFS={"MINE","FISH","FEATHER","BLADE"};
     private static final String[] STARS={"星矿赐福","溪风赐福","轻羽赐福","锋芒赐福"};
     private static final String[] EFFECTS={"首次锻造时职业经验翻倍","茶馆分享多得 5 羁绊","完成跃空委托增加 1 点草木经验","擂台攻击与法强 +3"};
     private static final Material[] ICONS={Material.DIAMOND_PICKAXE,Material.FISHING_ROD,Material.FEATHER,Material.IRON_SWORD};
-    private static final String[] TYPES={"weapon","armor","rune"};
 
     record ArenaStats(
             ContentRegistry.WeaponSpec weapon,
@@ -49,8 +57,7 @@ final class SkyMenus implements Listener {
             int sp,
             int arm,
             int critPct,
-            int spdPct,
-            boolean bladeActive
+            int spdPct
     ) {
         int primaryOffense() {
             return "STAFF".equals(weapon.archetype()) ? sp : atk;
@@ -125,9 +132,9 @@ final class SkyMenus implements Listener {
         if(!Session.ready(p) || p.getWorld()!=sky || p.isDead() || plugin.returning(p)) return;
         var profile=db.loadOrCreate(p.getUniqueId(),p.getName());
         switch(action) {
-            case "commissions" -> board(p);
+            case "commissions" -> board(p,profile);
             case "forge" -> forge(p,profile);
-            case "forge_dialog" -> openForgeDialog(p);
+            case "forge_dialog" -> openForgeDialog(p,profile);
             case "arena" -> court.open(p);
             case "court" -> court.openDialog(p);
             case "dummy" -> court.startDummy(p,false);
@@ -150,14 +157,14 @@ final class SkyMenus implements Listener {
         page.add(11,Material.LANTERN,"南引桥 · 林汐","接引与岛上指引",()->sites.warp(p,"npc_linxi"));
         page.add(12,Material.ANVIL,"巴顿工坊","擂台专用装备与符文",()->sites.warp(p,"npc_barton"));
         page.add(13,Material.HONEY_BOTTLE,"苏璃茶馆","与纱织分享茶点",()->sites.warp(p,"npc_suli"));
-        page.add(14,Material.WRITABLE_BOOK,"米娅公会",hasClaim?"★ 有可领取委托报酬！（每日三选二）":"每日三选二委托",()->sites.warp(p,"npc_mia"));
+        page.add(14,Material.WRITABLE_BOOK,"米娅 · 星泉委托所",hasClaim?"★ 有可领取委托报酬！（每日三选二）":"每日三选二委托",()->sites.warp(p,"npc_mia"));
         page.add(15,Material.SHIELD,"东斗技场 · 艾伦","挑战四守卫",()->sites.warp(p,"npc_allen"));
         page.add(16,Material.NETHER_STAR,"西南观瀑亭","观星祈愿",()->sites.warp(p,"stargaze_altar"));
         page.add(20,Material.BOOK,"薇拉档案馆","查看伙伴与职业进度",()->sites.warp(p,"npc_vera"));
         page.add(21,Material.AMETHYST_SHARD,"西北星环圣塔","外景可游览，塔内试炼尚未开放",()->sites.warp(p,"nw_spire_seal"));
         page.add(22,Material.WRITABLE_BOOK,"和身边的人聊聊","面对角色潜行右键，或用 /sky talk",()->p.performCommand("sky talk"));
         page.add(23,Material.OAK_DOOR,"离岛返程","/sky back",()->p.performCommand("sky back"));
-        page.add(24,Material.MAP,"查看今日委托",hasClaim?"★ 有已完成委托可领奖 · /sky commissions":"/sky commissions",()->board(p));
+        page.add(24,Material.MAP,"查看今日委托",hasClaim?"★ 有已完成委托可领奖 · /sky commissions":"/sky commissions",()->open(p,"commissions"));
         if(hasClaim) {
             for(int slot:new int[]{14,24}) {
                 var item=page.inv.getItem(slot);
@@ -183,9 +190,8 @@ final class SkyMenus implements Listener {
         p.openInventory(page.inv);
     }
 
-    private void board(Player p) {
+    private void board(Player p,HubStore.PlayerProfile prof) {
         UUID id=p.getUniqueId();
-        var prof=db.loadOrCreate(id,p.getName());
         var page=new Page(p,3,"米娅 · 今日委托  "+db.getClaimedCount(id)+"/2");
         for(var q:db.getCommissions(id)) {
             String hint=switch(q.templateId()) {
@@ -242,13 +248,13 @@ final class SkyMenus implements Listener {
         UUID token=UUID.randomUUID();
         dialogTokens.put(id,token);
         String body="灯币 "+s.coins()+"  |  星徽 "+s.tokens()+"  |  今日委托 "+db.getClaimedCount(id)+"/2"
-                +"\n伴侣："+comp.maidName()+" · 羁绊 Lv."+comp.bondLevel()+" ("+comp.bondXp()+")  |  擂台积分 "+comp.elo()
+                +"\n云城茶伴："+comp.maidName()+" · 羁绊 Lv."+comp.bondLevel()+" ("+comp.bondXp()+")  |  擂台积分 "+comp.elo()
                 +"\n面板："+live.shortSummary()
                 +"\n配装："+gearSummary
                 +"\n赐福："+blessingText
                 +"\n生活职业："+profSummary;
         List<ActionButton> buttons=List.of(
-                forgeDialogButton(id,token,"流派换装",()->openForgeDialog(p)),
+                forgeDialogButton(id,token,"流派换装",()->open(p,"forge_dialog")),
                 forgeDialogButton(id,token,"星运祈愿",()->open(p,"stargaze")),
                 forgeDialogButton(id,token,"今日委托",()->open(p,"commissions")),
                 forgeDialogButton(id,token,"轻羽星翼",()->gear.toggleGlide(p)),
@@ -274,6 +280,7 @@ final class SkyMenus implements Listener {
             page.add(10+i*2,ICONS[i],STARS[i],EFFECTS[i]+" · 30 分钟，覆盖前一项",()->{
                 var s=db.setBlessing(p.getUniqueId(),BUFFS[n],1800000L);
                 p.getPersistentDataContainer().set(BLADE,PersistentDataType.LONG,n==3?s.blessingExpiresAtMs():0L);
+                if(n!=2) gear.stopGlide(p);
                 db.recordCommissionProgress(p.getUniqueId(),"m1_stargaze",1);
                 p.playSound(p,Sound.BLOCK_AMETHYST_BLOCK_CHIME,0.7f,1.2f);
                 p.sendMessage(STARS[n]+" · 赐福已生效，持续 30 分钟。");
@@ -313,34 +320,43 @@ final class SkyMenus implements Listener {
         show(p,page);
     }
 
-    private static NamespacedKey key(String field) { return new NamespacedKey("qideng","sky_"+field); }
+    private static NamespacedKey idKey(String type) {
+        return switch(type) {
+            case "weapon" -> KEY_WEAPON_ID;
+            case "armor" -> KEY_ARMOR_ID;
+            default -> KEY_RUNE_ID;
+        };
+    }
 
     ArenaStats stats(Player p) { return computeStats(p,catalog); }
     int offenseBonus(Player p) { return computeStats(p,catalog).offenseBonus(); }
 
     static ContentRegistry.WeaponSpec equippedWeaponSpec(Player p,ContentRegistry catalog) {
         var data=p.getPersistentDataContainer();
-        String id=data.get(key("weapon_id"),PersistentDataType.STRING);
-        if(id!=null && catalog.weapons().containsKey(id)) return catalog.weapons().get(id);
-        String name=data.get(key("weapon"),PersistentDataType.STRING);
+        String id=data.get(KEY_WEAPON_ID,PersistentDataType.STRING);
+        ContentRegistry.WeaponSpec byId=id==null?null:catalog.weapons().get(id);
+        if(byId!=null) return byId;
+        String name=data.get(KEY_WEAPON_LEGACY,PersistentDataType.STRING);
         if(name!=null) for(var w:catalog.weapons().values()) if(w.name().equals(name)) return w;
         return catalog.weapons().values().stream().findFirst().orElseThrow();
     }
 
     static ContentRegistry.ArmorSetSpec equippedArmorSpecOrNull(Player p,ContentRegistry catalog) {
         var data=p.getPersistentDataContainer();
-        String id=data.get(key("armor_id"),PersistentDataType.STRING);
-        if(id!=null && catalog.armors().containsKey(id)) return catalog.armors().get(id);
-        String name=data.get(key("armor"),PersistentDataType.STRING);
+        String id=data.get(KEY_ARMOR_ID,PersistentDataType.STRING);
+        ContentRegistry.ArmorSetSpec byId=id==null?null:catalog.armors().get(id);
+        if(byId!=null) return byId;
+        String name=data.get(KEY_ARMOR_LEGACY,PersistentDataType.STRING);
         if(name!=null) for(var a:catalog.armors().values()) if(a.name().equals(name)) return a;
         return null;
     }
 
     static ContentRegistry.RuneSpec equippedRuneSpecOrNull(Player p,ContentRegistry catalog) {
         var data=p.getPersistentDataContainer();
-        String id=data.get(key("rune_id"),PersistentDataType.STRING);
-        if(id!=null && catalog.runes().containsKey(id)) return catalog.runes().get(id);
-        String name=data.get(key("rune"),PersistentDataType.STRING);
+        String id=data.get(KEY_RUNE_ID,PersistentDataType.STRING);
+        ContentRegistry.RuneSpec byId=id==null?null:catalog.runes().get(id);
+        if(byId!=null) return byId;
+        String name=data.get(KEY_RUNE_LEGACY,PersistentDataType.STRING);
         if(name!=null) for(var r:catalog.runes().values()) if(r.name().equals(name)) return r;
         return null;
     }
@@ -372,7 +388,7 @@ final class SkyMenus implements Listener {
         int arm=(a!=null?a.arm():0)+rb[3];
         int critPct=Math.min(60,5+w.crit()+(a!=null?a.crit():0)+rb[4]);
         int spdPct=w.spd()+(a!=null?a.spd():0)+rb[5];
-        return new ArenaStats(w,a,r,maxHp,atk,sp,arm,critPct,spdPct,blade);
+        return new ArenaStats(w,a,r,maxHp,atk,sp,arm,critPct,spdPct);
     }
 
     private static void appendStatParts(List<String> parts,int hp,int atk,int sp,int arm,int crit,int spd) {
@@ -411,9 +427,9 @@ final class SkyMenus implements Listener {
         var page=new Page(p,6,"巴顿 · 擂台工坊 · "+s.coins()+" 灯币");
         Set<String> unlocked=unlockedIds(p);
         var pdc=p.getPersistentDataContainer();
-        String eqW=pdc.getOrDefault(key("weapon_id"),PersistentDataType.STRING,"");
-        String eqA=pdc.getOrDefault(key("armor_id"),PersistentDataType.STRING,"");
-        String eqR=pdc.getOrDefault(key("rune_id"),PersistentDataType.STRING,"");
+        String eqW=pdc.getOrDefault(KEY_WEAPON_ID,PersistentDataType.STRING,"");
+        String eqA=pdc.getOrDefault(KEY_ARMOR_ID,PersistentDataType.STRING,"");
+        String eqR=pdc.getOrDefault(KEY_RUNE_ID,PersistentDataType.STRING,"");
         int coins=s.coins();
         int slot=0;
         for(var w:catalog.weapons().values()) option(p,page,slot++,"weapon",ItemStack.of(SkyGear.weaponMaterial(w)),
@@ -436,10 +452,9 @@ final class SkyMenus implements Listener {
                     Component.text("暴击 1.5× · 护甲按 ARM/(ARM+100) 减伤 · 不进生存背包",NamedTextColor.DARK_GRAY)));
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
         });
-        info.setData(DataComponentTypes.TOOLTIP_DISPLAY,
-                TooltipDisplay.tooltipDisplay().addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS).build());
+        info.setData(DataComponentTypes.TOOLTIP_DISPLAY,HIDE_ATTRS);
         page.add(49,info,()->open(p,"profile"));
-        page.add(50,Material.NETHER_STAR,"原生弹窗 · 流派速配","用 Paper 原生弹窗查看并切换四系武器",()->openForgeDialog(p));
+        page.add(50,Material.NETHER_STAR,"原生弹窗 · 流派速配","用 Paper 原生弹窗查看并切换四系武器",()->open(p,"forge_dialog"));
         show(p,page);
     }
 
@@ -453,11 +468,12 @@ final class SkyMenus implements Listener {
     }
 
     private static Set<String> unlockedIds(Player p) {
-        String raw=p.getPersistentDataContainer().getOrDefault(key("unlocked"),PersistentDataType.STRING,"");
+        var pdc=p.getPersistentDataContainer();
+        String raw=pdc.getOrDefault(KEY_UNLOCKED,PersistentDataType.STRING,"");
         Set<String> set=new HashSet<>();
         if(!raw.isEmpty()) for(String id:raw.split(",")) if(!id.isEmpty()) set.add(id);
-        for(String t:TYPES) {
-            String eq=p.getPersistentDataContainer().get(key(t+"_id"),PersistentDataType.STRING);
+        for(var k:new NamespacedKey[]{KEY_WEAPON_ID,KEY_ARMOR_ID,KEY_RUNE_ID}) {
+            String eq=pdc.get(k,PersistentDataType.STRING);
             if(eq!=null && !eq.isEmpty()) set.add(eq);
         }
         return set;
@@ -465,10 +481,10 @@ final class SkyMenus implements Listener {
 
     private static void markUnlocked(Player p,String id) {
         Set<String> set=unlockedIds(p);
-        if(set.add(id)) p.getPersistentDataContainer().set(key("unlocked"),PersistentDataType.STRING,String.join(",",set));
+        if(set.add(id)) p.getPersistentDataContainer().set(KEY_UNLOCKED,PersistentDataType.STRING,String.join(",",set));
     }
 
-    void openForgeDialog(Player p) {
+    void openForgeDialog(Player p,HubStore.PlayerProfile s) {
         if(!Session.ready(p) || p.getWorld()!=sky || p.isDead()) return;
         UUID id=p.getUniqueId();
         UUID token=UUID.randomUUID();
@@ -478,7 +494,6 @@ final class SkyMenus implements Listener {
         String armorLabel=live.armor()!=null?"[T"+live.armor().tier()+"] "+live.armor().name():"未装配（见习轻甲）";
         String curRune=live.rune()!=null?live.rune().name():"未装配";
         Set<String> unlocked=unlockedIds(p);
-        var s=db.loadOrCreate(id,p.getName());
 
         List<ActionButton> buttons=new ArrayList<>();
         Map<String,String> labels=new LinkedHashMap<>();
@@ -542,8 +557,7 @@ final class SkyMenus implements Listener {
             meta.lore(lore);
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
         });
-        icon.setData(DataComponentTypes.TOOLTIP_DISPLAY,
-                TooltipDisplay.tooltipDisplay().addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS).build());
+        icon.setData(DataComponentTypes.TOOLTIP_DISPLAY,HIDE_ATTRS);
         if(equipped) icon.setData(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE,true);
         page.add(slot,icon,()->applyOption(p,type,id,rawName,price));
     }
@@ -563,8 +577,12 @@ final class SkyMenus implements Listener {
         }
         markUnlocked(p,id);
         var data=p.getPersistentDataContainer();
-        data.set(key(type+"_id"),PersistentDataType.STRING,id);
-        data.set(key(type),PersistentDataType.STRING,name);
+        data.set(idKey(type),PersistentDataType.STRING,id);
+        data.remove(switch(type) {
+            case "weapon" -> KEY_WEAPON_LEGACY;
+            case "armor" -> KEY_ARMOR_LEGACY;
+            default -> KEY_RUNE_LEGACY;
+        });
         ArenaStats live=stats(p);
         p.sendMessage(Component.text("擂台已装配「"+name+"」 · "+live.shortSummary()+"。",NamedTextColor.GREEN)
                 .append(Component.text(" 〔木桩试手〕",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/sky dummy")))

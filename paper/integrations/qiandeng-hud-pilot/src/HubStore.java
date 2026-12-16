@@ -270,7 +270,12 @@ public final class HubStore implements PlayerProgressProvider {
     private final Map<UUID, List<CommissionEntry>> commissionCache = new ConcurrentHashMap<>();
     private final Map<UUID, CompanionRecord> companionCache = new ConcurrentHashMap<>();
     private final Map<UUID, List<ProfessionRecord>> professionCache = new ConcurrentHashMap<>();
+    private final Set<String> appliedIdempotencyKeys = ConcurrentHashMap.newKeySet();
     private volatile boolean closed = false;
+
+    private static final java.time.ZoneId SHANGHAI = java.time.ZoneId.of("Asia/Shanghai");
+    private static volatile long cachedEpochDay = Long.MIN_VALUE;
+    private static volatile String cachedToday = "";
 
     public HubStore(Path dbPath) throws SQLException, IOException, ClassNotFoundException {
         this.dbPath = dbPath;
@@ -485,7 +490,12 @@ public final class HubStore implements PlayerProgressProvider {
     }
 
     private static String todayString() {
-        return LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString();
+        long day = Math.floorDiv(System.currentTimeMillis() + 28_800_000L, 86_400_000L);
+        if (day != cachedEpochDay) {
+            cachedToday = LocalDate.now(SHANGHAI).toString();
+            cachedEpochDay = day;
+        }
+        return cachedToday;
     }
 
     @Override
@@ -567,6 +577,16 @@ public final class HubStore implements PlayerProgressProvider {
         }
         commissionDayCache.put(uuid, today);
         commissionCache.put(uuid, new ArrayList<>(list));
+        try (PreparedStatement ik = conn.prepareStatement(
+                "SELECT idempotency_key FROM economy_ledger WHERE uuid = ? AND idempotency_key IS NOT NULL")) {
+            ik.setString(1, uuid.toString());
+            try (ResultSet rs = ik.executeQuery()) {
+                while (rs.next()) {
+                    String k = rs.getString(1);
+                    if (k != null && !k.isBlank()) appliedIdempotencyKeys.add(k);
+                }
+            }
+        }
         return profile;
     }
 
@@ -758,6 +778,10 @@ public final class HubStore implements PlayerProgressProvider {
             UUID uuid, int deltaCoins, int deltaTokens, String reason, String idempotencyKey) {
         PlayerProfile cached = getProfile(uuid);
         if (cached == null) return CurrencyTxStatus.INSUFFICIENT_FUNDS;
+        boolean hasIdem = idempotencyKey != null && !idempotencyKey.isBlank();
+        if (hasIdem && appliedIdempotencyKeys.contains(idempotencyKey)) {
+            return CurrencyTxStatus.DUPLICATE_IDEMPOTENCY;
+        }
 
         record TxOutcome(CurrencyTxStatus status, int newCoins, int newTokens) {}
         TxOutcome outcome = runDbSync(() -> withTransaction(() -> {
@@ -812,6 +836,10 @@ public final class HubStore implements PlayerProgressProvider {
 
         if (outcome.status() == CurrencyTxStatus.SUCCESS) {
             profileCache.put(uuid, cached.withCurrency(outcome.newCoins(), outcome.newTokens()));
+        }
+        if (hasIdem && (outcome.status() == CurrencyTxStatus.SUCCESS
+                || outcome.status() == CurrencyTxStatus.DUPLICATE_IDEMPOTENCY)) {
+            appliedIdempotencyKeys.add(idempotencyKey);
         }
         return outcome.status();
     }
@@ -881,15 +909,6 @@ public final class HubStore implements PlayerProgressProvider {
                 upsertCompanionSync(updatedComp, now);
             }
         });
-        return updated;
-    }
-
-    public synchronized CompanionRecord addCompanionBondXp(UUID uuid, int xp) {
-        CompanionRecord comp = companionCache.get(uuid);
-        if (comp == null || xp <= 0) return comp;
-        CompanionRecord updated = applyBondXp(comp, xp);
-        companionCache.put(uuid, updated);
-        queueDbTask(() -> upsertCompanionSync(updated, System.currentTimeMillis()));
         return updated;
     }
 

@@ -47,6 +47,7 @@ import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemConsumeEvent;
@@ -60,6 +61,7 @@ import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.LeatherArmorMeta;
+import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
@@ -84,9 +86,13 @@ final class SkyGear implements Listener {
     static final Key CD_DODGE = Key.key("qideng:dodge");
     static final Key CD_GLIDE_BOOST = Key.key("qideng:glide_boost");
 
+    static final String TEMP_LOADOUT_META = "qideng:sky-temp-loadout";
     private static final long TEA_TIMEOUT_MS = 45_000L;
+    private static final TooltipDisplay HIDE_ATTRS_AND_UNBREAKABLE = TooltipDisplay.tooltipDisplay()
+        .addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS, DataComponentTypes.UNBREAKABLE)
+        .build();
 
-    private record Saved(String mode, ItemStack[] contents, int heldSlot, long startedMs, Location anchor) {}
+    private record Saved(String mode, ItemStack[] contents, int heldSlot, long startedMs, Location anchor, long featherExpiresAtMs) {}
 
     private final SkyCity plugin;
     private final World sky;
@@ -109,16 +115,13 @@ final class SkyGear implements Listener {
     }
 
     static boolean isTempItem(ItemStack stack) {
-        if (stack == null || stack.isEmpty()) return false;
-        var meta = stack.getItemMeta();
-        return meta != null && meta.getPersistentDataContainer().has(TEMP_ITEM, PersistentDataType.BYTE);
+        return stack != null && !stack.isEmpty()
+            && stack.getPersistentDataContainer().has(TEMP_ITEM, PersistentDataType.BYTE);
     }
 
     static String tempRole(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return "";
-        var meta = stack.getItemMeta();
-        if (meta == null) return "";
-        return meta.getPersistentDataContainer().getOrDefault(TEMP_ROLE, PersistentDataType.STRING, "");
+        return stack.getPersistentDataContainer().getOrDefault(TEMP_ROLE, PersistentDataType.STRING, "");
     }
 
     static Key cooldownKey(String archetype) {
@@ -150,7 +153,7 @@ final class SkyGear implements Listener {
         return active.containsKey(p.getUniqueId());
     }
 
-    private boolean enterSession(Player p, String mode, Location anchor, Consumer<PlayerInventory> equipper) {
+    private boolean enterSession(Player p, String mode, Location anchor, long featherExpiresAtMs, Consumer<PlayerInventory> equipper) {
         if (!p.getItemOnCursor().isEmpty()) {
             p.sendMessage("请先放下鼠标上的物品再切换体验装。");
             return false;
@@ -179,7 +182,8 @@ final class SkyGear implements Listener {
         var pdc = p.getPersistentDataContainer();
         pdc.set(SAVED_INV, PersistentDataType.BYTE_ARRAY, ItemStack.serializeItemsAsBytes(snapshot));
         pdc.set(SAVED_SLOT, PersistentDataType.INTEGER, heldSlot);
-        active.put(id, new Saved(mode, snapshot, heldSlot, System.currentTimeMillis(), anchor.clone()));
+        active.put(id, new Saved(mode, snapshot, heldSlot, System.currentTimeMillis(), anchor.clone(), featherExpiresAtMs));
+        p.setMetadata(TEMP_LOADOUT_META, new FixedMetadataValue(plugin, Boolean.TRUE));
         p.getInventory().clear();
         equipper.accept(p.getInventory());
         p.getInventory().setHeldItemSlot(0);
@@ -190,6 +194,7 @@ final class SkyGear implements Listener {
     void exitSession(Player p) {
         UUID id = p.getUniqueId();
         Saved saved = active.remove(id);
+        p.removeMetadata(TEMP_LOADOUT_META, plugin);
         clearArenaCamera(p);
         clearArenaSpeed(p);
         clearCombatCooldowns(p);
@@ -201,23 +206,27 @@ final class SkyGear implements Listener {
             return;
         }
         var pdc = p.getPersistentDataContainer();
-        byte[] serialized = pdc.get(SAVED_INV, PersistentDataType.BYTE_ARRAY);
-        Integer storedSlot = pdc.get(SAVED_SLOT, PersistentDataType.INTEGER);
-        pdc.remove(SAVED_INV);
-        pdc.remove(SAVED_SLOT);
-
         ItemStack[] restored = null;
-        int restoreSlot = storedSlot != null ? storedSlot : 0;
+        int restoreSlot = 0;
         if (saved != null) {
+            pdc.remove(SAVED_INV);
+            pdc.remove(SAVED_SLOT);
             restored = Arrays.stream(saved.contents())
                 .map(s -> s == null ? null : s.clone())
                 .toArray(ItemStack[]::new);
             restoreSlot = saved.heldSlot();
-        } else if (serialized != null) {
-            ItemStack[] raw = ItemStack.deserializeItemsFromBytes(serialized);
-            ItemStack[] current = p.getInventory().getContents();
-            restored = new ItemStack[current.length];
-            System.arraycopy(raw, 0, restored, 0, Math.min(raw.length, restored.length));
+        } else {
+            byte[] serialized = pdc.get(SAVED_INV, PersistentDataType.BYTE_ARRAY);
+            Integer storedSlot = pdc.get(SAVED_SLOT, PersistentDataType.INTEGER);
+            pdc.remove(SAVED_INV);
+            pdc.remove(SAVED_SLOT);
+            if (serialized != null) {
+                ItemStack[] raw = ItemStack.deserializeItemsFromBytes(serialized);
+                ItemStack[] current = p.getInventory().getContents();
+                restored = new ItemStack[current.length];
+                System.arraycopy(raw, 0, restored, 0, Math.min(raw.length, restored.length));
+                restoreSlot = storedSlot != null ? storedSlot : 0;
+            }
         }
         if (restored != null) {
             List<ItemStack> extras = new ArrayList<>();
@@ -304,8 +313,23 @@ final class SkyGear implements Listener {
     }
 
     void equipArenaLoadout(Player p) {
-        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
-        if (!enterSession(p, "arena", p.getLocation(), inv -> {
+        equipArenaLoadout(p, SkyMenus.computeStats(p, catalog));
+    }
+
+    void equipArenaLoadout(Player p, SkyMenus.ArenaStats stats) {
+        if (inMode(p, "arena")) {
+            var inv = p.getInventory();
+            inv.setItem(0, buildArenaWeapon(stats.weapon()));
+            inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
+            inv.setItem(2, buildDodgeFeather());
+            inv.setChestplate(buildArenaArmor(stats.armor()));
+            p.updateInventory();
+            clearCombatCooldowns(p);
+            applyArenaCamera(p);
+            applyArenaSpeed(p, stats.spdPct());
+            return;
+        }
+        if (!enterSession(p, "arena", p.getLocation(), 0L, inv -> {
             inv.setItem(0, buildArenaWeapon(stats.weapon()));
             inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
             inv.setItem(2, buildDodgeFeather());
@@ -396,14 +420,12 @@ final class SkyGear implements Listener {
         item.editMeta(meta -> {
             meta.displayName(Component.text("[T" + spec.tier() + " " + spec.archetype() + "] " + spec.name(), NamedTextColor.GOLD));
             meta.lore(lore);
-            meta.setUnbreakable(true);
-            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES, ItemFlag.HIDE_UNBREAKABLE);
+            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
             meta.addAttributeModifier(Attribute.ATTACK_SPEED,
                 new AttributeModifier(WEAPON_AS_MOD, attackSpeedDelta,
                     AttributeModifier.Operation.ADD_NUMBER, EquipmentSlotGroup.MAINHAND));
         });
-        item.setData(DataComponentTypes.TOOLTIP_DISPLAY,
-            TooltipDisplay.tooltipDisplay().addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS).build());
+        item.setData(DataComponentTypes.TOOLTIP_DISPLAY, HIDE_ATTRS_AND_UNBREAKABLE);
         switch (spec.archetype()) {
             case "SPEAR" -> {
                 item.setData(DataComponentTypes.PIERCING_WEAPON,
@@ -533,8 +555,7 @@ final class SkyGear implements Listener {
                 meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
             });
         }
-        armor.setData(DataComponentTypes.TOOLTIP_DISPLAY,
-            TooltipDisplay.tooltipDisplay().addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS).build());
+        armor.setData(DataComponentTypes.TOOLTIP_DISPLAY, HIDE_ATTRS_AND_UNBREAKABLE);
         return tagTemp(armor, "arena_armor");
     }
 
@@ -577,7 +598,7 @@ final class SkyGear implements Listener {
             UseCooldown.useCooldown(4.0f).cooldownGroup(CD_GLIDE_BOOST).build());
         ItemStack compass = helperItem(Material.RECOVERY_COMPASS, "星光罗盘 · 右键前往高台", NamedTextColor.GOLD,
             "右键打开浮空岛导览，传送圣塔/高台起跳滑翔", "sky_compass");
-        if (!enterSession(p, "glide", p.getLocation(), inv -> {
+        if (!enterSession(p, "glide", p.getLocation(), profile.blessingExpiresAtMs(), inv -> {
             inv.setChestplate(cloak);
             inv.setItem(0, cancel);
             inv.setItem(1, boost);
@@ -616,7 +637,7 @@ final class SkyGear implements Listener {
         tagTemp(cup, "tea_cup");
         ItemStack ret = helperItem(Material.GLASS_BOTTLE, "归还茶盏 · 右键提前归还", NamedTextColor.GRAY,
             "不喝完也可随时归还并取回原背包", "tea_return");
-        if (!enterSession(p, "tea", p.getLocation(), inv -> {
+        if (!enterSession(p, "tea", p.getLocation(), 0L, inv -> {
             inv.setItem(0, cup);
             inv.setItem(8, ret);
         })) {
@@ -626,6 +647,7 @@ final class SkyGear implements Listener {
     }
 
     private void tickMonitor() {
+        if (active.isEmpty()) return;
         long now = System.currentTimeMillis();
         for (var entry : List.copyOf(active.entrySet())) {
             Player p = Bukkit.getPlayer(entry.getKey());
@@ -636,8 +658,7 @@ final class SkyGear implements Listener {
             }
             Saved saved = entry.getValue();
             if ("glide".equals(saved.mode())) {
-                var profile = store.getProfile(p.getUniqueId());
-                if (p.getY() < 19.5 || profile == null || !SkyMenus.active(profile, "FEATHER")) {
+                if (p.getY() < 19.5 || now >= saved.featherExpiresAtMs()) {
                     exitSession(p);
                     if (p.getY() >= 19.5) {
                         p.sendMessage("轻羽赐福已到期，星翼披风已收回。");
@@ -792,12 +813,33 @@ final class SkyGear implements Listener {
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void commandGuard(PlayerCommandPreprocessEvent e) {
+        Player p = e.getPlayer();
+        if (!active.containsKey(p.getUniqueId())) return;
+        String msg = e.getMessage().trim();
+        if (!msg.startsWith("/")) return;
+        String head = msg.substring(1).split("\\s+", 2)[0].toLowerCase(Locale.ROOT);
+        int colon = head.indexOf(':');
+        if (colon >= 0) head = head.substring(colon + 1);
+        if (head.equals("qdguild") || head.equals("guild") || head.equals("bp") || head.equals("backpack")) {
+            e.setCancelled(true);
+            p.sendMessage("体验装启用期间请先收起装备再使用公会或个人背包指令。");
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void swapHands(PlayerSwapHandItemsEvent e) {
         Player p = e.getPlayer();
         if (p.getWorld() != sky || !active.containsKey(p.getUniqueId())) return;
-        e.setCancelled(true);
-        if (inMode(p, "arena") && court != null) {
-            court.triggerDodge(p);
+        if (inMode(p, "arena")) {
+            e.setCancelled(true);
+            if (court != null) {
+                court.triggerDodge(p);
+            }
+            return;
+        }
+        if (isTempItem(e.getMainHandItem()) || isTempItem(e.getOffHandItem())) {
+            e.setCancelled(true);
         }
     }
 

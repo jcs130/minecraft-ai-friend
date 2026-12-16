@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -38,7 +39,6 @@ import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Display;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Mannequin;
 import org.bukkit.entity.Player;
@@ -54,7 +54,6 @@ import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.EntityMountEvent;
 import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
 import org.bukkit.event.entity.EntityTransformEvent;
-import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -90,6 +89,38 @@ final class SkyCourt implements Listener {
     private static final long DPS_WINDOW_MS = 5_000L;
     private static final String TRAINING = "m1_arena_dummy";
     private static final String NO_COLLIDE_TEAM = "qd_sky_court";
+    private static final Particle.DustOptions DUST_RED = new Particle.DustOptions(Color.RED, 1.3f);
+    private static final Particle.DustOptions DUST_AQUA = new Particle.DustOptions(Color.AQUA, 1.3f);
+    private static final Particle.DustOptions DUST_FUCHSIA = new Particle.DustOptions(Color.FUCHSIA, 1.3f);
+    private static final double[] OUTER_COS = new double[24], OUTER_SIN = new double[24];
+    private static final double[] INNER_COS = new double[12], INNER_SIN = new double[12];
+    private static final List<String> VFX_SK_SPEAR = List.of("sp_lance_f0", "sp_lance_f1", "sp_lance_f2", "sp_lance_f3", "sp_lance_f4", "sr_hit");
+    private static final List<String> VFX_SK_STAFF = List.of("st_pillar", "st_nova_f0", "st_nova_f1", "st_nova_f2", "st_nova_f3");
+    private static final List<String> VFX_SK_CB_MUZZLE = List.of("cb_muzzle", "cb_bolt");
+    private static final List<String> VFX_SK_CB_HIT = List.of("sr_dart", "sr_hit");
+    private static final List<String> VFX_SK_GS = List.of("gs_shock_f0", "gs_shock_f1", "gs_shock_f2", "sr_hit");
+    private static final List<String> VFX_AA_SPEAR = List.of("sp_lance_f0", "sp_lance_f2", "fx_hit");
+    private static final List<String> VFX_AA_STAFF = List.of("st_crystal", "sr_seal");
+    private static final List<String> VFX_AA_CB = List.of("cb_bolt", "fx_hit");
+    private static final List<String> VFX_AA_GS_FIN = List.of("gs_slash_f0", "gs_slash_f2", "gs_slash_f4", "sr_hit");
+    private static final List<String> VFX_AA_GS = List.of("sr_slash_f0", "sr_slash_f1", "sr_slash_f2");
+    private static final List<String> VFX_DODGE = List.of("sr_ribbon");
+    private static final EnumMap<Guardian, NamespacedKey> WIN_DAY_KEYS = new EnumMap<>(Guardian.class);
+    static {
+        for (int i = 0; i < 24; i++) {
+            double a = i * Math.PI / 12.0;
+            OUTER_COS[i] = Math.cos(a);
+            OUTER_SIN[i] = Math.sin(a);
+        }
+        for (int i = 0; i < 12; i++) {
+            double a = i * Math.PI / 6.0;
+            INNER_COS[i] = Math.cos(a);
+            INNER_SIN[i] = Math.sin(a);
+        }
+        for (Guardian g : Guardian.values()) {
+            WIN_DAY_KEYS.put(g, new NamespacedKey("qideng", "sky_win_" + g.id));
+        }
+    }
 
     private enum HitKind { NORMAL, FINISHER, BLOCKED, SKILL, SHIELD_BREAK, PARRY }
 
@@ -147,10 +178,10 @@ final class SkyCourt implements Listener {
         final long started = System.nanoTime();
         int hp, enemyHp, hits, age, nextAttack = 30, impact, brokenUntil, dodgeUntil;
         long nextHitMs;
-        boolean second;
+        boolean second, needsFtueTraining;
         double markX, markZ, radius;
 
-        Match(Player player, Mannequin body, Guardian opponent, SkyMenus.ArenaStats stats) {
+        Match(Player player, Mannequin body, Guardian opponent, SkyMenus.ArenaStats stats, boolean needsFtueTraining) {
             this.player = player;
             this.body = body;
             this.opponent = opponent;
@@ -159,6 +190,7 @@ final class SkyCourt implements Listener {
             this.maxHp = stats.maxHp();
             this.hp = this.maxHp;
             this.enemyHp = opponent.hp;
+            this.needsFtueTraining = needsFtueTraining;
         }
 
         int seconds() { return (int) ((System.nanoTime() - started) / 1_000_000_000L); }
@@ -172,7 +204,7 @@ final class SkyCourt implements Listener {
         String archetype;
         final BossBar bar = BossBar.bossBar(Component.empty(), 1, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS);
         final Deque<HitSample> samples = new ArrayDeque<>();
-        int armor, totalDamage, peakHit, hits, age, dodgeUntil;
+        int armor, totalDamage, peakHit, hits, age;
         long nextHitMs, suppressUseUntilMs;
 
         DummySession(Player player, Mannequin body, SkyMenus.ArenaStats stats, int armor) {
@@ -245,22 +277,27 @@ final class SkyCourt implements Listener {
     }
 
     private static NamespacedKey winDayKey(Guardian g) {
-        return new NamespacedKey("qideng", "sky_win_" + g.id);
+        return WIN_DAY_KEYS.get(g);
     }
 
-    private boolean wonToday(Player p, Guardian g) {
+    private String energyDay(Player p) {
         var profile = store.getProfile(p.getUniqueId());
-        if (profile == null) return false;
+        return profile == null ? "" : profile.lastEnergyDay();
+    }
+
+    private static boolean wonToday(Player p, Guardian g, String today) {
+        if (today.isEmpty()) return false;
         String recorded = p.getPersistentDataContainer().get(winDayKey(g), PersistentDataType.STRING);
-        return profile.lastEnergyDay().equals(recorded);
+        return today.equals(recorded);
     }
 
     void open(Player p) {
         if (!ready(p)) return;
+        String today = energyDay(p);
         var menu = new Menu(p);
         int slot = 10;
         for (var g : Guardian.values()) {
-            boolean cleared = wonToday(p, g);
+            boolean cleared = wonToday(p, g, today);
             menu.inventory.setItem(slot++, icon(g.icon, g.name + " · " + g.hp + " 体力 · ARM " + g.arm,
                 g.hint,
                 cleared ? "✔ 今日首胜已领（可继续无压力练习）" : "★ 今日首胜可领：35 灯币 + 5 星徽",
@@ -286,10 +323,11 @@ final class SkyCourt implements Listener {
         SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
         var comp = store.getCompanion(id);
         int elo = comp == null ? 1000 : comp.elo();
+        String today = energyDay(p);
 
         List<ActionButton> buttons = new java.util.ArrayList<>();
         for (var g : Guardian.values()) {
-            String clearedTag = wonToday(p, g) ? " [今日已胜]" : "";
+            String clearedTag = wonToday(p, g, today) ? " [今日已胜]" : "";
             buttons.add(dialogButton(id, token, g.name + " (" + g.hp + " HP / ARM " + g.arm + ")" + clearedTag, () -> start(p, g)));
         }
         buttons.add(dialogButton(id, token, "测伤木桩 (ARM 0/100)", () -> startDummy(p, false)));
@@ -382,7 +420,7 @@ final class SkyCourt implements Listener {
         d.samples.clear();
         d.totalDamage = 0;
         d.peakHit = 0;
-        gear.equipArenaLoadout(p);
+        gear.equipArenaLoadout(p, d.stats);
         updateDummyHud(d);
         p.playSound(p, Sound.ITEM_ARMOR_EQUIP_IRON, 0.65f, 1.1f);
         p.sendMessage("木桩体验武装已实时切换为 [" + d.archetype + "]（" + d.stats.shortSummary() + "）！");
@@ -455,7 +493,8 @@ final class SkyCourt implements Listener {
     }
 
     private void start(Player p, Guardian g) {
-        if (!eligible(p) || sky.getDifficulty() == Difficulty.PEACEFUL || store.getProfile(p.getUniqueId()) == null) {
+        var profile = store.getProfile(p.getUniqueId());
+        if (!eligible(p) || sky.getDifficulty() == Difficulty.PEACEFUL || profile == null) {
             p.sendMessage("请以生存或冒险模式步行入场，和平难度暂停切磋。");
             return;
         }
@@ -480,10 +519,10 @@ final class SkyCourt implements Listener {
             return;
         }
         SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
-        var m = new Match(p, body, g, stats);
+        var m = new Match(p, body, g, stats, profile.ftueStep() == 1);
         players.put(p.getUniqueId(), m);
         guardians.put(body.getUniqueId(), m);
-        gear.equipArenaLoadout(p);
+        gear.equipArenaLoadout(p, stats);
         label(m);
         p.showEntity(plugin, body);
         p.showBossBar(m.bar);
@@ -522,7 +561,7 @@ final class SkyCourt implements Listener {
         var d = new DummySession(p, body, stats, armorVal);
         dummies.put(p.getUniqueId(), d);
         dummyBodies.put(body.getUniqueId(), d);
-        gear.equipArenaLoadout(p);
+        gear.equipArenaLoadout(p, stats);
         updateDummyHud(d);
         p.showEntity(plugin, body);
         p.showBossBar(d.bar);
@@ -817,6 +856,7 @@ final class SkyCourt implements Listener {
                 m.hits++;
                 dealt = applyStrikeToMatch(m, roll, kind, 0);
             } else {
+                d.hits++;
                 dealt = applyStrikeToDummy(d, roll, kind);
             }
             if (m == null || players.get(p.getUniqueId()) == m) {
@@ -864,11 +904,10 @@ final class SkyCourt implements Listener {
         p.setVelocity(new Vector(vx, 0.12, vz));
         p.setCooldown(SkyGear.CD_DODGE, 50);
         if (m != null) m.dodgeUntil = m.age + 12;
-        if (d != null) d.dodgeUntil = d.age + 12;
 
         Location at = p.getLocation().add(0, 0.9, 0);
         if (plugin.pack.active(p)) {
-            plugin.pack.playSequence(p, at, p.getLocation().getYaw(), 0f, 1.3f, List.of("sr_ribbon"), 6);
+            plugin.pack.playSequence(p, at, p.getLocation().getYaw(), 0f, 1.3f, VFX_DODGE, 6);
         } else {
             p.spawnParticle(Particle.CLOUD, at, 10, 0.3, 0.2, 0.3, 0.04);
         }
@@ -977,10 +1016,13 @@ final class SkyCourt implements Listener {
         }
         label(m);
         playHitFeedback(p, m.body, dealt, roll, kind, (m.hits - 1) % 3 + 1, false);
-        var profile = store.getProfile(p.getUniqueId());
-        if (profile != null && profile.ftueStep() == 1 && m.hits >= 3) {
-            store.setFtueStep(p.getUniqueId(), 2);
-            p.sendMessage("艾伦 · 三次命中！已完成擂台入门训练。");
+        if (m.needsFtueTraining && m.hits >= 3) {
+            m.needsFtueTraining = false;
+            var profile = store.getProfile(p.getUniqueId());
+            if (profile != null && profile.ftueStep() == 1) {
+                store.setFtueStep(p.getUniqueId(), 2);
+                p.sendMessage("艾伦 · 三次命中！已完成擂台入门训练。");
+            }
         }
         progress(p, dealt);
         if (m.hp == 0 || m.enemyHp == 0) finish(m, m.hp > 0);
@@ -1000,39 +1042,28 @@ final class SkyCourt implements Listener {
     }
 
     private void playCombatVfx(Player p, Location targetLoc, String archetype, boolean isSkill, boolean accent) {
-        Location mid = p.getEyeLocation().add(p.getEyeLocation().getDirection().multiply(1.4));
+        Location eye = p.getEyeLocation();
+        float yaw = eye.getYaw();
+        float pitch = eye.getPitch();
+        Location mid = eye.clone().add(eye.getDirection().multiply(1.4));
         Location hitLoc = targetLoc.clone().add(0, 1.2, 0);
-        float yaw = p.getLocation().getYaw();
-        float pitch = p.getLocation().getPitch();
         if (plugin.pack.active(p)) {
             if (isSkill) {
                 switch (archetype) {
-                    case "SPEAR" -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.6f,
-                        List.of("sp_lance_f0", "sp_lance_f1", "sp_lance_f2", "sp_lance_f3", "sp_lance_f4", "sr_hit"), 2);
-                    case "STAFF" -> {
-                        plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.5f,
-                            List.of("st_pillar", "st_nova_f0", "st_nova_f1", "st_nova_f2", "st_nova_f3"), 2);
-                    }
+                    case "SPEAR" -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.6f, VFX_SK_SPEAR, 2);
+                    case "STAFF" -> plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.5f, VFX_SK_STAFF, 2);
                     case "CROSSBOW" -> {
-                        plugin.pack.playSequence(p, mid, yaw, pitch, 1.3f, List.of("cb_muzzle", "cb_bolt"), 2);
-                        plugin.pack.playSequence(p, hitLoc, yaw, pitch, 1.4f, List.of("sr_dart", "sr_hit"), 2);
+                        plugin.pack.playSequence(p, mid, yaw, pitch, 1.3f, VFX_SK_CB_MUZZLE, 2);
+                        plugin.pack.playSequence(p, hitLoc, yaw, pitch, 1.4f, VFX_SK_CB_HIT, 2);
                     }
-                    default -> {
-                        plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.7f,
-                            List.of("gs_shock_f0", "gs_shock_f1", "gs_shock_f2", "sr_hit"), 2);
-                    }
+                    default -> plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.7f, VFX_SK_GS, 2);
                 }
             } else {
                 switch (archetype) {
-                    case "SPEAR" -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.4f,
-                        List.of("sp_lance_f0", "sp_lance_f2", "fx_hit"), 2);
-                    case "STAFF" -> plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.3f,
-                        List.of("st_crystal", "sr_seal"), 2);
-                    case "CROSSBOW" -> plugin.pack.playSequence(p, hitLoc, yaw, pitch, 1.2f,
-                        List.of("cb_bolt", "fx_hit"), 2);
-                    default -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.5f,
-                        accent ? List.of("gs_slash_f0", "gs_slash_f2", "gs_slash_f4", "sr_hit")
-                               : List.of("sr_slash_f0", "sr_slash_f1", "sr_slash_f2"), 2);
+                    case "SPEAR" -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.4f, VFX_AA_SPEAR, 2);
+                    case "STAFF" -> plugin.pack.playSequence(p, hitLoc, yaw, 0f, 1.3f, VFX_AA_STAFF, 2);
+                    case "CROSSBOW" -> plugin.pack.playSequence(p, hitLoc, yaw, pitch, 1.2f, VFX_AA_CB, 2);
+                    default -> plugin.pack.playSequence(p, mid, yaw, pitch, 1.5f, accent ? VFX_AA_GS_FIN : VFX_AA_GS, 2);
                 }
             }
             return;
@@ -1053,6 +1084,7 @@ final class SkyCourt implements Listener {
     }
 
     private void tick() {
+        if (players.isEmpty() && dummies.isEmpty()) return;
         for (Match m : List.copyOf(players.values())) {
             if (!valid(m)) {
                 stop(m, m.seconds() >= LIMIT ? "90 秒已到，切磋结束。" : "已离开东斗技场，切磋结束。");
@@ -1121,6 +1153,10 @@ final class SkyCourt implements Listener {
         }
         double vx = (dx * forward - dz * side) / distance;
         double vz = (dz * forward + dx * side) / distance;
+        if (Math.abs(vx) < 1e-4 && Math.abs(vz) < 1e-4) {
+            m.body.setRotation(yaw, 0);
+            return;
+        }
         double nx = Math.clamp(a.getX() + vx, CX - 9.0, CX + 9.0);
         double nz = Math.clamp(a.getZ() + vz, CZ - 9.0, CZ + 9.0);
         m.body.teleport(new Location(sky, nx, 96.0, nz, yaw, 0f));
@@ -1133,21 +1169,20 @@ final class SkyCourt implements Listener {
                 p.playSound(p, Sound.BLOCK_NOTE_BLOCK_BELL, 0.7f, 1.9f);
             }
             if (m.age % 4 == 0) {
-                var dust = new Particle.DustOptions(switch (m.opponent) {
-                    case STAR -> Color.AQUA;
-                    case SHADOW -> Color.FUCHSIA;
-                    default -> Color.RED;
-                }, 1.3f);
+                Particle.DustOptions dust = switch (m.opponent) {
+                    case STAR -> DUST_AQUA;
+                    case SHADOW -> DUST_FUCHSIA;
+                    default -> DUST_RED;
+                };
                 for (int i = 0; i < 24; i++) {
-                    double angle = i * Math.PI / 12;
-                    p.spawnParticle(Particle.DUST, m.markX + Math.cos(angle) * m.radius, 96.15,
-                        m.markZ + Math.sin(angle) * m.radius, 1, 0, 0, 0, 0, dust);
+                    p.spawnParticle(Particle.DUST, m.markX + OUTER_COS[i] * m.radius, 96.15,
+                        m.markZ + OUTER_SIN[i] * m.radius, 1, 0, 0, 0, 0, dust);
                 }
                 if (m.impact - m.age <= 6) {
+                    double innerR = m.radius * 0.5;
                     for (int i = 0; i < 12; i++) {
-                        double angle = i * Math.PI / 6;
-                        p.spawnParticle(Particle.DUST, m.markX + Math.cos(angle) * (m.radius * 0.5), 96.2,
-                            m.markZ + Math.sin(angle) * (m.radius * 0.5), 1, 0, 0, 0, 0, dust);
+                        p.spawnParticle(Particle.DUST, m.markX + INNER_COS[i] * innerR, 96.2,
+                            m.markZ + INNER_SIN[i] * innerR, 1, 0, 0, 0, 0, dust);
                     }
                 }
             }
@@ -1297,16 +1332,6 @@ final class SkyCourt implements Listener {
     public void durability(PlayerItemDamageEvent e) {
         UUID id = e.getPlayer().getUniqueId();
         if (e.getPlayer().getWorld() == sky && (players.containsKey(id) || dummies.containsKey(id))) e.setCancelled(true);
-    }
-
-    @EventHandler(ignoreCancelled = true)
-    public void projectile(ProjectileLaunchEvent e) {
-        if (e.getEntity().getWorld() == sky && e.getEntity().getShooter() instanceof Entity from) {
-            UUID id = from.getUniqueId();
-            if (players.containsKey(id) || guardians.containsKey(id)
-                    || dummies.containsKey(id) || dummyBodies.containsKey(id))
-                e.setCancelled(true);
-        }
     }
 
     @EventHandler(ignoreCancelled = true) public void mount(EntityMountEvent e) {

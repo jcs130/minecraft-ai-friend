@@ -28,9 +28,10 @@
 |---|---|
 | 岛上地标 | `/sky warp` 或 `/hub warp`，点图标前往。西北星环圣塔目前只开放外景 |
 | 星泉广场 | `/sky plaza` |
-| 苏璃茶馆、米娅公会 | `/sky tea` 分享茶点，`/sky commissions` 查看三张日单，最多领两份奖励 |
-| 观瀑亭、薇拉档案馆 | `/sky stargaze` 选一项半小时赐福，`/sky profile` 看灯币、星徽和伙伴羁绊 |
-| 巴顿工坊、东斗技场 | `/sky forge` 装配擂台专用装备，`/sky arena` 任选一位守卫。空手也能打，走出擂台退出 |
+| 苏璃茶馆、米娅委托所 | `/sky tea` 分享茶点，`/sky commissions` 查看三张日单，最多领两份奖励 |
+| 观瀑亭、薇拉档案馆 | `/sky stargaze` 选一项半小时赐福，`/sky profile` 看灯币、星徽和茶伴羁绊 |
+| 巴顿工坊、东斗技场 | `/sky forge`（`/sky forge dialog`）配装，`/sky arena`（`/sky court`）挑战守卫，`/sky dummy` 测伤；进场自动派发隔离体验装，走出擂台退出 |
+| 西北星环圣塔 | `/sky glide` 配合轻羽赐福展开无鞘翅星翼滑翔，右键风羽起跃借风升空 |
 | 登岛前的位置 | `/sky back`。如果落点已被堵住，用 `/spawn` 回云津里 |
 
 岛上不发试玩装备到生存背包。新档有 100 灯币，同一件装备再次装配免费。擂台单独计算体力，每名守卫每日首胜奖励 35 灯币和 5 星徽。
@@ -46,13 +47,13 @@
 | PacketEvents 2.15.1 | 全量编译 PacketBridge 需要。上游用于过滤伤害粒子及技能弹体，栖灯原有验证组件已有该依赖。岛屿 JAR 不注册这套全局拦截。 |
 | MythicMobs 与两份 YAML | 原型以命令调用演武矿傀，缺失时尝试原版铁傀儡。示例配置保留在 `mythicmobs/`，没有安装到线上。四守卫由独立插件按对战者生成，其他玩家不可见。 |
 | Floodgate | 上游反射识别基岩玩家以选择降级界面，不包含 Geyser 桥接。当前未装，未验证基岩客户端。 |
-| HUD 和 VFX | 原 Java2D 资源生成器依赖字体，旧资源包格式 34，有全局 HUD、字体、核心着色器和物品模型替换。`pilot-check` 会生成并静态检查 [34 个模型的格式 97.1 预览包](../../integrations/qiandeng-hud-pilot/PACK26.md)，保存在 `cloud/build/qiandeng-vfx-preview.zip`。线上使用原生菜单、粒子和私有 BossBar，不推送资源包。 |
+| HUD 和 VFX | 原 Java2D 资源生成器依赖字体，旧资源包格式 34，有全局 HUD、字体、核心着色器和物品模型替换。`pilot-check` 会生成并静态检查 [34 个模型的格式 97.1 预览包](../../integrations/qiandeng-hud-pilot/PACK26.md)，保存在 `cloud/build/qiandeng-vfx-preview.zip`。线上默认保持原生菜单、粒子与私有 BossBar，同时提供 `/sky pack` 自愿可选 26.3 资源包（3 图标 + 34 帧 3D 特效）。 |
 | MCP 与 HTTP | 旧版 HTTP 分发及 MCP 配对、令牌与策略提案使用 JDK HTTP Server。新入口不装载这两个服务，不使用 25974 或 25975 端口。单服原型的世界规则、推包及 MCP 默认也关闭。 |
 | 仅策划选型 | Geyser、ViaVersion、ProtocolLib、WorldGuard、CoreProtect、GrimAC、Chunky、FancyNpcs、Vault 等不是此原型直接调用的依赖。新服保留既有 LuckPerms、HuskHomes、GSit、BetonQuest、AuthMe 和 Simple Voice Chat。 |
 
 岛上以 `qideng:sky` 键和唯一存档标记识别，路径为 `<level-name>/dimensions/qideng/sky`。只对本维度施加保护、阻止非自定义生物生成。原有主世界、下界、末地由原插件管理。出生点、原有主城、背包、账号及 600 秒野外苦力怕修复策略保留。缺少身份标记、蓝图不符或落点阻塞时，停止开放登岛入口。不要手工预建目录、覆盖旧存档或同时装入 QiandengHudPilot.jar。
 
-原型目录含 16 个委托模板。当前用 4 个 M1 事件生成 3 张日单，最多领 2 份。已接入擂台伤害、观星、跃空、分享茶点。5 种茶点可提升档案中纱织的羁绊，其余 3 项炼金内容未发放。16 武器、12 防具套装、8 符文仅解锁擂台配装，虚拟伤害加成合计上限 5。强化、回收、全服经济、实体伙伴和塔内副本未上线。
+原型目录含 16 个委托模板。当前用 4 个 M1 事件生成 3 张日单，最多领 2 份。已接入擂台伤害、观星、跃空、分享茶点。5 种茶点可提升档案中纱织的羁绊，其余 3 项炼金内容暂未发放。16 武器、12 防具套装、8 符文按内容表真实 HP / ATK / SP / ARM / CRIT / SPD 数值生效，仅限擂台边界内使用。强化、回收、全服经济与塔内副本未在浮岛端启用。
 
 ## 独立复验
 

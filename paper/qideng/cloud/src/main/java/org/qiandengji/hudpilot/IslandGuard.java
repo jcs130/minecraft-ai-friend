@@ -1,5 +1,8 @@
 package org.qiandengji.hudpilot;
 
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import org.bukkit.Material;
+import org.bukkit.Tag;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
@@ -29,15 +32,26 @@ final class IslandGuard implements Listener {
     @EventHandler public void take(PlayerBucketFillEvent e) { prevent(e,e.getPlayer()); }
     @EventHandler public void action(PlayerInteractEvent e) {
         if (!island(e.getPlayer().getWorld())) return;
+        var item = e.getItem();
         switch(e.getAction()) {
             case RIGHT_CLICK_BLOCK -> {
-                if (SkyGear.isTempItem(e.getItem())) {
+                if (SkyGear.isTempItem(item)) {
                     e.setUseInteractedBlock(Event.Result.DENY);
-                } else if (e.getHand()==org.bukkit.inventory.EquipmentSlot.HAND) prevent(e,e.getPlayer());
+                    return;
+                }
+                var clicked = e.getClickedBlock();
+                Material type = clicked == null ? Material.AIR : clicked.getType();
+                boolean seat = Tag.STAIRS.isTagged(type) || Tag.SLABS.isTagged(type) || Tag.WOOL_CARPETS.isTagged(type);
+                if (seat && (item == null || item.isEmpty() || !item.getType().isBlock())) {
+                    return;
+                }
+                if (e.getHand()==org.bukkit.inventory.EquipmentSlot.HAND) prevent(e,e.getPlayer());
                 else e.setCancelled(true);
             }
             case RIGHT_CLICK_AIR -> {
-                if (!SkyGear.isTempItem(e.getItem())) e.setCancelled(true);
+                if (!SkyGear.isTempItem(item) && (item == null || !item.hasData(DataComponentTypes.CONSUMABLE))) {
+                    e.setCancelled(true);
+                }
             }
             case PHYSICAL -> e.setCancelled(true);
             default -> {}

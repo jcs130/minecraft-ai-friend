@@ -18,6 +18,7 @@ import org.joml.Vector3f;
 /** A single optional pack. Keep every icon and transient effect private to the accepting client. */
 final class SkyPack implements Listener {
     static final String SHA1="a3623656f7939f96d799d6b88cc09b34ab21355b";
+    private static final byte[] SHA1_BYTES=HexFormat.of().parseHex(SHA1);
     private static final UUID ID=UUID.fromString("62c64266-5a76-3f6c-b250-9e9f5c60c228");
     private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/7f1fd4227d9c389a01fced2f9059bbc888fd2b24/paper/qideng/cloud/release/qideng-sky-26.3.zip";
     private static final List<String> GALLERY=List.of(
@@ -26,6 +27,10 @@ final class SkyPack implements Listener {
             "sp_lance_f3","sp_lance_f4","st_pillar","st_nova_f0","st_nova_f1","st_nova_f2","st_nova_f3",
             "st_crystal","cb_muzzle","cb_bolt","fx_hit","fx_aegis","sr_slash_f0","sr_slash_f1","sr_slash_f2",
             "sr_seal","sr_halo","sr_bloom","sr_hit","sr_aegis","sr_ribbon","sr_dart");
+    private static final Map<String,ItemStack> MODEL_CACHE=new HashMap<>();
+    static {
+        for(String name:GALLERY) MODEL_CACHE.put(name,createModel(name));
+    }
     private static final int MAX_DISPLAYS = 3;
     private final SkyCity plugin;
     private final Set<UUID> requested=new HashSet<>(), loaded=new HashSet<>();
@@ -56,7 +61,7 @@ final class SkyPack implements Listener {
         if(now<next.getOrDefault(id,Long.MIN_VALUE)) { p.sendMessage("请稍后再试。"); return; }
         next.put(id,now+1_000_000_000L);
         requested.add(id);
-        p.addResourcePack(ID,URL,HexFormat.of().parseHex(SHA1),
+        p.addResourcePack(ID,URL,SHA1_BYTES,
                 "栖灯浮岛 · 3 个罗盘图标和 34 个特效模型，约 233 KiB。拒绝后可照常游玩。",false);
     }
 
@@ -125,6 +130,9 @@ final class SkyPack implements Listener {
         }.runTaskTimer(plugin,frameTicks,frameTicks);
     }
     private static ItemStack model(String name) {
+        return MODEL_CACHE.computeIfAbsent(name,SkyPack::createModel);
+    }
+    private static ItemStack createModel(String name) {
         var icon=ItemStack.of(Material.PAPER);
         icon.editMeta(meta->meta.setItemModel(new NamespacedKey("qiandeng","vfx/"+name)));
         return icon;

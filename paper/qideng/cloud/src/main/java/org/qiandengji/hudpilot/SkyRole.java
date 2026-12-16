@@ -18,7 +18,7 @@ enum SkyRole {
             "先暖暖手，茶刚好。","我喜欢把第一块松饼掰成两半。和纱织分着吃，甜味留得久。"),
     VERA("薇拉","星光附魔与图书学者","profile","efe",true,0x8c7ccc,Material.ENCHANTED_BOOK,
             "书签还夹在星图里。","我替云城记下星象、符文和旅伴的故事。缺一页也不能靠猜。"),
-    MIA("米娅","冒险者公会主管","commissions","ari",true,0xbb556d,Material.WRITABLE_BOOK,
+    MIA("米娅","云城委托主管","commissions","ari",true,0xbb556d,Material.WRITABLE_BOOK,
             "来，咱们对一下今天的单子。","我管公会的委托。做完再领，一天两笔，我一笔也不会漏。"),
     BARTON("巴顿","锻造与炼金宗师","forge","makena",false,0x805038,Material.COPPER_INGOT,
             "站到风箱这边，别让火星烫着。","我是巴顿。锻炉里出来的是擂台配装，带回野外可挡不住箭。"),
@@ -53,7 +53,7 @@ enum SkyRole {
             case VERA -> portrait("星光书阁","爱追问细节，遇到没把握的事会明说",
                 "我在旧书背面发现半幅手绘星图，顺着背面的水痕，才认出画图的人坐在桥边。",
                 "和守桥人补完泛黄星图上的引路星",LINXI,"星签");
-            case MIA -> portrait("冒险者公会","利落爽朗，习惯先听清对方想做什么",
+            case MIA -> portrait("星泉委托所","利落爽朗，习惯先听清对方想做什么",
                 "最早的委托簿上有张茶渍，是我第一次熬夜核账时苏璃留下的印记。我一直没舍得换掉。",
                 "让回城的人都有地方坐下说一说路上的见闻",SULI,"信笺");
             case BARTON -> portrait("云城工坊","话少实在，说起材料会耐心解释",
