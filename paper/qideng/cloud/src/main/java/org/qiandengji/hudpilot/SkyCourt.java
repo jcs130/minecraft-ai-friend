@@ -1,6 +1,7 @@
 package org.qiandengji.hudpilot;
 
 import city.qideng.session.Session;
+import city.qideng.ui.Painted;
 import io.papermc.paper.datacomponent.item.ResolvableProfile;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.registry.data.dialog.ActionButton;
@@ -20,6 +21,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.logging.Level;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
@@ -106,6 +109,9 @@ final class SkyCourt implements Listener {
     private static final List<String> VFX_AA_GS = List.of("sr_slash_f0", "sr_slash_f1", "sr_slash_f2");
     private static final List<String> VFX_DODGE = List.of("sr_ribbon");
     private static final EnumMap<Guardian, NamespacedKey> WIN_DAY_KEYS = new EnumMap<>(Guardian.class);
+    private static final Pattern PAT_GUARDIAN = Pattern.compile("\"guardian\":\"([^\"]+)\"");
+    private static final Pattern PAT_DUR = Pattern.compile("\"durationSec\":(\\d+)");
+    private static final Pattern PAT_HITS = Pattern.compile("\"hits\":(\\d+)");
     static {
         for (int i = 0; i < 24; i++) {
             double a = i * Math.PI / 12.0;
@@ -177,8 +183,8 @@ final class SkyCourt implements Listener {
         final BossBar bar = BossBar.bossBar(Component.empty(), 1, BossBar.Color.GREEN, BossBar.Overlay.PROGRESS);
         final long started = System.nanoTime();
         int hp, enemyHp, hits, age, nextAttack = 30, impact, brokenUntil, dodgeUntil;
-        long nextHitMs;
-        boolean second, needsFtueTraining;
+        long nextHitMs, ironBarkUntilMs;
+        boolean second, needsFtueTraining, usedVitalDew, usedIronBark;
         double markX, markZ, radius;
 
         Match(Player player, Mannequin body, Guardian opponent, SkyMenus.ArenaStats stats, boolean needsFtueTraining) {
@@ -191,6 +197,10 @@ final class SkyCourt implements Listener {
             this.hp = this.maxHp;
             this.enemyHp = opponent.hp;
             this.needsFtueTraining = needsFtueTraining;
+        }
+
+        int effectiveArm() {
+            return stats.arm() + (System.currentTimeMillis() < ironBarkUntilMs ? 20 : 0);
         }
 
         int seconds() { return (int) ((System.nanoTime() - started) / 1_000_000_000L); }
@@ -320,7 +330,7 @@ final class SkyCourt implements Listener {
         UUID id = p.getUniqueId();
         UUID token = UUID.randomUUID();
         dialogTokens.put(id, token);
-        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
+        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog, store);
         var comp = store.getCompanion(id);
         int elo = comp == null ? 1000 : comp.elo();
         String today = energyDay(p);
@@ -331,11 +341,12 @@ final class SkyCourt implements Listener {
             buttons.add(dialogButton(id, token, g.name + " (" + g.hp + " HP / ARM " + g.arm + ")" + clearedTag, () -> start(p, g)));
         }
         buttons.add(dialogButton(id, token, "测伤木桩 (ARM 0/100)", () -> startDummy(p, false)));
+        buttons.add(dialogButton(id, token, "擂台战报", () -> openReport(p)));
         buttons.add(dialogButton(id, token, "流派换装", () -> plugin.openMenu(p, "forge_dialog")));
         buttons.add(dialogButton(id, token, "稍后再来", () -> {}));
 
-        String summary = "当前配装：[" + stats.weapon().archetype() + "] " + stats.weapon().name()
-            + "  |  护甲：" + (stats.armor() != null ? stats.armor().name() : "见习轻甲")
+        String summary = "当前配装：[" + stats.weapon().archetype() + "] " + stats.weaponDisplayName()
+            + "  |  护甲：" + stats.armorDisplayName()
             + "  |  积分：" + elo
             + "\n真实面板：" + stats.shortSummary()
             + "\n操作：左键普攻连击（法杖/手弩可远程）、右键或 2 号格战技、F/3 号格翻滚（重剑可举剑弹反）。";
@@ -349,8 +360,105 @@ final class SkyCourt implements Listener {
             .type(DialogType.multiAction(buttons, null, 2))));
     }
 
-    private ActionButton dialogButton(UUID id, UUID token, String label, Runnable action) {
-        var click = DialogAction.customClick((view, audience) -> {
+    void openReport(Player p) {
+        if (!ready(p)) return;
+        UUID id = p.getUniqueId();
+        UUID token = UUID.randomUUID();
+        dialogTokens.put(id, token);
+        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog, store);
+        var comp = store.getCompanion(id);
+        int elo = comp == null ? 1000 : comp.elo();
+        String today = energyDay(p);
+        int winsToday = 0;
+        for (Guardian g : Guardian.values()) {
+            if (wonToday(p, g, today)) winsToday++;
+        }
+        List<HubStore.ArenaMatchRecord> recent = store.listRecentArenaMatches(id, 4);
+        List<String> lines = new java.util.ArrayList<>(recent.size());
+        for (HubStore.ArenaMatchRecord rec : recent) {
+            lines.add(formatMatchLine(rec));
+        }
+        String gearLine = stats.weaponDisplayName() + " / " + stats.armorDisplayName();
+        if (SkyUiCards.folioLoaded(p)) {
+            var data = new SkyUiCards.ReportCardData(elo, winsToday, gearLine, lines);
+            List<Painted.Tab> tabs = List.of(
+                    reportTab(id, token, 0, "挑战守卫", "返回东斗技场守卫选关", () -> openDialog(p)),
+                    reportTab(id, token, 1, "测伤木桩", "立即切入东斗技场测伤木桩", () -> startDummy(p, false)),
+                    reportTab(id, token, 2, "保底强化", "前往巴顿强化台", () -> plugin.openMenu(p, "enhance")),
+                    reportTab(id, token, 3, "流派换装", "快速切换武器流派", () -> plugin.openMenu(p, "forge_dialog")),
+                    reportTab(id, token, 4, "个人档案", "返回薇拉浮空岛档案卡", () -> plugin.openMenu(p, "profile")),
+                    reportTab(id, token, 5, "关闭战报", "关闭当前战报面板", () -> {}));
+            SkyUiCards.showCourtReport(p, data, tabs);
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("擂台积分：").append(elo).append("  |  今日首胜：").append(winsToday).append("/4\n");
+        sb.append("当前配装：").append(gearLine).append("\n");
+        sb.append("面板详情：").append(stats.shortSummary()).append("\n\n");
+        if (lines.isEmpty()) {
+            sb.append("暂无切磋记录，前往东斗技场挑战四位守卫即可留档。");
+        } else {
+            sb.append("最近战绩：\n");
+            for (String line : lines) {
+                sb.append("· ").append(line).append('\n');
+            }
+        }
+        List<ActionButton> buttons = List.of(
+                dialogButton(id, token, "挑战守卫", () -> openDialog(p)),
+                dialogButton(id, token, "测伤木桩", () -> startDummy(p, false)),
+                dialogButton(id, token, "保底强化", () -> plugin.openMenu(p, "enhance")),
+                dialogButton(id, token, "个人档案", () -> plugin.openMenu(p, "profile")),
+                dialogButton(id, token, "关闭", () -> {}));
+        p.showDialog(Dialog.create(factory -> factory.empty()
+            .base(DialogBase.builder(Component.text("东斗技场 · 艾伦战报簿", NamedTextColor.GOLD))
+                .pause(false).canCloseWithEscape(true)
+                .body(List.of(
+                    DialogBody.item(ItemStack.of(Material.WRITABLE_BOOK), null, false, false, 24, 24),
+                    DialogBody.plainMessage(Component.text(sb.toString()), 300)))
+                .build())
+            .type(DialogType.multiAction(buttons, null, 2))));
+    }
+
+    private static String formatMatchLine(HubStore.ArenaMatchRecord rec) {
+        String outcome = "ATTACKER".equals(rec.winner()) ? "胜" : "退";
+        String gId = extractJsonString(PAT_GUARDIAN, rec.replayJson(), "guardian");
+        String gName = gId;
+        for (Guardian g : Guardian.values()) {
+            if (g.id.equals(gId)) {
+                gName = g.name;
+                break;
+            }
+        }
+        int sec = extractJsonInt(PAT_DUR, rec.replayJson(), 0);
+        int hits = extractJsonInt(PAT_HITS, rec.replayJson(), 0);
+        String eloTxt = rec.eloDelta() >= 0 ? ("+" + rec.eloDelta() + "分") : (rec.eloDelta() + "分");
+        return outcome + " · " + gName + " · " + sec + "s · " + hits + "击 · " + eloTxt;
+    }
+
+    private static String extractJsonString(Pattern pat, String json, String fallback) {
+        if (json == null) return fallback;
+        Matcher m = pat.matcher(json);
+        return m.find() ? m.group(1) : fallback;
+    }
+
+    private static int extractJsonInt(Pattern pat, String json, int fallback) {
+        if (json == null) return fallback;
+        Matcher m = pat.matcher(json);
+        if (!m.find()) return fallback;
+        try {
+            return Integer.parseInt(m.group(1));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    private Painted.Tab reportTab(UUID id, UUID token, int icon, String label, String tip, Runnable action) {
+        var click = customClickAction(id, token, action);
+        return new Painted.Tab(icon, label, tip, ClickEvent.custom(click.id(), click.additions()));
+    }
+
+    private DialogAction.CustomClickAction customClickAction(UUID id, UUID token, Runnable action) {
+        return DialogAction.customClick((view, audience) -> {
             if (!(audience instanceof Player player) || !player.getUniqueId().equals(id)) return;
             if (!plugin.isEnabled()) return;
             Bukkit.getScheduler().runTask(plugin, () -> {
@@ -358,7 +466,10 @@ final class SkyCourt implements Listener {
                 action.run();
             });
         }, ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());
-        return ActionButton.create(Component.text(label), null, 140, click);
+    }
+
+    private ActionButton dialogButton(UUID id, UUID token, String label, Runnable action) {
+        return ActionButton.create(Component.text(label), null, 140, customClickAction(id, token, action));
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -413,7 +524,7 @@ final class SkyCourt implements Listener {
     boolean refreshDummyLoadout(Player p) {
         DummySession d = dummies.get(p.getUniqueId());
         if (d == null || !validDummy(d)) return false;
-        d.stats = SkyMenus.computeStats(p, catalog);
+        d.stats = SkyMenus.computeStats(p, catalog, store);
         d.archetype = d.stats.weapon().archetype();
         d.hits = 0;
         d.nextHitMs = 0L;
@@ -518,7 +629,7 @@ final class SkyCourt implements Listener {
             p.sendMessage("守卫未能入场，本次挑战已取消。");
             return;
         }
-        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
+        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog, store);
         var m = new Match(p, body, g, stats, profile.ftueStep() == 1);
         players.put(p.getUniqueId(), m);
         guardians.put(body.getUniqueId(), m);
@@ -557,7 +668,7 @@ final class SkyCourt implements Listener {
             p.sendMessage("测伤木桩未能就位，请稍后重试。");
             return;
         }
-        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
+        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog, store);
         var d = new DummySession(p, body, stats, armorVal);
         dummies.put(p.getUniqueId(), d);
         dummyBodies.put(body.getUniqueId(), d);
@@ -681,15 +792,24 @@ final class SkyCourt implements Listener {
         return dist <= maxDist && dot >= 0.80;
     }
 
-    private static void spawnRangedTrail(Player p, Location eye, Location hitLoc, String archetype) {
-        Particle ptype = "STAFF".equals(archetype) ? Particle.END_ROD : Particle.CRIT;
+    private static void spawnRangedTrail(Player p, Location eye, Location hitLoc, String archetype, boolean arcaneBolt) {
+        Particle ptype = arcaneBolt ? Particle.END_ROD
+            : "STAFF".equals(archetype) ? Particle.END_ROD : Particle.CRIT;
         Vector step = hitLoc.toVector().subtract(eye.toVector()).multiply(1.0 / 8.0);
         Location cur = eye.clone();
         for (int i = 0; i < 8; i++) {
             cur.add(step);
-            p.spawnParticle(ptype, cur, 1, 0.02, 0.02, 0.02, 0.01);
+            p.spawnParticle(ptype, cur, arcaneBolt ? 2 : 1, 0.02, 0.02, 0.02, 0.01);
         }
         p.playSound(p, "STAFF".equals(archetype) ? Sound.ENTITY_EVOKER_CAST_SPELL : Sound.ITEM_CROSSBOW_SHOOT, 0.6f, 1.3f);
+    }
+
+    private boolean consumeArcaneBolt(Player p, String archetype, Match m) {
+        if (!"CROSSBOW".equals(archetype) || !SkyMenus.consumeAlchemyStock(p, "ammo_arcane_bolt")) {
+            return false;
+        }
+        gear.syncArenaAlchemySlots(p, archetype, m != null && m.usedVitalDew, m != null && m.usedIronBark);
+        return true;
     }
 
     private boolean performMatchPrimary(Match m, boolean rangedCheck) {
@@ -701,29 +821,32 @@ final class SkyCourt implements Listener {
         double mult = m.hits % 3 == 0 ? 1.35 : 1.0;
         boolean brokeShield = m.blocking() && p.isSneaking();
         boolean blockedCounter = m.blocking() && !p.isSneaking();
+        boolean arcaneBolt = !blockedCounter && consumeArcaneBolt(p, m.archetype, m);
+        double effectiveMult = arcaneBolt ? mult * 1.10 : mult;
         DamageRoll roll = blockedCounter
             ? calcHitDamage(m.stats, m.opponent.arm, 0.25, false)
-            : calcHitDamage(m.stats, m.opponent.arm, mult, true);
-        int reflect = blockedCounter ? mitigateIncoming(10, m.stats.arm()) : 0;
+            : calcHitDamage(m.stats, m.opponent.arm, effectiveMult, true);
+        int reflect = blockedCounter ? mitigateIncoming(10, m.effectiveArm()) : 0;
         Location hitLoc = m.body.getLocation().add(0, 1.1, 0);
-        if (rangedCheck) spawnRangedTrail(p, p.getEyeLocation(), hitLoc, m.archetype);
+        if (rangedCheck) spawnRangedTrail(p, p.getEyeLocation(), hitLoc, m.archetype, arcaneBolt);
         HitKind kind = brokeShield ? HitKind.SHIELD_BREAK
             : blockedCounter ? HitKind.BLOCKED
             : (m.hits % 3 == 0) ? HitKind.FINISHER : HitKind.NORMAL;
         int dealt = applyStrikeToMatch(m, roll, kind, reflect);
         playCombatVfx(p, m.body.getLocation(), m.archetype, false, m.hits % 3 == 0);
         if (players.get(p.getUniqueId()) == m) {
+            String boltTag = arcaneBolt ? " ✦星矢" : "";
             String critTag = roll.crit() ? " ★暴击" : "";
             if (brokeShield) {
                 p.playSound(p, Sound.ITEM_SHIELD_BREAK, 0.75f, 1.0f);
-                p.sendActionBar(Component.text("破盾成功！连击" + critTag + " -" + dealt, NamedTextColor.GOLD));
+                p.sendActionBar(Component.text("破盾成功！连击" + boltTag + critTag + " -" + dealt, NamedTextColor.GOLD));
             } else if (blockedCounter) {
                 p.playSound(p, Sound.ITEM_SHIELD_BLOCK, 0.75f, 0.9f);
                 p.sendActionBar(Component.text("守卫举盾反击！体力 -" + reflect + "（潜行/战技破盾）", NamedTextColor.RED));
             } else if (m.hits % 3 == 0) {
-                p.sendActionBar(Component.text("三段重击！" + critTag + " -" + dealt, NamedTextColor.GOLD));
+                p.sendActionBar(Component.text("三段重击！" + boltTag + critTag + " -" + dealt, NamedTextColor.GOLD));
             } else {
-                p.sendActionBar(Component.text("连击 " + (m.hits % 3) + "/3" + critTag + " · -" + dealt, NamedTextColor.WHITE));
+                p.sendActionBar(Component.text("连击 " + (m.hits % 3) + "/3" + boltTag + critTag + " · -" + dealt, NamedTextColor.WHITE));
             }
         }
         return true;
@@ -736,13 +859,15 @@ final class SkyCourt implements Listener {
         d.nextHitMs = now + attackIntervalMs(d.archetype);
         d.hits++;
         double mult = d.hits % 3 == 0 ? 1.35 : 1.0;
+        boolean arcaneBolt = consumeArcaneBolt(p, d.archetype, null);
+        if (arcaneBolt) mult *= 1.10;
         DamageRoll roll = calcHitDamage(d.stats, d.armor, mult, true);
         Location hitLoc = d.body.getLocation().add(0, 1.1, 0);
-        if (rangedCheck) spawnRangedTrail(p, p.getEyeLocation(), hitLoc, d.archetype);
+        if (rangedCheck) spawnRangedTrail(p, p.getEyeLocation(), hitLoc, d.archetype, arcaneBolt);
         HitKind kind = (d.hits % 3 == 0) ? HitKind.FINISHER : HitKind.NORMAL;
         int dealt = applyStrikeToDummy(d, roll, kind);
         playCombatVfx(p, d.body.getLocation(), d.archetype, false, d.hits % 3 == 0);
-        String suffix = (d.hits % 3 == 0 ? "（三段重击）" : "") + (roll.crit() ? " ★暴击" : "");
+        String suffix = (d.hits % 3 == 0 ? "（三段重击）" : "") + (arcaneBolt ? " ✦星矢" : "") + (roll.crit() ? " ★暴击" : "");
         p.sendActionBar(Component.text("命中木桩" + suffix + " -" + dealt + "（ARM " + d.armor + "）",
             roll.crit() ? NamedTextColor.GOLD : NamedTextColor.AQUA));
         return true;
@@ -782,11 +907,44 @@ final class SkyCourt implements Listener {
             e.setUseItemInHand(Event.Result.DENY);
             return;
         }
+        if ("arena_potion_dew".equals(role) || "arena_potion_bark".equals(role)) {
+            e.setUseItemInHand(Event.Result.DENY);
+            useArenaPotion(p, m, role);
+            return;
+        }
         String archetype = m != null ? m.archetype : d.archetype;
         if ("arena_skill".equals(role) || ("arena_weapon".equals(role) && !"GREATSWORD".equals(archetype))) {
             e.setUseItemInHand(Event.Result.DENY);
             executeSkill(p, m, d, archetype);
         }
+    }
+
+    private void useArenaPotion(Player p, Match m, String role) {
+        if (m == null) {
+            p.sendActionBar(Component.text("炼金药剂仅在挑战守卫时消耗生效", NamedTextColor.GRAY));
+            return;
+        }
+        if (p.getCooldown(SkyGear.CD_POTION) > 0) return;
+        if ("arena_potion_dew".equals(role)) {
+            if (m.usedVitalDew || !SkyMenus.consumeAlchemyStock(p, "potion_vital_dew")) return;
+            m.usedVitalDew = true;
+            int heal = Math.max(1, (int) Math.round(m.maxHp * 0.38));
+            m.hp = Math.min(m.maxHp, m.hp + heal);
+            p.setCooldown(SkyGear.CD_POTION, 30);
+            gear.syncArenaAlchemySlots(p, m.archetype, m.usedVitalDew, m.usedIronBark);
+            p.playSound(p, Sound.ENTITY_GENERIC_DRINK, 0.7f, 1.15f);
+            p.spawnParticle(Particle.HEART, p.getLocation().add(0, 1.5, 0), 8, 0.3, 0.25, 0.3, 0.0);
+            p.sendActionBar(Component.text("活力星露 · 体力 +" + heal + "（" + m.hp + "/" + m.maxHp + "）", NamedTextColor.GREEN));
+            return;
+        }
+        if (m.usedIronBark || !SkyMenus.consumeAlchemyStock(p, "potion_iron_bark")) return;
+        m.usedIronBark = true;
+        m.ironBarkUntilMs = System.currentTimeMillis() + 60_000L;
+        p.setCooldown(SkyGear.CD_POTION, 30);
+        gear.syncArenaAlchemySlots(p, m.archetype, m.usedVitalDew, m.usedIronBark);
+        p.playSound(p, Sound.ITEM_ARMOR_EQUIP_IRON, 0.8f, 1.15f);
+        p.spawnParticle(Particle.ENCHANT, p.getLocation().add(0, 1.2, 0), 16, 0.4, 0.4, 0.4, 0.2);
+        p.sendActionBar(Component.text("坚壁抗性生效！60 秒内 ARM +20（当前 ARM " + m.effectiveArm() + "）", NamedTextColor.AQUA));
     }
 
     private void executeSkill(Player p, Match m, DummySession d, String archetype) {
@@ -836,6 +994,10 @@ final class SkyCourt implements Listener {
         double dist = toTarget.length();
         double dot = dist > 1e-4 ? eye.getDirection().normalize().dot(toTarget.clone().normalize()) : 1.0;
 
+        boolean arcaneBolt = consumeArcaneBolt(p, archetype, m);
+        if (arcaneBolt) {
+            spawnRangedTrail(p, eye, target.getLocation().add(0, 1.1, 0), archetype, true);
+        }
         playCombatVfx(p, target.getLocation(), archetype, true, true);
         if (dist <= maxDist && dot >= minDot && p.hasLineOfSight(target)) {
             double skillMult = switch (archetype) {
@@ -845,6 +1007,7 @@ final class SkyCourt implements Listener {
                 case "CROSSBOW" -> 1.55;
                 default -> 1.50;
             };
+            if (arcaneBolt) skillMult *= 1.10;
             SkyMenus.ArenaStats stats = m != null ? m.stats : d.stats;
             int targetArm = m != null ? m.opponent.arm : d.armor;
             DamageRoll roll = calcHitDamage(stats, targetArm, skillMult, true);
@@ -860,12 +1023,13 @@ final class SkyCourt implements Listener {
                 dealt = applyStrikeToDummy(d, roll, kind);
             }
             if (m == null || players.get(p.getUniqueId()) == m) {
+                String boltTag = arcaneBolt ? " ✦星矢" : "";
                 String critTag = roll.crit() ? " ★暴击" : "";
                 if (brokeShield) {
                     p.playSound(p, Sound.ITEM_SHIELD_BREAK, 0.75f, 1.0f);
-                    p.sendActionBar(Component.text("破盾成功！战技命中 -" + dealt + critTag, NamedTextColor.GOLD));
+                    p.sendActionBar(Component.text("破盾成功！战技命中 -" + dealt + boltTag + critTag, NamedTextColor.GOLD));
                 } else {
-                    p.sendActionBar(Component.text("释放战技！命中 -" + dealt + critTag, NamedTextColor.GOLD));
+                    p.sendActionBar(Component.text("释放战技！命中 -" + dealt + boltTag + critTag, NamedTextColor.GOLD));
                 }
             }
         } else {
@@ -1102,8 +1266,9 @@ final class SkyCourt implements Listener {
             } else {
                 cue = m.blocking() ? "潜行/战技破盾" : "近战/战技试招";
             }
+            boolean barkOn = System.currentTimeMillis() < m.ironBarkUntilMs;
             m.bar.name(Component.text("东斗技场 · " + (LIMIT - m.seconds()) + "s · 我方 "
-                + m.hp + "/" + m.maxHp + " (ARM " + m.stats.arm() + ") | "
+                + m.hp + "/" + m.maxHp + " (ARM " + m.effectiveArm() + (barkOn ? "+抗" : "") + ") | "
                 + m.opponent.name + " " + m.enemyHp + "/" + m.opponent.hp + " · " + cue));
             m.bar.progress(Math.clamp((float) m.hp / m.maxHp, 0f, 1f));
             m.bar.color(m.impact != 0 ? BossBar.Color.RED : BossBar.Color.GREEN);
@@ -1213,9 +1378,10 @@ final class SkyCourt implements Listener {
                 p.sendActionBar(Component.text("星盾弹反！反击 -" + dealt + critTag, NamedTextColor.GOLD));
             }
         } else if (!sneakBlock && inCircle) {
-            int cost = mitigateIncoming(m.opponent.hitDamage, m.stats.arm());
+            int activeArm = m.effectiveArm();
+            int cost = mitigateIncoming(m.opponent.hitDamage, activeArm);
             m.hp = Math.max(0, m.hp - cost);
-            String armTag = m.stats.arm() > 0 ? "（护甲减伤）" : "";
+            String armTag = activeArm > 0 ? "（护甲减伤）" : "";
             p.sendActionBar(Component.text("擂台体力 -" + cost + armTag, NamedTextColor.RED));
             p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_STRONG, .65f, .8f);
         } else {
@@ -1262,6 +1428,7 @@ final class SkyCourt implements Listener {
                 : "首胜！灯币 +35，星徽 +5，积分 +" + delta + "。";
             p.sendMessage(Component.text("艾伦 · " + g.name + " · " + message, NamedTextColor.GOLD)
                 .append(Component.text(" 〔再战一局〕", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/sky court")))
+                .append(Component.text(" 〔战报〕", NamedTextColor.LIGHT_PURPLE).clickEvent(ClickEvent.runCommand("/sky report")))
                 .append(Component.text(" 〔流派换装〕", NamedTextColor.GREEN).clickEvent(ClickEvent.runCommand("/sky forge dialog"))));
             var times = Title.Times.times(Duration.ofMillis(200), Duration.ofMillis(1800), Duration.ofMillis(400));
             p.showTitle(Title.title(

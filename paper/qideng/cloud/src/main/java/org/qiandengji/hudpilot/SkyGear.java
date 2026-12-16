@@ -61,6 +61,7 @@ import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.LeatherArmorMeta;
+import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.scheduler.BukkitTask;
@@ -85,11 +86,16 @@ final class SkyGear implements Listener {
     static final Key CD_CROSSBOW = Key.key("qideng:skill_crossbow");
     static final Key CD_DODGE = Key.key("qideng:dodge");
     static final Key CD_GLIDE_BOOST = Key.key("qideng:glide_boost");
+    static final Key CD_POTION = Key.key("qideng:arena_potion");
 
     static final String TEMP_LOADOUT_META = "qideng:sky-temp-loadout";
     private static final long TEA_TIMEOUT_MS = 45_000L;
     private static final TooltipDisplay HIDE_ATTRS_AND_UNBREAKABLE = TooltipDisplay.tooltipDisplay()
         .addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS, DataComponentTypes.UNBREAKABLE)
+        .build();
+    private static final TooltipDisplay HIDE_POTION_TOOLTIP = TooltipDisplay.tooltipDisplay()
+        .addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS, DataComponentTypes.UNBREAKABLE,
+            DataComponentTypes.POTION_CONTENTS)
         .build();
 
     private record Saved(String mode, ItemStack[] contents, int heldSlot, long startedMs, Location anchor, long featherExpiresAtMs) {}
@@ -310,19 +316,21 @@ final class SkyGear implements Listener {
         p.setCooldown(CD_CROSSBOW, 0);
         p.setCooldown(CD_DODGE, 0);
         p.setCooldown(CD_GLIDE_BOOST, 0);
+        p.setCooldown(CD_POTION, 0);
     }
 
     void equipArenaLoadout(Player p) {
-        equipArenaLoadout(p, SkyMenus.computeStats(p, catalog));
+        equipArenaLoadout(p, SkyMenus.computeStats(p, catalog, store));
     }
 
     void equipArenaLoadout(Player p, SkyMenus.ArenaStats stats) {
         if (inMode(p, "arena")) {
             var inv = p.getInventory();
-            inv.setItem(0, buildArenaWeapon(stats.weapon()));
+            inv.setItem(0, buildArenaWeapon(stats.weapon(), stats.weaponEnhance()));
             inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
             inv.setItem(2, buildDodgeFeather());
-            inv.setChestplate(buildArenaArmor(stats.armor()));
+            applyArenaAlchemySlots(p, inv, stats.weapon().archetype(), false, false);
+            inv.setChestplate(buildArenaArmor(stats.armor(), stats.armorEnhance()));
             p.updateInventory();
             clearCombatCooldowns(p);
             applyArenaCamera(p);
@@ -330,16 +338,75 @@ final class SkyGear implements Listener {
             return;
         }
         if (!enterSession(p, "arena", p.getLocation(), 0L, inv -> {
-            inv.setItem(0, buildArenaWeapon(stats.weapon()));
+            inv.setItem(0, buildArenaWeapon(stats.weapon(), stats.weaponEnhance()));
             inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
             inv.setItem(2, buildDodgeFeather());
-            inv.setChestplate(buildArenaArmor(stats.armor()));
+            applyArenaAlchemySlots(p, inv, stats.weapon().archetype(), false, false);
+            inv.setChestplate(buildArenaArmor(stats.armor(), stats.armorEnhance()));
         })) {
             return;
         }
         clearCombatCooldowns(p);
         applyArenaCamera(p);
         applyArenaSpeed(p, stats.spdPct());
+    }
+
+    void syncArenaAlchemySlots(Player p, String archetype, boolean usedDew, boolean usedBark) {
+        if (!inMode(p, "arena")) return;
+        applyArenaAlchemySlots(p, p.getInventory(), archetype, usedDew, usedBark);
+        p.updateInventory();
+    }
+
+    private void applyArenaAlchemySlots(Player p, PlayerInventory inv, String archetype, boolean usedDew, boolean usedBark) {
+        int dewStock = usedDew ? 0 : SkyMenus.alchemyStock(p, "potion_vital_dew");
+        if (dewStock > 0) {
+            inv.setItem(3, buildArenaPotion(
+                    "活力星露药剂 · 剩余 " + dewStock,
+                    "右键瞬回 38% 擂台体力（每局限 1 次）",
+                    0xeb4c60,
+                    "arena_potion_dew"));
+        } else {
+            inv.setItem(3, null);
+        }
+        int barkStock = usedBark ? 0 : SkyMenus.alchemyStock(p, "potion_iron_bark");
+        if (barkStock > 0) {
+            inv.setItem(4, buildArenaPotion(
+                    "坚壁抗性药剂 · 剩余 " + barkStock,
+                    "右键 60 秒内临时 ARM +20（每局限 1 次）",
+                    0x6c8ca8,
+                    "arena_potion_bark"));
+        } else {
+            inv.setItem(4, null);
+        }
+        int boltStock = "CROSSBOW".equals(archetype) ? SkyMenus.alchemyStock(p, "ammo_arcane_bolt") : 0;
+        if (boltStock > 0) {
+            ItemStack bolt = ItemStack.of(Material.SPECTRAL_ARROW, Math.min(64, boltStock));
+            bolt.editMeta(meta -> {
+                meta.displayName(Component.text("能量星矢 · 剩余 " + boltStock, NamedTextColor.LIGHT_PURPLE));
+                meta.lore(List.of(
+                        Component.text("手弩攻击与战技自动消耗 1 支，伤害 +10% 并附流光尾迹", NamedTextColor.GRAY),
+                        Component.text("仅在东斗技场有效，离场自动收回", NamedTextColor.DARK_GRAY)));
+            });
+            bolt.setData(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
+            bolt.setData(DataComponentTypes.TOOLTIP_DISPLAY, HIDE_ATTRS_AND_UNBREAKABLE);
+            inv.setItem(5, tagTemp(bolt, "arena_arcane_bolt"));
+        } else {
+            inv.setItem(5, null);
+        }
+    }
+
+    private static ItemStack buildArenaPotion(String name, String desc, int rgb, String role) {
+        ItemStack potion = ItemStack.of(Material.POTION);
+        potion.editMeta(PotionMeta.class, meta -> {
+            meta.setColor(Color.fromRGB(rgb));
+            meta.displayName(Component.text(name, NamedTextColor.AQUA));
+            meta.lore(List.of(
+                    Component.text(desc, NamedTextColor.GRAY),
+                    Component.text("仅在东斗技场有效，离场自动收回", NamedTextColor.DARK_GRAY)));
+        });
+        potion.setData(DataComponentTypes.USE_COOLDOWN, UseCooldown.useCooldown(1.5f).cooldownGroup(CD_POTION).build());
+        potion.setData(DataComponentTypes.TOOLTIP_DISPLAY, HIDE_POTION_TOOLTIP);
+        return tagTemp(potion, role);
     }
 
     static Material weaponMaterial(ContentRegistry.WeaponSpec spec) {
@@ -385,7 +452,7 @@ final class SkyGear implements Listener {
         return tagTemp(item, role);
     }
 
-    ItemStack buildArenaWeapon(ContentRegistry.WeaponSpec spec) {
+    ItemStack buildArenaWeapon(ContentRegistry.WeaponSpec spec, int enhanceLevel) {
         ItemStack item = ItemStack.of(weaponMaterial(spec));
         String tempoLine = switch (spec.archetype()) {
             case "SPEAR" -> "攻速 0.70s · 连击 1.0/1.0/1.35× · 暴击 1.5×";
@@ -413,12 +480,13 @@ final class SkyGear implements Listener {
             case "CROSSBOW" -> -2.75;
             default -> -3.09;
         };
+        String enhTag = enhanceLevel > 0 ? " +" + enhanceLevel : "";
         List<Component> lore = new java.util.ArrayList<>();
-        lore.add(Component.text(SkyMenus.weaponStatSummary(spec), NamedTextColor.GOLD));
+        lore.add(Component.text(SkyMenus.weaponStatSummary(spec, enhanceLevel, catalog), NamedTextColor.GOLD));
         lore.add(Component.text(tempoLine, NamedTextColor.AQUA));
         lore.addAll(actionHints);
         item.editMeta(meta -> {
-            meta.displayName(Component.text("[T" + spec.tier() + " " + spec.archetype() + "] " + spec.name(), NamedTextColor.GOLD));
+            meta.displayName(Component.text("[T" + spec.tier() + " " + spec.archetype() + "] " + spec.name() + enhTag, NamedTextColor.GOLD));
             meta.lore(lore);
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
             meta.addAttributeModifier(Attribute.ATTACK_SPEED,
@@ -533,14 +601,15 @@ final class SkyGear implements Listener {
         return tagTemp(feather, "arena_dodge");
     }
 
-    ItemStack buildArenaArmor(ContentRegistry.ArmorSetSpec spec) {
+    ItemStack buildArenaArmor(ContentRegistry.ArmorSetSpec spec, int enhanceLevel) {
         ItemStack armor;
         if (spec != null) {
+            String enhTag = enhanceLevel > 0 ? " +" + enhanceLevel : "";
             armor = armorIcon(spec);
             armor.editMeta(meta -> {
-                meta.displayName(Component.text("擂台战甲 · [T" + spec.tier() + "] " + spec.name(), NamedTextColor.GOLD));
+                meta.displayName(Component.text("擂台战甲 · [T" + spec.tier() + "] " + spec.name() + enhTag, NamedTextColor.GOLD));
                 meta.lore(List.of(
-                    Component.text(SkyMenus.armorStatSummary(spec), NamedTextColor.AQUA),
+                    Component.text(SkyMenus.armorStatSummary(spec, enhanceLevel, catalog), NamedTextColor.AQUA),
                     Component.text("浮空擂台专用护甲，离场自动收回", NamedTextColor.GRAY)));
                 meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
             });

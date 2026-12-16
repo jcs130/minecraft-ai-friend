@@ -24,8 +24,8 @@ public final class SkyCity extends JavaPlugin implements Listener {
     private static final Set<Material> HAZARDOUS_FLOOR = Set.of(
             Material.MAGMA_BLOCK, Material.CACTUS, Material.CAMPFIRE,
             Material.SOUL_CAMPFIRE, Material.POINTED_DRIPSTONE);
-    private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","court","dummy","glide","tea","commissions",
-            "stargaze","forge","profile","status","talk","pack");
+    private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","court","report","dummy","glide","tea","commissions",
+            "stargaze","forge","enhance","alchemy","recycle","profile","status","talk","pack");
     final SkyPack pack=new SkyPack(this);
     private final NamespacedKey origin = new NamespacedKey("qideng","sky_origin");
     private final Map<UUID,UUID> returning = new HashMap<>();
@@ -34,6 +34,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
     private HubStore store;
     private SkyGear gear;
     private SkyCourt court;
+    private SkyRecycle recycle;
     private SkyMenus menus;
     private SkyLandmarks landmarks;
     private SkyAgents agents;
@@ -67,10 +68,12 @@ public final class SkyCity extends JavaPlugin implements Listener {
             store=new HubStore(getDataFolder().toPath().resolve("sky.db"));
             gear=new SkyGear(this,sky,store,content);
             court=new SkyCourt(this,sky,store,content,gear);
+            recycle=new SkyRecycle(this,sky,store,gear);
             landmarks=new SkyLandmarks(this,sky);
-            menus=new SkyMenus(this,sky,store,content,court,landmarks,gear);
+            menus=new SkyMenus(this,sky,store,content,court,landmarks,gear,recycle);
             register(gear);
             register(court);
+            register(recycle);
             register(menus);
             register(landmarks);
             landmarks.spawn(menus);
@@ -173,6 +176,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
         p.closeInventory();
         if (court != null) court.cleanupPlayer(p, null);
         if (gear != null) gear.exitSession(p);
+        if (recycle != null) recycle.clear(p);
         if (menus != null) menus.clearDialog(p);
         target.getChunkAtAsync(at,false).whenComplete((chunk,err)->{
             if(!isEnabled()) return;
@@ -221,6 +225,15 @@ public final class SkyCity extends JavaPlugin implements Listener {
             court.toggleDummyArmor(p);
         } else if(action.equals("forge") && args.length==2 && args[1].equalsIgnoreCase("dialog") && p.getWorld()==sky) {
             menus.open(p,"forge_dialog");
+        } else if(action.equals("enhance") && args.length<=2 && p.getWorld()==sky) {
+            if(args.length==1) menus.open(p,"enhance");
+            else {
+                String slot=args[1].toLowerCase(Locale.ROOT);
+                if(slot.equals("weapon") || slot.equals("armor")) menus.enhance(p,slot);
+                else p.sendMessage("用法：/sky enhance [weapon|armor]");
+            }
+        } else if(action.equals("recycle") && p.getWorld()==sky) {
+            recycle.command(p,args);
         } else if(args.length>1 || (!action.isEmpty() && !ACTIONS.contains(action))) {
             p.sendMessage("用 /sky 登岛，/sky warp 查看地标，/sky back 返回。");
         } else if(p.getWorld()!=sky) {
@@ -312,6 +325,8 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if(args.length==2 && args[0].equalsIgnoreCase("pack")) return List.of("preview","off");
         if(args.length==2 && args[0].equalsIgnoreCase("dummy")) return List.of("armor");
         if(args.length==2 && args[0].equalsIgnoreCase("forge")) return List.of("dialog");
+        if(args.length==2 && args[0].equalsIgnoreCase("enhance")) return List.of("weapon","armor");
+        if(args.length==2 && args[0].equalsIgnoreCase("recycle")) return List.of("confirm","cancel");
         return args.length==1 ? ACTIONS.stream().filter(a->a.startsWith(args[0])).toList() : List.of();
     }
 }

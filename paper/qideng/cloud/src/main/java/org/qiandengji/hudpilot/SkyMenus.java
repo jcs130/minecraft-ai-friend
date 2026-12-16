@@ -11,6 +11,7 @@ import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickCallback;
 import net.kyori.adventure.text.event.ClickEvent;
@@ -32,6 +33,7 @@ final class SkyMenus implements Listener {
     private final SkyCourt court;
     private final SkyLandmarks sites;
     private final SkyGear gear;
+    private final SkyRecycle recycle;
     private final Map<UUID,UUID> dialogTokens=new HashMap<>();
     static final NamespacedKey KEY_WEAPON_ID=new NamespacedKey("qideng","sky_weapon_id");
     static final NamespacedKey KEY_ARMOR_ID=new NamespacedKey("qideng","sky_armor_id");
@@ -40,9 +42,17 @@ final class SkyMenus implements Listener {
     private static final NamespacedKey KEY_ARMOR_LEGACY=new NamespacedKey("qideng","sky_armor");
     private static final NamespacedKey KEY_RUNE_LEGACY=new NamespacedKey("qideng","sky_rune");
     private static final NamespacedKey KEY_UNLOCKED=new NamespacedKey("qideng","sky_unlocked");
+    private static final NamespacedKey KEY_ALCH_DEW=new NamespacedKey("qideng","sky_alch_dew");
+    private static final NamespacedKey KEY_ALCH_BARK=new NamespacedKey("qideng","sky_alch_bark");
+    private static final NamespacedKey KEY_ALCH_BOLT=new NamespacedKey("qideng","sky_alch_bolt");
     private static final NamespacedKey BLADE=new NamespacedKey("qideng","sky_edge_until");
+    private static final int MAX_ENHANCE_LEVEL=5;
     private static final TooltipDisplay HIDE_ATTRS=TooltipDisplay.tooltipDisplay()
             .addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS).build();
+    private static final TooltipDisplay HIDE_POTION_ATTRS=TooltipDisplay.tooltipDisplay()
+            .addHiddenComponents(DataComponentTypes.ATTRIBUTE_MODIFIERS,DataComponentTypes.POTION_CONTENTS).build();
+    private static final Map<String,String> PROF_LABELS=Map.of(
+            "mining","采矿","botany","草木","smithing_alchemy","锻造","enchanting_runes","符文","tea_bakery","茶饮");
     private static final String[] BUFFS={"MINE","FISH","FEATHER","BLADE"};
     private static final String[] STARS={"星矿赐福","溪风赐福","轻羽赐福","锋芒赐福"};
     private static final String[] EFFECTS={"首次锻造时职业经验翻倍","茶馆分享多得 5 羁绊","完成跃空委托增加 1 点草木经验","擂台攻击与法强 +3"};
@@ -50,7 +60,9 @@ final class SkyMenus implements Listener {
 
     record ArenaStats(
             ContentRegistry.WeaponSpec weapon,
+            int weaponEnhance,
             ContentRegistry.ArmorSetSpec armor,
+            int armorEnhance,
             ContentRegistry.RuneSpec rune,
             int maxHp,
             int atk,
@@ -65,6 +77,14 @@ final class SkyMenus implements Listener {
         int offenseBonus() {
             return Math.max(0, primaryOffense() - 6);
         }
+        String weaponDisplayName() {
+            return weapon.name() + (weaponEnhance > 0 ? " +" + weaponEnhance : "");
+        }
+        String armorDisplayName() {
+            return armor != null
+                    ? armor.name() + (armorEnhance > 0 ? " +" + armorEnhance : "")
+                    : "未装配（见习轻甲）";
+        }
         String shortSummary() {
             return "HP " + maxHp + " · ATK " + atk + " · SP " + sp
                     + " · ARM " + arm + " · 暴击 " + critPct + "%"
@@ -72,8 +92,9 @@ final class SkyMenus implements Listener {
         }
     }
 
-    SkyMenus(SkyCity plugin,World sky,HubStore db,ContentRegistry catalog,SkyCourt court,SkyLandmarks sites,SkyGear gear) {
-        this.plugin=plugin; this.sky=sky; this.db=db; this.catalog=catalog; this.court=court; this.sites=sites; this.gear=gear;
+    SkyMenus(SkyCity plugin,World sky,HubStore db,ContentRegistry catalog,SkyCourt court,SkyLandmarks sites,SkyGear gear,SkyRecycle recycle) {
+        this.plugin=plugin; this.sky=sky; this.db=db; this.catalog=catalog;
+        this.court=court; this.sites=sites; this.gear=gear; this.recycle=recycle;
     }
 
     static final class Page implements InventoryHolder {
@@ -135,8 +156,12 @@ final class SkyMenus implements Listener {
             case "commissions" -> board(p,profile);
             case "forge" -> forge(p,profile);
             case "forge_dialog" -> openForgeDialog(p,profile);
+            case "enhance" -> openEnhanceDialog(p,profile);
+            case "alchemy" -> alchemy(p,profile);
+            case "recycle" -> recycle.createQuote(p);
             case "arena" -> court.open(p);
             case "court" -> court.openDialog(p);
+            case "report" -> court.openReport(p);
             case "dummy" -> court.startDummy(p,false);
             case "glide" -> gear.toggleGlide(p);
             case "tea" -> tea(p,profile);
@@ -228,13 +253,13 @@ final class SkyMenus implements Listener {
     private void profile(Player p,HubStore.PlayerProfile s) {
         var comp=db.getCompanion(s.uuid());
         ArenaStats live=stats(p);
-        String armorName=live.armor()!=null?live.armor().name():"未装配（见习轻甲）";
+        String armorName=live.armorDisplayName();
         String runeName=live.rune()!=null?live.rune().name():"未装配";
-        String gearSummary="["+live.weapon().archetype()+"] "+live.weapon().name()+" / "+armorName+" / "+runeName;
-        var names=Map.of("mining","采矿","botany","草木","smithing_alchemy","锻造","enchanting_runes","符文","tea_bakery","茶饮");
+        String gearSummary="["+live.weapon().archetype()+"] "+live.weaponDisplayName()+" / "+armorName+" / "+runeName;
         String profSummary=String.join("　",db.getProfessions(s.uuid()).stream().map(f->
-                names.get(f.professionId())+" Lv."+f.level()+" ("+f.exp()+")").toList());
-        p.sendMessage("浮岛档案 · 灯币 "+s.coins()+" · 星徽 "+s.tokens()+" · 今日委托 "+db.getClaimedCount(s.uuid())+"/2");
+                PROF_LABELS.get(f.professionId())+" Lv."+f.level()+" ("+f.exp()+")").toList());
+        int claimed=db.getClaimedCount(s.uuid());
+        p.sendMessage("浮岛档案 · 灯币 "+s.coins()+" · 星徽 "+s.tokens()+" · 今日委托 "+claimed+"/2");
         p.sendMessage(comp.maidName()+" · 羁绊 Lv."+comp.bondLevel()+" ("+comp.bondXp()+") · 擂台积分 "+comp.elo());
         p.sendMessage("擂台面板 "+live.shortSummary()+"　"+gearSummary);
         p.sendMessage(profSummary);
@@ -244,17 +269,41 @@ final class SkyMenus implements Listener {
             blessingText=STARS[i]+"（剩余 "+mins+" 分钟）";
             p.sendMessage(STARS[i]+" · 剩余 "+mins+" 分钟");
         }
+        int dew=alchemyStock(p,"potion_vital_dew");
+        int bark=alchemyStock(p,"potion_iron_bark");
+        int bolt=alchemyStock(p,"ammo_arcane_bolt");
         UUID id=p.getUniqueId();
         UUID token=UUID.randomUUID();
         dialogTokens.put(id,token);
-        String body="灯币 "+s.coins()+"  |  星徽 "+s.tokens()+"  |  今日委托 "+db.getClaimedCount(id)+"/2"
+        if(SkyUiCards.folioLoaded(p)) {
+            String compactProfs=String.join(" ",db.getProfessions(id).stream().map(f->
+                    PROF_LABELS.get(f.professionId())+f.level()).toList());
+            var data=new SkyUiCards.ProfileCardData(
+                    s.coins(),s.tokens(),claimed,comp.maidName(),comp.bondLevel(),comp.elo(),
+                    live.maxHp(),live.atk(),live.sp(),live.arm(),live.critPct(),
+                    live.weaponDisplayName(),armorName,runeName,blessingText,
+                    dew,bark,bolt,compactProfs);
+            List<city.qideng.ui.Painted.Tab> tabs=List.of(
+                    folioTab(id,token,0,"流派换装","前往巴顿工坊切换流派与装备",()->open(p,"forge_dialog")),
+                    folioTab(id,token,1,"保底强化","打开 +1..+5 强化与保底界面",()->open(p,"enhance")),
+                    folioTab(id,token,2,"擂台战报","查看东斗技场战报簿",()->court.openReport(p)),
+                    folioTab(id,token,3,"星运祈愿","前往观瀑亭祈愿星运赐福",()->open(p,"stargaze")),
+                    folioTab(id,token,4,"今日委托","查看米娅委托与领奖进度",()->open(p,"commissions")),
+                    folioTab(id,token,5,"轻羽星翼","展开或收起原生滑翔披风",()->gear.toggleGlide(p)));
+            SkyUiCards.showVeraProfile(p,data,tabs);
+            return;
+        }
+        String body="灯币 "+s.coins()+"  |  星徽 "+s.tokens()+"  |  今日委托 "+claimed+"/2"
                 +"\n云城茶伴："+comp.maidName()+" · 羁绊 Lv."+comp.bondLevel()+" ("+comp.bondXp()+")  |  擂台积分 "+comp.elo()
                 +"\n面板："+live.shortSummary()
                 +"\n配装："+gearSummary
                 +"\n赐福："+blessingText
+                +"\n战备：星露 "+dew+" · 抗性 "+bark+" · 星矢 "+bolt
                 +"\n生活职业："+profSummary;
         List<ActionButton> buttons=List.of(
                 forgeDialogButton(id,token,"流派换装",()->open(p,"forge_dialog")),
+                forgeDialogButton(id,token,"保底强化",()->open(p,"enhance")),
+                forgeDialogButton(id,token,"擂台战报",()->court.openReport(p)),
                 forgeDialogButton(id,token,"星运祈愿",()->open(p,"stargaze")),
                 forgeDialogButton(id,token,"今日委托",()->open(p,"commissions")),
                 forgeDialogButton(id,token,"轻羽星翼",()->gear.toggleGlide(p)),
@@ -328,8 +377,42 @@ final class SkyMenus implements Listener {
         };
     }
 
-    ArenaStats stats(Player p) { return computeStats(p,catalog); }
-    int offenseBonus(Player p) { return computeStats(p,catalog).offenseBonus(); }
+    ArenaStats stats(Player p) { return computeStats(p,catalog,db); }
+    int offenseBonus(Player p) { return computeStats(p,catalog,db).offenseBonus(); }
+
+    private static NamespacedKey alchemyKey(String id) {
+        return switch(id) {
+            case "potion_vital_dew" -> KEY_ALCH_DEW;
+            case "potion_iron_bark" -> KEY_ALCH_BARK;
+            case "ammo_arcane_bolt" -> KEY_ALCH_BOLT;
+            default -> null;
+        };
+    }
+    static int alchemyStock(Player p,String id) {
+        NamespacedKey key=alchemyKey(id);
+        return key==null?0:Math.max(0,p.getPersistentDataContainer().getOrDefault(key,PersistentDataType.INTEGER,0));
+    }
+    static boolean consumeAlchemyStock(Player p,String id) {
+        NamespacedKey key=alchemyKey(id);
+        if(key==null) return false;
+        var pdc=p.getPersistentDataContainer();
+        int cur=Math.max(0,pdc.getOrDefault(key,PersistentDataType.INTEGER,0));
+        if(cur<=0) return false;
+        pdc.set(key,PersistentDataType.INTEGER,cur-1);
+        return true;
+    }
+    private static int alchemyGrantAmount(String id) {
+        return "ammo_arcane_bolt".equals(id)?32:1;
+    }
+    private static int alchemyCap(String id) {
+        return "ammo_arcane_bolt".equals(id)?128:20;
+    }
+
+    static int scaleEnhance(int baseStat,int enhanceLevel,ContentRegistry catalog) {
+        if(baseStat==0 || enhanceLevel<=0 || catalog==null) return baseStat;
+        var spec=catalog.enhanceLevel(Math.min(MAX_ENHANCE_LEVEL,enhanceLevel));
+        return spec==null?baseStat:(int)Math.round(baseStat*(1.0+spec.statBonusPct()/100.0));
+    }
 
     static ContentRegistry.WeaponSpec equippedWeaponSpec(Player p,ContentRegistry catalog) {
         var data=p.getPersistentDataContainer();
@@ -377,18 +460,24 @@ final class SkyMenus implements Listener {
     }
 
     static ArenaStats computeStats(Player p,ContentRegistry catalog) {
+        return computeStats(p,catalog,null);
+    }
+
+    static ArenaStats computeStats(Player p,ContentRegistry catalog,HubStore db) {
         boolean blade=p.getPersistentDataContainer().getOrDefault(BLADE,PersistentDataType.LONG,0L)>System.currentTimeMillis();
         var w=equippedWeaponSpec(p,catalog);
         var a=equippedArmorSpecOrNull(p,catalog);
         var r=equippedRuneSpecOrNull(p,catalog);
+        int wEnh=db!=null?db.getGearEnhancement(p.getUniqueId(),w.id()).enhanceLevel():0;
+        int aEnh=(a!=null && db!=null)?db.getGearEnhancement(p.getUniqueId(),a.id()).enhanceLevel():0;
         int[] rb=runeBonuses(r);
-        int maxHp=100+w.hp()+(a!=null?a.hp():0)+rb[0];
-        int atk=6+w.atk()+(blade?3:0)+rb[1];
-        int sp=6+w.sp()+(a!=null?a.sp():0)+(blade?3:0)+rb[2];
-        int arm=(a!=null?a.arm():0)+rb[3];
-        int critPct=Math.min(60,5+w.crit()+(a!=null?a.crit():0)+rb[4]);
-        int spdPct=w.spd()+(a!=null?a.spd():0)+rb[5];
-        return new ArenaStats(w,a,r,maxHp,atk,sp,arm,critPct,spdPct);
+        int maxHp=100+scaleEnhance(w.hp(),wEnh,catalog)+(a!=null?scaleEnhance(a.hp(),aEnh,catalog):0)+rb[0];
+        int atk=6+scaleEnhance(w.atk(),wEnh,catalog)+(blade?3:0)+rb[1];
+        int sp=6+scaleEnhance(w.sp(),wEnh,catalog)+(a!=null?scaleEnhance(a.sp(),aEnh,catalog):0)+(blade?3:0)+rb[2];
+        int arm=(a!=null?scaleEnhance(a.arm(),aEnh,catalog):0)+rb[3];
+        int critPct=Math.min(60,5+scaleEnhance(w.crit(),wEnh,catalog)+(a!=null?scaleEnhance(a.crit(),aEnh,catalog):0)+rb[4]);
+        int spdPct=scaleEnhance(w.spd(),wEnh,catalog)+(a!=null?scaleEnhance(a.spd(),aEnh,catalog):0)+rb[5];
+        return new ArenaStats(w,wEnh,a,aEnh,r,maxHp,atk,sp,arm,critPct,spdPct);
     }
 
     private static void appendStatParts(List<String> parts,int hp,int atk,int sp,int arm,int crit,int spd) {
@@ -401,17 +490,37 @@ final class SkyMenus implements Listener {
     }
 
     static String weaponStatSummary(ContentRegistry.WeaponSpec w) {
+        return weaponStatSummary(w,0,null);
+    }
+
+    static String weaponStatSummary(ContentRegistry.WeaponSpec w,int enh,ContentRegistry catalog) {
         List<String> parts=new ArrayList<>();
-        parts.add("T"+w.tier());
-        appendStatParts(parts,w.hp(),w.atk(),w.sp(),0,w.crit(),w.spd());
+        parts.add("T"+w.tier()+(enh>0?" +"+enh:""));
+        appendStatParts(parts,
+                scaleEnhance(w.hp(),enh,catalog),
+                scaleEnhance(w.atk(),enh,catalog),
+                scaleEnhance(w.sp(),enh,catalog),
+                0,
+                scaleEnhance(w.crit(),enh,catalog),
+                scaleEnhance(w.spd(),enh,catalog));
         String s=String.join(" · ",parts);
         return !"无".equals(w.traitName())?s+" · 特质："+w.traitName():s;
     }
 
     static String armorStatSummary(ContentRegistry.ArmorSetSpec a) {
+        return armorStatSummary(a,0,null);
+    }
+
+    static String armorStatSummary(ContentRegistry.ArmorSetSpec a,int enh,ContentRegistry catalog) {
         List<String> parts=new ArrayList<>();
-        parts.add("T"+a.tier());
-        appendStatParts(parts,a.hp(),0,a.sp(),a.arm(),a.crit(),a.spd());
+        parts.add("T"+a.tier()+(enh>0?" +"+enh:""));
+        appendStatParts(parts,
+                scaleEnhance(a.hp(),enh,catalog),
+                0,
+                scaleEnhance(a.sp(),enh,catalog),
+                scaleEnhance(a.arm(),enh,catalog),
+                scaleEnhance(a.crit(),enh,catalog),
+                scaleEnhance(a.spd(),enh,catalog));
         String s=String.join(" · ",parts);
         return !"无".equals(a.traitName())?s+" · 特质："+a.traitName():s;
     }
@@ -426,17 +535,28 @@ final class SkyMenus implements Listener {
     private void forge(Player p,HubStore.PlayerProfile s) {
         var page=new Page(p,6,"巴顿 · 擂台工坊 · "+s.coins()+" 灯币");
         Set<String> unlocked=unlockedIds(p);
+        var enhMap=db.getGearEnhancements(p.getUniqueId());
         var pdc=p.getPersistentDataContainer();
         String eqW=pdc.getOrDefault(KEY_WEAPON_ID,PersistentDataType.STRING,"");
         String eqA=pdc.getOrDefault(KEY_ARMOR_ID,PersistentDataType.STRING,"");
         String eqR=pdc.getOrDefault(KEY_RUNE_ID,PersistentDataType.STRING,"");
         int coins=s.coins();
         int slot=0;
-        for(var w:catalog.weapons().values()) option(p,page,slot++,"weapon",ItemStack.of(SkyGear.weaponMaterial(w)),
-                archetypeHint(w.archetype()),weaponStatSummary(w),w.id(),"[T"+w.tier()+"] "+w.name(),w.name(),w.recipeCoins(),coins,w.id().equals(eqW),unlocked.contains(w.id()));
+        for(var w:catalog.weapons().values()) {
+            var st=enhMap.get(w.id());
+            int lv=st!=null?st.enhanceLevel():0;
+            String title="[T"+w.tier()+"] "+w.name()+(lv>0?" +"+lv:"");
+            option(p,page,slot++,"weapon",ItemStack.of(SkyGear.weaponMaterial(w)),
+                    archetypeHint(w.archetype()),weaponStatSummary(w,lv,catalog),w.id(),title,w.name(),w.recipeCoins(),coins,w.id().equals(eqW),unlocked.contains(w.id()));
+        }
         slot=18;
-        for(var a:catalog.armors().values()) option(p,page,slot++,"armor",SkyGear.armorIcon(a),
-                armorStatSummary(a),null,a.id(),"[T"+a.tier()+"] "+a.name(),a.name(),a.recipeCoins(),coins,a.id().equals(eqA),unlocked.contains(a.id()));
+        for(var a:catalog.armors().values()) {
+            var st=enhMap.get(a.id());
+            int lv=st!=null?st.enhanceLevel():0;
+            String title="[T"+a.tier()+"] "+a.name()+(lv>0?" +"+lv:"");
+            option(p,page,slot++,"armor",SkyGear.armorIcon(a),
+                    armorStatSummary(a,lv,catalog),null,a.id(),title,a.name(),a.recipeCoins(),coins,a.id().equals(eqA),unlocked.contains(a.id()));
+        }
         slot=36;
         for(var r:catalog.runes().values()) option(p,page,slot++,"rune",ItemStack.of(Material.AMETHYST_SHARD),
                 runeBonusSummary(r),r.summary(),r.id(),r.name(),r.name(),r.recipeCoins(),coins,r.id().equals(eqR),unlocked.contains(r.id()));
@@ -446,13 +566,16 @@ final class SkyMenus implements Listener {
             meta.displayName(Component.text("当前实装面板 · 仅限云城擂台",NamedTextColor.GOLD));
             meta.lore(List.of(
                     Component.text(live.shortSummary(),NamedTextColor.GOLD),
-                    Component.text("武器：["+live.weapon().archetype()+"] "+live.weapon().name(),NamedTextColor.AQUA),
-                    Component.text("战甲："+(live.armor()!=null?live.armor().name():"未装配（见习轻甲）")
+                    Component.text("武器：["+live.weapon().archetype()+"] "+live.weaponDisplayName(),NamedTextColor.AQUA),
+                    Component.text("战甲："+live.armorDisplayName()
                             +" · 符文："+(live.rune()!=null?live.rune().name():"未装配"),NamedTextColor.GRAY),
                     Component.text("暴击 1.5× · 护甲按 ARM/(ARM+100) 减伤 · 不进生存背包",NamedTextColor.DARK_GRAY)));
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
         });
         info.setData(DataComponentTypes.TOOLTIP_DISPLAY,HIDE_ATTRS);
+        page.add(46,Material.SMITHING_TABLE,"巴顿强化台 · +1→+5 保底强化","当前武器 +"+live.weaponEnhance()+" · 不碎装不掉级 (/sky enhance)",()->open(p,"enhance"));
+        page.add(47,Material.BREWING_STAND,"擂台炼金台 · 战备耗材","星露回血 / 坚壁加甲 / 能量星矢 (/sky alchemy)",()->open(p,"alchemy"));
+        page.add(48,Material.HOPPER,"原子物资回收 · /sky recycle","扫描背包基础物资并 SHA-256 校验换灯币",()->recycle.createQuote(p));
         page.add(49,info,()->open(p,"profile"));
         page.add(50,Material.NETHER_STAR,"原生弹窗 · 流派速配","用 Paper 原生弹窗查看并切换四系武器",()->open(p,"forge_dialog"));
         show(p,page);
@@ -513,10 +636,11 @@ final class SkyMenus implements Listener {
             buttons.add(forgeDialogButton(id,token,prefix+entry.getValue()+" T"+candidate.tier()+" "+costTag,
                     ()->applyOption(p,"weapon",candidate.id(),candidate.name(),candidate.recipeCoins())));
         }
+        buttons.add(forgeDialogButton(id,token,"保底强化 (+1→+5)",()->open(p,"enhance")));
         buttons.add(forgeDialogButton(id,token,"打开完整锻造箱",()->open(p,"forge")));
         buttons.add(forgeDialogButton(id,token,"稍后再来",()->{}));
 
-        String summary="当前配装：["+curW.archetype()+"] "+curW.name()
+        String summary="当前配装：["+curW.archetype()+"] "+live.weaponDisplayName()
                 +"  |  战甲："+armorLabel
                 +"  |  符文："+curRune
                 +"\n实时面板："+live.shortSummary()
@@ -531,8 +655,172 @@ final class SkyMenus implements Listener {
                 .type(DialogType.multiAction(buttons,null,2))));
     }
 
-    private ActionButton forgeDialogButton(UUID id,UUID token,String title,Runnable action) {
-        var click=DialogAction.customClick((view,audience)->{
+    void openEnhanceDialog(Player p,HubStore.PlayerProfile s) {
+        if(!Session.ready(p) || p.getWorld()!=sky || p.isDead() || plugin.returning(p)) return;
+        UUID id=p.getUniqueId();
+        UUID token=UUID.randomUUID();
+        dialogTokens.put(id,token);
+        ArenaStats live=stats(p);
+        var w=live.weapon();
+        var a=live.armor();
+        var wState=db.getGearEnhancement(id,w.id());
+        var aState=a!=null?db.getGearEnhancement(id,a.id()):null;
+        StringBuilder sb=new StringBuilder();
+        sb.append("当前灯币余额：").append(s.coins()).append("（强化不碎装、不掉级，失败攒保底至 100% 必成）\n");
+        sb.append("\n当前武器：").append(live.weaponDisplayName()).append("（保底 ").append(wState.pityPct()).append("%/100%）");
+        var wNext=wState.enhanceLevel()<MAX_ENHANCE_LEVEL?catalog.enhanceLevel(wState.enhanceLevel()+1):null;
+        if(wNext!=null) {
+            sb.append("\n· 下一级 +").append(wNext.level()).append("：全属性 +").append(wNext.statBonusPct())
+              .append("% · 成功率 ").append(wNext.successPct()).append("% · 消耗 ").append(wNext.coins()).append(" 灯币");
+        } else {
+            sb.append("\n· 已达最高阶位 +5");
+        }
+        sb.append("\n\n当前战甲：").append(live.armorDisplayName());
+        var aNext=(aState!=null && aState.enhanceLevel()<MAX_ENHANCE_LEVEL)?catalog.enhanceLevel(aState.enhanceLevel()+1):null;
+        if(aState!=null) {
+            sb.append("（保底 ").append(aState.pityPct()).append("%/100%）");
+            if(aNext!=null) {
+                sb.append("\n· 下一级 +").append(aNext.level()).append("：全属性 +").append(aNext.statBonusPct())
+                  .append("% · 成功率 ").append(aNext.successPct()).append("% · 消耗 ").append(aNext.coins()).append(" 灯币");
+            } else {
+                sb.append("\n· 已达最高阶位 +5");
+            }
+        } else {
+            sb.append("\n· 请先在巴顿工坊解锁战甲后再强化防具");
+        }
+        List<ActionButton> buttons=new ArrayList<>();
+        if(wNext!=null) {
+            buttons.add(forgeDialogButton(id,token,"强化武器 -> +"+wNext.level()+" ("+wNext.coins()+"币)",()->enhance(p,"weapon")));
+        }
+        if(aNext!=null) {
+            buttons.add(forgeDialogButton(id,token,"强化战甲 -> +"+aNext.level()+" ("+aNext.coins()+"币)",()->enhance(p,"armor")));
+        }
+        buttons.add(forgeDialogButton(id,token,"返回工坊",()->open(p,"forge")));
+        buttons.add(forgeDialogButton(id,token,"关闭",()->{}));
+        p.showDialog(Dialog.create(factory->factory.empty()
+                .base(DialogBase.builder(Component.text("巴顿强化台 · +1 → +5 保底强化",NamedTextColor.GOLD))
+                        .pause(false).canCloseWithEscape(true)
+                        .body(List.of(
+                                DialogBody.item(ItemStack.of(Material.SMITHING_TABLE),null,false,false,24,24),
+                                DialogBody.plainMessage(Component.text(sb.toString()),300)))
+                        .build())
+                .type(DialogType.multiAction(buttons,null,2))));
+    }
+
+    void enhance(Player p,String targetType) {
+        if(!Session.ready(p) || p.getWorld()!=sky || p.isDead() || plugin.returning(p)) return;
+        UUID id=p.getUniqueId();
+        var prof=db.loadOrCreate(id,p.getName());
+        boolean isArmor="armor".equals(targetType);
+        String itemId;
+        String itemName;
+        if(isArmor) {
+            var arm=equippedArmorSpecOrNull(p,catalog);
+            if(arm==null) {
+                p.sendMessage(Component.text("请先在巴顿工坊（/sky forge）解锁并装配战甲后再强化防具。",NamedTextColor.RED));
+                return;
+            }
+            itemId=arm.id();
+            itemName=arm.name();
+        } else {
+            var weap=equippedWeaponSpec(p,catalog);
+            itemId=weap.id();
+            itemName=weap.name();
+        }
+        var state=db.getGearEnhancement(id,itemId);
+        if(state.enhanceLevel()>=MAX_ENHANCE_LEVEL) {
+            p.sendMessage(Component.text("「"+itemName+"」已达到最高强化阶位 +5。",NamedTextColor.YELLOW));
+            return;
+        }
+        var nextSpec=catalog.enhanceLevel(state.enhanceLevel()+1);
+        if(nextSpec==null) {
+            p.sendMessage("未找到下一级强化配置。");
+            return;
+        }
+        var res=db.enhanceGearAtomic(id,itemId,MAX_ENHANCE_LEVEL,nextSpec.coins(),
+                nextSpec.successPct(),nextSpec.pityGainPct(),ThreadLocalRandom.current().nextDouble());
+        if(res.txStatus()==HubStore.CurrencyTxStatus.INSUFFICIENT_FUNDS) {
+            p.playSound(p,Sound.BLOCK_NOTE_BLOCK_BASS,0.6f,0.8f);
+            p.sendMessage(Component.text("灯币不足！强化「"+itemName+"」至 +"+nextSpec.level()
+                    +" 需要 "+nextSpec.coins()+" 灯币（当前 "+prof.coins()+"）。",NamedTextColor.RED));
+            return;
+        }
+        if(res.txStatus()==HubStore.CurrencyTxStatus.DUPLICATE_IDEMPOTENCY) {
+            p.sendMessage(Component.text("「"+itemName+"」已达到最高强化阶位 +5。",NamedTextColor.YELLOW));
+            return;
+        }
+        db.addProfessionExp(id,"smithing_alchemy",active(db.getProfile(id),"MINE")?16:8);
+        if(res.succeeded()) {
+            ArenaStats live=stats(p);
+            p.playSound(p,Sound.ENTITY_PLAYER_LEVELUP,0.8f,1.35f);
+            p.spawnParticle(Particle.END_ROD,p.getLocation().add(0,1.2,0),18,0.4,0.4,0.4,0.03);
+            p.sendMessage(Component.text("✦ 强化成功！「"+itemName+"」升至 +"+res.nextLevel()
+                    +"（全属性 +"+nextSpec.statBonusPct()+"%），消耗 "+nextSpec.coins()+" 灯币 · "
+                    +live.shortSummary()+"。",NamedTextColor.GOLD));
+            court.refreshDummyLoadout(p);
+        } else {
+            p.playSound(p,Sound.BLOCK_ANVIL_LAND,0.65f,0.9f);
+            p.sendMessage(Component.text("✦ 强化未成功（不碎装不掉级），消耗 "+nextSpec.coins()
+                    +" 灯币；「"+itemName+"」累计保底 "+res.nextPity()+"%/100%。",NamedTextColor.YELLOW));
+        }
+    }
+
+    private void alchemy(Player p,HubStore.PlayerProfile s) {
+        var page=new Page(p,3,"巴顿 · 擂台炼金台 · "+s.coins()+" 灯币");
+        int[] slots={11,13,15};
+        int idx=0;
+        for(var item:catalog.consumables().values()) {
+            if(!"alchemy".equals(item.category()) || idx>=slots.length) continue;
+            int slot=slots[idx++];
+            int price=Math.max(10,item.recipeCoins());
+            int grant=alchemyGrantAmount(item.id());
+            int cap=alchemyCap(item.id());
+            int stock=alchemyStock(p,item.id());
+            Material mat=Material.matchMaterial(item.bukkitMaterial());
+            if(mat==null) mat=Material.POTION;
+            ItemStack icon=ItemStack.of(mat);
+            icon.editMeta(meta->{
+                meta.displayName(Component.text(item.name()+"（"+price+" 灯币）",NamedTextColor.AQUA));
+                meta.lore(List.of(
+                        Component.text(item.summary(),NamedTextColor.WHITE),
+                        Component.text("当前云城战备库存："+stock+" / "+cap+"（每次补充 +"+grant+"）",NamedTextColor.GOLD),
+                        Component.text("仅在东斗技场自动入栏生效，绝不混入生存背包",NamedTextColor.DARK_GRAY)));
+                meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
+            });
+            icon.setData(DataComponentTypes.TOOLTIP_DISPLAY,HIDE_POTION_ATTRS);
+            page.add(slot,icon,()->{
+                UUID uid=p.getUniqueId();
+                int cur=alchemyStock(p,item.id());
+                if(cur>=cap) {
+                    p.sendMessage(Component.text("「"+item.name()+"」云城战备库存已满（"+cur+"/"+cap+"），请先在擂台消耗后再补货。",NamedTextColor.GRAY));
+                    return;
+                }
+                if(db.applyCurrencyDeltaAtomic(uid,-price,0,"alchemy:"+item.id(),null)
+                        !=HubStore.CurrencyTxStatus.SUCCESS) {
+                    p.playSound(p,Sound.BLOCK_NOTE_BLOCK_BASS,0.6f,0.8f);
+                    p.sendMessage(Component.text("灯币不足！购买「"+item.name()+"」需要 "+price+" 灯币。",NamedTextColor.RED));
+                    return;
+                }
+                NamespacedKey k=alchemyKey(item.id());
+                int next=Math.min(cap,cur+grant);
+                if(k!=null) p.getPersistentDataContainer().set(k,PersistentDataType.INTEGER,next);
+                db.addProfessionExp(uid,"smithing_alchemy",5);
+                p.playSound(p,Sound.BLOCK_BREWING_STAND_BREW,0.75f,1.25f);
+                p.sendMessage(Component.text("✦ 已补给「"+item.name()+"」（+"+grant+"，当前库存 "+next+"/"+cap+"），消耗 "+price+" 灯币，擂台入场自动配发。",NamedTextColor.GREEN));
+                court.refreshDummyLoadout(p);
+            });
+        }
+        page.add(22,Material.ANVIL,"返回巴顿工坊","查看武器、战甲、符文与保底强化",()->open(p,"forge"));
+        show(p,page);
+    }
+
+    private city.qideng.ui.Painted.Tab folioTab(UUID id,UUID token,int icon,String label,String tip,Runnable action) {
+        var click=customDialogAction(id,token,action);
+        return new city.qideng.ui.Painted.Tab(icon,label,tip,ClickEvent.custom(click.id(),click.additions()));
+    }
+
+    private DialogAction.CustomClickAction customDialogAction(UUID id,UUID token,Runnable action) {
+        return DialogAction.customClick((view,audience)->{
             if(!(audience instanceof Player player) || !player.getUniqueId().equals(id)) return;
             if(!plugin.isEnabled()) return;
             Bukkit.getScheduler().runTask(plugin,()->{
@@ -540,7 +828,10 @@ final class SkyMenus implements Listener {
                 action.run();
             });
         },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());
-        return ActionButton.create(Component.text(title),null,145,click);
+    }
+
+    private ActionButton forgeDialogButton(UUID id,UUID token,String title,Runnable action) {
+        return ActionButton.create(Component.text(title),null,145,customDialogAction(id,token,action));
     }
 
     private void option(Player p,Page page,int slot,String type,ItemStack icon,String line1,String line2,String id,String displayTitle,String rawName,int price,int coins,boolean equipped,boolean unlocked) {
