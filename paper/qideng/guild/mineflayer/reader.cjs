@@ -2,10 +2,10 @@
 
 // Receive only the current player's own packets. No auto-clicking or command execution.
 // Pass prismarine-nbt from the same installation as the Mineflayer client.
-function attach (bot, nbt, { home = false } = {}) {
+function attach (bot, nbt, { home = false, guide = false } = {}) {
   const tiles = new Map()
   const wire = bot._client
-  let current, manifest, deed, revision = 0
+  let current, manifest, deed, route, revision = 0
   function plain (obj) {
     if (!obj) return ''
     if (typeof obj === 'string') return obj.replace(/[\ue000-\uf8ff]/g, '')
@@ -102,7 +102,45 @@ function attach (bot, nbt, { home = false } = {}) {
     deed = result
     bot.emit('qideng:home', structuredClone(result))
   }
+  // Optional owner-only footpath. A suggested next position never authorizes movement.
+  // Treat a missed refresh as a stop, even across a paused game tick or dimension change.
+  const now = () => Number(process.hrtime.bigint() / 1000000n)
+  function routePage (data) {
+    route = null
+    if (!Buffer.isBuffer(data) || data.length >= 2048) return
+    let v
+    try { v = JSON.parse(data.toString('utf8')) } catch { return }
+    if (v?.schema !== 1) return
+    if (v.active === false) {
+      bot.emit('qideng:guide', null)
+      return
+    }
+    const point = p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite) &&
+      Math.abs(p[0]) < 30000000 && Math.abs(p[2]) < 30000000 && p[1] >= -64 && p[1] < 320
+    if (v.active !== true || v.ttlTicks !== 26 ||
+        !['minecraft:overworld', 'qideng:homestead', 'qideng:sky'].includes(v.world) ||
+        !['waypoint', 'resident', 'district'].includes(v.kind) ||
+        (v.kind === 'waypoint' ? v.role !== undefined : typeof v.role !== 'string' || !/^[a-z0-9]{2,8}$/.test(v.role)) ||
+        typeof v.title !== 'string' || !v.title || v.title.length > 96 || /[\u0000-\u001f\u007f]/.test(v.title) ||
+        !point(v.target) || !v.target.every(Number.isInteger) ||
+        !Array.isArray(v.next) || v.next.length > 8) return
+    for (const [i, step] of v.next.entries()) {
+      if (!point(step) || !Number.isInteger(step[0] - 0.5) || !Number.isInteger(step[2] - 0.5) ||
+          !Number.isInteger(step[1] * 16)) return
+      if (!i) continue
+      const prev = v.next[i - 1]
+      const dx = Math.abs(step[0] - prev[0])
+      const dz = Math.abs(step[2] - prev[2])
+      const dy = Math.abs(step[1] - prev[1])
+      if (Math.max(dx, dz) !== 1 || dy > 1 || (dx && dz && dy)) return
+    }
+    const result = { world: v.world, kind: v.kind, title: v.title, target: v.target, next: v.next, ttlTicks: v.ttlTicks }
+    if (v.role !== undefined) result.role = v.role
+    route = { value: result, expires: now() + result.ttlTicks * 50 }
+    bot.emit('qideng:guide', structuredClone(result))
+  }
   function describe ({ channel, data }) {
+    if (channel === 'qideng:guide' && guide === true) return routePage(data)
     if (channel === 'qideng:home' && home === true) return homePage(data)
     if (channel !== 'qideng:album' || !Buffer.isBuffer(data) || data.length > 8192) return
     manifest = null
@@ -137,18 +175,29 @@ function attach (bot, nbt, { home = false } = {}) {
     return { width, height: width, rgba, caption: manifest.caption, maps: [...manifest.maps] }
   }
   function subscribe () {
-    if (wire.state === 'play') wire.writeChannel('minecraft:register', home === true ? ['qideng:album', 'qideng:home'] : ['qideng:album'])
+    const channels = ['qideng:album']
+    if (home === true) channels.push('qideng:home')
+    if (guide === true) channels.push('qideng:guide')
+    // Some versions of minecraft-protocol add an absolute offset twice when writing
+    // a third cstring. The server accepts incremental registrations on the same socket.
+    if (wire.state === 'play') {
+      for (const name of channels) wire.writeChannel('minecraft:register', [name])
+    }
   }
   if (wire.state === 'play') subscribe()
   else bot.once('spawn', subscribe)
   wire.on('custom_payload', describe)
-  function clear () { manifest = null; deed = null; close(); tiles.clear() }
+  function clear () { manifest = null; deed = null; route = null; close(); tiles.clear() }
   wire.on('map', map)
   wire.on('show_dialog', open)
   wire.on('clear_dialog', close)
   wire.on('respawn', clear)
   bot.on('end', clear)
   return {
+    guide () {
+      if (!route || now() >= route.expires) { route = null; return null }
+      return structuredClone(route.value)
+    },
     home: () => deed ? structuredClone(deed) : null,
     page: () => current ? structuredClone(current.page) : null,
     select,

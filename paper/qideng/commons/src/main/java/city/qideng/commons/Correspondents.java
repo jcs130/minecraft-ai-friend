@@ -51,6 +51,22 @@ public interface Correspondents {
     }
     record Plan(String route,String title,String letter,String meet,String thanks) {}
     /** A public landmark or midpoint of an authored patrol. Never a live entity or player coordinate. */
+    /** A named public role, projected for a single observer. Null when there is no
+     * live, tracked body. Static district hints are a separate source. */
+    record Sighting(String role,java.util.UUID world,int networkId,long generation,double x,double y,double z,boolean reachable) {}
+    record District(String role,String name,String job,String town,String hint,String route,double x,double y,double z) {}
+    default Sighting observe(Player viewer,String role) { return null; }
+    default Collection<String> guideRoles(Player viewer){
+        return roster(viewer).stream().filter(c->!c.companion()).map(Card::id).toList();
+    }
+    default District district(Player viewer,String role) { return null; }
+    /** Starts only a private direction display. This service cannot transport or act for a player. */
+    interface Guidance {
+        boolean seek(Player viewer,String role);
+        /** An actual private answer was displayed, never a nearby idle sound. */
+        void answered(Player viewer,String role,int networkId,long generation);
+    }
+
     record StoryGoal(String lead,int stage,String title,String route,String name,String place,int shiftX,int shiftZ) {}
     default StoryGoal chapter(Player owner,String lead) { return null; }
     Collection<Card> roster(Player owner);

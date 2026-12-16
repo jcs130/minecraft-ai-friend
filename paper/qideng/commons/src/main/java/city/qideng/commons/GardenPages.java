@@ -5,6 +5,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextColor;
 import org.bukkit.*;
 import org.bukkit.entity.Player;
+import city.qideng.ui.Desk;
 import static city.qideng.commons.Titles.*;
 import static city.qideng.ui.Painted.*;
 
@@ -95,18 +96,61 @@ final class GardenPages {
         var c=h.card(p);var page=book.new Page(p);
         Component body=Component.empty();
         boolean early=c.site()==null && h.tutorial.met(p);
-        for(int i=0;i<7;i++) {
-            int mark=1<<i;
+        boolean first=c.site()==null && !early;
+        int[] steps={HELLO,OWNER,OPEN,LIGHT,PLANT,TOWN,BOARD};
+        int next=first?HELLO:c.next();
+        for(int i=0;i<steps.length;i++) {
+            int mark=steps[i];
             boolean done=c.has(mark) || early && mark==HELLO;
-            body=row(body,(done?"已学  ":c.next()==mark?"此刻  ":"待学  ")+(i+1)+"    "+FirstDay.title(mark),
-                done?JADE:c.next()==mark?AMBER:MIST);
+            body=row(body,(done?"已学  ":next==mark?"此刻  ":"待学  ")+(i+1)+"    "+FirstDay.title(mark),
+                done?JADE:next==mark?AMBER:MIST);
         }
-        body=row(body,h.tutorial.detail(p,c),CREAM);
+        String now;
+        if(first && p.getWorld()==h.plugin.world) {
+            var meet=h.plugin.trail.resolve(p,h.tutorial.greeterId(p));
+            String who=meet==null?"街坊":meet.district().name();
+            now="沿金色光点去找"+who+"，右键或说「你好」。遇见其他街坊也能打招呼。";
+        } else if(first) now="回云津里和街坊打声招呼，也可以先选个院子。";
+        else if(early) now="已经认识了"+h.tutorial.neighbor(p)+"。选一座小屋，或留一方空庭自己盖。";
+        else if(c.finished())now="回到灯河，可以去公会、与伙伴同行，或听一段街坊的故事。";
+        else now=h.tutorial.detail(p,c);
+        body=row(body,now,CREAM);
+        if(first || c.next()==HELLO){
+            if(p.getWorld()==h.plugin.world)button(page,"带我找街坊",JADE,u->h.plugin.trail.seek(u,h.tutorial.greeterId(u)));
+            else button(page,"回云津里",AMBER,h::toTown);
+        }
+        if(c.next()==TOWN)button(page,"回云津里",AMBER,h::toTown);
+        if(c.finished()){
+            if(Commons.guild())button(page,"找公会文书",JADE,u->h.plugin.trail.seek(u,"alia"));
+            if(Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
+                button(page,"灯河故事",AMBER,u->u.performCommand("qidengsociety:folk stories"));
+            if(Bukkit.getPluginManager().isPluginEnabled("QidengAgents") && p.hasPermission("qideng.agents.partner"))
+                button(page,"我的伙伴",JADE,u->u.performCommand("qidengagents:partner travel"));
+        }
         button(page,c.site()==null?"选院子":"返回家园",AMBER,this::home);
         if(c.site()!=null) button(page,"回家",JADE,h::travel);
         if(c.has(TOWN)) button(page,"翻开委托",JADE,this::jobs);
         button(page,"常见问题",CREAM,this::help);
         end(page,p,c);
+        if(page.art(p)){
+            int learned=c.count()+(early?1:0);
+            var guide=new Desk(2,17);
+            String heading=c.finished()?"在樱渡里安了家":FirstDay.title(next);
+            guide.center(5,54,"灯河三镇",Desk.INK).center(5,155,"樱渡里",Desk.INK)
+                .center(5,256,"冒险公会",Desk.INK);
+            guide.center(8,156,(c.quiet()?"已暂停   ":"")+heading+"     "+learned+" / 7",Desk.RUST);
+            var lines=Desk.split(now,264);
+            for(int i=0;i<Math.min(3,lines.size());i++)guide.text(i+10,24,lines.get(i),Desk.INK);
+            String[] shortNames={"问好","选家","取物","点灯","播种","回城","公会"};
+            for(int i=0;i<steps.length;i++){
+                boolean done=c.has(steps[i]) || early && steps[i]==HELLO;
+                boolean active=steps[i]==next;
+                guide.center(14,36+i*40,(done?"✓ ":active?"› ":"")+shortNames[i],
+                        done?Desk.SEA:active?Desk.RUST:Desk.INK);
+            }
+            page.painted(p,"樱渡里  ·  七步入门",guide,2);
+            return;
+        }
         page.show(p,"樱渡里  ·  七步入门",Material.WRITABLE_BOOK,
             text(c.finished()?"七步走完了。随时可以回来看看。":c.quiet()?"引导已暂停，进度保留。":"已学 "+(c.count()+(early?1:0))+" / 7    先做哪件都算",AMBER),body,2,null);
     }

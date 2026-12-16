@@ -148,6 +148,14 @@ public final class TeaPeer {
             System.out.flush();
             return;
         }
+        if(fixture.startsWith("guide ")) {
+            speak(fixture.substring(6));
+            timeout=System.nanoTime()+35_000_000_000L;
+            while(!input.ready() && System.nanoTime()<timeout)poll();
+            if(!input.ready() || !"stop".equals(input.readLine()) || frames!=0)
+                throw new IOException("guide did not stay visual");
+            return;
+        }
         speak(fixture);
         for (int part=0;part<2;part++) {
             timeout=System.nanoTime()+35_000_000_000L;

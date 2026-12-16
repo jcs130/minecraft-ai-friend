@@ -58,7 +58,7 @@ final class Messenger {
         var src=provider(false);
         return src==null?null:src.chapter(p,lead);
     }
-    private static Correspondents provider(boolean partner) {
+    static Correspondents provider(boolean partner) {
         String owner=partner?"QidengAgents":"QidengSociety";
         for(var s:Bukkit.getServicesManager().getRegistrations(Correspondents.class))
             if(s.getPlugin().isEnabled() && owner.equals(s.getPlugin().getName())) return s.getProvider();

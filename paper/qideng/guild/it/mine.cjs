@@ -53,7 +53,7 @@ async function connect (name) {
     if (msg.includes('首次 /register')) register = true
     if (msg.includes('验证通过')) verified = true
   })
-  const reader = attach(bot, nbt, { home: process.argv[5] === 'garden' })
+  const reader = attach(bot, nbt, { home: process.argv[5] === 'garden', guide: process.argv[5] === 'garden' })
   const owner = name === 'QdCity'
   const observations = new Set()
   bot.on('qideng:page', p => {
@@ -66,6 +66,7 @@ async function connect (name) {
   })
   await wait(() => register && joined, 'spawn and registration prompt', 32000)
   assert.equal(reader.home(), null)
+  assert.equal(reader.guide(), null)
   bot.chat('/register ' + password + ' ' + password)
   await wait(() => verified, 'verified')
   return {

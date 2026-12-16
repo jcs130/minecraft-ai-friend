@@ -93,6 +93,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         life.said(p,a,line);
         voice.greet(p,a.body(),a.generation());
         p.sendMessage(Component.text(a.name()+"　",NamedTextColor.GOLD).append(Component.text(line,NamedTextColor.WHITE)).append(extra));
+        heard(p,a);
         voice.replyFolk(p,a.body(),a.generation(),a.person().voice(),line);
     }
     public void guildStory(Player p,String id) {
@@ -301,6 +302,14 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
             if(score<best && near(p,a)) { best=score; choice=a; }
         }
         return choice;
+    }
+    @Override public boolean askDirections(Player p,String words){
+        return Bukkit.isPrimaryThread() && AskDirections.spoken(this,p,words);
+    }
+    void heard(Player p,Actor a){
+        if(!Bukkit.getPluginManager().isPluginEnabled("QidengCommons") || a==null || !near(p,a))return;
+        var v=a.body();
+        if(v!=null)ResidentPost.answered(p,a.id(),v.getEntityId(),a.generation());
     }
     @Override public LivingEntity focus(Player p) {
         Actor a=target(p,true);

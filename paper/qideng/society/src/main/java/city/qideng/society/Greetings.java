@@ -99,6 +99,7 @@ final class Greetings implements Listener {
             .clickEvent(ClickEvent.runCommand("/folk chat "+a.id()))));
         p.sendActionBar(caption);
         if(chat) {
+            city.heard(p,a);
             city.residents.attend(a.uuid(),a.nativeGeneration(),p);
             v.lookAt(p);
             if(city.voice.greet(p,v,a.generation())) {

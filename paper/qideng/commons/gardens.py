@@ -25,7 +25,8 @@ def main(cache):
         spec=base/"classpath"
         spec.write_text('-cp\n"'+cp.replace(chr(92),'/')+'"\n',encoding='utf-8')
         subprocess.run([build.jdk("javac"),"--release","25","-proc:none","-encoding","UTF-8","-d",base,
-                        "@"+str(spec),ROOT/"commons/it/GardenTest.java"],check=True)
+                        "@"+str(spec),ROOT/"commons/it/GardenTest.java",ROOT/"commons/it/FootpathTest.java"],check=True)
+        subprocess.run([build.jdk("java"),"@"+str(spec),"city.qideng.commons.FootpathTest"],check=True)
         subprocess.run([build.jdk("java"),"--enable-native-access=ALL-UNNAMED","-Djava.io.tmpdir="+str(base),
                         "@"+str(spec),"city.qideng.commons.GardenTest",base],check=True)
 if __name__=="__main__":

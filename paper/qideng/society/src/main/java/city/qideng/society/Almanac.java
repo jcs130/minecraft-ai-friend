@@ -347,7 +347,8 @@ final class Almanac implements Listener {
         } else if(near) {
             tabs.add(menu.tab(0,"悄悄说","打开私聊输入框，只有"+x.name()+"能听到",u->whisper(u,x)));
         } else {
-            tabs.add(menu.tab(6,"去哪里",locate(x),u->detail(u,x)));
+            tabs.add(canGuide(p,x)? menu.tab(6,"带我去",locate(x),u->guideTo(u,x))
+                :menu.tab(6,"去哪里",locate(x),u->detail(u,x)));
         }
         var door=plugin.guild();
         tabs.add(section==Section.QUEST && door!=null && !x.distant()
@@ -407,6 +408,15 @@ final class Almanac implements Listener {
             ?Folio.chat(x,words):token(TOKENS.getOrDefault(x.key(),Material.LANTERN),Component.text(words,PEARL));
         menu.show(p,x.title(),List.of(body),true,2);
     }
+    private boolean canGuide(Player p,Person x){
+        return !x.distant() && !x.companion() && p.hasPermission("qideng.travel")
+            && Bukkit.getPluginManager().isPluginEnabled("QidengCommons");
+    }
+    private void guideTo(Player p,Person x){
+        if(!canGuide(p,x) || !plugin.ready(p))return;
+        p.closeInventory();
+        p.performCommand("qidengcommons:menu find "+x.id());
+    }
     private void detail(Player p,Person x) {
         var a=plugin.actors.get(x.id());
         boolean near=x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a);
@@ -446,6 +456,7 @@ final class Almanac implements Listener {
         if(chapter!=null) menu.add("人物故事",(u,w)->plugin.stories.open(u,chapter));
         if(!x.distant() && Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))
             menu.add("加好友 · 写信",(u,w)->u.performCommand("qidengcommons:menu connect "+x.id()));
+        if(canGuide(p,x))menu.add("带我去找"+x.name(),(u,w)->guideTo(u,x));
         menu.add("今日手记",(u,w)->journal(u,x));
         if(Folio.supported(x)) {
             menu.add("技能介绍",(u,w)->section(u,x,Section.SKILL));

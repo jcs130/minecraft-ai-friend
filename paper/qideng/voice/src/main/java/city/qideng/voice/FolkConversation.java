@@ -13,6 +13,8 @@ public interface FolkConversation {
     default Collection<String> speakerNames() { return List.of(); }
     /** A real microphone utterance just started. Never called for a silent passer-by. */
     default void attending(Player player,LivingEntity body,long generation) {}
+    /** A spoken local request for directions may show the speaker a personal route. */
+    default boolean askDirections(Player player,String words){return false;}
     LivingEntity focus(Player player);
     long generation(Player player,LivingEntity body);
     default String voiceFor(Player player,LivingEntity body,long generation) { return null; }

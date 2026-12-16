@@ -24,7 +24,8 @@ public final class Commons extends JavaPlugin implements Listener {
     private Ranks ranks;
     private Packs packs;
     private Chat chat;
-    private Trail trail;
+    Trail trail;
+    LanternPath lights;
     private Friends friends;
     private Handbook book;
     Homesteads homes;
@@ -39,7 +40,10 @@ public final class Commons extends JavaPlugin implements Listener {
         packs=new Packs(this);
         chat=new Chat(this);
         posts=new Posts(this);
+        lights=new LanternPath(this);
         trail=new Trail(this);
+        Bukkit.getServicesManager().register(Correspondents.Guidance.class,trail,this,org.bukkit.plugin.ServicePriority.Normal);
+        Bukkit.getMessenger().registerOutgoingPluginChannel(this,Waypoints.CHANNEL);
         friends=new Friends(this);
         book=new Handbook(this,trail,friends);
         for (Listener handler : List.of(this,ranks,posts,packs,chat,trail,friends,book))
@@ -48,6 +52,7 @@ public final class Commons extends JavaPlugin implements Listener {
         homes.start();
         getCommand("backpack").setExecutor(packs);
         getCommand("shout").setExecutor(chat);
+        Bukkit.getScheduler().runTaskTimer(this,lights::tick,1,1);
         Bukkit.getScheduler().runTaskTimer(this,this::tick,20,20);
     }
 
@@ -55,6 +60,9 @@ public final class Commons extends JavaPlugin implements Listener {
         if(homes!=null) homes.close();
         if (book!=null) book.shutdown();
         if (trail!=null) trail.shutdown();
+        if (lights!=null) lights.clear();
+        Bukkit.getServicesManager().unregisterAll(this);
+        Bukkit.getMessenger().unregisterOutgoingPluginChannel(this,Waypoints.CHANNEL);
         if (friends!=null) friends.shutdown();
         if (packs!=null) packs.shutdown();
         if (chat!=null) chat.shutdown();
@@ -152,7 +160,7 @@ public final class Commons extends JavaPlugin implements Listener {
                         "voicechat.listen").stream().allMatch(p::hasPermission)) basic++;
                 }
                 sender.sendMessage("COMMONS ready="+ranks.ready()+" verified="+verified+" basic="+basic
-                    +" unsafe="+unsafe+" "+posts.status()+" "+homes.status());
+                    +" unsafe="+unsafe+" "+posts.status()+" "+homes.status()+" "+lights.counts());
             }
             return true;
         }

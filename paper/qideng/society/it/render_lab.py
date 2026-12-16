@@ -97,7 +97,7 @@ def start(tmp,cl,port,name='QdCity'):
 def stop(p,tmp):
     if p.poll() is None:
         (tmp/'close.lab').touch()
-        try:p.wait(30)
+        try:p.wait(55)  # let the render thread finish a cold resource-pack unload
         except subprocess.TimeoutExpired:
             p.terminate()
             p.wait(15)

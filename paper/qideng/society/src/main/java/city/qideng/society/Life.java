@@ -278,6 +278,7 @@ final class Life {
         if(d.action()!=chat && !receipt.isEmpty()) p.sendActionBar(Component.text(a.name()+" · "+receipt,NamedTextColor.GREEN));
         city.voice.replyFolk(p,v,a.generation(),a.person().voice(),line);
         said(p,a,line);
+        city.heard(p,a);
         city.book.resume(p,a.person(),t.dialog,line);
         privateCount++;
         var guide=city.guild();

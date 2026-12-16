@@ -1,5 +1,7 @@
 # 栖灯云城 · 服务器开发与独立验收
 
+**qd28**　[插件更新包](cloud/release/qideng-paper-26.3-qd28.zip) · [找人、新手七步和独立复验](reports/QD28.md) · [衣橱上线记录](reports/QD27-LIVE.md)。空手按 F 看「新手引导」。直接说「木槿在哪」或在「任务指引 → 找人」点名字，跟着金色光点走。继续使用官网整合包 1.1.0。
+
 **qd27**　[更新包](cloud/release/qideng-paper-26.3-qd27.zip) · [客户端 1.1.0](portal/client/README.md) · [双客户端实测与复验](reports/QD27.md)。登录后进入「我的衣橱」，原生 YSM 面板也可换装和配色。
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)

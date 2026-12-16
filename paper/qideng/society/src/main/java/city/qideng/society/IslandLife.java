@@ -75,6 +75,12 @@ final class IslandLife implements SkyDialogue,IslandBook {
         }
         return null;
     }
+    @Override public org.bukkit.entity.LivingEntity onMap(Player p,Person x){
+        if(!city.ready(p) || !sky.isEnabled() || !p.hasPermission("qideng.travel"))return null;
+        for(var r:sky.visibleCast(p)) if(person(r.key())==x)return r.body();
+        return null;
+    }
+
     @Override public org.bukkit.entity.LivingEntity tracked(Player p,Person requested) {
         var r=body(p,requested);
         return r==null?null:r.body();

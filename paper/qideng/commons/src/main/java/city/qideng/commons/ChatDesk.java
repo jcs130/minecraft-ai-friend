@@ -221,7 +221,13 @@ final class ChatDesk {
             if(i<last) page.add("较早消息",JADE,u->show(u,tab,c.id(),i+1,""));
             if(i>0) page.add("较新消息",JADE,u->show(u,tab,c.id(),i-1,""));
             if(c.human()) page.add("旅人名片",CREAM,u->book.profile(u,c.player(),peer,0));
-            else page.add("管理好友",CREAM,u->manage(u,c));
+            else {
+                page.add("管理好友",CREAM,u->manage(u,c));
+                if(!c.card().companion() && p.hasPermission("qideng.travel"))
+                    page.add("去找"+c.name(),JADE,u->{
+                        if(!mail.current(u,c) || !mail.trail.seek(u,c.id()))u.sendMessage("这位街坊现在不方便见客。");
+                    });
+            }
             page.add("清空本次会话",RED,u->clear(u,c));
             page.add("回到会话",MIST,u->mail.thread(u,c.id()));
         }

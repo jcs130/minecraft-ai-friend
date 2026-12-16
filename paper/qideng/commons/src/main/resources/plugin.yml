@@ -1,6 +1,6 @@
 name: QidengCommons
 main: city.qideng.commons.Commons
-version: '0.5.1'
+version: '0.6.0'
 api-version: '26.3'
 depend: [QidengAccess, QidengFrontier, LuckPerms]
 softdepend: [QidengResidents, GSit]

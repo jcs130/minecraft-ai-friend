@@ -1,5 +1,7 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
+**qd28**　[插件更新包](cloud/release/qideng-paper-26.3-qd28.zip) · [找人、新手七步和独立复验](reports/QD28.md) · [衣橱上线记录](reports/QD27-LIVE.md)。空手按 F 看「新手引导」。直接说「木槿在哪」或在「任务指引 → 找人」点名字，跟着金色光点走。继续使用官网整合包 1.1.0。
+
 **qd27**　[更新包](cloud/release/qideng-paper-26.3-qd27.zip) · [客户端 1.1.0](portal/client/README.md) · [双客户端实测与复验](reports/QD27.md)。登录后进入「我的衣橱」，原生 YSM 面板也可换装和配色。
 
 **qd26**　[更新包](cloud/release/qideng-paper-26.3-qd26.zip) · [实机图和复验](reports/QD26.md)。手柄和鼠标共用图形按钮。进入「我的伙伴 → 行囊与装备」，按底部图标选择操作，实际物品与功能图标分开。

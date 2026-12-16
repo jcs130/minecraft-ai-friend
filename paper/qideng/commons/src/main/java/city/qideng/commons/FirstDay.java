@@ -20,34 +20,82 @@ final class FirstDay {
     boolean met(Player p) {
         return p.getPersistentDataContainer().has(MET,org.bukkit.persistence.PersistentDataType.BYTE);
     }
-    private Location greeter(Player p) {
-        var place=p.getLocation();
-        return p.getNearbyEntities(30,9,30).stream()
-            .filter(e->e instanceof org.bukkit.entity.Villager && e.getScoreboardTags().contains("qd_resident")
-                    && e.isValid() && !e.isDead() && p.canSee(e) && e.isTrackedBy(p))
-            .map(e->e.getLocation().add(0,.5,0))
-            .min(Comparator.comparingDouble(place::distanceSquared))
-            .orElseGet(()->new Location(homes.plugin.world,4.5,71.3,9.5));
+    private static final NamespacedKey GUIDE=new NamespacedKey("qidengcommons","first_guide");
+    private static final NamespacedKey FRIEND=new NamespacedKey("qidengcommons","first_neighbor");
+    private static final List<String> HOSTS=List.of("r01","r02","r03","r04");
+    private final Map<UUID,String> lightIds=new HashMap<>();
+
+    String greeterId(Player p) {
+        var data=p.getPersistentDataContainer();
+        String remembered=data.get(GUIDE,org.bukkit.persistence.PersistentDataType.STRING);
+        if(remembered!=null && HOSTS.contains(remembered))return remembered;
+        // Pick one actual listener once. A passing worker must not steal the first walk.
+        var origin=p.getLocation();
+        var pick=HOSTS.stream().map(id->homes.plugin.trail.resolve(p,id)).filter(Objects::nonNull)
+                .filter(Trail.Meeting::visible).min(Comparator.comparingDouble(m->origin.distanceSquared(m.goal())))
+                .map(m->m.district().role()).orElse(null);
+        if(pick!=null)data.set(GUIDE,org.bukkit.persistence.PersistentDataType.STRING,pick);
+        return pick==null?"r01":pick;
     }
-    private void introduction(Player p,Card c,long start,long now) {
-        if(!Commons.inTown(p,0) || p.getWorld()!=homes.plugin.world || !homes.plugin.freeToGuide(p)
-                || now-start>150_000) { hide(p); return; }
+    String neighbor(Player p){
+        var id=p.getPersistentDataContainer().get(FRIEND,org.bukkit.persistence.PersistentDataType.STRING);
+        var roster=Messenger.provider(false);
+        var card=id==null || roster==null?null:roster.find(p,id);
+        return card==null?"街坊":card.name();
+    }
+    void heard(Player p,String role) {
+        if(!homes.ready(p) || homes.plugin.world!=p.getWorld())return;
+        var data=p.getPersistentDataContainer();
+        if(!data.has(FRIEND) && !met(p) && !homes.card(p).has(HELLO))
+            data.set(FRIEND,org.bukkit.persistence.PersistentDataType.STRING,role);
+        prove(p,HELLO);
+    }
+    private void clearLights(Player p){
+        String id=lightIds.remove(p.getUniqueId());
+        if(id!=null)homes.plugin.lights.cancel(p,id);
+    }
+    private String light(Player p,Location to,Trail.Meeting meet){
+        String id="lesson/"+(meet!=null?meet.token():homes.card(p).next()==OPEN?"barrel":"home");
+        lightIds.put(p.getUniqueId(),id);
+        homes.plugin.lights.offer(p,id,to,meet!=null,meet==null||meet.visible(),meet==null?"":meet.district().role(),
+                meet==null?title(homes.card(p).next()):"向"+meet.district().name()+"问好");
+        int n=(int)Math.ceil(p.getLocation().distance(to));
+        if(meet!=null && meet.near())return "说「你好」或右键";
+        if(meet!=null && !meet.visible() && n<=4)return "在这条街找找，也能问好其他街坊";
+        if(n<=1)return "就在身旁";
+        return homes.plugin.lights.bearing(p,id,to)+" "+n+" 格";
+    }
+    private void introduction(Player p,Card c,long now) {
+        if(!Commons.inTown(p,0) || p.getWorld()!=homes.plugin.world || !homes.plugin.freeToGuide(p)) {hide(p);return;}
         boolean met=met(p);
-        Location to=met?null:greeter(p);
-        String hint=met?"初到云津里   ·   选一处家园    空手按 F → 家园":
-            "新手任务   ·   向一位街坊问好    "+bearing(p,to);
+        var greet=met?null:homes.plugin.trail.resolve(p,greeterId(p));
+        String who=greet==null?"街坊":greet.district().name();
+        String hint;
+        if(met){
+            clearLights(p);
+            hint="初到云津里   ·   选一处家园    空手按 F → 家园";
+        }else if(greet!=null){
+            hint="新手任务   ·   "+(greet.visible()?"向"+who+"问好":"沿步道找"+who)+"   "+light(p,greet.goal(),greet);
+        }else{
+            clearLights(p);
+            hint="新手任务   ·   找街坊说「你好」   ·   空手按 F 看引导";
+        }
         if(introduced.add(p.getUniqueId())) {
-            if(!met) p.sendMessage(Component.text("〔初到云津里〕跟着光点找街坊，看着对方说或打字「你好」。",NamedTextColor.GOLD)
-                .append(Homesteads.link("开始安家")));
-            else p.sendMessage(Homesteads.link("去樱渡里选院子").append(Component.text("  小屋的门廊有床、工具和种子。")));
-            if(c.reminded()==0) homes.book.update(c.reminded(now));
+            if(!met) {
+                p.sendMessage(Component.text("〔初到云津里〕沿金色光点找"+who+"，打声招呼或右键。也可以先安家。",NamedTextColor.GOLD));
+                p.sendMessage(Component.text("空手按 F 打开手册。启程礼放在背包后排。  ",NamedTextColor.WHITE)
+                    .append(Component.text("〔新手引导〕",NamedTextColor.AQUA)
+                        .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/qidengcommons:menu garden guide")))
+                    .append(Homesteads.link("开始安家")));
+            }else p.sendMessage(Component.text(neighbor(p)+"已经认识你了。",NamedTextColor.GOLD)
+                .append(Homesteads.link("去樱渡里选院子")));
+            if(c.reminded()==0)homes.book.update(c.reminded(now));
         }
         var bar=visible.computeIfAbsent(p.getUniqueId(),id->{
             var b=BossBar.bossBar(Component.text(hint),0,BossBar.Color.YELLOW,BossBar.Overlay.PROGRESS);
             p.showBossBar(b);return new Display(p,b);
         }).bar;
         bar.name(Component.text(hint)).progress(met?1/7f:0);
-        if(to!=null) lights(p,to);
     }
     private record Display(Player viewer,BossBar bar) {}
     FirstDay(Homesteads homes) { this.homes=homes; }
@@ -70,8 +118,8 @@ final class FirstDay {
             case LIGHT -> "往前走进院子，把一支火把插在小径上。院内其他地方也行。";
             case PLANT -> "左前方是菜畦。拿小麦种子对准深色耕地使用。也可以自己锄地种菜。";
             case TOWN -> "点「回云津里」或输入 /回城。等车时别走动。";
-            case HELLO -> "到驿站南面的步道，靠近说「木槿你好」。也可以看着别的居民问好，等他回应。";
-            case BOARD -> "打开 /家园 再点「翻开委托」，看看公会的推荐。不必接单。";
+            case HELLO -> "跟着金色光点，走近街坊说「你好」或右键，等对方回答。";
+            case BOARD -> "空手按 F，打开家园里的「翻开委托」。先认识公会，不必接单。";
             default -> "回家添张床，或去西街接第一份委托。手册里还有好友、伙伴和世界任务。";
         };
     }
@@ -79,10 +127,10 @@ final class FirstDay {
         var d=c.site();
         if(d==null) return null;
         return switch(c.next()) {
-            case OPEN -> new Location(homes.world,d.x()-1.5,66.12,d.z()+20.5);
+            case OPEN -> new Location(homes.world,d.x()-1.5,65.12,d.z()+20.5);
             case LIGHT -> new Location(homes.world,d.x()+.5,65.16,d.z()+18.5);
             case PLANT -> new Location(homes.world,d.x()-2.5,65.16,d.z()+18.5);
-            case HELLO -> new Location(homes.plugin.world,4.5,71.3,9.5);
+            case HELLO -> null;
             default -> null;
         };
     }
@@ -99,7 +147,7 @@ final class FirstDay {
         var at=target(c);
         if(at==null) return "";
         return (at.getWorld()==homes.world?"樱渡里":"云津里")+"　X "+at.getBlockX()+"　Y "+
-            (at.getBlockY()-(c.next()==OPEN?1:0))+"　Z "+at.getBlockZ();
+            at.getBlockY()+"　Z "+at.getBlockZ();
     }
     private boolean atHome(Player p,Card c) {
         var place=p.getLocation();
@@ -120,6 +168,7 @@ final class FirstDay {
         if(old.site()==null) {
             if(mark==HELLO && !met(p)) {
                 p.getPersistentDataContainer().set(MET,org.bukkit.persistence.PersistentDataType.BYTE,(byte)1);
+                hide(p);
                 if(!old.quiet()) p.sendMessage(Component.text("✓ 问候街坊   下一步，去樱渡里看看你的家。",NamedTextColor.GOLD)
                     .append(Homesteads.link("选院子")));
             }
@@ -147,6 +196,7 @@ final class FirstDay {
     }
     boolean inCombat(Player p) { return combat.getOrDefault(p.getUniqueId(),0L)>System.currentTimeMillis(); }
     void hide(Player p) {
+        clearLights(p);
         var d=visible.remove(p.getUniqueId());
         if(d!=null) d.viewer.hideBossBar(d.bar);
     }
@@ -155,27 +205,7 @@ final class FirstDay {
     }
     void clear() {
         for(var d:visible.values()) d.viewer.hideBossBar(d.bar);
-        visible.clear();introduced.clear();joined.clear();damage.clear();combat.clear();
-    }
-    private static final String[] DIR={"前方","右前","右边","右后","后方","左后","左边","左前"};
-    private String bearing(Player p,Location t) {
-        var here=p.getLocation();
-        double dx=t.getX()-here.getX(),dz=t.getZ()-here.getZ();
-        double angle=Math.toDegrees(Math.atan2(-dx,dz))-here.getYaw();
-        int n=(int)Math.round(Math.hypot(dx,dz));
-        return n<=1?"就在身旁":DIR[Math.floorMod((int)Math.round(angle/45),8)]+" "+n+" 格";
-    }
-    private void lights(Player p,Location goal) {
-        Location here=p.getLocation();
-        if(here.distanceSquared(goal)>40*40) return;
-        if(here.distanceSquared(goal)>25) {
-            var hop=goal.toVector().subtract(here.toVector()).normalize();
-            for(int i=1;i<=4;i++) {
-                var at=here.clone().add(hop.clone().multiply(i)).add(0,.25,0);
-                p.spawnParticle(Particle.END_ROD,at,1,0,0,0,0);
-            }
-        }
-        p.spawnParticle(Particle.WAX_ON,goal,6,.16,.12,.16,.04);
+        lightIds.clear();visible.clear();introduced.clear();joined.clear();damage.clear();combat.clear();
     }
     void tick(Player p,Card c) {
         long now=System.currentTimeMillis();
@@ -191,15 +221,17 @@ final class FirstDay {
         }
         if(c.quiet() || c.finished() || now-start<3000 || damage.getOrDefault(id,0L)>now) { hide(p);return; }
         if(c.site()==null) {
-            introduction(p,c,start,now);
+            introduction(p,c,now);
             return;
         }
         if(!c.has(HELLO) && met(p)) { prove(p,HELLO);return; }
-        var t=target(c);
+        var meeting=c.next()==HELLO && p.getWorld()==homes.plugin.world?homes.plugin.trail.resolve(p,greeterId(p)):null;
+        var t=meeting!=null?meeting.goal():target(c);
         if(p.getWorld()!=homes.world && !(p.getWorld()==homes.plugin.world && c.next()>=TOWN
                 && Commons.inTown(p,0)) || !homes.plugin.freeToGuide(p)) { hide(p);return; }
         boolean nearby=t!=null && t.getWorld()==p.getWorld() && t.distanceSquared(p.getLocation())<=40*40;
-        String hint=nearby?bearing(p,t):switch(c.next()) {
+        if(!nearby)clearLights(p);
+        String hint=nearby?light(p,t,meeting):switch(c.next()) {
             case OPEN,LIGHT,PLANT -> "/回家";
             case TOWN -> p.getWorld()==homes.world?"/回城":"到驿站";
             case HELLO -> p.getWorld()==homes.world?"/回城":"找一位居民";
@@ -211,6 +243,5 @@ final class FirstDay {
             p.showBossBar(bar);return new Display(p,bar);
         });
         d.bar.name(Component.text(label)).progress(c.count()/7f);
-        if(nearby) lights(p,t);
     }
 }

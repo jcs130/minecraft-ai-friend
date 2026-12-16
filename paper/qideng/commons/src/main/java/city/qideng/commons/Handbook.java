@@ -82,6 +82,12 @@ final class Handbook implements Listener {
                 }
                 p.sendMessage(story==null?"请从灯河故事查看当前进度。":"先回到"+(story.route().startsWith("npc_")?"浮空岛":"灯河三镇")+"，再为这段故事指路。");
             }
+            case "find","找人" -> {
+                if(args.length!=2 || !trail.seek(p,args[1]))towns(p);
+            }
+            case "unpin" -> {
+                if(args.length==3)trail.unpin(p,args[1],args[2]);
+            }
             case "journey" -> {
                 if(args.length==2) {
                     for(var r:trail.routes(p)) if(r.id().equals(args[1])) { route(p,r); return; }
@@ -183,6 +189,8 @@ final class Handbook implements Listener {
             page.key(8,"我的伙伴","结伴、等候、照顾菜畦和翻看同行手记",u->u.performCommand("qidengagents:partner travel"));
         if(p.hasPermission("qideng.wardrobe.use")&&Bukkit.getPluginManager().isPluginEnabled("QidengWardrobe"))
             page.key(8,"我的衣橱","预览个人衣装、切换立体居民和伙伴",u->u.performCommand("qidengwardrobe:ysm"));
+        if(plugin.homes.ready(p) && !plugin.homes.card(p).finished())
+            page.key(6,"新手引导","继续入门、找人或暂停指引",plugin.homes.pages::guide);
         String status=trail.status(p);
         String title="栖灯云城  ·  行旅手册";
         String alerts="在线好友 "+count+"   ·   邀约 "+invites+"   ·   未读 "+unread;
@@ -197,10 +205,59 @@ final class Handbook implements Listener {
         Painted.show(p,title,sheet.body(),page.tabs,3,false);
     }
 
+    private void towns(Player p){
+        var entries=trail.districts(p);
+        var towns=new LinkedHashMap<String,Integer>();
+        for(var entry:entries)towns.merge(entry.town(),1,Integer::sum);
+        var page=new Page(p);
+        for(var e:towns.entrySet()){
+            String name=e.getKey();
+            page.button(6,name+"   "+e.getValue()+" 人",name+"   "+e.getValue()+" 人",CREAM,139,
+                    (u,w)->neighbors(u,name,0));
+        }
+        if(!trail.status(p).equals("未追踪"))page.add("停止追踪",CORAL,trail::stop);
+        page.add("返回任务指引",MIST,this::routes);
+        if(page.art(p)){
+            var scene=new Desk(2,11).map(false,"记得名字？直接说「木槿在哪」也能问路。");
+            page.painted(p,"灯河  ·  找人",scene,2);
+            return;
+        }
+        page.show(p,"灯河  ·  找人",Material.SPYGLASS,Component.text("记得名字，直接说「木槿在哪」也可以。",AMBER),
+            Component.text(towns.isEmpty()?"街坊名册还在准备。":"先选街区，再点名字。金色光点只指给你看，沿路找人不会强制传送。",CREAM),2,null);
+    }
+    private void neighbors(Player p,String district,int part){
+        var entries=trail.districts(p).stream().filter(r->district.equals(r.town())).toList();
+        final int perPage=8;
+        if(part<0 || part*perPage>=entries.size()){towns(p);return;}
+        var page=new Page(p);
+        for(var r:entries.subList(part*perPage,Math.min(entries.size(),(part+1)*perPage))){
+            page.button(8,r.name()+" · "+r.job(),r.name()+" · "+r.job(),CREAM,146,(u,w)->{
+                if(!trail.seek(u,r.role()))u.sendMessage("这位街坊现在不方便见客。");
+            });
+        }
+        if(part>0)page.add("上一页",MIST,u->neighbors(u,district,part-1));
+        if((part+1)*perPage<entries.size())page.add("下一页",JADE,u->neighbors(u,district,part+1));
+        page.add("换个街区",MIST,this::towns);
+        page.add("回到手册",MIST,this::home);
+        if(page.art(p)){
+            var scene=new Desk(0);
+            scene.text(1,16,district+"   "+(part+1)+" / "+((entries.size()+perPage-1)/perPage),AMBER)
+                .text(3,16,"点名字，沿金色光点走",CREAM)
+                .text(5,16,"走近后，直接打声招呼",JADE);
+            page.painted(p,"找人  ·  "+district,scene,2);
+            return;
+        }
+        page.show(p,"找人  ·  "+district,Material.COMPASS,
+            Component.text("点名字开始引路   "+(part+1)+" / "+((entries.size()+perPage-1)/perPage),AMBER),
+            Component.text("走到身旁，看着对方说话或打字。想逛商店可右键店主。",CREAM),2,null);
+    }
+
     private void routes(Player p) {
         var page=new Page(p);
         var options=trail.routes(p);
         String state=trail.status(p);
+        if(!trail.districts(p).isEmpty())page.add("找人",AMBER,this::towns);
+        if(plugin.homes.ready(p))page.add("新手引导",JADE,plugin.homes.pages::guide);
         if(p.getWorld()==plugin.world && Bukkit.getPluginManager().isPluginEnabled("BetonQuest"))
             page.add("南桥夜航簿",AMBER,u->u.performCommand("qdlamp"));
         if(options.contains(Trail.Route.GUILD))

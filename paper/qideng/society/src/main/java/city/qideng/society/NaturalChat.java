@@ -131,6 +131,12 @@ final class NaturalChat implements Listener {
         String raw=e.signedMessage().message().strip();
         if(raw.isBlank() || raw.startsWith("!") || raw.startsWith("！") || raw.startsWith("/")
                 || raw.startsWith("／") || ACCOUNT.matcher(raw).find()) return;
+        if(raw.equals(TEXT.serialize(e.originalMessage()).strip()) && raw.equals(TEXT.serialize(e.message()).strip())
+            && !CREDENTIAL.matcher(raw).find() && AskDirections.request(city,p,raw)) {
+            e.setCancelled(true);
+            e.viewers().clear();
+            return;
+        }
         var matches=called(raw);
         Address to;
         if(matches.isEmpty()) {

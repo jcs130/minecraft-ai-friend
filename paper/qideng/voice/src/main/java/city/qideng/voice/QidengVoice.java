@@ -453,6 +453,10 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 || words.chars().anyMatch(Character::isISOControl)) return null;
         // Plain system messages only. No Player.chat(), commands, TTS loop or log copy.
         if(recipients!=null) recipients.send(utterance,words);
+        if(t.nearby && !t.input.collecting()) {
+            var town=provider(FolkConversation.class,"QidengSociety");
+            if(town!=null && town.askDirections(p,words))return null;
+        }
         if(t.nearby && (t.captured.nearby.isEmpty() || t.input.collecting())) return null;
         var names=new java.util.HashSet<>(origin.speakerNames());
         var personal=t.captured.companion();

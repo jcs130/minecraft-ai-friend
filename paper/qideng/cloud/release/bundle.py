@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd27.zip"
+NAME="qideng-paper-26.3-qd28.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.6.tgz"
 
@@ -31,19 +31,20 @@ def verify_plugin(module,contents):
         "residents":("MarketRoute",),
         "skyvoice":("PartnerStudio",),
         "voice":("NearbyCaptions","VoiceInput","VoiceGate$Focus"),
-        "society":("Greetings","NaturalChat"),
+        "society":("Greetings","NaturalChat","AskDirections"),
         "guild":("GuildRequest","CampGuide","CampEdges","TowerKeys"),
         "wardrobe":("Wardrobe","Covers","Wire$Selection","Wardrobe$Costumes"),
     }
     root="org/qiandengji/hudpilot" if module=="cloud" else "city/qideng/"+module
     names=contents.namelist()
     if len(set(names))!=len(names) or any(f"{root}/{k}.class" not in names for k in required.get(module,())):
-        raise ValueError(f"incomplete or duplicate qd27 classes in {module}")
+        raise ValueError(f"incomplete or duplicate qd28 classes in {module}")
     if any(n.endswith((".ysm",".qdc",".wav",".sqlite")) or "model-roles.tsv" in n or "companions/" in n for n in names):
         raise ValueError(f"owner-only files in {module}")
     if module=="commons":
         names=contents.namelist()
-        required={"Commons","ChatDesk","Correspondents","Homesteads","HomeGuide","GardenWorld","GardenGuard","Titles","Parcel","StarterKit","FirstDay","GardenPages","Courtyard"}
+        required={"Commons","ChatDesk","Correspondents","Homesteads","HomeGuide","GardenWorld","GardenGuard","Titles","Parcel","StarterKit","FirstDay","GardenPages","Courtyard","Trail","LanternPath",
+                  "Footpath","WalkingGround","Waypoints","Correspondents$Guidance","Correspondents$Sighting"}
         if len(set(names))!=len(names) or not all(f"city/qideng/commons/{k}.class" in names for k in required) or any(
                 not re.fullmatch(r"city/qideng/(commons|session|ui)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-{"plugin.yml"}):
             raise ValueError("incomplete or unexpected Commons class or resource")
