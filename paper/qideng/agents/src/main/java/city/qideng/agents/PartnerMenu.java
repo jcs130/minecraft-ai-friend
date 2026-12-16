@@ -172,7 +172,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
         }
         Villager v=null;
         if(named.size()==1)v=named.getFirst();
-        else if(named.isEmpty()&&(intent!=Intent.NONE||PartnerRequests.parse(line)!=PartnerRequests.Request.NONE)){
+        else if(named.isEmpty()&&(intent!=Intent.NONE||PartnerRequests.parse(line)!=PartnerRequests.Request.NONE||Counsel.openEnded(line))){
             var result=p.rayTraceEntities(5);
             if(result!=null&&result.getHitEntity() instanceof Villager face&&Scene.visible(p,face,5))v=face;
             // Some Paper builds omit non-colliding bodies in the entity query.
@@ -198,7 +198,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
                 !Scene.visible(p,live,named.isEmpty()?5:8))return;
             try{
                 if(personal){
-                    if(partners.generation(p,live)==gen&&s.body==live)partners.requests.respond(s,line,false);
+                    if(partners.generation(p,live)==gen&&s.body==live)partners.requests.respond(s,line,Runnable::run);
                 }else if(partners.residents.bodyGeneration(body)==gen){
                     boolean queued=partners.residents.requestConversation(p,body,gen,intent==Intent.HELLO?"hello":"work");
                     if(!queued&&!named.isEmpty())p.sendMessage("对方暂时不方便交谈。请靠近，等他有空再试。");

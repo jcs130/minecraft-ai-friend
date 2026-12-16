@@ -91,8 +91,13 @@ final class HomeBin {
         message(s,"还缺"+Cookbook.cn(job.ingredient())+" ×"+job.needed()+"，我去指定的箱子取。");
     }
     void order(Seat s,boolean ship,Material kind) throws SQLException {
-        if(!team.luggage.canTrade(s)||check(s,s.bin)==null || (ship?kind!=null:!INPUTS.contains(kind))){
-            message(s,"先在自家院内指定箱子，并确认没有人正在使用。");return;
+        if(ship?kind!=null:!INPUTS.contains(kind))return;
+        if(!team.luggage.canTrade(s)){
+            message(s,"先靠近我，保持五格以内，别让门和墙隔开我们。");return;
+        }
+        if(s.bin==null||check(s,s.bin)==null){
+            message(s,s.bin==null?"先在自家院内指定箱子。":
+                    "先在自家院内指定箱子。旧箱已更换、被占用或不在视野内。");return;
         }
         team.duty.reset(s);
         s.delivery=new Delivery(ship,kind,s.bin,System.currentTimeMillis()+13000,s.stock.rev,8,null);
@@ -121,7 +126,7 @@ final class HomeBin {
         }
         if(s.body.getLocation().distanceSquared(target)>7.84||!team.duty.field.owns(s,s.body.getLocation().getBlock())
                 || !Cookbook.sees(s.body.getEyeLocation(),target,tile.getBlock())){
-            if(!s.body.isAware())s.body.setAware(true);
+            walk(s.body);
             s.body.getPathfinder().moveTo(target,.96);return true;
         }
         still(s.body);s.body.lookAt(target);

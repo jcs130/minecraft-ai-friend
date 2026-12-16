@@ -1,4 +1,4 @@
-"""Private partner SVC in an isolated world. --input uses scripted PCM. --cormy opts into local HQ."""
+"""Private partner SVC in an isolated world. --input uses scripted PCM. --dialogue opts into local Qwen. --cormy opts into local HQ."""
 from pathlib import Path
 import base64
 import os
@@ -17,9 +17,10 @@ from tea_voice import base,build
 from life_check import _single,_move
 
 
-INPUT="--input" in sys.argv
+DIALOGUE="--dialogue" in sys.argv
+INPUT="--input" in sys.argv or DIALOGUE
 HQ="--cormy" in sys.argv
-for opt in ("--input","--cormy"):
+for opt in ("--input","--cormy","--dialogue"):
     if opt in sys.argv:sys.argv.remove(opt)
 
 def speak(lab,p,cp,udp,speaker,home,question):
@@ -44,7 +45,7 @@ def speak(lab,p,cp,udp,speaker,home,question):
                 time.sleep(1)
                 write(question)
                 assert re.fullmatch(rb"SENT frames=\d+",peer.stdout.readline().strip())
-                p.wait("我先核对要用的材料",15)
+                p.wait("〔伙伴〕" if DIALOGUE else "我先核对要用的材料",18)
             else:
                 p.say("萤草，你是做什么的？")
                 p.wait("一本没写完的食谱")
@@ -66,7 +67,11 @@ def speak(lab,p,cp,udp,speaker,home,question):
     sys.path.insert(0,str(ROOT/"society/it"))
     from speech import transcribe
     text=transcribe(home,sound)
-    assert re.search("核对|材料" if INPUT else "食谱|客人|口味|写完",text),"unexpected local recognition"
+    if DIALOGUE:
+        assert len(re.findall("[一-鿿]",text))>=3,"no recognizable model speech"
+        base.test(lab,"folk","model=loopback .*companion=[1-9]")
+        print("PASS real deferred model reply and intelligible private SVC",flush=True)
+    else:assert re.search("核对|材料" if INPUT else "食谱|客人|口味|写完",text),"unexpected local recognition"
     print("PASS offline recognition of personal reply", "input" if INPUT else "listen",flush=True)
 
 
@@ -74,21 +79,27 @@ def run(args,folder,home):
     if (INPUT or HQ) and home is None:raise ValueError("local speech required")
     question=None
     if INPUT:
-        words="伙伴，请帮我做一份面包。"
+        words="伙伴，你觉得今天的风像什么？" if DIALOGUE else "伙伴，请帮我做一份面包。"
         question=tea.offline(home,"tts",b"mia "+base64.b64encode(words.encode()))
         decoded=base64.b64decode(tea.offline(home,"asr",question),validate=True).decode()
-        assert "伙伴" in decoded and "面包" in decoded,decoded
+        assert "伙伴" in decoded and ("今天" if DIALOGUE else "面包") in decoded,decoded
         print("PASS synthetic spoken address and request",flush=True)
-    lab,udp=base.setup(args)
-    plugins=lab.home/"plugins"
-    for glob in ("_remote.repositories","*.lastUpdated","resolver-status.properties"):
-        for marker in (lab.home/"libraries").rglob(glob):
-            marker.unlink()
-    sky=build.build("cloud",args.cache)
-    bridge=build.build("skyvoice",args.cache,[sky,plugins/"qideng-voice.jar"])
-    jar=build.build("agents",args.cache,[plugins/f"qideng-{name}.jar" for name in ("residents","growth","voice")])
-    for src in (sky,bridge,jar):
-        shutil.copy2(src,plugins)
+    if DIALOGUE:
+        sys.path.insert(0,str(ROOT/"society/it"))
+        import village as t
+        lab,udp=t.prepare(args,local=True)
+        plugins=lab.home/"plugins"
+    else:
+        lab,udp=base.setup(args)
+        plugins=lab.home/"plugins"
+        for glob in ("_remote.repositories","*.lastUpdated","resolver-status.properties"):
+            for marker in (lab.home/"libraries").rglob(glob):
+                marker.unlink()
+        sky=build.build("cloud",args.cache)
+        bridge=build.build("skyvoice",args.cache,[sky,plugins/"qideng-voice.jar"])
+        jar=build.build("agents",args.cache,[plugins/f"qideng-{name}.jar" for name in ("residents","growth","voice")])
+        for src in (sky,bridge,jar):
+            shutil.copy2(src,plugins)
     if home:
         if not (home/"tts/qiandeng.local.json").is_file():
             raise ValueError("Local cast required")

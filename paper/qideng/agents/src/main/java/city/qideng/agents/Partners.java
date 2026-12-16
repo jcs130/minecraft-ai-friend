@@ -28,6 +28,7 @@ final class Partners implements Listener,AutoCloseable {
     final PartnerVoice voice;
     final CompanionStyles styles;
     final PartnerRequests requests;
+    final Counsel counsel;
     final boolean enabled, welcome;
     final CompanionDuty duty;
     final SatchelLedger stores;
@@ -49,6 +50,9 @@ final class Partners implements Listener,AutoCloseable {
         CompanionBook.Profile profile;
         CompanionStyles.Style style;
         CharacterSheet character=CharacterSheet.DEFAULT;
+        String interests="";
+        Counsel.Advice advice;
+        long exchange,panels;
         String sample;
         CompanionStyles.Fitting fitting;
         long sampleTime;
@@ -74,6 +78,7 @@ final class Partners implements Listener,AutoCloseable {
         book=new CompanionBook(plugin.getDataFolder().toPath().resolve("partners.sqlite"));
         styles=new CompanionStyles(this);
         requests=new PartnerRequests(this);
+        counsel=new Counsel(this);
         voice=PartnerVoice.attach(plugin,this);
         stores=book.storage(plugin);
         duty=new CompanionDuty(this);
@@ -109,6 +114,7 @@ final class Partners implements Listener,AutoCloseable {
             if(s.profile!=null){
                 s.notes=book.journal(s.profile.actor());
                 s.character=book.persona(s.profile.actor());
+                s.interests=book.interests(s.profile.actor());
                 styles.load(s);
                 openStore(s);
             }
@@ -317,14 +323,13 @@ final class Partners implements Listener,AutoCloseable {
         else if(distance2>4.5*4.5){
             if(s.staleSince==0)s.staleSince=now;
             if(Scene.withinLoaded(body.getLocation(),p.getLocation())){
-                if(!body.isAware())body.setAware(true);
+                CompanionDuty.walk(body);
                 body.getPathfinder().moveTo(p,1.06);
             }
         }else{
             s.staleSince=0;
             if(distance2<=2.75*2.75||!body.getPathfinder().hasPath()){
-                if(body.getPathfinder().hasPath())body.getPathfinder().stopPathfinding();
-                if(body.isAware())body.setAware(false);
+                CompanionDuty.still(body);
                 if(body.hasLineOfSight(p))body.lookAt(p);
             }
         }
@@ -441,6 +446,7 @@ final class Partners implements Listener,AutoCloseable {
         var now=System.currentTimeMillis();
         s.body.lookAt(s.owner);
         s.owner.sendMessage(Component.text("〔伙伴〕"+s.name()+"  ",NamedTextColor.AQUA).append(Component.text(line,NamedTextColor.WHITE)));
+        s.exchange++;
         s.nextSpeech=now+6000;
         if(direct){s.nextQuestion=now+1600;s.reminders.afterConversation(now);}
         boolean queued=false;

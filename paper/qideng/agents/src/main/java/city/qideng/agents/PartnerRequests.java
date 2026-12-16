@@ -15,6 +15,7 @@ final class PartnerRequests {
     static Request parse(String line){
         String s=normal(line).replaceAll("[\\s，,。？?！!、：:]+","");
         if(s.matches(".*(先别干了|别忙了|先停一下|先停下|停工|停止工作|停止农活|收工吧|不要再收了|不用做了|取消任务)$"))return Request.STOP;
+        if(s.matches(".*我(?:现在|平时|已经|最|以前)?(?:不再|不)?(?:喜欢|偏爱|爱吃|爱喝|爱).*"))return Request.NONE;
         if(s.matches(".*(不要|别去|别再|不想|不许|不用|不必|不准|不跟|别动|别拿|别碰|别收|有没有|会不会|不是|是不是|假如|如果|能不能不|为什么).*"))return Request.NONE;
         if(s.matches(".*(跟我走|跟上来|跟着我|跟过来|随我走|走吧|过来吧|继续跟随)(呀|吧|啊|啦)?$"))return Request.GO;
         if(s.matches(".*(等我一下|这里等|这儿等|在这等|原地等|在原地待|留在这里|等等我)(一下|一会|着|我|我吧|吧|呀)?$"))return Request.WAIT;
@@ -30,16 +31,28 @@ final class PartnerRequests {
         if(s.matches(".*(想聊聊|谈谈心|商量一下|聊会天|说说心里话|说悄悄话|聊聊天).*"))return Request.NOTE;
         return Request.NONE;
     }
-    void respond(Seat s,String words,boolean spoken) throws SQLException {
+    void respond(Seat s,String words,java.util.function.Consumer<Runnable> resume) throws SQLException {
         if(words==null||words.isBlank()||words.length()>128||words.chars().anyMatch(Character::isISOControl)
                 ||!Partners.eligible(s.owner)||team.generation(s.owner,s.body)<1
                 ||!Scene.visible(s.owner,s.body,8)||!s.body.hasLineOfSight(s.owner))return;
         long now=System.currentTimeMillis();
+        for(String alias:List.of(s.name(),"伙伴")){
+            if(called(words,alias)&&words.length()>=alias.length()){
+                words=words.substring(alias.length()).replaceFirst("^[，、。：:,.!?！？\\s]+","");
+                break;
+            }
+        }
         var choice=parse(words);
         if(choice!=Request.STOP&&sayLater(s,now))return;
-        if(choice==Request.NONE){
+        if(choice==Request.NONE||choice==Request.NOTE){
             var topic=intent(words);
-            team.answer(s,topic==Intent.NONE?Intent.HELLO:topic);return;
+            if(!words.isBlank()&&(Counsel.personal(words)||topic==Intent.NONE)&&
+                    !words.matches("^(想聊聊|聊聊天|谈谈心|商量一下|说悄悄话|聊会天)[？?！!。吧吗]*$")){
+                team.counsel.ask(s,words,false,resume,null);return;
+            }
+            if(choice==Request.NONE){
+                team.answer(s,topic==Intent.NONE?Intent.HELLO:topic);return;
+            }
         }
         // Only reversible movement can start immediately. Resource use and new grants are button-only.
         if(choice==Request.STOP){

@@ -42,9 +42,24 @@ final class CompanionDuty {
         if(s.task.mode!=Mode.FOLLOW)reset(s);
         s.staleSince=0;
     }
+    static void walk(Villager body){
+        if(!body.hasAI())body.setAI(true);
+        if(!body.isAware())body.setAware(true);
+    }
     static void still(Villager body){
         if(body.getPathfinder().hasPath())body.getPathfinder().stopPathfinding();
         if(body.isAware())body.setAware(false);
+        // A stopped path can leave a nonzero move input on a Paper mob with awareness off.
+        // Park only this private body, only when supported. Keep vertical physics on a ledge.
+        boolean stable=body.isOnGround()&&!body.isInWater()&&
+            !body.getLocation().subtract(0,.08,0).getBlock().isPassable();
+        if(body.hasAI()==stable)body.setAI(!stable);
+        if(stable){
+            if(body.isJumping())body.setJumping(false);
+            var v=body.getVelocity();
+            if(Math.abs(v.getX())+Math.abs(v.getZ())>.0001)
+                body.setVelocity(v.setX(0).setZ(0));
+        }
     }
     static void message(Seat s,String line){
         s.owner.sendMessage(Component.text("〔"+s.name()+"〕",NamedTextColor.AQUA).append(Component.text(line,NamedTextColor.WHITE)));

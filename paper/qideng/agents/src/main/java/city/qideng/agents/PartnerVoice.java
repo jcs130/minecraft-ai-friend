@@ -34,10 +34,10 @@ final class VoiceLink {
                 var s=partners.onboardSeat(p);
                 return lease>0&&s!=null&&generation(p,body)==lease&&partners.styles.accepts(s,key);
             }
-            @Override public void hear(Player p,LivingEntity body,long lease,String words){
+            @Override public void hear(Player p,LivingEntity body,long lease,String words,java.util.function.Consumer<Runnable> resume){
                 var s=partners.onboardSeat(p);
                 if(lease<1||s==null||generation(p,body)!=lease||!voice.addressed(p,body))return;
-                try{partners.requests.respond(s,words,true);}
+                try{partners.requests.respond(s,words,resume);}
                 catch(Exception error){partners.fault(p,error);}
             }
         };

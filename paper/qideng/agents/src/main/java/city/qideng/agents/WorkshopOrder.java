@@ -82,7 +82,7 @@ final class WorkshopOrder {
             team.duty.follow(s);message(s,"看不清前面的路，材料我先收好。");return false;
         }
         if(!team.luggage.canTrade(s)||job.station()!=null&&!team.craft.table(s)){
-            if(!s.body.isAware())s.body.setAware(true);
+            CompanionDuty.walk(s.body);
             // Keep the owner in reach while nearing the workbench.
             if(job.station()!=null&&s.body.getLocation().distanceSquared(dest)<6)
                 dest=s.owner.getLocation().toVector().getMidpoint(dest.toVector()).toLocation(dest.getWorld());

@@ -96,7 +96,7 @@ final class PlotField implements Field {
                 still(s.body);t.target=null;t.nextSearch=now+9000;
                 hint(s,"我走不到这株庄稼旁边。给我留一条能站稳的小路好吗？");
             }else{
-                if(!s.body.isAware())s.body.setAware(true);
+                walk(s.body);
                 s.body.getPathfinder().moveTo(at.clone().subtract(0,.5,0),.94);
             }
             return true;

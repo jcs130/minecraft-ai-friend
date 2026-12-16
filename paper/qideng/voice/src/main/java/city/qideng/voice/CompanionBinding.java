@@ -23,4 +23,10 @@ public interface CompanionBinding {
 
     /** Main thread, after the owner has explicitly started a local private conversation. */
     default void hear(Player owner,LivingEntity body,long lease,String words) {}
+
+    /** Single-use reentry for a deferred, local reply to this exact utterance. */
+    default void hear(Player owner,LivingEntity body,long lease,String words,
+                      java.util.function.Consumer<Runnable> resume){
+        hear(owner,body,lease,words);
+    }
 }

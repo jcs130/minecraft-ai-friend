@@ -53,6 +53,12 @@ def run(lab,version,scene="wall"):
         yard.send(lab,"commonscheck","COMMONS ready=true verified=2 basic=2 unsafe=0")
         yard.send(lab,"weather clear","weather")
         yard.send(lab,"time set 1000","1000 tick")
+        if scene=="companion":
+            send("COMPANION")
+            until("COMPANION_COMPLETE")
+            assert p.wait(timeout=10)==0
+            yard.send(lab,"list","There are 0 of a max")
+            return
         if scene=="garden":
             from homestead import verify_agents
             send("GARDEN")
@@ -84,15 +90,25 @@ def run(lab,version,scene="wall"):
         p.stdout.close()
 
 def main():
+    companion="--companion" in sys.argv
+    if companion:sys.argv.remove("--companion")
     studio="--studio" in sys.argv
     if studio:sys.argv.remove("--studio")
     legacy="--via" in sys.argv
     if legacy:sys.argv.remove("--via")
     args=yard.base.options()
-    lab,udp=fixture(args)
+    if companion:
+        assert not studio
+        lab,udp=t.prepare(args)
+    else:lab,udp=fixture(args)
     if legacy:via(lab)
     print("MINE LAB",lab.home.name,flush=True)
     try:
+        if companion:
+            with lab.run():
+                run(lab,"26.1" if legacy else "26.3","companion")
+            t.clean(lab,("一起去看南山的樱花",))
+            return
         if studio:
             from studio import verify,place
             place(lab)

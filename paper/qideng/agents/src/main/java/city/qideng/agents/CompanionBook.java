@@ -59,6 +59,10 @@ final class CompanionBook implements AutoCloseable {
                     wish TEXT NOT NULL)
                 """);
             s.execute("""
+                CREATE TABLE IF NOT EXISTS companion_likes(
+                    actor TEXT PRIMARY KEY REFERENCES partners(actor), topics TEXT NOT NULL)
+                """);
+            s.execute("""
                 CREATE TABLE IF NOT EXISTS companion_journal(
                     actor TEXT PRIMARY KEY REFERENCES partners(actor),answer INTEGER NOT NULL DEFAULT 0,
                     home INTEGER NOT NULL DEFAULT 0,wheat INTEGER NOT NULL DEFAULT 0,carrots INTEGER NOT NULL DEFAULT 0,
@@ -92,6 +96,25 @@ final class CompanionBook implements AutoCloseable {
         update("INSERT INTO companion_identity(actor,temper,origin,wish) VALUES(?,?,?,?) "
             +"ON CONFLICT(actor) DO UPDATE SET temper=excluded.temper,origin=excluded.origin,wish=excluded.wish",
             actor,value.temper().name(),value.origin(),value.wish());
+    }
+    synchronized String interests(String actor)throws SQLException {
+        try(var s=db.prepareStatement("SELECT topics FROM companion_likes WHERE actor=?")){
+            s.setString(1,actor);
+            try(var r=s.executeQuery()){
+                return r.next()?r.getString(1):"";
+            }
+        }
+    }
+    synchronized void interests(String actor,String topics)throws SQLException {
+        if(topics.isEmpty()){
+            try(var s=db.prepareStatement("DELETE FROM companion_likes WHERE actor=?")){
+                s.setString(1,actor);s.executeUpdate();
+            }
+            return;
+        }
+        if(!topics.matches("[一-鿿、]{1,128}"))throw new IllegalArgumentException("invalid preference");
+        update("INSERT INTO companion_likes(actor,topics) VALUES(?,?) "
+            +"ON CONFLICT(actor) DO UPDATE SET topics=excluded.topics",actor,topics);
     }
     synchronized Journal journal(String actor) throws SQLException {
         try(var s=db.prepareStatement("SELECT answer,home,wheat,carrots,potatoes,beets,wards FROM companion_journal WHERE actor=?")){

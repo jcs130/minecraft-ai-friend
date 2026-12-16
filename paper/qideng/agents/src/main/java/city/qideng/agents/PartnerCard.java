@@ -39,7 +39,7 @@ final class PartnerCard {
             case "follow","on"->1;
             case "wait"->2;
             case "work"->3;
-            case "chats","hello","heart","mail"->4;
+            case "chats","hello","heart","mail","advice","sendWords","askPlan","askWish"->4;
             case "farm","reap"->5;
             case "growth","guard","safe"->6;
             case "role"->7;
@@ -74,6 +74,7 @@ final class PartnerCard {
         final List<ActionButton> keys=new ArrayList<>();
         final List<Component> lines=new ArrayList<>();
         Sheet(Seat s){
+            s.panels++;
             rich=Traveller.loaded(s.owner);
             key=s.window=UUID.randomUUID();user=s.owner.getUniqueId();
             actor=s.profile.actor();generation=team.generation(s.owner,s.body);revision=s.revision;
@@ -148,6 +149,23 @@ final class PartnerCard {
         }
         switch(op){
             case "close" -> {return;}
+            case "sendWords","askPlan","askWish" -> {
+                String words=switch(op){
+                    case "askPlan"->"今天一起做点什么，你有什么建议？";
+                    case "askWish"->"你的心愿是什么？";
+                    default->typed;
+                };
+                if(!team.counsel.ask(s,words,true,Runnable::run,null)){
+                    p.sendMessage("靠近伙伴，等上一句说完再聊吧。");
+                    show(s,"heart");
+                }
+                return;
+            }
+            case "clearLikes" -> {
+                team.book.interests(s.profile.actor(),"");
+                s.interests="";s.advice=null;s.exchange++;
+                show(s,"likes");return;
+            }
             case "openWardrobe" -> {p.performCommand("qidengwardrobe:ysm");return;}
             case "more" -> {p.performCommand("qidengcommons:menu");return;}
             case "markBin" -> {team.bins.bind(s);return;}
@@ -355,9 +373,53 @@ final class PartnerCard {
                 page.add("返回仓库","bins",MIST);
                 page.display(p,"想拿哪种材料",4,Material.CHEST,false);
             }
+            case "heart" -> {
+                page.input("悄悄话  ·  只说给我的伙伴听","",80);
+                page.row("想聊今天的心情，还是一起商量接下来做什么？",CREAM);
+                page.row("说“我喜欢樱花”，我会把樱花记在喜好里。",JADE);
+                page.row("本机应答，建议要你点头才会开始。请勿输入隐私。",MIST);
+                page.add("说给你听","sendWords",JADE);
+                page.add("今天做什么","askPlan");
+                page.add("你的心愿","askWish");
+                page.add("我的喜好","likes");
+                page.add("返回说说话","chats",MIST);page.add("合上手册","close",MIST);
+                page.display(p,"灯下悄悄话",3,Material.FEATHER,true);
+            }
+            case "likes" -> {
+                page.row("我记得的喜好",AMBER);
+                page.row(s.interests.isBlank()?"还没记下什么。":s.interests,JADE);
+                page.row("只记你提过的常用词。说“我不喜欢樱花”就能删掉这一样。",CREAM);
+                page.row("清除不影响伙伴的设定、共同经历和聊天记录。",MIST);
+                page.add("返回悄悄话","heart",MIST);
+                if(!s.interests.isEmpty())page.add("清除喜好","forget",AMBER);
+                page.display(p,"我的喜好",2,Material.WRITABLE_BOOK,false);
+            }
+            case "forget" -> {
+                page.row("要忘记这页里所有喜好吗？",AMBER);
+                page.row(s.interests,CREAM);
+                page.add("先留着","likes");page.add("确定清除","clearLikes",AMBER);
+                page.display(p,"忘记喜好",2,Material.PAPER,false);
+            }
+            case "advice" -> {
+                var plan=s.advice;
+                if(plan==null){show(s,"heart");return;}
+                page.row(plan.line(),CREAM);
+                String wish=s.character.wish(job);
+                if(plan.line().contains(wish)||plan.subject().equals("心愿"))
+                    page.row("已同行 "+q.days()+" 天   ·   手记 "+s.notes.stamps(q)+" / 7   ·   "+notes.bond(q),JADE);
+                else if(!s.interests.isEmpty()&&plan.subject().equals("聊聊"))
+                    page.row("我的喜好   "+Desk.clip(s.interests,205),JADE);
+                else page.row("心愿   "+wish,JADE);
+                page.row(plan.subject().equals("聊聊")?"还想说什么？我在听。":"等你选好再动手。",MIST);
+                page.add(plan.button(),plan.next(),JADE);
+                if(!plan.next().equals("heart"))page.add("接着聊","heart");
+                page.add("返回伙伴","travel",MIST);page.add("合上手册","close",MIST);
+                page.display(p,"伙伴的回答",3,Material.LANTERN,false);
+            }
             case "chats" -> {
                 page.row("靠近我，叫名字或看着我说话就好。",CREAM);
                 page.row("「"+s.name()+"，附近安全吗？」",AMBER);
+                page.add("悄悄话","heart",JADE);page.add("今天做什么","askPlan",JADE);
                 page.add("打个招呼","hello");page.add("你的故事","story");
                 page.add("周围安全吗","safe");page.add("谁在附近","near");
                 page.add("还有吃的吗","food");page.add("还记得我吗","memory");

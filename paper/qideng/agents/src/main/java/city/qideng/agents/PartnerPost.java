@@ -67,6 +67,8 @@ final class PartnerPost implements Correspondents {
             var g=team.growth.profile(c.id());
             if(g==null || !s.lease.equals(g.lease())) return false;
             var intent=PartnerPolicy.intent(words);
+            if(intent==PartnerPolicy.Intent.NONE||Counsel.personal(words))
+                return team.counsel.ask(s,words,false,Runnable::run,line->together(p,c)&&deliver.test(line));
             String script=PartnerPolicy.line(s.profile.persona(),intent,team.sense(s,g),
                 s.profile.days()>1 || s.profile.care()>0,intent==PartnerPolicy.Intent.DIRECTION?team.nearby(p):"");
             String text=s.character.reply(s.profile.persona(),intent,s.profile.days()>1||s.profile.care()>0,script);

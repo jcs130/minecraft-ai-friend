@@ -147,6 +147,8 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
             if(island!=null) island.start();
             stories=new Stories(this);
             if(Bukkit.getPluginManager().isPluginEnabled("QidengCommons")) {
+                try { Confidant.start(this); }
+                catch(LinkageError old) { getLogger().warning("Local companion dialogue needs paired QidengCommons"); }
                 try { ResidentPost.start(this); }
                 catch(LinkageError old) { getLogger().warning("Resident letters need QidengCommons 0.3"); }
             }

@@ -26,6 +26,19 @@ public interface Correspondents {
     }
     default Outfit outfit(Player owner,org.bukkit.entity.Villager body){return null;}
     default void redress(Player owner,org.bukkit.entity.Villager body,long generation){}
+    /** Explicit, private conversation only. Every proposal leads to an existing read-only
+     * screen. No permissions, world objects, account identifiers or command strings. */
+    interface CompanionMind {
+        record Preferences(String next,String known,boolean mentioned) {}
+        record Prompt(String job,String manner,String origin,String wish,String words,String interests,
+                      String situation,java.util.List<String> suggestions){
+            public Prompt{suggestions=java.util.List.copyOf(suggestions);}
+        }
+        record Answer(String suggestion,String sentence) {}
+        Preferences preferences(String previous,String words);
+        /** Completion always occurs on the main thread. Null means use the scripted answer. */
+        boolean consider(Prompt prompt,java.util.function.Consumer<Answer> complete);
+    }
     record Plan(String route,String title,String letter,String meet,String thanks) {}
     /** A public landmark or midpoint of an authored patrol. Never a live entity or player coordinate. */
     record StoryGoal(String lead,int stage,String title,String route,String name,String place,int shiftX,int shiftZ) {}

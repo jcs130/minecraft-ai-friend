@@ -107,6 +107,14 @@ async function main () {
   out('ONE')
   const b = await connect('QdOther')
   out('READY')
+  if (process.argv[5] === 'companion') {
+    assert.equal((await lines.next()).value, 'COMPANION')
+    await require('../../agents/it/companion.cjs')({ a, b, out, wait, delay, assert })
+    await b.stop()
+    await a.stop()
+    out('COMPANION_COMPLETE')
+    process.exit(0)
+  }
   if (process.argv[5] === 'garden') {
     assert.equal((await lines.next()).value, 'GARDEN')
     await require('./garden.cjs')({ a, b, out, wait, lines, delay, assert, dep })

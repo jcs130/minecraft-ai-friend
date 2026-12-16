@@ -337,6 +337,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         if(!pending(p,origin,utterance)) return null;
         var t=talks.get(p.getUniqueId());
         t.pending=null;
+        t.deferred=null;
         var names=new java.util.HashSet<>(origin.speakerNames());
         var personal=t.captured.companion();
         names.add("伙伴");
@@ -361,7 +362,19 @@ public final class QidengVoice extends JavaPlugin implements Listener {
             if(binding!=null&&speaker.generation()==binding.generation(p,speaker.body())){
                 // No second dispatch into a public resident or an island role.
                 t.responding=true;
-                try{binding.hear(p,speaker.body(),speaker.generation(),address.question());}
+                t.deferred=utterance;
+                long expiry=System.nanoTime()+6_500_000_000L;
+                try{binding.hear(p,speaker.body(),speaker.generation(),address.question(),reply->{
+                    if(Thread.currentThread()!=serverThread||!isEnabled()||!utterance.equals(t.deferred))return;
+                    t.deferred=null;
+                    if(System.nanoTime()>=expiry||talks.get(p.getUniqueId())!=t||t.input.hasBegun()
+                            ||t.selected!=speaker||!addressed(p,speaker.body())
+                            ||binding!=provider(CompanionBinding.class,"QidengAgents")
+                            ||binding.generation(p,speaker.body())!=speaker.generation())return;
+                    boolean previous=t.responding;
+                    t.responding=true;
+                    try{reply.run();}finally{t.responding=previous;}
+                });}
                 finally{t.responding=false;}
             }
             return null;
@@ -386,7 +399,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         Scene scene, captured=Scene.EMPTY;
         Nearby selected;
         boolean named,responding;
-        UUID epoch, pending;
+        UUID epoch, pending, deferred;
         long nextRecognition, nextHint;
 
         Talk(Player player, SkySpeech service, Scene scene, boolean legacy) {
@@ -431,6 +444,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
             }
             if (began || lost || selected!=null && !(named?next.nearby.contains(selected):selected.equals(next.gaze))) {
                 selected=null;
+                deferred=null;
                 named=false;
                 pending=null;
                 stop(id);

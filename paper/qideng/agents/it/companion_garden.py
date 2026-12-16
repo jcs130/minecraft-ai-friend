@@ -1,5 +1,6 @@
 """Authenticated, ordinary 777 players on a fresh lab. No operator roles or public connections."""
 from pathlib import Path
+import queue
 import sys,time,sqlite3,uuid,hashlib
 BASE=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(BASE/"guild/it"),str(BASE/"society/it")]
@@ -25,8 +26,8 @@ def plant(lab,at,what):
 def field(lab,p,v):
     panel=ask(v,"伙伴","我的伙伴")
     assert "同行手记" in str(panel)
-    assert "照料菜畦" in str(panel),str(panel["body"])[:460]
     work=pick(v,panel,"工作模式","工作模式")
+    assert "照料菜畦" in str(work),str(work["body"])[:460]
     side=pick(v,work,"照料菜畦","菜畦小帮手")
     press(v,side,"开始照料")
     p.wait("照料这片菜畦")
@@ -35,6 +36,21 @@ def box_items(lab):
     raw=yard.send(lab,"execute in qideng:homestead run data get block 8 65 27 Items","has the following|empty")
     # Compare the NBT, never the timestamped server log prefix.
     return raw.split("data: ",1)[-1].strip()
+
+def receipt(p,marker,seconds):
+    # Synthetic client only. Report which rejection was received, never log arbitrary packets.
+    deadline=time.monotonic()+seconds
+    markers=("这次搬运已经停止","旧箱已更换","先靠近我","箱子被换过","请留在能看见","先在自家院内指定箱子",
+        "重新打开手册","行囊已经变了","没有指定的普通材料","行囊装不下","先核对伙伴手册",
+        "这次工作停止了","没动","材料凑不齐","刚有变化","合上行囊","拿到了","我去拿一份")
+    observed=[]
+    while time.monotonic()<deadline:
+        try:kick,text=p._events.get(timeout=max(0,deadline-time.monotonic()))
+        except queue.Empty:break
+        assert not kick
+        if marker in text:return
+        observed.extend(tag for tag in markers if tag in text)
+    raise AssertionError((marker,observed))
 
 def bin_test(lab,p,v,q,w):
     from satchel import stored
@@ -60,7 +76,7 @@ def bin_test(lab,p,v,q,w):
     cook=pick(v,block,"准备一份面包","合成清单")
     assert "小麦 ×3" in str(cook),str(cook["body"])[:350]
     press(v,cook,"领料并做一份")
-    p.wait("做好了 面包",33)
+    receipt(p,"做好了 面包",33)
     got=box_items(lab)
     record=stored(lab,actor)
     assert "minecraft:wheat" in got and "count: 7" in got and record[2]==record[4]==1,(got,record)
@@ -70,7 +86,7 @@ def bin_test(lab,p,v,q,w):
     block=ask(v,"partner bin","家用箱子")
     choose=pick(v,block,"取一份原料","想拿哪种材料")
     press(v,choose,"取小麦")
-    p.wait("拿到了 小麦",18)
+    receipt(p,"拿到了 小麦",18)
     got=box_items(lab)
     assert "minecraft:wheat" in got and "count: 2" in got and "carrot" in got and stored(lab,actor)[4]==2,got
     assert_items(lab,p,"wheat",0)
