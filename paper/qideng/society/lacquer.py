@@ -90,9 +90,7 @@ def pieces(mode):
         t.rect(3,0,W-6,9,alpha(shade,212))
         t.rect(6,0,1,9,alpha(high,190))
         return t
-    mid,gap=bar(),bar()
-    gap.rect(14,4,61,1,alpha(accent,99))
-    gap.star(17,4,accent,1)
+    mid=bar()
     end=Tile(W,9)
     end.box(1,-6,W-2,15,alpha("000000",180),6)
     end.box(2,-6,W-4,14,alpha(accent,233),6)
@@ -102,11 +100,15 @@ def pieces(mode):
         end.rect(x,5,21,1,accent)
         end.star(x+int(20*i),5,light,1)
     for x in (145,152,159):end.star(x,5,light if x==152 else accent,2 if x==152 else 1)
-    for t in (top,mid,gap,end):
-        # A one-alpha marker fixes both widths in the bitmap font without a visible right edge.
-        t.rows[0][-1]=1
+    # Draw one complete background before any words. A centred line must never move
+    # the side rails, even when the client uses a different CJK font or Unicode widths.
+    for n in range(1,25):
+        rows=top.rows+mid.rows*n+end.rows
+        assert len(rows)<=256
+        rows[0][-1]=1
         for side in range(2):
-            yield [r[608*side:608*(side+1)] for r in t.rows]
+            yield [r[608*side:608*(side+1)] for r in rows]
+
 
 def resources():
     files={}
@@ -115,8 +117,8 @@ def resources():
         for j,rows in enumerate(pieces(i)):
             k=f"lacquer/{i}_{j}.png"
             files["assets/qideng/textures/"+k]=png(rows)
-            rules.append(dict(type="bitmap",file="qideng:"+k,ascent=7,height=len(rows),chars=[chr(0xed00+8*i+j)]))
+            rules.append(dict(type="bitmap",file="qideng:"+k,ascent=7,height=len(rows),chars=[chr(0xf100+48*i+j)]))
     rules.append(dict(type="space",advances={chr(0xee00+i):i-320 for i in range(641)}))
     files["assets/qideng/font/lacquer.json"]=json.dumps(dict(providers=rules),separators=(",",":")).encode()
-    assert len(files)==41
+    assert len(files)==241
     return files
