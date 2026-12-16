@@ -136,3 +136,31 @@ it('tells an accepted legacy verify string from an actual proof without changing
   expect(w.setGoal({revise})).not.toContain('按 judgment 登记');
   expect(w.setGoal({add:{text:'Confirm delivery',plan}})).not.toContain('按 judgment 登记');
 });
+
+it('shows a waiting prerequisite with an unrelated active slot without dispatching it or persisting the order',async()=>{
+  const w=setup().world as any, now=Date.now(), expiresAt=now+5000;
+  w.setGoal({add:{text:'盘点木料',plan}});
+  w.setGoal({add:{text:'共同搭桥',plan}});
+  const goals=w.goalTable().list, original=structuredClone(goals);
+  const need={attempt:'example',expiresAt,slots:[2],label:'搭桥',required:2,confirmed:2,participationReady:false,verify:'核距离',invite:'联系'};
+  w.extensionGoalRequirement=()=>need;
+  const {GoalFeasibility}=await import('../core/goal-feasibility.ts');
+  const check=new GoalFeasibility();
+  w.goalAdjustment=(at:number)=>check.evaluate('test',need,[],at);
+  const scene=()=>w.sceneGoals(null,now);
+  expect(scene()).toMatchObject({collaboration:{phase:'defer',slot:2,other:1,expiresAt},first:{slot:1}});
+  expect(w.sceneGoals(null,expiresAt).collaboration).toBeUndefined();
+  expect(goals).toEqual(original);
+  need.participationReady=true;
+  expect(scene().collaboration).toBeUndefined();
+  need.participationReady=false;
+  goals[0].status='paused';
+  expect(scene().collaboration.other).toBeUndefined();
+  goals[1].status='blocked';
+  expect(scene().collaboration).toBeUndefined();
+});
+it('calls current measurement progress automatic, not a manual milestone or verified outcome', async()=>{
+  const {renderGoalPlanTransition}=await import('../core/goal-plan.ts');
+  const line=renderGoalPlanTransition({kind:'advance',from:0,to:1,total:2,evidence:['有木料'],next:'交付'});
+  expect(line).toMatch(/1\/2.*有木料.*交付.*verify.*自动.*勿补 milestone.*另核/u);
+});

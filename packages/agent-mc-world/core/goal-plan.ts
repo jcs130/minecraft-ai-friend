@@ -1128,7 +1128,7 @@ export function renderGoalPlanTransition(transition: GoalPlanTransition): string
   if (transition.kind === 'advance') {
     const evidence = transition.evidence.length > 0 ? `：${transition.evidence.join('；')}` : '';
     const next = transition.next ? `；下一步 ${transition.next}` : '';
-    return `登记条件符合，进度 ${transition.to}/${transition.total}${evidence}${next}；条件是否直接证明该阶段成果仍需你核对`;
+    return `登记条件符合，进度 ${transition.to}/${transition.total}${evidence}${next}；此前 verify 已自动核验，勿补 milestone，实际成果另核`;
   }
   if (transition.kind === 'regress') {
     return `第 ${transition.step}/${transition.total} 项当前旁证已失效：${transition.evidence.join('；')}；登记条件进度退回 ${transition.to}/${transition.total}`
