@@ -11,9 +11,11 @@ import static city.qideng.guild.TrialRewardPolicy.*;
 public final class PolicyCheck {
     public static void main(String[] args) throws Exception {
         westStreet();
-        council();
+        var year=new StringBuilder("# calendar|day|wet|season|issue|progress|goal|finished|pressure|first|second\n");
+        council(year);
+        if(args.length>2) Files.writeString(Path.of(args[2]),year,StandardCharsets.UTF_8);
         witnesses();
-        if(args.length==2) samples(Path.of(args[1]));
+        if(args.length>=2 && !args[1].equals("-")) samples(Path.of(args[1]));
         var coverage=new SurveyMovement();
         assert coverage.sample("A",true,1.25,1200).distance()==1.25;
         assert coverage.sample("A",false,1.25,1200).distance()==.75;
@@ -167,7 +169,7 @@ public final class PolicyCheck {
         System.out.println("PASS "+size+" pairs from Serial.assign, on a synthetic city ledger");
     }
     /** Hold the calendar, seed and visitors' story choices fixed. Only civic activity differs. */
-    static void calendars(List<Craft> stores,List<Council.Short> board) throws Exception {
+    static void calendars(List<Craft> stores,List<Council.Short> board,StringBuilder year) throws Exception {
         var echoes=locations();
         var council=new Council(stores,board,echoes.stream().map(Serial.Echo::id).toList());
         var tapes=new HashSet<List<String>>();
@@ -215,6 +217,8 @@ public final class PolicyCheck {
                 assert !a.site().equals(b.site());
                 pairs.add(a.site()+" + "+b.site());
                 route.add(c.situation+" "+a.site()+"/"+b.site());
+                year.append(mode+"|"+(i+1)+"|"+(wet?1:0)+"|"+c.season+"|"+c.situation+"|"+c.progress+"|"+
+                    c.need+"|"+c.contracts+"|"+c.pressure+"|"+a.site()+"|"+b.site()+"\n");
                 if(mode.equals("market") || mode.equals("mixed") && i%7<5) {
                     for(int j=0;j<people.size();j++) {
                         var p=people.get(j);
@@ -459,7 +463,7 @@ public final class PolicyCheck {
         }
         System.out.println("PASS "+count+" profession tracks, unique marks, last gate, per-store privileges and global shortages");
     }
-    static void council() throws Exception {
+    static void council(StringBuilder year) throws Exception {
         var raw=new ArrayList<Craft>();
         for(String line:read("trades.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
             var f=line.split("\\|");
@@ -475,7 +479,7 @@ public final class PolicyCheck {
         }
         var policy=new Council(raw,board,List.of("mine","camp","hill"));
         assert policy.crafts.size()==40;
-        calendars(raw,board);
+        calendars(raw,board,year);
         relays(policy);
         news(policy);
         school(policy);

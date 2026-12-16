@@ -92,7 +92,23 @@ def catalog():
             assert key not in routes and a!=b and a in echoes and b in echoes and cause in topics and shop in stores
             routes[key]=[a,b,x,y]
     assert len(routes)==4480 and all(x in reasons and y in reasons for a,b,x,y in routes.values())
-    return dict(people=people,stores=stores,sites=sites,topics=topics,jobs=jobs,routes=routes,reasons=reasons)
+    years={k:[] for k in ("quiet","market","expeditions","mixed")}
+    for row in read(SHOTS/"calendar.tsv").splitlines():
+        if not row or row.startswith("#"):continue
+        mode,d,w,s,project,n,total,built,p,a,b=row.split("|")
+        day,wet,season,progress,goal,finished=map(int,(d,w,s,n,total,built))
+        track=years[mode]
+        assert day==len(track)+1 and wet==int((day-1)%17<5)
+        assert project in topics and {a,b,p}<=echoes.keys() and a!=b
+        assert 0<=progress<goal and 0<=finished<season and goal==12+min(season-1,8)
+        if track:
+            prev=track[-1]
+            assert season-prev[1] in (0,1) and 0<=finished-prev[5]<=season-prev[1]
+            assert (project==prev[2])==(season==prev[1])
+            assert progress>=prev[3] if season==prev[1] else progress==0
+        track.append([wet,season,project,progress,goal,finished,p,a,b])
+    assert all(len(y)==365 for y in years.values())
+    return dict(people=people,stores=stores,sites=sites,topics=topics,jobs=jobs,routes=routes,reasons=reasons,years=years)
 
 
 def main(target):
