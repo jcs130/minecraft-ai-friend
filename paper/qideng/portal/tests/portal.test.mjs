@@ -63,13 +63,21 @@ test('only static assets including 40 registered portraits are served, no direct
     assert.match(r.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/)
     assert.ok((await r.arrayBuffer()).byteLength > 100)
   }
+  for (const title of ['local', 'lights', 'lesson', 'sakura']) {
+    const r = await get('/qideng/guide/' + title + '.png')
+    assert.equal(r.status, 200)
+    assert.equal(r.headers.get('Content-Type'), 'image/png')
+    const bytes = Buffer.from(await r.arrayBuffer())
+    assert.equal(bytes.readUInt32BE(16), 1100)
+    assert.equal(bytes.readUInt32BE(20), 680)
+  }
   assert.equal(new Set(portraits).size, 40)
   for (const id of portraits) {
     const r = await get('/qideng/people/' + id + '.png')
     assert.equal(r.headers.get('Content-Type'), 'image/png')
     await r.body.cancel()
   }
-  for (const url of ['/api/v1/session', '/qideng/people/', '/qideng/.env', '/qideng/albums.sqlite', '/qideng/people/unknown.png']) {
+  for (const url of ['/api/v1/session', '/qideng/people/', '/qideng/.env', '/qideng/albums.sqlite', '/qideng/people/unknown.png', '/qideng/guide/people.png', '/reports/qd28/lesson.png']) {
     assert.equal((await get(url)).status, 404)
   }
 })

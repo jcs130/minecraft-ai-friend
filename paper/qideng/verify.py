@@ -44,6 +44,10 @@ def verify_downloads(directory: Path):
         require(pins.get(name) == pin, "repository and public release disagree on " + name)
     if edition == "qd22":
         require(len(pins) == 9, "expected nine qd22 downloads")
+    if edition == "qd29":
+        for name in ("qideng-26.3-1.1.0.mrpack", "qideng-closet-1.1.0.jar"):
+            require(pins.get(name) == digest(ROOT / "portal/public" / name), "client asset changed: " + name)
+        require(len(pins) == 8, "expected eight qd29 downloads")
     for name, pin in pins.items():
         require(digest(regular(directory.absolute(), name)) == pin, "download differs: " + name)
     print(f"OK: {edition} verified {len(pins)} public files")
@@ -171,11 +175,11 @@ def verify_west_street():
                     "b8d476d4353fd2a569f8b565d41da1ccb18f9a0295ebc4da7c8d7275145b153a",
                     "garden guide differs from the 12 approved synthetic-account screenshots and commands")
         subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/client/pack.py"), "--check"], check=True)
-        portal = Path(work) / "qideng-portal-26.3-qd27.zip"
+        portal = Path(work) / "qideng-portal-26.3-qd29.zip"
         subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/package.py"), str(portal)], check=True)
         with portal.open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() ==
-                    "aa482574d8bc4d1d492d1e686270647d366ec3b2ff756d0f6915a371408d465b",
+                    "7a59fb98bb25cbb8f7dad457384520bdf32cf2e5bf7ba18e6f35ddf3b1456090",
                     "public portal changed, review the new allowlist, routes, bundle and release")
     print("OK: isolated website, 12 garden scenes, offline guild guide, 40 stores, 80 continuations, 40 collaborations, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
 
@@ -194,7 +198,7 @@ def verify_bundle():
             ROOT / "reports/QD21.md", ROOT / "reports/QD21A.md",
             ROOT / "reports/QD22.md", ROOT / "reports/QD22-LIVE.md",
             ROOT / "reports/QD23.md", ROOT / "reports/QD24.md", ROOT / "reports/QD25.md", ROOT / "reports/QD26.md", ROOT / "reports/QD27.md", ROOT / "reports/QD27-LIVE.md",
-            ROOT / "reports/QD28.md", ROOT / "reports/QD28-LIVE.md", ROOT / "portal/client/README.md",
+            ROOT / "reports/QD28.md", ROOT / "reports/QD28-LIVE.md", ROOT / "reports/QD29.md", ROOT / "portal/client/README.md",
             ROOT / "agents/COMPANION.md", ROOT / "wardrobe/COMPANIONS.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:

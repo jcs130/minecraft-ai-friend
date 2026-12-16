@@ -134,9 +134,9 @@ final class OutfitRoom {
         }
         c.button(local?"返回本机衣橱":"返回特别衣装",0,13,x->{plugin.cancelTrial(x);back(x,item);});
         c.button("合上衣橱",0,14,x->{});
-        String how=trying?"正在试穿，再打开衣橱即可确认。时间到了会自动恢复。":
+        String how=trying?"预览到时会还原。点「穿上这套」才会保存。":
             saved?"这是你现在的打扮。收起后回到普通皮肤。":
-            active?"试穿只有自己看得见。切换视角，12 秒内重开衣橱可确认。":
+            active?"试穿仅自己可见。12 秒内双手空着按换手键，回来确认。":
             "已开启立体衣装的朋友可以看到你确认后的外观。";
         c.display("我的试衣间",null,item.title()+"   ·   "+item.sex(),item.credit(),how,
             local?"本机衣装需要朋友也装有官网衣橱组件。":"确认穿戴后，同步衣装的朋友也能看见。");

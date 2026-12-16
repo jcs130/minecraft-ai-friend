@@ -115,6 +115,97 @@ class Guest:
         self.start(lab.port)
         self.ready()
 
+def controller(lab,a,b,shared):
+    """Follow rendered labels with the real D-pad. The probe only observes button geometry and focus."""
+    def key(k,seconds=.41):
+        a.scene("joy-"+k,seconds)
+    def read():
+        rows=[]
+        output=a.scene('pad-read',.03)
+        for line in output.splitlines():
+            if 'QDLAB button ' not in line:continue
+            x,y,focus,text=line.split('QDLAB button ',1)[1].split(' ',3)
+            label=re.sub(r"[\ue000-\uf8ff]","",text).strip()
+            if label:rows.append((int(x),int(y),focus=="true",label))
+        return rows
+    def choose(label,frame):
+        path=[]
+        for _ in range(10):
+            rows=read()
+            goals=[row for row in rows if row[3]==label]
+            points=[row for row in rows if row[2]]
+            assert len(goals)==1 and len(points)<=1,(label,rows,path)
+            x,y,hit,_=goals[0]
+            if hit:
+                output=a.scene('shot-'+frame,.16)
+                labels=[re.sub(r"[\ue000-\uf8ff]","",line.split("QDLAB selected shot-"+frame+" ",1)[1]).strip()
+                        for line in output.splitlines() if "QDLAB selected shot-"+frame+" " in line]
+                assert labels==[label],(label,labels)
+                note('PASS pad',frame,label,*path)
+                key("a",.72)
+                return
+            if not points:direction='down'
+            else:
+                px,py,_,_=points[0]
+                direction=('down' if py<y else 'up') if py!=y else ('right' if px<x else 'left')
+            path.append(direction)
+            key(direction)
+        raise AssertionError((label,rows,path))
+
+    def enter(frame):
+        key("x",.74)
+        choose("我的衣橱",frame)
+
+    large=("closet/xc26a430608c2ac5","default")
+    small=("closet/x59ce3200f0e9c22","skin")
+    a.scene("joy-connect",4)
+    assert "Qideng Lab Gamepad" in a.log()
+    try:
+        enter("keycloset")
+        choose("本机衣橱","keylocal")
+        choose("大酒狐","keylarge")
+        choose("试穿 12 秒","keytry")
+        a.check('self',*large)
+        b.check('other','qideng_maple','cloth')
+        # A real held item must still swap hands, even while trying on a model.
+        lab.send("item replace entity QdCity weapon.mainhand with minecraft:stick")
+        for initial,final in (("mainhand","offhand"),("offhand","mainhand")):
+            t.yard.send(lab,"execute if items entity QdCity weapon."+initial+" minecraft:stick","Test passed")
+            key("x",.73)
+            t.yard.send(lab,"execute if items entity QdCity weapon."+final+" minecraft:stick","Test passed")
+        lab.send("item replace entity QdCity weapon.mainhand with minecraft:air")
+        a.check('self',*large)
+        note('PASS ordinary item swaps preserved during preview')
+        shared('qideng_maple','cloth')
+        note('PASS private preview restored without changing the other player')
+        enter("keyagain")
+        choose("本机衣橱","keyshelf")
+        choose("小酒狐","keysmall")
+        choose("试穿 12 秒","keymirror")
+        a.check('self',*small)
+        b.check('other','qideng_maple','cloth')
+        # This time a single swap goes straight back to the fitting room. A swap
+        # cannot commit the preview, even when trial and peer textures differ.
+        key("x",.74)
+        screen=a.scene("shot-keyreturn",.16)
+        assert "QDLAB screen shot-keyreturn 我的试衣间" in screen,screen[:240]
+        assert any(t[3]=="结束试穿" for t in read())
+        b.check('other','qideng_maple','cloth')
+        choose("穿上这套","keysave")
+        shared(*small)
+        choose("恢复普通皮肤","keyclear")
+        key('b',.9)
+        for client,who in ((a,'self'),(b,'other')):
+            packet=client.scene("native-info",.25)
+            assert "native-"+who+" model=default texture=default active=false" in packet,packet[:380]
+        key("x",.74)
+        screen=a.scene("shot-keynormal",.16)
+        assert "QDLAB screen shot-keynormal 栖灯云城  ·  行旅手册" in screen
+        key("b")
+        note('PASS Controlify swap key, private try-on, direct return, confirm, shared wear, restore ordinary skins and handbook')
+    finally:
+        a.scene("joy-disconnect",1.7)
+
 def test(args):
     assert __debug__
     args.cache=args.cache.resolve()
@@ -157,6 +248,7 @@ def test(args):
                 stand()
                 a.native('qideng_maple',True)
                 shared('qideng_maple','cloth')
+                if args.pad:controller(lab,a,b,shared)
                 if args.walk_rack:
                     rows=[("qideng_jade","cloth"),("qideng_dusk","cloth")]
                     if args.collection:
@@ -206,6 +298,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     for flag in ('cache','client-home','mods','collection'):
         p.add_argument('--'+flag,type=Path,required=flag!='collection')
+    p.add_argument('--pad',action='store_true',help='Use a virtual gamepad to try, confirm and clear outfits')
     p.add_argument('--walk-rack',action='store_true',help='Click every wearable via the native model screen')
     p.add_argument('--art',action='store_true',help='Accept the Paper UI resource pack on both lab clients')
     p.add_argument('--legacy-peer',action='store_true',help='Join QdOther without any helper or extra client files')

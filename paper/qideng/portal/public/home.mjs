@@ -200,12 +200,55 @@ function openDialog (title, ...nodes) {
   if (!dialog.open) dialog.showModal()
   dialog.scrollTop = 0
 }
+const tourTabs = all('#arrivalTabs [role="tab"]')
+function chooseStop (active) {
+  for (const tab of tourTabs) {
+    const on = tab === active
+    tab.setAttribute('aria-selected', String(on))
+    tab.tabIndex = on ? 0 : -1
+    document.getElementById(tab.getAttribute('aria-controls')).hidden = !on
+  }
+}
+tourTabs.forEach((tab, i) => {
+  tab.onclick = () => chooseStop(tab)
+  tab.onkeydown = event => {
+    const n = tourTabs.length
+    const keys = { ArrowLeft: (i + n - 1) % n, ArrowRight: (i + 1) % n, Home: 0, End: n - 1 }
+    if (event.altKey || event.ctrlKey || event.metaKey || !Object.hasOwn(keys, event.key)) return
+    event.preventDefault()
+    const next = tourTabs[keys[event.key]]
+    chooseStop(next)
+    next.focus()
+  }
+})
+function direction (name) {
+  // Only nouns accepted by the public resident guide. Never turn an arbitrary value into a chat line.
+  if (!/^[\p{Script=Han}]{2,10}$/u.test(name)) return explain('空手按 F，从「任务指引 → 找人」按街区找。')
+  const phrase = tag('span', 'phrase', name + '在哪？')
+  const status = tag('span', 'hint', '在游戏附近聊天里问，跟着金色光点走。')
+  status.setAttribute('role', 'status')
+  const copy = button('复制问路句', async () => {
+    try {
+      await navigator.clipboard.writeText(phrase.textContent)
+      status.textContent = '已复制。回到游戏，在附近聊天里粘贴发送。'
+    } catch {
+      if (!phrase.isConnected || !dialog.open) return
+      const range = document.createRange()
+      range.selectNodeContents(phrase)
+      const selection = getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      status.textContent = '已选中问路句，长按或按 Ctrl + C 复制。'
+    }
+  }, 'ask')
+  return make('div', 'askRow', phrase, copy, status)
+}
 function meet (person) {
   const offers = world.orders.filter(o => o.name === person.name)
   reading = null
   openDialog(person.name, make('div', 'bio', portrait(person), make('div', '', head(person.district), h3(person.job),
     p(person.work), explain('“' + person.name + '，今天有什么委托？”'))),
-    ...offers.map(order), explain('货单余量由全服共用。实际价格和每人限购以游戏里的货单为准。'))
+    direction(person.name), ...offers.map(order), explain('货单余量由全服共用。实际价格和每人限购以游戏里的货单为准。'))
 }
 function renderPeople () {
   const towns = ['全部', ...new Set(world.residents.map(x => x.district))]

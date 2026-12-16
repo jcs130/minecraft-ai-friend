@@ -75,6 +75,8 @@ def check(images):
         for name,expected in parts():
             if name.startswith("society/portraits/"):
                 path="/qideng/people/"+Path(name).name
+            elif name.startswith("reports/"):
+                path="/qideng/guide/"+Path(name).name
             elif name.startswith("portal/public/") and not name.endswith(".html"):
                 path="/qideng/"+Path(name).name
             else:
@@ -84,7 +86,7 @@ def check(images):
             actual=read(c,path,max(len(expected),2_000_000))
             require(hashlib.sha256(actual).digest()==hashlib.sha256(expected).digest(),path+" edition")
             total+=1
-        require(total==(50 if images else 7),"unexpected number of public files")
+        require(total==(54 if images else 7),"unexpected number of public files")
         print("PASS identical static files",total,flush=True)
         # The public publisher sends a fresh sample about every nine seconds.
         # Verify actual movement with a second connection, independent of the tester's clock.
@@ -101,5 +103,5 @@ def check(images):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--images",action="store_true",help="also verify 40 portraits and three public buildings")
+    parser.add_argument("--images",action="store_true",help="also verify 40 portraits, three public buildings and four guide screenshots")
     check(parser.parse_args().images)

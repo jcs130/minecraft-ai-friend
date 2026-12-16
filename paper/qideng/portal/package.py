@@ -12,13 +12,14 @@ DOWNLOADS={
     "qideng-26.3-1.1.0.mrpack":"46065a732074ab941b5d2fa78e150e70fb54e0de93eb944b525e9c8985906f62",
     "qideng-closet-1.1.0.jar":"30a792340b7e7d5f98b841ea6c37da4eba337902a2e990753153bd1a38fe5558",
 }
+GUIDE=["reports/qd28/lesson.png","reports/qd28/lights.png","reports/qd21/sakura.png","reports/qd27/local.png"]
 APP="package.json package-lock.json project.mjs server.mjs bridge.mjs README.md deploy/link.inc deploy/site.inc".split()
-ARCHIVE="qideng-portal-26.3-qd27.zip"
+ARCHIVE="qideng-portal-26.3-qd29.zip"
 
 def parts():
     assert len(set(PORTRAITS))==40
     for name in ["portal/"+s for s in APP]+["portal/public/"+s for s in PUBLIC]+[
-            "society/portraits/"+s+".png" for s in PORTRAITS]+["LICENSE"]:
+            "society/portraits/"+s+".png" for s in PORTRAITS]+GUIDE+["LICENSE"]:
         source=(ROOT.parents[1]/"LICENSE") if name=="LICENSE" else ROOT/name
         if source.is_symlink() or source.stat().st_size>(9000000 if source.name in DOWNLOADS else 2000000):raise ValueError(name)
         data=source.read_bytes()

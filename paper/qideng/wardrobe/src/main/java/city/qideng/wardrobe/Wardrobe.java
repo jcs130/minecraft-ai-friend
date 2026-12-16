@@ -35,7 +35,7 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
         boolean localRequested,restore;
         Object trial;
         Rack.Fitting mirror;
-        long until;
+        long until,mirrorOpened;
         Viewer(Player p,long now){player=p;deadline=now+400;}
     }
     private final Map<UUID,Viewer> viewers=new LinkedHashMap<>();
@@ -208,7 +208,22 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
         var v=viewers.get(p.getUniqueId());
         v.mirror=item;
         v.until=Bukkit.getCurrentTick()+240L;
-        p.sendActionBar(Component.text("仅自己可见   ·   切换视角欣赏衣装   ·   12 秒后还原",NamedTextColor.GOLD));
+        v.mirrorOpened=0;
+        p.sendActionBar(Component.text("试穿 12 秒   ·   双手空着按换手键返回试衣间",NamedTextColor.GOLD));
+    }
+    // A temporary return gesture only while looking in the mirror. Leave normal swaps,
+    // the crouching shortcuts and the rest of the handbook untouched.
+    @EventHandler(priority=EventPriority.LOW,ignoreCancelled=true)
+    public void returnToMirror(PlayerSwapHandItemsEvent event){
+        var p=event.getPlayer();
+        if(p.isSneaking()||p.isDead()||!p.getInventory().getItemInMainHand().getType().isAir()
+                ||!p.getInventory().getItemInOffHand().getType().isAir()||mirror(p)==null)return;
+        event.setCancelled(true);
+        var v=viewers.get(p.getUniqueId());
+        long tick=Bukkit.getCurrentTick();
+        if(tick<v.mirrorOpened)return;
+        v.mirrorOpened=tick+4;
+        room.show(p,null);
     }
     void cancelTrial(Player p) {
         var v=viewers.get(p.getUniqueId());

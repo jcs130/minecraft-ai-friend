@@ -27,6 +27,10 @@ function assets () {
     const data = readFileSync(new URL('./public/' + name, import.meta.url))
     files.set('/qideng/' + name, { type: 'application/octet-stream', data, download: name })
   }
+  for (const [edition, title] of [['qd28', 'lesson'], ['qd28', 'lights'], ['qd21', 'sakura'], ['qd27', 'local']]) {
+    const data = readFileSync(new URL('../reports/' + edition + '/' + title + '.png', import.meta.url))
+    files.set('/qideng/guide/' + title + '.png', { type: types.png, data })
+  }
   for (const id of portraits) {
     const data = readFileSync(new URL('../society/portraits/' + id + '.png', import.meta.url))
     files.set('/qideng/people/' + id + '.png', { type: types.png, data })

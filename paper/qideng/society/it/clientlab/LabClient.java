@@ -52,6 +52,12 @@ public final class LabClient implements ClientModInitializer {
             }
         return null;
     }
+    private static void inspectPad(net.minecraft.client.gui.components.events.GuiEventListener item) {
+        if(item instanceof net.minecraft.client.gui.components.AbstractButton b && b.active && b.visible)
+            info("button "+b.getX()+" "+b.getY()+" "+b.isFocused()+" "+b.getMessage().getString());
+        if(item instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container)
+            for(var child:container.children()) inspectPad(child);
+    }
     private static void focused(net.minecraft.client.gui.components.events.GuiEventListener item,String shot) {
         if(item instanceof net.minecraft.client.gui.components.AbstractButton button && button.isFocused())
             info("selected "+shot+" "+button.getMessage().getString());
@@ -285,6 +291,7 @@ public final class LabClient implements ClientModInitializer {
                 case "guild-letters" -> c.getConnection().sendChat("阿莉娅，今天有什么委托？");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
                 case "handbook","return-book","letter-book" -> c.getConnection().sendCommand("menu");
+                case "pad-read" -> inspectPad(screen);
                 case "joy-connect" -> pad.connect();
                 case "satchel-read","satchel-inject-equip","satchel-inject-head" -> satchel(c,task);
                 case "joy-disconnect" -> pad.close();
