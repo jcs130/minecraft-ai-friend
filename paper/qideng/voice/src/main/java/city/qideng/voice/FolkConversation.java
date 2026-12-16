@@ -14,6 +14,11 @@ public interface FolkConversation {
     LivingEntity focus(Player player);
     long generation(Player player,LivingEntity body);
     default String voiceFor(Player player,LivingEntity body,long generation) { return null; }
+    /** Playback never grants microphone routing, in particular inside one's own trade window. */
+    default long playbackGeneration(Player p,LivingEntity speaker,String role) {
+        long gen=generation(p,speaker);
+        return gen>0 && role!=null && role.equals(voiceFor(p,speaker,gen))?gen:-1;
+    }
     void hear(Player player,LivingEntity body,String words);
     void withdraw(UUID listener);
 }

@@ -164,14 +164,14 @@ public final class TeaPeer {
             if(!input.ready()) throw new IOException("missing client control");
             String next=input.readLine();
             if("stop".equals(next)) return;
-            if(part!=0 || ("listen".equals(fixture) ? !"again".equals(next) : next==null || !next.startsWith("second ")))
+            if(part!=0 || next==null || !(next.startsWith("second ") || ("listen".equals(fixture) && "again".equals(next))))
                 throw new IOException("unexpected client control");
             frames=peak=0;
             lastTime=lastSeq=0;
             channel=null;
             complete=false;
             feedback.reset();
-            if(!"listen".equals(fixture)) speak(next.substring(7));
+            if(next.startsWith("second ")) speak(next.substring(7));
         }
         throw new IOException("no test completion signal");
     }

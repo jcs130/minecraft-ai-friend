@@ -45,7 +45,11 @@ def prepare(args, local=False, interval=300, wardrobe=WARDROBE):
     folder = plugins / "QidengSociety"
     folder.mkdir()
     (folder / "config.yml").write_text(
-        f"local-model: {str(local).lower()}\nambient-seconds: {interval}\nvisuals: true\n", "ascii")
+        f"local-model: {str(local).lower()}\nambient-seconds: {interval}\nvisuals: true\noffer-art-on-login: false\n", "ascii")
+    # Retain explicit mode for the existing opt-in/revocation tests. The automatic case removes this override.
+    cfg = plugins / "QidengVoice/config.yml"
+    cfg.parent.mkdir(exist_ok=True)
+    cfg.write_text("automatic: false\n", "ascii")
     if wardrobe:
         # Assemble against this run's Society and Voice jars, even on a clean checkout.
         subprocess.run([sys.executable, "-B", ROOT/"wardrobe/assemble.py", "--cache", args.cache], check=True)

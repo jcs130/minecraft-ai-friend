@@ -49,9 +49,12 @@ def run(args,home,steps,setup=t.prepare,on_ready=None):
             try:
                 wait("QDLAB joined",105)
                 time.sleep(4)
-                assert ("No server-side mod detected, entering client-only mode." in log())==bool(args.modern_ysm)
+                if args.modern_ysm:
+                    wait("Sync state: PREPARING",30)
+                else:
+                    assert "Sync state: PREPARING" not in log()
                 yard.send(lab,"commonscheck","COMMONS ready=true verified=1 basic=1 unsafe=0")
-                scene("on")
+                if not (tmp/"accept-theme.lab").is_file():scene("on")
                 t.until(lab,lambda state:state['packs']==1,"accepted artwork",43)
                 time.sleep(2)
                 try:

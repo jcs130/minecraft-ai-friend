@@ -102,6 +102,10 @@ public final class LabClient implements ClientModInitializer {
         if(joined==0) {joined=System.nanoTime(); info("world");}
         if(!registered && System.nanoTime()-joined>2_500_000_000L) {
             registered=true;
+            if(Files.exists(Path.of("accept-theme.lab"))) {
+                remote.setResourcePackStatus(ServerData.ServerPackStatus.ENABLED);
+                c.getDownloadedPackSource().allowServerPacks();
+            }
             String temp="Qd9"+UUID.randomUUID().toString().replace("-","").substring(0,13);
             c.getConnection().sendCommand("register "+temp+" "+temp);
             info("joined");
@@ -318,10 +322,10 @@ public final class LabClient implements ClientModInitializer {
                     focus=task.equals("seller")?"沈穗·":"木槿·";
                     watchUntil=System.nanoTime()+4_000_000_000L;
                 }
-                case "trade","guide" -> {
+                case "trade","guide","street" -> {
                     if(c.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit &&
                             hit.getEntity() instanceof net.minecraft.world.entity.player.Player target &&
-                            target.getGameProfile().name().startsWith(task.equals("trade")?"沈穗·":"林汐") && c.player.distanceTo(target)<3) {
+                            target.getGameProfile().name().startsWith(task.equals("trade")?"沈穗·":task.equals("street")?"木槿·":"林汐") && c.player.distanceTo(target)<3) {
                         info(task+" hit "+target.getId());
                         c.gameMode.interact(c.player,target,hit,net.minecraft.world.InteractionHand.MAIN_HAND);
                     } else info(task+" miss");

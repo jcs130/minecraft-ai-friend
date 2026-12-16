@@ -50,7 +50,8 @@ final class Heritage implements Listener {
     private final List<byte[]> prints=new ArrayList<>();
     final int[] palette;
     private Hall hall,privateCopy;
-    private byte[][] heirloom;
+    private byte[][] heirloom,exhibitPrint;
+    private static final String DISPLAY="878c6c0c68d697199de348876a4ef2f647a1cce42848f01131da05b1eb58228f";
     private UUID custodian;
     private byte[] cartography;
     static boolean requested(Path dir) {
@@ -89,6 +90,18 @@ final class Heritage implements Listener {
             custodian=UUID.fromString(fields[1]);
             readCollection();
         }
+        if(Files.exists(folder.resolve("rain.exhibit"))) {
+            // Only four original PNG fragments. No legacy archive or custodian role is needed.
+            var raw=asset("rain.exhibit",DISPLAY,964158);
+            Map<String,byte[]> parts=new HashMap<>();
+            int offset=0, n=0;
+            for(int size:new int[]{186510,154161,298755,324732}) {
+                parts.put((n++)+".png",java.util.Arrays.copyOfRange(raw,offset,offset+size));
+                offset+=size;
+            }
+            exhibitPrint=photo(parts);
+            g.getLogger().info("GUILD west exhibit=rain tiles=4 personalOverride=true");
+        }
         for(int i=0;i<4;i++) prints.add(PaperPrint.inlay(0,i));
         for(Frame f:hall.frames) {
             var face=switch(f.face) { case 5->BlockFace.EAST;case 2->BlockFace.NORTH;default->throw new IOException("frame direction"); };
@@ -116,6 +129,9 @@ final class Heritage implements Listener {
         check(privateCopy.format==1 && privateCopy.owner.equals("萌萌") && privateCopy.frames.size()==7 && privateCopy.signs.size()==4 &&
             privateCopy.banners.size()==4 && privateCopy.barrels.size()==3,"wrong hall");
         cartography=parts.get("cartography.bin");
+        heirloom=photo(parts);
+    }
+    private byte[][] photo(Map<String,byte[]> parts) throws Exception {
         var source=new BufferedImage(1536,1536,BufferedImage.TYPE_INT_RGB);
         var graphics=source.createGraphics();
         try {
@@ -125,7 +141,7 @@ final class Heritage implements Listener {
                 graphics.drawImage(tile,(i%2)*768,(i/2)*768,null);
             }
         } finally { graphics.dispose(); }
-        heirloom=PaperPrint.print(source,2,palette);
+        return PaperPrint.print(source,2,palette);
     }
     boolean owner(Player p) {
         return custodian!=null && p!=null && p.getUniqueId().equals(custodian) && g.playing(p);
@@ -136,6 +152,7 @@ final class Heritage implements Listener {
             var plate=g.studio.wall(p);
             if(plate!=null) return plate.tiles()[index];
         }
+        if(exhibitPrint!=null) return exhibitPrint[index];
         return owner(p)?heirloom[index]:null;
     }
     private void preflight(Blossom plan,boolean fresh) throws IOException {
@@ -312,16 +329,17 @@ final class Heritage implements Listener {
     void album(Player p) {
         var page=g.desk.new Panel(p);
         var selected=g.studio==null?null:g.studio.wall(p);
-        boolean archive=selected==null && owner(p);
+        boolean archive=selected==null && (exhibitPrint!=null || owner(p));
         String label=archive?"雨夜里的公会":"我的相册";
         if(selected!=null) {
             var work=selected.work();
             page.badge(Material.FILLED_MAP,work.title(),"厅内西墙    ·    只给自己看");
             page.line("每个人看到的都是自己的照片。可以随时换一张，或把相片收好。");
             page.key("这张照片",q->g.studio.read(q,work.id(),0)).key("举起相片",q->g.studio.hold(q,work.id()));
-            page.key(owner(p)?"切回旧馆藏":"收起照片",q->g.studio.choose(q,0));
+            page.key(exhibitPrint!=null?"回到公会展照":owner(p)?"切回旧馆藏":"收起照片",q->g.studio.choose(q,0));
         } else if(archive) {
-            page.badge(Material.FILLED_MAP,LABEL,"旧城相册    ·    仅自己可见");
+            page.badge(Material.FILLED_MAP,LABEL,exhibitPrint!=null?"雨夜里的公会    ·    萌萌的原展照":"旧城相册    ·    仅自己可见");
+            if(exhibitPrint!=null) page.line("可以从自己的相册选一张替换，只有你看得到。");
             page.line("雨落在池塘里，睡莲边的灯还亮着。隔着竹叶，能看见那座粉色屋顶和一对樱花木门。");
         } else {
             page.badge(Material.FILLED_MAP,"我的相册","西墙只会映出你自己的照片。");

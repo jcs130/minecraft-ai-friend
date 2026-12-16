@@ -18,6 +18,13 @@ sys.path.insert(0,str(ROOT / "skyvoice/it"))
 import tea_voice as tea
 import sky_check as sky
 
+DIRECT="--direct" in sys.argv
+if DIRECT: sys.argv.remove("--direct")
+CLICK="--click" in sys.argv
+if CLICK:
+    sys.argv.remove("--click")
+    if "--island" in sys.argv or "--chapter" in sys.argv:
+        raise ValueError("Use --click on the ground alone")
 CHAPTER="--chapter" in sys.argv
 if CHAPTER:
     sys.argv.remove("--chapter")
@@ -111,6 +118,8 @@ def run(args, folder, home):
     follow = tea.offline(home, "tts", b"mia " + base64.b64encode("请问你还记得我喜欢什么颜色吗？".encode()))
     lab, udp = test.prepare(args, test.LOCAL)
     plugins = lab.home / "plugins"
+    if DIRECT:
+        (plugins/"QidengVoice/config.yml").unlink()
     cp = tea.compile_peer(folder, plugins / yard.base.voice.SVC_NAME, args.cache)
     paths = []
     for mode in ("asr", "tts"):
@@ -162,6 +171,47 @@ def run(args, folder, home):
                     tea.payload(p, "voicechat:update_state", b"\0")
                     time.sleep(.6)
                     processes("false", "false")
+                    if DIRECT:
+                        # The synthetic client never issues an enable command.
+                        yard.send(lab,"qdvoice status","submitted=0 .*capture=false")
+                        write(b"listen")
+                        view.window.click(p,who,False)
+                        p.wait("木槿　",5)
+                        view.page("木槿 · 码头药师")
+                        yard.send(lab,"qdvoice status","active=1 .*capture=true")
+                        greeting=peer.stdout.readline().strip()
+                        assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true",greeting),greeting
+                        peer.stdout.readline()
+                        print("PASS automatic private greeting",greeting.decode(),flush=True)
+                        print(yard.send(lab,"qdvoice status","QDVOICE ready="),flush=True)
+                        write(b"second "+question)
+                        assert peer.stdout.readline().startswith(b"SENT frames=")
+                        caption=Caption()
+                        p.wait(caption,28)
+                        print(yard.send(lab,"qdvoice status","QDVOICE ready="),flush=True)
+                        reply=peer.stdout.readline().strip()
+                        assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true",reply),reply
+                        audio=peer.stdout.readline().strip()
+                        write(b"stop")
+                        assert peer.wait(8)==0
+                        yard.send(lab,"tp QdCity 4.5 71 7.5 0 0","Teleported QdCity")
+                        time.sleep(.6)
+                        yard.send(lab,"qdvoice status","submitted=2 .*failed=0 .*capture=false")
+                        yard.detach(lab,p)
+                        caption.compare(transcribe(home,audio))
+                        print("PASS click, no commands, received greeting and reply, turn away stops",greeting.decode(),reply.decode(),flush=True)
+                        return
+                    if CLICK:
+                        def story():
+                            time.sleep(1.2)
+                            view.window.click(p, who, False)
+                            p.wait("木槿　",5)
+                            dialog=view.page("木槿 · 码头药师")
+                            assert "words" in str(dialog) and "说给木槿听" in str(dialog)
+                            assert not view.window.offers.is_set()
+                        story()
+                        processes("false","false")
+                        yard.send(lab,"qdvoice status","active=0 submitted=0 .*capture=false")
                     if CHAPTER:
                         key="suli" if ISLAND else "r01"
                         line="头一天去公会送茶，走到桥中央，茶就冷透了。风直往篮子里钻，我急得差点哭出来。" if ISLAND else \
@@ -179,7 +229,10 @@ def run(args, folder, home):
                     processes("false", "true")
                     yard.send(lab, "qdvoice status", "active=0 submitted=0 .*capture=false")
                     print("PASS SVC connected without starting workers, opt-in starts only TTS, no capture or audio", flush=True)
-                    if CHAPTER:
+                    if CHAPTER or CLICK:
+                        if CLICK:
+                            key="r01"
+                            line="我今天想把晾好的薄荷带给闻潮。"
                         write(b"listen")
                         story()
                         result=peer.stdout.readline().strip()
@@ -196,7 +249,7 @@ def run(args, folder, home):
                         caption=Caption()
                         caption.text="".join(re.findall("[一-鿿]",line))
                         caption.compare(transcribe(home,received))
-                        print("PASS",key,"chapter, exact caption, one entity after opt-in only, microphone off",result.decode(),flush=True)
+                        print("PASS",key,"click" if CLICK else "chapter","exact caption, one entity after opt-in only, microphone off",result.decode(),flush=True)
                         return
                     if INTERRUPT:
                         # With rules selected this asks for the full multi-phrase biography.

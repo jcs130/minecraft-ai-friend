@@ -52,6 +52,7 @@ def run(args):
             shutil.copyfile(src, path / src.name)
         assert {f.name for f in path.iterdir()} == {"qdlab.jar"} | {f.name for f in expected.values()}
         (tmp / "servers.dat").write_bytes(address)
+        (tmp / "accept-theme.lab").touch()
         # Never use an operator microphone, credentials, or the public endpoint for testing.
         cfg = tmp / "config/voicechat/voicechat-client.properties"
         cfg.parent.mkdir(exist_ok=True)
@@ -66,8 +67,20 @@ def run(args):
         assert "[voicechat] Server acknowledged connection check" in text
         print("PASS SVC connection confirmed",flush=True)
         scene("joy-connect", 8)
-        scene("receive", 6)
-        scene("residents", 4)
+        assert "栖灯衣装目录已发送" in log()
+        t.yard.send(lab,"ysm","clients=1 versions=1 answers=1 catalogs=1 requests=1 .*active=1 .*uniforms=[1-9]")
+        lab.send("weather clear")
+        lab.send("time set 1000")
+        t._move(lab, "4.5 71 7.5 180 0")
+        t._settled(lab, 0, False)
+        # Walkers may already have left their first stop. Approach the same loaded body.
+        t.yard.send(lab, "execute at @e[tag=qd_resident_r01,limit=1] run tp QdCity ~ ~ ~1.8 180 0",
+                    "Teleported QdCity")
+        scene("watch", 1.5)
+        scene("street", 1.2)
+        scene("shot-chat", 1.3)
+        assert "QDLAB screen shot-chat 木槿 · 码头药师" in log()
+        scene("exit")
         scene("pet-open", 1.6)
         scene("joy-down", .9)
         scene("joy-down", .9)
@@ -81,8 +94,15 @@ def run(args):
         scene("leave", 2)
         print("PASS Fabric 26.3, five loaded mods, resource pack, native partner UI and D-pad", flush=True)
 
+    def setup(opts):
+        lab, udp = t.prepare(opts, wardrobe=True)
+        cfg = lab.home / "plugins/QidengSociety/config.yml"
+        cfg.write_text(cfg.read_text("ascii").replace("offer-art-on-login: false", "offer-art-on-login: true"), "ascii")
+        (lab.home / "plugins/QidengVoice/config.yml").unlink()
+        return lab, udp
+
     with patch.object(g, "start", start):
-        pad.run(args, args.client_home, test, setup=lambda opts: t.prepare(opts, wardrobe=True))
+        pad.run(args, args.client_home, test, setup=setup)
 
 
 if __name__ == "__main__":

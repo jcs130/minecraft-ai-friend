@@ -41,7 +41,8 @@ final class VoicePanel {
     }
 
     void prompt(Player p) {
-        if(prompted.add(p.getUniqueId())) p.sendMessage(Component.text("附近有人可以交谈。看着对方打字，或点这里",TEXT)
+        if(prompted.add(p.getUniqueId())) p.sendMessage(Component.text("SVC 已连接  ",TEXT)
+                .append(Component.text("〔本次收听居民和伙伴〕",GOLD).clickEvent(ClickEvent.runCommand("/qdvoice on")))
                 .append(entry(" 〔语音交谈〕")));
     }
 
@@ -58,7 +59,11 @@ final class VoicePanel {
         return ActionButton.create(Component.text(label,color),null,146,action);
     }
 
-    void show(Player p,String state,boolean active) {
+    void welcome(Player p,boolean only) {
+        if(prompted.add(p.getUniqueId())) p.sendMessage(Component.text(only?"已开启角色播报。":"已开启角色播报，右键街坊后看着对方说话。",TEXT)
+                .append(entry(" 〔语音交谈〕")));
+    }
+    void show(Player p,String state,boolean active,boolean automatic,byte preference) {
         UUID id=p.getUniqueId(), ticket=UUID.randomUUID();
         prompted.add(id);
         windows.put(id,ticket);
@@ -73,16 +78,18 @@ final class VoicePanel {
                 .append(Component.text("\n看着居民或伙伴说，或先叫名字。每句最多 6 秒。",TEXT)),256);
         var icon=DialogBody.item(ItemStack.of(Material.ECHO_SHARD),lead,false,false,32,32);
         var note=Component.text("开启私聊后，你发出的语音不会传给附近玩家。附近有可见居民或自己的伙伴时才在本机转写和推理，不保存录音。居民会记住你主动介绍的喜好。",TEXT)
-            .append(Component.text("\n\n说“结束私聊”可退出。切换世界或重新登录需重新同意。只听回答也可听到已邀请伙伴的声音。",MUTED));
+            .append(Component.text("\n\n说“结束私聊”可退出。转身或走远会结束右键交谈。只听回答也可听到已邀请伙伴的声音。",MUTED));
         var base=DialogBase.builder(Component.text("灯河 · 语音交谈",GOLD))
             .pause(false).canCloseWithEscape(true).body(List.of(icon,DialogBody.plainMessage(note,300))).build();
         var actions=new ArrayList<ActionButton>();
         if(active) actions.add(button(p,ticket,"结束私聊 · 保留收听",TEAL,"stop"));
         else if(state.equals("MUTED")) actions.add(button(p,ticket,"仅解除本插件静音",TEAL,"unmute"));
         else {
-            actions.add(button(p,ticket,"同意收听与本机转写",TEAL,"talk"));
-            if(!state.equals("READY")) actions.add(button(p,ticket,"只听回答",TEXT,"listen"));
+            actions.add(button(p,ticket,automatic?"持续交谈":"同意收听与本机转写",TEAL,"talk"));
+            if(!automatic && !state.equals("READY")) actions.add(button(p,ticket,"只听回答",TEXT,"listen"));
         }
+        if(automatic && preference!=1)actions.add(button(p,ticket,"只听回答",TEXT,"listen"));
+        if(automatic && preference!=0)actions.add(button(p,ticket,"恢复右键交谈",TEAL,"auto"));
         if(!state.equals("OPT_OUT")) actions.add(button(p,ticket,"全部关闭",TEXT,"off"));
         actions.add(button(p,ticket,"保持现状",MUTED,"close"));
         p.showDialog(Dialog.create(factory->factory.empty().base(base)

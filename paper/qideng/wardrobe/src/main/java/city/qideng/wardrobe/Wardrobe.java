@@ -63,7 +63,7 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
             messenger.registerIncomingPluginChannel(this,Wire.CHANNEL,this);
             getServer().getPluginManager().registerEvents(this,this);
             getServer().getScheduler().runTaskTimer(this,this::tick,10,2);
-            getLogger().info("WARDROBE ready=true outfits="+outfits.items.size()+" uploads=false opt-in=true");
+            getLogger().info("WARDROBE ready=true outfits="+outfits.items.size()+" uploads=false automatic=true");
         } catch(Exception ex) {
             getLogger().severe("Wardrobe startup failed: "+ex.getClass().getSimpleName()+" "+ex.getMessage());
             Bukkit.getPluginManager().disablePlugin(this);
@@ -189,7 +189,7 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
         return item==null?null:item.key();
     }
     boolean opted(Player p) {
-        return p.getPersistentDataContainer().getOrDefault(enabled,PersistentDataType.BYTE,(byte)0)==1;
+        return p.getPersistentDataContainer().getOrDefault(enabled,PersistentDataType.BYTE,(byte)1)==1;
     }
     boolean residents(Player p) {
         return !p.getPersistentDataContainer().has(plain,PersistentDataType.BYTE);
@@ -210,7 +210,7 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
     private void stop(Viewer v) {
         finish(v);
         rejected++;
-        if(valid(v.player))v.player.sendMessage("衣装同步没有完成。可继续使用普通皮肤，/ysm off 关闭同步。");
+        if(valid(v.player))v.player.sendMessage(Component.text("模型同步中断，保留普通皮肤。").append(Component.text("〔稍后重试〕",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdysm on"))));
     }
     @Override public void onPluginMessageReceived(String channel,Player p,byte[] raw) {
         if(!Bukkit.isPrimaryThread()||!Wire.CHANNEL.equals(channel)||raw.length>Wire.LIMIT)return;
@@ -313,15 +313,20 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
             if(!eligible(p)||!opted(p)) {
                 if(v!=null){finish(v);viewers.remove(id);}
                 if(eligible(p)&&invited.add(id))p.sendMessage(Component.text(
-                    "〔我的衣橱〕 点击试穿，开启同步后还能看到立体伙伴。",NamedTextColor.AQUA)
-                    .clickEvent(ClickEvent.runCommand("/ysm")));
+                    "模型同步已关闭  ",NamedTextColor.GOLD)
+                    .append(Component.text("〔同步居民和伙伴模型〕",NamedTextColor.AQUA)
+                        .clickEvent(ClickEvent.runCommand("/qdysm on")))
+                    .append(Component.text("  〔我的衣橱〕",NamedTextColor.YELLOW)
+                        .clickEvent(ClickEvent.runCommand("/qdysm"))));
                 continue;
             }
             if(v==null||v.player!=p){start(p,now);continue;}
             if(v.phase==Phase.STOPPED)continue;
             if(v.phase==Phase.LOADING&&v.deadline<=now){
                 v.phase=Phase.READY;
-                p.sendMessage("栖灯衣装目录已发送。点开衣橱就能切换。");
+                p.sendMessage(Component.text("栖灯衣装目录已发送。",NamedTextColor.GOLD)
+                    .append(Component.text("〔我的衣橱〕",NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdysm")))
+                    .append(Component.text(" 〔关闭同步〕",NamedTextColor.GRAY).clickEvent(ClickEvent.runCommand("/qdysm off"))));
             }
             if(v.phase==Phase.READY) {
                 try {sync(v);}catch(Exception ex){stop(v);}
@@ -377,7 +382,19 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
         if(args.length==1 && args[0].equalsIgnoreCase("on")){
             if(!present(p)){menu(p);return true;}
             if(opted(p)){
-                p.sendMessage("已开启同步。若连接中断，请重新进服。");
+                var active=viewers.get(id);
+                if(active!=null && active.phase==Phase.STOPPED) {
+                    if(attempted.getOrDefault(id,0L)>now) {
+                        p.sendMessage("同步中断，稍等半分钟再试。");return true;
+                    }
+                    viewers.remove(id);
+                    p.sendMessage("正在重新同步模型。");return true;
+                }
+                if(!residents(p)){
+                    p.sendMessage(Component.text("居民外观已关闭。").append(Component.text("〔恢复立体外观〕",NamedTextColor.AQUA)
+                        .clickEvent(ClickEvent.runCommand("/qdysm residents on"))));return true;
+                }
+                p.sendMessage(ready(p)?"模型已同步。":"模型同步中，请稍候。");
                 return true;
             }
             if(attempted.getOrDefault(id,0L)>now){
@@ -391,7 +408,7 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
             if(v!=null)finish(v);
             viewers.remove(id);
             invited.add(id);
-            p.getPersistentDataContainer().remove(enabled);
+            p.getPersistentDataContainer().set(enabled,PersistentDataType.BYTE,(byte)0);
             change(p,null);
             p.sendMessage("已关闭同步。重连可回到客户端独立模式。");
         } else if(args.length==2&&args[0].equalsIgnoreCase("residents")&&

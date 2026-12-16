@@ -2,6 +2,15 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd24 · 初次进城
+
+从 qd22 的独立测试环境按下文复建。使用 [qd24 更新包](cloud/release/qideng-paper-26.3-qd24.zip) 与本次源码。多人试验只用合成角色。记录见 [QD24](reports/QD24.md)。
+
+1. 按 [整合包实机步骤](portal/client/README.md) 跑 `portal/tests/client_lab.py`。用新实例，确认账号验证、自动请求图绘、无需手动开启 YSM、右键木槿后的立绘和输入框、伙伴菜单和手柄焦点。拒绝资源包时检查无异常字形和文字回复。
+2. 运行 `python -B agents/it/appearance_partner.py --cache .lab --accept-eula` 检查原版客户端收包后的专属外观、试穿和观察者隔离。另跑 `society/it/courtesy.py` 检查商家原生货单。
+3. 用本机测试音色目录设置 QIDENG_LOCAL_SPEECH。运行 `python -B society/it/speech.py --cache .lab --accept-eula --direct` 检查 SVC 连接后空闲不转写，普通右键直接收到播报与回答，转身后结束。另改为 `--click` 检查手动模式和关闭播报。
+4. 按 [西墙资料](guild/COURTYARD.md) 准备原展照。使用独立世界的公会测试参数，另指定 QIDENG_TEST_EXHIBIT 为 rain.exhibit 的绝对路径，运行 `python -B guild/it/public_display.py --cache .lab --accept-eula --wardrobe`。检查普通访客可看展照、无法打开藏书清单。另跑 `python -B guild/it/album_privacy.py --cache .lab`。
+
 ## qd22 · 个人伙伴与街市
 
 完整下载 GitHub 附件的验收者可直接运行 `python -B verify.py --quest --downloads .lab/qd22-download`。将九个文件放到该目录，先核对发布版再测试。

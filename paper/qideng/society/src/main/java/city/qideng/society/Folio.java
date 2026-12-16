@@ -15,6 +15,23 @@ final class Folio {
     static boolean supported(Person x) {
         return !x.distant() && TOWNS.contains(x.district()) && (!x.island() || ISLAND.contains(x.key()));
     }
+    static io.papermc.paper.registry.data.dialog.body.DialogBody chat(Person x,String words) {
+        int portrait=x.island()?34+ISLAND.indexOf(x.key()):x.index();
+        Component[] lines=new Component[18];
+        Arrays.fill(lines,Component.empty());
+        lines[2]=right(Component.text(x.name(),AMBER).decorate(TextDecoration.BOLD));
+        lines[4]=right(Component.text(x.district()+"   ·   "+x.job(),JADE));
+        for(int i=0;i<4 && !words.isEmpty();i++) {
+            int n=Math.min(17,words.length());
+            if(n<words.length()) for(int k=n;k>=8;k--) {
+                if("，。？！、".indexOf(words.charAt(k-1))>=0) { n=k; break; }
+            }
+            lines[7+2*i]=right(Component.text(words.substring(0,n),CREAM));
+            words=words.substring(n);
+        }
+        lines[15]=right(Component.text("写给"+x.name()+"   ·   仅彼此可见",MIST));
+        return panel(portrait,List.of(),lines);
+    }
     static void show(Player p,Person x,boolean near,String where,List<Tab> keys,Lessons.Lesson lesson,boolean skill) {
         // Center every line in a 300 pixel canvas. All art fits the stock 320 px minimum GUI.
         int portrait=x.island()?34+ISLAND.indexOf(x.key()):x.index();

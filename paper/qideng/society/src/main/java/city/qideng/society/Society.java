@@ -155,6 +155,9 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
             if(!residents.socialVisits(this,true)) throw new IllegalStateException("requires town-life");
             Bukkit.getPluginManager().registerEvents(this,this);
             Bukkit.getPluginManager().registerEvents(book,this);
+            Bukkit.getPluginManager().registerEvents(new Greetings(this),this);
+            if(faces!=null && config.getBoolean("offer-art-on-login",true))
+                Bukkit.getScheduler().runTaskTimer(this,book::welcome,40L,20L);
             Bukkit.getPluginManager().registerEvents(new NaturalChat(this),this);
             Bukkit.getServicesManager().register(FolkConversation.class,this,this,ServicePriority.Normal);
             Bukkit.getScheduler().runTaskTimer(this,life::tick,5,5);
@@ -245,10 +248,12 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         actors.remove(a.id(),a);
         life.retire(a);
     }
-    boolean valid(Actor a) {
+    boolean valid(Actor a) { return valid(a,null); }
+    private boolean valid(Actor a,Player tradingListener) {
         if(a==null || actors.get(a.id())!=a) return false;
         var v=a.body();
-        if(v==null || !v.isTicking() || v.isSleeping() || v.isTrading() || v.isInsideVehicle()
+        if(v==null || !v.isTicking() || v.isSleeping() || v.isInsideVehicle()
+                || (v.isTrading() && (tradingListener==null || v.getTrader()!=tradingListener))
                 || Boolean.TRUE.equals(v.getMemory(org.bukkit.entity.memory.MemoryKey.IS_PANICKING))) return false;
         if(a.person.clerk()) { var gate=guild(); return gate!=null && gate.assigned(a.id(),v); }
         if(a.person.dock()) return a.id().equals(yard.job(v));
@@ -260,7 +265,10 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
             && p.canSee(v) && p.hasLineOfSight(v);
     }
     boolean near(Player p,Actor a) {
-        return ready(p) && valid(a) && (!a.person.dock() || p.hasPermission("qideng.workshop.use"))
+        return near(p,a,false);
+    }
+    private boolean near(Player p,Actor a,boolean playback) {
+        return ready(p) && valid(a,playback?p:null) && (!a.person.dock() || p.hasPermission("qideng.workshop.use"))
             && visible(p,a.body(),a.person.shop()?4:a.person.dock()?6:8) && a.body().hasLineOfSight(p);
     }
     Actor target(Player p,boolean looking) {
@@ -305,6 +313,10 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         for(Person person:cast.directory.values()) names.add(person.name());
         for(Actor a:actors.values()) names.add(a.name());
         return names;
+    }
+    @Override public long playbackGeneration(Player p,LivingEntity v,String role) {
+        Actor a=bodies.get(v.getUniqueId());
+        return a!=null && a.body()==v && a.person().voice().equals(role) && near(p,a,true)?a.generation():-1;
     }
     @Override public String voiceFor(Player p,LivingEntity body,long generation) {
         if(generation<=0 || generation(p,body)!=generation) return null;

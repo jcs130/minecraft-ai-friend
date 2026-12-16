@@ -102,13 +102,12 @@ def trial():
                 yard.require_count(lab,'@e[tag=qd_private_companion]',0)
                 expect('clients',1,5)
                 peer,view=t.enter(lab,'QdOther',2)
-                assert status()['versions']==0 and status()['clients']==1
+                assert status()['versions']==1 and status()['clients']==1
                 lab.send('tp QdOther 6.5 71 8.5 0 0')
                 lab.send('tp QdCity 6.5 71 12.2 180 10')
                 lab.wait('Teleported QdCity')
                 time.sleep(2)
                 scene('shot-plain')
-                scene('receive')
                 expect('active',1,22)
                 assert status()['models']==49 and status()['rejected']==0
                 for i,look in enumerate(('jade','maple','dusk'),1):

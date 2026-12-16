@@ -1,6 +1,6 @@
 name: QidengVoice
 main: city.qideng.voice.QidengVoice
-version: '0.6.1'
+version: '0.6.2'
 api-version: '26.3'
 softdepend: [voicechat, QidengResidents]
 commands:
