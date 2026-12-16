@@ -240,6 +240,27 @@ export class ObservationDisclosure {
     this.samples = [];
   }
 
+  /** A retired read is not an idle body's only possible tool. Offer one
+   * different decision on the first menu rotation, never on late polls.
+   * The three samples are produced together by one native facts read.
+   * No deadline, retry permission, world action or progress is implied. */
+  recordForTurn(epoch:number, scope:string|undefined, args:Dict, result:unknown, facts:unknown,
+                now=Date.now()): 'normal'|'yield'|'alternative' {
+    const visible=this.available(now);
+    if (!this.record(epoch,scope,args,result,now)) return 'normal';
+    const d=object(result);
+    if (!visible || d?.mode!=='summary' || d.changed!==false || d.summaryPoll==='active_combat'
+        || (d.status!=='unchanged' && d.status!=='reused')
+        || Object.keys(args).some(k=>(k!=='mode' && k!=='detail') || args[k]!=='summary')) return 'yield';
+    const f=object(facts), q=object(f?.liveQueue), ready=object(f?.readiness), body=object(f?.performanceActivity);
+    const at=q?.observedAt;
+    if (!q || !ready || !body || typeof at!=='number' || !Number.isFinite(now-at)
+        || now<at || now-at>2000 || body.observedAt!==at || ready.at!==at || body.mode!=='idle'
+        || q.running!==null || q.hold!==null || !Array.isArray(q.waiting) || q.waiting.length
+        || ready.commandBusy || ready.escaping || ready.windowId!=null) return 'yield';
+    return 'alternative';
+  }
+
   record(epoch:number, scope:string|undefined, args:Dict, result:unknown, now=Date.now()) {
     if (epoch !== this.epoch || !scope) return false;
     const data=object(result), anchor=data?.query_anchor;
