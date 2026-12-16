@@ -452,6 +452,14 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (/(?:^|[，,。；;！!\s])(?:本次|本|此|该|当前)?(?:目标(?:已|已经)?(?:达成|完成)|任务(?:已|已经)?完成|(?:goal|task) (?:achieved|completed|done))[。！.!\s]*$/iu.test(reason)) {
       return { error: '目标达成须先核验，再用 done 标记。drop 只用于撤销，不能代替验收；暂停时先核实条件、按需 resume。' };
     }
+    // A stated deferral must not silently delete a live slot. Recognize only
+    // explicit disposition clauses, not a guessed obstacle or the task topic.
+    // Never perform a different write on the caller's behalf.
+    const temporary = /(?:^|[\s，,。;；:：]|目标|计划|项目|委托|任务)(?:先|暂时)?(?:暂缓|暂停|搁置一下|稍后继续|稍后再做|明天再做)(?=$|[\s，,。;；！!]|等)/u.test(reason)
+      || /^(?:pause|defer)(?: for now| until\b.*)?[.!]?$/iu.test(reason);
+    if (temporary && !/(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续)/u.test(reason)) {
+      return { error: `未撤销 #${slot}。暂缓用 {"pause":${slot}} 保留进度，条件恢复用 {"resume":${slot}}。drop 是永久撤销。` };
+    }
     return { kind: 'drop', slot, confirmation: { expectedRevision, reason } };
   }
   const n = args[which];
