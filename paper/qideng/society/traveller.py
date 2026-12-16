@@ -217,13 +217,20 @@ def resources():
     # Precisely equal tiles. The client slices these atlases without a screen-space overlay.
     for key,first,rows in (('harbour',0,1),('atelier',3,2)):
         dest='companion/'+key+'.png'
-        raw=(ART/(key+'.png')).read_bytes()
+        raw=(ART/(key+'-glyphs.png')).read_bytes()
+        assert int.from_bytes(raw[16:20],'big')==3*192 and int.from_bytes(raw[20:24],'big')==rows*192
         assert int.from_bytes(raw[16:20],'big')*rows==int.from_bytes(raw[20:24],'big')*3
         files['assets/qideng/textures/'+dest]=raw
         for offset,height,ascent in ((0xc0,83,-1),(0xd0,49,4),(0xe0,16,11)):
             chars=[''.join(chr(0xe000+offset+first+i*3+j) for j in range(3)) for i in range(rows)]
             fonts.append(dict(type='bitmap',file='qideng:'+dest,ascent=ascent,height=height,chars=chars))
     wide(0x20,'shop',passport(5,True),7)
+    story=Tile(304,62)
+    case(story,0,0,304,62,'b99773',alpha('0d1828',244),4)
+    story.rect(5,5,2,29,'f7be7a')
+    story.rect(5,34,2,13,'83e3cc')
+    story.rect(5,47,2,10,'b0c4d1')
+    wide(0x22,'modelstory',story,7)
     for i,key in enumerate(['buddy'+str(j) for j in range(6)]+['jade','dusk','maple']):
         for j,side in enumerate(('front','back')):
             sprite(0x90+i*2+j,key+'_'+side,85,-3)

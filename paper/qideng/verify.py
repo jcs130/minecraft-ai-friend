@@ -96,7 +96,9 @@ def verify_archives():
                 import traveller
                 case = traveller.resources()
                 glyphs = json.loads(case["assets/qideng/font/companion.json"])["providers"]
-                require(len(case)==106 and len(glyphs)==94 and len({g["chars"][0] for g in glyphs[:-1]})==93 and
+                letters = "".join(row for g in glyphs[:-1] for row in g["chars"])
+                require(len(case)==110 and len(glyphs)==102 and len(set(letters))==len(letters)==122 and
+                        all(chr(0xe000+n+i) in letters for n in (0xc0,0xd0,0xe0) for i in range(9)) and
                         all(z.read(k)==raw for k,raw in case.items()),"companion dashboards, original clothes and inventory")
                 require(names == textures | folio | set(desk) | set(chapters) | set(banners) | set(panels) | set(case) | {"pack.mcmeta", font} and
                         len({z.read(k) for k in textures}) == 42, "unexpected resident pack files")
