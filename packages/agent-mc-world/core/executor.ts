@@ -1844,7 +1844,8 @@ function waitingStep(task: QueuedTask, bot?: Bot | null) {
     (!call.dimension || normalizeDimension(call.dimension) === normalizeDimension(worldDimensionOf(bot))) &&
     call.at.length === 3 && call.at.every(n=>typeof n==='number' && Number.isFinite(n))
       ? (call.groundY ? [call.at[0],call.at[2]] : [...call.at]) as number[] : undefined;
-  return { id: task.id, ...(call ? { skill:call.skill } : {}), ...(destination ? {destination} : {}) };
+  const next = call && task.steps[(task.resumeFrom ?? 0) + 1];
+  return { id: task.id, ...(call ? { skill:call.skill } : {}), ...(next ? {nextSkill:next.skill} : {}), ...(destination ? {destination} : {}) };
 }
 
 /** 步骤尚未结束时，账本不能用于断言这一步没有发生效果。 */
@@ -2238,6 +2239,8 @@ export interface QueueStatus {
     id: number; label: string; step: string; stepIndex: number; stepCount: number; elapsedMs: number;
     /** Structured current intent; never infer control ownership by parsing the label. */
     skill?: SkillCall['skill'];
+    /** Optional next declared action, not evidence of execution. */
+    nextSkill?: SkillCall['skill'];
     /** This exact step can be suspended and resumed without replaying a side effect. */
     resumable?: boolean;
     /** Original current goto intent; no inference from a label or a partial local path. */
@@ -2248,7 +2251,7 @@ export interface QueueStatus {
     count: { done: number; total: number } | null;
     pos: { x: number; y: number; z: number } | null;
   } | null;
-  waiting: Array<{ id: number; label: string; skill?: string; destination?: number[] }>;
+  waiting: Array<{ id: number; label: string; skill?: string; nextSkill?: string; destination?: number[] }>;
   /** 身体当前被反射或战斗持有的原因；未占用时为 null，供受理及队列回执共用。 */
   hold?: string | null;
 }
@@ -2642,6 +2645,7 @@ export class Executor {
             label: labelOf(t),
             step: t.program?.name ?? describeSkill(t.steps[Math.min(t.stepIndex, t.steps.length - 1)]),
             ...(!t.program ? { skill: t.steps[t.stepIndex]?.skill, resumable: reRunnable(t.steps[t.stepIndex]),
+              ...(call && t.steps[t.stepIndex+1] ? {nextSkill:t.steps[t.stepIndex+1]!.skill} : {}),
               ...(travel?{travel}:{}),
               ...(t.steps[t.stepIndex]?.skill === 'follow'
                 ? { followTarget: (t.steps[t.stepIndex] as Extract<SkillCall, {skill:'follow'}>).name } : {}) } : {}),

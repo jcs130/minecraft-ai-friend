@@ -380,9 +380,11 @@ export function liveQueueSample(q: QueueStatus, observedAt: number): import('../
   const r = q.running;
   return { observedAt, running: r ? {
     id: r.id, stepIndex: r.stepIndex, stepCount: r.stepCount, skill: r.skill,
+    ...(r.nextSkill ? {nextSkill:r.nextSkill} : {}),
     elapsedMs: r.elapsedMs, taskElapsedMs: r.taskElapsedMs, pos: r.pos, count: r.count,
     ...(r.travel ? { travel: r.travel } : {}),
-  } : null, waiting: q.waiting.map(({ id, skill, destination }) => ({ id, ...(skill ? { skill } : {}),
+  } : null, waiting: q.waiting.map(({ id, skill, nextSkill, destination }) => ({ id, ...(skill ? { skill } : {}),
+    ...(nextSkill ? {nextSkill} : {}),
     ...(skill==='goto' && destination ? {destination:[...destination]} : {}) })), hold: q.hold ?? null };
 }
 

@@ -168,11 +168,13 @@ export interface BodyPerformanceReading {
 export interface LiveQueueSample {
   observedAt: number;
   running: { id: number; stepIndex: number; stepCount: number; skill?: string;
+    /** Following declared step in this task, not an assertion that it will execute. */
+    nextSkill?: string;
     pos: { x: number; y: number; z: number } | null;
     elapsedMs: number; taskElapsedMs: number; count: { done: number; total: number } | null;
     travel?: { destination: number[]; dimension: string } } | null;
-  /** Resume cursor only, optionally its concrete same-world waypoint. No labels, scripts or raw arguments. */
-  waiting: Array<{ id: number; skill?: string; destination?: number[] }>;
+  /** Resume action and optional successor name and same-world waypoint. No labels, scripts or raw arguments. */
+  waiting: Array<{ id: number; skill?: string; nextSkill?: string; destination?: number[] }>;
   hold: string | null;
 }
 export interface WorldRequestFacts {

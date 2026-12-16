@@ -699,3 +699,40 @@ it('a busy voice lane only pauses new sends and expires quickly without fresh ev
   expect(unavailableVoiceChoices(ready,1700)).toBeUndefined();
   expect(unavailableVoiceChoices({at:200,gates:[{tool:'voice'}]},500)).toBeUndefined();
 });
+
+it('keeps the next declared action with the same task under gate pressure, not its arguments or a deferred label',async()=>{
+  vi.useFakeTimers();
+  const r=rig();
+  const control={skill:'control',keys:['sneak'],durationMs:2000,mode:'ground'};
+  await r.call('mc_do',{steps:[control,{skill:'chat',text:'sensitive example'}]});
+  await r.call('mc_do',{steps:[{skill:'flee',distance:12},{skill:'eat',item:'cooked_beef'}]});
+  const {liveQueueSample}=await import('../core/readouts.ts');
+  const at=Date.now(),q=liveQueueSample(r.exec.status(),at);
+  expect(q.running).toMatchObject({skill:'control',nextSkill:'chat'});
+  expect(q.waiting[0]).toMatchObject({skill:'flee',nextSkill:'eat'});
+  expect(JSON.stringify(q)).not.toMatch(/sensitive|cooked_beef|distance|sneak/);
+  const ready={at,gates:[{tool:'chat',until:at+57_000},{tool:'command:accept',busy:true},{tool:'cast:selfheal',until:at+13_000}]};
+  for (const sample of [q,{...q,running:null,hold:'战斗:private'}]){
+    const note=actionStateText(sample,ready,at)!;
+    expect(note).toContain(':flee→eat');
+    if(sample.running) expect(note).toContain('control→chat');
+    expect(note).toContain('勿重交');
+    expect(note).not.toContain('private');
+    expect(note.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)!.length).toBeLessThanOrEqual(68);
+    expect(note.split('\n').length).toBeLessThanOrEqual(3);
+  }
+  const single=actionStateText({...q,waiting:[]},ready,at)!;
+  expect(single).toContain('control→chat');
+  expect(single).toContain('整单勿重交');
+  const emergency=actionStateText(q,{...ready,escaping:true,meal:{food:3,candidates:1,paused:0}},at)!;
+  expect(emergency).toContain('自动撤离中');
+  expect(emergency).toContain('饥饿3/20');
+  expect(emergency).toContain(':flee');
+  expect(emergency.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)!.length).toBeLessThanOrEqual(68);
+  const current={...q.running!,stepIndex:1,stepCount:2};
+  for(const running of [current,{...current,stepIndex:0,nextSkill:'ignore me'}]) {
+    const state=actionStateText({...q,running,waiting:[]},ready,at)!;
+    expect(state).not.toMatch(/→|ignore me|整单勿重交/);
+  }
+  expect(actionStateText(q,ready,at+10_000)).toBeNull();
+});
