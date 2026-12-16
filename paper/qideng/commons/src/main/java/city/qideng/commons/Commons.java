@@ -119,7 +119,7 @@ public final class Commons extends JavaPlugin implements Listener {
             .append(link(" 〔个人箱〕","qidengguild:qdguild box")));
         Component social=Component.empty();
         if (Bukkit.getPluginManager().isPluginEnabled("QidengAgents"))
-            social=social.append(link("〔邀请伙伴〕","partner"));
+            social=social.append(link("〔我的伙伴〕","partner"));
         if (Bukkit.getPluginManager().isPluginEnabled("QidengVoice"))
             social=social.append(link("〔语音设置〕","qdvoice panel"));
         p.sendMessage(social.append(fill("私聊","/msg ","补上玩家名、空格和消息，只发给此人"))

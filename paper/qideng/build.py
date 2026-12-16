@@ -64,7 +64,7 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                             libs.append(jar)
         classes = work / "out"
         sources = sorted((source / "java").rglob("*.java")) + [ROOT / "shared/city/qideng/session/Session.java"]
-        if module in ("commons", "society"):
+        if module in ("commons", "society", "agents"):
             sources.append(ROOT / "shared/city/qideng/ui/Painted.java")
             sources.append(ROOT / "shared/city/qideng/ui/Desk.java")
             sources.append(ROOT / "shared/city/qideng/ui/Glaze.java")
@@ -72,6 +72,8 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
         if module == "commons":
             # Compile only. The server must register the actual Residents handler list.
             sources.append(ROOT / "residents/src/main/java/city/qideng/residents/ResidentSpeechEvent.java")
+        if module == "agents":
+            sources.append(ROOT / "commons/src/main/java/city/qideng/commons/GardenCare.java")
         if module in ("agents", "society"):
             sources.append(ROOT / "commons/src/main/java/city/qideng/commons/Correspondents.java")
         if module == "cloud":
@@ -113,7 +115,7 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                     if item.is_file():
                         raw = item.read_bytes()
                         if root == classes and module in ("agents", "society") and item.relative_to(root).as_posix().startswith(
-                                "city/qideng/commons/Correspondents"):
+                                ("city/qideng/commons/Correspondents", "city/qideng/commons/GardenCare")):
                             continue
                         if root == classes and module == "commons" and item.relative_to(root).as_posix().startswith(
                                 "city/qideng/residents/"):
@@ -123,6 +125,19 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                         entry = zipfile.ZipInfo(item.relative_to(root).as_posix())
                         entry.create_system = 0  # keep hashes identical across Windows and POSIX
                         out.writestr(entry, raw)
+            if module == "agents":
+                # One reviewed survival catalogue for hosted players and companions.
+                from agents.host.recipes import BOOK
+                rows = []
+                for plan in BOOK.values():
+                    cells = ["-"] * 9
+                    for ingredient, positions in plan.arrange(3).items():
+                        for pos in positions:
+                            cells[pos-1] = ingredient.removeprefix("minecraft:")
+                    rows.append(" ".join([plan.item.removeprefix("minecraft:"),str(plan.amount),*cells]))
+                entry = zipfile.ZipInfo("companions.recipes")
+                entry.create_system = 0
+                out.writestr(entry, ("\n".join(rows)+"\n").encode("ascii"))
             if module == "skyvoice":
                 for resource in ("server.py", "cast.tsv"):
                     entry = zipfile.ZipInfo(resource)

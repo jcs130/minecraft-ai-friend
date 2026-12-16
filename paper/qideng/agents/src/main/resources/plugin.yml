@@ -1,13 +1,13 @@
 name: QidengAgents
 main: city.qideng.agents.Agents
-version: '0.1.5-qd17'
+version: '0.2.0-qd22'
 api-version: '26.3'
 depend: [QidengResidents, QidengGrowth]
 softdepend: [QidengAccess, QidengVoice, QidengCommons]
 commands:
   partner:
     description: 伙伴、附近居民与协作设置
-    aliases: [qdagent, qdpartner]
+    aliases: [伙伴, qdagent, qdpartner]
     usage: /partner
 permissions:
   qideng.agents.partner:

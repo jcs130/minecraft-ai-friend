@@ -10,3 +10,6 @@ hosted: {}
 #     storage: ["minecraft:overworld@10,67,20"] # Explicitly designated single chest or barrel only.
 # Public residents remain under QidengResidents. Only personal roles are created here.
 partners: true
+# One gift on the first verified visit. Set false for invitation-only realms.
+# Existing companions keep their actor and pause state. No voice, field work or care consent is implied.
+welcome-partner: true

@@ -19,6 +19,8 @@ import net.kyori.adventure.text.format.NamedTextColor;
 /** The key remains protected even if the ledger failed to open. No operator or agent bypass. */
 final class GardenGuard implements Listener {
     private final Homesteads homes;
+    // One synchronous event instance. Neither a villager tag nor a material grants write access.
+    EntityChangeBlockEvent tending;
     private final Map<UUID,Long> warnings=new HashMap<>();
     GardenGuard(Homesteads homes) { this.homes=homes; }
     static boolean garden(World w) { return w!=null && GardenWorld.KEY.equals(w.getKey()); }
@@ -181,7 +183,7 @@ final class GardenGuard implements Listener {
     }
     @EventHandler(ignoreCancelled=true) public void entity(EntityChangeBlockEvent e) {
         Block b=e.getBlock();
-        if(garden(b.getWorld()) && !(e.getEntity() instanceof FallingBlock && titled(b))) e.setCancelled(true);
+        if(e!=tending && garden(b.getWorld()) && !(e.getEntity() instanceof FallingBlock && titled(b))) e.setCancelled(true);
     }
     @EventHandler(ignoreCancelled=true) public void trample(EntityInteractEvent e) {
         if(garden(e.getBlock().getWorld())) e.setCancelled(true);

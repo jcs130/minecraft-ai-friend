@@ -19,6 +19,7 @@ import static city.qideng.agents.PartnerPolicy.*;
 /** Every button resolves the same session and role as its typed counterpart. No title matching. */
 final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
     private final Partners partners;
+    private final PartnerCard cards;
     private static final class Page implements InventoryHolder {
         final UUID viewer;
         final Player owner;
@@ -45,12 +46,18 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
 
     PartnerMenu(Partners partners){
         this.partners=partners;
+        this.cards=partners.cards;
         var command=Objects.requireNonNull(partners.plugin.getCommand("partner"));
         command.setExecutor(this);command.setTabCompleter(this);
         Bukkit.getPluginManager().registerEvents(this,partners.plugin);
     }
 
     private void show(Partners.Seat s) throws SQLException {
+        if(s.profile!=null){cards.show(s,"travel");return;}
+        classic(s);
+    }
+    private void classic(Partners.Seat s) throws SQLException {
+        s.window=null;
         var p=s.owner;
         var q=s.profile;
         long generation=partners.generation(p,s.body);
@@ -76,6 +83,11 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
                 ui.add(16,Material.GOLDEN_CARROT,partners.authorized(s)?"撤销照护":"同意本次照护",
                     "重伤时才治疗，每次消耗 8 法力|换身体、下线或跨世界后重新确认",partners.authorized(s)?"deny":"allow");
                 ui.add(22,Material.NAME_TAG,"记得我吗","查看一起走过的日子","ask memory");
+            }
+            if(active){
+                ui.add(18,Material.OAK_FENCE,"在这里等","最多十分钟，换世界就结束","wait");
+                ui.add(19,Material.LEAD,"跟我走","停止工作，恢复随行","follow");
+                ui.add(20,Material.WHEAT,"照料菜畦","在自己的菜畦收获并补种|最多五分钟或三十二株，收成到伙伴行囊","farm");
             }
             if(Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))
                 ui.add(23,Material.PAPER,"伙伴通信","加为好友、聊天、约好一起出发|只与你自己的伙伴联系","letters");
@@ -111,7 +123,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
                     p.closeInventory(); p.performCommand("qidengcommons:menu connect buddy"); return;
                 }
                 apply(s,command.split(" "));
-                if(p.getOpenInventory().getTopInventory()==page.inventory)show(s);
+                if(p.getOpenInventory().getTopInventory()==page.inventory)classic(s);
             }catch(Exception failure){problem(p,failure);}
         });
     }
@@ -190,7 +202,8 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
 
     private void apply(Partners.Seat s,String[] a) throws SQLException {
         Player p=s.owner;
-        if(a.length==0){show(s);return;}
+        if(a.length==0 || a.length==1 && a[0].equals("travel")){show(s);return;}
+        if(a.length==1 && a[0].equals("classic")){classic(s);return;}
         if(a.length==1&&a[0].equals("on")){partners.active(s,true);return;}
         if(s.profile==null){p.sendMessage("打开伙伴手册，先邀请一位伙伴。");return;}
         if(a.length==1){
@@ -201,6 +214,13 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
                         (v.get("state").equals("present")?"已在身边":s.profile.enabled()?"暂时不在视野内":"已暂停"));
                     return;
                 }
+                case "bin","仓库" -> {cards.show(s,"bins");return;}
+                case "make","合成" -> {cards.show(s,"make");return;}
+                case "bag","行囊" -> {partners.luggage.open(s);return;}
+                case "dress","换装" -> {partners.luggage.autoDress(s);return;}
+                case "follow","同行" -> {partners.duty.begin(s,CompanionDuty.Mode.FOLLOW);return;}
+                case "wait","等候" -> {partners.duty.begin(s,CompanionDuty.Mode.WAIT);return;}
+                case "farm","务农" -> {partners.duty.begin(s,CompanionDuty.Mode.FIELD);return;}
                 case "off" -> {partners.active(s,false);return;}
                 case "recall" -> {partners.recall(s);return;}
                 case "allow","deny" -> {partners.care(s,a[0].equals("allow"));return;}
@@ -244,7 +264,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
     }
     @Override public List<String> onTabComplete(CommandSender sender,Command cmd,String label,String[] a){
         if(!(sender instanceof Player p)||!Partners.eligible(p))return List.of();
-        return a.length==1?List.of("status","on","off","recall","name","role","study","allow","deny","ask"):
+        return a.length==1?List.of("status","on","off","recall","name","role","study","allow","deny","ask","wait","follow","farm","bag","make","bin","dress","classic"):
             a.length==2&&a[0].equals("ask")?List.of("hello","work","health","safety","food","care","direction","memory","teach"):List.of();
     }
 }

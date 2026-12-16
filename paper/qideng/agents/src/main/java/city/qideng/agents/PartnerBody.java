@@ -50,6 +50,7 @@ final class PartnerBody {
     static Villager create(Location spot,CompanionBook.Profile profile){
         Villager v=spot.getWorld().spawn(spot,Villager.class,SpawnReason.CUSTOM,false,body->{
             body.addScoreboardTag(TAG);
+            body.setVisibleByDefault(false);
             body.setPersistent(false);
             body.setAdult();
             body.setAgeLock(true);

@@ -53,7 +53,7 @@ final class ChatDesk {
         if(start>0) page.key(1,"上一页","上八位联系人",u->select(u,tab,start-8));
         if(start+8<list.size()) page.key(1,"下一页","下八位联系人",u->select(u,tab,start+8));
         page.key(2,"好友管理","查看申请、移除旅人",book::playerBook);
-        page.key(3,"个人伙伴","邀请、召回或暂停随行",u->u.performCommand("partner"));
+        page.key(3,"个人伙伴","认识伙伴、召回或暂停随行",u->u.performCommand("partner"));
         page.key(4,"手册","返回行旅手册",book::home);
         var quiet=mail.pens.get(p.getUniqueId(),Penbook.QUIET);
         page.key(5,quiet==null?"全部免打扰":"恢复邀约","设置所有居民及伙伴的主动邀约",u->mail.quiet(u,quiet));
@@ -95,7 +95,7 @@ final class ChatDesk {
         if(start+5<list.size()) d.link(18,79,"下页",JADE,page.click("下页",u->show(u,tab,list.get(start+5).id(),0,"")),"下一页联系人");
     }
     private static String helper(Contact c) {
-        if(c==null) return "点左边的居民或旅人头像，\n就能打开两个人的聊天。\n\n也可以先去邀请个人伙伴。";
+        if(c==null) return "点左边的居民或旅人头像，\n就能打开两个人的聊天。\n\n也可以找你的同行伙伴。";
         if(c.human()) return c.available()?"还没聊过。打个招呼吧。\n\n只在你本次在线时保留记录。":"这位旅人不在线。";
         if(!c.available()) return "伙伴暂时不在身边。\n请在伙伴手册恢复随行，\n让对方能看到你。";
         if(!c.friend()) return "认识一下"+c.name()+"吧。\n\n加为好友后可以随时写信，\n也会偶尔收到同行邀请。\n你可以随时开启免打扰。";

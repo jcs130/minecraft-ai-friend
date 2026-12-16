@@ -129,7 +129,7 @@ final class GardenPages {
         if(Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
             button(page,"认识居民",JADE,u->u.performCommand("qidengsociety:folk"));
         if(Bukkit.getPluginManager().isPluginEnabled("QidengAgents"))
-            button(page,"邀请伙伴",JADE,u->u.performCommand("qidengagents:partner"));
+            button(page,"我的伙伴",JADE,u->u.performCommand("qidengagents:partner"));
         if(h.plugin.world.hasMetadata("qideng-guild")) button(page,"翻开委托",AMBER,this::jobs);
         if(h.plugin.world.hasMetadata("qideng-tide"))
             button(page,"世界任务",AMBER,u->u.performCommand("qidengguild:qdguild events"));
@@ -138,9 +138,9 @@ final class GardenPages {
         button(page,"任务指引",CREAM,u->book.open(u,new String[]{"journey"}));
         button(page,"回云津里",JADE,h::toTown);
         button(page,"返回家园",MIST,this::home);
-        var lines=text("喜欢热闹，回云津里找居民说说话，或约一位伙伴同行。",CREAM);
+        var lines=text("喜欢热闹，回云津里找居民说说话，或请伙伴照料菜畦。",CREAM);
         lines=row(lines,"喜欢探索，到西街看公会委托。世界任务由大伙一起完成。",JADE);
         lines=row(lines,"双手空着按交换副手键翻手册。回家可用 /回家。",MIST);
-        page.show(p,"接下来去哪儿",Material.COMPASS,text("委托自己选，伙伴自己邀。",AMBER),lines,2,null);
+        page.show(p,"接下来去哪儿",Material.COMPASS,text("委托自己选，伙伴随你同行。",AMBER),lines,2,null);
     }
 }

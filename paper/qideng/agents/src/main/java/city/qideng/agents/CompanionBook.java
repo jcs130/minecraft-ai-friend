@@ -11,7 +11,24 @@ final class CompanionBook implements AutoCloseable {
         Persona persona() { return Persona.values()[role]; }
     }
 
+    record Welcome(Profile profile, boolean gift) {}
+    /** Confirmed effects, never intentions, coordinates or chat. All counters belong to the stable actor. */
+    record Journal(int answer, int home, int wheat, int carrots, int potatoes, int beets, int wards) {
+        static final Journal EMPTY=new Journal(0,0,0,0,0,0,0);
+        int harvests(){return wheat+carrots+potatoes+beets;}
+        int stamps(Profile q){
+            return (answer>0?1:0)+(home>0?1:0)+(harvests()>0?1:0)+(q.lessons()>0?1:0)
+                +(q.care()>0?1:0)+(wards>0?1:0)+(q.days()>1?1:0);
+        }
+        String bond(Profile q){
+            int n=stamps(q);
+            return n<2?"初遇":n<4?"相识":n<6?"默契":"知己";
+        }
+    }
+    enum Mark { ANSWER, HOME, WHEAT, CARROTS, POTATOES, BEETS, WARDS }
+
     private final Connection db;
+    SatchelLedger storage(Agents plugin) throws SQLException {return new SatchelLedger(db,plugin);}
     CompanionBook(Path file) throws SQLException {
         db=DriverManager.getConnection("jdbc:sqlite:"+file.toAbsolutePath());
         try (Statement s=db.createStatement()) {
@@ -25,7 +42,30 @@ final class CompanionBook implements AutoCloseable {
                     last_day INTEGER NOT NULL, days INTEGER NOT NULL DEFAULT 1,
                     lessons INTEGER NOT NULL DEFAULT 0, care INTEGER NOT NULL DEFAULT 0)
                 """);
+            s.execute("PRAGMA foreign_keys=ON");
+            s.execute("""
+                CREATE TABLE IF NOT EXISTS companion_journal(
+                    actor TEXT PRIMARY KEY REFERENCES partners(actor),answer INTEGER NOT NULL DEFAULT 0,
+                    home INTEGER NOT NULL DEFAULT 0,wheat INTEGER NOT NULL DEFAULT 0,carrots INTEGER NOT NULL DEFAULT 0,
+                    potatoes INTEGER NOT NULL DEFAULT 0,beets INTEGER NOT NULL DEFAULT 0,wards INTEGER NOT NULL DEFAULT 0)
+                """);
         }
+    }
+    synchronized Journal journal(String actor) throws SQLException {
+        try(var s=db.prepareStatement("SELECT answer,home,wheat,carrots,potatoes,beets,wards FROM companion_journal WHERE actor=?")){
+            s.setString(1,actor);
+            try(var r=s.executeQuery()){
+                if(!r.next())return Journal.EMPTY;
+                return new Journal(r.getInt(1),r.getInt(2),r.getInt(3),r.getInt(4),r.getInt(5),r.getInt(6),r.getInt(7));
+            }
+        }
+    }
+    synchronized Journal mark(String actor,Mark event) throws SQLException {
+        String key=event.name().toLowerCase(Locale.ROOT);
+        int limit=(event==Mark.HOME||event==Mark.ANSWER)?1:999999;
+        update("INSERT INTO companion_journal(actor,"+key+") VALUES(?,1) ON CONFLICT(actor) DO UPDATE SET "
+                +key+"=MIN("+limit+","+key+"+1)",actor);
+        return journal(actor);
     }
     synchronized Profile get(UUID owner) throws SQLException {
         try (var s=db.prepareStatement("SELECT * FROM partners WHERE owner=?")) {
@@ -55,13 +95,15 @@ final class CompanionBook implements AutoCloseable {
         }
         return get(owner);
     }
-    synchronized Profile meet(UUID owner) throws SQLException {
+    synchronized Welcome meet(UUID owner,boolean gift) throws SQLException {
         long day=System.currentTimeMillis()/86400000L;
         var p=get(owner);
-        if(p==null || !p.enabled())return p;
+        if(p==null && gift)return new Welcome(setActive(owner,true),true);
+        // No backfill over an existing decision. In particular, paused is not unclaimed.
+        if(p==null || !p.enabled() || p.days()>=99999)return new Welcome(p,false);
         update("UPDATE partners SET days=MIN(99999,days+CASE WHEN last_day<? THEN 1 ELSE 0 END),last_day=MAX(last_day,?) WHERE owner=?",
                day,day,owner.toString());
-        return get(owner);
+        return new Welcome(get(owner),false);
     }
     synchronized Profile identity(UUID owner, int role, String alias) throws SQLException {
         if(role<0||role>=Persona.values().length||(!alias.isEmpty()&&!PartnerPolicy.validName(alias)))throw new IllegalArgumentException();

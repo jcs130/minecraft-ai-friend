@@ -45,12 +45,11 @@ def start(lab,seat):
             lab.send("tp QdCity 8.5 -60 8.5")
             lab.wait("Teleported QdCity")
             time.sleep(.65)
-            assert buddy(wire.read())=={}
-            emit(wire,"")
+            first=buddy(step(wire,lambda s:buddy(s).get("state")=="present","free welcome",10))
+            assert not first["careConsent"]
+            print("PASS verified account received a companion without commands, generation",first["generation"],flush=True)
+            emit(wire,"classic")
             step(wire,lambda s:bool(wire.window),"menu")
-            menu(wire,13)
-            first=buddy(step(wire,lambda s:buddy(s).get("state")=="present","subscribe"))
-            print("PASS authenticated offer through ordinary inventory click gen",first["generation"],flush=True)
             menu(wire,28)
             menu(wire,35)
             assert not wire.window

@@ -47,6 +47,7 @@ final class Homesteads implements Listener {
             book=new Titles(estate,()->plugin.getLogger().severe("HOME registration paused; check registry and disk"));
             Bukkit.getMessenger().registerOutgoingPluginChannel(plugin,HomeGuide.CHANNEL);
             if(manager.isPluginEnabled("QidengResidents")) manager.registerEvents(new Reply(),plugin);
+            Bukkit.getServicesManager().register(GardenCare.class,new Tending(this),plugin,org.bukkit.plugin.ServicePriority.Normal);
             plugin.getLogger().info(status());
         } catch(Exception | LinkageError e) {
             closed=true;
