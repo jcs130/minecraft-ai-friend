@@ -28,7 +28,7 @@
 
 ## 原版客户端优先
 
-[Paper Dialog](https://docs.papermc.io/paper/dev/dialogs/) 实现私人问答，提供文本输入、业务入口、下一步和关闭。按钮回调限本人、一次、90 秒，执行时再次检查身份、距离和世界。常规商店/委托保留带所有者的库存菜单，巴顿流派速配、保底强化、原子回收确认与艾伦东斗技场选关已接入原生 `Paper Dialog`；薇拉档案（`/sky profile`）与东斗技场战报（`/sky report`）在检测到 `QidengSociety` 颁发的 `Painted.LOADED` 元数据时启用 `Painted`/`Desk` 图文界面，未加载时自动回退原生 `Dialog`。普通右键仍办业务，潜行右键才进入交谈。
+[Paper Dialog](https://docs.papermc.io/paper/dev/dialogs/) 实现私人问答，提供文本输入、业务入口、下一步和关闭。按钮回调限本人、一次、90 秒，执行时再次检查身份、距离和世界。常规商店/委托保留带所有者的库存菜单，巴顿流派速配、保底强化、原子回收确认、艾伦东斗技场选关与西北星环圣塔试炼/赐福已接入原生 `Paper Dialog`，并在检测到 `QidengSociety` 颁发的 `Painted.LOADED` 元数据时自动升级为 [Glaze](../shared/city/qideng/ui/Glaze.java) 漆面卡片；薇拉档案（`/sky profile`）与东斗技场战报（`/sky report`）在相同门控下启用 `Painted`/`Desk` 图文界面，未加载或拒绝资源包时 100% 回退至完整原生 `Dialog`。普通右键仍办业务，潜行右键才进入交谈。
 
 [ArcMenu 项目](https://github.com/FENTAIIII/ArcMenu)与[官方文档](https://wiki.myarc.icu/doc/arcmenu)展示了用单人可见 Display、视线与点选实现的空间界面，适合后续地图和档案。历史社区版列出的编译验证到 26.2，[Premium 文档](https://docs.myarc.icu/en/getting-started/requirements/)列出 26.x。详见[五地画册与同类项目](../society/FOLIO.md)。栖灯现有 PacketEvents 和原生 Dialog 已能完成问答。未装 ArcMenu、ProtocolLib 或强制包。
 

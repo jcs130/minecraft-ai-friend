@@ -161,6 +161,7 @@ final class SkyMenus implements Listener {
             case "recycle" -> recycle.createQuote(p);
             case "arena" -> court.open(p);
             case "court" -> court.openDialog(p);
+            case "spire" -> court.openSpireDialog(p);
             case "report" -> court.openReport(p);
             case "dummy" -> court.startDummy(p,false);
             case "glide" -> gear.toggleGlide(p);
@@ -186,7 +187,7 @@ final class SkyMenus implements Listener {
         page.add(15,Material.SHIELD,"东斗技场 · 艾伦","挑战四守卫",()->sites.warp(p,"npc_allen"));
         page.add(16,Material.NETHER_STAR,"西南观瀑亭","观星祈愿",()->sites.warp(p,"stargaze_altar"));
         page.add(20,Material.BOOK,"薇拉档案馆","查看伙伴与职业进度",()->sites.warp(p,"npc_vera"));
-        page.add(21,Material.AMETHYST_SHARD,"西北星环圣塔","外景可游览，塔内试炼尚未开放",()->sites.warp(p,"nw_spire_seal"));
+        page.add(21,Material.AMETHYST_SHARD,"西北星环圣塔","单人 3 波极速试炼 · /sky spire",()->sites.warp(p,"nw_spire_seal"));
         page.add(22,Material.WRITABLE_BOOK,"和身边的人聊聊","面对角色潜行右键，或用 /sky talk",()->p.performCommand("sky talk"));
         page.add(23,Material.OAK_DOOR,"离岛返程","/sky back",()->p.performCommand("sky back"));
         page.add(24,Material.MAP,"查看今日委托",hasClaim?"★ 有已完成委托可领奖 · /sky commissions":"/sky commissions",()->open(p,"commissions"));
@@ -648,9 +649,7 @@ final class SkyMenus implements Listener {
         p.showDialog(Dialog.create(factory->factory.empty()
                 .base(DialogBase.builder(Component.text("巴顿工坊 · 四系流派速配",NamedTextColor.GOLD))
                         .pause(false).canCloseWithEscape(true)
-                        .body(List.of(
-                                DialogBody.item(ItemStack.of(Material.ANVIL),null,false,false,24,24),
-                                DialogBody.plainMessage(Component.text(summary),300)))
+                        .body(SkyUiCards.glazedOrNative(p,"巴顿工坊 · 四系流派速配",Material.ANVIL,summary))
                         .build())
                 .type(DialogType.multiAction(buttons,null,2))));
     }
@@ -700,9 +699,7 @@ final class SkyMenus implements Listener {
         p.showDialog(Dialog.create(factory->factory.empty()
                 .base(DialogBase.builder(Component.text("巴顿强化台 · +1 → +5 保底强化",NamedTextColor.GOLD))
                         .pause(false).canCloseWithEscape(true)
-                        .body(List.of(
-                                DialogBody.item(ItemStack.of(Material.SMITHING_TABLE),null,false,false,24,24),
-                                DialogBody.plainMessage(Component.text(sb.toString()),300)))
+                        .body(SkyUiCards.glazedOrNative(p,"巴顿强化台 · +1 → +5 保底强化",Material.SMITHING_TABLE,sb.toString()))
                         .build())
                 .type(DialogType.multiAction(buttons,null,2))));
     }

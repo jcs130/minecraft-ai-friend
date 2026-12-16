@@ -324,11 +324,12 @@ final class SkyGear implements Listener {
     }
 
     void equipArenaLoadout(Player p, SkyMenus.ArenaStats stats) {
+        boolean galeStep = stats.rune() != null && "rune_gale_step".equals(stats.rune().id());
         if (inMode(p, "arena")) {
             var inv = p.getInventory();
             inv.setItem(0, buildArenaWeapon(stats.weapon(), stats.weaponEnhance()));
             inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
-            inv.setItem(2, buildDodgeFeather());
+            inv.setItem(2, buildDodgeFeather(galeStep));
             applyArenaAlchemySlots(p, inv, stats.weapon().archetype(), false, false);
             inv.setChestplate(buildArenaArmor(stats.armor(), stats.armorEnhance()));
             p.updateInventory();
@@ -340,7 +341,7 @@ final class SkyGear implements Listener {
         if (!enterSession(p, "arena", p.getLocation(), 0L, inv -> {
             inv.setItem(0, buildArenaWeapon(stats.weapon(), stats.weaponEnhance()));
             inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
-            inv.setItem(2, buildDodgeFeather());
+            inv.setItem(2, buildDodgeFeather(galeStep));
             applyArenaAlchemySlots(p, inv, stats.weapon().archetype(), false, false);
             inv.setChestplate(buildArenaArmor(stats.armor(), stats.armorEnhance()));
         })) {
@@ -589,15 +590,16 @@ final class SkyGear implements Listener {
         return tagTemp(item, "arena_skill");
     }
 
-    ItemStack buildDodgeFeather() {
+    ItemStack buildDodgeFeather(boolean galeStep) {
+        float cdSec = galeStep ? 1.7f : 2.5f;
         ItemStack feather = ItemStack.of(Material.FEATHER);
         feather.editMeta(meta -> {
             meta.displayName(Component.text("轻风翻滚 · F 键或右键", NamedTextColor.AQUA));
             meta.lore(List.of(
                 Component.text("读取当前 WASD 方向 8 向急退翻滚（0.6s 无敌帧）", NamedTextColor.GRAY),
-                Component.text("冷却 2.5s · 仅在东斗技场有效", NamedTextColor.DARK_GRAY)));
+                Component.text(galeStep ? "冷却 1.7s（疾风轻履） · 仅在擂台/星塔有效" : "冷却 2.5s · 仅在擂台/星塔有效", NamedTextColor.DARK_GRAY)));
         });
-        feather.setData(DataComponentTypes.USE_COOLDOWN, UseCooldown.useCooldown(2.5f).cooldownGroup(CD_DODGE).build());
+        feather.setData(DataComponentTypes.USE_COOLDOWN, UseCooldown.useCooldown(cdSec).cooldownGroup(CD_DODGE).build());
         return tagTemp(feather, "arena_dodge");
     }
 

@@ -205,9 +205,7 @@ final class SkyRecycle implements Listener {
         p.showDialog(Dialog.create(factory -> factory.empty()
                 .base(DialogBase.builder(Component.text("巴顿工坊 · 原子物资回收确认", NamedTextColor.GOLD))
                         .pause(false).canCloseWithEscape(true)
-                        .body(List.of(
-                                DialogBody.item(ItemStack.of(Material.HOPPER), null, false, false, 24, 24),
-                                DialogBody.plainMessage(Component.text(lines.toString()), 300)))
+                        .body(SkyUiCards.glazedOrNative(p, "巴顿工坊 · 原子物资回收确认", Material.HOPPER, lines.toString()))
                         .build())
                 .type(DialogType.multiAction(buttons, null, 2))));
     }

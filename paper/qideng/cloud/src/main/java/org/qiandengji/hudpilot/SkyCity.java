@@ -24,7 +24,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
     private static final Set<Material> HAZARDOUS_FLOOR = Set.of(
             Material.MAGMA_BLOCK, Material.CACTUS, Material.CAMPFIRE,
             Material.SOUL_CAMPFIRE, Material.POINTED_DRIPSTONE);
-    private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","court","report","dummy","glide","tea","commissions",
+    private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","court","spire","report","dummy","glide","tea","commissions",
             "stargaze","forge","enhance","alchemy","recycle","profile","status","talk","pack");
     final SkyPack pack=new SkyPack(this);
     private final NamespacedKey origin = new NamespacedKey("qideng","sky_origin");
@@ -234,6 +234,11 @@ public final class SkyCity extends JavaPlugin implements Listener {
             }
         } else if(action.equals("recycle") && p.getWorld()==sky) {
             recycle.command(p,args);
+        } else if(action.equals("spire") && p.getWorld()==sky) {
+            if(args.length==1) court.openSpireDialog(p);
+            else if(args.length==2 && args[1].equalsIgnoreCase("start")) court.startSpire(p);
+            else if(args.length==3 && args[1].equalsIgnoreCase("bless")) court.chooseSpireBlessing(p,args[2]);
+            else p.sendMessage("用法：/sky spire [start | bless <edge|aegis|haste>]");
         } else if(args.length>1 || (!action.isEmpty() && !ACTIONS.contains(action))) {
             p.sendMessage("用 /sky 登岛，/sky warp 查看地标，/sky back 返回。");
         } else if(p.getWorld()!=sky) {
@@ -327,6 +332,8 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if(args.length==2 && args[0].equalsIgnoreCase("forge")) return List.of("dialog");
         if(args.length==2 && args[0].equalsIgnoreCase("enhance")) return List.of("weapon","armor");
         if(args.length==2 && args[0].equalsIgnoreCase("recycle")) return List.of("confirm","cancel");
+        if(args.length==2 && args[0].equalsIgnoreCase("spire")) return List.of("start","bless");
+        if(args.length==3 && args[0].equalsIgnoreCase("spire") && args[1].equalsIgnoreCase("bless")) return List.of("edge","aegis","haste");
         return args.length==1 ? ACTIONS.stream().filter(a->a.startsWith(args[0])).toList() : List.of();
     }
 }

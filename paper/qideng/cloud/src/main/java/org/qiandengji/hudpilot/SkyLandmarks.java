@@ -67,6 +67,7 @@ final class SkyLandmarks implements Listener {
                 case "npc_vera" -> "profile";
                 case "npc_allen","arena_spar_pedestal" -> "arena";
                 case "stargaze_altar" -> "stargaze";
+                case "nw_spire_seal" -> "spire";
                 default -> "warp";
             };
             boolean npc=id.startsWith("npc_");

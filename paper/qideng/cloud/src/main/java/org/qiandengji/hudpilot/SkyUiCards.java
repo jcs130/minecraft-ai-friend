@@ -1,15 +1,19 @@
 package org.qiandengji.hudpilot;
 
 import city.qideng.ui.Desk;
+import city.qideng.ui.Glaze;
 import city.qideng.ui.Painted;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 
 /** Dual-mode Paper 26.3 bitmap folio/desk cards gated strictly on QidengSociety Painted.LOADED. */
 final class SkyUiCards {
@@ -75,6 +79,30 @@ final class SkyUiCards {
                 Painted.MIST));
         lines[12] = Painted.right(Component.text(Desk.clip("职业 " + d.professionSummary(), 162), Painted.CREAM));
         return Painted.panel(VERA_PORTRAIT, tabs, lines);
+    }
+
+    static Component buildGlazedBody(String heading, String bodyText) {
+        if (heading == null || bodyText == null) return null;
+        List<Component> paragraphs = new ArrayList<>();
+        for (String block : bodyText.split("\\R{2,}")) {
+            String trimmed = block.trim();
+            if (!trimmed.isEmpty()) {
+                paragraphs.add(Component.text(trimmed, Painted.CREAM));
+            }
+        }
+        return Glaze.body(Glaze.theme(heading), heading, paragraphs);
+    }
+
+    static List<DialogBody> glazedOrNative(Player p, String heading, Material fallbackIcon, String bodyText) {
+        if (folioLoaded(p)) {
+            Component glazed = buildGlazedBody(heading, bodyText);
+            if (glazed != null) {
+                return List.of(DialogBody.plainMessage(glazed, 320));
+            }
+        }
+        return List.of(
+                DialogBody.item(ItemStack.of(fallbackIcon), null, false, false, 24, 24),
+                DialogBody.plainMessage(Component.text(bodyText), 300));
     }
 
     static void showVeraProfile(Player p, ProfileCardData data, List<Painted.Tab> tabs) {
@@ -161,6 +189,23 @@ final class SkyUiCards {
                         "退 · 暗影背刺傀儡 · 31s · 12击 · -8分",
                         "胜 · 星法风筝傀儡 · 21s · 16击 · +14分"));
         verifyLayoutReachable(() -> buildCourtReportBody(fullReport, tabs));
+
+        String[][] glazeCases = {
+            {"巴顿工坊 · 四系流派速配", "当前配装：[GREATSWORD] 精铸铁重刃 +1  |  战甲：[T1] 见习守望甲\n\n灯币余额：105（解锁后免费切换）"},
+            {"巴顿强化台 · +1 → +5 保底强化", "当前灯币余额：105（强化不碎装、不掉级，失败攒保底至 100% 必成）\n\n当前武器：精铸铁重刃 +1（保底 0%/100%）"},
+            {"巴顿工坊 · 原子物资回收确认", "回收批号：RQ-ABCD1234\n预估总返还：+35 灯币\n\n拟回收清单：\n· 铁锭 x7 -> +35 灯币"},
+            {"东斗技场 · 艾伦首席裁判", "当前配装：[GREATSWORD] 精铸铁重刃 +1  |  护甲：见习轻甲  |  积分：1000\n\n真实面板：HP 120 · ATK 33 · ARM 0"},
+            {"西北星环圣塔 · 极速试炼", "第 1 幕 · 3 波次单人速通挑战（限时 180 秒，胜利奖 50 灯币 + 10 星徽）。\n\n个人最佳记录：尚未通关"},
+            {"西北星环圣塔 · 波次赐福", "第 1/3 波已清除！请选择一项临时星塔赐福以迎战第 2 波：\n\n可选：星芒锐锋 / 圣塔壁垒 / 星辉疾奏"}
+        };
+        for (String[] pair : glazeCases) {
+            if (buildGlazedBody(pair[0], pair[1]) == null) {
+                throw new AssertionError("Expected Glaze.body to render heading: " + pair[0]);
+            }
+        }
+        if (Glaze.body(0, "测试", List.of(Component.text("粗体").decorate(TextDecoration.BOLD))) != null) {
+            throw new AssertionError("Expected Glaze.body to reject bold copy");
+        }
         System.out.println("SKY_UI_CARDS_LAYOUT_PASSED");
     }
 }
