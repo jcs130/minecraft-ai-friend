@@ -2738,7 +2738,8 @@ export class MinecraftWorld implements World {
         || threats.some(entity => entity.distance <= 8),
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
-    const readiness = this.actionReadiness(observedAt);
+    const readiness = { ...this.actionReadiness(observedAt, queue?.running),
+      ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, attention, readiness.meal) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
@@ -5183,7 +5184,17 @@ export class MinecraftWorld implements World {
       bot ? worldDimensionOf(bot) : null, this.executionEpoch]);
   }
 
-  private actionReadiness(at: number) {
+  /** Forecast the same exclusive section as a non-query command. Sample the
+   * current queue once when building facts and re-check on actual dispatch. */
+  private commandBlock(bot: Bot, running: {id:number} | null | undefined): string | false {
+    if (running) return '任务 #' + running.id + ' 仍在执行，等终态，勿轮询';
+    if (this.bodyInhibitReason || this.combat?.active || this.reflexes?.envActive) return '身体由安全动作占用，先避险';
+    if (bot.currentWindow) return '窗口 #' + bot.currentWindow.id + ' 尚未关闭，用 mc_command {action:"window"} 读取，操作完再关窗';
+    if (bot.isSleeping || bot.usingHeldItem) return '正在休息或使用物品，等动作结束';
+    return false;
+  }
+
+  private actionReadiness(at: number, running?: {id:number} | null) {
     const gates: ActionGate[] = [];
     // Do not manufacture a chat message or consume a reply slot to compute a hint.
     if (this.recentOutboundChats?.length && this.policy) {
@@ -5203,6 +5214,7 @@ export class MinecraftWorld implements World {
     const stock = bot && mealSnapshot(bot, this.bridge?.invSynced === true);
     const pending = stock ? !!this.executor?.hasPendingEat?.() : false;
     return { at, gates,
+      ...(bot && this.commandBlock(bot, running) ? {commandBusy:true as const} : {}),
       ...(this.actionWindow?.recentFootingMiss(this.actionScope(),at) ? {checkFooting:true as const} : {}),
       ...(stock?.item && !pending ? {routineItem: stock.item} : {}),
       ...(stock && !stock.candidates && !pending && stock.food > 6 && stock.food <= 16
@@ -5283,14 +5295,7 @@ export class MinecraftWorld implements World {
           meta:{...result.meta, readRoute:read},
         }));
       },
-      busy: bot => {
-        const running = this.executor?.status().running;
-        if (running) return '任务 #' + running.id + ' 仍在执行，等终态，勿轮询';
-        if (this.bodyInhibitReason || this.combat?.active || this.reflexes?.envActive) return '身体由安全动作占用，先避险';
-        if (bot.currentWindow) return '窗口 #' + bot.currentWindow.id + ' 尚未关闭，用 mc_command {action:"window"} 读取，操作完再关窗';
-        if (bot.isSleeping || bot.usingHeldItem) return '正在休息或使用物品，等动作结束';
-        return false;
-      },
+      busy: bot => this.commandBlock(bot, this.executor?.status().running),
     });
     const handlers: Record<string, ToolDef['handler']> = {
       [commands.name]: async (args, ctx) => {
@@ -8067,6 +8072,15 @@ export class MinecraftWorld implements World {
 
   private parseGoalRequest(args: Record<string, unknown>, table: GoalTable) {
     const op = parseGoal(args, table);
+    // Keep capacity authoritative, including malformed adds. A valid proposal
+    // can still point to its existing slot without running any goal mutation.
+    if ('error' in op && op.code === 'GOAL_BOARD_FULL') {
+      const proposed = parseGoal(args);
+      if (!('error' in proposed) && proposed.kind === 'add') {
+        const issue = this.goalConflict({ ...proposed, kind: proposed.trackingKind }, table.list);
+        if (issue) return {...op, error: issue + ' ' + op.error};
+      }
+    }
     if ('error' in op && Object.keys(args).length === 1 && args.block && typeof args.block === 'object') {
       const { slot } = args.block as Record<string, unknown>;
       const goal = table.list.find(g => g.slot === slot);
@@ -10619,8 +10633,9 @@ export class MinecraftWorld implements World {
     // numeric destination, only if it parses and no fields would be discarded.
     if (name === 'mc_do' && args.skill === 'goto' && Array.isArray(args.at)
         && [2,3].includes(args.at.length) && args.at.every(Number.isSafeInteger)
-        && Object.keys(args).every(k => k === 'skill' || k === 'at')) {
-      const example={steps:[{skill:'goto',at:[...args.at]}]};
+        && (args.queue === undefined || args.queue === mode.mode)
+        && Object.keys(args).every(k => k === 'skill' || k === 'at' || k === 'queue')) {
+      const example={...(args.queue ? {queue:mode.mode} : {}),steps:[{skill:'goto',at:[...args.at]}]};
       if (!('error' in parse(example.steps))) {
         const hint='skill 和 at 必须放在 steps 数组里。整单未提交，仍需移动时用 '+JSON.stringify(example);
         return invalidArguments('arguments.steps', hint, {

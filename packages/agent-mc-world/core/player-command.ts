@@ -12,7 +12,7 @@ const commandSenders = new WeakMap<Bot, { rules: ServerSafetyRules; sender: { ch
 export const PLAYER_COMMAND_TOOL = {
   name: 'mc_command',
   tags: ['act'],
-  description: 'Use the authenticated Minecraft player command line. suggest reads current server completions, window reads the open menu, run sends one configured player command. Use mc_query for catalogued reads even during work. Exact matches use its receipt, never a second send. Read mc_knowledge source:server for this profile’s commands. Transmission does not prove the effect.',
+  description: 'Use mc_query for registered reads even during work. run sends one configured player command. Changes need an idle body and closed window. suggest reads completions, window reads the open menu. Exact matches use its receipt, never a second send. Read mc_knowledge source:server for this profile’s commands. Transmission does not prove the effect.',
   parameters: {
     type: 'object', additionalProperties: false, required: ['action'],
     properties: {

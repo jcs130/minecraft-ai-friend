@@ -76,10 +76,15 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
       handler: async (args,ctx) => {
         // The optional exploration decorator owns this syntax. Never suggest
         // this option on hosts where only native steps are available.
-        if (Object.keys(args).length===1 && Array.isArray(args.steps) && args.steps.length===1) {
+        if (Array.isArray(args.steps) && args.steps.length === 1 && !Object.hasOwn(args, 'explore')) {
           const step=args.steps[0];
           if(step && typeof step==='object' && !Array.isArray(step)
             && (step.skill==='explore' || (step.skill==='goto' && !Object.hasOwn(step,'at') && Object.hasOwn(step,'direction')))) {
+            if (Object.keys(args).some(key => key !== 'steps')) {
+              // Replacing a queued step with a chooser request could silently lose
+              // the caller's priority, preconditions or mode. No runnable substitute.
+              return invalidExplore('探路只收顶层 explore，不能与 steps、queue 同传。保留排队意图时请用真实坐标的 goto。整单未执行。','/steps/0/skill');
+            }
             const {skill:_,...v}=step;
             const value=Object.keys(v).length===1 && Object.hasOwn(v,'explore') ? v.explore : v;
             return invalidExplore('探路是顶层 explore，不能写成 steps 中的技能。goto 只收坐标。本次未执行。','/steps/0/skill',value);

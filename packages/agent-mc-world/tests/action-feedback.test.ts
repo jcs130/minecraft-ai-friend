@@ -365,3 +365,60 @@ it('accepts only fixed, explicitly enabled read aliases and keeps unknown comple
   expect(index).not.toHaveBeenCalled();
   expect(bot.chat).not.toHaveBeenCalled();
 });
+
+it('mirrors the actual command guard and a pending meal without queuing or delaying a read', () => {
+  const r=rig(), world=r.world as any, at=Date.now();
+  const queued={observedAt:at,running:null,hold:null,waiting:[{id:2,skill:'eat'}]};
+  const snapshot=world.actionReadiness(at,{id:7});
+  expect(snapshot.commandBusy).toBe(true);
+  const note=actionStateText(queued,snapshot,at)!;
+  expect(note).toContain('进食已受理');
+  expect(note).toContain('mc_command 改动等空闲，查询用 mc_query');
+  expect(note.split('\n').length).toBeLessThanOrEqual(3);
+  expect(note.length).toBeLessThanOrEqual(148);
+  expect(actionStateText(queued,snapshot,at, 'mymc')).toContain('mymc_query');
+  expect(actionStateText(queued,snapshot,at+10_000)).toBeNull();
+  expect(world.actionReadiness(at,null).commandBusy).toBeUndefined();
+  expect(world.commandBlock({currentWindow:{id:9}},null)).toContain('窗口');
+  expect(world.commandBlock({isSleeping:true},null)).toContain('休息');
+  expect(world.commandBlock({usingHeldItem:true},null)).toContain('使用物品');
+  expect(world.commandBlock({},null)).toBe(false);
+  expect(r.exec.status().running).toBeNull();
+});
+
+it('does not convert a travel cue or a held queue into a command lock', () => {
+  const at=100;
+  const active={at,gates:[{tool:'cast:sample',until:12_000}],routineItem:'bread'};
+  const line=actionStateText({observedAt:at,hold:null,running:null,waiting:[{id:55,skill:'eat'}]},active,at)!;
+  expect(line).toContain('进食已受理');
+  expect(line).not.toMatch(/bread|改动等空闲/);
+  expect(line.split('\n').length).toBeLessThanOrEqual(3);
+});
+
+it('flags board capacity only for the current snapshot and never hides the revise tool', () => {
+  const ready = {at:100, gates:[], goalBoardFull:true as const};
+  expect(actionStateText(undefined,ready,100)).toContain('目标已满');
+  expect(actionStateText(undefined,ready,10100)).toBeNull();
+  expect(actionStateText(undefined,{...ready,goalBoardFull:undefined},100)).not.toContain('目标已满');
+});
+
+it('keeps the chosen queue outside a suggested single step and never dispatches the malformed request',async()=>{
+  const {call,exec}=rig();
+  const submit=vi.spyOn(exec,'submitDetailed');
+  const at=[20,-15];
+  const queued=await call('mc_do',{skill:'goto',at,queue:'afterCheckpoint'});
+  expect(queued.failed).toBe(true);
+  expect(queued.text).toContain(JSON.stringify({queue:'afterCheckpoint',steps:[{skill:'goto',at}]}));
+  expect((await call('mc_do',{skill:'goto',at,queue:'typo'})).text).not.toContain('仍需移动');
+  expect((await call('mc_do',{skill:'goto',at,queue:'now',unknown:true})).text).not.toContain('仍需移动');
+  expect(submit).not.toHaveBeenCalled();
+});
+it('rejects an ambiguous notebook write without assuming remember or guessing the source',async()=>{
+  const {call}=rig();
+  const reply=await call('mc_memory',{kind:'note',summary:'test',content:'test',source:{kind:'agent_note'}});
+  expect(reply.failed).toBe(true);
+  expect(reply.text).toContain('Missing action');
+  expect(reply.text).toContain('action:"remember"');
+  expect(reply.text).toContain('action:"revise"');
+  expect((await call('mc_memory',{})).failed).not.toBe(true);
+});
