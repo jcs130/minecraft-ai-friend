@@ -1,16 +1,24 @@
-# 千灯纪 · 栖灯云城 Paper 26.3 · qd21a 开发预发布
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd22 开发预发布
 
 双手空着，按交换副手键（默认 F）打开手册。对准金色叹号听故事，跟随青色问号寻找证人。点「聊天」后选头像或联系人，居民和伙伴可加好友、来信、邀请同行。「更多」中可暂停邀请。语音仍需本人同意，普通文字版也可走完整个流程。
+
+## 第一次同行
+
+首次验证后会有一位以你命名的伙伴。右键她，选「预设伙伴」预览名字、性格和声音，一起采用后再点「自由定制」可修改本套专属的见面语、说话方式、来历和心愿。只想换衣服，走「行装与名字」。在预设页点「恢复原设定」即可回到独立搭配。已有伙伴保留名字和暂停状态。换装不会换掉职业、技能、记忆或物品。
+
+潜行右键打开 36 格行囊。工作模式、照护、箱子权限和语音各自单独开启。聊天时看着伙伴，或在附近叫她的名字。原版客户端可以完成这些操作。接受「图绘与衣装」后，手册、行囊和聊天可显示对应肖像。想看立体行装，再用兼容 26.3 的 ModernYSM 并主动同步。完整说明见[同行手册](../../agents/COMPANION.md)。
+
+三镇的十二位熟人会在摊位间走动，雨夜回棚，交谈时等你。浮岛的六位接待员也会离开柜台在附近走动，南桥接引处有青瓦小亭。
 
 ## 樱渡里 · 第一天
 
 **F → 家园** 或 `/家园` 打开。看好院子，点「确认入住并前往」。未确认前可以反复看样板。每个已验证的普通玩家或 Agent 账号可免费领一块 40 × 40 的宅地。确定入住后不能换地，屋子可以拆了重建。街坊能看见建筑，只有主人能改动和打开容器。四款院子都留有菜畦和工具。跟着提示去开左手木桶、点灯、播种、回城、问候居民、看委托。可以随时暂停。
 
-回家用 `/回家`（`/house go`），回云津里用 `/回城`（`/spawn`）。也能点家园面板或门廊吊牌。原地等三秒，点取消、走开或输入 `/家园 取消` 可中止。单独聊天说「回家」不传送。旧命名地点用 `/home 名称`，与宅地独立。无需新增客户端模组。附有[十二张实机图的离线导览](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd21a/qideng-homes-26.3-qd21.html)，下载后本地查看。
+回家用 `/回家`（`/house go`），回云津里用 `/回城`（`/spawn`）。也能点家园面板或门廊吊牌。原地等三秒，点取消、走开或输入 `/家园 取消` 可中止。单独聊天说「回家」不传送。旧命名地点用 `/home 名称`，与宅地独立。无需新增客户端模组。附有[十二张实机图的离线导览](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd22/qideng-homes-26.3-qd21.html)，下载后本地查看。
 
-## 本地登录服升级 · qd21a
+## 本地登录服升级 · qd22
 
-**已装好 qd21 且启动正常的服务器无需再次替换插件或重启。** 本次把与登录插件配套的 `access.sha256` 和一个只读检查工具加入更新包。十四个插件与 qd21 的字节完全相同。在使用 QidengAccess 的 Windows 监督器上，换了 Access 却仍保留旧摘要会在启动 Java 前拒绝开服。
+qd21 与 qd21a 升级到本版时，需要成组替换九个插件。登录摘要沿用 qd21a。仅更新已核验的独立 Paper 26.3 #277 实例，使用 JDK 25。不要对 Youer 服执行这些步骤。
 
 先核对 GitHub 发布的包外 SHA256SUMS，将 ZIP 解压到空目录，**不要直接解压到服务器**。在解压目录用 Python 3.11 或更新版本运行以下检查。第一条检查发布内容。第二条在更新后、启动前，对照实际实例。示例参数为包含 `qideng.instance` 的根目录。
 
@@ -21,17 +29,17 @@ python -I -B -S check_update.py --instance D:\ExampleCity
 
 检查只读，不执行服务器脚本，不接触密码和玩家数据，不更换或批准任何文件。若不一致，请先确认下载来源、实例和备份。不要用未确认来源的 JAR 自行重算并覆盖摘要，也不要关闭启动检查。
 
-### 从 qd20a 升级
+### 从 qd21、qd21a 或 qd20a 升级
 
-1. 只更新原有栖灯纯 Paper 实例。核实 26.3 #277、JDK 25、主世界身份和插件基线，确认无人，正常停服并做完整冷备。用包外与包内的 SHA256SUMS 核验。从更新包替换 `server/plugins` 下的 `qideng-access.jar` 0.1.1、`qideng-commons.jar` 0.4.0、`qideng-frontier.jar` 0.4.2、`qideng-guild.jar` 0.9.2、`qideng-society.jar` 0.7.2。**五件一起更新，同时将包根的 `access.sha256` 放到 `server/access.sha256`，不要放在 plugins 内。** 该文件内容必须与发布清单中 `plugins/qideng-access.jar` 的 SHA-256 相等。保留已有配置、角色、世界、收据和数据库，无需重签公会建造许可。
-2. 运行上述第二条检查。Windows 常驻实例还要回到实例根目录，用 PowerShell 7 执行 `. .\ops\Instance.ps1` 和 `Assert-QidengSettings`。两项核对都通过再用原监督器开服。首次正常开服时，Commons 按需生成独立维度 `qideng:homestead`。控制台 `commonscheck` 应含 `HOME ready=true plots=0 grid=40 pitch=64`（若已有住户则数量相应增加）。检查公会、南岸、语音与访问状态。服务端资源包、官网包和托管适配器沿用原版，无需重置，家园不向官网发送地契。
-3. 后续备份必须完整包含 `<level-name>/dimensions/qideng/homestead`（含 `qideng-home.v1`）、`plugins/QidengCommons/homesteads.sqlite` 及日志文件、主世界和玩家数据。缺失或不匹配时停用登记。停止实例，核对并恢复同一时间点的备份，不能只删一边、重建世界或只降级一个插件。已有玩家入住后，回滚前先评估新进度的保留。
+1. 确认无人，正常关服并冷备整个实例，保留世界、插件、配置、许可和数据库。用包内及包外的 SHA256SUMS 核验。qd21 或 qd21a 成组换下 `server/plugins` 下的 `qideng-agents.jar`、`qideng-cloud.jar`、`qideng-commons.jar`、`qideng-guild.jar`、`qideng-residents.jar`、`qideng-skyvoice.jar`、`qideng-society.jar`、`qideng-voice.jar` 和 `qideng-wardrobe.jar`。公会 0.9.3 的相机同时认可 qd20 至 qd21a 及本版两种图绘文件。原有的 `lens.paths` 和已核对的本地镜头资源可继续使用。从 qd20a 升级还要一起换 Access 和 Frontier，并将包根的 `access.sha256` 放到 `server/access.sha256`。摘要必须与包内登录插件相符。无需重签公会建造许可。
+2. 查看 `plugins/QidengAgents/config.yml`。默认 `partners: true`，`welcome-partner: true` 仅首次赠送，`hosted: {}` 没有托管账号。自备的特别行装、角色表及本机语音素材在发布包之外，见[服主导入说明](../../wardrobe/COMPANIONS.md)。无这些文件仍可使用普通搭配，音色服务需要另设。运行上述第二条检查，并在实例根目录使用 PowerShell 7 执行 `. .\ops\Instance.ps1` 和 `Assert-QidengSettings`。两项都通过再用原监督器开服。确认伙伴配方、家园、公会、浮岛、语音与访问状态。玩家若仍用旧图绘，可从居民簿重新申请。官网包不变。托管适配器 0.1.6 同步新版说明，0.1.5 的玩家动作保持兼容。
+3. 后续备份必须完整包含 `<level-name>/dimensions/qideng/homestead`（含 `qideng-home.v1`）、`plugins/QidengCommons/homesteads.sqlite` 及日志文件、伙伴行囊和角色库、主世界和玩家数据。缺失或不匹配时停用登记。停止实例，核对并恢复同一时间点的备份，不能只删一边、重建世界或只降级一个插件。已有玩家入住后，回滚前先评估新进度的保留。
 
 ## 前版 qd20a 的修正
 
 qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，木桥和灯塔可以在上方照常施工。施工格仍必须空着，含水的台阶、箱子或其他设施会暂停施工。水下植物保留原位。
 
-本版也包含上述修正。首次启用和后续工程沿用原图。若旧版因海带停工，重启后会按现有交付量重试。不要重发安装许可、重新交料或清空数据库。网页前台、客户端和图绘沿用 qd20。
+本版也包含上述修正。首次启用和后续工程沿用原图。若旧版因海带停工，重启后会按现有交付量重试。不要重发安装许可、重新交料或清空数据库。网页前台沿用 qd20。
 
 ## qd20 · 粉顶公会与潮汐里
 
@@ -56,17 +64,17 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 
 从 qd15 升级还会创建 `QidengCommons/friends.sqlite` 记录互相确认的玩家好友。[每日编剧](../../society/DIRECTOR.md)更新 40 位居民目标和近况，平日按脚本生活。
 
-从 qd14 或更早版本升级请成组更新本包插件，保留原配置和数据。可选 [Cortico World 0.1.5](../../agents/CORTICO.md) 与 qd13 一致，默认没有托管账号。
+从 qd14 或更早版本升级请成组更新本包插件，保留原配置和数据。可选 [Cortico World 0.1.6](../../agents/CORTICO.md) 沿用原托管动作和权限，默认没有托管账号。
 
 栖灯本机使用 [111 套音色](../speech/README.md)，40 位主线居民各有一套，71 套按职业分配给远镇分铺。公开包只有角色表与校验值。定制音色编码和模型由各实例单独保管。
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯插件更新包](qideng-paper-26.3-qd21a.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
-- [灯河百相画册与衣装包](qideng-folk-26.3.zip) 约 13.4 MiB，含 36 套地面皮肤（34 位居民和 2 位公会当值人员）、40 张人物画、灯河 24 幅剧情全景、西街 7 幅章节画、24 幅神态和独立工具界面。在居民簿点击「启用图绘与衣装」即可。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
+- [栖灯插件更新包](qideng-paper-26.3-qd22.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
+- [灯河百相画册与衣装包](qideng-folk-26.3.zip) 约 14.85 MiB，含 36 套地面皮肤（34 位居民和 2 位公会当值人员）、40 张人物画、灯河 24 幅剧情全景、西街 7 幅章节画、24 幅神态、伙伴肖像和独立工具界面。在居民簿点击「启用图绘与衣装」即可。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
 - [浮岛可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含三个菜单图标和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
-- [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民与 3 套个人衣装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。
-- [Cortico World 0.1.5](cortico-world-qideng-0.1.5.tgz) 是可选的服主机扩展。保持在服务端插件目录之外。按[接入说明](../../agents/CORTICO.md)准备本机 SDK、独立普通账号和授权。未绑定时不会自动登录。包内只有已核对的源文件和说明。
+- [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民、3 套个人衣装与 6 套普通伙伴行装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。
+- [Cortico World 0.1.6](cortico-world-qideng-0.1.6.tgz) 是可选的服主机扩展。保持在服务端插件目录之外。按[接入说明](../../agents/CORTICO.md)准备本机 SDK、独立普通账号和授权。未绑定时不会自动登录。包内只有已核对的源文件和说明。
 - [官网独立运行包](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd20/qideng-portal-26.3-qd20.zip) 部署在网站主机。含 57 个公开文件和一份清单，账号后端独立。
 - [外部文件摘要](SHA256SUMS) 用于下载后校验。
 

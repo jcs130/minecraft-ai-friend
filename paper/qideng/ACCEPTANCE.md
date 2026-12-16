@@ -2,6 +2,35 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd22 · 个人伙伴与街市
+
+先读[复验记录与已知限制](reports/QD22.md)、[玩家手册](agents/COMPANION.md)与[更新说明](cloud/release/README.md)。从同一个提交的独立检出开始。下列命令均在 `paper/qideng` 运行，使用本机 JDK 25、Python 3.11+、PowerShell 7.2+，独立缓存目录不指向服务器。只有测试机操作者已同意 Minecraft EULA 时才运行带 `--accept-eula` 的命令。
+
+```powershell
+python -B verify.py --quest
+python -B cloud/release/rebuild.py --cache .lab
+python -B cloud/release/update_cases.py --cache .lab
+python -B wardrobe/it/profile_pins.py
+python -B -m unittest discover -s agents/tests
+python -B residents/it/market_walk.py --cache .lab --accept-eula
+python -B residents/it/sky_walk.py --cache .lab --accept-eula
+python -B society/it/island.py --cache .lab --accept-eula
+python -B society/it/village.py --cache .lab --accept-eula
+foreach ($case in 'identity','appearance_partner','satchel','companion_garden','ward','consult','outing') {
+    python -B "agents/it/$case.py" --cache .lab --accept-eula
+    if ($LASTEXITCODE) { throw $case }
+}
+python -B agents/it/frontier_trade.py --drift --cache .lab --accept-eula
+```
+
+1. 重新编译的 14 个插件须逐字节相同。从 qd21a 变化九件，登录插件与摘要相同。禁止将世界、账号、模型原包、语音、私人画册或服务端运行目录提交。
+2. 按[行装步骤](wardrobe/COMPANIONS.md)生成四位原创角色。运行 `studio.py` 后以相同参数运行 `agents/it/model_identity.py`。双账号分离保存，重启找回名字、职业、行囊和愿望。未安装特别素材时应仍有六套普通行装。使用自己的两个测试账号，覆盖拒绝资源包、语音关闭、重连和换装。
+3. 在百相资源包与普通客户端上核对预设名、声音和实际外观。同名替换文件必须拒绝配表。选「整套采用」再换回原设定，不得消耗背包或改变技能。再测试保护区、换箱、撤销、暂停和断线。只在本机已配置离线语音时跑[语音复验](agents/COMPANION.md)。
+4. 公会完整升级需按 qd20 准备无账户的回环地图和授权陈列。将 `QIDENG_TEST_LENS` 指向两行配置，第一行为本机 26.3 客户端文件，第二行为已核验的 [qd21a 图绘包](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd21a/qideng-folk-26.3.zip)，均使用绝对路径。设 `QIDENG_TEST_COMPAT=1`、`QIDENG_TEST_TIDELINE=1`、`QIDENG_TEST_VIA` 后运行 `python -B agents/it/upgrade.py --wardrobe --cache .lab --accept-eula`。只在一次性实例中装入旧版。两次重启前分别保留旧图绘和切换新版。原伙伴的暂停与名字、地契及五份凭据都要不变。新账号只有一位伙伴。单独跑 Mineflayer 时关闭 `QIDENG_TEST_COMPAT`，让 `--via` 装一次协议桥。
+5. 用 `cloud/release/cortico-world-qideng-0.1.6.tgz` 验证普通和 `--social` 两条路径，见 [Cortico](agents/CORTICO.md)。验收只用临时普通账号，默认 `hosted: {}`。实机手柄验收需要能切焦点、确认、取消与在试衣超时后恢复。移动、治疗、物品与箱子授权要分别检查。
+
+以下为历次验收记录。旧版命令、摘要和版本号用于对应历史提交。
+
 ## qd21a · Windows 常驻启动前检查
 
 qd21a 与 qd21 使用同一组十四个插件。先读[更新步骤](cloud/release/README.md)和[实测](reports/QD21A.md)。从开发树在 Windows PowerShell 7.2+、Python 3.11+ 和现有 JDK 25、缓存上执行。只使用自行创建的临时实例，校验配对，不拉起正式服或测试服。

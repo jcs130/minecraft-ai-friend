@@ -1,5 +1,9 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
+**[同行伙伴 · qd22](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd22)**　[预设与自由定制](agents/COMPANION.md) · [实机记录](reports/QD22.md) · [独立验收](ACCEPTANCE.md) · [九件更新](cloud/release/README.md)
+
+首次通过验证可获一位个人伙伴。右键看手册，潜行右键看行囊。试衣间里可单独换外观，也能点「整套采用」同步称呼、性格与配音。四款原创模型支持离线重建。三镇的十二位居民会绕过障碍，浮岛六位角色在工位附近走动。原版 Java 26.3 可玩，图绘包、语音、立体行装与手柄分别选用。
+
 **[樱渡里 · qd21a](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd21a)**　[离线看房手册](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd21a/qideng-homes-26.3-qd21.html) · [家园与七步入门](commons/README.md) · [Agent 接入](guild/mineflayer/HOME.md) · [实测记录](reports/QD21.md) · [独立验收](ACCEPTANCE.md)。空手按 F 打开手册，或用 `/家园`。先看样板再入住。`/回家` 到自己的门廊，`/回城` 到云津里。`/home 名称` 继续由原来的命名传送点处理。
 
 本地登录服升级需同时更新 `server/access.sha256`。qd21a 附带配套摘要和只读检查，插件与 qd21 相同。[升级步骤](cloud/release/README.md) · [常驻启动与线上复核](reports/QD21A.md)。

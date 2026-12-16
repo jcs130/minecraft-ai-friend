@@ -14,7 +14,8 @@ import static city.qideng.guild.Lens.*;
  * server's own optional resident pack in place. Never downloads, copies or serves assets. */
 final class LensKit implements AutoCloseable {
     private static final String GAME="4508d006323f24fa02876310c192d739af56516eb259000ac50f0909a68c9a2d";
-    static final String FOLK="c2efd231d1cb64e13287b421d0bd38c0fea89efbdd32b9a32cadf472033692ea";
+    private static final String FOLK="e8689f22ab5fb96e05028a5918f264809cd7e32a3a24251c1d41921d082cca03";
+    private static final String FOLK_QD20="c2efd231d1cb64e13287b421d0bd38c0fea89efbdd32b9a32cadf472033692ea";
     private final ZipFile game,folk;
     private final Map<String,Image> images=new HashMap<>();
     private final Map<String,JsonObject> data=new HashMap<>();
@@ -22,14 +23,14 @@ final class LensKit implements AutoCloseable {
     private final Map<String,Image> skins=new HashMap<>();
     private static final String[] PEOPLE={"alex","ari","efe","kai","makena","noor","steve","sunny","zuri"};
     private static final V ZERO=new V(0,0,0);
-    private static ZipFile trusted(String path,String digest) throws IOException {
+    private static ZipFile trusted(String path,String... editions) throws IOException {
         Path p=Path.of(path);
         if(!p.isAbsolute() || !Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS) || Files.size(p)>(100L<<20))
             throw new IOException("lens input unavailable");
         try {
             var sha=MessageDigest.getInstance("SHA-256");
             try(var in=new DigestInputStream(Files.newInputStream(p),sha)) { in.transferTo(OutputStream.nullOutputStream()); }
-            if(!HexFormat.of().formatHex(sha.digest()).equals(digest)) throw new IOException("incorrect lens edition");
+            if(!Set.of(editions).contains(HexFormat.of().formatHex(sha.digest()))) throw new IOException("incorrect lens edition");
         } catch(NoSuchAlgorithmException ex) { throw new AssertionError(ex); }
         return new ZipFile(p.toFile());
     }
@@ -43,7 +44,7 @@ final class LensKit implements AutoCloseable {
         var paths=Files.readAllLines(config,StandardCharsets.UTF_8);
         if(paths.size()!=2) throw new IOException("lens inputs");
         game=trusted(paths.getFirst(),GAME);
-        try { folk=trusted(paths.getLast(),FOLK); }
+        try { folk=trusted(paths.getLast(),FOLK,FOLK_QD20); }
         catch(IOException|RuntimeException ex) { game.close();throw ex; }
     }
     boolean detailed() { return game!=null; }

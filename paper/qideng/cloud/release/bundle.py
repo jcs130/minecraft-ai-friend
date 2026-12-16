@@ -9,9 +9,9 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd21a.zip"
+NAME="qideng-paper-26.3-qd22.zip"
 GUIDE="qideng-lookbook-26.3.zip"
-WORLD="cortico-world-qideng-0.1.5.tgz"
+WORLD="cortico-world-qideng-0.1.6.tgz"
 
 
 def manifest(files):
@@ -25,9 +25,22 @@ def verify_plugin(module,contents):
     source=(ROOT/module/"src/main/resources/plugin.yml").read_bytes().replace(b"\r\n",b"\n")
     if b"name: Qideng" not in source or contents.read("plugin.yml").replace(b"\r\n",b"\n")!=source:
         raise ValueError(f"stale plugin descriptor: {module}")
+    required={
+        "agents":("PartnerCard","CompanionDuty","ModelRoles","CompanionStyles","SatchelLedger","Counsel"),
+        "cloud":("SkyWalks","SouthDesk"),
+        "residents":("MarketRoute",),
+        "skyvoice":("PartnerStudio",),
+        "wardrobe":("Wardrobe",),
+    }
+    root="org/qiandengji/hudpilot" if module=="cloud" else "city/qideng/"+module
+    names=contents.namelist()
+    if len(set(names))!=len(names) or any(f"{root}/{k}.class" not in names for k in required.get(module,())):
+        raise ValueError(f"incomplete or duplicate qd22 classes in {module}")
+    if any(n.endswith((".ysm",".qdc",".wav",".sqlite")) or "model-roles.tsv" in n or "companions/" in n for n in names):
+        raise ValueError(f"owner-only files in {module}")
     if module=="commons":
         names=contents.namelist()
-        required={"Commons","Homesteads","HomeGuide","GardenWorld","GardenGuard","Titles","Parcel","FirstDay","GardenPages","Courtyard"}
+        required={"Commons","ChatDesk","Correspondents","Homesteads","HomeGuide","GardenWorld","GardenGuard","Titles","Parcel","FirstDay","GardenPages","Courtyard"}
         if len(set(names))!=len(names) or not all(f"city/qideng/commons/{k}.class" in names for k in required) or any(
                 not re.fullmatch(r"city/qideng/(commons|session|ui)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-{"plugin.yml"}):
             raise ValueError("incomplete or unexpected Commons class or resource")
@@ -49,6 +62,11 @@ def verify_guild(contents):
               "Lens","LensKit","Darkroom","Studio","AlbumStore","Quay","Tide","Catalogue","CityLink","PublicSquare"}
     if not all(f"city/qideng/guild/{name}.class" in names for name in required):
         raise ValueError("incomplete guild plugin")
+    # The camera opens the operator's pack on boot. A stale pin breaks all of Guild.
+    lens=contents.read("city/qideng/guild/LensKit.class")
+    folk=sha256((HERE/"qideng-folk-26.3.zip").read_bytes()).hexdigest().encode("ascii")
+    if folk not in lens or b"c2efd231d1cb64e13287b421d0bd38c0fea89efbdd32b9a32cadf472033692ea" not in lens:
+        raise ValueError("camera must accept the verified previous and current resident art archives")
     if any("RosterLab" in name for name in names):
         raise ValueError("test-only spawn probe in guild plugin")
     for name in allowed:
@@ -74,7 +92,9 @@ def verify_wardrobe(contents):
     models={f"outfits/{key}.bin" for key in known}
     if len({contents.read(p) for p in models})!=49 or not all(2048<=contents.getinfo(p).file_size<=65536 for p in models):
         raise ValueError("invalid outfit set")
-    allowed=models|set(codecs)|{"outfits/roster.txt","META-INF/NOTICE.md","plugin.yml"}
+    ui={f"city/qideng/ui/{k}.class" for k in
+        ("Desk","Glaze","Glaze$Fragment","Painted","Painted$Tab","Traveller","Traveller$Row")}
+    allowed=models|set(codecs)|ui|{"outfits/roster.txt","META-INF/NOTICE.md","plugin.yml"}
     if len(set(names))!=len(names) or not allowed<=set(names) or any(
             not re.fullmatch(r"city/qideng/(session|wardrobe)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-allowed):
         raise ValueError("unexpected wardrobe resource")
