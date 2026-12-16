@@ -1,7 +1,7 @@
 """Two verified visitors, a private notebook and the same original letter under different civic outcomes."""
 import hashlib
 from zipfile import ZipFile
-from apprentice import start, session, stand, overnight
+from apprentice import start, session, stand, overnight, opening
 from bulletin import go
 from market import *
 
@@ -71,7 +71,7 @@ def main():
     if legacy:sys.argv.remove("--legacy")
     assert not finish or not legacy
     args=yard.base.options()
-    lab,_=prepare(args)
+    lab,_=opening(args)
     assert lab.home.resolve().parent==args.cache and lab.home.name.startswith("qd-")
     jar=lab.home/"plugins/qideng-guild.jar"
     current=jar.read_bytes()

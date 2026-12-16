@@ -59,6 +59,30 @@ final class LetterBook {
         b.key("全部旧信",q->index(q,0)).back().open("旧信夹  /  "+g.market.who(id));
     }
 
+    void partners(Player p,String id) {
+        var u=g.desk.data(p);
+        var b=g.desk.new Panel(p);
+        var circuit=u.circuits.getOrDefault(id,new Cooperation.Circuit());
+        b.badge(Material.MAP,g.market.who(id)+"的合办簿 · 第"+circuit.round+"册",
+            "已经一起办完 "+circuit.stamps.size()+" / "+g.arcs.joint.size()+" 家。每册里同一家只记一次。");
+        if(!Apprentices.master(u,id)) b.line("在这家店集齐两门手艺和一趟出行的印记，就能与别家合办。",GOLDEN);
+        else {
+            var a=u.active.get(id);
+            if(a!=null && a.joint!=null) b.key("接着办 · "+g.market.who(a.joint.guest()),q->g.arcs.show(q,id));
+            else if(!g.arcs.later(u,id)) b.key("看下一封",q->g.arcs.preview(q,id));
+            else b.line("明晨五点，街上会有新的委托。",TEAL);
+            if(!circuit.stamps.isEmpty()) {
+                b.line("按收回信的次序",GOLDEN);
+                var names=circuit.stamps.stream().map(g.market::who).toList();
+                for(int i=0;i<names.size();i+=5)
+                    b.line(String.join("　",names.subList(i,Math.min(i+5,names.size()))),i%2==0?IVORY:TEAL);
+                String recent=circuit.stamps.getLast();
+                b.key("上一家 · "+g.market.who(recent),q->g.reception.open(q,recent));
+            }
+        }
+        b.key("百工手艺札",q->g.arcs.handbook(q,0)).key("回到店家",q->g.reception.open(q,id)).back().open("合办簿");
+    }
+
     void remember(Player p,String actor) {
         var leaf=Replies.latest(g.desk.data(p),actor);
         if(leaf==null) { index(p,0);return; }

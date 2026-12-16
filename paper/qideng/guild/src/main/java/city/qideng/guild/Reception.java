@@ -22,7 +22,7 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 final class Reception implements GuildDoor, Listener {
     final Guild g;
     private static final Pattern BUSINESS=Pattern.compile(
-        ".*(?:归灯|那封信|接着说|委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事|顺路|捎货|捎个|托付|捎去|送到了|小票|续闻|昨天的事|昨天那事|昨天的货|街巷新事|昨天怎么样|学手艺|手艺札|教我一手|跟你学|旧信|上次的信|那件事后来|上封信|以前的信).*");
+        ".*(?:归灯|那封信|接着说|委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事|顺路|捎货|捎个|托付|捎去|送到了|小票|续闻|昨天的事|昨天那事|昨天的货|街巷新事|昨天怎么样|两家合办|合办簿|合办单|一起开工|学手艺|手艺札|教我一手|跟你学|旧信|上次的信|那件事后来|上封信|以前的信).*");
     static final Map<String,int[]> PLACES=Map.of("alia",new int[]{-44,75,-12},"qiyue",new int[]{-40,91,-68});
     private final Map<String,Villager> staff=new HashMap<>();
     private final Map<UUID,String> guides=new HashMap<>();
@@ -90,7 +90,11 @@ final class Reception implements GuildDoor, Listener {
                 g.lanterns.open(p);
                 return;
             }
-            if(title || words.matches(".*(学手艺|手艺札|教我一手|跟你学).*")) {
+            if(!staffer && words.contains("合办簿")) {
+                g.arcs.book.partners(p,id);
+                return;
+            }
+            if(title || words.matches(".*(学手艺|手艺札|教我一手|跟你学|两家合办|合办单|一起开工).*")) {
                 if(staffer) g.arcs.handbook(p,0);
                 else g.arcs.preview(p,id);
                 return;

@@ -238,6 +238,8 @@ final class Market implements Listener {
         b.line("牵头 "+who(project.lead())+"  ·  接应 "+who(project.second())+"   ·  "+
             "前哨关切 "+g.routes.find(c.pressure).shortName(),TEAL);
         b.line("本期交货 "+c.deliveries+"    售出 "+c.sales+"    远征 "+c.cleared+"    归档 "+c.journeys,MUTED);
+        if(!c.partners.isEmpty() || !c.pendingPartners.isEmpty())
+            b.line("两家合办 · 今日同业价 "+c.partners.size()+" 家   明日优先 "+c.pendingPartners.size()+" 家",TEAL);
         if(!c.handoffs.isEmpty() || !c.routes.isEmpty())
             b.line("捎货 · 今日惠及 "+c.routes.size()+" 家   明日优先 "+c.handoffs.size()+" 家",TEAL);
         if(!c.lamps.isEmpty()) b.line("归灯手记   低檐 "+c.lamps.getOrDefault("lantern",0)+

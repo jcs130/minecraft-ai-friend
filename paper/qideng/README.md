@@ -1,6 +1,8 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[西街与冒险者公会 · qd18b](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd18b)**　[离线手记、城议与年历](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd18b/qideng-guild-26.3-qd18b.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [实测与部署](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。
+**[冒险者公会与两家合办 · qd19](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd19)**　[离线手记、城议与年历](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd19/qideng-guild-26.3-qd19.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [本版实测](reports/QD19.md) · [主城与副本迁移](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。
+
+靠近店家问「今天有什么委托」。想知道后来怎样，叫名字问「上次的信后来呢」。40 家店有 80 条延续开篇选择的故事。上一封信签下时的工程办得怎样，也会改变新一封的去向。各店集齐三印，问「我们两家合办吗」，可以轮着拜访其他 39 家店。办成后，其他人也能在次日买到同业价的货。打开离线手记的「街巷百工」，可以先试选路，再决定要不要拆开落款。
 
 从云津广场向西，左手青幡读晨报，右手红幡进公会菜单。选「指向公会」，跟着光点到街口右转，上石阶就能看到青铜屋檐下的门灯。进门向阿莉娅问「那封信呢」，开启七章「七盏归灯」。手册里点「任务指引 → 冒险者公会」可以找路。早上到门外看晨报，看看全城昨天做的事引出了什么新线索。找某个居民买卖、帮人捎货、跟师傅学手艺，或和朋友一起去闯十五层试炼塔和十五处远征。西街与远征都在主世界。浮空岛保留独立维度。
 

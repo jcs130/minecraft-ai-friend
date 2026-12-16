@@ -116,9 +116,9 @@ def verify_west_street():
                        check=True)
         with guide.open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() ==
-                    "d722519229e682b344b1df5d6bf5770cb71c1cc897cdb2035954a1f51e860192",
-                    "West Street guide differs from the 54-shot handoff and four calendars")
-    print("OK: offline guild guide, 40 stores, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
+                    "f63dd71816c9f468132c05cfb419394dfdb8adcc9c5d60b960ad5e5d418a264b",
+                    "West Street guide differs from the 57-shot handoff, civic outcomes and four calendars")
+    print("OK: offline guild guide, 40 stores, 80 continuations, 40 collaborations, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
 
 
 def verify_bundle():
@@ -129,7 +129,7 @@ def verify_bundle():
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
             ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/QD13.md", ROOT / "reports/QD14.md", ROOT / "society/DIRECTOR.md",
             ROOT / "reports/ISLAND_SOCIETY.md", ROOT / "reports/QD15.md", ROOT / "reports/QD16.md", ROOT / "reports/QD17.md", ROOT / "society/FOLIO.md",
-            ROOT / "reports/QD18.md", ROOT / "guild/README.md", ROOT / "guild/REPORT.md",
+            ROOT / "reports/QD18.md", ROOT / "reports/QD19.md", ROOT / "guild/README.md", ROOT / "guild/REPORT.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

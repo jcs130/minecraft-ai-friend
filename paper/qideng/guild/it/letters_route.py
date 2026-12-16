@@ -5,16 +5,52 @@ import hashlib
 from zipfile import ZipFile
 
 
+def opening(args):
+    # The city ordinarily chooses a different first job on some calendar dates.
+    # Request only the initial project, in the new test directory before the server's first start.
+    lab,udp=prepare(args)
+    root=lab.home.resolve(strict=True)
+    folder=root/"plugins/QidengGuild"
+    if not re.fullmatch(r"qd-[a-z_0-9-]{8}",root.name) or root.parent!=args.cache.resolve() or folder.resolve()!=folder:
+        raise ValueError("fresh lab only")
+    target=folder/"guild.sqlite"
+    target.touch(exist_ok=False)
+    with sqlite3.connect(target) as db:
+        db.execute("create table guild_v1(actor text primary key,data text not null)")
+        db.execute("insert into guild_v1 values('town',?)",(json.dumps({"mandate":"lantern"}),))
+    db.close()
+    print("FIXTURE initial lantern mandate only",flush=True)
+    return lab,udp
+
+
 def step(lab,v,who,label,expected="往来书"):
-    if who[0]=="s":
-        tag=f"qd_worker_{who[1]}_{who[2]}"
-        yard.send(lab,f"execute at @e[tag={tag},limit=1] run tp QdCity ~ ~ ~","Teleported QdCity")
-    else:visit(lab,who)
+    def meet():
+        if who[0]=="s":
+            tag=f"qd_worker_{who[1]}_{who[2]}"
+            yard.send(lab,f"execute at @e[tag={tag},limit=1] run tp QdCity ~ ~ ~","Teleported QdCity")
+        else:visit(lab,who)
+    meet()
     data=(ROOT/"society/src/main/resources/people.yml").read_text("utf8")
     name=re.search(r'^  - "'+who+r"\|([^|]+)",data,re.M)[1]
+    before=saved(lab)[0]["active"]["r03"]
+    assert before["steps"][before["position"]]["target"]==who
     dialog=ask(v,name,"我回来了","往来书")
     press(v,dialog,label)
-    return v.page(expected)
+    result=v.page("")
+    if "这一步替你留着" in str(result):
+        assert "回到身边再看" in str(result["actions"])
+        assert saved(lab)[0]["active"]["r03"]==before
+        if label=="确认交给":assert "没有收取物品" in str(result)
+        meet()
+        press(v,result,"回到身边再看")
+        press(v,v.page(label),label)
+        result=v.page(expected)
+        print("PASS new confirmation for first letter",who,flush=True)
+    assert expected in str(result["title"]),str(result["title"])
+    current=saved(lab)[0]["active"].get("r03")
+    if before["position"]+1==len(before["steps"]):assert current is None
+    else:assert current["position"]==before["position"]+1,(who,current["position"],result["body"])
+    return result
 
 
 def episode(lab,p,v,*,walk_away=False):
@@ -100,7 +136,7 @@ def main():
     upgrade=next((key for key in priors if "--from-"+key in sys.argv),None)
     if upgrade:sys.argv.remove("--from-"+upgrade)
     args=yard.base.options()
-    lab,udp=prepare(args)
+    lab,udp=opening(args)
     assert lab.home.resolve().parent==args.cache and lab.home.name.startswith("qd-")
     folder=lab.home/"plugins/QidengGuild"
     jar=folder.parent/"qideng-guild.jar"
