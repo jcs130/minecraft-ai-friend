@@ -5,6 +5,7 @@ import { Vec3 } from 'vec3';
 import { describe, expect, it } from 'vitest';
 import { SCOUT_STEP_SCHEMA, SKILL_STEP_SCHEMA, parseScoutSteps, readSkillHelp } from '../core/skills.ts';
 import { SPATIAL_QUERY_SCHEMA, observeSpatial, parseSpatialObservation } from '../core/spatial-observation.ts';
+import { spatialArgumentDiagnostic } from '../core/spatial-query-schema.ts';
 import { MINECRAFT_TOOL_DECLS } from '../core/world-declarations.ts';
 import { compactToolSchema } from '../src/client/context-budget.ts';
 
@@ -89,4 +90,22 @@ describe('public collision ray contract', () => {
       expect(visibleText).toContain('timeoutMs 500-120000');
     }
   });
+});
+
+it('offers specific repairs without clamping or dispatching malformed observations', () => {
+  for (const [args,hint] of [
+    [{mode:'rays',rays:[[0,270,8]]},'与 -90° 同向'],
+    [{mode:'rays',rays:[[0,-270,8]]},'与 90° 同向'],
+    [{mode:'sites',sites:Array.from({length:8},(_,n)=>[n,64,0])},'给了 8 格'],
+    [{mode:'voxels',bounds:[-3,-1,-3,3,64,3]},'脚层为 0'],
+  ] as const) {
+    const input=JSON.parse(JSON.stringify(args));
+    const parsed=parseSpatialObservation(input);
+    if (!('error' in parsed)) throw Error('should be rejected');
+    const result=spatialArgumentDiagnostic(input,parsed.error);
+    expect(result.executed).toBe(false);
+    expect(result.errors[0].problem).toContain(hint);
+    expect(input).toEqual(args);
+    expect(parseSpatialObservation(result.minimal_legal_example)).not.toHaveProperty('error');
+  }
 });

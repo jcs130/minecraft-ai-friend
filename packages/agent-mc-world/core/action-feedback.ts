@@ -13,7 +13,7 @@ export type ActionFeedback = {
   throttled?: true;
   sameShapeCount?: number;
 };
-export type ActionGate = { tool: string; until?: number; busy?: true };
+export type ActionGate = { tool: string; until?: number; busy?: true; repeated?: true };
 export type ActionReadiness = {
   at: number;
   gates: ActionGate[];
@@ -142,6 +142,15 @@ export class ActionWindow {
   }
 }
 
+/** Optional projection for SDK clients. Never suppress reads, maintenance or
+ * validation. A stale sample cannot restrict a new world or agent. */
+export function unavailableNoteChoices(readiness: ActionReadiness | undefined, now = Date.now()) {
+  if (readiness && now >= readiness.at && now - readiness.at < 10_000 &&
+      readiness.gates.some(g => g.tool === 'memory:write' && g.busy && g.repeated))
+    return { property: 'action', values: ['remember','revise'] as const };
+  return undefined;
+}
+
 /** Model-facing state is regenerated per request from a live sample, never put in history. */
 export function actionStateText(
   sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined, now = Date.now(), prefix = 'mc',
@@ -200,6 +209,11 @@ export function actionStateText(
   if (q?.hold && held === 'held(自动战斗)') {
     hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
     return lines.join('\n');
+  }
+  if (gates.includes(prefix + '_memory:write(busy)')) {
+    hint('暂停写笔记，换轮不恢复。可读，先推进当前目标。');
+  } else if (!urgent && !gates.some(g => g.startsWith(prefix + '_cast:')) && gates.some(g => g.startsWith(prefix + '_chat('))) {
+    hint('公屏冷却，勿换频道补发。');
   }
   if (!meal?.pending && running?.skill !== 'eat' && !q?.waiting.some(w => w.skill === 'eat')) {
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);

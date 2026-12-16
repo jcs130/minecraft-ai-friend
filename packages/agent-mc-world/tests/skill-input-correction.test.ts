@@ -314,3 +314,8 @@ it('gives actionable same-turn recovery guidance on multi-step mc_do rejection w
     expect(result.text).toContain('重新调用 mc_do');
   } finally { r.close(); }
 });
+
+it('distinguishes a window snapshot from close and click without attempting any of them', () => {
+  const invalid = parseSteps([{skill:'window'}]);
+  expect(invalid).toMatchObject({error:expect.stringMatching(/mc_window.*menu_close.*menu_click/u)});
+});

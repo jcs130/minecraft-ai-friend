@@ -82,10 +82,16 @@ export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem:
       && args.bounds.length === 6 && args.bounds.every(Number.isSafeInteger)
     ? args.bounds.flatMap((n, i) => Math.abs(n) > offset ? [['xmin','ymin','zmin','xmax','ymax','zmax'][i] + '=' + n] : [])
     : [];
+  const turn = field === 'rays' && Array.isArray(args.rays)
+    ? args.rays.find(ray => Array.isArray(ray) && ray.length === 3 && Number.isSafeInteger(ray[1])
+      && Math.abs(ray[1]) > 180 && Math.abs(ray[1]) <= 360) : undefined;
   const hint = !valid ? 'mode 取 summary/voxels/rays/sites/camp/scene_graph，full 是 detail 的值。'
     : field === 'radius' && mode !== 'scene_graph' ? 'radius 仅限 mode:"scene_graph"，8..28 整数。'
+    : turn ? problem + '。仅水平方向可等价换算，yaw ' + turn[1] + '° 与 ' + (turn[1] - Math.sign(turn[1]) * 360) + '° 同向。未代改参数。'
+    : field === 'sites' && mode === 'sites' && Array.isArray(args.sites) && args.sites.length > SPATIAL_QUERY_LIMITS.sites
+      ? problem + '。本次给了 ' + args.sites.length + ' 格。仅选关键格，范围观察用 voxels 相对偏移。'
     : outside.length ? outside.join(',') + ' 超界。bounds 是脚下相对偏移，每项 -' + offset + '..' + offset
-      + '，含高度。远处地形可用 rays，已知绝对落脚格用 sites。本次未读取。'
+      + '，含高度。脚层为 0，向上一格为 1，例 [-2,-1,-2,2,2,2]。远处地形可用 rays，已知绝对落脚格用 sites。本次未读取。'
     : field === 'bounds' && args.cursor!==undefined ? '续页仅提交 mode:"voxels" 和原 cursor，不带 bounds。' : problem;
   return { status: 'invalid_arguments', reason: 'invalid_spatial_query', completed: 0, remaining: null,
     retryable: false, retry_after: null, next_safe_read: null,

@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Await terminal minecraft.task without polling. goto:at[x,z] for surface, [x,y,z] if feet Y known. look:at[x,y,z]. flight:at. Use only skill enum. eat:item; build:material + anchors:[[x,y,z]]/on or blueprint + at; take:item+count or at+all:true; stow:item+count; harvest:block; attack:target; chat:text. needs references earlier steps only. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
+      'queue is top-level only, never steps[i].queue. A task ID means acceptance. Await terminal minecraft.task without polling. goto:at[x,z] for surface, [x,y,z] if feet Y known. look:at[x,y,z], no yaw. eat:item; smelt:input+fuel; harvest:block; take:item+count or at+all:true; stow:item+count; build:material + anchors:[[x,y,z]]/on or blueprint + at; attack:target. menu_close, never window. needs references earlier steps only. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -238,7 +238,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). rays:[[pitch,yaw,range]] e.g. [[0,0,24]], relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute triples, max 4. voxels: bounds=[-2,-1,-2,2,2,2] as offsets from feet (all ±16 incl Y); dense pages start at min Y. Use next_safe_read for a page, not wider bounds. format is voxels only. detail:"full" (not mode) reads raw page arrays. For travel prefer summary or a small visible box. Pages are optional, not a checklist; use next_safe_read only for specific missing cells. modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: 'Immediate read. summary takes no filters. Only scene_graph accepts radius (8..28). rays:[[pitch,yaw,range]] e.g. [[0,0,24]], relative ±90°,±180°,0<range<=64. sites:[[x,y,z]] absolute blocks, max 4. voxels: bounds=[-2,-1,-2,2,2,2], six integer offsets from feet (-16..16, never absolute Y); dense pages start at min Y. Use next_safe_read for a page, not wider bounds. format is voxels only. detail:"full" (not mode) reads raw page arrays. For travel prefer summary or a small visible box. Pages are optional, not a checklist; use next_safe_read only for specific missing cells. modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
     parameters: IMMEDIATE_SPATIAL_SCHEMA,
   },
@@ -876,7 +876,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_bag',
     tags: ['read', 'snapshot'],
     description:
-      'Read inventory now, or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
+      'Read inventory now. at:[x,y,z] alone reads past chest records, never live counts. Or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
       + 'what is in your hand, and what armour you are wearing. Read-only and instant — '
       + 'it never moves you, never touches the world and never touches the work queue. '
       + 'Use detail:"camp" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock. '
@@ -893,7 +893,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       item: { type: 'string', description: 'Optional focused stock lookup by material ID, Chinese material name, or exact custom display name.' },
       detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp','equipment'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage gives a categorized warehouse overview or locates a specific item; book lists or reads carried books; equipment expands worn items and the offhand.' },
       category: { type: 'string', description: 'For detail:slots or detail:storage without item. Filter by weapon_gear(武器装备), tool(实用工具), consumable(消耗品), material(耗材建材), misc(杂物), or special(特殊珍贵). Slots also accept food(食物) for registry foods including risky items.' },
-      at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'For detail:storage. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
+      at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'Implies detail:storage when omitted. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
       query:{type:'string',maxLength:512,description:'For detail:storage. Find last opened chests by item names in a short question, independently of the carried bag.'},
       camp: {type:'string',maxLength:64,description:'Registered camp name for detail:camp.'},
       windowSlot: { type: 'integer', minimum: 9, maximum: 45, description: 'detail:book only. Use the player window slot from the book list (45 is offhand).' },

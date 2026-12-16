@@ -5,8 +5,8 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {afterEach,it,expect,vi} from 'vitest';
 import {open,rename} from 'node:fs/promises';
-import {OperationExperienceBook,operationScopeKey,operationObservation,operationInventory} from '../core/operation-experience.ts';
-import {GameMemoryBook} from '../core/game-memory.ts';
+import {ExperienceEvidenceError,OperationExperienceBook,operationScopeKey,operationObservation,operationInventory} from '../core/operation-experience.ts';
+import {GameMemoryBook,MemoryInputError} from '../core/game-memory.ts';
 import {GameMemoryService} from '../core/game-memory-service.ts';
 import {ClientOperationLearning} from '../src/client/operation-learning.ts';
 import {MinecraftAgentClient,MINECRAFT_CLIENT_DEFAULTS,nullLogger} from '../src/client/index.ts';
@@ -462,4 +462,19 @@ it('preserves only explicit numeric XZ goto coordinates and keeps Y=0 unambiguou
     {skill:'goto',at:[-5,6]},{skill:'goto',at:[-5,0,6]},{skill:'goto'},
     {skill:'dig'},{skill:'goto'},{skill:'goto',at:[-5,6]},
   ]);
+});
+
+it('rejects coercible review fields and keeps unsupported positive claims out of the notebook',async()=>{
+  const directory=dir(),book=new OperationExperienceBook(directory),memory=new GameMemoryBook(directory);
+  const row=book.begin(scope,'run','missing','mc_do',{skill:'flight'},null);
+  book.finish(scope,row.id,{text:'accepted',execution:accepted},null,4);
+  const input={ids:[row.id],summary:'test',lesson:'test',conditions:'test',counterexample:'test',verdict:'helpful'};
+  const base={operation:'reflect',input};
+  for (const args of [{...base,input:{...input,verdict:['helpful']}},{...base,input:{...input,ids:[[row.id]]}},
+    {operation:['reflect'],input},{operation:'__proto__',input},{operation:'list',input:{query:'unknown'}},
+    {operation:'get',input:{id:[row.id]}},{operation:'list',input:{detail:['full']}}]) {
+    await expect(book.query(args,ctx,memory)).rejects.toBeInstanceOf(MemoryInputError);
+  }
+  await expect(book.query(base,ctx,memory)).rejects.toBeInstanceOf(ExperienceEvidenceError);
+  expect(memory.execute({action:'search',kind:'lesson'},ctx).entries).toEqual([]);
 });
