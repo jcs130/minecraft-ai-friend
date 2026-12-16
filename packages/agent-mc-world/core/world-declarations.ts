@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      '{"steps":[{"skill":"menu_close"}]} even for one skill. Task ID = acceptance. Await terminal minecraft.task without polling. queue is top-level only, never steps[i].queue. goto:at[x,z] or [x,y,z] feet; look/swim:at[x,y,z]. eat/equip:item; take:item+count or at+all:true, no open; stow:item+count (no slot); build:material+anchors:[[x,y,z]] 或 on:[{at,face}] 或 blueprint+at. use:方块 at 或实体 target(type)+可选 entityId(int, never UUID)，点实体删 at; attack:target. server_travel:command+at[x,y,z]; anvil repair:item+with. smelt:input+fuel; harvest:block. No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
+      '{"steps":[{"skill":"menu_close"}]} Task ID = acceptance. Await terminal minecraft.task. queue 顶层，勿放 steps[i]，勿轮询。goto:at[x,z]或[x,y,z]脚位；goto_player:name；follow:name(在线玩家)；look/swim:at[x,y,z]；find:target。eat/equip:item；take:item+count 或 at+all:true；stow:item+count，勿填 slot；build:material+anchors:[[x,y,z]] 或 on:[{at,face}] 或 blueprint+at。use:方块 at 或实体 target，实体不写 at。attack:target。实体 target 用类型/玩家名字符串，entityId 用整数 never UUID。anvil combine/repair:item+with。server_travel:command+at[x,y,z]. observe:sites/voxels/rays，勿填 radius。smelt:input+fuel; harvest:block. No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -378,7 +378,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
       + 'the supplied predicate; it does not check its semantic relevance. Use judgment with actual '
       + 'evidence for understood information, conversation and server command results. '
-      + 'For observable position, inventory or entity conditions, use verify probes. A failed observation or a scan without a hit does not establish absence or safety. '
+      + 'For position, bag stock, equipment or entities, use verify. inventory excludes worn and offhand slots. equipment uses slot and item. A failed observation or a scan without a hit does not establish absence or safety. '
       + 'Judgment registration records the host claim; it is not independent world verification. '
       + 'Call with no fields to read them all back. Scoped to world, account and Agent. When dataDir is configured, '
       + 'intentions and historical judgments survive restarts; mechanical conditions are rechecked and no actions are replayed. '
@@ -894,7 +894,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp','equipment'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage gives a categorized warehouse overview or locates a specific item; book lists or reads carried books; equipment expands worn items and the offhand.' },
       category: { type: 'string', description: 'For detail:slots or detail:storage without item. Filter by weapon_gear(武器装备), tool(实用工具), consumable(消耗品), material(耗材建材), misc(杂物), or special(特殊珍贵). Slots also accept food(食物) for registry foods including risky items.' },
       at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'Implies detail:storage when omitted. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
-      query:{type:'string',maxLength:512,description:'For detail:storage. Find last opened chests by item names in a short question, independently of the carried bag.'},
+      query:{type:'string',maxLength:512,description:'detail:storage searches chest history. With detail:slots alone, a short item name (1–128) is an alias for item.'},
       camp: {type:'string',maxLength:64,description:'Registered camp name for detail:camp.'},
       windowSlot: { type: 'integer', minimum: 9, maximum: 45, description: 'detail:book only. Use the player window slot from the book list (45 is offhand).' },
       page: { type: 'integer', minimum: 1, description: 'detail:book with windowSlot only. One book page, first page is 1.' },

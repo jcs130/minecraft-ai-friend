@@ -1,6 +1,7 @@
 import { diffBlueprint } from './blueprint-plan.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
-import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
+import { GEAR_SLOT_INDEX } from './gear-slots.ts';
+import type { EquipmentSample, ObservedEffect } from '../src/contracts/observed-effect.ts';
 import type { PositionXYZ } from './blueprint.ts';
 
 const GOAL_PLAN_MAX_STEPS = 12;
@@ -8,6 +9,7 @@ const GOAL_PLAN_MAX_PROBES_PER_STEP = 8;
 const GOAL_PLAN_MAX_PROBES = 24;
 const GOAL_PLAN_MAX_REPORTED_ERRORS = 8;
 
+const gearSlots=GEAR_SLOT_INDEX.map(([slot])=>slot);
 const GOAL_PROBE_FIELDS: Record<string, readonly string[]> = {
   block: ['source', 'at', 'is'],
   inventory: ['source', 'item', 'count'],
@@ -16,6 +18,7 @@ const GOAL_PROBE_FIELDS: Record<string, readonly string[]> = {
   entity: ['source', 'type', 'region', 'dimension', 'count'],
   item: ['source', 'item', 'region', 'dimension', 'count'],
   status: ['source', 'field', 'equals'],
+  equipment: ['source', 'slot', 'item'],
 };
 
 type GoalCompare = { op: '=' | '>=' | '<='; n: number };
@@ -24,6 +27,7 @@ type Region = { min: PositionXYZ; max: PositionXYZ; dimension: string };
 type GoalProbe =
   | { source: 'block'; at: PositionXYZ; is: string }
   | { source: 'inventory'; item: string; count: GoalCompare }
+  | { source: 'equipment'; slot: keyof EquipmentSample; item: string }
   | { source: 'blueprint'; key: string; loaded: boolean | null; matched: GoalCompare | null }
   | { source: 'position'; region: Region }
   | { source: 'entity'; type: string; region: Region; count: GoalCompare }
@@ -84,6 +88,8 @@ export interface GoalProbeContext {
   realm: string;
   dimension: string;
   world: CheckWorld;
+  inventoryReady?(): boolean;
+  equipment?(): EquipmentSample;
   position(): readonly [number, number, number];
   status(): Readonly<{
     health: number;
@@ -132,15 +138,16 @@ const COMPARE_SCHEMA = {
 /** Flat fields stay visible to tool decoders that discard fields nested under oneOf. */
 const GOAL_PROBE_SCHEMA = {
   type: 'object',
-  description: '现读你指定的条件。它必须直接证明本步成果；读数符合不核验条件与步骤的语义关系。source 决定字段：block(at,is)；inventory(item,count)；blueprint(key,loaded?/matched?)；position(region,dimension)；entity(type,region,dimension,count)；item(item,region,dimension,count)；status(field,equals)。',
+  description: '现读你指定的条件。它必须直接证明本步成果；读数符合不核验条件与步骤的语义关系。source 决定字段：block(at,is)；inventory(item,count)；equipment(slot,item)；blueprint(key,loaded?/matched?)；position(region,dimension)；entity(type,region,dimension,count)；item(item,region,dimension,count)；status(field,equals)。',
   properties: {
     source: {
       type: 'string',
-      enum: ['block', 'inventory', 'blueprint', 'position', 'entity', 'item', 'status'],
+      enum: ['block', 'inventory', 'blueprint', 'position', 'entity', 'item', 'status', 'equipment'],
     },
     at: VEC3_SCHEMA,
     is: { type: 'string', description: 'block 只收物理方块 id；mc_map 登记用 judgment。' },
-    item: { type: 'string', description: 'inventory 查当前背包；item 查区域内当前掉落物。精确物品 id；两者都不能证明曾经领取奖励。' },
+    item: { type: 'string', description: '精确物品 id。inventory 只数包内，equipment 核验指定穿戴槽或副手，item 查区域掉落。均不证明曾领取。' },
+    slot: { type: 'string', enum: gearSlots, description: 'equipment 按 mc_bag 槽名。整套逐槽列条件。' },
     type: { type: 'string', description: 'entity 的精确实体 id。' },
     count: COMPARE_SCHEMA,
     key: { type: 'string', description: 'blueprint 的蓝图键。' },
@@ -286,6 +293,14 @@ function parseProbe(value: unknown, path: string): GoalProbe | { error: string }
     const is = exactId(body.is);
     return is ? { source, at, is } : { error: `${path}.is 要精确方块 id` };
   }
+  if (source === 'equipment') {
+    const slot=gearSlots.find(s=>s===body.slot);
+    if (!slot) return {error:`${path}.slot 只收 ${gearSlots.join('/')}`};
+    const item=exactId(body.item);
+    if (!item || item==='air' || item.length>128 || !/^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$/u.test(item))
+      return {error:`${path}.item 要精确物品 id`};
+    return {source,slot,item};
+  }
   if (source === 'inventory') {
     const item = exactId(body.item);
     if (!item) return { error: `${path}.item 要精确物品 id` };
@@ -352,6 +367,7 @@ function probeRepairHint(value: unknown): string {
     return `source 只收 ${Object.keys(GOAL_PROBE_FIELDS).join('/')}。`;
   }
   let hint = `${source} 只收 ${GOAL_PROBE_FIELDS[source].join(', ')}。`;
+  if (source === 'equipment') hint+='按 mc_bag 所示槽名填写，例 {"source":"equipment","slot":"head","item":"iron_helmet"}。';
   if (source === 'entity') {
     hint += 'type、region、dimension、count 全部必填；type 是实体注册 id，不是玩家或同伴显示名。'
       + '结构示例（请替换占位值）：'
@@ -369,7 +385,7 @@ function probeRepairHint(value: unknown): string {
   }
   if (source === 'status') {
     hint += 'field 只支持 health/food/oxygen/burning；前三项 equals 用非负数或比较式，burning 用布尔值。'
-      + '没有装备、任务或副本状态字段，不要杜撰字段名。';
+      + 'status 没有装备、任务或副本状态字段。穿戴用 source:"equipment" 和 slot、item。';
   }
   hint += '服务端命令结果、委托状态或历史动作成果应在本步改用 judgment，删除 verify；完成时再用 milestone 引用真实回执。';
   return hint;
@@ -585,6 +601,12 @@ export function taskMilestoneProgress(
             return e.changed.position===true && probe.region.dimension===scope.dimension && a!==null && b!==null &&
               !inRegion(a,probe.region) && inRegion(b,probe.region);
           }
+          if (probe.source==='equipment') {
+            const a=e.before.equipment?.[probe.slot], b=e.after.equipment?.[probe.slot];
+            // No credit for "already equipped", an unknown prestate or a change in a different slot.
+            return e.skill==='equip' && e.changed.equipment===true && (a===null || (typeof a==='string' && a.length>0)) &&
+              a!==probe.item && b===probe.item;
+          }
           if (probe.source==='inventory') {
             const a=e.before.inventory,b=e.after.inventory;
             const item=probe.item.replace(/^minecraft:/,'');
@@ -622,6 +644,13 @@ function evidenceResult(verdict: CheckVerdict, text: string): CheckResult {
 
 function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
   if (probe.source === 'block') return evalAssert({ kind: 'at', at: probe.at, is: probe.is }, ctx.world);
+  if ((probe.source==='inventory' || probe.source==='equipment') && ctx.inventoryReady?.()===false)
+    return evidenceResult('unknown','物品栏未同步，等待服务端读数');
+  if (probe.source==='equipment') {
+    const id=ctx.equipment?.()[probe.slot];
+    if (id===undefined) return evidenceResult('unknown',`读不到装备槽 ${probe.slot}`);
+    return evidenceResult(id===probe.item ? 'ok' : 'bad',`${probe.slot}=${id??'空'}（要 ${probe.item}）`);
+  }
   if (probe.source === 'inventory') {
     return evalAssert({ kind: 'inv', want: [{ item: probe.item, ...probe.count }] }, ctx.world);
   }
@@ -676,6 +705,24 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
     .filter((item) => item.item === probe.item && inRegion(item.position, region))
     .reduce((sum, item) => sum + item.count, 0);
   return evidenceResult(compare(actual, probe.count) ? 'ok' : 'bad', `区域内掉落 ${probe.item}=${actual}（要 ${compareText(probe.count)}）`);
+}
+
+/** A mismatch is actionable evidence, never permission to change the owner's
+ * predicate. Re-read on the call, and do not suggest moving or reacquiring gear. */
+export function equippedGoalHint(plan: GoalPlan, ctx: GoalProbeContext): string | undefined {
+  const step=goalPlanSummary(plan).next;
+  if (step?.state!=='pending' || step.blocker || !step.verify?.some(p=>p.source==='inventory') ||
+      !ctx.equipment || ctx.inventoryReady?.()===false) return;
+  const gear=ctx.equipment(), bag=ctx.world.inventory();
+  for (const p of step.verify) {
+    if (p.source!=='inventory') continue;
+    const n=bag.get(p.item)??0;
+    if (n>=p.count.n || compare(n,p.count)) continue;
+    const slot=gearSlots.find(k=>gear[k]===p.item);
+    if (!slot) continue;
+    return `${p.item} 在 ${slot}，包内 ${n} 件。若要验穿戴，用 revise 将该条件改为 `
+      +JSON.stringify({source:'equipment',slot,item:p.item})+'，整套逐槽核验。若需包内备件则保留原条件。';
+  }
 }
 
 function evaluateGoalStep(step: GoalPlanStep, ctx: GoalProbeContext): GoalEvidence {
@@ -878,7 +925,8 @@ function describeProbes(probes: GoalProbe[] | null): string {
   return probes.map((p) => {
     switch (p.source) {
       case 'block': return `${p.at.join(',')} 那一格是 ${p.is}`;
-      case 'inventory': return `包里 ${p.item} ${compareText(p.count)}`;
+      case 'inventory': return `包里 ${p.item} ${compareText(p.count)}（不含穿戴与副手）`;
+      case 'equipment': return `装备槽 ${p.slot}=${p.item}`;
       case 'blueprint': return `蓝图 ${p.key}`;
       case 'position': return '人在指定区域里';
       case 'entity': return `区域内 ${p.type} ${compareText(p.count)}`;

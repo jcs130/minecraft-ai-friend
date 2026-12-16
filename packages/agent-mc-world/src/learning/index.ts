@@ -27,3 +27,4 @@ export * from './practice-staging.ts';
 export * from './recovery-replay.ts';
 export * from './recovery-method.ts';
 export * from './recovery-loop.ts';
+export * from './training-scope.ts';

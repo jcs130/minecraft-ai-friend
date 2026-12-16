@@ -11,13 +11,13 @@ export interface GoalClosureState {
 /** Recheck every closure and leave the next decision to the host. */
 export function createGoalClosureHandler(options: {
   state(args: Record<string, unknown>): GoalClosureState | null;
-  invoke(args: Record<string, unknown>): string;
+  invoke(args: Record<string, unknown>, markPackRejection?: () => void): string;
   log(args: Record<string, unknown>, text: string): string;
-}): (args: Record<string, unknown>) => string | ToolOutcome {
+}): (args: Record<string, unknown>, markPackRejection?: () => void) => string | ToolOutcome {
   const rejected = new Map<number, { identity: string; fingerprint: string }>();
-  return args => {
+  return (args,markPackRejection) => {
     const before = options.state(args);
-    const receipt = options.invoke(args);
+    const receipt = markPackRejection ? options.invoke(args,markPackRejection) : options.invoke(args);
     const after = options.state(args);
     if (!before || !after || before.identity !== after.identity) {
       if (before) rejected.delete(before.slot);
