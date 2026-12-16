@@ -1,4 +1,4 @@
-"""Five complete letters, a guest's real workbench and the following day's trade. Lab only."""
+"""Six complete letters, a guest's real workbench and the following day's trade. Lab only."""
 from apprentice import start, session, stand, overnight, press_paper, opening
 from market import *
 
@@ -22,6 +22,50 @@ def learned(lab):
     rows=[u for u in saved(lab) if u.get("chaptersRead",{}).get("r03",0)>=4]
     assert len(rows)==1,len(rows)
     return rows[0]
+
+
+def confirm(lab,p,v,who,page,action,*,miss=False):
+    # A missed meeting also opens a 往来书. Require an actual advance on the same
+    # signed arc. Only an explicit server refusal permits a fresh confirmation.
+    before=learned(lab)
+    arc=before["active"]["r03"]
+    index=arc["position"]
+    step=arc["steps"][index]
+    assert step["target"]==who and step["type"] in {"talk","give","supply"}
+    last=index+1==len(arc["steps"])
+    if miss:
+        assert step["type"]=="talk"
+        travel(lab,p.name,(82,170,100))
+    press(v,page,action)
+    result=v.page("")
+    if miss:assert "这一步替你留着" in str(result["body"]),result["body"]
+    if "这一步替你留着" in str(result["body"]):
+        assert "回到身边再看" in str(result["actions"])
+        assert action not in str(result["actions"])
+        if step["type"]!="talk":assert "没有收取物品" in str(result["body"])
+        current=learned(lab)
+        for key in ("active","circuits","pocket","fame","letters"):
+            assert current[key]==before[key],(who,key)
+        stand(lab,p,v,who)
+        time.sleep(.55)
+        press(v,result,"回到身边再看")
+        fresh=v.page(action)
+        assert "这一步替你留着" not in str(fresh["body"])
+        assert fresh["actions"]!=page["actions"]
+        press(v,page,action)
+        time.sleep(.45)
+        assert v.pages.empty() and learned(lab)["active"]["r03"]==arc
+        page=fresh
+        press(v,page,action)
+        result=v.page("")
+        print("PASS fresh joint confirmation, stale click ignored",who,"forced" if miss else "natural",flush=True)
+    expected="灯下归档" if last else "往来书"
+    assert expected in str(result["title"]) and "这一步替你留着" not in str(result["body"]),(who,index,result["body"])
+    next_arc=learned(lab)["active"].get("r03")
+    if last:assert next_arc is None
+    else:
+        assert next_arc["position"]==index+1 and next_arc["id"]==arc["id"],(who,index,result["body"])
+    return page
 
 
 def outsider(lab,p,price):
@@ -92,9 +136,8 @@ def fifth(lab,p,v):
         action="听"+name+"说" if kind=="talk" else "确认交给" if kind=="give" else "捐给"+name
         if pos==len(a["steps"])-1:
             before=learned(lab)
-            press(v,page,action)
-            v.page("灯下归档")
-            press(v,page,action)
+            receipt_button=confirm(lab,p,v,who,page,action)
+            press(v,receipt_button,action)
             time.sleep(.5)
             after=learned(lab)
             assert v.pages.empty() and not after["active"]
@@ -104,8 +147,7 @@ def fifth(lab,p,v):
             assert after["chaptersRead"]=={"r03":5} and town(lab)["pendingPartners"]==["r10"]
             assert "不响的面包铃" in after["letters"]["r03"][0]["closing"]
             break
-        press(v,page,action)
-        v.page("往来书")
+        confirm(lab,p,v,who,page,action)
     page=talk(lab,p,v,"r03","翻翻我们的合办簿","合办簿")
     assert "阿禾" in str(page) and "1 / 39" in str(page)
     print("PASS one collaboration, one public priority and one reward, no transferred marks",flush=True)
@@ -150,8 +192,7 @@ def sixth(lab,p,v,a):
             assert kind=="talk"
             name=stand(lab,p,v,who)
             page=ask(v,name,"我回来了","往来书")
-            press(v,page,"听"+name+"说")
-            v.page("灯下归档" if pos+1==len(a["steps"]) else "往来书")
+            confirm(lab,p,v,who,page,"听"+name+"说",miss=pos>0 and a["steps"][pos-1]["type"]=="clear")
         if pos+1<len(a["steps"]):
             inspect(lab,lambda rows:any("r03" in u.get("active",{}) and u["active"]["r03"]["position"]==pos+1 for u in rows))
     u=learned(lab)
