@@ -34,7 +34,7 @@ def verify_plugin(module,contents):
 def verify_guild(contents):
     """The server owner's private district archive and runtime state must never ship."""
     allowed={"plugin.yml","aftermath.txt","charter.json","chronicles.txt","duties.json","echoes.tsv",
-             "expeditions.json","patrons.tsv","practices.tsv","relays.tsv","ripples.tsv","rotations.tsv","trades.tsv"}
+             "expeditions.json","patrons.tsv","practices.tsv","relays.tsv","replies.tsv","ripples.tsv","rotations.tsv","trades.tsv"}
     names=contents.namelist()
     if len(set(names))!=len(names) or not allowed<=set(names) or any(
             not re.fullmatch(r"city/qideng/(session|guild)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-allowed):

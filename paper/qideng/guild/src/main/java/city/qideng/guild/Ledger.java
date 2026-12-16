@@ -39,6 +39,7 @@ final class Ledger implements AutoCloseable {
         List<String> news=new ArrayList<>();
         Map<String,Order> offers=new LinkedHashMap<>();
         List<String> history=new ArrayList<>();
+        List<Replies.Issue> issues=new ArrayList<>();
         int stock(String kind) { return stocks.getOrDefault(kind,0); }
         int supply(String kind) { return stock(kind)+publicGoods.getOrDefault(kind,0); }
         void put(String kind,int n) { change(stocks,kind,n); }
@@ -51,6 +52,7 @@ final class Ledger implements AutoCloseable {
         Relay.Terms relay;
         Ripples.Ticket dispatch;
         String id="",title="",origin="",chapter="",cause="",choice="",verdict="",situation="";
+        String thread="";
         int season,phase,position,branch,practice;
         List<Step> steps=new ArrayList<>();
         Step target() { return position>=0 && position<steps.size()?steps.get(position):null; }
@@ -96,6 +98,7 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> activity=new TreeMap<>();
         Map<String,Integer> memoirs=new TreeMap<>();
         Map<String,Integer> repeat=new TreeMap<>(),lastFame=new TreeMap<>();
+        Map<String,List<Replies.Leaf>> letters=new TreeMap<>();
         Map<String,Integer> chaptersRead=new TreeMap<>();
         Map<String,Integer> originChoices=new TreeMap<>(),latestChoices=new TreeMap<>();
         Map<String,Long> cooldown=new HashMap<>();

@@ -99,6 +99,7 @@ final class Council {
                 int amount=Math.min(8,c.stock(old.need));
                 if(amount>0) c.put(old.need,-amount);
             }
+            Replies.seal(c);
             push(c.history,"第"+c.season+"期 · "+c.lastResult,8);
             c.news(c.lastResult);
             ++c.season;
