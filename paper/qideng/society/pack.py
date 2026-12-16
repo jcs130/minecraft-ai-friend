@@ -232,6 +232,21 @@ def sheet():
     return rows
 
 
+def companions():
+    # A separate, immutable table. No link to any live actor, owner, alias or learned skill.
+    rows = [
+        ("金灯斗篷","巡灯向导","蜜金与靛青","斗篷的衬里缝了一条金线。下雨时，领航的人只要看见那一点灯，就知道渡口还没有关。","lamp","3D2E44 FFC8A2 8063A0 B36B35 333E61 FFDA75 4D3438",0),
+        ("麦穗围裙","旅店学徒","番茄红与奶油黄","短围裙上绣了半枝小麦。另一半留给第一次烤出金黄色的面包那天。","wheat","8E482F FFD0A3 784638 B85943 FFE4B2 F4C36C 683B32",5),
+        ("青枝药囊","见习药师","湖绿与新芽","腰间有个空香囊。等下次去河滩，正好装几片新鲜的薄荷叶。","leaf","25334A F4C49D 28767C 2A7770 D3ECD5 A4D87E 293F4A",10),
+        ("紫藤书衣","行脚记事员","藤紫与浅粉","肩上那支羽毛笔原本总会滚到桌底，现在系上了一条藤色丝带。","quill","43324D FBC5B2 74448D 69588B F0DBEE E4A7D3 463653",2),
+        ("铜扣工装","修桥匠","岩灰与红铜","这枚小齿轮在旧桥上转过三十年。它退役那天，被磨成了一颗铜扣。","gear","352C30 D89569 6A4440 555877 803F34 F49354 3A2F37",7),
+        ("松风行装","林间斥候","深松与溪蓝","披风背后的水纹记着一条林间小路。沿着溪水走，就能听见远处的驿铃。","wave","29353B EBB68E 5F9387 345F54 264357 76BFCE 323537",4),
+    ]
+    return [[f"buddy{i}",name,job,"同行伙伴",colors,story,"右键自己的伙伴，在行装与名字里挑选外观","",
+             badge,palette,str(hair),"female" if i<4 else "male"]
+            for i,(name,job,colors,story,badge,palette,hair) in enumerate(rows)]
+
+
 def main():
     out = HERE / "build"
     out.mkdir(exist_ok=True)
@@ -248,7 +263,11 @@ def main():
             ("qiyue","keep","43404b c99773 856a47 35425c aac5ca d47c45 392b2a","3")),40):
         row=[key,"","","公会西街","","","","",insignia,colours,style,""]
         files[f"assets/qideng/textures/entity/resident/{key}.png"]=skin(row,index)
-    assert len(set(files.values())) == 36
+    for index,row in enumerate(companions(),42):
+        data=skin(row,index)
+        files[f"assets/qideng/textures/entity/resident/{row[0]}.png"]=data
+        portraits.append(row+[base64.b64encode(data).decode()])
+    assert len(set(files.values())) == 42
     from folio import resources
     files.update(resources())
     import desk
@@ -261,7 +280,7 @@ def main():
     files.update(lacquer.resources())
     files["pack.mcmeta"] = json.dumps({"pack": {
         "min_format": [97, 1], "max_format": [97, 1],
-        "description": "千灯纪 · 灯河百相 · 同行、灯河六章、樱花公会和留影手账 · 26.3"}}).encode()
+        "description": "千灯纪 · 灯河百相 · 六套伙伴行装、灯河六章、樱花公会和留影手账 · 26.3"}}).encode()
     with ZipFile(out / PACK, "w") as pack:
         for name, data in sorted(files.items()):
             info = ZipInfo(name)
