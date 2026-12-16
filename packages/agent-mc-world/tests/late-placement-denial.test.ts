@@ -16,7 +16,7 @@ const Blocks = dependency('prismarine-block')('1.21.1');
 const dest = new Vec3(2, 64, 0), ref = dest.offset(0, -1, 0);
 const log = { info() {}, warn() {}, error() {}, debug() {} };
 
-function rig(denyAfter: number | null, options: { path?: boolean; foreign?: 'cell' | 'dimension'; confirmThird?: boolean; world?: string } = {}) {
+function rig(denyAfter: number | null, options: { path?: boolean; foreign?: 'cell' | 'dimension'; confirmThird?: boolean; world?: string; bind?: boolean } = {}) {
   const events = new EventEmitter();
   let sends = 0, placed = false;
   const phases: string[] = [];
@@ -46,7 +46,7 @@ function rig(denyAfter: number | null, options: { path?: boolean; foreign?: 'cel
   }) as unknown as Bot;
   const bridge = new Bridge({ host: 'offline-fixture', port: 25565, username: 'fixture', version: '1.21.1', viewerPort: 0,
     log: log as never, onSpawn() {}, onDisconnect() {} });
-  Object.assign(bridge, { _bot: bot });
+  Object.assign(bridge, { _bot: bot, serverProtection: options.bind ? {placeRuleIds:['generated_structure']} : null });
   if (options.world) {
     installWorldIdentity(bot);
     bot._client.emit('login', { worldState: { name: options.world, dimension: 0 } });
@@ -64,6 +64,22 @@ function rig(denyAfter: number | null, options: { path?: boolean; foreign?: 'cel
 }
 
 describe('cached exact-cell denial before a placement retry', () => {
+  it.each([0,1,2])('binds a known exact-cell server denial after %i sends without changing retries', async denyAfter => {
+    vi.useFakeTimers();
+    try {
+      const r = rig(denyAfter, { world:'minecraft:fixture_temple', bind:true });
+      const result = expect(r.place()).rejects.toMatchObject({source:'server',code:'protection.rule.generated_structure'});
+      await vi.runAllTimersAsync(); await result;
+      expect(r.sends()).toBe(denyAfter);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([{bind:true}, {world:'minecraft:fixture_temple'}])('keeps a refusal without claiming an unbound rule (%o)', async options => {
+    const error = await rig(0,options).place().then(() => null, e => e);
+    expect(error?.message).toContain('deny');
+    expect(error?.code).toBeUndefined();
+  });
+
   it.each([false, true])('stops native-world placement retries although the physics type is overworld (path=%s)', async path => {
     vi.useFakeTimers();
     try {

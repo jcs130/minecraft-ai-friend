@@ -37,7 +37,7 @@ import {
 } from './water-voyage.ts';
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { compactMemoryReceipt } from './memory-receipt.ts';
-import { GameMemoryBook, MemoryInputError } from './game-memory.ts';
+import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError } from './game-memory.ts';
 import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
 import { resolvedPublicServerAddress } from './viewer-server-join.ts';
 import {
@@ -176,7 +176,7 @@ import {
   renderBagReadout, renderBlockedReadout, renderLastTaskReadout, renderQueueReadout, renderStorageReadout,
   renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, strongerStoredWeaponHint,
 } from './readouts.ts';
-import { sceneTextView, slotTextView } from './readout-projection.ts';
+import { LayoutReadWindow, sceneTextView, slotTextView } from './readout-projection.ts';
 import { parseItemCategory, type ItemCategory } from './item-categories.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, isAirState, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
@@ -1988,7 +1988,7 @@ export class MinecraftWorld implements World {
   private observeScope = '';
   // Only a short-lived fingerprint. Neither the sample nor a bot reference
   // survives in this projection, and every read resamples the visible world.
-  private lastLayoutRead?: { digest:string; at:number };
+  private layoutReads?: LayoutReadWindow;
   private readonly observeCache = new Map<string, {
     observedAt: string;
     revision: string;
@@ -5660,14 +5660,8 @@ export class MinecraftWorld implements World {
         };
         const layoutReply = (data:Record<string,unknown>):ToolOutcome => {
           const {observedAt, ...sample}=data;
-          const digest=createHash('sha256').update(JSON.stringify([this.actionScope(),ctx?.role,sample])).digest('hex');
-          const now=Date.now(), last=this.lastLayoutRead;
-          if (args.detail!=='full' && last?.digest===digest && now>=last.at && now-last.at<10_000) {
-            const brief={protocol:data.protocol,status:'unchanged',mode:args.mode,origin:data.origin,
-              ...(data.radius===undefined?{}:{radius:data.radius}),observedAt,
-              note:'同一范围的布局读数未变。无需重复扫描，环境变化后再查。完整布局用 detail:"full"。'};
-            return {...reply(data,false,undefined,brief),feedback:{outcomeKind:'ok_reused',code:'same_layout',redundantPoll:true}};
-          }
+          const digest=createHash('sha256').update(JSON.stringify(sample)).digest('hex');
+          const reader=createHash('sha256').update(JSON.stringify([this.actionScope(),ctx?.role,args.mode,data.world,data.origin])).digest('hex');
           // A realm binding may contain a connection address. Only the SDK
           // needs that routing key. Keep the public world and dimension.
           let visible=data;
@@ -5676,8 +5670,12 @@ export class MinecraftWorld implements World {
             visible={...data,world};
           }
           const fresh=reply(data,false,undefined,args.detail==='full' ? visible : sceneTextView(visible));
-          if (!fresh.failed) this.lastLayoutRead={digest,at:now};
-          return fresh;
+          const radius=typeof data.radius==='number'?data.radius:0;
+          if (fresh.failed || !(this.layoutReads??=new LayoutReadWindow()).same(reader,radius,digest,Date.now(),args.detail==='full')) return fresh;
+          const brief={protocol:data.protocol,status:'unchanged',mode:args.mode,origin:data.origin,
+            ...(data.radius===undefined?{}:{radius:data.radius}),observedAt,
+            note:'该范围布局未变。无需来回调整半径，环境变化后再查。完整布局用 detail:"full"。'};
+          return {...reply(data,false,undefined,brief),feedback:{outcomeKind:'ok_reused',code:'same_layout',redundantPoll:true}};
         };
         if (args.mode === 'camp' || args.mode === 'scene_graph') {
           const fields = args.mode === 'camp' ? ['mode','detail'] : ['mode','detail','radius'];
@@ -6240,6 +6238,7 @@ export class MinecraftWorld implements World {
           }
           return { text: this.toolLog('mc_memory', args, `[mc_memory] ${String(error)}`), failed: true,
             ...(error instanceof MemoryInputError ? {feedback:{outcomeKind:'fail_schema' as const,code:'memory_arguments'}}
+              : error instanceof MemoryAbsentInScope ? {feedback:{outcomeKind:'fail_precondition' as const,code:'memory_absent_in_scope'}}
               : error instanceof ExperienceEvidenceError ? {feedback:{outcomeKind:'fail_precondition' as const,code:'experience_evidence'}} : {}) };
         } finally {
           if (reserved) reserved.pending--;
@@ -11116,7 +11115,12 @@ export class MinecraftWorld implements World {
     const help = recoverySkill ? readSkillHelp({ skill: recoverySkill }) : null;
     const admission = !admitted && rejection ? { accepted: false, ...rejection,
       recovery: help && 'text' in help ? [{ tool: 'mc_help', arguments: { skill: recoverySkill }, text: help.text }] : [] } : null;
-    return {text:receipt, ...(admitted && sameShapeCount ? {feedback:{sameShapeCount,
+    // The resulting task may succeed although the submitted arguments were
+    // dropped, rewritten or decoded. Keep that fact separate from admission,
+    // repetition and the later task outcome. No user-provided values in code.
+    const adjusted = !!parsed.notes?.length;
+    return {text:receipt, ...(admitted && (sameShapeCount || adjusted) ? {feedback:{
+      ...(sameShapeCount ? {sameShapeCount} : {}), ...(adjusted ? {code:'arguments.adjusted'} : {}),
       outcomeKind: repeatWarning ? 'ok_repeat_warn' as const : 'ok' as const}} : {}), data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
       reason: rejection?.rule ?? null, ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
       remaining: admitted ? completedImmediately ? 0 : null : parsed.steps.length, retryable:false, retry_after:null,

@@ -107,3 +107,30 @@ describe('server-declared protected regions', () => {
     expect(asked.map(entry => entry.fresh)).toEqual([undefined, undefined]);
   });
 });
+
+it('carries only an exact confirmed server rule through preflight, including the after-failure path', async () => {
+  let current:string|null = 'minecraft:fixture';
+  const target = {x:1,y:2,z:3};
+  const denied = {action:'place' as const, dimension:'fixture',...target,status:'deny' as const, reason:'town_road'};
+  let change:Record<string,unknown> = {};
+  const rules = ['town_road','secret prose','a'.repeat(80)];
+  const port:BlockProtectionPort = {
+    placeRuleIds:rules,
+    verdict:()=>null, check:async()=>({...denied, ...change}),
+  };
+  const check = protectionCheck(port, ()=>'minecraft:fixture', ()=>true, ()=>current);
+  expect(await check('place',target)).toMatchObject({status:'deny',ruleCode:'protection.rule.town_road'});
+  expect(await check('place',target,'after_failure')).toMatchObject({ruleCode:'protection.rule.town_road'});
+  for (const patch of [{action:'break'},{x:2},{dimension:'overworld'},{status:'unknown'},{status:'allow_likely'},
+    {reason:'another'},{reason:'secret prose'},{reason:rules[2]}]) {
+    change = {...patch,ruleCode:'protection.rule.forged'};
+    expect(await check('place',target)).not.toHaveProperty('ruleCode');
+  }
+  change = {};
+  const pending = check('place',target);
+  current = 'minecraft:another';
+  expect(await pending).toMatchObject({status:'deny'});
+  expect(await pending).not.toHaveProperty('ruleCode');
+  current = null;
+  expect(await check('place',target)).not.toHaveProperty('ruleCode');
+});

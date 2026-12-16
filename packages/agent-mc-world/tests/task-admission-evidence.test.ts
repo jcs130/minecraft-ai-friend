@@ -154,3 +154,26 @@ it('checks stock again when previously queued work releases the body', async () 
     expect(toss).not.toHaveBeenCalled();
   } finally { r.close(); }
 });
+
+it('preserves task identity and distinguishes normalized arguments from exact positive examples', async () => {
+  const r=methodHarness();
+  try {
+    let serial=100;
+    vi.spyOn(r.exec,'submit').mockImplementation((_s,_mode,_wrote,onDecision)=>{
+      onDecision?.(true,undefined,undefined,undefined,++serial,1); return 'accepted';
+    });
+    const action=r.world.tools().find(t=>t.name==='mc_do')!;
+    const ctx={role:'test',log:r.host.log};
+    const adjusted=await action.handler({steps:[{skill:'eat',item:'bread',count:2}]},ctx);
+    expect(adjusted.failed).not.toBe(true);
+    expect(adjusted.feedback).toMatchObject({outcomeKind:'ok',code:'arguments.adjusted'});
+    expect(adjusted.execution).toMatchObject({kind:'task',phase:'accepted',terminal:false,evidence:{localId:101}});
+    const clean=await action.handler({steps:[{skill:'eat',item:'apple'}]},ctx);
+    expect(clean.failed).not.toBe(true);
+    expect(clean.feedback?.code).not.toBe('arguments.adjusted');
+    const missing=await action.handler({steps:[{skill:'eat'}]},ctx);
+    expect(missing.failed).toBe(true);
+    expect(missing.feedback?.code).not.toBe('arguments.adjusted');
+    expect(serial).toBe(102);
+  }finally{r.close()}
+});
