@@ -950,6 +950,9 @@ function nameListOf(
   return names.length > 0 ? { names } : null;
 }
 
+const USE_TARGET_CONFLICT = 'use 的 at 与 target 只能给一个。点实体时删除 at，填 target（现场类型）和可选的本连接数字 entityId；点方块时保留 at，删除 target 和 entityId。';
+const USE_MISSING_TYPE = 'use 的 entityId 要与 target 一起给。target 填现场实体类型，entityId 只用本连接数字，别取 UUID 或其前段';
+
 function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
   if(c.command!==undefined) return {error:`${at} use 不接收 command。服务端指令走 mc_command {action:"run",command}，只读优先 mc_query。未发指令`};
   const item = str(c.item);
@@ -960,14 +963,15 @@ function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): P
   const target = str(c.target);
   let entityId: number | undefined;
   if (c.entityId !== undefined) {
-    if (!target || useAt) return { error: `${at} use 的 entityId 要与 target 一起给。target 填现场实体类型，entityId 只用本连接数字，别取 UUID 或其前段` };
+    if (useAt) return { error: `${at} ${USE_TARGET_CONFLICT}` };
+    if (!target) return { error: `${at} ${USE_MISSING_TYPE}` };
     if (typeof c.entityId !== 'number' || !Number.isInteger(c.entityId) || c.entityId < 0 || c.entityId > 2_147_483_647) {
       return { error: `${at} use 的 entityId 要是本连接里观察到的非负整数实体 ID，不能填 UUID 或其前段` };
     }
     entityId = c.entityId;
   }
   if (useAt && target) {
-    return { error: `${at} use 的 at 与 target 只能给一个：at 点击方块，target 点击活物；点击方块只给 at，不填 target` };
+    return { error: `${at} ${USE_TARGET_CONFLICT}` };
   }
   // 空手又不说对哪儿使,右键不出任何东西
   if (!item && !useAt && !target) {
@@ -1623,7 +1627,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       + `                                                 dryRun:true 试算。脚位至目标格底面中心三维距离≤${SWIM_RANGE}格；更远按已知水格分段。4096搜索节点，未知格不通行。坐标和进度有现场与回执，无新发现无需逐段记笔记。\n`
       + '                                                 自动核验换气点与实际进展，最多两次有限重算；每段氧气保留reserveOxygen（默认6/20）。\n'
       + '                                                 完整结果在mc.state().lastSwim，包含实际位置、路径节点数、输入次数、重算次数和耗时；失败不自动重放。',
-    fields:[{key:'at',kind:'anchor',required:true,doc:`水格，脚位至格底中心三维距离≤${SWIM_RANGE}格，超出分段试算`,error:`swim 要 at:[x,y,z](${RELATIVE_HINT})`},
+    fields:[{key:'at',kind:'anchor',required:true,doc:`水格，脚位至格底中心三维距离≤${SWIM_RANGE}格，超出分段试算`,error:`swim 要 at:[x,y,z](${RELATIVE_HINT}) 指向已见水格，不收 direction/distance`},
       {key:'dimension',kind:'string',doc:'当前维度前置条件，不符不移动'},
       {key:'reserveOxygen',kind:'int',lo:6,hi:16,def:6,unit:'氧气'},
       {key:'maxDurationMs',kind:'int',lo:1000,hi:90000,def:45000,unit:'毫秒'},
@@ -3054,12 +3058,17 @@ function locateStepProblem(value: unknown, error: string) {
     : 'steps 写成真正的 JSON 数组；只可完整解码一次，损坏的 JSON 不补括号、不截取前缀。保留原来全部步骤的顺序和依赖，再纠正参数。';
   const base = index >= 0 ? `/steps/${index}` : '/steps';
   const filterConflict = spec?.name === 'take' && error.endsWith(TAKE_ITEM_ALL_CONFLICT);
-  const field = filterConflict ? 'all' : /^第 \d+ 步 \/([\w]+) /.exec(error)?.[1] ?? spec?.fields.find(f => error.includes(f.key))?.key
+  // A block click and an entity interaction are different choices. The
+  // step itself conflicts; neither branch is a safe automatic repair.
+  const useConflict = spec?.name === 'use' && error.endsWith(USE_TARGET_CONFLICT);
+  const missingType = spec?.name === 'use' && error.endsWith(USE_MISSING_TYPE);
+  const field = useConflict ? undefined : missingType ? 'target' : filterConflict ? 'all' : /^第 \d+ 步 \/([\w]+) /.exec(error)?.[1] ?? spec?.fields.find(f => error.includes(f.key))?.key
     ?? (item && !spec ? 'skill' : undefined);
   const path = field ? `${base}/${field}` : base;
   const declaration = spec?.fields.find(f => f.key === field);
-  return { item, spec, path, hint, filterConflict, problem: {
-    path, expected: filterConflict ? {absent:true} : declaration ? fieldSchema(declaration) : hint, problem: error,
+  const expected = useConflict ? 'at OR target [+entityId]' : filterConflict ? {absent:true} : declaration ? fieldSchema(declaration) : hint;
+  return { item, spec, path, hint, filterConflict, useConflict, missingType, problem: {
+    path, expected, problem: error,
     actual: field ? item?.[field] ?? null : index >= 0 ? item : value ?? null,
   } };
 }
@@ -3074,7 +3083,7 @@ export function describeSkillInputCorrection(raw: unknown, error: string, additi
 } {
   let value = raw;
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { /* Keep malformed input opaque. */ } }
-  const { item, spec, path, hint, problem, filterConflict } = locateStepProblem(value, error);
+  const { item, spec, path, hint, problem, filterConflict, useConflict, missingType } = locateStepProblem(value, error);
   const supplied = JSON.stringify(raw) ?? String(raw);
   let example: unknown = null;
   try {
@@ -3087,6 +3096,7 @@ export function describeSkillInputCorrection(raw: unknown, error: string, additi
       const {all: _all, ...targeted} = item;
       chosen = Number.isInteger(targeted.count) ? targeted : null;
     }
+    if (useConflict || missingType) chosen = null;
     if (chosen && !('error' in parseSteps([chosen]))) example = { steps: [chosen] };
   } catch { /* No invented example when the registry has none. */ }
   const errors = [problem];
