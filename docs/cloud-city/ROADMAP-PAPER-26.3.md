@@ -1,7 +1,7 @@
-# 《栖灯云城》Pure Paper 26.3 协作总路线图（Phase A–D）
+# 《栖灯云城》Pure Paper 26.3 协作总路线图（Phase A–E）
 
-> **文档状态**：协作执行路线图 v1.3（2026-12-16，已合入上游 `qd18b` + `af8b72dc` 基线 `7f8fd37b`，完成跨模块冲突止血、主线程性能与 DRY/YAGNI 瘦身，重排 Phase C 去重双轨）  
-> **关联文档**：[总策划与系统架构](./SERVER-MASTER-DESIGN.md)｜[日常机制细案](./DAILY-EXPERIENCE-AND-MECHANICS.md)｜[内容配表与 FTUE](./CONTENT-TABLES-AND-FTUE.md)｜[Pure Paper 总入口](../../paper/qideng/README.md)｜[浮空岛协作指南](../../paper/qideng/cloud/README.md)｜[角色、界面与选型](../../paper/qideng/cloud/AGENTS-AND-UI.md)｜[qd3 发布与实测记录](../../paper/qideng/reports/QD3.md)
+> **文档状态**：协作执行路线图 v1.4（2026-12-16，已合入上游 `qd20a` 基线 `69c83f4a`，完成 Phase A–D-1 全闭环交付并启动 Phase D-2 → D-3 → E 收口规划）  
+> **关联文档**：[总策划与系统架构](./SERVER-MASTER-DESIGN.md)｜[日常机制细案](./DAILY-EXPERIENCE-AND-MECHANICS.md)｜[内容配表与 FTUE](./CONTENT-TABLES-AND-FTUE.md)｜[Pure Paper 总入口](../../paper/qideng/README.md)｜[浮空岛协作指南](../../paper/qideng/cloud/README.md)｜[角色、界面与选型](../../paper/qideng/cloud/AGENTS-AND-UI.md)｜[qd3 发布与实测记录](../../paper/qideng/reports/QD3.md)｜[qd20a 发布记录](../../paper/qideng/reports/QD20A.md)
 
 ---
 
@@ -9,7 +9,7 @@
 
 ### 1.1 运行与构建基线
 
-- **共享分支**：`jcs130/minecraft-ai-friend:feat/qideng-pure-paper-26.3`（当前对齐上游 `qd18b` + `af8b72dc` 合并提交 `7f8fd37b`，早期合并点 `77feabf8` 保留 `62428eea`）。
+- **共享分支**：`jcs130/minecraft-ai-friend:feat/qideng-pure-paper-26.3`（已合入上游 `qd20` `1603d9a0` 与 `qd20a` `69c83f4a`，早期合并点 `77feabf8` 保留 `62428eea`）。
 - **核心版本**：`Minecraft Java 26.3`（协议 `777`）+ `Paper 26.3 #277`（`io.papermc.paper:paper-api:26.3.build.277-stable`）+ **JDK 25**（`25.0.5.1+2`，`javac --release 25`）+ `Python 3.10+`。
 - **确定性构建入口**：统一通过 [build.py](../../paper/qideng/build.py) 构建与校验；基线 `qd3`（`a9077389`）曾实测 Windows / macOS arm64 双平台逐字节一致（现行最新 `qideng-cloud.jar` 实测哈希见第五节）：
   - `qideng-sky-26.3.zip`（格式 `97.1`，`117` 文件，`238,076 bytes`）SHA-256：`1042e79b41a985d58795c113f7736fee40ed88a9ba8b1aef9be567189809515f` / SHA-1：`a3623656f7939f96d799d6b88cc09b34ab21355b`
@@ -55,7 +55,9 @@
 
 ---
 
-## 四、四阶段合并推进规划（Phase A → D）
+## 四、五阶段演进与收口总纲（Phase A → E）
+
+> **与原策划 [SERVER-MASTER-DESIGN.md](./SERVER-MASTER-DESIGN.md) 对账收口**：主世界野外三生态/远征（`QidengFrontier`/`QidengGuild`）、40 商铺与个人箱（`QidengGuild`）、15 层合作爬塔（`QidengGuild`）及自由对话/`Qwen4`/本地语音（`QidengSociety`/`QidengSkyVoice`）已由上游承接；`QidengSky` 在纯 Paper 26.3 落地了 11 处空间映射、6 维数值、4 系武器与动作循环、34 帧 3D VFX、东斗技场/木桩、保底强化、炼金耗材、原子回收、8 枚战术符文、西北星环圣塔 3 波单人速通与 `Painted`/`Desk`/`Glaze` 双态界面。后续保留三段云城独有高价值能力：
 
 ### Phase A · 异机独立复验与 `26.3` 图形客户端视觉验收（1–2 天，已完成）
 
@@ -103,10 +105,26 @@
 - **8 枚战术符文完整实装**：在 `SkyGear` 与 `SkyCourt` 中实装全部 8 枚符文的主动/被动战斗机制——`rune_frost_edge`（战技/重击 2s 20% 减速 + 下击 +15% 增伤）、`rune_bulwark_start`（开局 4s 18%HP 吸收盾 + 前 2 次受击 -20%）、`rune_ember_spark`（3 层爆炎 35% Attack 范围灼伤）、`rune_gale_step`（翻滚 CD 2.5s → 1.7s）、`rune_vampiric_dew`（8% 吸血上限 10HP，CD 1.0s）、`rune_guard_revenge`（弹反/格挡反震 25% Attack + 15% ARM 真伤）、`rune_pierce_mark`（4 层叠印降敌 25% ARM 4s）、`rune_mana_surge`（战技后下击 +20% SP）。
 - **西北星环圣塔解冻**：零方块修改解冻 `nw_spire_seal`（`Y=110` 内部圣堂半径 `9.2` 边界、敌人限定北厅 `[-69.5..-61.5, -74.5..-70.5]` 避开祭坛与螺旋阶梯），开放 `/sky spire [start|bless]` 3 波单人轻肉鸽速通与波次赐福（`edge`/`aegis`/`haste`），最佳用时记入 `player_codex`（`spire_speedrun` / `act1_solo`），战绩记入 `arena_matches`（`SPIRE_SOLO`）并汇聚至 `/sky report`。
 
-### Phase D · 远期扩展储备（按线上数据择机解冻）
+### Phase D-2 · 代码解耦、T3/T4 装备特质实装与全符文回归收口（已实现并过审）
 
-- **西北星环圣塔后续扩展**：第一幕单人 3 波速通已于 `Phase D-1` 解冻；后续视线上数据评估是否增加更高难度幕次或西长廊 `Mannequin` 冠军雕像（继续与主世界 `QidengGuild` 15 层合作试炼塔错位）。
-- **可选第二档独立星轨 HUD 包（按需评估）**：若玩家明确期待《栖灯云城》早期星轨角标与双情境底栏视觉，再基于 `26.3` 原版 `shaders/core/text.vsh`（`#ifdef IS_GUI` + UBO）重构为完全独立 UUID 的第二档可选包，经 `Player#addResourcePack(UUID, ...)` 独立开关，绝不影响默认原版通道。
+- **上游 `qd20a` 对齐**：合并上游 `69c83f4a`（`qd20a` 水线修复与 `portal/tests`），保持零跨界改动并通过 `verify.py`。
+- **`SkyCourt` 单一职责重构（SRP）**：将战斗/符文/特质规则引擎抽离至独立纯 Java 类 `SkyCombatRules`，将西北星环圣塔 3 波次状态机与赐福结算抽离至 `SkySpire`，降低主城擂台主类耦合度。
+- **6 类 T3/T4 装备特质实装**（含普通与`（强）`两档，按 [content.yml](../../paper/integrations/qiandeng-hud-pilot/content.yml) 与 [CONTENT-TABLES-AND-FTUE.md](./CONTENT-TABLES-AND-FTUE.md) 落地）：
+  - 武器：`震荡重锋`（`t3/t4_greatsword`，重击/战技扩散震波 + 短暂减速）、`星芒连星`（`t3/t4_spear` & `t3/t4_crossbow`，连击/连射 3 次紫晶穿透爆点，强档附带破甲或装填返还）、`星轨回响`（`t3/t4_staff`，战技触发 1/2 道飞剑星芒追击）；
+  - 防具：`护壁生辉`（`t3/t4_bulwark`，格挡/弹反/击倒后 3s 翠绿护壁减伤，强档每秒 +2% HP）、`遁影披风`（`t3/t4_gale`，低血 30% 触发烟雾移速与闪避加成，强档下击必暴）、`星幕护盾`（`t3/t4_starweave`，入场/战技获 18%/24% HP 吸收盾，强档破盾反冲）。
+- **全覆盖离线单测与全旅程扩展**：`SkyCombatRules.main()` 离线覆盖全部 `8` 枚符文与 `12` 档装备特质边界；`player_journey_test.py` 新增 `Step 12` 实测 `t3_greatsword`（`震荡重锋`）与 `rune_gale_step`（`1.7s` 翻滚 CD）；真机图形客户端开/拒包视觉检查完成后可将 PR `#707` 转 Ready 送审。
+
+### Phase D-3 · 云城轻社交竞技与圣塔深化（复用已有 `HubStore` 表，零新表膨胀）
+
+- **10 位配装分享码**（`/sky build share` / `/sky build import <code>`）：直接复用 [HubStore.java](../../paper/integrations/qiandeng-hud-pilot/src/HubStore.java) 已有的 `strategy_share_codes` 表，一键导出/导入四系武器 + 战甲 + 符文配装。
+- **云城荣誉双榜**（`/sky board`）：聚合 `companion_state.elo` 与 `player_codex`（`spire_speedrun` / `act1_solo`），以 `Desk` / `Glaze` 双模展示全服擂台积分与圣塔速通榜单。
+- **西北星环圣塔 Act 2「星冕深层」**：在零改动建筑前提下增加高阶 3 波与波次挑战词缀，记录独立榜单 `act2_solo`。
+
+### Phase E · 远期按需储备（视线上联机数据择机启动）
+
+- **同台玩家公平 1v1 约战**（`/sky duel <player>`）：复用东斗技场围盒与 `SkyGear` 体验装零背包污染隔离。
+- **跨协议联调**：对齐上游 Via 26.1 / 协议 `775` 与后续基岩 `Geyser` 降级菜单及粒子适配。
+- **可选第二档独立星轨 HUD 包**：若玩家明确期待《栖灯云城》早期星轨角标与双情境底栏视觉，再基于 `26.3` 原版 `shaders/core/text.vsh`（`#ifdef IS_GUI` + UBO）重构为完全独立 UUID 的第二档可选包，经 `Player#addResourcePack(UUID, ...)` 独立开关，绝不影响默认原版通道。
 
 ---
 
@@ -121,3 +139,4 @@
 | **Phase B.6 · 跨模块止血、qd18b 合入与性能优化**（2026-12-16） | macOS arm64 + JDK `25.0.5.1+2`、Paper `26.3 #277`、协议 `777`（合入上游 `7f8fd37b` / `qd18b` 含 `af8b72dc`）；产出 `qideng-cloud.jar` SHA-256 `dcd151b87885069b9586f61f1f9f26a95766302891bbb183842ec47eeb6fa0f3`，资源包 `34` 物品 / `37` 贴图 SHA-256 `dfb87f3e4e029e342198a43bf221de1b4998dc8e24c458c4675366c59a292d16` | 1. **跨模块冲突止血与文档收敛**：`IslandGuard` 放行 `CONSUMABLE` 右键空气与 `GSit` 座椅交互并保留方块/容器防护；`SkyAgents` 收敛 `SkyDialogue.ask` 触发条件避免抢占 `QidengGuild` 对话；`SkyGear` 为体验装补充 `TEMP_LOADOUT_META` 并拦截 `/qdguild`/`/guild`/`/bp`/`/backpack`；同步更新 `SkyRole`/`SkyMenus`/`IslandMind` 文案、`README.md`、`AGENTS-AND-UI.md` 与本路线图 Track C1；<br>2. **主线程 MSPT 与 DRY/YAGNI 清理**：`HubStore` 缓存时区/日期与幂等键并删除死方法 `addCompanionBondXp`；`SkyPack`/`SkyAgents`/`SkyMenus`/`SkyCity` 缓存哈希/模型表/三角表与档案透传，消除 `observe()` 冗余射线与高频查询并加入进服异步预热；`SkyGear`/`SkyCourt` 启用零拷贝 PDC 视图、缓存 `featherExpiresAtMs`、原地替换擂台配装、修复木桩首击音效计数并移除 `projectile()`/`dodgeUntil` 等死代码；<br>3. **回归验证通过**：`build.py pilot-check --cache .lab`（`HUBSTORE_11TABLE_TESTS_PASSED`、`CONTENT_AND_EQUIPMENT_TESTS_PASSED`、`16` Pilot 源码编译 `PASS`）、`build.py cloud`、`cloud/it.py --accept-eula`（`80` 项 `PASS`、`4,340,588/4,340,588` 格零失配、`96/96` 方块实体与 `4` 幅画作一致）及 `player_journey_test.py --accept-eula`（Steps 1–9 全 `PASS`，`ALL REAL-PLAYER JOURNEY CHECKS PASSED`）全部通过。 | 1. 进入 Phase C 实施（Track C1 巴顿强化/`/sky recycle` + Track C2 `Painted.LOADED` 门控图文档案与战报）；<br>2. 上游 `af8b72dc` 调整 `guild/plugin.yml` 与 `guild/preview.py` 后其自身 `verify.py` 待上游发布新归档同步，本次未跨范围修改上游 `guild/` 与 `verify.py`。 |
 | **Phase C · Track C1 成长闭环与 Track C2 双态图文界面**（2026-12-16） | 同上 macOS arm64 + JDK `25.0.5.1+2`、Paper `26.3 #277`、协议 `777`（基线 `67d740d7` 之上）；产出 `qideng-cloud.jar` SHA-256 `c135d0a5e26d3b215a77e3ba0daea0022ecd4e606881140d4d55594349b0a60d` | 1. **Track C1（巴顿强化、炼金耗材与原子回收）**：`HubStore` 扩充第 `12` 张 `gear_enhancements` 表、同事务 `enhanceGearAtomic` 与 `listRecentArenaMatches`；`SkyMenus`/`SkyGear`/`SkyCourt` 打通 `+1 → +5` 属性倍率与 3 项虚空隔离炼金耗材（`potion_vital_dew`、`potion_iron_bark`、`ammo_arcane_bolt`）；新增 [SkyRecycle.java](../../paper/qideng/cloud/src/main/java/org/qiandengji/hudpilot/SkyRecycle.java) 实现 `/sky recycle` 报价与 SHA-256 校验，严格拒收 `EMERALD` 及 `hasItemMeta()` 定制物品并拦截体验装期间触发；<br>2. **Track C2（`Painted`/`Desk` 双态界面）**：`build.py` 为 `cloud` 编译接入 `Painted.java`/`Desk.java`，新增 [SkyUiCards.java](../../paper/qideng/cloud/src/main/java/org/qiandengji/hudpilot/SkyUiCards.java) 升级薇拉档案（立绘索引 `36`）与艾伦战报簿 `/sky report`（`Desk(5)`），严格按 `QidengSociety` `Painted.LOADED` 门控回退原生 `Dialog`；<br>3. **全套验证通过**：`build.py pilot-check --cache .lab`（`HUBSTORE_12TABLE_TESTS_PASSED`、`CONTENT_AND_EQUIPMENT_TESTS_PASSED`、`16` Pilot 源码编译 `PASS`）、`SkyUiCards.main`（`SKY_UI_CARDS_LAYOUT_PASSED`）、`cloud/it.py --accept-eula`（`80` 项 `PASS`、`4,340,588/4,340,588` 格零失配、`96/96` 方块实体与 `4` 幅画作一致）及 `player_journey_test.py --accept-eula`（Steps `1`–`10` 与 `sky.db` 落盘全部 `PASS`，`ALL REAL-PLAYER JOURNEY CHECKS PASSED`，服务端零 `ERROR]`）全部通过。 | 1. 在安装 `QidengSociety` 并加载 `/folk pack` 后用真实图形客户端目视核验 `Painted(36)` 与 `Desk(5)` 版式渲染；<br>2. Phase D 远期储备按线上数据评估。 |
 | **Phase D-1 · `qd20` 合入、`Glaze` 双态、8 符文实装与圣塔解冻**（2026-12-16） | macOS arm64 + JDK `25.0.5.1+2`、Python `3.12.16`、Paper `26.3 #277`、协议 `777`（合入上游 `origin/feat/qideng-pure-paper-26.3` `1603d9a0` / `qd20`）；产出 `qideng-cloud.jar` SHA-256 `4f1940fa5bd0794729cb5e957556dea86bf10aba96d6a21657ece10cf69dc10d` | 1. **上游 `qd20` 接入与 `Glaze` 双态弹窗**：无侵入合入 `qd20` 共享 `Glaze.java` 并恢复 `SkyRole.java` 米娅头衔使上游 [verify.py](../../paper/qideng/verify.py) 全绿；`SkyUiCards.glazedOrNative` 为巴顿速配/强化/原子回收、艾伦选关与圣塔试炼/赐福提供 `Painted.LOADED` 门控的漆面卡片与原生回退；<br>2. **8 枚战斗符文完整机制与西北星环圣塔**：在 `SkyGear` / `SkyCourt` 实装全部 8 枚战术符文触发与数值逻辑，并在零方块修改下开放 `/sky spire` 3 波单人速通（北厅 `[-69.5..-61.5, -74.5..-70.5]`、波次赐福 `edge`/`aegis`/`haste`、`player_codex` `spire_speedrun`、`SPIRE_SOLO` 战绩）；<br>3. **全套复验全部通过**：`verify.py`（`5` 归档、`36` 文档、West Street `7e0172e2...` 全绿）、`build.py pilot-check --cache paper/qideng/.lab`（`HUBSTORE_12TABLE_TESTS_PASSED`、`CONTENT_AND_EQUIPMENT_TESTS_PASSED`、`16` Pilot 源码编译 `PASS`）、`SkyUiCards.main`（`SKY_UI_CARDS_LAYOUT_PASSED`）、`cloud/it.py --accept-eula`（`80` 项 `PASS`、`0` `/ERROR]`、`4,340,588/4,340,588` 格零失配、`npcs=6 pedestals=4 actors=24`）及 `player_journey_test.py --accept-eula`（`17` 项 `PASS` 覆盖 Steps `1`–`11b` 与 `sky.db` `spire_speedrun`/`SPIRE_SOLO`、`ALL REAL-PLAYER JOURNEY CHECKS PASSED`、`0` `/ERROR]`）全部通过。 | 1. 在同时开启 `QidengSociety` `/folk pack` 后用真实图形客户端目视核验 `Painted(36)`、`Desk(5)` 与 `Glaze` 卡面及其余 7 枚符文手感；<br>2. Phase D 后续更高幕次与独立二档星轨 HUD 按线上数据评估。 |
+| **Phase D-2 · `qd20a` 对齐、SRP 拆解、T3/T4 特质实装与全回归**（2026-12-16） | macOS arm64 + JDK `25.0.5.1+2`、Python `3.12.16`、Paper `26.3 #277`、协议 `777`（合入上游 `origin/feat/qideng-pure-paper-26.3` `69c83f4a` / `qd20a`）；产出 `qideng-cloud.jar` SHA-256 `059a91497d57695a973a01fff00d8191e88ee28d6aa7d29d4731ef779a73830a` | 1. **`SkyCourt` 单一职责重构与 `qd20a` 同步**：无侵入合并上游 `qd20a` 并抽离 [SkyCombatRules.java](../../paper/qideng/cloud/src/main/java/org/qiandengji/hudpilot/SkyCombatRules.java) 与 [SkySpire.java](../../paper/qideng/cloud/src/main/java/org/qiandengji/hudpilot/SkySpire.java)，在 `SkyCourt` 中保留战斗主循环与私有粒子/音效展示并补齐星幕破盾反击击杀返回保护；<br>2. **6 类 T3/T4 武器与防具特质全部落地**：实装 `震荡重锋`、`星芒连星`（长枪破甲/轻弩返还战技冷却）、`星轨回响`、`护壁生辉`、`遁影披风`、`星幕护盾` 普通与`（强）`两阶（共 12 档特质）及全部 8 枚战术符文规则；<br>3. **全套复验全部通过**：`verify.py`（`5` 归档、`36` 文档全绿）、`build.py pilot-check --cache paper/qideng/.lab`（`HUBSTORE_12TABLE_TESTS_PASSED`、`CONTENT_AND_EQUIPMENT_TESTS_PASSED`、`16` Pilot 源码编译 `PASS`）、`SkyCombatRules.main`（`SKY_COMBAT_RULES_TESTS_PASSED`）、`SkyUiCards.main`（`SKY_UI_CARDS_LAYOUT_PASSED`）、`cloud/it.py --accept-eula`（`80` 项 `PASS`、`0` `/ERROR]`、`4,340,588/4,340,588` 格零失配、`96` 方块实体、`4` 幅画作一致）及 `player_journey_test.py --accept-eula`（`18` 项 `PASS` 覆盖 Steps `1`–`12` 含钻石原子回收 `+420`、`t3_greatsword` `✦震荡` 与 `rune_gale_step` `1.7s` 及 `sky.db` 落盘、`ALL REAL-PLAYER JOURNEY CHECKS PASSED`、`0` `/ERROR]`）。 | 1. 在安装 `QidengSociety` 并开启 `/folk pack` 后用真实图形客户端完成 `Painted`/`Desk`/`Glaze` 卡面、3D 特效与全符文/T3-T4 特质目视验收；<br>2. PR `#707` 保持 Draft，待目视验收通过后转 Ready，视线上数据推进 Phase D-3。 |

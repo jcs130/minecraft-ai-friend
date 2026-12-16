@@ -83,16 +83,14 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 /**
- * Private action combat on the east court and NW Spire with Mannequin guardians, 4 weapon styles,
- * native shield parry, 8-way directional dodge, 8 tactical runes, 3D VFX sequences, training dummy DPS,
- * and Glaze/Paper Dialog encounter selection.
+ * Private action combat on the east court with Mannequin guardians, 4 weapon styles,
+ * native shield parry, 8-way directional dodge, 3D VFX sequences, training dummy DPS,
+ * and Glaze/Paper Dialog encounter selection. Delegates combat rules to {@link SkyCombatRules}
+ * and NW Spire speedruns to {@link SkySpire}.
  */
 final class SkyCourt implements Listener {
-    private static final int LIMIT = 90, SPIRE_LIMIT = 180, MAX_POPUPS_PER_PLAYER = 6;
+    private static final int LIMIT = 90, MAX_POPUPS_PER_PLAYER = 6;
     private static final double CX = 50.5, CZ = 4.5;
-    private static final double SPIRE_CX = -65.5, SPIRE_CZ = -69.5, SPIRE_Y = 110.0;
-    private static final double SPIRE_BOUNDARY_RADIUS = 9.2;
-    private static final double SPIRE_MIN_X = -69.5, SPIRE_MAX_X = -61.5, SPIRE_MIN_Z = -74.5, SPIRE_MAX_Z = -70.5;
     private static final long DPS_WINDOW_MS = 5_000L;
     private static final String TRAINING = "m1_arena_dummy";
     private static final String NO_COLLIDE_TEAM = "qd_sky_court";
@@ -113,7 +111,6 @@ final class SkyCourt implements Listener {
     private static final List<String> VFX_AA_GS = List.of("sr_slash_f0", "sr_slash_f1", "sr_slash_f2");
     private static final List<String> VFX_DODGE = List.of("sr_ribbon");
     private static final EnumMap<Guardian, NamespacedKey> WIN_DAY_KEYS = new EnumMap<>(Guardian.class);
-    private static final NamespacedKey SPIRE_WIN_DAY_KEY = new NamespacedKey("qideng", "sky_win_spire_act1");
     private static final Pattern PAT_GUARDIAN = Pattern.compile("\"guardian\":\"([^\"]+)\"");
     private static final Pattern PAT_DUR = Pattern.compile("\"durationSec\":(\\d+)");
     private static final Pattern PAT_HITS = Pattern.compile("\"hits\":(\\d+)");
@@ -135,7 +132,7 @@ final class SkyCourt implements Listener {
 
     private enum HitKind { NORMAL, FINISHER, BLOCKED, SKILL, SHIELD_BREAK, PARRY }
 
-    private enum Guardian {
+    enum Guardian {
         HEAVY("heavy_greatsword", "重剑猛攻傀儡", "AGGRESSIVE_CHASE", "zuri", false,
             Material.NETHERITE_SWORD, Material.IRON_CHESTPLATE, null, Material.NETHERITE_SWORD,
             240, 20, 32, 14, "重击前会停步蓄力，右键举剑弹反或退出红圈"),
@@ -175,43 +172,15 @@ final class SkyCourt implements Listener {
         }
     }
 
-    private enum SpireWave {
-        W1("星环哨卫", Guardian.HEAVY, "zuri", false, Material.IRON_SWORD, Material.IRON_CHESTPLATE, null, 180, 15, 24, 1.0),
-        W2("星轨游影", Guardian.STAR, "ari", true, Material.BREEZE_ROD, Material.LEATHER_CHESTPLATE, 0x7c5cd8, 210, 25, 22, 1.0),
-        W3("星环镇塔使", Guardian.SHADOW, "noor", false, Material.NETHERITE_SWORD, Material.DIAMOND_CHESTPLATE, null, 260, 35, 26, 1.20);
-
-        final String name, skin;
-        final Guardian behavior;
-        final boolean slim;
-        final Material hand, armor;
-        final Integer armorDye;
-        final int hp, arm, hitDamage;
-        final double scale;
-
-        SpireWave(String name, Guardian behavior, String skin, boolean slim, Material hand, Material armor,
-                  Integer armorDye, int hp, int arm, int hitDamage, double scale) {
-            this.name = name;
-            this.behavior = behavior;
-            this.skin = skin;
-            this.slim = slim;
-            this.hand = hand;
-            this.armor = armor;
-            this.armorDye = armorDye;
-            this.hp = hp;
-            this.arm = arm;
-            this.hitDamage = hitDamage;
-            this.scale = scale;
-        }
-    }
-
     private record HitSample(long atMs, int damage) {}
-    private record DamageRoll(int damage, boolean crit) {}
 
-    private static final class Match {
+    static final class Match {
         final Player player;
         Mannequin body;
         Guardian opponent;
         final SkyMenus.ArenaStats stats;
+        final SkyCombatRules.CombatProfile combatProfile;
+        final SkyCombatRules.CombatState combat = new SkyCombatRules.CombatState();
         final String archetype;
         final int maxHp;
         final boolean spire;
@@ -225,9 +194,8 @@ final class SkyCourt implements Listener {
         final BossBar bar = BossBar.bossBar(Component.empty(), 1, BossBar.Color.GREEN, BossBar.Overlay.PROGRESS);
         final long started = System.nanoTime();
         int hp, enemyHp, hits, age, nextAttack = 30, impact, brokenUntil, dodgeUntil;
-        long nextHitMs, ironBarkUntilMs, frostUntilMs, nextVampMs, bulwarkUntilMs, pierceUntilMs;
-        int bulwarkShield, bulwarkHitsLeft, emberStacks, pierceStacks;
-        boolean second, needsFtueTraining, usedVitalDew, usedIronBark, manaSurgeReady;
+        long nextHitMs, ironBarkUntilMs;
+        boolean second, needsFtueTraining, usedVitalDew, usedIronBark, cloakBoostActive;
         double markX, markZ, radius;
 
         Match(Player player, Mannequin body, Guardian opponent, SkyMenus.ArenaStats stats,
@@ -237,6 +205,7 @@ final class SkyCourt implements Listener {
             this.body = body;
             this.opponent = opponent;
             this.stats = stats;
+            this.combatProfile = SkyCombatRules.CombatProfile.from(stats);
             this.archetype = stats.weapon().archetype();
             this.maxHp = stats.maxHp();
             this.hp = this.maxHp;
@@ -248,11 +217,7 @@ final class SkyCourt implements Listener {
             this.spireWave = spireWave;
             this.enemyHp = enemyMaxHp;
             this.needsFtueTraining = needsFtueTraining;
-            if ("rune_bulwark_start".equals(runeId(stats))) {
-                this.bulwarkShield = Math.max(1, (int) Math.round(maxHp * 0.18));
-                this.bulwarkUntilMs = System.currentTimeMillis() + 4_000L;
-                this.bulwarkHitsLeft = 2;
-            }
+            this.combat.initForMatch(this.combatProfile, System.currentTimeMillis());
         }
 
         int effectiveArm() {
@@ -267,27 +232,21 @@ final class SkyCourt implements Listener {
         final Player player;
         final Mannequin body;
         SkyMenus.ArenaStats stats;
+        SkyCombatRules.CombatProfile combatProfile;
+        final SkyCombatRules.CombatState combat = new SkyCombatRules.CombatState();
         String archetype;
         final BossBar bar = BossBar.bossBar(Component.empty(), 1, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS);
         final Deque<HitSample> samples = new ArrayDeque<>();
-        int armor, totalDamage, peakHit, hits, age, emberStacks, pierceStacks;
-        long nextHitMs, suppressUseUntilMs, frostUntilMs, pierceUntilMs;
-        boolean manaSurgeReady;
+        int armor, totalDamage, peakHit, hits, age;
+        long nextHitMs, suppressUseUntilMs;
 
         DummySession(Player player, Mannequin body, SkyMenus.ArenaStats stats, int armor) {
             this.player = player;
             this.body = body;
             this.stats = stats;
+            this.combatProfile = SkyCombatRules.CombatProfile.from(stats);
             this.archetype = stats.weapon().archetype();
             this.armor = armor;
-        }
-
-        void resetRuneState() {
-            frostUntilMs = 0L;
-            pierceUntilMs = 0L;
-            emberStacks = 0;
-            pierceStacks = 0;
-            manaSurgeReady = false;
         }
     }
 
@@ -309,6 +268,7 @@ final class SkyCourt implements Listener {
     private final HubStore store;
     private final ContentRegistry catalog;
     private final SkyGear gear;
+    private final SkySpire spire;
     private final Map<UUID, Match> players = new HashMap<>(), guardians = new HashMap<>();
     private final Map<UUID, DummySession> dummies = new HashMap<>(), dummyBodies = new HashMap<>();
     private final Map<UUID, UUID> dialogTokens = new HashMap<>();
@@ -322,8 +282,27 @@ final class SkyCourt implements Listener {
         this.store = store;
         this.catalog = catalog;
         this.gear = gear;
+        this.spire = new SkySpire(this, plugin, sky, store, catalog, gear);
         gear.bindCourt(this);
         this.timer = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 2L, 2L);
+    }
+
+    boolean isReadyPlayer(Player p) { return ready(p); }
+    boolean isEligiblePlayer(Player p) { return eligible(p); }
+    boolean isValidMatch(Match m) { return valid(m); }
+    UUID registerDialogToken(UUID id) { UUID token = UUID.randomUUID(); dialogTokens.put(id, token); return token; }
+    Match getActiveMatch(UUID id) { return players.get(id); }
+    DummySession getActiveDummy(UUID id) { return dummies.get(id); }
+    void stopMatch(Match m, String message) { stop(m, message); }
+    void stopDummySession(DummySession d, String message) { stopDummy(d, message); }
+    void putMatch(UUID id, Match m) { players.put(id, m); }
+    void registerGuardian(Mannequin body, Match m) { guardians.put(body.getUniqueId(), m); }
+    void unregisterGuardian(Mannequin body, Match m) { guardians.remove(body.getUniqueId(), m); }
+    void labelMatch(Match m) { label(m); }
+    void progressCommission(Player p, int damage) { progress(p, damage); }
+    void playAegisHaloFeedback(Player p) {
+        p.spawnParticle(Particle.HAPPY_VILLAGER, p.getLocation().add(0, 1.1, 0), 12, 0.45, 0.5, 0.45, 0.02);
+        p.playSound(p, Sound.BLOCK_BEACON_POWER_SELECT, 0.4f, 1.4f);
     }
 
     private boolean ready(Player p) {
@@ -340,17 +319,8 @@ final class SkyCourt implements Listener {
             && loc.getZ() >= -6 && loc.getZ() < 15 && loc.getY() >= 95 && loc.getY() < 116;
     }
 
-    private boolean insideSpire(Location loc) {
-        return loc != null && loc.getWorld() == sky && loc.getY() >= 108.5 && loc.getY() < 125.0
-            && Math.hypot(loc.getX() - SPIRE_CX, loc.getZ() - SPIRE_CZ) <= SPIRE_BOUNDARY_RADIUS;
-    }
-
     private boolean insideFor(Match m, Location loc) {
-        return m.spire ? insideSpire(loc) : inside(loc);
-    }
-
-    private static String runeId(SkyMenus.ArenaStats stats) {
-        return stats.rune() != null ? stats.rune().id() : "";
+        return m.spire ? SkySpire.inside(sky, loc) : inside(loc);
     }
 
     private static ItemStack icon(Material material, String name, String... lines) {
@@ -368,7 +338,7 @@ final class SkyCourt implements Listener {
         return WIN_DAY_KEYS.get(g);
     }
 
-    private String energyDay(Player p) {
+    String energyDay(Player p) {
         var profile = store.getProfile(p.getUniqueId());
         return profile == null ? "" : profile.lastEnergyDay();
     }
@@ -437,70 +407,15 @@ final class SkyCourt implements Listener {
     }
 
     void openSpireDialog(Player p) {
-        if (!ready(p)) return;
-        UUID id = p.getUniqueId();
-        UUID token = UUID.randomUUID();
-        dialogTokens.put(id, token);
-        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog, store);
-        String today = energyDay(p);
-        boolean clearedToday = !today.isEmpty()
-            && today.equals(p.getPersistentDataContainer().get(SPIRE_WIN_DAY_KEY, PersistentDataType.STRING));
-        Double bestSec = null;
-        for (HubStore.CodexEntry entry : store.getCodexEntries(id, "spire_speedrun")) {
-            if ("act1_solo".equals(entry.entryId())) {
-                bestSec = Math.max(0.1, 1000.0 - entry.bestValue());
-                break;
-            }
-        }
-        String bestLabel = bestSec != null ? String.format(Locale.ROOT, "%.1fs", bestSec) : "尚未通关";
-        String rewardLabel = clearedToday ? "今日首通奖励已领（可继续冲榜刷新最佳耗时）" : "今日首通可领：50 灯币 + 10 星徽 + 积分 +20";
-
-        String summary = "第 1 幕 · 3 波次单人速通挑战（限时 " + SPIRE_LIMIT + " 秒，塔内实装实时生效）。\n"
-            + "当前配装：[" + stats.weapon().archetype() + "] " + stats.weaponDisplayName()
-            + "  |  护甲：" + stats.armorDisplayName() + "\n"
-            + "个人最佳记录：" + bestLabel + "  |  " + rewardLabel
-            + "\n\n清除第 1、2 波后可选择星芒锐锋 / 圣塔壁垒 / 星辉疾奏临时赐福迎战后续首领。";
-
-        List<ActionButton> buttons = List.of(
-            dialogButton(id, token, "开始 3 波速通", () -> startSpire(p)),
-            dialogButton(id, token, "流派换装", () -> plugin.openMenu(p, "forge_dialog")),
-            dialogButton(id, token, "擂台战报", () -> openReport(p)),
-            dialogButton(id, token, "稍后再来", () -> {}));
-        p.showDialog(Dialog.create(factory -> factory.empty()
-            .base(DialogBase.builder(Component.text("西北星环圣塔 · 极速试炼", NamedTextColor.LIGHT_PURPLE))
-                .pause(false).canCloseWithEscape(true)
-                .body(SkyUiCards.glazedOrNative(p, "西北星环圣塔 · 极速试炼", Material.AMETHYST_SHARD, summary))
-                .build())
-            .type(DialogType.multiAction(buttons, null, 2))));
+        spire.openDialog(p);
     }
 
-    private void openSpireBlessDialog(Match m) {
-        Player p = m.player;
-        if (!ready(p) || players.get(p.getUniqueId()) != m || !m.awaitingBlessing) return;
-        UUID id = p.getUniqueId();
-        UUID token = UUID.randomUUID();
-        dialogTokens.put(id, token);
-        int nextWave = m.spireWave + 1;
-        String summary = "第 " + m.spireWave + "/3 波已清除！请选择一项临时星塔赐福以迎战第 " + nextWave + " 波：\n\n"
-            + "· 星芒锐锋：本场圣塔全伤害 +18%\n"
-            + "· 圣塔壁垒：护甲 ARM +25 并恢复 30% 体力\n"
-            + "· 星辉疾奏：主动战技冷却缩短 25%";
-        List<ActionButton> buttons = List.of(
-            dialogButton(id, token, "星芒锐锋 (+18% 伤害)", () -> {
-                if (players.get(id) == m && m.awaitingBlessing) applySpireBlessing(m, "edge");
-            }),
-            dialogButton(id, token, "圣塔壁垒 (+25 ARM & 回血)", () -> {
-                if (players.get(id) == m && m.awaitingBlessing) applySpireBlessing(m, "aegis");
-            }),
-            dialogButton(id, token, "星辉疾奏 (-25% 战技CD)", () -> {
-                if (players.get(id) == m && m.awaitingBlessing) applySpireBlessing(m, "haste");
-            }));
-        p.showDialog(Dialog.create(factory -> factory.empty()
-            .base(DialogBase.builder(Component.text("西北星环圣塔 · 波次赐福", NamedTextColor.LIGHT_PURPLE))
-                .pause(false).canCloseWithEscape(true)
-                .body(SkyUiCards.glazedOrNative(p, "西北星环圣塔 · 波次赐福", Material.AMETHYST_SHARD, summary))
-                .build())
-            .type(DialogType.multiAction(buttons, null, 1))));
+    void startSpire(Player p) {
+        spire.start(p);
+    }
+
+    void chooseSpireBlessing(Player p, String rawChoice) {
+        spire.chooseBlessing(p, rawChoice);
     }
 
     void openReport(Player p) {
@@ -611,7 +526,7 @@ final class SkyCourt implements Listener {
         }, ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());
     }
 
-    private ActionButton dialogButton(UUID id, UUID token, String label, Runnable action) {
+    ActionButton dialogButton(UUID id, UUID token, String label, Runnable action) {
         return ActionButton.create(Component.text(label), null, 140, customClickAction(id, token, action));
     }
 
@@ -649,7 +564,7 @@ final class SkyCourt implements Listener {
         if (e.getView().getTopInventory().getHolder() instanceof Menu) e.setCancelled(true);
     }
 
-    private boolean clear(int x, int y, int z) {
+    boolean clear(int x, int y, int z) {
         return sky.isChunkLoaded(x >> 4, z >> 4) && sky.getBlockAt(x, y - 1, z).getType().isSolid()
             && sky.getBlockAt(x, y, z).isEmpty() && sky.getBlockAt(x, y + 1, z).isEmpty()
             && sky.getBlockAt(x, y + 2, z).isEmpty();
@@ -668,13 +583,14 @@ final class SkyCourt implements Listener {
         DummySession d = dummies.get(p.getUniqueId());
         if (d == null || !validDummy(d)) return false;
         d.stats = SkyMenus.computeStats(p, catalog, store);
+        d.combatProfile = SkyCombatRules.CombatProfile.from(d.stats);
         d.archetype = d.stats.weapon().archetype();
         d.hits = 0;
         d.nextHitMs = 0L;
         d.samples.clear();
         d.totalDamage = 0;
         d.peakHit = 0;
-        d.resetRuneState();
+        d.combat.resetAll();
         gear.equipArenaLoadout(p, d.stats);
         updateDummyHud(d);
         p.playSound(p, Sound.ITEM_ARMOR_EQUIP_IRON, 0.65f, 1.1f);
@@ -696,22 +612,22 @@ final class SkyCourt implements Listener {
         return team;
     }
 
-    private void removeMannequinBody(Mannequin body) {
+    void removeMannequinBody(Mannequin body) {
         if (body == null) return;
         Team team = collisionTeam(false);
         if (team != null) team.removeEntity(body);
         if (body.isValid() && !body.isDead()) body.remove();
     }
 
-    private Mannequin spawnMannequinBody(Location loc, String skinIdKey, String skinName, boolean slim,
-                                         Material hand, Material offHand, Material chest, Integer chestDye,
-                                         boolean immovable, String tag) {
+    Mannequin spawnMannequinBody(Location loc, String skinIdKey, String skinName, boolean slim,
+                                 Material hand, Material offHand, Material chest, Integer chestDye,
+                                 boolean immovable, String tag) {
         return spawnMannequinBody(loc, skinIdKey, skinName, slim, hand, offHand, chest, chestDye, immovable, tag, 1.0);
     }
 
-    private Mannequin spawnMannequinBody(Location loc, String skinIdKey, String skinName, boolean slim,
-                                         Material hand, Material offHand, Material chest, Integer chestDye,
-                                         boolean immovable, String tag, double scale) {
+    Mannequin spawnMannequinBody(Location loc, String skinIdKey, String skinName, boolean slim,
+                                 Material hand, Material offHand, Material chest, Integer chestDye,
+                                 boolean immovable, String tag, double scale) {
         Mannequin body = sky.spawn(loc, Mannequin.class, m -> {
             UUID skinId = UUID.nameUUIDFromBytes(("qideng:sky:" + skinIdKey).getBytes(StandardCharsets.UTF_8));
             String profileName = "qd_" + skinIdKey;
@@ -795,157 +711,22 @@ final class SkyCourt implements Listener {
         p.sendMessage("已配发擂台体验武装（[" + stats.weapon().archetype() + "] " + stats.shortSummary() + "），走出擂台自动退出并归还背包。");
     }
 
-    private Mannequin spawnSpireWaveBody(SpireWave wave) {
-        return spawnMannequinBody(
-            new Location(sky, -63.5, SPIRE_Y, -73.5, 90f, 0f),
-            "spire_" + wave.name().toLowerCase(Locale.ROOT),
-            wave.skin, wave.slim, wave.hand, null, wave.armor, wave.armorDye,
-            false, "qd_sky_guardian", wave.scale);
-    }
-
-    void startSpire(Player p) {
-        var profile = store.getProfile(p.getUniqueId());
-        if (!eligible(p) || sky.getDifficulty() == Difficulty.PEACEFUL || profile == null) {
-            p.sendMessage("请以生存或冒险模式步行入场，和平难度暂停试炼。");
-            return;
-        }
-        sky.getChunkAt(-69 >> 4, -74 >> 4);
-        sky.getChunkAt(-64 >> 4, -74 >> 4);
-        if (!clear(-69, 110, -74) || !clear(-64, 110, -74)) {
-            p.sendMessage("西北星环圣塔尚未就绪，请靠近晶柱后重试。");
-            return;
-        }
-        DummySession oldDummy = dummies.get(p.getUniqueId());
-        if (oldDummy != null) stopDummy(oldDummy, null);
-        Match oldMatch = players.get(p.getUniqueId());
-        if (oldMatch != null) stop(oldMatch, null);
-
-        Location startLoc = new Location(sky, -68.5, SPIRE_Y, -73.5, -90f, 0f);
-        if (!p.teleport(startLoc) || !eligible(p) || !insideSpire(p.getLocation())) return;
-
-        SpireWave wave = SpireWave.W1;
-        Mannequin body = spawnSpireWaveBody(wave);
-        if (!body.isValid() || !eligible(p)) {
-            removeMannequinBody(body);
-            p.sendMessage("圣塔守卫未能入场，本次试炼已取消。");
-            return;
-        }
-        SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog, store);
-        var m = new Match(p, body, wave.behavior, stats, false, true, wave.name, wave.hp, wave.arm, wave.hitDamage, 1);
-        players.put(p.getUniqueId(), m);
-        guardians.put(body.getUniqueId(), m);
-        gear.equipArenaLoadout(p, stats);
-        label(m);
-        p.showEntity(plugin, body);
-        p.showBossBar(m.bar);
-        p.playSound(p, Sound.BLOCK_AMETHYST_BLOCK_RESONATE, 0.8f, 1.15f);
-        p.sendMessage(Component.text("西北星环圣塔 · 第 1/3 波「" + wave.name + "」入场！", NamedTextColor.LIGHT_PURPLE));
-        p.sendMessage("已配发隔离试炼武装（[" + stats.weapon().archetype() + "] " + stats.shortSummary() + "），离开圣塔大厅自动退出并归还背包。");
-    }
-
     private void onEnemyDefeated(Match m) {
         if (!m.spire) {
+            if (SkyCombatRules.onEnemyDefeated(m.combatProfile, m.combat, System.currentTimeMillis())) {
+                playAegisHaloFeedback(m.player);
+            }
             finish(m, true);
             return;
         }
         if (m.spireWave < 3) {
-            advanceSpireWave(m);
+            spire.advanceWave(m);
         } else {
-            finishSpire(m, true);
-        }
-    }
-
-    private void advanceSpireWave(Match m) {
-        if (players.get(m.player.getUniqueId()) != m) return;
-        if (m.body != null) {
-            guardians.remove(m.body.getUniqueId(), m);
-            removeMannequinBody(m.body);
-            m.body = null;
-        }
-        m.impact = 0;
-        m.second = false;
-        m.frostUntilMs = 0L;
-        m.pierceUntilMs = 0L;
-        m.pierceStacks = 0;
-        int waveHeal = Math.max(1, (int) Math.round(m.maxHp * 0.25));
-        m.hp = Math.min(m.maxHp, m.hp + waveHeal);
-        m.awaitingBlessing = true;
-        m.blessingDeadlineMs = System.currentTimeMillis() + 15_000L;
-        Player p = m.player;
-        p.playSound(p, Sound.BLOCK_AMETHYST_CLUSTER_BREAK, 0.8f, 1.3f);
-        p.spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.2, 0), 16, 0.5, 0.4, 0.5, 0.03);
-        p.sendMessage(Component.text(
-                "✦ 第 " + m.spireWave + "/3 波清除！体力 +" + waveHeal + "，请选择波次赐福（15 秒后默认星芒锐锋）。",
-                NamedTextColor.LIGHT_PURPLE)
-            .append(Component.text(" 〔星芒锐锋〕", NamedTextColor.GOLD).clickEvent(ClickEvent.runCommand("/sky spire bless edge")))
-            .append(Component.text(" 〔圣塔壁垒〕", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/sky spire bless aegis")))
-            .append(Component.text(" 〔星辉疾奏〕", NamedTextColor.GREEN).clickEvent(ClickEvent.runCommand("/sky spire bless haste"))));
-        openSpireBlessDialog(m);
-    }
-
-    void chooseSpireBlessing(Player p, String rawChoice) {
-        Match m = players.get(p.getUniqueId());
-        if (m == null || !m.spire || !m.awaitingBlessing || !ready(p)) {
-            p.sendMessage("当前不在圣塔波次赐福选择阶段。");
-            return;
-        }
-        String choice = rawChoice == null ? "" : rawChoice.toLowerCase(Locale.ROOT);
-        if (!choice.equals("edge") && !choice.equals("aegis") && !choice.equals("haste")) {
-            p.sendMessage("可选赐福：edge（星芒锐锋）、aegis（圣塔壁垒）、haste（星辉疾奏）。");
-            return;
-        }
-        applySpireBlessing(m, choice);
-    }
-
-    private void applySpireBlessing(Match m, String choice) {
-        if (players.get(m.player.getUniqueId()) != m || !m.awaitingBlessing) return;
-        Player p = m.player;
-        if (!valid(m)) {
-            stop(m, "离开西北星环圣塔，试炼已结束。");
-            return;
-        }
-        String blessName;
-        switch (choice) {
-            case "aegis" -> {
-                m.spireArmBonus += 25;
-                int extraHeal = Math.max(1, (int) Math.round(m.maxHp * 0.30));
-                m.hp = Math.min(m.maxHp, m.hp + extraHeal);
-                blessName = "圣塔壁垒 (ARM +25, 体力 +" + extraHeal + ")";
+            if (SkyCombatRules.onEnemyDefeated(m.combatProfile, m.combat, System.currentTimeMillis())) {
+                playAegisHaloFeedback(m.player);
             }
-            case "haste" -> {
-                m.spireCdScale *= 0.75;
-                blessName = "星辉疾奏 (战技 CD -25%)";
-            }
-            default -> {
-                m.spireDmgBonus += 0.18;
-                blessName = "星芒锐锋 (全伤害 +18%)";
-            }
+            spire.finish(m, true);
         }
-        m.spireWave++;
-        SpireWave wave = SpireWave.values()[m.spireWave - 1];
-        Mannequin nextBody = spawnSpireWaveBody(wave);
-        if (!nextBody.isValid()) {
-            removeMannequinBody(nextBody);
-            stop(m, "下一波圣塔守卫未能入场，试炼已安全结束。");
-            return;
-        }
-        m.body = nextBody;
-        m.opponent = wave.behavior;
-        m.enemyName = wave.name;
-        m.enemyMaxHp = wave.hp;
-        m.enemyHp = wave.hp;
-        m.enemyArm = wave.arm;
-        m.enemyHitDamage = wave.hitDamage;
-        m.awaitingBlessing = false;
-        m.impact = 0;
-        m.second = false;
-        m.nextAttack = m.age + 24;
-        guardians.put(nextBody.getUniqueId(), m);
-        label(m);
-        p.showEntity(plugin, nextBody);
-        p.playSound(p, Sound.BLOCK_BEACON_ACTIVATE, 0.75f, 1.25f);
-        p.sendMessage(Component.text("✦ 已激活赐福「" + blessName + "」· 第 " + m.spireWave + "/3 波「" + wave.name + "」入场！",
-            NamedTextColor.GOLD));
     }
 
     void startDummy(Player p, boolean heavyArmor) {
@@ -996,7 +777,7 @@ final class SkyCourt implements Listener {
         d.samples.clear();
         d.totalDamage = 0;
         d.peakHit = 0;
-        d.resetRuneState();
+        d.combat.resetAll();
         ItemStack chest = ItemStack.of(d.armor == 100 ? Material.NETHERITE_CHESTPLATE : Material.LEATHER_CHESTPLATE);
         if (d.armor == 0) {
             chest.editMeta(LeatherArmorMeta.class, meta -> meta.setColor(Color.fromRGB(0x8b6a4e)));
@@ -1030,7 +811,7 @@ final class SkyCourt implements Listener {
     }
 
     private boolean valid(Match m) {
-        int limit = m.spire ? SPIRE_LIMIT : LIMIT;
+        int limit = m.spire ? SkySpire.LIMIT : LIMIT;
         if (!eligible(m.player) || m.seconds() >= limit || !insideFor(m, m.player.getLocation())) return false;
         if (m.awaitingBlessing && m.body == null) return true;
         return m.body != null && m.body.isValid() && !m.body.isDead() && insideFor(m, m.body.getLocation());
@@ -1077,44 +858,6 @@ final class SkyCourt implements Listener {
         };
     }
 
-    private static DamageRoll calcHitDamage(SkyMenus.ArenaStats stats, int targetArm, double multiplier, boolean allowCrit) {
-        return calcHitDamage(stats, targetArm, multiplier, allowCrit, 0.0);
-    }
-
-    private static DamageRoll calcHitDamage(SkyMenus.ArenaStats stats, int targetArm, double multiplier, boolean allowCrit,
-                                            double flatOffenseBonus) {
-        double panel = stats.primaryOffense() + flatOffenseBonus;
-        boolean crit = allowCrit && ThreadLocalRandom.current().nextInt(100) < stats.critPct();
-        double mitigated = panel * multiplier * (100.0 / (100.0 + Math.max(0, targetArm)));
-        if (crit) mitigated *= 1.5;
-        return new DamageRoll(Math.max(1, (int) Math.round(mitigated)), crit);
-    }
-
-    private static int effectiveTargetArm(int baseArm, long pierceUntilMs, long now) {
-        return now < pierceUntilMs ? (int) Math.round(baseArm * 0.75) : baseArm;
-    }
-
-    private static int applyPlayerIncomingDamage(Match m, int rawCost) {
-        if (m.bulwarkHitsLeft > 0) {
-            rawCost = Math.max(1, (int) Math.round(rawCost * 0.80));
-            m.bulwarkHitsLeft--;
-        }
-        if (System.currentTimeMillis() < m.bulwarkUntilMs && m.bulwarkShield > 0) {
-            int absorbed = Math.min(m.bulwarkShield, rawCost);
-            m.bulwarkShield -= absorbed;
-            rawCost -= absorbed;
-        }
-        return rawCost;
-    }
-
-    private static void applyFrostMark(Player p, LivingEntity target) {
-        p.spawnParticle(Particle.SNOWFLAKE, target.getLocation().add(0, 1.1, 0), 8, 0.35, 0.35, 0.35, 0.02);
-    }
-
-    private int mitigateIncoming(int rawDamage, int playerArm) {
-        return Math.max(1, (int) Math.round(rawDamage * (100.0 / (100.0 + Math.max(0, playerArm)))));
-    }
-
     private static boolean checkPrimaryTarget(Player p, LivingEntity target, String archetype, boolean rangedCheck) {
         if (!p.canSee(target) || !p.hasLineOfSight(target)) return false;
         if (!rangedCheck) {
@@ -1149,6 +892,16 @@ final class SkyCourt implements Listener {
         return true;
     }
 
+    private static String strikeTags(boolean arcaneBolt, SkyCombatRules.StrikeResult res) {
+        return (arcaneBolt ? " ✦星矢" : "")
+            + (res.frostConsumed() ? " ❄霜息" : "")
+            + (res.manaSurgeConsumed() ? " ✦过载" : "")
+            + (res.quakeDamage() > 0 ? " ✦震荡" : "")
+            + (res.starChainDamage() > 0 ? " ✦连星" : "")
+            + (res.orbitEchoDamage() > 0 ? " ✦回响" : "")
+            + (res.crit() ? " ★暴击" : "");
+    }
+
     private boolean performMatchPrimary(Match m, boolean rangedCheck) {
         Player p = m.player;
         long now = System.currentTimeMillis();
@@ -1156,54 +909,38 @@ final class SkyCourt implements Listener {
                 || !checkPrimaryTarget(p, m.body, m.archetype, rangedCheck)) return false;
         m.nextHitMs = now + attackIntervalMs(m.archetype);
         m.hits++;
-        String rId = runeId(m.stats);
-        double mult = m.hits % 3 == 0 ? 1.35 : 1.0;
+        boolean finisher = m.hits % 3 == 0;
+        double mult = finisher ? 1.35 : 1.0;
         boolean brokeShield = m.blocking() && p.isSneaking();
         boolean blockedCounter = m.blocking() && !p.isSneaking();
-        boolean frostBonus = !blockedCounter && "rune_frost_edge".equals(rId) && now < m.frostUntilMs;
-        if (frostBonus) {
-            m.frostUntilMs = 0L;
-            mult *= 1.15;
-        }
-        boolean surgeBonus = !blockedCounter && m.manaSurgeReady;
-        double flatBonus = 0.0;
-        if (surgeBonus) {
-            m.manaSurgeReady = false;
-            flatBonus = m.stats.sp() * 0.20;
-        }
         boolean arcaneBolt = !blockedCounter && consumeArcaneBolt(p, m.archetype, m);
         double spireMult = m.spire ? (1.0 + m.spireDmgBonus) : 1.0;
-        double effectiveMult = (arcaneBolt ? mult * 1.10 : mult) * spireMult;
-        int enemyArm = effectiveTargetArm(m.enemyArm, m.pierceUntilMs, now);
-        DamageRoll roll = blockedCounter
-            ? calcHitDamage(m.stats, enemyArm, 0.25, false)
-            : calcHitDamage(m.stats, enemyArm, effectiveMult, true, flatBonus);
-        int reflect = blockedCounter ? applyPlayerIncomingDamage(m, mitigateIncoming(10, m.effectiveArm())) : 0;
+        double extraMult = (arcaneBolt ? 1.10 : 1.0) * spireMult;
+        SkyCombatRules.StrikeResult res = SkyCombatRules.resolveOffensiveStrike(
+            m.combatProfile, m.combat, m.enemyArm, mult, true, finisher, false, blockedCounter,
+            m.hp < m.maxHp, extraMult, now, ThreadLocalRandom.current().nextDouble());
+        int rawReflect = blockedCounter ? SkyCombatRules.mitigateIncoming(10, m.effectiveArm()) : 0;
         Location hitLoc = m.body.getLocation().add(0, 1.1, 0);
         if (rangedCheck) spawnRangedTrail(p, p.getEyeLocation(), hitLoc, m.archetype, arcaneBolt);
         HitKind kind = brokeShield ? HitKind.SHIELD_BREAK
             : blockedCounter ? HitKind.BLOCKED
-            : (m.hits % 3 == 0) ? HitKind.FINISHER : HitKind.NORMAL;
-        if (!blockedCounter && m.hits % 3 == 0 && "rune_frost_edge".equals(rId)) {
-            m.frostUntilMs = now + 2_000L;
-            applyFrostMark(p, m.body);
-        }
+            : finisher ? HitKind.FINISHER : HitKind.NORMAL;
         Mannequin bodyRef = m.body;
-        int dealt = applyStrikeToMatch(m, roll, kind, reflect);
-        playCombatVfx(p, bodyRef.getLocation(), m.archetype, false, m.hits % 3 == 0);
+        int shownArm = SkyCombatRules.effectiveTargetArm(m.enemyArm, m.combat, now);
+        int dealt = applyStrikeToMatch(m, res, kind, rawReflect, now);
+        playCombatVfx(p, bodyRef.getLocation(), m.archetype, false, finisher);
         if (players.get(p.getUniqueId()) == m) {
-            String extraTags = (arcaneBolt ? " ✦星矢" : "") + (frostBonus ? " ❄霜息" : "")
-                + (surgeBonus ? " ✦过载" : "") + (roll.crit() ? " ★暴击" : "");
+            String tags = strikeTags(arcaneBolt, res);
             if (brokeShield) {
                 p.playSound(p, Sound.ITEM_SHIELD_BREAK, 0.75f, 1.0f);
-                p.sendActionBar(Component.text("破盾成功！连击" + extraTags + " -" + dealt, NamedTextColor.GOLD));
+                p.sendActionBar(Component.text("破盾成功！连击" + tags + " -" + dealt, NamedTextColor.GOLD));
             } else if (blockedCounter) {
                 p.playSound(p, Sound.ITEM_SHIELD_BLOCK, 0.75f, 0.9f);
-                p.sendActionBar(Component.text("守卫举盾反击！体力 -" + reflect + "（潜行/战技破盾）", NamedTextColor.RED));
-            } else if (m.hits % 3 == 0) {
-                p.sendActionBar(Component.text("三段重击！" + extraTags + " -" + dealt, NamedTextColor.GOLD));
+                p.sendActionBar(Component.text("守卫举盾反击！（潜行/战技破盾）", NamedTextColor.RED));
+            } else if (finisher) {
+                p.sendActionBar(Component.text("三段重击！" + tags + " -" + dealt, NamedTextColor.GOLD));
             } else {
-                p.sendActionBar(Component.text("连击 " + (m.hits % 3) + "/3" + extraTags + " · -" + dealt, NamedTextColor.WHITE));
+                p.sendActionBar(Component.text("连击 " + (m.hits % 3) + "/3" + tags + " · -" + dealt + " (ARM " + shownArm + ")", NamedTextColor.WHITE));
             }
         }
         return true;
@@ -1215,36 +952,21 @@ final class SkyCourt implements Listener {
         if (now < d.nextHitMs || !validDummy(d) || !checkPrimaryTarget(p, d.body, d.archetype, rangedCheck)) return false;
         d.nextHitMs = now + attackIntervalMs(d.archetype);
         d.hits++;
-        String rId = runeId(d.stats);
-        double mult = d.hits % 3 == 0 ? 1.35 : 1.0;
-        boolean frostBonus = "rune_frost_edge".equals(rId) && now < d.frostUntilMs;
-        if (frostBonus) {
-            d.frostUntilMs = 0L;
-            mult *= 1.15;
-        }
-        boolean surgeBonus = d.manaSurgeReady;
-        double flatBonus = 0.0;
-        if (surgeBonus) {
-            d.manaSurgeReady = false;
-            flatBonus = d.stats.sp() * 0.20;
-        }
+        boolean finisher = d.hits % 3 == 0;
+        double mult = finisher ? 1.35 : 1.0;
         boolean arcaneBolt = consumeArcaneBolt(p, d.archetype, null);
-        if (arcaneBolt) mult *= 1.10;
-        int enemyArm = effectiveTargetArm(d.armor, d.pierceUntilMs, now);
-        DamageRoll roll = calcHitDamage(d.stats, enemyArm, mult, true, flatBonus);
+        SkyCombatRules.StrikeResult res = SkyCombatRules.resolveOffensiveStrike(
+            d.combatProfile, d.combat, d.armor, mult, true, finisher, false, false,
+            false, arcaneBolt ? 1.10 : 1.0, now, ThreadLocalRandom.current().nextDouble());
+        int effArm = SkyCombatRules.effectiveTargetArm(d.armor, d.combat, now);
         Location hitLoc = d.body.getLocation().add(0, 1.1, 0);
         if (rangedCheck) spawnRangedTrail(p, p.getEyeLocation(), hitLoc, d.archetype, arcaneBolt);
-        HitKind kind = (d.hits % 3 == 0) ? HitKind.FINISHER : HitKind.NORMAL;
-        if (d.hits % 3 == 0 && "rune_frost_edge".equals(rId)) {
-            d.frostUntilMs = now + 2_000L;
-            applyFrostMark(p, d.body);
-        }
-        int dealt = applyStrikeToDummy(d, roll, kind);
-        playCombatVfx(p, d.body.getLocation(), d.archetype, false, d.hits % 3 == 0);
-        String suffix = (d.hits % 3 == 0 ? "（三段重击）" : "") + (arcaneBolt ? " ✦星矢" : "")
-            + (frostBonus ? " ❄霜息" : "") + (surgeBonus ? " ✦过载" : "") + (roll.crit() ? " ★暴击" : "");
-        p.sendActionBar(Component.text("命中木桩" + suffix + " -" + dealt + "（ARM " + enemyArm + "）",
-            roll.crit() ? NamedTextColor.GOLD : NamedTextColor.AQUA));
+        HitKind kind = finisher ? HitKind.FINISHER : HitKind.NORMAL;
+        int dealt = applyStrikeToDummy(d, res, kind, now);
+        playCombatVfx(p, d.body.getLocation(), d.archetype, false, finisher);
+        String suffix = (finisher ? "（三段重击）" : "") + strikeTags(arcaneBolt, res);
+        p.sendActionBar(Component.text("命中木桩" + suffix + " -" + dealt + "（ARM " + effArm + "）",
+            res.crit() ? NamedTextColor.GOLD : NamedTextColor.AQUA));
         return true;
     }
 
@@ -1366,11 +1088,12 @@ final class SkyCourt implements Listener {
         p.setCooldown(cdKey, cdTicks);
         p.swingMainHand();
 
-        SkyMenus.ArenaStats stats = m != null ? m.stats : d.stats;
-        String rId = runeId(stats);
-        if ("rune_mana_surge".equals(rId)) {
-            if (m != null) m.manaSurgeReady = true;
-            else d.manaSurgeReady = true;
+        long now = System.currentTimeMillis();
+        SkyCombatRules.CombatProfile cProf = m != null ? m.combatProfile : d.combatProfile;
+        SkyCombatRules.CombatState cState = m != null ? m.combat : d.combat;
+        if (SkyCombatRules.onSkillCast(cProf, cState, now)) {
+            p.spawnParticle(Particle.ENCHANT, p.getLocation().add(0, 1.2, 0), 14, 0.35, 0.35, 0.35, 0.15);
+            p.playSound(p, Sound.BLOCK_ENCHANTMENT_TABLE_USE, 0.6f, 1.3f);
         }
 
         if ("SPEAR".equals(archetype)) {
@@ -1392,7 +1115,6 @@ final class SkyCourt implements Listener {
         }
         playCombatVfx(p, target.getLocation(), archetype, true, true);
         if (dist <= maxDist && dot >= minDot && p.hasLineOfSight(target)) {
-            long now = System.currentTimeMillis();
             double skillMult = switch (archetype) {
                 case "GREATSWORD" -> 1.75;
                 case "SPEAR" -> 1.45;
@@ -1400,45 +1122,31 @@ final class SkyCourt implements Listener {
                 case "CROSSBOW" -> 1.55;
                 default -> 1.50;
             };
-            if (arcaneBolt) skillMult *= 1.10;
-            boolean frostBonus = false;
-            if ("rune_frost_edge".equals(rId)) {
-                long fUntil = m != null ? m.frostUntilMs : d.frostUntilMs;
-                if (now < fUntil) {
-                    frostBonus = true;
-                    skillMult *= 1.15;
-                    if (m != null) m.frostUntilMs = 0L;
-                    else d.frostUntilMs = 0L;
-                }
-            }
-            if (m != null && m.spire) skillMult *= (1.0 + m.spireDmgBonus);
+            double spireMult = m != null && m.spire ? (1.0 + m.spireDmgBonus) : 1.0;
+            double extraMult = (arcaneBolt ? 1.10 : 1.0) * spireMult;
             int baseArm = m != null ? m.enemyArm : d.armor;
-            long pUntil = m != null ? m.pierceUntilMs : d.pierceUntilMs;
-            int targetArm = effectiveTargetArm(baseArm, pUntil, now);
-            DamageRoll roll = calcHitDamage(stats, targetArm, skillMult, true);
+            boolean canHeal = m != null && m.hp < m.maxHp;
+            SkyCombatRules.StrikeResult res = SkyCombatRules.resolveOffensiveStrike(
+                cProf, cState, baseArm, skillMult, false, false, true, false,
+                canHeal, extraMult, now, ThreadLocalRandom.current().nextDouble());
             boolean breaksShield = "GREATSWORD".equals(archetype) || "SPEAR".equals(archetype) || "STAFF".equals(archetype);
             boolean brokeShield = m != null && m.blocking() && breaksShield;
             HitKind kind = brokeShield ? HitKind.SHIELD_BREAK : HitKind.SKILL;
-            if ("rune_frost_edge".equals(rId)) {
-                if (m != null) m.frostUntilMs = now + 2_000L;
-                else d.frostUntilMs = now + 2_000L;
-                applyFrostMark(p, target);
-            }
             int dealt;
             if (m != null) {
                 m.hits++;
-                dealt = applyStrikeToMatch(m, roll, kind, 0);
+                dealt = applyStrikeToMatch(m, res, kind, 0, now);
             } else {
                 d.hits++;
-                dealt = applyStrikeToDummy(d, roll, kind);
+                dealt = applyStrikeToDummy(d, res, kind, now);
             }
             if (m == null || players.get(p.getUniqueId()) == m) {
-                String extraTags = (arcaneBolt ? " ✦星矢" : "") + (frostBonus ? " ❄霜息" : "") + (roll.crit() ? " ★暴击" : "");
+                String tags = strikeTags(arcaneBolt, res);
                 if (brokeShield) {
                     p.playSound(p, Sound.ITEM_SHIELD_BREAK, 0.75f, 1.0f);
-                    p.sendActionBar(Component.text("破盾成功！战技命中 -" + dealt + extraTags, NamedTextColor.GOLD));
+                    p.sendActionBar(Component.text("破盾成功！战技命中 -" + dealt + tags, NamedTextColor.GOLD));
                 } else {
-                    p.sendActionBar(Component.text("释放战技！命中 -" + dealt + extraTags, NamedTextColor.GOLD));
+                    p.sendActionBar(Component.text("释放战技！命中 -" + dealt + tags, NamedTextColor.GOLD));
                 }
             }
         } else {
@@ -1475,8 +1183,7 @@ final class SkyCourt implements Listener {
             vz = (vz / len) * 0.78;
         }
         p.setVelocity(new Vector(vx, 0.12, vz));
-        boolean galeStep = "rune_gale_step".equals(runeId(m != null ? m.stats : d.stats));
-        p.setCooldown(SkyGear.CD_DODGE, galeStep ? 34 : 50);
+        p.setCooldown(SkyGear.CD_DODGE, SkyCombatRules.dodgeCooldownTicks(m != null ? m.combatProfile : d.combatProfile));
         if (m != null) m.dodgeUntil = m.age + 12;
 
         Location at = p.getLocation().add(0, 0.9, 0);
@@ -1541,10 +1248,10 @@ final class SkyCourt implements Listener {
         }
     }
 
-    private void playHitFeedback(Player p, Mannequin body, int dealt, DamageRoll roll, HitKind kind, int comboStep, boolean heavyArmor) {
+    private void playHitFeedback(Player p, Mannequin body, int dealt, boolean crit, HitKind kind, int comboStep, boolean heavyArmor) {
         body.playHurtAnimation(0f);
         p.spawnParticle(Particle.CRIT, body.getLocation().add(0, 1.3, 0),
-            (kind == HitKind.SKILL || kind == HitKind.SHIELD_BREAK || roll.crit()) ? 14 : 8, .25, .25, .25, .05);
+            (kind == HitKind.SKILL || kind == HitKind.SHIELD_BREAK || crit) ? 14 : 8, .25, .25, .25, .05);
         float pitch = kind == HitKind.BLOCKED ? 0.55f : heavyArmor ? 0.75f : switch (comboStep) {
             case 1 -> 0.95f;
             case 2 -> 1.10f;
@@ -1554,13 +1261,13 @@ final class SkyCourt implements Listener {
         if (kind == HitKind.FINISHER || kind == HitKind.SKILL || kind == HitKind.SHIELD_BREAK) {
             p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_STRONG, 0.45f, 1.1f);
         }
-        if (roll.crit()) {
+        if (crit) {
             p.playSound(p, Sound.BLOCK_AMETHYST_BLOCK_CHIME, 0.45f, 1.65f);
         }
         String text;
         NamedTextColor color;
         boolean big;
-        if (roll.crit()) {
+        if (crit) {
             text = "★ -" + dealt + "!";
             color = NamedTextColor.GOLD;
             big = true;
@@ -1577,60 +1284,85 @@ final class SkyCourt implements Listener {
         spawnDamagePopup(p, body.getLocation(), text, color, big);
     }
 
-    private void triggerEmberVfx(Player p, LivingEntity target, int burnDamage) {
-        p.spawnParticle(Particle.FLAME, target.getLocation().add(0, 1.2, 0), 14, 0.35, 0.35, 0.35, 0.03);
-        p.playSound(p, Sound.ITEM_FIRECHARGE_USE, 0.65f, 1.2f);
-        spawnDamagePopup(p, target.getLocation(), "🔥 -" + burnDamage, NamedTextColor.RED, true);
+    private void triggerStrikeExtrasVfx(
+            Player p, Mannequin body, SkyCombatRules.StrikeResult res,
+            int emberShown, int quakeShown, int starShown, int orbitShown, boolean targetAlive) {
+        Location base = body.getLocation();
+        if (emberShown > 0) {
+            p.spawnParticle(Particle.FLAME, base.clone().add(0, 1.2, 0), 14, 0.35, 0.35, 0.35, 0.03);
+            p.playSound(p, Sound.ITEM_FIRECHARGE_USE, 0.65f, 1.2f);
+            spawnDamagePopup(p, base, "🔥 -" + emberShown, NamedTextColor.RED, true);
+        }
+        if (targetAlive && res.pierceProcced()) {
+            p.playSound(p, Sound.BLOCK_ANVIL_LAND, 0.35f, 1.6f);
+            p.spawnParticle(Particle.ENCHANTED_HIT, base.clone().add(0, 1.2, 0), 12, 0.3, 0.3, 0.3, 0.04);
+            spawnDamagePopup(p, base, "破甲 -25%ARM", NamedTextColor.YELLOW, false);
+        }
+        if (quakeShown > 0) {
+            p.playSound(p, Sound.ENTITY_GENERIC_EXPLODE, 0.35f, res.quakePlus() ? 1.25f : 1.5f);
+            p.spawnParticle(Particle.SWEEP_ATTACK, base.clone().add(0, 1.0, 0), 4, 0.4, 0.2, 0.4, 0.0);
+            spawnDamagePopup(p, base, "✦震荡 -" + quakeShown, NamedTextColor.GOLD, true);
+        }
+        if (starShown > 0) {
+            p.playSound(p, Sound.ENTITY_ARROW_HIT_PLAYER, 0.55f, 1.45f);
+            p.spawnParticle(Particle.ELECTRIC_SPARK, base.clone().add(0, 1.2, 0), 12, 0.3, 0.3, 0.3, 0.04);
+            spawnDamagePopup(p, base, (res.starChainPierce() ? "✦连星破甲 -" : "✦连星 -") + starShown, NamedTextColor.AQUA, true);
+        }
+        if (res.starChainCdRefund()) {
+            int rem = p.getCooldown(SkyGear.CD_CROSSBOW);
+            if (rem > 0) p.setCooldown(SkyGear.CD_CROSSBOW, Math.max(0, rem - 20));
+        }
+        if (orbitShown > 0) {
+            p.playSound(p, Sound.BLOCK_AMETHYST_CLUSTER_HIT, 0.55f, 1.35f);
+            p.spawnParticle(Particle.ENCHANT, base.clone().add(0, 1.2, 0),
+                10 * Math.max(1, res.orbitEchoHits()), 0.35, 0.35, 0.35, 0.08);
+            String hitsTag = res.orbitEchoHits() > 1 ? "x" + res.orbitEchoHits() : "";
+            spawnDamagePopup(p, base, "✦回响" + hitsTag + " -" + orbitShown, NamedTextColor.LIGHT_PURPLE, true);
+        }
     }
 
-    private void triggerPierceVfx(Player p, LivingEntity target) {
-        p.playSound(p, Sound.BLOCK_ANVIL_LAND, 0.35f, 1.6f);
-        p.spawnParticle(Particle.ENCHANTED_HIT, target.getLocation().add(0, 1.2, 0), 12, 0.3, 0.3, 0.3, 0.04);
-        spawnDamagePopup(p, target.getLocation(), "破甲 -25%ARM", NamedTextColor.YELLOW, false);
-    }
-
-    private int applyStrikeToMatch(Match m, DamageRoll roll, HitKind kind, int counterSelfCost) {
+    private int applyStrikeToMatch(Match m, SkyCombatRules.StrikeResult res, HitKind kind, int counterSelfCost, long now) {
         Player p = m.player;
-        long now = System.currentTimeMillis();
-        String rId = runeId(m.stats);
         boolean breaksShield = kind == HitKind.SHIELD_BREAK || kind == HitKind.PARRY;
         if (m.blocking() && breaksShield) {
             m.brokenUntil = m.age + 40;
         }
-        int dealt = Math.min(m.enemyHp, roll.damage());
+        int dealt = Math.min(m.enemyHp, res.mainDamage());
         m.enemyHp -= dealt;
         if (counterSelfCost > 0) {
             m.hp = Math.max(0, m.hp - counterSelfCost);
         }
+        int extraDamage = 0;
+        int emberShown = 0, quakeShown = 0, starShown = 0, orbitShown = 0;
         if (kind != HitKind.BLOCKED && dealt > 0) {
-            if ("rune_vampiric_dew".equals(rId) && m.hp > 0 && m.enemyHp > 0 && now >= m.nextVampMs && m.hp < m.maxHp) {
-                int heal = Math.min(10, Math.max(1, (int) Math.round(dealt * 0.08)));
-                m.hp = Math.min(m.maxHp, m.hp + heal);
-                m.nextVampMs = now + 1_000L;
+            if (res.vampHeal() > 0 && m.hp > 0 && m.enemyHp > 0 && m.hp < m.maxHp) {
+                m.hp = Math.min(m.maxHp, m.hp + res.vampHeal());
                 p.spawnParticle(Particle.HEART, p.getLocation().add(0, 1.4, 0), 3, 0.2, 0.2, 0.2, 0.0);
             }
-            if ("rune_ember_spark".equals(rId) && m.enemyHp > 0
-                    && (roll.crit() || kind == HitKind.FINISHER || kind == HitKind.SKILL)) {
-                m.emberStacks++;
-                if (m.emberStacks >= 3) {
-                    m.emberStacks = 0;
-                    int burn = Math.min(m.enemyHp, Math.max(1, (int) Math.round(m.stats.primaryOffense() * 0.35)));
-                    m.enemyHp -= burn;
-                    triggerEmberVfx(p, m.body, burn);
-                    progress(p, burn);
-                }
+            if (res.emberBurn() > 0 && m.enemyHp > 0) {
+                emberShown = Math.min(m.enemyHp, res.emberBurn());
+                m.enemyHp -= emberShown;
+                extraDamage += emberShown;
             }
-            if ("rune_pierce_mark".equals(rId) && m.enemyHp > 0 && now >= m.pierceUntilMs) {
-                m.pierceStacks++;
-                if (m.pierceStacks >= 4) {
-                    m.pierceStacks = 0;
-                    m.pierceUntilMs = now + 4_000L;
-                    triggerPierceVfx(p, m.body);
-                }
+            if (res.quakeDamage() > 0 && m.enemyHp > 0) {
+                quakeShown = Math.min(m.enemyHp, res.quakeDamage());
+                m.enemyHp -= quakeShown;
+                extraDamage += quakeShown;
             }
+            if (res.starChainDamage() > 0 && m.enemyHp > 0) {
+                starShown = Math.min(m.enemyHp, res.starChainDamage());
+                m.enemyHp -= starShown;
+                extraDamage += starShown;
+            }
+            if (res.orbitEchoDamage() > 0 && m.enemyHp > 0) {
+                orbitShown = Math.min(m.enemyHp, res.orbitEchoDamage());
+                m.enemyHp -= orbitShown;
+                extraDamage += orbitShown;
+            }
+            triggerStrikeExtrasVfx(p, m.body, res, emberShown, quakeShown, starShown, orbitShown, m.enemyHp > 0);
         }
         label(m);
-        playHitFeedback(p, m.body, dealt, roll, kind, (m.hits - 1) % 3 + 1, false);
+        playHitFeedback(p, m.body, dealt, res.crit(), kind, (m.hits - 1) % 3 + 1, false);
         if (!m.spire && m.needsFtueTraining && m.hits >= 3) {
             m.needsFtueTraining = false;
             var profile = store.getProfile(p.getUniqueId());
@@ -1639,47 +1371,48 @@ final class SkyCourt implements Listener {
                 p.sendMessage("艾伦 · 三次命中！已完成擂台入门训练。");
             }
         }
-        progress(p, dealt);
+        progress(p, dealt + extraDamage);
         if (m.hp == 0) {
-            if (m.spire) finishSpire(m, false); else finish(m, false);
+            if (m.spire) spire.finish(m, false); else finish(m, false);
         } else if (m.enemyHp == 0) {
             onEnemyDefeated(m);
         }
-        return dealt;
+        return dealt + extraDamage;
     }
 
-    private int applyStrikeToDummy(DummySession d, DamageRoll roll, HitKind kind) {
+    private void recordDummyExtra(DummySession d, int amount, long now) {
+        d.totalDamage += amount;
+        d.peakHit = Math.max(d.peakHit, amount);
+        d.samples.addLast(new HitSample(now, amount));
+    }
+
+    private int applyStrikeToDummy(DummySession d, SkyCombatRules.StrikeResult res, HitKind kind, long now) {
         Player p = d.player;
-        long now = System.currentTimeMillis();
-        String rId = runeId(d.stats);
-        int dealt = roll.damage();
-        d.totalDamage += dealt;
-        d.peakHit = Math.max(d.peakHit, dealt);
-        d.samples.addLast(new HitSample(now, dealt));
-        if ("rune_ember_spark".equals(rId) && (roll.crit() || kind == HitKind.FINISHER || kind == HitKind.SKILL)) {
-            d.emberStacks++;
-            if (d.emberStacks >= 3) {
-                d.emberStacks = 0;
-                int burn = Math.max(1, (int) Math.round(d.stats.primaryOffense() * 0.35));
-                d.totalDamage += burn;
-                d.peakHit = Math.max(d.peakHit, burn);
-                d.samples.addLast(new HitSample(now, burn));
-                triggerEmberVfx(p, d.body, burn);
-                progress(p, burn);
-            }
+        int dealt = res.mainDamage();
+        recordDummyExtra(d, dealt, now);
+        int extraDamage = 0;
+        if (res.emberBurn() > 0) {
+            recordDummyExtra(d, res.emberBurn(), now);
+            extraDamage += res.emberBurn();
         }
-        if ("rune_pierce_mark".equals(rId) && now >= d.pierceUntilMs) {
-            d.pierceStacks++;
-            if (d.pierceStacks >= 4) {
-                d.pierceStacks = 0;
-                d.pierceUntilMs = now + 4_000L;
-                triggerPierceVfx(p, d.body);
-            }
+        if (res.quakeDamage() > 0) {
+            recordDummyExtra(d, res.quakeDamage(), now);
+            extraDamage += res.quakeDamage();
         }
+        if (res.starChainDamage() > 0) {
+            recordDummyExtra(d, res.starChainDamage(), now);
+            extraDamage += res.starChainDamage();
+        }
+        if (res.orbitEchoDamage() > 0) {
+            recordDummyExtra(d, res.orbitEchoDamage(), now);
+            extraDamage += res.orbitEchoDamage();
+        }
+        triggerStrikeExtrasVfx(p, d.body, res, res.emberBurn(), res.quakeDamage(),
+            res.starChainDamage(), res.orbitEchoDamage(), true);
         updateDummyHud(d);
-        playHitFeedback(p, d.body, dealt, roll, kind, (d.hits - 1) % 3 + 1, d.armor == 100);
-        progress(p, dealt);
-        return dealt;
+        playHitFeedback(p, d.body, dealt, res.crit(), kind, (d.hits - 1) % 3 + 1, d.armor == 100);
+        progress(p, dealt + extraDamage);
+        return dealt + extraDamage;
     }
 
     private void playCombatVfx(Player p, Location targetLoc, String archetype, boolean isSkill, boolean accent) {
@@ -1728,7 +1461,7 @@ final class SkyCourt implements Listener {
         if (players.isEmpty() && dummies.isEmpty()) return;
         long now = System.currentTimeMillis();
         for (Match m : List.copyOf(players.values())) {
-            int limit = m.spire ? SPIRE_LIMIT : LIMIT;
+            int limit = m.spire ? SkySpire.LIMIT : LIMIT;
             if (!valid(m)) {
                 stop(m, m.seconds() >= limit
                     ? (limit + " 秒已到，" + (m.spire ? "圣塔试炼结束。" : "切磋结束。"))
@@ -1736,9 +1469,13 @@ final class SkyCourt implements Listener {
                 continue;
             }
             m.age += 2;
+            if (m.cloakBoostActive && now >= m.combat.cloakUntilMs) {
+                m.cloakBoostActive = false;
+                gear.applyArenaSpeed(m.player, m.stats.spdPct());
+            }
             if (m.spire && m.awaitingBlessing) {
                 if (now >= m.blessingDeadlineMs) {
-                    applySpireBlessing(m, "edge");
+                    spire.applyBlessing(m, "edge");
                     continue;
                 }
                 long waitSec = Math.max(1L, (m.blessingDeadlineMs - now + 999L) / 1_000L);
@@ -1747,9 +1484,14 @@ final class SkyCourt implements Listener {
                 m.bar.color(BossBar.Color.YELLOW);
                 continue;
             }
+            int hot = SkyCombatRules.tickRegen(m.combatProfile, m.combat, m.hp, now);
+            if (hot > 0) {
+                m.hp = Math.min(m.maxHp, m.hp + hot);
+                m.player.spawnParticle(Particle.HEART, m.player.getLocation().add(0, 1.4, 0), 2, 0.2, 0.2, 0.2, 0.0);
+            }
             if (m.impact == 0) approach(m);
             if (m.impact != 0) resolve(m);
-            if (m.hp == 0) { if (m.spire) finishSpire(m, false); else finish(m, false); continue; }
+            if (m.hp == 0) { if (m.spire) spire.finish(m, false); else finish(m, false); continue; }
             if (players.get(m.player.getUniqueId()) != m) continue;
             String cue;
             if (m.impact != 0) {
@@ -1760,11 +1502,12 @@ final class SkyCourt implements Listener {
                 cue = m.blocking() ? "潜行/战技破盾" : "近战/战技试招";
             }
             boolean barkOn = now < m.ironBarkUntilMs;
-            boolean shieldOn = now < m.bulwarkUntilMs && m.bulwarkShield > 0;
-            String shieldTag = shieldOn ? ("+盾" + m.bulwarkShield) : "";
+            boolean haloOn = now < m.combat.aegisHaloUntilMs;
+            int activeShield = SkyCombatRules.activeShield(m.combat, now);
+            String shieldTag = activeShield > 0 ? ("+盾" + activeShield) : "";
             String areaTag = m.spire ? ("西北星环圣塔 W" + m.spireWave + "/3 · ") : "东斗技场 · ";
             m.bar.name(Component.text(areaTag + (limit - m.seconds()) + "s · 我方 "
-                + m.hp + "/" + m.maxHp + " (ARM " + m.effectiveArm() + (barkOn ? "+抗" : "") + shieldTag + ") | "
+                + m.hp + "/" + m.maxHp + " (ARM " + m.effectiveArm() + (barkOn ? "+抗" : "") + (haloOn ? "+辉" : "") + shieldTag + ") | "
                 + m.enemyName + " " + m.enemyHp + "/" + m.enemyMaxHp + " · " + cue));
             m.bar.progress(Math.clamp((float) m.hp / m.maxHp, 0f, 1f));
             m.bar.color(m.impact != 0 ? BossBar.Color.RED : BossBar.Color.GREEN);
@@ -1813,7 +1556,7 @@ final class SkyCourt implements Listener {
         } else if (g == Guardian.SHADOW) {
             side = sign * .24;
         }
-        double chill = System.currentTimeMillis() < m.frostUntilMs ? 0.80 : 1.0;
+        double chill = SkyCombatRules.enemyMoveFactor(m.combat, System.currentTimeMillis());
         double vx = ((dx * forward - dz * side) / distance) * chill;
         double vz = ((dz * forward + dx * side) / distance) * chill;
         if (Math.abs(vx) < 1e-4 && Math.abs(vz) < 1e-4) {
@@ -1822,10 +1565,10 @@ final class SkyCourt implements Listener {
         }
         double nx = a.getX() + vx;
         double nz = a.getZ() + vz;
-        double floorY = m.spire ? SPIRE_Y : 96.0;
+        double floorY = m.spire ? SkySpire.Y : 96.0;
         if (m.spire) {
-            nx = Math.clamp(nx, SPIRE_MIN_X, SPIRE_MAX_X);
-            nz = Math.clamp(nz, SPIRE_MIN_Z, SPIRE_MAX_Z);
+            nx = SkySpire.clampX(nx);
+            nz = SkySpire.clampZ(nz);
         } else {
             nx = Math.clamp(nx, CX - 9.0, CX + 9.0);
             nz = Math.clamp(nz, CZ - 9.0, CZ + 9.0);
@@ -1833,10 +1576,63 @@ final class SkyCourt implements Listener {
         m.body.teleport(new Location(sky, nx, floorY, nz, yaw, 0f));
     }
 
+    private static void spawnDustRing(
+            Player p, double cx, double y, double cz, double radius,
+            Particle.DustOptions dust, double[] cos, double[] sin) {
+        for (int i = 0; i < cos.length; i++) {
+            p.spawnParticle(Particle.DUST, cx + cos[i] * radius, y, cz + sin[i] * radius, 1, 0, 0, 0, 0, dust);
+        }
+    }
+
+    private void applyShieldAndCloakIncoming(Match m, long now) {
+        Player p = m.player;
+        int activeArm = m.effectiveArm();
+        int rawMitigated = SkyCombatRules.mitigateIncoming(m.enemyHitDamage, activeArm);
+        SkyCombatRules.IncomingResult in = SkyCombatRules.resolveIncomingDamage(
+            m.combatProfile, m.combat, m.hp, rawMitigated, now, ThreadLocalRandom.current().nextDouble());
+        if (in.dodgedByCloak()) {
+            p.playSound(p, Sound.ENTITY_ENDERMAN_TELEPORT, 0.55f, 1.6f);
+            p.spawnParticle(Particle.SMOKE, p.getLocation().add(0, 1.0, 0), 10, 0.25, 0.4, 0.25, 0.03);
+            p.sendActionBar(Component.text("遁影闪避！", NamedTextColor.LIGHT_PURPLE));
+            return;
+        }
+        if (in.veilBroke()) {
+            p.playSound(p, Sound.BLOCK_GLASS_BREAK, 0.65f, 1.4f);
+            p.spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.1, 0), 16, 0.45, 0.4, 0.45, 0.06);
+            if (in.veilBurstDamage() > 0 && m.enemyHp > 0 && m.body != null) {
+                int burst = Math.min(m.enemyHp, in.veilBurstDamage());
+                m.enemyHp -= burst;
+                label(m);
+                spawnDamagePopup(p, m.body.getLocation(), "✦星幕 -" + burst, NamedTextColor.AQUA, true);
+                progress(p, burst);
+                if (m.enemyHp == 0) {
+                    onEnemyDefeated(m);
+                    if (players.get(p.getUniqueId()) != m) return;
+                }
+            }
+        }
+        if (in.finalHpLoss() == 0) {
+            p.playSound(p, Sound.ITEM_SHIELD_BLOCK, 0.65f, 1.2f);
+            p.sendActionBar(Component.text("护盾吸收伤害！", NamedTextColor.AQUA));
+        } else {
+            m.hp = Math.max(0, m.hp - in.finalHpLoss());
+            String armTag = activeArm > 0 ? "（护甲减伤）" : "";
+            p.sendActionBar(Component.text((m.spire ? "圣塔体力 -" : "擂台体力 -") + in.finalHpLoss() + armTag, NamedTextColor.RED));
+            p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_STRONG, .65f, .8f);
+        }
+        if (in.cloakTriggered() && m.hp > 0 && players.get(p.getUniqueId()) == m) {
+            m.cloakBoostActive = true;
+            gear.applyArenaSpeed(p, m.stats.spdPct() + 25);
+            p.playSound(p, Sound.ENTITY_PHANTOM_FLAP, 0.65f, 1.4f);
+            p.spawnParticle(Particle.SMOKE, p.getLocation().add(0, 1.0, 0), 14, 0.35, 0.45, 0.35, 0.04);
+            p.sendMessage(Component.text("遁影披风触发：+25% 移速与 35% 闪避（2.5 秒）", NamedTextColor.LIGHT_PURPLE));
+        }
+    }
+
     private void resolve(Match m) {
         if (m.body == null) return;
         Player p = m.player;
-        double floorY = m.spire ? SPIRE_Y : 96.0;
+        double floorY = m.spire ? SkySpire.Y : 96.0;
         if (m.age < m.impact) {
             if (m.impact - m.age == 6) {
                 p.playSound(p, Sound.BLOCK_NOTE_BLOCK_BELL, 0.7f, 1.9f);
@@ -1847,21 +1643,15 @@ final class SkyCourt implements Listener {
                     case SHADOW -> DUST_FUCHSIA;
                     default -> DUST_RED;
                 };
-                for (int i = 0; i < 24; i++) {
-                    p.spawnParticle(Particle.DUST, m.markX + OUTER_COS[i] * m.radius, floorY + 0.15,
-                        m.markZ + OUTER_SIN[i] * m.radius, 1, 0, 0, 0, 0, dust);
-                }
+                spawnDustRing(p, m.markX, floorY + 0.15, m.markZ, m.radius, dust, OUTER_COS, OUTER_SIN);
                 if (m.impact - m.age <= 6) {
-                    double innerR = m.radius * 0.5;
-                    for (int i = 0; i < 12; i++) {
-                        p.spawnParticle(Particle.DUST, m.markX + INNER_COS[i] * innerR, floorY + 0.2,
-                            m.markZ + INNER_SIN[i] * innerR, 1, 0, 0, 0, 0, dust);
-                    }
+                    spawnDustRing(p, m.markX, floorY + 0.2, m.markZ, m.radius * 0.5, dust, INNER_COS, INNER_SIN);
                 }
             }
             return;
         }
         m.body.swingMainHand();
+        long now = System.currentTimeMillis();
         var loc = p.getLocation();
         boolean inCircle = Math.hypot(loc.getX() - m.markX, loc.getZ() - m.markZ) <= m.radius;
         boolean dodged = m.age <= m.dodgeUntil;
@@ -1879,41 +1669,39 @@ final class SkyCourt implements Listener {
             } else {
                 p.spawnParticle(Particle.END_ROD, p.getEyeLocation(), 12, 0.35, 0.35, 0.35, 0.04);
             }
-            int enemyArm = effectiveTargetArm(m.enemyArm, m.pierceUntilMs, System.currentTimeMillis());
             double parryMult = 0.85 * (m.spire ? 1.0 + m.spireDmgBonus : 1.0);
-            DamageRoll parryRoll = calcHitDamage(m.stats, enemyArm, parryMult, true);
-            int dealt = applyStrikeToMatch(m, parryRoll, HitKind.PARRY, 0);
+            SkyCombatRules.StrikeResult parryRes = SkyCombatRules.resolveOffensiveStrike(
+                m.combatProfile, m.combat, m.enemyArm, parryMult, false, false, false, false,
+                m.hp < m.maxHp, 1.0, now, ThreadLocalRandom.current().nextDouble());
+            int dealt = applyStrikeToMatch(m, parryRes, HitKind.PARRY, 0, now);
             if (players.get(p.getUniqueId()) == m) {
-                String critTag = parryRoll.crit() ? " ★暴击" : "";
+                String critTag = parryRes.crit() ? " ★暴击" : "";
                 p.sendActionBar(Component.text("星盾弹反！反击 -" + dealt + critTag, NamedTextColor.GOLD));
             }
         } else if (!sneakBlock && inCircle) {
-            int activeArm = m.effectiveArm();
-            int rawCost = mitigateIncoming(m.enemyHitDamage, activeArm);
-            int cost = applyPlayerIncomingDamage(m, rawCost);
-            if (cost == 0) {
-                p.playSound(p, Sound.ITEM_SHIELD_BLOCK, 0.65f, 1.2f);
-                p.sendActionBar(Component.text("磐石初幕吸收伤害！", NamedTextColor.AQUA));
-            } else {
-                m.hp = Math.max(0, m.hp - cost);
-                String armTag = activeArm > 0 ? "（护甲减伤）" : "";
-                p.sendActionBar(Component.text((m.spire ? "圣塔体力 -" : "擂台体力 -") + cost + armTag, NamedTextColor.RED));
-                p.playSound(p, Sound.ENTITY_PLAYER_ATTACK_STRONG, .65f, .8f);
-            }
+            applyShieldAndCloakIncoming(m, now);
         } else {
             p.sendActionBar(Component.text(sneakBlock ? "成功格挡" : "成功闪避", NamedTextColor.AQUA));
         }
 
-        if (players.get(p.getUniqueId()) == m && inCircle && (parried || sneakBlock)
-                && m.enemyHp > 0 && "rune_guard_revenge".equals(runeId(m.stats))) {
-            int trueDmg = Math.max(1, (int) Math.round(m.stats.primaryOffense() * 0.25 + m.effectiveArm() * 0.15));
-            int dealtRev = Math.min(m.enemyHp, trueDmg);
-            m.enemyHp -= dealtRev;
-            label(m);
-            p.playSound(p, Sound.ENCHANT_THORNS_HIT, 0.7f, 1.15f);
-            spawnDamagePopup(p, m.body.getLocation(), "⚡反震 -" + dealtRev, NamedTextColor.LIGHT_PURPLE, true);
-            progress(p, dealtRev);
-            if (m.enemyHp == 0) onEnemyDefeated(m);
+        if (players.get(p.getUniqueId()) == m && inCircle && (parried || sneakBlock) && m.enemyHp > 0) {
+            SkyCombatRules.DefensiveProc defProc = SkyCombatRules.onGuardOrParry(
+                m.combatProfile, m.combat, m.effectiveArm(), now);
+            if (defProc.aegisHaloActivated()) {
+                playAegisHaloFeedback(p);
+            }
+            if (defProc.revengeTrueDamage() > 0 && m.enemyHp > 0) {
+                int dealtRev = Math.min(m.enemyHp, defProc.revengeTrueDamage());
+                m.enemyHp -= dealtRev;
+                label(m);
+                p.playSound(p, Sound.ENCHANT_THORNS_HIT, 0.7f, 1.15f);
+                spawnDamagePopup(p, m.body.getLocation(), "⚡反震 -" + dealtRev, NamedTextColor.LIGHT_PURPLE, true);
+                progress(p, dealtRev);
+                if (m.enemyHp == 0) {
+                    onEnemyDefeated(m);
+                    if (players.get(p.getUniqueId()) != m) return;
+                }
+            }
         }
 
         if (players.get(p.getUniqueId()) != m) return;
@@ -1924,71 +1712,6 @@ final class SkyCourt implements Listener {
             m.impact = 0;
             m.second = false;
             m.nextAttack = m.age + 24;
-        }
-    }
-
-    private void finishSpire(Match m, boolean won) {
-        if (!valid(m) || players.get(m.player.getUniqueId()) != m) { stop(m, "圣塔试炼已结束。"); return; }
-        double elapsedSec = Math.max(0.1, (System.nanoTime() - m.started) / 1_000_000_000.0);
-        int sec = Math.max(1, (int) Math.round(elapsedSec));
-        stop(m, null);
-        Player p = m.player;
-        UUID id = p.getUniqueId();
-        UUID spireRival = UUID.nameUUIDFromBytes("spire:act1".getBytes(StandardCharsets.UTF_8));
-        int delta = -8;
-        try {
-            String bestTag = "";
-            if (won) {
-                Double prevBestSec = null;
-                for (HubStore.CodexEntry entry : store.getCodexEntries(id, "spire_speedrun")) {
-                    if ("act1_solo".equals(entry.entryId())) {
-                        prevBestSec = Math.max(0.1, 1000.0 - entry.bestValue());
-                        break;
-                    }
-                }
-                double codexScore = Math.max(1.0, 1000.0 - elapsedSec);
-                store.upsertCodexBest(id, "spire_speedrun", "act1_solo", codexScore);
-                boolean newRecord = prevBestSec == null || elapsedSec < prevBestSec - 0.05;
-                double displayBest = (prevBestSec == null || elapsedSec < prevBestSec) ? elapsedSec : prevBestSec;
-                bestTag = (newRecord ? "★新纪录 " : "最佳 ") + String.format(Locale.ROOT, "%.1fs", displayBest);
-
-                var profile = store.getProfile(id);
-                String day = profile.lastEnergyDay();
-                p.getPersistentDataContainer().set(SPIRE_WIN_DAY_KEY, PersistentDataType.STRING, day);
-                String key = "spire:first:" + day + ":" + id + ":act1";
-                var payment = store.applyCurrencyDeltaAtomic(id, 50, 10, "spire_clear:act1", key);
-                if (payment == HubStore.CurrencyTxStatus.INSUFFICIENT_FUNDS)
-                    throw new IllegalStateException("spire payment unavailable");
-                delta = payment == HubStore.CurrencyTxStatus.SUCCESS ? 20 : 0;
-                progress(p, 80);
-            }
-            if (delta != 0) store.applyArenaOutcome(id, delta, won ? 15 : 0);
-            String result = won ? "WIN" : "SAFE_STOP";
-            String replay = "{\"guardian\":\"spire_act1\",\"strategy\":\"SPIRE_3WAVE\",\"durationSec\":" + sec
-                + ",\"hits\":" + m.hits + ",\"wave\":" + m.spireWave + ",\"result\":\"" + result + "\"}";
-            store.recordArenaMatch(id, spireRival, "SPIRE_SOLO", won ? "ATTACKER" : "DEFENDER", delta, replay);
-            String message = !won
-                ? "第 " + m.spireWave + "/3 波体力耗尽，安全撤出圣塔。积分 -8。"
-                : (delta == 0
-                    ? String.format(Locale.ROOT, "再次通关（%.1fs · %s）。今日已领首通奖励。", elapsedSec, bestTag)
-                    : String.format(Locale.ROOT, "首通达成（%.1fs · %s）！+50 灯币，+10 星徽，积分 +%d。", elapsedSec, bestTag, delta));
-            p.sendMessage(Component.text("西北星环圣塔通关 · " + message, won ? NamedTextColor.LIGHT_PURPLE : NamedTextColor.RED)
-                .append(Component.text(" 〔再战星塔〕", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/sky spire")))
-                .append(Component.text(" 〔战报〕", NamedTextColor.GOLD).clickEvent(ClickEvent.runCommand("/sky report"))));
-            var times = Title.Times.times(Duration.ofMillis(200), Duration.ofMillis(1800), Duration.ofMillis(400));
-            p.showTitle(Title.title(
-                Component.text(won ? "圣塔速通达成！" : "安全撤离圣塔", won ? NamedTextColor.LIGHT_PURPLE : NamedTextColor.RED),
-                Component.text(message, NamedTextColor.WHITE),
-                times));
-            if (won) {
-                p.playSound(p, Sound.UI_TOAST_CHALLENGE_COMPLETE, 0.8f, 1.15f);
-                p.spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.2, 0), 28, 0.6, 0.7, 0.6, 0.05);
-            } else {
-                p.playSound(p, Sound.BLOCK_NOTE_BLOCK_BASS, 0.7f, 0.7f);
-            }
-        } catch (RuntimeException ex) {
-            plugin.getLogger().log(Level.SEVERE, "Spire settlement needs review", ex);
-            p.sendMessage("圣塔试炼结算未能确认，请联系管理员核对。");
         }
     }
 
