@@ -2,6 +2,48 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd18 复验入口
+
+先核对 [西街交接记录](reports/QD18.md) 和 [公会分阶段记录](guild/REPORT.md)。沿用下文的 Paper 26.3 #277、JDK 25、Python 3.12 与插件缓存。公开仓库没有主世界和私有建筑归档。离线读代码、重建手记和验证规则无需世界、账号或模型。请从 `paper/qideng` 执行。
+
+```powershell
+python -B verify.py --quest
+python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd18.html"
+Get-FileHash "$env:TEMP/qideng-guild-26.3-qd18.html"
+```
+
+完整复建请在单独的开发工作树使用 JDK 25.0.5 和 Python 3.12。需要仓库里的 `assets/cloud-city/qiandeng-v3.schem` 与 `paper/integrations/qiandeng-hud-pilot`，避免只检出 `paper/qideng`。运行 `python -B cloud/release/rebuild.py --cache .lab`，按模块构建并逐字节核验十四个 jar、更新包、图绘、立体图鉴和清单。只写构建目录与依赖缓存，缺少的编译依赖从原有下载地址获取并校验，不启动服务器。压缩库或 JDK 不同须区分编译差异与 ZIP 压缩差异。
+
+如果先做无服务器的策略测试，将已验过摘要的更新包解压到临时目录并传入 `--plugin`。依赖从隔离缓存下的 libraries 获取。与仓内 4480 组样本对照。
+
+```powershell
+python -B guild/it/policy.py --cache .lab --plugin "$extracted/plugins/qideng-guild.jar" --routes "$env:TEMP/qd18-routes.tsv"
+Get-FileHash "$env:TEMP/qd18-routes.tsv",reports/qd18/routes.tsv
+```
+
+实服流程仅可在已同意 EULA 的独立回环测试目录使用合成身份。按 [guild/README](guild/README.md) 准备 nbtlib、numpy 及对应的服主私有 `districts.qba`。新验收不要借用任何线上世界、安装令、数据库或账号。初次可直接使用随交付的地图，跳过提取。
+
+```powershell
+$env:QIDENG_TEST_ATLAS=(Resolve-Path -LiteralPath $privateAtlas).Path
+if ((Get-FileHash $env:QIDENG_TEST_ATLAS).Hash -ne '7f6fa999d4162179b4485569f67089e67e3d66dea9c74b3feea1462968854534') {throw 'unexpected atlas'}
+Remove-Item Env:QIDENG_TEST_BASE -ErrorAction SilentlyContinue
+foreach ($case in 'permit','build_city','market','party','letters_route','apprentice','homecoming') {
+    python -B "guild/it/$case.py" --cache .lab --accept-eula --wardrobe
+    if ($LASTEXITCODE) {throw $case}
+}
+python -B guild/it/permit.py --cache .lab --accept-eula --wardrobe --block
+python -B guild/it/homecoming.py --cache .lab --accept-eula --wardrobe --by-sea
+python -B guild/it/parcels.py --cache .lab --accept-eula --wardrobe --dawn --news
+foreach ($mode in 'all','rotate','reverse','tower','adventure','hard') {
+    python -B guild/it/expeditions.py --cache .lab --accept-eula --wardrobe "--$mode"
+    if ($LASTEXITCODE) {throw $mode}
+}
+```
+
+从 build_city 的输出取得 `$labName`，关闭后的副本执行 `python -B guild/port/verify_saved.py "$env:QIDENG_TEST_ATLAS" ".lab/$labName/lab/dimensions/minecraft/overworld"`，核对 282 个区块标记、58 间、716 个候选刷怪点和 28 段连接。
+
+独立验收请额外记录实际账号权限类别、日期、版本、构建摘要、实验目录编号及失败步骤。带 `--block` 和许可不匹配的用例预期拒建，不能从中移除原有容器。两次完整长篇分别走不同证人与结局，检查换日不改签、远离委托人不扣物、旧按钮不可重放、跨人接续只写一份晨报、公灯与个人履历独立。手柄和可选图绘需另用有授权的 Java 26.3 客户端。基础矩阵使用加速战斗，普通难度的实战节奏请单列。复验不需要访问现役千灯纪。
+
 ## qd17 复验入口
 
 请先看[灯河六章的记录和实拍](reports/QD17.md)。在独立工作树按下文准备 JDK 25、Python、缓存和各模块依赖。核对 `cloud/release/SHA256SUMS`。以下命令从 `paper/qideng` 运行。带 `--accept-eula` 的命令仅供已经接受 Minecraft EULA 的测试者使用，只在新的本地回环测试目录建立世界，使用合成账号。各脚本依次执行，避免共用写入中的构建目录。

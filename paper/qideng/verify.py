@@ -10,6 +10,7 @@ import json
 import zipfile
 import re
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def verify_archives():
             names = set(z.namelist())
             require(len(names) == len(z.namelist()) and z.testzip() is None, name + " contents")
             if name.startswith("qideng-paper-"):
-                require(name==NAME and len(MODULES)==13,"current Paper update")
+                require(name==NAME and len(MODULES)==14,"current Paper update")
                 modules = set(MODULES)
                 for module in MODULES:
                     with zipfile.ZipFile(io.BytesIO(z.read(f"plugins/qideng-{module}.jar"))) as plugin:
@@ -103,16 +104,32 @@ def verify_archives():
                 require(len([r for r in data if r["friend"]])==40 and
                         sum(len(r["poses"]) for r in data)==172,"guide contacts and poses")
     require(tracked == expected, "release set")
-    print("OK: 5 verified archives, 13 plugins, 36 ground skins, 43 optional models, offline guide and Cortico World", flush=True)
+    print("OK: 5 verified archives, 14 plugins, 36 ground skins, 43 optional models, offline guide and Cortico World", flush=True)
+
+
+def verify_west_street():
+    for checks in ("continuity.py", "contracts.py"):
+        subprocess.run([sys.executable, "-I", "-B", str(ROOT / "guild/it" / checks)], check=True)
+    with tempfile.TemporaryDirectory(prefix="qideng-guide-") as work:
+        guide = Path(work) / "guide.html"
+        subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "guild/preview.py"), str(guide)],
+                       check=True)
+        with guide.open("rb") as f:
+            require(hashlib.file_digest(f, "sha256").hexdigest() ==
+                    "8fddb470b63f1d24b39e08f25e123e58fecf1cfd409b13b0be9481c4c66344c5",
+                    "West Street guide differs from the 50-shot handoff")
+    print("OK: offline guild guide, 40 stores, 76 commissions and 4480 paired routes", flush=True)
 
 
 def verify_bundle():
     verify_archives()
+    verify_west_street()
     docs = [ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
             ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md", ROOT / "reports/QD7.md", ROOT / "reports/QD8.md",
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
             ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/QD13.md", ROOT / "reports/QD14.md", ROOT / "society/DIRECTOR.md",
             ROOT / "reports/ISLAND_SOCIETY.md", ROOT / "reports/QD15.md", ROOT / "reports/QD16.md", ROOT / "reports/QD17.md", ROOT / "society/FOLIO.md",
+            ROOT / "reports/QD18.md", ROOT / "guild/README.md", ROOT / "guild/REPORT.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):
