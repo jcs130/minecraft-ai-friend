@@ -1957,6 +1957,9 @@ export class MinecraftWorld implements World {
   /** mc_escape 的落点流水:同一个点短时间反复逃回时,回执照实说这是第几次 */
   protected escapeLog: Array<{ key: string; at: number }> = [];
   private observeScope = '';
+  // Only a short-lived fingerprint. Neither the sample nor a bot reference
+  // survives in this projection, and every read resamples the visible world.
+  private lastLayoutRead?: { digest:string; at:number };
   private readonly observeCache = new Map<string, {
     observedAt: string;
     revision: string;
@@ -5213,7 +5216,9 @@ export class MinecraftWorld implements World {
     const bot = this.bridge?.bot;
     const stock = bot && mealSnapshot(bot, this.bridge?.invSynced === true);
     const pending = stock ? !!this.executor?.hasPendingEat?.() : false;
+    const recentDenial = this.actionWindow?.recentDeniedChange(this.actionScope(),at);
     return { at, gates,
+      ...(recentDenial ? {recentDenial}:{}),
       ...(bot && this.commandBlock(bot, running) ? {commandBusy:true as const} : {}),
       ...(this.actionWindow?.recentFootingMiss(this.actionScope(),at) ? {checkFooting:true as const} : {}),
       ...(stock?.item && !pending ? {routineItem: stock.item} : {}),
@@ -5224,7 +5229,7 @@ export class MinecraftWorld implements World {
 
   private guardedTool(tool: ToolDef): ToolDef {
     const name = tool.name;
-    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast'].includes(name)) return tool;
+    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast','mc_goal'].includes(name)) return tool;
     return { ...tool, handler: async (args, ctx) => {
       ctx?.signal?.throwIfAborted();
       const window = this.actionWindow ??= new ActionWindow();
@@ -5261,15 +5266,24 @@ export class MinecraftWorld implements World {
       }
       const result = await tool.handler(args, ctx);
       if (scope !== this.actionScope()) return result;
+      const change = name==='mc_command' && args.action==='run' || name==='mc_goal';
+      const denial = change ? window.noteChange(scope,name,typeof result==='string'?{text:result}:result) : undefined;
+      if (name==='mc_observe' || name==='mc_do' || name==='mc_goal') {
+        const rejected = window.noteArguments(scope,name,typeof result==='string'?{text:result}:result);
+        if (rejected?.terminalNoRetry && typeof result!=='string') return {...result, feedback:rejected};
+      }
       if (typeof result === 'string') { window.note(scope,key,{text:result}); return result; }
       if (name === 'mc_observe') {
         const data = result.data;
         if (args.cursor !== undefined || args.detail === 'full' || args.format === 'dense'
           || data?.next_safe_read != null || data?.next_cursor != null
           || (data?.readout as {continuationAvailable?:boolean}|undefined)?.continuationAvailable) return result;
-        key += ':' + JSON.stringify(data?.query_anchor ?? null);
+        key += ':' + JSON.stringify(args.mode==='scene_graph' || args.mode==='camp'
+          ? [ctx?.role,args.mode,data?.origin,data?.radius] : data?.query_anchor ?? null);
       }
       const feedback = window.note(scope, key, result);
+      if (denial) return { ...result, feedback:denial,
+        text:result.text+'\n连续两次未生效。此轮到此为止，先查缺少的前提，勿换写法重试。' };
       if (feedback.terminalNoRetry) return { ...result, feedback };
       return result;
     } };
@@ -5548,7 +5562,7 @@ export class MinecraftWorld implements World {
           && Object.keys(args).every(k => k === 'mode' || k === 'detail');
         if (!plainSummary) { this.combatSummaryCadence.reset(); this.travelSummaryCadence.reset(); }
         let rotateSummary = false, progressing = false;
-        const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>) => {
+        const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>): ToolOutcome => {
           if ((rotateSummary || progressing) && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
               && (data.status === 'partial' || data.status === 'complete')) {
             // Advice for tool discovery only. Preserve all facts and SDK reads.
@@ -5576,6 +5590,27 @@ export class MinecraftWorld implements World {
             note: '回执超出字符预算；请缩小 bounds 或减少目标格、射线。' };
           return { text: JSON.stringify(minimal), data: minimal, ...(failed ? { failed: true } : {}) };
         };
+        const layoutReply = (data:Record<string,unknown>):ToolOutcome => {
+          const {observedAt, ...sample}=data;
+          const digest=createHash('sha256').update(JSON.stringify([this.actionScope(),ctx?.role,sample])).digest('hex');
+          const now=Date.now(), last=this.lastLayoutRead;
+          if (args.detail!=='full' && last?.digest===digest && now>=last.at && now-last.at<10_000) {
+            const brief={protocol:data.protocol,status:'unchanged',mode:args.mode,origin:data.origin,
+              ...(data.radius===undefined?{}:{radius:data.radius}),observedAt,
+              note:'同一范围的布局读数未变。无需重复扫描，环境变化后再查。完整布局用 detail:"full"。'};
+            return {...reply(data,false,undefined,brief),feedback:{outcomeKind:'ok_reused',code:'same_layout',redundantPoll:true}};
+          }
+          // A realm binding may contain a connection address. Only the SDK
+          // needs that routing key. Keep the public world and dimension.
+          let visible=data;
+          if (data.world && typeof data.world==='object' && 'realm' in data.world) {
+            const {realm: _realm,...world}=data.world;
+            visible={...data,world};
+          }
+          const fresh=reply(data,false,undefined,visible);
+          if (!fresh.failed) this.lastLayoutRead={digest,at:now};
+          return fresh;
+        };
         if (args.mode === 'camp' || args.mode === 'scene_graph') {
           const fields = args.mode === 'camp' ? ['mode','detail'] : ['mode','detail','radius'];
           if (Object.keys(args).some(k=>!fields.includes(k))
@@ -5598,7 +5633,7 @@ export class MinecraftWorld implements World {
               if (this.blueprints.siteAt(at)) return 'blueprint' as const;
               return null;
             };
-            return reply(observeCampLayout(bot, { maxTextChars: SPATIAL_TOOL_TEXT_CAP, ownCell }));
+            return layoutReply(observeCampLayout(bot, { maxTextChars: SPATIAL_TOOL_TEXT_CAP, ownCell }));
           } catch (error) {
             return reply({ status: 'blocked', reason: error instanceof Error ? error.message : String(error),
               retryable: false, next_safe_read: null }, true);
@@ -5614,7 +5649,7 @@ export class MinecraftWorld implements World {
             return reply(spatialArgumentDiagnostic(args, 'radius 必须是 8..28 的整数。'), true);
           }
           try {
-            return reply(observeSceneGraph(bot, {
+            return layoutReply(observeSceneGraph(bot, {
               blueprints: this.blueprints,
               works: this.works,
               chests: this.chestBook(),

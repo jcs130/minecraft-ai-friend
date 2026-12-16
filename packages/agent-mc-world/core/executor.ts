@@ -1836,9 +1836,15 @@ function labelOf(task: QueuedTask): string {
   return task.steps.map((c) => describeSkill(c)).join(';');
 }
 
-function waitingStep(task: QueuedTask) {
-  const skill = !task.program && task.steps[task.resumeFrom ?? 0]?.skill;
-  return { id: task.id, ...(skill ? { skill } : {}) };
+function waitingStep(task: QueuedTask, bot?: Bot | null) {
+  const call = task.program ? undefined : task.steps[task.resumeFrom ?? 0];
+  // Project only a concrete destination in the current world. A queued
+  // operation may contain labels, expressions or a later dimension switch.
+  const destination = bot && call?.skill === 'goto' &&
+    (!call.dimension || normalizeDimension(call.dimension) === normalizeDimension(worldDimensionOf(bot))) &&
+    call.at.length === 3 && call.at.every(n=>typeof n==='number' && Number.isFinite(n))
+      ? (call.groundY ? [call.at[0],call.at[2]] : [...call.at]) as number[] : undefined;
+  return { id: task.id, ...(call ? { skill:call.skill } : {}), ...(destination ? {destination} : {}) };
 }
 
 /** 步骤尚未结束时，账本不能用于断言这一步没有发生效果。 */
@@ -2242,7 +2248,7 @@ export interface QueueStatus {
     count: { done: number; total: number } | null;
     pos: { x: number; y: number; z: number } | null;
   } | null;
-  waiting: Array<{ id: number; label: string; skill?: string }>;
+  waiting: Array<{ id: number; label: string; skill?: string; destination?: number[] }>;
   /** 身体当前被反射或战斗持有的原因；未占用时为 null，供受理及队列回执共用。 */
   hold?: string | null;
 }
@@ -2651,11 +2657,11 @@ export class Executor {
           }
         : null,
       waiting: [
-        ...(this.frozen ? [{ ...waitingStep(this.frozen), label: `${labelOf(this.frozen)}(被打断,待续)` }] : []),
-        ...this.queue.map((q) => ({ ...waitingStep(q), label: labelOf(q)
+        ...(this.frozen ? [{ ...waitingStep(this.frozen,bot), label: `${labelOf(this.frozen)}(被打断,待续)` }] : []),
+        ...this.queue.map((q) => ({ ...waitingStep(q,bot), label: labelOf(q)
           + (q.checkpointContinuation ? '(检查点待续)' : q.checkpointOwnerId !== undefined ? '(等待检查点)' : '') })),
         ...(this.checkpointDrain?.continuation
-          ? [{ ...waitingStep(this.checkpointDrain.continuation),
+          ? [{ ...waitingStep(this.checkpointDrain.continuation,bot),
             label: `${labelOf(this.checkpointDrain.continuation)}(检查点收尾后待续)` }] : []),
       ],
       // 与受理句读同一份来源(见 submit 里的 hold),两处不再各说各的

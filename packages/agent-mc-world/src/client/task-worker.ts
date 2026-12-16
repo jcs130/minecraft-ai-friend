@@ -60,6 +60,9 @@ function publicStep({ text: _text, ...step }: MinecraftTaskStep): MinecraftTaskS
 /** One background goal per body. Native requests and game observations remain separate evidence. */
 export class MinecraftTaskWorker {
   private active?: string;
+  private activityVersion = 0;
+  /** Monotonic within one worker, including steer, pause and failed steps. */
+  get activityRevision(): number { return this.activityVersion; }
   private job?: {
     id: string;
     entry: StoredGoal;
@@ -122,7 +125,7 @@ export class MinecraftTaskWorker {
       return this.snapshot(existing);
     }
     if (run !== this.body.journal.run) throw new Error('Body run changed. Reconcile the original task before starting a new one.');
-    if (this.active) throw new Error(`Another goal is running: ${this.active}`);
+    if (this.active) throw new TaskAlreadyActiveError(`Another goal is running: ${this.active}`);
     this.checkReady();
     const scope = this.scope();
     const { level } = scope;
@@ -157,7 +160,7 @@ export class MinecraftTaskWorker {
   resume(id: string, run: string, instruction?: string): MinecraftTaskSnapshot {
     this.checkId(id);
     if (run !== this.body.journal.run) throw new Error('Body run changed. Use the current body run to resume a ticket.');
-    if (this.active) throw new Error(`Another goal is running: ${this.active}`);
+    if (this.active) throw new TaskAlreadyActiveError(`Another goal is running: ${this.active}`);
     this.checkReady();
     const stored = this.entry(id);
     if (!stored) throw new Error(`Unknown ticket ID: ${id}`);
@@ -418,7 +421,7 @@ export class MinecraftTaskWorker {
     if (!entry) return null;
     const snapshot = this.snapshot(entry);
     if (snapshot.status === 'completed' || !snapshot.result) return snapshot;
-    if (this.active) throw new Error(`Another goal is running: ${this.active}`);
+    if (this.active) throw new TaskAlreadyActiveError(`Another goal is running: ${this.active}`);
     this.checkReady();
     const state = this.body.executionState();
     const revision = this.body.currentFacts()?.world?.revision;
@@ -556,6 +559,7 @@ export class MinecraftTaskWorker {
   }
 
   private emit(entry: StoredGoal, phase: 'accepted' | 'progress' | 'terminal', occurrence: string, meta: Record<string, unknown>) {
+    this.activityVersion++;
     if (!this.options.onEvent || !this.visible(entry)) return;
     const { id: taskId, run: bodyRun } = entry.snapshot;
     const type = `minecraft.task_agent.${phase}` as const;
@@ -564,6 +568,8 @@ export class MinecraftTaskWorker {
     catch { /* The checkpoint remains available to wait/status even if the host subscriber fails. */ }
   }
 }
+
+class TaskAlreadyActiveError extends Error {}
 
 const ACTIONS = ['start', 'resume', 'steer', 'status', 'list', 'cancel', 'wait', 'reconcile'];
 
@@ -609,6 +615,8 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
   currentRun: () => string;
   onSettled?: (id: string, result: MinecraftTaskResult) => void | Promise<void>;
 }): ToolDef {
+  let subscribed: {id:string;run:string;role:string} | undefined;
+  let prior: {revision:number;at:number} | undefined;
   return {
     ...MINECRAFT_TASK_AGENT_TOOL,
     name: options.name ?? MINECRAFT_TASK_AGENT_TOOL.name,
@@ -631,6 +639,18 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
         : (action === 'steer' || action === 'status' || action === 'cancel') ? active?.id : undefined;
       if (!id || !run || !ACTIONS.includes(String(action))) return { failed: true, text: 'Supply a valid action, task id and body run.' };
       try {
+        const subscribe = (attemptRun: string) => {
+          const attempt = { id, run: attemptRun, role: context.role };
+          subscribed = attempt;
+          prior = undefined;
+          void worker.settled(id, attemptRun)
+            .finally(() => {
+              // The same id can be resumed again before this callback runs.
+              if (subscribed === attempt) { subscribed = undefined; prior = undefined; }
+            })
+            .then(result => options.onSettled!(id, result))
+            .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
+        };
         let snapshot;
         switch (action) {
           case 'start': {
@@ -642,18 +662,12 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
               role: typeof args.role === 'string' && VALID_ROLES.has(args.role as MinecraftTaskRole) ? args.role as MinecraftTaskRole : undefined,
               doneChecks: validateMinecraftDoneChecks(args.doneChecks),
             });
-            if (!existing && options.onSettled) {
-              void worker.settled(id, snapshot.run).then(result => options.onSettled!(id, result))
-                .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
-            }
+            if (!existing && options.onSettled) subscribe(snapshot.run);
             break;
           }
           case 'resume': {
             snapshot = worker.resume(id, run, typeof args.instruction === 'string' ? args.instruction : undefined);
-            if (snapshot.status === 'running' && options.onSettled) {
-              void worker.settled(id, snapshot.run).then(result => options.onSettled!(id, result))
-                .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
-            }
+            if (snapshot.status === 'running' && options.onSettled) subscribe(snapshot.run);
             break;
           }
           case 'steer': {
@@ -667,8 +681,23 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
           default: snapshot = worker.status(id, run) ?? (args.run === undefined ? worker.inspectTicket(id) : null);
         }
         if (!snapshot) return { failed: true, text: 'Unknown task id in this body run.' };
+        if (snapshot.status==='running' && action==='status' && options.onSettled && subscribed?.id===snapshot.id
+          && subscribed.run===snapshot.run && subscribed.role===context.role && worker.activeTask()?.id===snapshot.id) {
+          // Only a second identical read on the same subscribed attempt is
+          // redundant. A new step (including a failed one) reopens the read.
+          const now=Date.now(), version=worker.activityRevision;
+          const repeated=prior && prior.revision===version && prior.at<=now && now-prior.at<5000;
+          if (!repeated) prior={revision:version,at:now};
+          if (repeated) return {text:JSON.stringify(snapshot),data:snapshot,
+            feedback:{outcomeKind:'ok_reused' as const,code:'worker_status_unchanged',redundantPoll:true as const,
+              terminalNoRetry:true as const}};
+        }
         return { text: JSON.stringify(snapshot), data: snapshot };
       } catch (error) {
+        if(error instanceof TaskAlreadyActiveError)return {
+          failed:true as const,text:error.message,
+          feedback:{outcomeKind:'fail_busy' as const,code:'worker_busy',terminalNoRetry:true as const}
+        };
         return { failed: true, text: error instanceof Error ? error.message : String(error) };
       }
     },
