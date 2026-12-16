@@ -22,6 +22,12 @@
 2. 想参加战斗的到引潮门 (−70,64,111)，主动点「加入守潮」。靠近或路过不会报名。备齐后登上潮台 (−70,64,124)，根据水波和文字提示移步。会受伤和阵亡。四格内有受伤的队友时，可以「照料同伴」。
 3. 离队、离开或阵亡后要重新报名。最后一个人离开会收起首领，保留共同打出的进度。每次平潮后，校灯、送粮、实战或成功照料过的玩家可领 4 声望、3 绿宝石和 2 海晶碎片。重复点、只围观、只报名都不会增加奖励。清晨五点以后开启下一潮。
 
+## 海湾的水草
+
+从公会 0.9.1 起，海拔 62 的水层允许海带、海带植株、海草和高海草。所有工程都位于 63 或以上，不会清除下方的水草。含水台阶等建筑仍会阻止施工。施工前、每期进场和落方块时都检查水层，修改任何一格前仍会检查该格为空气。存档复验会分别列出水和植物覆盖的列数。
+
+如在 0.9.0 看到施工暂停，先在停服副本查看出错坐标和已有建筑。仅由水草引起的暂停可在升级后直接重试，已经登记的份数继续有效。若是设施或外来方块，请保留原物并核实归属。
+
 ## 安装和还原
 
 只适用于已安装[西街公会和庭院](COURTYARD.md)的新服。关服后备份整个实例，复查待建水面。许可文件为 `plugins/QidengGuild/tideline.once`，一行，依次填当前世界 UUID、大区包摘要和工程图摘要，单空格分隔。此版工程图为 `b78f0b32c49ea4dab1fc0332ed54f3cc0d15e7f8318db52517e7112ed2c41829`。公会许可和南岸许可各自独立。若不安装南岸，不放该文件。
@@ -35,9 +41,15 @@
 ```text
 python -B guild/it/harbor_cases.py --cache <cache>
 python -B guild/port/verify_quay.py <overworld> --cache <cache> --phase -1
-python -B guild/it/tide_veto.py --cache <cache> --accept-eula --wardrobe
+python -B guild/it/tide_veto.py --cache <cache> --accept-eula --wardrobe --waterlogged
+python -B guild/it/quay_upgrade.py --cache <cache> --accept-eula --wardrobe
 python -B guild/it/tide.py --cache <cache> --accept-eula --wardrobe
-python -B guild/it/harbor_stages.py --cache <cache> --accept-eula --wardrobe
+python -B guild/it/portal_tide.py --cache <cache> --accept-eula --wardrobe
+python -B guild/it/harbor_stages.py --cache <cache> --accept-eula --wardrobe --plants
 ```
+
+`--waterlogged` 先以含水半砖阻止开工，再单独核对有物品的木桶。`quay_upgrade.py` 从已锁定摘要的 qd20 包取出上一版公会，在隔离服重现交齐后因海带暂停，再停服换回本版，检查不重复交付也可完工。`--plants` 检查有码头海草、栈桥和塔下海带的六份落盘状态。合成场景的物资和植物只在临时世界准备。
+
+`portal_tide.py` 另需按[网站说明](../portal/README.md)安装本机 Node 依赖与 Python Playwright。用两个合成账号和一个未登录的浏览器，在同一页核实交料、投票、工地切换、校灯、守潮、停服时撤下进度和重启后结算。临时签名只连本机，不用正式站点密钥，也不用原馆藏。脚本通过普通 777 协议操作，控制台只准备移动、物资、状态和观测条件。可设置 `QIDENG_TEST_PICTURES` 为已创建的独立目录保存网页截图。
 
 最后一项另可用 `--client-home <client>` 代替 `--wardrobe` 进行图形复核。它每次启动全新隔离服，仅在该合成世界停服时逐次推进模拟日历和补齐实验材料，实际建设、收据、寻路检查和重启走正常插件。合成程序不随插件发布。测试不连接指定地址、旧服或生产账号。

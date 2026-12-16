@@ -2,6 +2,18 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd20a · 海草、占位与续建
+
+按下一节准备缓存、独立测试实例和三份脱敏建筑文件。在 `paper/qideng` 执行以下检查。详情见[本版记录](reports/QD20A.md)。这些命令只处理脚本自行创建的回环实验服，不接收外部服务器地址。
+
+```text
+python -B guild/it/quay_upgrade.py --cache <cache> --accept-eula --wardrobe
+python -B guild/it/tide_veto.py --cache <cache> --accept-eula --wardrobe --waterlogged
+python -B guild/it/harbor_stages.py --cache <cache> --accept-eula --wardrobe --plants
+```
+
+第一项先用锁定的旧版故意触发一次暂停，再只换公会插件。应自动续建且不丢交付份数。第二项故意在含水台阶、装物品的木桶处各拒建一次，除此之外不应出现服务端错误。第三项应留下三处水草，完成五期、4,766 格与 11 条步行路线。关闭后的测试副本可用[海湾离线验收](guild/TIDES.md)检查。不要向线上发测试许可或代替玩家推进进度。
+
 ## qd20 · 新服、西墙与官网
 
 检出 `feat/qideng-pure-paper-26.3`。先读[本轮记录](reports/QD20.md)。以下均在开发副本运行。手记与站点的安装包只依赖公开源文件，不含世界。复核三份清单从 `paper/qideng` 执行。
@@ -16,9 +28,11 @@ node --test portal/tests/portal.test.mjs
 ```
 
 1. 在已确认 EULA 的独立世界，按[庭院](guild/COURTYARD.md)、[手账](guild/STUDIO.md)和[官网联动](portal/README.md)准备输入。只做普通访客验收时，使用脱敏的房间与庭院，保持旧影和保管人绑定为空。命令 `python -B guild/it/portal_link.py --cache <cache> --accept-eula --wardrobe --pages` 测到浏览器。再加 `--via` 测 26.1 兼容层。用相应协议的 Mineflayer，分别核验同墙不同像素、双人合影、个人书页和署名、同意范围、撤图联撤以及重启后旧号。
-2. 执行[世界任务](guild/TIDES.md)中的否决、共建、战斗和五期实物复核。首期两人交付 5 和 3 份，必须拦住旧订单，个人箱按本人结算。未参战的旁观者不改变进度。查占位拒建与三份原物品保留。加速日历只在合成世界运行。
+2. 执行[世界任务](guild/TIDES.md)中的否决、共建、战斗和五期实物复核。首期两人交付 5 和 3 份，必须拦住旧订单，个人箱按本人结算。未参战的旁观者不改变进度。查占位拒建与三份原物品保留。加速日历只在合成世界运行。用 `python -B guild/it/portal_tide.py --cache <cache> --accept-eula --wardrobe` 在一个保持打开的世界任务页面查看交付、首领剩余生命、停服与恢复、平潮。
 3. 核对[网站部署边界](portal/README.md)。在合成测试中让浏览器用匿名身份读取。游戏和官网的展出权限分开，同意官网后，合影第二人也须确认。检索一张已撤展作品的图、预览和正文都应为 404。断开回环上报后公共数据返回 503。网站不提供私人相册或新服指令通道。
-4. 只读线上复查可运行 `python -B portal/tests/layout.py --live`，打开六页并检查旧账号入口，不进行登录。用日常客户端连服前另看[客户端说明](cloud/release/README.md)。请勿在正式角色或地图上做破坏性验收。
+4. 只读线上复查运行 `python -B -S portal/tests/online.py --images`。该脚本用 Python 标准库检查匿名接口、时间戳变化、旧站入口、下载、地图与 47 个静态文件。另用 `python -B portal/tests/layout.py --live` 打开六页并检查旧账号入口，不进行登录。用日常客户端连服前另看[客户端说明](cloud/release/README.md)。请勿在正式角色或地图上做破坏性验收。
+
+首次实验请检出发行后的开发分支验收脚本。没有 `QIDENG_TEST_BASE` 时庭院与南岸的回环套件会先生成 37 个区块并释放临时加载，再进入装有公会的实验。只需脱敏建筑、独立账号和本机测试环境。不要为此恢复保管人档案。带 `--pages` 的照片测试会保持两份真实网页同时打开，等待游戏撤展使照片与插图日记从网页上消失。复核输出中应有 `PASS already open photo and illustrated diary cleared without manual refresh`。
 
 ## qd19 · 故人来信和两家合办
 

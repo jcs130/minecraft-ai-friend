@@ -7,9 +7,13 @@ from pathlib import Path
 from survey import World
 from audit import Walk
 
+# Only the layer below the plan can contain aquatic plants. Check every construction cell as before.
+SEA={"water","kelp","kelp_plant","seagrass","tall_seagrass"}
+
 def verify(base,chart,phase,red):
     w=World(base)
     seen=set()
+    columns={}
     changes=Counter()
     ready=0
     for line in chart.read_text("utf8").splitlines():
@@ -22,7 +26,9 @@ def verify(base,chart,phase,red):
         name=w.block(x,y,z).split("[")[0]
         want=kind if phase>=n else "air"
         if want!=name:raise ValueError((x,y,z,want,name))
-        if w.block(x,62,z).split("[")[0]!="water":raise ValueError(("sea",x,z))
+        if (x,z) not in columns:
+            sea=columns[x,z]=w.block(x,62,z).split("[")[0]
+            if sea not in SEA:raise ValueError(("sea",x,z,sea))
         if phase>=n:ready+=1
         changes[n]+=1
     assert [changes[i] for i in range(6)]==[949,269,711,1020,1008,809]
@@ -37,6 +43,7 @@ def verify(base,chart,phase,red):
             steps=walk.route((-40,64,106),dest,9)
             assert steps and steps<=120,(dest,steps)
             paths.append(steps)
+    print("PASS waterline",dict(Counter(columns.values())),flush=True)
     print("PASS phase",phase,"edits",ready,"empty",len(seen)-ready,"routes",paths,flush=True)
 
 def main():

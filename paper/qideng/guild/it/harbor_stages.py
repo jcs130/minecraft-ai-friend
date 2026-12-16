@@ -9,12 +9,48 @@ import argparse,os,sys,tempfile,time
 import pad
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"port"))
 from verify_quay import verify
+from survey import World
+
+PLANTS="--plants" in sys.argv
+if PLANTS:sys.argv.remove("--plants")
+
+def plant(lab,x,z,kind):
+    """Prepare only a synthetic water column, below every construction cell."""
+    assert lab.home.name.startswith("qd-") and "server-ip=127.0.0.1" in (lab.home/"server.properties").read_text("utf8").splitlines()
+    yard.send(lab,f"forceload add {x} {z}","Marked .*chunk")
+    try:
+        stop=time.monotonic()+50
+        while time.monotonic()<stop:
+            if "Test passed" in yard.send(lab,f"execute if loaded {x} 62 {z}","Test passed|Test failed"):break
+            time.sleep(.2)
+        else:raise AssertionError("missing synthetic sea")
+        yard.send(lab,f"execute if block {x} 63 {z} minecraft:air")
+        yard.send(lab,f"setblock {x} 61 {z} minecraft:stone","Changed the block|Could not set")
+        yard.send(lab,f"setblock {x} 62 {z} minecraft:{kind}","Changed the block|Could not set")
+        yard.send(lab,f"execute if block {x} 62 {z} minecraft:{kind}")
+    finally:
+        yard.send(lab,f"forceload remove {x} {z}","Unmarked .*chunk")
+
+def planted(base,n):
+    w=World(base)
+    for x,z,kind,stage in ((-45,95,"seagrass",0),(-40,120,"kelp",1),(-42,159,"kelp",4)):
+        assert w.block(x,62,z).split("[")[0]==kind,(x,z,kind,w.block(x,62,z))
+        assert (w.block(x,63,z).split("[")[0]!="air")==(n>=stage)
+    print("PASS retained seagrass and both kelp heads at y=62, deck phase",n,flush=True)
 
 def staged(args):
-    os.environ["QIDENG_TEST_TIDELINE"]="1"
+    if PLANTS:os.environ.pop("QIDENG_TEST_TIDELINE",None)
+    else:os.environ["QIDENG_TEST_TIDELINE"]="1"
     lab,udp=fixture(args)
     assert lab.home.name.startswith("qd-") and lab.home.parent.resolve()==args.cache.resolve()
     print("SEASONS",lab.home.name,flush=True)
+    if PLANTS:
+        with lab.run():
+            loaded(lab)
+            plant(lab,-45,95,"seagrass")
+            plant(lab,-42,159,"kelp[age=25]")
+            yard.send(lab,"save-all flush","Saved the game",45)
+        with (lab.home/"plugins/QidengGuild/tideline.once").open("xb") as f:f.write(b"lab new waters")
     with tempfile.TemporaryDirectory(prefix="tide-") as d:
         java=tools(args.cache,d)
         chart=Path(d)/"chart.tsv"
@@ -27,10 +63,12 @@ def staged(args):
                 loaded(lab)
                 state=expect(lab,lambda h:h["built"]==number and h["building"]==-1,40)
                 assert not state["stores"]
+                if PLANTS and number==0:plant(lab,-40,120,"kelp[age=25]")
                 yard.send(lab,"save-all flush","Saved the game",45)
                 time.sleep(.7)
             if number==0:(lab.home/"synthetic.quay").write_text("synthetic","ascii")
             verify(lab.home/"lab/dimensions/minecraft/overworld",chart,number,True)
+            if PLANTS:planted(lab.home/"lab/dimensions/minecraft/overworld",number)
     t.clean(lab)
     print("PASS five later starts, same permits and blueprint, all funded phases",flush=True)
     return lab,udp

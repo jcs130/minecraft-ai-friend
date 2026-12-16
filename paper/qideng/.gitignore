@@ -38,7 +38,20 @@
 !cloud/release/qideng-paper-26.3-qd12.zip
 !cloud/release/qideng-paper-26.3-qd13.zip
 !cloud/release/qideng-paper-26.3-qd14.zip
+!cloud/release/qideng-paper-26.3-qd20a.zip
 !cloud/release/qideng-lookbook-26.3.zip
 !cloud/release/qideng-folk-26.3.zip
 **/codes.json
 .lab/
+
+# Instance inputs, deployment receipts, and the website signing key.
+**/*.qba
+**/*.qhr
+**/*.qgd
+**/*.qmc
+**/*.qmh
+**/*.once
+**/*.installed
+**/*.seal
+**/lens.paths
+**/*.pk8

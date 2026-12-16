@@ -72,7 +72,8 @@ def scenes(site,online):
             p.set_default_timeout(20000)
             p.goto(site+"/#account",wait_until="domcontentloaded")
             p.wait_for_url("**/station#account")
-            p.locator("#app").get_by_text("登录",exact=True).first.wait_for()
+            p.get_by_role("button",name="登录网站账号",exact=True).wait_for()
+            assert p.locator(".brand").first.get_attribute("href")=="#home"
             p.locator(".brand").first.click()
             p.wait_for_url(site+"/")
             p.locator("#home").wait_for()

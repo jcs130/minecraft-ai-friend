@@ -1,5 +1,7 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
+**[南岸工程修正 · qd20a](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd20a)**　栈桥和灯塔在水草上方施工，保留交付进度和水草。已有 qd20 实例只需更新公会插件，详见[升级说明](cloud/release/README.md)和[跨版实测](reports/QD20A.md)。
+
 **[樱花公会、留影与潮汐里 · qd20](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd20)**　[离线手记、城议与年历](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd20/qideng-guild-26.3-qd20.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [本版实测](reports/QD20.md) · [前版来信](reports/QD19.md) · [主城与副本迁移](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。
 
 [千灯纪官网](https://mc.kangqiang.site/)可以看新服时刻、天色、世界任务、店铺、试炼和展览。新服地址 `micro.kangqiang.site:25633`，推荐 Java 26.3。进西街找粉色屋顶，池边有樱花，公会里有自己的照片墙。说“拍张照”“合影”或“写日记”。[留影手账](guild/STUDIO.md)默认私人。希望展示给别人时，先分清[游戏内长廊与官网范围](guild/SITE.md)。个人相册不会上传。
