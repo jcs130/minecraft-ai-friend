@@ -792,3 +792,21 @@ it('surfaces a retired observation in fresh held and escaping headers without hi
   }
   expect(actionStateText({...q,hold:'hold'}, {at:t,gates:[]},t)).toContain('进食已受理');
 });
+
+it('reserves a bounded idle hint for a held team goal and expires it with the evidence',()=>{
+  const sample={at:1000,gates:[],routineItem:'bread',collaboration:{slot:2,other:1,expiresAt:8000,phase:'defer' as const}};
+  const idle={observedAt:1000,waiting:[],running:null,hold:null};
+  const line=actionStateText(idle,sample,2000)!;
+  expect(line).toMatch(/#2 协作条件待核.*未约定原地等.*#1.*保留约定/u);
+  expect(line.split('\n').length).toBeLessThanOrEqual(3);
+  for(const other of [2,0,100,Infinity,NaN]){
+    expect(actionStateText(idle,{...sample,collaboration:{...sample.collaboration,other}},2000)).toContain('独立事项');
+  }
+  for(const out of [
+    actionStateText(idle,sample,8000),actionStateText(undefined,sample,2000),
+    actionStateText(idle,sample,2000,'mc',{stepCount:1}),
+    actionStateText({...idle,hold:'protected'},sample,2000),
+    actionStateText({...idle,waiting:[{id:4}]},sample,2000),
+    actionStateText(idle,{...sample,meal:{food:1,candidates:1,paused:0}},2000)
+  ]) expect(out).not.toContain('协作条件');
+});

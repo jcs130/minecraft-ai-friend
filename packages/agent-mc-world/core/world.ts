@@ -2583,7 +2583,15 @@ export class MinecraftWorld implements World {
       players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
     if (held.length) view.ordered=[...view.ordered,...held];
-    return {...view, adjustment, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    // Never infer an obligation from a deferred/conflicting slot. This is the
+    // same scoped prerequisite that changes scene order, not an extra policy.
+    const slot = waiting && considered.find(g => need.slots.includes(g.slot)
+      && g.status !== 'blocked' && g.status !== 'paused' && !g.recheckHold)?.slot;
+    const collaboration = need && slot && adjustment && adjustment.phase !== 'ready' && adjustment.phase !== 'engaged' ? {
+      slot, phase: adjustment.phase, expiresAt: need.expiresAt,
+      ...(view.first && !view.first.recheckHold ? {other:view.first.slot} : {}),
+    } : undefined;
+    return {...view, adjustment, collaboration, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -2771,6 +2779,7 @@ export class MinecraftWorld implements World {
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
     const readiness = { ...this.actionReadiness(observedAt, queue?.running),
+      ...(performanceActivity?.mode==='idle' && attention.collaboration ? {collaboration:attention.collaboration} : {}),
       ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, attention, readiness.meal) : undefined;

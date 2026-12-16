@@ -26,6 +26,9 @@ export type ActionReadiness = {
   /** Same non-stalled retreat predicate as the admission guard. */
   escaping?: true;
   goalBoardFull?: true;
+  /** Current co-operation prerequisite, independent of player names and text.
+   * No attendance, permission, progress or departure is implied. */
+  collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number };
   recentDenial?: 'mc_command'|'mc_goal';
   routineItem?: string;
   noRoutineFood?: true;
@@ -391,6 +394,17 @@ export function actionStateText(
   if (windowId !== undefined && !running && !q?.hold && !q?.waiting.length)
     hint('改动受阻，用完窗口且光标空再 menu_close，查询用 '+prefix+'_query');
   else if (ready?.commandBusy) hint(prefix + '_command 改动等空闲，查询用 ' + prefix + '_query');
+  const group = ready?.collaboration;
+  if (group && q && !running && !q.waiting.length && !q.hold && !urgent && steps===undefined
+      && windowId===undefined && !ready?.commandBusy && now<group.expiresAt
+      && Number.isSafeInteger(group.slot) && group.slot>0 && group.slot<100) {
+    const other = group.other;
+    const wait = group.phase==='waiting' ? '邀约待答' : '协作条件待核';
+    const task = other!==undefined && other!==group.slot && Number.isSafeInteger(other) && other>0 && other<100
+      ? '可先核对 #'+other : '可先做独立事项';
+    const head = '#'+group.slot+' '+wait;
+    hint(head+'。未约定原地等时，'+task+'，保留约定。') || hint(head+'，'+task);
+  }
   if (!meal?.pending && !eating) {
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');

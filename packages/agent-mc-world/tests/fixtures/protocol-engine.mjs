@@ -10,9 +10,15 @@ export function createEngine() {
     tools:()=>[{name:'mc_fixture',description:'Offline protocol fixture',parameters:{type:'object'},tags:['flow'],handler:async(args,ctx)=>{
       if(args.hold) {
         await host.pushEvent({ts:'now',source:'minecraft',type:'fixture.waiting',text:ctx.callId});
-        await new Promise((resolve,reject)=>{ctx.signal.addEventListener('abort',()=>{
-          void host.pushEvent({ts:'now',source:'minecraft',type:'fixture.cancelled',text:ctx.callId}).finally(()=>reject(new Error('cancelled')));
-        },{once:true});});
+        // The parent can see the waiting event and send cancel before its IPC ACK arrives.
+        await new Promise((_,reject)=>{
+          const cancelled=()=>{
+            void host.pushEvent({ts:'now',source:'minecraft',type:'fixture.cancelled',text:ctx.callId})
+              .then(()=>reject(new Error('cancelled')),reject);
+          };
+          if(ctx.signal.aborted) cancelled();
+          else ctx.signal.addEventListener('abort',cancelled,{once:true});
+        });
       }
       if(stopped)throw new Error('stopped');
       ctx.queueExternalEvents([{cursor:8,type:'fixture.reply',ts:'now',source:'minecraft',origin:'external',text:'raw',trigger:'preempt'}]);
