@@ -263,3 +263,37 @@ it('keeps independent text, extra facts, transformed data, negative and custom r
     expect(JSON.parse(view.text.split('\n')[1]).reply).toEqual(view.data!.reply);
   }
 });
+
+it.each(['absent','identity','projected','different','metadata','failure','clipped'] as const)(
+  'composes opt-in echo folding with a detached server view (%s)',mode=>{
+    const {lane,context,terminal}=setup();
+    const data={rows:[{count:7}],notes:'unmodified receipt '.repeat(15),legacy:true};
+    const encoded=JSON.stringify(data),raw='SAMPLE_STATE '+encoded+(mode==='clipped'?'x'.repeat(16000):'');
+    const projected={rows:data.rows,notes:data.notes,current:true};
+    const presentReply=vi.fn(()=>{
+      if(mode==='absent')return;
+      if(mode==='identity'||mode==='failure')return {text:raw,data};
+      if(mode==='different')return {text:raw,data:projected};
+      if(mode==='metadata')return {text:raw+' details',data};
+      return {text:'SAMPLE_STATE '+JSON.stringify(projected),data:projected};
+    });
+    const def:ServerQueryDefinition={...definition,foldProjectedEcho:true,presentReply,matchReply:()=>({ok:mode!=='failure',data})};
+    const sent=lane.call({query:'pages'},[def],context);
+    expect(lane.receive(raw,'one','alice',11)).toBe(true);
+    const view=lane.readReceipt({requestId:sent.data!.requestId});
+    const {reply}=JSON.parse(view.text.split('\n')[1]);
+    expect(view.data!.reply).toMatchObject({data,ok:mode!=='failure'});
+    if(mode!=='clipped')expect(view.data!.reply).toMatchObject({text:raw});
+    expect(terminal.mock.calls[0][0].data.reply).toEqual(view.data!.reply);
+    if (mode==='identity'||mode==='absent'||mode==='projected'){
+      expect(reply.text).toBe('SAMPLE_STATE [same JSON as reply.data]');
+      expect(reply.textPrefix+JSON.stringify(reply.data)).toBe(mode==='projected'?'SAMPLE_STATE '+JSON.stringify(projected):raw);
+    }else{
+      expect(reply.textPrefix).toBeUndefined();
+      if(mode==='clipped')expect(reply.textTruncated).toBe(true);
+      else expect(reply.text).toEqual(raw+(mode==='metadata'?' details':''));
+    }
+    expect(lane.readReceipt({requestId:sent.data!.requestId}).text).toEqual(view.text);
+    expect(presentReply).toHaveBeenCalledTimes(mode==='failure'?0:1);
+    expect(context.send).toHaveBeenCalledOnce();
+  });
