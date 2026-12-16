@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ActionWindow, actionFeedback, actionStateText } from '../core/action-feedback.ts';
+import { ActionWindow, actionFeedback, actionStateText, unavailableVoiceChoices } from '../core/action-feedback.ts';
 import { exactServerRead, matchingReadIds, type ServerQueryDefinition } from '../core/server-query.ts';
 import { playerCommandTool } from '../core/player-command.ts';
 import { expiredHoldNotice, parseGoal, type MinecraftGoal } from '../core/goal-board.ts';
+import { StationarySurvey } from '../core/observe-reuse.ts';
 import { methodHarness } from './method-harness.ts';
 import { readToolHelp } from '../src/client/tool-help.ts';
 import { minecraftToolDecls } from '../core/world-declarations.ts';
@@ -611,4 +612,90 @@ it('keeps a combat-held destination and critical hunger together under concurren
     expect(note).not.toContain('private');
     expect(note.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)!.length).toBeLessThanOrEqual(68);
   }
+});
+
+it('reports window occupancy with an idle body and does not project stale state or prescribe closing during use', () => {
+  const r=rig(), world=r.world as any, at=Date.now();
+  const queue={observedAt:at,running:null,hold:null,waiting:[]};
+  const bot=world.bridge.bot;
+  bot.currentWindow={id:1};
+  const ready={...world.actionReadiness(at,null),checkFooting:true};
+  const note=actionStateText(queue,ready,at,'mymc')!;
+  expect(note).toContain('窗口#1');
+  expect(note).toContain('光标空再 menu_close');
+  expect(note).toContain('mymc_query');
+  expect(note).not.toContain('goto.at');
+  expect(world.commandBlock(bot,null)).toContain('menu_close');
+  expect(note.length).toBeLessThanOrEqual(148);
+  expect(actionStateText({...queue,waiting:[{id:1,skill:'take'}]},ready,at)).not.toContain('menu_close');
+  expect(actionStateText(queue,{...ready,windowId:'inject' as any},at)).not.toContain('inject');
+  bot.currentWindow=null;
+  expect(actionStateText(queue,world.actionReadiness(at,null),at)).not.toContain('窗口');
+});
+it('does not promise slot availability when a reservation observation simply expires',()=>{
+  const q={observedAt:5000,running:null,hold:null,waiting:[]};
+  const ready={at:5000,gates:[{tool:'command:accept',occupied:true as const,until:5900}]};
+  expect(actionStateText(q,ready,5000)).toContain('mc_command:accept(已占用)');
+  expect(actionStateText(q,ready,5900)).not.toContain('command:accept');
+});
+
+it('compares the same obstructed site despite sub-block distant motion, with near actors, pages and changes breaking the match',()=>{
+  const survey=new StationarySurvey(), at=[5,62,-1], anchor=[0,64,0];
+  let now=800;
+  const sample=(distance:number,id=3,extra={},sign='')=>survey.sample({
+    kind:'sites',sites:[{at,target:null,sign}],focus:{entities:[{id,name:'actor',position:[distance,64,0],distance}]},...extra
+  },anchor,20,++now);
+  expect(sample(5.01)).toBeUndefined();
+  expect(sample(5.12)).toBe('same_site_samples');
+  expect(sample(5.12,4)).toBeUndefined();
+  expect(sample(6.2,4)).toBeUndefined();
+  expect(sample(3.14)).toBeUndefined();
+  expect(sample(3.15)).toBeUndefined();
+  expect(sample(3.15,3,{},'new')).toBeUndefined();
+  expect(sample(3.15,3,{next_safe_read:{cursor:'next'}},'new')).toBeUndefined();
+  expect(sample(3.15,3,{},'new')).toBeUndefined();
+  now+=10000;
+  expect(sample(3.15,3,{},'new')).toBeUndefined();
+});
+it('distinguishes an occluded target from an empty site without suppressing fresh or full geometry', async()=>{
+  const {call,set}=rig();
+  set(0,65,-1,'stone');
+  set(0,64,-1,'stone');
+  const query={mode:'sites',sites:[[0,64,-3]]};
+  for(let i=0;i<2;i++){
+    const reply=await call('mc_observe',query);
+    expect(reply.data.summary.unknownTargets).toBe(1);
+    expect(reply.text).toContain('未知≠空气');
+    expect(reply.meta.observation).toEqual(reply.data.readout);
+  }
+  set(0,64,-1,'air');set(0,65,-1,'air');
+  set(0,64,-3,'cobblestone');
+  const fresh=await call('mc_observe',query);
+  expect(fresh.data.summary.sites[0].target).toBe('cobblestone');
+  expect(fresh.data.summaryPoll).toBeUndefined();
+  expect(fresh.text).not.toContain('未知≠空气');
+  expect((await call('mc_observe',{...query,detail:'full'})).data.sites).toHaveLength(1);
+});
+
+it('a fresh retreat owner is more specific than the combat hold and does not survive the handoff',()=>{
+  const {world}=rig(), at=1000;
+  const q={observedAt:at,running:null,hold:'正在跟怪打',waiting:[]};
+  const ownsRetreat=vi.fn().mockReturnValue(true);
+  (world as any).combat={active:true,ownsRetreat};
+  const ready=(world as any).actionReadiness(at,null);
+  expect(ownsRetreat).toHaveBeenCalledWith(at);
+  const status=actionStateText(q,ready,at)!;
+  expect(status).toContain('自动撤离中，勿重复 flee');
+  expect(status).not.toContain('已接战');
+  expect(actionStateText(q,ready,at+1500)).not.toContain('勿重复 flee');
+  ownsRetreat.mockReturnValue(false);
+  expect((world as any).actionReadiness(at,null).escaping).toBeUndefined();
+  (world as any).combat=undefined;
+});
+it('a busy voice lane only pauses new sends and expires quickly without fresh evidence',()=>{
+  const ready={at:200,gates:[{tool:'voice',busy:true as const}]};
+  expect(unavailableVoiceChoices(ready,199)).toBeUndefined();
+  expect(unavailableVoiceChoices(ready,200)).toEqual({property:'action',values:['speak','upload']});
+  expect(unavailableVoiceChoices(ready,1700)).toBeUndefined();
+  expect(unavailableVoiceChoices({at:200,gates:[{tool:'voice'}]},500)).toBeUndefined();
 });

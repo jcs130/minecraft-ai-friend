@@ -5223,7 +5223,7 @@ export class MinecraftWorld implements World {
   private commandBlock(bot: Bot, running: {id:number} | null | undefined): string | false {
     if (running) return '任务 #' + running.id + ' 仍在执行，等终态，勿轮询';
     if (this.bodyInhibitReason || this.combat?.active || this.reflexes?.envActive) return '身体由安全动作占用，先避险';
-    if (bot.currentWindow) return '窗口 #' + bot.currentWindow.id + ' 尚未关闭，用 mc_command {action:"window"} 读取，操作完再关窗';
+    if (bot.currentWindow) return '窗口 #' + bot.currentWindow.id + ' 尚未关闭，用 mc_command {action:"window"} 读取，操作完且光标空后用 mc_do {"steps":[{"skill":"menu_close"}]} 关窗';
     if (bot.isSleeping || bot.usingHeldItem) return '正在休息或使用物品，等动作结束';
     return false;
   }
@@ -5252,6 +5252,8 @@ export class MinecraftWorld implements World {
     return { at, gates,
       ...(recentDenial ? {recentDenial}:{}),
       ...(bot && this.commandBlock(bot, running) ? {commandBusy:true as const} : {}),
+      ...(this.combat?.ownsRetreat?.(at) ? {escaping:true as const} : {}),
+      ...(Number.isSafeInteger(bot?.currentWindow?.id) ? {windowId:bot!.currentWindow!.id} : {}),
       ...(this.actionWindow?.recentFootingMiss(this.actionScope(),at) ? {checkFooting:true as const} : {}),
       ...(stock?.item && !pending ? {routineItem: stock.item} : {}),
       ...(stock && !stock.candidates && !pending && stock.food > 6 && stock.food <= 16
@@ -6022,6 +6024,8 @@ export class MinecraftWorld implements World {
           const compactSummary = compactSummaryForText(summary);
           const compactFoot = compactFootingForText(footing, anchor);
           const repeatedSitesHere = survey === 'same_site_samples';
+          const unknownSite = parsed.mode === 'sites' && !next && Number(summary?.unknownTargets) > 0;
+          const unknownHint = '目标有未看清的格子，未知≠空气。原地连查无益，先换位置或视角。';
           const textBase = unchanged
             ? {
                 status: 'unchanged',
@@ -6031,7 +6035,7 @@ export class MinecraftWorld implements World {
                 query_anchor: anchor,
                 ...(next ? { next_safe_read: next } : {}),
                 ...(!next ? {
-                  hint: repeatedSitesHere
+                  hint: unknownSite ? unknownHint : repeatedSitesHere
                     ? '你已站在同一格反复核对过这些落点；goto 自带完整寻路，请直接用 mc_do 提交 goto/collect/build 行动，不要继续轮询 mc_observe sites。'
                     : '场景未变，勿连续轮询 mc_observe；请直接提交动作或 end_turn。',
                 } : {}),
@@ -6050,7 +6054,7 @@ export class MinecraftWorld implements World {
                 query_anchor: anchor,
                 observed_at: observedAt,
                 ...(compactFrame ? { frame: compactFrame } : {}),
-                ...(repeatedSitesHere && !next ? {
+                ...(unknownSite ? {hint:unknownHint} : repeatedSitesHere && !next ? {
                   hint: '同一位置重查，这些落点的采样与刚才相同。未知仍是未知。出行可直接 goto [x,z]，无需逐格重查。',
                 } : {}),
                 summary: compactSummary,

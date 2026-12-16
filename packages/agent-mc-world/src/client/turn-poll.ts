@@ -227,6 +227,7 @@ export class ObservationDisclosure {
   private key = '';
   private samples: { at: number; same: boolean }[] = [];
   private until = 0;
+  private pausedForRepeat = false;
   epoch = 0;
 
   available(now=Date.now()) { return now >= this.until; }
@@ -234,6 +235,7 @@ export class ObservationDisclosure {
   reset() {
     this.epoch++;
     this.key = '';
+    this.pausedForRepeat = false;
     this.until = 0;
     this.samples = [];
   }
@@ -248,14 +250,14 @@ export class ObservationDisclosure {
       return false;
     }
     const key=JSON.stringify([scope,anchor]);
-    if (key!==this.key) { this.samples=[]; this.until=0; this.key=key; }
+    if (key!==this.key) { this.samples=[]; this.until=0; this.pausedForRepeat=false; this.key=key; }
     // The engine has already sampled the moving scene. Offer actions on the
     // next request without claiming an unchanged read or hiding a continuation.
     if (data.summaryPoll==='active_combat' && data.mode==='summary' && data.changed===true
         && (data.status==='complete'||data.status==='partial') && data.next_safe_read==null
         && data.next_cursor==null && object(data.readout)?.continuationAvailable!==true
         && Object.keys(args).every(k=>(k==='mode'||k==='detail') && args[k]==='summary')) {
-      this.samples=[]; this.until=now+1500;
+      this.samples=[]; this.pausedForRepeat=false; this.until=now+1500;
       return false;
     }
     const repeated=(data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status)))
@@ -267,12 +269,17 @@ export class ObservationDisclosure {
     // Never retire the tool on a page boundary or on fresh evidence.
     if (data.next_safe_read!=null || data.next_cursor!=null || object(data.readout)?.continuationAvailable===true
         || !repeated) {
+      this.pausedForRepeat=false;
       this.until=0;
       return false;
     }
+    // Concurrent calls and cached tool lists can outlive menu rotation.
+    // A verified repeat must still yield, without extending the original pause.
+    if (this.pausedForRepeat && now<this.until) return true;
     const recent=this.samples.slice(-2);
     const hot=recent.length===2 && recent.every(v=>v.same && now-v.at<10_000);
     if (!hot && (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2))) return false;
+    this.pausedForRepeat=true;
     this.until=now+25000;
     this.samples=[];
     return true;

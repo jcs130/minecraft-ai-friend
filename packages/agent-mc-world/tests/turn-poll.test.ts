@@ -251,3 +251,19 @@ test('verified site permutations can yield once even if unknown neighbours keep 
     assert.equal(g.available(112),true);
   }
 });
+
+test('in-flight repeat calls do not reopen a retired menu or renew its lease',()=>{
+  const g=new ObservationDisclosure(),args={mode:'sites',sites:[[0,1,2]]};
+  const sample={mode:'sites',query_anchor:[0,1,2],status:'partial',changed:true,
+    summaryPoll:'same_site_samples',readout:{scanComplete:true}};
+  const take=(t:number,patch={})=>g.record(g.epoch,'a',args,{...sample,...patch},t);
+  assert.equal(take(100),false);
+  assert.equal(take(200),true);
+  assert.equal(take(6000),true);
+  assert.equal(g.available(25199),false);
+  assert.equal(g.available(25200),true);
+  assert.equal(take(26000),false);
+  assert.equal(take(26100),true);
+  assert.equal(take(26200,{next_safe_read:args}),false);
+  assert.equal(g.available(26300),true);
+});
