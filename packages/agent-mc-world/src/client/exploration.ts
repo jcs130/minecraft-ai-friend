@@ -1,3 +1,4 @@
+import { ActionWindow } from '../../core/action-feedback.ts';
 import { DIRECTIONS, DIRECTION_ZH, type Direction } from '../../core/terrain.ts';
 import { parseTypedChoice } from '../../core/support/typed-decision.ts';
 import type { ToolDef, ToolOutcome, WorldHost, WorldRequestFacts } from './contracts.ts';
@@ -37,11 +38,18 @@ function candidates(value: unknown, position: readonly number[]): Parsed {
   }) };
 }
 type Sample = NonNullable<WorldRequestFacts['decisionStability']>;
+function current(f: WorldRequestFacts | null): Sample | null {
+  const s=f?.decisionStability;
+  if (!s?.route || !s.dimension || s.position?.length!==3 || !s.position.every(Number.isFinite)
+      || !Number.isFinite(s.sampledAtMs) || Date.now()-s.sampledAtMs>15_000 || s.sampledAtMs>Date.now()+1000
+      || !Array.isArray(s.route.waiting) || !Number.isSafeInteger(s.route.generation)
+      || !Number.isSafeInteger(s.route.positionEpoch)) return null;
+  return s;
+}
 function available(f: WorldRequestFacts | null): Sample | null {
-  const s = f?.decisionStability, r = s?.route;
+  const s = current(f), r = s?.route;
   const action = f?.decision?.state.action as { task?:unknown; queued?:number } | undefined;
-  if (!r || !s.dimension || !s.position?.every(Number.isFinite) || Date.now()-s.sampledAtMs > 15_000
-    || s.sampledAtMs > Date.now()+1000 || !action || action.task !== null || action.queued !== 0
+  if (!r || !action || action.task !== null || action.queued !== 0
     || r.task || r.waiting.length || r.hold || r.fighting || r.environment || r.windowOpen || r.cursorOccupied) return null;
   return s;
 }
@@ -69,6 +77,7 @@ function invalidExplore(hint: string, path: string, value?: unknown): ToolOutcom
 export function explorationActions(getHost: () => WorldHost | null, facts: () => WorldRequestFacts | null,
   getProvider: () => string | undefined) {
   let deciding = false;
+  const gate = new ActionWindow();
   return (tool: ToolDef): ToolDef => {
     const properties = tool.parameters.properties as Record<string,unknown>;
     return { ...tool, description: tool.description + ' 自主探路可单独传 explore；系统一选方向或判断指定终点并直接提交寻路，只需一次调用。',
@@ -100,6 +109,23 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
           return invalidExplore('探路单独传 explore，不混入 steps 或 queue。本次未执行。','/explore');
         }
         const host=getHost(), initial=facts(), scene=available(initial);
+        // Exploration is a decision decorator, ahead of the native mc_do
+        // handler. Account for its own denials without inventing a task ID.
+        const snapshot=scene??current(initial), route=snapshot?.route;
+        const scope=JSON.stringify([snapshot?.identity,snapshot?.dimension,route?.generation,route?.positionEpoch]);
+        const action=initial?.decision?.state.action as {task?:unknown;queued?:number}|undefined;
+        const obstruction=!scene && route && (
+          route.windowOpen || route.cursorOccupied ? '窗口或光标被占用，先核实并处理窗口' :
+          route.fighting || route.environment || route.hold ? '身体正由自动动作占用，保留现有任务，等解除后再判断' :
+          route.task || route.waiting.length || action?.task || (action?.queued??0)>0
+            ? '已有任务进行或排队，终态会主动送达' : undefined);
+        const blocked=gate.check(scope,'explore',!!obstruction);
+        if(blocked)return blocked;
+        if(obstruction) {
+          const outcome:ToolOutcome={failed:true,text:obstruction+'。本次未探路，无需轮询或重交。',
+            data:{status:'not_dispatched',code:'body_busy',executed:false,sent:false,retryable:false,goal_completed:false}};
+          return {...outcome,feedback:gate.note(scope,'explore',outcome)};
+        }
         if (!scene) return refused('当前身体或位置未就绪；沿用现有动作。');
         const before=structuredClone(scene);
         if (!before.position || !before.route) return refused('当前缺少探路起点。');
@@ -133,7 +159,7 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
             || now.route.positionEpoch!==before.route.positionEpoch || JSON.stringify(now.route.risks)!==JSON.stringify(before.route.risks)
             || Math.hypot(...now.position.map((x,i)=>x-before.position![i]!))>1.5)
             return refused('选择期间位置、连接或身体状态已改变；旧目的地未提交。');
-          const info={ choice:choice.choice, at:endpoint.at, origin:before.position, dimension:before.dimension, model:result.model??null };
+          const info={ skill:'goto', choice:choice.choice, at:endpoint.at, origin:before.position, dimension:before.dimension, model:result.model??null };
           submitted=true;
           const reply=await tool.handler({...(args.lessonRef!==undefined ? {lessonRef:args.lessonRef} : {}),steps:[{skill:'goto',at:endpoint.at,dimension:before.dimension,
             ...(endpoint.at.length===3 ? {exact:true} : {})}],queue:'append',explorationOrigin:{

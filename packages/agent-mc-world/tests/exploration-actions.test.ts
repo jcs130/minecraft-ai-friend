@@ -24,7 +24,7 @@ describe('fast exploration through the existing body tool',()=>{
   it('selects from actual directional coordinates once and preserves the original body admission',async()=>{
     const {call,request,native}=setup();
     const out=await call({explore:{goal:'探路',distance:64}});
-    expect(out).toMatchObject({execution:{taskId:2},data:{exploration:{at:[53,20],choice:'east'}}});
+    expect(out).toMatchObject({execution:{taskId:2},data:{exploration:{skill:'goto',at:[53,20],choice:'east'}}});
     expect(request).toHaveBeenCalledTimes(1);
     expect(native).toHaveBeenCalledWith(expect.objectContaining({queue:'append',steps:[{skill:'goto',at:[53,20],dimension:'overworld'}]}),
       expect.objectContaining({callId:'test-call',attribution:{controller:'system1'}}));
@@ -38,6 +38,28 @@ describe('fast exploration through the existing body tool',()=>{
       expect(await call({explore,lessonRef,...extra})).toMatchObject({failed:true});
     expect(request).toHaveBeenCalledTimes(1);
     expect(native).toHaveBeenCalledTimes(1);
+  });
+  it('reports a fresh admitted-body conflict without charging the chooser or inventing a task',async()=>{
+    const f=setup(),s=f.scene.decisionStability;
+    s.route.fighting=true;
+    const request=()=>f.call({explore:{direction:'east'}});
+    expect(await request()).toMatchObject({failed:true,data:{code:'body_busy',executed:false,sent:false},
+      feedback:{outcomeKind:'fail_busy'}});
+    expect(await request()).toMatchObject({failed:true,feedback:{terminalNoRetry:true}});
+    expect(await request()).toMatchObject({failed:true,feedback:{throttled:true,terminalNoRetry:true}});
+    s.route.generation++;
+    expect((await request() as any).feedback.terminalNoRetry).toBeUndefined();
+    s.sampledAtMs-=20_000;
+    const stale=await request() as any;
+    expect(stale.failed).toBe(true);
+    expect(stale.data.code).toBeUndefined();
+    expect(stale.feedback).toBeUndefined();
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.native).not.toHaveBeenCalled();
+    s.sampledAtMs=Date.now();
+    s.route.fighting=false;
+    expect(await request()).toMatchObject({execution:{taskId:2}});
+    expect(f.request).toHaveBeenCalledOnce();
   });
   it('respects exact feet coordinates and a diagonal heading',async()=>{
     const {call,native,setPick}=setup();setPick('destination');

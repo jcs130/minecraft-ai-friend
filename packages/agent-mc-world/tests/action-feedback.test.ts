@@ -8,6 +8,12 @@ import { methodHarness } from './method-harness.ts';
 import { readToolHelp } from '../src/client/tool-help.ts';
 import { minecraftToolDecls } from '../core/world-declarations.ts';
 
+it('separates client acceptance from a verified command effect without relying on prose',()=>{
+  const data={status:'client_submitted',effect:'unverified'};
+  expect(actionFeedback({text:'done',data})).toEqual({outcomeKind:'ok',code:'client_submitted'});
+  expect(actionFeedback({text:'client_submitted'})).toEqual({outcomeKind:'ok'});
+  expect(actionFeedback({text:'accepted',failed:true,data}).outcomeKind).not.toBe('ok');
+});
 const clean: Array<() => void> = [];
 afterEach(() => { while (clean.length) clean.pop()!(); vi.useRealTimers(); });
 function rig() {
@@ -78,11 +84,19 @@ it('emits a bounded, time-aware state and drops expired gate data', () => {
   const queue = {observedAt:1000,waiting:[],hold:null,running:{ id:12,stepIndex:1,stepCount:2,skill:'goto',pos:null,count:null,
     elapsedMs:3000,taskElapsedMs:3000,travel:{destination:[-408,-512],dimension:'test'} }};
   const state = {at:1000,gates:[{tool:'chat',until:40000},{tool:'cast:sample',until:13000},{tool:'voice',busy:true as const}]};
-  expect(actionStateText(queue,state,2000)).toBe('[STATE] busy_task=#12 goto(-408,-512) 4s\ncooldown: mc_chat(38s),mc_cast:sample(11s),mc_voice(busy)\n技能冷却中，勿重发。');
+  expect(actionStateText(queue,state,2000)).toBe('[STATE] busy_task=#12 goto(-408,-512) 4s\n冷却: mc_chat(38s),mc_voice(busy) | 暂不可用: mc_cast:sample(11s)');
   expect(actionStateText(queue,{...state,gates:[{tool:'voice',busy:true}]},2000)).not.toContain('技能');
   expect(actionStateText(queue,{...state,gates:[{tool:'cast:s',until:2050}]},2050)).not.toContain('技能');
   expect(actionStateText(queue,state,15000)).toBeNull();
   expect(actionStateText(queue,{...state,gates:[{tool:'voice',until:3000}]},4000)).not.toContain('voice');
+});
+it('restricts unavailability wording to the actual cooling spells and removes expired timers', () => {
+  const q={observedAt:1000,waiting:[],hold:null,running:null};
+  const state={at:1000,gates:[{tool:'cast:sample',until:3200},{tool:'cast:other',until:1600}]};
+  const line=actionStateText(q,state,1300,'mymc');
+  expect(line).toContain('暂不可用: mymc_cast:sample(2s),mymc_cast:other(1s)\n上方技能尚未就绪。');
+  expect(actionStateText(q,state,1700)).not.toContain('other');
+  expect(actionStateText(q,{...state,gates:[{tool:'chat',until:1300}]},1100)).not.toContain('暂不可用');
 });
 it('routes only canonical single-meaning reads before a busy body and never retries via chat', async () => {
   const def: ServerQueryDefinition = { id:'sample', description:'sample', argumentsSchema:{type:'array',minItems:1,maxItems:1,items:{type:'string'}},

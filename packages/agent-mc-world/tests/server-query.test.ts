@@ -229,6 +229,26 @@ describe('read-only server query lane', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('refreshes only successful volatile reads and retains pending, denied, timed out and by-ID receipts', () => {
+    const {lane,context,send}=setup();
+    const defs:ServerQueryDefinition[]=[{...definitions[0],reuseSuccessful:false,
+      matchReply:text=>text==='preview' ? {ok:true,data:{planned:2}} : text==='no' ? {ok:false} : null}];
+    const read=()=>lane.call({query:'status'},defs,context);
+    const req=read().data!.requestId;
+    expect(read().data).toMatchObject({requestId:req,reused:true,phase:'sent'});
+    expect(lane.receive('preview',context.generation,context.username)).toBe(true);
+    const next=read().data!.requestId;
+    expect(next).not.toBe(req);
+    expect(lane.call({requestId:req},defs,context).data).toMatchObject({phase:'replied',reply:{ok:true,data:{planned:2}}});
+    expect(lane.receive('no',context.generation,context.username)).toBe(true);
+    expect(read().data).toMatchObject({requestId:next,reused:true,reply:{ok:false}});
+    vi.advanceTimersByTime(5000);
+    const third=read().data!.requestId;
+    vi.advanceTimersByTime(5000);
+    expect(read().data).toMatchObject({requestId:third,reused:true,phase:'timeout',outcomeUnknown:true});
+    expect(send).toHaveBeenCalledTimes(3);
+  });
+
   it('reuses a completed receipt for five seconds then permits an explicit new request', () => {
     const { lane, send, context } = setup();
     const first = lane.call({ query: 'status' }, definitions, context);

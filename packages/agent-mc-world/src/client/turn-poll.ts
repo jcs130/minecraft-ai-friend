@@ -253,10 +253,13 @@ export class ObservationDisclosure {
     if (key!==this.key) { this.samples=[]; this.until=0; this.pausedForRepeat=false; this.key=key; }
     // The engine has already sampled the moving scene. Offer actions on the
     // next request without claiming an unchanged read or hiding a continuation.
-    if (data.summaryPoll==='active_combat' && data.mode==='summary' && data.changed===true
+    const plain = data.mode==='summary' && Object.keys(args).every(k=>(k==='mode'||k==='detail') && args[k]==='summary');
+    const fan = data.mode==='rays' && data.status==='complete' && args.mode==='rays'
+      && Array.isArray(args.rays) && args.rays.length>=3 && Object.keys(args).every(k=>k==='mode'||k==='detail'||k==='rays')
+      && object(data.summary)?.entityHits===0 && object(data.summary)?.unknownRays===0;
+    if (data.summaryPoll==='active_combat' && (plain || fan) && data.changed===true
         && (data.status==='complete'||data.status==='partial') && data.next_safe_read==null
-        && data.next_cursor==null && object(data.readout)?.continuationAvailable!==true
-        && Object.keys(args).every(k=>(k==='mode'||k==='detail') && args[k]==='summary')) {
+        && data.next_cursor==null && object(data.readout)?.continuationAvailable!==true) {
       this.samples=[]; this.pausedForRepeat=false; this.until=now+1500;
       return false;
     }

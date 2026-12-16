@@ -40,6 +40,27 @@ it('preserves the item filter when correcting a bulk withdrawal, including secon
   } finally {r.close();}
 });
 
+it('reports ambiguous block versus entity use without inventing a second target or action',async()=>{
+  const r=methodHarness('1.21.1');
+  try {
+    const submit=vi.spyOn(r.exec,'submitDetailed');
+    const tool=r.world.tools().find(t=>t.name==='mc_do')!;
+    const reject=(steps:unknown[])=>tool.handler({steps},{} as never);
+    const at=[8,64,9], actor={skill:'use',target:'villager',entityId:7};
+    for(const step of [{...actor,at},{skill:'use',at,entityId:7},{skill:'use',at,target:'villager'}]){
+      const result=await reject([{skill:'equip',item:'carrot'},step]);
+      expect(result).toMatchObject({failed:true,data:{executed:false,minimal_legal_example:null,
+        errors:[{path:'/steps/1',expected:'at OR target [+entityId]',problem:expect.stringContaining('删除 at')}] }});
+      expect((result as {text:string}).text).not.toContain('entityId 要与 target 一起给');
+    }
+    expect(await reject([{skill:'use',entityId:7}])).toMatchObject({
+      failed:true,data:{minimal_legal_example:null,errors:[{path:'/steps/0/target'}]}});
+    expect(submit).not.toHaveBeenCalled();
+    for(const step of [actor,{skill:'use',at}])expect(parseSteps([step])).toHaveProperty('steps');
+    expect(parseSteps([{skill:'swim',direction:'east',distance:8}])).toMatchObject({error:expect.stringContaining('direction/distance')});
+  } finally {r.close();}
+});
+
 it('points an angular look request to the supported rotation without dispatching later steps', () => {
   const turn = { yawDeg: -135, pitchDeg: 15, orientation: 'relative' };
   const rejected = parseSteps([{ skill: 'look', ...turn }, { skill: 'chat', text: 'after turning' }]);

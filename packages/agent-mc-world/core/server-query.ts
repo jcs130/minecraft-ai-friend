@@ -16,6 +16,10 @@ export type ServerQueryDefinition = {
   commandRoute?: false | { optionalFormatFlag: string;
     /** Exact, argument-free, read-only spellings mapped to command([]). Never transmitted. */
     fixedReadAliases?: readonly string[] };
+  /** Volatile previews (inventory, costs) cannot authorize even a second
+   * preview from an old success. Identical pending reads, failed/unknown
+   * receipts and explicit ID lookups still use the original record. */
+  reuseSuccessful?: false;
   /** Opt-in bounded multi-message replies. Partial rows never settle a query. */
   maxReplyParts?: number;
   /** Optional deterministic view of a successful reply. Receives a detached
@@ -453,6 +457,10 @@ export class ServerQueryLane {
     }
     for (const record of [...this.records.values()].reverse()) {
       if (record.key === key && record.endedAtMs !== undefined && this.now() - record.endedAtMs < REUSE_MS) {
+        // Stop at the latest record. Older denials must not shadow a more
+        // recent success when a volatile read requires fresh evidence.
+        if ((definition.reuseSuccessful===false || record.definition.reuseSuccessful===false)
+            && record.receipt.phase==='replied' && record.receipt.reply?.ok===true) break;
         return this.outcome(record, { reused: true });
       }
     }

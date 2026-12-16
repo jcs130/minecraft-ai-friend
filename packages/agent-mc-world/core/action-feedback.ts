@@ -61,6 +61,9 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
     if (status === 'reused' || status === 'reused-public-speech' || data?.reused === true
       || data?.unchanged === true || data?.deduplicated === true || status === 'noop') return flag('ok_reused');
     if (data?.repeatWarning === true) return flag('ok_repeat_warn');
+    // Transport success is neither a server receipt nor an executed task.
+    if (status==='client_submitted' && data?.effect==='unverified')
+      return {outcomeKind:'ok',code:'client_submitted'};
     return { outcomeKind: 'ok' };
   }
   // "correction" is also the executor's hint for a missing physical
@@ -313,8 +316,13 @@ export function actionStateText(
     if (next.length < (urgent ? 55 : 75) && compactState(lines[0]+'\ncooldown: '+next+(urgent?'\n饥饿'+meal.food+'/20':''))) gates.push(label);
     if (gates.length === 3) break;
   }
+  const casts = gates.filter(label => label.startsWith(prefix + '_cast:'));
   if (gates.length) {
-    lines.push('cooldown: ' + gates.join(','));
+    // A chat cooldown need not cover replies. Scope "unavailable" only
+    // to the exact spell IDs. A crowded header keeps all original timers.
+    const others = gates.filter(label => !label.startsWith(prefix + '_cast:'));
+    const line = (others.length ? '冷却: ' + others.join(',') + ' | ' : '') + '暂不可用: ' + casts.join(',');
+    lines.push(casts.length && compactState(lines[0]+'\n'+line+reserve) ? line : 'cooldown: ' + gates.join(','));
   }
   if (urgent) {
     const units = (v: number) => v > 999 ? '999+' : v;
@@ -336,7 +344,7 @@ export function actionStateText(
     else lines[2] += ' ' + line;
   };
   // Repeating an already listed cooldown is less important than the next destination.
-  if (!urgent && !warned && gates.some(label => label.startsWith(prefix + '_cast:'))) hint('技能冷却中，勿重发。');
+  if (!urgent && !warned && casts.length) hint('上方技能尚未就绪。');
   if (escaping) return lines.join('\n');
   if (q?.hold && held === 'held(自动战斗)') {
     hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
