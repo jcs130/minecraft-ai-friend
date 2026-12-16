@@ -79,6 +79,9 @@ describe('scoped camp supplies',()=>{
       chests.remember('overworld',box,[{name:'coal',count:3}],1,27,'chest');
       expect(await tool('mc_bag',{detail:'storage',query:'coal'})).toMatchObject({data:{containers:[{kind:'chest'}]}});
       const coords=[box.x,box.y,box.z];
+      const wrong=await tool('mc_bag',{at:coords,detail:'at'});
+      expect(wrong).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false}});
+      expect(typeof wrong==='string'?wrong:wrong.text).toContain('{"detail":"storage","at":'+JSON.stringify(coords)+'}');
       const direct=await tool('mc_bag',{at:coords});
       expect(direct).toEqual(await tool('mc_bag',{detail:'storage',at:coords}));
       expect(direct).toMatchObject({data:{containers:[{kind:'chest'}]}});

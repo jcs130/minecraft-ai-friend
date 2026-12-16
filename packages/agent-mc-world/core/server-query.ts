@@ -268,14 +268,30 @@ const receiptRead = (requestId: unknown, tool = SERVER_QUERY_RECEIPT_TOOL.name, 
 const isReceiptRead = (keys: string[]) => keys.includes('requestId') && keys.every(key => key === 'requestId' || key === 'offset');
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
+/** Fold only an exact wire echo, never a paraphrase or independent status.
+ * The prefix is kept separately so the original line is reconstructible.
+ * The model can still read every value in reply.data. */
+function exactEchoView(reply: NonNullable<ServerQueryReceipt['reply']>) {
+  if (reply.ok !== true || reply.textTruncated || (!object(reply.data) && !Array.isArray(reply.data))) return;
+  const json = JSON.stringify(reply.data);
+  if (json.length < 160 || !reply.text.endsWith(json)) return;
+  const prefix = reply.text.slice(0, -json.length);
+  if (prefix && !/^[A-Z][A-Z0-9_.:-]{0,63} $/.test(prefix)) return;
+  return { ...reply, text: prefix + '[same JSON as reply.data]', textPrefix: prefix };
+}
+
 /** Freeze the model view once for all readers of this request. The callback
  * has no reference to the archive and cannot replace the receipt envelope. */
 function presentation(record: Record_): string | undefined {
   const { receipt, definition } = record;
   const reply = receipt.reply;
-  if (receipt.phase !== 'replied' || !definition.presentReply || !reply ||
-      reply.ok === false || reply.dataTruncated) return;
+  if (receipt.phase !== 'replied' || !reply || reply.ok === false || reply.dataTruncated) return;
   try {
+    if (!definition.presentReply) {
+      const projected = exactEchoView(reply);
+      if (projected) return JSON.stringify({ ...receipt, reply: projected });
+      return;
+    }
     const view = definition.presentReply(JSON.parse(JSON.stringify(reply)));
     if (!view || typeof view.text !== 'string') return;
     const projected = { ...reply, text: view.text };

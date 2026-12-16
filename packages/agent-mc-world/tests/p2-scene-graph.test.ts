@@ -157,7 +157,10 @@ it('collapses only the same layout view while preserving fresh SDK output, evide
   const changed=await read();
   expect(JSON.parse(changed.text).facilities.workstations.total).toBeGreaterThan(0);
   expect(changed.feedback?.terminalNoRetry).not.toBe(true);
-  expect(JSON.parse((await read(10,'full')).text).facilities).toBeDefined();
+  const full=await read(10,'full');
+  const expected=JSON.parse(JSON.stringify(full.data));
+  delete expected.world.realm;
+  expect(JSON.parse(full.text)).toStrictEqual(expected);
   expect(JSON.parse((await read(10,'summary','different-reader')).text).facilities).toBeDefined();
   expect(JSON.parse((await read(11,'summary','different-reader')).text).facilities).toBeDefined();
 });

@@ -175,6 +175,7 @@ import {
   renderBagReadout, renderBlockedReadout, renderLastTaskReadout, renderQueueReadout, renderStorageReadout,
   renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, strongerStoredWeaponHint,
 } from './readouts.ts';
+import { sceneTextView, slotTextView } from './readout-projection.ts';
 import { parseItemCategory, type ItemCategory } from './item-categories.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, isAirState, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
@@ -5654,7 +5655,7 @@ export class MinecraftWorld implements World {
             const {realm: _realm,...world}=data.world;
             visible={...data,world};
           }
-          const fresh=reply(data,false,undefined,visible);
+          const fresh=reply(data,false,undefined,args.detail==='full' ? visible : sceneTextView(visible));
           if (!fresh.failed) this.lastLayoutRead={digest,at:now};
           return fresh;
         };
@@ -6266,11 +6267,13 @@ export class MinecraftWorld implements World {
           // Coordinates select the historical chest view unambiguously. Never
           // reinterpret other modes or a free-text inventory query as storage.
           const detail = args.detail === undefined && args.at !== undefined ? 'storage' : args.detail;
+          const validAt=Array.isArray(args.at)&&args.at.length===3&&args.at.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=30_000_000);
           if (detail!=='storage'||Object.keys(args).some(k=>!['detail','at','query','item'].includes(k))
             || args.query!==undefined && (typeof args.query!=='string'||args.query.length>512)
             || args.item!==undefined && typeof args.item!=='string'
-            || args.at!==undefined && (!Array.isArray(args.at)||args.at.length!==3||!args.at.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=30_000_000)))
-            return {failed:true,text:'查箱记录使用 detail:storage、整数坐标 at:[x,y,z]、可选的 query 或 item。',
+            || args.at!==undefined && !validAt)
+            return {failed:true,text:'查箱记录使用 detail:"storage"、整数坐标 at:[x,y,z]、可选的 query 或 item。'
+              + (validAt ? '查历史记录可用 '+JSON.stringify({detail:'storage',at:args.at})+'。' : ''),
               data:{status:'invalid_arguments',code:'invalid_storage_lookup',executed:false}};
           const scope=this.campScope();
           if(!scope||!this.bridge?.connected)return {failed:true,text:'当前账号或世界尚未确认，无法查箱记录。',
@@ -7862,8 +7865,9 @@ export class MinecraftWorld implements World {
       if (category === 'food' && !Object.keys(bot.registry?.foodsByName ?? {}).length)
         return {stamp:'slots:food:unavailable',text:'[背包槽位] 食物注册表尚不可用，随身食物未知。可去掉 category 查看全部槽位。'};
       const data=inventorySlotReadout(bot.inventory.slots,item,bot.registry,category);
-      const text=JSON.stringify(data);
-      return {stamp:`slots:${text}`,text,data};
+      const raw=JSON.stringify(data);
+      const view=raw.length > 1000 ? slotTextView(data) : data;
+      return {stamp:`slots:${raw}`,text:view===data ? raw : JSON.stringify(view),data};
     }
     if (item?.trim()) {
       const data=this.carriedItem(item,snap.invSynced);

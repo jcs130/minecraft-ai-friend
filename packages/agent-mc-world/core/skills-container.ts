@@ -1306,6 +1306,7 @@ export async function takeFromFurnace(
   const takenNames = new Set<string>();
   let leftBehind: string | null = null;
   let pendingInput: string | null = null;
+  let emptyOutput = '';
   try {
     await show.beat('open');
     const grab = async (
@@ -1343,10 +1344,17 @@ export async function takeFromFurnace(
       output: furnace.outputItem() ?? null,
     };
     const now = Date.now();
-    ctx.chests?.rememberFurnace(
-      dimensionOf(bot), cell, block.name, state, now,
-      furnaceDoneAt(furnace, state.input, block.name, now, bot),
-    );
+    const doneAt = furnaceDoneAt(furnace, state.input, block.name, now, bot);
+    ctx.chests?.rememberFurnace(dimensionOf(bot), cell, block.name, state, now, doneAt);
+    if (!parts.length && state.input && !state.output) {
+      // One item can be ready long before the whole input stack. Never
+      // infer production from occupied slots, or re-submit the smelt.
+      const per = smeltPerItemMs(block.name);
+      const remaining = doneAt === null ? null : doneAt - now - per * (state.input.count - 1);
+      emptyOutput = remaining !== null && remaining > 0 && remaining <= per
+        ? `。输出槽空，已读到炉火和进度，按当前速度约 ${Math.ceil(remaining / 1000)} 秒后再核对下一件，不用重复投料`
+        : '。输出槽空，未同时确认有效炉火和进度。不要反复取货，先核对配方和燃料';
+    }
     await show.beat('close');
   } finally {
     show.closeWindow(furnace as never, () => furnace.close());
@@ -1359,9 +1367,9 @@ export async function takeFromFurnace(
   if (parts.length === 0) {
     throw new SkillBlocked(
       pendingInput
-        ? `${where}没有取出输出槽物品;${leftBehind}`
+        ? `${where}没有取出输出槽物品;${leftBehind}${emptyOutput}`
         : call.item
-        ? `${where}三个槽里没有${zhName(call.item)}${leftBehind ? `(${leftBehind})` : ''}`
+        ? `${where}三个槽里没有${zhName(call.item)}${leftBehind ? `(${leftBehind})` : ''}${emptyOutput}`
         : `${where}三个槽都是空的,没东西可取`,
     );
   }

@@ -339,17 +339,32 @@ export function actionStateText(
     lines[0] += entry + (compactState(size+where+next) ? where+next : compactState(size+where) ? where : '');
   }
   const hint = (line: string) => {
-    if (!compactState(lines.join('\n')+'\n'+line)) return;
+    if (!compactState(lines.join('\n')+'\n'+line)) return false;
     if (lines.length < 3) lines.push(line);
     else lines[2] += ' ' + line;
+    return true;
   };
-  // Repeating an already listed cooldown is less important than the next destination.
-  if (!urgent && !warned && casts.length) hint('上方技能尚未就绪。');
+  // An existing cooldown already has a timer. Use remaining space for
+  // the task owner before repeating it. Never evict a gate or destination.
+  const preserveOrder = () => {
+    if (warned) return;
+    const copy = [...lines];
+    copy[0] += ' 勿重交';
+    if (!compactState(copy.join('\n')) && copy[1]?.startsWith('cooldown: '))
+      copy[1] = copy[1].replace(/^cooldown: /,'CD: ');
+    if (!compactState(copy.join('\n'))) return;
+    lines.splice(0,lines.length,...copy);
+    warned = true;
+  };
   if (escaping) return lines.join('\n');
   if (q?.hold && held === 'held(自动战斗)') {
-    hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
+    if (!hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。'))
+      preserveOrder();
     return lines.join('\n');
   }
+  if (!urgent && !q?.waiting.length && running?.stepCount===1 && skill==='goto' && where)
+    preserveOrder();
+  if (!urgent && !warned && casts.length) hint('上方技能尚未就绪。');
   // A rotated menu is request-local. It is not evidence that the scene is
   // unchanged. All cues, including this one, share the same token budget.
   if (menu?.observationPaused) hint('本轮暂收起 '+prefix+'_observe');

@@ -2949,14 +2949,14 @@ export class Executor {
           : `任务#${id} 排进队尾,前面还有 ${ahead} 件`;
     const notes = [
       mode === 'replace' && (this.task && this.task.id !== id || this.frozen)
-        ? `本单尚未执行：queue:"replace" 只替换待执行队列，当前任务#${this.task?.id ?? this.frozen!.id}仍会继续；若要立即中断并执行新动作，使用 queue:"now"，不必重复提交 replace`
+        ? `本单尚未执行：queue:"replace" 只替换待执行队列，当前任务#${this.task?.id ?? this.frozen!.id}仍会继续；原单勿重交。仅插入不同的紧急动作才用 queue:"now"`
         : null,
       // 她自己圈过的危险区排在这一组最前面:这是关于世界的事实,别的几句是关于队列的
       this.dangerNote(task.steps),
       // 战斗被这一单打断了:照实说一句,别让"怎么突然不打了"成为她要自己解释的事
       combatCut ? `战斗被这单打断了(刚才${combatCut},已经放开手)` : null,
       mode !== 'now' && !this.holdReason() && this.opts.busyWith?.()
-        ? '本单尚未执行。立即进食或撤离可用 queue:"now" 插队；默认 replace 会撤销排队中的旧任务，append 则继续等待'
+        ? '本单已排队，尚未执行。等原回执，原单改 now 仍会被拒。仅新紧急动作可用 queue:"now" 插队（如进食或撤离）；默认 replace 撤销旧待办，append 继续等待'
         : null,
       cut,
       cut && mode === 'now'

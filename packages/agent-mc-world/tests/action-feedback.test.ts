@@ -750,3 +750,28 @@ it('keeps the next declared action with the same task under gate pressure, not i
   }
   expect(actionStateText(q,ready,at+10_000)).toBeNull();
 });
+
+it('gives live movement and combat precedence over restating a cooldown without hiding any active timer',()=>{
+  const at=400,sample={observedAt:at,hold:null,running:null,waiting:[]};
+  const ready={at,gates:[{tool:'command:accept',occupied:true as const,busy:true as const},{tool:'cast:sample_strikes',until:at+13_000}]};
+  const target:[number,number,number]=[-516,45,-107];
+  const data=[
+    actionStateText({...sample,running:{id:56,stepIndex:0,stepCount:1,skill:'goto',pos:null,count:null,
+      elapsedMs:1000,taskElapsedMs:1000,travel:{destination:target,dimension:'test'}}},ready,at)!,
+    actionStateText({...sample,hold:'正在跟怪打',waiting:[{id:65,skill:'goto',destination:target}]},ready,at)!,
+    actionStateText({...sample,hold:'战斗:private'},ready,at)!,
+  ];
+  for (const line of data) {
+    expect(line).toContain('mc_command:accept(已占用)');
+    expect(line).toContain('mc_cast:sample_strikes(13s)');
+    expect(line).not.toMatch(/private|上方技能尚未就绪/);
+    expect(line.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)!.length).toBeLessThanOrEqual(68);
+    expect(line.length).toBeLessThanOrEqual(148);
+    expect(line.split('\n').length).toBeLessThanOrEqual(3);
+  }
+  for(const line of data.slice(0,2)) {
+    expect(line).toContain('(-516,45,-107)');
+    expect(line).toMatch(/勿重交|勿重发/);
+  }
+  expect(data[2]).toContain('勿重发同目标攻击');
+});
