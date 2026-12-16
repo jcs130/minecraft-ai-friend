@@ -18,7 +18,7 @@ Get-FileHash "$env:TEMP/qideng-guild-26.3-qd18a.html"
 
 完整复建请在单独的开发工作树使用 JDK 25.0.5 和 Python 3.12。需要仓库里的 `assets/cloud-city/qiandeng-v3.schem` 与 `paper/integrations/qiandeng-hud-pilot`，避免只检出 `paper/qideng`。运行 `python -B cloud/release/rebuild.py --cache .lab`，按模块构建并逐字节核验十四个 jar、更新包、图绘、立体图鉴和清单。只写构建目录与依赖缓存，缺少的编译依赖从原有下载地址获取并校验，不启动服务器。压缩库或 JDK 不同须区分编译差异与 ZIP 压缩差异。
 
-如果先做无服务器的策略测试，将已验过摘要的更新包解压到临时目录并传入 `--plugin`。依赖从隔离缓存下的 libraries 获取。与仓内 4480 组样本对照。
+如果先做无服务器的策略测试，将已验过摘要的更新包解压到临时目录并传入 `--plugin`。依赖从隔离缓存下的 libraries 获取。与仓内 4480 组样本对照。另看四行 `PASS year` 和一行 `PASS matching weather and visitor`。同一天气下的 365 日推演及边界见[公会报告 N](guild/REPORT.md)。
 
 ```powershell
 python -B guild/it/policy.py --cache .lab --plugin "$extracted/plugins/qideng-guild.jar" --routes "$env:TEMP/qd18-routes.tsv"

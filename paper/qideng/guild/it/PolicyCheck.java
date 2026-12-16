@@ -118,13 +118,23 @@ public final class PolicyCheck {
         try { r.run(); throw new AssertionError("invalid handover accepted"); }
         catch(Refused expected) { /* personal or global limit */ }
     }
-    /** Offline guide. No player rows are read, and route choices come directly from the server policy. */
-    static void samples(Path path) throws Exception {
+    static List<Serial.Echo> locations() throws Exception {
         var locations=new ArrayList<Serial.Echo>();
         for(String line:read("echoes.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
             var f=line.split("\\|");
             locations.add(new Serial.Echo(f[0],f[1],f[2],f[3],f[4],f[5]));
         }
+        // The order of sites is used to break pressure ties in the live market.
+        var raw=com.google.gson.JsonParser.parseString(read("expeditions.json")).getAsJsonObject();
+        var sites=raw.getAsJsonArray("sites");
+        assert sites.size()==locations.size()+1;
+        for(int i=0;i<locations.size();i++)
+            assert sites.get(i+1).getAsJsonObject().get("id").getAsString().equals(locations.get(i).id());
+        return locations;
+    }
+    /** Offline guide. No player rows are read, and route choices come directly from the server policy. */
+    static void samples(Path path) throws Exception {
+        var locations=locations();
         var craft=new ArrayList<String>();
         for(String line:read("trades.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank())
             craft.add(line.split("\\|")[0]);
@@ -156,12 +166,123 @@ public final class PolicyCheck {
         Files.writeString(path,out,StandardCharsets.UTF_8);
         System.out.println("PASS "+size+" pairs from Serial.assign, on a synthetic city ledger");
     }
-    static void witnesses() throws Exception {
-        var locations=new ArrayList<Serial.Echo>();
-        for(String line:read("echoes.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
-            var f=line.split("\\|");
-            locations.add(new Serial.Echo(f[0],f[1],f[2],f[3],f[4],f[5]));
+    /** Hold the calendar, seed and visitors' story choices fixed. Only civic activity differs. */
+    static void calendars(List<Craft> stores,List<Council.Short> board) throws Exception {
+        var echoes=locations();
+        var council=new Council(stores,board,echoes.stream().map(Serial.Echo::id).toList());
+        var tapes=new HashSet<List<String>>();
+        var journeys=new LinkedHashMap<String,List<String>>();
+        for(String mode:List.of("quiet","market","expeditions","mixed")) {
+            var c=new Town();
+            var people=List.of(new Page(),new Page(),new Page(),new Page());
+            var ledger=new TreeMap<String,Integer>();
+            var shelf=new TreeMap<String,Integer>();
+            for(var shop:stores) shelf.put(shop.id(),shop.out());
+            var calendar=new ArrayList<String>();
+            var route=new ArrayList<String>();
+            journeys.put(mode,route);
+            var pairs=new TreeSet<String>();
+            var works=new TreeSet<String>();
+            int bought=0,delivered=0;
+            for(int i=0;i<365;i++) {
+                long day=22000L+i;
+                boolean wet=i%17<5;
+                int season=c.season;
+                String last=c.situation;
+                boolean complete=i>0 && c.progress>=c.need;
+                boolean turn=complete || i>0 && day-c.opening>=4;
+                if(complete) {
+                    String material=current(c).need();
+                    int used=Math.min(8,ledger.getOrDefault(material,0));
+                    if(used>0) change(ledger,material,-used);
+                }
+                council.dawn(c,day,wet,Map.of());
+                assert c.season==season+(turn?1:0) && (!turn || !c.situation.equals(last));
+                assert c.day==day && c.wet==wet && c.offers.size()>=48 && c.offers.size()<=88;
+                assert c.history.size()<=8 && c.news.size()<=10 && c.exchanged.isEmpty();
+                if(turn) assert c.legacy.equals(last) && c.benefit.equals(complete?last:"");
+                calendar.add(c.situation);
+                works.add(c.situation);
+                // A fresh, read-only query, always with identical decisions. Do not book actual clears here.
+                var visitor=new Page();
+                var story=visitor.serialStory;
+                visitor.lastTrade=story.merchant="r10";
+                story.first=1;
+                var a=Serial.assign(visitor,c,echoes);
+                story.visits.add(a);
+                story.cup=1;
+                var b=Serial.assign(visitor,c,echoes);
+                assert !a.site().equals(b.site());
+                pairs.add(a.site()+" + "+b.site());
+                route.add(c.situation+" "+a.site()+"/"+b.site());
+                if(mode.equals("market") || mode.equals("mixed") && i%7<5) {
+                    for(int j=0;j<people.size();j++) {
+                        var p=people.get(j);
+                        var shop=stores.get((3*i+j*9)%stores.size());
+                        var give=c.offers.get("take:"+shop.id());
+                        if(give!=null && room(c,p,give)>0) {
+                            p.give(give.kind(),give.count());
+                            council.exchange(p,c,give,day);
+                            change(ledger,give.kind(),give.count());
+                            delivered++;
+                        }
+                        var get=c.offers.get("sale:"+shop.id());
+                        if(room(c,p,get)>0) {
+                            p.give("EMERALD",get.coins());
+                            council.exchange(p,c,get,day);
+                            bought++;
+                        }
+                    }
+                }
+                if(mode.equals("expeditions") || mode.equals("mixed") && i%7>=3) {
+                    for(int j=0;j<people.size();j++) {
+                        // Synthetic site-clear facts. No Paper combat or completion rewards are simulated here.
+                        String site=council.sites.get((i+3*j)%council.sites.size());
+                        c.incidents.merge(site,1,Integer::sum);
+                        c.cleared++;
+                        contribute(people.get(j),c,"ruin",2,site.equals(c.pressure)?"watch":"survey");
+                    }
+                }
+                for(var item:c.made.entrySet()) {
+                    var shop=council.crafts.get(item.getKey());
+                    assert item.getValue()<=6;
+                    change(ledger,shop.raw(),-item.getValue()*shop.in());
+                    change(shelf,shop.id(),item.getValue()*shop.out());
+                }
+                for(var shop:stores) {
+                    int sold=c.exchanged.getOrDefault("sale:"+shop.id(),0);
+                    if(sold>0) change(shelf,shop.id(),-sold*shop.out());
+                }
+                var offers=Map.copyOf(c.offers);
+                var sales=Map.copyOf(c.exchanged);
+                council.dawn(c,day,!wet,Map.of()); // duplicate scheduler call
+                assert c.wet==wet && c.offers.equals(offers) && c.exchanged.equals(sales);
+                assert c.stocks.equals(ledger) && c.reserves.equals(shelf):mode+" day "+i;
+                for(var shop:stores) {
+                    int remaining=c.reserves.getOrDefault(shop.id(),0);
+                    assert remaining>=0 && remaining<=4*shop.out() && remaining%shop.out()==0;
+                }
+            }
+            assert tapes.add(calendar) && pairs.size()>1;
+            assert mode.equals("quiet") ? c.contracts==0 && c.season==92 : c.contracts>0;
+            System.out.printf("PASS year %s seasons=%d completed=%d deliveries=%d sales=%d pairs=%d themes=%s%n",
+                mode,c.season,c.contracts,delivered,bought,pairs.size(),works);
         }
+        // Report an actual counterexample with identical choices and weather, on the same morning.
+        for(int index=0;index<365;index++) {
+            var snapshot=new LinkedHashMap<String,String>();
+            for(var entry:journeys.entrySet()) snapshot.put(entry.getKey(),entry.getValue().get(index));
+            long different=snapshot.values().stream().map(v->v.substring(v.indexOf(' ')+1)).distinct().count();
+            if(index==0) assert different==1;
+            if(different==journeys.size()) {
+                System.out.println("PASS matching weather and visitor, day "+(index+1)+" "+snapshot);
+                return;
+            }
+        }
+        throw new AssertionError("all four activity patterns never yielded distinct itineraries");
+    }
+    static void witnesses() throws Exception {
+        var locations=locations();
         assert locations.size()==15 && Arrays.stream(Serial.LENGTH).sum()==35;
         Set<String> sites=new HashSet<>(),dry=new HashSet<>(),rain=new HashSet<>();
         for(var project:PATH) for(int first:new int[]{1,2}) for(int cup:new int[]{1,2}) for(boolean wet:new boolean[]{false,true}) {
@@ -354,6 +475,7 @@ public final class PolicyCheck {
         }
         var policy=new Council(raw,board,List.of("mine","camp","hill"));
         assert policy.crafts.size()==40;
+        calendars(raw,board);
         relays(policy);
         news(policy);
         school(policy);
