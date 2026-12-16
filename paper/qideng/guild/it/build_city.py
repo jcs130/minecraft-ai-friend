@@ -11,9 +11,41 @@ import village as t
 from village import yard
 
 
-def prepare(args):
+def _prepare_coast(lab,cache):
+    """Only in the new loopback lab. The real installer requires already generated coastal chunks."""
+    settings=(lab.home/"server.properties").read_text("utf8")
+    if (lab.home.resolve().parent!=cache.resolve() or not lab.home.name.startswith("qd-")
+            or (lab.home/"plugins/qideng-guild.jar").exists()
+            or {p.name for p in (lab.home/"lab").iterdir()}!={"datapacks"}
+            or {p.name for p in (lab.home/"lab/datapacks").iterdir()}!={"Terralith.zip","DungeonsAndTaverns.zip"}
+            or not {"level-name=lab","server-ip=127.0.0.1","white-list=true"}<=set(settings.splitlines())):
+        raise ValueError("expected a new lab before guild installation")
+    # The block atlas does not cover every tree or every island on the water.
+    # Use the actual terrain generator, never fill cells or ignore a failed site check.
+    areas=((-59,-34,-24,15),(-81,91,-18,159))
+    with lab.run():
+        for x,z,xx,zz in areas:
+            rectangle=f"{x} {z} {xx} {zz}"
+            yard.send(lab,"forceload add "+rectangle,"Marked .*chunk",45)
+            try:
+                for cx in range(x//16,xx//16+1):
+                    for cz in range(z//16,zz//16+1):
+                        until=time.monotonic()+90
+                        while time.monotonic()<until:
+                            result=yard.send(lab,f"execute if loaded {cx*16+8} 73 {cz*16+8}","Test passed|Test failed",30)
+                            if "Test passed" in result:break
+                            time.sleep(.25)
+                        else:raise AssertionError(("unavailable fixture chunk",cx,cz))
+            finally:
+                yard.send(lab,"forceload remove "+rectangle,"Unmarked .*chunk",35)
+        yard.send(lab,"save-all flush","Saved the game",90)
+    print("PASS generated and released courtyard and pier chunks on a new loopback world",flush=True)
+
+
+def prepare(args,*,coast=False):
     atlas=Path(os.environ["QIDENG_TEST_ATLAS"]).resolve(strict=True)
     lab,udp=t.prepare(args)
+    if coast and not os.environ.get("QIDENG_TEST_BASE"):_prepare_coast(lab,args.cache)
     plugins=lab.home/"plugins"
     jar=yard.build.build("guild",args.cache,[plugins/("qideng-"+name+".jar") for name in
               ("frontier","society","commons","growth","voice","skyvoice")])

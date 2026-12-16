@@ -37,7 +37,10 @@ python -B guild/it/harbor_cases.py --cache <cache>
 python -B guild/port/verify_quay.py <overworld> --cache <cache> --phase -1
 python -B guild/it/tide_veto.py --cache <cache> --accept-eula --wardrobe
 python -B guild/it/tide.py --cache <cache> --accept-eula --wardrobe
+python -B guild/it/portal_tide.py --cache <cache> --accept-eula --wardrobe
 python -B guild/it/harbor_stages.py --cache <cache> --accept-eula --wardrobe
 ```
+
+`portal_tide.py` 另需按[网站说明](../portal/README.md)安装本机 Node 依赖与 Python Playwright。用两个合成账号和一个未登录的浏览器，在同一页核实交料、投票、工地切换、校灯、守潮、停服时撤下进度和重启后结算。临时签名只连本机，不用正式站点密钥，也不用原馆藏。脚本通过普通 777 协议操作，控制台只准备移动、物资、状态和观测条件。可设置 `QIDENG_TEST_PICTURES` 为已创建的独立目录保存网页截图。
 
 最后一项另可用 `--client-home <client>` 代替 `--wardrobe` 进行图形复核。它每次启动全新隔离服，仅在该合成世界停服时逐次推进模拟日历和补齐实验材料，实际建设、收据、寻路检查和重启走正常插件。合成程序不随插件发布。测试不连接指定地址、旧服或生产账号。

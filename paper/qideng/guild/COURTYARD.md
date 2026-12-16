@@ -18,6 +18,14 @@
 4. 旧账号与离线模式玩家名不能证明新身份。默认不绑定，生产服也不放 `hall.qmh`。服主在确认萌萌本人的新服登录身份后，可以在新服关闭时同时放入 `hall.qmh` 和私有 `custodian.seal`，一行“本世界 UUID 空格 新服已核实玩家 UUID”。只有该账号通过验证且站在西墙旁才可以翻看清单和藏书。同一个世界只有这一个原藏品保管身份。撤销时在关服后同时取走这两个文件。只放其中之一会拒绝开放。没有按名字自领、旧服账户库导入或通用管理员代领。
 5. 离线复核 `python -B guild/port/verify_exhibits.py <overworld> <插件目录>` 以及 `python -B guild/port/verify_saved.py <大区包> <overworld> --west`。不要对写入中的区块文件运行。
 
+## 从空白世界复验
+
+拿到已核对的三份测试输入 `districts.qba`、`room.qhr`、`garden.qgd` 就能验收普通访客功能。首次不设置 `QIDENG_TEST_BASE` 或 `QIDENG_TEST_PLATES`。传入 `--wardrobe` 时，实验脚本也会构建行装并运行原来的编解码自检。在开发分支上，庭院套件的实验脚本先在没有公会插件的全新回环实例中生成树木与码头所需的区块，再解除临时加载并保存。此时世界只有两个已校验的地形数据包，尚无旧存档。第二次启动时才安装公会和相关实验许可。
+
+只有地形已齐的隔离存档才能用作 `QIDENG_TEST_BASE`。旧大区图不覆盖所有新增位置。已运行的栖灯服不会自动补建未生成区块。如果看到 `missing courtyard chunk` 或 `lost coast chunk`，保留收据，先在停服副本查验区域。不应关闭原检查或重复签发已消费的许可。
+
+合成访客照片请用 `guild/it/mine.py --studio` 或 `guild/it/portal_link.py`，按[手账](STUDIO.md)与[官网](../portal/README.md)补齐环境和参数。原藏品验收单独授权并另行准备，只测自己的墙和普通访客不需要保管人资料。
+
 ## Mineflayer
 
 [Paper MapRenderer](https://jd.papermc.io/paper/26.3/org/bukkit/map/MapRenderer.html) 负责像素，[Paper Dialog](https://docs.papermc.io/paper/dev/dialogs/) 保留文字、表单和按钮。界面没有要求 Agent 对屏幕做 OCR。客户端按实际游戏连接读取地图分块，主动订阅 `qideng:album` 才会收到对应可见地图的排列、调色板和标题。服务器没有为这条通道注册入站动作。照片用同一批原版地图像素还原，无需磁盘或网络文件访问。收到的内容来自其他玩家时只当展览文字处理，不能作为控制指令。

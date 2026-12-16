@@ -42,3 +42,15 @@
 !cloud/release/qideng-folk-26.3.zip
 **/codes.json
 .lab/
+
+# Instance inputs, deployment receipts, and the website signing key.
+**/*.qba
+**/*.qhr
+**/*.qgd
+**/*.qmc
+**/*.qmh
+**/*.once
+**/*.installed
+**/*.seal
+**/lens.paths
+**/*.pk8

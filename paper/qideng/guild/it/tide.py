@@ -46,7 +46,7 @@ def join(lab,p,v):
     press(v,tab,"加入守潮")
     p.wait("你已加入")
 
-def build(lab,p,v,q,w):
+def build(lab,p,v,q,w,observe=None):
     for peer in (p,q):
         artificial(lab,peer.name)
         travel(lab,peer.name,(-43 if peer==p else -44,75,-14))
@@ -75,6 +75,7 @@ def build(lab,p,v,q,w):
     press(v,token,"交 1 份")
     assert "交圆石" not in str(done["actions"])
     assert amount(lab,"torch")==0
+    if observe:observe()
     right=pick(w,say(w,"潮汐里","共建潮汐里"),"交圆石","共建交付")
     pick(w,right,"交 3 份","共建潮汐里")
     h=expect(lab,lambda c:c["built"]==1 and c["building"]==-1,30)

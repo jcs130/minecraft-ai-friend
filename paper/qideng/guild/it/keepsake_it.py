@@ -1,9 +1,12 @@
 """Only temporary lab characters, a new world and the owner's inert photo edition."""
-from build_city import prepare,loaded,t,yard
+from build_city import prepare as prepare_lab,loaded,t,yard
 from market import ask,travel,depart,artificial
 from pathlib import Path
 import hashlib,json,os,shutil,time
 import re,uuid
+
+def prepare(args):
+    return prepare_lab(args,coast=True)
 
 def equip(lab):
     folder=lab.home/"plugins/QidengGuild"

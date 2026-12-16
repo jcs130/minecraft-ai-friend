@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import struct
+import subprocess
 import sys
 import time
 import uuid
@@ -46,6 +47,8 @@ def prepare(args, local=False, interval=300, wardrobe=WARDROBE):
     (folder / "config.yml").write_text(
         f"local-model: {str(local).lower()}\nambient-seconds: {interval}\nvisuals: true\n", "ascii")
     if wardrobe:
+        # Assemble against this run's Society and Voice jars, even on a clean checkout.
+        subprocess.run([sys.executable, "-B", ROOT/"wardrobe/assemble.py", "--cache", args.cache], check=True)
         shutil.copy2(ROOT/"wardrobe/build/qideng-wardrobe.jar",plugins)
     assert len(list(plugins.glob("*.jar"))) == 19+int(wardrobe)
     return lab, udp

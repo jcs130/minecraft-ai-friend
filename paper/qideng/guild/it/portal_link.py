@@ -1,6 +1,7 @@
 """No public installation, fixtures and keys for this test are scoped to one isolated lab."""
 import http.client,json,os,subprocess,time,sys
 from pathlib import Path
+from contextlib import ExitStack
 from mine import run,via
 from studio import place,verify,identity
 from keepsake_it import fixture,loaded,t,yard
@@ -16,6 +17,7 @@ class Site:
         line=self.process.stdout.readline()
         assert line.startswith("PORTAL LAB "),line
         self.port=int(line.split()[-1])
+        self.readers=ExitStack()
         self.retired=[]
         self.active=[]
         print("READING ROOM",self.port,flush=True)
@@ -80,7 +82,12 @@ class Site:
                 assert "封存-春天" in volume["pages"][0]["text"] and volume["pages"][0]["image"]==key
                 self.get("image/"+item["key"],404)
                 self.active.append(item["key"])
-                if hasattr(self,"browser"):self.browser(self.port,state)
+                if hasattr(self,"browser"):
+                    self.browser(self.port,state)
+                    self.recalled=self.readers.enter_context(self.witness(self.port))
+        if state=="recall" and hasattr(self,"browser"):
+            self.recalled()
+            self.readers.close()
         if state in ("revoked","recall","clean"):
             self.retired+=self.active
             self.active=[]
@@ -90,6 +97,7 @@ class Site:
             self.get("work/"+link,404)
         print("PASS PUBLIC",state,"photos",pictures["total"],"books",books["total"],"retired",len(self.retired),flush=True)
     def close(self):
+        self.readers.close()
         self.process.stdin.close()
         try:self.process.wait(timeout=5)
         except subprocess.TimeoutExpired:self.process.terminate();self.process.wait(timeout=5)
@@ -108,8 +116,9 @@ def main():
     try:
         if pages:
             sys.path.insert(0,str(ROOT/"tests"))
-            from browser import review
+            from browser import review,witness_recall
             site.browser=review
+            site.witness=witness_recall
         site.get("world",503)
         with lab.run():
             loaded(lab)
