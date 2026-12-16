@@ -1,6 +1,8 @@
 """Real body identity, cross-profession handoff, prior choice and private sequel persistence."""
 from market import *
 import chapters
+import hashlib
+from zipfile import ZipFile
 
 
 def step(lab,v,who,label,expected="往来书"):
@@ -85,9 +87,31 @@ def continue_story(lab,p,v):
     print("PASS old narrative continued with actor",expected,flush=True)
 
 
+def check_marks(folder):
+    first=(folder/"districts.installed").read_bytes()
+    assert (folder/"east-steps.installed").read_bytes()==first
+    assert not list(folder.glob("*.once"))
+    return first
+
+
 def main():
-    lab,udp=prepare(yard.base.options())
+    priors={"qd18a":"9a3af627201ae37f85102f64d8ed37cf996e083836ffdeaf80de3de4995d5138",
+            "qd18b":"a192731024823cc83823204912625241ff27884fbd793c5fd9379a92aff973c7"}
+    upgrade=next((key for key in priors if "--from-"+key in sys.argv),None)
+    if upgrade:sys.argv.remove("--from-"+upgrade)
+    args=yard.base.options()
+    lab,udp=prepare(args)
+    assert lab.home.resolve().parent==args.cache and lab.home.name.startswith("qd-")
+    folder=lab.home/"plugins/QidengGuild"
+    jar=folder.parent/"qideng-guild.jar"
     try:
+        if upgrade:
+            current=jar.read_bytes()
+            with ZipFile(ROOT/f"cloud/release/qideng-paper-26.3-{upgrade}.zip") as release:
+                prior=release.read("plugins/qideng-guild.jar")
+            assert hashlib.sha256(prior).hexdigest()==priors[upgrade]
+            assert prior!=current
+            jar.write_bytes(prior)
         with lab.run():
             loaded(lab)
             p,v=t.enter(lab)
@@ -95,8 +119,16 @@ def main():
             depart(lab,p,0)
             yard.send(lab,"save-all flush","Saved the game",65)
         first=saved(lab)[0]["active"]["r03"]
+        if upgrade:
+            stamp=check_marks(folder)
+            jar.write_bytes(current)
         with lab.run():
             loaded(lab)
+            if upgrade:
+                assert check_marks(folder)==stamp
+                log=(lab.home/"logs/latest.log").read_text("utf8")
+                assert "ATLAS installed=" not in log and "WEST steps=" not in log
+                print(f"PASS {upgrade} jar-only upgrade, both map receipts unchanged",flush=True)
             p,v=t.enter(lab,again=True)
             assert saved(lab)[0]["active"]["r03"]==first
             print("PASS restart preserved exact signed steps, receipts and settlement",flush=True)

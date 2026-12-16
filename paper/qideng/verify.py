@@ -116,9 +116,9 @@ def verify_west_street():
                        check=True)
         with guide.open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() ==
-                    "708834e3d26febb76e6bfaec8118bc701a2d01244851f6e49ed0685548e94472",
-                    "West Street guide differs from the 54-shot handoff")
-    print("OK: offline guild guide, 40 stores, 76 commissions and 4480 paired routes", flush=True)
+                    "d722519229e682b344b1df5d6bf5770cb71c1cc897cdb2035954a1f51e860192",
+                    "West Street guide differs from the 54-shot handoff and four calendars")
+    print("OK: offline guild guide, 40 stores, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
 
 
 def verify_bundle():

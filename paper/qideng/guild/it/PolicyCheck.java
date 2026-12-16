@@ -169,6 +169,77 @@ public final class PolicyCheck {
         System.out.println("PASS "+size+" pairs from Serial.assign, on a synthetic city ledger");
     }
     /** Hold the calendar, seed and visitors' story choices fixed. Only civic activity differs. */
+    static void replies(Council policy) throws Exception {
+        var replies=new Replies(PolicyCheck.class.getResourceAsStream("/replies.tsv"),policy.crafts.keySet());
+        assert replies.stories.size()==40;
+        // Tiny ledgers in the old wire shape stay readable without manufactured signatures.
+        Page untouched=JSON.fromJson("{\"chaptersRead\":{\"r03\":3}}",Page.class);
+        Town old=JSON.fromJson("{\"season\":11}",Town.class);
+        assert untouched.letters.isEmpty() && old.issues.isEmpty();
+        assert Replies.revisit(old,null,"r03","s01").state()==Replies.State.UNKNOWN;
+        var charged=new HashSet<String>();
+        int branches=0;
+        for(var shop:policy.crafts.values()) for(int seed:new int[]{1,2}) {
+            var script=replies.thread(shop.id(),seed);
+            var album=new Page();
+            for(int chapter=1;chapter<=12;chapter++) {
+                var a=new Arc();
+                a.origin=shop.id();a.title=shop.title();a.branch=chapter%2+1;a.situation="watch";
+                a.season=chapter;a.thread=chapter==1?"":script.title();
+                a.steps.add(Replies.talk(shop.id(),chapter%2==1?script.nearEnding():script.farEnding()));
+                a.position=1;
+                album.chaptersRead.put(shop.id(),chapter);
+                Replies.file(album,a);
+                assert Replies.latest(album,shop.id()).number()==chapter;
+                try { Replies.file(album,a);throw new AssertionError("duplicate leaf"); }
+                catch(IllegalStateException expected) { }
+            }
+            album.originChoices.put(shop.id(),seed);
+            assert replies.mentions(album,shop.id(),"「"+script.title()+"」后来呢？");
+            assert !replies.mentions(album,shop.id(),replies.thread(shop.id(),3-seed).title());
+            assert !replies.mentions(untouched,shop.id(),script.title());
+            var pages=JSON.fromJson(JSON.toJson(album),Page.class).letters.get(shop.id());
+            assert pages.stream().map(Replies.Leaf::number).toList().equals(List.of(12,11,10,3,2,1));
+            assert pages.get(3).closing().equals(script.nearEnding()) && pages.get(5).thread().isEmpty();
+            for(int previous:new int[]{1,2}) for(var proj:PROJECTS.values()) {
+                var c=new Town();
+                c.day=c.opening=20;c.season=1;c.situation=proj.id();c.need=12;
+                var leaf=new Replies.Leaf(2,shop.title(),script.title(),previous,"choice","ending",1,proj.id());
+                var open=Replies.revisit(c,leaf,shop.id(),shop.friend());
+                assert open.state()==Replies.State.OPEN && open.near().type().equals("talk");
+                var late=JSON.fromJson(JSON.toJson(c),Town.class);
+                policy.dawn(late,24,false,Map.of());
+                var follow=Replies.revisit(late,leaf,shop.id(),shop.friend());
+                assert follow.state()==Replies.State.DEFERRED && follow.near().type().equals("give");
+                assert follow.near().amount()==1 && follow.near().name().equals(proj.need()) && follow.far().type().equals("talk");
+                assert !follow.near().target().equals(shop.id()) && !follow.far().target().equals(shop.id());
+                assert !follow.near().target().equals(follow.far().target());
+                charged.add(follow.near().name());
+                c.progress=c.need;
+                var ready=Replies.revisit(c,leaf,shop.id(),shop.friend());
+                assert ready.state()==Replies.State.ENOUGH && ready.near().target().equals("alia");
+                policy.dawn(c,21,false,Map.of());
+                var finished=Replies.revisit(c,leaf,shop.id(),shop.friend());
+                assert finished.state()==Replies.State.FINISHED && finished.far().line().equals(proj.payoff());
+                assert !finished.near().target().equals(shop.id());
+                assert !open.equals(ready) && !finished.equals(follow) && c.issues.size()==1;
+                assert c.issues.getFirst().done() && !late.issues.getFirst().done();
+                policy.dawn(c,21,true,Map.of());
+                assert c.issues.size()==1;
+                var missing=new Replies.Leaf(2,shop.title(),script.title(),previous,"choice","ending",1,c.situation);
+                assert Replies.outcome(c,missing)==Replies.State.UNKNOWN;
+                branches++;
+            }
+        }
+        var town=new Town();
+        policy.dawn(town,1,true,Map.of());
+        var early=new Replies.Leaf(3,"","",1,"","",1,town.situation);
+        for(int day=2;day<=40;day++) { town.progress=town.need; policy.dawn(town,day,false,Map.of()); }
+        assert town.issues.size()==24 && town.issues.getFirst().number()==39;
+        assert Replies.outcome(town,early)==Replies.State.UNKNOWN;
+        assert charged.size()==7 && branches==1120;
+        System.out.println("PASS 80 personal follow-ups, "+branches+" project and branch combinations, stale, duplicate and bounded notebooks");
+    }
     static void calendars(List<Craft> stores,List<Council.Short> board,StringBuilder year) throws Exception {
         var echoes=locations();
         var council=new Council(stores,board,echoes.stream().map(Serial.Echo::id).toList());
@@ -479,6 +550,7 @@ public final class PolicyCheck {
         }
         var policy=new Council(raw,board,List.of("mine","camp","hill"));
         assert policy.crafts.size()==40;
+        replies(policy);
         calendars(raw,board,year);
         relays(policy);
         news(policy);

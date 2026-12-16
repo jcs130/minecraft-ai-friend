@@ -123,5 +123,5 @@ def main(target):
 
 
 if __name__=="__main__":
-    if len(sys.argv)!=2:raise SystemExit("python guild/preview.py path/to/qideng-guild-26.3-qd18a.html")
+    if len(sys.argv)!=2:raise SystemExit("python guild/preview.py path/to/qideng-guild-26.3-qd18b.html")
     main(Path(sys.argv[1]))

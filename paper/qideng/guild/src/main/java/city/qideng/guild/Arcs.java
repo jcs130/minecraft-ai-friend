@@ -35,6 +35,8 @@ final class Arcs implements Listener {
     }
     final Map<String,Continuation> threads=new LinkedHashMap<>();
     final Guild g;
+    final Replies replies;
+    final LetterBook book;
     final Map<String,Route> stories=new LinkedHashMap<>();
     Arcs(Guild g) throws IOException {
         this.g=g;
@@ -78,6 +80,9 @@ final class Arcs implements Listener {
             }
         }
         if(!stories.keySet().equals(threads.keySet())) throw new IOException("missing chapter continuation");
+        replies=new Replies(g.getResource("replies.tsv"),stories.keySet());
+        for(var pair:replies.stories.values()) for(var story:pair) material(story.parcel());
+        book=new LetterBook(g);
         Bukkit.getPluginManager().registerEvents(this,g);
     }
     private void checkStep(Step s) throws IOException {
@@ -130,13 +135,15 @@ final class Arcs implements Listener {
             var site=g.routes.find(k);
             return u.marks.getOrDefault(k+"/"+site.rooms().size(),0);
         }).thenComparingInt(k->Math.floorMod(candidates.indexOf(k)-variation,4))).orElseThrow());
+        var strand=replies.thread(id,seed);
+        var old=Replies.latest(u,id);
         var previous=u.memories.getOrDefault(id,"你带来的那份记录");
         List<Node> steps=new ArrayList<>();
         String goods=g.vault.label(a.item());
-        String premise="还记得「"+previous+"」吗？"+(volume==1?link.news(seed):
-            last==2 && u.recentSites.containsKey(id)?"你从"+g.routes.find(u.recentSites.get(id)).shortName()+"带回来的路签还挂在门口。":
-            c.wet?"晨雨把取货人都赶到了檐下。":"上回的活儿做完了。"+g.market.who(second)+"又来等下一批。")+
-            "这次公会要办「"+p.title()+"」。"+(urgent?"还缺"+g.vault.label(a.raw())+"。":"货已备齐。");
+        String premise="「"+strand.title()+"」  "+(volume==1?"还记得「"+previous+"」吗？"+link.news(seed):
+            old!=null?"上封落款　"+old.closing():"上次你选了「"+previous+"」。旧事从这里接着说。");
+        if(volume>1) premise+="\n"+Replies.status(c,old);
+        premise+="\n这期公会在办「"+p.title()+"」。"+(urgent?"还缺"+g.vault.label(a.raw())+"。":"货已备齐。");
         if(patron!=null && volume>1 && volume%3!=0) premise=patron.ending()+" "+premise;
         String demand=urgent?a.raw():a.item();
         int quantity=urgent?Math.max(1,a.in()/2):Math.max(1,a.out()/2);
@@ -145,10 +152,25 @@ final class Arcs implements Listener {
         boolean familiar=trust>=3;
         String clerk=familiar?"alia":p.lead();
         if(clerk.equals(id) || clerk.equals(second)) clerk="alia";
-        if(volume==1) steps.add(node("=","talk",witness,1,"","你是"+sender+"托来的人吧？上回的事我在场。我要把这件事也写进「"+p.title()+"」的记录。"));
-        else if(last==2) steps.add(node("=","talk",witness,1,"","你帮过"+sender+"，我们听说了。我会把原先的路签带上。"));
-        else if(volume%3==0) steps.add(node("=","give",witness,2,"PAPER","这两张纸来得正好。第一张抄你们原来的记录，另一张写今天的约定。"));
-        steps.add(node("=","talk",clerk,1,"","上次那条记录还在。"+sender+"这回要跟"+g.market.who(second)+"合办一件事，能劳你问问吗？"));
+        if(volume==1) {
+            steps.add(new Node("=",Replies.talk(witness,strand.discovery())));
+            steps.add(node("=","talk",clerk,1,"",sender+"请你帮忙的「"+strand.title()+"」，我替你记在「"+p.title()+"」里了。"));
+        } else {
+            // A prior choice fixes the witness and the token. The city's result can still change before signing.
+            if(volume==2) {
+                steps.add(node("A","give",witness,1,strand.parcel(),strand.handover()));
+                steps.add(new Node("B",Replies.talk(witness,strand.account())));
+            }
+            var answer=Replies.revisit(c,old,id,witness);
+            steps.add(new Node("A",answer.near()));
+            steps.add(new Node("B",answer.far()));
+            if(volume>2 && last==2 && u.recentSites.containsKey(id)) {
+                var trail=g.routes.find(u.recentSites.get(id));
+                if(trail!=null) steps.add(node("=","talk",witness,1,"","上回从"+trail.shortName()+"带来的路签还挂在这儿。"+sender+"问你，这一程想去哪里？"));
+            } else if(volume>2 && volume%3==0) {
+                steps.add(node("=","give",witness,2,"PAPER","给「"+strand.title()+"」添两张纸。头一张留在我这儿，第二张给"+sender+"。"));
+            }
+        }
         if(c.wet && !p.id().equals("lantern")) steps.add(node("=","give","r07",3,"OAK_PLANKS","雨水又灌进桥缝了。我把过货的地方先垫平。"));
         if(c.supply(p.need())<2 && !p.second().equals(id)) steps.add(node("=","give",p.second(),2,p.need(),"公会的公用箱还没满。我先替这趟留两份。"));
         var course=g.apprentices.courses.get(id);
@@ -156,13 +178,14 @@ final class Arcs implements Listener {
         var drill=course.task(learn);
         int marks=Apprentices.marks(u,id);
         boolean qualifies=marks!=Apprentices.ALL && (marks|learn)==Apprentices.ALL;
-        String known=volume==1?link.closing():a.line();
+        String known=volume==1?strand.local():volume==2?strand.nearEnding():
+            qualifies?course.closing():a.line()+" "+(marks==Apprentices.ALL?"熟客簿上还给你留着位置。":"手艺札上又多了一笔。");
         steps.add(node("A",urgent?"supply":"give",receiver,quantity,demand,
             urgent?"我把这批"+g.vault.label(demand)+"登到账上了。换你来试试「"+course.title()+"」。":
             "我先收好"+goods+"。听说"+sender+"要教你一手「"+course.title()+"」？"));
         steps.add(new Node("A",drill.visit(id)));
         steps.add(node("A","talk",second,1,"","你在"+sender+"那里学的这一手，正好用得上。我把「"+course.title()+"」和这回的收据订在一起了。"));
-        steps.add(node("A","talk",id,1,"",qualifies?course.closing():known+" 下回再来，我带你试另一手。"));
+        steps.add(node("A","talk",id,1,"",known));
         var echo=g.lanterns.book.echoes.get(s.id());
         boolean explore=variation%2==0 || familiar;
         steps.add(node("B","gate",s.id(),1,"","先到"+s.shortName()+"营地确认入口。"+echo.gate()));
@@ -173,8 +196,9 @@ final class Arcs implements Listener {
         if(!second.equals(echo.witness()))
             steps.add(node("B","talk",second,1,"","我把"+goods+"分出一份，先接应从"+s.shortName()+"回来的人。"));
         else steps.add(node("B","talk","alia",1,"","路签我收到了，"+goods+"先给守在那一头的街坊。"));
-        String home=volume==1?link.closing():"从"+s.shortName()+"到这里，又有一条能走的路了。下一程记得回来跟我说。";
-        steps.add(node("B","talk",id,1,"",marks==Apprentices.BOTH?course.closing():home));
+        String home=volume==1?strand.field():volume==2?strand.farEnding():
+            marks==Apprentices.BOTH?course.closing():"从"+s.shortName()+"带回的消息，"+g.market.who(second)+"也听说了。"+link.closing();
+        steps.add(node("B","talk",id,1,"",home));
         String local=(urgent?"补料 · ":"交货 · ")+g.parcels.request(drill);
         return new Route(id,a.title()+" · 第"+(volume+1)+"回",premise,local,"探路 · "+s.shortName(),
             p.id(),s.id().equals(c.pressure)?"watch":echo.project(),steps);
@@ -215,6 +239,7 @@ final class Arcs implements Listener {
         for(var a:u.active.values()) if(here(a,id) && !id.equals(a.origin))
             b.key("接着讲 · "+a.title,hint(a),GOLDEN,q->show(q,a.origin));
         if(!stories.containsKey(id)) return;
+        book.button(b,u,id);
         g.bulletin.invite(b,u,g.db.town(),id);
         g.parcels.button(b,u,g.db.town(),id);
         var a=u.active.get(id);
@@ -248,6 +273,7 @@ final class Arcs implements Listener {
         if(page>0) b.key("上一页",q->index(q,page-1));
         if(page<4) b.key("下一页",q->index(q,page+1));
         if(!u.chaptersRead.isEmpty()) b.key("百工手艺札",q->handbook(q,0));
+        if(!u.letters.isEmpty()) b.key("旧信夹",q->book.index(q,0));
         b.key("重读结局",this::archive).back().open("街坊来信  /  第 "+c.season+" 期");
     }
     void marks(Desk.Panel b,Page u,String id) {
@@ -286,6 +312,23 @@ final class Arcs implements Listener {
         else for(String s:u.completed.stream().limit(8).toList()) b.line(s);
         b.key("回到来信",q->index(q,0)).back().open("最近八封回信");
     }
+    private String needs(List<Step> path) {
+        var items=new LinkedHashMap<String,Integer>();
+        String where="";
+        for(var step:path) {
+            if(step.type().equals("give") || step.type().equals("supply")) items.merge(g.vault.label(step.name()),step.amount(),Integer::sum);
+            if(step.type().equals("gate") || step.type().equals("clear")) where=g.routes.find(step.target()).shortName();
+            if(step.type().equals("floor")) where+=(where.isEmpty()?"":"、")+"试炼塔第"+step.amount()+"层";
+        }
+        var plan=new StringJoiner("　");
+        if(!items.isEmpty()) {
+            var list=new StringJoiner("、");
+            items.forEach((item,n)->list.add(item+"×"+n));
+            plan.add("至少带 "+list);
+        }
+        if(!where.isEmpty()) plan.add("去 "+where);
+        return plan.toString();
+    }
     void preview(Player p,String id) {
         g.market.tick();
         var u=g.desk.data(p);
@@ -312,6 +355,8 @@ final class Arcs implements Listener {
                 String vote=i==1?r.voteA:r.voteB;
                 String cost=path.stream().anyMatch(s->s.type().equals("floor")||s.type().equals("clear"))?"含远征":"";
                 b.line((i==1?"一  ":"二  ")+r.name(i)+"   "+path.size()+" 步 "+cost+"  ·  "+title(vote),i==1?TEAL:GOLDEN);
+                String needs=needs(path);
+                if(!needs.isEmpty()) b.line(needs,MUTED);
                 b.key(r.name(i),"接下此线，本章不再换路。",i==1?TEAL:GOLDEN,
                     q->begin(q,r,proof,volume,c.day,m,i));
             }
@@ -333,12 +378,14 @@ final class Arcs implements Listener {
             a.id=UUID.randomUUID().toString(); a.origin=id; a.title=r.title; a.chapter=r.premise;
             a.cause=remembered==null?"":remembered.clue(); a.choice=r.name(branch);
             a.season=c.season; a.situation=c.situation; a.branch=branch; a.verdict=branch==1?r.voteA:r.voteB;
+            if(volume>0) a.thread=replies.thread(id,u.originChoices.getOrDefault(id,1)).title();
             if(volume>0) a.practice=branch==1?g.apprentices.next(u,c,id):Apprentices.ROAD;
             a.steps.addAll(r.select(remembered==null?0:remembered.branch(),branch));
             u.active.put(id,a); u.tracking=id; u.serialStory.track=false;
             u.log(g.market.who(id)+" · "+r.title+" · "+a.choice);
         });
-        if(r.premise.length()<=96) g.society.guildLine(p,id,r.premise);
+        if(r.premise.length()<=96) g.society.guildLine(p,id,r.premise.replace('\n',' '));
+        else g.society.guildLine(p,id,r.premise.split("\\n",2)[0]);
         show(p,id);
     }
     private String hint(Arc a) {
@@ -483,6 +530,7 @@ final class Arcs implements Listener {
             b.line(t.line());
             b.line(g.market.who(id)+"收下了你的回信。城议倾向「"+title(a.verdict)+"」。",TEAL);
             marks(b,u,id);
+            book.button(b,u,id);
             if(!later(u,id)) b.key("读下一封",q->preview(q,id));
             else b.line("下一封回信将于明晨五点抵达。",MUTED);
             b.key("灯河晨报",g.market::paper).key("回到来信",q->index(q,0)).back().open("灯下归档  /  "+g.market.who(id));
@@ -525,6 +573,7 @@ final class Arcs implements Listener {
         Apprentices.finish(u,a);
         change(u.esteem,a.origin,2);
         change(u.chaptersRead,a.origin,1);
+        Replies.file(u,a);
         change(u.daily,"tale:"+a.origin,1);
         u.worked(today());
         ++u.chapters;

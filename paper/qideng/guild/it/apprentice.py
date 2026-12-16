@@ -114,8 +114,21 @@ def session(lab,p,v,which):
                 v.page("交易回执")
                 assert town(lab)["exchanged"]["take:r03"]==1
             else:
-                press(v,page,"确认交给" if kind=="give" else "听"+name+"说")
-                v.page("灯下归档" if pos+1==len(a["steps"]) else "往来书")
+                action="确认交给" if kind=="give" else "听"+name+"说"
+                press(v,page,action)
+                response=v.page("灯下归档" if pos+1==len(a["steps"]) else "往来书")
+                # This is a walking resident. Distinguish an actual server refusal from the
+                # ordinary next page; both have the title 往来书. Never replay a stale click.
+                if "这一步替你留着" in str(response):
+                    assert "回到身边再看" in str(response["actions"])
+                    assert saved(lab)[0]["active"]["r03"]["position"]==pos
+                    if kind=="give":assert "没有收取物品" in str(response)
+                    stand(lab,p,v,who)
+                    press(v,response,"回到身边再看")
+                    press(v,v.page(action),action)
+                    retry=v.page("灯下归档" if pos+1==len(a["steps"]) else "往来书")
+                    assert "这一步替你留着" not in str(retry),retry["body"]
+                    print("PASS new confirmation after resident moved",who,kind,flush=True)
         elif kind=="craft":
             assert who=="PAPER"
             press_paper(lab,p,v)

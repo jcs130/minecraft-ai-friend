@@ -1,6 +1,6 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[西街与冒险者公会 · qd18a](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd18a)**　[离线手记与城议推演](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd18a/qideng-guild-26.3-qd18a.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [实测与部署](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。
+**[西街与冒险者公会 · qd18b](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd18b)**　[离线手记、城议与年历](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd18b/qideng-guild-26.3-qd18b.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [实测与部署](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。
 
 从云津广场向西，左手青幡读晨报，右手红幡进公会菜单。选「指向公会」，跟着光点到街口右转，上石阶就能看到青铜屋檐下的门灯。进门向阿莉娅问「那封信呢」，开启七章「七盏归灯」。手册里点「任务指引 → 冒险者公会」可以找路。早上到门外看晨报，看看全城昨天做的事引出了什么新线索。找某个居民买卖、帮人捎货、跟师傅学手艺，或和朋友一起去闯十五层试炼塔和十五处远征。西街与远征都在主世界。浮空岛保留独立维度。
 

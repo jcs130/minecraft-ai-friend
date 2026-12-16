@@ -2,18 +2,26 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
-## qd18a 复验入口
+## qd18b 复验入口
+
+公会 0.7.5。已装 qd18a 的实例升级时只换公会 jar，保留两份安装记录，**不发任何施工许可**。用 `letters_route.py --from-qd18a` 在一次性回环服先装 qd18a 签雨笺的信并交出纸，再关停升级，核对两份记录、已签步骤和回执，续到第二封。不要用线上玩家测试。
+
+先编译公会及依赖，再运行 `python -B guild/it/roster.py --cache $cache --accept-eula`，独立空服比较 4,000 对，要求 `fixedExtras=0`。旧方法的额外生成数随随机数变化。用私有图另跑 `live_trial.py`，从出生地步行、询问、完成普通前三层和手册离队。记录食物、层末生命、物品、出勤和退出后的房间占用。配装和坐标查询见 [实测边界](guild/REPORT.md)，不要把一次通过当成固定通关率。再跑三档矩阵，按加速结算另记。
+
+手记的「灯河年历」应当能按键换日。第一天四组同路，第五天四组路线不同。点击各自派遣应跳到对应地图位置。导出两份样本请按 [公会说明](guild/README.md) 核对。
+
+### qd18a 街阶升级和回归
 
 0.7.4 在 qd18 的海岸版地图上运行。空白回环服首次施工后，核对 `WEST steps=4 lanes=4 changed=30` 只出现一次。另用 `east_steps.py` 从 qd18 存档升级，对照无许可、有许可、隔次启动三种状态。加 `--block` 的一轮会在工作台去处放一只木桶，预期拒绝两处施工并保留三块面包。脚本从仓内保留的 qd18 发行包取旧版公会插件，只在一次性实验目录使用。
 
-验收时不要用传送替代走路。按 `west_walk.py` 走一次广场、青幡、红幡、公会、报亭、塔前工坊。关注新号落点、桌子移位、路签转向和重连位置。面对叹号会直接与当事人互动，开手册要移开视线并保持双手空着。逐店用例 `all_counters.py` 允许实验台提供移动和材料，独立核对 40 位居民、80 笔买卖、拒接不签单、提货和浮空岛小票回城重启后续接。组队另核对塔牌不显示姓名。真实客户端手柄用例见 [公会复验](guild/README.md)。
+新号和老号各走一次。首次落在广场的玩家面向街门，老号在塔前退出再登录应保留原下线位置。步行验收时不要用传送替代走路。按 `west_walk.py` 走一次广场、青幡、红幡、公会、报亭、塔前工坊。关注新号落点、桌子移位、路签转向和重连位置。面对叹号会直接与当事人互动，开手册要移开视线并保持双手空着。逐店用例 `all_counters.py` 允许实验台提供移动和材料，独立核对 40 位居民、80 笔买卖、拒接不签单、提货和浮空岛小票回城重启后续接。组队另核对塔牌不显示姓名。真实客户端手柄用例见 [公会复验](guild/README.md)。
 
-先核对 [西街交接记录](reports/QD18.md) 和 [公会分阶段记录](guild/REPORT.md)。沿用下文的 Paper 26.3 #277、JDK 25、Python 3.12 与插件缓存。公开仓库没有主世界和私有建筑归档。离线读代码、重建手记和验证规则无需世界、账号或模型。请从 `paper/qideng` 执行。
+先核对 [西街交接记录](reports/QD18.md) 和 [公会分阶段记录](guild/REPORT.md)。沿用下文的 Paper 26.3 #277、JDK 25、Python 3.12 与插件缓存。独立验收请检出整个开发分支。除了构建需要的资源，`verify.py` 还核对 `docs/cloud-city`、`paper/docs`、`paper/integrations` 和 `paper/plugins/AgentFriend` 中的文档和规则链接。公开仓库没有主世界和私有建筑归档。离线读代码、重建手记和验证规则无需世界、账号或模型。请从 `paper/qideng` 执行。
 
 ```powershell
 python -B verify.py --quest
-python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd18a.html"
-Get-FileHash "$env:TEMP/qideng-guild-26.3-qd18a.html"
+python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd18b.html"
+Get-FileHash "$env:TEMP/qideng-guild-26.3-qd18b.html"
 ```
 
 完整复建请在单独的开发工作树使用 JDK 25.0.5 和 Python 3.12。需要仓库里的 `assets/cloud-city/qiandeng-v3.schem` 与 `paper/integrations/qiandeng-hud-pilot`，避免只检出 `paper/qideng`。运行 `python -B cloud/release/rebuild.py --cache .lab`，按模块构建并逐字节核验十四个 jar、更新包、图绘、立体图鉴和清单。只写构建目录与依赖缓存，缺少的编译依赖从原有下载地址获取并校验，不启动服务器。压缩库或 JDK 不同须区分编译差异与 ZIP 压缩差异。

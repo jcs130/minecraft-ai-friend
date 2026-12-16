@@ -135,6 +135,8 @@ public final class LabClient implements ClientModInitializer {
                 case "guild-daily" -> c.getConnection().sendChat("阿莉娅，今天谁轮值？");
                 case "book1","book2","book3","book4","book5","book6","book7" ->
                     focus(screen,"第 "+task.charAt(4)+" 章");
+                case "guild-journal" -> c.getConnection().sendChat("雨笺，想看看上次的信。");
+                case "guild-continue" -> c.getConnection().sendChat("雨笺，《少一拍的船谣》后来呢？");
                 case "guild-baker" -> c.getConnection().sendChat("阿禾，今天有什么委托？");
                 case "guild-bread" -> focus(screen,"购买 面包");
                 case "guild-buy" -> focus(screen,"确认购买");
