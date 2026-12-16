@@ -81,6 +81,10 @@ describe('server screens (26.1 dialogs / books / death)', () => {
     client.emit('open_book', { hand: 0 });
     expect(skillMenuClose(bot)).toBe('已合上书本');
     bot.emit('death');
+    const reading = readOpenWindow(bot);
+    expect(reading.screen?.buttons[0]?.action?.type).toBe('respawn');
+    expect(renderWindowReadout(reading)).toContain('自动重生');
+    expect(renderWindowReadout(reading)).not.toMatch(/按钮 #|menu_click|menu_close/);
     expect(() => skillMenuClose(bot)).toThrow(/死亡/);
     bot.emit('respawn');
     expect(serverScreen(bot)).toBeNull();

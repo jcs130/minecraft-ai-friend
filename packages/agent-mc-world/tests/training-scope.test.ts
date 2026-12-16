@@ -48,6 +48,8 @@ describe('offline attribution keeps capability and gate independent', () => {
   it('quarantines outages, ambiguous rejections and conflicting stamps',()=>{
     expect(failed('mc_do',{}, {outcomeKind:'fail_auth_guard'}).bucket).toBe('runtime');
     expect(failed('mc_duel',{}, {code:'send_failed'}).bucket).toBe('runtime');
+    expect(failed('mc_do',{steps:[{skill:'menu_click',button:'left'}]}, {code:'respawn_pending',outcomeKind:'fail_busy'}))
+      .toMatchObject({bucket:'runtime',dependency:'common'});
     expect(failed('mc_duel',{}, {code:'request_history_unavailable',outcomeKind:'fail_exec'}))
       .toMatchObject({bucket:'runtime',dependency:'pack'});
     expect(failed('mc_duel',{}, {code:'reply_mismatch',outcomeKind:'fail_exec'}))

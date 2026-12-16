@@ -3,6 +3,7 @@ import { readSkillHelp } from '../core/skills.ts';
 import type { Bot } from 'mineflayer';
 import { observeCraftGrid, recentlyEmptyCraftGrid } from '../core/craft-grid-observation.ts';
 import { methodHarness } from './method-harness.ts';
+import { installServerScreens } from '../core/server-screens.ts';
 
 afterEach(() => vi.restoreAllMocks());
 it('returns correlated no-effect admission and ends only this decision turn, preserving the task terminal', async () => {
@@ -176,4 +177,31 @@ it('preserves task identity and distinguishes normalized arguments from exact po
     expect(missing.feedback?.code).not.toBe('arguments.adjusted');
     expect(serial).toBe(102);
   }finally{r.close()}
+});
+
+it('does not dispatch death-screen clicks, close, or a batch prefix while the client respawns', async () => {
+  const r = methodHarness();
+  const detach = installServerScreens(r.bot);
+  try {
+    const submit = vi.spyOn(r.exec, 'submit').mockReturnValue('not dispatched');
+    const run = (steps:unknown[]) => r.world.tools().find(t=>t.name==='mc_do')!.handler(
+      {steps,queue:'now'}, {role:'test',log:r.host.log});
+    r.bot.emit('death');
+    for (const steps of [[{skill:'menu_click',button:'left'}], [{skill:'menu_click',slot:0,button:'left'}],
+      [{skill:'look',at:[0,66,0]},{skill:'menu_close'}]]) {
+      const result = await run(steps);
+      expect(result).toMatchObject({failed:true,feedback:{outcomeKind:'fail_busy',code:'respawn_pending',terminalNoRetry:true},
+        data:{status:'blocked',executed:false,retryable:false},meta:{admission:{accepted:false,dispatched:false}}});
+      expect(result).not.toHaveProperty('data.taskId');
+    }
+    expect(submit).not.toHaveBeenCalled();
+    Object.assign(r.bot,{deathLifecycle:{phase:'dead'}});
+    r.bot.emit('respawn');
+    expect(await run([{skill:'menu_close'}])).toMatchObject({failed:true,feedback:{code:'respawn_pending'}});
+    expect(submit).not.toHaveBeenCalled();
+    Object.assign(r.bot,{deathLifecycle:{phase:'alive'}});
+    r.bot.emit('spawn');
+    await run([{skill:'menu_close'}]);
+    expect(submit).toHaveBeenCalledOnce();
+  } finally { detach(); r.close(); }
 });
