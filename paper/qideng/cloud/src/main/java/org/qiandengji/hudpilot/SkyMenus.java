@@ -19,6 +19,7 @@ import org.bukkit.*;
 import org.bukkit.entity.Player;
 import org.bukkit.event.*;
 import org.bukkit.event.inventory.*;
+import org.bukkit.event.player.*;
 import org.bukkit.inventory.*;
 import org.bukkit.persistence.PersistentDataType;
 
@@ -68,7 +69,7 @@ final class SkyMenus implements Listener {
         this.plugin=plugin; this.sky=sky; this.db=db; this.catalog=catalog; this.court=court; this.sites=sites; this.gear=gear;
     }
 
-    private static final class Page implements InventoryHolder {
+    static final class Page implements InventoryHolder {
         final UUID owner;
         final Inventory inv;
         final Map<Integer,Runnable> clicks=new HashMap<>();
@@ -102,7 +103,7 @@ final class SkyMenus implements Listener {
         if(click==null) return;
         page.clicks.clear();
         Bukkit.getScheduler().runTask(plugin,()->{
-            if(!Session.ready(p) || p.getWorld()!=sky || p.getOpenInventory().getTopInventory().getHolder()!=page) return;
+            if(!Session.ready(p) || p.getWorld()!=sky || plugin.returning(p) || p.getOpenInventory().getTopInventory().getHolder()!=page) return;
             p.closeInventory();
             db.loadOrCreate(p.getUniqueId(),p.getName());
             click.run();
@@ -114,8 +115,14 @@ final class SkyMenus implements Listener {
         p.openInventory(page.inv);
     }
 
+    void clearDialog(Player p) { dialogTokens.remove(p.getUniqueId()); }
+    @EventHandler public void quit(PlayerQuitEvent e) { dialogTokens.remove(e.getPlayer().getUniqueId()); }
+    @EventHandler public void world(PlayerChangedWorldEvent e) {
+        if (e.getFrom() == sky) dialogTokens.remove(e.getPlayer().getUniqueId());
+    }
+
     void open(Player p,String action) {
-        if(!Session.ready(p) || p.getWorld()!=sky || p.isDead()) return;
+        if(!Session.ready(p) || p.getWorld()!=sky || p.isDead() || plugin.returning(p)) return;
         var profile=db.loadOrCreate(p.getUniqueId(),p.getName());
         switch(action) {
             case "commissions" -> board(p);
@@ -514,7 +521,7 @@ final class SkyMenus implements Listener {
             if(!(audience instanceof Player player) || !player.getUniqueId().equals(id)) return;
             if(!plugin.isEnabled()) return;
             Bukkit.getScheduler().runTask(plugin,()->{
-                if(!dialogTokens.remove(id,token) || !Session.ready(player) || player.getWorld()!=sky) return;
+                if(!dialogTokens.remove(id,token) || !Session.ready(player) || player.getWorld()!=sky || plugin.returning(player)) return;
                 action.run();
             });
         },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(90)).build());

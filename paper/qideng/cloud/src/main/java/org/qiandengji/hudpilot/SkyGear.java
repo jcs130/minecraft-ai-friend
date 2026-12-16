@@ -1,6 +1,7 @@
 package org.qiandengji.hudpilot;
 
 import city.qideng.session.Session;
+import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
 import io.papermc.paper.datacomponent.DataComponentTypes;
 import io.papermc.paper.datacomponent.item.AttackRange;
 import io.papermc.paper.datacomponent.item.BlocksAttacks;
@@ -12,6 +13,7 @@ import io.papermc.paper.datacomponent.item.SwingAnimation;
 import io.papermc.paper.datacomponent.item.TooltipDisplay;
 import io.papermc.paper.datacomponent.item.UseCooldown;
 import io.papermc.paper.datacomponent.item.consumable.ItemUseAnimation;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -42,6 +44,8 @@ import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
@@ -146,7 +150,21 @@ final class SkyGear implements Listener {
         return active.containsKey(p.getUniqueId());
     }
 
-    private void enterSession(Player p, String mode, Location anchor, Consumer<PlayerInventory> equipper) {
+    private boolean enterSession(Player p, String mode, Location anchor, Consumer<PlayerInventory> equipper) {
+        if (!p.getItemOnCursor().isEmpty()) {
+            p.sendMessage("请先放下鼠标上的物品再切换体验装。");
+            return false;
+        }
+        var view = p.getOpenInventory();
+        var topHolder = view.getTopInventory().getHolder();
+        if (view.getType() != InventoryType.CRAFTING) {
+            if (topHolder instanceof SkyMenus.Page || topHolder instanceof SkyCourt.Menu) {
+                p.closeInventory();
+            } else {
+                p.sendMessage("请先关闭当前容器后再切换体验装。");
+                return false;
+            }
+        }
         UUID id = p.getUniqueId();
         if (active.containsKey(id) || p.getPersistentDataContainer().has(SAVED_INV, PersistentDataType.BYTE_ARRAY)) {
             exitSession(p);
@@ -166,41 +184,55 @@ final class SkyGear implements Listener {
         equipper.accept(p.getInventory());
         p.getInventory().setHeldItemSlot(0);
         p.updateInventory();
+        return true;
     }
 
     void exitSession(Player p) {
         UUID id = p.getUniqueId();
         Saved saved = active.remove(id);
-        var pdc = p.getPersistentDataContainer();
-        byte[] serialized = pdc.get(SAVED_INV, PersistentDataType.BYTE_ARRAY);
-        Integer storedSlot = pdc.get(SAVED_SLOT, PersistentDataType.INTEGER);
-        pdc.remove(SAVED_INV);
-        pdc.remove(SAVED_SLOT);
-
         clearArenaCamera(p);
         clearArenaSpeed(p);
         clearCombatCooldowns(p);
         if (p.isGliding()) {
             p.setGliding(false);
         }
-
-        if (saved != null) {
-            ItemStack[] restored = Arrays.stream(saved.contents())
-                .map(s -> s == null ? null : s.clone())
-                .toArray(ItemStack[]::new);
-            p.getInventory().setContents(restored);
-            p.getInventory().setHeldItemSlot(Math.clamp(saved.heldSlot(), 0, 8));
-            p.updateInventory();
+        if (p.isDead()) {
+            stripStrayTempItems(p);
             return;
         }
-        if (serialized != null) {
-            ItemStack[] restored = ItemStack.deserializeItemsFromBytes(serialized);
+        var pdc = p.getPersistentDataContainer();
+        byte[] serialized = pdc.get(SAVED_INV, PersistentDataType.BYTE_ARRAY);
+        Integer storedSlot = pdc.get(SAVED_SLOT, PersistentDataType.INTEGER);
+        pdc.remove(SAVED_INV);
+        pdc.remove(SAVED_SLOT);
+
+        ItemStack[] restored = null;
+        int restoreSlot = storedSlot != null ? storedSlot : 0;
+        if (saved != null) {
+            restored = Arrays.stream(saved.contents())
+                .map(s -> s == null ? null : s.clone())
+                .toArray(ItemStack[]::new);
+            restoreSlot = saved.heldSlot();
+        } else if (serialized != null) {
+            ItemStack[] raw = ItemStack.deserializeItemsFromBytes(serialized);
             ItemStack[] current = p.getInventory().getContents();
-            ItemStack[] aligned = new ItemStack[current.length];
-            System.arraycopy(restored, 0, aligned, 0, Math.min(restored.length, aligned.length));
-            p.getInventory().setContents(aligned);
-            if (storedSlot != null) {
-                p.getInventory().setHeldItemSlot(Math.clamp(storedSlot, 0, 8));
+            restored = new ItemStack[current.length];
+            System.arraycopy(raw, 0, restored, 0, Math.min(raw.length, restored.length));
+        }
+        if (restored != null) {
+            List<ItemStack> extras = new ArrayList<>();
+            for (ItemStack item : p.getInventory().getContents()) {
+                if (item != null && !item.isEmpty() && !isTempItem(item)) {
+                    extras.add(item.clone());
+                }
+            }
+            p.getInventory().setContents(restored);
+            p.getInventory().setHeldItemSlot(Math.clamp(restoreSlot, 0, 8));
+            if (!extras.isEmpty()) {
+                var overflow = p.getInventory().addItem(extras.toArray(ItemStack[]::new));
+                for (ItemStack left : overflow.values()) {
+                    p.getWorld().dropItemNaturally(p.getLocation(), left);
+                }
             }
             p.updateInventory();
             return;
@@ -273,12 +305,14 @@ final class SkyGear implements Listener {
 
     void equipArenaLoadout(Player p) {
         SkyMenus.ArenaStats stats = SkyMenus.computeStats(p, catalog);
-        enterSession(p, "arena", p.getLocation(), inv -> {
+        if (!enterSession(p, "arena", p.getLocation(), inv -> {
             inv.setItem(0, buildArenaWeapon(stats.weapon()));
             inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
             inv.setItem(2, buildDodgeFeather());
             inv.setChestplate(buildArenaArmor(stats.armor()));
-        });
+        })) {
+            return;
+        }
         clearCombatCooldowns(p);
         applyArenaCamera(p);
         applyArenaSpeed(p, stats.spdPct());
@@ -543,12 +577,14 @@ final class SkyGear implements Listener {
             UseCooldown.useCooldown(4.0f).cooldownGroup(CD_GLIDE_BOOST).build());
         ItemStack compass = helperItem(Material.RECOVERY_COMPASS, "星光罗盘 · 右键前往高台", NamedTextColor.GOLD,
             "右键打开浮空岛导览，传送圣塔/高台起跳滑翔", "sky_compass");
-        enterSession(p, "glide", p.getLocation(), inv -> {
+        if (!enterSession(p, "glide", p.getLocation(), inv -> {
             inv.setChestplate(cloak);
             inv.setItem(0, cancel);
             inv.setItem(1, boost);
             inv.setItem(8, compass);
-        });
+        })) {
+            return;
+        }
         p.sendMessage("轻羽星翼已展开！在圣塔高台或桥边起跳按空格即可无鞘翅滑翔，右键 2 号格「风羽起跃」可随时借风升空，1 号格羽毛收回。");
     }
 
@@ -580,10 +616,12 @@ final class SkyGear implements Listener {
         tagTemp(cup, "tea_cup");
         ItemStack ret = helperItem(Material.GLASS_BOTTLE, "归还茶盏 · 右键提前归还", NamedTextColor.GRAY,
             "不喝完也可随时归还并取回原背包", "tea_return");
-        enterSession(p, "tea", p.getLocation(), inv -> {
+        if (!enterSession(p, "tea", p.getLocation(), inv -> {
             inv.setItem(0, cup);
             inv.setItem(8, ret);
-        });
+        })) {
+            return;
+        }
         p.sendMessage("已递上一盏「" + teaName + "」，按住右键即可品饮（岛内限定，饮完、点 9 号格或离开茶馆自动归还）。");
     }
 
@@ -685,7 +723,10 @@ final class SkyGear implements Listener {
         p.sendMessage("茶香温润，精神一振。杯盏已归还苏璃。");
     }
 
-    @EventHandler public void join(PlayerJoinEvent e) { recoverIfNeeded(e.getPlayer()); }
+    @EventHandler public void join(PlayerJoinEvent e) {
+        if (!e.getPlayer().isDead()) recoverIfNeeded(e.getPlayer());
+    }
+    @EventHandler public void respawn(PlayerPostRespawnEvent e) { recoverIfNeeded(e.getPlayer()); }
     @EventHandler public void quit(PlayerQuitEvent e) { exitSession(e.getPlayer()); }
 
     @EventHandler public void world(PlayerChangedWorldEvent e) {
@@ -726,10 +767,19 @@ final class SkyGear implements Listener {
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void invOpen(InventoryOpenEvent e) {
+        if (!(e.getPlayer() instanceof Player p) || !active.containsKey(p.getUniqueId())) return;
+        var holder = e.getInventory().getHolder();
+        if (holder instanceof SkyMenus.Page || holder instanceof SkyCourt.Menu) return;
+        e.setCancelled(true);
+        p.sendMessage("体验装启用期间请先收起装备再打开容器。");
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void invClick(InventoryClickEvent e) {
         if (!(e.getWhoClicked() instanceof Player p) || !active.containsKey(p.getUniqueId())) return;
         var holder = e.getView().getTopInventory().getHolder();
-        if (holder != null && holder != p) return;
+        if (holder instanceof SkyMenus.Page || holder instanceof SkyCourt.Menu) return;
         e.setCancelled(true);
     }
 
@@ -737,7 +787,7 @@ final class SkyGear implements Listener {
     public void invDrag(InventoryDragEvent e) {
         if (!(e.getWhoClicked() instanceof Player p) || !active.containsKey(p.getUniqueId())) return;
         var holder = e.getView().getTopInventory().getHolder();
-        if (holder != null && holder != p) return;
+        if (holder instanceof SkyMenus.Page || holder instanceof SkyCourt.Menu) return;
         e.setCancelled(true);
     }
 

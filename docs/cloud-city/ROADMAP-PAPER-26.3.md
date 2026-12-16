@@ -1,6 +1,6 @@
 # 《栖灯云城》Pure Paper 26.3 协作总路线图（Phase A–D）
 
-> **文档状态**：协作执行路线图 v1.1（2026-12-15，对齐共享分支 `feat/qideng-pure-paper-26.3`，Phase A 复验与 Phase B 核心玩法均已落地并通过回归，待随 `qd6`–`qd9` 合入推进 Phase C）  
+> **文档状态**：协作执行路线图 v1.2（2026-12-16，已合入上游 `qd10`–`qd18a` 基线 `9f67eb53` / `QidengSky 0.9.0-qd14`，完成跨维安全加固并重排 Phase C 云城差异化双轨）  
 > **关联文档**：[总策划与系统架构](./SERVER-MASTER-DESIGN.md)｜[日常机制细案](./DAILY-EXPERIENCE-AND-MECHANICS.md)｜[内容配表与 FTUE](./CONTENT-TABLES-AND-FTUE.md)｜[Pure Paper 总入口](../../paper/qideng/README.md)｜[浮空岛协作指南](../../paper/qideng/cloud/README.md)｜[角色、界面与选型](../../paper/qideng/cloud/AGENTS-AND-UI.md)｜[qd3 发布与实测记录](../../paper/qideng/reports/QD3.md)
 
 ---
@@ -41,18 +41,18 @@
 
 | 原生接口 / 组件 | 在 `26.3` 中的用途定位 | 当前使用状态 |
 | --- | --- | --- |
-| `io.papermc.paper.dialog.Dialog` | 私人问答弹窗、工坊确认、`/recycle` 二次核验、擂台选关与表单输入 | 已在 `SkyAgents` / `SkyMenus` 用于 6 位居民私聊、巴顿锻造台与东斗技场选关 |
+| `io.papermc.paper.dialog.Dialog` | 私人问答弹窗、工坊确认、`/recycle` 二次核验、擂台选关与表单输入 | 已在 `SkyAgents` / `SkyMenus` / `SkyCourt` 落地，并经 `SkyDialogue` 接入 `QidengSociety` 图文框架 |
 | `org.bukkit.entity.Mannequin` + `ResolvableProfile` | 零玩家名额占用的原生人形 NPC、东斗技场 4 守卫、西长廊雕像与镜像展示 | 已用于 6 位浮空岛居民、东斗技场 4 守卫及测伤木桩 |
 | `DataComponentTypes.BLOCKS_ATTACKS` | 为重剑、长枪原生赋予举剑格挡与盾反机制（无须副手硬塞盾牌） | 已在 `SkyGear` / `SkyCourt` 落地 |
 | `PIERCING_WEAPON` / `KINETIC_WEAPON` | 原生长枪穿刺与移速冲锋判定（适配四系长枪原型） | 已在 `SkyGear` / `SkyCourt` 落地 |
 | `ATTACK_RANGE` / `MINIMUM_ATTACK_CHARGE` / `ATTACK_ANIMATION` | 按武器原型差异化设定最小/最大攻击距离、蓄力门槛与挥击动画 | 已在 `SkyGear` / `SkyCourt` 落地（含 `ATTACK_SPEED` 同步与远程普攻） |
 | `USE_COOLDOWN` | 原生快捷栏分组冷却转圈遮罩，隔离各武器战技与道具 CD | 已在 `SkyGear` 落地（战技、闪避、药水及滑翔 `BREEZE_ROD`） |
 | `CONSUMABLE` / `USE_EFFECTS` / `USE_REMAINDER` | 苏璃茶馆茶点与炼金药剂原生饮用/进食动画与效果结算 | 已在 `SkyGear` / `SkyMenus` 落地茶馆分享茶点原生饮用体验 |
-| `GLIDER` / `DEATH_PROTECTION` | 西北星环圣塔「轻羽赐福」无鞘翅滑翔与擂台防死收刀保护 | 已在 `SkyGear` / `SkyCourt` 落地（含滑翔 `风羽起跃` 与高度 HUD） |
+| `GLIDER` / `DEATH_PROTECTION` | 西北星环圣塔「轻羽赐福」无鞘翅滑翔与擂台防死收刀保护 | `GLIDER` 与滑翔 `BREEZE_ROD` 已落地；擂台使用虚拟血量防死，`DEATH_PROTECTION` 暂无需启用 |
 | `ITEM_MODEL` / `TOOLTIP_STYLE` / `TOOLTIP_DISPLAY` | 命名空间 3D 模型路由（替代劫持 `echo_shard`）与阶位专属提示框外观 | `ITEM_MODEL` 与 `TOOLTIP_DISPLAY` 已在 `SkyPack` / `SkyGear` / `SkyMenus` 启用 |
 | `Player#getCurrentInput()`（`org.bukkit.Input`） | 实时读取 `W/A/S/D`、跳跃、潜行、冲刺输入，驱动精准 8 向闪避翻滚 | 已在 `SkyCourt` / `SkyGear` 接入方向闪避循环 |
 | `Player#addResourcePack(UUID, ...)` / `removeResourcePack` | 独立多包挂载与一键卸载，互不覆盖既有资源包 | 已在 `SkyPack` 启用 |
-| `Attribute.CAMERA_DISTANCE` / `WAYPOINT_*` / `NAME_TAG_DISTANCE` | 进擂台/登高塔动态镜头拉远、原版定位条导引与名牌可见距控制 | `CAMERA_DISTANCE` 等次级精调项留待后续按需启用 |
+| `Attribute.CAMERA_DISTANCE` / `WAYPOINT_*` / `NAME_TAG_DISTANCE` | 进擂台/登高塔动态镜头拉远、原版定位条导引与名牌可见距控制 | `CAMERA_DISTANCE` 已在 `SkyGear`（`+1.5`）落地；其余定位条按需启用 |
 
 ---
 
@@ -83,18 +83,24 @@
 - **上游同期并行**：三镇 `growth` 常驻控制器、P1 茶摊伙伴自动绑定、`BetonQuest 3.3.0 + Magic 11.3` 魔法学院第一节课（参见 [items.md](../../paper/qideng/docs/items.md) Step 1）。
 - **出口门槛（DoD）**：在 `cloud/it.py` 新增四系技能/盾反/木桩/34 帧 VFX 私有展示实体与 `Dialog` 协议回归测试并全通过；图形客户端完成开包/拒包双态实战验收；主城 `p95 MSPT` 保持稳定。
 
-### Phase C · 经济成长归口、结局发奖与统一 AI 大脑接入（约 2 周）
+### Phase C · 聚焦云城独有成长闭环与纯原版图文界面升级（围绕 `qd18a` 重排）
 
-- **双方协同任务**：
-  1. **专业、强化与收件箱唯一真相源**：对照 [items.md](../../paper/qideng/docs/items.md) Step 2–3（若启用 `ExecutableItems` / `AuraSkills 2.4.1`，先关闭全部第三方自动资源包并禁止生活加成穿透进公平擂台），补齐 `+1 → +5` 保底不碎装强化、原子 `/recycle` 与幂等 `Pending Inbox`；同步承接《第七盏灯不亮》三结局纪念品「燕尾航图 / 守夜灯 / 七家铃」及剩余 `3` 项炼金配方的唯一发奖登记。
-  2. **统一 `Qwen4` 决策接口**：通过已预留的 `SkyAdvisor` 与 `IslandMind` 对接主世界同一套服务端共享 `Qwen4 35B A3B` 服务（仅从合法候选 ID 中排序推荐，主线程复查授权、余额与距离后再落地，不另开本地未鉴权 HTTP 端口）。
-  3. **多端与可选资源管线验证**：按 `items.md` Step 4 分批测试真人 Java、Mineflayer（Via 协议桥接）、`FakePlayerPlugin`、生物伙伴及 Geyser 基岩端兼容；在隔离服实测默认关闭的 [CraftEngine 26.11 图标工程](../../paper/qideng/cloud/craftengine/README.md) 加载与拒包行为。
-- **出口门槛（DoD）**：无双套经济账本、无物品复制或跨世界泄漏；多形态实体并发下零 `ConcurrentModificationException` 且关服清理彻底。
+- **上游 `qd10`–`qd18a` 已完成并结案的重叠项（不再在 `QidengSky` 重复建设）**：
+  - **6 位居民自由对话、共享 `Qwen4` 与本地语音**：上游已通过 `SkyDialogue`（[IslandLife.java](../../paper/qideng/society/src/main/java/city/qideng/society/IslandLife.java) + [Brain.java](../../paper/qideng/society/src/main/java/city/qideng/society/Brain.java)）接入 `QidengSociety` 与 111 条本地语音路由，`SkyAgents` 仅保留业务账本规则判断与可选 `SkyAdvisor` 推荐入口。
+  - **主世界公会、15 层合作试炼塔、15 处远征与 40 商铺经济**：已由 `QidengGuild` 在主世界西街落地（[guild/README.md](../../paper/qideng/guild/README.md)），含 `guild.sqlite`、个人提货箱及七章悬疑；浮空岛不重复开发试炼塔或商铺订单模块。
+  - **`CraftEngine 26.11` 隔离验收**：已在 21 插件隔离服实测完毕（[craftengine/README.md](../../paper/qideng/cloud/craftengine/README.md)），正式服维持关闭，坚持纯原版自愿可选资源包方案。
+- **Phase C 云城差异化双轨**：
+  1. **Track C1 · 巴顿工坊 `+1 → +5` 保底强化、原子 `/sky recycle` 与幂等 `Pending Inbox`**：
+     - 复用 `ContentRegistry.EnhanceLevelSpec`（`+1..+5` 配表）与 `HubStore`（新增同事务 `gear_enhancements(uuid, item_id, enhance_level, pity_pct, updated_at)` 表及 `pending_inbox.idempotency_key` 唯一索引），并在 `SkyMenus` / `SkyGear` / `SkyCourt` 中补齐 `+N` 战力加成展示、会期禁用及 3 项炼金耗材（`potion_vital_dew`、`potion_iron_bark`、`ammo_arcane_bolt`）的擂台界内生效。
+     - **严守跨维经济隔离红线**：`/sky recycle` 必须拒收 `Material.EMERALD`（防 `QidengGuild` 主世界货币洗钱）及任何 `hasItemMeta()` 定制/公会/临时物品；`T1–T4` 武器护甲与 `+1..+5` 强化保持 `sky.db` + `SkyGear` 虚拟状态，绝不经 `Pending Inbox` 实体化漏入主世界生存背包。
+  2. **Track C2 · 可选纯原版 26.3 图文 `Dialog` 升级（`Painted` / `Desk`）**：
+     - 在 `paper/qideng/build.py` 为 `cloud` 引入 `shared/city/qideng/ui/{Painted,Desk}.java`，复用 `qideng:folio`（薇拉立绘索引 `36`）与 `qideng:desk` / `qideng:story` 图文布局能力，升级薇拉个人档案卡与东斗技场战报展示。
+     - **强制门禁**：必须检查 `QidengSociety` 颁发的 `Painted.LOADED` 玩家元数据（严禁按 `SkyPack.active` 门控），确保拒包、仅开 `/sky pack` 或未装 `QidengSociety` 的玩家 100% 回退至原生 `Paper Dialog`，无缺字方块。
+- **出口门槛（DoD）**：无双套经济账本、无 `EMERALD`/定制物品误回收或跨世界泄漏；`Painted`/`Desk` 开包与拒包双态回归全通过；多端并发（含后续 Mineflayer / Geyser 777 联调）零异常。
 
 ### Phase D · 远期扩展储备（按线上数据择机解冻）
 
-- **独立副本服隔离试水**：单独目录与独立进程验证 `EliteMobs 10.9.25` 免费十章副本（[quests.md](../../paper/qideng/docs/quests.md)），副本装备与货币与主世界/浮空岛严格隔离。
-- **高复玩赛季与圣塔解冻**：视主世界与浮空岛日活数据决定是否解冻西北星环圣塔内部轻肉鸽挑战、`30` 天轻量赛季榜与策略分享码、以及西长廊 `Mannequin` 冠军雕像。
+- **西北星环圣塔解冻评估**：视线上玩法数据决定是否将 `nw_spire_seal` 解冻为“单人动作轻肉鸽/竞速挑战”（与主世界 `QidengGuild` 15 层合作试炼塔错位，不重复建设常规团队爬塔），以及是否增设西长廊 `Mannequin` 冠军雕像。
 - **可选第二档独立星轨 HUD 包（按需评估）**：若玩家明确期待《栖灯云城》早期星轨角标与双情境底栏视觉，再基于 `26.3` 原版 `shaders/core/text.vsh`（`#ifdef IS_GUI` + UBO）重构为完全独立 UUID 的第二档可选包，经 `Player#addResourcePack(UUID, ...)` 独立开关，绝不影响默认原版通道。
 
 ---
@@ -106,3 +112,4 @@
 | **Phase A · 离线校验与可复现构建**（2026-12-15） | macOS arm64（Apple Silicon）、Temurin JDK `25.0.5.1+2`、Python `3.12.16`（`uv`）、提交 `a9077389` | 1. `verify.py`：7 份文档、23 项哈希、决策演示全部通过；<br>2. `build_qiandeng_v3.py --validate-only`：11 建筑、16 树布局检查通过；<br>3. `build.py pilot-check`：16 个 Pilot 源文件在 `PacketEvents 2.15.1` 下编译通过，`HUBSTORE_11TABLE_TESTS_PASSED`、`CONTENT_AND_EQUIPMENT_TESTS_PASSED`，`qiandeng-vfx-preview.zip` 静态校验通过；<br>4. 9 个自研插件 JAR（`cloud` / `core` / `residents` / `growth` / `voice` / `frontier` / `access` / `commons` / `skyvoice`）及 `pack.py --check` 输出 `qideng-sky-26.3.zip` 实测 SHA-256 全部与 `qd3` 发行归档逐字节一致（`9/9` + 客户端包 `MATCH: True`）。 | — |
 | **Phase A · 异机双轮回环验收**（2026-12-15） | 同上 macOS arm64 隔离 `.lab/` 回环环境（预先缓存 `.lab/commons-libraries` 与 `.lab/commons-lp` 以规避冷启动 `MavenLibraryResolver` / `SpigotLibraryLoader` 超时）、Paper `26.3 #277`、协议 `777` | 执行未修改的 `python -B cloud/it.py --accept-eula` 退出码 `0`（总耗时 `2m11s`，第 2 轮开服 `6.882s`）：<br>1. `73` 条协议与端到端 `PASS` 断言全部通过（含 `15` 插件协同、AuthMe 门禁、`qideng:sky` 往返、`/sky pack` 接受/拒包/移除协议握手、桥面保护、6 `Mannequin` + 4 `Interaction`、苏璃原生 `0x8F` `Dialog`、茶点分享与巴顿工坊/艾伦 4 守卫擂台零污染、Y<20 虚空救援、`QDVOICE` 编解码 `PASS` 与重启记忆保留）；<br>2. 停服 `sky_verify.py` 比对 `4,340,588` 格、`444,682` 非空气方块、`96` 方块实体、`4` 幅画全部 `0` 差异；<br>3. `sky.db` 断言一致，服务端日志零 `/ERROR]` 或 `ConcurrentModificationException`，测试后无残留后台 Java 进程。 | 1. 尚未使用 `Minecraft Java 26.3` 真实图形客户端登录完成 `3` 图标与 `34` 帧特效的目视视觉验收；<br>2. `cloud/it.py` 未配置 `QIDENG_LOCAL_SPEECH` 本机汉语语音模型（仅覆盖了 `QDVOICE` 编解码与无客户端拒听边界，保留 `skyvoice` 本机模型路线的真实语音实测）。 |
 | **Phase B · 真实数值体系、动作擂台与七项体验精修**（2026-12-15） | 同上 macOS arm64 + JDK `25.0.5.1+2`、Paper `26.3 #277`、协议 `777`；产出 `qideng-cloud.jar` SHA-256 `7ff805c14bf3b1418158e48f2cce9de7babc1eeb90bf29fb0b7a3511e1d1be7c` | 1. **真实数值闭环**：接入 `ArenaStats`（裸装 `HP 100 / ATK 6 / SP 6 / ARM 0 / CRIT 5%`、`1.5×` 暴击、`ARM/(ARM+100)` 减伤、`1.0/1.0/1.35` 三连击），打通 `STAFF` / `CROSSBOW` 远程普攻与四守卫平衡（`HEAVY 240`、`IRON 320`、`STAR 250`、`SHADOW 280`）；<br>2. **体验打磨**：私有 3D `TextDisplay` 浮空伤害、受击闪红与分层音效、双血条 BossBar + `0.3s` 预警、木桩 `peakHit`、每日首胜徽章、`Display.Brightness(15,15)`、滑翔 `BREEZE_ROD` 跃升与高度 HUD、入城/传送/失足托举反馈、委托高亮与锻造实时面板；<br>3. **全量验证通过**：`player_journey_test.py` 退出码 `0`（`ALL REAL-PLAYER JOURNEY CHECKS PASSED`，服务端零 `/ERROR]`）、`cloud/it.py` 退出码 `0`（`80` 项 `PASS`、`4,340,588/4,340,588` 格零失配）、`build.py pilot-check` 与 `verify.py` 全部通过；`Minecraft Java 26.3`（`SkyTest263`）桌面端以 `V_26_3/23` 正常登入联机冒烟通过，双端零错误。 | 1. `/sky pack` `34` 帧特效真机开包/拒包截屏细项验收；<br>2. `Attribute.CAMERA_DISTANCE` 动态镜头等次级手感精调；<br>3. Phase C（工坊 `+1 → +5` 强化、`/recycle`、幂等 `Pending Inbox` 与共享 `Qwen4` 接入）。 |
+| **Phase B.5 · qd10–qd18a 合入与跨维安全加固**（2026-12-16） | macOS arm64 + JDK `25.0.5.1+2`、Paper `26.3 #277`、协议 `777`（合入上游 `fa97fbd4` / `QidengSky 0.9.0-qd14`）；产出 `qideng-cloud.jar` SHA-256 `0f7d51a015c388fdde506d9cec5764ef4ebe6aa0302e8ad1583d72a26d420c99` | 1. **四项跨维背包与并发安全加固**：修复 `PlayerDeathEvent` 早于重生清理导致生存背包被抹除（改由 `PlayerPostRespawnEvent` 恢复）、补齐体验装期间 `/bp`/外置容器开启与鼠标光标防越界拦截、退场还原时保留会话期新增的非临时生存物品（如公会个人箱领取物）、`/sky back` 异步加载区块前立即清理 `SkyCourt`/`SkyGear`/`Dialog` 并补全 `returning(p)` 门禁与 `dialogTokens` 离线清理；<br>2. **回归验证通过**：`verify.verify_archives()`（`5` 归档、`14` 插件、`36` 皮肤、`43` 模型）、`build.py pilot-check`、`build.py cloud`、`cloud/it.py --accept-eula`（`80` 项 `PASS`、`4,340,588/4,340,588` 格零失配）及 `player_journey_test.py --accept-eula`（Steps 1–9 全 `PASS`，`ALL REAL-PLAYER JOURNEY CHECKS PASSED`，服务端零 `/ERROR]`）全部通过。 | 1. `/sky pack` `34` 帧特效与 `Painted`/`Desk` 图文扩展的真机视觉巡检；<br>2. Phase C（Track C1 巴顿强化/`/sky recycle`/幂等收件箱 + Track C2 `Painted.LOADED` 门控图文档案与战报）；<br>3. 注：上游 `fa97fbd4` 更新 `guild/preview.py` 后自身 `verify.py` `verify_west_street` 哈希待上游同步，未跨范围改动。 |

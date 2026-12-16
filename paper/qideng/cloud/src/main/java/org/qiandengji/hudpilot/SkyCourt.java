@@ -220,12 +220,12 @@ final class SkyCourt implements Listener {
     }
 
     private boolean ready(Player p) {
-        return !closed && p.getWorld() == sky && p.isOnline() && !p.isDead() && p.isValid() && Session.ready(p);
+        return !closed && p.getWorld() == sky && p.isOnline() && !p.isDead() && p.isValid() && Session.ready(p) && !plugin.returning(p);
     }
 
     private boolean eligible(Player p) {
         return ready(p) && (p.getGameMode() == GameMode.SURVIVAL || p.getGameMode() == GameMode.ADVENTURE)
-            && !p.isInsideVehicle() && !p.isFlying() && !p.isGliding();
+            && !p.isInsideVehicle() && !p.isFlying() && !p.isGliding() && p.getItemOnCursor().isEmpty();
     }
 
     private boolean inside(Location loc) {
@@ -1265,7 +1265,7 @@ final class SkyCourt implements Listener {
         if (message != null && ready(d.player)) d.player.sendMessage(message);
     }
 
-    private void cleanupPlayer(Player p, String reason) {
+    void cleanupPlayer(Player p, String reason) {
         Match m = players.get(p.getUniqueId());
         if (m != null) stop(m, reason);
         DummySession d = dummies.get(p.getUniqueId());

@@ -120,7 +120,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
 
     private void rescue() {
         for (var p : sky.getPlayers()) {
-            if (!Session.ready(p) || p.isDead()) continue;
+            if (!Session.ready(p) || p.isDead() || returning(p)) continue;
             if (p.getY()<20) {
                 if (gear!=null) gear.stopGlide(p);
                 if (move(p,plaza)) {
@@ -168,6 +168,10 @@ public final class SkyCity extends JavaPlugin implements Listener {
         UUID trip=UUID.randomUUID();
         if (returning.putIfAbsent(id,trip)!=null) return;
         agents.depart(p);
+        p.closeInventory();
+        if (court != null) court.cleanupPlayer(p, null);
+        if (gear != null) gear.exitSession(p);
+        if (menus != null) menus.clearDialog(p);
         target.getChunkAtAsync(at,false).whenComplete((chunk,err)->{
             if(!isEnabled()) return;
             Bukkit.getScheduler().runTask(this,()->{
@@ -192,6 +196,10 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if (!(sender instanceof Player p) || !Session.ready(p)) return true;
         if (!ready || !p.hasPermission("qideng.travel") || p.isDead() || p.isInsideVehicle()) {
             p.sendMessage("浮空岛暂不可用，请稍后再试。");
+            return true;
+        }
+        if (returning(p)) {
+            p.sendMessage("正在返回登岛前的位置，请稍候。");
             return true;
         }
         String action=args.length==0?"":args[0].toLowerCase(Locale.ROOT);
