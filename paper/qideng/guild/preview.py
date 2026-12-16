@@ -13,6 +13,7 @@ RES=BASE/"src/main/resources"
 SHOTS=ROOT/"reports/qd18"
 JAVA=BASE/"src/main/java/city/qideng/guild"
 VIEWS="gamewest gamedoor gamealia gameboard gamearch gamesteps gamekeeper gamelights hall bare north notes offers duty storyseal storyaccepted storyguide storyguild baker rate receipt parcel lamp towermoss towerice towerstop towerchime towersummit".split()
+VIEWS += "cloudgate routekey eaststeps landing".split()
 VIEWS += ["scroll"+str(n) for n in range(1,8)]+["room"+chr(97+n) for n in range(15)]
 
 
@@ -106,5 +107,5 @@ def main(target):
 
 
 if __name__=="__main__":
-    if len(sys.argv)!=2:raise SystemExit("python guild/preview.py path/to/qideng-guild-26.3-qd18.html")
+    if len(sys.argv)!=2:raise SystemExit("python guild/preview.py path/to/qideng-guild-26.3-qd18a.html")
     main(Path(sys.argv[1]))

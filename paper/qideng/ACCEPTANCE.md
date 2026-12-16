@@ -2,14 +2,18 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
-## qd18 复验入口
+## qd18a 复验入口
+
+0.7.4 在 qd18 的海岸版地图上运行。空白回环服首次施工后，核对 `WEST steps=4 lanes=4 changed=30` 只出现一次。另用 `east_steps.py` 从 qd18 存档升级，对照无许可、有许可、隔次启动三种状态。加 `--block` 的一轮会在工作台去处放一只木桶，预期拒绝两处施工并保留三块面包。脚本从仓内保留的 qd18 发行包取旧版公会插件，只在一次性实验目录使用。
+
+验收时不要用传送替代走路。按 `west_walk.py` 走一次广场、青幡、红幡、公会、报亭、塔前工坊。关注新号落点、桌子移位、路签转向和重连位置。组队另核对塔牌不显示姓名。真实客户端手柄用例见 [公会复验](guild/README.md)。
 
 先核对 [西街交接记录](reports/QD18.md) 和 [公会分阶段记录](guild/REPORT.md)。沿用下文的 Paper 26.3 #277、JDK 25、Python 3.12 与插件缓存。公开仓库没有主世界和私有建筑归档。离线读代码、重建手记和验证规则无需世界、账号或模型。请从 `paper/qideng` 执行。
 
 ```powershell
 python -B verify.py --quest
-python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd18.html"
-Get-FileHash "$env:TEMP/qideng-guild-26.3-qd18.html"
+python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd18a.html"
+Get-FileHash "$env:TEMP/qideng-guild-26.3-qd18a.html"
 ```
 
 完整复建请在单独的开发工作树使用 JDK 25.0.5 和 Python 3.12。需要仓库里的 `assets/cloud-city/qiandeng-v3.schem` 与 `paper/integrations/qiandeng-hud-pilot`，避免只检出 `paper/qideng`。运行 `python -B cloud/release/rebuild.py --cache .lab`，按模块构建并逐字节核验十四个 jar、更新包、图绘、立体图鉴和清单。只写构建目录与依赖缓存，缺少的编译依赖从原有下载地址获取并校验，不启动服务器。压缩库或 JDK 不同须区分编译差异与 ZIP 压缩差异。
@@ -27,11 +31,12 @@ Get-FileHash "$env:TEMP/qd18-routes.tsv",reports/qd18/routes.tsv
 $env:QIDENG_TEST_ATLAS=(Resolve-Path -LiteralPath $privateAtlas).Path
 if ((Get-FileHash $env:QIDENG_TEST_ATLAS).Hash -ne '7f6fa999d4162179b4485569f67089e67e3d66dea9c74b3feea1462968854534') {throw 'unexpected atlas'}
 Remove-Item Env:QIDENG_TEST_BASE -ErrorAction SilentlyContinue
-foreach ($case in 'permit','build_city','market','party','letters_route','apprentice','homecoming') {
+foreach ($case in 'permit','build_city','east_steps','west_walk','market','party','letters_route','apprentice','homecoming') {
     python -B "guild/it/$case.py" --cache .lab --accept-eula --wardrobe
     if ($LASTEXITCODE) {throw $case}
 }
 python -B guild/it/permit.py --cache .lab --accept-eula --wardrobe --block
+python -B guild/it/east_steps.py --cache .lab --accept-eula --wardrobe --block
 python -B guild/it/homecoming.py --cache .lab --accept-eula --wardrobe --by-sea
 python -B guild/it/parcels.py --cache .lab --accept-eula --wardrobe --dawn --news
 foreach ($mode in 'all','rotate','reverse','tower','adventure','hard') {
@@ -40,7 +45,7 @@ foreach ($mode in 'all','rotate','reverse','tower','adventure','hard') {
 }
 ```
 
-从 build_city 的输出取得 `$labName`，关闭后的副本执行 `python -B guild/port/verify_saved.py "$env:QIDENG_TEST_ATLAS" ".lab/$labName/lab/dimensions/minecraft/overworld"`，核对 282 个区块标记、58 间、716 个候选刷怪点和 28 段连接。
+从 build_city 的输出取得 `$labName`，关闭后的副本执行 `python -B guild/port/verify_saved.py "$env:QIDENG_TEST_ATLAS" ".lab/$labName/lab/dimensions/minecraft/overworld" --west`，核对 137 个落脚点、282 个区块标记、58 间、716 个候选刷怪点和 28 段连接。
 
 独立验收请额外记录实际账号权限类别、日期、版本、构建摘要、实验目录编号及失败步骤。带 `--block` 和许可不匹配的用例预期拒建，不能从中移除原有容器。两次完整长篇分别走不同证人与结局，检查换日不改签、远离委托人不扣物、旧按钮不可重放、跨人接续只写一份晨报、公灯与个人履历独立。手柄和可选图绘需另用有授权的 Java 26.3 客户端。基础矩阵使用加速战斗，普通难度的实战节奏请单列。复验不需要访问现役千灯纪。
 

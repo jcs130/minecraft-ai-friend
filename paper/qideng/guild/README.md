@@ -9,9 +9,18 @@
 * `port/catalog.py` 抽取旧服静态 dungeons、trial-waves、adventurer-grades、dynamic-board 表和仓库中的 DungeonRelics 公开规则。发布的 `expeditions.json` 可审计。物资门槛来自旧服八个 shared_stock 模板。地图和规则以 SHA-256 配对。
 * `port/survey.py` 只解码区块方块状态。导出物仅含受限区域、方块名、属性、调色板索引和规则摘要，禁用命令方块、传送门、刷怪笼等。绝不转移箱内物、战利品表、告示正文、书籍、实体、玩家、权限、密码或旧日志。物资从空箱起步。遵照原建筑素材使用范围，地图留在服主私有存储，仓库与公共发布物不含地图归档。
 
+### qd18a 的街门、街阶与塔前工坊
+
+云津广场第一次落脚面向西，顺路看见云津里门楼。左青幡读「灯河晨报」，右红幡打开「冒险者公会」。同样的入口也在空手交换副手时出现的行旅手册里。选「指向公会」，跟青色光点走，转角会写出下一处地标。再点同一目标就收起。到了文书身边说「阿莉娅，那封信呢」。要查那一夜的旧报纸，仍需去西街报亭。北边石阶上到塔前，工坊梁下会显示组队人数或当前楼层。进队与出发都要亲自确认。
+
+* 0.7.4 沿用下方海岸版地图。首次安装该图时，正常执行原有施工许可。铺完地图后会核对两处通道，调好台阶，留下 `east-steps.installed` 与 `districts.installed` 两份记录。
+* 从已安装的 qd18 原图升级，先在空服停机后建立完整备份，再对备份的主世界维度执行 `python -B guild/port/verify_saved.py $privateAtlas $backupOverworld --prior`。确认两处为原布局、安装记录与本世界 UUID 和地图摘要一致，且没有临时许可或路面更新记录。只换 `qideng-guild.jar`。若要采用这两处修整，在同一插件目录把 `districts.installed` 原样复制到**新建**的 `east-steps.once`。不要重发 `install.once`，不要覆盖地图和账本。
+* 未给街阶许可的旧服照常运行，保留旧布局和原出生方式。更新时要求无人在线、两个原区块均有本图标记。东阶 `x=-27..-24 z=-8..-5` 重排 28 格，最高处收口。塔前把普通工作台从 `-49 91 -51` 移到同室的 `-52 91 -52`。两处同时核对完才动手，混合状态、容器或其它不同方块都会拒绝，转入检修。成功后日志有 `WEST steps=4 lanes=4 changed=30`，写入更新记录，收回许可。按原回退说明处理异常。下次离线复核存档用 `--west`，包括台阶、工作台和 137 个落脚点。
+* 门楼利用两盏既有路灯。玩家靠近才会显示，离开后撤下。门楼、塔牌和报亭只用不存盘的 Paper 展示实体，不占方块、没有区块保活。门楼只读当期城议，旗面不会推进剧情。路签光点只发给点选者，离开主世界、下线或到达目标后收起。仅在空地和默认世界出生点均核实后，把本图中心附近**初次入服**的随机位置引到广场。全局重生规则、床位、老角色离线位置和托管权限保持原样。
+
 ### qd18 的地图与选址
 
-0.7.2 与 0.7.3 使用同一份海岸版地图，SHA-256 为 `7f6fa999d4162179b4485569f67089e67e3d66dea9c74b3feea1462968854534`。早期实验地图只供核对旧报告。以现有仓库的 `expeditions.json` 核对规则，绝不要把新老两张图先后写进同一个世界。旧世界在不同日期的备份可能有家具、灯具和铜材氧化程度的区别。
+0.7.2 至 0.7.4 使用同一份海岸版地图，SHA-256 为 `7f6fa999d4162179b4485569f67089e67e3d66dea9c74b3feea1462968854534`。早期实验地图只供核对旧报告。以现有仓库的 `expeditions.json` 核对规则，绝不要把新老两张图先后写进同一个世界。旧世界在不同日期的备份可能有家具、灯具和铜材氧化程度的区别。
 
 黑帆海盗湾三层甲板下接新船壳，虚空回响城露出原海面。失落王朝陵墓整体向西移 24 格，集合点为 `39 64 721`，保留下沉广场和路网，在场外加设潮汐廊、石柱和日轮。地图的水下地形沿用新主世界。先前的西街柜台、公共箱和七灯门廊位置不变。
 
@@ -65,6 +74,9 @@ python -B guild/port/verify_saved.py $privateAtlas "$cache/$labName/lab/dimensio
 ```powershell
 python -B guild/it/continuity.py
 python -B guild/it/policy.py --cache $cache
+python -B guild/it/east_steps.py --cache $cache --accept-eula --wardrobe
+python -B guild/it/east_steps.py --cache $cache --accept-eula --wardrobe --block
+python -B guild/it/west_walk.py --cache $cache --accept-eula --wardrobe
 python -B guild/it/market.py --cache $cache --accept-eula --wardrobe
 python -B guild/it/market.py --cache $cache --accept-eula --wardrobe --art
 python -B guild/it/letters_route.py --cache $cache --accept-eula --wardrobe
@@ -140,12 +152,12 @@ python -B guild/it/pad_guild.py --cache $cache --accept-eula --client-home $clie
 
 ## 行旅手记和派遣样本
 
-下载[离线手记](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd18/qideng-guild-26.3-qd18.html)，保存为 HTML 后可断网查看。封面与剧情用左右键翻页，点击截图看原图。街巷百工可以按姓名、职业、地点和货品查找，再顺着托付关系看下一家。公会委托按种类查询，试炼远征可点地图、地名或塔层。城议推演展示不同店家、天气、证人、选择、城议与出勤记录对两次派遣的影响。
+下载[离线手记](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd18a/qideng-guild-26.3-qd18a.html)，保存为 HTML 后可断网查看。封面与剧情用左右键翻页，点击截图看原图。街巷百工可以按姓名、职业、地点和货品查找，再顺着托付关系看下一家。公会委托按种类查询，试炼远征可点地图、地名或塔层。城议推演展示不同店家、天气、证人、选择、城议与出勤记录对两次派遣的影响。
 
 从 `paper/qideng` 复核。生成手记用 Python 标准库、游戏实拍和已有的样本。另用 JDK 25、已构建的公会插件及依赖缓存可独立重算样本。
 
 ```powershell
-python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd18.html"
+python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd18a.html"
 python -B guild/it/policy.py --cache $cache --routes "$env:TEMP/qd18-routes.tsv"
 Get-FileHash reports/qd18/routes.tsv,"$env:TEMP/qd18-routes.tsv"
 ```
