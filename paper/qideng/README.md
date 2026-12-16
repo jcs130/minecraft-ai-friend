@@ -1,5 +1,7 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
+**qd26**　[更新包](cloud/release/qideng-paper-26.3-qd26.zip) · [实机图和复验](reports/QD26.md)。手柄和鼠标共用图形按钮。进入「我的伙伴 → 行囊与装备」，按底部图标选择操作，实际物品与功能图标分开。
+
 **qd25**　[更新包](cloud/release/qideng-paper-26.3-qd25.zip) · [实机图与复验](reports/QD25.md) · [副本逐处核查](guild/SITE_AUDIT.md)。登录后检查背包。跟着光点在云津里向街坊说「你好」，再到樱渡里选院子。普通近聊默认显示本机转写的附近字幕，右键交谈可私下说话。
 
 **qd24**　[更新包](cloud/release/qideng-paper-26.3-qd24.zip) · [复验](reports/QD24.md) · [公会西墙](guild/COURTYARD.md)。登录后接受图绘资源包，右键街坊就能看到立绘、台词和回复框。未开语音也有私密文字回应。
@@ -28,7 +30,7 @@
 
 **[早期版 qd17](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd17)**　[灯河六章试读与实拍](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd17/qideng-stories-26.3-qd17.html) · [插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [上版记录](reports/QD17.md) · [40 人实测](reports/QD12.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
 
-**[行旅手册与聊天](commons/README.md)**　双手空着按交换副手键，默认 F。点「聊天」后，在左边选头像，右边写信。加好友后，居民和自己的伙伴也会邀你同行。选「快捷回复」可以不打字。点「任务指引」查看地图。手柄玩家把游戏的交换副手动作绑到常用键，用方向键直接选画面下的图签，按确认键进入。
+**[行旅手册与聊天](commons/README.md)**　双手空着按交换副手键，默认 F。点「聊天」后，在左边选头像，右边写信。加好友后，居民和自己的伙伴也会邀你同行。选「快捷回复」可以不打字。点「任务指引」查看地图。手柄玩家把游戏的交换副手动作绑到常用键，用方向键直接选择图形按钮，按确认键进入。
 
 **[灯河六章](society/FOLIO.md)**　想接新故事，在居民簿的故事页选「显示新故事」，再靠近金色叹号，双手空着看向居民按交换副手键。选一条线索，去找青色问号标出的人，再回去讲给委托人听。完成后可重温这条路线。在居民簿启用「图绘与衣装」可看全身场景与人物神态。拒绝下载也能走完相同剧情。
 

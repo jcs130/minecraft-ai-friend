@@ -87,7 +87,7 @@ def exercise(lab,tmp,scene,log):
             marker="QDLAB selected shot-"+name+" "
             labels=[line.split(marker,1)[1] for line in out.splitlines() if marker in line]
             assert len(labels)==1,(name,labels)
-            if ticket:assert "\ue419" in labels[0],(name,"missing three-column ticket")
+            if ticket:assert any(0xe470<=ord(c)<=0xe475 for c in labels[0]),(name,"missing three-column ticket")
             visible="".join(c for c in labels[0] if not 0xe000<=ord(c)<=0xf8ff)
             assert visible==focus,(name,focus,visible)
     scene("joy-connect",2)

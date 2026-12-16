@@ -27,8 +27,8 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 /** Vanilla, one-use dialogs. Possessing a button is never proof of proximity or identity. */
 final class Almanac implements Listener {
     private static final UUID PACK=UUID.fromString("2c311509-64f8-5fe6-9ae8-973a3951898a");
-    private static final String SHA="71a657081e560b7d9e79fbc7d27a856d791d9ac7";
-    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/d139fa79208f1e005ba1df645e8528bb0ebbb4b2/paper/qideng/cloud/release/qideng-folk-26.3.zip";
+    private static final String SHA="ee228984433ebebe36bc6e90ba89ec4a8484d395";
+    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/b46a6744814260e7bd8b47b21632ac10cc984b95/paper/qideng/cloud/release/qideng-folk-26.3.zip";
     private static final List<String> AREAS=List.of("云津里","杉岚宿","白石镇","百工渡");
     private final Set<UUID> requested=new HashSet<>(), offered=new HashSet<>();
     // Optional at the Minecraft prompt. Never re-open a declined pack in this session.

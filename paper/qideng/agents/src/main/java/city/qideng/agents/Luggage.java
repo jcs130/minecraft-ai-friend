@@ -17,65 +17,40 @@ import static city.qideng.agents.Partners.Seat;
 final class Luggage implements Listener {
     private final Partners team;
     private final Map<UUID,Window> windows=new HashMap<>();
-    private enum Use { MOVE, EQUIP, OFFHAND }
+    enum Use {
+        MOVE("取放 · 上面取回，下面交给伙伴。左键一组，右键一个"),
+        EQUIP("穿戴 · 选伙伴行囊里的一件物品，护具穿上，其余放主手"),
+        OFFHAND("副手 · 选伙伴行囊里的一件物品，交给伙伴左手");
+        final String hint;
+        Use(String hint){this.hint=hint;}
+    }
     private static final class Window implements InventoryHolder {
         final Seat seat;
         final Inventory inv;
         final long gen;
         final boolean rich;
         long version;
-        boolean opening,pending;
-        Use mode=Use.MOVE;
-        Window(Seat s,long gen,int portrait) {
+        boolean opening,pending,refresh;
+        Use mode;
+        Window(Seat s,long gen,int portrait,Use mode) {
+            this.mode=mode;
             this.seat=s;this.gen=gen;
             rich=city.qideng.ui.Traveller.loaded(s.owner);
             String caption=s.name()+"的行囊";
-            if(city.qideng.ui.Desk.width(caption)<86)caption+="  ·  36 格与装备";
+            if(!rich)caption="行囊·末排 取放 穿戴 副手 自动";
+            else if(city.qideng.ui.Desk.width(caption)<86)caption+="  ·  36 格与装备";
             inv=Bukkit.createInventory(this,54,city.qideng.ui.Traveller.bag(s.owner,caption,s.profile.role(),
                 s.task.mode.ordinal(),s.notes.stamps(s.profile),portrait));
         }
         @Override public Inventory getInventory(){return inv;}
-        void key(int slot,Material icon,String title,String hint){
-            var item=ItemStack.of(icon);
-            item.editMeta(m->{
-                m.displayName(Component.text(title,NamedTextColor.AQUA));
-                m.lore(Arrays.stream(hint.split("[|]")).map(w->(Component)Component.text(w,NamedTextColor.GRAY)).toList());
-            });
-            inv.setItem(slot,item);
+        void hint(){
+            seat.owner.sendActionBar(Component.text(mode.hint,NamedTextColor.AQUA));
         }
         void draw(){
             var bag=seat.stock.bag;
             version=seat.stock.rev;
+            // No fake stacks. The title artwork sits behind the slots and cannot be picked up.
             for(int i=0;i<SLOTS;i++)inv.setItem(i,empty(bag.slots[i])?null:bag.slots[i].clone());
-            for(int i=0;i<GEAR.length;i++)if(empty(bag.slots[SIZE+i])){
-                Material icon=switch(i){
-                    case 0->Material.LEATHER_HELMET;
-                    case 1->Material.LEATHER_CHESTPLATE;
-                    case 2->Material.LEATHER_LEGGINGS;
-                    case 3->Material.LEATHER_BOOTS;
-                    case 4->Material.BRUSH;
-                    default->Material.SHIELD;
-                };
-                String guide=i==5?"点副手，再选行囊里的一件物品":"点穿戴，再选行囊里的物品";
-                key(SIZE+i,icon,TITLES[i]+" · 空",guide+"|这是位置提示，不是物品");
-                int slot=i;
-                inv.getItem(SIZE+i).editMeta(meta->{
-                    meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES,ItemFlag.HIDE_DYE);
-                    if(rich)meta.setItemModel(new NamespacedKey("qideng","gear"+slot));
-                });
-            }
-            key(42,Material.CLOCK,"工作模式 · "+seat.task.mode.label,"已用 "+bag.used()+" / 36 格|切换跟随、等候、照料、制作与搬运");
-            key(43,Material.OAK_SIGN,"与我说说话","行囊里点物品取回，自己背包里点物品交给我|左键一组，右键一个。点这里与我交谈");
-            key(44,Material.ARMOR_STAND,"行装与名字","更换职业、试穿衣服、选声音|已制作 "+seat.stock.made+" 次  ·  已入库 "+seat.stock.shipped+" 次");
-            key(45,mode==Use.MOVE?Material.LIME_DYE:Material.CHEST,"取放"+(mode==Use.MOVE?"  ◇":""),"点行囊取回，点自己的物品交给伙伴");
-            key(46,mode==Use.EQUIP?Material.LIME_DYE:Material.LEATHER_CHESTPLATE,"穿戴"+(mode==Use.EQUIP?"  ◇":""),"再点一件行囊物品|护具穿在对应部位，其余放主手");
-            key(47,mode==Use.OFFHAND?Material.LIME_DYE:Material.LANTERN,"副手"+(mode==Use.OFFHAND?"  ◇":""),"再点一件物品，交给伙伴左手");
-            key(48,Material.ARMOR_STAND,"自行换装","伙伴挑选行囊中的普通护具补齐空位|不替换已穿戴的装备");
-            key(49,Material.CRAFTING_TABLE,"做点东西","选择一个生活配方，只用伙伴行囊里的普通材料");
-            key(50,Material.BARREL,"仓库协作","在自己的宅地选择一只私有箱子");
-            key(51,Material.WRITABLE_BOOK,"同行手记","一起完成过的事情");
-            key(52,Material.COMPASS,"返回伙伴","打开伙伴手册");
-            key(53,Material.OAK_DOOR,"合上行囊","物品按伙伴身份保存");
         }
     }
     Luggage(Partners team){this.team=team;Bukkit.getPluginManager().registerEvents(this,team.plugin);}
@@ -96,18 +71,25 @@ final class Luggage implements Listener {
         var s=w.seat;
         return windows.get(s.owner.getUniqueId())==w&&canTrade(s)&&team.generation(s.owner,s.body)==w.gen;
     }
-    void open(Seat s){
+    void open(Seat s){open(s,Use.MOVE);}
+    void open(Seat s,Use mode){
         var p=s.owner;
         if(!canTrade(s)){p.sendMessage("请在生存模式靠近自己的伙伴，再打开行囊。");return;}
         if(opened(s)||!p.getItemOnCursor().isEmpty()||p.getOpenInventory().getType()!=InventoryType.CRAFTING){
             p.sendMessage("请先关闭其他容器，放下光标上的物品。");return;
         }
         s.window=null;
-        var w=new Window(s,team.generation(p,s.body),team.models.portrait(s));
+        var w=new Window(s,team.generation(p,s.body),team.models.portrait(s),mode);
         w.draw();
         windows.put(p.getUniqueId(),w);
         w.opening=true;
-        try{p.openInventory(w.inv);}
+        try{
+            p.openInventory(w.inv);
+            if(p.getOpenInventory().getTopInventory()==w.inv){
+                if(!w.rich)p.sendMessage("行囊第五排：头、身、腿、脚、主手、副手、工作、聊天、行装。末排：取放、穿戴、副手、自动换装、制作、仓库、手记、返回、关闭。");
+                w.hint();
+            }
+        }
         finally{
             w.opening=false;
             if(p.getOpenInventory().getTopInventory()!=w.inv)windows.remove(p.getUniqueId(),w);
@@ -120,22 +102,46 @@ final class Luggage implements Listener {
         if(e.getInventory().getHolder() instanceof Window w&&e.getPlayer()==w.seat.owner)
             windows.remove(w.seat.owner.getUniqueId(),w);
     }
-    @EventHandler public void dragged(InventoryDragEvent e){
-        if(e.getView().getTopInventory().getHolder() instanceof Window)e.setCancelled(true);
+    // Vanilla predicts a move before Paper can cancel it. Resend only the still-open
+    // owner's view, once next tick, without clearing or replacing the player's cursor.
+    private void refresh(Window w){
+        if(w.refresh||w.pending)return;
+        w.refresh=true;
+        Bukkit.getScheduler().runTask(team.plugin,()->{
+            w.refresh=false;
+            var p=w.seat.owner;
+            if(w.pending||!p.isOnline()||p.getOpenInventory().getTopInventory()!=w.inv)return;
+            if(!current(w)){p.closeInventory();return;}
+            w.draw();p.updateInventory();
+        });
+    }
+    @EventHandler(priority=EventPriority.HIGHEST) public void dragged(InventoryDragEvent e){
+        if(e.getView().getTopInventory().getHolder() instanceof Window w){
+            e.setCancelled(true);
+            refresh(w);
+        }
     }
     @EventHandler public void moved(InventoryMoveItemEvent e){
         if(e.getSource().getHolder() instanceof Window||e.getDestination().getHolder() instanceof Window)e.setCancelled(true);
     }
-    @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true) public void clicked(InventoryClickEvent e){
+    @EventHandler(priority=EventPriority.HIGHEST) public void clicked(InventoryClickEvent e){
         if(!(e.getView().getTopInventory().getHolder() instanceof Window w))return;
+        boolean denied=e.isCancelled();
         e.setCancelled(true);
         var p=w.seat.owner;
-        if(p!=e.getWhoClicked() || w.pending || !current(w) || !empty(e.getCursor()) ||
-                (e.getClick()!=ClickType.LEFT&&e.getClick()!=ClickType.RIGHT))return;
+        if(denied || p!=e.getWhoClicked() || w.pending || !current(w) || !empty(e.getCursor()) ||
+                (e.getClick()!=ClickType.LEFT&&e.getClick()!=ClickType.RIGHT)){refresh(w);return;}
         boolean ours=e.getClickedInventory()==w.inv;
         int slot=e.getSlot();
-        if(slot<0||ours&&slot>=54||!ours&&(slot>=36||e.getClickedInventory()!=p.getInventory()))return;
-        var before=e.getCurrentItem()==null?null:e.getCurrentItem().clone();
+        if(slot<0||ours&&slot>=54||!ours&&(slot>=36||e.getClickedInventory()!=p.getInventory())){refresh(w);return;}
+        boolean key=ours && slot>=SLOTS;
+        var item=e.getCurrentItem();
+        if(key!=empty(item)){refresh(w);return;}
+        if(!ours && w.mode!=Use.MOVE){
+            p.sendActionBar(Component.text("请先选末排左边的「取放」，再把自己的物品交给伙伴。",NamedTextColor.AQUA));
+            refresh(w);return;
+        }
+        var before=key?null:item.clone();
         boolean one=e.getClick()==ClickType.RIGHT;
         w.pending=true;
         Bukkit.getScheduler().runTask(team.plugin,()->{
@@ -144,7 +150,7 @@ final class Luggage implements Listener {
             if(!current(w)){p.closeInventory();return;}
             try{
                 var seen=ours?w.inv.getItem(slot):p.getInventory().getItem(slot);
-                if(w.version==w.seat.stock.rev && empty(p.getItemOnCursor()) && Objects.equals(before,seen)){
+                if(w.version==w.seat.stock.rev && empty(p.getItemOnCursor()) && (key?empty(seen):before.equals(seen))){
                     if(ours)choose(w,slot,one);
                     else give(w.seat,slot,one);
                 }
@@ -158,7 +164,7 @@ final class Luggage implements Listener {
         var s=w.seat;
         var p=s.owner;
         if(i>=SLOTS){
-            if(i>=45&&i<=47){w.mode=Use.values()[i-45];return;}
+            if(i>=45&&i<=47){w.mode=Use.values()[i-45];w.hint();return;}
             if(i==48){autoDress(s);return;}
             p.closeInventory();
             String tab=switch(i){case 42->"work";case 43->"chats";case 44->"role";case 49->"make";case 50->"bins";case 51->"diary";case 52->"travel";default->"";};

@@ -35,7 +35,8 @@ final class PartnerCard {
         if(action.matches("set.*|clear.*|yes|study|wear-.*"))return 15;
         if(action.matches("tone-.*|temper|origin|wish|name"))return 8;
         return switch(action){
-            case "bag"->0;
+            case "bag","offhand"->0;
+            case "equip","autoDress"->7;
             case "follow","on"->1;
             case "wait"->2;
             case "work"->3;
@@ -77,7 +78,7 @@ final class PartnerCard {
             s.panels++;
             rich=Traveller.loaded(s.owner);
             key=s.window=UUID.randomUUID();user=s.owner.getUniqueId();
-            actor=s.profile.actor();generation=team.generation(s.owner,s.body);revision=s.revision;
+            actor=s.profile==null?null:s.profile.actor();generation=team.generation(s.owner,s.body);revision=s.revision;
             stock=team.stocked(s)?s.stock.rev:-1;
         }
         void row(String value,TextColor color){lines.add(line(value,color));}
@@ -94,10 +95,10 @@ final class PartnerCard {
                     var s=team.onboardSeat(p);
                     if(s==null||!key.equals(s.window))return;
                     s.window=null;
-                    if(s.profile==null||!s.profile.actor().equals(actor)||generation!=team.generation(p,s.body)||revision!=s.revision){
+                    if(!Objects.equals(actor,s.profile==null?null:s.profile.actor())||generation!=team.generation(p,s.body)||revision!=s.revision){
                         p.sendMessage("伙伴的情况有变化，重新打开手册看看吧。");return;
                     }
-                    if((choice.startsWith("craft-")||choice.startsWith("order-")||choice.startsWith("job-"))&&(!team.stocked(s)||s.stock.rev!=stock)){
+                    if((choice.equals("autoDress")||choice.startsWith("craft-")||choice.startsWith("order-")||choice.startsWith("job-"))&&(!team.stocked(s)||s.stock.rev!=stock)){
                         p.sendMessage("行囊已经变了，重新确认一次吧。");return;
                     }
                     try{choose(s,choice,typed);}
@@ -185,6 +186,10 @@ final class PartnerCard {
             case "revokeBin" -> {team.bins.revoke(s);CompanionDuty.message(s,"已经撤销本次箱子授权。");return;}
             case "order-ship" -> {team.bins.order(s,true,null);return;}
             case "bag" -> {team.luggage.open(s);return;}
+            case "equip" -> {team.luggage.open(s,Luggage.Use.EQUIP);return;}
+            case "offhand" -> {team.luggage.open(s,Luggage.Use.OFFHAND);return;}
+            case "autoDress" -> {team.luggage.autoDress(s);return;}
+            case "invite" -> {team.active(s,true);show(s,"travel");return;}
             case "mail" -> {p.performCommand("qidengcommons:menu connect buddy");return;}
             case "voice" -> {p.performCommand("qdvoice panel");return;}
             case "guide" -> {p.performCommand("qidengcommons:house guide");return;}
@@ -249,7 +254,16 @@ final class PartnerCard {
     void show(Seat s,String tab) throws SQLException {
         var p=s.owner;
         var q=s.profile;
-        if(q==null)return;
+        if(q==null){
+            if(!tab.equals("travel"))return;
+            var invite=new Sheet(s);
+            invite.row("邀请一位伙伴与你同行。",JADE);
+            invite.row("伙伴有自己的行囊和装备。你离线时，伙伴也会休息。",CREAM);
+            invite.add("邀请一位伙伴","invite",JADE);
+            invite.add("稍后再说","close",MIST);
+            invite.display(p,"一路同行",0,Material.LANTERN,false);
+            return;
+        }
         var page=new Sheet(s);
         var job=q.persona();
         var notes=s.notes;
@@ -662,6 +676,9 @@ final class PartnerCard {
                     page.add("伙伴工坊","make",AMBER);
                     page.add("家用箱子","bins");
                     page.add("行囊与装备","bag");
+                    page.add("选择穿戴物品","equip");
+                    page.add("选择副手物品","offhand");
+                    page.add("自行换装","autoDress",JADE);
                 }
                 page.add("研习与照护","growth");
                 page.add("返回伙伴","travel",MIST);

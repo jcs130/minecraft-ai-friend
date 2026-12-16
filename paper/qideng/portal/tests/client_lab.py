@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -13,6 +14,52 @@ sys.path[:0] = [str(ROOT / "society/it"), str(ROOT / "portal/client")]
 import pack
 import pad
 from pad import g, t
+
+
+def satchel(scene, log):
+    """Fresh companion, no equipment. Verify empty UI slots on the actual client."""
+    scene("joy-right", .85)
+    scene("shot-bagfocus", 1.3)
+    assert any("selected shot-bagfocus " in line and "行囊与装备" in line for line in log().splitlines())
+    scene("joy-a", 1.6)
+
+    def sample(task="satchel-read"):
+        scene(task, .12)
+        line = next(line for line in reversed(log().splitlines()) if "QDLAB satchel " in line)
+        result = re.search(r"QDLAB satchel (\S+) hover=(-?\d+) items=(\d+) cursorEmpty=(\w+) window=(\d+) state=(\d+)", line)
+        assert result and result[1] == task and result.group(3, 4) == ("0", "true"), line
+        return int(result[2])
+
+    def shot(tag):
+        scene("shot-bag"+tag, 1.2)
+        assert "QDLAB recorded shot-bag"+tag in log(), tag
+
+    shot("before")
+    for slot, name in ((46, "equip"), (36, "head")):
+        current = sample()
+        seen = set()
+        for _ in range(16):
+            if current == slot or current in seen:
+                break
+            seen.add(current)
+            if current < 0:
+                direction = "down"
+            elif current // 9 != slot // 9:
+                direction = "down" if current < slot else "up"
+            else:
+                direction = "right" if current < slot else "left"
+            scene("joy-"+direction, .38)
+            current = sample()
+        if current == slot:
+            scene("joy-a", .8)
+            method = "Controlify D-pad + A"
+        else:
+            sample("satchel-inject-"+name)
+            method = "client game-mode injection (no controller hover)"
+        shot(name)
+        sample()
+        print("PASS satchel", slot, method, "36..53 and cursor empty", flush=True)
+    scene("close")
 
 
 def run(args):
@@ -81,6 +128,9 @@ def run(args):
         scene("shot-chat", 1.3)
         assert "QDLAB screen shot-chat 木槿 · 码头药师" in log()
         scene("exit")
+        if args.satchel:
+            t._move(lab, "8.5 71 11.85 180 8")
+            t.yard.send(lab,"tp @e[tag=qd_private_companion,limit=1] 8.5 71 9.4 0 0","Teleported")
         scene("pet-open", 1.6)
         scene("joy-down", .9)
         scene("joy-down", .9)
@@ -90,7 +140,10 @@ def run(args):
         assert "Qideng Lab Gamepad" in text
         assert "QDLAB screen shot-pack 我的伙伴" in text
         assert any("selected shot-pack " in line and "工作模式" in line for line in text.splitlines())
-        scene("exit")
+        if args.satchel:
+            satchel(scene, log)
+        else:
+            scene("exit")
         scene("leave", 2)
         print("PASS Fabric 26.3, five loaded mods, resource pack, native partner UI and D-pad", flush=True)
 
@@ -110,4 +163,5 @@ if __name__ == "__main__":
     for opt in ("--client-home", "--cache", "--mods"):
         p.add_argument(opt, type=Path, required=True)
     p.add_argument("--accept-eula", action="store_true", required=True)
+    p.add_argument("--satchel", action="store_true", help="Check a new companion's inventory using Controlify")
     run(p.parse_args())

@@ -1,4 +1,4 @@
-# 千灯纪 · 栖灯云城 Paper 26.3 · qd25 开发预发布
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd26 开发预发布
 
 双手空着，按交换副手键（默认 F）打开手册。在「任务指引」里选「灯河故事」听一段往事，跟随青色问号寻找证人。点「聊天」后选头像或联系人，居民和伙伴可加好友、来信、邀请同行。「更多」中可暂停邀请。普通文字版也可走完整个流程。
 
@@ -22,13 +22,17 @@
 
 回家用 `/回家`（`/house go`），回云津里用 `/回城`（`/spawn`）。也能点家园面板或门廊吊牌。原地等三秒，点取消、走开或输入 `/家园 取消` 可中止。单独聊天说「回家」不传送。旧命名地点用 `/home 名称`，与宅地独立。无需新增客户端模组。附有[十二张实机图的离线导览](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd24/qideng-homes-26.3-qd21.html)，下载后本地查看。
 
+## 同一套按钮
+
+手册、任务指引、居民小传、技能和任务页都可直接选中图形按钮。打开「我的伙伴 → 行囊与装备」，最后一排选穿戴，再从上方行囊选一件实物。功能图标印在底图上，不会进入背包。无资源包时，也可从「工作模式」直接选择穿戴、副手和自动换装。
+
 ## 初到云津里
 
 登录验证后，背包会收到皮革上衣、石镐、烤马铃薯和灯笼。跟着光点向街坊问好。人多时看向对方或叫名字，接着从手册选家园。远征找集合台上方的报名标识。黑旗林营有两室，西边的双箱是公用物资，战利品单独结算。在试炼塔，绿钮看进度或继续前行，红钮离队需确认。
 
-## 本地登录服升级 · qd25
+## 本地登录服升级 · qd26
 
-从 qd24 成组替换 agents、commons、guild、skyvoice、society、voice 和 wardrobe 七个插件。从 qd22 升级时也需要替换这七个插件。可在关服时将核准的原展照 rain.exhibit 放到 QidengGuild 目录，详见 guild/COURTYARD.md。请勿安装私人典藏档案。qd21 与 qd21a 升级到本版时，需要成组替换九个插件。登录摘要沿用 qd21a。仅更新已核验的独立 Paper 26.3 #277 实例，使用 JDK 25。不要对 Youer 服执行这些步骤。
+从 qd25 成组更新 agents、cloud、commons、guild、society、wardrobe 六个插件。资源包随登录加载。公会镜头兼容原图。由 qd22 或 qd24 直接升级还要一起更换 skyvoice 和 voice。可在关服时将核准的原展照 rain.exhibit 放到 QidengGuild 目录，详见 guild/COURTYARD.md。请勿安装私人典藏档案。qd21 与 qd21a 升级到本版时，需要成组替换九个插件。登录摘要沿用 qd21a。仅更新已核验的独立 Paper 26.3 #277 实例，使用 JDK 25。不要对 Youer 服执行这些步骤。
 
 先核对 GitHub 发布的包外 SHA256SUMS，将 ZIP 解压到空目录，**不要直接解压到服务器**。在解压目录用 Python 3.11 或更新版本运行以下检查。第一条检查发布内容。第二条在更新后、启动前，对照实际实例。示例参数为包含 `qideng.instance` 的根目录。
 
@@ -41,7 +45,7 @@ python -I -B -S check_update.py --instance D:\ExampleCity
 
 ### 从 qd21、qd21a 或 qd20a 升级
 
-1. 确认无人，正常关服并冷备整个实例，保留世界、插件、配置、许可和数据库。用包内及包外的 SHA256SUMS 核验。qd21 或 qd21a 成组换下 `server/plugins` 下的 `qideng-agents.jar`、`qideng-cloud.jar`、`qideng-commons.jar`、`qideng-guild.jar`、`qideng-residents.jar`、`qideng-skyvoice.jar`、`qideng-society.jar`、`qideng-voice.jar` 和 `qideng-wardrobe.jar`。公会 0.9.5 的相机同时认可 qd20 至 qd21a 及本版两种图绘文件。原有的 `lens.paths` 和已核对的本地镜头资源可继续使用。从 qd20a 升级还要一起换 Access 和 Frontier，并将包根的 `access.sha256` 放到 `server/access.sha256`。摘要必须与包内登录插件相符。无需重签公会建造许可。
+1. 确认无人，正常关服并冷备整个实例，保留世界、插件、配置、许可和数据库。用包内及包外的 SHA256SUMS 核验。qd21 或 qd21a 成组换下 `server/plugins` 下的 `qideng-agents.jar`、`qideng-cloud.jar`、`qideng-commons.jar`、`qideng-guild.jar`、`qideng-residents.jar`、`qideng-skyvoice.jar`、`qideng-society.jar`、`qideng-voice.jar` 和 `qideng-wardrobe.jar`。公会相机认可 qd20、qd22 和本版的三种图绘文件。原有的 `lens.paths` 和已核对的本地镜头资源可继续使用。从 qd20a 升级还要一起换 Access 和 Frontier，并将包根的 `access.sha256` 放到 `server/access.sha256`。摘要必须与包内登录插件相符。无需重签公会建造许可。
 2. 查看 `plugins/QidengAgents/config.yml`。默认 `partners: true`，`welcome-partner: true` 仅首次赠送，`hosted: {}` 没有托管账号。自备的特别行装、角色表及本机语音素材在发布包之外，见[服主导入说明](../../wardrobe/COMPANIONS.md)。无这些文件仍可使用普通搭配，音色服务需要另设。运行上述第二条检查，并在实例根目录使用 PowerShell 7 执行 `. .\ops\Instance.ps1` 和 `Assert-QidengSettings`。两项都通过再用原监督器开服。确认伙伴配方、家园、公会、浮岛、语音与访问状态。玩家若仍用旧图绘，可从居民簿重新申请。官网包不变。托管适配器 0.1.6 同步新版说明，0.1.5 的玩家动作保持兼容。
 3. 后续备份必须完整包含 `<level-name>/dimensions/qideng/homestead`（含 `qideng-home.v1`）、`plugins/QidengCommons/homesteads.sqlite` 及日志文件、伙伴行囊和角色库、主世界和玩家数据。缺失或不匹配时停用登记。停止实例，核对并恢复同一时间点的备份，不能只删一边、重建世界或只降级一个插件。已有玩家入住后，回滚前先评估新进度的保留。
 
@@ -80,7 +84,7 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯插件更新包](qideng-paper-26.3-qd25.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
+- [栖灯插件更新包](qideng-paper-26.3-qd26.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
 - [灯河百相画册与衣装包](qideng-folk-26.3.zip) 约 14.85 MiB，含 36 套地面皮肤（34 位居民和 2 位公会当值人员）、40 张人物画、灯河 24 幅剧情全景、西街 7 幅章节画、24 幅神态、伙伴肖像和独立工具界面。在居民簿点击「启用图绘与衣装」即可。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
 - [浮岛可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含三个菜单图标和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
 - [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民、3 套个人衣装与 6 套普通伙伴行装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。
@@ -104,7 +108,7 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 
 ## 玩法
 
-原版 Java 26.3 接受图绘资源包即可看完整剧情和聊天。手柄可选 [Controlify 4.1.0](https://modrinth.com/project/DOUdJVEm/version/akeyAzcM) 搭配 Fabric API 和 [YACL 3.9.12](https://modrinth.com/project/1eAoo2KR/version/GAdyZJj9)。将「交换副手」绑定到方便的按钮。打开行旅手册或居民簿后，直接用方向键移动到插图下的图签，按确认键进入，按返回键收起。剧情选项、联系人和快捷回复也能直接用方向键选择。
+原版 Java 26.3 接受图绘资源包即可看完整剧情和聊天。手柄可选 [Controlify 4.1.0](https://modrinth.com/project/DOUdJVEm/version/akeyAzcM) 搭配 Fabric API 和 [YACL 3.9.12](https://modrinth.com/project/1eAoo2KR/version/GAdyZJj9)。将「交换副手」绑定到方便的按钮。打开行旅手册或居民簿后，用方向键选中和鼠标相同的图形按钮，按确认键进入，按返回键收起。剧情选项、联系人和快捷回复也能直接用方向键选择。
 
 输入 `/ysm` 查看[栖灯行装](../../wardrobe/README.md)。使用匹配的 [ModernYSM Fabric 26.3](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 并登录后，默认同步本服目录，可用 `/ysm on` 恢复。`/ysm wear jade` 换竹雨，`/ysm residents off` 只关居民立体外观，`/ysm off` 关闭并收起行装。普通客户端可自选供朋友观看，自己仍看普通外观。在本机 Windows 隐藏窗口测试中，有无该模组两组都能用 OpenGL 进服。两组用 Vulkan 时都出现过进服前退出，原因待查。如遇到同样情况，可先选 OpenGL。
 

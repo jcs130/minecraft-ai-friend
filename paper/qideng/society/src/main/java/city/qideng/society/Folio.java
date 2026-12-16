@@ -30,7 +30,7 @@ final class Folio {
             words=words.substring(n);
         }
         lines[15]=right(Component.text("写给"+x.name()+"   ·   仅彼此可见",MIST));
-        return panel(portrait,List.of(),lines);
+        return panel(portrait,lines);
     }
     static void show(Player p,Person x,boolean near,String where,List<Tab> keys,Lessons.Lesson lesson,boolean skill) {
         // Center every line in a 300 pixel canvas. All art fits the stock 320 px minimum GUI.
@@ -39,10 +39,10 @@ final class Folio {
         Arrays.fill(lines,Component.empty());
         if(lesson==null) {
             biography(lines,x,near,where);
-            Painted.show(p,"灯河百相  ·  居民簿",portrait,keys,lines);
+            Painted.show(p,"灯河百相  ·  居民簿",panel(portrait,lines),keys,3,false);
             return;
         }
-        Desk d=new Desk(skill?5:x.island()?3:2);
+        Desk d=skill?new Desk(5):new Desk(x.island()?3:2,17);
         if(skill) {
             d.center(1,156,lesson.title(),AMBER).center(3,156,lesson.subtitle(),JADE);
             for(int i=0;i<4;i++) d.text(6+2*i,43,lesson.lines().get(i),CREAM);
@@ -52,11 +52,7 @@ final class Folio {
             for(int i=0;i<4;i++) d.text(10+i,36,lesson.lines().get(i),Desk.INK);
             d.center(14,156,lesson.guidance(),Desk.SEA);
         }
-        for(int i=0;i<keys.size();i++) {
-            var t=keys.get(i);
-            d.chip(16+i/3*2,12+98*(i%3),true,t.text(),Desk.INK,t.click(),t.tip());
-        }
-        Painted.show(p,"灯河百相  ·  "+x.name(),d.body(),keys,3);
+        Painted.show(p,"灯河百相  ·  "+x.name(),d.body(),keys,3,!skill);
     }
 
     private static void biography(Component[] lines,Person x,boolean near,String where) {
@@ -78,6 +74,7 @@ final class Folio {
             story=story.substring(cut);
         }
         for(int n=0;n<parts.size();n++) lines[6+(4-parts.size())/2+n]=right(Component.text(parts.get(n),CREAM));
+        lines[15]=right(Component.text(near?"在身边，可以直接开口":"见面后可以当面聊聊",JADE));
         String caption=near?x.wish():where;
         if(caption.length()>16) caption=caption.substring(0,15)+"…";
         lines[11]=right(Component.text(near?"心愿  ":"寻访  ",AMBER).append(Component.text(caption,MIST)));

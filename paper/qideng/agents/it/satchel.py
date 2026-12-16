@@ -1,6 +1,7 @@
 """Physical items, packet clicks and cold restarts. Only a disposable Paper server on loopback."""
 from companion_garden import *
 from homestead import close
+from checks import _empty, _watch
 import struct
 
 def stored(lab,actor):
@@ -31,6 +32,30 @@ def click(v,n,button=0,kind=0):
 def supply(lab,p,slot,kind,n):
     yard.send(lab,f"item replace entity {p.name} hotbar.{slot} with minecraft:{kind} {n}","Replaced|Set|Successfully|has been set")
 
+def empty_controls(lab,p,v,actor):
+    """After verifying all returns, empty this synthetic account for an exact protocol comparison."""
+    before=stored(lab,actor)
+    _empty(lab)
+    def check(packet):
+        _,contents=packet(0x12,v.window.menu)
+        t._readint(contents)  # state ID
+        assert t._readint(contents)==90
+        # 54 top slots, 36 personal slots, one carried stack. Each empty stack is one zero byte.
+        assert contents.read()==bytes(91),"unexpected item in empty bag, equipment, controls, player or cursor"
+    with _watch(lab,p) as packet:
+        bag(v)
+        _,screen=packet(0x3c,v.window.menu)
+        assert "行囊·末排 取放 穿戴 副手 自动".encode() in screen.read()
+        check(packet)
+    for slot in (45,46,47,48,36,41,0):
+        # Start a fresh observer per confirmation, never reuse a queued opening snapshot.
+        with _watch(lab,p) as packet:
+            click(v,slot)
+            check(packet)
+    close(v)
+    assert stored(lab,actor)==before
+    print("PASS native inventory, every control slot and cursor empty after confirmations, no transfer",flush=True)
+
 def use_bag(lab,p,v,actor):
     # The owner's two starter lanterns stay in storage. Transfer just the extra hotbar item.
     assert_items(lab,p,"lantern",2)
@@ -40,6 +65,12 @@ def use_bag(lab,p,v,actor):
     supply(lab,p,3,"red_shulker_box",1)
     bag(v)
     rev=stored(lab,actor)
+    click(v,46)
+    click(v,81)
+    click(v,47)
+    click(v,81)
+    assert_items(lab,p,"oak_log",2)
+    click(v,45)
     click(v,81,0,2)
     click(v,81,0,1)
     click(v,84)
@@ -63,6 +94,8 @@ def use_bag(lab,p,v,actor):
     assert "装备 2 / 6" in str(d) and "行囊 1 / 36" in str(d)
     a=ask(v,"伙伴","我的伙伴")
     work=pick(v,a,"工作模式","工作模式")
+    for label in ("行囊与装备","选择穿戴物品","选择副手物品","自行换装"):
+        assert any(label in str(button["label"]) for button in work["actions"]),label
     m=pick(v,work,"伙伴工坊","伙伴工坊")
     r=pick(v,m,"看伙伴建议","合成清单")
     assert "做一份" in str(r)
@@ -109,6 +142,7 @@ def run(lab,udp):
             assert stored(lab,a[0])[:2]==(11,"RECEIVE")
             assert stored(lab,b[0])[0]==0
             print("PASS restart retained separate grants, pause, inventory and equipment, returned items exactly once",flush=True)
+            empty_controls(lab,p,v,a[0])
             depart(lab,q,1);depart(lab,p,0)
         t.clean(lab)
     finally:yard.base.assert_clean(lab)

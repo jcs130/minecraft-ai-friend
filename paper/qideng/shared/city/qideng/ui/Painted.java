@@ -10,7 +10,6 @@ import java.util.*;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
-import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.ShadowColor;
 import net.kyori.adventure.text.format.TextColor;
 import org.bukkit.entity.Player;
@@ -30,59 +29,48 @@ public final class Painted {
     }
     private static Component space(int px) { return art(0xe200+306+px); }
     public static Component right(Component text) { return Component.empty().append(space(102)).append(text); }
-    private static Component tab(Tab t) {
-        return art(0xe150+t.icon()).clickEvent(t.click()).hoverEvent(HoverEvent.showText(Component.text(t.tip(),CREAM)));
-    }
-    private static Component tabs(Tab a,Tab b,Tab c,int back) {
-        return space(115-back).append(tab(a)).append(space(3)).append(tab(b)).append(space(3))
-            .append(tab(c)).append(space(11));
-    }
-    private static Component labels(Tab... row) {
-        Component line=Component.empty().append(space(115));
-        for(Tab t:row) {
-            int w=t.text().length()*9, offset=(68-w)/2;
-            line=line.append(space(offset)).append(Component.text(t.text(),t.icon()==0 || t.icon()==6?DARK:CREAM)
-                .shadowColor(ShadowColor.none()).clickEvent(t.click()).hoverEvent(HoverEvent.showText(Component.text(t.tip(),CREAM))))
-                .append(space(59-w-offset));
-        }
-        return line.append(space(12));
-    }
-    /** Empty keys leave the bottom two lines available above a native form or player list. */
-    public static DialogBody panel(int portrait,List<Tab> keys,Component[] lines) {
+    /** Only the portrait and the copy live in the body. Each choice is a real widget once. */
+    public static DialogBody panel(int portrait,Component[] lines) {
         if(portrait<0 || portrait>=40 || lines.length!=18) throw new IllegalArgumentException();
-        var background=art(0xe100).append(space(-1)).append(art(0xe101)).append(space(-291)).append(art(0xe120+portrait));
-        if(keys.isEmpty()) lines[0]=background.append(space(197));
-        else {
-            // Bitmap ascent is fixed per icon in folio.py. A second-row glyph never belongs on line zero.
-            if(keys.size()!=6) throw new IllegalArgumentException();
-            for(int i=0;i<6;i++) {
-                int icon=keys.get(i).icon();
-                if(icon<0 || icon>8 || (i>=3)!=(icon>=3 && icon<=5)) throw new IllegalArgumentException("tab row");
-            }
-            lines[0]=background.append(tabs(keys.get(0),keys.get(1),keys.get(2),103));
-            lines[1]=tabs(keys.get(3),keys.get(4),keys.get(5),0);
-            lines[13]=labels(keys.get(0),keys.get(1),keys.get(2));
-            lines[15]=labels(keys.get(3),keys.get(4),keys.get(5));
-        }
-        // Reserve the full extent, including the cursor's furthest point before it backtracks.
+        lines[0]=art(0xe100).append(space(-1)).append(art(0xe101)).append(space(-291))
+            .append(art(0xe120+portrait)).append(space(197));
         lines[17]=space(306);
-        var content=Component.join(net.kyori.adventure.text.JoinConfiguration.newlines(),lines);
-        return DialogBody.plainMessage(content,320);
+        return DialogBody.plainMessage(Component.join(net.kyori.adventure.text.JoinConfiguration.newlines(),lines),320);
     }
-    public static void show(Player p,String title,int portrait,List<Tab> keys,Component[] lines) {
-        show(p,title,panel(portrait,keys,lines),keys,3);
+
+    private static int emblem(Tab t) {
+        return switch(t.text()) {
+            case "任务指引","任务","委托" -> 10;
+            case "好友簿","通信","名录" -> 7;
+            case "悄悄说","聊天" -> 4;
+            case "背包" -> 0;
+            case "家园","城务","去哪里" -> 12;
+            case "我的伙伴" -> 17;
+            case "我的衣橱" -> 8;
+            case "世界任务" -> 6;
+            case "留影手账" -> 19;
+            case "语音" -> 16;
+            case "技能" -> 11;
+            case "更多" -> 1;
+            default -> 9;
+        };
     }
-    /** Text spans support pointing only. Give the same actions native focus in the first dialog. */
-    public static void show(Player p,String title,DialogBody art,List<Tab> keys,int columns) {
-        show(p,title,art,keys,columns,0);
-    }
-    public static void show(Player p,String title,DialogBody art,List<Tab> keys,int columns,int shortcuts) {
+
+    public static void show(Player p,String title,DialogBody art,List<Tab> keys,int columns,boolean parchment) {
         var buttons=new ArrayList<ActionButton>(keys.size());
         for(Tab t:keys) {
-            var ink=buttons.size()>=keys.size()-shortcuts?Desk.SEA:t.icon()==0 || t.icon()==6?Desk.RUST:Desk.INK;
-            var label=Desk.ticket(columns==3,t.text(),ink);
-            var tip=t.text().equals(t.tip())?null:Component.text(t.tip(),CREAM);
-            buttons.add(ActionButton.create(label,tip,columns==3?98:148,DialogAction.staticAction(t.click())));
+            int symbol=emblem(t);
+            int theme=switch(symbol) {
+                case 10,0,19 -> 2;
+                case 4,6 -> 5;
+                case 8,9,17 -> 3;
+                case 1 -> 0;
+                default -> 1;
+            };
+            var label=parchment?Desk.ticket(columns==3,t.text(),t.text().startsWith("◆")?Desk.RUST:Desk.INK)
+                :Desk.compact(t.text(),theme,symbol);
+            // Controller focus keeps a tooltip open over the row below. Keep the grid unobstructed.
+            buttons.add(ActionButton.create(label,null,columns==3?101:148,DialogAction.staticAction(t.click())));
         }
         var base=DialogBase.builder(Component.text(title,AMBER))
             .pause(false).canCloseWithEscape(true).body(List.of(art)).build();

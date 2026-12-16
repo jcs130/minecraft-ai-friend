@@ -19,6 +19,28 @@ public final class LabClient implements ClientModInitializer {
     long start=System.nanoTime();
     String prev="";
     private static void info(String s){System.out.println("QDLAB "+s);}
+    // Invoked only by the optional satchel fixture. Never simulate a press by
+    // changing a slot locally. Report the actual container and carried stack.
+    private static void satchel(Minecraft c,String task) {
+        if(!(c.gui.screen() instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?> ui)
+                || c.player.containerMenu.slots.size()!=90 || !ui.getTitle().getString().contains("行囊"))
+            throw new IllegalStateException("expected companion satchel");
+        var menu=c.player.containerMenu;
+        int hovered=-1;
+        try {
+            var field=net.minecraft.client.gui.screens.inventory.AbstractContainerScreen.class.getDeclaredField("hoveredSlot");
+            if(field.trySetAccessible() && field.get(ui) instanceof net.minecraft.world.inventory.Slot slot)
+                hovered=slot.index;
+        } catch(ReflectiveOperationException unavailable) { /* The fixture can report a game-mode fallback. */ }
+        if(!task.equals("satchel-read")) {
+            int slot=task.equals("satchel-inject-equip")?46:36;
+            c.gameMode.handleContainerInput(menu.containerId,slot,0,net.minecraft.world.inventory.ContainerInput.PICKUP,c.player);
+        }
+        int items=0;
+        for(int i=36;i<=53;i++) if(!menu.getSlot(i).getItem().isEmpty()) items++;
+        info("satchel "+task+" hover="+hovered+" items="+items+" cursorEmpty="+menu.getCarried().isEmpty()
+                +" window="+menu.containerId+" state="+menu.getStateId());
+    }
     private static net.minecraft.client.gui.components.AbstractWidget locate(
             net.minecraft.client.gui.components.events.GuiEventListener item,String caption) {
         if(item instanceof net.minecraft.client.gui.components.AbstractButton w
@@ -232,6 +254,7 @@ public final class LabClient implements ClientModInitializer {
                 case "bio" -> c.getConnection().sendCommand("folk r01");
                 case "handbook","return-book","letter-book" -> c.getConnection().sendCommand("menu");
                 case "joy-connect" -> pad.connect();
+                case "satchel-read","satchel-inject-equip","satchel-inject-head" -> satchel(c,task);
                 case "joy-disconnect" -> pad.close();
                 case "ink" -> input(screen).setValue("今晚在渡口碰面吧。");
                 case "post-ink" -> focus(screen,"发送");
@@ -266,16 +289,8 @@ public final class LabClient implements ClientModInitializer {
                 case "pet-chat" -> c.getConnection().sendCommand("menu inbox");
                 case "friends" -> c.getConnection().sendCommand("menu friends");
                 case "write-mujin" -> c.getConnection().sendCommand("menu connect r01");
-                case "turn-quest","turn-journal","turn-more","mountain-town","task-map","task-track","go-friends","go-chat","go-guide","resident-tab","avatar-mujin","avatar-wenchao","hero" -> {
+                case "resident-tab","avatar-mujin","avatar-wenchao","hero" -> {
                     int[] point=switch(task) {
-                        case "go-friends" -> new int[]{156,93};
-                        case "go-chat" -> new int[]{250,93};
-                        case "go-guide" -> new int[]{52,93};
-                        case "turn-quest","turn-journal" -> new int[]{255,145};
-                        case "turn-more" -> new int[]{255,163};
-                        case "mountain-town" -> new int[]{50,42};
-                        case "task-map" -> new int[]{222,117};
-                        case "task-track" -> new int[]{55,135};
                         case "resident-tab" -> new int[]{55,11};
                         case "avatar-mujin" -> new int[]{17,36};
                         case "avatar-wenchao" -> new int[]{17,63};
@@ -289,8 +304,25 @@ public final class LabClient implements ClientModInitializer {
                     screen.mouseReleased(event);
                     info("desk click "+task);
                 }
-                case "choose-route","choose-friend","write-letter" -> {
-                    String text=switch(task) { case "choose-route"->"杉岚宿驿站"; case "choose-friend"->"QdOther"; default->"私聊"; };
+                case "choose-route","choose-friend","write-letter","turn-quest","turn-journal","turn-more",
+                     "mountain-town","task-map","task-track","go-friends","go-chat","go-guide",
+                     "folio-chat","folio-skill","folio-quest","folio-list","folio-more","folio-voice" -> {
+                    String text=switch(task) {
+                        case "go-friends"->"好友簿";
+                        case "go-chat"->"聊天";
+                        case "go-guide"->"任务指引";
+                        case "folio-chat"->"悄悄说";
+                        case "folio-skill"->"技能";
+                        case "folio-list"->"名录";
+                        case "folio-voice"->"语音";
+                        case "turn-quest","folio-quest"->"任务";
+                        case "turn-journal"->"手记";
+                        case "turn-more","folio-more"->"更多";
+                        case "task-track"->"开始追踪";
+                        case "mountain-town","task-map","choose-route"->"杉岚宿驿站";
+                        case "choose-friend"->"QdOther";
+                        default->"私聊";
+                    };
                     var w=locate(screen,text);
                     if(w==null) throw new IllegalStateException("missing control "+task);
                     var event=new net.minecraft.client.input.MouseButtonEvent(w.getX()+w.getWidth()/2,
@@ -300,17 +332,6 @@ public final class LabClient implements ClientModInitializer {
                 }
                 case "skybook" -> c.getConnection().sendCommand("folk 林汐");
                 case "miabook" -> c.getConnection().sendCommand("folk 米娅");
-                case "folio-chat","folio-skill","folio-quest","folio-list","folio-more","folio-voice" -> {
-                    int col=switch(task){case "folio-chat","folio-voice"->0;case "folio-list","folio-skill"->1;default->2;};
-                    int row=task.matches("folio-(chat|skill|quest)")?0:1;
-                    if(screen==null)throw new IllegalStateException("no folio");
-                    var button=new net.minecraft.client.input.MouseButtonInfo(1,0); // SDL left
-                    var event=new net.minecraft.client.input.MouseButtonEvent(screen.width/2-8+col*59,
-                        top(screen)+13*9+4+row*18,button);
-                    if(!screen.mouseClicked(event,false)) throw new IllegalStateException("miss "+task);
-                    info("folio click "+task);
-                    screen.mouseReleased(event);
-                }
                 case "exit" -> c.gui.setScreen(null);
                 case "receive" -> c.getConnection().sendCommand("ysm on");
                 case "leave" -> c.getConnection().sendCommand("ysm off");

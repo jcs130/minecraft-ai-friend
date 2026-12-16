@@ -131,7 +131,7 @@ class View(yard.Pages):
         assert wire[:2] == b"\x00\x0a"
         page = nbt(wire[1:2] + bytes(2) + wire[2:])
         assert page["type"] == "minecraft:multi_action" and not page["pause"]
-        # The six focused tickets must invoke exactly the callbacks in the artwork on this page.
+        # Mouse, keyboard and controller share exactly six widgets. No duplicate click events in the artwork.
         def callbacks(node):
             if isinstance(node, dict):
                 if isinstance(node.get("id"), tuple):
@@ -144,7 +144,7 @@ class View(yard.Pages):
         buttons = page["actions"]
         assert len(buttons) == 6 and all("qideng:desk" in str(a["label"]) for a in buttons)
         ids = [key for a in buttons for key in callbacks(a["action"])]
-        assert len(ids) == len(set(ids)) == 6 and set(ids) == set(callbacks(page["body"]))
+        assert len(ids) == len(set(ids)) == 6 and not list(callbacks(page["body"]))
         assert "灯河百相" in str(page["title"]) and "qideng:folio" in str(page["body"])
         return page
 
@@ -225,7 +225,7 @@ def private(lab, p, view, q, other):
     cmd(p, "r01")
     card = view.card()
     assert "木槿" in str(card["body"]) and "qideng:folio" in str(card["body"])
-    assert "悄悄说" in str(card["body"]) and not card.get("inputs")
+    assert "悄悄说" in str(card["actions"]) and "悄悄说" not in str(card["body"]) and not card.get("inputs")
     cmd(p, "detail r01")
     dialog = view.page("木槿")
     assert "words" in str(dialog["inputs"])

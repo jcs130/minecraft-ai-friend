@@ -18,7 +18,6 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.*;
 import org.bukkit.inventory.*;
-import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
 
@@ -83,7 +82,7 @@ final class SkyCourt implements Listener {
         boolean blocking() { return opponent == Guardian.IRON && age >= brokenUntil; }
     }
 
-    private static final class Menu implements InventoryHolder {
+    private static final class Menu extends SkyMenus.FixedMenu {
         final Player owner;
         final Inventory inventory;
         boolean selected;
@@ -125,14 +124,7 @@ final class SkyCourt implements Listener {
     }
 
     private static ItemStack icon(Material material, String name, String... lines) {
-        ItemStack item = ItemStack.of(material);
-        item.editMeta(meta -> {
-            meta.displayName(Component.text(name, NamedTextColor.GOLD));
-            meta.lore(java.util.Arrays.stream(lines)
-                .map(line -> (Component) Component.text(line, NamedTextColor.GRAY)).toList());
-            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
-        });
-        return item;
+        return SkyMenus.icon(material, name, NamedTextColor.GRAY, lines);
     }
 
     void open(Player p) {
@@ -150,13 +142,13 @@ final class SkyCourt implements Listener {
         p.openInventory(menu.inventory);
     }
 
-    @EventHandler(ignoreCancelled = true)
+    @EventHandler
     public void click(InventoryClickEvent e) {
         if (!(e.getView().getTopInventory().getHolder() instanceof Menu menu)) return;
-        e.setCancelled(true);
+        if (!menu.select(plugin, e)) return;
         int slot = e.getRawSlot();
         if (menu.selected || menu.owner != e.getWhoClicked() || !ready(menu.owner)
-                || !e.isLeftClick() || e.isShiftClick() || (slot != 22 && (slot < 10 || slot > 13))) return;
+                || (slot != 22 && (slot < 10 || slot > 13))) return;
         menu.selected = true;
         Bukkit.getScheduler().runTask(plugin, () -> {
             Player p = menu.owner;
@@ -171,7 +163,7 @@ final class SkyCourt implements Listener {
     }
 
     @EventHandler public void drag(InventoryDragEvent e) {
-        if (e.getView().getTopInventory().getHolder() instanceof Menu) e.setCancelled(true);
+        if (e.getView().getTopInventory().getHolder() instanceof Menu menu) menu.block(plugin, e);
     }
 
     private boolean clear(int x, int y, int z) {

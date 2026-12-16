@@ -145,7 +145,7 @@ final class Handbook implements Listener {
         String draft="";
         int limit=160;
         void painted(Player p,String title,Desk sheet,int columns) {
-            Painted.show(p,title,sheet.body(),tabs,columns);
+            Painted.show(p,title,sheet.body(),tabs,columns,true);
         }
         void show(Player p,String title,Material icon,Component header,Component body,int columns,String input) {
             if(painting==null && art(p)) {
@@ -192,18 +192,9 @@ final class Handbook implements Listener {
             return;
         }
         var sheet=new Desk(0);
-        sheet.text(1,16,"灯 河 行 旅",CREAM).text(3,16,"邀约  "+invites+"    未读  "+unread,JADE);
+        sheet.text(1,16,"灯 河 行 旅",CREAM).text(3,16,"好友 "+count+"   邀约 "+invites+"   未读 "+unread,JADE);
         sheet.text(5,16,status.equals("未追踪")?"沿河而行，去见旧友":Desk.clip(status,130),AMBER);
-        var subtitles=List.of(status.equals("未追踪")?"三镇云岛":"正在追踪","在线 "+count,unread>0?"未读 "+unread:"写一封信",
-            "人物故事","随身收纳","驿站与家");
-        for(int i=0;i<6;i++) {
-            var tab=page.tabs.get(i);
-            int x=9+i%3*99,y=8+i/3*5;
-            for(int n=0;n<5;n++) sheet.hit(y+n,x,96,tab.click(),tab.tip());
-            sheet.link(y+1,x+39,tab.text(),CREAM,tab.click(),tab.tip());
-            sheet.link(y+3,x+39,subtitles.get(i),i==2 && unread>0?AMBER:JADE,tab.click(),tab.tip());
-        }
-        Painted.show(p,title,sheet.body(),page.tabs,3,page.tabs.size()-6);
+        Painted.show(p,title,sheet.body(),page.tabs,3,false);
     }
 
     private void routes(Player p) {
@@ -218,7 +209,6 @@ final class Handbook implements Listener {
             page.add("灯河故事",AMBER,u->u.performCommand("qidengsociety:folk stories"));
         if(p.getWorld()==plugin.world && Commons.guild())
             page.add("冒险者公会",AMBER,u->u.performCommand("qidengguild:qdguild"));
-        int firstRoute=page.tabs.size();
         for(var r:options) page.add((trail.tracking(p,r.id())?"◆ ":"")+r.title(),
             trail.tracking(p,r.id())?AMBER:CREAM,u->route(u,r));
         if(!state.equals("未追踪")) page.add("停止追踪",CORAL,trail::stop);
@@ -226,24 +216,7 @@ final class Handbook implements Listener {
         if(!options.isEmpty() && page.art(p)) {
             boolean sky=p.getWorld()!=plugin.world;
             String title=sky?"浮空岛":"灯河三镇";
-            var landmarks=sky?List.of(Trail.Route.TEA,Trail.Route.GUILD,Trail.Route.COURT):
-                List.of(Trail.Route.CHERRY,Trail.Route.VILLAGE,Trail.Route.PLAINS);
-            var shortcuts=new ClickEvent<?>[3];
-            for(int i=0;i<3;i++) {
-                int target=options.indexOf(landmarks.get(i));
-                if(target>=0) shortcuts[i]=page.tabs.get(firstRoute+target).click();
-            }
-            var map=new Desk(sky?3:2).map(sky,state.equals("未追踪")?"择一处地标，沿路前往":state,shortcuts);
-            // Either map can have ten buttons while tracking. Use two extra rows of three then.
-            int wide=page.tabs.size()>9?4:6;
-            for(int i=0;i<page.tabs.size();i++) {
-                var t=page.tabs.get(i);
-                boolean small=i>=wide;
-                int row=small?11+wide+2*((i-wide)/3):11+2*(i/2);
-                int left=small?12+98*((i-wide)%3):12+148*(i%2);
-                map.chip(row,left,small,t.text(),
-                        t.text().startsWith("◆")?Desk.RUST:Desk.INK,t.click(),t.tip());
-            }
+            var map=new Desk(sky?3:2,11).map(sky,state.equals("未追踪")?"择一处地标，沿路前往":state);
             page.painted(p,"任务指引  ·  "+title,map,2);
             return;
         }
@@ -280,13 +253,10 @@ final class Handbook implements Listener {
                 Component.text("抵达后   "+hint,CREAM),3,null);
             return;
         }
-        var map=new Desk(town?2:3).map(!town,destination);
+        var map=new Desk(town?2:3,17).map(!town,destination);
         map.text(10,20,"此行",Desk.RUST).text(10,53,objective,Desk.INK);
         map.text(12,20,"到达",Desk.RUST).text(12,53,Desk.clip(hint,237),Desk.INK);
-        for(int i=0;i<6;i++) {
-            var t=page.tabs.get(i);
-            map.chip(15+i/3*2,12+98*(i%3),true,t.text(),i==0?Desk.SEA:Desk.INK,t.click(),t.tip());
-        }
+        map.center(14,156,active?"正在追踪 · 抬头查看方向":"选中开始追踪，沿光点前往",Desk.SEA);
         page.painted(p,title,map,3);
     }
     void people(Player p) {

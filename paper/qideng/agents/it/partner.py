@@ -1,8 +1,9 @@
 """Authenticated real player -> native partner menu -> growth, lifecycle and readback."""
 from replay import *
-import math
+import queue
 import struct
 from host.wire777 import vi
+from cloud.sky_verify import nbt
 
 
 def step(wire,ok,why,timeout=6):
@@ -21,11 +22,28 @@ def buddy(r):
     return r["facts"].get("companion",{})
 
 
-def menu(wire,slot):
-    before=wire.menu_epoch
-    assert wire.window
-    wire._packet(0x12,vi(wire.window)+vi(wire.state_id)+struct.pack(">hBBBB",slot,0,0,0,0))
-    step(wire,lambda s:wire.menu_epoch!=before,"menu click "+str(slot))
+class MenuPlayer(LocalPlayer):
+    """Observe the server's native dialog on the authenticated Lab connection."""
+    def __init__(self,*seat):
+        super().__init__(*seat)
+        self.pages=queue.Queue(8)
+
+    def _window(self,pid,buf):
+        if pid==0x8f:
+            self.pages.put_nowait(buf.read())
+        else:
+            super()._window(pid,buf)
+
+    def choose(self,title,caption):
+        raw=self.pages.get(timeout=8)
+        assert raw[:2]==b"\x00\x0a" and not self.window
+        page=nbt(raw[1:2]+bytes(2)+raw[2:])
+        assert page["type"]=="minecraft:multi_action" and title in str(page["title"])
+        action,=[a["action"] for a in page["actions"] if caption in str(a["label"])]
+        assert action["type"]=="minecraft:dynamic/custom" and action["id"]=="paper:dialog_click_callback"
+        tag=bytes.fromhex("0a0b0002696400000004")+struct.pack(">4i",*action["additions"]["id"])+b"\x00"
+        time.sleep(.35)
+        self._packet(0x44,string(action["id"])+vi(len(tag))+tag)
 
 
 def emit(wire,words):
@@ -38,7 +56,7 @@ def alert(wire,before,intent):
 
 def start(lab,seat):
     with lab.run():
-        wire=LocalPlayer(*seat)
+        wire=MenuPlayer(*seat)
         try:
             wire.connect(before_auth=lambda p:register(lab,p))
             lab.send("time set day")
@@ -48,11 +66,14 @@ def start(lab,seat):
             first=buddy(step(wire,lambda s:buddy(s).get("state")=="present","free welcome",10))
             assert not first["careConsent"]
             print("PASS verified account received a companion without commands, generation",first["generation"],flush=True)
+            epoch=wire.menu_epoch
             emit(wire,"classic")
-            step(wire,lambda s:bool(wire.window),"menu")
-            menu(wire,28)
-            menu(wire,35)
-            assert not wire.window
+            wire.choose("我的伙伴","行装与名字")
+            wire.choose("行装与名字","旅店学徒")
+            wire.choose("我的伙伴","合上手册")
+            step(wire,lambda s:buddy(s).get("role")=="旅店学徒","native role change")
+            assert not wire.window and wire.menu_epoch==epoch
+            print("PASS /partner classic uses native 0x8f dialogs and 0x44 actions, no container",flush=True)
             emit(wire,"name 萤草")
             row=step(wire,lambda s:buddy(s).get("name")=="萤草","rename")
             assert buddy(row)["actorId"]==first["actorId"] and buddy(row)["role"]=="旅店学徒"
