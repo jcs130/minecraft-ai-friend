@@ -210,6 +210,12 @@ final class Desk {
         });
         b.back().open(r.phase==Runs.Phase.REST?"第七层  /  灯火驿站":"同行  /  "+r.site.shortName());
     }
+    void rendezvous(Player p,Site s) {
+        var b=new Panel(p);
+        b.badge(s.icon(),s.shortName()+" · 旧入口","从地面集合点报名，才能进入本场挑战。");
+        b.line("第一关 · "+s.rooms().getFirst().name()+"   共 "+s.rooms().size()+" 室",TEAL);
+        b.key("回地面集合点",q->g.car(q,s)).key("留在这里",q->{}).open(s.shortName()+"  /  副本入口");
+    }
     void site(Player p,Site s,int diff,int start) {
         if(g.runs.of(p)!=null) { trial(p); return; }
         var b=new Panel(p);
@@ -253,8 +259,9 @@ final class Desk {
         var b=new Panel(p);
         var items=new ArrayList<>(data(p).pocket.entrySet());
         int start=Math.max(0,Math.min((Math.max(0,items.size()-1)/6)*6,index));
-        b.badge(Material.ENDER_CHEST,"公会个人箱   "+(start/6+1)+" / "+Math.max(1,(items.size()+5)/6),
-            "每次最多领一组。背包满时物品会留在这里。");
+        b.badge(Material.ENDER_CHEST,items.isEmpty()?"公会个人箱 · 暂无待领物品":
+            "公会个人箱 · 第 "+(start/6+1)+" 页，共 "+((items.size()+5)/6)+" 页",
+            items.isEmpty()?"完成远征后，可以来这里领取奖励。":"点物品领取，每次最多一组。");
         for(var e:items.subList(start,Math.min(start+6,items.size()))) {
             String kind=e.getKey();
             var field=data(p).field;

@@ -197,7 +197,6 @@ def trial():
                         scene('shot-switch')
                         scene('exit')
                         scene('handbook')
-                        scene('pad')
                         scene('shot-pad')
                         scene('pad-guide')
                         scene('shot-padguide')

@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd24.zip"
+NAME="qideng-paper-26.3-qd25.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.6.tgz"
 
@@ -30,17 +30,20 @@ def verify_plugin(module,contents):
         "cloud":("SkyWalks","SouthDesk"),
         "residents":("MarketRoute",),
         "skyvoice":("PartnerStudio",),
+        "voice":("NearbyCaptions","VoiceInput","VoiceGate$Focus"),
+        "society":("Greetings","NaturalChat"),
+        "guild":("GuildRequest","CampGuide","CampEdges","TowerKeys"),
         "wardrobe":("Wardrobe",),
     }
     root="org/qiandengji/hudpilot" if module=="cloud" else "city/qideng/"+module
     names=contents.namelist()
     if len(set(names))!=len(names) or any(f"{root}/{k}.class" not in names for k in required.get(module,())):
-        raise ValueError(f"incomplete or duplicate qd24 classes in {module}")
+        raise ValueError(f"incomplete or duplicate qd25 classes in {module}")
     if any(n.endswith((".ysm",".qdc",".wav",".sqlite")) or "model-roles.tsv" in n or "companions/" in n for n in names):
         raise ValueError(f"owner-only files in {module}")
     if module=="commons":
         names=contents.namelist()
-        required={"Commons","ChatDesk","Correspondents","Homesteads","HomeGuide","GardenWorld","GardenGuard","Titles","Parcel","FirstDay","GardenPages","Courtyard"}
+        required={"Commons","ChatDesk","Correspondents","Homesteads","HomeGuide","GardenWorld","GardenGuard","Titles","Parcel","StarterKit","FirstDay","GardenPages","Courtyard"}
         if len(set(names))!=len(names) or not all(f"city/qideng/commons/{k}.class" in names for k in required) or any(
                 not re.fullmatch(r"city/qideng/(commons|session|ui)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-{"plugin.yml"}):
             raise ValueError("incomplete or unexpected Commons class or resource")
@@ -52,7 +55,7 @@ def verify_plugin(module,contents):
 
 def verify_guild(contents):
     """The server owner's private district archive and runtime state must never ship."""
-    allowed={"plugin.yml","aftermath.txt","charter.json","chronicles.txt","duties.json","echoes.tsv",
+    allowed={"plugin.yml","aftermath.txt","camp_edges.tsv","charter.json","chronicles.txt","duties.json","echoes.tsv",
              "cooperation.tsv","expeditions.json","patrons.tsv","practices.tsv","relays.tsv","replies.tsv","ripples.tsv","rotations.tsv","trades.tsv"}
     names=contents.namelist()
     if len(set(names))!=len(names) or not allowed<=set(names) or any(

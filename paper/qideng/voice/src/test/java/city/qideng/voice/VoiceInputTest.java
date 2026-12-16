@@ -154,6 +154,39 @@ public final class VoiceInputTest {
         }
         gate.clear();
         check(gate.idOf(player) == null && separate.revoked());
+        // A live nearby utterance goes to ordinary SVC and one local recognition.
+        // Duplicate frames, including the delimiter, do not start a second utterance.
+        gate.bind(player,id);
+        gate.join(id);
+        var open=new VoiceInput(new Fake(),true);
+        gate.start(id,open);
+        int before=cancels[0];
+        for(int i=0;i<10;i++) {
+            long now=(12000+i*20)*MS;
+            open.renew(BODY,now);
+            check(gate.microphone(player,now,cancel)==open && cancels[0]==before);
+            open.packet(()->new byte[]{2},now,i,i==4?8:48);
+            open.packet(VoiceInputTest::forbidden,now,i,48);
+        }
+        open.packet(()->new byte[0],12200*MS,10,48);
+        open.packet(VoiceInputTest::forbidden,12200*MS,10,48);
+        check(open.began() && open.collecting() && open.range()==8);
+        check(open.poll(BODY,12200*MS).length==9600 && !open.collecting());
+        check(!open.began() && open.poll(BODY,12201*MS)==null);
+        open.packet(VoiceInputTest::forbidden,12202*MS,9,48);
+        open.packet(()->new byte[]{2},12203*MS,11,48);
+        check(open.range()==48 && open.began());
+        open.packet(VoiceInputTest::forbidden,12204*MS,12,Double.NaN);
+        check(!open.collecting());
+        // A newly resumed ordinary connection must neither expose nor decode a private tail.
+        gate.start(id,new VoiceInput(new Fake()));
+        check(open.revoked() && gate.microphone(player,14000*MS,cancel)!=null);
+        var resumed=new VoiceInput(new Fake(),true);
+        gate.start(id,resumed);
+        check(gate.microphone(player,14399*MS,cancel)==null && cancels[0]==before+2);
+        check(gate.microphone(player,14798*MS,cancel)==null && cancels[0]==before+3);
+        check(gate.microphone(player,15198*MS,cancel)==resumed && cancels[0]==before+3);
+        gate.clear();
         System.out.println("P3 PASS simulated private speech, segmentation, stale target and revocation checks=" + checks);
     }
 }

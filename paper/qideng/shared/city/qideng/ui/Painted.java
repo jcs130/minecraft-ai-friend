@@ -72,23 +72,20 @@ public final class Painted {
     public static void show(Player p,String title,int portrait,List<Tab> keys,Component[] lines) {
         show(p,title,panel(portrait,keys,lines),keys,3);
     }
-    /** A focusable alternative to inline bitmap hit targets. Both paths use identical one-shot callbacks. */
+    /** Text spans support pointing only. Give the same actions native focus in the first dialog. */
     public static void show(Player p,String title,DialogBody art,List<Tab> keys,int columns) {
         show(p,title,art,keys,columns,0);
     }
     public static void show(Player p,String title,DialogBody art,List<Tab> keys,int columns,int shortcuts) {
-        var nativeKeys=keys.stream().map(t->ActionButton.create(Component.text(t.text(),CREAM),
-            null,columns==2?139:96,DialogAction.staticAction(t.click()))).toList();
-        var chooser=DialogBase.builder(Component.text(title,AMBER)).pause(false).canCloseWithEscape(true)
-            .body(List.of(art)).build();
-        var actions=Dialog.create(f->f.empty().base(chooser).type(DialogType.multiAction(nativeKeys,null,columns)));
-        var key=ActionButton.create(Component.text("手柄  ·  按键选择",MIST),Component.text("打开可逐项聚焦的按钮",JADE),
-            shortcuts>0?102:136,DialogAction.staticAction(ClickEvent.showDialog(actions)));
-        var dock=new java.util.ArrayList<ActionButton>();
-        dock.add(key);
-        if(shortcuts>0) dock.addAll(nativeKeys.subList(keys.size()-shortcuts,keys.size()));
+        var buttons=new ArrayList<ActionButton>(keys.size());
+        for(Tab t:keys) {
+            var ink=buttons.size()>=keys.size()-shortcuts?Desk.SEA:t.icon()==0 || t.icon()==6?Desk.RUST:Desk.INK;
+            var label=Desk.ticket(columns==3,t.text(),ink);
+            var tip=t.text().equals(t.tip())?null:Component.text(t.tip(),CREAM);
+            buttons.add(ActionButton.create(label,tip,columns==3?98:148,DialogAction.staticAction(t.click())));
+        }
         var base=DialogBase.builder(Component.text(title,AMBER))
             .pause(false).canCloseWithEscape(true).body(List.of(art)).build();
-        p.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(dock,null,dock.size()))));
+        p.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(buttons,null,columns))));
     }
 }

@@ -119,7 +119,7 @@ def arrival(lab,p,v):
     leg(lab,p,-48.5,-59.5)
     leg(lab,p,-41.5,-59.5)
     leg(lab,p,-41.5,-65.5)
-    station=ask(v,"祁岳","试炼塔怎么走","集合")
+    station=ask(v,"祁岳","我想参加试炼","集合")
     yard.require_count(lab,"@e[tag=qd_cloud_gate]",0)
     print("TURNS",list(dict.fromkeys(v.routes)),flush=True)
     assert {"广场西口","西街路口","公会大厅","花坛西侧","铜灯中台","工坊通道"}.issubset(v.routes)

@@ -25,7 +25,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
     private long ambient;
     private int cursor,replies,local,points,rejected,letters,dropped,spontaneous,mailLocal;
     private Letter active;
-    private record Turn(Player player,StageRole actor,boolean spoken,long expires) {}
+    private record Turn(Player player,StageRole actor,boolean spoken,long expires,UUID dialog) {}
     private record Letter(StageRole from,StageRole to,long expires,boolean automatic) {}
     private static long now() { return System.nanoTime()/1_000_000L; }
 
@@ -133,7 +133,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
             p.sendMessage(friend.name()+"这会儿不在跟前，去"+locate(friend)+"看看吧。");
             return true;
         }
-        var turn=new Turn(p,r,voice,now()+8000L);
+        var turn=new Turn(p,r,voice,now()+8000L,city.book.dialogStamp(p));
         if(!privateScene(turn)) return true;
         var id=p.getUniqueId();
         var key=new Key(who.id(),Life.key(p));
@@ -155,6 +155,7 @@ final class IslandLife implements SkyDialogue,IslandBook {
             if(!deliver.test(new Line(d.reply(),gesture))) { rejected++; return; }
             String event=gesture==Gesture.POINT?"指过"+friend.name()+"的方向":d.action().title;
             city.diary.record(Map.of(key,memory.visit(input.subject(),positive,Taste.stated(words,false),event)));
+            city.book.resume(p,who,turn.dialog,d.reply());
             replies++;
             if(d.local()) local++;
             if(gesture==Gesture.POINT) points++;

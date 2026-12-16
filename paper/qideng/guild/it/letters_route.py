@@ -113,7 +113,7 @@ def continue_story(lab,p,v):
     assert "听听前情" in str(ask(v,"木槿")["actions"])
     chapters.read(lab,v,chapters.STORIES[0])
     visit(lab,"r01")
-    press(v,ask(v,"木槿","还有下文吗"),"读信")
+    press(v,ask(v,"木槿","还有什么委托吗"),"读信")
     seq=v.page("第七码头没有船")
     press(v,seq,"追查逆行")
     expected="s04" if chapters.STORIES[0][-1]=="河岸的新叶" else "r02"

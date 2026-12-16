@@ -136,7 +136,9 @@ def run(lab):
     w.page("显示任务标记")
     press(v,flip(v,"","隐藏任务标记"),"隐藏任务标记")
     press(v,v.page("显示任务标记"),"显示任务标记")
-    v.page("隐藏任务标记")
+    assert not own["!"] and not other["!"]
+    press(v,v.page("隐藏任务标记"),"显示新故事")
+    v.page("只标进行中")
     read(lab,v,STORIES[0],w,(own,other))
     assert own["!"],own
     depart(lab,q,1)

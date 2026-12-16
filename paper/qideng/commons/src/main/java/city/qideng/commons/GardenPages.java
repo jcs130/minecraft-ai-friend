@@ -94,10 +94,12 @@ final class GardenPages {
     void guide(Player p) {
         var c=h.card(p);var page=book.new Page(p);
         Component body=Component.empty();
+        boolean early=c.site()==null && h.tutorial.met(p);
         for(int i=0;i<7;i++) {
             int mark=1<<i;
-            body=row(body,(c.has(mark)?"已学  ":c.next()==mark?"此刻  ":"待学  ")+(i+1)+"    "+FirstDay.title(mark),
-                c.has(mark)?JADE:c.next()==mark?AMBER:MIST);
+            boolean done=c.has(mark) || early && mark==HELLO;
+            body=row(body,(done?"已学  ":c.next()==mark?"此刻  ":"待学  ")+(i+1)+"    "+FirstDay.title(mark),
+                done?JADE:c.next()==mark?AMBER:MIST);
         }
         body=row(body,h.tutorial.detail(p,c),CREAM);
         button(page,c.site()==null?"选院子":"返回家园",AMBER,this::home);
@@ -106,7 +108,7 @@ final class GardenPages {
         button(page,"常见问题",CREAM,this::help);
         end(page,p,c);
         page.show(p,"樱渡里  ·  七步入门",Material.WRITABLE_BOOK,
-            text(c.finished()?"七步走完了。随时可以回来看看。":c.quiet()?"引导已暂停，进度保留。":"已学 "+c.count()+" / 7    先做哪件都算",AMBER),body,2,null);
+            text(c.finished()?"七步走完了。随时可以回来看看。":c.quiet()?"引导已暂停，进度保留。":"已学 "+(c.count()+(early?1:0))+" / 7    先做哪件都算",AMBER),body,2,null);
     }
     private void help(Player p) {
         var page=book.new Page(p);

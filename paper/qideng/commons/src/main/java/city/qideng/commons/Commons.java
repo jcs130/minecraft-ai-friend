@@ -76,17 +76,11 @@ public final class Commons extends JavaPlugin implements Listener {
         for (Player p:Bukkit.getOnlinePlayers()) {
             if (!Session.ready(p) || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
             if (greeted.add(p.getUniqueId())) {
-                var tools=link("【栖灯手册】","menu");
-                if(homes.live()) tools=tools.append(Homesteads.link("家园"));
-                tools=tools.append(link("〔任务指引〕","menu journey")).append(link("〔好友〕","menu friends"))
-                    .append(link("〔聊天〕","menu chat")).append(link("〔城务〕","menu tools"));
-                p.sendMessage(tools);
-                p.sendMessage(Component.text("双手空着按 ",NamedTextColor.GRAY)
+                StarterKit.offer(this,p);
+                p.sendMessage(link("【栖灯手册】","menu")
+                    .append(Component.text(" 空手按 ",NamedTextColor.GRAY))
                     .append(Component.keybind("key.swapOffhand").color(NamedTextColor.AQUA))
-                    .append(Component.text(" 翻手册。看着居民问好，或叫名字。")));
-                if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
-                    p.sendMessage(link("〔居民簿〕","folk").append(link("〔启用图绘与衣装〕","folk pack"))
-                        .append(Component.text("  对准 ! 或 ? 可直接听故事。",NamedTextColor.YELLOW)));
+                    .append(Component.text(" 翻阅。走近看着对方，直接说话或打字。",NamedTextColor.GRAY)));
             }
             ranks.scan(p);
             if (p.getWorld()==world) for(int i=0;i<3;i++) nearby[i]|=inTown(p,i);

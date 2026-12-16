@@ -155,6 +155,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         try { input.execute(job); }
         catch (RejectedExecutionException e) {
             pending.remove(id);
+            voice.resolve(player,this,utterance,"");
             Arrays.fill(pcm,(short)0);
             player.sendMessage("附近问话的人有点多，稍后再试，或看向居民打字。");
         }
@@ -191,6 +192,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
                 if (!pending.remove(id,this) || cancelled || !active || !player.isOnline()
                           || player!=Bukkit.getPlayer(id) || !voice.pending(player,IslandVoice.this,utterance)) return;
                 if (result.isBlank() || System.nanoTime()>=deadline) {
+                    voice.resolve(player,IslandVoice.this,utterance,"");
                     player.sendMessage("刚才没听清，再说一次，或看向居民打字。");
                     return;
                 }

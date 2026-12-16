@@ -130,7 +130,21 @@ class View(yard.Pages):
         wire = self.pages.get(timeout=10)
         assert wire[:2] == b"\x00\x0a"
         page = nbt(wire[1:2] + bytes(2) + wire[2:])
-        assert page["type"] == "minecraft:multi_action" and not page["pause"] and "按键选择" in str(page["actions"])
+        assert page["type"] == "minecraft:multi_action" and not page["pause"]
+        # The six focused tickets must invoke exactly the callbacks in the artwork on this page.
+        def callbacks(node):
+            if isinstance(node, dict):
+                if isinstance(node.get("id"), tuple):
+                    yield node["id"]
+                for child in node.values():
+                    yield from callbacks(child)
+            elif isinstance(node, list):
+                for child in node:
+                    yield from callbacks(child)
+        buttons = page["actions"]
+        assert len(buttons) == 6 and all("qideng:desk" in str(a["label"]) for a in buttons)
+        ids = [key for a in buttons for key in callbacks(a["action"])]
+        assert len(ids) == len(set(ids)) == 6 and set(ids) == set(callbacks(page["body"]))
         assert "灯河百相" in str(page["title"]) and "qideng:folio" in str(page["body"])
         return page
 

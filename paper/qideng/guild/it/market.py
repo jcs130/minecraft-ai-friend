@@ -20,7 +20,7 @@ def amount(lab,kind):
 
 
 def ask(v,who,line="今天有什么委托",title="街坊手帖"):
-    time.sleep(1.45)
+    time.sleep(1.7)
     v.peer.say(who+"，"+line)
     page=v.page(title)
     print("PASS natural",who,title,flush=True)
@@ -32,6 +32,20 @@ def here(lab,p,x):
     t._settled(lab,x,False)
 
 
+def greet(lab,p,v,body,name,label,line):
+    # A click must reach the original body exactly once, and leave the world in view.
+    v.window.click(p,body,False)
+    p.wait("〔"+label+"〕")
+    time.sleep(.25)
+    assert v.pages.empty(), "a greeting opened a counter"
+    before=t.stats(lab)["private"]
+    p.say(name+"，"+line)
+    p.wait(name+"　")
+    t.until(lab,lambda s:s["private"]==before+1,"private reply from "+name,10)
+    assert v.pages.empty(), "a casual remark opened a task page"
+    print("PASS right click and private conversation",name,flush=True)
+
+
 def walk(lab,p,v,art=False):
     lab.send("weather clear")
     lab.send("time set 1000")
@@ -39,8 +53,10 @@ def walk(lab,p,v,art=False):
     travel(lab,p.name,(-44,75,-14))
     time.sleep(1.6)
     yard.require_count(lab,"@e[tag=qd_desk_alia]",1)
-    v.check_face(t._single(lab,"qd_desk_alia"),"alia",art)
-    page=ask(v,"阿莉娅","公会最近在忙什么","冒险者公会")
+    body=t._single(lab,"qd_desk_alia")
+    v.check_face(body,"alia",art)
+    greet(lab,p,v,body,"阿莉娅","公会柜台","公会门口的樱花真好看")
+    page=ask(v,"阿莉娅","我想看看公会柜台","冒险者公会")
     assert ("qideng:stations" in str(page["body"]))==art
     press(v,page,"灯河晨报")
     paper=v.page("每日五时换刊")
@@ -110,9 +126,15 @@ def walk(lab,p,v,art=False):
     travel(lab,p.name,(-40,91,-66))
     time.sleep(1.45)
     yard.require_count(lab,"@e[tag=qd_desk_qiyue]",1)
-    v.check_face(t._single(lab,"qd_desk_qiyue"),"qiyue",art)
-    page=ask(v,"祁岳","试炼塔怎么走","集合")
+    body=t._single(lab,"qd_desk_qiyue")
+    v.check_face(body,"qiyue",art)
+    greet(lab,p,v,body,"祁岳","试炼集合","我回来了")
+    page=ask(v,"祁岳","我想参加试炼","集合")
     assert ("qideng:stations" in str(page["body"]))==art
+    v.window.click(p,body,True)
+    v.page("集合")
+    p._send(0x2B,b"\x00")
+    print("PASS explicit request and sneaking shortcut",flush=True)
     travel(lab,p.name,(-44,75,-14))
     time.sleep(1.6)
     yard.require_count(lab,"@e[tag=qd_desk_alia]",1)

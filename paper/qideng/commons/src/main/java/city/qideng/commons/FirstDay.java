@@ -14,8 +14,41 @@ import static city.qideng.commons.Titles.*;
 final class FirstDay {
     private final Homesteads homes;
     private final Map<UUID,Display> visible=new HashMap<>();
+    private final Set<UUID> introduced=new HashSet<>();
     private final Map<UUID,Long> joined=new HashMap<>(),damage=new HashMap<>(),combat=new HashMap<>();
-    private static final long HOUR=3_600_000L;
+    private static final NamespacedKey MET=new NamespacedKey("qidengcommons","first_greeting");
+    boolean met(Player p) {
+        return p.getPersistentDataContainer().has(MET,org.bukkit.persistence.PersistentDataType.BYTE);
+    }
+    private Location greeter(Player p) {
+        var place=p.getLocation();
+        return p.getNearbyEntities(30,9,30).stream()
+            .filter(e->e instanceof org.bukkit.entity.Villager && e.getScoreboardTags().contains("qd_resident")
+                    && e.isValid() && !e.isDead() && p.canSee(e) && e.isTrackedBy(p))
+            .map(e->e.getLocation().add(0,.5,0))
+            .min(Comparator.comparingDouble(place::distanceSquared))
+            .orElseGet(()->new Location(homes.plugin.world,4.5,71.3,9.5));
+    }
+    private void introduction(Player p,Card c,long start,long now) {
+        if(!Commons.inTown(p,0) || p.getWorld()!=homes.plugin.world || !homes.plugin.freeToGuide(p)
+                || now-start>150_000) { hide(p); return; }
+        boolean met=met(p);
+        Location to=met?null:greeter(p);
+        String hint=met?"初到云津里   ·   选一处家园    空手按 F → 家园":
+            "新手任务   ·   向一位街坊问好    "+bearing(p,to);
+        if(introduced.add(p.getUniqueId())) {
+            if(!met) p.sendMessage(Component.text("〔初到云津里〕跟着光点找街坊，看着对方说或打字「你好」。",NamedTextColor.GOLD)
+                .append(Homesteads.link("开始安家")));
+            else p.sendMessage(Homesteads.link("去樱渡里选院子").append(Component.text("  小屋的门廊有床、工具和种子。")));
+            if(c.reminded()==0) homes.book.update(c.reminded(now));
+        }
+        var bar=visible.computeIfAbsent(p.getUniqueId(),id->{
+            var b=BossBar.bossBar(Component.text(hint),0,BossBar.Color.YELLOW,BossBar.Overlay.PROGRESS);
+            p.showBossBar(b);return new Display(p,b);
+        }).bar;
+        bar.name(Component.text(hint)).progress(met?1/7f:0);
+        if(to!=null) lights(p,to);
+    }
     private record Display(Player viewer,BossBar bar) {}
     FirstDay(Homesteads homes) { this.homes=homes; }
     static String title(int step) {
@@ -84,7 +117,15 @@ final class FirstDay {
     void prove(Player p,int mark) {
         if(!homes.ready(p)) return;
         var old=homes.card(p);
-        if(old.site()==null || old.has(mark)) return;
+        if(old.site()==null) {
+            if(mark==HELLO && !met(p)) {
+                p.getPersistentDataContainer().set(MET,org.bukkit.persistence.PersistentDataType.BYTE,(byte)1);
+                if(!old.quiet()) p.sendMessage(Component.text("✓ 问候街坊   下一步，去樱渡里看看你的家。",NamedTextColor.GOLD)
+                    .append(Homesteads.link("选院子")));
+            }
+            return;
+        }
+        if(old.has(mark)) return;
         var c=old.advance(mark);
         if(!homes.book.update(c) || c.quiet()) return;
         hide(p);
@@ -110,11 +151,11 @@ final class FirstDay {
         if(d!=null) d.viewer.hideBossBar(d.bar);
     }
     void leave(Player p) {
-        hide(p);UUID id=p.getUniqueId();joined.remove(id);damage.remove(id);combat.remove(id);
+        hide(p);UUID id=p.getUniqueId();introduced.remove(id);joined.remove(id);damage.remove(id);combat.remove(id);
     }
     void clear() {
         for(var d:visible.values()) d.viewer.hideBossBar(d.bar);
-        visible.clear();joined.clear();damage.clear();combat.clear();
+        visible.clear();introduced.clear();joined.clear();damage.clear();combat.clear();
     }
     private static final String[] DIR={"前方","右前","右边","右后","后方","左后","左边","左前"};
     private String bearing(Player p,Location t) {
@@ -150,12 +191,10 @@ final class FirstDay {
         }
         if(c.quiet() || c.finished() || now-start<3000 || damage.getOrDefault(id,0L)>now) { hide(p);return; }
         if(c.site()==null) {
-            if(now-c.reminded()>6*HOUR && homes.book.update(c.reminded(now))) {
-                p.sendMessage(Component.text("初来云津里？点这里或用 /家园，跟着七步引导认识这里。",NamedTextColor.YELLOW)
-                    .append(Homesteads.link("开始安家")));
-            }
-            hide(p);return;
+            introduction(p,c,start,now);
+            return;
         }
+        if(!c.has(HELLO) && met(p)) { prove(p,HELLO);return; }
         var t=target(c);
         if(p.getWorld()!=homes.world && !(p.getWorld()==homes.plugin.world && c.next()>=TOWN
                 && Commons.inTown(p,0)) || !homes.plugin.freeToGuide(p)) { hide(p);return; }

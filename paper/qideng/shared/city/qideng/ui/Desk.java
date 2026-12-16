@@ -138,6 +138,14 @@ public final class Desk {
         label=clip(label,w-21);
         return link(row,left+(w-width(label))/2+3,label,ink,click,hint);
     }
+    /** The same 17 px ticket as the map, inside a real 20 px button. Leave the focus border exposed. */
+    static Component ticket(boolean small,String label,TextColor ink) {
+        int w=small?92:141, text=width(label);
+        if(text>w-21) return Component.text(label,CREAM);
+        int x=(w-text)/2+3;
+        return Component.empty().append(art(small?0xe419:0xe418)).append(space(x-w))
+            .append(Component.text(label,ink).shadowColor(ShadowColor.none())).append(space(w-x-text));
+    }
     public DialogBody body() {
         for(int i=0;i<rows.length;i++) rows[i]=rows[i].append(space(307-x[i]));
         return DialogBody.plainMessage(Component.join(net.kyori.adventure.text.JoinConfiguration.newlines(),rows),320);

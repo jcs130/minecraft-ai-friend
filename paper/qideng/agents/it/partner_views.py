@@ -37,7 +37,10 @@ def check_focus(log,first_title=None):
         expected.update(sets=first_title,cardseta="试穿 12 秒",homeseta="工作模式")
     for label,title in expected.items():
         key="QDLAB selected shot-"+label+" "
-        assert any(key in line and title in line.split(key,1)[1] for line in log.splitlines()),(label,title)
+        labels=[line.split(key,1)[1] for line in log.splitlines() if key in line]
+        assert len(labels)==1 and title in labels[0],(label,title,labels)
+        if label in ("account","studio","buddyfocus"):
+            assert any(0xe070<=ord(c)<=0xe075 for c in labels[0]),(label,"missing companion button art")
     print("PASS controller focused",len(expected),"intended buttons",flush=True)
 
 def view(lab,tmp,scene,log):
@@ -61,6 +64,10 @@ def view(lab,tmp,scene,log):
     scene("pet-open")
     press("down down")
     shot("account","我的伙伴")
+    press("a")
+    shot("workdirect","工作模式")
+    press("b")
+    scene("pet-open")
     scene("pet-home-studio")
     press("down down")
     shot("studio","自由定制")

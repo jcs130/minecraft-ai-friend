@@ -1,5 +1,7 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
+**qd25**　[更新包](cloud/release/qideng-paper-26.3-qd25.zip) · [实机图与复验](reports/QD25.md) · [副本逐处核查](guild/SITE_AUDIT.md)。登录后检查背包。跟着光点在云津里向街坊说「你好」，再到樱渡里选院子。普通近聊默认显示本机转写的附近字幕，右键交谈可私下说话。
+
 **qd24**　[更新包](cloud/release/qideng-paper-26.3-qd24.zip) · [复验](reports/QD24.md) · [公会西墙](guild/COURTYARD.md)。登录后接受图绘资源包，右键街坊就能看到立绘、台词和回复框。未开语音也有私密文字回应。
 
 **[下载 Java 26.3 客户端整合包](https://mc.kangqiang.site/qideng/qideng-26.3-1.0.0.mrpack)**　[官网指南](https://mc.kangqiang.site/#play) · [实测](reports/QD23.md) · [构建与复验](portal/client/README.md)。在启动器导入新实例即可使用语音、立体模型与手柄。原版仍可加入。
@@ -26,11 +28,11 @@
 
 **[早期版 qd17](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd17)**　[灯河六章试读与实拍](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd17/qideng-stories-26.3-qd17.html) · [插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [上版记录](reports/QD17.md) · [40 人实测](reports/QD12.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
 
-**[行旅手册与聊天](commons/README.md)**　双手空着按交换副手键，默认 F。点「聊天」后，在左边选头像，右边写信。加好友后，居民和自己的伙伴也会邀你同行。选「快捷回复」可以不打字。点「任务指引」查看地图。手柄玩家把游戏的交换副手动作绑到常用键，用「按键选择」逐项操作。
+**[行旅手册与聊天](commons/README.md)**　双手空着按交换副手键，默认 F。点「聊天」后，在左边选头像，右边写信。加好友后，居民和自己的伙伴也会邀你同行。选「快捷回复」可以不打字。点「任务指引」查看地图。手柄玩家把游戏的交换副手动作绑到常用键，用方向键直接选画面下的图签，按确认键进入。
 
-**[灯河六章](society/FOLIO.md)**　靠近金色叹号，双手空着看向居民按交换副手键。选一条线索，去找青色问号标出的人，再回去讲给委托人听。完成后可重温这条路线。在居民簿启用「图绘与衣装」可看全身场景与人物神态。拒绝下载也能走完相同剧情。
+**[灯河六章](society/FOLIO.md)**　想接新故事，在居民簿的故事页选「显示新故事」，再靠近金色叹号，双手空着看向居民按交换副手键。选一条线索，去找青色问号标出的人，再回去讲给委托人听。完成后可重温这条路线。在居民簿启用「图绘与衣装」可看全身场景与人物神态。拒绝下载也能走完相同剧情。
 
-**跟居民说话**　走到身边，看着木槿打字，或直接说“木槿，今天去哪里？”商铺 4 格、工匠 6 格、街坊和浮岛 8 格。双手空着时按潜行和交换副手键，默认 Shift + F，打开居民簿。点「语音设置」选择仅收听或近场识别。语音需要 Simple Voice Chat 和本人同意。居民的[今日手记](society/DIRECTOR.md)每天清晨更新。普通右键交易照旧。[托管玩家](agents/README.md)默认无账号。
+**跟居民说话**　走到身边，看着木槿打字，或直接说“木槿，今天去哪里？”商铺 4 格、工匠 6 格、街坊和浮岛 8 格。双手空着时按潜行和交换副手键，默认 Shift + F，打开居民簿。点「语音设置」选择仅收听或近场识别。语音需要 Simple Voice Chat，设置中可以关闭转写。居民的[今日手记](society/DIRECTOR.md)每天清晨更新。普通右键交易照旧。[托管玩家](agents/README.md)默认无账号。
 
 **岛上互动**　到茶馆说“苏璃，我喜欢蓝色”，再问“还记得我喜欢什么颜色吗”。也可以请她指指米娅的位置，或寄封信。详见[本机实测与隐私边界](reports/ISLAND_SOCIETY.md)、[离线立体图鉴](cloud/release/qideng-lookbook-26.3.zip)和[自定义物品实验](cloud/craftengine/README.md)。
 

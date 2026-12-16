@@ -254,7 +254,6 @@ public final class LabClient implements ClientModInitializer {
                 case "deliver" -> focus(screen,"回去告诉");
                 case "ending" -> focus(screen,"一起去看看");
                 case "pad-return" -> focus(screen,"返回会话");
-                case "pad" -> focus(screen,"按键选择");
                 case "pad-chat" -> focus(screen,"聊天");
                 case "pad-guide" -> focus(screen,"任务指引");
                 case "pad-add" -> focus(screen,"加为好友");
@@ -307,7 +306,7 @@ public final class LabClient implements ClientModInitializer {
                     if(screen==null)throw new IllegalStateException("no folio");
                     var button=new net.minecraft.client.input.MouseButtonInfo(1,0); // SDL left
                     var event=new net.minecraft.client.input.MouseButtonEvent(screen.width/2-8+col*59,
-                        screen.height/2+17+row*18,button);
+                        top(screen)+13*9+4+row*18,button);
                     if(!screen.mouseClicked(event,false)) throw new IllegalStateException("miss "+task);
                     info("folio click "+task);
                     screen.mouseReleased(event);

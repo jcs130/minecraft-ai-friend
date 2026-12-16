@@ -11,6 +11,29 @@ public final class VoiceGateTest {
     }
 
     public static void main(String[] args) {
+        var lone = new VoiceGate.Focus<String>();
+        lone.consider("伙伴",6.25,-1,true);
+        check("伙伴".equals(lone.choose(false)));
+        check(lone.choose(true)==null);
+        lone.consider("路人",12,.5);
+        check("伙伴".equals(lone.choose(false)));
+        lone.consider("木槿",3.24,.5);
+        check("木槿".equals(lone.choose(false)));
+        check(lone.choose(true)==null);
+        lone.consider("闻潮",4,.5);
+        check(lone.choose(false)==null);
+        var aimed = new VoiceGate.Focus<String>();
+        aimed.consider("伙伴",1,.2);
+        aimed.consider("木槿",16,.958);
+        aimed.consider("远处",16.1,1);
+        check("木槿".equals(aimed.choose(true)));
+        check("木槿".equals(aimed.choose(false)));
+        aimed.consider("重叠者",4,.999);
+        check(aimed.choose(false)==null && aimed.choose(true)==null);
+        var unclear = new VoiceGate.Focus<String>();
+        unclear.consider("过路人",6.26,.957);
+        unclear.consider("无效",Double.NaN,.999);
+        check(unclear.choose(false)==null);
         var gate = new VoiceGate();
         var near = new UUID(0, 1);
         var other = new UUID(0, 2);

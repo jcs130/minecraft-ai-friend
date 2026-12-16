@@ -32,6 +32,8 @@ def supply(lab,p,slot,kind,n):
     yard.send(lab,f"item replace entity {p.name} hotbar.{slot} with minecraft:{kind} {n}","Replaced|Set|Successfully|has been set")
 
 def use_bag(lab,p,v,actor):
+    # The owner's two starter lanterns stay in storage. Transfer just the extra hotbar item.
+    assert_items(lab,p,"lantern",2)
     supply(lab,p,0,"oak_log",2)
     supply(lab,p,1,"iron_helmet",1)
     supply(lab,p,2,"lantern",1)
@@ -48,7 +50,8 @@ def use_bag(lab,p,v,actor):
     click(v,82)
     click(v,83)
     assert_items(lab,p,"iron_helmet",0)
-    assert_items(lab,p,"lantern",0)
+    assert_items(lab,p,"lantern",2)
+    yard.send(lab,f"execute if items entity {p.name} hotbar.2 minecraft:lantern","Test failed")
     click(v,48)
     click(v,47)
     click(v,2)
@@ -101,7 +104,7 @@ def run(lab,udp):
             close(v)
             assert_items(lab,p,"oak_planks",4)
             assert_items(lab,p,"iron_helmet",1)
-            assert_items(lab,p,"lantern",1)
+            assert_items(lab,p,"lantern",3)
             assert_items(lab,p,"oak_log",1)
             assert stored(lab,a[0])[:2]==(11,"RECEIVE")
             assert stored(lab,b[0])[0]==0

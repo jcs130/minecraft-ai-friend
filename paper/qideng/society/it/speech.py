@@ -18,6 +18,10 @@ sys.path.insert(0,str(ROOT / "skyvoice/it"))
 import tea_voice as tea
 import sky_check as sky
 
+STREET="--street" in sys.argv
+if STREET: sys.argv.remove("--street")
+NEARBY="--nearby" in sys.argv
+if NEARBY: sys.argv.remove("--nearby")
 DIRECT="--direct" in sys.argv
 if DIRECT: sys.argv.remove("--direct")
 CLICK="--click" in sys.argv
@@ -118,7 +122,7 @@ def run(args, folder, home):
     follow = tea.offline(home, "tts", b"mia " + base64.b64encode("请问你还记得我喜欢什么颜色吗？".encode()))
     lab, udp = test.prepare(args, test.LOCAL)
     plugins = lab.home / "plugins"
-    if DIRECT:
+    if DIRECT or NEARBY or STREET:
         (plugins/"QidengVoice/config.yml").unlink()
     cp = tea.compile_peer(folder, plugins / yard.base.voice.SVC_NAME, args.cache)
     paths = []
@@ -154,11 +158,15 @@ def run(args, folder, home):
             else:
                 _move(lab, "4.5 71 7.5 180 0")
                 _settled(lab, 0, False)
-                _position(lab, 5)
+                if not (DIRECT or NEARBY or STREET): _position(lab, 5)
                 who = _single(lab, "qd_resident_r01")
                 view.check_face(who, "r01", False)
-                yard.send(lab, "tp QdCity 4.5 71 7.5 facing entity @e[tag=qd_resident_r01,limit=1] eyes",
+                yard.send(lab, "execute at @e[tag=qd_resident_r01,limit=1] run tp QdCity ~ ~ ~1.6 180 0" if DIRECT or NEARBY or STREET else "tp QdCity 4.5 71 7.5 facing entity @e[tag=qd_resident_r01,limit=1] eyes",
                           "Teleported QdCity")
+            if STREET:
+                # Leave the market before joining SVC. Come back and linger by the same moving body.
+                yard.send(lab,"tp QdCity 0.5 71 23.5 180 0","Teleported QdCity")
+                time.sleep(1.5)
             cmd = [tea.build.jdk("java"), "-XX:ActiveProcessorCount=2", "-Xmx192m", "-cp", cp,
                    "TeaPeer", str(udp), str(who)]
             with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=folder) as peer:
@@ -171,9 +179,53 @@ def run(args, folder, home):
                     tea.payload(p, "voicechat:update_state", b"\0")
                     time.sleep(.6)
                     processes("false", "false")
+                    if STREET:
+                        write(b"listen")
+                        for _ in range(8):
+                            yard.send(lab,"execute at @e[tag=qd_resident_r01,limit=1] run tp QdCity ~ ~ ~1.3 180 0","Teleported QdCity")
+                            time.sleep(.95)
+                        greeting=peer.stdout.readline().strip()
+                        assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true",greeting),greeting
+                        audio=peer.stdout.readline().strip()
+                        assert "薄荷" in transcribe(home,audio)
+                        yard.send(lab,"qdvoice status","submitted=1 .*failed=0 .*private=0")
+                        # Plain speech, outside the market. There is no NPC to answer it.
+                        p.command("partner pause")
+                        yard.send(lab,"tp QdCity 0.5 71 23.5 0 -60","Teleported QdCity")
+                        time.sleep(1)
+                        write(b"second "+question)
+                        assert peer.stdout.readline().startswith(b"SENT frames=")
+                        p.wait("语音识别",24)
+                        yard.send(lab,"qdvoice status","submitted=1 .*failed=0 .*private=0")
+                        p.command("qdvoice off")
+                        print("PASS one contextual line before speaking and normal nearby captions",greeting.decode(),flush=True)
+                        yard.detach(lab,p)
+                        return
+                    if NEARBY:
+                        # No click, command or exact ray. Stand by one authenticated speaker.
+                        yard.send(lab,"execute at @e[tag=qd_resident_r01,limit=1] run tp QdCity ~ ~ ~1.3 0 -50","Teleported QdCity")
+                        time.sleep(.7)
+                        yard.send(lab,"qdvoice status","submitted=0 .*capture=true .*private=0 focused=1")
+                        write(question)
+                        assert peer.stdout.readline().startswith(b"SENT frames=")
+                        p.wait("语音识别",24)
+                        caption=Caption()
+                        p.wait(caption,24)
+                        reply=peer.stdout.readline().strip()
+                        assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true",reply),reply
+                        audio=peer.stdout.readline().strip()
+                        write(b"stop")
+                        assert peer.wait(8)==0
+                        p.command("qdvoice off")
+                        time.sleep(.8)
+                        print(yard.send(lab,"qdvoice status","submitted=1 .*failed=0 .*capture=false"),flush=True)
+                        yard.detach(lab,p)
+                        caption.compare(transcribe(home,audio))
+                        print("PASS nearby off-axis, no click, own caption, resident and SVC reply",reply.decode(),flush=True)
+                        return
                     if DIRECT:
                         # The synthetic client never issues an enable command.
-                        yard.send(lab,"qdvoice status","submitted=0 .*capture=false")
+                        yard.send(lab,"qdvoice status","submitted=0 .*capture=true .*private=0")
                         write(b"listen")
                         view.window.click(p,who,False)
                         p.wait("木槿　",5)
@@ -196,7 +248,7 @@ def run(args, folder, home):
                         assert peer.wait(8)==0
                         yard.send(lab,"tp QdCity 4.5 71 7.5 0 0","Teleported QdCity")
                         time.sleep(.6)
-                        yard.send(lab,"qdvoice status","submitted=2 .*failed=0 .*capture=false")
+                        yard.send(lab,"qdvoice status","submitted=2 .*failed=0 .*private=0")
                         yard.detach(lab,p)
                         caption.compare(transcribe(home,audio))
                         print("PASS click, no commands, received greeting and reply, turn away stops",greeting.decode(),reply.decode(),flush=True)

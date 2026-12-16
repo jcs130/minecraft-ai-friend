@@ -61,7 +61,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 || !p.hasPermission(SPEAK) || generation<=0 || distance(p,body)>16) return false;
         var id=p.getUniqueId();
         var old=talks.get(id);
-        if(old!=null && old.direct==null) return false;
+        if(old!=null && !old.nearby && old.direct==null) return false;
         var service=provider(SkySpeech.class,"QidengSkyVoice");
         try {
             var here=scene(p,service,false);
@@ -143,7 +143,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
     @EventHandler public void world(PlayerChangedWorldEvent event) {
         var id = event.getPlayer().getUniqueId();
-        if (talks.containsKey(id)) event.getPlayer().sendMessage("已离开居民私聊。请停顿半秒后再使用普通语音。");
+        if (talking(event.getPlayer())) event.getPlayer().sendMessage("已离开居民私聊。请停顿半秒后再使用普通语音。");
         cancel(id);
         gate.leave(id);
         panel.leave(id);
@@ -161,6 +161,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
     @Override public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
         if (sender instanceof Player player && !Session.ready(player)) return true;
+        if (sender instanceof Player player && NearbyCaptions.command(player,args)) return true;
         String op = args.length == 0 ? "status" : args[0];
         if (args.length > 1) return false;
         if (op.equals("codec") && sender.hasPermission("qideng.voice.codec")) {
@@ -178,14 +179,16 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         if (!(sender instanceof Player p)) {
             sender.sendMessage("QDVOICE ready=" + ready() + " residents=" + replies + " active=" + turns.size()
                     + " submitted=" + submitted + " stopped=" + stopped + " failed=" + failed
-                    + " last_first_frame_ms=" + firstFrameMs + " capture=" + !talks.isEmpty() + " text=true clauses="+clauses);
+                    + " last_first_frame_ms=" + firstFrameMs + " capture=" + !talks.isEmpty() + " text=true clauses="+clauses
+                    + " private="+talks.values().stream().filter(t->!t.nearby).count()
+                    + " focused="+talks.values().stream().filter(t->t.nearby && t.scene.gaze!=null).count());
             return true;
         }
         var id = p.getUniqueId();
         if(op.equals("panel")) { openPanel(p); return true; }
         if(op.equals("pause")) { panel.invalidate(id); select(p,"stop"); return true; }
         if(List.of("on","off","mute","unmute","talk","stop").contains(op)) panel.invalidate(id);
-        if (talks.containsKey(id) && List.of("on", "off", "mute", "stop").contains(op))
+        if (talking(p) && List.of("on", "off", "mute", "stop").contains(op))
             p.sendMessage("已结束居民私聊。请停顿半秒后再使用普通语音。");
         switch (op) {
             case "on" -> {
@@ -222,12 +225,26 @@ public final class QidengVoice extends JavaPlugin implements Listener {
             default -> { return false; }
         }
         p.sendMessage("QDVOICE state=" + gate.state(id, connection(id)) + " active="
-                + turns.containsKey(id) + " text=true talk=" + talks.containsKey(id));
+                + turns.containsKey(id) + " text=true talk=" + talking(p));
         return true;
     }
 
     public boolean talking(Player player) {
-        return Thread.currentThread()==serverThread && talks.containsKey(player.getUniqueId());
+        if(Thread.currentThread()!=serverThread) return false;
+        var t=talks.get(player.getUniqueId());
+        return t!=null && !t.nearby;
+    }
+
+    /** A passive SVC connection must not block spontaneous lines or text dialogue. */
+    public boolean inConversation(Player p) {
+        if(Thread.currentThread()!=serverThread || !isEnabled()) return false;
+        UUID id=p.getUniqueId();
+        return turns.containsKey(id) || engaged(id)!=null;
+    }
+
+    private Talk engaged(UUID id) {
+        var t=talks.get(id);
+        return t!=null && (!t.nearby || t.input.collecting() || System.nanoTime()<t.busyUntil) ? t:null;
     }
 
     public void openPanel(Player p) {
@@ -240,6 +257,11 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
     void select(Player p,String choice) {
         var id=p.getUniqueId();
+        if(choice.equals("captions")) {
+            NearbyCaptions.command(p,new String[]{"captions",NearbyCaptions.hidden(p)?"on":"off"});
+            openPanel(p);
+            return;
+        }
         if(choice.equals("unmute")) {
             gate.unmute(id);
             openPanel(p);
@@ -268,7 +290,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         gate.bind(p,id);
         gate.join(id);
         if(choice.equals("auto")) {
-            cancel(id);p.sendMessage("已恢复右键交谈和语音播报。");return;
+            cancel(id);p.sendMessage("已恢复附近语音、字幕和角色播报。");return;
         }
         if(choice.equals("talk")) {
             talk(p,false);
@@ -330,6 +352,12 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                     Objects.equals(gaze,next.gaze)?gaze:null,
                     Objects.equals(companion,next.companion)?companion:null);
         }
+        Scene within(Player player,double range) {
+            if(range>=8 || nearby.isEmpty()) return this;
+            var heard=nearby.stream().filter(n->distance(player,n.body())<=range*range).toList();
+            return new Scene(heard,gaze!=null && heard.contains(gaze)?gaze:null,
+                    companion!=null && heard.contains(companion)?companion:null);
+        }
         Nearby speaker(VoiceAddress address) {
             if(address.name().isEmpty()) return gaze;
             if(address.name().equals("伙伴")) return companion;
@@ -343,6 +371,10 @@ public final class QidengVoice extends JavaPlugin implements Listener {
     }
 
     private Scene scene(Player p,SkySpeech service,boolean legacy) {
+        return scene(p,service,legacy,false);
+    }
+
+    private Scene scene(Player p,SkySpeech service,boolean legacy,boolean nearby) {
         if(service==null || !Session.ready(p) || p.isDead()
                 || p.getGameMode()==org.bukkit.GameMode.SPECTATOR) return Scene.EMPTY;
         var c=connection(p.getUniqueId());
@@ -363,14 +395,26 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         var known=legacy?service.nearest(p):null;
         double best=Double.MAX_VALUE;
         Nearby focus=null;
+        var natural=new VoiceGate.Focus<Nearby>();
         for(var n:candidates) {
             if(known==n.body()) { focus=n; break; }
             var ray=n.body().getEyeLocation().toVector().subtract(eye.toVector());
             double d=ray.lengthSquared();
-            if(d<.001) continue;
-            double dot=ray.normalize().dot(forward);
+            double dot=d<.001?-1:ray.normalize().dot(forward);
+            if(nearby) {
+                natural.consider(n,distance(p,n.body()),dot,n.equals(own));
+                continue;
+            }
             double score=(1-dot)*400+d*.03;
             if(dot>=.958 && score<best) { best=score; focus=n; }
+        }
+        if(nearby) {
+            var feet=p.getLocation();
+            boolean company=!p.getWorld().getNearbyPlayers(feet,8,other->
+                    other!=p && !other.hasMetadata("NPC") && !other.isDead()
+                    && other.getGameMode()!=org.bukkit.GameMode.SPECTATOR && p.canSee(other)
+                    && feet.distanceSquared(other.getLocation())<=64).isEmpty();
+            focus=natural.choose(company);
         }
         return new Scene(candidates,focus,own!=null&&candidates.contains(own)?own:null);
     }
@@ -381,6 +425,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         gate.stopInput(id);
         stop(id);
         if (talk != null) {
+            talk.clearWaiting();
             try { talk.service.cancel(id); }
             catch (RuntimeException | LinkageError ignored) { failed++; }
         }
@@ -392,7 +437,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         if(Thread.currentThread()!=serverThread || !isEnabled() || utterance==null) return false;
         var t=talks.get(p.getUniqueId());
         return t!=null && t.player==p && t.service==origin && utterance.equals(t.pending)
-                && !t.input.hasBegun() && !t.captured.nearby.isEmpty() && t.eligible();
+                && (t.nearby || !t.input.hasBegun() && !t.captured.nearby.isEmpty()) && t.eligible();
     }
 
     /** Called by the registered local recognizer on the main thread, at most once per utterance. */
@@ -401,6 +446,14 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         var t=talks.get(p.getUniqueId());
         t.pending=null;
         t.deferred=null;
+        var recipients=t.recipients;
+        t.recipients=null;
+        if(t.nearby) t.busyUntil=0;
+        if(words==null || words.isBlank() || words.length()>240
+                || words.chars().anyMatch(Character::isISOControl)) return null;
+        // Plain system messages only. No Player.chat(), commands, TTS loop or log copy.
+        if(recipients!=null) recipients.send(utterance,words);
+        if(t.nearby && (t.captured.nearby.isEmpty() || t.input.collecting())) return null;
         var names=new java.util.HashSet<>(origin.speakerNames());
         var personal=t.captured.companion();
         names.add("伙伴");
@@ -413,6 +466,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         }
         var speaker=t.captured.speaker(address);
         if(speaker==null || address.question().isBlank()) {
+            if(t.nearby) return null;
             p.sendMessage(Component.text("没认出你在叫谁。请看向身边的居民，或先说出名字。",VoicePanel.TEXT)
                 .append(VoicePanel.stop()));
             return null;
@@ -420,6 +474,9 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         t.selected=speaker;
         t.named=!address.name().isEmpty();
         if(!addressed(p,speaker.body()))return null;
+        if(t.nearby) t.busyUntil=System.nanoTime()+12_000_000_000L;
+        else p.sendMessage(Component.text("「近聊 · 我 → "+speaker.name()+"」",VoicePanel.TEAL)
+                .append(Component.text(words,VoicePanel.TEXT)));
         if(speaker.equals(personal)){
             var binding=provider(CompanionBinding.class,"QidengAgents");
             if(binding!=null&&speaker.generation()==binding.generation(p,speaker.body())){
@@ -450,7 +507,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         if(Thread.currentThread()!=serverThread || !isEnabled() || speaker==null) return false;
         var t=talks.get(p.getUniqueId());
         if(t==null || t.player!=p || t.selected==null || t.selected.body()!=speaker || !t.eligible()) return false;
-        var now=scene(p,t.service,t.legacy);
+        var now=scene(p,t.service,t.legacy,t.nearby);
         return t.named?now.nearby.contains(t.selected):t.selected.equals(now.gaze);
     }
 
@@ -458,20 +515,36 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         final Player player;
         final SkySpeech service;
         final VoiceInput input;
-        final boolean legacy;
+        final boolean legacy, nearby;
         Scene scene, captured=Scene.EMPTY;
         Nearby selected, direct;
         long until;
         boolean named,responding;
         UUID epoch, pending, deferred;
         long nextRecognition, nextHint;
+        long busyUntil;
+        NearbyCaptions audience, recipients;
+        Scene receiving=Scene.EMPTY;
+        record Heard(short[] pcm, NearbyCaptions audience, Scene scene, long expires) {}
+        Heard waiting;
+        long deadline;
+
+        void clearWaiting() {
+            if(waiting!=null) Arrays.fill(waiting.pcm,(short)0);
+            waiting=null;
+            audience=recipients=null;
+        }
 
         Talk(Player player, SkySpeech service, Scene scene, boolean legacy) {
+            this(player,service,scene,legacy,false);
+        }
+        Talk(Player player, SkySpeech service, Scene scene, boolean legacy,boolean nearby) {
             this.player = player;
             this.service = service;
             this.legacy = legacy;
+            this.nearby = nearby;
             this.scene = scene;
-            this.input = new VoiceInput(audio.decoder());
+            this.input = new VoiceInput(audio.decoder(),nearby);
             this.epoch = UUID.randomUUID();
             input.renew(epoch,System.nanoTime());
         }
@@ -483,14 +556,125 @@ public final class QidengVoice extends JavaPlugin implements Listener {
             var id=player.getUniqueId();
             return !input.revoked() && player.isOnline() && !player.isDead() && player==Bukkit.getPlayer(id)
                 && player.getGameMode()!=org.bukkit.GameMode.SPECTATOR && Session.ready(player)
+                && (!nearby || automatic && preference(player)==0)
                 && player.hasPermission("qideng.voice.use") && player.hasPermission(SPEAK)
                 && player.hasPermission(LISTEN) && service==provider(SkySpeech.class,"QidengSkyVoice")
                 && gate.allowed(id,connection(id),0);
         }
 
+        private void attend(Nearby n) {
+            if(n==null || !(n.body() instanceof Villager)) return;
+            var folk=provider(FolkConversation.class,"QidengSociety");
+            if(folk!=null) folk.attending(player,n.body(),n.generation());
+        }
+
+        /** Ordinary SVC delivery stays live. A single recognition supplies the subtitle
+         * and (only for a stable addressee) one game response. No ambient audio replay. */
+        private boolean nearbyTurn(UUID id,long now) {
+            var c=connection(id);
+            if(c==null || c.grouped() || !(c.range()>0)) return false;
+            boolean busy=input.collecting() || pending!=null || waiting!=null || now<busyUntil;
+            Scene next=busy || promptTick%5==0 ? scene(player,service,false,true):scene;
+            if(!busy && !turns.containsKey(id) && next.gaze!=null
+                    && (!next.gaze.equals(scene.gaze) || now>=nextHint)) {
+                nextHint=now+2_500_000_000L;
+                player.sendActionBar(Component.text("附近语音 · "+next.gaze.name()+" 在听",VoicePanel.TEAL));
+            }
+            if(selected!=null && !(named?next.nearby.contains(selected):selected.equals(next.gaze))) {
+                selected=null;
+                deferred=null;
+                busyUntil=0;
+            }
+            if(pending!=null) {
+                captured=captured.retain(next);
+                if(recipients!=null) recipients.retain(c.range());
+                if(now>=deadline) {
+                    pending=null;
+                    recipients=null;
+                    busyUntil=0;
+                    service.cancel(id);
+                }
+            }
+            if(waiting!=null) {
+                waiting.audience.retain(c.range());
+                if(now>=waiting.expires) {
+                    Arrays.fill(waiting.pcm,(short)0);
+                    waiting=null;
+                } else if(!waiting.scene.equals(next)) {
+                    waiting=new Heard(waiting.pcm,waiting.audience,waiting.scene.retain(next),waiting.expires);
+                }
+            }
+            boolean began;
+            double range;
+            synchronized(input) {
+                if(input.revoked() || talks.get(id)!=this) return false;
+                input.renew(epoch,now);
+                began=input.began();
+                range=Math.min(c.range(),input.range());
+            }
+            if(began) {
+                selected=null;
+                deferred=null;
+                captured=Scene.EMPTY; // Never answer the previous question over the new one.
+                busyUntil=0;
+                if(waiting!=null) waiting=new Heard(waiting.pcm,waiting.audience,Scene.EMPTY,waiting.expires);
+                audience=new NearbyCaptions(player,range);
+                receiving=scene.retain(next).within(player,range);
+                stop(id);
+                if(!audience.empty() || !receiving.nearby.isEmpty()) service.prepareInput();
+                if(!receiving.nearby.isEmpty()) service.prepareOutput();
+                attend(receiving.gaze);
+            }
+            scene=next;
+            if(audience!=null) {
+                // The SVC thread can publish a quieter frame between ticks. Read
+                // the final radius and seal the PCM in one critical section.
+                short[] pcm;
+                boolean collecting;
+                synchronized(input) {
+                    if(input.revoked() || input.hasBegun()) return !input.revoked();
+                    range=Math.min(range,input.range());
+                    pcm=input.poll(epoch,now);
+                    collecting=input.collecting();
+                }
+                try {
+                    receiving=receiving.retain(next).within(player,range);
+                    audience.retain(range);
+                    if(pcm!=null && pcm.length>=9600 && (!audience.empty() || !receiving.nearby.isEmpty()) && waiting==null) {
+                        waiting=new Heard(pcm,audience,receiving,now+14_000_000_000L);
+                        pcm=null;
+                    } else if(!collecting && !audience.empty() && (pcm==null || waiting!=null || pcm.length<9600)) {
+                        player.sendActionBar(Component.text("刚才没听清，请再说一次。",VoicePanel.MUTED));
+                    }
+                } finally {
+                    if(pcm!=null) Arrays.fill(pcm,(short)0);
+                }
+                if(!collecting) audience=null;
+            }
+            if(waiting!=null && pending==null) {
+                synchronized(input) {
+                    if(input.revoked()) return false;
+                    var segment=waiting;
+                    waiting=null;
+                    captured=segment.scene;
+                    recipients=segment.audience;
+                    pending=UUID.randomUUID();
+                    deadline=now+14_000_000_000L;
+                    busyUntil=deadline;
+                    try { service.listen(player,pending,segment.pcm); }
+                    catch(RuntimeException | LinkageError error) {
+                        Arrays.fill(segment.pcm,(short)0);
+                        throw error;
+                    }
+                }
+            }
+            return !input.revoked();
+        }
+
         boolean refresh() {
             UUID id = player.getUniqueId();
             if (!eligible()) return false;
+            if (nearby) return nearbyTurn(id,System.nanoTime());
             var next=scene(player,service,legacy);
             long now = System.nanoTime();
             if(direct!=null) {
@@ -586,7 +770,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 || !p.canSee(npc) || !p.hasLineOfSight(npc)
                 || synth == null || line == null || line.isBlank() || line.length() > 96) return false;
         LongSupplier current=()-> {
-            var talk=talks.get(p.getUniqueId());
+            var talk=engaged(p.getUniqueId());
             if(talk!=null && !talk.matches(npc)) return -1;
             return p.isOnline() && !p.isDead() && p.getGameMode()!=org.bukkit.GameMode.SPECTATOR
                 && p.hasPermission("qideng.travel") && npc.isValid() && npc.getWorld()==p.getWorld()
@@ -612,7 +796,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                 || role == null || !role.matches("[a-z][a-z0-9_]{1,15}")
                 || line == null || line.isBlank() || line.length() > 96 || line.chars().anyMatch(Character::isISOControl)
                 || turns.containsKey(owner.getUniqueId())) return false;
-        var privateTalk=talks.get(owner.getUniqueId());
+        var privateTalk=engaged(owner.getUniqueId());
         // During capture only a direct, resolved answer may start playback. Never a reminder.
         if(privateTalk!=null&&(!privateTalk.responding||!addressed(owner,companion)))return false;
         var binding = provider(CompanionBinding.class, "QidengAgents");
@@ -626,7 +810,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
                     || owner.hasMetadata("NPC") || !Session.ready(owner)
                     || owner.getWorld() != companion.getWorld() || !owner.canSee(companion)
                     || !owner.hasLineOfSight(companion)
-                    || talks.get(owner.getUniqueId())!=privateTalk
+                    || (privateTalk!=null?talks.get(owner.getUniqueId()):engaged(owner.getUniqueId()))!=privateTalk
                     || privateTalk!=null&&!addressed(owner,companion)
                     || !binding.voice(owner,companion,generation,role)) return -1;
             return binding.generation(owner, companion);
@@ -651,7 +835,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
         LongSupplier current=()-> {
             if(folk!=provider(FolkConversation.class,"QidengSociety") || cast!=provider(CompanionCast.class,"QidengSkyVoice"))
                 return -1;
-            var turn=talks.get(p.getUniqueId());
+            var turn=engaged(p.getUniqueId());
             if(turn!=null && !turn.matches(speaker)) return -1;
             return folk.playbackGeneration(p,speaker,role);
         };
@@ -696,12 +880,20 @@ public final class QidengVoice extends JavaPlugin implements Listener {
 
     private void tick() {
         gate.expire(System.nanoTime());
-        if(++promptTick>=40) {
-            promptTick=0;
+        if(++promptTick>=40) promptTick=0;
+        if(promptTick==0 || automatic && promptTick%5==0) {
             var service=provider(SkySpeech.class,"QidengSkyVoice");
             if(service!=null && ready()) for(var p:Bukkit.getOnlinePlayers()) {
                 if(automatic) {
-                    if(!panel.prompted(p) && listen(p))panel.welcome(p,preference(p)==1);
+                    var id=p.getUniqueId();
+                    if(talks.containsKey(id) || !listen(p)) continue;
+                    if(!panel.prompted(p)) panel.welcome(p,preference(p)==1);
+                    if(preference(p)!=0 || !p.hasPermission(SPEAK)) continue;
+                    try {
+                        var t=new Talk(p,service,scene(p,service,false,true),false,true);
+                        gate.start(id,t.input);
+                        talks.put(id,t);
+                    } catch(RuntimeException | LinkageError unavailable) { failed++; }
                     continue;
                 }
                 if(!panel.prompted(p) && !talking(p) && Session.ready(p) && connected(p)
@@ -717,7 +909,7 @@ public final class QidengVoice extends JavaPlugin implements Listener {
             UUID id = talk.player.getUniqueId();
             if (talks.get(id) == talk) {
                 cancel(id);
-                if (talk.player.isOnline() && Session.ready(talk.player))
+                if (!talk.nearby && talk.player.isOnline() && Session.ready(talk.player))
                     talk.player.sendMessage("居民私聊已结束。请停顿半秒后再使用普通语音。");
             }
         }

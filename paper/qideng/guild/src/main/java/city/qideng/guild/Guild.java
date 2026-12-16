@@ -46,6 +46,7 @@ public final class Guild extends JavaPlugin implements Listener {
     Gazette newsstand;
     Gate streetGate;
     TowerNotice towerNotice;
+    private final CampGuide camps=new CampGuide(this);
     Lanterns lanterns;
     Market market;
     Arcs arcs;
@@ -169,6 +170,7 @@ public final class Guild extends JavaPlugin implements Listener {
         if(world!=null) world.removeMetadata("qideng-guild",this);
         if(streetGate!=null) streetGate.close();
         if(towerNotice!=null) towerNotice.close();
+        camps.close();
         if(newsstand!=null) newsstand.close();
         if(reception!=null) reception.stop();
         arrival=null;
@@ -214,7 +216,7 @@ public final class Guild extends JavaPlugin implements Listener {
     void car(Player p,Expeditions.Site site) {
         var id=p.getUniqueId();
         int[] at=site==null?Expeditions.HALL:site.gate();
-        boolean trapped=atlas.at(p.getLocation())!=null && site==null;
+        boolean trapped=atlas.at(p.getLocation())!=null && (site==null || camps.atRelic(p,site));
         Ledger.check(playing(p) && (station(p) || trapped) && runs.of(p)==null,"请在公会或副本集合点搭乘驿车。");
         Ledger.check(travel.getOrDefault(id,0L)<=System.currentTimeMillis(),"驿车正在掉头，请稍等。");
         Ledger.check(!p.isInsideVehicle() && transit.add(id),"请先下车或稍等一会儿。");
@@ -229,7 +231,9 @@ public final class Guild extends JavaPlugin implements Listener {
                     p.sendMessage("驿车未出发，请留在候车处重试。"); return;
                 }
                 travel.put(id,System.currentTimeMillis()+3000L);
-                p.sendMessage(site==null?"已到公会。":"已到"+site.shortName()+"。右键集合按钮或打开手册报名。");
+                if(site==null) p.sendMessage("已到公会。");
+                else if(site.tower()) p.sendMessage("已到试炼塔。看向标有难度的按钮，右键报名。");
+                else camps.arrive(p,site);
             });
         });
     }
@@ -244,12 +248,14 @@ public final class Guild extends JavaPlugin implements Listener {
         if(waterfront!=null) waterfront.tick();
         if(streetGate!=null) streetGate.tick();
         if(towerNotice!=null) towerNotice.tick();
+        camps.tick();
         for(Player p:Bukkit.getOnlinePlayers()) if(allowed(p)) {
             if(checked.add(p.getUniqueId())) {
                 vault.enter(p);
                 if(playing(p) && !station(p) && atlas.at(p.getLocation())!=null && runs.of(p)==null)
                     p.sendMessage("你停在上一场远征的遗迹中。打开手册的公会页即可返回大厅。");
             }
+            TowerKeys.hint(this,p);
             arcs.tick(p);
             jobs.visit(p);
         }
@@ -279,6 +285,7 @@ public final class Guild extends JavaPlugin implements Listener {
         if(db!=null) db.forget(id);
         if(desk!=null) desk.close(id);
         if(reception!=null) reception.leave(id);
+        camps.leave(id);
         checked.remove(id); transit.remove(id); travel.remove(id);
     }
     @EventHandler(priority=EventPriority.HIGH)
@@ -291,9 +298,19 @@ public final class Guild extends JavaPlugin implements Listener {
         var s=routes.find(label);
         Player p=e.getPlayer();
         if(s!=null && Tag.BUTTONS.isTagged(b.getType())) {
+            if(s.tower() && TowerKeys.click(this,p,s,b)) { e.setCancelled(true); return; }
             int[] a=s.button();
             int offset=b.getZ()-a[2];
-            if(b.getX()!=a[0] || b.getY()!=a[1] || (s.tower()?offset<0 || offset>6 || offset%3!=0:offset!=0)) return;
+            if(!s.tower() && camps.relic(s,b)) {
+                e.setCancelled(true);
+                if(runs.of(p)==null) desk.action(p,()->desk.rendezvous(p,s));
+                else p.sendActionBar(net.kyori.adventure.text.Component.text("已在副本中，按本场目标继续。"));
+                return;
+            }
+            if(b.getX()!=a[0] || b.getY()!=a[1] || (s.tower()?offset<0 || offset>6 || offset%3!=0:offset!=0)) {
+                if(!s.tower()) { e.setCancelled(true); camps.hint(p,s,true); }
+                return;
+            }
             e.setCancelled(true);
             desk.site(p,s,offset/3,0);
         } else if(label.equals("guild") && (Tag.ALL_SIGNS.isTagged(b.getType()) || b.getType()==Material.BEACON)) {
@@ -304,6 +321,7 @@ public final class Guild extends JavaPlugin implements Listener {
             });
         } else if(s!=null && Tag.ALL_SIGNS.isTagged(b.getType())) {
             e.setCancelled(true);
+            if(!s.tower()) { camps.hint(p,s,true); return; }
             desk.action(p,()->{
                 if(s.tower() && (b.getX()==-35 || b.getX()==-43)) desk.pocket(p,0);
                 else if(runs.of(p)!=null) desk.trial(p);
@@ -316,8 +334,16 @@ public final class Guild extends JavaPlugin implements Listener {
                 desk.action(p,()->gallery.cabinet(p));
                 return;
             }
-            if(s!=null && !s.tower() && b.getX()==s.gate()[0]-5 && Math.abs(b.getZ()-s.gate()[2])<=1 && b.getY()==s.gate()[1]) return;
-            if(s!=null && !s.tower() && b.getX()==s.gate()[0]+5 && b.getY()==s.gate()[1]) return;
+            if(s!=null && !s.tower()) {
+                if(CampGuide.publicBox(s,b)) {
+                    p.sendActionBar(net.kyori.adventure.text.Component.text("共用箱 · 放入的东西其他人也能取走。"));
+                    return;
+                }
+                if(CampGuide.furnace(s,b)) return;
+                e.setCancelled(true);
+                camps.hint(p,s,true);
+                return;
+            }
             e.setCancelled(true);
             if(runs.of(p)!=null) desk.trial(p); else desk.pocket(p,0);
         }

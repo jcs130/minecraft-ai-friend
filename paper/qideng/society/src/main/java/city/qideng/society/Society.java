@@ -84,6 +84,17 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         if(who.island()) island.narrate(p,who,line);
         else voice.replyFolk(p,actors.get(id).body(),proof.generation(),who.voice(),line);
     }
+    public void guildGreeting(Player p,String id,String line) { guildGreeting(p,id,line,Component.empty()); }
+    public void guildGreeting(Player p,String id,String line,Component extra) {
+        var proof=present(p,id);
+        if(proof==null || line==null || line.isBlank() || line.length()>96 || line.chars().anyMatch(Character::isISOControl)) return;
+        Actor a=actors.get(id);
+        if(a==null || !a.person().clerk() || !visible(p,a.body(),4)) return;
+        life.said(p,a,line);
+        voice.greet(p,a.body(),a.generation());
+        p.sendMessage(Component.text(a.name()+"　",NamedTextColor.GOLD).append(Component.text(line,NamedTextColor.WHITE)).append(extra));
+        voice.replyFolk(p,a.body(),a.generation(),a.person().voice(),line);
+    }
     public void guildStory(Player p,String id) {
         if(!Bukkit.isPrimaryThread() || !ready(p)) return;
         for(var c:Chapter.ALL) if(c.lead().equals(id)) { stories.open(p,c); return; }
@@ -96,6 +107,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         if(role==null || !role.clerk()) return false;
         var old=actors.get(id);
         if(old!=null) return old.body()==v;
+        v.setSilent(true);
         var a=new Actor(role,v.getUniqueId(),++serial,0);
         actors.put(id,a);
         bodies.put(v.getUniqueId(),a);
@@ -234,6 +246,7 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
             nativeGen=residents.bodyGeneration(uuid);
         } else return null;
         if(p==null || nativeGen<0 || actors.containsKey(p.id())) return null;
+        v.setSilent(true);
         var a=new Actor(p,uuid,++serial,nativeGen);
         actors.put(a.id(),a);
         bodies.put(uuid,a);
@@ -321,6 +334,11 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     @Override public String voiceFor(Player p,LivingEntity body,long generation) {
         if(generation<=0 || generation(p,body)!=generation) return null;
         return bodies.get(body.getUniqueId()).person().voice();
+    }
+    @Override public void attending(Player p,LivingEntity v,long generation) {
+        if(generation<=0 || generation(p,v)!=generation || !v.isTrackedBy(p)) return;
+        Actor a=bodies.get(v.getUniqueId());
+        if(a.person().walker()) residents.attend(a.uuid(),a.nativeGeneration(),p);
     }
     @Override public void hear(Player p,LivingEntity v,String words) {
         if(voice.addressed(p,v) && generation(p,v)>0) life.speak(p,bodies.get(v.getUniqueId()),words,true);

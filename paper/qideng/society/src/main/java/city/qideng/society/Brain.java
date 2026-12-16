@@ -154,7 +154,7 @@ final class Brain implements AutoCloseable {
             +"{\"action\":\"英文动作名\",\"reply\":\"说出口的话\"}。本次允许："+acts+"。";
         if(brief) system+="只用一个短句，保留事实中的原词，不要旁白或异体标点。";
         String scene=switch(x.mode) {
-            case PLAYER->"和一位来访者私下谈话";
+            case PLAYER->"先接住对方刚说的那句话，直接回答问题，闲聊可自然回问。不要硬聊心愿、派任务或无故离开。";
             case ROUTINE->"空闲时安排下一件事。优先找熟人交流、履行约定，熟人已见过时也可拜会新邻居或按天气活动";
             case OPEN->"你主动向熟人开口，提一件手上的事，等对方回应";
             case REPLY->"熟人开口了，结合自己的需要作答";
@@ -278,9 +278,19 @@ final class Brain implements AutoCloseable {
                 return new Decision(Act.inspect,"我先去看看料桶。",false);
             if(!x.interest.isEmpty()) return new Decision(Act.greet,"原来你喜欢"+x.interest+"，我记下了。",false);
             if(x.words.contains("故事") || x.words.contains("以前")) return new Decision(Act.chat,x.self.story(),false);
-            if(!x.bond.interest().isEmpty()) return new Decision(Act.chat,"我还记得你喜欢"+x.bond.interest()+"。",false);
-            return new Decision(Act.greet,(x.bond.visits()>0?"又见面了。":"初次见面，我叫"+x.self.name()+"。")
-                +"我打算"+x.self.wish()+"。",false);
+            if(x.words.matches(".*(忙什么|忙些|近况|心愿|打算|想做|今天干|最近在).*"))
+                return new Decision(Act.chat,"我正打算"+x.self.wish()+"。你呢，今天过得怎么样？",false);
+            if(x.words.matches(".*(是谁|叫什么|做什么的|介绍自己|哪里人).*"))
+                return new Decision(Act.chat,"我叫"+x.self.name()+"，是"+x.self.district()+"的"+x.self.job()+"。",false);
+            if(x.words.matches(".*(听到|听见|听得见|在吗|听清|能听).*"))
+                return new Decision(Act.chat,"听得见，这回很清楚。你接着说。",false);
+            if(x.words.matches(".*(再见|回头见|先走了|拜拜).*")) return new Decision(Act.greet,"好，路上慢点。下次见！",false);
+            if(x.words.matches(".*(你好|您好|好啊|早上好|晚上好|哈喽|嗨|早安|好久不见).*"))
+                return new Decision(Act.greet,x.bond.visits()>0?"又见面了。今天过得怎么样？":
+                    "你好呀，我叫"+x.self.name()+"。你是第一次来"+x.self.district()+"吗？",false);
+            if(x.words.matches(".*(累了|难过|不开心|心情不好|好烦|好累).*"))
+                return new Decision(Act.chat,"那就先歇一会儿吧。愿意跟我说说发生了什么吗？",false);
+            return new Decision(Act.chat,"这句我没太明白，能再跟我说说吗？",false);
         }
         if(x.self.island() && x.options.contains(Act.letter)) return new Decision(Act.letter,
             x.mode==Mode.OPEN?x.other+"，我正打算"+x.self.wish()+"。你那边怎么样？":

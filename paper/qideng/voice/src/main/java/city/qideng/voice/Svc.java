@@ -77,7 +77,15 @@ final class Svc implements VoicechatPlugin, Audio {
         if (input == null) return;
         try {
             if (!c.isConnected() || c.isDisabled() || c.isInGroup()) input.revoke();
-            else input.frame(() -> e.getPacket().getOpusEncodedData(), now);
+            else if(input.authorized(now)) {
+                var current=api;
+                if(current==null) { input.revoke(); return; }
+                var packet=e.getPacket();
+                double range=Math.min(48,current.getVoiceChatDistance());
+                if(packet.isWhispering())
+                    range=Math.min(range,current.getServerConfig().getDouble("whisper_distance",24));
+                input.packet(packet::getOpusEncodedData,now,packet.toStaticSoundPacket().getSequenceNumber(),range);
+            }
         } catch (RuntimeException | LinkageError error) {
             input.revoke();
         }

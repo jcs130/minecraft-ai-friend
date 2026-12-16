@@ -116,7 +116,7 @@ final class Almanac implements Listener {
                 if(!plugin.ready(p) || plugin.faces.loaded(p)) return;
                 plugin.faces.pack(p,true);
                 if(plugin.faces.loaded(p)) p.setMetadata(Painted.LOADED,new org.bukkit.metadata.FixedMetadataValue(plugin,true));
-                p.sendMessage(Component.text("灯河百相已启用。右键街坊说话，空手按 F 翻手册。",PEARL)
+                p.sendMessage(Component.text("灯河百相已启用。看着街坊说话或打字，右键可单独聊。",PEARL)
                     .append(Component.text(" 〔语音〕",JADE).clickEvent(ClickEvent.runCommand("/qdvoice panel")))
                     .append(Component.text(" 〔衣橱〕",HONEY).clickEvent(ClickEvent.runCommand("/qdysm"))));
             }
@@ -369,6 +369,25 @@ final class Almanac implements Listener {
     private void whisper(Player p,Person x) {
         chat(p,x,null);
     }
+    // Capture the page only during the originating main-thread submit. Ordinary speech never opens a page.
+    private UUID submitting;
+    UUID dialogStamp(Player p) {
+        return submitting!=null && submitting.equals(windows.get(p.getUniqueId()))?submitting:null;
+    }
+    private void say(Player p,Person x,Society.Actor a,String words) {
+        var ticket=UUID.randomUUID();
+        windows.put(p.getUniqueId(),ticket);
+        submitting=ticket;
+        try {
+            if(x.island()) plugin.island.speak(p,x,words);
+            else plugin.life.speak(p,a,words,false);
+        } finally { submitting=null; }
+    }
+    void resume(Player p,Person x,UUID ticket,String line) {
+        if(ticket==null || !windows.remove(p.getUniqueId(),ticket) || !plugin.ready(p)
+                || p.getOpenInventory().getTopInventory().getType()!=org.bukkit.event.inventory.InventoryType.CRAFTING) return;
+        chat(p,x,line);
+    }
     void chat(Player p,Person x,String line) {
         var a=plugin.actors.get(x.id());
         if(!(x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a))) {
@@ -376,16 +395,14 @@ final class Almanac implements Listener {
             return;
         }
         var menu=new Page(p);
+        String words=line==null?"你好，我是"+x.name()+"。今天想聊点什么？":line;
         menu.add("说给"+x.name()+"听",(u,w)->{
-            if(w.isBlank()) { page(u,x); return; }
-            if(x.island()) plugin.island.speak(u,x,w); else plugin.life.speak(u,a,w,false);
+            if(w.isBlank()) { chat(u,x,words); return; }
+            say(u,x,a,w);
         });
-        menu.voice(p);
-        menu.add("返回小传",(u,w)->page(u,x));
-        if(plugin.faces!=null && !plugin.faces.loaded(p))
-            menu.add("启用立绘与皮肤",(u,w)->pack(u,false));
-        else menu.add("告别",(u,w)->plugin.voice.finishGreeting(u));
-        String words=line==null?x.nature():line;
+        menu.add("最近在忙什么？",(u,w)->say(u,x,a,"最近在忙什么？"));
+        menu.add("听一段往事",(u,w)->say(u,x,a,"能讲一段你的故事吗"));
+        menu.add("告别",(u,w)->plugin.voice.finishGreeting(u));
         var body=plugin.faces!=null && plugin.faces.loaded(p) && Folio.supported(x)
             ?Folio.chat(x,words):token(TOKENS.getOrDefault(x.key(),Material.LANTERN),Component.text(words,PEARL));
         menu.show(p,x.title(),List.of(body),true,2);
