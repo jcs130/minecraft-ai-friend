@@ -27,10 +27,14 @@ def rows(f):
 
 
 BOOKS="nextpage thirdpage signed".split()
+COAST="hand one us entry worldcard evening".split()
+FRONT={"gamewest":"roses","gamedoor":"veranda","dusk":"dusk"}
 
 
 def digest_asset(name):
     source=ROOT/"reports/qd19" if name in BOOKS else SHOTS
+    if name in COAST:source=ROOT/"reports/qd20"
+    if name in FRONT:source,name=ROOT/"portal/public",FRONT[name]
     b=(source/(name+".png")).read_bytes()
     assert b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(1100,680),name
     return "data:image/png;base64,"+base64.b64encode(b).decode("ascii")
@@ -153,7 +157,8 @@ def main(target):
     data=catalog()
     assert {p.stem for p in SHOTS.glob("*.png")}==set(VIEWS)
     assert {p.stem for p in (ROOT/"reports/qd19").glob("*.png")}==set(BOOKS)
-    shots={n:digest_asset(n) for n in VIEWS+BOOKS}
+    assert {p.stem for p in (ROOT/"reports/qd20").glob("*.png")}==set(COAST)
+    shots={n:digest_asset(n) for n in VIEWS+BOOKS+COAST+["dusk"]}
     template=read(BASE/"guide.html")
     out=template.replace("/*CATALOG*/",json.dumps(data,ensure_ascii=False,separators=(",",":")).replace("<",r"\u003c"))
     out=out.replace("/*PHOTOGRAPHS*/",json.dumps(shots,separators=(",",":"))).encode("utf8")
@@ -162,5 +167,5 @@ def main(target):
 
 
 if __name__=="__main__":
-    if len(sys.argv)!=2:raise SystemExit("python guild/preview.py path/to/qideng-guild-26.3-qd19.html")
+    if len(sys.argv)!=2:raise SystemExit("python guild/preview.py path/to/qideng-guild-26.3-qd20.html")
     main(Path(sys.argv[1]))

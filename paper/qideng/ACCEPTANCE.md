@@ -2,6 +2,24 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd20 · 新服、西墙与官网
+
+检出 `feat/qideng-pure-paper-26.3`。先读[本轮记录](reports/QD20.md)。以下均在开发副本运行。手记与站点的安装包只依赖公开源文件，不含世界。复核三份清单从 `paper/qideng` 执行。
+
+```text
+python -B verify.py --quest
+python -B cloud/release/rebuild.py --cache <cache>
+python -B guild/it/album_privacy.py --cache <cache>
+python -B guild/it/harbor_cases.py --cache <cache>
+npm ci --prefix portal --ignore-scripts --no-audit --no-fund
+node --test portal/tests/portal.test.mjs
+```
+
+1. 在已确认 EULA 的独立世界，按[庭院](guild/COURTYARD.md)、[手账](guild/STUDIO.md)和[官网联动](portal/README.md)准备输入。只做普通访客验收时，使用脱敏的房间与庭院，保持旧影和保管人绑定为空。命令 `python -B guild/it/portal_link.py --cache <cache> --accept-eula --wardrobe --pages` 测到浏览器。再加 `--via` 测 26.1 兼容层。用相应协议的 Mineflayer，分别核验同墙不同像素、双人合影、个人书页和署名、同意范围、撤图联撤以及重启后旧号。
+2. 执行[世界任务](guild/TIDES.md)中的否决、共建、战斗和五期实物复核。首期两人交付 5 和 3 份，必须拦住旧订单，个人箱按本人结算。未参战的旁观者不改变进度。查占位拒建与三份原物品保留。加速日历只在合成世界运行。
+3. 核对[网站部署边界](portal/README.md)。在合成测试中让浏览器用匿名身份读取。游戏和官网的展出权限分开，同意官网后，合影第二人也须确认。检索一张已撤展作品的图、预览和正文都应为 404。断开回环上报后公共数据返回 503。网站不提供私人相册或新服指令通道。
+4. 只读线上复查可运行 `python -B portal/tests/layout.py --live`，打开六页并检查旧账号入口，不进行登录。用日常客户端连服前另看[客户端说明](cloud/release/README.md)。请勿在正式角色或地图上做破坏性验收。
+
 ## qd19 · 故人来信和两家合办
 
 开发分支 `feat/qideng-pure-paper-26.3`。本期公会 0.8.1。先看[本版报告](reports/QD19.md)和[西街说明](guild/README.md)。已装好 qd18b 的栖灯实例升级时，**仅在栖灯空服停机并验证整套备份后替换公会插件，不重装地图**。独立复验用新建回环测试服和合成角色，不复制正式账号库或角色。公开更新包只含代码与规则，地图由服主单独保管。
@@ -40,8 +58,8 @@ python -B guild/it/pad_letters.py --cache $cache --wardrobe --client-home $clien
 
 ```powershell
 python -B verify.py --quest
-python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd19.html"
-Get-FileHash "$env:TEMP/qideng-guild-26.3-qd19.html"
+python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd20.html"
+Get-FileHash "$env:TEMP/qideng-guild-26.3-qd20.html"
 ```
 
 完整复建请在单独的开发工作树使用 JDK 25.0.5 和 Python 3.12。需要仓库里的 `assets/cloud-city/qiandeng-v3.schem` 与 `paper/integrations/qiandeng-hud-pilot`，避免只检出 `paper/qideng`。运行 `python -B cloud/release/rebuild.py --cache .lab`，按模块构建并逐字节核验十四个 jar、更新包、图绘、立体图鉴和清单。只写构建目录与依赖缓存，缺少的编译依赖从原有下载地址获取并校验，不启动服务器。压缩库或 JDK 不同须区分编译差异与 ZIP 压缩差异。

@@ -1,4 +1,4 @@
-"""Rebuild the qd19 plugin set and compare it against the published files.
+"""Rebuild the qd20 plugin set and compare it against the published files.
 
 Run in an independent checkout. Outputs go to module/build only. Never pass a
 server directory. Like build.py, a missing compile dependency is downloaded
