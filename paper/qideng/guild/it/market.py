@@ -79,10 +79,18 @@ def walk(lab,p,v,art=False):
     travel(lab,p.name,(112,78,41))
     press(v,stale,"确认交付")
     p.wait("请当面找")
+    paused=v.page("当面再核价")
+    assert "确认交付" not in str(paused["actions"]) and "带我认路" in str(paused)
     assert amount(lab,"wheat")==12 and saved(lab)[0]["deliveries"]==1
     visit(lab,"r10")
-    press(v,ask(v,"阿禾","我有货单"),"交付 小麦")
-    press(v,v.page("确认交付"),"确认交付")
+    press(v,paused,"当面再核价")
+    reopened=v.page("确认交付")
+    assert amount(lab,"wheat")==12 and saved(lab)[0]["deliveries"]==1
+    press(v,stale,"确认交付")
+    time.sleep(.4)
+    assert v.pages.empty() and amount(lab,"wheat")==12
+    print("PASS fresh quote only after return, old choice ignored",flush=True)
+    press(v,reopened,"确认交付")
     result=v.page("交易回执")
     c=town(lab)
     earned=c["offers"]["take:r10"]["coins"]

@@ -85,6 +85,29 @@ def session(lab,p,v,which):
                 assert who=="r03"
                 give(lab,"paper",9)
             page=ask(v,name,"我回来了","往来书")
+            if which==1 and (kind=="give" or (who=="s01" and pos>0)):
+                # Walk out with the letter open, then return without retyping a greeting.
+                label="确认交给" if kind=="give" else "听"+name+"说"
+                prior=saved(lab)[0]
+                count=amount(lab,task["name"].lower()) if kind=="give" else None
+                travel(lab,p.name,(82,170,100))
+                press(v,page,label)
+                paused=v.page("回到身边再看")
+                assert "这一步替你留着" in str(paused) and "带我认路" in str(paused)
+                assert label not in str(paused["actions"])
+                assert saved(lab)[0]["active"]["r03"]==prior["active"]["r03"]
+                if count is not None:
+                    assert amount(lab,task["name"].lower())==count
+                    assert "没有收取物品" in str(paused)
+                stand(lab,p,v,who)
+                time.sleep(.55)
+                press(v,paused,"回到身边再看")
+                resumed=v.page(label)
+                press(v,page,label)
+                time.sleep(.45)
+                assert v.pages.empty() and saved(lab)[0]["active"]["r03"]==prior["active"]["r03"]
+                page=resumed
+                print("PASS missed, returned and checked again",who,kind,flush=True)
             if kind=="supply":
                 press(v,page,"出售纸")
                 press(v,v.page("确认交付"),"确认交付")

@@ -15,7 +15,7 @@ def step(lab,v,who,label,expected="往来书"):
     return v.page(expected)
 
 
-def episode(lab,p,v):
+def episode(lab,p,v,*,walk_away=False):
     lab.send("weather clear")
     lab.send("time set 1000")
     artificial(lab)
@@ -24,6 +24,21 @@ def episode(lab,p,v):
     press(v,ask(v,"雨笺"),"读信")
     choices=v.page("选一条路")
     assert "追查旧账" in str(choices) and "替他补一句话" in str(choices)
+    if walk_away:
+        travel(lab,p.name,(-40,75,-12))
+        press(v,choices,"替他补一句话")
+        paused=v.page("回到身边再看")
+        p.wait("还没签下这封信")
+        assert "带我认路" in str(paused) and not any(u["active"] for u in saved(lab))
+        visit(lab,"r03")
+        press(v,paused,"回到身边再看")
+        fresh=v.page("选一条路")
+        assert "追查旧账" in str(fresh["actions"])
+        press(v,choices,"追查旧账")
+        time.sleep(.4)
+        assert v.pages.empty() and not any(u["active"] for u in saved(lab))
+        print("PASS missed signature, returned, fresh choice still required",flush=True)
+        choices=fresh
     press(v,choices,"追查旧账")
     v.page("找山栀")
     press(v,choices,"替他补一句话")
@@ -76,7 +91,7 @@ def main():
         with lab.run():
             loaded(lab)
             p,v=t.enter(lab)
-            episode(lab,p,v)
+            episode(lab,p,v,walk_away=True)
             depart(lab,p,0)
             yard.send(lab,"save-all flush","Saved the game",65)
         first=saved(lab)[0]["active"]["r03"]

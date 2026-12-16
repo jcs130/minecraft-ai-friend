@@ -11,7 +11,7 @@
 
 ### qd18 的地图与选址
 
-正式版用 0.7.2 对应的海岸版地图，SHA-256 为 `7f6fa999d4162179b4485569f67089e67e3d66dea9c74b3feea1462968854534`。早期实验地图只供核对旧报告。以现有仓库的 `expeditions.json` 核对规则，绝不要把新老两张图先后写进同一个世界。旧世界在不同日期的备份可能有家具、灯具和铜材氧化程度的区别。
+0.7.2 与 0.7.3 使用同一份海岸版地图，SHA-256 为 `7f6fa999d4162179b4485569f67089e67e3d66dea9c74b3feea1462968854534`。早期实验地图只供核对旧报告。以现有仓库的 `expeditions.json` 核对规则，绝不要把新老两张图先后写进同一个世界。旧世界在不同日期的备份可能有家具、灯具和铜材氧化程度的区别。
 
 黑帆海盗湾三层甲板下接新船壳，虚空回响城露出原海面。失落王朝陵墓整体向西移 24 格，集合点为 `39 64 721`，保留下沉广场和路网，在场外加设潮汐廊、石柱和日轮。地图的水下地形沿用新主世界。先前的西街柜台、公共箱和七灯门廊位置不变。
 
@@ -24,7 +24,7 @@ python -B guild/port/atlas.py --snapshot $sourceBackup --out $privateAtlas
 python -B guild/port/preflight.py $privateAtlas $targetBackupOverworld
 $env:QIDENG_TEST_ATLAS=$privateAtlas
 python -B guild/it/build_city.py --cache $cache --accept-eula --wardrobe
-python -B guild/port/audit.py "$cache/$labName/lab/dimensions/minecraft/overworld"
+python -B guild/port/verify_saved.py $privateAtlas "$cache/$labName/lab/dimensions/minecraft/overworld"
 ```
 
 `--accept-eula` 仅供已接受协议的服主在回环测试服使用。默认从零生成。需要重复实验时，`QIDENG_TEST_BASE` 仅允许同一缓存下已停机、同版本的 `qd-*` 测试目录，复制其 region 和 poi，不复制身份、数据库或实体。不得指向生产目录。端口与身份由脚本生成。
@@ -103,7 +103,7 @@ python -B guild/it/pad_guild.py --cache $cache --accept-eula --client-home $clie
 * 「回看证词」在章节目录里选已读章节。点「暂收路标」可以保留进度，改追另一封信。第一位走完某一章的旅人会把西街拱门下一盏蓝灯换成暖灯。报亭下的七块灯板另计本期城议。城中只公开合计。对话、领取与结局使用一次性回执，重读不给第二份奖励。
 * 主线可并行一张公会签约和四封街坊来信。前三章会经过三镇，完整通关需要第七层驿站和第十层的经历。每章有剧情插画。原版 Java 不启用资源包也有文字、台词和全部按钮。
 
-在离线副本上用 `python -B guild/port/identity.py <主世界维度目录>` 读取 Paper 26.3 世界标识。对新提取地图，`port/atlas.py` 已调用 `plaza.finish`。重新检查摘要，勿将旧摘要用于改装版。已经拿到同摘要最终地图的验收机无需重复生成。
+在离线副本上用 `python -B guild/port/identity.py <主世界维度目录>` 读取 Paper 26.3 世界标识。对新提取地图，`port/atlas.py` 已调用 `plaza.finish` 与 `shore.fit`。重新检查摘要，勿将旧摘要用于改装版。已经拿到同摘要最终地图的验收机无需重复生成。
 
 在前述测试参数下，`guild/it/homecoming.py` 和加 `--by-sea` 的另一轮从零开始，跨一次完整重启。接着用 `guild/it/streets.py --client-home <测试客户端根目录> --completed <qd-合成测试服目录名>` 可以在另一个回环服只回放该合成角色已完成的章节与公灯，核对七张图绘。`guild/it/pad_guild.py --client-home <测试客户端根目录>` 用虚拟手柄，沿用同一套测试客户端。`guild/it/permit.py` 及另带 `--block` 的一轮需要 nbtlib，先取消 `QIDENG_TEST_BASE`。这两轮会故意输入错误标识和摘要，预期控制台报拒绝施工。前者接着用正确许可再启两次，后者预置一个装有面包的容器验证拒建。
 
@@ -128,6 +128,8 @@ python -B guild/it/pad_guild.py --cache $cache --accept-eula --client-home $clie
 * 复验用 `guild/it/parcels.py --dawn --news` 以及再带 `--donate` 的一轮。仅供隔离存档。先用合成账号寄件，再让另一名新访客从晨报接手，最后原寄件人试另一条路。
 
 ## 百工手艺札
+
+如果确认前对方走开，打开的信会提示「这一步替你留着」。选「带我认路」找人，回到身边再翻来信即可。报价页可选「当面再核价」。重新打开只读取当下的价格、所在位置和角色身份，交物或签下路线仍需本人重新确认。只有一次点击生效，旧页不能重复交割。
 
 到阿莉娅身边问「我想学手艺」。具体人物面前问「我能跟你学吗」也能直接看信。也可以在开完第一封信后，从「街坊来信」读「百工手艺札」。
 

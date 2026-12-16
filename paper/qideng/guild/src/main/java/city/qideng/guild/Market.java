@@ -123,11 +123,11 @@ final class Market implements Listener {
         b.key(label(o)+"  "+(sale(o)?"−":"+")+o.coins(),o.title()+" · 绿宝石 "+o.coins()+" · "+left,
             n==0?MUTED:sale(o)?IVORY:TEAL,q->quote(q,o));
     }
-    private Presence required(Player p,Order o) {
-        var proof=g.society.present(p,o.issuer());
-        if(common(o)) check(g.hall(p),"请到公会柜台或物资廊交付。");
-        else check(proof!=null,"请当面找"+who(o.issuer())+"，"+where(o.issuer())+"。");
-        return proof;
+    private void revisit(Player p,Order previous) {
+        refresh();
+        Order current=g.db.town().offers.get(previous.key());
+        if(current==null) { g.desk.home(p); return; }
+        quote(p,current);
     }
     void quote(Player p,Order o) {
         refresh();
@@ -151,7 +151,10 @@ final class Market implements Listener {
         int owned=u.count(need),held=Vault.plain(p,Material.valueOf(need));
         b.line("先用个人箱 "+Math.min(owned,n)+"，再从背包收 "+Math.max(0,n-owned)+" "+g.vault.label(need)+
             "。所得放入个人箱。",MUTED);
-        if(!near) { b.line(where(sender),GOLDEN); b.key("带我认路",q->g.guide(q,sender)); }
+        if(!near) {
+            b.line(where(sender),GOLDEN);
+            b.key("带我认路",q->g.guide(q,sender)).key("当面再核价",q->revisit(q,o));
+        }
         else if(!policy.needBatch(c,o) || left==0) b.line(sale(o)?"暂时无货或今日已购足。":"这批已收齐，明晨再来。",MUTED);
         else if(owned+held<n) b.line("还差 "+(n-owned-held)+" "+g.vault.label(need)+"。",ROSE);
         else {
@@ -162,8 +165,12 @@ final class Market implements Listener {
     }
     private void exchange(Player p,Order o,long day,Presence proof) {
         refresh();
-        var live=required(p,o);
-        check(common(o) || Objects.equals(live,proof),"这位居民离开过，请当面重新问一次。");
+        if(common(o) ? !g.hall(p) : proof==null || !proof.equals(g.society.present(p,o.issuer()))) {
+            String hint=common(o)?"请到公会柜台或物资廊交付。":"请当面找"+who(o.issuer())+"，"+where(o.issuer())+"。";
+            p.sendMessage("尚未成交，物品未扣。"+hint);
+            revisit(p,o);
+            return;
+        }
         UUID id=p.getUniqueId();
         policy.validate(g.db.town(),g.db.page(id),o,day);
         check(day==today(),"刚换日，稍后重新问价。");

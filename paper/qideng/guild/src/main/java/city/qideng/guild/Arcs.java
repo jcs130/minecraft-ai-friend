@@ -2,6 +2,7 @@ package city.qideng.guild;
 
 import static city.qideng.guild.Ledger.*;
 import static city.qideng.guild.Desk.*;
+import static net.kyori.adventure.text.Component.text;
 import static city.qideng.guild.Council.*;
 import city.qideng.society.GuildDoor.*;
 import java.util.*;
@@ -300,9 +301,9 @@ final class Arcs implements Listener {
         if(m!=null && !u.chaptersRead.containsKey(id)) b.line(m.title()+" · "+m.clue(),MUTED);
         b.line(r.premise());
         if(u.chaptersRead.getOrDefault(id,0)>0) marks(b,u,id);
-        if(later(u,id)) b.line("他还在整理今天的收据。明晨五点再来。",MUTED);
+        if(later(u,id)) b.line(g.market.who(id)+"还在整理今天的收据。明晨五点再来。",MUTED);
         else if(u.active.size()>=4) b.line("手头还有四封未完的信，先办完其中一封。",ROSE);
-        else if(proof==null) b.key("带我认路",q->g.guide(q,id));
+        else if(proof==null) b.key("带我认路",q->g.guide(q,id)).key("回到身边再看",q->preview(q,id));
         else {
             int clue=m==null?0:m.branch();
             int volume=u.chaptersRead.getOrDefault(id,0);
@@ -319,8 +320,11 @@ final class Arcs implements Listener {
     }
     private void begin(Player p,Route r,Presence proof,int volume,long day,Memory remembered,int branch) {
         String id=r.actor;
-        check(proof!=null && proof.equals(g.society.present(p,id)) && Objects.equals(remembered,g.society.remembered(p,id)),
-            "请到"+g.market.who(id)+"身边，重新接一次。");
+        if(proof==null || !proof.equals(g.society.present(p,id)) || !Objects.equals(remembered,g.society.remembered(p,id))) {
+            p.sendMessage(text("还没签下这封信。请到"+g.market.who(id)+"身边，重新选一次。",GOLDEN));
+            preview(p,id);
+            return;
+        }
         g.db.update(p.getUniqueId(),"letter:"+id,(u,c)->{
             check(!u.active.containsKey(id) && !later(u,id) && u.active.size()<4,"先看看手里的信。");
             check(day==today() && day==c.day && volume==u.chaptersRead.getOrDefault(id,0) && r.equals(offer(u,c,id)),
@@ -363,13 +367,15 @@ final class Arcs implements Listener {
         };
     }
 
-    void show(Player p,String id) {
+    void show(Player p,String id) { show(p,id,null); }
+    private void show(Player p,String id,String notice) {
         var u=g.desk.data(p);
         var a=u.active.get(id);
         if(a==null) { g.reception.open(p,id); return; }
         var t=a.target();
         var b=g.desk.new Panel(p);
         b.badge(Material.WRITTEN_BOOK,a.title+"  ·  "+a.choice,"第 "+(a.position+1)+" / "+a.steps.size()+" 步   "+hint(a));
+        if(notice!=null) b.line(notice,ROSE);
         if(a.position==0) b.line(a.chapter,MUTED);
         else {
             var prev=a.steps.get(a.position-1);
@@ -392,8 +398,11 @@ final class Arcs implements Listener {
                 else b.line("本期收购已满，可以直接捐助。",MUTED);
             }
             if(give) b.line((supply?"捐助 ":"要交 ")+g.vault.label(t.name())+" ×"+t.amount()+"。已有 "+have+"，先取个人箱再取普通背包物资。",TEAL);
-            if(proof==null) b.key("带我认路",q->g.guide(q,target));
-            else if(!time(t)) b.line("还没到约好的时候。按主世界的日升日落算。",ROSE);
+            if(proof==null) b.key("带我认路",q->g.guide(q,target)).key("回到身边再看",q->show(q,id));
+            else if(!time(t)) {
+                b.line("等到主世界的"+(t.type().equals("dawn")?"清晨":"夜里")+"再来。",ROSE);
+                b.key("再看约定",q->show(q,id));
+            }
             else if(give && have<t.amount()) b.line((supply?"捐助":"")+"还差 "+(t.amount()-have)+" 份。",ROSE);
             else b.key(supply?"捐给"+g.market.who(target):give?"确认交给"+g.market.who(target):"听"+g.market.who(target)+"说",null,TEAL,q->speak(q,a,proof));
         } else {
@@ -443,8 +452,14 @@ final class Arcs implements Listener {
         var a=live(g.desk.data(p),expected);
         var t=a.target();
         String id=t.target();
-        check(SOCIAL.contains(t.type()) && proof!=null && proof.equals(g.society.present(p,id)) && time(t),
-            "你们错开了，请照约定的时间地点再见一面。");
+        check(SOCIAL.contains(t.type()),"翻开当前一页再核验。");
+        if(proof==null || !proof.equals(g.society.present(p,id)) || !time(t)) {
+            // Return a fresh view, never reuse the previous witness or retry a handover.
+            String notice="和"+g.market.who(id)+"错开了。这一步替你留着，"+(t.type().equals("give") || t.type().equals("supply")?"这次没有收取物品。":"见面再接着说。");
+            p.sendMessage(text(notice,GOLDEN));
+            show(p,a.origin,notice);
+            return;
+        }
         boolean give=t.type().equals("give") || t.type().equals("supply");
         if(give) g.vault.deposit(p,t.name(),t.amount());
         g.db.apply(p.getUniqueId(),"arc:"+a.id+"/"+a.position,"dialogue:"+id,(u,c)->{
