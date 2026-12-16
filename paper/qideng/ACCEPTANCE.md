@@ -1,6 +1,6 @@
 # 栖灯云城 · 服务器开发与独立验收
 
-**qd29**　[插件更新包](cloud/release/qideng-paper-26.3-qd29.zip) · [手柄试穿和 40 位居民问路联测](reports/QD29.md) · [官网进服指南](https://mc.kangqiang.site/#play)。试穿期间双手空着按换手键，直接回到试衣间。点「穿上这套」才会保存。玩家继续使用官网整合包 1.1.0。
+**qd29**　[上线核验](reports/QD29-LIVE.md) · [插件更新包](cloud/release/qideng-paper-26.3-qd29.zip) · [手柄试穿和 40 位居民问路联测](reports/QD29.md) · [官网进服指南](https://mc.kangqiang.site/#play)。试穿期间双手空着按换手键，直接回到试衣间。点「穿上这套」才会保存。玩家继续使用官网整合包 1.1.0。
 
 **qd28**　[上线核验](reports/QD28-LIVE.md) · [插件更新包](cloud/release/qideng-paper-26.3-qd28.zip) · [找人、新手七步和独立复验](reports/QD28.md) · [衣橱上线记录](reports/QD27-LIVE.md)。空手按 F 看「新手引导」。直接说「木槿在哪」或在「任务指引 → 找人」点名字，跟着金色光点走。继续使用官网整合包 1.1.0。
 

@@ -198,7 +198,7 @@ def verify_bundle():
             ROOT / "reports/QD21.md", ROOT / "reports/QD21A.md",
             ROOT / "reports/QD22.md", ROOT / "reports/QD22-LIVE.md",
             ROOT / "reports/QD23.md", ROOT / "reports/QD24.md", ROOT / "reports/QD25.md", ROOT / "reports/QD26.md", ROOT / "reports/QD27.md", ROOT / "reports/QD27-LIVE.md",
-            ROOT / "reports/QD28.md", ROOT / "reports/QD28-LIVE.md", ROOT / "reports/QD29.md", ROOT / "portal/client/README.md",
+            ROOT / "reports/QD28.md", ROOT / "reports/QD28-LIVE.md", ROOT / "reports/QD29.md", ROOT / "reports/QD29-LIVE.md", ROOT / "portal/client/README.md",
             ROOT / "agents/COMPANION.md", ROOT / "wardrobe/COMPANIONS.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
