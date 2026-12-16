@@ -238,7 +238,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate read. summary takes no filters. Radius only: {"mode":"scene_graph","radius":16} (8..28). query_anchor 是取样脚位，非容器。 {"mode":"rays","rays":[[0,0,24],[0,90,24]]} 1..' + SPATIAL_QUERY_LIMITS.rays + ' [pitch,yaw,range] relative, pitch ±90°, yaw ±180° (left +90, right -90 not 270), 0<range<=64. {"mode":"sites","sites":[[1,64,2]]} absolute [x,y,z], max 4. voxels: bounds=[-2,-1,-2,2,2,2], six integer offsets from feet (-16..16, never absolute Y); dense from min Y. Next page: next_safe_read cursor only, omit bounds/format. detail:"full" (not mode) reads raw page arrays. modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: 'Immediate read. summary takes no filters. Radius only: {"mode":"scene_graph","radius":16} (8..28). query_anchor 是取样脚位，非容器。 环视只改第2项 {"mode":"rays","rays":[[0,0,24],[0,90,24],[0,180,24]]} 1..' + SPATIAL_QUERY_LIMITS.rays + ' [pitch,yaw,range] relative, pitch ±90°, yaw ±180° (left +90, right -90 not 270), 0<range<=64. {"mode":"sites","sites":[[1,64,2]]} absolute [x,y,z], max 4. voxels: bounds=[-2,-1,-2,2,2,2], six integer offsets from feet (-16..16, never absolute Y); dense from min Y. Next page: next_safe_read cursor only, omit bounds/format. detail:"full" (not mode) reads raw page arrays. modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
     parameters: IMMEDIATE_SPATIAL_SCHEMA,
   },

@@ -58,6 +58,22 @@ export function spatialLegalExampleForMode(mode: unknown): Record<string, unknow
   return SPATIAL_QUERY_EXAMPLE;
 }
 
+// An out-of-bounds vertical angle with *all* yaws zero can be an
+// attempted pan. Offer one legal example conditionally. Never mutate,
+// submit, infer a heading for valid rays or revive malformed input.
+function panExample(rows: unknown): [number,number,number] | undefined {
+  if (!Array.isArray(rows) || rows.length>SPATIAL_QUERY_LIMITS.rays) return;
+  let sample:[number,number,number] | undefined;
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length!==3) return;
+    const [pitch,yaw,range]=row;
+    if (!Number.isFinite(pitch) || Math.abs(pitch)>180 || yaw!==0 ||
+        !Number.isFinite(range) || range<=0 || range>SPATIAL_QUERY_LIMITS.range) return;
+    if (!sample && Math.abs(pitch)>90) sample=[0,pitch,range];
+  }
+  return sample;
+}
+
 // Match the component ranges used by MCP. Keep the public field pointer
 // and the rejected input intact. A negative range is not a facing angle.
 function tupleRepair(field: string, args: Record<string, unknown>): string | undefined {
@@ -118,10 +134,12 @@ export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem:
     ? args.bounds.flatMap((n, i) => Math.abs(n) > offset ? [['xmin','ymin','zmin','xmax','ymax','zmax'][i] + '=' + n] : [])
     : [];
   const tuple = valid && allowed.includes(field) ? tupleRepair(field,args) : undefined;
+  const pan=mode==='rays' && field==='rays' && tuple ? panExample(args.rays) : undefined;
   const hint = !valid ? 'mode 取 summary/voxels/rays/sites/camp/scene_graph，full 是 detail 的值。'
     : field === 'radius' && mode !== 'scene_graph' ? 'radius 仅限 mode:"scene_graph"，8..28 整数。保留当前模式就删除 radius。'
       + (Number.isSafeInteger(args.radius) && Number(args.radius) >= schema.radius.minimum && Number(args.radius) <= schema.radius.maximum
         ? '若要周边结构，单独查 {"mode":"scene_graph","radius":' + args.radius + '}。' : '')
+    : pan ? tuple+' 若想环视，左右转只改第2项 yaw，第1项 pitch 保持 0。例 '+JSON.stringify(pan)+'，整组逐条核对。'
     : tuple ? tuple
     : field === 'sites' && mode === 'sites' && Array.isArray(args.sites) && args.sites.length > SPATIAL_QUERY_LIMITS.sites
       ? problem + '。本次给了 ' + args.sites.length + ' 格。仅选关键格，范围观察用 voxels 相对偏移。'
@@ -131,5 +149,5 @@ export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem:
   return { status: 'invalid_arguments', reason: 'invalid_spatial_query', completed: 0, remaining: null,
     retryable: false, retry_after: null, next_safe_read: null,
     errors: [{ path: `/${field}`, problem:hint, expected, actual: field==='cursor' && typeof args.cursor==='string' ? '(cursor)' : args[field] ?? null }],
-    minimal_legal_example: spatialLegalExampleForMode(args.mode), executed: false };
+    minimal_legal_example: pan ? {mode:'rays',rays:[pan]} : spatialLegalExampleForMode(args.mode), executed: false };
 }

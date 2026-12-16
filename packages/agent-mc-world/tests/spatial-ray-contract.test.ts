@@ -114,3 +114,34 @@ it('offers specific repairs without clamping or dispatching malformed observatio
     expect(parseSpatialObservation(result.minimal_legal_example)).not.toHaveProperty('error');
   }
 });
+
+it('gives a valid relative yaw example for a failed pan without swapping or executing the query',()=>{
+  for(const angle of [135,-135,180,-180]){
+    const input={mode:'rays',rays:[[0,0,12],[45,0,12],[angle,0,12]]};
+    const before=JSON.stringify(input);
+    const parsed=parseSpatialObservation(input);
+    if(!('error' in parsed))throw Error('invalid pitch must fail');
+    const d=spatialArgumentDiagnostic(input,parsed.error);
+    expect(d.executed).toBe(false);
+    expect(d.retryable).toBe(false);
+    expect(d.errors[0].path).toBe('/rays');
+    expect(d.errors[0].problem).toContain('/rays/2/0 pitch='+angle);
+    expect(d.errors[0].problem).toContain('左右转只改第2项');
+    expect(d.errors[0].problem).toContain('[0,'+angle+',12]');
+    expect(d.errors[0].actual).toEqual(input.rays);
+    expect(parseSpatialObservation(d.minimal_legal_example)).not.toHaveProperty('error');
+    expect(JSON.stringify(input)).toEqual(before);
+  }
+});
+it('does not infer panning from a mixed scan, illegal range or an impossible angle',()=>{
+  for(const rays of [[[120,10,8]],[[135,0,-1]],[[180,0,65]],[[250,0,6]],[[120,0,9],[0,30,3]],[[135,0,8],[1,0]]]){
+    const args={mode:'rays',rays};
+    const result=spatialArgumentDiagnostic(args,'rays');
+    expect(result.errors[0].problem).not.toMatch(/左右转只改第2项/);
+    expect(result.minimal_legal_example).toEqual({mode:'rays',rays:[[0,0,16]]});
+  }
+});
+it('does not silently reinterpret a legal vertical scan with zero yaw',()=>{
+  const parsed=parseSpatialObservation({mode:'rays',rays:[[90,0,24],[-90,0,24]]});
+  expect(parsed).not.toHaveProperty('error');
+});
