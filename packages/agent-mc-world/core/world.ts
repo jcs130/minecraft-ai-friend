@@ -1028,18 +1028,57 @@ export class MinecraftWorld implements World {
     return gameChatAddress(text,[window.name],others)==='self';
   }
 
+  private outgoingDraftOnly(now:number) {
+    if (this.policy.get().chatListen==='all' || now-this.lastAddressedSelfAt<=120_000 ||
+        now-this.lastAdvisoryPublicAt<=90_000 || this.namedReply && now-this.namedReply.at<=30_000) return false;
+    for(const [key,at] of this.lastWhisperFrom){
+      if (now-at<=600_000 && (this.speakerRepliesSinceIncoming.get(key)?.lastSentAt??-Infinity)<at) return false;
+    }
+    return true;
+  }
+
+  /** The public posting budget and burst limit overlap. Reading this forecast
+   * must not consume, expire or extend history. Receipt checks stay authoritative. */
+  private publicDraftWindow(now: number): ReturnType<MinecraftWorld['outboundChatCooldown']> {
+    const recent = this.unsolicitedPublicSentAt.filter(at => now-at<=600_000);
+    if (!recent.length) return null;
+    const hasNearbyCompanion = this.hasAnyNearbyPlayer(16);
+    const spacingMs = hasNearbyCompanion ? 60_000 : 90_000;
+    const capPer10Min = hasNearbyCompanion ? 4 : 3;
+    const last = recent[recent.length - 1];
+    if (last !== undefined && now - last < spacingMs) {
+      const remainingMs = spacingMs - (now - last);
+      return { remainingMs, publicLimit: 'spacing', reason: '公屏主动发言冷却中' };
+    }
+    if (recent.length >= capPer10Min) {
+      const oldest = recent[0]!;
+      return {
+        remainingMs: Math.max(1_000, 600_000 - (now - oldest)),
+        publicLimit: 'quota', reason: `10 分钟公屏主动发言已达上限（${capPer10Min} 条）`,
+      };
+    }
+    return null;
+  }
+
+  private recentPublicHold(now:number) {
+    const latest=this.unsolicitedPublicSentAt.at(-1);
+    if (latest===undefined || now<latest || !this.outgoingDraftOnly(now)) return;
+    const remaining = this.publicDraftWindow(now)?.remainingMs;
+    if (!remaining) return;
+    // Both new outreach routes must be unavailable. Never close a valid
+    // private turn merely because proactive public messages are spaced.
+    const burst=this.lastOutboundMcChatAt+4_000;
+    const privateUntil=Math.max(burst,this.nextUnsolicitedWhisper());
+    return {remaining, quietUntil:Math.min(privateUntil,now+remaining,now+60_000)};
+  }
+
   private repeatedOutreachPause(now:number):number|undefined {
     const last=this.lastGlobalUnsolicitedWhisperAt;
     const until=this.nextUnsolicitedWhisper();
     // The same global send window blocks new proactive DMs even when the
     // caller rotates targets. This is a bounded disclosure hint, never a
     // queued retry. Incoming conversations still take precedence.
-    if(last<=0||now<last||now>=until
-      ||this.policy.get().chatListen==='all'||now-this.lastAddressedSelfAt<=120_000
-      ||now-this.lastAdvisoryPublicAt<=90_000||this.namedReply&&now-this.namedReply.at<=30_000)return;
-    for(const [key,at] of this.lastWhisperFrom){
-      if(now-at<600_000&&(this.speakerRepliesSinceIncoming.get(key)?.lastSentAt??-Infinity)<at)return;
-    }
+    if (last<=0 || now<last || now>=until || !this.outgoingDraftOnly(now)) return;
     const previous=this.lastOutreachRefusal;
     if(!previous||previous.last!==last||now<previous.at||now-previous.at>=120_000){
       this.lastOutreachRefusal={last,at:now};
@@ -1331,25 +1370,7 @@ export class MinecraftWorld implements World {
       if (now - this.lastAdvisoryPublicAt <= 90_000 && now - this.lastPublicReplyAt >= 10_000) {
         return null;
       }
-      while (this.unsolicitedPublicSentAt.length && now - this.unsolicitedPublicSentAt[0]! > 600_000) {
-        this.unsolicitedPublicSentAt.shift();
-      }
-      const hasNearbyCompanion = this.hasAnyNearbyPlayer(16);
-      const spacingMs = hasNearbyCompanion ? 60_000 : 90_000;
-      const capPer10Min = hasNearbyCompanion ? 4 : 3;
-      const last = this.unsolicitedPublicSentAt[this.unsolicitedPublicSentAt.length - 1];
-      if (last !== undefined && now - last < spacingMs) {
-        const remainingMs = spacingMs - (now - last);
-        return { remainingMs, publicLimit: 'spacing', reason: '公屏主动发言冷却中' };
-      }
-      if (this.unsolicitedPublicSentAt.length >= capPer10Min) {
-        const oldest = this.unsolicitedPublicSentAt[0]!;
-        return {
-          remainingMs: Math.max(1_000, 600_000 - (now - oldest)),
-          publicLimit: 'quota', reason: `10 分钟公屏主动发言已达上限（${capPer10Min} 条）`,
-        };
-      }
-      return null;
+      return this.publicDraftWindow(now);
     }
     if (parsed.channel === 'private' && parsed.to) {
       const key = parsed.to.trim().toLowerCase();
@@ -1391,7 +1412,9 @@ export class MinecraftWorld implements World {
     return this.outboundChatCooldown(line, now)?.reason ?? null;
   }
 
-  private recordOutboundChatSent(delivery: ChatDeliveryReceipt, now = Date.now()): void {
+  /** True only when this send spent an unsolicited turn. */
+  private recordOutboundChatSent(delivery: ChatDeliveryReceipt, now = Date.now()): boolean {
+    let outreach=false;
     this.lastOutboundMcChatAt = now;
     const norm = MinecraftWorld.normalizeOutboundChat(delivery.text ?? '');
     if (norm) {
@@ -1416,6 +1439,7 @@ export class MinecraftWorld implements World {
         this.lastPublicReplyAt = now;
         this.lastAdvisoryPublicAt = 0;
       } else {
+        outreach=true;
         this.unsolicitedPublicSentAt.push(now);
         while (this.unsolicitedPublicSentAt.length > 10) this.unsolicitedPublicSentAt.shift();
       }
@@ -1423,12 +1447,14 @@ export class MinecraftWorld implements World {
       const key = delivery.to.trim().toLowerCase();
       const lastWhisper = this.lastWhisperFrom.get(key) ?? 0;
       if (now - lastWhisper > 600_000) {
+        outreach=true;
         this.lastUnsolicitedWhisperTo.set(key, now);
         this.lastGlobalUnsolicitedWhisperAt = now;
       }
       const prev = this.speakerRepliesSinceIncoming.get(key);
       this.speakerRepliesSinceIncoming.set(key, { count: (prev?.count ?? 0) + 1, lastSentAt: now });
     }
+    return outreach;
   }
   private resetObserveCounters(): void {
     this.stationarySurvey?.reset();
@@ -4803,8 +4829,8 @@ export class MinecraftWorld implements World {
         delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId }, name === 'mc_chat');
       });
       if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
+      const outreach = name==='mc_chat' && delivery && this.recordOutboundChatSent(delivery);
       if (delivery) {
-        if (name === 'mc_chat') this.recordOutboundChatSent(delivery);
         if (activeInv) {
           this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
             status: 'sent',
@@ -4853,11 +4879,16 @@ export class MinecraftWorld implements World {
         && /(?:等我.{0,18}(?:带你|给你|找你|修好|弄好|看看)|欠你的|补给你|给你(?:带|拿|送|留)|已经(?:放|给|塞).{0,8}(?:包|箱|你)|这就去.{0,10}(?:找|带|给你))/u.test(text)
         ? '。[玩家承诺提醒] 你在聊天中作出了物品交付/带路/后续约定：涉及物品交付必须先有 toss 或容器交接的真实成功回执再口头确认已送达；若需稍后兑现请立即用 mc_goal 记下跟进目标以免遗忘'
         : '';
+      const sent = outreach && delivery?.status==='sent' && dispatchStarted && !activeInv && !bound
+        && !args.reply && !args.replyTo && !args.replyToMessageId;
+      const hold = sent ? this.recentPublicHold(this.lastOutboundMcChatAt) : undefined;
+      const nextDraft = hold && delivery?.channel==='public'
+        ? '。主动公聊间隔尚余约'+Math.ceil(hold.remaining/1000)+'秒，有新对话另判，勿补发' : '';
       return { text: this.toolLog(name, args, `[游戏聊天] 已发送：${text}。当前任务和待办保留`
         + (name === 'mc_chat' && audio ? `。游戏语音请求 ${audio}，可用 mc_svc status 查询` : '')
-        + soloPublicNote
+        + nextDraft + soloPublicNote
         + promiseNote
-        + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery } } : {}) };
+        + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery, ...(hold ? {draftQuietUntil:hold.quietUntil} : {}) } } : {}) };
     } catch (error) {
       if (error instanceof SkillNoop) {
         return { text: this.toolLog(name, args, `[游戏聊天] ${error.message}（请勿重复调用 ${name}）`) };
@@ -5204,7 +5235,8 @@ export class MinecraftWorld implements World {
       const recent = this.recentOutboundChats.filter(row => row.channel === 'public');
       if (recent.length) {
         const left = this.channelSpacing({channel:'public', text:''}, chatInputEpoch(this.bridge?.bot,'public'), '', at)?.remainingMs ?? 0;
-        if (left > 0) gates.push({tool:'chat', until:at+left});
+        const publicWait = left>0 && left<=4000 ? Math.max(left,this.recentPublicHold(at)?.remaining ?? 0) : left;
+        if (publicWait>0) gates.push({tool:'chat',until:at+publicWait});
       }
     }
     if (this.proximityVoice?.busy) gates.push({tool:'voice',busy:true});
@@ -8329,7 +8361,18 @@ export class MinecraftWorld implements World {
       if (goal && op.kind === 'block' && goal.status !== 'blocked') this.rejectedGoalBlocks.add(goal);
       else if (goal && this.rejectedGoalBlocks.has(goal) && writeBefore !== writeState()) this.rejectedGoalBlocks.delete(goal);
     }
-    if(op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{'))
+    const revised = op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{');
+    // A legacy verify string is valid, but is a host judgment. Do not turn
+    // prose into a guessed predicate or imply that dispatch verified a goal.
+    if (revised || (op.kind==='add' && table.list.some(goal=>goal.plan===op.plan))) {
+      const plan = (args[op.kind] as {plan?:unknown} | undefined)?.plan;
+      if (Array.isArray(plan) && plan.some(step=>typeof step?.verify==='string')) {
+        const hint='文字 verify 已按 judgment 登记，需另核实。检查当前库存、位置或方块可用 verify 对象。';
+        if (revised) receipt=JSON.stringify({...JSON.parse(receipt),verificationNote:hint});
+        else receipt+=' '+hint;
+      }
+    }
+    if(revised)
       this.emit('minecraft.goal.revision',receipt,false,{trigger:'piggyback',meta:{goalRevision:JSON.parse(receipt)}});
 
     if (closingGoal && !table.list.includes(closingGoal) && (op.kind === 'done' || op.kind === 'drop')) {

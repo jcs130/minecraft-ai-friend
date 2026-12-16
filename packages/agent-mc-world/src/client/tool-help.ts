@@ -220,6 +220,11 @@ function withoutParameterDescriptions(value: unknown): unknown {
   }));
 }
 
+/** Goal hints for hosts projecting the current SDK's compact tool menu.
+ * Preserve one complete example per evidence family when nested step
+ * parameters are deferred. Exact help and dispatch validation stay native. */
+export const GOAL_PLAN_OUTLINE = "{} lists slots. One op. {\"add\":{\"text\":\"备粮\",\"plan\":[{\"do\":\"备面包\",\"verify\":{\"source\":\"inventory\",\"item\":\"bread\",\"count\":\">=3\"}}]}} 或 {\"add\":{\"text\":\"交货\",\"plan\":[{\"do\":\"交货\",\"judgment\":\"核对收货回执\"}]}}。当前条件 verify 必须写对象，另有 {\"source\":\"block\",\"at\":[1,64,2],\"is\":\"chest\"} 或 {\"source\":\"position\",\"dimension\":\"minecraft:overworld\",\"region\":[[1,64,2],[3,66,4]]}。过去事件、交付、对话、命令用 judgment。 Verify must directly establish its milestone result. revise:{slot,expectedRevision,text,plan,reason?}. milestone:{slot,step,judgment} (1-based). Omit evidenceId unless copied from recorded step. block:{slot,reason,step?}, pause:slot, resume:slot, done:slot after milestones. drop:{slot,expectedRevision,reason}. Only for a verified new attempt, revise the same slot with target, restartAttempt:true and a new plan. Prior progress does not transfer.";
+
 // Only the advertised copy changes. Keep field names, simple bounds and required
 // keys visible. A host must still validate against the original before dispatch.
 export function parameterOutline(name: string, description: string, schema: Record<string, unknown>, help: string) {

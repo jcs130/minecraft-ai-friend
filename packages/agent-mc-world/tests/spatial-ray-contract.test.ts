@@ -95,6 +95,11 @@ describe('public collision ray contract', () => {
 it('offers specific repairs without clamping or dispatching malformed observations', () => {
   for (const [args,hint] of [
     [{mode:'rays',rays:[[0,270,8]]},'与 -90° 同向'],
+    [{mode:'rays',rays:[[0,0,32],[-30,0,-24]]},'/rays/1/2 距离=-24'],
+    [{mode:'rays',rays:[[0,0,0]]},'/rays/0/2 距离=0'],
+    [{mode:'rays',rays:[[91,0,64]]},'/rays/0/0 pitch=91'],
+    [{mode:'rays',rays:[[0,'90',8]]},'/rays/0/1 yaw 需要数值'],
+    [{mode:'sites',sites:[[0,64,0,2]]},'/sites/0 只收绝对格'],
     [{mode:'rays',rays:[[0,-270,8]]},'与 90° 同向'],
     [{mode:'sites',sites:Array.from({length:8},(_,n)=>[n,64,0])},'给了 8 格'],
     [{mode:'voxels',bounds:[-3,-1,-3,3,64,3]},'脚层为 0'],

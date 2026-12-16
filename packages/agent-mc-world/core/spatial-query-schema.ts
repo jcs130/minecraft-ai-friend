@@ -58,6 +58,41 @@ export function spatialLegalExampleForMode(mode: unknown): Record<string, unknow
   return SPATIAL_QUERY_EXAMPLE;
 }
 
+// Match the component ranges used by MCP. Keep the public field pointer
+// and the rejected input intact. A negative range is not a facing angle.
+function tupleRepair(field: string, args: Record<string, unknown>): string | undefined {
+  const rows = args[field];
+  if ((field !== 'rays' && field !== 'sites') || !Array.isArray(rows) || rows.length > SPATIAL_QUERY_LIMITS[field]) return;
+  const ray = field === 'rays';
+  const errors: string[] = [];
+  for (let i=0; i<rows.length && errors.length<3; i++) {
+    const row = rows[i];
+    const path = '/' + field + '/' + i;
+    if (!Array.isArray(row) || row.length !== 3) {
+      errors.push(path + (ray ? ' 只收 [pitch,yaw,距离]' : ' 只收绝对格 [x,y,z]，不带半径'));
+      continue;
+    }
+    if (!ray) continue;
+    const axes = SPATIAL_RAY_MCP_RULE.properties.rays.items.items;
+    for (const [j, spec] of axes.entries()) {
+      const value: unknown = row[j];
+      const axis = ['pitch','yaw','距离'][j];
+      const key = path + '/' + j + ' ' + axis;
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        errors.push(key + ' 需要数值');
+      } else if (spec.minimum != null && Math.abs(value) > spec.maximum) {
+        const equivalent = j === 1 && Math.abs(value) <= 360 && Number.isSafeInteger(value)
+          ? '，与 ' + (value - Math.sign(value)*360) + '° 同向' : '';
+        errors.push(key + '=' + value + '° 超出 ±' + spec.maximum + '°' + equivalent);
+      } else if (spec.exclusiveMinimum != null && (value <= spec.exclusiveMinimum || value > spec.maximum)) {
+        errors.push(key + '=' + value + '，应 >0 且 ≤' + spec.maximum + '，朝后用 yaw=180');
+      }
+      if (errors.length>=3) break;
+    }
+  }
+  if (errors.length) return errors.join('；') + '。未代改参数。';
+}
+
 export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem: string) {
   const schema = IMMEDIATE_SPATIAL_SCHEMA.properties;
   const byMode:Record<string,string[]> = {
@@ -82,12 +117,10 @@ export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem:
       && args.bounds.length === 6 && args.bounds.every(Number.isSafeInteger)
     ? args.bounds.flatMap((n, i) => Math.abs(n) > offset ? [['xmin','ymin','zmin','xmax','ymax','zmax'][i] + '=' + n] : [])
     : [];
-  const turn = field === 'rays' && Array.isArray(args.rays)
-    ? args.rays.find(ray => Array.isArray(ray) && ray.length === 3 && Number.isSafeInteger(ray[1])
-      && Math.abs(ray[1]) > 180 && Math.abs(ray[1]) <= 360) : undefined;
+  const tuple = valid && allowed.includes(field) ? tupleRepair(field,args) : undefined;
   const hint = !valid ? 'mode 取 summary/voxels/rays/sites/camp/scene_graph，full 是 detail 的值。'
     : field === 'radius' && mode !== 'scene_graph' ? 'radius 仅限 mode:"scene_graph"，8..28 整数。'
-    : turn ? problem + '。仅水平方向可等价换算，yaw ' + turn[1] + '° 与 ' + (turn[1] - Math.sign(turn[1]) * 360) + '° 同向。未代改参数。'
+    : tuple ? tuple
     : field === 'sites' && mode === 'sites' && Array.isArray(args.sites) && args.sites.length > SPATIAL_QUERY_LIMITS.sites
       ? problem + '。本次给了 ' + args.sites.length + ' 格。仅选关键格，范围观察用 voxels 相对偏移。'
     : outside.length ? outside.join(',') + ' 超界。bounds 是脚下相对偏移，每项 -' + offset + '..' + offset

@@ -90,3 +90,25 @@ it('requires an explicit validated new attempt and resets progress without addin
  expect(get().plan.steps[0].evidence).toBeFalsy();
  expect(JSON.stringify(get().plan)).not.toContain('已核验');
 });
+
+it('retains a complete object and judgment example when hiding goal step fields',async()=>{
+  const {GOAL_PLAN_OUTLINE:guide}=await import('../src/client/index.ts');
+  const {parseGoal}=await import('../core/goal-board.ts');
+  const [stock,handOff]=guide.slice(guide.indexOf('{"add"')).split('。')[0]!.split(' 或 ').map(x=>parseGoal(JSON.parse(x)));
+  expect(stock).toMatchObject({kind:'add',plan:{steps:[{verify:[{source:'inventory',item:'bread'}],judgment:null}]}});
+  expect(handOff).toMatchObject({kind:'add',plan:{steps:[{verify:null,judgment:'核对收货回执'}]}});
+  for(const m of guide.matchAll(/\{"source":"(?:block|position)".*?\}/g)){
+    expect(parseGoal({add:{text:'Check',plan:[{do:'inspect',verify:JSON.parse(m[0])}]}})).toMatchObject({kind:'add'});
+  }
+});
+
+it('tells an accepted legacy verify string from an actual proof without changing evidence or revision JSON',()=>{
+  const w=setup().world as any;
+  const legacy=[{do:'Collect',verify:'have 10 apples'}];
+  expect(w.setGoal({add:{text:'Collect',plan:legacy}})).toContain('按 judgment 登记');
+  expect(w.goalTable().list[0].plan.steps[0]).toMatchObject({state:'pending',judgment:'have 10 apples',verify:null});
+  const revise={slot:1,expectedRevision:1,text:'Now have 11',plan:[{do:'Count',verify:'have 11 apples'}]};
+  expect(JSON.parse(w.setGoal({revise}))).toMatchObject({kind:'goal-revision',goalCompleted:false,verificationNote:expect.stringContaining('按 judgment 登记')});
+  expect(w.setGoal({revise})).not.toContain('按 judgment 登记');
+  expect(w.setGoal({add:{text:'Confirm delivery',plan}})).not.toContain('按 judgment 登记');
+});
