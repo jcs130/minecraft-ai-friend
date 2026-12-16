@@ -115,6 +115,9 @@ it('requires an explicit validated new attempt and resets progress without addin
 it('retains a complete object and judgment example when hiding goal step fields',async()=>{
   const {GOAL_PLAN_OUTLINE:guide}=await import('../src/client/index.ts');
   const {parseGoal}=await import('../core/goal-board.ts');
+  expect(guide).toContain('仅判断步');
+  expect(guide).toContain('自动核验');
+  expect(guide).toContain('reason 写在 revise 内');
   const [stock,handOff]=guide.slice(guide.indexOf('{"add"')).split('。')[0]!.split(' 或 ').map(x=>parseGoal(JSON.parse(x)));
   expect(stock).toMatchObject({kind:'add',plan:{steps:[{verify:[{source:'inventory',item:'bread'}],judgment:null}]}});
   expect(handOff).toMatchObject({kind:'add',plan:{steps:[{verify:null,judgment:'核对收货回执'}]}});

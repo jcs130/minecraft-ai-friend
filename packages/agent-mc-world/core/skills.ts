@@ -837,11 +837,11 @@ function parseShaped(skill: 'build' | 'excavate' | 'probe') {
     if (!anchors) {
       return {
         error: singleAt
-          ? `${at} ${skill} 的单格 at 要 [x,y,z](${RELATIVE_HINT})`
+          ? `${at} /at ${skill} 的单格 at 要 [x,y,z](${RELATIVE_HINT})`
           : listed
-            ? `${at} build 不写 shape 时 anchors 是 1-${PLACE_SPOTS_MAX} 个格子,` +
-              `每个是 [x,y,z](${RELATIVE_HINT})`
-            : `${at} ${shape} 要 ${ANCHOR_COUNT[shape as ShapeName]} 个锚点,` +
+            ? `${at} /anchors build 不写 shape 时 anchors 是 1-${PLACE_SPOTS_MAX} 个格子,` +
+              `每个是 [x,y,z](${RELATIVE_HINT})。目标格写 anchors:[[x,y,z]]；贴参照面用 on:[{"at":[x,y,z],"face":"up"}]，二选一`
+            : `${at} /anchors ${shape} 要 ${ANCHOR_COUNT[shape as ShapeName]} 个锚点,` +
               `每个是 [x,y,z](${RELATIVE_HINT})`,
       };
     }
@@ -3096,7 +3096,11 @@ export function describeSkillInputCorrection(raw: unknown, error: string, additi
       const {all: _all, ...targeted} = item;
       chosen = Number.isInteger(targeted.count) ? targeted : null;
     }
-    if (useConflict || missingType) chosen = null;
+    // A face specification addresses a support block. Converting it to
+    // a destination cell would move the build and may remove a constraint.
+    const ambiguousAnchor = spec?.name === 'build' && path.endsWith('/anchors')
+      && Array.isArray(item.anchors) && item.anchors.some((x: unknown) => x && typeof x === 'object' && !Array.isArray(x));
+    if (useConflict || missingType || ambiguousAnchor) chosen = null;
     if (chosen && !('error' in parseSteps([chosen]))) example = { steps: [chosen] };
   } catch { /* No invented example when the registry has none. */ }
   const errors = [problem];

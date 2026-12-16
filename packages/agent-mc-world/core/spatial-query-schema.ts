@@ -119,7 +119,9 @@ export function spatialArgumentDiagnostic(args: Record<string,unknown>, problem:
     : [];
   const tuple = valid && allowed.includes(field) ? tupleRepair(field,args) : undefined;
   const hint = !valid ? 'mode 取 summary/voxels/rays/sites/camp/scene_graph，full 是 detail 的值。'
-    : field === 'radius' && mode !== 'scene_graph' ? 'radius 仅限 mode:"scene_graph"，8..28 整数。'
+    : field === 'radius' && mode !== 'scene_graph' ? 'radius 仅限 mode:"scene_graph"，8..28 整数。保留当前模式就删除 radius。'
+      + (Number.isSafeInteger(args.radius) && Number(args.radius) >= schema.radius.minimum && Number(args.radius) <= schema.radius.maximum
+        ? '若要周边结构，单独查 {"mode":"scene_graph","radius":' + args.radius + '}。' : '')
     : tuple ? tuple
     : field === 'sites' && mode === 'sites' && Array.isArray(args.sites) && args.sites.length > SPATIAL_QUERY_LIMITS.sites
       ? problem + '。本次给了 ' + args.sites.length + ' 格。仅选关键格，范围观察用 voxels 相对偏移。'

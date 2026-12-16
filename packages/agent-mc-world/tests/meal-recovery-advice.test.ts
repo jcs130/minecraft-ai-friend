@@ -70,3 +70,17 @@ it('previews fresh evidence without clearing a previous pause or recommending an
   r.bag[0].count--;
   expect(routineMeal(r.bot)).toBe('cod');
 });
+
+it('does not count named variants as proven routine meals, including in the offhand', () => {
+  const r = rig(['cod', 'cod', 'bread'], 'cod');
+  Object.assign(r.bag[1]!, {customName:'River catch'});
+  Object.assign(r.bot.inventory.slots[45]!, {customName:'Another catch'});
+  const [routine, special] = notFoodText(r.bot,'River catch').split('不建议作常规口粮：');
+  expect(routine).toContain('对应 cod');
+  expect(routine).toContain('生鳕鱼(cod)×1');
+  expect(routine).not.toContain('生鳕鱼(cod)×2');
+  expect(special).toContain('包里生鳕鱼(cod)×1（命名变体');
+  expect(special).toContain('副手生鳕鱼(cod)×1（命名变体');
+  // Presentation must not disable an explicitly selected item.
+  expect(r.exec.submitDetailed([{ skill: 'eat', item: 'cod' }], 'append').accepted).toBe(true);
+});
