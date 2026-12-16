@@ -96,12 +96,14 @@ it.each([
   const visible = JSON.parse(text.split('\n').find(line => line.startsWith('{"errors":'))!);
   expect(visible.actionContract).toMatchObject({ skill: step.skill, text: expect.any(String) });
   expect(visible.actionContract.text.length).toBeLessThanOrEqual(1400);
-  expect(parseSteps(visible.minimal_legal_example.steps)).toHaveProperty('steps');
   if (step.skill === 'use') {
+    expect(parseSteps(visible.minimal_legal_example.steps)).toHaveProperty('steps');
     expect(visible.actionContract.text).toContain('open:true 开启');
     expect(visible.actionContract.text).toContain('at 是要点击的方块坐标');
   } else {
     expect(visible.actionContract.text).toBe(helpText);
+    expect(visible.minimal_legal_example).toBeNull();
+    expect(visible.errors[0]).toMatchObject({path:'/steps/0',expected:expect.stringContaining('item + count')});
   }
   expect(text).not.toContain('坐标写成 [x,y,z]');
   expect(text).not.toContain('技能目录');
@@ -339,4 +341,48 @@ it('gives actionable same-turn recovery guidance on multi-step mc_do rejection w
 it('distinguishes a window snapshot from close and click without attempting any of them', () => {
   const invalid = parseSteps([{skill:'window'}]);
   expect(invalid).toMatchObject({error:expect.stringMatching(/mc_window.*menu_close.*menu_click/u)});
+});
+
+it('diagnoses ambiguous sources and missing selectors together without inventing an item, quantity or transfer',async()=>{
+  const r=methodHarness('1.21.1');
+  try {
+    const submit=vi.spyOn(r.exec,'submitDetailed');
+    const tool=r.world.tools().find(t=>t.name==='mc_do')!;
+    const at=[4,68,9];
+    for (const [fields,missing] of [
+      [{at,from:'open',count:3},'item'], [{from:'open',count:3},'item'],
+      [{at,count:3},'item'], [{item:'wheat'},'count'], [{at},''],
+    ] as const) {
+      const args={steps:[{skill:'use',at},{skill:'take',...fields}],queue:'afterCheckpoint'};
+      const before=JSON.stringify(args);
+      const res=await tool.handler(args,{} as never) as any;
+      expect(res).toMatchObject({failed:true,data:{executed:false,minimal_legal_example:null}});
+      if (missing) expect(res.data.errors).toContainEqual(expect.objectContaining({path:'/steps/1/'+missing,actual:null}));
+      else expect(res.data.errors[0]).toMatchObject({path:'/steps/1',expected:expect.stringContaining('at + all:true')});
+      if ('from' in fields && 'at' in fields) {
+        expect(res.data.errors[0].path).toBe('/steps/1');
+        expect(res.data.errors[0].problem).toMatch(/from:open.*at.*item\+count/);
+      }
+      if ('count' in fields) expect(res.data.errors.map((e:{problem:string})=>e.problem).join(' ')).not.toContain('写 all:true');
+      const visible=JSON.parse(res.text.split('\n').find((s:string)=>s.startsWith('{"errors":')));
+      expect(visible.minimal_legal_example).toBeNull();
+      expect(visible.errors.map((e:{path:string})=>e.path)).toEqual(res.data.errors.map((e:{path:string})=>e.path));
+      expect(JSON.stringify(args)).toBe(before);
+    }
+    expect(submit).not.toHaveBeenCalled();
+  } finally {r.close();}
+});
+
+it('keeps all withdrawal forms aligned with the parser including bulk amounts above 64',()=>{
+  const forms=(SKILL_STEP_SCHEMA as any)['x-agent-mc-skill-contracts'].take as Array<{properties:Record<string,unknown>;required:string[]}>;
+  const at=[0,64,1];
+  expect(forms.some(f=>'from' in f.properties && 'at' in f.properties)).toBe(false);
+  for(const fields of [{item:'wheat',count:1},{at,item:'wheat',count:100},{from:'open',item:'wheat',count:1728},{at,all:true}]) {
+    const action={skill:'take',...fields};
+    expect(forms.some(f=>Object.keys(action).every(k=>k in f.properties) && f.required.every(k=>k in action))).toBe(true);
+    expect(parseSteps([action])).toHaveProperty('steps');
+  }
+  const partial=parseSteps([{skill:'take',item:'wheat',count:100,all:true,at}]);
+  expect(partial).toMatchObject({error:expect.stringContaining('1728')});
+  expect(parseSteps([{skill:'take',item:'wheat',count:1729}])).toHaveProperty('error');
 });
