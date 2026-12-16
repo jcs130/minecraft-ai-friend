@@ -22,6 +22,7 @@ export type ActionReadiness = {
   /** At sample time, only a registered read could bypass the body guard on command.run. */
   commandBusy?: true;
   goalBoardFull?: true;
+  recentDenial?: 'mc_command'|'mc_goal';
   routineItem?: string;
   noRoutineFood?: true;
   checkFooting?: true;
@@ -101,7 +102,7 @@ export class ActionWindow {
     return !!miss && miss.scope === scope && at >= miss.at && at - miss.at < 90_000;
   }
   private prune(scope: string, now: number) {
-    if (this.scope !== scope) { this.blocks.clear(); this.admitted = undefined; this.scope = scope; }
+    if (this.scope !== scope) { this.blocks.clear(); this.denials.clear(); this.admitted = undefined; this.scope = scope; }
     for (const [id, entry] of this.blocks) if (now < entry.first || now >= entry.until) this.blocks.delete(id);
   }
 
@@ -134,6 +135,34 @@ export class ActionWindow {
     return strikes >= 2 ? { ...feedback, terminalNoRetry: true } : feedback;
   }
 
+  // Failed changes can hop between writes (e.g. revise -> drop -> add)
+  // without obtaining the missing evidence. This budget yields to new events
+  // after two denials. It is *never* permission to skip a live re-check.
+  private denials = new Map<'mc_command'|'mc_goal', {first:number; strikes:number}>();
+  noteChange(scope:string, tool:'mc_command'|'mc_goal', result:ToolOutcome, now=Date.now()): ActionFeedback | undefined {
+    this.prune(scope,now);
+    const feedback=actionFeedback(result);
+    const refused=result.failed && (tool==='mc_command'
+      ? result.data?.sent===false && (feedback.code==='command_admission'||feedback.code==='body_busy')
+      : feedback.outcomeKind==='fail_precondition' &&
+        (feedback.code==='GOAL_BOARD_FULL'||feedback.code?.startsWith('goal.')));
+    if (!refused) { this.denials.delete(tool); return; }
+    const previous=this.denials.get(tool);
+    const first=previous && now>=previous.first && now-previous.first<WINDOW_MS ? previous:undefined;
+    const row={first:first?.first??now,strikes:(first?.strikes??0)+1};
+    this.denials.set(tool,row);
+    return row.strikes>=2 ? {...feedback,terminalNoRetry:true} : undefined;
+  }
+
+  recentDeniedChange(scope:string,now:number) {
+    if(scope!==this.scope)return;
+    let latest: 'mc_command'|'mc_goal'|undefined;
+    for(const [key,d] of this.denials){
+      if(now>=d.first&&now-d.first<WINDOW_MS&&(!latest||this.denials.get(latest)!.first<d.first))latest=key;
+    }
+    return latest;
+  }
+
   rememberAdmission(scope: string, id: number, stamp: string, now = Date.now()) {
     this.prune(scope, now);
     this.admitted = { id, stamp, at: now };
@@ -162,11 +191,14 @@ export function unavailableNoteChoices(readiness: ActionReadiness | undefined, n
 /** Model-facing state is regenerated per request from a live sample, never put in history. */
 export function actionStateText(
   sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined, now = Date.now(), prefix = 'mc',
+  activePlan?: {stepCount:number},
 ): string | null {
   const live = (at: number) => now >= at && now - at < 10_000;
   const q = sample && live(sample.observedAt) ? sample : undefined;
   const ready = readiness && live(readiness.at) ? readiness : undefined;
-  if (!q && !ready) return null;
+  const steps = activePlan && Number.isSafeInteger(activePlan.stepCount) && activePlan.stepCount>=0
+    ? Math.min(activePlan.stepCount,9999) : undefined;
+  if (!q && !ready && steps===undefined) return null;
   const running = q?.running;
   const target = running?.travel?.destination;
   const where = target && target.length <= 3 && target.every(Number.isFinite)
@@ -176,7 +208,7 @@ export function actionStateText(
   // Hold reasons may contain entity or player text. Expose a category only.
   const held = q?.hold && /^(?:正在跟怪打$|战斗[:：])/u.test(q.hold) ? 'held(自动战斗)' : 'held';
   const busy = running ? '#' + running.id + ' ' + skill + where + ' ' + seconds(running.taskElapsedMs + now - q!.observedAt)
-    : q?.hold ? held : q?.waiting.length ? 'queued' : q ? 'none' : '?';
+    : q?.hold ? held : q?.waiting.length ? 'queued' : q ? (steps!==undefined?'分步中(身体空闲)':'none') : '?';
   const lines = ['[STATE] busy_task=' + busy + (q?.waiting.length ? ' +' + q.waiting.length : '')];
   const meal = ready?.meal;
   const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
@@ -206,8 +238,13 @@ export function actionStateText(
   for (const w of q?.waiting.slice(0, 2) ?? []) {
     if (!Number.isSafeInteger(w.id) || w.id < 1 || typeof w.skill !== 'string' || !/^[a-z_]{1,20}$/.test(w.skill)) continue;
     const entry = ' #' + w.id + ':' + w.skill;
-    if (lines.join('\n').length + entry.length > 148) break;
-    lines[0] += entry;
+    const dest=w.destination;
+    const where = w.skill==='goto' && Array.isArray(dest) && (dest.length===2||dest.length===3) &&
+      dest.every(n=>Number.isFinite(n)&&Math.abs(n)<=30_000_000)
+      ? '('+dest.map(n=>Math.round(n)).join(',')+')':'';
+    const size=lines.join('\n').length+entry.length;
+    if (size > 148) break;
+    lines[0] += entry + (size+where.length<=148 ? where : '');
   }
   const hint = (line: string) => {
     if (lines.join('\n').length + 1 + line.length > 148) return;
@@ -218,6 +255,7 @@ export function actionStateText(
     hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
     return lines.join('\n');
   }
+  if (steps!==undefined) hint('多步任务进行中，动作计数'+steps+'，等回执，无需连查或重开');
   if (gates.includes(prefix + '_memory:write(busy)')) {
     hint('暂停写笔记，换轮不恢复。可读，先推进当前目标。');
   } else if (!urgent && !gates.some(g => g.startsWith(prefix + '_cast:')) && gates.some(g => g.startsWith(prefix + '_chat('))) {
@@ -227,12 +265,15 @@ export function actionStateText(
   // Never turn a forecast into admission, a timer, or an exclusion of fresh replies.
   const eating = running?.skill === 'eat' || q?.waiting.some(w => w.skill === 'eat');
   if (ready && eating && !meal?.pending) hint('进食已受理，等结果。');
+  if (q?.waiting.some(w=>w.skill==='goto'&&w.destination))hint('已排队，勿用 now 重交');
+  if (ready?.recentDenial==='mc_command' && !ready.commandBusy) hint('指令未发，先用 '+prefix+'_query 查前提，勿连发');
+  if (ready?.recentDenial==='mc_goal') hint('目标未改，先查 '+prefix+'_goal {}，核对原槽与凭据');
   if (ready?.goalBoardFull) hint('目标已满，核对原槽，勿 add。');
   if (ready?.commandBusy) hint(prefix + '_command 改动等空闲，查询用 ' + prefix + '_query');
   if (!meal?.pending && !eating) {
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
   }
-  if (ready?.checkFooting && !running && !q?.waiting.length && !q?.hold) hint('goto 放 steps 内，赶路只填 [x,z] 两数，目标高度需实测');
+  if (steps===undefined && ready?.checkFooting && !running && !q?.waiting.length && !q?.hold) hint('goto 放 steps 内，赶路只填 [x,z] 两数，目标高度需实测');
   return lines.join('\n');
 }

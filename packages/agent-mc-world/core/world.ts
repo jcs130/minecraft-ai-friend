@@ -5213,7 +5213,9 @@ export class MinecraftWorld implements World {
     const bot = this.bridge?.bot;
     const stock = bot && mealSnapshot(bot, this.bridge?.invSynced === true);
     const pending = stock ? !!this.executor?.hasPendingEat?.() : false;
+    const recentDenial = this.actionWindow?.recentDeniedChange(this.actionScope(),at);
     return { at, gates,
+      ...(recentDenial ? {recentDenial}:{}),
       ...(bot && this.commandBlock(bot, running) ? {commandBusy:true as const} : {}),
       ...(this.actionWindow?.recentFootingMiss(this.actionScope(),at) ? {checkFooting:true as const} : {}),
       ...(stock?.item && !pending ? {routineItem: stock.item} : {}),
@@ -5224,7 +5226,7 @@ export class MinecraftWorld implements World {
 
   private guardedTool(tool: ToolDef): ToolDef {
     const name = tool.name;
-    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast'].includes(name)) return tool;
+    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast','mc_goal'].includes(name)) return tool;
     return { ...tool, handler: async (args, ctx) => {
       ctx?.signal?.throwIfAborted();
       const window = this.actionWindow ??= new ActionWindow();
@@ -5261,6 +5263,8 @@ export class MinecraftWorld implements World {
       }
       const result = await tool.handler(args, ctx);
       if (scope !== this.actionScope()) return result;
+      const change = name==='mc_command' && args.action==='run' || name==='mc_goal';
+      const denial = change ? window.noteChange(scope,name,typeof result==='string'?{text:result}:result) : undefined;
       if (typeof result === 'string') { window.note(scope,key,{text:result}); return result; }
       if (name === 'mc_observe') {
         const data = result.data;
@@ -5270,6 +5274,8 @@ export class MinecraftWorld implements World {
         key += ':' + JSON.stringify(data?.query_anchor ?? null);
       }
       const feedback = window.note(scope, key, result);
+      if (denial) return { ...result, feedback:denial,
+        text:result.text+'\n连续两次未生效。此轮到此为止，先查缺少的前提，勿换写法重试。' };
       if (feedback.terminalNoRetry) return { ...result, feedback };
       return result;
     } };

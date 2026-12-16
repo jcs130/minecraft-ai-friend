@@ -437,3 +437,35 @@ describe('Focused Super-Agent Ticket Worker', () => {
     }
   });
 });
+
+it('marks only unchanged same-subscription reads, preserving new progress and terminal status',async()=>{
+  const { client, close } = await createWorkerFixture();
+  let finish!:()=>void;
+  const gate=new Promise<void>(ok=>{finish=ok;});
+  const run=client.journal.run, id='pending-test';
+  const settled=vi.fn();
+  const worker=new MinecraftTaskWorker(client,{tools:['mc_do'],verify:createMinecraftTaskVerifier(client),
+    decide:async()=>{await gate;return {type:'finish',summary:'reported'};}});
+  const tool=createMinecraftTaskAgentTool(worker,{currentRun:()=>run,onSettled:settled});
+  const other=createMinecraftTaskAgentTool(worker,{currentRun:()=>run});
+  const read=async (otherRole='main')=>await tool.handler({action:'status',id},{role:otherRole,log:nullLogger()}) as any;
+  try{
+    await tool.handler({action:'start',goal:'explore',id},{role:'main',log:nullLogger()});
+    const first=await read();
+    expect(first.data.status).toBe('running');expect(first.feedback).toBeUndefined();
+    const unchanged=await read();
+    expect(unchanged.data).toEqual(first.data);
+    expect(unchanged.feedback).toMatchObject({outcomeKind:'ok_reused',redundantPoll:true,terminalNoRetry:true});
+    expect((await read('review')).feedback).toBeUndefined();
+    expect((await other.handler({action:'status',id},{role:'main',log:nullLogger()}) as any).feedback).toBeUndefined();
+    await tool.handler({action:'steer',id,instruction:'inspect once'},{role:'main',log:nullLogger()});
+    expect((await read()).feedback).toBeUndefined();
+    const conflict=await tool.handler({action:'resume',id},{role:'main',log:nullLogger()});
+    expect(conflict).toMatchObject({failed:true,feedback:{outcomeKind:'fail_busy',code:'worker_busy',terminalNoRetry:true}});
+    finish();
+    await worker.settled(id,run);
+    expect((await read()).feedback).toBeUndefined();
+    expect((await read()).data.status).not.toBe('running');
+    expect(settled).toHaveBeenCalledTimes(1);
+  }finally{finish(); await worker.settled(id,run).catch(()=>undefined);await close();}
+});

@@ -171,8 +171,8 @@ export interface LiveQueueSample {
     pos: { x: number; y: number; z: number } | null;
     elapsedMs: number; taskElapsedMs: number; count: { done: number; total: number } | null;
     travel?: { destination: number[]; dimension: string } } | null;
-  /** Only the native step at the resume cursor. Do not include labels, arguments or script names. */
-  waiting: Array<{ id: number; skill?: string }>;
+  /** Resume cursor only, optionally its concrete same-world waypoint. No labels, scripts or raw arguments. */
+  waiting: Array<{ id: number; skill?: string; destination?: number[] }>;
   hold: string | null;
 }
 export interface WorldRequestFacts {
