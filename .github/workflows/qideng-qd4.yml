@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd20a
+name: Publish Qideng Paper 26.3 qd21a
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '2d4e33479021fc5264babbe4119d5fa4f5a02d97'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'fe93a39646fb25a8ecbbb5667205f3dc201927c0'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 2d4e33479021fc5264babbe4119d5fa4f5a02d97
+          ref: fe93a39646fb25a8ecbbb5667205f3dc201927c0
           persist-credentials: false
           sparse-checkout: |
             paper/qideng/cloud/release
@@ -27,20 +27,27 @@ jobs:
             paper/qideng/reports/qd18
             paper/qideng/reports/qd19
             paper/qideng/reports/qd20
+            paper/qideng/reports/qd21
+            paper/qideng/commons
             paper/qideng/portal
       - name: Check the five fixed archives before publishing
         working-directory: paper/qideng/cloud/release
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          echo '31e3d55cd89a7908476af60fc8dc3d216866ea0a3ce4b26e277be770a65aa68b  qideng-paper-26.3-qd20a.zip' | sha256sum --check --strict -
-          unzip -tq qideng-paper-26.3-qd20a.zip
+          echo '0b35845cd8e44a196cf56359aae064a5a5b42afa8cf0968de693ebcee2d0732b  qideng-paper-26.3-qd21a.zip' | sha256sum --check --strict -
+          unzip -tq qideng-paper-26.3-qd21a.zip
+          unzip -q qideng-paper-26.3-qd21a.zip -d "$RUNNER_TEMP/qideng-check"
+          cmp check_update.py "$RUNNER_TEMP/qideng-check/check_update.py"
+          python3 -I -B -S "$RUNNER_TEMP/qideng-check/check_update.py"
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
           unzip -tq qideng-lookbook-26.3.zip
           gzip -t cortico-world-qideng-0.1.5.tgz
           python3 -B -S ../../guild/preview.py qideng-guild-26.3-qd20.html
           echo '7e0172e2b581d170b690a79279998c2614ea9d6add5fccfbade7a152249c02b4  qideng-guild-26.3-qd20.html' | sha256sum --check --strict -
+          python3 -B -S ../../commons/guide.py qideng-homes-26.3-qd21.html
+          echo 'b8d476d4353fd2a569f8b565d41da1ccb18f9a0295ebc4da7c8d7275145b153a  qideng-homes-26.3-qd21.html' | sha256sum --check --strict -
           python3 -B -S ../../portal/package.py qideng-portal-26.3-qd20.zip
           echo 'e573f1a1e7611dd0760f1a0e7fc6a8dfcd0db1bf07926254e3b87f99b1befbd1  qideng-portal-26.3-qd20.zip' | sha256sum --check --strict -
       - name: Publish only the Qideng prerelease
@@ -49,10 +56,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd20a \
+          gh release create qideng-paper-26.3-qd21a \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd20a 开发预发布" \
-            --notes "千灯纪 · 栖灯云城 qd20a。南岸五期工程保留下方的海带和海草，含水台阶、箱子等设施仍可阻止施工。若已经交齐材料后因水草暂停，更新后可沿用原订单。现有 qd20 服仅替换 QidengGuild 0.9.1，务必先停服完整备份。原有公会、相册和进度不需重建，无需重发许可。资源包、行旅手记和官网包与 qd20 一致。公开更新包不含私有建筑输入、作品、玩家数据与凭据。[升级说明](https://github.com/jcs130/minecraft-ai-friend/tree/2d4e33479021fc5264babbe4119d5fa4f5a02d97/paper/qideng/cloud/release) · [复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/2d4e33479021fc5264babbe4119d5fa4f5a02d97/paper/qideng/reports/QD20A.md) · [官网](https://mc.kangqiang.site/)" \
-            qideng-paper-26.3-qd20a.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd20.html qideng-portal-26.3-qd20.zip
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd21a 开发预发布" \
+            --notes "樱渡里 qd21a。为本地登录服补齐 server/access.sha256、只读 check_update.py 与升级说明。与 qd21 的 14 个插件逐字节相同，已正常运行的 qd21 无需重复安装或重启。从 qd20a 更新时先停服备份，同时更换五个插件与配套登录摘要，核对后再开服。双手空着按 F 选「家园」或用 /家园 看四款样板院。/回家 到自家门廊，/回城 到驿站，聊天文字不会触发传送，原有 /home 名称照常可用。附十二张实机画面的离线手册。[升级与检查](https://github.com/jcs130/minecraft-ai-friend/tree/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/cloud/release) · [玩家手册](https://github.com/jcs130/minecraft-ai-friend/tree/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/commons) · [Agent 接入](https://github.com/jcs130/minecraft-ai-friend/blob/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/guild/mineflayer/HOME.md) · [家园复验](https://github.com/jcs130/minecraft-ai-friend/blob/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/reports/QD21.md) · [启动与线上记录](https://github.com/jcs130/minecraft-ai-friend/blob/fe93a39646fb25a8ecbbb5667205f3dc201927c0/paper/qideng/reports/QD21A.md)" \
+            qideng-paper-26.3-qd21a.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd20.html qideng-portal-26.3-qd20.zip qideng-homes-26.3-qd21.html

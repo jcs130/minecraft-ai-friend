@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd20a.zip"
+NAME="qideng-paper-26.3-qd21a.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.5.tgz"
 
@@ -25,6 +25,12 @@ def verify_plugin(module,contents):
     source=(ROOT/module/"src/main/resources/plugin.yml").read_bytes().replace(b"\r\n",b"\n")
     if b"name: Qideng" not in source or contents.read("plugin.yml").replace(b"\r\n",b"\n")!=source:
         raise ValueError(f"stale plugin descriptor: {module}")
+    if module=="commons":
+        names=contents.namelist()
+        required={"Commons","Homesteads","HomeGuide","GardenWorld","GardenGuard","Titles","Parcel","FirstDay","GardenPages","Courtyard"}
+        if len(set(names))!=len(names) or not all(f"city/qideng/commons/{k}.class" in names for k in required) or any(
+                not re.fullmatch(r"city/qideng/(commons|session|ui)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-{"plugin.yml"}):
+            raise ValueError("incomplete or unexpected Commons class or resource")
     if module=="wardrobe":
         verify_wardrobe(contents)
     if module=="guild":
@@ -101,8 +107,9 @@ def main():
                     (module=="society" and path=="people.yml") or (module=="skyvoice" and path=="cast.tsv")):
                     raise ValueError(f"unexpected resource in {name}")
         files["plugins/"+name]=jar
-    for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md"):
+    for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md",HERE/"check_update.py"):
         files[source.name]=source.read_bytes().replace(b"\r\n",b"\n")
+    files["access.sha256"]=(sha256(files["plugins/qideng-access.jar"]).hexdigest()+"\n").encode("ascii")
     files["SHA256SUMS"]=manifest(files)
     archive(out/NAME,files)
     sys.path.insert(0,str(ROOT/"wardrobe"))

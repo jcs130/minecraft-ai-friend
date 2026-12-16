@@ -27,6 +27,7 @@ public final class Commons extends JavaPlugin implements Listener {
     private Trail trail;
     private Friends friends;
     private Handbook book;
+    Homesteads homes;
     private Posts posts;
     World world;
 
@@ -43,12 +44,15 @@ public final class Commons extends JavaPlugin implements Listener {
         book=new Handbook(this,trail,friends);
         for (Listener handler : List.of(this,ranks,posts,packs,chat,trail,friends,book))
             Bukkit.getPluginManager().registerEvents(handler,this);
+        homes=new Homesteads(this,book);
+        homes.start();
         getCommand("backpack").setExecutor(packs);
         getCommand("shout").setExecutor(chat);
         Bukkit.getScheduler().runTaskTimer(this,this::tick,20,20);
     }
 
     @Override public void onDisable() {
+        if(homes!=null) homes.close();
         if (book!=null) book.shutdown();
         if (trail!=null) trail.shutdown();
         if (friends!=null) friends.shutdown();
@@ -67,27 +71,22 @@ public final class Commons extends JavaPlugin implements Listener {
     private void tick() {
         trail.tick();
         book.tick();
+        homes.tick();
         boolean[] nearby=new boolean[3];
         for (Player p:Bukkit.getOnlinePlayers()) {
             if (!Session.ready(p) || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
             if (greeted.add(p.getUniqueId())) {
-                p.sendMessage(link("【栖灯手册】","menu").append(link("  〔任务指引〕","menu journey"))
-                    .append(link("  〔好友〕","menu friends")).append(link("  〔聊天〕","menu chat"))
-                    .append(link("  〔城务与回家〕","menu tools")));
-                p.sendMessage(Component.text("双手空着时，按 ",NamedTextColor.GRAY)
+                var tools=link("【栖灯手册】","menu");
+                if(homes.live()) tools=tools.append(Homesteads.link("家园"));
+                tools=tools.append(link("〔任务指引〕","menu journey")).append(link("〔好友〕","menu friends"))
+                    .append(link("〔聊天〕","menu chat")).append(link("〔城务〕","menu tools"));
+                p.sendMessage(tools);
+                p.sendMessage(Component.text("双手空着按 ",NamedTextColor.GRAY)
                     .append(Component.keybind("key.swapOffhand").color(NamedTextColor.AQUA))
-                    .append(Component.text(" 打开手册。对准金色 ! 或青色 ? 可直接听故事。")));
-                if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety")) {
-                    p.sendMessage(link("【灯河百相】","folk").append(Component.text(" 看着居民打字，或叫名字问好。　",NamedTextColor.YELLOW))
-                        .append(link("〔启用图绘与衣装〕","folk pack")));
-                    p.sendMessage(Component.text("双手空着时，按 ",NamedTextColor.GRAY)
-                        .append(Component.keybind("key.sneak").color(NamedTextColor.AQUA))
-                        .append(Component.text(" + "))
-                        .append(Component.keybind("key.swapOffhand").color(NamedTextColor.AQUA))
-                        .append(Component.text(" 打开")).append(link("〔居民簿〕","folk"))
-                        .hoverEvent(Component.text("潜行时按交换副手键，也可以直接点这里。"))
-                        .clickEvent(ClickEvent.runCommand("/folk")));
-                }
+                    .append(Component.text(" 翻手册。看着居民问好，或叫名字。")));
+                if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
+                    p.sendMessage(link("〔居民簿〕","folk").append(link("〔启用图绘与衣装〕","folk pack"))
+                        .append(Component.text("  对准 ! 或 ? 可直接听故事。",NamedTextColor.YELLOW)));
             }
             ranks.scan(p);
             if (p.getWorld()==world) for(int i=0;i<3;i++) nearby[i]|=inTown(p,i);
@@ -133,8 +132,8 @@ public final class Commons extends JavaPlugin implements Listener {
                 .append(link(" 〔离岛返程〕","sky back")));
         p.sendMessage(link("〔杉岚宿〕","warp cherry").append(link(" 〔云津里〕","warp village"))
             .append(link(" 〔白石镇〕","warp plains")).append(link(" 〔回城〕","spawn")));
-        p.sendMessage(link("〔我的家〕","homelist").append(fill("设家","/sethome ","给这个新家取个名字"))
-            .append(fill("回家","/home ","补上家的名字")).append(fill("删除家","/delhome ","补上要移除的家名，确认后再发送")));
+        p.sendMessage(Homesteads.link("家园与新手引导").append(link("〔已存传送点〕","homelist")).append(fill("设家","/sethome ","给这个新家取个名字"))
+            .append(fill("前往传送点","/home ","补上传送点的名字")).append(fill("删除家","/delhome ","补上要移除的家名，确认后再发送")));
         p.sendMessage(fill("申请传送","/tpa ","补上要去拜访的玩家名")
             .append(fill("邀请过来","/tpahere ","补上要邀请的玩家名"))
             .append(fill("同意","/tpaccept","确认传送请求来自认识的玩家，再发送"))
@@ -159,16 +158,33 @@ public final class Commons extends JavaPlugin implements Listener {
                         "voicechat.listen").stream().allMatch(p::hasPermission)) basic++;
                 }
                 sender.sendMessage("COMMONS ready="+ranks.ready()+" verified="+verified+" basic="+basic
-                    +" unsafe="+unsafe+" "+posts.status());
+                    +" unsafe="+unsafe+" "+posts.status()+" "+homes.status());
             }
             return true;
         }
         if (!(sender instanceof Player p) || !Session.ready(p)) return true;
         switch(cmd.getName()) {
             case "rank" -> ranks.show(p);
+            case "house" -> {
+                String op=args.length==0?"":args.length==1?args[0].toLowerCase(Locale.ROOT):"?";
+                switch(op) {
+                    case "" -> book.open(p,new String[]{"garden"});
+                    case "go","回家" -> homes.travel(p);
+                    case "guide","引导" -> book.open(p,new String[]{"garden","guide"});
+                    case "cancel","取消" -> {
+                        if(pending.containsKey(p.getUniqueId())) cancel(p);
+                        else p.sendMessage("当前没有待出发的行程。");
+                    }
+                    default -> p.sendMessage("家园面板 /家园   回宅地 /回家   回云津里 /回城");
+                }
+            }
+            case "backhome" -> {
+                if(args.length==0) homes.travel(p);
+                else p.sendMessage("用 /回家 返回自己的宅地。已存的传送点请用 /home 名称。");
+            }
             case "spawn" -> {
                 if (args.length==0) travel(p,0);
-                else p.sendMessage("用法 /spawn");
+                else p.sendMessage("用 /回城 或 /spawn 返回云津里。");
             }
             case "warp" -> {
                 if (args.length==1 && workshop() && (args[0].equalsIgnoreCase("yard") || args[0].equals("百工渡"))) {
@@ -195,6 +211,8 @@ public final class Commons extends JavaPlugin implements Listener {
     }
 
     @Override public List<String> onTabComplete(CommandSender s,Command c,String alias,String[] args) {
+        if(c.getName().equals("house") && args.length==1 && s instanceof Player p && Session.ready(p))
+            return (alias.endsWith("家园")?List.of("回家","引导","取消"):List.of("go","guide","cancel")).stream().filter(k->k.startsWith(args[0].toLowerCase(Locale.ROOT))).toList();
         if(!c.getName().equals("warp") || args.length!=1) return List.of();
         return workshop()?List.of("village","cherry","plains","yard"):KEYS;
     }
@@ -214,36 +232,94 @@ public final class Commons extends JavaPlugin implements Listener {
         }
     }
 
-    private void travel(Player p,int i) {
-        if (!p.hasPermission("qideng.travel") || p.isDead() || p.isInsideVehicle()) {
-            p.sendMessage("当前无法使用驿站。"); return;
+    public void residentAnswered(Player p) {
+        if(Bukkit.isPrimaryThread() && homes!=null && homes.ready(p) && p.getWorld()==world)
+            homes.tutorial.prove(p,Titles.HELLO);
+    }
+    public void visitedJobBoard(Player p) {
+        if(Bukkit.isPrimaryThread() && homes!=null && homes.ready(p) && p.getWorld()==world && world.hasMetadata("qideng-guild"))
+            homes.tutorial.prove(p,Titles.BOARD);
+    }
+    public boolean askHousing(Player p,String words) {
+        if(!Bukkit.isPrimaryThread() || homes==null || !homes.ready(p) || !p.hasPermission("qideng.chat.local")) return false;
+        if(words.matches("(?:我想|我要|请问|怎么|如何|带我|帮我)?(?:安家|领宅地|申请宅地|看家园|建家|开新手引导|新手引导)[。？！!?]?")) {
+            homes.open(p);return true;
+        }
+        return false;
+    }
+    boolean freeToGuide(Player p) { return trail.status(p).equals("未追踪"); }
+    void travel(Player p,int i) {
+        var to=i==3?new Location(world,37.5,72,3.5,0,0):new Location(world,X[i]+.5,Y[i],.5,0,0);
+        ride(p,to,i==3?"百工渡":TOWNS[i],()->true,()->{});
+    }
+    private boolean canRide(Player p) {
+        return p.hasPermission("qideng.travel") && !p.isDead() && !p.isInsideVehicle() && !p.isSleeping()
+                && !p.isGliding() && !homes.tutorial.inCombat(p);
+    }
+    void ride(Player p,Location to,String destination,java.util.function.BooleanSupplier valid,Runnable arrived) {
+        if (!canRide(p)) {
+            p.sendMessage("当前无法使用驿站。请先下车、离床或结束滑翔。战斗后需等 15 秒。"); return;
         }
         Location origin=p.getLocation();
-        if (pending.putIfAbsent(p.getUniqueId(),origin)!=null) return;
-        String destination=i==3?"百工渡":TOWNS[i];
-        p.sendMessage("驿站出发 · "+destination+"，请原地等候 3 秒。");
-        Bukkit.getScheduler().runTaskLater(this,()-> {
-            if (pending.get(p.getUniqueId())!=origin) return;
-            Location to=i==3?new Location(world,37.5,72,3.5,0,0):new Location(world,X[i]+.5,Y[i],.5,0,0);
-            world.getChunkAtAsync(to,true).whenComplete((chunk,error)-> {
-                if(!isEnabled()) return;
-                Bukkit.getScheduler().runTask(this,()->{
-                    if (pending.get(p.getUniqueId())!=origin) return;
-                    pending.remove(p.getUniqueId());
-                    if (!p.isOnline() || !Session.ready(p) || !p.hasPermission("qideng.travel")) return;
-                    if(error!=null || chunk==null || !chunk.isLoaded() || p.isInsideVehicle() || p.isDead()
-                        || !to.getBlock().isEmpty() || !to.getBlock().getRelative(0,1,0).isEmpty()
-                        || !to.getBlock().getRelative(0,-1,0).getType().isSolid() || !p.teleport(to)) {
-                        p.sendMessage("驿站落点暂不可用。"); return;
-                    }
-                    p.sendMessage("驿站抵达 · "+destination);
-                });
-            });
-        },60);
+        if (pending.putIfAbsent(p.getUniqueId(),origin)!=null) { p.sendMessage("驿站正在备车，请站稳稍候。");return; }
+        p.sendMessage(Component.text("驿站出发 · "+destination+"，原地等候 3 秒。",NamedTextColor.YELLOW)
+            .append(link("〔取消〕","qidengcommons:house cancel")));
+        for(int n=0;n<3;n++) {
+            int seconds=3-n;
+            Bukkit.getScheduler().runTaskLater(this,()->{
+                if(pending.get(p.getUniqueId())==origin && p.isOnline() && Session.ready(p))
+                    p.sendActionBar(Component.text(destination+"    "+seconds+" 秒后出发    移动可取消",NamedTextColor.GOLD));
+            },20L*n+1);
+        }
+        Bukkit.getScheduler().runTaskLater(this,()->loadStop(p,origin,to,destination,valid,arrived,2),60);
+        Bukkit.getScheduler().runTaskLater(this,()->{
+            if(pending.get(p.getUniqueId())==origin) failRide(p,"前方路段还在准备，未出发。");
+        },460);
     }
-
+    private void loadStop(Player p,Location origin,Location to,String destination,java.util.function.BooleanSupplier valid,
+                          Runnable arrived,int retries) {
+        if(pending.get(p.getUniqueId())!=origin) return;
+        to.getWorld().getChunkAtAsync(to,true).whenComplete((chunk,error)->{
+            if(!isEnabled()) return;
+            Runnable finish=()->{
+                if(pending.get(p.getUniqueId())!=origin) return;
+                if(!p.isOnline() || !Session.ready(p) || !p.hasPermission("qideng.travel")) {
+                    pending.remove(p.getUniqueId());return;
+                }
+                if(error!=null || chunk==null || !chunk.isLoaded()) {
+                    if(retries>0) Bukkit.getScheduler().runTaskLater(this,
+                        ()->loadStop(p,origin,to,destination,valid,arrived,retries-1),5);
+                    else failRide(p,"驿站路段没有加载完成。");
+                    return;
+                }
+                if(!canRide(p) || origin.getWorld()!=p.getWorld()
+                        || origin.distanceSquared(p.getLocation())>.04) { cancel(p);return; }
+                if(!valid.getAsBoolean() || !to.getBlock().isEmpty() || !to.getBlock().getRelative(0,1,0).isEmpty()
+                        || !to.getBlock().getRelative(0,-1,0).getType().isSolid()) {
+                    failRide(p,"驿站落点暂不可用。");return;
+                }
+                pending.remove(p.getUniqueId());
+                if(!p.teleport(to) || p.getWorld()!=to.getWorld() || p.getLocation().distanceSquared(to)>1) {
+                    failRide(p,"驿站行程未能抵达。");return;
+                }
+                p.sendMessage("驿站抵达 · "+destination);
+                arrived.run();
+            };
+            // Paper releases its transient chunk ticket after completion. Do not lose it to an extra tick.
+            if(Bukkit.isPrimaryThread()) finish.run();
+            else Bukkit.getScheduler().runTask(this,finish);
+        });
+    }
+    private void failRide(Player p,String reason) {
+        pending.remove(p.getUniqueId());
+        if(!p.isOnline() || !Session.ready(p)) return;
+        var message=Component.text(reason,NamedTextColor.YELLOW);
+        if(homes.ready(p) && homes.card(p).site()!=null)
+            message=message.append(Homesteads.link("地契还在，重新选目的地"));
+        p.sendMessage(message);
+    }
     private void cancel(Player p) {
-        if (pending.remove(p.getUniqueId())!=null) p.sendMessage("驿站行程已取消。");
+        if(pending.containsKey(p.getUniqueId())) failRide(p,"驿站行程已取消。");
     }
     @EventHandler(ignoreCancelled=true) public void moved(PlayerMoveEvent e) {
         Location origin=pending.get(e.getPlayer().getUniqueId());

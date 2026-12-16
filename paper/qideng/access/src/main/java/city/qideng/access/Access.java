@@ -51,8 +51,7 @@ public final class Access extends JavaPlugin implements Listener {
                     if (locked.containsKey(p)) {
                         unlockVoice(p);
                         p.setMetadata(KEY,new FixedMetadataValue(this,p));
-                        p.sendMessage(Component.text("栖灯云城 · 验证通过。输入 /trail 查路，/qdlamp 查看剧情。"));
-                        p.sendMessage(Component.text("双手空着潜行右键与店主交谈，直接右键交易。向南到 Z 58 可以建造。"));
+                        p.sendMessage(Component.text("栖灯云城 · 验证通过。"));
                     }
                 } else if (!locked.containsKey(p)) {
                     disconnect(p);

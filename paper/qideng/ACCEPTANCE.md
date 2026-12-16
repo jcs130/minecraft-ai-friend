@@ -2,6 +2,39 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd21a · Windows 常驻启动前检查
+
+qd21a 与 qd21 使用同一组十四个插件。先读[更新步骤](cloud/release/README.md)和[实测](reports/QD21A.md)。从开发树在 Windows PowerShell 7.2+、Python 3.11+ 和现有 JDK 25、缓存上执行。只使用自行创建的临时实例，校验配对，不拉起正式服或测试服。
+
+```powershell
+python -B verify.py --quest
+python -B cloud/release/rebuild.py --cache $cache
+python -B cloud/release/update_cases.py --cache $cache
+```
+
+从可信发布渠道核对下载包外部摘要后，在空目录解压执行 `python -I -B -S check_update.py`。它应验证 14 件和 `access.sha256`。跨版本检查应证明旧基线能过、只替换新插件却保留旧摘要会被两个独立入口拒绝，补齐匹配摘要后再过。不要将运维故障样本应用到正式实例。
+
+## qd21 · 樱渡里、驿车和第一天
+
+先看[本次记录](reports/QD21.md)和[普通玩家操作](commons/README.md)。按下方 qd20 的说明准备缓存、脱敏建筑、回环实例和 EULA。不要指定已在运行的服务器。测试脚本会建立独立目录。普通配对实验不需要保管人、相册旧片、托管账号、语音同意或推理服务。首次构建按开发入口和发布目录重建十四个插件。
+
+```powershell
+python -B -S commons/guide.py "$env:TEMP/qideng-homes-26.3-qd21.html"
+python -B commons/gardens.py --cache $cache
+node guild/it/home_reader.cjs
+python -B guild/it/homestead.py --cache $cache --wardrobe --accept-eula
+python -B guild/it/homestead.py --cache $cache --wardrobe --accept-eula --via
+python -B guild/it/garden_views.py --cache $cache --wardrobe --accept-eula --client-home $clientLab
+python -B guild/it/home_upgrade.py --cache $cache --wardrobe --accept-eula
+python -B guild/it/tide.py --cache $cache --wardrobe --accept-eula
+```
+
+* 原生与兼容客户端分两轮跑。按[手账](guild/STUDIO.md)准备 Mineflayer 和 Via 的本地依赖，使用 `--via` 时不要重复设置 `QIDENG_TEST_COMPAT`。可设 `QIDENG_TEST_TIDELINE=1` 同时启用实验服南岸。图形回归要求另备 26.3 隔离客户端和 Controlify。无需上传客户端。
+* 两人用相同样式分别入住，检查重复按钮、跨世界、旧命名地点、取消、木桶、耕作、越界与重连。实际在近聊发「回家」「回城」「家园」「安家」，另一人能收到，发话人不应离开或弹出宅地界面。按 `/回城` 再走动时无进度。独立账号已保存的 `/home 名称` 仍可用。
+* 用 [reader.cjs](guild/mineflayer/reader.cjs) 的可选 `home` 信息比对地契、实际方块和系统回执，确认一人七步完成，另一人可暂停，不能代读。控制器回归检查从交换副手键到选院、看房、确认和退出。先看房不登记。
+* 升级脚本只在新建、已验证回环地址的实验目录切换五个 JAR。第一次启动用已发布的 qd20a，第二次验证升级，第三次故意让样本标记不成对，应仅有一次 `HOME unavailable`。还原配对标记后再次启动，同一账号同一地契。**不要在正式环境破坏标记或试领地**。只用控制台 `commonscheck` 查汇总。
+* 至少同时回归一次世界任务及个人账本。官网或相册如需复测，用下面 qd20 的专用网页实验，不绑定真实作品。
+
 ## qd20a · 海草、占位与续建
 
 按下一节准备缓存、独立测试实例和三份脱敏建筑文件。在 `paper/qideng` 执行以下检查。详情见[本版记录](reports/QD20A.md)。这些命令只处理脚本自行创建的回环实验服，不接收外部服务器地址。

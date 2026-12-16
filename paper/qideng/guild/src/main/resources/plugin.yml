@@ -1,6 +1,6 @@
 name: QidengGuild
 main: city.qideng.guild.Guild
-version: '0.9.1'
+version: '0.9.2'
 api-version: '26.3'
 description: 千灯纪 · 冒险者公会、星灯试炼与十五处远征
 depend: [QidengAccess, QidengFrontier, QidengCommons, QidengSociety]

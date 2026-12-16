@@ -58,6 +58,8 @@ final class Notices {
         }
         if(!u.lastJob.isEmpty()) b.key("上一张回信",q->report(q,g.charter.find(u.lastJob)));
         b.back().open("公会委托  /  西街");
+        if(org.bukkit.Bukkit.getPluginManager().getPlugin("QidengCommons") instanceof city.qideng.commons.Commons commons)
+            commons.visitedJobBoard(p);
     }
     private long done(Page u,List<Job> jobs) {
         return jobs.stream().filter(j->u.repeat.containsKey(j.id())).count();

@@ -89,6 +89,10 @@ final class Handbook implements Listener {
                 }
                 routes(p);
             }
+            case "garden" -> {
+                if(args.length==2 && args[1].equals("guide") && plugin.homes.ready(p)) plugin.homes.pages.guide(p);
+                else plugin.homes.open(p);
+            }
             case "friends" -> people(p);
             case "connect" -> mail.connect(p,args.length==2?args[1]:"");
             case "inbox" -> mail.open(p);
@@ -169,6 +173,7 @@ final class Handbook implements Listener {
         page.key(4,"居民簿","查小传、技艺与委托",u->u.performCommand("folk"));
         page.key(5,"背包","打开个人背包",u->u.performCommand("qidengcommons:backpack"));
         page.key(3,"城务","驿站、家、伙伴、语音和传送",Commons::menu);
+        if(plugin.homes.live()) page.key(3,"家园","领取宅地、回家与七步入门",plugin.homes::open);
         if(Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-studio"))) {
             page.key(8,"留影手账","拍照、合影与自己的书架",u->u.performCommand("qidengguild:qdguild album"));
         }

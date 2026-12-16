@@ -1,6 +1,6 @@
 name: QidengCommons
 main: city.qideng.commons.Commons
-version: '0.3.3'
+version: '0.4.0'
 api-version: '26.3'
 depend: [QidengAccess, QidengFrontier, LuckPerms]
 softdepend: [QidengResidents, GSit]
@@ -10,8 +10,15 @@ commands:
     aliases: [mycli]
   rank:
     description: 居住等级与个人进度
+  house:
+    description: 家园、七步入门和宅地地契
+    aliases: [家园]
+  backhome:
+    description: 回到本人的宅地门廊
+    aliases: [回家]
   spawn:
     description: 返回云津里
+    aliases: [回城]
   warp:
     description: 灯河三镇驿站
     aliases: [town, warps]

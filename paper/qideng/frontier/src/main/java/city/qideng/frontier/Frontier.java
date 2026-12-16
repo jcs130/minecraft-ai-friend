@@ -75,7 +75,8 @@ public final class Frontier extends JavaPlugin implements Listener {
 
     @EventHandler public void init(WorldInitEvent event) {
         World w=event.getWorld();
-        if (w.getEnvironment()!=World.Environment.NORMAL || w.getKey().toString().equals("qideng:sky")) return;
+        if (w.getEnvironment()!=World.Environment.NORMAL || w.getKey().toString().equals("qideng:sky")
+            || w.getKey().toString().equals("qideng:homestead")) return;
         if (active!=null || !w.getName().equals(getConfig().getString("world"))
             || w.getSeed()!=getConfig().getLong("seed")) {
             getLogger().warning("World or seed mismatch; not generating frontier in "+w.getName());

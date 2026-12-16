@@ -53,6 +53,13 @@ def run(lab,version,scene="wall"):
         yard.send(lab,"commonscheck","COMMONS ready=true verified=2 basic=2 unsafe=0")
         yard.send(lab,"weather clear","weather")
         yard.send(lab,"time set 1000","1000 tick")
+        if scene=="garden":
+            from homestead import verify_agents
+            send("GARDEN")
+            until("GARDEN_COMPLETE")
+            assert p.wait(timeout=10)==0
+            verify_agents(lab)
+            return
         if scene in ("studio","site"):
             from studio import test
             test(lab,send,until)
