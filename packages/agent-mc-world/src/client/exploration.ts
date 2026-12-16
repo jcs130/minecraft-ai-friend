@@ -16,7 +16,7 @@ type Parsed = { goal: string; destinations: Destination[] } | { error: string };
 function candidates(value: unknown, position: readonly number[]): Parsed {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: 'explore 需要对象' };
   const v = value as Record<string, unknown>;
-  if (Object.keys(v).some(k => !(k in schema.properties))
+  if (Object.keys(v).some(k => !Object.hasOwn(schema.properties,k))
     || (v.goal !== undefined && (typeof v.goal !== 'string' || v.goal.length > 160)))
     return { error: 'explore 仅接受 goal、direction、distance 或 at' };
   const goal = typeof v.goal === 'string' && v.goal.trim() ? v.goal.trim() : '探查周边';
@@ -25,7 +25,7 @@ function candidates(value: unknown, position: readonly number[]): Parsed {
       || ![2,3].includes(v.at.length) || !v.at.every(Number.isSafeInteger)) return { error: '固定终点请单独给 at:[x,z] 或 [x,y,z]' };
     return { goal, destinations: [{ id:'destination', at:[...v.at], label:'前往指定位置 ' + v.at.join(',') }] };
   }
-  const distance = v.distance ?? 32;
+  const distance = v.distance === undefined ? 32 : v.distance;
   if (typeof distance !== 'number' || !Number.isInteger(distance) || distance < 4 || distance > 256)
     return { error:'distance 需要 4 到 256 之间的整数格数' };
   if (v.direction !== undefined && !headings.includes(v.direction as Direction)) return { error:'direction 需要标准罗盘方位' };
@@ -49,6 +49,22 @@ function refused(reason: string, failed = true): ToolOutcome {
   return { text:reason, ...(failed ? { failed:true as const } : {}), data:{ status:'not_dispatched', executed:false } };
 }
 
+/** Only reconstruct verified geometry. Do not reflect free text, discard other
+ * steps/queue instructions, or silently convert movement into a decision. */
+function invalidExplore(hint: string, path: string, value?: unknown): ToolOutcome {
+  let example: {explore:Record<string,unknown>} | undefined;
+  if (value && typeof value === 'object' && !Array.isArray(value) && !('error' in candidates(value,[0,0,0]))) {
+    const v=value as Record<string,unknown>;
+    const geometry=Object.fromEntries(Object.entries(v).filter(([k])=>k!=='goal'));
+    if (Object.keys(geometry).length) example={explore:geometry};
+  }
+  return {failed:true,text:hint+(example ? ' 仅格式参考 '+JSON.stringify(example) : ' 传 direction 与 distance，或单独传 at。'),
+    data:{status:'invalid_arguments',executed:false,reason:'arguments.explore',
+      errors:[{path,expected:'top-level explore',problem:hint}],
+      ...(example?{minimal_legal_example:example}:{})},
+    meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}}};
+}
+
 /** The chooser supplies one endpoint. The ordinary native body task owns every pathfinder waypoint and terminal. */
 export function explorationActions(getHost: () => WorldHost | null, facts: () => WorldRequestFacts | null,
   getProvider: () => string | undefined) {
@@ -62,27 +78,28 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
         // this option on hosts where only native steps are available.
         if (Object.keys(args).length===1 && Array.isArray(args.steps) && args.steps.length===1) {
           const step=args.steps[0];
-          if(step && typeof step==='object' && !Array.isArray(step) && step.skill==='explore') {
-            const {skill:_,...value}=step;
-            const valid=Object.keys(value).every(k=>['direction','distance','at'].includes(k))
-              && !('error' in candidates(value,[0,0,0]));
-            const hint='探路是顶层 explore，不能写成 steps 中的技能。本次未执行。';
-            const example={explore:valid ? value : {}};
-            return {failed:true,text:hint+(valid ? ' 顶层格式 '+JSON.stringify(example) : ' 传 direction 与 distance，或单独传 at。'),
-              data:{status:'invalid_arguments',executed:false,reason:'arguments.explore',
-                errors:[{path:'/steps/0/skill',expected:'top-level explore',problem:hint,actual:'explore'}],
-                ...(valid?{minimal_legal_example:example}:{})},
-              meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}}};
+          if(step && typeof step==='object' && !Array.isArray(step)
+            && (step.skill==='explore' || (step.skill==='goto' && !Object.hasOwn(step,'at') && Object.hasOwn(step,'direction')))) {
+            const {skill:_,...v}=step;
+            const value=Object.keys(v).length===1 && Object.hasOwn(v,'explore') ? v.explore : v;
+            return invalidExplore('探路是顶层 explore，不能写成 steps 中的技能。goto 只收坐标。本次未执行。','/steps/0/skill',value);
           }
         }
-        if (!Object.hasOwn(args,'explore')) return tool.handler(args,ctx);
-        if (Object.keys(args).some(k=>k!=='explore' && k!=='lessonRef')) return refused('探路单独传 explore，不混入 steps 或 queue。');
+        if (!Object.hasOwn(args,'explore')) {
+          if (Object.hasOwn(args,'direction') && Object.keys(args).every(k=>Object.hasOwn(schema.properties,k))) {
+            return invalidExplore('方向和距离放在顶层 explore 对象内。本次未执行。','/direction',args);
+          }
+          return tool.handler(args,ctx);
+        }
+        if (Object.keys(args).some(k=>k!=='explore' && k!=='lessonRef')) {
+          return invalidExplore('探路单独传 explore，不混入 steps 或 queue。本次未执行。','/explore');
+        }
         const host=getHost(), initial=facts(), scene=available(initial);
         if (!scene) return refused('当前身体或位置未就绪；沿用现有动作。');
         const before=structuredClone(scene);
         if (!before.position || !before.route) return refused('当前缺少探路起点。');
         const intent=candidates(args.explore,before.position);
-        if ('error' in intent) return refused(intent.error);
+        if ('error' in intent) return invalidExplore(intent.error,'/explore');
         if (deciding) return refused('上一条探路选择正在进行。');
         if (!host?.decisions) return refused('当前宿主没有快决策服务；可直接用 goto 前往指定位置。');
         deciding=true;

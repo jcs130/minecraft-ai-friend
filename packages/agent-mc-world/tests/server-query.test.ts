@@ -107,7 +107,7 @@ describe('read-only server query lane', () => {
       id: query.id, description: query.description, argumentsSchema: query.argumentsSchema,
     }]);
     expect(lane.call({ query: 'inventory' }, [query], context)).toMatchObject({ failed: true,
-      data: { goal_completed: false, queryDefinition: { id: 'inventory', argumentsSchema: query.argumentsSchema } } });
+      data: { status:'invalid_arguments',code:'query_arguments',sent:false,goal_completed: false, queryDefinition: { id: 'inventory', argumentsSchema: query.argumentsSchema } } });
     expect(send).not.toHaveBeenCalled();
     expect(serverQueryTool([query]).parameters.properties.query).toMatchObject({ enum: ['inventory'] });
     expect(serverQueryTool([])).toBe(SERVER_QUERY_TOOL);

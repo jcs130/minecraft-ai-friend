@@ -11,6 +11,8 @@ export type ActionFeedback = {
   /** This draft or identical invocation has no further retries until fresh input. */
   terminalNoRetry?: true;
   throttled?: true;
+  /** Shared failure history does not establish equality of queued actions. */
+  repeatedAdmission?: true;
   sameShapeCount?: number;
 };
 export type ActionGate = { tool: string; until?: number; busy?: true; repeated?: true };
@@ -64,10 +66,13 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
   // next event, rather than provoking a second refusal to trigger the guard.
   if (['queue.pending','combat.already-engaging','combat.already-escaping'].includes(code))
     return { ...flag('fail_duplicate'), terminalNoRetry: true };
-  if (kind === 'repeat' || ['CHAT_DUPLICATE','command_repetition_requires_inspection',
+  if (['CHAT_DUPLICATE','command_repetition_requires_inspection',
     'navigation.already-satisfied'].includes(code)) return flag('fail_duplicate');
   if (/^(?:MC_AUTH|[A-Z_]*AUTH_|not_authenticated|login_required|policy_denied|forbidden|restricted_world|permission_denied)/i.test(code))
     return flag('fail_auth_guard');
+  // A repeat can be a new coordinate with the same missing permit or stock.
+  // Keep the rate guard and separate that signal from actual duplicate tasks.
+  if (kind === 'repeat') return { ...flag('fail_precondition'), repeatedAdmission:true };
   if (status === 'blocked' || status === 'not_dispatched' || status === 'noop' || admission || status === 'precondition')
     return flag('fail_precondition');
   return flag('fail_exec');
@@ -114,7 +119,7 @@ export class ActionWindow {
   note(scope: string, key: string, value: ToolOutcome, now = Date.now()): ActionFeedback {
     this.prune(scope, now);
     const feedback = actionFeedback(value);
-    if (!['fail_cooldown', 'fail_busy', 'fail_duplicate', 'ok_reused'].includes(feedback.outcomeKind)) {
+    if (!feedback.repeatedAdmission && !['fail_cooldown', 'fail_busy', 'fail_duplicate', 'ok_reused'].includes(feedback.outcomeKind)) {
       this.blocks.delete(key);
       return feedback;
     }

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { ActionWindow, actionFeedback, actionStateText } from '../core/action-feedback.ts';
-import { exactServerRead, type ServerQueryDefinition } from '../core/server-query.ts';
+import { exactServerRead, matchingReadIds, type ServerQueryDefinition } from '../core/server-query.ts';
 import { playerCommandTool } from '../core/player-command.ts';
 import { expiredHoldNotice, parseGoal, type MinecraftGoal } from '../core/goal-board.ts';
 import { methodHarness } from './method-harness.ts';
@@ -325,4 +325,43 @@ it('reports absolute page coverage and restarts, not the entire requested volume
   expect(single.data.summaryPoll).toBeUndefined();
   expect(single.data.summary.pageBounds).toBeUndefined();
   expect(single.data.readout.scanComplete).toBe(true);
+});
+
+it('tracks a repeated precondition without labeling two distinct requests as a queued duplicate',()=>{
+  const win=new ActionWindow();
+  const refusal={failed:true as const,text:'',meta:{admission:{kind:'repeat',rule:'storage.access'}}};
+  expect(win.note('a','first',refusal,100)).toMatchObject({outcomeKind:'fail_precondition',repeatedAdmission:true});
+  win.note('a','first',refusal,101);
+  expect(win.check('a','first',true,102)?.feedback).toMatchObject({outcomeKind:'fail_precondition',throttled:true});
+  expect(win.check('a','second',true,102)).toBeNull();
+  expect(win.check('a','first',false,103)).toBeNull();
+  expect(actionFeedback({text:'',failed:true,meta:{admission:{kind:'repeat',rule:'queue.pending'}}}))
+    .toMatchObject({outcomeKind:'fail_duplicate',terminalNoRetry:true});
+});
+
+it('accepts only fixed, explicitly enabled read aliases and keeps unknown completion failures distinct',async()=>{
+  const alias='/demo balance';
+  const def:ServerQueryDefinition={id:'balance',description:'read',command:args=>args.length?null:'/demo account status --json',
+    matchReply:()=>null, commandRoute:{optionalFormatFlag:'--json',fixedReadAliases:[alias,'/demo sell --preview']}};
+  for (const c of [alias,alias+' --json','/demo account status','/demo account status --json']) {
+    expect(exactServerRead(c,[def])).toEqual({query:'balance',arguments:[]});
+    expect(exactServerRead(c,[def,def])).toBeNull();
+  }
+  expect(exactServerRead(alias,[{...def,command:()=>null}])).toBeNull();
+  expect(exactServerRead(alias,[{...def,argumentsSchema:{type:'array',minItems:0,maxItems:1,items:{type:'string'}}}])).toBeNull();
+  for (const c of [alias+' extra',alias+'\n/demo buy',alias+' --json --json','/demo sell --preview','/demo sell','/demo balanceX']) {
+    expect(exactServerRead(c,[def])).toBeNull();
+    expect(matchingReadIds(c,[def])).toEqual([]);
+  }
+  const index=vi.fn((prefix:string)=>matchingReadIds(prefix,[def]));
+  expect(index('/demo acc')).toEqual([]);
+  expect(index('/demo account')).toEqual(['balance']);
+  const bot={_client:{state:'play'},chat:vi.fn(),tabComplete:vi.fn(async()=>{throw Error('timeout')})};
+  const t=playerCommandTool({currentBot:()=>bot as never,busy:()=>true,rules:()=>undefined,suggestReads:index});
+  expect(await t.handler({action:'suggest',command:'/demo account'},{} as never))
+    .toMatchObject({failed:true,data:{executed:false,source:'registered-read-index',code:'completion_unconfirmed',queryIds:['balance']}});
+  index.mockClear();
+  await t.handler({action:'suggest',command:'/login secret'},{} as never);
+  expect(index).not.toHaveBeenCalled();
+  expect(bot.chat).not.toHaveBeenCalled();
 });

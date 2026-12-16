@@ -82,7 +82,7 @@ import { readMapDat } from './level-dat.ts';
 import { Vec3 } from 'vec3';
 import { ServerFeedbackLedger, parseServerActionDenial } from './server-feedback.ts';
 import { ProtectedRegions } from './protection-regions.ts';
-import { exactServerRead, ServerQueryLane, serverQueryTool, serverQueryContextNotice, structuredServerReply, type ServerQueryDefinition } from './server-query.ts';
+import { exactServerRead, matchingReadIds, ServerQueryLane, serverQueryTool, serverQueryContextNotice, structuredServerReply, type ServerQueryDefinition } from './server-query.ts';
 import { supervisorEventView } from '../src/client/event-context.ts';
 import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
@@ -5272,6 +5272,7 @@ export class MinecraftWorld implements World {
       rules: () => this.cfg.serverSafety,
       policyInstalled: true,
       commandAdmission: command => this.extensionCommandAdmission(command),
+      suggestReads: prefix => matchingReadIds(prefix, this.serverQueryDefinitions()),
       routeRead: (command, signal) => {
         const read = exactServerRead(command, this.serverQueryDefinitions());
         if (!read) return null;
