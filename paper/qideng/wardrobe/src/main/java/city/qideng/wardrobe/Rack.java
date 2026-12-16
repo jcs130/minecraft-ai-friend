@@ -24,10 +24,15 @@ final class Rack {
     }
     record Ref(long a,long b) {}
     record Cloth(Ref ref,String key,byte[] bytes) {}
-    record Fitting(String digest,String title,String sex,String credit) {
+    record Fitting(String digest,String title,String sex,String credit,String texture) {
         String key(){return "x"+digest.substring(0,15);}
     }
     final Map<String,Fitting> local=new LinkedHashMap<>();
+    Fitting installed(String value){
+        if(value==null||value.length()!=70||!value.startsWith("local:"))return null;
+        var f=local.get("x"+value.substring(6,21));
+        return f!=null&&f.digest().equals(value.substring(6))?f:null;
+    }
     String skipped;
     final Map<Ref,Cloth> items=new LinkedHashMap<>();
     final Set<String> uniforms=new HashSet<>();
@@ -99,17 +104,35 @@ final class Rack {
         var rows=new String(bounded(folder.resolve("manifest.tsv"),8192),java.nio.charset.StandardCharsets.UTF_8).lines().toList();
         if(rows.isEmpty()||rows.size()>8||bounded(folder.resolve("NOTICE.txt"),262144).length==0)
             throw new IOException("invalid companion collection");
+        int total=0;
         for(var line:rows){
             var v=line.split("\t",-1);
-            if(v.length!=4 || !v[0].matches("[0-9a-f]{64}") || !v[1].matches("[\\p{L}0-9· _-]{1,12}")
+            if((v.length!=4&&v.length!=6||v.length==6&&!v[5].matches("[0-9a-f]{64}")) || !v[0].matches("[0-9a-f]{64}") || !v[1].matches("[\\p{L}0-9· _-]{1,12}")
                     || v[1].isBlank() || !names.add(v[1]) || !v[2].matches("男|女|通用") || v[3].isBlank()
                     || !v[3].matches("[\\p{L}0-9· 　—+/._、，（）()-]{1,80}"))
                 throw new IOException("invalid companion manifest");
-            var fit=new Fitting(v[0],v[1],v[2],v[3]);
-            var raw=bounded(folder.resolve(fit.digest()+".bin"),262144);
-            if(raw.length<2048||!hash(raw).equals(fit.digest())||found.put(fit.key(),fit)!=null)
+            boolean packed=v.length==6;
+            String texture=v.length>=5?v[4]:"cloth";
+            if(!texture.matches("[a-zA-Z0-9_.-]{1,48}"))throw new IOException("invalid model variant");
+            var fit=new Fitting(v[0],v[1],v[2],v[3],texture);
+            var file=bounded(folder.resolve(fit.digest()+(packed?".ysm":".bin")),packed?2097152:4194304);
+            if(file.length<2048||!hash(file).equals(fit.digest())||found.put(fit.key(),fit)!=null)
                 throw new IOException("invalid companion asset");
-            var item=encode(fit.key(),raw,fit.digest(),27648);
+            // Only owner-installed, preflighted packs. Validate both the unmodified archive and its
+            // sealed network representation. The normal transfer cache is built in memory.
+            byte[] payload=file;
+            if(packed){
+                byte[] ready=bounded(folder.resolve(fit.digest()+".qdc"),2097152);
+                if(!hash(ready).equals(v[5]))throw new IOException("model cache changed");
+                payload=YsmCrypt.decryptYsmFile(ready);
+            }
+            Cloth item;
+            try{
+                if(payload.length>8388608||payload.length<2048)throw new IOException("invalid companion size");
+                item=encode(fit.key(),payload,packed?hash(payload):fit.digest(),packed?2097152:1048576);
+            }finally{Arrays.fill(payload,(byte)0);}
+            total+=item.bytes().length;
+            if(total>3145728)throw new IOException("companion transfer budget exceeded");
             if(items.containsKey(item.ref())||pending.put(item.ref(),item)!=null)
                 throw new IOException("duplicate companion");
         }

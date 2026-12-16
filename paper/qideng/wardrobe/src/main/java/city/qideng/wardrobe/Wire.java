@@ -9,7 +9,7 @@ import java.util.*;
 import rip.ysm.algorithms.CityHash;
 import rip.ysm.security.*;
 
-/** ModernYSM 2.6.0, Fabric 26.3. Small, unfragmented messages only. */
+/** ModernYSM 2.6.0, Fabric 26.3. Small client requests. Bounded outbound model segments. */
 final class Wire {
     static final String CHANNEL="yes_steve_model:2_6_0";
     private static final String VERSION="2.6.0";
@@ -72,17 +72,18 @@ final class Wire {
         return (in.available()==0 || "open_ysm:model_sync_fragments_v1".equals(text(in)))&&in.available()==0;
     }
     static byte[] show(int entity,Rack.Look selected) throws IOException {
-        return appearance(entity,selected==null?null:selected.model);
+        return appearance(entity,selected==null?null:selected.model,"cloth");
     }
     static byte[] uniform(int entity,String key,Rack rack) throws IOException {
         require(rack.uniforms.contains(key));
-        return appearance(entity,"qideng_"+key);
+        var item=rack.local.get(key);
+        return appearance(entity,"qideng_"+key,item==null?"cloth":item.texture());
     }
-    private static byte[] appearance(int entity,String selected) throws IOException {
+    private static byte[] appearance(int entity,String selected,String texture) throws IOException {
         var out=new ByteArrayOutputStream();
         integer(out,entity);
         text(out,selected==null?"default":selected);
-        text(out,selected==null?"default":"cloth");
+        text(out,selected==null?"default":texture);
         out.write(selected==null?1:0);
         integer(out,entity);
         out.write(0);out.write(0); // no replacement of any game state
@@ -118,6 +119,7 @@ final class Wire {
     private static byte[] sync(YSMByteBuf out,byte[] key) throws Exception {
         return wrap(1,YsmCrypt.encrypt(out.toArray(),key,false).data());
     }
+    static final int SLICE=24576;
     static final class Link {
         private byte[] exchange;
         private boolean indexed, transferred;
@@ -167,12 +169,16 @@ final class Wire {
                 require(!in.getRawBuf().isReadable());
             }
             var frames=new ArrayList<byte[]>();
-            for(var ref:requested)try(var out=frame(5)) {
+            for(var ref:requested){
                 byte[] data=rack.items.get(ref).bytes();
-                out.writeVarLong(ref.a());out.writeVarLong(ref.b());
-                out.writeVarInt(data.length);out.writeVarInt(0);out.writeVarInt(data.length);
-                out.getRawBuf().writeBytes(data);
-                frames.add(sync(out,exchange));
+                // ModernYSM model_sync_fragments_v1. Each chunk has its own bounded envelope.
+                for(int offset=0;offset<data.length;offset+=SLICE)try(var out=frame(5)){
+                    int size=Math.min(data.length-offset,SLICE);
+                    out.writeVarLong(ref.a());out.writeVarLong(ref.b());
+                    out.writeVarInt(data.length);out.writeVarInt(offset);out.writeVarInt(size);
+                    out.getRawBuf().writeBytes(data,offset,size);
+                    frames.add(sync(out,exchange));
+                }
             }
             transferred=true;
             Arrays.fill(exchange,(byte)0);

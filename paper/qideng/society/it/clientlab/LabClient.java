@@ -91,7 +91,7 @@ public final class LabClient implements ClientModInitializer {
         String state=(screen==null?"-":screen.getClass().getSimpleName())+" world="+(c.level!=null)+" ready="+c.isGameLoadFinished();
         pad.tick();
         if(!state.equals(prev)) { prev=state; info("hidden "+state); }
-        if(System.nanoTime()-start>300_000_000_000L || Files.exists(Path.of("close.lab"))) {
+        if(System.nanoTime()-start>480_000_000_000L || Files.exists(Path.of("close.lab"))) {
             pad.close(); info("done"); c.stop(); return;
         }
         if(!c.isGameLoadFinished()) return;
@@ -142,6 +142,12 @@ public final class LabClient implements ClientModInitializer {
                 }
                 case "toggle-hud" -> net.minecraft.client.KeyMapping.click(c.options.keyToggleGui.getDefaultKey());
                 case "pet-me" -> c.getConnection().sendCommand("ysm");
+                case "my-extra" -> focus(screen,"特别衣装");
+                case "my-return" -> focus(screen,"返回衣橱");
+                case "my-undo" -> focus(screen,"恢复普通皮肤");
+                case "mirror-front" -> c.options.setCameraType(net.minecraft.client.CameraType.THIRD_PERSON_FRONT);
+                case "mirror-back" -> c.options.setCameraType(net.minecraft.client.CameraType.THIRD_PERSON_BACK);
+                case "mirror-end" -> c.options.setCameraType(net.minecraft.client.CameraType.FIRST_PERSON);
                 case "pet-maple" -> focus(screen,"枫信");
                 case "pet-wear" -> focus(screen,"穿上枫信");
                 case "pet-trial" -> focus(screen,"试穿 12 秒");
@@ -151,10 +157,13 @@ public final class LabClient implements ClientModInitializer {
                 case "pet-work" -> focus(screen,"工作模式");
                 case "pet-apply" -> focus(screen,"穿上这套");
                 case "pet-profile" -> focus(screen,"伙伴人设");
+                case "pet-social" -> focus(screen,"说说话");
+                case "pet-heart" -> focus(screen,"悄悄话");
+                case "pet-idea" -> focus(screen,"今天做什么");
                 case "pet-temper" -> focus(screen,"选择性格");
                 case "pet-dress" -> focus(screen,"青枝药囊");
                 case "pet-extra" -> focus(screen,"特别行装");
-                case "pet-cormy" -> focus(screen,"可米·橘灯");
+                case "pet-first" -> focus(screen,Files.readString(Path.of("test-garment.lab")).strip());
                 case "pet-drone" -> focus(screen,"巡风无人机");
                 case "pet-standard" -> focus(screen,"恢复普通行装");
                 case "pet-voice" -> focus(screen,"挑选声音");

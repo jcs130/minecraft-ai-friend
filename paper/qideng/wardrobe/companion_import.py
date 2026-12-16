@@ -18,7 +18,9 @@ import zipfile
 import assemble
 from models import geometry, animations
 
-MAX=1024*1024
+MAX=6*1024*1024
+BONES=384
+CUBES=4096
 KEY=re.compile(r"[a-zA-Z0-9_\u4e00-\u9fff.-]{1,64}")
 LABEL=re.compile(r"[\w\u4e00-\u9fff· 　—+/.、，（）()\-]{1,80}")
 
@@ -66,7 +68,7 @@ def source(src):
             return raw
         yield read
     else:
-        check(src.suffix.lower()=='.zip' and src.stat().st_size<=32*MAX,"expected directory or zip")
+        check(src.suffix.lower()=='.zip' and src.stat().st_size<=32*1024*1024,"expected directory or zip")
         with zipfile.ZipFile(src) as pack:
             entries={}
             check(len(pack.infolist())<=1024,"too many entries")
@@ -97,7 +99,7 @@ def atlas(png):
     from PIL import Image
     check(png[:8]==b'\x89PNG\r\n\x1a\n' and png[12:16]==b'IHDR',"PNG required")
     w,h=(int.from_bytes(png[k:k+4],'big') for k in (16,20))
-    check(8<=w<=512 and 8<=h<=512,"expected 8..512 pixel PNG")
+    check(8<=w<=2048 and 8<=h<=2048,"expected 8..2048 pixel PNG")
     with Image.open(io.BytesIO(png),formats=['PNG']) as image:
         check(image.size==(w,h) and image.n_frames==1,"static PNG required")
         image=image.convert('RGBA')
@@ -120,7 +122,8 @@ def mesh(document,dimensions,key,scale=1):
     desc=root.get('description',root)
     width=desc.get('texture_width',desc.get('texturewidth',dimensions[0]))
     height=desc.get('texture_height',desc.get('textureheight',dimensions[1]))
-    check((width,height)==dimensions,"atlas dimensions disagree")
+    check(type(width) is int and type(height) is int and width>=8 and height>=8 and
+          any((width*s,height*s)==dimensions for s in (1,2,4,8,16,32)),"atlas dimensions disagree")
     check(.4<=num(scale)<=1.25,"scale out of range")
     def scaled(v):
         return [round(c*scale,5) for c in vec(v,3,80)]
@@ -134,7 +137,7 @@ def mesh(document,dimensions,key,scale=1):
         if 'inflate' in raw:part['inflate']=num(raw['inflate'],2)*scale
         return part
     raw=root['bones']
-    check(type(raw) is list and 0<len(raw)<=128,"expected up to 128 bones")
+    check(type(raw) is list and 0<len(raw)<=BONES,"too many bones")
     bones=[]
     by_name={}
     count=0
@@ -147,7 +150,7 @@ def mesh(document,dimensions,key,scale=1):
         cubes=[]
         for box in rec.get('cubes',[]):
             count+=1
-            check(count<=224,"too many cubes")
+            check(count<=CUBES,"too many cubes")
             o=scaled(box['origin'])
             s=scaled(box['size'])
             check(min(s)>=0 and max(s)>0 and all(-24<=a and a+b<=24 for a,b in ((o[0],s[0]),(o[2],s[2])))
@@ -155,10 +158,10 @@ def mesh(document,dimensions,key,scale=1):
             uv=box['uv']
             if isinstance(uv,dict):
                 check(uv and uv.keys()<=set('up down east west north south'.split()),"invalid face")
-                uv={d:dict(uv=vec(face['uv'],2,512),uv_size=vec(face['uv_size'],2,512)) for d,face in uv.items()}
+                uv={d:dict(uv=vec(face['uv'],2,2048),uv_size=vec(face['uv_size'],2,2048)) for d,face in uv.items()}
             else:
                 check(scale==1,"per-face UVs required when scaling")
-                uv=vec(uv,2,512)
+                uv=vec(uv,2,2048)
             cubes.append(dict(origin=o,size=s,uv=uv,**pose(box)))
         if cubes:bone['cubes']=cubes
         bones.append(bone)
@@ -217,10 +220,12 @@ def motion(geo):
     return take
 
 
-def convert(entry,base,key):
+def label(entry):
     for field in ('name','credit','gender'):
         check(LABEL.fullmatch(entry[field]) and entry[field].strip()==entry[field],"invalid "+field)
     check(re.fullmatch(r"[\w\u4e00-\u9fff· -]{1,12}",entry['name']) and entry['gender'] in ('男','女','通用'),"short title and gender required")
+def convert(entry,base,key):
+    label(entry)
     with source(base/entry['source']) as read:
         raw,dimensions=atlas(read(entry['texture']))
         geo=mesh(parse(read(entry['geometry'])),dimensions,'personal',entry.get('scale',1))
@@ -232,6 +237,31 @@ def convert(entry,base,key):
            'info.json':data(dict(name='千灯纪 · '+entry['name'],authors=[entry['credit']],tips='同行伙伴专用')),
            'main.animation.json':data(motion(geo)), 'cloth.png':raw}
     return files,entry['name']+' · '+entry['credit']+'\n'+notes+'\n'
+
+
+def original(entry,base,home,opts,hosts):
+    """Only an owner's explicit list of unchanged, reviewed, local packs. No scanning or URLs."""
+    label(entry)
+    legacy=entry.get("normalize")=="v15-cc0"
+    check(set(entry)-({"normalize"} if legacy else set())=={'name','gender','source','credit','sha256','variant','notice'},"unexpected pack options")
+    check(re.fullmatch(r"[a-f0-9]{64}",entry['sha256']) and
+          re.fullmatch(r"[a-zA-Z0-9_.-]{1,48}",entry['variant']),"expected a pinned file and texture")
+    notes=entry['notice'].strip()
+    check(0<len(notes)<=2048 and not any(ord(c)<32 for c in notes),"source notice required")
+    check(not entry['source'].startswith(('//',chr(92)*2)),"local packs only")
+    file=(base/entry['source']).resolve(strict=True)
+    check(file.suffix.lower()=='.ysm' and file.is_file() and 2048<=file.stat().st_size<=2097152,"expected local .ysm pack")
+    raw=file.read_bytes()
+    check(hashlib.sha256(raw).hexdigest()==entry['sha256'],"unexpected pack hash")
+    verified=home/(entry['sha256']+'.ysm')
+    normalized=home/(entry['sha256']+'.qdc')
+    with verified.open('xb') as f:f.write(raw)
+    subprocess.run([assemble.build.jdk('java'),'-Xmx384m','-Djava.awt.headless=true',
+                    '-Djdk.net.hosts.file='+str(hosts),*opts,'PackCheck',verified,entry['sha256'],entry['variant'],normalized,*(['v15-cc0'] if legacy else [])],
+                   cwd=home,check=True,timeout=45)
+    entry['cache']=hashlib.sha256(normalized.read_bytes()).hexdigest()
+    if legacy:notes+=' (CC0 v15 serialized for the standard v32 cache.)'
+    return entry['name']+' · '+entry['credit']+'\n'+notes+'\n'
 
 
 def compile_pack(plan,dest,cache):
@@ -251,32 +281,42 @@ def compile_pack(plan,dest,cache):
         output=tmp/'result'
         output.mkdir()
         keys=[]
-        credits=[]
+        credits={}
+        packed=[]
         for i,entry in enumerate(entries):
             key='model'+str(i)
+            if 'variant' in entry:
+                packed.append(entry)
+                continue
             keys.append(key)
             home=tmp/key
             home.mkdir()
             files,credit=convert(entry,plan.parent,key)
-            credits.append(credit)
+            credits[entry["name"]]=credit
             for filename,raw in files.items():(home/filename).write_bytes(raw)
         opts=assemble.classpath(tmp,client,cache)
         subprocess.run([assemble.build.jdk('javac'), '-proc:none','--release','25','-encoding','UTF-8',
-                        *opts,'-d',tmp,assemble.HERE/'tools/ModelCompiler.java'],cwd=tmp,check=True)
+                        *opts,'-d',tmp,assemble.HERE/'tools/ModelCompiler.java',assemble.HERE/'tools/PackCheck.java'],cwd=tmp,check=True)
         hosts=tmp/'local'
         hosts.write_text('127.0.0.1 localhost\n::1 localhost\n','ascii')
         subprocess.run([assemble.build.jdk('java'),'-Xmx256m','-Djava.awt.headless=true',
                         '-Djdk.net.hosts.file='+str(hosts),*opts,'ModelCompiler',tmp,*keys],
                        cwd=tmp,check=True,timeout=60)
+        for entry in packed:
+            credits[entry["name"]]=original(entry,plan.parent,output,opts,hosts)
         rows=[]
-        for key,entry in zip(keys,entries):
+        for i,entry in enumerate(entries):
+            key="model"+str(i)
+            if 'variant' in entry:
+                rows.append('\t'.join([entry['sha256'],entry['name'],entry['gender'],entry['credit'],entry['variant'],entry['cache']])+'\n')
+                continue
             data=(tmp/(key+'.bin')).read_bytes()
             sha=hashlib.sha256(data).hexdigest()
             with (output/(sha+'.bin')).open('xb') as f:f.write(data)
             rows.append('\t'.join([sha,entry['name'],entry['gender'],entry['credit']])+'\n')
             print(entry['name'],'x'+sha[:15],len(data))
         (output/'manifest.tsv').write_text(''.join(rows),'utf-8',newline='\n')
-        (output/'NOTICE.txt').write_text('\n'.join(credits),'utf-8',newline='\n')
+        (output/'NOTICE.txt').write_text('\n'.join(credits[e['name']] for e in entries),'utf-8',newline='\n')
         output.rename(dest)
 
 

@@ -21,7 +21,7 @@ import static city.qideng.wardrobe.Rack.Look;
 /** Paper owns accounts and permissions. Only authenticated observers can opt in to these local looks. */
 public final class Wardrobe extends JavaPlugin implements Listener,PluginMessageListener {
     private enum Phase { VERSION, KEY, REQUEST, SENDING, LOADING, READY, STOPPED }
-    private record Shown(int entity,UUID world,Look look) {}
+    private record Shown(int entity,UUID world,String key) {}
     private static final class Viewer {
         final Player player;
         final Wire.Link channel=new Wire.Link();
@@ -30,6 +30,8 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
         Phase phase=Phase.VERSION;
         long deadline,cooldown;
         Object trial;
+        Rack.Fitting mirror;
+        long until;
         Viewer(Player p,long now){player=p;deadline=now+400;}
     }
     private final Map<UUID,Viewer> viewers=new LinkedHashMap<>();
@@ -142,6 +144,50 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
     Look choice(Player p) {
         return Look.find(p.getPersistentDataContainer().get(wear,PersistentDataType.STRING));
     }
+    // Only full owner-installed digests identify persistent local outfits. A short network key
+    // must never silently select a different item after a catalog update.
+    List<Rack.Fitting> collection(){return List.copyOf(outfits.local.values());}
+    Rack.Fitting special(Player p) {
+        String value=p.getPersistentDataContainer().get(wear,PersistentDataType.STRING);
+        return outfits.installed(value);
+    }
+    boolean ready(Player p){
+        var v=viewers.get(p.getUniqueId());
+        return eligible(p)&&opted(p)&&v!=null&&v.player==p&&v.phase==Phase.READY&&p.getGameMode()!=GameMode.SPECTATOR;
+    }
+    Rack.Fitting mirror(Player p){
+        if(!ready(p))return null;
+        var v=viewers.get(p.getUniqueId());
+        if(Bukkit.getCurrentTick()>=v.until)v.mirror=null;
+        return v.mirror;
+    }
+    void tryOn(Player p,Rack.Fitting item) {
+        if(!ready(p)||outfits.local.get(item.key())!=item)return;
+        var v=viewers.get(p.getUniqueId());
+        v.mirror=item;
+        v.until=Bukkit.getCurrentTick()+240L;
+        p.sendActionBar(Component.text("仅自己可见   ·   切换视角欣赏衣装   ·   12 秒后还原",NamedTextColor.GOLD));
+    }
+    void cancelTrial(Player p) {
+        var v=viewers.get(p.getUniqueId());
+        if(v!=null&&v.player==p)v.mirror=null;
+    }
+    void wearSpecial(Player p,Rack.Fitting item){
+        if(!valid(p)||outfits.local.get(item.key())!=item)return;
+        cancelTrial(p);
+        p.getPersistentDataContainer().set(wear,PersistentDataType.STRING,"local:"+item.digest());
+        p.sendMessage("穿好了「"+item.title()+"」。开启衣装同步的朋友能看见，伙伴的行装没变。");
+    }
+    private String visibleKey(Viewer v,Player body){
+        if(v.player==body){
+            var trying=mirror(body);
+            if(trying!=null)return trying.key();
+        }
+        var base=choice(body);
+        if(base!=null)return base.key;
+        var item=special(body);
+        return item==null?null:item.key();
+    }
     boolean opted(Player p) {
         return p.getPersistentDataContainer().getOrDefault(enabled,PersistentDataType.BYTE,(byte)0)==1;
     }
@@ -203,7 +249,7 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
             &&body.getWorld().getUID().equals(previous.world());
     }
     private void finish(Viewer v){
-        v.trial=null;
+        v.trial=null;v.mirror=null;
         if(v.phase==Phase.READY) society.updateResidentLooks(v.player,false);
         if(v.phase==Phase.READY && eligible(v.player)&&opted(v.player)) {
             for(var entry:v.seen.entrySet()) {
@@ -222,17 +268,20 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
             var e=it.next();
             var body=Bukkit.getPlayer(e.getKey());
             if(!same(body,e.getValue())||!tracked(p,body))it.remove();
-            else if(!valid(body)||body.getGameMode()==GameMode.SPECTATOR||choice(body)==null) {
+            else if(!valid(body)||body.getGameMode()==GameMode.SPECTATOR||visibleKey(v,body)==null) {
                 send(v,Wire.show(body.getEntityId(),null));resets++;it.remove();
             }
         }
         for(Player body:Bukkit.getOnlinePlayers()) {
             if(!valid(body)||!tracked(p,body)||body.getGameMode()==GameMode.SPECTATOR)continue;
-            var l=choice(body);
+            var l=visibleKey(v,body);
             if(l==null)continue;
             var show=new Shown(body.getEntityId(),body.getWorld().getUID(),l);
             if(!show.equals(v.seen.get(body.getUniqueId()))){
-                send(v,Wire.show(show.entity(),l));
+                var selected=Look.find(l);
+                if(selected!=null)send(v,Wire.show(show.entity(),selected));
+                else if(outfits.local.containsKey(l))send(v,Wire.uniform(show.entity(),l,outfits));
+                else continue;
                 v.seen.put(body.getUniqueId(),show);
                 applied++;
             }
@@ -299,10 +348,11 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
     @EventHandler public void spawn(PlayerRespawnEvent e){forget(e.getPlayer());}
     private void forget(Player p) {
         room.close(p.getUniqueId());
-        for(var v:viewers.values())if(v.player==p){v.seen.clear();v.trial=null;}else v.seen.remove(p.getUniqueId());
+        for(var v:viewers.values())if(v.player==p){v.seen.clear();v.trial=null;v.mirror=null;}else v.seen.remove(p.getUniqueId());
     }
     void change(Player p,Look selected) {
         if(!valid(p))return;
+        cancelTrial(p);
         var d=p.getPersistentDataContainer();
         if(selected==null)d.remove(wear);
         else d.set(wear,PersistentDataType.STRING,selected.key);

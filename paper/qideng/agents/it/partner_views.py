@@ -13,10 +13,16 @@ def prepare(opts):
         installed.mkdir(parents=True)
         for name in ("manifest.tsv","NOTICE.txt"):shutil.copyfile(source/name,installed/name)
         for row in (source/'manifest.tsv').read_text('utf-8').splitlines():
-            sha=row.split('\t')[0]
+            columns=row.split('\t')
+            sha=columns[0]
             assert len(sha)==64 and all(c in "0123456789abcdef" for c in sha)
-            assert hashlib.sha256((source/(sha+'.bin')).read_bytes()).hexdigest()==sha
-            shutil.copyfile(source/(sha+'.bin'),installed/(sha+'.bin'))
+            name=sha+('.ysm' if len(columns)==6 else '.bin')
+            assert hashlib.sha256((source/name).read_bytes()).hexdigest()==sha
+            shutil.copyfile(source/name,installed/name)
+            if len(columns)==6:
+                cache=sha+".qdc"
+                assert hashlib.sha256((source/cache).read_bytes()).hexdigest()==columns[5]
+                shutil.copyfile(source/cache,installed/cache)
     return lab,udp
 
 def view(lab,tmp,scene,log):
@@ -30,13 +36,17 @@ def view(lab,tmp,scene,log):
         assert any("recorded shot-"+label in l for l in lines)
         if title:assert "QDLAB screen shot-"+label+" "+title in log(),label
     def near():
-        t._move(lab,"8.5 71 12.2 180 8")
+        t._move(lab,"8.5 71 11.85 180 8")
         yard.send(lab,"tp @e[tag=qd_private_companion,limit=1] 8.5 71 9.4 0 0","Teleported")
         time.sleep(2)
     lab.send("time set 2000")
     lab.send("weather clear")
     scene("pet-smith",2)
     scene("pet-baker",2)
+    scene("pet-open")
+    press("down down")
+    shot("account","我的伙伴")
+    scene("exit")
     scene("pet-nickname",2)
     near()
     shot("buddy")
@@ -69,25 +79,34 @@ def view(lab,tmp,scene,log):
     shot("peeroutfit")
     assert "shot-peeroutfit folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy2" in log()
     if args.art_directory:
-        ids={row.split('\t')[1]:"x"+row[:15] for row in (args.art_directory/"manifest.tsv").read_text("utf8").splitlines()}
-        for label,model in (("cormy",ids["可米·橘灯"]),("drone",ids["巡风无人机"]),("standard","buddy2")):
+        rows=[line.split('\t') for line in (args.art_directory/"manifest.tsv").read_text("utf8").splitlines()]
+        ids={row[1]:"x"+row[0][:15] for row in rows}
+        styles={"x"+row[0][:15]:row[4] if len(row)==6 else "cloth" for row in rows}
+        assert len(ids)>=2 and "巡风无人机" in ids
+        before="peeroutfit"
+        choices=[(key,model) for key,model in ids.items() if key!="巡风无人机"]
+        choices.extend([("巡风无人机",ids["巡风无人机"]),("","buddy2")])
+        for i,(title,model) in enumerate(choices):
+            label="standard" if not title else "drone" if title=="巡风无人机" else "fit" if i==0 else "fit"+chr(ord("a")+i-1)
+            (tmp/"test-garment.lab").write_text(title,"utf8")
             scene("pet-open")
             scene("pet-tailor")
             scene("pet-skin")
             scene("pet-extra")
-            scene("pet-"+label,1)
+            scene("pet-first" if label.startswith("fit") else "pet-"+label,1)
             if label!="standard":
                 shot("detail"+label,"立体试衣间")
                 scene("pet-trial",.8)
                 scene("pet-watch",.7)
                 shot("peertry"+label)
-                before="peeroutfit" if label=="cormy" else "peercormy"
                 def entity(tag):
-                    return re.search("shot-"+tag+r" folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_(\w+) id=(\d+)",log()).groups()
+                    match=re.search("shot-"+tag+r" folk=麦芽·旅店学徒 active=true texture=([\w.-]+) disabled=false model=qideng_(\w+) id=(\d+)",log())
+                    assert match and match[1]==styles.get(match[2],"cloth"),tag
+                    return match[2],match[3]
                 previous=entity(before)
                 trial=entity("peertry"+label)
                 assert trial==(model,previous[1]),(trial,previous)
-                if label=="cormy":
+                if label=="fit":
                     time.sleep(11)
                     shot("peerrestored")
                     assert entity("peerrestored")==previous
@@ -95,7 +114,7 @@ def view(lab,tmp,scene,log):
                     scene("pet-tailor")
                     scene("pet-skin")
                     scene("pet-extra")
-                    scene("pet-"+label)
+                    scene("pet-first")
                     scene("pet-trial",.8)
                     scene("pet-watch",.6)
                 scene("pet-tap")
@@ -106,7 +125,8 @@ def view(lab,tmp,scene,log):
             near()
             scene("pet-watch",.65)
             shot("peer"+label)
-            assert "shot-peer"+label+" folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_"+model in log()
+            assert "shot-peer"+label+" folk=麦芽·旅店学徒 active=true texture="+styles.get(model,"cloth")+" disabled=false model=qideng_"+model in log()
+            before="peer"+label
             scene("pet-tap")
             shot("tap"+label,"我的伙伴")
             scene("exit")
@@ -130,6 +150,13 @@ def view(lab,tmp,scene,log):
     scene("pet-stock")
     shot("satchel")
     scene("close")
+    scene("pet-open")
+    scene("pet-social")
+    scene("pet-heart")
+    shot("heart","灯下悄悄话")
+    scene("pet-idea",2)
+    shot("idea","伙伴的回答")
+    scene("exit")
     scene("pet-me")
     shot("mycloset","我的衣橱")
     scene("pet-maple")
@@ -140,6 +167,7 @@ def view(lab,tmp,scene,log):
     shot("peerwear")
     assert "shot-peerwear self active=true texture=cloth disabled=false model=qideng_maple" in log()
     assert "shot-peerwear folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy2" in log()
+    assert "Failed to prepare lazy model: qideng_" not in log()
     print("PASS native personal wardrobe distinct from partner and temporary fittings",flush=True)
     scene("normal",2)
     shot("peerplain")
@@ -150,13 +178,104 @@ def view(lab,tmp,scene,log):
     scene("leave",2)
     print("PASS wardrobe, physical right-click, controller focus, native panels, switch outfit and restore",flush=True)
 
+def mirror(lab,tmp,scene,log):
+    """The observer is a stock 777 peer with no YSM channel. Only confirmed outfits are public."""
+    rows=[line.split('\t') for line in (args.art_directory/"manifest.tsv").read_text("utf8").splitlines()]
+    def look(row):
+        return "texture="+(row[4] if len(row)==6 else "cloth")+" disabled=false model=qideng_x"+row[0][:15]
+    def shot(label,title=None):
+        scene("shot-"+label,1.3)
+        assert "recorded shot-"+label in log()
+        if title:assert "QDLAB screen shot-"+label+" "+title in log(),label
+    def expect(label,who,style):
+        token="shot-"+label+" "+who+" active=true "+style
+        assert token in log(),token
+    def choose():
+        (tmp/"test-garment.lab").write_text(rows[0][1],"utf8")
+        scene("pet-me")
+        scene("my-extra")
+        scene("pet-first")
+    def nearby():
+        yard.send(lab,"tp QdOther 9.5 71 9.5 0 4","Teleported QdOther")
+        time.sleep(2.3)
+    lab.send("time set 2000")
+    lab.send("weather clear")
+    scene("joy-connect",6)
+    scene("pet-nickname",2)
+    t._move(lab,"8.5 71 12.5 180 8")
+    scene("receive",6)
+    scene("residents",4)
+    scene("personal",1.5)
+    scene("mirror-front")
+    choose()
+    shot("mytry","我的试衣间")
+    scene("pet-trial",1.4)
+    shot("peerfront")
+    expect("peerfront","self",look(rows[0]))
+    scene("mirror-back")
+    shot("peerback")
+    expect("peerback","self",look(rows[0]))
+    time.sleep(10.7)
+    shot("peerend")
+    expect("peerend","self","texture=cloth disabled=false model=qideng_dusk")
+    choose()
+    scene("pet-trial",1.3)
+    scene("pet-me")
+    shot("mysave","我的试衣间")
+    scene("pet-apply")
+    shot("myextras","特别衣装")
+    scene("my-return")
+    shot("mynew","我的衣橱")
+    scene("exit")
+    scene("mirror-end")
+    print("PASS trial front/back, expiry, explicit save",flush=True)
+    p,v=t.enter(lab,"QdOther",2)
+    nearby()
+    base=ask(v,"ysm","我的衣橱")
+    assert "普通皮肤" in str(base)
+    detail=pick(v,pick(v,base,"特别衣装","特别衣装"),rows[1][1],"我的试衣间")
+    assert rows[1][3] in str(detail) and "试穿 12 秒" not in str(detail)
+    after=pick(v,detail,"穿上这套","特别衣装")
+    assert "已穿" in str(after)
+    time.sleep(2)
+    shot("peertwo")
+    expect("peertwo","peer",look(rows[1]))
+    expect("peertwo","self",look(rows[0]))
+    depart(lab,p,1)
+    p,v=t.enter(lab,"QdOther",2,again=True)
+    nearby()
+    base=ask(v,"ysm","我的衣橱")
+    assert rows[1][1] in str(base)
+    shot("peeragain")
+    expect("peeragain","peer",look(rows[1]))
+    expect("peeragain","self",look(rows[0]))
+    cleared=pick(v,base,"恢复普通皮肤","我的衣橱")
+    assert "普通皮肤" in str(cleared)
+    time.sleep(2)
+    shot("peerreset")
+    assert "shot-peerreset peer active=true "+look(rows[1]) not in log()
+    assert "shot-peerreset peer active=" in log()
+    expect("peerreset","self",look(rows[0]))
+    depart(lab,p,1)
+    scene("pet-me")
+    scene("my-undo")
+    shot("myplain","我的衣橱")
+    scene("exit",2)
+    shot("peeroriginal")
+    assert "shot-peeroriginal self active=true "+look(rows[0]) not in log()
+    assert "Failed to prepare lazy model: qideng_" not in log()
+    scene("leave",2)
+    print("PASS vanilla chooser, two verified players, relog, independent local clothes and clearing",flush=True)
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--client-home",type=Path,required=True)
-    parser.add_argument("--art-directory",type=Path,help="optional compiled project art for two extra appearances")
+    parser.add_argument("--art-directory",type=Path,help="optional offline collection, at least two choices")
+    parser.add_argument("--player-outfits",action="store_true",help="separate two-player trial and relog test")
     parser.add_argument("--cache",type=Path,required=True)
     parser.add_argument("--modern-ysm",type=Path,required=True)
     parser.add_argument("--accept-eula",action="store_true",required=True)
     args=parser.parse_args()
     args.cache=args.cache.resolve(strict=True)
-    pad.run(args,args.client_home,view,setup=prepare)
+    if args.player_outfits and not args.art_directory:parser.error("--player-outfits requires --art-directory")
+    pad.run(args,args.client_home,mirror if args.player_outfits else view,setup=prepare)

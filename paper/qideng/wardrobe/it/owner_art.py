@@ -28,7 +28,7 @@ def run(tmp,cache,collection):
         skin,size=art.atlas(parts['cloth.png'])
         assert size==(128,64)
         reject(lambda:art.atlas(b"hello"))
-        reject(lambda:art.atlas(skin[:16]+b'\0\0\x08\0'+skin[20:]))
+        reject(lambda:art.atlas(skin[:16]+b'\0\0\x08\x01'+skin[20:]))
         for path in ('../a','c:/a','//network','\\bad','..','a/../b','a.','a//b','http://host/a','a:stream'):
             reject(lambda:art.relative(path))
         reject(lambda:art.parse(b'{"x":1,"x":2}'))
@@ -39,7 +39,7 @@ def run(tmp,cache,collection):
             if fail=='cycle':bones[0]['parent']=bones[-1]['name']
             elif fail=='range':box['size']=[6000,1,1]
             elif fail=='duplicates':bones.append(bones[0])
-            elif fail=='count':bones[0]['cubes']=[box]*225
+            elif fail=='count':bones[0]['cubes']=[box]*(art.CUBES+1)
             elif fail=='uv':box['uv']=['q.time',0]
             reject(lambda:art.mesh(bad,size,'test'))
         for label in ('ambiguous.zip','bad.zip'):

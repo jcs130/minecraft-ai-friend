@@ -101,11 +101,19 @@ public final class CodecTest {
             for(var row:rows){
                 String digest=row.split("\t")[0];
                 check(digest.matches("[a-f0-9]{64}"));
-                Files.copy(source.resolve(digest+".bin"),added.resolve(digest+".bin"));
+                var file=digest+(row.split("\t").length==6?".ysm":".bin");
+                Files.copy(source.resolve(file),added.resolve(file));
+                if(file.endsWith(".ysm"))
+                    Files.copy(source.resolve(digest+".qdc"),added.resolve(digest+".qdc"));
             }
             var own=new Rack(root);
             check(own.skipped==null&&own.items.size()==49+rows.size()&&own.local.size()==rows.size());
             for(var item:own.local.values()){
+                check(own.installed("local:"+item.digest())==item);
+                check(own.installed(item.key())==null&&own.installed("local:"+item.key())==null);
+                String old=item.digest().substring(0,63)+(item.digest().endsWith("f")?"0":"f");
+                check(own.installed("local:"+old)==null);
+                check(own.installed(null)==null&&own.installed("local:jade")==null);
                 check(Wire.read(Wire.uniform(7,item.key(),own)).id()==4);
                 denied(()->Wire.choose(choice("qideng_"+item.key(),"cloth")));
             }
@@ -115,12 +123,51 @@ public final class CodecTest {
             var all=reply(secret,4,List.copyOf(own.items.keySet()));
             check(all.body().length<Wire.LIMIT-3);
             var sent=full.request(own,all);
-            check(sent.size()==own.items.size()&&sent.stream().allMatch(f->f.length<30100));
+            check(sent.size()>=own.items.size()&&sent.stream().allMatch(f->f.length<30100));
+            int cursor=0;
+            for(var cloth:own.items.values()){
+                byte[] data=cloth.bytes();
+                for(int start=0;start<data.length;start+=Wire.SLICE){
+                    // Parse the actual wire envelopes including offsets, totals and last short slice.
+                    var frame=sent.get(cursor++);
+                    int at=0;
+                    while((frame[at++]&128)!=0)check(at<=3);
+                    check(frame[at++]==1);
+                    var plain=YsmCrypt.decrypt(Arrays.copyOfRange(frame,at,frame.length),secret);
+                    try(var segment=new YSMByteBuf(Unpooled.wrappedBuffer(plain))){
+                        segment.skipGarbageHeader();
+                        check(segment.readByte()==5);
+                        check(segment.readVarLong()==cloth.ref().a()&&segment.readVarLong()==cloth.ref().b());
+                        check(segment.readVarInt()==data.length&&segment.readVarInt()==start);
+                        int len=segment.readVarInt();
+                        check(len==Math.min(data.length-start,Wire.SLICE)&&len==segment.getRawBuf().readableBytes());
+                        byte[] piece=new byte[len];
+                        segment.getRawBuf().readBytes(piece);
+                        check(Arrays.equals(piece,0,len,data,start,start+len));
+                    }
+                }
+            }
+            check(cursor==sent.size());
+            System.out.println("PASS segmented wardrobe models="+own.items.size()+" frames="+cursor);
             Files.writeString(added.resolve("manifest.tsv"),rows.getFirst()+"\n",StandardOpenOption.APPEND);
             var duplicate=new Rack(root);
             check(duplicate.skipped!=null&&duplicate.local.isEmpty()&&duplicate.items.size()==49);
             Files.write(added.resolve("manifest.tsv"),rows);
-            Files.write(added.resolve(rows.getLast().split("\t")[0]+".bin"),new byte[2048]);
+            for(String row:rows){
+                var cols=row.split("\t");
+                if(cols.length!=6)continue;
+                for(String ext:List.of(".qdc",".ysm")){
+                    var fixture=added.resolve(cols[0]+ext);
+                    byte[] intact=Files.readAllBytes(fixture);
+                    byte[] changed=intact.clone();changed[changed.length/2]^=1;
+                    Files.write(fixture,changed);
+                    var corrupt=new Rack(root);
+                    check(corrupt.skipped!=null&&corrupt.local.isEmpty()&&corrupt.items.size()==49);
+                    Files.write(fixture,intact);
+                }
+            }
+            var last=rows.getLast().split("\t");
+            Files.write(added.resolve(last[0]+(last.length==6?".ysm":".bin")),new byte[2048]);
             var altered=new Rack(root);
             check(altered.skipped!=null&&altered.local.isEmpty()&&altered.items.size()==49);
             Files.writeString(added.resolve("manifest.tsv"),"../nope\tnope\t男\tnope\n");
