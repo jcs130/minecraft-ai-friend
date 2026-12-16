@@ -17,6 +17,9 @@ export function stepDecision(outcome: 'ok'|'noop'|'partial'|'fail'|'skip'|'cut',
   const conditions: Record<string,string> = {
     'control-no-progress': 'Read the original control receipt and fresh local geometry/pose before choosing another movement. Input duration is not displacement; the cause remains unknown. Do not replay the same input as a confirmed route.',
     'target-not-ready': 'Observe the specified target again after its readiness changes; do not repeat unchanged input.',
+    'container-selector-unmatched': 'Use the current container contents or a different observed source. This lookup says nothing about other locations.',
+    'no-loaded-container': 'Check the active world and known storage location before approaching a container in loaded terrain.',
+    'inventory-read-unconfirmed': 'Wait for complete synchronized slots before using the inventory read.',
     'container-full': 'Free compatible destination slots or explicitly select a different container.',
     'pathfinder-no-path': 'Inspect geometry and select a reachable route; permissions and collision remain unchanged.',
     'pathfinder-planning-stalled': 'No native movement was issued during this interval. Inspect current height, support and route entrances or choose an observed waypoint. This does not prove physical immobilization, a frozen server, or that all routes are unreachable.',
@@ -30,6 +33,8 @@ export function stepDecision(outcome: 'ok'|'noop'|'partial'|'fail'|'skip'|'cut',
     reason: code ?? null, completed: progress?.done ?? (outcome === 'ok' ? 1 : null),
     remaining: progress ? Math.max(0,progress.total-progress.done) : outcome === 'ok' ? 0 : null,
     unit: progress ? null : outcome === 'ok' ? 'steps' : null,
-    retryable: false, retry_after: null, continue_when: code ? conditions[code] ?? null : null,
+    retryable: false, retry_after: null, continue_when: code?.startsWith('protection.rule.')
+      ? 'The server refused this placement. Choose a permitted site or verify changed permissions before trying again.'
+      : code ? conditions[code] ?? null : null,
     next_safe_read: { tool: code === 'food-consumption-unconfirmed' ? 'mc_bag' : 'mc_queue', arguments: {} }, ...details };
 }

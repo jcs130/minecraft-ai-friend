@@ -733,7 +733,9 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
   const food = matching.find(item => !itemCustomName(item)) ?? matching[0];
   if (!food) {
     // 手边还有什么能吃是她下一单要用的事实;一样都没有就是「包里没有任何食物」那一句
-    throw new SkillBlocked(`包里没有点名的${zhName(itemName)};${edibleInBag(bot) ?? '包里没有任何食物'}`);
+    if (!inventoryReadConfirmed(bot)) throw noSuchItem(bot, itemName);
+    throw new SkillBlocked(`包里没有点名的${zhName(itemName)};${edibleInBag(bot) ?? '包里没有任何食物'}`,
+      [], 'local', 'inventory-selector-unmatched');
   }
   await equipHandConfirmed(bot, food, checkActive);
   await clearMealTarget(bot, checkActive);

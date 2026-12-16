@@ -8,6 +8,8 @@ export interface ProtectReply {
   x: number; y: number; z: number;
   status: ProtectStatus;
   reason: string;
+  /** Reserved for a verified structured denial in the current server pack. */
+  ruleCode?: `protection.rule.${string}`;
 }
 
 interface PathActionMove extends ProtectCell {
@@ -87,20 +89,41 @@ export class NearbyProtectionBackoff {
 
 
 export interface BlockProtectionPort {
+  /** Server-defined IDs for structured placement denials. Absent on ordinary servers. */
+  readonly placeRuleIds?: readonly string[];
   check(action: ProtectAction, dimension: string, cell: ProtectCell, fresh?: boolean): Promise<ProtectReply>;
   verdict(action: ProtectAction, dimension: string, cell: ProtectCell): ProtectStatus | null;
+}
+
+/** Attribution never changes permission or trusts a server-supplied classification.
+ * Use exact wire IDs only. Free text and inferred/approximate cells must bypass this helper. */
+export function bindPlacementRule(
+  reply: ProtectReply, port: BlockProtectionPort | null, action: ProtectAction, world: string | null, cell: ProtectCell,
+): ProtectReply {
+  const { ruleCode: _untrusted, ...clean } = reply;
+  if (action !== 'place' || reply.action !== action || reply.status !== 'deny' ||
+      !world || normDimension(world) !== normDimension(reply.dimension) ||
+      reply.x !== cell.x || reply.y !== cell.y || reply.z !== cell.z ||
+      ![cell.x,cell.y,cell.z].every(Number.isSafeInteger) ||
+      typeof reply.reason !== 'string' || !/^[a-z][a-z0-9_]{0,62}$/u.test(reply.reason) ||
+      !Array.isArray(port?.placeRuleIds) || !port.placeRuleIds.includes(reply.reason)) return clean;
+  return { ...clean, ruleCode: `protection.rule.${reply.reason}` };
 }
 
 /** Cached denials remain binding; ordinary actions query only after an unconfirmed effect. */
 export function protectionCheck(
   port: BlockProtectionPort, dimension: () => string, preflight: () => boolean,
-): (action: ProtectAction, cell: ProtectCell, phase?: 'before' | 'after_failure') => Promise<ProtectReply | null> {
-  return (action, cell, phase = 'before') => {
+  confirmedWorld: () => string | null = () => null,
+): ProtectCheck {
+  return async (action, cell, phase = 'before') => {
     const dim = dimension();
-    if (phase === 'after_failure' || port.verdict(action, dim, cell) === 'deny') {
-      return port.check(action, dim, cell);
-    }
-    return preflight() ? port.check(action, dim, cell, true) : Promise.resolve(null);
+    const diagnostic = phase === 'after_failure' || port.verdict(action, dim, cell) === 'deny';
+    if (!diagnostic && !preflight()) return null;
+    const requested = { x:cell.x, y:cell.y, z:cell.z };
+    const world = confirmedWorld();
+    const reply = diagnostic ? await port.check(action, dim, cell) : await port.check(action, dim, cell, true);
+    const bound = world && world === confirmedWorld() && normDimension(world) === normDimension(dim) ? world : null;
+    return bindPlacementRule(reply, port, action, bound, requested);
   };
 }
 

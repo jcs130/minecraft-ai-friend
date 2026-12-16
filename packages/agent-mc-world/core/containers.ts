@@ -182,7 +182,12 @@ export function knownChestNote(bot: Bot, chests: ChestBook | undefined): string 
 
 /** 附近一个容器都扫不到:两处(stow / take)共用同一句措辞与同一段账本补注 */
 export function noContainerNearby(bot: Bot, ctx: SkillContext): SkillBlocked {
-  return new SkillBlocked(`当前已加载方块中，32 格内未找到可识别的容器；未加载区域与插件虚拟仓储未由此查询确认${knownChestNote(bot, ctx.chests) ?? ''}`);
+  if (!bot.registry?.blocksByName || !bot.entity?.position
+    || typeof bot.findBlocks !== 'function' || typeof bot.blockAt !== 'function') {
+    return new SkillBlocked(`当前已加载方块中的容器未能扫描，附近是否有储物点还需确认${bot.entity?.position ? knownChestNote(bot, ctx.chests) ?? '' : ''}`);
+  }
+  return new SkillBlocked(`当前已加载方块中，32 格内未找到可识别的容器；未加载区域与插件虚拟仓储未由此查询确认${knownChestNote(bot, ctx.chests) ?? ''}`,
+    [], 'local', 'no-loaded-container');
 }
 
 /**

@@ -492,3 +492,27 @@ it('offers an exact wrapper for a bare numeric goto without moving or losing fie
     expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
   }
 });
+
+it('fails closed on a remembered ID from a different world, even when the dimension type matches', async () => {
+  const {r,world}=fixture(), mem=world.tools().find(t=>t.name==='mc_memory')!;
+  const ctx={role:'main',log:r.host.log};
+  const note=await mem.handler({action:'remember',kind:'note',summary:'fixture note',
+    content:'original-local-value',source:{kind:'agent_note',speaker:'tester',reference:'fixture:one'}},ctx);
+  const {entry}=JSON.parse(note.text);
+  const found=await mem.handler({action:'search',query:'fixture'},ctx);
+  expect(found.text).toContain(entry.id);
+  expect(JSON.parse(found.text).warning).toMatch(/本世界|当前世界/);
+  r.bot._client.emit('respawn',{worldName:'minecraft:extra'});
+  for(const id of [entry.id,'unknown-id']){
+    const result=await mem.handler({action:'get',id},ctx);
+    expect(result).toMatchObject({failed:true,feedback:{outcomeKind:'fail_precondition',code:'memory_absent_in_scope'}});
+    expect(result.text).toMatch(/当前世界/);
+    expect(result.text).not.toMatch(/original-local-value|minecraft:overworld|fixture note/);
+    expect(result.meta?.gameMemory).toBeUndefined();
+  }
+  const unrelated=await mem.handler({action:'get'},ctx);
+  expect(unrelated.feedback?.code).toBe('memory_arguments');
+  r.bot._client.emit('respawn',{worldName:'minecraft:overworld'});
+  const again=await mem.handler({action:'get',id:entry.id},ctx);
+  expect(JSON.parse(again.text).entry).toMatchObject({id:entry.id,revision:entry.revision,content:'original-local-value'});
+});

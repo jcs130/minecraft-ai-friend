@@ -77,11 +77,11 @@ describe('a verified execution is independent from initial tool acceptance', () 
     expect(terminal({...submission,tool:'mc_duel'},event,b)).toMatchObject({
       decision:{bucket:'pack'},failure:{bucket:'mixed',layer:'common',dependency:'pack'},
     });
-    for (const code of ['inventory-selector-unmatched','book-not-writable','craft-grid-shortage']) {
+    for (const code of ['inventory-selector-unmatched','container-selector-unmatched','no-loaded-container','container-full','book-not-writable','craft-grid-shortage']) {
       expect(terminal(submission,{...event,code},b)).toMatchObject({failure:{bucket:'common',reason:'execution-code'}});
       expect(terminal({...submission,tool:'mc_duel'},{...event,code},b)).toMatchObject({failure:{bucket:'mixed'}});
     }
-    for (const code of ['execution-context-changed','inventory-click-sync','inventory-read-unconfirmed','NETWORK_ERROR']) {
+    for (const code of ['execution-context-changed','inventory-click-sync','inventory-read-unconfirmed','container-window-changed','container-window-rollback','container-transfer-unconfirmed','NETWORK_ERROR']) {
       expect(terminal(submission,{...event,code},b)).toMatchObject({failure:{bucket:'runtime'}});
     }
     for (const terminalStatus of ['done','partial','cancelled'] as const) {
@@ -89,6 +89,15 @@ describe('a verified execution is independent from initial tool acceptance', () 
       expect(report.status).toBe(terminalStatus);
       expect(report).not.toHaveProperty('failure');
     }
+  });
+
+  it('requires a declared pack rule to label an exact cell refusal on a common action',()=>{
+    const build = {...submission, args:{steps:[{skill:'build', material:'dirt', at:[1,2,3]}]}};
+    const code = 'protection.rule.town_road';
+    const rules = {...b, rules:{...b.rules, failureCodes:[code]}};
+    expect(terminal(build,{...event,code},rules)).toMatchObject({decision:{bucket:'common'},failure:{bucket:'pack'}});
+    expect(terminal(build,{...event,code},b)).toMatchObject({failure:{bucket:'unknown'}});
+    expect(terminal(build,{...event,code:'town_road'},rules)).toMatchObject({failure:{bucket:'unknown'}});
   });
 
   it('requires the exact task, optional IDs in both directions and a verified world', () => {
@@ -139,4 +148,10 @@ it('treats missing server suggestions as transport, retaining the command depend
   expect(failed('mc_command',args,{code:'completion_unconfirmed',outcomeKind:'fail_exec'}))
     .toMatchObject({bucket:'runtime',dependency:'pack'});
   expect(failed('mc_command',args).bucket).toBe('mixed');
+});
+
+it('treats the native notebook partition check as common without assuming an account switch',()=>{
+  expect(failed('mc_memory',{action:'get',id:'unknown'}, {outcomeKind:'fail_precondition',code:'memory_absent_in_scope'}))
+    .toMatchObject({bucket:'common',dependency:'common',reason:'generic-gate'});
+  expect(failed('mc_memory',{action:'get',id:'unknown'}, {outcomeKind:'fail_exec'}).bucket).toBe('unknown');
 });

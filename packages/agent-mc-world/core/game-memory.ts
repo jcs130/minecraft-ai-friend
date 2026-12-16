@@ -380,6 +380,12 @@ function actionHelp(topic: unknown): Record<string, unknown> {
 }
 
 export class MemoryInputError extends Error {}
+/** No claim about existence, deletion, or ownership in any other partition. */
+export class MemoryAbsentInScope extends Error {
+  constructor() {
+    super('Memory not found in this server/account/agent scope. 当前世界的记忆范围内未找到此 ID。换世界后先用 search 核对本地 ID 和 revision，勿重试旧 ID 或据此断言记忆丢失。');
+  }
+}
 function text(value: unknown, name: string, max: number): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new MemoryInputError(`${name}: expected 1..${max} characters`);
   return value.trim();
@@ -839,7 +845,7 @@ export class GameMemoryBook {
         return { ...envelope, entry: view(cold.entry, structuredClone(cold.entry.versions[revision - 1]!), true, cold) };
       }
       if (window.partial && exact === undefined) throw new OutsideColdWindow('Not found in active notes or recent archive window; use service get(id) for full historical lookup');
-      throw new Error('Memory not found in this server/account/agent scope');
+      throw new MemoryAbsentInScope();
     }
     if (action === 'get') {
       const revision = integer(args.revision, existing!.versions.length, existing!.versions.length, 'revision');

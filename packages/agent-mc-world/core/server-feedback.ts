@@ -11,13 +11,15 @@ export function parseServerActionDenial(text: string): ProtectReply | null {
   let value: Record<string, unknown>;
   try { value=JSON.parse(text.slice(start)); } catch { return null; }
   if (!value || Array.isArray(value) || value.status!=='deny' || value.allowed!==false
-    || !['break','place'].includes(String(value.action))) return null;
+    || (value.action!=='break' && value.action!=='place')
+    || (Object.hasOwn(value,'world') && typeof value.world!=='string')
+    || (Object.hasOwn(value,'dimension') && typeof value.dimension!=='string')) return null;
   const dimension=value.dimension ?? value.world;
   if (typeof dimension!=='string' || !/^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]{1,128}$/.test(dimension)
     || (typeof value.dimension==='string' && typeof value.world==='string'
       && value.dimension.replace(/^minecraft:/,'')!==value.world.replace(/^minecraft:/,''))
     || ![value.x,value.y,value.z].every(n=>typeof n==='number' && Number.isSafeInteger(n) && Math.abs(n)<=30_000_000)) return null;
-  return { action:value.action as 'break'|'place', dimension:dimension.replace(/^minecraft:/,''),
+  return { action:value.action, dimension:dimension.replace(/^minecraft:/,''),
     x:value.x as number,y:value.y as number,z:value.z as number,status:'deny',
     reason:typeof value.reason==='string'?value.reason.slice(0,512):'server denied this action' };
 }

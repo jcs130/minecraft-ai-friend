@@ -164,3 +164,45 @@ it('collapses only the same layout view while preserving fresh SDK output, evide
   expect(JSON.parse((await read(10,'summary','different-reader')).text).facilities).toBeDefined();
   expect(JSON.parse((await read(11,'summary','different-reader')).text).facilities).toBeDefined();
 });
+
+it('compares interleaved radii against their own last fresh layout and retires only verified repeats', async () => {
+  const r=methodHarness('1.21.1');
+  rigs.push(r);
+  vi.spyOn(r.world,'connectionReadiness').mockReturnValue({ready:true,phase:'ready'});
+  const tool=r.world.tools().find(t=>t.name==='mc_observe')!;
+  const read=async(radius:number,detail='summary',role='test')=>await tool.handler(
+    {mode:'scene_graph',radius,detail},{role,log:r.host.log}) as any;
+  const first=await read(10);
+  const second=await read(14);
+  expect(JSON.parse(second.text).facilities).toBeDefined();
+  for (const radius of [10,14]) {
+    const again=await read(radius);
+    expect(JSON.parse(again.text)).toMatchObject({radius,status:'unchanged'});
+    expect(again.feedback).toMatchObject({code:'same_layout',outcomeKind:'ok_reused',redundantPoll:true});
+    expect(again.data.facilities).toEqual((radius===10 ? first : second).data.facilities);
+    expect(again.data.radius).toBe(radius);
+  }
+  const fresh=await read(10,'full');
+  expect(JSON.parse(fresh.text).facilities).toBeDefined();
+  r.set(1,64,1,'crafting_table');
+  expect(JSON.parse((await read(14)).text).facilities.workstations.total).toBeGreaterThan(0);
+  // A changed scan invalidates the other prior radius, even if the block is removed again.
+  r.set(1,64,1,'air');
+  expect(JSON.parse((await read(10)).text).facilities).toBeDefined();
+  expect(JSON.parse((await read(14,'summary','different-reader')).text).facilities).toBeDefined();
+  expect(JSON.parse((await read(10)).text).facilities).toBeDefined();
+});
+
+it('bounds radius history by the last full read, clock and reader identity',async () => {
+  const { LayoutReadWindow }=await import('../core/readout-projection.ts');
+  const w=new LayoutReadWindow();
+  expect(w.same('A',8,'x',1000,false)).toBe(false);
+  expect(w.same('A',12,'x',1001,false)).toBe(false);
+  expect(w.same('A',8,'x',9000,false)).toBe(true);
+  expect(w.same('A',8,'x',11000,false)).toBe(false);
+  expect(w.same('A',8,'x',10999,false)).toBe(false);
+  expect(w.same('A',8,'x',11000,true)).toBe(false);
+  expect(w.same('A',8,'x',11001,false)).toBe(true);
+  expect(w.same('B',8,'x',11002,false)).toBe(false);
+  expect(w.same('A',8,'x',11003,false)).toBe(false);
+});

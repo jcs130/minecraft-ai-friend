@@ -46,7 +46,7 @@ import { itemCustomName } from './item-display.ts';
 import { meleeWeaponScore } from './item-categories.ts';
 import { normalizeDimension } from './escape.ts';
 import { consumesOpenWindow, entityStorageKind, selectionMenuTitle } from './window-semantics.ts';
-import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { containerReadConfirmed, inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { withdrawStack } from './container-withdraw.ts';
 import { observedEntity } from './perception-sight.ts';
 import { enchantOnceConfirmed } from './enchantment-confirm.ts';
@@ -1050,6 +1050,19 @@ function noOpenTransfer(item: string, count: number, text: string): OpenTransfer
     retryable: false, next_safe_read: { tool: 'mc_bag', arguments: { item, detail: 'slots' } } } };
 }
 
+// Check every indexed slot: Array.every skips holes in a partial inventory.
+function containerSelectorMissing(bot: Bot, win: NonNullable<Bot['currentWindow']>, pred: InvPred): boolean {
+  if (!containerReadConfirmed(bot, win) || !Number.isSafeInteger(win.inventoryStart)
+    || win.inventoryStart <= 0 || win.slots.length < win.inventoryStart) return false;
+  for (let i = 0; i < win.inventoryStart; i++) {
+    const item = win.slots[i];
+    if (item === null) continue;
+    if (!item || typeof item.name !== 'string' || !item.name
+      || !Number.isSafeInteger(item.count) || item.count <= 0 || pred(item.name, item)) return false;
+  }
+  return true;
+}
+
 function containerCount(win: NonNullable<Bot['currentWindow']>, pred: InvPred): number {
   return win.slots.slice(0, win.inventoryStart)
     .reduce((total, item) => total + (item && pred(item.name, item) ? item.count : 0), 0);
@@ -1265,16 +1278,30 @@ export async function skillTakeAt(
     + (stale ? ';已从仓储账移除这个过期坐标' : ''));
 }
 
-/** 关窗之后等包里的账跟上:多种东西一起取时对着这几样的总数等 */
-export async function awaitGainsConfirm(
-  bot: Bot,
-  names: readonly string[],
-  beforeTotal: number,
-  ctx: SkillContext,
-): Promise<'confirmed' | 'timeout' | 'rolled-back'> {
-  const total = (): number => names.reduce((s, n) => s + invCount(bot, (x) => x === n), 0);
-  const conf = await awaitInvConfirm(total, beforeTotal, 1, ctx);
-  return conf.status;
+/** Every expected item must increase in a confirmed player inventory. A second
+ * type or a larger unrelated gain cannot cover a missing stack. */
+async function confirmWithdrawals(
+  bot: Bot, ctx: SkillContext, before: ReadonlyMap<string, number>,
+  expected: ReadonlyMap<string, number>, where: string,
+): Promise<void> {
+  const confirmed = () => {
+    if (bot.currentWindow || !inventoryReadConfirmed(bot) || !expected.size) return 0;
+    const now = invSnapshot(bot);
+    for (const [name, amount] of expected) {
+      if (!(amount > 0) || (now.get(name) ?? 0) - (before.get(name) ?? 0) < amount) return 0;
+    }
+    return 1;
+  };
+  const conf = await awaitInvConfirm(confirmed, 0, 1, ctx, 100);
+  if (conf.status !== 'confirmed') throw unverifiedWithdrawal(where, conf.status);
+}
+
+function unverifiedWithdrawal(where: string, status?: 'rolled-back' | 'timeout', prior?: number): SkillBlocked {
+  const why = status === 'rolled-back' ? '先前读到的增量已回退' : '背包增量未完整确认';
+  return new SkillBlocked(`${where}已尝试取物，${why}。${prior ? `其他容器此前已确认 ${prior} 个。` : ''}先核对背包，不要重放。`,
+    [], 'server', status === 'rolled-back' ? 'container-window-rollback' : 'container-transfer-unconfirmed',
+    { status: 'unknown', completed: prior || null, remaining: null, unit: 'items', retryable: false,
+      next_safe_read: { tool: 'mc_bag', arguments: {} } });
 }
 
 export async function takeFromFurnace(
@@ -1303,7 +1330,7 @@ export async function takeFromFurnace(
       && itemMatchesPick(call.pick, stack, bot.registry as never)
     : null;
   const parts: string[] = [];
-  const takenNames = new Set<string>();
+  const expected = new Map<string, number>();
   let leftBehind: string | null = null;
   let pendingInput: string | null = null;
   let emptyOutput = '';
@@ -1321,12 +1348,15 @@ export async function takeFromFurnace(
         return;
       }
       checkAbort(ctx);
-      await out().catch(() => undefined);
-      if (!read()) {
-        parts.push(`${label}${zhName(s.name)}×${s.count}`);
-        takenNames.add(s.name);
-        await show.beat('click');
+      const amount = s.count;
+      try { await out(); } catch (error) {
+        if (error instanceof Aborted) throw error;
+        throw unverifiedWithdrawal(where);
       }
+      if (read()) throw unverifiedWithdrawal(where);
+      parts.push(`${label}${zhName(s.name)}×${amount}`);
+      expected.set(s.name, (expected.get(s.name) ?? 0) + amount);
+      await show.beat('click');
     };
     await grab('输出槽的', () => furnace.outputItem() ?? null, () => furnace.takeOutput());
     const input = furnace.inputItem();
@@ -1373,16 +1403,8 @@ export async function takeFromFurnace(
         : `${where}三个槽都是空的,没东西可取`,
     );
   }
-  const names = [...takenNames];
-  const beforeTotal = names.reduce((s, n) => s + (before.get(n) ?? 0), 0);
-  const status = await awaitGainsConfirm(bot, names, beforeTotal, ctx);
+  await confirmWithdrawals(bot, ctx, before, expected, where);
   const head = `从${where}取了:${parts.join('、')}${leftBehind ? `;${leftBehind}` : ''}`;
-  if (status === 'rolled-back') {
-    throw new SkillBlocked(`${head};但被服务端收回了,包里没多`, [], 'server');
-  }
-  if (status === 'timeout') {
-    return `${head};关窗后包里的账还没跟着变(服务端没回灌确认),拿没拿到以包里为准`;
-  }
   return `${head};包里多了 ${invGains(before, bot).join('、') || '(没读出增量)'}`;
 }
 
@@ -1411,11 +1433,13 @@ export async function takeFromChestAt(
   let took = 0;
   let failure: string | null = null;
   let noRoom = false;
+  let missing = false, attempted = false;
   let snap: ReturnType<typeof rememberChest> = { items: [], usedSlots: 0, slots: 27 };
   try {
     await show.beat('open');
     const matches = (typeof chest.containerItems === 'function' ? chest.containerItems() : [])
       .filter((i: InvItem) => pred(i.name, i));
+    missing = matches.length === 0 && containerSelectorMissing(bot, chest, pred);
     const view = playerInvIn(bot, chest);
     for (const it of matches) {
       if (took >= want) break;
@@ -1423,6 +1447,7 @@ export async function takeFromChestAt(
       const n = Math.min(it.count, want - took);
       const beforeN = invCountIn(view, (name) => name === it.name);
       try {
+        attempted = true;
         await withdrawStack(bot, chest, it, n, ctx);
       } catch (err) {
         if (err instanceof Aborted) throw err;
@@ -1453,27 +1478,20 @@ export async function takeFromChestAt(
         [], 'local', 'container-full', { completed: 0, remaining: Number.isFinite(want) ? want : null, unit: 'items',
           next_safe_read: { tool: 'mc_bag', arguments: {} } });
     }
-    throw new SkillBlocked(
-      call.item
-        ? `${where}里没取到${zhName(call.item)}${failure ? `(${failure})` : ''}。${inside}`
-        : `${where}是空的,没东西可取${failure ? `(${failure})` : ''}`,
-    );
+    if (attempted) throw unverifiedWithdrawal(failure ? `${where}（${failure}）` : where);
+    if (!missing) throw new SkillBlocked('容器槽位未完整确认，无法判断是否有目标物品。请重新核对窗口',
+      [], 'local', 'inventory-read-unconfirmed');
+    throw new SkillBlocked(call.item
+      ? `${where}里没取到${itemAsked(call.item, call.pick)}。${inside}` : `${where}是空的,没东西可取`,
+      [], 'local', 'container-selector-unmatched', { status: 'blocked', completed: 0,
+        remaining: Number.isFinite(want) ? want : null, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: {} } });
   }
-  const names = [...taken.keys()];
-  const beforeTotal = names.reduce((s, n) => s + (before.get(n) ?? 0), 0);
-  const status = await awaitGainsConfirm(bot, names, beforeTotal, ctx);
+  await confirmWithdrawals(bot, ctx, before, taken, where);
   const what = [...taken].map(([n, c]) => `${zhName(n)}×${c}`).join('、');
   const short = call.item && took < (call.count ?? 1)
     ? `(要 ${call.count ?? 1} 个,${noRoom ? '背包满了,没处放' : '箱里就这么多'})`
     : '';
   const head = `从${where}取出${what}${short}${failure && !short ? `(没取完:${failure})` : ''}`;
-  if (status === 'rolled-back') {
-    throw new SkillBlocked(`${head};但被服务端收回了,包里没多。${inside}`, [], 'server');
-  }
-  if (status === 'timeout') {
-    throw new SkillBlocked(`${head};关窗后库存未确认；结果未知，不自动重放。${inside}`, [], 'server', 'inventory-click-sync',
-      { status: 'unknown', completed: null, remaining: null, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: {} } });
-  }
   ctx.progress?.(took, Number.isFinite(want) ? want : took);
   if (Number.isFinite(want) && took < want) ctx.partial?.(`实际取出 ${took}/${want}；${noRoom ? '背包已满' : '来源不足'}，其余未取`);
   return `${head}。${inside}`;
@@ -1512,7 +1530,7 @@ export async function takeFromOpenWindow(
   const entries: Array<{
     stepIndex: number | null; item: string; pick?: string; pred: InvPred;
     before: number; wanted: number; attempted: number; containerDelta: number; moved: number; failure: string | null;
-    observed: ReturnType<typeof containerStacks>;
+    observed: ReturnType<typeof containerStacks>; sourceMissing: boolean;
   }> = [];
   const lastIndex = plan.at(-1)?.stepIndex ?? batch?.index;
   let retained = lastIndex !== undefined && consumesOpenWindow(batch?.steps[lastIndex + 1]);
@@ -1527,6 +1545,7 @@ export async function takeFromOpenWindow(
         before: invCountIn(view, pred), wanted: step.call.count ?? 1,
         attempted: 0, containerDelta: 0, moved: 0, failure: null as string | null,
         observed: containerStacks(win, bot.registry as never),
+        sourceMissing: containerSelectorMissing(bot, win, pred),
       };
       entries.push(entry);
       const containerBefore = containerCount(win, pred);
@@ -1591,6 +1610,11 @@ export async function takeFromOpenWindow(
               + (bagKnown
                 ? `;包里已有该物品×${entry.before}。以当前开窗和背包为准，别据旧公告重复取；改取窗口现有物品或做别的事`
                 : '；背包玩家槽未完整同步，已有数量待核对；先以当前窗口内容为准'));
+        if (!entry.failure) {
+          result.code = entry.sourceMissing ? 'container-selector-unmatched' : 'inventory-read-unconfirmed';
+          if (!entry.sourceMissing) result.text = '容器槽位未完整确认，无法判断是否有目标物品。请重新核对窗口';
+          result.decision = { ...result.decision, reason: result.code };
+        }
       } else {
         const conf = await awaitInvConfirm(() => {
           if (!retained) return inventoryReadConfirmed(bot) ? invCount(bot, entry.pred) : entry.before;
@@ -1660,12 +1684,13 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
   const notes: string[] = [];
   let waterBlocked: ContainerWaterApproachBlocked | null = null;
   let got = 0;
-  let unconfirmed = 0;
+  let missing = 0;
   /** 拿不出来是因为包满了:这一条决定结论句的主语,不能让"箱子里没取到"顶上去 */
   let noRoom = false;
   // 巡回取最多开 3 口箱:一单共享一份节拍预算,不按箱翻倍
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
-  for (const target of ordered.slice(0, AUTO_CONTAINER_OPEN_LIMIT)) {
+  const inspected = ordered.slice(0, AUTO_CONTAINER_OPEN_LIMIT);
+  for (const target of inspected) {
     if (got >= count) break;
     checkAbort(ctx);
     const at = `(${target.x}, ${target.y}, ${target.z})${target.entity ? ` 的${zhEntity(target.name)} entityId=${target.entity.id}` : ''}`;
@@ -1701,7 +1726,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     let took = 0;
     /** 点不动的时候服务端/mineflayer 给的原话:不拿猜测顶替 */
     let failure: string | null = null;
-    let empty = false;
+    let empty = false, sourceMissing = false;
     let snap: ReturnType<typeof rememberChest>;
     let beforeOpen: ReturnType<typeof containerStacks>;
     try {
@@ -1711,6 +1736,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         .filter((i: InvItem) => pred(i.name, i));
       if (matches.length === 0) {
         empty = true;
+        sourceMissing = containerSelectorMissing(bot, chest, pred);
       } else {
         // 进度只能照窗口自己的账读(见 playerInvIn)
         const view = playerInvIn(bot, chest);
@@ -1748,6 +1774,11 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     }
 
     if (empty) {
+      if (!sourceMissing) {
+        notes.push(`${at} 的源槽位不完整，不能判断是否有目标物`);
+        continue;
+      }
+      missing++;
       // 有同 id 的几件而挑选词一件没中:摆出箱里那几件各自是什么,别只说「没有」
       const same = beforeOpen!.items.filter((i) => matchItemName(item, i.name, bot?.registry));
       notes.push(call.pick && same.length > 0
@@ -1757,7 +1788,8 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     }
     // close() 里的 copyInventory() 才把窗口那本账灌回 bot.inventory
     const conf = took > 0
-      ? await awaitInvConfirm(() => invCount(bot, pred), invBefore, 1, ctx)
+      ? await awaitInvConfirm(() => !bot.currentWindow && inventoryReadConfirmed(bot) ? invCount(bot, pred) : invBefore,
+        invBefore, 1, ctx, 100)
       : null;
     ctx.diag?.write({
       lane: 'skill', event: took === 0 ? 'take-none' : 'take-done', taskId: ctx.taskId,
@@ -1767,43 +1799,35 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         status: conf?.status ?? 'none', failure,
       },
     });
-    if (took === 0) {
-      notes.push(
-        `${at} 有${zhName(item)}但${failure ?? '窗口里一格都没动'}。开箱时：${contentsText(beforeOpen.items)}`,
-      );
-      continue;
+    if (took === 0 && noRoom) {
+      notes.push(`${at} 有${zhName(item)}但${failure ?? '背包没有空位'}。开箱时：${contentsText(beforeOpen.items)}`);
+      break;
+    }
+    if (!conf || conf.status !== 'confirmed' || conf.moved < took) {
+      throw unverifiedWithdrawal(failure ? `${at}（${failure}）` : at,
+        conf?.status === 'rolled-back' ? 'rolled-back' : 'timeout', got);
     }
     got += took;
     const short = failure ? `(没取够:${failure})` : '';
-    if (conf!.status === 'confirmed') {
-      notes.push(`${at} 取出${zhName(item)}×${took}${short}，箱里现在：${contentsText(snap.items)}`);
-      continue;
-    }
-    unconfirmed += took;
-    notes.push(
-      conf!.status === 'rolled-back'
-        ? `${at} 取的${zhName(item)}×${took}被服务端收回了,包里没多。箱里现在：${contentsText(snap.items)}`
-        : `${at} 取出${zhName(item)}×${took}，但关窗后包里的账还没跟着变(服务端没回灌确认)。箱里现在：${contentsText(snap.items)}`,
-    );
+    notes.push(`${at} 取出${zhName(item)}×${took}${short}，箱里现在：${contentsText(snap.items)}`);
+    if (noRoom) break;
   }
   if (got === 0) {
     // 包满时以背包容量为受阻原因，不能表述为箱内没有目标物。
     const lead = noRoom
       ? `背包 ${INVENTORY_SLOTS} 格全满了,${itemAsked(item, call.pick)}取不出来`
       : `附近箱子里没取到${itemAsked(item, call.pick)}`;
-    throw new SkillBlocked(`${lead}。${notes.join('；')}`);
+    const code = noRoom ? 'container-full' : missing === inspected.length ? 'container-selector-unmatched' : undefined;
+    throw new SkillBlocked(`${lead}。${notes.join('；')}`, [], 'local', code, { status: 'blocked',
+      completed: 0, remaining: count, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: { item } } });
   }
   // 差多少说多少:`取出了×4` 对一句「要 16 个」是半截事实,她会当成到齐了往下走
   const short = got < count ? `(要 ${count} 个,${waterBlocked ? '已暂停继续找箱' : noRoom ? '背包满了,没处放' : '附近箱子里就取到这些'})` : '';
   const head = `从箱子取出了${zhName(item)}×${got}${short}`;
-  if (waterBlocked) {
-    const confirmed = got - unconfirmed;
-    ctx.partial?.('上岸后核对已经取出的数量，再补剩余物品');
-    ctx.recordDecision?.({ ...waterBlocked.decision, status: unconfirmed > 0 ? 'unknown' : 'partial', unit: 'items',
-      completed: confirmed, remaining: count - confirmed });
-  }
-  if (unconfirmed > 0) {
-    return `${head};其中 ${unconfirmed} 个服务端还没回灌确认。${notes.join('；')}`;
+  if (got < count) {
+    ctx.partial?.(waterBlocked ? '上岸后核对已经取出的数量，再补剩余物品' : `只确认取出 ${got}/${count}，其余未取`);
+    ctx.recordDecision?.({ ...waterBlocked?.decision, status: 'partial', unit: 'items',
+      completed: got, remaining: count - got });
   }
   return `${head}。${notes.join('；')}`;
 }
@@ -2556,6 +2580,7 @@ export async function takeFromBrewingStand(
   const before = invSnapshot(bot);
   const pred: InvPred | null = call.item ? itemPredOf(bot, call.item, call.pick) : null;
   const took: string[] = [];
+  const expected = new Map<string, number>();
   let leftBehind: string | null = null;
   try {
     await show.beat('open');
@@ -2568,11 +2593,15 @@ export async function takeFromBrewingStand(
       }
       checkAbort(ctx);
       const label = potionText(s);
-      await bot.putAway(s.slot).catch(() => undefined);
-      if (!win.slots[slot]) {
-        took.push(label);
-        await show.beat('click');
+      const amount = s.count;
+      try { await bot.putAway(s.slot); } catch (error) {
+        if (error instanceof Aborted) throw error;
+        throw unverifiedWithdrawal(where);
       }
+      if (win.slots[slot]) throw unverifiedWithdrawal(where);
+      expected.set(s.name, (expected.get(s.name) ?? 0) + amount);
+      took.push(label);
+      await show.beat('click');
     }
     const state = {
       input: slotStack(win, BREW_INPUT_SLOT),
@@ -2586,7 +2615,7 @@ export async function takeFromBrewingStand(
   if (took.length === 0) {
     throw new SkillBlocked(`${where}里没有取到东西${leftBehind ? `(${leftBehind})` : '(五个槽都空着)'}`);
   }
-  await awaitGainsConfirm(bot, [], 0, ctx).catch(() => undefined);
+  await confirmWithdrawals(bot, ctx, before, expected, where);
   return `从${where}取了 ${took.join('、')}${leftBehind ? `;${leftBehind}` : ''}。${lootNote(before, bot)}`;
 }
 

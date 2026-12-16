@@ -8,6 +8,7 @@ type Window = NonNullable<Bot['currentWindow']>;
 interface WindowSyncState {
   confirmed: boolean;
   observed: WeakMap<Window, Set<number>>;
+  containerFrames: WeakSet<Window>;
   decodeListeners: Set<(failure: InventoryDecodeFailure) => void>;
   decodeFailure?: InventoryDecodeFailure;
 }
@@ -30,6 +31,14 @@ export function inventoryReadState(bot: Bot, initialReceived = true): InventoryR
 /** False means a complete server read or the pending click's outcome is still required. */
 export function inventoryReadConfirmed(bot: Bot): boolean {
   return inventoryReadState(bot).phase === 'ready';
+}
+
+/** A player inventory update can arrive before the container rows. In that
+ * interval the zero-filled source array does not prove an empty container. */
+export function containerReadConfirmed(bot: Bot, window: Window): boolean {
+  const monitor = syncStates.get(bot);
+  return bot.currentWindow === window && inventoryReadConfirmed(bot)
+    && (!monitor || monitor.containerFrames.has(window));
 }
 
 /** Undefined means no native inventory wire monitor is installed for this body. */
@@ -57,7 +66,7 @@ export function narrateInventorySync(state?: InventoryReadState): string {
  */
 export function installInventoryWindowSyncGuard(bot: Bot, diag?: MinecraftLog): void {
   if (syncStates.has(bot) || typeof bot.closeWindow !== 'function' || !bot.inventory?.slots) return;
-  const state: WindowSyncState = { confirmed: true, observed: new WeakMap(), decodeListeners: new Set() };
+  const state: WindowSyncState = { confirmed: true, observed: new WeakMap(), containerFrames: new WeakSet(), decodeListeners: new Set() };
   syncStates.set(bot, state);
   installInventoryWireGuard(bot, failure => {
     state.decodeFailure = failure;
@@ -146,6 +155,8 @@ export function installInventoryWindowSyncGuard(bot: Bot, diag?: MinecraftLog): 
         if (!window && state.confirmed && completeCursor) recoverDecode();
       }
       else if (window) {
+        if (packet.items.length >= window.inventoryStart) state.containerFrames.add(window);
+        else state.containerFrames.delete(window);
         const seen = seenFor(window);
         for (let slot = window.inventoryStart; slot < Math.min(packet.items.length, window.inventoryEnd); slot++) seen.add(slot);
         state.confirmed = complete(window);

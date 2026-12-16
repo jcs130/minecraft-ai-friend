@@ -57,3 +57,24 @@ export function sceneTextView(data: Row) {
   }
   return ['structures','buildablePads','relations'].reduce(fold, result);
 }
+
+/** Receipts only. The caller obtains the current complete layout before every
+ * comparison. Each radius has its own clock and a repeat cannot renew it. */
+export class LayoutReadWindow {
+  private reader = '';
+  private readonly entries = new Map<number,{at:number;digest:string}>();
+
+  same(reader:string, radius:number, digest:string, now:number, full:boolean):boolean {
+    if (reader !== this.reader) {
+      this.entries.clear();
+      this.reader = reader;
+    }
+    const last = this.entries.get(radius);
+    if (last && (last.digest !== digest || now < last.at)) this.entries.clear();
+    else if (!full && last && now - last.at < 10_000) return true;
+    this.entries.set(radius,{at:now,digest});
+    // scene_graph permits integer radii 8..28. Other layouts use a single slot.
+    if (this.entries.size > 21) this.entries.delete(this.entries.keys().next().value!);
+    return false;
+  }
+}

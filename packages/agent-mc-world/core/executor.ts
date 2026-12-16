@@ -6856,6 +6856,9 @@ export class Executor {
             || (call.expect === undefined && expect !== null && 'near' in expect && effectReadbacks.get(i)?.status === 'unchanged')
             || blocked?.code === 'container-window-rollback' || blocked?.code === 'container-transfer-unconfirmed' || blocked?.code === 'use-hand-changed'
             || blocked?.code === 'execution-context-changed'
+            || blocked?.code === 'inventory-read-unconfirmed' || blocked?.code === 'inventory-selector-unmatched'
+            || blocked?.code === 'container-selector-unmatched' || blocked?.code === 'no-loaded-container'
+            || blocked?.code === 'container-full' || blocked?.code?.startsWith('protection.rule.')
             || isInventoryClickError(err);
           if (!opensForNext && !operationUnconfirmed && verdict?.met
             && (call.expect !== undefined || mayOverturnBlocked(expect!))) {

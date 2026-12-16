@@ -50,7 +50,7 @@ const transportCodes = new Set(['MC_AUTH_UNAVAILABLE','SVC_NOT_READY','ASR_TIMEO
   'completion_unconfirmed','request_history_unavailable','PROVIDER_TIMEOUT','NETWORK_ERROR','DISCONNECTED','CONNECTION_CLOSED','INTERNAL_ERROR','LOCAL_COMMAND_PACING']);
 const gateCodes = new Set(['body_busy','queue.pending','VOICE_BUSY','CHAT_RATE_LIMITED','PUBLIC_CHAT_SUPPRESSED',
   'combat.already-escaping','combat.already-engaging','memory_write_budget','throttled','goal_arguments',
-  'memory_arguments','invalid_spatial_query','invalid_tool_help','redundant_poll']);
+  'memory_arguments','memory_absent_in_scope','invalid_spatial_query','invalid_tool_help','redundant_poll']);
 const asDict = (v: unknown): Dict | undefined =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Dict : undefined;
 const normalize = (s: string) => s.replace(/^mymc_/u,'mc_');
@@ -161,13 +161,14 @@ export type MinecraftTerminalReview =
   | { status: 'blocked' | 'failed'; decision: MinecraftTraceAttribution; failure: MinecraftTraceAttribution };
 
 const executionCodes = new Set([
-  'inventory-selector-unmatched', 'craft-grid-shortage', 'book-not-writable',
+  'inventory-selector-unmatched', 'container-selector-unmatched', 'no-loaded-container', 'container-full', 'craft-grid-shortage', 'book-not-writable',
   'noSupport', 'noStand', 'sealed', 'pathfinder-no-path', 'pathfinder-planning-stalled',
   'target-not-ready', 'target-not-visible', 'route-obstructed', 'route-timeout', 'control-no-progress',
-  'food-consumption-unconfirmed', 'container-transfer-unconfirmed', 'interaction-hand-unavailable',
+  'food-consumption-unconfirmed', 'interaction-hand-unavailable',
   'attack-target-unconfirmed', 'shore-boat-prep-required', 'water-open-sea-no-boat', 'fishing-no-bite',
 ]);
-const runtimeCodes = new Set(['inventory-read-unconfirmed','inventory-click-sync', 'navigation-location-changed', 'execution-context-changed']);
+const runtimeCodes = new Set(['inventory-read-unconfirmed','inventory-click-sync',
+  'container-window-changed','container-window-rollback','container-transfer-unconfirmed', 'navigation-location-changed', 'execution-context-changed']);
 const nonempty = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
 
 /** Classify the outcome of one accepted action separately from its admission.

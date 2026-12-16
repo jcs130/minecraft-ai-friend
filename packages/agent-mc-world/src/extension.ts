@@ -35,7 +35,7 @@ export { preferExistingRoute, type TravelRoutePreference } from '../core/travel.
 export type { RouteProbe } from '../core/skill-context.ts';
 export { HOSTILE } from '../core/melee.ts';
 export { piglinIsHostile } from '../core/piglin.ts';
-export { type ProtectReply } from '../core/protection-port.ts';
+export type { BlockProtectionPort, ProtectReply } from '../core/protection-port.ts';
 export { MinecraftWorldProxy } from '../core/proxy.ts';
 export { applyServerProfile, describeServerProfiles, selectedServerId, validateServerProfile,
   type MinecraftServerProfile, type ServerSafetyRules } from '../core/server-profiles.ts';
