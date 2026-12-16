@@ -27,6 +27,7 @@ import { TaskRecoveryBook } from './task-recovery.ts';
 import { GoalCheckpointBook, type GoalCheckpointScope } from './goal-checkpoint.ts';
 import { serverLoginFailureText } from './server-login.mjs';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { readGearIds } from './gear-slots.ts';
 import { readBodyPerformance } from './body-performance.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
@@ -219,7 +220,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { coordinateGoalPlan, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -2545,15 +2546,16 @@ export class MinecraftWorld implements World {
   /** Derive a view without mutating the saved plan or granting verification.
    * A server pack may recognize two differently worded goals as one exclusive
    * assignment. Generic topic/target equality alone is never a unique ID. */
-  private goalConflict(goal: GoalCandidate, existing: readonly MinecraftGoal[], slot?: number): string | null {
+  private goalConflict(goal: GoalCandidate, existing: readonly MinecraftGoal[], slot?: number, markPackRejection?:()=>void): string | null {
     const issue = this.extensionGoalAdmission?.(goal, existing, slot);
-    if (issue) return issue;
+    if (issue) { markPackRejection?.(); return issue; }
     const key = this.extensionGoalIdentity?.(goal);
     const fields = ['kind','target','projectId','blueprint','siteId','structureId'] as const;
     const duplicate = existing.find(other => key
       ? key === this.extensionGoalIdentity?.(other)
       : !this.extensionGoalIdentity?.(other) && goal.text.trim() === other.text.trim()
         && fields.every(k => (goal[k] ?? null) === (other[k] ?? null)));
+    if (duplicate && key) markPackRejection?.();
     return duplicate ? '已挂同类目标 #' + duplicate.slot + ' v' + (duplicate.revision ?? 1)
       + '，不要重建。查原槽位，条件变化时用 revise 更新。' : null;
   }
@@ -5615,9 +5617,9 @@ export class MinecraftWorld implements World {
               && (data.status === 'partial' || data.status === 'complete')) {
             // Advice for tool discovery only. Preserve all facts and SDK reads.
             const next = progressing ? '赶路在推进，未验到达。无新危险或发现就 end_turn 等终态，不必跟走连查。'
-              : '自动战斗中，已连续扫描。按最新读数应对危险，否则结束本轮等战况变化。';
-            const visible = textData ?? data;
-            const display = { ...visible, note: visible.note ? String(visible.note)+' '+next : next };
+              : '自动战斗中，已连续扫描。新危险按读数处理，否则 end_turn 等变化，勿跟随移动连查或重交排队动作。';
+            const { note, ...visible } = textData ?? data;
+            const display = { note: note ? next+' '+String(note) : next, ...visible };
             if (JSON.stringify(display).length <= SPATIAL_TOOL_TEXT_CAP) {
               textData = display;
               data = { ...data, summaryPoll: progressing ? 'advancing_travel' : 'active_combat' };
@@ -6232,7 +6234,9 @@ export class MinecraftWorld implements World {
           feedback:op.code ? {outcomeKind:'fail_precondition',code:op.code} : {outcomeKind:'fail_schema',code:'goal_arguments'},
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
         const goal = op.kind === 'done' ? this.goalTable().list.find(value => value.slot === op.slot) : null;
-        const result = this.goalClosure(args);
+        // Attribute the actual rejecting hook, not the label, text or current server.
+        let rejectedByPack=false;
+        const result = this.goalClosure(args,()=>{rejectedByPack=true;});
         if (op.kind === 'query') {
           const rows = this.currentGoalMaterials(true);
           if (rows.length) {
@@ -6250,7 +6254,7 @@ export class MinecraftWorld implements World {
         if (typeof result !== 'string' && result.failed) {
           // Parsing already succeeded. A refused revision, stale run or missing
           // completion proof is not a defect in the proposed argument schema.
-          return { ...result, feedback: { outcomeKind: 'fail_precondition' as const, code: 'goal.' + op.kind } };
+          return { ...result, feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind } };
         }
         return result;
       },
@@ -6263,6 +6267,12 @@ export class MinecraftWorld implements World {
       mc_bag: async (args, ctx) => {
         const invalidBag=(text:string) => ({failed:true as const,text,
           data:{status:'invalid_arguments',code:'invalid_bag_arguments',executed:false}});
+        // A slots query can only select carried stacks. Preserve storage queries,
+        // reject ambiguous selectors, and never reinterpret a chest coordinate.
+        if (args.detail==='slots' && typeof args.query==='string' && args.query.trim() && args.query.length<=128 &&
+            Object.keys(args).every(k=>k==='detail'||k==='query')) {
+          args={detail:'slots',item:args.query.trim()};
+        }
         if (args.at!==undefined || args.query!==undefined) {
           // Coordinates select the historical chest view unambiguously. Never
           // reinterpret other modes or a free-text inventory query as storage.
@@ -6272,7 +6282,7 @@ export class MinecraftWorld implements World {
             || args.query!==undefined && (typeof args.query!=='string'||args.query.length>512)
             || args.item!==undefined && typeof args.item!=='string'
             || args.at!==undefined && !validAt)
-            return {failed:true,text:'查箱记录使用 detail:"storage"、整数坐标 at:[x,y,z]、可选的 query 或 item。'
+            return {failed:true,text:'随身物品用 detail:"slots" + item。历史箱子用 detail:"storage"，可选整数坐标 at:[x,y,z]、query 或 item。'
               + (validAt ? '查历史记录可用 '+JSON.stringify({detail:'storage',at:args.at})+'。' : ''),
               data:{status:'invalid_arguments',code:'invalid_storage_lookup',executed:false}};
           const scope=this.campScope();
@@ -8133,7 +8143,7 @@ export class MinecraftWorld implements World {
         }))),
       } : null;
     },
-    invoke: (args) => this.setGoal(args),
+    invoke: (args,markPackRejection) => this.setGoal(args,markPackRejection),
     log: (args, text) => this.toolLog('mc_goal', args, text),
   });
 
@@ -8186,7 +8196,7 @@ export class MinecraftWorld implements World {
     return op;
   }
 
-  protected setGoal(args: Record<string, unknown>): string {
+  protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void): string {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
@@ -8196,14 +8206,14 @@ export class MinecraftWorld implements World {
       // the owner of an external commitment. Never bypass its evidence gate.
       if (goal && (!op.confirmation || op.confirmation.expectedRevision === (goal.revision ?? 1))) {
         const refusal = this.extensionGoalDropRejection?.(goal);
-        if (refusal) return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销。${refusal}`;
+        if (refusal) { markPackRejection?.(); return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销。${refusal}`; }
       }
     }
     if (op.kind === 'drop' && !op.confirmation) {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal && (goal.status ?? 'active') === 'active') {
         const reason = this.rejectedGoalBlocks.has(goal) ? '上次阻塞未登记'
-          : this.goalConflict(goal, table.list.filter(g => g !== goal), goal.slot);
+          : this.goalConflict(goal, table.list.filter(g => g !== goal), goal.slot, markPackRejection);
         if (reason) return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销（${reason}）。用 block:{slot,reason} 记录后先排障，或 pause 暂放。仅确已取消才用 drop:{slot,expectedRevision,reason}。`;
       }
     }
@@ -8240,7 +8250,7 @@ export class MinecraftWorld implements World {
         : old && op.kind === 'revise' && op.expectedRevision === (old.revision ?? 1)
           ? { ...old, ...op, kind: old.kind } : op.kind === 'resume' ? old : undefined;
       if (next) {
-        const conflict = this.goalConflict(next, table.list.filter(g => g !== old), old?.slot);
+        const conflict = this.goalConflict(next, table.list.filter(g => g !== old), old?.slot, markPackRejection);
         if (conflict) return '[mc_goal 失败] ' + conflict;
         if (op.kind === 'revise' && op.restartAttempt && old) {
           // Derive the new key from current server evidence only. Never trust
@@ -8296,7 +8306,7 @@ export class MinecraftWorld implements World {
         const checkpoint = registered && op.kind === 'milestone'
           ? { do: registered.do, judgment: registered.judgment, claim: op.judgment } : undefined;
         const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope, checkpoint);
-        if (issue) return '#' + goal.slot + ' 验收未通过：' + issue;
+        if (issue) { markPackRejection?.(); return '#' + goal.slot + ' 验收未通过：' + issue; }
         const criterion = [step, registered?.judgment].filter(Boolean).join(' ');
         const fullCount = /(?:^|\D)([1-9]\d{0,6})\s*\/\s*\1(?!\d)/u.exec(criterion);
         const finalBuild = op.kind === 'done' || (goal.blueprint && fullCount &&
@@ -8418,6 +8428,18 @@ export class MinecraftWorld implements World {
       this.bindGoalAttempts(table);
     }
     const notices = [...before, ...after];
+    if (op.kind==='add' || op.kind==='revise' || op.kind==='milestone' || op.kind==='done' || op.kind==='query') {
+      const bot=this.bridge?.bot;
+      if (bot?.entity && this.bridge?.invSynced===true && !nativeBodyBlockedReason(bot)) {
+        const ctx=this.goalProbeContext(bot);
+        for (const goal of table.list) {
+          if ((goal.status && goal.status!=='active') || (op.kind==='add' ? goal.plan!==op.plan :
+            op.kind!=='query' && goal.slot!==op.slot)) continue;
+          const hint=equippedGoalHint(goal.plan,ctx);
+          if (hint) {notices.unshift(`#${goal.slot} v${goal.revision??1} ${hint}`);break;}
+        }
+      }
+    }
     if (notices.length > 0) receipt += `\n[目标旁证] ${notices.join('；')}`;
     if (writeState() !== writeBefore) {
       this.markGoalWrite();
@@ -8738,6 +8760,8 @@ export class MinecraftWorld implements World {
       realm: this.realmKey(),
       dimension,
       world: this.checkWorld(bot),
+      inventoryReady: () => this.bridge?.invSynced!==false && !bot.currentWindow && inventoryReadConfirmed(bot),
+      equipment: () => this.bridge?.invSynced===true ? readGearIds(bot.inventory?.slots) : {},
       position: () => {
         const p = bot.entity.position;
         return [p.x, p.y, p.z];

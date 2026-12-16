@@ -73,3 +73,22 @@
 下一阶段按**任务类型**小范围 canary：例如干燥平地 goto，先做影子观测，再显式采用 5% 的符合条件 episode，通过保留集与真实窗口验收后调整比例。危险、断连、身体已被占用和未知执行状态仍走现有交接契约。5% 是候选实验配置，不是当前已接管值，也不是训练目标。训练目标是更高成功率和更低成本，不能追求接管比例本身。
 
 当前连续在线数据尚缺完整逐 tick 执行动作、S1 候选采用关联和独立任务评估。原始日志不会自动变成可监督的标签。现有 BC/PPO 小运动模型与预备实验见 [motor-training.md](motor-training.md)，档案契约见 [gameplay-learning.md](gameplay-learning.md)。模型微调和正式接管的实际验证要独立记录，不能以采集上线替代。
+
+### 离线区分通用能力、资料包与运行故障
+
+`agent-mc-world/learning` 导出纯函数 `classifyMinecraftTrace(decision, binding?)`。输入来自已验证的宿主工具回执。调用方先核对 run、调用 ID、实参、工具集版本和服务器范围，只对同一份范围签名绑定对应的资料包目录。例如某次操作在通用忙态门控被拦，但命令只在一个资料包中定义。
+
+```ts
+const decision = {
+  scope: verifiedScope, tool: 'mc_command', args: {command:'/example status'},
+  failed: true, outcomeKind: 'fail_busy', code: 'body_busy',
+}
+const rules = {tools: ['mc_example'], commandRoots: ['example']}
+const result = classifyMinecraftTrace(decision, {scope: verifiedScope, rules})
+// result.layer === 'common', result.dependency === 'pack', result.bucket === 'mixed'
+```
+
+- `layer` 表示命中哪一层的门控或动作契约，`dependency` 表示决策本身用到了哪类规则。共同层的坐标、物品和场景仍可能只适用于原世界。
+- `bucket` 可为 `common`、`pack`、`mixed`、`runtime`、`unknown`。多层、鉴权或传输异常、不完整与矛盾证据分别留出。空范围及不匹配的绑定不会加载规则。历史工具前缀统一表示名称，不能证明服务器身份。
+- 只有可信来源才传 `gate`。不要从玩家对话、模型自述或历史摘要中猜测。可选的资料包校验器仅查看结构化字段。目标被服务器规则拒绝时，工具反馈为 `goal.pack.<操作>`，本地条件未满足仍为 `goal.<操作>`。
+- 返回值不含调用正文，不修改工具集或运行状态。标签只用于分组复核。若计划训练独立适配器，另行隔离提示、工具菜单、身份、地点和不同回合数据，复核终态并对未参与训练的服务器做对照测试。冷却或忙态失败还需证明请求前可见该限制。

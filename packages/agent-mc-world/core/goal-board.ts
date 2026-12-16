@@ -689,6 +689,8 @@ export function applyGoal(
     const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
+      const probe=hit.plan.steps[op.step-1]?.verify;
+      if (probe?.some(p=>p.source==='equipment')) return `#${op.slot} 判断没登记：${result.error}。核对 mc_bag 的 equipment，整套需逐槽核验。`;
       return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;
     }
     hit.lastProgressAt = stamp.at;
@@ -765,9 +767,11 @@ export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number,
   if (!list.length) return `目标表已空 ${mins} 分钟，${activity}。若正在推进一件持续的事，可用 mc_goal 记下目标、已核实的进度和下一步。`;
   const intro = `目标表 ${mins} 分钟没动了，${activity}。`;
   if (!top) return intro + '现有目标暂无可执行步骤。用 mc_goal 核对待验或受阻原因，有新证据才恢复。';
-  const next = goalPlanSummary(top.plan).next!.do.replace(/\s+/gu, ' ').trim();
+  const step = goalPlanSummary(top.plan).next!;
+  const next = step.do.replace(/\s+/gu, ' ').trim();
   const brief = next.length > 72 ? next.slice(0,71).replace(/[\uD800-\uDBFF]$/u, '') + '…' : next;
-  return intro + `当前 #${top.slot} v${top.revision ?? 1} 下一步:${brief}。有实证用 mc_goal 登记 milestone，受阻时标明原因或 revise，勿仅因提醒切换目标。`;
+  const cue = step.verify ? '按登记条件自动核验' : '有实证用 milestone 登记';
+  return intro + `当前 #${top.slot} v${top.revision ?? 1} 下一步:${brief}。mc_goal ${cue}，受阻时标明原因或 revise，勿仅因提醒切换目标。`;
 }
 
 /** Review holds separately from current priorities. A reminder never changes the board. */

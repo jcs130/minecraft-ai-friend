@@ -356,6 +356,15 @@ export function actionStateText(
     lines.splice(0,lines.length,...copy);
     warned = true;
   };
+  // A real read may have returned a new position during autonomous work.
+  // Surface the current menu BEFORE the hold/escape returns. Do not announce
+  // an unchanged scene or suppress a fresh emergency, gate or page cursor.
+  if (menu?.observationPaused) {
+    const paused='本轮暂收起 '+prefix+'_observe';
+    if ((escaping || q?.hold || running) && !urgent) {
+      if (!hint(paused+'，无新情况 end_turn')) hint(paused) || hint('暂不连查');
+    } else hint(paused);
+  }
   if (escaping) return lines.join('\n');
   if (q?.hold && held === 'held(自动战斗)') {
     if (!hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。'))
@@ -365,9 +374,6 @@ export function actionStateText(
   if (!urgent && !q?.waiting.length && running?.stepCount===1 && skill==='goto' && where)
     preserveOrder();
   if (!urgent && !warned && casts.length) hint('上方技能尚未就绪。');
-  // A rotated menu is request-local. It is not evidence that the scene is
-  // unchanged. All cues, including this one, share the same token budget.
-  if (menu?.observationPaused) hint('本轮暂收起 '+prefix+'_observe');
   if (steps!==undefined) hint('多步任务进行中，动作计数'+steps+'，等回执，无需连查或重开');
   if (gates.includes(prefix + '_memory:write(busy)')) {
     hint('暂停写笔记，换轮不恢复。可读，先推进当前目标。');

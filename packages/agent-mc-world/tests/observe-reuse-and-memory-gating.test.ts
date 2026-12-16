@@ -39,6 +39,8 @@ it('keeps changed summaries and explicit reads available when combat shifts the 
   for(let i=0;i<3;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
   const fourth=await sample(3);
   expect(fourth.data).toMatchObject({summaryPoll:'active_combat',changed:true,query_anchor:[9,64,0]});
+  expect(fourth.text.slice(0,100)).toContain('end_turn');
+  expect(fourth.data.note??'').not.toContain('end_turn');
   expect(fourth.data.readout).toEqual(fourth.meta.observation);
   expect(JSON.parse(fourth.text).note).toContain('自动战斗');
   for(let i=4;i<7;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();

@@ -85,7 +85,11 @@ describe('scoped camp supplies',()=>{
       const direct=await tool('mc_bag',{at:coords});
       expect(direct).toEqual(await tool('mc_bag',{detail:'storage',at:coords}));
       expect(direct).toMatchObject({data:{containers:[{kind:'chest'}]}});
-      for (const bad of [{at:coords,detail:'slots'},{at:[1,2]},{query:'coal'},{at:coords,extra:1}])
+      const filtered=await tool('mc_bag',{detail:'slots',query:'coal'});
+      expect(filtered.failed).not.toBe(true);
+      expect(filtered.data).toEqual((await tool('mc_bag',{detail:'slots',item:'coal'})).data);
+      for (const bad of [{at:coords,detail:'slots'},{at:[1,2]},{query:'coal'},{at:coords,extra:1},
+        {detail:'slots',query:'coal',at:coords},{detail:'slots',query:'coal',item:'iron_ingot'},{detail:'slots',query:'  '}])
         expect(await tool('mc_bag',bad)).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false}});
       client.emit('respawn',{worldState:{name:'world-b'}});
       expect(await tool('mc_bag',{at:coords})).toMatchObject({data:{containers:[]}});

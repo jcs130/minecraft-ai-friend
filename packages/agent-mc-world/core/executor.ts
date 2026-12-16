@@ -6663,8 +6663,9 @@ export class Executor {
             ? soleBuildCell(call) : null);
           const effectCell = observedCell ? [observedCell.x, observedCell.y, observedCell.z] as [number, number, number] : null;
           const effectDimension = worldDimensionOf(bot);
+          const effectOpts = call.skill==='equip' ? {equipment:true} : undefined;
           const effectBefore = ('dryRun' in call && call.dryRun)
-            || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell);
+            || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell, effectOpts);
           let skillResult: string;
           try {
             siteChecks.delete(i);
@@ -6676,7 +6677,7 @@ export class Executor {
           }
           finally {
             if (effectBefore && !ctx.aborted() && worldDimensionOf(bot) === effectDimension)
-              effectReadbacks.set(i, observedEffect(call.skill, effectDimension, effectCell, effectBefore, sampleEffect(bot, effectCell)));
+              effectReadbacks.set(i, observedEffect(call.skill, effectDimension, effectCell, effectBefore, sampleEffect(bot, effectCell, effectOpts)));
           }
           if (ctx.aborted()) return;
           promoteTemporaryScaffold(bot, intended);

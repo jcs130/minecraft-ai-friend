@@ -775,3 +775,20 @@ it('gives live movement and combat precedence over restating a cooldown without 
   }
   expect(data[2]).toContain('勿重发同目标攻击');
 });
+
+it('surfaces a retired observation in fresh held and escaping headers without hiding task ownership',()=>{
+  const t=4_000,q={observedAt:t,hold:'战斗:private',running:null,waiting:[{id:3,skill:'eat'}]};
+  for(const escaping of [false,true]){
+    const r={at:t,escaping,gates:[{tool:'chat',until:9_000}]};
+    const msg=actionStateText(q,r,t,'mc',undefined,{observationPaused:true})!;
+    expect(msg).toContain('本轮暂收起 mc_observe');
+    expect(msg).toContain('mc_chat');
+    expect(msg).toContain('#3:eat');
+    expect(msg).not.toContain('private');
+    expect(msg).not.toContain('无变化');
+    expect(msg.split('\n').length).toBeLessThanOrEqual(3);
+    if(escaping)expect(msg).toContain('自动撤离');
+    expect(actionStateText(q,r,t)).not.toContain('暂收起');
+  }
+  expect(actionStateText({...q,hold:'hold'}, {at:t,gates:[]},t)).toContain('进食已受理');
+});

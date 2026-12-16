@@ -7,6 +7,7 @@
  * 渲染出口是 `narrateWorld`:一律中文、写成话,进世界快照事件与其余事件正文。
  */
 import { Vec3 } from 'vec3';
+import { GEAR_SLOT_INDEX } from './gear-slots.ts';
 import { headWaterObservation } from './water-observation.ts';
 import { entityAwareness, observationView, entityObservationScope, type EntityAwareness } from './perception-sight.ts';
 import { spatialSites } from './spatial-site.ts';
@@ -144,7 +145,7 @@ export function narrateCursor(s: Pick<WorldSnapshot, 'cursorItem'>): string {
 }
 
 /** 装备槽。手上那件走 `heldItem`,这里只收穿在身上的与副手 */
-export type GearSlot = 'head' | 'chest' | 'legs' | 'feet' | 'offhand';
+export type GearSlot = keyof import('../src/contracts/observed-effect.ts').EquipmentSample;
 
 export interface GearPiece {
   slot: GearSlot;
@@ -1877,9 +1878,6 @@ export function biomeAt(bot: any, pos: { x: number; y: number; z: number }): str
  * 玩家物品栏窗口里的装备槽下标(原版协议固定值):5–8 是头胸腿脚,45 是副手。
  * `bot.inventory.items()` 只给主物品栏,这五格一格都不在里面。
  */
-const GEAR_SLOT_INDEX: ReadonlyArray<[GearSlot, number]> = [
-  ['head', 5], ['chest', 6], ['legs', 7], ['feet', 8], ['offhand', 45],
-];
 
 function readEquipment(bot: any): GearPiece[] {
   const slots = bot.inventory?.slots;
