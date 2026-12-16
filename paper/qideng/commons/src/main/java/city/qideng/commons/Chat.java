@@ -94,9 +94,13 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
                 case "写日记","记日记" -> "note";
                 case "写本书","写书" -> "write";
                 case "艺术长廊" -> "exhibition";
+                case "世界任务","看看世界任务" -> "events";
+                case "共建潮汐里","潮汐里","建设新聚落" -> "harbor";
+                case "雾礁","野外首领","雾礁讨伐" -> "reef";
                 default -> null;
             };
-            if (operation!=null) {
+            if (operation!=null && (!java.util.Set.of("events","harbor","reef").contains(operation)
+                || org.bukkit.Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-tide")))) {
                 event.viewers().clear();
                 p.performCommand("qidengguild:qdguild "+operation);
                 return;

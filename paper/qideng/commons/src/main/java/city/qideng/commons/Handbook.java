@@ -172,6 +172,8 @@ final class Handbook implements Listener {
         if(Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-studio"))) {
             page.key(8,"留影手账","拍照、合影与自己的书架",u->u.performCommand("qidengguild:qdguild album"));
         }
+        if(Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-tide")))
+            page.key(6,"世界任务","共建潮汐里、雾礁讨伐和谢礼",u->u.performCommand("qidengguild:qdguild events"));
         String status=trail.status(p);
         String title="栖灯云城  ·  行旅手册";
         String alerts="在线好友 "+count+"   ·   邀约 "+invites+"   ·   未读 "+unread;

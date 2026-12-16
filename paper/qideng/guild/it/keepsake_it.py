@@ -12,6 +12,8 @@ def equip(lab):
         with (folder/name).open("xb") as output:output.write(src.read_bytes())
         return hashlib.sha256((folder/name).read_bytes()).hexdigest()
     if os.environ.get("QIDENG_TEST_LENS"):copy("QIDENG_TEST_LENS","lens.paths")
+    if os.environ.get("QIDENG_TEST_TIDELINE")=="1":
+        (folder/"tideline.once").write_text("lab new waters","ascii")
     a=copy("QIDENG_TEST_ROOM","room.qhr")
     b=copy("QIDENG_TEST_GARDEN","garden.qgd")
     (folder/"heritage.once").write_text("lab "+a+" "+b,"ascii")

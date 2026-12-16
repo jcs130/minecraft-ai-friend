@@ -13,6 +13,7 @@ final class Ledger implements AutoCloseable {
     static final ZoneId CALENDAR=ZoneId.of("Asia/Shanghai");
     static long today() { return LocalDateTime.now(CALENDAR).minusHours(5).toLocalDate().toEpochDay(); }
     static final class Town {
+        Tide.Harbor harbor=new Tide.Harbor();
         long day,serial;
         int season=1,progress,cleared,deliveries,work,journeys,sales;
         long opening;
@@ -71,6 +72,7 @@ final class Ledger implements AutoCloseable {
         Field copy() { return JSON.fromJson(JSON.toJson(this),Field.class); }
     }
     static final class Page {
+        Tide.Member harbor=new Tide.Member();
         Field field;
         Map<String,Relay.Receipt> slips=new LinkedHashMap<>();
         Map<String,Integer> relayPaths=new LinkedHashMap<>();

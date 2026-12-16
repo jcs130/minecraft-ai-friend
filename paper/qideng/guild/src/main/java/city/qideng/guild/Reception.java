@@ -75,12 +75,15 @@ final class Reception implements GuildDoor, Listener {
         if(!staffer && !g.market.residents.containsKey(id)) return false;
         boolean title=!staffer && !g.db.failed() && g.checked.contains(p.getUniqueId())
             && g.arcs.replies.mentions(g.db.page(p.getUniqueId()),id,words);
-        if(!staffer && !title && !BUSINESS.matcher(words).matches()) return false;
+        boolean harbor=g.waterfront!=null && words.matches(".*(潮汐里|世界任务|共建|新聚落|南岸|码头进度|雾礁|引潮门|世界首领|野外首领|讨伐).*")
+            && (id.equals("alia") || !g.db.town().harbor.done() && g.db.town().harbor.next().voice().equals(id));
+        if(!staffer && !title && !harbor && !BUSINESS.matcher(words).matches()) return false;
         long now=System.currentTimeMillis();
         if(recent.getOrDefault(p.getUniqueId(),0L)>now) return true;
         recent.put(p.getUniqueId(),now+1200);
         g.desk.action(p,()->{
             var u=g.db.page(p.getUniqueId());
+            if(harbor && g.waterfront.conversation(p,id,words)) return;
             if(staffer && g.studio!=null && words.matches(".*(拍照|拍张照|合影|自拍|写书|写日记|手账|留影).*")) {
                 g.studio.home(p);
                 return;

@@ -164,6 +164,7 @@ final class Desk {
             else if(g.playing(p)) b.key("指向公会","先去西街，厅内可搭乘驿车。",GOLDEN,q->g.guide(q,"alia"));
             else b.line("公会在主世界，回城后再搭驿车。",MUTED);
         }
+        if(g.waterfront!=null) b.key("世界任务",g.waterfront::home);
         if(g.gallery!=null) b.key("我的相册",g.gallery::album).key("艺术长廊",q->g.gallery.wing(q,0));
         g.lanterns.home(b,u);
         b.key("行旅手册",q->q.performCommand("qidengcommons:menu"));

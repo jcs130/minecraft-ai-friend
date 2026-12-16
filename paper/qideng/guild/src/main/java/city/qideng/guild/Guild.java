@@ -94,6 +94,8 @@ public final class Guild extends JavaPlugin implements Listener {
     boolean playing(Player p) { return allowed(p) && p.getWorld()==world; }
     Heritage gallery;
     Studio studio;
+    Quay quay;
+    Waterfront waterfront;
     void ready() {
         if(Heritage.requested(getDataFolder().toPath())) {
             Bukkit.getScheduler().runTask(this,()->{
@@ -135,6 +137,11 @@ public final class Guild extends JavaPlugin implements Listener {
                 studio=new Studio(this);
                 world.setMetadata("qideng-studio",new org.bukkit.metadata.FixedMetadataValue(this,true));
             }
+            if(Quay.requested(getDataFolder().toPath())) {
+                quay=new Quay(this);
+                quay.enable();
+                waterfront=new Waterfront(this);
+            }
             square();
             active=true;
             installing=false;
@@ -151,6 +158,8 @@ public final class Guild extends JavaPlugin implements Listener {
     }
     @Override public void onDisable() {
         if(world!=null) world.removeMetadata("qideng-studio",this);
+        if(waterfront!=null) waterfront.close();
+        if(quay!=null) quay.stop();
         if(studio!=null) studio.close();
         if(jobs!=null) jobs.stop();
         if(runs!=null) runs.shutdown();
@@ -229,6 +238,7 @@ public final class Guild extends JavaPlugin implements Listener {
         reception.tick();
         newsstand.tick();
         if(studio!=null) studio.tick();
+        if(waterfront!=null) waterfront.tick();
         if(streetGate!=null) streetGate.tick();
         if(towerNotice!=null) towerNotice.tick();
         for(Player p:Bukkit.getOnlinePlayers()) if(allowed(p)) {
@@ -260,6 +270,7 @@ public final class Guild extends JavaPlugin implements Listener {
     void rest(Player p) { desk.trial(p); }
     @EventHandler public void quit(PlayerQuitEvent e) {
         UUID id=e.getPlayer().getUniqueId();
+        if(waterfront!=null) waterfront.leave(id);
         if(studio!=null) studio.leave(id);
         if(jobs!=null) jobs.drop(id);
         if(db!=null) db.forget(id);
@@ -326,6 +337,7 @@ public final class Guild extends JavaPlugin implements Listener {
             else if(args.length==1 && args[0].equals("jobs")) jobs.notices.index(p);
             else if(args.length==1 && args[0].equals("quests")) arcs.index(p,0);
             else if(args.length==1 && args[0].equals("leave")) runs.leave(p);
+            else if(args.length==1 && waterfront!=null && waterfront.open(p,args[0])) return;
             else if(args.length==1 && studio!=null && studio.open(p,args[0])) return;
             else if(args.length==1 && routes.find(args[0])!=null) desk.site(p,routes.find(args[0]),0,0);
             else desk.home(p);
