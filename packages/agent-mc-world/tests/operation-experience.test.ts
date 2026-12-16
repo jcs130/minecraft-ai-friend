@@ -478,3 +478,40 @@ it('rejects coercible review fields and keeps unsupported positive claims out of
   await expect(book.query(base,ctx,memory)).rejects.toBeInstanceOf(ExperienceEvidenceError);
   expect(memory.execute({action:'search',kind:'lesson'},ctx).entries).toEqual([]);
 });
+
+it('publishes a decision once, so an independent reader cannot see a pending body action', () => {
+  const root=dir(), writer=new OperationExperienceBook(root);
+  const input={id:'choice',category:'skill',selected:'hold',status:'ready',sessionId:'run-scope',
+    candidates:[{id:'hold',ready:true,probability:1}],elapsedMs:9};
+  const writes=vi.spyOn(writer as unknown as {replace(path:string,bytes:string):void},'replace');
+  const row=writer.decision(scope,'run',input,sample());
+  const published=writes.mock.calls.filter(([path])=>path.endsWith(row.id+'.json')).map(([,bytes])=>JSON.parse(bytes).kind);
+  writes.mockRestore();
+  expect(published).toEqual(['decision']);
+  const independent=new OperationExperienceBook(root);
+  expect(independent.get(scope,row.id)).toEqual(row);
+  expect(row).toMatchObject({kind:'decision',tool:'host-decision',operations:[],dispatch:'returned',
+    before:null,execution:null,goalVerified:false,attribution:{decisionId:input.id},decision:{selected:'hold'}});
+  expect(writer.decision(scope,'run',input,sample(7))).toEqual(row);
+  expect(()=>writer.decision(scope,'run',{...input,selected:null},sample())).toThrow('Decision ID conflict');
+  expect(()=>writer.terminal(scope,row.id,completed,sample())).toThrow();
+  expect(independent.get(scope,row.id)).toEqual(row);
+  const op=writer.begin(scope,'run','another','mc_do',{steps:[{skill:'look',at:[0,64,2]}]},sample());
+  expect(independent.get(scope,op.id)).toMatchObject({kind:'operation',dispatch:'pending',execution:null});
+});
+
+it('resolves the exact historical pending decision without rebinding an operation or discarding its sample', async () => {
+  const root=dir(), book=new OperationExperienceBook(root);
+  const prev=book.begin(scope,'run','decision:d','host-decision',{},sample(3),{controller:'system1',decisionId:'d'});
+  const next=book.decision(scope,'run',{id:'d',category:'skill',selected:null,status:'rejected',candidates:[]},sample(8));
+  expect(next).toMatchObject({id:prev.id,at:prev.at,kind:'decision',after:prev.before,dispatch:'returned'});
+  const occupied=book.begin(scope,'run','decision:t','host-decision',{},sample(),{controller:'system1',decisionId:'t'});
+  expect(()=>book.finish(scope,occupied.id,{text:'done',execution:completed},sample(6),8)).toThrow(/decision/i);
+  expect(book.get(scope,occupied.id)).toMatchObject({dispatch:'pending',execution:null});
+  const collision=book.begin(scope,'run','decision:u','mc_do',{steps:[{skill:'look',at:[0,64,2]}]},sample());
+  book.finish(scope,collision.id,{text:'done',execution:completed},sample(6),8);
+  expect(()=>book.decision(scope,'run',{id:'u',category:'skill',selected:null,status:'ready',candidates:[]},sample())).toThrow(/conflict/i);
+  await book.flushSnapshots();
+  expect(book.get(scope,occupied.id).kind).toBe('operation');
+  expect(book.get(scope,next.id)).toEqual(next);
+});

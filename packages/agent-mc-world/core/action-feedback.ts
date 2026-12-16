@@ -26,6 +26,8 @@ export type ActionReadiness = {
   /** Same non-stalled retreat predicate as the admission guard. */
   escaping?: true;
   goalBoardFull?: true;
+  /** Exact board state, independent of the availability of a co-op partner. */
+  pausedGoalsOnly?: true;
   /** Current co-operation prerequisite, independent of player names and text.
    * No attendance, permission, progress or departure is implied. */
   collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number };
@@ -382,8 +384,11 @@ export function actionStateText(
   // turns. Preserve its prerequisite before repeating generic cooldown advice.
   let groupShown = false;
   const group = ready?.collaboration;
-  if (group && q && !running && !q.waiting.length && !q.hold && !urgent && steps===undefined
-      && windowId===undefined && !ready?.commandBusy && now<group.expiresAt
+  const available = q && !running && !q.waiting.length && !q.hold && !urgent && steps===undefined
+    && ready?.windowId==null && !ready?.commandBusy && !ready?.escaping && !menu?.observationPaused;
+  if (available && ready?.pausedGoalsOnly) {
+    groupShown = hint('目标均暂停。遵守约定，未约定等候时可做不冲突的短事。') || hint('目标均暂停，保留约定。');
+  } else if (group && available && now<group.expiresAt
       && Number.isSafeInteger(group.slot) && group.slot>0 && group.slot<100) {
     const other = group.other;
     const wait = group.phase==='waiting' ? '邀约待答' : '协作条件待核';
@@ -394,7 +399,7 @@ export function actionStateText(
       hint(head+'，未约定等时'+task) || hint(head+'，'+task) || hint(head);
   }
   if (gates.includes(prefix + '_memory:write(busy)')) {
-    hint(groupShown ? '暂停写笔记，换轮不恢复。' : '暂停写笔记，换轮不恢复。可读，先推进当前目标。');
+    hint(groupShown || ready?.pausedGoalsOnly ? '暂停写笔记，换轮不恢复。' : '暂停写笔记，换轮不恢复。可读，先推进当前目标。');
   } else if (!urgent && !gates.some(g => g.startsWith(prefix + '_cast:')) && gates.some(g => g.startsWith(prefix + '_chat('))) {
     hint('暂停主动公聊，勿补发或换频道。');
   }

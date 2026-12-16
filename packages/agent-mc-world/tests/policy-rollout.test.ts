@@ -210,3 +210,31 @@ describe('scoped horizontal goal assessment',()=>{
     }
   });
 });
+
+it('drops only the historical host decision pre-write, independent of archive order', () => {
+  const prior=project(raw({tool:'host-decision',requestId:'decision:d',dispatch:'pending',
+    operations:[],parameters:[{}],execution:null,before:observation,after:null,
+    attribution:{decisionId:'d',sessionId:'session',controller:'system1',policy}}));
+  const last={...prior,kind:'decision',dispatch:'returned',revision:'2'.repeat(64),previousRevision:prior.revision,
+    decision:{selected:'wait',category:'skill',status:'ready',candidates:[]}} as unknown as GameplayRecord;
+  const saved=decodeGameplay(encodeGameplay(prior));
+  const standalone=summarizePolicyUsage([prior],window);
+  expect(summarizePolicyUsage([saved],window).operationCount).toBe(0);
+  expect(standalone).toMatchObject({operationCount:0,selectionEvents:0});
+  expect(standalone.decisionChains.byPolicy).toEqual([]);
+  for(const rows of [[prior,last],[last,prior],[prior,last,prior]]){
+    const stats=summarizePolicyUsage(rows,window);
+    expect(stats).toMatchObject({operationCount:0,selectionEvents:1});
+    expect(stats.decisionChains.byPolicy).toMatchObject([{decisions:1,selected:1,submitted:0,executed:0,goalSuccess:null}]);
+    const monitor=new PolicyUsageWindow(scope);
+    for(const row of rows)monitor.observe(row);
+    expect(monitor.status(now)).toMatchObject({operationCount:0,selectionEvents:1});
+  }
+  for(const diff of [{tool:'mc_do'},{requestId:'decision:other'},{executionId:'real'},{operations:['goto']},
+      {dispatch:'returned' as const},{terminal:true},{intents:[{skill:'look'}]}]){
+    expect(summarizePolicyUsage([{...prior,...diff}],window).operationCount).toBe(1);
+    const monitor=new PolicyUsageWindow(scope);
+    monitor.observe({...prior,...diff});
+    expect(monitor.status(now).operationCount).toBe(1);
+  }
+});

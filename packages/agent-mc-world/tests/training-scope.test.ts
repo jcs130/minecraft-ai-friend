@@ -77,7 +77,11 @@ describe('a verified execution is independent from initial tool acceptance', () 
     expect(terminal({...submission,tool:'mc_duel'},event,b)).toMatchObject({
       decision:{bucket:'pack'},failure:{bucket:'mixed',layer:'common',dependency:'pack'},
     });
-    for (const code of ['execution-context-changed','inventory-click-sync','NETWORK_ERROR']) {
+    for (const code of ['inventory-selector-unmatched','book-not-writable','craft-grid-shortage']) {
+      expect(terminal(submission,{...event,code},b)).toMatchObject({failure:{bucket:'common',reason:'execution-code'}});
+      expect(terminal({...submission,tool:'mc_duel'},{...event,code},b)).toMatchObject({failure:{bucket:'mixed'}});
+    }
+    for (const code of ['execution-context-changed','inventory-click-sync','inventory-read-unconfirmed','NETWORK_ERROR']) {
       expect(terminal(submission,{...event,code},b)).toMatchObject({failure:{bucket:'runtime'}});
     }
     for (const terminalStatus of ['done','partial','cancelled'] as const) {
@@ -115,4 +119,17 @@ describe('a verified execution is independent from initial tool acceptance', () 
     expect(terminal({...submission,tool:'retired'},event,b)).toMatchObject({failure:{bucket:'unknown'}});
     expect(terminal({...submission,args:undefined},event,b)).toMatchObject({failure:{bucket:'unknown'}});
   });
+});
+
+it('checks command slots after the same single JSON decode as the action parser', () => {
+  const body=[{skill:'chat',text:'/duel join'}];
+  const args={steps:JSON.stringify(body)};
+  expect(failed('mc_do',args)).toEqual(failed('mc_do',{steps:body}));
+  expect(failed('mc_do',args).bucket).toBe('mixed');
+  expect(classify({tool:'mc_do',args:{steps:JSON.stringify([{skill:'goto',at:[1,2]}])},outcomeKind:'ok'}).bucket).toBe('common');
+  for (const steps of ['[',JSON.stringify(args.steps),'{}',null, {skill:'chat',text:'/duel join'}]) {
+    expect(failed('mc_do',{steps}).bucket).toBe('unknown');
+  }
+  expect(failed('mc_do',{explore:{direction:'east'}}).bucket).toBe('common');
+  expect(args.steps).toBe(JSON.stringify(body));
 });

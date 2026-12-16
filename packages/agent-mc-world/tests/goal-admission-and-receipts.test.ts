@@ -196,3 +196,17 @@ it('calls current measurement progress automatic, not a manual milestone or veri
   const line=renderGoalPlanTransition({kind:'advance',from:0,to:1,total:2,evidence:['有木料'],next:'交付'});
   expect(line).toMatch(/1\/2.*有木料.*交付.*verify.*自动.*勿补 milestone.*另核/u);
 });
+
+it('reads paused-only status from the actual board without changing it or overriding a hold',()=>{
+  const w=setup().world as any;
+  const sample=(goals:unknown[])=>w.sceneGoals(null,Date.now(),goals).pausedGoalsOnly;
+  expect(sample([])).toBeFalsy();
+  w.setGoal({add:{text:'看一看河岸',plan}});
+  w.setGoal({add:{text:'翻修外墙',plan}});
+  const paused=w.goalTable().list.map((g:any)=>({...g,status:'paused'}));
+  const orig=structuredClone(paused);
+  expect(sample(paused)).toBe(true);
+  expect(paused).toEqual(orig);
+  for (const changed of [{status:'active'},{status:undefined},{status:'blocked'},{recheckHold:true}])
+    expect(sample([paused[0],{...paused[1],...changed}])).toBeFalsy();
+});

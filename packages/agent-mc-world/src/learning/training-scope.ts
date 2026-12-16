@@ -88,7 +88,7 @@ export function classifyMinecraftTrace(
   d: MinecraftTraceDecision, binding?: ScopeBoundTracePack,
 ): MinecraftTraceAttribution {
   const tool = normalize(d.tool);
-  const args = asDict(d.args);
+  let args = asDict(d.args);
   if (binding && (!binding.scope?.trim() || binding.scope !== d.scope)) return classify('unknown','unknown','invalid-evidence');
   const pack = binding?.rules;
   const common = sharedTools.has(tool);
@@ -100,7 +100,18 @@ export function classifyMinecraftTrace(
   const failed = d.failed ?? kind.startsWith('fail_');
   const packGate = d.gate === 'pack-rule' || (failed && /^goal\.pack\.[a-z_]+$/u.test(code));
   const packRule = !!pack && (packGate || !!(failed && code && pack.failureCodes?.includes(code)));
-  const cmd = args ? commandDependency(tool, args, pack) : 'unknown';
+  // The action parser permits exactly one serialization layer. A command
+  // inside that layer has the same scope as one in ordinary structured steps.
+  let malformedSteps = false;
+  if (args && tool==='mc_do' && Object.hasOwn(args,'steps') && !Array.isArray(args.steps)) {
+    let steps: unknown;
+    if (typeof args.steps==='string' && args.steps.length<=65536) {
+      try { steps=JSON.parse(args.steps); } catch { /* invalid data has no confirmed command scope */ }
+    }
+    if (Array.isArray(steps)) args={...args,steps};
+    else malformedSteps = true;
+  }
+  const cmd = args && !malformedSteps ? commandDependency(tool,args,pack) : 'unknown';
   const lookup = args && (tool === 'mc_tool_help' || tool === 'mc_help') ? args.tool ?? args.name : undefined;
   const referenced = !!(common && pack && args && (pack.hasRuleReference?.(tool,args) ||
     (typeof lookup === 'string' && pack.tools.includes(normalize(lookup)))));
@@ -150,12 +161,13 @@ export type MinecraftTerminalReview =
   | { status: 'blocked' | 'failed'; decision: MinecraftTraceAttribution; failure: MinecraftTraceAttribution };
 
 const executionCodes = new Set([
+  'inventory-selector-unmatched', 'craft-grid-shortage', 'book-not-writable',
   'noSupport', 'noStand', 'sealed', 'pathfinder-no-path', 'pathfinder-planning-stalled',
   'target-not-ready', 'target-not-visible', 'route-obstructed', 'route-timeout', 'control-no-progress',
   'food-consumption-unconfirmed', 'container-transfer-unconfirmed', 'interaction-hand-unavailable',
   'attack-target-unconfirmed', 'shore-boat-prep-required', 'water-open-sea-no-boat', 'fishing-no-bite',
 ]);
-const runtimeCodes = new Set(['inventory-click-sync', 'navigation-location-changed', 'execution-context-changed']);
+const runtimeCodes = new Set(['inventory-read-unconfirmed','inventory-click-sync', 'navigation-location-changed', 'execution-context-changed']);
 const nonempty = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
 
 /** Classify the outcome of one accepted action separately from its admission.

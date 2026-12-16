@@ -306,6 +306,7 @@ export async function skillCraft(
     if (short.length > 0) {
       throw new SkillBlocked(
         `合成 ${label}: 第一次摆格缺材料（${short.map(([id, need]) => `${nameOf(id)}需 ${need}、有 ${have.get(id) ?? 0}`).join('，')}），未动合成格。`,
+        [], 'local', 'craft-grid-shortage',
       );
     }
   }
