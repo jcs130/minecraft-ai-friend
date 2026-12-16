@@ -84,6 +84,16 @@ def verify(base,folder):
                 if tile>=0:assert int(item["components"]["minecraft:map_id"])==receipt["maps"][tile]
                 seen[n]=1
     assert len(seen)==19 and len(set(receipt["maps"]))==16
+    if (folder/"viewer.installed").is_file():
+        other=json.loads((folder/"viewer.installed").read_bytes())
+        assert other["world"]==receipt["identity"].split()[0]
+        maps=other["maps"]+receipt["maps"]
+        assert len(other["maps"])==4 and len(set(maps))==20
+        for number in maps:
+            p=base.parents[2]/"data/minecraft/maps"/f"{number}.dat"
+            colors=nbtlib.load(p)["data"]["colors"]
+            assert colors.tobytes()==bytes(16384),(number,"stored pixels")
+        print("PASS 20 distinct map bases are blank on disk, including the four portable sheets")
     for row in info["signs"]:assert blocks[pos(row)]["is_waxed"]
     for row in info["banners"]:
         patterns=[(s["pattern"].removeprefix("minecraft:"),s["color"]) for s in blocks[pos(row)]["patterns"]]

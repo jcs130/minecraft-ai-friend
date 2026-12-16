@@ -14,3 +14,5 @@ districts.installed
 *.sqlite-*
 *.qhr
 *.paths
+inbox/
+public-preview/

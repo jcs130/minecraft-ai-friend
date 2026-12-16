@@ -93,7 +93,8 @@ final class Heritage implements Listener {
         for(Frame f:hall.frames) {
             var face=switch(f.face) { case 5->BlockFace.EAST;case 2->BlockFace.NORTH;default->throw new IOException("frame direction"); };
             int map=f.item==null || f.item.map<0?-1:f.item.map-54;
-            mounts.add(new Mount(f.x,f.y,f.z,face,f.light,f.turn,f.item,map));
+            // Match illumination across all four quadrants. The archival frame record remains unchanged.
+            mounts.add(new Mount(f.x,f.y,f.z,face,map>=0 || f.light,f.turn,f.item,map));
         }
         for(int panel=0;panel<3;panel++) for(int i=0;i<4;i++) {
             // Face north. A visitor looking south sees the higher X tile on their left.
@@ -131,6 +132,10 @@ final class Heritage implements Listener {
     }
     private byte[] pixels(Player p,int index) {
         if(!Bukkit.isPrimaryThread() || index<0 || index>=4 || !g.playing(p) || !g.near(p,PORCH,32)) return null;
+        if(g.studio!=null) {
+            var plate=g.studio.wall(p);
+            if(plate!=null) return plate.tiles()[index];
+        }
         return owner(p)?heirloom[index]:null;
     }
     private void preflight(Blossom plan,boolean fresh) throws IOException {
@@ -291,20 +296,31 @@ final class Heritage implements Listener {
             "maps",offered.stream().map(MapView::getId).toList(),"palette",palette)).getBytes(StandardCharsets.UTF_8);
         if(msg.length<=8192) p.sendPluginMessage(g,CHANNEL,msg);
     }
+    boolean registered(MapView v) { return maps.contains(v); }
     void resend(Player p,int panel) {
         if(!g.playing(p) || panel<0 || panel>3) return;
         for(int i=0;i<4;i++) p.sendMap(maps.get(panel*4+i));
     }
     void hang(int index,byte[][] newWork) {
-        if(index<0 || index>=3 || newWork.length!=4) throw new IllegalArgumentException();
-        for(int i=0;i<4;i++) brushes.get((index+1)*4+i).change(newWork[i]);
+        if(index<0 || index>=3 || newWork!=null && newWork.length!=4) throw new IllegalArgumentException();
+        for(int i=0;i<4;i++) {
+            int tile=(index+1)*4+i;
+            brushes.get(tile).change(newWork!=null?newWork[i]:prints.get(tile));
+        }
         for(Player p:g.world.getPlayers()) if(g.playing(p) && g.near(p,WALK,40)) resend(p,index+1);
     }
     void album(Player p) {
         var page=g.desk.new Panel(p);
-        boolean archive=owner(p);
+        var selected=g.studio==null?null:g.studio.wall(p);
+        boolean archive=selected==null && owner(p);
         String label=archive?"雨夜里的公会":"我的相册";
-        if(archive) {
+        if(selected!=null) {
+            var work=selected.work();
+            page.badge(Material.FILLED_MAP,work.title(),"厅内西墙    ·    只给自己看");
+            page.line("每个人看到的都是自己的照片。可以随时换一张，或把相片收好。");
+            page.key("这张照片",q->g.studio.read(q,work.id(),0)).key("举起相片",q->g.studio.hold(q,work.id()));
+            page.key(owner(p)?"切回旧馆藏":"收起照片",q->g.studio.choose(q,0));
+        } else if(archive) {
             page.badge(Material.FILLED_MAP,LABEL,"旧城相册    ·    仅自己可见");
             page.line("雨落在池塘里，睡莲边的灯还亮着。隔着竹叶，能看见那座粉色屋顶和一对樱花木门。");
         } else {
@@ -314,8 +330,9 @@ final class Heritage implements Listener {
         page.line("厅内西墙  −46  75  −15    ·    从门口左转",TEAL);
         if(g.near(p,PORCH,10)) {
             resend(p,0);
-            caption(p,label,maps.subList(0,4));
+            caption(p,selected==null?label:selected.work().title(),maps.subList(0,4));
         }
+        if(g.studio!=null) page.key("留影手账",g.studio::home).key("全部照片",q->g.studio.shelf(q,0,true));
         page.key("看旧物",this::cabinet).key("去艺术长廊",q->wing(q,0)).back().open(label);
     }
     void cabinet(Player p) {
@@ -356,6 +373,15 @@ final class Heritage implements Listener {
         if(g.near(p,WALK,18)) resend(p,n+1);
         var view=g.desk.new Panel(p);
         view.badge(Material.PAINTING,"樱花庭院    /    第 "+(n+1)+" 展位","公会正门外    ·    沿池岸向南    −45  75  8");
+        if(g.studio!=null) {
+            var w=g.studio.exhibit(n);
+            if(w!=null) {
+                view.line("《"+w.title()+"》    ·    "+w.by(),ROSE);
+                if(g.near(p,WALK,18)) caption(p,w.title(),maps.subList(4+n*4,8+n*4));
+                view.key("查看展品",q->g.studio.read(q,w.id(),0));
+            } else view.line("这里等候新的展品。只有主动同意展出的作品才会挂上来。",TEAL);
+            view.key("翻阅展册",q->g.studio.publications(q,0)).key("留影手账",g.studio::home);
+        }
         view.key("我的相册",this::album).back().open("艺术长廊");
         g.bearing(p,"艺术长廊",WALK);
     }

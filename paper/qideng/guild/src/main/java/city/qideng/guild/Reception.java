@@ -81,6 +81,10 @@ final class Reception implements GuildDoor, Listener {
         recent.put(p.getUniqueId(),now+1200);
         g.desk.action(p,()->{
             var u=g.db.page(p.getUniqueId());
+            if(staffer && g.studio!=null && words.matches(".*(拍照|拍张照|合影|自拍|写书|写日记|手账|留影).*")) {
+                g.studio.home(p);
+                return;
+            }
             if(staffer && g.gallery!=null && words.matches(".*(樱花|相册|照片|艺术长廊|画廊).*")) {
                 if(words.matches(".*(长廊|画廊).*")) g.gallery.wing(p,0);
                 else g.gallery.album(p);

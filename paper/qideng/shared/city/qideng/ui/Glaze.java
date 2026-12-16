@@ -70,7 +70,7 @@ public final class Glaze {
         return pos==raw.length();
     }
     public static int theme(String title) {
-        if(title.matches(".*(雨夜|照|影|相机|底片|长廊|展位|留念|画廊|旧物|樱花|馆藏).*")) return 0;
+        if(title.matches(".*(雨夜|照|影|相册|相机|底片|长廊|展位|留念|画廊|旧物|樱花|馆藏).*")) return 0;
         if(title.matches(".*(共建|首领|首战|讨伐|远征|战报|试炼|世界|营地|哨|岗|齐心).*")) return 3;
         if(title.matches(".*(买|卖|市|交易|补货|订单|商|出价|交货|物资|库|收购|店|箱|柜|铺).*")) return 4;
         if(title.matches(".*(信|简|手记|日记|故事|书|笔记|私聊|写|聊天|消息|手艺|见闻|晨报).*")) return 1;

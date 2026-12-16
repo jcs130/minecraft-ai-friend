@@ -106,6 +106,13 @@ async function main () {
   out('ONE')
   const b = await connect('QdOther')
   out('READY')
+  if (process.argv[5] === 'studio') {
+    await require('./studio.cjs')({ a, b, out, wait, hash, lines, delay, assert })
+    await a.stop()
+    await b.stop()
+    out('PASS')
+    process.exit(0)
+  }
   assert.equal((await lines.next()).value, 'WALL')
   await delay(2600)
   const [mine, cover] = await Promise.all([wall(a), wall(b)])

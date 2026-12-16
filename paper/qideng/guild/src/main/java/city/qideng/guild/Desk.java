@@ -5,6 +5,8 @@ import static city.qideng.guild.Expeditions.*;
 import static net.kyori.adventure.text.Component.text;
 import static net.kyori.adventure.text.format.NamedTextColor.*;
 import io.papermc.paper.dialog.Dialog;
+import io.papermc.paper.registry.data.dialog.input.*;
+import java.util.function.BiConsumer;
 import io.papermc.paper.registry.data.dialog.ActionButton;
 import io.papermc.paper.registry.data.dialog.DialogBase;
 import io.papermc.paper.registry.data.dialog.action.DialogAction;
@@ -46,16 +48,29 @@ final class Desk {
         final UUID id,nonce=UUID.randomUUID();
         final List<ActionButton> buttons=new ArrayList<>();
         final List<Component> lines=new ArrayList<>();
+        final List<DialogInput> inputs=new ArrayList<>();
+        final List<String> fields=new ArrayList<>();
         ItemStack icon;
         Component banner,badge;
         String heading,detail;
         Panel(Player p) { viewer=p; id=p.getUniqueId(); windows.put(id,nonce); }
         Panel key(String label,Consumer<Player> click) { return key(label,null,IVORY,click); }
         Panel key(String label,String hint,TextColor ink,Consumer<Player> click) {
+            return submit(label,hint,ink,(p,values)->click.accept(p));
+        }
+        Panel field(String key,String hint,String initial,int limit,boolean paragraph) {
+            fields.add(key);
+            inputs.add(DialogInput.text(key,284,text(hint,TEAL),true,initial,limit,paragraph?
+                TextDialogInput.MultilineOptions.create(12,62):null));
+            return this;
+        }
+        Panel submit(String label,String hint,TextColor ink,BiConsumer<Player,Map<String,String>> click) {
             var act=DialogAction.customClick((response,audience)->{
                 if(!(audience instanceof Player p) || viewer!=p || !id.equals(p.getUniqueId()) || !g.isEnabled()) return;
+                var values=new HashMap<String,String>();
+                for(String key:fields) values.put(key,response.getText(key));
                 Bukkit.getScheduler().runTask(g,()->{
-                    if(windows.remove(id,nonce)) action(p,()->click.accept(p));
+                    if(windows.remove(id,nonce)) action(p,()->click.accept(p,values));
                 });
             },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(100)).build());
             buttons.add(ActionButton.create(text(label,ink),hint==null?null:text(hint,IVORY),144,act));
@@ -119,7 +134,7 @@ final class Desk {
                     body=DialogBody.plainMessage(sheet,320);
                 }
             }
-            var base=DialogBase.builder(text(title,GOLDEN)).pause(false).canCloseWithEscape(true).body(List.of(body)).build();
+            var base=DialogBase.builder(text(title,GOLDEN)).pause(false).canCloseWithEscape(true).body(List.of(body)).inputs(inputs).build();
             viewer.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(buttons,null,columns))));
         }
     }

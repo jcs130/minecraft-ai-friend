@@ -17,14 +17,14 @@ def via(lab):
     folder.mkdir()
     (folder/"config.yml").write_text("check-for-updates: false\nblock-versions: ['<26.1', '26.2', '>26.3']\n","ascii")
 
-def run(lab,version):
+def run(lab,version,scene="wall"):
     a=lab._access_accounts
     assert a.port==lab.port and lab.home.name.startswith("qd-")
     a.passwords["QdCity"]=a.generate()
     a.passwords["QdOther"]=a.generate()
     result=queue.Queue()
     root=Path(os.environ["QIDENG_TEST_MF"]).resolve(strict=True)
-    p=subprocess.Popen(["node",str(Path(__file__).with_name("mine.cjs")),str(root),version,str(a.port)],
+    p=subprocess.Popen(["node",str(Path(__file__).with_name("mine.cjs")),str(root),version,str(a.port),scene],
                        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.PIPE,
                        encoding="utf-8",errors="replace",creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     def pump():
@@ -35,7 +35,7 @@ def run(lab,version):
         p.stdin.write(line+"\n")
         p.stdin.flush()
     def until(word):
-        at=time.monotonic()+55
+        at=time.monotonic()+85
         while time.monotonic()<at:
             line=result.get(timeout=max(0.1,at-time.monotonic()))
             if line is None:raise AssertionError("client exited before "+word)
@@ -53,6 +53,11 @@ def run(lab,version):
         yard.send(lab,"commonscheck","COMMONS ready=true verified=2 basic=2 unsafe=0")
         yard.send(lab,"weather clear","weather")
         yard.send(lab,"time set 1000","1000 tick")
+        if scene=="studio":
+            from studio import test
+            test(lab,send,until)
+            assert p.wait(timeout=10)==0
+            return
         yard.send(lab,"tp QdCity -42.5 75 -15 90 8","Teleported")
         yard.send(lab,"tp QdOther -43.5 75 -13.5 90 8","Teleported")
         send("WALL")
@@ -72,6 +77,8 @@ def run(lab,version):
         p.stdout.close()
 
 def main():
+    studio="--studio" in sys.argv
+    if studio:sys.argv.remove("--studio")
     legacy="--via" in sys.argv
     if legacy:sys.argv.remove("--via")
     args=yard.base.options()
@@ -79,6 +86,30 @@ def main():
     if legacy:via(lab)
     print("MINE LAB",lab.home.name,flush=True)
     try:
+        if studio:
+            from studio import verify,place
+            place(lab)
+            with lab.run():
+                loaded(lab)
+                run(lab,"26.1" if legacy else "26.3","studio")
+            verify(lab)
+            from market import depart
+            for entry in ("viewer.installed","heritage.installed"):
+                assert (lab.home/"plugins/QidengGuild"/entry).is_file()
+            before=[p.read_bytes() for p in sorted((lab.home/"plugins/QidengGuild").glob("*.installed"))]
+            with lab.run():
+                loaded(lab)
+                for player,title in (("QdCity","池水无声"),("QdOther","自己的照片")):
+                    p,v=t.enter(lab,name=player,again=True)
+                    p.say("我的相册")
+                    page=v.page("我的相册")
+                    assert title in str(page)
+                    if player=="QdOther":assert "池水无声" not in str(page)
+                    depart(lab,p,0)
+            assert [p.read_bytes() for p in sorted((lab.home/"plugins/QidengGuild").glob("*.installed"))]==before
+            verify(lab)
+            t.clean(lab)
+            return
         with lab.run():
             loaded(lab)
         stamp=json.loads((lab.home/"plugins/QidengGuild/heritage.installed").read_bytes())["identity"]
