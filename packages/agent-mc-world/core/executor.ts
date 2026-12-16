@@ -2598,6 +2598,17 @@ export class Executor {
     return t ? { id: t.id, label: labelOf(t), elapsedMs: Date.now() - t.startedAt } : null;
   }
 
+  /** Read synchronously after cancelForDimensionChange, before the next step starts. */
+  get verifyingArrival(): { id: number; step: number } | undefined {
+    const t = this.task;
+    if (!t || t.flag.aborted || t.flag.epoch !== this.executionEpoch) return;
+    const skill = t.steps[t.stepIndex]?.skill;
+    const transfer = t.dimensionTransition;
+    if (skill === 'transit' || (skill === 'server_travel' && transfer?.observed && transfer.stepIndex === t.stepIndex)) {
+      return { id: t.id, step: t.stepIndex + 1 };
+    }
+  }
+
   /** A running placement still holds its own blueprint snapshot and may write progress. */
   isBuildingBlueprint(key: string): boolean {
     const step = this.task?.steps[this.task.stepIndex];

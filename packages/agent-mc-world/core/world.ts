@@ -1952,6 +1952,7 @@ export class MinecraftWorld implements World {
   /** 任务号:排进队列的每一件事领一个,回报时认它 */
   protected taskSeq = 0;
   private priorMapTaskCutoff = 0;
+  private retainedArrival?: { id: number; step: number };
   protected readonly executionEpoch = randomUUID();
   private readonly taskRecovery = new TaskRecoveryBook();
   protected readonly shoreTracker = new ConfirmedShoreTracker();
@@ -11641,6 +11642,7 @@ export class MinecraftWorld implements World {
     this.taskRecovery?.clear();
     this.lastRunningQueuePoll = null;
     this.priorMapTaskCutoff = this.taskSeq;
+    this.retainedArrival = undefined;
     this.taskReportVersions?.clear();
     this.executor?.clearWorldHistory?.();
   }
@@ -11709,8 +11711,10 @@ export class MinecraftWorld implements World {
       this.spatialWorldKey = toWorld;
       this.lastDimension = dim || null;
       this.syncRealm();
+      this.retainedArrival = undefined;
       const cancelled = this.executor?.cancelForDimensionChange(from, dim, worldChanged ? { from: fromWorld, to: toWorld } : undefined) ?? null;
       this.clearTaskProjection(); // Cancelled work belongs to the previous map.
+      this.retainedArrival = this.executor?.verifyingArrival;
       this.combat?.onConnectionLost();
       this.reflexes?.stop();
       if (!this.restrictedWorld(bot)) this.reflexes?.start();
@@ -14531,8 +14535,25 @@ export class MinecraftWorld implements World {
     }
     // Settle original task handles above. Never project a delayed old-world
     // cancellation into this world's queue, goal counters or companion claims.
-    if (r.taskId !== undefined && r.taskId <= this.priorMapTaskCutoff && r.kind !== 'reflex'
-      && r.lastSkill !== 'server_travel' && r.lastSkill !== 'transit') {
+    // The final skill may be a follow-up, or absent when landing verification fails.
+    // Only the executor can attest that this task survived this specific map change.
+    const arrival = r.taskId !== undefined && r.taskId === this.retainedArrival?.id
+      && r.kind !== 'reflex' ? this.retainedArrival : undefined;
+    if (arrival && r.kind !== 'suspended' && r.kind !== 'resumed') {
+      this.retainedArrival = undefined;
+      if (arrival.step > 1) {
+        // Keep earlier steps in the original method log only. In particular,
+        // never attach an old-map edit to a new-map milestone or recovery probe.
+        const steps = (r.steps ?? []).filter(s => s.step >= arrival.step);
+        const last = steps.find(s => s.outcome === 'fail' || s.outcome === 'partial') ?? steps.at(-1);
+        const step = last?.skill ? `，第 ${last.step} 步 ${last.skill}` : '';
+        const status = {done:'已完成', partial:'部分完成', blocked:'受阻', cancelled:'已取消', superseded:'已替换',
+          reflex:'反射'}[r.kind];
+        r = { taskId:r.taskId, kind:r.kind, lastSkill:r.lastSkill, steps,
+          text:`任务#${r.taskId} 跨世界后${status}${step}。` };
+      }
+    }
+    if (r.taskId !== undefined && r.taskId <= this.priorMapTaskCutoff && r.kind !== 'reflex' && !arrival) {
       const phase = r.kind === 'done' ? 'completed' : r.kind === 'resumed' ? 'running' : r.kind;
       this.emit('minecraft.task', '[旧世界回执] ' + r.text, false, {
         trigger: 'piggyback', deliver: false,
