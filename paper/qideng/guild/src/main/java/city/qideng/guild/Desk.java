@@ -13,6 +13,7 @@ import io.papermc.paper.registry.data.dialog.type.DialogType;
 import java.time.Duration;
 import java.util.*;
 import java.util.function.Consumer;
+import city.qideng.ui.Glaze;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickCallback;
 import net.kyori.adventure.text.format.TextColor;
@@ -24,8 +25,8 @@ import org.bukkit.inventory.ItemStack;
 final class Desk {
     final Guild g;
     final Map<UUID,UUID> windows=new HashMap<>();
-    static final TextColor IVORY=TextColor.color(0xf9eac9), GOLDEN=TextColor.color(0xf1c56f), TEAL=TextColor.color(0x83e1ce),
-        MUTED=TextColor.color(0xafbece), ROSE=TextColor.color(0xffaaa2);
+    static final TextColor IVORY=TextColor.color(0xfff4de), GOLDEN=TextColor.color(0xffdc91), TEAL=TextColor.color(0x9ef1de),
+        MUTED=TextColor.color(0xbcd3df), ROSE=TextColor.color(0xffc5b1);
     Desk(Guild g) { this.g=g; }
     void close(UUID id) { windows.remove(id); }
     void action(Player p,Runnable task) {
@@ -46,6 +47,8 @@ final class Desk {
         final List<ActionButton> buttons=new ArrayList<>();
         final List<Component> lines=new ArrayList<>();
         ItemStack icon;
+        Component banner,badge;
+        String heading,detail;
         Panel(Player p) { viewer=p; id=p.getUniqueId(); windows.put(id,nonce); }
         Panel key(String label,Consumer<Player> click) { return key(label,null,IVORY,click); }
         Panel key(String label,String hint,TextColor ink,Consumer<Player> click) {
@@ -72,6 +75,7 @@ final class Desk {
                 .shadowColor(net.kyori.adventure.text.format.ShadowColor.none()))
                 .append(Component.text("\n ".repeat(10)));
             lines.add(strip);
+            banner=strip;
             return this;
         }
         Panel badge(Material mat,String title,String detail) {
@@ -80,8 +84,15 @@ final class Desk {
         Panel badge(ItemStack stack,String title,String detail) {
             var token=text(title,GOLDEN).appendNewline().append(text(detail,TEAL));
             icon=stack;
+            this.heading=title; this.detail=detail; badge=token;
             lines.add(token);
             return this;
+        }
+        void compact(String title) {
+            boolean fit=buttons.stream().allMatch(b->b.label() instanceof net.kyori.adventure.text.TextComponent t
+                && city.qideng.ui.Desk.width(t.content())<=89);
+            if(fit) buttons.replaceAll(b->ActionButton.create(b.label(),b.tooltip(),98,b.action()));
+            open(title,fit?3:2);
         }
         Panel back() { return key("返回公会",null,MUTED,Desk.this::home); }
         void open(String title) { open(title,2); }
@@ -90,6 +101,24 @@ final class Desk {
             var summary=Component.join(net.kyori.adventure.text.JoinConfiguration.separator(Component.text("\n\n")),lines);
             var textBody=DialogBody.plainMessage(summary,icon==null?302:248);
             DialogBody body=icon==null?textBody:DialogBody.item(icon,textBody,false,false,32,32);
+            if(g.society.guildArt(viewer)) {
+                var entries=new ArrayList<>(lines);
+                if(banner!=null) entries.remove(banner);
+                String cap=title.startsWith("冒险者公会")?"西街来访簿":title;
+                if(heading!=null && city.qideng.ui.Desk.width(heading)<=201) {
+                    int at=entries.indexOf(badge);
+                    if(at>=0) {
+                        cap=heading;
+                        if(detail.isBlank()) entries.remove(at);
+                        else entries.set(at,text(detail,TEAL));
+                    }
+                }
+                var card=Glaze.body(Glaze.theme(title),cap,entries);
+                if(card!=null) {
+                    Component sheet=banner==null?card:Component.empty().append(banner).appendNewline().append(card);
+                    body=DialogBody.plainMessage(sheet,320);
+                }
+            }
             var base=DialogBase.builder(text(title,GOLDEN)).pause(false).canCloseWithEscape(true).body(List.of(body)).build();
             viewer.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(buttons,null,columns))));
         }
@@ -120,10 +149,10 @@ final class Desk {
             else if(g.playing(p)) b.key("指向公会","先去西街，厅内可搭乘驿车。",GOLDEN,q->g.guide(q,"alia"));
             else b.line("公会在主世界，回城后再搭驿车。",MUTED);
         }
-        if(g.gallery!=null) b.key("萌萌的照片",g.gallery::oldPhoto).key("艺术长廊",q->g.gallery.wing(q,0));
+        if(g.gallery!=null) b.key("我的相册",g.gallery::album).key("艺术长廊",q->g.gallery.wing(q,0));
         g.lanterns.home(b,u);
         b.key("行旅手册",q->q.performCommand("qidengcommons:menu"));
-        b.open("冒险者公会  ·  千灯纪");
+        b.compact("冒险者公会  ·  千灯纪");
     }
     void diary(Player p) {
         var b=new Panel(p);

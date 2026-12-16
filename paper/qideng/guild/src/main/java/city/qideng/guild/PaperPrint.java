@@ -9,9 +9,15 @@ import org.bukkit.map.*;
 @SuppressWarnings("deprecation")
 final class PaperPrint extends MapRenderer {
     static final int SIDE=128;
-    private final Set<MapCanvas> painted=Collections.newSetFromMap(new WeakHashMap<>());
+    private final Map<MapCanvas,byte[]> painted=new WeakHashMap<>();
+    private final java.util.function.Function<Player,byte[]> privateView;
     private byte[] pixels;
-    PaperPrint(byte[] pixels) { super(false); change(pixels); }
+    PaperPrint(byte[] pixels) { this(pixels,null); }
+    PaperPrint(byte[] cover,java.util.function.Function<Player,byte[]> view) {
+        super(view!=null);
+        this.privateView=view;
+        change(cover);
+    }
     void change(byte[] data) {
         if(data.length!=16384) throw new IllegalArgumentException("bad map length");
         this.pixels=data;
@@ -25,8 +31,10 @@ final class PaperPrint extends MapRenderer {
         map.addRenderer(this);
     }
     @Override public void render(MapView view,MapCanvas canvas,Player p) {
-        if(!painted.add(canvas)) return;
-        for(int y=0,k=0;y<128;y++) for(int x=0;x<128;x++) canvas.setPixel(x,y,pixels[k++]);
+        byte[] paint=privateView==null?null:privateView.apply(p);
+        if(paint==null || paint.length!=16384) paint=pixels;
+        if(painted.put(canvas,paint)==paint) return;
+        for(int y=0,k=0;y<128;y++) for(int x=0;x<128;x++) canvas.setPixel(x,y,paint[k++]);
     }
     // Read the actual Paper palette once, on the server thread. The quantizer itself is pure.
     static int[] colors() {

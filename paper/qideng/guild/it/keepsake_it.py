@@ -11,7 +11,7 @@ def equip(lab):
         src=Path(os.environ[env]).resolve(strict=True)
         with (folder/name).open("xb") as output:output.write(src.read_bytes())
         return hashlib.sha256((folder/name).read_bytes()).hexdigest()
-    a=copy("QIDENG_TEST_PLATES","hall.qmh")
+    a=copy("QIDENG_TEST_ROOM","room.qhr")
     b=copy("QIDENG_TEST_GARDEN","garden.qgd")
     (folder/"heritage.once").write_text("lab "+a+" "+b,"ascii")
 
@@ -31,6 +31,15 @@ def inspect_hall(lab):
     print("PASS private hall, 19 bodies, 16 fresh tiles and pond",flush=True)
     return record
 
+def bind(lab,stamp):
+    assert lab.home.name.startswith("qd-") and lab.proc.poll() is not None
+    who=uuid.UUID(bytes=hashlib.md5(b"OfflinePlayer:QdCity").digest(),version=3)
+    folder=lab.home/"plugins/QidengGuild"
+    shutil.copyfile(os.environ["QIDENG_TEST_PLATES"],folder/"hall.qmh")
+    with (folder/"custodian.seal").open("x",encoding="ascii") as f:
+        f.write(stamp.split(" ")[0]+" "+str(who))
+
+
 def main():
     args=yard.base.options()
     lab,udp=fixture(args)
@@ -42,8 +51,11 @@ def main():
                 if phase==0:artificial(lab)
                 travel(lab,p.name,(-44,75,-14))
                 time.sleep(2.2)
-                page=ask(v,"阿莉娅","萌萌的照片在哪","雨夜里的公会")
-                assert "睡莲" in str(page) and "萌萌" in str(page)
+                page=ask(v,"阿莉娅","我的相册在哪","雨夜里的公会" if phase else "我的相册")
+                if phase:assert "睡莲" in str(page) and "萌萌" in str(page)
+                else:
+                    assert "萌萌" not in str(page) and "睡莲" not in str(page)
+                    assert not (lab.home/"plugins/QidengGuild/hall.qmh").exists()
                 from correspondence import press
                 press(v,page,"看旧物")
                 view=v.page("西墙旧物")
@@ -70,11 +82,7 @@ def main():
                 depart(lab,p,0)
             if phase==0:
                 # Offline grant to this throwaway identity on the second boot of the *same* fixture.
-                assert lab.home.name.startswith("qd-") and lab.proc.poll() is not None
-                who=uuid.UUID(bytes=hashlib.md5(b"OfflinePlayer:QdCity").digest(),version=3)
-                folder=lab.home/"plugins/QidengGuild"
-                with (folder/"custodian.seal").open("x",encoding="ascii") as f:
-                    f.write(before["identity"].split(" ")[0]+" "+str(who))
+                bind(lab,before["identity"])
         t.clean(lab)
         print("PASS identical frames, maps and receipts after restart",flush=True)
     finally:yard.base.assert_clean(lab)

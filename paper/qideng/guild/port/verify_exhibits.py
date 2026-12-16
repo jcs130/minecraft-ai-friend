@@ -34,14 +34,14 @@ def pos(e):
 def verify(base,folder):
     if not __debug__:raise RuntimeError("do not disable assertions")
     receipt=json.loads((folder/"heritage.installed").read_bytes())
-    _,_,hall,garden=receipt["identity"].split()
-    f=folder/"hall.qmh"
-    assert hashlib.sha256(f.read_bytes()).hexdigest()==hall
+    _,_,room,garden=receipt["identity"].split()
+    f=folder/"room.qhr"
+    assert hashlib.sha256(f.read_bytes()).hexdigest()==room
     assert hashlib.sha256((folder/"garden.qgd").read_bytes()).hexdigest()==garden
     assert not (folder/"heritage.once").exists()
-    with zipfile.ZipFile(f) as archive:
-        assert archive.testzip() is None
-        info=json.loads(archive.read("hall.json"))
+    info=json.loads(f.read_bytes())
+    assert info["format"]==2 and not any("stacks" in r for r in info["barrels"])
+    assert (folder/"hall.qmh").exists()==(folder/"custodian.seal").exists()
     w=Walk(World(base))
     at=w.kind
     assert sum(at(x,y,z)=="cherry_stairs" for x in range(-49,-30)

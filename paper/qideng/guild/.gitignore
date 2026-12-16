@@ -12,3 +12,5 @@ districts.installed
 *.once
 *.seal
 *.sqlite-*
+*.qhr
+*.paths

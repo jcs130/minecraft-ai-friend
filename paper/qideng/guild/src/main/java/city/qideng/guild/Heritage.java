@@ -26,6 +26,7 @@ import static city.qideng.guild.Desk.*;
 
 /** A conservation edition, not a bridge to the original server's inventories or accounts. */
 final class Heritage implements Listener {
+    static final String ROOM="84896dc86a4b8a214d48cb428e6b866d84f4ef87cf2179606eb4395ef0077cd1";
     static final String HALL="f489d6274f4503a71eebe2f030cb61e39a6c2c6589ca23083ac1c9f8c6c9358c";
     static final String CHANNEL="qideng:album";
     static final String LABEL="萌萌的樱花公会";
@@ -48,11 +49,12 @@ final class Heritage implements Listener {
     private final List<MapView> maps=new ArrayList<>();
     private final List<byte[]> prints=new ArrayList<>();
     final int[] palette;
-    private Hall hall;
+    private Hall hall,privateCopy;
+    private byte[][] heirloom;
     private UUID custodian;
     private byte[] cartography;
     static boolean requested(Path dir) {
-        return List.of("hall.qmh","garden.qgd","heritage.once","heritage.installed").stream().anyMatch(n->Files.exists(dir.resolve(n)));
+        return List.of("room.qhr","hall.qmh","custodian.seal","garden.qgd","heritage.once","heritage.installed").stream().anyMatch(n->Files.exists(dir.resolve(n)));
     }
     Heritage(Guild g) {
         this.g=g;
@@ -74,30 +76,20 @@ final class Heritage implements Listener {
         return raw;
     }
     private void parse() throws Exception {
-        Map<String,byte[]> parts=new HashMap<>();
-        try(var in=new ZipInputStream(new ByteArrayInputStream(asset("hall.qmh",HALL,2_000_000)))) {
-            for(ZipEntry e;(e=in.getNextEntry())!=null;) {
-                String key=e.getName();
-                byte[] raw=in.readNBytes(1_000_000);
-                check(raw.length<1_000_000 && parts.put(key,raw)==null,"unexpected plate");
-            }
+        hall=Ledger.JSON.fromJson(new String(asset("room.qhr",ROOM,8192),StandardCharsets.UTF_8),Hall.class);
+        check(hall.format==2 && hall.owner==null && hall.title==null && hall.frames.size()==7 && hall.signs.size()==4
+            && hall.banners.size()==4 && hall.barrels.size()==3 && hall.barrels.stream().allMatch(b->b.stacks==null),"bad room");
+        // A world without a custodian has no reason to have the private archive at all.
+        var owner=folder.resolve("custodian.seal");
+        check(Files.exists(owner)==Files.exists(folder.resolve("hall.qmh")),"unpaired private archive");
+        if(Files.exists(owner)) {
+            check(Files.isRegularFile(owner,LinkOption.NOFOLLOW_LINKS) && Files.size(owner)<100,"owner binding");
+            String[] fields=Files.readString(owner).strip().split(" ");
+            check(fields.length==2 && fields[0].equals(g.world.getUID().toString()),"owner binding");
+            custodian=UUID.fromString(fields[1]);
+            readCollection();
         }
-        check(parts.size()==6 && parts.get("cartography.bin").length==16384,"incomplete hall");
-        hall=Ledger.JSON.fromJson(new String(parts.get("hall.json"),StandardCharsets.UTF_8),Hall.class);
-        check(hall.format==1 && hall.owner.equals("萌萌") && hall.frames.size()==7 && hall.signs.size()==4 &&
-            hall.banners.size()==4 && hall.barrels.size()==3,"wrong hall");
-        cartography=parts.get("cartography.bin");
-        var source=new BufferedImage(1536,1536,BufferedImage.TYPE_INT_RGB);
-        var graphics=source.createGraphics();
-        try {
-            for(int i=0;i<4;i++) {
-                var tile=ImageIO.read(new ByteArrayInputStream(parts.get(i+".png")));
-                check(tile!=null && tile.getWidth()==768 && tile.getHeight()==768,"photograph damaged");
-                graphics.drawImage(tile,(i%2)*768,(i/2)*768,null);
-            }
-        } finally { graphics.dispose(); }
-        byte[][] old=PaperPrint.print(source,2,palette);
-        prints.addAll(Arrays.asList(old));
+        for(int i=0;i<4;i++) prints.add(PaperPrint.inlay(0,i));
         for(Frame f:hall.frames) {
             var face=switch(f.face) { case 5->BlockFace.EAST;case 2->BlockFace.NORTH;default->throw new IOException("frame direction"); };
             int map=f.item==null || f.item.map<0?-1:f.item.map-54;
@@ -108,13 +100,38 @@ final class Heritage implements Listener {
             mounts.add(new Mount(-47+3*panel-i%2,77-i/2,11,BlockFace.NORTH,true,0,null,prints.size()));
             prints.add(PaperPrint.inlay(panel,i));
         }
-        var owner=folder.resolve("custodian.seal");
-        if(Files.exists(owner)) {
-            check(Files.isRegularFile(owner,LinkOption.NOFOLLOW_LINKS) && Files.size(owner)<100,"owner binding");
-            String[] fields=Files.readString(owner).strip().split(" ");
-            check(fields.length==2 && fields[0].equals(g.world.getUID().toString()),"owner binding");
-            custodian=UUID.fromString(fields[1]);
+    }
+    private void readCollection() throws Exception {
+        Map<String,byte[]> parts=new HashMap<>();
+        try(var in=new ZipInputStream(new ByteArrayInputStream(asset("hall.qmh",HALL,2_000_000)))) {
+            for(ZipEntry e;(e=in.getNextEntry())!=null;) {
+                String key=e.getName();
+                byte[] raw=in.readNBytes(1_000_000);
+                check(raw.length<1_000_000 && parts.put(key,raw)==null,"unexpected plate");
+            }
         }
+        check(parts.size()==6 && parts.get("cartography.bin").length==16384,"incomplete hall");
+        privateCopy=Ledger.JSON.fromJson(new String(parts.get("hall.json"),StandardCharsets.UTF_8),Hall.class);
+        check(privateCopy.format==1 && privateCopy.owner.equals("萌萌") && privateCopy.frames.size()==7 && privateCopy.signs.size()==4 &&
+            privateCopy.banners.size()==4 && privateCopy.barrels.size()==3,"wrong hall");
+        cartography=parts.get("cartography.bin");
+        var source=new BufferedImage(1536,1536,BufferedImage.TYPE_INT_RGB);
+        var graphics=source.createGraphics();
+        try {
+            for(int i=0;i<4;i++) {
+                var tile=ImageIO.read(new ByteArrayInputStream(parts.get(i+".png")));
+                check(tile!=null && tile.getWidth()==768 && tile.getHeight()==768,"photograph damaged");
+                graphics.drawImage(tile,(i%2)*768,(i/2)*768,null);
+            }
+        } finally { graphics.dispose(); }
+        heirloom=PaperPrint.print(source,2,palette);
+    }
+    boolean owner(Player p) {
+        return custodian!=null && p!=null && p.getUniqueId().equals(custodian) && g.playing(p);
+    }
+    private byte[] pixels(Player p,int index) {
+        if(!Bukkit.isPrimaryThread() || index<0 || index>=4 || !g.playing(p) || !g.near(p,PORCH,32)) return null;
+        return owner(p)?heirloom[index]:null;
     }
     private void preflight(Blossom plan,boolean fresh) throws IOException {
         for(var it:hall.signs) check(g.world.getBlockAt(it.x,it.y,it.z).getState() instanceof Sign,"missing guild sign");
@@ -203,7 +220,7 @@ final class Heritage implements Listener {
         var receipt=folder.resolve("heritage.installed");
         var permit=folder.resolve("heritage.once");
         boolean fresh=!Files.exists(receipt);
-        String binding=g.world.getUID()+" "+g.atlas.digest+" "+HALL+" "+Blossom.HASH;
+        String binding=g.world.getUID()+" "+g.atlas.digest+" "+ROOM+" "+Blossom.HASH;
         int changed=0;
         try {
             byte[] raw=asset("garden.qgd",Blossom.HASH,480_000);
@@ -212,7 +229,7 @@ final class Heritage implements Listener {
             if(fresh) {
                 check(Files.isRegularFile(permit,LinkOption.NOFOLLOW_LINKS),"missing gallery permit");
                 String key=Files.readString(permit).strip();
-                check(binding.equals(key) || g.lab && key.equals("lab "+HALL+" "+Blossom.HASH),"different world or gallery");
+                check(binding.equals(key) || g.lab && key.equals("lab "+ROOM+" "+Blossom.HASH),"different world or gallery");
                 plan.prepare(raw);
                 preflight(plan,true);
                 changed=plan.apply();
@@ -232,7 +249,8 @@ final class Heritage implements Listener {
                 preflight(plan,false);
             }
             for(int i=0;i<maps.size();i++) {
-                var print=new PaperPrint(prints.get(i));
+                int index=i;
+                var print=i<4?new PaperPrint(prints.get(i),p->pixels(p,index)):new PaperPrint(prints.get(i));
                 print.bind(maps.get(i));
                 brushes.add(print);
             }
@@ -264,7 +282,7 @@ final class Heritage implements Listener {
         Player p=e.getPlayer();
         if(e.getHand()!=EquipmentSlot.HAND || !g.playing(p) || !bodies.get(n).equals(f.getUniqueId())
             || !f.isTrackedBy(p) || f.getLocation().distanceSquared(p.getEyeLocation())>36 || !p.hasLineOfSight(f)) return;
-        g.desk.action(p,()->{ if(n<7) oldPhoto(p); else wing(p,(n-7)/4); });
+        g.desk.action(p,()->{ if(n<7) album(p); else wing(p,(n-7)/4); });
     }
     // This is only a manifest for tiles the visitor can already see. No incoming plugin channel.
     void caption(Player p,String label,List<MapView> offered) {
@@ -282,31 +300,38 @@ final class Heritage implements Listener {
         for(int i=0;i<4;i++) brushes.get((index+1)*4+i).change(newWork[i]);
         for(Player p:g.world.getPlayers()) if(g.playing(p) && g.near(p,WALK,40)) resend(p,index+1);
     }
-    void oldPhoto(Player p) {
+    void album(Player p) {
         var page=g.desk.new Panel(p);
-        page.badge(Material.FILLED_MAP,LABEL+"    /    "+hall.title,"旧公会馆藏    ·    萌萌    /    西墙");
-        page.line("雨落在池塘里，睡莲边的灯还亮着。隔着竹叶，能看见那座粉色屋顶和一对樱花木门。");
+        boolean archive=owner(p);
+        String label=archive?"雨夜里的公会":"我的相册";
+        if(archive) {
+            page.badge(Material.FILLED_MAP,LABEL,"旧城相册    ·    仅自己可见");
+            page.line("雨落在池塘里，睡莲边的灯还亮着。隔着竹叶，能看见那座粉色屋顶和一对樱花木门。");
+        } else {
+            page.badge(Material.FILLED_MAP,"我的相册","西墙只会映出你自己的照片。");
+            page.line("相册里还没有照片。留一张喜欢的风景吧。");
+        }
         page.line("厅内西墙  −46  75  −15    ·    从门口左转",TEAL);
         if(g.near(p,PORCH,10)) {
             resend(p,0);
-            caption(p,"萌萌 · 雨夜里的公会",maps.subList(0,4));
+            caption(p,label,maps.subList(0,4));
         }
-        page.key("看旧物",this::cabinet).key("去艺术长廊",q->wing(q,0)).back().open("雨夜里的公会");
+        page.key("看旧物",this::cabinet).key("去艺术长廊",q->wing(q,0)).back().open(label);
     }
     void cabinet(Player p) {
         var view=g.desk.new Panel(p);
-        view.badge(Material.BARREL,"萌萌的收藏    /    公会西墙","陈列和收藏在这里保留。门外东侧另有四口共享箱。");
+        view.badge(Material.BARREL,"公会西墙    /    旧物","收藏柜仅本人可读。门外东侧另有四口共享箱。");
         for(Frame row:hall.frames) if(row.item!=null && !row.item.name.isBlank()) view.line(row.item.name,ROSE);
-        if(p.getUniqueId().equals(custodian) && g.near(p,PORCH,6))
-            for(int i=0;i<hall.barrels.size();i++) {
+        if(owner(p) && g.near(p,PORCH,6))
+            for(int i=0;i<privateCopy.barrels.size();i++) {
                 int which=i;
                 view.key("木桶 "+(i+1)+"  ·  查看原位清单",q->casePage(q,which,0));
             }
-        view.key("看照片",this::oldPhoto).back().open("西墙旧物");
+        view.key("我的相册",this::album).back().open("西墙旧物");
     }
     private void casePage(Player p,int which,int page) {
-        if(!p.getUniqueId().equals(custodian) || !g.near(p,PORCH,6)) return;
-        var box=hall.barrels.get(which);
+        if(!owner(p) || !g.near(p,PORCH,6)) return;
+        var box=privateCopy.barrels.get(which);
         var panel=g.desk.new Panel(p);
         panel.line("原位封存    /    木桶 "+(which+1)+"    ·    只读",TEAL);
         for(var rel:box.stacks.stream().sorted(java.util.Comparator.comparingInt(Relic::slot)).skip(page*8L).limit(8).toList()) {
@@ -320,7 +345,7 @@ final class Heritage implements Listener {
         panel.key("合上",this::cabinet).open("旧公会藏品");
     }
     private void book(Player p,List<String> pages,int i) {
-        if(!p.getUniqueId().equals(custodian) || !g.near(p,PORCH,6)) return;
+        if(!owner(p) || !g.near(p,PORCH,6)) return;
         var panel=g.desk.new Panel(p);
         panel.line(pages.get(i));
         if(i>0) panel.key("前一页",q->book(q,pages,i-1));
@@ -331,7 +356,7 @@ final class Heritage implements Listener {
         if(g.near(p,WALK,18)) resend(p,n+1);
         var view=g.desk.new Panel(p);
         view.badge(Material.PAINTING,"樱花庭院    /    第 "+(n+1)+" 展位","公会正门外    ·    沿池岸向南    −45  75  8");
-        view.key("萌萌的照片",this::oldPhoto).back().open("艺术长廊");
+        view.key("我的相册",this::album).back().open("艺术长廊");
         g.bearing(p,"艺术长廊",WALK);
     }
 }

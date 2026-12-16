@@ -1,7 +1,7 @@
 """Disposable host-only Mineflayer compatibility test, never connects to a supplied server."""
 import json,os,subprocess,shutil,threading,queue,sys,time,hashlib
 from pathlib import Path
-from keepsake_it import fixture,loaded,t,yard
+from keepsake_it import fixture,loaded,t,yard,bind
 
 VIA={
     "ViaVersion-5.13.0.jar":"f496d2323d89f16f00fd68cb2935ef7eb6971fd421b38155512bf5b02c7990dc",
@@ -21,13 +21,14 @@ def run(lab,version):
     a=lab._access_accounts
     assert a.port==lab.port and lab.home.name.startswith("qd-")
     a.passwords["QdCity"]=a.generate()
+    a.passwords["QdOther"]=a.generate()
     result=queue.Queue()
     root=Path(os.environ["QIDENG_TEST_MF"]).resolve(strict=True)
     p=subprocess.Popen(["node",str(Path(__file__).with_name("mine.cjs")),str(root),version,str(a.port)],
                        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,stdin=subprocess.PIPE,
                        encoding="utf-8",errors="replace",creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     def pump():
-        for s in p.stdout:result.put(s.rstrip().replace(a.passwords["QdCity"],"[lab]"))
+        for s in p.stdout:result.put(s.rstrip().replace(a.passwords["QdCity"],"[lab]").replace(a.passwords["QdOther"],"[lab]"))
         result.put(None)
     threading.Thread(target=pump,daemon=True).start()
     def send(line):
@@ -45,23 +46,25 @@ def run(lab,version):
         raise AssertionError(word)
     try:
         send(a.passwords["QdCity"])
+        until("ONE")
+        send(a.passwords["QdOther"])
         until("READY")
         time.sleep(1.4)
-        yard.send(lab,"commonscheck","COMMONS ready=true verified=1 basic=1 unsafe=0")
+        yard.send(lab,"commonscheck","COMMONS ready=true verified=2 basic=2 unsafe=0")
         yard.send(lab,"weather clear","weather")
         yard.send(lab,"time set 1000","1000 tick")
         yard.send(lab,"tp QdCity -42.5 75 -15 90 8","Teleported")
+        yard.send(lab,"tp QdOther -43.5 75 -13.5 90 8","Teleported")
         send("WALL")
-        assert until("RGBA ")=="71aa0b98f5ac3fbd12f42f04db872ff7a066e3bfd8a3a42f005baec7612fe948"
         works=json.loads(until("MAPS "))
         wall=json.loads((lab.home/"plugins/QidengGuild/heritage.installed").read_bytes())["maps"][:4]
-        tiles=[works[str(i)] for i in wall]
-        assert len(set(tiles))==4
+        assert works==wall
+        cover=until("COVER ")
         until("PASS")
         assert p.wait(timeout=10)==0
         time.sleep(1.6)
         yard.send(lab,"list","There are 0 of a max")
-        print("PASS Mineflayer",version,"native dialog, private bounds and complete 256x256",*(k[:12] for k in tiles),flush=True)
+        print("PASS Mineflayer",version,"same 4 maps, private 256x256 owner, no tile or caption leaked. Cover",cover[:16],flush=True)
     finally:
         if p.poll() is None:p.terminate()
         p.wait(timeout=8)
@@ -76,6 +79,10 @@ def main():
     if legacy:via(lab)
     print("MINE LAB",lab.home.name,flush=True)
     try:
+        with lab.run():
+            loaded(lab)
+        stamp=json.loads((lab.home/"plugins/QidengGuild/heritage.installed").read_bytes())["identity"]
+        bind(lab,stamp)
         with lab.run():
             loaded(lab)
             run(lab,"26.1" if legacy else "26.3")

@@ -144,6 +144,10 @@ final class Handbook implements Listener {
             Painted.show(p,title,sheet.body(),tabs,columns);
         }
         void show(Player p,String title,Material icon,Component header,Component body,int columns,String input) {
+            if(painting==null && art(p)) {
+                var glass=city.qideng.ui.Glaze.body(city.qideng.ui.Glaze.theme(title),title,List.of(header,body));
+                if(glass!=null) painting=DialogBody.plainMessage(glass,320);
+            }
             var base=DialogBase.builder(Component.text(title,AMBER).decorate(TextDecoration.BOLD))
                 .pause(false).canCloseWithEscape(true).body(painting!=null?List.of(painting):List.of(
                     DialogBody.item(new ItemStack(icon),DialogBody.plainMessage(header,235),false,false,26,26),
