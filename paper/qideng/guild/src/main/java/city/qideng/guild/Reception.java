@@ -81,6 +81,11 @@ final class Reception implements GuildDoor, Listener {
         recent.put(p.getUniqueId(),now+1200);
         g.desk.action(p,()->{
             var u=g.db.page(p.getUniqueId());
+            if(staffer && g.gallery!=null && words.matches(".*(樱花|萌萌|照片|艺术长廊|画廊).*")) {
+                if(words.matches(".*(长廊|画廊).*")) g.gallery.wing(p,0);
+                else g.gallery.oldPhoto(p);
+                return;
+            }
             if(words.matches(".*(旧信|上次的信|那件事后来|上封信|以前的信).*")) {
                 g.arcs.book.remember(p,id);
                 return;

@@ -92,7 +92,19 @@ public final class Guild extends JavaPlugin implements Listener {
             && (p.getGameMode()==GameMode.SURVIVAL || p.getGameMode()==GameMode.ADVENTURE) && Session.ready(p);
     }
     boolean playing(Player p) { return allowed(p) && p.getWorld()==world; }
+    Heritage gallery;
     void ready() {
+        if(Heritage.requested(getDataFolder().toPath())) {
+            Bukkit.getScheduler().runTask(this,()->{
+                try {
+                    gallery=new Heritage(this);
+                    gallery.enable();
+                    finish();
+                } catch(Exception | LinkageError ex) { failure(ex); }
+            });
+        } else finish();
+    }
+    private void finish() {
         try {
             db=new Ledger(getDataFolder().toPath().resolve("guild.sqlite"));
             vault=new Vault(this); desk=new Desk(this); relics=new Relics(this);
@@ -276,6 +288,11 @@ public final class Guild extends JavaPlugin implements Listener {
             });
         } else if(b.getState(false) instanceof org.bukkit.block.Container) {
             if(isPublic(b)) return;
+            if(gallery!=null && b.getType()==Material.BARREL && b.getX()==-45 && b.getY()==75 && b.getZ()>=-19 && b.getZ()<=-17) {
+                e.setCancelled(true);
+                desk.action(p,()->gallery.cabinet(p));
+                return;
+            }
             if(s!=null && !s.tower() && b.getX()==s.gate()[0]-5 && Math.abs(b.getZ()-s.gate()[2])<=1 && b.getY()==s.gate()[1]) return;
             if(s!=null && !s.tower() && b.getX()==s.gate()[0]+5 && b.getY()==s.gate()[1]) return;
             e.setCancelled(true);

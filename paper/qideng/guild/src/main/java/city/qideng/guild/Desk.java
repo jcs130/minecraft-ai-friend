@@ -120,6 +120,7 @@ final class Desk {
             else if(g.playing(p)) b.key("指向公会","先去西街，厅内可搭乘驿车。",GOLDEN,q->g.guide(q,"alia"));
             else b.line("公会在主世界，回城后再搭驿车。",MUTED);
         }
+        if(g.gallery!=null) b.key("萌萌的照片",g.gallery::oldPhoto).key("艺术长廊",q->g.gallery.wing(q,0));
         g.lanterns.home(b,u);
         b.key("行旅手册",q->q.performCommand("qidengcommons:menu"));
         b.open("冒险者公会  ·  千灯纪");

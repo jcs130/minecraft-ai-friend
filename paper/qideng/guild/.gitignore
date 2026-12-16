@@ -5,3 +5,10 @@ districts.installed
 *.mca
 *.nbt
 *.schem
+*.qmh
+*.qmc
+*.qgd
+*.installed
+*.once
+*.seal
+*.sqlite-*
