@@ -148,8 +148,14 @@ it('does not silently reinterpret a legal vertical scan with zero yaw',()=>{
 
 it('keeps forward scan, horizontal sweep and full-detail examples usable without nested help', () => {
   const tool = MINECRAFT_TOOL_DECLS.find(d=>d.name==='mc_observe')!;
-  const {description}=compactToolSchema(tool, tool.parameters,{descriptionChars:600,parameterChars:0});
+  // The default MCP compact catalogue is half the size of the host menu.
+  // condenseText stops at the previous sentence even if the yaw is visible
+  // in the uncondensed string.
+  const {description}=compactToolSchema(tool, tool.parameters,{helpTool:'mc_tool_help'});
   expect(description).toContain('detail:"full"');
+  expect(description).toContain('0<range<=64');
+  expect(description).toContain('query_anchor');
+  expect(description).toContain('left +90, right -90');
   expect(description).toContain('水平环视只改第2项');
   const samples = [...description.matchAll(/\{"mode":"rays"[^}]*\}/g)].map(m=>JSON.parse(m[0]));
   expect(samples).toHaveLength(2);
