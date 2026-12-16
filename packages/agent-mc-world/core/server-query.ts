@@ -27,6 +27,9 @@ export type ServerQueryDefinition = {
    * routing, outcome, truncation and proof fields are never taken from this view. */
   presentReply?(reply: Readonly<NonNullable<ServerQueryReceipt['reply']>>):
     { text: string; data?: unknown } | undefined;
+  /** A custom display normally owns its text. Opt in to folding an exact
+   * JSON echo after projection, or on a reply the projector leaves alone. */
+  foldProjectedEcho?: boolean;
   matchReply(text: string, args: readonly string[], username: string, parts?: readonly unknown[]):
     { data?: unknown; ok?: boolean; partial?: boolean } | null;
 };
@@ -293,10 +296,14 @@ function presentation(record: Record_): string | undefined {
       return;
     }
     const view = definition.presentReply(JSON.parse(JSON.stringify(reply)));
-    if (!view || typeof view.text !== 'string') return;
-    const projected = { ...reply, text: view.text };
-    if (reply.data !== undefined && view.data !== undefined) projected.data = view.data;
-    const json = JSON.stringify({ ...receipt, reply: projected });
+    if (view !== undefined && typeof view?.text !== 'string') return;
+    const projected = view ? { ...reply, text: view.text } : reply;
+    if (view && reply.data !== undefined && view.data !== undefined) projected.data = view.data;
+    // A pack can rename fields or remove private data. Compare only the
+    // two halves of the final display, never fold against the raw archive.
+    const folded = definition.foldProjectedEcho === true ? exactEchoView(projected) : undefined;
+    if (!view && !folded) return;
+    const json = JSON.stringify({ ...receipt, reply: folded ?? projected });
     if (Buffer.byteLength(json, 'utf8') <= MULTIPART_LIMIT) return json;
   } catch { /* Invalid presentation must never strand a waiter or hide a server response. */ }
 }
