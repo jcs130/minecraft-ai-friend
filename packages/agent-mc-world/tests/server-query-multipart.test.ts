@@ -224,3 +224,42 @@ it('keeps the original on broken or unbounded presentation and still settles eve
     expect(terminal).toHaveBeenCalledOnce();
   }
 });
+
+it('preserves the raw receipt but shows a single exact JSON payload in model text',()=>{
+  for(const prefix of ['', 'SAMPLE_STATE ']){
+    const {lane,context,terminal}=setup();
+    const data={ok:true,items:[{id:'stone',count:3}],memo:'real evidence '.repeat(180)};
+    const encoded=JSON.stringify(data), raw=prefix+encoded;
+    const sent=lane.call({query:'pages'}, [{...definition,matchReply:()=>({ok:true,data})}],context);
+    expect(lane.receive(raw,'one','alice',11)).toBe(true);
+    const view=lane.readReceipt({requestId:sent.data!.requestId});
+    const again=lane.readReceipt({requestId:sent.data!.requestId});
+    const shown=JSON.parse(view.text.split('\n')[1]);
+    expect(shown.reply.textPrefix+JSON.stringify(shown.reply.data)).toBe(raw);
+    expect(shown.reply.text).toContain('reply.data');
+    expect(view.text.length).toBeLessThan(raw.length+900);
+    expect(again.text).toEqual(view.text);
+    expect(context.send).toHaveBeenCalledOnce();
+    expect(view.data!.reply).toEqual(terminal.mock.calls[0][0].data.reply);
+    expect(view.data!.reply).toMatchObject({text:raw,data});
+    expect(view.data!.reply).not.toHaveProperty('textPrefix');
+    expect(shown.requestId).toBe(sent.data!.requestId);
+    expect(shown.goal_completed).toBe(false);
+  }
+});
+
+it('keeps independent text, extra facts, transformed data, negative and custom replies unchanged',()=>{
+  const data={memo:'abc'.repeat(88)};
+  const encoded=JSON.stringify(data);
+  for(const [raw,ok,project] of [
+    [encoded,false,false], [encoded,true,true], ['EXTRA note '+encoded,true,false],
+    [encoded+' additional status',true,false], ['STATUS '+JSON.stringify({...data,status:2}),true,false],
+  ] as const){
+    const {lane,context}=setup();
+    const sent=lane.call({query:'pages'}, [{...definition,matchReply:()=>({ok,data}),
+      ...(project?{presentReply:()=>undefined}:{})}],context);
+    lane.receive(raw,'one','alice',11);
+    const view=lane.readReceipt({requestId:sent.data!.requestId});
+    expect(JSON.parse(view.text.split('\n')[1]).reply).toEqual(view.data!.reply);
+  }
+});
