@@ -112,6 +112,7 @@ final class SkyCourt implements Listener {
     private static final List<String> VFX_DODGE = List.of("sr_ribbon");
     private static final EnumMap<Guardian, NamespacedKey> WIN_DAY_KEYS = new EnumMap<>(Guardian.class);
     private static final Pattern PAT_GUARDIAN = Pattern.compile("\"guardian\":\"([^\"]+)\"");
+    private static final Pattern PAT_OPP = Pattern.compile("\"opponent\":\"([^\"]+)\"");
     private static final Pattern PAT_DUR = Pattern.compile("\"durationSec\":(\\d+)");
     private static final Pattern PAT_HITS = Pattern.compile("\"hits\":(\\d+)");
     static {
@@ -326,7 +327,7 @@ final class SkyCourt implements Listener {
             && !p.isInsideVehicle() && !p.isFlying() && !p.isGliding() && p.getItemOnCursor().isEmpty();
     }
 
-    private boolean inside(Location loc) {
+    boolean inside(Location loc) {
         return loc != null && loc.getWorld() == sky && loc.getX() >= 40 && loc.getX() < 61
             && loc.getZ() >= -6 && loc.getZ() < 15 && loc.getY() >= 95 && loc.getY() < 116;
     }
@@ -386,7 +387,7 @@ final class SkyCourt implements Listener {
     }
 
     void openDialog(Player p) {
-        if (!ready(p)) return;
+        if (!ready(p) || plugin.isInDuel(p)) return;
         UUID id = p.getUniqueId();
         UUID token = UUID.randomUUID();
         dialogTokens.put(id, token);
@@ -419,14 +420,16 @@ final class SkyCourt implements Listener {
     }
 
     void openSpireDialog(Player p) {
+        if (plugin.isInDuel(p)) { p.sendMessage("1v1 约战进行中，请先完成或使用 /sky duel leave 退出。"); return; }
         spire.openDialog(p);
     }
 
     void startSpire(Player p) {
-        spire.start(p, 1);
+        startSpire(p, 1);
     }
 
     void startSpire(Player p, int act) {
+        if (plugin.isInDuel(p)) { p.sendMessage("1v1 约战进行中，请先完成或使用 /sky duel leave 退出。"); return; }
         spire.start(p, act);
     }
 
@@ -496,6 +499,13 @@ final class SkyCourt implements Listener {
 
     private static String formatMatchLine(HubStore.ArenaMatchRecord rec) {
         String outcome = "ATTACKER".equals(rec.winner()) ? "胜" : "退";
+        int sec = extractJsonInt(PAT_DUR, rec.replayJson(), 0);
+        int hits = extractJsonInt(PAT_HITS, rec.replayJson(), 0);
+        String eloTxt = rec.eloDelta() >= 0 ? ("+" + rec.eloDelta() + "分") : (rec.eloDelta() + "分");
+        if ("PVP_DUEL".equals(rec.queueType())) {
+            String opp = extractJsonString(PAT_OPP, rec.replayJson(), "对手");
+            return outcome + " · 约战 " + opp + " · " + sec + "s · " + hits + "击 · " + eloTxt;
+        }
         String gId = extractJsonString(PAT_GUARDIAN, rec.replayJson(), "guardian");
         String gName = switch (gId) {
             case "spire_act1" -> "西北星环圣塔";
@@ -508,9 +518,6 @@ final class SkyCourt implements Listener {
                 break;
             }
         }
-        int sec = extractJsonInt(PAT_DUR, rec.replayJson(), 0);
-        int hits = extractJsonInt(PAT_HITS, rec.replayJson(), 0);
-        String eloTxt = rec.eloDelta() >= 0 ? ("+" + rec.eloDelta() + "分") : (rec.eloDelta() + "分");
         return outcome + " · " + gName + " · " + sec + "s · " + hits + "击 · " + eloTxt;
     }
 
@@ -598,6 +605,10 @@ final class SkyCourt implements Listener {
 
     boolean isInMatch(Player p) {
         return players.containsKey(p.getUniqueId());
+    }
+
+    boolean isBusy(Player p) {
+        return players.containsKey(p.getUniqueId()) || dummies.containsKey(p.getUniqueId());
     }
 
     boolean refreshDummyLoadout(Player p) {
@@ -695,6 +706,10 @@ final class SkyCourt implements Listener {
     }
 
     private void start(Player p, Guardian g) {
+        if (plugin.isInDuel(p)) {
+            p.sendMessage("1v1 约战进行中，请先完成或使用 /sky duel leave 退出。");
+            return;
+        }
         var profile = store.getProfile(p.getUniqueId());
         if (!eligible(p) || sky.getDifficulty() == Difficulty.PEACEFUL || profile == null) {
             p.sendMessage("请以生存或冒险模式步行入场，和平难度暂停切磋。");
@@ -751,6 +766,10 @@ final class SkyCourt implements Listener {
     }
 
     void startDummy(Player p, boolean heavyArmor) {
+        if (plugin.isInDuel(p)) {
+            p.sendMessage("1v1 约战进行中，请先完成或使用 /sky duel leave 退出。");
+            return;
+        }
         if (!eligible(p) || store.getProfile(p.getUniqueId()) == null) {
             p.sendMessage("请以生存或冒险模式进入东斗技场测试木桩。");
             return;
@@ -870,7 +889,7 @@ final class SkyCourt implements Listener {
         }
     }
 
-    private static long attackIntervalMs(String archetype) {
+    static long attackIntervalMs(String archetype) {
         return switch (archetype) {
             case "SPEAR" -> 680L;
             case "CROSSBOW" -> 780L;
@@ -879,7 +898,7 @@ final class SkyCourt implements Listener {
         };
     }
 
-    private static boolean checkPrimaryTarget(Player p, LivingEntity target, String archetype, boolean rangedCheck) {
+    static boolean checkPrimaryTarget(Player p, LivingEntity target, String archetype, boolean rangedCheck) {
         if (!p.canSee(target) || !p.hasLineOfSight(target)) return false;
         if (!rangedCheck) {
             double reachSq = "SPEAR".equals(archetype) ? 4.6 * 4.6 : "STAFF".equals(archetype) ? 4.2 * 4.2 : 3.6 * 3.6;
@@ -893,7 +912,7 @@ final class SkyCourt implements Listener {
         return dist <= maxDist && dot >= 0.80;
     }
 
-    private static void spawnRangedTrail(Player p, Location eye, Location hitLoc, String archetype, boolean arcaneBolt) {
+    static void spawnRangedTrail(Player p, Location eye, Location hitLoc, String archetype, boolean arcaneBolt) {
         Particle ptype = arcaneBolt ? Particle.END_ROD
             : "STAFF".equals(archetype) ? Particle.END_ROD : Particle.CRIT;
         Vector step = hitLoc.toVector().subtract(eye.toVector()).multiply(1.0 / 8.0);
@@ -913,7 +932,7 @@ final class SkyCourt implements Listener {
         return true;
     }
 
-    private static String strikeTags(boolean arcaneBolt, SkyCombatRules.StrikeResult res) {
+    static String strikeTags(boolean arcaneBolt, SkyCombatRules.StrikeResult res) {
         return (arcaneBolt ? " ✦星矢" : "")
             + (res.frostConsumed() ? " ❄霜息" : "")
             + (res.manaSurgeConsumed() ? " ✦过载" : "")
@@ -1217,7 +1236,7 @@ final class SkyCourt implements Listener {
         p.sendActionBar(Component.text("轻风翻滚！", NamedTextColor.AQUA));
     }
 
-    private void spawnDamagePopup(Player p, Location targetBase, String text, NamedTextColor color, boolean big) {
+    void spawnDamagePopup(Player p, Location targetBase, String text, NamedTextColor color, boolean big) {
         if (!ready(p) || targetBase == null || targetBase.getWorld() != sky) return;
         Deque<TextDisplay> q = popups.computeIfAbsent(p.getUniqueId(), k -> new ArrayDeque<>());
         while (q.size() >= MAX_POPUPS_PER_PLAYER) {
@@ -1305,10 +1324,10 @@ final class SkyCourt implements Listener {
         spawnDamagePopup(p, body.getLocation(), text, color, big);
     }
 
-    private void triggerStrikeExtrasVfx(
-            Player p, Mannequin body, SkyCombatRules.StrikeResult res,
+    void triggerStrikeExtrasVfx(
+            Player p, LivingEntity target, SkyCombatRules.StrikeResult res,
             int emberShown, int quakeShown, int starShown, int orbitShown, boolean targetAlive) {
-        Location base = body.getLocation();
+        Location base = target.getLocation();
         if (emberShown > 0) {
             p.spawnParticle(Particle.FLAME, base.clone().add(0, 1.2, 0), 14, 0.35, 0.35, 0.35, 0.03);
             p.playSound(p, Sound.ITEM_FIRECHARGE_USE, 0.65f, 1.2f);
@@ -1436,7 +1455,7 @@ final class SkyCourt implements Listener {
         return dealt + extraDamage;
     }
 
-    private void playCombatVfx(Player p, Location targetLoc, String archetype, boolean isSkill, boolean accent) {
+    void playCombatVfx(Player p, Location targetLoc, String archetype, boolean isSkill, boolean accent) {
         Location eye = p.getEyeLocation();
         float yaw = eye.getYaw();
         float pitch = eye.getPitch();

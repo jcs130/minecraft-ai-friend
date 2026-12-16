@@ -107,6 +107,7 @@ final class SkyGear implements Listener {
     private final Map<UUID, Saved> active = new HashMap<>();
     private final BukkitTask monitor;
     private SkyCourt court;
+    private SkyDuel duel;
 
     SkyGear(SkyCity plugin, World sky, HubStore store, ContentRegistry catalog) {
         this.plugin = plugin;
@@ -118,6 +119,10 @@ final class SkyGear implements Listener {
 
     void bindCourt(SkyCourt court) {
         this.court = court;
+    }
+
+    void bindDuel(SkyDuel duel) {
+        this.duel = duel;
     }
 
     static boolean isTempItem(ItemStack stack) {
@@ -892,9 +897,10 @@ final class SkyGear implements Listener {
         String head = msg.substring(1).split("\\s+", 2)[0].toLowerCase(Locale.ROOT);
         int colon = head.indexOf(':');
         if (colon >= 0) head = head.substring(colon + 1);
-        if (head.equals("qdguild") || head.equals("guild") || head.equals("bp") || head.equals("backpack")) {
+        if (head.equals("qdguild") || head.equals("guild") || head.equals("bp") || head.equals("backpack")
+                || head.equals("house") || head.equals("家园") || head.equals("backhome") || head.equals("回家")) {
             e.setCancelled(true);
-            p.sendMessage("体验装启用期间请先收起装备再使用公会或个人背包指令。");
+            p.sendMessage("体验装启用期间请先收起装备再使用公会、家园或个人背包指令。");
         }
     }
 
@@ -904,7 +910,9 @@ final class SkyGear implements Listener {
         if (p.getWorld() != sky || !active.containsKey(p.getUniqueId())) return;
         if (inMode(p, "arena")) {
             e.setCancelled(true);
-            if (court != null) {
+            if (duel != null && duel.isInDuel(p)) {
+                duel.triggerDodge(p);
+            } else if (court != null) {
                 court.triggerDodge(p);
             }
             return;

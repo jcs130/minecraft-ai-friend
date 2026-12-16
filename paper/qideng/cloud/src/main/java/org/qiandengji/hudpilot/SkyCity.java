@@ -24,7 +24,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
     private static final Set<Material> HAZARDOUS_FLOOR = Set.of(
             Material.MAGMA_BLOCK, Material.CACTUS, Material.CAMPFIRE,
             Material.SOUL_CAMPFIRE, Material.POINTED_DRIPSTONE);
-    private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","court","spire","report","dummy","glide","tea","commissions",
+    private static final List<String> ACTIONS = List.of("warp","plaza","back","arena","court","spire","duel","report","dummy","glide","tea","commissions",
             "stargaze","forge","enhance","alchemy","recycle","build","board","profile","status","talk","pack");
     final SkyPack pack=new SkyPack(this);
     private final NamespacedKey origin = new NamespacedKey("qideng","sky_origin");
@@ -34,6 +34,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
     private HubStore store;
     private SkyGear gear;
     private SkyCourt court;
+    private SkyDuel duel;
     private SkyRecycle recycle;
     private SkyMenus menus;
     private SkySocial social;
@@ -69,12 +70,15 @@ public final class SkyCity extends JavaPlugin implements Listener {
             store=new HubStore(getDataFolder().toPath().resolve("sky.db"));
             gear=new SkyGear(this,sky,store,content);
             court=new SkyCourt(this,sky,store,content,gear);
+            duel=new SkyDuel(this,sky,store,content,gear,court);
+            gear.bindDuel(duel);
             recycle=new SkyRecycle(this,sky,store,gear);
             landmarks=new SkyLandmarks(this,sky);
             menus=new SkyMenus(this,sky,store,content,court,landmarks,gear,recycle);
             social=new SkySocial(this,sky,store,menus);
             register(gear);
             register(court);
+            register(duel);
             register(recycle);
             register(menus);
             register(social);
@@ -102,6 +106,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
         returning.clear();
         pack.close();
         if(skins!=null) skins.close();
+        if(duel!=null) duel.close();
         if(court!=null) court.close();
         if(gear!=null) gear.close();
         if(landmarks!=null) landmarks.close();
@@ -178,6 +183,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
         agents.depart(p);
         p.closeInventory();
         if (court != null) court.cleanupPlayer(p, null);
+        if (duel != null) duel.cleanupPlayer(p, "LEAVE");
         if (gear != null) gear.exitSession(p);
         if (recycle != null) recycle.clear(p);
         if (menus != null) menus.clearDialog(p);
@@ -242,6 +248,8 @@ public final class SkyCity extends JavaPlugin implements Listener {
             social.commandBuild(p,args);
         } else if(action.equals("board") && args.length<=2 && p.getWorld()==sky) {
             social.openBoard(p,args.length==2?args[1]:"elo");
+        } else if(action.equals("duel") && p.getWorld()==sky) {
+            duel.command(p,args);
         } else if(action.equals("spire") && p.getWorld()==sky) {
             if(args.length==1) court.openSpireDialog(p);
             else if(args.length==2 && args[1].equalsIgnoreCase("start")) court.startSpire(p,1);
@@ -331,6 +339,10 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if(service!=null) service.converse(p,speaker,role,words);
     }
 
+    boolean isInDuel(Player p) {
+        return ready && duel != null && duel.isInDuel(p);
+    }
+
     void openMenu(Player p,String action) {
         if(ready && menus!=null) menus.open(p,action);
     }
@@ -353,6 +365,17 @@ public final class SkyCity extends JavaPlugin implements Listener {
         if(args.length==2 && args[0].equalsIgnoreCase("recycle")) return List.of("confirm","cancel");
         if(args.length==2 && args[0].equalsIgnoreCase("build")) return List.of("share","import");
         if(args.length==2 && args[0].equalsIgnoreCase("board")) return List.of("elo","act1","act2");
+        if(args.length==2 && args[0].equalsIgnoreCase("duel")) {
+            List<String> opts=new ArrayList<>(List.of("accept","decline","leave"));
+            if(ready && sky!=null) {
+                for(Player on:sky.getPlayers()) {
+                    if(!on.equals(s) && on.getName().toLowerCase(Locale.ROOT).startsWith(args[1].toLowerCase(Locale.ROOT))) {
+                        opts.add(on.getName());
+                    }
+                }
+            }
+            return opts.stream().filter(o->o.toLowerCase(Locale.ROOT).startsWith(args[1].toLowerCase(Locale.ROOT))).toList();
+        }
         if(args.length==2 && args[0].equalsIgnoreCase("spire")) return List.of("start","act2","bless");
         if(args.length==3 && args[0].equalsIgnoreCase("spire") && args[1].equalsIgnoreCase("start")) return List.of("act1","act2");
         if(args.length==3 && args[0].equalsIgnoreCase("spire") && args[1].equalsIgnoreCase("bless")) return List.of("edge","aegis","haste");

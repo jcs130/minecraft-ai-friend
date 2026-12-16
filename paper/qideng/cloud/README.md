@@ -30,7 +30,7 @@
 | 星泉广场 | `/sky plaza` |
 | 苏璃茶馆、米娅委托所 | `/sky tea` 分享茶点，`/sky commissions` 查看三张日单，最多领两份奖励 |
 | 观瀑亭、薇拉档案馆 | `/sky stargaze` 选一项半小时赐福，`/sky profile` 看灯币、星徽和茶伴羁绊（接入 `QidengSociety` 后展示 `Painted` 画册卡） |
-| 巴顿工坊、东斗技场 | `/sky forge`（`/sky forge dialog`）配装，`/sky enhance` 保底强化（`+1 → +5`），`/sky alchemy` 补给擂台炼金耗材，`/sky recycle` 原子回收基础物资，`/sky build`（`share` / `import <码>`）生成或导入 10 位配装分享码；`/sky arena`（`/sky court`）挑战守卫、`/sky report` 看战报簿、`/sky board` 看荣誉双榜、`/sky dummy` 测伤；进场自动派发隔离体验装，走出擂台退出 |
+| 巴顿工坊、东斗技场 | `/sky forge`（`/sky forge dialog`）配装，`/sky enhance` 保底强化（`+1 → +5`），`/sky alchemy` 补给擂台炼金耗材，`/sky recycle` 原子回收基础物资，`/sky build`（`share` / `import <码>`）生成或导入 10 位配装分享码；`/sky arena`（`/sky court`）挑战守卫、`/sky duel <玩家>` 东斗技场同台 1v1 约战、`/sky report` 看战报簿、`/sky board` 看荣誉双榜、`/sky dummy` 测伤；进场自动派发隔离体验装，走出擂台退出 |
 | 西北星环圣塔 | `/sky spire`（`/sky spire start [act1\|act2]` / `/sky spire act2` / `/sky spire bless`）单人 3 波极速试炼（第 1 幕「星环初试」与第 2 幕「星冕深层」）并记录个人最佳耗时与榜首；`/sky glide` 配合轻羽赐福展开无鞘翅星翼滑翔，右键风羽起跃借风升空 |
 | 登岛前的位置 | `/sky back`。如果落点已被堵住，用 `/spawn` 回云津里 |
 
@@ -53,7 +53,7 @@
 
 岛上以 `qideng:sky` 键和唯一存档标记识别，路径为 `<level-name>/dimensions/qideng/sky`。只对本维度施加保护、阻止非自定义生物生成。原有主世界、下界、末地由原插件管理。出生点、原有主城、背包、账号及 600 秒野外苦力怕修复策略保留。缺少身份标记、蓝图不符或落点阻塞时，停止开放登岛入口。不要手工预建目录、覆盖旧存档或同时装入 QiandengHudPilot.jar。
 
-原型目录含 16 个委托模板。当前用 4 个 M1 事件生成 3 张日单，最多领 2 份。已接入擂台伤害、观星、跃空、分享茶点。5 种茶点可提升档案中纱织的羁绊；3 项炼金战备耗材（`potion_vital_dew`、`potion_iron_bark`、`ammo_arcane_bolt`）以云城虚拟库存方式仅在擂台/圣塔界内生效。16 武器、12 防具套装、8 枚已实装完整实战机制的战术符文（霜息、磐石初幕、余烬、疾风、星露汲取、反震荆棘、破甲星印、星辉过载）、6 组 T3/T4 武器与防具词缀（`震荡重锋`、`星芒连星`、`星轨回响`、`护壁生辉`、`遁影披风`、`星幕护盾`，含普通与`（强）`两阶，由 `SkyCombatRules` 统一结算）与 `+1 → +5` 强化按内容表真实 HP / ATK / SP / ARM / CRIT / SPD 与触发特效生效，仅限擂台与圣塔边界内使用。`/sky spire` 的西北星环圣塔 `Y=110` 大厅单人 3 波竞速已独立抽离至 `SkySpire` 协调器，提供第 1 幕（`act1_solo` / `SPIRE_SOLO`）与带波次词缀（铁壁/疾星/狂澜）的第 2 幕「星冕深层」（`act2_solo` / `SPIRE_ACT2`），并落盘 `player_codex` 与 `arena_matches`；[SkySocial](src/main/java/org/qiandengji/hudpilot/SkySocial.java) 复用 `strategy_share_codes`、`companion_state.elo` 与 `player_codex` 实现 `/sky build` 10 位配装分享码（仅装配导入者已解锁部件）及 `/sky board` 云城荣誉双榜，对话弹窗支持 `qd20` `Glaze` 漆面卡面与原生 `Paper Dialog` 双模回退。`/sky recycle` 仅限主背包（第 10–36 格）无自定义标签的原版基础物资并严格拒收绿宝石，绝不突破跨世界经济隔离。
+原型目录含 16 个委托模板。当前用 4 个 M1 事件生成 3 张日单，最多领 2 份。已接入擂台伤害、观星、跃空、分享茶点。5 种茶点可提升档案中纱织的羁绊；3 项炼金战备耗材（`potion_vital_dew`、`potion_iron_bark`、`ammo_arcane_bolt`）以云城虚拟库存方式仅在擂台/圣塔界内生效。16 武器、12 防具套装、8 枚已实装完整实战机制的战术符文（霜息、磐石初幕、余烬、疾风、星露汲取、反震荆棘、破甲星印、星辉过载）、6 组 T3/T4 武器与防具词缀（`震荡重锋`、`星芒连星`、`星轨回响`、`护壁生辉`、`遁影披风`、`星幕护盾`，含普通与`（强）`两阶，由 `SkyCombatRules` 统一结算）与 `+1 → +5` 强化按内容表真实 HP / ATK / SP / ARM / CRIT / SPD 与触发特效生效，仅限擂台与圣塔边界内使用。`/sky spire` 的西北星环圣塔 `Y=110` 大厅单人 3 波竞速已独立抽离至 `SkySpire` 协调器，提供第 1 幕（`act1_solo` / `SPIRE_SOLO`）与带波次词缀（铁壁/疾星/狂澜）的第 2 幕「星冕深层」（`act2_solo` / `SPIRE_ACT2`），并落盘 `player_codex` 与 `arena_matches`；[SkySocial](src/main/java/org/qiandengji/hudpilot/SkySocial.java) 复用 `strategy_share_codes`、`companion_state.elo` 与 `player_codex` 实现 `/sky build` 10 位配装分享码（仅装配导入者已解锁部件）及 `/sky board` 云城荣誉双榜，对话弹窗支持 `qd20` `Glaze` 漆面卡面与原生 `Paper Dialog` 双模回退；[SkyDuel](src/main/java/org/qiandengji/hudpilot/SkyDuel.java) 复用东斗技场围盒与 `SkyCombatRules` / `SkyGear` 体验装隔离提供同台玩家 `/sky duel` 公平 1v1 约战并落盘 `PVP_DUEL` 战绩，体验装启用期间同步屏蔽公会、背包及 `qd21` 家园传送指令。`/sky recycle` 仅限主背包（第 10–36 格）无自定义标签的原版基础物资并严格拒收绿宝石，绝不突破跨世界经济隔离。
 
 ## 独立复验
 
