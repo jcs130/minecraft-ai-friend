@@ -166,20 +166,31 @@ def symbol(t, x, y, idx, ink):
 
 
 def hub():
-    t=Tile(W,H)
+    # Reserve only the sky and river for the body. The controls are real buttons.
+    t=Tile(W,72)
     border(t,[DARK,'95724f','263443',bytes.fromhex('122335df')])
     landscape(t)
-    for i in range(6):
-        x,y=9+99*(i%3),72+48*(i//3)
-        ink=('ffd18c','8ce0ce','a7c9ff','d1b8ef','ebb785','8fd2b6')[i]
-        t.box(x,y,96,43,'071723',4)
-        t.box(x,y,96,42,'3c5260',4)
-        t.box(x+1,y+1,94,40,bytes.fromhex('112b38e6'),3)
-        t.rect(x+6,y,21,1,ink)
-        t.rect(x+33,y+8,1,26,'315262')
-        symbol(t,x+17,y+20,i,ink)
-    t.star(156,172,BRASS,2)
-    t.rect(125,172,25,1,'755846');t.rect(162,172,25,1,'755846')
+    return t.rows
+
+
+def control(i):
+    # Leave the game's focus border visible on all four sides.
+    import traveller as tr
+    dark,mid,light=tr.THEMES[i]
+    t=Tile(96,18)
+    tr.graded(t,0,0,96,18,mid,dark)
+    t.rect(0,0,96,1,blend(light,mid,1,2))
+    t.rect(0,17,96,1,'0c1927')
+    t.rect(0,0,2,18,light)
+    t.rect(20,4,1,10,blend(light,mid,2,3))
+    t.star(89,9,light,1)
+    return t.rows
+
+
+def short_map(sky,lines):
+    t=Tile(W,lines*9)
+    border(t,['281b21','c5975b','4b342a','f4dfb2'])
+    t.rows[0:-6]=journal(sky)[:t.h-6]
     return t.rows
 
 
@@ -314,6 +325,12 @@ def resources():
     for i,rows in enumerate((hub(),desk(),journal(False),journal(True))):
         glyph('panel%dw'%i,0xe400+i*2,[r[:624] for r in rows])
         glyph('panel%de'%i,0xe401+i*2,[r[624:] for r in rows])
+    for i,lines in enumerate((11,11,17,17)):
+        rows=short_map(bool(i%2),lines)
+        glyph('map%dw'%i,0xe460+i*2,[r[:624] for r in rows])
+        glyph('map%de'%i,0xe461+i*2,[r[624:] for r in rows])
+    for i in range(6):
+        glyph('key%d'%i,0xe470+i,control(i),-5)
     glyph('focus',0xe408,highlight(),-2)
     # Text bounds in 26.3 exclude runs of space glyphs. Register a drawable hit strip
     # for each real width, with only two alpha=1 corner pixels below the UI cutout.

@@ -121,7 +121,51 @@ def bag():
             t.rect(x+1,y+1,16,16,bg)
             t.rect(x+2,y+1,14,1,blend(hi,bg,2,3))
             t.star(x+15,y+15,hi,0)
+    # These are pixels under real slots, never inventory stacks. Dim sockets show
+    # through only where the companion has not equipped an actual piece of gear.
+    for i,shape in enumerate(GEAR):
+        stamp(t,72+i*18,90,icon(shape,('be976b','8b654d','352428'),16))
+    for i,(label,symbol) in enumerate(CONTROLS):
+        u,v=72+18*((i+42)%9),18+18*((i+42)//9)
+        high,low=(GOLD,'c88d51') if 3<=i<7 else ('a3f1de','69bda8')
+        for y,row in enumerate(symbol):
+            for x in range(7):
+                if row & (64>>x):t.rect(u+4+x,v+y,1,1,high if y<3 else low)
+        for j,ch in enumerate(label):
+            for y,row in enumerate(LETTERS[ch]):
+                for x in range(7):
+                    if row & (64>>x):t.rect(u+j*8+x,v+9+y,1,1,PAPER)
     return t
+
+
+def stamp(dst,x,y,src):
+    for v,row in enumerate(src.rows):
+        for u in range(src.w):
+            if row[4*u+3]:dst.rect(x+u,y+v,1,1,bytes(row[u*4:u*4+4]))
+
+
+# Five to seven pixel pictograms over a 7x7 hand-lettered legend. Order matches Luggage.choose.
+CONTROLS=(
+    ('工作',[8,73,42,28,42,73,8]),('聊天',[62,65,93,65,62,16,32]),
+    ('外形',[28,42,73,127,34,34,62]),('取放',[8,4,126,0,63,16,8]),
+    ('穿戴',[54,73,99,34,34,34,62]),('副手',[8,42,42,43,123,62,28]),
+    ('自动',[8,8,28,127,28,8,8]),('制作',[120,124,12,8,8,8,8]),
+    ('仓库',[127,65,127,73,65,65,127]),('手记',[62,50,46,34,58,34,62]),
+    ('返回',[8,16,62,65,62,16,8]),('关闭',[65,34,20,8,20,34,65]),
+)
+LETTERS={
+    '工':[0,62,8,8,8,8,127], '作':[36,40,79,104,46,40,40],
+    '聊':[119,85,85,85,85,114,36], '天':[62,8,8,127,8,20,99],
+    '外':[36,36,54,86,20,36,68], '形':[121,42,44,121,42,42,76],
+    '取':[127,85,85,86,86,117,17], '放':[36,116,47,53,85,85,90],
+    '穿':[8,127,85,34,62,20,105], '戴':[34,123,34,127,58,117,43],
+    '副':[119,85,117,5,117,85,115], '手':[14,56,8,62,8,127,24],
+    '自':[8,62,34,62,34,34,62], '动':[106,2,127,37,37,85,105],
+    '制':[41,121,41,121,125,109,42], '仓':[8,20,99,62,38,33,31],
+    '库':[8,63,40,63,52,63,68], '记':[79,1,111,40,40,41,55],
+    '返':[71,8,111,43,45,32,95], '回':[127,65,93,85,93,65,127],
+    '关':[34,20,62,8,127,20,99], '闭':[95,65,127,73,89,105,73],
+}
 
 
 def badge(n):
