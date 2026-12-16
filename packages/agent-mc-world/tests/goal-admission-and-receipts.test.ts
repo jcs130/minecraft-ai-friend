@@ -161,6 +161,36 @@ it('shows a waiting prerequisite with an unrelated active slot without dispatchi
   goals[1].status='blocked';
   expect(scene().collaboration).toBeUndefined();
 });
+it('keeps a scoped recheck visible when admission expires without reviving or inviting for the blocked goal',async()=>{
+  const w=setup().world as any, now=Date.now(), expiresAt=now+5000;
+  w.setGoal({add:{text:'盘点木料',plan}});
+  w.setGoal({add:{text:'共同搭桥',plan}});
+  const goals=w.goalTable().list, original=structuredClone(goals);
+  const need={attempt:'one',expiresAt,slots:[2],required:2,confirmed:1,label:'搭桥',verify:'核实工程状态',invite:'联系',recheckOnly:true};
+  w.extensionGoalRequirement=()=>need;
+  w.extensionGoalAdmission=(goal:any)=>goal.slot===2?'确认记录已过期，需再核实':null;
+  const {GoalFeasibility}=await import('../core/goal-feasibility.ts');
+  const check=new GoalFeasibility();
+  w.goalAdjustment=(at:number)=>check.evaluate('test',need,[{account:'Friend',familiarity:10}],at);
+  const scene=(at=now)=>w.sceneGoals(null,at);
+  expect(scene().deferred).toContain('#2');
+  expect(scene().ordered.find((g:any)=>g.slot===2).status).toBe('blocked');
+  expect(scene().collaboration).toMatchObject({phase:'defer',slot:2,other:1,expiresAt});
+  expect(scene().adjustment.partner).toBeUndefined();
+  expect(scene().first.slot).toBe(1);
+  expect(goals).toEqual(original);
+  expect(scene(expiresAt).collaboration).toBeUndefined();
+  need.recheckOnly=false;
+  expect(scene().collaboration).toBeUndefined();
+  need.recheckOnly=true;
+  for(const status of ['paused','blocked']){
+    goals[1].status=status;
+    expect(scene().collaboration).toBeUndefined();
+  }
+  goals[1].status='active';
+  goals[1].recheckHold=true;
+  expect(scene().collaboration).toBeUndefined();
+});
 it('calls current measurement progress automatic, not a manual milestone or verified outcome', async()=>{
   const {renderGoalPlanTransition}=await import('../core/goal-plan.ts');
   const line=renderGoalPlanTransition({kind:'advance',from:0,to:1,total:2,evidence:['有木料'],next:'交付'});
