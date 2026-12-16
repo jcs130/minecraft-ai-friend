@@ -6,9 +6,9 @@ HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
 PORTRAITS=("allen armor barton cleric flag fletch linxi mia sheep smith suli vera ward".split()
           +[f"r{i:02d}" for i in range(1,13)]+[f"s{i}{j}" for i in range(3) for j in range(5)])
-PUBLIC="home.html home.css home.mjs lantern.svg station.mjs veranda.png dusk.png roses.png".split()
+PUBLIC="home.html home.css home.mjs lantern.svg station.mjs veranda.png dusk.png roses.png qideng-26.3-1.0.0.mrpack".split()
 APP="package.json package-lock.json project.mjs server.mjs bridge.mjs README.md deploy/link.inc deploy/site.inc".split()
-ARCHIVE="qideng-portal-26.3-qd20.zip"
+ARCHIVE="qideng-portal-26.3-qd23.zip"
 
 def parts():
     assert len(set(PORTRAITS))==40
@@ -21,6 +21,8 @@ def parts():
             expected=(161,249) if "portraits" in name else (1100,680)
             if not data.startswith(b"\x89PNG\r\n\x1a\n") or tuple(int.from_bytes(data[i:i+4],"big") for i in (16,20))!=expected:
                 raise ValueError((name,"dimensions"))
+        elif name.endswith(".mrpack"):
+            if hashlib.sha256(data).hexdigest()!="d982ad013a4532428aef0a1a15243f4246f9ea1080b31833d35a745ae9902637":raise ValueError("unreviewed client archive")
         else:data=data.replace(b"\r\n",b"\n")
         yield name,data
 

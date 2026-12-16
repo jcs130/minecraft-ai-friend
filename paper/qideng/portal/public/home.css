@@ -325,3 +325,48 @@ footer section a:hover{color:var(--gold)}
  .picks button{padding:6px 11px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* The pack import and the address for vanilla players remain separate actions. */
+#play .pageTitle{margin-bottom:26px}
+.journey{overflow:hidden;margin-bottom:20px;border-radius:16px;border:1px solid var(--rule);background:var(--card)}
+.ticket{color:#fff9eb;background:radial-gradient(ellipse at 66% 0%,#2c6960,transparent 60%),var(--leaf);display:grid;grid-template-columns:minmax(0,1fr) 30%}
+.ticketMain,.ticketStub{padding:26px 34px}
+.ticketMain small{color:var(--gold);letter-spacing:.05em}
+.ticketMain h2{margin:4px 0 8px;font-size:clamp(26px,3vw,38px)}
+.ticketMain p{color:#e4f2eb}
+.ticketStub{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;border-left:1px dashed #f9eac359}
+.ticketStub small{color:#f9eac3}
+.passSteps{list-style:none;margin:0;padding:24px 34px;display:grid;grid-template-columns:repeat(3,1fr);gap:32px;counter-reset:pass}
+.passSteps li{counter-increment:pass;color:var(--muted);font-size:15px;overflow-wrap:anywhere}
+.passSteps strong{display:block;color:var(--ink);font-size:17px;margin-bottom:7px}
+.passSteps strong:before{content:'0' counter(pass);color:var(--red);margin-right:12px;font:16px/1 Georgia,serif}
+.passInfo{border-top:1px solid var(--rule);padding:11px 34px;font-size:14px;color:var(--jade)}
+.passInfo summary{cursor:pointer;width:fit-content}
+.passInfo p{margin:8px 0;color:var(--muted)}
+.passInfo code{overflow-wrap:anywhere}
+.passInfo a{text-decoration:underline;text-underline-offset:3px}
+#play .joinPanel{background:transparent;color:var(--ink);border:1px solid #acbcb1;padding:18px 34px}
+#play .joinPanel small{color:var(--muted)}
+#play .joinPanel .address{color:var(--leaf);font-size:clamp(16px,2vw,25px)}
+#play .joinPanel button{background:var(--leaf);color:white;box-shadow:none}
+#play .joinPanel button:hover{background:var(--jade)}
+@media(max-width:960px){
+ .ticket{grid-template-columns:minmax(0,1fr) 224px}
+ .passSteps{gap:18px}
+ .ticketMain,.ticketStub,.passSteps,#play .joinPanel{padding:22px}
+ .passInfo{padding:12px 22px}
+}
+@media(max-width:740px){
+ .ticket,.passSteps{grid-template-columns:minmax(0,1fr)}
+ .ticketMain{padding:21px 20px 16px}
+ .ticketMain small{font-size:12px}
+ .ticketMain p{font-size:15px}
+ .ticketStub{border:0;padding:0 20px 17px;gap:6px}
+ .ticketStub .gold{width:100%}
+ .ticketStub small{font-size:13px}
+ .passSteps{padding:19px 20px;gap:14px}
+ .passSteps strong{margin-bottom:2px}
+ #play .joinPanel{padding:19px;gap:12px}
+ #play .joinPanel small{font-size:12px}
+ .cta{flex-wrap:wrap;column-gap:16px}
+}

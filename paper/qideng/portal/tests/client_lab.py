@@ -1,0 +1,93 @@
+"""Isolated Windows lab. Use the release's five files, not the launcher's live profile."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import sys
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "society/it"), str(ROOT / "portal/client")]
+import pack
+import pad
+from pad import g, t
+
+
+def run(args):
+    if not __debug__:
+        raise RuntimeError("enable Python assertions")
+    args.cache = args.cache.resolve(strict=True)
+    args.mods = args.mods.resolve(strict=True)
+    assert pack.PUBLIC.read_bytes() == pack.build()
+    with zipfile.ZipFile(pack.PUBLIC) as z:
+        index = json.loads(z.read("modrinth.index.json"))
+        address = z.read("overrides/servers.dat")
+    assert index["dependencies"] == {"minecraft": "26.3", "fabric-loader": "0.20.1"}
+    assert len(index["files"]) == 5 and address == pack.servers()
+    expected = {}
+    for row in index["files"]:
+        path = Path(row["path"])
+        assert path.parent.as_posix() == "mods" and path.suffix == ".jar"
+        src = args.mods / path.name
+        data = src.read_bytes()
+        assert len(data) == row["fileSize"]
+        assert row["hashes"] == {alg:hashlib.new(alg, data).hexdigest() for alg in ("sha1", "sha512")}
+        with zipfile.ZipFile(src) as jar:
+            ident = json.loads(jar.read("fabric.mod.json"))["id"]
+            assert ident not in expected
+            expected[ident] = src
+    assert set(expected) == {"fabric-api", "controlify", "yet_another_config_lib_v3", "yes_steve_model", "voicechat"}
+    args.modern_ysm = expected["yes_steve_model"]
+    original_start = g.start
+
+    def start(tmp, home, port):
+        # Leave only the separate automation probe alongside the five verified client files.
+        path = tmp / "mods"
+        old = path / "fabric-api-0.165.0+26.3.jar"
+        if old.name != expected["fabric-api"].name:
+            old.rename(tmp / old.name)
+        for src in expected.values():
+            shutil.copyfile(src, path / src.name)
+        assert {f.name for f in path.iterdir()} == {"qdlab.jar"} | {f.name for f in expected.values()}
+        (tmp / "servers.dat").write_bytes(address)
+        # Never use an operator microphone, credentials, or the public endpoint for testing.
+        cfg = tmp / "config/voicechat/voicechat-client.properties"
+        cfg.parent.mkdir(exist_ok=True)
+        cfg.write_text("disabled=true\nmuted=true\nonboarding_finished=true\n", "ascii")
+        print("PASS isolated five-mod installation", flush=True)
+        return original_start(tmp, home, port)
+
+    def test(lab, tmp, scene, log):
+        text = log()
+        for ident in expected:
+            assert any(line.lstrip().startswith("- " + ident + " ") for line in text.splitlines()), ident
+        assert "[voicechat] Server acknowledged connection check" in text
+        print("PASS SVC connection confirmed",flush=True)
+        scene("joy-connect", 8)
+        scene("receive", 6)
+        scene("residents", 4)
+        scene("pet-open", 1.6)
+        scene("joy-down", .9)
+        scene("joy-down", .9)
+        scene("shot-pack", 1.8)
+        text = log()
+        assert "Sync state: PREPARING" in text
+        assert "Qideng Lab Gamepad" in text
+        assert "QDLAB screen shot-pack 我的伙伴" in text
+        assert any("selected shot-pack " in line and "工作模式" in line for line in text.splitlines())
+        scene("exit")
+        scene("leave", 2)
+        print("PASS Fabric 26.3, five loaded mods, resource pack, native partner UI and D-pad", flush=True)
+
+    with patch.object(g, "start", start):
+        pad.run(args, args.client_home, test, setup=lambda opts: t.prepare(opts, wardrobe=True))
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    for opt in ("--client-home", "--cache", "--mods"):
+        p.add_argument(opt, type=Path, required=True)
+    p.add_argument("--accept-eula", action="store_true", required=True)
+    run(p.parse_args())

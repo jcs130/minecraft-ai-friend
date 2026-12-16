@@ -26,6 +26,9 @@ def read(c,path,limit=500_000):
     c.request("GET",path,headers={"Accept-Encoding":"identity"})
     r=c.getresponse()
     require(r.status==200,f"{path} returned {r.status}")
+    if path.endswith(".mrpack"):
+        require(r.getheader("Content-Disposition")=='attachment; filename="'+path.split('/')[-1]+'"',"download filename")
+        require(r.getheader("Content-Type")=="application/octet-stream","download type")
     if path.startswith(API):
         require("no-store" in r.getheader("Cache-Control",""),f"unexpected cache policy for {path}")
         require("application/json" in r.getheader("Content-Type",""),"expected public JSON")
@@ -81,7 +84,7 @@ def check(images):
             actual=read(c,path,2_000_000)
             require(hashlib.sha256(actual).digest()==hashlib.sha256(expected).digest(),path+" edition")
             total+=1
-        require(total==(47 if images else 4),"unexpected number of public files")
+        require(total==(48 if images else 5),"unexpected number of public files")
         print("PASS identical static files",total,flush=True)
         # The public publisher sends a fresh sample about every nine seconds.
         # Verify actual movement with a second connection, independent of the tester's clock.

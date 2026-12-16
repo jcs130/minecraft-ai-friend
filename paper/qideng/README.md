@@ -1,5 +1,7 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
+**[下载 Java 26.3 客户端整合包](https://mc.kangqiang.site/qideng/qideng-26.3-1.0.0.mrpack)**　[官网指南](https://mc.kangqiang.site/#play) · [构建与复验](portal/client/README.md)。在启动器导入新实例即可使用语音、立体模型与手柄。原版仍可加入。
+
 **[同行伙伴 · qd22](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd22)**　[预设与自由定制](agents/COMPANION.md) · [实机记录](reports/QD22.md) · [线上结果与附件校验](reports/QD22-LIVE.md) · [独立验收](ACCEPTANCE.md) · [九件更新](cloud/release/README.md)
 
 首次通过验证可获一位个人伙伴。右键看手册，潜行右键看行囊。试衣间里可单独换外观，也能点「整套采用」同步称呼、性格与配音。四款原创模型支持离线重建。三镇的十二位居民会绕过障碍，浮岛六位角色在工位附近走动。原版 Java 26.3 可玩，图绘包、语音、立体行装与手柄分别选用。

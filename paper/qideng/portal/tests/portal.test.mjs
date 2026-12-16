@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { once } from 'node:events'
@@ -112,4 +113,26 @@ test('an authenticated fresh query is needed even for a previously seen work, di
   assert.equal((await query(null)).status, 503)
   assert.equal((await read('gallery/1')).status, 503)
   assert.equal((await read('world')).status, 503)
+})
+
+test('serve only the versioned client download and advertise it on both entry points', async t => {
+  const { get } = await open(t)
+  const file = 'qideng-26.3-1.0.0.mrpack'
+  const url = '/qideng/' + file
+  const expected = readFileSync(new URL('../public/' + file, import.meta.url))
+  const anchors = (await (await get('/')).text()).match(/<a [^>]*\bdownload\b[^>]*>/g)
+  assert.equal(anchors.filter(tag => tag.includes('href="' + url + '"')).length, 2)
+  for (const method of ['GET', 'HEAD']) {
+    const response = await get(url, { method, headers: { 'Accept-Encoding': 'gzip, deflate' } })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="' + file + '"')
+    assert.equal(response.headers.get('Content-Type'), 'application/octet-stream')
+    assert.equal(response.headers.get('Content-Encoding'), null)
+    assert.equal(Number(response.headers.get('Content-Length')), expected.length)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), method === 'GET' ? expected : Buffer.alloc(0))
+  }
+  assert.equal((await get(url, { method: 'POST' })).status, 405)
+  for (const path of ['/qideng/other.mrpack', '/qideng/servers.dat', '/qideng/modrinth.index.json']) {
+    assert.equal((await get(path)).status, 404)
+  }
 })

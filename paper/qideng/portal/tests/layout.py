@@ -1,6 +1,7 @@
 """Fresh disposable views, no logged-in browser state. Never sign up, submit a form or send game actions."""
 import argparse, subprocess
 from pathlib import Path
+import hashlib
 from browser import chromium,shot,sync_playwright
 
 def route(page,target):
@@ -22,6 +23,18 @@ def scenes(site,online):
             page.locator(".friend").first.wait_for(state="attached")
             assert page.locator("#online").inner_text().endswith("人在线")
             assert page.locator(".address").first.inner_text()=="micro.kangqiang.site:25633"
+            pack_name="qideng-26.3-1.0.0.mrpack"
+            expected=(Path(__file__).resolve().parents[1]/"public"/pack_name).read_bytes()
+            def check_download(section):
+                link=page.locator("#"+section+" a[download]")
+                assert link.is_visible() and link.get_attribute("href")=="/qideng/"+pack_name
+                with page.expect_download() as event:
+                    link.click()
+                download=event.value
+                assert download.suggested_filename==pack_name
+                assert download.path().read_bytes()==expected
+                assert hashlib.sha256(expected).hexdigest()=="d982ad013a4532428aef0a1a15243f4246f9ea1080b31833d35a745ae9902637"
+            check_download("home")
             for img in ("veranda","dusk","roses"):
                 assert img in page.locator("#scene").get_attribute("src")
                 if img=="veranda":
@@ -60,6 +73,10 @@ def scenes(site,online):
             page.locator("#works .empty,#works .exhibit").first.wait_for()
             route(page,"play")
             assert len(page.locator("#play a").all())>=6
+            shot(page,"join-"+str(w))
+            check_download("play")
+            page.locator(".passInfo summary").click()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.evaluate("scrollTo(0,0)")
             if w<960:page.locator("#menu").click()
             page.locator("#topnav").get_by_text("首页",exact=True).click()

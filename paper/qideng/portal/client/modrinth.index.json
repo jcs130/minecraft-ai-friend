@@ -1,0 +1,88 @@
+{
+  "formatVersion": 1,
+  "game": "minecraft",
+  "versionId": "1.0.0",
+  "name": "千灯纪 · 栖灯云城 26.3",
+  "summary": "栖灯云城官方客户端。语音、立体行装和手柄支持，预置服务器地址。",
+  "dependencies": {
+    "minecraft": "26.3",
+    "fabric-loader": "0.20.1"
+  },
+  "files": [
+    {
+      "path": "mods/fabric-api-0.169.4+26.3.jar",
+      "hashes": {
+        "sha1": "6f5c7266d20018659523cdc4e7a58a1474dcac74",
+        "sha512": "a6ac1670aedadd2abd16c50f96f9df762c4ad91755beadebac0e7f7b4fe000ddcb36b166825e10ba1b4049ec2547facc15320d03c7d8303768a7f2cf3af83f6f"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://cdn.modrinth.com/data/P7dR8mSH/versions/wlxCP3za/fabric-api-0.169.4%2B26.3.jar"
+      ],
+      "fileSize": 1831392
+    },
+    {
+      "path": "mods/voicechat-fabric-2.6.25+26.3.jar",
+      "hashes": {
+        "sha1": "4ce5f1d6d6606351fc31b9f6e7768dd5d843b632",
+        "sha512": "7d995d1cc60cf5a91d12ff5d3e28503a3eb790dfc04494609acb3b1185fbd41e7d5300b0edb0dd054150062c4e934174b5f763ab1a66df63256a9cf3d92d6f1c"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://cdn.modrinth.com/data/9eGKb6K1/versions/yuPrCKIE/voicechat-fabric-2.6.25%2B26.3.jar"
+      ],
+      "fileSize": 5614066
+    },
+    {
+      "path": "mods/controlify-4.1.0+mc26.3-universal.jar",
+      "hashes": {
+        "sha1": "d76c7aad99894aef133c0d4b930da1fd96b7bf50",
+        "sha512": "b696b722e88d545f84a92547ea7c34988522cc8b4f185c1ca11f2f4ca534e7a0c6622bb114a921d107f3bde8e4f4c480fb7dbc79e5e1a84b57f3c2ca5254f60c"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://cdn.modrinth.com/data/DOUdJVEm/versions/akeyAzcM/controlify-4.1.0%2Bmc26.3-universal.jar"
+      ],
+      "fileSize": 7567649
+    },
+    {
+      "path": "mods/yet_another_config_lib_v3-3.9.12+26.3-fabric.jar",
+      "hashes": {
+        "sha1": "f653be8298b329fb5c9a46b79a3116f62359e500",
+        "sha512": "1972859c87846bccbb40cd5c13ca82ffd4542d403b22cac49c073ce8dceebbf7e0b100cb2531170fa1c00b887d0559603bc253321e80e54488a40772bb2eef2d"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://cdn.modrinth.com/data/1eAoo2KR/versions/GAdyZJj9/yet_another_config_lib_v3-3.9.12%2B26.3-fabric.jar"
+      ],
+      "fileSize": 1127152
+    },
+    {
+      "path": "mods/openysm-fabric-26.3-5.jar",
+      "hashes": {
+        "sha1": "ce51a9472a9ad9cc13986c240b95bebfb143517b",
+        "sha512": "475fe92ffccb24ea117a270432bf3c9c75f0d2603399e420884e0afadd9acb05576ae71604b909ec3e60215406503b5a9e4596b9fd98b98458db992a8cf42053"
+      },
+      "env": {
+        "client": "required",
+        "server": "unsupported"
+      },
+      "downloads": [
+        "https://github.com/hongshaoluobotou/ModernYSM/releases/download/2.6.6.6-5/openysm-fabric-26.3-5.jar"
+      ],
+      "fileSize": 25446089
+    }
+  ]
+}

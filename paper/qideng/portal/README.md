@@ -2,6 +2,12 @@
 
 线上根地址为 [mc.kangqiang.site](https://mc.kangqiang.site/)。这个前台和读取程序服务于 Paper 26.3。原有登录、网站账号、游戏内旧服绑定、邮件、下载、直播、地图和投稿接口仍归原程序管理。新站不复制账号，也不要求游戏密码。网站对新服只有公共阅览权限。
 
+## 栖灯整合包 1.0.0
+
+[下载 .mrpack](https://mc.kangqiang.site/qideng/qideng-26.3-1.0.0.mrpack) · [安装说明](https://mc.kangqiang.site/#play) · [构建与验收](https://github.com/jcs130/minecraft-ai-friend/tree/feat/qideng-pure-paper-26.3/paper/qideng/portal/client)
+
+在支持 Modrinth 格式的启动器内导入新实例，选择 Java 25。预填多人服务器地址，保留语音、行装和资源包的个人选择。整合包只包含固定版本的模组索引和一份新服务器列表。首次安装需要联网获取五个模组，不要将 overrides 解压到已有实例。
+
 ## 玩家入口
 
 | 页面 | 使用方法 |
@@ -11,7 +17,7 @@
 | [城中百业](https://mc.kangqiang.site/#people) | 按地区、名字、职业和货品找人。点击立绘查看实时收购、售卖和全服余量 |
 | [冒险手册](https://mc.kangqiang.site/#trails) | 查 15 层试炼塔和 15 座副本，展开一座副本查看房间 |
 | [艺术长廊](https://mc.kangqiang.site/#art) | 只显示本人选择官网范围、完成所有同意步骤的照片、绘画、日记和书。旧档案和个人西墙不在此列 |
-| [进服指南](https://mc.kangqiang.site/#play) | 原版入服，按需安装语音、手柄或模型。原服客户端仍在页脚 |
+| [进服指南](https://mc.kangqiang.site/#play) | 下载 26.3 整合包、直接用原版加入或逐项选装。原服客户端仍在页脚 |
 | [我的账号](https://mc.kangqiang.site/station#account) | 沿用此前的网站账号和网站权限。新服游戏账号独立，未做跨服认领 |
 
 旧的首页片段链接按原路径和参数转入原账号应用。原有 API、上传、角色托管、游戏发布器、旧相册与共同回忆的授权策略不变。
