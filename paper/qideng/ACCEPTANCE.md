@@ -7,6 +7,7 @@
 先看[本次记录](reports/QD21.md)和[普通玩家操作](commons/README.md)。按下方 qd20 的说明准备缓存、脱敏建筑、回环实例和 EULA。不要指定已在运行的服务器。测试脚本会建立独立目录。普通配对实验不需要保管人、相册旧片、托管账号、语音同意或推理服务。首次构建按开发入口和发布目录重建十四个插件。
 
 ```powershell
+python -B -S commons/guide.py "$env:TEMP/qideng-homes-26.3-qd21.html"
 python -B commons/gardens.py --cache $cache
 node guild/it/home_reader.cjs
 python -B guild/it/homestead.py --cache $cache --wardrobe --accept-eula
