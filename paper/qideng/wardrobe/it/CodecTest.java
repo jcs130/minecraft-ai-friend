@@ -148,7 +148,12 @@ public final class CodecTest {
                 }
             }
             check(cursor==sent.size());
-            System.out.println("PASS segmented wardrobe models="+own.items.size()+" frames="+cursor);
+            // The server limits the encoded additions, not the source directory on disk.
+            int optionalBytes=own.items.values().stream().filter(item->own.local.containsKey(item.key()))
+                    .mapToInt(item->item.bytes().length).sum();
+            System.out.println("PASS segmented wardrobe models="+own.items.size()+" frames="+cursor
+                    +" optionalBytes="+optionalBytes+" remainingBytes="+(3*1024*1024-optionalBytes)
+                    +" availableSlots="+(8-own.local.size()));
             Files.writeString(added.resolve("manifest.tsv"),rows.getFirst()+"\n",StandardOpenOption.APPEND);
             var duplicate=new Rack(root);
             check(duplicate.skipped!=null&&duplicate.local.isEmpty()&&duplicate.items.size()==49);

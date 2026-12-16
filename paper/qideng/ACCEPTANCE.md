@@ -4,7 +4,9 @@
 
 ## qd22 · 个人伙伴与街市
 
-先读[复验记录与已知限制](reports/QD22.md)、[玩家手册](agents/COMPANION.md)与[更新说明](cloud/release/README.md)。从同一个提交的独立检出开始。下列命令均在 `paper/qideng` 运行，使用本机 JDK 25、Python 3.11+、PowerShell 7.2+，独立缓存目录不指向服务器。只有测试机操作者已同意 Minecraft EULA 时才运行带 `--accept-eula` 的命令。
+完整下载 GitHub 附件的验收者可直接运行 `python -B verify.py --quest --downloads .lab/qd22-download`。将九个文件放到该目录，先核对发布版再测试。
+
+先读[复验记录与已知限制](reports/QD22.md)、[线上结果与附件校验](reports/QD22-LIVE.md)、[玩家手册](agents/COMPANION.md)与[更新说明](cloud/release/README.md)。从同一个提交的独立检出开始。下列命令均在 `paper/qideng` 运行，使用本机 JDK 25、Python 3.11+、PowerShell 7.2+，独立缓存目录不指向服务器。只有测试机操作者已同意 Minecraft EULA 时才运行带 `--accept-eula` 的命令。
 
 ```powershell
 python -B verify.py --quest

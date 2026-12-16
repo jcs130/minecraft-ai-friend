@@ -1,6 +1,6 @@
 # 栖灯行装
 
-纸服保留村民、浮岛人形和普通玩家的服务器身份。安装 [ModernYSM Fabric 26.3 的 2.6.6.6-5](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 后，登录并输入 `/ysm`，可自愿切换到本服模型目录。内置三套个人行装、40 套居民衣装和六套伙伴行装，首次传输约 366 KiB。额外的[原创伙伴行装](COMPANIONS.md)也通过游戏连接发送并在客户端缓存。客户端会在自己的游戏目录缓存。没有安装模组也能使用全部玩法。
+纸服保留村民、浮岛人形和普通玩家的服务器身份。安装 [ModernYSM Fabric 26.3 的 2.6.6.6-5](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 后，登录并输入 `/ysm`，可自愿切换到本服模型目录。内置三套个人行装、40 套居民衣装和六套伙伴行装，基础目录首次传输约 366 KiB。自选开启后，客户端会在自己的游戏目录缓存全部行装，包括服主安装的[额外伙伴行装](COMPANIONS.md)。[本服 qd22](../reports/QD22-LIVE.md) 有 49 套基础行装和 7 套特别行装。没有安装模组也能使用全部玩法。
 
 ## 玩家操作
 

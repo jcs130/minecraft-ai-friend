@@ -29,6 +29,17 @@ def prepare(opts):
                 shutil.copyfile(source/cache,installed/cache)
     return lab,udp
 
+def check_focus(log,first_title=None):
+    """Confirm the selected button after D-pad navigation on the actual client."""
+    assert "Controller connected: 'Qideng Lab Gamepad'" in log
+    expected={"account":"工作模式","studio":"换个小名","buddyfocus":"工作模式"}
+    if first_title:
+        expected.update(sets=first_title,cardseta="试穿 12 秒",homeseta="工作模式")
+    for label,title in expected.items():
+        key="QDLAB selected shot-"+label+" "
+        assert any(key in line and title in line.split(key,1)[1] for line in log.splitlines()),(label,title)
+    print("PASS controller focused",len(expected),"intended buttons",flush=True)
+
 def view(lab,tmp,scene,log):
     scene("joy-connect",10)
     def press(keys):
@@ -89,10 +100,15 @@ def view(lab,tmp,scene,log):
         rows=[line.split('\t') for line in (args.art_directory/"manifest.tsv").read_text("utf8").splitlines()]
         ids={row[1]:"x"+row[0][:15] for row in rows}
         styles={"x"+row[0][:15]:row[4] if len(row)==6 else "cloth" for row in rows}
-        assert len(ids)>=2 and "巡风无人机" in ids
+        assert len(ids)==len(rows)>=2
         before="peeroutfit"
+        # The public four-person collection has no private drone. Exercise the
+        # special drone button when present and restore the base skin in both cases.
         choices=[(r[1],ids[r[1]]) for r in rows if r[1]!="巡风无人机" and r[2]!="男"]
-        choices.extend([("巡风无人机",ids["巡风无人机"]),("","buddy2")])
+        assert choices,"include a female or unisex outfit for the apprentice's timed fitting"
+        if "巡风无人机" in ids:
+            choices.append(("巡风无人机",ids["巡风无人机"]))
+        choices.append(("","buddy2"))
         for i,(title,model) in enumerate(choices):
             label="standard" if not title else "drone" if title=="巡风无人机" else "fit" if i==0 else "fit"+chr(ord("a")+i-1)
             (tmp/"test-garment.lab").write_text(title,"utf8")
@@ -139,6 +155,8 @@ def view(lab,tmp,scene,log):
             scene("exit")
     if args.role_cards:
         presets=[r.split('\t') for r in args.role_cards.read_text('utf8').splitlines()]
+        assert presets and len(presets)==len({r[0] for r in presets})
+        assert {r[0] for r in presets}<={r[0] for r in rows},"profile absent from tested collection"
         scene("pet-open")
         scene("pet-tailor")
         for i,(digest,alias,*_) in enumerate(presets):
@@ -231,6 +249,7 @@ def view(lab,tmp,scene,log):
     yard.send(lab,"execute in qideng:sky run tp QdCity 0.5 97 105.5 154 -4","Teleported")
     time.sleep(2)
     shot("skybooth")
+    check_focus(log(),rows[0][1] if args.role_cards else None)
     print("PASS wardrobe, physical right-click, controller focus, native panels, switch outfit and restore",flush=True)
 
 def mirror(lab,tmp,scene,log):

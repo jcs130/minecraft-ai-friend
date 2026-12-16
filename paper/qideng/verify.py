@@ -22,6 +22,33 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def verify_downloads(directory: Path):
+    """Compare the independently downloaded files with the published edition's repository pins."""
+    from cloud.release.bundle import NAME
+    from cloud.release.check_update import digest, regular
+
+    edition = NAME.removesuffix(".zip").rsplit("-", 1)[-1]
+    require(re.fullmatch(r"qd[0-9]+[a-z]?", edition), "unrecognized release name")
+    manifest = ROOT / "reports" / edition / "public.sha256"
+    pins = {}
+    for row in manifest.read_text("ascii").splitlines():
+        match = re.fullmatch(r"([a-f0-9]{64})  ([A-Za-z0-9][A-Za-z0-9._-]+)", row)
+        require(match, "invalid public release entry")
+        pin, name = match.groups()
+        require(name not in pins, "duplicate public release entry")
+        pins[name] = pin
+    sums = ROOT / "cloud/release/SHA256SUMS"
+    require(pins.get("SHA256SUMS") == digest(sums) and NAME in pins, "wrong public release manifest")
+    for row in sums.read_text("ascii").splitlines():
+        pin, name = row.split("  ")
+        require(pins.get(name) == pin, "repository and public release disagree on " + name)
+    if edition == "qd22":
+        require(len(pins) == 9, "expected nine qd22 downloads")
+    for name, pin in pins.items():
+        require(digest(regular(directory.absolute(), name)) == pin, "download differs: " + name)
+    print(f"OK: {edition} verified {len(pins)} public files")
+
+
 def verify_archives():
     from agents.verify_world import check_bundle
     from cloud.release.bundle import MODULES, NAME, WORLD, verify_plugin
@@ -163,6 +190,9 @@ def verify_bundle():
             ROOT / "reports/QD18.md", ROOT / "reports/QD19.md", ROOT / "guild/README.md", ROOT / "guild/REPORT.md",
             ROOT / "reports/QD20.md", ROOT / "portal/README.md", ROOT / "guild/COURTYARD.md",
             ROOT / "guild/STUDIO.md", ROOT / "guild/TIDES.md", ROOT / "guild/SITE.md",
+            ROOT / "reports/QD21.md", ROOT / "reports/QD21A.md",
+            ROOT / "reports/QD22.md", ROOT / "reports/QD22-LIVE.md",
+            ROOT / "agents/COMPANION.md", ROOT / "wardrobe/COMPANIONS.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):
@@ -266,7 +296,10 @@ def verify_quest():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--quest", action="store_true", help="check the story graph (requires PyYAML 6)")
+    parser.add_argument("--downloads", type=Path, help="also verify downloaded release files against reports/<edition>/public.sha256")
     args = parser.parse_args()
+    if args.downloads:
+        verify_downloads(args.downloads)
     verify_bundle()
     if args.quest:
         verify_quest()

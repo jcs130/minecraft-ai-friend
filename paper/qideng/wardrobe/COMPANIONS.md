@@ -64,14 +64,22 @@ python -B agents/it/studio.py --cache .lab --accept-eula --art-directory "$work/
 
 ## 独立验收
 
-内置 49 套通过 148 项检查。测试用 2048 贴图、密集网格和自制巡风无人机验证了大模型缓存重组。实际服务器的附加目录保留大肥鱼原包（作者 cc）、夜灯医师（Plague Doctor，哥斯拉 / Fllz，CC0）和巡风无人机（jcs130 / Codex，CC0）。未沿用旧版可米。模型原件、署名文件、转换缓存和服务器的私有导入计划均不随源码或公版插件发布。
+内置 49 套通过 148 项检查。另用八套临时样本验证导入上限、几何约束、ZIP 路径和脚本隔离。测试用的样本不进入正式目录。单独执行 `owner_art.py` 时，`--cache` 必须与 `wardrobe/assemble.py` 使用的目录相同，以便找到校验过的 ModernYSM 读取器。
 
-实际附加目录共 52 项，122 帧，1107 项检查通过。包括逐段对读、误用目录键、伪造摘要、缓存损坏、重复条目、异常路径和恢复基础衣橱。普通账号进入隔离 Paper 26.3 #277，使用真实 ModernYSM 和 Controlify 轮流试穿三套作品、恢复青枝药囊，每次核对客户端实体、材质、准星命中和本人手册。玩家另测第三人称正背面、超时还原、重开确认。第二个未安装 YSM 的协议 777 客户端选择不同服饰，第一位实际读回两件不同的衣装。重登后保留，分别恢复普通皮肤通过。
+[本服 qd22](../reports/QD22-LIVE.md) 额外安装了四份原创行装、大肥鱼原包（作者 cc）、夜灯医师（Plague Doctor，哥斯拉 / Fllz，CC0）和巡风无人机（jcs130 / Codex，CC0）。可米的旧版和概念图重建版都未安装。模型原件、署名文件、转换缓存和服务器的私有导入计划均不随源码或公版插件发布。
+
+使用与线上相同的完整目录，合计 56 项，134 帧，1,227 项检查通过。覆盖逐段对读、错误目录键、伪造摘要、缓存损坏、重复条目、异常路径和恢复基础衣橱。七份角色资料从同一目录重新生成，与线上配表逐字节一致。
+
+`owner_art.py` 输出的 `optionalBytes` 和 `remainingBytes` 按测试实例实际编码后的附加缓存计算。`availableSlots` 是剩下的条目数。不要按 ZIP 包或源码目录的磁盘大小判断能否装入。每次增加模型时都要用完整目录复验。
+
+普通账号进入隔离 Paper 26.3 #277，使用真实 ModernYSM 和 Controlify 虚拟手柄验证七份预设对应的客户端实体、材质、姓名和互动。玩家另测第三人称正背面、超时还原、重开确认。第二个未安装 YSM 的协议 777 客户端选择不同服饰，第一位实际读回两件不同的衣装。重登后保留，分别恢复普通皮肤通过。
+
+图形验收在 Windows 的[独立客户端测试目录](../reports/QD8.md)执行。`$lab` 指向已准备的 26.3 客户端，`$work` 指向前面重建四位伙伴的目录。`.lab` 中需有同版 ModernYSM，以及 [pad.py](../society/it/pad.py) 中列出的 Controlify 4.1.0 与 YACL 3.9.12。下面两次测试分开执行，只供已经同意 Minecraft EULA 的操作者使用。
 
 ```powershell
-$opts = @('--cache','.lab','--accept-eula','--client-home',$lab,'--modern-ysm','.lab/openysm-fabric-26.3-5.jar','--art-directory',"$work/candidate")
-python -B agents/it/partner_views.py @opts
-python -B agents/it/partner_views.py @opts --player-outfits
+$opts = @('--cache','.lab','--accept-eula','--client-home',$lab,'--modern-ysm','.lab/openysm-fabric-26.3-5.jar')
+python -B agents/it/partner_views.py @opts --art-directory "$work/built" --role-cards "$work/model-roles.tsv"
+python -B agents/it/partner_views.py @opts --art-directory "$work/built" --player-outfits
 ```
 
-第一项图形验收期望候选含巡风无人机和至少一款不同的适配衣装。第二项用候选头两款。无附加目录时省略 --art-directory 及其参数，第一项仍能验证基础衣橱。
+第一项逐套核对角色表中的名字、身体和材质。试穿环节用女声旅店学徒，目录至少要有两套，且至少有一套适合她的女款或通用款。若有巡风无人机，还会测试它的专用按钮。第二项用目录前两套，核对两名玩家的独立外观。只验基础衣橱时可执行 `python -B agents/it/partner_views.py @opts`。
