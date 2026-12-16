@@ -50,7 +50,7 @@ final class Rack {
                 if(!key.matches("[a-z0-9]{2,8}") || !roster.add(key))throw new IOException("invalid roster");
             }
         }
-        if(roster.size()!=43)throw new IOException("incomplete roster");
+        if(roster.size()!=49)throw new IOException("incomplete roster");
         uniforms.addAll(roster);
         for(var l:Look.values())if(!uniforms.remove(l.key))throw new IOException("unknown outfit");
         for (String key:roster) {

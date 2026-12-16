@@ -15,7 +15,8 @@ final class Cast {
         boolean walker() { return key.matches("r[0-9]{2}"); }
         boolean island() { return district.equals("浮空岛"); }
         boolean clerk() { return id.equals("alia") || id.equals("qiyue"); }
-        boolean dock() { return !clerk() && !shop() && !walker() && !island(); }
+        boolean companion() { return district.equals("同行伙伴"); }
+        boolean dock() { return !companion() && !clerk() && !shop() && !walker() && !island(); }
         String title() { return name+" · "+job; }
         boolean distant() { return !id.equals(key); }
     }

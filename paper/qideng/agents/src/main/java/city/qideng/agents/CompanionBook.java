@@ -44,12 +44,30 @@ final class CompanionBook implements AutoCloseable {
                 """);
             s.execute("PRAGMA foreign_keys=ON");
             s.execute("""
+                CREATE TABLE IF NOT EXISTS companion_outfits(
+                 actor TEXT NOT NULL REFERENCES partners(actor),role INTEGER NOT NULL,outfit INTEGER NOT NULL,
+                 voice TEXT NOT NULL, PRIMARY KEY(actor,role))
+                """);
+            s.execute("""
                 CREATE TABLE IF NOT EXISTS companion_journal(
                     actor TEXT PRIMARY KEY REFERENCES partners(actor),answer INTEGER NOT NULL DEFAULT 0,
                     home INTEGER NOT NULL DEFAULT 0,wheat INTEGER NOT NULL DEFAULT 0,carrots INTEGER NOT NULL DEFAULT 0,
                     potatoes INTEGER NOT NULL DEFAULT 0,beets INTEGER NOT NULL DEFAULT 0,wards INTEGER NOT NULL DEFAULT 0)
                 """);
         }
+    }
+    synchronized CompanionStyles.Style appearance(Profile profile) throws SQLException {
+        try(var s=db.prepareStatement("SELECT outfit,voice FROM companion_outfits WHERE actor=? AND role=?")){
+            s.setString(1,profile.actor());s.setInt(2,profile.role());
+            try(var r=s.executeQuery()){
+                return r.next()?new CompanionStyles.Style(r.getInt(1),r.getString(2)):null;
+            }
+        }
+    }
+    synchronized void appearance(Profile p,CompanionStyles.Style style) throws SQLException {
+        update("INSERT INTO companion_outfits(actor,role,outfit,voice) VALUES(?,?,?,?) "
+            +"ON CONFLICT(actor,role) DO UPDATE SET outfit=excluded.outfit, voice=excluded.voice",
+            p.actor(),p.role(),style.outfit(),style.voice());
     }
     synchronized Journal journal(String actor) throws SQLException {
         try(var s=db.prepareStatement("SELECT answer,home,wheat,carrots,potatoes,beets,wards FROM companion_journal WHERE actor=?")){

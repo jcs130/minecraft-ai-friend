@@ -141,6 +141,28 @@ public final class LabClient implements ClientModInitializer {
                     info("metrics "+row);
                 }
                 case "toggle-hud" -> net.minecraft.client.KeyMapping.click(c.options.keyToggleGui.getDefaultKey());
+                case "pet-open" -> c.getConnection().sendCommand("partner");
+                case "pet-tailor" -> focus(screen,"行装与名字");
+                case "pet-skin" -> focus(screen,"挑选外观");
+                case "pet-dress" -> focus(screen,"青枝药囊");
+                case "pet-voice" -> focus(screen,"挑选声音");
+                case "pet-stock" -> focus(screen,"行囊与装备");
+                case "pet-cook" -> focus(screen,"伙伴工坊");
+                case "pet-field" -> focus(screen,"照料菜畦");
+                case "pet-rest" -> c.getConnection().sendCommand("partner off");
+                case "pet-call" -> c.getConnection().sendCommand("partner on");
+                case "pet-book" -> focus(screen,"同行手记");
+                case "pet-baker" -> c.getConnection().sendCommand("partner role 2");
+                case "pet-smith" -> c.getConnection().sendCommand("partner role 5");
+                case "pet-watch" -> {focus="麦芽·";watchUntil=System.nanoTime()+4_000_000_000L;}
+                case "pet-tap" -> {
+                    if(c.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit &&
+                            hit.getEntity() instanceof net.minecraft.world.entity.player.Player target &&
+                            target.getGameProfile().name().startsWith("麦芽·") && c.player.distanceTo(target)<3.25) {
+                        info(task+" hit "+target.getId());
+                        c.gameMode.interact(c.player,target,hit,net.minecraft.world.InteractionHand.MAIN_HAND);
+                    }else info(task+" miss");
+                }
                 case "garden-open" -> c.getConnection().sendCommand("家园");
                 case "garden-sakura" -> focus(screen,"樱瓦小筑");
                 case "garden-choose" -> focus(screen,"确认入住并前往");

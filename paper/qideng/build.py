@@ -138,6 +138,20 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                 entry = zipfile.ZipInfo("companions.recipes")
                 entry.create_system = 0
                 out.writestr(entry, ("\n".join(rows)+"\n").encode("ascii"))
+                # Derive only routing keys and descriptions. No embeddings, digest list or local paths.
+                from cloud.speech.server import catalog, resolve
+                roles, branches, _ = catalog()
+                lines = []
+                for row in (ROOT / "cloud/speech/cast.tsv").read_text("utf8").splitlines()[1:]:
+                    key, sex, age, alias, job, shop, _ = row.split("\t")
+                    if key == "-":
+                        key = f"{shop}_{branches[shop].index(alias):x}"
+                    if resolve(key, roles, branches) != alias:
+                        raise ValueError("bad companion voice assignment")
+                    lines.append("\t".join((key,sex,age,job)))
+                entry = zipfile.ZipInfo("companions.voices")
+                entry.create_system = 0
+                out.writestr(entry, ("\n".join(lines)+"\n").encode("utf8"))
             if module == "skyvoice":
                 for resource in ("server.py", "cast.tsv"):
                     entry = zipfile.ZipInfo(resource)

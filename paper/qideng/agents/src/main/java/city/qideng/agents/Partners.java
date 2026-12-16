@@ -26,6 +26,8 @@ final class Partners implements Listener,AutoCloseable {
     final Residents residents;
     final AgentChannel channel;
     final PartnerVoice voice;
+    final CompanionStyles styles;
+    final PartnerRequests requests;
     final boolean enabled, welcome;
     final CompanionDuty duty;
     final SatchelLedger stores;
@@ -45,6 +47,9 @@ final class Partners implements Listener,AutoCloseable {
         final Player owner;
         final Reminders reminders=new Reminders();
         CompanionBook.Profile profile;
+        CompanionStyles.Style style;
+        String sample;
+        long sampleTime;
         SatchelLedger.Account stock;
         HomeBin.Key bin;
         HomeBin.Delivery delivery;
@@ -64,6 +69,8 @@ final class Partners implements Listener,AutoCloseable {
         this.enabled=plugin.getConfig().getBoolean("partners",true);
         welcome=plugin.getConfig().getBoolean("welcome-partner",true);
         book=new CompanionBook(plugin.getDataFolder().toPath().resolve("partners.sqlite"));
+        styles=new CompanionStyles(this);
+        requests=new PartnerRequests(this);
         voice=PartnerVoice.attach(plugin,this);
         stores=book.storage(plugin);
         duty=new CompanionDuty(this);
@@ -98,6 +105,7 @@ final class Partners implements Listener,AutoCloseable {
             s=new Seat(p,entry.profile());
             if(s.profile!=null){
                 s.notes=book.journal(s.profile.actor());
+                styles.load(s);
                 openStore(s);
             }
             s.gift=entry.gift();
@@ -166,7 +174,7 @@ final class Partners implements Listener,AutoCloseable {
     private void detach(Seat s){
         duty.reset(s);
         luggage.leave(s);
-        s.bin=null;s.ward=false;
+        s.bin=null;s.ward=false;s.sample=null;
         live.remove(s.owner.getUniqueId(),s);
         Villager body=s.body;
         s.body=null;s.lease=null;s.lastCheck=0;s.staleSince=0;
@@ -218,6 +226,7 @@ final class Partners implements Listener,AutoCloseable {
         if(value&&s.profile!=null&&s.profile.enabled()){recall(s);return;}
         s.profile=book.setActive(s.owner.getUniqueId(),value);
         s.revision++;
+        if(value&&s.style==null)styles.load(s);
         if(value&&s.stock==null)openStore(s);
         if(!value){detach(s);s.owner.sendMessage("已暂停伙伴随行与照护。");return;}
         s.nextBuild=0;
@@ -235,7 +244,7 @@ final class Partners implements Listener,AutoCloseable {
         if(!alias.isEmpty()&&(!validName(alias)||conflict(s.owner,alias))){
             s.owner.sendMessage("请选 2 至 6 个汉字，避免系统称谓和附近居民的名字。");return;
         }
-        if(role!=s.profile.role()&&physical(s)){
+        if((role!=s.profile.role()||!alias.equals(s.profile.alias()))&&physical(s)){
             // Already queued audio is bound to the old voice and the old body lease.
             boolean requiredConsent=authorized(s);
             detach(s);
@@ -243,10 +252,18 @@ final class Partners implements Listener,AutoCloseable {
             if(requiredConsent)s.owner.sendMessage("伙伴换了身份，请重新确认是否允许照护。");
         }
         s.profile=book.identity(s.owner.getUniqueId(),role,alias);
+        styles.load(s);
         s.revision++;
         if(physical(s))PartnerBody.name(s.body,s.profile);
         else if(s.profile.enabled())arrive(s,false);
         s.owner.sendMessage("伙伴手册已更新。"+s.profile.name()+" · "+s.profile.persona().job);
+    }
+    void refit(Seat s) throws SQLException {
+        boolean active=s.profile.enabled();
+        if(active&&(s.ward||authorized(s)||s.bin!=null||s.task.mode!=CompanionDuty.Mode.FOLLOW))
+            s.owner.sendMessage("换装后工作已结束，照护、守护和家用箱需要重新确认。");
+        detach(s);s.revision++;s.nextBuild=0;
+        if(active)arrive(s,false);
     }
     private boolean conflict(Player p,String alias){
         for(var e:p.getNearbyEntities(8,8,8))
@@ -422,12 +439,16 @@ final class Partners implements Listener,AutoCloseable {
         s.nextSpeech=now+6000;
         if(direct){s.nextQuestion=now+1600;s.reminders.afterConversation(now);}
         boolean queued=false;
-        try { queued=voice.offer(s.owner,s.body,gen,s.profile.persona().voice,line); }
+        try { queued=voice.offer(s.owner,s.body,gen,s.style.voice(),line); }
         catch(RuntimeException | LinkageError problem) { plugin.getLogger().fine("Voice declined. Text delivered."); }
         channel.reply(s.owner,s.body,s.profile.actor(),gen,line,intent,queued,operationId);
         return true;
     }
 
+    @EventHandler(priority=EventPriority.MONITOR) public void pack(PlayerResourcePackStatusEvent e){
+        var s=onboardSeat(e.getPlayer());
+        if(s!=null && s.body!=null)luggage.dress(s);
+    }
     @EventHandler public void quit(PlayerQuitEvent e){
         var s=onboard.get(e.getPlayer().getUniqueId());
         if(s!=null&&s.owner==e.getPlayer())leave(s);

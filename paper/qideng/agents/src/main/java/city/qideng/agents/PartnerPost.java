@@ -25,6 +25,16 @@ final class PartnerPost implements Correspondents {
         return new Card(q.actor(),q.name(),q.persona().job,"同行伙伴",-1-q.role(),
             gen>0?s.body.getUniqueId()+"/"+gen:"paused",near);
     }
+    @Override public Outfit outfit(Player p,org.bukkit.entity.Villager body) {
+        var s=team.onboardSeat(p);
+        if(s==null||body==null||s.body!=body||s.style==null)return null;
+        long gen=team.generation(p,body);
+        return gen<=0?null:new Outfit(s.profile.name(),s.profile.persona().job,s.style.outfit(),gen);
+    }
+    @Override public void redress(Player p,org.bukkit.entity.Villager body,long generation){
+        var s=team.onboardSeat(p);
+        if(s!=null&&generation>0&&team.generation(p,body)==generation)team.luggage.dress(s);
+    }
     @Override public Collection<Card> roster(Player p) {
         var c=current(p);
         return c==null?List.of():List.of(c);

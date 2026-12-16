@@ -116,6 +116,17 @@ final class PartnerCard {
                 team.customize(s,s.profile.role(),op.equals("original")?"":typed.strip());
             }
             default -> {
+                if(op.startsWith("look-")){
+                    team.styles.change(s,Integer.parseInt(op.substring(5)),s.style.voice());
+                    show(s,"looks");return;
+                }
+                if(op.startsWith("timbre-")){
+                    team.styles.change(s,s.style.outfit(),op.substring(7));
+                    show(s,"role");return;
+                }
+                if(op.startsWith("demo-")){
+                    String key=op.substring(5);team.styles.preview(s,key);show(s,"listen-"+key);return;
+                }
                 if(op.startsWith("order-")){team.bins.order(s,false,Material.valueOf(op.substring(6)));return;}
                 if(op.startsWith("job-")){team.workshop.start(s,op.substring(4));return;}
                 if(op.startsWith("craft-")){team.craft.make(s,op.substring(6));return;}
@@ -134,6 +145,34 @@ final class PartnerCard {
         var notes=s.notes;
         String banner=q.name()+"   ·   "+job.job+"    "+notes.bond(q);
         page.row(banner,JADE);
+        if(tab.startsWith("tones")||tab.startsWith("listen-")){
+            var list=team.styles.list(job);
+            var current=team.styles.get(s,s.style.voice());
+            page.row("现在的声音    "+current.title(),AMBER);
+            if(tab.startsWith("listen-")){
+                var entry=team.styles.get(s,tab.substring(7));
+                if(entry==null)return;
+                page.row("候选    "+entry.title(),JADE);
+                page.row("试听需要连上语音并开启仅收听。换声会结束本次工作，照护、守护和箱子要重新确认。",MIST);
+                page.add("试听一句","demo-"+entry.key(),AMBER);
+                page.add("用这个声音","timbre-"+entry.key(),JADE);
+                page.add("返回音色","tones"+(list.indexOf(entry)/6),MIST);
+                if(Bukkit.getPluginManager().isPluginEnabled("QidengVoice"))page.add("语音设置","voice");
+                page.display(p,"听听这套声音",0,Material.NOTE_BLOCK,false);
+            }else{
+                int k=Integer.parseInt(tab.substring(5)),n=(list.size()+5)/6;
+                if(k<0||k>=n)return;
+                page.row("同声部 "+list.size()+" 种   ·   "+(k+1)+" / "+n+" 页   ·   按职业和年龄推荐",CREAM);
+                page.row("先点一项试听。每份职业都单独记住你的选择。",MIST);
+                for(var tone:list.subList(k*6,Math.min(list.size(),k*6+6)))
+                    page.add((tone.equals(current)?"✓ ":"")+tone.age()+" · "+tone.trade(),"listen-"+tone.key(),tone.equals(current)?JADE:CREAM);
+                page.add(k==0?"行装与名字":"上一页",k==0?"role":"tones"+(k-1),MIST);
+                page.add(k==n-1?"回到第一页":"下一页",k==n-1?"tones0":"tones"+(k+1),MIST);
+                page.add("本职默认声","listen-"+job.voice,AMBER);page.add("返回伙伴","travel",MIST);
+                page.display(p,"挑选声音",0,Material.JUKEBOX,false);
+            }
+            return;
+        }
         if(tab.startsWith("make")||tab.startsWith("recipe-")){
             if(!team.stocked(s)){p.sendMessage("伙伴行囊暂不可用。");return;}
             var book=team.craft;
@@ -250,9 +289,20 @@ final class PartnerCard {
                 page.add("查看装备","bag");
                 page.display(p,"伙伴研习",3,Material.HONEY_BOTTLE,false);
             }
+            case "looks" -> {
+                page.row("当前行装   "+CompanionStyles.LOOKS[s.style.outfit()],AMBER);
+                page.row("挑一套行装。只改变外形，保留原来的职业和音色。",CREAM);
+                page.row("换装会结束本次工作，照护、守护和家用箱需要重新确认。",MIST);
+                for(var look:Persona.values())if(CompanionStyles.sex(look).equals(CompanionStyles.sex(job)))
+                    page.add(CompanionStyles.LOOKS[look.ordinal()],"look-"+look.ordinal(),look.ordinal()==s.style.outfit()?JADE:CREAM);
+                page.add("返回行装","role",MIST);page.add("返回伙伴","travel",MIST);
+                page.display(p,"挑选外观",1,Material.LEATHER_CHESTPLATE,false);
+            }
             case "role" -> {
                 page.row(job.story,CREAM);
-                page.row("选一套行装、职业和声音。保留小名、手记与学过的本领，结束当前工作和照护。",MIST);
+                page.row(CompanionStyles.LOOKS[s.style.outfit()]+"    "+team.styles.get(s,s.style.voice()).title(),AMBER);
+                page.row("切换职业保留小名、手记与本领。换形会结束工作、照护和箱子授权。",MIST);
+                page.add("挑选外观","looks",JADE);page.add("挑选声音","tones0",JADE);
                 for(var row:Persona.values())page.add(row.name+" · "+row.job,"role-"+row.ordinal(),row==job?JADE:CREAM);
                 page.add("返回伙伴","travel",MIST);page.add("换个小名","name",AMBER);
                 page.display(p,"行装与名字",1,Material.LEATHER_BOOTS,false);

@@ -7,4 +7,6 @@ package city.qideng.voice;
 @FunctionalInterface
 public interface CompanionCast {
     SpeechSynthesizer select(String role);
+    /** An explicitly routed, one-listener partner reply. Public residents stay on select(). */
+    default SpeechSynthesizer personal(String role) { return select(role); }
 }

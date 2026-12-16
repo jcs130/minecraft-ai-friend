@@ -24,18 +24,19 @@ ISLAND={
 }
 for key,(name,title,badge,colors,hair) in ISLAND.items():
     RESIDENTS[key]=([key,name,title,'浮空岛','','','','',badge,colors,str(hair),key],len(RESIDENTS))
-ROSTER=tuple(LOOKS)+tuple(RESIDENTS)
+PARTNERS={row[0]:(row,i) for i,row in enumerate(clothes.companions(),42)}
+ROSTER=tuple(LOOKS)+tuple(RESIDENTS)+tuple(PARTNERS)
 STYLES={
-    'knot':'jade r01 r03 s01 s04 s11 ward linxi',
-    'loops':'maple r06 r11 s10 s13 sheep mia',
-    'sail':'dusk r02 r05 s02 s03 s12 flag allen',
+    'knot':'jade r01 r03 s01 s04 s11 ward linxi buddy0',
+    'loops':'maple r06 r11 s10 s13 sheep mia buddy3',
+    'sail':'dusk r02 r05 s02 s03 s12 flag allen buddy5',
     'straw':'r04 r07 s00 fletch',
-    'linen':'r10 s21 suli',
-    'visor':'r08 r09 s14 s20 s22 s23 smith armor barton',
-    'plume':'r12 s24 cleric vera',
+    'linen':'r10 s21 suli buddy1',
+    'visor':'r08 r09 s14 s20 s22 s23 smith armor barton buddy4',
+    'plume':'r12 s24 cleric vera buddy2',
 }
 SHAPE={k:t for t,group in STYLES.items() for k in group.split()}
-assert set(SHAPE)==set(ROSTER) and len(ROSTER)==43
+assert set(SHAPE)==set(ROSTER) and len(ROSTER)==49
 HAIR,COAT,CUFF,TRIM,BOOT,CREAM,PANEL,CREST=([64+32*(i%2),16*(i//2)] for i in range(8))
 
 
@@ -163,6 +164,10 @@ def outfit(key):
         row=['',title,'',district,'','','','',badge,colors,str(hair),'']
         index=12+hair
         tip=district+'的行旅衣装'
+    elif key in PARTNERS:
+        row,index=PARTNERS[key]
+        title=row[1]
+        tip="个人伙伴的行装，右键伙伴后选择外观"
     else:
         row,index=RESIDENTS[key]
         title=row[1]

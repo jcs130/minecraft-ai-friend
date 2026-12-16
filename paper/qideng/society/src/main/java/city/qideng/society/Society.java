@@ -191,9 +191,24 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
         if(e.getEntity() instanceof Villager v) bind(v);
     }
     @EventHandler(priority=EventPriority.LOWEST) public void tracking(PlayerTrackEntityEvent e) {
-        if(e.getEntity() instanceof Villager v) bind(v);
+        if(!(e.getEntity() instanceof Villager v))return;
+        if(v.getScoreboardTags().contains("qd_private_companion")){
+            if(faces!=null){
+                Person p=companion(e.getPlayer(),v,true);
+                if(p!=null)faces.issue(v,p);
+            }
+            return;
+        }
+        bind(v);
+    }
+    Person companion(Player viewer,Villager body,boolean dress){
+        if(body==null||body.isPersistent()||!body.isValid()||body.getWorld()!=viewer.getWorld()||
+                !body.getScoreboardTags().contains("qd_private_companion")||!Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))return null;
+        try{return CompanionLooks.read(viewer,body,dress);}
+        catch(LinkageError incompatible){return null;}
     }
     private Actor bind(Villager v) {
+        if(v.getScoreboardTags().contains("qd_private_companion"))return null;
         UUID uuid=v.getUniqueId();
         var current=bodies.get(uuid);
         if(current!=null) return current;
@@ -222,9 +237,9 @@ public final class Society extends JavaPlugin implements Listener,FolkConversati
     }
     @EventHandler public void removed(EntityRemoveFromWorldEvent e) {
         if(!(e.getEntity() instanceof Villager v)) return;
+        if(faces!=null) faces.retire(v);
         var a=bodies.remove(v.getUniqueId());
         if(a==null) return;
-        if(faces!=null) faces.retire(v);
         actors.remove(a.id(),a);
         life.retire(a);
     }

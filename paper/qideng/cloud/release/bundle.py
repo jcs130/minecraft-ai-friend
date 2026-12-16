@@ -63,15 +63,16 @@ def verify_wardrobe(contents):
     island=(ROOT/"cloud/src/main/resources/config.yml").read_text("utf8")
     known.update(re.findall(r"^  npc_([a-z]+):",island,re.M))
     known.update(("jade","maple","dusk"))
+    known.update(f"buddy{i}" for i in range(6))
     rows=contents.read("outfits/roster.txt").decode("ascii").splitlines()
-    if set(rows)!=known or len(rows)!=len(known) or len(known)!=43:
-        raise ValueError("expected 43 wardrobe identifiers")
+    if set(rows)!=known or len(rows)!=len(known) or len(known)!=49:
+        raise ValueError("expected 49 wardrobe identifiers")
     names=contents.namelist()
     codecs={p:contents.read(p) for p in names if p.startswith(("rip/","META-INF/LICENSE-"))}
     if sha256(manifest(codecs)).hexdigest()!="ed4fd93a5d0219879a7cadeef7f0cf49fcf3ce6de24ef9d30e8ffc06f13c74b4":
         raise ValueError("unexpected ModernYSM subset or license files")
     models={f"outfits/{key}.bin" for key in known}
-    if len({contents.read(p) for p in models})!=43 or not all(2048<=contents.getinfo(p).file_size<=65536 for p in models):
+    if len({contents.read(p) for p in models})!=49 or not all(2048<=contents.getinfo(p).file_size<=65536 for p in models):
         raise ValueError("invalid outfit set")
     allowed=models|set(codecs)|{"outfits/roster.txt","META-INF/NOTICE.md","plugin.yml"}
     if len(set(names))!=len(names) or not allowed<=set(names) or any(
@@ -104,6 +105,7 @@ def main():
             for path in (() if module in ("guild","wardrobe") else contents.namelist()):
                 if not path.endswith(".class") and path not in {
                     "plugin.yml","config.yml","server.py","qiandeng-v3.schem","content.yml"} and not (
+                    (module=="agents" and path in ("companions.recipes","companions.voices")) or
                     (module=="society" and path=="people.yml") or (module=="skyvoice" and path=="cast.tsv")):
                     raise ValueError(f"unexpected resource in {name}")
         files["plugins/"+name]=jar

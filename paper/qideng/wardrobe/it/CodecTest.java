@@ -46,8 +46,8 @@ public final class CodecTest {
         var rack=new Rack(root);
         var again=new Rack(root);
         check(again.items.keySet().equals(rack.items.keySet()));
-        check(again.directory==rack.directory && rack.items.size()==43 && rack.uniforms.size()==40);
-        check(rack.items.values().stream().mapToInt(c->c.bytes().length).sum()<370_000);
+        check(again.directory==rack.directory && rack.items.size()==49 && rack.uniforms.size()==46);
+        check(rack.items.values().stream().mapToInt(c->c.bytes().length).sum()<370_000L*rack.items.size()/43); // same byte budget per outfit as the original 43
         check(Wire.read(Wire.version()).id()==51);
         check(Wire.supported(new Wire.Packet(52,new byte[]{5,'2','.','6','.','0'})));
         check(!Wire.supported(new Wire.Packet(52,new byte[]{5,'2','.','5','.','0'})));
@@ -86,7 +86,7 @@ public final class CodecTest {
         var request=reply(first,4,List.copyOf(rack.items.keySet()));
         check(request.body().length<Wire.LIMIT-3);
         var frames=link.request(rack,request);
-        check(frames.size()==43 && frames.stream().allMatch(f->f.length<15000));
+        check(frames.size()==49 && frames.stream().allMatch(f->f.length<15000));
         denied(()->link.request(rack,request));
         var cached=new Wire.Link();
         var second=key(cached);

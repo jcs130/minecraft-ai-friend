@@ -12,6 +12,10 @@ public interface Correspondents {
     record Card(String id,String name,String job,String place,int face,String revision,boolean available) {
         public boolean companion() { return face<0; }
     }
+    /** Optional owner-only projection. Does not adopt the body or grant any right to act as it. */
+    record Outfit(String name,String job,int style,long generation) {}
+    default Outfit outfit(Player owner,org.bukkit.entity.Villager body){return null;}
+    default void redress(Player owner,org.bukkit.entity.Villager body,long generation){}
     record Plan(String route,String title,String letter,String meet,String thanks) {}
     /** A public landmark or midpoint of an authored patrol. Never a live entity or player coordinate. */
     record StoryGoal(String lead,int stage,String title,String route,String name,String place,int shiftX,int shiftZ) {}

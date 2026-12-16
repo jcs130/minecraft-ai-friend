@@ -1,4 +1,4 @@
-"""Local, receive-only SVC on a real, consented personal partner. No public addresses."""
+"""Private partner SVC in an isolated world. --input uses scripted PCM. --cormy opts into local HQ."""
 from pathlib import Path
 import base64
 import os
@@ -17,7 +17,12 @@ from tea_voice import base,build
 from life_check import _single,_move
 
 
-def speak(lab,p,cp,udp,speaker,home):
+INPUT="--input" in sys.argv
+HQ="--cormy" in sys.argv
+for opt in ("--input","--cormy"):
+    if opt in sys.argv:sys.argv.remove(opt)
+
+def speak(lab,p,cp,udp,speaker,home,question):
     cmd=[build.jdk("java"),"-XX:ActiveProcessorCount=2","-Xmx192m","-cp",cp,"TeaPeer",str(udp),str(speaker)]
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,cwd=lab.home.parent) as peer:
         def write(b):
@@ -28,17 +33,29 @@ def speak(lab,p,cp,udp,speaker,home):
             assert peer.stdout.readline().strip()==b"CONNECTED"
             tea.payload(p,"voicechat:update_state",b"\x00")
             time.sleep(.5)
-            write(b"listen")
+            if not INPUT:write(b"listen")
             p.command("qdvoice on")
             p.wait("已绑定伙伴的私人语音")
             p.wait("QDVOICE state=READY")
-            p.say("萤草，你是做什么的？")
-            p.wait("一本没写完的食谱")
+            if INPUT:
+                p.command("qdvoice talk")
+                p.wait("已同意本次居民私聊")
+                p.wait("talk=true")
+                time.sleep(1)
+                write(question)
+                assert re.fullmatch(rb"SENT frames=\d+",peer.stdout.readline().strip())
+                p.wait("我先核对要用的材料",15)
+            else:
+                p.say("萤草，你是做什么的？")
+                p.wait("一本没写完的食谱")
             info=peer.stdout.readline().strip()
             assert re.fullmatch(rb"RECEIVED entity=true frames=[1-9]\d+ peak=\d+ flushed=true",info), "missing SVC samples"
             sound=peer.stdout.readline().strip()
             print("PASS partner",info.decode(),flush=True)
-            base.test(lab,"qdvoice status","active=0 submitted=1 .*failed=0 .*capture=false")
+            base.test(lab,"qdvoice status",f"active=0 submitted=1 .*failed=0 .*capture={str(INPUT).lower()}")
+            if HQ:
+                line=base.test(lab,"skyvoice","partner=cormy matched=71 rendered=[1-9].*errors=0")
+                print("PASS",line.split("partner=")[-1],flush=True)
             p.command("qdvoice off")
             p.wait("state=OPT_OUT")
             write(b"stop")
@@ -46,12 +63,22 @@ def speak(lab,p,cp,udp,speaker,home):
         finally:
             if peer.poll() is None:
                 peer.kill()
-    text=base64.b64decode(tea.offline(home,"asr",sound),validate=True).decode()
-    assert re.search("食谱|客人|口味|写完",text),"unexpected local recognition"
-    print("PASS offline ASR on received frames matches baker background",flush=True)
+    sys.path.insert(0,str(ROOT/"society/it"))
+    from speech import transcribe
+    text=transcribe(home,sound)
+    assert re.search("核对|材料" if INPUT else "食谱|客人|口味|写完",text),"unexpected local recognition"
+    print("PASS offline recognition of personal reply", "input" if INPUT else "listen",flush=True)
 
 
 def run(args,folder,home):
+    if (INPUT or HQ) and home is None:raise ValueError("local speech required")
+    question=None
+    if INPUT:
+        words="伙伴，请帮我做一份面包。"
+        question=tea.offline(home,"tts",b"mia "+base64.b64encode(words.encode()))
+        decoded=base64.b64decode(tea.offline(home,"asr",question),validate=True).decode()
+        assert "伙伴" in decoded and "面包" in decoded,decoded
+        print("PASS synthetic spoken address and request",flush=True)
     lab,udp=base.setup(args)
     plugins=lab.home/"plugins"
     for glob in ("_remote.repositories","*.lastUpdated","resolver-status.properties"):
@@ -70,6 +97,7 @@ def run(args,folder,home):
             paths.extend([f"{mode}.python={tea.runtime(home,mode).as_posix()}",f"{mode}.home={(home/mode).as_posix()}"])
         cfg=plugins/"QidengSkyVoice/local.properties"
         cfg.parent.mkdir()
+        if HQ:(cfg.parent/"partner.properties").write_text("backend=cormy\n","ascii")
         cfg.write_text("\n".join(paths)+"\n","utf-8")
     cp=tea.compile_peer(folder,plugins/base.voice.SVC_NAME,args.cache)
     try:
@@ -78,9 +106,18 @@ def run(args,folder,home):
             p=base.enter(lab)
             lab.send("time set day")
             _move(lab,"3.5 71 6.5")
-            time.sleep(.6)
-            p.command("partner on")
-            p.wait("右键查看伙伴手册",8)
+            # First sighting may still be behind a wall near the old spawn. Recall does not grant a partner.
+            end=time.monotonic()+13
+            while True:
+                time.sleep(.7)
+                p.command("partner status")
+                try:
+                    p.wait("已在身边",1.6)
+                    break
+                except TimeoutError:
+                    if time.monotonic()>=end:raise AssertionError("no visible partner")
+                    p.command("partner recall")
+                    time.sleep(.8)
             p.command("partner role 1")
             p.wait("巡灯向导")
             initial=_single(lab,"qd_private_companion")
@@ -91,13 +128,14 @@ def run(args,folder,home):
             print("PASS changed role, rebound actual speaker",flush=True)
             p.command("partner name 萤草")
             p.wait("萤草 · 旅店学徒")
+            speaker=_single(lab,"qd_private_companion")
             p.say("萤草，你是做什么的？")
             p.wait("一本没写完的食谱")
             base.test(lab,"qdvoice status","active=0 submitted=0 .*failed=0 .*capture=false")
             print("PASS named local text, no auto-consent",flush=True)
             time.sleep(2)
             if home:
-                speak(lab,p,cp,udp,speaker,home)
+                speak(lab,p,cp,udp,speaker,home,question)
             p.command("partner off")
             p.wait("已暂停伙伴随行")
             base.test(lab,"execute if entity @e[tag=qd_private_companion]","Test failed")

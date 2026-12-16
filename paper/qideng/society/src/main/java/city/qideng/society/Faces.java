@@ -117,10 +117,12 @@ final class Faces extends PacketListenerAbstract {
             var f=entry.getValue();
             if(issued.get(id)!=f || f.person.distant()) continue;
             var a=bodies.get(f.body);
-            if(a==null || !a.person().equals(f.person)) continue;
-            boolean want=show && (!a.person().dock() || p.hasPermission("qideng.workshop.use"));
+            boolean personal=f.person.companion();
+            if(!personal&&(a==null||!a.person().equals(f.person)))continue;
+            boolean want=show && (!f.person.dock() || p.hasPermission("qideng.workshop.use"));
             if(want==current.containsKey(id)) continue;
-            var v=a.body();
+            Villager v=personal?(Bukkit.getEntity(f.body) instanceof Villager own?own:null):a.body();
+            if(personal&&!f.person.equals(plugin.companion(p,v,true)))continue;
             if(v==null || v.getEntityId()!=id || v.getWorld()!=p.getWorld()
                     || !v.isTrackedBy(p) || !p.canSee(v)) continue;
             if(want) {

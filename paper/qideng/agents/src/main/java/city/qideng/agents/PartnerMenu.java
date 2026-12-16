@@ -165,7 +165,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
         }
         Villager v=null;
         if(named.size()==1)v=named.getFirst();
-        else if(named.isEmpty()&&intent!=Intent.NONE){
+        else if(named.isEmpty()&&(intent!=Intent.NONE||PartnerRequests.parse(line)!=PartnerRequests.Request.NONE)){
             var result=p.rayTraceEntities(5);
             if(result!=null&&result.getHitEntity() instanceof Villager face&&Scene.visible(p,face,5))v=face;
             // Some Paper builds omit non-colliding bodies in the entity query.
@@ -179,19 +179,19 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
                         <barrier.getHitPosition().distanceSquared(eye.toVector())))v=s.body;
             }
         }
-        if(v==null)return;
+        if(v==null||intent==Intent.NONE&&named.isEmpty()&&(s==null||v!=s.body))return;
         UUID body=v.getUniqueId();
         boolean personal=s!=null&&s.body==v;
         long gen=personal?partners.generation(p,v):partners.residents.bodyGeneration(body);
         if(gen<1)return;
-        // Keep only the sanitized topic. Check cancellation and the exact participants again next tick.
+        // Recheck cancellation and the exact participants on the next tick. No message is retained.
         Bukkit.getScheduler().runTask(partners.plugin,()->{
             if(e.isCancelled()||!e.viewers().contains(p)||!Partners.usable(p)||!p.getWorld().getUID().equals(origin)||
                 !p.hasPermission("qideng.chat.local")||!(Bukkit.getEntity(body) instanceof Villager live)||
                 !Scene.visible(p,live,named.isEmpty()?5:8))return;
             try{
                 if(personal){
-                    if(partners.generation(p,live)==gen&&s.body==live)partners.answer(s,intent);
+                    if(partners.generation(p,live)==gen&&s.body==live)partners.requests.respond(s,line,false);
                 }else if(partners.residents.bodyGeneration(body)==gen){
                     boolean queued=partners.residents.requestConversation(p,body,gen,intent==Intent.HELLO?"hello":"work");
                     if(!queued&&!named.isEmpty())p.sendMessage("对方暂时不方便交谈。请靠近，等他有空再试。");

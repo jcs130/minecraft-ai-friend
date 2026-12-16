@@ -61,7 +61,7 @@ def verify_archives():
             if name.startswith("qideng-folk-"):
                 actors = (ROOT / "society/src/main/resources/people.yml").read_text("utf8")
                 keys = set(re.findall(r'^  - "([a-z0-9]+)\|', actors, re.M))
-                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys | {"alia","qiyue"}}
+                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys | {"alia","qiyue"} | {f"buddy{i}" for i in range(6)}}
                 art_root = "assets/qideng/textures/folio/"
                 plates = keys | {"linxi","suli","vera","mia","barton","allen","west","east"}
                 plates |= {f"tab{i}" for i in range(9)}
@@ -94,7 +94,7 @@ def verify_archives():
                         [r["height"] for r in rules[:-1]] == [36+9*n for _ in range(5) for n in range(1,25) for half in range(2)]
                         and len(rules[-1]["advances"]) == 641, "five complete translucent panel sets")
                 require(names == textures | folio | set(desk) | set(chapters) | set(banners) | set(panels) | {"pack.mcmeta", font} and
-                        len({z.read(k) for k in textures}) == 36, "unexpected resident pack files")
+                        len({z.read(k) for k in textures}) == 42, "unexpected resident pack files")
                 providers = json.loads(z.read(font))["providers"]
                 bitmaps = providers[:-1]
                 require(len(bitmaps) == len(folio) == 51 and providers[-1]["type"] == "space" and
@@ -112,11 +112,11 @@ def verify_archives():
                 page=z.read("qideng-lookbook.html").decode("utf8")
                 require("connect-src 'none'" in page,"guide must run offline")
                 data=json.loads(page.split('<script id="data" type="application/json">',1)[1].split("</script>",1)[0])
-                require(len(data)==len({r["id"] for r in data})==len({r["texture"] for r in data})==43,"portrait set")
+                require(len(data)==len({r["id"] for r in data})==len({r["texture"] for r in data})==49,"portrait set")
                 require(len([r for r in data if r["friend"]])==40 and
-                        sum(len(r["poses"]) for r in data)==172,"guide contacts and poses")
+                        sum(len(r["poses"]) for r in data)==196,"guide contacts and poses")
     require(tracked == expected, "release set")
-    print("OK: 5 verified archives, 14 plugins, 36 ground skins, 43 optional models, offline guide and Cortico World", flush=True)
+    print("OK: 5 verified archives, 14 plugins, 42 ground skins, 49 optional models, offline guide and Cortico World", flush=True)
 
 
 def verify_west_street():

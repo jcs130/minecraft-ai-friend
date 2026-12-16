@@ -12,4 +12,15 @@ import org.bukkit.entity.Player;
 @FunctionalInterface
 public interface CompanionBinding {
     long generation(Player owner, LivingEntity body);
+
+    /** Only the personal companion of this listener. No registration as a public resident. */
+    default FolkConversation.Nearby nearby(Player owner) { return null; }
+
+    /** Existing six-voice bridges retain their previous scope. Larger rosters require an exact binding. */
+    default boolean voice(Player owner,LivingEntity body,long lease,String role) {
+        return role!=null && role.matches("linxi|suli|vera|mia|barton|allen");
+    }
+
+    /** Main thread, after the owner has explicitly started a local private conversation. */
+    default void hear(Player owner,LivingEntity body,long lease,String words) {}
 }

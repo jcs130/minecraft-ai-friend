@@ -1,0 +1,91 @@
+package city.qideng.agents;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.util.*;
+import static city.qideng.agents.Partners.Seat;
+
+/** Immutable voice and outfit keys. No URLs, filesystem paths, player profiles or model uploads. */
+final class CompanionStyles {
+    record Style(int outfit,String voice) {}
+    record Timbre(String key,String sex,String age,String trade) {
+        String title(){return sex+" · "+age+" · "+trade;}
+    }
+    private final Map<String,Timbre> voices=new LinkedHashMap<>();
+    static final String[] LOOKS={"金灯斗篷","麦穗围裙","青枝药囊","紫藤书衣","铜扣工装","松风行装"};
+    private final Partners team;
+    CompanionStyles(Partners team){
+        this.team=team;
+        try(var in=new BufferedReader(new InputStreamReader(Objects.requireNonNull(
+                team.plugin.getResource("companions.voices")),StandardCharsets.UTF_8))){
+            for(String row;(row=in.readLine())!=null;){
+                var a=row.split("\t");
+                if(a.length!=4||!a[0].matches("[a-z][a-z0-9_]{1,15}")||!a[1].matches("男|女")||a[3].isBlank()
+                        ||voices.put(a[0],new Timbre(a[0],a[1],a[2],a[3]))!=null)throw new IOException("invalid cast");
+            }
+            if(voices.size()!=111)throw new IOException("incomplete companion cast");
+            for(Persona p:Persona.values())if(!fits(p,voices.get(p.voice)))throw new IOException("unexpected voice");
+        }catch(IOException e){throw new UncheckedIOException(e);}
+    }
+    static String sex(Persona role){
+        return switch(role){case SMITH,SCOUT->"男";default->"女";};
+    }
+    boolean fits(Persona p,Timbre t){return t!=null&&t.sex.equals(sex(p));}
+    private static boolean fits(Persona p,int look){
+        return look>=0&&look<LOOKS.length&&sex(p).equals(sex(Persona.values()[look]));
+    }
+    private static int score(Persona p,Timbre t){
+        if(t.key.equals(p.voice))return 0;
+        String match=switch(p){
+            case BAKER->"烘|麦|厨|面包|糕|果|梨|茶|餐";
+            case HERBALIST->"药|牧师|花|医|草";
+            case TRAIL->"灯|图|导|渡|船|旅|向";
+            case CLERK->"书|典|驿|文|墨|抄";
+            case SMITH->"铁|修|石|建|造|匠|工坊|锻";
+            case SCOUT->"猎|山|旅|林|驿|野|向导|绘图";
+        };
+        int score=t.trade.matches(".*("+match+").*")?1:5;
+        boolean age=switch(p){case SMITH->t.age.equals("中年");case SCOUT,CLERK->t.age.equals("成年");default->t.age.equals("青年");};
+        return score+(age?0:t.age.equals("年长")?3:1);
+    }
+    List<Timbre> list(Persona role){
+        return voices.values().stream().filter(t->fits(role,t)).sorted(Comparator.comparingInt(t->score(role,t))).toList();
+    }
+    Timbre get(Seat s,String key){
+        var t=voices.get(key);
+        return fits(s.profile.persona(),t)?t:null;
+    }
+    void load(Seat s) throws SQLException {
+        var p=s.profile.persona();
+        var saved=team.book.appearance(s.profile);
+        s.style=saved!=null&&fits(p,saved.outfit)&&get(s,saved.voice)!=null?saved:new Style(p.ordinal(),p.voice);
+        s.sample=null;
+    }
+    void change(Seat s,int look,String voice) throws SQLException {
+        if(!fits(s.profile.persona(),look)||get(s,voice)==null)return;
+        var style=new Style(look,voice);
+        if(!style.equals(s.style)){
+            team.book.appearance(s.profile,style);
+            s.style=style;
+            s.sample=null;
+            team.refit(s);
+        }
+        s.owner.sendMessage("已记住这套行装和音色。"+LOOKS[look]+" · "+get(s,voice).title());
+    }
+    boolean accepts(Seat s,String role){
+        return s.style!=null&&get(s,role)!=null&&(s.style.voice.equals(role)
+            ||role.equals(s.sample)&&System.nanoTime()-s.sampleTime<25_000_000_000L);
+    }
+    void preview(Seat s,String key){
+        long gen=team.generation(s.owner,s.body);
+        if(gen<1||!Scene.visible(s.owner,s.body,6)||get(s,key)==null){s.owner.sendMessage("走到我身边再试听吧。");return;}
+        long now=System.nanoTime();
+        if(s.sampleTime!=0&&now-s.sampleTime<3_500_000_000L){s.owner.sendMessage("稍等一下再试听吧。");return;}
+        s.sample=key;s.sampleTime=now;
+        if(!team.voice.offer(s.owner,s.body,gen,key,s.profile.persona().hello)){
+            s.sample=null;
+            s.owner.sendMessage("暂时不能试听。先连上语音，结束私聊，开启仅收听并等上一句播完。");
+        }else s.owner.sendMessage("正在试听 "+get(s,key).title()+"。只给你听，还没有换声。");
+    }
+}

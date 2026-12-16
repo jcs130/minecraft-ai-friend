@@ -41,7 +41,7 @@ final class VoicePanel {
     }
 
     void prompt(Player p) {
-        if(prompted.add(p.getUniqueId())) p.sendMessage(Component.text("附近有居民。看着对方打字，或点这里",TEXT)
+        if(prompted.add(p.getUniqueId())) p.sendMessage(Component.text("附近有人可以交谈。看着对方打字，或点这里",TEXT)
                 .append(entry(" 〔语音交谈〕")));
     }
 
@@ -70,9 +70,9 @@ final class VoicePanel {
             default -> "未开启居民语音";
         };
         var lead=DialogBody.plainMessage(Component.text(mode,TEAL)
-                .append(Component.text("\n看着居民说，或先叫名字。每句最多 6 秒。",TEXT)),256);
+                .append(Component.text("\n看着居民或伙伴说，或先叫名字。每句最多 6 秒。",TEXT)),256);
         var icon=DialogBody.item(ItemStack.of(Material.ECHO_SHARD),lead,false,false,32,32);
-        var note=Component.text("开启私聊后，你发出的语音不会传给附近玩家。身边有可见居民时才在本机转写和推理，不保存录音。居民会记住你主动介绍的喜好。",TEXT)
+        var note=Component.text("开启私聊后，你发出的语音不会传给附近玩家。附近有可见居民或自己的伙伴时才在本机转写和推理，不保存录音。居民会记住你主动介绍的喜好。",TEXT)
             .append(Component.text("\n\n说“结束私聊”可退出。切换世界或重新登录需重新同意。只听回答也可听到已邀请伙伴的声音。",MUTED));
         var base=DialogBase.builder(Component.text("灯河 · 语音交谈",GOLD))
             .pause(false).canCloseWithEscape(true).body(List.of(icon,DialogBody.plainMessage(note,300))).build();

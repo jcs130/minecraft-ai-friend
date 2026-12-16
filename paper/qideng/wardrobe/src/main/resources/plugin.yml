@@ -1,6 +1,6 @@
 name: QidengWardrobe
 main: city.qideng.wardrobe.Wardrobe
-version: '0.1.0'
+version: '0.2.0'
 api-version: '26.3'
 depend: [QidengAccess, QidengSociety]
 description: 栖灯行装 · 三套自选衣装、三镇与百工渡的居民衣装

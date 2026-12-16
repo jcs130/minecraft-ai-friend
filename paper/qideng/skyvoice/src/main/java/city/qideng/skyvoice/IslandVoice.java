@@ -31,6 +31,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
     private SkyCity sky;
     private QidengVoice voice;
     private LocalPipe asr,tts;
+    private PartnerStudio studio;
     private volatile boolean active;
 
     @Override public void onEnable() {
@@ -55,13 +56,25 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         services.register(SkySpeech.class,this,this,ServicePriority.Normal);
         services.register(SkyNarrator.class,this,this,ServicePriority.Normal);
         if ("qiandeng".equals(tts.cast())) {
-            services.register(CompanionCast.class,role->{
-                if (!active || role==null || !role.matches("linxi|suli|vera|mia|barton|allen|"
-                        +"r(?:0[1-9]|1[0-2])|s[0-2][0-4](?:_[0-9a-f]{1,8})?|smith|armor|cleric|fletch|ward|flag|sheep")) return null;
-                return text->{
-                    if (!active) throw new IOException("cast offline");
-                    return speak(role,excerpt(text));
-                };
+            studio=PartnerStudio.open(this,dir);
+            services.register(CompanionCast.class,new CompanionCast(){
+                @Override public city.qideng.voice.SpeechSynthesizer select(String role){
+                    if (!active || role==null || !role.matches("linxi|suli|vera|mia|barton|allen|"
+                            +"r(?:0[1-9]|1[0-2])|s[0-2][0-4](?:_[0-9a-f]{1,8})?|smith|armor|cleric|fletch|ward|flag|sheep")) return null;
+                    return text->{
+                        if(!active)throw new IOException("cast offline");
+                        return speak(role,excerpt(text));
+                    };
+                }
+                @Override public city.qideng.voice.SpeechSynthesizer personal(String role){
+                    var fallback=select(role);
+                    if(studio==null||fallback==null)return fallback;
+                    return text->{
+                        if(!active)throw new IOException("cast offline");
+                        byte[] data=studio.render(role,text);
+                        return data!=null?samples(data):fallback.render(text);
+                    };
+                }
             },this,ServicePriority.Normal);
         }
         getLogger().info("SKYVOICE local=true capture=false text=true cast="+tts.cast());
@@ -73,6 +86,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
         for (UUID id:List.copyOf(pending.keySet())) cancel(id);
         input.shutdownNow();
         if (asr!=null) asr.close();
+        if (studio!=null) studio.close();
         if (tts!=null) tts.close();
         timer.shutdownNow();
     }
@@ -203,7 +217,9 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
     }
 
     private short[] speak(String role,String line) throws IOException {
-        byte[] raw=tts.exchange(role+" ",line.getBytes(UTF_8));
+        return samples(tts.exchange(role+" ",line.getBytes(UTF_8)));
+    }
+    private static short[] samples(byte[] raw) throws IOException {
         try {
             if (raw.length<19200 || raw.length>576000 || raw.length%2!=0) throw new IOException("empty audio");
             short[] pcm=new short[raw.length/2];
@@ -253,7 +269,7 @@ public final class IslandVoice extends JavaPlugin implements SkySpeech, SkyNarra
             } catch (RejectedExecutionException e) { probing.set(false); }
         }
         sender.sendMessage("SKYVOICE local="+active+" asr="+(active && asr.running())+" tts="+
-                (active && tts.running())+" pending="+pending.size()+" text=true cast="+(active?tts.cast():"off"));
+                (active && tts.running())+" pending="+pending.size()+" text=true cast="+(active?tts.cast():"off")+" "+(studio==null?"partner=moss":studio.stats()));
         return true;
     }
 }

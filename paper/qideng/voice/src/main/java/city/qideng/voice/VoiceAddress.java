@@ -15,8 +15,8 @@ record VoiceAddress(String name, String question, boolean stop, boolean off) {
     static VoiceAddress parse(String raw, Collection<String> directory) {
         String text=trimStart(raw.strip().replaceAll("(?<=[一-鿿])\\s+(?=[一-鿿])",""));
         String plain=text.replaceAll("[，。！？、,.!?\\s]+$", "");
-        if (List.of("结束私聊", "暂停私聊", "关闭居民语音", "停止居民语音").contains(plain))
-            return new VoiceAddress("", "", true,plain.endsWith("居民语音"));
+        if (List.of("结束私聊", "暂停私聊", "关闭居民语音", "停止居民语音", "关闭伙伴语音", "停止伙伴语音").contains(plain))
+            return new VoiceAddress("", "", true,plain.endsWith("语音"));
         String rest=text;
         for(String prefix: INTRO) if(rest.startsWith(prefix)) {
             rest=trimStart(rest.substring(prefix.length()));

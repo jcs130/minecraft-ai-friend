@@ -86,7 +86,7 @@ def trial():
     try:
         with lab.run():
             yard.base.voice.check_udp(lab.proc.pid,udp)
-            assert status()['outfits']==43
+            assert status()['outfits']==49
             lab.send("weather clear")
             lab.send("time set 2000")
             p=g.start(tmp,args.client_home,lab.port)
@@ -106,7 +106,7 @@ def trial():
                 scene('shot-plain')
                 scene('receive')
                 expect('active',1,22)
-                assert status()['models']==43 and status()['rejected']==0
+                assert status()['models']==49 and status()['rejected']==0
                 for i,look in enumerate(('jade','maple','dusk'),1):
                     peer.command('ysm wear '+look)
                     peer.wait('只对开启同步的兼容客户端展示',10)
