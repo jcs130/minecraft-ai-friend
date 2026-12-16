@@ -81,6 +81,7 @@ final class PartnerCard {
         var p=s.owner;
         switch(op){
             case "close" -> {return;}
+            case "openWardrobe" -> {p.performCommand("qidengwardrobe:ysm");return;}
             case "more" -> {p.performCommand("qidengcommons:menu");return;}
             case "markBin" -> {team.bins.bind(s);return;}
             case "revokeBin" -> {team.bins.revoke(s);CompanionDuty.message(s,"已经撤销本次箱子授权。");return;}
@@ -116,12 +117,16 @@ final class PartnerCard {
                 team.customize(s,s.profile.role(),op.equals("original")?"":typed.strip());
             }
             default -> {
+                if(op.startsWith("dress-")){
+                    team.styles.change(s,s.style.outfit(),s.style.voice(),op.substring(6));
+                    show(s,"costume");return;
+                }
                 if(op.startsWith("look-")){
-                    team.styles.change(s,Integer.parseInt(op.substring(5)),s.style.voice());
+                    team.styles.change(s,Integer.parseInt(op.substring(5)),s.style.voice(),"");
                     show(s,"looks");return;
                 }
                 if(op.startsWith("timbre-")){
-                    team.styles.change(s,s.style.outfit(),op.substring(7));
+                    team.styles.change(s,s.style.outfit(),op.substring(7),s.style.model());
                     show(s,"role");return;
                 }
                 if(op.startsWith("demo-")){
@@ -289,18 +294,32 @@ final class PartnerCard {
                 page.add("查看装备","bag");
                 page.display(p,"伙伴研习",3,Material.HONEY_BOTTLE,false);
             }
+            case "costume" -> {
+                var g=team.styles.selected(s);
+                page.row(g==null?"未选择特别行装":"已选   "+g.title(),AMBER);
+                page.row(team.styles.active(s)?"选中后靠近我，就能看到新外观。":"需连接 ModernYSM 并开启居民显示。",CREAM);
+                page.row("普通外观   "+CompanionStyles.LOOKS[s.style.outfit()]+"   ·   可随时恢复",MIST);
+                if(g!=null&&g.credit().length()<=30)page.row(g.credit(),MIST);
+                for(var opt:team.styles.choices(s))page.add(opt.title(),"dress-"+opt.digest(),opt.equals(g)?JADE:CREAM);
+                page.add("恢复普通行装","dress-",AMBER);page.add("返回外观","looks",MIST);
+                page.display(p,"特别行装",1,Material.AMETHYST_SHARD,false);
+            }
             case "looks" -> {
-                page.row("当前行装   "+CompanionStyles.LOOKS[s.style.outfit()],AMBER);
+                page.row("当前行装   "+team.styles.title(s),AMBER);
                 page.row("挑一套行装。只改变外形，保留原来的职业和音色。",CREAM);
                 page.row("换装会结束本次工作，照护、守护和家用箱需要重新确认。",MIST);
                 for(var look:Persona.values())if(CompanionStyles.sex(look).equals(CompanionStyles.sex(job)))
                     page.add(CompanionStyles.LOOKS[look.ordinal()],"look-"+look.ordinal(),look.ordinal()==s.style.outfit()?JADE:CREAM);
+                if(!team.styles.choices(s).isEmpty()){
+                    page.add("特别行装","costume",AMBER);
+                    page.add("立体衣装设置","openWardrobe",JADE);
+                }
                 page.add("返回行装","role",MIST);page.add("返回伙伴","travel",MIST);
                 page.display(p,"挑选外观",1,Material.LEATHER_CHESTPLATE,false);
             }
             case "role" -> {
                 page.row(job.story,CREAM);
-                page.row(CompanionStyles.LOOKS[s.style.outfit()]+"    "+team.styles.get(s,s.style.voice()).title(),AMBER);
+                page.row(team.styles.title(s)+"    "+team.styles.get(s,s.style.voice()).title(),AMBER);
                 page.row("切换职业保留小名、手记与本领。换形会结束工作、照护和箱子授权。",MIST);
                 page.add("挑选外观","looks",JADE);page.add("挑选声音","tones0",JADE);
                 for(var row:Persona.values())page.add(row.name+" · "+row.job,"role-"+row.ordinal(),row==job?JADE:CREAM);

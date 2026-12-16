@@ -1,6 +1,6 @@
 # 栖灯行装
 
-纸服保留村民、浮岛人形和普通玩家的服务器身份。安装 [ModernYSM Fabric 26.3 的 2.6.6.6-5](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 后，登录并输入 `/ysm`，可自愿切换到本服模型目录。首次传输约 322 KiB，三套个人行装与 40 套角色衣装都走游戏连接。客户端会在自己的游戏目录缓存。没有安装模组也能使用全部玩法。
+纸服保留村民、浮岛人形和普通玩家的服务器身份。安装 [ModernYSM Fabric 26.3 的 2.6.6.6-5](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 后，登录并输入 `/ysm`，可自愿切换到本服模型目录。内置三套个人行装、40 套居民衣装和六套伙伴行装，首次传输约 366 KiB。额外的[原创伙伴行装](COMPANIONS.md)也通过游戏连接发送并在客户端缓存。客户端会在自己的游戏目录缓存。没有安装模组也能使用全部玩法。
 
 ## 玩家操作
 
@@ -22,16 +22,16 @@
 - 需要 Paper 26.3 #277、JDK 25、协议 777、QidengAccess、QidengSociety 0.3.0 及其依赖。六位浮岛角色使用 QidengSky 0.9.0-qd9 的已登记名单。只升级其中一个插件前请先在副本验证依赖，建议用[同批插件](../cloud/release/README.md)。
 - 默认权限 `qideng.wardrobe.use` 给普通玩家。登录验证、本人客户端声明支持、本人开启同步三项均满足后才发版本问询。目录按本地固定表构建。每名观察者每两刻最多发三小包，全服每两刻合计至多十二包。第一次或个别连接中断时若没有看到新衣装，保留普通玩法，重连可重试。
 - [Faces](../society/src/main/java/city/qideng/society/Faces.java) 仅重绘观察者正在追踪的登记实体。同一个实体编号和 UUID 继续接收交互。对端收到一份不列入 Tab 的临时资料以供模组识别人形，离开视野、切换维度或关闭后移除。浮岛角色额外隐藏重复姓名，保留地标的说明与入口。服务器没有为显示增加玩家、账号或机器人。客户端插件若直接数所有临时资料，读数可能多于 Tab，在线人数以服务器为准。
-- 未启用的观察者照常看 34 位地面居民的人形，接受独立 `/folk pack` 后可看专属皮肤。浮岛沿用六种普通人形。其他野生村民、远镇分铺、个人伙伴和交互板都不套用这批模型。模型开关不授权聊天、照护、模型推理或语音。
+- 未启用的观察者照常看 34 位地面居民的人形，接受独立 `/folk pack` 后可看专属皮肤。浮岛沿用六种普通人形。只能看见自己的伙伴。其他野生村民、远镇分铺和交互板都不套用这批模型。模型开关不授权聊天、照护、模型推理或语音。
 - 选择和接收开关写入自己的 Paper 玩家数据。插件目录中的 `catalog.bin` 是 120 字节的服务器缓存标识，随实例备份，勿随包分发。新目录会产生新标识。控制台 `ysm` 仅输出接收、下发、拒绝与超时计数。服务端计数无法证明客户端已经渲染。
 
 ## 离线图鉴
 
 从开发预发布取 `qideng-lookbook-26.3.zip`，解压后用浏览器打开 `qideng-lookbook.html`。按地区、名字、职业或掌故搜索，点熟人翻到对方的小传。拖动转身或用左右键，空格暂停，双击回正。选择一套行旅衣装可以复制游戏内换装指令。
 
-`python -B wardrobe/lookbook.py` 从 [地面人设](../society/src/main/resources/people.yml)、[浮岛人设](../cloud/src/main/java/org/qiandengji/hudpilot/SkyRole.java)和 [43 套原始造型](models.py)重建 `wardrobe/build/lookbook.html`。只用 Python 标准库，不需要服务器、声音或模型服务。图鉴用浏览器脚本绘制立体方块、前后衣纹和四种动作，无外部脚本、字体和请求。它展示设计数据，游戏里的光照、动作混合和遮挡以实际客户端为准。
+`python -B wardrobe/lookbook.py` 从 [地面人设](../society/src/main/resources/people.yml)、[浮岛人设](../cloud/src/main/java/org/qiandengji/hudpilot/SkyRole.java)和 [49 套原始造型](models.py)重建 `wardrobe/build/lookbook.html`。只用 Python 标准库，不需要服务器、声音或模型服务。图鉴用浏览器脚本绘制立体方块、前后衣纹和四种动作，无外部脚本、字体和请求。它展示设计数据，游戏里的光照、动作混合和遮挡以实际客户端为准。
 
-可用 `python -B wardrobe/it/lookbook.py --browser "浏览器可执行文件路径"` 调用支持无头模式的 Chromium 系浏览器。每次建立空白临时配置，检查 43 套服装共 172 个姿势、7 个筛选按钮和熟人跳转。验证页面从源码即时生成，读取结果后即关闭浏览器。
+可用 `python -B wardrobe/it/lookbook.py --browser "浏览器可执行文件路径"` 调用支持无头模式的 Chromium 系浏览器。每次建立空白临时配置，检查 49 套服装共 196 个姿势、8 个筛选按钮和熟人跳转。验证页面从源码即时生成，读取结果后即关闭浏览器。
 
 ## 复建与验收
 

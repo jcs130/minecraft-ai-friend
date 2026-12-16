@@ -145,6 +145,10 @@ public final class LabClient implements ClientModInitializer {
                 case "pet-tailor" -> focus(screen,"行装与名字");
                 case "pet-skin" -> focus(screen,"挑选外观");
                 case "pet-dress" -> focus(screen,"青枝药囊");
+                case "pet-extra" -> focus(screen,"特别行装");
+                case "pet-cormy" -> focus(screen,"可米·橘灯");
+                case "pet-drone" -> focus(screen,"巡风无人机");
+                case "pet-standard" -> focus(screen,"恢复普通行装");
                 case "pet-voice" -> focus(screen,"挑选声音");
                 case "pet-stock" -> focus(screen,"行囊与装备");
                 case "pet-cook" -> focus(screen,"伙伴工坊");

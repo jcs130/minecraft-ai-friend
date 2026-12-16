@@ -3,7 +3,8 @@ main: city.qideng.wardrobe.Wardrobe
 version: '0.2.0'
 api-version: '26.3'
 depend: [QidengAccess, QidengSociety]
-description: 栖灯行装 · 三套自选衣装、三镇与百工渡的居民衣装
+softdepend: [QidengCommons]
+description: 栖灯行装 · 玩家、同行伙伴和居民的立体衣装
 commands:
   ysm:
     description: 选择个人衣装或自愿开启 ModernYSM 同步

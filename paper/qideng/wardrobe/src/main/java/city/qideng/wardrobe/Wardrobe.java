@@ -51,6 +51,9 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
             society=getPlugin(Society.class);
             Society.class.getMethod("updateResidentLooks",Player.class,boolean.class);
             outfits=new Rack(getDataFolder().toPath());
+            if(outfits.skipped!=null) getLogger().warning("Skipped incomplete companion models ("+outfits.skipped+").");
+            if(!outfits.local.isEmpty()&&Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))
+                Costumes.publish(this);
             var messenger=getServer().getMessenger();
             messenger.registerOutgoingPluginChannel(this,Wire.CHANNEL);
             messenger.registerIncomingPluginChannel(this,Wire.CHANNEL,this);
@@ -64,11 +67,33 @@ public final class Wardrobe extends JavaPlugin implements Listener,PluginMessage
     }
     @Override public void onDisable(){
         for(var view:viewers.values()) finish(view);
+        Bukkit.getServicesManager().unregisterAll(this);
         viewers.clear();next.clear();invited.clear();attempted.clear();
         Bukkit.getScheduler().cancelTasks(this);
         HandlerList.unregisterAll((Listener)this);
         getServer().getMessenger().unregisterIncomingPluginChannel(this);
         getServer().getMessenger().unregisterOutgoingPluginChannel(this);
+    }
+    private static final class Costumes implements city.qideng.commons.Correspondents.PersonalWardrobe {
+        final Wardrobe plugin;
+        final List<city.qideng.commons.Correspondents.Garment> catalog;
+        private Costumes(Wardrobe plugin){
+            this.plugin=plugin;
+            catalog=plugin.outfits.local.values().stream().map(g->new city.qideng.commons.Correspondents.Garment(
+                    g.digest(),g.key(),g.title(),g.sex(),g.credit())).toList();
+        }
+        static void publish(Wardrobe w){
+            Bukkit.getServicesManager().register(city.qideng.commons.Correspondents.PersonalWardrobe.class,
+                new Costumes(w),w,org.bukkit.plugin.ServicePriority.Normal);
+        }
+        @Override public List<city.qideng.commons.Correspondents.Garment> collection(Player player){
+            return valid(player)?catalog:List.of();
+        }
+        @Override public boolean active(Player player){
+            if(!eligible(player)||!plugin.opted(player)||!plugin.residents(player))return false;
+            var v=plugin.viewers.get(player.getUniqueId());
+            return v!=null&&v.player==player&&v.phase==Phase.READY;
+        }
     }
     private static boolean valid(Player p) {
         return p!=null&&p.isOnline()&&Session.ready(p)&&p.hasPermission("qideng.wardrobe.use");

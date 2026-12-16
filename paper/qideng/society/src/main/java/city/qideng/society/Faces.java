@@ -132,7 +132,7 @@ final class Faces extends PacketListenerAbstract {
                 current.remove(id);
                 mannequin(u,id,f,v);
             }
-            if(want) changes.put(id,f.person.key());
+            if(want) changes.put(id,f.person.attire());
         }
         if(p.getWorld().getKey().toString().equals("qideng:sky")) {
             var sky=Bukkit.getPluginManager().getPlugin("QidengSky");

@@ -13,7 +13,8 @@ import rip.ysm.security.*;
 final class Wire {
     static final String CHANNEL="yes_steve_model:2_6_0";
     private static final String VERSION="2.6.0";
-    static final int LIMIT=1024;
+    // Up to 57 pairs of 10-byte varlongs plus the bounded handshake envelope.
+    static final int LIMIT=1536;
     private static final SecureRandom random=new SecureRandom();
     record Packet(int id,byte[] body) {}
     record Selection(boolean clear,Rack.Look look) {}
@@ -53,7 +54,7 @@ final class Wire {
         return new Packet(in.read(),in.readAllBytes());
     }
     private static byte[] wrap(int id,byte[] data) throws IOException {
-        require(data.length<15000);
+        require(data.length<30000);
         var out=new ByteArrayOutputStream();
         integer(out,data.length+1);out.write(id);out.write(data);
         return out.toByteArray();
@@ -98,7 +99,7 @@ final class Wire {
         return new Selection(false,l);
     }
     private static YSMByteBuf frame(int kind) {
-        var out=new YSMByteBuf(Unpooled.buffer(256,16384));
+        var out=new YSMByteBuf(Unpooled.buffer(256,30720));
         byte[] pad=new byte[24];random.nextBytes(pad);
         out.writeGarbageHeader(pad.length,pad);
         out.writeByte((byte)kind);

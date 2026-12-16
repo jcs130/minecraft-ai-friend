@@ -46,8 +46,13 @@ final class CompanionBook implements AutoCloseable {
             s.execute("""
                 CREATE TABLE IF NOT EXISTS companion_outfits(
                  actor TEXT NOT NULL REFERENCES partners(actor),role INTEGER NOT NULL,outfit INTEGER NOT NULL,
-                 voice TEXT NOT NULL, PRIMARY KEY(actor,role))
+                 voice TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', PRIMARY KEY(actor,role))
                 """);
+            boolean models=false;
+            try(var r=s.executeQuery("PRAGMA table_info(companion_outfits)")){
+                while(r.next())if("model".equals(r.getString("name")))models=true;
+            }
+            if(!models)s.execute("ALTER TABLE companion_outfits ADD COLUMN model TEXT NOT NULL DEFAULT ''");
             s.execute("""
                 CREATE TABLE IF NOT EXISTS companion_journal(
                     actor TEXT PRIMARY KEY REFERENCES partners(actor),answer INTEGER NOT NULL DEFAULT 0,
@@ -57,17 +62,17 @@ final class CompanionBook implements AutoCloseable {
         }
     }
     synchronized CompanionStyles.Style appearance(Profile profile) throws SQLException {
-        try(var s=db.prepareStatement("SELECT outfit,voice FROM companion_outfits WHERE actor=? AND role=?")){
+        try(var s=db.prepareStatement("SELECT outfit,voice,model FROM companion_outfits WHERE actor=? AND role=?")){
             s.setString(1,profile.actor());s.setInt(2,profile.role());
             try(var r=s.executeQuery()){
-                return r.next()?new CompanionStyles.Style(r.getInt(1),r.getString(2)):null;
+                return r.next()?new CompanionStyles.Style(r.getInt(1),r.getString(2),r.getString(3)):null;
             }
         }
     }
     synchronized void appearance(Profile p,CompanionStyles.Style style) throws SQLException {
-        update("INSERT INTO companion_outfits(actor,role,outfit,voice) VALUES(?,?,?,?) "
-            +"ON CONFLICT(actor,role) DO UPDATE SET outfit=excluded.outfit, voice=excluded.voice",
-            p.actor(),p.role(),style.outfit(),style.voice());
+        update("INSERT INTO companion_outfits(actor,role,outfit,voice,model) VALUES(?,?,?,?,?) "
+            +"ON CONFLICT(actor,role) DO UPDATE SET outfit=excluded.outfit, voice=excluded.voice, model=excluded.model",
+            p.actor(),p.role(),style.outfit(),style.voice(),style.model());
     }
     synchronized Journal journal(String actor) throws SQLException {
         try(var s=db.prepareStatement("SELECT answer,home,wheat,carrots,potatoes,beets,wards FROM companion_journal WHERE actor=?")){

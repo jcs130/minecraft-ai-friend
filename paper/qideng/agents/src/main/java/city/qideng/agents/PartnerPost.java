@@ -29,7 +29,7 @@ final class PartnerPost implements Correspondents {
         var s=team.onboardSeat(p);
         if(s==null||body==null||s.body!=body||s.style==null)return null;
         long gen=team.generation(p,body);
-        return gen<=0?null:new Outfit(s.profile.name(),s.profile.persona().job,s.style.outfit(),gen);
+        return gen<=0?null:new Outfit(s.profile.name(),s.profile.persona().job,s.style.outfit(),gen,team.styles.model(s));
     }
     @Override public void redress(Player p,org.bukkit.entity.Villager body,long generation){
         var s=team.onboardSeat(p);

@@ -8,7 +8,45 @@ import static city.qideng.agents.Partners.Seat;
 
 /** Immutable voice and outfit keys. No URLs, filesystem paths, player profiles or model uploads. */
 final class CompanionStyles {
-    record Style(int outfit,String voice) {}
+    record Style(int outfit,String voice,String model) {}
+    record Choice(String digest,String key,String title,String sex,String credit) {}
+    private static final class Wardrobe {
+        static city.qideng.commons.Correspondents.PersonalWardrobe catalog(){
+            var provider=org.bukkit.Bukkit.getServicesManager().getRegistration(
+                    city.qideng.commons.Correspondents.PersonalWardrobe.class);
+            return provider!=null&&provider.getPlugin().isEnabled()&&
+                provider.getPlugin()==org.bukkit.Bukkit.getPluginManager().getPlugin("QidengWardrobe")
+                ?provider.getProvider():null;
+        }
+        static boolean active(Seat s){
+            var c=catalog();return c!=null&&c.active(s.owner);
+        }
+        static List<Choice> list(Seat s){
+            var c=catalog();if(c==null)return List.of();
+            return c.collection(s.owner).stream().filter(item->item.sex().equals("通用")||
+                item.sex().equals(sex(s.profile.persona()))).map(item->new Choice(item.digest(),item.key(),
+                item.title(),item.sex(),item.credit())).toList();
+        }
+    }
+    private boolean available(){
+        var pm=org.bukkit.Bukkit.getPluginManager();
+        return pm.isPluginEnabled("QidengCommons")&&pm.isPluginEnabled("QidengWardrobe");
+    }
+    List<Choice> choices(Seat s){return available()?Wardrobe.list(s):List.of();}
+    boolean active(Seat s){return available()&&Wardrobe.active(s);}
+    Choice selected(Seat s){
+        if(s.style.model.isEmpty())return null;
+        for(var g:choices(s))if(g.digest.equals(s.style.model))return g;
+        return null;
+    }
+    String model(Seat s){
+        var g=selected(s);
+        return g!=null?g.key:"";
+    }
+    String title(Seat s){
+        var g=selected(s);
+        return g!=null&&active(s)?g.title:LOOKS[s.style.outfit];
+    }
     record Timbre(String key,String sex,String age,String trade) {
         String title(){return sex+" · "+age+" · "+trade;}
     }
@@ -59,19 +97,23 @@ final class CompanionStyles {
     void load(Seat s) throws SQLException {
         var p=s.profile.persona();
         var saved=team.book.appearance(s.profile);
-        s.style=saved!=null&&fits(p,saved.outfit)&&get(s,saved.voice)!=null?saved:new Style(p.ordinal(),p.voice);
+        s.style=saved!=null&&fits(p,saved.outfit)&&get(s,saved.voice)!=null?saved:new Style(p.ordinal(),p.voice,"");
         s.sample=null;
     }
-    void change(Seat s,int look,String voice) throws SQLException {
+    void change(Seat s,int look,String voice,String model) throws SQLException {
+        if(!model.isEmpty()&&!model.equals(s.style.model)
+                &&(!active(s)||choices(s).stream().noneMatch(g->g.digest.equals(model)))){
+            s.owner.sendMessage("先在行装面板开启立体衣装和居民显示。");return;
+        }
         if(!fits(s.profile.persona(),look)||get(s,voice)==null)return;
-        var style=new Style(look,voice);
+        var style=new Style(look,voice,model);
         if(!style.equals(s.style)){
             team.book.appearance(s.profile,style);
             s.style=style;
             s.sample=null;
             team.refit(s);
         }
-        s.owner.sendMessage("已记住这套行装和音色。"+LOOKS[look]+" · "+get(s,voice).title());
+        s.owner.sendMessage("已记住这套行装和音色。"+title(s)+" · "+get(s,voice).title());
     }
     boolean accepts(Seat s,String role){
         return s.style!=null&&get(s,role)!=null&&(s.style.voice.equals(role)

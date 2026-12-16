@@ -19,7 +19,7 @@ final class CompanionLooks {
             int i=look.style();
             String key="buddy"+i;
             if(dress)provider.redress(p,v,look.generation());
-            return new Cast.Person(key,key,look.name(),look.job(),"同行伙伴","","","","","",
+            return new Cast.Person(key,key,look.name(),look.job(),"同行伙伴","","","","",look.model(),
                 COAT[i],TRIM[i],DEFAULT[i],"");
         }
         return null;

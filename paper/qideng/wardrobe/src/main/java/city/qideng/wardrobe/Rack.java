@@ -7,7 +7,7 @@ import java.security.*;
 import java.util.*;
 import rip.ysm.security.YsmCrypt;
 
-/** Only bundled, locally authored outfits. No client uploads or filesystem-selected model IDs. */
+/** Bundled outfits plus an optional, offline-compiled owner collection. No client uploads. */
 final class Rack {
     enum Look {
         JADE("竹雨"), DUSK("夜渡"), MAPLE("枫信");
@@ -24,6 +24,11 @@ final class Rack {
     }
     record Ref(long a,long b) {}
     record Cloth(Ref ref,String key,byte[] bytes) {}
+    record Fitting(String digest,String title,String sex,String credit) {
+        String key(){return "x"+digest.substring(0,15);}
+    }
+    final Map<String,Fitting> local=new LinkedHashMap<>();
+    String skipped;
     final Map<Ref,Cloth> items=new LinkedHashMap<>();
     final Set<String> uniforms=new HashSet<>();
     final byte[] index,cache;
@@ -58,13 +63,59 @@ final class Rack {
                 if(in==null) throw new IOException("use wardrobe/assemble.py");
                 byte[] raw=in.readNBytes(65537);
                 if(raw.length<2048||raw.length>65536) throw new IOException("invalid model");
-                String sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
-                long[] h=YsmCrypt.calculateModelHashes(sha,index);
-                var bytes=YsmCrypt.encryptServerCache(raw,index,h[0],h[1]);
-                var ref=new Ref(h[0],h[1]);
-                if(bytes.length>12288 || !YsmCrypt.verifyServerCache(bytes,h[0],h[1])
-                        ||items.put(ref,new Cloth(ref,key,bytes))!=null) throw new IOException("invalid model cache");
+                var item=encode(key,raw,hash(raw),12288);
+                if(items.put(item.ref(),item)!=null)throw new IOException("duplicate asset");
             }
         }
+        Path path=folder.resolve("companions");
+        if(!Files.notExists(path,LinkOption.NOFOLLOW_LINKS)){
+            try { readPersonal(path); }
+            catch(Exception ex){ skipped=ex.getClass().getSimpleName(); }
+        }
+    }
+    private static String hash(byte[] data) throws GeneralSecurityException {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(data));
+    }
+    private static byte[] bounded(Path p,int limit)throws IOException{
+        if(!Files.isRegularFile(p,LinkOption.NOFOLLOW_LINKS)||Files.size(p)>limit)throw new IOException("invalid file");
+        try(var input=Files.newInputStream(p,LinkOption.NOFOLLOW_LINKS)){
+            byte[] data=input.readNBytes(limit+1);
+            if(data.length>limit)throw new IOException("invalid length");
+            return data;
+        }
+    }
+    private Cloth encode(String key,byte[] raw,String sha,int limit)throws Exception{
+        long[] h=YsmCrypt.calculateModelHashes(sha,index);
+        var bytes=YsmCrypt.encryptServerCache(raw,index,h[0],h[1]);
+        var ref=new Ref(h[0],h[1]);
+        if(bytes.length>limit||!YsmCrypt.verifyServerCache(bytes,h[0],h[1]))throw new IOException("invalid model cache");
+        return new Cloth(ref,key,bytes);
+    }
+    private void readPersonal(Path folder)throws Exception{
+        if(!Files.isDirectory(folder,LinkOption.NOFOLLOW_LINKS))throw new IOException("invalid folder");
+        var pending=new LinkedHashMap<Ref,Cloth>();
+        var found=new LinkedHashMap<String,Fitting>();
+        var names=new HashSet<String>();
+        var rows=new String(bounded(folder.resolve("manifest.tsv"),8192),java.nio.charset.StandardCharsets.UTF_8).lines().toList();
+        if(rows.isEmpty()||rows.size()>8||bounded(folder.resolve("NOTICE.txt"),262144).length==0)
+            throw new IOException("invalid companion collection");
+        for(var line:rows){
+            var v=line.split("\t",-1);
+            if(v.length!=4 || !v[0].matches("[0-9a-f]{64}") || !v[1].matches("[\\p{L}0-9· _-]{1,12}")
+                    || v[1].isBlank() || !names.add(v[1]) || !v[2].matches("男|女|通用") || v[3].isBlank()
+                    || !v[3].matches("[\\p{L}0-9· 　—+/._、，（）()-]{1,80}"))
+                throw new IOException("invalid companion manifest");
+            var fit=new Fitting(v[0],v[1],v[2],v[3]);
+            var raw=bounded(folder.resolve(fit.digest()+".bin"),262144);
+            if(raw.length<2048||!hash(raw).equals(fit.digest())||found.put(fit.key(),fit)!=null)
+                throw new IOException("invalid companion asset");
+            var item=encode(fit.key(),raw,fit.digest(),27648);
+            if(items.containsKey(item.ref())||pending.put(item.ref(),item)!=null)
+                throw new IOException("duplicate companion");
+        }
+        // Install only a complete set. A damaged optional package never hides the base outfits.
+        items.putAll(pending);
+        local.putAll(found);
+        uniforms.addAll(found.keySet());
     }
 }

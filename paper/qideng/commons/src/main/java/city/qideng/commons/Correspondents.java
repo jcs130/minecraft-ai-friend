@@ -13,7 +13,15 @@ public interface Correspondents {
         public boolean companion() { return face<0; }
     }
     /** Optional owner-only projection. Does not adopt the body or grant any right to act as it. */
-    record Outfit(String name,String job,int style,long generation) {}
+    record Outfit(String name,String job,int style,long generation,String model) {
+        public Outfit(String name,String job,int style,long generation){this(name,job,style,generation,"");}
+    }
+    record Garment(String digest,String key,String title,String sex,String credit) {}
+    /** Immutable server catalog. Never accepts a path, model bytes or an arbitrary client selection. */
+    interface PersonalWardrobe {
+        java.util.List<Garment> collection(Player owner);
+        boolean active(Player owner);
+    }
     default Outfit outfit(Player owner,org.bukkit.entity.Villager body){return null;}
     default void redress(Player owner,org.bukkit.entity.Villager body,long generation){}
     record Plan(String route,String title,String letter,String meet,String thanks) {}

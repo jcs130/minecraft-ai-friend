@@ -2,6 +2,21 @@
 from companion_garden import *
 import argparse
 import pad
+import shutil
+
+def prepare(opts):
+    lab,udp=t.prepare(opts,wardrobe=True)
+    if opts.art_directory:
+        source=opts.art_directory.resolve(strict=True)
+        installed=lab.home/"plugins/QidengWardrobe/companions"
+        installed.mkdir(parents=True)
+        for name in ("manifest.tsv","NOTICE.txt"):shutil.copyfile(source/name,installed/name)
+        for row in (source/'manifest.tsv').read_text('utf-8').splitlines():
+            sha=row.split('\t')[0]
+            assert len(sha)==64 and all(c in "0123456789abcdef" for c in sha)
+            assert hashlib.sha256((source/(sha+'.bin')).read_bytes()).hexdigest()==sha
+            shutil.copyfile(source/(sha+'.bin'),installed/(sha+'.bin'))
+    return lab,udp
 
 def view(lab,tmp,scene,log):
     scene("joy-connect",10)
@@ -48,6 +63,23 @@ def view(lab,tmp,scene,log):
     scene("pet-watch",.65)
     shot("peeroutfit")
     assert "shot-peeroutfit folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy2" in log()
+    if args.art_directory:
+        ids={row.split('\t')[1]:"x"+row[:15] for row in (args.art_directory/"manifest.tsv").read_text("utf8").splitlines()}
+        for label,model in (("cormy",ids["可米·橘灯"]),("drone",ids["巡风无人机"]),("standard","buddy2")):
+            scene("pet-open")
+            scene("pet-tailor")
+            scene("pet-skin")
+            scene("pet-extra")
+            scene("pet-"+label,2)
+            shot("panel"+label,"特别行装")
+            scene("exit")
+            near()
+            scene("pet-watch",.65)
+            shot("peer"+label)
+            assert "shot-peer"+label+" folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_"+model in log()
+            scene("pet-tap")
+            shot("tap"+label,"我的伙伴")
+            scene("exit")
     scene("pet-open")
     scene("pet-book")
     shot("diary","同行手记")
@@ -72,9 +104,10 @@ def view(lab,tmp,scene,log):
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--client-home",type=Path,required=True)
+    parser.add_argument("--art-directory",type=Path,help="optional compiled project art for two extra appearances")
     parser.add_argument("--cache",type=Path,required=True)
     parser.add_argument("--modern-ysm",type=Path,required=True)
     parser.add_argument("--accept-eula",action="store_true",required=True)
     args=parser.parse_args()
     args.cache=args.cache.resolve(strict=True)
-    pad.run(args,args.client_home,view,setup=lambda opts:t.prepare(opts,wardrobe=True))
+    pad.run(args,args.client_home,view,setup=prepare)

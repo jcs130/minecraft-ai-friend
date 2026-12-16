@@ -74,7 +74,7 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
             sources.append(ROOT / "residents/src/main/java/city/qideng/residents/ResidentSpeechEvent.java")
         if module == "agents":
             sources.append(ROOT / "commons/src/main/java/city/qideng/commons/GardenCare.java")
-        if module in ("agents", "society"):
+        if module in ("agents", "society", "wardrobe"):
             sources.append(ROOT / "commons/src/main/java/city/qideng/commons/Correspondents.java")
         if module == "cloud":
             sources += [PILOT / "src" / f for f in ("HubStore.java", "ContentRegistry.java")]
@@ -114,7 +114,7 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                 for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix().lower()):
                     if item.is_file():
                         raw = item.read_bytes()
-                        if root == classes and module in ("agents", "society") and item.relative_to(root).as_posix().startswith(
+                        if root == classes and module in ("agents", "society", "wardrobe") and item.relative_to(root).as_posix().startswith(
                                 ("city/qideng/commons/Correspondents", "city/qideng/commons/GardenCare")):
                             continue
                         if root == classes and module == "commons" and item.relative_to(root).as_posix().startswith(

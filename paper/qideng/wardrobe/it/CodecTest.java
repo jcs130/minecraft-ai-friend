@@ -92,6 +92,41 @@ public final class CodecTest {
         var second=key(cached);
         cached.index(again,reply(second,2,List.of()));
         check(cached.request(again,reply(second,4,List.of())).isEmpty());
+        if(args.length==2){
+            // The provided fixtures are copied to this private temp folder before any mutation.
+            Path source=Path.of(args[1]),added=Files.createDirectories(root.resolve("companions"));
+            var rows=Files.readAllLines(source.resolve("manifest.tsv"));
+            check(!rows.isEmpty()&&rows.size()<=8);
+            for(var text:List.of("manifest.tsv","NOTICE.txt")) Files.copy(source.resolve(text),added.resolve(text));
+            for(var row:rows){
+                String digest=row.split("\t")[0];
+                check(digest.matches("[a-f0-9]{64}"));
+                Files.copy(source.resolve(digest+".bin"),added.resolve(digest+".bin"));
+            }
+            var own=new Rack(root);
+            check(own.skipped==null&&own.items.size()==49+rows.size()&&own.local.size()==rows.size());
+            for(var item:own.local.values()){
+                check(Wire.read(Wire.uniform(7,item.key(),own)).id()==4);
+                denied(()->Wire.choose(choice("qideng_"+item.key(),"cloth")));
+            }
+            var full=new Wire.Link();
+            var secret=key(full);
+            full.index(own,reply(secret,2,List.of()));
+            var all=reply(secret,4,List.copyOf(own.items.keySet()));
+            check(all.body().length<Wire.LIMIT-3);
+            var sent=full.request(own,all);
+            check(sent.size()==own.items.size()&&sent.stream().allMatch(f->f.length<30100));
+            Files.writeString(added.resolve("manifest.tsv"),rows.getFirst()+"\n",StandardOpenOption.APPEND);
+            var duplicate=new Rack(root);
+            check(duplicate.skipped!=null&&duplicate.local.isEmpty()&&duplicate.items.size()==49);
+            Files.write(added.resolve("manifest.tsv"),rows);
+            Files.write(added.resolve(rows.getLast().split("\t")[0]+".bin"),new byte[2048]);
+            var altered=new Rack(root);
+            check(altered.skipped!=null&&altered.local.isEmpty()&&altered.items.size()==49);
+            Files.writeString(added.resolve("manifest.tsv"),"../nope\tnope\t男\tnope\n");
+            var invalid=new Rack(root);
+            check(invalid.skipped!=null&&invalid.local.isEmpty()&&invalid.items.size()==49);
+        }
         Files.write(root.resolve("catalog.bin"),new byte[10]);
         denied(()->new Rack(root));
         System.out.println("PASS wardrobe codec "+checks+" checks, bytes="+frames.stream().mapToInt(f->f.length).sum());

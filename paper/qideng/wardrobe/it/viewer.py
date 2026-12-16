@@ -96,6 +96,10 @@ def trial():
                 wait('joined')
                 time.sleep(3)
                 yard.send(lab,'commonscheck','COMMONS ready=true verified=1 basic=1 unsafe=0')
+                # Keep the resident-only count meaningful. partner_views.py covers active companions.
+                yard.require_count(lab,'@e[tag=qd_private_companion]',1)
+                scene('pet-rest',2)
+                yard.require_count(lab,'@e[tag=qd_private_companion]',0)
                 expect('clients',1,5)
                 peer,view=t.enter(lab,'QdOther',2)
                 assert status()['versions']==0 and status()['clients']==1
