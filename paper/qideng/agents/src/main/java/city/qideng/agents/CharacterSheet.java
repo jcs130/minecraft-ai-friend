@@ -27,6 +27,10 @@ record CharacterSheet(Temper temper,String origin,String wish) {
         String value=Normalizer.normalize(text.strip(),Normalizer.Form.NFKC);
         if(value.length()>limit||!value.matches("[\\p{IsHan}A-Za-z0-9 ，。！？、：；‘’“”《》·…—,.!?:;()~\\-]*")
                 ||UNSAFE.matcher(value).find())return null;
+        // Keep natural Chinese typography. Validate against the same NFKC result even when
+        // the original contained full-width punctuation, digits, spaces or a mixed alphabet.
+        String raw=text.strip();
+        if(raw.length()<=limit&&raw.matches("[\\p{IsHan}A-Za-z0-9 ，。！？、：；‘’“”《》·…—,.!?:;()~\\-]*"))return raw;
         return value;
     }
     CharacterSheet {

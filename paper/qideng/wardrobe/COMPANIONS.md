@@ -40,6 +40,28 @@ python -B wardrobe/it/owner_art.py --cache .lab --collection "$work/candidate"
 
 输出路径必须尚未存在。只将通过检查的 candidate 整个目录在停服时安装为 plugins/QidengWardrobe/companions，保留 manifest.tsv、NOTICE.txt 和以 SHA-256 命名的二进制文件。随实例备份，切勿打进通用插件包。绑定按内容摘要记录。缺文件、摘要错误、条目重复时整批附加外观跳过，49 套内置行装仍可用。需要恢复时停服并还原先前备份的 companions 目录。
 
+## qd22 的原创伙伴与预设
+
+不需要旧服、账号、语音或外部模型就能生成星砂、栖柚、砚雪和南弦。先按 [Wardrobe 编译](README.md) 准备依赖，在 `paper/qideng` 用一个尚不存在的目录操作。
+
+```powershell
+$work = Join-Path (Resolve-Path .lab) "four-travellers"
+python -B wardrobe/travellers.py --output $work
+python -B wardrobe/companion_import.py --cache .lab --plan "$work/plan.json" --output "$work/built"
+python -B wardrobe/it/owner_art.py --cache .lab --collection "$work/built"
+python -B wardrobe/it/profile_pins.py
+python -B wardrobe/presets.py --collection "$work/built" --output "$work/model-roles.tsv"
+python -B agents/it/studio.py --cache .lab --accept-eula --art-directory "$work/built" --role-cards "$work/model-roles.tsv"
+```
+
+最后一条仅在本人已同意 Minecraft EULA 后运行。它启动一次性回环服，验证两名普通玩家的独立设置、声音、见面语、行囊和重启恢复。四份源目录均由本仓库的几何、材质和骨骼代码生成。不要将源目录、转换计划或测试工具装入服务器。
+
+停服并冷备后，装入完整的 `built` 作为 `plugins/QidengWardrobe/companions`，角色表放在 `plugins/QidengAgents/model-roles.tsv`。整组切换和回滚。启动查 `modelProfiles=4` 与 `outfits=53`，同时确认两人的菜单和重登。给已有服务器扩充时先将全部选定源素材编成同一目录，原来的目录及数据库要留在备份中。服主另配三份本机原作时为 7 与 56。旧的可米和外观重建版均未选入。
+
+`presets.tsv` 每行绑定审核时的模型 SHA-256 与名称。导出程序还会核对实际字节。即使文件改成同名，也不能继承另一份形象的声音或立绘。自定义资料可用 `--cards` 提供同表头的独立文件。请逐一核实权利、模型版本、贴图、画像索引与声部。模型原包与服务端传输缓存均不进通用发布包。
+
+服主可用 `agents/it/audition.py --output <空闲新目录> --greetings` 在本机准备固定问候。依赖本机 Cormy-TTS 和匹配的音色表，输出不含任何玩家会话。只安装生成的 `greetings` 子目录到 `plugins/QidengSkyVoice/greetings`。在同目录上一级的 `partner.properties` 中选 `backend=cormy`。只有主人开启收听且当前身份、距离和身体都有效时才发送。目录不完整或校验错误会拒用固定片段。
+
 ## 独立验收
 
 内置 49 套通过 148 项检查。测试用 2048 贴图、密集网格和自制巡风无人机验证了大模型缓存重组。实际服务器的附加目录保留大肥鱼原包（作者 cc）、夜灯医师（Plague Doctor，哥斯拉 / Fllz，CC0）和巡风无人机（jcs130 / Codex，CC0）。未沿用旧版可米。模型原件、署名文件、转换缓存和服务器的私有导入计划均不随源码或公版插件发布。

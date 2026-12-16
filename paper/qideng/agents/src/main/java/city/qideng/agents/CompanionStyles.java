@@ -28,8 +28,7 @@ final class CompanionStyles {
         }
         static List<Choice> list(Seat s){
             var c=catalog();if(c==null)return List.of();
-            return c.collection(s.owner).stream().filter(item->item.sex().equals("通用")||
-                item.sex().equals(sex(s.profile.persona()))).map(item->new Choice(item.digest(),item.key(),
+            return c.collection(s.owner).stream().map(item->new Choice(item.digest(),item.key(),
                 item.title(),item.sex(),item.credit())).toList();
         }
     }
@@ -58,9 +57,12 @@ final class CompanionStyles {
                 ||!active(s)||find(s,fit.digest)==null)return null;
         return "model-"+fit.digest;
     }
+    boolean fits(Seat s,Choice choice){
+        return choice!=null&&(choice.sex.equals("通用")||choice.sex.equals(sex(s.visual())));
+    }
     Choice selected(Seat s){
         if(s.style.model.isEmpty())return null;
-        for(var g:choices(s))if(g.digest.equals(s.style.model))return g;
+        for(var g:choices(s))if(g.digest.equals(s.style.model)&&fits(s,g))return g;
         return null;
     }
     String model(Seat s){
@@ -117,20 +119,41 @@ final class CompanionStyles {
     }
     Timbre get(Seat s,String key){
         var t=voices.get(key);
-        return fits(s.profile.persona(),t)?t:null;
+        return fits(s.visual(),t)?t:null;
     }
-    void load(Seat s) throws SQLException {
+    boolean matches(Persona p,String key){return fits(p,voices.get(key));}
+    String describe(ModelRoles.Setting set){return voices.get(set.voice()).title();}
+    void loadBase(Seat s) throws SQLException {
         var p=s.profile.persona();
         var saved=team.book.appearance(s.profile);
-        s.style=saved!=null&&fits(p,saved.outfit)&&get(s,saved.voice)!=null?saved:new Style(p.ordinal(),p.voice,"");
+        s.style=saved!=null&&saved.outfit>=0&&saved.outfit<LOOKS.length&&matches(Persona.values()[saved.outfit],saved.voice)
+            ?saved:new Style(p.ordinal(),p.voice,"");
         s.sample=null;
     }
+    void changeBase(Seat s,boolean male)throws SQLException{
+        if(s.link!=null||sex(s.visual()).equals(male?"男":"女"))return;
+        Persona p=male?Persona.SCOUT:Persona.TRAIL;
+        var target=new Style(p.ordinal(),p.voice,"");
+        team.book.appearance(s.profile,target);
+        s.style=target;s.sample=null;s.fitting=null;s.advice=null;s.exchange++;
+        team.refit(s);
+        s.owner.sendMessage("已配好"+sex(p)+"声和普通行装。人设、职业和独立行囊保留。");
+    }
     void change(Seat s,int look,String voice,String model) throws SQLException {
+        if(s.link!=null){
+            if(s.style.outfit()!=look||!s.style.model().equals(model)||get(s,voice)==null)return;
+            if(!s.style.voice().equals(voice)){
+                team.models.edit(s,s.link.edit(s.alias(),s.character,voice));
+                team.refit(s);
+                s.owner.sendMessage("已记住这套行装和音色。只改了当前这套。");
+            }
+            return;
+        }
         if(!model.isEmpty()&&!model.equals(s.style.model)
-                &&(!active(s)||choices(s).stream().noneMatch(g->g.digest.equals(model)))){
+                &&(!active(s)||!fits(s,find(s,model)))){
             s.owner.sendMessage("先在行装面板开启立体衣装和居民显示。");return;
         }
-        if(!fits(s.profile.persona(),look)||get(s,voice)==null)return;
+        if(!fits(s.visual(),look)||get(s,voice)==null)return;
         var style=new Style(look,voice,model);
         if(!style.equals(s.style)){
             team.book.appearance(s.profile,style);
@@ -150,7 +173,7 @@ final class CompanionStyles {
         long now=System.nanoTime();
         if(s.sampleTime!=0&&now-s.sampleTime<3_500_000_000L){s.owner.sendMessage("稍等一下再试听吧。");return;}
         s.sample=key;s.sampleTime=now;
-        if(!team.voice.offer(s.owner,s.body,gen,key,s.profile.persona().hello)){
+        if(!team.voice.offer(s.owner,s.body,gen,key,team.models.greeting(s,false))){
             s.sample=null;
             s.owner.sendMessage("暂时不能试听。先连上语音，结束私聊，开启仅收听并等上一句播完。");
         }else s.owner.sendMessage("正在试听 "+get(s,key).label(s.profile.persona())+"。只给你听，还没有换声。");

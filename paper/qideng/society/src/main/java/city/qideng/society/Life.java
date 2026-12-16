@@ -237,6 +237,7 @@ final class Life {
             privateTalk.remove(p.getUniqueId());
             p.sendMessage("排队的人有点多，稍后再聊。");
         } else {
+            if(a.person().walker())city.residents.attend(a.uuid(),a.nativeGeneration(),p);
             // Do not let a shopkeeper walk behind the counter between accepting and answering.
             // The turn's identity matters even when the same player starts a new conversation.
             if(a.person().shop() && city.frontier.awaitReply(a.body(),p,

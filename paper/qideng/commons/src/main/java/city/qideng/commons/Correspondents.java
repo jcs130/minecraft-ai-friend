@@ -9,7 +9,12 @@ import org.bukkit.entity.Player;
  * The mailbox owns consent, delivery and progress. No private player chat crosses this boundary.
  */
 public interface Correspondents {
-    record Card(String id,String name,String job,String place,int face,String revision,boolean available) {
+    /** The stable working role still selects trip rules. Only the thumbnail changes on a refit. */
+    record Card(String id,String name,String job,String place,int face,String revision,boolean available,
+                int outfit,int portrait) {
+        public Card(String id,String name,String job,String place,int face,String revision,boolean available){
+            this(id,name,job,place,face,revision,available,face<0?-1-face:-1,-1);
+        }
         public boolean companion() { return face<0; }
     }
     /** Optional owner-only projection. Does not adopt the body or grant any right to act as it. */

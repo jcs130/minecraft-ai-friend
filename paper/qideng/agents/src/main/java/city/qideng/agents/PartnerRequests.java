@@ -46,7 +46,8 @@ final class PartnerRequests {
         if(choice!=Request.STOP&&sayLater(s,now))return;
         if(choice==Request.NONE||choice==Request.NOTE){
             var topic=intent(words);
-            if(!words.isBlank()&&(Counsel.personal(words)||topic==Intent.NONE)&&
+            if(!words.isBlank()&&(Counsel.personal(words)||topic==Intent.NONE||
+                    (topic==Intent.FOOD||topic==Intent.WORK)&&team.models.anecdote(s,words)!=null)&&
                     !words.matches("^(想聊聊|聊聊天|谈谈心|商量一下|说悄悄话|聊会天)[？?！!。吧吗]*$")){
                 team.counsel.ask(s,words,false,resume,null);return;
             }

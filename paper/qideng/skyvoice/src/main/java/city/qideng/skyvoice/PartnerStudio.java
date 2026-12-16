@@ -28,6 +28,10 @@ final class PartnerStudio implements AutoCloseable {
         "好，我跟你走。","我在这里等你。","好，我先停下。","我先核对要用的材料。",
         "我先看看田里有什么能收。","我把要做的事写在这儿了。","饭还热着，我们一起吃吧。","你看，桥那头的灯亮了。");
     private record Sample(int cue,String voice) {}
+    // Only the reviewed greeting sheet is indexed. No requests, chat, recordings or misses are stored.
+    private record Greeting(String voice,String phrase) {}
+    private final Map<Greeting,byte[]> welcome=new HashMap<>();
+    private boolean brokenBank;
     private final Map<Sample,byte[]> fixed=new LinkedHashMap<>(32,.75f,true);
     private static Map<String,String> resolve(InputStream stream) throws IOException {
         var result=new HashMap<String,String>();
@@ -70,10 +74,41 @@ final class PartnerStudio implements AutoCloseable {
         };
         keyFile=mode.equals("litellm")?folder.resolve("litellm.key"):null;
         if(keyFile!=null&&!Files.isRegularFile(keyFile,LinkOption.NOFOLLOW_LINKS))throw new IOException("no dedicated local key");
+        if("cormy".equals(mode)){
+            try{loadCues(folder.resolve("greetings"));}
+            catch(IOException|RuntimeException e){brokenBank=true;dropCues();}
+        }
     }
-
+    private void loadCues(Path root)throws IOException{
+        if(!Files.exists(root,LinkOption.NOFOLLOW_LINKS))return;
+        var file=root.resolve("manifest.tsv");
+        if(!Files.isDirectory(root,LinkOption.NOFOLLOW_LINKS)||!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS)
+                ||Files.size(file)>16384)throw new IOException();
+        var rows=Files.readAllLines(file);
+        if(rows.isEmpty()||rows.size()>16)throw new IOException();
+        var hashes=new HashSet<String>();
+        var counts=new HashMap<String,Integer>();
+        for(var line:rows){
+            var v=line.split("\t",-1);
+            if(v.length!=3||!aliases.containsValue(v[0])||counts.merge(v[0],1,Integer::sum)>2
+                    ||v[1].isBlank()||v[1].length()>24||v[1].chars().anyMatch(Character::isISOControl)
+                    ||!v[2].matches("[a-f0-9]{64}")||!hashes.add(v[2]))throw new IOException();
+            var sound=root.resolve(v[2]+".wav");
+            if(!Files.isRegularFile(sound,LinkOption.NOFOLLOW_LINKS)||Files.size(sound)>WIRE_MAX+44)throw new IOException();
+            byte[] data=Files.readAllBytes(sound);
+            try{
+                var hash=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(data));
+                if(!hash.equals(v[2])||welcome.putIfAbsent(new Greeting(v[0],v[1]),decode(data))!=null)
+                    throw new IOException();
+            }catch(java.security.NoSuchAlgorithmException e){throw new IOException(e);}
+            finally{Arrays.fill(data,(byte)0);}
+        }
+    }
+    private void dropCues(){
+        synchronized(welcome){for(var b:welcome.values())Arrays.fill(b,(byte)0);welcome.clear();}
+    }
     String stats(){return "partner="+mode+" matched="+aliases.size()+" rendered="+good.get()+" cached="+warm.get()
-        +" fallback="+miss.get()+" errors="+failure.get();}
+        +" fallback="+miss.get()+" errors="+failure.get()+" greetings="+(brokenBank?"invalid":welcome.size());}
     private void remember(Sample sample,byte[] pcm){
         synchronized(fixed){
             if(closed)return;
@@ -91,6 +126,10 @@ final class PartnerStudio implements AutoCloseable {
         String voice=aliases.get(role);
         if(voice==null||text==null||text.isBlank()||text.length()>24||text.chars().anyMatch(Character::isISOControl)){
             miss.incrementAndGet();return null;
+        }
+        synchronized(welcome){
+            var clip=welcome.get(new Greeting(voice,text));
+            if(clip!=null){warm.incrementAndGet();return clip.clone();}
         }
         Sample sample=new Sample(CUES.indexOf(text),voice);
         if(sample.cue>=0)synchronized(fixed){
@@ -175,6 +214,7 @@ final class PartnerStudio implements AutoCloseable {
     }
     @Override public void close(){
         closed=true;
+        dropCues();
         var c=active;if(c!=null)c.disconnect();
         synchronized(fixed){for(var b:fixed.values())Arrays.fill(b,(byte)0);fixed.clear();}
     }

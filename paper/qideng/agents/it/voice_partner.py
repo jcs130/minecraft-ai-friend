@@ -23,7 +23,7 @@ HQ="--cormy" in sys.argv
 for opt in ("--input","--cormy","--dialogue"):
     if opt in sys.argv:sys.argv.remove(opt)
 
-def speak(lab,p,cp,udp,speaker,home,question):
+def speak(lab,p,cp,udp,speaker,home,question,preset=None):
     cmd=[build.jdk("java"),"-XX:ActiveProcessorCount=2","-Xmx192m","-cp",cp,"TeaPeer",str(udp),str(speaker)]
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,cwd=lab.home.parent) as peer:
         def write(b):
@@ -46,6 +46,9 @@ def speak(lab,p,cp,udp,speaker,home,question):
                 write(question)
                 assert re.fullmatch(rb"SENT frames=\d+",peer.stdout.readline().strip())
                 p.wait("〔伙伴〕" if DIALOGUE else "我先核对要用的材料",18)
+            elif preset:
+                p.say(preset[0]+"，你好")
+                p.wait(preset[1])
             else:
                 p.say("萤草，你是做什么的？")
                 p.wait("一本没写完的食谱")
@@ -54,7 +57,10 @@ def speak(lab,p,cp,udp,speaker,home,question):
             sound=peer.stdout.readline().strip()
             print("PASS partner",info.decode(),flush=True)
             base.test(lab,"qdvoice status",f"active=0 submitted=1 .*failed=0 .*capture={str(INPUT).lower()}")
-            if HQ:
+            if preset:
+                line=base.test(lab,"skyvoice","partner=cormy matched=71 rendered=0 cached=1 fallback=0 errors=0 greetings=[1-9]")
+                print("PASS fixed private greeting",line.split("partner=")[-1],flush=True)
+            elif HQ:
                 line=base.test(lab,"skyvoice","partner=cormy matched=71 rendered=[1-9].*errors=0")
                 print("PASS",line.split("partner=")[-1],flush=True)
             p.command("qdvoice off")
@@ -67,7 +73,10 @@ def speak(lab,p,cp,udp,speaker,home,question):
     sys.path.insert(0,str(ROOT/"society/it"))
     from speech import transcribe
     text=transcribe(home,sound)
-    if DIALOGUE:
+    if preset:
+        pieces=re.findall(r"(?=([一-鿿]{2}))",preset[1])
+        assert pieces and any(part in text for part in pieces),"unexpected local recognition"
+    elif DIALOGUE:
         assert len(re.findall("[一-鿿]",text))>=3,"no recognizable model speech"
         base.test(lab,"folk","model=loopback .*companion=[1-9]")
         print("PASS real deferred model reply and intelligible private SVC",flush=True)

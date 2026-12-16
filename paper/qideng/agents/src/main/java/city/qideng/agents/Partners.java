@@ -27,6 +27,7 @@ final class Partners implements Listener,AutoCloseable {
     final AgentChannel channel;
     final PartnerVoice voice;
     final CompanionStyles styles;
+    final ModelRoles models;
     final PartnerRequests requests;
     final Counsel counsel;
     final boolean enabled, welcome;
@@ -49,6 +50,8 @@ final class Partners implements Listener,AutoCloseable {
         final Reminders reminders=new Reminders();
         CompanionBook.Profile profile;
         CompanionStyles.Style style;
+        ModelRoles.Lines lines=ModelRoles.Lines.EMPTY;
+        ModelRoles.Setting link;
         CharacterSheet character=CharacterSheet.DEFAULT;
         String interests="";
         Counsel.Advice advice;
@@ -68,7 +71,9 @@ final class Partners implements Listener,AutoCloseable {
         UUID window;
         long lastCheck, staleSince, nextBuild, nextQuestion, nextSpeech, nextHint, nextCare;
         int batches;
-        String name(){return profile.display(owner.getName());}
+        String name(){return link==null?profile.display(owner.getName()):link.name(this);}
+        String alias(){return link==null?profile.alias():link.alias();}
+        Persona visual(){return link!=null?link.visual():style==null?profile.persona():Persona.values()[style.outfit()];}
         Seat(Player p,CompanionBook.Profile profile){this.owner=p;this.profile=profile;}
     }
     Partners(Agents plugin, Residents residents,GrowthService growth,AgentChannel channel) throws SQLException {
@@ -77,6 +82,7 @@ final class Partners implements Listener,AutoCloseable {
         welcome=plugin.getConfig().getBoolean("welcome-partner",true);
         book=new CompanionBook(plugin.getDataFolder().toPath().resolve("partners.sqlite"));
         styles=new CompanionStyles(this);
+        models=new ModelRoles(this);
         requests=new PartnerRequests(this);
         counsel=new Counsel(this);
         voice=PartnerVoice.attach(plugin,this);
@@ -113,9 +119,8 @@ final class Partners implements Listener,AutoCloseable {
             s=new Seat(p,entry.profile());
             if(s.profile!=null){
                 s.notes=book.journal(s.profile.actor());
-                s.character=book.persona(s.profile.actor());
                 s.interests=book.interests(s.profile.actor());
-                styles.load(s);
+                models.load(s);
                 openStore(s);
             }
             s.gift=entry.gift();
@@ -236,7 +241,7 @@ final class Partners implements Listener,AutoCloseable {
         if(value&&s.profile!=null&&s.profile.enabled()){recall(s);return;}
         s.profile=book.setActive(s.owner.getUniqueId(),value);
         s.revision++;
-        if(value&&s.style==null)styles.load(s);
+        if(value&&s.style==null)models.load(s);
         if(value&&s.stock==null)openStore(s);
         if(!value){detach(s);s.owner.sendMessage("已暂停伙伴随行与照护。");return;}
         s.nextBuild=0;
@@ -254,15 +259,16 @@ final class Partners implements Listener,AutoCloseable {
         if(!alias.isEmpty()&&(!validName(alias)||conflict(s.owner,alias))){
             s.owner.sendMessage("请选 2 至 6 个汉字，避免系统称谓和附近居民的名字。");return;
         }
-        if((role!=s.profile.role()||!alias.equals(s.profile.alias()))&&physical(s)){
+        if((role!=s.profile.role()||!alias.equals(s.alias()))&&physical(s)){
             // Already queued audio is bound to the old voice and the old body lease.
             boolean requiredConsent=authorized(s);
             detach(s);
             s.nextBuild=0;
             if(requiredConsent)s.owner.sendMessage("伙伴换了身份，请重新确认是否允许照护。");
         }
-        s.profile=book.identity(s.owner.getUniqueId(),role,alias);
-        styles.load(s);
+        if(s.link!=null&&!alias.equals(s.alias()))models.edit(s,s.link.edit(alias,s.character,s.style.voice()));
+        s.profile=book.identity(s.owner.getUniqueId(),role,s.link==null?alias:s.profile.alias());
+        models.load(s);
         s.revision++;
         if(physical(s))PartnerBody.name(s.body,s.profile,s.name());
         else if(s.profile.enabled())arrive(s,false);
@@ -275,7 +281,7 @@ final class Partners implements Listener,AutoCloseable {
         detach(s);s.revision++;s.nextBuild=0;
         if(active)arrive(s,false);
     }
-    private boolean conflict(Player p,String alias){
+    boolean conflict(Player p,String alias){
         for(var e:p.getNearbyEntities(8,8,8))
             if(e instanceof Villager&&alias.equals(residents.residentName(e.getUniqueId())))return true;
         return false;
@@ -430,7 +436,7 @@ final class Partners implements Listener,AutoCloseable {
         Sight scene=sense(s,g);
         String text=line(s.profile.persona(),intent,scene,s.profile.days()>1||s.profile.care()>0,
                          intent==Intent.DIRECTION?nearby(s.owner):"");
-        text=s.character.reply(s.profile.persona(),intent,s.profile.days()>1||s.profile.care()>0,text);
+        text=models.reply(s,intent,text);
         if(intent==Intent.MEMORY&&s.notes.harvests()>0)text+="在你家，我收过"+s.notes.harvests()+"株庄稼。";
         boolean sent=say(s,text,intent.name().toLowerCase(Locale.ROOT),true,operationId);
         if(sent)note(s,CompanionBook.Mark.ANSWER);

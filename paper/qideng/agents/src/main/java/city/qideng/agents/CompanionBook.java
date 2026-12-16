@@ -58,6 +58,22 @@ final class CompanionBook implements AutoCloseable {
                     actor TEXT PRIMARY KEY REFERENCES partners(actor), temper TEXT NOT NULL, origin TEXT NOT NULL,
                     wish TEXT NOT NULL)
                 """);
+            // A link is a small pointer. The base name, story, role, wardrobe and stock remain untouched.
+            s.execute("""
+                CREATE TABLE IF NOT EXISTS companion_link(
+                    actor TEXT PRIMARY KEY REFERENCES partners(actor), slot TEXT NOT NULL)
+                """);
+            s.execute("""
+                CREATE TABLE IF NOT EXISTS companion_edits(
+                    actor TEXT NOT NULL REFERENCES partners(actor), slot TEXT NOT NULL, alias TEXT NOT NULL,
+                    temper TEXT NOT NULL, origin TEXT NOT NULL, wish TEXT NOT NULL, voice TEXT NOT NULL,
+                    PRIMARY KEY(actor,slot))
+                """);
+            s.execute("""
+                CREATE TABLE IF NOT EXISTS companion_lines(
+                    actor TEXT NOT NULL REFERENCES partners(actor), slot TEXT NOT NULL,
+                    greeting TEXT NOT NULL, manner TEXT NOT NULL, PRIMARY KEY(actor,slot))
+                """);
             s.execute("""
                 CREATE TABLE IF NOT EXISTS companion_likes(
                     actor TEXT PRIMARY KEY REFERENCES partners(actor), topics TEXT NOT NULL)
@@ -96,6 +112,50 @@ final class CompanionBook implements AutoCloseable {
         update("INSERT INTO companion_identity(actor,temper,origin,wish) VALUES(?,?,?,?) "
             +"ON CONFLICT(actor) DO UPDATE SET temper=excluded.temper,origin=excluded.origin,wish=excluded.wish",
             actor,value.temper().name(),value.origin(),value.wish());
+    }
+    synchronized String link(String actor)throws SQLException {
+        try(var s=db.prepareStatement("SELECT slot FROM companion_link WHERE actor=?")){
+            s.setString(1,actor);
+            try(var r=s.executeQuery()){return r.next()?r.getString(1):"";}
+        }
+    }
+    synchronized void link(String actor,String slot)throws SQLException {
+        if(slot.isEmpty()){
+            try(var s=db.prepareStatement("DELETE FROM companion_link WHERE actor=?")){
+                s.setString(1,actor);s.executeUpdate();
+            }
+        }else update("INSERT INTO companion_link(actor,slot) VALUES(?,?) ON CONFLICT(actor) DO UPDATE SET slot=excluded.slot",
+            actor,slot);
+    }
+    synchronized ModelRoles.Setting edited(String actor,ModelRoles.Setting original)throws SQLException {
+        try(var s=db.prepareStatement("SELECT alias,temper,origin,wish,voice FROM companion_edits WHERE actor=? AND slot=?")){
+            s.setString(1,actor);s.setString(2,original.slot());
+            try(var r=s.executeQuery()){
+                if(!r.next())return original;
+                return original.edit(r.getString(1),new CharacterSheet(CharacterSheet.Temper.valueOf(r.getString(2)),
+                    r.getString(3),r.getString(4)),r.getString(5));
+            }
+        }
+    }
+    synchronized void edit(String actor,ModelRoles.Setting value)throws SQLException {
+        var sheet=value.sheet();
+        update("INSERT INTO companion_edits(actor,slot,alias,temper,origin,wish,voice) VALUES(?,?,?,?,?,?,?) "
+            +"ON CONFLICT(actor,slot) DO UPDATE SET alias=excluded.alias, temper=excluded.temper, origin=excluded.origin, "
+            +"wish=excluded.wish, voice=excluded.voice",
+            actor,value.slot(),value.alias(),sheet.temper().name(),sheet.origin(),sheet.wish(),value.voice());
+    }
+    synchronized ModelRoles.Lines lines(String actor,String slot)throws SQLException {
+        try(var s=db.prepareStatement("SELECT greeting,manner FROM companion_lines WHERE actor=? AND slot=?")){
+            s.setString(1,actor);s.setString(2,slot);
+            try(var r=s.executeQuery()){
+                return r.next()?new ModelRoles.Lines(r.getString(1),r.getString(2)):ModelRoles.Lines.EMPTY;
+            }
+        }
+    }
+    synchronized void lines(String actor,String slot,ModelRoles.Lines next)throws SQLException {
+        update("INSERT INTO companion_lines(actor,slot,greeting,manner) VALUES(?,?,?,?) "
+            +"ON CONFLICT(actor,slot) DO UPDATE SET greeting=excluded.greeting,manner=excluded.manner",
+            actor,slot,next.greeting(),next.manner());
     }
     synchronized String interests(String actor)throws SQLException {
         try(var s=db.prepareStatement("SELECT topics FROM companion_likes WHERE actor=?")){

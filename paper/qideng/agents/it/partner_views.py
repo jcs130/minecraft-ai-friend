@@ -7,6 +7,10 @@ import shutil
 
 def prepare(opts):
     lab,udp=t.prepare(opts,wardrobe=True)
+    if getattr(opts,"role_cards",None):
+        folder=lab.home/"plugins/QidengAgents"
+        folder.mkdir(exist_ok=True)
+        shutil.copyfile(opts.role_cards.resolve(strict=True),folder/"model-roles.tsv")
     if opts.art_directory:
         source=opts.art_directory.resolve(strict=True)
         installed=lab.home/"plugins/QidengWardrobe/companions"
@@ -46,6 +50,9 @@ def view(lab,tmp,scene,log):
     scene("pet-open")
     press("down down")
     shot("account","我的伙伴")
+    scene("pet-home-studio")
+    press("down down")
+    shot("studio","自由定制")
     scene("exit")
     scene("pet-nickname",2)
     near()
@@ -84,7 +91,7 @@ def view(lab,tmp,scene,log):
         styles={"x"+row[0][:15]:row[4] if len(row)==6 else "cloth" for row in rows}
         assert len(ids)>=2 and "巡风无人机" in ids
         before="peeroutfit"
-        choices=[(key,model) for key,model in ids.items() if key!="巡风无人机"]
+        choices=[(r[1],ids[r[1]]) for r in rows if r[1]!="巡风无人机" and r[2]!="男"]
         choices.extend([("巡风无人机",ids["巡风无人机"]),("","buddy2")])
         for i,(title,model) in enumerate(choices):
             label="standard" if not title else "drone" if title=="巡风无人机" else "fit" if i==0 else "fit"+chr(ord("a")+i-1)
@@ -130,6 +137,49 @@ def view(lab,tmp,scene,log):
             scene("pet-tap")
             shot("tap"+label,"我的伙伴")
             scene("exit")
+    if args.role_cards:
+        presets=[r.split('\t') for r in args.role_cards.read_text('utf8').splitlines()]
+        scene("pet-open")
+        scene("pet-tailor")
+        for i,(digest,alias,*_) in enumerate(presets):
+            label="set"+chr(ord("a")+i)
+            model="x"+digest[:15]
+            title=next(k for k,key in ids.items() if key==model)
+            (tmp/"test-garment.lab").write_text(title,"utf8")
+            (tmp/"test-alias.lab").write_text(alias,"utf8")
+            scene("pet-sets")
+            if i==0:
+                press("down down")
+                shot("sets","模型与人设")
+            scene("pet-first")
+            if i==0:press("down down")
+            shot("card"+label,"立体试衣间")
+            scene("pet-adopt",1.8)
+            shot("done"+label,"行装与名字")
+            scene("exit")
+            near()
+            scene("pet-linked-watch",.9)
+            shot("peer"+label)
+            assert "shot-peer"+label+" folk="+alias+"·旅店学徒 active=true texture="+styles[model]+" disabled=false model=qideng_"+model in log(),label
+            scene("pet-tap")
+            if i==0:press("down down")
+            shot("home"+label,"我的伙伴")
+            if i in (0,3):
+                scene("pet-stock")
+                shot("bag"+label)
+                scene("close")
+                scene("pet-chat")
+                shot("chatface"+label)
+                scene("exit")
+                scene("pet-open")
+            scene("pet-tailor")
+        scene("pet-original")
+        scene("exit",1.8)
+        near()
+        scene("pet-watch",.8)
+        shot("peerbase")
+        assert "shot-peerbase folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy2" in log()
+        print("PASS full linked presets, matching texture, visible alias, native interaction, restore",flush=True)
     scene("pet-open")
     scene("pet-book")
     shot("diary","同行手记")
@@ -176,6 +226,11 @@ def view(lab,tmp,scene,log):
     yard.require_count(lab,"@e[tag=qd_private_companion]",0)
     scene("pet-call",2)
     scene("leave",2)
+    scene("pet-travel",5)
+    yard.send(lab,"execute in qideng:sky if entity @a[name=QdCity,distance=..300]","Test passed")
+    yard.send(lab,"execute in qideng:sky run tp QdCity 0.5 97 105.5 154 -4","Teleported")
+    time.sleep(2)
+    shot("skybooth")
     print("PASS wardrobe, physical right-click, controller focus, native panels, switch outfit and restore",flush=True)
 
 def mirror(lab,tmp,scene,log):
@@ -271,11 +326,12 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--client-home",type=Path,required=True)
     parser.add_argument("--art-directory",type=Path,help="optional offline collection, at least two choices")
+    parser.add_argument("--role-cards",type=Path,help="optional reviewed local persona table")
     parser.add_argument("--player-outfits",action="store_true",help="separate two-player trial and relog test")
     parser.add_argument("--cache",type=Path,required=True)
     parser.add_argument("--modern-ysm",type=Path,required=True)
     parser.add_argument("--accept-eula",action="store_true",required=True)
     args=parser.parse_args()
     args.cache=args.cache.resolve(strict=True)
-    if args.player_outfits and not args.art_directory:parser.error("--player-outfits requires --art-directory")
+    if (args.player_outfits or args.role_cards) and not args.art_directory:parser.error("specify --art-directory")
     pad.run(args,args.client_home,mirror if args.player_outfits else view,setup=prepare)

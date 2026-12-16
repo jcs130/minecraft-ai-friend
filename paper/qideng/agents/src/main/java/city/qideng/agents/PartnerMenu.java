@@ -235,7 +235,7 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
             }
         }else if(a.length==2){
             if(a[0].equals("role")&&a[1].matches("[1-6]")){
-                partners.customize(s,Integer.parseInt(a[1])-1,s.profile.alias());return;
+                partners.customize(s,Integer.parseInt(a[1])-1,s.alias());return;
             }
             if(a[0].equals("name")){
                 partners.customize(s,s.profile.role(),a[1].equals("默认")?"":a[1]);return;

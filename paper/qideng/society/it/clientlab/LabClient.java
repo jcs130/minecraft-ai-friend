@@ -91,7 +91,7 @@ public final class LabClient implements ClientModInitializer {
         String state=(screen==null?"-":screen.getClass().getSimpleName())+" world="+(c.level!=null)+" ready="+c.isGameLoadFinished();
         pad.tick();
         if(!state.equals(prev)) { prev=state; info("hidden "+state); }
-        if(System.nanoTime()-start>480_000_000_000L || Files.exists(Path.of("close.lab"))) {
+        if(System.nanoTime()-start>900_000_000_000L || Files.exists(Path.of("close.lab"))) {
             pad.close(); info("done"); c.stop(); return;
         }
         if(!c.isGameLoadFinished()) return;
@@ -151,9 +151,19 @@ public final class LabClient implements ClientModInitializer {
                 case "pet-maple" -> focus(screen,"枫信");
                 case "pet-wear" -> focus(screen,"穿上枫信");
                 case "pet-trial" -> focus(screen,"试穿 12 秒");
+                case "pet-home-studio" -> focus(screen,"自由定制");
+                case "pet-travel" -> c.getConnection().sendCommand("sky");
                 case "pet-open" -> c.getConnection().sendCommand("partner");
                 case "pet-tailor" -> focus(screen,"行装与名字");
                 case "pet-skin" -> focus(screen,"挑选外观");
+                case "pet-sets" -> focus(screen,"模型与人设");
+                case "pet-adopt" -> focus(screen,"整套采用");
+                case "pet-original" -> focus(screen,"恢复原设定");
+                case "pet-linked-watch" -> {
+                    String chosen=Files.readString(Path.of("test-alias.lab")).strip();
+                    if(!chosen.matches("[一-鿿]{2,6}"))throw new IllegalArgumentException("trial alias");
+                    focus=chosen+"·";watchUntil=System.nanoTime()+4_000_000_000L;
+                }
                 case "pet-work" -> focus(screen,"工作模式");
                 case "pet-apply" -> focus(screen,"穿上这套");
                 case "pet-profile" -> focus(screen,"伙伴人设");
@@ -180,7 +190,7 @@ public final class LabClient implements ClientModInitializer {
                 case "pet-tap" -> {
                     if(c.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit &&
                             hit.getEntity() instanceof net.minecraft.world.entity.player.Player target &&
-                            target.getGameProfile().name().startsWith("麦芽·") && c.player.distanceTo(target)<3.25) {
+                            !focus.isEmpty() && target.getGameProfile().name().startsWith(focus) && c.player.distanceTo(target)<3.25) {
                         info(task+" hit "+target.getId());
                         c.gameMode.interact(c.player,target,hit,net.minecraft.world.InteractionHand.MAIN_HAND);
                     }else info(task+" miss");
@@ -250,6 +260,7 @@ public final class LabClient implements ClientModInitializer {
                 case "pad-panel" -> focus(screen,"查看邀约");
                 case "road-list" -> c.getConnection().sendCommand("menu journey");
                 case "road-cherry" -> c.getConnection().sendCommand("menu journey cherry");
+                case "pet-chat" -> c.getConnection().sendCommand("menu inbox");
                 case "friends" -> c.getConnection().sendCommand("menu friends");
                 case "write-mujin" -> c.getConnection().sendCommand("menu connect r01");
                 case "turn-quest","turn-journal","turn-more","mountain-town","task-map","task-track","go-friends","go-chat","go-guide","resident-tab","avatar-mujin","avatar-wenchao","hero" -> {

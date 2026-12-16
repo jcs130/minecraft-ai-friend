@@ -21,10 +21,16 @@ final class ChatDesk {
     private final Handbook book;
     ChatDesk(Messenger mail) { this.mail=mail; this.book=mail.book; }
 
+    private static boolean illustrated(Contact c){
+        return !c.human()&&c.card().companion()&&c.card().portrait()>=0&&c.card().portrait()<8;
+    }
     private static Component portrait(Contact c) {
         if(c.human()) return Component.object(ObjectContents.playerHead().id(c.player().id()).name(c.name()).hat(true).build());
+        if(illustrated(c))return Component.text(Character.toString(0xe0e0+c.card().portrait()))
+            .font(net.kyori.adventure.key.Key.key("qideng:companion"))
+            .shadowColor(net.kyori.adventure.text.format.ShadowColor.none());
         int id=c.card().face();
-        return Desk.art(id>=0?0xe430+id:0xe420-1-id);
+        return Desk.art(id>=0?0xe430+id:0xe420+Math.clamp(c.card().outfit(),0,5));
     }
     private void tap(Player u,Contact c,Player peer,int tab) {
         if(c.human() && c.available() && mail.friends.visible(u,c.player().id())!=peer) {
@@ -82,7 +88,7 @@ final class ChatDesk {
             int unread=mail.logs.unread(p.getUniqueId(),c.id());
             if(i==index) d.put(y,5,99,Desk.link(Desk.art(0xe408),click,tip));
             for(int n=0;n<3;n++) d.hit(y+n,5,98,click,tip);
-            d.put(y+(c.human()?1:0),c.human()?15:10,c.human()?9:c.card().companion()?17:15,Desk.link(portrait(c),click,tip));
+            d.put(y+(c.human()||illustrated(c)?1:0),c.human()?15:10,c.human()?9:c.card().companion()?17:15,Desk.link(portrait(c),click,tip));
             d.link(y,31,Desk.clip(c.name(),57),unread>0?AMBER:CREAM,click,tip);
             if(unread>0) d.link(y,88,"●",AMBER,click,tip);
             d.link(y+1,31,Desk.clip(c.badge(),62),c.offered()?AMBER:i==index?JADE:Desk.DIM,click,tip);

@@ -30,7 +30,7 @@ final class PartnerCard {
     private static Component line(String s,TextColor ink){return Component.text(s,ink);}
     private static int symbol(String action){
         if(action.matches("tones.*|voice|demo-.*|listen-.*|timbre-.*"))return 16;
-        if(action.matches("role-.*|look.*|costume|dress-.*|try-.*|model-.*|fit-.*|openWardrobe"))return 7;
+        if(action.matches("role-.*|look.*|costume|dress-.*|try-.*|model-.*|fit-.*|openWardrobe|useSet-.*|setPicker|previewSet-.*"))return 7;
         if(action.matches("make.*|recipe-.*|craft-.*|job-.*"))return 11;
         if(action.matches("set.*|clear.*|yes|study|wear-.*"))return 15;
         if(action.matches("tone-.*|temper|origin|wish|name"))return 8;
@@ -43,7 +43,7 @@ final class PartnerCard {
             case "farm","reap"->5;
             case "growth","guard","safe"->6;
             case "role"->7;
-            case "character"->8;
+            case "character","studio","manner","greet"->8;
             case "diary","memory","story"->9;
             case "near","more"->10;
             case "guide"->12;
@@ -86,7 +86,7 @@ final class PartnerCard {
             var click=DialogAction.customClick((result,viewer)->{
                 if(!(viewer instanceof Player p)||!team.plugin.isEnabled()||!user.equals(p.getUniqueId()))return;
                 String typed=switch(choice){
-                    case "setName","setOrigin","setWish","sendWords"->result.getText("words");
+                    case "setName","setOrigin","setWish","sendWords","saveGreet","saveManner"->result.getText("words");
                     default->null;
                 };
                 Bukkit.getScheduler().runTask(team.plugin,()->{
@@ -105,7 +105,8 @@ final class PartnerCard {
                 });
             },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(75)).build());
             int icon=symbol(choice);
-            var label=rich?Traveller.button(text,accent(icon,color),icon):line(text,color);
+            int portrait=choice.startsWith("model-")?team.models.portrait(choice.substring(6)):choice.equals("studio")?8:-1;
+            var label=rich?Traveller.button(text,accent(icon,color),icon,portrait):line(text,color);
             keys.add(ActionButton.create(label,null,rich?148:139,click));
         }
         void display(Player p,String title,int art,Material icon,boolean name){
@@ -140,8 +141,7 @@ final class PartnerCard {
                 next=new CharacterSheet(before.temper(),origin?value:before.origin(),origin?before.wish():value);
             }
             if(!before.equals(next)){
-                team.book.persona(s.profile.actor(),next);
-                s.character=next;
+                team.models.character(s,next);
                 s.revision++;
                 p.sendMessage("已记住这份人设。名字、职业和行囊都保留了。");
             }
@@ -149,6 +149,18 @@ final class PartnerCard {
         }
         switch(op){
             case "close" -> {return;}
+            case "saveGreet","saveManner","defaultGreet","defaultManner" -> {
+                boolean greeting=op.endsWith("Greet");
+                String value=op.startsWith("default")?"":CharacterSheet.clean(typed,greeting?28:36);
+                if(value==null||op.startsWith("save")&&value.isBlank()){
+                    p.sendMessage("写一句简短的描述，避开私人信息、口令、链接和指令。");
+                    show(s,greeting?"greet":"manner");return;
+                }
+                team.models.lines(s,new ModelRoles.Lines(greeting?value:s.lines.greeting(),greeting?s.lines.manner():value));
+                show(s,"studio");return;
+            }
+            case "selfStudio" -> {team.models.adopt(s,"");show(s,"studio");return;}
+            case "male","female" -> {team.styles.changeBase(s,op.equals("male"));show(s,"studio");return;}
             case "sendWords","askPlan","askWish" -> {
                 String words=switch(op){
                     case "askPlan"->"今天一起做点什么，你有什么建议？";
@@ -166,6 +178,7 @@ final class PartnerCard {
                 s.interests="";s.advice=null;s.exchange++;
                 show(s,"likes");return;
             }
+            case "restoreSelf" -> {team.models.adopt(s,"");show(s,"role");return;}
             case "openWardrobe" -> {p.performCommand("qidengwardrobe:ysm");return;}
             case "more" -> {p.performCommand("qidengcommons:menu");return;}
             case "markBin" -> {team.bins.bind(s);return;}
@@ -202,6 +215,9 @@ final class PartnerCard {
                 team.customize(s,s.profile.role(),op.equals("original")?"":typed.strip());
             }
             default -> {
+                if(op.startsWith("useSet-")){
+                    team.models.adopt(s,op.substring(7));show(s,"role");return;
+                }
                 if(op.startsWith("fit-")){
                     team.styles.tryOn(s,op.substring(4));return;
                 }
@@ -224,7 +240,7 @@ final class PartnerCard {
                 if(op.startsWith("order-")){team.bins.order(s,false,Material.valueOf(op.substring(6)));return;}
                 if(op.startsWith("job-")){team.workshop.start(s,op.substring(4));return;}
                 if(op.startsWith("craft-")){team.craft.make(s,op.substring(6));return;}
-                if(op.startsWith("role-"))team.customize(s,Integer.parseInt(op.substring(5)),s.profile.alias());
+                if(op.startsWith("role-"))team.customize(s,Integer.parseInt(op.substring(5)),s.alias());
                 else {show(s,op);return;}
             }
         }
@@ -239,6 +255,20 @@ final class PartnerCard {
         var notes=s.notes;
         String banner=s.name()+"   ·   "+job.job+"    "+notes.bond(q);
         page.row(banner,JADE);
+        if(tab.startsWith("previewSet-")){
+            String id=tab.substring("previewSet-".length());
+            var item=team.models.read(s,id);
+            if(item==null)return;
+            page.row(item.name(s)+"   ·   "+item.sheet().temper().title()+"   ·   "+team.styles.describe(item),AMBER);
+            page.row("来历   "+item.sheet().story(job),CREAM);
+            page.row("心愿   "+item.sheet().wish(job),JADE);
+            page.row("换上这套会一起采用名字、人设和声音。职业、本领和行囊保留，临时授权结束。",MIST);
+            if(item.equals(s.link))page.add("修改这套人设","character",JADE);
+            else page.add("整套采用","useSet-"+id,JADE);
+            if(s.link!=null)page.add("恢复原设定","restoreSelf",AMBER);
+            page.add("返回搭配","setPicker",MIST);page.add("返回伙伴","travel",MIST);
+            page.display(p,"整套人设",1,Material.WRITABLE_BOOK,false);return;
+        }
         if(tab.startsWith("model-")){
             String digest=tab.substring(6);
             var garment=team.styles.find(s,digest);
@@ -247,22 +277,34 @@ final class PartnerCard {
             boolean active=team.styles.active(s);
             page.row(garment.title()+"   ·   "+garment.sex()+(same?"   ·   已穿戴":""),AMBER);
             page.row(garment.credit(),MIST);
+            var link=team.models.read(s,digest);
+            if(link==null)return;
+            page.row(link.name(s)+"   ·   "+link.sheet().temper().title()+"   ·   "+team.styles.describe(link),JADE);
+            String story=team.models.story(link,job);
+            page.row("来历   "+story,CREAM);
+            page.row("心愿   "+link.sheet().wish(job),CREAM);
+            page.row("整套采用会同步名字、人设和声音。职业和行囊保留，临时授权结束。",MIST);
             if(!active){
-                page.row("开启立体衣装和居民显示后，靠近伙伴即可试穿。",CREAM);
+                page.row("开启立体衣装和居民显示后可试穿。普通客户端显示配套行装。",MIST);
                 page.add("立体衣装设置","openWardrobe");
-            }else if(!same){
-                page.row("试穿 12 秒。右键伙伴确认，超时自动还原。",JADE);
-                page.row("穿上后会结束工作、照护、守护和家用箱授权。",MIST);
-                page.add("试穿 12 秒","fit-"+digest,AMBER);
-                page.add("穿上这套","dress-"+digest,JADE);
-            }else page.row("这是我现在的打扮。",JADE);
+            }else if(!same)page.add("试穿 12 秒","fit-"+digest,AMBER);
+            if(!link.equals(s.link))page.add("整套采用","useSet-"+digest,JADE);
+            else page.add("修改这套人设","character",JADE);
+            if(s.link!=null)page.add("恢复原设定","restoreSelf",AMBER);
+            else if(active&&!same&&team.styles.fits(s,garment))page.add("穿上这套 · 仅外观","dress-"+digest,CREAM);
             page.add("返回特别行装","costume",MIST);
             page.add("返回伙伴","travel",MIST);
+            if(page.rich&&team.models.portrait(digest)>=0){
+                var header=Traveller.profile(link.look(),team.models.portrait(digest),link.name(s)+"   ·   "+link.sheet().temper().title(),
+                    Desk.clip(team.styles.describe(link),175),Desk.clip(garment.title()+"   ·   "+(same?"已穿戴":active?"可以试穿":"普通行装"),175),
+                    "整套采用会同步人设与声音","保留职业和行囊，结束临时授权");
+                page.special=Traveller.biography(header,story,link.sheet().wish(job),garment.credit());
+            }
             page.display(p,"立体试衣间",3,Material.ARMOR_STAND,false);return;
         }
         if(tab.startsWith("try-")){
             int i=Integer.parseInt(tab.substring(4));
-            if(i<0||i>=Persona.values().length||!CompanionStyles.sex(job).equals(CompanionStyles.sex(Persona.values()[i])))return;
+            if(i<0||i>=Persona.values().length||!CompanionStyles.sex(s.visual()).equals(CompanionStyles.sex(Persona.values()[i])))return;
             String[] palettes={"蜜金与靛青","番茄红与奶油黄","湖绿与新芽","藤紫与浅粉","岩灰与红铜","深松与溪蓝"};
             String[] motifs={"斗篷里藏着一条引路金线","围裙上绣着半枝麦穗","香囊里留了放薄荷的位置",
                 "羽毛笔上系着藤色丝带","铜扣来自修旧桥的齿轮","披风背后绣着溪水的纹路"};
@@ -274,13 +316,16 @@ final class PartnerCard {
             int start=i>=4?4:0,n=i>=4?2:4;
             page.add("上一套","try-"+(start+Math.floorMod(i-start-1,n)),MIST);
             page.add("下一套","try-"+(start+(i-start+1)%n),MIST);
-            if(same)page.add("正在穿","looks",JADE);
-            else page.add("穿上这套","look-"+i,JADE);
+            if(s.link==null&&!same)page.add("穿上这套 · 仅外观","look-"+i,JADE);
+            else if(same)page.add("正在穿","looks",JADE);
+            page.add("查看整套人设","previewSet-base"+i,AMBER);
             page.add("返回挑选","looks",MIST);
             page.display(p,"试穿行装",1,Material.LEATHER_CHESTPLATE,false);return;
         }
         if(tab.startsWith("tones")||tab.startsWith("listen-")){
-            var list=team.styles.list(job);
+            // A cosmetic-only fitting must not replace the working role's recommendations.
+            var reference=s.link==null&&CompanionStyles.sex(job).equals(CompanionStyles.sex(s.visual()))?job:s.visual();
+            var list=team.styles.list(reference);
             var current=team.styles.get(s,s.style.voice());
             page.row("现在的声音    "+current.label(job),AMBER);
             if(tab.startsWith("listen-")){
@@ -297,12 +342,13 @@ final class PartnerCard {
                 int k=Integer.parseInt(tab.substring(5)),n=(list.size()+5)/6;
                 if(k<0||k>=n)return;
                 page.row("同声部 "+list.size()+" 种   ·   "+(k+1)+" / "+n+" 页   ·   按职业和年龄推荐",CREAM);
-                page.row("先点一项试听。每份职业都单独记住你的选择。",MIST);
+                page.row(s.link!=null?"先点一项试听。只改当前预设的声音。":"先点一项试听。每份职业都单独记住你的选择。",MIST);
                 for(var tone:list.subList(k*6,Math.min(list.size(),k*6+6)))
                     page.add((tone.equals(current)?"✓ ":"")+tone.age()+" · "+tone.trade(),"listen-"+tone.key(),tone.equals(current)?JADE:CREAM);
                 page.add(k==0?"行装与名字":"上一页",k==0?"role":"tones"+(k-1),MIST);
                 page.add(k==n-1?"回到第一页":"下一页",k==n-1?"tones0":"tones"+(k+1),MIST);
-                page.add("本职默认声","listen-"+job.voice,AMBER);page.add("返回伙伴","travel",MIST);
+                boolean sameVoice=team.styles.matches(job,s.visual().voice)&&team.styles.matches(s.visual(),job.voice);
+                page.add(sameVoice?"本职默认声":"当前搭配默认声","listen-"+(sameVoice?job:s.visual()).voice,AMBER);page.add("返回伙伴","travel",MIST);
                 page.display(p,"挑选声音",0,Material.JUKEBOX,false);
             }
             return;
@@ -467,6 +513,54 @@ final class PartnerCard {
                 page.add("查看装备","bag");
                 page.display(p,"伙伴研习",3,Material.HONEY_BOTTLE,false);
             }
+            case "studio" -> {
+                boolean linked=s.link!=null;
+                page.row(linked?"只修改当前预设，其他搭配独立保存。":"独立搭配   ·   名字和个性不跟随换装",AMBER);
+                page.row(s.character.temper().title()+"   ·   "+(s.lines.manner().isEmpty()?s.character.temper().style:s.lines.manner()),JADE);
+                page.row("见面语   "+team.models.greeting(s,false),CREAM);
+                page.row(team.styles.title(s)+"   ·   "+team.styles.get(s,s.style.voice()).title(),MIST);
+                page.add("换个小名","name",AMBER);page.add("选择性格","temper");
+                page.add("改写来历","origin");page.add("写下心愿","wish");
+                page.add("见面语","greet",JADE);page.add("说话习惯","manner",JADE);
+                page.add("挑选声音","tones0",JADE);
+                if(linked)page.add("恢复独立搭配","selfStudio",AMBER);
+                else page.add("挑选外观","looks",JADE);
+                page.add("职业与行装","role");
+                if(!linked)page.add("切换男女搭配","pairing");
+                else page.add("预设伙伴","setPicker");
+                page.add("伙伴人设","character",MIST);page.add("返回伙伴","travel",MIST);
+                page.display(p,"自由定制",1,Material.WRITABLE_BOOK,false);
+            }
+            case "pairing" -> {
+                boolean male=CompanionStyles.sex(s.visual()).equals("男");
+                page.row("这份独立人设正在用"+(male?"男":"女")+"声。",AMBER);
+                page.row("改用另一组会先恢复对应的普通衣装和声音。职业、手记和已写的人设都保留。",CREAM);
+                page.row("会结束当前工作、照护和本次家用箱授权。",MIST);
+                if(s.link==null)page.add(male?"换成女声搭配":"换成男声搭配",male?"female":"male",JADE);
+                page.add("返回定制","studio",MIST);page.display(p,"切换男女搭配",1,Material.LEATHER_BOOTS,false);
+            }
+            case "greet","manner" -> {
+                boolean greeting=tab.equals("greet");
+                String title=greeting?"见面语":"说话习惯";
+                int max=greeting?28:36;
+                page.row(greeting?"写下你想听到的一句问候，见面和打招呼时我会说。":"写一句语气和性格描述，会用于本机自由对话。",CREAM);
+                page.row(greeting?"比如「你来啦，今天也一起看落日吧。」":"比如「外冷内热，习惯先听人说完，偶尔说冷笑话」。",JADE);
+                page.row("别写真实身份或联系方式。人设不会授予操作权限。",MIST);
+                page.input(title+"  ·  最多 "+max+" 字",greeting?s.lines.greeting():s.lines.manner(),max);
+                page.add("保存"+title,greeting?"saveGreet":"saveManner",JADE);
+                page.add("返回定制","studio",MIST);page.add("沿用原文",greeting?"defaultGreet":"defaultManner");
+                page.display(p,"写下"+title,1,Material.WRITABLE_BOOK,true);
+            }
+            case "setPicker" -> {
+                page.row(s.link==null?"现在使用原设定":"现在跟随模型   ·   "+s.name(),AMBER);
+                page.row("先看人设再决定。每套的名字、性格、心愿和声音都可以再改。",CREAM);
+                page.row("换装不会改变职业。恢复原设定就能找回原先的小名和人设。",MIST);
+                for(var item:team.styles.choices(s))page.add(item.title(),"model-"+item.digest(),JADE);
+                for(var look:Persona.values())page.add(CompanionStyles.LOOKS[look.ordinal()],"previewSet-base"+look.ordinal());
+                if(s.link!=null)page.add("恢复原设定","restoreSelf",AMBER);
+                page.add("自由定制","studio",JADE);page.add("返回伙伴","travel",MIST);
+                page.display(p,"模型与人设",1,Material.NAME_TAG,false);
+            }
             case "costume" -> {
                 var g=team.styles.selected(s);
                 page.row(g==null?"未选择特别行装":"已选   "+g.title(),AMBER);
@@ -474,7 +568,9 @@ final class PartnerCard {
                 page.row("普通外观   "+CompanionStyles.LOOKS[s.style.outfit()]+"   ·   可随时恢复",MIST);
                 if(g!=null&&g.credit().length()<=30)page.row(g.credit(),MIST);
                 for(var opt:team.styles.choices(s))page.add(opt.title(),"model-"+opt.digest(),opt.equals(g)?JADE:CREAM);
-                page.add("恢复普通行装","dress-",AMBER);page.add("返回外观","looks",MIST);
+                if(s.link==null)page.add("恢复普通行装","dress-",AMBER);
+                else page.add("恢复原设定","restoreSelf",AMBER);
+                page.add("返回外观","looks",MIST);
                 page.display(p,"特别行装",1,Material.AMETHYST_SHARD,false);
             }
             case "looks" -> {
@@ -483,21 +579,24 @@ final class PartnerCard {
                 page.special=Traveller.tryOn(outfit,current+"   ·   普通行装",job.job+"   ·   "+s.character.temper().title,
                     "当前显示   "+team.styles.title(s),"挑一套看正面与背面","试穿保留现有职业和音色");
                 page.row("当前行装   "+team.styles.title(s),AMBER);
-                page.row("挑一套行装。只改变外形，保留原来的职业和音色。",CREAM);
+                page.row("可以只换外观，也可以在「模型与人设」中采用配套名字和声音。",CREAM);
                 page.row("换装会结束本次工作，照护、守护和家用箱需要重新确认。",MIST);
-                for(var look:Persona.values())if(CompanionStyles.sex(look).equals(CompanionStyles.sex(job)))
+                for(var look:Persona.values())if(CompanionStyles.sex(look).equals(CompanionStyles.sex(s.visual())))
                     page.add(CompanionStyles.LOOKS[look.ordinal()],"try-"+look.ordinal(),look.ordinal()==s.style.outfit()?JADE:CREAM);
                 if(!team.styles.choices(s).isEmpty()){
                     page.add("特别行装","costume",AMBER);
                     page.add("立体衣装设置","openWardrobe",JADE);
                 }
+                page.add("模型与人设","setPicker",JADE);
                 page.add("返回行装","role",MIST);page.add("返回伙伴","travel",MIST);
                 page.display(p,"挑选外观",1,Material.LEATHER_CHESTPLATE,false);
             }
             case "role" -> {
-                page.row(s.character.story(job),CREAM);
+                page.row(team.models.story(s),CREAM);
                 page.row(team.styles.title(s)+"    "+team.styles.get(s,s.style.voice()).label(job),AMBER);
                 page.row("切换职业保留小名、手记与本领。换形会结束工作、照护和箱子授权。",MIST);
+                page.add("模型与人设","setPicker",AMBER);
+                if(s.link!=null)page.add("恢复原设定","restoreSelf",JADE);
                 page.add("挑选外观","looks",JADE);page.add("挑选声音","tones0",JADE);
                 for(var row:Persona.values())page.add((row==job?"✓ ":"")+row.job,"role-"+row.ordinal(),row==job?JADE:CREAM);
                 page.add("伙伴人设","character",JADE);page.add("换个小名","name",AMBER);
@@ -506,11 +605,15 @@ final class PartnerCard {
             }
             case "character" -> {
                 var t=s.character;
+                if(s.link!=null)page.row("跟随模型   ·   修改只保存在这套人设里",MIST);
                 page.row("性格   "+t.temper().title()+"   ·   "+t.temper().style,AMBER);
-                page.row("来历   "+t.story(job),CREAM);
+                page.row("来历   "+team.models.story(s),CREAM);
                 page.row("心愿   "+t.wish(job),JADE);
                 page.add("选择性格","temper",JADE);page.add("改写来历","origin");
                 page.add("写下心愿","wish");page.add("换个小名","name");
+                page.add("模型与人设","setPicker",AMBER);
+                if(s.link!=null)page.add("恢复原设定","restoreSelf",JADE);
+                page.add("自由定制","studio",JADE);
                 page.add("行装与名字","role",MIST);page.add("返回伙伴","travel",MIST);
                 page.display(p,"伙伴人设",1,Material.WRITABLE_BOOK,false);
             }
@@ -534,7 +637,7 @@ final class PartnerCard {
                 page.display(p,"写下"+label,1,Material.WRITABLE_BOOK,true);
             }
             case "name" -> {
-                page.input("取个小名  ·  二至六个汉字",q.alias(),6);
+                page.input("取个小名  ·  二至六个汉字",s.alias(),6);
                 page.row("默认叫「"+p.getName()+"的伙伴」。改名不会换职业。",CREAM);
                 page.add("返回","role",MIST);page.add("用这个小名","setName",JADE);
                 page.add("恢复默认名字","original");
@@ -575,11 +678,11 @@ final class PartnerCard {
                     case FIELD->"收好 "+t.count+" 株啦，都在我的行囊里。";
                     case STORE->"正往家用箱去，稍等我一下。";
                     case WORK->"材料备好，我就去工作台。";
-                    default->team.duty.atHome(s)?"要一起收菜吗？我会留种补苗。":s.character.greeting(job,q.days()>1);
+                    default->team.duty.atHome(s)?"要一起收菜吗？我会留种补苗。":team.models.greeting(s,q.days()>1);
                 }:"等你准备好了，再一起走。";
                 String stats="第 "+q.days()+" 天   ·   手记 "+notes.stamps(q)+" / 7";
                 String hint=here?"叫我“伙伴”   ·   潜行右键开行囊":"恢复随行后，我会回到你身边";
-                page.special=Traveller.profile(q.role(),s.name(),
+                page.special=Traveller.profile(s.style.outfit(),team.models.portrait(s),s.name(),
                     job.job+"   ·   "+s.character.temper().title()+"   ·   "+notes.bond(q),
                     state+"    "+supplies+"    手记 "+notes.stamps(q)+"/7",
                     Desk.clip(line,173),hint);
@@ -602,6 +705,7 @@ final class PartnerCard {
                 page.add("同行手记","diary");
                 page.add("伙伴人设","character",JADE);
                 page.add("行装与名字","role");
+                page.add("预设伙伴","setPicker",AMBER);page.add("自由定制","studio",JADE);
                 page.add(active?"暂停随行":"恢复随行",active?"off":"on",active?MIST:JADE);
                 page.add("合上手册","close",MIST);
                 page.display(p,"我的伙伴",0,Material.LANTERN,false);

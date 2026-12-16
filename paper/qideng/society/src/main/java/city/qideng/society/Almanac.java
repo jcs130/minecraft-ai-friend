@@ -27,8 +27,8 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 /** Vanilla, one-use dialogs. Possessing a button is never proof of proximity or identity. */
 final class Almanac implements Listener {
     private static final UUID PACK=UUID.fromString("2c311509-64f8-5fe6-9ae8-973a3951898a");
-    private static final String SHA="2df88a0a8ec4c25886d1c1efaf2ee886075ba0d0";
-    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/ca79259da74bdd5be2a3186573bbf4346f97c98f/paper/qideng/cloud/release/qideng-folk-26.3.zip";
+    private static final String SHA="71a657081e560b7d9e79fbc7d27a856d791d9ac7";
+    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/d139fa79208f1e005ba1df645e8528bb0ebbb4b2/paper/qideng/cloud/release/qideng-folk-26.3.zip";
     private static final List<String> AREAS=List.of("云津里","杉岚宿","白石镇","百工渡");
     private final Set<UUID> requested=new HashSet<>();
     private final Map<UUID,UUID> windows=new HashMap<>();

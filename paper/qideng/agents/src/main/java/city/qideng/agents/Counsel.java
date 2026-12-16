@@ -120,9 +120,13 @@ final class Counsel {
             +(stock?"我的行囊用了"+s.stock.bag.used()+"格，小麦"+s.stock.bag.count(Material.WHEAT)+"份。":"")
             +(product==null?"":"可一起核对"+product+"的配方。");
         var memory=connected()?Bridge.update(s,words):new Memory(s.interests,null,false);
-        var prompt=new Prompt(job.job,sheet.temper().title+"，"+sheet.temper().style,sheet.story(job),
+        String identity=s.alias().isEmpty()?"":"，小名"+s.alias();
+        String manner=s.lines.manner().isEmpty()?sheet.temper().style:s.lines.manner();
+        var prompt=new Prompt(job.job,sheet.temper().title+"，"+manner+identity,team.models.story(s),
             sheet.wish(job),words,s.interests,facts,List.copyOf(options));
-        var fallback=script(s,prompt,product,memory);
+        String anecdote=memory.recall==null&&!memory.mentioned&&!words.matches(".*(心愿|梦想|你的愿望).*")
+            ?team.models.anecdote(s,words):null;
+        var fallback=anecdote==null?script(s,prompt,product,memory):new Result("聊聊",anecdote);
         long ticket=++s.exchange,revision=s.revision,stockVersion=stock?s.stock.rev:-1,opened=s.panels;
         var body=s.body;
         long deadline=System.nanoTime()+6_000_000_000L;
@@ -150,7 +154,7 @@ final class Counsel {
         });
         // Explicit preferences and authored wishes are facts. They never need a model to recall them.
         if(memory.recall==null&&!memory.mentioned&&!words.matches(".*(心愿|梦想|你的愿望).*")
-                &&connected()&&Bridge.consider(prompt,finish))return true;
+                &&anecdote==null&&connected()&&Bridge.consider(prompt,finish))return true;
         Bukkit.getScheduler().runTask(team.plugin,()->finish.accept(null));
         return true;
     }

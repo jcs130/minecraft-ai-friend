@@ -193,6 +193,9 @@ def motion(geo):
         def sway(bone,x,y,z):
             if bone in rig:
                 tracks[bone]={'rotation':{'0':[x,y,z],mid:[-x,-y,-z],end:[x,y,z]}}
+        for name,pitch,yaw,roll in (('Tress',3,3,2),('PlaitL',4,2,3),('PlaitR',5,-2,-3),
+                                    ('Ribbon',6,4,3),('Satchel',3,0,2)):
+            sway(name,pitch,yaw,roll)
         for j in range(6):sway('CormyTail'+str(j),1,3+j*.6,j%2)
         sway('CormyHeadLantern',4,0,4)
         sway('CormyBeltLantern',5,0,-6)

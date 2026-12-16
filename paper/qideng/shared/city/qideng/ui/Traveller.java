@@ -41,19 +41,22 @@ public final class Traveller {
     }
 
     /** Inventory labels are painted between the game's base and the actual items. No slot moves. */
-    public static Component bag(Player p,String title,int job,int mode,int bond){
+    public static Component bag(Player p,String title,int job,int mode,int bond,int portrait){
         if(!loaded(p))return Component.text(title);
         return new Row().at(-72).wide(0x30)
             .at(-70).draw(0x32,61).at(170).draw(0x33,61)
-            .at(-65).draw(0x18+job,job==0?48:49)
+            .at(-65).draw(portrait>=0?0xd0+portrait:0x18+job,portrait>=0?50:job==0?48:49)
             .at(-70).draw(0x40+job,61).at(-70).draw(0x50+mode,61)
             .at(-70).draw(0x60+Math.clamp(bond,0,7),61).at(0)
             .write(title,WHITE).body.build();
     }
-    public static Component button(String label,int theme,int icon){
+    public static Component button(String label,int theme,int icon){return button(label,theme,icon,-1);}
+    public static Component button(String label,int theme,int icon,int portrait){
         if(Desk.width(label)>104)return text(label,WHITE);
         int code=icon<16?0x80+icon:0xb0+icon-16;
-        Row row=new Row().draw(0x70+theme,144).at(5).draw(code,14);
+        Row row=new Row().draw(0x70+theme,144);
+        if(portrait>=0)row.at(3).draw(0xe0+portrait,17);
+        else row.at(5).draw(code,14);
         row.at(77-Desk.width(label)/2).write(label,WHITE);
         return row.at(143).body.build();
     }
@@ -74,9 +77,24 @@ public final class Traveller {
         while(rows.size()<height)rows.add(pad(304));
         return Component.join(JoinConfiguration.newlines(),rows);
     }
-    public static Component profile(int job,String name,String profession,String summary,String plan,String hint){
-        var header=new Row().wide(job*2).at(9).draw(0x10+job,job==0?81:82).line();
+    public static Component profile(int job,int portrait,String name,String profession,String summary,String plan,String hint){
+        var header=new Row().wide(job*2).at(9).draw(portrait>=0?0xc0+portrait:0x10+job,portrait>=0?84:job==0?81:82).line();
         return card(header,106,11,name,profession,summary,plan,hint);
+    }
+    public static Component biography(Component header,String story,String wish,String credit){
+        if(header==null)return null;
+        var past=Desk.split("来历   "+story,281);
+        String hope="心愿   "+wish;
+        if(past.size()>2||Desk.width(hope)>281||Desk.width(credit)>281)return null;
+        var rows=new ArrayList<Component>();
+        rows.add(header);
+        rows.add(new Row().wide(0x22).line());
+        for(int i=0;i<2;i++)rows.add(i<past.size()?aligned(12,past.get(i),WHITE):pad(304));
+        rows.add(pad(304));
+        rows.add(aligned(12,hope,JADE));
+        rows.add(aligned(12,credit,MIST));
+        rows.add(pad(304));
+        return Component.join(JoinConfiguration.newlines(),rows);
     }
     public static Component tryOn(int index,String label,String story,String palette,String back,String hint){
         var header=new Row().wide(0x20).at(8).draw(0x90+2*index,49).at(61).draw(0x91+2*index,49).line();

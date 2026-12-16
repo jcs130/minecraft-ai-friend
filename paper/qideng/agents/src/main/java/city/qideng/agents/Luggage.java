@@ -26,13 +26,13 @@ final class Luggage implements Listener {
         long version;
         boolean opening,pending;
         Use mode=Use.MOVE;
-        Window(Seat s,long gen) {
+        Window(Seat s,long gen,int portrait) {
             this.seat=s;this.gen=gen;
             rich=city.qideng.ui.Traveller.loaded(s.owner);
             String caption=s.name()+"的行囊";
             if(city.qideng.ui.Desk.width(caption)<86)caption+="  ·  36 格与装备";
             inv=Bukkit.createInventory(this,54,city.qideng.ui.Traveller.bag(s.owner,caption,s.profile.role(),
-                s.task.mode.ordinal(),s.notes.stamps(s.profile)));
+                s.task.mode.ordinal(),s.notes.stamps(s.profile),portrait));
         }
         @Override public Inventory getInventory(){return inv;}
         void key(int slot,Material icon,String title,String hint){
@@ -103,7 +103,7 @@ final class Luggage implements Listener {
             p.sendMessage("请先关闭其他容器，放下光标上的物品。");return;
         }
         s.window=null;
-        var w=new Window(s,team.generation(p,s.body));
+        var w=new Window(s,team.generation(p,s.body),team.models.portrait(s));
         w.draw();
         windows.put(p.getUniqueId(),w);
         w.opening=true;
