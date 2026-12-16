@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd20
+name: Publish Qideng Paper 26.3 qd20a
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'a6c71c2c3ad141b2e13aa4e5738396d12992fa39'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '2d4e33479021fc5264babbe4119d5fa4f5a02d97'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: a6c71c2c3ad141b2e13aa4e5738396d12992fa39
+          ref: 2d4e33479021fc5264babbe4119d5fa4f5a02d97
           persist-credentials: false
           sparse-checkout: |
             paper/qideng/cloud/release
@@ -33,7 +33,8 @@ jobs:
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          unzip -tq qideng-paper-26.3-qd20.zip
+          echo '31e3d55cd89a7908476af60fc8dc3d216866ea0a3ce4b26e277be770a65aa68b  qideng-paper-26.3-qd20a.zip' | sha256sum --check --strict -
+          unzip -tq qideng-paper-26.3-qd20a.zip
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
           unzip -tq qideng-lookbook-26.3.zip
@@ -48,10 +49,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd20 \
+          gh release create qideng-paper-26.3-qd20a \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd20 开发预发布" \
-            --notes "千灯纪 · 栖灯云城 qd20。到粉顶公会看樱花和小池塘，拍照、写日记，或和朋友一起建设南岸、守卫雾礁。西墙只展示各自的相册。游戏内展览和官网分别同意，个人作品默认私人。下载 64 图行旅手记，在「留影共建」翻看操作和完工预览。升级 qd19 请先完整备份。仅供栖灯实例，公会另需核准的私有地图、脱敏布置和施工许可。官网包单独部署。详见[安装说明](https://github.com/jcs130/minecraft-ai-friend/tree/a6c71c2c3ad141b2e13aa4e5738396d12992fa39/paper/qideng/cloud/release)、[复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/a6c71c2c3ad141b2e13aa4e5738396d12992fa39/paper/qideng/reports/QD20.md)和[官网](https://mc.kangqiang.site/)。" \
-            qideng-paper-26.3-qd20.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd20.html qideng-portal-26.3-qd20.zip
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd20a 开发预发布" \
+            --notes "千灯纪 · 栖灯云城 qd20a。南岸五期工程保留下方的海带和海草，含水台阶、箱子等设施仍可阻止施工。若已经交齐材料后因水草暂停，更新后可沿用原订单。现有 qd20 服仅替换 QidengGuild 0.9.1，务必先停服完整备份。原有公会、相册和进度不需重建，无需重发许可。资源包、行旅手记和官网包与 qd20 一致。公开更新包不含私有建筑输入、作品、玩家数据与凭据。[升级说明](https://github.com/jcs130/minecraft-ai-friend/tree/2d4e33479021fc5264babbe4119d5fa4f5a02d97/paper/qideng/cloud/release) · [复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/2d4e33479021fc5264babbe4119d5fa4f5a02d97/paper/qideng/reports/QD20A.md) · [官网](https://mc.kangqiang.site/)" \
+            qideng-paper-26.3-qd20a.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd20.html qideng-portal-26.3-qd20.zip
