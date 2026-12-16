@@ -84,6 +84,28 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
             warning(p);
             return;
         }
+        if (!global && org.bukkit.Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-studio"))) {
+            String operation=switch (body) {
+                case "拍张照","拍照","拍一张" -> "snapshot";
+                case "自拍","我要自拍" -> "selfie";
+                case "想拍照","留影手账" -> "album";
+                case "来张合影","邀请合影","合影" -> "together";
+                case "打开相册","我的相册" -> "wall";
+                case "写日记","记日记" -> "note";
+                case "写本书","写书" -> "write";
+                case "艺术长廊" -> "exhibition";
+                case "世界任务","看看世界任务" -> "events";
+                case "共建潮汐里","潮汐里","建设新聚落" -> "harbor";
+                case "雾礁","野外首领","雾礁讨伐" -> "reef";
+                default -> null;
+            };
+            if (operation!=null && (!java.util.Set.of("events","harbor","reef").contains(operation)
+                || org.bukkit.Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-tide")))) {
+                event.viewers().clear();
+                p.performCommand("qidengguild:qdguild "+operation);
+                return;
+            }
+        }
         if (global) {
             long now = System.nanoTime();
             lastShout.values().removeIf(t -> now - t >= INTERVAL);

@@ -21,7 +21,7 @@ header:before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.
 .logo i{display:block;font:500 11px/1.5 sans-serif;letter-spacing:.39em;color:#cbb987;margin-top:7px}
 .top small{font:13px/1.8 sans-serif;color:#d9dccd;letter-spacing:.06em}
 .top small b{color:#efd497;font-weight:500}
-nav{display:flex;flex-wrap:wrap;gap:0 clamp(18px,3.6vw,58px);position:relative;border-top:1px solid #ffffff20}
+nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;position:relative;border-top:1px solid #ffffff20}
 nav button{position:relative;font-size:16px;line-height:3.35;color:#ccdbcf;letter-spacing:.07em}
 nav button.active,nav button:hover{color:#ffe2a3}
 nav button.active:after{content:"";position:absolute;bottom:0;left:0;right:0;height:3px;background:#e8bd75}
@@ -63,6 +63,24 @@ h1{font-size:clamp(27px,2.5vw,42px)}h2{font-size:clamp(23px,2vw,33px)}h3{font-si
 .rows{max-height:604px;overflow:auto;padding:3px;scrollbar-width:thin;scrollbar-color:#b7bca9 transparent}
 .rows button{position:relative;display:flex;gap:12px;border-bottom:1px solid #e0dccd;align-items:center;text-align:left;width:100%;padding:12px 10px}
 .rows button.active,.rows button:hover{background:#e5eee5}
+.fork{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+.fork button{padding:7px 14px;border-radius:3px;border:1px solid #b4bdad;color:var(--teal);font-size:15px;min-height:43px;line-height:1.65}
+.fork button:hover{background:#f2f5ef}
+.fork [aria-pressed=true],.fork [aria-pressed=true]:hover{background:var(--teal);color:white;border-color:var(--teal)}
+.reading .paper{padding:clamp(12px,2vw,27px);background:linear-gradient(125deg,#f8f6ed,#f6f0e2);border:1px solid #e4d8c1;margin:18px 0 4px}
+.paper h3{font:700 clamp(21px,2.1vw,28px)/1.5 var(--title);margin:6px 0}
+.paper .byline,.paper .handover{font-size:16px;line-height:1.92;background:#fffef9c7;padding:11px 16px;border-left:2px solid #77a091;margin:14px 0 23px}
+.paper .quote{margin:14px 0;font-size:17px}
+.paper .note{margin:6px 0}
+.paper .controls{margin-bottom:0}
+.paper .kicker{letter-spacing:.1em;line-height:1.8}
+.paper b{color:var(--teal)}
+.ending details{margin-bottom:0}
+.issue{display:flex;flex-wrap:wrap;gap:8px}
+.issue .choice{flex:1 1 173px;max-width:100%;font-size:15px;min-height:44px}
+.report{margin:15px 0;border-left:3px solid #cca361;padding:12px 16px 6px;background:#fffdfa}
+.report .copy{margin:8px 0}
+.outcome{border-bottom:1px solid var(--line)}
 .rows button.active:before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:3px;background:var(--teal)}
 .rows strong{display:block;font-size:16px;line-height:1.6}
 .rows small{font-size:13px;color:var(--muted);line-height:1.7}
@@ -156,13 +174,14 @@ footer div{border-top:1px solid var(--line);padding-top:15px}
 .yearfoot{display:flex;gap:12px 25px;align-items:start;flex-wrap:wrap}
 .yearfoot p{flex:1;min-width:min(370px,100%);margin:0}
 @media(max-width:1190px){nav{gap:0 8px;justify-content:space-between}.yearcards{grid-template-columns:repeat(2,minmax(0,1fr))}.season h3{min-height:0}}
-@media(max-width:795px){nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0}nav button{letter-spacing:0;line-height:2.9}nav button span{display:none}}
+@media(max-width:930px){nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0}nav button{letter-spacing:0;line-height:2.9}nav button span{display:none}}
 @media(max-width:575px){.yearcards{grid-template-columns:minmax(0,1fr);gap:15px}.yearhead h2{font-size:21px}.tape{grid-template-columns:71px minmax(0,1fr);gap:7px}.tape b{font-size:13px;white-space:nowrap}.dial .arr{width:35px;height:35px}.ystops{gap:7px}.ystops button{padding:7px 11px;font-size:13px}.keys{gap:6px 12px;font-size:12px}}
+@media(max-width:380px){nav button{font-size:13px}}
 </style>
 <header><div class="wrap"><div class="top"><div class="logo">
 <svg viewBox="0 0 44 64" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M22 0V8M12 11H32M13 48H31M18 51L16 62M22 51V64M26 51L28 62"/><path fill="#c55a39" d="M9 17Q22 7 35 17L40 26V36L34 43Q22 49 10 43L4 36V26Z"/><path d="M14 16Q4 31 14 43M30 16Q40 31 30 43M22 18V41M15 25L29 21M13 30L31 31" stroke="#ffe1a3"/></svg>
 <div>千灯纪 · 行旅手记<i>栖灯云城　／　西街卷</i></div></div>
-<small>纯 Paper 26.3　·　<b>QD18B</b><br>实机影集　/　离线阅览</small></div>
+<small>纯 Paper 26.3　·　<b>QD20</b><br>实机影集　/　离线阅览</small></div>
 <nav aria-label="章节" id="nav"></nav></div></header>
 <main><section id="intro" class="intro"></section><div id="stage"></div></main>
 <footer><div>图像来自隔离服的 Java 26.3 合成测试角色。界面和街景为客户端原图，俯瞰使用旁观视角，房间巡览另用夜视。剧情图绘可选，未启用也能看台词、选分支。<br>手柄示例使用 Controlify 与虚拟手柄。城议推演使用合成数据，所有查询都在本地完成。实际货价、资格与可接委托以游戏内回执为准。</div></footer>
@@ -181,7 +200,7 @@ function img(key,alt){const e=el("img");e.alt=alt;e.src=PH[key];return e}
 function frame(key,alt){const x=b("",()=>{$("full").src=PH[key];$("full").alt=alt;$("large").showModal()},"frame");x.append(img(key,alt),el("span","","查看原图 ↗"));return x}
 $("dismiss").onclick=()=>$("large").close();
 $("large").onclick=e=>{if(e.target!==$("full"))$("large").close()};
-const navs=["初入西街","七盏归灯","街巷百工","公会委托","试炼远征","城议推演","灯河年历"];
+const navs=["初入西街","七盏归灯","街巷百工","公会委托","试炼远征","城议推演","灯河年历","留影共建"];
 function intro(h,desc,badge=""){let row=el("div"),a=el("h1","",h);if(badge)a.append(el("span","seal",badge));row.append(a,el("p","",desc));$("intro").replaceChildren(row)}
 function who(id){return D.people[id][0]}
 function controls(...items){let e=el("div","controls");e.append(...items);return e}
@@ -190,7 +209,7 @@ const street=[
 ["cloudgate","进城先读幡","云津里　·　从广场面向西","两盏路灯之间架起门楼。左手的青幡能读晨报，右手的红幡通冒险者公会。匾下写着今天城里要办的事和大家一起攒下的进度。","今天的消息在这里就能看。要查那一夜的旧报纸，得上西街找报亭。"],
 ["routekey","领一枚路签","行旅手册　·　键鼠与手柄","双手空着，视线移开居民和叹号，按交换副手键（默认 F）。依次选「任务指引」「冒险者公会」「指向公会」。手柄映射同一个动作，用方向键移动焦点，确认键选中。","路签只为你亮。再点一次收起。途中不用输坐标。"],
 ["eaststeps","循光上西街","云津里　·　东阶下口","走过门楼，向右看铜灯下的石阶。青色光点跟着你走到转角。四级台阶衔接石路，直走就能上去。","台阶上方右手是物资廊。往前走到门灯下，再右转进公会。"],
-["gamedoor","西街正门","主世界　·　−40　75　−12","从云津里向西，沿石路看见铜绿屋檐和两盏门灯就到了。柜台在门内，北边的台阶通向试炼场。","第一次来，找头顶有叹号的阿莉娅，问她「那封信呢？」"],
+["gamedoor","西街正门","主世界　·　−40　75　−12","从云津里向西，沿石路找粉色屋顶。池边的樱花树下挂着灯，石阶尽头是公会。进门找柜台，沿北坡去试炼场。","第一次来，找头顶有叹号的阿莉娅，问她「那封信呢？」"],
 ["gamealia","柜台文书","阿莉娅　·　−44　75　−12","问候、问路、接着讲故事，都可以面对她开口。有人在旁边，也可以直接叫她的名字。交易、选路、结算要自己点。","试试「今天谁轮值」「我想学手艺」「昨天的货怎么样了」。"],
 ["hall","公会大厅","柜台　·　原版对话框","同一时间可以有一件正式公会委托、四封街坊来信和一条归灯长篇。物资和报酬先记在自己的个人箱。","手册里选任务指引，来到西街就能在大厅上驿车。"],
 ["gameboard","灯河晨报","街边报亭　·　−54　75　−12","每天清晨五点换刊。看城议、公共物资和前哨消息。昨天有人完成顺路托付，今天这里就会多一篇续闻。","城里缺什么、昨天去了哪里，会影响下一次派遣。"],
@@ -198,7 +217,7 @@ const street=[
 ["gamesteps","铜灯台阶","西街北坡　·　从报亭向北","抬头看双塔之间的空隙。从报亭经过拱门，沿坡上的灯走到平台。走进普通采矿洞不会替你报名。","要进副本，先到集合点确认出发。"],
 ["landing","听塔上的消息","工坊通道　·　试炼塔前","穿过炉子中间的通道，抬头看铜梁下的牌子。有人在组队会显示当前人数，已经出发就显示楼层，第七层的队伍可以歇脚。","站到祁岳身边，问「试炼塔怎么走」。看牌不会自动入队。"],
 ["gamekeeper","试炼接引","祁岳　·　−40　91　−68","跟祁岳问研修、查楼层，确认独行或邀请同行。队伍最多四个人，每间按在场出力结算。","第七层有驿站。喝杯茶，再决定要不要上楼。"],
-["gamewest","西街俯瞰","旁观记录　·　晴日","近处樱木屋顶是冒险者公会，铜绿小亭是报亭。两座高塔之间，长梯把公会与试炼平台连了起来。","出发、归来和下一封信，都能从这条街接上。"],
+["gamewest","西街俯瞰","旁观记录　·　晴日","近处粉色樱木屋顶是冒险者公会。记住门外的八棵樱花树。两座高塔之间，长梯把公会与试炼平台连了起来。","出发、归来和下一封信，都能从这条街接上。"],
 ["gamelights","归城时分","旁观记录　·　入夜","沿阶灯往南看，能找到回到镇里的那条石路。城外委托可以隔夜，回信不会因你下线就消失。","紧急的收购有每日限额，货架上的数量由街坊共同改变。"],
 ["bare","素页模式","原版客户端　·　未启用图绘","不接收资源包时，柜台保留台词和所有行动。启用图绘能看到章节插画。","语音还需要匹配的 Simple Voice Chat 客户端和本人同意。"],
 ["storyguide","用手柄开手册","Controlify　·　虚拟手柄","双手空着，使用换副手键打开手册。方向键移动焦点，确认选择，返回关闭。","这一组记录来自虚拟手柄接入 Java 客户端。"],
@@ -224,13 +243,26 @@ const stalls=[
 ["offers","公会收购","西街　·　公用货单","公共箱和公会仓不足时发布补货单。这是面向全城的物资筹备，不会签发个人捎货小票。","职业买卖请到店家身边。"],
 ["notes","未完的信","手册　·　街坊来信","选一封来信继续，追踪谁由你自己决定。开篇之后，再向同一个人问「还有下文吗」。","一封签下的故事会保存它原本的步骤。"],
 ["duty","轮值六选","公会委托　·　今日轮值","今日轮值会结合城议、会籍和已经盖过的印记推荐。按分类册还能读其他常设委托。","同一天完成第三类及以后的委托，结算时多给两成声望。"],
-["north","灯塔前","试炼平台　·　祁岳","点选普通、冒险或末日，再确定是否要组队。在队伍中也需要自己在场出力。","到试炼远征页可以查每一层。"]
+["north","灯塔前","试炼平台　·　祁岳","点选普通、冒险或末日，再确定是否要组队。在队伍中也需要自己在场出力。","到试炼远征页可以查每一层。"],
+["nextpage","少一拍的船谣","云津里　·　雨笺的旧信夹","面对雨笺问「上次的信后来呢？」。旧信夹按你们交过的信留底。手柄方向键选中「读下一封」，确认后先看选路。","旧信说起的夜航复灯，当期只收到 7 / 12。另一组玩家凑足了 12 / 12，两封信有了不同的下文。"],
+["thirdpage","两条路，先看行囊","同一封信　·　不同的城议结果","也可以直接问「雨笺，《少一拍的船谣》后来呢？」。上期没凑齐，留店要给闻潮补一支火把。若上期按时完工，便改去听工地上的消息。","游戏会列出这次要交的物品。手艺要自己做，准备的原材料另计。手柄返回不会替你选路。"],
+["signed","先去给柳墨送纸","第三回　·　抄书人的回信","这位旅人选择留在城里。按「带我认路」找柳墨，见到本人再交纸。交出那张薄纸之后，才知道旧账背面压着什么字。","集齐初习、复习和出行三枚印后，会有人托你去另一家店合办差事。看看名册里阿禾的「不响的面包铃」。"]
 ];
-const galleries=[street,story,stalls];
+const coast=[
+["hand","举起第一张相片","西街　·　留影手账","站在樱花树下，把门框和小池塘收进视野，说「拍张照」。想把自己也拍进去，转身背对景色，给面前留两三格，再说「我要自拍」。","原版地图会在面前停留二十秒。按潜行收起，点照片回手账，背包里不用留空位。"],
+["one","我的那面墙","公会西墙　·　个人相册","从留影手账打开「我的相册」，挑一幅放在公会。即便两个人并肩站在这里，每个人也只会看到自己挑的画面。还没有照片时，看到的是封面。","墙上这幅门廊是测试旅人在门前刚拍的。换张照片，或者收起来，都由你决定。"],
+["us","两个人的纪念","文书柜台　·　结伴入镜","和同伴站在同一层，近一点，说「合影」。受邀者在四十五秒内从留影手账打开合影邀请。你也可以请身边已登记的角色入镜。","玩家和 Agent 各自确认。拍照与公开是两次决定，公开到官网还要再单独确认。入镜的两名玩家都能撤展。"],
+["entry","把今天写进书里","留影手账　·　图文日记","说「写日记」或「写本书」。填好题名和正文，点「选择配图」插入自己的一张单人照片。还没写完就先存下，改天用「续写一节」接着写。","私人作品只有自己能看。想给别人读，先核对署名、正文、插图和范围。撤回插图会连同引用它的公开文章一起撤下。"],
+["worldcard","一条大家走的路","南岸旧码头　·　−40　64　106","空手按换手键选「世界任务」，也能问阿莉娅「南岸现在缺什么」。首期栈桥要八份材料，一个人每天最多交五份，上海时间清晨五点换日。","画面是测试世界完工后的样子。新服从码头起步，工程簿里能查今天缺的材料和自己的谢礼。"],
+["dusk","暮色里的雾礁","引潮门　·　−70　64　111","从码头向西走，右键校对三处航灯。第一潮还需要两份干粮，每份三个面包。想上潮台，在引潮门点「加入守潮」。","未报名可以围观。离开后要重新加入。首领会记住大家的进度，校灯、送粮、实战和照料队友都能出力。"],
+["evening","灯塔亮起来以后","潮汐里　·　完工预览","栈桥通向渡市。选青瓦还是赤瓦，开工前由大家投票。再往后，船工客栈、白帆灯塔和樱汀茶庭会顺次落成。灯塔的楼梯一直通到瞭望台。","新工地最早次日开放。照片里灯火齐全的海湾来自加速日历的测试世界。回到游戏，看看你们建到了哪里。"]
+];
+const galleries={0:street,1:story,2:stalls,7:coast};
 function gallery(){
   let tab=ui.i,set=galleries[tab],k=ui.g%set.length;
-  intro(["从云津里的门楼出发","七盏归灯","从一炉面包开始"][tab],
-    ["出门找线索，回来交一封信。用左右键翻页，点画面查看原图。","七章，三十五段。跟随来信读下去，或者去城议推演替公会选路。","从问货到签单，再到隔天刊出的故事。用同一位面包师的交易串起来。"][tab],
+  if(tab===7)intro("把西街的花带到海边","跟着一位初来西街的旅人拍照、写日记，再去南岸和大家盖一座临海聚落。","南岸");
+  else intro(["从云津里的门楼出发","七盏归灯","从一炉面包开始"][tab],
+    ["出门找线索，回来交一封信。用左右键翻页，点画面查看原图。","七章，三十五段。跟随来信读下去，或者去城议推演替公会选路。","面包师阿禾带你看买卖和捎货。翻到第十幅，去读抄书人雨笺的两封旧信。"][tab],
     ["初访","七章","实录"][tab]);
   function change(i){ui.g=(i+set.length)%set.length;gallery()}
   let counter=el("div","counter");
@@ -241,9 +273,10 @@ function gallery(){
   figure.append(frame(key,title),under);
   article.append(label("行旅图记　／　"+num(k+1)),el("h2","",title),copy(desc),el("div","quote",aside));
   let actions=controls();
-  if(tab===0)actions.append(b("读七盏归灯",()=>go(1),"link primary"),b("看一桩买卖",()=>go(2,0),"link"));
+  if(tab===0)actions.append(b("读七盏归灯",()=>go(1),"link primary"),b("留影与共建",()=>go(7),"link"),b("看一桩买卖",()=>go(2,0),"link"));
   if(tab===1)actions.append(b("推演派遣",()=>go(5),"link primary"),b("查试炼塔",()=>site("trial"),"link"));
-  if(tab===2)actions.append(b("查街坊名册",()=>store("r10"),"link primary"),b("翻委托册",()=>go(3),"link"));
+  if(tab===2)actions.append(b("查街坊名册",()=>store(k>=9?"r03":"r10"),"link primary"),b("翻委托册",()=>go(3),"link"));
+  if(tab===7)actions.append(b(k<4?"到旧码头去":"从第一张照片开始",()=>go(7,k<4?4:0),"link primary"),b("回公会",()=>go(0,street.findIndex(r=>r[0]==="gamedoor")),"link"));
   article.append(actions);grid.append(figure,article);
   let strip=el("div","strip");strip.setAttribute("aria-label","图记缩略图");
   set.forEach(([key,t],n)=>{let card=b("",()=>{change(n);$("stage").querySelector(".strip button.active").focus({preventScroll:true})},"",n===k);
@@ -263,6 +296,77 @@ function rowpos(box,e){
 }
 function store(key){ui.shop=key;go(2)}
 function entry(key){ui.job=key;go(3)}
+function letters(k){
+ const a=D.stores[k],name=who(k),pair=D.replies[k];
+ let inside=el("section","reading"),paper=el("div","paper"),switches=el("div","fork"),sign=el("div","byline");
+ switches.setAttribute("role","group");switches.setAttribute("aria-label","第一回的选择");
+ paper.setAttribute("aria-live","polite");
+ function read(i){
+   let x=pair[i],actor=who(x.who),person=D.people[x.who];
+   for(let [j,key] of [...switches.children].entries())key.setAttribute("aria-pressed",String(i===j));
+   let middle=el("div","fork"),last=el("div","fork"),action=el("div","handover"),ending=el("div","ending");
+   middle.setAttribute("role","group");middle.setAttribute("aria-label","第二回的回信");
+   last.setAttribute("role","group");last.setAttribute("aria-label","第三回的去向");
+   let previous=0,now=0;
+   const issue=el("select","choice"),state=el("select","choice"),report=el("div","report");
+   issue.setAttribute("aria-label","上封信签下时的工程");state.setAttribute("aria-label","工程进展");
+   for(const [key,name] of Object.entries(D.topics))issue.append(new Option(name,key));
+   issue.value="lantern";
+   for(const [key,name] of [["DEFERRED","到期未完成"],["FINISHED","已经办成"],["OPEN","还在筹备"],["ENOUGH","凑齐待验收"]])state.append(new Option(name,key));
+   const choices=el("div","issue");
+   choices.append(issue,state);
+   function update(){
+     let tail="|"+(previous+1)+"|"+state.value,prefix=issue.value+"|";
+     let [to,item,line]=(D.outcomes[prefix+k+tail]||D.outcomes[prefix+"*"+tail])[now];
+     let where=D.people[to][2],job=who(to);
+     report.replaceChildren(el("b","",where+"　·　"+(item?"给"+job+"补"+item+" ×1":"与"+job+"交谈")),copy(job+"　「"+line+"」"));
+   }
+   issue.onchange=state.onchange=update;
+   const outcome=fold("上期公事会怎样改路？",note("见过"+actor+"以后，下一步由上封信当时的工程、你走过的路和签新信时的进展决定。试着换一下上面的选择，或在这里换一期城议。"),
+     choices,report,note("用公会插件的样本推演。延期补交的物资会入库，已封存的期数保留原结果。"));
+   outcome.classList.add("outcome");
+   const visit=x.who in D.stores?b("去看"+actor+"的故事",()=>store(x.who),"link"):
+      x.who==="alia"?b("去公会找阿莉娅",()=>go(0,street.findIndex(r=>r[0]==="gamealia")),"link"):
+      b("去塔前找祁岳",()=>site("trial"),"link");
+   function turn(which){
+     previous=which;update();
+     if(ending.firstChild)ending.firstChild.open=false;
+     for(let [j,key] of [...middle.children].entries())key.setAttribute("aria-pressed",String(which===j));
+     sign.replaceChildren(el("b","",name+"　"),document.createTextNode(x.second[which]));
+   }
+   function finish(which){
+     now=which;update();
+     for(let [j,key] of [...last.children].entries())key.setAttribute("aria-pressed",String(which===j));
+     action.replaceChildren(el("b","",actor+"　"),document.createTextNode(x.task[which]));
+     ending.replaceChildren(fold("拆开"+name+"的落款",el("div","quote",x.end[which])));
+   }
+   middle.append(b("留下学手艺",()=>turn(0)),b("出门探路",()=>turn(1)));
+   last.append(b("交"+x.item+" ×1",()=>finish(0)),b("带口信去探路",()=>finish(1)));
+   paper.replaceChildren(label("第二回　／　"+person[2]+" · "+person[1]+actor),el("h3","",x.title),copy(x.news),
+     el("div","quote",actor+"　「"+x.line+"」"),middle,sign,
+     label("第三回　／　再访"+actor),last,action,ending,
+     outcome,controls(visit));
+   turn(0);finish(0)
+ }
+ for(let i=0;i<2;i++)switches.append(b(a.story[i+2],()=>read(i)));
+ inside.append(note("第一回，你怎么回答"+name+"？选一句，看看哪位故人会来信。"),switches,paper);
+ read(0);
+ const area=fold("拆看两封续信　·　含剧情",inside);
+ area.classList.add("correspondence");
+ return area;
+}
+function partnership(k){
+ let a=D.stores[k],name=who(k),[title,request,near,far]=a.joint;
+ let task=fold("两家合办　"+title,
+   note("在任一家集齐三枚手艺印，下一次会请另一家合作。每册 39 家各拜访一次，优先考虑晨报、缺货、城议和你上次的买卖。"),
+   el("div","quote",name+"　「"+request+"」"),
+   note("如果"+name+"是搭档，第一册会请你帮忙试一试「"+a.craft+"」的第一门手艺，第二册换另一门。也可以走远征这条路。"),
+   fold("读两条路的回音　·　含剧情",twins(tile("留在店里",name,near),tile("从前哨回来",name,far))),
+   copy("回信后，合作店家第二天优先进料，按同业价出售。其他人也能按当天的价钱买。仓里缺料时仍会断货。"),
+   note("想看自己的记录，就问发起人「翻翻我们的合办簿」。印记只给本人看，不会替搭档那家盖手艺印。"));
+ task.classList.add("partnership");
+ return task;
+}
 function shopView(k){
  const a=D.stores[k],[name,job,town]=D.people[k],f=who(a.friend);
  let panel=el("article","sheet");
@@ -275,8 +379,10 @@ function shopView(k){
     let r=el("article");r.append(el("b","",title),note(desc));thread.append(r)
  }
  panel.append(fold("顺路托付　"+name+" → "+f,thread,b("去找"+f,()=>store(a.friend),"link")),
+  letters(k),
   fold("百工手艺札　"+a.craft,copy(a.learn[0]),copy(a.learn[1]),note("两项手艺和一次探路都收到回信，就能以熟客身份每天多买、多交各一批。")),
-  controls(b("看面包店实录",()=>go(2,0),"link"),b("用这笔交易推演",()=>{ui.prefs[5]=k;go(5)},"link primary")));
+  partnership(k),
+  controls(b("看面包店实录",()=>go(2,0),"link"),b("翻雨笺旧信",()=>go(2,9),"link"),b("用这笔交易推演",()=>{ui.prefs[5]=k;go(5)},"link primary")));
  return panel;
 }
 function jobView(k){
@@ -294,7 +400,7 @@ function jobView(k){
 }
 function directory(shop){
  const data=shop?D.stores:D.jobs,keys=Object.keys(data),key=shop?"shop":"job";
- if(shop)intro("四十间店，四十条来路","搜名字、职业、物品或镇名。打开一家店，看看它跟谁有往来。","名册");
+ if(shop)intro("四十间店，四十条来路","搜名字、职业、物品、镇名或续信篇名。打开「拆看两封续信」，试试不同的回答。","名册");
  else intro("冒险者公会委托册","四十件市场委托与三十六件轮值。打开回信的下一条线索，可以沿着委托人的关系读下去。","七十六单");
  let grid=el("section","directory"),rail=el("aside","listbox"),rows=el("div","rows"),holder=el("div");
  let picker=el("select","choice");picker.setAttribute("aria-label",shop?"筛选地点":"筛选种类");
@@ -312,7 +418,7 @@ function directory(shop){
  function draw(){
    const q=field.value.trim().toLowerCase();
    const ids=keys.filter(k=>(!picker.value||picker.value===group(k))&&(!q||(
-      shop?[...D.people[k],...Object.values(data[k]),who(data[k].friend)]:
+      shop?[...D.people[k],...Object.values(data[k]).filter(x=>!Array.isArray(x)),...data[k].story,data[k].joint[0],who(data[k].friend),...D.replies[k].map(x=>x.title)]:
            [who(data[k].giver),data[k].title,data[k].topic,...data[k].steps]).join(" ").toLowerCase().includes(q)));
    rows.replaceChildren();count.textContent="找到 "+ids.length+" / "+keys.length+(shop?" 家店":" 份委托");
    for(let k of ids){
@@ -508,7 +614,7 @@ function annual(){
  $("stage").replaceChildren(line,cards,foot);draw();
 }
 function go(i,n){
- pinObserver.disconnect();ui.i=i;ui.g=n??0;ui.photo=i<2||(i===2&&n!==undefined);
+ pinObserver.disconnect();ui.i=i;ui.g=n??0;ui.photo=i<2||i===7||(i===2&&n!==undefined);
  for(let [j,button] of [...$("nav").children].entries()){button.classList.toggle("active",i===j);button.setAttribute("aria-pressed",String(j===i))}
  if(ui.photo)gallery();else if(i===2||i===3)directory(i===2);else if(i===4)mapView();else if(i===5)sampler();else annual();
  window.scrollTo(0,0)

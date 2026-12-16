@@ -13,7 +13,14 @@ public final class PolicyCheck {
         westStreet();
         var year=new StringBuilder("# calendar|day|wet|season|issue|progress|goal|finished|pressure|first|second\n");
         council(year);
-        if(args.length>2) Files.writeString(Path.of(args[2]),year,StandardCharsets.UTF_8);
+        if(args.length>2 && !args[2].equals("-")) Files.writeString(Path.of(args[2]),year,StandardCharsets.UTF_8);
+        assert outcomes.size()==168;
+        if(args.length>3) {
+            var rows=new StringBuilder("# project|author or *|last choice|state|near|material|speech|far|speech\n");
+            outcomes.forEach((k,v)->rows.append(k).append('|').append(v).append('\n'));
+            Files.writeString(Path.of(args[3]),rows,StandardCharsets.UTF_8);
+            System.out.println("PASS 168 distinct role, vote and project cases for 2240 letter situations");
+        }
         witnesses();
         if(args.length>=2 && !args[1].equals("-")) samples(Path.of(args[1]));
         var coverage=new SurveyMovement();
@@ -169,6 +176,18 @@ public final class PolicyCheck {
         System.out.println("PASS "+size+" pairs from Serial.assign, on a synthetic city ledger");
     }
     /** Hold the calendar, seed and visitors' story choices fixed. Only civic activity differs. */
+    // All forty authors are checked. Share identical samples only after comparing both signed paths.
+    static final Map<String,String> outcomes=new TreeMap<>();
+    static void sample(Project project,String who,int previous,Replies.Footnote note) {
+        String role=who.equals(project.lead()) || who.equals(project.second())?who:"*";
+        String key=String.join("|",project.id(),role,""+previous,note.state().name());
+        var a=note.near();
+        var b=note.far();
+        assert (a.type().equals("talk") || a.type().equals("give") && a.amount()==1) && b.type().equals("talk");
+        String value=String.join("|",a.target(),a.name(),a.line(),b.target(),b.line());
+        String known=outcomes.putIfAbsent(key,value);
+        assert known==null || value.equals(known);
+    }
     static void replies(Council policy) throws Exception {
         var replies=new Replies(PolicyCheck.class.getResourceAsStream("/replies.tsv"),policy.crafts.keySet());
         assert replies.stories.size()==40;
@@ -222,6 +241,7 @@ public final class PolicyCheck {
                 var finished=Replies.revisit(c,leaf,shop.id(),shop.friend());
                 assert finished.state()==Replies.State.FINISHED && finished.far().line().equals(proj.payoff());
                 assert !finished.near().target().equals(shop.id());
+                for(var note:List.of(open,ready,finished,follow)) sample(proj,shop.id(),previous,note);
                 assert !open.equals(ready) && !finished.equals(follow) && c.issues.size()==1;
                 assert c.issues.getFirst().done() && !late.issues.getFirst().done();
                 policy.dawn(c,21,true,Map.of());
@@ -534,6 +554,84 @@ public final class PolicyCheck {
         }
         System.out.println("PASS "+count+" profession tracks, unique marks, last gate, per-store privileges and global shortages");
     }
+    static void colleagues(Council policy) throws Exception {
+        var pairs=new Cooperation(policy,PolicyCheck.class.getResourceAsStream("/cooperation.tsv"));
+        assert pairs.size()==39 && pairs.stories.size()==40;
+        var city=new Town();
+        policy.dawn(city,100,false,Map.of());
+        int count=0;
+        for(String origin:policy.crafts.keySet()) {
+            Page reader=JSON.fromJson("{\"chaptersRead\":{}}",Page.class);
+            for(int i=0;i<7;i++) {
+                reader.apprentice.put(origin,i);
+                assert pairs.invite(reader,city,origin)==null;
+            }
+            reader.apprentice.put(origin,7);
+            String previous="";
+            for(int turn=1;turn<=2;turn++) {
+                Set<String> visited=new HashSet<>();
+                for(int n=1;n<=39;n++) {
+                    var plan=pairs.invite(reader,city,origin);
+                    assert plan.equals(pairs.invite(reader,city,origin));
+                    String other=plan.guest();
+                    assert !origin.equals(other) && !other.equals(previous) && visited.add(other);
+                    assert plan.lesson()==turn && plan.ordinal()==n && plan.round()==turn;
+                    Arc job=new Arc();
+                    job.origin=origin;job.branch=1+n%2;job.joint=plan;
+                    job.steps.add(Replies.talk(origin,"done"));
+                    try { pairs.finish(reader,city,job);throw new AssertionError("unfinished joint"); }
+                    catch(Refused expected) { }
+                    assert city.pendingPartners.isEmpty();
+                    job.position=1;
+                    job=JSON.fromJson(JSON.toJson(job),Arc.class);
+                    pairs.finish(reader,city,job);
+                    assert reader.circuits.get(origin).stamps.size()==n && reader.circuits.get(origin).round==turn;
+                    assert city.pendingPartners.equals(Set.of(other));
+                    assert reader.apprentice.size()==1;
+                    city.pendingPartners.clear();
+                    try { pairs.finish(reader,city,job);throw new AssertionError("duplicate joint"); }
+                    catch(Refused expected) { }
+                    assert city.pendingPartners.isEmpty();
+                    previous=other;
+                    count++;
+                    if(n%11==0) reader=JSON.fromJson(JSON.toJson(reader),Page.class);
+                }
+                assert visited.size()==39;
+            }
+        }
+        assert count==3120;
+        Page reader=new Page();
+        reader.apprentice.put("r03",7);
+        var base=pairs.invite(reader,city,"r03");
+        assert !base.guest().equals("r10");
+        city.reserves.remove("r10");
+        var bakery=pairs.invite(reader,city,"r03");
+        assert bakery.guest().equals("r10") && bakery.reason().contains("柜上");
+        city.dispatches.add("s10");
+        assert pairs.invite(reader,city,"r03").guest().equals("s10");
+        assert !JSON.toJson(city).contains("r03的") && reader.circuits.isEmpty();
+        // No extra input can be minted. Sharing a benefit site with a delivery never triples production or cuts twice.
+        for(boolean same:new boolean[]{false,true}) for(int stock:new int[]{0,12,36}) {
+            Town work=new Town();
+            policy.dawn(work,100,false,Map.of());
+            work.reserves.remove("r10");
+            work.put("WHEAT",stock);
+            work.pendingPartners.add("r10");
+            if(same) work.handoffs.add("r10");
+            policy.dawn(work,101,false,Map.of());
+            assert work.partners.equals(Set.of("r10")) && work.pendingPartners.isEmpty();
+            int batches=Math.min(2,stock/12);
+            assert work.reserves.getOrDefault("r10",0)==4*batches && work.made.getOrDefault("r10",0)==batches;
+            var bill=work.offers.get("sale:r10");
+            assert bill.coins()==(stock==0?3:2) && bill.coins()>=policy.crafts.get("r10").pay();
+            policy.dawn(work,101,true,Map.of());
+            assert work.partners.contains("r10");
+            policy.dawn(work,102,false,Map.of());
+            assert work.partners.isEmpty();
+        }
+        System.out.println("PASS 3120 finished collaborations, two tours per shop, sold-out, priority, no stale seals, bounded quotes");
+    }
+
     static void council(StringBuilder year) throws Exception {
         var raw=new ArrayList<Craft>();
         for(String line:read("trades.tsv").split("\\R")) if(!line.startsWith("#") && !line.isBlank()) {
@@ -551,6 +649,7 @@ public final class PolicyCheck {
         var policy=new Council(raw,board,List.of("mine","camp","hill"));
         assert policy.crafts.size()==40;
         replies(policy);
+        colleagues(policy);
         calendars(raw,board,year);
         relays(policy);
         news(policy);

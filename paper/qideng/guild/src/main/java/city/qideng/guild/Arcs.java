@@ -21,7 +21,7 @@ final class Arcs implements Listener {
     static final Set<String> PREQUELS=Set.of("r01","r02","r05","r09","mia","suli");
     static final Set<String> SOCIAL=Set.of("talk","give","supply","dawn","night");
     record Route(String actor,String title,String premise,String first,String second,String voteA,String voteB,
-                 List<Node> nodes) {
+                 List<Node> nodes,Cooperation.Invitation invitation) {
         String name(int branch) { return branch==1?first:second; }
         List<Step> select(int memory,int choice) {
             return nodes.stream().filter(n->n.track.equals("=") || n.track.equals(""+memory) ||
@@ -37,6 +37,7 @@ final class Arcs implements Listener {
     final Guild g;
     final Replies replies;
     final LetterBook book;
+    final Cooperation joint;
     final Map<String,Route> stories=new LinkedHashMap<>();
     Arcs(Guild g) throws IOException {
         this.g=g;
@@ -47,7 +48,7 @@ final class Arcs implements Listener {
                 var v=line.split("\\|",-1);
                 if(line.startsWith("@")) {
                     if(v.length!=7 || !PROJECTS.containsKey(v[5]) || !PROJECTS.containsKey(v[6])) throw new IOException("chapter");
-                    chapter=new Route(v[0].substring(1),v[1],v[2],v[3],v[4],v[5],v[6],new ArrayList<>());
+                    chapter=new Route(v[0].substring(1),v[1],v[2],v[3],v[4],v[5],v[6],new ArrayList<>(),null);
                     if(stories.put(chapter.actor,chapter)!=null) throw new IOException("duplicate story");
                 } else {
                     if(chapter==null || v.length!=5 || !Set.of("=","1","2","A","B").contains(v[0])) throw new IOException("story row");
@@ -83,6 +84,7 @@ final class Arcs implements Listener {
         replies=new Replies(g.getResource("replies.tsv"),stories.keySet());
         for(var pair:replies.stories.values()) for(var story:pair) material(story.parcel());
         book=new LetterBook(g);
+        joint=new Cooperation(g.market.policy,g.getResource("cooperation.tsv"));
         Bukkit.getPluginManager().registerEvents(this,g);
     }
     private void checkStep(Step s) throws IOException {
@@ -137,6 +139,8 @@ final class Arcs implements Listener {
         }).thenComparingInt(k->Math.floorMod(candidates.indexOf(k)-variation,4))).orElseThrow());
         var strand=replies.thread(id,seed);
         var old=Replies.latest(u,id);
+        var plan=joint.invite(u,c,id);
+        if(plan!=null) return together(u,c,a,s,plan,old);
         var previous=u.memories.getOrDefault(id,"你带来的那份记录");
         List<Node> steps=new ArrayList<>();
         String goods=g.vault.label(a.item());
@@ -201,7 +205,55 @@ final class Arcs implements Listener {
         steps.add(node("B","talk",id,1,"",home));
         String local=(urgent?"补料 · ":"交货 · ")+g.parcels.request(drill);
         return new Route(id,a.title()+" · 第"+(volume+1)+"回",premise,local,"探路 · "+s.shortName(),
-            p.id(),s.id().equals(c.pressure)?"watch":echo.project(),steps);
+            p.id(),s.id().equals(c.pressure)?"watch":echo.project(),steps,null);
+    }
+    /** The host requests support and the guest teaches a real skill or follows up a field report.
+        Existing supply receipts stay scoped to their own issuer. */
+    private Route together(Page u,Town c,Craft host,Expeditions.Site site,
+                           Cooperation.Invitation plan,Replies.Leaf old) {
+        var id=host.id();
+        var guest=plan.guest();
+        var craft=g.market.policy.crafts.get(guest);
+        var story=joint.stories.get(guest);
+        var own=joint.stories.get(id);
+        var lesson=g.apprentices.courses.get(guest).task(plan.lesson());
+        var echo=g.lanterns.book.echoes.get(site.id());
+        String name=g.market.who(guest);
+        String premise="「"+story.title()+"」  "+name+plan.reason()+"。\n"+story.request()+"\n"+Replies.status(c,old);
+        var answer=Replies.revisit(c,old,id,guest);
+        var path=new ArrayList<Node>();
+        path.add(new Node("A",answer.near()));
+        path.add(new Node("B",answer.far()));
+        path.add(new Node("=",Replies.talk(guest,craft.line())));
+        if(c.reserves.getOrDefault(id,0)<host.out() || c.stock(host.raw())<host.in()) {
+            path.add(node("A","supply",id,Math.max(1,host.in()/2),host.raw(),
+                "先把我这边的货补上，另一头就拜托你和"+name+"了。"));
+        } else {
+            path.add(node("A","give",guest,1,host.item(),g.market.who(id)+"寄来的"+g.vault.label(host.item())+"我收下了。"));
+        }
+        path.add(new Node("A",lesson.visit(guest)));
+        path.add(new Node("A",Replies.talk(guest,story.near())));
+        path.add(node("B","gate",site.id(),1,"",echo.gate()));
+        path.add(node("B","clear",site.id(),1,"","到"+site.shortName()+"末室，带回本人的清场记录。"));
+        if(!echo.witness().equals(guest)) path.add(new Node("B",Replies.talk(echo.witness(),echo.find())));
+        path.add(new Node("B",Replies.talk(guest,story.far())));
+        path.add(new Node("=",Replies.talk(id,"「"+story.title()+"」有了回音。"+own.signature())));
+        String head="合办 · "+name+" · "+story.title();
+        return new Route(id,head,premise,"合办 · "+g.parcels.request(lesson),"同行 · "+site.shortName(),
+            current(c).id(),site.id().equals(c.pressure)?"watch":echo.project(),path,plan);
+    }
+
+    // A witness reveals the discovery only after payment. Instructions for a real sample
+    // must still be readable before handing the item over.
+    private boolean prompt(Arc a,Step t) {
+        if(!t.type().equals("give")) return t.type().equals("dawn") || t.type().equals("night");
+        if(a.relay!=null || a.dispatch!=null) return true;
+        if(a.joint!=null) {
+            var visit=a.joint;
+            return t.equals(g.apprentices.courses.get(visit.guest()).task(visit.lesson()).visit(visit.guest()));
+        }
+        if(a.practice!=Apprentices.FIRST && a.practice!=Apprentices.SECOND) return false;
+        return t.equals(g.apprentices.courses.get(a.origin).task(a.practice).visit(a.origin));
     }
     private static Node node(String track,String type,String actor,int n,String kind,String line) {
         return new Node(track,new Step(type,actor,n,kind,line));
@@ -280,7 +332,11 @@ final class Arcs implements Listener {
         var lesson=g.apprentices.courses.get(id);
         if(lesson==null) return;
         b.line(lesson.title()+"   "+Apprentices.stamp(Apprentices.marks(u,id)),GOLDEN);
-        if(Apprentices.master(u,id)) b.line("熟客 · 在这里每日可多买和多卖各一批，仍按全城库存。",TEAL);
+        if(Apprentices.master(u,id)) {
+            var visits=u.circuits.getOrDefault(id,new Cooperation.Circuit());
+            b.line("熟客 · 每天可多买多卖各一批。合办第"+visits.round+"册 "+visits.stamps.size()+" / "+joint.size()+" 家。",TEAL);
+            if(!visits.stamps.isEmpty()) b.key("合办簿 · "+g.market.who(id),q->book.partners(q,id));
+        }
         else b.line("续信做两次手艺、走一次探路，交回信后得印。集齐三印，在这里每日可多买和多卖各一批。",MUTED);
     }
     void handbook(Player p,int page) {
@@ -343,6 +399,10 @@ final class Arcs implements Listener {
         b.badge(Material.valueOf(craft.item()),r.title(),g.market.who(id)+"  /  "+g.market.where(id));
         if(m!=null && !u.chaptersRead.containsKey(id)) b.line(m.title()+" · "+m.clue(),MUTED);
         b.line(r.premise());
+        if(r.invitation()!=null) {
+            var i=r.invitation();
+            b.line("第"+i.round()+"册 · 第"+i.ordinal()+"家   办完后，"+g.market.who(i.guest())+"明早优先进料，按同业价出售。",TEAL);
+        }
         if(u.chaptersRead.getOrDefault(id,0)>0) marks(b,u,id);
         if(later(u,id)) b.line(g.market.who(id)+"还在整理今天的收据。明晨五点再来。",MUTED);
         else if(u.active.size()>=4) b.line("手头还有四封未完的信，先办完其中一封。",ROSE);
@@ -379,7 +439,11 @@ final class Arcs implements Listener {
             a.cause=remembered==null?"":remembered.clue(); a.choice=r.name(branch);
             a.season=c.season; a.situation=c.situation; a.branch=branch; a.verdict=branch==1?r.voteA:r.voteB;
             if(volume>0) a.thread=replies.thread(id,u.originChoices.getOrDefault(id,1)).title();
-            if(volume>0) a.practice=branch==1?g.apprentices.next(u,c,id):Apprentices.ROAD;
+            a.joint=r.invitation();
+            if(a.joint!=null) {
+                a.thread=joint.stories.get(a.joint.guest()).title();
+                if(branch==2) a.practice=Apprentices.ROAD;
+            } else if(volume>0) a.practice=branch==1?g.apprentices.next(u,c,id):Apprentices.ROAD;
             a.steps.addAll(r.select(remembered==null?0:remembered.branch(),branch));
             u.active.put(id,a); u.tracking=id; u.serialStory.track=false;
             u.log(g.market.who(id)+" · "+r.title+" · "+a.choice);
@@ -433,7 +497,7 @@ final class Arcs implements Listener {
             var proof=g.society.present(p,target);
             boolean give=t.type().equals("give") || t.type().equals("supply");
             b.line(g.market.where(target),GOLDEN);
-            if(Set.of("dawn","night").contains(t.type()) || (a.relay!=null || a.dispatch!=null || a.practice>0) && t.type().equals("give")) b.line(t.line());
+            if(prompt(a,t)) b.line(t.line());
             int have=give?u.count(t.name())+Vault.plain(p,Material.valueOf(t.name())):0;
             boolean supply=t.type().equals("supply");
             if(supply) {
@@ -570,6 +634,8 @@ final class Arcs implements Listener {
             change(u.esteem,friend,1);
             if(!u.chaptersRead.containsKey(friend)) u.memories.put(friend,g.market.who(a.origin)+"的"+a.choice);
         }
+        joint.finish(u,c,a);
+        if(a.joint!=null && !a.joint.guest().equals(friend)) change(u.esteem,a.joint.guest(),1);
         Apprentices.finish(u,a);
         change(u.esteem,a.origin,2);
         change(u.chaptersRead,a.origin,1);
@@ -583,7 +649,8 @@ final class Arcs implements Listener {
         u.log("归档 "+title);
         push(u.completed,title+"　"+t.line(),16);
         if(c.day==today()) contribute(u,c,"story",3,a.verdict);
-        c.news(g.market.who(a.origin)+"的一封来信已经有了回音。");
+        if(a.joint==null) c.news(g.market.who(a.origin)+"的一封来信已经有了回音。");
+        else c.news(g.market.who(a.origin)+"和"+g.market.who(a.joint.guest())+"办完了「"+a.thread+"」。");
     }
     private void examine(Player p,Arc a) {
         var step=live(g.desk.data(p),a).target();

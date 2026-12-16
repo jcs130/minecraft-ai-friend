@@ -135,6 +135,25 @@ public final class LabClient implements ClientModInitializer {
                 case "guild-daily" -> c.getConnection().sendChat("阿莉娅，今天谁轮值？");
                 case "book1","book2","book3","book4","book5","book6","book7" ->
                     focus(screen,"第 "+task.charAt(4)+" 章");
+                case "guild-metrics" -> {
+                    var row=new StringBuilder();
+                    "1AD西街 ·×◇−-—/…∞・格，！《》,。 Ⅲ◆".codePoints().forEach(cp->row.append(Character.toString(cp)).append('=').append(c.font.width(Character.toString(cp))).append(' '));
+                    info("metrics "+row);
+                }
+                case "toggle-hud" -> net.minecraft.client.KeyMapping.click(c.options.keyToggleGui.getDefaultKey());
+                case "world-events" -> c.getConnection().sendChat("世界任务");
+                case "world-harbor" -> c.getConnection().sendChat("潮汐里");
+                case "world-hunt" -> c.getConnection().sendChat("雾礁讨伐");
+                case "lens-home" -> c.getConnection().sendChat("留影手账");
+                case "lens-note" -> c.getConnection().sendChat("写日记");
+                case "lens-shot" -> focus(screen,"拍下眼前");
+                case "lens-hold" -> focus(screen,"举起相片");
+                case "lens-selfie" -> c.getConnection().sendChat("我要自拍");
+                case "lens-together" -> c.getConnection().sendChat("邀请合影");
+                case "lens-alia" -> focus(screen,"和阿莉娅");
+                case "lens-wall" -> c.getConnection().sendChat("我的相册");
+                case "lens-list" -> c.getConnection().sendChat("艺术长廊");
+                case "guild-memories" -> c.getConnection().sendChat("阿莉娅，我的相册在哪？");
                 case "guild-journal" -> c.getConnection().sendChat("雨笺，想看看上次的信。");
                 case "guild-continue" -> c.getConnection().sendChat("雨笺，《少一拍的船谣》后来呢？");
                 case "guild-baker" -> c.getConnection().sendChat("阿禾，今天有什么委托？");

@@ -46,7 +46,7 @@ def frame():
     for n, color in enumerate(("081821", GOLD, "212b2e", INK, "425253", "122835")):
         t.box(n, n, 300-2*n, 162-2*n, color, 7-n)
     for y in range(6, 156):
-        t.rect(6, y, 288, 1, bytes((18-y//25, 45-y//11, 56-y//10, 255)))
+        t.rect(6, y, 288, 1, bytes((18-y//25, 45-y//11, 56-y//10, 225)))
     for x, dx in [(7,1), (292,-1)]:
         for y, dy in [(7,1), (154,-1)]:
             for i in range(12):

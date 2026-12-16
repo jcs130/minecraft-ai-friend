@@ -67,6 +67,7 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
         if module in ("commons", "society", "cloud"):
             sources.append(ROOT / "shared/city/qideng/ui/Painted.java")
             sources.append(ROOT / "shared/city/qideng/ui/Desk.java")
+            sources.append(ROOT / "shared/city/qideng/ui/Glaze.java")
         # Compile against the optional service, never shade its class into a provider.
         if module in ("agents", "society"):
             sources.append(ROOT / "commons/src/main/java/city/qideng/commons/Correspondents.java")

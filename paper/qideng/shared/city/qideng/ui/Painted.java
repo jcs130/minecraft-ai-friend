@@ -74,15 +74,21 @@ public final class Painted {
     }
     /** A focusable alternative to inline bitmap hit targets. Both paths use identical one-shot callbacks. */
     public static void show(Player p,String title,DialogBody art,List<Tab> keys,int columns) {
+        show(p,title,art,keys,columns,0);
+    }
+    public static void show(Player p,String title,DialogBody art,List<Tab> keys,int columns,int shortcuts) {
         var nativeKeys=keys.stream().map(t->ActionButton.create(Component.text(t.text(),CREAM),
             null,columns==2?139:96,DialogAction.staticAction(t.click()))).toList();
         var chooser=DialogBase.builder(Component.text(title,AMBER)).pause(false).canCloseWithEscape(true)
             .body(List.of(art)).build();
         var actions=Dialog.create(f->f.empty().base(chooser).type(DialogType.multiAction(nativeKeys,null,columns)));
         var key=ActionButton.create(Component.text("手柄  ·  按键选择",MIST),Component.text("打开可逐项聚焦的按钮",JADE),
-            136,DialogAction.staticAction(ClickEvent.showDialog(actions)));
+            shortcuts>0?102:136,DialogAction.staticAction(ClickEvent.showDialog(actions)));
+        var dock=new java.util.ArrayList<ActionButton>();
+        dock.add(key);
+        if(shortcuts>0) dock.addAll(nativeKeys.subList(keys.size()-shortcuts,keys.size()));
         var base=DialogBase.builder(Component.text(title,AMBER))
             .pause(false).canCloseWithEscape(true).body(List.of(art)).build();
-        p.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(List.of(key),null,1))));
+        p.showDialog(Dialog.create(f->f.empty().base(base).type(DialogType.multiAction(dock,null,dock.size()))));
     }
 }

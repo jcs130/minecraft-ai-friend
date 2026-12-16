@@ -81,7 +81,15 @@ def verify_archives():
                 import stations
                 banners = stations.resources()
                 require(len(banners)==22 and all(z.read(k)==v for k,v in banners.items()), "guild location art")
-                require(names == textures | folio | set(desk) | set(chapters) | set(banners) | {"pack.mcmeta", font} and
+                import lacquer
+                panels = lacquer.resources()
+                rules = json.loads(panels["assets/qideng/font/lacquer.json"])["providers"]
+                require(len(panels) == 241 and len(rules) == 241 and
+                        all(z.read(k) == raw for k,raw in panels.items()) and
+                        len({r["chars"][0] for r in rules[:-1]}) == 240 and
+                        [r["height"] for r in rules[:-1]] == [36+9*n for _ in range(5) for n in range(1,25) for half in range(2)]
+                        and len(rules[-1]["advances"]) == 641, "five complete translucent panel sets")
+                require(names == textures | folio | set(desk) | set(chapters) | set(banners) | set(panels) | {"pack.mcmeta", font} and
                         len({z.read(k) for k in textures}) == 36, "unexpected resident pack files")
                 providers = json.loads(z.read(font))["providers"]
                 bitmaps = providers[:-1]
@@ -116,9 +124,15 @@ def verify_west_street():
                        check=True)
         with guide.open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() ==
-                    "d722519229e682b344b1df5d6bf5770cb71c1cc897cdb2035954a1f51e860192",
-                    "West Street guide differs from the 54-shot handoff and four calendars")
-    print("OK: offline guild guide, 40 stores, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
+                    "7e0172e2b581d170b690a79279998c2614ea9d6add5fccfbade7a152249c02b4",
+                    "West Street guide differs from the 64-shot handoff, civic outcomes and four calendars")
+        portal = Path(work) / "qideng-portal-26.3-qd20.zip"
+        subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/package.py"), str(portal)], check=True)
+        with portal.open("rb") as f:
+            require(hashlib.file_digest(f, "sha256").hexdigest() ==
+                    "e573f1a1e7611dd0760f1a0e7fc6a8dfcd0db1bf07926254e3b87f99b1befbd1",
+                    "public portal changed, review the new allowlist, routes, bundle and release")
+    print("OK: isolated website, offline guild guide, 40 stores, 80 continuations, 40 collaborations, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
 
 
 def verify_bundle():
@@ -129,7 +143,9 @@ def verify_bundle():
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
             ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/QD13.md", ROOT / "reports/QD14.md", ROOT / "society/DIRECTOR.md",
             ROOT / "reports/ISLAND_SOCIETY.md", ROOT / "reports/QD15.md", ROOT / "reports/QD16.md", ROOT / "reports/QD17.md", ROOT / "society/FOLIO.md",
-            ROOT / "reports/QD18.md", ROOT / "guild/README.md", ROOT / "guild/REPORT.md",
+            ROOT / "reports/QD18.md", ROOT / "reports/QD19.md", ROOT / "guild/README.md", ROOT / "guild/REPORT.md",
+            ROOT / "reports/QD20.md", ROOT / "portal/README.md", ROOT / "guild/COURTYARD.md",
+            ROOT / "guild/STUDIO.md", ROOT / "guild/TIDES.md", ROOT / "guild/SITE.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

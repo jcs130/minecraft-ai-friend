@@ -92,7 +92,23 @@ public final class Guild extends JavaPlugin implements Listener {
             && (p.getGameMode()==GameMode.SURVIVAL || p.getGameMode()==GameMode.ADVENTURE) && Session.ready(p);
     }
     boolean playing(Player p) { return allowed(p) && p.getWorld()==world; }
+    Heritage gallery;
+    Studio studio;
+    CityLink portal;
+    Quay quay;
+    Waterfront waterfront;
     void ready() {
+        if(Heritage.requested(getDataFolder().toPath())) {
+            Bukkit.getScheduler().runTask(this,()->{
+                try {
+                    gallery=new Heritage(this);
+                    gallery.enable();
+                    finish();
+                } catch(Exception | LinkageError ex) { failure(ex); }
+            });
+        } else finish();
+    }
+    private void finish() {
         try {
             db=new Ledger(getDataFolder().toPath().resolve("guild.sqlite"));
             vault=new Vault(this); desk=new Desk(this); relics=new Relics(this);
@@ -118,8 +134,18 @@ public final class Guild extends JavaPlugin implements Listener {
             }
             world.setMetadata("qideng-guild",new org.bukkit.metadata.FixedMetadataValue(this,true));
             Bukkit.getScheduler().runTaskTimer(this,this::checkPlayers,20,20);
+            if(gallery!=null) {
+                studio=new Studio(this);
+                world.setMetadata("qideng-studio",new org.bukkit.metadata.FixedMetadataValue(this,true));
+            }
+            if(Quay.requested(getDataFolder().toPath())) {
+                quay=new Quay(this);
+                quay.enable();
+                waterfront=new Waterfront(this);
+            }
             square();
             active=true;
+            portal=CityLink.start(this);
             installing=false;
             getLogger().info("GUILD ready=true guild=1 tower=15 ruins=15 rooms=43");
         } catch(Exception|LinkageError ex) { failure(ex); }
@@ -133,6 +159,11 @@ public final class Guild extends JavaPlugin implements Listener {
         getLogger().log(java.util.logging.Level.SEVERE,"GUILD inactive; inspect before retrying",ex);
     }
     @Override public void onDisable() {
+        if(world!=null) world.removeMetadata("qideng-studio",this);
+        if(portal!=null) portal.close();
+        if(waterfront!=null) waterfront.close();
+        if(quay!=null) quay.stop();
+        if(studio!=null) studio.close();
         if(jobs!=null) jobs.stop();
         if(runs!=null) runs.shutdown();
         if(world!=null) world.removeMetadata("qideng-guild",this);
@@ -209,6 +240,8 @@ public final class Guild extends JavaPlugin implements Listener {
         market.tick();
         reception.tick();
         newsstand.tick();
+        if(studio!=null) studio.tick();
+        if(waterfront!=null) waterfront.tick();
         if(streetGate!=null) streetGate.tick();
         if(towerNotice!=null) towerNotice.tick();
         for(Player p:Bukkit.getOnlinePlayers()) if(allowed(p)) {
@@ -240,6 +273,8 @@ public final class Guild extends JavaPlugin implements Listener {
     void rest(Player p) { desk.trial(p); }
     @EventHandler public void quit(PlayerQuitEvent e) {
         UUID id=e.getPlayer().getUniqueId();
+        if(waterfront!=null) waterfront.leave(id);
+        if(studio!=null) studio.leave(id);
         if(jobs!=null) jobs.drop(id);
         if(db!=null) db.forget(id);
         if(desk!=null) desk.close(id);
@@ -276,6 +311,11 @@ public final class Guild extends JavaPlugin implements Listener {
             });
         } else if(b.getState(false) instanceof org.bukkit.block.Container) {
             if(isPublic(b)) return;
+            if(gallery!=null && b.getType()==Material.BARREL && b.getX()==-45 && b.getY()==75 && b.getZ()>=-19 && b.getZ()<=-17) {
+                e.setCancelled(true);
+                desk.action(p,()->gallery.cabinet(p));
+                return;
+            }
             if(s!=null && !s.tower() && b.getX()==s.gate()[0]-5 && Math.abs(b.getZ()-s.gate()[2])<=1 && b.getY()==s.gate()[1]) return;
             if(s!=null && !s.tower() && b.getX()==s.gate()[0]+5 && b.getY()==s.gate()[1]) return;
             e.setCancelled(true);
@@ -300,6 +340,8 @@ public final class Guild extends JavaPlugin implements Listener {
             else if(args.length==1 && args[0].equals("jobs")) jobs.notices.index(p);
             else if(args.length==1 && args[0].equals("quests")) arcs.index(p,0);
             else if(args.length==1 && args[0].equals("leave")) runs.leave(p);
+            else if(args.length==1 && waterfront!=null && waterfront.open(p,args[0])) return;
+            else if(args.length==1 && studio!=null && studio.open(p,args[0])) return;
             else if(args.length==1 && routes.find(args[0])!=null) desk.site(p,routes.find(args[0]),0,0);
             else desk.home(p);
         });

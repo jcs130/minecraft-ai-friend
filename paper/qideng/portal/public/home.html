@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c2828">
+<title>千灯纪 · 栖灯云城</title>
+<meta name="description" content="来樱花下的冒险者公会，认识城里的居民，和朋友一起建起潮汐里。从这里加入千灯纪纯 Paper 26.3 世界，查看雾礁战况、商铺订单和获准展出的作品。">
+<link rel="icon" href="/qideng/lantern.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/qideng/home.css">
+<script type="module" src="/qideng/home.mjs"></script>
+</head>
+<body>
+<a class="skip" href="#content">跳到正文</a>
+<header id="top">
+  <div class="wrap row">
+    <a href="#home" class="brand" aria-label="千灯纪首页"><img src="/qideng/lantern.svg" width="42" height="46" alt="">千灯纪</a>
+    <nav aria-label="主导航" id="topnav">
+      <a href="#home">首页</a><a href="#tides">世界任务</a><a href="#people">城中百业</a>
+      <a href="#trails">冒险手册</a><a href="#art">艺术长廊</a><a href="#play">进服指南</a>
+    </nav>
+    <a class="account" href="/station#account"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="6" r="3.5"/><path d="M3 18a7 6 0 0 1 14 0"/></svg>我的账号</a>
+    <button id="menu" aria-label="导航菜单" aria-expanded="false" aria-controls="topnav"><span></span><span></span></button>
+  </div>
+</header>
+<main id="content" tabindex="-1">
+<section id="home" class="view">
+  <div class="hero">
+    <div class="wash"><img id="scene" src="/qideng/veranda.png" fetchpriority="high" alt="公会前的樱花和小池塘" width="1100" height="680"></div>
+    <div class="wrap">
+      <div class="lead">
+        <div class="edition"><span></span>千灯纪 <b>·</b> JAVA 26.3</div>
+        <h1>栖灯云城</h1>
+        <p>樱花开到公会门前了。去见一见城里的街坊，<br class="wide">和同行的人一起，为南岸点起第一盏灯。</p>
+        <div class="cta"><button class="gold copy">复制进服地址 <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 13h-1V2h10v2"/></svg></button><a href="#play" class="more">如何加入 <span>→</span></a></div>
+        <code class="address">micro.kangqiang.site:25633</code>
+      </div>
+      <div class="slides">
+        <p id="caption"><span>01 / 03</span> 西街 · 樱花公会</p>
+        <div class="arrows"><button id="prev" aria-label="上一张风景">←</button><button id="next" aria-label="下一张风景">→</button></div>
+      </div>
+      <div class="status" aria-live="polite"><span class="dot"></span><span id="online">正在连接栖灯</span><span id="clock"></span></div>
+    </div>
+  </div>
+  <div class="wrap content">
+    <div class="featureTitle"><div><p class="kicker">南岸来信</p><h2>今天，城里有什么事？</h2></div><a href="#tides" class="ink">全部世界任务 <span>→</span></a></div>
+    <div id="today" class="paired"><p>正在翻开今天的工程簿…</p></div>
+    <div class="featureTitle"><div><p class="kicker">街坊手记</p><h2>来认识几位新朋友</h2></div><a href="#people" class="ink">城中百业 <span>→</span></a></div>
+    <div class="familiar" id="faces"></div>
+    <div class="albumAd"><div><p class="kicker">池畔展厅</p><h2>一张照片，一页手账</h2><p>抬头看向喜欢的风景，说“拍张照”。自己的照片留在自己的相册。</p></div><a href="#art" class="gold">逛逛艺术长廊 <span>→</span></a></div>
+  </div>
+</section>
+<section id="tides" class="wrap view content" hidden>
+  <div class="pageTitle"><p class="kicker">南岸 · 世界任务</p><h1>同建一座城</h1><p>在游戏里说“世界任务”。每个人都有自己的故事，全城一起决定南岸的模样。</p></div>
+  <div id="coast"></div>
+</section>
+<section id="people" class="wrap view content" hidden>
+  <div class="pageTitle"><p class="kicker">城中百业</p><h1>街坊与商行</h1><p>搜一个名字或一件想买的货。走到居民面前，看着对方说话，或叫出名字。</p></div>
+  <div class="filters"><div id="districts" class="picks"></div><label class="field"><span>找人找货</span><input type="search" id="search" maxlength="32" placeholder="名字、职业或物品"></label></div>
+  <div id="peopleCount" class="total" role="status"></div>
+  <div id="roster" class="roster"></div>
+  <section class="booklet" id="orders"></section>
+</section>
+<section id="trails" class="wrap view content" hidden>
+  <div class="pageTitle"><p class="kicker">西街 · 冒险手册</p><h1>从公会出发</h1><p>从云津里看红幡，跟着路标去西街。过了樱花树和小池塘，粉色屋顶下就是冒险者公会。</p></div>
+  <div class="routeCover"><img src="/qideng/roses.png" alt="西街公会与北门" loading="lazy" width="1100" height="680"><div><h2>到了公会，先找阿莉娅</h2>
+    <p>空手按换手键打开行旅手册。个人剧情按你自己的选择继续。商行收购、补给订单和共同建设会改变城里的明天。</p>
+    <p>公会西墙有你的私人相册，公用物资箱在门外。北上去试炼塔，南下可乘船去潮汐里。</p>
+    <a href="#tides" class="more">看南岸的工程 <span>→</span></a></div></div>
+  <div id="paths"></div>
+</section>
+<section id="art" class="wrap view content" hidden>
+  <div class="pageTitle"><p class="kicker">樱汀池畔</p><h1>艺术长廊</h1><p>这里的作品都单独获得了官网展出许可。公会西墙只显示你自己的照片。</p></div>
+  <div class="filters"><div class="picks" id="shelves"><button data-book="gallery" aria-pressed="true">留影与绘画</button><button data-book="library" aria-pressed="false">日记与书</button></div><button id="reload" class="quiet">刷新展册</button></div>
+  <div id="works" aria-live="polite"></div><div id="pager" class="pager"></div>
+  <details class="booklet"><summary>怎么拍照、写手账或撤展？</summary>
+    <p>说“拍张照”留下眼前的风景，说“合影”邀请身边的同伴。也可以说“写日记”或“写本书”，插入自己拍的照片。</p>
+    <p>留影手账里的“申请展出”先让你选范围。只选游戏内展出，作品不会出现在这里。选“也想上官网”，检查题名、署名和画面，再单独确认。合照需要两个人都同意。</p>
+    <p>打开原作，点“立即撤展”。合影中任何一方都可以收回展出许可。别人已经下载的图片和截图无法收回。</p>
+  </details>
+</section>
+<section id="play" class="wrap view content" hidden>
+  <div class="pageTitle"><p class="kicker">进服指南</p><h1>第一次来栖灯</h1><p>Java 版 26.3 可以直接进入，服务端运行 Paper。接受服务器提供的资源包，就能看到角色立绘、任务界面与自定义物品。</p></div>
+  <div class="joinPanel"><div><small>多人游戏　/　添加服务器</small><code class="address">micro.kangqiang.site:25633</code></div><button class="copy gold">复制进服地址</button></div>
+  <div class="steps">
+    <article><small>01</small><h3>登录新世界</h3><p>第一次进服时按游戏内提示注册，之后用相同的游戏名登录。网站账号、新服账号和原服账号分别管理。不要在聊天里发送密码。</p></article>
+    <article><small>02</small><h3>翻开行旅手册</h3><p>双手空着按 <kbd>F</kbd>。选世界任务、留影手账，或沿红幡去公会。潜行再按换手键可打开居民簿。</p></article>
+    <article><small>03</small><h3>先打个招呼</h3><p>靠近店主问“今天有什么委托”，或直接说“木槿，今天去哪里？” 已经走过的剧情，可以问“上次的信后来呢”。</p></article>
+  </div>
+  <h2>给客户端添些本领</h2>
+  <p>想用语音、手柄或自定义模型，可以新建一个 <a href="https://fabricmc.net/use/installer/">Fabric 26.3</a> 实例，并安装匹配的 <a href="https://modrinth.com/mod/fabric-api/version/wlxCP3za">Fabric API</a>。以下按需要选装。</p>
+  <div class="booklet inner">
+    <article><h3>近场语音</h3><p>安装 <a href="https://modrinth.com/mod/simple-voice-chat/version/yuPrCKIE">Simple Voice Chat 2.6.25</a>，在语音设置里选择收听或近场识别。要和居民说话，请先退出语音组并同意本机转写。附近的人也可能听到你的声音。</p></article>
+    <article><h3>手柄操作</h3><p>安装 <a href="https://modrinth.com/project/DOUdJVEm/version/akeyAzcM">Controlify 4.1.0</a> 和 <a href="https://modrinth.com/project/1eAoo2KR/version/GAdyZJj9">YACL 3.9.12</a>。把“交换副手”映射到常用按键，方向键移动焦点，确认或返回。写长文时配合键盘或系统输入法。</p></article>
+    <article><h3>角色模型</h3><p>选 <a href="https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5">ModernYSM 2.6.6.6-5</a> 的 Fabric 26.3 文件，登录后用 <code>/ysm</code> 打开行装，按提示启用。原版客户端保留普通外观。</p></article>
+    <article><h3>普通玩家 Agent</h3><p>以独立普通账号完成本服验证。可用支持协议 777 的客户端。<a href="https://github.com/jcs130/minecraft-ai-friend/blob/feat/qideng-pure-paper-26.3/paper/qideng/guild/COURTYARD.md#mineflayer">Mineflayer 阅读接口</a> 能读原版窗口和本人可见的地图。不要共用真人凭据。</p></article>
+  </div>
+</section>
+</main>
+<footer>
+  <div class="wrap">
+    <div class="sign"><a class="brand" href="#home"><img src="/qideng/lantern.svg" width="34" height="38" alt="">千灯纪</a>
+      <p>栖灯云城　·　Paper 26.3</p><p>主城西街冒险者公会原作　萌萌</p></div>
+    <section><h3>栖灯云城</h3><a href="#play">进服指南</a><a href="#people">百业名录</a><a href="#art">艺术长廊</a></section>
+    <section><h3>我的千灯纪</h3><a href="/station#account">账号与权限</a><a href="/station#connections">接入与授权</a><a href="/station#memories">共同回忆</a></section>
+    <section><h3>原服档案</h3><a href="/station#overview">原服与直播</a><a href="/station#gallery">原服相册</a><a href="/station#archives">日记与图书</a><a href="/downloads.html">原服客户端</a></section>
+  </div>
+</footer>
+<dialog id="reader" aria-labelledby="subject"><form method="dialog"><button type="submit" aria-label="关闭">×</button></form><div id="pages"></div></dialog>
+<div id="notice" role="status" hidden></div>
+<noscript>关闭脚本时，你仍可在 Java 26.3 多人游戏中添加上方地址。开启脚本可查看实时工程和公开作品。</noscript>
+</body>
+</html>

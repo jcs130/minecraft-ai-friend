@@ -26,8 +26,16 @@ def rows(f):
             for k,*data in [line.split("|")]}
 
 
+BOOKS="nextpage thirdpage signed".split()
+COAST="hand one us entry worldcard evening".split()
+FRONT={"gamewest":"roses","gamedoor":"veranda","dusk":"dusk"}
+
+
 def digest_asset(name):
-    b=(SHOTS/(name+".png")).read_bytes()
+    source=ROOT/"reports/qd19" if name in BOOKS else SHOTS
+    if name in COAST:source=ROOT/"reports/qd20"
+    if name in FRONT:source,name=ROOT/"portal/public",FRONT[name]
+    b=(source/(name+".png")).read_bytes()
     assert b[:8]==b"\x89PNG\r\n\x1a\n" and struct.unpack(">II",b[16:24])==(1100,680),name
     return "data:image/png;base64,"+base64.b64encode(b).decode("ascii")
 
@@ -50,14 +58,48 @@ def catalog():
            if line.startswith("@") for key,title,intro,opt1,opt2,*_ in [line.split("|")]}
     trades=rows("trades.tsv")
     tasks=rows("practices.tsv")
+    joint=rows("cooperation.tsv")
+    assert joint.keys()==trades.keys() and len({w for parts in joint.values() for w in parts})==200
     relay=rows("relays.tsv")
     news=rows("ripples.tsv")
     assert len(trades)==40 and trades.keys()==first.keys()==tasks.keys()==relay.keys()==news.keys()
+    witnesses=rows("aftermath.txt")
+    replies={key:[] for key in trades}
+    distinct=set()
+    assert witnesses.keys()==trades.keys()
+    for line in read(RES/"replies.tsv").splitlines():
+        if not line or line.startswith("#"):continue
+        key,n,title,discovery,byhand,byroad,token,handover,account,near,far=line.split("|")
+        branch=len(replies[key])
+        assert n==str(branch+1) and branch<2 and token in labels
+        target,newsline=witnesses[key][2*branch:2*branch+2]
+        assert target!=key and target in people
+        distinct.update((title,discovery,byhand,byroad,handover,account,near,far))
+        replies[key].append(dict(title=title,who=target,news=newsline,line=discovery,
+                                  second=[byhand,byroad],item=labels[token],task=[handover,account],end=[near,far]))
+    assert all(len(x)==2 for x in replies.values()) and len(distinct)==640
+    outcomes={}
+    for line in read(ROOT/"reports/qd19/outcomes.tsv").splitlines():
+        if line.startswith("#"):continue
+        topic,author,choice,state,near,item,gift,far,message=line.split("|")
+        assert topic in topics and (author=="*" or author in trades) and choice in ("1","2")
+        assert state in ("OPEN","ENOUGH","FINISHED","DEFERRED") and (item!="")==(state=="DEFERRED")
+        assert near in people and far in people
+        key="|".join([topic,author,choice,state])
+        assert key not in outcomes
+        outcomes[key]=[[near,labels[item] if item else "",gift],[far,"",message]]
+    assert len(outcomes)==168
+    for actor in trades:
+        for topic in topics:
+            for last in (1,2):
+                for state in ("OPEN","ENOUGH","FINISHED","DEFERRED"):
+                    pick=[outcomes.get(f"{topic}|{key}|{last}|{state}") for key in (actor,"*")]
+                    assert all(who!=actor for who,*_ in (pick[0] or pick[1]))
     stores={}
     for k,(title,raw,n,out,m,cost,price,friend,words) in trades.items():
         col=tasks[k]
         stores[k]=dict(name=title,buy=labels[raw]+" ×"+n,sell=labels[out]+" ×"+m,friend=friend,
-                       why=words,story=first[k],craft=col[0],learn=col[3:5],errand=relay[k][0],
+                       joint=joint[k],why=words,story=first[k],craft=col[0],learn=col[3:5],errand=relay[k][0],
                        ask=relay[k][3],follow=news[k][0],hook=news[k][2])
     posts={**rows("patrons.tsv"),**rows("rotations.tsv")}
     jobs={}
@@ -108,13 +150,15 @@ def catalog():
             assert progress>=prev[3] if season==prev[1] else progress==0
         track.append([wet,season,project,progress,goal,finished,p,a,b])
     assert all(len(y)==365 for y in years.values())
-    return dict(people=people,stores=stores,sites=sites,topics=topics,jobs=jobs,routes=routes,reasons=reasons,years=years)
+    return dict(people=people,stores=stores,replies=replies,outcomes=outcomes,sites=sites,topics=topics,jobs=jobs,routes=routes,reasons=reasons,years=years)
 
 
 def main(target):
     data=catalog()
     assert {p.stem for p in SHOTS.glob("*.png")}==set(VIEWS)
-    shots={n:digest_asset(n) for n in VIEWS}
+    assert {p.stem for p in (ROOT/"reports/qd19").glob("*.png")}==set(BOOKS)
+    assert {p.stem for p in (ROOT/"reports/qd20").glob("*.png")}==set(COAST)
+    shots={n:digest_asset(n) for n in VIEWS+BOOKS+COAST+["dusk"]}
     template=read(BASE/"guide.html")
     out=template.replace("/*CATALOG*/",json.dumps(data,ensure_ascii=False,separators=(",",":")).replace("<",r"\u003c"))
     out=out.replace("/*PHOTOGRAPHS*/",json.dumps(shots,separators=(",",":"))).encode("utf8")
@@ -123,5 +167,5 @@ def main(target):
 
 
 if __name__=="__main__":
-    if len(sys.argv)!=2:raise SystemExit("python guild/preview.py path/to/qideng-guild-26.3-qd18b.html")
+    if len(sys.argv)!=2:raise SystemExit("python guild/preview.py path/to/qideng-guild-26.3-qd20.html")
     main(Path(sys.argv[1]))

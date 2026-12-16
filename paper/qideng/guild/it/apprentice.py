@@ -1,5 +1,5 @@
 """Carry an ordinary letter into two shop lessons and a signed expedition; simulate closed lab dates."""
-from letters_route import episode,step
+from letters_route import episode,step,opening
 from worksite import click
 from village import _varint
 from homecoming import PEOPLE,STAFF
@@ -25,11 +25,11 @@ def stand(lab,p,v,who):
     return name
 
 
-def press_paper(lab,p,v):
-    # Genuine 3x3 table with an empty input grid and three separate cane stacks.
+def press_paper(lab,p,v,raw_item="sugar_cane",product="paper",count=3):
+    # Genuine 3x3 table with an empty input grid and three separate ingredient stacks.
     travel(lab,p.name,(82,170,100))
     for slot in (0,1,2):
-        yard.send(lab,f"item replace entity QdCity hotbar.{slot} with sugar_cane","Replaced|Set|replaced")
+        yard.send(lab,f"item replace entity QdCity hotbar.{slot} with {raw_item}","Replaced|Set|replaced")
     v.window.menu=None
     click(v,82,170,102)
     time.sleep(.59)
@@ -42,8 +42,8 @@ def press_paper(lab,p,v):
         time.sleep(.35)
     p._send(0x13,_varint(box))
     time.sleep(.55)
-    assert amount(lab,"paper")>=3
-    print("PASS native table result, three new paper",flush=True)
+    assert amount(lab,product)>=count
+    print("PASS native table result",product,count,flush=True)
 
 
 def mark(lab):
@@ -176,7 +176,7 @@ def overnight(lab,args):
 
 def main():
     args=yard.base.options()
-    lab,udp=prepare(args)
+    lab,udp=opening(args)
     try:
         for which in (1,2,4):
             if which!=1:overnight(lab,args)

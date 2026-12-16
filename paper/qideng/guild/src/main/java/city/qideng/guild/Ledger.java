@@ -13,6 +13,7 @@ final class Ledger implements AutoCloseable {
     static final ZoneId CALENDAR=ZoneId.of("Asia/Shanghai");
     static long today() { return LocalDateTime.now(CALENDAR).minusHours(5).toLocalDate().toEpochDay(); }
     static final class Town {
+        Tide.Harbor harbor=new Tide.Harbor();
         long day,serial;
         int season=1,progress,cleared,deliveries,work,journeys,sales;
         long opening;
@@ -20,6 +21,7 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> works=new TreeMap<>();
         Map<String,Integer> built=new TreeMap<>();
         int contracts,turns;
+        Set<String> pendingPartners=new LinkedHashSet<>(),partners=new LinkedHashSet<>();
         Set<String> handoffs=new LinkedHashSet<>(),routes=new LinkedHashSet<>();
         // Only a store key becomes public. No author, exact sale, individual route or personal choices.
         Set<String> newLeads=new TreeSet<>(),dispatches=new LinkedHashSet<>(),filed=new TreeSet<>();
@@ -50,6 +52,7 @@ final class Ledger implements AutoCloseable {
     record Step(String type,String target,int amount,String name,String line) {}
     static final class Arc {
         Relay.Terms relay;
+        Cooperation.Invitation joint;
         Ripples.Ticket dispatch;
         String id="",title="",origin="",chapter="",cause="",choice="",verdict="",situation="";
         String thread="";
@@ -69,6 +72,7 @@ final class Ledger implements AutoCloseable {
         Field copy() { return JSON.fromJson(JSON.toJson(this),Field.class); }
     }
     static final class Page {
+        Tide.Member harbor=new Tide.Member();
         Field field;
         Map<String,Relay.Receipt> slips=new LinkedHashMap<>();
         Map<String,Integer> relayPaths=new LinkedHashMap<>();
@@ -98,6 +102,7 @@ final class Ledger implements AutoCloseable {
         Map<String,Integer> activity=new TreeMap<>();
         Map<String,Integer> memoirs=new TreeMap<>();
         Map<String,Integer> repeat=new TreeMap<>(),lastFame=new TreeMap<>();
+        Map<String,Cooperation.Circuit> circuits=new TreeMap<>();
         Map<String,List<Replies.Leaf>> letters=new TreeMap<>();
         Map<String,Integer> chaptersRead=new TreeMap<>();
         Map<String,Integer> originChoices=new TreeMap<>(),latestChoices=new TreeMap<>();

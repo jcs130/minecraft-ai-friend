@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd18b
+name: Publish Qideng Paper 26.3 qd20
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'c2c13300244dfefa8010c45f7cb47d3e09553ad5'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'a6c71c2c3ad141b2e13aa4e5738396d12992fa39'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c2c13300244dfefa8010c45f7cb47d3e09553ad5
+          ref: a6c71c2c3ad141b2e13aa4e5738396d12992fa39
           persist-credentials: false
           sparse-checkout: |
             paper/qideng/cloud/release
@@ -25,28 +25,33 @@ jobs:
             paper/qideng/guild
             paper/qideng/cloud/src/main/java/org/qiandengji/hudpilot
             paper/qideng/reports/qd18
+            paper/qideng/reports/qd19
+            paper/qideng/reports/qd20
+            paper/qideng/portal
       - name: Check the five fixed archives before publishing
         working-directory: paper/qideng/cloud/release
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          unzip -tq qideng-paper-26.3-qd18b.zip
+          unzip -tq qideng-paper-26.3-qd20.zip
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
           unzip -tq qideng-lookbook-26.3.zip
           gzip -t cortico-world-qideng-0.1.5.tgz
-          python3 -B -S ../../guild/preview.py qideng-guild-26.3-qd18b.html
-          echo 'd722519229e682b344b1df5d6bf5770cb71c1cc897cdb2035954a1f51e860192  qideng-guild-26.3-qd18b.html' | sha256sum --check --strict -
+          python3 -B -S ../../guild/preview.py qideng-guild-26.3-qd20.html
+          echo '7e0172e2b581d170b690a79279998c2614ea9d6add5fccfbade7a152249c02b4  qideng-guild-26.3-qd20.html' | sha256sum --check --strict -
+          python3 -B -S ../../portal/package.py qideng-portal-26.3-qd20.zip
+          echo 'e573f1a1e7611dd0760f1a0e7fc6a8dfcd0db1bf07926254e3b87f99b1befbd1  qideng-portal-26.3-qd20.zip' | sha256sum --check --strict -
       - name: Publish only the Qideng prerelease
         working-directory: paper/qideng/cloud/release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd18b \
+          gh release create qideng-paper-26.3-qd20 \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd18b 开发预发布" \
-            --notes "千灯纪 · 栖灯云城 qd18b。过云津里街门，点「指向公会」，问阿莉娅「那封信呢」。七章公会长篇，四十位街坊的来信、买卖和手艺，十五层塔与十五处远征。新手记里打开「灯河年历」，看相同的选择如何因赶集与远征派到不同地点。发布包修正了少数塔内和副本守卫可能带入额外生物的问题。已安装 qd18a 的栖灯在空服停机并完成整套备份后只换公会 jar。保留两份地图记录，不重新施工。首次建城另需服主私有地图，公开包不含地图或账号。详见[安装说明](https://github.com/jcs130/minecraft-ai-friend/tree/c2c13300244dfefa8010c45f7cb47d3e09553ad5/paper/qideng/cloud/release)与[复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/c2c13300244dfefa8010c45f7cb47d3e09553ad5/paper/qideng/reports/QD18.md)。" \
-            qideng-paper-26.3-qd18b.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd18b.html
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd20 开发预发布" \
+            --notes "千灯纪 · 栖灯云城 qd20。到粉顶公会看樱花和小池塘，拍照、写日记，或和朋友一起建设南岸、守卫雾礁。西墙只展示各自的相册。游戏内展览和官网分别同意，个人作品默认私人。下载 64 图行旅手记，在「留影共建」翻看操作和完工预览。升级 qd19 请先完整备份。仅供栖灯实例，公会另需核准的私有地图、脱敏布置和施工许可。官网包单独部署。详见[安装说明](https://github.com/jcs130/minecraft-ai-friend/tree/a6c71c2c3ad141b2e13aa4e5738396d12992fa39/paper/qideng/cloud/release)、[复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/a6c71c2c3ad141b2e13aa4e5738396d12992fa39/paper/qideng/reports/QD20.md)和[官网](https://mc.kangqiang.site/)。" \
+            qideng-paper-26.3-qd20.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd20.html qideng-portal-26.3-qd20.zip

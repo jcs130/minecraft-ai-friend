@@ -144,6 +144,10 @@ final class Handbook implements Listener {
             Painted.show(p,title,sheet.body(),tabs,columns);
         }
         void show(Player p,String title,Material icon,Component header,Component body,int columns,String input) {
+            if(painting==null && art(p)) {
+                var glass=city.qideng.ui.Glaze.body(city.qideng.ui.Glaze.theme(title),title,List.of(header,body));
+                if(glass!=null) painting=DialogBody.plainMessage(glass,320);
+            }
             var base=DialogBase.builder(Component.text(title,AMBER).decorate(TextDecoration.BOLD))
                 .pause(false).canCloseWithEscape(true).body(painting!=null?List.of(painting):List.of(
                     DialogBody.item(new ItemStack(icon),DialogBody.plainMessage(header,235),false,false,26,26),
@@ -165,6 +169,11 @@ final class Handbook implements Listener {
         page.key(4,"居民簿","查小传、技艺与委托",u->u.performCommand("folk"));
         page.key(5,"背包","打开个人背包",u->u.performCommand("qidengcommons:backpack"));
         page.key(3,"城务","驿站、家、伙伴、语音和传送",Commons::menu);
+        if(Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-studio"))) {
+            page.key(8,"留影手账","拍照、合影与自己的书架",u->u.performCommand("qidengguild:qdguild album"));
+        }
+        if(Bukkit.getWorlds().stream().anyMatch(w->w.hasMetadata("qideng-tide")))
+            page.key(6,"世界任务","共建潮汐里、雾礁讨伐和谢礼",u->u.performCommand("qidengguild:qdguild events"));
         String status=trail.status(p);
         String title="栖灯云城  ·  行旅手册";
         String alerts="在线好友 "+count+"   ·   邀约 "+invites+"   ·   未读 "+unread;
@@ -185,7 +194,7 @@ final class Handbook implements Listener {
             sheet.link(y+1,x+39,tab.text(),CREAM,tab.click(),tab.tip());
             sheet.link(y+3,x+39,subtitles.get(i),i==2 && unread>0?AMBER:JADE,tab.click(),tab.tip());
         }
-        page.painted(p,title,sheet,3);
+        Painted.show(p,title,sheet.body(),page.tabs,3,page.tabs.size()-6);
     }
 
     private void routes(Player p) {

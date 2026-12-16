@@ -167,14 +167,14 @@ def symbol(t, x, y, idx, ink):
 
 def hub():
     t=Tile(W,H)
-    border(t,[DARK,'95724f','263443','122335'])
+    border(t,[DARK,'95724f','263443',bytes.fromhex('122335df')])
     landscape(t)
     for i in range(6):
         x,y=9+99*(i%3),72+48*(i//3)
         ink=('ffd18c','8ce0ce','a7c9ff','d1b8ef','ebb785','8fd2b6')[i]
         t.box(x,y,96,43,'071723',4)
         t.box(x,y,96,42,'3c5260',4)
-        t.box(x+1,y+1,94,40,'14313e',3)
+        t.box(x+1,y+1,94,40,bytes.fromhex('112b38e6'),3)
         t.rect(x+6,y,21,1,ink)
         t.rect(x+33,y+8,1,26,'315262')
         symbol(t,x+17,y+20,i,ink)
@@ -241,9 +241,9 @@ def journal(sky):
 def desk():
     t=Tile(W,H)
     border(t,[DARK,'607985','162534','10212b'])
-    t.rect(4,4,101,H-8,'112530')
+    t.rect(4,4,101,H-8,bytes.fromhex('0b1e2bea'))
     t.rect(105,4,1,H-8,'375363')
-    t.rect(106,4,202,H-8,'0d1b27')
+    t.rect(106,4,202,H-8,bytes.fromhex('08141fe0'))
     for x in (4,106):
         t.rect(x,4,101 if x==4 else 202,18,'1a3241')
     t.rect(4,22,304,1,'426073')

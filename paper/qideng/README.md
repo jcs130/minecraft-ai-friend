@@ -1,10 +1,16 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[西街与冒险者公会 · qd18b](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd18b)**　[离线手记、城议与年历](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd18b/qideng-guild-26.3-qd18b.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [实测与部署](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。
+**[樱花公会、留影与潮汐里 · qd20](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd20)**　[离线手记、城议与年历](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd20/qideng-guild-26.3-qd20.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [本版实测](reports/QD20.md) · [前版来信](reports/QD19.md) · [主城与副本迁移](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。
 
-从云津广场向西，左手青幡读晨报，右手红幡进公会菜单。选「指向公会」，跟着光点到街口右转，上石阶就能看到青铜屋檐下的门灯。进门向阿莉娅问「那封信呢」，开启七章「七盏归灯」。手册里点「任务指引 → 冒险者公会」可以找路。早上到门外看晨报，看看全城昨天做的事引出了什么新线索。找某个居民买卖、帮人捎货、跟师傅学手艺，或和朋友一起去闯十五层试炼塔和十五处远征。西街与远征都在主世界。浮空岛保留独立维度。
+[千灯纪官网](https://mc.kangqiang.site/)可以看新服时刻、天色、世界任务、店铺、试炼和展览。新服地址 `micro.kangqiang.site:25633`，推荐 Java 26.3。进西街找粉色屋顶，池边有樱花，公会里有自己的照片墙。说“拍张照”“合影”或“写日记”。[留影手账](guild/STUDIO.md)默认私人。希望展示给别人时，先分清[游戏内长廊与官网范围](guild/SITE.md)。个人相册不会上传。
 
-**[上一版 qd17](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd17)**　[灯河六章试读与实拍](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd17/qideng-stories-26.3-qd17.html) · [插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [上版记录](reports/QD17.md) · [40 人实测](reports/QD12.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+问阿莉娅“南岸现在缺什么”，或从行旅手册进[世界任务](guild/TIDES.md)。和朋友建栈桥、给渡市选瓦、在雾礁校灯守潮。大家共用一份工程进度，接哪一封信、选哪条剧情、领哪笔奖励仍由各自决定。
+
+靠近店家问「今天有什么委托」。想知道后来怎样，叫名字问「上次的信后来呢」。40 家店有 80 条延续开篇选择的故事。上一封信签下时的工程办得怎样，也会改变新一封的去向。各店集齐三印，问「我们两家合办吗」，可以轮着拜访其他 39 家店。办成后，其他人也能在次日买到同业价的货。打开离线手记的「街巷百工」，可以先试选路，再决定要不要拆开落款。
+
+从云津广场向西，左手青幡读晨报，右手红幡进公会菜单。选「指向公会」，跟着光点到街口右转，上石阶就能看到樱花木檐下的门灯。进门向阿莉娅问「那封信呢」，开启七章「七盏归灯」。手册里点「任务指引 → 冒险者公会」可以找路。早上到门外看晨报，看看全城昨天做的事引出了什么新线索。找某个居民买卖、帮人捎货、跟师傅学手艺，或和朋友一起去闯十五层试炼塔和十五处远征。西街与远征都在主世界。浮空岛保留独立维度。
+
+**[早期版 qd17](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd17)**　[灯河六章试读与实拍](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd17/qideng-stories-26.3-qd17.html) · [插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [上版记录](reports/QD17.md) · [40 人实测](reports/QD12.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
 
 **[行旅手册与聊天](commons/README.md)**　双手空着按交换副手键，默认 F。点「聊天」后，在左边选头像，右边写信。加好友后，居民和自己的伙伴也会邀你同行。选「快捷回复」可以不打字。点「任务指引」查看地图。手柄玩家把游戏的交换副手动作绑到常用键，用「按键选择」逐项操作。
 

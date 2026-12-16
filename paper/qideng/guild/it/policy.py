@@ -14,6 +14,7 @@ def main():
     parser.add_argument("--plugin", type=Path, default=HERE.parent / "build/qideng-guild.jar")
     parser.add_argument("--routes", type=Path, help="export synthetic choices for the offline guide")
     parser.add_argument("--calendar", type=Path, help="export four synthetic 365-day campaigns")
+    parser.add_argument("--outcomes", type=Path, help="export role-specific civic callbacks for the offline guide")
     args = parser.parse_args()
     jdk = Path(os.environ["JAVA_HOME"]) / "bin" if "JAVA_HOME" in os.environ else Path()
     deps = [args.plugin.resolve(strict=True)]
@@ -28,7 +29,7 @@ def main():
                         "-cp", cp, "-d", tmp, HERE / "PolicyCheck.java"], check=True)
         subprocess.run([jdk / "java", "-ea", "-cp", cp,
                         "city.qideng.guild.PolicyCheck", tmp, args.routes or "-",
-                        *([args.calendar] if args.calendar else [])], check=True)
+                        args.calendar or "-", *([args.outcomes] if args.outcomes else [])], check=True)
 
 
 if __name__ == "__main__":

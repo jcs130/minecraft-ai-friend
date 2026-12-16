@@ -57,6 +57,24 @@ def proof():
                 assert selected not in paths,(did,selected)
                 paths.add(selected)
     assert len(paths)==92 and len(follow)==80
+    scripts=list(rows("replies.tsv"))
+    assert Counter((a,b) for a,b,*_ in scripts)==Counter((key,str(i)) for key in crafts for i in (1,2))
+    texts=set()
+    witnesses=set()
+    tokens=set()
+    for key,branch,chapter,line,local,road,item,handover,account,short,long in scripts:
+        assert all(w and w==w.strip() and len(w)<=54 for w in (chapter,line,local,road,handover,account,short,long))
+        texts.update((chapter,line,local,road,handover,account,short,long))
+        second=tail[key][2*(int(branch)-1)]
+        assert second in actors and second!=key
+        witnesses.add(second)
+        tokens.add(item)
+    assert len(texts)==640 and len(witnesses)==37 and len(tokens)==35
+    jobs=list(rows("cooperation.tsv"))
+    assert Counter(k for k,*_ in jobs)==Counter(crafts.keys())
+    assert all(len(fields)==5 and all(0<len(w)<=48 for w in fields) for _,*fields in jobs)
+    assert len({w for _,*fields in jobs for w in fields})==200
+    print("PASS 80 continuing threads, 37 witnesses, 35 items, 40 joint requests, 640 personal and 200 collaboration titles and lines")
     print("PASS",len(routes),"residents",len(paths),"distinct paths",dict(sorted(Counter(map(len,paths)).items())),len(follow),"authored outcomes")
 
 
