@@ -577,3 +577,38 @@ it('attributes malformed reads before execution, preserving live slot, book and 
     expect(valid.feedback?.terminalNoRetry).not.toBe(true);
   }
 });
+
+it('includes optional observation rotation inside the same state budget, without inventing a snapshot',()=>{
+  const menu={observationPaused:true};
+  const at=1234;
+  expect(actionStateText(undefined,undefined,at,'mc',undefined,menu)).toBeNull();
+  const idle={observedAt:at,waiting:[],running:null,hold:null};
+  expect(actionStateText(idle,undefined,at,'mc',undefined,menu)).toContain('暂收起 mc_observe');
+  expect(actionStateText(idle,undefined,at)).not.toContain('暂收起');
+  for (const prefix of ['mc','mymc']) {
+    const state=actionStateText({...idle,waiting:[{id:212,skill:'goto',destination:[-15993,105,-4591] as [number,number,number]}]},
+      {at,gates:[{tool:'voice',busy:true},{tool:'chat',until:at+32000},{tool:'command:accept',until:at+61000}],
+        meal:{food:4,candidates:1,paused:1}},at,prefix,undefined,menu)!;
+    expect(state).toContain('饥饿4/20');
+    expect(state).toContain(prefix+'_voice(busy)');
+    expect(state.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)!.length).toBeLessThanOrEqual(68);
+    expect(state.length).toBeLessThanOrEqual(148);
+    expect(state.split('\n').length).toBeLessThanOrEqual(3);
+  }
+});
+
+it('keeps a combat-held destination and critical hunger together under concurrent cooldowns',()=>{
+  const at=1000;
+  for (const [skill,destination] of [['goto',[-596,57,-313]],['flee',undefined]] as const) {
+    const q={observedAt:at,running:null,hold:'战斗:private',waiting:[{id:55,skill,...(destination?{destination:[...destination] as [number,number,number]}:{})}]};
+    const ready={at,gates:[{tool:'cast:war_stomp',until:at+2000},{tool:'cast:echoing_strikes',until:at+19000}],
+      meal:{food:5,candidates:0,paused:1}};
+    const note=actionStateText(q,ready,at)!;
+    expect(note).toContain('#55:'+skill+(destination?'(-596,57,-313)':''));
+    expect(note).toContain('mc_cast:war_stomp(2s)');
+    expect(note).toContain('勿重交');
+    expect(note).toContain('饥饿5/20');
+    expect(note).not.toContain('private');
+    expect(note.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)!.length).toBeLessThanOrEqual(68);
+  }
+});

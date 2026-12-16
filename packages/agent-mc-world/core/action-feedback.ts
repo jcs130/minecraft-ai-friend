@@ -216,6 +216,7 @@ function compactState(s: string) {
 export function actionStateText(
   sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined, now = Date.now(), prefix = 'mc',
   activePlan?: {stepCount:number},
+  menu?: { observationPaused?: boolean },
 ): string | null {
   const live = (at: number) => now >= at && now - at < 10_000;
   const q = sample && live(sample.observedAt) ? sample : undefined;
@@ -238,6 +239,29 @@ export function actionStateText(
   const meal = ready?.meal;
   const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
     && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0);
+  // A reflex may hold all work, leaving no running step to identify it.
+  // Keep the queue glance bounded and never render the user-supplied label.
+  const pending: Array<{entry:string;where:string}> = [];
+  for (const w of q?.waiting.slice(0, 2) ?? []) {
+    if (!Number.isSafeInteger(w.id) || w.id < 1 || typeof w.skill !== 'string' || !/^[a-z_]{1,20}$/.test(w.skill)) continue;
+    const entry = ' #' + w.id + ':' + w.skill;
+    const dest=w.destination;
+    const where = w.skill==='goto' && Array.isArray(dest) && (dest.length===2||dest.length===3) &&
+      dest.every(n=>Number.isFinite(n)&&Math.abs(n)<=30_000_000)
+      ? '('+dest.map(n=>Math.round(n)).join(',')+')':'';
+    pending.push({entry,where});
+  }
+  // Under combat pressure the held destination is more useful than a
+  // second cooldown or a longer nutrition tip. Reserve the critical reading.
+  const suspended = !running && held==='held(自动战斗)' && pending.length>0;
+  if (suspended) {
+    const {entry,where}=pending.shift()!;
+    const reserve = urgent ? '\n饥饿'+meal.food+'/20' : '';
+    for (const detail of [entry+where,entry]) {
+      if (compactState(lines[0]+detail+reserve)) { lines[0]+=detail; break; }
+    }
+    if (urgent && compactState(lines[0]+' 勿重交'+reserve)) lines[0]+=' 勿重交';
+  }
   const gates: string[] = [];
   for (const gate of ready?.gates ?? []) {
     if (!/^[a-z_]{1,16}(?::[a-z0-9_.-]{1,20})?$/.test(gate.tool)) continue;
@@ -260,15 +284,7 @@ export function actionStateText(
     const message=[full,critical+' '+advice,critical].find(t=>compactState(lines.join('\n')+'\n'+t));
     if(message) lines.push(message);
   }
-  // A reflex may hold all work, leaving no running step to identify it.
-  // Keep the queue glance bounded and never render the user-supplied label.
-  for (const w of q?.waiting.slice(0, 2) ?? []) {
-    if (!Number.isSafeInteger(w.id) || w.id < 1 || typeof w.skill !== 'string' || !/^[a-z_]{1,20}$/.test(w.skill)) continue;
-    const entry = ' #' + w.id + ':' + w.skill;
-    const dest=w.destination;
-    const where = w.skill==='goto' && Array.isArray(dest) && (dest.length===2||dest.length===3) &&
-      dest.every(n=>Number.isFinite(n)&&Math.abs(n)<=30_000_000)
-      ? '('+dest.map(n=>Math.round(n)).join(',')+')':'';
+  for (const {entry,where} of pending) {
     const size=lines.join('\n')+entry;
     if (!compactState(size)) break;
     lines[0] += entry + (compactState(size+where) ? where : '');
@@ -284,6 +300,9 @@ export function actionStateText(
     hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
     return lines.join('\n');
   }
+  // A rotated menu is request-local. It is not evidence that the scene is
+  // unchanged. All cues, including this one, share the same token budget.
+  if (menu?.observationPaused) hint('本轮暂收起 '+prefix+'_observe');
   if (steps!==undefined) hint('多步任务进行中，动作计数'+steps+'，等回执，无需连查或重开');
   if (gates.includes(prefix + '_memory:write(busy)')) {
     hint('暂停写笔记，换轮不恢复。可读，先推进当前目标。');
