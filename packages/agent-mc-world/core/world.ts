@@ -10,7 +10,7 @@ import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
 import { ActionWindow, type ActionGate } from './action-feedback.ts';
-import { extractExecutionDiagnostic, operationInventory, operationActionHash } from './operation-experience.ts';
+import { ExperienceEvidenceError, extractExecutionDiagnostic, operationInventory, operationActionHash } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
 import { viewerRiderLook } from './viewer-vehicle-state.ts';
@@ -1570,7 +1570,7 @@ export class MinecraftWorld implements World {
   }
   // Reserve before async indexing. Late completions belong to the old window,
   // even if a body action or a connection/world change has reset the budget.
-  private memoryWindow?: { scope: string; attempts: number; pending: number; limit: number };
+  private memoryWindow?: { scope: string; attempts: number; pending: number; limit: number; refusals?: number };
   private memoryWriteSequence = 0;
   private lastMemoryWrite?: { scope: string; sequence: number; pos: [number, number, number] };
   private readonly scoutOrDryRunTaskIds = new Set<number>();
@@ -5196,7 +5196,9 @@ export class MinecraftWorld implements World {
     if (this.proximityVoice?.busy) gates.push({tool:'voice',busy:true});
     gates.push(...this.extensionActionGates(at));
     const notes = this.memoryWindow && this.activeMemoryWindow(true);
-    if (notes && notes.attempts + notes.pending >= notes.limit) gates.unshift({tool:'memory:write',busy:true});
+    if (notes && notes.attempts + notes.pending >= notes.limit) gates.unshift({tool:'memory:write',busy:true,
+      ...(notes.attempts >= notes.limit && notes.refusals === 2 ? { repeated:true as const } : {}),
+    });
     const bot = this.bridge?.bot;
     const stock = bot && mealSnapshot(bot, this.bridge?.invSynced === true);
     const pending = stock ? !!this.executor?.hasPendingEat?.() : false;
@@ -6045,6 +6047,10 @@ export class MinecraftWorld implements World {
           }
           const window = ctx.role !== 'dream' && ['remember', 'revise'].includes(String(args.action)) ? this.activeMemoryWindow() : undefined;
           if (window && window.attempts + window.pending >= window.limit) {
+            // A heartbeat is not evidence. Count rejections across turns of
+            // this exact budget only, never while an in-flight write might fail.
+            if (ctx.role === 'main' && window.attempts >= window.limit)
+              window.refusals = Math.min(2, (window.refusals ?? 0) + 1);
             return {
               feedback:{outcomeKind:'fail_cooldown',code:'memory_write_budget',terminalNoRetry:true},
               text: this.toolLog('mc_memory', args, JSON.stringify({
@@ -6055,8 +6061,8 @@ export class MinecraftWorld implements World {
                 reason: this.executor?.status().running
                   ? '已暂停重复写入。' + TASK_DELIVERY_HINT
                   : window.limit === 1
-                    ? '本段移动已完成 1 次笔记写入（含处理中或去重）。需完成新的实质动作终态或取得新证据后再写；更新已有记录请优先用 revise。读取仍可用，勿为解除限制而发言或传送。'
-                    : `本轮已提交 ${window.limit} 次笔记（含处理中或去重）。写入已暂停，继续处理眼前问题。需完成新的实质动作终态或取得新证据后再写；读取仍可用，勿为解除限制而发言或传送。`,
+                    ? '本段移动已完成 1 次笔记写入（含处理中或去重）。需完成新的实质动作终态或取得新证据后再写。换轮不会解锁，读仍可用。勿为解除限制而发言或传送。'
+                    : `已提交 ${window.limit} 次笔记（含处理中或去重）。暂停 remember/revise，等时间或换轮不会解锁。可读，先推进实际工作或取得新的玩家消息，勿为解除限制而发言或传送。`,
               })),
               failed: true,
             };
@@ -6119,7 +6125,8 @@ export class MinecraftWorld implements World {
             return {...outcome,text:this.toolLog('mc_memory',args,outcome.text)};
           }
           return { text: this.toolLog('mc_memory', args, `[mc_memory] ${String(error)}`), failed: true,
-            ...(error instanceof MemoryInputError ? {feedback:{outcomeKind:'fail_schema' as const,code:'memory_arguments'}} : {}) };
+            ...(error instanceof MemoryInputError ? {feedback:{outcomeKind:'fail_schema' as const,code:'memory_arguments'}}
+              : error instanceof ExperienceEvidenceError ? {feedback:{outcomeKind:'fail_precondition' as const,code:'experience_evidence'}} : {}) };
         } finally {
           if (reserved) reserved.pending--;
         }
@@ -6161,13 +6168,18 @@ export class MinecraftWorld implements World {
       mc_check: async (args) => this.toolLog('mc_check', args, this.runCheck(args)),
       mc_bag: async (args, ctx) => {
         if (args.at!==undefined || args.query!==undefined) {
-          if (args.detail!=='storage'||Object.keys(args).some(k=>!['detail','at','query','item'].includes(k))
+          // Coordinates select the historical chest view unambiguously. Never
+          // reinterpret other modes or a free-text inventory query as storage.
+          const detail = args.detail === undefined && args.at !== undefined ? 'storage' : args.detail;
+          if (detail!=='storage'||Object.keys(args).some(k=>!['detail','at','query','item'].includes(k))
             || args.query!==undefined && (typeof args.query!=='string'||args.query.length>512)
             || args.item!==undefined && typeof args.item!=='string'
             || args.at!==undefined && (!Array.isArray(args.at)||args.at.length!==3||!args.at.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=30_000_000)))
-            return {failed:true,text:'查箱记录使用 detail:storage、整数坐标 at:[x,y,z]、可选的 query 或 item。'};
+            return {failed:true,text:'查箱记录使用 detail:storage、整数坐标 at:[x,y,z]、可选的 query 或 item。',
+              data:{status:'invalid_arguments',code:'invalid_storage_lookup',executed:false}};
           const scope=this.campScope();
-          if(!scope||!this.bridge?.connected)return {failed:true,text:'当前账号或世界尚未确认，无法查箱记录。'};
+          if(!scope||!this.bridge?.connected)return {failed:true,text:'当前账号或世界尚未确认，无法查箱记录。',
+            feedback:{outcomeKind:'fail_auth_guard',code:'storage_scope_unavailable'}};
           const at=args.at as [number,number,number]|undefined;
           const needle=[args.item,args.query].filter(Boolean).join(' ');
           const data=this.campStock.recallStorage(scope,needle,at?{x:at[0],y:at[1],z:at[2]}:undefined);

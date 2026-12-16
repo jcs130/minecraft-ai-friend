@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { MinecraftWorld } from '../core/world.ts';
+import { actionStateText, unavailableNoteChoices } from '../core/action-feedback.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -196,6 +197,14 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     // Exhaust initial 3-write budget
     for (let i = 1; i <= 3; i++) expect((await writeNote(i)).failed).not.toBe(true);
     expect((await writeNote(4)).failed).toBe(true);
+    const sample = (at:number) => (world as any).actionReadiness(at);
+    expect(unavailableNoteChoices(sample(1000),1000)).toBeUndefined();
+    expect(actionStateText(undefined,sample(1000),1000)).toContain('换轮不恢复');
+    expect((await writeNote(4)).failed).toBe(true);
+    expect(unavailableNoteChoices(sample(61_000),61_001)).toEqual({property:'action',values:['remember','revise']});
+    expect(unavailableNoteChoices(sample(61_000),71_000)).toBeUndefined();
+    expect(unavailableNoteChoices(sample(61_000),60_999)).toBeUndefined();
+    expect(await mem.handler({action:'search',query:'note-1'},ctx)).not.toMatchObject({failed:true});
 
     // 1) Sending mc_chat must NOT reopen memory write budget
     const chatted = await chat.handler({ text: '测试发言', proactive: true }, ctx) as any;
@@ -244,6 +253,7 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
       steps: [{ step: 1, skill: 'craft', outcome: 'ok', why: null, observedEffect: { schema: 'agent-mc-observed-effect/v1', status: 'changed', changed: { inventory: true } } }],
       progress: { protocol: 'agent-mc-task-effect-progress/v1', observation: 'changed', workObservation: 'changed', workSteps: 1, workNoopSteps: 0, measuredSteps: 1, unknownSteps: 0, noopSteps: 0, goalVerified: false },
     });
+    expect(unavailableNoteChoices(sample(62_000),62_001)).toBeUndefined();
     expect((await writeNote(9)).failed).not.toBe(true);
     expect((await writeNote(10)).failed).not.toBe(true);
     expect((await writeNote(11)).failed).not.toBe(true);

@@ -2934,7 +2934,8 @@ function parseStep(item: unknown, i: number, marks: MarkLookup | undefined, note
   const name = str(c.skill);
   const spec = name ? SKILL_INDEX.get(name) : undefined;
   if (!spec) {
-    return { error: `${at}的 skill「${String(c.skill)}」不是技能表里的动作` };
+    const windowHint = name === 'window' ? '。读取窗口用 mc_window。关窗用 skill:"menu_close"。点击用 skill:"menu_click"。' : '';
+    return { error: `${at}的 skill「${String(c.skill)}」不是技能表里的动作${windowHint}` };
   }
   // Typed control/target fields cannot disappear into defaults. In particular,
   // dryRun:"true" must never become a real write, or count:1.9 become count:1.

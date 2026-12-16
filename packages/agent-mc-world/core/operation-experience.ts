@@ -5,8 +5,12 @@ import { open, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ExecutionReceipt, ToolOutcome } from '../src/contracts/host.ts';
 import type { GameMemoryScope, GameMemoryContext } from './game-memory.ts';
-import { GameMemoryBook } from './game-memory.ts';
+import { GameMemoryBook, MemoryInputError } from './game-memory.ts';
+
 import { normalizePolicyEvidence } from './policy-evidence.ts';
+
+/** A well-formed review lacks matching evidence. No positive inference was made. */
+export class ExperienceEvidenceError extends Error {}
 
 export type OperationObservation = {
   at: string; dimension: string | null; position: { x: number; y: number; z: number } | null;
@@ -131,7 +135,7 @@ const reflectionTextLimits = {requestId:128,summary:180,lesson:1800,conditions:6
 function bounded(v: unknown, name: string, max = 256): string {
   if (typeof v !== 'string' || !v.trim() || v.length > max || /[\x00-\x1f]/.test(v)) {
     const received=Array.isArray(v)?'array':v===null?'null':typeof v==='string'?`string (length ${v.length})`:typeof v;
-    throw new Error(`Invalid ${name}: expected a non-empty single-line string, at most ${max} UTF-16 code units, with no control characters (U+0000..U+001F); received ${received}. Supply one string within this limit, not an array or object.`);
+    throw new MemoryInputError(`Invalid ${name}: expected a non-empty single-line string, at most ${max} UTF-16 code units, with no control characters (U+0000..U+001F); received ${received}. Supply one string within this limit, not an array or object.`);
   }
   return v;
 }
@@ -421,9 +425,9 @@ export class OperationExperienceBook {
     return structuredClone(row);
   }
   get(scope: GameMemoryScope, id: string): OperationExperience {
-    if (!EXPERIENCE_ID.test(id)) throw new Error('Invalid experience ID');
+    if (typeof id !== 'string' || !EXPERIENCE_ID.test(id)) throw new MemoryInputError('Invalid experience ID');
     const file = join(this.folder(scope),id+'.json');
-    if (!existsSync(file)) throw new Error('Experience not found in this game scope');
+    if (!existsSync(file)) throw new ExperienceEvidenceError('Experience not found in this game scope');
     const row = JSON.parse(readFileSync(file,'utf8')) as OperationExperience;
     if (row.schema !== 'agent-mc-experience/v1' || row.id !== id || row.scopeKey !== operationScopeKey(scope)) throw new Error('Experience identity mismatch');
     return row;
@@ -483,7 +487,7 @@ export class OperationExperienceBook {
   }
   list(scope: GameMemoryScope, input: Record<string,unknown> = {}) {
     const limit = input.limit ?? 8, offset = input.offset ?? 0;
-    if (!Number.isInteger(limit) || Number(limit)<1 || Number(limit)>20 || !Number.isInteger(offset) || Number(offset)<0 || Number(offset)>1024) throw new Error('limit 1..20, offset 0..1024');
+    if (!Number.isInteger(limit) || Number(limit)<1 || Number(limit)>20 || !Number.isInteger(offset) || Number(offset)<0 || Number(offset)>1024) throw new MemoryInputError('limit 1..20, offset 0..1024');
     if(!['run','kind','operation','controller'].some(key=>input[key])){
       const ids=this.recentIds(scope);
       return {window:'latest-1024-records',retained:ids.length,total:ids.length,
@@ -537,20 +541,24 @@ export class OperationExperienceBook {
   }
   async query(args: Record<string,unknown>, ctx: GameMemoryContext, notebook: GameMemoryBook): Promise<Record<string,unknown>> {
     const rawInput=args.input??{};
-    if (!rawInput || typeof rawInput!=='object' || Array.isArray(rawInput)) throw new Error('Experience input must be an object');
+    if (!rawInput || typeof rawInput!=='object' || Array.isArray(rawInput)) throw new MemoryInputError('Experience input must be an object');
     const input={...rawInput} as Record<string,unknown>;
-    const operation=String(args.operation??'help');
+    const operation = args.operation === undefined ? 'help' : args.operation;
+    if (typeof operation !== 'string' || !['help','list','stats','get','reflect'].includes(operation))
+      throw new MemoryInputError('Unknown experience operation');
     // Never silently infer a write from a nested operation in a read-classified call.
     if (operation === 'help' && Object.keys(input).length) {
-      throw new Error('Set operation at the TOP level. List evidence: {"action":"experience","operation":"list","input":{"limit":5}}. input.operation only filters by skill. Use returned evidence IDs for operation:"reflect" with top-level requestId, or operation:"distill" to group repeated failures. Nothing written.');
+      throw new MemoryInputError('Set operation at the TOP level. List evidence: {"action":"experience","operation":"list","input":{"limit":5}}. input.operation only filters by skill. Use returned evidence IDs for operation:"reflect" with top-level requestId, or operation:"distill" to group repeated failures. Nothing written.');
     }
     const fields:Record<string,string[]>={help:[],list:['operation','controller','kind','run','limit','offset','detail'],
       get:['id'],stats:['operation','controller','kind','run'],reflect:['ids','summary','lesson','conditions','counterexample','verdict']};
     // The public memory schema exposes pagination at the top level for local
     // notes. Accept those same read-only aliases explicitly, never ignore them.
     for(const key of Object.keys(args))if(!['action','operation','input','requestId'].includes(key)){
-      if(operation!=='list'||!['limit','offset'].includes(key))throw new Error(`Experience ${operation}: ${key} belongs inside input when supported; use operation:help for the exact contract`);
-      if(input[key]!==undefined&&input[key]!==args[key])throw new Error(`Conflicting experience ${key}: use one value in input or at top level`);
+      if(operation!=='list'||!['limit','offset'].includes(key))throw new MemoryInputError(key === 'query'
+        ? 'Experience has no free text query. For skills use {"action":"experience","operation":"list","input":{"operation":"goto","limit":5}}. For notes use action:search with query. Use operation:help for the exact contract.'
+        : `Experience ${operation}: ${key} belongs inside input when supported; use operation:help for the exact contract`);
+      if(input[key]!==undefined&&input[key]!==args[key])throw new MemoryInputError(`Conflicting experience ${key}: use one value in input or at top level`);
       input[key]=args[key];
     }
     if (operation === 'reflect') {
@@ -563,7 +571,9 @@ export class OperationExperienceBook {
         delete input.requestId;
       }
     }
-    if(fields[operation])for(const key of Object.keys(input))if(!fields[operation].includes(key))throw new Error(`Unknown experience ${operation} input field: ${key}`);
+    for (const key of Object.keys(input)) if (!fields[operation].includes(key))
+      throw new MemoryInputError(`Unknown experience ${operation} input field: ${key}. Allowed: ${fields[operation].join(', ')}`
+        + (key === 'query' ? '. Use input.operation for the skill name or action:search for notebook text.' : ''));
     if (args.operation==='help' || !args.operation) return {protocol:'agent-mc-experience/v1',usage:'Set operation at top level, e.g. {"action":"experience","operation":"list","input":{"limit":5}}. input.operation filters by skill only.',operations:{
       list:'input:{operation?,controller?,kind?,run?,limit:1..20,offset?,detail?:summary|full}; bounded summaries by default. Top-level limit/offset are accepted when unambiguous. Follow nextOffset; get(input:{id}) expands one full record. Recent 1024 rows; exact get retains older rows.',
       get:'input:{id}; exact scope-bound evidence',stats:'input:{operation?,controller?,run?}; bounded window, not model accuracy',
@@ -580,9 +590,12 @@ export class OperationExperienceBook {
       privacy:'No prompts, model prose, code, chat or raw arguments. Hashes and allowlisted observations/choice metadata only.',
       meaning:'RPC return, choice probability, execution completion and goal success are different. Unknown effects are never replayed.',
       next:'When applying a lesson, pass mc_do.lessonRef as mc-memory:<id>:<revision>. Stale citations are ignored. Inspect attribution.memoryRefs with experience get and compare the actual terminal outcome. SDK callers can also pass decisionId and exact method revision. distill groups distinct native failures as historical notes. Use bounded methods and discover server abilities from real help.'};
-    if (args.operation==='get') return {entry:this.get(ctx.scope,String(input.id)),historical:true};
+    if (args.operation==='get') {
+      if (typeof input.id !== 'string') throw new MemoryInputError('Invalid experience ID');
+      return {entry:this.get(ctx.scope,input.id),historical:true};
+    }
     if (args.operation==='list') {
-      if(input.detail!==undefined&&!['summary','full'].includes(String(input.detail)))throw new Error('Experience list detail must be summary or full');
+      if(input.detail!==undefined && input.detail!=='summary' && input.detail!=='full')throw new MemoryInputError('Experience list detail must be summary or full');
       const page=this.list(ctx.scope,input);
       if(input.detail==='full')return {...page,detail:'full'};
       const entries:Record<string,unknown>[]=[];let chars=0;
@@ -607,22 +620,25 @@ export class OperationExperienceBook {
       return {window:'latest-1024-records',sampleSize:rows.length,from:rows.at(-1)?.at??null,to:rows[0]?.at??null,counts,
         measuredPairs:rows.filter(r=>r.kind==='operation'&&r.before&&r.after).length,goalSuccessRate:null,modelAccuracy:null,masteryVerified:false};
     }
-    if (args.operation!=='reflect') throw new Error('Unknown experience operation');
+    if (args.operation!=='reflect') throw new MemoryInputError('Unknown experience operation');
     const rawRequestId = args.requestId !== undefined
       ? args.requestId
       : `reflect-${experienceHash([input.ids ?? [], input.summary ?? '', input.verdict ?? '']).slice(0, 16)}`;
     const requestId=bounded(rawRequestId,'reflection requestId',reflectionTextLimits.requestId);
-    if (!Array.isArray(input.ids)||input.ids.length<1||input.ids.length>8||new Set(input.ids).size!==input.ids.length) throw new Error('Use 1..8 unique evidence IDs');
-    const rows=input.ids.map(id=>this.get(ctx.scope,String(id)));
-    if (!['helpful','harmful','unclear'].includes(String(input.verdict))) throw new Error('Invalid verdict');
+    if (!Array.isArray(input.ids)||input.ids.length<1||input.ids.length>8||new Set(input.ids).size!==input.ids.length
+      || !Array.from(input.ids).every(id => typeof id === 'string' && EXPERIENCE_ID.test(id)))
+      throw new MemoryInputError('Use 1..8 unique evidence IDs');
+    if (typeof input.verdict !== 'string' || !['helpful','harmful','unclear'].includes(input.verdict))
+      throw new MemoryInputError('Invalid verdict. Supply one string: helpful, harmful or unclear.');
+    const rows=input.ids.map(id=>this.get(ctx.scope,id));
     if (input.verdict==='helpful' && !rows.some(r=>r.kind==='operation'&&r.dispatch==='returned'&&r.execution?.terminal&&r.execution.phase==='completed'&&r.before&&r.after))
-      throw new Error('Helpful review needs a completed operation and measured before/after; advice or RPC acceptance is insufficient');
+      throw new ExperienceEvidenceError('Helpful review needs a completed operation and measured before/after. Advice or RPC acceptance is insufficient. No review saved.');
     const body={ids:input.ids,summary:bounded(input.summary,'summary',reflectionTextLimits.summary),lesson:bounded(input.lesson,'lesson',reflectionTextLimits.lesson),
       conditions:bounded(input.conditions,'conditions',reflectionTextLimits.conditions),counterexample:bounded(input.counterexample,'counterexample',reflectionTextLimits.counterexample),verdict:input.verdict};
     const reviewId=experienceHash([operationScopeKey(ctx.scope),requestId]), digest=experienceHash(body), reference=`mc-experience:${reviewId}`;
     const dir=this.folder(ctx.scope);mkdirSync(dir,{recursive:true});const file=join(dir,`review-${reviewId}.json`);
     const old=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null;
-    if(old&&old.digest!==digest)throw new Error('Reflection request ID conflict');
+    if(old&&old.digest!==digest)throw new ExperienceEvidenceError('Reflection request ID conflict');
     if(old?.receipt)return {...old.receipt,duplicate:true};
     this.write(file,{digest,body,status:'pending'});
     // Recover a local save after process loss before receipt publication. Never repeat a remote model request.

@@ -11,7 +11,7 @@ import { SceneKnowledgeLibrary } from './scene-knowledge.ts';
 import { artifactRef } from './game-memory-learning-contract.ts';
 import { memoryRequest, validateMemoryTransport } from './game-memory-http.ts';
 import { CPU_MEMORY_VECTOR_VERSION, cpuMemoryVector, cpuMemorySimilarity } from './memory-cpu-vector.ts';
-import { GameMemoryBook, gameMemoryScopeKey, gameMemoryDigest as digest, type GameMemoryContext, type MemoryCandidate } from './game-memory.ts';
+import { GameMemoryBook, MemoryInputError, gameMemoryScopeKey, gameMemoryDigest as digest, type GameMemoryContext, type MemoryCandidate } from './game-memory.ts';
 import { MemoryKnowledgeCache, MemoryReplicaLedger, memoryKnowledgeBinding, memoryTarget, type ReplicaReceipt } from './game-memory-redundancy.ts';
 import { revisePowerNotebook } from './powercontext-notebook-native.ts';
 import { RsiDistiller } from './rsi-loop.ts';
@@ -179,11 +179,12 @@ export class GameMemoryService {
     if (args.action === 'scene') return new SceneKnowledgeLibrary(this.book).execute(args, ctx);
     if (args.action === 'experience') {
       if (!this.directory) throw new Error('Persistent dataDir is required for operation experience');
+      if (args.operation !== undefined && typeof args.operation !== 'string') throw new MemoryInputError('Experience operation must be one string');
       if (args.operation === 'distill') {
         const input = (args.input ?? {}) as Record<string, unknown>;
         if (typeof input !== 'object' || Array.isArray(input) || Object.entries(input).some(([key, value]) =>
           !['minRepeats', 'maxLessons', 'scanLimit'].includes(key) || !Number.isInteger(value))) {
-          throw new Error('distill input accepts integer minRepeats, maxLessons, scanLimit only');
+          throw new MemoryInputError('distill input accepts integer minRepeats, maxLessons, scanLimit only');
         }
         return {
           protocol: 'agent-mc-experience/v1',

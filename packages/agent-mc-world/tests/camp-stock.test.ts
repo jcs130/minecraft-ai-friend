@@ -78,7 +78,14 @@ describe('scoped camp supplies',()=>{
       const box={...at,x:at.x+1};
       chests.remember('overworld',box,[{name:'coal',count:3}],1,27,'chest');
       expect(await tool('mc_bag',{detail:'storage',query:'coal'})).toMatchObject({data:{containers:[{kind:'chest'}]}});
+      const coords=[box.x,box.y,box.z];
+      const direct=await tool('mc_bag',{at:coords});
+      expect(direct).toEqual(await tool('mc_bag',{detail:'storage',at:coords}));
+      expect(direct).toMatchObject({data:{containers:[{kind:'chest'}]}});
+      for (const bad of [{at:coords,detail:'slots'},{at:[1,2]},{query:'coal'},{at:coords,extra:1}])
+        expect(await tool('mc_bag',bad)).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false}});
       client.emit('respawn',{worldState:{name:'world-b'}});
+      expect(await tool('mc_bag',{at:coords})).toMatchObject({data:{containers:[]}});
       chests.removedStorage('overworld',box,null);
       expect(await tool('mc_bag',{detail:'storage',query:'coal'})).toMatchObject({data:{containers:[]}});
       expect(await tool('mc_bag',{detail:'storage',query:'coal'})).not.toHaveProperty('data.invalidatedReadings');

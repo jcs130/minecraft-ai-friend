@@ -33,7 +33,7 @@ const TOOL_HELP_INLINE_CHARS = 3_000;
 export const TOOL_HELP_TOOL = {
   name: 'mc_tool_help', tags: ['read'],
   helpFor: (args: Record<string, unknown>) => typeof args.name === 'string' ? args.name : null,
-  description: 'Read the Minecraft tool catalogue or a parameter schema by JSON pointer. full:true returns the exact selected node in structured data if it is too large to show inline. For one Minecraft action, prefer mc_help with its skill name. For bot.* or mineflayer_* calls, name describes the native arguments and canonical tool. Read-only.',
+  description: 'Read the Minecraft tool catalogue or a parameter schema by JSON pointer. full:true returns the exact selected node in structured data if it is too large to show inline. For an action call mc_help {"skill":"use"} directly. Never combine name and query. For bot.* or mineflayer_* calls, name describes the native arguments and canonical tool. Read-only.',
   parameters: { type: 'object', additionalProperties: false, properties: {
     name: { type: 'string', minLength: 1 },
     path: { type: 'string', description: 'JSON pointer into the advertised input schema, e.g. /properties/steps/items. Empty means root. Use only returned child pointers.' },
@@ -48,6 +48,18 @@ class HelpInputError extends Error {}
 const pointer = (base: string, key: string) => `${base}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 const container = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object';
 
+// A field path can only stand for a field this schema actually advertises.
+// Never reinterpret a real schema keyword, traverse prototypes or treat
+// an instance index as an alternative in a homogeneous array schema.
+function fieldPointer(schema: unknown, requested: string) {
+  if (!requested.startsWith('/') || !container(schema) || Array.isArray(schema)) return requested;
+  const field = requested.slice(1).split('/', 1)[0].replaceAll('~1','/').replaceAll('~0','~');
+  if (Object.hasOwn(schema, field) || !Object.hasOwn(schema,'properties') ||
+      !container(schema.properties) || Array.isArray(schema.properties) ||
+      !Object.hasOwn(schema.properties,field)) return requested;
+  return '/properties' + requested;
+}
+
 function schemaAt(schema: unknown, path: string): unknown {
   if (path === '') return schema;
   if (!path.startsWith('/') || /~(?![01])/u.test(path)) throw new HelpInputError('path must be a JSON pointer returned by this tool');
@@ -56,7 +68,9 @@ function schemaAt(schema: unknown, path: string): unknown {
     const key = encoded.replaceAll('~1', '/').replaceAll('~0', '~');
     if (!container(value) || !Object.hasOwn(value, key)
       || Array.isArray(value) && !/^(?:0|[1-9]\d*)$/.test(key))
-      throw new HelpInputError(`No schema node at ${path}; expand a returned child path first`);
+      throw new HelpInputError(`No schema node at ${path}; expand a returned child path first`
+        + (/^\/properties\/steps\/items\/\d+(?:\/|$)/.test(path)
+          ? '. All steps share /properties/steps/items. Use its returned child pointers, not instance indices.' : ''));
     value = (value as Record<string, unknown>)[key];
   }
   return value;
@@ -100,14 +114,17 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
   const protocol = 'agent-mc-tool-help/v1';
   try {
     if (Object.keys(args).some(key => !['name', 'path', 'full', 'query', 'limit'].includes(key))) {
-      throw new HelpInputError('Only name, path, full, query and limit are accepted');
+      const manual = (args.skill !== undefined || args.skills !== undefined)
+        && tools.find(t => /^(?:my)?mc_help$/.test(t.name));
+      throw new HelpInputError('Only name, path, full, query and limit are accepted'
+        + (manual ? '. Read an action directly with ' + manual.name + ' {"skill":"use"} or {"skills":["eat","take"]}' : ''));
     }
     const limit = args.limit === undefined ? 5 : args.limit;
     if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 8)
       throw new HelpInputError('limit must be an integer 1..8');
     if (args.query !== undefined) {
       if (args.name !== undefined || args.path !== undefined || args.full !== undefined) {
-        throw new HelpInputError('query cannot be combined with name, path or full');
+        throw new HelpInputError('query cannot be combined with name, path or full. Use query alone to find tools; name alone to read a known schema.');
       }
       if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200) {
         throw new HelpInputError('query must be 1..200 non-whitespace characters');
@@ -155,9 +172,11 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
         text:JSON.stringify({protocol, error:`Unknown Minecraft tool ${name.slice(0,96)}; omit name for the actual catalogue`,
           ...(suggestion ? {suggestedHelp:suggestion} : {}), executed:false})};
     }
-    const path = args.path as string ?? '';
-    const node = schemaAt(exactParameters(tool.parameters), path);
-    const identity = { protocol, name: tool.name, path };
+    const requested = args.path as string ?? '';
+    const parameters = exactParameters(tool.parameters);
+    const path = fieldPointer(parameters, requested);
+    const node = schemaAt(parameters, path);
+    const identity = { protocol, name: tool.name, path, ...(requested !== path ? {requestedPath:requested} : {}) };
     const selected = { ...identity, ...(alias ? { alias } : {}), ...(path === '' ? { description: tool.description } : {}), tags: tool.tags ?? [],
       ...(args.full ? { schema: node, complete: true } : { schemaSummary: summarize(node, path) }) };
     const text = JSON.stringify(selected);
