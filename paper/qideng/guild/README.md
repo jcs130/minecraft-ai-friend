@@ -60,7 +60,7 @@ python -B guild/port/verify_saved.py $privateAtlas "$cache/$labName/lab/dimensio
 
 ## 西街和居民来信
 
-在主世界双手空着按交换副手键，选「任务指引 → 冒险者公会」。也可到西街找阿莉娅说「今天缺什么」，或问居民「有什么委托」。点公会外报摊看本期工程，点厅内木牌看缺货、收购与货摊。试炼平台找祁岳。交易前会单独核对数量和绿宝石，先用公会个人箱，再扣普通背包物品。自定义物品与改名纪念品不扣。廊下四口双箱供共享，个人报酬与公共箱分开。
+在主世界，双手空着，站直并把视线从居民与叹号上移开，按交换副手键（键盘默认 F），选「任务指引 → 冒险者公会」。近距离对准有叹号的居民按同一键，会直接打开相应的故事或店面。在浮空岛，店家的公会单底部有「返回公会」，可从那里打开个人箱。也可到西街找阿莉娅说「今天缺什么」，或问居民「有什么委托」。点公会外报摊看本期工程，点厅内木牌看缺货、收购与货摊。试炼平台找祁岳。交易前会单独核对数量和绿宝石，先用公会个人箱，再扣普通背包物品。自定义物品与改名纪念品不扣。廊下四口双箱供共享，个人报酬与公共箱分开。
 
 * 公会侧负责来信与交易，居民本体、代次、友好关系、前章、单人标记和语音归 Society。阿莉娅和祁岳只在附近有人时当值。开关可选图包只改变显示。控制器直接操作原生按钮。可选兼容入口为 `/mycli guild`，可附 `board`、`quests`、`trial`、`box`、`status` 或 `leave`。没有静默接单、替人选项或跳关入口。
 * 40 位发信人各有原料收购、成品出售和本人的第一封信。六位有灯河故事的居民先读相遇前章，先前选项改变来信的开头。第一封里再作的选择决定下一封会遇见谁、听到什么。选择前可查是否包含远征。已接路线写入个人存档，允许四封并行，换日不清任务；任务可切换追踪、重读和询路。初次归档可立即读第二封，之后同一人下一次续信在次日五时。结局摘要保留最近 16 封，界面列最近 8 封。记录人物关系和路线结果，不写入玩家原始对话。
@@ -79,11 +79,14 @@ python -B guild/it/east_steps.py --cache $cache --accept-eula --wardrobe --block
 python -B guild/it/west_walk.py --cache $cache --accept-eula --wardrobe
 python -B guild/it/market.py --cache $cache --accept-eula --wardrobe
 python -B guild/it/market.py --cache $cache --accept-eula --wardrobe --art
+python -B guild/it/all_counters.py --cache $cache --accept-eula --wardrobe
 python -B guild/it/letters_route.py --cache $cache --accept-eula --wardrobe
 python -B guild/it/letters_route.py --cache $cache --accept-eula --wardrobe --alternate
 python -B guild/it/streets.py --cache $cache --accept-eula --client-home $client --wardrobe
 python -B guild/it/pad_guild.py --cache $cache --accept-eula --client-home $client --wardrobe
 ```
+
+逐店验收 `all_counters.py` 用同一名普通测试者，实验台提供路程、原料和差额。每店一收一买，查看顺路托付并点「暂不接」，翻公会单，再打开个人箱提货。各店按实际成交回执比对，不允许给测试者写入进度。可加 `--area towns`、`--area dock`、`--area sky`、镇名或单独的店家编号。包含薇拉时，测试会带着她的四份染料回主世界，正常关服重启，再回岛问「薇拉，小票的事」，完成「星点的背面」。未签小票到上海时间 05:00 到期，应在同一账日内完成此测试。
 
 ## 公会旧单、工地和研修
 
