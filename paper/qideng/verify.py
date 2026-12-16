@@ -93,7 +93,12 @@ def verify_archives():
                         len({r["chars"][0] for r in rules[:-1]}) == 240 and
                         [r["height"] for r in rules[:-1]] == [36+9*n for _ in range(5) for n in range(1,25) for half in range(2)]
                         and len(rules[-1]["advances"]) == 641, "five complete translucent panel sets")
-                require(names == textures | folio | set(desk) | set(chapters) | set(banners) | set(panels) | {"pack.mcmeta", font} and
+                import traveller
+                case = traveller.resources()
+                glyphs = json.loads(case["assets/qideng/font/companion.json"])["providers"]
+                require(len(case)==106 and len(glyphs)==94 and len({g["chars"][0] for g in glyphs[:-1]})==93 and
+                        all(z.read(k)==raw for k,raw in case.items()),"companion dashboards, original clothes and inventory")
+                require(names == textures | folio | set(desk) | set(chapters) | set(banners) | set(panels) | set(case) | {"pack.mcmeta", font} and
                         len({z.read(k) for k in textures}) == 42, "unexpected resident pack files")
                 providers = json.loads(z.read(font))["providers"]
                 bitmaps = providers[:-1]

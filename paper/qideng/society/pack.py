@@ -278,9 +278,11 @@ def main():
     files.update(stations.resources())
     import lacquer
     files.update(lacquer.resources())
+    import traveller
+    files.update(traveller.resources())
     files["pack.mcmeta"] = json.dumps({"pack": {
         "min_format": [97, 1], "max_format": [97, 1],
-        "description": "千灯纪 · 灯河百相 · 六套伙伴行装、灯河六章、樱花公会和留影手账 · 26.3"}}).encode()
+        "description": "千灯纪 · 灯河百相 · 同行伙伴、衣橱、独立行囊、樱花公会与留影手账 · 26.3"}}).encode()
     with ZipFile(out / PACK, "w") as pack:
         for name, data in sorted(files.items()):
             info = ZipInfo(name)
