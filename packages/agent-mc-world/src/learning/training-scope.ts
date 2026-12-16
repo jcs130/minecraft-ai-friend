@@ -47,7 +47,7 @@ const sharedTools = new Set([
 ]);
 const commandTools = new Set(['mc_command', 'mc_do', 'mc_chat']);
 const transportCodes = new Set(['MC_AUTH_UNAVAILABLE','SVC_NOT_READY','ASR_TIMEOUT','send_failed','receipt_missing',
-  'request_history_unavailable','PROVIDER_TIMEOUT','NETWORK_ERROR','DISCONNECTED','CONNECTION_CLOSED','INTERNAL_ERROR','LOCAL_COMMAND_PACING']);
+  'completion_unconfirmed','request_history_unavailable','PROVIDER_TIMEOUT','NETWORK_ERROR','DISCONNECTED','CONNECTION_CLOSED','INTERNAL_ERROR','LOCAL_COMMAND_PACING']);
 const gateCodes = new Set(['body_busy','queue.pending','VOICE_BUSY','CHAT_RATE_LIMITED','PUBLIC_CHAT_SUPPRESSED',
   'combat.already-escaping','combat.already-engaging','memory_write_budget','throttled','goal_arguments',
   'memory_arguments','invalid_spatial_query','invalid_tool_help','redundant_poll']);

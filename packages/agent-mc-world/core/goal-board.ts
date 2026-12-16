@@ -251,6 +251,13 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     return { error: `一次只受理一件事,这次给了 ${given.join(' 和 ')};分开调用` };
   }
   const which = given[0];
+  if (which === 'add' || which === 'revise') {
+    const body = args[which];
+    if (body && typeof body === 'object' && !Array.isArray(body)
+      && (Object.hasOwn(body, 'judgment') || Object.hasOwn(body, 'verify'))) {
+      return {error: `${which}.plan[i] 的 do 旁只写 judgment 或 verify 之一，不放在 ${which} 顶层。本次未写入。`};
+    }
+  }
   if (which === 'add') {
     const obj = args.add;
     if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
@@ -432,7 +439,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       return { error: `${which}.${which === 'milestone' ? 'judgment' : 'reason'} 要一句说明` };
     }
     const id = record.evidenceId;
-    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 仅用于本步地标观察的 16 位编号。普通判断省略该字段，查询回执写入 judgment，仍须核验实际结果。' };
+    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 仅用于本步地标观察的 16 位编号。仅限小写十六进制。普通判断省略该字段，查询回执写入 judgment，仍须核验实际结果。' };
     return which === 'milestone'
       ? { kind: which, slot, step: resolvedStep, judgment: note, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
       : { kind: which, slot, step: resolvedStep, reason: note };

@@ -25,6 +25,8 @@ export type ActionReadiness = {
   windowId?: number;
   /** Same non-stalled retreat predicate as the admission guard. */
   escaping?: true;
+  /** Visible hostile species matching the current reflex target. No user labels. */
+  engaging?: string;
   goalBoardFull?: true;
   /** Exact board state, independent of the availability of a co-op partner. */
   pausedGoalsOnly?: true;
@@ -226,6 +228,18 @@ export function unavailableVoiceChoices(readiness: ActionReadiness | undefined, 
   return undefined;
 }
 
+const species = (name:unknown):name is string => typeof name==='string' && name!=='unknown'
+  && /^[a-z][a-z0-9_]{0,31}$/.test(name);
+
+/** Use only the already projected sight sample. Do not re-scan the world,
+ * expose hidden actors or substitute another mob of a matching species. */
+export function visibleEngagement(id:number|null|undefined,
+  observations:readonly {entityId?:number; kind:string; name:string; visible:boolean}[]) {
+  if (id == null || !Number.isSafeInteger(id) || id < 0) return undefined;
+  const seen=observations.find(e=>e.visible && e.kind==='hostile' && e.entityId===id);
+  return species(seen?.name) ? seen.name : undefined;
+}
+
 // A character cap alone misses number-heavy coordinates and CJK hints.
 // Count digits and punctuation singly, grouping short Latin fragments. Leave
 // room for role framing; this is a portable estimate, not a model tokenizer.
@@ -372,6 +386,8 @@ export function actionStateText(
   }
   if (escaping) return lines.join('\n');
   if (q?.hold && held === 'held(自动战斗)') {
+    if (ready && ready.at === q.observedAt && now-ready.at < 1500 && species(ready.engaging)
+      && hint('已接战 '+ready.engaging+'，勿重发同目标 attack。'+(q.waiting.length?'原队列保留。':''))) return lines.join('\n');
     if (!hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。'))
       preserveOrder();
     return lines.join('\n');

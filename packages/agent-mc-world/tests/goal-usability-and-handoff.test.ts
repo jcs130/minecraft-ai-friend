@@ -8,7 +8,7 @@ import { applyGoal, parseGoal, type GoalTable } from '../core/goal-board.ts';
 import { requestsGameAction } from '../core/game-chat-lane.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
-import { deferToolParameters } from '../src/client/tool-help.ts';
+import { deferToolParameters, GOAL_PLAN_OUTLINE } from '../src/client/tool-help.ts';
 import { parameterValidator } from '../src/contracts/tool-parameters.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -164,5 +164,50 @@ describe('mc_goal usability and player goal-suggestion handoff', () => {
 
     await goalTool.handler({ drop: 1 }, { role: 'test', log: r.host.log });
     expect(world.disclosureSceneHint()).toBeNull();
+  });
+});
+
+describe('goal help on the compressed tool menu', () => {
+  const tool = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_goal')!;
+  it.each(['mc_goal','mymc_goal'])('identifies the failing plan step instead of rewriting valid revision fields (%s)', name => {
+    const outline = deferToolParameters({ ...tool, name })!;
+    for (const op of ['revise','add']) {
+      const base = { text:'private-project', ...(op === 'revise' ? {slot:2,expectedRevision:9} : {}) };
+      for (const verify of [{source:'quest.status'}, [{source:'status',field:'task',check:'private-value'}]]) {
+        const plan = [{do:'go',judgment:'Arrive'}, {do:'inspect',verify}];
+        const bad = outline.validate({[op]:{...base,plan}})!;
+        expect(bad.data.executed).toBe(false);
+        expect(bad.data.message).toMatch(/第 2 步.*verify.*status.*health.*judgment/);
+        expect(bad.data.message).not.toMatch(/放在 revise 内|private-|quest\.status/);
+        expect(bad.data.minimal_legal_example).toHaveProperty(op);
+        const fixed = { [op]:{ ...base,plan:[plan[0],{do:'inspect',judgment:'Check final receipt'}] } };
+        expect(outline.validate(fixed)).toBeFalsy();
+        expect(parseGoal(fixed)).toMatchObject({kind:op});
+      }
+    }
+  });
+
+  it('also corrects an invalid status probe when the wire permits extra fields', () => {
+    const bad = parseGoal({add:{text:'test',plan:[{do:'inspect',verify:{source:'status',check:'private-value'}}]}});
+    expect(bad).toMatchObject({error:expect.stringMatching(/health.*judgment/s)});
+  });
+
+  it('rejects copying read-only completion state into a revision without recording progress', () => {
+    const bad = parseGoal({revise:{slot:1,expectedRevision:2,text:'test',
+      plan:[{do:'inspect',judgment:'Review',completedAt:1}]}});
+    expect(bad).toMatchObject({error:expect.stringMatching(/completedAt.*只读.*milestone/)});
+  });
+
+  it('locates misplaced judgment on a plan step even outside schema preflight', () => {
+    for (const op of ['add','revise']) {
+      const parsed = parseGoal({[op]:{slot:1,text:'sample',expectedRevision:2,judgment:'private-value'}});
+      expect(parsed).toMatchObject({error:expect.stringMatching(/plan\[i\].*judgment/)});
+    }
+  });
+
+  it('keeps required collection fields and the landmark identifier format discoverable', () => {
+    const head = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_do')!.description.slice(0,440);
+    for (const term of ['harvest:block+at','smelt:input+fuel','grindstone:item','实体不写 at','attack:target','anvil combine/repair:item+with']) expect(head).toContain(term);
+    expect(GOAL_PLAN_OUTLINE).toMatch(/evidenceId.*16位小写十六进制/);
   });
 });

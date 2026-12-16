@@ -413,7 +413,9 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
     const body = objectOf(raw);
     if (!body) { reject(`${path} 要一个对象`); continue; }
     const extras = unknownFields(body, ['do', 'verify', 'judgment', 'id', 'dependsOn']);
-    if (extras.length > 0) reject(`${path} 有未知字段: ${extras.join(', ')}`);
+    if (extras.length > 0) reject(`${path} 有未知字段: ${extras.join(', ')}` +
+      (extras.some(k => ['completedAt','state','evidence'].includes(k))
+        ? '。完成时间、状态、证据只读。判断步有实据后用 milestone 登记，自动核验步等实际读数。' : ''));
     let stepId: string | undefined;
     if (body.id !== undefined && body.id !== null) {
       const parsedId = text(body.id);

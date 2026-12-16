@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ActionWindow, actionFeedback, actionStateText, unavailableVoiceChoices } from '../core/action-feedback.ts';
+import { ActionWindow, actionFeedback, actionStateText, unavailableVoiceChoices, visibleEngagement } from '../core/action-feedback.ts';
 import { exactServerRead, matchingReadIds, type ServerQueryDefinition } from '../core/server-query.ts';
 import { playerCommandTool } from '../core/player-command.ts';
 import { expiredHoldNotice, parseGoal, type MinecraftGoal } from '../core/goal-board.ts';
@@ -845,4 +845,28 @@ it('keeps suspended goals distinct from an empty board and respects existing wai
     actionStateText(idle,{...ready,escaping:true},2000),actionStateText(idle,ready,2000,'mc',{stepCount:1}),
     actionStateText(idle,{...ready,meal:{food:1,candidates:1,paused:0}},2000),
   ]) expect(line??'').not.toContain('均暂停');
+});
+
+it('names only a fresh, visible hostile already held by the reflex',()=>{
+  const q = {observedAt:100, running:null, waiting:[], hold:'战斗:private'};
+  const mob = {kind:'hostile',name:'wither_skeleton',entityId:7,visible:true,customName:'private'};
+  expect(visibleEngagement(7,[mob])).toBe('wither_skeleton');
+  expect(visibleEngagement(7,[{...mob,kind:'player'}, {...mob,visible:false}, {...mob,entityId:8}])).toBeUndefined();
+  expect(visibleEngagement(null,[mob])).toBeUndefined();
+  for (const name of ['hostile\nbody', 'x'.repeat(70), 'unknown']) expect(visibleEngagement(7,[{...mob,name}])).toBeUndefined();
+  const ready = {at:100,gates:[{tool:'cast:ready',until:12000}],engaging:'wither_skeleton'};
+  const fresh = actionStateText(q,ready,300)!;
+  expect(fresh).toMatch(/wither_skeleton.*attack/);
+  expect(fresh).toContain('mc_cast:ready');
+  expect(fresh).not.toContain('private');
+  expect(actionStateText(q,ready,1600)).not.toContain('wither_skeleton');
+  expect(actionStateText({...q,hold:null},ready,120)).not.toContain('wither_skeleton');
+  expect(actionStateText(q,{...ready,escaping:true},120)).not.toContain('wither_skeleton');
+  expect(actionStateText(q,{...ready,engaging:'bogus\nbody'},120)).not.toContain('bogus');
+  const crowded = actionStateText({...q,waiting:[{id:3,skill:'goto',destination:[10,64,13] as [number,number,number]}]},
+    {...ready,meal:{food:2,candidates:0,paused:0},gates:[...ready.gates,{tool:'voice',busy:true}]},120)!;
+  expect(crowded).toContain('饥饿2/20');
+  expect(crowded).toContain('#3:goto');
+  expect(crowded.length).toBeLessThanOrEqual(148);
+  expect(crowded.split('\n').length).toBeLessThanOrEqual(3);
 });
