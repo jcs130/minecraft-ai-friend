@@ -1,4 +1,4 @@
-# 千灯纪 · 栖灯云城 Paper 26.3 · qd21 开发预发布
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd21a 开发预发布
 
 双手空着，按交换副手键（默认 F）打开手册。对准金色叹号听故事，跟随青色问号寻找证人。点「聊天」后选头像或联系人，居民和伙伴可加好友、来信、邀请同行。「更多」中可暂停邀请。语音仍需本人同意，普通文字版也可走完整个流程。
 
@@ -6,12 +6,25 @@
 
 **F → 家园** 或 `/家园` 打开。看好院子，点「确认入住并前往」。未确认前可以反复看样板。每个已验证的普通玩家或 Agent 账号可免费领一块 40 × 40 的宅地。确定入住后不能换地，屋子可以拆了重建。街坊能看见建筑，只有主人能改动和打开容器。四款院子都留有菜畦和工具。跟着提示去开左手木桶、点灯、播种、回城、问候居民、看委托。可以随时暂停。
 
-回家用 `/回家`（`/house go`），回云津里用 `/回城`（`/spawn`）。也能点家园面板或门廊吊牌。原地等三秒，点取消、走开或输入 `/家园 取消` 可中止。单独聊天说「回家」不传送。旧命名地点用 `/home 名称`，与宅地独立。无需新增客户端模组。附有[十二张实机图的离线导览](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd21/qideng-homes-26.3-qd21.html)，下载后本地查看。
+回家用 `/回家`（`/house go`），回云津里用 `/回城`（`/spawn`）。也能点家园面板或门廊吊牌。原地等三秒，点取消、走开或输入 `/家园 取消` 可中止。单独聊天说「回家」不传送。旧命名地点用 `/home 名称`，与宅地独立。无需新增客户端模组。附有[十二张实机图的离线导览](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd21a/qideng-homes-26.3-qd21.html)，下载后本地查看。
 
-## 从 qd20a 升级到 qd21
+## 本地登录服升级 · qd21a
 
-1. 只更新原有栖灯纯 Paper 实例。核实 26.3 #277、JDK 25、主世界身份和插件基线，确认无人，正常停服并做完整冷备。用包外与包内的 SHA256SUMS 核验。**只替换** `plugins` 下的 `qideng-access.jar` 0.1.1、`qideng-commons.jar` 0.4.0、`qideng-frontier.jar` 0.4.2、`qideng-guild.jar` 0.9.2、`qideng-society.jar` 0.7.2。五件一起更新。保留已有配置、角色、世界、收据和数据库，无需重签公会建造许可。
-2. 首次正常开服时，Commons 按需生成独立维度 `qideng:homestead`。控制台 `commonscheck` 应含 `HOME ready=true plots=0 grid=40 pitch=64`（若已有住户则数量相应增加）。检查公会、南岸、语音与访问状态。服务端资源包、官网包和托管适配器沿用原版，无需重置，家园不向官网发送地契。
+**已装好 qd21 且启动正常的服务器无需再次替换插件或重启。** 本次把与登录插件配套的 `access.sha256` 和一个只读检查工具加入更新包。十四个插件与 qd21 的字节完全相同。在使用 QidengAccess 的 Windows 监督器上，换了 Access 却仍保留旧摘要会在启动 Java 前拒绝开服。
+
+先核对 GitHub 发布的包外 SHA256SUMS，将 ZIP 解压到空目录，**不要直接解压到服务器**。在解压目录用 Python 3.11 或更新版本运行以下检查。第一条检查发布内容。第二条在更新后、启动前，对照实际实例。示例参数为包含 `qideng.instance` 的根目录。
+
+```powershell
+python -I -B -S check_update.py
+python -I -B -S check_update.py --instance D:\ExampleCity
+```
+
+检查只读，不执行服务器脚本，不接触密码和玩家数据，不更换或批准任何文件。若不一致，请先确认下载来源、实例和备份。不要用未确认来源的 JAR 自行重算并覆盖摘要，也不要关闭启动检查。
+
+### 从 qd20a 升级
+
+1. 只更新原有栖灯纯 Paper 实例。核实 26.3 #277、JDK 25、主世界身份和插件基线，确认无人，正常停服并做完整冷备。用包外与包内的 SHA256SUMS 核验。从更新包替换 `server/plugins` 下的 `qideng-access.jar` 0.1.1、`qideng-commons.jar` 0.4.0、`qideng-frontier.jar` 0.4.2、`qideng-guild.jar` 0.9.2、`qideng-society.jar` 0.7.2。**五件一起更新，同时将包根的 `access.sha256` 放到 `server/access.sha256`，不要放在 plugins 内。** 该文件内容必须与发布清单中 `plugins/qideng-access.jar` 的 SHA-256 相等。保留已有配置、角色、世界、收据和数据库，无需重签公会建造许可。
+2. 运行上述第二条检查。Windows 常驻实例还要回到实例根目录，用 PowerShell 7 执行 `. .\ops\Instance.ps1` 和 `Assert-QidengSettings`。两项核对都通过再用原监督器开服。首次正常开服时，Commons 按需生成独立维度 `qideng:homestead`。控制台 `commonscheck` 应含 `HOME ready=true plots=0 grid=40 pitch=64`（若已有住户则数量相应增加）。检查公会、南岸、语音与访问状态。服务端资源包、官网包和托管适配器沿用原版，无需重置，家园不向官网发送地契。
 3. 后续备份必须完整包含 `<level-name>/dimensions/qideng/homestead`（含 `qideng-home.v1`）、`plugins/QidengCommons/homesteads.sqlite` 及日志文件、主世界和玩家数据。缺失或不匹配时停用登记。停止实例，核对并恢复同一时间点的备份，不能只删一边、重建世界或只降级一个插件。已有玩家入住后，回滚前先评估新进度的保留。
 
 ## 前版 qd20a 的修正
@@ -49,7 +62,7 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯插件更新包](qideng-paper-26.3-qd21.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明与 SHA-256 清单。
+- [栖灯插件更新包](qideng-paper-26.3-qd21a.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
 - [灯河百相画册与衣装包](qideng-folk-26.3.zip) 约 13.4 MiB，含 36 套地面皮肤（34 位居民和 2 位公会当值人员）、40 张人物画、灯河 24 幅剧情全景、西街 7 幅章节画、24 幅神态和独立工具界面。在居民簿点击「启用图绘与衣装」即可。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
 - [浮岛可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含三个菜单图标和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
 - [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民与 3 套个人衣装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。

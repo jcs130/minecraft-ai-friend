@@ -50,10 +50,14 @@ def verify_archives():
                 for module in MODULES:
                     with zipfile.ZipFile(io.BytesIO(z.read(f"plugins/qideng-{module}.jar"))) as plugin:
                         verify_plugin(module,plugin)
-                entries = {f"plugins/qideng-{m}.jar" for m in modules} | {"README.md", "LICENSE"}
+                entries = {f"plugins/qideng-{m}.jar" for m in modules} | {"README.md", "LICENSE", "check_update.py", "access.sha256"}
                 require(names == entries | {"SHA256SUMS"}, "unexpected Paper bundle files")
                 checks = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n}\n" for n in sorted(entries))
                 require(z.read("SHA256SUMS") == checks.encode("ascii"), "inner SHA256SUMS")
+                require(z.read("access.sha256") == (hashlib.sha256(z.read("plugins/qideng-access.jar")).hexdigest()
+                        + "\n").encode("ascii"), "Access pin differs from the bundled jar")
+                require(z.read("check_update.py") == (directory/"check_update.py").read_bytes().replace(b"\r\n",b"\n"),
+                        "unreviewed update checker")
             if name.startswith("qideng-folk-"):
                 actors = (ROOT / "society/src/main/resources/people.yml").read_text("utf8")
                 keys = set(re.findall(r'^  - "([a-z0-9]+)\|', actors, re.M))

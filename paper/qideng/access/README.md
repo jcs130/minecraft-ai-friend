@@ -2,6 +2,10 @@
 
 当前实例使用原生 Paper 26.3、[AuthMe 6.0.1 Paper](https://github.com/AuthMe/AuthMeReloaded/releases/tag/6.0.1)、[PacketEvents 2.15.1](https://modrinth.com/plugin/packetevents/version/qayhOCO2) 和 QidengAccess。依赖包固定 SHA-256，见 [accounts.py](accounts.py)。账号保存在此实例独立的 SQLite 数据库，使用 BCrypt。没有现役服账号共享、正版免密、基岩账号桥接、IP 自动登录或机器人名字豁免。
 
+## 已有本地登录实例升级
+
+保留原有认证设置。监督器启动前会将 `server/plugins/qideng-access.jar` 与 `server/access.sha256` 比对。升级要同时更新这两份文件。请用[qd21a 或更新的配套发布包和核对步骤](../cloud/release/README.md)。已按同样摘要安装的 qd21 无需再次修改。旧摘要导致启动被拒时，先核实可信发布包和冷备。不要重跑账号转换，也不要停用 `Offline.ps1`。
+
 ## 玩家和机器人
 
 - 首次以稳定的游戏名进入后，等待中文注册提示，发送 `/register 新密码 重复新密码`。密码 8–64 位，建议随机生成 20 位以上的字母数字组合。机器人应从自己的本地私密存储获取密码，不要将其写入仓库、启动参数或聊天记录。

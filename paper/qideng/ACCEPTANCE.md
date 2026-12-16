@@ -2,6 +2,18 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd21a · Windows 常驻启动前检查
+
+qd21a 与 qd21 使用同一组十四个插件。先读[更新步骤](cloud/release/README.md)和[实测](reports/QD21A.md)。从开发树在 Windows PowerShell 7.2+、Python 3.11+ 和现有 JDK 25、缓存上执行。只使用自行创建的临时实例，校验配对，不拉起正式服或测试服。
+
+```powershell
+python -B verify.py --quest
+python -B cloud/release/rebuild.py --cache $cache
+python -B cloud/release/update_cases.py --cache $cache
+```
+
+从可信发布渠道核对下载包外部摘要后，在空目录解压执行 `python -I -B -S check_update.py`。它应验证 14 件和 `access.sha256`。跨版本检查应证明旧基线能过、只替换新插件却保留旧摘要会被两个独立入口拒绝，补齐匹配摘要后再过。不要将运维故障样本应用到正式实例。
+
 ## qd21 · 樱渡里、驿车和第一天
 
 先看[本次记录](reports/QD21.md)和[普通玩家操作](commons/README.md)。按下方 qd20 的说明准备缓存、脱敏建筑、回环实例和 EULA。不要指定已在运行的服务器。测试脚本会建立独立目录。普通配对实验不需要保管人、相册旧片、托管账号、语音同意或推理服务。首次构建按开发入口和发布目录重建十四个插件。

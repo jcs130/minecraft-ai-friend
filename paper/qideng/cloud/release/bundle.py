@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd21.zip"
+NAME="qideng-paper-26.3-qd21a.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.5.tgz"
 
@@ -107,8 +107,9 @@ def main():
                     (module=="society" and path=="people.yml") or (module=="skyvoice" and path=="cast.tsv")):
                     raise ValueError(f"unexpected resource in {name}")
         files["plugins/"+name]=jar
-    for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md"):
+    for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md",HERE/"check_update.py"):
         files[source.name]=source.read_bytes().replace(b"\r\n",b"\n")
+    files["access.sha256"]=(sha256(files["plugins/qideng-access.jar"]).hexdigest()+"\n").encode("ascii")
     files["SHA256SUMS"]=manifest(files)
     archive(out/NAME,files)
     sys.path.insert(0,str(ROOT/"wardrobe"))
