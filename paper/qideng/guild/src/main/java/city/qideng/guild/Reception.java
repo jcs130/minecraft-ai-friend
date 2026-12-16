@@ -69,8 +69,15 @@ final class Reception implements GuildDoor, Listener {
             b.key("交易板",q->g.market.board(q,1,0)).back().open("街坊手帖  /  "+r.name());
         });
     }
+    @Override public void answered(Player p,GuildDoor.Presence actor) {
+        if(g.playing(p) && actor.equals(g.society.present(p,actor.id()))
+                && Bukkit.getPluginManager().getPlugin("QidengCommons") instanceof city.qideng.commons.Commons commons)
+            commons.residentAnswered(p);
+    }
     @Override public boolean talk(Player p,String id,String words) {
         if(!g.allowed(p) || g.society.present(p,id)==null) return false;
+        if(org.bukkit.Bukkit.getPluginManager().getPlugin("QidengCommons") instanceof city.qideng.commons.Commons commons
+            && commons.askHousing(p,words.strip())) return true;
         boolean staffer=PLACES.containsKey(id);
         if(!staffer && !g.market.residents.containsKey(id)) return false;
         boolean title=!staffer && !g.db.failed() && g.checked.contains(p.getUniqueId())

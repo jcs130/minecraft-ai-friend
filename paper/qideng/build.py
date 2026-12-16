@@ -69,6 +69,9 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
             sources.append(ROOT / "shared/city/qideng/ui/Desk.java")
             sources.append(ROOT / "shared/city/qideng/ui/Glaze.java")
         # Compile against the optional service, never shade its class into a provider.
+        if module == "commons":
+            # Compile only. The server must register the actual Residents handler list.
+            sources.append(ROOT / "residents/src/main/java/city/qideng/residents/ResidentSpeechEvent.java")
         if module in ("agents", "society"):
             sources.append(ROOT / "commons/src/main/java/city/qideng/commons/Correspondents.java")
         if module == "cloud":
@@ -111,6 +114,9 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                         raw = item.read_bytes()
                         if root == classes and module in ("agents", "society") and item.relative_to(root).as_posix().startswith(
                                 "city/qideng/commons/Correspondents"):
+                            continue
+                        if root == classes and module == "commons" and item.relative_to(root).as_posix().startswith(
+                                "city/qideng/residents/"):
                             continue
                         if root != classes:
                             raw = raw.replace(b"\r\n", b"\n")

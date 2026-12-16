@@ -266,6 +266,8 @@ final class Life {
         if(d.action()!=chat && !receipt.isEmpty()) p.sendActionBar(Component.text(a.name()+" · "+receipt,NamedTextColor.GREEN));
         city.voice.replyFolk(p,v,a.generation(),a.person().voice(),line);
         privateCount++;
+        var guide=city.guild();
+        if(guide!=null) guide.answered(p,new GuildDoor.Presence(a.id(),v.getUniqueId(),a.generation()));
     }
 
     private boolean arrange(Actor a,Actor b) {

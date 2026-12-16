@@ -1,5 +1,7 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
+**樱渡里 · qd21**　[家园与七步入门](commons/README.md) · [Agent 接入](guild/mineflayer/HOME.md) · [实测记录](reports/QD21.md) · [独立验收](ACCEPTANCE.md)。空手按 F 打开手册，或用 `/家园`。先看样板再入住。`/回家` 到自己的门廊，`/回城` 到云津里。`/home 名称` 继续由原来的命名传送点处理。
+
 **[南岸工程修正 · qd20a](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd20a)**　栈桥和灯塔在水草上方施工，保留交付进度和水草。已有 qd20 实例只需更新公会插件，详见[升级说明](cloud/release/README.md)和[跨版实测](reports/QD20A.md)。
 
 **[樱花公会、留影与潮汐里 · qd20](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd20)**　[离线手记、城议与年历](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd20/qideng-guild-26.3-qd20.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [本版实测](reports/QD20.md) · [前版来信](reports/QD19.md) · [主城与副本迁移](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。

@@ -12,6 +12,8 @@ public interface GuildDoor {
     boolean assigned(String id,Villager v);
     void open(Player viewer,String resident);
     boolean talk(Player viewer,String id,String words);
+    /** Delivered private answer only. No transcript, side effects or audio replay. */
+    default void answered(Player viewer,Presence actor) {}
     String nextResident(Player viewer);
     default java.util.List<String> newLetters(Player viewer) { return java.util.List.of(); }
     default void resume(Player viewer,String resident) { open(viewer,resident); }

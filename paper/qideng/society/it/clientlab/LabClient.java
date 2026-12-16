@@ -141,6 +141,15 @@ public final class LabClient implements ClientModInitializer {
                     info("metrics "+row);
                 }
                 case "toggle-hud" -> net.minecraft.client.KeyMapping.click(c.options.keyToggleGui.getDefaultKey());
+                case "garden-open" -> c.getConnection().sendCommand("家园");
+                case "garden-sakura" -> focus(screen,"樱瓦小筑");
+                case "garden-choose" -> focus(screen,"确认入住并前往");
+                case "garden-panel" -> focus(screen,"家园");
+                case "garden-guide" -> focus(screen,"七步入门");
+                case "garden-title" -> focus(screen,"查看地契");
+                case "garden-help" -> focus(screen,"常见问题");
+                case "garden-explore" -> focus(screen,"接下来去哪儿");
+                case "garden-more" -> focus(screen,"先逛逛");
                 case "world-events" -> c.getConnection().sendChat("世界任务");
                 case "world-harbor" -> c.getConnection().sendChat("潮汐里");
                 case "world-hunt" -> c.getConnection().sendChat("雾礁讨伐");

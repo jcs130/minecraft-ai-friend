@@ -2,10 +2,10 @@
 
 // Receive only the current player's own packets. No auto-clicking or command execution.
 // Pass prismarine-nbt from the same installation as the Mineflayer client.
-function attach (bot, nbt) {
+function attach (bot, nbt, { home = false } = {}) {
   const tiles = new Map()
   const wire = bot._client
-  let current, manifest, revision = 0
+  let current, manifest, deed, revision = 0
   function plain (obj) {
     if (!obj) return ''
     if (typeof obj === 'string') return obj.replace(/[\ue000-\uf8ff]/g, '')
@@ -72,7 +72,38 @@ function attach (bot, nbt) {
     }
     if (part.count === 16384) bot.emit('qideng:tile', id)
   }
+  const lessons = ['claim', 'unpack', 'light', 'plant', 'return', 'greet', 'board']
+  function homePage (data) {
+    deed = null
+    if (!Buffer.isBuffer(data) || data.length > 2048) return
+    let d
+    try { d = JSON.parse(data.toString('utf8')) } catch { return }
+    if (d?.edition !== 1 || typeof d.quiet !== 'boolean' || typeof d.world !== 'string' ||
+        !/^[a-z0-9_.-]{1,64}:[a-z0-9_/.-]{1,128}$/.test(d.world) ||
+        typeof d.instruction !== 'string' || d.instruction.length > 250 ||
+        !Array.isArray(d.done) || d.done.length > lessons.length ||
+        d.done.some((k, i) => !lessons.includes(k) || (i && lessons.indexOf(d.done[i - 1]) >= lessons.indexOf(k))) ||
+        (lessons.find(k => !d.done.includes(k)) ?? 'complete') !== d.next ||
+        (d.done.length > 0 && d.done[0] !== 'claim') || Boolean(d.deed) !== (d.done.length > 0)) return
+    const result = { edition: 1, world: d.world, quiet: d.quiet, next: d.next, instruction: d.instruction, done: d.done }
+    if (d.deed) {
+      const { address, plan, world, gate, low, high, barrel, bench } = d.deed
+      if (world !== 'qideng:homestead' || typeof address !== 'string' || !/^樱渡里 [1-9]\d{0,4} 号$/.test(address) ||
+          !['SAKURA', 'BAMBOO', 'PINE', 'FIELD'].includes(plan) ||
+          ![gate, low, high, barrel, bench].every(pt => Array.isArray(pt) && pt.length === 3 &&
+            pt.every(v => Number.isSafeInteger(v) && Math.abs(v) < 4096))) return
+      const [x, y, z] = gate
+      const at = (pt, dx, dy, dz) => pt[0] === x + dx && pt[1] === dy && pt[2] === z + dz
+      if (y !== 65 || (x - 8) % 64 || (z - 31) % 64 ||
+          !at(low, -20, 48, -43) || !at(high, 19, 319, -4) ||
+          !at(barrel, -2, 65, -3) || !at(bench, 2, 65, -3)) return
+      result.deed = { address, plan, world, gate, low, high, barrel, bench }
+    }
+    deed = result
+    bot.emit('qideng:home', structuredClone(result))
+  }
   function describe ({ channel, data }) {
+    if (channel === 'qideng:home' && home === true) return homePage(data)
     if (channel !== 'qideng:album' || !Buffer.isBuffer(data) || data.length > 8192) return
     manifest = null
     let d
@@ -106,18 +137,19 @@ function attach (bot, nbt) {
     return { width, height: width, rgba, caption: manifest.caption, maps: [...manifest.maps] }
   }
   function subscribe () {
-    if (wire.state === 'play') wire.writeChannel('minecraft:register', ['qideng:album'])
+    if (wire.state === 'play') wire.writeChannel('minecraft:register', home === true ? ['qideng:album', 'qideng:home'] : ['qideng:album'])
   }
   if (wire.state === 'play') subscribe()
   else bot.once('spawn', subscribe)
   wire.on('custom_payload', describe)
-  function clear () { manifest = null; close(); tiles.clear() }
+  function clear () { manifest = null; deed = null; close(); tiles.clear() }
   wire.on('map', map)
   wire.on('show_dialog', open)
   wire.on('clear_dialog', close)
   wire.on('respawn', clear)
   bot.on('end', clear)
   return {
+    home: () => deed ? structuredClone(deed) : null,
     page: () => current ? structuredClone(current.page) : null,
     select,
     image,
