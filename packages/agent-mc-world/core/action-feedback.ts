@@ -243,9 +243,14 @@ export function actionStateText(
     ? '(' + target.map(n => Math.round(n)).join(',') + ')' : '';
   const seconds = (n: number) => Math.max(0, Math.ceil(n / 1000)) + 's';
   const skill = running?.skill && /^[a-z_]{1,20}$/.test(running.skill) ? running.skill : 'task';
+  // An admitted bundle is one task. Show its immediate next action by name,
+  // never by label, arguments, or inferred completion. Only when space allows.
+  const following = (next?:string) => typeof next==='string' && /^[a-z_]{1,20}$/.test(next) ? '→'+next : '';
+  const successor = running?.skill && running.stepIndex+1 < running.stepCount ? following(running.nextSkill) : '';
   // Hold reasons may contain entity or player text. Expose a category only.
   const held = q?.hold && /^(?:正在跟怪打$|战斗[:：])/u.test(q.hold) ? 'held(自动战斗)' : 'held';
-  const busy = running ? '#' + running.id + ' ' + skill + where + ' ' + seconds(running.taskElapsedMs + now - q!.observedAt)
+  const runningLabel = (next = '') => '#' + running!.id + ' ' + skill + where + next + ' ' + seconds(running!.taskElapsedMs + now - q!.observedAt);
+  const busy = running ? runningLabel()
     : q?.hold ? held : q?.waiting.length ? 'queued' : q ? (steps!==undefined?'分步中(身体空闲)':'none') : '?';
   const lines = ['[STATE] busy_task=' + busy + (q?.waiting.length ? ' +' + q.waiting.length : '')];
   if (!compactState(lines[0]!) && where) lines[0] = lines[0]!.replace(where,'');
@@ -254,9 +259,15 @@ export function actionStateText(
   const meal = ready?.meal;
   const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
     && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0);
+  const reserve = urgent ? '\n饥饿'+meal.food+'/20' : '';
+  const joinFirst = (value:string) => {
+    if (!compactState(lines[0]+value+reserve)) return false;
+    lines[0]+=value;
+    return true;
+  };
   // A reflex may hold all work, leaving no running step to identify it.
   // Keep the queue glance bounded and never render the user-supplied label.
-  const pending: Array<{entry:string;where:string}> = [];
+  const pending: Array<{entry:string;where:string;next:string;escape:boolean}> = [];
   for (const w of q?.waiting.slice(0, 2) ?? []) {
     if (!Number.isSafeInteger(w.id) || w.id < 1 || typeof w.skill !== 'string' || !/^[a-z_]{1,20}$/.test(w.skill)) continue;
     const entry = ' #' + w.id + ':' + w.skill;
@@ -264,18 +275,30 @@ export function actionStateText(
     const where = w.skill==='goto' && Array.isArray(dest) && (dest.length===2||dest.length===3) &&
       dest.every(n=>Number.isFinite(n)&&Math.abs(n)<=30_000_000)
       ? '('+dest.map(n=>Math.round(n)).join(',')+')':'';
-    pending.push({entry,where});
+    pending.push({entry,where,next:following(w.nextSkill),escape:w.skill==='flee'});
   }
   // Under combat pressure the held destination is more useful than a
   // second cooldown or a longer nutrition tip. Reserve the critical reading.
   const suspended = !running && held==='held(自动战斗)' && pending.length>0;
-  if (suspended) {
-    const {entry,where}=pending.shift()!;
-    const reserve = urgent ? '\n饥饿'+meal.food+'/20' : '';
-    for (const detail of [entry+where,entry]) {
-      if (compactState(lines[0]+detail+reserve)) { lines[0]+=detail; break; }
+  // Don't let a third cooldown displace a pending emergency or turn a
+  // multi-step task into an apparent single action. A *different* emergency
+  // still follows the ordinary admission rules.
+  const head = pending[0];
+  let warned = false;
+  if (head && (suspended || head.escape)) {
+    const {entry,where,next}=head;
+    if (joinFirst(entry+where+next) || joinFirst(entry+where) || joinFirst(entry)) {
+      pending.shift();
+      if (urgent || head.escape || next) warned = joinFirst(' 勿重交');
     }
-    if (urgent && compactState(lines[0]+' 勿重交'+reserve)) lines[0]+=' 勿重交';
+  }
+  if (successor) {
+    const start = '[STATE] busy_task=';
+    const marked = start + runningLabel(successor) + lines[0]!.slice(start.length+busy.length);
+    if (lines[0]!.startsWith(start+busy) && compactState(marked+reserve)) {
+      lines[0]=marked;
+      if (!warned) warned=joinFirst(' 整单勿重交');
+    }
   }
   const windowId = ready?.commandBusy && Number.isSafeInteger(ready.windowId) && ready.windowId! >= 0 && ready.windowId! <= 65535
     ? ready.windowId : undefined;
@@ -302,10 +325,10 @@ export function actionStateText(
     const message=[full,critical+' '+advice,critical].find(t=>compactState(lines.join('\n')+'\n'+t));
     if(message) lines.push(message);
   }
-  for (const {entry,where} of pending) {
+  for (const {entry,where,next} of pending) {
     const size=lines.join('\n')+entry;
     if (!compactState(size)) break;
-    lines[0] += entry + (compactState(size+where) ? where : '');
+    lines[0] += entry + (compactState(size+where+next) ? where+next : compactState(size+where) ? where : '');
   }
   const hint = (line: string) => {
     if (!compactState(lines.join('\n')+'\n'+line)) return;
@@ -313,7 +336,7 @@ export function actionStateText(
     else lines[2] += ' ' + line;
   };
   // Repeating an already listed cooldown is less important than the next destination.
-  if (!urgent && gates.some(label => label.startsWith(prefix + '_cast:'))) hint('技能冷却中，勿重发。');
+  if (!urgent && !warned && gates.some(label => label.startsWith(prefix + '_cast:'))) hint('技能冷却中，勿重发。');
   if (escaping) return lines.join('\n');
   if (q?.hold && held === 'held(自动战斗)') {
     hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
@@ -331,7 +354,7 @@ export function actionStateText(
   // Reuse the queue sample, not an inference from a translated task label.
   // Never turn a forecast into admission, a timer, or an exclusion of fresh replies.
   const eating = running?.skill === 'eat' || q?.waiting.some(w => w.skill === 'eat');
-  if (ready && eating && !meal?.pending) hint('进食已受理，等结果。');
+  if (ready && eating && !meal?.pending && !warned) hint('进食已受理，等结果。');
   if (q?.waiting.some(w=>w.skill==='goto'&&w.destination))hint('已排队，勿用 now 重交');
   if (ready?.recentDenial==='mc_command' && !ready.commandBusy) hint('指令未发，先用 '+prefix+'_query 查前提，勿连发');
   if (ready?.recentDenial==='mc_goal') hint('目标未改，先查 '+prefix+'_goal {}，核对原槽与凭据');
