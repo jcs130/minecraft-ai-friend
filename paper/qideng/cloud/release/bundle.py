@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd18a.zip"
+NAME="qideng-paper-26.3-qd18b.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.5.tgz"
 
@@ -39,8 +39,10 @@ def verify_guild(contents):
     if len(set(names))!=len(names) or not allowed<=set(names) or any(
             not re.fullmatch(r"city/qideng/(session|guild)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-allowed):
         raise ValueError("unexpected guild resource")
-    if "city/qideng/guild/Guild.class" not in names:
-        raise ValueError("missing guild entry point")
+    if not {"city/qideng/guild/Guild.class","city/qideng/guild/GuardSpawn.class"}<=set(names):
+        raise ValueError("incomplete guild plugin")
+    if any("RosterLab" in name for name in names):
+        raise ValueError("test-only spawn probe in guild plugin")
     for name in allowed:
         source=(ROOT/"guild/src/main/resources"/name).read_bytes().replace(b"\r\n",b"\n")
         if contents.read(name).replace(b"\r\n",b"\n")!=source:

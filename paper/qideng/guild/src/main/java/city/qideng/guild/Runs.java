@@ -236,7 +236,7 @@ final class Runs implements Listener {
             int slot=n++;
             boolean special=r.tactic!=TrialChallenge.Tactic.NONE && slot==number-1;
             var loc=points.get(slot);
-            var mob=(Mob)g.world.spawnEntity(loc,spec.kind(),CreatureSpawnEvent.SpawnReason.CUSTOM);
+            var mob=GuardSpawn.at(loc,spec.kind());
             if(!mob.isValid() || mob.isDead()) throw new IllegalStateException("spawn refused "+spec.kind());
             UUID id=mob.getUniqueId();
             mobs.put(id,r); r.mobs.put(id,mob);
