@@ -181,7 +181,30 @@ final class Reception implements GuildDoor, Listener {
             return;
         }
         guides.put(p.getUniqueId(),id);
-        p.sendMessage("路签 · "+g.market.who(id)+" · "+g.market.where(id)+"。再点一次收起。");
+        String place=id.equals("paper")?"西街报亭 · "+Guild.xyz(Lanterns.STAND):g.market.who(id)+" · "+g.market.where(id);
+        p.sendMessage("路签 · "+place+"。再点一次收起。");
+        if(g.playing(p) && g.runs.of(p)==null) signpost(p,id);
+    }
+    private static final Particle.DustOptions LIGHT=new Particle.DustOptions(Color.fromRGB(0x73E4D8),.98f);
+    private static final Particle.DustOptions LAMP=new Particle.DustOptions(Color.fromRGB(0xFFD483),1.30f);
+    private void signpost(Player p,String id) {
+        Location here=p.getLocation();
+        String name=id.equals("paper")?"西街报亭":g.market.who(id);
+        var turn=g.atlas.eastReady?WestStreet.next(id,here.getX(),here.getY(),here.getZ()):null;
+        if(turn==null) {
+            g.bearing(p,name,id.equals("paper")?Lanterns.STAND:spot(id));
+            return;
+        }
+        int[] at=turn.block();
+        g.bearing(p,name+" · "+turn.name(),at);
+        var v=g.location(at).subtract(here);
+        double length=v.length();
+        double lift=Math.abs(v.getY())>1?.85:.24;
+        for(int i=1;i<=5 && i<=length;i++) {
+            var pos=here.clone().add(v.clone().multiply(i/length)).add(0,lift,0);
+            if(!pos.isChunkLoaded() || !pos.getBlock().isPassable()) break;
+            p.spawnParticle(Particle.DUST,pos,1,0,0,0,0,i==5 || i+1>length?LAMP:LIGHT);
+        }
     }
     private int[] spot(String id) {
         if(PLACES.containsKey(id)) return PLACES.get(id);
@@ -243,8 +266,13 @@ final class Reception implements GuildDoor, Listener {
         for(var it=guides.entrySet().iterator();it.hasNext();) {
             var e=it.next();
             var p=Bukkit.getPlayer(e.getKey());
-            if(!g.playing(p) || g.society.present(p,e.getValue())!=null) { it.remove(); continue; }
-            if(g.runs.of(p)==null) g.bearing(p,g.market.who(e.getValue()),spot(e.getValue()));
+            String id=e.getValue();
+            if(!g.playing(p)) { it.remove(); continue; }
+            if(id.equals("paper")?g.near(p,Lanterns.STAND,3.6):g.society.present(p,id)!=null) {
+                it.remove();
+                continue;
+            }
+            if(g.runs.of(p)==null) signpost(p,id);
         }
     }
     @EventHandler(priority=EventPriority.HIGH)

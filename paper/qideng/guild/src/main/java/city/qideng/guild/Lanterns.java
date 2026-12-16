@@ -119,7 +119,7 @@ final class Lanterns {
             switch(t.kind()) {
                 case PAPER -> {
                     if(ready) b.key("翻到那一夜",q->act(q,stamp,null,0));
-                    else { b.line(hint(r),TEAL); b.key("指向报亭",q->g.bearing(q,"西街报亭",STAND)); }
+                    else { b.line(hint(r),TEAL); b.key("指向报亭",q->g.guide(q,"paper")); }
                     b.key("读今天的报纸",g.market::paper);
                 }
                 case FLOOR -> b.key("试炼塔",g.desk::trial);

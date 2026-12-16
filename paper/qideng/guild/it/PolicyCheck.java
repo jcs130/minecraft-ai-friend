@@ -10,6 +10,7 @@ import static city.qideng.guild.TrialRewardPolicy.*;
 /** Test both sides of the player-save boundary with three distinct SQLite opens. */
 public final class PolicyCheck {
     public static void main(String[] args) throws Exception {
+        westStreet();
         council();
         witnesses();
         if(args.length==2) samples(Path.of(args[1]));
@@ -91,6 +92,28 @@ public final class PolicyCheck {
             return new String(Objects.requireNonNull(input).readAllBytes(),StandardCharsets.UTF_8);
         }
     }
+    static void westStreet() {
+        int[][] turns={{-40,75,-7},{-28,75,-7},{-23,71,-7},{-20,71,-7},{-20,71,0},{0,71,0},
+                {-40,75,-15},{-44,75,-15},{-52,75,-7},{-52,75,-12},{-52,75,-26},{-49,75,-26},
+                {-49,82,-35},{-49,91,-45},{-49,91,-60},{-42,91,-60},{-42,91,-66}};
+        for(var destination:Map.of("alia",7,"paper",9,"qiyue",16).entrySet()) {
+            for(var start:turns) {
+                var seen=new HashSet<WestStreet.Stop>();
+                int[] p=start;
+                while(!Arrays.equals(p,turns[destination.getValue()])) {
+                    var n=WestStreet.next(destination.getKey(),p[0]+.5,p[1],p[2]+.5);
+                    assert n!=null && seen.add(n) && seen.size()<turns.length : Arrays.toString(start);
+                    assert n.x()==p[0] || n.z()==p[2] : "diagonal";
+                    p=n.block();
+                }
+            }
+        }
+        assert WestStreet.next("alia",5,95,5)==null;
+        assert WestStreet.next("r01",.5,71,.5)==null;
+        assert WestStreet.next("alia",-12.5,71,-3.5).name().equals("回到街沿");
+        System.out.println("PASS 51 signpost paths, no diagonal detours, no circuit and no distant overlays");
+    }
+
     static void refused(Runnable r) {
         try { r.run(); throw new AssertionError("invalid handover accepted"); }
         catch(Refused expected) { /* personal or global limit */ }

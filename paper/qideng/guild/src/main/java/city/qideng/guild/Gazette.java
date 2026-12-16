@@ -13,9 +13,7 @@ import org.joml.Matrix4f;
 
 /** The daily issue is a reversible display on the protected west pavement.
  * No chunk tickets, terrain changes, trading inventories or persistent entities. */
-final class Gazette implements Listener {
-    private final Guild g;
-    private final List<Entity> pieces=new ArrayList<>();
+final class Gazette extends StreetDisplay implements Listener {
     private final Set<UUID> targets=new HashSet<>();
     private long pending=-1;
     private String state="";
@@ -26,37 +24,8 @@ final class Gazette implements Listener {
     private final List<BlockDisplay> lanterns=new ArrayList<>();
     private static final int[] KIOSK={-54,75,-12};
     Gazette(Guild g) {
-        this.g=g;
+        super(g,"qd_west_issue");
         Bukkit.getPluginManager().registerEvents(this,g);
-    }
-    private <T extends Entity> T add(T e) {
-        e.setPersistent(false);
-        e.setInvulnerable(true);
-        e.addScoreboardTag("qd_west_issue");
-        if(e instanceof Display d) {
-            d.setViewRange(.6f);
-            d.setShadowRadius(0);
-        }
-        pieces.add(e);
-        return e;
-    }
-    private BlockDisplay wood(double x,double y,double z,double w,double h,double length,Material m) {
-        return add(g.world.spawn(new Location(g.world,x,y,z),BlockDisplay.class,d->{
-            d.setBlock(m.createBlockData());
-            d.setTransformationMatrix(new Matrix4f().scale((float)w,(float)h,(float)length));
-        }));
-    }
-    private TextDisplay sign(double x,double y,double z,float yaw,float scale,int paper) {
-        return add(g.world.spawn(new Location(g.world,x,y,z,yaw,0),TextDisplay.class,d->{
-            d.setBillboard(Display.Billboard.FIXED);
-            d.setSeeThrough(false);
-            d.setDefaultBackground(false);
-            d.setBackgroundColor(Color.fromARGB(paper));
-            d.setShadowed(false);
-            d.setLineWidth(190);
-            d.setBrightness(new Display.Brightness(15,15));
-            d.setTransformationMatrix(new Matrix4f().scale(scale));
-        }));
     }
     void tick() {
         boolean audience=g.world.getPlayers().stream().anyMatch(p->g.playing(p) && g.near(p,KIOSK,38));

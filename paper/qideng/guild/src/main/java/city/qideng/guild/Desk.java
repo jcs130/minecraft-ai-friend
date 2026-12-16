@@ -182,7 +182,7 @@ final class Desk {
         if(r!=null) b.line(r.title()+"  "+r.status(),TEAL);
         if(!at) {
             b.key("乘驿车前往",q->g.car(q,s));
-            b.key("指引方向",q->g.bearing(q,s.shortName(),s.gate()));
+            b.key("指引方向",q->{ if(s.tower()) g.guide(q,"qiyue"); else g.bearing(q,s.shortName(),s.gate()); });
         } else if(r!=null) {
             if(r.phase==Runs.Phase.MUSTER) b.key("加入队伍",q->g.runs.add(q,r));
             b.key("刷新队伍",q->site(q,s,diff,start));

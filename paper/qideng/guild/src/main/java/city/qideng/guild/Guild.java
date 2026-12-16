@@ -16,6 +16,27 @@ public final class Guild extends JavaPlugin implements Listener {
     World world;
     Frontier frontier;
     boolean lab,active;
+    private volatile Location arrival;
+    // Paper resolves first joins off the main thread. Only consult the validated snapshot.
+    @EventHandler(priority=EventPriority.LOW,ignoreCancelled=true)
+    public void arrival(io.papermc.paper.event.player.AsyncPlayerSpawnLocationEvent e) {
+        Location home=arrival;
+        if(home==null || !e.isNewPlayer()) return;
+        Location random=e.getSpawnLocation();
+        if(random.getWorld()==home.getWorld() && Math.abs(random.getBlockX())<=10
+            && Math.abs(random.getBlockZ())<=10 && random.getY()>=70 && random.getY()<83)
+            e.setSpawnLocation(home.clone());
+    }
+    @EventHandler
+    public void movedSpawn(org.bukkit.event.world.SpawnChangeEvent e) {
+        if(e.getWorld()==world) arrival=null;
+    }
+    private void square() {
+        Location center=world.getSpawnLocation();
+        Location home=new Location(world,.5,71,.5,90f,5f);
+        if(atlas.eastReady && center.getBlockX()==0 && center.getBlockY()==71 && center.getBlockZ()==0
+            && world.getBlockAt(0,70,0).getType()==Material.STONE && safe(home,3)) arrival=home;
+    }
     volatile boolean installing,held;
     Jobs jobs;
     Atlas atlas;
@@ -23,6 +44,8 @@ public final class Guild extends JavaPlugin implements Listener {
     city.qideng.society.Society society;
     Reception reception;
     Gazette newsstand;
+    Gate streetGate;
+    TowerNotice towerNotice;
     Lanterns lanterns;
     Market market;
     Arcs arcs;
@@ -89,8 +112,13 @@ public final class Guild extends JavaPlugin implements Listener {
             bulletin=new Bulletin(this);
             reception=new Reception(this);
             newsstand=new Gazette(this);
+            if(atlas.eastReady) {
+                streetGate=new Gate(this);
+                towerNotice=new TowerNotice(this);
+            }
             world.setMetadata("qideng-guild",new org.bukkit.metadata.FixedMetadataValue(this,true));
             Bukkit.getScheduler().runTaskTimer(this,this::checkPlayers,20,20);
+            square();
             active=true;
             installing=false;
             getLogger().info("GUILD ready=true guild=1 tower=15 ruins=15 rooms=43");
@@ -100,6 +128,7 @@ public final class Guild extends JavaPlugin implements Listener {
         held=Files.exists(getDataFolder().toPath().resolve(Atlas.FILE)) ||
             Files.exists(getDataFolder().toPath().resolve("districts.installed"));
         installing=false;
+        arrival=null;
         active=false;
         getLogger().log(java.util.logging.Level.SEVERE,"GUILD inactive; inspect before retrying",ex);
     }
@@ -107,8 +136,11 @@ public final class Guild extends JavaPlugin implements Listener {
         if(jobs!=null) jobs.stop();
         if(runs!=null) runs.shutdown();
         if(world!=null) world.removeMetadata("qideng-guild",this);
+        if(streetGate!=null) streetGate.close();
+        if(towerNotice!=null) towerNotice.close();
         if(newsstand!=null) newsstand.close();
         if(reception!=null) reception.stop();
+        arrival=null;
         active=false;
         installing=false;
         if(db!=null) try { db.close(); } catch(java.sql.SQLException e) { getLogger().severe("Failed to close guild ledger"); }
@@ -177,6 +209,8 @@ public final class Guild extends JavaPlugin implements Listener {
         market.tick();
         reception.tick();
         newsstand.tick();
+        if(streetGate!=null) streetGate.tick();
+        if(towerNotice!=null) towerNotice.tick();
         for(Player p:Bukkit.getOnlinePlayers()) if(allowed(p)) {
             if(checked.add(p.getUniqueId())) {
                 vault.enter(p);

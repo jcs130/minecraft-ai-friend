@@ -26,6 +26,20 @@ def hit(v,target):
     time.sleep(.72)
 
 
+def board(lab,expected):
+    deadline=time.monotonic()+9
+    while time.monotonic()<deadline:
+        time.sleep(.55)
+        line=yard.send(lab,"data get entity @e[tag=qd_tower_board,limit=1] text",
+                       "has the following|No entity|No targets",8)
+        if expected in line:
+            assert "QdCity" not in line and "QdOther" not in line
+            yard.require_count(lab,"@e[tag=qd_tower_board]",1)
+            print("PASS tower notice",expected,flush=True)
+            return
+    raise AssertionError(("tower notice",expected))
+
+
 def team(lab):
     p,v=t.enter(lab)
     q,w=t.enter(lab,"QdOther",2)
@@ -34,8 +48,11 @@ def team(lab):
     artificial(lab,p.name)
     artificial(lab,q.name)
     s=SITES[0]
+    travel(lab,q.name,(-49,91,-48))
+    board(lab,"可登塔")
     press(v,open_station(lab,p,v,s),"独自出发")
     expect(lab,runs=1,mobs=3)
+    board(lab,"登塔中")
     travel(lab,q.name,s["rooms"][0]["center"])
     tag,body=point(lab)
     before=health(lab,tag)
@@ -56,9 +73,11 @@ def team(lab):
     press(v,party,"发起组队")
     leader=v.page("确认出发")
     expect(lab,runs=1,members=1,mobs=0)
+    board(lab,"组队中  1 / 4")
     recruit=open_station(lab,q,w,s)
     press(w,recruit,"加入队伍")
     expect(lab,runs=1,members=2,mobs=0)
+    board(lab,"组队中  2 / 4")
     press(v,leader,"确认出发")
     expect(lab,runs=1,members=2,mobs=3)
     tag,body=point(lab)

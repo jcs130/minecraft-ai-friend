@@ -28,6 +28,8 @@ final class Atlas {
     private final BlockData[] palette;
     private final NamespacedKey installed;
     private final Path permit;
+    private final Path stepsPermit,stepsLog;
+    boolean eastReady;
     private final Path log;
     private final String identity;
     record Zone(String id,int[] q,short[] data) {
@@ -52,6 +54,8 @@ final class Atlas {
         this.world=guild.world;
         installed=new NamespacedKey(guild,"atlas");
         permit=folder.resolve("install.once");
+        stepsPermit=folder.resolve("east-steps.once");
+        stepsLog=folder.resolve("east-steps.installed");
         log=folder.resolve("districts.installed");
         Path archive=folder.resolve(FILE);
         if(Files.size(archive)>4_000_000) throw new IOException("site atlas too large");
@@ -126,12 +130,41 @@ final class Atlas {
     String at(Location l) {
         return l.getWorld()==world?at(l.getBlockX(),l.getBlockY(),l.getBlockZ()):null;
     }
+    private void steps() throws IOException {
+        if(!world.isChunkGenerated(-2,-1) || !world.isChunkGenerated(-4,-4)) throw new IOException("missing west street chunk");
+        Chunk c=world.getChunkAt(-2,-1);
+        Chunk landing=world.getChunkAt(-4,-4);
+        if(!digest.equals(EastSteps.MAP) || !digest.equals(c.getPersistentDataContainer().get(installed,PersistentDataType.STRING))
+            || !digest.equals(landing.getPersistentDataContainer().get(installed,PersistentDataType.STRING)))
+            throw new IOException("wrong east steps map or chunk");
+        int changed=EastSteps.fit(c,landing);
+        world.save();
+        if(!Files.exists(stepsLog)) Files.writeString(stepsLog,identity+"\n",StandardOpenOption.CREATE_NEW);
+        eastReady=true;
+        guild.getLogger().info("WEST steps=4 lanes=4 changed="+changed);
+    }
     void start() throws Exception {
         if(Files.exists(log)) {
             if(!Files.readString(log).strip().equals(identity)) throw new IOException("different map or world, review manually");
+            eastReady=Files.isRegularFile(stepsLog) && Files.readString(stepsLog).strip().equals(identity);
+            if(Files.exists(stepsLog) && (!eastReady || !digest.equals(EastSteps.MAP))) throw new IOException("unexpected east steps receipt");
+            if(Files.exists(stepsPermit)) {
+                if(eastReady || !Files.readString(stepsPermit).strip().equals(identity) || !digest.equals(EastSteps.MAP))
+                    throw new IOException("missing or redundant east steps approval");
+                Bukkit.getScheduler().runTask(guild,()->{
+                    try {
+                        steps();
+                        Files.delete(stepsPermit);
+                        guild.ready();
+                    } catch(Exception ex) { guild.failure(ex); }
+                });
+                return;
+            }
             guild.ready();
             return;
         }
+        if(Files.exists(stepsPermit) || (Files.exists(stepsLog) &&
+            (!digest.equals(EastSteps.MAP) || !Files.readString(stepsLog).strip().equals(identity)))) throw new IOException("unexpected east steps files");
         String approval=Files.isRegularFile(permit)?Files.readString(permit).strip():"";
         if(!identity.equals(approval) && !(guild.lab && approval.equals("lab "+digest)))
             throw new IOException("missing installation approval for this map and world");
@@ -215,7 +248,8 @@ final class Atlas {
                 if(current==null) {
                     if(waiting.isEmpty()) {
                         if(done!=chunks.size()) throw new IOException("missing chunk");
-                        world.save();
+                        if(digest.equals(EastSteps.MAP)) steps();
+                        else world.save();
                         Files.writeString(log,identity+"\n",StandardOpenOption.CREATE_NEW);
                         Files.delete(permit);
                         cancel();
