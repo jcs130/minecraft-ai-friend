@@ -1431,7 +1431,7 @@ export class MinecraftWorld implements World {
     }
   }
   private resetObserveCounters(): void {
-    this.stationarySurvey.reset();
+    this.stationarySurvey?.reset();
     this.consecutiveObserveCount = 0;
     this.consecutiveSameModeObserve = 0;
     this.consecutiveObserveThrottles = 0;
@@ -1967,7 +1967,7 @@ export class MinecraftWorld implements World {
   }>();
   private readonly combatSummaryCadence = new CombatSummaryCadence();
   private readonly travelSummaryCadence = new TravelSummaryCadence();
-  private readonly stationarySurvey = new StationarySurvey();
+  private stationarySurvey?: StationarySurvey;
   private readonly waterPollWindow = new WaterPollWindow();
   private readonly recentObserveHistory: ObserveHistoryEntry[] = [];
   /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
@@ -5729,8 +5729,8 @@ export class MinecraftWorld implements World {
             && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
           const surveyRisk = surveyCandidate && hazardTouch(bot);
           const quiet = surveyRisk && !surveyRisk.touching && !surveyRisk.onFire && !surveyRisk.submerged;
-          if (!quiet) this.stationarySurvey.reset();
-          const survey = quiet ? this.stationarySurvey.sample(data, currentBotAnchor, bot.health, nowMs) : undefined;
+          if (!quiet) this.stationarySurvey?.reset();
+          const survey = quiet ? (this.stationarySurvey ??= new StationarySurvey()).sample(data, currentBotAnchor, bot.health, nowMs) : undefined;
           const rayCandidate = parsed.mode === 'rays' && !hasCursor && detail === 'summary'
             && !wet && !runningTask && !this.combat?.active && !this.reflexes?.environmentOwnerKind
             && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
