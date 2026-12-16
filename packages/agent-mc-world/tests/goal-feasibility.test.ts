@@ -87,3 +87,18 @@ it('recognizes an asserted group arrival, not an invite, personal arrival or a p
     expect(claimsGroupArrival(phrase),phrase).toBe(false);
   }
 });
+
+it('does not infer an invitation or readiness from a past requirement awaiting recheck',()=>{
+  const f=new GoalFeasibility();
+  for(const confirmed of [0,1,2,3]){
+    const lastSeen={...need,confirmed,participationReady:true,recheckOnly:true};
+    const answer=f.evaluate('one',lastSeen,online,0)!;
+    expect(answer.phase).toBe('defer');
+    expect(answer.partner).toBeUndefined();
+    expect(answer.cue).toMatch(/条件待核.*不依赖组队.*核实结果/u);
+    expect(answer.cue).not.toMatch(/Alpha|Beta|达标|已确认/u);
+    expect(f.evaluate('one',{...lastSeen,busy:true},online,0)?.phase).toBe('engaged');
+    expect(f.evaluate('one',lastSeen,online,lastSeen.expiresAt)).toBeUndefined();
+  }
+  expect(f.evaluate('one',need,online,1)?.phase).toBe('invite');
+});

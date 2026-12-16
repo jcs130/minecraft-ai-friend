@@ -810,3 +810,20 @@ it('reserves a bounded idle hint for a held team goal and expires it with the ev
     actionStateText(idle,{...sample,meal:{food:1,candidates:1,paused:0}},2000)
   ]) expect(out).not.toContain('协作条件');
 });
+
+
+it('keeps a verified wait visible when an occupied slot and a closed notebook compete for the last line',()=>{
+  const idle={observedAt:1000,waiting:[],running:null,hold:null};
+  const gates=[{tool:'memory:write',busy:true as const},{tool:'command:accept',until:9000,occupied:true as const}];
+  for(const phase of ['waiting','defer'] as const) {
+    const s={at:1000,gates,collaboration:{slot:2,expiresAt:8000,phase}};
+    const text=actionStateText(idle,s,2000)!;
+    expect(text).toContain('mc_memory:write(busy)');
+    expect(text).toContain('mc_command:accept(已占用)');
+    expect(text).toContain(phase==='waiting'?'#2 邀约待答':'#2 协作条件待核');
+    expect(text).toContain('未约定');
+    expect(text).not.toContain('先推进当前目标');
+    expect(text.split('\n').length).toBeLessThanOrEqual(3);
+    expect(actionStateText(idle,s,8000)).toContain('换轮不恢复');
+  }
+});
