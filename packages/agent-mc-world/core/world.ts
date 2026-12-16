@@ -9,7 +9,7 @@ import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction 
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
-import { ActionWindow, type ActionGate } from './action-feedback.ts';
+import { ActionWindow, type ActionGate, visibleEngagement } from './action-feedback.ts';
 import { ExperienceEvidenceError, extractExecutionDiagnostic, operationInventory, operationActionHash } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
@@ -2782,7 +2782,10 @@ export class MinecraftWorld implements World {
         || threats.some(entity => entity.distance <= 8),
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
+    const engaging = queue?.hold && this.combat?.fighting
+      ? visibleEngagement(this.combat.reactionState?.().targetId, threats) : undefined;
     const readiness = { ...this.actionReadiness(observedAt, queue?.running),
+      ...(engaging ? {engaging} : {}),
       ...(performanceActivity?.mode==='idle' && attention.collaboration ? {collaboration:attention.collaboration} : {}),
       ...(performanceActivity?.mode==='idle' && attention.pausedGoalsOnly ? {pausedGoalsOnly:true as const} : {}),
       ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };

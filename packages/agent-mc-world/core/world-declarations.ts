@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      '{"steps":[{"skill":"menu_close"}]} Task ID = acceptance. Await terminal minecraft.task. queue 顶层，勿放 steps[i]，勿轮询。goto:at[x,z]或[x,y,z]脚位；goto_player:name；follow:name(在线玩家)；look/swim:at[x,y,z]；find:target。eat/equip:item；take:item+count 或 at+all:true；stow:item+count，勿填 slot；build:material+anchors:[[x,y,z]] 或 on:[{at,face}] 或 blueprint+at。use:方块 at 或实体 target，实体不写 at。attack:target。实体 target 用类型/玩家名字符串，entityId 用整数 never UUID。anvil combine/repair:item+with。server_travel:command+at[x,y,z]. observe:sites/voxels/rays，勿填 radius。smelt:input+fuel; harvest:block. No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
+      'Task ID=acceptance. Await terminal minecraft.task. queue 顶层，勿轮询。goto:at[x,z]或[x,y,z]脚位；goto_player/follow:name(在线)；look/swim:at[x,y,z]；find:target；eat/equip:item；grindstone:item；harvest:block+at；smelt:input+fuel；take:item+count 或 at+all:true；stow:item+count，勿填 slot；build:material+anchors:[[x,y,z]] 或 on:[{at,face}] 或 blueprint+at。use:方块 at/实体 target，实体不写 at。attack:target。实体填类型/玩家名，entityId 整数 never UUID。anvil combine/repair:item+with。示例 {"steps":[{"skill":"menu_close"}]}。server_travel:command+at[x,y,z]. observe:sites/voxels/rays，勿填 radius。No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -460,7 +460,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
             step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '1 起序号、id 或唯一完整步骤文字。' },
             judgment: { type: 'string', description: '现场复看后的明确判断及依据。' },
-            evidenceId: { type: 'string', description: '可选。引用本世界当前步骤的历史观察编号（mc_goal 空参查），绑定原始位置和时间。' },
+            evidenceId: { type: 'string', description: '可选。仅本世界当前步骤的地标观察编号，16位小写十六进制，mc_goal 空参查。绑定原位置和时间。' },
           },
           required: ['slot', 'step', 'judgment'],
         },

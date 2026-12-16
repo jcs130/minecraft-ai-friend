@@ -133,3 +133,10 @@ it('checks command slots after the same single JSON decode as the action parser'
   expect(failed('mc_do',{explore:{direction:'east'}}).bucket).toBe('common');
   expect(args.steps).toBe(JSON.stringify(body));
 });
+
+it('treats missing server suggestions as transport, retaining the command dependency', () => {
+  const args = {action:'suggest',command:'/duel test'};
+  expect(failed('mc_command',args,{code:'completion_unconfirmed',outcomeKind:'fail_exec'}))
+    .toMatchObject({bucket:'runtime',dependency:'pack'});
+  expect(failed('mc_command',args).bucket).toBe('mixed');
+});

@@ -29,7 +29,17 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
     : op === 'reopen' ? {reopen:{slot:1,step:1,reason:'Conflicting evidence'}}
     : op === 'pause' ? {pause:{slot:1,reason:'Waiting for supplies'}}
     : {};
+  // Nested source/field errors need a step-local correction. The path must
+  // come from the schema walker, not an untrusted extra property name.
+  const first = errors?.find(e => !['anyOf','oneOf','if'].includes(e.keyword));
+  const probe = board && (op === 'revise' || op === 'add')
+    ? /^\/(revise|add)\/plan\/(\d{1,2})\/verify(?:\/|$)/u.exec(first?.instancePath ?? '')
+    : null;
   const correction = !board ? problem
+    : probe && probe[1] === op
+      ? `${op}.plan 第 ${Number(probe[2]) + 1} 步 verify.source 仅 block/inventory/equipment/blueprint/position/entity/item/status。`
+        + 'status 只查自身 field:health/food/oxygen/burning 与 equals。外部任务或命令回执用同一步 judgment 写验收标准，二选一。'
+        + (op === 'revise' ? '保留原槽位和版本。' : '')
     : op === 'revise' ? '修订原目标时把 slot、expectedRevision、text、plan 和可选的 reason 放在 revise 内。用原槽位和实读版本，勿照抄示例编号或改用 add。'
     : op && ['block','reopen','pause','milestone'].includes(op)
       ? `把原目标的 slot 放在 ${op} 对象内，按报错字段改原请求。示例编号仅示意，不要另建目标。`
