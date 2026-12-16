@@ -1,4 +1,4 @@
-name: Publish Qideng Paper 26.3 qd18b
+name: Publish Qideng Paper 26.3 qd19
 on:
   push:
     branches: [feat/qideng-pure-paper-26.3]
@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   publish:
     # Pin tested assets, tag this exact publish commit only. Never tag subsequent development pushes.
-    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'c2c13300244dfefa8010c45f7cb47d3e09553ad5'
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == '2c77cbffbb10a47b63409f29f0fbdd0225e789b4'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c2c13300244dfefa8010c45f7cb47d3e09553ad5
+          ref: 2c77cbffbb10a47b63409f29f0fbdd0225e789b4
           persist-credentials: false
           sparse-checkout: |
             paper/qideng/cloud/release
@@ -25,28 +25,29 @@ jobs:
             paper/qideng/guild
             paper/qideng/cloud/src/main/java/org/qiandengji/hudpilot
             paper/qideng/reports/qd18
+            paper/qideng/reports/qd19
       - name: Check the five fixed archives before publishing
         working-directory: paper/qideng/cloud/release
         run: |
           set -eu
           sha256sum --check --strict SHA256SUMS
-          unzip -tq qideng-paper-26.3-qd18b.zip
+          unzip -tq qideng-paper-26.3-qd19.zip
           unzip -tq qideng-sky-26.3.zip
           unzip -tq qideng-folk-26.3.zip
           unzip -tq qideng-lookbook-26.3.zip
           gzip -t cortico-world-qideng-0.1.5.tgz
-          python3 -B -S ../../guild/preview.py qideng-guild-26.3-qd18b.html
-          echo 'd722519229e682b344b1df5d6bf5770cb71c1cc897cdb2035954a1f51e860192  qideng-guild-26.3-qd18b.html' | sha256sum --check --strict -
+          python3 -B -S ../../guild/preview.py qideng-guild-26.3-qd19.html
+          echo 'f63dd71816c9f468132c05cfb419394dfdb8adcc9c5d60b960ad5e5d418a264b  qideng-guild-26.3-qd19.html' | sha256sum --check --strict -
       - name: Publish only the Qideng prerelease
         working-directory: paper/qideng/cloud/release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create qideng-paper-26.3-qd18b \
+          gh release create qideng-paper-26.3-qd19 \
             --repo jcs130/minecraft-ai-friend \
             --target "$GITHUB_SHA" \
             --prerelease --latest=false \
-            --title "千灯纪 · 栖灯云城 Paper 26.3 qd18b 开发预发布" \
-            --notes "千灯纪 · 栖灯云城 qd18b。过云津里街门，点「指向公会」，问阿莉娅「那封信呢」。七章公会长篇，四十位街坊的来信、买卖和手艺，十五层塔与十五处远征。新手记里打开「灯河年历」，看相同的选择如何因赶集与远征派到不同地点。发布包修正了少数塔内和副本守卫可能带入额外生物的问题。已安装 qd18a 的栖灯在空服停机并完成整套备份后只换公会 jar。保留两份地图记录，不重新施工。首次建城另需服主私有地图，公开包不含地图或账号。详见[安装说明](https://github.com/jcs130/minecraft-ai-friend/tree/c2c13300244dfefa8010c45f7cb47d3e09553ad5/paper/qideng/cloud/release)与[复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/c2c13300244dfefa8010c45f7cb47d3e09553ad5/paper/qideng/reports/QD18.md)。" \
-            qideng-paper-26.3-qd18b.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd18b.html
+            --title "千灯纪 · 栖灯云城 Paper 26.3 qd19 开发预发布" \
+            --notes "千灯纪 · 栖灯云城 qd19。过门楼进公会，找阿莉娅读《七盏归灯》。问店家「上次的信后来呢」，沿着自己的选择和上一期城议续读。四十家店有八十条续篇，集齐三印能和另外三十九家合办。手记里可以翻信、试选路、查试炼塔与十五处远征。已安装街阶的 qd18a 或 qd18b 实例在空服停机并完成整套备份后只换公会插件到 0.8.1，保留两份地图记录，不重新施工。首次建城另需服主私有地图。详见[安装说明](https://github.com/jcs130/minecraft-ai-friend/tree/2c77cbffbb10a47b63409f29f0fbdd0225e789b4/paper/qideng/cloud/release)与[复验记录](https://github.com/jcs130/minecraft-ai-friend/blob/2c77cbffbb10a47b63409f29f0fbdd0225e789b4/paper/qideng/reports/QD19.md)。" \
+            qideng-paper-26.3-qd19.zip qideng-sky-26.3.zip qideng-folk-26.3.zip qideng-lookbook-26.3.zip cortico-world-qideng-0.1.5.tgz SHA256SUMS qideng-guild-26.3-qd19.html
