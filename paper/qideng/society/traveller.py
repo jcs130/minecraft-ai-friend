@@ -214,6 +214,15 @@ def resources():
         sprite(0x18+i,'job'+str(i),49,4)
         sprite(0x40+i,'jobtitle'+str(i),12,-49)
         sprite(0x70+i,'button'+str(i),18,12,button(i).rows)
+    # Precisely equal tiles. The client slices these atlases without a screen-space overlay.
+    for key,first,rows in (('harbour',0,1),('atelier',3,2)):
+        dest='companion/'+key+'.png'
+        raw=(ART/(key+'.png')).read_bytes()
+        assert int.from_bytes(raw[16:20],'big')*rows==int.from_bytes(raw[20:24],'big')*3
+        files['assets/qideng/textures/'+dest]=raw
+        for offset,height,ascent in ((0xc0,83,-1),(0xd0,49,4),(0xe0,16,11)):
+            chars=[''.join(chr(0xe000+offset+first+i*3+j) for j in range(3)) for i in range(rows)]
+            fonts.append(dict(type='bitmap',file='qideng:'+dest,ascent=ascent,height=height,chars=chars))
     wide(0x20,'shop',passport(5,True),7)
     for i,key in enumerate(['buddy'+str(j) for j in range(6)]+['jade','dusk','maple']):
         for j,side in enumerate(('front','back')):
