@@ -21,6 +21,8 @@ public interface Correspondents {
     interface PersonalWardrobe {
         java.util.List<Garment> collection(Player owner);
         boolean active(Player owner);
+        /** A temporary owner-only projection. No changes to persisted outfits or entity identity. */
+        default boolean preview(Player owner,org.bukkit.entity.Villager body,long generation,String digest){return false;}
     }
     default Outfit outfit(Player owner,org.bukkit.entity.Villager body){return null;}
     default void redress(Player owner,org.bukkit.entity.Villager body,long generation){}

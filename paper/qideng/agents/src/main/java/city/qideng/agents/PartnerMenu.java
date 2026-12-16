@@ -138,7 +138,14 @@ final class PartnerMenu implements Listener,CommandExecutor,TabCompleter {
         if(e.getHand()!=EquipmentSlot.HAND||s.owner!=e.getPlayer()||
                 partners.generation(s.owner,s.body)<1||!Scene.visible(s.owner,s.body,4))return;
         if(s.owner.getOpenInventory().getTopInventory().getHolder() instanceof Page)return;
-        try{show(s);}catch(Exception failure){problem(s.owner,failure);}
+        try{
+            if(s.owner.isSneaking()&&partners.luggage.canTrade(s))partners.luggage.open(s);
+            else {
+                var fitting=partners.styles.fitting(s);
+                if(fitting!=null)cards.show(s,fitting);
+                else show(s);
+            }
+        }catch(Exception failure){problem(s.owner,failure);}
     }
     @EventHandler(priority=EventPriority.MONITOR,ignoreCancelled=true)
     public void chat(ChatEvent e) {

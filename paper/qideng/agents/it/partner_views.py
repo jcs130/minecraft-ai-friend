@@ -1,6 +1,7 @@
 """Local only, pinned 26.3 client, optional YSM and a real virtual controller."""
 from companion_garden import *
 import argparse
+import re
 import pad
 import shutil
 
@@ -57,7 +58,10 @@ def view(lab,tmp,scene,log):
     scene("pet-open")
     scene("pet-tailor")
     scene("pet-skin")
-    scene("pet-dress",2)
+    shot("closet","挑选外观")
+    scene("pet-dress",1)
+    shot("tryon","试穿行装")
+    scene("pet-apply",2)
     shot("mylook","挑选外观")
     scene("exit")
     near()
@@ -71,7 +75,32 @@ def view(lab,tmp,scene,log):
             scene("pet-tailor")
             scene("pet-skin")
             scene("pet-extra")
-            scene("pet-"+label,2)
+            scene("pet-"+label,1)
+            if label!="standard":
+                shot("detail"+label,"立体试衣间")
+                scene("pet-trial",.8)
+                scene("pet-watch",.7)
+                shot("peertry"+label)
+                before="peeroutfit" if label=="cormy" else "peercormy"
+                def entity(tag):
+                    return re.search("shot-"+tag+r" folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_(\w+) id=(\d+)",log()).groups()
+                previous=entity(before)
+                trial=entity("peertry"+label)
+                assert trial==(model,previous[1]),(trial,previous)
+                if label=="cormy":
+                    time.sleep(11)
+                    shot("peerrestored")
+                    assert entity("peerrestored")==previous
+                    scene("pet-open")
+                    scene("pet-tailor")
+                    scene("pet-skin")
+                    scene("pet-extra")
+                    scene("pet-"+label)
+                    scene("pet-trial",.8)
+                    scene("pet-watch",.6)
+                scene("pet-tap")
+                shot("confirm"+label,"立体试衣间")
+                scene("pet-apply",2)
             shot("panel"+label,"特别行装")
             scene("exit")
             near()
@@ -86,6 +115,14 @@ def view(lab,tmp,scene,log):
     shot("diary","同行手记")
     scene("exit")
     scene("pet-open")
+    scene("pet-profile")
+    shot("about","伙伴人设")
+    scene("pet-temper")
+    shot("manner","选择性格")
+    scene("exit")
+    scene("pet-open")
+    scene("pet-work")
+    shot("work","工作模式")
     scene("pet-cook")
     shot("cook","伙伴工坊")
     scene("exit")
@@ -93,6 +130,17 @@ def view(lab,tmp,scene,log):
     scene("pet-stock")
     shot("satchel")
     scene("close")
+    scene("pet-me")
+    shot("mycloset","我的衣橱")
+    scene("pet-maple")
+    shot("maple","我的衣橱")
+    scene("pet-wear")
+    shot("dressed","我的衣橱")
+    scene("exit")
+    shot("peerwear")
+    assert "shot-peerwear self active=true texture=cloth disabled=false model=qideng_maple" in log()
+    assert "shot-peerwear folk=麦芽·旅店学徒 active=true texture=cloth disabled=false model=qideng_buddy2" in log()
+    print("PASS native personal wardrobe distinct from partner and temporary fittings",flush=True)
     scene("normal",2)
     shot("peerplain")
     assert "shot-peerplain folk=麦芽·" not in log()

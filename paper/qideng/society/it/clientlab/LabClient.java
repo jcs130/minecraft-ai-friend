@@ -141,9 +141,17 @@ public final class LabClient implements ClientModInitializer {
                     info("metrics "+row);
                 }
                 case "toggle-hud" -> net.minecraft.client.KeyMapping.click(c.options.keyToggleGui.getDefaultKey());
+                case "pet-me" -> c.getConnection().sendCommand("ysm");
+                case "pet-maple" -> focus(screen,"枫信");
+                case "pet-wear" -> focus(screen,"穿上枫信");
+                case "pet-trial" -> focus(screen,"试穿 12 秒");
                 case "pet-open" -> c.getConnection().sendCommand("partner");
                 case "pet-tailor" -> focus(screen,"行装与名字");
                 case "pet-skin" -> focus(screen,"挑选外观");
+                case "pet-work" -> focus(screen,"工作模式");
+                case "pet-apply" -> focus(screen,"穿上这套");
+                case "pet-profile" -> focus(screen,"伙伴人设");
+                case "pet-temper" -> focus(screen,"选择性格");
                 case "pet-dress" -> focus(screen,"青枝药囊");
                 case "pet-extra" -> focus(screen,"特别行装");
                 case "pet-cormy" -> focus(screen,"可米·橘灯");

@@ -50,6 +50,7 @@ final class Partners implements Listener,AutoCloseable {
         CompanionStyles.Style style;
         CharacterSheet character=CharacterSheet.DEFAULT;
         String sample;
+        CompanionStyles.Fitting fitting;
         long sampleTime;
         SatchelLedger.Account stock;
         HomeBin.Key bin;

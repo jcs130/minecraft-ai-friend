@@ -9,6 +9,7 @@ import static city.qideng.agents.Partners.Seat;
 /** Immutable voice and outfit keys. No URLs, filesystem paths, player profiles or model uploads. */
 final class CompanionStyles {
     record Style(int outfit,String voice,String model) {}
+    record Fitting(String digest,long generation,long expires) {}
     record Choice(String digest,String key,String title,String sex,String credit) {}
     private static final class Wardrobe {
         static city.qideng.commons.Correspondents.PersonalWardrobe catalog(){
@@ -20,6 +21,10 @@ final class CompanionStyles {
         }
         static boolean active(Seat s){
             var c=catalog();return c!=null&&c.active(s.owner);
+        }
+        static boolean tryOn(Seat s,long generation,String digest){
+            var c=catalog();
+            return c!=null&&c.preview(s.owner,s.body,generation,digest);
         }
         static List<Choice> list(Seat s){
             var c=catalog();if(c==null)return List.of();
@@ -34,6 +39,25 @@ final class CompanionStyles {
     }
     List<Choice> choices(Seat s){return available()?Wardrobe.list(s):List.of();}
     boolean active(Seat s){return available()&&Wardrobe.active(s);}
+    Choice find(Seat s,String digest){
+        for(var choice:choices(s))if(choice.digest.equals(digest))return choice;
+        return null;
+    }
+    void tryOn(Seat s,String digest){
+        long gen=team.generation(s.owner,s.body);
+        if(gen<1||find(s,digest)==null||!active(s)||!Scene.visible(s.owner,s.body,6)||!Wardrobe.tryOn(s,gen,digest)){
+            s.owner.sendMessage("请在衣橱开启居民显示，走到离伙伴六格以内再试。");
+            return;
+        }
+        s.fitting=new Fitting(digest,gen,System.nanoTime()+12_000_000_000L);
+        s.owner.sendActionBar(net.kyori.adventure.text.Component.text("试穿 12 秒  ·  右键伙伴确认穿戴  ·  到时自动还原"));
+    }
+    String fitting(Seat s){
+        var fit=s.fitting;s.fitting=null;
+        if(fit==null||System.nanoTime()>=fit.expires||team.generation(s.owner,s.body)!=fit.generation
+                ||!active(s)||find(s,fit.digest)==null)return null;
+        return "model-"+fit.digest;
+    }
     Choice selected(Seat s){
         if(s.style.model.isEmpty())return null;
         for(var g:choices(s))if(g.digest.equals(s.style.model))return g;
@@ -49,6 +73,7 @@ final class CompanionStyles {
     }
     record Timbre(String key,String sex,String age,String trade) {
         String title(){return sex+" · "+age+" · "+trade;}
+        String label(Persona role){return sex+" · "+age+" · "+(role.voice.equals(key)?"本职声线":trade+"音色");}
     }
     private final Map<String,Timbre> voices=new LinkedHashMap<>();
     static final String[] LOOKS={"金灯斗篷","麦穗围裙","青枝药囊","紫藤书衣","铜扣工装","松风行装"};
@@ -113,7 +138,7 @@ final class CompanionStyles {
             s.sample=null;
             team.refit(s);
         }
-        s.owner.sendMessage("已记住这套行装和音色。"+title(s)+" · "+get(s,voice).title());
+        s.owner.sendMessage("已记住这套行装和音色。"+title(s)+" · "+get(s,voice).label(s.profile.persona()));
     }
     boolean accepts(Seat s,String role){
         return s.style!=null&&get(s,role)!=null&&(s.style.voice.equals(role)
@@ -128,6 +153,6 @@ final class CompanionStyles {
         if(!team.voice.offer(s.owner,s.body,gen,key,s.profile.persona().hello)){
             s.sample=null;
             s.owner.sendMessage("暂时不能试听。先连上语音，结束私聊，开启仅收听并等上一句播完。");
-        }else s.owner.sendMessage("正在试听 "+get(s,key).title()+"。只给你听，还没有换声。");
+        }else s.owner.sendMessage("正在试听 "+get(s,key).label(s.profile.persona())+"。只给你听，还没有换声。");
     }
 }

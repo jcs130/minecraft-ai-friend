@@ -22,12 +22,17 @@ final class Luggage implements Listener {
         final Seat seat;
         final Inventory inv;
         final long gen;
+        final boolean rich;
         long version;
         boolean opening,pending;
         Use mode=Use.MOVE;
         Window(Seat s,long gen) {
             this.seat=s;this.gen=gen;
-            inv=Bukkit.createInventory(this,54,Component.text(s.name()+"的行囊  ·  36 格与装备"));
+            rich=city.qideng.ui.Traveller.loaded(s.owner);
+            String caption=s.name()+"的行囊";
+            if(city.qideng.ui.Desk.width(caption)<86)caption+="  ·  36 格与装备";
+            inv=Bukkit.createInventory(this,54,city.qideng.ui.Traveller.bag(s.owner,caption,s.profile.role(),
+                s.task.mode.ordinal(),s.notes.stamps(s.profile)));
         }
         @Override public Inventory getInventory(){return inv;}
         void key(int slot,Material icon,String title,String hint){
@@ -42,11 +47,26 @@ final class Luggage implements Listener {
             var bag=seat.stock.bag;
             version=seat.stock.rev;
             for(int i=0;i<SLOTS;i++)inv.setItem(i,empty(bag.slots[i])?null:bag.slots[i].clone());
-            for(int i=0;i<GEAR.length;i++)if(empty(bag.slots[SIZE+i]))
-                key(SIZE+i,Material.GRAY_STAINED_GLASS_PANE,TITLES[i]+" · 空","点下方的「穿戴」，再选行囊里的物品");
-            key(42,Material.PAPER,"已用 "+bag.used()+" / 36","前四行是行囊，第五行左边是六个装备位|点已穿戴的装备放回伙伴行囊");
-            key(43,Material.OAK_SIGN,"只与你的伙伴交换","下方点自己的物品，交给伙伴|取放模式点伙伴物品，交还给你|左键一组，右键一个。无需拖动");
-            key(44,Material.BOOK,"合成过 "+seat.stock.made+" 次","已卸货 "+seat.stock.shipped+" 次  ·  已领料 "+seat.stock.taken+" 次");
+            for(int i=0;i<GEAR.length;i++)if(empty(bag.slots[SIZE+i])){
+                Material icon=switch(i){
+                    case 0->Material.LEATHER_HELMET;
+                    case 1->Material.LEATHER_CHESTPLATE;
+                    case 2->Material.LEATHER_LEGGINGS;
+                    case 3->Material.LEATHER_BOOTS;
+                    case 4->Material.BRUSH;
+                    default->Material.SHIELD;
+                };
+                String guide=i==5?"点副手，再选行囊里的一件物品":"点穿戴，再选行囊里的物品";
+                key(SIZE+i,icon,TITLES[i]+" · 空",guide+"|这是位置提示，不是物品");
+                int slot=i;
+                inv.getItem(SIZE+i).editMeta(meta->{
+                    meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES,ItemFlag.HIDE_DYE);
+                    if(rich)meta.setItemModel(new NamespacedKey("qideng","gear"+slot));
+                });
+            }
+            key(42,Material.CLOCK,"工作模式 · "+seat.task.mode.label,"已用 "+bag.used()+" / 36 格|切换跟随、等候、照料、制作与搬运");
+            key(43,Material.OAK_SIGN,"与我说说话","行囊里点物品取回，自己背包里点物品交给我|左键一组，右键一个。点这里与我交谈");
+            key(44,Material.ARMOR_STAND,"行装与名字","更换职业、试穿衣服、选声音|已制作 "+seat.stock.made+" 次  ·  已入库 "+seat.stock.shipped+" 次");
             key(45,mode==Use.MOVE?Material.LIME_DYE:Material.CHEST,"取放"+(mode==Use.MOVE?"  ◇":""),"点行囊取回，点自己的物品交给伙伴");
             key(46,mode==Use.EQUIP?Material.LIME_DYE:Material.LEATHER_CHESTPLATE,"穿戴"+(mode==Use.EQUIP?"  ◇":""),"再点一件行囊物品|护具穿在对应部位，其余放主手");
             key(47,mode==Use.OFFHAND?Material.LIME_DYE:Material.LANTERN,"副手"+(mode==Use.OFFHAND?"  ◇":""),"再点一件物品，交给伙伴左手");
@@ -140,9 +160,8 @@ final class Luggage implements Listener {
         if(i>=SLOTS){
             if(i>=45&&i<=47){w.mode=Use.values()[i-45];return;}
             if(i==48){autoDress(s);return;}
-            if(i<49)return;
             p.closeInventory();
-            String tab=switch(i){case 49->"make";case 50->"bins";case 51->"diary";case 52->"travel";default->"";};
+            String tab=switch(i){case 42->"work";case 43->"chats";case 44->"role";case 49->"make";case 50->"bins";case 51->"diary";case 52->"travel";default->"";};
             if(!tab.isEmpty())team.cards.show(s,tab);
             return;
         }

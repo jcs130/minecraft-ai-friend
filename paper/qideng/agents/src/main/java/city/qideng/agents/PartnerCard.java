@@ -1,6 +1,8 @@
 package city.qideng.agents;
 
 import city.qideng.ui.Glaze;
+import city.qideng.ui.Desk;
+import city.qideng.ui.Traveller;
 import city.qideng.ui.Painted;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.registry.data.dialog.ActionButton;
@@ -26,7 +28,43 @@ final class PartnerCard {
     private final Partners team;
     PartnerCard(Partners team){this.team=team;}
     private static Component line(String s,TextColor ink){return Component.text(s,ink);}
+    private static int symbol(String action){
+        if(action.matches("tones.*|voice|demo-.*|listen-.*|timbre-.*"))return 16;
+        if(action.matches("role-.*|look.*|costume|dress-.*|try-.*|model-.*|fit-.*|openWardrobe"))return 7;
+        if(action.matches("make.*|recipe-.*|craft-.*|job-.*"))return 11;
+        if(action.matches("set.*|clear.*|yes|study|wear-.*"))return 15;
+        if(action.matches("tone-.*|temper|origin|wish|name"))return 8;
+        return switch(action){
+            case "bag"->0;
+            case "follow","on"->1;
+            case "wait"->2;
+            case "work"->3;
+            case "chats","hello","heart","mail"->4;
+            case "farm","reap"->5;
+            case "growth","guard","safe"->6;
+            case "role"->7;
+            case "character"->8;
+            case "diary","memory","story"->9;
+            case "near","more"->10;
+            case "guide"->12;
+            case "travel","return","back"->13;
+            case "close","off","stop","free","no"->14;
+            case "food","care"->17;
+            case "bins","request","markBin","revokeBin"->18;
+            default->19;
+        };
+    }
+    private static int accent(int symbol,TextColor color){
+        if(symbol==14)return 4;
+        if(symbol==13||MIST.equals(color))return 0;
+        if(symbol==0||symbol==11||symbol==18||AMBER.equals(color))return 2;
+        if(symbol==7||symbol==8||symbol==16)return 3;
+        if(symbol==4||symbol==9||symbol==6)return 5;
+        return 1;
+    }
     private final class Sheet {
+        final boolean rich;
+        Component special;
         final UUID user,key;
         String prompt="取个小名  ·  二至六个汉字", initial="";
         int limit=6;
@@ -36,6 +74,7 @@ final class PartnerCard {
         final List<ActionButton> keys=new ArrayList<>();
         final List<Component> lines=new ArrayList<>();
         Sheet(Seat s){
+            rich=Traveller.loaded(s.owner);
             key=s.window=UUID.randomUUID();user=s.owner.getUniqueId();
             actor=s.profile.actor();generation=team.generation(s.owner,s.body);revision=s.revision;
             stock=team.stocked(s)?s.stock.rev:-1;
@@ -64,13 +103,12 @@ final class PartnerCard {
                     catch(Exception ex){team.fault(p,ex);p.sendMessage("没能确认刚才的操作，请先核对伙伴手册。");}
                 });
             },ClickCallback.Options.builder().uses(1).lifetime(Duration.ofSeconds(75)).build());
-            keys.add(ActionButton.create(line(text,color),null,139,click));
+            int icon=symbol(choice);
+            var label=rich?Traveller.button(text,accent(icon,color),icon):line(text,color);
+            keys.add(ActionButton.create(label,null,rich?148:139,click));
         }
         void display(Player p,String title,int art,Material icon,boolean name){
-            var society=Bukkit.getPluginManager().getPlugin("QidengSociety");
-            boolean painted=society!=null && society.isEnabled() && p.getMetadata(Painted.LOADED).stream()
-                .anyMatch(v->v.getOwningPlugin()==society&&v.asBoolean());
-            var card=painted?Glaze.body(art,title,lines):null;
+            var card=rich?(special!=null?special:Glaze.body(art,title,lines)):null;
             var layout=DialogBase.builder(line(title,AMBER)).pause(false).canCloseWithEscape(true);
             if(card!=null)layout.body(List.of(DialogBody.plainMessage(card,320)));
             else {
@@ -146,7 +184,11 @@ final class PartnerCard {
                 team.customize(s,s.profile.role(),op.equals("original")?"":typed.strip());
             }
             default -> {
+                if(op.startsWith("fit-")){
+                    team.styles.tryOn(s,op.substring(4));return;
+                }
                 if(op.startsWith("dress-")){
+                    s.fitting=null;
                     team.styles.change(s,s.style.outfit(),s.style.voice(),op.substring(6));
                     show(s,"costume");return;
                 }
@@ -179,14 +221,54 @@ final class PartnerCard {
         var notes=s.notes;
         String banner=s.name()+"   ·   "+job.job+"    "+notes.bond(q);
         page.row(banner,JADE);
+        if(tab.startsWith("model-")){
+            String digest=tab.substring(6);
+            var garment=team.styles.find(s,digest);
+            if(garment==null)return;
+            boolean same=garment.equals(team.styles.selected(s));
+            boolean active=team.styles.active(s);
+            page.row(garment.title()+"   ·   "+garment.sex()+(same?"   ·   已穿戴":""),AMBER);
+            page.row(garment.credit(),MIST);
+            if(!active){
+                page.row("开启立体衣装和居民显示后，靠近伙伴即可试穿。",CREAM);
+                page.add("立体衣装设置","openWardrobe");
+            }else if(!same){
+                page.row("试穿 12 秒。右键伙伴确认，超时自动还原。",JADE);
+                page.row("穿上后会结束工作、照护、守护和家用箱授权。",MIST);
+                page.add("试穿 12 秒","fit-"+digest,AMBER);
+                page.add("穿上这套","dress-"+digest,JADE);
+            }else page.row("这是我现在的打扮。",JADE);
+            page.add("返回特别行装","costume",MIST);
+            page.add("返回伙伴","travel",MIST);
+            page.display(p,"立体试衣间",3,Material.ARMOR_STAND,false);return;
+        }
+        if(tab.startsWith("try-")){
+            int i=Integer.parseInt(tab.substring(4));
+            if(i<0||i>=Persona.values().length||!CompanionStyles.sex(job).equals(CompanionStyles.sex(Persona.values()[i])))return;
+            String[] palettes={"蜜金与靛青","番茄红与奶油黄","湖绿与新芽","藤紫与浅粉","岩灰与红铜","深松与溪蓝"};
+            String[] motifs={"斗篷里藏着一条引路金线","围裙上绣着半枝麦穗","香囊里留了放薄荷的位置",
+                "羽毛笔上系着藤色丝带","铜扣来自修旧桥的齿轮","披风背后绣着溪水的纹路"};
+            boolean same=s.style.outfit()==i&&s.style.model().isEmpty();
+            String title=CompanionStyles.LOOKS[i]+(same?"   ·   正在穿":"   ·   试穿中");
+            page.special=Traveller.tryOn(i,title,palettes[i],motifs[i],"正面与背面   ·   只看不保存","确认后结束工作和临时授权");
+            page.row(title,AMBER);page.row(palettes[i]+"   ·   "+motifs[i],CREAM);
+            page.row("预览不会换装。确认后将结束工作、照护和箱子授权。",MIST);
+            int start=i>=4?4:0,n=i>=4?2:4;
+            page.add("上一套","try-"+(start+Math.floorMod(i-start-1,n)),MIST);
+            page.add("下一套","try-"+(start+(i-start+1)%n),MIST);
+            if(same)page.add("正在穿","looks",JADE);
+            else page.add("穿上这套","look-"+i,JADE);
+            page.add("返回挑选","looks",MIST);
+            page.display(p,"试穿行装",1,Material.LEATHER_CHESTPLATE,false);return;
+        }
         if(tab.startsWith("tones")||tab.startsWith("listen-")){
             var list=team.styles.list(job);
             var current=team.styles.get(s,s.style.voice());
-            page.row("现在的声音    "+current.title(),AMBER);
+            page.row("现在的声音    "+current.label(job),AMBER);
             if(tab.startsWith("listen-")){
                 var entry=team.styles.get(s,tab.substring(7));
                 if(entry==null)return;
-                page.row("候选    "+entry.title(),JADE);
+                page.row("候选    "+entry.label(job),JADE);
                 page.row("试听需要连上语音并开启仅收听。换声会结束本次工作，照护、守护和箱子要重新确认。",MIST);
                 page.add("试听一句","demo-"+entry.key(),AMBER);
                 page.add("用这个声音","timbre-"+entry.key(),JADE);
@@ -326,19 +408,23 @@ final class PartnerCard {
             case "costume" -> {
                 var g=team.styles.selected(s);
                 page.row(g==null?"未选择特别行装":"已选   "+g.title(),AMBER);
-                page.row(team.styles.active(s)?"选中后靠近我，就能看到新外观。":"需连接 ModernYSM 并开启居民显示。",CREAM);
+                page.row(team.styles.active(s)?"先选一套，靠近我就能试穿。":"需连接 ModernYSM 并开启居民显示。",CREAM);
                 page.row("普通外观   "+CompanionStyles.LOOKS[s.style.outfit()]+"   ·   可随时恢复",MIST);
                 if(g!=null&&g.credit().length()<=30)page.row(g.credit(),MIST);
-                for(var opt:team.styles.choices(s))page.add(opt.title(),"dress-"+opt.digest(),opt.equals(g)?JADE:CREAM);
+                for(var opt:team.styles.choices(s))page.add(opt.title(),"model-"+opt.digest(),opt.equals(g)?JADE:CREAM);
                 page.add("恢复普通行装","dress-",AMBER);page.add("返回外观","looks",MIST);
                 page.display(p,"特别行装",1,Material.AMETHYST_SHARD,false);
             }
             case "looks" -> {
+                int outfit=s.style.outfit();
+                String current=CompanionStyles.LOOKS[outfit];
+                page.special=Traveller.tryOn(outfit,current+"   ·   普通行装",job.job+"   ·   "+s.character.temper().title,
+                    "当前显示   "+team.styles.title(s),"挑一套看正面与背面","试穿保留现有职业和音色");
                 page.row("当前行装   "+team.styles.title(s),AMBER);
                 page.row("挑一套行装。只改变外形，保留原来的职业和音色。",CREAM);
                 page.row("换装会结束本次工作，照护、守护和家用箱需要重新确认。",MIST);
                 for(var look:Persona.values())if(CompanionStyles.sex(look).equals(CompanionStyles.sex(job)))
-                    page.add(CompanionStyles.LOOKS[look.ordinal()],"look-"+look.ordinal(),look.ordinal()==s.style.outfit()?JADE:CREAM);
+                    page.add(CompanionStyles.LOOKS[look.ordinal()],"try-"+look.ordinal(),look.ordinal()==s.style.outfit()?JADE:CREAM);
                 if(!team.styles.choices(s).isEmpty()){
                     page.add("特别行装","costume",AMBER);
                     page.add("立体衣装设置","openWardrobe",JADE);
@@ -348,10 +434,10 @@ final class PartnerCard {
             }
             case "role" -> {
                 page.row(s.character.story(job),CREAM);
-                page.row(team.styles.title(s)+"    "+team.styles.get(s,s.style.voice()).title(),AMBER);
+                page.row(team.styles.title(s)+"    "+team.styles.get(s,s.style.voice()).label(job),AMBER);
                 page.row("切换职业保留小名、手记与本领。换形会结束工作、照护和箱子授权。",MIST);
                 page.add("挑选外观","looks",JADE);page.add("挑选声音","tones0",JADE);
-                for(var row:Persona.values())page.add(row.name+" · "+row.job,"role-"+row.ordinal(),row==job?JADE:CREAM);
+                for(var row:Persona.values())page.add((row==job?"✓ ":"")+row.job,"role-"+row.ordinal(),row==job?JADE:CREAM);
                 page.add("伙伴人设","character",JADE);page.add("换个小名","name",AMBER);
                 page.add("返回伙伴","travel",MIST);
                 page.display(p,"行装与名字",1,Material.LEATHER_BOOTS,false);
@@ -392,31 +478,71 @@ final class PartnerCard {
                 page.add("恢复默认名字","original");
                 page.display(p,"怎样称呼你",1,Material.NAME_TAG,true);
             }
+            case "work" -> {
+                String active=s.task.mode.label;
+                String tip=switch(s.task.mode){
+                    case FOLLOW -> "赶路时我会跟上你，走散了就叫我。";
+                    case WAIT -> "我会留在这里，等你叫我出发。";
+                    case FIELD -> "这次收了 "+s.task.count+" 株，收成都在我的行囊。";
+                    case STORE -> "我正去家用箱，凭这次的许可取放。";
+                    case WORK -> "我在准备材料，做好的物品由我保管。";
+                };
+                page.row("现在   "+active,AMBER);
+                page.row(tip,CREAM);
+                page.row("收菜、领料和制作会先打开确认页。",MIST);
+                page.add("跟我走","follow",JADE);
+                page.add("在这里等","wait");
+                page.add("照料菜畦","farm",JADE);
+                if(team.stocked(s)){
+                    page.add("伙伴工坊","make",AMBER);
+                    page.add("家用箱子","bins");
+                    page.add("行囊与装备","bag");
+                }
+                page.add("研习与照护","growth");
+                page.add("返回伙伴","travel",MIST);
+                page.display(p,"工作模式",2,Material.COMPASS,false);
+            }
             default -> {
-                String title="我的伙伴";
                 boolean active=q.enabled();
                 boolean here=page.generation>0;
                 var t=s.task;
-                page.row((!active?"休息中":!here?"正在找落脚处":t.mode.label)+"   ·   第 "+q.days()+" 天   ·   手记 "+notes.stamps(q)+" / 7",AMBER);
-                page.row(!active?"等你准备好了，再一起走。":t.mode==CompanionDuty.Mode.WAIT?"我在原地等你，随时可以叫我跟上。":
-                    t.mode==CompanionDuty.Mode.FIELD?"我在照看庄稼。已经收了 "+t.count+" 株，收成在我的行囊里。":
-                    team.duty.atHome(s)?"要一起收菜吗？我会记得留种。":s.character.greeting(job,q.days()>1),CREAM);
+                String state=!active?"休息中":!here?"正在找落脚处":t.mode.label;
+                String supplies=team.stocked(s)?"行囊 "+s.stock.bag.used()+" / 36":"行囊暂不可用";
+                String line=active&&here?switch(t.mode){
+                    case WAIT->"我在这里等你，想走就叫我。";
+                    case FIELD->"收好 "+t.count+" 株啦，都在我的行囊里。";
+                    case STORE->"正往家用箱去，稍等我一下。";
+                    case WORK->"材料备好，我就去工作台。";
+                    default->team.duty.atHome(s)?"要一起收菜吗？我会留种补苗。":s.character.greeting(job,q.days()>1);
+                }:"等你准备好了，再一起走。";
+                String stats="第 "+q.days()+" 天   ·   手记 "+notes.stamps(q)+" / 7";
+                String hint=here?"叫我“伙伴”   ·   潜行右键开行囊":"恢复随行后，我会回到你身边";
+                page.special=Traveller.profile(q.role(),s.name(),
+                    job.job+"   ·   "+s.character.temper().title()+"   ·   "+notes.bond(q),
+                    state+"    "+supplies+"    手记 "+notes.stamps(q)+"/7",
+                    Desk.clip(line,173),hint);
+                page.row(state+"   ·   "+stats,AMBER);
+                page.row(supplies+"   ·   "+s.character.temper().title(),JADE);
+                page.row(line,CREAM);
+                page.row(hint,MIST);
                 if(here){
-                    page.add("说说话","chats",JADE);
+                    page.add("工作模式","work",JADE);
                     if(team.stocked(s))page.add("行囊与装备","bag",AMBER);
-                    page.add(t.mode!=CompanionDuty.Mode.FOLLOW?"跟我走":"在这里等",t.mode!=CompanionDuty.Mode.FOLLOW?"follow":"wait");
-                    if(t.mode==CompanionDuty.Mode.FIELD)page.add("停止农活","stop",AMBER);
-                    else page.add("照料菜畦","farm");
+                    switch(t.mode){
+                        case FIELD->page.add("停止农活","stop",AMBER);
+                        case WORK,STORE->page.add("停下并跟上","stop",AMBER);
+                        case WAIT->page.add("跟我走","follow",JADE);
+                        default->page.add("在这里等","wait");
+                    }
+                    page.add("说说话","chats",JADE);
                     page.add("研习与照护","growth");
-                    if(team.stocked(s)){page.add("伙伴工坊","make");page.add("家用箱子","bins");}
-                }
-                page.add("同行手记","diary",AMBER);
+                }else if(active)page.add("叫到身边","follow",JADE);
+                page.add("同行手记","diary");
+                page.add("伙伴人设","character",JADE);
                 page.add("行装与名字","role");
-                if(active)page.add("叫到身边","follow");
                 page.add(active?"暂停随行":"恢复随行",active?"off":"on",active?MIST:JADE);
-                if(Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))page.add("行旅手册","more",MIST);
                 page.add("合上手册","close",MIST);
-                page.display(p,title,0,Material.LANTERN,false);
+                page.display(p,"我的伙伴",0,Material.LANTERN,false);
             }
         }
     }

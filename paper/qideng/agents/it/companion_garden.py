@@ -26,7 +26,8 @@ def field(lab,p,v):
     panel=ask(v,"伙伴","我的伙伴")
     assert "同行手记" in str(panel)
     assert "照料菜畦" in str(panel),str(panel["body"])[:460]
-    side=pick(v,panel,"照料菜畦","菜畦小帮手")
+    work=pick(v,panel,"工作模式","工作模式")
+    side=pick(v,work,"照料菜畦","菜畦小帮手")
     press(v,side,"开始照料")
     p.wait("照料这片菜畦")
 

@@ -64,7 +64,9 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                             libs.append(jar)
         classes = work / "out"
         sources = sorted((source / "java").rglob("*.java")) + [ROOT / "shared/city/qideng/session/Session.java"]
-        if module in ("commons", "society", "agents"):
+        if module in ("agents", "wardrobe"):
+            sources.append(ROOT / "shared/city/qideng/ui/Traveller.java")
+        if module in ("commons", "society", "agents", "wardrobe"):
             sources.append(ROOT / "shared/city/qideng/ui/Painted.java")
             sources.append(ROOT / "shared/city/qideng/ui/Desk.java")
             sources.append(ROOT / "shared/city/qideng/ui/Glaze.java")
