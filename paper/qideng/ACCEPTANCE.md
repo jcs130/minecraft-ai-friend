@@ -2,6 +2,132 @@
 
 [返回开发入口](README.md) · [架构](docs/architecture.md)
 
+## qd18a 复验入口
+
+0.7.4 在 qd18 的海岸版地图上运行。空白回环服首次施工后，核对 `WEST steps=4 lanes=4 changed=30` 只出现一次。另用 `east_steps.py` 从 qd18 存档升级，对照无许可、有许可、隔次启动三种状态。加 `--block` 的一轮会在工作台去处放一只木桶，预期拒绝两处施工并保留三块面包。脚本从仓内保留的 qd18 发行包取旧版公会插件，只在一次性实验目录使用。
+
+验收时不要用传送替代走路。按 `west_walk.py` 走一次广场、青幡、红幡、公会、报亭、塔前工坊。关注新号落点、桌子移位、路签转向和重连位置。面对叹号会直接与当事人互动，开手册要移开视线并保持双手空着。逐店用例 `all_counters.py` 允许实验台提供移动和材料，独立核对 40 位居民、80 笔买卖、拒接不签单、提货和浮空岛小票回城重启后续接。组队另核对塔牌不显示姓名。真实客户端手柄用例见 [公会复验](guild/README.md)。
+
+先核对 [西街交接记录](reports/QD18.md) 和 [公会分阶段记录](guild/REPORT.md)。沿用下文的 Paper 26.3 #277、JDK 25、Python 3.12 与插件缓存。公开仓库没有主世界和私有建筑归档。离线读代码、重建手记和验证规则无需世界、账号或模型。请从 `paper/qideng` 执行。
+
+```powershell
+python -B verify.py --quest
+python -B -S guild/preview.py "$env:TEMP/qideng-guild-26.3-qd18a.html"
+Get-FileHash "$env:TEMP/qideng-guild-26.3-qd18a.html"
+```
+
+完整复建请在单独的开发工作树使用 JDK 25.0.5 和 Python 3.12。需要仓库里的 `assets/cloud-city/qiandeng-v3.schem` 与 `paper/integrations/qiandeng-hud-pilot`，避免只检出 `paper/qideng`。运行 `python -B cloud/release/rebuild.py --cache .lab`，按模块构建并逐字节核验十四个 jar、更新包、图绘、立体图鉴和清单。只写构建目录与依赖缓存，缺少的编译依赖从原有下载地址获取并校验，不启动服务器。压缩库或 JDK 不同须区分编译差异与 ZIP 压缩差异。
+
+如果先做无服务器的策略测试，将已验过摘要的更新包解压到临时目录并传入 `--plugin`。依赖从隔离缓存下的 libraries 获取。与仓内 4480 组样本对照。另看四行 `PASS year` 和一行 `PASS matching weather and visitor`。同一天气下的 365 日推演及边界见[公会报告 N](guild/REPORT.md)。
+
+```powershell
+python -B guild/it/policy.py --cache .lab --plugin "$extracted/plugins/qideng-guild.jar" --routes "$env:TEMP/qd18-routes.tsv"
+Get-FileHash "$env:TEMP/qd18-routes.tsv",reports/qd18/routes.tsv
+```
+
+实服流程仅可在已同意 EULA 的独立回环测试目录使用合成身份。按 [guild/README](guild/README.md) 准备 nbtlib、numpy 及对应的服主私有 `districts.qba`。新验收不要借用任何线上世界、安装令、数据库或账号。初次可直接使用随交付的地图，跳过提取。
+
+```powershell
+$env:QIDENG_TEST_ATLAS=(Resolve-Path -LiteralPath $privateAtlas).Path
+if ((Get-FileHash $env:QIDENG_TEST_ATLAS).Hash -ne '7f6fa999d4162179b4485569f67089e67e3d66dea9c74b3feea1462968854534') {throw 'unexpected atlas'}
+Remove-Item Env:QIDENG_TEST_BASE -ErrorAction SilentlyContinue
+foreach ($case in 'permit','build_city','east_steps','west_walk','market','all_counters','party','letters_route','apprentice','homecoming') {
+    python -B "guild/it/$case.py" --cache .lab --accept-eula --wardrobe
+    if ($LASTEXITCODE) {throw $case}
+}
+python -B guild/it/permit.py --cache .lab --accept-eula --wardrobe --block
+python -B guild/it/east_steps.py --cache .lab --accept-eula --wardrobe --block
+python -B guild/it/homecoming.py --cache .lab --accept-eula --wardrobe --by-sea
+python -B guild/it/parcels.py --cache .lab --accept-eula --wardrobe --dawn --news
+foreach ($mode in 'all','rotate','reverse','tower','adventure','hard') {
+    python -B guild/it/expeditions.py --cache .lab --accept-eula --wardrobe "--$mode"
+    if ($LASTEXITCODE) {throw $mode}
+}
+```
+
+从 build_city 的输出取得 `$labName`，关闭后的副本执行 `python -B guild/port/verify_saved.py "$env:QIDENG_TEST_ATLAS" ".lab/$labName/lab/dimensions/minecraft/overworld" --west`，核对 137 个落脚点、282 个区块标记、58 间、716 个候选刷怪点和 28 段连接。
+
+独立验收请额外记录实际账号权限类别、日期、版本、构建摘要、实验目录编号及失败步骤。带 `--block` 和许可不匹配的用例预期拒建，不能从中移除原有容器。两次完整长篇分别走不同证人与结局，检查换日不改签、远离委托人不扣物、旧按钮不可重放、跨人接续只写一份晨报、公灯与个人履历独立。手柄和可选图绘需另用有授权的 Java 26.3 客户端。基础矩阵使用加速战斗，普通难度的实战节奏请单列。复验不需要访问现役千灯纪。
+
+## qd17 复验入口
+
+请先看[灯河六章的记录和实拍](reports/QD17.md)。在独立工作树按下文准备 JDK 25、Python、缓存和各模块依赖。核对 `cloud/release/SHA256SUMS`。以下命令从 `paper/qideng` 运行。带 `--accept-eula` 的命令仅供已经接受 Minecraft EULA 的测试者使用，只在新的本地回环测试目录建立世界，使用合成账号。各脚本依次执行，避免共用写入中的构建目录。
+
+```powershell
+python -B verify.py --quest
+python -B -m unittest discover -s agents/tests
+python -B society/it/chapters.py --cache .lab --accept-eula --wardrobe
+python -B society/it/chapters.py --cache .lab --accept-eula --wardrobe --alternate
+foreach ($case in 'letters','invitations','correspondence','channels','guide','natural','village','island') {
+    python -B "society/it/$case.py" --cache .lab --accept-eula --wardrobe
+    if ($LASTEXITCODE) { throw $case }
+}
+python -B society/preview.py .lab/qd17-preview.html
+```
+
+- 两个客户端站在同一处。甲走到木槿前，双手空着按交换副手键，选择一条线索。拉远后不应能用旧按钮答应，回到现场再确认。乙隐藏标记后，不能收到甲的问号。拿着物品按键仍应正常换手。
+- 通过「打开任务指引」看路签。去找闻潮，再回木槿身边。确认开场、神态、证词和结尾，重启后查看手记和来信。第二轮使用另一组答案，六章都应有不同证词和记忆。重读不再次推进。
+- 测试旅人、居民、伙伴三类联系人。验证主动邀约、拒绝、静音、暂停伙伴后旧界面失效、地标与当面会合、跨重启同意状态和清空正文。用第二个合成访客核对隐私。不要在日志或测试数据里使用实际玩家信息。
+- 有独立测试客户端时，用 `python -B society/it/render.py --client-home <测试客户端> --cache .lab --accept-eula --wardrobe --handbook` 检查资源包和鼠标命中。把 [pad.py](society/it/pad.py) 中校验的两个可选模组放入缓存，用同样命令换成 `pad.py` 并移除 `--handbook`，验证虚拟手柄。可追加 `--modern-ysm <匹配的模组文件>` 检查两者共存。真手柄另按[安装说明](cloud/release/README.md)核对绑定、滚动和退出。
+- 有本机语音素材的测试机可将 `QIDENG_LOCAL_SPEECH` 指向隔离语音目录，运行 `python -B society/it/speech.py --cache .lab --accept-eula --wardrobe --chapter`。再追加 `--island` 验证浮岛。未同意不播放，听故事无需开麦。
+
+## qd14 复验入口
+
+见[新版记录](reports/QD14.md)。在独立目录构建插件，准备缓存、JDK 25 和 Python。以下实服命令仅用于已同意 Minecraft EULA 的测试者，需用新世界和合成玩家。所有命令从 `paper/qideng` 执行。先按下文准备 13 个自研插件与行装包。不要与其他测试共用写入中的构建目录。
+
+```powershell
+python -B cloud/speech/test_cast.py
+python -B voice/test.py
+python -B society/it/director.py --cache .lab
+python -B society/it/natural.py --cache .lab --accept-eula --wardrobe
+python -B society/it/neighbors.py --cache .lab --accept-eula --wardrobe
+python -B society/it/sky_letters.py --cache .lab --accept-eula --wardrobe
+```
+
+- 新角色应能通过欢迎提示进入居民簿。拿纸换手仍换手，双手空着潜行换手打开居民簿。实测点今日手记和返回小传。
+- 普通玩家注视或在附近点名，木槿和苏璃各回答本人两次。核对旁人、日志与私人记忆。普通近聊、点名玩家、全服和私信分别核对。
+- 日切、事务回滚、停服多日与见闻隔离由导演测试覆盖。给邻里和书信测试增加 `--local-model` 时，自动回合的 `scripts` 增加，`local` 仅在有效玩家互动后增加。
+- 带授权音色的机器另跑 `python -B cloud/speech/audition.py <测试语音根目录>`。设置 `QIDENG_LOCAL_SPEECH` 指向该目录，执行 `python -B skyvoice/it/natural.py --cache .lab --accept-eula --wardrobe`，地面看人及追加 `--island --named` 的浮岛点名各一轮。确认同意前不采集、旧按钮无效、暂停和关闭有效。普通安装不含本机音色和模型。
+- 界面实拍用 `python -B society/it/render.py --client-home <测试客户端> --cache .lab --accept-eula --wardrobe`。按发行说明比对包哈希。
+
+## qd13 复验入口
+
+见[实测记录](reports/QD13.md)及[本机扩展说明](agents/CORTICO.md)。使用干净目录、Paper 26.3 #277、JDK 25、Python 3.10+ 和独立回环世界。所有带 `--accept-eula` 的测试须由测试机操作者确认已接受 Minecraft EULA。不要复制正式世界、凭据或居民日记。
+
+1. 在 `paper/qideng` 下运行 `python -B verify.py --quest`。核对五个归档、自研插件、扩展文件与提示内容。用 `python -B agents/assemble.py --cache .lab` 编译，再运行 `python -B -m unittest discover -s agents/tests` 与 `python -B core/it/test_spawn.py`。
+2. 运行 `python -B agents/it/frontier_trade.py --drift --cache .lab --accept-eula`。检查三次实际扣款、实物变体、店主身份、实体代次和对应单据。店主在交谈后移动时，应先靠近原店主，再重核货单。新身体不得沿用之前的观察。
+3. 运行 `python -B agents/it/outing.py --cache .lab --accept-eula`。本机模型已就绪时加 `--local-model` 再跑一次。核对同一邀请与回复、原方向与落点、双方步数、末距、停止和首登坐标。分别统计托管账号与普通旁观号的 `moved too quickly`。保留失败轮，方向不可达时不要改选另一条路来通过。
+4. 按[框架步骤](agents/CORTICO.md)将 `--bundle` 指向 `cloud/release/cortico-world-qideng-0.1.5.tgz`。分别验普通与 `--social`，检查关闭后普通访客仍在。没有配套 SDK 时把框架项记为未测，继续独立的服务器测试。
+5. 按 qd12 → qd11 的流程继续验居民、衣装、语音与异地联网。普通玩家可以不装任何托管工具。异机记录中不要包含玩家原话、语音、实际地址与登录信息。
+
+## qd12 复验入口
+
+从 `paper/qideng` 使用已同意 EULA 的独立回环世界和合成访客，沿用 qd11 的 20 插件组合。按[行装构建](wardrobe/README.md)准备依赖，更新 QidengFrontier、QidengSociety、QidengAgents 后再运行[逐人走访和中断测试](society/README.md)。实测范围和已知限制见[本轮记录](reports/QD12.md)。
+
+1. 先用规则执行 `society/it/census.py`，若有本机推理服务再用 `--local-model`。需收到 40 位本人的独立回答，15 位店主均进入等候。重启后核对 40 行交往记录。本人确认清除后个人记录为零，苏璃和米娅的两条街坊关系仍在。
+2. 单独执行 `society/it/shop_wait.py --local-model`。离开青岚、向鲁本打开交易时，等候应释放，旧答复不会出现在个人日记中。再上前告诉同一店主另一个喜好，重启前应各留一条新记录。两项模型测试均核对是否采用本机回答，另记超时与回退。
+3. 使用 `society/it/courtesy.py`、`society/it/merchant.py --wardrobe` 和 `society/it/approach.py --wardrobe` 复核原生问候、普通交易、三镇商品、实际扣款及交易单据。均加 `--cache .lab --accept-eula`，最后再按 qd11 步骤检查资源包、语音和异机接入。
+4. 从 [QidengAgents](agents/README.md) 复建 0.1.4。执行 `python -B -m unittest discover -s agents/tests`，再跑 `agents/it/steps.py`、`survival.py`、`outing.py`、`consult.py` 和 `partner.py`，使用同样的缓存与授权参数。原地看不到台阶另一侧时应拒绝直达。上去后重新取景再下台阶，增加低梁或更换岩浆块后仍应拒绝。依 [Cortico 复核](agents/CORTICO.md)用同一份 0.1.4 包测普通模式及 `--social`。只用隔离身份。
+
+## qd11 复验入口
+
+核对[发行记录](reports/QD11.md)和[人物、记忆与声音](reports/ISLAND_SOCIETY.md)。本轮继续使用 Paper 26.3 #277、JDK 25、空白本机世界和合成访客。沿用前轮依赖，不向本机以外发送问话，不启用真实托管身份。
+
+1. 从 `paper/qideng` 运行 `python -B verify.py --quest`，核对四个归档。按[复建顺序](wardrobe/README.md)准备插件，运行 `python -B society/check.py --cache .lab`。行装复建后再做以下 20 插件联测。
+2. 依[命令表](society/README.md)执行 `island.py`、`sky_letters.py`。分别用规则和可用的本机模型验证六位身份、两位玩家记忆、原菜单价格、互通信件、回城取消和重启清除。控制台预期 `cast=34 island=6`，各项计数不能串到地面镇邮。
+3. 具备本机音色和 ASR 时运行 `speech.py` 的地面、`--island`、`--island --interrupt` 三种组合。验证来源实体、偏好追问、逐段朗读、撤销和无额外收听人。测试机也需使用合成话语。
+4. 用[离线图鉴](wardrobe/README.md)检验 43 套造型及熟人跳转。实机另带匹配的 ModernYSM 执行 `viewer.py --tour`。核对林汐的居民簿与原有地标菜单、三镇交易和回城外观。保留普通客户端与 Windows 两种渲染后端的复核记录。若意外关闭，请登记当时阶段、后端和退出码。
+5. 外网由第二台设备实际连接游戏和 UDP 语音复验，分别记下使用的网络、登录与收发结果。请勿提交真实 IP、账号数据、音频或玩家原话。
+
+## qd10 复验入口
+
+请核对[本轮实测与边界](reports/QD10.md)。在自己的隔离目录完成下列测试，保留原有 qd9 复验。不得使用真实托管账号或复制生产凭据。
+
+1. 按[伙伴问答验收记录](reports/AGENTS_PORT.md)核对 40 个单测、配方、问答授权、暂停换代、重连和可选的两套 Cortico。
+2. 按[行装构建](wardrobe/README.md)准备完整依赖后，执行 `python -B society/it/courtesy.py --accept-eula --cache .lab` 以及 `python -B society/it/merchant.py --wardrobe --accept-eula --cache .lab`。三位店主在答复后都要短暂停留，分别在超时、客人离开或切入交易后释放。三镇各买一次特产，各扣一枚绿宝石。
+3. 有授权的本机模型和六个音色时，按[语音环境](skyvoice/README.md)设置 `QIDENG_LOCAL_SPEECH`，分别执行 `python -B society/it/speech.py --accept-eula --cache .lab --local-model --wardrobe` 和把 `--local-model` 改为 `--interrupt` 的用例。仅连接时不启动引擎，允许收听才预载 TTS，明确私聊后才预载识别。对照两次现场语音和中途撤销。
+4. [可选 CE 实验](cloud/craftengine/README.md)只在单独的 21 插件回环服中做。保留一张普通纸对照，兼容版拒包无缺图，接受后仅前三件物品有专属贴图。生产栈仍为 20 个插件。
+
 ## qd9 复验入口
 
 先核对[实测](reports/QD9.md)、[灯河百相](society/README.md)和[栖灯行装复建步骤](wardrobe/README.md)。使用独立目录、空白世界、合成账号和本机回环。无需从任何线上实例复制账号、模型目录标识、存档或配置。

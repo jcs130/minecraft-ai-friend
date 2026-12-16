@@ -23,7 +23,7 @@ CRESTS = {
     "sun": [4, 10, 21, 10, 4], "gear": [10, 31, 17, 31, 10], "quill": [7, 5, 14, 8, 16],
     "anvil": [31, 15, 6, 6, 15], "shield": [31, 21, 17, 10, 4], "flask": [14, 4, 10, 31, 14],
     "feather": [7, 15, 10, 12, 16], "cloud": [4, 14, 27, 31, 0], "banner": [31, 17, 31, 21, 17],
-    "star": [4, 31, 14, 10, 17],
+    "star": [4, 31, 14, 10, 17], "seal": [14,17,21,14,10], "keep": [21,31,14,10,27],
 }
 
 
@@ -225,7 +225,7 @@ def skin_pixels(row, index):
 def sheet():
     lines = (HERE / "src/main/resources/people.yml").read_text("utf8").splitlines()
     rows = [json.loads(line[4:]).split("|") for line in lines if line.startswith("  - ")]
-    assert len(rows) == len(CRESTS) == 34 and {r[8] for r in rows} == set(CRESTS)
+    assert len(rows) == 34 and {r[8] for r in rows} == set(CRESTS)-{"seal","keep"}
     for i in (0, 1, 5, 6, 8, 9):
         assert len({r[i] for r in rows}) == len(rows)
     assert all(r[7] in {p[0] for p in rows} for r in rows)
@@ -242,10 +242,24 @@ def main():
         data = skin(row, i)
         files[f"assets/qideng/textures/entity/resident/{row[0]}.png"] = data
         portraits.append(row + [base64.b64encode(data).decode()])
-    assert len(set(files.values())) == 34
+    # Public staff have two distinct jackets, crests and silhouettes. They are not virtual branch merchants.
+    for index,(key,insignia,colours,style) in enumerate((
+            ("alia","seal","583121 f3c59f 458680 175a62 f9ecd0 e3b961 462736","5"),
+            ("qiyue","keep","43404b c99773 856a47 35425c aac5ca d47c45 392b2a","3")),40):
+        row=[key,"","","公会西街","","","","",insignia,colours,style,""]
+        files[f"assets/qideng/textures/entity/resident/{key}.png"]=skin(row,index)
+    assert len(set(files.values())) == 36
+    from folio import resources
+    files.update(resources())
+    import desk
+    files.update(desk.resources())
+    import stories
+    files.update(stories.resources())
+    import stations
+    files.update(stations.resources())
     files["pack.mcmeta"] = json.dumps({"pack": {
         "min_format": [97, 1], "max_format": [97, 1],
-        "description": "千灯纪 · 灯河百相 · 三镇与百工渡 · 26.3"}}).encode()
+        "description": "千灯纪 · 灯河百相 · 同行、灯河六章、西街公会与七盏归灯 · 26.3"}}).encode()
     with ZipFile(out / PACK, "w") as pack:
         for name, data in sorted(files.items()):
             info = ZipInfo(name)

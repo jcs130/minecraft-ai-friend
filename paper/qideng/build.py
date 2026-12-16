@@ -64,6 +64,12 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                             libs.append(jar)
         classes = work / "out"
         sources = sorted((source / "java").rglob("*.java")) + [ROOT / "shared/city/qideng/session/Session.java"]
+        if module in ("commons", "society"):
+            sources.append(ROOT / "shared/city/qideng/ui/Painted.java")
+            sources.append(ROOT / "shared/city/qideng/ui/Desk.java")
+        # Compile against the optional service, never shade its class into a provider.
+        if module in ("agents", "society"):
+            sources.append(ROOT / "commons/src/main/java/city/qideng/commons/Correspondents.java")
         if module == "cloud":
             sources += [PILOT / "src" / f for f in ("HubStore.java", "ContentRegistry.java")]
         if pilot_check:
@@ -102,15 +108,19 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
                 for item in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix().lower()):
                     if item.is_file():
                         raw = item.read_bytes()
+                        if root == classes and module in ("agents", "society") and item.relative_to(root).as_posix().startswith(
+                                "city/qideng/commons/Correspondents"):
+                            continue
                         if root != classes:
                             raw = raw.replace(b"\r\n", b"\n")
                         entry = zipfile.ZipInfo(item.relative_to(root).as_posix())
                         entry.create_system = 0  # keep hashes identical across Windows and POSIX
                         out.writestr(entry, raw)
             if module == "skyvoice":
-                entry = zipfile.ZipInfo("server.py")
-                entry.create_system = 0
-                out.writestr(entry, (ROOT / "cloud/speech/server.py").read_bytes().replace(b"\r\n", b"\n"))
+                for resource in ("server.py", "cast.tsv"):
+                    entry = zipfile.ZipInfo(resource)
+                    entry.create_system = 0
+                    out.writestr(entry, (ROOT / "cloud/speech" / resource).read_bytes().replace(b"\r\n", b"\n"))
             if module == "cloud":
                 raw = SCHEMATIC.read_bytes()
                 if hashlib.sha256(raw).hexdigest() != "44dd2468b161e8e0029c5b6a86fbf5174259f21b61932966518a89e8533d1be7":

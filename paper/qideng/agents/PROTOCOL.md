@@ -78,6 +78,14 @@ sample 仅在空闲时返回 `type=snapshot`，不能代替收据。看向或寻
 
 普通居民走 `requestConversation` 和同一 `ResidentSpeechEvent`。服务端按单居民单在途、同一正常玩家的收件会话关联原请求。无同时在办时才预约，商户四格、其他登记居民八格。收件和回答分开；消息正文作为外部数据，不能当作可信工具指令，不写进长期动作回执。
 
+## 短程移动
+
+服务端在 `walkCells` 的同一份采样中给出 `stepEdges`。每个 `[低格索引,高格索引]` 表示两个水平相邻的可见格之间有一个能上下通过的台阶。每个索引仅适用于本次响应，不能持久引用。两侧须有落脚点、起跳净高和可用的碰撞空间。没有这项或缺少某一条边时不能推断能跳过去。
+
+普通玩家进程只给出从本人位置经最多八个水平相邻格可达的目标，必要时在过滤后重排索引。World 只把筛选后的 `walkCells` 交给模型。`move` 和 `follow` 都使用普通运动包并在每格后按原连接和世界重新核对位置与着地。成功的位移证据在 `evidence.before`、`after`、`steps` 和 `elevationSteps`，最后一项为涉及高差的步数。原地询问不产生高差。跟随仍以 `reached` 及实际距离为准。
+
+`no_visible_path` 表示本次没有看得到的路线。`path_changed` 和 `walk_not_observed` 保留已完成的步数与最后位置。位置校正、掉线及超时不能靠旧目标继续。仅支持普通地面、小段步行和一格高度变化，不支持攀梯、游泳、飞行、跨沟或自动破坏方块。
+
 ## 窗口与存取
 
 使用当前观察的 facts.menu、menuRevision 及 pane。revision 在本连接内由 Paper 开关界面、换世界和重生更新。背包的 slot 按 Bukkit 编号，0–8 为快捷栏、9–35 为主背包。顶层容器使用 pane.slots 原编号，窗口协议槽位由适配器换算。facts.craftOptions 是本地确认现有普通材料可尝试的配方，只有原版界面实做、服务端 CraftItemEvent 和准确的库存差额才算制作成功。
@@ -119,3 +127,34 @@ sample 仅在空闲时返回 `type=snapshot`，不能代替收据。看向或寻
 - 正常 `submit` 中指定 `action="say"`，`target={"uuid":"对方实际 UUID"}` 和 `args={"text":"好，一起去看桥。","replyTo":"原消息 UUID"}`。主动招呼时 replyTo 使用空字符串。文字至多 80 字，不带账号前缀，不能含命令、密钥、链接或二次点名。接收者须仍在当前可见场景。
 - 发话分两步。宿主向当前登录的插件通道登记摘要与 operationId，3 秒内发送一条真实普通聊天，服务器再次核对原听众、代次、世界和摘要。插件收据本身不代发消息。成功的 `evidence.event` 为 chat_sent，含 operationId、listenerUuid、messageId、scope、replyTo。首发 depth=0，回应按原号逐轮加一。深度 2 只旁收不再唤醒。每条同源回复只允许一次，发话后 4 秒内不回复、15 秒内不主动问候。
 - 每个角色保持独立登录和收据。两边都是托管玩家时，发话方 chat_sent 和收件人 nearby_chat 共享同一 messageId。共享消息标识不授予读别人收据的权限。未核实发送结果，仍需按原 requestId 对账。
+
+## 伙伴问答
+
+服务器、宿主和 World 都要使用 0.1.3 或更高的兼容版本。服务端 `hosted.<actor>.personal-companion` 默认关闭。开放只允许询问。普通玩家侧仍由本人邀请、暂停、召回、学习、开关声音和同意照护。
+
+1. 本人观察需有 `facts.canConsultCompanion=true`、`facts.companion.state="present"`。角色 ID、当前身体、正数代次分别取 actorId、bodyUuid、generation。可见性用当前世界和原实体判断，服务端在发话时复核同一代次、双方视线和 8 格距离。
+2. 使用原操作信封，action 为 `consult`。以下只列动作部分，身份为合成样例。
+
+```json
+{
+  "action": "consult",
+  "target": {
+    "companionId": "buddy_1234567890abcdef1234567890abcdef",
+    "uuid": "10d472fb-6012-4758-a430-864895bb2ca2",
+    "generation": 2
+  },
+  "args": {"topic": "safety"}
+}
+```
+
+3. 话题限 `hello`、`work`、`care`、`direction`、`health`、`safety`、`food`、`teach`、`memory`。宿主通过当前普通玩家身份提交，不能指定回复、声音参数或代办账号。
+4. 仅本人的 `partner_reply` 事件中，operationId 对应请求号，intent 对应话题，actorId、uuid、bodyGeneration 分别对应原伙伴、身体和代次。occurredAt 是服务端毫秒时间戳。cancelled 为真时不披露原伙伴信息和台词。voiceQueued 只代表声音排队。服务端不向他人转发。
+5. 宿主校验回执后只给动作结果、证据和原操作号，正文只送到本人的外部事件。失败或丢包时按原 ID 核对，不能因为没听到声音再次派单。
+
+## 店主接近和身份复核
+
+用一次新观察的实体 UUID 调用跟随或交互。角色已登记时，Python HostedPlayer 和 World 会把同一帧的 characterId 和 bodyGeneration 带入本地请求的 target.characterId 和 target.generation。这里的代次属于所见居民。根层 generation 仍然属于控制这名玩家的席位。模型只传 observationId 和 uuid。未问候的店主可能尚无角色，两项都省略。驱动从第一帧起固定身体，执行每个步段后复核实体序号、UUID、类型和角色代次，转头后再次检查。看不到原角色时结束本次跟随，不会改选附近同名实体。
+
+一次问候并不授权自动打开商店。取得居民应答后再观察，核实本人相同世界及店主的三项身份。距离超过 2.95 格时先看周围是否安全，选择一次独立的 follow，收到原单后再观察距离。只有仍是原店主且在普通交互距离内才能 interact。没有安全路径、角色已经改变、菜单不符或结果未知就停止。只根据原生商人窗口的当前报价、库存和菜单版本执行一次 trade。
+
+初次收取服务器位置时，客户端保留原传送编号、坐标和视角，等 150 毫秒再确认，以免同一登录刻触发旧坐标的移动检查。等待期间退出不会补发，后续传送确认不加延迟。没有放宽服务端移动限制，也没有过滤日志。

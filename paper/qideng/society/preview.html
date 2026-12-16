@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>灯河六章 · 千灯纪</title>
+<style>
+:root{color-scheme:dark;--gold:#ffda90;--ink:#091a25;--muted:#9fbbbd;--sea:#85dcc7;--line:#294551;--serif:"Noto Serif CJK SC","Songti SC",SimSun,serif}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 14% 6%,#153a40,transparent 50%),#06141f;color:#fff1d9;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(1180px,94%);margin:auto;padding:32px 0}header,footer,.tools,.speaker,.mode{display:flex;align-items:center;gap:15px;flex-wrap:wrap}header,footer,.speaker{justify-content:space-between}
+header{padding-bottom:20px;border-bottom:1px solid #437073}.logo{display:flex;gap:19px;align-items:center}.seal{padding:6px 4px;writing-mode:vertical-rl;border:1px solid #cf7355;outline:1px solid #cf7355;outline-offset:2px;background:#aa503c;font:16px var(--serif);letter-spacing:3px}
+h1,h2,h3,p{margin:0}h1{font:500 clamp(25px,4vw,37px) var(--serif);letter-spacing:.19em}small,footer{color:var(--muted);font-size:13px}
+button{cursor:pointer;font:inherit;border:1px solid #39606b;color:#d3e1dd;border-radius:5px;padding:9px 19px;background:#102632}button:hover,button:focus-visible{border-color:var(--gold);color:var(--gold);background:#223945}button:focus-visible{outline:2px solid var(--gold);outline-offset:3px}button.active{border-color:#dcad6a;background:#47372b;color:var(--gold)}
+.mode{gap:6px}.mode button{font-size:15px}.columns{display:grid;grid-template-columns:220px minmax(0,1fr);gap:34px;margin:26px auto}nav{display:flex;flex-direction:column;gap:6px}
+nav button{position:relative;text-align:left;padding:12px 14px;border-color:transparent;background:transparent;border-bottom-color:var(--line);font:18px/1.4 var(--serif)}nav button.active:after{content:"◆";position:absolute;right:10px;top:35%;font-size:11px}nav small{display:block;font:12px/1.5 system-ui;margin-top:5px;color:var(--muted)}
+#stage{min-width:0}.episode{display:flex;align-items:baseline;justify-content:space-between;padding:0 3px 14px}.episode h2{font:500 24px var(--serif);letter-spacing:.05em}.episode span{font:14px var(--serif);color:var(--sea)}
+#painting{display:flex;background:#122335;aspect-ratio:304/112;width:100%;overflow:hidden;border-bottom:1px solid #a16b45}
+#painting img{width:50%;height:100%;object-fit:fill;image-rendering:pixelated}
+#painting img.portrait{width:35.526%}.gesture{width:14.474%;display:grid;place-items:center;color:var(--gold);writing-mode:vertical-rl;letter-spacing:.4em;font:clamp(12px,2.3vw,24px) var(--serif);background:linear-gradient(90deg,#17283b 6%,#9b6c4d 6.6%,#17283b 7.3% 93%,#9b6c4d 93.6%,#17283b 94%)}
+article{overflow:hidden;border-radius:10px;border:1px solid #b68552;box-shadow:0 18px 42px #0004;background:linear-gradient(#142b3b,#0d1b2c)}
+.body{padding:14px 4% 22px}.speaker{color:var(--gold);font-size:14px;gap:6px}.speaker:before{content:"";order:1;flex:1;border-top:1px solid #8a674a;margin:0 12px}.speaker b{display:block;color:#ffe1c0;font:20px var(--serif);letter-spacing:.22em;text-align:center;padding:5px 23px;background:#583d38;border:1px solid #ab7856;border-radius:3px}.speaker span{order:2}#line{font-size:clamp(17px,1.7vw,22px);line-height:1.82;min-height:3.6em;margin-top:14px;text-wrap:pretty}
+.tools{margin-top:17px;gap:10px}.tools button{flex:auto;min-width:112px}.tools .next{background:#214f4c;border-color:#62a496;color:#f9ead2}.tools .next:is(:hover,:focus-visible){color:var(--gold);border-color:var(--gold)}#note{margin:15px 0;color:var(--muted);font-size:14px}#real{width:100%;border-radius:8px;box-shadow:0 12px 36px #0005}footer{border-top:1px solid var(--line);padding-top:18px}
+@media(max-width:780px){main{padding-top:20px}header{gap:16px}.columns{grid-template-columns:1fr;gap:15px;margin-top:18px}nav{overflow:auto;flex-direction:row;padding-bottom:10px}nav button{min-width:max-content;font-size:16px;padding:8px 12px}nav small,nav button.active:after{display:none}.speaker b{font-size:17px;padding:3px 15px}.episode h2{font-size:20px}.gesture{letter-spacing:.2em}.tools button{padding:9px 11px;font-size:15px}.body{padding-bottom:14px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="logo"><span class="seal">千灯纪</span><div><h1>灯河六章</h1><small>栖灯云城　·　Paper 26.3　/　qd17</small></div></div>
+<div class="mode"><button id="read">分支试读</button><button id="photos">游戏实拍</button></div></header>
+<div class="columns">
+<nav id="nav" aria-label="目录"></nav>
+<section id="stage" aria-live="polite">
+<div class="episode"><h2 id="title"></h2><span id="count"></span></div>
+<article id="book"><div id="painting"></div>
+<div class="body"><div class="speaker"><b id="actor"></b><span id="place"></span></div><p id="line"></p></div></article>
+<img id="real" hidden alt="客户端实拍">
+<div class="tools" id="choices"></div><p id="note"></p>
+</section>
+</div>
+<footer><span>取材于游戏内原画和台词。试读省略步行，游戏中需要当面相见。</span><span>离线预览　·　不连接服务器，不保存进度</span></footer>
+</main>
+<script>
+const [stories,gallery]=/* stories */[[],[]];
+const el=id=>document.getElementById(id);
+const order=[1,2,0,3,4,5];
+let photo=false,page=0,step=0,route=0;
+function node(tag,value,cls=""){const n=document.createElement(tag);n.className=cls;n.textContent=value;return n}
+function img(src,alt,cls=""){const n=node("img","",cls);n.src=src;n.alt=alt;return n}
+function change(to){page=to;step=route=0;draw(true)}
+function move(n){step=n;draw(false);el("choices").firstElementChild.focus({preventScroll:true})}
+function key(name,fn,primary=false){const b=node("button",name,primary?"next":"");b.onclick=fn;el("choices").append(b)}
+function draw(list){
+  const size=photo?gallery.length:stories.length;
+  if(list){
+    el("nav").replaceChildren();
+    for(let i=0;i<size;i++){
+      const s=photo?gallery[i]:stories[order[i]];
+      const b=node("button",photo?s[0]:s[2],page===i?"active":"");
+      if(!photo)b.append(node("small",s[0]+"　·　"+s[3].split(" · ")[0]));
+      b.onclick=()=>change(i);b.setAttribute("aria-pressed",String(i===page));el("nav").append(b);
+    }
+    el("nav").children[page].scrollIntoView({block:"nearest",inline:"nearest"});
+  }
+  el("choices").replaceChildren();el("real").hidden=!photo;el("book").hidden=photo;
+  for(const id of ["read","photos"]){
+    const active=photo===(id==="photos");el(id).classList.toggle("active",active);el(id).setAttribute("aria-pressed",String(active))
+  }
+  if(photo){
+    const [name,tip,url]=gallery[page];el("title").textContent=name;el("count").textContent="实拍 "+(page+1)+" / "+size;
+    el("real").src=url;el("real").alt=name;el("note").textContent=tip;
+    key("上一张",()=>change((page+size-1)%size));key("下一张",()=>change((page+1)%size),true);return
+  }
+  const s=stories[order[page]], [lead,witness,title,where]=s;
+  const at=6+route*5, art=s[20], actor=step===3?witness:lead;
+  const caption=[s[4],s[5],s[at+1]+s[16],s[at+2],s[at+3],s[17]][step];
+  el("title").textContent=title;el("count").textContent="第 "+"一二三四五六"[step]+" 幕　/　六";
+  el("actor").textContent=actor;el("line").textContent=caption;
+  el("place").textContent=[where,"你的回答","寻访 · "+witness,"证词 · "+title,"再会 · "+lead,"终章 · "+title][step];
+  const box=el("painting");box.replaceChildren();
+  if(step===0||step===3||step===5){
+    const left=step===0?4:step===3?8+route*2:6;
+    box.append(img(art[left],actor),img(art[left+1],""))
+  }else{
+    const frame=step===1?0:step===2?route+1:3;
+    box.append(img(art[frame],actor,"portrait"),node("div",[s[18],"惊讶抬头","忍俊不禁",s[19]][frame],"gesture"),img(art[frame===3?7:5],""))
+  }
+  el("note").textContent=step===5?s[at+4]+"。":step>=2?"你的回答　"+s[at]:"选择不同回答，试试看证人会带你去哪里。";
+  if(step===1)for(let i=0;i<2;i++)key(s[6+i*5],()=>{route=i;move(2)},true);
+  else if(step===5)key("下一章",()=>change((page+1)%size),true);
+  else key(["听下去","","去找"+witness,"回去告诉"+lead,"一起去看看"][step],()=>move(step+1),true);
+  if(step>=2)key("换个回答",()=>move(1));
+  if(step>0 && step!==2)key("上一幕",()=>move(step-1));
+  if(step===5)key("从头再看",()=>move(0))
+}
+el("read").onclick=()=>{photo=false;change(0)};el("photos").onclick=()=>{photo=true;change(0)};
+document.addEventListener("keydown",ev=>{
+  if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(ev.key))return;
+  ev.preventDefault();
+  const buttons=[...document.querySelectorAll((ev.key==="ArrowUp"||ev.key==="ArrowDown"?"nav":"#choices")+" button")];
+  const delta=ev.key==="ArrowLeft"||ev.key==="ArrowUp"?-1:1, i=buttons.indexOf(document.activeElement);
+  buttons[i<0?0:(i+delta+buttons.length)%buttons.length].focus();
+});
+if (stories.length) draw(true)
+else {
+    el("title").textContent="请用 preview.py 生成含画面的离线预览文件";
+    document.querySelector(".mode").hidden=true;
+    el("book").hidden=true
+}
+</script>
+</body></html>

@@ -6,7 +6,7 @@ const polls=createTurnPoll(s=>createHash('sha256').update(s).digest('hex'));
 const cell=(v:unknown): number[] | undefined => Array.isArray(v) && v.length===3 && v.every(Number.isFinite)
   ? v.map(x=>Math.floor(x)) : undefined;
 const list=(v:unknown)=>Array.isArray(v)?v.filter(record):[];
-const option=(a:string)=>['move','follow'].includes(a)?'travel':a==='talk'?'visit':'supplies';
+const option=(a:string)=>['move','follow'].includes(a)?'travel':['talk','consult'].includes(a)?'visit':'supplies';
 
 function opportunities(s:Scene):ActivityOption[]{
   const f=s.facts;
@@ -70,7 +70,7 @@ export class Continuity {
     // Exclude wall clock/sequence, volatile entity IDs and sub-block motion from the read revision.
     const things=list(f.entities).map(e=>[e.uuid,e.bodyGeneration,cell(e.position)]).sort();
     const revision=hash([f.alive,f.health,f.food,f.fireTicks,f.menu,f.selectedSlot,f.inventory,
-      f.day,f.rain,things,s.events.map(e=>e.seq),f.walkCells,f.focus,f.companion]);
+      f.day,f.rain,things,s.events.map(e=>e.seq),f.walkCells,f.stepEdges,f.focus,f.companion]);
     const streak=key?this.core.inspected(key,revision,call,now):undefined;
     const advice=this.core.advise(now,opportunities(s),!!streak?.repetitive);
     return {repeatReadKey:key,advice,streak:streak?.streak,change:this.core.changeNeeded(now),
@@ -91,8 +91,8 @@ export class Continuity {
     }
     const physical=r.status==='completed' && (Number(e.consumed)>0 || Number(e.produced)>0
       || Number(e.transferred)>0 || Number(e.crafted)>0 || Number(e.received)>0 || (r.action==='respawn' && Number(e.health)>0)
-      || record(e.event) && e.event.cancelled===false && ['break','hit','resident_reply'].includes(String(e.event.type)));
-    if(physical && r.action!=='talk')this.core.admitted([{skill:r.action}]);
+      || record(e.event) && e.event.cancelled===false && ['break','hit','resident_reply','partner_reply'].includes(String(e.event.type)));
+    if(physical && !['talk','consult'].includes(r.action))this.core.admitted([{skill:r.action}]);
     if(physical||r.status!=='completed'||['move','follow'].includes(r.action))
       this.core.outcome(r.requestId,option(r.action),physical?'advanced':r.status==='completed'?'unchanged':'blocked',now);
     return {change:this.core.changeNeeded(now)};
@@ -104,6 +104,9 @@ export class Continuity {
 }
 
 export function visible(s:Scene, observationId:string, feedback:Row) {
+  // The process has already filtered move targets. The edges are a
+  // per-sample transport detail and should not become model arguments.
+  const {stepEdges:_graph,...facts}=s.facts;
   return {observationId,worldKey:s.worldKey,worldUuid:s.worldUuid,sampledAt:s.sampledAt,sequence:s.sequence,
-    facts:s.facts,sceneIncomplete:!!s.sceneIncomplete,events:s.events.map(({text:_ignored,...event})=>event),feedback};
+    facts,sceneIncomplete:!!s.sceneIncomplete,events:s.events.map(({text:_ignored,...event})=>event),feedback};
 }

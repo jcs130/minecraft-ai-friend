@@ -295,6 +295,13 @@ class LocalPlayer:
             self.loaded.set()
             self.socket.close()
 
+    def _ack_position(self,token):
+        self._packet(0,vi(token)+struct.pack(">dddff",*self.pose))
+        if self.spawn_ack:
+            self._packet(0x2c)
+            self.spawn_ack=False
+            self.loaded.set()
+
     def _accept(self, pid, buf):
         if (self.phase,pid) in {("login",0),("configuration",2),("play",0x20)}:
             raise ConnectionError("server closed")
@@ -327,11 +334,12 @@ class LocalPlayer:
             x,y,z,yaw,pitch,mask=struct.unpack(">ddd24xffI",buf.read())
             self.pose=tuple(v+(self.pose[i] if mask & (1<<i) else 0) for i,v in enumerate((x,y,z,yaw,pitch)))
             self.corrections += 1
-            self._packet(0,vi(token)+struct.pack(">dddff",*self.pose))
-            if self.spawn_ack:
-                self._packet(0x2c)
-                self.spawn_ack=False
-                self.loaded.set()
+            # On 26.3 a position ACK is itself a movement check. A loopback ACK
+            # in the login tick races Paper's first tick origin. No chunk batch
+            # is guaranteed until this reply. Pace only the initial handshake.
+            if not self.loaded.is_set() and self.stop.wait(.15):
+                return
+            self._ack_position(token)
         elif pid==0x0b:
             self._packet(0x0b,struct.pack(">f",5.0))
         elif pid==0x2d:

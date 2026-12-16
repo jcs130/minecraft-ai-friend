@@ -1,6 +1,18 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**[开发预发布 qd9](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd9)**　[插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [实测与部署](reports/QD9.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+**[西街与冒险者公会 · qd18a](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd18a)**　[离线手记与城议推演](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd18a/qideng-guild-26.3-qd18a.html) · [安装及客户端](cloud/release/README.md) · [任务与地图](guild/README.md) · [实测与部署](reports/QD18.md) · [独立验收](ACCEPTANCE.md)。
+
+从云津广场向西，左手青幡读晨报，右手红幡进公会菜单。选「指向公会」，跟着光点到街口右转，上石阶就能看到青铜屋檐下的门灯。进门向阿莉娅问「那封信呢」，开启七章「七盏归灯」。手册里点「任务指引 → 冒险者公会」可以找路。早上到门外看晨报，看看全城昨天做的事引出了什么新线索。找某个居民买卖、帮人捎货、跟师傅学手艺，或和朋友一起去闯十五层试炼塔和十五处远征。西街与远征都在主世界。浮空岛保留独立维度。
+
+**[上一版 qd17](https://github.com/jcs130/minecraft-ai-friend/releases/tag/qideng-paper-26.3-qd17)**　[灯河六章试读与实拍](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd17/qideng-stories-26.3-qd17.html) · [插件与客户端包](cloud/release/README.md) · [配音表与本机设置](cloud/speech/README.md) · [上版记录](reports/QD17.md) · [40 人实测](reports/QD12.md) · [独立验收](ACCEPTANCE.md)。进岛后 `/sky pack` 可选加载图标与特效，`/sky pack preview` 预览，`/sky pack off` 关闭。
+
+**[行旅手册与聊天](commons/README.md)**　双手空着按交换副手键，默认 F。点「聊天」后，在左边选头像，右边写信。加好友后，居民和自己的伙伴也会邀你同行。选「快捷回复」可以不打字。点「任务指引」查看地图。手柄玩家把游戏的交换副手动作绑到常用键，用「按键选择」逐项操作。
+
+**[灯河六章](society/FOLIO.md)**　靠近金色叹号，双手空着看向居民按交换副手键。选一条线索，去找青色问号标出的人，再回去讲给委托人听。完成后可重温这条路线。在居民簿启用「图绘与衣装」可看全身场景与人物神态。拒绝下载也能走完相同剧情。
+
+**跟居民说话**　走到身边，看着木槿打字，或直接说“木槿，今天去哪里？”商铺 4 格、工匠 6 格、街坊和浮岛 8 格。双手空着时按潜行和交换副手键，默认 Shift + F，打开居民簿。点「语音设置」选择仅收听或近场识别。语音需要 Simple Voice Chat 和本人同意。居民的[今日手记](society/DIRECTOR.md)每天清晨更新。普通右键交易照旧。[托管玩家](agents/README.md)默认无账号。
+
+**岛上互动**　到茶馆说“苏璃，我喜欢蓝色”，再问“还记得我喜欢什么颜色吗”。也可以请她指指米娅的位置，或寄封信。详见[本机实测与隐私边界](reports/ISLAND_SOCIETY.md)、[离线立体图鉴](cloud/release/qideng-lookbook-26.3.zip)和[自定义物品实验](cloud/craftengine/README.md)。
 
 **联合开发入口**　两位开发者均以 `feat/qideng-pure-paper-26.3` 为基线。已合并 CN-Zephyr 云城 v0.9.0 的完整历史和文件。登录后用 `/sky` 前往独立浮空岛，`/sky warp` 看地标，`/sky back` 返回。参阅[玩法、源码分工和插件兼容矩阵](cloud/README.md)。
 
@@ -10,9 +22,9 @@
 
 输入 `/ysm` 打开[栖灯行装](wardrobe/README.md)。匹配的 ModernYSM 客户端可用 `/ysm on` 开启 43 套本服模型的同步。三套个人行装可选，34 位地面居民与六位浮岛角色各有专属衣装。想保留人物原貌可用 `/ysm residents off`，想停止同步可用 `/ysm off`。普通客户端继续使用 `/skin` 和可选的 `/folk pack`。
 
-## 三镇一渡与个人伙伴
+## 四十位居民与个人伙伴
 
-输入 `/folk` 认识 34 位[灯河居民](society/README.md)。用 `/folk pack` 申请独立衣装包，`/folk near` 跟眼前的人聊天，`/folk news` 看镇报，`/folk memory` 看自己的交往记录，`/folk forget 木槿` 只清除与她的往来。保持原版右键交易。居民会根据当下工作、彼此记忆和玩家说的话安排活动，支持逐角色选择本机模型。个人伙伴用 `/partner` 邀请，照护和收听另行同意。见[伙伴与托管玩家](agents/README.md)、[Cortico](agents/CORTICO.md)和[复验](reports/AGENTS_PORT.md)。默认没有托管角色。
+打开居民簿认识 40 位[灯河居民](society/README.md)。用 `/folk pack` 申请 34 位地面居民的衣装包，`/folk near` 跟眼前的人聊天，`/folk news` 看镇报，`/folk memory` 看自己的交往记录，`/folk forget 木槿` 只清除与她的往来。保持原版右键交易。居民会根据当下工作、彼此记忆和玩家说的话安排活动，支持逐角色选择本机模型。个人伙伴用 `/partner` 邀请，照护和收听另行同意。见[伙伴与托管玩家](agents/README.md)、[Cortico](agents/CORTICO.md)和[复验](reports/AGENTS_PORT.md)。默认没有托管角色。
 
 ## 百工渡与守渡队
 
@@ -20,7 +32,7 @@
 
 ## 浮岛六位居民与本机语音
 
-登录后进 `/sky`，用 `/sky warp` 选地标。潜行右键或 `/sky talk` 打开原版对话框。可问委托进度、下一步、个人故事。已连接 SVC 的玩家在岛上用 `/qdvoice on` 收听，再用 `/qdvoice talk` 授权近场语音，`/qdvoice stop` 结束。玩家换肤用 `/skin help`。详见[人设与界面](cloud/AGENTS-AND-UI.md)、[语音接入](skyvoice/README.md)及[实测记录](reports/SKY-AGENTS.md)。
+到浮岛用地标找人，普通右键办理业务，潜行右键或居民簿可查往事和委托。已连接 SVC 的玩家可在语音面板随时暂停转写或关闭。玩家换肤用 `/skin help`。详见[人设与界面](cloud/AGENTS-AND-UI.md)、[语音接入](skyvoice/README.md)和[本机音色表](cloud/speech/cast.tsv)。
 
 ## 当前接入 · 独立账号与城务
 

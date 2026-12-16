@@ -59,7 +59,9 @@ def welcome(ctrl):
     row=ctrl.driver.read()
     return {"type":"ready","schemaVersion":1,"bodyKind":"paper_player","protocol":777,
             **{k:row[k] for k in (*IDENTITY,*WORLD,"sequence","sampledAt")},
-            "methods":[m for m in ctrl.driver.actions if m!="say" or row["facts"].get("nearbyChat") is True],
+            "methods":[m for m in ctrl.driver.actions
+                       if (m!="say" or row["facts"].get("nearbyChat") is True)
+                       and (m!="consult" or row["facts"].get("canConsultCompanion") is True)],
             "unresolvedRequestIds":ctrl.journal.pending()}
 
 

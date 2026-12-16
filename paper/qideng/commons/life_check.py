@@ -58,9 +58,14 @@ class _Window:
         self.menu = None
         self.offers = threading.Event()
         self.result = threading.Event()
+        self.guide = threading.Event()
 
     def accept(self, ident, packet):
-        if ident == 1:
+        if ident == 0x8F:
+            body = packet.read()
+            if all(s.encode() in body for s in ("行旅手册", "任务指引", "好友簿")):
+                self.guide.set()
+        elif ident == 1:
             entity = _readint(packet)
             self.entities[uuid.UUID(bytes=packet.read(16))] = entity
         elif ident == 0x3C:
@@ -108,7 +113,7 @@ def _observe(peer):
     receive = peer._receive
 
     def observe(ident, buf):
-        if peer.phase == "play" and ident in (1, 0x3C, 0x35, 0x12, 0x14):
+        if peer.phase == "play" and ident in (1, 0x3C, 0x35, 0x12, 0x14, 0x8F):
             window.accept(ident, io.BytesIO(buf.getvalue()[buf.tell():]))
         return receive(ident, buf)
 
@@ -216,7 +221,7 @@ def _verify(lab, peer, restart):
             _move(lab, "3.5 71 -0.5")
             time.sleep(.4)
             window.click(peer, posts[0, "qd_guide"], False)
-            peer.wait("栖灯城务手册")
+            assert window.guide.wait(10), "guide did not open the handbook"
             print("PASS three guides and three golems, right-click opens town menu", flush=True)
             lab.send("qdr status")
             line = lab.wait("P2 STATUS registered=12 ")

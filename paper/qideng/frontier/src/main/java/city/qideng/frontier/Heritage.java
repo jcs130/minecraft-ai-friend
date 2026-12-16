@@ -107,7 +107,7 @@ final class Heritage {
 
     static boolean protectedAt(World w,int x,int y,int z) {
         if (!Frontier.scoped(w)) return false;
-        if (Frontier.managed(w) && (TownGuard.inside(x,y,z) || Landmark.at(w.getSeed(),x,y,z)!=null)) return true;
+        if (Frontier.managed(w) && (TownGuard.inside(x,y,z) || Estates.at(x,y,z)!=null || Landmark.at(w.getSeed(),x,y,z)!=null)) return true;
         return at(w,x,y,z)!=null;
     }
 
@@ -167,6 +167,9 @@ final class Heritage {
         int x=target.getX(),y=target.getY(),z=target.getZ();
         Location from=p.getLocation();
         if(Frontier.managed(w)) {
+            var area=Estates.at(x,y,z);
+            if(area!=null) return area.title()+" · 入口 "+area.i()+" "+area.j()+" "+area.k()+
+                " · "+direction(from,area.i(),area.j(),area.k());
             Landmark a=Landmark.at(w.getSeed(),x,y,z);
             if(a!=null) return entrance(from,a);
         }

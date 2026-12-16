@@ -164,6 +164,11 @@ class Client:
             x, y, z, yaw, pitch, flags = struct.unpack(">ddd24xffI", buf.read())
             self.pose = tuple(value + (self.pose[i] if flags & (1 << i) else 0.0)
                               for i, value in enumerate((x, y, z, yaw, pitch)))
+            # The first loopback acknowledgement may arrive in the login tick,
+            # before Paper has sampled the spawn position for movement checks.
+            # Leave the pose and token intact. Later teleports stay immediate.
+            if not self._ready.is_set() and self._closing.wait(0.15):
+                return
             self._send(0, _varint(teleport) + struct.pack(">dddff", *self.pose))
             if not self._ready.is_set():
                 self._send(0x2C)  # player loaded

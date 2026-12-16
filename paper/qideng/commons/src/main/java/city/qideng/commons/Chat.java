@@ -47,12 +47,12 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
         lastShout.clear();
     }
 
-    private static boolean sensitive(String body) {
+    static boolean sensitive(String body) {
         String normalized = Normalizer.normalize(body, Normalizer.Form.NFKC).replaceAll("\\p{Cf}", "");
         return CREDENTIAL.matcher(normalized).find();
     }
 
-    private static void warning(Player player) {
+    static void warning(Player player) {
         player.sendMessage(Component.text("这条消息可能包含登录口令，已拦截。请使用账号命令。", NamedTextColor.RED));
     }
 
@@ -107,10 +107,19 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
                 badge.append(name.colorIfAbsent(NamedTextColor.WHITE))
                      .append(Component.text("　", NamedTextColor.WHITE))
                      .append(text.colorIfAbsent(NamedTextColor.WHITE))));
-        if (!global && event.viewers().stream().noneMatch(a -> a != p)) {
+        event.setCancelled(false);
+    }
+
+    // A later HIGHEST listener can consume a private, face-to-face conversation.
+    // Report an empty *player* audience only after the routing decision is final.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void noAudience(ChatEvent event) {
+        String raw = event.signedMessage().message().strip();
+        if (raw.startsWith("!") || raw.startsWith("！")) return;
+        Player p = event.getPlayer();
+        if (event.viewers().contains(p) && event.viewers().stream().noneMatch(a -> a != p)) {
             p.sendMessage("附近 48 格内没有其他玩家收听。使用 !内容 可向全服喊话。");
         }
-        event.setCancelled(false);
     }
 
     @Override public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
@@ -147,7 +156,7 @@ final class Chat implements Listener, CommandExecutor, TabCompleter {
             return;
         }
         Player listener = plugin.getServer().getPlayerExact(privateLine.group(1));
-        if (listener != null && !Session.ready(listener)) {
+        if (listener == null || !Session.ready(listener) || !sender.canSee(listener) || !listener.canSee(sender)) {
             event.setCancelled(true);
             sender.sendMessage("对方暂时无法接收私信。");
         }

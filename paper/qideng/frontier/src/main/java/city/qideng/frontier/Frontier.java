@@ -20,6 +20,17 @@ public final class Frontier extends JavaPlugin implements Listener {
     private Repairs repairs;
     private boolean lab;
 
+    public World adventureWorld() { return active; }
+    /** Read-only site preview for the guild. Grants no permission and never loads an unvisited chunk. */
+    public boolean outsideEstate(Location at) {
+        return Bukkit.isPrimaryThread() && at!=null && managed(at.getWorld()) && at.isChunkLoaded()
+            && !Heritage.protectedAt(at.getWorld(),at.getBlockX(),at.getBlockY(),at.getBlockZ());
+    }
+    public void registerEstate(World target,String title,int[] box,int[] entrance) {
+        if (!Bukkit.isPrimaryThread() || !managed(target)) throw new IllegalStateException("unmanaged estate");
+        Estates.add(title,box,entrance);
+    }
+
     static boolean managed(World w) { return w != null && w==active; }
 
     /** A registered store, even if its original worker is off duty. Never discovers or loads a site. */
@@ -31,6 +42,14 @@ public final class Frontier extends JavaPlugin implements Listener {
 
     public boolean attendStore(org.bukkit.entity.Villager body,boolean counter) {
         return registeredHouse(body)!=null && villages.attend(body,counter);
+    }
+    /** A brief pause after the registered shopkeeper has actually replied to this visitor. */
+    public boolean acknowledgeVisitor(org.bukkit.entity.Villager body,Player visitor) {
+        return registeredHouse(body)!=null && visitor!=null && villages.listen(body,visitor,null);
+    }
+    /** The caller owns a specific queued question. Its validity is checked only on the server thread. */
+    public boolean awaitReply(org.bukkit.entity.Villager body,Player visitor,java.util.function.BooleanSupplier pending) {
+        return registeredHouse(body)!=null && visitor!=null && pending!=null && villages.listen(body,visitor,pending);
     }
     static boolean scoped(World w) {
         if (w==null || active==null) return false;
@@ -93,6 +112,7 @@ public final class Frontier extends JavaPlugin implements Listener {
     }
 
     @Override public void onDisable() {
+        Estates.clear();
         Heritage.clear();
         if (active!=null) {
             encounters.close();

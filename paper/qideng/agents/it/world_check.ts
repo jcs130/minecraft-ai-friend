@@ -135,7 +135,32 @@ if(process.argv[2]==='--fixture'||process.argv[2]==='--social'){
       assert.equal((await invoke('pause')).autonomousWake,false);
       console.log('PASS idle subscription, attributed single event, nearby speech, durable ID, hold');
     }else{
+    let home=await invoke('observe');
+    for(let i=0;i<20&&home.facts.companion?.state!=='present';i++){
+      await new Promise(resolve=>setTimeout(resolve,250));
+      home=await invoke('observe');
+    }
+    assert.equal(home.facts.canConsultCompanion,true);
+    const partner=home.facts.companion;
+    assert.equal(partner.state,'present');
+    assert.equal(partner.careConsent,false);
+    const guidance=await invoke('consult',{observationId:home.observationId,uuid:partner.bodyUuid,
+      companionId:partner.actorId,generation:partner.generation,topic:'direction'});
+    assert.equal(guidance.evidence.event.operationId,guidance.requestId);
+    assert.equal(guidance.externalSpeechEvent,true);
+    assert(!('text' in guidance.evidence.event));
+    const adviceReceipt=await invoke('result',{requestId:guidance.requestId});
+    assert(adviceReceipt.replayed);
     const start=await invoke('observe');
+    const advice=events.filter(e=>e.type==='qideng.conversation'&&(e.meta as Row)?.speakerKind==='companion');
+    assert.equal(advice.length,1);
+    assert.equal(advice[0].origin,'external');
+    assert.equal(advice[0].senderKey,'companion/'+partner.actorId);
+    assert.equal((advice[0].meta as Row)?.scope,'self');
+    assert.equal((advice[0].meta as Row)?.operationId,guidance.requestId);
+    assert.equal(triggers[events.indexOf(advice[0])],'piggyback');
+    assert(!JSON.stringify([start,adviceReceipt,guidance]).includes(String(advice[0].text)));
+    console.log('PASS owner opt-in, consultation, single external event, no self-wake or repeated line');
     const move={at:[9,-60,8],observationId:start.observationId};
     const cancelled=await invoke('move',move,true,'preabort',AbortSignal.abort());
     assert(cancelled.dispatchSkipped);
@@ -177,8 +202,8 @@ if(process.argv[2]==='--fixture'||process.argv[2]==='--social'){
     assert.equal(answer.evidence.event.operationId,answer.requestId);
     assert.equal(answer.externalSpeechEvent,true);
     const after=await invoke('observe');
-    assert.equal(events.filter(e=>e.type==='qideng.conversation').length,1);
-    const message=events.find(e=>e.type==='qideng.conversation');
+    assert.equal(events.filter(e=>e.type==='qideng.conversation').length,2);
+    const message=events.find(e=>e.type==='qideng.conversation'&&(e.meta as Row)?.speakerKind==='resident');
     assert.equal(message?.origin,'external');
     assert.equal(message?.senderKey,'resident/r01');
     assert(!JSON.stringify(after).includes(String(message?.text)));

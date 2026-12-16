@@ -14,6 +14,7 @@ import uuid
 from nearby import HostedPlayer, synthetic, environment, options, assert_clean, move
 from replay import Client
 from host.actions import center, walk_path, standing
+from host.contract import IDENTITY, WORLD
 
 
 def decide(prompt, choices, local):
@@ -77,6 +78,23 @@ def proposals(row):
     return steps
 
 
+def original_route(player,start,other,direction,goal,attempts=8):
+    """Wait briefly for temporary pedestrian traffic, never change the agreed route."""
+    expected=next(e for e in start["facts"]["entities"] if e["uuid"]==other)
+    for i in range(attempts):
+        if i:
+            time.sleep(.18)
+        row=player.observe()
+        assert all(row[k]==start[k] for k in IDENTITY+WORLD), "participant changed"
+        facts=row["facts"]
+        assert any(e["uuid"]==other and e["entityId"]==expected["entityId"]
+                   for e in facts["entities"]), "invited participant no longer visible"
+        assert standing(facts["position"])==standing(start["facts"]["position"]), "meeting point changed"
+        if proposals(row).get(direction)==goal:
+            return row
+    raise AssertionError("original proposal is no longer safe; did not dispatch movement")
+
+
 def exercise(lab,a,b,local):
     lab.send("time set day")
     lab.send("weather clear")
@@ -124,8 +142,7 @@ def exercise(lab,a,b,local):
     print("PASS separate 777 sessions exchanged invitation and reply via identical message IDs",flush=True)
     if answer=="decline":
         raise AssertionError("partner declined; no movement attempted")
-    row=a.observe()
-    assert row["worldUuid"]==start["worldUuid"] and goal==proposals(row)[direction]
+    original_route(a,start,n,direction,goal)
     led=a.act(uuid.uuid4().hex,"move",target={"at":goal})
     assert led["status"]=="completed" and led["evidence"]["steps"]>=2,led["reason"]
     before=b.observe()["facts"]

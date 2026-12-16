@@ -42,6 +42,32 @@ enum SkyRole {
         return null;
     }
 
+    SkyDialogue.Portrait portrait() {
+        return switch(this) {
+            case LINXI -> portrait("南桥灯台","温和沉静，习惯先问清来路",
+                "第一次独自当值时，一阵雾把桥吞了。我把灯芯剪短，才看清脚边那排旧桥钉。",
+                "给南桥的旧灯画一张雾中也看得懂的归途图",VERA,"桥灯");
+            case SULI -> portrait("苏璃茶馆","热心细致，喜欢拿香气和口感打比方",
+                "初来时风大，茶杯总凉得快。我把杯子藏进刚出炉的松饼篮里，才送出第一杯热茶。",
+                "试一份放凉了也松软的桂花饼，给晚归的朋友留着",MIA,"茶盏");
+            case VERA -> portrait("星光书阁","爱追问细节，遇到没把握的事会明说",
+                "我在旧书背面发现半幅手绘星图，顺着背面的水痕，才认出画图的人坐在桥边。",
+                "和守桥人补完泛黄星图上的引路星",LINXI,"星签");
+            case MIA -> portrait("冒险者公会","利落爽朗，习惯先听清对方想做什么",
+                "最早的委托簿上有张茶渍，是我第一次熬夜核账时苏璃留下的印记。我一直没舍得换掉。",
+                "让回城的人都有地方坐下说一说路上的见闻",SULI,"信笺");
+            case BARTON -> portrait("云城工坊","话少实在，说起材料会耐心解释",
+                "我入行时做的第一件活儿是补风箱。风声一稳，师傅就知道我没偷懒。",
+                "修好那枚只在顺风时才会响的报时铃",ALLEN,"风箱");
+            case ALLEN -> portrait("东斗技场","公正坦率，尤其关照第一次登台的人",
+                "我第一次做裁判，开场铃没响。巴顿用铜杯敲了三下，从此我每场都会先听铃。",
+                "给第一次上场的人留出从容热身的时间",BARTON,"铜铃");
+        };
+    }
+    private SkyDialogue.Portrait portrait(String place,String nature,String tale,String wish,SkyRole friend,String mark) {
+        return new SkyDialogue.Portrait(id,name,title,place,nature,identity+tale,wish,friend.id,mark,tint);
+    }
+
     void dress(Mannequin body) {
         UUID skinId=UUID.nameUUIDFromBytes(("qideng:sky:"+id).getBytes(StandardCharsets.UTF_8));
         var profile=ResolvableProfile.resolvableProfile().name("qd_"+id).uuid(skinId)

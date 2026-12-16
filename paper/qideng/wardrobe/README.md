@@ -25,6 +25,14 @@
 - 未启用的观察者照常看 34 位地面居民的人形，接受独立 `/folk pack` 后可看专属皮肤。浮岛沿用六种普通人形。其他野生村民、远镇分铺、个人伙伴和交互板都不套用这批模型。模型开关不授权聊天、照护、模型推理或语音。
 - 选择和接收开关写入自己的 Paper 玩家数据。插件目录中的 `catalog.bin` 是 120 字节的服务器缓存标识，随实例备份，勿随包分发。新目录会产生新标识。控制台 `ysm` 仅输出接收、下发、拒绝与超时计数。服务端计数无法证明客户端已经渲染。
 
+## 离线图鉴
+
+从开发预发布取 `qideng-lookbook-26.3.zip`，解压后用浏览器打开 `qideng-lookbook.html`。按地区、名字、职业或掌故搜索，点熟人翻到对方的小传。拖动转身或用左右键，空格暂停，双击回正。选择一套行旅衣装可以复制游戏内换装指令。
+
+`python -B wardrobe/lookbook.py` 从 [地面人设](../society/src/main/resources/people.yml)、[浮岛人设](../cloud/src/main/java/org/qiandengji/hudpilot/SkyRole.java)和 [43 套原始造型](models.py)重建 `wardrobe/build/lookbook.html`。只用 Python 标准库，不需要服务器、声音或模型服务。图鉴用浏览器脚本绘制立体方块、前后衣纹和四种动作，无外部脚本、字体和请求。它展示设计数据，游戏里的光照、动作混合和遮挡以实际客户端为准。
+
+可用 `python -B wardrobe/it/lookbook.py --browser "浏览器可执行文件路径"` 调用支持无头模式的 Chromium 系浏览器。每次建立空白临时配置，检查 43 套服装共 172 个姿势、7 个筛选按钮和熟人跳转。验证页面从源码即时生成，读取结果后即关闭浏览器。
+
 ## 复建与验收
 
 从 `paper/qideng` 操作。先按[居民说明](../society/README.md)运行一次 `society/it/village.py` 构建原有依赖。显卡复验仅在具有合法 26.3 客户端文件和对应资源的 Windows 机器执行，客户端布局见[实景记录](../reports/QD8.md)。命令中的 `--accept-eula` 只供已经同意 Minecraft EULA 的服主使用。
@@ -39,3 +47,19 @@ python -B society/it/village.py --cache .lab --wardrobe --accept-eula
 `assemble.py` 校验并读取固定版本的 [ModernYSM](https://github.com/hongshaoluobotou/ModernYSM/tree/924d41616ae02e8cb37e9a807bf5d033db2fc151)，编译[原创几何和动作](models.py)，用[居民人设](../society/src/main/resources/people.yml)生成贴图。模型沿用 [YSM 分组与定位规则](https://ysm.cfpa.team/wiki/tph2yetr/)。Java 编码检查在临时目录中执行。最终插件只带自研代码、原创模型、必要的 Java 编解码类及其[许可声明](src/main/resources/META-INF/NOTICE.md)，不安装客户端、第三方模型、原生库或 Web 服务。
 
 `viewer.py` 使用合成账号、新客户目录、隐藏窗口与回环测试服。检查真实客户端模型 ID、普通观察者、准星交互、跨世界和清除。加 `--tour` 覆盖三镇、百工渡和资源包共存。测试目录可能含临时登录数据，交付时仅摘录脱敏结果，不复制日志原件或存档。
+
+## 本机实拍与试听页
+
+[离线导览生成器](tools/tour/build.py)把五张游戏实拍和六段定制音色放进单个 HTML 文件。只读指定文件。没有自动播放、麦克风、安装或上传操作。页面里的名字和字幕对应本服角色，打包前逐份看过截图并核对合成音色与台词。不要使用真人录音或带有玩家信息的画面。
+
+- `--vanilla` 指向 [普通客户端](../society/it/render.py)的截图目录，读取 `shot-base.png` 与 `shot-folk.png`。
+- `--ysm` 指向 [行装客户端](it/viewer.py)的截图目录，读取 `shot-peertown.png`、`shot-peertrade.png`、`shot-skybio.png`。五张截图都使用 1100 × 680 原图。
+- `--voices` 指向本机已获授权的六段合成示例，文件名依次为 `linxi.wav`、`suli.wav`、`vera.wav`、`mia.wav`、`barton.wav`、`allen.wav`。每段上限十秒，单声道 PCM16，48 kHz。参看[音色表](../cloud/speech/README.md)与[页面台词](tools/tour/tour.html)。
+- 默认生成独立页。加 `--links` 可链接同目录的四十人图鉴、城镇导览和工坊图，缺少任一文件时停止。输出文件须用新名字。媒体和生成页保留在私有工作目录，不放入服务端、仓库和发布附件。
+
+在 `paper/qideng` 下运行。第二条命令用 Node 核对选择、试听、停止、错误处理和键盘操作的逻辑。
+
+```powershell
+python -B wardrobe/tools/tour/build.py --vanilla .lab/plain/screenshots --ysm .lab/ysm/screenshots --voices .lab/samples --out .lab/tour.html
+node wardrobe/tools/tour/test.cjs
+```

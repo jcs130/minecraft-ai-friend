@@ -119,6 +119,14 @@ class View(yard.Pages):
             time.sleep(.12)
         raise AssertionError(("missing appearance", key, self.kinds.get(uid), self.window.entities.get(uid)))
 
+    def card(self):
+        wire = self.pages.get(timeout=10)
+        assert wire[:2] == b"\x00\x0a"
+        page = nbt(wire[1:2] + bytes(2) + wire[2:])
+        assert page["type"] == "minecraft:multi_action" and not page["pause"] and "按键选择" in str(page["actions"])
+        assert "灯河百相" in str(page["title"]) and "qideng:folio" in str(page["body"])
+        return page
+
     def choose(self, dialog, title):
         for a in dialog["actions"]:
             if isinstance(a["label"], str):
@@ -194,6 +202,10 @@ def private(lab, p, view, q, other):
     time.sleep(.7)
     before = stats(lab, "r01")
     cmd(p, "r01")
+    card = view.card()
+    assert "木槿" in str(card["body"]) and "qideng:folio" in str(card["body"])
+    assert "悄悄说" in str(card["body"]) and not card.get("inputs")
+    cmd(p, "detail r01")
     dialog = view.page("木槿")
     assert "words" in str(dialog["inputs"])
     view.talk(dialog, "我喜欢蓝色，能去棚下避雨吗")
@@ -233,14 +245,13 @@ def dock(lab, p, view, found):
     assert white >= 6 and not stock(lab, 43, 19), white
     before = stats(lab, "flag")
     print("before meeting", before, "white", white, flush=True)
-    cmd(p, "flag")
+    cmd(p, "detail flag")
     page = view.page("锦书")
     view.choose(page, "去找白绒")
     p.wait("已约白绒", 5)
     d = until(lab, lambda data: data["pairs"] > before["pairs"] and data["shared"] > before["shared"],
               "conversation and one physical transfer", 47, "flag")
-    if LOCAL:
-        assert d["local"] >= before["local"] + 2
+    assert d["local"] == before["local"] and d["scripts"] >= before["scripts"] + 2
     assert stock(lab, 33, 21) == white - 6
     assert stock(lab, 43, 19) == 6
 
@@ -328,12 +339,12 @@ def revisit(lab, initial):
     yard.detach(lab, p)
 
 
-def clean(lab):
+def clean(lab, extra_private=()):
     for path in (lab.home / "logs").glob("*.log*"):
         with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as f:
             for line in f:
                 assert b"/ERROR]" not in line and b"Failed to handle packet" not in line, path.name
-                for private in ("我喜欢蓝色", "我喜欢红色", "还记得我喜欢什么颜色吗"):
+                for private in ("我喜欢蓝色", "我喜欢红色", "还记得我喜欢什么颜色吗", *extra_private):
                     assert private.encode() not in line, "private input logged"
     print("PASS clean Paper logs, no private questions", flush=True)
 
@@ -358,11 +369,22 @@ def main():
             cmd(p, "pack off", "已恢复原版人物")
             assert view.packs.get(timeout=5) == (0x51, b"\x01" + uid)
             view.check_face(found["flag"], "flag", False)
-            yard.detach(lab, p, q)
+            # Keep the main player online through a save while HuskHomes persists
+            # the observer's location. Never suppress SQLite errors in clean().
+            q.check()
+            q.close()
+            lab.wait("QdOther left the game", 20)
+            lab.peers.remove(q)
+            yard.send(lab, "save-all flush", "Saved the game", 40)
+            yard.send(lab, "commonscheck", "COMMONS ready=true verified=1 basic=1 unsafe=0")
+            yard.detach(lab, p)
             end = stats(lab)
             assert end["pending"] == end["meetings"] == end["packs"] == 0, end
             if not LOCAL:
-                assert end["local"] == 0 and end["fallback"] >= 3
+                # Since qd14 only the player's question goes through Brain.choose.
+                # Neighbours use Director.script even when a model is available.
+                assert end["local"] == 0 and end["fallback"] == end["private"] == 1, end
+                assert end["scripts"] >= 2 and end["shared"] >= 1, end
             print("PASS first boot", end, flush=True)
         check_book(lab, False)
         with lab.run():

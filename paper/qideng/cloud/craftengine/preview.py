@@ -24,7 +24,7 @@ def pack_meta(enabled):
             'version: "1.0"\ndescription: "Qideng sky menu icons"\n').encode()
 
 
-def definitions():
+def definitions(fallback=False):
     # The keys are content IDs. The base material is never a definition key.
     lines = ["items:"]
     for _, name, title, _, _ in ICONS:
@@ -32,13 +32,15 @@ def definitions():
             f"  {NS}:{name}:",
             "    material: paper",
             "    custom_model_data: 0",
-            f"    item_model: {NS}:{name}",
+            *([] if fallback else [f"    item_model: {NS}:{name}"]),
             "    data:",
             f'      item_name: "{title}"',
-            "    model:",
-            "      type: minecraft:model",
-            f"      path: {NS}:item/sky/{name}",
         ])
+        if fallback:
+            lines += ["      components:", "        minecraft:custom_model_data:",
+                      f'          strings: ["{NS}:{name}"]']
+        else:
+            lines += ["    model:", "      type: minecraft:model", f"      path: {NS}:item/sky/{name}"]
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -53,7 +55,7 @@ def unique(z):
         raise ValueError("duplicate ZIP path")
 
 
-def icon_assets(z, stem, name, size, span):
+def icon_assets(z, stem, name, size, span, fallback=False):
     route = json.loads(read_file(z, f"assets/qiandeng/items/vfx/{stem}.json"))
     if route != {"model": {"type": "minecraft:model", "model": f"qiandeng:vfx/{stem}"}}:
         raise ValueError(f"wrong upstream route for {stem}")
@@ -76,6 +78,10 @@ def icon_assets(z, stem, name, size, span):
     scale = round(14 / span, 6)
     view = {"rotation": [90, 0, 0], "scale": [scale] * 3}
     model["display"] = {"gui": view, "fixed": view}
+    if fallback:
+        for key, width in [("firstperson_righthand", 9), ("firstperson_lefthand", 9),
+                           ("thirdperson_righthand", 6), ("thirdperson_lefthand", 6), ("ground", 6)]:
+            model["display"][key] = {"rotation": [90, 0, 0], "scale": [round(width / span, 6)] * 3}
     model["gui_light"] = "front"
     model["textures"]["0"] = f"{NS}:item/sky/{name}"
     return {
@@ -84,15 +90,30 @@ def icon_assets(z, stem, name, size, span):
     }
 
 
-def project(source, enabled=False):
-    files = {"pack.yml": pack_meta(enabled), "configuration/icons.yml": definitions()}
+PAPER = "resourcepack/assets/minecraft/items/paper.json"
+
+
+def paper_select():
+    # Exact strings avoid claiming a range of other plugins' numeric model IDs.
+    return {"model": {
+        "type": "minecraft:select", "property": "minecraft:custom_model_data", "index": 0,
+        "cases": [{"when": f"{NS}:{name}", "model": {
+            "type": "minecraft:model", "model": f"{NS}:item/sky/{name}"}} for _, name, *_ in ICONS],
+        "fallback": {"type": "minecraft:model", "model": "minecraft:item/paper"},
+    }}
+
+
+def project(source, enabled=False, fallback=False):
+    files = {"pack.yml": pack_meta(enabled), "configuration/icons.yml": definitions(fallback)}
+    if fallback:
+        files[PAPER] = (json.dumps(paper_select(), separators=(",", ":")) + "\n").encode()
     with ZipFile(source) as z:
         unique(z)
         meta = json.loads(read_file(z, "pack.mcmeta"))["pack"]
         if any(meta[k] != [97, 1] for k in ("min_format", "max_format")):
             raise ValueError("expected the Minecraft 26.3 (97.1) preview")
         for stem, name, _, size, span in ICONS:
-            files.update(icon_assets(z, stem, name, size, span))
+            files.update(icon_assets(z, stem, name, size, span, fallback))
     return files
 
 
@@ -122,12 +143,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=SOURCE, help="97.1 VFX preview ZIP")
     parser.add_argument("--enabled", action="store_true", help="expect or export an enabled CE project for an isolated lab")
+    parser.add_argument("--paper-fallback", action="store_true", help="use an exact string selector on the client paper model")
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--out", type=Path, help="new CE resource project ZIP (never overwritten)")
     operation.add_argument("--check", type=Path, help="verify an existing CE project against the source preview")
     args = parser.parse_args()
     try:
-        files = project(args.source, args.enabled)
+        files = project(args.source, args.enabled, args.paper_fallback)
         payload = archive(files)
         verify(BytesIO(payload), files)
         if args.check:

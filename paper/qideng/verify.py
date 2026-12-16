@@ -6,9 +6,11 @@ import csv
 import itertools
 import hashlib
 import io
+import json
 import zipfile
 import re
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -21,25 +23,33 @@ def require(ok, message):
 
 
 def verify_archives():
+    from agents.verify_world import check_bundle
+    from cloud.release.bundle import MODULES, NAME, WORLD, verify_plugin
     directory = ROOT / "cloud/release"
+    expected = {NAME, WORLD, "qideng-sky-26.3.zip", "qideng-folk-26.3.zip", "qideng-lookbook-26.3.zip"}
+    version = json.loads((ROOT / "agents/package.json").read_text("utf8"))["version"]
+    require(WORLD == f"cortico-world-qideng-{version}.tgz", "Cortico release version")
     listing = (directory / "SHA256SUMS").read_text("ascii").splitlines()
     tracked = set()
     for line in listing:
         digest, name = line.split("  ")
-        require(re.fullmatch(r"qideng-(?:paper-26\.3-qd[0-9]+|sky-26\.3|folk-26\.3)\.zip", name), name)
+        require(name in expected, name)
         require(name not in tracked, "duplicate asset")
         tracked.add(name)
         source = directory / name
         require(hashlib.sha256(source.read_bytes()).hexdigest() == digest, name + " checksum")
+        if name == WORLD:
+            check_bundle(source)
+            continue
         with zipfile.ZipFile(source) as z:
             names = set(z.namelist())
             require(len(names) == len(z.namelist()) and z.testzip() is None, name + " contents")
             if name.startswith("qideng-paper-"):
-                from cloud.release.bundle import MODULES, NAME, verify_wardrobe
-                require(name==NAME and len(MODULES)==13,"current Paper update")
+                require(name==NAME and len(MODULES)==14,"current Paper update")
                 modules = set(MODULES)
-                with zipfile.ZipFile(io.BytesIO(z.read("plugins/qideng-wardrobe.jar"))) as clothes:
-                    verify_wardrobe(clothes)
+                for module in MODULES:
+                    with zipfile.ZipFile(io.BytesIO(z.read(f"plugins/qideng-{module}.jar"))) as plugin:
+                        verify_plugin(module,plugin)
                 entries = {f"plugins/qideng-{m}.jar" for m in modules} | {"README.md", "LICENSE"}
                 require(names == entries | {"SHA256SUMS"}, "unexpected Paper bundle files")
                 checks = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n}\n" for n in sorted(entries))
@@ -47,18 +57,79 @@ def verify_archives():
             if name.startswith("qideng-folk-"):
                 actors = (ROOT / "society/src/main/resources/people.yml").read_text("utf8")
                 keys = set(re.findall(r'^  - "([a-z0-9]+)\|', actors, re.M))
-                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys}
-                require(names == textures | {"pack.mcmeta"} and len({z.read(k) for k in textures}) == 34,
-                        "expected 34 different resident textures")
-    require(len(tracked) == 3 and {"qideng-sky-26.3.zip", "qideng-folk-26.3.zip"} <= tracked, "release set")
-    print("OK: 3 verified releases, 13 plugins, 34 unique resident skins, 43 optional animated models", flush=True)
+                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys | {"alia","qiyue"}}
+                art_root = "assets/qideng/textures/folio/"
+                plates = keys | {"linxi","suli","vera","mia","barton","allen","west","east"}
+                plates |= {f"tab{i}" for i in range(9)}
+                folio = {art_root + k + ".png" for k in plates}
+                font = "assets/qideng/font/folio.json"
+                sys.path.insert(0,str(ROOT/"society"))
+                from desk import resources
+                desk = resources()
+                require(len(desk)==29 and all(z.read(k)==data for k,data in desk.items()), "desk art differs from source")
+                entries = json.loads(desk["assets/qideng/font/desk.json"])["providers"]
+                require(len(entries)==69 and len({e["chars"][0] for e in entries[:-1]})==68 and
+                        len(entries[-1]["advances"])==641 and all(
+                            "assets/qideng/textures/"+e["file"][7:] in names for e in entries[:-1]),
+                        "missing or overlapping chat icons")
+                import stories
+                chapters = stories.resources()
+                frames = json.loads(chapters["assets/qideng/font/story.json"])["providers"]
+                require(len(chapters)==77 and len({e["chars"][0] for e in frames})==76 and
+                        all(z.read(k)==raw for k,raw in chapters.items()) and len(set(chapters.values()))==77,
+                        "missing, duplicate or mismatched story atlas")
+                import stations
+                banners = stations.resources()
+                require(len(banners)==22 and all(z.read(k)==v for k,v in banners.items()), "guild location art")
+                require(names == textures | folio | set(desk) | set(chapters) | set(banners) | {"pack.mcmeta", font} and
+                        len({z.read(k) for k in textures}) == 36, "unexpected resident pack files")
+                providers = json.loads(z.read(font))["providers"]
+                bitmaps = providers[:-1]
+                require(len(bitmaps) == len(folio) == 51 and providers[-1]["type"] == "space" and
+                        len({p["chars"][0] for p in bitmaps}) == 51 and
+                        all(p["type"] == "bitmap" and p["file"].startswith("qideng:folio/") for p in bitmaps) and
+                        {p["file"].replace("qideng:", "assets/qideng/textures/") for p in bitmaps} == folio,
+                        "expected one distinct glyph per folio sprite")
+                faces = {k:z.read(art_root+k+".png") for k in plates
+                         if not k.startswith("tab") and k not in ("west","east")}
+                require(len(set(faces.values())) == 40 and all(
+                    data == (ROOT / "society/portraits" / (k+".png")).read_bytes()
+                    for k,data in faces.items()), "expected the 40 original illustrations")
+            if name.startswith("qideng-lookbook-"):
+                require(names=={"qideng-lookbook.html","LICENSE"},"unexpected guide files")
+                page=z.read("qideng-lookbook.html").decode("utf8")
+                require("connect-src 'none'" in page,"guide must run offline")
+                data=json.loads(page.split('<script id="data" type="application/json">',1)[1].split("</script>",1)[0])
+                require(len(data)==len({r["id"] for r in data})==len({r["texture"] for r in data})==43,"portrait set")
+                require(len([r for r in data if r["friend"]])==40 and
+                        sum(len(r["poses"]) for r in data)==172,"guide contacts and poses")
+    require(tracked == expected, "release set")
+    print("OK: 5 verified archives, 14 plugins, 36 ground skins, 43 optional models, offline guide and Cortico World", flush=True)
+
+
+def verify_west_street():
+    for checks in ("continuity.py", "contracts.py"):
+        subprocess.run([sys.executable, "-I", "-B", str(ROOT / "guild/it" / checks)], check=True)
+    with tempfile.TemporaryDirectory(prefix="qideng-guide-") as work:
+        guide = Path(work) / "guide.html"
+        subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "guild/preview.py"), str(guide)],
+                       check=True)
+        with guide.open("rb") as f:
+            require(hashlib.file_digest(f, "sha256").hexdigest() ==
+                    "708834e3d26febb76e6bfaec8118bc701a2d01244851f6e49ed0685548e94472",
+                    "West Street guide differs from the 54-shot handoff")
+    print("OK: offline guild guide, 40 stores, 76 commissions and 4480 paired routes", flush=True)
 
 
 def verify_bundle():
     verify_archives()
+    verify_west_street()
     docs = [ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
             ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md", ROOT / "reports/QD7.md", ROOT / "reports/QD8.md",
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
+            ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/QD13.md", ROOT / "reports/QD14.md", ROOT / "society/DIRECTOR.md",
+            ROOT / "reports/ISLAND_SOCIETY.md", ROOT / "reports/QD15.md", ROOT / "reports/QD16.md", ROOT / "reports/QD17.md", ROOT / "society/FOLIO.md",
+            ROOT / "reports/QD18.md", ROOT / "guild/README.md", ROOT / "guild/REPORT.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):

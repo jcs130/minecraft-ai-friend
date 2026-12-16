@@ -4,15 +4,47 @@ from hashlib import sha256
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 from io import BytesIO
 import re
+import sys
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-MODULES=("access","agents","cloud","commons","core","frontier","growth","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd9.zip"
+MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
+NAME="qideng-paper-26.3-qd18a.zip"
+GUIDE="qideng-lookbook-26.3.zip"
+WORLD="cortico-world-qideng-0.1.5.tgz"
 
 
 def manifest(files):
     return "".join(f"{sha256(data).hexdigest()}  {name}\n" for name,data in sorted(files.items())).encode()
+
+
+def verify_plugin(module,contents):
+    """Reject an old local build before pairing plugins with new cross-plugin methods."""
+    if module not in MODULES or contents.namelist().count("plugin.yml")!=1 or contents.testzip():
+        raise ValueError(f"invalid plugin archive: {module}")
+    source=(ROOT/module/"src/main/resources/plugin.yml").read_bytes().replace(b"\r\n",b"\n")
+    if b"name: Qideng" not in source or contents.read("plugin.yml").replace(b"\r\n",b"\n")!=source:
+        raise ValueError(f"stale plugin descriptor: {module}")
+    if module=="wardrobe":
+        verify_wardrobe(contents)
+    if module=="guild":
+        verify_guild(contents)
+
+
+def verify_guild(contents):
+    """The server owner's private district archive and runtime state must never ship."""
+    allowed={"plugin.yml","aftermath.txt","charter.json","chronicles.txt","duties.json","echoes.tsv",
+             "expeditions.json","patrons.tsv","practices.tsv","relays.tsv","ripples.tsv","rotations.tsv","trades.tsv"}
+    names=contents.namelist()
+    if len(set(names))!=len(names) or not allowed<=set(names) or any(
+            not re.fullmatch(r"city/qideng/(session|guild)/[A-Za-z0-9_$]+[.]class",p) for p in set(names)-allowed):
+        raise ValueError("unexpected guild resource")
+    if "city/qideng/guild/Guild.class" not in names:
+        raise ValueError("missing guild entry point")
+    for name in allowed:
+        source=(ROOT/"guild/src/main/resources"/name).read_bytes().replace(b"\r\n",b"\n")
+        if contents.read(name).replace(b"\r\n",b"\n")!=source:
+            raise ValueError(f"stale guild resource: {name}")
 
 
 def verify_wardrobe(contents):
@@ -37,35 +69,42 @@ def verify_wardrobe(contents):
         raise ValueError("unexpected wardrobe resource")
 
 
+def archive(path,files):
+    with ZipFile(path,"w") as bundle:
+        for name,data in sorted(files.items()):
+            entry=ZipInfo(name)
+            entry.create_system=0
+            bundle.writestr(entry,data,compress_type=ZIP_DEFLATED,compresslevel=9)
+    with ZipFile(path) as bundle:
+        if set(bundle.namelist())!=set(files) or any(bundle.read(k)!=v for k,v in files.items()):
+            raise ValueError("archive mismatch")
+
+
 def main():
+    sys.path.insert(0,str(ROOT))
+    from agents.verify_world import check_bundle
+    check_bundle(HERE/WORLD)
     out=ROOT/"cloud/build"
     files={}
     for module in MODULES:
         name=f"qideng-{module}.jar"
         jar=(ROOT/module/"build"/name).read_bytes()
         with ZipFile(BytesIO(jar)) as contents:
-            if contents.testzip() or b"name: Qideng" not in contents.read("plugin.yml"):
-                raise ValueError(name)
-            if module=="wardrobe":
-                verify_wardrobe(contents)
-            for path in (() if module=="wardrobe" else contents.namelist()):
+            verify_plugin(module,contents)
+            for path in (() if module in ("guild","wardrobe") else contents.namelist()):
                 if not path.endswith(".class") and path not in {
                     "plugin.yml","config.yml","server.py","qiandeng-v3.schem","content.yml"} and not (
-                    module=="society" and path=="people.yml"):
+                    (module=="society" and path=="people.yml") or (module=="skyvoice" and path=="cast.tsv")):
                     raise ValueError(f"unexpected resource in {name}")
         files["plugins/"+name]=jar
     for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md"):
         files[source.name]=source.read_bytes().replace(b"\r\n",b"\n")
     files["SHA256SUMS"]=manifest(files)
-    with ZipFile(out/NAME,"w") as bundle:
-        for name,data in sorted(files.items()):
-            entry=ZipInfo(name)
-            entry.create_system=0
-            bundle.writestr(entry,data,compress_type=ZIP_DEFLATED,compresslevel=9)
-    with ZipFile(out/NAME) as bundle:
-        if set(bundle.namelist())!=set(files) or any(bundle.read(k)!=v for k,v in files.items()):
-            raise ValueError("archive mismatch")
-    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,HERE/"qideng-sky-26.3.zip",HERE/"qideng-folk-26.3.zip")})
+    archive(out/NAME,files)
+    sys.path.insert(0,str(ROOT/"wardrobe"))
+    from lookbook import make
+    archive(out/GUIDE,{"qideng-lookbook.html":make(),"LICENSE":files["LICENSE"]})
+    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,out/GUIDE,HERE/"qideng-sky-26.3.zip",HERE/"qideng-folk-26.3.zip",HERE/WORLD)})
     (out/"SHA256SUMS").write_bytes(sums)
     print(sums.decode("ascii"),end="")
 

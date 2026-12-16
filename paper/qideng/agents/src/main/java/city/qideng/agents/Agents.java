@@ -21,6 +21,10 @@ public final class Agents extends JavaPlugin {
             partners=new Partners(this,residents,growth,channel);
             channel.partners=partners;
             new PartnerMenu(partners);
+            if(Bukkit.getPluginManager().isPluginEnabled("QidengCommons")) {
+                try { PartnerPost.start(partners); }
+                catch(LinkageError old) { getLogger().warning("Partner letters need QidengCommons 0.3"); }
+            }
             Bukkit.getScheduler().runTaskTimer(this, seats::sweep, 100, 100);
             getLogger().info("Agent services ready, schema=1");
         } catch(Exception failure) {

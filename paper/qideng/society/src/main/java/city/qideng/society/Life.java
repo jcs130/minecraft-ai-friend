@@ -1,6 +1,7 @@
 package city.qideng.society;
 
 import java.util.*;
+import java.time.Instant;
 import java.util.concurrent.TimeUnit;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -16,6 +17,7 @@ final class Life {
     private static long now() { return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()); }
     static String key(Player p) { return "p:"+p.getUniqueId(); }
     private final Society city;
+    final Director director;
     private final int interval;
     private final Map<UUID,Turn> privateTalk=new HashMap<>();
     private final Map<UUID,Long> throttle=new HashMap<>();
@@ -34,15 +36,23 @@ final class Life {
         int step;
         Meet(Actor a,Actor b,boolean letter) { this.a=a; this.b=b; this.letter=letter; }
     }
-    private int pulses,turn,privateCount,approaches,exchanges,letters,helped,walks,rejected,planned;
+    private int pulses,turn,privateCount,approaches,exchanges,letters,helped,walks,rejected,planned,shopQuestions;
     private long timeline;
     private Actor deciding;
-    Life(Society city,int interval) { this.city=city; this.interval=interval; timeline=now()+14_000; }
+    Life(Society city,int interval) {
+        this.city=city;
+        this.interval=interval;
+        director=new Director(city.cast.directory,city.diary,Instant.now());
+        timeline=now()+14_000;
+    }
+    String goal(Cast.Person p) { return director.goal(p); }
+    String chapter(Cast.Person p) { return director.chapter(p); }
+    String schedule(Cast.Person p,long worldTime) { return Director.schedule(p,worldTime); }
 
     String status() {
         return "pending="+privateTalk.size()+" private="+privateCount+" visits="+approaches+" pairs="+exchanges
             +" letters="+letters+" shared="+helped+" moving="+walks+" dropped="+rejected
-            +" meetings="+meetings.size()+" planned="+planned;
+            +" meetings="+meetings.size()+" planned="+planned+" shopQuestions="+shopQuestions+" "+director.status();
     }
     void retire(Actor actor) {
         var meet=busy.get(actor.id());
@@ -155,6 +165,7 @@ final class Life {
     private String apply(Actor a,Actor b,Act act) {
         Villager v=a.body();
         switch(act) {
+            case point -> { return ""; }
             case shelter,market,wait_here -> {
                 if(!city.residents.takeWalk(a.uuid(),a.nativeGeneration(),act==wait_here?"wait":act.name())) return "";
                 walks++;
@@ -195,28 +206,55 @@ final class Life {
         if(!acceptable(words)) {
             p.sendMessage("请用一句简短的话，别填账号、密码、链接或联系方式。"); return;
         }
+        var desk=city.guild();
+        if(desk!=null && !a.person().distant() && desk.talk(p,a.id(),words)) return;
         var contacts=contacts(a,words);
         var memory=city.diary.get(a.id(),key(p));
         var recalled=Taste.requested(words,memory.interest());
-        String facts=optionsScene(a,contacts);
+        String facts=optionsScene(a,contacts)+director.context(a.person(),a.body().getWorld().getTime());
+        if(desk!=null && !a.person().distant()) facts+=desk.civicHint(a.id());
         if(recalled!=null && !recalled.isEmpty()) facts+="。这次问到的喜好是"+recalled+"，按原词回答。";
-        var request=new Input(a.person(),Mode.PLAYER,"旅人",friendName(a),facts,words,
-            memory,likes(words),subject(words),recalled==null?choices(a,contacts):Set.of(chat));
+        Set<Act> allowed=recalled==null?choices(a,contacts):Set.of(chat);
+        // An explicit errand must not silently turn into a greeting or go to a different friend.
+        if(recalled==null && !a.person().dock() && words.matches("^(?:请(?:你)?|麻烦(?:你)?)?(?:帮我)?捎(?:封|个)?(?:信|口信)给.+")) {
+            var recipient=contacts.neighbor!=null?contacts.neighbor:contacts.friend;
+            var action=contacts.neighbor!=null?neighbor:letter;
+            String to=words.substring(words.indexOf("给")+1).stripLeading();
+            if(recipient!=null && allowed.contains(action) && to.startsWith(recipient.name())
+                    && to.substring(recipient.name().length()).matches("^(?:[，,。！？!?、 ].*)?$")) {
+                allowed=Set.of(action);
+                facts+="。来访者请你联络"+recipient.name()+"，只答复愿意递送，不能声称已经送达。";
+            } else {
+                allowed=Set.of(chat);
+                facts+="。这次没有确认到可联系的收件人，不能承诺递送。";
+            }
+        }
+        var request=new Input(director.today(a.person()),Mode.PLAYER,"旅人",friendName(a),facts,words,
+            memory,likes(words),subject(words),allowed);
         var turn=new Turn(p,a,voice,now()+7200);
         privateTalk.put(p.getUniqueId(),turn);
         if(!city.brain.submit(request,decision->answer(turn,contacts,request,decision))) {
             privateTalk.remove(p.getUniqueId());
             p.sendMessage("排队的人有点多，稍后再聊。");
-        } else p.sendActionBar(Component.text(a.name()+"在听",NamedTextColor.AQUA));
+        } else {
+            // Do not let a shopkeeper walk behind the counter between accepting and answering.
+            // The turn's identity matters even when the same player starts a new conversation.
+            if(a.person().shop() && city.frontier.awaitReply(a.body(),p,
+                    ()->city.isEnabled() && privateTalk.get(p.getUniqueId())==turn && now()<=turn.due && city.valid(a)))
+                shopQuestions++;
+            p.sendActionBar(Component.text(a.name()+"在听",NamedTextColor.AQUA));
+        }
     }
     private void answer(Turn t,Contacts contacts,Input request,Decision d) {
         var p=t.player;
         var a=t.actor;
         if(!privateTalk.remove(p.getUniqueId(),t) || now()>t.due || !city.near(p,a)
-                || t.voice && city.focus(p)!=a.body()) { rejected++; return; }
+                || t.voice && !city.voice.addressed(p,a.body())) { rejected++; return; }
         var v=a.body();
         v.lookAt(p);
         String receipt=apply(a,contacts.target(d.action()),d.action());
+        if(a.person().shop() && (d.action()==chat || d.action()==greet || d.action()==decline))
+            city.frontier.acknowledgeVisitor(v,p);
         String line=receipt.isEmpty()?"等手上这件事忙完再说吧。":d.reply();
         if(d.action()==trade && v.getRecipeCount()>0)
             p.sendMessage(Component.text("店里有"+v.getRecipeCount()+"笔交易。普通右键打开货单。",NamedTextColor.YELLOW));
@@ -270,7 +308,7 @@ final class Life {
         }
         m.step=2;
         var a=m.a; var b=m.b;
-        var q=new Input(a.person(),Mode.OPEN,b.name(),friendName(a),context(m,a),"",
+        var q=new Input(director.today(a.person()),Mode.OPEN,b.name(),friendName(a),context(m,a),"",
             city.diary.get(a.id(),b.peer()),"",marker(a.id()),Set.of(chat,greet));
         if(!city.brain.submit(q,d->open(m,d))) end(m);
     }
@@ -294,7 +332,7 @@ final class Life {
             && city.yard.offerWool(b.uuid(),a.uuid(),false);
         if(mayShare) options.add(share);
         String extra=mayShare?"。双方在木桶旁，可以为锦书备一批六团白羊毛。":"";
-        var q=new Input(b.person(),Mode.REPLY,a.name(),friendName(b),context(m,b)+extra,first.reply(),
+        var q=new Input(director.today(b.person()),Mode.REPLY,a.name(),friendName(b),context(m,b)+extra,first.reply(),
             city.diary.get(b.id(),a.peer()),"",marker(a.id()),options);
         String topic=subject(first.reply());
         if(!city.brain.submit(q,d->reply(m,topic,d))) { end(m); return; }
@@ -322,7 +360,7 @@ final class Life {
     private void initiate() {
         if(deciding!=null || now()<timeline || !city.brain.idle() || !meetings.isEmpty()
                 || !privateTalk.isEmpty() || Bukkit.getOnlinePlayers().isEmpty()) return;
-        var nearby=city.actors.values().stream().filter(a->witness(a,20) && !busy.containsKey(a.id()))
+        var nearby=city.actors.values().stream().filter(a->!a.person().clerk() && witness(a,20) && !busy.containsKey(a.id()))
             .sorted(Comparator.comparingInt(a->a.person().index())).toList();
         if(nearby.isEmpty()) return;
         Actor a=nearby.get(Math.floorMod(turn++,nearby.size()));
@@ -330,8 +368,14 @@ final class Life {
         Actor b=c.friend;
         var options=choices(a,c);
         if(a.person().dock() && !city.yard.available(a.uuid())) return;
-        var q=new Input(a.person(),Mode.ROUTINE,friendName(a),friendName(a),optionsScene(a,c),"",
-            b==null?Bond.FIRST:city.diary.get(a.id(),b.peer()),"","",options);
+        var world=a.body().getWorld();
+        var action=director.routine(a.person(),world.getTime(),world.hasStorm(),options);
+        if(action==null) {
+            timeline=now()+3000;
+            return;
+        }
+        var q=new Input(director.today(a.person()),Mode.ROUTINE,friendName(a),friendName(a),optionsScene(a,c),"",
+            b==null?Bond.FIRST:city.diary.get(a.id(),b.peer()),"","",Set.of(action));
         timeline=now()+interval*1000L;
         deciding=a;
         if(!city.brain.submit(q,d->{
@@ -339,14 +383,16 @@ final class Life {
             if(!witness(a,20) || busy.containsKey(a.id()) || talking(a)
                     || a.person().dock() && !city.yard.available(a.uuid())) return;
             planned++;
-            if(d.action()==chat && potential(a,b)) arrange(a,b);
-            else apply(a,c.target(d.action()),d.action());
+            apply(a,c.target(d.action()),d.action());
         })) deciding=null;
     }
     void tick() {
         city.brain.drain();
         if(++pulses%2!=0) return;
-        if(pulses%80==0) city.diary.retry();
+        if(pulses%80==0) {
+            director.refresh(Instant.now());
+            city.diary.retry();
+        }
         for(var m:List.copyOf(meetings)) advance(m);
         initiate();
     }

@@ -1,4 +1,4 @@
-"""A hosted ordinary buyer and an independent observer, 19 plugins, disposable loopback only."""
+"""A hosted ordinary buyer and an independent observer, disposable loopback only."""
 import sys
 from pathlib import Path
 
@@ -11,7 +11,7 @@ sys.path.insert(0,str(t.ROOT / "agents/it"))
 import frontier_trade as trade
 from replay import Client
 
-def main():
+def main(purchase=trade.purchase):
     args=t.yard.base.options()
     lab,udp=t.prepare(args,False,35)
     folder=lab.home / "plugins/QidengAgents"
@@ -35,7 +35,7 @@ def main():
                 owner=t._single(lab,f"qd_worker_{style}_0")
                 key=f"s{style}0"
                 view.check_face(owner,key,True)
-                trade.purchase(lab,customer,town)
+                purchase(lab,customer,town)
                 view.check_face(owner,key,True)
                 live=t.stats(lab,key)
                 assert live["actor"]==key and live["eid"]==view.window.entities[owner]

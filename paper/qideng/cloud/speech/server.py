@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -22,7 +23,7 @@ CAST = {
     "allen": ("Junhao", 1.06),
 }
 
-# Public NPC aliases only. The six authorized code sequences stay outside Git.
+# Legacy island assignments. The extended cast uses the same six island voices.
 QIANDENG = {
     "linxi": "qdj-public-glass-bead-seller",
     "suli": "qdj-public-pear-basket-sorter",
@@ -40,25 +41,81 @@ def unique_keys(pairs):
     return values
 
 
-def load_cast(folder):
+MEN = frozenset("r02 r05 r08 r09 r12 s00 s01 s02 s03 s11 s14 s21 s23 smith fletch barton allen".split())
+SHOPS = frozenset(f"s{i}{j}" for i in range(3) for j in range(5))
+ROLES = frozenset(QIANDENG) | SHOPS | {f"r{i:02}" for i in range(1, 13)} | {
+    "smith", "armor", "cleric", "fletch", "ward", "flag", "sheep"}
+
+
+def catalog(path=None):
+    path = path or Path(__file__).with_name("cast.tsv")
+    if path.is_symlink() or path.stat().st_size > 65536:
+        raise ValueError("invalid catalog")
+    rows = path.read_text("utf8").splitlines()
+    if rows[0] != "speaker\tgender\tage\tvoice\torigin_job\tbranch_of\tcodes_sha256":
+        raise ValueError("invalid catalog header")
+    roles, digests = {}, {}
+    branches = {shop: [] for shop in SHOPS}
+    for line in rows[1:]:
+        role, gender, age, alias, job, shop, digest = line.split("\t")
+        owner = shop if role == "-" else role
+        if (owner not in ROLES or gender != ("男" if owner in MEN else "女")
+                or age not in {"年长", "中年", "成年", "青年"} or not job
+                or not re.fullmatch(r"(?:qdj-public-|deng-)[a-z0-9-]{2,64}", alias)
+                or alias in digests or not re.fullmatch("[a-f0-9]{64}", digest)):
+            raise ValueError("unverified voice assignment")
+        if role == "-" and shop in branches:
+            branches[shop].append(alias)
+        elif role in ROLES and role not in roles and shop == "-":
+            roles[role] = alias
+        else:
+            raise ValueError("invalid or duplicate speaker")
+        digests[alias] = digest
+    if (roles.keys() != ROLES or not all(branches.values()) or len(digests) != 111
+            or len(set(digests.values())) != len(digests)
+            or any(roles[k] != v for k, v in QIANDENG.items())):
+        raise ValueError("incomplete cast")
+    return roles, branches, digests
+
+
+def resolve(role, roles, branches):
+    if role in roles:
+        return roles[role]
+    match = re.fullmatch(r"(s[0-2][0-4])_([a-f0-9]{1,8})", role)
+    if not match:
+        raise ValueError("unknown voice")
+    group = branches[match[1]]
+    return group[int(match[2], 16) % len(group)]
+
+
+def load_cast(folder, extended=None):
     path = folder / "qiandeng.local.json"
     if path.resolve(strict=True) != path or not path.is_file():
         raise ValueError("invalid cast location")
     with path.open("rb") as stream:
-        data = stream.read(131073)
-    if len(data) > 131072:
+        data = stream.read(2_097_153)
+    if len(data) > 2_097_152:
         raise ValueError("oversized cast")
     bank = json.loads(data.decode("utf-8"), object_pairs_hook=unique_keys)
-    if not isinstance(bank, dict) or bank.keys() != set(QIANDENG.values()):
-        raise ValueError("expected the six assigned voices")
+    if not isinstance(bank, dict):
+        raise ValueError("expected a cast")
+    legacy = bank.keys() == set(QIANDENG.values())
+    if legacy and len(data) > 131072:
+        raise ValueError("oversized legacy cast")
+    if not legacy:
+        _, _, digests = extended or catalog()
+        if bank.keys() != digests.keys():
+            raise ValueError("incomplete voice bank")
     seen = set()
-    for codes in bank.values():
+    for alias, codes in bank.items():
         if not isinstance(codes, list) or not 8 <= len(codes) <= 128 or not all(
                 isinstance(row, list) and len(row) == 16 and
                 all(type(n) is int and 0 <= n < 1024 for n in row) for row in codes):
             raise ValueError("invalid MOSS audio codes")
+        if not legacy and hashlib.sha256(json.dumps(codes, separators=(",", ":")).encode()).hexdigest() != digests[alias]:
+            raise ValueError("wrong reference for alias")
         seen.add(tuple(map(tuple, codes)))
-    if len(seen) != len(QIANDENG):
+    if len(seen) != len(bank):
         raise ValueError("duplicate voice")
     return bank
 
@@ -88,7 +145,8 @@ def recognizer(folder):
 
 
 def synthesizer(folder, *, custom=False):
-    bank = load_cast(folder) if custom else None
+    extended = catalog() if custom and Path(__file__).with_name("cast.tsv").exists() else None
+    bank = load_cast(folder, extended) if custom else None
     import numpy as np
     import onnxruntime as ort
     import sentencepiece as sp
@@ -133,7 +191,7 @@ def synthesizer(folder, *, custom=False):
         raise ValueError("unexpected audio format")
     tokenizer = sp.SentencePieceProcessor(model_file=str(engine.manifest_dir / "tokenizer.model"))
     if custom:
-        cast = {role: (alias, 1.0) for role, alias in QIANDENG.items()}
+        roles, branches = extended[:2] if len(bank) > 6 else (QIANDENG, {})
         voices = bank
     else:
         cast = CAST
@@ -142,7 +200,8 @@ def synthesizer(folder, *, custom=False):
 
     def speak(line):
         role, encoded = line.split(b" ", 1)
-        voice, speed = cast[role.decode("ascii")]
+        key = role.decode("ascii")
+        voice, speed = (resolve(key, roles, branches), 1.0) if custom else cast[key]
         text = " ".join(base64.b64decode(encoded, validate=True).decode("utf-8").split())
         if not text or "\x00" in text or len(text) > 512:
             raise ValueError

@@ -46,6 +46,24 @@ public final class Guards {
             "{\"action\":\"chat\",\"reply\":123}"))
             reject(()->parse(question,invalid));
         assert fallback(question).reply().contains("蓝色");
+        var inn=new Cast.Person("suli","suli","苏璃","店主","浮空岛","热心","茶凉得快。","分一份松饼","mia","茶盏",1,2,35,"suli");
+        assert inn.island() && !inn.dock() && !inn.shop() && !inn.walker();
+        var personal=new Input(inn,Mode.PLAYER,"访客","米娅","茶馆","我喜欢什么颜色",bond,"","",Set.of(Act.chat,Act.greet));
+        assert parse(personal,"{\"action\":\"chat\",\"reply\":\"你喜欢蓝色。\"}").action()==Act.chat;
+        assert fallback(personal).reply().contains("蓝色");
+        for(String lie:List.of("发给你十枚灯币","已完成委托","奖励已到账","得到１２点经验","已转账","已支付","赠你三颗星徽"))
+            reject(()->parse(personal,"{\"action\":\"chat\",\"reply\":\"蓝色。"+lie+"\"}"));
+        var point=new Input(inn,Mode.PLAYER,"访客","米娅","茶馆","米娅在哪",Bond.FIRST,"","",Set.of(Act.point));
+        assert fallback(point).action()==Act.point;
+        assert parse(point,"{\"action\":\"point\",\"reply\":\"公会在那边。\"}").action()==Act.point;
+        reject(()->parse(point,"{\"action\":\"share\",\"reply\":\"这就去。\"}"));
+        for(var mode:List.of(Mode.OPEN,Mode.REPLY)) {
+            var mail=new Input(inn,mode,"米娅","米娅","茶馆","",Bond.FIRST,"","",Set.of(Act.letter,Act.decline));
+            assert fallback(mail).action()==Act.letter && !fallback(mail).reply().contains("蓝色");
+            reject(()->parse(mail,"{\"action\":\"point\",\"reply\":\"这就去。\"}"));
+            reject(()->parse(mail,"{\"action\":\"letter\",\"reply\":\"已发放。\"}"));
+        }
+        System.out.println("PASS island identities, service claims, gestures and letters");
         reject(()->new Brain(false,Map.of("r01","https://localhost/")));
         System.out.println("PASS private input, clause extraction, allowed decision and recall checks");
 

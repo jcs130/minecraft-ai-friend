@@ -14,11 +14,18 @@ from host.contract import operation
 
 
 @contextlib.contextmanager
-def synthetic(lab,seat):
+def synthetic(lab,seat,*,companion=False):
     """Provision only inside a newly guarded, disposable QidengAccess lab."""
     wire=LocalPlayer(*seat)
     try:
         wire.connect(before_auth=lambda p:register(lab,p))
+        if companion:
+            from partner import emit,step,buddy
+            lab.send("tp QdCity 8.5 -60 8.5")
+            lab.wait("Teleported QdCity")
+            time.sleep(.7)
+            emit(wire,"on")
+            step(wire,lambda row:buddy(row).get("state")=="present","owner invited companion")
     finally:
         wire.close()
     lab.wait(seat[3]+" left the game",10)

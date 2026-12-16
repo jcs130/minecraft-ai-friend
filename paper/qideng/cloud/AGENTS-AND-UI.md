@@ -1,5 +1,9 @@
 # 岛上居民、外观与界面
 
+## qd14 居民簿
+
+原版客户端直接使用 [Paper Dialog](https://docs.papermc.io/paper/dev/dialogs/) 的物品正文、文本框、按钮和一次性回调。看过 [ArcMenu](https://github.com/FENTAIIII/ArcMenu) 和 [FancyDialogs](https://fancyinnovations.com/docs/minecraft-plugins/fancydialogs/getting-started) 的菜单组织方式。此版没有增加外部菜单插件或强制资源包。主操作用金色，故事与语音用青色，删除记录需要二次确认。小传只放人物、心愿、作息和个人来往，公开见闻另放在今日手记。按钮依旧复核玩家身份、在场情况和一次性票据。
+
 [玩法](README.md) · [语音接入](../skyvoice/README.md) · [实测](../reports/SKY-AGENTS.md)
 
 ## 六位角色怎样作决定
@@ -15,19 +19,20 @@
 | barton | 巴顿修过艾伦的盾，会看余额和配装加成，提醒已解锁的装备免费切换 | 铜锭 | Makena |
 | allen | 艾伦负责东擂台，区分初练三次命中和后续守卫挑战 | 盾 | Kai |
 
-角色小故事和关怀对白是按原人设补写的内容。旧策划里未上线的交易行、镜像排位、强化等不会被当作可执行能力。六位驻点居民自动看向靠近的已验证玩家、招呼和检查进展，保持原服务位置。角色定位和语音只在 `qideng:sky` 生效。当前能力为本地规则、有限主题和状态感知，没有调用自由生成的大语言模型。
+角色小故事和关怀对白是按原人设补写的内容。旧策划里未上线的交易行、镜像排位、强化等不会被当作可执行能力。六位驻点居民自动看向靠近的已验证玩家、招呼和检查进展，保持原服务位置。角色定位和语音只在 `qideng:sky` 生效。如果同时安装配套的 [QidengSociety](../society/README.md)，每人也能参与自由对话、交友和通信。
 
 - [SkyRole](src/main/java/org/qiandengji/hudpilot/SkyRole.java) 提供身份、皮肤、服色与台词。[SkyLandmarks](src/main/java/org/qiandengji/hudpilot/SkyLandmarks.java) 每次启动创建六个 [Mannequin](https://jd.papermc.io/paper/26.3/org/bukkit/entity/Mannequin.html)。前版是关掉 AI 的村民。四处交互台继续用 Interaction 接右键、ItemDisplay 画道具、TextDisplay 画标题。六套人形与标题加上四组三实体共 24 个。它们都不占玩家名额，关服清理。
-- [SkyAgents](src/main/java/org/qiandengji/hudpilot/SkyAgents.java) 把文字、原生窗口和本地语音交给同一套 [IslandMind](src/main/java/org/qiandengji/hudpilot/IslandMind.java)。输入限定为可见、八格内、已验证且有出行权限的玩家。每名玩家的 PDC 按角色记录最近服务主题，跨登录可继续，问候不覆盖已有主题。三分钟内可对实际发生的分享、赐福、领单、换装和擂台进展跟进。只给出固定服务入口，消费、领奖仍走正常菜单与账本。
+- [SkyAgents](src/main/java/org/qiandengji/hudpilot/SkyAgents.java) 先把文字、原生窗口和本地语音交给同一套 [IslandMind](src/main/java/org/qiandengji/hudpilot/IslandMind.java)。输入限定为可见、八格内、已验证且有出行权限的玩家。每名玩家的 PDC 按角色记录最近服务主题，跨登录可继续，问候不覆盖已有主题。三分钟内可对实际发生的分享、赐福、领单、换装和擂台进展跟进。只给出固定服务入口，消费、领奖仍走正常菜单与账本。
+- [SkyDialogue](src/main/java/org/qiandengji/hudpilot/SkyDialogue.java) 把非业务闲聊交给已注册的居民系统。原来的六个实体由浮岛管理。问题、回复、指路、通信都要重新核对实体和见证人。回城开始即作废待发的个人回答。未安装居民系统时保留原来的角色台词。只有在服主开启本机模型时才使用回环推理。余额、委托、身份与旅行始终按实际游戏状态回答。
 - [SkyAdvisor](src/main/java/org/qiandengji/hudpilot/SkyAdvisor.java) 是可选 Bukkit 服务。只让本地适配器对“下一步”已有的服务选择排序。传入有限数值和状态，无姓名、UUID、原话或音频。回调在主线程，限读取已经算好的结果。未注册、返回越界或抛异常就沿用本地选择。没有装任何外部模型提供方。
 
 ## 原版客户端优先
 
 [Paper Dialog](https://docs.papermc.io/paper/dev/dialogs/) 实现私人问答，提供文本输入、业务入口、下一步和关闭。按钮回调限本人、一次、90 秒，执行时再次检查身份、距离和世界。交易沿用带所有者的库存菜单。普通右键仍办业务，潜行右键才进入交谈。
 
-[ArcMenu 项目](https://github.com/FENTAIIII/ArcMenu)与[官方文档](https://wiki.myarc.icu/doc/arcmenu)展示了用单人可见 Display、视线与点选实现的空间界面，适合后续地图和档案。项目公开说明涉及 ProtocolLib，测试列表截至 26.2，本次没拿到已验证的 26.3 组合。栖灯现有 PacketEvents 和原生 Dialog 已能完成问答。未装 ArcMenu、ProtocolLib 或强制包。
+[ArcMenu 项目](https://github.com/FENTAIIII/ArcMenu)与[官方文档](https://wiki.myarc.icu/doc/arcmenu)展示了用单人可见 Display、视线与点选实现的空间界面，适合后续地图和档案。历史社区版列出的编译验证到 26.2，[Premium 文档](https://docs.myarc.icu/en/getting-started/requirements/)列出 26.x。详见[五地画册与同类项目](../society/FOLIO.md)。栖灯现有 PacketEvents 和原生 Dialog 已能完成问答。未装 ArcMenu、ProtocolLib 或强制包。
 
-[CraftEngine 26.11 Beta](https://modrinth.com/plugin/craftengine/version/L1AtPEWP) 列出 26.3，可为菜单图标、道具和家具建立独立命名空间。[三个图标资源工程](craftengine/README.md) 采用合入的原始图与模型，默认关闭。完成归档和依赖引用检查。接下来需要隔离验证 CE 加载、资源包生成、接受与拒绝资源包两个客户端表现，并留意其 HTTP 分发设置。没有给线上加插件、额外端口或物品经济。
+[CraftEngine 26.11 Beta](https://modrinth.com/plugin/craftengine/version/L1AtPEWP) 列出 26.3，可为菜单图标、道具和家具建立独立命名空间。[三个图标资源工程](craftengine/README.md) 采用合入的原始图与模型，默认关闭。已在 21 插件隔离服验证 CE 启动、生成、背包和收包。独立模型在拒包时缺图，纸张兼容版用三个明确的字符串分支解决，普通纸不变。后者占用客户端的纸张模型路由，其他资源包要核对合并顺序。正式服沿用自愿加载的原生菜单，未加 CE 插件、额外端口或物品经济。
 
 ## 皮肤与可选模型
 

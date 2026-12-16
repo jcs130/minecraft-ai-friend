@@ -13,11 +13,14 @@ final class Cast {
                   String friend,String emblem,int coat,int trim,int index,String voice) {
         boolean shop() { return key.matches("s[0-2][0-4]"); }
         boolean walker() { return key.matches("r[0-9]{2}"); }
-        boolean dock() { return !shop() && !walker(); }
+        boolean island() { return district.equals("浮空岛"); }
+        boolean clerk() { return id.equals("alia") || id.equals("qiyue"); }
+        boolean dock() { return !clerk() && !shop() && !walker() && !island(); }
         String title() { return name+" · "+job; }
         boolean distant() { return !id.equals(key); }
     }
     final Map<String,Person> people=new LinkedHashMap<>();
+    final Map<String,Person> directory=new LinkedHashMap<>();
     Cast(Society plugin) throws IOException {
         var config=new YamlConfiguration();
         try(var stream=plugin.getResource("people.yml")) {
@@ -28,13 +31,14 @@ final class Cast {
         for(String line:config.getStringList("people")) {
             String[] a=line.split("[|]",-1);
             if(a.length!=12 || !a[0].matches("[a-z0-9]{2,8}") || !names.add(a[1]) || !emblems.add(a[8])
-                    || !a[11].matches("mia|linxi|suli|vera|barton|allen")) throw new IOException("invalid actor");
+                    || !a[11].matches("male|female")) throw new IOException("invalid actor");
             var colors=a[9].split(" ");
             var p=new Person(a[0],a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],a[8],
-                    Integer.parseInt(colors[3],16),Integer.parseInt(colors[5],16),people.size(),a[11]);
+                    Integer.parseInt(colors[3],16),Integer.parseInt(colors[5],16),people.size(),a[0]);
             if(people.put(p.key,p)!=null) throw new IOException("duplicate actor");
         }
         if(people.size()!=34) throw new IOException("incomplete cast");
+        directory.putAll(people);
         for(var p:people.values()) if(!people.containsKey(p.friend) || p.friend.equals(p.id))
             throw new IOException("unresolved friend");
     }
@@ -65,6 +69,6 @@ final class Cast {
         String place="澄青晓云杉南东碧柳鸣谷星".charAt(n/144%12)+""+"川岸桥岭溪渡谷湾原浦岬坞".charAt(n/1728%12);
         return new Person(p.key+"_"+house.replace(':','_'),p.key,first+tail,p.job,place+"分铺",
             p.nature,"从"+place+"来到远镇，学的是"+p.name+"一门的手艺。这间铺子开在路标 "+house+" 旁。",
-            "结识路过的行人，打听"+place+"的消息","",p.emblem,p.coat^(n&0x3f3f3f),p.trim,p.index,p.voice);
+            "结识路过的行人，打听"+place+"的消息","",p.emblem,p.coat^(n&0x3f3f3f),p.trim,p.index,p.voice+"_"+Integer.toHexString(n));
     }
 }

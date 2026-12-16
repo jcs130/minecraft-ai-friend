@@ -6,7 +6,7 @@ jdk=Path(os.environ['JAVA_HOME'])/'bin'
 def check(f,h):
     assert f.is_file() and hashlib.new('sha256' if len(h)==64 else 'sha1',f.read_bytes()).hexdigest()==h,f
     return f.resolve()
-def prep(cl,cache,ysm=None,vulkan=False):
+def prep(cl,cache,ysm=None,vulkan=False,controller=None):
     if os.name!='nt' or not __debug__:
         raise RuntimeError("Run the Windows lab with assertions enabled")
     cl=cl.resolve(strict=True)
@@ -44,12 +44,19 @@ def prep(cl,cache,ysm=None,vulkan=False):
                 f=tmp/Path(name).name
                 f.write_bytes(z.read(name));compilecp.append(f)
     if looks:compilecp.append(ysm)
+    extra_sources=[]
+    if controller:
+        extra_sources=[here/'clientlab'/'optional'/'TestGamepad.java']
+        with zipfile.ZipFile(controller) as z:
+            f=tmp/'test-sdl-api.jar'
+            f.write_bytes(z.read('META-INF/embeddedJars/sdl-api-fda4ece2775c-12.jar'))
+            compilecp.append(f)
     def classpath(args,libs):
         f=tmp/args
         f.write_text('-cp\n"'+';'.join(j.as_posix() for j in libs)+'"\n','utf-8')
         return '@'+str(f)
     classes=tmp/'classes';classes.mkdir()
-    subprocess.run([jdk/'javac.exe','-proc:none','-encoding','UTF-8',classpath('ccp',compilecp),'-d',classes,*sorted((here/'clientlab').glob('*.java'))],cwd=tmp,check=True)
+    subprocess.run([jdk/'javac.exe','-proc:none','-encoding','UTF-8',classpath('ccp',compilecp),'-d',classes,*sorted((here/'clientlab').glob('*.java')),*extra_sources],cwd=tmp,check=True)
     with zipfile.ZipFile(mods/'qdlab.jar','w',zipfile.ZIP_DEFLATED) as z:
         z.writestr('fabric.mod.json',json.dumps(dict(schemaVersion=1,id='qd_lab',version='0.0.1',environment='client',entrypoints=dict(client=['city.qideng.lab.LabClient']),mixins=['qd_lab.mixins.json'])))
         z.writestr('qd_lab.mixins.json',json.dumps(dict(required=True,minVersion='0.8',package='city.qideng.lab.mixin',client=['Offscreen'],injectors=dict(defaultRequire=1))))
@@ -77,6 +84,7 @@ def start(tmp,cl,port):
     uid=uuid.UUID(bytes=hashlib.md5(('OfflinePlayer:'+name).encode('ascii'),usedforsecurity=False).digest(),version=3)
     args=[str(jdk/'java.exe'),'-XX:ErrorFile='+str(tmp/'hs-error-%p.log'),'-Xms400m','-Xmx2600m','-XX:ActiveProcessorCount=4','-Duser.home='+str(tmp),'-Djava.io.tmpdir='+str(tmp),'-Djdk.net.hosts.file='+str(tmp/'hosts.lab'),'-Djava.net.preferIPv4Stack=true','-Djava.awt.headless=true','--enable-native-access=ALL-UNNAMED']
     if type(port)!=int or not 32767<port<65536:raise ValueError('local lab port')
+    if (tmp/'mods'/'controlify-4.1.0+mc26.3-universal.jar').is_file():args.append('-Dlab.controller=true')
     args.append('-Dlab.port='+str(port))
     args+=['@'+str(tmp/'cp'),'net.fabricmc.loader.impl.launch.knot.KnotClient','--username',name,'--uuid',uid.hex,'--version','26.3','--gameDir',str(tmp),'--assetsDir',str(cl/'assets'),'--assetIndex','34','--accessToken','0','--width','1100','--height','680']
     args+=['--quickPlayMultiplayer','127.0.0.1:'+str(port)]
