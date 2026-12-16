@@ -11,6 +11,9 @@ export interface GoalRequirement {
    * is missing, invalid or stale. Omit for head-count-only integrations.
    * True never bypasses the required count or completes the goal. */
   participationReady?: boolean;
+  /** Bound to this attempt, but too old to claim the requirement is still
+   * current. Preserve the plan without proposing outreach or admission. */
+  recheckOnly?: boolean;
   slots: readonly number[];
   invite: string;
   verify: string;
@@ -69,6 +72,8 @@ export class GoalFeasibility {
     const shortfalls=row?.attempts.size??0;
     const head=need.label+' '+need.confirmed+'/'+need.required+(shortfalls?'，此前人数不足 '+shortfalls+' 场':'');
     if (need.busy) return {phase:'engaged',shortfalls,cue:head+'。先处理本场，结算再核。'};
+    if (need.recheckOnly) return {phase:'defer',shortfalls,
+      cue:need.label+'。目前条件待核，先推进不依赖组队的事。'+need.verify};
     if (need.confirmed>=need.required) {
       if (need.participationReady === false) {
         return {phase:'defer',shortfalls,cue:head+'。仅名单人数达标，未核实共同到场或参与资格。'+need.verify+

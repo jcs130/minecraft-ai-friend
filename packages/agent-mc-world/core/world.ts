@@ -2583,10 +2583,12 @@ export class MinecraftWorld implements World {
       players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
     if (held.length) view.ordered=[...view.ordered,...held];
-    // Never infer an obligation from a deferred/conflicting slot. This is the
-    // same scoped prerequisite that changes scene order, not an extra policy.
-    const slot = waiting && considered.find(g => need.slots.includes(g.slot)
-      && g.status !== 'blocked' && g.status !== 'paused' && !g.recheckHold)?.slot;
+    // Admission may expire before the last known prerequisite. Allow one
+    // explicitly bound active slot to say "recheck" only. Its projection
+    // stays blocked above; never revive it or infer an invitation here.
+    const recheck = need?.recheckOnly && need.slots.length === 1 && adjustment?.phase === 'defer';
+    const slot = waiting && (recheck ? goals : considered).find(g => need.slots.includes(g.slot)
+      && (g.status === undefined || g.status === 'active') && !g.recheckHold)?.slot;
     const collaboration = need && slot && adjustment && adjustment.phase !== 'ready' && adjustment.phase !== 'engaged' ? {
       slot, phase: adjustment.phase, expiresAt: need.expiresAt,
       ...(view.first && !view.first.recheckHold ? {other:view.first.slot} : {}),
@@ -12985,6 +12987,9 @@ export class MinecraftWorld implements World {
       const text = reason === 'appeared' ? `出现了${name}:${current.title}。`
         : `${current.title}${current.progress === null ? '' : ' ' + level + ' ' + Math.round(current.progress * 100) + '%'}。`;
       this.emit('minecraft.event', '[Minecraft] ' + text, reason === 'appeared', {
+        // A tick must not enqueue a wake before the host filters the rendered text.
+        // The journal retains every emitted event. The HUD still holds the exact reading.
+        ...(reason === 'timer' ? { trigger: 'piggyback' as const, deliver: false } : {}),
         meta: { bossBar: { id: current.id, kind: current.kind, reason } },
       });
     };

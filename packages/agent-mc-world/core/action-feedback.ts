@@ -378,8 +378,23 @@ export function actionStateText(
     preserveOrder();
   if (!urgent && !warned && casts.length) hint('上方技能尚未就绪。');
   if (steps!==undefined) hint('多步任务进行中，动作计数'+steps+'，等回执，无需连查或重开');
+  // A blocked group goal cannot be advanced by writing notes or changing
+  // turns. Preserve its prerequisite before repeating generic cooldown advice.
+  let groupShown = false;
+  const group = ready?.collaboration;
+  if (group && q && !running && !q.waiting.length && !q.hold && !urgent && steps===undefined
+      && windowId===undefined && !ready?.commandBusy && now<group.expiresAt
+      && Number.isSafeInteger(group.slot) && group.slot>0 && group.slot<100) {
+    const other = group.other;
+    const wait = group.phase==='waiting' ? '邀约待答' : '协作条件待核';
+    const task = other!==undefined && other!==group.slot && Number.isSafeInteger(other) && other>0 && other<100
+      ? '可先核对 #'+other : '可先做独立事项';
+    const head = '#'+group.slot+' '+wait;
+    groupShown = hint(head+'。未约定原地等时，'+task+'，保留约定。') ||
+      hint(head+'，未约定等时'+task) || hint(head+'，'+task) || hint(head);
+  }
   if (gates.includes(prefix + '_memory:write(busy)')) {
-    hint('暂停写笔记，换轮不恢复。可读，先推进当前目标。');
+    hint(groupShown ? '暂停写笔记，换轮不恢复。' : '暂停写笔记，换轮不恢复。可读，先推进当前目标。');
   } else if (!urgent && !gates.some(g => g.startsWith(prefix + '_cast:')) && gates.some(g => g.startsWith(prefix + '_chat('))) {
     hint('暂停主动公聊，勿补发或换频道。');
   }
@@ -394,17 +409,6 @@ export function actionStateText(
   if (windowId !== undefined && !running && !q?.hold && !q?.waiting.length)
     hint('改动受阻，用完窗口且光标空再 menu_close，查询用 '+prefix+'_query');
   else if (ready?.commandBusy) hint(prefix + '_command 改动等空闲，查询用 ' + prefix + '_query');
-  const group = ready?.collaboration;
-  if (group && q && !running && !q.waiting.length && !q.hold && !urgent && steps===undefined
-      && windowId===undefined && !ready?.commandBusy && now<group.expiresAt
-      && Number.isSafeInteger(group.slot) && group.slot>0 && group.slot<100) {
-    const other = group.other;
-    const wait = group.phase==='waiting' ? '邀约待答' : '协作条件待核';
-    const task = other!==undefined && other!==group.slot && Number.isSafeInteger(other) && other>0 && other<100
-      ? '可先核对 #'+other : '可先做独立事项';
-    const head = '#'+group.slot+' '+wait;
-    hint(head+'。未约定原地等时，'+task+'，保留约定。') || hint(head+'，'+task);
-  }
   if (!meal?.pending && !eating) {
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
