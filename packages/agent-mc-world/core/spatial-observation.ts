@@ -650,7 +650,7 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
   if (kind === 'voxels') {
     const counts = new Map<string, number>();
     const existing = data.summary as { materials?: Array<{ name?: string; cells?: number }>; omittedMaterials?: number;
-      observedCells?: number; unknownCells?: number; landmarks?: Array<{ at: unknown; name: string }> } | undefined;
+      observedCells?: number; unknownCells?: number; headLayerIncluded?: boolean; landmarks?: Array<{ at: unknown; name: string }> } | undefined;
     if (Array.isArray(existing?.materials)) {
       for (const m of existing.materials) {
         if (typeof m?.name === 'string' && typeof m.cells === 'number') counts.set(m.name, (counts.get(m.name) ?? 0) + m.cells);
@@ -688,6 +688,10 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       materials,
       omittedMaterials: (existing?.omittedMaterials ?? 0) + Math.max(0, counts.size - materials.length),
       ...(openExits.length ? { openExits } : {}),
+      ...(data.format === 'dense' && data.next_safe_read && Array.isArray(data.bounds) ? {
+        pageBounds: data.bounds,
+        headLayerIncluded: existing?.headLayerIncluded,
+      } : {}),
       ...(columns ? { nearFeet: columns } : {}),
       ...(landmarks.length ? { landmarks } : {}),
       ...(entities.length ? { entities } : {}),

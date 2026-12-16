@@ -43,7 +43,9 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
     ...flag(failed ? 'fail_cooldown' : 'ok_reused'), throttled:true,
     ...(failed && data?.next_safe_read == null ? {terminalNoRetry:true as const} : {}),
   };
-  if (!failed && (status === 'unchanged' || data?.summaryPoll === 'same_ray_hits')) return flag('ok_reused');
+  if (!failed && data?.summaryPoll === 'restarted_below_feet') return flag('ok_repeat_warn');
+  if (!failed && (status === 'unchanged' || data?.summaryPoll === 'same_ray_hits'
+      || data?.summaryPoll === 'same_site_samples')) return flag('ok_reused');
   if (!failed) {
     if (data?.redundantPoll === true) return { ...flag('ok_reused'), redundantPoll: true };
     if (status === 'reused' || status === 'reused-public-speech' || data?.reused === true
@@ -58,8 +60,12 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
   if (/^(?:CHAT_RATE_LIMITED|PUBLIC_CHAT_SUPPRESSED|LOCAL_COMMAND_PACING|CAST_COOLDOWN|cooldown|rate_limit)/i.test(code))
     return flag('fail_cooldown');
   if (/^(?:VOICE_BUSY|body_busy|window_busy|busy|queue\.full|BODY_IN_USE)/i.test(code)) return flag('fail_busy');
-  if (kind === 'repeat' || ['queue.pending','CHAT_DUPLICATE','command_repetition_requires_inspection',
-    'combat.already-engaging','combat.already-escaping','navigation.already-satisfied'].includes(code)) return flag('fail_duplicate');
+  // Admission proved an equivalent action is still owned. Wait for its
+  // next event, rather than provoking a second refusal to trigger the guard.
+  if (['queue.pending','combat.already-engaging','combat.already-escaping'].includes(code))
+    return { ...flag('fail_duplicate'), terminalNoRetry: true };
+  if (kind === 'repeat' || ['CHAT_DUPLICATE','command_repetition_requires_inspection',
+    'navigation.already-satisfied'].includes(code)) return flag('fail_duplicate');
   if (/^(?:MC_AUTH|[A-Z_]*AUTH_|not_authenticated|login_required|policy_denied|forbidden|restricted_world|permission_denied)/i.test(code))
     return flag('fail_auth_guard');
   if (status === 'blocked' || status === 'not_dispatched' || status === 'noop' || admission || status === 'precondition')
@@ -191,10 +197,14 @@ export function actionStateText(
     if (lines.length < 3) lines.push(line);
     else lines[2] += ' ' + line;
   };
+  if (q?.hold && held === 'held(自动战斗)') {
+    hint(q.waiting.length ? '已接战，队列保留。勿重发同目标攻击或原任务。' : '已接战，勿重发同目标攻击。');
+    return lines.join('\n');
+  }
   if (!meal?.pending && running?.skill !== 'eat' && !q?.waiting.some(w => w.skill === 'eat')) {
     if (ready?.routineItem && /^[a-z_]{1,26}$/.test(ready.routineItem)) hint('口粮候选 ' + ready.routineItem);
     else if (ready?.noRoutineFood && !urgent) hint('可用常规口粮 0');
   }
-  if (ready?.checkFooting) hint('goto 放 steps 内，赶路只填 [x,z] 两数，目标高度需实测');
+  if (ready?.checkFooting && !running && !q?.waiting.length && !q?.hold) hint('goto 放 steps 内，赶路只填 [x,z] 两数，目标高度需实测');
   return lines.join('\n');
 }

@@ -67,7 +67,7 @@ it('spares a running task when a model resubmits the identical request repeatedl
   await r.call('mc_do',args);
   const before = r.exec.status();
   const a = await r.call('mc_do',args);
-  expect(actionFeedback(a).outcomeKind).toBe('fail_duplicate');
+  expect(actionFeedback(a)).toMatchObject({outcomeKind:'fail_duplicate',terminalNoRetry:true});
   const b = await r.call('mc_do',args);
   expect(b.feedback.terminalNoRetry).toBe(true);
   expect((await r.call('mc_do',args)).feedback).toMatchObject({outcomeKind:'fail_duplicate',throttled:true});
@@ -257,6 +257,72 @@ it('retains height guidance briefly only for the same scope and adds live stock 
 
 it('only discloses a known combat category, never an arbitrary hold reason',()=>{
   const q={running:null,waiting:[{id:3,skill:'goto'}],observedAt:50};
-  expect(actionStateText({...q,hold:'战斗:private'},undefined,60)).toBe('[STATE] busy_task=held(自动战斗) +1 #3:goto');
+  expect(actionStateText({...q,hold:'战斗:private'},undefined,60)).toBe('[STATE] busy_task=held(自动战斗) +1 #3:goto\n已接战，队列保留。勿重发同目标攻击或原任务。');
+  const live=actionStateText({...q,hold:'正在跟怪打'},{at:50,checkFooting:true,gates:[{tool:'chat',until:9_000}]},60)!;
+  expect(live).toContain('队列保留');
+  expect(live).toContain('mc_chat');
+  expect(live).not.toContain('[x,z]');
+  for(const rule of ['combat.already-engaging','combat.already-escaping','queue.pending']){
+    expect(actionFeedback({text:'',failed:true,meta:{admission:{rule}}}))
+      .toMatchObject({outcomeKind:'fail_duplicate',code:rule,terminalNoRetry:true});
+  }
+  expect(actionFeedback({text:'',failed:true,meta:{admission:{kind:'repeat',rule:'navigation.repeated-blocked-target'}}}))
+    .not.toHaveProperty('terminalNoRetry');
   expect(actionStateText({...q,hold:'private'},undefined,60)).toBe('[STATE] busy_task=held +1 #3:goto');
+});
+
+it('recognizes a reordered set and subsets of site evidence, not unseen locations or a changed support', async () => {
+  const { call, set, bot } = rig();
+  const a = [0,64,-1], b = [1,64,-1], other = [0,64,-2];
+  const scan = (...sites:number[][]) => call('mc_observe',{mode:'sites',sites});
+  const first = await scan(a,b);
+  expect(first.data.summaryPoll).toBeUndefined();
+  bot.entity.yaw = 1;
+  const swapped = await scan(b,a);
+  expect(swapped.data).toMatchObject({summaryPoll:'same_site_samples', changed:true});
+  expect(swapped.data.summary.sites.map((s:any)=>s.at)).toEqual([b,a]);
+  expect(swapped.meta.observation).toEqual(swapped.data.readout);
+  expect(actionFeedback(swapped).outcomeKind).toEqual('ok_reused');
+  expect((await scan(a)).data.summaryPoll).toBe('same_site_samples');
+  const third = await scan(other);
+  expect(third.data.summaryPoll).toBeUndefined();
+  expect(third.text).not.toContain('仅视角微动');
+  set(0,64,-1,'stone');
+  const obstructed = await scan(a);
+  expect(obstructed.data.summary.sites[0].target).toBe('stone');
+  expect(obstructed.data.summaryPoll).toBeUndefined();
+  bot.health = 18;
+  expect((await scan(a,b)).data.summaryPoll).toBeUndefined();
+  const full=await call('mc_observe',{mode:'sites',sites:[b],detail:'full'});
+  expect(full.data.sites).toHaveLength(1);
+  expect(full.data.summaryPoll).toBeUndefined();
+  expect((await scan(a,b)).data.summaryPoll).toBeUndefined();
+});
+
+it('reports absolute page coverage and restarts, not the entire requested volume, and can always continue', async () => {
+  const { call } = rig();
+  const first = (top:number) => call('mc_observe',{mode:'voxels',format:'dense',bounds:[-6,-6,-6,6,top,6]});
+  for(const top of [8,10,16]) {
+    const r = await first(top);
+    expect(r.failed).toBeFalsy();
+    const v=JSON.parse(r.text);
+    expect(v.summary.pageBounds).toEqual([-6,58,-6,6,60,6]);
+    expect(v.summary.headLayerIncluded).toBe(false);
+    expect(v.note).toContain('脚部层 Y=64');
+    expect(v.next_safe_read).toEqual(r.data.next_safe_read);
+    expect(r.data.readout.continuationAvailable).toBe(true);
+    if (top < 16) { expect(r.data.summaryPoll).toBeUndefined(); continue; }
+    expect(r.data.summaryPoll).toBe('restarted_below_feet');
+    expect(actionFeedback(r).outcomeKind).toBe('ok_repeat_warn');
+    expect(v.changed).toBe(true);
+    const next = await call('mc_observe', v.next_safe_read);
+    expect(next.data.summaryPoll).toBeUndefined();
+    expect(next.data.summary.pageBounds[1]).toBe(61);
+    expect(next.data.next_safe_read.cursor).not.toEqual(v.next_safe_read.cursor);
+  }
+  expect((await first(12)).data.summaryPoll).toBeUndefined();
+  const single=await call('mc_observe',{mode:'voxels',format:'dense',bounds:[-2,-1,-2,2,2,2]});
+  expect(single.data.summaryPoll).toBeUndefined();
+  expect(single.data.summary.pageBounds).toBeUndefined();
+  expect(single.data.readout.scanComplete).toBe(true);
 });

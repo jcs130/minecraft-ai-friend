@@ -236,7 +236,7 @@ import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
   buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
-  CombatSummaryCadence, TravelSummaryCadence, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
+  CombatSummaryCadence, TravelSummaryCadence, StationarySurvey, densePageHint, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
@@ -1431,6 +1431,7 @@ export class MinecraftWorld implements World {
     }
   }
   private resetObserveCounters(): void {
+    this.stationarySurvey.reset();
     this.consecutiveObserveCount = 0;
     this.consecutiveSameModeObserve = 0;
     this.consecutiveObserveThrottles = 0;
@@ -1966,6 +1967,7 @@ export class MinecraftWorld implements World {
   }>();
   private readonly combatSummaryCadence = new CombatSummaryCadence();
   private readonly travelSummaryCadence = new TravelSummaryCadence();
+  private readonly stationarySurvey = new StationarySurvey();
   private readonly waterPollWindow = new WaterPollWindow();
   private readonly recentObserveHistory: ObserveHistoryEntry[] = [];
   /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
@@ -5722,6 +5724,13 @@ export class MinecraftWorld implements World {
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
             ? { task:currentTask.id,step:currentTask.stepIndex,anchor:currentBotAnchor,...currentTask.travel }
             : undefined);
+          const surveyCandidate = (parsed.mode === 'sites' || parsed.mode === 'voxels') && !hasCursor && detail === 'summary'
+            && !wet && !runningTask && !observationQueue?.hold && !this.combat?.active && !this.reflexes?.environmentOwnerKind
+            && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
+          const surveyRisk = surveyCandidate && hazardTouch(bot);
+          const quiet = surveyRisk && !surveyRisk.touching && !surveyRisk.onFire && !surveyRisk.submerged;
+          if (!quiet) this.stationarySurvey.reset();
+          const survey = quiet ? this.stationarySurvey.sample(data, currentBotAnchor, bot.health, nowMs) : undefined;
           const rayCandidate = parsed.mode === 'rays' && !hasCursor && detail === 'summary'
             && !wet && !runningTask && !this.combat?.active && !this.reflexes?.environmentOwnerKind
             && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
@@ -5760,6 +5769,7 @@ export class MinecraftWorld implements World {
             while (this.recentObserveHistory.length > 16) this.recentObserveHistory.shift();
           };
           const next = data.next_safe_read as Record<string, unknown> | null | undefined;
+          const pageHint = next ? densePageHint(data, hasCursor) : '';
           if (detail === 'full') {
             if (!hasCursor) {
               this.consecutiveObserveCount = nextTotal;
@@ -5800,7 +5810,7 @@ export class MinecraftWorld implements World {
                 observedCells: 0,
                 unknownCells: voxelSummary.unknownCells,
                 ...(next ? { next_safe_read: { ...next, detail: 'summary' } } : {}),
-                note: '该范围所有采样格均不可见（observedCells=0），已省略空体素明细；请先移动、换视角或改用小范围 summary/sites 查询。',
+                note: pageHint + '本页采样均未知（observedCells=0），已省略空体素明细；可换视角或用 summary/sites 核对。',
               };
               return reply(fullData, false, readout, compactBlind);
             }
@@ -5894,7 +5904,7 @@ export class MinecraftWorld implements World {
           const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
           const activeSubmap = this.consecutiveObserveCount >= 2 ? this.submapKeyframes.active(this.submapScopeState(bot)) : null;
           const pageNote = parsed.mode === 'voxels' && next
-            ? (hasCursor
+            ? pageHint + (survey === 'restarted_below_feet' ? '多次停留在脚下方的首页。' : '') + (hasCursor
                 ? '续页仍以首次坐标为中心，每页时刻不同。仅需精查特定格才续读；出行无需翻完，可直接用 goto [x,z]。'
                 : (summary.nearFeet
                   ? 'nearFeet 为另采的附近绝对脚位，stand 有支撑和两格空气，liquid 为液体，未列处未知，不保证路径。'
@@ -5903,6 +5913,7 @@ export class MinecraftWorld implements World {
           const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
+            ...(survey ? { summaryPoll: survey } : {}),
             readout, query_anchor: anchor, observed_at: observedAt,
             ...(data.frame !== undefined && data.frame !== null ? { frame: data.frame } : {}),
             ...(unchanged ? { since: previous.observedAt } : {}),
@@ -5932,7 +5943,7 @@ export class MinecraftWorld implements World {
           const compactFrame = compactFrameForText(data.frame, parsed.mode, anchor);
           const compactSummary = compactSummaryForText(summary);
           const compactFoot = compactFootingForText(footing, anchor);
-          const repeatedSitesHere = parsed.mode === 'sites' && !hasCursor && nextSameMode >= 2;
+          const repeatedSitesHere = survey === 'same_site_samples';
           const textBase = unchanged
             ? {
                 status: 'unchanged',
@@ -5962,7 +5973,7 @@ export class MinecraftWorld implements World {
                 observed_at: observedAt,
                 ...(compactFrame ? { frame: compactFrame } : {}),
                 ...(repeatedSitesHere && !next ? {
-                  hint: '你已站在同一格反复核对过这些落点（仅视角微动）；goto 自带完整寻路，请直接用 mc_do 提交 goto/collect/build 行动，不要继续轮询 mc_observe sites。',
+                  hint: '同一位置重查，这些落点的采样与刚才相同。未知仍是未知。出行可直接 goto [x,z]，无需逐格重查。',
                 } : {}),
                 summary: compactSummary,
                 ...(compactFoot ? { footing: compactFoot } : {}),
