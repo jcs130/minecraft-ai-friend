@@ -5,7 +5,7 @@ table Observation {
   onGround:bool=null; health:double=null; food:double=null; oxygen:double=null;
   inventory:[ItemCount]; inventoryKnown:bool; voxels:[ubyte]; stateIds:[int];
   controls:[string]; controlsKnown:bool; coverage:string;
-  receivedAt:string; worldAt:string;
+  receivedAt:string; worldAt:string; minecraftVersion:string;
 }
 table Intent {
   skill:string; operation:string; item:string; kind:string; mode:string; block:string; recipe:string; spell:string;

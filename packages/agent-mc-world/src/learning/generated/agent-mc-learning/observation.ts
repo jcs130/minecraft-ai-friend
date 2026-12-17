@@ -177,8 +177,15 @@ worldAt(optionalEncoding?:any):string|Uint8Array|null {
   return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
 }
 
+minecraftVersion():string|null
+minecraftVersion(optionalEncoding:flatbuffers.Encoding):string|Uint8Array|null
+minecraftVersion(optionalEncoding?:any):string|Uint8Array|null {
+  const offset = this.bb!.__offset(this.bb_pos, 40);
+  return offset ? this.bb!.__string(this.bb_pos + offset, optionalEncoding) : null;
+}
+
 static startObservation(builder:flatbuffers.Builder) {
-  builder.startObject(18);
+  builder.startObject(19);
 }
 
 static addAt(builder:flatbuffers.Builder, atOffset:flatbuffers.Offset) {
@@ -340,12 +347,16 @@ static addWorldAt(builder:flatbuffers.Builder, worldAtOffset:flatbuffers.Offset)
   builder.addFieldOffset(17, worldAtOffset, 0);
 }
 
+static addMinecraftVersion(builder:flatbuffers.Builder, minecraftVersionOffset:flatbuffers.Offset) {
+  builder.addFieldOffset(18, minecraftVersionOffset, 0);
+}
+
 static endObservation(builder:flatbuffers.Builder):flatbuffers.Offset {
   const offset = builder.endObject();
   return offset;
 }
 
-static createObservation(builder:flatbuffers.Builder, atOffset:flatbuffers.Offset, dimensionOffset:flatbuffers.Offset, positionOffset:flatbuffers.Offset, velocityOffset:flatbuffers.Offset, yaw:number|null, onGround:boolean|null, health:number|null, food:number|null, oxygen:number|null, inventoryOffset:flatbuffers.Offset, inventoryKnown:boolean, voxelsOffset:flatbuffers.Offset, stateIdsOffset:flatbuffers.Offset, controlsOffset:flatbuffers.Offset, controlsKnown:boolean, coverageOffset:flatbuffers.Offset, receivedAtOffset:flatbuffers.Offset, worldAtOffset:flatbuffers.Offset):flatbuffers.Offset {
+static createObservation(builder:flatbuffers.Builder, atOffset:flatbuffers.Offset, dimensionOffset:flatbuffers.Offset, positionOffset:flatbuffers.Offset, velocityOffset:flatbuffers.Offset, yaw:number|null, onGround:boolean|null, health:number|null, food:number|null, oxygen:number|null, inventoryOffset:flatbuffers.Offset, inventoryKnown:boolean, voxelsOffset:flatbuffers.Offset, stateIdsOffset:flatbuffers.Offset, controlsOffset:flatbuffers.Offset, controlsKnown:boolean, coverageOffset:flatbuffers.Offset, receivedAtOffset:flatbuffers.Offset, worldAtOffset:flatbuffers.Offset, minecraftVersionOffset:flatbuffers.Offset):flatbuffers.Offset {
   Observation.startObservation(builder);
   Observation.addAt(builder, atOffset);
   Observation.addDimension(builder, dimensionOffset);
@@ -370,6 +381,7 @@ static createObservation(builder:flatbuffers.Builder, atOffset:flatbuffers.Offse
   Observation.addCoverage(builder, coverageOffset);
   Observation.addReceivedAt(builder, receivedAtOffset);
   Observation.addWorldAt(builder, worldAtOffset);
+  Observation.addMinecraftVersion(builder, minecraftVersionOffset);
   return Observation.endObservation(builder);
 }
 
@@ -392,7 +404,8 @@ unpack(): ObservationT {
     this.controlsKnown(),
     this.coverage(),
     this.receivedAt(),
-    this.worldAt()
+    this.worldAt(),
+    this.minecraftVersion()
   );
 }
 
@@ -416,6 +429,7 @@ unpackTo(_o: ObservationT): void {
   _o.coverage = this.coverage();
   _o.receivedAt = this.receivedAt();
   _o.worldAt = this.worldAt();
+  _o.minecraftVersion = this.minecraftVersion();
 }
 }
 
@@ -438,7 +452,8 @@ constructor(
   public controlsKnown: boolean = false,
   public coverage: string|Uint8Array|null = null,
   public receivedAt: string|Uint8Array|null = null,
-  public worldAt: string|Uint8Array|null = null
+  public worldAt: string|Uint8Array|null = null,
+  public minecraftVersion: string|Uint8Array|null = null
 ){}
 
 
@@ -454,6 +469,7 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
   const coverage = (this.coverage !== null ? builder.createString(this.coverage!) : 0);
   const receivedAt = (this.receivedAt !== null ? builder.createString(this.receivedAt!) : 0);
   const worldAt = (this.worldAt !== null ? builder.createString(this.worldAt!) : 0);
+  const minecraftVersion = (this.minecraftVersion !== null ? builder.createString(this.minecraftVersion!) : 0);
 
   return Observation.createObservation(builder,
     at,
@@ -473,7 +489,8 @@ pack(builder:flatbuffers.Builder): flatbuffers.Offset {
     this.controlsKnown,
     coverage,
     receivedAt,
-    worldAt
+    worldAt,
+    minecraftVersion
   );
 }
 }

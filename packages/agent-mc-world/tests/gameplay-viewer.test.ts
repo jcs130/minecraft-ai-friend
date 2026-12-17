@@ -12,11 +12,12 @@ import { GameplayArchive, decodeGameplay } from '../src/learning/archive.ts';
 import { ViewerGameplayObserver } from '../src/learning/viewer-observer.ts';
 
 const scope='a'.repeat(64),uuid='12345678-1234-1234-1234-123456789abc';
-async function fixture({actualUuid=uuid,address='test.invalid:25565',initialChunk=null as string|null,viewers=0,maxSessions=2,recording=true,viewerBinding=false}={}) {
+async function fixture({actualUuid=uuid,address='test.invalid:25565',initialChunk=null as string|null,viewers=0,maxSessions=2,recording=true,viewerBinding=false,advertised='1.21.1',received=advertised,
+    requested=undefined as '1.21.1'|'1.21.11'|undefined,onlyWorld=undefined as string|undefined}={}) {
   const directory=await mkdtemp(join(tmpdir(),'mc-gameplay-viewer-'));
   const requests:string[]=[],inbound:string[]=[];
   const http=createServer((req,res)=>{
-    if(req.url==='/healthz'){res.setHeader('content-type','application/json');res.end(JSON.stringify({ok:true,version:'1.21.1',viewers,maxSessions,serverJoin:{address:address.split(':')[0],port:Number(address.split(':')[1])}}));}
+    if(req.url==='/healthz'){res.setHeader('content-type','application/json');res.end(JSON.stringify({ok:true,version:advertised,viewers,maxSessions,serverJoin:{address:address.split(':')[0],port:Number(address.split(':')[1])}}));}
     else if(req.url==='/state'){requests.push(req.method!);res.setHeader('content-type','application/json');res.end(JSON.stringify({address,reachable:true}));}
     else{res.writeHead(404);res.end();}
   });
@@ -27,14 +28,14 @@ async function fixture({actualUuid=uuid,address='test.invalid:25565',initialChun
     inventory:[{name:'bread',count:2,nbt:'PRIVATE_CONTENT'},{name:'bread',count:1}],sprinting:true});
   io.on('connection',socket=>{
     socket.onAny(event=>inbound.push(event));
-    socket.emit('version','1.21.1');socket.emit('biome',{dimension});socket.emit('playerEntity',entity);
+    socket.emit('version',received);socket.emit('biome',{dimension});socket.emit('playerEntity',entity);
     socket.emit('avatarState',initialChunk?{...avatar(),capturedAt:Date.now()-5000}:avatar());
     if(initialChunk)socket.emit('loadChunk',{x:0,z:0,chunk:initialChunk});
   });
   await new Promise<void>(done=>http.listen(0,'127.0.0.1',done));
   const url=`http://127.0.0.1:${(http.address() as any).port}`;
   const archive=new GameplayArchive({directory,scopeKey:scope});await archive.start();
-  const observer=new ViewerGameplayObserver({url,expectedUsername:'Test',expectedUuid:uuid,sampleMs:100,
+  const observer=new ViewerGameplayObserver({url,expectedUsername:'Test',expectedUuid:uuid,sampleMs:100,expectedVersion:requested,expectedWorld:onlyWorld,
     connectionRead:{url:url+(viewerBinding?'/healthz':'/state'),expectedAddress:'test.invalid:25565'}},scope,recording?archive:null);
   const tick=setInterval(()=>io.emit('avatarState',avatar()),40);
   observer.start();
@@ -180,4 +181,54 @@ it('refuses a foreign viewer join badge, even if the player matches',async()=>{
     expect(f.observer.status()).toMatchObject({connected:false,scopeConfirmed:false,samples:0});
     expect(await f.frames()).toEqual([]);
   }finally{await f.close();}
+});
+
+it('pins the 1.21.11 registry, actual world and avatar before recording paired context',async()=>{
+  const f=await fixture({viewerBinding:true,requested:'1.21.11',advertised:'1.21.11',onlyWorld:'example:garden'});
+  try{
+    await expect.poll(()=>f.observer.status().actorMatched,{timeout:4000}).toBe(true);
+    await new Promise(r=>setTimeout(r,250));
+    expect(f.observer.status()).toMatchObject({scopeConfirmed:false,samples:0});
+    f.io.emit('biome',{worldKey:'example:garden',dimension:'overworld',worldRevision:2});
+    const reg=createRequire(import.meta.url);
+    const data=reg('minecraft-data')('1.21.11');
+    const Chunk=reg('prismarine-chunk')('1.21.11'),c=new Chunk({minY:-64,worldHeight:384});
+    const id=data.blocksByName.copper_chest.defaultState;
+    c.setBlockStateId(new Vec3(0,64,0),id);
+    f.move(.5,.5);
+    f.io.emit('loadChunk',{x:0,z:0,chunk:c.toJson()});
+    await expect.poll(()=>f.observer.status().samples,{timeout:6500}).toBeGreaterThan(1);
+    const rows=await f.frames();
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.every(r=>r.observation?.minecraftVersion==='1.21.11'&&r.observation.dimension==='example:garden')).toBe(true);
+    expect(rows.some(r=>r.kind==='environment'&&r.observation?.stateIds?.[122]===id)).toBe(true);
+    const details={radius:1,below:0,above:0,eyeHeight:1.62,fovDegrees:75};
+    expect(f.observer.readScene(details).source.minecraftVersion).toBe('1.21.11');
+    f.io.emit('biome',{worldKey:'minecraft:overworld',worldRevision:3});
+    await expect.poll(()=>f.observer.status().scopeConfirmed).toBe(false);
+    expect(()=>f.observer.readScene(details)).toThrow('fresh pinned viewer');
+    expect(f.observer.status().serializedColumns).toBe(0);
+    const stop=f.observer.status().samples;
+    await new Promise(r=>setTimeout(r,230));
+    expect(f.observer.status().samples).toBe(stop);
+    expect(f.inbound).toEqual([]);
+  }finally{await f.close()}
+},14000);
+it('does not infer a new registry from the endpoint and rejects socket drift',async()=>{
+  for (const profile of [
+    {advertised:'1.21.11'},
+    {advertised:'1.21.1',requested:'1.21.11' as const},
+    {advertised:'1.21.11',requested:'1.21.11' as const,received:'1.21.1'},
+  ]){
+    const f=await fixture({...profile,viewerBinding:true});try{
+      await expect.poll(()=>f.observer.status().failures,{timeout:4500}).toBeGreaterThan(0);
+      expect(f.observer.status()).toMatchObject({connected:false,scopeConfirmed:false,samples:0});
+      expect(await f.frames()).toEqual([]);
+    }finally{await f.close()}
+  }
+},17000);
+it('rejects an unpinned newer protocol or unrecognized version before making a request',()=>{
+  const opts={url:'http://127.0.0.1:1',expectedUsername:'Test',expectedUuid:uuid};
+  expect(()=>new ViewerGameplayObserver({...opts,expectedVersion:'1.21.11'},scope,null)).toThrow(/bind|health|pinned/i);
+  expect(()=>new ViewerGameplayObserver({...opts,expectedVersion:'any' as any},scope,null)).toThrow(/version/i);
 });

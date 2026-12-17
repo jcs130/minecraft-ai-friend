@@ -10,6 +10,10 @@ import { GameplayArchive } from './archive.ts';
 import { captureVoxelScene, type VoxelScene } from '../../core/voxel-scene.ts';
 const require=createRequire(import.meta.url);
 export type ViewerObserverOptions={url:string;expectedUsername:string;expectedUuid:string;sampleMs?:number;worldCells?:boolean;
+  /** Exact Java protocol/registry; legacy profiles default to 1.21.1. */
+  expectedVersion?:'1.21.1'|'1.21.11';
+  /** Optional key of the actual world, never a replacement for the verified realm. */
+  expectedWorld?:string;
   connectionRead?:{url:string;method?:'GET'|'POST';expectedAddress:string}};
 export class ViewerGameplayObserver {
   private socket?:Socket;
@@ -43,27 +47,36 @@ export class ViewerGameplayObserver {
   private bindingRead=false;
   private worldRevision?: number;
   private readonly viewerBinding:boolean;
+  private readonly registryVersion:string;
+  private readonly expectedWorld:string|null;
+  private permitsWorld(){return !this.expectedWorld || this.dimension===this.expectedWorld;}
   private identityTimer?:ReturnType<typeof setInterval>;
   constructor(private readonly options:ViewerObserverOptions,private readonly scopeKey:string,private readonly archive:GameplayArchive|null,
     private readonly onObservation?:(row:GameplayRecord)=>Promise<void>){
     const url=new URL(options.url);
-    if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||url.username||url.password||url.search||!['','/'].includes(url.pathname))throw Error('Select one explicit localhost viewer URL');
-    if(!/^[\w.-]{1,64}$/.test(options.expectedUsername)||!/^[a-f0-9-]{32,36}$/i.test(options.expectedUuid))throw Error('Actual viewer player identity required');
+    if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||url.username||url.password||url.search||url.hash||!['','/'].includes(url.pathname))throw Error('Select one explicit localhost viewer URL');
+    if(!/^[\w.-]{1,64}$/.test(options.expectedUsername)||!/^(?:[a-f0-9]{32}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i.test(options.expectedUuid))throw Error('Actual viewer player identity required');
     if(options.sampleMs!==undefined&&(!Number.isInteger(options.sampleMs)||options.sampleMs<100||options.sampleMs>10000))throw Error('Viewer sampleMs must be 100..10000');
     this.viewerBinding=!!options.connectionRead && options.connectionRead.url===new URL('/healthz',url).href;
+    this.registryVersion=options.expectedVersion===undefined?'1.21.1':options.expectedVersion;
+    if(!['1.21.1','1.21.11'].includes(this.registryVersion))throw Error('Unsupported explicit viewer version');
+    if(this.registryVersion!=='1.21.1'&&!this.viewerBinding)throw Error('Explicit newer viewer requires a pinned health binding');
+    if(options.expectedWorld!==undefined && (typeof options.expectedWorld!=='string' ||
+        !/^[a-z0-9_.-]+:[a-z0-9_./-]+$/.test(options.expectedWorld) || options.expectedWorld.length>120))throw Error('Explicit world key required');
+    this.expectedWorld=options.expectedWorld??null;
     if(options.connectionRead){const identity=new URL(options.connectionRead.url);
       if(this.viewerBinding&&options.connectionRead.method==='POST')throw Error('Viewer health is read-only');
       if(identity.protocol!=='http:'||identity.hostname!=='127.0.0.1'||identity.username||identity.password||identity.search||identity.hash||!this.viewerBinding&&!/(?:\/state|\.state|\/status)$/.test(identity.pathname)
         ||!['GET','POST'].includes(options.connectionRead.method??'GET')||!/^[\w.:[\]-]+:\d+$/.test(options.connectionRead.expectedAddress))throw Error('Configure one explicit read-only local connection-state endpoint');}
   }
-  status(){return {connected:this.socket?.connected??false,actorMatched:this.actorMatched,scopeConfirmed:this.scopeConfirmed,
+  status(){return {minecraftVersion:this.version,worldKey:this.permitsWorld()?this.dimension:null,connected:this.socket?.connected??false,actorMatched:this.actorMatched,scopeConfirmed:this.scopeConfirmed,
     samples:this.samples,sourceAgeMs:this.receivedAt?Date.now()-this.receivedAt:null,loadedColumns:this.chunks.size,failures:this.failures,reconnects:this.reconnects,
     receivedColumns:this.receivedColumns,missingPositionColumns:this.missingPositionColumns,oversizedColumns:this.oversizedColumns,
     serializedColumns:this.serialized.size,serializedBytes:this.serializedBytes,cachedBlockUpdates:this.cachedUpdates,evictedColumns:this.evictedColumns,
     bindingSource:this.viewerBinding?'viewer-join-and-pinned-identity':this.options.connectionRead?'host-connection-state-and-viewer-identity':'same-scope-live-operation',bindingAgeMs:this.bindingAt?Date.now()-this.bindingAt:null,
     exactControlsKnown:false,serverTruthKnown:false,motorImitationReady:false};}
   confirmScope(row:GameplayRecord){
-    if(this.options.connectionRead)return;
+    if(this.options.connectionRead||!this.permitsWorld())return;
     const state=row.after??row.before,p=this.avatar?.entity?.pos;
     if(row.kind==='operation'&&row.scopeKey===this.scopeKey&&this.actorMatched&&Date.parse(row.updatedAt)>=this.connectedAt&&state&&state.dimension&&normalizeDimension(state.dimension)===this.dimension
       &&state.position&&p&&Date.now()-Date.parse(state.at)<5000&&Math.hypot(state.position[0]-p.x,state.position[1]-p.y,state.position[2]-p.z)<16)this.scopeConfirmed=true;
@@ -92,7 +105,8 @@ export class ViewerGameplayObserver {
   }
   /** Passive illustration/perception export; realm verification remains explicit evidence. */
   readScene(options:{radius:number;below:number;above:number;eyeHeight:number;fovDegrees:number}):VoxelScene {
-    if(this.stopped||!this.socket?.connected||!this.actorMatched||!this.avatar||!this.version||!this.dimension||Date.now()-this.receivedAt>2000)
+    if(this.stopped||!this.socket?.connected||!this.actorMatched||!this.avatar||this.version!==this.registryVersion||!this.dimension||!this.permitsWorld()
+        ||(this.options.connectionRead&&(!this.scopeConfirmed||Date.now()-this.bindingAt>30000))||Date.now()-this.receivedAt>2000)
       throw Error('A fresh pinned viewer player and loaded scene are required');
     const {radius,below,above}=options;
     if(![radius,below,above].every(n=>Number.isInteger(n)&&n>=0&&n<=64))throw Error('Explicit scene extents must be 0..64');
@@ -107,7 +121,8 @@ export class ViewerGameplayObserver {
         max:[Math.floor(p.x)+radius,Math.floor(p.y)+above,Math.floor(p.z)+radius]},
       blockAt:(x,y,z)=>this.chunks.get(`${Math.floor(x/16)},${Math.floor(z/16)}`)?.getBlock(new Vec3((x%16+16)%16,y,(z%16+16)%16))});
   }
-  private reset(){this.avatar=null;this.actorPosition=null;this.clearColumns();this.actorMatched=false;this.scopeConfirmed=false;this.bindingAt=0;this.version=null;this.dimension=null;this.worldRevision=undefined;this.epoch=randomUUID();this.sequence=0;}
+  private worldSince=0;
+  private reset(){this.worldSince=0;this.receivedAt=0;this.avatar=null;this.actorPosition=null;this.clearColumns();this.actorMatched=false;this.scopeConfirmed=false;this.bindingAt=0;this.version=null;this.Chunk=null;this.dimension=null;this.worldRevision=undefined;this.epoch=randomUUID();this.sequence=0;}
   private async refreshBinding(){
     const check=this.options.connectionRead;if(!check||this.bindingRead||this.stopped||!this.socket?.connected)return;this.bindingRead=true;
     const epoch=this.epoch;
@@ -117,10 +132,10 @@ export class ViewerGameplayObserver {
       if(epoch!==this.epoch||this.stopped||!this.socket?.connected)return;
       if(this.viewerBinding){
         const join=value.serverJoin;
-        const matched=value.ok===true&&value.version==='1.21.1'&&typeof join?.address==='string'&&Number.isInteger(join.port)
+        const matched=value.ok===true&&value.version===this.registryVersion&&typeof join?.address==='string'&&Number.isInteger(join.port)
           &&join.address+':'+join.port===check.expectedAddress;
         this.bindingAt=matched?Date.now():0;
-        this.scopeConfirmed=matched&&this.actorMatched;
+        this.scopeConfirmed=matched&&this.actorMatched&&this.permitsWorld();
         return;
       }
       const address=value.address??(typeof value.server?.host==='string'&&Number.isInteger(value.server?.port)?`${value.server.host}:${value.server.port}`:null);
@@ -128,8 +143,13 @@ export class ViewerGameplayObserver {
       const actual=value.server?.actualVersion;if(address!==check.expectedAddress||!live||(actual&&actual!==this.version)){
         this.bindingAt=0;this.scopeConfirmed=false;return;}
       if(value.server?.username&&value.server.username!==this.options.expectedUsername){this.bindingAt=0;this.scopeConfirmed=false;return;}
-      this.bindingAt=Date.now();this.scopeConfirmed=this.actorMatched;
-    }catch{this.failures++;if(epoch===this.epoch){this.bindingAt=0;this.scopeConfirmed=false;}}finally{this.bindingRead=false;}
+      this.bindingAt=Date.now();this.scopeConfirmed=this.actorMatched&&this.permitsWorld();
+    }catch{this.failures++;if(epoch===this.epoch){this.bindingAt=0;this.scopeConfirmed=false;}}finally{
+      this.bindingRead=false;
+      // If a dimension changed during the GET, its result was discarded above.
+      // Coalesce any such changes into one new read for the latest epoch.
+      if(epoch!==this.epoch&&this.permitsWorld()&&!this.stopped&&this.socket?.connected)void this.refreshBinding();
+    }
   }
   private async connect(){
     if(this.stopped)return;
@@ -137,7 +157,7 @@ export class ViewerGameplayObserver {
       const response=await fetch(new URL('/healthz',this.options.url),{redirect:'error',signal:AbortSignal.timeout(4000)});
       if(!response.ok)throw Error('Viewer unavailable');
       const info=await response.json() as any;
-      if(info.ok!==true||info.version!=='1.21.1'||!Number.isInteger(info.viewers)||info.viewers<0
+      if(info.ok!==true||info.version!==this.registryVersion||!Number.isInteger(info.viewers)||info.viewers<0
         ||!Number.isSafeInteger(info.maxSessions)||info.maxSessions<0
         ||(info.maxSessions>0&&info.viewers>=info.maxSessions))throw Error('Viewer unavailable/busy or incompatible');
       if(this.viewerBinding&&(!info.serverJoin||info.serverJoin.address+':'+info.serverJoin.port!==this.options.connectionRead!.expectedAddress))throw Error('Viewer server mismatch');
@@ -145,26 +165,41 @@ export class ViewerGameplayObserver {
       this.reset();this.connectedAt=Date.now();
       const socket=this.socket=io(this.options.url,{transports:['websocket'],reconnection:false,timeout:4000,
         query:this.options.worldCells===false?{overlay:'1'}:{},extraHeaders:{Origin:new URL(this.options.url).origin}});
-      socket.on('version',value=>{if(value!=='1.21.1')socket.disconnect();else{this.version=value;this.Chunk=require('prismarine-chunk')(value);}});
+      socket.on('version',value=>{
+        if(this.socket!==socket||this.stopped||!socket.connected)return;
+        try{
+          if(value!==this.registryVersion||require('minecraft-data')(value)?.version?.minecraftVersion!==value)
+            throw Error('Viewer registry mismatch');
+          this.Chunk=require('prismarine-chunk')(value);
+          this.version=value;
+        }catch{this.failures++;socket.disconnect();}
+      });
       socket.on('biome',value=>{
-        const key=value?.worldKey??value?.dimension;
+        const key=this.expectedWorld?value?.worldKey:(value?.worldKey??value?.dimension);
         const world=typeof key==='string'&&/^[\w:./-]{1,120}$/.test(key)?normalizeDimension(key):null;
         const revision=Number.isSafeInteger(value?.worldRevision)?value.worldRevision:undefined;
         if(this.dimension && (this.dimension!==world || this.worldRevision!==revision)){
-          this.clearColumns();this.avatar=null;this.actorPosition=null;this.scopeConfirmed=false;
+          this.clearColumns();this.avatar=null;this.actorPosition=null;this.scopeConfirmed=false;this.actorMatched=false;
+          this.worldSince=Date.now();this.receivedAt=0;
           this.epoch=randomUUID();this.sequence=0;this.bindingAt=0;this.connectedAt=Date.now();
           void this.refreshBinding();
         }
         this.dimension=world;this.worldRevision=revision;
+        if(!this.permitsWorld())this.scopeConfirmed=false;
       });
       socket.on('playerEntity',entity=>this.match(entity));
       socket.on('avatarState',value=>{
-        if(!this.match(value?.entity))return;const at=value?.capturedAt;
-        if(typeof at!=='number'||!Number.isFinite(at)||Date.now()-at>2000||at>Date.now()+1000)return;
+        if(!this.permitsWorld())return;
+        const at=value?.capturedAt;
+        if(this.worldSince&&at<this.worldSince)return;
+        if(!this.match(value?.entity))return;
+        if(typeof at!=='number'||!Number.isFinite(at)||Date.now()-at>2000||at>Date.now()+1000||
+            ![value.entity.pos?.x,value.entity.pos?.y,value.entity.pos?.z].every(Number.isFinite))return;
         this.avatar=value;this.receivedAt=Date.now();
       });
       socket.once('connect',()=>{void this.refreshBinding();});
       socket.on('loadChunk',value=>{
+        if(!this.permitsWorld())return;
         this.receivedColumns++;
         // Cold registry initialization can make the first avatar stale. A pinned self
         // position still bounds chunk caching, never substituting for a body sample.
@@ -193,17 +228,18 @@ export class ViewerGameplayObserver {
   private match(entity:any):boolean {
     const valid=entity?.isSelf===true&&entity.username===this.options.expectedUsername&&typeof entity.uuid==='string'
       &&entity.uuid.replaceAll('-','').toLowerCase()===this.options.expectedUuid.replaceAll('-','').toLowerCase();
-    if(!valid){this.actorMatched=false;this.scopeConfirmed=false;this.avatar=null;this.actorPosition=null;this.clearColumns();return false;}
+    if(!valid){this.receivedAt=0;this.actorMatched=false;this.scopeConfirmed=false;this.avatar=null;this.actorPosition=null;this.clearColumns();return false;}
     if(entity.pos&&[entity.pos.x,entity.pos.y,entity.pos.z].every(x=>typeof x==='number'&&Number.isFinite(x)))this.actorPosition={...entity.pos};
-    this.actorMatched=true;if(this.options.connectionRead&&this.bindingAt&&Date.now()-this.bindingAt<=30000)this.scopeConfirmed=true;return true;
+    this.actorMatched=true;if(this.options.connectionRead&&this.bindingAt&&Date.now()-this.bindingAt<=30000)this.scopeConfirmed=this.permitsWorld();return true;
   }
   private schedule(){if(this.stopped||this.retry)return;this.reconnects++;this.retry=setTimeout(()=>{this.retry=undefined;void this.connect();},15000);}
   private async sample(){
     if(this.options.connectionRead&&Date.now()-this.bindingAt>30000)this.scopeConfirmed=false;
     if(!this.archive)return;
-    if(this.busy||this.stopped||!this.socket?.connected||this.version!=='1.21.1'||!this.dimension||!this.scopeConfirmed||!this.actorMatched||!this.avatar||Date.now()-this.receivedAt>2000)return;
+    if(this.busy||this.stopped||!this.socket?.connected||this.version!==this.registryVersion||!this.dimension||!this.permitsWorld()||!this.scopeConfirmed||!this.actorMatched||!this.avatar||Date.now()-this.receivedAt>2000)return;
     this.busy=true;
     try{
+      const epoch=this.epoch,dimension=this.dimension,minecraftVersion=this.version;
       const v=this.avatar,p=v.entity.pos,inventory:Record<string,number>=Object.create(null);
       if(!p||![p.x,p.y,p.z].every(x=>typeof x==='number'&&Number.isFinite(x)))return;
       for(const item of Array.isArray(v.inventory)?v.inventory:[])if(item&&typeof item.name==='string'&&/^[\w:./-]{1,120}$/.test(item.name)&&!['__proto__','constructor','prototype'].includes(item.name)&&Number.isSafeInteger(item.count)&&item.count>=0)inventory[item.name]=(inventory[item.name]??0)+item.count;
@@ -215,7 +251,7 @@ export class ViewerGameplayObserver {
         let block:any;try{block=column?.getBlock(new Vec3((wx%16+16)%16,wy,(wz%16+16)%16));}catch{block=null;}
         voxels.push(block?1|(block.shapes?.length?2:0)|(block.name==='lava'?4:0)|(['lava','water'].includes(block.name)?8:0):0);stateIds.push(block?.stateId??-1);
       }
-      const observation=sanitizeGameObservation({at:new Date(v.capturedAt).toISOString(),dimension:this.dimension,position:p,velocity:v.velocity,yaw:v.entity.yaw,
+      const observation=sanitizeGameObservation({at:new Date(v.capturedAt).toISOString(),dimension,minecraftVersion,position:p,velocity:v.velocity,yaw:v.entity.yaw,
         onGround:typeof v.onGround==='boolean'?v.onGround:null,health:v.health,food:v.food,oxygen:v.oxygen,inventory:Array.isArray(v.inventory)?inventory:null,
         voxels,controls:[...(v.sprinting===true?['sprint']:[]),...(v.sneaking===true?['sneak']:[])],controlsKnown:false,coverage:'viewer-client-local-voxels',
         receivedAt:new Date(this.receivedAt).toISOString(),worldAt:new Date().toISOString()});
@@ -226,10 +262,11 @@ export class ViewerGameplayObserver {
         methodRevision:null,memoryRefs:[],phase:null,terminal:null,dispatch:null,elapsedMs:null,before:null,after:null,observation,
         assessment:{label:'unknown',reasons:['passive-state-not-an-expert-action-label'],signals:[],trainingUse:'context-only',goalVerified:false},sourceHash:id,previousRevision:null,
         boundary:this.options.connectionRead?'configured-server-status-plus-pinned-viewer-identity':'same-scope-live-operation-confirmed',executionId:null,effects:[],decision:null,requestId:null};
+      // Freeze the pair before yielding. A realm transition may arrive during the first append.
+      const environment=sanitizeGameObservation({at:observation.worldAt,dimension,minecraftVersion,position:p,health:null,food:null,inventory:null,stateIds,coverage:'client-loaded-only-not-independent-server-truth',receivedAt:observation.receivedAt});
       await this.archive.append(record);
-      const environment=sanitizeGameObservation({at:observation.worldAt,dimension:this.dimension,position:p,health:null,food:null,inventory:null,stateIds,coverage:'client-loaded-only-not-independent-server-truth',receivedAt:observation.receivedAt});
       await this.archive.append({...record,id:experienceHash([id,'environment']),kind:'environment',at:environment!.at,updatedAt:environment!.at,observation:environment});this.samples++;
-      await this.onObservation?.(record);
+      if(this.epoch===epoch&&this.scopeConfirmed&&!this.stopped)await this.onObservation?.(record);
     }catch{this.failures++;}finally{this.busy=false;}
   }
   async stop(){this.stopped=true;if(this.timer)clearInterval(this.timer);if(this.identityTimer)clearInterval(this.identityTimer);if(this.retry)clearTimeout(this.retry);this.socket?.disconnect();while(this.busy||this.bindingRead)await new Promise(done=>setTimeout(done,10));this.reset();}
