@@ -56,7 +56,7 @@ import { INVENTORY_CLICK_CONFIRM_MS, inventoryClickState } from './inventory-cli
 import { attachTemporaryScaffoldBook, temporaryScaffoldReadout } from './temporary-scaffold.ts';
 import { ScaffoldBook } from './scaffold-book.ts';
 import { setViewerBodyState } from './viewer-body-state.ts';
-import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine } from './work-routines.ts';
+import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine, workTermination } from './work-routines.ts';
 /**
  * MinecraftWorld — 实时游戏 World(worlds-minecraft),实时游戏 World 的范例实现。
  *
@@ -1954,6 +1954,13 @@ export class MinecraftWorld implements World {
   private priorMapTaskCutoff = 0;
   private retainedArrival?: { id: number; step: number };
   protected readonly executionEpoch = randomUUID();
+  // MethodRunner and the task queue both start at 1. External consumers bind
+  // the admission to the terminal by (source, id), even across event kinds.
+  // Keep the UUID:number wire format and the local number used by mc_script.
+  private readonly methodEpoch = randomUUID();
+  private methodExecutionId(id: number): string {
+    return `${this.methodEpoch}:${id}`;
+  }
   private readonly taskRecovery = new TaskRecoveryBook();
   protected readonly shoreTracker = new ConfirmedShoreTracker();
   protected readonly waterFailureGuard = new WaterFailureGuard();
@@ -2797,7 +2804,10 @@ export class MinecraftWorld implements World {
       ...(performanceActivity?.mode==='idle' && attention.blockedGoalsOnly ? {blockedGoalsOnly:attention.blockedGoalsOnly} : {}),
       ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
-      ? this.idleWorkFacts(snap, goals, observedAt, attention, readiness.meal) : undefined;
+      ? this.idleWorkFacts(snap, goals, observedAt, {
+        ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && !riding && !performanceActivity?.inventoryRecovery
+          && !queue?.hold && !queue?.running && !queue?.waiting.length && !readiness.commandBusy && readiness.windowId==null && !readiness.escaping,
+      }, readiness.meal) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
       && observedJourney.journey.stepIndex === running.stepIndex && observedJourney.journey.dimension === running.travel.dimension
@@ -2846,7 +2856,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -2901,9 +2911,17 @@ export class MinecraftWorld implements World {
         suggestedTo,
       }];
     })[0] : undefined;
-    return goal || blockedBuild || obstacle || furnace || meal
+    // This is a read of explicit pauses only. Never expose old project prose,
+    // re-open a slot, or treat a projected hold as an invitation to switch.
+    const parked = attention.pausedGoalsOnly && !goal && !blockedBuild && !obstacle && !furnace && !meal
+      && goals.length && goals.every(g=>g.status==='paused'&&!g.recheckHold)
+      ? { slots:goals.map(g=>g.slot), ...(snap.invSynced ? { item:
+        (['fishing_rod','filled_map','writable_book'] as const).find(name=>(snap.inventory??[]).some(it=>it.name===name&&it.count>0))
+      } : {}) } : undefined;
+    return goal || blockedBuild || obstacle || furnace || meal || parked
       ? {
         sampledAtMs: now,
+        ...(parked ? {parked} : {}),
         ...(meal ? { meal } : {}),
         ...(goal ? { goal } : {}),
         ...(blockedBuild ? { blockedBuild } : obstacle ? { obstacle } : {}),
@@ -5566,7 +5584,7 @@ export class MinecraftWorld implements World {
             const run = this.methods.start({ ...request,
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
             return { text: this.toolLog('mc_script', args, `工作脚本#${run.id}已启动，尚无执行终态：${JSON.stringify(run)}`),
-              execution: { kind: 'method', id: `${this.executionEpoch}:${run.id}`, phase: 'accepted', terminal: false, goalCompleted: false, evidence: { localId: run.id, routine: run.routine } } };
+              execution: { kind: 'method', id: this.methodExecutionId(run.id), phase: 'accepted', terminal: false, goalCompleted: false, evidence: { localId: run.id, routine: run.routine } } };
           }
           if (args.library !== undefined) {
             if (Object.keys(args).some(key => key !== 'library')) throw new Error('library 须单独使用');
@@ -5633,7 +5651,7 @@ export class MinecraftWorld implements World {
             const current=this.methods.read(run.id)[0],terminal=current.status!=='running';
             return {text:this.toolLog('mc_script', args, `方法#${run.id}${terminal?'已取得程序终态':'已启动，尚无执行终态'}：${JSON.stringify({...(this.methods.inspect(run.id) as Record<string,unknown>),...(waitingCancelled?{waitingCancelled:true}:{})})}`),
               ...(terminal&&['failed','cancelled'].includes(current.status)?{failed:true}:{}),
-              execution:{kind:'method',id:`${this.executionEpoch}:${run.id}`,phase:terminal?(current.status==='cancelled'?'cancelled':['completed','validated'].includes(current.status)?'completed':'blocked'):'accepted',terminal,goalCompleted:false,evidence:{localId:run.id}}};
+              execution:{kind:'method',id:this.methodExecutionId(run.id),phase:terminal?workTermination(current).phase:'accepted',terminal,goalCompleted:false,evidence:{localId:run.id}}};
           }
           if (args.runId !== undefined && (!Number.isInteger(args.runId) || Number(args.runId) <= 0)) throw new Error('runId须为正整数');
           if (args.call !== undefined && (args.runId === undefined || !Number.isInteger(args.call)
@@ -6695,11 +6713,12 @@ export class MinecraftWorld implements World {
     }
     const work = run.routine && run.result && typeof run.result === 'object'
       && (run.result as { schema?: string }).schema === 'agent-mc.work/v1' ? run.result as Record<string, unknown> : undefined;
+    const resultStatus = workTermination(run);
     const workSummary = work ? { routine: run.routine, outcome: work.outcome, goalCompleted: work.goalCompleted,
       reason: work.reason, remaining: work.remaining, inventoryDelta: work.inventoryDelta } : undefined;
     let blobs: BlobInput[] | undefined = receipt ? [{ bytes: new TextEncoder().encode(JSON.stringify({ ...receipt, versions: procedure!.versions })),
       mime: PROCEDURE_RECEIPT_MIME, name: 'procedure-run.json', fallbackText: '方法完整执行回执；按执行 UUID 查询摘要，再按调用编号展开。' }] : undefined;
-    if (work) (blobs ??= []).push({ bytes: new TextEncoder().encode(JSON.stringify({ runId: run.id, executionId: `${this.executionEpoch}:${run.id}`,
+    if (work) (blobs ??= []).push({ bytes: new TextEncoder().encode(JSON.stringify({ runId: run.id, executionId: this.methodExecutionId(run.id),
       sourceHash: run.sourceHash, routine: run.routine, startedAt: run.startedAt, endedAt: run.endedAt, result: work })),
       mime: 'application/json', name: 'work-run.json', fallbackText: '工作脚本实际结果；原始逐格记录与库存净变化，不自动重放。' });
     const returned = !procedure && !work && run.status === 'completed' && run.result != null ? JSON.stringify(run.result) : undefined;
@@ -6721,7 +6740,9 @@ export class MinecraftWorld implements World {
       + (shortResult ? `程序返回值 ${shortResult}。` : '')
       + (workSummary ? `工作结果 ${workSummary.outcome}，goalCompleted=${String(workSummary.goalCompleted)}，原因 ${String(workSummary.reason)}；逐格回执已保存。` : '')
       + '脚本结束不等于原目标已达成。核对执行后状态，修订方法并记录已验证范围。', true,
-    { execution:{kind:'method',id:`${this.executionEpoch}:${run.id}`,phase:run.status==='validated'?'validated':run.status==='completed'?'completed':run.status==='cancelled'?'cancelled':'blocked',terminal:true,goalCompleted:false,evidence:{sourceHash:run.sourceHash,receipt:receipt??null,...(workSummary ? {work:workSummary} : {})}}, meta: { runId: run.id, sourceHash: run.sourceHash, status: run.status, ...(workSummary ? {work:workSummary} : {}), ...(receipt ? { procedureReceipt: {
+    { execution:{kind:'method',id:this.methodExecutionId(run.id),phase:resultStatus.phase,terminal:true,
+       goalCompleted:false,evidence:{sourceHash:run.sourceHash,receipt:receipt??null,
+         ...(resultStatus.code?{code:resultStatus.code}:{}),...(workSummary ? {work:workSummary} : {})}}, meta: { runId: run.id, sourceHash: run.sourceHash, status: run.status, ...(workSummary ? {work:workSummary} : {}), ...(receipt ? { procedureReceipt: {
       schema: receipt.schema, executionId: receipt.executionId, root: receipt.root, status: receipt.status } } : {}) }, blobs });
   }
 

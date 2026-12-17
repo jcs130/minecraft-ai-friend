@@ -22,6 +22,8 @@ export interface IdleWorkFacts {
     ageMinutes?: number;
   };
   onlinePlayers?: readonly string[];
+  /** Parked slots on this board only. Never a grant to act or evidence of a global stop. */
+  parked?: {slots: readonly number[]; item?: 'fishing_rod'|'filled_map'|'writable_book'};
   /** Last recorded blocker. Neither a new task nor evidence that the prerequisite has cleared. */
   obstacle?: {slot:number; revision:number; reason:string};
   blockedBuild?: {
@@ -110,6 +112,15 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
       + `可先找料。若允许换料，核对用途、库存和验收要求后再考虑 replace_material（候选 ${b.suggestedTo}）。`
       + `确认阻碍解除后才用 mc_goal {"resume":${b.slot}}。可先做独立事项，遵守等候约定。`,
     );
+  } else if (work?.parked && !work.obstacle && !work.intention && !work.bodyReady && !work.furnace) {
+    const {slots,item}=work.parked;
+    if (slots.length && slots.length<=5 && slots.every(n=>Number.isSafeInteger(n)&&n>0&&n<100)) {
+      const idea=item==='fishing_rod' ? '带着钓竿，可核对安全水边。'
+        : item==='filled_map' ? '带着地图，可核对图上还没走过的地方。'
+        : item==='writable_book' ? '带着书与笔，可记录一件亲历的发现。'
+        : '缺灵感可查一次 mc_options {"intent":"inspire"}。';
+      lines.push(slots.map(n=>'#'+n).join('/')+' 暂存不动。要求停手或等人就守约；获准自主游玩且无此约定时，自选不冲突的小事，做出可核验的结果。'+idea);
+    }
   } else if (work?.obstacle) {
     const b=work.obstacle;
     const note=b.reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim().slice(0,90).replace(/[\uD800-\uDBFF]$/u,'');
