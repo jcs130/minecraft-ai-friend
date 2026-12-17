@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest';
 import { runMinecraftTask, type MinecraftTaskBodyPort } from '../src/client/task-agent.ts';
-import { MinecraftTaskWorker } from '../src/client/task-worker.ts';
+import { MinecraftTaskWorker, createMinecraftTaskAgentTool } from '../src/client/task-worker.ts';
+import type { MinecraftTaskStore } from '../src/client/task-store.ts';
 
 function fixture() {
   let call = 0;
@@ -120,4 +121,47 @@ it('supports cancellation by original run/ID when disconnected without disclosin
   port.currentFacts=fixture().currentFacts;
   expect(worker.cancel('site','r')).toEqual({id:'site',run:'r',status:'cancelling',result:null});
   expect((await settled).steps).toEqual([]);
+});
+
+it('sorts dated checkpoints ahead of undated imports before limiting and keeps the active ticket first',async()=>{
+  const {port}=scoped();
+  const worker=new MinecraftTaskWorker(port,{decide:async()=>({type:'blocked',summary:'lost daylight'})});
+  worker.start('today','r','roof');
+  await worker.settled('today','r');
+  const store=(worker as unknown as {store:MinecraftTaskStore}).store;
+  const recent=store.read('today')!;
+  const legacy=Array.from({length:10},(_,i)=>({...recent,updatedAt:i%2?'unavailable':undefined,
+    snapshot:{...recent.snapshot,id:'old-'+i,run:'prior'}}));
+  store.entries=function*(){ yield* legacy; yield {...recent,updatedAt:'2005-04-03T00:00:00Z',snapshot:{...recent.snapshot,id:'dated'}}; yield recent; };
+  expect(worker.listTickets(2).map(x=>x.id)).toEqual(['today','dated']);
+  worker.start('active','r','check floor');
+  expect(worker.listTickets(1)[0]?.id).toBe('active');
+  await worker.settled('active','r');
+});
+
+it('separates the current resume run from the prior ticket receipt without switching or replaying an explicit stale run', async()=>{
+  const {port,move}=scoped();
+  let calls=0;
+  const worker=new MinecraftTaskWorker(port,{decide:async()=>{calls++;return {type:'blocked',summary:'stop'};}});
+  worker.start('site','r','check floor');
+  await worker.settled('site','r');
+  const store=(worker as unknown as {store:MinecraftTaskStore}).store;
+  const entry=store.read('site')!;
+  store.save({...entry,snapshot:{...entry.snapshot, run:'past'}});
+  const tool=createMinecraftTaskAgentTool(worker,{currentRun:()=>port.journal.run});
+  const invoke=async(args:Record<string,unknown>)=>await tool.handler(args,{} as never) as any;
+  const list=await invoke({action:'list',run:'past'});
+  expect(list.data).toMatchObject({run:'r',tickets:[{id:'site',run:'past',resumable:true}]});
+  expect(list.text).toMatch(/resume.*omit run/i);
+  const wrong=await invoke({action:'resume',id:'site',run:'past'});
+  expect(wrong).toMatchObject({failed:true,data:{executed:false},feedback:{code:'worker_ticket_unavailable',terminalNoRetry:true}});
+  expect(wrong.text).toMatch(/resume.*omit run/i);
+  expect(calls).toBe(1);
+  move('minecraft:second');
+  expect((await invoke({action:'resume',id:'site'})).failed).toBe(true);
+  expect(calls).toBe(1);
+  move('minecraft:first');
+  expect((await invoke({action:'resume',id:'site'})).data).toMatchObject({id:'site',run:'r',status:'running'});
+  await worker.settled('site','r');
+  expect(calls).toBe(2);
 });

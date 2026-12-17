@@ -10889,6 +10889,17 @@ export class MinecraftWorld implements World {
     }
     const mode = parseQueueMode(name === 'mc_scout' ? 'append' : args.queue);
     if ('error' in mode) return invalidArguments('arguments.queue', mode.error);
+    // Never discard a top-level build even if a second, valid steps array
+    // is present. Only the caller can decide clearance or skip policy.
+    if (name === 'mc_do' && args.skill === 'build' && Object.hasOwn(args,'blueprint')) {
+      const hint = '蓝图施工的 skill、blueprint 以及原有 at 等参数要放进同一个步骤（单步用 steps[0]），queue 留在顶层。'
+        + '保留原步骤和顺序。confirm 清除冲突与 skipConflicts 跳过冲突二选一，均用布尔值，不传字符串。'
+        + '未核实清场时不要确认。整批未提交。';
+      return invalidArguments('arguments.steps', hint, {
+        path:'/steps',hint,helpArguments:{skill:'build'},suppliedExcerpt:'',
+        errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:null,
+      });
+    }
     // Never silently execute an unwrapped command. Offer the very same
     // numeric destination, only if it parses and no fields would be discarded.
     if (name === 'mc_do' && args.skill === 'goto' && Array.isArray(args.at)

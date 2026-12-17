@@ -328,7 +328,14 @@ export class MinecraftTaskWorker {
         all.push(entry);
       }
     }
-    all.sort((a, b) => Date.parse(b.updatedAt ?? '') - Date.parse(a.updatedAt ?? ''));
+    // Older checkpoints need not carry timestamps. A NaN comparator would
+    // preserve file-name order and hide recent work behind the result limit.
+    const updated = (entry: StoredGoal) => {
+      const time = Date.parse(entry.updatedAt ?? '');
+      return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
+    };
+    all.sort((a,b) => Number(b.snapshot.id === this.active) - Number(a.snapshot.id === this.active)
+      || updated(b) - updated(a));
     return all.slice(0, limit).map(entry => {
       const snap = this.snapshot(entry);
       return {
@@ -576,7 +583,7 @@ const ACTIONS = ['start', 'resume', 'steer', 'status', 'list', 'cancel', 'wait',
 
 export const MINECRAFT_TASK_AGENT_TOOL = {
   name: 'mc_task_agent',
-  description: 'Delegate one focused goal. Use the worker ticket id + run from start/list, never a body action number. waitMs: integer 0..30000. Unknown ticket? list once. Start returns immediately. Supply goal, role, concise context (coords, blueprint key/anchor, materials), doneCriteria and optional doneChecks. Substeps stay silent until milestone/pause/completion. Resume a paused ticket from its checkpoint using the current run, even after restart. Use steer for changes, status/cancel/reconcile as needed.',
+  description: 'Delegate one focused goal. Use ticket id, never a body action number. Omit run on resume. For receipts use the original run. waitMs: integer 0..30000. Unknown ticket? list once. Start returns immediately. Supply goal, role, concise context (coords, blueprint key/anchor, materials), doneCriteria and optional doneChecks. Substeps stay silent until milestone/pause/completion. Resume a paused ticket from its checkpoint using the current run, even after restart. Use steer for changes, status/cancel/reconcile as needed.',
   tags: ['act'],
   parameters: { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: { type: 'string', enum: ACTIONS },
@@ -618,9 +625,11 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
 }): ToolDef {
   let subscribed: {id:string;run:string;role:string} | undefined;
   let prior: {revision:number;at:number} | undefined;
-  const missingTicket = () => ({
+  const resumeHint = 'Resume by ticket id. Omit run or use the top-level list run. A stored ticket run identifies the prior attempt.';
+  const missingTicket = (staleResume=false) => ({
     failed: true as const,
-    text: 'No matching worker ticket in this run. Use action:"list" once and copy the ticket id and run. Do not guess, use a body action number or replay the task.',
+    text: staleResume ? 'Body run changed. Nothing resumed. ' + resumeHint
+      : 'No matching worker ticket in this run. Use action:"list" once. Do not guess or replay. ' + resumeHint,
     data: {status:'precondition',executed:false,code:'worker_ticket_unavailable',
       next_safe_read:{tool:options.name ?? MINECRAFT_TASK_AGENT_TOOL.name,arguments:{action:'list'}}},
     feedback: {outcomeKind:'fail_precondition' as const,code:'worker_ticket_unavailable',terminalNoRetry:true as const},
@@ -643,11 +652,15 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
         || (args.id !== undefined && (typeof args.id !== 'string' || !args.id.trim() || args.id.length > 120))
         || (args.run !== undefined && (typeof args.run !== 'string' || !args.run.trim() || args.run.length > 256)))
         return invalidHandle();
-      const run = typeof args.run === 'string' ? args.run : options.currentRun();
       if (action === 'list') {
-        const tickets = worker.listTickets(8);
-        return { text: JSON.stringify({ run, tickets }), data: { run, tickets } };
+        const run = options.currentRun(), tickets = worker.listTickets(8);
+        const data = { run, ...(tickets.some(t => t.resumable && t.run !== run) ? { resumeHint } : {}), tickets };
+        return { text: JSON.stringify(data), data };
       }
+      const run = typeof args.run === 'string' ? args.run : options.currentRun();
+      // Do not silently reinterpret an explicit stale run as permission to
+      // start work in another session. The worker rechecks scope on resume.
+      if (action === 'resume' && args.run !== undefined && run !== options.currentRun()) return missingTicket(true);
       if (action === 'wait' && args.waitMs !== undefined
           && (typeof args.waitMs !== 'number' || !Number.isInteger(args.waitMs) || args.waitMs < 0 || args.waitMs > 30000)) {
         return {failed:true,text:'waitMs must be an integer from 0 to 30000. Await the receipt without polling.',

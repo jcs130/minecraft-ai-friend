@@ -24,6 +24,26 @@ function scalarGoalHint(attempt: unknown) {
     + '不确定槽位时用 {} 只读核对。本次未写入。';
 }
 
+// Only a single unambiguous read may receive a read example. Never echo
+// arbitrary caller values or convert a write into a different operation.
+function inspectionHint(name: string, schema: Record<string, unknown>, attempt: unknown) {
+  if (name !== 'mc_blueprint' && name !== 'mymc_blueprint') return;
+  if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt)) return;
+  const row = attempt as Record<string,unknown>;
+  if (Object.keys(row).some(k => !['inspect','key','cells','action'].includes(k))) return;
+  if (Object.hasOwn(row, 'action') ? row.action !== 'inspect' : !Object.hasOwn(row, 'inspect')) return;
+  const nested = row.inspect;
+  if (nested && typeof nested === 'object'
+      && Object.keys(nested).some(k => k !== 'key' && k !== 'cells')) return;
+  const fields = schema.properties as {inspect?:{properties?:{key?:{type?:unknown},cells?:{maxItems?:unknown}}}} | undefined;
+  const selector = fields?.inspect?.properties;
+  if (selector?.key?.type !== 'string') return;
+  const limit = selector.cells?.maxItems;
+  const cells = typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0
+    ? `inspect.cells 只填局部 [x,y,z]，每次最多 ${limit} 格，超出分批查看。` : '';
+  return `只读查看用 inspect.key，换成原蓝图键。顶层只传 inspect，不另传 key 或 action。${cells}`;
+}
+
 export function invalidToolArguments(name: string, errors: readonly ErrorObject[] | null | undefined,
   schema: Record<string,unknown>, problem = 'Invalid arguments', attempted?:unknown) {
   const details = argumentDiagnostics(errors, problem);
@@ -52,7 +72,8 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
     ? /^\/(revise|add)\/plan\/(\d{1,2})\/verify(?:\/|$)/u.exec(first?.instancePath ?? '')
     : null;
   const slotHint = board ? scalarGoalHint(attempted) : undefined;
-  const correction = !board ? problem
+  const inspect = inspectionHint(name, schema, attempted);
+  const correction = inspect ? inspect : !board ? problem
     : slotHint ? slotHint
     : probe && probe[1] === op
       ? `${op}.plan 第 ${Number(probe[2]) + 1} 步 verify.source 仅 block/inventory/equipment/blueprint/position/entity/item/status。`
@@ -65,5 +86,5 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
   return { status: 'invalid_arguments', reason: 'schema_validation', message: `Invalid arguments: ${correction}`, completed: 0, remaining: null,
     retryable: false, retry_after: null, next_safe_read: null, executed: false,
     errors: details, tool: name,
-    minimal_legal_example: slotHint ? {} : example ?? fallback };
+    minimal_legal_example: inspect ? {inspect:{key:'<原蓝图键>'}} : slotHint ? {} : example ?? fallback };
 }

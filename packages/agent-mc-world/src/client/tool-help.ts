@@ -232,6 +232,12 @@ export function parameterOutline(name: string, description: string, schema: Reco
   const fields = Object.entries(schema.properties).map(([key, value]) => {
     if (!value || typeof value !== 'object') return [key, value];
     const field = value as Record<string, unknown>;
+    // Keep the compact read selector visible. Losing its required key leads
+    // callers to put key alongside inspect and to overrun the cell budget.
+    if ((name === 'mc_blueprint' || name === 'mymc_blueprint') && key === 'inspect'
+        && field.type === 'object' && field.properties) {
+      return [key, withoutParameterDescriptions(field)];
+    }
     const short = Object.fromEntries(Object.entries(field).filter(([k]) =>
       ['type', 'enum', 'const', 'minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength'].includes(k)));
     if (short.type === 'array') short.items = {};
