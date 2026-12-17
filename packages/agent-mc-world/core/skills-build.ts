@@ -2497,9 +2497,11 @@ async function autoGradeBlueprintPerimeter(
 }
 
 /** Promote intended building cells, then reclaim proven temporary supports around the site. */
-export async function reclaimSiteScaffold(bot: Bot, ctx: SkillContext, siteKey?: string): Promise<string> {
+export async function reclaimSiteScaffold(bot: Bot, ctx: SkillContext, siteKey?: string, finished = false): Promise<string> {
   promoteTemporaryScaffold(bot, ctx.intended ?? []);
-  const hasPathfinder = Boolean((bot as { pathfinder?: unknown }).pathfinder);
+  // Partial passes must not begin a second trip through the historical support list.
+  // Preserve local cleanup and the ledger for an explicit sweep or verified completion.
+  const hasPathfinder = finished && Boolean((bot as { pathfinder?: unknown }).pathfinder);
   return reclaimPendingTemporaryScaffold(bot, ctx, {
     move: hasPathfinder,
     stepOff: hasPathfinder,
@@ -3082,7 +3084,8 @@ export async function skillBuildBlueprint(
     const roadmark = firstStart && bound
       ? '我已经把开工位置写入施工绑定；现在我要用 mc_map 的 set 给这处工地登记名字和锚点，免得之后忘了在哪。'
       : '';
-    const reclaimedDone = await reclaimSiteScaffold(bot, ctx, site.key);
+    const reclaimedDone = await reclaimSiteScaffold(bot, ctx, site.key,
+      whole && !diff.unknown && !diff.remaining.length && diff.matched === site.plan.placeCells);
     let exactDiff = whole
       ? diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 64 })
       : null;
@@ -3340,7 +3343,11 @@ export async function skillBuildBlueprint(
   // 收工后直接按现场已加载方块实测匹配格数，杜绝部分已完成步骤叠加整步格数造成虚高/下一趟倒退。
   // Even a blocked merged step can change cells. A previous success can also be
   // lost to flow, trampling or cleanup. Replace the set; never union old successes.
-  const reclaimed = await reclaimSiteScaffold(bot, ctx, site.key);
+  // A successful placement report alone is insufficient to authorize a moving sweep.
+  const finalCheck = !halt && effectiveLimit >= total && done.size === total
+    ? readBlueprintWorld(bot, site, anchor) : null;
+  const reclaimed = await reclaimSiteScaffold(bot, ctx, site.key,
+    !!finalCheck && !finalCheck.unknown && !finalCheck.remaining.length && finalCheck.matched === site.plan.placeCells);
   const preWork = diff;
   const postDiff = readBlueprintWorld(bot, site, anchor);
   diff = postDiff;

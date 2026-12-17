@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Bot } from 'mineflayer';
 import type { Block } from 'prismarine-block';
 import { Vec3 } from 'vec3';
+import { reclaimSiteScaffold } from '../core/skills-build.ts';
 import { Aborted, type SkillContext } from '../core/skill-context.ts';
 import { installMineflayerFixes } from '../core/mineflayer-fixes.ts';
 import { protectionCheck } from '../core/protection-port.ts';
@@ -523,6 +524,31 @@ describe('strict deferred temporary supports', () => {
 });
 
 describe('deferred cleanup through the executor', () => {
+  it.each(['partial', 'complete'] as const)('only travels to old site supports after completion (%s)', async stage => {
+    const r = rig();
+    r.place();
+    r.bot.entity.position = new Vec3(20.5, 64, .5);
+    const goto = vi.fn(async (goal: { x: number; y: number; z: number }) => {
+      r.bot.entity.position = new Vec3(goal.x + 2.5, goal.y, goal.z + .5);
+    });
+    Object.assign(r.bot, {
+      health: 20, food: 20, players: {}, waitForTicks: async () => undefined,
+      clearControlStates: () => undefined, setControlState: () => undefined,
+      canDigBlock: (b: Block) => b.position.distanceTo(r.bot.entity.position) <= 4,
+      pathfinder: { goto, stop: () => undefined, setGoal: () => undefined,
+        movements: { canDig: true, scafoldingBlocks: [] } },
+    });
+    await reclaimSiteScaffold(r.bot, r.ctx, 'wall', stage === 'complete');
+    if (stage === 'partial') {
+      expect(goto).not.toHaveBeenCalled();
+      expect(r.bot.entity.position.x).toBe(20.5);
+      expect(pendingTemporaryScaffolds(r.bot)).toHaveLength(1);
+    } else {
+      expect(goto).toHaveBeenCalledTimes(1);
+      expect(r.dug).toHaveLength(1);
+    }
+  });
+
   it.each(['exact', 'horizontal', 'displaced'] as const)('keeps final goto and cleanup in agreement (%s)', async mode => {
     vi.useFakeTimers();
     try {
