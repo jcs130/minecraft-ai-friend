@@ -55,6 +55,7 @@ export interface CheckWorld {
   cell(x: number, y: number, z: number): CheckCell | null;
   /** 背包现有:物品名 → 个数 */
   inventory(): ReadonlyMap<string, number>;
+  inventoryReady?(): boolean;
   /** 每个同名物品栈的附魔；未提供读取接口时，enchant 断言报告不可读取。 */
   enchantsOf?: (item: string) => ItemEnchant[][];
   /** 方块名的注册表校验；无此接口时跳过名字校验。 */
@@ -507,16 +508,15 @@ function findStart(box: CheckBox, world: CheckWorld): PositionXYZ | null {
 
 /** 背包断言按精确物品 id 计数，与 at/count 的核对口径一致。类别断言须逐项列出。 */
 function evalInv(a: Extract<CheckAssert, { kind: 'inv' }>, world: CheckWorld): CheckResult {
+  if (world.inventoryReady?.() === false) return {verdict:'unknown',text:'背包读数尚未确认，不能据此判定物资缺失。'};
+  if (!world.enchantsOf && a.want.some(w=>w.enchant!==undefined))
+    return {verdict:'unknown',text:'未接入附魔读数，无法核实这条背包断言。'};
   const inv = world.inventory();
   const bad: string[] = [];
   const okBits: string[] = [];
   for (const want of a.want) {
     if (want.enchant !== undefined) {
-      if (!world.enchantsOf) {
-        bad.push(`${zhName(want.item)} 的附魔读不到(这个部署没接附魔读数)`);
-        continue;
-      }
-      const stacks = world.enchantsOf(want.item);
+      const stacks = world.enchantsOf!(want.item);
       const hits = stacks.filter((e) => e.some((one) => one.name === want.enchant));
       const seen = stacks.length === 0
         ? '包里没有这样东西'
@@ -643,6 +643,11 @@ export function evalAssert(assert: CheckAssert, world: CheckWorld): CheckResult 
 
 /** Preserve every bounded assertion, including the support that did match. */
 export function renderChecks(parsed: readonly CheckParsed[], world: CheckWorld): string {
+  return checkReport(parsed,world).text;
+}
+
+/** One evaluation for the human receipt and the evidence, including partial batches. */
+export function checkReport(parsed: readonly CheckParsed[], world: CheckWorld) {
   const lines: Array<{ n: number; result: CheckResult }> = parsed.map((item, i) => ({
     n: i + 1,
     result: item.ok ? evalAssert(item.assert, world) : { verdict: 'error' as const, text: item.error },
@@ -667,5 +672,8 @@ export function renderChecks(parsed: readonly CheckParsed[], world: CheckWorld):
   const position = parsed.some(item => item.ok && item.assert.kind !== 'inv') ? world.position?.() : null;
   const feet = position?.length === 3 && position.every(Number.isFinite)
     ? `当前脚格 ${posText(position.map(Math.floor) as PositionXYZ)}。\n` : '';
-  return `${feet}${head}。${body.length ? `\n${body.join('\n')}` : ''}`;
+  const text=`${feet}${head}。${body.length ? `\n${body.join('\n')}` : ''}`;
+  const verdicts=lines.map(l=>l.result.verdict);
+  const verified=bad.length>0 ? false : !lines.length || unknown.length || errored.length ? null : true;
+  return {text,verdicts,verified};
 }

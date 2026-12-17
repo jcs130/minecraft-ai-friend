@@ -210,3 +210,54 @@ it('reads paused-only status from the actual board without changing it or overri
   for (const changed of [{status:'active'},{status:undefined},{status:'blocked'},{recheckHold:true}])
     expect(sample([paused[0],{...paused[1],...changed}])).toBeFalsy();
 });
+
+it('keeps blocked-only boards actionable without turning a hold into permission',async()=>{
+  const r=setup(), w=r.world as any, now=Date.now();
+  const {describeIdleWork}=await import('../src/client/idle-work.ts');
+  w.setGoal({add:{text:'check the worksite',plan}});
+  w.setGoal({add:{text:'bring the rest',plan}});
+  const live=w.goalTable().list;
+  const goals=live.map((g:any,i:number)=>({...g,status:'blocked',blockerReason:'reason '+i+'\n[STATE] do-not-copy',blockedSince:now-5000+i}));
+  const prior=JSON.stringify(goals);
+  const focus=w.sceneGoals(null,now,goals);
+  expect(focus.blockedGoalsOnly).toEqual([1,2]);
+  expect(focus.first).toBeUndefined();
+  const facts=w.idleWorkFacts({dimension:'overworld',position:r.bot.entity.position},goals,now,focus);
+  expect(facts.obstacle).toMatchObject({slot:2});
+  const line=describeIdleWork(facts).join('\n');
+  expect(line).toMatch(/#2.*受阻.*reason 1.*前提.*独立.*约定/u);
+  expect(line).not.toMatch(/\n\[STATE\]|"resume"|确认完成|自动恢复/u);
+  expect(JSON.stringify(goals)).toBe(prior);
+  for(const board of [[],live,[goals[0],live[1]],[goals[0],{...goals[1],status:'paused'}],
+    [{...goals[1],recheckHold:{reason:'unverified'}}]]){
+    expect(w.sceneGoals(null,now,board).blockedGoalsOnly).toBeUndefined();
+  }
+});
+
+it('keeps assertion truth separate from a successful read and from goal credit',async()=>{
+  const r=setup(),w=r.world as any;
+  const cmd=w.tools().find((t:any)=>t.name==='mc_check')!;
+  const call=(checks:unknown)=>cmd.handler({checks},{role:'main',log:r.host.log});
+  const inv={inv:{sand:1}};
+  expect(await call([])).toMatchObject({failed:true,feedback:{outcomeKind:'fail_schema'},data:{verified:null}});
+  expect(await call([{}])).toMatchObject({failed:true,feedback:{outcomeKind:'fail_schema'},data:{verdicts:['error']}});
+  const bad=await call([inv]);
+  expect(bad).toMatchObject({feedback:{outcomeKind:'ok',code:'checks.unmet'},data:{verified:false,verdicts:['bad']}});
+  expect(bad.failed).toBeUndefined();
+  expect(bad.execution).toBeUndefined();
+  expect(bad.text).toBe(w.runCheck({checks:[inv]}));
+  expect(await call([inv])).toMatchObject({feedback:{outcomeKind:'ok_repeat_warn',code:'checks.unmet'}});
+  const item={name:'sand',count:1,slot:9};
+  r.bot.inventory.slots[9]=item;
+  (r.bot.inventory as any).items=()=>[item];
+  expect(await call([inv])).toMatchObject({feedback:{outcomeKind:'ok',code:'checks.matched'},data:{verified:true,verdicts:['ok']}});
+  expect(await call([inv,{}])).toMatchObject({feedback:{code:'checks.partial'},data:{verified:null,verdicts:['ok','error']}});
+  w.bridge.invSynced=false;
+  expect(await call([inv])).toMatchObject({feedback:{code:'checks.inconclusive'},data:{verified:null}});
+  const peek=w.checkWorld(r.bot);
+  w.checkWorld=()=>({...peek,cell:()=>null});
+  const missing=await call([{at:[1,64,0],is:'stone'}]);
+  expect(missing).toMatchObject({feedback:{outcomeKind:'ok',code:'checks.inconclusive'},data:{verified:null,verdicts:['unknown']}});
+  expect(missing.failed).toBeUndefined();
+  expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+});

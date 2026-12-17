@@ -216,7 +216,7 @@ import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
 
 import {
-  blueprintCheckText, parseChecks, renderChecks, type CheckMarkProbe, type CheckSite,
+  blueprintCheckText, parseChecks, checkReport, type CheckMarkProbe, type CheckSite,
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
@@ -2596,7 +2596,12 @@ export class MinecraftWorld implements World {
     } : undefined;
     // Derived holds and stale evidence never imply an explicit pause.
     const pausedGoalsOnly = goals.length>0 && goals.every(g=>g.status==='paused' && !g.recheckHold);
-    return {...view, adjustment, collaboration, pausedGoalsOnly, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    // Preserve actual blocked slots without treating a derived hold or
+    // a human pause as an opportunity to resume. No changes to the board.
+    const blockedGoalsOnly = !need && !held.length && goals.length &&
+      goals.every(g=>g.status==='blocked' && !g.recheckHold)
+      ? goals.map(g=>g.slot) : undefined;
+    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -2789,6 +2794,7 @@ export class MinecraftWorld implements World {
       ...(engaging ? {engaging} : {}),
       ...(performanceActivity?.mode==='idle' && attention.collaboration ? {collaboration:attention.collaboration} : {}),
       ...(performanceActivity?.mode==='idle' && attention.pausedGoalsOnly ? {pausedGoalsOnly:true as const} : {}),
+      ...(performanceActivity?.mode==='idle' && attention.blockedGoalsOnly ? {blockedGoalsOnly:attention.blockedGoalsOnly} : {}),
       ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, attention, readiness.meal) : undefined;
@@ -2840,7 +2846,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -2861,8 +2867,15 @@ export class MinecraftWorld implements World {
     const furnace = record?.furnace && record.furnace.expectedDoneAt !== null
       ? { at: [record.x, record.y, record.z] as const, loadedAtMs: record.furnace.loadedAt,
         estimatedDoneAtMs: record.furnace.expectedDoneAt } : undefined;
+    const stalled = attention.blockedGoalsOnly;
+    const last = stalled && !goal && goals.filter(g=>stalled.includes(g.slot) && g.status==='blocked' &&
+      !g.recheckHold && g.blockerReason && g.blockedSince && g.blockedSince<=now)
+      .sort((a,b)=>b.blockedSince!-a.blockedSince!)[0];
+    const obstacle = last && last.blockerReason ? {
+      slot:last.slot, revision:last.revision ?? 1, reason:last.blockerReason.slice(0,120),
+    } : undefined;
     const blockedBuild = !goal ? goals.flatMap(g => {
-      if (g.status !== 'blocked') return [];
+      if (g.status !== 'blocked' || g.recheckHold) return [];
       const bpKey = g.blueprint ?? (g.kind === 'build' ? g.target : null);
       if (!bpKey || !/缺|羊毛|材料|蓝图/u.test(g.blockerReason ?? '')) return [];
       const design = this.blueprints.get(bpKey);
@@ -2875,8 +2888,8 @@ export class MinecraftWorld implements World {
       const carriedBlocks = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .filter((it) => /(?:_planks|_log|_wood|cobblestone|stone_bricks|deepslate_bricks|stone|sandstone|bricks)$/u.test(it.name))
         .reduce((map, it) => map.set(it.name, (map.get(it.name) ?? 0) + it.count), new Map<string, number>());
-      const suggestedTo = [...carriedBlocks.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'spruce_planks';
-      if (short.item === suggestedTo) return [];
+      const suggestedTo = [...carriedBlocks.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (!suggestedTo || short.item === suggestedTo) return [];
       return [{
         slot: g.slot,
         revision: g.revision ?? 1,
@@ -2888,12 +2901,12 @@ export class MinecraftWorld implements World {
         suggestedTo,
       }];
     })[0] : undefined;
-    return goal || blockedBuild || furnace || meal
+    return goal || blockedBuild || obstacle || furnace || meal
       ? {
         sampledAtMs: now,
         ...(meal ? { meal } : {}),
         ...(goal ? { goal } : {}),
-        ...(blockedBuild ? { blockedBuild } : {}),
+        ...(blockedBuild ? { blockedBuild } : obstacle ? { obstacle } : {}),
         ...(furnace ? { furnace } : {}),
         ...(onlinePlayers.length > 0 ? { onlinePlayers } : {}),
       }
@@ -6280,7 +6293,22 @@ export class MinecraftWorld implements World {
         const outcome = this.setBlueprint(args);
         return { ...outcome, text: this.toolLog('mc_blueprint', args, outcome.text) };
       },
-      mc_check: async (args) => this.toolLog('mc_check', args, this.runCheck(args)),
+      mc_check: async (args) => {
+        const out=this.checkReceipt(args);
+        // Always read again. An identical negative answer is neither new
+        // evidence of progress nor an error performing the observation.
+        if (!out.failed && out.feedback) {
+          const at=Date.now(), prior=this.lastCheckDigest;
+          const digest=createHash('sha256').update(JSON.stringify([this.actionScope(),
+            readWorldIdentity(this.bridge?.bot).revision,this.lastFinishedTask?.at,args.checks,out.text])).digest('hex');
+          this.lastCheckDigest={at,digest};
+          if (prior?.digest===digest && at>=prior.at && at-prior.at<5000) {
+            out.feedback={...out.feedback,outcomeKind:'ok_repeat_warn'};
+            out.text+='\n本次重读结果相同，不代表有新进展。等条件变化再核对。';
+          }
+        }
+        return {...out,text:this.toolLog('mc_check',args,out.text)};
+      },
       mc_bag: async (args, ctx) => {
         const invalidBag=(text:string) => ({failed:true as const,text,
           data:{status:'invalid_arguments',code:'invalid_bag_arguments',executed:false}});
@@ -8630,19 +8658,33 @@ export class MinecraftWorld implements World {
    * 没连上服务器时整单不受理:一条断言都对不了,给一份"全没加载"的空账反而像结论。
    */
   protected runCheck(args: Record<string, unknown>): string {
+    return this.checkReceipt(args).text;
+  }
+
+  private lastCheckDigest?: {at:number;digest:string};
+
+  private checkReceipt(args: Record<string, unknown>): ToolOutcome {
     const bot = this.bridge?.bot;
-    if (!bot) return '[mc_check] 角色尚不可操作，对不了账；连接、密码提交、认证成功与进世界分别确认。当前状态：'
-      + JSON.stringify(this.bridge?.connectionState ?? { active: false, ready: false });
+    if (!bot) return {text:'[mc_check] 角色尚不可操作，对不了账；连接、密码提交、认证成功与进世界分别确认。当前状态：'
+      + JSON.stringify(this.bridge?.connectionState ?? { active: false, ready: false }),
+      failed:true,feedback:{outcomeKind:'fail_precondition',code:'checks.unavailable'},data:{verified:null,verdicts:[]}};
     // 蓝图与路标两类断言查的是 realm 域的表:取之前先对一次命名空间
     this.syncRealm();
     const world = this.checkWorld(bot);
     const parsed = parseChecks(args, world.knowsBlock);
-    if ('error' in parsed) return `[mc_check 失败] ${parsed.error}`;
-    const report = renderChecks(parsed, world);
+    if ('error' in parsed) return {text:`[mc_check 失败] ${parsed.error}`,failed:true,
+      feedback:{outcomeKind:'fail_schema',code:'arguments.checks'},data:{verified:null,verdicts:[]}};
+    const {text,verdicts,verified}=checkReport(parsed,world);
+    const data={verdicts,verified};
+    if (parsed.every(a=>!a.ok)) return {text,failed:true,feedback:{outcomeKind:'fail_schema',code:'arguments.checks'},data};
+    if (verdicts.every(v=>v==='error')) return {text,failed:true,feedback:{outcomeKind:'fail_precondition',code:'checks.unavailable'},data};
+    const code=verdicts.includes('error') ? 'checks.partial' :
+      verified===null ? 'checks.inconclusive' : verified ? 'checks.matched' : 'checks.unmet';
+    const reply: ToolOutcome={text,data,feedback:{outcomeKind:'ok',code}};
     // "is: water" is an identity assertion, not a source-level or site verdict.
     // Preserve its literal result even when a caller queried the foundation.
     const probes = parsed.flatMap(a => a.ok && a.assert.kind === 'at' && a.assert.is === 'water' ? [a.assert.at] : []);
-    if (!probes.length) return report;
+    if (!probes.length) return reply;
     for (const {key} of this.blueprints?.list?.() ?? []) {
       const site = this.checkSite(key);
       if (!site?.anchor || !site.plan.steps.some(step => step.item === 'water_bucket')) continue;
@@ -8660,10 +8702,11 @@ export class MinecraftWorld implements World {
         (channel(wrongLayer[0],wrongLayer[1]+1,wrongLayer[2]) ? wrongLayer[1]+1 : wrongLayer[1]-1)
         + '，所查 Y=' + wrongLayer[1] + ' 不是水层，勿据此开挖或倒水。' : '';
       const measured = this.currentIrrigation(key);
-      return report + '\n[蓝图 ' + key + '] ' + hint + '单格有水不等于源水或全图完工。'
+      reply.text += '\n[蓝图 ' + key + '] ' + hint + '单格有水不等于源水或全图完工。'
         + (measured ? measured.summary : '按蓝图整体验收，当前没有完整现场读数。');
+      break;
     }
-    return report;
+    return reply;
   }
 
   /**
@@ -8671,6 +8714,7 @@ export class MinecraftWorld implements World {
    * 不缓存也不预取。遮挡、超距、未加载或读取失败都可能返回 null，回执保留未知。
    */
   protected checkWorld(bot: NonNullable<Bridge['bot']>): CheckWorld {
+    const ready=this.bridge?.invSynced!==false && inventoryReadConfirmed(bot);
     bot=observationView(bot);
     const registry = (bot.registry as { blocksByName?: Record<string, unknown> } | undefined)?.blocksByName;
     const peek = this.blockPeek(bot);
@@ -8693,6 +8737,7 @@ export class MinecraftWorld implements World {
           return null; // 对账读不到则保留未知，不推断未加载或空气
         }
       },
+      inventoryReady: () => ready,
       inventory: () => {
         const m = new Map<string, number>();
         for (const it of bot.inventory?.items?.() ?? []) m.set(it.name, (m.get(it.name) ?? 0) + it.count);
@@ -10776,12 +10821,14 @@ export class MinecraftWorld implements World {
     });
     // Recheck in the body process, after host inference and IPC, immediately before admission.
     if (name === 'mc_do' && args.explorationOrigin !== undefined) {
-      const expected = args.explorationOrigin as {position?: number[]; dimension?: string; generation?:number; epoch?:number} | null;
+      const expected = args.explorationOrigin as {position?: number[]; dimension?: string; generation?:number; epoch?:number; worldRevision?:number} | null;
       const bot = this.bridge?.bot, queue = this.executor?.status(), pos = bot?.entity?.position;
       if (!expected || !pos || !Array.isArray(expected.position) || expected.position.length !== 3
         || !expected.position.every(Number.isFinite) || Math.hypot(pos.x-expected.position[0]!,pos.y-expected.position[1]!,pos.z-expected.position[2]!) > 1.5
         || expected.generation !== this.connectionGeneration || expected.epoch !== this.routePositionEpoch
-        || expected.dimension !== normalizeDimension(dimensionOf(bot!)) || !queue || queue.running || queue.waiting.length || queue.hold
+        || expected.dimension !== worldDimensionOf(bot)
+        || (expected.worldRevision !== undefined && expected.worldRevision !== readWorldIdentity(bot).revision)
+        || !queue || queue.running || queue.waiting.length || queue.hold
         || this.methodOwnsBody() || this.combat?.active || this.reflexes?.envActive || bot?.currentWindow) {
         return {text:'探路选择已过时，身体或位置已变化；没有提交动作。',failed:true,data:{status:'stale',executed:false}};
       }

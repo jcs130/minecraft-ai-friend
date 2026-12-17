@@ -33,10 +33,12 @@ export function projectWorldDecisionFacts({ snap, bot, threats, running, queue, 
   connectionReadiness, realmKey, restriction, fighting, environment, fleeHealth,
   connectionGeneration, routePositionEpoch, journeyPolicy,
 }: WorldDecisionFactInputs): Required<Pick<WorldRequestFacts, 'decision' | 'decisionStability'>> {
+  // Coordinates belong to a level. The dimension type still drives physics.
+  const dimension = normalizeDimension(snap.world?.key ?? snap.dimension);
   return {
     decision: { sampledAtMs: Date.now(), state: {
       identityObservations: identityObservations(snap, Date.now()),
-      connection: connectionReadiness(), dimension: normalizeDimension(snap.dimension),
+      connection: connectionReadiness(), dimension,
       position: [snap.position.x, snap.position.y, snap.position.z].map(value => Math.round(value * 10) / 10),
       health: snap.health, food: snap.food, air: snap.inWater ? snap.oxygen : null, motion: snap.motion,
       danger: { water: snap.inWater, environment,
@@ -51,12 +53,13 @@ export function projectWorldDecisionFacts({ snap, bot, threats, running, queue, 
         : last.text.slice(0, 50) + '…[abridged]…' + last.text.slice(-100) } : null,
     } },
     decisionStability: { sampledAtMs: Date.now(),
-      identity: [realmKey(), bot?.player?.uuid ?? bot?.username ?? null], dimension: normalizeDimension(snap.dimension),
+      identity: [realmKey(), bot?.player?.uuid ?? bot?.username ?? null], dimension,
       position: [snap.position.x, snap.position.y, snap.position.z], health: snap.health, food: snap.food,
       guards: { body: [snap.inWater, snap.inWater ? snap.oxygen : null],
         place: [snap.biome, snap.standingOn, snap.dimension, snap.gameMode],
         clock: [snap.timeOfDay >= 13000 && snap.timeOfDay < 23000, snap.raining, snap.light === null ? null : snap.light <= 7] },
       route: { generation: connectionGeneration, positionEpoch: routePositionEpoch, speedBlocksPerSec: snap.speed,
+        ...(snap.world && { worldRevision: snap.world.revision }),
         policy: journeyChoicePolicy(journeyPolicy),
         risks: [
           ...(threats.some(e => e.visible) ? ['visible-hostile-species-not-attack-intent'] : []),
