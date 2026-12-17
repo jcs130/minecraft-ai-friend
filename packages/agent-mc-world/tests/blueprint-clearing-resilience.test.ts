@@ -163,6 +163,38 @@ describe('ground reference before destructive blueprint work', () => {
 });
 
 describe('blueprint clearing & placement engineering resilience', () => {
+  it('skips retained-only gaps without spending the failure streak and still builds mixed steps', async () => {
+    const r = buildRig();
+    try {
+      const materials = ['oak_planks', 'birch_planks'];
+      saveTestBlueprint(r, {
+        key: 'retained', name: 'Retained', site_mode: 'new', size_xyz: [2, 1, 7],
+        palette: materials.map(name => 'minecraft:' + name),
+        layers: [Array.from({ length: 7 }, (_, z) => [z % 2, z % 2])],
+      });
+      // Six two-cell steps already match on one side. The seventh has a free target.
+      for (let z = -6; z <= 0; z++) {
+        r.set(2, 64, z, 'stone');
+        if (z < 0) r.set(1, 64, z, materials[Math.abs(z) % 2]);
+      }
+      (r.bot.inventory as { items: () => unknown[] }).items = () => materials.map((name, i) => ({
+        name, type: r.bot.registry.itemsByName[name].id, count: 8, slot: 36 + i,
+      }));
+      const partial = vi.fn();
+      const ctx = { aborted: () => false, escape: { active: false }, noLight: true, partial,
+        blueprints: () => deskOf(r).desk() } as unknown as SkillContext;
+      const text = await skillBuildBlueprint(r.bot, {
+        skill: 'build', blueprint: 'retained', at: [1, 64, -6], skipConflicts: true,
+      }, ctx);
+      expect(r.dug).toEqual([]);
+      expect(r.placed).toEqual([{ x: 1, y: 64, z: 0, name: 'oak_planks' }]);
+      expect(text).toContain('7/14 格');
+      expect(text).toContain('跳过了 7 个冲突格');
+      expect(text).not.toMatch(/连着 5 步|整张图施工完了/);
+      expect(partial).toHaveBeenCalled();
+    } finally { r.close(); }
+  });
+
   it('treats surface flowers/clutter as replaceable and allows bare-hand leaves/snow clearing', () => {
     for (const block of ['dandelion', 'poppy', 'cornflower', 'moss_carpet', 'sweet_berry_bush', 'leaf_litter', 'snow']) {
       expect(isReplaceableClutter(block)).toBe(true);
