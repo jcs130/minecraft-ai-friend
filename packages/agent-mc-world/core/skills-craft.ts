@@ -217,6 +217,7 @@ export async function skillCraft(
   const registry = bot.registry;
 
   let recipe: CraftRecipeLike;
+  let taggedProduct: string | undefined;
   let label: string;
   let targetId: number | null = null;
   let repairInfo: RepairCombineInfo | null = null;
@@ -263,6 +264,7 @@ export async function skillCraft(
       : new SkillBlocked('背包尚未确认，无法判定配方缺料。等同步后核对库存。', [], 'server', 'inventory-read-unconfirmed');
     const tagged = taggedCraftChoice(bot, def.name, call.count);
     if (tagged?.recipe) {
+      taggedProduct = def.name;
       recipe = tagged.recipe;
     } else if (tagged) {
       const stock = invCountById(bot, def.id);
@@ -376,6 +378,14 @@ export async function skillCraft(
   try {
     for (let n = 0; n < times; n++) {
       checkAbort(ctx);
+      // A successful round can exhaust e.g. logs while bark blocks still
+      // satisfy the very same recipe. Never change yield or table mid-plan.
+      if (n > 0 && taggedProduct && inventoryReadConfirmed(bot)
+          && !(bot.currentWindow ?? bot.inventory).selectedItem) {
+        const next = taggedCraftChoice(bot, taggedProduct)?.recipe;
+        if (next && next.result.id === recipe.result.id && next.result.count === recipe.result.count
+            && next.requiresTable === recipe.requiresTable) recipe = next;
+      }
       const beforeOne = targetId === null ? null : invCountById(bot, targetId);
       try {
         await withShowPacer(bot, show, () => {

@@ -6950,9 +6950,9 @@ export class MinecraftWorld implements World {
     } else if (op === 'view' || op === 'battle') {
       const { mode: viewMode, purpose: viewPurpose, focus, force_image, godview } = args;
       if (op === 'battle' && !keys(['focus'])) return fail('战况分析只接收可选的 focus。');
-      if (!keys(['mode', 'purpose', 'focus', 'force_image', 'godview'])) return invalidSceneReview(args);
+      if (!keys(['mode', 'purpose', 'focus', 'force_image', 'godview'])) return invalidSceneReview(args, 'view');
       const request = parseSceneReview({ mode: viewMode, purpose: viewPurpose, focus, force_image, godview });
-      if (!request) return invalidSceneReview(args);
+      if (!request) return invalidSceneReview(args, 'view');
       const review = host.reviewMinecraftScene;
       if (!review) return fail('分析模型未配置。可用 mc_review_view 看图或 mc_observe 读取现场。');
       const { mode, purpose, focus: question } = request;
@@ -10905,15 +10905,33 @@ export class MinecraftWorld implements World {
     if (name === 'mc_do' && args.skill === 'goto' && Array.isArray(args.at)
         && [2,3].includes(args.at.length) && args.at.every(Number.isSafeInteger)
         && (args.queue === undefined || args.queue === mode.mode)
-        && Object.keys(args).every(k => k === 'skill' || k === 'at' || k === 'queue')) {
-      const example={...(args.queue ? {queue:mode.mode} : {}),steps:[{skill:'goto',at:[...args.at]}]};
+        && Object.keys(args).every(k => k === 'skill' || k === 'at' || k === 'queue' || (k==='mode' && args.mode==='auto'))) {
+      const step = {skill:'goto', at:[...args.at], ...(args.mode==='auto' ? {posture:'auto'} : {})};
+      const example = {...(args.queue ? {queue:mode.mode} : {}), steps:[step]};
       if (!('error' in parse(example.steps))) {
-        const hint='skill 和 at 必须放在 steps 数组里。整单未提交，仍需移动时用 '+JSON.stringify(example);
+        const hint = 'skill 和 at 必须放在 steps 数组里。'
+          + (args.mode==='auto' ? '步态不写 mode，用 posture 或省略。' : '')
+          + '整单未提交，仍需移动时用 '+JSON.stringify(example);
         return invalidArguments('arguments.steps', hint, {
           path:'/steps',hint,helpArguments:{skill:'goto'},suppliedExcerpt:'',
           errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:example,
         });
       }
+    }
+    if (name === 'mc_do' && Object.hasOwn(args, 'skill')) {
+      // Never dispatch a second, nested order when a top-level skill might
+      // describe a different target. Don't silently drop dryRun or dimensions.
+      const goto = args.skill === 'goto';
+      const mixed = Object.hasOwn(args, 'steps');
+      const detail = mixed
+        ? '顶层 skill 与 steps 同时出现，无法判断要执行哪一步。请保留意图和顺序，去掉重复的顶层字段。'
+        : 'skill 和动作参数一起放在 steps[0]，queue 留在顶层。';
+      const hint = detail + (goto && args.mode !== undefined
+        ? 'goto 不读 mode。步态用 posture（auto/walk/sneak/sprint）。' : '') + '整单未提交。';
+      return invalidArguments('arguments.steps', hint, {
+        path:'/steps',hint,helpArguments:goto ? {skill:'goto'} : {},suppliedExcerpt:'',
+        errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:null,
+      });
     }
     const misplaced = misplacedQueueFields(args);
     if (misplaced.length) {
@@ -11239,13 +11257,14 @@ export class MinecraftWorld implements World {
     // Preserve machine-readable admission evidence instead of requiring a host
     // to classify a localized receipt. A processing correction carries the
     // actual registry documentation, without another model/server request.
-    const processing = parsed.steps.some(step => step.skill === 'craft' && !step.grid
-      && (step.item === 'charcoal' || Object.values(FOOD_COOKING).includes(step.item ?? '')));
-    const craftCorrection = !admitted && rejection?.rule === 'craft.invalid' && parsed.steps.some(step => step.skill === 'craft');
+    const cause = !admitted ? rejection?.cause : undefined;
+    const targetCraft = cause ? parsed.steps[cause.step] : parsed.steps.find(step => step.skill === 'craft');
+    const craftCorrection = !admitted && rejection?.rule === 'craft.invalid' && targetCraft?.skill === 'craft';
+    const processing = craftCorrection && !targetCraft.grid && (!cause || cause.code === 'craft.recipeMissing')
+      && (targetCraft.item === 'charcoal' || Object.values(FOOD_COOKING).includes(targetCraft.item ?? ''));
     const recoverySkill = !admitted && rejection
-      ? craftCorrection ? processing ? 'smelt' : 'craft' : parsed.steps[0]?.skill : undefined;
-    const targetCraft = parsed.steps.find(step => step.skill === 'craft' && !step.grid && step.item);
-    const recipeRead = craftCorrection && !processing && targetCraft?.skill === 'craft'
+      ? craftCorrection ? processing ? 'smelt' : 'craft' : parsed.steps[cause?.step ?? 0]?.skill : undefined;
+    const recipeRead = craftCorrection && !processing && !targetCraft.grid && targetCraft.item
       ? { tool: 'mc_knowledge', arguments: { kind: 'recipe', query: targetCraft.item } } : null;
     const help = recoverySkill ? readSkillHelp({ skill: recoverySkill }) : null;
     const admission = !admitted && rejection ? { accepted: false, ...rejection,
@@ -11257,7 +11276,7 @@ export class MinecraftWorld implements World {
     return {text:receipt, ...(admitted && (sameShapeCount || adjusted) ? {feedback:{
       ...(sameShapeCount ? {sameShapeCount} : {}), ...(adjusted ? {code:'arguments.adjusted'} : {}),
       outcomeKind: repeatWarning ? 'ok_repeat_warn' as const : 'ok' as const}} : {}), data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
-      reason: rejection?.rule ?? null, ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
+      reason: rejection?.rule ?? null, ...(cause ? {code:cause.code,failedStep:cause.step} : {}), ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
       remaining: admitted ? completedImmediately ? 0 : null : parsed.steps.length, retryable:false, retry_after:null,
       // A queued task pushes its terminal result. Polling is not its next
       // recovery step. Only point to a known historical result for review.
