@@ -62,6 +62,44 @@ describe('incremental learned policy rollout and evidence',()=>{
     send('act');trace.report('result',{decisionId:id,choice:'bogus',outcome:'invalid'});
     expect(data[1].selected).toBeNull();
   });
+  it('attributes a combat response once across tactic and ability, including a real zero',()=>{
+    const rows:any[]=[];
+    const trace=new FastDecisionTrace({scope:()=>scope,model:'fast',revision:'v1',record:d=>rows.push(d)});
+    const request={questions:{tactic:{criteria:{leave:'leave',cast:'cast'}}}};
+    trace.report('requested',{decisionId:'pair',mode:'shadow',request});
+    const result={decisionId:'pair',selections:[{choice:'leave',outcome:'shadow'},{choice:'cast',outcome:'shadow'}],
+      usage:{input_tokens:123,output_tokens:0,cached_input_tokens:80,other:'private text'}};
+    trace.report('result',result);
+    trace.report('result',result);
+    expect(rows).toHaveLength(2);
+    const restored=rows.map(decision=>decodeGameplay(encodeGameplay(project(raw({
+      kind:'decision',decision,execution:null,attribution:{decisionId:decision.id,policy:decision.policy},
+    })))));
+    expect(restored.map(r=>[r.decisionId,r.decision?.inputTokens,r.decision?.outputTokens])).toEqual([
+      ['pair',123,0],['pair:ability',null,null],
+    ]);
+    expect(JSON.stringify(rows)).not.toMatch(/cached_input_tokens|private text/);
+    expect(restored.every(r=>r.policy?.mode==='shadow'&&!r.executionId)).toBe(true);
+  });
+  it('does not invent usage when absent, invalid or from an unrelated response',()=>{
+    const rows:any[]=[];
+    const trace=new FastDecisionTrace({scope:()=>scope,model:'fast',revision:'v1',record:d=>rows.push(d)});
+    const request={questions:{tactic:{criteria:{leave:'leave'}}}};
+    const samples=[
+      {input_tokens:-1,output_tokens:1.5},{input_tokens:'43',output_tokens:Infinity},
+      {input_tokens:Number.MAX_SAFE_INTEGER+1,output_tokens:NaN},null,undefined,
+      {input_tokens:0},{output_tokens:4},
+    ];
+    samples.forEach((usage,i)=>{
+      const decisionId='live-'+i;
+      trace.report('requested',{decisionId,mode:'act',request});
+      trace.report('result',{decisionId:'unknown',usage:{input_tokens:99,output_tokens:99}});
+      trace.report('result',{decisionId,choice:'leave',outcome:'keep',usage});
+    });
+    expect(rows.map(d=>[d.inputTokens??null,d.outputTokens??null])).toEqual([
+      [null,null],[null,null],[null,null],[null,null],[null,null],[0,null],[null,4],
+    ]);
+  });
   it('assigns one reproducible cohort per episode, and never dispatches a proposal',()=>{
     const req={scopeKey:scope,experimentId:'trial',episodeId:'ep',mode:'canary' as const,candidateFraction:.1,baseline,candidate,eligible:true};
     const chosen=selectPolicyProposal(req);
