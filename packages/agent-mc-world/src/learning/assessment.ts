@@ -8,6 +8,8 @@ export type GameObservation = {
   at: string; dimension: string | null; position: Point | null; velocity?: Point | null; yaw?: number | null;
   onGround?: boolean | null; health: number | null; food: number | null; oxygen?: number | null;
   inventory: Record<string, number> | null; voxels?: number[]; stateIds?: number[];
+  /** Registry which gives stateIds meaning. Absent on older archives. */
+  minecraftVersion?: string | null;
   controls?: string[]; controlsKnown?: boolean; coverage?: string;receivedAt?:string|null;worldAt?:string|null;
 };
 export type GameIntent = { skill?: string; operation?: string; item?: string; kind?: string; mode?: string; block?:string;recipe?:string;spell?:string;
@@ -36,7 +38,9 @@ export function sanitizeGameObservation(value: any): GameObservation | null {
   const inventory = value.inventory && typeof value.inventory === 'object' && !Array.isArray(value.inventory)
     ? Object.fromEntries(Object.entries(value.inventory).slice(0,256).filter(([k,v]) => token(k) && Number.isSafeInteger(v) && Number(v)>=0)) as Record<string,number> : null;
   const grid = (x:any, max:number,min=0) => Array.isArray(x) && x.length===245 && x.every((v:any)=>Number.isInteger(v)&&v>=min&&v<=max) ? [...x] : [];
-  return { at:value.at,dimension:token(value.dimension),position:point(value.position),velocity:point(value.velocity),
+  return { at:value.at,dimension:token(value.dimension),
+    ...(typeof value.minecraftVersion==='string' && /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(value.minecraftVersion) ? {minecraftVersion:value.minecraftVersion} : {}),
+    position:point(value.position),velocity:point(value.velocity),
     yaw:numeric(value.yaw)?value.yaw:null,onGround:typeof value.onGround==='boolean'?value.onGround:null,
     health:numeric(value.health)&&value.health>=0?value.health:null,food:numeric(value.food)&&value.food>=0?value.food:null,
     oxygen:numeric(value.oxygen)&&value.oxygen>=0?value.oxygen:null,inventory,voxels:grid(value.voxels,15),stateIds:grid(value.stateIds,2**31-1,-1),

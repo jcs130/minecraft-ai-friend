@@ -151,7 +151,11 @@ describe('incremental learned policy rollout and evidence',()=>{
       const sample={...target,kind:'observation',observation:{at,dimension:'overworld',position:[0,64,0],velocity:[0,0,0],yaw:0,onGround:true,
         health:20,food:20,inventory:null,voxels:Array(245).fill(1)}} as GameplayRecord;
       await shadow.observe(sample,now);expect(frames).toHaveLength(0);
-      shadow.observeOperation(target);await shadow.observe(sample,now);expect(frames).toHaveLength(1);
+      shadow.observeOperation(target);
+      await shadow.observe({...sample,observation:{...sample.observation!,minecraftVersion:'1.21.11'}},now);
+      expect(shadow.status()).toMatchObject({incompatibleFrames:1,evaluated:0,executedActions:0});
+      expect(frames).toHaveLength(0);
+      await shadow.observe(sample,now);expect(frames).toHaveLength(1);
       expect(frames[0]).toMatchObject({kind:'policy-shadow',executionId:null,policy:{mode:'shadow',action:MOTOR_ACTIONS[4].name,inputRef:sample.id,baselineAction:null},assessment:{label:'unknown'}});
       expect(shadow.status()).toMatchObject({evaluated:1,executedActions:0,goalSuccessRate:null,bodyControlCalls:0});
       await shadow.observe({...sample,observation:{...sample.observation!,dimension:'minecraft:the_nether'}},now);expect(frames).toHaveLength(1);

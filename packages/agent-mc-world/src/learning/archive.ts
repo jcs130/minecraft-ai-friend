@@ -40,6 +40,7 @@ export function decodeGameplay(bytes:Uint8Array):GameplayRecord {
   for(const key of ['before','after','observation'])if(row[key]) {
     row[key].inventory=row[key].inventoryKnown?Object.fromEntries(row[key].inventory.map((x:any)=>[x.name,x.count])):null;
     delete row[key].inventoryKnown;
+    if(row[key].minecraftVersion==null)delete row[key].minecraftVersion;
     if(row[key].position.length!==3)row[key].position=null;
     if(row[key].velocity.length!==3)row[key].velocity=null;
   }

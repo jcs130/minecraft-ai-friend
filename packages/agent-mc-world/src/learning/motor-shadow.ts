@@ -12,6 +12,7 @@ export class MotorPolicyShadow {
   private run=`shadow-${randomUUID()}`;
   private evaluated=0;
   private missingTarget=0;
+  private incompatibleFrames=0;
   private missingObservation=0;
   private horizontalTargetFrames=0;
   private failures=0;
@@ -45,6 +46,8 @@ export class MotorPolicyShadow {
   async observe(row:GameplayRecord,now=Date.now()) {
     if(row.kind!=='observation')return;
     const target=this.target,o=row.observation;
+    // A captured world can be newer than the policy's fixed physics and registry.
+    if(o?.minecraftVersion!=null&&o.minecraftVersion!==MOTOR_VERSION){this.incompatibleFrames++;return;}
     if(!target||target.scopeKey!==row.scopeKey||now-Date.parse(target.at)>(this.options.targetMaxAgeMs??30000)
       ||Date.parse(row.at)<Date.parse(target.at)||!target.before?.dimension||!o?.dimension
       ||normalizeDimension(target.before.dimension)!==normalizeDimension(o.dimension)){this.missingTarget++;return;}
@@ -77,7 +80,7 @@ export class MotorPolicyShadow {
   status() {
     const values=[...this.times].sort((a,b)=>a-b),q=(p:number)=>values.length?values[Math.floor((values.length-1)*p)]:null;
     return {mode:'shadow',policyId:'motor-mlp',revision:this.options.sha256,experimentId:this.options.experimentId,evaluated:this.evaluated,
-      missingTarget:this.missingTarget,horizontalTargetFrames:this.horizontalTargetFrames,missingObservation:this.missingObservation,failures:this.failures,lastAt:this.lastAt,
+      missingTarget:this.missingTarget,incompatibleFrames:this.incompatibleFrames,horizontalTargetFrames:this.horizontalTargetFrames,missingObservation:this.missingObservation,failures:this.failures,lastAt:this.lastAt,
       inferenceMs:{sampleSize:values.length,p50:q(.5),p95:q(.95)},proposedActions:{...this.actions},
       baselineActionsKnown:false,agreementRate:null,executedActions:0,goalSuccessRate:null,bodyControlCalls:0};
   }
