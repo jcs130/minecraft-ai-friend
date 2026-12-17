@@ -2,9 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { invalidSceneReview, parseSceneReview } from '../core/analysis-jobs.ts';
 import { readSkillHelp, parseSteps } from '../core/skills.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
+import { MINECRAFT_TOOL_DECLS } from '../core/world-declarations.ts';
 import { methodHarness } from './method-harness.ts';
 
 describe('review diagnostics at the tool boundary', () => {
+  it('keeps both the seen-terrain promise and structure-survey view limits in the compact help', () => {
+    const help = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_review_view')!.description;
+    expect(help).toMatch(/overview for seen terrain/i);
+    expect(help).toMatch(/structure_survey only first\/third/);
+  });
+
   const hidden = 'nonpublic-scene-label';
   const correction = (args:Record<string,unknown>)=>{
     expect(parseSceneReview(args)).toBeNull();
