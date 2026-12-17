@@ -7,6 +7,15 @@ function token(value: unknown, limit = 120): string | null {
     /^[\w:./@#-]+$/.test(value) && !['constructor','prototype','__proto__'].includes(value) ? value : null;
 }
 
+/** Token counts belong to the response, not each of its optional choices.
+ * Keep zero distinct from an absent count. Never copy provider-specific metadata. */
+function responseTokens(input: unknown) {
+  const usage = input && typeof input === 'object' && !Array.isArray(input)
+    ? input as Record<string, unknown> : undefined;
+  const count = (v: unknown) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : null;
+  return { inputTokens: count(usage?.input_tokens), outputTokens: count(usage?.output_tokens) };
+}
+
 /** Only call at an authenticated model dispatch boundary. A role name by itself is not attribution. */
 export function plannerAttribution(input: { callId: string; sessionId: string; model: string; revision: string }): OperationAttribution {
   const policyId = token(input.model) ?? 'model-' + digest(input.model);
@@ -25,8 +34,8 @@ export interface DecisionRecorder {
 }
 
 type Pending = { scope: string; keys:string[]; contextHash:string; shadow:boolean; model:string; revision:string };
-/** A delayed answer must not be attributed to a new body. Only stable IDs, scores and
- * hashes leave the decision port; prompts and target names remain private. */
+/** A delayed answer must not be attributed to a new body. Only stable IDs, scores,
+ * hashes and usage counts leave the decision port. Prompts and target names remain private. */
 export class FastDecisionTrace {
   private pending = new Map<string, Pending>();
   constructor(private readonly recorder?: DecisionRecorder) {}
@@ -69,6 +78,7 @@ export class FastDecisionTrace {
       const decisionId = index ? id + ':ability' : id;
       this.recorder!.record({ id:decisionId, sessionId:p.scope, category:'combat', selected, status,
         controller:'system1', contextHash:p.contextHash, model:p.model, candidates,
+        ...(index === 0 && event === 'result' ? responseTokens(data.usage) : {}),
         elapsedMs:typeof data.elapsedMs === 'number' ? data.elapsedMs : null,
         policy:{ layer:'skill', mode:p.shadow ? 'shadow' : 'active', source:'learned',
           policyId:p.model,revision:p.revision,featureHash:p.contextHash,selectedSource:selected ? 'learned' : null,
