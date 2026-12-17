@@ -6,6 +6,7 @@
 import type { Bot } from 'mineflayer';
 import legacy from './data/crafting-tags-1.20.6.json' with { type: 'json' };
 import current from './data/crafting-tags-1.21.1.json' with { type: 'json' };
+import modern from './data/crafting-tags-1.21.11.json' with { type: 'json' };
 import type { CraftRecipeLike } from './skills-craft.ts';
 import { zhName } from './names.ts';
 import { playerInvIn } from './inventory.ts';
@@ -19,7 +20,8 @@ type TaggedRecipe = {
   result: { count: number; id: string };
 };
 type TaggedData = { version: string; recipes: Record<string, TaggedRecipe[]>; tags: Record<string, string[]> };
-const versions: Record<string, TaggedData> = { [legacy.version]: legacy as TaggedData, [current.version]: current as TaggedData };
+const versions: Record<string, TaggedData> = { [legacy.version]: legacy as TaggedData, [current.version]: current as TaggedData,
+  [modern.version]: modern as TaggedData };
 
 const unnamespace = (id: string): string => id.startsWith('minecraft:') ? id.slice(10) : id;
 
@@ -38,6 +40,23 @@ function cellsOf(recipe: TaggedRecipe): { rows: Array<Array<Ingredient | null>>;
     return { rows: recipe.pattern.map((row) => [...row].map((char) => char === ' ' ? null : recipe.key?.[char] ?? null)), shaped: true };
   }
   return { rows: [(recipe.ingredients ?? [])], shaped: false };
+}
+
+/** Expand only tags present in the requested recipe, not the whole registry.
+ * A flattened minecraft-data ingredient can be one example of the set. */
+export function taggedRecipeReference(version: string, item: string) {
+  const data = Object.hasOwn(versions,version) ? versions[version] : undefined;
+  if (!data || !Object.hasOwn(data.recipes,item)) return {};
+  const ingredientGroups: Record<string,string[]> = {};
+  for (const recipe of data.recipes[item]!) {
+    for (const spec of cellsOf(recipe).rows.flat()) {
+      for (const part of Array.isArray(spec) ? spec : [spec]) {
+        if (part?.tag && !ingredientGroups[part.tag]) ingredientGroups[part.tag] = expand(part,data.tags);
+      }
+    }
+  }
+  return { ingredientGroups, ingredientSource: 'Java ' + version + ' vanilla item tags',
+    ingredientNote: '同一标签内的材料可以替换。注册表中的代表材料并非唯一选择，实际以服务器产出为准。' };
 }
 
 export function taggedRecipeIngredients(bot: Bot, item: string): {slots:string[][]; output:number}[] {
@@ -61,7 +80,7 @@ export interface TaggedCraftChoice {
 export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1): TaggedCraftChoice | null {
   const version = (bot.registry.version as { minecraftVersion?: string } | undefined)?.minecraftVersion;
   const vanilla = version ? versions[version] : undefined;
-  if (!vanilla) return null;
+  if (!vanilla || !Object.hasOwn(vanilla.recipes,item) || !bot.registry.itemsByName[item]) return null;
   const recipes = vanilla.recipes[item];
   if (!recipes?.length) return null;
   const have = new Map<number, number>();
@@ -99,7 +118,11 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1): 
       }
       return false;
     };
-    if (!choose(0)) {
+    // Don't enumerate permutations of e.g. seven distinct planks for an
+    // eight-slot chest. A group shortfall alone is sufficient for rejection.
+    const lacksOneBatch = [...required.values()].some(group => group.ids.reduce<number>(
+      (sum,id) => sum + (id === null ? 0 : have.get(id) ?? 0), 0) < group.count);
+    if (lacksOneBatch || !choose(0)) {
       const batches = Math.ceil(requestedOutput / source.result.count);
       // A tag can overlap another ingredient. Per-group shortfalls are lower bounds,
       // never a claim that independently counted groups can all spend the same stack.

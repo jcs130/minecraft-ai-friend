@@ -81,7 +81,7 @@ import {followRoute} from './follow-route.ts';
 import {crossFire,fireRoutes,fireRouteGeometryCurrent,intentionalFireCrossing,type FireRoute} from './fire-route.ts';
 import { sendDeduplicatedChat } from './chat-dedup.ts';
 import { needsCommandPacingWait, withCommandPacing } from './server-profiles.ts';
-import { taggedCraftChoice } from './tagged-crafting.ts';
+import { taggedCraftChoice, taggedRecipeIngredients } from './tagged-crafting.ts';
 import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight, missingLandingFloor, unsupportedLanding } from './flight.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambooTower,
   temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
@@ -444,6 +444,8 @@ function craftInputNames(bot: Bot, item: string): string[] {
   if (!def) return [];
   const smithing = smithingInputs(def.name);
   if (smithing) return smithing;
+  const variants = taggedRecipeIngredients(bot,def.name);
+  if (variants.length) return [...new Set(variants.flatMap(r => r.slots.flat()))];
   const items = bot.registry.items as unknown as Record<number, { name: string } | undefined>;
   const all = bot.recipesAll(def.id, null, true as never) as unknown as CraftRecipeLike[];
   const names = new Set<string>();
@@ -2289,7 +2291,23 @@ export interface TaskQueueTail {
   stepCount: number;
 }
 
+interface CraftCheckFailure {
+  text: string;
+  kind: 'correction';
+  rule: 'craft.invalid';
+  cause: {
+    code: 'craft.short' | 'craft.unknownItem' | 'craft.conflict' | 'craft.emptyGrid' | 'craft.recipeMissing' | 'eat.notFood';
+    /** Zero-based index into the checked steps, not a count of executed steps. */
+    step: number;
+  };
+}
+function craftCheckFailure(step: number, code: CraftCheckFailure['cause']['code'], text: string): CraftCheckFailure {
+  return { text, kind:'correction', rule:'craft.invalid', cause:{code, step} };
+}
+
 export interface TaskAdmissionRejection {
+  /** Keeps the stable admission rule while distinguishing stock from bad ids or process. */
+  cause?: CraftCheckFailure['cause'];
   /** A fresh correction permits replanning; known refusals and waits end this turn. */
   kind: 'correction' | 'repeat' | 'wait';
   rule: string;
@@ -2858,7 +2876,7 @@ export class Executor {
     ].filter((note): note is string => Boolean(note));
     // 受理刻驳回排在入队之前：队列一个字都不动；前置试算只报现场否定，不改变执行。
     const refusal = (text: string | null | undefined, rule: string,
-      kind: TaskAdmissionRejection['kind'] = 'wait') => text ? { text, rule, kind } : null;
+      kind: TaskAdmissionRejection['kind'] = 'wait'): (TaskAdmissionRejection & {text:string}) | null => text ? { text, rule, kind } : null;
     const duplicate=this.duplicatePendingNote(task.steps,mode);
     const refused = refusal(tunnelPrecheckHold?.text, tunnelPrecheckHold?.rule ?? 'tunnel.geometry', 'correction')
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
@@ -2879,7 +2897,7 @@ export class Executor {
       ?? refusal(this.missingStowItemNote(task.steps), 'stow.missingItem', 'correction')
       ?? refusal(this.missingUseItemNote(task.steps), 'use.missingItem', 'correction')
       ?? refusal(this.missingBuildMaterialNote(task.steps, mode), 'build.missingMaterial', 'correction')
-      ?? refusal(this.impossibleCraftStartNote(task.steps), 'craft.invalid', 'correction')
+      ?? this.impossibleCraftStartNote(task.steps)
       ?? refusal(this.fullInventoryGridCraftNote(task.steps), 'craft.capacity', 'correction')
       ?? refusal(this.fullInventoryTakeNote(task.steps), 'take.capacity', 'correction');
     const echo = echoDiff(task.steps, wrote);
@@ -2896,7 +2914,7 @@ export class Executor {
       return {
       receipt: `[${this.clock(at)}] 这一单我没接:${refused.text}${echoText ? `\n${echoText}` : ''}`,
       accepted: false,
-      rejection: { kind, rule: refused.rule, ...(refused.rule==='queue.pending' && duplicate ? { existingTask:duplicate.existingTask } : {}) },
+      rejection: { kind, rule: refused.rule, ...(refused.cause ? {cause:refused.cause} : {}), ...(refused.rule==='queue.pending' && duplicate ? { existingTask:duplicate.existingTask } : {}) },
       };
     }
     // 受理了才进打转账;没接的那几单不算她"下过一次"。快照要在 pump 之前取
@@ -3472,25 +3490,25 @@ export class Executor {
   }
 
   /** Only reject proven recipe/identity errors throughout a batch; stock may change before execution. */
-  private impossibleCraftStartNote(steps: readonly SkillCall[]): string | null {
+  private impossibleCraftStartNote(steps: readonly SkillCall[]): CraftCheckFailure | null {
     const bot = this.opts.getBot();
     for (const [index, step] of steps.entries()) {
       if (bot && step.skill === 'eat' && step.item && this.opts.precheck?.() !== false
         && Object.keys(bot.registry?.foodsByName ?? {}).length > 0
         && bot.registry?.itemsByName?.[nativeFoodId(step.item)] && !bot.registry?.foodsByName?.[nativeFoodId(step.item)]
         && !DRINKABLES[nativeFoodId(step.item)]) {
-        return `第 ${index + 1} 步${notFoodText(bot, nativeFoodId(step.item))}；本单未入队，原队列保留`;
+        return craftCheckFailure(index,'eat.notFood',`第 ${index + 1} 步${notFoodText(bot, nativeFoodId(step.item))}；本单未入队，原队列保留`);
       }
       if (step.skill === 'craft' && step.grid && step.item) {
-        return `合成同时写了 item 和 grid；实际只会按 grid 摆，item 会被忽略。若要做${zhName(step.item)}，只写 item 走官方配方；若要试自摆配方，只写 grid。原队列保留`;
+        return craftCheckFailure(index,'craft.conflict',`合成同时写了 item 和 grid；实际只会按 grid 摆，item 会被忽略。若要做${zhName(step.item)}，只写 item 走官方配方；若要试自摆配方，只写 grid。原队列保留`);
       }
       if (bot?.registry?.itemsByName && this.opts.precheck?.() !== false && step.skill === 'craft' && step.grid) {
         const unknown = step.grid.flat().find(name => name && !registeredCraftItem(bot, name));
-        if (unknown) return `${unknownCraftItemText(bot, unknown)}先核对 ID 再提交；原队列保留`;
+        if (unknown) return craftCheckFailure(index,'craft.unknownItem',`${unknownCraftItemText(bot, unknown)}先核对 ID 再提交；原队列保留`);
       }
       if (bot?.registry?.itemsByName && this.opts.precheck?.() !== false && step.skill === 'craft' && !step.grid) {
         const def = craftItemDef(bot, step.item ?? '');
-        if (!def) return `第 ${index + 1} 步${unknownCraftItemText(bot, step.item ?? '')}先核对 ID 再提交；原队列保留`;
+        if (!def) return craftCheckFailure(index,'craft.unknownItem',`第 ${index + 1} 步${unknownCraftItemText(bot, step.item ?? '')}先核对 ID 再提交；原队列保留`);
         // Smithing has its own station path; tagged crafting can supply a
         // recipe absent from minecraft-data. A custom grid has no assumed
         // output. None of these is a missing ordinary crafting recipe.
@@ -3498,7 +3516,7 @@ export class Executor {
           try {
             const all = bot.recipesAll(def.id, null, true as never);
             if (Array.isArray(all) && all.length === 0) {
-              return `第 ${index + 1} 步${missingCraftRecipeText(def.name)}本单未入队，前面的步骤也未执行；原队列保留`;
+              return craftCheckFailure(index,'craft.recipeMissing',`第 ${index + 1} 步${missingCraftRecipeText(def.name)}本单未入队，前面的步骤也未执行；原队列保留`);
             }
           } catch { /* An unavailable recipe reader is unknown, not an empty recipe table. */ }
         }
@@ -3507,7 +3525,7 @@ export class Executor {
     return this.craftStockStartNote(steps, false);
   }
 
-  private craftStockStartNote(steps: readonly SkillCall[], atDispatch: boolean): string | null {
+  private craftStockStartNote(steps: readonly SkillCall[], atDispatch: boolean): CraftCheckFailure | null {
     const bot = this.opts.getBot();
     // Discarding cannot supply a missing ingredient. Check the dependent craft before
     // starting irreversible discards. Other prefixes may acquire materials.
@@ -3524,7 +3542,7 @@ export class Executor {
       // A queued task may still supply ingredients before this task starts.
       if (!atDispatch && (this.task || this.queue.length > 0 || this.frozen)) return null;
       if (afterDiscard && recentlyEmptyCraftGrid(bot, first.grid)) {
-        return `${position}自摆合成：这个摆法刚才在本世界的产出槽没有返回物品。换一种丢弃物不会改变摆法；先查配方，若有新依据也可以单独试摆。原队列保留`;
+        return craftCheckFailure(index,'craft.emptyGrid',`${position}自摆合成：这个摆法刚才在本世界的产出槽没有返回物品。换一种丢弃物不会改变摆法；先查配方，若有新依据也可以单独试摆。原队列保留`);
       }
       const needed = new Map<string, number>();
       for (const name of first.grid.flat()) {
@@ -3537,14 +3555,14 @@ export class Executor {
       const missing = [...needed].filter(([name, count]) => countOf(name) < count)
         .map(([name, count]) => `${zhName(name)}要 ${count} 个,包里 ${countOf(name)} 个`);
       return missing.length > 0
-        ? `${position}自摆合成当前做不了：${missing.join('；')}。先取得材料或换格子，再提交整单；原队列保留`
+        ? craftCheckFailure(index,'craft.short',`${position}自摆合成当前做不了：${missing.join('；')}。先取得材料或换格子，再提交整单；原队列保留`)
         : null;
     }
     const hit = precheckSteps(bot, [first], this.precheckDeps(bot))[0]?.note;
     if (hit?.level !== 'hard' || !['craft.short', 'craft.unknownItem'].includes(hit.rule)) return null;
     const product = first.item ? registeredCraftItem(bot, first.item) : null;
     if (!afterDiscard && product && invCountById(bot, product.id) >= first.count) return null;
-    return `${position}合成当前做不了：${hit.text}。先取得材料或换配方，再提交整单；原队列保留`;
+    return craftCheckFailure(index, hit.rule === 'craft.short' ? 'craft.short' : 'craft.unknownItem',`${position}合成当前做不了：${hit.text}。先取得材料或换配方，再提交整单；原队列保留`);
   }
 
   /** 账本合并了同类槽位；仅计入能保证腾出的格数，再扣除本单先前存物。 */
@@ -6075,7 +6093,7 @@ export class Executor {
     if (!task.program && !task.resumeFrom && !task.stepLog.length && task.steps[0]?.skill === 'toss') {
       const correction = this.craftStockStartNote(task.steps, true);
       if (correction) {
-        this.finish(flag, {kind:'blocked', taskId:id, text:`${span()}${label()}开工前受阻：${correction}`});
+        this.finish(flag, {kind:'blocked', taskId:id, text:`${span()}${label()}开工前受阻：${correction.text}`});
         return;
       }
     }

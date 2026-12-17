@@ -66,7 +66,7 @@ it('returns native recipe rejection and exact cooking help without altering queu
       queue: 'now', steps: [{ skill: 'craft', item: 'cooked_chicken', count: 1 }],
     }, { role: 'test', log: r.host.log });
     expect(result).toMatchObject({ failed: true, meta: { admission: {
-      accepted: false, rule: 'craft.invalid', kind: 'correction',
+      accepted: false, rule: 'craft.invalid', kind: 'correction', cause:{code:'craft.recipeMissing',step:0},
       recovery: [{ tool: 'mc_help', arguments: { skill: 'smelt' }, text: (readSkillHelp({ skill: 'smelt' }) as { text: string }).text }],
     } } });
     expect(r.exec.status().waiting.map(t => t.id)).toEqual(before.waiting.map(t => t.id));
@@ -111,7 +111,7 @@ it('refuses a known ingredient shortage before sacrificing a stack and returns t
       {skill:'toss',item:'rotten_flesh',count:10}, {skill:'craft',item:'iron_pickaxe',count:1},
       {skill:'equip',item:'iron_pickaxe'},
     ]}, {role:'test',log:r.host.log});
-    expect(result).toMatchObject({failed:true,data:{completed:0,next_safe_read:{
+    expect(result).toMatchObject({failed:true,data:{code:'craft.short',reason:'craft.invalid',failedStep:1,completed:0,next_safe_read:{
       tool:'mc_knowledge',arguments:{kind:'recipe',query:'iron_pickaxe'}}},
       meta:{admission:{accepted:false,recovery:[{tool:'mc_help',arguments:{skill:'craft'}}]}}});
     expect(result.text).toContain('木棍×1');
@@ -204,4 +204,27 @@ it('does not dispatch death-screen clicks, close, or a batch prefix while the cl
     await run([{skill:'menu_close'}]);
     expect(submit).toHaveBeenCalledOnce();
   } finally { detach(); r.close(); }
+});
+
+it('separates an invalid material id from a shortage and attributes the right step in a batch', async () => {
+  const r = methodHarness('1.21.11');
+  try {
+    const result = await r.world.tools().find(t => t.name === 'mc_do')!.handler({steps:[
+      {skill:'craft',item:'oak_planks',count:4}, {skill:'craft',item:'missing_iridium_bars',count:1}
+    ]}, {role:'test',log:r.host.log});
+    expect(result).toMatchObject({failed:true,data:{completed:0,failedStep:1,code:'craft.unknownItem',
+      next_safe_read:{tool:'mc_knowledge',arguments:{kind:'recipe',query:'missing_iridium_bars'}}},
+      meta:{admission:{rule:'craft.invalid',cause:{code:'craft.unknownItem',step:1}}}});
+    expect(result).not.toHaveProperty('execution');
+  } finally { r.close(); }
+});
+it('does not blame cooking for a missing plank earlier in a batch', async () => {
+  const r = methodHarness('1.21.11');
+  try {
+    const result = await r.world.tools().find(t => t.name === 'mc_do')!.handler({steps:[
+      {skill:'craft',item:'oak_planks',count:4}, {skill:'craft',item:'charcoal',count:1}
+    ]}, {role:'test',log:r.host.log});
+    expect(result).toMatchObject({failed:true,data:{completed:0,failedStep:0,code:'craft.short'},
+      meta:{admission:{rule:'craft.invalid',recovery:[{arguments:{skill:'craft'}}]}}});
+  } finally { r.close(); }
 });

@@ -11257,13 +11257,14 @@ export class MinecraftWorld implements World {
     // Preserve machine-readable admission evidence instead of requiring a host
     // to classify a localized receipt. A processing correction carries the
     // actual registry documentation, without another model/server request.
-    const processing = parsed.steps.some(step => step.skill === 'craft' && !step.grid
-      && (step.item === 'charcoal' || Object.values(FOOD_COOKING).includes(step.item ?? '')));
-    const craftCorrection = !admitted && rejection?.rule === 'craft.invalid' && parsed.steps.some(step => step.skill === 'craft');
+    const cause = !admitted ? rejection?.cause : undefined;
+    const targetCraft = cause ? parsed.steps[cause.step] : parsed.steps.find(step => step.skill === 'craft');
+    const craftCorrection = !admitted && rejection?.rule === 'craft.invalid' && targetCraft?.skill === 'craft';
+    const processing = craftCorrection && !targetCraft.grid && (!cause || cause.code === 'craft.recipeMissing')
+      && (targetCraft.item === 'charcoal' || Object.values(FOOD_COOKING).includes(targetCraft.item ?? ''));
     const recoverySkill = !admitted && rejection
-      ? craftCorrection ? processing ? 'smelt' : 'craft' : parsed.steps[0]?.skill : undefined;
-    const targetCraft = parsed.steps.find(step => step.skill === 'craft' && !step.grid && step.item);
-    const recipeRead = craftCorrection && !processing && targetCraft?.skill === 'craft'
+      ? craftCorrection ? processing ? 'smelt' : 'craft' : parsed.steps[cause?.step ?? 0]?.skill : undefined;
+    const recipeRead = craftCorrection && !processing && !targetCraft.grid && targetCraft.item
       ? { tool: 'mc_knowledge', arguments: { kind: 'recipe', query: targetCraft.item } } : null;
     const help = recoverySkill ? readSkillHelp({ skill: recoverySkill }) : null;
     const admission = !admitted && rejection ? { accepted: false, ...rejection,
@@ -11275,7 +11276,7 @@ export class MinecraftWorld implements World {
     return {text:receipt, ...(admitted && (sameShapeCount || adjusted) ? {feedback:{
       ...(sameShapeCount ? {sameShapeCount} : {}), ...(adjusted ? {code:'arguments.adjusted'} : {}),
       outcomeKind: repeatWarning ? 'ok_repeat_warn' as const : 'ok' as const}} : {}), data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
-      reason: rejection?.rule ?? null, ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
+      reason: rejection?.rule ?? null, ...(cause ? {code:cause.code,failedStep:cause.step} : {}), ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
       remaining: admitted ? completedImmediately ? 0 : null : parsed.steps.length, retryable:false, retry_after:null,
       // A queued task pushes its terminal result. Polling is not its next
       // recovery step. Only point to a known historical result for review.
