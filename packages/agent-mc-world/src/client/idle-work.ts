@@ -23,7 +23,7 @@ export interface IdleWorkFacts {
   };
   onlinePlayers?: readonly string[];
   /** Parked slots on this board only. Never a grant to act or evidence of a global stop. */
-  parked?: {slots: readonly number[]; item?: 'fishing_rod'|'filled_map'|'writable_book'};
+  parked?: {slots: readonly number[]; night?: true; item?: 'fishing_rod'|'filled_map'|'writable_book'};
   /** Last recorded blocker. Neither a new task nor evidence that the prerequisite has cleared. */
   obstacle?: {slot:number; revision:number; reason:string};
   blockedBuild?: {
@@ -119,7 +119,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
         : item==='filled_map' ? '带着地图，可核对图上还没走过的地方。'
         : item==='writable_book' ? '带着书与笔，可记录一件亲历的发现。'
         : '缺灵感可查一次 mc_options {"intent":"inspire"}。';
-      lines.push(slots.map(n=>'#'+n).join('/')+' 暂存不动。要求停手或等人就守约；获准自主游玩且无此约定时，自选不冲突的小事，做出可核验的结果。'+idea);
+      lines.push(slots.map(n=>'#'+n).join('/')+' 仅暂停这些项目。要求停手或等人就守约；获准自主游玩且无此约定时，本轮另选一件能收尾的事开始做。'+idea);
     }
   } else if (work?.obstacle) {
     const b=work.obstacle;

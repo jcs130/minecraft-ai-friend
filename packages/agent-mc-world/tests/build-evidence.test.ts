@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events';
+import { blueprintCheckText } from '../core/check.ts';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { expect, it, vi } from 'vitest';
-import { blueprintEvidence } from '../core/build-evidence.ts';
+import { blueprintEvidence, manualBuildContext } from '../core/build-evidence.ts';
 import { compileBlueprint, diffBlueprint } from '../core/blueprint-plan.ts';
 import type { NormalizedBlueprint, PositionXYZ } from '../core/blueprint.ts';
 import type { BlueprintSite, SkillContext } from '../core/skill-context.ts';
@@ -71,8 +72,14 @@ it('identifies grass after a material edit, preserving review and clearance barr
   expect(bot.placeBlock).not.toHaveBeenCalled();
 });
 
-it('allows a mixed adjacent structure and reports only the newly placed cell', async () => {
-  const {bot,ctx,record,desk} = rig();
+it.each(['adjacent','different design','unavailable readback'])('allows manual placement and reports only the new cell (%s)', async scenario => {
+  const {bot,ctx,record,desk,site} = rig();
+  if (scenario !== 'adjacent') {
+    Object.assign(desk, {recentBuildKey: () => site.key});
+    site.anchor = [-682,64,0];
+    site.blueprint.layers[0][0][12] = 'minecraft:torch';
+    site.plan = compileBlueprint(site.blueprint);
+  }
   const require = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
   const registry = require('prismarine-registry')('1.21.1');
   const Block = require('prismarine-block')(registry);
@@ -91,12 +98,14 @@ it('allows a mixed adjacent structure and reports only the newly placed cell', a
     setControlState:vi.fn(), lookAt:vi.fn(), placeBlock:vi.fn(async (ref:{position:Vec3},face:Vec3) => {
       expect(ref.position.plus(face)).toEqual(target);
       item.count--;
+      if (scenario === 'unavailable readback') desk.get = () => { throw new Error('desk unavailable'); };
     }),
   });
-  await skillBuild(bot, {skill:'build',material:'cobblestone',shape:'line',anchors:[[-671,64,0],[-670,64,0]]},ctx);
+  const text = await skillBuild(bot, {skill:'build',material:'cobblestone',shape:'line',anchors:[[-671,64,0],[-670,64,0]]},ctx);
+  expect(text.includes('[-670,64,0] 设计为 minecraft:torch')).toBe(scenario === 'different design');
   expect(bot.placeBlock).toHaveBeenCalledTimes(1);
   expect(record.mock.lastCall?.[0]).toMatchObject({mode:'manual',effect:'placed',placedCells:1,alreadyCells:1,
-    project:{insideCells:1,outsideCells:1}});
+    project:scenario === 'adjacent' ? {insideCells:1,outsideCells:1} : {insideCells:2,outsideCells:0}});
   expect(desk.progress).not.toHaveBeenCalled();
 });
 
@@ -133,4 +142,78 @@ it('retains only the recent site for presentation when multiple projects prevent
   await skillBuild(bot,{skill:'build',material:'cobblestone',shape:'line',anchors:[[-670,64,0],[-670,64,8]]},ctx);
   expect(record.mock.lastCall?.[0].project).toMatchObject({key:'tower',outsideCells:9});
   expect(desk.progress).not.toHaveBeenCalled();
+});
+
+it('compares expanded manual targets with the bound YZX design without claiming a placement', async () => {
+  const {bot,ctx,desk,site,record} = rig();
+  Object.assign(desk, {recentBuildKey: () => site.key});
+  site.blueprint.layers[0][3][2] = 'minecraft:torch';
+  site.blueprint.layers[0][3][3] = 'minecraft:structure_void';
+  site.plan = compileBlueprint(site.blueprint);
+  const text = await skillBuild(bot, {skill:'build', material:'cobblestone', dryRun:true,
+    shape:'line', anchors:[[-682,64,3],[-680,64,3]]}, ctx);
+  expect(text).toContain('[-681,64,3] 设计为 minecraft:torch');
+  expect(text).toContain('[-680,64,3] 不计入主体');
+  expect(record.mock.lastCall?.[0]).toMatchObject({effect:'trial',placedCells:0});
+  expect(bot.placeBlock).not.toHaveBeenCalled();
+  expect(desk.progress).not.toHaveBeenCalled();
+});
+
+it('keeps manual design comparisons advisory and excludes temporary, automatic and retrofit work', async () => {
+  const {bot,ctx,desk,site} = rig('dirt');
+  Object.assign(desk, {recentBuildKey: () => site.key});
+  const order = {skill:'build' as const, material:'dirt', anchors:[[-682,64,2] as PositionXYZ]};
+  expect(await skillBuild(bot, order, ctx)).toContain('[-682,64,2] 设计为 minecraft:cobblestone');
+  expect(await skillBuild(bot, {...order,temporary:true}, ctx)).not.toContain('设计为');
+  expect(await skillBuild(bot, order, ctx, undefined, {inBlueprint:true})).not.toContain('设计为');
+  site.blueprint.site_mode = 'retrofit';
+  expect(await skillBuild(bot, order, ctx)).not.toContain('设计为');
+  expect(desk.progress).not.toHaveBeenCalled();
+});
+
+it('does not flag an equivalent wall placement or an intermediate cultivation item', async () => {
+  const {bot,ctx,desk,site} = rig();
+  Object.assign(desk, {recentBuildKey: () => site.key});
+  site.blueprint.layers[0][3][2] = 'minecraft:wall_torch[facing=north]';
+  site.blueprint.layers[0][3][3] = 'minecraft:farmland[moisture=0]';
+  site.plan = compileBlueprint(site.blueprint);
+  expect(await skillBuild(bot, {skill:'build', material:'torch', dryRun:true,
+    anchors:[[-681,64,3]]}, ctx)).not.toContain('设计为');
+  expect(await skillBuild(bot, {skill:'build', material:'dirt', dryRun:true,
+    anchors:[[-680,64,3]]}, ctx)).not.toContain('设计为');
+});
+
+it('drops cell comparisons on ambiguity, rebinding, revision or a world transition', () => {
+  const {bot,ctx,desk,site,client,anchor} = rig();
+  Object.assign(desk, {recentBuildKey: () => site.key});
+  const read = () => manualBuildContext(bot, ctx, [{x:-682,y:64,z:1}])!;
+  const before = read();
+  expect(before.note('dirt')).toContain('设计为');
+  Object.assign(desk, {activeKey: () => null});
+  expect(read().note('dirt')).not.toContain('设计为');
+  Object.assign(desk, {activeKey: () => site.key});
+  site.versionId = 'v2';
+  expect(before.note('dirt')).not.toContain('设计为');
+  site.versionId = 'v1';
+  site.anchor = [-682,64,0];
+  expect(before.note('dirt')).not.toContain('设计为');
+  site.anchor = anchor;
+  client.emit('respawn',{worldName:'test:other'});
+  client.emit('respawn',{worldName:'test:map'});
+  expect(before.note('dirt')).not.toContain('设计为');
+});
+
+it('distinguishes a partial view from a full site measurement without inferring a rollback', () => {
+  const { desk, anchor } = rig();
+  const site = desk.get();
+  const world = { inventory: () => new Map(), site: () => site, mark: () => null,
+    cell: (x:number) => x === anchor[0] ? {state:'cobblestone',solid:true} : null };
+  const result = blueprintCheckText(site,site.key,world);
+  expect(result.verdict).toBe('unknown');
+  expect(result.text).toContain('匹配 9 格');
+  expect(result.text).toContain('108 格未观察');
+  expect(result.text).not.toContain('9/117');
+  const full = blueprintCheckText(site,site.key,{...world,cell:()=>({state:'cobblestone',solid:true})});
+  expect(full.verdict).toBe('ok');
+  expect(full.text).toContain('117/117');
 });

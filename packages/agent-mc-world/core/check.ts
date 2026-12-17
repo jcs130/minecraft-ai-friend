@@ -584,7 +584,12 @@ export function blueprintCheckText(site: CheckSite | null, key: string, world: C
   const conflicts = diff.conflictCounts['wrong-block'] + diff.conflictCounts['should-be-air'];
   const position = world.position?.();
   const distance = position ? Math.hypot(...anchor.map((v, i) => v - position[i])) : null;
-  const head = `蓝图「${site.key}」对上 ${diff.matched}/${diff.total} 格,绑定原点 ${posText(anchor)}`
+  // Unknown includes unobserved air and companion cells. Never subtract it
+  // from the plan size or replace a full survey with this viewpoint.
+  const count = diff.unknown > 0
+    ? `局部核验：主体实见匹配 ${diff.matched} 格、缺 ${diff.missing} 格，设计共 ${diff.total} 格。不可据此重算整图进度`
+    : `对上 ${diff.matched}/${diff.total} 格`;
+  const head = `蓝图「${site.key}」${count},绑定原点 ${posText(anchor)}`
     + (distance === null ? '' : `(距当前位置直线 ${distance.toFixed(1)} 格)`);
   if (diff.remaining.length === 0 && diff.matched === diff.total && diff.missing === 0 && conflicts === 0 && diff.unknown === 0) {
     return { verdict: 'ok', text: `${head},整张图都到位了` };
@@ -598,7 +603,7 @@ export function blueprintCheckText(site: CheckSite | null, key: string, world: C
     const samples = diff.conflicts.map((conflict) => `${posText(conflict.pos)} 该是${zhName(blockIdOf(conflict.expect))},现在是${zhName(blockIdOf(conflict.actual))}`);
     bits.push(`冲突 ${conflicts} 格(${samples.join('、')}${conflicts > samples.length ? ' 等' : ''})`);
   }
-  if (diff.unknown > 0) bits.push(`${diff.unknown} 格未观察,没对全(这些格的现状未知)`);
+  if (diff.unknown > 0) bits.push(`${diff.unknown} 格未观察(现状未知)。换到可见另一面的安全位置再核对，不在原地反复扫图或报完工`);
   return {
     verdict: diff.missing > 0 || conflicts > 0 ? 'bad' : 'unknown',
     text: `${head};${bits.join(';')}`,

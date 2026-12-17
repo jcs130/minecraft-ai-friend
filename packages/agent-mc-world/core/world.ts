@@ -263,7 +263,7 @@ import {
   type BodyOwnerKind,
 } from './body-lease.ts';
 import {
-  bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, headInWater, isRaining,
+  bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, headInWater, isNight, isRaining,
   droppedStackOf, narrateWorld, narrateWorldSegments, scanMatureCrops, snapshotFingerprint, snapshotFromBot,
   standCellsAround, worldDelta, DIRECTION_ZH, WATER_BLOCKS,
   type BlockReader, type WorldSnapshot,
@@ -2948,7 +2948,7 @@ export class MinecraftWorld implements World {
     // re-open a slot, or treat a projected hold as an invitation to switch.
     const parked = attention.pausedGoalsOnly && !goal && !blockedBuild && !obstacle && !furnace && !meal
       && goals.length && goals.every(g=>g.status==='paused'&&!g.recheckHold)
-      ? { slots:goals.map(g=>g.slot), ...(snap.invSynced ? { item:
+      ? { slots:goals.map(g=>g.slot), ...(isNight(snap.timeOfDay) ? {night:true as const} : {}), ...(snap.invSynced ? { item:
         (['fishing_rod','filled_map','writable_book'] as const).find(name=>(snap.inventory??[]).some(it=>it.name===name&&it.count>0))
       } : {}) } : undefined;
     return goal || blockedBuild || obstacle || furnace || meal || parked
