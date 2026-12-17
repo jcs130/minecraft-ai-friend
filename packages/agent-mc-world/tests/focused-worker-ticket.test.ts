@@ -238,6 +238,82 @@ describe('Focused Super-Agent Ticket Worker', () => {
     }
   });
 
+  it('does not end a survey on a failed step within the original start radius', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      vi.spyOn(client, 'call').mockResolvedValue({ failed:true, text:'route blocked',
+        execution: { kind:'task', id:'original:17', phase:'blocked', terminal:true } } as never);
+      let decisions = 0;
+      const result = await runMinecraftTask(client, 'Survey a route near the start', {
+        tools:['mc_do'], cooperative:true, verify:createMinecraftTaskVerifier(client),
+        doneChecks:[{kind:'reach_position',at:[0,64,0],radius:2}], maxTurns:3,
+        decide:async input => {
+          if (++decisions === 1) return {type:'call',tool:'mc_do',args:{steps:[{skill:'goto',at:[9,64,8]}]}};
+          expect(input.verificationFeedback).toContain('派单前');
+          expect(JSON.stringify(input.conversation)).toContain('派单前');
+          return {type:'finish',summary:'Survey completed'};
+        },
+      });
+      expect(decisions).toBe(2);
+      expect(result.status).toBe('reported');
+      expect(result.summary).not.toContain('Survey completed');
+      expect(result.report).toMatchObject({stepsSucceeded:0,stepsFailed:1,movedBlocks:0});
+      expect(result.evidence?.observations).toMatchObject({initiallyMet:true});
+    } finally { await close(); }
+  });
+
+  it('preserves the original position on resume, distinguishes crossing the threshold and handles mixed criteria', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      await client.refreshFacts();
+      const current = client.currentFacts()!;
+      const verify=createMinecraftTaskVerifier(client);
+      const start = structuredClone(current);
+      Object.assign(start.observation!, {position:{x:20,y:64,z:0},inventory:[{name:'minecraft:stone',count:2}]});
+      const arrived = structuredClone(current);
+      Object.assign(arrived.observation!, {position:{x:0.5,y:64,z:0.4},inventory:[{name:'stone',count:2}]});
+      const place = {kind:'reach_position' as const,at:[0,64,0] as [number,number,number],radius:2};
+      const stock = {kind:'inventory_at_least' as const,item:'stone',count:2};
+      const test = async (before: typeof current, checks: Array<typeof place|typeof stock>) => verify(
+        {goal:'Verify progress',trigger:'reconcile',before,after:arrived,steps:[],doneChecks:checks},new AbortController().signal);
+      expect(await test(start,[stock])).toMatchObject({verified:true,evidence:{initiallyMet:true}});
+      expect(await test(arrived,[stock,place])).toMatchObject({verified:true,evidence:{initiallyMet:true}});
+      expect(await test(start,[stock,place])).toMatchObject({verified:true});
+      expect(await test(start,[stock,place])).not.toHaveProperty('evidence.initiallyMet');
+      const result = await runMinecraftTask(client, 'Arrive', {
+        tools:['mc_do'],doneChecks:[place],initialState:{before:start},verify,maxTurns:1,
+        decide: async () => ({type:'finish',summary:'there'}),
+      });
+      expect(result.status).toBe('completed');
+    } finally { await close(); }
+  });
+
+  it('needs native read-back before certifying a historically complete project when mc_check is advertised', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      await client.refreshFacts();
+      const current=client.currentFacts();
+      let verified:boolean|null=null;
+      let storedComplete=true;
+      const call=vi.spyOn(client,'call').mockImplementation(async (name) => name==='mc_blueprint'
+        ? {text:'stored',data:{blueprintProgress:[{key:'home',cursor:4,total:4,completed:storedComplete,percent:storedComplete ? 100 : 99}]}}
+        : {text:'read back',data:{verified,verdicts:[verified===true?'ok':'unknown']}});
+      const verify=createMinecraftTaskVerifier(client);
+      const test=async () => verify({goal:'complete',before:current,after:current,steps:[],
+        doneChecks:[{kind:'blueprint_complete',key:'home'}]},new AbortController().signal);
+      expect(await test()).toMatchObject({verified:false});
+      expect(call.mock.calls.at(-1)?.slice(0,2)).toEqual(['mc_check',{checks:[{blueprint:'home'}]}]);
+      verified=false;
+      expect(await test()).toMatchObject({verified:false});
+      verified=true;
+      expect(await test()).toMatchObject({verified:true});
+      storedComplete=false; // legacy cursor-only binding now holds back completion
+      expect(await test()).toMatchObject({verified:true});
+      verified=null;
+      expect(await test()).toMatchObject({verified:false});
+    } finally { await close(); }
+  });
+
   it('enforces structured doneChecks mechanically and rejects premature worker_finish claims with exact shortfall feedback', async () => {
     const { rig, client, close } = await createWorkerFixture();
     try {
@@ -487,4 +563,29 @@ it('classifies stale body runs and missing persisted tickets without starting a 
     expect(decide).not.toHaveBeenCalled();
     expect(worker.activeTask()).toBeFalsy();
   } finally {await close();}
+});
+
+it('replaces the initial supply shortage in the decision conversation without replaying it on unchanged turns',async()=>{
+  const {client,close}=await createWorkerFixture();
+  const read=client.currentFacts.bind(client);
+  let stock='torch 1/4 缺3';
+  const spy=vi.spyOn(client,'currentFacts').mockImplementation(()=>{
+    const f=read();
+    return {...f,parts:[{key:'goalMaterials',text:stock},...f.parts??[]]};
+  });
+  const turns:string[]=[];
+  try {
+    await runMinecraftTask(client,'Check supplies before building',{
+      cooperative:true,tools:['mc_bag'],maxTurns:3,decide:async input=>{
+        turns.push(JSON.stringify(input.conversation));
+        if(turns.length===3) return {type:'finish',summary:'checked'};
+        stock='torch 16/4 已够';
+        return {type:'call',tool:'mc_bag',args:{}};
+      },
+    });
+    expect(turns).toHaveLength(3);
+    expect(turns[0]).toContain('torch 1/4');
+    expect(turns[1]).toContain('torch 16/4');
+    expect(turns[2].split('torch 16/4')).toHaveLength(2);
+  } finally {spy.mockRestore();await close();}
 });

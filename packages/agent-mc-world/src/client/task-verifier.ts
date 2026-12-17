@@ -79,11 +79,19 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
 
     const inv = readInventoryCounts(input.after);
     const pos = readPosition(input.after);
+    // Compare to the original checkpoint, not the first sample after a resume.
+    // A true state predicate alone says nothing about progress made by this ticket.
+    const initialPos = readPosition(input.before);
+    const initialItems = readInventoryCounts(input.before);
     const scopedBody = body.tools().some(t => t.name === body.toolPrefix + '_body');
     const nativeWorld = input.before?.world;
     const sameWorld = !!nativeWorld?.key?.trim() && !!input.after?.world?.key?.trim()
       && !!input.before?.observation?.dimension?.trim() && !!input.after?.observation?.dimension?.trim()
       && taskLevel(nativeWorld) === taskLevel(input.after.world)
+      && !taskDimensionChanged(input.before, input.after);
+    // Some legacy local bodies have no identity capability at all. Keep their
+    // same-session checks, but never use a coordinate match to claim new work.
+    const legacyLocal = !scopedBody && taskLevel(nativeWorld) === taskLevel(input.after?.world)
       && !taskDimensionChanged(input.before, input.after);
     let blueprintRows: unknown;
     const ensureBlueprintQuery = async () => {
@@ -94,10 +102,26 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
       return blueprintRows = res.failed ? [] : res.data?.blueprintProgress ?? [];
     };
 
+    const liveSites = new Map<string, boolean>();
+    const checkSite = async (key: string): Promise<boolean> => {
+      if (liveSites.has(key)) return liveSites.get(key)!;
+      const tool = body.toolPrefix + '_check';
+      // Legacy bodies need not implement a dedicated read-back. A body which
+      // advertises it must not pass on a stale cursor or an unloaded site.
+      if (!body.tools().some(t => t.name === tool)) return true;
+      const result = await body.call(tool, { checks: [{ blueprint: key }] },
+        { requestId: 'task-verify:' + randomUUID(), signal, workerCall: true });
+      const verdicts = result.data?.verdicts;
+      const ok = !result.failed && result.data?.verified === true && Array.isArray(verdicts)
+        && verdicts.length === 1 && verdicts[0] === 'ok';
+      liveSites.set(key, ok);
+      return ok;
+    };
+
     const failures: string[] = [];
     const passed: Record<string, unknown>[] = [];
     for (const check of checks) {
-      if (scopedBody && check.kind !== 'inventory_at_least' && !sameWorld) {
+      if (check.kind !== 'inventory_at_least' && !sameWorld && !legacyLocal) {
         failures.push('无法核实原始世界与当前世界一致。请查询原任务的世界标识，不能只按维度类型或坐标验收。');
         continue;
       }
@@ -107,7 +131,9 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
         if (!Number.isSafeInteger(have) || have < check.count) {
           failures.push(`背包 ${key} 当前仅 ${have}/${check.count}（还差 ${check.count - have}）`);
         } else {
-          passed.push({ kind: check.kind, item: key, have, required: check.count });
+          const prior = initialItems[key];
+          passed.push({ kind: check.kind, item: key, have, required: check.count,
+            ...(Number.isSafeInteger(prior) && prior! >= check.count ? { initiallyMet: true } : {}) });
         }
       } else if (check.kind === 'reach_position') {
         const radius = check.radius ?? 4;
@@ -118,7 +144,10 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
           if (dist > radius) {
             failures.push(`当前位置 (${pos.map(v => Math.round(v)).join(',')}) 距目标 (${check.at.join(',')}) 仍有 ${dist.toFixed(1)} 格（要求 ≤${radius} 格）`);
           } else {
-            passed.push({ kind: check.kind, at: check.at, dist: Math.round(dist * 10) / 10, radius });
+            const initiallyMet = initialPos && Math.hypot(initialPos[0] - check.at[0],
+              initialPos[1] - check.at[1], initialPos[2] - check.at[2]) <= radius;
+            passed.push({ kind: check.kind, at: check.at, dist: Math.round(dist * 10) / 10, radius,
+              ...(initiallyMet ? { initiallyMet: true } : {}) });
           }
         }
       } else if (check.kind === 'blueprint_complete' || check.kind === 'blueprint_progress') {
@@ -126,9 +155,12 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
         if (!status) {
           failures.push(`未在当前蓝图列表找到「${check.key}」`);
         } else if (check.kind === 'blueprint_complete') {
-          if (!status.completed) {
+          const canReadBack = body.tools().some(t => t.name === body.toolPrefix + '_check');
+          if (!status.completed && (!canReadBack || (trigger === 'step' && status.cursor < status.total))) {
             const detail = status.cursor + '/' + status.total;
             failures.push(`蓝图「${check.key}」尚未完工（当前进度 ${detail}）`);
+          } else if (!await checkSite(check.key)) {
+            failures.push(`蓝图「${check.key}」现场未确认全部匹配，先核对缺格、占格和区块加载。`);
           } else {
             passed.push({ kind: check.kind, key: check.key, completed: true });
           }
@@ -150,6 +182,8 @@ export function createMinecraftTaskVerifier(body: MinecraftTaskBodyPort): NonNul
         feedback: `机械验收未通过（${failures.length}/${checks.length} 项未达标）：${failures.join('；')}。请继续补齐后再调用 worker_finish。`,
       };
     }
-    return { verified: true, evidence: { verifiedBy: 'done_checks', checks: passed } };
+    const initiallyMet = passed.length === checks.length && passed.every(row => row.initiallyMet === true);
+    return { verified: true, evidence: { verifiedBy: 'done_checks', checks: passed,
+      ...(initiallyMet ? { initiallyMet: true } : {}) } };
   };
 }

@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      'Task ID=acceptance. Await terminal minecraft.task. queue顶层勿轮询。goto:at[x,z]/[x,y,z]；goto_player/follow:name；look/swim/tunnel:at[x,y,z]；server_travel:command+at；eat/equip/grindstone:item；harvest:block+at；collect:block 勿填 at；smelt:input+fuel；take:item+count（at、from互斥）或at+all:true；stow:item+count禁slot；build:material+anchors:[[x,y,z]]|blueprint+at。use:方块at；实体不写 at，实体use/find/attack:target。entityId整数 never UUID。anvil combine/repair:item+with。build 也可 material+on:[{at,face}]。实体填类型/玩家名，跟随只认在线。示例 {"steps":[{"skill":"menu_close"}]}。server_travel:command+at[x,y,z]. observe:sites/voxels/rays，勿填 radius。No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
+      'Task ID=acceptance. Await terminal minecraft.task. queue顶层勿轮询。goto:at[x,z]/[x,y,z]；goto_player/follow:name；look/swim/tunnel:at[x,y,z]；server_travel:command+at；eat/equip/grindstone:item；harvest:block+at；collect:block 勿填 at；smelt:input+fuel；take:item+count（at、from互斥）或at+all:true；stow/toss:item+count≤64；build:material+anchors:[[x,y,z]]|blueprint+at。方块at；实体不写 at，use/find/attack:target。entityId整数 never UUID。anvil combine/repair:item+with。craft:item；line锚点2个。stow禁slot。use:方块at。build 也可 material+on:[{at,face}]。实体填类型/玩家名，跟随只认在线。示例 {"steps":[{"skill":"menu_close"}]}。server_travel:command+at[x,y,z]. observe:sites/voxels/rays，勿填 radius。No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -206,7 +206,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         // items 是一份扁平字段池,由 skills.ts 注册表生成:每技能的必填与横向规则
         // 由签名与 mc_help 陈述,parseSteps 裁决(判别式 oneOf 见 stepSchemaOf 注释)
         steps: {
-          type: 'array',
+          type: 'array', minItems: 1,
           description: SKILL_SIGNATURE_DOC,
           items: SKILL_STEP_SCHEMA,
         },

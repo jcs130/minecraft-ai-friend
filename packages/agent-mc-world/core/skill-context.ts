@@ -136,6 +136,8 @@ export interface BlueprintDesk {
   keys(): string[];
   /** 采集搭车认的那一张:被目标点名的,或者一共就装载了一张;说不清时 null */
   activeKey(): string | null;
+  /** Last bound work site for evidence only. Never selects a design to execute. */
+  recentBuildKey?(): string | null;
   /** 首次开工登记锚点(realm 域) */
   bind(key: string, anchor: PositionXYZ): void;
   /** 改造模式的初探结果与锚点。 */

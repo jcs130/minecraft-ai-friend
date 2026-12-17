@@ -1,6 +1,7 @@
 import { diffBlueprint } from './blueprint-plan.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
 import { GEAR_SLOT_INDEX } from './gear-slots.ts';
+import { zhName } from './names.ts';
 import type { EquipmentSample, ObservedEffect } from '../src/contracts/observed-effect.ts';
 import type { PositionXYZ } from './blueprint.ts';
 
@@ -817,6 +818,44 @@ function evidenceText(evidence: GoalEvidence): string[] {
   return evidence.results.map((result) => result.text);
 }
 
+/** Display only. A pending judgment can repeat the stock prerequisite just
+ * verified. Retire only a complete, unambiguous acquisition clause. The
+ * inventory says nothing about provenance, a crafting receipt or site safety. */
+export function goalInventoryPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalPlan {
+  const next = goalPlanSummary(plan).next;
+  if (!next?.judgment || next.state !== 'pending' || next.blocker) return plan;
+  const index = plan.steps.indexOf(next);
+  if (!isStepReady(plan, index)) return plan;
+  const prerequisites = hasDag(plan)
+    ? (next.dependsOn ?? []).map(id => resolveDependencyIndex(plan, id)) : [index - 1];
+  const action = /^(?:(?:取得|获取|获得|拿到|收集|合成|制作)(?:或(?:取得|获取|合成|制作))?|(?:get|obtain|acquire|craft)(?: or craft)?\s+)\s*(?:(\d+)\s*[个件根块份]?\s*)?(.+)$/iu.exec(next.do);
+  if (!action || ctx.inventoryReady?.() === false || ctx.world.inventoryReady?.() === false) return plan;
+  for (const i of prerequisites) {
+    const step = plan.steps[i], evidence = step?.evidence;
+    if (step?.state !== 'verified' || step.blocker || !evidence || !('verdict' in evidence)
+      || evidence.verdict !== 'ok' || evidence.connectionGeneration !== ctx.connectionGeneration
+      || evidence.realm !== ctx.realm || evidence.dimension !== ctx.dimension
+      || !(evidence.observedAt <= ctx.observedAt)) continue;
+    for (const probe of step.verify ?? []) {
+      if (probe.source !== 'inventory' || probe.count.op === '<=' || !(probe.count.n > 0)
+        || (action[1] && Number(action[1]) !== probe.count.n)) continue;
+      const label = zhName(probe.item);
+      const name = [label, probe.item, 'minecraft:' + probe.item].find(s => action[2].startsWith(s));
+      if (!name) continue;
+      const tail = action[2].slice(name.length).trim();
+      // A longer name, a different amount or an explicit new use is not this clause.
+      const delimiter = /^(?:[，,。；;]\s*|并(?:且)?|然后|and\s+)/iu.exec(tail);
+      if (tail && !delimiter) continue;
+      const count = ctx.world.inventory().get(probe.item);
+      if (count === undefined || !Number.isSafeInteger(count) || !compare(count, probe.count)) continue;
+      const remaining = tail.slice(delimiter?.[0].length ?? 0).trim() || '核实本步实际成果';
+      const hint = `包内${label} ${count}（需${compareText(probe.count)}），此项已足，勿为此求料；${remaining}`;
+      return { ...plan, steps: plan.steps.map(s => s === next ? { ...s, do: hint } : s) };
+    }
+  }
+  return plan;
+}
+
 export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalPlanCoordination {
   const transitions: GoalPlanTransition[] = [];
   const before = completedGoalSteps(plan);
@@ -863,7 +902,7 @@ export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalP
     }
     transitions.push({
       kind: 'advance', from: before, to: advanced, total: plan.steps.length,
-      next: goalPlanSummary(plan).next?.do ?? null, evidence,
+      next: goalPlanSummary(goalInventoryPlan(plan, ctx)).next?.do ?? null, evidence,
     });
   }
 

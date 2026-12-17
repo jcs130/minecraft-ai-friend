@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ActionWindow, actionFeedback, actionStateText, unavailableVoiceChoices, visibleEngagement } from '../core/action-feedback.ts';
+import { ActionWindow, actionFeedback, actionStateText, focusAfterBlock, unavailableVoiceChoices, visibleEngagement } from '../core/action-feedback.ts';
 import { exactServerRead, matchingReadIds, type ServerQueryDefinition } from '../core/server-query.ts';
 import { playerCommandTool } from '../core/player-command.ts';
 import { expiredHoldNotice, parseGoal, type MinecraftGoal } from '../core/goal-board.ts';
@@ -1036,4 +1036,34 @@ it('classifies nested routine parameter errors before execution and cites actual
   const corrected=await call('mc_script',{...req,params:{...base,maxActions:3}});
   expect(corrected.execution,corrected.text).toMatchObject({phase:'validated',goalCompleted:false,evidence:{localId:1}});
   expect(runner.read()).toHaveLength(1);
+});
+
+it('reports a recent setback and an independent open slot without creating a wake or exposing text',()=>{
+  const goal={slot:3,at:500,text:'private text'};
+  const last={at:1000,kind:'blocked',taskId:11,text:'secret receipt'};
+  const now=120_999;
+  const focus=focusAfterBlock(goal,last,now);
+  expect(focus).toEqual({slot:3,at:1000});
+  for(const time of [900,60_999,901_000])expect(focusAfterBlock(goal,last,time)).toBeUndefined();
+  for(const kind of ['done','partial','resumed','suspended','cancelled','reflex'])
+    expect(focusAfterBlock(goal,{...last,kind},now)).toBeUndefined();
+  for(const patch of [{slot:NaN},{status:'blocked'},{status:'paused'},{lastProgressAt:1001},{resumedAt:1001},{at:1001}])
+    expect(focusAfterBlock({...goal,...patch},last,now)).toBeUndefined();
+  const q={observedAt:now,waiting:[],running:null,hold:null};
+  const ready={at:now,gates:[],afterBlock:focus};
+  const msg=actionStateText(q,ready,now)!;
+  expect(msg).toMatch(/上次受阻已1分.*#3 未完.*停等约定/);
+  expect(msg).not.toMatch(/secret|private|#11/);
+  for(const line of [
+    actionStateText(q,{...ready,afterBlock:{slot:Infinity,at:1000}},now),
+    actionStateText(q,{...ready,windowId:1},now),
+    actionStateText(q,{...ready,pausedGoalsOnly:true},now),
+    actionStateText(q,{...ready,blockedGoalsOnly:[1]},now),
+    actionStateText(q,{...ready,collaboration:{slot:2,phase:'waiting',expiresAt:now+2000}},now),
+    actionStateText(q,{...ready,commandBusy:true},now),actionStateText(q,{...ready,escaping:true},now),
+    actionStateText(q,{...ready,submerged:{oxygen:3,rescue:'active'}},now),
+    actionStateText(q,ready,now,'mc',{stepCount:0}),actionStateText(q,ready,now,'mc',undefined,{observationPaused:true}),
+    actionStateText({...q,hold:'battle'},ready,now),actionStateText({...q,observedAt:now-1},ready,now),
+    actionStateText(q,ready,now+11_000),
+  ]) expect(line??'').not.toContain('上次受阻');
 });
