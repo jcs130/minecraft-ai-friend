@@ -439,7 +439,7 @@ export function actionStateText(
   const available = q && !running && !q.waiting.length && !q.hold && !urgent && steps===undefined
     && ready?.windowId==null && !ready?.commandBusy && !ready?.escaping && !menu?.observationPaused;
   if (available && ready?.pausedGoalsOnly) {
-    groupShown = hint('表内目标均暂停。有停手或等待约定就遵守，否则可按自主权限另做短事。') || hint('表内目标均暂停，保留约定。');
+    groupShown = hint('表内目标均暂停。遵守停手或等待约定；无约定且可自主游玩时，本轮开始一件独立短事，按实效验收。') || hint('表内目标均暂停，保留约定。');
   } else if (group && available && now<group.expiresAt
       && Number.isSafeInteger(group.slot) && group.slot>0 && group.slot<100) {
     const other = group.other;

@@ -1,3 +1,5 @@
+import type { WorldRequestFacts } from './contracts.ts';
+
 const INITIAL_IDLE_MS = 90_000;
 const RETRY_AFTER_CUE_MS = 180_000;
 
@@ -85,6 +87,46 @@ export class IdleReadinessWakePolicy {
       this.firstRefusal = nowMs;
       this.retryEdge = null;
     } else if (this.retryEdge == null) this.retryEdge = nowMs;
+  }
+
+  /**
+   * An optional host decision, never a command. A paused project alone isn't
+   * enough. Require simultaneous native, readiness, board and empty queue
+   * readings. The first retry can already offer a concrete choice. A single
+   * later check uses the existing sample budget, not a recurring timer.
+   */
+  parkedOpportunity(facts: WorldRequestFacts | null | undefined, nowMs: number, canExplore = false) {
+    if (this.lastCueAtMs === null || this.idleSinceMs === null
+      || !Number.isFinite(nowMs) || nowMs < this.lastCueAtMs || this.rechecks > 0) return;
+    const body = facts?.performanceActivity, work = facts?.idleWork, q = facts?.liveQueue, r = facts?.readiness;
+    if (!facts?.world?.key || body?.mode !== 'idle' || !body.scopeId || body.inventoryRecovery || body.parkedBoatId != null
+      || !Number.isFinite(body.observedAt) || nowMs < body.observedAt || nowMs - body.observedAt > 10_000
+      || !work || work.sampledAtMs !== body.observedAt || work.meal || work.goal || work.furnace
+      || work.blockedBuild || work.intention || work.bodyReady
+      || !r || r.at !== body.observedAt || r.afterBlock
+      || r.collaboration || r.meal || r.engaging || r.submerged || r.escaping || r.commandBusy || r.windowId != null
+      || q?.observedAt !== body.observedAt || q.hold !== null || q.running !== null || q.waiting?.length !== 0) return;
+    // No recorded failure is a pause. A different route is eligible only
+    // when every slot is explicitly blocked and its last obstacle is current.
+    const blocked = !work.parked && !r.pausedGoalsOnly && work.obstacle && r.blockedGoalsOnly;
+    const parked = !work.obstacle && r.pausedGoalsOnly && !r.blockedGoalsOnly?.length && work.parked;
+    if (!blocked && !parked) return;
+    const slots = blocked || work.parked!.slots;
+    const { item, night } = work.parked ?? {};
+    if (!Array.isArray(slots) || !slots.length || slots.length > 5 ||
+      !slots.every(n => Number.isSafeInteger(n) && n > 0 && n < 100)) return;
+    if (blocked && !slots.includes(work.obstacle!.slot)) return;
+    const lead = slots.map(n => '#' + n).join('/') + (blocked
+      ? ' 受阻，先保留。可换办法补前提；没新证据不重复结案或在原位换半径重扫。'
+      : ' 继续暂存。');
+    const advice = night
+      ? '现在是夜里。若有床且允许睡觉，可安全入睡，或在掩体内备好下一次出门的口粮和工具。按实际结果核对。'
+      : item === 'fishing_rod' ? '有钓竿。若附近有安全水边，可钓一份口粮，按渔获验收。'
+      : item === 'filled_map' ? '有地图。可补绘一段安全边界，按实际新增的图面核对。'
+      : item === 'writable_book' ? '有书与笔。可把亲自确认的地标和返程线索写入游戏内的书。'
+      : canExplore ? '可选一条不破坏建筑的返程路线，找出入口。适合短探时可用 mc_do {"explore":{"distance":24,"goal":"核实附近一处可通行的路口作为返程地标"}}，按实到位置和所见验收。'
+      : '可从已知地标选一处，用 walkOnly 实走一段安全的返程路，按实际到达的位置验收。';
+    return { advice: lead + advice, due: this.retryIssued && body.observedAt - this.idleSinceMs >= 120_000 };
   }
 
   sample({ nowMs, ready, busy, recheck, waitingUntilMs }: IdleReadinessSample): IdleReadinessCue | null {

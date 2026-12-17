@@ -437,7 +437,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   const first = classify();
   // Grading, blueprint placements and automatic bridges belong to their parent step.
   const context = !options ? manualBuildContext(bot, ctx, cells) : undefined;
-  const projectNote = context?.note ?? '';
+  const projectNote = () => {
+    try { return context?.note(call.temporary ? undefined : call.material) ?? ''; }
+    catch { return ''; } // A failed recheck must not turn a completed placement into a retry.
+  };
   const report = (effect: BuildObservation['effect'], placedCells?: number) => {
     if (!options) recordBuild(ctx, {
       kind: 'build', mode: call.temporary ? 'temporary' : 'manual', effect,
@@ -462,7 +465,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     if (first.unloaded > 0) bits.push(`${first.unloaded} 格区块没加载`);
     const stations = stationNotes(bot, ctx, cells);
     report('trial', 0);
-    return `试算${what}: ${bits.join(';')}。${stations.join('')}没动工${projectNote}`;
+    return `试算${what}: ${bits.join(';')}。${stations.join('')}没动工${projectNote()}`;
   }
   // Even an already-matching target becomes part of the intended work. Dry runs above never promote it.
   if (!call.temporary) {
@@ -472,7 +475,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   if (first.todo.length === 0) {
     if (first.already === cells.length) {
       report('already_matched', 0);
-      return (one ? `${cellText(cells[0])} 本来就是${label}` : `${spanText}已经都是${label}了`) + `，本次新增 0 格${projectNote}`;
+      return (one ? `${cellText(cells[0])} 本来就是${label}` : `${spanText}已经都是${label}了`) + `，本次新增 0 格${projectNote()}`;
     }
     const bits = [`${first.already} 格已经是${label}`, `${first.occupied} 格被别的方块占着`];
     if (first.unloaded > 0) bits.push(`${first.unloaded} 格区块没加载`);
@@ -487,7 +490,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     // 标出回读时刻，便于区分稍后核验得到的新读数。
     report('blocked', 0);
     throw new SkillBlocked(
-      `一块都没放上:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})${projectNote}`,
+      `一块都没放上:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})${projectNote()}`,
       one && first.occupied > 0
         ? [...blockers, ...singlePlaceScene(bot, cells[0], call.material)] : blockers,
     );
@@ -1019,7 +1022,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   const enclosed = placed > 0 ? describeSelfEnclosure(bot) : null;
   if (enclosed) notes.push(enclosed);
   const where = `。现在人在 ${cellText(feetOf(bot))}`;
-  const tail = `${notes.length > 0 ? `;${notes.join(';')}` : ''}${where}${projectNote}`;
+  const tail = `${notes.length > 0 ? `;${notes.join(';')}` : ''}${where}${projectNote()}`;
   // 一处一处下的单,一处一处回报:一处贴不住不牵连另外几处
   const spotLines = shape === undefined ? spots.map(spotLine) : [];
   if (halt && placed === 0) {
