@@ -193,7 +193,7 @@ import { BlueprintResourceLedger, blueprintContentHash, createBlueprintJobId, cr
 import {
   MinecraftAnalysisJobs, parseSceneReview, invalidSceneReview, SCENE_REVIEW_PNG_LIMIT, GODVIEW_REVIEW_PNG_LIMIT, type MinecraftAnalysisWork,
 } from './analysis-jobs.ts';
-import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
+import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
@@ -945,9 +945,14 @@ export class MinecraftWorld implements World {
           lastThirdPartyMessage,
         };
         const signal = (this.publicChatAbort ??= new AbortController()).signal;
-        const classified = host.classifyMinecraftChat
-          ? await host.classifyMinecraftChat(input, signal)
-          : await classifyPublicChat(host.decisions, input, { allowAmbientPiggyback: true, signal });
+        // Keep the normal queue, speaker binding and fast-reply batching. A complete
+        // addressed check-in does not need a second guess about who was addressed.
+        const classified: IncomingChatClassification = heuristicAddress === 'self' && isNamedCheckIn(this.chatAddressBody(body, speaker), input.selfNames)
+          ? { route: 'reply_public', ...buildChatAdvisory({ route: 'reply_public' }),
+              triggerReason: candidate.reason, recentTranscript, source: 'fallback', confidence: 1, probability: 1 }
+          : host.classifyMinecraftChat
+            ? await host.classifyMinecraftChat(input, signal)
+            : await classifyPublicChat(host.decisions, input, { allowAmbientPiggyback: true, signal });
         if (!current()) return;
         const doneAt = Date.now();
         if (classified.advisoryKind === 'ambient' && !this.publicChatFloor.consumeAmbientPiggybackBudget(doneAt)) {
@@ -4232,7 +4237,7 @@ export class MinecraftWorld implements World {
     return { bot, world, scope: JSON.stringify([this.connectionGeneration, world.key, world.revision]) };
   }
 
-  private chatAddress(bot: Bot, text: string, speaker?: string) {
+  private chatAddressBody(text: string, speaker?: string): string {
     let body = text.replace(/§[0-9a-fk-orx]/gi, '').trimStart();
     if (speaker) {
       for (const prefix of [`<${speaker}>`, `${speaker}:`, `[${speaker}]`]) {
@@ -4242,14 +4247,14 @@ export class MinecraftWorld implements World {
         }
       }
     }
+    return body;
+  }
+
+  private chatAddress(bot: Bot, text: string, speaker?: string) {
+    const body = this.chatAddressBody(text, speaker);
     const scope = this.socialScope();
     const selfAccount = this.chatName();
-    const names = [
-      selfAccount,
-      this.botName,
-      ...this.botName.split(/\s+/u),
-      ...this.socialRoster.selfAliases(scope, selfAccount),
-    ];
+    const names = this.selfChatNames();
     const players = [
       ...Object.values(bot.players).flatMap(player => [player.username, player.displayName?.toString() ?? '']),
       ...this.socialRoster.knownOtherNames(scope, selfAccount),
