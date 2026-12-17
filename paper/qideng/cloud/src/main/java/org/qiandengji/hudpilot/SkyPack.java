@@ -23,7 +23,7 @@ final class SkyPack implements Listener {
     private static final byte[] SHA1_BYTES=HexFormat.of().parseHex(SHA1);
     private static final UUID ID=UUID.fromString("3e207cd3-d202-3a2b-af53-37b78112b8d2");
     // Update the commit hash to the release commit when publishing a rebuilt qideng-sky-26.3.zip.
-    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/7f1fd4227d9c389a01fced2f9059bbc888fd2b24/paper/qideng/cloud/release/qideng-sky-26.3.zip";
+    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/c7c8bc7e4f0c572acc0b3282722f75d6c0b80f2b/paper/qideng/cloud/release/qideng-sky-26.3.zip";
     private static final List<String> GALLERY=List.of(
             "gs_slash_f0","gs_slash_f1","gs_slash_f2","gs_slash_f3","gs_slash_f4","gs_slash_f5",
             "gs_shock_f0","gs_shock_f1","gs_shock_f2","sp_lance_f0","sp_lance_f1","sp_lance_f2",
