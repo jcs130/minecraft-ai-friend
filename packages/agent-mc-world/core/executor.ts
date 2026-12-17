@@ -3718,7 +3718,7 @@ export class Executor {
     if (!travelGoalReached(bot, gotoArrivalGoal(call, target))) return null;
     const where = call.groundY ? `水平 (${target.x},${target.z})` : cellText(target);
     return `goto 已达成：当前位置已满足目标 ${where} 的寻路到达条件，实测脚下 ${cellText(here)}${gotoArrivalNote(call, target, here)}；`
-      + '本次无移动、未创建新任务。';
+      + '本次无移动、未创建新任务。' + (call.groundY ? '要站上指定格，核对安全脚位后用三维 at:[x,y,z] 和 exact:true。' : '');
   }
 
   /** 同目标、位置与移动前提未变时，十五秒内重复提交不会增加位移。 */

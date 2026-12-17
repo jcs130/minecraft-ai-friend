@@ -913,3 +913,127 @@ it('prioritizes current submerged air over optional advice without inventing act
   expect(line.split('\n').length).toBeLessThanOrEqual(3);
   expect(line.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)?.length).toBeLessThanOrEqual(68);
 });
+
+it('reports proximity without crediting movement, then yields after a second no-op at the same feet',async()=>{
+  const {call,exec,bot}=rig();
+  const go=(x:number,q='append')=>call('mc_do',{queue:q,steps:[{skill:'goto',at:[x,0]}]});
+  const first=await go(1);
+  expect(first.failed).not.toBe(true);
+  expect(first.data).toMatchObject({status:'completed',executed:false,goal_completed:false,reused:true});
+  expect(actionFeedback(first)).toMatchObject({code:'navigation.already-satisfied',outcomeKind:'ok_reused'});
+  expect(first.text).toContain('exact:true');
+  expect(first.execution).toBeUndefined();
+  const again=await go(1,'now');
+  expect(again.failed).toBe(true);
+  expect(again.feedback).toMatchObject({outcomeKind:'fail_duplicate',terminalNoRetry:true});
+  expect(exec.status().running).toBeNull();
+  bot.entity.position.x+=3;
+  const fresh=await go(3);
+  expect(fresh.feedback?.terminalNoRetry).not.toBe(true);
+  // A new destination must still reach the action queue.
+  const move=await go(17);
+  expect(move.execution).toMatchObject({kind:'task',phase:'accepted',terminal:false});
+});
+it('only yields for a freshly rechecked no-op, never for a changed or exact goal',async()=>{
+  const {call,exec}=rig();
+  const go=(at:number[],exact?:boolean)=>call('mc_do',{steps:[{skill:'goto',at,...(exact?{exact}: {})}]});
+  await go([1,0]);
+  const near=await go([-1,0]);
+  expect(near.feedback).toMatchObject({terminalNoRetry:true,outcomeKind:'ok_reused'});
+  expect(exec.status().running).toBeNull();
+  const move=await go([1,64,0],true);
+  expect(move.execution).toMatchObject({kind:'task',phase:'accepted',terminal:false});
+  expect(move.feedback?.terminalNoRetry).not.toBe(true);
+});
+it('keeps one run id across optional routine waiting, and never treats a review as physical work',async()=>{
+  const {call,runner}=rig();
+  const routine={op:'run',id:'camp_torch_patrol'};
+  const input={routine,params:{dimension:'minecraft:overworld'},validate:true,waitMs:3000};
+  const a=await call('mc_script',input);
+  expect(a.execution,a.text).toMatchObject({kind:'method',terminal:true,phase:'validated',goalCompleted:false,
+    evidence:{localId:1,routine:{id:routine.id}}});
+  expect(runner.read()).toHaveLength(1);
+  expect(a.execution.evidence.methodStarted).toBeUndefined();
+  expect(runner.read(1)[0].trace).toEqual([]);
+  const receipt=await call('mc_script',{runId:1,waitMs:0});
+  expect(receipt).toContain('validated');
+  expect(runner.read()).toHaveLength(1);
+});
+it('separates starting a routine from looking up a run, without guessing an id or replaying work',async()=>{
+  const {call,runner}=rig();
+  const input={routine:{op:'run',id:'camp_torch_patrol'},params:{dimension:'minecraft:overworld'},validate:true,waitMs:3000};
+  const bad=await call('mc_script',{...input,runId:1});
+  expect(bad).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false,code:'arguments.routine'}});
+  expect(bad.text).toContain('未启动');
+  expect(actionFeedback(bad).outcomeKind).toBe('fail_schema');
+  expect(await call('mc_script',{routine:{op:'read',id:'camp_torch_patrol'}})).toContain('camp_torch_patrol');
+  const next=await call('mc_script',{...input,runId:2});
+  expect(next.feedback).toMatchObject({outcomeKind:'fail_schema',terminalNoRetry:true});
+  expect(runner.read()).toHaveLength(0);
+  const good=await call('mc_script',{...input,waitMs:0});
+  expect(good.execution).toMatchObject({kind:'method',phase:'accepted',terminal:false,evidence:{localId:1}});
+  expect(good.feedback?.terminalNoRetry).not.toBe(true);
+  expect(runner.read()).toHaveLength(1);
+});
+it('never starts a routine with invalid timing or unrelated commands',async()=>{
+  const {call,runner}=rig();
+  for(const extra of [{waitMs:-1},{waitMs:30001},{waitMs:'500'},{call:1},{runId:1},{stop:true}]){
+    const r=await call('mc_script',{routine:{op:'run',id:'camp_torch_patrol'},params:{dimension:'minecraft:overworld'},validate:true,...extra});
+    expect(r).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false}});
+    expect(actionFeedback(r).outcomeKind).toBe('fail_schema');
+  }
+  expect(runner.read()).toHaveLength(0);
+});
+
+it('binds the same method id once even when cancellation interrupts its optional wait',async()=>{
+  const {world,host,runner}=rig();
+  const tool=world.tools().find(t=>t.name==='mc_script')!;
+  const a=new AbortController();
+  const args={routine:{op:'run',id:'camp_torch_patrol'},params:{dimension:'minecraft:overworld'},validate:true,waitMs:30000};
+  const pending=tool.handler(args,{role:'test',log:host.log,signal:a.signal});
+  a.abort();
+  const reply:any=await pending;
+  expect(reply.execution).toMatchObject({kind:'method',goalCompleted:false,evidence:{localId:1}});
+  expect(runner.read()).toHaveLength(1);
+  expect(reply.text).toContain('waitingCancelled');
+  expect((runner as any).waiters.size).toBe(0);
+  await expect(tool.handler(args,{role:'test',log:host.log,signal:a.signal})).rejects.toThrow();
+  expect(runner.read()).toHaveLength(1);
+});
+it('links a waited routine to the original blocked event without turning a normal return into success',async()=>{
+  const {call,runner,host}=rig();
+  const x=await call('mc_script',{routine:{op:'run',id:'camp_torch_patrol'},
+    params:{dimension:'minecraft:overworld',minHealth:80},waitMs:3000});
+  expect(x.execution,x.text).toMatchObject({kind:'method',terminal:true,phase:'blocked',goalCompleted:false,
+    evidence:{methodStarted:true,localId:1,routine:{id:'camp_torch_patrol'}}});
+  expect(runner.read()).toHaveLength(1);
+  const finished=host.events.filter(e=>e.execution?.id===x.execution.id&&e.execution.terminal);
+  expect(finished).toHaveLength(1);
+  expect(finished[0].execution).toMatchObject({phase:'blocked',goalCompleted:false,evidence:{code:'low_health'}});
+  const q=await call('mc_script',{runId:1});
+  expect(typeof q).toBe('string');
+  expect(runner.read()).toHaveLength(1);
+});
+
+it('classifies nested routine parameter errors before execution and cites actual fields without echoing secrets',async()=>{
+  const {call,runner}=rig();
+  const req={routine:{op:'run',id:'camp_farm_tend'},validate:true,waitMs:3000};
+  const base={dimension:'minecraft:overworld',center:[0,64,0],radius:8};
+  const bad=await call('mc_script',{...req,params:{...base,maxHarvest:3}});
+  expect(bad).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false,code:'arguments.routine'}});
+  expect(actionFeedback(bad).outcomeKind).toBe('fail_schema');
+  expect(bad.text).toContain('maxHarvest');
+  expect(bad.text).toContain('maxActions');
+  for(const routine of [{op:'read',id:'privateProbe'}, {op:'list',category:'privateProbe'}]){
+    const failed=await call('mc_script',{routine});
+    expect(actionFeedback(failed).outcomeKind).toBe('fail_schema');
+    expect(failed.text).not.toContain('privateProbe');
+  }
+  const nested=await call('mc_script',{...req,params:{...base,privateProbe:'sensitiveValue'}});
+  expect(actionFeedback(nested).outcomeKind).toBe('fail_schema');
+  expect(nested.text).not.toMatch(/privateProbe|sensitiveValue/);
+  expect(runner.read()).toHaveLength(0);
+  const corrected=await call('mc_script',{...req,params:{...base,maxActions:3}});
+  expect(corrected.execution,corrected.text).toMatchObject({phase:'validated',goalCompleted:false,evidence:{localId:1}});
+  expect(runner.read()).toHaveLength(1);
+});

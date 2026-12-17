@@ -1,5 +1,6 @@
 /** Slot names match the live inventory equipment view. Missing is unknown, null is an observed empty slot. */
-export type EquipmentSample = Partial<Record<'head'|'chest'|'legs'|'feet'|'offhand', string | null>>;
+export const EQUIPMENT_SLOTS = ['head', 'chest', 'legs', 'feet', 'offhand'] as const;
+export type EquipmentSample = Partial<Record<typeof EQUIPMENT_SLOTS[number], string | null>>;
 
 /** Client-visible readback, independent of execution success and the Agent's goal. */
 export interface ObservedEffect {

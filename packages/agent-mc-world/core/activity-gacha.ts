@@ -291,7 +291,7 @@ function buildCampCraftPool(input: ActivityGachaInput): WeightedCard[] {
   const tidyChests = (input.chestRouting ?? []).slice(0, 6);
   const tidyStep = tidyChests.length > 0
     ? `mc_script {"routine":{"op":"run","id":"camp_storage_tidy"},"params":{"dimension":"${dim}","chests":${JSON.stringify(tidyChests.slice(0, 4))},"organizeAfter":true}}`
-    : '先 mc_bag {"detail":"camp"} 查营地箱子与路由，再用 mc_script routine:"camp_storage_tidy" 分类归仓';
+    : '先 mc_bag {"detail":"camp"} 查营地箱子与路由，再用 mc_script {"routine":{"op":"read","id":"camp_storage_tidy"}} 查分类归仓参数';
   const pool: WeightedCard[] = [
     {
       weight: fatiguedScale,

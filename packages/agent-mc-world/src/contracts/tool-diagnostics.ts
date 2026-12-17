@@ -1,4 +1,5 @@
 import type { ErrorObject } from 'ajv';
+import { EQUIPMENT_SLOTS } from './observed-effect.ts';
 /** API errors only. World refusals belong in execution/business receipts. */
 export function argumentDiagnostics(errors: readonly ErrorObject[] | null | undefined, problem: string, prefix = '') {
   const leaves = (errors ?? []).filter(e => !['anyOf','oneOf','if'].includes(e.keyword));
@@ -44,6 +45,23 @@ function inspectionHint(name: string, schema: Record<string, unknown>, attempt: 
   return `只读查看用 inspect.key，换成原蓝图键。顶层只传 inspect，不另传 key 或 action。${cells}`;
 }
 
+// A union can fail at the parent first. Narrow only a specific schema
+// slot error on the same step. Never echo proposed text, item or slot.
+function equipmentHint(errors: readonly ErrorObject[] | null | undefined, attempt: unknown,
+  op:string, index:string): string | undefined {
+  type Row = Record<string, unknown>;
+  const plan=((attempt as Row | undefined)?.[op] as Row | undefined)?.plan;
+  if (!Array.isArray(plan)) return;
+  const verify=plan[Number(index)]?.verify;
+  const path='/' + op + '/plan/' + index + '/verify';
+  const checks=Array.isArray(verify) ? verify : [verify];
+  if (!checks.some((v,i)=>v?.source==='equipment' && errors?.some(e=>
+    (e.keyword==='enum' || e.keyword==='type') &&
+    e.instancePath === path + (Array.isArray(verify) ? '/' + i : '') + '/slot'))) return;
+  return `${op}.plan 第 ${Number(index)+1} 步 equipment.slot 只收 ${EQUIPMENT_SLOTS.join('/')}。背包数量不能证明主手持用，需判断持用时改用该步 judgment 核对实际持物回执。`
+    + (op === 'revise' ? '保留原槽位和版本。' : '');
+}
+
 export function invalidToolArguments(name: string, errors: readonly ErrorObject[] | null | undefined,
   schema: Record<string,unknown>, problem = 'Invalid arguments', attempted?:unknown) {
   const details = argumentDiagnostics(errors, problem);
@@ -76,7 +94,7 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
   const correction = inspect ? inspect : !board ? problem
     : slotHint ? slotHint
     : probe && probe[1] === op
-      ? `${op}.plan 第 ${Number(probe[2]) + 1} 步 verify.source 仅 block/inventory/equipment/blueprint/position/entity/item/status。`
+      ? equipmentHint(errors, attempted, op, probe[2]) ?? `${op}.plan 第 ${Number(probe[2]) + 1} 步 verify.source 仅 block/inventory/equipment/blueprint/position/entity/item/status。`
         + 'status 只查自身 field:health/food/oxygen/burning 与 equals。外部任务或命令回执用同一步 judgment 写验收标准，二选一。'
         + (op === 'revise' ? '保留原槽位和版本。' : '')
     : op === 'revise' ? '修订原目标时把 slot、expectedRevision、text、plan 和可选的 reason 放在 revise 内。用原槽位和实读版本，勿照抄示例编号或改用 add。'

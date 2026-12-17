@@ -327,12 +327,15 @@ return finish(null, []);
 ` },
 ];
 
+/** Only preflight failures of the built-in routine contract. Execution and body failures stay distinct. */
+export class WorkRoutineInputError extends Error {}
+
 const ajv = new Ajv({ allErrors: true, strict: true });
 const validators = new Map(ROUTINES.map(routine => [routine.id, ajv.compile(routine.parameters)]));
 
 export function listWorkRoutines(category?: unknown) {
   if (category !== undefined && (typeof category !== 'string' || !(ROUTINE_CATEGORIES as readonly string[]).includes(category))) {
-    throw new Error(`未知工作脚本分类 ${String(category)}；可用分类：${ROUTINE_CATEGORIES.join('、')}`);
+    throw new WorkRoutineInputError(`未知工作脚本分类；可用分类：${ROUTINE_CATEGORIES.join('、')}`);
   }
   const matched = category === undefined
     ? ROUTINES
@@ -344,7 +347,7 @@ export function listWorkRoutines(category?: unknown) {
 
 export function readWorkRoutine(id: unknown) {
   const routine = ROUTINES.find(value => value.id === id);
-  if (!routine) throw new Error(`未知工作脚本 ${String(id)}；用 routine:{op:"list"} 查看`);
+  if (!routine) throw new WorkRoutineInputError(`未知工作脚本；用 routine:{op:"list"} 查看`);
   return { ...structuredClone(routine), version: WORK_ROUTINE_VERSION,
     sourceHash: createHash('sha256').update(routine.code).digest('hex'), limits: METHOD_LIMITS,
     control: 'existing-body-queue', automaticallyReplayed: false, supportedTransport: 'mineflayer' };
@@ -353,10 +356,20 @@ export function readWorkRoutine(id: unknown) {
 export function prepareWorkRoutine(id: unknown, params: unknown): MethodRequest {
   const routine = readWorkRoutine(id);
   const validate = validators.get(routine.id)!;
-  if (!validate(params)) throw new Error(`工作脚本 ${routine.id} 参数无效：${ajv.errorsText(validate.errors, { separator: '; ' })}`);
+  if (!validate(params)) {
+    // Describe the reviewed schema. Never echo arbitrary additional keys, argument values, or an inferred correction.
+    const issues = (validate.errors ?? []).slice(0, 3);
+    const keys = Object.keys(routine.parameters.properties ?? {});
+    const extra = issues.filter(e => e.keyword === 'additionalProperties' && !e.instancePath);
+    const hint = routine.id === 'camp_farm_tend' && keys.includes('maxActions')
+      && extra.some(e => e.params.additionalProperty === 'maxHarvest')
+      ? '不支持 maxHarvest。maxActions 限制本轮处理的总格数（含补种），不能只限制收割。'
+      : extra.length ? '顶层 params 支持 ' + keys.slice(0, 16).join('、') + '。' : '';
+    throw new WorkRoutineInputError(`工作脚本 ${routine.id} 参数无效：${ajv.errorsText(issues, { separator: '; ' })}。${hint}用 {routine:{op:"read",id:"${routine.id}"}} 查看参数。`);
+  }
   const input = params as { items?: Array<{ item: string }>; target?: string; item?: string };
   if (input.items && new Set(input.items.map(item => item.item)).size !== input.items.length) {
-    throw new Error('items 不可重复列出同一物品名');
+    throw new WorkRoutineInputError('items 不可重复列出同一物品名');
   }
   if (routine.id === 'tame_pet' || routine.id === 'breed_pair') {
     const registry = routine.id === 'tame_pet' ? TAME_ITEMS : FEED_ITEMS;

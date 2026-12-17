@@ -367,7 +367,8 @@ function probeRepairHint(value: unknown): string {
     return `source 只收 ${Object.keys(GOAL_PROBE_FIELDS).join('/')}。`;
   }
   let hint = `${source} 只收 ${GOAL_PROBE_FIELDS[source].join(', ')}。`;
-  if (source === 'equipment') hint+='按 mc_bag 所示槽名填写，例 {"source":"equipment","slot":"head","item":"iron_helmet"}。';
+  if (source === 'blueprint') hint+='loaded 仅表示已加载，matched 检查现场匹配格数。加载记录不能证明竣工。';
+  if (source === 'equipment') hint+='主手持用需用本步 judgment 核对实际持物回执。穿戴按 mc_bag 所示槽名填写，例 {"source":"equipment","slot":"head","item":"iron_helmet"}。';
   if (source === 'entity') {
     hint += 'type、region、dimension、count 全部必填；type 是实体注册 id，不是玩家或同伴显示名。'
       + '结构示例（请替换占位值）：'
