@@ -21,6 +21,12 @@ function rig(stock: Record<string, number>) {
   return {bot, slots};
 }
 const ctx = {aborted: () => false};
+it.each(['crafting_table', 'iron_pickaxe'])('labels confirmed recipe gaps for %s without claiming a craft', async item => {
+  const r=rig({});
+  await expect(skillCraft(r.bot as never,{skill:'craft',item,count:1},ctx as never))
+    .rejects.toMatchObject({code:'craft-ingredients-short'});
+  expect(r.bot.craft).not.toHaveBeenCalled();
+});
 it.each(['crafting_table', 'iron_ingot', 'netherite_pickaxe'])('owned %s is not evidence of a new craft', async item => {
   const r = rig({[item]: 3}), before = r.slots.slice();
   await expect(skillCraft(r.bot as never, {skill: 'craft', item, count: 1}, ctx as never)).rejects.toThrow(/未现场/);

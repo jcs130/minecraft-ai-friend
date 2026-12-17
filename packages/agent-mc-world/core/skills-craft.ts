@@ -258,6 +258,9 @@ export async function skillCraft(
     if (smithing) return smithNetherite(bot, def.name, smithing, call.count, ctx);
     // 配方表里同一样东西可能有好几种摆法(木棍:竹子/木板)。挑手上材料齐的那一种;
     // 都不齐就把配方要的直接材料照实说出来 —— 不再往下递归找"材料的材料"。
+    const shortage = (message: string) => inventoryReadConfirmed(bot) && !(bot.currentWindow ?? bot.inventory).selectedItem
+      ? new SkillBlocked(message, [], 'local', 'craft-ingredients-short')
+      : new SkillBlocked('背包尚未确认，无法判定配方缺料。等同步后核对库存。', [], 'server', 'inventory-read-unconfirmed');
     const tagged = taggedCraftChoice(bot, def.name, call.count);
     if (tagged?.recipe) {
       recipe = tagged.recipe;
@@ -266,12 +269,12 @@ export async function skillCraft(
       const needed = `${label}的官方配方需要 ${tagged.needs};包里凑不齐${tagged.shortfall ? '；' + tagged.shortfall : ''}`;
       if (stock >= call.count) {
         // Existing output is not evidence that this requested crafting action ran.
-        throw new SkillBlocked(
+        throw shortage(
           needed + ';'
           + `包里虽有 ${stock} 个成品，但未现场合成。持有≠任务制作进度，请凑齐材料后重试 craft`,
         );
       }
-      throw new SkillBlocked(needed);
+      throw shortage(needed);
     } else {
       const all = bot.recipesAll(def.id, null, true as never) as unknown as CraftRecipeLike[];
       if (all.length === 0) throw new SkillBlocked(missingCraftRecipeText(def.name));
@@ -284,13 +287,13 @@ export async function skillCraft(
         // Keep actual crafting distinct from merely owning its output.
         const stock = invCountById(bot, def.id);
         if (stock >= call.count) {
-          throw new SkillBlocked(
+          throw shortage(
             `${label}的配方要:${options};包里凑不齐;` +
             `包里虽有 ${stock} 个成品，但未现场合成。持有≠任务制作进度，请凑齐材料后重试 craft`,
           );
         }
         const gap = precheckCraft(bot, call);
-        throw new SkillBlocked(gap?.rule === 'craft.short' ? gap.text : `${label}的配方要:${options};包里凑不齐`);
+        throw shortage(gap?.rule === 'craft.short' ? gap.text : `${label}的配方要:${options};包里凑不齐`);
       }
       recipe = ready;
     }

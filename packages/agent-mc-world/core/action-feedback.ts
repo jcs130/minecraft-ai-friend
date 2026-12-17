@@ -23,6 +23,8 @@ export type ActionReadiness = {
   commandBusy?: true;
   /** A visible server window can block commands even with an empty action queue. */
   windowId?: number;
+  /** A wet breathing point was observed. Missing air is unknown. Enabled is not execution. */
+  submerged?: { oxygen: number | null; rescue: 'off' | 'enabled' | 'active' };
   /** Same non-stalled retreat predicate as the admission guard. */
   escaping?: true;
   /** Visible hostile species matching the current reflex target. No user labels. */
@@ -249,6 +251,15 @@ function compactState(s: string) {
   return s.length <= 148 && (s.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)?.length ?? 0) <= 68;
 }
 
+export function breathingCue(state: ActionReadiness['submerged']): string | undefined {
+  if (!state || !['off','enabled','active'].includes(state.rescue)) return;
+  const n = state.oxygen;
+  if (n !== null && (!Number.isInteger(n) || n < 0 || n > 20 || (n >= 10 && state.rescue !== 'active'))) return;
+  const measured = n === null ? '氧气未知' : '氧气'+n+'/20';
+  return '水下'+measured+(state.rescue === 'active' ? ' 正在自救，勿重派'
+    : state.rescue === 'off' ? ' emergencyDrown=off，先换气' : ' 先换气，勿连查');
+}
+
 /** Model-facing state is regenerated per request from a live sample, never put in history. */
 export function actionStateText(
   sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined, now = Date.now(), prefix = 'mc',
@@ -280,10 +291,15 @@ export function actionStateText(
   if (!compactState(lines[0]!) && where) lines[0] = lines[0]!.replace(where,'');
   const escaping = ready?.escaping && now - ready.at < 1500;
   if (escaping && compactState(lines[0]+' 自动撤离中，勿重复 flee')) lines[0]+=' 自动撤离中，勿重复 flee';
+  // A cached low-air reading must not follow a newer queue sample onto dry land.
+  const breath = ready && now-ready.at < 2_000 && (!q || q.observedAt === ready.at) ? breathingCue(ready.submerged) : undefined;
+  if (breath && !compactState(lines[0]+'\n'+breath)) {
+    lines[0] = '[STATE] busy_task=' + (running ? '#'+running.id : busy);
+  }
   const meal = ready?.meal;
   const urgent = meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
     && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0);
-  const reserve = urgent ? '\n饥饿'+meal.food+'/20' : '';
+  const reserve = breath ? '\n'+breath : urgent ? '\n饥饿'+meal.food+'/20' : '';
   const joinFirst = (value:string) => {
     if (!compactState(lines[0]+value+reserve)) return false;
     lines[0]+=value;
@@ -326,7 +342,7 @@ export function actionStateText(
   }
   const windowId = ready?.commandBusy && Number.isSafeInteger(ready.windowId) && ready.windowId! >= 0 && ready.windowId! <= 65535
     ? ready.windowId : undefined;
-  if (windowId !== undefined && compactState(lines[0]+' 窗口#'+windowId+(urgent?'\n饥饿'+meal.food+'/20':''))) lines[0]+=' 窗口#'+windowId;
+  if (windowId !== undefined && compactState(lines[0]+' 窗口#'+windowId+reserve)) lines[0]+=' 窗口#'+windowId;
   const gates: string[] = [];
   for (const gate of ready?.gates ?? []) {
     if (!/^[a-z_]{1,16}(?::[a-z0-9_.-]{1,20})?$/.test(gate.tool)) continue;
@@ -334,7 +350,7 @@ export function actionStateText(
     if (!gate.busy && left <= 0) continue;
     const label = prefix + '_' + gate.tool + '(' + (gate.occupied ? '已占用' : gate.busy ? 'busy' : seconds(left)) + ')';
     const next = [...gates,label].join(',');
-    if (next.length < (urgent ? 55 : 75) && compactState(lines[0]+'\ncooldown: '+next+(urgent?'\n饥饿'+meal.food+'/20':''))) gates.push(label);
+    if (next.length < (urgent ? 55 : 75) && compactState(lines[0]+'\ncooldown: '+next+reserve)) gates.push(label);
     if (gates.length === 3) break;
   }
   const casts = gates.filter(label => label.startsWith(prefix + '_cast:'));
@@ -345,6 +361,8 @@ export function actionStateText(
     const line = (others.length ? '冷却: ' + others.join(',') + ' | ' : '') + '暂不可用: ' + casts.join(',');
     lines.push(casts.length && compactState(lines[0]+'\n'+line+reserve) ? line : 'cooldown: ' + gates.join(','));
   }
+  // The immediate safety cue displaces optional advice such as a paused goal.
+  if (breath) return [...lines,breath].join('\n');
   if (urgent) {
     const units = (v: number) => v > 999 ? '999+' : v;
     const advice = meal.pending ? '进食待核' : meal.candidates ? '先核对口粮' : '先找补给 ' + prefix + '_options food';

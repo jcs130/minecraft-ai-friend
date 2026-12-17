@@ -888,3 +888,28 @@ it('shows only bounded slot numbers at a blocked standstill, under the same gate
     actionStateText(undefined,ready,1001)
   ])expect(value??'').not.toContain('受阻');
 });
+
+it('prioritizes current submerged air over optional advice without inventing active rescue or retaining a stale warning',()=>{
+  const at=51000;
+  const idle={observedAt:at, waiting:[], running:null, hold:null};
+  const state={at, gates:[{tool:'voice',busy:true as const}], pausedGoalsOnly:true as const,
+    submerged:{oxygen:0,rescue:'off' as const}};
+  const now=actionStateText(idle,state,at+50)!;
+  expect(now).toContain('水下氧气0/20 emergencyDrown=off');
+  expect(now).toContain('mc_voice(busy)');
+  expect(now).not.toMatch(/正在自救|目标均暂停/);
+  expect(actionStateText({...idle,observedAt:at+1},state,at+200)).not.toContain('氧气');
+  expect(actionStateText(idle,state,at+2000)).not.toContain('氧气');
+  for (const oxygen of [12, -1, 21, NaN]) {
+    expect(actionStateText(idle,{...state,submerged:{oxygen,rescue:'off'}},at)).not.toContain('氧气');
+  }
+  expect(actionStateText(idle,{...state,submerged:{oxygen:null,rescue:'enabled'}},at)).toContain('氧气未知');
+  expect(actionStateText(idle,{...state,submerged:{oxygen:6,rescue:'active'}},at)).toContain('正在自救');
+  const busy={...idle,running:{id:33,stepIndex:0,stepCount:2,skill:'goto',nextSkill:'take',pos:null,count:null,
+    elapsedMs:5000,taskElapsedMs:5000,travel:{destination:[-27889999,348,-19888888],dimension:'test'}}};
+  const line=actionStateText(busy,{...state,windowId:9,commandBusy:true,meal:{food:2,candidates:1,paused:0}},at)!;
+  expect(line).toContain('#33');
+  expect(line).toContain('水下氧气0/20');
+  expect(line.split('\n').length).toBeLessThanOrEqual(3);
+  expect(line.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)?.length).toBeLessThanOrEqual(68);
+});

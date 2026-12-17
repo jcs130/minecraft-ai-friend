@@ -68,6 +68,7 @@ export class SkillBlocked extends Error {
     | 'control-left-water' | 'swim-left-water' | 'water-open-sea-no-boat' | 'unbreakable-block'
     | 'container-selector-unmatched' | 'no-loaded-container'
     | 'inventory-read-unconfirmed' | 'inventory-selector-unmatched' | 'craft-grid-shortage' | 'book-not-writable'
+    | 'craft-ingredients-short' | 'swim-low-oxygen' | 'swim-no-loaded-route' | 'swim-oxygen-unknown' | 'swim-water-unknown'
     | 'noStand' | 'noSupport' | 'sealed' | `protection.rule.${string}`;
   readonly decision?: Partial<StepDecision>;
   /**
