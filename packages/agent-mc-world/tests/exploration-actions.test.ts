@@ -246,3 +246,13 @@ it('keeps the MCP skill signature prefix intact when the optional chooser is ins
   expect(description).toContain('take:item+count（at、from互斥）或at+all:true');
   expect(description).toContain('harvest:block+at');
 });
+
+it('keeps the stricter per-skill bounds visible when the shared count field allows multi-stack takes',()=>{
+  const native=MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_do')!;
+  const decorated=explorationActions(()=>null,()=>null,()=>undefined)({...native,handler:vi.fn()});
+  const wire=compactToolSchema({...native,description:EXPLORATION_ACTION_OUTLINE+native.description},
+    decorated.parameters,{descriptionChars:620,parameterChars:0,collapseProperties:Infinity,nestedCollapseProperties:Infinity});
+  expect(wire.schema).toMatchObject({properties:{steps:{minItems:1,items:{properties:{count:{minimum:1,maximum:1728}}}}}});
+  for(const term of ['stow/toss:item+count≤64','craft:item','line锚点2个','steps非空','never UUID','anvil combine/repair:item+with'])
+    expect(wire.description).toContain(term);
+});

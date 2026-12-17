@@ -387,7 +387,7 @@ export class BlueprintBook {
       ? Math.min(totalCells, bound.matchedCells)
       : null;
     const ratio = matchedCells !== null && totalCells > 0
-      ? Math.max(p.ratio, matchedCells / totalCells)
+      ? matchedCells / totalCells
       : p.ratio;
     const clampedDoneSteps = Math.min(p.steps.total, doneSteps);
     const allStepsDone = p.steps.total > 0 ? clampedDoneSteps >= p.steps.total : true;
@@ -403,6 +403,26 @@ export class BlueprintBook {
       matchedCells,
       totalCells,
     };
+  }
+
+  /** Compact, stable reminder. Every entry comes from the active map's binding
+   * table. A completed cursor is historical, not authority to remove blocks. */
+  nearbyRecord(pos: { x:number; y:number; z:number }, active: string | null, goals: ReadonlySet<string>): string | null {
+    const near = this.listBindings().filter(b => Math.hypot(
+      b.anchor[0] + b.size[0]/2 - pos.x, b.anchor[1] + b.size[1]/2 - pos.y,
+      b.anchor[2] + b.size[2]/2 - pos.z) <= 56);
+    if (!near.length) return null;
+    const rank = (b: typeof near[number]) => b.key === active ? 0 : goals.has(b.key) && b.pct < 100 ? 1
+      : b.startedAt !== null && b.pct < 100 ? 2 : goals.has(b.key) ? 3 : 4;
+    // Do not reorder on sub-block player motion. Explicit queries still
+    // contain each name, footprint and binding, including dormant projects.
+    const focus = near.sort((a,b) => rank(a)-rank(b) || b.updatedAt-a.updatedAt || a.key.localeCompare(b.key))[0]!;
+    if (rank(focus) === 4) return `蓝图绑定${near.length}处，详查 mc_blueprint`;
+    const state = focus.startedAt === null ? '未开工' : focus.matchedCells === null
+      ? `上次游标${focus.cursor}/${focus.total}，待核`
+      : `上次匹配${focus.matchedCells}/${focus.totalCells}格`;
+    return `蓝图${focus.key}[${focus.anchor.join(',')}] ${state}`
+      + (near.length > 1 ? `，另${near.length-1}处` : '');
   }
 
   siteFacts(): string {
@@ -428,8 +448,10 @@ export class BlueprintBook {
     const bound = this.binding(key);
     const cursor = bound?.cursor ?? 0;
     const progress = blueprintProgress(design.plan.steps, cursor);
-    if (bound && bound.startedAt !== null && progress.steps.done >= progress.steps.total) {
-      return `已施工完(${CURSOR_AS_OF})`;
+    const eff = this.effectiveProgress(design, bound);
+    if (bound && bound.startedAt !== null && eff.pct === 100) {
+      return eff.matchedCells === null ? `游标到末尾，现场待核(${CURSOR_AS_OF})`
+        : `上次匹配 ${eff.matchedCells}/${eff.totalCells}格(${CURSOR_AS_OF})`;
     }
     const short = this.shortest(design, cursor, remainingSteps);
     const miss = short?.item === 'water_bucket'
@@ -442,8 +464,8 @@ export class BlueprintBook {
       const conflicts = bound.survey.wrongBlock + bound.survey.shouldBeAir;
       return `已初探(${anchorTag}),还没开工${conflicts > 0 ? `,冲突 ${conflicts} 格` : ''}${miss}`;
     }
-    const eff = this.effectiveProgress(design, bound);
-    const cellDetail = eff.matchedCells !== null && eff.pct > Math.round(progress.ratio * 100)
+    const cellDetail = eff.matchedCells !== null && (eff.pct !== Math.round(progress.ratio * 100)
+      || progress.steps.done === progress.steps.total)
       ? `(${eff.matchedCells}/${eff.totalCells}格,游标${cursor}/${progress.steps.total},${CURSOR_AS_OF})`
       : `(${CURSOR_AS_OF})`;
     return `${anchorTag},已施工 ${eff.pct}%${cellDetail}${miss}`;
@@ -465,6 +487,7 @@ export class BlueprintBook {
     const restored = this.restoredCount();
     const activeItems: string[] = [];
     let completedCount = 0;
+    let cursorOnly = 0;
     let draftCount = 0;
     for (const d of all) {
       const bound = this.sites.get(realm)?.get(this.currentDimension)?.get(d.key);
@@ -474,7 +497,8 @@ export class BlueprintBook {
       }
       const progress = this.effectiveProgress(d, bound);
       if (bound.startedAt !== null && progress.pct === 100) {
-        completedCount++;
+        if (progress.matchedCells === null) cursorOnly++;
+        else completedCount++;
         continue;
       }
       if (bound.startedAt === null) {
@@ -490,7 +514,8 @@ export class BlueprintBook {
     const parts: string[] = [];
     if (restored > 0) parts.push(`缓存 ${restored} 份已装回`);
     if (activeItems.length > 0) parts.push(`在建 ${activeItems.length} 处:${activeItems.join('、')}`);
-    if (completedCount > 0) parts.push(`已完工 ${completedCount} 处`);
+    if (completedCount > 0) parts.push(`上次匹配齐全 ${completedCount} 处`);
+    if (cursorOnly > 0) parts.push(`旧游标到末尾待核 ${cursorOnly} 处`);
     if (draftCount > 0) parts.push(`未开工草稿 ${draftCount} 份`);
     return `蓝图 ${all.length} 份(${parts.join(';')})`;
   }

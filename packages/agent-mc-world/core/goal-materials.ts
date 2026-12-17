@@ -1,3 +1,5 @@
+import {zhName} from './names.ts';
+import type {GoalProbeContext} from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import { deduplicateDoubleChests, type ChestRecord } from './chests.ts';
 
@@ -137,4 +139,36 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
     (r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
     (r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'));
   return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')+(rows.length>limit?'，其余见 mc_bag':'');
+}
+
+/** A completed inventory probe leaves the reservation list. Keep its current
+ * reading visible while its successor is pending, without renewing a hold. */
+export function verifiedStock(goals:readonly MinecraftGoal[], ctx?:GoalProbeContext) {
+  const verified=new Map<string,number>();
+  if (!ctx) return [];
+  for (const g of goals) {
+    if ((g.status && g.status!=='active') || g.recheckHold || !g.plan?.steps.some(s=>s.state==='pending')) continue;
+    for (const step of g.plan.steps) {
+      const e=step.evidence;
+      if (step.state!=='verified'||step.blocker||!e||!('verdict' in e)||e.verdict!=='ok'
+        ||e.realm!==ctx.realm||e.dimension!==ctx.dimension||e.connectionGeneration!==ctx.connectionGeneration
+        ||!(e.observedAt<=ctx.observedAt)) continue;
+      for (const v of step.verify??[]) {
+        if (v.source==='inventory' && v.count.op==='>=' && v.count.n>0)
+          verified.set(v.item,Math.max(verified.get(v.item)??0,v.count.n));
+      }
+    }
+  }
+  if (!verified.size || ctx.inventoryReady?.()===false || ctx.world.inventoryReady?.()===false) return [];
+  const inv=ctx.world.inventory();
+  return Array.from(verified,([item,required])=>({item,required,carried:inv.get(item)??0}))
+    .filter(r=>Number.isSafeInteger(r.carried)&&r.carried>=r.required);
+}
+
+export function currentSupplySummary(rows:readonly GoalMaterialRow[], verified:ReturnType<typeof verifiedStock>) {
+  // A bigger bill must never be hidden by a smaller, already checked threshold.
+  const live=verified.filter(r=>!rows.some(b=>b.item===r.item && b.required>r.required)).slice(0,3);
+  const header=live.length ? '当前已满足 '+live.map(r=>zhName(r.item)+' '+r.carried+'/'+r.required).join('、')+
+    '。勿再为此求料，旧缺口不作数。' : '';
+  return header+goalMaterialsText(rows.filter(b=>!live.some(r=>r.item===b.item)),8);
 }

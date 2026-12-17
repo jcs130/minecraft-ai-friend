@@ -107,8 +107,7 @@ function invalidExplore(hint: string, path: string, value?: unknown, position?: 
 }
 
 /** Short syntax for hosts that enable this decorator and budget their own catalog. */
-export const EXPLORATION_ACTION_OUTLINE = 'Use steps with skill. No steps[i].queue. Or standalone explore 顶层单传，勿加 queue。'
-  + '{"explore":{"direction":"east","distance":32}}，定点只传 at 如 {"explore":{"at":[12,34]}}。';
+export const EXPLORATION_ACTION_OUTLINE = 'steps非空含skill。No steps[i].queue. standalone explore 顶层禁queue。{"explore":{"direction":"east","distance":32}}或只传 at {"explore":{"at":[12,34]}}。';
 
 /** The chooser supplies one endpoint. The ordinary native body task owns every pathfinder waypoint and terminal. */
 export function explorationActions(getHost: () => WorldHost | null, facts: () => WorldRequestFacts | null,

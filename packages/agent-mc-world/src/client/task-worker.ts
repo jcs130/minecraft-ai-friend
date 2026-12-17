@@ -5,7 +5,7 @@ import type { ToolDef } from './contracts.ts';
 import { capModelText } from './context-budget.ts';
 import { MinecraftTaskStore, taskDimensionChanged, taskLevel, type StoredGoal } from './task-store.ts';
 import {
-  awaitTaskRead, runMinecraftTask, taskVerificationEvidence, workerActionSucceeded,
+  awaitTaskRead, baselineCheckNotice, runMinecraftTask, taskVerificationEvidence, workerActionSucceeded,
   type MinecraftTaskBodyPort, type MinecraftTaskDoneCheck, type MinecraftTaskOptions,
   type MinecraftTaskResult, type MinecraftTaskRole, type MinecraftTaskStep,
   type MinecraftTaskVerification,
@@ -478,7 +478,11 @@ export class MinecraftTaskWorker {
       if (latest.run !== state.run || latest.generation !== state.generation || this.body.status().connection?.ready !== true)
         throw new Error('Body changed while reconciling the goal');
       const evidence = taskVerificationEvidence(verified, state);
-      if (evidence) this.finish(entry, { id, run, status: 'completed', summary: 'The original goal was verified from fresh game evidence.', steps, evidence });
+      if (evidence) {
+        const notice = baselineCheckNotice(evidence);
+        this.finish(entry, { id, run, status: notice && steps.length ? 'reported' : 'completed',
+          summary: notice ?? 'The original goal was verified from fresh game evidence.', steps, evidence });
+      }
       else if (JSON.stringify(steps) !== JSON.stringify(entry.steps)) this.finish(entry, { ...snapshot.result, steps });
       return this.snapshot(entry);
     } finally { this.active = undefined; release?.(); }

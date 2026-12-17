@@ -8,6 +8,61 @@ import { skillBuild } from '../core/skills-build.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 
 describe('blueprint progress accuracy & wall_torch conflict clearing', () => {
+  function siteFixtures() {
+    const accepted=acceptBlueprint({site_mode:'new',size_xyz:[2,2,2],axis_order:'YZX',
+      palette:['minecraft:cobblestone'],layers:[ [[0,0],[0,0]], [[0,0],[0,0]] ]});
+    expect(accepted.ok).toBe(true);
+    const book=new BlueprintBook(null);
+    book.useRealm('one');
+    const place=(key:string,x:number,at:number)=>{
+      const d=book.save({key,name:key+' display'},{blueprint:accepted.blueprint!,plan:accepted.plan!,metrics:accepted.metrics!});
+      book.bind(key,[x,64,0],at);
+      return d;
+    };
+    return {book,place};
+  }
+
+  it('prefers an active work site over nearer historical records without implying ownership of the area', () => {
+    const {book,place}=siteFixtures();
+    for(let i=0;i<5;i++) {
+      const d=place('old-'+i,i,10+i);
+      book.progress(d.key,d.plan.steps.length);
+    }
+    const pos={x:0,y:64,z:0};
+    const old=book.nearbyRecord(pos,null,new Set());
+    expect(old).toContain('5处');
+    expect(old).not.toMatch(/old-|已完工|自家|允许拆除/);
+    place('active',21,55);
+    book.progress('active',0,{matchedCells:7,totalCells:8,doneSteps:1});
+    const brief=book.nearbyRecord(pos,null,new Set());
+    expect(brief).toContain('active[21,64,0] 上次匹配7/8格');
+    expect(brief!.length).toBeLessThan(80);
+    expect(book.nearbyRecord({...pos,x:0.2},null,new Set())).toEqual(brief);
+    place('next',9,60);
+    book.progress('next',1,{matchedCells:4,totalCells:8,doneSteps:1});
+    expect(book.nearbyRecord(pos,null,new Set(['active']))).toContain('active[');
+    expect(book.nearbyRecord(pos,'next',new Set(['active']))).toContain('next[');
+    expect(book.nearbyRecord({...pos,x:180},'active',new Set())).toBeNull();
+    book.useRealm('other');
+    expect(book.nearbyRecord(pos,'active',new Set())).toBeNull();
+  });
+
+  it('does not mistake a cursor or a rounded percentage for verified cells', () => {
+    const {book,place}=siteFixtures();
+    const design=place('tower',5,100);
+    const total=design.plan.steps.length;
+    book.progress('tower',total);
+    expect(book.noteOf('tower')).toContain('待核');
+    expect(book.statusNote('one')).not.toContain('已完工');
+    book.progress('tower',total,{doneSteps:total,matchedCells:5,totalCells:8});
+    expect(book.effectiveProgress(design,book.binding('tower'))).toMatchObject({pct:63,matchedCells:5});
+    expect(book.noteOf('tower')).toContain('5/8格');
+    expect(book.nearbyRecord({x:0,y:64,z:0},null,new Set())).toContain('上次匹配5/8格');
+    book.progress('tower',total,{doneSteps:total,matchedCells:8,totalCells:8});
+    expect(book.noteOf('tower')).toContain('上次匹配 8/8');
+    expect(book.nearbyRecord({x:0,y:64,z:0},null,new Set())).not.toContain('已完工');
+  });
+
   it('exposes real effectiveProgress in listBindings and caps incomplete progress at 99%', () => {
     // 9x4x9 open-courtyard cobblestone walls (>100 cells, valid air + cobblestone blueprint)
     const makeLayer = (y: number) =>

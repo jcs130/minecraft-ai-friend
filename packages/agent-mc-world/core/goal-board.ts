@@ -1,8 +1,8 @@
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
-  goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
-  type GoalPlan,
+  goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  type GoalPlan, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 
@@ -58,6 +58,17 @@ export interface MinecraftGoal {
 
 export interface GoalTable {
   list: MinecraftGoal[];
+}
+
+/** Per-read presentation for snapshots, handoff and reminders. Keep the
+ * registered wording on the board and never infer a release from a hold. */
+export function goalInventoryView(goals: MinecraftGoal[], ctx?: GoalProbeContext): MinecraftGoal[] {
+  if (!ctx) return goals;
+  return goals.map(goal => {
+    if (goal.status === 'paused' || goal.status === 'blocked' || goal.recheckHold) return goal;
+    const plan = goalInventoryPlan(goal.plan, ctx);
+    return plan === goal.plan ? goal : { ...goal, plan };
+  });
 }
 
 function nextGoalSlot(table: GoalTable): number | undefined {
@@ -553,8 +564,9 @@ export function applyGoal(
   world?: string | null,
   materialSummary?: (g: MinecraftGoal) => string | null,
   confirmedNewAttempt?: string,
+  ctx?: GoalProbeContext,
 ): string {
-  if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note, world, materialSummary);
+  if (op.kind === 'query') return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary);
   if (op.kind === 'add') {
     const repeated = repeatedSupplyGoal(table.list, op);
     if (repeated) return '[mc_goal 失败] ' + repeated;

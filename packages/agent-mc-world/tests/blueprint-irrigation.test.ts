@@ -5,8 +5,9 @@ import { parseSteps } from '../core/skills.ts';
 import type { BlueprintSite, SkillContext } from '../core/skill-context.ts';
 import type { NormalizedBlueprint } from '../core/blueprint.ts';
 import { billForSteps, blueprintStepStateMatches, compileBlueprint, diffBlueprint, remainingPlacementBillSteps } from '../core/blueprint-plan.ts';
-import { suggestBlueprintSubstitute } from '../core/blueprint-patch.ts';
-import { clearBlueprintConflicts, runBlueprintStep } from '../core/skills-build.ts';
+import { parseBlueprintArgs } from '../core/blueprint-submission.ts';
+import { prepareBlueprintMaterialReplace, suggestBlueprintSubstitute } from '../core/blueprint-patch.ts';
+import { clearBlueprintConflicts, groundMaterialHint, runBlueprintStep } from '../core/skills-build.ts';
 import { irrigationUseSite, irrigationRim, treadIrrigationRim, canPourFrom, checkChannel, sameObstruction, sourceAt, waterDisplacement } from '../core/blueprint-irrigation.ts';
 
 const bed: NormalizedBlueprint = {
@@ -144,4 +145,29 @@ describe('fenced channel access', () => {
     await expect(treadIrrigationRim(bot,{aborted:()=>true} as SkillContext,fence,true)).rejects.toThrow();
     for(const k of ['jump','forward','sneak'])expect(bot.setControlState).toHaveBeenCalledWith(k,false);
   });
+});
+
+it('keeps ordinary grass as a conflict and offers a valid ground-only alternative without touching built dirt or walls', () => {
+  const base: NormalizedBlueprint = { size_xyz:[3,2,1], site_mode:'new',
+    layers:[[['minecraft:dirt','minecraft:dirt','minecraft:dirt']],[['minecraft:structure_void','minecraft:structure_void','minecraft:dirt']]] };
+  const plan = compileBlueprint(base);
+  const diff = diffBlueprint(base,plan,[10,40,20],(x,y) =>
+    y === 40 && x === 10 ? 'minecraft:grass_block[snowy=false]' : base.layers[y-40][0][x-10]);
+  expect(diff.conflictCounts['wrong-block']).toBe(1);
+  expect(diff.grassSupports).toBeFalsy();
+  const key='front-wall';
+  const hint=groundMaterialHint(key, diff.conflicts);
+  expect(hint).toContain('自然长草');
+  const args = JSON.parse(hint.slice(hint.indexOf('{'),hint.lastIndexOf('}')+1));
+  const op = parseBlueprintArgs(args);
+  if ('error' in op || op.kind !== 'replaceMaterial') throw new Error('invalid suggestion');
+  expect(op).toMatchObject({key,onlyUnbuilt:true});
+  const change = prepareBlueprintMaterialReplace(base,op.replacements,{skipCell:(x,y)=>y===0 && x>0});
+  if (!change.ok) throw new Error(change.error);
+  expect(change.changedCells).toBe(1);
+  expect(change.blueprint.layers[0][0]).toEqual(['minecraft:cobblestone','minecraft:dirt','minecraft:dirt']);
+  expect(change.blueprint.layers[1][0][2]).toBe('minecraft:dirt');
+  expect(groundMaterialHint(key,[])).toBe('');
+  expect(groundMaterialHint(key,[{...diff.conflicts[0],local:[0,1,0]}])).toBe('');
+  expect(groundMaterialHint(key,[{...diff.conflicts[0],expect:'minecraft:farmland'}])).toBe('');
 });

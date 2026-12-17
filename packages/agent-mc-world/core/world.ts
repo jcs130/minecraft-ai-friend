@@ -9,7 +9,7 @@ import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction 
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
-import { ActionWindow, type ActionGate, type ActionReadiness, breathingCue, visibleEngagement, withReadSelectorRepair } from './action-feedback.ts';
+import { ActionWindow, type ActionGate, type ActionReadiness, breathingCue, focusAfterBlock, visibleEngagement, withReadSelectorRepair } from './action-feedback.ts';
 import { ExperienceEvidenceError, extractExecutionDiagnostic, operationInventory, operationActionHash } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
@@ -91,7 +91,7 @@ import { readMaterialBudget } from './material-budget.ts';
 import { inventoryReadState } from './inventory-window-sync.ts';
 import { buriedBlueprintNote, residentialAnchor, type ResidentialGrade } from './blueprint-ground.ts';
 import { roomLayout } from './room-layout.ts';
-import { carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { currentSupplySummary, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -325,6 +325,7 @@ import {
   spawnAt, type SpawnTarget, type Vec3like,
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
+import { disprovedShortage, repeatedIngredient, requestedUse, supplyRequest, supplyWording } from './material-conversation.ts';
 import { chatDeliveryMessage, playerChatLine } from './chat-delivery.ts';
 import { isPrivateEcho, notePlayerLine, trackWhisperEchoes } from './private-echo.ts';
 import { playerCommandTool } from './player-command.ts';
@@ -340,7 +341,7 @@ export { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.t
 import { PwsrTables, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 export { PwsrTables } from './realm-tables.ts';
 import {
-  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
+  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
   GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, expiredHoldNotice,
   goalTableStatus, GOAL_TABLE_DECL,
@@ -777,7 +778,7 @@ export class MinecraftWorld implements World {
   private readonly speakerRepliesSinceIncoming = new Map<string, { count: number; lastSentAt: number }>();
   private readonly unsolicitedPublicSentAt: number[] = [];
   private readonly lastUnsolicitedWhisperTo = new Map<string, number>();
-  private readonly recentOutboundChats: Array<{ channel: 'public' | 'private'; to: string; norm: string; at: number; epoch: number; presencePing?: boolean }> = [];
+  private readonly recentOutboundChats: Array<{ channel: 'public' | 'private'; to: string; norm: string; at: number; epoch: number; request?: string; use?: ReturnType<typeof requestedUse>; presencePing?: boolean }> = [];
   private readonly publicChatFloor = new PublicChatFloorTracker();
   private readonly publicSpeechDrafts = new PublicSpeechDrafts();
   private chatClassifierQueue: Promise<void> = Promise.resolve();
@@ -838,6 +839,7 @@ export class MinecraftWorld implements World {
     this.publicChatAbort?.abort();
     this.publicChatAbort = undefined;
     this.publicChatFloor.reset();
+    if (this.recentOutboundChats) this.recentOutboundChats.length = 0;
     this.publicSpeechDrafts?.reset();
     this.chatClassifierQueue = Promise.resolve();
     this.pendingChatClassifications = 0;
@@ -1288,6 +1290,15 @@ export class MinecraftWorld implements World {
     while (this.recentOutboundChats.length && now - this.recentOutboundChats[0]!.at >= presenceWindowMs) {
       this.recentOutboundChats.shift();
     }
+    const request = supplyRequest(parsed.text);
+    if (/缺|还差|我需要|来源/u.test(parsed.text)) {
+      const rows = this.currentGoalMaterials(false);
+      const context = this.goalInventoryContext();
+      const verified = (context ? verifiedStock(this.goals().list,context) : []).filter(r=>!rows.some(b=>b.item===r.item && b.required>r.required));
+      const stale = disprovedShortage(parsed.text,[...rows,...verified])
+        ?? repeatedIngredient(parsed.text,now,this.recentOutboundChats,verified,rows);
+      if (stale) return {dedup:true,remainingMs:1_000,reason:stale+'本次未发，不要重复索取。'};
+    }
     const norm = MinecraftWorld.normalizeOutboundChat(parsed.text);
     const toKey = (parsed.to ?? '').trim().toLowerCase();
     const dedupScope = parsed.channel === 'private' ? `private:${toKey}` : 'public';
@@ -1318,7 +1329,7 @@ export class MinecraftWorld implements World {
         && entry.epoch === currentEpoch
         && now - entry.at < dedupWindowMs
         && (parsed.channel === 'public' || (entry.to === toKey && lastWhisperFromTarget <= entry.at))
-        && MinecraftWorld.isNearDuplicateOutboundChat(norm, entry.norm));
+        && ((request && entry.request === request) || MinecraftWorld.isNearDuplicateOutboundChat(norm, entry.norm)));
       if (dup) {
         const remainingMs = Math.max(1_000, dedupWindowMs - (now - dup.at));
         return {
@@ -1425,7 +1436,7 @@ export class MinecraftWorld implements World {
       this.recentOutboundChats.push({
         channel: delivery.channel,
         to: toKey,
-        norm,
+        norm, request: supplyRequest(delivery.text ?? ''), use: requestedUse(delivery.text ?? ''),
         at: now,
         epoch: chatInputEpoch(this.bridge?.bot, dedupScope),
         presencePing: delivery.channel === 'public' && MinecraftWorld.PRESENCE_PING_RE.test(delivery.text ?? ''),
@@ -2481,7 +2492,7 @@ export class MinecraftWorld implements World {
         return (this.executor?.current ?? '(手上没有在做的事)')
           + (method ? `；自主方法#${method.id}「${method.name}」仍在运行，包含自己的后续动作；mc_script可查终态或取消` : '');
       } catch { return '(读取当前任务失败)'; } })(),
-      'minecraft.goals': (() => { try { return goalSnapshotLine(this.goalTable().list, (k) => this.blueprintNoteOf(k), this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
+      'minecraft.goals': (() => { try { return goalSnapshotLine(goalInventoryView(this.goalTable().list,this.goalInventoryContext()), (k) => this.blueprintNoteOf(k), this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
     };
   }
 
@@ -2568,6 +2579,13 @@ export class MinecraftWorld implements World {
       + '，不要重建。查原槽位，条件变化时用 revise 更新。' : null;
   }
 
+  private goalInventoryContext() {
+    const bot = this.bridge?.bot;
+    return this.bridge?.connected && this.bridge.invSynced === true && bot?.inventory && !bot.currentWindow
+      && this.goalLoadedRealm && this.goalLoadedRealm === this.realmKey() && readWorldIdentity(bot).key
+      ? this.goalProbeContext(bot) : undefined;
+  }
+
   private sceneGoals(snap: WorldSnapshot | null, now: number, goals = this.goalTable().list) {
     const bot = this.bridge?.bot;
     const need = this.extensionGoalRequirement?.(now);
@@ -2586,7 +2604,9 @@ export class MinecraftWorld implements World {
         if (waiting && need.slots.includes(goal.slot)) held.push(goal);
       }
     }
-    const view = goalAttention(held.length ? considered.filter(g=>!held.includes(g)) : goals, now, bot?.players && readWorldIdentity(bot).key ? {
+    const presented = goalInventoryView(held.length ? considered.filter(g=>!held.includes(g)) : goals,
+      snap?.invSynced === false ? undefined : this.goalInventoryContext());
+    const view = goalAttention(presented, now, bot?.players && readWorldIdentity(bot).key ? {
       recent: this.playerObservations?.recentEncounters?.(bot, now) ?? [],
       players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
@@ -2621,7 +2641,7 @@ export class MinecraftWorld implements World {
     const observedAt = Date.now();
     const attention = this.sceneGoals(snap, observedAt);
     const goals = attention.ordered;
-    const materials = snap.invSynced ? goalMaterialsText(this.currentGoalMaterials(true,goals),8) : '';
+    const materials = snap.invSynced ? currentSupplySummary(this.currentGoalMaterials(true,goals),verifiedStock(goals,this.goalInventoryContext())) : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
@@ -2763,7 +2783,7 @@ export class MinecraftWorld implements World {
       this.socialScope(), this.resolveOnlineAccounts(bot), this.chatName(),
     );
     if (socialRoster) parts.push({ key: 'socialRoster', text: socialRoster });
-    const ownBase = bot ? this.ownBaseFactSummary(bot, snap.position) : null;
+    const ownBase = bot ? this.ownBaseFactSummary(bot, snap.position, goals) : null;
     if (ownBase) parts.push({ key: 'ownBase', text: ownBase });
     // 终态可能刚投递，而下一拍快照尚未发生。读取最新原文，避免只有受理回执
     // 留在历史里时重做已经完成或受阻的单；日期也保留，不能当成当前队列。
@@ -2797,7 +2817,11 @@ export class MinecraftWorld implements World {
     }) : undefined;
     const engaging = queue?.hold && this.combat?.fighting
       ? visibleEngagement(this.combat.reactionState?.().targetId, threats) : undefined;
+    const afterBlock = performanceActivity?.mode === 'idle' && !riding
+      && !performanceActivity.inventoryRecovery && !attention.cue && !attention.collaboration
+      ? focusAfterBlock(attention.first, this.unresolvedFailure, observedAt) : undefined;
     const readiness = { ...this.actionReadiness(observedAt, queue?.running),
+      ...(afterBlock ? {afterBlock} : {}),
       ...(engaging ? {engaging} : {}),
       ...(performanceActivity?.mode==='idle' && attention.collaboration ? {collaboration:attention.collaboration} : {}),
       ...(performanceActivity?.mode==='idle' && attention.pausedGoalsOnly ? {pausedGoalsOnly:true as const} : {}),
@@ -2956,7 +2980,7 @@ export class MinecraftWorld implements World {
         : 'Minecraft 当前现场读数不可用；位置、维度、生命、背包、周围环境及身体任务进展均未验证，null 表示未知，不表示空或没有任务。历史快照和增量不能充当当前状态；原文仍在事件账本。恢复后重新读取现场，并核对原动作终态再决定下一步。' },
       ...(reason === 'body-not-ready' && this.bridge?.bot
         ? [{ key: 'bodyAvailability', text: '游戏连接与身体可行动状态分别判断；body-not-ready 不表示服务器断线。' + nativeBodyBlockedReason(this.bridge.bot)! }] : []),
-      { key: 'goals', text: goalSnapshotLine(this.goalTable().list, undefined, this.goalWorld()) },
+      { key: 'goals', text: goalSnapshotLine(goalInventoryView(this.goalTable().list,this.goalInventoryContext()), undefined, this.goalWorld()) },
       { key: 'lastTask', text: renderLastTaskReadout(last
         ? { ...last, at: nowIso(this.timezone, new Date(last.at)) } : null) },
     ];
@@ -4005,6 +4029,7 @@ export class MinecraftWorld implements World {
     this.taskReadouts.clear();
     this.lastSummaryTerminal = undefined;
     this.lastFinishedTask = null;
+    this.unresolvedFailure = undefined;
     this.taskProgressReading.clear();
     this.taskProgressStallState = null;
     this.shoreTracker.clear();
@@ -4564,6 +4589,7 @@ export class MinecraftWorld implements World {
       send: (batch, text) => {
         const scene = this.gameChatScene();
         if (!scene || scene.scope !== batch.scope) return false;
+        text = supplyWording(text,scene.bot.registry?.itemsByName,scene.bot.players);
         const now = Date.now();
         const scope = this.socialScope();
         const openers = batch.messages.filter(row => row.opensConversation);
@@ -5467,6 +5493,12 @@ export class MinecraftWorld implements World {
             } : {}),
           };
         }
+        const draft = resolved.args.text;
+        if (typeof draft === 'string') {
+          const bot = this.bridge?.bot;
+          const spoken = supplyWording(draft,bot?.registry?.itemsByName,bot?.players);
+          if (spoken !== draft) resolved.args = {...resolved.args,text:spoken};
+        }
         const chat = playerChatLine(resolved.args);
         if ('error' in chat) return { text: chat.error, failed: true };
         const send = () => this.sendPlayerChat('mc_chat', resolved.args, chat.line, ctx.callId, resolved.notes, {
@@ -5486,7 +5518,8 @@ export class MinecraftWorld implements World {
         ctx.signal?.throwIfAborted();
         if (args.action !== 'speak' || typeof args.text !== 'string' || !args.text.trim()
           || args.text.length > 2000 || args.audio_handle !== undefined) return this.proximityVoice.call(args);
-        const text = args.text;
+        const text = supplyWording(args.text,this.bridge?.bot?.registry?.itemsByName,this.bridge?.bot?.players);
+        if(text!==args.text) args={...args,text};
         const draft = this.publicSpeechDrafts.find(text);
         if (args.requestId === undefined && this.useNativeSpeech()) {
           const existing = this.simpleVoiceChat.recentPublicChatSpeech(text);
@@ -6322,7 +6355,7 @@ export class MinecraftWorld implements World {
               x: Math.floor(bot.entity.position.x),
               y: Math.floor(bot.entity.position.y),
               z: Math.floor(bot.entity.position.z),
-            })
+            }, [], true)
             : null;
           return { text: this.toolLog('mc_memory', args, compactMemoryReceipt(args.action, result, loopHint, liveBaseMatch)), meta: { gameMemory: result } };
         } catch (error) {
@@ -6886,50 +6919,31 @@ export class MinecraftWorld implements World {
     return { outcome, structureEvidence };
   }
 
-  private ownBaseFactSummary(bot: Bot, pos: { x: number; y: number; z: number }): string | null {
+  private ownBaseFactSummary(bot: Bot, pos: { x: number; y: number; z: number },
+    goals: readonly MinecraftGoal[] = [], onDemand = false): string | null {
+    const world = readWorldIdentity(bot).key;
     const dim = dimensionOf(bot);
-    const worldKey = readWorldIdentity(bot).key;
-    const nearbyBlueprints = this.blueprints.list()
-      .flatMap((d) => {
-        const b = this.blueprints.binding(d.key);
-        if (!b) return [];
-        const [ax, ay, az] = b.anchor;
-        const [sx, sy, sz] = d.blueprint.size_xyz;
-        const cx = ax + sx / 2, cy = ay + sy / 2, cz = az + sz / 2;
-        const dist = Math.hypot(cx - pos.x, cy - pos.y, cz - pos.z);
-        if (dist > 56) return [];
-        const done = b.cursor >= d.plan.steps.length;
-        const started = b.startedAt !== null || b.cursor > 0;
-        const status = done ? '已完工' : started ? '在建' : '未开工';
-        return [{
-          dist,
-          unstarted: !done && !started,
-          text: `「${d.name || d.key}」(${d.key}, [${ax},${ay},${az}]..[${ax + sx - 1},${ay + sy - 1},${az + sz - 1}], ${b.cursor}/${d.plan.steps.length}${status})`,
-        }];
-      })
-      .sort((a, b) => Number(a.unstarted) - Number(b.unstarted) || a.dist - b.dist)
-      .slice(0, 3);
-    const workSites = this.works.summarizeSites(dim, pos, 48);
-    let verifiedWorkCells = 0;
-    let legacyWorkCells = 0;
-    for (const s of workSites) {
-      if (worldKey && s.world === worldKey) verifiedWorkCells += s.cellCount;
-      else if (s.world === null) legacyWorkCells += s.cellCount;
+    // This read may run between a dimension packet and syncRealm. Never use
+    // the previous site's coordinates to introduce the new location.
+    if (!world || this.bridge?.bot !== bot || this.blueprints.realm !== this.realmKey()
+      || this.blueprints.dimension !== normalizeDimension(dim)) return null;
+    const selected = goals.flatMap(g => g.status === 'blocked' || g.status === 'paused'
+      ? [] : [g.blueprint, g.target].filter((v): v is string => typeof v === 'string' && !!v));
+    const nearby = this.blueprints.nearbyRecord(pos, this.activeBuildingBlueprintKey, new Set(selected));
+    let owned = 0, legacy = 0;
+    for (const s of this.works.summarizeSites(dim, pos, 48)) {
+      if (s.world === world) owned += s.cellCount;
+      else if (s.world === null) legacy += s.cellCount;
     }
-    const nearbyChests = this.chests.uniqueChestsIn(dim).filter(
-      (c) => Math.hypot(c.x - pos.x, c.y - pos.y, c.z - pos.z) <= 32,
-    );
-    if (nearbyBlueprints.length === 0 && verifiedWorkCells + legacyWorkCells === 0 && nearbyChests.length === 0) {
-      return null;
-    }
-    const segs: string[] = [];
-    if (nearbyBlueprints.length > 0) segs.push(`本人绑定蓝图：${nearbyBlueprints.map(b => b.text).join('、')}`);
-    const totalWorks = verifiedWorkCells + legacyWorkCells;
-    if (totalWorks > 0) {
-      segs.push(`周边自建账本 ${totalWorks} 格（同世界已核验 ${verifiedWorkCells}${legacyWorkCells > 0 ? ` / 旧版待认领 ${legacyWorkCells}` : ''}）`);
-    }
-    if (nearbyChests.length > 0) segs.push(`32 格内已登记箱子 ${nearbyChests.length} 口`);
-    return `[本人自建基地/结构] 当前位于/靠近你自己的建筑区域：${segs.join('；')}。清理改造自家区域时：工作台/自建块用 built:"remove"，箱子先 take 转存再用单格 storage:"remove"（带告示牌/火把时先拆附着件或同时带 built:"remove"）。`;
+    const chests = this.chests.uniqueChestsIn(dim)
+      .filter(c => Math.hypot(c.x - pos.x, c.y - pos.y, c.z - pos.z) <= 32).length;
+    const fields = [nearby, owned && `自建${owned}格`, legacy && `旧账待核${legacy}格`,
+      chests && `登记箱${chests}口(32格内，非权属)`].filter(Boolean);
+    if (!fields.length) return null;
+    const help = onDemand && owned
+      ? '。确认有权改造才用 built:"remove"，箱子先 take 转存再用单格 storage:"remove"。'
+      : '';
+    return '[附近记录] ' + fields.join('；') + help;
   }
 
   private analyze(args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome {
@@ -8181,6 +8195,7 @@ export class MinecraftWorld implements World {
    * 最近一单的终态。onTaskReport 每收一条非反射汇报就换掉这一格 —— 那条回执本身
    * 早被后续事件挤出上下文,而「我刚才那一单到底怎么了」正是她最常拿重下单去问的事。
    */
+  private unresolvedFailure?: { at:number; kind:'blocked'; taskId:number };
   protected lastFinishedTask: { at: number; kind: string; text: string; taskId?: number; steps?: TaskReport['steps'] } | null = null;
   protected readonly taskReadouts = new Map<number, NonNullable<MinecraftWorld['lastFinishedTask']>>();
 
@@ -8538,7 +8553,7 @@ export class MinecraftWorld implements World {
       return missingCount === 0
         ? `材料就绪: ${readyKinds}/${bill.lines.length} 项在账齐备`
         : `材料就绪: ${readyKinds}/${bill.lines.length} 项齐备，按历史账尚缺 ${missing.join('、')}${missingCount > 4 ? ' 等' : ''}`;
-    }, confirmedNewAttempt);
+    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined);
     if (op.kind === 'block' || op.kind === 'pause' || op.kind === 'resume' || op.kind === 'revise' || op.kind === 'milestone') {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal && op.kind === 'block' && goal.status !== 'blocked') this.rejectedGoalBlocks.add(goal);
@@ -8618,12 +8633,12 @@ export class MinecraftWorld implements World {
           const distNote = dist !== null && dist > 64 ? `, 距约 ${Math.round(dist)} 格` : '';
           const eff = this.blueprints.effectiveProgress(d, b);
           const pctText = eff.matchedCells !== null
-            ? `实测 ${eff.pct}%（${eff.matchedCells}/${eff.totalCells} 格，游标 ${b.cursor}/${d.plan.steps.length}）`
-            : `进度 ${b.cursor}/${d.plan.steps.length}（${eff.pct}%）`;
+            ? `上次实测 ${eff.pct}%（${eff.matchedCells}/${eff.totalCells} 格，游标 ${b.cursor}/${d.plan.steps.length}）`
+            : `上次游标 ${b.cursor}/${d.plan.steps.length}（${eff.pct}%）`;
           return `「${d.name || d.key}」(${d.key}, ${pctText}, 锚点 [${b.anchor.join(',')}]${distNote})`;
         });
       if (unfinished.length > 0) {
-        receipt += `\n[在建未完工蓝图] ${unfinished.join('；')} — 若仍需收尾请直接 build confirm:true 或挂进 mc_goal，勿遗忘。`;
+        receipt += `\n[在建未完工蓝图] ${unfinished.join('；')} — 先核对现场与权限，再决定续建。`;
       }
     }
     return receipt;
@@ -9072,7 +9087,8 @@ export class MinecraftWorld implements World {
           if (!site || site.startedAt === null) return [];
           const progress = this.blueprints.effectiveProgress(design, site);
           return [{ key: design.key, cursor: site.cursor, total: design.plan.steps.length,
-            completed: progress.pct === 100, percent: progress.pct }];
+            completed: progress.pct === 100 && progress.matchedCells != null
+              && progress.matchedCells === progress.totalCells && progress.totalCells > 0, percent: progress.pct }];
         }),
       } };
       case 'import': return this.importBlueprintTemplate(op.id, op.label);
@@ -9825,7 +9841,7 @@ export class MinecraftWorld implements World {
     return this.blueprints.list()
       .flatMap((design) => {
         const binding = this.blueprints.binding(design.key);
-        if (!binding || binding.cursor >= design.plan.steps.length) return [];
+        if (!binding || this.blueprints.effectiveProgress(design, binding).pct === 100) return [];
         const [ax, ay, az] = binding.anchor;
         const [sx, sy, sz] = design.blueprint.size_xyz;
         const dist = pos
@@ -9885,6 +9901,7 @@ export class MinecraftWorld implements World {
       },
       keys: () => this.blueprints.keys(),
       activeKey: () => this.activeBlueprintKey(),
+      recentBuildKey: () => current() ? this.activeBuildingBlueprintKey : null,
       bind: (key, anchor) => {
         if (!current()) return;
         this.blueprints.bind(key, anchor);
@@ -9961,14 +9978,15 @@ export class MinecraftWorld implements World {
     const lines = all.map((d) => {
       const bound = this.blueprints.binding(d.key);
       const progress = blueprintProgress(d.plan.steps, bound?.cursor ?? 0);
+      const eff = this.blueprints.effectiveProgress(d, bound);
       const where = bound
         ? bound.startedAt === null
           ? `锚点 (${bound.anchor.join(', ')});`
             + (bound.survey
               ? `初探已保存,尚未开工(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格,读不到 ${bound.survey.unknown} 格)`
               : '新版本待现场复测')
-          : `锚点 (${bound.anchor.join(', ')});已施工 ${progress.steps.done}/${progress.steps.total} 步`
-            + `(${Math.round(progress.ratio * 100)}%${progress.layer.y === null ? '' : `,正在第 ${progress.layer.y} 层`}`
+          : `锚点 (${bound.anchor.join(', ')});游标 ${progress.steps.done}/${progress.steps.total} 步`
+            + (eff.matchedCells == null ? '(现场待核' : `(匹配 ${eff.matchedCells}/${eff.totalCells} 格，${eff.pct}%`)
             + `,${CURSOR_AS_OF})`
         : '这个世界里还没开工(第一次 build 要给 at 锚点)';
       const bill = billForSteps(this.blueprintRemainingBill(d.key), this.stockNow());
@@ -10212,7 +10230,9 @@ export class MinecraftWorld implements World {
     const d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}), { checkAir: true });
     if (d.unknown) return null;
     const remaining = remainingPlacementBillSteps(d.remaining, d.placements);
-    const pct = Math.round(100 * d.matched / Math.max(1, d.total));
+    const matched = d.total > 0 && d.matched === d.total && !d.missing && !d.remaining.length
+      && !d.conflictCounts['wrong-block'] && !d.conflictCounts['should-be-air'];
+    const pct = matched ? 100 : Math.min(99, Math.round(100 * d.matched / Math.max(1, d.total)));
     if (!design.plan.steps.some(s => s.item === 'water_bucket')) {
       const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格。已扣除实测符合的格子。';
       return { remaining, text, summary: text, pct };
@@ -10300,7 +10320,7 @@ export class MinecraftWorld implements World {
         .slice(0, 2)
         .map(({ design: d, binding: b }) => {
           const eff = this.blueprints.effectiveProgress(d, b);
-          return `「${d.name || d.key}」(${d.key}, 实测 ${eff.pct}%, 锚点 [${b.anchor.join(',')}])`;
+          return `「${d.name || d.key}」(${d.key}, 上次${eff.matchedCells === null ? '游标' : '实测'} ${eff.pct}%, 锚点 [${b.anchor.join(',')}])`;
         })
       : [];
     const candidate = !this.blueprints.binding(design.key)?.anchor
@@ -10372,11 +10392,11 @@ export class MinecraftWorld implements World {
           + `版本 ${current.versionId}，摘要 ${current.contentHash}；`
           + `${current.plan.placeCells} 格/${progress.steps.total} 步，`
           + (!anchor ? '当前世界未开工' : live ? '当前实测 '+pct+'%' : binding?.startedAt == null
-            ? '原址待复测' : `锚点 [${anchor.join(',')}]，实测 ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）`)
+            ? '原址待复测' : `锚点 [${anchor.join(',')}]，${eff.matchedCells === null ? '游标估计' : '上次实测'} ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）`)
           + (billNote ? `（${billNote}）` : '')
           + resumeNote
           + (candidate ? '，齐地试算 at:['+candidate.join(',')+']，站立 Y'+(candidate[1]+1) : '')
-          + (pct === 100 && anchor ? '\n' + (this.roomLayoutHint(op.key) ?? '') : '')
+          + (live && pct === 100 && anchor ? '\n' + (this.roomLayoutHint(op.key) ?? '') : '')
           + `；用料 top: ${top}。`
           + replaceHint
           + '\n查设计用 inspect:{key,cells:[[x,y,z]]}（图内从 0 起算，世界坐标须减锚点）；施工用 mc_do build。',
@@ -11835,6 +11855,7 @@ export class MinecraftWorld implements World {
   private clearTaskProjection(): void {
     // Old receipts remain in the append-only event stream, never in the next world's live snapshot.
     this.lastFinishedTask = null;
+    this.unresolvedFailure = undefined;
     this.taskReadouts?.clear();
     this.lastSummaryTerminal = undefined;
     this.taskProgressReading?.clear();
@@ -13496,7 +13517,7 @@ export class MinecraftWorld implements World {
       this.idleMovementAnchor = { generation, position: bot.entity.position.clone() };
     }
     const presentation = this.idleContext.snapshot({ now: Date.now(), lastTask: this.lastFinishedTask,
-      goals: this.goals().list.filter(g => g.status !== 'paused' && g.status !== 'blocked').map(goal => ({ slot: goal.slot, intention: goal.text,
+      goals: goalInventoryView(this.goals().list,this.goalInventoryContext()).filter(g => g.status !== 'paused' && g.status !== 'blocked').map(goal => ({ slot: goal.slot, intention: goal.text,
         nextStep: goalPlanSummary(goal.plan).next?.do ?? '' })) });
     const sample = sampleIdleActions(bot, {
       allowMovement: (this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).allowMovement && this.canWander(),
@@ -14938,13 +14959,20 @@ export class MinecraftWorld implements World {
       const workChanged = taskEffectProgress(workSteps).workObservation === 'changed';
       const moved = bodySteps.some(s => s.observedEffect?.changed.position === true);
       const newFeedback = (r.kind === 'blocked' || r.kind === 'partial') && !r.repeatFailure && Boolean(feedback);
+      // A read, same-cell arrival or already matching placement must not erase
+      // a stalled task. This is a recovery hint only, not a replay queue.
+      if (workChanged || moved) this.unresolvedFailure = undefined;
+      if (!workSubtask && r.kind === 'blocked' && bodySteps.length && r.taskId !== undefined)
+        this.unresolvedFailure = {at:this.lastFinishedTask.at,kind:'blocked',taskId:r.taskId};
       if (workChanged || moved || newFeedback) {
         this.resetObserveCounters();
         if (workChanged || newFeedback) this.reopenMemoryWindow(3);
         else this.reopenMemoryAfterTravel();
       }
     }
-    if (firstTerminal && !workSubtask && (r.kind === 'done' || r.kind === 'partial')
+    const readOnlyBuild = Boolean(r.steps?.length && r.steps.every(s=>s.skill==='build'
+      && s.observation?.kind==='build' && ['trial','already_matched'].includes(String(s.observation.effect))));
+    if (firstTerminal && !workSubtask && !isScoutOrDryRun && !readOnlyBuild && (r.kind === 'done' || r.kind === 'partial')
       && r.steps?.some(s => (s.outcome === 'ok' || s.outcome === 'partial') && s.skill
         && !INTERNAL_TASK_SKILLS.has(s.skill) && s.skill !== 'chat')) {
       this.lastGoalWriteAt ||= Date.now();
@@ -14961,7 +14989,7 @@ export class MinecraftWorld implements World {
     const reportedSteps = r.steps ?? [];
     const taskSkills = [...new Set(reportedSteps.flatMap(({ skill }) => typeof skill === 'string' && skill ? [skill] : []))];
     const taskPhase = r.kind === 'done' ? 'completed' : r.kind;
-    const isInternalActionReceipt = workSubtask
+    const isInternalActionReceipt = workSubtask || readOnlyBuild || isScoutOrDryRun
       || r.kind === 'cancelled'
       || (r.kind === 'done' && reportedSteps.length > 0
         && reportedSteps.every(({ skill }) => skill !== undefined && INTERNAL_TASK_SKILLS.has(skill)));

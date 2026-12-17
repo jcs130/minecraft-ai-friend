@@ -6258,7 +6258,7 @@ export class Executor {
       // Successful lifecycle completion can still mean "command not sent" or
       // "arrived in water". Keep the native qualification beside its outcome.
       // Spatial reads already have typed coverage; never copy their bulk payload.
-      const detail = why ?? (observation ? undefined : result);
+      const detail = why ?? (observation && observation.kind !== 'build' ? undefined : result);
       const readDecision: Partial<StepDecision> = observation?.kind === 'voxels' ? {
         status: observation.unobserved_count === 0 ? 'completed' : 'partial',
         reason: typeof observation.partial_reason === 'string' ? observation.partial_reason : null,

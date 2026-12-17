@@ -32,6 +32,8 @@ export type ActionReadiness = {
   goalBoardFull?: true;
   /** Exact board state, independent of the availability of a co-op partner. */
   pausedGoalsOnly?: true;
+  /** Last native failure and current open slot are separate facts; no task/goal link inferred. */
+  afterBlock?: { slot:number; at:number };
   /** All goals explicitly blocked. Slots only, never free text from notes. */
   blockedGoalsOnly?: readonly number[];
   /** Current co-operation prerequisite, independent of player names and text.
@@ -252,6 +254,19 @@ function compactState(s: string) {
   return s.length <= 148 && (s.match(/[A-Za-z]{1,5}|[^A-Za-z ]/gu)?.length ?? 0) <= 68;
 }
 
+/** Never create a timer or revive a completed, suspended or explicitly blocked goal. */
+export function focusAfterBlock(
+  goal: { slot:number; at:number; status?:string; lastProgressAt?:number; resumedAt?:number } | undefined,
+  receipt: { kind:string; at:number; taskId?:number } | null | undefined, now:number,
+): ActionReadiness['afterBlock'] {
+  if (!goal || !Number.isSafeInteger(goal.slot) || goal.slot<1 || goal.slot>99 ||
+      goal.status==='paused' || goal.status==='blocked' || !receipt || receipt.kind!=='blocked'
+      || !Number.isSafeInteger(receipt.taskId) || receipt.taskId!<1 || !Number.isFinite(receipt.at)) return;
+  const activity=Math.max(goal.at,goal.lastProgressAt??0,goal.resumedAt??0);
+  if (!(activity<=receipt.at && now-receipt.at>=60_000 && now-receipt.at<15*60_000)) return;
+  return { slot:goal.slot,at:receipt.at };
+}
+
 export function breathingCue(state: ActionReadiness['submerged']): string | undefined {
   if (!state || !['off','enabled','active'].includes(state.rescue)) return;
   const n = state.oxygen;
@@ -441,6 +456,14 @@ export function actionStateText(
     const head=blocked.map(id=>'#'+id).join('/')+' 受阻';
     groupShown = hint(head+'。换办法补前提，仍无解可做独立事项。遵守等候约定。') ||
       hint(head+'，先补前提，遵守等候约定。') || hint(head);
+  }
+  const prior = ready?.afterBlock;
+  // A quiet body after a failure is not necessarily waiting on the original
+  // action. Preserve all explicit waits and let the owner decide if/when to act.
+  if (available && prior && q.observedAt===ready.at && !breath && !group && !blocked?.length
+      && !ready.pausedGoalsOnly && !ready.meal?.pending && Number.isSafeInteger(prior.slot)
+      && prior.slot>=1 && prior.slot<=99 && ready.at-prior.at>=60_000 && now-prior.at<15*60_000) {
+    groupShown = hint('上次受阻已'+Math.floor((now-prior.at)/60_000)+'分。#'+prior.slot+' 未完。无停等约定时可换办法补前提。');
   }
   if (gates.includes(prefix + '_memory:write(busy)')) {
     hint(groupShown || ready?.pausedGoalsOnly ? '暂停写笔记，换轮不恢复。' : '暂停写笔记，换轮不恢复。可读，先推进当前目标。');
