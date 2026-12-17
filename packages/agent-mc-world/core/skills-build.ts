@@ -2810,6 +2810,7 @@ export async function skillBuildBlueprint(
     ? activeConflicts.filter((c) => !isAutoSweepableConflict(c))
     : [];
   const skippedCells = new Set(skipped.map(conflict => conflict.pos.join(',')));
+  const retainedPlacements = new Map<number, PositionXYZ[]>();
   // Skipping conflicts is never permission to displace water or right-click an occupied cell.
   const occupiedCompanionSteps = new Set(site.plan.checks
     .filter(check => skippedCells.has(toWorld(anchor, check.pos).join(',')))
@@ -2817,6 +2818,14 @@ export async function skillBuildBlueprint(
   if (skipped.length) {
     const waterCells = new Set(skipped.filter(waterDisplacement).map(c => c.pos.join(',')));
     for (const step of diff.remaining) {
+      // A merged step can already match in part. Only defer it if every
+      // remaining target is an explicitly retained conflict.
+      if (step.method.kind === 'place') {
+        const targets = diff.placements[step.index]?.map(local => toWorld(anchor, local));
+        if (targets?.length && targets.every(pos => skippedCells.has(pos.join(',')))) {
+          retainedPlacements.set(step.index, targets);
+        }
+      }
       if (stepWorldCells(step, anchor).some(pos => skippedCells.has(pos.join(','))
         && (step.method.kind === 'use' || waterCells.has(pos.join(','))))) occupiedCompanionSteps.add(step.index);
     }
@@ -3148,11 +3157,12 @@ export async function skillBuildBlueprint(
     ].filter(Boolean).join('\n');
   }
 
+  const actionable = retainedPlacements.size ? todo.filter(step => !retainedPlacements.has(step.index)) : todo;
   // 开工前检查底层地基下方（y = anchor[1] - 1）是否有悬空洞：手头有土/圆石时自动补实最多 24 格，避免墙体凌空起建。
   let underpinNote = '';
   if (typeof bot.placeBlock === 'function' && pickGradingFillMaterial(bot, undefined, ctx)) {
     const layer0Cols = new Set<string>();
-    for (const step of todo) {
+    for (const step of actionable) {
       if (AIR_NAMES.has(step.item.replace(/^minecraft:/u, ''))) continue;
       for (const [wx, wy, wz] of stepWorldCells(step, anchor)) {
         if (wy === anchor[1]) layer0Cols.add(`${wx},${wz}`);
@@ -3208,7 +3218,7 @@ export async function skillBuildBlueprint(
     anchor,
     limit: effectiveLimit,
     mode: JSON.stringify([Boolean(call.confirm), Boolean(call.skipConflicts), ctx.policy?.get(), desk.retryResourceState?.()]),
-    steps: todo.slice(0, BLUEPRINT_FAIL_STREAK),
+    steps: actionable.slice(0, BLUEPRINT_FAIL_STREAK),
     stock: carriedTally(bot),
   }) : null;
   const before = cleared === 0 ? retryScene() : null;
@@ -3229,6 +3239,16 @@ export async function skillBuildBlueprint(
   const approaches = new PlacementApproaches();
   for (const [todoIndex, step] of todo.entries()) {
     checkAbort(ctx);
+    const retained = retainedPlacements.get(step.index);
+    if (retained) {
+      // Keep lower gaps protected and the step unfinished without consuming
+      // or resetting the streak of failed physical attempts.
+      for (const [x, y, z] of retained) {
+        const column = `${x},${z}`;
+        failedLowerCols.set(column, Math.min(y, failedLowerCols.get(column) ?? y));
+      }
+      continue;
+    }
     if (occupiedCompanionSteps.has(step.index)) {
       failures.push({ index: step.index, text: `第 ${step.index + 1}/${total} 步保留：已跳过的冲突格或从部件位置还有方块。` });
       continue;
