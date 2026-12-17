@@ -394,6 +394,10 @@ export const BLUEPRINT_PLACEMENT_SETTLE_MS = 1_500;
 /** 单笔未决施工扣料锁的最长保留时长：若放置同刻捡起同类掉落物把总数补回，超时后自动释放，避免该材料被永久锁死。 */
 export const BLUEPRINT_PENDING_CONSUMPTION_TTL_MS = 5_000;
 
+function pendingBillNote(keys: ReadonlySet<string>): string {
+  return keys.size ? '\n在建图纸 ' + [...keys].slice(0,2).join('、') + ' 余料待原址复测，保留手头建材，勿按旧清单或游标补采。' : '';
+}
+
 interface BlueprintResourceReading {
   scope: string;
   bot: Bot;
@@ -2641,7 +2645,9 @@ export class MinecraftWorld implements World {
     const observedAt = Date.now();
     const attention = this.sceneGoals(snap, observedAt);
     const goals = attention.ordered;
-    const materials = snap.invSynced ? currentSupplySummary(this.currentGoalMaterials(true,goals),verifiedStock(goals,this.goalInventoryContext())) : '';
+    const pendingBills = new Set<string>();
+    const materials = snap.invSynced ? currentSupplySummary(this.currentGoalMaterials(true,goals,pendingBills),
+      verifiedStock(goals,this.goalInventoryContext())) + pendingBillNote(pendingBills) : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
@@ -2728,7 +2734,8 @@ export class MinecraftWorld implements World {
       .slice(0, 2)
       .map(({ design: d, binding: b, dist }) => {
         const measured = this.currentIrrigation(d.key);
-        const miss = billForSteps(measured?.remaining ?? this.blueprintRemainingBill(d.key), this.stockNow()).lines
+        const remaining = measured?.remaining ?? this.blueprintRemainingBill(d.key, 'confirmed');
+        const miss = billForSteps(remaining ?? [], this.stockNow()).lines
           .filter((l) => l.missing > 0)
           .slice(0, 2)
           .map(l => l.item === 'water_bucket'
@@ -2736,7 +2743,7 @@ export class MinecraftWorld implements World {
             : zhName(l.item) + '×' + l.missing)
           .join('、');
         const distNote = dist !== null && dist > 64 ? `,距${Math.round(dist)}格` : '';
-        return `${d.key}(${b.cursor}/${d.plan.steps.length}${distNote}${miss ? `,缺:${miss}` : ''})`;
+        return `${d.key}(${b.cursor}/${d.plan.steps.length}${distNote}${!remaining ? ',余料待复测' : miss ? `,缺:${miss}` : ''})`;
       });
     const options = minecraftOptionsFromSnapshot(snap, bot?.registry?.foodsByName ?? {}, {
       version: bot?.version,
@@ -2917,7 +2924,9 @@ export class MinecraftWorld implements World {
       const binding = this.blueprints.binding(bpKey);
       const cursor = binding?.cursor ?? 0;
       if (binding && binding.startedAt !== null && cursor >= design.plan.steps.length) return [];
-      const short = this.blueprints.shortest(design, cursor);
+      const remaining = this.blueprintRemainingBill(bpKey, 'confirmed');
+      if (!remaining) return [];
+      const short = this.blueprints.shortest(design, cursor, remaining);
       if (!short) return [];
       const carriedBlocks = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .filter((it) => /(?:_planks|_log|_wood|cobblestone|stone_bricks|deepslate_bricks|stone|sandstone|bricks)$/u.test(it.name))
@@ -4078,6 +4087,7 @@ export class MinecraftWorld implements World {
     this.blueprintPlacementBot = null;
     this.blueprintOwnedConsumptions.length = 0;
     this.blueprintResourceReadings.clear();
+    this.billSurveys?.clear();
     for (const detach of this.blueprintInventoryWriteDetach.values()) detach();
     this.blueprintInventoryWriteDetach.clear();
     /* 先停止 bridge 与两份客户端，再停止 MC 服务器，避免退出期间安排重连或重启。 */
@@ -5231,10 +5241,10 @@ export class MinecraftWorld implements World {
   }
 
   protected reservedGoalMaterials(): readonly GoalMaterialRow[] {
-    return this.currentGoalMaterials(false);
+    return this.currentGoalMaterials(false, undefined, 'reserve');
   }
 
-  private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list']) {
+  private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list'], mode?: 'reserve' | Set<string>) {
     const bot = this.bridge?.bot;
     if (!bot?.inventory || !bot.registry?.itemsByName || !this.goalLoadedRealm
       || this.goalLoadedRealm !== this.realmKey() || !readWorldIdentity(bot).key
@@ -5247,7 +5257,11 @@ export class MinecraftWorld implements World {
     const active = this.extensionMaterialProjects();
     const needs = goalRequirements(goals, id=>Object.hasOwn(bot.registry.itemsByName,id), key=>{
       if (!this.blueprints.get(key)) return;
-      if (!memo.has(key)) memo.set(key,billForSteps(this.blueprintRemainingBill(key)).lines);
+      if (!memo.has(key)) {
+        const steps = mode === 'reserve' ? this.blueprintRemainingBill(key) : this.blueprintRemainingBill(key,'confirmed');
+        if (!steps && mode instanceof Set) mode.add(key);
+        memo.set(key,billForSteps(steps ?? []).lines);
+      }
       return memo.get(key);
     },active.length ? active : this.recentBuildForSupplies(all));
     const groups = this.extensionMaterialAlternatives();
@@ -6382,10 +6396,11 @@ export class MinecraftWorld implements World {
         let rejectedByPack=false;
         const result = this.goalClosure(args,()=>{rejectedByPack=true;});
         if (op.kind === 'query') {
-          const rows = this.currentGoalMaterials(true);
-          if (rows.length) {
+          const pending = new Set<string>();
+          const rows = this.currentGoalMaterials(true,undefined,pending);
+          if (rows.length || pending.size) {
             const out = typeof result === 'string' ? {text:result} : result;
-            return {...out,text:out.text + '\n' + goalMaterialsText(rows,12),data:{...out.data,goalMaterials:rows}};
+            return {...out,text:out.text + '\n' + goalMaterialsText(rows,12) + pendingBillNote(pending),data:{...out.data,goalMaterials:rows}};
           }
         }
         if (goal && !this.goalTable().list.includes(goal)) {
@@ -6548,7 +6563,12 @@ export class MinecraftWorld implements World {
         const itemArg = typeof args.item === 'string' && args.item.trim() ? args.item.trim() : undefined;
         const readout=this.bagReadout(itemArg,args.detail==='slots',args.detail==='storage',category);
         if ((!args.detail || args.detail==='summary') && !category) {
-          const rows = this.currentGoalMaterials(true).filter(r=>!itemArg || r.item===this.campItem(itemArg));
+          const pending = new Set<string>();
+          const rows = this.currentGoalMaterials(true,undefined,pending).filter(r=>!itemArg || r.item===this.campItem(itemArg));
+          if (pending.size) {
+            readout.text += pendingBillNote(pending);
+            readout.stamp += '|pending:'+JSON.stringify([...pending]);
+          }
           if (rows.length) {
             readout.text += '\n以当前蓝图余料为准，旧清单勿重复采。' + goalMaterialsText(rows,12);
             readout.stamp += '|materials:'+JSON.stringify(rows);
@@ -7114,7 +7134,7 @@ export class MinecraftWorld implements World {
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
       const goalsLine = ((focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
-        ? goalContinuityLine(focus) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered, (k) => this.blueprints.noteOf(k), this.goalWorld()))).slice(0, 600);
+        ? goalContinuityLine(focus) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered, (k) => this.blueprintNoteOf(k), this.goalWorld()))).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
       const last = this.lastFinishedTask;
       const lastTaskLine = renderLastTaskReadout(last
@@ -8544,7 +8564,8 @@ export class MinecraftWorld implements World {
     }, (k) => this.blueprintNoteOf(k, op.kind === 'query', verifiedDesigns), (k) => verifiedSite ?? this.goalDoneSurvey(k), this.goalWorld(), (g) => {
       if (!g.blueprint || !this.blueprints.get(g.blueprint)) return null;
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
-      const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint);
+      const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
+      if (!remaining) return '材料待原址复测，勿按旧清单或游标补采。';
       if (remaining.length === 0) return '材料就绪: 无剩余放置材料';
       const bill = billForSteps(remaining, this.stockNow());
       const readyKinds = bill.lines.filter(l => l.missing === 0).length;
@@ -9413,14 +9434,20 @@ export class MinecraftWorld implements World {
     if (!design) {
       return { text: `[mc_blueprint 失败] 蓝图「${key}」未装载，先用 {} 查看已装载列表或 catalog 导入模板。`, failed: true };
     }
+    this.billSurveys?.delete(key);
     const live = this.localProjectReading(key);
     const site = this.blueprints.binding(key);
     const estimate = !live && (site?.startedAt != null || site?.protectExisting);
+    const steps = live?.remaining ?? (estimate && !this.blueprintResourceReadings.has(key)
+      ? null : this.blueprintRemainingBill(design.key,'confirmed'));
+    if (!steps) {
+      return { text: '未能完整复测工地。请在原址加载后复测，不按施工游标补采或换料。' };
+    }
     const prepPlan = buildBlueprintPrepPlan({
       key: design.key,
       name: design.name,
       sizeXYZ: design.blueprint.size_xyz,
-      steps: live?.remaining ?? this.blueprintRemainingBill(design.key),
+      steps,
     }, stockCtx);
     const personal=personalWithdrawals(samples,prepPlan.withdraw,prepPlan.chestWithdrawals ?? []);
     return {
@@ -9491,16 +9518,43 @@ export class MinecraftWorld implements World {
     return JSON.stringify([this.realmKey(), normalizeDimension(this.bridge?.bot?.game?.dimension), key, versionId, anchor]);
   }
 
-  protected blueprintRemainingBill(key: string): BlueprintStep[] {
+  // A construction cursor is only the contiguous prefix. After a reconnect
+  // finished cells beyond the first gap must not become a shopping list.
+  // Keep read-only surveys separate from the mutable placement ledger.
+  private billSurveys?: Map<string, { bot: Bot; scope: string; expires: number; steps: BlueprintStep[] | null }>;
+
+  protected blueprintRemainingBill(key: string): BlueprintStep[];
+  protected blueprintRemainingBill(key: string, mode: 'confirmed'): BlueprintStep[] | null;
+  protected blueprintRemainingBill(key: string, mode?: 'confirmed'): BlueprintStep[] | null {
     const design = this.blueprints.get(key);
     if (!design) return [];
     const bound = this.blueprints.binding(key);
+    const bot = this.bridge?.bot;
     const reading = this.blueprintResourceReadings.get(key);
-    const fresh = !!reading && reading.bot === this.bridge?.bot && !!bound
-      && reading.scope === this.blueprintResourceScope(key, design.versionId, bound.anchor);
-    return fresh
-      ? remainingPlacementBillSteps(design.plan.steps.filter((step) => reading.remainingSteps.has(step.index)), reading.placements)
-      : design.plan.steps.slice(bound?.cursor ?? 0);
+    const scope = bound && this.blueprintResourceScope(key, design.versionId, bound.anchor);
+    if (reading && bot && reading.bot === bot && reading.scope === scope) {
+      return remainingPlacementBillSteps(design.plan.steps.filter((step) => reading.remainingSteps.has(step.index)), reading.placements);
+    }
+    if (bound && (bound.startedAt != null || bound.protectExisting)) {
+      if (bot) {
+        const now = Date.now();
+        const stamp = JSON.stringify([scope, this.blueprintPlacementLives?.get(bot), bound.at, bound.startedAt,
+          bound.cursor, bound.matchedCells, bound.doneSteps]);
+        const cache = this.billSurveys ??= new Map();
+        let survey = cache.get(key);
+        if (!survey || survey.bot !== bot || survey.scope !== stamp || survey.expires <= now) {
+          const steps = this.localProjectReading(key)?.remaining ?? null;
+          survey = { bot, scope: stamp, steps, expires: now + (steps ? 15_000 : 1_000) };
+          if (!cache.has(key) && cache.size >= 8) cache.delete(cache.keys().next().value!);
+          cache.set(key, survey);
+        }
+        if (survey.steps) return survey.steps;
+      }
+      // Still protect supplies from stowing/tossing while the site is unloaded.
+      // Unknown quantities are neither "short" nor "ready".
+      if (mode === 'confirmed') return null;
+    }
+    return design.plan.steps.slice(bound?.cursor ?? 0);
   }
 
   protected observeBlueprintRemaining(key: string, versionId: string, anchor: PositionXYZ,
@@ -9513,6 +9567,7 @@ export class MinecraftWorld implements World {
     const activeChanged = this.activeBuildingBlueprintKey !== key;
     this.activeBuildingBlueprintKey = key;
     if (activeChanged) this.bridge?.publishViewerBuildings?.();
+    this.billSurveys?.delete(key);
     this.blueprintResourceReadings.set(key, { bot,
       scope: this.blueprintResourceScope(key, versionId, anchor), remainingSteps: new Set(remainingSteps),
       placements: Object.fromEntries(Object.entries(placements).map(([index, cells]) => [index, cells.map((cell) => [...cell])])),
@@ -9989,10 +10044,11 @@ export class MinecraftWorld implements World {
             + (eff.matchedCells == null ? '(现场待核' : `(匹配 ${eff.matchedCells}/${eff.totalCells} 格，${eff.pct}%`)
             + `,${CURSOR_AS_OF})`
         : '这个世界里还没开工(第一次 build 要给 at 锚点)';
-      const bill = billForSteps(this.blueprintRemainingBill(d.key), this.stockNow());
+      const remaining = this.blueprintRemainingBill(d.key, 'confirmed');
+      const bill = billForSteps(remaining ?? [], this.stockNow());
       const short = bill.lines.find((line) => line.missing > 0);
       const heldGap = bill.lines.find((line) => line.carried < line.need);
-      const miss = short ? `;按历史账还缺${zhName(short.item)} ${short.missing}`
+      const miss = !remaining ? ';余料待原址复测，勿按游标补采' : short ? `;按历史账还缺${zhName(short.item)} ${short.missing}`
         : heldGap ? `;随身还需${zhName(heldGap.item)} ${heldGap.need - heldGap.carried}`
           + `（容器历史合计 ${heldGap.stored}，需复核来源并取出）`
           : bill.lines.length > 0 ? ';随身材料数量够' : ';无剩余放置材料';
@@ -10227,7 +10283,13 @@ export class MinecraftWorld implements World {
       || this.blueprints.realm !== this.realmKey() || this.blueprints.dimension !== normalizeDimension(bot.game.dimension)
       || design.blueprint.size_xyz.reduce((n,v) => n*v,1) > 1536
       || Math.hypot(p.x-b.anchor[0], p.y-b.anchor[1], p.z-b.anchor[2]) > 40) return null;
-    const d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}), { checkAir: true });
+    let d: ReturnType<typeof diffBlueprint>;
+    try {
+      d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}), { checkAir: true });
+    } catch {
+      // A chunk can be unloaded between reading two cells.
+      return null;
+    }
     if (d.unknown) return null;
     const remaining = remainingPlacementBillSteps(d.remaining, d.placements);
     const matched = d.total > 0 && d.matched === d.total && !d.missing && !d.remaining.length
@@ -10257,7 +10319,7 @@ export class MinecraftWorld implements World {
   }
 
   protected blueprintNoteOf(key: string, explicitRead = false, verifiedDesigns?: Set<string>): string | null {
-    // Don't scan ordinary buildings while rendering passive snapshots.
+    // Explicit requests can refresh evidence. Passive views use the bounded bill memo.
     if (explicitRead) {
       const b = this.blueprints.binding(key), bot = this.bridge?.bot;
       if (b?.startedAt && b.cursor > 0 && bot?.entity) {
@@ -10270,8 +10332,9 @@ export class MinecraftWorld implements World {
     }
     const live = this.currentIrrigation(key);
     if (live) return live.text;
-    const remaining = this.blueprintRemainingBill(key);
-    return this.blueprints.noteOf(key, remaining);
+    const remaining = this.blueprintRemainingBill(key, 'confirmed');
+    const note = this.blueprints.noteOf(key, remaining ?? []);
+    return !remaining && note ? note + '，余料待原址复测，勿按游标补采' : note;
   }
 
   /** draft → accepted/current；可选 expected 是后台 job 的同键代次比较并交换边界。 */
@@ -10358,19 +10421,20 @@ export class MinecraftWorld implements World {
       const cursor = binding?.cursor ?? 0;
       const progress = blueprintProgress(current.plan.steps, cursor);
       const eff = this.blueprints.effectiveProgress(current, binding);
+      this.billSurveys?.delete(op.key);
       const live = this.localProjectReading(op.key);
       const pct = live?.pct ?? eff.pct;
-      const remBill = live?.remaining ?? this.blueprintRemainingBill(op.key);
-      const billNote = live?.text ?? this.blueprints.noteOf(op.key, remBill);
+      const remBill = live?.remaining ?? this.blueprintRemainingBill(op.key, 'confirmed');
+      const billNote = live?.text ?? this.blueprints.noteOf(op.key, remBill ?? []);
       const top = materialsTop(current.plan);
-      const short = this.blueprints.shortest(current, cursor, remBill);
+      const short = remBill ? this.blueprints.shortest(current, cursor, remBill) : null;
       const carriedAll = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .reduce((map, it) => map.set(it.name, (map.get(it.name) ?? 0) + it.count), new Map<string, number>());
       const smartSub = short ? suggestBlueprintSubstitute(short.item, carriedAll) : null;
       const resumeNote = !live && binding && binding.startedAt === null && anchor
         ? '（保留原址，先 dryRun 复测已建格与占格）'
         : '';
-      const replaceHint = short?.item === 'water_bucket'
+      const replaceHint = !remBill ? `\n余料待原址复测，整图用量不是缺口，勿按游标补采。若复测证实缺料，再用 mc_blueprint {"replace_material":{"key":"${op.key}","only_unbuilt":true,"from":"<旧方块id>","to":"<同类方块id>"}}。` : short?.item === 'water_bucket'
         ? '\n空桶可重复从 level=0 源水取水，水渠不换成建材。'
         : short
         ? smartSub && smartSub.to !== short.item
@@ -11824,6 +11888,7 @@ export class MinecraftWorld implements World {
       this.plannedAnchors.clear();
       this.activeBuildingBlueprintKey = null;
       this.blueprintResourceReadings.clear();
+      this.billSurveys?.clear();
       this.blueprintOwnedConsumptions.length = 0;
       this.pendingGoalSightings = undefined;
       this.designCancellation?.abort();
