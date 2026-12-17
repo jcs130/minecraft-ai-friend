@@ -6,6 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { io } from 'socket.io-client';
 import { observeSentPackets } from '../core/viewer-agent.mjs';
 import { startModernViewer } from '../core/modern-viewer.ts';
+import { viewerPlacement, viewerExplosion } from '../core/viewer-presentation.ts';
+import { viewerSoundName } from '../core/viewer-sound-packets.ts';
 import { createViewerMining } from '../core/viewer-mining.mjs';
 import { freeViewerPort, viewerBot } from './fixtures/viewer-bot.ts';
 
@@ -83,7 +85,19 @@ describe('connected Java mining presentation', () => {
     world.off();
   });
 
-  it('streams hit and break in the real viewer without a timer sample or a new game write', async () => {
+  it('does not invent placement or explosion sounds for invalid or unmatched data', () => {
+    for (const name of ['air', 'minecraft:cave_air', 'void_air', 'water', 'lava', 'mod:bad', '../file'])
+      expect(viewerPlacement({ name, position })).toBeNull();
+    expect(viewerPlacement({ name: 'stone', position: { ...position, x: 1.5 } })).toBeNull();
+    const registry = { sounds: { 0: { name: 'minecraft:entity.generic.explode' } } };
+    expect(viewerSoundName({ sound: { soundId: 0 } }, registry)).toBe('entity.generic.explode');
+    expect(viewerSoundName({ sound: { soundId: 1 } }, registry)).toBeUndefined();
+    expect(viewerSoundName({ sound: { data: { soundName: '../oops' } } }, registry)).toBeUndefined();
+    expect(viewerExplosion({ ...position, radius: 2 })).toEqual({ kind: 'explosion', position, radius: 2 });
+    expect(viewerExplosion({ center: { ...position, z: Infinity }, radius: 2 })).toBeNull();
+  });
+
+  it('streams hit, break, confirmed placement and explosion in the real viewer without a new game write', async () => {
     const root = await mkdtemp(join(tmpdir(), 'mc-viewer-mining-'));
     const version = '1.21.11';
     const jar = 'a'.repeat(64);
@@ -103,6 +117,7 @@ describe('connected Java mining presentation', () => {
         browserBundleSha256: createHash('sha256').update(fixture).digest('hex'), runtimeRegistryVersion: 1, preset: null }));
 
       const { bot, protocol, registry } = viewerBot(version);
+      const placementListeners = bot.listenerCount('blockPlaced');
       const sent = vi.fn();
       Object.assign(protocol, { write: sent });
       const location = { x: 1, y: 64, z: 1 };
@@ -113,6 +128,10 @@ describe('connected Java mining presentation', () => {
       viewer = await startModernViewer(bot as never, { assetsDir: root, port: await freeViewerPort(), remoteTextures: false });
       socket = io(viewer.url, { autoConnect: false, reconnection: false, transports: ['websocket'] });
       const progress: unknown[] = [], breaks: unknown[] = [];
+      const actions: unknown[] = [];
+      socket.on('presentationEvent', value => {
+        if (['block_place', 'explosion'].includes(value.kind)) actions.push(value);
+      });
       socket.on('digProgress', value => progress.push(value));
       socket.on('presentationEvent', value => { if (value.effectId === 2001) breaks.push(value); });
       const ready = new Promise(resolve => socket!.once('version', resolve));
@@ -124,6 +143,11 @@ describe('connected Java mining presentation', () => {
       const event = { kind: 'world_event', effectId: 2001, data: stone.defaultState, position: location, blockName: 'stone' };
       protocol.emit('block_change', { location, type: registry.blocksByName.air.defaultState });
       protocol.emit('world_event', { effectId: event.effectId, data: event.data, location });
+      protocol.emit('block_change', { location, type: stone.defaultState });
+      bot.emit('blockPlaced', block, null);
+      bot.emit('blockPlaced', null, { ...block, position: location });
+      protocol.emit('explosion', { center: location, radius: 2,
+        sound: { data: { soundName: 'minecraft:entity.generic.explode' } } });
       const marker = new Promise(resolve => socket!.on('presentationEvent', value => {
         if (value.effectId === 1018) resolve(value);
       }));
@@ -131,7 +155,13 @@ describe('connected Java mining presentation', () => {
       await marker;
       expect(progress).toMatchObject([{ ...location, stage: 0, blockName: 'stone' }, { stage: null }]);
       expect(breaks).toEqual([event]);
+      expect(actions).toEqual([{ kind: 'block_place', blockName: 'stone', position: location },
+        { kind: 'explosion', position: location, radius: 2, soundName: 'entity.generic.explode' }]);
       expect(sent).toHaveBeenCalledTimes(2);
+      socket.disconnect();
+      await viewer.close();
+      viewer = undefined;
+      expect(bot.listenerCount('blockPlaced')).toBe(placementListeners);
     } finally {
       socket?.disconnect();
       await viewer?.close();

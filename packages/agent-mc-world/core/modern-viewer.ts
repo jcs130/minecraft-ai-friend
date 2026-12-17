@@ -91,14 +91,14 @@ import {
 } from './viewer-chunk-repair.ts';
 import { observeViewerBossBars } from './viewer-boss-bars.ts';
 import { observeViewerContainer } from './viewer-container-observation.ts';
-import { viewerBiomeClimate, viewerExplosion, viewerPacketLane, viewerParticle, viewerWorldEvent } from './viewer-presentation.ts';
+import { viewerBiomeClimate, viewerExplosion, viewerPacketLane, viewerParticle, viewerPlacement, viewerWorldEvent } from './viewer-presentation.ts';
 import { ViewerAdvancementTracker } from './viewer-advancements.ts';
 import { observeViewerVehicles, viewerDrivenBoat, viewerMount, viewerRiderLook, viewerVehicleState } from './viewer-vehicle-state.ts';
 import { viewerRenderableMetadata } from './viewer-render-metadata.ts';
 import { ViewerSessionSlots } from './viewer-session-slots.ts';
 import { ViewerCaptureLease } from './viewer-capture-lease.ts';
 import { AgentViewGallery } from './viewer-agent-views.ts';
-import { observeViewerSounds } from './viewer-sound-packets.ts';
+import { observeViewerSounds, viewerSoundName } from './viewer-sound-packets.ts';
 import { loadViewerSoundRegistry } from './viewer-sound-registry.ts';
 import { observeViewerFishingCatch, viewerDroppedItem } from './viewer-fishing.ts';
 import { viewerPageCss, viewerPageHtml } from './viewer-page-assets.ts';
@@ -964,7 +964,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     if (event) publishPresentation(event);
   };
   const onExplosion = (packet: unknown) => {
-    const event = viewerExplosion(packet);
+    const event = viewerExplosion(packet, viewerSoundName(packet, soundRegistry.registry));
+    if (event) publishPresentation(event);
+  };
+  const onBlockPlaced = (_before: unknown, placed: unknown) => {
+    const event = viewerPlacement(placed);
     if (event) publishPresentation(event);
   };
   const onWorldEvent = (packet: unknown) => {
@@ -2310,6 +2314,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
   bot.on('entityGone', forgetFishingBobberOwner);
   protocol.on('world_particles', onParticle);
   protocol.on('explosion', onExplosion);
+  (bot as unknown as EventEmitter).on('blockPlaced', onBlockPlaced);
   protocol.on('world_event', onWorldEvent);
   const onMinimapBlockChange = () => { minimapWorldEpoch++; };
   protocol.on('block_change', mining.blockChange);
@@ -2423,6 +2428,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       routeTimer = undefined;
       protocol.off('world_particles', onParticle);
       protocol.off('explosion', onExplosion);
+      (bot as unknown as EventEmitter).off('blockPlaced', onBlockPlaced);
       protocol.off('world_event', onWorldEvent);
       protocol.off('block_change', mining.blockChange);
       protocol.off('block_change', onMinimapBlockChange);
