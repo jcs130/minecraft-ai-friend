@@ -215,6 +215,39 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     expect(inWater.data.changed).toBe(true);
   });
 
+  it('reads air and effective rescue policy live even when the underwater scene repeats', async () => {
+    const {r,world}=fixture();
+    const tool=world.tools().find(t=>t.name==='mc_observe')!;
+    const read=async()=>tool.handler({mode:'summary'},{role:'test',log:r.host.log}) as any;
+    const ready=()=>(world as any).actionReadiness(Date.now());
+    (world as any).policy.set({emergencyDrown:'off'});
+    for (let y=64;y<=66;y++) r.set(0,y,0,'water');
+    Object.assign(r.bot,{health:17,oxygenLevel:18});
+    expect(ready().submerged).toBeUndefined();
+    await read();
+    for (const value of [-1,8,5,3,2,0,0,0,0,0,0,0]) {
+      Object.assign(r.bot,{health:value===0?14:17,oxygenLevel:value});
+      const oxygen=value===-1?null:value;
+      const result=await read();
+      expect(result.failed).not.toBe(true);
+      expect(ready().submerged).toEqual({oxygen,rescue:'off'});
+      expect(JSON.parse(result.text)).toMatchObject({headWet:true,oxygen,rescue:'off',health:r.bot.health});
+      expect(result.data).toMatchObject({headWet:true,oxygen,rescue:'off'});
+      expect(result.data.frame).toBeDefined();
+      expect(result.data.summary).toBeDefined();
+      expect(result.data.readout).toEqual(result.meta.observation);
+      expect(result.data.waterPolls).toBeUndefined();
+      expect(result.text).not.toMatch(/end_turn|无变化|场景未变/);
+    }
+    (world as any).policy.set({emergencyDrown:'on'});
+    expect(ready().submerged).toEqual({oxygen:0,rescue:'enabled'});
+    expect(JSON.parse((await read()).text).rescue).toBe('enabled');
+    r.set(0,65,0,'air');
+    r.set(0,66,0,'air');
+    expect(ready().submerged).toBeUndefined();
+    expect((await read()).data.rescue).toBeUndefined();
+  });
+
   it('compresses a water polling burst, preserves live data and breaks on new risk, exits or fresh detail', async () => {
     const {r,world}=fixture();
     const obs=world.tools().find(t=>t.name==='mc_observe')!;

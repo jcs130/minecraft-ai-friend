@@ -9,7 +9,7 @@ import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction 
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
-import { ActionWindow, type ActionGate, visibleEngagement, withReadSelectorRepair } from './action-feedback.ts';
+import { ActionWindow, type ActionGate, type ActionReadiness, breathingCue, visibleEngagement, withReadSelectorRepair } from './action-feedback.ts';
 import { ExperienceEvidenceError, extractExecutionDiagnostic, operationInventory, operationActionHash } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
@@ -191,7 +191,7 @@ import {
 } from './blueprint-plan.ts';
 import { BlueprintResourceLedger, blueprintContentHash, createBlueprintJobId, createBlueprintVersionId } from './blueprint-resource.ts';
 import {
-  MinecraftAnalysisJobs, parseSceneReview, SCENE_REVIEW_ARGUMENT_ERROR, SCENE_REVIEW_PNG_LIMIT, GODVIEW_REVIEW_PNG_LIMIT, type MinecraftAnalysisWork,
+  MinecraftAnalysisJobs, parseSceneReview, invalidSceneReview, SCENE_REVIEW_PNG_LIMIT, GODVIEW_REVIEW_PNG_LIMIT, type MinecraftAnalysisWork,
 } from './analysis-jobs.ts';
 import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
@@ -5262,6 +5262,15 @@ export class MinecraftWorld implements World {
     return false;
   }
 
+  private breathingRisk(bot: Bot): ActionReadiness['submerged'] {
+    if (typeof bot.entity?.position?.offset !== 'function' || typeof bot.blockAt !== 'function' || !headInWater(bot)) return;
+    const oxygen = submapOxygen(bot);
+    const active = this.reflexes?.environmentOwnerKind === 'drown';
+    if (oxygen !== null && oxygen >= 10 && !active) return;
+    return { oxygen, rescue: active ? 'active' :
+      this.resolveReflexPolicy('emergencyDrown', this.cfg.reflex.emergencyDrown !== false) ? 'enabled' : 'off' };
+  }
+
   private actionReadiness(at: number, running?: {id:number} | null) {
     const gates: ActionGate[] = [];
     // Do not manufacture a chat message or consume a reply slot to compute a hint.
@@ -5283,7 +5292,9 @@ export class MinecraftWorld implements World {
     const stock = bot && mealSnapshot(bot, this.bridge?.invSynced === true);
     const pending = stock ? !!this.executor?.hasPendingEat?.() : false;
     const recentDenial = this.actionWindow?.recentDeniedChange(this.actionScope(),at);
+    const submerged = bot && this.breathingRisk(bot);
     return { at, gates,
+      ...(submerged ? {submerged} : {}),
       ...(recentDenial ? {recentDenial}:{}),
       ...(bot && this.commandBlock(bot, running) ? {commandBusy:true as const} : {}),
       ...(this.combat?.ownsRetreat?.(at) ? {escaping:true as const} : {}),
@@ -5946,6 +5957,21 @@ export class MinecraftWorld implements World {
             this.consecutiveSameModeObserve = nextSameMode;
             this.lastObserveMode = parsed.mode;
           }
+          // An unchanged geometry revision says nothing about oxygen, health
+          // or who owns rescue. Always read those live, even during poll bursts.
+          const breathing = plainSummary && !hasCursor && parsed.mode === 'summary' ? this.breathingRisk(bot) : undefined;
+          if (breathing) {
+            this.consecutiveObserveThrottles = 0;
+            this.lastObserveAtMs = nowMs;
+            this.lastObserveAnchor = currentBotAnchor;
+            const report = { status: data.status, mode: parsed.mode, detail, changed: !unchanged,
+              query_anchor: anchor, observed_at: observedAt, headWet:true, ...breathing, health: bot.health,
+              note: breathingCue(breathing), ...(next ? {next_safe_read:next} : {}) };
+            const visible = { ...report, openExits:summary.openExits, unknownCells:summary.unknownCells,
+              ...(footing ? {footing:compactFootingForText(footing,anchor)} : {}) };
+            return reply({ ...report, readout, summary, footing, frame:data.frame }, false, readout,
+              JSON.stringify(visible).length <= SPATIAL_TOOL_TEXT_CAP ? visible : report);
+          }
           if (waterPolls > 0) {
             const report = { status: data.status, mode: parsed.mode, detail, changed: !unchanged,
               query_anchor: anchor, observed_at: observedAt, oxygen: air, health: bot.health, headWet: headInWater(bot),
@@ -6140,7 +6166,7 @@ export class MinecraftWorld implements World {
       mc_visual: async (args, ctx) => this.visualObservation(args, ctx),
       mc_review_view: async (args, ctx) => {
         const review = parseSceneReview(args);
-        if (!review) return { text: SCENE_REVIEW_ARGUMENT_ERROR, failed: true, feedback:{outcomeKind:'fail_schema',code:'review_arguments'} };
+        if (!review) return invalidSceneReview(args);
         if (this.host?.reviewMinecraftScene) return this.analyze({ ...review, op: 'view' }, ctx);
         const { outcome } = await this.captureSceneReview(review, ctx);
         if (review.purpose === 'build_critique' && outcome.blobs?.length) {
@@ -6903,9 +6929,9 @@ export class MinecraftWorld implements World {
     } else if (op === 'view' || op === 'battle') {
       const { mode: viewMode, purpose: viewPurpose, focus, force_image, godview } = args;
       if (op === 'battle' && !keys(['focus'])) return fail('战况分析只接收可选的 focus。');
-      if (!keys(['mode', 'purpose', 'focus', 'force_image', 'godview'])) return fail(SCENE_REVIEW_ARGUMENT_ERROR);
+      if (!keys(['mode', 'purpose', 'focus', 'force_image', 'godview'])) return invalidSceneReview(args);
       const request = parseSceneReview({ mode: viewMode, purpose: viewPurpose, focus, force_image, godview });
-      if (!request) return fail(SCENE_REVIEW_ARGUMENT_ERROR);
+      if (!request) return invalidSceneReview(args);
       const review = host.reviewMinecraftScene;
       if (!review) return fail('分析模型未配置。可用 mc_review_view 看图或 mc_observe 读取现场。');
       const { mode, purpose, focus: question } = request;
@@ -7052,9 +7078,13 @@ export class MinecraftWorld implements World {
       };
     } else return fail('请选择 view、battle、blueprint、diagnose、script、status 或 cancel。');
     const accepted = this.analysisJobs.submit(work);
-    if ('error' in accepted) return fail(accepted.error);
+    if ('error' in accepted) return {text:accepted.error, failed:true,
+      data:{status:'blocked',code:accepted.code,executed:false},
+      feedback:{outcomeKind:accepted.code==='analysis-busy' ? 'fail_busy' : 'fail_precondition',
+        code:accepted.code,terminalNoRetry:true}};
     return { text: `后台分析 ${accepted.receipt.jobId}${accepted.reused ? ' 已在进行' : ' 已受理'}。结果将随事件送达。`,
-      data: { ...accepted.receipt }, meta: { analysis: accepted.receipt } };
+      data: { ...accepted.receipt }, meta: { analysis: accepted.receipt },
+      ...(accepted.reused ? {feedback:{outcomeKind:'ok_reused' as const,code:'analysis-pending'}} : {}) };
   }
 
   /**

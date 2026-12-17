@@ -229,6 +229,20 @@ export async function planSwim(bot: Bot, at: Cell, reserveOxygen = 6, aborted: (
 const WATER_EDGES = [[1,0,0],[-1,0,0],[0,0,1],[0,0,-1],[0,1,0],[0,-1,0]] as const;
 const BANK_EDGES = [...WATER_EDGES,[1,1,0],[-1,1,0],[0,1,1],[0,1,-1]] as const;
 
+// Only map unambiguous planner decisions. A combined collision/unloaded
+// result, cancellation or exhausted planning budget is not proof of a bad target.
+function swimBlockCode(reason: string | null): SkillBlocked['code'] {
+  switch (reason) {
+    case 'oxygen_unknown': return 'swim-oxygen-unknown';
+    case 'water_state_unknown': return 'swim-water-unknown';
+    case 'low_oxygen':
+    case 'oxygen_budget_insufficient': return 'swim-low-oxygen';
+    case 'no_loaded_water_route':
+    case 'no_loaded_bank_route': return 'swim-no-loaded-route';
+    default: return;
+  }
+}
+
 export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;maxDurationMs?:number;dryRun?:boolean;seekBank?:boolean}, ctx:BodyInputContext,
   initialPlan?: SwimPlan): Promise<string> {
   checkAbort(ctx);
@@ -252,7 +266,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     plan=initialPlan??await planSwim(bot,call.at,reserve,ctx.aborted,{seekBank:call.seekBank});
     checkAbort(ctx);
     if(call.dryRun)return JSON.stringify(plan);
-    if(!plan.complete) {reason=plan.reason;throw new SkillBlocked(`水路受阻: ${reason}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`);}
+    if(!plan.complete) {reason=plan.reason;throw new SkillBlocked(`水路受阻: ${reason}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`, [], 'local', swimBlockCode(reason));}
     dropGoal(bot,'task','水下路线接管',ctx.diag);
     release=ownNativeControlInput(bot);
     if (!call.seekBank && plan.waypoints.length && Math.floor(plan.from.y)===plan.at[1]
@@ -377,7 +391,7 @@ export async function skillSwim(bot: Bot, call: {at: Cell;reserveOxygen?:number;
     if (!done) {
       const leftWater = reason === 'left_water_or_vehicle_changed' && !movementReadout(bot).vehicleAttached;
       throw new SkillBlocked(`水路尚未完成: ${reason??'arrival_unconfirmed'}${plan.rangeFailure?'；'+plan.rangeFailure.guidance:''}`,
-        [JSON.stringify(result)], 'local', leftWater ? 'swim-left-water' : undefined);
+        [JSON.stringify(result)], 'local', leftWater ? 'swim-left-water' : swimBlockCode(reason));
     }
     let boatHint = '';
     if (!call.seekBank && !movementReadout(bot).vehicleAttached && result.breathing.end.headWet === false) {

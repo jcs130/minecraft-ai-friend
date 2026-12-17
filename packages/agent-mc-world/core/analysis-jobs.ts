@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ToolDef } from './support/host-contract.ts';
+import type { ToolDef, ToolOutcome } from './support/host-contract.ts';
 import { GODVIEW_COMPACT_SCHEMA, normalizeGodViewInput, type GodViewOptions } from './visual-godview.ts';
 
 
@@ -41,6 +41,17 @@ export function parseSceneReview(args: Record<string, unknown>): {
 }
 
 export const SCENE_REVIEW_ARGUMENT_ERROR = 'mc_review_view accepts only optional force_image, mode (first|third|godview|overview|submap), focus (<=200), purpose (general|build_critique|prebuild_review|structure_survey), and godview (for mode=godview drone/blueprint framing). structure_survey requires first or third view.';
+/** Shared by the in-process engine and the SDK facade (which validates before
+ * crossing IPC). Never echo a scene label or guess that radius means distance. */
+export function invalidSceneReview(args: Record<string, unknown>): ToolOutcome {
+  const drone = args.mode === 'godview' || args.godview != null;
+  return { failed:true, text:SCENE_REVIEW_ARGUMENT_ERROR+(drone
+      ? ' 示例 {"mode":"godview","godview":{"anchor":[0,64,0]}}，换成实际坐标；at 不在顶层，勿传 radius。'
+      : ''),
+    data:{status:'invalid_arguments',code:'review_arguments',executed:false},
+    feedback:{outcomeKind:'fail_schema',code:'review_arguments'} };
+}
+
 type Terminal = 'completed' | 'failed' | 'cancelled' | 'stale' | 'timed_out';
 type Status = 'accepted' | 'running' | Terminal;
 
@@ -90,14 +101,17 @@ export class MinecraftAnalysisJobs {
     return this.active.size > 0;
   }
 
-  submit(work: MinecraftAnalysisWork): { receipt: MinecraftAnalysisReceipt; reused: boolean } | { error: string } {
-    if (!work.current()) return { error: '现场已变化，请在当前世界重新提交。' };
+  submit(work: MinecraftAnalysisWork): { receipt: MinecraftAnalysisReceipt; reused: boolean } | { error: string; code: 'execution-context-changed' | 'analysis-busy' } {
+    const stale = { error:'现场已变化，请在当前世界重新提交。', code:'execution-context-changed' as const };
+    if (!work.current()) return stale;
     const sameLane = [...this.active.values()].find(item => item.work.kind === work.kind);
     if (sameLane) {
-      if (sameLane.work.scope === work.scope && sameLane.work.subject === work.subject) {
+      // Do not reflect a previous world's job id or reuse a cancelled draft.
+      if (sameLane.work.scope !== work.scope || !sameLane.work.current() || sameLane.controller.signal.aborted) return stale;
+      if (sameLane.work.subject === work.subject) {
         return { receipt: { ...sameLane.receipt }, reused: true };
       }
-      return { error: '同类观察正在进行，任务号 ' + sameLane.receipt.jobId + '。完成后会有事件。' };
+      return { code:'analysis-busy', error: '同类观察正在进行，任务号 ' + sameLane.receipt.jobId + '。本次未提交。等结果事件，不要连查或重交。' };
     }
     const receipt: MinecraftAnalysisReceipt = {
       jobId: randomUUID(), kind: work.kind, scope: work.scope, subject: work.subject,
