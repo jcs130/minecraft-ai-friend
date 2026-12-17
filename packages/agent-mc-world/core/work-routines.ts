@@ -1,13 +1,36 @@
 /** Reviewed player-work recipes, separate from an agent's editable/learned method library. */
 import { createHash } from 'node:crypto';
 import { Ajv } from 'ajv';
-import { METHOD_LIMITS, type MethodRequest } from './method-runner.ts';
+import { METHOD_LIMITS, type MethodRequest, type MethodRun } from './method-runner.ts';
 import { MOVEMENT_ROUTINES, ROUTINE_CATEGORIES, type RoutineCategory } from './movement-routines.ts';
 import { HOMESTEAD_ROUTINES } from './homestead-routines.ts';
 import { FEED_ITEMS, TAME_ITEMS } from './animal-state.ts';
+import { ROUTINE_WORLD_SCOPE } from './routine-world-scope.ts';
 
 export { ROUTINE_CATEGORIES, type RoutineCategory };
 export const WORK_ROUTINE_VERSION = 1;
+/** A method can exit normally after a blocked or partially completed built-in
+ * routine. Keep the JavaScript result in MethodRun; execution describes work.
+ * A free-form script cannot promote its own return value to trusted evidence. */
+export function workTermination(run: Pick<MethodRun, 'status'|'routine'|'result'>): {
+  phase: 'validated'|'completed'|'blocked'|'partial'|'cancelled'; code?: string;
+} {
+  if (run.status === 'validated' || run.status === 'cancelled') return { phase:run.status };
+  if (run.status !== 'completed') return { phase:'blocked' };
+  if (!run.routine) return { phase:'completed' };
+  const result = run.result as Record<string, unknown> | null;
+  if (result?.schema === 'agent-mc.work/v1' && result.routine === run.routine.id && result.version === run.routine.version) {
+    if (result.outcome === 'blocked' || result.outcome === 'partial') {
+      const code = typeof result.reason === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(result.reason)
+        ? result.reason : 'work_' + result.outcome;
+      return { phase:result.outcome, code };
+    }
+    if (result.outcome === 'noop') return { phase:'completed', code:'work_noop' };
+    if (result.outcome === 'completed' && result.goalCompleted === true) return { phase:'completed', code:'work_completed' };
+  }
+  return { phase:'blocked', code:'work_unverified' };
+}
+
 export const WORK_ROUTINE_SCHEMA = {
   type: 'object', additionalProperties: false,
   properties: {
@@ -51,7 +74,7 @@ const bambooScaffoldSchema = { type: 'object', additionalProperties: false, prop
 const COMMON = String.raw`
 let state = await mc.state();
 const initial = state;
-const dim = value => String(value).replace(/^minecraft:/, '');
+${ROUTINE_WORLD_SCOPE}
 const counts = s => {
   if (!s || !s.snapshot || s.snapshot.invSynced !== true || !Array.isArray(s.snapshot.inventory)) return null;
   const result = Object.create(null);
@@ -63,7 +86,7 @@ const records = [];
 const unsafe = () => {
   if (!state || !state.snapshot) return 'observation_unavailable';
   if (state.connectionGeneration !== initial.connectionGeneration) return 'connection_changed';
-  if (dim(state.snapshot.dimension) !== dim(params.dimension)) return 'dimension_mismatch';
+  if (!inLevel(params.dimension)) return 'dimension_mismatch';
   if (state.snapshot.invSynced !== true || !Array.isArray(state.snapshot.inventory)) return 'inventory_unavailable';
   if (state.snapshot.cursorItem) return 'cursor_not_empty';
   if (state.bodyRestriction) return 'body_restricted';
@@ -82,7 +105,7 @@ const finish = (reason, remaining) => {
     outcome: reason ? (changed ? 'partial' : 'blocked') : (changed ? 'completed' : 'noop'),
     goalCompleted: !reason, reason: reason || null, remaining, records, inventoryDelta: delta,
     startedAt: initial.sampledAt, sampledAt: state && state.sampledAt,
-    connectionGeneration: initial.connectionGeneration, dimension: params.dimension,
+    connectionGeneration: initial.connectionGeneration, dimension: levelOf(state),
     position: state && state.snapshot && state.snapshot.position };
 };
 `;

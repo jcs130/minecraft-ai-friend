@@ -2582,7 +2582,7 @@ export async function searchPublicSkills(query: string, limit: number, embedding
 /** 只读取注册表，不读取连接、排队或执行技能。 */
 export function readSkillHelp(args: Record<string, unknown>): { text: string } | { error: string } {
   if (args.query !== undefined && (args.skill !== undefined || args.skills !== undefined)) {
-    return { error: 'query 与 skill/skills 不能混用' };
+    return { error: 'query 与 skill/skills 不能混用。按名称查签名只传 skill 或 skills；按用途找技能只传 query，可选 limit。' };
   }
   if (args.query === undefined && args.limit !== undefined) {
     return { error: 'limit 仅用于 query 检索' };

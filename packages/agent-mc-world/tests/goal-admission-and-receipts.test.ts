@@ -261,3 +261,27 @@ it('keeps assertion truth separate from a successful read and from goal credit',
   expect(missing.failed).toBeUndefined();
   expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
 });
+
+it('gives the current paused slots without claiming a standing pause order or reactivating work',async()=>{
+  const r=setup(), w=r.world as any, now=Date.now();
+  const {describeIdleWork,currentIdleWork}=await import('../src/client/idle-work.ts');
+  w.setGoal({add:{text:'unfinished site',plan}});
+  const goals=w.goalTable().list.map((g:any)=>({...g,status:'paused',blockerReason:'private-note'}));
+  const prior=JSON.stringify(goals);
+  const focus=w.sceneGoals(null,now,goals);
+  const snap={dimension:'overworld',position:r.bot.entity.position,invSynced:true,inventory:[{name:'fishing_rod',count:1}]};
+  const facts=w.idleWorkFacts(snap,goals,now,focus);
+  expect(facts).toMatchObject({parked:{slots:[1],item:'fishing_rod'}});
+  expect(facts.goal).toBeUndefined();
+  expect(currentIdleWork({idleWork:facts},now+10001)).toBeUndefined();
+  const text=describeIdleWork(facts).join('\n');
+  expect(text).toMatch(/#1.*停手.*守约.*自主.*钓竿/u);
+  expect(text).not.toMatch(/private-note|恢复工程|resume|水边就在|正在钓鱼|已获许可/u);
+  const missing=w.idleWorkFacts({...snap,invSynced:false},goals,now,focus);
+  expect(missing.parked.item).toBeUndefined();
+  expect(describeIdleWork(missing).join('\n')).toContain('inspire');
+  expect(describeIdleWork({...facts,meal:{food:2,candidates:1,paused:0}}).join('\n')).not.toMatch(/钓竿|inspire/);
+  expect(JSON.stringify(goals)).toBe(prior);
+  const held=[{...goals[0],recheckHold:{reason:'unverified'}}];
+  expect(w.idleWorkFacts(snap,held,now,w.sceneGoals(null,now,held))?.parked).toBeUndefined();
+});

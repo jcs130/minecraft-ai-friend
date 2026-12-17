@@ -423,7 +423,7 @@ export function actionStateText(
   const available = q && !running && !q.waiting.length && !q.hold && !urgent && steps===undefined
     && ready?.windowId==null && !ready?.commandBusy && !ready?.escaping && !menu?.observationPaused;
   if (available && ready?.pausedGoalsOnly) {
-    groupShown = hint('目标均暂停。遵守约定，未约定等候时可做不冲突的短事。') || hint('目标均暂停，保留约定。');
+    groupShown = hint('表内目标均暂停。有停手或等待约定就遵守，否则可按自主权限另做短事。') || hint('表内目标均暂停，保留约定。');
   } else if (group && available && now<group.expiresAt
       && Number.isSafeInteger(group.slot) && group.slot>0 && group.slot<100) {
     const other = group.other;

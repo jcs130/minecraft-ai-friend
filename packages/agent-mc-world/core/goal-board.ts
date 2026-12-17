@@ -242,7 +242,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       error: `mc_goal 有未知字段: ${extras.join(', ')}。顶层每次只选一项：{} 查询；`
         + 'add:{text,plan:[{do,verify|judgment}],kind?,target?}；'
         + 'revise:{slot,expectedRevision,text,plan,reason}（reason 可省）；'
-        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/resume/anchorSign；done:槽位号；drop:{slot,expectedRevision,reason}。',
+        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/anchorSign；resume:槽位号；done:槽位号；drop:{slot,expectedRevision,reason}。',
     };
   }
   const given = operations.filter((k) => args[k] !== undefined && args[k] !== null);

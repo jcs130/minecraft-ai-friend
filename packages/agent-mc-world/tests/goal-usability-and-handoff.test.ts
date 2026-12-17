@@ -214,3 +214,23 @@ describe('goal help on the compressed tool menu', () => {
     expect(GOAL_PLAN_OUTLINE).toMatch(/evidenceId.*16位小写十六进制/);
   });
 });
+
+it('corrects misplaced slot commands without authorizing a resume, a completion or a new project',()=>{
+  for(const name of ['mc_goal','mymc_goal']){
+    const base=MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_goal')!;
+    const outline=deferToolParameters({...base,name})!;
+    for(const bad of [{slot:2,action:'resume'},{action:'resume',slot:2},{operation:'resume',slot:3},{resume:{slot:4}}]){
+      const result=outline.validate(bad)!;
+      expect(result.data).toMatchObject({executed:false,retryable:false,minimal_legal_example:{}});
+      expect(result.data.message).toMatch(/resume.*整数.*原槽.*核实/u);
+      expect(result.data.message).not.toMatch(/\d|add|新建/u);
+    }
+    for (const input of [{slot:2,action:'resume',operation:'done'},{action:'resume',pause:1},{slot:2,action:'not-a-real-op'}]) {
+      expect(outline.validate(input)!.data.message).not.toContain('resume');
+    }
+    expect(outline.validate({resume:2})).toBeUndefined();
+    const done=outline.validate({action:'done',slot:3})!;
+    expect(done.data.message).toMatch(/done.*整数.*验收/u);
+    expect(done.data.minimal_legal_example).toEqual({});
+  }
+});

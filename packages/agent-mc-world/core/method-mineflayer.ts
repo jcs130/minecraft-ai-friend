@@ -27,7 +27,7 @@ import { flightState } from './flight.ts';
 import { bodyInWater } from './terrain.ts';
 import { sendDismount } from './skills-interact.ts';
 import { observedEffect, sampleEffect } from './observed-effect.ts';
-import { readWorldIdentity } from './world-scope.ts';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 
 const nativeCalls = new AsyncLocalStorage<() => void>();
 const guarded = new WeakSet<object>();
@@ -157,7 +157,7 @@ export class MineflayerMethod {
     if (!bot || this.opts.getBot() !== bot || !baseline) return;
     const world = readWorldIdentity(bot);
     if (world.key !== baseline.world.key || world.revision !== baseline.world.revision) return;
-    return observedEffect('mineflayer', bot.game.dimension, null, baseline.sample, sampleEffect(bot, null));
+    return observedEffect('mineflayer', worldDimensionOf(bot), null, baseline.sample, sampleEffect(bot, null));
   }
   private releaseNativeInput(): void {
     this.releaseInput?.(); this.releaseInput = null;

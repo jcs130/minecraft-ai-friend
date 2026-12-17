@@ -8,6 +8,22 @@ export function argumentDiagnostics(errors: readonly ErrorObject[] | null | unde
     expected: { rule: e.keyword, ...e.params }, problem: e.message ?? problem,
   }));
 }
+// Correct an unambiguous *shape*. In particular, never turn the attempted
+// slot or a caller-controlled field into an executable state mutation.
+function scalarGoalHint(attempt: unknown) {
+  if (!attempt || typeof attempt !== 'object' || Array.isArray(attempt)) return;
+  const row = attempt as Record<string, unknown>;
+  const keys = Object.keys(row);
+  const discriminator = keys.filter(k => k === 'action' || k === 'operation');
+  const op = keys.length === 1 ? keys[0]
+    : keys.length === 2 && Object.hasOwn(row, 'slot') && discriminator.length === 1
+      ? row[discriminator[0]!] : undefined;
+  if (op !== 'resume' && op !== 'done') return;
+  return `顶层只写 ${op}，值为整数原槽位号。不要传 action、operation 或另列 slot。`
+    + (op === 'resume' ? '核实原暂停条件已解除后才恢复。' : '先用实际验收结果确认达标。')
+    + '不确定槽位时用 {} 只读核对。本次未写入。';
+}
+
 export function invalidToolArguments(name: string, errors: readonly ErrorObject[] | null | undefined,
   schema: Record<string,unknown>, problem = 'Invalid arguments', attempted?:unknown) {
   const details = argumentDiagnostics(errors, problem);
@@ -35,7 +51,9 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
   const probe = board && (op === 'revise' || op === 'add')
     ? /^\/(revise|add)\/plan\/(\d{1,2})\/verify(?:\/|$)/u.exec(first?.instancePath ?? '')
     : null;
+  const slotHint = board ? scalarGoalHint(attempted) : undefined;
   const correction = !board ? problem
+    : slotHint ? slotHint
     : probe && probe[1] === op
       ? `${op}.plan 第 ${Number(probe[2]) + 1} 步 verify.source 仅 block/inventory/equipment/blueprint/position/entity/item/status。`
         + 'status 只查自身 field:health/food/oxygen/burning 与 equals。外部任务或命令回执用同一步 judgment 写验收标准，二选一。'
@@ -47,5 +65,5 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
   return { status: 'invalid_arguments', reason: 'schema_validation', message: `Invalid arguments: ${correction}`, completed: 0, remaining: null,
     retryable: false, retry_after: null, next_safe_read: null, executed: false,
     errors: details, tool: name,
-    minimal_legal_example: example ?? fallback };
+    minimal_legal_example: slotHint ? {} : example ?? fallback };
 }
