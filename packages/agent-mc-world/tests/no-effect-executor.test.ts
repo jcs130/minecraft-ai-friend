@@ -5,16 +5,18 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { Executor, type TaskReport } from '../core/executor.ts';
 import { SkillNoop } from '../core/skill-context.ts';
+import { InventoryClickSyncError } from '../core/inventory-click-sync.ts';
 
-const pickup = vi.hoisted(() => ({ calls: 0 }));
+const pickup = vi.hoisted(() => ({ calls: 0, toss: vi.fn() }));
 vi.mock('../core/skills-container.ts', async original => ({
   ...await original<typeof import('../core/skills-container.ts')>(),
+  skillToss: pickup.toss,
   skillPickup: async () => { pickup.calls++; throw new SkillNoop('No matching drop; no inventory gain'); },
 }));
 const require = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
 const registry = require('minecraft-data')('1.21.1');
-afterEach(() => { vi.useRealTimers(); pickup.calls = 0; });
-function fixture() {
+afterEach(() => { vi.useRealTimers(); pickup.calls = 0; pickup.toss.mockReset(); });
+function fixture(diag?: {write: ReturnType<typeof vi.fn>}) {
   vi.useFakeTimers(); let id = 0; const reports: TaskReport[] = [];
   const bot = Object.assign(new EventEmitter(), {
     registry, entity: { id: 1, position: new Vec3(.5, 75, .5), onGround: true },
@@ -24,7 +26,7 @@ function fixture() {
     setControlState: vi.fn(), pathfinder: { stop: vi.fn(), setGoal: vi.fn(), goto: vi.fn(async () => {}), isMoving: () => false },
   }) as unknown as Bot;
   const log = { child() { return this; }, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {} };
-  const exec = new Executor({ getBot: () => bot, report: r => reports.push(r), log: log as never, nextId: () => ++id, fleeHealth: () => 0 });
+  const exec = new Executor({ diag: diag as never, getBot: () => bot, report: r => reports.push(r), log: log as never, nextId: () => ++id, fleeHealth: () => 0 });
   return { bot, exec, reports };
 }
 const plan = () => [{ skill: 'goto' as const, at: [0, 75, 0] }, { skill: 'pickup' as const, item: 'phantom_membrane', needs: [1] }];
@@ -75,4 +77,42 @@ it('rejecting a repeated empty pickup cannot interrupt an unrelated accepted nav
   expect(exec.status().running?.id).toBe(before.running?.id);
   expect((bot.pathfinder.stop as any).mock.calls.length).toBe(stops);
   settle(); await vi.runAllTimersAsync(); exec.shutdown();
+});
+
+it.each([
+  ['rollback', 'server'], ['rollback', 'local'], ['window-replaced', 'local'],
+  ['pending', 'local'], ['quarantined', 'local'],
+] as const)(
+  'keeps %s (%s evidence) distinct from success and model error even when near is already met', async (why, source) => {
+  const diag = { write: vi.fn() };
+  const { exec, reports } = fixture(diag);
+  try {
+    pickup.toss.mockRejectedValueOnce(new InventoryClickSyncError('unconfirmed inventory', why, source === 'local' ? undefined : source));
+    const admission = exec.submitDetailed([
+      { skill: 'toss', item: 'bone', count: 1, expect: { near: [0,75,0] } },
+      { skill: 'pickup', item: 'bone', needs: [1] },
+    ], 'append');
+    expect(admission.accepted).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(pickup.toss).toHaveBeenCalledOnce();
+    expect(pickup.calls).toBe(0);
+    const last = reports.at(-1);
+    expect(last?.kind).toBe('blocked');
+    expect(last?.steps?.[0]).toMatchObject({ outcome:'fail', code:'inventory-click-sync',
+      decision:{status:'unknown',retryable:false,reason:'inventory-click-sync'} });
+    expect(last?.steps?.[1]?.outcome).toBe('skip');
+    expect(last?.steps?.[0]?.detail?.text).toBe('unconfirmed inventory');
+    expect(diag.write).toHaveBeenCalledWith(expect.objectContaining({event:'blocked',
+      data:expect.objectContaining({code:'inventory-click-sync',source,syncReason:why})}));
+  } finally { exec.shutdown(); }
+});
+it('does not infer a click rollback from human-readable text', async () => {
+  const { exec, reports } = fixture();
+  try {
+    pickup.toss.mockRejectedValueOnce(new Error('inventory-click-sync'));
+    expect(exec.submitDetailed([{ skill: 'toss', item: 'bone', count: 1 }], 'append').accepted).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(reports.at(-1)?.steps?.[0]?.code).toBeUndefined();
+    expect(reports.at(-1)?.steps?.[0]?.detail?.text).toContain('技能内部错误');
+  } finally { exec.shutdown(); }
 });

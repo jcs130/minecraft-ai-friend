@@ -139,7 +139,8 @@ it('records interrupted observations without closing or transferring into a repl
   expect(r.clicks.every(click => click.windowId === 1)).toBe(true);
   expect(r.notes.filter(n => n.event === 'stow-done').map(n => [n.data.status, n.data.confirmed]))
     .toEqual([['timeout', 0], ['timeout', 0]]);
-  expect(r.absorb.mock.calls[0]).toEqual([1, expect.stringContaining('包里没回灌确认'), true]);
+  expect(r.absorb.mock.calls[0]).toEqual([1, expect.stringContaining('包里没回灌确认'), true,
+    expect.objectContaining({ status:'unknown', unit:'items', completed:null, remaining:null, retryable:false })]);
 });
 
 it.each(['at','open'] as const)('distinguishes a verified container selector miss from an attempted transfer (%s)',async source=>{
@@ -308,4 +309,26 @@ it('does not try a different chest after an unconfirmed transfer', async()=>{
   const result=await settled(skillTake(bot,{skill:'take',item:'bread',count:1},ctx));
   expect(result).toMatchObject({error:{code:'container-transfer-unconfirmed'}});
   expect(bot.openContainer).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('preserves click uncertainty without trying another chest (explicit=%s)', async explicit => {
+  const { bot, ctx } = rig(false);
+  const cells = [new Vec3(1,64,0), new Vec3(0,64,1)];
+  bot.blockAt = fixtureTerrain(bot.registry, cells.map(cell => [cell,'chest'] as [Vec3,string]));
+  bot.entities = {};
+  bot.findBlocks = () => cells;
+  const error = new InventoryClickSyncError('unverified transfer', 'rollback', 'server');
+  const withdraw = vi.fn().mockRejectedValue(error);
+  const open = bot.openContainer, Item = mf('prismarine-item')(bot.registry);
+  bot.openContainer = vi.fn(async () => {
+    const win = await open();
+    win.updateSlot(0, new Item(bot.registry.itemsByName.bread.id, 1));
+    win.withdraw = withdraw;
+    return win;
+  });
+  const call = { skill:'take', item:'bread', count:1 } as const;
+  const operation = explicit ? takeFromChestAt(bot, call, cells[0], bot.blockAt(cells[0]), ctx) : skillTake(bot, call, ctx);
+  await Promise.all([expect(operation).rejects.toBe(error), vi.runAllTimersAsync()]);
+  expect(bot.openContainer).toHaveBeenCalledOnce();
+  expect(withdraw).toHaveBeenCalledOnce();
 });

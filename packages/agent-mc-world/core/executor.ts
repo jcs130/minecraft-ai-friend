@@ -95,7 +95,7 @@ import { taskEffectProgress, type TaskEffectProgress } from './task-effect-progr
 import { NoEffectPlanBook, type NoEffectPlanReview } from './no-effect-plans.ts';
 import { captureDeathTarget, matchesDeathTarget, type DeathTargetIdentity } from './entity-death-identity.ts';
 import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
-import { assertInventoryClicksReady, isInventoryClickError } from './inventory-click-sync.ts';
+import { assertInventoryClicksReady, InventoryClickSyncError, isInventoryClickError } from './inventory-click-sync.ts';
 import { ContainerWindowOwnership } from './container-window-ownership.ts';
 import { isBabyPiglin, piglinIsHostile } from './piglin.ts';
 import {
@@ -766,7 +766,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     try { assertInventoryClicksReady(bot); }
     catch (err) {
       if (!isInventoryClickError(err)) throw err;
-      throw new SkillBlocked((err as Error).message, [], 'server', 'inventory-click-sync');
+      throw new SkillBlocked((err as Error).message, [], err instanceof InventoryClickSyncError ? err.source : 'local', 'inventory-click-sync');
     }
   }
   switch (call.skill) {
@@ -1491,7 +1491,7 @@ export interface TaskReport {
   progress?: TaskEffectProgress;
   /** Last completed step of a successful task. */
   lastSkill?: SkillCall['skill'];
-  steps?: Array<{ step: number; practiceInput?: RecoveryInput; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
+  steps?: Array<{ step: number; code?: SkillBlocked['code']; practiceInput?: RecoveryInput; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
     detail?: { text: string; chars: number; truncated: boolean }; observedEffect?: ObservedEffect;
     decision?: StepDecision; observation?: Record<string,unknown> }>;
   /** 同形状任务在短时间内再次未达整体目标时，附上上一回的受阻事实。 */
@@ -6854,12 +6854,18 @@ export class Executor {
           // A skill may lose its GUI/connection context without the executor
           // cancelling this task. Only a real cancellation has an external
           // terminal receipt; otherwise settle this step instead of orphaning it.
+          // A click can be rejected after dispatch as well as in the inventory precheck.
+          // A new authoritative snapshot restores access, not the effect of this step.
+          const syncReason = err instanceof InventoryClickSyncError ? err.reason : undefined;
           const blocked = err instanceof SkillBlocked ? err : err instanceof Aborted
             ? new SkillBlocked(`动作被打断：${err.by ?? '原生操作上下文已失效'}；本步未重放`, [], 'local', 'execution-context-changed')
-            : null;
+            : isInventoryClickError(err)
+              ? new SkillBlocked((err as Error).message || '库存点击未确认，未重试', [],
+                err instanceof InventoryClickSyncError ? err.source : 'local', 'inventory-click-sync')
+              : null;
           if (call.skill === 'transit' || call.skill === 'server_travel') transitBoundary = i + 1;
           if (call.skill === 'chat' && blocked?.code === 'execution-context-changed') staleCommand = i + 1;
-          const reason = blocked || err instanceof SkillNoop ? (err as Error).message : `技能内部错误: ${zhErrorText((err as Error).message)}`;
+          const reason = blocked?.message ?? (err instanceof SkillNoop ? err.message : `技能内部错误: ${zhErrorText((err as Error).message)}`);
           // 技能报阻但期望已达成(战利品自己进了包、人已经在目的地):按达成算
           const expect = call.expect ?? deriveExpect(bot, call);
           const verdict = expect && !nativeBodyBlockedReason(bot, call.skill) ? evaluateExpect(bot, expect, gainBase) : null;
@@ -6911,7 +6917,8 @@ export class Executor {
               lane: 'skill', event: 'blocked', taskId: id, durMs: Date.now() - startedAt,
               msg: `${describeSkill(call)}受阻: ${(err as Error).message}`,
               data: {
-                call, error: (err as Error).message, source: blockedSourceOf(err),
+                call, error: (err as Error).message, source: blockedSourceOf(blocked ?? err),
+                ...(syncReason ? { syncReason } : {}),
                 ...(blocked?.code ? { code: blocked.code } : {}),
                 ...(verdict ? { actual: verdict.actual } : {}),
               },
@@ -7310,7 +7317,8 @@ export class Executor {
     const retryKey = t && failedWaterStep ? waterRetryKey(t.steps[failedWaterStep.step - 1]) : undefined;
     this.opts.report({ ...report, text,
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
-      ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
+      ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck, code }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
+        ...(code ? { code } : {}),
         ...(siteCheck && observedEffect ? {practiceInput:{site:siteCheck}} :
           observedEffect ? recoveryInput(t.steps[step-1], observedEffect,
           outcome==='fail' && bot && worldDimensionOf(bot)===observedEffect.dimension
