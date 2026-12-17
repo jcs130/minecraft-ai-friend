@@ -56,7 +56,7 @@ import { INVENTORY_CLICK_CONFIRM_MS, inventoryClickState } from './inventory-cli
 import { attachTemporaryScaffoldBook, temporaryScaffoldReadout } from './temporary-scaffold.ts';
 import { ScaffoldBook } from './scaffold-book.ts';
 import { setViewerBodyState } from './viewer-body-state.ts';
-import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine, workTermination } from './work-routines.ts';
+import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine, workTermination, WorkRoutineInputError } from './work-routines.ts';
 /**
  * MinecraftWorld — 实时游戏 World(worlds-minecraft),实时游戏 World 的范例实现。
  *
@@ -5325,11 +5325,33 @@ export class MinecraftWorld implements World {
       ...(stock && stock.food <= 6 ? {meal:{food:stock.food,candidates:stock.candidates,paused:stock.paused,pending}} : {}) };
   }
 
+  /** Wait only for the admitted method. Expiry/abort ends the wait, not the run. */
+  private async scriptAdmission(run: MethodRun, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome> {
+    const id = this.methodExecutionId(run.id);
+    let waitingCancelled = false;
+    try { await this.methods.wait(run.id, Number(args.waitMs ?? 0), signal); }
+    catch (error) { if (signal?.aborted) waitingCancelled = true; else throw error; }
+    const current = this.methods.read(run.id)[0];
+    const terminal = current.status !== 'running';
+    const result = this.methods.inspect(run.id) as Record<string, unknown>;
+    const summary = JSON.stringify({ ...result, ...(waitingCancelled ? { waitingCancelled } : {}) });
+    const heading = run.routine ? '工作脚本' : '方法';
+    return {
+      text: this.toolLog('mc_script', args, `${heading}#${run.id}${terminal ? '已取得程序终态' : '已启动，尚无执行终态'}：${summary}`),
+      ...(terminal && ['failed','cancelled'].includes(current.status) ? { failed: true } : {}),
+      execution: { kind: 'method', id, phase: terminal ? workTermination(current).phase : 'accepted', terminal,
+        goalCompleted: false, evidence: { localId: run.id, ...(run.mode === 'execution' ? { methodStarted:true } : {}),
+          ...(run.routine ? { routine: run.routine } : {}) } },
+    };
+  }
+
   private guardedTool(tool: ToolDef): ToolDef {
     const name = tool.name;
-    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast','mc_goal','mc_bag','mc_help'].includes(name)) return tool;
+    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast','mc_goal','mc_bag','mc_help','mc_script'].includes(name)) return tool;
     return { ...tool, handler: async (args, ctx) => {
       ctx?.signal?.throwIfAborted();
+      // Inspecting a recipe between two invalid starts must not clear that budget.
+      if (name === 'mc_script' && (args.routine as {op?: unknown} | undefined)?.op !== 'run') return tool.handler(args, ctx);
       const window = this.actionWindow ??= new ActionWindow();
       const scope = this.actionScope();
       let key = name;
@@ -5366,7 +5388,7 @@ export class MinecraftWorld implements World {
       if (scope !== this.actionScope()) return result;
       const change = name==='mc_command' && args.action==='run' || name==='mc_goal';
       const denial = change ? window.noteChange(scope,name,typeof result==='string'?{text:result}:result) : undefined;
-      const readArgumentsOnly = name==='mc_bag' || name==='mc_help';
+      const readArgumentsOnly = name==='mc_bag' || name==='mc_help' || name==='mc_script';
       if (readArgumentsOnly || name==='mc_observe' || name==='mc_do' || name==='mc_goal') {
         const rejected = window.noteArguments(scope,name,typeof result==='string'?{text:result}:result);
         if (rejected?.terminalNoRetry && typeof result!=='string') return {...result, feedback:rejected};
@@ -5380,6 +5402,13 @@ export class MinecraftWorld implements World {
           || (data?.readout as {continuationAvailable?:boolean}|undefined)?.continuationAvailable) return result;
         key += ':' + JSON.stringify(args.mode==='scene_graph' || args.mode==='camp'
           ? [ctx?.role,args.mode,data?.origin,data?.radius] : data?.query_anchor ?? null);
+      }
+      if (name === 'mc_do' && result.data?.executed === false &&
+          (result.data?.code === 'navigation.already-satisfied' || result.data?.reason === 'navigation.already-satisfied')) {
+        // This is a post-check. Re-evaluate every target first, even when two
+        // different adjacent targets led to the same stationary receipt.
+        const pos = this.bridge?.bot?.entity?.position;
+        if (pos) key = 'arrival:' + [pos.x, pos.y, pos.z].map(Math.floor).join(',');
       }
       const feedback = window.note(scope, key, result);
       if (denial) return { ...result, feedback:denial,
@@ -5555,35 +5584,44 @@ export class MinecraftWorld implements World {
         }
         if(args.scene!==undefined){try{if(Object.keys(args).length!==1||!args.scene||typeof args.scene!=='object'||Array.isArray(args.scene))throw Error('Use scene separately');
           return {text:JSON.stringify(this.practiceScenes(args.scene as Record<string,unknown>))};}catch(error){return {text:String(error),failed:true};}}
+        const invalid = (reason: string): ToolOutcome => ({ failed: true,
+          text: '未启动脚本。' + reason,
+          data: { status: 'invalid_arguments', code: args.routine === undefined ? 'arguments.script' : 'arguments.routine', executed: false } });
         try {
           const native = nativeInvocation(args);
           if (args.find !== undefined) args = blockFindRequest(args);
-          if(args.waitMs!==undefined&&(typeof args.waitMs!=='number'||!Number.isInteger(args.waitMs)||args.waitMs<0||args.waitMs>30000))throw new Error('waitMs须为0至30000');
+          if(args.waitMs!==undefined&&(typeof args.waitMs!=='number'||!Number.isInteger(args.waitMs)||args.waitMs<0||args.waitMs>30000))return invalid('waitMs须为0至30000');
           if (args.routine !== undefined) {
             const input = args.routine as Record<string, unknown>;
             if (!input || typeof input !== 'object' || Array.isArray(input)
-              || Object.keys(input).some(key => key !== 'op' && key !== 'id' && key !== 'category' && key !== 'params')) throw new Error('用 {routine:{op:"run",id},params:{...}}；category 仅用于 list。');
+              || Object.keys(input).some(key => key !== 'op' && key !== 'id' && key !== 'category' && key !== 'params')) return invalid('用 {routine:{op:"run",id},params:{...}}；category 仅用于 list。');
             if (Object.hasOwn(input, 'params')) {
-              if (input.op !== 'run') throw new Error('routine.params 仅用于 run；查询用 {routine:{op:"read",id}} 或 {routine:{op:"list"}}。');
-              if (Object.hasOwn(args, 'params')) throw new Error('params 与 routine.params 只能传一处。用 {routine:{op:"run",id},params:{...}}。');
+              if (input.op !== 'run') return invalid('routine.params 仅用于 run；查询用 {routine:{op:"read",id}} 或 {routine:{op:"list"}}。');
+              if (Object.hasOwn(args, 'params')) return invalid('params 与 routine.params 只能传一处。用 {routine:{op:"run",id},params:{...}}。');
             }
-            if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate'].includes(key))) throw new Error('用 {routine:{op:"list"}} 查内置脚本；运行后用 {runId:编号,waitMs:1000} 等待。');
+            if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate', ...(input.op === 'run' ? ['waitMs'] : [])].includes(key))) {
+              return invalid(input.op === 'run'
+                ? '启动只传 {routine:{op:"run",id},params}，可加 durationMs、validate 或 waitMs。移除 runId、call 和其他字段。拿到编号后另传 {runId:原编号,waitMs:1000} 读结果。'
+                : '用 {routine:{op:"list"}} 查内置脚本，或 {routine:{op:"read",id}} 查参数。不与运行字段混用。');
+            }
             if (input.op === 'list' || input.op === 'read') {
               if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined) || (input.op === 'read' && input.category !== undefined)) {
-                throw new Error('用 {routine:{op:"list",category?}} 或 {routine:{op:"read",id:"craft_to_stock"}}，不要附加无关参数。');
+                return invalid('用 {routine:{op:"list",category?}} 或 {routine:{op:"read",id:"craft_to_stock"}}，不要附加无关参数。');
               }
-              if (input.op === 'read' && /^\d+$/.test(String(input.id))) throw new Error(`用 {runId:${Number(input.id)}} 读执行回执；routine.read 的 id 是内置脚本名称，例如 "craft_to_stock"。`);
+              if (input.op === 'read' && /^\d+$/.test(String(input.id))) return invalid(`用 {runId:${Number(input.id)}} 读执行回执；routine.read 的 id 是内置脚本名称，例如 "craft_to_stock"。`);
               return this.toolLog('mc_script', args, JSON.stringify(input.op === 'list' ? listWorkRoutines(input.category) : readWorkRoutine(input.id)));
             }
-            if (input.op !== 'run') throw new Error('routine.op 只认 list/read/run');
-            if (input.category !== undefined) throw new Error('routine.category 仅用于 op:"list"');
-            if (args.validate !== undefined && typeof args.validate !== 'boolean') throw new Error('validate须为布尔值');
+            if (input.op !== 'run') return invalid('routine.op 只认 list/read/run');
+            if (input.category !== undefined) return invalid('routine.category 仅用于 op:"list"');
+            if (args.validate !== undefined && typeof args.validate !== 'boolean') return invalid('validate须为布尔值');
             const restricted = args.validate === true ? null : this.restrictedWorld();
             if (restricted) throw new Error(restricted);
             if (args.validate !== true && (!this.executor || !this.bridge?.bot?.entity)) throw new Error('Minecraft尚未连接');
             const request = prepareWorkRoutine(input.id, Object.hasOwn(input, 'params') ? input.params : args.params);
+            ctx.signal?.throwIfAborted();
             const run = this.methods.start({ ...request,
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
+            if (args.waitMs) return await this.scriptAdmission(run, args, ctx.signal);
             return { text: this.toolLog('mc_script', args, `工作脚本#${run.id}已启动，尚无执行终态：${JSON.stringify(run)}`),
               execution: { kind: 'method', id: this.methodExecutionId(run.id), phase: 'accepted', terminal: false, goalCompleted: false, evidence: { localId: run.id, routine: run.routine } } };
           }
@@ -5647,19 +5685,17 @@ export class MinecraftWorld implements World {
               params: args.params as Record<string, unknown> | undefined,
               durationMs: args.durationMs as number | undefined, validate: args.validate === true,
               ...(graph && reference ? { procedure: { reference, graph } } : {}) });
-            let waitingCancelled=false;
-            try{await this.methods.wait(run.id,Number(args.waitMs??0),ctx.signal);}catch(error){if(ctx.signal?.aborted)waitingCancelled=true;else throw error;}
-            const current=this.methods.read(run.id)[0],terminal=current.status!=='running';
-            return {text:this.toolLog('mc_script', args, `方法#${run.id}${terminal?'已取得程序终态':'已启动，尚无执行终态'}：${JSON.stringify({...(this.methods.inspect(run.id) as Record<string,unknown>),...(waitingCancelled?{waitingCancelled:true}:{})})}`),
-              ...(terminal&&['failed','cancelled'].includes(current.status)?{failed:true}:{}),
-              execution:{kind:'method',id:this.methodExecutionId(run.id),phase:terminal?workTermination(current).phase:'accepted',terminal,goalCompleted:false,evidence:{localId:run.id}}};
+            return await this.scriptAdmission(run, args, ctx.signal);
           }
           if (args.runId !== undefined && (!Number.isInteger(args.runId) || Number(args.runId) <= 0)) throw new Error('runId须为正整数');
           if (args.call !== undefined && (args.runId === undefined || !Number.isInteger(args.call)
             || Number(args.call) < 1 || Number(args.call) > METHOD_LIMITS.reads + METHOD_LIMITS.calls)) throw new Error(`查整段脚本传 {runId:方法编号}；只看其中一次调用才加 call（1 至 ${METHOD_LIMITS.reads + METHOD_LIMITS.calls}），例如 {runId:3,call:1}`);
           if(args.runId!==undefined)await this.methods.wait(Number(args.runId),Number(args.waitMs??0),ctx.signal);
           return this.toolLog('mc_script', args, JSON.stringify(this.methods.inspect(args.runId as number | undefined, args.call as number | undefined)));
-        } catch (error) { return { text: this.toolLog('mc_script', args, String(error)), failed: true }; }
+        } catch (error) {
+          if (error instanceof WorkRoutineInputError) return invalid(error.message);
+          return { text: this.toolLog('mc_script', args, String(error)), failed: true };
+        }
       },
       // 路标表在受理这一刻取一次:at 写名字时按当刻登记解析
       mc_do: async (args, ctx) => this.enqueueTool('mc_do', args, (raw) => parseSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller, ctx),
@@ -11276,9 +11312,12 @@ export class MinecraftWorld implements World {
     // dropped, rewritten or decoded. Keep that fact separate from admission,
     // repetition and the later task outcome. No user-provided values in code.
     const adjusted = !!parsed.notes?.length;
-    return {text:receipt, ...(admitted && (sameShapeCount || adjusted) ? {feedback:{
+    const arrived = name === 'mc_do' && admittedTaskId === undefined && parsed.steps.length === 1
+      && parsed.steps[0].skill === 'goto' && ((admitted && completedImmediately) || rejection?.rule === 'navigation.already-satisfied');
+    return {text:receipt, ...(!arrived && admitted && (sameShapeCount || adjusted) ? {feedback:{
       ...(sameShapeCount ? {sameShapeCount} : {}), ...(adjusted ? {code:'arguments.adjusted'} : {}),
       outcomeKind: repeatWarning ? 'ok_repeat_warn' as const : 'ok' as const}} : {}), data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
+      ...(arrived ? { executed:false, code:'navigation.already-satisfied', ...(admitted ? {reused:true} : {}) } : {}),
       reason: rejection?.rule ?? null, ...(cause ? {code:cause.code,failedStep:cause.step} : {}), ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
       remaining: admitted ? completedImmediately ? 0 : null : parsed.steps.length, retryable:false, retry_after:null,
       // A queued task pushes its terminal result. Polling is not its next

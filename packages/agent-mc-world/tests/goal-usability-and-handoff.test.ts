@@ -187,6 +187,28 @@ describe('goal help on the compressed tool menu', () => {
     }
   });
 
+  it.each(['mc_goal','mymc_goal'])('reports equipment slot errors on the original step without implying main-hand use (%s)',name=>{
+    const outline=deferToolParameters({...tool,name})!;
+    for (const op of ['add','revise']) for (const array of [false,true]) {
+      const check={source:'equipment',slot:'main',item:'private-tool'};
+      const body={text:'private-project',...(op==='revise'?{slot:1,expectedRevision:4}:{}),
+        plan:[{do:'prepare',judgment:'Check first'}, {do:'wear',verify:array?[{source:'inventory',item:'bread',count:1},check]:check}]};
+      const input={[op]:body};
+      const bad=outline.validate(input)!;
+      expect(bad.data.message).toMatch(/第 2 步.*equipment.slot.*head.*offhand.*主手.*judgment/);
+      expect(bad.data.message).not.toMatch(/private-|source 仅|health/);
+      expect(bad.data.minimal_legal_example).toHaveProperty(op);
+      expect(parseGoal(input)).toMatchObject({error:expect.stringMatching(/offhand.*主手.*judgment/s)});
+      check.slot='head';check.item='iron_helmet';
+      expect(outline.validate(input)).toBeFalsy();
+      expect(parseGoal(input)).toMatchObject({kind:op});
+    }
+  });
+  it('distinguishes a loaded project from matching cells and proof of completion',()=>{
+    const b=parseGoal({add:{text:'review',plan:[{do:'review',verify:{source:'blueprint',key:'sample'}}]}});
+    expect(b).toMatchObject({error:expect.stringMatching(/loaded.*matched.*格数.*竣工/s)});
+  });
+
   it('also corrects an invalid status probe when the wire permits extra fields', () => {
     const bad = parseGoal({add:{text:'test',plan:[{do:'inspect',verify:{source:'status',check:'private-value'}}]}});
     expect(bad).toMatchObject({error:expect.stringMatching(/health.*judgment/s)});
