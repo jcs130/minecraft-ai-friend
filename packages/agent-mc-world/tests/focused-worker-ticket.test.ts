@@ -469,3 +469,22 @@ it('marks only unchanged same-subscription reads, preserving new progress and te
     expect(settled).toHaveBeenCalledTimes(1);
   }finally{finish(); await worker.settled(id,run).catch(()=>undefined);await close();}
 });
+
+it('classifies stale body runs and missing persisted tickets without starting a replacement goal',async()=>{
+  const {client, close}=await createWorkerFixture();
+  const decide=vi.fn(async()=>({type:'finish' as const,summary:'reported'}));
+  const worker=new MinecraftTaskWorker(client,{tools:['mc_do'], verify:createMinecraftTaskVerifier(client),decide});
+  const run=client.journal.run;
+  const tool=createMinecraftTaskAgentTool(worker,{currentRun:()=>run});
+  try {
+    for(const action of ['resume','status','cancel']){
+      for(const bodyRun of [run,run+'-stale']){
+        const receipt=await tool.handler({action,id:'missing-private',run:bodyRun},{role:'main',log:nullLogger()});
+        expect(JSON.stringify(receipt)).not.toContain('missing-private');
+        expect(receipt).toMatchObject({failed:true,feedback:{outcomeKind:'fail_precondition',code:'worker_ticket_unavailable',terminalNoRetry:true}});
+      }
+    }
+    expect(decide).not.toHaveBeenCalled();
+    expect(worker.activeTask()).toBeFalsy();
+  } finally {await close();}
+});

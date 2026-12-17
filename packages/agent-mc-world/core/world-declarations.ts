@@ -876,7 +876,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_bag',
     tags: ['read', 'snapshot'],
     description:
-      'Read inventory now. windowSlot and pages only for detail:"book". detail:"slots" lists stacks, item filters by name. detail:"storage" + at:[x,y,z] reads chest history, never live counts. Or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
+      'Read inventory. detail:"slots" is personal (no at). Use at:[x,y,z] only with detail:"storage" for prior chest counts. item filters stacks by name. windowSlot/pages only for detail:"book". Or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
       + 'what is in your hand, and what armour you are wearing. Read-only and instant — '
       + 'it never moves you, never touches the world and never touches the work queue. '
       + 'Use detail:"camp" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock. '

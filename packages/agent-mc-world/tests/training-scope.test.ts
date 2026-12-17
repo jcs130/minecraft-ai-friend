@@ -157,3 +157,14 @@ it('treats the native notebook partition check as common without assuming an acc
     .toMatchObject({bucket:'common',dependency:'common',reason:'generic-gate'});
   expect(failed('mc_memory',{action:'get',id:'unknown'}, {outcomeKind:'fail_exec'}).bucket).toBe('unknown');
 });
+
+it('separates shared ticket and analysis handle guards from stale connections in either ruleset',()=>{
+  for(const [tool,code] of [['mc_worker','worker_ticket_unavailable'],['mc_analyze','analysis_job_unavailable']]) {
+    expect(failed(tool,{}, {outcomeKind:'fail_precondition',code}))
+      .toMatchObject({bucket:'common',reason:'generic-gate'});
+    expect(failed(tool,{}, {outcomeKind:'fail_precondition',code:'execution-context-changed'}))
+      .toMatchObject({bucket:'runtime',dependency:'common'});
+  }
+  expect(failed('mc_duel',{}, {outcomeKind:'fail_precondition',code:'execution-context-changed'}))
+    .toMatchObject({bucket:'runtime',dependency:'pack'});
+});

@@ -9,7 +9,7 @@ import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction 
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
-import { ActionWindow, type ActionGate, visibleEngagement } from './action-feedback.ts';
+import { ActionWindow, type ActionGate, visibleEngagement, withReadSelectorRepair } from './action-feedback.ts';
 import { ExperienceEvidenceError, extractExecutionDiagnostic, operationInventory, operationActionHash } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
@@ -6295,6 +6295,14 @@ export class MinecraftWorld implements World {
           // reinterpret other modes or a free-text inventory query as storage.
           const detail = args.detail === undefined && args.at !== undefined ? 'storage' : args.detail;
           const validAt=Array.isArray(args.at)&&args.at.length===3&&args.at.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=30_000_000);
+          if (validAt && args.detail==='slots' && Object.keys(args).length===2) {
+            // A location and personal slots are incompatible. Neither read the
+            // other person's container nor silently replace one query with another.
+            const choices=[{detail:'slots'},{detail:'storage',at:args.at}];
+            return {failed:true,text:'slots 只查随身背包，换坐标重试也无效。查随身用 '+JSON.stringify(choices[0])
+              +'，查箱子历史用 '+JSON.stringify(choices[1])+'。历史不代表当前库存。',
+              data:{status:'invalid_arguments',code:'invalid_storage_lookup',executed:false,correction_choices:choices}};
+          }
           if (detail!=='storage'||Object.keys(args).some(k=>!['detail','at','query','item'].includes(k))
             || args.query!==undefined && (typeof args.query!=='string'||args.query.length>512)
             || args.item!==undefined && typeof args.item!=='string'
@@ -6510,7 +6518,7 @@ export class MinecraftWorld implements World {
     };
     return [...minecraftToolDecls().map((decl) => ({
       ...(decl.name === 'mc_query' ? serverQueryTool(this.serverQueryDefinitions()) : decl),
-      handler: handlers[decl.name],
+      handler: withReadSelectorRepair(decl.name, handlers[decl.name]!),
     })), ...this.extensionTools()].map(tool => this.guardedTool(tool));
   }
 
@@ -6816,11 +6824,16 @@ export class MinecraftWorld implements World {
     const keys = (allowed: string[]) => Object.keys(args).every(key => key === 'op' || allowed.includes(key));
     if (ctx.signal?.aborted) return fail('Minecraft analysis request was cancelled.');
     if (op === 'status' || op === 'cancel') {
-      if (!keys(['job_id']) || typeof job_id !== 'string' || job_id.length > 40) return fail('请给出原任务号 job_id。');
+      if (!keys(['job_id']) || typeof job_id !== 'string' || !job_id.trim() || job_id.length > 40)
+        return {failed:true,text:'status/cancel 只收原分析回执的 jobId，填入 job_id。没有编号就等 minecraft.analysis 事件，不猜编号。',
+          data:{status:'invalid_arguments',executed:false,code:'arguments.analysis_id'}};
+      const unavailable:ToolOutcome={failed:true,text:'本次连接没有对应的可用分析任务。核对原 jobId 或等结果事件，勿重发。',
+        data:{status:'precondition',executed:false,code:'analysis_job_unavailable'},
+        feedback:{outcomeKind:'fail_precondition',code:'analysis_job_unavailable',terminalNoRetry:true}};
       if (op === 'cancel') return this.analysisJobs.cancel(job_id)
-        ? { text: '已请求取消 ' + job_id } : fail('该任务已结束或不属于本次连接。');
+        ? { text: '已请求取消 ' + job_id } : unavailable;
       const receipt = this.analysisJobs.read(job_id);
-      return receipt ? { text: JSON.stringify(receipt), data: { ...receipt } } : fail('本次连接没有这条近期记录。');
+      return receipt ? { text: JSON.stringify(receipt), data: { ...receipt } } : unavailable;
     }
     const bot = this.bridge?.bot;
     const host = this.host;

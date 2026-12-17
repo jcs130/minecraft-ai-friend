@@ -179,3 +179,23 @@ it('locates a misplaced exploration in a compound route without suggesting a rep
   await f.call(valid);
   expect(f.native.mock.calls[0]?.[0]).toEqual(valid);
 });
+
+it('returns both validated geometries for a conflicting explore intent without deciding for the caller',async()=>{
+ const f=setup(),point={at:[15,73,-9],direction:'west',distance:12,goal:'private'};
+ for(const call of [{explore:point},{steps:[{skill:'explore',...point}]},point]){
+   const input=JSON.stringify(call),x=await f.call(call) as any;
+   expect(x).toMatchObject({failed:true,data:{executed:false,reason:'arguments.explore',
+    correction_choices:[{explore:{at:point.at}},{explore:{direction:'west',distance:12}}]}});
+   expect(x.data.minimal_legal_example).toBeUndefined();
+   for(const c of x.data.correction_choices)expect(x.text).toContain(JSON.stringify(c));
+   expect(JSON.stringify(x)).not.toContain('private');
+   expect(JSON.stringify(call)).toBe(input);
+ }
+ for(const call of [{explore:point,queue:'now'},{explore:{...point,extra:'private'}},{explore:{...point,at:[3]}},
+       {explore:{...point,direction:'up'}},{explore:{...point,distance:400}},{steps:[{skill:'explore',...point},{skill:'look'}]}]){
+   const x=await f.call(call) as any;
+   expect(x.failed).toBe(true);expect(x.data.correction_choices).toBeUndefined();
+   expect(JSON.stringify(x)).not.toContain('private');
+ }
+ expect(f.native).not.toHaveBeenCalled();expect(f.request).not.toHaveBeenCalled();
+});
