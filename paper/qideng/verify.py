@@ -22,6 +22,37 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def verify_downloads(directory: Path):
+    """Compare the independently downloaded files with the published edition's repository pins."""
+    from cloud.release.bundle import NAME
+    from cloud.release.check_update import digest, regular
+
+    edition = NAME.removesuffix(".zip").rsplit("-", 1)[-1]
+    require(re.fullmatch(r"qd[0-9]+[a-z]?", edition), "unrecognized release name")
+    manifest = ROOT / "reports" / edition / "public.sha256"
+    pins = {}
+    for row in manifest.read_text("ascii").splitlines():
+        match = re.fullmatch(r"([a-f0-9]{64})  ([A-Za-z0-9][A-Za-z0-9._-]+)", row)
+        require(match, "invalid public release entry")
+        pin, name = match.groups()
+        require(name not in pins, "duplicate public release entry")
+        pins[name] = pin
+    sums = ROOT / "cloud/release/SHA256SUMS"
+    require(pins.get("SHA256SUMS") == digest(sums) and NAME in pins, "wrong public release manifest")
+    for row in sums.read_text("ascii").splitlines():
+        pin, name = row.split("  ")
+        require(pins.get(name) == pin, "repository and public release disagree on " + name)
+    if edition == "qd22":
+        require(len(pins) == 9, "expected nine qd22 downloads")
+    if edition == "qd29":
+        for name in ("qideng-26.3-1.1.0.mrpack", "qideng-closet-1.1.0.jar"):
+            require(pins.get(name) == digest(ROOT / "portal/public" / name), "client asset changed: " + name)
+        require(len(pins) == 8, "expected eight qd29 downloads")
+    for name, pin in pins.items():
+        require(digest(regular(directory.absolute(), name)) == pin, "download differs: " + name)
+    print(f"OK: {edition} verified {len(pins)} public files")
+
+
 def verify_archives():
     from agents.verify_world import check_bundle
     from cloud.release.bundle import MODULES, NAME, WORLD, verify_plugin
@@ -61,7 +92,7 @@ def verify_archives():
             if name.startswith("qideng-folk-"):
                 actors = (ROOT / "society/src/main/resources/people.yml").read_text("utf8")
                 keys = set(re.findall(r'^  - "([a-z0-9]+)\|', actors, re.M))
-                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys | {"alia","qiyue"}}
+                textures = {f"assets/qideng/textures/entity/resident/{k}.png" for k in keys | {"alia","qiyue"} | {f"buddy{i}" for i in range(6)}}
                 art_root = "assets/qideng/textures/folio/"
                 plates = keys | {"linxi","suli","vera","mia","barton","allen","west","east"}
                 plates |= {f"tab{i}" for i in range(9)}
@@ -70,9 +101,9 @@ def verify_archives():
                 sys.path.insert(0,str(ROOT/"society"))
                 from desk import resources
                 desk = resources()
-                require(len(desk)==29 and all(z.read(k)==data for k,data in desk.items()), "desk art differs from source")
+                require(len(desk)==43 and all(z.read(k)==data for k,data in desk.items()), "desk art differs from source")
                 entries = json.loads(desk["assets/qideng/font/desk.json"])["providers"]
-                require(len(entries)==69 and len({e["chars"][0] for e in entries[:-1]})==68 and
+                require(len(entries)==83 and len({e["chars"][0] for e in entries[:-1]})==82 and
                         len(entries[-1]["advances"])==641 and all(
                             "assets/qideng/textures/"+e["file"][7:] in names for e in entries[:-1]),
                         "missing or overlapping chat icons")
@@ -93,8 +124,15 @@ def verify_archives():
                         len({r["chars"][0] for r in rules[:-1]}) == 240 and
                         [r["height"] for r in rules[:-1]] == [36+9*n for _ in range(5) for n in range(1,25) for half in range(2)]
                         and len(rules[-1]["advances"]) == 641, "five complete translucent panel sets")
-                require(names == textures | folio | set(desk) | set(chapters) | set(banners) | set(panels) | {"pack.mcmeta", font} and
-                        len({z.read(k) for k in textures}) == 36, "unexpected resident pack files")
+                import traveller
+                case = traveller.resources()
+                glyphs = json.loads(case["assets/qideng/font/companion.json"])["providers"]
+                letters = "".join(row for g in glyphs[:-1] for row in g["chars"])
+                require(len(case)==110 and len(glyphs)==102 and len(set(letters))==len(letters)==122 and
+                        all(chr(0xe000+n+i) in letters for n in (0xc0,0xd0,0xe0) for i in range(9)) and
+                        all(z.read(k)==raw for k,raw in case.items()),"companion dashboards, original clothes and inventory")
+                require(names == textures | folio | set(desk) | set(chapters) | set(banners) | set(panels) | set(case) | {"pack.mcmeta", font} and
+                        len({z.read(k) for k in textures}) == 42, "unexpected resident pack files")
                 providers = json.loads(z.read(font))["providers"]
                 bitmaps = providers[:-1]
                 require(len(bitmaps) == len(folio) == 51 and providers[-1]["type"] == "space" and
@@ -112,11 +150,11 @@ def verify_archives():
                 page=z.read("qideng-lookbook.html").decode("utf8")
                 require("connect-src 'none'" in page,"guide must run offline")
                 data=json.loads(page.split('<script id="data" type="application/json">',1)[1].split("</script>",1)[0])
-                require(len(data)==len({r["id"] for r in data})==len({r["texture"] for r in data})==43,"portrait set")
+                require(len(data)==len({r["id"] for r in data})==len({r["texture"] for r in data})==49,"portrait set")
                 require(len([r for r in data if r["friend"]])==40 and
-                        sum(len(r["poses"]) for r in data)==172,"guide contacts and poses")
+                        sum(len(r["poses"]) for r in data)==196,"guide contacts and poses")
     require(tracked == expected, "release set")
-    print("OK: 5 verified archives, 14 plugins, 36 ground skins, 43 optional models, offline guide and Cortico World", flush=True)
+    print("OK: 5 verified archives, 14 plugins, 42 ground skins, 49 optional models, offline guide and Cortico World", flush=True)
 
 
 def verify_west_street():
@@ -136,11 +174,12 @@ def verify_west_street():
             require(hashlib.file_digest(f, "sha256").hexdigest() ==
                     "b8d476d4353fd2a569f8b565d41da1ccb18f9a0295ebc4da7c8d7275145b153a",
                     "garden guide differs from the 12 approved synthetic-account screenshots and commands")
-        portal = Path(work) / "qideng-portal-26.3-qd20.zip"
+        subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/client/pack.py"), "--check"], check=True)
+        portal = Path(work) / "qideng-portal-26.3-qd29.zip"
         subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/package.py"), str(portal)], check=True)
         with portal.open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() ==
-                    "e573f1a1e7611dd0760f1a0e7fc6a8dfcd0db1bf07926254e3b87f99b1befbd1",
+                    "7a59fb98bb25cbb8f7dad457384520bdf32cf2e5bf7ba18e6f35ddf3b1456090",
                     "public portal changed, review the new allowlist, routes, bundle and release")
     print("OK: isolated website, 12 garden scenes, offline guild guide, 40 stores, 80 continuations, 40 collaborations, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
 
@@ -156,6 +195,11 @@ def verify_bundle():
             ROOT / "reports/QD18.md", ROOT / "reports/QD19.md", ROOT / "guild/README.md", ROOT / "guild/REPORT.md",
             ROOT / "reports/QD20.md", ROOT / "portal/README.md", ROOT / "guild/COURTYARD.md",
             ROOT / "guild/STUDIO.md", ROOT / "guild/TIDES.md", ROOT / "guild/SITE.md",
+            ROOT / "reports/QD21.md", ROOT / "reports/QD21A.md",
+            ROOT / "reports/QD22.md", ROOT / "reports/QD22-LIVE.md",
+            ROOT / "reports/QD23.md", ROOT / "reports/QD24.md", ROOT / "reports/QD25.md", ROOT / "reports/QD26.md", ROOT / "reports/QD27.md", ROOT / "reports/QD27-LIVE.md",
+            ROOT / "reports/QD28.md", ROOT / "reports/QD28-LIVE.md", ROOT / "reports/QD29.md", ROOT / "reports/QD29-LIVE.md", ROOT / "portal/client/README.md",
+            ROOT / "agents/COMPANION.md", ROOT / "wardrobe/COMPANIONS.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
         for link in re.findall(r"\]\(([^)]+)\)", doc.read_text("utf-8")):
@@ -259,7 +303,10 @@ def verify_quest():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--quest", action="store_true", help="check the story graph (requires PyYAML 6)")
+    parser.add_argument("--downloads", type=Path, help="also verify downloaded release files against reports/<edition>/public.sha256")
     args = parser.parse_args()
+    if args.downloads:
+        verify_downloads(args.downloads)
     verify_bundle()
     if args.quest:
         verify_quest()

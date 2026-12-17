@@ -45,7 +45,11 @@ def prepare(args, local=False, interval=300, wardrobe=WARDROBE):
     folder = plugins / "QidengSociety"
     folder.mkdir()
     (folder / "config.yml").write_text(
-        f"local-model: {str(local).lower()}\nambient-seconds: {interval}\nvisuals: true\n", "ascii")
+        f"local-model: {str(local).lower()}\nambient-seconds: {interval}\nvisuals: true\noffer-art-on-login: false\n", "ascii")
+    # Retain explicit mode for the existing opt-in/revocation tests. The automatic case removes this override.
+    cfg = plugins / "QidengVoice/config.yml"
+    cfg.parent.mkdir(exist_ok=True)
+    cfg.write_text("automatic: false\n", "ascii")
     if wardrobe:
         # Assemble against this run's Society and Voice jars, even on a clean checkout.
         subprocess.run([sys.executable, "-B", ROOT/"wardrobe/assemble.py", "--cache", args.cache], check=True)
@@ -126,7 +130,21 @@ class View(yard.Pages):
         wire = self.pages.get(timeout=10)
         assert wire[:2] == b"\x00\x0a"
         page = nbt(wire[1:2] + bytes(2) + wire[2:])
-        assert page["type"] == "minecraft:multi_action" and not page["pause"] and "按键选择" in str(page["actions"])
+        assert page["type"] == "minecraft:multi_action" and not page["pause"]
+        # Mouse, keyboard and controller share exactly six widgets. No duplicate click events in the artwork.
+        def callbacks(node):
+            if isinstance(node, dict):
+                if isinstance(node.get("id"), tuple):
+                    yield node["id"]
+                for child in node.values():
+                    yield from callbacks(child)
+            elif isinstance(node, list):
+                for child in node:
+                    yield from callbacks(child)
+        buttons = page["actions"]
+        assert len(buttons) == 6 and all("qideng:desk" in str(a["label"]) for a in buttons)
+        ids = [key for a in buttons for key in callbacks(a["action"])]
+        assert len(ids) == len(set(ids)) == 6 and not list(callbacks(page["body"]))
         assert "灯河百相" in str(page["title"]) and "qideng:folio" in str(page["body"])
         return page
 
@@ -207,7 +225,7 @@ def private(lab, p, view, q, other):
     cmd(p, "r01")
     card = view.card()
     assert "木槿" in str(card["body"]) and "qideng:folio" in str(card["body"])
-    assert "悄悄说" in str(card["body"]) and not card.get("inputs")
+    assert "悄悄说" in str(card["actions"]) and "悄悄说" not in str(card["body"]) and not card.get("inputs")
     cmd(p, "detail r01")
     dialog = view.page("木槿")
     assert "words" in str(dialog["inputs"])

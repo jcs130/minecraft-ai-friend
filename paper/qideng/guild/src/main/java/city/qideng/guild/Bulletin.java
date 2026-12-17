@@ -31,17 +31,15 @@ final class Bulletin {
             b.key("续闻 · "+item.title(),item.request(),TEAL,q->preview(q,k));
         }
     }
-    boolean requested(Player p,String id,String words) {
-        if(!words.matches(".*(续闻|昨天的事|昨天那事|昨天的货|街巷新事|昨天怎么样).*")) return false;
+    void inquire(Player p,String id) {
         g.market.tick();
         var u=g.desk.data(p);
         var c=g.db.town();
         for(var a:u.active.values()) if(a.dispatch!=null && (Arcs.here(a,id) || a.origin.equals(id))) {
-            g.arcs.show(p,a.origin); return true;
+            g.arcs.show(p,a.origin); return;
         }
         var current=c.dispatches.stream().filter(k->rules.shop(k).equals(id)).toList();
         if(current.size()==1) preview(p,current.getFirst()); else index(p,0);
-        return true;
     }
     void index(Player p,int page) {
         g.market.tick();

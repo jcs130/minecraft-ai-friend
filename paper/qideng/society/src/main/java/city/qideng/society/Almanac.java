@@ -27,10 +27,18 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 /** Vanilla, one-use dialogs. Possessing a button is never proof of proximity or identity. */
 final class Almanac implements Listener {
     private static final UUID PACK=UUID.fromString("2c311509-64f8-5fe6-9ae8-973a3951898a");
-    private static final String SHA="5b60b96f7dc3507db0e17c80c57edf8b3c670695";
-    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/d7c8d96874cc7871c830de9a3d271e57aaf53749/paper/qideng/cloud/release/qideng-folk-26.3.zip";
+    private static final String SHA="ee228984433ebebe36bc6e90ba89ec4a8484d395";
+    private static final String URL="https://raw.githubusercontent.com/jcs130/minecraft-ai-friend/b46a6744814260e7bd8b47b21632ac10cc984b95/paper/qideng/cloud/release/qideng-folk-26.3.zip";
     private static final List<String> AREAS=List.of("云津里","杉岚宿","白石镇","百工渡");
-    private final Set<UUID> requested=new HashSet<>();
+    private final Set<UUID> requested=new HashSet<>(), offered=new HashSet<>();
+    // Optional at the Minecraft prompt. Never re-open a declined pack in this session.
+    void welcome() {
+        for(var p:Bukkit.getOnlinePlayers()) {
+            if(!plugin.ready(p) || !offered.add(p.getUniqueId())) continue;
+            if(!p.getPersistentDataContainer().has(new NamespacedKey(plugin,"skip_art")))
+                pack(p,false);
+        }
+    }
     private final Map<UUID,UUID> windows=new HashMap<>();
     private final Map<UUID,Long> clicks=new HashMap<>(),packs=new HashMap<>();
     private final Society plugin;
@@ -73,13 +81,16 @@ final class Almanac implements Listener {
     void leave(Player p) {
         var id=p.getUniqueId();
         p.removeMetadata(Painted.LOADED,plugin);
-        requested.remove(id); windows.remove(id); clicks.remove(id); packs.remove(id);
+        offered.remove(id); requested.remove(id); windows.remove(id); clicks.remove(id); packs.remove(id);
     }
 
     private void pack(Player p,boolean off) {
         var id=p.getUniqueId();
         if(plugin.faces==null) { p.sendMessage("本服暂未启用居民外观。"); return; }
+        offered.add(id);
+        var skip=new NamespacedKey(plugin,"skip_art");
         if(off) {
+            p.getPersistentDataContainer().set(skip,org.bukkit.persistence.PersistentDataType.BYTE,(byte)1);
             requested.remove(id);
             plugin.faces.pack(p,false); p.removeMetadata(Painted.LOADED,plugin);
             p.removeResourcePack(PACK);
@@ -90,9 +101,10 @@ final class Almanac implements Listener {
         long now=System.currentTimeMillis();
         if(packs.getOrDefault(id,0L)>now) { p.sendMessage("请稍后重试。"); return; }
         packs.put(id,now+3000);
+        p.getPersistentDataContainer().remove(skip);
         requested.add(id);
         p.addResourcePack(PACK,URL,HexFormat.of().parseHex(SHA),
-            "灯河百相 · 行旅手册、剧情画面与居民衣装，约 11.1 MiB，来自 GitHub。可拒绝，保留文字版。",false);
+            "栖灯云城 · 立绘对话、伙伴皮肤与任务界面，约 15 MiB。可拒绝，仍能玩文字版。",false);
     }
     @EventHandler public void status(PlayerResourcePackStatusEvent e) {
         if(!PACK.equals(e.getID()) || plugin.faces==null) return;
@@ -104,12 +116,15 @@ final class Almanac implements Listener {
                 if(!plugin.ready(p) || plugin.faces.loaded(p)) return;
                 plugin.faces.pack(p,true);
                 if(plugin.faces.loaded(p)) p.setMetadata(Painted.LOADED,new org.bukkit.metadata.FixedMetadataValue(plugin,true));
-                p.sendMessage("灯河百相已启用。双手空着按交换副手键翻手册，对准任务标记听故事，潜行时翻画册。");
+                p.sendMessage(Component.text("灯河百相已启用。看着街坊说话或打字，右键可单独聊。",PEARL)
+                    .append(Component.text(" 〔语音〕",JADE).clickEvent(ClickEvent.runCommand("/qdvoice panel")))
+                    .append(Component.text(" 〔衣橱〕",HONEY).clickEvent(ClickEvent.runCommand("/qdysm"))));
             }
             default -> {
                 requested.remove(p.getUniqueId());
                 plugin.faces.pack(p,false); p.removeMetadata(Painted.LOADED,plugin);
-                if(plugin.ready(p)) p.sendMessage("居民资源包未启用，沿用原版人物与职业配色。");
+                if(plugin.ready(p)) p.sendMessage(Component.text("居民资源包未启用，当前是简洁界面。",MIST)
+                    .append(Component.text(" 〔重试立绘和皮肤〕",JADE).clickEvent(ClickEvent.runCommand("/folk pack"))));
             }
         }
     }
@@ -156,6 +171,10 @@ final class Almanac implements Listener {
                 if(a==null) a=plugin.target(p,false);
                 if(a==null) p.sendMessage("请走近一位居民再试。");
                 else page(p,a.person());
+            }
+            case "chat" -> {
+                var x=args.length==2?find(args[1]):null;
+                if(x!=null) whisper(p,x);
             }
             case "talk" -> {
                 var person=args.length>1?find(args[1]):null;
@@ -328,7 +347,8 @@ final class Almanac implements Listener {
         } else if(near) {
             tabs.add(menu.tab(0,"悄悄说","打开私聊输入框，只有"+x.name()+"能听到",u->whisper(u,x)));
         } else {
-            tabs.add(menu.tab(6,"去哪里",locate(x),u->detail(u,x)));
+            tabs.add(canGuide(p,x)? menu.tab(6,"带我去",locate(x),u->guideTo(u,x))
+                :menu.tab(6,"去哪里",locate(x),u->detail(u,x)));
         }
         var door=plugin.guild();
         tabs.add(section==Section.QUEST && door!=null && !x.distant()
@@ -348,19 +368,54 @@ final class Almanac implements Listener {
         Folio.show(p,x,near,locate(x),tabs,lesson,section==Section.SKILL);
     }
     private void whisper(Player p,Person x) {
+        chat(p,x,null);
+    }
+    // Capture the page only during the originating main-thread submit. Ordinary speech never opens a page.
+    private UUID submitting;
+    UUID dialogStamp(Player p) {
+        return submitting!=null && submitting.equals(windows.get(p.getUniqueId()))?submitting:null;
+    }
+    private void say(Player p,Person x,Society.Actor a,String words) {
+        var ticket=UUID.randomUUID();
+        windows.put(p.getUniqueId(),ticket);
+        submitting=ticket;
+        try {
+            if(x.island()) plugin.island.speak(p,x,words);
+            else plugin.life.speak(p,a,words,false);
+        } finally { submitting=null; }
+    }
+    void resume(Player p,Person x,UUID ticket,String line) {
+        if(ticket==null || !windows.remove(p.getUniqueId(),ticket) || !plugin.ready(p)
+                || p.getOpenInventory().getTopInventory().getType()!=org.bukkit.event.inventory.InventoryType.CRAFTING) return;
+        chat(p,x,line);
+    }
+    void chat(Player p,Person x,String line) {
         var a=plugin.actors.get(x.id());
         if(!(x.island()?plugin.island.nearby(p,x)!=null:plugin.near(p,a))) {
             p.sendMessage("等走近"+x.name()+"再聊吧。");
             return;
         }
         var menu=new Page(p);
+        String words=line==null?"你好，我是"+x.name()+"。今天想聊点什么？":line;
         menu.add("说给"+x.name()+"听",(u,w)->{
-            if(w.isBlank()) { page(u,x); return; }
-            if(x.island()) plugin.island.speak(u,x,w); else plugin.life.speak(u,a,w,false);
+            if(w.isBlank()) { chat(u,x,words); return; }
+            say(u,x,a,w);
         });
-        menu.add("返回小传",(u,w)->page(u,x));
-        menu.show(p,x.title(),List.of(token(TOKENS.getOrDefault(x.key(),Material.LANTERN),
-            Component.text(x.nature(),MIST))),true,2);
+        menu.add("最近在忙什么？",(u,w)->say(u,x,a,"最近在忙什么？"));
+        menu.add("听一段往事",(u,w)->say(u,x,a,"能讲一段你的故事吗"));
+        menu.add("告别",(u,w)->plugin.voice.finishGreeting(u));
+        var body=plugin.faces!=null && plugin.faces.loaded(p) && Folio.supported(x)
+            ?Folio.chat(x,words):token(TOKENS.getOrDefault(x.key(),Material.LANTERN),Component.text(words,PEARL));
+        menu.show(p,x.title(),List.of(body),true,2);
+    }
+    private boolean canGuide(Player p,Person x){
+        return !x.distant() && !x.companion() && p.hasPermission("qideng.travel")
+            && Bukkit.getPluginManager().isPluginEnabled("QidengCommons");
+    }
+    private void guideTo(Player p,Person x){
+        if(!canGuide(p,x) || !plugin.ready(p))return;
+        p.closeInventory();
+        p.performCommand("qidengcommons:menu find "+x.id());
     }
     private void detail(Player p,Person x) {
         var a=plugin.actors.get(x.id());
@@ -401,6 +456,7 @@ final class Almanac implements Listener {
         if(chapter!=null) menu.add("人物故事",(u,w)->plugin.stories.open(u,chapter));
         if(!x.distant() && Bukkit.getPluginManager().isPluginEnabled("QidengCommons"))
             menu.add("加好友 · 写信",(u,w)->u.performCommand("qidengcommons:menu connect "+x.id()));
+        if(canGuide(p,x))menu.add("带我去找"+x.name(),(u,w)->guideTo(u,x));
         menu.add("今日手记",(u,w)->journal(u,x));
         if(Folio.supported(x)) {
             menu.add("技能介绍",(u,w)->section(u,x,Section.SKILL));

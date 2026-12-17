@@ -12,6 +12,7 @@ HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE.parent))
 import build
 from models import ROSTER,outfit
+from client_index import index as client_index
 
 CLIENT='openysm-fabric-26.3-5.jar'
 URL='https://github.com/hongshaoluobotou/ModernYSM/releases/download/2.6.6.6-5/'+CLIENT
@@ -67,6 +68,7 @@ def assemble(cache):
         payload={'outfits/'+name+'.bin':raw for name,raw in encode(tmp,client,cache).items()}
         payload['outfits/roster.txt']=('\n'.join(ROSTER)+'\n').encode('ascii')
         with zipfile.ZipFile(client) as z:
+            payload["outfits/client.tsv"]=client_index(z)
             payload["META-INF/LICENSE-OpenYSM.txt"]=z.read("LICENSE")
             payload["META-INF/LICENSE-Apache-2.0.txt"]=license_file.read_bytes()
             for name in sorted(z.namelist()):

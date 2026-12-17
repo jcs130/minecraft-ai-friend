@@ -92,7 +92,7 @@ article{padding:clamp(25px,2.3vw,43px);display:flex;gap:21px;flex-direction:colu
 <button class="who" id="familiar"></button>
 <div class="action"><button class="cmd" id="copy"><code id="cmd"></code><span id="status" aria-live="polite">复制指令</span></button><p id="tip"></p></div>
 </article></div>
-<div class="fine"><span><b>栖灯云城</b>　40 位居民 · 3 套行装</span><span>离线图鉴 · 模型预览取自行装原始数据，实际显示以游戏为准</span></div></main></div>
+<div class="fine"><span><b>栖灯云城</b>　40 位居民 · 3 套行装 · 6 套伙伴衣装</span><span>离线图鉴 · 模型预览取自行装原始数据，实际显示以游戏为准</span></div></main></div>
 <noscript>请在本地浏览器开启 JavaScript 以查看居民和衣装。</noscript>
 <script id="data" type="application/json">/*ROSTER*/</script>
 <script>
@@ -253,7 +253,7 @@ function elem(tag,body){
   const n=document.createElement(tag);n.textContent=body;return n;
 }
 const num=i=>('0'+i).slice(-2);
-for(const name of ['全部','云津里','杉岚宿','白石镇','百工渡','浮空岛','行旅衣装']){
+for(const name of ['全部','云津里','杉岚宿','白石镇','百工渡','浮空岛','同行伙伴','行旅衣装']){
   const b=elem('button',name);
   b.onclick=()=>{area=name;$('find').value='';filter(true)};
   $('areas').appendChild(b);
@@ -305,17 +305,17 @@ function jump(rec){
 async function select(rec){
   if(!rec)return;
   current=rec;ready=false;elapsed=0;yaw=-.34;highlight(true);
-  const guest=rec.n>40,home=guest?rec.place:rec.town,ink=rec.palette;
+  const companion=rec.town==='同行伙伴',guest=rec.town==='行旅衣装',home=guest?rec.place:rec.town,ink=rec.palette;
   document.title=rec.name+' · 灯河百相';
   $('name').textContent=rec.name;$('profession').textContent=rec.job;
   $('nature').textContent=rec.temper;$('story').textContent=rec.story;
   $('place').textContent=rec.place;$('art').dataset.home=home;
-  $('plate').textContent=(guest?'行装  '+num(rec.n-40)+' / 03':'百相  '+num(rec.n)+' / 40');
-  $('wishhead').textContent=guest?'如何试穿':'眼下的心愿';
+  $('plate').textContent=companion?'伙伴  '+num(rec.n-43)+' / 06':(guest?'行装  '+num(rec.n-40)+' / 03':'百相  '+num(rec.n)+' / 40');
+  $('wishhead').textContent=guest||companion?'如何试穿':'眼下的心愿';
   $('wish').textContent=guest?'登录后用 /ysm 打开行装。安装适配的 ModernYSM 并用 /ysm on 启用同步，即可看到立体衣装。':rec.wish.replace(/。$/,'')+'。';
   $('colors').replaceChildren(...ink.map(c=>{const i=document.createElement('i');i.style.backgroundColor='#'+c;return i}));
   $('cmd').textContent=rec.cmd;$('status').textContent='复制指令';
-  let tip=guest?'普通客户端选好后，开启同步的朋友也能看到。输入 /ysm off 收起行装。':
+  let tip=companion?'可搭配同声部职业。使用可选资源包查看专属皮肤，或开启 ModernYSM 查看立体行装。':guest?'普通客户端选好后，开启同步的朋友也能看到。输入 /ysm off 收起行装。':
     '走到'+(home==='百工渡'?'六':/^s\d\d$/.test(rec.id)?'四':'八')+'格内，看着对方打字，或说“'+rec.name+'，你好”。双手空着，潜行加交换副手键翻开居民簿。';
   $('tip').textContent=guest?tip:rec.gender+'声  ·  '+tip;
   const pal=index.get(rec.friend),buddy=$('familiar');

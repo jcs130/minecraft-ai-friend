@@ -26,7 +26,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qideng-policy-") as tmp:
         cp = os.pathsep.join([tmp, *map(str, deps)])
         subprocess.run([jdk / "javac", "--release", "25", "-proc:none", "-encoding", "UTF-8",
-                        "-cp", cp, "-d", tmp, HERE / "PolicyCheck.java"], check=True)
+                        "-cp", cp, "-d", tmp, HERE / "PolicyCheck.java", HERE / "GuildRequestTest.java"], check=True)
+        subprocess.run([jdk / "java", "-ea", "-cp", cp, "city.qideng.guild.GuildRequestTest"], check=True)
         subprocess.run([jdk / "java", "-ea", "-cp", cp,
                         "city.qideng.guild.PolicyCheck", tmp, args.routes or "-",
                         args.calendar or "-", *([args.outcomes] if args.outcomes else [])], check=True)

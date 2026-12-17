@@ -155,6 +155,7 @@ final class SkyAgents implements Listener {
         long now=System.nanoTime();
         if(now<cooldown.getOrDefault(id,Long.MIN_VALUE)) { p.sendMessage("请等我说完这一句。"); return; }
         cooldown.put(id,now+400_000_000L);
+        sites.greet(role,p);
         var service=stories();
         if(service!=null) service.cancel(id);
         windows.remove(id);
@@ -310,11 +311,11 @@ final class SkyAgents implements Listener {
                 if(d2<bestDistSq) { bestDistSq=d2; focus=p; }
             }
             if(focus==null) {
-                if(npc.getYaw()!=home.get(role)) npc.setRotation(home.get(role),0);
+                if(!sites.walking(role) && npc.getYaw()!=home.get(role)) npc.setRotation(home.get(role),0);
                 continue;
             }
             var delta=focus.getEyeLocation().toVector().subtract(npc.getEyeLocation().toVector());
-            if(delta.lengthSquared()>.05 && now>=pointing.getOrDefault(role,Long.MIN_VALUE)) {
+            if(!sites.walking(role) && delta.lengthSquared()>.05 && now>=pointing.getOrDefault(role,Long.MIN_VALUE)) {
                 var direction=npc.getLocation().setDirection(delta);
                 npc.setRotation(direction.getYaw(),Math.clamp(direction.getPitch(),-24f,24f));
             }

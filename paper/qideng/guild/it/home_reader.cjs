@@ -18,14 +18,15 @@ const wire = bot._client = new EventEmitter()
 const send = data => wire.emit('custom_payload', {
   channel: 'qideng:home', data: Buffer.isBuffer(data) ? data : Buffer.from(JSON.stringify(data))
 })
-let registered
+let registered = []
 wire.state = 'play'
-wire.writeChannel = (channel, values) => { assert.equal(channel, 'minecraft:register'); registered = values }
+wire.writeChannel = (channel, values) => { assert.equal(channel, 'minecraft:register'); assert.equal(values.length, 1); registered.push(...values) }
 const silent = attach(bot)
 assert.deepEqual(registered, ['qideng:album'])
 send(card)
 assert.equal(silent.home(), null)
 silent.detach()
+registered = []
 const reader = attach(bot, null, { home: true })
 assert.deepEqual(registered, ['qideng:album', 'qideng:home'])
 let updates = 0

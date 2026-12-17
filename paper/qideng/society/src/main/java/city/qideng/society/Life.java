@@ -20,11 +20,16 @@ final class Life {
     final Director director;
     private final int interval;
     private final Map<UUID,Turn> privateTalk=new HashMap<>();
+    private record LastLine(Actor actor,String line,long expires) {}
+    private final Map<UUID,LastLine> previous=new HashMap<>();
+    void said(Player p,Actor a,String line) {
+        previous.put(p.getUniqueId(),new LastLine(a,line,now()+60_000));
+    }
     private final Map<UUID,Long> throttle=new HashMap<>();
     private final Map<String,Long> nextVisit=new HashMap<>();
     private final Map<String,Meet> busy=new HashMap<>();
     private final Set<Meet> meetings=new LinkedHashSet<>();
-    private record Turn(Player player,Actor actor,boolean voice,long due) {}
+    private record Turn(Player player,Actor actor,boolean voice,long due,UUID dialog) {}
     private record Contacts(Actor friend,Actor neighbor) {
         Actor target(Act act) { return act==Act.neighbor?neighbor:friend; }
     }
@@ -58,14 +63,16 @@ final class Life {
         var meet=busy.get(actor.id());
         if(meet!=null) end(meet);
         privateTalk.values().removeIf(t->t.actor==actor);
+        previous.values().removeIf(prev->prev.actor==actor);
         nextVisit.remove(actor.id());
     }
     void cancel(UUID id,boolean voiceOnly) {
         var active=privateTalk.get(id);
         if(active!=null && (!voiceOnly || active.voice)) privateTalk.remove(id);
-        if(!voiceOnly) throttle.remove(id);
+        if(!voiceOnly) { throttle.remove(id); previous.remove(id); }
     }
     void forget(UUID id,String only) {
+        previous.remove(id);
         var active=privateTalk.get(id);
         if(active!=null && (only==null || only.equals(active.actor.id()))) privateTalk.remove(id);
     }
@@ -79,6 +86,7 @@ final class Life {
         throttle.put(id,n+1600);
         return true;
     }
+    boolean busyWith(Player p) { return privateTalk.containsKey(p.getUniqueId()); }
     private boolean talking(Actor a) { return privateTalk.values().stream().anyMatch(t->t.actor==a); }
     private Actor friend(Actor a) { return city.actors.get(a.person().friend()); }
     private String friendName(Actor a) {
@@ -213,6 +221,9 @@ final class Life {
         var recalled=Taste.requested(words,memory.interest());
         String facts=optionsScene(a,contacts)+director.context(a.person(),a.body().getWorld().getTime());
         if(desk!=null && !a.person().distant()) facts+=desk.civicHint(a.id());
+        var last=previous.remove(p.getUniqueId());
+        if(last!=null && last.actor==a && last.expires>now())
+            facts+="。你刚才对这位来客说过「"+last.line+"」。听听他怎么接话，不要再重复这一句。";
         if(recalled!=null && !recalled.isEmpty()) facts+="。这次问到的喜好是"+recalled+"，按原词回答。";
         Set<Act> allowed=recalled==null?choices(a,contacts):Set.of(chat);
         // An explicit errand must not silently turn into a greeting or go to a different friend.
@@ -231,12 +242,13 @@ final class Life {
         }
         var request=new Input(director.today(a.person()),Mode.PLAYER,"旅人",friendName(a),facts,words,
             memory,likes(words),subject(words),allowed);
-        var turn=new Turn(p,a,voice,now()+7200);
+        var turn=new Turn(p,a,voice,now()+7200,city.book.dialogStamp(p));
         privateTalk.put(p.getUniqueId(),turn);
         if(!city.brain.submit(request,decision->answer(turn,contacts,request,decision))) {
             privateTalk.remove(p.getUniqueId());
             p.sendMessage("排队的人有点多，稍后再聊。");
         } else {
+            if(a.person().walker())city.residents.attend(a.uuid(),a.nativeGeneration(),p);
             // Do not let a shopkeeper walk behind the counter between accepting and answering.
             // The turn's identity matters even when the same player starts a new conversation.
             if(a.person().shop() && city.frontier.awaitReply(a.body(),p,
@@ -265,6 +277,9 @@ final class Life {
         p.sendMessage(Component.text(a.name()+"　",NamedTextColor.GOLD).append(Component.text(line,NamedTextColor.WHITE)));
         if(d.action()!=chat && !receipt.isEmpty()) p.sendActionBar(Component.text(a.name()+" · "+receipt,NamedTextColor.GREEN));
         city.voice.replyFolk(p,v,a.generation(),a.person().voice(),line);
+        said(p,a,line);
+        city.heard(p,a);
+        city.book.resume(p,a.person(),t.dialog,line);
         privateCount++;
         var guide=city.guild();
         if(guide!=null) guide.answered(p,new GuildDoor.Presence(a.id(),v.getUniqueId(),a.generation()));

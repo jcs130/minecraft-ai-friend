@@ -41,15 +41,16 @@ final class PartnerBody {
         return null;
     }
 
-    static void name(Villager body, CompanionBook.Profile p){
-        body.customName(Component.text(p.name(),NamedTextColor.AQUA)
-            .append(Component.text(" · "+p.persona().job+"伙伴",NamedTextColor.GRAY)));
+    static void name(Villager body, CompanionBook.Profile p,String display){
+        body.customName(Component.text(display,NamedTextColor.AQUA)
+            .append(Component.text(" · "+p.persona().job,NamedTextColor.GRAY)));
         body.setCustomNameVisible(true);
     }
 
-    static Villager create(Location spot,CompanionBook.Profile profile){
+    static Villager create(Location spot,CompanionBook.Profile profile,String display){
         Villager v=spot.getWorld().spawn(spot,Villager.class,SpawnReason.CUSTOM,false,body->{
             body.addScoreboardTag(TAG);
+            body.setVisibleByDefault(false);
             body.setPersistent(false);
             body.setAdult();
             body.setAgeLock(true);
@@ -62,7 +63,7 @@ final class PartnerBody {
             // run a village schedule or wander off while the owner is talking.
             body.setAware(false);
             body.setSilent(true);
-            name(body,profile);
+            name(body,profile,display);
         });
         return v.isValid()?v:null;
     }

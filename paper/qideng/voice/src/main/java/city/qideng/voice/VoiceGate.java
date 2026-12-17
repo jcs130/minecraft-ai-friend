@@ -13,6 +13,29 @@ final class VoiceGate {
     record Connection(boolean installed, boolean connected, boolean disabled, boolean grouped, double range) {}
     record Ticket(UUID listener, UUID body, long generation) {}
 
+    /** Prefer an unambiguous look. A lone, very close companion or resident also hears
+     * an unaddressed remark, but only when no other player could be the addressee. */
+    static final class Focus<T> {
+        private T close, gaze;
+        private int withinReach, looking;
+        private T companion;
+        void consider(T target,double squared,double dot) { consider(target,squared,dot,false); }
+        void consider(T target,double squared,double dot,boolean following) {
+            if (!(squared>=0 && squared<=16)) return;
+            if(squared<=6.25) {
+                if(following) companion=target;
+                else { withinReach++; close=target; }
+            }
+            if(dot>=.958) { looking++; gaze=target; }
+        }
+        T choose(boolean company) {
+            if(looking>0) return looking==1?gaze:null;
+            if(company || withinReach>1) return null;
+            // A player's own trailing companion should not silence the resident they approached.
+            return withinReach==1?close:companion;
+        }
+    }
+
     private final Set<UUID> optedIn = new HashSet<>();
     private final Set<UUID> muted = new HashSet<>();
     private final ConcurrentHashMap<UUID, Ticket> active = new ConcurrentHashMap<>();
@@ -32,7 +55,12 @@ final class VoiceGate {
             if (id != null) interrupt(id);
             input = id == null ? null : inputs.get(id);
             Long last = tails.get(player);
-            if (input == null && (last == null || now - last >= VoiceInput.QUIET)) return null;
+            // Normal nearby audio continues through SVC. A private utterance's tail,
+            // however, must never cross the mode boundary into chat or recognition.
+            if (input == null || input.nearby) {
+                if (last == null || now - last >= VoiceInput.QUIET) return input;
+                input = null;
+            }
             tails.put(player, now);
         }
         if (!cancel.getAsBoolean()) {

@@ -53,7 +53,7 @@ async function connect (name) {
     if (msg.includes('首次 /register')) register = true
     if (msg.includes('验证通过')) verified = true
   })
-  const reader = attach(bot, nbt, { home: process.argv[5] === 'garden' })
+  const reader = attach(bot, nbt, { home: process.argv[5] === 'garden', guide: process.argv[5] === 'garden' })
   const owner = name === 'QdCity'
   const observations = new Set()
   bot.on('qideng:page', p => {
@@ -66,6 +66,7 @@ async function connect (name) {
   })
   await wait(() => register && joined, 'spawn and registration prompt', 32000)
   assert.equal(reader.home(), null)
+  assert.equal(reader.guide(), null)
   bot.chat('/register ' + password + ' ' + password)
   await wait(() => verified, 'verified')
   return {
@@ -107,6 +108,14 @@ async function main () {
   out('ONE')
   const b = await connect('QdOther')
   out('READY')
+  if (process.argv[5] === 'companion') {
+    assert.equal((await lines.next()).value, 'COMPANION')
+    await require('../../agents/it/companion.cjs')({ a, b, out, wait, delay, assert })
+    await b.stop()
+    await a.stop()
+    out('COMPANION_COMPLETE')
+    process.exit(0)
+  }
   if (process.argv[5] === 'garden') {
     assert.equal((await lines.next()).value, 'GARDEN')
     await require('./garden.cjs')({ a, b, out, wait, lines, delay, assert, dep })

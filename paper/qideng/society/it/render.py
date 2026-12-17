@@ -81,6 +81,10 @@ def trial():
                 wait('joined',105)
                 time.sleep(3.5)
                 yard.send(lab,'commonscheck','COMMONS ready=true verified=1 basic=1 unsafe=0')
+                # Keep the resident-only count meaningful. partner_views.py covers active companions.
+                yard.require_count(lab,'@e[tag=qd_private_companion]',1)
+                scene('pet-rest',2)
+                yard.require_count(lab,'@e[tag=qd_private_companion]',0)
                 lab.send('tp QdCity 3.5 71 6.5')
                 lab.wait('Teleported QdCity')
                 time.sleep(4)
@@ -193,7 +197,6 @@ def trial():
                         scene('shot-switch')
                         scene('exit')
                         scene('handbook')
-                        scene('pad')
                         scene('shot-pad')
                         scene('pad-guide')
                         scene('shot-padguide')

@@ -4,7 +4,7 @@ import java.util.Arrays;
 import java.util.UUID;
 import java.util.function.Supplier;
 
-/** One opt-in session, one decoder. SVC and the main thread share only this short-lived buffer. */
+/** One authorized SVC session, one decoder. No disk or broadcast access. */
 final class VoiceInput {
     interface Decoder {
         short[] decode(byte[] opus);
@@ -15,16 +15,37 @@ final class VoiceInput {
     static final int FRAME = 960, LIMIT = 6 * 48_000;
     static final long LEASE = 250_000_000L, QUIET = 400_000_000L;
     private final Decoder decoder;
+    final boolean nearby;
+    private double range = Double.POSITIVE_INFINITY;
+    private long sequence = Long.MIN_VALUE;
     private UUID target;
     private short[] samples;
     private int used, peak;
     private long checked, last, started;
     private boolean revoked, capped, ending, newUtterance;
 
-    VoiceInput(Decoder decoder) { this.decoder = decoder; }
+    VoiceInput(Decoder decoder) { this(decoder,false); }
+    VoiceInput(Decoder decoder,boolean nearby) { this.decoder = decoder; this.nearby=nearby; }
 
     synchronized boolean revoked() { return revoked; }
     synchronized boolean hasBegun() { return newUtterance; }
+    synchronized boolean collecting() { return used!=0; }
+    synchronized double range() { return range; }
+
+    synchronized boolean authorized(long now) {
+        if(revoked || now<checked) return false;
+        if(target!=null && now-checked<=LEASE) return true;
+        suppress(now);
+        return false;
+    }
+
+    synchronized void packet(Supplier<byte[]> payload,long now,long serial,double reach) {
+        if(revoked || serial<=sequence) return;
+        sequence=serial;
+        if(!(reach>0) || !Double.isFinite(reach)) { discard(); suppress(now); return; }
+        frame(payload,now);
+        if(used!=0) range=Math.min(range,reach);
+    }
     synchronized void suppress(long now) {
         capped = true;
         last = now;
@@ -44,12 +65,7 @@ final class VoiceInput {
 
     /** Supplier is deliberately lazy: even the Opus payload is inaccessible without a fresh target. */
     synchronized void frame(Supplier<byte[]> payload, long now) {
-        if (revoked || now - checked < 0) return;
-        if (target == null || now - checked > LEASE) {
-            // A player turning to a different NPC must start a new utterance.
-            suppress(now);
-            return;
-        }
+        if(!authorized(now)) return;
         if (capped) {
             if (now - last < QUIET) { last = now; return; }
             capped = false;
@@ -114,6 +130,7 @@ final class VoiceInput {
     private void clear() {
         if (samples != null) Arrays.fill(samples, (short) 0);
         samples = null;
+        range=Double.POSITIVE_INFINITY;
         used = peak = 0;
         capped = ending = newUtterance = false;
     }

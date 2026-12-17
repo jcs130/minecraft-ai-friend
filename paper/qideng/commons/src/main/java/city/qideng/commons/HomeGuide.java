@@ -15,7 +15,7 @@ final class HomeGuide {
     private static final Gson JSON=new Gson();
     private static final String[] STEPS={"claim","unpack","light","plant","return","greet","board"};
     private final Homesteads h;
-    private record Stamp(Card card,UUID world,boolean atHome) {}
+    private record Stamp(Card card,UUID world,boolean atHome,boolean met) {}
     private final Map<UUID,Stamp> sent=new HashMap<>();
     HomeGuide(Homesteads h) { this.h=h; }
     void leave(Player p) { sent.remove(p.getUniqueId()); }
@@ -26,13 +26,15 @@ final class HomeGuide {
         var d=c.site();
         var at=p.getLocation();
         boolean in=d!=null && p.getWorld()==h.world && Parcel.sector(at.getBlockX(),at.getBlockZ())==d.slot();
-        var stamp=new Stamp(c,p.getWorld().getUID(),in);
+        var stamp=new Stamp(c,p.getWorld().getUID(),in,h.tutorial.met(p));
         if(stamp.equals(sent.get(p.getUniqueId()))) return;
         var view=new LinkedHashMap<String,Object>();
         view.put("edition",1);
         view.put("world",p.getWorld().getKey().toString());
         view.put("quiet",c.quiet());
         view.put("next",label(c.next()));
+        if(d==null) view.put("welcome",Map.of("greeted",stamp.met(),"goal",stamp.met()?"claim":"greet",
+            "hint",stamp.met()?"选一处院子":"在云津里走近街坊，说你好或打字问候。也可以先安家。"));
         view.put("instruction",h.tutorial.detail(p,c));
         var done=new ArrayList<String>();
         for(int bit=1;bit<=BOARD;bit*=2) if(c.has(bit)) done.add(label(bit));

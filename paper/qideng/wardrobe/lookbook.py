@@ -42,7 +42,7 @@ def catalog():
         "maple":("枫红与蜜色","红叶色的披肩配成对的发结。转到背面，可以找到一面小小的旗帜。"),
         "dusk":("靛蓝与琥珀","深蓝长衣带一顶渡船帽，披风上缝着风帆。走动时留意身后的两片长摆。")
     }
-    for i,key in enumerate((*models.RESIDENTS,*models.LOOKS),1):
+    for i,key in enumerate((*models.RESIDENTS,*models.LOOKS,*models.PARTNERS),1):
         if key in models.LOOKS:
             name,origin,badge,colors,hair=models.LOOKS[key]
             job=origin+"行装"
@@ -51,6 +51,13 @@ def catalog():
             temper,story=styles[key]
             wish=friend=voice=gender=""
             action="/ysm wear "+key
+        elif key in models.PARTNERS:
+            row,_=models.PARTNERS[key]
+            _,name,job,town,temper,story,wish,friend,badge,colors,_,marker=row
+            place=town
+            gender="男" if marker=="male" else "女"
+            voice=""
+            action="/伙伴"
         else:
             row,_=models.RESIDENTS[key]
             _,name,job,town,temper,story,wish,friend,badge,colors,_,marker=row
@@ -71,7 +78,7 @@ def catalog():
                           friend=friend,voice=voice,gender=gender,cmd=action,style=models.SHAPE[key],crest=models.clothes.CRESTS[badge],
                           palette=colors.split(),texture=b64encode(texture).decode("ascii"),bones=bones,
                           poses={name:moves[name] for name in ("idle","walk","run","sneak")}))
-    assert len({x["name"] for x in files})==len(files)==43
+    assert len({x["name"] for x in files})==len(files)==49
     for item in files[:40]:
         assert item["friend"] in models.RESIDENTS and item["voice"]==cast[item["id"]][3]
     return files
@@ -93,4 +100,4 @@ if __name__=="__main__":
     data=make()
     dest.parent.mkdir(exist_ok=True,parents=True)
     dest.write_bytes(data)
-    print("PASS 40 residents + 3 travel looks",len(data),hashlib.sha256(data).hexdigest())
+    print("PASS 40 residents + 3 travel looks + 6 personal companions",len(data),hashlib.sha256(data).hexdigest())

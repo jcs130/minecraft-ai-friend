@@ -2,13 +2,14 @@ package city.qideng.guild;
 
 import city.qideng.society.GuildDoor;
 import java.util.*;
-import java.util.regex.Pattern;
+import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.*;
 import org.bukkit.block.Sign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.entity.*;
 import org.bukkit.event.*;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.PlayerInteractAtEntityEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -21,12 +22,11 @@ import static net.kyori.adventure.text.format.NamedTextColor.*;
 /** Two ephemeral public staff. All other faces, speech, island casts and schedules stay with Society. */
 final class Reception implements GuildDoor, Listener {
     final Guild g;
-    private static final Pattern BUSINESS=Pattern.compile(
-        ".*(?:归灯|那封信|接着说|委托|轮值|今天轮到|今日轮班|公会单|研修|复命|缺什[么麼]|缺啥|缺货|工作机会|要帮忙|能.{0,5}帮(?:你|忙)|有活|有事做|买点|想买|你卖|收购|货单|交货|送来了|交任务|接任务|任务进度|还有下文|接下来呢|买卖|有什么任务|交差|接着讲|然后呢|我回来了|公会的事|顺路|捎货|捎个|托付|捎去|送到了|小票|续闻|昨天的事|昨天那事|昨天的货|街巷新事|昨天怎么样|两家合办|合办簿|合办单|一起开工|学手艺|手艺札|教我一手|跟你学|旧信|上次的信|那件事后来|上封信|以前的信).*");
     static final Map<String,int[]> PLACES=Map.of("alia",new int[]{-44,75,-12},"qiyue",new int[]{-40,91,-68});
     private final Map<String,Villager> staff=new HashMap<>();
     private final Map<UUID,String> guides=new HashMap<>();
     private final Map<UUID,Long> recent=new HashMap<>();
+    private final Map<UUID,Integer> taps=new HashMap<>();
     private int age;
     Reception(Guild guild) {
         g=guild;
@@ -80,46 +80,44 @@ final class Reception implements GuildDoor, Listener {
             && commons.askHousing(p,words.strip())) return true;
         boolean staffer=PLACES.containsKey(id);
         if(!staffer && !g.market.residents.containsKey(id)) return false;
-        boolean title=!staffer && !g.db.failed() && g.checked.contains(p.getUniqueId())
-            && g.arcs.replies.mentions(g.db.page(p.getUniqueId()),id,words);
-        boolean harbor=g.waterfront!=null && words.matches(".*(潮汐里|世界任务|共建|新聚落|南岸|码头进度|雾礁|引潮门|世界首领|野外首领|讨伐).*")
-            && (id.equals("alia") || !g.db.town().harbor.done() && g.db.town().harbor.next().voice().equals(id));
-        if(!staffer && !title && !harbor && !BUSINESS.matcher(words).matches()) return false;
+        var page=!g.db.failed() && g.checked.contains(p.getUniqueId())?g.db.page(p.getUniqueId()):null;
+        var request=GuildRequest.parse(id,words,
+            page!=null && (id.equals(g.lanterns.target(page)) || g.arcs.at(page,id)),
+            page!=null && !staffer && g.arcs.replies.mentions(page,id,words));
+        if(request==GuildRequest.CHAT || request==GuildRequest.STUDIO && g.studio==null
+            || request==GuildRequest.ALBUM && g.gallery==null) return false;
+        if(request==GuildRequest.HARBOUR && (g.waterfront==null || !id.equals("alia")
+            && (g.db.town().harbor.done() || !g.db.town().harbor.next().voice().equals(id)))) return false;
         long now=System.currentTimeMillis();
-        if(recent.getOrDefault(p.getUniqueId(),0L)>now) return true;
+        if(recent.getOrDefault(p.getUniqueId(),0L)>now) {
+            p.sendActionBar(text("稍等一下，上一页刚翻开。",AQUA));
+            return true;
+        }
         recent.put(p.getUniqueId(),now+1200);
         g.desk.action(p,()->{
             var u=g.db.page(p.getUniqueId());
-            if(harbor && g.waterfront.conversation(p,id,words)) return;
-            if(staffer && g.studio!=null && words.matches(".*(拍照|拍张照|合影|自拍|写书|写日记|手账|留影).*")) {
-                g.studio.home(p);
-                return;
+            switch(request) {
+                case HARBOUR -> { g.waterfront.conversation(p,id,words); return; }
+                case STUDIO -> { g.studio.home(p); return; }
+                case ALBUM -> {
+                    if(words.contains("长廊") || words.contains("画廊")) g.gallery.wing(p,0);
+                    else g.gallery.album(p);
+                    return;
+                }
+                case MEMORY -> { g.arcs.book.remember(p,id); return; }
+                case LANTERNS -> { g.lanterns.open(p); return; }
+                case RETURN -> { resume(p,id); return; }
+                case PARTNERS -> { g.arcs.book.partners(p,id); return; }
+                case LEARN -> {
+                    if(staffer) g.arcs.handbook(p,0);
+                    else g.arcs.preview(p,id);
+                    return;
+                }
+                case NEWS -> { g.bulletin.inquire(p,id); return; }
+                case PARCEL -> { g.parcels.inquire(p,id); return; }
+                case CHAT -> { return; }
+                case COUNTER -> {}
             }
-            if(staffer && g.gallery!=null && words.matches(".*(樱花|相册|照片|艺术长廊|画廊).*")) {
-                if(words.matches(".*(长廊|画廊).*")) g.gallery.wing(p,0);
-                else g.gallery.album(p);
-                return;
-            }
-            if(words.matches(".*(旧信|上次的信|那件事后来|上封信|以前的信).*")) {
-                g.arcs.book.remember(p,id);
-                return;
-            }
-            if(words.contains("归灯") || id.equals("alia") && words.contains("那封信") ||
-                id.equals(g.lanterns.target(u)) && words.matches(".*(接着说|接着讲|然后呢|我回来了|还有下文).*")) {
-                g.lanterns.open(p);
-                return;
-            }
-            if(!staffer && words.contains("合办簿")) {
-                g.arcs.book.partners(p,id);
-                return;
-            }
-            if(title || words.matches(".*(学手艺|手艺札|教我一手|跟你学|两家合办|合办单|一起开工).*")) {
-                if(staffer) g.arcs.handbook(p,0);
-                else g.arcs.preview(p,id);
-                return;
-            }
-            if(g.bulletin.requested(p,id,words)) return;
-            if(!staffer && g.parcels.requested(p,id,words)) return;
             String speech=switch(id) {
                 case "alia" -> words.contains("声望") || words.contains("晋级") || words.contains("等级")?
                     "你现在是"+Charter.grade(u.grade)+"。"+g.charter.next(u):
@@ -131,7 +129,7 @@ final class Reception implements GuildDoor, Listener {
                 default -> g.arcs.line(u,id,g.market.policy.crafts.get(id).line());
             };
             g.society.guildLine(p,id,speech);
-            if(words.matches(".*(轮值|今天轮到|今日轮班).*")) g.jobs.notices.daily(p);
+            if(words.matches(".*(轮值|轮到谁|今日轮班).*")) g.jobs.notices.daily(p);
             else if(u.field!=null && words.matches(".*(公会单|复命|交差|交任务).*") &&
                 g.jobs.rules.patrons.get(u.field.job).actor().equals(id)) g.jobs.notices.show(p,g.charter.find(u.field.job));
             else if((id.equals("alia") || id.equals("qiyue")) && words.contains("研修")) g.jobs.skills.page(p);
@@ -145,7 +143,7 @@ final class Reception implements GuildDoor, Listener {
             else if(id.equals("alia") && words.matches(".*(缺货|收购|交货|清单|买卖).*")) g.market.board(p,0,0);
             else if(id.equals("alia") && words.contains("箱")) g.desk.pocket(p,0);
             else if(id.equals("alia") && words.contains("副本")) g.desk.index(p,0);
-            else if(words.matches(".*(交货|交差|接着讲|还有下文|我回来了).*") && g.arcs.at(u,id)) g.arcs.showNext(p,id);
+            else if(words.matches(".*(交货|交差).*") && g.arcs.at(u,id)) g.arcs.showNext(p,id);
             else open(p,id);
         });
         return true;
@@ -250,7 +248,7 @@ final class Reception implements GuildDoor, Listener {
         }
         return new int[]{38,72,18};
     }
-    void leave(UUID id) { recent.remove(id); guides.remove(id); }
+    void leave(UUID id) { recent.remove(id); taps.remove(id); guides.remove(id); }
     void tick() {
         ++age;
         for(var entry:PLACES.entrySet()) {
@@ -305,12 +303,28 @@ final class Reception implements GuildDoor, Listener {
             if(g.runs.of(p)==null) signpost(p,id);
         }
     }
-    @EventHandler(priority=EventPriority.HIGH)
+    @EventHandler(priority=EventPriority.HIGH,ignoreCancelled=true)
+    public void visitAt(PlayerInteractAtEntityEvent e) { visit(e); }
+    @EventHandler(priority=EventPriority.HIGH,ignoreCancelled=true)
     public void visit(PlayerInteractEntityEvent e) {
         if(!(e.getRightClicked() instanceof Villager v)) return;
         for(var pair:staff.entrySet()) if(v==pair.getValue()) {
             e.setCancelled(true);
-            if(e.getHand()==EquipmentSlot.HAND && g.playing(e.getPlayer())) talk(e.getPlayer(),pair.getKey(),"你好");
+            var p=e.getPlayer();
+            String id=pair.getKey();
+            if(e.getHand()!=EquipmentSlot.HAND || !g.playing(p) || p.getLocation().distanceSquared(v.getLocation())>16) return;
+            var proof=g.society.present(p,id);
+            if(proof==null || !proof.body().equals(v.getUniqueId())) return;
+            int tick=Bukkit.getCurrentTick();
+            var last=taps.get(p.getUniqueId());
+            if(last!=null && tick-last<12) return;
+            taps.put(p.getUniqueId(),tick);
+            if(p.isSneaking()) { open(p,id); return; }
+            boolean desk=id.equals("alia");
+            String hello=desk?"窗边的椅子还空着。坐一会儿吧，今天过得怎么样？":"从台阶一路上来，累了吧？先在这儿歇口气。";
+            var link=text(desk?"  〔公会柜台〕":"  〔试炼集合〕",AQUA)
+                .clickEvent(ClickEvent.runCommand(desk?"/qidengguild:qdguild":"/qidengguild:qdguild trial"));
+            g.society.guildGreeting(p,id,hello,link);
             return;
         }
     }

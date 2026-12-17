@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { once } from 'node:events'
@@ -62,13 +63,21 @@ test('only static assets including 40 registered portraits are served, no direct
     assert.match(r.headers.get('Content-Security-Policy'), /frame-ancestors 'none'/)
     assert.ok((await r.arrayBuffer()).byteLength > 100)
   }
+  for (const title of ['local', 'lights', 'lesson', 'sakura']) {
+    const r = await get('/qideng/guide/' + title + '.png')
+    assert.equal(r.status, 200)
+    assert.equal(r.headers.get('Content-Type'), 'image/png')
+    const bytes = Buffer.from(await r.arrayBuffer())
+    assert.equal(bytes.readUInt32BE(16), 1100)
+    assert.equal(bytes.readUInt32BE(20), 680)
+  }
   assert.equal(new Set(portraits).size, 40)
   for (const id of portraits) {
     const r = await get('/qideng/people/' + id + '.png')
     assert.equal(r.headers.get('Content-Type'), 'image/png')
     await r.body.cancel()
   }
-  for (const url of ['/api/v1/session', '/qideng/people/', '/qideng/.env', '/qideng/albums.sqlite', '/qideng/people/unknown.png']) {
+  for (const url of ['/api/v1/session', '/qideng/people/', '/qideng/.env', '/qideng/albums.sqlite', '/qideng/people/unknown.png', '/qideng/guide/people.png', '/reports/qd28/lesson.png']) {
     assert.equal((await get(url)).status, 404)
   }
 })
@@ -112,4 +121,32 @@ test('an authenticated fresh query is needed even for a previously seen work, di
   assert.equal((await query(null)).status, 503)
   assert.equal((await read('gallery/1')).status, 503)
   assert.equal((await read('world')).status, 503)
+})
+
+test('serve only the versioned client download and advertise it on both entry points', async t => {
+  const { get } = await open(t)
+  const file = 'qideng-26.3-1.1.0.mrpack'
+  const url = '/qideng/' + file
+  const expected = readFileSync(new URL('../public/' + file, import.meta.url))
+  const anchors = (await (await get('/')).text()).match(/<a [^>]*\bdownload\b[^>]*>/g)
+  assert.equal(anchors.filter(tag => tag.includes('href="' + url + '"')).length, 2)
+  for (const method of ['GET', 'HEAD']) {
+    const response = await get(url, { method, headers: { 'Accept-Encoding': 'gzip, deflate' } })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="' + file + '"')
+    assert.equal(response.headers.get('Content-Type'), 'application/octet-stream')
+    assert.equal(response.headers.get('Content-Encoding'), null)
+    assert.equal(Number(response.headers.get('Content-Length')), expected.length)
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), method === 'GET' ? expected : Buffer.alloc(0))
+  }
+  assert.equal((await get(url, { method: 'POST' })).status, 405)
+  for (const name of ['qideng-26.3-1.0.0.mrpack', 'qideng-closet-1.1.0.jar']) {
+    const response = await get('/qideng/' + name)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="' + name + '"')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(new URL('../public/' + name, import.meta.url)))
+  }
+  for (const path of ['/qideng/other.jar', '/qideng/other.mrpack', '/qideng/servers.dat', '/qideng/modrinth.index.json']) {
+    assert.equal((await get(path)).status, 404)
+  }
 })

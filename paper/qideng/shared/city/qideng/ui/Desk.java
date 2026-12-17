@@ -16,19 +16,24 @@ public final class Desk {
     public static final TextColor DIM=TextColor.color(0x94b0be), INK=TextColor.color(0x493022),
         RUST=TextColor.color(0x89381f), SEA=TextColor.color(0x19534c);
     private static final Key FACE=Key.key("qideng:desk");
-    private final Component[] rows=new Component[20];
+    private final Component[] rows;
     private final int[] x=new int[20];
     private final boolean paper;
     public static Component scene(int code) {
         return Component.text(Character.toString(code)).font(Key.key("qideng:story")).shadowColor(ShadowColor.none());
     }
-    public Desk(int panel) {
+    public Desk(int panel) { this(panel,panel==0?8:20); }
+    public Desk(int panel,int lines) {
+        if(!(lines==20 && panel!=0 || panel==0 && lines==8 || (panel==2 || panel==3) && (lines==11 || lines==17)))
+            throw new IllegalArgumentException("panel height");
+        rows=new Component[lines];
         if(panel<0 || panel>5) throw new IllegalArgumentException("panel");
         // 320 - 2*4 padding = 312. A 312 bitmap has a 313 advance. Centre the ink,
         // leaving enough horizontal slack for variable-width punctuation before the newline.
         Arrays.fill(rows,Component.empty().append(space(-6)));
         paper=panel>=2;
-        rows[0]=panel<4?rows[0].append(art(0xe400+panel*2)).append(space(-1)).append(art(0xe401+panel*2)):
+        int start=(panel==2 || panel==3) && lines!=20?0xe460+2*(panel-2)+(lines==17?4:0):0xe400+panel*2;
+        rows[0]=panel<4?rows[0].append(art(start)).append(space(-1)).append(art(start+1)):
             rows[0].append(scene(0xe500+(panel-4)*2)).append(space(-1)).append(scene(0xe501+(panel-4)*2));
         x[0]=313;
     }
@@ -120,23 +125,30 @@ public final class Desk {
     public Desk link(int row,int left,String label,TextColor color,ClickEvent<?> click,String hint) {
         return put(row,left,width(label),link(Component.text(label,color).shadowColor(ShadowColor.none()),click,hint));
     }
-    public Desk map(boolean sky,String title) { return map(sky,title,null); }
-    public Desk map(boolean sky,String title,ClickEvent<?>[] shortcuts) {
+    public Desk map(boolean sky,String title) {
         if(!paper) throw new IllegalStateException("paper");
         String[] tags=sky?new String[]{"茶馆","公会","斗技场"}:new String[]{"杉岚宿","云津里","白石镇"};
-        for(int i=0;i<3;i++) {
-            int mid=54+i*101;
-            var click=shortcuts==null?null:shortcuts[i];
-            if(click!=null) for(int row=1;row<=6;row++) hit(row,mid-49,98,click,tags[i]);
-            link(5,mid-width(tags[i])/2,tags[i],INK,click,tags[i]);
-        }
+        for(int i=0;i<3;i++) center(5,54+i*101,tags[i],INK);
         return center(8,156,clip(title,258),RUST);
     }
-    public Desk chip(int row,int left,boolean small,String label,TextColor ink,ClickEvent<?> click,String hint) {
-        int w=small?92:141;
-        put(row,left,w,link(art(small?0xe419:0xe418),click,hint));
-        label=clip(label,w-21);
-        return link(row,left+(w-width(label))/2+3,label,ink,click,hint);
+    /** The same 17 px ticket as the map, inside a real 20 px button. Leave the focus border exposed. */
+    static Component ticket(boolean small,String label,TextColor ink) {
+        int w=small?92:141, text=width(label);
+        if(text>w-21) return Component.text(label,CREAM);
+        int x=(w-text)/2+3;
+        return Component.empty().append(art(small?0xe419:0xe418)).append(space(x-w))
+            .append(Component.text(label,ink).shadowColor(ShadowColor.none())).append(space(w-x-text));
+    }
+    /** The label and icon are part of the same focusable widget, inside its border. */
+    static Component compact(String label,int theme,int icon) {
+        if(width(label)>68)return Component.text(label,CREAM);
+        int code=icon<16?0xe080+icon:0xe0b0+icon-16;
+        var symbol=Component.text(Character.toString(code)).font(Key.key("qideng:companion"))
+            .shadowColor(ShadowColor.none());
+        int x=53-width(label)/2;
+        return Component.empty().append(art(0xe470+theme)).append(space(4-97)).append(symbol)
+            .append(space(x-18)).append(Component.text(label,CREAM).shadowColor(ShadowColor.shadowColor(0xff0b1625)))
+            .append(space(96-x-width(label)));
     }
     public DialogBody body() {
         for(int i=0;i<rows.length;i++) rows[i]=rows[i].append(space(307-x[i]));

@@ -36,7 +36,7 @@ final class Faces extends PacketListenerAbstract {
     private static final String[] BASE={"alex","ari","efe","kai","makena","noor","steve","sunny","zuri"};
     private final Map<Integer,Face> issued=new ConcurrentHashMap<>();
     private final Map<User,Map<Integer,Face>> seen=new ConcurrentHashMap<>();
-    private record Mask(UUID body,boolean island) {}
+    private record Mask(UUID body,boolean island,boolean decorated,String attire) {}
     private final Map<User,Map<Integer,Mask>> models=new ConcurrentHashMap<>();
     private final Set<User> skins=ConcurrentHashMap.newKeySet();
     private final LongAdder avatars=new LongAdder(), profiles=new LongAdder(), requests=new LongAdder();
@@ -117,20 +117,35 @@ final class Faces extends PacketListenerAbstract {
             var f=entry.getValue();
             if(issued.get(id)!=f || f.person.distant()) continue;
             var a=bodies.get(f.body);
-            if(a==null || !a.person().equals(f.person)) continue;
-            boolean want=show && (!a.person().dock() || p.hasPermission("qideng.workshop.use"));
-            if(want==current.containsKey(id)) continue;
-            var v=a.body();
+            boolean personal=f.person.companion();
+            if(!personal&&(a==null||!a.person().equals(f.person)))continue;
+            boolean want=show && (!f.person.dock() || p.hasPermission("qideng.workshop.use"));
+            var prior=current.get(id);
+            if(want==(prior!=null)&&!(personal&&want))continue;
+            Villager v=personal?(Bukkit.getEntity(f.body) instanceof Villager own?own:null):a.body();
+            var appearance=personal?plugin.companion(p,v,prior==null):f.person;
+            if(appearance==null||!appearance.key().equals(f.person.key())||!appearance.name().equals(f.person.name())
+                    ||!appearance.job().equals(f.person.job()))continue;
             if(v==null || v.getEntityId()!=id || v.getWorld()!=p.getWorld()
                     || !v.isTrackedBy(p) || !p.canSee(v)) continue;
+            if(want&&prior!=null){
+                // The local catalog can arrive after the companion. Update only the outfit on
+                // the same tracked body, never its generation, player profile or active job.
+                if(prior.body.equals(f.body)&&!prior.attire.equals(appearance.attire())&&
+                        current.replace(id,prior,new Mask(f.body,false,prior.decorated,appearance.attire())))
+                    changes.put(id,appearance.attire());
+                continue;
+            }
             if(want) {
-                current.put(id,new Mask(f.body,false));
-                model(u,v,f.person.name()+"·"+f.person.job());
+                String name=f.person.name()+"·"+f.person.job();
+                current.put(id,new Mask(f.body,false,name.length()>16,appearance.attire()));
+                model(u,v,name);
             } else {
-                current.remove(id);
+                var old=current.remove(id);
+                if(old!=null&&old.decorated)removeTeam(u,old);
                 mannequin(u,id,f,v);
             }
-            if(want) changes.put(id,f.person.key());
+            if(want) changes.put(id,appearance.attire());
         }
         if(p.getWorld().getKey().toString().equals("qideng:sky")) {
             var sky=Bukkit.getPluginManager().getPlugin("QidengSky");
@@ -151,25 +166,32 @@ final class Faces extends PacketListenerAbstract {
     private static void model(User u,LivingEntity v,String name) {
         int id=v.getEntityId();
         u.sendPacketSilently(new WrapperPlayServerDestroyEntities(id));
-        var profile=new UserProfile(v.getUniqueId(),name);
+        // Profile strings are capped at 16. Preserve the full owner-visible label with a private prefix.
+        int split=Math.max(0,name.length()-16);
+        String entry=name.substring(split);
+        var profile=new UserProfile(v.getUniqueId(),entry);
         var info=new PlayerInfo(profile,false,0,GameMode.ADVENTURE,null,null,0,true);
         u.sendPacketSilently(new WrapperPlayServerPlayerInfoUpdate(
             EnumSet.of(Action.ADD_PLAYER,Action.UPDATE_LISTED,Action.UPDATE_GAME_MODE,Action.UPDATE_HAT),info));
         // The island's permanent TextDisplay already supplies a title and an interaction hint.
         // Keep this profile name out of the label only for this client. No Bukkit team edits.
-        if(v instanceof Mannequin) {
-            var infoLine=new ScoreBoardTeamInfo(Component.empty(),Component.empty(),Component.empty(),
-                NameTagVisibility.NEVER,CollisionRule.NEVER,NamedTextColor.WHITE,OptionData.NONE);
-            u.sendPacketSilently(new WrapperPlayServerTeams(team(v.getUniqueId()),TeamMode.CREATE,infoLine,List.of(name)));
+        if(v instanceof Mannequin||split>0) {
+            var infoLine=new ScoreBoardTeamInfo(Component.empty(),Component.text(name.substring(0,split)),Component.empty(),
+                v instanceof Mannequin?NameTagVisibility.NEVER:NameTagVisibility.ALWAYS,
+                CollisionRule.NEVER,NamedTextColor.WHITE,OptionData.NONE);
+            u.sendPacketSilently(new WrapperPlayServerTeams(team(v.getUniqueId()),TeamMode.CREATE,infoLine,List.of(entry)));
         }
         spawn(u,v,true);
         u.sendPacketSilently(new WrapperPlayServerEntityMetadata(id,
             List.of(new EntityData<>(16,EntityDataTypes.BYTE,(byte)127))));
     }
     private static String team(UUID id) {return "qdsk"+id.toString().replace("-","").substring(0,12);}
-    private static void remove(User u,Mask mask) {
-        if(mask.island)u.sendPacketSilently(new WrapperPlayServerTeams(team(mask.body),TeamMode.REMOVE,
+    private static void removeTeam(User u,Mask mask) {
+        u.sendPacketSilently(new WrapperPlayServerTeams(team(mask.body),TeamMode.REMOVE,
             (ScoreBoardTeamInfo)null,List.of()));
+    }
+    private static void remove(User u,Mask mask) {
+        if(mask.decorated)removeTeam(u,mask);
         u.sendPacketSilently(new WrapperPlayServerPlayerInfoRemove(List.of(mask.body)));
     }
     private void mannequin(User u,int id,Face f,Villager v) {
@@ -191,7 +213,7 @@ final class Faces extends PacketListenerAbstract {
                 Mannequin m=role.body();
                 int id=m.getEntityId();
                 allowed.add(id);
-                if(current.putIfAbsent(id,new Mask(m.getUniqueId(),true))!=null) continue;
+                if(current.putIfAbsent(id,new Mask(m.getUniqueId(),true,true,""))!=null) continue;
                 model(u,m,role.name());
                 var prop=SpigotConversionUtil.fromBukkitItemStack(m.getEquipment().getItemInMainHand());
                 u.sendPacketSilently(new WrapperPlayServerEntityEquipment(id,

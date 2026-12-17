@@ -80,7 +80,20 @@ public final class Residents extends JavaPlugin implements Listener {
         return resident == null ? null : resident.profile.id();
     }
 
-    /** One of three destinations inside an existing checked lane. No coordinates from the model. */
+    /** Pause only a registered speaker, for a nearby authenticated listener and a bounded turn. */
+    public boolean attend(UUID body,long generation,Player p){
+        if(!Bukkit.isPrimaryThread()||p==null||!Session.ready(p)||p.getGameMode()==GameMode.SPECTATOR||p.isDead()
+            ||town==null||trial!=null)return false;
+        String id=characterId(body);
+        var r=id==null?null:roster.people.get(id);
+        if(r==null||r.generation!=generation)return false;
+        var v=roster.body(r);
+        if(!near(v,p,8)||!p.canSee(v)||!v.hasLineOfSight(p))return false;
+        town.face(r,p,148);
+        return true;
+    }
+
+    /** Named walking destinations only. No coordinates from the model. */
     public boolean takeWalk(UUID body, long generation, String choice) {
         String id = characterId(body);
         var r = id == null ? null : roster.people.get(id);
@@ -272,6 +285,7 @@ public final class Residents extends JavaPlugin implements Listener {
         if (!shop) v.lookAt(target);
         r.memory.remember(plan.peer());
         if (target instanceof Player p) {
+            if(town!=null&&!shop)town.face(r,p,64);
             p.sendMessage(Component.text(r.profile.name() + "　" + line));
             new ResidentSpeechEvent(v, p, line, r.generation).callEvent();
         } else {
@@ -374,7 +388,7 @@ public final class Residents extends JavaPlugin implements Listener {
             sender.sendMessage("P2 STATUS registered=" + roster.people.size() + " loaded=" + roster.loaded()
                 + " nearby=" + crowd().size() + " pending=" + pending() + " lab=" + lab
                 + (shops == null ? "" : " shops=" + shops.size())
-                + (town == null ? "" : " townLife=true born=" + town.born()));
+                + (town == null ? "" : " townLife=true born=" + town.born()+town.status()));
             return true;
         }
         if (!lab || town != null || trial != null || pending() > 0) {

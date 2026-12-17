@@ -19,6 +19,28 @@ public final class LabClient implements ClientModInitializer {
     long start=System.nanoTime();
     String prev="";
     private static void info(String s){System.out.println("QDLAB "+s);}
+    // Invoked only by the optional satchel fixture. Never simulate a press by
+    // changing a slot locally. Report the actual container and carried stack.
+    private static void satchel(Minecraft c,String task) {
+        if(!(c.gui.screen() instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?> ui)
+                || c.player.containerMenu.slots.size()!=90 || !ui.getTitle().getString().contains("行囊"))
+            throw new IllegalStateException("expected companion satchel");
+        var menu=c.player.containerMenu;
+        int hovered=-1;
+        try {
+            var field=net.minecraft.client.gui.screens.inventory.AbstractContainerScreen.class.getDeclaredField("hoveredSlot");
+            if(field.trySetAccessible() && field.get(ui) instanceof net.minecraft.world.inventory.Slot slot)
+                hovered=slot.index;
+        } catch(ReflectiveOperationException unavailable) { /* The fixture can report a game-mode fallback. */ }
+        if(!task.equals("satchel-read")) {
+            int slot=task.equals("satchel-inject-equip")?46:36;
+            c.gameMode.handleContainerInput(menu.containerId,slot,0,net.minecraft.world.inventory.ContainerInput.PICKUP,c.player);
+        }
+        int items=0;
+        for(int i=36;i<=53;i++) if(!menu.getSlot(i).getItem().isEmpty()) items++;
+        info("satchel "+task+" hover="+hovered+" items="+items+" cursorEmpty="+menu.getCarried().isEmpty()
+                +" window="+menu.containerId+" state="+menu.getStateId());
+    }
     private static net.minecraft.client.gui.components.AbstractWidget locate(
             net.minecraft.client.gui.components.events.GuiEventListener item,String caption) {
         if(item instanceof net.minecraft.client.gui.components.AbstractButton w
@@ -29,6 +51,12 @@ public final class LabClient implements ClientModInitializer {
                 if(found!=null) return found;
             }
         return null;
+    }
+    private static void inspectPad(net.minecraft.client.gui.components.events.GuiEventListener item) {
+        if(item instanceof net.minecraft.client.gui.components.AbstractButton b && b.active && b.visible)
+            info("button "+b.getX()+" "+b.getY()+" "+b.isFocused()+" "+b.getMessage().getString());
+        if(item instanceof net.minecraft.client.gui.components.events.ContainerEventHandler container)
+            for(var child:container.children()) inspectPad(child);
     }
     private static void focused(net.minecraft.client.gui.components.events.GuiEventListener item,String shot) {
         if(item instanceof net.minecraft.client.gui.components.AbstractButton button && button.isFocused())
@@ -84,6 +112,8 @@ public final class LabClient implements ClientModInitializer {
         info("loaded");
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
+    private boolean leaving;
+    private long quietSince;
     private void tick(Minecraft c){
         long flags=SDLVideo.SDL_GetWindowFlags(c.getWindow().handle());
         if((flags & SDLVideo.SDL_WINDOW_HIDDEN)==0) throw new IllegalStateException("expected hidden window");
@@ -91,19 +121,49 @@ public final class LabClient implements ClientModInitializer {
         String state=(screen==null?"-":screen.getClass().getSimpleName())+" world="+(c.level!=null)+" ready="+c.isGameLoadFinished();
         pad.tick();
         if(!state.equals(prev)) { prev=state; info("hidden "+state); }
-        if(System.nanoTime()-start>300_000_000_000L || Files.exists(Path.of("close.lab"))) {
-            pad.close(); info("done"); c.stop(); return;
+        if(System.nanoTime()-start>900_000_000_000L || Files.exists(Path.of("close.lab"))) {
+            // Unload the server pack before destroying the native font and render devices.
+            // The lab never visits the multiplayer list or pings any saved public server.
+            if(!leaving) {
+                leaving=true;
+                pad.close();
+                if(c.level!=null) {
+                    c.level.disconnect(net.minecraft.network.chat.Component.literal("Lab finished"));
+                    c.disconnectWithProgressScreen();
+                    c.gui.setScreen(new net.minecraft.client.gui.screens.TitleScreen());
+                }
+                info("left test server");
+                return;
+            }
+            if(c.gui.overlay()!=null || c.level!=null || c.getConnection()!=null)quietSince=0;
+            else if(quietSince==0)quietSince=System.nanoTime();
+            else if(System.nanoTime()-quietSince>=2_000_000_000L) {info("done");c.stop();}
+            return;
         }
         if(!c.isGameLoadFinished()) return;
         if(c.level==null || c.player==null || c.getConnection()==null) return;
         var remote=c.getCurrentServer();
-        if(remote==null || !remote.ip.equals("127.0.0.1:"+System.getProperty("lab.port")) || !"QdCity".equals(c.player.getGameProfile().name()))
+        String account=System.getProperty("lab.name","QdCity");
+        if(remote==null || !remote.ip.equals("127.0.0.1:"+System.getProperty("lab.port"))
+                || !java.util.Set.of("QdCity","QdOther").contains(account)||!account.equals(c.player.getGameProfile().name()))
             throw new IllegalStateException("unexpected test server");
         if(joined==0) {joined=System.nanoTime(); info("world");}
         if(!registered && System.nanoTime()-joined>2_500_000_000L) {
             registered=true;
+            if(Files.exists(Path.of("accept-theme.lab"))) {
+                remote.setResourcePackStatus(ServerData.ServerPackStatus.ENABLED);
+                c.getDownloadedPackSource().allowServerPacks();
+            }
             String temp="Qd9"+UUID.randomUUID().toString().replace("-","").substring(0,13);
-            c.getConnection().sendCommand("register "+temp+" "+temp);
+            Path session=Path.of("rejoin.lab");
+            if(Files.isRegularFile(session,LinkOption.NOFOLLOW_LINKS)){
+                try{
+                    var token=Files.readString(session);
+                    if(!token.matches("Qd9[a-f0-9]{13}"))throw new IllegalStateException("test token");
+                    boolean reconnect=Files.isRegularFile(Path.of("return.lab"),LinkOption.NOFOLLOW_LINKS);
+                    c.getConnection().sendCommand(reconnect?"login "+token:"register "+token+" "+token);
+                }catch(java.io.IOException e){throw new IllegalStateException(e);}
+            }else c.getConnection().sendCommand("register "+temp+" "+temp);
             info("joined");
         }
         try {
@@ -141,6 +201,64 @@ public final class LabClient implements ClientModInitializer {
                     info("metrics "+row);
                 }
                 case "toggle-hud" -> net.minecraft.client.KeyMapping.click(c.options.keyToggleGui.getDefaultKey());
+                case "pet-me" -> c.getConnection().sendCommand("ysm");
+                case "my-local" -> focus(screen,"本机衣橱");
+                case "my-next" -> focus(screen,"下一页");
+                case "my-back" -> focus(screen,"上一页");
+                case "my-color" -> focus(screen,"穿上配色 2");
+                case "my-extra" -> focus(screen,"特别衣装");
+                case "my-return" -> focus(screen,"返回衣橱");
+                case "my-undo" -> focus(screen,"恢复普通皮肤");
+                case "mirror-front" -> c.options.setCameraType(net.minecraft.client.CameraType.THIRD_PERSON_FRONT);
+                case "mirror-back" -> c.options.setCameraType(net.minecraft.client.CameraType.THIRD_PERSON_BACK);
+                case "mirror-end" -> c.options.setCameraType(net.minecraft.client.CameraType.FIRST_PERSON);
+                case "pet-maple" -> focus(screen,"枫信");
+                case "pet-wear" -> focus(screen,"穿上枫信");
+                case "pet-trial" -> focus(screen,"试穿 12 秒");
+                case "pet-home-studio" -> focus(screen,"自由定制");
+                case "pet-travel" -> c.getConnection().sendCommand("sky");
+                case "pet-open" -> c.getConnection().sendCommand("partner");
+                case "pet-tailor" -> focus(screen,"行装与名字");
+                case "pet-skin" -> focus(screen,"挑选外观");
+                case "pet-sets" -> focus(screen,"模型与人设");
+                case "pet-adopt" -> focus(screen,"整套采用");
+                case "pet-original" -> focus(screen,"恢复原设定");
+                case "pet-linked-watch" -> {
+                    String chosen=Files.readString(Path.of("test-alias.lab")).strip();
+                    if(!chosen.matches("[一-鿿]{2,6}"))throw new IllegalArgumentException("trial alias");
+                    focus=chosen+"·";watchUntil=System.nanoTime()+4_000_000_000L;
+                }
+                case "pet-work" -> focus(screen,"工作模式");
+                case "pet-apply" -> focus(screen,"穿上这套");
+                case "pet-profile" -> focus(screen,"伙伴人设");
+                case "pet-social" -> focus(screen,"说说话");
+                case "pet-heart" -> focus(screen,"悄悄话");
+                case "pet-idea" -> focus(screen,"今天做什么");
+                case "pet-temper" -> focus(screen,"选择性格");
+                case "pet-dress" -> focus(screen,"青枝药囊");
+                case "pet-extra" -> focus(screen,"特别行装");
+                case "pet-first" -> focus(screen,Files.readString(Path.of("test-garment.lab")).strip());
+                case "pet-drone" -> focus(screen,"巡风无人机");
+                case "pet-standard" -> focus(screen,"恢复普通行装");
+                case "pet-voice" -> focus(screen,"挑选声音");
+                case "pet-stock" -> focus(screen,"行囊与装备");
+                case "pet-cook" -> focus(screen,"伙伴工坊");
+                case "pet-field" -> focus(screen,"照料菜畦");
+                case "pet-rest" -> c.getConnection().sendCommand("partner off");
+                case "pet-call" -> c.getConnection().sendCommand("partner on");
+                case "pet-book" -> focus(screen,"同行手记");
+                case "pet-nickname" -> c.getConnection().sendCommand("partner name 麦芽");
+                case "pet-baker" -> c.getConnection().sendCommand("partner role 2");
+                case "pet-smith" -> c.getConnection().sendCommand("partner role 5");
+                case "pet-watch" -> {focus="麦芽·";watchUntil=System.nanoTime()+4_000_000_000L;}
+                case "pet-tap" -> {
+                    if(c.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit &&
+                            hit.getEntity() instanceof net.minecraft.world.entity.player.Player target &&
+                            !focus.isEmpty() && target.getGameProfile().name().startsWith(focus) && c.player.distanceTo(target)<3.25) {
+                        info(task+" hit "+target.getId());
+                        c.gameMode.interact(c.player,target,hit,net.minecraft.world.InteractionHand.MAIN_HAND);
+                    }else info(task+" miss");
+                }
                 case "garden-open" -> c.getConnection().sendCommand("家园");
                 case "garden-sakura" -> focus(screen,"樱瓦小筑");
                 case "garden-choose" -> focus(screen,"确认入住并前往");
@@ -173,7 +291,9 @@ public final class LabClient implements ClientModInitializer {
                 case "guild-letters" -> c.getConnection().sendChat("阿莉娅，今天有什么委托？");
                 case "bio" -> c.getConnection().sendCommand("folk r01");
                 case "handbook","return-book","letter-book" -> c.getConnection().sendCommand("menu");
+                case "pad-read" -> inspectPad(screen);
                 case "joy-connect" -> pad.connect();
+                case "satchel-read","satchel-inject-equip","satchel-inject-head" -> satchel(c,task);
                 case "joy-disconnect" -> pad.close();
                 case "ink" -> input(screen).setValue("今晚在渡口碰面吧。");
                 case "post-ink" -> focus(screen,"发送");
@@ -196,7 +316,6 @@ public final class LabClient implements ClientModInitializer {
                 case "deliver" -> focus(screen,"回去告诉");
                 case "ending" -> focus(screen,"一起去看看");
                 case "pad-return" -> focus(screen,"返回会话");
-                case "pad" -> focus(screen,"按键选择");
                 case "pad-chat" -> focus(screen,"聊天");
                 case "pad-guide" -> focus(screen,"任务指引");
                 case "pad-add" -> focus(screen,"加为好友");
@@ -206,18 +325,11 @@ public final class LabClient implements ClientModInitializer {
                 case "pad-panel" -> focus(screen,"查看邀约");
                 case "road-list" -> c.getConnection().sendCommand("menu journey");
                 case "road-cherry" -> c.getConnection().sendCommand("menu journey cherry");
+                case "pet-chat" -> c.getConnection().sendCommand("menu inbox");
                 case "friends" -> c.getConnection().sendCommand("menu friends");
                 case "write-mujin" -> c.getConnection().sendCommand("menu connect r01");
-                case "turn-quest","turn-journal","turn-more","mountain-town","task-map","task-track","go-friends","go-chat","go-guide","resident-tab","avatar-mujin","avatar-wenchao","hero" -> {
+                case "resident-tab","avatar-mujin","avatar-wenchao","hero" -> {
                     int[] point=switch(task) {
-                        case "go-friends" -> new int[]{156,93};
-                        case "go-chat" -> new int[]{250,93};
-                        case "go-guide" -> new int[]{52,93};
-                        case "turn-quest","turn-journal" -> new int[]{255,145};
-                        case "turn-more" -> new int[]{255,163};
-                        case "mountain-town" -> new int[]{50,42};
-                        case "task-map" -> new int[]{222,117};
-                        case "task-track" -> new int[]{55,135};
                         case "resident-tab" -> new int[]{55,11};
                         case "avatar-mujin" -> new int[]{17,36};
                         case "avatar-wenchao" -> new int[]{17,63};
@@ -231,8 +343,25 @@ public final class LabClient implements ClientModInitializer {
                     screen.mouseReleased(event);
                     info("desk click "+task);
                 }
-                case "choose-route","choose-friend","write-letter" -> {
-                    String text=switch(task) { case "choose-route"->"杉岚宿驿站"; case "choose-friend"->"QdOther"; default->"私聊"; };
+                case "choose-route","choose-friend","write-letter","turn-quest","turn-journal","turn-more",
+                     "mountain-town","task-map","task-track","go-friends","go-chat","go-guide",
+                     "folio-chat","folio-skill","folio-quest","folio-list","folio-more","folio-voice" -> {
+                    String text=switch(task) {
+                        case "go-friends"->"好友簿";
+                        case "go-chat"->"聊天";
+                        case "go-guide"->"任务指引";
+                        case "folio-chat"->"悄悄说";
+                        case "folio-skill"->"技能";
+                        case "folio-list"->"名录";
+                        case "folio-voice"->"语音";
+                        case "turn-quest","folio-quest"->"任务";
+                        case "turn-journal"->"手记";
+                        case "turn-more","folio-more"->"更多";
+                        case "task-track"->"开始追踪";
+                        case "mountain-town","task-map","choose-route"->"杉岚宿驿站";
+                        case "choose-friend"->"QdOther";
+                        default->"私聊";
+                    };
                     var w=locate(screen,text);
                     if(w==null) throw new IllegalStateException("missing control "+task);
                     var event=new net.minecraft.client.input.MouseButtonEvent(w.getX()+w.getWidth()/2,
@@ -242,20 +371,10 @@ public final class LabClient implements ClientModInitializer {
                 }
                 case "skybook" -> c.getConnection().sendCommand("folk 林汐");
                 case "miabook" -> c.getConnection().sendCommand("folk 米娅");
-                case "folio-chat","folio-skill","folio-quest","folio-list","folio-more","folio-voice" -> {
-                    int col=switch(task){case "folio-chat","folio-voice"->0;case "folio-list","folio-skill"->1;default->2;};
-                    int row=task.matches("folio-(chat|skill|quest)")?0:1;
-                    if(screen==null)throw new IllegalStateException("no folio");
-                    var button=new net.minecraft.client.input.MouseButtonInfo(1,0); // SDL left
-                    var event=new net.minecraft.client.input.MouseButtonEvent(screen.width/2-8+col*59,
-                        screen.height/2+17+row*18,button);
-                    if(!screen.mouseClicked(event,false)) throw new IllegalStateException("miss "+task);
-                    info("folio click "+task);
-                    screen.mouseReleased(event);
-                }
                 case "exit" -> c.gui.setScreen(null);
                 case "receive" -> c.getConnection().sendCommand("ysm on");
                 case "leave" -> c.getConnection().sendCommand("ysm off");
+                case "native-open","native-grid","native-info","native-search","native-wear" -> ClosetProbe.run(c,task);
                 case "personal" -> c.getConnection().sendCommand("ysm wear dusk");
                 case "residents" -> c.getConnection().sendCommand("ysm residents on");
                 case "normal" -> c.getConnection().sendCommand("ysm residents off");
@@ -263,10 +382,10 @@ public final class LabClient implements ClientModInitializer {
                     focus=task.equals("seller")?"沈穗·":"木槿·";
                     watchUntil=System.nanoTime()+4_000_000_000L;
                 }
-                case "trade","guide" -> {
+                case "trade","guide","street" -> {
                     if(c.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit &&
                             hit.getEntity() instanceof net.minecraft.world.entity.player.Player target &&
-                            target.getGameProfile().name().startsWith(task.equals("trade")?"沈穗·":"林汐") && c.player.distanceTo(target)<3) {
+                            target.getGameProfile().name().startsWith(task.equals("trade")?"沈穗·":task.equals("street")?"木槿·":"林汐") && c.player.distanceTo(target)<3) {
                         info(task+" hit "+target.getId());
                         c.gameMode.interact(c.player,target,hit,net.minecraft.world.InteractionHand.MAIN_HAND);
                     } else info(task+" miss");

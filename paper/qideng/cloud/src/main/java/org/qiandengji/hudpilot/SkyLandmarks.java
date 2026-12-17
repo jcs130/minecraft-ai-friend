@@ -22,6 +22,9 @@ final class SkyLandmarks implements Listener {
     private final List<Entity> actors=new ArrayList<>();
     private final Map<UUID,String> actions=new HashMap<>();
     final Map<SkyRole,Mannequin> cast=new EnumMap<>(SkyRole.class);
+    private final Map<SkyRole,SkyWalks> tours=new EnumMap<>(SkyRole.class);
+    private final List<Display> station=new ArrayList<>();
+    private org.bukkit.scheduler.BukkitTask task;
     SkyAgents agents;
     SkyGear gear;
     private final Map<String,Location> arrivals=new LinkedHashMap<>();
@@ -88,16 +91,39 @@ final class SkyLandmarks implements Listener {
             }
             remember(target);
             actions.put(target.getUniqueId(),action);
-            remember(world.spawn(at.clone().add(0,npc?2.15:1.65,0),TextDisplay.class,d->{
+            var title=world.spawn(at.clone().add(0,npc?2.15:1.65,0),TextDisplay.class,d->{
                 d.setBillboard(Display.Billboard.CENTER);
                 d.setShadowed(true);
                 d.setViewRange(.4f);
                 d.text(text.deserialize(s.getString("title")+"\n"+s.getString("subtitle")
                         +(npc?"\n§f潜行右键交谈":"")));
-            }));
+            });
+            remember(title);
+            if(npc) {
+                var role=Objects.requireNonNull(SkyRole.find(id.substring(4)));
+                title.addScoreboardTag("qd_banner_"+role.id);
+                tours.put(role,new SkyWalks(role,cast.get(role),title));
+                if(role==SkyRole.LINXI){
+                    world.addPluginChunkTicket((at.getBlockX()-5)>>4,at.getBlockZ()>>4,plugin);
+                    SouthDesk.place(at,station);
+                }
+            }
         }
+        task=Bukkit.getScheduler().runTaskTimer(plugin,()->{
+            var viewers=world.getPlayers().stream().filter(SkyWalks::visitor).toList();
+            for(var tour:tours.values())tour.step(viewers);
+        },2,2);
         if(actions.size()!=10 || actors.stream().anyMatch(e->!e.isValid()))
             throw new IllegalStateException("Missing landmark actor");
+    }
+
+    void greet(SkyRole role, Player p) {
+        if(role!=null && tours.containsKey(role)) tours.get(role).greet(p);
+    }
+    boolean walking(SkyRole role){return tours.containsKey(role)&&tours.get(role).walking();}
+    String patrolStatus(){
+        return " patrol="+tours.values().stream().mapToInt(SkyWalks::visits).sum()
+            +" desk="+station.stream().filter(Entity::isValid).count();
     }
 
     private void remember(Entity entity) {
@@ -119,6 +145,7 @@ final class SkyLandmarks implements Listener {
                 p.sendActionBar(Component.text("移开视线按住右键品饮试饮茶，或切换 9 号格归还",NamedTextColor.AQUA));
                 return;
             }
+            for(var pair:cast.entrySet()) if(pair.getValue()==e.getRightClicked()) greet(pair.getKey(),p);
             if(p.isSneaking() && e.getRightClicked() instanceof Mannequin m && agents!=null)
                 agents.talk(p,m,"",true);
             else menus.open(p,action);
@@ -132,6 +159,7 @@ final class SkyLandmarks implements Listener {
             p.playSound(p,Sound.ENTITY_ENDERMAN_TELEPORT,0.35f,1.45f);
             p.spawnParticle(Particle.END_ROD,loc.clone().add(0,0.4,0),8,0.35,0.3,0.35,0.02);
             p.sendActionBar(Component.text("✦ 已抵达 · "+labels.getOrDefault(id,id),NamedTextColor.AQUA));
+            if(id.startsWith("npc_")) greet(SkyRole.find(id.substring(4)),p);
         } else {
             p.sendMessage("地标落点暂不可用。请用 /sky plaza 回广场。");
         }
@@ -144,6 +172,8 @@ final class SkyLandmarks implements Listener {
     }
 
     void close() {
+        if(task!=null)task.cancel();
+        station.forEach(Entity::remove);
         actors.forEach(Entity::remove);
         world.removePluginChunkTickets(plugin);
     }

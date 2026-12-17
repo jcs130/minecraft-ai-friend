@@ -6,3 +6,5 @@ models: {}
 # No autonomous inference in unoccupied districts.
 ambient-seconds: 35
 visuals: true
+# Offer the optional theme once after authentication. Declining keeps the text UI.
+offer-art-on-login: true

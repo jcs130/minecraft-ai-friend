@@ -68,7 +68,21 @@ module.exports = async ({ a, b, out, wait, delay, assert, dep }) => {
     assert.equal(deed.plan, style === '竹影小院' ? 'BAMBOO' : 'FIELD')
     return { x, z, deed }
   }
+  await wait(() => a.reader.guide()?.kind === 'resident' && b.reader.guide()?.kind === 'resident', 'two real resident guides', 21000)
+  const path = a.reader.guide()
+  assert.equal(path.world, 'minecraft:overworld')
+  assert.match(path.role, /^r0[1-4]$/)
+  assert.ok(path.next.length <= 8)
+  assert.ok(!Object.hasOwn(path, 'uuid'))
+  a.bot.chat('木槿在哪')
+  await wait(() => a.reader.guide()?.title === '找木槿', 'named guide')
+  assert.equal(a.reader.guide().role, 'r01')
+  assert.notEqual(b.reader.guide()?.title, '找木槿')
+  out('PASS private guide, named public role and isolated bystander')
   const [{ x, z, deed }, other] = await Promise.all([claim(a, '竹影小院'), claim(b, '留白空庭')])
+  await wait(() => [a, b].every(s => s.reader.guide()?.world === 'qideng:homestead'), 'barrel markers')
+  assert.deepEqual(a.reader.guide().target, deed.barrel)
+  assert.deepEqual(b.reader.guide().target, other.deed.barrel)
   assert.ok(Math.abs(x - other.x) >= 64 || Math.abs(z - other.z) >= 64)
   await choose(b, '返回家园', '安家')
   const quiet = await choose(b, '暂停引导', '安家')
@@ -114,7 +128,39 @@ module.exports = async ({ a, b, out, wait, delay, assert, dep }) => {
   await wait(() => progress.has(5) && a.reader.home()?.next === 'greet', 'station')
   await delay(2600)
   assert.ok(horizontal(bot, 0.5, 0.5) < 1)
-  await walk(bot, 4.5, 8.5, 0.9)
+  // Follow only the name selected by this bot. There are no resident coordinates in this test.
+  // A route packet is a suggestion. Recheck the nearby blocks in this bot's own loaded view.
+  bot.chat('木槿在哪')
+  const match = () => {
+    const route = a.reader.guide()
+    return route?.kind === 'resident' && route.role === 'r01' && route.title === '找木槿' &&
+      route.world === 'minecraft:overworld' ? route : null
+  }
+  await wait(() => match()?.next.length, 'a current route to the named pharmacist')
+  let footsteps = 0
+  const start = here(bot).clone()
+  for (let i = 0; i < 25; i++) {
+    await wait(match, 'fresh public role')
+    const r = match()
+    if (horizontal(bot, r.target[0] + 0.5, r.target[2] + 0.5) <= 3.5 && Math.abs(here(bot).y - r.target[1]) < 1) break
+    const step = r.next.find(([sx, , sz]) => horizontal(bot, sx, sz) > 0.65)
+    if (!step) { await delay(350); continue }
+    const [sx, sy, sz] = step
+    assert.ok(horizontal(bot, sx, sz) <= 2.5 && Math.abs(sy - here(bot).y) < 0.13, 'short level step')
+    const at = new Vec3(sx, sy, sz).floored()
+    const under = bot.blockAt(at.offset(0, -1, 0))
+    assert.ok(under?.boundingBox === 'block' && !['magma_block', 'campfire', 'cactus'].includes(under.name))
+    for (const dy of [0, 1]) {
+      const block = bot.blockAt(at.offset(0, dy, 0))
+      assert.ok(block && ['air', 'short_grass', 'tall_grass', 'dandelion', 'poppy'].includes(block.name), 'known empty step')
+    }
+    await walk(bot, sx, sz, 0.43)
+    footsteps++
+  }
+  assert.ok(footsteps >= 1 && here(bot).distanceTo(start) > 1)
+  const finish = match()
+  assert.ok(finish && horizontal(bot, finish.target[0] + 0.5, finish.target[2] + 0.5) < 4)
+  out('PASS followed ' + footsteps + ' personal route steps to a moving resident')
   bot.chat('木槿你好')
   await wait(() => progress.has(6) && a.reader.home()?.next === 'board', 'nearby greeting')
   await read(a, '安家 6 / 7')

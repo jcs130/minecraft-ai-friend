@@ -10,6 +10,7 @@ interface IslandBook {
     void start();
     String status();
     Person nearby(Player p,Person requested);
+    LivingEntity onMap(Player p,Person requested);
     LivingEntity tracked(Player p,Person requested);
     String locate(Person x);
     void speak(Player p,Person x,String words);

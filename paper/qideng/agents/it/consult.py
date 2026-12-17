@@ -66,7 +66,7 @@ def run(lab,seat):
 if __name__=="__main__":
     lab,seat=prepare_run(options())
     conf=lab.home/"plugins/QidengAgents/config.yml"
-    conf.write_text(conf.read_text("ascii").replace("account: QdCity","account: QdCity\n    personal-companion: true"),"ascii")
+    conf.write_text(conf.read_text("ascii").replace("account: QdCity","account: QdCity\n    personal-companion: true")+"welcome-partner: false\n","ascii")
     try:
         run(lab,seat)
     finally:

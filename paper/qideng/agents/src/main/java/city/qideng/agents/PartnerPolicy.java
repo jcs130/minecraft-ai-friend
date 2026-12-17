@@ -28,7 +28,7 @@ final class PartnerPolicy {
         String rest=s.substring(who.length());
         // Do not match the first two letters of a longer account, e.g. Lin and Lina.
         return rest.isEmpty()||rest.matches("^[\\s，,。！？!?、.:：·].*")
-            ||rest.matches("^(?:你|早|晚上|下雨|走|看|能|可|今|我|帮|来|去|在|请|有|干|干嘛|还|附近|怎么|饿|先|好|能不能|一起|忙).{0,128}$");
+            ||rest.matches("^(?:你|早|晚上|下雨|走|看|能|可|今|我|帮|来|去|在|请|有|收|看|等|做|跟|先|停|换|把|给|打|领|入|取|烤|拿|准|干|干嘛|还|附近|怎么|饿|先|好|能不能|一起|忙).{0,128}$");
     }
     static Intent intent(String line) {
         String s=normal(line);

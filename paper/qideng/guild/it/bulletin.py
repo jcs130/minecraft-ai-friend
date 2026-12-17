@@ -42,7 +42,7 @@ def bulletin(lab,donate=False):
     assert "带我去找竹声" in str(distant) and "QdCity" not in str(board)+str(distant)
     here(lab,p,112)
     go(lab,p,"r09")
-    offer=ask(v,"竹声","昨天那事有下文吗","续闻来信")
+    offer=ask(v,"竹声","昨天的货有下文吗","续闻来信")
     assert "留给夜班的那炉" in str(offer) and "补料" in str(offer)
     press(v,offer,"留店")
     v.page("往来书")
@@ -87,7 +87,7 @@ def bulletin(lab,donate=False):
     here(lab,p,112)
     go(lab,p,"r09")
     before=user(lab)
-    end=ask(v,"竹声","昨天那事","往来书")
+    end=ask(v,"竹声","昨天的货","往来书")
     press(v,end,"听竹声说")
     page=v.page("续闻  /  回信")
     assert "第二个停口" in str(page)
@@ -97,14 +97,14 @@ def bulletin(lab,donate=False):
     assert v.pages.empty() and not u["active"] and not u["chaptersRead"] and u["dispatchCount"]==1
     assert u["fame"]==before["fame"]+8 and u["pocket"]["EMERALD"]==before["pocket"].get("EMERALD",0)+2
     assert town(lab)["filed"]==["r10"] and town(lab)["handoffs"]==["r09"] and not town(lab)["newLeads"]
-    assert "留店" not in str(ask(v,"竹声","昨天那事","续闻来信")["actions"])
+    assert "留店" not in str(ask(v,"竹声","昨天的货","续闻来信")["actions"])
     print("PASS news by QdCity, fresh QdOther investigated, no personal history, one actual",
         "donation" if donate else "sale", "and one priority shop",flush=True)
     depart(lab,p,0)
     p,v=t.enter(lab,again=True)
     here(lab,p,112)
     go(lab,p,"r09")
-    choice=ask(v,"竹声","昨天那事","续闻来信")
+    choice=ask(v,"竹声","昨天的货","续闻来信")
     assert "已有回音" in str(choice)
     press(v,choice,"走访")
     v.page("往来书")

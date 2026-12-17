@@ -15,6 +15,13 @@ final class ResidentPost implements Correspondents {
     private final Map<String,Card> cards=new LinkedHashMap<>();
     private static final List<String> SKY=List.of("linxi","suli","vera","mia","barton","allen");
 
+    static void answered(Player p,String role,int entity,long generation) {
+        for(var e:Bukkit.getServicesManager().getRegistrations(Correspondents.Guidance.class))
+            if(e.getPlugin().isEnabled() && e.getPlugin().getName().equals("QidengCommons")) {
+                e.getProvider().answered(p,role,entity,generation);
+                return;
+            }
+    }
     static void start(Society city) {
         Bukkit.getServicesManager().register(Correspondents.class,new ResidentPost(city),city,ServicePriority.Normal);
     }
@@ -37,6 +44,65 @@ final class ResidentPost implements Correspondents {
         var a=city.actors.get(x.id());
         return a!=null && x.equals(a.person()) && city.near(p,a);
     }
+    @Override public Collection<String> guideRoles(Player p){
+        return city.ready(p)?city.cast.directory.values().stream()
+                .filter(x->!x.companion()&&!x.distant()).map(Person::id).toList():List.of();
+    }
+    @Override public District district(Player p,String role) {
+        if(!city.ready(p) || !p.hasPermission("qideng.travel"))return null;
+        Person x=city.cast.directory.get(role);
+        if(x==null || x.distant() || x.companion())return null;
+        String route=switch(x.district()){
+            case "杉岚宿" -> "cherry";
+            case "白石镇" -> "plains";
+            default -> "village";
+        };
+        int center=switch(route){case "cherry"->-112;case "plains"->112;default->0;};
+        double height=switch(route){case "cherry"->85;case "plains"->78;default->71;};
+        double east=center+.5,south=.5;
+        if(x.island()){
+            if(city.island==null)return null;
+            route="npc_"+x.id(); // The sky plugin owns the active landmark and world.
+        }else if(x.walker()){
+            east+=Almanac.laneX(x);
+            south+=Almanac.laneZ(x);
+        }else if(x.shop()){
+            east=Cast.x(x)+.5;south=Cast.z(x)+.5;
+        }else if(x.clerk()){
+            if(city.guild()==null)return null;
+            boolean hall=x.id().equals("alia");
+            east=hall?-43.5:-39.5;height=hall?75:91;south=hall?-11.5:-67.5;
+        }else if(x.dock()){
+            if(!p.hasPermission("qideng.workshop.use"))return null;
+            route="yard";east=38.5;height=72;south=18.5;
+        }else return null;
+        return new District(x.id(),x.name(),x.job(),x.district(),city.book.locate(x),route,east,height,south);
+    }
+    @Override public Sighting observe(Player p,String role) {
+        if(!city.ready(p) || !p.hasPermission("qideng.travel"))return null;
+        Person x=city.cast.directory.get(role);
+        if(x==null || x.distant() || x.companion())return null;
+        org.bukkit.entity.LivingEntity body;
+        long generation;
+        if(x.island()){
+            if(city.island==null)return null;
+            body=city.island.onMap(p,x);
+            if(body==null)return null;
+            generation=Integer.toUnsignedLong(body.getEntityId());
+        }else{
+            var a=city.actors.get(role);
+            if(a==null || !x.equals(a.person()) || !city.valid(a) || a.person().dock() && !p.hasPermission("qideng.workshop.use"))return null;
+            body=a.body();
+            if(body==null || city.bodies.get(body.getUniqueId())!=a)return null;
+            generation=a.generation();
+        }
+        if(body.getWorld()!=p.getWorld() || !body.isValid() || body.isDead() || !p.canSee(body) || !body.isTrackedBy(p))return null;
+        var pos=body.getLocation();
+        if(!p.getWorld().isChunkLoaded(pos.getBlockX()>>4,pos.getBlockZ()>>4))return null;
+        boolean reachable=pos.distanceSquared(p.getLocation())<=3.75*3.75 && (x.island()?city.island.nearby(p,x)!=null:city.near(p,city.actors.get(role)));
+        return new Sighting(role,pos.getWorld().getUID(),body.getEntityId(),generation,pos.getX(),pos.getY(),pos.getZ(),reachable);
+    }
+
     @Override public StoryGoal chapter(Player p,String lead) {
         if(!city.ready(p)) return null;
         Chapter active=city.stories.active(p);

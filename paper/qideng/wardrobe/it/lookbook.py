@@ -15,7 +15,7 @@ CHECK=r"""
   state(false);
   await Promise.all(records.map(imageOf));
   model.style.width='185px';model.style.height='240px';resize();
-  ok(records.length===43&&$('list').children.length===43,'list');
+  ok(records.length===49&&$('list').children.length===49,'list');
   let poses=0;
   for(const actor of records){
     await select(actor);
@@ -32,8 +32,8 @@ CHECK=r"""
       ok(painted>frame.width*frame.height*.075&&top>0&&bottom<frame.height-1,'visible '+actor.id+' '+p);
     }
   }
-  ok(poses===172,'poses');
-  for(const [i,n] of [43,9,9,9,7,6,3].entries()){
+  ok(poses===196,'poses');
+  for(const [i,n] of [49,9,9,9,7,6,6,3].entries()){
     $('areas').children[i].click();ok(matches.length===n,'district '+i)
   }
   $('areas').children[0].click();
@@ -44,7 +44,7 @@ CHECK=r"""
   $('next').click();ok(current.id==='mia','next');
   $('find').value='不存在的职业';$('find').dispatchEvent(new Event('input'));
   ok(!matches.length&&$('list').querySelector('.empty'),'no match');
-  $('list').querySelector('button').click();ok(matches.length===43,'clear');
+  $('list').querySelector('button').click();ok(matches.length===49,'clear');
   $('reset').click();ok(yaw===0,'reset');
   model.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight'}));ok(yaw>0,'turn');
   ok(!performance.getEntriesByType('resource').some(e=>/^https?:/.test(e.name)),'external request');
@@ -83,7 +83,7 @@ def main():
             time.sleep(.15)
         if not result.startswith("PASS"):
             raise AssertionError(result.split('"')[0][:64] if result else "rendering did not finish")
-    print("PASS deterministic offline HTML, 43 looks, 172 poses, 7 filters, contact, navigation and rotation")
+    print("PASS deterministic offline HTML, 49 looks, 196 poses, 8 filters, contact, navigation and rotation")
 
 
 if __name__=="__main__":

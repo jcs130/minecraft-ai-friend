@@ -27,8 +27,17 @@ final class StoryMarks implements Listener {
         Bukkit.getScheduler().runTaskTimer(city,this::update,10,6);
     }
     boolean hidden(Player p) { return p.getPersistentDataContainer().has(hidden,PersistentDataType.BYTE); }
+    private final NamespacedKey discovery=new NamespacedKey("qideng","show_new_stories");
+    boolean exploring(Player p) { return p.getPersistentDataContainer().has(discovery,PersistentDataType.BYTE); }
+    void discover(Player p) {
+        if(exploring(p)) p.getPersistentDataContainer().remove(discovery);
+        else p.getPersistentDataContainer().set(discovery,PersistentDataType.BYTE,(byte)1);
+        leave(p);
+    }
     void toggle(Player p) {
-        if(hidden(p)) p.getPersistentDataContainer().remove(hidden);
+        if(hidden(p)) {
+            p.getPersistentDataContainer().remove(hidden);
+        }
         else { p.getPersistentDataContainer().set(hidden,PersistentDataType.BYTE,(byte)1); leave(p); }
     }
     void leave(Player p) {
@@ -69,6 +78,7 @@ final class StoryMarks implements Listener {
             var dest=goal(p,active,false);
             return dest==null?List.of():List.of(dest);
         }
+        if(!p.getPersistentDataContainer().has(discovery,PersistentDataType.BYTE)) return List.of();
         var goals=new ArrayList<Goal>();
         for(Chapter c:Chapter.ALL) if(stories.state(p,c)==0) {
             var g=goal(p,c,true);

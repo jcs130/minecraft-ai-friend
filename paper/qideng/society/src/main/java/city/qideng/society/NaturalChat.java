@@ -72,7 +72,7 @@ final class NaturalChat implements Listener {
         return false;
     }
 
-    private Address facing(Player p,String line,List<Entity> around) {
+    private Address facing(Player p,String line,List<Entity> around,boolean alone) {
         var eye=p.getEyeLocation();
         var origin=eye.toVector();
         // Never aim through terrain, a player, an ordinary villager or another nearer body.
@@ -101,7 +101,26 @@ final class NaturalChat implements Listener {
             for(Person x:city.cast.directory.values())
                 if(x.island() && city.island.tracked(p,x)==m) return new Address(x,null,line);
         }
-        return null;
+        if(!alone || entity!=null || !city.ready(p)) return null;
+        // An unaddressed local line is private only when there is one unambiguous listener.
+        Address close=null;
+        for(Entity e:around) {
+            if(!(e instanceof LivingEntity body) || !p.canSee(body) || !body.isTrackedBy(p)
+                    || p.getLocation().distanceSquared(e.getLocation())>6.25 || !p.hasLineOfSight(body)) continue;
+            if(body instanceof Villager v) {
+                if(v.getScoreboardTags().contains("qd_private_companion")) continue;
+                Actor a=city.bodies.get(v.getUniqueId());
+                if(a==null || a.body()!=v || !city.near(p,a)) continue;
+                if(close!=null) return null;
+                close=new Address(a.person(),a,line);
+            } else if(body instanceof Mannequin m && city.island!=null) {
+                for(Person x:city.cast.directory.values()) if(x.island() && city.island.tracked(p,x)==m && city.island.nearby(p,x)!=null) {
+                    if(close!=null) return null;
+                    close=new Address(x,null,line);
+                }
+            }
+        }
+        return close;
     }
 
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)
@@ -112,12 +131,18 @@ final class NaturalChat implements Listener {
         String raw=e.signedMessage().message().strip();
         if(raw.isBlank() || raw.startsWith("!") || raw.startsWith("！") || raw.startsWith("/")
                 || raw.startsWith("／") || ACCOUNT.matcher(raw).find()) return;
+        if(raw.equals(TEXT.serialize(e.originalMessage()).strip()) && raw.equals(TEXT.serialize(e.message()).strip())
+            && !CREDENTIAL.matcher(raw).find() && AskDirections.request(city,p,raw)) {
+            e.setCancelled(true);
+            e.viewers().clear();
+            return;
+        }
         var matches=called(raw);
         Address to;
         if(matches.isEmpty()) {
             var around=p.getNearbyEntities(8,8,8);
             if(addressedElsewhere(p,raw,around)) return;
-            to=facing(p,raw,around);
+            to=facing(p,raw,around,e.viewers().stream().noneMatch(v->v instanceof Player && v!=p));
             if(to==null) return;
         } else to=choose(p,matches);
         // This is private even when an actor is busy, out of reach or the words are rejected.

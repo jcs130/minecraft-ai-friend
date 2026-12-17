@@ -1,6 +1,60 @@
 # 栖灯云城 · 服务器开发与独立验收
 
+**qd29**　[上线核验](reports/QD29-LIVE.md) · [插件更新包](cloud/release/qideng-paper-26.3-qd29.zip) · [手柄试穿和 40 位居民问路联测](reports/QD29.md) · [官网进服指南](https://mc.kangqiang.site/#play)。试穿期间双手空着按换手键，直接回到试衣间。点「穿上这套」才会保存。玩家继续使用官网整合包 1.1.0。
+
+**qd28**　[上线核验](reports/QD28-LIVE.md) · [插件更新包](cloud/release/qideng-paper-26.3-qd28.zip) · [找人、新手七步和独立复验](reports/QD28.md) · [衣橱上线记录](reports/QD27-LIVE.md)。空手按 F 看「新手引导」。直接说「木槿在哪」或在「任务指引 → 找人」点名字，跟着金色光点走。继续使用官网整合包 1.1.0。
+
+**qd27**　[更新包](cloud/release/qideng-paper-26.3-qd27.zip) · [客户端 1.1.0](portal/client/README.md) · [双客户端实测与复验](reports/QD27.md)。登录后进入「我的衣橱」，原生 YSM 面板也可换装和配色。
+
 [返回开发入口](README.md) · [架构](docs/architecture.md)
+
+## qd26 · 菜单与行囊
+
+按 [对照图和回归入口](reports/QD26.md) 复验。手柄与鼠标应选中同一组原生按钮。先核实空装备和操作栏没有可拿取物品，再测试真实物资和重启返还。另验不加载图绘时的工作模式与原生命令兼容。
+
+## qd25 · 进城、交谈与远征
+
+按 [qd25 实测](reports/QD25.md) 依次验登录前后背包、满包重试、问好、近聊字幕与手柄直选。按[逐站清单](guild/SITE_AUDIT.md)复核 15 处远征与试炼塔。重点在黑旗林营分别点集合台双箱、营内陈设和报名钮，检查界面与个人奖励相互独立。只使用自己的隔离服。
+
+## qd24 · 初次进城
+
+从 qd22 的独立测试环境按下文复建。使用 [qd24 更新包](cloud/release/qideng-paper-26.3-qd24.zip) 与本次源码。多人试验只用合成角色。记录见 [QD24](reports/QD24.md)。
+
+1. 按 [整合包实机步骤](portal/client/README.md) 跑 `portal/tests/client_lab.py`。用新实例，确认账号验证、自动请求图绘、无需手动开启 YSM、右键木槿后的立绘和输入框、伙伴菜单和手柄焦点。拒绝资源包时检查无异常字形和文字回复。
+2. 运行 `python -B agents/it/appearance_partner.py --cache .lab --accept-eula` 检查原版客户端收包后的专属外观、试穿和观察者隔离。另跑 `society/it/courtesy.py` 检查商家原生货单。
+3. 用本机测试音色目录设置 QIDENG_LOCAL_SPEECH。运行 `python -B society/it/speech.py --cache .lab --accept-eula --direct` 检查 SVC 连接后空闲不转写，普通右键直接收到播报与回答，转身后结束。另改为 `--click` 检查手动模式和关闭播报。
+4. 按 [西墙资料](guild/COURTYARD.md) 准备原展照。使用独立世界的公会测试参数，另指定 QIDENG_TEST_EXHIBIT 为 rain.exhibit 的绝对路径，运行 `python -B guild/it/public_display.py --cache .lab --accept-eula --wardrobe`。检查普通访客可看展照、无法打开藏书清单。另跑 `python -B guild/it/album_privacy.py --cache .lab`。
+
+## qd22 · 个人伙伴与街市
+
+完整下载 GitHub 附件的验收者可直接运行 `python -B verify.py --quest --downloads .lab/qd22-download`。将九个文件放到该目录，先核对发布版再测试。
+
+先读[复验记录与已知限制](reports/QD22.md)、[线上结果与附件校验](reports/QD22-LIVE.md)、[玩家手册](agents/COMPANION.md)与[更新说明](cloud/release/README.md)。从同一个提交的独立检出开始。下列命令均在 `paper/qideng` 运行，使用本机 JDK 25、Python 3.11+、PowerShell 7.2+，独立缓存目录不指向服务器。只有测试机操作者已同意 Minecraft EULA 时才运行带 `--accept-eula` 的命令。
+
+```powershell
+python -B verify.py --quest
+python -B cloud/release/rebuild.py --cache .lab
+python -B cloud/release/update_cases.py --cache .lab
+python -B wardrobe/it/profile_pins.py
+python -B -m unittest discover -s agents/tests
+python -B residents/it/market_walk.py --cache .lab --accept-eula
+python -B residents/it/sky_walk.py --cache .lab --accept-eula
+python -B society/it/island.py --cache .lab --accept-eula
+python -B society/it/village.py --cache .lab --accept-eula
+foreach ($case in 'identity','appearance_partner','satchel','companion_garden','ward','consult','outing') {
+    python -B "agents/it/$case.py" --cache .lab --accept-eula
+    if ($LASTEXITCODE) { throw $case }
+}
+python -B agents/it/frontier_trade.py --drift --cache .lab --accept-eula
+```
+
+1. 重新编译的 14 个插件须逐字节相同。从 qd21a 变化九件，登录插件与摘要相同。禁止将世界、账号、模型原包、语音、私人画册或服务端运行目录提交。
+2. 按[行装步骤](wardrobe/COMPANIONS.md)生成四位原创角色。运行 `studio.py` 后以相同参数运行 `agents/it/model_identity.py`。双账号分离保存，重启找回名字、职业、行囊和愿望。未安装特别素材时应仍有六套普通行装。使用自己的两个测试账号，覆盖拒绝资源包、语音关闭、重连和换装。
+3. 在百相资源包与普通客户端上核对预设名、声音和实际外观。同名替换文件必须拒绝配表。选「整套采用」再换回原设定，不得消耗背包或改变技能。再测试保护区、换箱、撤销、暂停和断线。只在本机已配置离线语音时跑[语音复验](agents/COMPANION.md)。
+4. 公会完整升级需按 qd20 准备无账户的回环地图和授权陈列。将 `QIDENG_TEST_LENS` 指向两行配置，第一行为本机 26.3 客户端文件，第二行为已核验的 [qd21a 图绘包](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd21a/qideng-folk-26.3.zip)，均使用绝对路径。设 `QIDENG_TEST_COMPAT=1`、`QIDENG_TEST_TIDELINE=1`、`QIDENG_TEST_VIA` 后运行 `python -B agents/it/upgrade.py --wardrobe --cache .lab --accept-eula`。只在一次性实例中装入旧版。两次重启前分别保留旧图绘和切换新版。原伙伴的暂停与名字、地契及五份凭据都要不变。新账号只有一位伙伴。单独跑 Mineflayer 时关闭 `QIDENG_TEST_COMPAT`，让 `--via` 装一次协议桥。
+5. 用 `cloud/release/cortico-world-qideng-0.1.6.tgz` 验证普通和 `--social` 两条路径，见 [Cortico](agents/CORTICO.md)。验收只用临时普通账号，默认 `hosted: {}`。实机手柄验收需要能切焦点、确认、取消与在试衣超时后恢复。移动、治疗、物品与箱子授权要分别检查。
+
+以下为历次验收记录。旧版命令、摘要和版本号用于对应历史提交。
 
 ## qd21a · Windows 常驻启动前检查
 

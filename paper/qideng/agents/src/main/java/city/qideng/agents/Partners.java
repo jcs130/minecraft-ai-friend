@@ -26,7 +26,19 @@ final class Partners implements Listener,AutoCloseable {
     final Residents residents;
     final AgentChannel channel;
     final PartnerVoice voice;
-    final boolean enabled;
+    final CompanionStyles styles;
+    final ModelRoles models;
+    final PartnerRequests requests;
+    final Counsel counsel;
+    final boolean enabled, welcome;
+    final CompanionDuty duty;
+    final SatchelLedger stores;
+    final Luggage luggage;
+    final Cookbook craft;
+    final WorkshopOrder workshop;
+    final HomeBin bins;
+    final Ward guard;
+    final PartnerCard cards;
     private boolean closed;
     private final Map<UUID,Seat> onboard=new HashMap<>();
     private final Map<UUID,Seat> live=new HashMap<>();
@@ -37,24 +49,58 @@ final class Partners implements Listener,AutoCloseable {
         final Player owner;
         final Reminders reminders=new Reminders();
         CompanionBook.Profile profile;
+        CompanionStyles.Style style;
+        ModelRoles.Lines lines=ModelRoles.Lines.EMPTY;
+        ModelRoles.Setting link;
+        CharacterSheet character=CharacterSheet.DEFAULT;
+        String interests="";
+        Counsel.Advice advice;
+        long exchange,panels;
+        String sample;
+        CompanionStyles.Fitting fitting;
+        long sampleTime;
+        SatchelLedger.Account stock;
+        HomeBin.Key bin;
+        HomeBin.Delivery delivery;
         GrowthService.Lease lease;
         Villager body;
-        boolean disclosed;
+        boolean disclosed, gift, ward;
+        CompanionBook.Journal notes=CompanionBook.Journal.EMPTY;
+        final CompanionDuty.Task task=new CompanionDuty.Task();
+        long revision,nextCraft;
+        UUID window;
         long lastCheck, staleSince, nextBuild, nextQuestion, nextSpeech, nextHint, nextCare;
         int batches;
+        String name(){return link==null?profile.display(owner.getName()):link.name(this);}
+        String alias(){return link==null?profile.alias():link.alias();}
+        Persona visual(){return link!=null?link.visual():style==null?profile.persona():Persona.values()[style.outfit()];}
         Seat(Player p,CompanionBook.Profile profile){this.owner=p;this.profile=profile;}
     }
     Partners(Agents plugin, Residents residents,GrowthService growth,AgentChannel channel) throws SQLException {
         this.plugin=plugin;this.growth=growth;this.residents=residents;this.channel=channel;
         this.enabled=plugin.getConfig().getBoolean("partners",true);
+        welcome=plugin.getConfig().getBoolean("welcome-partner",true);
         book=new CompanionBook(plugin.getDataFolder().toPath().resolve("partners.sqlite"));
+        styles=new CompanionStyles(this);
+        models=new ModelRoles(this);
+        requests=new PartnerRequests(this);
+        counsel=new Counsel(this);
         voice=PartnerVoice.attach(plugin,this);
+        stores=book.storage(plugin);
+        duty=new CompanionDuty(this);
+        luggage=new Luggage(this);
+        cards=new PartnerCard(this);
+        craft=new Cookbook(this);
+        workshop=new WorkshopOrder(this);
+        bins=new HomeBin(this);
+        guard=new Ward(this);
+        if(Boolean.getBoolean("qideng.lab"))Bukkit.getScheduler().runTaskLater(plugin,()->craft.check(Bukkit.getWorlds().getFirst()),10);
         Bukkit.getPluginManager().registerEvents(this,plugin);
         Bukkit.getScheduler().runTaskTimer(plugin,this::tick,10,10);
     }
 
     static boolean usable(Player p) {
-        return p!=null&&Bukkit.isPrimaryThread()&&p.isOnline()&&p==Bukkit.getPlayer(p.getUniqueId())
+        return p!=null&&Bukkit.isPrimaryThread()&&p.isOnline()&&p.isValid()&&p==Bukkit.getPlayer(p.getUniqueId())
             && !p.hasMetadata("NPC")&&Session.ready(p)&&!p.isDead()&&p.getGameMode()!=GameMode.SPECTATOR;
     }
     static boolean eligible(Player p){return usable(p)&&p.hasPermission("qideng.agents.partner");}
@@ -69,12 +115,46 @@ final class Partners implements Listener,AutoCloseable {
         Seat s=onboard.get(id);
         if(s!=null&&s.owner!=p){leave(s);s=null;}
         if(s==null){
-            s=new Seat(p,book.meet(id));
+            var entry=book.meet(id,welcome);
+            s=new Seat(p,entry.profile());
+            if(s.profile!=null){
+                s.notes=book.journal(s.profile.actor());
+                s.interests=book.interests(s.profile.actor());
+                models.load(s);
+                openStore(s);
+            }
+            s.gift=entry.gift();
             onboard.put(id,s);
+            if(s.gift){
+                p.sendMessage(Component.text("行旅赠礼  ·  ",NamedTextColor.GOLD)
+                    .append(Component.text("我是你的伙伴，擅长"+s.profile.persona().job+"的工作。右键见面，给我取个名字吧！ ",NamedTextColor.AQUA))
+                    .append(openCard("认识伙伴")));
+            }
         }
         return s;
     }
 
+    private void openStore(Seat s){
+        try{s.stock=stores.load(s.owner,s.profile);}
+        catch(SQLException | RuntimeException issue){
+            s.stock=null;
+            plugin.getLogger().severe("Partner storage held for review ("+issue.getClass().getSimpleName()+"). Preserve partners.sqlite and player data.");
+            s.owner.sendMessage("伙伴行囊在等核对，没有改动里面的物品。请联系服主。");
+        }
+    }
+    boolean stocked(Seat s){
+        return s!=null && s.stock!=null && !s.stock.frozen && s.profile!=null &&
+            s.profile.actor().equals(s.stock.actor) && s.owner.getUniqueId().equals(s.stock.owner) &&
+            onboardSeat(s.owner)==s && eligible(s.owner) && s.owner.getGameMode()==GameMode.SURVIVAL;
+    }
+    static Component openCard(String title) {
+        return Component.text("〔"+title+"〕",NamedTextColor.YELLOW)
+            .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/qidengagents:partner travel"));
+    }
+    void note(Seat s,CompanionBook.Mark event) throws SQLException {
+        if((event==CompanionBook.Mark.HOME&&s.notes.home()!=0)||(event==CompanionBook.Mark.ANSWER&&s.notes.answer()!=0))return;
+        s.notes=book.mark(s.profile.actor(),event);
+    }
     private static boolean physical(Seat s){
         return s.body!=null&&s.body.isValid()&&!s.body.isDead()&&!s.body.isPersistent()&&
             s.body.getScoreboardTags().contains(PartnerBody.TAG)&&Bukkit.getEntity(s.body.getUniqueId())==s.body&&
@@ -97,7 +177,7 @@ final class Partners implements Listener,AutoCloseable {
         long gen=generation(p,s.body);
         if(gen<=0||!Scene.visible(p,s.body,12))return Map.of("state","not_in_sight","actorId",s.profile.actor());
         return Map.of("state","present","actorId",s.profile.actor(),"bodyUuid",s.body.getUniqueId(),
-            "generation",gen,"name",s.profile.name(),"position",Scene.xyz(s.body.getLocation()),
+            "generation",gen,"name",s.name(),"position",Scene.xyz(s.body.getLocation()),
             "role",s.profile.persona().job,"careConsent",authorized(s));
     }
     boolean authorized(Seat s){
@@ -107,6 +187,9 @@ final class Partners implements Listener,AutoCloseable {
     }
 
     private void detach(Seat s){
+        duty.reset(s);
+        luggage.leave(s);
+        s.bin=null;s.ward=false;s.sample=null;
         live.remove(s.owner.getUniqueId(),s);
         Villager body=s.body;
         s.body=null;s.lease=null;s.lastCheck=0;s.staleSince=0;
@@ -130,7 +213,7 @@ final class Partners implements Listener,AutoCloseable {
         var spot=PartnerBody.safeSpot(s.owner);
         if(spot==null)return false;
         detach(s);
-        var body=PartnerBody.create(spot,s.profile);
+        var body=PartnerBody.create(spot,s.profile,s.name());
         if(body==null)return false;
         try{
             var lease=growth.bind(s.profile.actor(),body);
@@ -139,8 +222,15 @@ final class Partners implements Listener,AutoCloseable {
             s.body=body;s.lease=lease;s.lastCheck=System.nanoTime();
             live.put(s.owner.getUniqueId(),s);
             held.put(body.getUniqueId(),s);
+            s.owner.showEntity(plugin,body);
+            luggage.dress(s);
             if(!s.disclosed||recall){
-                s.owner.sendMessage(Component.text("伙伴 "+s.profile.name()+" 已抵达，右键查看伙伴手册。",NamedTextColor.AQUA));
+                if(!s.gift||recall)s.owner.sendMessage(Component.text("伙伴 "+s.name()+" 已抵达，右键查看伙伴手册。",NamedTextColor.AQUA)
+                    .append(openCard("同行手册")));
+                else s.owner.sendMessage(Component.text("伙伴 "+s.name()+" 已抵达，右键查看伙伴手册。",NamedTextColor.GRAY)
+                    .append(Component.text("〔先休息〕",NamedTextColor.AQUA)
+                        .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/qidengagents:partner off"))));
+                s.gift=false;
                 s.disclosed=true;
             }
             return true;
@@ -150,13 +240,17 @@ final class Partners implements Listener,AutoCloseable {
     void active(Seat s,boolean value) throws SQLException {
         if(value&&s.profile!=null&&s.profile.enabled()){recall(s);return;}
         s.profile=book.setActive(s.owner.getUniqueId(),value);
+        s.revision++;
+        if(value&&s.style==null)models.load(s);
+        if(value&&s.stock==null)openStore(s);
         if(!value){detach(s);s.owner.sendMessage("已暂停伙伴随行与照护。");return;}
         s.nextBuild=0;
         if(!arrive(s,true))s.owner.sendMessage("已登记伙伴。请到脚下有实地的开阔处，我会再试。");
     }
     void recall(Seat s) throws SQLException {
+        duty.follow(s);
         if(generation(s.owner,s.body)>0&&Scene.visible(s.owner,s.body,4)){
-            s.owner.sendMessage("伙伴 "+s.profile.name()+" 就在身边。");return;
+            s.owner.sendMessage("伙伴 "+s.name()+" 就在身边。");return;
         }
         if(!arrive(s,true))s.owner.sendMessage("附近暂时没有安全空位，过几秒再试。");
     }
@@ -165,19 +259,29 @@ final class Partners implements Listener,AutoCloseable {
         if(!alias.isEmpty()&&(!validName(alias)||conflict(s.owner,alias))){
             s.owner.sendMessage("请选 2 至 6 个汉字，避免系统称谓和附近居民的名字。");return;
         }
-        if(role!=s.profile.role()&&physical(s)){
+        if((role!=s.profile.role()||!alias.equals(s.alias()))&&physical(s)){
             // Already queued audio is bound to the old voice and the old body lease.
             boolean requiredConsent=authorized(s);
             detach(s);
             s.nextBuild=0;
             if(requiredConsent)s.owner.sendMessage("伙伴换了身份，请重新确认是否允许照护。");
         }
-        s.profile=book.identity(s.owner.getUniqueId(),role,alias);
-        if(physical(s))PartnerBody.name(s.body,s.profile);
+        if(s.link!=null&&!alias.equals(s.alias()))models.edit(s,s.link.edit(alias,s.character,s.style.voice()));
+        s.profile=book.identity(s.owner.getUniqueId(),role,s.link==null?alias:s.profile.alias());
+        models.load(s);
+        s.revision++;
+        if(physical(s))PartnerBody.name(s.body,s.profile,s.name());
         else if(s.profile.enabled())arrive(s,false);
-        s.owner.sendMessage("伙伴手册已更新。"+s.profile.name()+" · "+s.profile.persona().job);
+        s.owner.sendMessage("伙伴手册已更新。"+s.name()+" · "+s.profile.persona().job);
     }
-    private boolean conflict(Player p,String alias){
+    void refit(Seat s) throws SQLException {
+        boolean active=s.profile.enabled();
+        if(active&&(s.ward||authorized(s)||s.bin!=null||s.task.mode!=CompanionDuty.Mode.FOLLOW))
+            s.owner.sendMessage("换装后工作已结束，照护、守护和家用箱需要重新确认。");
+        detach(s);s.revision++;s.nextBuild=0;
+        if(active)arrive(s,false);
+    }
+    boolean conflict(Player p,String alias){
         for(var e:p.getNearbyEntities(8,8,8))
             if(e instanceof Villager&&alias.equals(residents.residentName(e.getUniqueId())))return true;
         return false;
@@ -215,22 +319,23 @@ final class Partners implements Listener,AutoCloseable {
     private void pulse(Seat s,long now) throws SQLException {
         var p=s.owner;var body=s.body;
         double distance2=p.getLocation().distanceSquared(body.getLocation());
-        if(distance2>18*18||s.staleSince!=0&&now-s.staleSince>6000){
+        boolean busy=duty.pulse(s,now,distance2);
+        if(!busy&&(distance2>18*18||s.staleSince!=0&&now-s.staleSince>6000)){
             if(arrive(s,false))s.staleSince=0;
             return;
         }
         if(body.isSleeping())body.wakeup();
-        if(distance2>4.5*4.5){
+        if(busy){s.staleSince=0;}
+        else if(distance2>4.5*4.5){
             if(s.staleSince==0)s.staleSince=now;
             if(Scene.withinLoaded(body.getLocation(),p.getLocation())){
-                if(!body.isAware())body.setAware(true);
+                CompanionDuty.walk(body);
                 body.getPathfinder().moveTo(p,1.06);
             }
         }else{
             s.staleSince=0;
             if(distance2<=2.75*2.75||!body.getPathfinder().hasPath()){
-                if(body.getPathfinder().hasPath())body.getPathfinder().stopPathfinding();
-                if(body.isAware())body.setAware(false);
+                CompanionDuty.still(body);
                 if(body.hasLineOfSight(p))body.lookAt(p);
             }
         }
@@ -331,10 +436,14 @@ final class Partners implements Listener,AutoCloseable {
         Sight scene=sense(s,g);
         String text=line(s.profile.persona(),intent,scene,s.profile.days()>1||s.profile.care()>0,
                          intent==Intent.DIRECTION?nearby(s.owner):"");
-        return say(s,text,intent.name().toLowerCase(Locale.ROOT),true,operationId);
+        text=models.reply(s,intent,text);
+        if(intent==Intent.MEMORY&&s.notes.harvests()>0)text+="在你家，我收过"+s.notes.harvests()+"株庄稼。";
+        boolean sent=say(s,text,intent.name().toLowerCase(Locale.ROOT),true,operationId);
+        if(sent)note(s,CompanionBook.Mark.ANSWER);
+        return sent;
     }
 
-    private boolean say(Seat s,String line,String intent,boolean direct){
+    boolean say(Seat s,String line,String intent,boolean direct){
         return say(s,line,intent,direct,null);
     }
     private boolean say(Seat s,String line,String intent,boolean direct,String operationId){
@@ -342,16 +451,21 @@ final class Partners implements Listener,AutoCloseable {
         if(gen<1||line.isBlank()||line.length()>96||!Scene.visible(s.owner,s.body,8)||!s.body.hasLineOfSight(s.owner))return false;
         var now=System.currentTimeMillis();
         s.body.lookAt(s.owner);
-        s.owner.sendMessage(Component.text("〔伙伴〕"+s.profile.name()+"  ",NamedTextColor.AQUA).append(Component.text(line,NamedTextColor.WHITE)));
+        s.owner.sendMessage(Component.text("〔伙伴〕"+s.name()+"  ",NamedTextColor.AQUA).append(Component.text(line,NamedTextColor.WHITE)));
+        s.exchange++;
         s.nextSpeech=now+6000;
         if(direct){s.nextQuestion=now+1600;s.reminders.afterConversation(now);}
         boolean queued=false;
-        try { queued=voice.offer(s.owner,s.body,gen,s.profile.persona().voice,line); }
+        try { queued=voice.offer(s.owner,s.body,gen,s.style.voice(),line); }
         catch(RuntimeException | LinkageError problem) { plugin.getLogger().fine("Voice declined. Text delivered."); }
         channel.reply(s.owner,s.body,s.profile.actor(),gen,line,intent,queued,operationId);
         return true;
     }
 
+    @EventHandler(priority=EventPriority.MONITOR) public void pack(PlayerResourcePackStatusEvent e){
+        var s=onboardSeat(e.getPlayer());
+        if(s!=null && s.body!=null)luggage.dress(s);
+    }
     @EventHandler public void quit(PlayerQuitEvent e){
         var s=onboard.get(e.getPlayer().getUniqueId());
         if(s!=null&&s.owner==e.getPlayer())leave(s);
@@ -374,7 +488,7 @@ final class Partners implements Listener,AutoCloseable {
         }
     }
     @EventHandler public void blockItems(EntityPickupItemEvent e){if(held.containsKey(e.getEntity().getUniqueId()))e.setCancelled(true);}
-    @EventHandler public void blockFarm(EntityChangeBlockEvent e){if(held.containsKey(e.getEntity().getUniqueId()))e.setCancelled(true);}
+    @EventHandler public void blockFarm(EntityChangeBlockEvent e){var s=held.get(e.getEntity().getUniqueId());if(s!=null && s.task.changing!=e)e.setCancelled(true);}
     @EventHandler public void transform(EntityTransformEvent e){if(held.containsKey(e.getEntity().getUniqueId()))e.setCancelled(true);}
     @EventHandler public void vehicle(VehicleEnterEvent e){if(held.containsKey(e.getEntered().getUniqueId()))e.setCancelled(true);}
     @EventHandler public void noLeash(PlayerLeashEntityEvent e){if(held.containsKey(e.getEntity().getUniqueId()))e.setCancelled(true);}

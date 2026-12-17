@@ -32,7 +32,7 @@
         <div class="edition"><span></span>千灯纪 <b>·</b> JAVA 26.3</div>
         <h1>栖灯云城</h1>
         <p>樱花开到公会门前了。去见一见城里的街坊，<br class="wide">和同行的人一起，为南岸点起第一盏灯。</p>
-        <div class="cta"><button class="gold copy">复制进服地址 <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 13h-1V2h10v2"/></svg></button><a href="#play" class="more">如何加入 <span>→</span></a></div>
+        <div class="cta"><button class="gold copy">复制进服地址 <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="10" height="11" rx="2"/><path d="M4 13h-1V2h10v2"/></svg></button><a href="/qideng/qideng-26.3-1.1.0.mrpack" class="more" download>下载整合包 <span>↓</span></a></div>
         <code class="address">micro.kangqiang.site:25633</code>
       </div>
       <div class="slides">
@@ -80,20 +80,82 @@
   </details>
 </section>
 <section id="play" class="wrap view content" hidden>
-  <div class="pageTitle"><p class="kicker">进服指南</p><h1>第一次来栖灯</h1><p>Java 版 26.3 可以直接进入，服务端运行 Paper。接受服务器提供的资源包，就能看到角色立绘、任务界面与自定义物品。</p></div>
-  <div class="joinPanel"><div><small>多人游戏　/　添加服务器</small><code class="address">micro.kangqiang.site:25633</code></div><button class="copy gold">复制进服地址</button></div>
-  <div class="steps">
-    <article><small>01</small><h3>登录新世界</h3><p>第一次进服时按游戏内提示注册，之后用相同的游戏名登录。网站账号、新服账号和原服账号分别管理。不要在聊天里发送密码。</p></article>
-    <article><small>02</small><h3>翻开行旅手册</h3><p>双手空着按 <kbd>F</kbd>。选世界任务、留影手账，或沿红幡去公会。潜行再按换手键可打开居民簿。</p></article>
-    <article><small>03</small><h3>先打个招呼</h3><p>靠近店主问“今天有什么委托”，或直接说“木槿，今天去哪里？” 已经走过的剧情，可以问“上次的信后来呢”。</p></article>
-  </div>
-  <h2>给客户端添些本领</h2>
-  <p>想用语音、手柄或自定义模型，可以新建一个 <a href="https://fabricmc.net/use/installer/">Fabric 26.3</a> 实例，并安装匹配的 <a href="https://modrinth.com/mod/fabric-api/version/wlxCP3za">Fabric API</a>。以下按需要选装。</p>
+  <div class="pageTitle"><p class="kicker">进服指南</p><h1>第一次来栖灯</h1><p>原版 Java 26.3 可以直接加入。想听见街坊的声音、看见伙伴的立体造型，或用手柄游玩，就下载整合包。</p></div>
+  <section class="journey" aria-labelledby="pack-title">
+    <div class="ticket">
+      <div class="ticketMain">
+        <small>JAVA 26.3　 /　 FABRIC　 /　 v1.1.0</small>
+        <h2 id="pack-title">栖灯云城整合包</h2>
+        <p>语音、手柄和立体衣橱。包含雪鸢，已填好服务器地址。</p>
+      </div>
+      <div class="ticketStub">
+        <a class="gold" href="/qideng/qideng-26.3-1.1.0.mrpack" download><svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>下载整合包</a>
+        <small>.mrpack　·　7.9 MiB</small>
+      </div>
+    </div>
+    <ol class="passSteps">
+      <li><strong>导入新实例</strong>在支持 Modrinth 整合包的启动器里选「导入」，打开下载的 .mrpack 文件，无需解压。</li>
+      <li><strong>等待安装</strong>使用 Java 25。包里已有栖灯衣橱组件，启动器另下 5 个模组，约 42 MB。</li>
+      <li><strong>进入栖灯</strong>启动后打开「多人游戏」，选「千灯纪 · 栖灯云城」。接受资源包即可看到立绘与任务界面。</li>
+    </ol>
+    <details class="passInfo"><summary>支持的启动器、文件校验与安装帮助</summary>
+      <p>可用 <a href="https://modrinth.com/app">Modrinth App</a> 或 <a href="https://prismlauncher.org/">Prism Launcher</a> 导入新实例。请保留原有存档和服务器列表，勿覆盖旧实例。若下载中断，请检查能否访问 Modrinth 与 GitHub，或按下方清单手动安装。</p>
+      <p>从 1.0.0 升级可导入新版。也可仅将 <a href="/qideng/qideng-closet-1.1.0.jar" download>栖灯衣橱组件</a> 放进原实例的 mods 目录并重启游戏。单独下载组件不含雪鸢。</p>
+      <p><a href="https://ysmhub.top/models/import-831102311a4d-2e27044e">雪鸢</a>由苏溟创作。<a href="https://ysmhub.top/models/import-1c7f927ac685-06bee9a0">艾莲芙</a>由 toolat嫌晚创作。两份原包均标注 CC0。内置服装在本机加载，作者信息见模型详情。</p>
+      <p>SHA-256 <code>46065a732074ab941b5d2fa78e150e70fb54e0de93eb944b525e9c8985906f62</code></p>
+    </details>
+  </section>
+  <div class="joinPanel"><div><small>手动加入　/　多人游戏　/　添加服务器</small><code class="address">micro.kangqiang.site:25633</code></div><button class="copy gold">复制进服地址</button></div>
+  <section class="firstDay" aria-labelledby="arrivalTitle">
+    <div class="arrivalTitle">
+      <div><p class="kicker">行旅手册　/　游戏实景</p><h2 id="arrivalTitle">我的第一天</h2></div>
+      <div role="tablist" aria-label="第一天怎么玩" id="arrivalTabs">
+        <button id="seeGift" role="tab" aria-selected="true" aria-controls="getGift">入城</button>
+        <button id="seeRoute" role="tab" aria-selected="false" aria-controls="getRoute" tabindex="-1">找人</button>
+        <button id="seeHome" role="tab" aria-selected="false" aria-controls="getHome" tabindex="-1">安家</button>
+        <button id="seeLook" role="tab" aria-selected="false" aria-controls="getLook" tabindex="-1">换装</button>
+      </div>
+    </div>
+    <div class="arrival" id="getGift" role="tabpanel" aria-labelledby="seeGift" tabindex="0">
+      <a href="/qideng/guide/lesson.png" target="_blank" rel="noopener"><img loading="lazy" width="1100" height="680" src="/qideng/guide/lesson.png" alt="七步入门，当前目标是和居民打招呼"><span>查看大图 ↗</span></a>
+      <div><small>01　/　行旅手册</small><h3>先认识一位街坊</h3>
+        <p>按提示注册或登录。新服、原服和网站账号分开管理。打开背包，后排有皮上衣、石镐、六个烤马铃薯和两盏灯笼。</p>
+        <p>双手空着按 <kbd>F</kbd>，选「新手引导」。跟着光点走近街坊，右键打个招呼，或看着对方说“你好”。收到回答就算完成。</p>
+        <p class="hint">手柄按换手键打开手册，用方向键选择。引导可随时暂停。别把登录密码发到聊天里。</p>
+      </div>
+    </div>
+    <div class="arrival" id="getRoute" role="tabpanel" aria-labelledby="seeRoute" tabindex="0" hidden>
+      <a href="/qideng/guide/lights.png" target="_blank" rel="noopener"><img loading="lazy" width="1100" height="680" src="/qideng/guide/lights.png" alt="通往木槿的金色光点，顶部标出左前方和剩余距离"><span>查看大图 ↗</span></a>
+      <div><small>02　/　灯河三镇</small><h3>“木槿在哪？”</h3>
+        <p>在附近聊天里发这句话，装了语音也能直接问。金色光点只给你看，语音字幕附近的人也能看到。</p>
+        <p>太远时先跟着方向去街区。等对方出现在附近，光点就会跟着人走。去浮空岛要自己确认出发。</p>
+        <p class="hint">叫不出名字？按 <kbd>F</kbd> 选「任务指引 → 找人」，或去<a href="#people">城中百业</a>按职业搜，点头像复制问路句。</p>
+      </div>
+    </div>
+    <div class="arrival" id="getHome" role="tabpanel" aria-labelledby="seeHome" tabindex="0" hidden>
+      <a href="/qideng/guide/sakura.png" target="_blank" rel="noopener"><img loading="lazy" width="1100" height="680" src="/qideng/guide/sakura.png" alt="樱渡里可选的樱瓦小筑，院里有樱花树和石板路"><span>查看大图 ↗</span></a>
+      <div><small>03　/　樱渡里</small><h3>给自己的院子点盏灯</h3>
+        <p>从「新手引导」选院子，先看一圈再入住。面朝小院，打开门廊左手边的木桶，拿上火把和小麦种子。</p>
+        <p>在院里插支火把，种下第一株小麦。回到云津里，去樱花树旁的冒险者公会看看委托。</p>
+        <p class="hint">随时用手册的「家园」按钮或输入 <code>/回家</code> 回到自己的门廊。</p>
+      </div>
+    </div>
+    <div class="arrival" id="getLook" role="tabpanel" aria-labelledby="seeLook" tabindex="0" hidden>
+      <a href="/qideng/guide/local.png" target="_blank" rel="noopener"><img loading="lazy" width="1100" height="680" src="/qideng/guide/local.png" alt="本机衣橱第一页，第一行是大酒狐和小酒狐"><span>查看大图 ↗</span></a>
+      <div><small>04　/　我的衣橱</small><h3>试穿一套喜欢的衣装</h3>
+        <p>装好 1.1.0 整合包，等「本机衣橱已就绪」。空手按 <kbd>F</kbd> 选「我的衣橱 → 本机衣橱」，第一排就是大酒狐和小酒狐。</p>
+        <p>点「试穿 12 秒」，切换视角看看。试穿时双手空着按换手键，直接回试衣间。点「穿上这套」才会保存。伙伴从「我的伙伴 → 行装与名字」单独换装。</p>
+        <p class="hint">完整包可选 33 套。只装对应版 ModernYSM 可选 11 套。本机衣装需要对方也有对应文件和衣橱组件。</p>
+      </div>
+    </div>
+  </section>
+  <h2>手动安装模组</h2>
+  <p>已导入整合包的玩家无需重复安装。想自行搭配，可以新建一个 <a href="https://fabricmc.net/use/installer/">Fabric 26.3</a> 实例，并安装匹配的 <a href="https://modrinth.com/mod/fabric-api/version/wlxCP3za">Fabric API</a>。以下按需要选装。</p>
   <div class="booklet inner">
-    <article><h3>近场语音</h3><p>安装 <a href="https://modrinth.com/mod/simple-voice-chat/version/yuPrCKIE">Simple Voice Chat 2.6.25</a>，在语音设置里选择收听或近场识别。要和居民说话，请先退出语音组并同意本机转写。附近的人也可能听到你的声音。</p></article>
+    <article><h3>近场语音</h3><p>安装 <a href="https://modrinth.com/mod/simple-voice-chat/version/yuPrCKIE">Simple Voice Chat 2.6.25</a>，完成麦克风设置，退出语音组，靠近街坊说话。普通附近语音会在本机转成附近字幕，周围玩家可以听见和看到。可在语音设置中关闭。</p></article>
     <article><h3>手柄操作</h3><p>安装 <a href="https://modrinth.com/project/DOUdJVEm/version/akeyAzcM">Controlify 4.1.0</a> 和 <a href="https://modrinth.com/project/1eAoo2KR/version/GAdyZJj9">YACL 3.9.12</a>。把“交换副手”映射到常用按键，方向键移动焦点，确认或返回。写长文时配合键盘或系统输入法。</p></article>
-    <article><h3>角色模型</h3><p>选 <a href="https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5">ModernYSM 2.6.6.6-5</a> 的 Fabric 26.3 文件，登录后用 <code>/ysm</code> 打开行装，按提示启用。原版客户端保留普通外观。</p></article>
-    <article><h3>普通玩家 Agent</h3><p>以独立普通账号完成本服验证。可用支持协议 777 的客户端。<a href="https://github.com/jcs130/minecraft-ai-friend/blob/feat/qideng-pure-paper-26.3/paper/qideng/guild/COURTYARD.md#mineflayer">Mineflayer 阅读接口</a> 能读原版窗口和本人可见的地图。不要共用真人凭据。</p></article>
+    <article><h3>角色模型</h3><p>选 <a href="https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5">ModernYSM 2.6.6.6-5</a> 的 Fabric 26.3 文件。进服等衣橱就绪，按 <kbd>Y</kbd> 选装，或空手按 <kbd>F</kbd> 打开「我的衣橱」。新版整合包还可选本机的酒狐等免费衣装。原版客户端保留普通皮肤。</p></article>
+    <article><h3>普通玩家 Agent</h3><p>以独立普通账号完成本服验证。可用支持协议 777 的客户端。<a href="https://github.com/jcs130/minecraft-ai-friend/blob/feat/qideng-pure-paper-26.3/paper/qideng/guild/COURTYARD.md#mineflayer">Mineflayer 阅读接口</a> 能读原版窗口和本人可见的地图。开启 <code>guide</code> 后还能读到本人前方几步的路线。不要共用真人凭据。</p></article>
   </div>
 </section>
 </main>

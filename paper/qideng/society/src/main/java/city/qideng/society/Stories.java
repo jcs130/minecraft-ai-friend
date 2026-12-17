@@ -76,9 +76,10 @@ final class Stories {
             String label=(n>=5?"忆 ":n==0?"":"◆ ")+person(c.lead()).name()+" · "+c.title();
             menu.add(label,(u,w)->open(u,c));
         }
+        if(!marks.hidden(p)) menu.add(marks.exploring(p)?"只标进行中":"显示新故事",(u,w)->{marks.discover(u);index(u);});
         menu.add(marks.hidden(p)?"显示任务标记":"隐藏任务标记",(u,w)->{marks.toggle(u);index(u);});
         menu.add("返回居民簿",(u,w)->book.directory(u,"云津里"));
-        String status=current==null?"选一个人听听往事。金色叹号是可听的故事，青色问号是你要找的人。":
+        String status=current==null?"选一个人听听往事。青色问号指引已接任务，金色叹号提示新故事。":
             "《"+current.title()+"》   去找"+objective(current,state(p,current)).name()+"。";
         menu.show(p,"灯河故事",status+"\n\n双手空着，看向带标记的人，按交换副手键。也可从这里继续。",false);
     }

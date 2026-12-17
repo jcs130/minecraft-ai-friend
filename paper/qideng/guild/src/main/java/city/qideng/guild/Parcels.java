@@ -94,8 +94,7 @@ final class Parcels {
         g.arcs.show(p,id);
     }
 
-    boolean requested(Player p,String id,String words) {
-        if(!words.matches(".*(顺路|捎货|捎个|托付|捎去|送到了|小票).*")) return false;
+    void inquire(Player p,String id) {
         var u=g.desk.data(p);
         if(g.arcs.at(u,id)) g.arcs.showNext(p,id);
         else if(u.active.containsKey(id)) g.arcs.show(p,id);
@@ -106,7 +105,6 @@ final class Parcels {
             b.line("每店一天一趟，全部店合计两趟。未接的小票留到明晨五点。",MUTED);
             b.key("看看货物",q->g.reception.open(q,id)).key("街坊来信",q->g.arcs.index(q,0)).back().open("顺路托付");
         }
-        return true;
     }
     void finish(Player p,Arc a) {
         var x=a.relay;

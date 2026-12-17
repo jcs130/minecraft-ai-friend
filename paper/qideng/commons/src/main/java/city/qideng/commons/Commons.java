@@ -24,7 +24,8 @@ public final class Commons extends JavaPlugin implements Listener {
     private Ranks ranks;
     private Packs packs;
     private Chat chat;
-    private Trail trail;
+    Trail trail;
+    LanternPath lights;
     private Friends friends;
     private Handbook book;
     Homesteads homes;
@@ -39,7 +40,10 @@ public final class Commons extends JavaPlugin implements Listener {
         packs=new Packs(this);
         chat=new Chat(this);
         posts=new Posts(this);
+        lights=new LanternPath(this);
         trail=new Trail(this);
+        Bukkit.getServicesManager().register(Correspondents.Guidance.class,trail,this,org.bukkit.plugin.ServicePriority.Normal);
+        Bukkit.getMessenger().registerOutgoingPluginChannel(this,Waypoints.CHANNEL);
         friends=new Friends(this);
         book=new Handbook(this,trail,friends);
         for (Listener handler : List.of(this,ranks,posts,packs,chat,trail,friends,book))
@@ -48,6 +52,7 @@ public final class Commons extends JavaPlugin implements Listener {
         homes.start();
         getCommand("backpack").setExecutor(packs);
         getCommand("shout").setExecutor(chat);
+        Bukkit.getScheduler().runTaskTimer(this,lights::tick,1,1);
         Bukkit.getScheduler().runTaskTimer(this,this::tick,20,20);
     }
 
@@ -55,6 +60,9 @@ public final class Commons extends JavaPlugin implements Listener {
         if(homes!=null) homes.close();
         if (book!=null) book.shutdown();
         if (trail!=null) trail.shutdown();
+        if (lights!=null) lights.clear();
+        Bukkit.getServicesManager().unregisterAll(this);
+        Bukkit.getMessenger().unregisterOutgoingPluginChannel(this,Waypoints.CHANNEL);
         if (friends!=null) friends.shutdown();
         if (packs!=null) packs.shutdown();
         if (chat!=null) chat.shutdown();
@@ -76,17 +84,11 @@ public final class Commons extends JavaPlugin implements Listener {
         for (Player p:Bukkit.getOnlinePlayers()) {
             if (!Session.ready(p) || p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
             if (greeted.add(p.getUniqueId())) {
-                var tools=link("【栖灯手册】","menu");
-                if(homes.live()) tools=tools.append(Homesteads.link("家园"));
-                tools=tools.append(link("〔任务指引〕","menu journey")).append(link("〔好友〕","menu friends"))
-                    .append(link("〔聊天〕","menu chat")).append(link("〔城务〕","menu tools"));
-                p.sendMessage(tools);
-                p.sendMessage(Component.text("双手空着按 ",NamedTextColor.GRAY)
+                StarterKit.offer(this,p);
+                p.sendMessage(link("【栖灯手册】","menu")
+                    .append(Component.text(" 空手按 ",NamedTextColor.GRAY))
                     .append(Component.keybind("key.swapOffhand").color(NamedTextColor.AQUA))
-                    .append(Component.text(" 翻手册。看着居民问好，或叫名字。")));
-                if (Bukkit.getPluginManager().isPluginEnabled("QidengSociety"))
-                    p.sendMessage(link("〔居民簿〕","folk").append(link("〔启用图绘与衣装〕","folk pack"))
-                        .append(Component.text("  对准 ! 或 ? 可直接听故事。",NamedTextColor.YELLOW)));
+                    .append(Component.text(" 翻阅。走近看着对方，直接说话或打字。",NamedTextColor.GRAY)));
             }
             ranks.scan(p);
             if (p.getWorld()==world) for(int i=0;i<3;i++) nearby[i]|=inTown(p,i);
@@ -119,7 +121,7 @@ public final class Commons extends JavaPlugin implements Listener {
             .append(link(" 〔个人箱〕","qidengguild:qdguild box")));
         Component social=Component.empty();
         if (Bukkit.getPluginManager().isPluginEnabled("QidengAgents"))
-            social=social.append(link("〔邀请伙伴〕","partner"));
+            social=social.append(link("〔我的伙伴〕","partner"));
         if (Bukkit.getPluginManager().isPluginEnabled("QidengVoice"))
             social=social.append(link("〔语音设置〕","qdvoice panel"));
         p.sendMessage(social.append(fill("私聊","/msg ","补上玩家名、空格和消息，只发给此人"))
@@ -158,7 +160,7 @@ public final class Commons extends JavaPlugin implements Listener {
                         "voicechat.listen").stream().allMatch(p::hasPermission)) basic++;
                 }
                 sender.sendMessage("COMMONS ready="+ranks.ready()+" verified="+verified+" basic="+basic
-                    +" unsafe="+unsafe+" "+posts.status()+" "+homes.status());
+                    +" unsafe="+unsafe+" "+posts.status()+" "+homes.status()+" "+lights.counts());
             }
             return true;
         }

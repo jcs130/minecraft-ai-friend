@@ -49,9 +49,12 @@ def run(args,home,steps,setup=t.prepare,on_ready=None):
             try:
                 wait("QDLAB joined",105)
                 time.sleep(4)
-                assert ("No server-side mod detected, entering client-only mode." in log())==bool(args.modern_ysm)
+                if args.modern_ysm:
+                    wait("Sync state: PREPARING",30)
+                else:
+                    assert "Sync state: PREPARING" not in log()
                 yard.send(lab,"commonscheck","COMMONS ready=true verified=1 basic=1 unsafe=0")
-                scene("on")
+                if not (tmp/"accept-theme.lab").is_file():scene("on")
                 t.until(lab,lambda state:state['packs']==1,"accepted artwork",43)
                 time.sleep(2)
                 try:
@@ -74,17 +77,23 @@ def run(args,home,steps,setup=t.prepare,on_ready=None):
 def exercise(lab,tmp,scene,log):
     def press(keys):
         for key in keys.split():scene("joy-"+key,.56)
-    def shot(name,title="",focus=""):
+    def shot(name,title="",focus="",ticket=False):
         scene("shot-"+name,.6)
         out=log()
         assert "QDLAB recorded shot-"+name in out
         if title:assert "QDLAB screen shot-"+name+" "+title in out,(name,title)
         else:assert "QDLAB world shot-"+name in out,name
-        if focus:assert "QDLAB selected shot-"+name+" "+focus in out,(name,focus)
+        if focus:
+            marker="QDLAB selected shot-"+name+" "
+            labels=[line.split(marker,1)[1] for line in out.splitlines() if marker in line]
+            assert len(labels)==1,(name,labels)
+            if ticket:assert any(0xe470<=ord(c)<=0xe475 for c in labels[0]),(name,"missing three-column ticket")
+            visible="".join(c for c in labels[0] if not 0xe000<=ord(c)<=0xf8ff)
+            assert visible==focus,(name,focus,visible)
     scene("joy-connect",2)
     shot("connected")
     assert "Qideng Lab Gamepad" in log()
-    # Position a synthetic player, then use the mod's actual default swap binding for both entry points.
+    # New stories are opt-in. Load a chapter fixture, then use only gamepad input for its choices.
     from chapters import visit
     lab.send("time set 2000")
     lab.send("weather clear")
@@ -93,7 +102,7 @@ def exercise(lab,tmp,scene,log):
     t._move(lab,"0.5 71 19.5")
     t._settled(lab,0,False)
     visit(lab,"r01")
-    press("x")
+    scene("memory-scene")
     story="灯河故事  ·  渡口的薄荷结"
     press("down down")
     shot("advance",story,"听下去")
@@ -107,10 +116,10 @@ def exercise(lab,tmp,scene,log):
     t._move(lab,"0.5 71 21.5 0 0")
     time.sleep(.9)
     for index,destination in enumerate(("任务指引","聊天")):
-        press("x")
-        press("down down a down down")
+        # No confirm or injected widget focus between opening the illustrated page and selecting a ticket.
+        press("x down down")
         if index:press("right right")
-        shot("chatkey" if index else "guidekey","栖灯云城  ·  行旅手册",destination)
+        shot("chatkey" if index else "guidekey","栖灯云城  ·  行旅手册",destination,ticket=True)
         press("a")
         if not index:
             shot("direction","任务指引  ·  灯河三镇")
@@ -122,8 +131,8 @@ def exercise(lab,tmp,scene,log):
     time.sleep(.7)
     press("down down down right")
     shot("quick","聊天  ·  写给 木槿","快捷回复")
-    press("a down down down right")
-    shot("ask","快捷回复","有任务吗")
+    press("a down down right")
+    shot("ask","快捷回复","有任务吗？")
     press("a")
     time.sleep(.7)
     shot("invite","同行邀约  ·  风里的薄荷")
@@ -140,4 +149,12 @@ if __name__=="__main__":
     parser.add_argument("--accept-eula",action="store_true",required=True)
     args=parser.parse_args()
     args.cache=args.cache.resolve(strict=True)
-    run(args,args.client_home,exercise)
+    def residents_only(args):
+        lab,udp=t.prepare(args)
+        # This route checks the first resident conversation before a partner enters the list.
+        # portal/tests/client_lab.py covers the normal welcome partner on the same gamepad.
+        cfg=lab.home/"plugins/QidengAgents/config.yml"
+        cfg.parent.mkdir(exist_ok=True)
+        cfg.write_text((t.ROOT/"agents/src/main/resources/config.yml").read_text("utf8").replace("welcome-partner: true","welcome-partner: false"),"utf8")
+        return lab,udp
+    run(args,args.client_home,exercise,setup=residents_only)

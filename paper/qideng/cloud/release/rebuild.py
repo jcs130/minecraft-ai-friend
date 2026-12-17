@@ -1,4 +1,4 @@
-"""Rebuild the qd21a plugin set and compare it against the published files.
+"""Rebuild the qd29 plugin set and compare it against the published files.
 
 Run in an independent checkout. Outputs go to module/build only. Never pass a
 server directory. Like build.py, a missing compile dependency is downloaded
@@ -21,7 +21,7 @@ from commons import install
 from voice import replay
 
 
-def main(cache):
+def compile_plugins(cache):
     svc = build.fetch(cache / replay.SVC_NAME, replay.SVC_URL, replay.SVC_SHA)
     _, packets, access = accounts.artifacts(cache)
     permission, *_ = install.ARTIFACTS
@@ -45,6 +45,19 @@ def main(cache):
 
     if set(jars) != set(MODULES):
         raise ValueError("incomplete plugin set")
+    return jars
+
+
+def assemble(cache):
+    compile_plugins(cache)
+    subprocess.run([sys.executable, "-B", ROOT / "society/pack.py"], check=True)
+    if (ROOT/"society/build/qideng-folk-26.3.zip").read_bytes() != (HERE/"qideng-folk-26.3.zip").read_bytes():
+        raise ValueError("publish and pin the reviewed optional artwork before bundling")
+    subprocess.run([sys.executable, "-B", HERE / "bundle.py"], check=True)
+
+
+def main(cache):
+    jars = compile_plugins(cache)
     with ZipFile(HERE / NAME) as published:
         for module, file in sorted(jars.items()):
             if file.read_bytes() != published.read("plugins/" + file.name):
@@ -63,4 +76,6 @@ def main(cache):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=ROOT / ".lab")
-    main(parser.parse_args().cache.resolve())
+    parser.add_argument("--assemble",action="store_true",help="prepare new outputs under build/ only")
+    args=parser.parse_args()
+    (assemble if args.assemble else main)(args.cache.resolve())

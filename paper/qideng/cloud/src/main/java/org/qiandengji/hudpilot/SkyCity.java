@@ -98,7 +98,7 @@ public final class SkyCity extends JavaPlugin implements Listener {
 
     String status() {
         return "SKY ready="+ready+" key="+(sky==null?"none":sky.getKey())+
-                (landmarks==null?"":" "+landmarks.status())+" agents="+(ready?landmarks.cast.size():0)+" brain=local pack=optional";
+                (landmarks==null?"":" "+landmarks.status())+" agents="+(ready?landmarks.cast.size():0)+" brain=local pack=optional"+(landmarks==null?"":landmarks.patrolStatus());
     }
 
     @Override public void onDisable() {

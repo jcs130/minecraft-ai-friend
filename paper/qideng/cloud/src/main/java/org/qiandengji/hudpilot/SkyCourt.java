@@ -60,17 +60,8 @@ import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
 import org.bukkit.event.entity.EntityTransformEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
-import org.bukkit.event.player.PlayerChangedWorldEvent;
-import org.bukkit.event.player.PlayerInteractEntityEvent;
-import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerItemDamageEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.event.player.PlayerTeleportEvent;
-import org.bukkit.inventory.EquipmentSlot;
-import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.InventoryHolder;
-import org.bukkit.inventory.ItemFlag;
-import org.bukkit.inventory.ItemStack;
+import org.bukkit.event.player.*;
+import org.bukkit.inventory.*;
 import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.profile.PlayerTextures;
@@ -263,7 +254,7 @@ final class SkyCourt implements Listener {
         }
     }
 
-    static final class Menu implements InventoryHolder {
+    static final class Menu extends SkyMenus.FixedMenu {
         final Player owner;
         final Inventory inventory;
         boolean selected;
@@ -337,14 +328,7 @@ final class SkyCourt implements Listener {
     }
 
     private static ItemStack icon(Material material, String name, String... lines) {
-        ItemStack item = ItemStack.of(material);
-        item.editMeta(meta -> {
-            meta.displayName(Component.text(name, NamedTextColor.GOLD));
-            meta.lore(java.util.Arrays.stream(lines)
-                .map(line -> (Component) Component.text(line, NamedTextColor.GRAY)).toList());
-            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
-        });
-        return item;
+        return SkyMenus.icon(material, name, NamedTextColor.GRAY, lines);
     }
 
     private static NamespacedKey winDayKey(Guardian g) {
@@ -558,13 +542,12 @@ final class SkyCourt implements Listener {
         return ActionButton.create(Component.text(label), null, 140, customClickAction(id, token, action));
     }
 
-    @EventHandler(ignoreCancelled = true)
+    @EventHandler
     public void click(InventoryClickEvent e) {
         if (!(e.getView().getTopInventory().getHolder() instanceof Menu menu)) return;
-        e.setCancelled(true);
+        if (!menu.select(plugin, e)) return;
         int slot = e.getRawSlot();
         if (menu.selected || menu.owner != e.getWhoClicked() || !ready(menu.owner)
-                || !e.isLeftClick() || e.isShiftClick()
                 || (slot != 22 && slot != 14 && slot != 16 && (slot < 10 || slot > 13))) return;
         menu.selected = true;
         Bukkit.getScheduler().runTask(plugin, () -> {
@@ -589,7 +572,7 @@ final class SkyCourt implements Listener {
     }
 
     @EventHandler public void drag(InventoryDragEvent e) {
-        if (e.getView().getTopInventory().getHolder() instanceof Menu) e.setCancelled(true);
+        if (e.getView().getTopInventory().getHolder() instanceof Menu menu) menu.block(plugin, e);
     }
 
     boolean clear(int x, int y, int z) {

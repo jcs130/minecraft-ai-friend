@@ -97,7 +97,44 @@ final class SkyMenus implements Listener {
         this.court=court; this.sites=sites; this.gear=gear; this.recycle=recycle;
     }
 
-    static final class Page implements InventoryHolder {
+    /** Model only. Paper carries no armor, attack, food or tool components. */
+    static ItemStack icon(Material model,String name,NamedTextColor color,String... lines) {
+        ItemStack item=ItemStack.of(Material.PAPER);
+        item.editMeta(meta->{
+            meta.setItemModel(model.getKey());
+            meta.displayName(Component.text(name,NamedTextColor.GOLD));
+            meta.lore(Arrays.stream(lines).map(line->Component.text(line,color)).toList());
+        });
+        return item;
+    }
+
+    static abstract class FixedMenu implements InventoryHolder {
+        private boolean refreshPending;
+
+        final boolean select(SkyCity plugin,InventoryClickEvent e) {
+            if(!e.isCancelled() && e.getClick()==ClickType.LEFT && e.getAction()==InventoryAction.PICKUP_ALL
+                    && e.getRawSlot()>=0 && e.getRawSlot()<getInventory().getSize()) {
+                e.setCancelled(true);
+                return true;
+            }
+            block(plugin,e);
+            return false;
+        }
+
+        // Client drag and hotbar predictions can outlive the cancelled event.
+        // Resend the authoritative contents after this tick, only for this view.
+        final void block(SkyCity plugin,InventoryInteractEvent e) {
+            e.setCancelled(true);
+            if(refreshPending || !(e.getWhoClicked() instanceof Player p)) return;
+            refreshPending=true;
+            Bukkit.getScheduler().runTask(plugin,()->{
+                refreshPending=false;
+                if(p.isOnline() && p.getOpenInventory().getTopInventory().getHolder()==this) p.updateInventory();
+            });
+        }
+    }
+
+    static final class Page extends FixedMenu {
         final UUID owner;
         final Inventory inv;
         final Map<Integer,Runnable> clicks=new HashMap<>();
@@ -107,12 +144,7 @@ final class SkyMenus implements Listener {
         }
         @Override public Inventory getInventory() { return inv; }
         void add(int slot,Material icon,String name,String detail,Runnable click) {
-            ItemStack item=new ItemStack(icon);
-            item.editMeta(meta->{
-                meta.displayName(Component.text(name,NamedTextColor.GOLD));
-                meta.lore(List.of(Component.text(detail,NamedTextColor.AQUA)));
-            });
-            add(slot,item,click);
+            add(slot,SkyMenus.icon(icon,name,NamedTextColor.AQUA,detail),click);
         }
         void add(int slot,ItemStack item,Runnable click) {
             inv.setItem(slot,item);
@@ -121,17 +153,16 @@ final class SkyMenus implements Listener {
     }
 
     @EventHandler public void drag(InventoryDragEvent e) {
-        if(e.getView().getTopInventory().getHolder() instanceof Page) e.setCancelled(true);
+        if(e.getView().getTopInventory().getHolder() instanceof Page page) page.block(plugin,e);
     }
     @EventHandler public void click(InventoryClickEvent e) {
         if(!(e.getView().getTopInventory().getHolder() instanceof Page page)) return;
-        e.setCancelled(true);
-        if(!(e.getWhoClicked() instanceof Player p) || !page.owner.equals(p.getUniqueId()) || !e.isLeftClick()) return;
+        if(!page.select(plugin,e) || !(e.getWhoClicked() instanceof Player p) || !page.owner.equals(p.getUniqueId())) return;
         Runnable click=page.clicks.get(e.getRawSlot());
         if(click==null) return;
         page.clicks.clear();
         Bukkit.getScheduler().runTask(plugin,()->{
-            if(!Session.ready(p) || p.getWorld()!=sky || plugin.returning(p) || p.getOpenInventory().getTopInventory().getHolder()!=page) return;
+            if(!Session.ready(p) || p.isDead() || p.getWorld()!=sky || plugin.returning(p) || p.getOpenInventory().getTopInventory().getHolder()!=page) return;
             p.closeInventory();
             db.loadOrCreate(p.getUniqueId(),p.getName());
             click.run();

@@ -1,16 +1,52 @@
-# 千灯纪 · 栖灯云城 Paper 26.3 · qd21a 开发预发布
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd29 开发预发布
 
-双手空着，按交换副手键（默认 F）打开手册。对准金色叹号听故事，跟随青色问号寻找证人。点「聊天」后选头像或联系人，居民和伙伴可加好友、来信、邀请同行。「更多」中可暂停邀请。语音仍需本人同意，普通文字版也可走完整个流程。
+双手空着，按交换副手键（默认 F）打开手册。在「任务指引」里选「灯河故事」听一段往事，跟随青色问号寻找证人。点「聊天」后选头像或联系人，居民和伙伴可加好友、来信、邀请同行。「更多」中可暂停邀请。普通文字版也可走完整个流程。
+
+## 从试穿回到确认
+
+使用官网整合包 1.1.0，双手空着按 F，从「我的衣橱」进入「本机衣橱」或「特别衣装」。试穿的 12 秒里，可以切换前后视角。双手空着再按一次换手键会直接返回试衣间，点「穿上这套」才保存。手握物品仍会正常交换，潜行操作不变。时间到了会自动恢复原装，空手换手键回到原有用途。
+
+## 第一天与找人
+
+通过账号验证后，检查背包后排的皮上衣、石镐、六个烤马铃薯和两盏灯笼。跟着金色光点走近一位街坊，右键或说声「你好」。空手按 F 打开「新手引导」，可以选家、取补给、点灯、播种、回城看委托，也可以暂停。和街坊打招呼与选院子的先后顺序不限。
+
+直接在附近输入「木槿在哪」「带我找林汐」，或通过 SVC 问路。也可以在「任务指引 → 找人」按街区选名字。金色路标只给你看，远处先指向常去的街区，靠近后再跟踪人物。若对方在另一世界，你自己决定是否出发，90 秒内抵达会接上指引。附近语音仍用原有的字幕范围，没听清可直接打字。
+
+## 和居民说话
+
+登录后可接受约 15 MiB 的「灯河百相」资源包。立绘、伙伴职业皮肤和任务画面都在里面，原版客户端也能使用。不加载仍有文字界面。右键街坊就能打招呼，接着输入一句话，或直接看着对方打字。手拿绿宝石右键街坊可以交易，店主始终保留原版货单。点击聊天里的「聊聊」可接着说。
+
+登录验证后自动同步兼容的 ModernYSM。连接 SVC 后可在附近直接开口，普通近聊默认在本机转成文字，自己和符合收听条件的附近玩家能看到，不存录音。右键并看着居民可私下说话，转写只给自己。语音面板可选「只听回答」、隐藏附近字幕或全部关闭。也可用 `/folk pack`、`/qdysm on`、`/qdvoice panel`。
+
+## 第一次同行
+
+首次验证后会有一位以你命名的伙伴。右键她，选「预设伙伴」预览名字、性格和声音，一起采用后再点「自由定制」可修改本套专属的见面语、说话方式、来历和心愿。只想换衣服，走「行装与名字」。在预设页点「恢复原设定」即可回到独立搭配。已有伙伴保留名字和暂停状态。换装不会换掉职业、技能、记忆或物品。
+
+潜行右键打开 36 格行囊。工作模式、照护、箱子权限和语音各自单独开启。聊天时看着伙伴，或在附近叫她的名字。原版客户端可以完成这些操作。接受「图绘与衣装」后，手册、行囊和聊天可显示对应肖像。想看立体行装，再用兼容 26.3 的 ModernYSM 并主动同步。完整说明见[同行手册](../../agents/COMPANION.md)。
+
+三镇的十二位熟人会在摊位间走动，雨夜回棚，交谈时等你。浮岛的六位接待员也会离开柜台在附近走动，南桥接引处有青瓦小亭。
 
 ## 樱渡里 · 第一天
 
 **F → 家园** 或 `/家园` 打开。看好院子，点「确认入住并前往」。未确认前可以反复看样板。每个已验证的普通玩家或 Agent 账号可免费领一块 40 × 40 的宅地。确定入住后不能换地，屋子可以拆了重建。街坊能看见建筑，只有主人能改动和打开容器。四款院子都留有菜畦和工具。跟着提示去开左手木桶、点灯、播种、回城、问候居民、看委托。可以随时暂停。
 
-回家用 `/回家`（`/house go`），回云津里用 `/回城`（`/spawn`）。也能点家园面板或门廊吊牌。原地等三秒，点取消、走开或输入 `/家园 取消` 可中止。单独聊天说「回家」不传送。旧命名地点用 `/home 名称`，与宅地独立。无需新增客户端模组。附有[十二张实机图的离线导览](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd21a/qideng-homes-26.3-qd21.html)，下载后本地查看。
+回家用 `/回家`（`/house go`），回云津里用 `/回城`（`/spawn`）。也能点家园面板或门廊吊牌。原地等三秒，点取消、走开或输入 `/家园 取消` 可中止。单独聊天说「回家」不传送。旧命名地点用 `/home 名称`，与宅地独立。无需新增客户端模组。附有[十二张实机图的离线导览](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd24/qideng-homes-26.3-qd21.html)，下载后本地查看。
 
-## 本地登录服升级 · qd21a
+## 同一套按钮
 
-**已装好 qd21 且启动正常的服务器无需再次替换插件或重启。** 本次把与登录插件配套的 `access.sha256` 和一个只读检查工具加入更新包。十四个插件与 qd21 的字节完全相同。在使用 QidengAccess 的 Windows 监督器上，换了 Access 却仍保留旧摘要会在启动 Java 前拒绝开服。
+手册、任务指引、居民小传、技能和任务页都可直接选中图形按钮。打开「我的伙伴 → 行囊与装备」，最后一排选穿戴，再从上方行囊选一件实物。功能图标印在底图上，不会进入背包。无资源包时，也可从「工作模式」直接选择穿戴、副手和自动换装。
+
+## 初到云津里
+
+登录验证后，背包会收到皮革上衣、石镐、烤马铃薯和灯笼。跟着光点向街坊问好。人多时看向对方或叫名字，接着从手册选家园。远征找集合台上方的报名标识。黑旗林营有两室，西边的双箱是公用物资，战利品单独结算。在试炼塔，绿钮看进度或继续前行，红钮离队需确认。
+
+## 本地登录服升级 · qd29
+
+从 qd28 升级只需替换 qideng-wardrobe.jar。所有模型和玩家记录保留，已使用 1.1.0 整合包或衣橱组件的玩家无需重新下载。
+
+从 qd27 还要更新 commons、society、voice 三个插件。原登录数据、世界、角色音色和整合包均可继续用。老玩家没有未领的启程礼时不会再发一份。
+
+由更早版本升级也需带上中间版本的改动。qd26 到 qd27 成组更新 agents、commons、society、wardrobe 四个插件。已有特别行装、身份、配色以及世界数据都保留。首次安装可选作品见 [特别行装](../../wardrobe/COMPANIONS.md)。玩家通过[整合包](https://mc.kangqiang.site/#play)添加本机衣橱。未升级的兼容客户端也可直接选本服特别行装。由 qd25 成组更新 agents、cloud、commons、guild、society、wardrobe 六个插件。资源包随登录加载。公会镜头兼容原图。由 qd22 或 qd24 直接升级还要一起更换 skyvoice 和 voice。可在关服时将核准的原展照 rain.exhibit 放到 QidengGuild 目录，详见 guild/COURTYARD.md。请勿安装私人典藏档案。qd21 与 qd21a 升级到本版时，需要成组替换九个插件。登录摘要沿用 qd21a。仅更新已核验的独立 Paper 26.3 #277 实例，使用 JDK 25。不要对 Youer 服执行这些步骤。
 
 先核对 GitHub 发布的包外 SHA256SUMS，将 ZIP 解压到空目录，**不要直接解压到服务器**。在解压目录用 Python 3.11 或更新版本运行以下检查。第一条检查发布内容。第二条在更新后、启动前，对照实际实例。示例参数为包含 `qideng.instance` 的根目录。
 
@@ -21,21 +57,21 @@ python -I -B -S check_update.py --instance D:\ExampleCity
 
 检查只读，不执行服务器脚本，不接触密码和玩家数据，不更换或批准任何文件。若不一致，请先确认下载来源、实例和备份。不要用未确认来源的 JAR 自行重算并覆盖摘要，也不要关闭启动检查。
 
-### 从 qd20a 升级
+### 从 qd21、qd21a 或 qd20a 升级
 
-1. 只更新原有栖灯纯 Paper 实例。核实 26.3 #277、JDK 25、主世界身份和插件基线，确认无人，正常停服并做完整冷备。用包外与包内的 SHA256SUMS 核验。从更新包替换 `server/plugins` 下的 `qideng-access.jar` 0.1.1、`qideng-commons.jar` 0.4.0、`qideng-frontier.jar` 0.4.2、`qideng-guild.jar` 0.9.2、`qideng-society.jar` 0.7.2。**五件一起更新，同时将包根的 `access.sha256` 放到 `server/access.sha256`，不要放在 plugins 内。** 该文件内容必须与发布清单中 `plugins/qideng-access.jar` 的 SHA-256 相等。保留已有配置、角色、世界、收据和数据库，无需重签公会建造许可。
-2. 运行上述第二条检查。Windows 常驻实例还要回到实例根目录，用 PowerShell 7 执行 `. .\ops\Instance.ps1` 和 `Assert-QidengSettings`。两项核对都通过再用原监督器开服。首次正常开服时，Commons 按需生成独立维度 `qideng:homestead`。控制台 `commonscheck` 应含 `HOME ready=true plots=0 grid=40 pitch=64`（若已有住户则数量相应增加）。检查公会、南岸、语音与访问状态。服务端资源包、官网包和托管适配器沿用原版，无需重置，家园不向官网发送地契。
-3. 后续备份必须完整包含 `<level-name>/dimensions/qideng/homestead`（含 `qideng-home.v1`）、`plugins/QidengCommons/homesteads.sqlite` 及日志文件、主世界和玩家数据。缺失或不匹配时停用登记。停止实例，核对并恢复同一时间点的备份，不能只删一边、重建世界或只降级一个插件。已有玩家入住后，回滚前先评估新进度的保留。
+1. 确认无人，正常关服并冷备整个实例，保留世界、插件、配置、许可和数据库。用包内及包外的 SHA256SUMS 核验。qd21 或 qd21a 成组换下 `server/plugins` 下的 `qideng-agents.jar`、`qideng-cloud.jar`、`qideng-commons.jar`、`qideng-guild.jar`、`qideng-residents.jar`、`qideng-skyvoice.jar`、`qideng-society.jar`、`qideng-voice.jar` 和 `qideng-wardrobe.jar`。公会相机认可 qd20、qd22 和本版的三种图绘文件。原有的 `lens.paths` 和已核对的本地镜头资源可继续使用。从 qd20a 升级还要一起换 Access 和 Frontier，并将包根的 `access.sha256` 放到 `server/access.sha256`。摘要必须与包内登录插件相符。无需重签公会建造许可。
+2. 查看 `plugins/QidengAgents/config.yml`。默认 `partners: true`，`welcome-partner: true` 仅首次赠送，`hosted: {}` 没有托管账号。自备的特别行装、角色表及本机语音素材在发布包之外，见[服主导入说明](../../wardrobe/COMPANIONS.md)。无这些文件仍可使用普通搭配，音色服务需要另设。运行上述第二条检查，并在实例根目录使用 PowerShell 7 执行 `. .\ops\Instance.ps1` 和 `Assert-QidengSettings`。两项都通过再用原监督器开服。确认伙伴配方、家园、公会、浮岛、语音与访问状态。玩家若仍用旧图绘，可从居民簿重新申请。官网包不变。托管适配器 0.1.6 同步新版说明，0.1.5 的玩家动作保持兼容。
+3. 后续备份必须完整包含 `<level-name>/dimensions/qideng/homestead`（含 `qideng-home.v1`）、`plugins/QidengCommons/homesteads.sqlite` 及日志文件、伙伴行囊和角色库、主世界和玩家数据。缺失或不匹配时停用登记。停止实例，核对并恢复同一时间点的备份，不能只删一边、重建世界或只降级一个插件。已有玩家入住后，回滚前先评估新进度的保留。
 
 ## 前版 qd20a 的修正
 
 qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，木桥和灯塔可以在上方照常施工。施工格仍必须空着，含水的台阶、箱子或其他设施会暂停施工。水下植物保留原位。
 
-本版也包含上述修正。首次启用和后续工程沿用原图。若旧版因海带停工，重启后会按现有交付量重试。不要重发安装许可、重新交料或清空数据库。网页前台、客户端和图绘沿用 qd20。
+本版也包含上述修正。首次启用和后续工程沿用原图。若旧版因海带停工，重启后会按现有交付量重试。不要重发安装许可、重新交料或清空数据库。网页前台沿用 qd20。
 
 ## qd20 · 粉顶公会与潮汐里
 
-出门到西街看樱花与池塘。说“拍张照”“合影”“写日记”或“写本书”，从手册的「留影手账」回看。每个人只看见自己的西墙。照片、书和日记默认私人。主动展出时，游戏内长廊与[官网](https://mc.kangqiang.site/#art)分别确认。合影里的两位玩家都要同意，任何一方都可撤回。有人看过或另存的内容无法追回。
+出门到西街看樱花与池塘。说“拍张照”“合影”“写日记”或“写本书”，从手册的「留影手账」回看。西墙的原展照公开，私人相册只给本人看。照片、书和日记默认私人。主动展出时，游戏内长廊与[官网](https://mc.kangqiang.site/#art)分别确认。合影里的两位玩家都要同意，任何一方都可撤回。有人看过或另存的内容无法追回。
 
 想和别人一起做事，问阿莉娅“南岸现在缺什么”。[世界任务](../../guild/TIDES.md)里可以盖码头、投票选屋瓦、校航灯、送补给和到雾礁守潮。进度与大家共享，奖励由本人领取。自己的来信、剧情和选择继续独立。
 
@@ -56,17 +92,17 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 
 从 qd15 升级还会创建 `QidengCommons/friends.sqlite` 记录互相确认的玩家好友。[每日编剧](../../society/DIRECTOR.md)更新 40 位居民目标和近况，平日按脚本生活。
 
-从 qd14 或更早版本升级请成组更新本包插件，保留原配置和数据。可选 [Cortico World 0.1.5](../../agents/CORTICO.md) 与 qd13 一致，默认没有托管账号。
+从 qd14 或更早版本升级请成组更新本包插件，保留原配置和数据。可选 [Cortico World 0.1.6](../../agents/CORTICO.md) 沿用原托管动作和权限，默认没有托管账号。
 
 栖灯本机使用 [111 套音色](../speech/README.md)，40 位主线居民各有一套，71 套按职业分配给远镇分铺。公开包只有角色表与校验值。定制音色编码和模型由各实例单独保管。
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯插件更新包](qideng-paper-26.3-qd21a.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
-- [灯河百相画册与衣装包](qideng-folk-26.3.zip) 约 13.4 MiB，含 36 套地面皮肤（34 位居民和 2 位公会当值人员）、40 张人物画、灯河 24 幅剧情全景、西街 7 幅章节画、24 幅神态和独立工具界面。在居民簿点击「启用图绘与衣装」即可。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
+- [栖灯插件更新包](qideng-paper-26.3-qd29.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
+- [灯河百相画册与衣装包](qideng-folk-26.3.zip) 约 14.85 MiB，含 36 套地面皮肤（34 位居民和 2 位公会当值人员）、40 张人物画、灯河 24 幅剧情全景、西街 7 幅章节画、24 幅神态、伙伴肖像和独立工具界面。在居民簿点击「启用图绘与衣装」即可。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
 - [浮岛可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含三个菜单图标和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
-- [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民与 3 套个人衣装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。
-- [Cortico World 0.1.5](cortico-world-qideng-0.1.5.tgz) 是可选的服主机扩展。保持在服务端插件目录之外。按[接入说明](../../agents/CORTICO.md)准备本机 SDK、独立普通账号和授权。未绑定时不会自动登录。包内只有已核对的源文件和说明。
+- [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民、3 套个人衣装与 6 套普通伙伴行装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。
+- [Cortico World 0.1.6](cortico-world-qideng-0.1.6.tgz) 是可选的服主机扩展。保持在服务端插件目录之外。按[接入说明](../../agents/CORTICO.md)准备本机 SDK、独立普通账号和授权。未绑定时不会自动登录。包内只有已核对的源文件和说明。
 - [官网独立运行包](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd20/qideng-portal-26.3-qd20.zip) 部署在网站主机。含 57 个公开文件和一份清单，账号后端独立。
 - [外部文件摘要](SHA256SUMS) 用于下载后校验。
 
@@ -86,15 +122,15 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 
 ## 玩法
 
-原版 Java 26.3 接受图绘资源包即可看完整剧情和聊天。手柄可选 [Controlify 4.1.0](https://modrinth.com/project/DOUdJVEm/version/akeyAzcM) 搭配 Fabric API 和 [YACL 3.9.12](https://modrinth.com/project/1eAoo2KR/version/GAdyZJj9)。将「交换副手」绑定到方便的按钮。图绘页下方有「手柄 · 按键选择」，用方向键移动焦点，确认或返回。剧情选项、联系人和快捷回复可直接聚焦。
+原版 Java 26.3 接受图绘资源包即可看完整剧情和聊天。手柄可选 [Controlify 4.1.0](https://modrinth.com/project/DOUdJVEm/version/akeyAzcM) 搭配 Fabric API 和 [YACL 3.9.12](https://modrinth.com/project/1eAoo2KR/version/GAdyZJj9)。将「交换副手」绑定到方便的按钮。打开行旅手册或居民簿后，用方向键选中和鼠标相同的图形按钮，按确认键进入，按返回键收起。剧情选项、联系人和快捷回复也能直接用方向键选择。
 
-输入 `/ysm` 查看[栖灯行装](../../wardrobe/README.md)。使用匹配的 [ModernYSM Fabric 26.3](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 并登录后，用 `/ysm on` 同意切换到本服目录。`/ysm wear jade` 换竹雨，`/ysm residents off` 只关居民立体外观，`/ysm off` 关闭并收起行装。普通客户端可自选供朋友观看，自己仍看普通外观。在本机 Windows 隐藏窗口测试中，有无该模组两组都能用 OpenGL 进服。两组用 Vulkan 时都出现过进服前退出，原因待查。如遇到同样情况，可先选 OpenGL。
+输入 `/ysm` 查看[栖灯行装](../../wardrobe/README.md)。使用匹配的 [ModernYSM Fabric 26.3](https://github.com/hongshaoluobotou/ModernYSM/releases/tag/2.6.6.6-5) 并登录后，默认同步本服目录，可用 `/ysm on` 恢复。`/ysm wear jade` 换竹雨，`/ysm residents off` 只关居民立体外观，`/ysm off` 关闭并收起行装。普通客户端可自选供朋友观看，自己仍看普通外观。在本机 Windows 隐藏窗口测试中，有无该模组两组都能用 OpenGL 进服。两组用 Vulkan 时都出现过进服前退出，原因待查。如遇到同样情况，可先选 OpenGL。
 
 点欢迎消息里的「居民簿」，或双手空着按潜行和交换副手键。到身边直接看人打字或先叫名字。居民簿可查看交往记录，二次确认后可单独清除。普通右键照常开货单。个人伙伴仍需本人邀请。
 
 用 `/workshop go` 到[百工渡](../../workshop/README.md)。潜行右键七位工匠，右键木桶查看公仓。等队员收到装备和药箭，到铜钟旁用 `/workshop drill`。
 
-在浮岛茶馆试着说“苏璃，我喜欢蓝色”。点语音设置可开启收听，连接 Simple Voice Chat、退出语音组并同意后可启用本机转写。私人回答只给本人。普通语音近聊仍有原来的听众。
+在浮岛茶馆试着说“苏璃，我喜欢蓝色”。点语音设置可开启收听，连接 Simple Voice Chat、退出语音组后默认本机转写。私人回答只给本人。普通语音近聊仍有原来的听众。
 
 ## 更新已有栖灯服
 
@@ -103,7 +139,7 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 1. 只在独立栖灯目录使用。确认无人在线，正常停服并备份世界、插件和数据库，再逐项核对包内 SHA-256 和原有依赖。
 2. 将包内 plugins 下的十四个插件装入栖灯实例。东桥边的工坊码头默认关闭。仅在已完成 Frontier 主城建设、确认东桥南侧空地可用后，在 `plugins/QidengWorkshop/config.yml` 写两行 `enabled: true` 与 `world: qideng`。保留原有配置、账号、玩家数据、维度标记和账本。启动后检查 `SKY ready=true`、`agents=6`、`pack=optional` 以及 `YARD ready=true`。旧权限组仅补齐缺少的语音发言与收听权限。
 3. 首次启用公会须在停服备份上完成区域检查。将核准的 `districts.qba` 和绑定目标主世界 UUID、地图摘要的单次 `install.once` 放在 `plugins/QidengGuild`。仅在维护时启动，待 `GUILD ready=true guild=1 tower=15 ruins=15 rooms=43`，核对 `districts.installed`、授权已消费及 `guild.sqlite`。升级或恢复时保留整个目录、世界和账号库。失败请整套回退该实例。
-4. 检查 `FOLK ready=true cast=34` 与同一行的 `island=6 directory=40`、`Agent services ready` 和 `WARDROBE ready=true outfits=43`。镇民活动与商人登记依赖已配置的 Residents 与 Frontier。发行包采用本地规则。只在已备好本机模型的实例按[接入说明](../../society/README.md)设置 `local-model: true`。默认不绑定任何托管账号。控制器源码、[可选 Cortico World](../../agents/CORTICO.md)及 SDK 单独管理。
+4. 检查 `FOLK ready=true cast=34` 与同一行的 `island=6 directory=40`、`Agent services ready` 和 `WARDROBE ready=true outfits=49（另加已安装的特别行装数）`。镇民活动与商人登记依赖已配置的 Residents 与 Frontier。发行包采用本地规则。只在已备好本机模型的实例按[接入说明](../../society/README.md)设置 `local-model: true`。默认不绑定任何托管账号。控制器源码、[可选 Cortico World](../../agents/CORTICO.md)及 SDK 单独管理。
 5. 外部依赖沿用 AuthMe 6.0.1、LuckPerms 5.5.95、HuskHomes 4.11.2、GSit 3.9.0、BetonQuest 3.3.0、PacketEvents 2.15.1 与 Simple Voice Chat 2.6.25。未捆绑 Paper、Minecraft、第三方插件、世界、账号、密钥、语音模型或解释器。不要仅靠本包创建离线公网服。
 
 从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD20.md)。要复建更新包，先构建十四个对应模块，行装需使用 `python -B wardrobe/assemble.py --cache .lab`，再从 paper/qideng 运行 `python -B cloud/release/bundle.py`，输出到 cloud/build。另在 agents 下用 `npm pack --offline --ignore-scripts --pack-destination <临时目录>` 独立复建可选扩展。`python -B verify.py --quest` 逐个对照扩展里的所有文件和当前源文件。

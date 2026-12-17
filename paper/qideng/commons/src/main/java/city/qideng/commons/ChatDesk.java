@@ -21,10 +21,16 @@ final class ChatDesk {
     private final Handbook book;
     ChatDesk(Messenger mail) { this.mail=mail; this.book=mail.book; }
 
+    private static boolean illustrated(Contact c){
+        return !c.human()&&c.card().companion()&&c.card().portrait()>=0&&c.card().portrait()<8;
+    }
     private static Component portrait(Contact c) {
         if(c.human()) return Component.object(ObjectContents.playerHead().id(c.player().id()).name(c.name()).hat(true).build());
+        if(illustrated(c))return Component.text(Character.toString(0xe0e0+c.card().portrait()))
+            .font(net.kyori.adventure.key.Key.key("qideng:companion"))
+            .shadowColor(net.kyori.adventure.text.format.ShadowColor.none());
         int id=c.card().face();
-        return Desk.art(id>=0?0xe430+id:0xe420-1-id);
+        return Desk.art(id>=0?0xe430+id:0xe420+Math.clamp(c.card().outfit(),0,5));
     }
     private void tap(Player u,Contact c,Player peer,int tab) {
         if(c.human() && c.available() && mail.friends.visible(u,c.player().id())!=peer) {
@@ -53,7 +59,7 @@ final class ChatDesk {
         if(start>0) page.key(1,"上一页","上八位联系人",u->select(u,tab,start-8));
         if(start+8<list.size()) page.key(1,"下一页","下八位联系人",u->select(u,tab,start+8));
         page.key(2,"好友管理","查看申请、移除旅人",book::playerBook);
-        page.key(3,"个人伙伴","邀请、召回或暂停随行",u->u.performCommand("partner"));
+        page.key(3,"个人伙伴","认识伙伴、召回或暂停随行",u->u.performCommand("partner"));
         page.key(4,"手册","返回行旅手册",book::home);
         var quiet=mail.pens.get(p.getUniqueId(),Penbook.QUIET);
         page.key(5,quiet==null?"全部免打扰":"恢复邀约","设置所有居民及伙伴的主动邀约",u->mail.quiet(u,quiet));
@@ -82,7 +88,7 @@ final class ChatDesk {
             int unread=mail.logs.unread(p.getUniqueId(),c.id());
             if(i==index) d.put(y,5,99,Desk.link(Desk.art(0xe408),click,tip));
             for(int n=0;n<3;n++) d.hit(y+n,5,98,click,tip);
-            d.put(y+(c.human()?1:0),c.human()?15:10,c.human()?9:c.card().companion()?17:15,Desk.link(portrait(c),click,tip));
+            d.put(y+(c.human()||illustrated(c)?1:0),c.human()?15:10,c.human()?9:c.card().companion()?17:15,Desk.link(portrait(c),click,tip));
             d.link(y,31,Desk.clip(c.name(),57),unread>0?AMBER:CREAM,click,tip);
             if(unread>0) d.link(y,88,"●",AMBER,click,tip);
             d.link(y+1,31,Desk.clip(c.badge(),62),c.offered()?AMBER:i==index?JADE:Desk.DIM,click,tip);
@@ -95,7 +101,7 @@ final class ChatDesk {
         if(start+5<list.size()) d.link(18,79,"下页",JADE,page.click("下页",u->show(u,tab,list.get(start+5).id(),0,"")),"下一页联系人");
     }
     private static String helper(Contact c) {
-        if(c==null) return "点左边的居民或旅人头像，\n就能打开两个人的聊天。\n\n也可以先去邀请个人伙伴。";
+        if(c==null) return "点左边的居民或旅人头像，\n就能打开两个人的聊天。\n\n也可以找你的同行伙伴。";
         if(c.human()) return c.available()?"还没聊过。打个招呼吧。\n\n只在你本次在线时保留记录。":"这位旅人不在线。";
         if(!c.available()) return "伙伴暂时不在身边。\n请在伙伴手册恢复随行，\n让对方能看到你。";
         if(!c.friend()) return "认识一下"+c.name()+"吧。\n\n加为好友后可以随时写信，\n也会偶尔收到同行邀请。\n你可以随时开启免打扰。";
@@ -215,7 +221,13 @@ final class ChatDesk {
             if(i<last) page.add("较早消息",JADE,u->show(u,tab,c.id(),i+1,""));
             if(i>0) page.add("较新消息",JADE,u->show(u,tab,c.id(),i-1,""));
             if(c.human()) page.add("旅人名片",CREAM,u->book.profile(u,c.player(),peer,0));
-            else page.add("管理好友",CREAM,u->manage(u,c));
+            else {
+                page.add("管理好友",CREAM,u->manage(u,c));
+                if(!c.card().companion() && p.hasPermission("qideng.travel"))
+                    page.add("去找"+c.name(),JADE,u->{
+                        if(!mail.current(u,c) || !mail.trail.seek(u,c.id()))u.sendMessage("这位街坊现在不方便见客。");
+                    });
+            }
             page.add("清空本次会话",RED,u->clear(u,c));
             page.add("回到会话",MIST,u->mail.thread(u,c.id()));
         }

@@ -20,10 +20,10 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.entity.*;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.persistence.PersistentDataType;
-import org.bukkit.util.Vector;
+
 import static city.qideng.residents.Town.*;
 
-/** Only the original three markets. Each flat walk, including its shelter, fits inside one chunk. */
+/** Only the original three markets. An unregistered villager is never driven by these routes. */
 final class TownLife implements Listener {
     private static final NamespacedKey LANDING = new NamespacedKey("qidengfrontier", "landing");
     private static final List<String> TOWNS = List.of("云津里", "杉岚宿", "白石镇");
@@ -33,23 +33,25 @@ final class TownLife implements Listener {
     private final Roster roster;
     private boolean suspended;
     private int born;
-    private record Intent(long generation, int until, int z) {}
-    private final java.util.Map<String, Intent> intents = new java.util.HashMap<>();
+    private final MarketRoute[] routes=new MarketRoute[PEOPLE.size()];
 
-    boolean intent(Roster.Resident r, String choice) {
-        int index = PEOPLE.indexOf(r.profile);
-        var body = roster.body(r);
-        if (index < 0 || body == null || !body.isTicking() || body.isTrading()) return false;
-        var walk = Walk.of(index);
-        int goal = switch (choice) {
-            case "shelter" -> walk.shelter;
-            case "market" -> walk.start;
-            case "wait" -> body.getLocation().getBlockZ();
-            default -> -1;
-        };
-        if (!walk.clear(body.getWorld(), goal)) return false;
-        intents.put(r.profile.id(), new Intent(r.generation, Bukkit.getCurrentTick() + 300, goal));
-        return true;
+    boolean intent(Roster.Resident r,String choice){
+        int index=PEOPLE.indexOf(r.profile);
+        var body=roster.body(r);
+        return index>=0&&body!=null&&body.isTicking()&&!body.isTrading()&&routes[index].intent(body,r.generation,choice);
+    }
+    void face(Roster.Resident r,Player p,int ticks){
+        int index=PEOPLE.indexOf(r.profile);
+        if(index<0)return;
+        var v=roster.body(r);
+        if(v!=null&&v.isTicking()&&!v.isTrading())routes[index].face(v,r.generation,p,ticks);
+    }
+    String status(){
+        int trips=0,work=0,waits=0,replans=0;
+        for(var route:routes){
+            trips+=route.trips();work+=route.work();waits+=route.waits();replans+=route.reroutes();
+        }
+        return " arrivals="+trips+" counter="+work+" blocked="+waits+" detours="+replans;
     }
 
     private record Walk(int x, int y, int start, int shelter) {
@@ -87,28 +89,20 @@ final class TownLife implements Listener {
             };
         }
 
-        void step(Villager v, int goal) {
-            if (!v.isTicking() || !v.isOnGround() || v.isTrading() || v.isInsideVehicle()) return;
-            Location pos = v.getLocation();
-            World w = v.getWorld();
-            double delta = goal + .5 - pos.getZ();
-            if (Math.abs(delta) < .15 || pos.getBlockX() != x || pos.getBlockY() != y) return;
-            int dir = delta > 0 ? 1 : -1;
-            if (!clear(w, pos.getBlockZ()) || !clear(w, pos.getBlockZ() + dir)) return;
-            v.setRotation(dir > 0 ? 0 : 180, 0);
-            // One short step with ground friction, no teleport and no path search outside this lane.
-            v.setVelocity(new Vector(0, 0, Math.clamp(delta * .45, -.16, .16)));
-        }
     }
 
     TownLife(Residents plugin, Roster roster) {
         this.plugin = plugin;
         this.roster = roster;
+        for(int i=0;i<routes.length;i++){
+            var lane=Walk.of(i);
+            routes[i]=new MarketRoute(i,lane.x,lane.y,lane.start,lane.shelter);
+        }
     }
 
     void start() {
         Bukkit.getPluginManager().registerEvents(this, plugin);
-        Bukkit.getScheduler().runTaskTimer(plugin, this::pulse, 20, 4);
+        Bukkit.getScheduler().runTaskTimer(plugin, this::pulse, 20, 2);
     }
 
     int born() { return born; }
@@ -134,14 +128,9 @@ final class TownLife implements Listener {
                 var resident = roster.people.get(profile.id());
                 if (resident == null) {
                     if (!suspended && walk.safe(w)) settle(profile, walk.at(w, walk.destination(w)));
-                } else if (resident.pending == null) {
-                    var v = roster.body(resident);
-                    var wish = intents.get(profile.id());
-                    if (wish != null && (wish.generation != resident.generation || wish.until - Bukkit.getCurrentTick() <= 0)) {
-                        intents.remove(profile.id());
-                        wish = null;
-                    }
-                    if (v != null && v.getWorld() == w) walk.step(v, wish == null ? walk.destination(w) : wish.z);
+                } else {
+                    var v=roster.body(resident);
+                    if(v!=null&&v.getWorld()==w)routes[i].tick(v,resident.generation,resident.pending!=null);
                 }
                 break;
             }
