@@ -276,6 +276,8 @@ export async function runEscape(deps: EscapeDeps): Promise<string> {
 export async function escapeAttempt(deps: EscapeDeps): Promise<{
   status: 'blocked' | 'arrived' | 'already' | 'unconfirmed';
   sent: boolean;
+  /** A forced move can also be a correction. Never infer a command receipt from this flag alone. */
+  movement?: { forced: boolean; distance?: number; changedWorld: boolean };
   reason?: string;
   text: string;
 }> {
@@ -304,7 +306,7 @@ export async function escapeAttempt(deps: EscapeDeps): Promise<{
       ? queueCleared
       : `${queueCleared ?? '队列本来就是空的'};${reflexDropped}`;
     deps.chat(playerCommand);
-    await deps.waitMove(timeoutMs);
+    const forced = await deps.waitMove(timeoutMs);
     const current = deps.getBot();
     const here = current === bot ? current.entity?.position : undefined;
     const hereDim = readDim(current, dim);
@@ -319,19 +321,24 @@ export async function escapeAttempt(deps: EscapeDeps): Promise<{
         name: playerCommand,
       }) ?? '')
       : '';
+    const movement = here ? { forced, changedWorld: hereDim !== dim,
+      ...(hereDim === dim && Number.isFinite(distance) ? {distance} : {}) } : undefined;
     if (here && (hereDim !== dim || distance >= 8)) {
       const repeatGuidance = repeat
         ? `${repeat}该脱困点已被反复传回，不要继续重复 mc_escape；请先 mc_observe 看清周围地形，改用走路、梯子或垫脚方块离开该处。`
         : '';
-      return { status: 'arrived', sent: true,
+      return { status: 'arrived', sent: true, movement,
         text: `已通过玩家指令脱困，当前位置 [${hereDim}] (${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)})。${repeatGuidance}${cleared ?? '队列本来就是空的'}` };
     }
     const hereText = here ? `（当前 [${hereDim}] (${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)})）` : '';
     const repeatGuidance = repeat
       ? `${repeat}你很可能已经在该指令落点附近，重复调用 mc_escape 不会离开这里；请先 mc_observe 找出口或用方块/走路脱身。`
       : '';
-    return { status: 'unconfirmed', sent: true, reason: 'completion_unconfirmed',
-      text: `[mc_escape 失败] 已发送玩家脱困指令 ${playerCommand}，但位置未确认改变${hereText}。${repeatGuidance}${cleared ?? '队列本来就是空的'}` };
+    const observed = movement?.distance != null && distance >= 0.1
+      ? `${forced ? '已收到服务器调整位置事件' : '等待期间位置变化'}，位移 ${distance.toFixed(1)} 格，未确认脱困`
+      : '位置未确认改变';
+    return { status: 'unconfirmed', sent: true, reason: 'completion_unconfirmed', ...(movement ? {movement} : {}),
+      text: `[mc_escape 失败] 已发送玩家脱困指令 ${playerCommand}，${observed}${hereText}。${repeatGuidance}${cleared ?? '队列本来就是空的'}` };
   }
   const candidates = escapeCandidates(
     deps.personalSpawn, bot.spawnPoint, deps.safeMarks ?? [], from, dim, deps.dangerAt, deps.landingAt,

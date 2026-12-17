@@ -106,6 +106,10 @@ function invalidExplore(hint: string, path: string, value?: unknown, position?: 
     meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}}};
 }
 
+/** Short syntax for hosts that enable this decorator and budget their own catalog. */
+export const EXPLORATION_ACTION_OUTLINE = 'Use steps with skill. No steps[i].queue. Or standalone explore 顶层单传，勿加 queue。'
+  + '{"explore":{"direction":"east","distance":32}}，定点只传 at 如 {"explore":{"at":[12,34]}}。';
+
 /** The chooser supplies one endpoint. The ordinary native body task owns every pathfinder waypoint and terminal. */
 export function explorationActions(getHost: () => WorldHost | null, facts: () => WorldRequestFacts | null,
   getProvider: () => string | undefined) {
@@ -113,7 +117,8 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
   const gate = new ActionWindow();
   return (tool: ToolDef): ToolDef => {
     const properties = tool.parameters.properties as Record<string,unknown>;
-    return { ...tool, description: tool.description + ' 自主探路可单独传 explore；系统一选方向或判断指定终点并直接提交寻路，只需一次调用。',
+    // Preserve the native skill prefix for narrow MCP description budgets.
+    return { ...tool, description: tool.description + ' ' + EXPLORATION_ACTION_OUTLINE,
       parameters: { ...tool.parameters, required: [], properties: { ...properties, explore:schema } },
       handler: async (args,ctx) => {
         // The optional exploration decorator owns this syntax. Never suggest

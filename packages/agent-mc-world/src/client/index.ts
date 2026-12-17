@@ -61,6 +61,7 @@ export {TaskRecoveryBook,type TaskRecoveryEvidence} from '../../core/task-recove
 export * from './schema-reading.ts';
 export { spatialReadout, type SpatialReadout } from '../../core/spatial-readout.ts';
 export { withFactState, type FactState } from '../../core/fact-state.ts';
+export { EXPLORATION_ACTION_OUTLINE } from './exploration.ts';
 export { TOOL_HELP_TOOL, GOAL_PLAN_OUTLINE, ToolHelpWindow, readToolHelp, createToolHelpTool, deferToolParameters, withToolHelp, mapToolRecovery } from './tool-help.ts';
 export type { ToolHelpOptions } from './tool-help.ts';
 export { createServerToolRouter, SERVER_TOOL_PORT_TOOL } from './server-tools.ts';

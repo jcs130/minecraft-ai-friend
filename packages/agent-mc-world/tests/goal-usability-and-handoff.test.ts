@@ -234,3 +234,17 @@ it('corrects misplaced slot commands without authorizing a resume, a completion 
     expect(done.data.minimal_legal_example).toEqual({});
   }
 });
+
+it('separates a board read from a player status check on full and deferred menus', () => {
+  const declaration = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_goal')!;
+  for (const guide of [GOAL_PLAN_OUTLINE, declaration.description]) {
+    expect(guide.slice(0, 160)).toMatch(/\{\} lists slots.*(?:no top-level|顶层无) (?:action\/status|status\/action)/);
+  }
+  expect(GOAL_PLAN_OUTLINE).toContain('verify.source=status');
+  expect(GOAL_PLAN_OUTLINE.length).toBeLessThanOrEqual(900);
+  for (const name of ['mc_goal', 'mymc_goal']) {
+    const outline = deferToolParameters({ ...declaration, name })!;
+    expect(outline.validate({})).toBeFalsy();
+    expect(outline.validate({status:true})?.data).toMatchObject({executed:false, minimal_legal_example:{}});
+  }
+});
