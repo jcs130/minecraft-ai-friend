@@ -449,6 +449,7 @@ export function fmtDist(d: number): string {
  */
 function routeFailureCode(diag: TargetDiag | null | undefined): SkillBlocked['code'] {
   switch (diag?.kind) {
+    case 'occupied': return 'noStand';
     case 'noStand': case 'noSupport': case 'sealed': return diag.kind;
   }
 }

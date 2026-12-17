@@ -81,6 +81,7 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
   // precondition (stock, permission, landing). It is not a schema rejection.
   if (status === 'invalid_arguments' || (kind === 'correction' && !status && !code) || data?.validationErrors ||
     /^(?:arguments\.|invalid_(?:arguments|spatial_query|parameters)|BAD_ARGUMENTS|SCHEMA_)/.test(code)) return flag('fail_schema');
+  if (code === 'LOCAL_COMMAND_TIMEOUT') return { ...flag('fail_cooldown'), terminalNoRetry:true };
   if (/^(?:CHAT_RATE_LIMITED|PUBLIC_CHAT_SUPPRESSED|LOCAL_COMMAND_PACING|CAST_COOLDOWN|cooldown|rate_limit)/i.test(code))
     return flag('fail_cooldown');
   if (/^(?:VOICE_BUSY|body_busy|window_busy|busy|queue\.full|BODY_IN_USE)/i.test(code)) return flag('fail_busy');

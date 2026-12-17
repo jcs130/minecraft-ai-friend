@@ -944,7 +944,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             const block = blockAtCell(bot, diag.at);
             if (call.walkOnly || movements?.canDig === false
               || (block?.name === diag.block && (block.diggable === false || movements?.blocksCantBreak?.has(block.type)))) {
-              throw new SkillBlocked(diagText(diag) ?? '精确落脚格被占用');
+              throw new SkillBlocked(diagText(diag) ?? '精确落脚格被占用', [], 'local', 'noStand');
             }
           }
         }

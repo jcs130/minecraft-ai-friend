@@ -50,7 +50,7 @@ const sharedTools = new Set([
 ]);
 const commandTools = new Set(['mc_command', 'mc_do', 'mc_chat']);
 const transportCodes = new Set(['respawn_pending','MC_AUTH_UNAVAILABLE','SVC_NOT_READY','ASR_TIMEOUT','send_failed','receipt_missing',
-  'execution-context-changed','completion_unconfirmed','request_history_unavailable','PROVIDER_TIMEOUT','NETWORK_ERROR','DISCONNECTED','CONNECTION_CLOSED','INTERNAL_ERROR','LOCAL_COMMAND_PACING']);
+  'execution-context-changed','completion_unconfirmed','request_history_unavailable','PROVIDER_TIMEOUT','NETWORK_ERROR','DISCONNECTED','CONNECTION_CLOSED','INTERNAL_ERROR','LOCAL_COMMAND_PACING','LOCAL_COMMAND_TIMEOUT']);
 const gateCodes = new Set(['body_busy','queue.pending','VOICE_BUSY','CHAT_RATE_LIMITED','PUBLIC_CHAT_SUPPRESSED',
   'combat.already-escaping','combat.already-engaging','memory_write_budget','throttled','goal_arguments',
   'worker_ticket_unavailable','analysis_job_unavailable','analysis-busy','review_arguments','memory_arguments','memory_absent_in_scope','invalid_spatial_query','invalid_tool_help','redundant_poll']);
