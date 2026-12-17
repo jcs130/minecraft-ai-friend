@@ -523,6 +523,48 @@ describe('strict deferred temporary supports', () => {
 });
 
 describe('deferred cleanup through the executor', () => {
+  it.each(['exact', 'horizontal', 'displaced'] as const)('keeps final goto and cleanup in agreement (%s)', async mode => {
+    vi.useFakeTimers();
+    try {
+      const r = rig();
+      const x = mode === 'displaced' ? 4 : 24;
+      r.place();
+      const goto = vi.fn(async (goal: { x: number; y?: number; z: number }) => {
+        r.bot.entity.position = new Vec3(goal.x + .5, goal.y ?? 64, goal.z + .5);
+      });
+      Object.assign(r.bot, {
+        health: 20, food: 20, players: {}, waitForTicks: async () => undefined,
+        clearControlStates: () => undefined, setControlState: () => undefined,
+        canDigBlock: (block: Block) => block.position.distanceTo(r.bot.entity.position) <= 4,
+        pathfinder: { goto, stop: () => undefined, setGoal: () => undefined,
+          movements: { canDig: true, scafoldingBlocks: [] } },
+      });
+      if (mode === 'displaced') {
+        const dig = r.bot.dig.bind(r.bot);
+        r.bot.dig = async block => {
+          await dig(block);
+          r.bot.entity.position = new Vec3(20.5, 64, .5);
+        };
+      }
+      const { exec, reports } = makeExecutorOn(r.bot);
+      exec.submit([mode === 'horizontal'
+        ? { skill: 'goto', at: [x, 64, 0], groundY: true }
+        : { skill: 'goto', at: [x, 64, 0], exact: true }]);
+      await waitUntil(() => reports.length > 0);
+      expect(goto).toHaveBeenCalledTimes(1);
+      if (mode === 'displaced') {
+        expect(r.dug).toHaveLength(1);
+        expect(reports[0].kind).not.toBe('done');
+        expect(JSON.stringify(reports[0])).toContain('落点已变化');
+      } else {
+        expect(reports[0].kind).toBe('done');
+        expect(r.bot.entity.position.floored()).toEqual(new Vec3(x, 64, 0));
+        expect(r.dug).toEqual([]);
+        expect(pendingTemporaryScaffolds(r.bot)).toHaveLength(1);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['look', 'walkOnly'] as const)('preserves the %s contract with an old reachable temporary support', async (action) => {
     vi.useFakeTimers();
     try {

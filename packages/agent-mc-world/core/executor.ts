@@ -6695,6 +6695,9 @@ export class Executor {
           const effectOpts = call.skill==='equip' ? {equipment:true} : undefined;
           const effectBefore = ('dryRun' in call && call.dryRun)
             || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell, effectOpts);
+          // Resolve relative destinations at dispatch, never from the post-cleanup position.
+          const arrivalGoal = run.skill === 'goto' && !run.dryRun
+            ? gotoArrivalGoal(run, resolveAt(bot, run.at)) : null;
           let skillResult: string;
           try {
             siteChecks.delete(i);
@@ -6712,13 +6715,9 @@ export class Executor {
           promoteTemporaryScaffold(bot, intended);
           if (!bot.currentWindow && !flightState(bot).flying && scaffoldCleanupCheckpoint(steps, i)) {
             try {
-              const hasPathfinder = Boolean((bot as { pathfinder?: unknown }).pathfinder);
-              const lightMove = hasPathfinder && (call.skill === 'goto' || call.skill === 'collect' || call.skill === 'excavate' || call.skill === 'surface');
-              skillResult += await reclaimPendingTemporaryScaffold(
-                bot,
-                ctx,
-                lightMove ? { move: true, stepOff: true, includePersisted: false, maxMoveTargets: 4 } : undefined,
-              );
+              // A checkpoint must not start a second journey. Keep distant supports
+              // on the ledger for explicit cleanup or a later pass within reach.
+              skillResult += await reclaimPendingTemporaryScaffold(bot, ctx);
             } catch (err) {
               if (err instanceof Aborted || ctx.aborted()) throw err;
               const reason = err instanceof Error ? err.message : String(err);
@@ -6727,6 +6726,12 @@ export class Executor {
                 msg: reason, data: { call } });
             }
             if (ctx.aborted()) return;
+          }
+          if (arrivalGoal && (!bot.entity?.position || this.opts.getBot() !== bot
+            || worldDimensionOf(bot) !== effectDimension || !travelGoalReached(bot, arrivalGoal))) {
+            const here = bot.entity?.position && this.opts.getBot() === bot ? '，现位于 ' + cellText(feetOf(bot)) : '';
+            throw new SkillBlocked('移动收尾时落点已变化' + here + '，未确认仍在目的地；按当前现场核对后再操作。',
+              [], 'local', 'navigation-location-changed');
           }
           const next = steps[i + 1];
           if ((call.skill === 'use' || (call.skill === 'chat' && call.text.startsWith('/')))
