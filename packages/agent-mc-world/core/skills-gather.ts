@@ -1,4 +1,4 @@
-import { interactionBlockVisible, observationView, observedBlock } from './perception-sight.ts';
+import { currentEyeHeight, interactionBlockVisible, observationTransparent, observationView, observedBlock } from './perception-sight.ts';
 import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { registryTargetName } from './registry-target.ts';
 import { observedEntityLabel } from './entity-identity.ts';
@@ -240,6 +240,73 @@ export function visibleBlocks(bot: Bot, ids: number[], maxDistance: number): Vec
     .filter((q) => collectVisible(bot, q));
 }
 
+/** Reject only: a ray from the eye would have to enter the cell through at
+ * least one face on the eye side. If each such face is backed by a full
+ * opaque cube there is no exposed point. Any uncertainty takes the original
+ * ray path, including glass, partial shapes and an eye inside the cell. */
+function coveredFromEye(bot: Bot, q: Vec3): boolean {
+  const eye = bot.entity.position;
+  const full = (dx:number,dy:number,dz:number) => {
+    const block = bot.blockAt(new Vec3(q.x+dx,q.y+dy,q.z+dz),false);
+    return block?.transparent === false && !observationTransparent(block.name)
+      && block.shapes?.some(s => s[0] === 0 && s[1] === 0 && s[2] === 0
+        && s[3] === 1 && s[4] === 1 && s[5] === 1) === true;
+  };
+  const side = (a:number,b:number) => a <= b ? -1 : a >= b + 1 ? 1 : 0;
+  const x = side(eye.x,q.x), y = side(eye.y+currentEyeHeight(bot),q.y), z = side(eye.z,q.z);
+  return (x !== 0 || y !== 0 || z !== 0)
+    && (!y || full(0,y,0)) && (!x || full(x,0,0)) && (!z || full(0,0,z));
+}
+
+// Share the navigation scheduler's event loop, including its controllable
+// clock. A microtask would not yield to a pending combat interrupt.
+function yieldEventLoop(): Promise<void> {
+  return new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** Broad searches are part of action execution. Never delay the admission reply
+ * or a connection heartbeat while tracing the faces of a dense vein. Index
+ * matches are private, and every yielded position still needs visual proof. */
+async function* visibleSearch(bot: Bot, ids: number[], radius: number, ctx: SkillContext, all = false) {
+  const body = bot.entity;
+  const start = new Vec3(body.position.x, body.position.y, body.position.z);
+  const world = readWorldIdentity(bot);
+  const validate = () => {
+    checkAbort(ctx);
+    const next = readWorldIdentity(bot);
+    if (body !== bot.entity || world.key !== next.key || world.revision !== next.revision
+      || world.dimensionType !== next.dimensionType || start.distanceTo(body.position) > 1.25) {
+      throw new SkillBlocked('观察期间所在世界或位置已改变，原位置不再作为采集或查找依据', [], 'local', 'navigation-location-changed');
+    }
+  };
+  const checked = new Set<string>();
+  // A nearest-only query usually ends in the first band. Never crop the full
+  // result to the first N hits, which may all be underground or protected.
+  const bands = !all && radius > 10 ? [10, radius] : [radius];
+  for (const maxDistance of bands) {
+    await yieldEventLoop();
+    validate();
+    let since = performance.now();
+    const cells = bot.findBlocks({ matching:ids, maxDistance, count:Infinity, point:start });
+    for (const q of cells) {
+      if (performance.now() - since >= 7) {
+        await yieldEventLoop();
+        validate();
+        since = performance.now();
+      }
+      if (bands.length > 1) {
+        const key = cellKeyOf(q);
+        if (maxDistance === radius && checked.has(key)) continue;
+        if (maxDistance !== radius) checked.add(key);
+      }
+      const block = bot.blockAt(q, false);
+      if (!block || (typeof block.type === 'number' && !ids.includes(block.type))) continue;
+      if (!coveredFromEye(bot,q) && collectVisible(bot,q)) yield q;
+    }
+    validate();
+  }
+}
+
 function treeSearchTarget(target: string): boolean {
   return target === 'log' || target === '#logs' || isNaturalLogName(target);
 }
@@ -442,27 +509,42 @@ export async function skillCollect(
       // 常规 collect 禁止优先直挖自己脚下正下方的支撑块，避免在原地越挖越深把自己困进 1×1 竖井。
       const feet = feetOf(bot);
       const isDirectUnderfoot = (p: Vec3): boolean => !exact && p.x === feet.x && p.z === feet.z && p.y <= feet.y - 1;
-      const near = !exact && !onlyMature ? visibleBlocks(bot, ids, 5).find(p => {
+      const near = !exact && !onlyMature ? bot.findBlocks({matching:ids, maxDistance:5, count:Infinity}).find(p => {
         const candidate = bot.blockAt(p);
-        if (!candidate || isSupport(candidate) || isDirectUnderfoot(p)) return false;
+        if (!candidate || !bot.canDigBlock(candidate) || !collectVisible(bot,p)) return false;
+        if (isSupport(candidate) || isDirectUnderfoot(p)) return false;
         if (isBlueprintYardApronGround(bot, p, ctx)) return false;
-        return bot.canDigBlock(candidate) && !knownProtectedBreakTarget(bot,p)
+        return !knownProtectedBreakTarget(bot,p)
           && blueprintCollectSource(bot,p,ctx) === null && preservedReason(p) === null;
       }) : undefined;
-      const scanned = exact ? [new Vec3(exact.x, exact.y, exact.z)]
-        : near ? [near] : visibleBlocks(bot,ids,48);
-      const found: typeof scanned = [];
+      const direct = exact ? new Vec3(exact.x,exact.y,exact.z) : near;
+      const found: Vec3[] = [];
       let protectedVisible = 0;
       let structureVisible = 0;
       let preservedVisible = 0;
-      for (const q of scanned) {
-        if (isSupport(bot.blockAt(q))) continue;
+      const retain = (q:Vec3) => {
+        if (isSupport(bot.blockAt(q))) return false;
         const structure = blueprintCollectSource(bot, q, ctx);
-        if (structure !== null) { structureVisible++; rememberStructure(q, structure); continue; }
+        if (structure !== null) { structureVisible++; rememberStructure(q, structure); return false; }
         const preserved = preservedReason(q);
-        if (preserved !== null) { preservedVisible++; rememberPreserved(q, preserved); continue; }
-        if (knownProtectedBreakTarget(bot, q)) protectedVisible++;
-        else found.push(q);
+        if (preserved !== null) { preservedVisible++; rememberPreserved(q, preserved); return false; }
+        if (knownProtectedBreakTarget(bot, q)) { protectedVisible++; return false; }
+        found.push(q);
+        return true;
+      };
+      if (direct) retain(direct);
+      else for await (const q of visibleSearch(bot,ids,48,ctx)) {
+        if (!retain(q)) continue;
+        if (onlyMature) {
+          const age = cropAgeAt(bot,q);
+          if (age && age.value >= age.max) break;
+          continue;
+        }
+        // A nearer underfoot/apron cell is only a fallback. Once past reach
+        // no more distant cell can outrank a normal, visible source.
+        if (isDirectUnderfoot(q) || isBlueprintYardApronGround(bot,q,ctx)) continue;
+        const blockAtQ = bot.blockAt(q);
+        if (q.distanceTo(bot.entity.position) > 7 || (blockAtQ && bot.canDigBlock(blockAtQ))) break;
       }
       // 已经够得着且非正脚下的目标先动手：避免树冠抢先，也避免站在圆石/石头上直挖脚下掉进竖井。
       const reachable = new Set(found.filter((p) => {
@@ -1020,7 +1102,7 @@ export async function skillFind(
     : deniedSeen.size > 0 ? `没找到未被标记保护的${searchedName}` : `没看见${searchedName}`;
   let sawImmature = false;
 
-  const scan = (): ExploreHit | null => {
+  const scan = async (): Promise<ExploreHit | null> => {
     // 与 collect/世界快照同一条感知规则:看得见才算找到
     if (entityName) {
       let best: ExploreHit | null = null;
@@ -1042,21 +1124,23 @@ export async function skillFind(
       return best;
     }
     verifiedTrees.clear();
-    const p = visibleBlocks(bot, ids, 48).find((q) => {
-      if (!canSeeBlockAt(bot, q)) return false;
-      if (!candidate(q)) return false;
-      if (!harvestSearch) return true;
-      const age = cropAgeAt(bot, q);
-      if (age && age.value >= age.max) return true;
-      if (age) sawImmature = true;
-      return false;
-    });
+    let p:Vec3 | undefined;
+    for await (const q of visibleSearch(bot,ids,48,ctx)) {
+      if (!canSeeBlockAt(bot,q) || !candidate(q)) continue;
+      if (harvestSearch) {
+        const age = cropAgeAt(bot,q);
+        if (!age) continue;
+        if (age.value < age.max) { sawImmature = true; continue; }
+      }
+      p=q;
+      break;
+    }
     // 回执使用扫描到的实际方块名:target 可能来自不可靠的视觉识别
     return p ? { x: p.x, y: p.y, z: p.z, ...findBlockObservation(bot, target, bot.blockAt(p)?.name ?? target), entity: false } : null;
   };
 
   /** 站着扫用:这一刻看得见的全部,按距离排。 */
-  const scanAll = (radius: number): ExploreHit[] => {
+  const scanAll = async (radius: number): Promise<ExploreHit[]> => {
     const me = bot.entity.position;
     const out: ExploreHit[] = [];
     if (entityName) {
@@ -1073,7 +1157,7 @@ export async function skillFind(
         });
       }
     } else {
-      for (const q of visibleBlocks(bot, ids, radius)) {
+      for await (const q of visibleSearch(bot,ids,radius,ctx,true)) {
         if (!canSeeBlockAt(bot, q)) continue;
         if (!candidate(q)) continue;
         const structure = resourceSearch && !structureSearch ? structureSource(q) : null;
@@ -1098,7 +1182,7 @@ export async function skillFind(
     const capped = (distance > FIND_STATIC_MAX
       ? `(站着最远只看得到 ${FIND_STATIC_MAX} 格;要更远得给 direction 走过去)`
       : '') + idle;
-    const hits = scanAll(radius);
+    const hits = await scanAll(radius);
     if (hits.length === 0) {
       const kind = findKind(null, entityName);
       return finish(
@@ -1144,7 +1228,7 @@ export async function skillFind(
   const [dx, dz] = DIRECTIONS[direction];
   const norm = Math.hypot(dx, dz);
   /** 初始全向扫描命中时，回执使用命中点的实际方位与距离。 */
-  const hitHere = scan();
+  const hitHere = await scan();
   if (hitHere) {
     const p = bot.entity.position;
     const dir = bearing(hitHere.x - p.x, hitHere.z - p.z);
@@ -1188,7 +1272,7 @@ export async function skillFind(
         if (continuation) continuation.interrupted = true;
         throw err;
       }
-      const hit = scan();
+      const hit = await scan();
       if (hit) {
         settle();
         const moved = Math.round(walked());
@@ -1207,7 +1291,7 @@ export async function skillFind(
       releaseWalkOnly();
     }
     if (continuation) continuation.completedDistance = travelled + leg;
-    const hit = scan();
+    const hit = await scan();
     if (hit) {
       const p2 = bot.entity.position;
       settle();

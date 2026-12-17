@@ -3065,6 +3065,10 @@ function locateStepProblem(value: unknown, error: string) {
   const spec = item && typeof item === 'object' && !Array.isArray(item)
     ? SKILL_INDEX.get(str(item.skill) ?? '') : undefined;
   const hint = spec ? spec.target?.hint ?? spec.inputHint ?? skillSignature(spec)
+    : item && typeof item === 'object' && !Array.isArray(item)
+    ? (item.skill === 'place'
+      ? 'skill 要用已登记的动作名。放建材查 mc_help 的 build，使用道具或点方块查 use。保留步骤顺序，核对字段再提交。'
+      : 'skill 要用当前技能表里的动作名。可查 mc_help，保留步骤顺序，核对字段再提交。')
     : 'steps 写成真正的 JSON 数组；只可完整解码一次，损坏的 JSON 不补括号、不截取前缀。保留原来全部步骤的顺序和依赖，再纠正参数。';
   const base = index >= 0 ? `/steps/${index}` : '/steps';
   const filterConflict = spec?.name === 'take' && error.endsWith(TAKE_ITEM_ALL_CONFLICT);
@@ -3117,7 +3121,9 @@ export function describeSkillInputCorrection(raw: unknown, error: string, additi
     // a destination cell would move the build and may remove a constraint.
     const ambiguousAnchor = spec?.name === 'build' && path.endsWith('/anchors')
       && Array.isArray(item.anchors) && item.anchors.some((x: unknown) => x && typeof x === 'object' && !Array.isArray(x));
-    if (useConflict || missingType || ambiguousAnchor) chosen = null;
+    // A plain material-placement example could silently replace a blueprint
+    // job (or omit dryRun). Leave its original site and clearance policy intact.
+    if (useConflict || missingType || ambiguousAnchor || (spec?.name === 'build' && item.blueprint != null)) chosen = null;
     if (chosen && !('error' in parseSteps([chosen]))) example = { steps: [chosen] };
   } catch { /* No invented example when the registry has none. */ }
   const errors = [problem];

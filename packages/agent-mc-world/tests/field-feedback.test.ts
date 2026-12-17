@@ -66,3 +66,17 @@ it('survives an unavailable scan and does not misidentify another empty cell as 
     expect(h.exec.status().waiting).toHaveLength(0);
   }finally {h.close()}
 });
+
+it('describes an unregistered step by skill rather than rejecting its valid JSON array', () => {
+  for (const skill of ['place', 'unlisted']) {
+    const c = correction({ skill, at:[4, 64, 9], material:'stone' });
+    expect(c.path).toBe('/steps/1/skill');
+    expect(c.hint).not.toContain('JSON 数组');
+    expect(c.hint).toContain('mc_help');
+    expect(c.errors[0]?.expected).toBe(c.hint);
+    expect(c.minimal_legal_example).toBeNull();
+    if (skill === 'place') expect(c.hint).toMatch(/build.*use/);
+  }
+  const broken = describeSkillInputCorrection('[{', 'steps');
+  expect(broken.hint).toContain('JSON 数组');
+});
