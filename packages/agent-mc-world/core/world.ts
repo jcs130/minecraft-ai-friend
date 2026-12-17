@@ -6950,9 +6950,9 @@ export class MinecraftWorld implements World {
     } else if (op === 'view' || op === 'battle') {
       const { mode: viewMode, purpose: viewPurpose, focus, force_image, godview } = args;
       if (op === 'battle' && !keys(['focus'])) return fail('战况分析只接收可选的 focus。');
-      if (!keys(['mode', 'purpose', 'focus', 'force_image', 'godview'])) return invalidSceneReview(args);
+      if (!keys(['mode', 'purpose', 'focus', 'force_image', 'godview'])) return invalidSceneReview(args, 'view');
       const request = parseSceneReview({ mode: viewMode, purpose: viewPurpose, focus, force_image, godview });
-      if (!request) return invalidSceneReview(args);
+      if (!request) return invalidSceneReview(args, 'view');
       const review = host.reviewMinecraftScene;
       if (!review) return fail('分析模型未配置。可用 mc_review_view 看图或 mc_observe 读取现场。');
       const { mode, purpose, focus: question } = request;
@@ -10905,15 +10905,33 @@ export class MinecraftWorld implements World {
     if (name === 'mc_do' && args.skill === 'goto' && Array.isArray(args.at)
         && [2,3].includes(args.at.length) && args.at.every(Number.isSafeInteger)
         && (args.queue === undefined || args.queue === mode.mode)
-        && Object.keys(args).every(k => k === 'skill' || k === 'at' || k === 'queue')) {
-      const example={...(args.queue ? {queue:mode.mode} : {}),steps:[{skill:'goto',at:[...args.at]}]};
+        && Object.keys(args).every(k => k === 'skill' || k === 'at' || k === 'queue' || (k==='mode' && args.mode==='auto'))) {
+      const step = {skill:'goto', at:[...args.at], ...(args.mode==='auto' ? {posture:'auto'} : {})};
+      const example = {...(args.queue ? {queue:mode.mode} : {}), steps:[step]};
       if (!('error' in parse(example.steps))) {
-        const hint='skill 和 at 必须放在 steps 数组里。整单未提交，仍需移动时用 '+JSON.stringify(example);
+        const hint = 'skill 和 at 必须放在 steps 数组里。'
+          + (args.mode==='auto' ? '步态不写 mode，用 posture 或省略。' : '')
+          + '整单未提交，仍需移动时用 '+JSON.stringify(example);
         return invalidArguments('arguments.steps', hint, {
           path:'/steps',hint,helpArguments:{skill:'goto'},suppliedExcerpt:'',
           errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:example,
         });
       }
+    }
+    if (name === 'mc_do' && Object.hasOwn(args, 'skill')) {
+      // Never dispatch a second, nested order when a top-level skill might
+      // describe a different target. Don't silently drop dryRun or dimensions.
+      const goto = args.skill === 'goto';
+      const mixed = Object.hasOwn(args, 'steps');
+      const detail = mixed
+        ? '顶层 skill 与 steps 同时出现，无法判断要执行哪一步。请保留意图和顺序，去掉重复的顶层字段。'
+        : 'skill 和动作参数一起放在 steps[0]，queue 留在顶层。';
+      const hint = detail + (goto && args.mode !== undefined
+        ? 'goto 不读 mode。步态用 posture（auto/walk/sneak/sprint）。' : '') + '整单未提交。';
+      return invalidArguments('arguments.steps', hint, {
+        path:'/steps',hint,helpArguments:goto ? {skill:'goto'} : {},suppliedExcerpt:'',
+        errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:null,
+      });
     }
     const misplaced = misplacedQueueFields(args);
     if (misplaced.length) {

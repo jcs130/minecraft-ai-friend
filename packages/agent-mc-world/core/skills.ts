@@ -2614,6 +2614,7 @@ export function readSkillHelp(args: Record<string, unknown>): { text: string } |
   }
   const names = [...new Set(requested as string[])];
   const unknown = names.filter((name) => !SKILL_INDEX.has(name));
+  if (unknown.includes('explore')) return {error:'explore 不是步骤技能。若当前 mc_do 支持探路，它是顶层参数。用 mc_tool_help {"name":"mc_do"} 核对，没提供时用 goto 指定实际坐标。'};
   if (unknown.length) return { error: `未知技能:${unknown.join('、')};mc_help {} 可查看目录` };
   return { text: skillDocOf(names.map((name) => SKILL_INDEX.get(name)!), '技能完整说明:') };
 }
