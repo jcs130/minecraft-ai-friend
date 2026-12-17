@@ -123,3 +123,28 @@ it('leaves an urgent player command synchronous when there is no competing slash
   expect(result).toMatchObject({data:{status:'arrived',sent:true}});
   expect(result.failed).toBeUndefined();
 });
+
+it('reports an observed short correction separately from a verified command arrival', async () => {
+  const r = setup();
+  const pending = r.run();
+  expect(r.said).toEqual(['/escape']);
+  r.bot.entity.position.z += 6;
+  r.bot.emit('forcedMove');
+  const out = await pending;
+  expect(out).toMatchObject({failed:true,data:{status:'unconfirmed',reason:'completion_unconfirmed',sent:true,
+    movement:{forced:true,distance:6,changedWorld:false}}});
+  expect(out.text).toContain('6.0 格');
+  expect(out.text).not.toContain('位置未确认改变');
+  expect(out.text).not.toContain('已通过玩家指令脱困');
+  expect(r.said).toHaveLength(1);
+});
+
+it('does not report unforced drift as an acknowledged short command movement', async () => {
+  const r = setup();
+  const pending = r.run();
+  r.bot.entity.position.x += 3;
+  await vi.advanceTimersByTimeAsync(60_000);
+  const out = await pending;
+  expect(out).toMatchObject({failed:true,data:{status:'unconfirmed',movement:{forced:false,distance:3}}});
+  expect(out.text).not.toContain('服务器调整');
+});

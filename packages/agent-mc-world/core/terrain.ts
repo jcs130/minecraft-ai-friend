@@ -280,7 +280,7 @@ export function timePhrase(timeOfDay: number): string {
   if (timeOfDay < 13000) return '黄昏';
   if (timeOfDay < 18000) return '深夜';
   if (timeOfDay < 23000) return '后半夜';
-  return '黎明前';
+  return '黎明';
 }
 
 function fmt(n: number): string {

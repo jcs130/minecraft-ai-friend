@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { explorationActions } from '../src/client/exploration.ts';
+import { explorationActions, EXPLORATION_ACTION_OUTLINE } from '../src/client/exploration.ts';
+import { compactToolSchema } from '../src/client/context-budget.ts';
+import { MINECRAFT_TOOL_DECLS } from '../core/world-declarations.ts';
 import type { ToolDef, WorldHost, WorldRequestFacts } from '../src/client/contracts.ts';
 import { MinecraftWorld } from '../core/world.ts';
 
@@ -224,4 +226,23 @@ it('invalidates the same level after a return trip even when the coordinates did
  f.request.mockImplementationOnce(async(input:any)=>{route.worldRevision=9;return pick(input);});
  const result=await f.call({explore:{direction:'east'}});
  expect(result).toMatchObject({failed:true});expect(f.native).not.toHaveBeenCalled();
+});
+
+it('derives both standalone travel examples from the same SDK decorator, never as step skills', () => {
+  const base = { name:'mc_do', parameters:{properties:{steps:{}},required:['steps']},
+    description:'native body', handler:vi.fn() } as unknown as ToolDef;
+  const decorated = explorationActions(() => null, () => null, () => undefined)(base);
+  expect(decorated.description).toMatch(/steps.*skill.*standalone explore.*顶层.*只传 at/u);
+  expect(decorated.description).toContain('{"explore":{"direction":"east","distance":32}}');
+  expect(decorated.description).toContain('{"explore":{"at":[12,34]}}');
+  expect(decorated.description).toBe(base.description + ' ' + EXPLORATION_ACTION_OUTLINE);
+  expect(base.description).not.toContain('explore');
+});
+
+it('keeps the MCP skill signature prefix intact when the optional chooser is installed', () => {
+  const native = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_do')!;
+  const decorated = explorationActions(() => null, () => null, () => undefined)({ ...native, handler:vi.fn() });
+  const {description} = compactToolSchema(decorated, decorated.parameters);
+  expect(description).toContain('take:item+count（at、from互斥）或at+all:true');
+  expect(description).toContain('harvest:block+at');
 });

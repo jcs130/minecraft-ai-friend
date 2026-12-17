@@ -371,7 +371,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     bodyControl: 'independent',
       description:
       'Optionally track projects in this world in five slots (#1..#5). '
-      + 'Operations (one per call): {} lists slots; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
+      + 'Operations (one per call): {} lists slots; no top-level status/action; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
       + 'revise:{slot,expectedRevision,text,plan,reason} (reason optional); milestone:{slot,step,judgment,evidenceId?}; '
       + 'reopen:{slot,step,reason}; block:{slot,reason,step?}; defer with pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; cancel permanently with drop:{slot,expectedRevision,reason}. Actions can run without a slot. '
       + 'Try alternatives when blocked. Keep the slot while doing other work. Recheck before resuming. '
