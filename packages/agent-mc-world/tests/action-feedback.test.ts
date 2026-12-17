@@ -870,3 +870,21 @@ it('names only a fresh, visible hostile already held by the reflex',()=>{
   expect(crowded.length).toBeLessThanOrEqual(148);
   expect(crowded.split('\n').length).toBeLessThanOrEqual(3);
 });
+
+it('shows only bounded slot numbers at a blocked standstill, under the same gates as the paused hint',()=>{
+  const idle={observedAt:1000,waiting:[],running:null,hold:null};
+  const ready={at:1000,gates:[],blockedGoalsOnly:[2,5]};
+  const line=actionStateText(idle,ready,1001)!;
+  expect(line).toMatch(/#2.*#5.*受阻.*前提.*独立.*等/u);
+  expect(line.length).toBeLessThan(105);
+  for(const value of [
+    actionStateText(idle,{...ready,blockedGoalsOnly:[2,NaN]},1001),
+    actionStateText(idle,{...ready,pausedGoalsOnly:true},1001),
+    actionStateText(idle,{...ready,windowId:1},1001),
+    actionStateText(idle,{...ready,escaping:true},1001),
+    actionStateText(idle,{...ready,collaboration:{slot:1,phase:'waiting',expiresAt:9999}},1001),
+    actionStateText(idle,ready,1001,'mc',{stepCount:1}),actionStateText(idle,ready,1001,'mc',undefined,{observationPaused:true}),
+    actionStateText(idle,ready,11000),actionStateText({...idle,hold:'wait'},ready,1001),
+    actionStateText(undefined,ready,1001)
+  ])expect(value??'').not.toContain('受阻');
+});

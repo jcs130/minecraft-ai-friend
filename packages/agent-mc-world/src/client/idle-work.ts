@@ -22,6 +22,8 @@ export interface IdleWorkFacts {
     ageMinutes?: number;
   };
   onlinePlayers?: readonly string[];
+  /** Last recorded blocker. Neither a new task nor evidence that the prerequisite has cleared. */
+  obstacle?: {slot:number; revision:number; reason:string};
   blockedBuild?: {
     slot: number;
     revision: number;
@@ -89,7 +91,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   if (work?.intention && !work.goal) {
     lines.push('上次自己留下的计划（历史记录，先核对现况与原单，再决定续做、调整或归档）：' + work.intention.summary);
   }
-  if (work?.bodyReady && !work.goal && !work.blockedBuild) {
+  if (work?.bodyReady && !work.goal && !work.blockedBuild && !work.obstacle) {
     lines.push('若已获持续自主游玩授权，优先兑现与同伴的约定。阶段收尾后结合现场、兴趣和身体能力，自选一件能验收的小事并开始做，遇阻换办法。用 mc_body 核对现场与结果。一次性委托、暂停和明确等待条件仍按原约定。');
   }
   if (work?.goal) {
@@ -103,12 +105,15 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   } else if (work?.blockedBuild) {
     const b = work.blockedBuild;
     const where = b.anchor ? `（锚点 [${b.anchor.join(',')}]）` : '';
-    const gotoTarget = b.anchor ? `[{"skill":"goto","at":[${b.anchor.join(',')}]}]` : '[{"skill":"goto","at":[x,y,z]}]';
     lines.push(
-      `当前未完工的建造目标 #${b.slot} v${b.revision}：${b.text}，蓝图「${b.blueprintKey}」${where}卡在缺稀缺材料 ${b.missingItem}×${b.missingCount}。`
-      + `换料只改蓝图、不消耗背包材料、无需先攒齐全部木板：请直接调用 mc_blueprint {"replace_material":{"key":"${b.blueprintKey}","from":"${b.missingItem}","to":"${b.suggestedTo}"}}（或换成当地易砍树补齐的 oak_planks / jungle_planks），并 mc_goal {"resume":${b.slot}} 恢复目标；`
-      + `然后直接 mc_do ${gotoTarget}（不要反复 mc_observe sites 探脚下！）回工地用 mc_do [{"skill":"build","blueprint":"${b.blueprintKey}","confirm":true}] 先把手头现有建材盖上，不够再就地 collect 原木 + craft 木板补齐完工（无需等玩家上线）。`,
+      `目标 #${b.slot} v${b.revision} 受阻。蓝图「${b.blueprintKey}」${where}估缺 ${b.missingItem}×${b.missingCount}。`
+      + `可先找料。若允许换料，核对用途、库存和验收要求后再考虑 replace_material（候选 ${b.suggestedTo}）。`
+      + `确认阻碍解除后才用 mc_goal {"resume":${b.slot}}。可先做独立事项，遵守等候约定。`,
     );
+  } else if (work?.obstacle) {
+    const b=work.obstacle;
+    const note=b.reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim().slice(0,90).replace(/[\uD800-\uDBFF]$/u,'');
+    lines.push(`#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(note)}。先换办法解决前提，确认变化后再续。仍受阻时可先做独立的小事，保留原目标，遵守暂停和等候约定。`);
   }
   if (work?.furnace) {
     const remaining = Math.max(0, Math.ceil((work.furnace.estimatedDoneAtMs - work.sampledAtMs) / 1000));

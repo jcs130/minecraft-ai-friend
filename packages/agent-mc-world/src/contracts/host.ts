@@ -225,6 +225,8 @@ export interface WorldRequestFacts {
     guards: Readonly<Record<string, unknown>>;
     /** Producer-owned current navigation identity, not permission to interrupt or execute a route. */
     route?: { generation: number; positionEpoch: number; speedBlocksPerSec: number;
+      /** Connection-local level revision. A round trip can end at identical coordinates. */
+      worldRevision?: number;
       policy: import('../../core/journey.ts').JourneyChoicePolicy; risks: readonly string[];
       task: { id: number; stepIndex: number; stepCount: number; step: string; skill: string;
         resumable: boolean; destination: readonly number[]; dimension: string } | null;

@@ -199,3 +199,29 @@ it('returns both validated geometries for a conflicting explore intent without d
  }
  expect(f.native).not.toHaveBeenCalled();expect(f.request).not.toHaveBeenCalled();
 });
+
+it('never offers the current feet as a destination or pays for a fast decision to stay put',async()=>{
+  const f=setup();
+  for(const at of [[-11,65,20],[-11,20]]){
+    const bad=await f.call({explore:{at,direction:'east',distance:64,goal:'private'}}) as any;
+    expect(bad.failed).toBe(true);
+    expect(bad.data.correction_choices).toEqual([{explore:{direction:'east',distance:64}}]);
+    expect(bad.text).toContain('起点');
+    expect(bad.text).not.toContain('private');
+    const noop=await f.call({explore:{at}}) as any;
+    expect(noop).toMatchObject({failed:true,data:{executed:false,reason:'at_current_position',code:'navigation.already-satisfied'}});
+  }
+  expect(f.request).not.toHaveBeenCalled();expect(f.native).not.toHaveBeenCalled();
+  f.setPick('destination');
+  await f.call({explore:{at:[-11,66,20]}});
+  expect(f.native).toHaveBeenCalledOnce();
+});
+
+it('invalidates the same level after a return trip even when the coordinates did not change',async()=>{
+ const f=setup(),route=f.scene.decisionStability.route as any;
+ route.worldRevision=7;
+ const pick=f.request.getMockImplementation()!;
+ f.request.mockImplementationOnce(async(input:any)=>{route.worldRevision=9;return pick(input);});
+ const result=await f.call({explore:{direction:'east'}});
+ expect(result).toMatchObject({failed:true});expect(f.native).not.toHaveBeenCalled();
+});

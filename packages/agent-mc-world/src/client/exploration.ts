@@ -8,7 +8,7 @@ const schema = {
   type: 'object', additionalProperties: false, properties: {
     direction: { type: 'string', enum: headings, description: '大致探索方位；省略方向和终点时由快决策选方向。' },
     distance: { type: 'integer', minimum: 4, maximum: 256, description: '方位探索的距离（格），默认 32。' },
-    at: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'integer' }, description: '固定目的地 [x,z] 或精确落脚格 [x,y,z]；与方向、距离互斥。' },
+    at: { type: 'array', minItems: 2, maxItems: 3, items: { type: 'integer' }, description: '目的地 [x,z] 或精确落脚格 [x,y,z]，不是起点。按方向探路省略 at。' },
     goal: { type: 'string', maxLength: 160, description: '本次探索意图，如寻找可落脚的林地。' },
   },
 };
@@ -43,7 +43,8 @@ function current(f: WorldRequestFacts | null): Sample | null {
   if (!s?.route || !s.dimension || s.position?.length!==3 || !s.position.every(Number.isFinite)
       || !Number.isFinite(s.sampledAtMs) || Date.now()-s.sampledAtMs>15_000 || s.sampledAtMs>Date.now()+1000
       || !Array.isArray(s.route.waiting) || !Number.isSafeInteger(s.route.generation)
-      || !Number.isSafeInteger(s.route.positionEpoch)) return null;
+      || !Number.isSafeInteger(s.route.positionEpoch)
+      || (s.route.worldRevision!==undefined && (!Number.isSafeInteger(s.route.worldRevision) || s.route.worldRevision<0))) return null;
   return s;
 }
 function available(f: WorldRequestFacts | null): Sample | null {
@@ -69,8 +70,21 @@ function routeAlternatives(value: unknown): RouteShape[] | undefined {
   if ('error' in candidates({at,goal},[0,0,0]) || 'error' in candidates({...heading,goal},[0,0,0])) return;
   return [{explore:{at}},{explore:heading}];
 }
-function invalidExplore(hint: string, path: string, value?: unknown): ToolOutcome {
+function isOrigin(at: unknown, position: readonly number[]) {
+  if (!Array.isArray(at) || (at.length!==2 && at.length!==3)) return false;
+  const feet=position.map(Math.floor);
+  return at[0]===feet[0] && at.at(-1)===feet[2] && (at.length===2 || at[1]===feet[1]);
+}
+function invalidExplore(hint: string, path: string, value?: unknown, position?: readonly number[]): ToolOutcome {
   const choices=routeAlternatives(value);
+  if (choices && position && isOrigin(choices[0]!.explore.at,position)) {
+    const example=choices[1]!;
+    return {failed:true,
+      text:'at 是终点，所填坐标就在脚下。起点自动读取。按所填方向探索可用 '+JSON.stringify(example)+'，保留原意再提交。本次未执行。',
+      data:{status:'invalid_arguments',executed:false,reason:'arguments.explore',correction_choices:[example],
+        errors:[{path,expected:'omit at for directional travel',problem:hint}]},
+      meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}}};
+  }
   if(choices) return {
     failed:true,
     text:'探路只能选一个顶层写法。固定落点用 '+JSON.stringify(choices[0])+'，按方位找路用 '+JSON.stringify(choices[1])
@@ -132,7 +146,7 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
         // Exploration is a decision decorator, ahead of the native mc_do
         // handler. Account for its own denials without inventing a task ID.
         const snapshot=scene??current(initial), route=snapshot?.route;
-        const scope=JSON.stringify([snapshot?.identity,snapshot?.dimension,route?.generation,route?.positionEpoch]);
+        const scope=JSON.stringify([snapshot?.identity,snapshot?.dimension,route?.generation,route?.positionEpoch,route?.worldRevision]);
         const action=initial?.decision?.state.action as {task?:unknown;queued?:number}|undefined;
         const obstruction=!scene && route && (
           route.windowOpen || route.cursorOccupied ? '窗口或光标被占用，先核实并处理窗口' :
@@ -151,7 +165,16 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
         if (!before.position || !before.route) return refused('当前缺少探路起点。');
         const intent=candidates(args.explore,before.position);
         if ('error' in intent) return invalidExplore(intent.error,'/explore',
-          Object.keys(args).length===1 ? args.explore : undefined);
+          Object.keys(args).length===1 ? args.explore : undefined,before.position);
+        const target=intent.destinations[0];
+        if (target?.id==='destination' && isOrigin(target.at,before.position)) {
+          const key='origin/'+target.at.join(',');
+          const stop=gate.check(scope,key,true);
+          if (stop) return stop;
+          const result: ToolOutcome={failed:true,text:'at 是目的地，当前位置已经满足。本次未选路或移动。按方位探路时省略 at，另传 direction 和 distance。',
+            data:{status:'noop',executed:false,code:'navigation.already-satisfied',reason:'at_current_position',goal_completed:false}};
+          return {...result,feedback:gate.note(scope,key,result)};
+        }
         if (deciding) return refused('上一条探路选择正在进行。');
         if (!host?.decisions) return refused('当前宿主没有快决策服务；可直接用 goto 前往指定位置。');
         deciding=true;
@@ -177,14 +200,16 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
           const now=available(facts());
           if (signal.aborted || getHost()!==host || !now?.position || !now.route || now.dimension!==before.dimension
             || JSON.stringify(now.identity)!==JSON.stringify(before.identity) || now.route.generation!==before.route.generation
-            || now.route.positionEpoch!==before.route.positionEpoch || JSON.stringify(now.route.risks)!==JSON.stringify(before.route.risks)
+            || now.route.positionEpoch!==before.route.positionEpoch || now.route.worldRevision!==before.route.worldRevision
+            || JSON.stringify(now.route.risks)!==JSON.stringify(before.route.risks)
             || Math.hypot(...now.position.map((x,i)=>x-before.position![i]!))>1.5)
             return refused('选择期间位置、连接或身体状态已改变；旧目的地未提交。');
           const info={ skill:'goto', choice:choice.choice, at:endpoint.at, origin:before.position, dimension:before.dimension, model:result.model??null };
           submitted=true;
           const reply=await tool.handler({...(args.lessonRef!==undefined ? {lessonRef:args.lessonRef} : {}),steps:[{skill:'goto',at:endpoint.at,dimension:before.dimension,
             ...(endpoint.at.length===3 ? {exact:true} : {})}],queue:'append',explorationOrigin:{
-              position:before.position,dimension:before.dimension,generation:before.route.generation,epoch:before.route.positionEpoch
+              position:before.position,dimension:before.dimension,generation:before.route.generation,epoch:before.route.positionEpoch,
+              ...(before.route.worldRevision!==undefined && {worldRevision:before.route.worldRevision})
             }}, {...ctx,attribution:{...ctx.attribution,controller:'system1'}});
           const outcome=typeof reply==='string' ? {text:reply} : reply;
           return {...outcome,text:'快决策选择 '+endpoint.label+'。'+outcome.text,

@@ -380,3 +380,61 @@ it('reads a custom world mark in the actual World snapshot without measuring van
     expect(place).not.toContain('旧世界作坊');
   } finally { dispose(); r.close(); }
 });
+
+// Both levels below have the same dimension type and coordinates.
+it('projects the native level for fast travel without changing the physics dimension', async () => {
+  const {methodHarness}=await import('./method-harness.ts');
+  const r=methodHarness('1.21.11'), b=r.bot as unknown as Bot;
+  const dispose=installWorldIdentity(b);
+  try {
+    const read=()=>r.world.requestFacts()!;
+    const assertScope=(key:string)=>{
+      const facts=read();
+      expect(facts.decisionStability?.dimension).toBe(key);
+      expect(facts.decision?.state.dimension).toBe(key);
+      expect(b.game.dimension).toBe('overworld');
+    };
+    assertScope('minecraft:overworld');
+    enter(b,'valley');
+    assertScope('minecraft:valley');
+    enter(b,'server:harbor','respawn');
+    assertScope('server:harbor');
+  } finally {dispose();r.close();}
+});
+
+it('dispatches fast exploration only in the selected level even across the body IPC gap', async () => {
+  const {methodHarness}=await import('./method-harness.ts');
+  const {explorationActions}=await import('../src/client/exploration.ts');
+  const r=methodHarness('1.21.11'), b=r.bot as unknown as Bot;
+  const dispose=installWorldIdentity(b);
+  try {
+    enter(b,'valley');
+    const requested:unknown[]=[];
+    const host={decisions:{request:async(input:any)=>{
+      requested.push(input.state.dimension);
+      const choices=Object.keys(input.questions.action.criteria);
+      return {model:'fixture',answers:{action:{choice:'south',confidence:1,
+        probabilities:Object.fromEntries(choices.map(k=>[k,k==='south'?1:0]))}}};
+    }}} as unknown as import('../src/client/contracts.ts').WorldHost;
+    const original=r.world.tools().find(t=>t.name==='mc_do')!;
+    const args={explore:{direction:'south',distance:64}};
+    const context={role:'main' as const, log:r.host.log};
+    const prepare=explorationActions(()=>host,()=>r.world.requestFacts(),()=> 'fixture');
+    const blocked=await prepare({...original,handler:(x,c)=>{
+      enter(b,'highlands','respawn');
+      return original.handler(x,c);
+    }}).handler(args,context);
+    expect(blocked).toMatchObject({failed:true,data:{status:'stale',executed:false}});
+    expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+    const roundTrip=await prepare({...original,handler:(x,c)=>{
+      enter(b,'valley','respawn');
+      enter(b,'highlands','respawn');
+      return original.handler(x,c);
+    }}).handler(args,context);
+    expect(roundTrip).toMatchObject({failed:true,data:{status:'stale',executed:false}});
+    expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+    const ok=await prepare(original).handler(args,context);
+    expect(requested).toEqual(['minecraft:valley','minecraft:highlands','minecraft:highlands']);
+    expect(ok).toMatchObject({data:{exploration:{dimension:'minecraft:highlands',choice:'south'}},execution:{kind:'task',phase:'accepted',terminal:false,evidence:{localId:1}}});
+  } finally {dispose();r.close();}
+});

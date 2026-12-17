@@ -30,6 +30,8 @@ export type ActionReadiness = {
   goalBoardFull?: true;
   /** Exact board state, independent of the availability of a co-op partner. */
   pausedGoalsOnly?: true;
+  /** All goals explicitly blocked. Slots only, never free text from notes. */
+  blockedGoalsOnly?: readonly number[];
   /** Current co-operation prerequisite, independent of player names and text.
    * No attendance, permission, progress or departure is implied. */
   collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number };
@@ -413,6 +415,13 @@ export function actionStateText(
     const head = '#'+group.slot+' '+wait;
     groupShown = hint(head+'。未约定原地等时，'+task+'，保留约定。') ||
       hint(head+'，未约定等时'+task) || hint(head+'，'+task) || hint(head);
+  }
+  const blocked = ready?.blockedGoalsOnly;
+  if (available && !ready?.pausedGoalsOnly && !group && blocked?.length && blocked.length<=5
+      && blocked.every(id=>Number.isSafeInteger(id) && id>0 && id<100)) {
+    const head=blocked.map(id=>'#'+id).join('/')+' 受阻';
+    groupShown = hint(head+'。换办法补前提，仍无解可做独立事项。遵守等候约定。') ||
+      hint(head+'，先补前提，遵守等候约定。') || hint(head);
   }
   if (gates.includes(prefix + '_memory:write(busy)')) {
     hint(groupShown || ready?.pausedGoalsOnly ? '暂停写笔记，换轮不恢复。' : '暂停写笔记，换轮不恢复。可读，先推进当前目标。');
