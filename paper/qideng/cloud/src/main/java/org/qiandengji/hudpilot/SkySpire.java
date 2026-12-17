@@ -142,7 +142,8 @@ final class SkySpire {
         p.showDialog(Dialog.create(factory -> factory.empty()
                 .base(DialogBase.builder(Component.text("西北星环圣塔 · 极速试炼", NamedTextColor.LIGHT_PURPLE))
                         .pause(false).canCloseWithEscape(true)
-                        .body(SkyUiCards.glazedOrNative(p, "西北星环圣塔 · 极速试炼", Material.AMETHYST_SHARD, summary))
+                        .body(SkyUiCards.glazedOrNative(p, plugin.pack.active(p), SkyUiCards.BANNER_SPIRE,
+                                "西北星环圣塔 · 极速试炼", Material.AMETHYST_SHARD, summary))
                         .build())
                 .type(DialogType.multiAction(buttons, null, 2))));
     }
@@ -170,7 +171,8 @@ final class SkySpire {
         p.showDialog(Dialog.create(factory -> factory.empty()
                 .base(DialogBase.builder(Component.text("西北星环圣塔 · 波次赐福", NamedTextColor.LIGHT_PURPLE))
                         .pause(false).canCloseWithEscape(true)
-                        .body(SkyUiCards.glazedOrNative(p, "西北星环圣塔 · 波次赐福", Material.AMETHYST_SHARD, summary))
+                        .body(SkyUiCards.glazedOrNative(p, plugin.pack.active(p), SkyUiCards.BANNER_SPIRE,
+                                "西北星环圣塔 · 波次赐福", Material.AMETHYST_SHARD, summary))
                         .build())
                 .type(DialogType.multiAction(buttons, null, 1))));
     }
@@ -224,6 +226,7 @@ final class SkySpire {
         gear.equipArenaLoadout(p, stats);
         court.labelMatch(m);
         p.showEntity(plugin, body);
+        spawnAffixHalo(p, body, wave.affix());
         p.showBossBar(m.bar);
         p.playSound(p, Sound.BLOCK_AMETHYST_BLOCK_RESONATE, 0.8f, act == 2 ? 1.0f : 1.15f);
         String prefix = act == 2 ? "西北星环圣塔·星冕深层" : "西北星环圣塔";
@@ -323,10 +326,22 @@ final class SkySpire {
         court.registerGuardian(nextBody, m);
         court.labelMatch(m);
         p.showEntity(plugin, nextBody);
+        spawnAffixHalo(p, nextBody, wave.affix());
         p.playSound(p, Sound.BLOCK_BEACON_ACTIVATE, 0.75f, 1.25f);
         String suffix = wave.affixLabel().isEmpty() ? "入场！" : (" [" + wave.affixLabel() + "] 入场！");
         p.sendMessage(Component.text("✦ 已激活赐福「" + blessName + "」· 第 " + m.spireWave + "/3 波「" + wave.name() + "」" + suffix,
                 NamedTextColor.GOLD));
+    }
+
+    private void spawnAffixHalo(Player p, Mannequin body, String affix) {
+        if (affix == null || affix.isEmpty()) return;
+        int rgb = switch (affix) {
+            case "BULWARK" -> SkyCombatRules.COLOR_BRASS_GOLD;
+            case "HASTE" -> SkyCombatRules.COLOR_STAR_VIOLET;
+            case "FRENZY" -> SkyCombatRules.COLOR_EMBER_RED;
+            default -> SkyCombatRules.COLOR_STAR_CYAN;
+        };
+        court.spawnAccentDust(p, body.getLocation().add(0, 1.15, 0), rgb, 1.4f, 8, 0.55);
     }
 
     void finish(SkyCourt.Match m, boolean won) {

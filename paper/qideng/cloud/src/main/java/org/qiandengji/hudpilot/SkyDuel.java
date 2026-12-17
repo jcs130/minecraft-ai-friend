@@ -501,6 +501,7 @@ final class SkyDuel implements Listener {
         if (in.veilBroke()) {
             def.player.playSound(def.player, Sound.BLOCK_GLASS_BREAK, 0.65f, 1.4f);
             def.player.spawnParticle(Particle.END_ROD, def.player.getLocation().add(0, 1.1, 0), 16, 0.45, 0.4, 0.45, 0.06);
+            court.spawnAccentDust(def.player, def.player.getLocation().add(0, 1.1, 0), SkyCombatRules.COLOR_STAR_VIOLET, 1.35f, 8, 0.5);
             if (in.veilBurstDamage() > 0 && atk.hp > 0) {
                 int burst = Math.min(atk.hp, in.veilBurstDamage());
                 atk.hp -= burst;
@@ -512,6 +513,7 @@ final class SkyDuel implements Listener {
         if (!parried && dealt > 0 && res.vampHeal() > 0 && atk.hp > 0 && def.hp > 0 && atk.hp < atk.maxHp) {
             atk.hp = Math.min(atk.maxHp, atk.hp + res.vampHeal());
             atk.player.spawnParticle(Particle.HEART, atk.player.getLocation().add(0, 1.4, 0), 3, 0.2, 0.2, 0.2, 0.0);
+            court.spawnAccentDust(atk.player, atk.player.getLocation().add(0, 1.3, 0), SkyCombatRules.COLOR_STAR_CYAN, 1.1f, 6, 0.32);
         }
         if (in.cloakTriggered() && def.hp > 0) {
             def.cloakBoostActive = true;
@@ -576,11 +578,7 @@ final class SkyDuel implements Listener {
         p.setCooldown(SkyGear.CD_DODGE, SkyCombatRules.dodgeCooldownTicks(f.combatProfile));
         f.dodgeUntil = s.age + 12;
         Location at = p.getLocation().add(0, 0.9, 0);
-        if (plugin.pack.active(p)) {
-            plugin.pack.playSequence(p, at, p.getLocation().getYaw(), 0f, 1.3f, VFX_DODGE, 6);
-        } else {
-            p.spawnParticle(Particle.CLOUD, at, 10, 0.3, 0.2, 0.3, 0.04);
-        }
+        court.playDodgeAccent(p, f.combatProfile, at);
         p.playSound(p, Sound.ENTITY_BREEZE_WIND_BURST, 0.55f, 1.25f);
         p.sendActionBar(Component.text("轻风翻滚！", NamedTextColor.AQUA));
     }

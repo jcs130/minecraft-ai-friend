@@ -7,6 +7,12 @@ package org.qiandengji.hudpilot;
  */
 final class SkyCombatRules {
 
+    static final int COLOR_STAR_CYAN = 0x83E3CC;
+    static final int COLOR_BRASS_GOLD = 0xEFBF7A;
+    static final int COLOR_FROST_ICE = 0x7DE2FF;
+    static final int COLOR_EMBER_RED = 0xFF7B6B;
+    static final int COLOR_STAR_VIOLET = 0xB388FF;
+
     record CombatProfile(
             String archetype,
             int atk,
@@ -568,6 +574,7 @@ final class SkyCombatRules {
         require(spireWaveHitDamage(32, "FRENZY", 200, 320) == 32 && spireNextAttackTicks("FRENZY", 200, 320) == 20, "FRENZY >50% HP");
         require(spireWaveHitDamage(32, "FRENZY", 160, 320) == 38 && spireNextAttackTicks("FRENZY", 160, 320) == 16, "FRENZY <=50% HP");
         require(spireWaveHitDamage(28, "BULWARK", 100, 230) == 28 && spireNextAttackTicks("BULWARK", 100, 230) == 24, "BULWARK baseline");
+        require((COLOR_STAR_CYAN & 0xFFFFFF) == COLOR_STAR_CYAN && COLOR_EMBER_RED != COLOR_FROST_ICE, "palette rgb distinct");
 
         System.out.println("SKY_COMBAT_RULES_TESTS_PASSED");
     }

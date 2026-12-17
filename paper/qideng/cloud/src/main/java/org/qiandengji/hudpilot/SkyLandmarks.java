@@ -108,6 +108,7 @@ final class SkyLandmarks implements Listener {
                     SouthDesk.place(at,station);
                 }
             }
+            SkyDecor.place(id,at,station);
         }
         task=Bukkit.getScheduler().runTaskTimer(plugin,()->{
             var viewers=world.getPlayers().stream().filter(SkyWalks::visitor).toList();

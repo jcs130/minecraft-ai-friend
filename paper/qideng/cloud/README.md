@@ -20,7 +20,7 @@
 
 ## 浮空岛
 
-星光罗盘左下角提供自选包。也可以登岛后输入 `/sky pack`，从 GitHub 下载约 233 KiB 的 [26.3 浮岛资源包](release/qideng-sky-26.3.zip)。加载后重新打开罗盘，广场、茶馆和档案馆换成专属图标。分享茶点、观星和擂台命中可以看到个人特效。`/sky pack preview` 依次预览全部 34 个特效模型，`/sky pack off` 卸载栖灯包。未选择、拒绝或下载失败均保留原版玩法。
+星光罗盘左下角提供自选包。也可以登岛后输入 `/sky pack`，加载约 1.36 MiB 的 [26.3 浮岛资源包](release/qideng-sky-26.3.zip)（共 262 个条目：3 个罗盘图标、44 枚 `16×16` 武器/战甲/符文/茶点炼金原版和谐贴图、4 幅 `3:1` 浮空岛实景横幅字体与 34 个 3D 特效模型）。加载后重新打开罗盘、巴顿工坊、苏璃茶馆与炼金台将切换至专属图标，擂台试玩栏位及纯原生界面弹窗顶部同步展现专属图标与场景横幅；分享茶点、观星和擂台命中可以看到个人特效。`/sky pack preview` 依次预览全部 34 个特效模型，`/sky pack off` 卸载栖灯包。未选择、拒绝或下载失败均 100% 保留原版玩法。
 
 验证通过后输入 `/sky`，或在 `/menu` 点「浮空岛」。第一次从南引桥往北走，右键林汐看地图。以后登岛会直接到星泉广场。岛上禁止拆建，掉到云海下方会回到广场。
 
@@ -40,20 +40,20 @@
 
 | 来自哪里 | 26.3 的实际处理 |
 |---|---|
-| `cloud/src/main` | 入口 `QidengSky`，依赖 QidengAccess 和 QidengCommons。和其他玩家一样，Agent 需先验证并具有常规出行权限。站点 NPC 用原生 Mannequin，交互台用 Interaction、ItemDisplay 和 TextDisplay。 |
+| `cloud/src/main` | 入口 `QidengSky`，依赖 QidengAccess 和 QidengCommons。和其他玩家一样，Agent 需先验证并具有常规出行权限。站点 NPC 用原生 Mannequin（配合 `SkyWalks` 工位巡逻与对话停步），南引桥与三大主站点由 `SouthDesk` 与 [SkyDecor](src/main/java/org/qiandengji/hudpilot/SkyDecor.java) 提供零方块修改的微距 Display 陈设，交互台用 Interaction、ItemDisplay 和 TextDisplay；全岛视觉遵循[云城美术风格规范](../../../docs/cloud-city/ART-STYLE-GUIDE.md)。 |
 | `HubStore.java`、`ContentRegistry.java`、`content.yml` | 从合并的 Pilot 目录直接构建。Paper 自带 SQLite JDBC，账本在 `plugins/QidengSky/sky.db`。WAL 和单线程队列，部分读写同步等待。按上海日期刷新，同档案跨重启。新服没有开放市场、邮箱交易或令牌签发。 |
 | `qiandeng-v3.schem` | SHA-256 为 `44dd2468b161e8e0029c5b6a86fbf5174259f21b61932966518a89e8533d1be7`。仅解析这个固定的 Sponge v3 蓝图。区块生成器按需取块，首次写入牌、旗和画。没有使用 FAWE、WorldEdit、Multiverse 或自定义客户端。Ouranix v1.5.3 和其客户端仅重建时需要。 |
 | 原型 16 个 Java 源文件 | JDK 25，Paper #277 提供 Adventure、JOML、Gson、SQLite。适配新版 Attribute、GameRules、TooltipDisplay、模型编号分量、插件元数据和实体清理。原型单服入口与新服互斥，找不到指定世界即停止解析。仅在独立开发环境显式开启 `qiandeng.pilot.standalone`，旧版权限、首登送装、`/spawn`、包拦截及全局 HUD 不装入栖灯。 |
 | PacketEvents 2.15.1 | 全量编译 PacketBridge 需要。上游用于过滤伤害粒子及技能弹体，栖灯原有验证组件已有该依赖。岛屿 JAR 不注册这套全局拦截。 |
 | MythicMobs 与两份 YAML | 原型以命令调用演武矿傀，缺失时尝试原版铁傀儡。示例配置保留在 `mythicmobs/`，没有安装到线上。四守卫由独立插件按对战者生成，其他玩家不可见。 |
 | Floodgate | 上游反射识别基岩玩家以选择降级界面，不包含 Geyser 桥接。当前未装，未验证基岩客户端。 |
-| HUD 和 VFX | 原 Java2D 资源生成器依赖字体，旧资源包格式 34，有全局 HUD、字体、核心着色器和物品模型替换。`pilot-check` 会生成并静态检查 [34 个模型的格式 97.1 预览包](../../integrations/qiandeng-hud-pilot/PACK26.md)，保存在 `cloud/build/qiandeng-vfx-preview.zip`。线上默认保持原生菜单、粒子与私有 BossBar，同时提供 `/sky pack` 自愿可选 26.3 资源包（3 图标 + 34 帧 3D 特效）。 |
+| HUD 和 VFX | 原 Java2D 资源生成器依赖字体，旧资源包格式 34，有全局 HUD、字体、核心着色器和物品模型替换。`pilot-check` 会生成并静态检查 [34 个模型的格式 97.1 预览包](../../integrations/qiandeng-hud-pilot/PACK26.md)，保存在 `cloud/build/qiandeng-vfx-preview.zip`。线上默认保持原生菜单、粒子与私有 BossBar，同时提供 `/sky pack` 自愿可选 26.3 资源包（47 图标 + 4 幅场景横幅 + 34 帧 3D 特效）。 |
 | MCP 与 HTTP | 旧版 HTTP 分发及 MCP 配对、令牌与策略提案使用 JDK HTTP Server。新入口不装载这两个服务，不使用 25974 或 25975 端口。单服原型的世界规则、推包及 MCP 默认也关闭。 |
 | 仅策划选型 | Geyser、ViaVersion、ProtocolLib、WorldGuard、CoreProtect、GrimAC、Chunky、FancyNpcs、Vault 等不是此原型直接调用的依赖。新服保留既有 LuckPerms、HuskHomes、GSit、BetonQuest、AuthMe 和 Simple Voice Chat。 |
 
 岛上以 `qideng:sky` 键和唯一存档标记识别，路径为 `<level-name>/dimensions/qideng/sky`。只对本维度施加保护、阻止非自定义生物生成。原有主世界、下界、末地由原插件管理。出生点、原有主城、背包、账号及 600 秒野外苦力怕修复策略保留。缺少身份标记、蓝图不符或落点阻塞时，停止开放登岛入口。不要手工预建目录、覆盖旧存档或同时装入 QiandengHudPilot.jar。
 
-原型目录含 16 个委托模板。当前用 4 个 M1 事件生成 3 张日单，最多领 2 份。已接入擂台伤害、观星、跃空、分享茶点。5 种茶点可提升档案中纱织的羁绊；3 项炼金战备耗材（`potion_vital_dew`、`potion_iron_bark`、`ammo_arcane_bolt`）以云城虚拟库存方式仅在擂台/圣塔界内生效。16 武器、12 防具套装、8 枚已实装完整实战机制的战术符文（霜息、磐石初幕、余烬、疾风、星露汲取、反震荆棘、破甲星印、星辉过载）、6 组 T3/T4 武器与防具词缀（`震荡重锋`、`星芒连星`、`星轨回响`、`护壁生辉`、`遁影披风`、`星幕护盾`，含普通与`（强）`两阶，由 `SkyCombatRules` 统一结算）与 `+1 → +5` 强化按内容表真实 HP / ATK / SP / ARM / CRIT / SPD 与触发特效生效，仅限擂台与圣塔边界内使用。`/sky spire` 的西北星环圣塔 `Y=110` 大厅单人 3 波竞速已独立抽离至 `SkySpire` 协调器，提供第 1 幕（`act1_solo` / `SPIRE_SOLO`）与带波次词缀（铁壁/疾星/狂澜）的第 2 幕「星冕深层」（`act2_solo` / `SPIRE_ACT2`），并落盘 `player_codex` 与 `arena_matches`；[SkySocial](src/main/java/org/qiandengji/hudpilot/SkySocial.java) 复用 `strategy_share_codes`、`companion_state.elo` 与 `player_codex` 实现 `/sky build` 10 位配装分享码（仅装配导入者已解锁部件）及 `/sky board` 云城荣誉双榜，对话弹窗支持 `qd20` `Glaze` 漆面卡面与原生 `Paper Dialog` 双模回退；[SkyDuel](src/main/java/org/qiandengji/hudpilot/SkyDuel.java) 复用东斗技场围盒与 `SkyCombatRules` / `SkyGear` 体验装隔离提供同台玩家 `/sky duel` 公平 1v1 约战并落盘 `PVP_DUEL` 战绩，体验装启用期间同步屏蔽公会、背包及 `qd21` 家园传送指令。`/sky recycle` 仅限主背包（第 10–36 格）无自定义标签的原版基础物资并严格拒收绿宝石，绝不突破跨世界经济隔离。
+原型目录含 16 个委托模板。当前用 4 个 M1 事件生成 3 张日单，最多领 2 份。已接入擂台伤害、观星、跃空、分享茶点。5 种茶点可提升档案中纱织的羁绊；3 项炼金战备耗材（`potion_vital_dew`、`potion_iron_bark`、`ammo_arcane_bolt`）以云城虚拟库存方式仅在擂台/圣塔界内生效。16 武器、12 防具套装、8 枚已实装完整实战机制的战术符文（霜息、磐石初幕、余烬、疾风、星露汲取、反震荆棘、破甲星印、星辉过载）、6 组 T3/T4 武器与防具词缀（`震荡重锋`、`星芒连星`、`星轨回响`、`护壁生辉`、`遁影披风`、`星幕护盾`，含普通与`（强）`两阶，由 `SkyCombatRules` 统一结算并搭配统一色板私有粒子点缀）与 `+1 → +5` 强化按内容表真实 HP / ATK / SP / ARM / CRIT / SPD 与触发特效生效，仅限擂台与圣塔边界内使用。`/sky spire` 的西北星环圣塔 `Y=110` 大厅单人 3 波竞速已独立抽离至 `SkySpire` 协调器，提供第 1 幕（`act1_solo` / `SPIRE_SOLO`）与带波次词缀（铁壁/疾星/狂澜 + 词缀环效）的第 2 幕「星冕深层」（`act2_solo` / `SPIRE_ACT2`），并落盘 `player_codex` 与 `arena_matches`；[SkySocial](src/main/java/org/qiandengji/hudpilot/SkySocial.java) 复用 `strategy_share_codes`、`companion_state.elo` 与 `player_codex` 实现 `/sky build` 10 位配装分享码（仅装配导入者已解锁部件）及 `/sky board` 云城荣誉双榜；[SkyUiCards](src/main/java/org/qiandengji/hudpilot/SkyUiCards.java) 对齐 `qd29` 统一 `Painted`/`Desk`/`Glaze` 接口并接入全 6 位浮岛立绘（`34`–`39`），囊括巴顿速配工坊、艾伦擂台、薇拉档案、战报簿与荣誉双榜（未开包 100% 回退原生 `Paper Dialog`），容器菜单统一通过 `SkyMenus.FixedMenu` 防拖拽虚影；[SkyDuel](src/main/java/org/qiandengji/hudpilot/SkyDuel.java) 复用东斗技场围盒与 `SkyCombatRules` / `SkyGear` 体验装隔离提供同台玩家 `/sky duel` 公平 1v1 约战并落盘 `PVP_DUEL` 战绩，体验装启用期间同步屏蔽公会、背包及 `qd21` 家园传送指令。`/sky recycle` 仅限主背包（第 10–36 格）无自定义标签的原版基础物资并严格拒收绿宝石，绝不突破跨世界经济隔离。
 
 ## 独立复验
 

@@ -217,7 +217,8 @@ final class SkySocial implements Listener {
         p.showDialog(Dialog.create(factory -> factory.empty()
                 .base(DialogBase.builder(Component.text("云城配装工坊 · 10 位分享码", NamedTextColor.GOLD))
                         .pause(false).canCloseWithEscape(true)
-                        .body(SkyUiCards.glazedOrNative(p, "云城配装工坊 · 10 位分享码", Material.NETHER_STAR, summary))
+                        .body(SkyUiCards.glazedOrNative(p, plugin.pack.active(p), SkyUiCards.BANNER_PLAZA,
+                                "云城配装工坊 · 10 位分享码", Material.NETHER_STAR, summary))
                         .build())
                 .type(DialogType.multiAction(buttons, null, 2))));
     }
@@ -293,12 +294,13 @@ final class SkySocial implements Listener {
                 dialogButton(id, token, "配装分享", () -> openBuildDialog(p)),
                 dialogButton(id, token, "挑战圣塔", () -> plugin.openMenu(p, "spire")),
                 dialogButton(id, token, "关闭", () -> {}));
+        int boardBanner = "elo".equals(tab) ? SkyUiCards.BANNER_PLAZA : SkyUiCards.BANNER_SPIRE;
         p.showDialog(Dialog.create(factory -> factory.empty()
                 .base(DialogBase.builder(Component.text(heading, NamedTextColor.GOLD))
                         .pause(false).canCloseWithEscape(true)
-                        .body(List.of(
+                        .body(SkyUiCards.withOptionalBanner(plugin.pack.active(p), boardBanner, List.of(
                                 DialogBody.item(ItemStack.of(Material.NETHER_STAR), null, false, false, 24, 24),
-                                DialogBody.plainMessage(Component.text(sb.toString()), 300)))
+                                DialogBody.plainMessage(Component.text(sb.toString()), 300))))
                         .build())
                 .type(DialogType.multiAction(buttons, null, 2))));
     }

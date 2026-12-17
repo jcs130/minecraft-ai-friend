@@ -163,6 +163,11 @@ public final class SkyCity extends JavaPlugin implements Listener {
     }
 
     boolean returning(Player p) { return returning.containsKey(p.getUniqueId()); }
+    void refreshPackItems(Player p) {
+        if (gear != null && gear.inMode(p, "arena")) {
+            gear.equipArenaLoadout(p);
+        }
+    }
     private void back(Player p) {
         String s=p.getPersistentDataContainer().get(origin,PersistentDataType.STRING);
         if (s==null) {

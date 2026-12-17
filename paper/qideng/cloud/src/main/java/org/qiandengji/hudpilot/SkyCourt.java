@@ -306,7 +306,33 @@ final class SkyCourt implements Listener {
     void progressCommission(Player p, int damage) { progress(p, damage); }
     void playAegisHaloFeedback(Player p) {
         p.spawnParticle(Particle.HAPPY_VILLAGER, p.getLocation().add(0, 1.1, 0), 12, 0.45, 0.5, 0.45, 0.02);
+        spawnAccentDust(p, p.getLocation().add(0, 1.15, 0), SkyCombatRules.COLOR_BRASS_GOLD, 1.25f, 7, 0.42);
         p.playSound(p, Sound.BLOCK_BEACON_POWER_SELECT, 0.4f, 1.4f);
+    }
+
+    void spawnAccentDust(Player viewer, Location at, int rgb, float size, int count, double spread) {
+        if (viewer == null || at == null || at.getWorld() != sky || count <= 0) return;
+        int clamped = Math.min(8, count);
+        viewer.spawnParticle(
+                Particle.DUST,
+                at,
+                clamped,
+                spread,
+                spread * 0.7,
+                spread,
+                0.0,
+                new Particle.DustOptions(Color.fromRGB(rgb), size));
+    }
+
+    void playDodgeAccent(Player p, SkyCombatRules.CombatProfile prof, Location at) {
+        if (plugin.pack.active(p)) {
+            plugin.pack.playSequence(p, at, p.getLocation().getYaw(), 0f, 1.3f, VFX_DODGE, 6);
+        } else {
+            p.spawnParticle(Particle.CLOUD, at, 10, 0.3, 0.2, 0.3, 0.04);
+        }
+        if (prof != null && "rune_gale_step".equals(prof.runeId())) {
+            spawnAccentDust(p, at, SkyCombatRules.COLOR_STAR_CYAN, 1.2f, 7, 0.42);
+        }
     }
 
     private boolean ready(Player p) {
@@ -380,10 +406,36 @@ final class SkyCourt implements Listener {
         int elo = comp == null ? 1000 : comp.elo();
         String today = energyDay(p);
 
+        int winsToday = 0;
+        List<Painted.Tab> portraitTabs = new java.util.ArrayList<>();
         List<ActionButton> buttons = new java.util.ArrayList<>();
         for (var g : Guardian.values()) {
-            String clearedTag = wonToday(p, g, today) ? " [今日已胜]" : "";
-            buttons.add(dialogButton(id, token, g.name + " (" + g.hp + " HP / ARM " + g.arm + ")" + clearedTag, () -> start(p, g)));
+            boolean won = wonToday(p, g, today);
+            if (won) winsToday++;
+            String clearedTag = won ? " [今日已胜]" : "";
+            Runnable pick = () -> start(p, g);
+            buttons.add(dialogButton(id, token, g.name + " (" + g.hp + " HP / ARM " + g.arm + ")" + clearedTag, pick));
+            String shortName = g.name.replace("傀儡", "") + (won ? "[胜]" : "");
+            portraitTabs.add(reportTab(id, token, portraitTabs.size(), shortName, g.name + " (" + g.hp + " HP / ARM " + g.arm + ")" + clearedTag, pick));
+        }
+        if (SkyUiCards.folioLoaded(p)) {
+            portraitTabs.add(reportTab(id, token, 4, "测伤木桩", "切换 ARM 0 / 100 测伤", () -> startDummy(p, false)));
+            portraitTabs.add(reportTab(id, token, 5, "擂台战报", "查看最近切磋记录", () -> openReport(p)));
+            portraitTabs.add(reportTab(id, token, 6, "荣誉双榜", "查看全服 ELO 与圣塔排行", () -> plugin.openBoard(p, "elo")));
+            portraitTabs.add(reportTab(id, token, 7, "流派换装", "前往巴顿工坊速配", () -> plugin.openMenu(p, "forge_dialog")));
+            List<String> details = List.of(
+                    "配装：[" + stats.weapon().archetype() + "] " + stats.weaponDisplayName(),
+                    "战甲：" + stats.armorDisplayName(),
+                    "面板：HP" + stats.maxHp() + " ATK" + stats.atk() + " SP" + stats.sp() + " ARM" + stats.arm(),
+                    "暴击：" + stats.critPct() + "% · 移速 +" + stats.spdPct() + "%",
+                    "连招：左键普攻 · 右键/2号格战技",
+                    "身法：F/3号格垫步 · 重剑举剑招架");
+            SkyUiCards.showPortraitDialog(
+                    p, "东斗技场  ·  艾伦擂台", SkyUiCards.ALLEN_PORTRAIT,
+                    "艾伦", "东斗技场首席裁判官",
+                    "擂台积分 " + elo + " · 今日首胜 " + winsToday + "/4",
+                    details, portraitTabs, 2);
+            return;
         }
         buttons.add(dialogButton(id, token, "测伤木桩 (ARM 0/100)", () -> startDummy(p, false)));
         buttons.add(dialogButton(id, token, "擂台战报", () -> openReport(p)));
@@ -398,7 +450,8 @@ final class SkyCourt implements Listener {
         p.showDialog(Dialog.create(factory -> factory.empty()
             .base(DialogBase.builder(Component.text("东斗技场 · 艾伦首席裁判", NamedTextColor.GOLD))
                 .pause(false).canCloseWithEscape(true)
-                .body(SkyUiCards.glazedOrNative(p, "东斗技场 · 艾伦首席裁判", Material.SHIELD, summary))
+                .body(SkyUiCards.glazedOrNative(p, plugin.pack.active(p), SkyUiCards.BANNER_COURT,
+                        "东斗技场 · 艾伦首席裁判", Material.SHIELD, summary))
                 .build())
             .type(DialogType.multiAction(buttons, null, 2))));
     }
@@ -474,9 +527,9 @@ final class SkyCourt implements Listener {
         p.showDialog(Dialog.create(factory -> factory.empty()
             .base(DialogBase.builder(Component.text("东斗技场 · 艾伦战报簿", NamedTextColor.GOLD))
                 .pause(false).canCloseWithEscape(true)
-                .body(List.of(
+                .body(SkyUiCards.withOptionalBanner(plugin.pack.active(p), SkyUiCards.BANNER_COURT, List.of(
                     DialogBody.item(ItemStack.of(Material.WRITABLE_BOOK), null, false, false, 24, 24),
-                    DialogBody.plainMessage(Component.text(sb.toString()), 300)))
+                    DialogBody.plainMessage(Component.text(sb.toString()), 300))))
                 .build())
             .type(DialogType.multiAction(buttons, null, 2))));
     }
@@ -1210,11 +1263,7 @@ final class SkyCourt implements Listener {
         if (m != null) m.dodgeUntil = m.age + 12;
 
         Location at = p.getLocation().add(0, 0.9, 0);
-        if (plugin.pack.active(p)) {
-            plugin.pack.playSequence(p, at, p.getLocation().getYaw(), 0f, 1.3f, VFX_DODGE, 6);
-        } else {
-            p.spawnParticle(Particle.CLOUD, at, 10, 0.3, 0.2, 0.3, 0.04);
-        }
+        playDodgeAccent(p, m != null ? m.combatProfile : d.combatProfile, at);
         p.playSound(p, Sound.ENTITY_BREEZE_WIND_BURST, 0.55f, 1.25f);
         p.sendActionBar(Component.text("轻风翻滚！", NamedTextColor.AQUA));
     }
@@ -1311,24 +1360,33 @@ final class SkyCourt implements Listener {
             Player p, LivingEntity target, SkyCombatRules.StrikeResult res,
             int emberShown, int quakeShown, int starShown, int orbitShown, boolean targetAlive) {
         Location base = target.getLocation();
+        if (res.frostConsumed()) {
+            spawnAccentDust(p, base.clone().add(0, 1.15, 0), SkyCombatRules.COLOR_FROST_ICE, 1.25f, 8, 0.42);
+        }
         if (emberShown > 0) {
             p.spawnParticle(Particle.FLAME, base.clone().add(0, 1.2, 0), 14, 0.35, 0.35, 0.35, 0.03);
+            spawnAccentDust(p, base.clone().add(0, 1.15, 0), SkyCombatRules.COLOR_EMBER_RED, 1.3f, 8, 0.4);
             p.playSound(p, Sound.ITEM_FIRECHARGE_USE, 0.65f, 1.2f);
             spawnDamagePopup(p, base, "🔥 -" + emberShown, NamedTextColor.RED, true);
         }
         if (targetAlive && res.pierceProcced()) {
             p.playSound(p, Sound.BLOCK_ANVIL_LAND, 0.35f, 1.6f);
             p.spawnParticle(Particle.ENCHANTED_HIT, base.clone().add(0, 1.2, 0), 12, 0.3, 0.3, 0.3, 0.04);
+            spawnAccentDust(p, base.clone().add(0, 1.2, 0), SkyCombatRules.COLOR_STAR_VIOLET, 1.2f, 7, 0.35);
             spawnDamagePopup(p, base, "破甲 -25%ARM", NamedTextColor.YELLOW, false);
         }
         if (quakeShown > 0) {
             p.playSound(p, Sound.ENTITY_GENERIC_EXPLODE, 0.35f, res.quakePlus() ? 1.25f : 1.5f);
             p.spawnParticle(Particle.SWEEP_ATTACK, base.clone().add(0, 1.0, 0), 4, 0.4, 0.2, 0.4, 0.0);
+            spawnAccentDust(p, base.clone().add(0, 0.7, 0), SkyCombatRules.COLOR_BRASS_GOLD, 1.45f, 8, 0.55);
             spawnDamagePopup(p, base, "✦震荡 -" + quakeShown, NamedTextColor.GOLD, true);
         }
         if (starShown > 0) {
             p.playSound(p, Sound.ENTITY_ARROW_HIT_PLAYER, 0.55f, 1.45f);
             p.spawnParticle(Particle.ELECTRIC_SPARK, base.clone().add(0, 1.2, 0), 12, 0.3, 0.3, 0.3, 0.04);
+            spawnAccentDust(p, base.clone().add(0, 1.2, 0),
+                    res.starChainPierce() ? SkyCombatRules.COLOR_STAR_VIOLET : SkyCombatRules.COLOR_STAR_CYAN,
+                    1.2f, 7, 0.35);
             spawnDamagePopup(p, base, (res.starChainPierce() ? "✦连星破甲 -" : "✦连星 -") + starShown, NamedTextColor.AQUA, true);
         }
         if (res.starChainCdRefund()) {
@@ -1339,6 +1397,7 @@ final class SkyCourt implements Listener {
             p.playSound(p, Sound.BLOCK_AMETHYST_CLUSTER_HIT, 0.55f, 1.35f);
             p.spawnParticle(Particle.ENCHANT, base.clone().add(0, 1.2, 0),
                 10 * Math.max(1, res.orbitEchoHits()), 0.35, 0.35, 0.35, 0.08);
+            spawnAccentDust(p, base.clone().add(0, 1.2, 0), SkyCombatRules.COLOR_STAR_VIOLET, 1.25f, 8, 0.45);
             String hitsTag = res.orbitEchoHits() > 1 ? "x" + res.orbitEchoHits() : "";
             spawnDamagePopup(p, base, "✦回响" + hitsTag + " -" + orbitShown, NamedTextColor.LIGHT_PURPLE, true);
         }
@@ -1361,6 +1420,7 @@ final class SkyCourt implements Listener {
             if (res.vampHeal() > 0 && m.hp > 0 && m.enemyHp > 0 && m.hp < m.maxHp) {
                 m.hp = Math.min(m.maxHp, m.hp + res.vampHeal());
                 p.spawnParticle(Particle.HEART, p.getLocation().add(0, 1.4, 0), 3, 0.2, 0.2, 0.2, 0.0);
+                spawnAccentDust(p, p.getLocation().add(0, 1.3, 0), SkyCombatRules.COLOR_STAR_CYAN, 1.1f, 6, 0.32);
             }
             if (res.emberBurn() > 0 && m.enemyHp > 0) {
                 emberShown = Math.min(m.enemyHp, res.emberBurn());
@@ -1629,6 +1689,7 @@ final class SkyCourt implements Listener {
         if (in.veilBroke()) {
             p.playSound(p, Sound.BLOCK_GLASS_BREAK, 0.65f, 1.4f);
             p.spawnParticle(Particle.END_ROD, p.getLocation().add(0, 1.1, 0), 16, 0.45, 0.4, 0.45, 0.06);
+            spawnAccentDust(p, p.getLocation().add(0, 1.1, 0), SkyCombatRules.COLOR_STAR_VIOLET, 1.35f, 8, 0.5);
             if (in.veilBurstDamage() > 0 && m.enemyHp > 0 && m.body != null) {
                 int burst = Math.min(m.enemyHp, in.veilBurstDamage());
                 m.enemyHp -= burst;

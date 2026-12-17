@@ -7,17 +7,30 @@ import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.format.ShadowColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
-/** Dual-mode Paper 26.3 bitmap folio/desk cards gated strictly on QidengSociety Painted.LOADED. */
+/** Dual-mode Paper 26.3 bitmap folio/desk cards and opt-in Cloud City 3:1 scene banners. */
 final class SkyUiCards {
+    static final int LINXI_PORTRAIT = 34;
+    static final int SULI_PORTRAIT = 35;
     static final int VERA_PORTRAIT = 36;
+    static final int MIA_PORTRAIT = 37;
+    static final int BARTON_PORTRAIT = 38;
+    static final int ALLEN_PORTRAIT = 39;
+
+    static final int BANNER_PLAZA = 0;
+    static final int BANNER_FORGE = 1;
+    static final int BANNER_COURT = 2;
+    static final int BANNER_SPIRE = 3;
+    static final Key BANNERS_FONT = Key.key("qideng_sky:banners");
 
     record ProfileCardData(
             int coins,
@@ -62,7 +75,7 @@ final class SkyUiCards {
                 .anyMatch(v -> v.getOwningPlugin() == society && v.asBoolean());
     }
 
-    static DialogBody buildVeraProfileBody(ProfileCardData d, List<Painted.Tab> tabs) {
+    static DialogBody buildVeraProfileBody(ProfileCardData d) {
         Component[] lines = new Component[18];
         Arrays.fill(lines, Component.empty());
         lines[2] = Painted.right(Component.text("薇拉", Painted.AMBER).decorate(TextDecoration.BOLD)
@@ -84,7 +97,42 @@ final class SkyUiCards {
                 Desk.clip("炼金 露" + d.dewStock() + " · 抗" + d.barkStock() + " · 矢" + d.boltStock(), 162),
                 Painted.MIST));
         lines[12] = Painted.right(Component.text(Desk.clip("职业 " + d.professionSummary(), 162), Painted.CREAM));
-        return Painted.panel(VERA_PORTRAIT, tabs, lines);
+        return Painted.panel(VERA_PORTRAIT, lines);
+    }
+
+    static DialogBody buildPortraitCard(
+            int portrait,
+            String npcName,
+            String roleTitle,
+            String subtitle,
+            List<String> details) {
+        if (portrait < LINXI_PORTRAIT || portrait > ALLEN_PORTRAIT) {
+            throw new IllegalArgumentException("Expected Cloud City portrait 34..39, got " + portrait);
+        }
+        Component[] lines = new Component[18];
+        Arrays.fill(lines, Component.empty());
+        lines[2] = Painted.right(Component.text(npcName, Painted.AMBER).decorate(TextDecoration.BOLD)
+                .append(Component.text("  ·  " + roleTitle, Painted.CREAM).decoration(TextDecoration.BOLD, false)));
+        lines[3] = Painted.right(Component.text(Desk.clip(subtitle, 162), Painted.JADE));
+        int count = Math.min(8, details.size());
+        for (int i = 0; i < count; i++) {
+            var color = i == 0 ? Painted.AMBER : (i % 2 == 1 ? Painted.CREAM : Painted.MIST);
+            lines[5 + i] = Painted.right(Component.text(Desk.clip(details.get(i), 162), color));
+        }
+        return Painted.panel(portrait, lines);
+    }
+
+    static void showPortraitDialog(
+            Player p,
+            String dialogTitle,
+            int portrait,
+            String npcName,
+            String roleTitle,
+            String subtitle,
+            List<String> details,
+            List<Painted.Tab> tabs,
+            int columns) {
+        Painted.show(p, dialogTitle, buildPortraitCard(portrait, npcName, roleTitle, subtitle, details), tabs, columns, false);
     }
 
     static Component buildGlazedBody(String heading, String bodyText) {
@@ -96,34 +144,65 @@ final class SkyUiCards {
                 paragraphs.add(Component.text(trimmed, Painted.CREAM));
             }
         }
-        return Glaze.body(Glaze.theme(heading), heading, paragraphs);
+        int theme = (heading.contains("圣塔") || heading.contains("星环")
+                || heading.contains("云城") || heading.contains("赐福"))
+                ? 3 : Glaze.theme(heading);
+        return Glaze.body(theme, heading, paragraphs);
+    }
+
+    static Component buildBannerComponent(int bannerIndex) {
+        if (bannerIndex < BANNER_PLAZA || bannerIndex > BANNER_SPIRE) {
+            throw new IllegalArgumentException("Expected Cloud City banner 0..3, got " + bannerIndex);
+        }
+        int start = 0xe700 + bannerIndex * 3;
+        String header = Character.toString(start) + "\ue70f"
+                + Character.toString(start + 1) + "\ue70f"
+                + Character.toString(start + 2);
+        return Component.empty()
+                .append(Component.text(header).font(BANNERS_FONT).shadowColor(ShadowColor.none()))
+                .append(Component.text("\n ".repeat(10)));
+    }
+
+    static List<DialogBody> withOptionalBanner(boolean skyPackActive, int bannerIndex, List<DialogBody> bodies) {
+        if (!skyPackActive || bannerIndex < BANNER_PLAZA || bannerIndex > BANNER_SPIRE) {
+            return bodies;
+        }
+        List<DialogBody> out = new ArrayList<>(bodies.size() + 1);
+        out.add(DialogBody.plainMessage(buildBannerComponent(bannerIndex), 320));
+        out.addAll(bodies);
+        return List.copyOf(out);
     }
 
     static List<DialogBody> glazedOrNative(Player p, String heading, Material fallbackIcon, String bodyText) {
+        return glazedOrNative(p, false, -1, heading, fallbackIcon, bodyText);
+    }
+
+    static List<DialogBody> glazedOrNative(
+            Player p,
+            boolean skyPackActive,
+            int bannerIndex,
+            String heading,
+            Material fallbackIcon,
+            String bodyText) {
         if (folioLoaded(p)) {
             Component glazed = buildGlazedBody(heading, bodyText);
             if (glazed != null) {
-                return List.of(DialogBody.plainMessage(glazed, 320));
+                Component combined = (skyPackActive && bannerIndex >= BANNER_PLAZA && bannerIndex <= BANNER_SPIRE)
+                        ? Component.empty().append(buildBannerComponent(bannerIndex)).appendNewline().append(glazed)
+                        : glazed;
+                return List.of(DialogBody.plainMessage(combined, 320));
             }
         }
-        return List.of(
+        return withOptionalBanner(skyPackActive, bannerIndex, List.of(
                 DialogBody.item(ItemStack.of(fallbackIcon), null, false, false, 24, 24),
-                DialogBody.plainMessage(Component.text(bodyText), 300));
+                DialogBody.plainMessage(Component.text(bodyText), 300)));
     }
 
     static void showVeraProfile(Player p, ProfileCardData data, List<Painted.Tab> tabs) {
-        Painted.show(p, "浮空岛档案  ·  薇拉书阁", buildVeraProfileBody(data, tabs), tabs, 3);
+        Painted.show(p, "浮空岛档案  ·  薇拉书阁", buildVeraProfileBody(data), tabs, 3, false);
     }
 
-    private static void addDeskChips(Desk desk, List<Painted.Tab> tabs) {
-        int tabLimit = Math.min(6, tabs.size());
-        for (int i = 0; i < tabLimit; i++) {
-            Painted.Tab t = tabs.get(i);
-            desk.chip(16 + (i / 3) * 2, 12 + 98 * (i % 3), true, t.text(), Desk.INK, t.click(), t.tip());
-        }
-    }
-
-    static DialogBody buildCourtReportBody(ReportCardData d, List<Painted.Tab> tabs) {
+    static DialogBody buildCourtReportBody(ReportCardData d) {
         Desk desk = new Desk(5);
         desk.center(1, 156, "东 斗 技 场  ·  战 报 簿", Painted.AMBER);
         desk.center(3, 156,
@@ -138,15 +217,14 @@ final class SkyUiCards {
             }
         }
         desk.center(14, 156, Desk.clip("配装：" + d.gearLine(), 264), Painted.AMBER);
-        addDeskChips(desk, tabs);
         return desk.body();
     }
 
     static void showCourtReport(Player p, ReportCardData data, List<Painted.Tab> tabs) {
-        Painted.show(p, "东斗技场  ·  艾伦战报簿", buildCourtReportBody(data, tabs), tabs, 3);
+        Painted.show(p, "东斗技场  ·  艾伦战报簿", buildCourtReportBody(data), tabs, 3, false);
     }
 
-    static DialogBody buildHonorBoardBody(BoardCardData d, List<Painted.Tab> tabs) {
+    static DialogBody buildHonorBoardBody(BoardCardData d) {
         Desk desk = new Desk(5);
         desk.center(1, 156, Desk.clip(d.heading(), 240), Painted.AMBER);
         desk.center(3, 156, Desk.clip(d.selfLine(), 256), Painted.JADE);
@@ -159,12 +237,11 @@ final class SkyUiCards {
                 desk.text(rowSlots[i], 24, Desk.clip(d.rows().get(i), 260), i == 0 ? Painted.AMBER : Painted.CREAM);
             }
         }
-        addDeskChips(desk, tabs);
         return desk.body();
     }
 
     static void showHonorBoard(Player p, BoardCardData data, List<Painted.Tab> tabs) {
-        Painted.show(p, "云城荣誉双榜  ·  星泉榜", buildHonorBoardBody(data, tabs), tabs, 3);
+        Painted.show(p, "云城荣誉双榜  ·  星泉榜", buildHonorBoardBody(data), tabs, 3, false);
     }
 
     private static void verifyLayoutReachable(Runnable call) {
@@ -194,23 +271,34 @@ final class SkyUiCards {
                 320, 96, 75, 110, 45,
                 "[T4] 秘银曜星巨剑 +5", "[T4] 秘银不落重甲 +5", "破甲星印", "锋芒赐福（剩余 29 分钟）",
                 3, 2, 64, "采矿Lv.20 草木Lv.18 锻造Lv.20 符文Lv.16 茶饮Lv.19");
-        verifyLayoutReachable(() -> buildVeraProfileBody(longProfile, tabs));
+        verifyLayoutReachable(() -> buildVeraProfileBody(longProfile));
 
-        // Prove invalid tab ordering is actively caught before DialogBody instantiation.
-        boolean caughtBadTab = false;
-        try {
-            List<Painted.Tab> badTabs = new java.util.ArrayList<>(tabs);
-            badTabs.set(0, new Painted.Tab(3, "错位页签", "错行", nop));
-            buildVeraProfileBody(longProfile, badTabs);
-        } catch (IllegalArgumentException expected) {
-            caughtBadTab = true;
+        int[] portraits = {
+            LINXI_PORTRAIT, SULI_PORTRAIT, VERA_PORTRAIT, MIA_PORTRAIT, BARTON_PORTRAIT, ALLEN_PORTRAIT
+        };
+        for (int portrait : portraits) {
+            int idx = portrait;
+            verifyLayoutReachable(() -> buildPortraitCard(
+                    idx,
+                    "测试角色" + idx,
+                    "浮空岛向导",
+                    "积分 1000 · 今日首胜 1/4",
+                    List.of("配装：[GREATSWORD] 星辉裁决剑 +2", "面板：HP 155 · ATK 33 · ARM 30", "说明：全部立绘均采用暗靛漆金框体")));
         }
-        if (!caughtBadTab) {
-            throw new AssertionError("Expected Painted.panel to reject wrong tab row");
+
+        // Reject out-of-range portrait IDs outside 34..39.
+        boolean caughtBadPortrait = false;
+        try {
+            buildPortraitCard(33, "越界角色", "测试", "副标题", List.of());
+        } catch (IllegalArgumentException expected) {
+            caughtBadPortrait = true;
+        }
+        if (!caughtBadPortrait) {
+            throw new AssertionError("Expected buildPortraitCard to reject portrait < 34");
         }
 
         ReportCardData emptyReport = new ReportCardData(1000, 0, "[GREATSWORD] 凡铁巨剑 / 见习轻甲", List.of());
-        verifyLayoutReachable(() -> buildCourtReportBody(emptyReport, tabs));
+        verifyLayoutReachable(() -> buildCourtReportBody(emptyReport));
 
         ReportCardData fullReport = new ReportCardData(
                 1140, 3, "[T3] 星辉裁决剑 +3 / 星辉圣盾铠 +2",
@@ -219,10 +307,10 @@ final class SkyUiCards {
                         "胜 · 盾反铁壁傀儡 · 24s · 19击 · +16分",
                         "退 · 暗影背刺傀儡 · 31s · 12击 · -8分",
                         "胜 · 星法风筝傀儡 · 21s · 16击 · +14分"));
-        verifyLayoutReachable(() -> buildCourtReportBody(fullReport, tabs));
+        verifyLayoutReachable(() -> buildCourtReportBody(fullReport));
 
         BoardCardData emptyBoard = new BoardCardData("云城荣誉双榜 · 擂台积分榜", "我的擂台积分：1000", List.of());
-        verifyLayoutReachable(() -> buildHonorBoardBody(emptyBoard, tabs));
+        verifyLayoutReachable(() -> buildHonorBoardBody(emptyBoard));
 
         BoardCardData fullBoard = new BoardCardData(
                 "云城荣誉双榜 · 圣塔二幕「星冕深层」",
@@ -234,7 +322,7 @@ final class SkyUiCards {
                         "#4 LinXiTrial · 55.2s",
                         "#5 BartonFan · 62.8s",
                         "#6 VeraGuest · 70.5s"));
-        verifyLayoutReachable(() -> buildHonorBoardBody(fullBoard, tabs));
+        verifyLayoutReachable(() -> buildHonorBoardBody(fullBoard));
 
         String[][] glazeCases = {
             {"巴顿工坊 · 四系流派速配", "当前配装：[GREATSWORD] 精铸铁重刃 +1  |  战甲：[T1] 见习守望甲\n\n灯币余额：105（解锁后免费切换）"},
@@ -252,6 +340,31 @@ final class SkyUiCards {
         }
         if (Glaze.body(0, "测试", List.of(Component.text("粗体").decorate(TextDecoration.BOLD))) != null) {
             throw new AssertionError("Expected Glaze.body to reject bold copy");
+        }
+        for (int b = BANNER_PLAZA; b <= BANNER_SPIRE; b++) {
+            Component banner = buildBannerComponent(b);
+            Component strip = banner.children().getFirst();
+            if (!BANNERS_FONT.equals(strip.font())) {
+                throw new AssertionError("Expected banner font " + BANNERS_FONT + ", got " + strip.font());
+            }
+            String raw = ((net.kyori.adventure.text.TextComponent) strip).content();
+            char expectedStart = (char) (0xe700 + b * 3);
+            if (raw.length() != 5 || raw.charAt(0) != expectedStart || raw.charAt(1) != '\ue70f'
+                    || raw.charAt(2) != (char) (expectedStart + 1) || raw.charAt(3) != '\ue70f'
+                    || raw.charAt(4) != (char) (expectedStart + 2)) {
+                throw new AssertionError("Unexpected banner strip glyphs for index " + b);
+            }
+        }
+        for (int badBanner : new int[]{-1, 4}) {
+            boolean rejected = false;
+            try {
+                buildBannerComponent(badBanner);
+            } catch (IllegalArgumentException expected) {
+                rejected = true;
+            }
+            if (!rejected) {
+                throw new AssertionError("Expected buildBannerComponent to reject index " + badBanner);
+            }
         }
         System.out.println("SKY_UI_CARDS_LAYOUT_PASSED");
     }

@@ -242,7 +242,7 @@ final class SkyMenus implements Listener {
             page.add(18,Material.FIREWORK_STAR,"预览浮岛特效","仅自己可见 · /sky pack preview",()->plugin.pack.command(p,"preview"));
             page.add(26,Material.BARRIER,"关闭浮岛资源包","回到原版图标 · /sky pack off",()->plugin.pack.command(p,"off"));
         } else {
-            page.add(18,Material.FIREWORK_STAR,"可选浮岛资源包","从 GitHub 下载 · 233 KiB · /sky pack",()->plugin.pack.command(p,""));
+            page.add(18,Material.FIREWORK_STAR,"可选浮岛资源包","从 GitHub 下载 · 1.36 MiB · /sky pack",()->plugin.pack.command(p,""));
         }
         page.add(19,Material.ARMOR_STAND,"测伤木桩 · 试招","进入东斗技场测试四系连招与 DPS · /sky dummy",()->open(p,"dummy"));
         page.add(25,Material.FEATHER,"轻羽星翼 · 滑翔","需激活轻羽赐福 · /sky glide",()->open(p,"glide"));
@@ -381,7 +381,10 @@ final class SkyMenus implements Listener {
         for(var tea:catalog.consumables().values()) {
             if(tea.bondGain()<=0) continue;
             int price=Math.max(5,tea.recipeCoins());
-            page.add(slot++,Material.valueOf(tea.bukkitMaterial()),tea.name(),price+" 灯币 · 分享给纱织，羁绊 +"+tea.bondGain(),()->{
+            ItemStack teaIcon=icon(Material.valueOf(tea.bukkitMaterial()),tea.name(),NamedTextColor.AQUA,
+                    price+" 灯币 · 分享给纱织，羁绊 +"+tea.bondGain());
+            plugin.pack.applyGearModel(p,teaIcon,tea.id());
+            page.add(slot++,teaIcon,()->{
                 var now=db.getProfile(s.uuid());
                 if(now.dailyFeedCount()>=HubStore.MAX_DAILY_FEED || now.dailyBondGained()>=HubStore.MAX_DAILY_BOND) {
                     p.sendMessage("今天的分享或羁绊已达上限，请明天再来。"); return;
@@ -399,7 +402,9 @@ final class SkyMenus implements Listener {
                 plugin.pack.flash(p,p.getLocation().add(0,.2,0),"sr_bloom");
             });
         }
-        page.add(22,Material.HONEY_BOTTLE,"品尝云雾试饮茶","岛内限定 · 原生 26.3 饮用动画体验",()->gear.startTeaTaste(p,"云雾红茶"));
+        ItemStack tasteCup=icon(Material.HONEY_BOTTLE,"品尝云雾试饮茶",NamedTextColor.AQUA,"岛内限定 · 原生 26.3 饮用动画体验");
+        plugin.pack.applyGearModel(p,tasteCup,"tea_cloud_black");
+        page.add(22,tasteCup,()->gear.startTeaTaste(p,"云雾红茶"));
         show(p,page);
     }
 
@@ -658,6 +663,8 @@ final class SkyMenus implements Listener {
         labels.put("SPEAR","长枪 · 穿刺冲锋");
         labels.put("STAFF","法杖 · 星轨远程");
         labels.put("CROSSBOW","手弩 · 流星连射");
+        Map<String,String> shortArch=Map.of("GREATSWORD","重剑","SPEAR","长枪","STAFF","法杖","CROSSBOW","手弩");
+        List<city.qideng.ui.Painted.Tab> portraitTabs=new ArrayList<>();
         for(var entry:labels.entrySet()) {
             List<ContentRegistry.WeaponSpec> group=catalog.weapons().values().stream()
                     .filter(w->entry.getKey().equals(w.archetype())).toList();
@@ -665,10 +672,32 @@ final class SkyMenus implements Listener {
                     .max(Comparator.comparingInt(ContentRegistry.WeaponSpec::tier))
                     .orElse(group.getFirst());
             boolean isCurrent=entry.getKey().equals(curW.archetype());
-            String costTag=unlocked.contains(candidate.id())?"[已解锁免费]":"("+candidate.recipeCoins()+"币)";
+            boolean isUnlocked=unlocked.contains(candidate.id());
+            String costTag=isUnlocked?"[已解锁免费]":"("+candidate.recipeCoins()+"币)";
             String prefix=isCurrent?"[当前] ":"";
-            buttons.add(forgeDialogButton(id,token,prefix+entry.getValue()+" T"+candidate.tier()+" "+costTag,
-                    ()->applyOption(p,"weapon",candidate.id(),candidate.name(),candidate.recipeCoins())));
+            Runnable pick=()->applyOption(p,"weapon",candidate.id(),candidate.name(),candidate.recipeCoins());
+            buttons.add(forgeDialogButton(id,token,prefix+entry.getValue()+" T"+candidate.tier()+" "+costTag,pick));
+            String compactLabel=(isCurrent?"*":"")+shortArch.get(entry.getKey())+"T"+candidate.tier()+(isUnlocked?"·免":" "+candidate.recipeCoins());
+            portraitTabs.add(folioTab(id,token,portraitTabs.size(),compactLabel,entry.getValue()+" "+costTag,pick));
+        }
+        if(SkyUiCards.folioLoaded(p)) {
+            portraitTabs.add(folioTab(id,token,4,"保底强化","打开 +1 → +5 保底强化",()->open(p,"enhance")));
+            portraitTabs.add(folioTab(id,token,5,"完整工坊","打开巴顿完整锻造箱",()->open(p,"forge")));
+            portraitTabs.add(folioTab(id,token,6,"配装分享","生成或导入 10 位配装码",()->p.performCommand("sky build")));
+            portraitTabs.add(folioTab(id,token,7,"物资回收","打开原子物资回收台",()->recycle.command(p,new String[]{"recycle"})));
+            List<String> details=List.of(
+                    "武器：["+curW.archetype()+"] "+live.weaponDisplayName(),
+                    "战甲："+armorLabel,
+                    "符文："+curRune,
+                    "面板：HP"+live.maxHp()+" ATK"+live.atk()+" SP"+live.sp()+" ARM"+live.arm(),
+                    "机动：暴击 "+live.critPct()+"% · 移速 +"+live.spdPct()+"%",
+                    "说明：每件仅首次收费，解锁后可免费切换");
+            SkyUiCards.showPortraitDialog(
+                    p,"巴顿工坊  ·  流派速配",SkyUiCards.BARTON_PORTRAIT,
+                    "巴顿","锻造与炼金宗师",
+                    "灯币 "+s.coins()+" · 星徽 "+s.tokens(),
+                    details,portraitTabs,2);
+            return;
         }
         buttons.add(forgeDialogButton(id,token,"保底强化 (+1→+5)",()->open(p,"enhance")));
         buttons.add(forgeDialogButton(id,token,"打开完整锻造箱",()->open(p,"forge")));
@@ -682,7 +711,8 @@ final class SkyMenus implements Listener {
         p.showDialog(Dialog.create(factory->factory.empty()
                 .base(DialogBase.builder(Component.text("巴顿工坊 · 四系流派速配",NamedTextColor.GOLD))
                         .pause(false).canCloseWithEscape(true)
-                        .body(SkyUiCards.glazedOrNative(p,"巴顿工坊 · 四系流派速配",Material.ANVIL,summary))
+                        .body(SkyUiCards.glazedOrNative(p,plugin.pack.active(p),SkyUiCards.BANNER_FORGE,
+                                "巴顿工坊 · 四系流派速配",Material.ANVIL,summary))
                         .build())
                 .type(DialogType.multiAction(buttons,null,2))));
     }
@@ -732,7 +762,8 @@ final class SkyMenus implements Listener {
         p.showDialog(Dialog.create(factory->factory.empty()
                 .base(DialogBase.builder(Component.text("巴顿强化台 · +1 → +5 保底强化",NamedTextColor.GOLD))
                         .pause(false).canCloseWithEscape(true)
-                        .body(SkyUiCards.glazedOrNative(p,"巴顿强化台 · +1 → +5 保底强化",Material.SMITHING_TABLE,sb.toString()))
+                        .body(SkyUiCards.glazedOrNative(p,plugin.pack.active(p),SkyUiCards.BANNER_FORGE,
+                                "巴顿强化台 · +1 → +5 保底强化",Material.SMITHING_TABLE,sb.toString()))
                         .build())
                 .type(DialogType.multiAction(buttons,null,2))));
     }
@@ -818,6 +849,7 @@ final class SkyMenus implements Listener {
                 meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
             });
             icon.setData(DataComponentTypes.TOOLTIP_DISPLAY,HIDE_POTION_ATTRS);
+            plugin.pack.applyGearModel(p,icon,item.id());
             page.add(slot,icon,()->{
                 UUID uid=p.getUniqueId();
                 int cur=alchemyStock(p,item.id());
@@ -878,6 +910,7 @@ final class SkyMenus implements Listener {
             meta.lore(lore);
             meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
         });
+        plugin.pack.applyGearModel(p,icon,id);
         icon.setData(DataComponentTypes.TOOLTIP_DISPLAY,HIDE_ATTRS);
         if(equipped) icon.setData(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE,true);
         page.add(slot,icon,()->applyOption(p,type,id,rawName,price));

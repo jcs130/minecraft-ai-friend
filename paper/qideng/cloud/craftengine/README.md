@@ -2,9 +2,9 @@
 
 ## 纯 Paper 26.3 发布包
 
-原生客户端使用 [qideng-sky-26.3.zip](../release/qideng-sky-26.3.zip)。它包含 34 个原特效模型和下表三个图标，命名空间为 `qiandeng` 与 `qideng_sky`。没有替换原版素材、字体、界面或语言文件。玩家可以选择加载。无需安装 CraftEngine，下面的独立 CE 源工程保留给后续创作。
+原生客户端使用 [qideng-sky-26.3.zip](../release/qideng-sky-26.3.zip)。它包含 34 个原特效模型、3 个罗盘图标、44 枚云城 `16×16` 道具图标（`qideng_sky:gear/*`）以及 4 幅 `3:1` 实景横幅（`qideng_sky:banners` 位图字体，共 12 枚 `192×192` 切片），命名空间仅限于 `qiandeng` 与 `qideng_sky`。没有替换原版素材、字体、界面或语言文件。玩家可以选择加载。无需安装 CraftEngine，下面的独立 CE 源工程保留给后续创作。
 
-在 `paper/qideng` 用 JDK 25 执行 `python -B build.py pilot-check`，再执行 `python -B cloud/craftengine/pack.py --list` 生成客户端包。用 `python -B cloud/craftengine/pack.py --check` 逐项检查。发行包 SHA-256 为 `1042e79b41a985d58795c113f7736fee40ed88a9ba8b1aef9be567189809515f`，共 117 个条目。更换发行包时需要同步 Java 端的下载地址、包标识及 SHA-1。
+在 `paper/qideng` 用 JDK 25 执行 `python -B build.py pilot-check`，再执行 `python -B cloud/craftengine/pack.py --force --out cloud/release/qideng-sky-26.3.zip`（或 `--list` 查看全量路由）生成客户端包。用 `python -B cloud/craftengine/pack.py --check --out cloud/release/qideng-sky-26.3.zip` 逐项检查。发行包 SHA-256 为 `1f65bd6555dca0f78fb91017e7ff66b1c13e900fc142965423b4cbde23ebfeb1`（SHA-1 `5f0ce2527345d4f1c7fcc7e96c1a13ec8329543b`，共 `262` 个条目，`1,424,540 bytes`）。更换发行包时需要同步 Java 端 `SkyPack.java` 的下载地址、包标识及 SHA-1。
 
 ## CraftEngine 源工程
 

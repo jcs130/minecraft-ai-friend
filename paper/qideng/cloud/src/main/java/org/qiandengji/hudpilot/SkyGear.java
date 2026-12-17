@@ -330,13 +330,14 @@ final class SkyGear implements Listener {
 
     void equipArenaLoadout(Player p, SkyMenus.ArenaStats stats) {
         boolean galeStep = stats.rune() != null && "rune_gale_step".equals(stats.rune().id());
+        boolean packLoaded = plugin.pack.active(p);
         if (inMode(p, "arena")) {
             var inv = p.getInventory();
-            inv.setItem(0, buildArenaWeapon(stats.weapon(), stats.weaponEnhance()));
+            inv.setItem(0, buildArenaWeapon(stats.weapon(), stats.weaponEnhance(), packLoaded));
             inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
             inv.setItem(2, buildDodgeFeather(galeStep));
             applyArenaAlchemySlots(p, inv, stats.weapon().archetype(), false, false);
-            inv.setChestplate(buildArenaArmor(stats.armor(), stats.armorEnhance()));
+            inv.setChestplate(buildArenaArmor(stats.armor(), stats.armorEnhance(), packLoaded));
             p.updateInventory();
             clearCombatCooldowns(p);
             applyArenaCamera(p);
@@ -344,11 +345,11 @@ final class SkyGear implements Listener {
             return;
         }
         if (!enterSession(p, "arena", p.getLocation(), 0L, inv -> {
-            inv.setItem(0, buildArenaWeapon(stats.weapon(), stats.weaponEnhance()));
+            inv.setItem(0, buildArenaWeapon(stats.weapon(), stats.weaponEnhance(), packLoaded));
             inv.setItem(1, buildSkillCatalyst(stats.weapon().archetype()));
             inv.setItem(2, buildDodgeFeather(galeStep));
             applyArenaAlchemySlots(p, inv, stats.weapon().archetype(), false, false);
-            inv.setChestplate(buildArenaArmor(stats.armor(), stats.armorEnhance()));
+            inv.setChestplate(buildArenaArmor(stats.armor(), stats.armorEnhance(), packLoaded));
         })) {
             return;
         }
@@ -364,13 +365,16 @@ final class SkyGear implements Listener {
     }
 
     private void applyArenaAlchemySlots(Player p, PlayerInventory inv, String archetype, boolean usedDew, boolean usedBark) {
+        boolean packLoaded = plugin.pack.active(p);
         int dewStock = usedDew ? 0 : SkyMenus.alchemyStock(p, "potion_vital_dew");
         if (dewStock > 0) {
             inv.setItem(3, buildArenaPotion(
                     "活力星露药剂 · 剩余 " + dewStock,
                     "右键瞬回 38% 擂台体力（每局限 1 次）",
                     0xeb4c60,
-                    "arena_potion_dew"));
+                    "arena_potion_dew",
+                    packLoaded,
+                    "potion_vital_dew"));
         } else {
             inv.setItem(3, null);
         }
@@ -380,7 +384,9 @@ final class SkyGear implements Listener {
                     "坚壁抗性药剂 · 剩余 " + barkStock,
                     "右键 60 秒内临时 ARM +20（每局限 1 次）",
                     0x6c8ca8,
-                    "arena_potion_bark"));
+                    "arena_potion_bark",
+                    packLoaded,
+                    "potion_iron_bark"));
         } else {
             inv.setItem(4, null);
         }
@@ -393,6 +399,7 @@ final class SkyGear implements Listener {
                         Component.text("手弩攻击与战技自动消耗 1 支，伤害 +10% 并附流光尾迹", NamedTextColor.GRAY),
                         Component.text("仅在东斗技场有效，离场自动收回", NamedTextColor.DARK_GRAY)));
             });
+            SkyPack.applyGearModel(packLoaded, bolt, "ammo_arcane_bolt");
             bolt.setData(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true);
             bolt.setData(DataComponentTypes.TOOLTIP_DISPLAY, HIDE_ATTRS_AND_UNBREAKABLE);
             inv.setItem(5, tagTemp(bolt, "arena_arcane_bolt"));
@@ -401,7 +408,7 @@ final class SkyGear implements Listener {
         }
     }
 
-    private static ItemStack buildArenaPotion(String name, String desc, int rgb, String role) {
+    private static ItemStack buildArenaPotion(String name, String desc, int rgb, String role, boolean packLoaded, String modelId) {
         ItemStack potion = ItemStack.of(Material.POTION);
         potion.editMeta(PotionMeta.class, meta -> {
             meta.setColor(Color.fromRGB(rgb));
@@ -410,6 +417,7 @@ final class SkyGear implements Listener {
                     Component.text(desc, NamedTextColor.GRAY),
                     Component.text("仅在东斗技场有效，离场自动收回", NamedTextColor.DARK_GRAY)));
         });
+        SkyPack.applyGearModel(packLoaded, potion, modelId);
         potion.setData(DataComponentTypes.USE_COOLDOWN, UseCooldown.useCooldown(1.5f).cooldownGroup(CD_POTION).build());
         potion.setData(DataComponentTypes.TOOLTIP_DISPLAY, HIDE_POTION_TOOLTIP);
         return tagTemp(potion, role);
@@ -459,6 +467,10 @@ final class SkyGear implements Listener {
     }
 
     ItemStack buildArenaWeapon(ContentRegistry.WeaponSpec spec, int enhanceLevel) {
+        return buildArenaWeapon(spec, enhanceLevel, false);
+    }
+
+    ItemStack buildArenaWeapon(ContentRegistry.WeaponSpec spec, int enhanceLevel, boolean packLoaded) {
         ItemStack item = ItemStack.of(weaponMaterial(spec));
         String tempoLine = switch (spec.archetype()) {
             case "SPEAR" -> "攻速 0.70s · 连击 1.0/1.0/1.35× · 暴击 1.5×";
@@ -499,6 +511,7 @@ final class SkyGear implements Listener {
                 new AttributeModifier(WEAPON_AS_MOD, attackSpeedDelta,
                     AttributeModifier.Operation.ADD_NUMBER, EquipmentSlotGroup.MAINHAND));
         });
+        SkyPack.applyGearModel(packLoaded, item, spec.id());
         item.setData(DataComponentTypes.TOOLTIP_DISPLAY, HIDE_ATTRS_AND_UNBREAKABLE);
         switch (spec.archetype()) {
             case "SPEAR" -> {
@@ -609,6 +622,10 @@ final class SkyGear implements Listener {
     }
 
     ItemStack buildArenaArmor(ContentRegistry.ArmorSetSpec spec, int enhanceLevel) {
+        return buildArenaArmor(spec, enhanceLevel, false);
+    }
+
+    ItemStack buildArenaArmor(ContentRegistry.ArmorSetSpec spec, int enhanceLevel, boolean packLoaded) {
         ItemStack armor;
         if (spec != null) {
             String enhTag = enhanceLevel > 0 ? " +" + enhanceLevel : "";
@@ -620,6 +637,7 @@ final class SkyGear implements Listener {
                     Component.text("浮空擂台专用护甲，离场自动收回", NamedTextColor.GRAY)));
                 meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES);
             });
+            SkyPack.applyGearModel(packLoaded, armor, spec.id());
         } else {
             armor = ItemStack.of(Material.LEATHER_CHESTPLATE);
             armor.editMeta(LeatherArmorMeta.class, meta -> {
@@ -703,6 +721,7 @@ final class SkyGear implements Listener {
             meta.lore(List.of(
                 Component.text("岛内限定品茗 · 按住右键品饮（自动归还）", NamedTextColor.GRAY)));
         });
+        SkyPack.applyGearModel(plugin.pack.active(p), cup, "tea_cloud_black");
         cup.setData(DataComponentTypes.CONSUMABLE,
             Consumable.consumable()
                 .consumeSeconds(1.2f)
