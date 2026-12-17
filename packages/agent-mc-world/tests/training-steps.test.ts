@@ -121,3 +121,36 @@ describe('offline task and step attribution', () => {
       .toEqual(['common','common','mixed']);
   });
 });
+
+describe('typed failure evidence belongs to its own step', () => {
+  it.each([
+    ['inventory-click-sync','unknown','runtime'], ['pathfinder-no-path','blocked','common'],
+    ['arena.capped','blocked','pack'], ['new_failure_code','blocked','unknown'],
+  ] as const)('isolates %s from any other steps and their admission', (code,status,bucket)=>{
+    const {submitted,terminal,event}=receipt();
+    const binding={scope:submitted.scope,rules:{tools:[],commandRoots:[],failureCodes:['arena.capped']}};
+    Object.assign(event.execution.evidence.steps[2], {code,decision:{status,reason:code}});
+    const result=review(submitted,{...terminal,code},event,binding);
+    expect(result.status).toBe('matched');
+    if(result.status!=='matched')throw new Error('invalid fixture');
+    expect(result.steps[2]).toMatchObject({decision:{bucket:'common'},failure:{bucket}});
+    expect(result.steps[1]).not.toHaveProperty('failure');
+    expect(result.steps[1].corroboratedItems).toBe(5);
+    expect(result.trainingApproved).toBe(false);
+    expect(JSON.stringify(result.steps[2])).not.toContain(code);
+  });
+  it('never infers failure scope from task status, reason text, a reused ID, or a conflicting status', ()=>{
+    const {submitted,terminal,event}=receipt();
+    const step=event.execution.evidence.steps[2];
+    const code='pathfinder-no-path';
+    for(const [typed,status,reason] of [[undefined,'blocked',code],[code,'completed',code],[code,'blocked','inventory-click-sync']]){
+      Object.assign(step,{code:typed,decision:{status,reason}});
+      const r=review(submitted,terminal,event);
+      expect(r.status==='matched'&&r.steps[2].failure?.bucket).toBe('unknown');
+    }
+    Object.assign(step,{code,decision:{status:'blocked',reason:code}});
+    expect(review(submitted,terminal,event,{scope:'different',rules:{tools:[],commandRoots:[]}}).status).toBe('unverified');
+    const clash=review(submitted,{...terminal,code},event,{scope:submitted.scope,rules:{tools:[],commandRoots:[],failureCodes:[code]}});
+    expect(clash.status==='matched'&&clash.steps[2].failure?.reason).toBe('invalid-evidence');
+  });
+});

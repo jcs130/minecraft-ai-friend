@@ -671,9 +671,23 @@ export function stowReceipt(
 
 type StowPlanStep = { stepIndex: number | null; item: string; count: number; pick?: string };
 
+type StowResult = { e: StowEntry; text: string; ok: boolean; decision?: Partial<StepDecision> };
+
+function stowDecision(item: string, requested: number, confirmed: number | null): Partial<StepDecision> {
+  const next = { tool: 'mc_bag', arguments: { item, detail: 'slots' } };
+  if (confirmed === null) {
+    return { status: 'unknown', reason: 'container-transfer-unconfirmed', unit: 'items', completed: null,
+      remaining: null, retryable: false, next_safe_read: next,
+      continue_when: '先核对随身和原容器的实际数量，不要直接重发。' };
+  }
+  const remaining = requested - confirmed;
+  return { status: remaining ? 'partial' : 'completed', completed: confirmed, remaining,
+    unit: 'items', retryable: false, next_safe_read: next };
+}
+
 async function stowIntoOne(
   bot: Bot, ctx: SkillContext, target: ReturnType<typeof findContainers>[number], plan: StowPlanStep[], show: ShowPacer,
-): Promise<{ done: Array<{ e: StowEntry; text: string; ok: boolean }>; aborted: Aborted | null }> {
+): Promise<{ done: StowResult[]; aborted: Aborted | null }> {
   const where = `(${target.x}, ${target.y}, ${target.z}) 的${zhName(target.name)}`;
   let chest: Awaited<ReturnType<Bot['openContainer']>>;
   try {
@@ -681,11 +695,13 @@ async function stowIntoOne(
     await show.openGap();
     chest = await openNearbyContainer(bot, target, ctx);
   } catch (err) {
-    if (err instanceof Aborted || err instanceof ContainerWaterApproachBlocked
+    if (err instanceof Aborted || err instanceof ContainerWaterApproachBlocked || isInventoryClickError(err)
       || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
     const why = zhErrorText((err as Error).message);
     if (!(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
-    throw new SkillBlocked(`${where}打不开:${why}`);
+    throw err instanceof SkillBlocked
+      ? new SkillBlocked(`${where}打不开:${why}`, err.scene, err.source, err.code, err.decision)
+      : new SkillBlocked(`${where}打不开:${why}`);
   }
   const menu = selectionMenuTitle(chest.title);
   if (menu) {
@@ -789,7 +805,7 @@ async function stowIntoOne(
 
   // close() 里的 copyInventory() 才把窗口那本账灌回 bot.inventory,这时才对得上。
   // 并窗只并开关窗,不并对账:一样东西一笔 before/after,双记账一格不少。
-  const done: Array<{ e: StowEntry; text: string; ok: boolean }> = [];
+  const done: StowResult[] = [];
   for (const e of entries) {
     let conf: Awaited<ReturnType<typeof awaitInvConfirm>> | null = null;
     if (e.deposited > 0) {
@@ -816,13 +832,18 @@ async function stowIntoOne(
       .reduce((n, x) => n + x.deposited, 0);
     const r = stowReceipt(where, e, conf, windowTotal);
     const exact = e.item.replace(/^minecraft:/,'');
-    if (conf?.status==='confirmed' && r.ok && e.deposited>0 && conf.moved===windowTotal && e.chestDelta===e.deposited
+    const verified = conf?.status === 'confirmed' && r.ok && e.deposited > 0
+      && conf.moved === windowTotal && e.chestDelta === e.deposited;
+    if (verified
       && e.snap.items.filter(s=>matchItemName(e.item,s.name,bot.registry)).every(s=>s.name===exact)
       && e.snap.items.some(s=>s.name===exact))
       ctx.chests?.confirmedDeposit?.(target,exact,e.deposited,Date.now());
-    if (r.ok && conf?.status === 'confirmed') clearStorageWriteFailure(bot, target, e.item);
+    if (verified) clearStorageWriteFailure(bot, target, e.item);
     else if (!r.ok) rememberStorageWriteFailure(bot, target, e.item, e.failure ?? r.text);
-    done.push({ e, ...r });
+    // An attempted click and the pre-close chest contents alone do not prove a transfer.
+    const decision = conf && e.deposited > 0 ? stowDecision(e.item, e.count, verified ? e.deposited : null) : undefined;
+    if (conf?.status === 'rolled-back' && decision) decision.reason = 'container-window-rollback';
+    done.push({ e, ...r, decision });
   }
 
   return { done, aborted };
@@ -844,6 +865,17 @@ export function chestPartnerCell(bot: Bot, cell: Cell): Cell | null {
   const side = props?.type === 'left' ? CLOCKWISE : props?.type === 'right' ? COUNTER_CLOCKWISE : null;
   const d = side && props?.facing ? side[props.facing] : undefined;
   return d ? { x: cell.x + d.x, y: cell.y, z: cell.z + d.z } : null;
+}
+
+// Preserve a route diagnosis only when *every* attempted candidate failed on
+// that same approach. An opened/empty container, access refusal or mixed
+// evidence must never be relabelled as an unreachable route.
+function commonAccessFailure(failures: SkillBlocked[], attempts: number): SkillBlocked['code'] {
+  if (!attempts || failures.length !== attempts) return;
+  const code = failures[0].code;
+  if (code !== 'control-no-progress' && code !== 'pathfinder-no-path'
+      && code !== 'pathfinder-planning-stalled' && code !== 'route-timeout') return;
+  if (failures.every(err => err.source === 'local' && err.code === code)) return code;
 }
 
 export async function skillStow(
@@ -885,7 +917,9 @@ export async function skillStow(
   const opened: Cell[] = [];
   let waterBlocked: ContainerWaterApproachBlocked | null = null;
   let stored = 0;
+  const accessFailures: SkillBlocked[] = [];
   let routeFailStreak = 0;
+  let stoppedForRoute = false;
   for (const target of ordered.slice(0, AUTO_CONTAINER_OPEN_LIMIT)) {
     if (stored >= want || invCount(bot, pred) === 0) break;
     if (opened.some((c) => {
@@ -898,22 +932,24 @@ export async function skillStow(
     try {
       result = await stowIntoOne(bot, ctx, target, plan, show);
     } catch (err) {
-      if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed') throw err;
+      if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed' || isInventoryClickError(err)) throw err;
       if (err instanceof ContainerWaterApproachBlocked) {
         if (stored === 0) throw err;
         waterBlocked = err;
         lines.push({ ok: false, text: err.message });
         break;
       }
+      accessFailures.push(err);
       lines.push({ ok: false, text: err.message });
       // 自身卡死原地时不再继续对后续候选箱子逐一耗尽超时（避免 organize 连卡 40-80 秒）
       if (err.code === 'control-no-progress' || /钉在原地|一格都没挪动过/u.test(err.message)) {
+        stoppedForRoute = true;
         break;
       }
       if (err.code === 'pathfinder-planning-stalled' || err.code === 'route-timeout' || err.code === 'pathfinder-no-path') {
         routeFailStreak++;
-        if (routeFailStreak >= 2) break;
-      }
+        if (routeFailStreak >= 2) { stoppedForRoute = true; break; }
+      } else { routeFailStreak = 0; }
       continue;
     }
     routeFailStreak = 0;
@@ -922,24 +958,38 @@ export async function skillStow(
     // 同窗失败也登记，下一步不立即重开同一扇服务端窗口。
     for (const d of batched) {
       if (d.e.stepIndex === null) continue;
-      ctx.batch?.absorb(d.e.stepIndex, `(跟第 ${(ctx.batch.index ?? 0) + 1} 步同一次开窗)${d.text}`, d.ok);
+      const receipt = `(跟第 ${(ctx.batch?.index ?? 0) + 1} 步同一次开窗)${d.text}`;
+      if (d.decision) ctx.batch?.absorb(d.e.stepIndex, receipt, d.ok, d.decision);
+      else ctx.batch?.absorb(d.e.stepIndex, receipt, d.ok);
     }
     lines.push({ ok: mine.ok, text: mine.text });
+    if (result.aborted) throw result.aborted;
+    if (mine.decision?.status === 'unknown') {
+      const code = mine.decision.reason === 'container-window-rollback' ? 'container-window-rollback' : 'container-transfer-unconfirmed';
+      throw new SkillBlocked(lines.map(l => l.text).join(';') + '。本次存物未完整核对，已停止换箱，勿直接重发。',
+        [], 'server', code, { ...mine.decision, completed: stored || null });
+    }
     if (mine.ok) stored += mine.e.deposited;
     if (mine.e.goalHeld) break;
-    if (result.aborted) throw result.aborted;
   }
   const anyOk = lines.some((l) => l.ok);
   let text = lines.map((l) => l.text).join(';');
   if (lines.length > 1) {
     const left = Math.min(want - stored, invCount(bot, pred));
-    const tail = left > 0 ? `;还有${zhName(item)}×${left}没放下,${waterBlocked ? '已暂停继续找箱' : '本次候选箱子已试完'}` : '';
+    const tail = left > 0 ? `;还有${zhName(item)}×${left}没放下,${waterBlocked || stoppedForRoute ? '已暂停继续找箱' : '本次候选箱子已试完'}` : '';
     text = `分 ${lines.length} 口箱子存,共存进${zhName(item)}×${stored}${tail}。${text}`;
   }
-  if (!anyOk) throw new SkillBlocked(text || '附近没有当前可存物的容器');
+  if (!anyOk) {
+    const code = commonAccessFailure(accessFailures, lines.length);
+    if (code) text += '。没能走到箱边，箱内物资和空位未知；先核对高度和入口，或指定能靠近的箱子。';
+    throw new SkillBlocked(text || '附近没有当前可存物的容器', [], 'local', code);
+  }
   if (waterBlocked) {
     ctx.partial?.('已有存物回执，仍有未完成的存物；上岸后核对箱内和背包再继续');
     ctx.recordDecision?.({ ...waterBlocked.decision, status: 'partial', unit: 'items', completed: null, remaining: null });
+  } else {
+    if (stored < count) ctx.partial?.(`请求存入 ${count} 个，已确认 ${stored} 个，还差 ${count - stored} 个`);
+    ctx.recordDecision?.(stowDecision(item, count, stored));
   }
   const anchor = isSpawnAnchorBlock(item) ? anchorInHandNote(bot, ctx, [zhName(item)], '存走') : '';
   const remainingBestWeapon = stored > 0 && bestCarriedWeaponScoreBefore >= 500 && typeof bot.inventory?.items === 'function'
@@ -1015,7 +1065,7 @@ export async function skillCompact(bot: Bot, ctx: SkillContext): Promise<string>
         const before = cells[source]?.count ?? 0;
         try { await bot.moveSlotItem(source, dest); }
         catch (error) {
-          if (error instanceof Aborted || (error instanceof SkillBlocked && error.code === 'container-window-changed')) throw error;
+          if (error instanceof Aborted || isInventoryClickError(error) || (error instanceof SkillBlocked && error.code === 'container-window-changed')) throw error;
           failure = zhErrorText((error as Error).message); break;
         }
         requireSameWindow(bot, win);
@@ -1450,7 +1500,7 @@ export async function takeFromChestAt(
         attempted = true;
         await withdrawStack(bot, chest, it, n, ctx);
       } catch (err) {
-        if (err instanceof Aborted) throw err;
+        if (err instanceof Aborted || isInventoryClickError(err)) throw err;
         if (/inventory is full/i.test((err as Error).message)) noRoom = true;
         failure = zhErrorText((err as Error).message);
         break;
@@ -1690,6 +1740,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
   // 巡回取最多开 3 口箱:一单共享一份节拍预算,不按箱翻倍
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   const inspected = ordered.slice(0, AUTO_CONTAINER_OPEN_LIMIT);
+  const accessFailures: SkillBlocked[] = [];
   for (const target of inspected) {
     if (got >= count) break;
     checkAbort(ctx);
@@ -1701,7 +1752,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         ? await openChestMinecart(bot, target.entity, ctx)
         : await openNearbyContainer(bot, target, ctx);
     } catch (err) {
-      if (err instanceof Aborted || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
+      if (err instanceof Aborted || isInventoryClickError(err) || (err instanceof SkillBlocked && err.code === 'navigation-location-changed')) throw err;
       if (err instanceof ContainerWaterApproachBlocked) {
         if (got === 0) throw err;
         waterBlocked = err;
@@ -1709,7 +1760,8 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         break;
       }
       const why = zhErrorText((err as Error).message);
-        if (!target.entity && !(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
+      if (err instanceof SkillBlocked) accessFailures.push(err);
+      if (!target.entity && !(err instanceof StorageOpenError)) rememberStorageAccessFailure(bot, target, why);
       notes.push(`${at} 打不开:${why}`);
       continue;
     }
@@ -1756,7 +1808,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
             if (into === undefined) await withdrawStack(bot, chest, it, n, ctx);
             else await moveExactSlot(bot, it.slot, into);
           } catch (err) {
-            if (err instanceof Aborted) throw err;
+            if (err instanceof Aborted || isInventoryClickError(err)) throw err;
             if (/inventory is full/i.test((err as Error).message)) noRoom = true;
             failure = zhErrorText((err as Error).message);
             break;
@@ -1817,6 +1869,8 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     const lead = noRoom
       ? `背包 ${INVENTORY_SLOTS} 格全满了,${itemAsked(item, call.pick)}取不出来`
       : `附近箱子里没取到${itemAsked(item, call.pick)}`;
+    const routeCode = commonAccessFailure(accessFailures, inspected.length);
+    if (routeCode) throw new SkillBlocked(`${lead}。没能走到容器边，里面的物资未知；先核对高度和入口。${notes.join('；')}`, [], 'local', routeCode);
     const code = noRoom ? 'container-full' : missing === inspected.length ? 'container-selector-unmatched' : undefined;
     throw new SkillBlocked(`${lead}。${notes.join('；')}`, [], 'local', code, { status: 'blocked',
       completed: 0, remaining: count, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: { item } } });

@@ -321,7 +321,7 @@ import {
   type SkinRole,
 } from './client-skins.ts';
 import {
-  ESCAPE_TP_MS, SET_SPAWN_TRANSLATE, normalizeDimension, playerDatPath, readPlayerDatFile, runEscape,
+  ESCAPE_TP_MS, SET_SPAWN_TRANSLATE, normalizeDimension, playerDatPath, readPlayerDatFile, escapeAttempt,
   spawnAt, type SpawnTarget, type Vec3like,
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
@@ -4997,7 +4997,8 @@ export class MinecraftWorld implements World {
         return send();
       });
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:')) return { failed: true, text: error.message };
+      if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:'))
+        return { failed: true, text: error.message, data: {status:'blocked',reason:'LOCAL_COMMAND_TIMEOUT',sent:false} };
       throw error;
     }
   }
@@ -6579,13 +6580,15 @@ export class MinecraftWorld implements World {
         const bits = [fight, cleared].filter(Boolean);
         return this.toolLog('mc_stop', {}, bits.length > 0 ? bits.join(';') : '手上本来就没有在做的事,队列也是空的');
       },
-      mc_escape: async () => {
-        this.resetObserveCounters();
-        const from = this.bridge?.bot?.entity?.position?.clone();
-        const result = await this.doEscape();
+      mc_escape: async (_args, ctx) => {
+        const bot = this.bridge?.bot;
+        const from = bot?.entity?.position?.clone();
+        const outcome = await this.requestEscape(ctx?.signal);
+        if (outcome.data?.sent) this.resetObserveCounters();
         const to = this.bridge?.bot?.entity?.position;
-        if (from && to && from.distanceTo(to) >= 8) this.reopenMemoryAfterTravel();
-        return this.toolLog('mc_escape', {}, result);
+        if (!outcome.failed && bot === this.bridge?.bot && from && to && from.distanceTo(to) >= 8) this.reopenMemoryAfterTravel();
+        this.toolLog('mc_escape', {}, outcome.text);
+        return outcome;
       },
     };
     return [...minecraftToolDecls().map((decl) => ({
@@ -14393,16 +14396,61 @@ export class MinecraftWorld implements World {
    * 工具调用与回执入日志。下的每一道令与当场回的那句话是排查的起点;
    * session 里也有,但那份要跟事件、执行器轨迹分头对时间戳才拼得起来。
    */
+  /** The reflex and the explicit tool share one in-flight operation per connection. */
+  private readonly escapingBots = new WeakSet<Bot>();
+
   protected async doEscape(): Promise<string> {
-    const restricted = this.restrictedWorld();
-    if (restricted) return restricted;
-    this.interruptIdle('escape');
-    if (!this.executor) return '[mc_escape 失败] World 未启动';
-    const bot = this.bridge?.bot;
-    if (!bot?.entity) return '[mc_escape 失败] 未连接服务器';
+    return (await this.requestEscape()).text;
+  }
+
+  private async requestEscape(signal?: AbortSignal): Promise<ToolOutcome> {
+    signal?.throwIfAborted();
+    const bot = this.bridge?.bot, owner = this.executor;
+    const refused = (reason: string, message: string): ToolOutcome => ({
+      failed: true, text: '[mc_escape 失败] ' + message,
+      data: { status: 'blocked', reason, sent: false },
+    });
+    if (!owner) return refused('DISCONNECTED', 'World 未启动');
+    if (!bot?.entity || !this.bridge?.connected || this.shuttingDown || this.bridge.connectionState?.ready === false)
+      return refused('DISCONNECTED', '当前连接未就绪，未发送。');
+    const restricted = this.restrictedWorld(bot);
+    if (restricted) return refused('restricted_world', restricted);
+    if (this.escapingBots.has(bot)) return refused('combat.already-escaping', '脱困指令正在等待发送或核实落点，未重复发送。');
+    const queued = needsCommandPacingWait(bot);
+    const stamp = () => queueStamp(owner.status(), this.lastFinishedTask?.at ?? null) + ':' + (this.methods?.current?.id ?? '');
+    const before = queued ? stamp() : null, from = bot.entity.position.clone();
+    const command = this.cfg.escapeCommand;
+    const send = (): Promise<ToolOutcome> | ToolOutcome => {
+      signal?.throwIfAborted();
+      const locked = this.restrictedWorld(bot);
+      if (locked) return refused('restricted_world', locked);
+      if (!bot.entity || owner !== this.executor || command !== this.cfg.escapeCommand
+        || (before !== null && (before !== stamp() || bot.entity.position.distanceTo(from) >= 8))) {
+        return refused('execution-context-changed', '等待期间身体、任务或落点已变，未停手、未发送。');
+      }
+      // Dispatch synchronously. The FIFO releases its slot before the first await.
+      this.interruptIdle('escape');
+      return this.dispatchEscape(bot);
+    };
+    this.escapingBots.add(bot);
+    try {
+      const outcome = queued ? await this.paceConnectedCommand<ToolOutcome>(bot, signal, send) : await send();
+      return outcome.failed && !outcome.data ? refused('execution-context-changed', outcome.text) : outcome;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const guard = error instanceof Error && /^(LOCAL_COMMAND_(?:PACING|NOT_ALLOWED|BLOCKED)|LOCAL_PRIVATE_MESSAGE_DISABLED):/.exec(error.message);
+      if (!guard) throw error;
+      return refused(guard[1] === 'LOCAL_COMMAND_PACING' ? guard[1] : 'policy_denied', (error as Error).message);
+    } finally {
+      this.escapingBots.delete(bot);
+    }
+  }
+
+  private async dispatchEscape(bot: Bot): Promise<ToolOutcome> {
     const marks = this.markTable().list;
-    return runEscape({
-      getBot: () => this.bridge?.bot ?? null,
+    const generation = this.connectionGeneration;
+    const { text, ...data } = await escapeAttempt({
+      getBot: () => this.connectionGeneration === generation && this.bridge?.bot === bot && this.bridge.connected ? bot : null,
       playerName: this.chatName(),
       personalSpawn: this.personalSpawn ?? null,
       // 她自己圈的落脚处也是安全锚。词表里能当"去处"的只有这两类:「家」与「床」;
@@ -14437,6 +14485,7 @@ export class MinecraftWorld implements World {
       timeoutMs: ESCAPE_TP_MS,
       noteRepeat: (target) => this.noteEscapeRepeat(target, Date.now()),
     });
+    return { text, data, ...(data.reason ? {failed:true} : {}) };
   }
 
   /** 报告同一逃生点在窗口内的重复到达次数，不评价或推荐行动。 */

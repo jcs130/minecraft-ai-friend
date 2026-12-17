@@ -51,10 +51,13 @@ const require = createRequire(import.meta.url);
 export class InventoryClickSyncError extends Error {
   readonly code = 'inventory-click-sync';
   readonly reason: 'pending' | 'quarantined' | 'rollback' | 'window-replaced';
-  constructor(message: string, reason: InventoryClickSyncError['reason']) {
+  /** Origin of the evidence. A local guard can also report rollback before any packet. */
+  readonly source: 'server' | 'local';
+  constructor(message: string, reason: InventoryClickSyncError['reason'], source: InventoryClickSyncError['source'] = 'local') {
     super(message);
     this.name = 'InventoryClickSyncError';
     this.reason = reason;
+    this.source = source;
   }
 }
 
@@ -237,7 +240,7 @@ function reconcileClosedContainerClick(bot: Bot, state: SyncState, pending: Pend
     windowClosedBeforeConfirm: true });
   pending.complete(new InventoryClickSyncError(
     '容器窗口已关闭，已按完整服务端背包快照恢复库存访问；本次点击未确认成功，未重试',
-    'rollback'));
+    'rollback', 'server'));
   return true;
 }
 
@@ -542,7 +545,7 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
       state.phase='ready';state.reason=undefined;state.pending=null;
       record(state,'click-reconciled',{packetSeq:state.packetSeq,sentSeq:pending.sentSeq,slot,windowId:window.id,
         fullSnapshotSeq:frame!.fullSeq,mismatchedSlots,cursorMatches,...mismatchDetails(pending,frame!,mismatchedSlots,cursorMatches!)});
-      complete(new InventoryClickSyncError('服务端已返回完整库存状态，但与本次点击预测不同；本次操作未确认成功，已同步服务端状态并恢复后续库存访问，未重试','rollback'));
+      complete(new InventoryClickSyncError('服务端已返回完整库存状态，但与本次点击预测不同；本次操作未确认成功，已同步服务端状态并恢复后续库存访问，未重试','rollback','server'));
       return;
     }
     state.phase = 'quarantined'; state.reason = `点击窗口${window.id}槽${slot}后服务端未在 ${INVENTORY_CLICK_CONFIRM_MS}ms 内确认预期结果`;

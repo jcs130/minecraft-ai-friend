@@ -112,6 +112,7 @@ describe('long travel diagnostic scope', () => {
     expect(exec.submitDetailed([{skill:'goto',at:[10,64,0],exact:true}]).accepted).toBe(true);
     await untilReport(reports, 1);
     expect(reports[0].text).toContain('精确落脚格');
+    expect(reports[0].steps[0]).toMatchObject({ code: 'noStand', decision:{ status: 'blocked', reason:'noStand' } });
     expect(reports[0].text).toContain('grass_block');
     expect(bot.pathfinder.goto).not.toHaveBeenCalled();
   });

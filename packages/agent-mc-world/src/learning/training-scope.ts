@@ -50,7 +50,7 @@ const sharedTools = new Set([
 ]);
 const commandTools = new Set(['mc_command', 'mc_do', 'mc_chat']);
 const transportCodes = new Set(['respawn_pending','MC_AUTH_UNAVAILABLE','SVC_NOT_READY','ASR_TIMEOUT','send_failed','receipt_missing',
-  'execution-context-changed','completion_unconfirmed','request_history_unavailable','PROVIDER_TIMEOUT','NETWORK_ERROR','DISCONNECTED','CONNECTION_CLOSED','INTERNAL_ERROR','LOCAL_COMMAND_PACING']);
+  'execution-context-changed','completion_unconfirmed','request_history_unavailable','PROVIDER_TIMEOUT','NETWORK_ERROR','DISCONNECTED','CONNECTION_CLOSED','INTERNAL_ERROR','LOCAL_COMMAND_PACING','LOCAL_COMMAND_TIMEOUT']);
 const gateCodes = new Set(['body_busy','queue.pending','VOICE_BUSY','CHAT_RATE_LIMITED','PUBLIC_CHAT_SUPPRESSED',
   'combat.already-escaping','combat.already-engaging','memory_write_budget','throttled','goal_arguments',
   'worker_ticket_unavailable','analysis_job_unavailable','analysis-busy','review_arguments','memory_arguments','memory_absent_in_scope','invalid_spatial_query','invalid_tool_help','redundant_poll']);
@@ -198,7 +198,10 @@ export function classifyMinecraftTerminal(
   const decision = classifyMinecraftTrace(submission,binding);
   const status = terminal.terminalStatus;
   if (status !== 'blocked' && status !== 'failed') return {status,decision};
-  const code = terminal.code ?? '';
+  return {status, decision, failure:executionFailure(terminal.code ?? '',decision,binding)};
+}
+
+function executionFailure(code: string, decision: MinecraftTraceAttribution, binding?: ScopeBoundTracePack): MinecraftTraceAttribution {
   const runtime = runtimeCodes.has(code) || transportCodes.has(code);
   const shared = executionCodes.has(code);
   const pack = !!code && !!binding?.rules.failureCodes?.includes(code);
@@ -207,7 +210,7 @@ export function classifyMinecraftTerminal(
   else if (pack && shared) failure = classify('unknown',decision.dependency,'invalid-evidence');
   else if (pack && decision.dependency !== 'unknown') failure = classify('pack','pack','pack-rule');
   else if (shared && decision.dependency !== 'unknown') failure = classify('common',decision.dependency,'execution-code');
-  return {status, decision, failure};
+  return failure;
 }
 
 // An independently read body receipt is required for step evidence. The caller
@@ -225,6 +228,8 @@ export interface MinecraftStepReview {
   /** May differ from outcome, e.g. a partial transfer with a normal return. */
   executionStatus: 'completed' | 'partial' | 'blocked' | 'noop' | 'skipped' | 'cancelled' | 'unknown';
   decision: MinecraftTraceAttribution;
+  /** Only for a failed step. A successful step earlier in the plan keeps its own evidence. */
+  failure?: MinecraftTraceAttribution;
   changed: Array<'inventory' | 'window' | 'position' | 'target' | 'equipment'>;
   /** Exact item, direction, measured net inventory delta and item receipt agree.
    * Does not attribute unrelated simultaneous changes or establish a goal. */
@@ -304,9 +309,20 @@ export function reviewMinecraftTaskSteps(
     const status = asDict(step.decision)?.status;
     const executionStatus = typeof status === 'string' && ['completed','partial','blocked','noop','skipped','cancelled'].includes(status)
       ? status as MinecraftStepReview['executionStatus'] : 'unknown';
+    // A free-form reason may contain player text. Require the native typed
+    // code as well as its matching step decision; never borrow the task cause
+    // for adjacent steps, including skipped dependencies.
+    let failure: MinecraftTraceAttribution | undefined;
+    if (step.outcome === 'fail') {
+      const reason = asDict(step.decision)?.reason;
+      failure = typeof step.code === 'string' && nonempty(step.code) && reason === step.code &&
+        (status === 'blocked' || (status === 'unknown' && runtimeCodes.has(step.code)))
+        ? executionFailure(step.code,decision,binding)
+        : classify('unknown',decision.dependency,step.code == null ? 'unresolved-result' : 'invalid-evidence');
+    }
     const items = corroboratedTransfer(call, step, effect);
     steps.push({index:i+1, outcome:step.outcome as MinecraftStepReview['outcome'], executionStatus, decision, changed,
-      ...(items !== undefined ? {corroboratedItems:items} : {})});
+      ...(failure ? {failure} : {}), ...(items !== undefined ? {corroboratedItems:items} : {})});
   }
   return {status:'matched',terminal:terminalReview,steps,goalVerified:false,trainingApproved:false};
 }

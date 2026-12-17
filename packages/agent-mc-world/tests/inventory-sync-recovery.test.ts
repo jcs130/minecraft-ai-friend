@@ -353,7 +353,7 @@ describe('failed inventory click recovery', () => {
     r.full(0,46,{31:r.raw('rotten_flesh',12),9:r.raw('oak_log',8)});
     expect(inventoryClickState(r.bot).phase).toBe('pending');
     await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS);
-    expect(await result).toMatchObject({ok:false,error:{code:'inventory-click-sync',reason:'rollback'}});
+    expect(await result).toMatchObject({ok:false,error:{code:'inventory-click-sync',reason:'rollback',source:'server'}});
     expect(inventoryClickState(r.bot).phase).toBe('ready');
     expect(inventoryReadConfirmed(r.bot)).toBe(true);
     expect(r.bot.inventory.slots[31]?.count).toBe(12);
@@ -696,7 +696,7 @@ it('reconciles a post-close player window_items snapshot instead of permanently 
   r.full(0, 46, { 9: r.raw('oak_log', 4), 36: r.raw('cooked_beef', 10) });
 
   const outcome = await settled;
-  expect(outcome).toMatchObject({ ok: false, error: { code: 'inventory-click-sync', reason: 'rollback' } });
+  expect(outcome).toMatchObject({ ok: false, error: { code: 'inventory-click-sync', reason: 'rollback', source: 'server' } });
   expect(inventoryClickState(r.bot).phase).toBe('ready');
   expect(r.bot.inventory.slots[36]?.name).toBe('cooked_beef');
 
