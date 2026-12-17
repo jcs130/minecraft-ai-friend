@@ -59,7 +59,26 @@ function refused(reason: string, failed = true): ToolOutcome {
 
 /** Only reconstruct verified geometry. Do not reflect free text, discard other
  * steps/queue instructions, or silently convert movement into a decision. */
+type RouteShape = {explore:Record<string,unknown>};
+function routeAlternatives(value: unknown): RouteShape[] | undefined {
+  if (!value || typeof value!=='object' || Array.isArray(value)) return;
+  const {at,goal,...heading}=value as Record<string,unknown>;
+  if (at===undefined || (heading.direction===undefined && heading.distance===undefined)) return;
+  // Reuse the parser on both alternatives. No copied goal, guessed distance,
+  // dropped unknown fields or implied dispatch when the caller must choose.
+  if ('error' in candidates({at,goal},[0,0,0]) || 'error' in candidates({...heading,goal},[0,0,0])) return;
+  return [{explore:{at}},{explore:heading}];
+}
 function invalidExplore(hint: string, path: string, value?: unknown): ToolOutcome {
+  const choices=routeAlternatives(value);
+  if(choices) return {
+    failed:true,
+    text:'探路只能选一个顶层写法。固定落点用 '+JSON.stringify(choices[0])+'，按方位找路用 '+JSON.stringify(choices[1])
+      +'。按原意二选一，可在 explore 内保留 goal。不要放进 steps。未执行。',
+    data:{status:'invalid_arguments',executed:false,reason:'arguments.explore',correction_choices:choices,
+      errors:[{path,expected:'explore.at OR explore.direction/distance',problem:hint}]},
+    meta:{admission:{accepted:false,dispatched:false,kind:'correction',rule:'arguments.explore'}},
+  };
   let example: {explore:Record<string,unknown>} | undefined;
   if (value && typeof value === 'object' && !Array.isArray(value) && !('error' in candidates(value,[0,0,0]))) {
     const v=value as Record<string,unknown>;
@@ -131,7 +150,8 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
         const before=structuredClone(scene);
         if (!before.position || !before.route) return refused('当前缺少探路起点。');
         const intent=candidates(args.explore,before.position);
-        if ('error' in intent) return invalidExplore(intent.error,'/explore');
+        if ('error' in intent) return invalidExplore(intent.error,'/explore',
+          Object.keys(args).length===1 ? args.explore : undefined);
         if (deciding) return refused('上一条探路选择正在进行。');
         if (!host?.decisions) return refused('当前宿主没有快决策服务；可直接用 goto 前往指定位置。');
         deciding=true;

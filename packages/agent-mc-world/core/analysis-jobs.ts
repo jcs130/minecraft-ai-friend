@@ -194,7 +194,7 @@ export const MINECRAFT_ANALYSIS_TOOL = {
       mode: { type: 'string', enum: [...SCENE_REVIEW_MODES], description: 'view only. Overview requires a viewer restricted to seen terrain.' },
       purpose: { type: 'string', enum: [...SCENE_REVIEW_PURPOSES], description: 'view only. structure_survey compares visible geometry and blocks without assigning ownership or permission.' },
       godview: GODVIEW_COMPACT_SCHEMA,
-      job_id: { type: 'string', maxLength: 40 },
+      job_id: { type: 'string', minLength: 1, maxLength: 40, description:'status/cancel require job_id from this analysis. Not a task id.' },
     },
     required: ['op'],
   },

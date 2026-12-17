@@ -1,4 +1,4 @@
-import type { LiveQueueSample, ToolOutcome } from '../src/contracts/host.ts';
+import type { LiveQueueSample, ToolDef, ToolOutcome } from '../src/contracts/host.ts';
 
 export type ActionOutcomeKind = 'ok' | 'ok_reused' | 'ok_repeat_warn' | 'fail_schema' | 'fail_cooldown'
   | 'fail_busy' | 'fail_duplicate' | 'fail_precondition' | 'fail_auth_guard' | 'fail_exec';
@@ -436,4 +436,23 @@ export function actionStateText(
   }
   if (windowId===undefined && steps===undefined && ready?.checkFooting && !running && !q?.waiting.length && !q?.hold) hint('赶路 goto.at 填 [x,z]，高度需实测');
   return lines.join('\n');
+}
+
+/** Accept exactly one accidental JSON string wrapper for these read selectors.
+ * Leave the recorded call intact and mark the repaired receipt for replay filters.
+ * Never coerce a write, free text, task, target or command. */
+export function withReadSelectorRepair(name: string, handler: ToolDef['handler']): ToolDef['handler'] {
+  const field = name === 'mc_help' ? 'skill' : name === 'mc_memory' ? 'action' : undefined;
+  if (!field) return handler;
+  const expected = field === 'skill' ? /^"[a-z][a-z0-9_]{0,55}"$/ : /^"(?:help|search|get)"$/;
+  return async (args, ctx) => {
+    const raw = args[field];
+    if (typeof raw !== 'string' || !expected.test(raw)) return handler(args, ctx);
+    const result = await handler({...args, [field]:raw.slice(1,-1)}, ctx);
+    const out = typeof result === 'string' ? { text:result } : result;
+    if (out.failed) return result;
+    const feedback = actionFeedback(out);
+    if (feedback.outcomeKind !== 'ok' && feedback.outcomeKind !== 'ok_reused') return result;
+    return { ...out, feedback:{ ...feedback, code:'arguments.adjusted' } };
+  };
 }
