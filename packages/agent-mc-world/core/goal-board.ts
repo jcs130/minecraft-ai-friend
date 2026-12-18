@@ -180,7 +180,7 @@ type GoalOp =
   | { kind: 'pause'; slot: number; reason?: string }
   | { kind: 'resume'; slot: number }
   | { kind: 'anchorSign'; slot: number; pos: readonly [number, number, number]; dimension?: string; text?: string }
-  | { kind: 'drop'; slot: number; confirmation?: { expectedRevision: number; reason: string } };
+  | { kind: 'drop'; slot: number; confirmation?: { expectedRevision: number; reason: string; cancelProject?: string } };
 
 function nonNegativeNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
@@ -460,7 +460,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     const body = args.drop as Record<string, unknown>;
     const { slot, expectedRevision } = body;
     const reason = optionalText(body.reason);
-    if (Object.keys(body).some(k => !['slot', 'expectedRevision', 'reason'].includes(k))
+    if (Object.keys(body).some(k => !['slot', 'expectedRevision', 'reason', 'cancelProject'].includes(k))
+      || (body.cancelProject!==undefined && (typeof body.cancelProject!=='string' || !body.cancelProject.trim()))
       || typeof slot !== 'number' || !Number.isInteger(slot) || slot < 1 || slot > GOAL_SLOTS
       || typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 1
       || typeof reason !== 'string' || reason.length > 2000) {
@@ -479,7 +480,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (temporary && !/(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续)/u.test(reason)) {
       return { error: `未撤销 #${slot}。暂缓用 {"pause":${slot}} 保留进度，条件恢复用 {"resume":${slot}}。drop 是永久撤销。` };
     }
-    return { kind: 'drop', slot, confirmation: { expectedRevision, reason } };
+    return { kind: 'drop', slot, confirmation: { expectedRevision, reason,
+      ...(typeof body.cancelProject==='string' ? { cancelProject:body.cancelProject } : {}) } };
   }
   const n = args[which];
   if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > GOAL_SLOTS) {

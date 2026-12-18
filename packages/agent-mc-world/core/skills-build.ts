@@ -406,6 +406,18 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     return actual !== null && placementGeometryMatches(call.state, actual);
   };
   const clearFirstCells = new Set<string>();
+  // A project is selected by its goal and binding, never by proximity alone.
+  // Decide per expanded cell before clearance, scaffold promotion or pathfinding.
+  const context = !options ? manualBuildContext(bot, ctx, cells) : undefined;
+  const guard = call.temporary ? undefined : context?.guard;
+  const skipped = new Map<string,string>();
+  const occupiedTargets: Cell[] = [];
+  const assertProject = (cell:Cell, material = call.material) => {
+    if (!guard) return;
+    if (!guard.current()) throw new SkillBlocked('施工期间目标、世界或蓝图绑定已变化，先按当前工程重查', [], 'local', 'execution-context-changed');
+    const reason = guard.mismatch(cell, material);
+    if (reason) throw new SkillBlocked(`${cellText(cell)} ${reason}，未用当前手持物施工`, [], 'local', 'target-not-ready');
+  };
   const classify = () => {
     const todo: BuildSpot[] = [];
     /** 开工前就定了局的那些格:一处一句,给逐处回报用 */
@@ -415,6 +427,13 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     let occupied = 0;
     let unloaded = 0;
     for (const s of spots) {
+      const why = guard?.mismatch(s.cell,call.material);
+      if (why) {
+        const k = cellKeyOf(s.cell);
+        skipped.set(k,`${cellText(s.cell)} ${why}`);
+        settled.set(k,why);
+        continue;
+      }
       const b = blockAtCell(bot, s.cell);
       if (!b) { unloaded++; settled.set(cellKeyOf(s.cell), '区块没加载'); }
       else if (matchesExistingTarget(s.cell, b)) {
@@ -428,6 +447,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       else if (b.boundingBox === 'block'
         || (!AIR_NAMES.has(b.name) && !LIQUIDS.has(b.name) && !isVanillaPlaceReplaceable(b.name))) {
         occupied++;
+        if (guard && occupiedTargets.length < 24) occupiedTargets.push(s.cell);
         const wrongOrientation = call.state && matchPlacedMaterialName(bot, call.material, b.name);
         settled.set(cellKeyOf(s.cell), wrongOrientation ? `现在是朝向/形态不符的${zhName(b.name)}` : `现在是${zhName(b.name)}`);
       }
@@ -436,13 +456,20 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     return { todo, already, occupied, unloaded, settled };
   };
   const first = classify();
-  // Grading, blueprint placements and automatic bridges belong to their parent step.
-  const context = !options ? manualBuildContext(bot, ctx, cells) : undefined;
+  const skippedNote = skipped.size
+    ? `蓝图「${context!.project.key}」跳过不符主体的 ${skipped.size} 格：${[...skipped.values()].slice(0,3).join('、')}。按蓝图缺格续建；独立改造先调整设计或暂停施工目标`
+    : '';
   const projectNote = () => {
+    if (skippedNote) return '。'+skippedNote;
     try { return context?.note(call.temporary ? undefined : call.material) ?? ''; }
     catch { return ''; } // A failed recheck must not turn a completed placement into a retry.
   };
   const report = (effect: BuildObservation['effect'], placedCells?: number) => {
+    if (context && guard && effect === 'blocked' && !first.todo.length && occupiedTargets.length) {
+      try {
+        if (guard.current()) Object.assign(context.project, guard.occupied(occupiedTargets));
+      } catch { /* Optional visible sampling cannot change a native result. */ }
+    }
     if (!options) recordBuild(ctx, {
       kind: 'build', mode: call.temporary ? 'temporary' : 'manual', effect,
       alreadyCells: first.already, ...(placedCells !== undefined ? { placedCells } : {}),
@@ -468,19 +495,26 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     report('trial', 0);
     return `试算${what}: ${bits.join(';')}。${stations.join('')}没动工${projectNote()}`;
   }
+  if (skipped.size === cells.length) {
+    report('blocked',0);
+    throw new SkillBlocked(skippedNote, [], 'local', 'target-not-ready');
+  }
+  const eligible = skipped.size ? cells.filter(c=>!skipped.has(cellKeyOf(c))) : cells;
   // Even an already-matching target becomes part of the intended work. Dry runs above never promote it.
   if (!call.temporary) {
-    for (const c of cells) ctx.intended?.add(cellKeyOf(c));
-    promoteTemporaryScaffold(bot, cells.filter((c) => !clearFirstCells.has(cellKeyOf(c))));
+    for (const c of eligible) ctx.intended?.add(cellKeyOf(c));
+    promoteTemporaryScaffold(bot, eligible.filter((c) => !clearFirstCells.has(cellKeyOf(c))));
   }
   if (first.todo.length === 0) {
-    if (first.already === cells.length) {
+    if (first.already === eligible.length) {
+      if (skipped.size) ctx.partial?.(skippedNote);
       report('already_matched', 0);
+      if (skipped.size) return `符合设计的 ${first.already} 格已有${label}，本次新增 0 格${projectNote()}`;
       return (one ? `${cellText(cells[0])} 本来就是${label}` : `${spanText}已经都是${label}了`) + `，本次新增 0 格${projectNote()}`;
     }
     const bits = [`${first.already} 格已经是${label}`, `${first.occupied} 格被别的方块占着`];
     if (first.unloaded > 0) bits.push(`${first.unloaded} 格区块没加载`);
-    const blockers = cells
+    const blockers = eligible
       .filter((c) => {
         const b = blockAtCell(bot, c);
         return !b || !matchesExistingTarget(c, b);
@@ -652,6 +686,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     for (const s of frontier) {
       checkAbort(ctx);
       const c = s.cell;
+      assertProject(c);
       const key = cellKeyOf(c);
       if (missCachedCells.has(key)) continue;
       let unsealedCap: { cell: Cell; material: string; state?: string } | null = null;
@@ -789,7 +824,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           if (!permit.ok) { halt = permit.reason; haltCode = 'resource-unavailable'; break; }
           let landed = false;
           try {
-            landed = await jumpPlaceBelow(bot, ctx, call.material, () => sentPlacements.add(key));
+            landed = await jumpPlaceBelow(bot, ctx, call.material, () => sentPlacements.add(key),
+              guard ? () => assertProject(c, bot.heldItem?.name ?? item.name) : undefined);
           } finally {
             await permit.finish(landed);
           }
@@ -850,6 +886,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
               const expected = existing;
               await digWithTemporaryScaffoldGuard(bot, expected, ctx, () => {
                 if (!stillInScope()) return '当前世界或连接已变化';
+                if (guard && !guard.current()) return '施工期间工程绑定已变化';
                 const actual = blockAtCell(bot, c);
                 const actualClearable = actual != null && (isReplaceableClutter(actual.name)
                   || (!call.temporary && isAutoClearableBuildCell(bot, ctx, c, actual, options)));
@@ -903,6 +940,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           options?.inBlueprint ? undefined : () => {
             checkAbort(ctx);
             if (!stillInScope()) throw new SkillBlocked('放置前世界或连接已变化');
+            assertProject(c, bot.heldItem?.name ?? item.name);
             if (isGroundedFacilityBlock(bot.heldItem?.name ?? item.name)) {
               const reason = stationSupportFailure(c);
               if (reason) throw new SkillBlocked(reason);
@@ -1038,8 +1076,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   }
   // 缺口以 remaining 中计划放置但未完成的格计；原已存在的目标方块不计缺口。
   const gap = [...remaining.values()].map((s) => cellText(s.cell));
-  if (gap.length > 0) {
-    ctx.partial?.(`${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})`);
+  if (gap.length > 0 || skipped.size) {
+    ctx.partial?.([gap.length ? `${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})` : '',skippedNote].filter(Boolean).join('；'));
   }
   report('placed', placed);
   if (listed) return `放上了 ${placed}/${cells.length} 处:${spotLines.join(';')}${tail}`;

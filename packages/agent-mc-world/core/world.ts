@@ -92,6 +92,7 @@ import { inventoryReadState } from './inventory-window-sync.ts';
 import { buriedBlueprintNote, residentialAnchor, type ResidentialGrade } from './blueprint-ground.ts';
 import { roomLayout } from './room-layout.ts';
 import { projectReading } from './project-reading.ts';
+import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
 import { currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
@@ -1936,6 +1937,18 @@ export class MinecraftWorld implements World {
   /** 已装载可执行版本的剩余耗材保留账；草稿不进账。 */
   protected readonly blueprintResources: BlueprintResourceLedger;
   protected activeBuildingBlueprintKey: string | null = null;
+  private projectExecutions?: ProjectExecutions;
+  private projectReference() {
+    const bot=this.bridge?.bot, world=readWorldIdentity(bot).key;
+    if (!world || !bot || !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey()
+      || this.blueprints.realm!==this.goalLoadedRealm || this.blueprints.dimension!==normalizeDimension(bot.game?.dimension)) return null;
+    const selected=selectConstruction(this.goalTable().list,this.blueprints.keys(),true);
+    if (!selected) return null;
+    const site=this.blueprints.binding(selected.key), design=this.blueprints.get(selected.key);
+    if (!site || !design) return null;
+    return executionReference(selected.goal,selected.key,{realm:this.goalLoadedRealm,account:(this.cfg.auth??'offline')+':'+this.cfg.username,
+      agent:this.cfg.memoryAgentId??this.botName},world,this.connectionGeneration,design,site);
+  }
   protected readonly blueprintResourceReadings = new Map<string, BlueprintResourceReading>();
   protected readonly blueprintOwnedConsumptions: BlueprintOwnedConsumption[] = [];
   protected readonly blueprintInventoryWriteDetach = new Map<Bot, () => void>();
@@ -4076,6 +4089,7 @@ export class MinecraftWorld implements World {
     this.methods.stop('Minecraft World 已停止');
     this.methodTerminals.clear();
     this.taskReadouts.clear();
+    this.projectExecutions=undefined;
     this.lastSummaryTerminal = undefined;
     this.lastFinishedTask = null;
     this.unresolvedFailure = undefined;
@@ -5292,8 +5306,14 @@ export class MinecraftWorld implements World {
       || this.blueprints.realm !== this.goalLoadedRealm || this.blueprints.dimension !== normalizeDimension(bot.game?.dimension)
       || (!pending.has(goal.blueprint) && !rows.some(r=>r.slots.includes(goal.slot)))) return;
     const free = bot.inventory?.emptySlotCount?.() ?? null;
-    const live = this.billSurvey(goal.blueprint, 'peek')?.counts;
-    return projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free, bot.entity?.position, live);
+    const live = this.billSurvey(goal.blueprint, 'peek');
+    const card = projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free, bot.entity?.position, live?.counts);
+    if (!card || pending.has(goal.blueprint)) return card;
+    const evidence=this.projectExecutions?.current(this.projectReference(),Date.now());
+    const obstacles=evidence?.reference.slot===goal.slot && evidence.conflicts.length
+      ? '上次占格 '+conflictLine(evidence.conflicts)+'。' : '';
+    const candidates=live && 'candidates' in live ? live.candidates : '';
+    return { ...card, next: obstacles+(candidates??'')+card.next };
   }
 
   private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list'], mode?: 'reserve' | Set<string>) {
@@ -5426,6 +5446,18 @@ export class MinecraftWorld implements World {
       ...(stock && stock.food <= 6 ? {meal:{food:stock.food,candidates:stock.candidates,paused:stock.paused,pending}} : {}) };
   }
 
+  /** The wait and event paths must identify the same work. A free-form script
+   * cannot self-certify progress by returning a routine-shaped object. */
+  private static methodTerminal(run: MethodRun) {
+    const status = workTermination(run);
+    const result = run.result as Record<string, unknown> | undefined;
+    const work = run.routine && status.code && status.code !== 'work_unverified' && result
+      ? { routine: run.routine, outcome: result.outcome, goalCompleted: result.goalCompleted,
+          reason: result.reason, remaining: result.remaining, inventoryDelta: result.inventoryDelta } : undefined;
+    return { phase:status.phase, evidence:{sourceHash:run.sourceHash,
+      ...(run.routine ? {routine:run.routine} : {}), ...(status.code ? {code:status.code} : {}), ...(work ? {work} : {})} };
+  }
+
   /** Wait only for the admitted method. Expiry/abort ends the wait, not the run. */
   private async scriptAdmission(run: MethodRun, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome> {
     const id = this.methodExecutionId(run.id);
@@ -5434,15 +5466,16 @@ export class MinecraftWorld implements World {
     catch (error) { if (signal?.aborted) waitingCancelled = true; else throw error; }
     const current = this.methods.read(run.id)[0];
     const terminal = current.status !== 'running';
+    const settled = terminal ? MinecraftWorld.methodTerminal(current) : null;
     const result = this.methods.inspect(run.id) as Record<string, unknown>;
     const summary = JSON.stringify({ ...result, ...(waitingCancelled ? { waitingCancelled } : {}) });
     const heading = run.routine ? '工作脚本' : '方法';
     return {
       text: this.toolLog('mc_script', args, `${heading}#${run.id}${terminal ? '已取得程序终态' : '已启动，尚无执行终态'}：${summary}`),
       ...(terminal && ['failed','cancelled'].includes(current.status) ? { failed: true } : {}),
-      execution: { kind: 'method', id, phase: terminal ? workTermination(current).phase : 'accepted', terminal,
+      execution: { kind: 'method', id, phase: settled?.phase ?? 'accepted', terminal,
         goalCompleted: false, evidence: { localId: run.id, ...(run.mode === 'execution' ? { methodStarted:true } : {}),
-          ...(run.routine ? { routine: run.routine } : {}) } },
+          ...(settled?.evidence ?? (run.routine ? { routine: run.routine } : {})) } },
     };
   }
 
@@ -6878,9 +6911,8 @@ export class MinecraftWorld implements World {
     }
     const work = run.routine && run.result && typeof run.result === 'object'
       && (run.result as { schema?: string }).schema === 'agent-mc.work/v1' ? run.result as Record<string, unknown> : undefined;
-    const resultStatus = workTermination(run);
-    const workSummary = work ? { routine: run.routine, outcome: work.outcome, goalCompleted: work.goalCompleted,
-      reason: work.reason, remaining: work.remaining, inventoryDelta: work.inventoryDelta } : undefined;
+    const resultStatus = MinecraftWorld.methodTerminal(run);
+    const workSummary = resultStatus.evidence.work;
     let blobs: BlobInput[] | undefined = receipt ? [{ bytes: new TextEncoder().encode(JSON.stringify({ ...receipt, versions: procedure!.versions })),
       mime: PROCEDURE_RECEIPT_MIME, name: 'procedure-run.json', fallbackText: '方法完整执行回执；按执行 UUID 查询摘要，再按调用编号展开。' }] : undefined;
     if (work) (blobs ??= []).push({ bytes: new TextEncoder().encode(JSON.stringify({ runId: run.id, executionId: this.methodExecutionId(run.id),
@@ -6906,8 +6938,7 @@ export class MinecraftWorld implements World {
       + (workSummary ? `工作结果 ${workSummary.outcome}，goalCompleted=${String(workSummary.goalCompleted)}，原因 ${String(workSummary.reason)}；逐格回执已保存。` : '')
       + '脚本结束不等于原目标已达成。核对执行后状态，修订方法并记录已验证范围。', true,
     { execution:{kind:'method',id:this.methodExecutionId(run.id),phase:resultStatus.phase,terminal:true,
-       goalCompleted:false,evidence:{sourceHash:run.sourceHash,receipt:receipt??null,
-         ...(resultStatus.code?{code:resultStatus.code}:{}),...(workSummary ? {work:workSummary} : {})}}, meta: { runId: run.id, sourceHash: run.sourceHash, status: run.status, ...(workSummary ? {work:workSummary} : {}), ...(receipt ? { procedureReceipt: {
+       goalCompleted:false,evidence:{...resultStatus.evidence,receipt:receipt??null}}, meta: { runId: run.id, sourceHash: run.sourceHash, status: run.status, ...(workSummary ? {work:workSummary} : {}), ...(receipt ? { procedureReceipt: {
       schema: receipt.schema, executionId: receipt.executionId, root: receipt.root, status: receipt.status } } : {}) }, blobs });
   }
 
@@ -7199,11 +7230,12 @@ export class MinecraftWorld implements World {
         .reduce((acc, item) => { acc.set(item.name, (acc.get(item.name) ?? 0) + item.count); return acc; }, new Map<string, number>());
       const invLine = [...invTop.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20)
         .map(([name, count]) => `${name}×${count}`).join(', ') || '(空)';
-      const activeBpKey = this.blueprints.keys().find(k => this.blueprints.binding(k)?.anchor != null) ?? this.blueprints.keys()[0] ?? null;
+      const activeBpKey = this.activeBlueprintKey();
       const activeBp = activeBpKey ? this.blueprints.get(activeBpKey) : null;
       const activeBinding = activeBpKey ? this.blueprints.binding(activeBpKey) : null;
       const bpLine = activeBp && activeBinding
-        ? `活跃蓝图:${activeBp.key} 锚点:${JSON.stringify(activeBinding.anchor)} 游标:${activeBinding.cursor}/${activeBp.plan.steps.length}`
+        ? `活跃蓝图:${activeBp.key} 锚点:${JSON.stringify(activeBinding.anchor)} 连续游标:${activeBinding.cursor}/${activeBp.plan.steps.length}（不是匹配格数）`
+          + (this.billSurvey(activeBp.key,'refresh')?.summary ?? '。当前缺格未核实，不能按游标猜落点。')
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
       const goalsLine = ((focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
@@ -8456,6 +8488,14 @@ export class MinecraftWorld implements World {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
+    if (op.kind==='block' && this.projectExecutions) {
+      const receipt=this.projectExecutions.current(this.projectReference(),Date.now());
+      if (receipt && receipt.reference.slot===op.slot && (!op.step || receipt.reference.step===op.step)) {
+        const checked=checkedBlockerReason(op.reason,receipt);
+        if ('error' in checked) return '[mc_goal 失败] '+checked.error;
+        op.reason=checked.reason;
+      }
+    }
     if (op.kind === 'drop') {
       const goal = table.list.find(g => g.slot === op.slot);
       // A revision check and a reason express intent, not cancellation by
@@ -8463,6 +8503,10 @@ export class MinecraftWorld implements World {
       if (goal && (!op.confirmation || op.confirmation.expectedRevision === (goal.revision ?? 1))) {
         const refusal = this.extensionGoalDropRejection?.(goal);
         if (refusal) { markPackRejection?.(); return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销。${refusal}`; }
+        const site=goal.blueprint ? this.blueprints?.binding?.(goal.blueprint) : null;
+        if (goal.blueprint && site?.startedAt!=null && op.confirmation?.cancelProject!==goal.blueprint) {
+          return '[mc_goal 失败] 已开工，未撤销。卡住先 block 或 pause，保留工地、材料与原目标；永久取消才给 drop 加 cancelProject:'+JSON.stringify(goal.blueprint)+'。';
+        }
       }
     }
     if (op.kind === 'drop' && !op.confirmation) {
@@ -9962,11 +10006,10 @@ export class MinecraftWorld implements World {
   protected activeBlueprintKey(): string | null {
     const loaded = this.blueprints.keys();
     if (loaded.length === 0) return null;
-    const named = [...new Set(this.goalTable().list
-      .map((g) => g.blueprint)
-      .filter((k): k is string => k !== null && loaded.includes(k)))];
-    if (named.length === 1) return named[0];
-    if (named.length > 1) return null;
+    const goals=this.goalTable().list;
+    const linked=selectConstruction(goals,loaded);
+    if(linked) return linked.key;
+    if(goals.some(g=>g.blueprint || (g.kind==='build' && g.target))) return null;
     return loaded.length === 1 ? loaded[0] : null;
   }
 
@@ -10046,6 +10089,7 @@ export class MinecraftWorld implements World {
       keys: () => this.blueprints.keys(),
       activeKey: () => this.activeBlueprintKey(),
       recentBuildKey: () => current() ? this.activeBuildingBlueprintKey : null,
+      projectBuildKey: () => current() ? this.projectReference()?.blueprint ?? null : null,
       bind: (key, anchor) => {
         if (!current()) return;
         this.blueprints.bind(key, anchor);
@@ -10388,7 +10432,8 @@ export class MinecraftWorld implements World {
     const pct = matched ? 100 : Math.min(99, Math.round(100 * d.matched / Math.max(1, d.total)));
     if (!design.plan.steps.some(s => s.item === 'water_bucket')) {
       const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格。已扣除实测符合的格子。';
-      return { remaining, text, summary: text, pct, counts };
+      const candidates=remainingCandidates(d,b.anchor);
+      return { remaining, text:text+candidates, summary:text+candidates, pct, counts, candidates };
     }
     const water = remaining.filter(s => s.item === 'water_bucket').reduce((n,s) => n+s.cells,0);
     const needs = billForSteps(remaining).lines
@@ -11375,11 +11420,16 @@ export class MinecraftWorld implements World {
     const isScoutOrDryRunTask = name === 'mc_scout'
       || parsed.steps.every((step) => ('dryRun' in step && step.dryRun === true)
         || INTERNAL_TASK_SKILLS.has(step.skill) || step.skill === 'chat');
+    const project = !isScoutOrDryRunTask && parsed.steps.some(s=>s.skill==='build' && !s.dryRun)
+      ? this.projectReference() : null;
     const accepted = this.executor.submit(parsed.steps, mode.mode, args.steps, (value, retryAfterMs, completed, rejected, taskId, count, warned) => {
       sameShapeCount = count;
       repeatWarning = warned;
       admitted = value;
       admittedTaskId = taskId;
+      if (value && project && taskId!==undefined) {
+        (this.projectExecutions??=new ProjectExecutions()).submit(this.executionEpoch+':'+taskId,project);
+      }
       completedImmediately = completed === true;
       rejection = rejected;
       if (value && taskId !== undefined && isScoutOrDryRunTask) {
@@ -15185,7 +15235,16 @@ export class MinecraftWorld implements World {
         && (diag.code === 'noStand' || diag.code === 'noSupport')) {
       (this.actionWindow ??= new ActionWindow()).recordFootingMiss(this.actionScope(), Date.now());
     }
+    let projectReceipt;
+    if(firstTerminal && r.taskId!==undefined && this.projectExecutions && taskSkills.includes('build')) {
+      try {
+        projectReceipt=this.projectExecutions.settle(this.executionEpoch+':'+r.taskId,this.projectReference(),
+          reportedSteps.map(s=>s.observation),Date.now());
+        if(projectReceipt) this.billSurveys?.delete(projectReceipt.reference.blueprint);
+      } catch { /* A missing world binding must never swallow a terminal. */ }
+    }
     const taskMeta: Record<string, unknown> = {
+      ...(projectReceipt ? {projectReceipt} : {}),
       taskPhase,
       ...(taskSkills.length ? { taskSkills } : {}),
       taskSpeechVisibility: isInternalActionReceipt ? 'silent' : 'ambient',

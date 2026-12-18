@@ -72,12 +72,13 @@ it('identifies grass after a material edit, preserving review and clearance barr
   expect(bot.placeBlock).not.toHaveBeenCalled();
 });
 
-it.each(['adjacent','different design','unavailable readback'])('allows manual placement and reports only the new cell (%s)', async scenario => {
+it.each(['adjacent','different design','unavailable readback','mixed project'])('allows manual placement and reports only the new cell (%s)', async scenario => {
   const {bot,ctx,record,desk,site} = rig();
   if (scenario !== 'adjacent') {
     Object.assign(desk, {recentBuildKey: () => site.key});
     site.anchor = [-682,64,0];
-    site.blueprint.layers[0][0][12] = 'minecraft:torch';
+    site.blueprint.layers[0][0][scenario === 'mixed project' ? 11 : 12] = 'minecraft:torch';
+    if (scenario === 'mixed project') Object.assign(desk, {projectBuildKey: () => site.key});
     site.plan = compileBlueprint(site.blueprint);
   }
   const require = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
@@ -103,8 +104,9 @@ it.each(['adjacent','different design','unavailable readback'])('allows manual p
   });
   const text = await skillBuild(bot, {skill:'build',material:'cobblestone',shape:'line',anchors:[[-671,64,0],[-670,64,0]]},ctx);
   expect(text.includes('[-670,64,0] 设计为 minecraft:torch')).toBe(scenario === 'different design');
+  if (scenario === 'mixed project') expect(text).toContain('跳过不符主体的 1 格');
   expect(bot.placeBlock).toHaveBeenCalledTimes(1);
-  expect(record.mock.lastCall?.[0]).toMatchObject({mode:'manual',effect:'placed',placedCells:1,alreadyCells:1,
+  expect(record.mock.lastCall?.[0]).toMatchObject({mode:'manual',effect:'placed',placedCells:1,alreadyCells:scenario === 'mixed project' ? 0 : 1,
     project:scenario === 'adjacent' ? {insideCells:1,outsideCells:1} : {insideCells:2,outsideCells:0}});
   expect(desk.progress).not.toHaveBeenCalled();
 });
@@ -157,6 +159,57 @@ it('compares expanded manual targets with the bound YZX design without claiming 
   expect(record.mock.lastCall?.[0]).toMatchObject({effect:'trial',placedCells:0});
   expect(bot.placeBlock).not.toHaveBeenCalled();
   expect(desk.progress).not.toHaveBeenCalled();
+});
+
+it('filters non-design and wrong-material cells before any manual project action, including existing supports', async () => {
+  const {bot,ctx,desk,site,record} = rig();
+  Object.assign(desk,{recentBuildKey:()=>site.key,projectBuildKey:()=>site.key});
+  const intended = new Set<string>();
+  const partial = vi.fn();
+  Object.assign(ctx,{intended,partial});
+  site.blueprint.layers[0][3][2]='minecraft:torch';
+  site.blueprint.layers[0][3][3]='minecraft:structure_void';
+  site.blueprint.layers[0][3][4]='minecraft:air';
+  const call = {skill:'build' as const,material:'cobblestone',shape:'line' as const,
+    anchors:[[-681,64,3],[-679,64,3]] as PositionXYZ[]};
+  await expect(skillBuild(bot,call,ctx)).rejects.toThrow(/跳过.*3 格.*torch.*不计入主体.*留空/);
+  expect(intended.size).toBe(0);
+  expect(record.mock.lastCall?.[0]).toMatchObject({effect:'blocked',placedCells:0,alreadyCells:0});
+  await expect(skillBuild(bot,{...call,anchors:[[-682,64,3],[-679,64,3]]},ctx)).resolves.toContain('符合设计的 1 格');
+  expect(intended.size).toBe(1);
+  expect(partial).toHaveBeenCalledWith(expect.stringContaining('跳过'));
+  expect(bot.placeBlock).not.toHaveBeenCalled();
+  expect(bot.dig).not.toHaveBeenCalled();
+  await expect(skillBuild(bot,{...call,temporary:true},ctx)).resolves.toContain('新增 0 格');
+  site.blueprint.site_mode='retrofit';
+  await expect(skillBuild(bot,call,ctx)).resolves.toContain('新增 0 格');
+  site.blueprint.site_mode='new';
+  Object.assign(desk,{projectBuildKey:()=>null});
+  await expect(skillBuild(bot,call,ctx)).resolves.toContain('新增 0 格');
+});
+
+it.each([null,'unrelated'])('protects the live binding on first use with recent key %s', async recent => {
+  const {bot,ctx,desk,site}=rig();
+  Object.assign(desk,{activeKey:()=>recent,recentBuildKey:()=>recent,projectBuildKey:()=>site.key});
+  site.blueprint.layers[0][3][2]='minecraft:torch';
+  await expect(skillBuild(bot,{skill:'build',material:'cobblestone',shape:'line',
+    anchors:[[-681,64,3],[-681,64,3]]},ctx)).rejects.toThrow(/跳过.*torch/);
+  expect(bot.placeBlock).not.toHaveBeenCalled();
+  expect(bot.dig).not.toHaveBeenCalled();
+});
+
+it('attaches only actually occupied, visible cells with the live material and design coordinates', async () => {
+  const {bot,ctx,desk,site,record} = rig('grass_block');
+  Object.assign(desk,{recentBuildKey:()=>site.key,projectBuildKey:()=>site.key});
+  const nameAt=(p:Vec3)=>p.z === 1 && p.y === 64 ? (p.x === -680 ? 'dirt':'grass_block'):'air';
+  Object.assign(bot,{entity:{position:new Vec3(-681.5,64,3.5),height:1.8},blockAt:(p:Vec3)=>({
+    name:nameAt(p),position:p,boundingBox:nameAt(p)==='air'?'empty':'block',getProperties:()=>({})})});
+  site.blueprint.layers[0][1].fill('minecraft:dirt');
+  await expect(skillBuild(bot,{skill:'build',material:'dirt',anchors:[[-682,64,1],[-681,64,1],[-680,64,1]]},ctx)).rejects.toThrow(/占格/);
+  expect(record.mock.lastCall?.[0].project.conflicts).toEqual([
+    {at:[-682,64,1],actual:'grass_block',expected:'dirt'},
+    {at:[-681,64,1],actual:'grass_block',expected:'dirt'},
+  ]);
 });
 
 it('keeps manual design comparisons advisory and excludes temporary, automatic and retrofit work', async () => {

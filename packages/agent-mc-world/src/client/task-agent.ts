@@ -1,5 +1,6 @@
 import { validateMinecraftDoneChecks } from './done-checks.ts';
 import { taskDimensionChanged, taskLevel } from './task-store.ts';
+import { TaskWatchdog, taskWatchdogSample, type TaskWatchdogSample } from './task-watchdog.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import type { ExecutionReceipt } from '../contracts/protocol.ts';
@@ -62,6 +63,8 @@ export interface MinecraftTaskStep {
   replayed?: false;
   text?: string;
   execution?: Pick<ExecutionReceipt, 'kind' | 'id' | 'phase' | 'terminal'>;
+  /** Private checkpoint for resuming the same ticket; not a goal verdict. */
+  watchdog?: TaskWatchdogSample;
 }
 
 export interface MinecraftTaskBriefing {
@@ -287,11 +290,6 @@ function buildCompactTurnDelta(
   };
 }
 
-function isArgumentRejectionText(text: string | undefined): boolean {
-  if (!text) return false;
-  return /参数修正|invalid_arguments|minimal_legal_example|Invalid .*argument|must be|required|missing|expected|未知参数|缺少必填|格式错误/iu.test(text);
-}
-
 function trimConversationWindow(items: WorkerConversationItem[], maxItems = 26): WorkerConversationItem[] {
   if (items.length <= maxItems) return items;
   // Preserve item 0 (immutable Ticket brief) + the most recent call/output pairs without splitting a pair.
@@ -471,7 +469,14 @@ export async function runMinecraftTask(
   const occurrence = checkpoint ? createHash('sha256').update(JSON.stringify([initial.run, id])).digest('hex') : id;
   const startedAtMs = options.initialState?.startedAtMs ?? Date.now();
   const steps: MinecraftTaskStep[] = options.initialState?.steps ? structuredClone([...options.initialState.steps]) : [];
-  const stepBaseOffset = steps.length;
+  // Verification refusals or argument-correction turns can consume a sequence
+  // number without dispatch. Never alias an old physical request on resume.
+  const requestPrefix = 'task-agent:' + occurrence + ':';
+  const stepBaseOffset = steps.reduce((max, step) => {
+    if (!step.requestId.startsWith(requestPrefix)) return max;
+    const sequence = Number(step.requestId.slice(requestPrefix.length));
+    return Number.isSafeInteger(sequence) ? Math.max(max, sequence) : max;
+  }, steps.length);
   let before: ReturnType<MinecraftTaskBodyPort['currentFacts']> | undefined = options.initialState?.before;
   let scratchpad = options.initialState?.scratchpad ?? '';
   let conversation: WorkerConversationItem[] = options.initialState?.conversation
@@ -541,11 +546,9 @@ export async function runMinecraftTask(
       }))
     : undefined;
   const watchdogLimit = options.watchdogLimit ?? 3;
-  let consecutiveStalls = 0;
-  let lastStallKey = '';
-  let consecutiveSameStall = 0;
+  const watchdog = new TaskWatchdog(watchdogLimit);
+  for (const prior of steps) watchdog.record(prior.watchdog);
   let lastQueueRead: string | undefined;
-  let lastArgCorrectionSig = '';
   let deliveredSteeringCount = 0;
   const callerContext = typeof options.context === 'string' && options.context.trim() ? options.context.trim().slice(0, 1500) : undefined;
   const callerDoneCriteria = typeof options.doneCriteria === 'string' && options.doneCriteria.trim() ? options.doneCriteria.trim().slice(0, 400) : undefined;
@@ -631,7 +634,10 @@ export async function runMinecraftTask(
     for (let turn = 1; turn <= maxTurns; turn++) {
       if (!sameBody()) return finalize('interrupted', 'Body connection changed. Inspect the original request IDs.');
       signal.throwIfAborted();
-      const baseAvailable = client.tools().filter(tool => !allow || allow.has(tool.name));
+      // Ticket orchestration belongs to the caller, including on custom body
+      // ports which expose their own orchestration tools in the general list.
+      const baseAvailable = client.tools().filter(tool => (!allow || allow.has(tool.name))
+        && !['mc_worker', 'mc_task_agent', client.toolPrefix + '_worker', client.toolPrefix + '_task_agent'].includes(tool.name));
       const available = filterToolsForRole(baseAvailable, client.toolPrefix, options.role);
       const facts = client.currentFacts();
       const helpTool = available.find(tool => tool.name === client.toolPrefix + '_tool_help')?.name;
@@ -683,7 +689,7 @@ export async function runMinecraftTask(
           facts: buildFocusedWorkerFacts(facts, 4800),
           tools: compactTools,
           nativeTools,
-          recent: structuredClone(steps.slice(-12)),
+          recent: structuredClone(steps.slice(-12).map(({watchdog:_watchdog, ...step})=>step)),
           conversation: structuredClone(conversation),
           verificationFailed,
           ...(verificationFeedback ? { verificationFeedback } : {}),
@@ -809,6 +815,14 @@ export async function runMinecraftTask(
         : capModelText(reply.text, 3200);
       if (reply.execution) step.execution = executionRef(reply.execution);
       else if (bodyId) delete step.execution;
+      let obstacle: string | undefined;
+      const recordSample = (execution?: ExecutionReceipt) => {
+        if (watchdogLimit <= 0) return;
+        const reading = taskWatchdogSample(step.tool, args, step.failed === true, reply.text, execution);
+        if (reading.sample) step.watchdog = reading.sample;
+        obstacle = reading.obstacle;
+      };
+      if (!reply.execution || reply.execution.terminal) recordSample(reply.execution);
       checkpoint?.onStep('returned', step);
       if (client.pendingBarrier() === requestId) client.acknowledgeBarrier(requestId);
       let preexisting: string | undefined;
@@ -819,7 +833,10 @@ export async function runMinecraftTask(
           const known = client.task(kind, executionId);
           const terminal = known?.terminal ? known : await client.pollTaskTerminal?.(kind, executionId, signal);
           if (terminal?.terminal) {
+            if (terminal.kind !== kind || terminal.id !== executionId)
+              return finalize('interrupted', 'Mismatched terminal. Reconcile the original execution ID before continuing.');
             step.execution = executionRef(terminal);
+            recordSample(terminal);
             step.text = capModelText(JSON.stringify(terminal), 3200);
             checkpoint?.onStep('terminal', step);
             break;
@@ -853,6 +870,7 @@ export async function runMinecraftTask(
       if (unchangedQueue) delete live.queue;
       const outputPayload: Record<string, unknown> = {
         failed: step.failed === true,
+        ...(obstacle ? {obstacle, recovery:'核实阻碍是否改变，优先换可达站位、路径或目标格。无安全替代时说明具体阻碍。'} : {}),
         ...(step.execution ? { execution: step.execution } : {}),
         receipt: capModelText(step.text ?? '', 2400),
         ...(preexisting ? { verificationFeedback: preexisting } : {}),
@@ -866,35 +884,11 @@ export async function runMinecraftTask(
       conversation = trimConversationWindow(conversation);
       checkpoint?.onState?.({ scratchpad, conversation });
 
-      // Watchdog：允许单次参数自纠不计入卡死计数；连续失败/同类阻塞则自动停手。
-      if (watchdogLimit > 0) {
-        const phase = step.execution?.phase;
-        const stalled = step.failed === true || phase === 'blocked' || phase === 'rejected';
-        if (stalled) {
-          const argError = step.failed === true && !step.execution && isArgumentRejectionText(step.text);
-          const sig = `${step.tool}:${phase ?? 'err'}:${(step.text ?? '').replace(/\d+/g, '#').slice(0, 80)}`;
-          if (argError && sig !== lastArgCorrectionSig) {
-            // Give the model 1 clean self-correction turn using the returned schema/contract.
-            lastArgCorrectionSig = sig;
-          } else {
-            consecutiveStalls++;
-            if (sig === lastStallKey) consecutiveSameStall++;
-            else { lastStallKey = sig; consecutiveSameStall = 1; }
-            if (consecutiveSameStall >= 2 || consecutiveStalls >= watchdogLimit) {
-              const brief = (step.text ?? phase ?? '连续受阻').replace(/\s+/g, ' ').slice(0, 180);
-              return finalize(
-                'blocked',
-                `Watchdog 拦截：连续 ${consecutiveStalls} 步受阻/失败（同类重复 ${consecutiveSameStall} 次；最近：${brief}）。`
-                + '已自动停手避免空耗；可先查明阻塞点后调用 mc_worker {"action":"resume"} 续做，或用 mc_analyze {op:"diagnose"} 深度排查。',
-              );
-            }
-          }
-        } else if (!queueRead) {
-          consecutiveStalls = 0;
-          lastStallKey = '';
-          consecutiveSameStall = 0;
-          lastArgCorrectionSig = '';
-        }
+      const stopped = watchdog.record(step.watchdog);
+      if (stopped) {
+        return finalize('blocked',
+          `Watchdog 拦截：连续 ${stopped.failures} 步受阻/失败（同类重复 ${stopped.repeated} 次；最近：${obstacle}）。`
+          + '已停手。先核对现场或用 mc_analyze 深度排查；换可达站位、方法或确认条件变化后再续做。');
       }
     }
     if (options.windowed) {
@@ -914,8 +908,9 @@ export async function runMinecraftTask(
         try {
           const terminal = await awaitTaskRead(client.pollTaskTerminal?.(last.execution.kind, last.execution.id, deadline)
             ?? Promise.resolve(null), deadline);
-          if (terminal) last.execution = executionRef(terminal);
-          else {
+          if (terminal && terminal.id === last.execution.id && terminal.kind === last.execution.kind && terminal.terminal)
+            last.execution = executionRef(terminal);
+          else if (!terminal) {
             await awaitTaskRead(client.call(last.tool, { op: 'stop', requestId: last.requestId }, {
               requestId: last.requestId + ':stop', signal: deadline,
               ...(options.cooperative ? { workerCall: true } : { taskOwner: owner }),

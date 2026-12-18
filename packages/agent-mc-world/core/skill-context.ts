@@ -138,6 +138,8 @@ export interface BlueprintDesk {
   activeKey(): string | null;
   /** Last bound work site for evidence only. Never selects a design to execute. */
   recentBuildKey?(): string | null;
+  /** A unique active construction goal, never inferred from the order of the blueprint catalog. */
+  projectBuildKey?(): string | null;
   /** 首次开工登记锚点(realm 域) */
   bind(key: string, anchor: PositionXYZ): void;
   /** 改造模式的初探结果与锚点。 */

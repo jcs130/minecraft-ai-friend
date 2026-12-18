@@ -4,6 +4,7 @@
  * 只管一格一格地放与站位,放什么、放成什么形状由技能族决定。
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setImmediate as yieldPlacementSearch } from 'node:timers/promises';
 import type { Bot } from 'mineflayer';
 import pathfinderPkg, { type PartiallyComputedPath } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
@@ -134,7 +135,7 @@ export function pushPocketLine(bot: Bot, lines: string[], cells: Cell[], airCell
  * 仍按实心判——那条路要的就是站得上去。
  */
 export async function jumpPlaceBelow(bot: Bot, ctx: SkillContext, material?: string,
-  onSent?: () => void): Promise<boolean> {
+  onSent?: () => void, beforeSend?: () => void): Promise<boolean> {
   const feet = bot.entity.position.floored();
   const below = bot.blockAt(feet.offset(0, -1, 0));
   if (!below || below.boundingBox !== 'block') return false;
@@ -151,7 +152,7 @@ export async function jumpPlaceBelow(bot: Bot, ctx: SkillContext, material?: str
         await sleep(25);
       }
       if (bot.entity.position.y - feet.y >= 1.05) {
-        await placeWithDispatch(bot, below, 'up', onSent);
+        await placeWithDispatch(bot, below, 'up', onSent, beforeSend);
       }
     } catch (err) {
       if (err instanceof Aborted || err instanceof SkillBlocked) throw err;
@@ -797,7 +798,7 @@ export function buildSpots(bot: Bot, call: PlaceCall & { state?: string }): Buil
 
 /**
  * Near an occluded target, GoalPlaceBlock's generic ray can accept the current
- * stance or an unusable face. Search a single walk-only slice for a different
+ * stance or an unusable face. Search a bounded walk-only route for a different
  * stance with the actual material/face constraints, then walk to its feet cell.
  * This runs BEFORE the placement. It never retries a sent or uncertain click.
  */
@@ -818,7 +819,7 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
   goal.isEnd = node => {
     if ((node.x === start.x && node.z === start.z)
       || (node.x === cell.x && node.z === cell.z)
-      || Math.abs(node.y - start.y) > 1 || Math.hypot(node.x - start.x, node.z - start.z) > 4) return false;
+      || Math.abs(node.y - start.y) > 1 || Math.hypot(node.x - cell.x, node.z - cell.z) > 5) return false;
     const feet = new Vec3(node.x, node.y, node.z);
     return dryLanding(bot, feet) && !nearLavaAt(bot, feet)
       && clickable(feet.offset(.5, currentEyeHeight(bot), .5));
@@ -827,10 +828,25 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
   try {
     // getPathTo would replace the live pathfinder context. Only consume a
     // complete, short route from the independent iterator, never a partial.
-    const plan: PartiallyComputedPath | undefined = pf.getPathFromTo(pf.movements, bot.entity.position, goal, {
-      timeout: 60, tickTimeout: 25, optimizePath: false, searchRadius: 6,
-    }).next().value?.result;
-    if (plan?.status !== 'success' || plan.path.length > 6 || plan.path.some(step =>
+    // Nearby furniture behind a wall can require walking around to an
+    // entrance. Bound total work and yield between slices; reach and sight
+    // are checked from the destination rather than from the original feet.
+    const movements = pf.movements;
+    const detourSteps = 16;
+    const search = pf.getPathFromTo(movements, bot.entity.position, goal, {
+      timeout: 60, tickTimeout: 16, optimizePath: false, searchRadius: detourSteps,
+    });
+    let plan: PartiallyComputedPath | undefined;
+    for (let slice = 0; slice < 4; slice++) {
+      plan = search.next().value?.result;
+      if (plan?.status !== 'partial') break;
+      await yieldPlacementSearch();
+      checkAbort(ctx);
+      if (!inScope() || pf.movements !== movements || pf.goal != null || !start.equals(bot.entity.position.floored())) {
+        throw new SkillBlocked('施工换位探路中身体、形势或世界已变化，先复核现场', [], 'local', 'execution-context-changed');
+      }
+    }
+    if (plan?.status !== 'success' || plan.path.length > detourSteps || plan.path.some(step =>
       step.toBreak.length || step.toPlace.length || step.parkour)) return false;
     const dest = plan.path.at(-1);
     if (!dest || !goal.isEnd(dest)) return false;
@@ -838,7 +854,7 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
     ctx.diag?.write({ lane: 'skill', event: 'build-stance-detour', taskId: ctx.taskId,
       msg: '参照面受阻，沿已核实的步行路线换站位后复核', data: { target: cell, start,
         stance: { x: dest.x, y: dest.y, z: dest.z }, steps: plan.path.length } });
-    await gotoGoalOnce(bot, new goals.GoalBlock(dest.x, dest.y, dest.z), ctx, 3_500);
+    await gotoGoalOnce(bot, new goals.GoalBlock(dest.x, dest.y, dest.z), ctx, Math.max(3_500, plan.path.length * 350));
     checkAbort(ctx);
     if (!inScope()) throw new SkillBlocked('施工换位期间世界或连接已变化', [], 'local', 'execution-context-changed');
     const after = blockAtCell(bot, cell);

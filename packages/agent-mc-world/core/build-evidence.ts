@@ -7,6 +7,8 @@ import type { Cell } from './geometry.ts';
 import type { BlueprintSite, SkillContext } from './skill-context.ts';
 import { bboxFromAnchorSize } from './spatial-contracts.ts';
 import { readWorldIdentity } from './world-scope.ts';
+import { observedBlock } from './perception-sight.ts';
+import { blockAtCell } from './cell-facts.ts';
 
 /** Step-local facts only. The bounding box doesn't prove a design match, and
  * a net change doesn't attribute a placement to a particular builder. */
@@ -27,6 +29,7 @@ export interface BuildObservation {
     matchedBefore?: number;
     matchedAfter?: number;
     matchedDelta?: number | null;
+    conflicts?: Array<{ at: PositionXYZ; actual: string; expected: string }>;
   };
 }
 
@@ -34,11 +37,39 @@ export function recordBuild(ctx: SkillContext, reading: BuildObservation): void 
   try { ctx.recordObservation?.({ ...reading }); } catch { /* Evidence cannot change a native outcome. */ }
 }
 
-/** Four cells is the maximum grading margin. Only show nearby context, with
- * no inference that a separate structure or temporary support is a mistake. */
+/** Use a small, visible, current sample. A historical survey cannot establish a current obstruction. */
+function sampleConflicts(bot: Bot, cells: Iterable<{ at: PositionXYZ; expected: string; actual?: string }>) {
+  const conflicts: NonNullable<NonNullable<BuildObservation['project']>['conflicts']> = [];
+  let budget = 24;
+  for (const {at, expected, actual} of cells) {
+    if (--budget < 0 || conflicts.length >= 8) break;
+    const [x,y,z] = at;
+    const live = blockAtCell(bot,{x,y,z});
+    if (!live || isAirState('minecraft:'+live.name) || !observedBlock(bot,{x,y,z})) continue;
+    const want = blockIdOf(expected).replace(/^minecraft:/u,'');
+    if (live.name === want || (actual && blockIdOf(actual).replace(/^minecraft:/u,'') !== live.name)) continue;
+    conflicts.push({at:[x,y,z],actual:live.name,expected:want});
+  }
+  return conflicts.length ? {conflicts} : {};
+}
+
+/** A design state can require an intermediate item (e.g. dirt for farmland). */
+function mismatch(bot: Bot, state: string, material: string): string | null {
+  if (isStructureVoidState(state)) return '不计入主体';
+  if (isAirState(state)) return '设计留空';
+  const method = blueprintPlacementMethod(state);
+  if (method.item !== null && matchMaterialName(bot.registry, material, method.item)) return null;
+  if (method.item !== null && method.kind === 'use' && method.baseItem?.some(item=>matchMaterialName(bot.registry,material,item))) return null;
+  return `设计为 ${blockIdOf(state)}`;
+}
+
+/** Four cells is the maximum grading margin. Only a goal-bound site can gate
+ * placements. A nearby project or a single catalog entry is not enough. */
 export function manualBuildContext(bot: Bot, ctx: SkillContext, cells: Cell[]) {
   const desk = ctx.blueprints?.();
-  const key = desk?.recentBuildKey?.() ?? desk?.activeKey?.();
+  // The durable binding survives a reconnect. The last rendered/visited plan may be unrelated.
+  const boundKey = desk?.projectBuildKey?.();
+  const key = boundKey ?? desk?.recentBuildKey?.() ?? desk?.activeKey?.();
   const site = key && desk ? desk.get(key) : null;
   if (!site?.anchor || site.startedAt === null || site.cursor >= site.plan.steps.length) return;
   const { min, max } = bboxFromAnchorSize(site.anchor, site.blueprint.size_xyz);
@@ -59,37 +90,45 @@ export function manualBuildContext(bot: Bot, ctx: SkillContext, cells: Cell[]) {
   const proximity = outsideCells
     ? `。蓝图「${site.key}」范围 [${min}]..[${max}]，本单 ${outsideCells}/${cells.length} 格目标在图外，不计入主体。续建主体请按蓝图试算`
     : `。位于蓝图「${site.key}」范围内，主体进度待按图复核`;
-  // A manual order has no project identity. Compare its targets only as a
-  // receipt hint when both selectors agree before and after the action.
   const startedAt = site.startedAt;
-  const selected = () => desk?.recentBuildKey?.() === key && desk?.activeKey?.() === key;
-  const compare = !outsideCells && world.key && project.versionId && startedAt != null
+  const selected = () => boundKey != null
+    ? desk?.projectBuildKey?.() === key
+    : desk?.projectBuildKey?.() == null && desk?.recentBuildKey?.() === key && desk?.activeKey?.() === key;
+  const compare = insideCells > 0 && world.key && project.versionId && startedAt != null
     && site.key === key && site.blueprint.site_mode === 'new' && selected();
-  const note = (material?: string): string => {
-    if (!compare || !material) return proximity;
+  const sameSite = () => {
     const current = readWorldIdentity(bot);
     const binding = desk?.get(project.key);
-    if (world.key !== current.key || world.revision !== current.revision || world.dimensionType !== current.dimensionType
-      || binding?.key !== project.key || binding.versionId !== project.versionId || binding.startedAt !== startedAt
-      || !binding.anchor?.every((v,i) => v === project.anchor[i]) || !selected()) return '';
+    return world.key === current.key && world.revision === current.revision && world.dimensionType === current.dimensionType
+      && binding?.key === project.key && binding.versionId === project.versionId && binding.startedAt === startedAt
+      && binding.anchor?.every((v,i) => v === project.anchor[i]) && selected();
+  };
+  const design = ({x,y,z}:Cell) => site.blueprint.layers[y-min[1]]?.[z-min[2]]?.[x-min[0]];
+  const guard = compare && boundKey === key ? {
+    current: sameSite,
+    mismatch: (cell:Cell, material:string) => {
+      const state = design(cell);
+      return state ? mismatch(bot,state,material) : null;
+    },
+    occupied: (targets:Cell[]) => sampleConflicts(bot, targets.slice(0,24).flatMap(cell=>{
+      const state = design(cell);
+      return state ? [{at:[cell.x,cell.y,cell.z] as PositionXYZ, expected:state}] : [];
+    })),
+  } : undefined;
+  const note = (material?: string): string => {
+    if (!compare || !material || outsideCells) return proximity;
+    if (!sameSite()) return '';
     const differences: string[] = [];
     for (const {x,y,z} of cells) {
-      const state = binding.blueprint.layers[y-min[1]]?.[z-min[2]]?.[x-min[0]];
+      const state = design({x,y,z});
       if (!state) continue;
-      const at = `[${x},${y},${z}]`;
-      if (isStructureVoidState(state)) differences.push(`${at} 不计入主体`);
-      else if (isAirState(state)) differences.push(`${at} 设计留空`);
-      else {
-        const method = blueprintPlacementMethod(state);
-        if (method.item === null || method.kind !== 'place' || matchMaterialName(bot.registry, material, method.item)) continue;
-        if (method.item === 'dirt' && matchMaterialName(bot.registry, material, 'grass_block')) continue;
-        differences.push(`${at} 设计为 ${blockIdOf(state)}`);
-      }
+      const why = mismatch(bot,state,material);
+      if (why) differences.push(`[${x},${y},${z}] ${why}`);
       if (differences.length === 2) break;
     }
     return differences.length ? `。对照蓝图「${project.key}」本单目标 ${differences.join('、')}，主体进度待复核` : proximity;
   };
-  return { project, note };
+  return { project, note, guard };
 }
 
 /** Reuse the two existing site surveys. Never subtract readings with
@@ -110,8 +149,14 @@ export function blueprintEvidence(bot: Bot, ctx: SkillContext, site: BlueprintSi
       && world.key && current.key === world.key && current.revision === world.revision
       && current.dimensionType === world.dimensionType;
     const matchedDelta = comparable && after ? after.matched - base.matchedBefore : null;
+    let conflicts = {};
+    if (comparable && after && effect !== 'trial') {
+      try {
+        conflicts = sampleConflicts(bot,after.conflicts.slice(0,24).map(c=>({at:c.pos,expected:c.expect,actual:c.actual})));
+      } catch { /* An unavailable observation must not invalidate the measured delta. */ }
+    }
     recordBuild(ctx, {kind:'build', mode:'blueprint', effect,
-      project: { ...base, ...(comparable && after ? { matchedAfter: after.matched } : {}), matchedDelta }});
+      project: { ...base, ...(comparable && after ? { matchedAfter: after.matched } : {}), matchedDelta, ...conflicts }});
     if (!after) return '';
     return matchedDelta === null ? '前后读数不可比，未计匹配变化。'
       : `本次匹配 ${base.matchedBefore}→${after.matched} 格（净变化 ${matchedDelta > 0 ? '+' : ''}${matchedDelta} 格）。`;
