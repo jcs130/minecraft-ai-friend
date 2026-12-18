@@ -2830,7 +2830,13 @@ export class MinecraftWorld implements World {
         || snap.health === null || (fleeFloor > 0 && snap.health <= fleeFloor)
         || !Number.isFinite(velocity.y) || velocity.y < -0.4
         || observedAt - Math.max(this.lastDamageNoticeAt, this.lastReflexHurtAt) < 12_000
-        || threats.some(entity => entity.distance <= 8),
+        // Passive tracking also reports mobs behind solid floors. Do not let
+        // a distant, confirmed obstruction suppress idle decisions forever.
+        // Keep all risk facts and conservative movement/cursor/boat gates.
+        || threats.some(entity => entity.distance <= 8 && (
+          entity.distance <= 6 || entity.visible !== false
+          || entity.observation?.visibility !== 'occluded' || entity.observation.lineOfSight !== false
+          || riding || !!bot?.inventory?.selectedItem || !!queue.running || queue.waiting.length > 0)),
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
     const engaging = queue?.hold && this.combat?.fighting
