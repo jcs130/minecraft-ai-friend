@@ -222,6 +222,8 @@ export interface WorldRequestFacts {
   /** Fresh typed fields for optional host-side bounded decision stability checks. */
   decisionStability?: { sampledAtMs: number; identity: unknown; dimension: string | null;
     position: readonly [number, number, number] | null; health: number | null; food: number | null;
+    /** Capacity from the same living sample. Null while unknown or inconsistent. Older producers may omit it. */
+    maxHealth?: number | null;
     guards: Readonly<Record<string, unknown>>;
     /** Producer-owned current navigation identity, not permission to interrupt or execute a route. */
     route?: { generation: number; positionEpoch: number; speedBlocksPerSec: number;

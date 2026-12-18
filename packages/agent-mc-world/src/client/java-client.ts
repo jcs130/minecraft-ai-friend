@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { JAVA_CLIENT_PROTOCOL, type JavaClientConfiguration, type JavaClientAction, type JavaClientState } from '../contracts/java-client.ts';
 import type { ToolDef, ToolOutcome, ToolCallContext, WorldHost, WorldRequestFacts, World } from './contracts.ts';
 import type { MinecraftClientConfig } from './config.ts';
+import { healthLimit } from '../../core/entity-max-health.ts';
 import { PhotographyService, PHOTO_TOOL } from '../../core/photography.ts';
 import { KNOWLEDGE_TOOL, queryMinecraftKnowledge } from '../../core/knowledge.ts';
 import { serveNativeView } from './native-view.ts';
@@ -136,6 +137,7 @@ export class JavaClientWorld implements World {
         identity: [state.uuid, state.username, state.server, state.generation,state.reflexScope??null], dimension: typeof state.dimension === 'string' ? state.dimension : null,
         position: state.position?.length === 3 && state.position.every(Number.isFinite) ? [state.position[0], state.position[1], state.position[2]] : null,
         health: typeof state.health === 'number' && Number.isFinite(state.health) ? state.health : null,
+        maxHealth: state.connected ? healthLimit(state.health, state.maxHealth) : null,
         food: typeof state.food === 'number' && Number.isFinite(state.food) ? state.food : null,
         guards: { body: [state.uuid, state.username, state.server, state.generation, state.dimension,state.reflexScope??null], authorization: this.connectionReadiness() } },
       ...(native ? {experience:{scope:{realm:`java:${native.expectedServer.toLowerCase().replace(/:25565$/, '')}`,

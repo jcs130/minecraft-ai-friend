@@ -1,5 +1,5 @@
 import type { Bot } from 'mineflayer';
-import { entityMaxHealth } from './entity-max-health.ts';
+import { entityMaxHealth, healthLimit } from './entity-max-health.ts';
 import { onConnectionEnd } from './connection-end.ts';
 
 type Point = { at: number; sequence: number; source: string; [key: string]: unknown };
@@ -12,11 +12,22 @@ interface State {
   selfId: number | null; sequence: number; events: Point[]; display: Map<string, number>; hearts: Set<string>; dispose(): void;
 }
 const states = new WeakMap<Bot, State>();
+const SETTLE_MS = 250;
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 function settle(s:State,now:number) {
-  if(!s.closed&&!s.baseline&&s.current!==null&&s.current>0&&s.maximum!==null&&s.maximum>0&&s.current<=s.maximum+0.001&&now-s.changedAt>=250)
+  if(!s.closed&&!s.baseline&&s.current!==null&&s.current>0&&s.maximum!==null&&s.maximum>0&&s.current<=s.maximum+0.001&&now-s.changedAt>=SETTLE_MS)
     s.baseline={current:s.current,maximum:s.maximum,at:now};
 }
+/** Pair the entity snapshot with this connection's current-life packets.
+ * A retained entity attribute after respawn cannot establish a new baseline.
+ * Avoid copying the event history into every decision frame. */
+export function liveHealthLimit(bot: Bot | null, current: unknown, maximum: unknown, now: number): number | null {
+  const s = bot && states.get(bot);
+  if (!s || s.closed || !finite(now) || !finite(s.selfId) || s.selfId !== bot?.entity?.id
+    || s.current !== current || s.maximum !== maximum || now - s.changedAt < SETTLE_MS) return null;
+  return healthLimit(current, maximum);
+}
+
 /** Native channels remain separate. In particular, a quickly recovered loss is NOT declared harmless. */
 export function installHealthSources(bot: Bot): () => void {
   const previous=states.get(bot);if(previous)return previous.dispose;
@@ -68,7 +79,7 @@ export function installHealthSources(bot: Bot): () => void {
 export function healthSources(bot: Bot, now=Date.now()) {
   const s=states.get(bot);if(!s)return null;
   const coherent=s.current!==null&&s.current>0&&s.maximum!==null&&s.maximum>0&&s.current<=s.maximum+0.001;
-  const settled=coherent&&now-s.changedAt>=250;
+  const settled=coherent&&now-s.changedAt>=SETTLE_MS;
   settle(s,now);
   return {schema:'native-health-sources/v1' as const,epoch:s.epoch,
     disconnected:s.closed,synchronisation:s.closed?'disconnected':s.current===null?'unavailable':!s.baseline?'initializing':settled?'stable':'transition',
