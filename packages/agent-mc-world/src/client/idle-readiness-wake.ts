@@ -109,8 +109,12 @@ export class IdleReadinessWakePolicy {
       || q?.observedAt !== body.observedAt || q.hold !== null || q.running !== null || q.waiting?.length !== 0) return;
     // One re-evaluation on the existing budget. Do not repeat the original
     // failure or require another state change just to check a prerequisite.
-    if (!r.pausedGoalsOnly && work.project && (work.recheck && !r.blockedGoalsOnly?.length
-      || !work.recheck && r.blockedGoalsOnly?.length===1 && r.blockedGoalsOnly[0]===work.project.slot)) {
+    const ids = r.blockedGoalsOnly;
+    const multi = ids && ids.length>1 && ids.length<=5 && new Set(ids).size===ids.length
+      && ids.every(n=>Number.isSafeInteger(n) && n>0 && n<100)
+      && work.projectHold && work.obstacle && ids.includes(work.projectHold.slot) && ids.includes(work.obstacle.slot);
+    if (!r.pausedGoalsOnly && work.project && (work.recheck && !ids?.length
+      || !work.recheck && (multi || !work.projectHold && ids?.length===1 && ids[0]===work.project.slot))) {
       const advice = constructionChoice(work, true);
       if (advice) return {advice, due:this.retryIssued && body.observedAt-this.idleSinceMs>=120_000};
     }

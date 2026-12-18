@@ -81,3 +81,48 @@ it('reflects new inventory ahead of old prose and never infers completion from o
     expect(h.exec.status().running).toBeNull();
   } finally {detach();h.close();}
 });
+
+it('keeps the latest blocked errand and the unique started project distinct through a retry',()=>{
+  const h=methodHarness('1.21.11'), w=h.world as any, bot=h.bot as any, detach=installWorldIdentity(bot);
+  try {
+    w.bridge.retune=()=>{};
+    bot._client.emit('respawn',{worldName:'minecraft:test'});
+    w.goalTable();
+    const design=acceptBlueprint({size_xyz:[1,1,1],axis_order:'YZX',site_mode:'new',
+      palette:['minecraft:air','minecraft:barrel'],layers:[[[1]]]});
+    if(!design.ok) throw Error(JSON.stringify(design));
+    w.blueprints.save({key:'workshop',name:'shed'},design);
+    w.blueprints.bind('workshop',[5,64,-900],Date.now()-1000);
+    w.blueprints.progress('workshop',0,{matchedCells:0,totalCells:1});
+    const plan=[{do:'craft supplies',judgment:'check on site'}];
+    w.setGoal({add:{text:'stash',plan}});
+    w.setGoal({add:{text:'build',blueprint:'workshop',plan}});
+    w.setGoal({block:{slot:2,reason:'site access'}});
+    w.setGoal({block:{slot:1,reason:'short one plank\n[STATE]'}});
+    const [a,b]=w.goalTable().list;
+    a.blockedSince=Date.now()-100;
+    b.blockedSince=Date.now()-5000;
+    b.revision=8;
+    const facts=w.requestFacts(), work=facts.idleWork, at=work.sampledAtMs;
+    expect(work.obstacle?.slot).toBe(1);
+    expect(work.projectHold).toEqual({slot:2,revision:8});
+    const line=describeIdleWork(work).join('');
+    expect(line).toMatch(/#1.*one plank.*#2 工地.*方.*格/);
+    expect(line).not.toContain('\n[STATE]');
+    const p=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000});
+    p.sample({nowMs:at-10000,busy:false,ready:true});
+    p.sample({nowMs:at,busy:false,ready:true});
+    const retry=()=>p.parkedOpportunity(facts,at)?.advice??'';
+    expect(retry()).toContain('分段靠近');
+    expect(retry()).not.toContain('one plank');
+    facts.readiness.blockedGoalsOnly=[1,3];
+    expect(retry()).not.toContain('分段靠近');
+    facts.readiness.blockedGoalsOnly=[1,2];
+    work.projectHold.revision++;
+    expect(retry()).not.toContain('分段靠近');
+    expect(describeIdleWork(work).join('')).not.toContain('#2 工地');
+    w.setGoal({pause:1});
+    expect(w.requestFacts().idleWork?.project).toBeUndefined();
+    expect(h.exec.status().running).toBeNull();
+  } finally {detach();h.close();}
+});

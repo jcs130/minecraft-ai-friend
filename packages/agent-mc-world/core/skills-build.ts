@@ -2681,7 +2681,7 @@ export async function skillBuildBlueprint(
   }
   const observeRemaining = (): void => {
     if (site.versionId) desk.observeRemaining?.(site.key, site.versionId, anchor,
-      diff.remaining.map((step) => step.index), diff.placements);
+      diff.remaining.map((step) => step.index), diff.placements, diff.unknown === 0);
   };
   observeRemaining();
   const head = `「${site.key}」${site.name ? `「${site.name}」` : ''}`

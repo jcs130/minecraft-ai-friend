@@ -28,6 +28,8 @@ export interface IdleWorkFacts {
   recheck?: {slot: number; revision: number};
   /** Last recorded blocker. Neither a new task nor evidence that the prerequisite has cleared. */
   obstacle?: {slot:number; revision:number; reason:string};
+  /** On a fully blocked board, the unique site can differ from the latest obstacle. */
+  projectHold?: {slot:number; revision:number};
   /** Live projection for a single started project. Never a grant to resume. */
   project?: {slot:number; revision:number; summary:string; next:string; other:string};
   blockedBuild?: {
@@ -85,13 +87,21 @@ export function currentIdleWork(facts: WorldRequestFacts | Pick<WorldRequestFact
  * Only usable with the matching slot and revision in this same sample. */
 export function constructionChoice(work: IdleWorkFacts, alternative = false): string | undefined {
   const p = work.project;
-  const held = work.recheck ?? work.obstacle ?? work.blockedBuild;
+  if (work.projectHold && (work.recheck || work.blockedBuild || !work.obstacle)) return;
+  const held = work.projectHold ?? work.recheck ?? work.obstacle ?? work.blockedBuild;
   if (!p || !held || work.parked || work.goal || work.bodyReady || work.intention || work.furnace || work.meal ||
       p.slot !== held.slot || p.revision !== held.revision || !Number.isSafeInteger(p.slot) || p.slot<1 ||
       !Number.isSafeInteger(p.revision) || p.revision<1) return;
-  return p.summary + '。受阻仅暂停原单。若已获自主授权、现场安全且无停手或等候约定，本轮' +
+  const b = work.obstacle;
+  const other = !alternative && b && b.slot !== p.slot
+    ? `#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(blockerNote(b.reason))}。可换途径补前提，勿反复去已到的同一点。另有` : '';
+  return other + p.summary + '。受阻仅暂停原单。若已获自主授权、现场安全且无停手或等候约定，本轮' +
     (alternative ? '换办法：'+p.other : '先解决前提：'+p.next) +
     '条件实证改变后再恢复工程；暂不可行就另做一件能验收的事。';
+}
+
+function blockerNote(reason:string) {
+  return reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim().slice(0,90).replace(/[\uD800-\uDBFF]$/u,'');
 }
 
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
@@ -145,7 +155,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
     lines.push(`#${slot} v${revision} 已改计划，仍受阻。遵守停手与等待约定。若获准自主行动且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
   } else if (work?.obstacle) {
     const b=work.obstacle;
-    const note=b.reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim().slice(0,90).replace(/[\uD800-\uDBFF]$/u,'');
+    const note=blockerNote(b.reason);
     lines.push(`#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(note)}。先换办法解决前提，确认变化后再续。仍受阻时可先做独立的小事，保留原目标，遵守暂停和等候约定。`);
   }
   if (work?.furnace) {

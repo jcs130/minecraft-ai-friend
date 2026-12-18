@@ -11,7 +11,8 @@ interface SiteReading {
 /** A read model, not another journal. The original goal and its predicates
  * stay intact. Never turn inventory, a material lead or a cursor into a pass. */
 export function projectReading(goal: MinecraftGoal, site: SiteReading | undefined,
-  materials: readonly GoalMaterialRow[], pending: ReadonlySet<string>, free: number | null) {
+  materials: readonly GoalMaterialRow[], pending: ReadonlySet<string>, free: number | null,
+  position?: {x: number; z: number}) {
   const key = goal.blueprint;
   if (!key || goal.status === 'paused' || !site || site.startedAt == null
     || site.anchor.length !== 3 || !site.anchor.every(Number.isSafeInteger)) return;
@@ -20,8 +21,23 @@ export function projectReading(goal: MinecraftGoal, site: SiteReading | undefine
     && Number.isSafeInteger(totalCells) && matchedCells >= 0 && matchedCells <= totalCells && totalCells > 0;
   const where = '[' + site.anchor.join(',') + ']';
   const state = '#' + goal.slot + ' 工地' + where + (measured ? ' 上次匹配' + matchedCells + '/' + totalCells + '格' : ' 格数待核');
-  const rows = materials.filter(r=>r.slots.includes(goal.slot));
   const incomplete = pending.has(key);
+  if (incomplete && position && Number.isFinite(position.x) && Number.isFinite(position.z)) {
+    const dx = site.anchor[0]! - position.x, dz = site.anchor[2]! - position.z;
+    const distance = Math.hypot(dx, dz);
+    // Four chunks is a presentation threshold only. The anchor is not a safe landing cell.
+    if (distance >= 64 && Number.isSafeInteger(Math.round(distance))) {
+      const octant = (Math.round(Math.atan2(dx, -dz) * 4 / Math.PI) + 8) % 8;
+      const direction = ['北', '东北', '东', '东南', '南', '西南', '西', '西北'][octant];
+      return {
+        slot: goal.slot, revision: goal.revision ?? 1,
+        summary: state + `，工地在${direction}方，水平相距约${Math.round(distance)}格，余量待复测`,
+        next: '可查本世界已验证的返程方式，回工地安全外沿复测，别在远处试摆或按旧缺口补采。',
+        other: '可按地形分段靠近工地安全外沿，每段核对实到位置与剩余距离，避免绕圈。',
+      };
+    }
+  }
+  const rows = materials.filter(r=>r.slots.includes(goal.slot));
   const gaps = rows.filter(r=>r.carried<r.required);
   const held = rows.filter(r=>r.carried>=r.required);
   const own = gaps.find(r=>r.retrieve && r.sources[0]);

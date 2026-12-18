@@ -44,6 +44,8 @@ interface BlueprintReserveProject {
   key: string;
   versionId: string;
   remaining: readonly BlueprintStep[];
+  /** From an earlier full survey, valid for protection only. */
+  reserveLines?: readonly {item:string; need:number}[];
 }
 
 interface BlueprintResourceOverride {
@@ -94,7 +96,7 @@ export class BlueprintResourceLedger {
     const next = new Map<string, { versionId: string; bill: Record<string, number> }>();
     for (const project of projects) {
       const bill = Object.fromEntries(
-        billForSteps(project.remaining).lines
+        (project.reserveLines ?? billForSteps(project.remaining).lines)
           .filter((line) => line.need > 0)
           .map((line) => [line.item, line.need]),
       );

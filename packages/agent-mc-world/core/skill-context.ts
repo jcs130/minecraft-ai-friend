@@ -146,7 +146,7 @@ export interface BlueprintDesk {
   progress(key: string, cursor: number, metrics?: { doneSteps?: number; matchedCells?: number; totalCells?: number }): void;
   /** 已有施工回读的事实；未加载的目标仍保留在待放置集合中。 */
   observeRemaining?(key: string, versionId: string, anchor: PositionXYZ,
-    remainingSteps: readonly number[], placements: Readonly<Record<number, readonly PositionXYZ[]>>): void;
+    remainingSteps: readonly number[], placements: Readonly<Record<number, readonly PositionXYZ[]>>, complete?: boolean): void;
   /** 最近施工回读的材料需求；不产生额外方块扫描。 */
   remainingBill?(key: string): readonly BlueprintStep[];
   retryResourceState?(): unknown;
