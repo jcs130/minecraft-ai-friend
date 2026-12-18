@@ -12,7 +12,7 @@ interface SiteReading {
  * stay intact. Never turn inventory, a material lead or a cursor into a pass. */
 export function projectReading(goal: MinecraftGoal, site: SiteReading | undefined,
   materials: readonly GoalMaterialRow[], pending: ReadonlySet<string>, free: number | null,
-  position?: {x: number; z: number}) {
+  position?: {x: number; z: number}, live?: {matched:number; total:number; conflicts:number}) {
   const key = goal.blueprint;
   if (!key || goal.status === 'paused' || !site || site.startedAt == null
     || site.anchor.length !== 3 || !site.anchor.every(Number.isSafeInteger)) return;
@@ -20,8 +20,12 @@ export function projectReading(goal: MinecraftGoal, site: SiteReading | undefine
   const measured = matchedCells != null && totalCells != null && Number.isSafeInteger(matchedCells)
     && Number.isSafeInteger(totalCells) && matchedCells >= 0 && matchedCells <= totalCells && totalCells > 0;
   const where = '[' + site.anchor.join(',') + ']';
-  const state = '#' + goal.slot + ' 工地' + where + (measured ? ' 上次匹配' + matchedCells + '/' + totalCells + '格' : ' 格数待核');
   const incomplete = pending.has(key);
+  const current = !incomplete && live && [live.matched,live.total,live.conflicts].every(Number.isSafeInteger)
+    && live.matched>=0 && live.matched<=live.total && live.total>0 && live.conflicts>=0;
+  const state = '#' + goal.slot + ' 工地' + where + (current
+    ? ` 现场匹配${live.matched}/${live.total}格，冲突${live.conflicts}格`
+    : measured ? ' 上次匹配' + matchedCells + '/' + totalCells + '格' : ' 格数待核');
   if (incomplete && position && Number.isFinite(position.x) && Number.isFinite(position.z)) {
     const dx = site.anchor[0]! - position.x, dz = site.anchor[2]! - position.z;
     const distance = Math.hypot(dx, dz);
@@ -58,8 +62,16 @@ export function projectReading(goal: MinecraftGoal, site: SiteReading | undefine
   if (!incomplete && gaps.length && free===0) {
     next = '背包已满，先在获准处存一整组非预留杂物腾格，再核对缺口。' + next;
   }
+  // Try a different location, not another item in the same unreachable box.
+  const firstAt = own ? own.sources[0]?.at : lead?.lead?.at;
+  const alternative = firstAt && gaps.find(r=>r.lead && r.lead.at.some((n,i)=>n!==firstAt[i]));
+  const missing = own ?? lead ?? need;
   const other = incomplete ? verify : need && (lead || own)
     ? '取不到就改补'+need.item+'×'+need.missing+'，先核配方。'
+    : alternative?.lead
+    ? '原箱走不通就换线索。箱['+alternative.lead.at.join(',')+']曾见'+alternative.item+'，先核归属与余量，有权才补差额×'+(alternative.required-alternative.carried)+'。'
+    : missing && missing.item!=='water_bucket' && missing.required<=64
+    ? '原路不通可先查本服配方；能自制且不占其他预留时，可用 craft_to_stock 补'+missing.item+'到随身'+missing.required+'个，按入包验收。'
     : gaps.length ? '暂不可得就'+verify : '仍受阻就保留工程，改做能独立验收的小事。';
   const summary = state + (incomplete ? '，余量待复测' :
     (gaps.length ? '，随身不足 '+gaps.slice(0,4).map(r=>r.item+' '+r.carried+'/'+r.required).join('、') : '') +
