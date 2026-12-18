@@ -1,5 +1,11 @@
 import type { Bot } from 'mineflayer';
 
+/** A capacity belongs to this living sample. Do not infer one from current HP. */
+export function healthLimit(current: unknown, maximum: unknown): number | null {
+  return typeof current === 'number' && Number.isFinite(current) && current > 0
+    && typeof maximum === 'number' && Number.isFinite(maximum) && maximum >= current ? maximum : null;
+}
+
 /** Native attributes include server modifiers; a missing maximum stays unknown. */
 export function entityMaxHealth(entity: Bot['entity']): number | null {
   const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);

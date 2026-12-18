@@ -113,6 +113,7 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
   let pending: Request | undefined;
   let facts: WorldRequestFacts | null = null;
   let nativeWorkPending: boolean | undefined;
+  let nativeMaxHealth: number | null = null;
   let sampleEpoch = 0;
   let levelRevision = 0;
   let world: WorldRequestFacts['world'];
@@ -161,7 +162,7 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
         observedAt: new Date().toISOString() };
     }
     const intention = notebook.intention();
-    const activity = bodyActivity(facts, !!pending, facts ? nativeWorkPending : undefined);
+    const activity = bodyActivity(facts, !!pending, facts ? nativeWorkPending : undefined, facts ? nativeMaxHealth : null);
     if (adapter.activitySample) {
       const native = nativeActivity(adapter, id, digest(JSON.stringify([bound, executionPrefix(id)])), !!pending);
       // An older idle heartbeat cannot overrule a fresh busy sample.
@@ -215,6 +216,7 @@ export function createBodyAdapterWorld(adapter: BodyAdapter, expected?: BodyWorl
     if (facts.experience) facts.experience.scope = localScope(id);
     notebook.load();
     nativeWorkPending = snap.workPending ?? undefined;
+    nativeMaxHealth = snap.maxHealth;
     return facts;
   }
 
