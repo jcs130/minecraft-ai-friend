@@ -2560,6 +2560,36 @@ export class Executor {
   }>();
   /** 位置与移动状态未变时，重复提交同一个单步 goto 的短窗口。 */
   private readonly recentGotoRequests = new Map<string, number>();
+  // Only the last failed body action can explain a lossy XYZ -> XY projection.
+  // Keep evidence locally, never infer a destination from the wording of a receipt.
+  private blockedPoint?: {bot:WeakRef<Bot>; dimension:string; revision:number; time:number; x:number; y:number; z:number};
+
+  private recordBlockedPoint(bot:Bot, call:SkillCall | undefined): void {
+    this.blockedPoint = undefined;
+    if (!call || ('dryRun' in call && call.dryRun)) return;
+    const point = call.skill === 'goto' && !call.groundY
+      && (!call.dimension || normalizeDimension(call.dimension) === worldDimensionOf(bot)) ? call.at
+      : call.skill === 'excavate' && call.shape === 'box' && call.anchors.length === 2
+        && call.anchors[0].every((n,i)=>n === call.anchors[1][i]) ? call.anchors[0] : undefined;
+    if (!point || !point.every(Number.isSafeInteger)) return;
+    const [x,y,z] = point as [number,number,number];
+    this.blockedPoint = {bot:new WeakRef(bot), dimension:worldDimensionOf(bot),
+      revision:readWorldIdentity(bot).revision, time:Date.now(), x,y,z};
+  }
+
+  private horizontalRecoveryCorrection(bot:Bot, call:SkillCall, now:number): string | undefined {
+    const prev=this.blockedPoint, p=bot.entity?.position;
+    if (!prev || !p || call.skill!=='goto' || !call.groundY || call.dryRun
+      || call.at[0]!==prev.x || call.at[2]!==prev.y || prev.y===prev.z) return;
+    if (now<prev.time || now-prev.time>30_000 || prev.bot.deref()!==bot
+      || prev.revision!==readWorldIdentity(bot).revision || prev.dimension!==worldDimensionOf(bot)
+      || (call.dimension && normalizeDimension(call.dimension)!==prev.dimension)) return;
+    const {x,y,z}=prev;
+    const distance=Math.hypot(p.x-x,p.z-y);
+    if (!(Math.hypot(p.x-x,p.z-z)<=16 && distance>=64)) return;
+    return `刚才受阻的位置是 [${x},${y},${z}]。二维 goto 按 [x,z] 读，[${x},${y}] 会把高度当成 z，走约 ${Math.round(distance)} 格。`
+      + `若仍在原处作业，水平位置是 [${x},${z}]，请核对遮挡和可站位置；若确实要远行，请核实目的地并给出完整三维坐标。未移动，原队列保留。`;
+  }
   private readonly inspections = new InspectionGuard();
   /** 定向 find 在起点命中同一可见物、实际未行军时，不让同地重复观测刷成进展。 */
   private readonly unmovedFindHits = new Map<string, {
@@ -2826,6 +2856,11 @@ export class Executor {
       };
     }
     // 首步的相对锚点按受理位置冻结；后续步骤仍按各自执行时的位置解析。
+    if (bot && !scout && steps.length===1 && first?.skill==='goto' && first.groundY) {
+      const correction=this.horizontalRecoveryCorrection(bot,first,at);
+      if (correction) return {receipt:correction,accepted:false,
+        rejection:{kind:'correction',rule:'navigation.height-as-z'}};
+    }
     const p = bot?.entity?.position;
     const frozen = p ? freezeFirstStep(steps, { x: Math.floor(p.x), y: Math.floor(p.y), z: Math.floor(p.z) }) : null;
     const calls = frozen?.steps ?? steps;
@@ -5638,6 +5673,7 @@ export class Executor {
   /** 连接消失会使旧 Bot 上的当前、冻结和排队工作全部失效。 */
   onConnectionLost(reason = 'Minecraft 连接断开'): void {
     this.executionEpoch += 1;
+    this.blockedPoint = undefined;
     this.findHistory.clear();
     const current = this.task;
     const frozen = this.frozen;
@@ -5740,6 +5776,7 @@ export class Executor {
   /** 死亡是执行边界：旧身体上的当前、冻结和排队工作全部失效。 */
   cancelForDeath(): void {
     this.executionEpoch += 1;
+    this.blockedPoint = undefined;
     this.findHistory.clear();
     this.cancelActiveAttack();
     const current = this.task;
@@ -7336,8 +7373,13 @@ export class Executor {
       lane: 'task', event: report.kind, taskId: report.taskId, msg: text,
     });
     const lastLanding = t?.stepLog.at(-1);
-    const failedWaterStep = t?.stepLog.find(step => step.outcome === 'fail' || step.outcome === 'partial');
-    const retryKey = t && failedWaterStep ? waterRetryKey(t.steps[failedWaterStep.step - 1]) : undefined;
+    const failedStep = t?.stepLog.find(step => step.outcome === 'fail' || step.outcome === 'partial');
+    const retryKey = t && failedStep ? waterRetryKey(t.steps[failedStep.step - 1]) : undefined;
+    if (bot && t && !t.scout) {
+      const blocked = report.kind==='blocked' && lastLanding?.outcome==='fail'
+        ? t.steps[lastLanding.step-1] : undefined;
+      this.recordBlockedPoint(bot,blocked);
+    }
     this.opts.report({ ...report, text,
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
       ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck, code }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,

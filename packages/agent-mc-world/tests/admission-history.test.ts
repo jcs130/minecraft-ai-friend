@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { Executor } from '../core/executor.ts';
 import { ServerActionWait } from '../core/server-action-wait.ts';
 import { orderForStow, orderForTake, rememberStorageAccessFailure, rememberStorageWriteFailure } from '../core/containers.ts';
-import type { SkillCall } from '../core/skills.ts';
+import { parseSteps, type SkillCall } from '../core/skills.ts';
 import { methodHarness } from './method-harness.ts';
 
 const require = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
@@ -23,6 +23,50 @@ function rig() {
     log: { child() { return this; }, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {} } as never });
   return { exec, bot };
 }
+
+function parsed(raw:unknown) {
+  const result=parseSteps([raw]);
+  if ('error' in result) throw Error(result.error);
+  return result.steps;
+}
+
+function finishPoint(r:ReturnType<typeof rig>, raw:unknown, failed=true) {
+  const e=r.exec as any, flag={epoch:e.executionEpoch,aborted:false};
+  e.task={id:19,flag,steps:parsed(raw),stepLog:[{step:1,outcome:failed?'fail':'ok',why:null}]};
+  e.finish(flag,{taskId:19,kind:failed?'blocked':'done',text:'opaque'});
+}
+
+it.each(['excavate','goto'])('keeps the queue when a blocked %s is projected onto XY instead of XZ',skill=>{
+  const r=rig(), before=vi.fn();
+  try {
+    finishPoint(r,{skill,at:[3,73,-2]});
+    const pending=r.exec.submitDetailed(parsed({skill:'goto',at:[18,5]}),'append');
+    const outcome=r.exec.submitDetailed(parsed({skill:'goto',at:[3,73]}),'now',undefined,before);
+    expect(outcome).toMatchObject({accepted:false,rejection:{kind:'correction',rule:'navigation.height-as-z'}});
+    expect(outcome.receipt).toContain('[3,-2]');
+    expect(before).not.toHaveBeenCalled();
+    expect(r.exec.status().waiting.map(t=>t.id)).toEqual([pending.taskId]);
+    expect(r.exec.submitDetailed(parsed({skill:'goto',at:[3,-2]}),'append').accepted).toBe(true);
+  } finally {r.exec.shutdown();}
+});
+
+it.each(['explicit','relative','near','farOrigin','expired','world','succeeded','box','dryRun','newBot','differentX','differentZ'])
+('respects legitimate destinations and stale evidence (%s)',variant=>{
+  const r=rig();
+  try {
+    const y=variant==='near'?40:73;
+    finishPoint(r,variant==='box'?{skill:'excavate',shape:'box',anchors:[[3,y,-2],[4,y,-2]]}:
+      {skill:'excavate',at:[3,y,-2]},variant!=='succeeded');
+    if (variant==='farOrigin') r.bot.entity.position=new Vec3(50,65,0);
+    if (variant==='world') r.bot.game.dimension='the_nether';
+    if (variant==='expired') (r.exec as any).blockedPoint.time-=31_000;
+    if (variant==='newBot') (r.exec as any).opts.getBot=()=>({...r.bot});
+    const at=variant==='explicit'?[3,64,y]:variant==='relative'?['~3','~73']:
+      variant==='differentX'?[4,y]:variant==='differentZ'?[3,y+1]:[3,y];
+    const out=r.exec.submitDetailed(parsed({skill:'goto',at,...(variant==='dryRun'?{dryRun:true}:{})}),'append');
+    expect(out.rejection?.rule).not.toBe('navigation.height-as-z');
+  } finally {r.exec.shutdown();}
+});
 
 it('keeps the original route when an append repeats it, allows a new tail and a revised queued plan', () => {
   const {exec}=rig();
