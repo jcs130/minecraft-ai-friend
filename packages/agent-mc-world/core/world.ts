@@ -92,6 +92,8 @@ import { inventoryReadState } from './inventory-window-sync.ts';
 import { buriedBlueprintNote, residentialAnchor, type ResidentialGrade } from './blueprint-ground.ts';
 import { roomLayout } from './room-layout.ts';
 import { projectReading } from './project-reading.ts';
+import { projectSupply } from './project-supply.ts';
+import { projectSupplyClaim } from './project-claims.ts';
 import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
@@ -4226,6 +4228,22 @@ export class MinecraftWorld implements World {
   private groupArrivalRejection(text:string,now=Date.now()): ToolOutcome | undefined {
     const early = prematureSupplyClaim(text, this.bridge?.bot, this.bridge?.invSynced === true, this.executor?.pendingSupply?.());
     if (early) return early;
+    if (/料|物资|建材/u.test(text)) {
+      const project = this.scopedConstruction();
+      if (project) {
+        const {goal, key} = project;
+        const claim = projectSupplyClaim(text,{key, title:goal.text, name:this.blueprints.get(key)?.name ?? undefined});
+        if (claim) {
+          const live = this.billSurvey(key,'read');
+          const supply = this.placementSupply(live?.remaining ?? null);
+          if (claim !== supply.state) return {
+            failed:true, text:'未发送。'+supply.text+'工地还缺格与背包缺料分开判断。可如实说明当前受阻位置，不要换频道重复发送。',
+            data:{status:'noop',code:'PROJECT_SUPPLY_UNVERIFIED',sent:false,terminal:true,retryable:false,
+              goal_completed:false,slot:goal.slot,stock:supply.state},
+          };
+        }
+      }
+    }
     if (!claimsGroupArrival(text)) return;
     const need=this.extensionGoalRequirement?.(now);
     // Head-count-only integrations, expired assignments and a live round
@@ -4763,6 +4781,7 @@ export class MinecraftWorld implements World {
         }
         if (!batch.recipient && this.cfg.serverSafety?.publicChat === false) return false;
         if (batch.recipient && !trustedGameChatSender(batch.recipient.uuid, scene.bot.players[batch.recipient.name]?.uuid)) return false;
+        if (this.groupArrivalRejection(text, now)) return false;
         const chat = playerChatLine({ text, ...(batch.recipient ? { to: batch.recipient.name } : {}) });
         if ('error' in chat) return false;
         const cooldown = this.outboundChatCooldown(chat.line, now);
@@ -5370,6 +5389,40 @@ export class MinecraftWorld implements World {
     return this.currentGoalMaterials(false, undefined, 'reserve');
   }
 
+  /** Hold a reference to a genuine, local site. Reading a blocked job never resumes it. */
+  private scopedConstruction() {
+    const bot=this.bridge?.bot;
+    if (!bot?.entity || !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey()
+        || this.blueprints.realm!==this.goalLoadedRealm || !readWorldIdentity(bot).key
+        || this.blueprints.dimension!==normalizeDimension(bot.game?.dimension)) return;
+    const goals=this.goals().list;
+    const selected=selectConstruction(goals, this.blueprints.keys());
+    if (!selected || selected.goal.status==='paused' || selected.goal.recheckHold) return;
+    const goal=goals.find(g=>g===selected.goal);
+    const b=this.blueprints.binding(selected.key);
+    if (goal && b && (b.startedAt!=null || b.protectExisting)) return {goal,key:selected.key};
+  }
+
+  /** Slot clicks and unloaded sites are independent uncertainties. No remembered
+   * inventory, no open container contents and no retained draft can settle either. */
+  private placementSupply(steps: readonly BlueprintStep[] | null) {
+    const bot=this.bridge?.bot;
+    const readable=bot?.inventory && inventoryReadState(bot,this.bridge?.invSynced===true).phase==='ready';
+    return projectSupply(steps,readable ? this.stockNow().carried : undefined);
+  }
+
+  private projectDecisionLine() {
+    const selected=this.scopedConstruction();
+    if (!selected) return;
+    const {key,goal}=selected,live=this.billSurvey(key,'read');
+    if (!live) return;
+    const {matched,total,conflicts}=live.counts;
+    const supply=this.placementSupply(live.remaining);
+    const action=supply.state==='ready' && matched<total && !conflicts
+      ? '按当前图纸缺格换侧试放，勿照旧计划取料。' : '';
+    return '#'+goal.slot+' '+key+' 实测'+matched+'/'+total+'格，余'+(total-matched)+'格，冲突'+conflicts+'格。'+supply.text+action;
+  }
+
   private projectEvidence(goal: MinecraftGoal, rows: readonly GoalMaterialRow[], pending: ReadonlySet<string>) {
     const bot = this.bridge?.bot;
     if (!goal.blueprint || !bot || !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey()
@@ -5936,6 +5989,14 @@ export class MinecraftWorld implements World {
               textData = display;
               data = { ...data, summaryPoll: progressing ? 'advancing_travel' : 'active_combat' };
             }
+          }
+          if (!failed && !scan && !rotateSummary && !progressing && !data.next_safe_read && !data.next_cursor &&
+              this.consecutiveObserveCount >= 3 && this.consecutiveObserveCount % 5 === 3 &&
+              !this.executor?.status?.()?.running && this.bridge?.bot?.entity && typeof this.bridge.bot.blockAt==='function'
+              && !bodyInWater(this.bridge.bot) && !headInWater(this.bridge.bot)) {
+            const project=this.projectDecisionLine();
+            const display=project && { ...(textData ?? data), project };
+            if (display && JSON.stringify(display).length <= SPATIAL_TOOL_TEXT_CAP) textData=display;
           }
           let text = JSON.stringify(textData ?? data);
           if (scan && !failed) {
@@ -6571,15 +6632,20 @@ export class MinecraftWorld implements World {
         if (op.kind === 'query') {
           const pending = new Set<string>();
           const rows = this.currentGoalMaterials(true,undefined,pending);
+          const current = this.projectDecisionLine();
           if (rows.length || pending.size) {
             const out = typeof result === 'string' ? {text:result} : result;
             const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
             // Keep the user's original goals, but precede the old plan with live evidence,
             // including when a host delivers only the first part of a long receipt.
-            const summary = projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' +
-              projects.map(p=>p.summary).join('\n') + '\n' : '';
+            const summary = current ? '施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'
+              : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
             return {...out,text:summary + out.text + '\n' + goalMaterialsText(rows,12) + pendingBillNote(pending),
               data:{...out.data,goalMaterials:rows,...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+          }
+          if (current) {
+            const out=typeof result==='string' ? {text:result} : result;
+            return {...out,text:'施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'+out.text};
           }
         }
         if (goal && !this.goalTable().list.includes(goal)) {
@@ -8774,16 +8840,7 @@ export class MinecraftWorld implements World {
       if (!g.blueprint || !this.blueprints.get(g.blueprint)) return null;
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
-      if (!remaining) return '材料待原址复测，勿按旧清单或游标补采。';
-      if (remaining.length === 0) return '材料就绪: 无剩余放置材料';
-      const bot = this.bridge?.bot;
-      if (!bot?.inventory || inventoryReadState(bot, this.bridge?.invSynced === true).phase !== 'ready')
-        return '背包待同步，勿按旧库存补料。';
-      const bill = billForSteps(remaining, this.stockNow());
-      const gaps = bill.lines.filter(l => l.need > l.carried);
-      const missing = gaps.slice(0,4).map(l=>zhName(l.item)+'×'+(l.need-l.carried));
-      return gaps.length ? '随身还缺 '+missing.join('、')+(gaps.length>4?' 等':'')+'；先核实储物，再决定补采。'
-        : '清单材料已随身备够，仍须按现场验收。';
+      return this.placementSupply(remaining).text;
     }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined);
     if (op.kind === 'block' || op.kind === 'pause' || op.kind === 'resume' || op.kind === 'revise' || op.kind === 'milestone') {
       const goal = table.list.find(g => g.slot === op.slot);
