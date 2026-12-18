@@ -14,7 +14,7 @@ ROOT=REL.parents[1]
 sys.path.insert(0,str(ROOT))
 from access import accounts
 import build
-from cloud.release.bundle import NAME
+from cloud.release.bundle import NAME, verify_delta
 
 def refused(package,instance,why):
     try:
@@ -49,6 +49,8 @@ def exercise(cache,temp):
             file.parent.mkdir(exist_ok=True)
             file.write_bytes(z.read(n))
     assert verify(package)=="9ce7d0de4975eeb290969801a738556aabfb89a41d1102ab9dfb2af17d425906"
+    verify_delta({name:(package/name).read_bytes() for name in PLUGINS|{"access.sha256"}})
+    print("PASS qd29 to qd30 replaces only Sky and preserves the login pin",flush=True)
     assert (package/"check_update.py").read_bytes()==(REL/"check_update.py").read_text("utf8").encode()
     subprocess.run([sys.executable,"-I","-B","-S",package/"check_update.py"],check=True)
     previous=REL/"qideng-paper-26.3-qd21.zip"
@@ -101,7 +103,7 @@ def exercise(cache,temp):
     verify(package,root)
     subprocess.run([sys.executable,"-I","-B","-S",package/"check_update.py","--instance",root],check=True)
     assert before==fingerprint()
-    print("PASS 14 qd22 jars, matched digest, real Windows startup check, no instance edits",flush=True)
+    print("PASS 14 qd30 jars, matched digest, real Windows startup check, no instance edits",flush=True)
     pin.write_bytes(pin.read_bytes().strip()+b"\r\n")
     preflight(root)
     verify(package,root)
@@ -119,4 +121,4 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache",type=Path,required=True)
     args=parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="pin-qd22-") as tmp:exercise(args.cache.resolve(strict=True),Path(tmp).resolve())
+    with tempfile.TemporaryDirectory(prefix="pin-qd30-") as tmp:exercise(args.cache.resolve(strict=True),Path(tmp).resolve())

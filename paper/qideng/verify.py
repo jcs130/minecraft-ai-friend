@@ -24,10 +24,11 @@ def require(ok, message):
 
 def verify_downloads(directory: Path):
     """Compare the independently downloaded files with the published edition's repository pins."""
-    from cloud.release.bundle import NAME
+    from cloud.release.bundle import PUBLISHED
     from cloud.release.check_update import digest, regular
 
-    edition = NAME.removesuffix(".zip").rsplit("-", 1)[-1]
+    # qd30 is a branch-only candidate. The public pack and plugin ZIP still belong to qd29.
+    edition = PUBLISHED
     require(re.fullmatch(r"qd[0-9]+[a-z]?", edition), "unrecognized release name")
     manifest = ROOT / "reports" / edition / "public.sha256"
     pins = {}
@@ -37,8 +38,9 @@ def verify_downloads(directory: Path):
         pin, name = match.groups()
         require(name not in pins, "duplicate public release entry")
         pins[name] = pin
-    sums = ROOT / "cloud/release/SHA256SUMS"
-    require(pins.get("SHA256SUMS") == digest(sums) and NAME in pins, "wrong public release manifest")
+    sums = ROOT / "cloud/release" / f"{edition}.SHA256SUMS"
+    require(pins.get("SHA256SUMS") == digest(sums) and f"qideng-paper-26.3-{edition}.zip" in pins,
+            "wrong public release manifest")
     for row in sums.read_text("ascii").splitlines():
         pin, name = row.split("  ")
         require(pins.get(name) == pin, "repository and public release disagree on " + name)
@@ -55,9 +57,9 @@ def verify_downloads(directory: Path):
 
 def verify_archives():
     from agents.verify_world import check_bundle
-    from cloud.release.bundle import MODULES, NAME, WORLD, verify_plugin
+    from cloud.release.bundle import MODULES, NAME, SKY, WORLD, verify_delta, verify_plugin
     directory = ROOT / "cloud/release"
-    expected = {NAME, WORLD, "qideng-sky-26.3.zip", "qideng-folk-26.3.zip", "qideng-lookbook-26.3.zip"}
+    expected = {NAME, WORLD, SKY, "qideng-folk-26.3.zip", "qideng-lookbook-26.3.zip"}
     version = json.loads((ROOT / "agents/package.json").read_text("utf8"))["version"]
     require(WORLD == f"cortico-world-qideng-{version}.tgz", "Cortico release version")
     listing = (directory / "SHA256SUMS").read_text("ascii").splitlines()
@@ -83,6 +85,7 @@ def verify_archives():
                         verify_plugin(module,plugin)
                 entries = {f"plugins/qideng-{m}.jar" for m in modules} | {"README.md", "LICENSE", "check_update.py", "access.sha256"}
                 require(names == entries | {"SHA256SUMS"}, "unexpected Paper bundle files")
+                verify_delta({n:z.read(n) for n in entries})
                 checks = "".join(f"{hashlib.sha256(z.read(n)).hexdigest()}  {n}\n" for n in sorted(entries))
                 require(z.read("SHA256SUMS") == checks.encode("ascii"), "inner SHA256SUMS")
                 require(z.read("access.sha256") == (hashlib.sha256(z.read("plugins/qideng-access.jar")).hexdigest()
@@ -198,7 +201,8 @@ def verify_bundle():
             ROOT / "reports/QD21.md", ROOT / "reports/QD21A.md",
             ROOT / "reports/QD22.md", ROOT / "reports/QD22-LIVE.md",
             ROOT / "reports/QD23.md", ROOT / "reports/QD24.md", ROOT / "reports/QD25.md", ROOT / "reports/QD26.md", ROOT / "reports/QD27.md", ROOT / "reports/QD27-LIVE.md",
-            ROOT / "reports/QD28.md", ROOT / "reports/QD28-LIVE.md", ROOT / "reports/QD29.md", ROOT / "reports/QD29-LIVE.md", ROOT / "portal/client/README.md",
+            ROOT / "reports/QD28.md", ROOT / "reports/QD28-LIVE.md", ROOT / "reports/QD29.md", ROOT / "reports/QD29-LIVE.md",
+            ROOT / "reports/QD30.md", ROOT / "portal/client/README.md",
             ROOT / "agents/COMPANION.md", ROOT / "wardrobe/COMPANIONS.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:

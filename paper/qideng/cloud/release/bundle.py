@@ -1,6 +1,6 @@
 """Assemble the tested Qideng plugin update. Never package runtime directories."""
 from pathlib import Path
-from hashlib import sha256
+from hashlib import sha1, sha256
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 from io import BytesIO
 import re
@@ -9,7 +9,9 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd29.zip"
+NAME="qideng-paper-26.3-qd30.zip"
+PUBLISHED="qd29"
+SKY="qideng-sky-26.3.zip"
 GUIDE="qideng-lookbook-26.3.zip"
 WORLD="cortico-world-qideng-0.1.6.tgz"
 
@@ -27,7 +29,8 @@ def verify_plugin(module,contents):
         raise ValueError(f"stale plugin descriptor: {module}")
     required={
         "agents":("PartnerCard","CompanionDuty","ModelRoles","CompanionStyles","SatchelLedger","Counsel"),
-        "cloud":("SkyWalks","SouthDesk"),
+        "cloud":("SkyWalks","SouthDesk","SkyCourt","SkyDuel","SkyCombatRules","SkySpire",
+                 "SkySocial","SkyRecycle","SavedRecycleReceipt","SkyPack","SkyUiCards","SkyDecor","HubStore","ContentRegistry"),
         "residents":("MarketRoute",),
         "skyvoice":("PartnerStudio",),
         "voice":("NearbyCaptions","VoiceInput","VoiceGate$Focus"),
@@ -38,9 +41,16 @@ def verify_plugin(module,contents):
     root="org/qiandengji/hudpilot" if module=="cloud" else "city/qideng/"+module
     names=contents.namelist()
     if len(set(names))!=len(names) or any(f"{root}/{k}.class" not in names for k in required.get(module,())):
-        raise ValueError(f"incomplete or duplicate qd29 classes in {module}")
+        raise ValueError(f"incomplete or duplicate qd30 classes in {module}")
     if any(n.endswith((".ysm",".qdc",".wav",".sqlite")) or "model-roles.tsv" in n or "companions/" in n for n in names):
         raise ValueError(f"owner-only files in {module}")
+    if module=="cloud":
+        art=(HERE/SKY).read_bytes()
+        if (sha256(art).hexdigest()!="1f65bd6555dca0f78fb91017e7ff66b1c13e900fc142965423b4cbde23ebfeb1"
+                or sha1(art).hexdigest().encode("ascii") not in contents.read(f"{root}/SkyPack.class")):
+            raise ValueError("SkyPack does not match the reviewed F-2 resource pack")
+        if any(f"city/qideng/ui/{k}.class" not in names for k in ("Painted","Desk","Glaze","Traveller")):
+            raise ValueError("missing shared Sky UI classes")
     if module=="commons":
         names=contents.namelist()
         required={"Commons","ChatDesk","Correspondents","Homesteads","HomeGuide","GardenWorld","GardenGuard","Titles","Parcel","StarterKit","FirstDay","GardenPages","Courtyard","Trail","LanternPath",
@@ -111,6 +121,17 @@ def verify_wardrobe(contents):
         raise ValueError("unexpected wardrobe resource")
 
 
+def verify_delta(files):
+    """The branch candidate may replace Sky only. Keep the published login and all other jars pinned."""
+    previous=HERE/f"qideng-paper-26.3-{PUBLISHED}.zip"
+    if sha256(previous.read_bytes()).hexdigest()!="1bf2e614a7a793be326fea979ea6e79e025bead7e136b5b65ad6d32af3284d9c":
+        raise ValueError("qd29 baseline mismatch")
+    with ZipFile(previous) as old:
+        changed={m for m in MODULES if old.read(f"plugins/qideng-{m}.jar")!=files[f"plugins/qideng-{m}.jar"]}
+        if changed!={"cloud"} or old.read("access.sha256")!=files["access.sha256"]:
+            raise ValueError(f"expected only Sky to change from qd29, got {sorted(changed)}")
+
+
 def archive(path,files):
     with ZipFile(path,"w") as bundle:
         for name,data in sorted(files.items()):
@@ -143,12 +164,13 @@ def main():
     for source in (ROOT.parents[1]/"LICENSE",HERE/"README.md",HERE/"check_update.py"):
         files[source.name]=source.read_bytes().replace(b"\r\n",b"\n")
     files["access.sha256"]=(sha256(files["plugins/qideng-access.jar"]).hexdigest()+"\n").encode("ascii")
+    verify_delta(files)
     files["SHA256SUMS"]=manifest(files)
     archive(out/NAME,files)
     sys.path.insert(0,str(ROOT/"wardrobe"))
     from lookbook import make
     archive(out/GUIDE,{"qideng-lookbook.html":make(),"LICENSE":files["LICENSE"]})
-    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,out/GUIDE,HERE/"qideng-sky-26.3.zip",HERE/"qideng-folk-26.3.zip",HERE/WORLD)})
+    sums=manifest({f.name:f.read_bytes() for f in (out/NAME,out/GUIDE,HERE/SKY,HERE/"qideng-folk-26.3.zip",HERE/WORLD)})
     (out/"SHA256SUMS").write_bytes(sums)
     print(sums.decode("ascii"),end="")
 
