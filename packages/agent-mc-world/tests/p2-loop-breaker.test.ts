@@ -37,6 +37,32 @@ function rig() {
 }
 
 describe('P2-A cross-turn blocked-target loop breaker & goal pivot', () => {
+  it('allows a return to the entrance after one route failure and two solid exact cells', () => {
+    const { exec, bot } = rig();
+    try {
+      const ledger = exec as unknown as {
+        recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string): void;
+        repeatedBlockedTargetNote(steps: readonly SkillCall[], now: number): string | null;
+      };
+      const entrance: SkillCall[] = [{ skill: 'goto', at: [41, 64, 60] }];
+      const route: SkillCall[] = [{ skill: 'goto', at: [43, 64, 62] }];
+      bot.entity.position.set(41.5, 64, 60.5);
+      ledger.recordSpatialOutcome(route, true, '走不过去: 找不到可行路线');
+      for (const x of [42, 43]) {
+        ledger.recordSpatialOutcome([{ skill: 'goto', exact: true, at: [x, 64, 61] }], true,
+          '落点诊断: 精确落脚格的身体空间被 cobblestone (' + x + ', 64, 61) 的整格碰撞占用；邻格或高一格不满足本次精确目标。');
+      }
+      // After fetching supplies the previous cluster used the lower, far-away limit.
+      bot.entity.position.set(40.5, 64, 110.5);
+      expect(ledger.repeatedBlockedTargetNote(entrance, Date.now())).toBeNull();
+      expect(exec.submitDetailed(entrance, 'append').accepted).toBe(true);
+      for (let i=0;i<2;i++) ledger.recordSpatialOutcome([{skill:'goto',exact:true,at:[43,64,62]}],true,'没有接近目标');
+      expect(ledger.repeatedBlockedTargetNote(entrance, Date.now())).toContain('已连续受阻 3 次');
+    } finally {
+      exec.shutdown();
+    }
+  });
+
   it.each([
     [65, '目标那一格站不进人:它和四周都被方块占着'],
     [0, '目标附近有能容身的空位 (40, 0, 60)，但脚下缺少支撑'],
