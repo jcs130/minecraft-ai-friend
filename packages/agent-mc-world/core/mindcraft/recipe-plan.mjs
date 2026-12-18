@@ -16,8 +16,8 @@ export function detailedCraftingPlan(bot, data, targetItem, count=1) {
     return cache.get(name);
   };
   // Prefer a material already present, then a material whose direct inputs are present.
-  const score=name=>stock.get(name)>0 ? 2 : +recipesFor(name).some(r=>r.slots.every(opts=>opts.some(n=>stock.get(n)>0)));
-  const best=choices=>choices.reduce((a,b)=>score(b)>score(a)?b:a);
+  const score=(name,pool)=>pool.get(name)>0 ? 2 : +recipesFor(name).some(r=>r.slots.every(opts=>opts.some(n=>pool.get(n)>0)));
+  const best=(choices,pool)=>choices.reduce((a,b)=>score(b,pool)>score(a,pool)?b:a);
   const chain=new Set();
   let nodes=0,limited=false;
   function supply(name,n) {
@@ -29,7 +29,7 @@ export function detailedCraftingPlan(bot, data, targetItem, count=1) {
     if (++nodes>256 || chain.size>=16) limited=true;
     const options=limited || chain.has(name) ? [] : recipesFor(name);
     if (!options.length) { missing.set(name,(missing.get(name) ?? 0)+needed); return; }
-    const quality=r=>r.slots.reduce((n,slot)=>n+Math.max(...slot.map(score)),0)/r.slots.length;
+    const quality=r=>r.slots.reduce((n,slot)=>n+Math.max(...slot.map(item=>score(item,stock))),0)/r.slots.length;
     const recipe=options.reduce((a,b)=>quality(b)>quality(a)?b:a);
     const applications=Math.ceil(needed/recipe.output);
     const simulated=new Map(stock), inputs=new Map();
@@ -45,7 +45,8 @@ export function detailedCraftingPlan(bot, data, targetItem, count=1) {
         if (!remaining) break;
       }
       if (remaining) {
-        const item = best(slot);
+        // Earlier slots have already reserved some stacks in this batch.
+        const item = best(slot, simulated);
         inputs.set(item, (inputs.get(item) ?? 0) + remaining);
       }
     }
