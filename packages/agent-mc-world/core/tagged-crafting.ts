@@ -76,6 +76,29 @@ export interface TaggedCraftChoice {
   shortfall?: string;
 }
 
+/** Offer one real conversion without changing the requested output or spending any input. */
+function plankHint(bot: Bot, data: TaggedData, have: ReadonlyMap<number, number>, item: string, gap: number): string {
+  if (!gap && !item.endsWith('_planks')) return '';
+  const planks = expand({ tag: 'minecraft:planks' }, data.tags);
+  if (!gap && !planks.includes(item)) return '';
+  const defs = bot.registry.itemsByName;
+  for (const product of planks) {
+    if (product === item || !defs[product]) continue;
+    for (const { slots, output } of taggedRecipeIngredients(bot, product)) {
+      if (slots.length !== 1 || output <= 0) continue;
+      for (const source of slots[0]) {
+        const held = defs[source] && have.get(defs[source].id);
+        if (!held) continue;
+        const batches = gap ? Math.min(held, Math.ceil(gap / output), Math.floor(64 / output)) : 1;
+        const condition = gap ? '可先' : `其他木板不能替代指定的 ${item}。若只需任意木板（如做箱子），可另`;
+        return `；${condition}用随身 ${source}×${batches} 合成 `
+          + JSON.stringify({ skill: 'craft', item: product, count: batches * output }) + '，入包后再核对。';
+      }
+    }
+  }
+  return '';
+}
+
 /** null:此版本/物品没有带标签的官方配方，应使用通常的 recipesAll。 */
 export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1): TaggedCraftChoice | null {
   const version = (bot.registry.version as { minecraftVersion?: string } | undefined)?.minecraftVersion;
@@ -93,7 +116,7 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1): 
     const width = Math.max(0, ...rows.map((row) => row.length));
     const options = rows.flat().map((spec) => spec === null ? [null] : expand(spec, vanilla.tags)
       .map((name) => itemDefs[name]?.id).filter((id): id is number => id !== undefined));
-    const required = new Map<string, { count: number; ids: ReadonlyArray<number | null> }>();
+    const required = new Map<string, { count: number; ids: ReadonlyArray<number | null>; planks: boolean }>();
     for (const [index, spec] of rows.flat().entries()) {
       if (!spec) continue;
       const parts = Array.isArray(spec) ? spec : [spec];
@@ -101,7 +124,8 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1): 
         ? '任意木板' : part.tag ? `#${part.tag}` : zhName(unnamespace(part.item ?? ''))).join(' 或 ');
       const group = required.get(label);
       if (group) group.count++;
-      else required.set(label, { count: 1, ids: options[index]! });
+      else required.set(label, { count: 1, ids: options[index]!,
+        planks: parts.length === 1 && parts[0]?.tag === 'minecraft:planks' });
     }
     fallbackNeeds = [...required].map(([name, group]) => `${name}×${group.count}`).join(' + ');
     const selected: Array<number | null> = [];
@@ -126,12 +150,15 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1): 
       const batches = Math.ceil(requestedOutput / source.result.count);
       // A tag can overlap another ingredient. Per-group shortfalls are lower bounds,
       // never a claim that independently counted groups can all spend the same stack.
+      let plankGap = 0;
       const missing = [...required].flatMap(([label, group]) => {
         const held = group.ids.reduce<number>((sum, id) => sum + (id === null ? 0 : have.get(id) ?? 0), 0);
         const need = group.count * batches;
+        if (group.planks && held < need) plankGap = need - held;
         return held < need ? [`${label}需${need}、随身${held}、至少差${need - held}`] : [];
       });
       shortfall = missing.length ? `${recipes.length > 1 ? '本配方示例，' : ''}目标产物×${requestedOutput}：${missing.join('；')}` : undefined;
+      if (shortfall) shortfall += plankHint(bot, vanilla, have, item, plankGap);
       continue;
     }
     const needsTable = shaped ? rows.length > 2 || width > 2 : selected.length > 4;

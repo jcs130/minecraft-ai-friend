@@ -39,6 +39,27 @@ it('does not mix species, assume loot, or require an already crafted product', a
     .rejects.toThrow(/未现场/);
   expect(bot.craft).not.toHaveBeenCalled();
 });
+it('suggests one carried log for a seven-plank chest without replacing an explicit oak order', async () => {
+  const bot = rig({oak_planks:7,jungle_log:4});
+  const hint = JSON.stringify({skill:'craft',item:'jungle_planks',count:4});
+  for (const item of ['chest','oak_planks']) {
+    const call = {skill:'craft' as const,item,count:item === 'chest' ? 1 : 8};
+    const note = precheckStep(bot as never, call, deps);
+    expect(note?.rule).toBe('craft.short');
+    expect(note?.text).toContain(item === 'chest' ? '任意木板需8、随身7、至少差1' : '不能替代指定的 oak_planks');
+    expect(note?.text).toContain('jungle_log×1');
+    expect(note?.text).toContain(hint);
+    expect(taggedCraftChoice(bot as never,item,call.count)?.recipe).toBeNull();
+    await expect(skillCraft(bot as never,call,{aborted:()=>false} as never)).rejects.toThrow(hint);
+  }
+  expect(bot.craft).not.toHaveBeenCalled();
+  expect(bot.inventory.items().map(it=>it.count)).toEqual([7,4]);
+  expect(precheckStep(bot as never,JSON.parse(hint),deps)).toBeNull();
+  const bamboo = taggedCraftChoice(rig({bamboo_block:1}) as never,'chest')!;
+  expect(bamboo.shortfall).toContain('"item":"bamboo_planks","count":2');
+  expect(taggedCraftChoice(rig({oak_planks:3,jungle_log:2}) as never,'white_bed')?.shortfall).not.toContain('jungle_planks');
+  expect(taggedCraftChoice(rig({}) as never,'chest')?.shortfall).not.toContain('"skill":"craft"');
+});
 it('rebinds a second batch after the server consumed the last log without changing the output', async () => {
   const bot = rig({oak_log:1,oak_wood:1});
   const consumed:string[] = [];

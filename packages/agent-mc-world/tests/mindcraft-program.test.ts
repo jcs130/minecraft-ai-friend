@@ -151,6 +151,20 @@ describe('model-authored Mindcraft programs on the existing Mineflayer body', ()
       expect(h.runner.inspect(run.id)).toMatchObject({executionNote:expect.stringContaining('没有调用游戏')});
     } finally {h.close();}
   });
+  it.each(['1.21.1','1.21.11'] as const)('uses remaining stock after reserving seven chest boards on %s',async version=>{
+    const h=methodHarness(version);
+    try {
+      const items=['oak_planks','jungle_log'].map((name,i)=>({name,count:i ? 4 : 7,type:h.bot.registry.itemsByName[name].id}));
+      Object.assign(h.bot.inventory,{items:()=>items});
+      const run=await methodEnded(h,h.runner.start({code:'return world.getDetailedCraftingPlan(bot,"chest",1);'}).id);
+      expect(run.result).toMatchObject({ready:true,missing:{},steps:[
+        {item:'jungle_planks',applications:1,output:4},{item:'chest',applications:1}
+      ]});
+      expect(run.trace).toHaveLength(1);
+      expect(run.trace[0]?.result).toMatchObject({taskId:null});
+      expect(items.map(s=>s.count)).toEqual([7,4]);
+    } finally {h.close();}
+  });
   it.each(['oak','birch'])('plans intermediates from the actual %s logs without using the body',async wood=>{
     const h=methodHarness('1.21.1');
     try {
