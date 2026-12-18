@@ -91,7 +91,8 @@ import { readMaterialBudget } from './material-budget.ts';
 import { inventoryReadState } from './inventory-window-sync.ts';
 import { buriedBlueprintNote, residentialAnchor, type ResidentialGrade } from './blueprint-ground.ts';
 import { roomLayout } from './room-layout.ts';
-import { currentSupplySummary, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { projectReading } from './project-reading.ts';
+import { currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -325,7 +326,7 @@ import {
   spawnAt, type SpawnTarget, type Vec3like,
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
-import { disprovedShortage, repeatedIngredient, requestedUse, supplyRequest, supplyWording } from './material-conversation.ts';
+import { prematureSupplyClaim, disprovedShortage, repeatedIngredient, requestedUse, supplyRequest, supplyWording } from './material-conversation.ts';
 import { chatDeliveryMessage, playerChatLine } from './chat-delivery.ts';
 import { isPrivateEcho, notePlayerLine, trackWhisperEchoes } from './private-echo.ts';
 import { playerCommandTool } from './player-command.ts';
@@ -2655,7 +2656,8 @@ export class MinecraftWorld implements World {
     const attention = this.sceneGoals(snap, observedAt);
     const goals = attention.ordered;
     const pendingBills = new Set<string>();
-    const materials = snap.invSynced ? currentSupplySummary(this.currentGoalMaterials(true,goals,pendingBills),
+    const supply = snap.invSynced ? this.currentGoalMaterials(true,goals,pendingBills) : [];
+    const materials = snap.invSynced ? currentSupplySummary(supply,
       verifiedStock(goals,this.goalInventoryContext())) + pendingBillNote(pendingBills) : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
@@ -2849,6 +2851,10 @@ export class MinecraftWorld implements World {
       ? this.idleWorkFacts(snap, goals, observedAt, {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
+        project: idleAndFree && !readiness.submerged && !attention.deferred && !attention.collaboration
+          && !attention.cue && !readiness.afterBlock && !readiness.engaging && goals.length === 1
+          && (attention.recheckSlot || attention.blockedGoalsOnly?.length)
+          ? this.projectEvidence(goals[0], supply, pendingBills) : undefined,
       }, readiness.meal) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
@@ -2898,7 +2904,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; recheckSlot?: number} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -2970,6 +2976,7 @@ export class MinecraftWorld implements World {
         sampledAtMs: now,
         ...(parked ? {parked} : {}),
         ...(check ? {recheck: check} : {}),
+        ...((check || obstacle || blockedBuild) && !furnace && !meal && attention.project ? {project:attention.project} : {}),
         ...(meal ? { meal } : {}),
         ...(goal ? { goal } : {}),
         ...(blockedBuild ? { blockedBuild } : obstacle ? { obstacle } : {}),
@@ -4146,6 +4153,8 @@ export class MinecraftWorld implements World {
   private readonly detachedStorageWindow = new DetachedStorageWindow<NonNullable<Bot['currentWindow']>>();
   private readonly detachedStorageOpeners: readonly DetachedStorageOpener[];
   private groupArrivalRejection(text:string,now=Date.now()): ToolOutcome | undefined {
+    const early = prematureSupplyClaim(text, this.bridge?.bot, this.bridge?.invSynced === true, this.executor?.pendingSupply?.());
+    if (early) return early;
     if (!claimsGroupArrival(text)) return;
     const need=this.extensionGoalRequirement?.(now);
     // Head-count-only integrations, expired assignments and a live round
@@ -5259,6 +5268,15 @@ export class MinecraftWorld implements World {
     return this.currentGoalMaterials(false, undefined, 'reserve');
   }
 
+  private projectEvidence(goal: MinecraftGoal, rows: readonly GoalMaterialRow[], pending: ReadonlySet<string>) {
+    const bot = this.bridge?.bot;
+    if (!goal.blueprint || !bot || !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey()
+      || this.blueprints.realm !== this.goalLoadedRealm || this.blueprints.dimension !== normalizeDimension(bot.game?.dimension)
+      || (!pending.has(goal.blueprint) && !rows.some(r=>r.slots.includes(goal.slot)))) return;
+    const free = bot.inventory?.emptySlotCount?.() ?? null;
+    return projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free);
+  }
+
   private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list'], mode?: 'reserve' | Set<string>) {
     const bot = this.bridge?.bot;
     if (!bot?.inventory || !bot.registry?.itemsByName || !this.goalLoadedRealm
@@ -5291,7 +5309,12 @@ export class MinecraftWorld implements World {
         ?? valid.find(id => stock.some(s => s.item === id && s.count > 0));
       if (item && !needs.some(n => n.item === item)) needs.push({ item, required: 1, slots: [] });
     }
-    return goalMaterialRows(needs, stacks, stock);
+    const rows = goalMaterialRows(needs, stacks, stock);
+    if (!withStorage || !this.chests || !rows.some(r=>r.missing>0)) return rows;
+    const dimension = String(bot.game.dimension);
+    return goalChestLeads(rows, this.chestBook().chestsIn(dimension), {
+      realm:this.goalLoadedRealm, dimension, now:Date.now(), position:bot.entity?.position,
+    });
   }
 
   /** A worker can already be building while the goal board still holds only
@@ -6421,7 +6444,13 @@ export class MinecraftWorld implements World {
           const rows = this.currentGoalMaterials(true,undefined,pending);
           if (rows.length || pending.size) {
             const out = typeof result === 'string' ? {text:result} : result;
-            return {...out,text:out.text + '\n' + goalMaterialsText(rows,12) + pendingBillNote(pending),data:{...out.data,goalMaterials:rows}};
+            const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
+            // Keep the user's original goals, but precede the old plan with live evidence,
+            // including when a host delivers only the first part of a long receipt.
+            const summary = projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' +
+              projects.map(p=>p.summary).join('\n') + '\n' : '';
+            return {...out,text:summary + out.text + '\n' + goalMaterialsText(rows,12) + pendingBillNote(pending),
+              data:{...out.data,goalMaterials:rows,...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
         }
         if (goal && !this.goalTable().list.includes(goal)) {
@@ -8588,13 +8617,14 @@ export class MinecraftWorld implements World {
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       if (!remaining) return '材料待原址复测，勿按旧清单或游标补采。';
       if (remaining.length === 0) return '材料就绪: 无剩余放置材料';
+      const bot = this.bridge?.bot;
+      if (!bot?.inventory || inventoryReadState(bot, this.bridge?.invSynced === true).phase !== 'ready')
+        return '背包待同步，勿按旧库存补料。';
       const bill = billForSteps(remaining, this.stockNow());
-      const readyKinds = bill.lines.filter(l => l.missing === 0).length;
-      const missing = bill.lines.filter(l => l.missing > 0).slice(0, 4).map(l => `${zhName(l.item)}×${l.missing}`);
-      const missingCount = bill.lines.filter(l => l.missing > 0).length;
-      return missingCount === 0
-        ? `材料就绪: ${readyKinds}/${bill.lines.length} 项在账齐备`
-        : `材料就绪: ${readyKinds}/${bill.lines.length} 项齐备，按历史账尚缺 ${missing.join('、')}${missingCount > 4 ? ' 等' : ''}`;
+      const gaps = bill.lines.filter(l => l.need > l.carried);
+      const missing = gaps.slice(0,4).map(l=>zhName(l.item)+'×'+(l.need-l.carried));
+      return gaps.length ? '随身还缺 '+missing.join('、')+(gaps.length>4?' 等':'')+'；先核实储物，再决定补采。'
+        : '清单材料已随身备够，仍须按现场验收。';
     }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined);
     if (op.kind === 'block' || op.kind === 'pause' || op.kind === 'resume' || op.kind === 'revise' || op.kind === 'milestone') {
       const goal = table.list.find(g => g.slot === op.slot);
@@ -11781,13 +11811,10 @@ export class MinecraftWorld implements World {
 
   protected mergedStoredTally(dimension: string): Record<string, number> {
     const out: Record<string, number> = {};
-    const chests = this.mergedStorageRecords(dimension);
-    for (const rec of chests) {
-      for (const it of rec.items) out[it.name] = (out[it.name] ?? 0) + it.count;
-    }
-    for (const rec of this.chestBook().loadedFurnaces(dimension)) {
-      for (const it of rec.items) out[it.name] = (out[it.name] ?? 0) + it.count;
-    }
+    // Blueprint estimates must use the same ownership and freshness rules
+    // as prep. A public container or an occupied furnace is not free stock.
+    if (dimension !== String(this.bridge?.bot?.game?.dimension)) return out;
+    for (const it of this.recentMaterialStock()) out[it.item] = (out[it.item] ?? 0) + it.count;
     return out;
   }
 

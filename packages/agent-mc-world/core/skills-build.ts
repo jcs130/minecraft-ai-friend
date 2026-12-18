@@ -265,7 +265,8 @@ class PlacementApproaches {
     }));
   }
 
-  async approach(bot: Bot, spot: BuildSpot, ctx: SkillContext, blocked: (reason: string) => void): Promise<boolean> {
+  async approach(bot: Bot, spot: BuildSpot, ctx: SkillContext, blocked: (reason: string) => void,
+    occludedMaterial?: string): Promise<boolean> {
     const { x, y, z } = bot.entity.position;
     const start = { x, y, z };
     const distance = (p: Cell, q: Cell) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
@@ -310,7 +311,7 @@ class PlacementApproaches {
           msg: '施工接近停滞，记录未发出目标放置的站位', data: { target, start, code: error.code, dryApproachStalls: this.dryApproachStalls },
         });
       }
-    });
+    }, occludedMaterial);
   }
 }
 
@@ -740,10 +741,11 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           continue;
         }
       }
-      const approach = async () => {
+      const clickFace = s.face ?? (requiresGroundSupport ? 'up' : undefined);
+      const approach = async (occluded = false) => {
         const release = verticalAccess ? walkOnlyPath(bot) : undefined;
         try {
-          return await approaches.approach(bot, s, ctx, reason => {
+          return await approaches.approach(bot, { ...s, face: clickFace ?? null }, ctx, reason => {
             const curFeet = feetOf(bot);
             const curPos = bot.entity.position;
             const distNow = Math.hypot(c.x + 0.5 - curPos.x, c.y - curPos.y, c.z + 0.5 - curPos.z);
@@ -770,7 +772,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
             }
             approachFailures.set(key, `${cellText(c)} 接近阶段受阻，尚未发出对该目标的放置：${reason};` +
               `接近结束时脚格 ${cellText(curFeet)}，目标方块比脚格高 ${c.y - curFeet.y} 格${occluderHint}`);
-          });
+          }, occluded ? call.material : undefined);
         } finally { release?.(); }
       };
       if (occupiedByMe(bot, c)) {
@@ -868,13 +870,13 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         clearFirstCells.delete(key);
       }
       const p = bot.entity.position;
-      const hasVisibleFace = orderedPlacementFaces(guidance, s.face ?? undefined, call.material)
+      const hasVisibleFace = orderedPlacementFaces(guidance, clickFace, call.material)
         .some((f) => usableVisibleReference(bot, c, f, 4.6, call.material) !== null);
       const hasWorldBlocks = Boolean(bot.world && typeof (bot.world as { getBlock?: unknown }).getBlock === 'function');
       const needsVisibleApproach = !hasVisibleFace
         && (hasWorldBlocks || (bot as { _cortiPlaceGuarded?: boolean })._cortiPlaceGuarded === true);
       if ((Math.hypot(c.x + 0.5 - p.x, c.y - p.y, c.z + 0.5 - p.z) > PLACE_REACH || needsVisibleApproach)
-        && !(await approach())) continue;
+        && !(await approach(needsVisibleApproach))) continue;
       // 对占身位的材料，中心格外的碰撞箱擦边也须避开；gotoPlaceable 只保证可及距离。
       if (materialCollides(bot, call.material) && hitboxBlocks(bot, c)
         && !(await stepOffCell(bot, ctx, c))) {
@@ -895,7 +897,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       const temporaryProof = call.temporary ? prepareTemporaryScaffoldPlacement(bot, blockAtCell(bot, c)) : null;
       try {
         deferredPlacements.delete(key);
-        landed = await placeIntoCell(bot, c, call.material, ctx, s.face ?? (requiresGroundSupport ? 'up' : undefined),
+        landed = await placeIntoCell(bot, c, call.material, ctx, clickFace,
           error => { deferredPlacements.set(key, error.message); missCachedCells.add(key); },
           () => sentPlacements.add(key), call.state,
           options?.inBlueprint ? undefined : () => {

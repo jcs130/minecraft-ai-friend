@@ -28,6 +28,8 @@ export interface IdleWorkFacts {
   recheck?: {slot: number; revision: number};
   /** Last recorded blocker. Neither a new task nor evidence that the prerequisite has cleared. */
   obstacle?: {slot:number; revision:number; reason:string};
+  /** Live projection for a single started project. Never a grant to resume. */
+  project?: {slot:number; revision:number; summary:string; next:string; other:string};
   blockedBuild?: {
     slot: number;
     revision: number;
@@ -79,6 +81,19 @@ export function currentIdleWork(facts: WorldRequestFacts | Pick<WorldRequestFact
   return work;
 }
 
+/** Retry a different prerequisite instead of replaying a failed body task.
+ * Only usable with the matching slot and revision in this same sample. */
+export function constructionChoice(work: IdleWorkFacts, alternative = false): string | undefined {
+  const p = work.project;
+  const held = work.recheck ?? work.obstacle ?? work.blockedBuild;
+  if (!p || !held || work.parked || work.goal || work.bodyReady || work.intention || work.furnace || work.meal ||
+      p.slot !== held.slot || p.revision !== held.revision || !Number.isSafeInteger(p.slot) || p.slot<1 ||
+      !Number.isSafeInteger(p.revision) || p.revision<1) return;
+  return p.summary + '。受阻仅暂停原单。若已获自主授权、现场安全且无停手或等候约定，本轮' +
+    (alternative ? '换办法：'+p.other : '先解决前提：'+p.next) +
+    '条件实证改变后再恢复工程；暂不可行就另做一件能验收的事。';
+}
+
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const lines: string[] = [];
   const meal = work?.meal;
@@ -92,6 +107,8 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
       : '用 mc_options {"intent":"food"} 比较可行补给，已查过就先做安全的一步并核实结果。';
     return [`饥饿 ${meal.food}/20，常规口粮候选 ${meal.candidates} 件${meal.paused ? '，另有 ' + meal.paused + ' 件暂停尝试' : ''}。${action}${keep}仍须遵守授权、暂停和等待条件。`];
   }
+  const choice = work && constructionChoice(work);
+  if (choice) return [choice];
   if (work?.intention && !work.goal) {
     lines.push('上次自己留下的计划（历史记录，先核对现况与原单，再决定续做、调整或归档）：' + work.intention.summary);
   }

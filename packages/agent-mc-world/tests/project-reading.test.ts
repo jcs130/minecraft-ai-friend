@@ -1,0 +1,83 @@
+import { it, expect } from 'vitest';
+import { acceptBlueprint } from '../core/blueprint-plan.ts';
+import { projectReading } from '../core/project-reading.ts';
+import { goalMaterialRows } from '../core/goal-materials.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { methodHarness } from './method-harness.ts';
+import { describeIdleWork } from '../src/client/idle-work.ts';
+import { IdleReadinessWakePolicy } from '../src/client/idle-readiness-wake.ts';
+import type { MinecraftGoal } from '../core/goal-board.ts';
+
+const goal = {slot:2, revision:7, blueprint:'workshop', status:'blocked',recheckHold:true} as MinecraftGoal;
+const site = {anchor:[5,64,7],startedAt:1,matchedCells:16,totalCells:25};
+const rows = goalMaterialRows(['furnace','barrel','glass'].map(item=>({item,required:item==='glass'?10:1,slots:[2]})),
+  [{name:'furnace',count:1},{name:'glass',count:4}],[]);
+rows[1].lead={at:[4,68,8],seenCount:1,ownership:'unverified',checkedAt:1,stale:true};
+
+it('reconciles stock and distinguishes a lead from a withdrawal, without altering the goal',()=>{
+  const p=projectReading(goal,site,rows,new Set(),0)!;
+  expect(p.summary).toMatch(/16\/25.*barrel 0\/1.*glass 4\/10.*furnace×1/);
+  expect(p.next).toMatch(/已满.*非预留.*4,68,8.*无权勿取/);
+  expect(p.other).toContain('glass×6');
+  expect(projectReading({...goal,status:'paused'},site,rows,new Set(),3)).toBeUndefined();
+  const away=projectReading(goal,site,rows,new Set(['workshop']),0)!;
+  expect(away.summary+away.next).not.toMatch(/glass|barrel|furnace/);
+  expect(away.next).toContain('回工地');
+  expect(goal.status).toBe('blocked');
+});
+
+it('only offers a different prerequisite on a fresh same-version empty-queue sample, once',()=>{
+  const p=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
+  const facts=(at:number)=>({world:{key:'minecraft:test'},performanceActivity:{mode:'idle',observedAt:at,scopeId:'site'},
+    readiness:{at},liveQueue:{observedAt:at,running:null,waiting:[],hold:null},
+    idleWork:{sampledAtMs:at,recheck:{slot:2,revision:7},project:projectReading(goal,site,rows,new Set(),1)}} as any);
+  const tick=(at:number)=>p.sample({nowMs:at,busy:false,ready:true,recheck:p.parkedOpportunity(facts(at),at)?.due});
+  tick(0);
+  expect(tick(10000)).toBe('initial');
+  expect(describeIdleWork(facts(10000).idleWork).join('')).toContain('无权勿取');
+  expect(tick(30000)).toBe('retry');
+  expect(p.parkedOpportunity(facts(30000),30000)?.advice).toContain('glass×6');
+  for (const key of ['collaboration','submerged','engaging','commandBusy','afterBlock']) {
+    const x=facts(120000);x.readiness[key]=true;
+    expect(p.parkedOpportunity(x,120000)).toBeUndefined();
+  }
+  const stale=facts(120000);stale.idleWork.recheck.revision=9;
+  expect(p.parkedOpportunity(stale,120000)).toBeUndefined();
+  expect(p.parkedOpportunity(facts(90000),120000)).toBeUndefined();
+  expect(tick(120000)).toBe('recheck');
+  expect(tick(500000)).toBeNull();
+});
+
+it('reflects new inventory ahead of old prose and never infers completion from one placed block',async()=>{
+  const h=methodHarness('1.21.1'),w=h.world as any,bot=h.bot as any;
+  const detach=installWorldIdentity(bot);
+  try {
+    w.bridge.retune=()=>{};
+    bot._client.emit('respawn',{worldName:'minecraft:test'});
+    w.goalTable();
+    const plan=acceptBlueprint({size_xyz:[2,1,1],axis_order:'YZX',site_mode:'new',
+      palette:['minecraft:air','minecraft:barrel','minecraft:furnace'],layers:[[[1,2]]]});
+    if(!plan.ok)throw Error(JSON.stringify(plan));
+    w.blueprints.save({key:'workshop',name:'shed'},plan);
+    w.blueprints.bind('workshop',[5,64,7],Date.now()-1000);
+    w.blueprints.progress('workshop',0,{matchedCells:0,totalCells:2});
+    const steps=[{do:'craft supplies',judgment:'check on site'}];
+    w.setGoal({add:{text:'build',blueprint:'workshop',plan:steps}});
+    w.setGoal({block:{slot:1,reason:'site access'}});
+    w.setGoal({revise:{slot:1,expectedRevision:1,text:'furnace not crafted',plan:steps,reason:'waiting'}});
+    const design=w.blueprints.get('workshop');
+    w.observeBlueprintRemaining('workshop',design.versionId,[5,64,7],design.plan.steps.map((s:any)=>s.index),{});
+    w.chestBook().remember('overworld',{x:7,y:64,z:7},[{name:'barrel',count:1}],1,27,'chest');
+    const read=()=>h.world.tools().find(t=>t.name==='mc_goal')!.handler({},{role:'test',log:h.host.log}) as any;
+    const before=JSON.stringify(w.goalTable().list);
+    expect((await read()).text).toContain('furnace 0/1');
+    bot.inventory.items=()=>[{name:'furnace',count:1}];
+    const out=await read();
+    expect(out.text).toMatch(/已带够 furnace×1[\s\S]*furnace not crafted/);
+    expect(out.text).not.toMatch(/在账齐备|furnace 0\/1/);
+    expect(out.data.goalMaterials.find((r:any)=>r.item==='barrel')).toMatchObject({stored:0,missing:1,lead:{at:[7,64,7]}});
+    expect(w.requestFacts().idleWork?.project?.next).toContain('7,64,7');
+    expect(JSON.stringify(w.goalTable().list)).toBe(before);
+    expect(h.exec.status().running).toBeNull();
+  } finally {detach();h.close();}
+});
