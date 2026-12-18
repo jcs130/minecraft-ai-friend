@@ -2692,8 +2692,13 @@ export class MinecraftWorld implements World {
       ? goals.map(g=>g.slot) : undefined;
     // A revised plan retains its original hold. Only the actual board, never a
     // projected conflict, can offer a check. Keep it out of resumable work.
-    const single = !need && !held.length && goals.length === 1 ? goals[0] : undefined;
-    const recheckSlot = single?.status === 'blocked' && single.recheckHold === true ? single.slot : undefined;
+    // A revised site can be the sole pending verification among unrelated
+    // blocked goals. Never choose between holds, or displace active/paused work.
+    const revised = !need && !held.length && goals.every(g=>g.status==='blocked')
+      ? goals.filter(g=>g.recheckHold) : [];
+    const check = revised.length===1 && revised[0].recheckHold===true ? revised[0] : undefined;
+    const recheckSlot = check && (goals.length===1 ||
+      (check.blueprint && selectConstruction(goals,[check.blueprint])?.goal===check)) ? check.slot : undefined;
     return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, recheckSlot, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
@@ -2914,8 +2919,10 @@ export class MinecraftWorld implements World {
       && !attention.cue && !readiness.engaging
       ? attention.first?.blueprint
         ? [this.projectEvidence(attention.first,supply,pendingBills)]
-        : !readiness.afterBlock && (attention.recheckSlot || attention.blockedGoalsOnly?.length)
-          ? goals.map(g => this.projectEvidence(g, supply, pendingBills)).filter(p=>p!==undefined) : []
+        : attention.recheckSlot != null
+          ? goals.filter(g=>g.slot===attention.recheckSlot).map(g=>this.projectEvidence(g,supply,pendingBills)).filter(p=>p!==undefined)
+          : !readiness.afterBlock && attention.blockedGoalsOnly?.length
+            ? goals.map(g => this.projectEvidence(g, supply, pendingBills)).filter(p=>p!==undefined) : []
       : [];
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, {
@@ -3039,9 +3046,10 @@ export class MinecraftWorld implements World {
       ? { slots:goals.map(g=>g.slot), ...(isNight(snap.timeOfDay) ? {night:true as const} : {}), ...(snap.invSynced ? { item:
         (['fishing_rod','filled_map','writable_book'] as const).find(name=>(snap.inventory??[]).some(it=>it.name===name&&it.count>0))
       } : {}) } : undefined;
-    const check = goals.length === 1 && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked
-      && goals[0].slot === attention.recheckSlot && goals[0].status === 'blocked' && goals[0].recheckHold === true
-      ? {slot: goals[0].slot, revision: goals[0].revision ?? 1} : undefined;
+    const held = attention.recheckSlot == null ? undefined :
+      goals.find(g=>g.slot===attention.recheckSlot && g.status==='blocked' && g.recheckHold===true);
+    const check = held && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked
+      ? {slot:held.slot, revision:held.revision ?? 1} : undefined;
     return goal || blockedBuild || obstacle || furnace || meal || parked || check
       ? {
         sampledAtMs: now,
@@ -5397,7 +5405,8 @@ export class MinecraftWorld implements World {
         || this.blueprints.dimension!==normalizeDimension(bot.game?.dimension)) return;
     const goals=this.goals().list;
     const selected=selectConstruction(goals, this.blueprints.keys());
-    if (!selected || selected.goal.status==='paused' || selected.goal.recheckHold) return;
+    // A hold suspends execution, not the ability to read the current bill.
+    if (!selected || selected.goal.status==='paused') return;
     const goal=goals.find(g=>g===selected.goal);
     const b=this.blueprints.binding(selected.key);
     if (goal && b && (b.startedAt!=null || b.protectExisting)) return {goal,key:selected.key};
@@ -5418,8 +5427,10 @@ export class MinecraftWorld implements World {
     if (!live) return;
     const {matched,total,conflicts}=live.counts;
     const supply=this.placementSupply(live.remaining);
-    const action=supply.state==='ready' && matched<total && !conflicts
-      ? '按当前图纸缺格换侧试放，勿照旧计划取料。' : '';
+    const action=goal.recheckHold
+      ? '原目标仍受阻。只核验当前缺格、朝向和站位，取得条件变化的证据再决定是否恢复。'
+      : supply.state==='ready' && matched<total && !conflicts
+        ? '按当前图纸缺格换侧试放，勿照旧计划取料。' : '';
     return '#'+goal.slot+' '+key+' 实测'+matched+'/'+total+'格，余'+(total-matched)+'格，冲突'+conflicts+'格。'+supply.text+action;
   }
 

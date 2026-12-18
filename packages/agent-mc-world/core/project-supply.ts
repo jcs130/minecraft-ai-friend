@@ -16,7 +16,9 @@ export function projectSupply(remaining:readonly BlueprintStep[] | null, carried
   const gaps=needs.filter(row=>row.need>row.carried);
   if (gaps.length) {
     const missing=gaps.slice(0,4).map(row=>zhName(row.item)+'×'+(row.need-row.carried));
-    return {state:'short' as const,text:'随身还缺 '+missing.join('、')+(gaps.length>4?' 等':'')+'；先核实储物，再决定补采。'};
+    const held=needs.filter(row=>row.carried>=row.need).slice(0,5).map(row=>row.item+'×'+row.carried);
+    return {state:'short' as const,text:'随身还缺 '+missing.join('、')+(gaps.length>4?' 等':'')+
+      (held.length?'；已带够 '+held.join('、'):'')+'；先核实储物，再决定补采。'};
   }
   if (water) return {state:'unknown' as const,text:'先核实水源和可复用的桶，补水格数不等于缺桶数。'};
   return {state:'ready' as const,text:'清单材料已随身备够，仍须按现场验收。'};

@@ -265,6 +265,27 @@ it('offers only a read-only verification cue for one genuinely blocked revised g
   expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
 });
 
+it('keeps a unique revised site inspectable on a full blocked board without resuming any slot',async()=>{
+  const r=setup(), w=r.world as any, now=Date.now();
+  const {describeIdleWork}=await import('../src/client/idle-work.ts');
+  const snap={dimension:'overworld',position:r.bot.entity.position};
+  w.setGoal({add:{text:'check the worksite',plan}});
+  const board:any[]=[1,2,3,4].map(slot=>({...w.goalTable().list[0],slot,at:now-1000,text:'blocked action '+slot,
+    status:'blocked',blockerReason:'old',revision:1}));
+  Object.assign(board[1],{blueprint:'west-farm',kind:'build',revision:2,recheckHold:true});
+  const sample=(goals:any[])=>w.idleWorkFacts(snap,goals,now,w.sceneGoals(null,now,goals));
+  const before=JSON.stringify(board);
+  const work=sample(board);
+  expect(work.recheck).toEqual({slot:2,revision:2});
+  expect(work.goal ?? work.parked ?? work.obstacle ?? work.blockedBuild).toBeUndefined();
+  expect(describeIdleWork(work).join('')).toMatch(/#2 v2.*核验/);
+  for(const delta of [{status:'active'},{status:'paused'},{recheckHold:true},{blueprint:'second-site'}]){
+    expect(sample([{...board[0],...delta},...board.slice(1)])?.recheck).toBeUndefined();
+  }
+  expect(JSON.stringify(board)).toBe(before);
+  expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+});
+
 it('keeps assertion truth separate from a successful read and from goal credit',async()=>{
   const r=setup(),w=r.world as any;
   const cmd=w.tools().find((t:any)=>t.name==='mc_check')!;
