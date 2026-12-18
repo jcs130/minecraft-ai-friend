@@ -141,3 +141,49 @@ it('keeps the latest blocked errand and the unique started project distinct thro
     expect(h.exec.status().running).toBeNull();
   } finally {detach();h.close();}
 });
+
+it('keeps a site inspection available alongside an unrelated revised hold, without granting work', async()=>{
+  const h=methodHarness('1.21.11'), w=h.world as any, bot=h.bot as any, detach=installWorldIdentity(bot);
+  try {
+    w.bridge.retune=()=>{};
+    bot._client.emit('respawn',{worldName:'minecraft:test'});
+    w.goalTable();
+    const design=acceptBlueprint({size_xyz:[1,1,1],axis_order:'YZX',site_mode:'new',
+      palette:['minecraft:air','minecraft:barrel'],layers:[[[1]]]});
+    if(!design.ok) throw Error(JSON.stringify(design));
+    w.blueprints.save({key:'workshop',name:'shed'},design);
+    w.blueprints.bind('workshop',[5,64,-900],Date.now()-1000);
+    w.blueprints.progress('workshop',0,{matchedCells:0,totalCells:1});
+    const plan=[{do:'inspect',judgment:'check on site'}];
+    w.setGoal({add:{text:'errand',plan}});
+    w.setGoal({add:{text:'build',blueprint:'workshop',plan}});
+    for(const slot of [1,2]){
+      w.setGoal({block:{slot,reason:'not verified'}});
+      w.setGoal({revise:{slot,expectedRevision:1,text:slot===2?'old wall claim':'new errand',plan,reason:'review'}});
+    }
+    const board=w.goalTable().list;
+    expect(board.map((g:any)=>g.recheckHold)).toEqual([true,true]);
+    const before=JSON.stringify(board);
+    const facts=w.requestFacts();
+    expect(facts.idleWork?.recheck).toEqual({slot:2,revision:2});
+    expect(facts.idleWork?.goal).toBeUndefined();
+    expect(facts.idleWork?.project?.slot).toBe(2);
+    expect(describeIdleWork(facts.idleWork).join('')).toContain('回工地');
+    const read=()=>h.world.tools().find(t=>t.name==='mc_goal')!.handler({},{role:'test',log:h.host.log}) as any;
+    const result=await read();
+    expect(result.text).toMatch(/旧判断.*换站位.*逐格[\s\S]*old wall claim/);
+    expect(result.text.split('old wall claim')[0]).not.toContain('mc_do');
+    expect(JSON.stringify(board)).toBe(before);
+    expect(h.exec.status().running).toBeNull();
+    const real=w.blueprints.binding.bind(w.blueprints);
+    w.blueprints.binding=()=>undefined;
+    expect(w.requestFacts().idleWork?.recheck).toBeUndefined();
+    w.blueprints.binding=real;
+    board[0].blueprint='other';
+    expect(w.requestFacts().idleWork?.recheck).toBeUndefined();
+    delete board[0].blueprint;
+    w.setGoal({pause:1});
+    expect(w.requestFacts().idleWork?.recheck).toBeUndefined();
+    expect((await read()).text).not.toContain('旧判断');
+  } finally { detach(); h.close(); }
+});
