@@ -5,6 +5,18 @@ import { bossBarChange, EventCondenser, readBossBarHud, type BossBarReading } fr
 
 describe('event admission for one observer', () => {
   const read = (title: string, id = 'a', progress = 0.4): BossBarReading => ({ title, id, progress, kind: 'status' });
+  it('separates labeled minute/second ticks from progress, resets and actual stage changes',()=>{
+    const bar=(clock:string,n=.4)=>read('Encore: '+clock+' left','same',n);
+    expect(bossBarChange(bar('9m 1s'),bar('9m'))).toBeNull();
+    expect(bossBarChange(bar('9m'),bar('8m 59s'))).toBeNull();
+    expect(bossBarChange(bar('1m'),bar('59s'))).toBeNull();
+    expect(bossBarChange(bar('12s'),bar('10s'))).toBe('deadline');
+    expect(bossBarChange(bar('7s'),bar('8m'))).toBe('timer-restarted');
+    expect(bossBarChange(bar('9m'),bar('8m 59s',.2))).toBe('progress');
+    expect(bossBarChange(bar('9m'),bar('8m 79s'))).toBe('stage');
+    expect(bossBarChange(read('12m'),read('11m'))).toBe('stage');
+    expect(bossBarChange(bar('9m'),bar('8m 59s'),10,false)).toBe('stage');
+  });
   it('keeps a watched deadline and a timer reset, while preserving objective and coordinate changes', () => {
     const countdown = (t: string) => read('采集 1/5｜剩余约' + t);
     expect(bossBarChange(countdown('03:00'), countdown('02:50'))).toBeNull();
@@ -48,6 +60,32 @@ describe.each(['1.21.1', '1.20.6'])('current server HUD %s', version => {
         .toEqual(['appeared', 'progress', 'deadline', 'removed']);
     } finally { r.close(); }
   });
+  it('archives pure duration ticks before wake, preserving thresholds and the real HUD', () => {
+    const r = methodHarness(version);
+    try {
+      const emit = vi.spyOn(r.world as never as { emit(...args: unknown[]): unknown }, 'emit').mockImplementation(() => undefined);
+      (r.world as never as { hookBotEvents(bot: unknown): void }).hookBotEvents(r.bot);
+      const bar = { entityUUID: 'clock-a', title: { text: 'Race: 1m 1s left' }, health: .8 };
+      Object.assign(r.bot, { bossBars: { race: bar } });
+      r.bot.emit('bossBarCreated', bar);
+      for (const [title, health] of [['1m', .8], ['59s', .8], ['32s', .55], ['11s', .55], ['10s', .55], ['9s', .55], ['1m', .55]] as const) {
+        bar.title.text = 'Race: ' + title + ' left'; bar.health = health;
+        r.bot.emit('bossBarUpdated', bar);
+        expect(r.world.requestFacts()!.parts?.find(p => p.key === 'hud')?.text).toContain(bar.title.text);
+      }
+      r.bot.emit('bossBarDeleted', bar);
+      const rows = emit.mock.calls.filter(c=>c[0]==='minecraft.event')
+        .map(c=>c[3] as {meta:{bossBar:{reason:string}};deliver?:boolean; trigger?:string});
+      expect(rows.map(row=>row.meta.bossBar.reason)).toEqual([
+        'appeared','timer','timer','progress','timer','deadline','timer','timer-restarted','removed',
+      ]);
+      for(const row of rows) {
+        if(row.meta.bossBar.reason==='timer')expect(row).toMatchObject({deliver:false,trigger:'piggyback'});
+        else expect(row.deliver).not.toBe(false);
+      }
+    } finally { r.close(); }
+  });
+
   it('keeps countdown ticks in current HUD facts without burying player or audience input in per-second events', () => {
     const r = methodHarness(version);
     try {

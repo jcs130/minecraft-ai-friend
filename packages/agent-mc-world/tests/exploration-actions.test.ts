@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { explorationActions } from '../src/client/exploration.ts';
+import { explorationActions, EXPLORATION_ACTION_OUTLINE } from '../src/client/exploration.ts';
+import { compactToolSchema } from '../src/client/context-budget.ts';
+import { MINECRAFT_TOOL_DECLS } from '../core/world-declarations.ts';
 import type { ToolDef, WorldHost, WorldRequestFacts } from '../src/client/contracts.ts';
 import { MinecraftWorld } from '../core/world.ts';
 
@@ -24,7 +26,7 @@ describe('fast exploration through the existing body tool',()=>{
   it('selects from actual directional coordinates once and preserves the original body admission',async()=>{
     const {call,request,native}=setup();
     const out=await call({explore:{goal:'探路',distance:64}});
-    expect(out).toMatchObject({execution:{taskId:2},data:{exploration:{at:[53,20],choice:'east'}}});
+    expect(out).toMatchObject({execution:{taskId:2},data:{exploration:{skill:'goto',at:[53,20],choice:'east'}}});
     expect(request).toHaveBeenCalledTimes(1);
     expect(native).toHaveBeenCalledWith(expect.objectContaining({queue:'append',steps:[{skill:'goto',at:[53,20],dimension:'overworld'}]}),
       expect.objectContaining({callId:'test-call',attribution:{controller:'system1'}}));
@@ -38,6 +40,28 @@ describe('fast exploration through the existing body tool',()=>{
       expect(await call({explore,lessonRef,...extra})).toMatchObject({failed:true});
     expect(request).toHaveBeenCalledTimes(1);
     expect(native).toHaveBeenCalledTimes(1);
+  });
+  it('reports a fresh admitted-body conflict without charging the chooser or inventing a task',async()=>{
+    const f=setup(),s=f.scene.decisionStability;
+    s.route.fighting=true;
+    const request=()=>f.call({explore:{direction:'east'}});
+    expect(await request()).toMatchObject({failed:true,data:{code:'body_busy',executed:false,sent:false},
+      feedback:{outcomeKind:'fail_busy'}});
+    expect(await request()).toMatchObject({failed:true,feedback:{terminalNoRetry:true}});
+    expect(await request()).toMatchObject({failed:true,feedback:{throttled:true,terminalNoRetry:true}});
+    s.route.generation++;
+    expect((await request() as any).feedback.terminalNoRetry).toBeUndefined();
+    s.sampledAtMs-=20_000;
+    const stale=await request() as any;
+    expect(stale.failed).toBe(true);
+    expect(stale.data.code).toBeUndefined();
+    expect(stale.feedback).toBeUndefined();
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.native).not.toHaveBeenCalled();
+    s.sampledAtMs=Date.now();
+    s.route.fighting=false;
+    expect(await request()).toMatchObject({execution:{taskId:2}});
+    expect(f.request).toHaveBeenCalledOnce();
   });
   it('respects exact feet coordinates and a diagonal heading',async()=>{
     const {call,native,setPick}=setup();setPick('destination');
@@ -80,4 +104,155 @@ describe('fast exploration through the existing body tool',()=>{
     const outcome=engine.enqueueTool('mc_do',{explorationOrigin:{position:[100,64,0]}},()=>{throw Error('unexpected queue admission');});
     expect(outcome).toMatchObject({failed:true,data:{status:'stale',executed:false}});
   });
+});
+
+it('returns a validated top-level exploration example without scheduling it or silently dropping other steps',async()=>{
+  const f=setup();
+  for(const v of [{direction:'north',distance:20},{at:[9,62,12]},{at:[8,-2]}]){
+    const res=await f.call({steps:[{skill:'explore',...v}]}) as any;
+    expect(res).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false,minimal_legal_example:{explore:v}}});
+    expect(res.text).toContain(JSON.stringify({explore:v}));
+  }
+  for(const v of [{direction:'up'},{distance:257},{extra:true},{at:[1,2],direction:'north'}]){
+    const res=await f.call({steps:[{skill:'explore',...v}]}) as any;
+    expect(res.data?.minimal_legal_example).toBeUndefined();
+  }
+  expect(f.native).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+  const mixed=await f.call({steps:[{skill:'explore'},{skill:'observe'}]}) as any;
+  expect(mixed).toMatchObject({failed:true,data:{reason:'arguments.explore',executed:false,errors:[{path:'/steps/0/skill'}]}});
+  expect(mixed.data.minimal_legal_example).toBeUndefined();
+  expect(f.native).not.toHaveBeenCalled();
+});
+
+it('explains valid directions in the correct envelope and never strips queue intent or echoes objectives',async()=>{
+  const f=setup(), geometry={direction:'east',distance:32};
+  for(const args of [geometry,{steps:[{skill:'goto',...geometry}]},{steps:[{skill:'explore',explore:{...geometry,goal:'private'}}]}]){
+    const res=await f.call(args) as any;
+    expect(res).toMatchObject({failed:true,data:{status:'invalid_arguments',reason:'arguments.explore',
+      executed:false,minimal_legal_example:{explore:geometry}}});
+    expect(JSON.stringify(res)).not.toContain('private');
+  }
+  for (const args of [{explore:geometry,queue:'now'},{explore:{distance:null}},{explore:{constructor:'private'}}]){
+    const res=await f.call(args) as any;
+    expect(res).toMatchObject({failed:true,data:{status:'invalid_arguments',executed:false}});
+    expect(res.data.minimal_legal_example).toBeUndefined();
+  }
+  expect(f.native).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+});
+
+it('diagnoses incompatible queued explore syntax without stripping caller priority or scheduling work', async () => {
+  const f=setup(), point={direction:'east',distance:32,goal:'private'};
+  for(const step of [{skill:'explore',...point},{skill:'explore',explore:point},{skill:'goto',direction:'east'}]){
+    for(const queue of ['now','afterCheckpoint','append']){
+      const result=await f.call({steps:[step],queue}) as any;
+      expect(result).toMatchObject({failed:true,data:{reason:'arguments.explore',executed:false,errors:[{path:'/steps/0/skill'}]}});
+      expect(result.text).toContain('顶层 explore');
+      expect(result.text).toContain('queue');
+      expect(result.data.minimal_legal_example).toBeUndefined();
+      expect(JSON.stringify(result)).not.toContain('private');
+    }
+  }
+  expect(f.native).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+  const ordinary={steps:[{skill:'goto',at:[31,12]}],queue:'afterCheckpoint'};
+  await f.call(ordinary);
+  expect(f.native.mock.calls[0]?.[0]).toEqual(ordinary);
+});
+
+it('locates a misplaced exploration in a compound route without suggesting a replacement batch',async()=>{
+  const f=setup();
+  for (const middle of [{skill:'explore',direction:'east',distance:16,goal:'private'},
+                         {skill:'explore',explore:{at:[12,30]}},
+                         {skill:'goto',direction:'north',distance:12}]){
+    const args={steps:[{skill:'look',at:[1,63,2]},middle,{skill:'observe',needs:[2]}],queue:'afterCheckpoint'};
+    const before=JSON.stringify(args);
+    const result=await f.call(args) as any;
+    expect(result).toMatchObject({failed:true,data:{reason:'arguments.explore',executed:false,errors:[{path:'/steps/1/skill'}]}});
+    expect(result.text).toMatch(/顶层 explore.*queue.*goto/);
+    expect(result.data.minimal_legal_example).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('private');
+    expect(JSON.stringify(args)).toBe(before);
+  }
+  expect(f.native).not.toHaveBeenCalled();
+  expect(f.request).not.toHaveBeenCalled();
+  const valid={steps:[{skill:'goto',at:[3,5]},{skill:'look',at:[2,3,4]}]};
+  await f.call(valid);
+  expect(f.native.mock.calls[0]?.[0]).toEqual(valid);
+});
+
+it('returns both validated geometries for a conflicting explore intent without deciding for the caller',async()=>{
+ const f=setup(),point={at:[15,73,-9],direction:'west',distance:12,goal:'private'};
+ for(const call of [{explore:point},{steps:[{skill:'explore',...point}]},point]){
+   const input=JSON.stringify(call),x=await f.call(call) as any;
+   expect(x).toMatchObject({failed:true,data:{executed:false,reason:'arguments.explore',
+    correction_choices:[{explore:{at:point.at}},{explore:{direction:'west',distance:12}}]}});
+   expect(x.data.minimal_legal_example).toBeUndefined();
+   for(const c of x.data.correction_choices)expect(x.text).toContain(JSON.stringify(c));
+   expect(JSON.stringify(x)).not.toContain('private');
+   expect(JSON.stringify(call)).toBe(input);
+ }
+ for(const call of [{explore:point,queue:'now'},{explore:{...point,extra:'private'}},{explore:{...point,at:[3]}},
+       {explore:{...point,direction:'up'}},{explore:{...point,distance:400}},{steps:[{skill:'explore',...point},{skill:'look'}]}]){
+   const x=await f.call(call) as any;
+   expect(x.failed).toBe(true);expect(x.data.correction_choices).toBeUndefined();
+   expect(JSON.stringify(x)).not.toContain('private');
+ }
+ expect(f.native).not.toHaveBeenCalled();expect(f.request).not.toHaveBeenCalled();
+});
+
+it('never offers the current feet as a destination or pays for a fast decision to stay put',async()=>{
+  const f=setup();
+  for(const at of [[-11,65,20],[-11,20]]){
+    const bad=await f.call({explore:{at,direction:'east',distance:64,goal:'private'}}) as any;
+    expect(bad.failed).toBe(true);
+    expect(bad.data.correction_choices).toEqual([{explore:{direction:'east',distance:64}}]);
+    expect(bad.text).toContain('起点');
+    expect(bad.text).not.toContain('private');
+    const noop=await f.call({explore:{at}}) as any;
+    expect(noop).toMatchObject({failed:true,data:{executed:false,reason:'at_current_position',code:'navigation.already-satisfied'}});
+  }
+  expect(f.request).not.toHaveBeenCalled();expect(f.native).not.toHaveBeenCalled();
+  f.setPick('destination');
+  await f.call({explore:{at:[-11,66,20]}});
+  expect(f.native).toHaveBeenCalledOnce();
+});
+
+it('invalidates the same level after a return trip even when the coordinates did not change',async()=>{
+ const f=setup(),route=f.scene.decisionStability.route as any;
+ route.worldRevision=7;
+ const pick=f.request.getMockImplementation()!;
+ f.request.mockImplementationOnce(async(input:any)=>{route.worldRevision=9;return pick(input);});
+ const result=await f.call({explore:{direction:'east'}});
+ expect(result).toMatchObject({failed:true});expect(f.native).not.toHaveBeenCalled();
+});
+
+it('derives both standalone travel examples from the same SDK decorator, never as step skills', () => {
+  const base = { name:'mc_do', parameters:{properties:{steps:{}},required:['steps']},
+    description:'native body', handler:vi.fn() } as unknown as ToolDef;
+  const decorated = explorationActions(() => null, () => null, () => undefined)(base);
+  expect(decorated.description).toMatch(/steps.*skill.*standalone explore.*顶层.*只传 at/u);
+  expect(decorated.description).toContain('{"explore":{"direction":"east","distance":32}}');
+  expect(decorated.description).toContain('{"explore":{"at":[12,34]}}');
+  expect(decorated.description).toBe(base.description + ' ' + EXPLORATION_ACTION_OUTLINE);
+  expect(base.description).not.toContain('explore');
+});
+
+it('keeps the MCP skill signature prefix intact when the optional chooser is installed', () => {
+  const native = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_do')!;
+  const decorated = explorationActions(() => null, () => null, () => undefined)({ ...native, handler:vi.fn() });
+  const {description} = compactToolSchema(decorated, decorated.parameters);
+  expect(description).toContain('take:item+count（at、from互斥）或at+all:true');
+  expect(description).toContain('harvest:block+at');
+});
+
+it('keeps the stricter per-skill bounds visible when the shared count field allows multi-stack takes',()=>{
+  const native=MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_do')!;
+  const decorated=explorationActions(()=>null,()=>null,()=>undefined)({...native,handler:vi.fn()});
+  const wire=compactToolSchema({...native,description:EXPLORATION_ACTION_OUTLINE+native.description},
+    decorated.parameters,{descriptionChars:620,parameterChars:0,collapseProperties:Infinity,nestedCollapseProperties:Infinity});
+  expect(wire.schema).toMatchObject({properties:{steps:{minItems:1,items:{properties:{count:{minimum:1,maximum:1728}}}}}});
+  for(const term of ['stow/toss:item+count≤64','craft:item','line锚点2个','steps非空','never UUID','anvil combine/repair:item+with'])
+    expect(wire.description).toContain(term);
 });

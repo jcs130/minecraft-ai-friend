@@ -5,6 +5,8 @@ const nonProgressSkills = new Set(['observe', 'probe', 'check', 'look', 'menu_cl
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
   sampledAtMs: number;
+  /** Same fresh, optional signal as request readiness. Never authorizes consumption. */
+  meal?: NonNullable<WorldRequestFacts['readiness']>['meal'];
   /** An agent-pinned historical intention, never a proof of progress. */
   intention?: { id: string; revision: number; summary: string };
   /** Freshly sampled native idle state. Not authorization to continue a one-shot task. */
@@ -20,6 +22,14 @@ export interface IdleWorkFacts {
     ageMinutes?: number;
   };
   onlinePlayers?: readonly string[];
+  /** Parked slots on this board only. Never a grant to act or evidence of a global stop. */
+  parked?: {slots: readonly number[]; night?: true; item?: 'fishing_rod'|'filled_map'|'writable_book'};
+  /** Sole revised, still blocked goal. No old evidence, eligibility or authorization. */
+  recheck?: {slot: number; revision: number};
+  /** Last recorded blocker. Neither a new task nor evidence that the prerequisite has cleared. */
+  obstacle?: {slot:number; revision:number; reason:string};
+  /** Live projection for a single started project. Never a grant to resume. */
+  project?: {slot:number; revision:number; summary:string; next:string; other:string};
   blockedBuild?: {
     slot: number;
     revision: number;
@@ -71,12 +81,38 @@ export function currentIdleWork(facts: WorldRequestFacts | Pick<WorldRequestFact
   return work;
 }
 
+/** Retry a different prerequisite instead of replaying a failed body task.
+ * Only usable with the matching slot and revision in this same sample. */
+export function constructionChoice(work: IdleWorkFacts, alternative = false): string | undefined {
+  const p = work.project;
+  const held = work.recheck ?? work.obstacle ?? work.blockedBuild;
+  if (!p || !held || work.parked || work.goal || work.bodyReady || work.intention || work.furnace || work.meal ||
+      p.slot !== held.slot || p.revision !== held.revision || !Number.isSafeInteger(p.slot) || p.slot<1 ||
+      !Number.isSafeInteger(p.revision) || p.revision<1) return;
+  return p.summary + '。受阻仅暂停原单。若已获自主授权、现场安全且无停手或等候约定，本轮' +
+    (alternative ? '换办法：'+p.other : '先解决前提：'+p.next) +
+    '条件实证改变后再恢复工程；暂不可行就另做一件能验收的事。';
+}
+
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const lines: string[] = [];
+  const meal = work?.meal;
+  if (meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
+    && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    // A stale route is a bad wake-up instruction when survival is at risk. Keep its identity, not the old directions.
+    const goal = work?.goal;
+    const keep = goal ? `原目标 #${goal.slot} v${goal.revision}（${goal.completed}/${goal.total}）保留待核。` : '';
+    const action = meal.pending ? '进食待确认，勿重发。'
+      : meal.candidates > 0 ? '核对口粮后尝试补给，以实际饱食变化为准。'
+      : '用 mc_options {"intent":"food"} 比较可行补给，已查过就先做安全的一步并核实结果。';
+    return [`饥饿 ${meal.food}/20，常规口粮候选 ${meal.candidates} 件${meal.paused ? '，另有 ' + meal.paused + ' 件暂停尝试' : ''}。${action}${keep}仍须遵守授权、暂停和等待条件。`];
+  }
+  const choice = work && constructionChoice(work);
+  if (choice) return [choice];
   if (work?.intention && !work.goal) {
     lines.push('上次自己留下的计划（历史记录，先核对现况与原单，再决定续做、调整或归档）：' + work.intention.summary);
   }
-  if (work?.bodyReady && !work.goal && !work.blockedBuild) {
+  if (work?.bodyReady && !work.goal && !work.blockedBuild && !work.obstacle) {
     lines.push('若已获持续自主游玩授权，优先兑现与同伴的约定。阶段收尾后结合现场、兴趣和身体能力，自选一件能验收的小事并开始做，遇阻换办法。用 mc_body 核对现场与结果。一次性委托、暂停和明确等待条件仍按原约定。');
   }
   if (work?.goal) {
@@ -90,12 +126,27 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   } else if (work?.blockedBuild) {
     const b = work.blockedBuild;
     const where = b.anchor ? `（锚点 [${b.anchor.join(',')}]）` : '';
-    const gotoTarget = b.anchor ? `[{"skill":"goto","at":[${b.anchor.join(',')}]}]` : '[{"skill":"goto","at":[x,y,z]}]';
     lines.push(
-      `当前未完工的建造目标 #${b.slot} v${b.revision}：${b.text}，蓝图「${b.blueprintKey}」${where}卡在缺稀缺材料 ${b.missingItem}×${b.missingCount}。`
-      + `换料只改蓝图、不消耗背包材料、无需先攒齐全部木板：请直接调用 mc_blueprint {"replace_material":{"key":"${b.blueprintKey}","from":"${b.missingItem}","to":"${b.suggestedTo}"}}（或换成当地易砍树补齐的 oak_planks / jungle_planks），并 mc_goal {"resume":${b.slot}} 恢复目标；`
-      + `然后直接 mc_do ${gotoTarget}（不要反复 mc_observe sites 探脚下！）回工地用 mc_do [{"skill":"build","blueprint":"${b.blueprintKey}","confirm":true}] 先把手头现有建材盖上，不够再就地 collect 原木 + craft 木板补齐完工（无需等玩家上线）。`,
+      `目标 #${b.slot} v${b.revision} 受阻。蓝图「${b.blueprintKey}」${where}估缺 ${b.missingItem}×${b.missingCount}。`
+      + `可先找料。若允许换料，核对用途、库存和验收要求后再考虑 replace_material（候选 ${b.suggestedTo}）。`
+      + `确认阻碍解除后才用 mc_goal {"resume":${b.slot}}。可先做独立事项，遵守等候约定。`,
     );
+  } else if (work?.parked && !work.obstacle && !work.intention && !work.bodyReady && !work.furnace) {
+    const {slots,item}=work.parked;
+    if (slots.length && slots.length<=5 && slots.every(n=>Number.isSafeInteger(n)&&n>0&&n<100)) {
+      const idea=item==='fishing_rod' ? '带着钓竿，可核对安全水边。'
+        : item==='filled_map' ? '带着地图，可核对图上还没走过的地方。'
+        : item==='writable_book' ? '带着书与笔，可记录一件亲历的发现。'
+        : '缺灵感可查一次 mc_options {"intent":"inspire"}。';
+      lines.push(slots.map(n=>'#'+n).join('/')+' 仅暂停这些项目。要求停手或等人就守约；获准自主游玩且无此约定时，本轮另选一件能收尾的事开始做。'+idea);
+    }
+  } else if (work?.recheck && !work.parked && !work.obstacle && !work.furnace && !work.intention && !work.bodyReady) {
+    const {slot, revision} = work.recheck;
+    lines.push(`#${slot} v${revision} 已改计划，仍受阻。遵守停手与等待约定。若获准自主行动且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
+  } else if (work?.obstacle) {
+    const b=work.obstacle;
+    const note=b.reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim().slice(0,90).replace(/[\uD800-\uDBFF]$/u,'');
+    lines.push(`#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(note)}。先换办法解决前提，确认变化后再续。仍受阻时可先做独立的小事，保留原目标，遵守暂停和等候约定。`);
   }
   if (work?.furnace) {
     const remaining = Math.max(0, Math.ceil((work.furnace.estimatedDoneAtMs - work.sampledAtMs) / 1000));

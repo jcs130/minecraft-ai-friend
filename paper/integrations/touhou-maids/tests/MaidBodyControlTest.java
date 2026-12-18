@@ -69,6 +69,59 @@ public final class MaidBodyControlTest {
                     &&!row.getAsJsonObject("observation").get("arrived").getAsBoolean(),"reject unverified completion "+mismatch);
             check(row.equals(restarted.reserve(OWNER,MAID,request,target)),"retry only returns the original "+mismatch+" evidence");
         }
+        var moving=announced.deepCopy();
+        moving.addProperty("targetUuid",SECOND.toString());
+        moving.addProperty("trackCharacter",true);
+        MaidBodyControl.validateShape(moving);
+        for(String field:List.of("targetUuid","dimension","trackCharacter")){
+            var bad=moving.deepCopy();
+            if(field.equals("trackCharacter"))bad.addProperty(field,"true");
+            else bad.remove(field);
+            fault("INVALID_trackCharacter",()->MaidBodyControl.validateShape(bad));
+        }
+        for(String variant:List.of("alongside","boundary","differentId","missingId","notTracked",
+                "noSight","badSight","differentWorld","worldAlias","otherInstance","missingTarget",
+                "initialOnly","missingAxis","far","negative","misreported","noDistance")){
+            String request="buddy-"+variant;
+            var target=moving.deepCopy();
+            target.addProperty("requestId",request);
+            control.reserve(OWNER,MAID,request,target,origin);
+            var sample=observation.deepCopy();
+            var body=sample.getAsJsonObject("actualPosition");
+            body.addProperty("x",14);
+            var person=body.deepCopy();
+            person.addProperty("x",16);
+            sample.add("targetPosition",person);
+            sample.addProperty("trackedCharacter",true);
+            sample.addProperty("targetUuid",SECOND.toString());
+            sample.addProperty("lineOfSight",true);
+            sample.addProperty("distance",2);
+            sample.addProperty("arrivedAtRequestedPoint",false);
+            switch(variant) {
+                case "boundary" -> {person.addProperty("x",17);sample.addProperty("distance",3);}
+                case "differentId" -> sample.addProperty("targetUuid",FIRST.toString());
+                case "missingId" -> sample.remove("targetUuid");
+                case "notTracked" -> sample.remove("trackedCharacter");
+                case "noSight" -> sample.addProperty("lineOfSight",false);
+                case "badSight" -> sample.addProperty("lineOfSight","true");
+                case "differentWorld" -> person.addProperty("worldUuid",SECOND.toString());
+                case "worldAlias" -> person.addProperty("dimension","minecraft:overworld");
+                case "otherInstance" -> person.addProperty("instanceId","other");
+                case "missingTarget" -> sample.remove("targetPosition");
+                case "initialOnly" -> body.addProperty("x",10);
+                case "missingAxis" -> person.remove("y");
+                case "far" -> {person.addProperty("x",17.1);sample.addProperty("distance",3.1);}
+                case "negative" -> sample.addProperty("distance",-2);
+                case "misreported" -> sample.addProperty("distance",0);
+                case "noDistance" -> sample.remove("distance");
+            }
+            var proof=control.finish(MAID,request,"completed",sample);
+            var ok=Set.of("alongside","boundary").contains(variant);
+            check((ok?"completed":"unknown").equals(proof.get("status").getAsString())
+                    && proof.get("goalCompleted").getAsBoolean()==ok && proof.get("terminal").getAsBoolean()==ok
+                    && !proof.get("retryAllowed").getAsBoolean(),"track original body "+variant);
+            if(!ok)control.finish(MAID,request,"cancelled",new JsonObject());
+        }
         var stop=announced.deepCopy();stop.addProperty("requestId","walk-stop");
         control.reserve(OWNER,MAID,"walk-stop",stop,origin);
         var stopped=control.finish(MAID,"walk-stop","cancelled",json("{\"reason\":\"stopped\"}"));

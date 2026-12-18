@@ -4,23 +4,87 @@
  */
 
 import { createHash } from 'node:crypto';
+import { VOXEL_BUDGET, SPATIAL_QUERY_LIMITS } from './voxel-query-contract.ts';
+
+/** Only broad, fully accounted terrain fans can share combat cadence with a
+ * default summary. Keep targeted rays, entity hits and unknowns independent.
+ * This key describes the request geometry, NEVER the result of a scan. */
+export function terrainFan(args:Record<string,unknown>):string|undefined {
+  if (args.mode!=='rays' || (args.detail??'summary')!=='summary' ||
+      Object.keys(args).some(k=>k!=='mode' && k!=='detail' && k!=='rays') ||
+      !Array.isArray(args.rays) || args.rays.length<3 || args.rays.length>16) return;
+  const sectors = new Set<number>();
+  for (const v of args.rays) {
+    if (!Array.isArray(v) || v.length!==3 || !v.every(Number.isFinite)) return;
+    if (Math.abs(v[1])<=45) sectors.add((Math.round(v[0]/90)%4+4)%4);
+  }
+  if (sectors.size>=3) return JSON.stringify(args.rays);
+}
+
+export function completeTerrainFan(data:Record<string,unknown>):boolean {
+  return data.kind==='rays' && data.status==='complete' && data.complete===true
+    && Array.isArray(data.unreadEntityIds) && !data.unreadEntityIds.length
+    && Array.isArray(data.rays) && data.rays.length>=3
+    && data.rays.every(r=>!r?.entity && (r?.first==='block' || r?.first==='clear'));
+}
 
 // A moving fight generates new anchors and revisions. Count polling cadence,
 // never pretend fresh observations are identical or a pending action.
 export class CombatSummaryCadence {
   private samples: number[] = [];
   private health = 0;
-  reset() { this.samples = []; this.health = 0; }
-  record(now: number, health: number, eligible: boolean): boolean {
+  private suspended?: number;
+  private fan?: { key: string; at: number };
+  reset() { this.samples = []; this.health = 0; this.suspended=undefined; this.fan=undefined; }
+  record(now: number, health: number, eligible: boolean, suspended?:number, fan?:string): boolean {
+    if(this.suspended!==suspended)this.reset();
     if (!eligible || !Number.isFinite(health) || health <= 10 || health < this.health) {
       this.reset();
       return false;
     }
     this.health = health;
-    this.samples = this.samples.filter(t => now >= t && now - t <= 6500);
+    // When the same task remains suspended behind autonomous combat, a
+    // normal model turn may take 4–5s. Still require four fresh, safe reads.
+    this.suspended=suspended;
+    const limit=suspended!==undefined && Number.isSafeInteger(suspended) && suspended>0 ? 16_000 : 6500;
+    // Allow a first explicit scan even after three summaries. A previous
+    // window, clock reset or different bearing cannot spend this allowance.
+    if (fan !== undefined) {
+      if (this.fan?.key !== fan || now < this.fan.at || now - this.fan.at > limit) this.samples = [];
+      this.fan = { key: fan, at: now };
+    }
+    this.samples = this.samples.filter(t => now >= t && now - t <= limit);
     this.samples.push(now);
     if (this.samples.length < 4) return false;
     this.samples = [];
+    this.fan = undefined;
+    return true;
+  }
+}
+
+// Count fresh progress only. A stop, turn away, damage, or task/scene
+// change invalidates the streak. Never reuse a sample or gate a tool here.
+export class TravelSummaryCadence {
+  private previous?: { key:string; distance:number; at:number; first:number; health:number; count:number };
+  reset() { this.previous = undefined; }
+  record(now:number, health:number, sample?:{ task:number; step:number; dimension:string; destination:number[]; anchor:number[] }) {
+    const dest = sample?.destination;
+    if (!sample || !dest || !sample.dimension || ![2,3].includes(dest.length) || sample.anchor.length !== 3
+        || ![now,health,sample.task,sample.step,...dest,...sample.anchor].every(Number.isFinite)
+        || health <= 10 || health < (this.previous?.health ?? 0)) {
+      this.reset();
+      return false;
+    }
+    const distance = Math.hypot(sample.anchor[0]-dest[0], sample.anchor[2]-dest[dest.length-1]);
+    if (distance <= 6) { this.reset(); return false; }
+    const key = JSON.stringify([sample.task,sample.step,sample.dimension,dest]);
+    const prev = this.previous;
+    const advancing = prev && key === prev.key && now >= prev.at && now-prev.first <= 12_000
+      && prev.distance-distance >= 0.75;
+    const count = advancing ? prev.count + 1 : 1;
+    this.previous = {key,distance,at:now,first:advancing ? prev.first : now,health,count};
+    if (count < 3) return false;
+    this.reset();
     return true;
   }
 }
@@ -171,7 +235,7 @@ export function buildObserveHistoryEntry(input: {
     coverageKey: JSON.stringify([coverage?.unloadedCount ?? null, coverage?.omittedDetailCount ?? null,
       coverage?.remainingCount === undefined ? null : coverage.remainingCount > 0]),
     materials: materialsMapFromSummary(summary),
-    openExitsKey: JSON.stringify(Array.isArray(summary.openExits) ? [...summary.openExits].sort() : []),
+    openExitsKey: JSON.stringify([Array.isArray(summary.openExits) ? [...summary.openExits].sort() : [], summary.nearFeet ?? null]),
   };
 }
 
@@ -326,4 +390,125 @@ export function compactFullObserveForText(
     });
   }
   return out;
+}
+
+/** Identity of a *summary*, not a replacement for the precise readout. An
+ * idle standing/sneaking change can move the point up the same vertical face.
+ * Compare every ray (incl. direction, distance, bounds, block and state), not
+ * just the nearest one. An actor, unknown space or a page always breaks reuse.
+ */
+export function raySummaryKey(data: Record<string,unknown>): string | undefined {
+  const { rays, frame, focus } = data as {
+    rays?: Array<{ terrain?: Record<string,unknown>; first:string; entity?:unknown }>;
+    frame?: { position: unknown; yawDeg:number; pitchDeg:number };
+    focus?: { entities?:unknown[] };
+  };
+  if (data.kind !== 'rays' || data.status !== 'complete' || !frame || !focus || !rays?.length ||
+      data.next_safe_read || data.next_cursor || !Array.isArray(focus.entities) || focus.entities.length ||
+      !Array.isArray(data.unreadEntityIds) || data.unreadEntityIds.length || data.complete !== true) return;
+  const outputs = [];
+  for (const r of rays) {
+    const { terrain, ...rest } = r;
+    if (r.entity || !terrain || r.first !== terrain.kind || !Number.isFinite(terrain.distance)) return;
+    if (r.first === 'clear') { outputs.push(r); continue; }
+    if (r.first !== 'block' || !Array.isArray(terrain.cell) || !terrain.bounds || !terrain.material) return;
+    const { point, ...surface } = terrain;
+    // A change in eye Y is harmless here only if both lateral components,
+    // the actual distance and the entire collision surface stayed the same.
+    if (!Array.isArray(point) || point.length !== 3) return;
+    outputs.push({ ...rest, terrain:surface, x:point[0], z:point[2] });
+  }
+  return createHash('sha256').update(JSON.stringify([frame.position, frame.yawDeg, frame.pitchDeg, focus, outputs])).digest('hex');
+}
+
+// A site check compares the requested geometry. A distant bystander can
+// move a fraction of a block without changing it. Preserve every actor and
+// ordering, exact close-range poses, cell changes and approach to the body.
+// This key never substitutes for an observation or removes a measured actor.
+function siteContextActors(actors: unknown) {
+  if (!Array.isArray(actors)) return actors;
+  return actors.map(actor => {
+    if (!actor || !Number.isFinite(actor.distance) || actor.distance < 4 ||
+        !Number.isSafeInteger(actor.id) || !Array.isArray(actor.position) ||
+        actor.position.length !== 3 || !actor.position.every(Number.isFinite)) return actor;
+    return { ...actor, distance:Math.floor(actor.distance), position:actor.position.map(Math.floor) };
+  });
+}
+
+// Never omit new samples or a paging cursor. The short-lived keys below
+// compare *observed cells*, not query spelling, yaw, order or wall-clock time.
+export class StationarySurvey {
+  private context = '';
+  private sites = new Map<string, { result: string; at: number }>();
+  private lowPages: number[] = [];
+
+  reset() {
+    this.context = '';
+    this.sites.clear();
+    this.lowPages = [];
+  }
+
+  sample(data: Record<string, unknown>, anchor: readonly number[], health: number, now: number) {
+    const foot = data.focus as { cells?: unknown; footing?: unknown; entities?: unknown } | undefined;
+    const actors = data.kind === 'sites' ? siteContextActors(foot?.entities) : foot?.entities;
+    const context = JSON.stringify([anchor, health, foot?.cells, foot?.footing, actors]);
+    if (this.context !== context) { this.reset(); this.context = context; }
+    const recent = (at: number) => now >= at && now - at < 10_000;
+    if (data.kind === 'sites' && !data.next_safe_read && !data.next_cursor && Array.isArray(data.sites) && data.sites.length) {
+      this.lowPages = [];
+      const batch = data.sites.map(s => ({ key: JSON.stringify(s.at), result: JSON.stringify(s), at: now }));
+      // Look up every candidate before recording any from this request. A new
+      // coordinate, obstruction, sign, shape or landing cancels repeat status.
+      const same = batch.every(s => {
+        const last = this.sites.get(s.key);
+        return last && recent(last.at) && last.result === s.result;
+      });
+      for (const s of batch) {
+        this.sites.delete(s.key);
+        this.sites.set(s.key, s);
+      }
+      while (this.sites.size > 16) this.sites.delete(this.sites.keys().next().value!);
+      return same ? 'same_site_samples' as const : undefined;
+    }
+    this.sites.clear();
+    const coverage = data.coverage as { requestedBounds: number[]; returnedBounds: number[]; previouslyReturnedCount: number } | undefined;
+    if (data.kind === 'voxels' && data.format === 'dense' && coverage?.previouslyReturnedCount === 0 &&
+        data.next_safe_read && coverage.requestedBounds[4] >= anchor[1] && coverage.returnedBounds[4] < anchor[1]) {
+      this.lowPages = this.lowPages.filter(recent).slice(-2);
+      this.lowPages.push(now);
+      // Different low slices are not the same observation. Warn about the
+      // pattern, preserving the evidence and the ability to continue each scan.
+      if (this.lowPages.length === 3) return 'restarted_below_feet' as const;
+    } else this.lowPages = [];
+    return undefined;
+  }
+}
+
+/** A dense continuation is optional. Expose its cost before the cursor, even
+ * when the text omits the detailed machine coverage or an all-unknown page.
+ * The signed query's original absolute box survives movement between reads. */
+export function denseScanPlan(data: Record<string, unknown>) {
+  if (data.kind !== 'voxels' || data.format !== 'dense' || !data.next_safe_read) return;
+  const c = data.coverage as { requestedCount: number; remainingCount: number; requestedBounds: number[];
+    returnedBounds: number[]; observedCount: number } | undefined;
+  if (!c || !(c.requestedCount > 3 * VOXEL_BUDGET && c.remainingCount > 0)) return;
+  return {
+    absoluteBounds: c.requestedBounds, pageBounds: c.returnedBounds,
+    minimumMorePages: Math.ceil(c.remainingCount / VOXEL_BUDGET),
+    hint: (c.observedCount === 0 ? '本页全未知，先换可见位置。' : '')
+      + '范围外翻页也看不到。核对已知格用 sites（1–' + SPATIAL_QUERY_LIMITS.sites + ' 格），仅需遍历全区才续页。',
+  };
+}
+
+export function densePageHint(data: Record<string, unknown>, cursor: boolean) {
+  if (data.kind !== 'voxels' || data.format !== 'dense' || !data.next_safe_read) return '';
+  const coverage = data.coverage as { origin?: number[]; returnedBounds?: number[]; requestedBounds?: number[] } | undefined;
+  const box = coverage?.returnedBounds, y = coverage?.origin?.[1];
+  if (!box || y === undefined) return '';
+  const layer = box[1] === box[4] ? box[1] : box[1] + '…' + box[4];
+  const first = '本页仅含绝对 Y=' + layer + ' 的采样，未返回处未知。';
+  if (cursor || !coverage?.requestedBounds || coverage.requestedBounds[4] < y || box[4] >= y + 1) return first;
+  const missed = box[4] < y ? '脚部层 Y=' + y : '头部层 Y=' + (y + 1);
+  if (coverage.requestedBounds[4] < y + 1 && box[4] >= y) return first;
+  return first + '尚未扫到' + missed + '。从底层分页，扩大范围会重扫底层；看身边用 summary 或 bounds:[-2,-1,-2,2,2,2]。';
 }

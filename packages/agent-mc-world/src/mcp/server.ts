@@ -210,7 +210,7 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
        const errors = !validate(args) ? validate.errors : spatial && !spatial(args) ? spatial.errors : undefined;
        if (errors) {
          const schema = tools.find(t => t.name === name)!.inputSchema;
-         const data = invalidToolArguments(name, errors, schema, ajv.errorsText(errors));
+         const data = invalidToolArguments(name, errors, schema, ajv.errorsText(errors), args);
          return outcome({ text: JSON.stringify(data), data, failed: true });
        }
       if (extra.signal.aborted) throw new Error('Request cancelled before submission.');

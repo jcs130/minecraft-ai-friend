@@ -204,7 +204,7 @@ public final class ResidentCli {
         if(!Bukkit.isPrimaryThread()||!isResident(id))throw new IllegalArgumentException("resident_identity_required");
         JsonObject row=results.get(key(id,request));
         if(row==null&&Files.exists(file(id,request))){row=JsonParser.parseString(Files.readString(file(id,request))).getAsJsonObject();if(row.get("status").getAsString().equals("accepted")){row.addProperty("status","unknown");row.addProperty("reason","interrupted_query_service_state_do_not_replay");}}
-        return row==null?"{\"status\":\"not_found\",\"completed\":false}":row.toString();
+        return row==null?"{\"status\":\"not_found\",\"completed\":false}":CompanionFields.receipt(row,id).toString();
     }
     public static void acknowledgeUnknown(UUID id,UUID request,String note)throws Exception {
         if(!Bukkit.isPrimaryThread()||!isResident(id))throw new IllegalArgumentException("resident_identity_required");
@@ -245,7 +245,7 @@ public final class ResidentCli {
         if(!supported(args))throw new IllegalArgumentException("cli_actor_adapter_not_available_read_resident_actions");
         if(command.contains("--request-id"))throw new IllegalArgumentException("request_id_is_supplied_by_body_executor");
         var player=find(id);if(player==null)throw new IllegalArgumentException("resident_body_unavailable");
-        var row=new JsonObject();row.addProperty("maidId",id.toString());row.addProperty("requestId",request.toString());row.addProperty("status","accepted");row.addProperty("completed",false);row.addProperty("reason","waiting_service_receipt");row.addProperty("command",command);row.add("messages",new JsonArray());row.addProperty("responseComplete",true);
+        var row=new JsonObject();row.addProperty("companionId",id.toString());row.addProperty("maidId",id.toString());row.addProperty("requestId",request.toString());row.addProperty("status","accepted");row.addProperty("completed",false);row.addProperty("reason","waiting_service_receipt");row.addProperty("command",command);row.add("messages",new JsonArray());row.addProperty("responseComplete",true);
         var contract=JsonParser.parseString((String)nativeCall("cliContract",new Class[]{String.class},command)).getAsJsonObject();
         if(!contract.has("operationEffect")||contract.get("operationEffect").getAsString().equals("unknown"))throw new IllegalArgumentException("cli_effect_contract_unavailable_no_dispatch");
         for(var field:contract.entrySet())row.add(field.getKey(),field.getValue());

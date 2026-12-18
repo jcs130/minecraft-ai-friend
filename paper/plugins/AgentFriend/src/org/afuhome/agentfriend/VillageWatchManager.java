@@ -383,7 +383,7 @@ final class VillageWatchManager implements Listener {
             item.addProperty("y", villager.getLocation().getBlockY());
             item.addProperty("z", villager.getLocation().getBlockZ());
             JsonArray buys = new JsonArray();
-            for (MerchantRecipe recipe : villager.getRecipes()) {
+            for (MerchantRecipe recipe : GuildHostTrades.recipes(villager)) {
                 if (recipe.getResult().getType() != Material.EMERALD || recipe.getIngredients().isEmpty()) continue;
                 ItemStack cost = recipe.getIngredients().get(0);
                 if (cost.getType() == Material.EMERALD) continue;

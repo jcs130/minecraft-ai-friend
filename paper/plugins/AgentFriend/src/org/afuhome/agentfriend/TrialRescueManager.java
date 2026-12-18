@@ -91,10 +91,12 @@ final class TrialRescueManager implements Listener {
         return Bukkit.getEntity(maid) instanceof LivingEntity body && inside.test(body.getLocation())
                 &&companionEligible(p,body,team(id));
     }
-    void companionClear(Player p,String room,Predicate<Location> inside){
-        if(plugin.skillAssessments()==null||!witnessed(p,room,inside))return;
+    long companionClear(Player p,String room,Predicate<Location> inside){
+        if(!witnessed(p,room,inside))return 0L;
         UUID id=p.getUniqueId(),maid=partnership.witness(id,room);
-        plugin.skillAssessments().cooperativeClear(p,room,partnership.witnessed(id,room,maid));
+        long at=partnership.witnessed(id,room,maid);
+        if(plugin.skillAssessments()!=null)plugin.skillAssessments().cooperativeClear(p,room,at);
+        return at;
     }
     boolean witnessed(Player p){
         Team team=team(p.getUniqueId());
@@ -636,7 +638,7 @@ final class TrialRescueManager implements Listener {
         state.addProperty("participants",count);state.addProperty("rescueEnabled",rescueEnabled);
         state.addProperty("lifeState",downed(p)?"downed":p.isDead()?"dead":"alive");
         state.addProperty("keepInventory",Boolean.TRUE.equals(p.getWorld().getGameRuleValue(GameRule.KEEP_INVENTORY)));
-        if(count<2&&(team==null||companions(team).isEmpty()))state.addProperty("instruction",count==1?"当前本场仅登记1人，不启用队友救援；死亡是否掉物以实际死亡回执为准。想组队：先原生邀请并接受，全员到首室由队长开场。":"尚未参加试炼/遗迹场次。原生组队后全员到首室，由队长开场；本场登记2人以上才启用倒地救援。");
+        if(count<2&&(team==null||companions(team).isEmpty()))state.addProperty("instruction",count==1?"仅你一人登记，尚无可救援的伙伴。查看本场状态，确认伙伴在同一层并允许跟随。":"尚未入场。可和玩家队友同行，或带自己的伙伴参战。入场后检查本场能否救援。");
         if(count==1&&rescueEnabled&&ResidentCli.isResident(p.getUniqueId()))state.addProperty("instruction","当前只有你参加本场；致命伤害先进入倒地保护，随后按本场全队战败规则撤离或返回存档点。没有其他队员时不会等待不存在的队友救援；身体身份与装备保留。");
         if (count == 1 && onboardingPractice(team)) state.addProperty("instruction", "单人首战练习触发倒地保护，随后返回入口平台，背包装备保留。");
         Map<String,Object> checkpoint=plugin.siteDungeons().checkpointState(p.getUniqueId());
@@ -663,7 +665,7 @@ final class TrialRescueManager implements Listener {
                 state.addProperty("instruction","全队已倒地，伙伴救援生命耗尽，本次战败。");
             }else if(partnership.spent(team.id))
                 state.addProperty("instruction","本场伙伴救援已用完。存活队友仍可在4格内守护10秒或清场救人。无人可救时按本场战败规则处理。");
-            else if(!companions(team).isEmpty())state.addProperty("instruction",CompanionTrial.RESCUE_HINT+"伙伴须在倒地25秒内完成。");
+            else if(rescueHere&&!verified.isEmpty())state.addProperty("instruction",CompanionTrial.RESCUE_HINT+"伙伴须在倒地25秒内完成。");
         }
         if (team != null) for (UUID id : team.members) {
             Down d = downs.get(id); if (d == null) continue;

@@ -122,7 +122,7 @@ interface PatchedBot extends Bot {
   cortiBreakVerdict?: (block: NonNullable<DigBlock>) => 'allowed' | 'protected' | 'unknown';
   cortiProtectionPreflight?: () => boolean;
   cortiProtectCheck?: (action: 'break' | 'place', cell: { x: number; y: number; z: number }, phase?: 'before' | 'after_failure') => Promise<{
-    status: 'deny' | 'unknown' | 'allow_likely'; reason: string;
+    status: 'deny' | 'unknown' | 'allow_likely'; reason: string; ruleCode?: `protection.rule.${string}`;
   } | null>;
   _genericPlace(
     referenceBlock: unknown, faceVector: unknown, options: Record<string, unknown>,
@@ -907,7 +907,7 @@ function installConfirmedPlace(
       if (protection && protection.status !== 'allow_likely') {
         throw new SkillBlocked(
           `服务端放置保护预检 ${protection.status}: (${dest.x}, ${dest.y}, ${dest.z}) ${protection.reason}`,
-          [], 'server',
+          [], 'server', protection.status === 'deny' ? protection.ruleCode : undefined,
         );
       }
       if (pathPlacement && pathGeneration !== pathPlacement.flight.generation) {
@@ -950,7 +950,7 @@ function installConfirmedPlace(
           if (attempt > 1) {
             const retryProtection = await bot.cortiProtectCheck?.('place', dest);
             if (retryProtection && retryProtection.status !== 'allow_likely') {
-              throw new SkillBlocked(`放置重试前的保护预检 ${retryProtection.status}: (${dest.x}, ${dest.y}, ${dest.z}) ${retryProtection.reason}`, [], 'server');
+              throw new SkillBlocked(`放置重试前的保护预检 ${retryProtection.status}: (${dest.x}, ${dest.y}, ${dest.z}) ${retryProtection.reason}`, [], 'server', retryProtection.status === 'deny' ? retryProtection.ruleCode : undefined);
             }
           }
           const d = attempt > 1 ? eyeDist() : null;
@@ -992,7 +992,7 @@ function installConfirmedPlace(
           if (attempt === 1) {
             const diagnosis = await bot.cortiProtectCheck?.('place', dest, 'after_failure');
             if (diagnosis && diagnosis.status !== 'allow_likely') {
-              throw new SkillBlocked(`放置未确认后的保护查询 ${diagnosis.status}: (${dest.x}, ${dest.y}, ${dest.z}) ${diagnosis.reason}`, [], 'server');
+              throw new SkillBlocked(`放置未确认后的保护查询 ${diagnosis.status}: (${dest.x}, ${dest.y}, ${dest.z}) ${diagnosis.reason}`, [], 'server', diagnosis.status === 'deny' ? diagnosis.ruleCode : undefined);
             }
           }
         }

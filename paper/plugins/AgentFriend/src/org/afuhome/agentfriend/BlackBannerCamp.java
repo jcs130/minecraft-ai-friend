@@ -58,7 +58,8 @@ final class BlackBannerCamp {
             return;
         }
         Location inside = new Location(world, cage.x + .5, 67.5, cage.z + .5);
-        var captives = world.getNearbyEntitiesByType(Villager.class, inside, .48, 1, .48);
+        var captives = world.getNearbyEntities(inside, .48, 1, .48, Villager.class::isInstance).stream()
+                .map(Villager.class::cast).toList();
         if (!alreadyReleased && captives.isEmpty()) {
             player.sendMessage("§e这处牢笼内没有看到被困村民。");
             return;
@@ -73,7 +74,9 @@ final class BlackBannerCamp {
         Location outside = safe.getLocation().add(.5, 0, .5);
         // The original villager takes the short exit path using its native AI.
         for (Villager captive : captives) {
-            captive.getPathfinder().moveTo(outside);
+            BoundedMobNavigation.walk(captive, outside, at -> at.getWorld().equals(world)
+                    && Math.abs(at.getX()-inside.getX()) <= 2.5 && Math.abs(at.getZ()-inside.getZ()) <= 2.5
+                    && Math.abs(at.getY()-inside.getY()) <= 1.5);
             Bukkit.getScheduler().runTaskLater(plugin, () -> finishRescue(captive, inside, lower, safe), 60L);
         }
         world.playSound(outside, Sound.BLOCK_WOODEN_DOOR_OPEN, .8f, 1);

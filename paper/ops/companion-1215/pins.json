@@ -1,0 +1,90 @@
+{
+  "CompanionAvatars.java": {
+    "base": "79921471675ad2d4f6ebda7ac4fba77c5046b03aba3fd67d99a0cb1715b43fc4",
+    "out": "d62f406080c53d5280711ccb5fad2643b252ddbc64c45b179d82754319b3b59b"
+  },
+  "GuideCompanions.java": {
+    "base": "d0fe1e91c1a4988896423033efe9fc754a01f6607bbe479fb4f9de6e8b1aa994",
+    "out": "8e8d48f7753736f200399537eb856234e4c93484bf98e0eb10b0b3a69b3f32f5"
+  },
+  "HybridMaidPlugin.java": {
+    "base": "c878b7783307b3db7ffaaf10c3a140adec447c417687d2b019b6b8029bf3e9f9",
+    "out": "6a7b88026dd99ae8728dfadb1c20122cccdd106594ee5dbb77ca53dc15fe3a3c"
+  },
+  "MaidBodyControl.java": {
+    "base": "10f9ff9656dcccd6500d6810a6f332444872ebb6d04919c8b7e8d09e11f7b884",
+    "out": "75af9c71c17d3ce6d2b0f3655d94781cbd074c9d2c5aeddc8fa88540fe44db2e"
+  },
+  "MaidChatReply.java": {
+    "base": "0ce4773655896e5574cdb875f5655e611c0f193e8fdb5a11e6af8ab62c1bd1fe",
+    "out": "10c08a48b247595d5d77888b4730c2cfaf4cdb4d43a9786e31f2d1950d362998"
+  },
+  "MaidCompanionActions.java": {
+    "base": "ea4dec6158f365c3180def48640e4d061a293679e6c4fa930a60d951806a2d69",
+    "out": "94f79505d69a5ac316630b9477bc90cc663f3e5abecedcd6825ff21564a736c8"
+  },
+  "MaidPackTtsSite.java": {
+    "base": "7bfcea1d6136606573807ca0dc08c3fdca69f370cbeabc0ec447f1eb1991ac96",
+    "out": "89806931c1c5ca58a75eb7e57e68e311707ae95b32714d440e8c27c7ea3ba3e8"
+  },
+  "NativeMaidAgentSupport.java": {
+    "base": "861ba5eb6f3de3efa608e2ca608e983f35ff6939624cf4e6868b424b726d1fba",
+    "out": "1677e631df29728fe275b07ba483a7ae11ced5b9a6f33e538035b2f11afb0d69"
+  },
+  "NativeMaidBodyActions.java": {
+    "base": "166c19fd14fec6e4b5597fea40bb8bbd8f51816a9c628fd735ae33703aa78919",
+    "out": "85cf4664fba249141ee78eecd1d5efe38073e0e3bffd059f9e3d24c2211d360c"
+  },
+  "NativeMaidBrainSupport.java": {
+    "base": "fb91324921d4cee0fe895e19b9ba2027258a23d8c15765cd06c29399e69f862b",
+    "out": "7c8877650c5aa53a4c945ca0a7913d9e778f9ca64ed95f3120bb209c0191d82e"
+  },
+  "NativeMaidCompanionSupport.java": {
+    "base": "a46e1be6b17272c02249dff0c91985bc1b9a47a8cfdec59f49e02dbdc40c630f",
+    "out": "19a98018b27c5050614b877346a94fc2c534d5775d48f9fa5475c0fd6f014e37"
+  },
+  "NativeMaidFollowSupport.java": {
+    "base": "d2fdd67d90cfe5353d384394116255ec59e8581b326929be28a61130b9256ffb",
+    "out": "3345493cfaf722985b6d0b32fcc693764f87bf17ad40ce8a5372cd6338734bb4"
+  },
+  "NativeMaidInventory.java": {
+    "base": "52f06315792471049b650c2ff5fd38c14f41ff1d2b44d689d22ed49282ec1de1",
+    "out": "6d48cd9dca9c02097b608babfa042f8cadf6385b5c66b9d353ad5fb7a077dbff"
+  },
+  "NativeMaidMagicSupport.java": {
+    "base": "a8257454d534f4331433a17bd84dfb5bd369b47ce7863455c58acdfef4550e22",
+    "out": "608855092c08749f54682c4dee7b69e928fbc7c2edcf06290b1620e97f470859"
+  },
+  "NativeMaidNearbyChat.java": {
+    "base": "24b7a2bea7fb898b83559e432a1cc3609a78bccb693217f0b8a511568de2863d",
+    "out": "93b09e6460c1758bdfcfaa16847b9f962eb148bb00b01cb1afb361733833604d"
+  },
+  "NativeMaidOwnerTravel.java": {
+    "base": "fe19c48a7b8f473ec41b2ed4c659435e4ad8b44c7be24b78208104865fbf1cb7",
+    "out": "2dc81e8f1a73ed3ca4ed35529eec6140ef44ebfdb09e3b9f1f9f3c384550f35b"
+  },
+  "NativeMaidRendezvous.java": {
+    "base": "084451fb17845c1822e09389c37e97c0c43bb4c566b9dd064661f466411b34b1",
+    "out": "d8d7abaaa9df1b952872b630e0e52a08c4517d65797c239a904bad5ab5446261"
+  },
+  "NativeMaidResidence.java": {
+    "base": "c7473ff0fec7e07c5ca9ac75879e241da9eef040a195c67b953eb8d1ecc1b7fd",
+    "out": "dcba1c017df77af1bd45a276cbe8f1bf2d908ecb76a83139656a944de9e9d45b"
+  },
+  "NativeMaidSocialSupport.java": {
+    "base": "e213212331a9506188d7e178834ffa774d9e1301dcac54741986ad2bf73a466e",
+    "out": "fcad2ca3c181d6b8dd0849e73901b6f17d528de6020c7098c99d9aecc1e834eb"
+  },
+  "NativeMaidTransport.java": {
+    "base": "b74894dda96d8072817a4af232f6d952cafaf2d103296ab2913aeb6efa2a7c0d",
+    "out": "d7f78a8543d75d0435dca9ffeddaf53cb27ad4abdde3b62d9ed4c67e4352c270"
+  },
+  "NativeMaidWorkshop.java": {
+    "base": "66981fde4dda009c2ee6ee47b3553034f24ee51948e606aa562fdf2f053b7d44",
+    "out": "1e0302c56e90a55e60998847989833db082323acfeacc48cca6a5a7485301f01"
+  },
+  "SoulTalismanGuidance.java": {
+    "base": "6cf59b3b9bbca83a398fd8fcbb9f39edaca12ed21c25cdadfda5dfd769e73bc1",
+    "out": "fe65fd0f1d728e7194b61b9f087d63e09bf75de6ebefc0e6ba3004a225bb07ca"
+  }
+}

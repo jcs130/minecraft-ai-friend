@@ -205,3 +205,31 @@ it('does not combine the first retries of different public messages or include p
   expect(pm?.dedup).toBe(true);
   expect(pm).not.toHaveProperty('draftKey');
 });
+
+it('applies the same verified assembly boundary to direct, private and deferred chat without spending chat credit', async()=>{
+  const r = await setup();
+  const need = {attempt:'assembly',label:'team',confirmed:2,required:2,slots:[1],invite:'ask',
+    expiresAt:r.now+30_000,participationReady:false,verify:'检查到场名单'};
+  const check=vi.spyOn(r.world,'extensionGoalRequirement').mockReturnValue(need);
+  const claim='Alex，集合平台人齐了，来开第2层！';
+  const send=vi.fn();
+  const reject={failed:true, data:{code:'GROUP_ARRIVAL_UNVERIFIED',sent:false,retryable:false,terminal:true}};
+  for (const extra of [{}, {to:'Alex'}]) {
+    expect(await r.send(claim,extra)).toMatchObject({...reject,meta:{chatDelivery:{dispatchStarted:false}}});
+  }
+  expect(()=>r.world.dispatchServerChat(claim,send)).toThrow('未核实共同到场');
+  expect(r.world.proximityVoice.options.speechRejection(claim)).toMatchObject(reject);
+  expect(r.said).toHaveLength(0);
+  expect(send).not.toHaveBeenCalled();
+  check.mockClear();
+  expect(r.world.proximityVoice.options.speechRejection('人齐了就走')).toBeUndefined();
+  expect(r.world.proximityVoice.options.speechRejection('我到啦')).toBeUndefined();
+  expect(check).not.toHaveBeenCalled();
+  for (const patch of [{participationReady:true},{participationReady:undefined},{busy:true},{expiresAt:r.now}]) {
+    check.mockReturnValue({...need,...patch});
+    expect(r.world.proximityVoice.options.speechRejection(claim)).toBeUndefined();
+  }
+  check.mockReturnValue({...need,participationReady:true});
+  expect(await r.send(claim)).toMatchObject({meta:{chatDelivery:{status:'sent'}}});
+  expect(r.said).toEqual([claim]);
+});

@@ -108,3 +108,40 @@ describe('containers approached from water', () => {
     await expect(approachContainer(bot, async () => { throw failure; })).rejects.toBe(failure);
   });
 });
+
+describe('dry storage access evidence', () => {
+  function onboard() {
+    const f = fixture();
+    f.entity.position = new Vec3(0, 65, 1);
+    f.entity.onGround = true;
+    expect(wetContainerApproach(f.bot)).toBeNull();
+    return f;
+  }
+
+  it.each(['stow','take'] as const)('preserves a common route code when no %s target could be opened', async skill => {
+    const { bot, openContainer } = onboard();
+    reachable.mockRejectedValue(new SkillBlocked('fixture route', [], 'local', 'pathfinder-no-path'));
+    const call = { item: 'cobblestone', count: 1 };
+    await expect(skill === 'stow' ? skillStow(bot, {skill, ...call}, ctx) : skillTake(bot, {skill, ...call}, ctx))
+      .rejects.toMatchObject({code:'pathfinder-no-path', message:expect.stringContaining('fixture route')});
+    expect(reachable).toHaveBeenCalledTimes(skill==='stow'?2:3);
+    expect(openContainer).not.toHaveBeenCalled();
+  });
+
+  it('stops at the first no-progress stow without trying another candidate', async () => {
+    const { bot } = onboard();
+    reachable.mockRejectedValue(new SkillBlocked('no progress', [], 'local', 'control-no-progress'));
+    await expect(skillStow(bot, { skill:'stow', item:'cobblestone', count:1 }, ctx)).rejects.toMatchObject({code:'control-no-progress'});
+    expect(reachable).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['stow','take'] as const)('never infers a %s route cause for mixed evidence', async skill => {
+    const { bot } = onboard();
+    reachable.mockRejectedValueOnce(new SkillBlocked('fixture route', [], 'local', 'pathfinder-no-path'))
+      .mockRejectedValue(new SkillBlocked('no permission', [], 'server'));
+    const call = { item:'cobblestone', count:1 };
+    await expect(skill === 'stow' ? skillStow(bot,{skill,...call},ctx) : skillTake(bot,{skill,...call},ctx))
+      .rejects.toMatchObject({code:undefined, message:expect.stringContaining('no permission')});
+    expect(reachable).toHaveBeenCalledTimes(3);
+  });
+});

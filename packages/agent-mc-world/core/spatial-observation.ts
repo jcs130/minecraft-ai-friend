@@ -318,6 +318,40 @@ function observedCardinalExits(feet: Point, sampleMap: Map<string, Sample>): str
   return exits;
 }
 
+/** A page can begin sixteen layers below the player. In that case its material
+ * counts alone say little about the next step. A separate local sample measures
+ * at most 4 directions × 3 distances × 5 heights. Never extrapolate a path
+ * between samples, bypass visibility, advance the cursor or count them as page
+ * coverage. Coordinates below are absolute candidate feet, not support blocks. */
+function localColumnSamples(q: VoxelQuery, feet: Point, read: (p: Point) => Sample) {
+  const b = q.bounds;
+  const volume = (b[3] - b[0] + 1) * (b[4] - b[1] + 1) * (b[5] - b[2] + 1);
+  if (q.format !== 'dense' || q.offset !== 0 || volume <= SPATIAL_OBSERVATION_LIMITS.cells ||
+      b[1] > -1 || b[4] < 1 || q.origin.some((v, i) => feet[i] !== v)) return;
+  const stand: Point[] = [], liquid: Point[] = [];
+  let sampled = 0;
+  for (const [, dx, dz] of CARDINAL_EXITS) for (const distance of [1, 3, 6]) {
+    const x = dx * distance, z = dz * distance;
+    if (x < b[0] || x > b[3] || z < b[2] || z > b[5]) continue;
+    const at = (dy: number): Point => [feet[0] + x, feet[1] + dy, feet[2] + z];
+    const column = new Map<number, Material>();
+    for (let dy = Math.max(-2, b[1]); dy <= Math.min(2, b[4]); ++dy) {
+      const sample = read(at(dy));
+      ++sampled;
+      if ('material' in sample) column.set(dy, sample.material);
+    }
+    if (column.get(0)?.liquid) liquid.push(at(0));
+    for (const dy of [0, 1, -1]) {
+      const support = column.get(dy - 1);
+      if (support && observedDryFloor(support) && column.get(dy)?.air && column.get(dy + 1)?.air) {
+        stand.push(at(dy));
+        break;
+      }
+    }
+  }
+  return sampled ? { sampled, stand, liquid } : undefined;
+}
+
 /** Default Agent view: sparse visible non-air surfaces, no hidden/interior grid. */
 function visibleVoxelObservation(q: VoxelQuery, common: { source: string; observedAt: string; dimension: string | null; frame: unknown }, read: (p: Point)=>Sample,
   textBudget: number) {
@@ -396,13 +430,12 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
         id: e.id, name: e.username ?? e.name ?? e.type, position: pointOf(e.position), distance: round(distance),
       })),
   };
-  const common = { source: 'client-visible-world' as const, observedAt: new Date().toISOString(),
-    world: readWorldIdentity(bot), dimension: bot.game?.dimension ?? null, frame, ...(focus ? { focus } : {}) };
+  const observedAt = new Date().toISOString();
   const cache = new Map<string, Sample>();
   const attemptedCells = new Set<string>();
-  const read = (cell: Point): Sample => {
+  const read = (cell: Point, page = true): Sample => {
     const key = cell.join(','), prior = cache.get(key);
-    attemptedCells.add(key);
+    if (page) attemptedCells.add(key);
     if (prior) return prior;
     if (cache.size >= SPATIAL_OBSERVATION_LIMITS.reads) return { unknown: 'read-budget' };
     const block = bot.blockAt(new Vec3(...cell));
@@ -422,6 +455,11 @@ function readSpatialObservation(bot: Bot, input: SpatialObserveInput, maxTextCha
     cache.set(key, sample);
     return sample;
   };
+  const columns = focus && query && maxTextChars !== undefined && maxTextChars >= 7_000
+    ? localColumnSamples(query, feet, at => read(at, false)) : undefined;
+  const common = { source: 'client-visible-world' as const, observedAt,
+    world: readWorldIdentity(bot), dimension: bot.game?.dimension ?? null, frame,
+    ...(focus ? { focus: columns ? { ...focus, columns } : focus } : {}) };
   if (input.mode === 'sites') {
     const sites=spatialSites(read, input.sites).map(site => {
       const target = read(site.at), sign = 'material' in target ? target.material.sign : null;
@@ -612,7 +650,7 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
   if (kind === 'voxels') {
     const counts = new Map<string, number>();
     const existing = data.summary as { materials?: Array<{ name?: string; cells?: number }>; omittedMaterials?: number;
-      observedCells?: number; unknownCells?: number; landmarks?: Array<{ at: unknown; name: string }> } | undefined;
+      observedCells?: number; unknownCells?: number; headLayerIncluded?: boolean; landmarks?: Array<{ at: unknown; name: string }> } | undefined;
     if (Array.isArray(existing?.materials)) {
       for (const m of existing.materials) {
         if (typeof m?.name === 'string' && typeof m.cells === 'number') counts.set(m.name, (counts.get(m.name) ?? 0) + m.cells);
@@ -636,6 +674,7 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       : Array.isArray((data.focus as { entities?: Array<{ name?: string; distance?: number }> } | undefined)?.entities)
         ? (data.focus as { entities: Array<{ name?: string; distance?: number }> }).entities.slice(0, 5).map(e => ({ name: e.name ?? 'entity', distance: e.distance }))
         : [];
+    const columns = (data.focus as {columns?: ReturnType<typeof localColumnSamples>} | undefined)?.columns;
     const cov = (data.coverage as { returnedCount?: number; unknownCount?: number; observedCount?: number } | undefined) ?? {};
     const openExits = Array.isArray(data.openExits)
       ? (data.openExits as unknown[]).filter((d): d is string => typeof d === 'string')
@@ -649,6 +688,11 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       materials,
       omittedMaterials: (existing?.omittedMaterials ?? 0) + Math.max(0, counts.size - materials.length),
       ...(openExits.length ? { openExits } : {}),
+      ...(data.format === 'dense' && data.next_safe_read && Array.isArray(data.bounds) ? {
+        pageBounds: data.bounds,
+        headLayerIncluded: existing?.headLayerIncluded,
+      } : {}),
+      ...(columns ? { nearFeet: columns } : {}),
       ...(landmarks.length ? { landmarks } : {}),
       ...(entities.length ? { entities } : {}),
     };

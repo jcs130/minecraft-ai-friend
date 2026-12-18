@@ -107,7 +107,7 @@ describe('read-only server query lane', () => {
       id: query.id, description: query.description, argumentsSchema: query.argumentsSchema,
     }]);
     expect(lane.call({ query: 'inventory' }, [query], context)).toMatchObject({ failed: true,
-      data: { goal_completed: false, queryDefinition: { id: 'inventory', argumentsSchema: query.argumentsSchema } } });
+      data: { status:'invalid_arguments',code:'query_arguments',sent:false,goal_completed: false, queryDefinition: { id: 'inventory', argumentsSchema: query.argumentsSchema } } });
     expect(send).not.toHaveBeenCalled();
     expect(serverQueryTool([query]).parameters.properties.query).toMatchObject({ enum: ['inventory'] });
     expect(serverQueryTool([])).toBe(SERVER_QUERY_TOOL);
@@ -227,6 +227,26 @@ describe('read-only server query lane', () => {
     expect(lane.call({ query: 'status', arguments: [] }, definitions, context).data).toMatchObject({ requestId: sent.data?.requestId, reused: true });
     expect(lane.call({ query: 'inventory', arguments: ['bag'] }, definitions, context).data).toMatchObject({ busy: true, requestId: sent.data?.requestId });
     expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('refreshes only successful volatile reads and retains pending, denied, timed out and by-ID receipts', () => {
+    const {lane,context,send}=setup();
+    const defs:ServerQueryDefinition[]=[{...definitions[0],reuseSuccessful:false,
+      matchReply:text=>text==='preview' ? {ok:true,data:{planned:2}} : text==='no' ? {ok:false} : null}];
+    const read=()=>lane.call({query:'status'},defs,context);
+    const req=read().data!.requestId;
+    expect(read().data).toMatchObject({requestId:req,reused:true,phase:'sent'});
+    expect(lane.receive('preview',context.generation,context.username)).toBe(true);
+    const next=read().data!.requestId;
+    expect(next).not.toBe(req);
+    expect(lane.call({requestId:req},defs,context).data).toMatchObject({phase:'replied',reply:{ok:true,data:{planned:2}}});
+    expect(lane.receive('no',context.generation,context.username)).toBe(true);
+    expect(read().data).toMatchObject({requestId:next,reused:true,reply:{ok:false}});
+    vi.advanceTimersByTime(5000);
+    const third=read().data!.requestId;
+    vi.advanceTimersByTime(5000);
+    expect(read().data).toMatchObject({requestId:third,reused:true,phase:'timeout',outcomeUnknown:true});
+    expect(send).toHaveBeenCalledTimes(3);
   });
 
   it('reuses a completed receipt for five seconds then permits an explicit new request', () => {

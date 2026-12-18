@@ -257,10 +257,27 @@ describe('mc_review_view submap integration', () => {
     const events = () => h.host.events.filter(e => e.type === 'minecraft.analysis');
     capture.mockImplementation(async () => mockSubmapCapture([0.5, 64, 0.5]));
     try {
+      const analyze=world.tools().find(t=>t.name==='mc_analyze')!;
+      const malformed = await Promise.all([
+        tool.handler({mode:'godview',godview:{anchor:[1,64,2],radius:12,label:'private-label'}},ctx),
+        analyze.handler({op:'view',mode:'godview',at:[1,64,2]},ctx),
+      ]);
+      for (const response of malformed) {
+        expect(response).toMatchObject({failed:true,feedback:{outcomeKind:'fail_schema',code:'review_arguments'},
+          data:{executed:false}});
+        expect(response.text).toContain('anchor');
+        expect(JSON.stringify(response)).not.toContain('private-label');
+      }
+      expect(review).not.toHaveBeenCalled();
       const first = await ask();
       expect(first.meta?.analysis).toMatchObject({ status: 'accepted' });
       await vi.waitFor(() => expect(review).toHaveBeenCalledTimes(1));
-      expect((await ask()).meta?.analysis).toMatchObject({ jobId: (first.meta?.analysis as { jobId: string }).jobId });
+      const same=await ask();
+      expect(same.meta?.analysis).toMatchObject({ jobId: (first.meta?.analysis as { jobId: string }).jobId });
+      expect(same.feedback).toMatchObject({outcomeKind:'ok_reused'});
+      const busy=await tool.handler({mode:'submap',focus:'a different focus'},ctx);
+      expect(busy).toMatchObject({failed:true,feedback:{outcomeKind:'fail_busy',code:'analysis-busy',terminalNoRetry:true}});
+      expect(review).toHaveBeenCalledTimes(1);
       finish('reviewed');
       await vi.waitFor(() => expect(events()).toHaveLength(1));
       const reused = await ask();

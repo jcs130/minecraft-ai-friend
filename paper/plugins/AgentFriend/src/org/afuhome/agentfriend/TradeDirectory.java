@@ -188,7 +188,8 @@ final class TradeDirectory implements Listener {
                                 Boolean.TRUE.equals(shops.get("TradingRecipe", recipe, "isOutOfStock")), null, now));
                     }
                 } else if (trader.entity() instanceof Merchant merchant) {
-                    List<MerchantRecipe> recipes = merchant.getRecipes();
+                    List<MerchantRecipe> recipes = merchant instanceof Villager v
+                            ? GuildHostTrades.recipes(v) : merchant.getRecipes();
                     if (recipes.size() > MAX_RECIPES) limited = true;
                     for (int i = 0; i < Math.min(MAX_RECIPES, recipes.size()) && offers.size() < MAX_OFFERS; i++) {
                         MerchantRecipe recipe = recipes.get(i);

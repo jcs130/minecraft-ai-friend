@@ -15,6 +15,9 @@ public final class CryptBuildingRulesTest {
         config.set("maximum-cells", 12);
         var rules = CryptBuildingRules.load(config);
         check(rules.limit() == 12);
+        check(rules.reserved(world, 8, 40, 8));
+        check(!rules.reserved(world, 9, 42, 9));
+        check(!rules.reserved(UUID.randomUUID(), 9, 40, 8));
         check(rules.permits(world, 8, 40, 8, Material.CAVE_AIR, Material.COBBLESTONE));
         check(rules.permits(world, 9, 41, 9, Material.AIR, Material.CRAFTING_TABLE));
         check(!rules.permits(world, 10, 41, 9, Material.AIR, Material.COBBLESTONE));

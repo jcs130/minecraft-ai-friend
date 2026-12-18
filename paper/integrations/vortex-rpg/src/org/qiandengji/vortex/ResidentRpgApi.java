@@ -64,12 +64,15 @@ final class ResidentRpgApi {
     boolean usesSwords(UUID id) {
         return swordArts!=null && ready.contains(id) && vortex.playerProfileService().profile(id).filter(swordArts::isSwordsman).isPresent();
     }
+    private String waitingReason(UUID id) {
+        if (reads.containsKey(id) && reads.get(id).isCompletedExceptionally()) return "profile_read_unconfirmed";
+        if (writes.containsKey(id) && writes.get(id).isCompletedExceptionally()) return "profile_save_unconfirmed";
+        if (reportedBootFailures.contains(id)) return "profile_initialization_failed";
+        return "profile_loading";
+    }
     String state(UUID id){
         if(!ready.contains(id)){
-            String reason=reads.containsKey(id)&&reads.get(id).isCompletedExceptionally()?"profile_read_unconfirmed"
-                :writes.containsKey(id)&&writes.get(id).isCompletedExceptionally()?"profile_save_unconfirmed"
-                :reportedBootFailures.contains(id)?"profile_initialization_failed":"profile_loading";
-            return new Gson().toJson(Map.of("available",false,"backend","vortex","reason",reason,"abilities",List.of(),"skills",List.of()));
+            return new Gson().toJson(Map.of("available",false,"backend","vortex","reason",waitingReason(id),"abilities",List.of(),"skills",List.of()));
         }
         var value=JsonParser.parseString(bridge.selfState(actor(id))).getAsJsonObject();
         value.addProperty("profession",value.get("combat").getAsString());value.addProperty("title",value.get("className").getAsString());value.addProperty("progressionSystem","VortexRPG");
@@ -127,11 +130,37 @@ final class ResidentRpgApi {
         if(amount<0||!ready.contains(id))throw new IllegalArgumentException("vortex_profile_not_ready");
         vortex.playerProfileService().grantExperience(actor(id),amount,"native_resident_activity");
     }
+    private static final String COMBAT_XP = "qiandengji.resident.combatXp";
+    Map<String,Object> combatCheckpoint(UUID id) {
+        // A private guide may still be loaded in the world when its player's
+        // session has ended. Only the native controller may start the RPG lifecycle.
+        if (!ready.contains(id)) {
+            if (!reads.containsKey(id) && !writes.containsKey(id) && !loaded.contains(id)
+                    && !reportedBootFailures.contains(id)) return Map.of("state","inactive");
+            return Map.of("state",waitingReason(id));
+        }
+        var profiles=vortex.playerProfileService();
+        if (profiles.qiandengjiLoading(id)) return Map.of("state","profile_loading");
+        var profile=profiles.profile(id).orElse(null);
+        if (profile==null) return Map.of("state","profile_detached");
+        long previous=Long.parseLong(profile.metadata().getOrDefault(COMBAT_XP,"0"));
+        if (previous<0) throw new IllegalStateException("invalid_resident_combat_xp");
+        return Map.of("state","ready","projectedXp",previous);
+    }
     void combatXp(UUID id,long cumulative){
-        if(cumulative<0||!ready.contains(id))throw new IllegalArgumentException("vortex_profile_not_ready");
-        var profile=vortex.playerProfileService().profile(id).orElseThrow();String key="qiandengji.resident.combatXp";
-        long previous=Long.parseLong(profile.metadata().getOrDefault(key,"0"));if(cumulative<=previous)return;
-        // Progress marker and XP are persisted in the same original Vortex profile snapshot.
-        profile.putMetadata(key,Long.toString(cumulative));xp(id,cumulative-previous);
+        if (cumulative<0) throw new IllegalArgumentException("negative_combat_experience");
+        var checkpoint=combatCheckpoint(id);
+        if (!"ready".equals(checkpoint.get("state"))) throw new IllegalStateException("vortex_profile_not_ready");
+        long previous=(long)checkpoint.get("projectedXp");
+        if (cumulative<=previous) return;
+        var profiles=vortex.playerProfileService();
+        var profile=profiles.profile(id).orElseThrow();
+        var p=actor(id);
+        // grantExperience silently returns when a profile is loading. Never
+        // advance its watermark unless this exact profile can take the delta.
+        if (p==null || !id.equals(p.getUniqueId()) || !p.isOnline() || profiles.qiandengjiLoading(id)
+                || profiles.profile(p)!=profile) throw new IllegalStateException("resident_identity_unavailable");
+        profile.putMetadata(COMBAT_XP,Long.toString(cumulative));
+        profiles.grantExperience(p,cumulative-previous,"native_resident_activity");
     }
 }

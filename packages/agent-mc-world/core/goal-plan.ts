@@ -1,5 +1,8 @@
 import { diffBlueprint } from './blueprint-plan.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
+import { GEAR_SLOT_INDEX } from './gear-slots.ts';
+import { zhName } from './names.ts';
+import type { EquipmentSample, ObservedEffect } from '../src/contracts/observed-effect.ts';
 import type { PositionXYZ } from './blueprint.ts';
 
 const GOAL_PLAN_MAX_STEPS = 12;
@@ -7,6 +10,7 @@ const GOAL_PLAN_MAX_PROBES_PER_STEP = 8;
 const GOAL_PLAN_MAX_PROBES = 24;
 const GOAL_PLAN_MAX_REPORTED_ERRORS = 8;
 
+const gearSlots=GEAR_SLOT_INDEX.map(([slot])=>slot);
 const GOAL_PROBE_FIELDS: Record<string, readonly string[]> = {
   block: ['source', 'at', 'is'],
   inventory: ['source', 'item', 'count'],
@@ -15,6 +19,7 @@ const GOAL_PROBE_FIELDS: Record<string, readonly string[]> = {
   entity: ['source', 'type', 'region', 'dimension', 'count'],
   item: ['source', 'item', 'region', 'dimension', 'count'],
   status: ['source', 'field', 'equals'],
+  equipment: ['source', 'slot', 'item'],
 };
 
 type GoalCompare = { op: '=' | '>=' | '<='; n: number };
@@ -23,6 +28,7 @@ type Region = { min: PositionXYZ; max: PositionXYZ; dimension: string };
 type GoalProbe =
   | { source: 'block'; at: PositionXYZ; is: string }
   | { source: 'inventory'; item: string; count: GoalCompare }
+  | { source: 'equipment'; slot: keyof EquipmentSample; item: string }
   | { source: 'blueprint'; key: string; loaded: boolean | null; matched: GoalCompare | null }
   | { source: 'position'; region: Region }
   | { source: 'entity'; type: string; region: Region; count: GoalCompare }
@@ -83,6 +89,8 @@ export interface GoalProbeContext {
   realm: string;
   dimension: string;
   world: CheckWorld;
+  inventoryReady?(): boolean;
+  equipment?(): EquipmentSample;
   position(): readonly [number, number, number];
   status(): Readonly<{
     health: number;
@@ -131,15 +139,16 @@ const COMPARE_SCHEMA = {
 /** Flat fields stay visible to tool decoders that discard fields nested under oneOf. */
 const GOAL_PROBE_SCHEMA = {
   type: 'object',
-  description: '现读你指定的条件。它必须直接证明本步成果；读数符合不核验条件与步骤的语义关系。source 决定字段：block(at,is)；inventory(item,count)；blueprint(key,loaded?/matched?)；position(region,dimension)；entity(type,region,dimension,count)；item(item,region,dimension,count)；status(field,equals)。',
+  description: '现读你指定的条件。它必须直接证明本步成果；读数符合不核验条件与步骤的语义关系。source 决定字段：block(at,is)；inventory(item,count)；equipment(slot,item)；blueprint(key,loaded?/matched?)；position(region,dimension)；entity(type,region,dimension,count)；item(item,region,dimension,count)；status(field,equals)。',
   properties: {
     source: {
       type: 'string',
-      enum: ['block', 'inventory', 'blueprint', 'position', 'entity', 'item', 'status'],
+      enum: ['block', 'inventory', 'blueprint', 'position', 'entity', 'item', 'status', 'equipment'],
     },
     at: VEC3_SCHEMA,
-    is: { type: 'string', description: 'block 的精确方块 id。' },
-    item: { type: 'string', description: 'inventory 查当前背包；item 查区域内当前掉落物。精确物品 id；两者都不能证明曾经领取奖励。' },
+    is: { type: 'string', description: 'block 只收物理方块 id；mc_map 登记用 judgment。' },
+    item: { type: 'string', description: '精确物品 id。inventory 只数包内，equipment 核验指定穿戴槽或副手，item 查区域掉落。均不证明曾领取。' },
+    slot: { type: 'string', enum: gearSlots, description: 'equipment 按 mc_bag 槽名。整套逐槽列条件。' },
     type: { type: 'string', description: 'entity 的精确实体 id。' },
     count: COMPARE_SCHEMA,
     key: { type: 'string', description: 'blueprint 的蓝图键。' },
@@ -249,6 +258,26 @@ function parseRegion(body: Record<string, unknown>, path: string, cellCap: numbe
   return { min, max, dimension };
 }
 
+/** Reject a known type mismatch on admission only. An incomplete registry
+ * cannot exclude a modded block. Stored plans must remain readable/editable. */
+export function goalBlockTypeIssue(plan:GoalPlan, registry?:{
+  blocksByName?: object; itemsByName?: object; entitiesByName?: object;
+}):string|undefined {
+  const blocks=registry?.blocksByName;
+  if (!blocks || !Object.hasOwn(blocks,'air') || !Object.hasOwn(blocks,'stone')) return;
+  for (const [index,step] of plan.steps.entries()) {
+    for (const probe of step.verify??[]) {
+      if (probe.source!=='block' || Object.hasOwn(blocks,probe.is)) continue;
+      const id=probe.is;
+      const kind=registry?.entitiesByName && Object.hasOwn(registry.entitiesByName,id) ? '实体'
+        : registry?.itemsByName && Object.hasOwn(registry.itemsByName,id) ? '物品' : undefined;
+      if (kind) return '第 '+(index+1)+' 步的 '+id+' 是当前注册表的'+kind+'，不能用作方块核验。'
+        +(id==='marker' ? 'mc_map 登记地标用 judgment 引用写入回执，证明到访另用 position。'
+          : '请按实际条件用 inventory、entity 或物理方块 id。');
+    }
+  }
+}
+
 function parseProbe(value: unknown, path: string): GoalProbe | { error: string } {
   const body = objectOf(value);
   if (!body) return { error: `${path} 要一个旁证对象` };
@@ -264,6 +293,14 @@ function parseProbe(value: unknown, path: string): GoalProbe | { error: string }
     if ('error' in at) return at;
     const is = exactId(body.is);
     return is ? { source, at, is } : { error: `${path}.is 要精确方块 id` };
+  }
+  if (source === 'equipment') {
+    const slot=gearSlots.find(s=>s===body.slot);
+    if (!slot) return {error:`${path}.slot 只收 ${gearSlots.join('/')}`};
+    const item=exactId(body.item);
+    if (!item || item==='air' || item.length>128 || !/^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+$/u.test(item))
+      return {error:`${path}.item 要精确物品 id`};
+    return {source,slot,item};
   }
   if (source === 'inventory') {
     const item = exactId(body.item);
@@ -331,6 +368,8 @@ function probeRepairHint(value: unknown): string {
     return `source 只收 ${Object.keys(GOAL_PROBE_FIELDS).join('/')}。`;
   }
   let hint = `${source} 只收 ${GOAL_PROBE_FIELDS[source].join(', ')}。`;
+  if (source === 'blueprint') hint+='loaded 仅表示已加载，matched 检查现场匹配格数。加载记录不能证明竣工。';
+  if (source === 'equipment') hint+='主手持用需用本步 judgment 核对实际持物回执。穿戴按 mc_bag 所示槽名填写，例 {"source":"equipment","slot":"head","item":"iron_helmet"}。';
   if (source === 'entity') {
     hint += 'type、region、dimension、count 全部必填；type 是实体注册 id，不是玩家或同伴显示名。'
       + '结构示例（请替换占位值）：'
@@ -348,7 +387,7 @@ function probeRepairHint(value: unknown): string {
   }
   if (source === 'status') {
     hint += 'field 只支持 health/food/oxygen/burning；前三项 equals 用非负数或比较式，burning 用布尔值。'
-      + '没有装备、任务或副本状态字段，不要杜撰字段名。';
+      + 'status 没有装备、任务或副本状态字段。穿戴用 source:"equipment" 和 slot、item。';
   }
   hint += '服务端命令结果、委托状态或历史动作成果应在本步改用 judgment，删除 verify；完成时再用 milestone 引用真实回执。';
   return hint;
@@ -376,7 +415,9 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
     const body = objectOf(raw);
     if (!body) { reject(`${path} 要一个对象`); continue; }
     const extras = unknownFields(body, ['do', 'verify', 'judgment', 'id', 'dependsOn']);
-    if (extras.length > 0) reject(`${path} 有未知字段: ${extras.join(', ')}`);
+    if (extras.length > 0) reject(`${path} 有未知字段: ${extras.join(', ')}` +
+      (extras.some(k => ['completedAt','state','evidence'].includes(k))
+        ? '。完成时间、状态、证据只读。判断步有实据后用 milestone 登记，自动核验步等实际读数。' : ''));
     let stepId: string | undefined;
     if (body.id !== undefined && body.id !== null) {
       const parsedId = text(body.id);
@@ -533,6 +574,64 @@ function inRegion(position: readonly [number, number, number], region: Region): 
   return position.every((part, axis) => part >= region.min[axis] && part <= region.max[axis]);
 }
 
+/** A task label, never a completion claim. Match the executor's own readback
+ * to a newly verified step. A coincident judgment, held condition or earlier
+ * verification cannot give the current action training credit. */
+export function taskMilestoneProgress(
+  goals: ReadonlyArray<{ slot:number; revision?:number; plan:GoalPlan; status?:string; recoveredAt?:number }>,
+  steps: ReadonlyArray<{ outcome:string; skill?:string; observedEffect?:ObservedEffect }>,
+  scope: Pick<GoalProbeContext,'realm'|'dimension'|'connectionGeneration'|'observedAt'>,
+): { advanced:boolean; slot?:number; revision?:number; step?:number; source?:GoalProbe['source'] } {
+  const effects = steps.flatMap(step => {
+    const e=step.observedEffect;
+    return e && e.schema==='agent-mc-observed-effect/v1' && e.skill===step.skill && e.dimension===scope.dimension &&
+      (step.outcome==='ok'||step.outcome==='partial') ? [e] : [];
+  });
+  for (const goal of goals) {
+    if (goal.status && goal.status!=='active') continue;
+    for (const [index,step] of goal.plan.steps.entries()) {
+      const proof=step.evidence, at=step.completedAt;
+      if (step.state!=='verified' || step.verify?.length!==1 || !proof || !('verdict' in proof) || proof.verdict!=='ok' ||
+          proof.realm!==scope.realm || proof.dimension!==scope.dimension ||
+          proof.connectionGeneration!==scope.connectionGeneration || at===null || !Number.isFinite(at) ||
+          !Number.isFinite(proof.observedAt) || proof.observedAt<at || proof.observedAt>scope.observedAt || at>scope.observedAt) continue;
+      for (const probe of step.verify) {
+        if (!effects.some(e => {
+          const first=Date.parse(e.before.at), last=Date.parse(e.after.at);
+          if (!Number.isFinite(first+last) || first>last || last>scope.observedAt ||
+              at<=first || (goal.recoveredAt!==undefined && goal.recoveredAt>=first)) return false;
+          if (probe.source==='position') {
+            const a=e.before.position, b=e.after.position;
+            return e.changed.position===true && probe.region.dimension===scope.dimension && a!==null && b!==null &&
+              !inRegion(a,probe.region) && inRegion(b,probe.region);
+          }
+          if (probe.source==='equipment') {
+            const a=e.before.equipment?.[probe.slot], b=e.after.equipment?.[probe.slot];
+            // No credit for "already equipped", an unknown prestate or a change in a different slot.
+            return e.skill==='equip' && e.changed.equipment===true && (a===null || (typeof a==='string' && a.length>0)) &&
+              a!==probe.item && b===probe.item;
+          }
+          if (probe.source==='inventory') {
+            const a=e.before.inventory,b=e.after.inventory;
+            const item=probe.item.replace(/^minecraft:/,'');
+            if (!a||!b||e.changed.inventory!==true||(!Object.hasOwn(a,item)&&!Object.hasOwn(b,item)))return false;
+            const from=a[item]??0,to=b[item]??0;
+            return !compare(from,probe.count)&&compare(to,probe.count);
+          }
+          if (probe.source==='block') {
+            const key=probe.is.replace(/^minecraft:/,'');
+            return e.changed.target===true && !!e.at && e.at.every((v,i)=>v===probe.at[i]) &&
+              !!e.before.target && e.before.target.name!==key && e.after.target?.name===key;
+          }
+          return false;
+        }))continue;
+        return {advanced:true,slot:goal.slot,revision:goal.revision??1,step:index+1,source:probe.source};
+      }
+    }
+  }
+  return {advanced:false};
+}
+
 function regionObservable(region: Region, world: CheckWorld): boolean {
   const y = Math.floor((region.min[1] + region.max[1]) / 2);
   const xs = new Set<number>([region.min[0], region.max[0]]);
@@ -549,6 +648,13 @@ function evidenceResult(verdict: CheckVerdict, text: string): CheckResult {
 
 function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
   if (probe.source === 'block') return evalAssert({ kind: 'at', at: probe.at, is: probe.is }, ctx.world);
+  if ((probe.source==='inventory' || probe.source==='equipment') && ctx.inventoryReady?.()===false)
+    return evidenceResult('unknown','物品栏未同步，等待服务端读数');
+  if (probe.source==='equipment') {
+    const id=ctx.equipment?.()[probe.slot];
+    if (id===undefined) return evidenceResult('unknown',`读不到装备槽 ${probe.slot}`);
+    return evidenceResult(id===probe.item ? 'ok' : 'bad',`${probe.slot}=${id??'空'}（要 ${probe.item}）`);
+  }
   if (probe.source === 'inventory') {
     return evalAssert({ kind: 'inv', want: [{ item: probe.item, ...probe.count }] }, ctx.world);
   }
@@ -603,6 +709,24 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
     .filter((item) => item.item === probe.item && inRegion(item.position, region))
     .reduce((sum, item) => sum + item.count, 0);
   return evidenceResult(compare(actual, probe.count) ? 'ok' : 'bad', `区域内掉落 ${probe.item}=${actual}（要 ${compareText(probe.count)}）`);
+}
+
+/** A mismatch is actionable evidence, never permission to change the owner's
+ * predicate. Re-read on the call, and do not suggest moving or reacquiring gear. */
+export function equippedGoalHint(plan: GoalPlan, ctx: GoalProbeContext): string | undefined {
+  const step=goalPlanSummary(plan).next;
+  if (step?.state!=='pending' || step.blocker || !step.verify?.some(p=>p.source==='inventory') ||
+      !ctx.equipment || ctx.inventoryReady?.()===false) return;
+  const gear=ctx.equipment(), bag=ctx.world.inventory();
+  for (const p of step.verify) {
+    if (p.source!=='inventory') continue;
+    const n=bag.get(p.item)??0;
+    if (n>=p.count.n || compare(n,p.count)) continue;
+    const slot=gearSlots.find(k=>gear[k]===p.item);
+    if (!slot) continue;
+    return `${p.item} 在 ${slot}，包内 ${n} 件。若要验穿戴，用 revise 将该条件改为 `
+      +JSON.stringify({source:'equipment',slot,item:p.item})+'，整套逐槽核验。若需包内备件则保留原条件。';
+  }
 }
 
 function evaluateGoalStep(step: GoalPlanStep, ctx: GoalProbeContext): GoalEvidence {
@@ -694,6 +818,44 @@ function evidenceText(evidence: GoalEvidence): string[] {
   return evidence.results.map((result) => result.text);
 }
 
+/** Display only. A pending judgment can repeat the stock prerequisite just
+ * verified. Retire only a complete, unambiguous acquisition clause. The
+ * inventory says nothing about provenance, a crafting receipt or site safety. */
+export function goalInventoryPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalPlan {
+  const next = goalPlanSummary(plan).next;
+  if (!next?.judgment || next.state !== 'pending' || next.blocker) return plan;
+  const index = plan.steps.indexOf(next);
+  if (!isStepReady(plan, index)) return plan;
+  const prerequisites = hasDag(plan)
+    ? (next.dependsOn ?? []).map(id => resolveDependencyIndex(plan, id)) : [index - 1];
+  const action = /^(?:(?:取得|获取|获得|拿到|收集|合成|制作)(?:或(?:取得|获取|合成|制作))?|(?:get|obtain|acquire|craft)(?: or craft)?\s+)\s*(?:(\d+)\s*[个件根块份]?\s*)?(.+)$/iu.exec(next.do);
+  if (!action || ctx.inventoryReady?.() === false || ctx.world.inventoryReady?.() === false) return plan;
+  for (const i of prerequisites) {
+    const step = plan.steps[i], evidence = step?.evidence;
+    if (step?.state !== 'verified' || step.blocker || !evidence || !('verdict' in evidence)
+      || evidence.verdict !== 'ok' || evidence.connectionGeneration !== ctx.connectionGeneration
+      || evidence.realm !== ctx.realm || evidence.dimension !== ctx.dimension
+      || !(evidence.observedAt <= ctx.observedAt)) continue;
+    for (const probe of step.verify ?? []) {
+      if (probe.source !== 'inventory' || probe.count.op === '<=' || !(probe.count.n > 0)
+        || (action[1] && Number(action[1]) !== probe.count.n)) continue;
+      const label = zhName(probe.item);
+      const name = [label, probe.item, 'minecraft:' + probe.item].find(s => action[2].startsWith(s));
+      if (!name) continue;
+      const tail = action[2].slice(name.length).trim();
+      // A longer name, a different amount or an explicit new use is not this clause.
+      const delimiter = /^(?:[，,。；;]\s*|并(?:且)?|然后|and\s+)/iu.exec(tail);
+      if (tail && !delimiter) continue;
+      const count = ctx.world.inventory().get(probe.item);
+      if (count === undefined || !Number.isSafeInteger(count) || !compare(count, probe.count)) continue;
+      const remaining = tail.slice(delimiter?.[0].length ?? 0).trim() || '核实本步实际成果';
+      const hint = `包内${label} ${count}（需${compareText(probe.count)}），此项已足，勿为此求料；${remaining}`;
+      return { ...plan, steps: plan.steps.map(s => s === next ? { ...s, do: hint } : s) };
+    }
+  }
+  return plan;
+}
+
 export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalPlanCoordination {
   const transitions: GoalPlanTransition[] = [];
   const before = completedGoalSteps(plan);
@@ -740,7 +902,7 @@ export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalP
     }
     transitions.push({
       kind: 'advance', from: before, to: advanced, total: plan.steps.length,
-      next: goalPlanSummary(plan).next?.do ?? null, evidence,
+      next: goalPlanSummary(goalInventoryPlan(plan, ctx)).next?.do ?? null, evidence,
     });
   }
 
@@ -805,7 +967,8 @@ function describeProbes(probes: GoalProbe[] | null): string {
   return probes.map((p) => {
     switch (p.source) {
       case 'block': return `${p.at.join(',')} 那一格是 ${p.is}`;
-      case 'inventory': return `包里 ${p.item} ${compareText(p.count)}`;
+      case 'inventory': return `包里 ${p.item} ${compareText(p.count)}（不含穿戴与副手）`;
+      case 'equipment': return `装备槽 ${p.slot}=${p.item}`;
       case 'blueprint': return `蓝图 ${p.key}`;
       case 'position': return '人在指定区域里';
       case 'entity': return `区域内 ${p.type} ${compareText(p.count)}`;
@@ -1007,7 +1170,7 @@ export function renderGoalPlanTransition(transition: GoalPlanTransition): string
   if (transition.kind === 'advance') {
     const evidence = transition.evidence.length > 0 ? `：${transition.evidence.join('；')}` : '';
     const next = transition.next ? `；下一步 ${transition.next}` : '';
-    return `登记条件符合，进度 ${transition.to}/${transition.total}${evidence}${next}；条件是否直接证明该阶段成果仍需你核对`;
+    return `登记条件符合，进度 ${transition.to}/${transition.total}${evidence}${next}；此前 verify 已自动核验，勿补 milestone，实际成果另核`;
   }
   if (transition.kind === 'regress') {
     return `第 ${transition.step}/${transition.total} 项当前旁证已失效：${transition.evidence.join('；')}；登记条件进度退回 ${transition.to}/${transition.total}`

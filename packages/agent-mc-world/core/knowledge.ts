@@ -8,6 +8,7 @@ import { VANILLA_SURVIVAL_GUIDES } from './vanilla-survival.ts';
 import { hasVanillaActivityReferences, VANILLA_ACTIVITY_REFERENCES } from './vanilla-activities.ts';
 import { MINEDOJO_SOURCE, readReferenceIndex, type MinecraftKnowledgeConfig } from './reference-index.ts';
 import { readServerGuide, validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
+import { taggedRecipeReference } from './tagged-crafting.ts';
 import { readServerRecipeBook } from './server-recipe-book.ts';
 import { rankHybridDocuments, type RetrievalEmbeddingConfig } from './unified-retrieval.ts';
 import { searchPublicSkills, searchSkillSummaries } from './skills.ts';
@@ -155,6 +156,7 @@ function catalogue(version: string): Entry[] {
     if (!variants.length) continue;
     add('recipe', name, `${zhName(name)} / ${item.displayName} (${name}) 制作 recipes`,
       `${variants.length} 个原版配方（${[...new Set(variants.map(v => v.type))].join('/')}）；详情每页 4 个，实际服务器配方另查。`, offset => ({
+        ...taggedRecipeReference(version, name),
         total: variants.length, nextOffset: offset + 4 < variants.length ? offset + 4 : null,
         variants: variants.slice(offset, offset + 4), sources: raw || name === 'charcoal' && semantic ? semanticSources : sources }));
   }

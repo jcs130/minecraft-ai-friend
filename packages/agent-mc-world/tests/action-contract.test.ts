@@ -5,6 +5,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { invItemNamed, noSuchItem } from '../core/inventory.ts';
 import { equipNamed, skillEquip } from '../core/skills-craft.ts';
+import { skillBook } from '../core/skills-book.ts';
 import { useOnce } from '../core/skills-interact.ts';
 import { precheckStep, precheckSteps, type PrecheckDeps } from '../core/precheck.ts';
 import { Executor, type TaskReport } from '../core/executor.ts';
@@ -80,6 +81,12 @@ describe('coordinate intent at collection admission', () => {
 });
 
 describe('item selection feedback follows the execution contract', () => {
+  it('reports an observed non-writable book separately from connection problems', async () => {
+    const {bot}=rig();
+    Object.assign(bot,{supportFeature:(name:string)=>name==='hasEditBookPacket'});
+    await expect(skillBook(bot,{skill:'book',pages:['a']},{aborted:()=>false} as never))
+      .rejects.toMatchObject({code:'book-not-writable', source:'local'});
+  });
   it.each(['use', 'equip'] as const)('rejects a localized label before %s and reports the real ID', async skill => {
     const r = rig();
     const call = { skill, item: '水桶', ...(skill === 'use' ? { at: AT } : {}) } as SkillCall;
@@ -105,6 +112,7 @@ describe('item selection feedback follows the execution contract', () => {
     const r = rig('water_bucket', true);
     expect(precheckStep(r.bot, { skill: 'equip', item: '水桶' }, r.deps)?.text).toContain('water_bucket');
     expect(precheckStep(r.bot, { skill: 'equip', item: 'water_bucket' }, r.deps)).toBeNull();
+    expect(noSuchItem(r.bot, 'iron_pickaxe').code).toBe('inventory-selector-unmatched');
     expect(noSuchItem(r.bot, 'iron_pickaxe').message).toContain('包里没有铁镐');
     expect(noSuchItem(r.bot, 'iron_pickaxe').message).not.toContain('未命中当前库存');
   });

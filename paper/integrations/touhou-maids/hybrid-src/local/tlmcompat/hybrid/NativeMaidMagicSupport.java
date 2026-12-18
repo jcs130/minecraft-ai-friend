@@ -130,7 +130,7 @@ final class NativeMaidMagicSupport {
         if (maid.getPersistentData().getBoolean(STARTER_ISSUED)) {
             throw new CompatibilityException("starter_already_issued", "已有初始法杖发放记录。请从个人箱或商城补充法杖。");
         }
-        if (free < 0) throw new CompatibilityException("maid_inventory_full", "女仆已解锁背包没有空位。请先整理背包。");
+        if (free < 0) throw new CompatibilityException("maid_inventory_full", "伙伴已解锁背包没有空位。请先整理背包。");
         var item = CraftItemStack.asNMSCopy(vortex.qiandengjiItems().create(STAFF, 1));
         if (staff(item) == null || !inventory.isItemValid(free, item)) {
             throw new CompatibilityException("rpg_item_unavailable", "当前 Vortex 配置未提供可用学徒法杖。");
@@ -460,7 +460,7 @@ final class NativeMaidMagicSupport {
             }
         }
         data.add("spells", choices);
-        data.addProperty("nextCommand", "/qdmaid cast " + maid.getUUID() + " <requestId> <spellId>");
+        data.addProperty("nextCommand", "/qdcompanion cast " + maid.getUUID() + " <requestId> <spellId>");
         if (mana != null) {
             data.addProperty("manaAtLastCombatCheck", mana.current);
             if (mana.lastCastAt != null) {

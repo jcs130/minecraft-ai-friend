@@ -274,6 +274,11 @@ describe('oxygen-aware loaded-water routes',()=>{
   const plan=await planSwim(h.bot as unknown as Bot,[0,63,0]);
   expect(plan.complete).toBe(false);expect(plan.waypoints).toEqual([]);
  });
+ it.each([[undefined,'swim-oxygen-unknown'],[1,'swim-low-oxygen']])('keeps missing telemetry separate from measured low oxygen (%s)', async (air,code)=>{
+  const h=pool();
+  h.bot.oxygenLevel=air as never;
+  await expect(skillSwim(h.bot as unknown as Bot,{at:[2,65,0]},{aborted:()=>false} as never)).rejects.toMatchObject({code});
+ });
  it('preserves unknown water and oxygen, limits search, and does not manufacture a breath refill',async()=>{
   const h=pool();h.bot.oxygenLevel=undefined as never;
   expect(await planSwim(h.bot as unknown as Bot,[2,65,0])).toMatchObject({complete:false,reason:'oxygen_unknown'});

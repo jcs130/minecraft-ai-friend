@@ -257,7 +257,7 @@ final class NativeMaidSpeech implements AutoCloseable {
         lastSpeech = now;
         nextAmbient = now + MaidAmbientPolicy.GLOBAL_GAP;
         String operation = "c_" + UUID.randomUUID();
-        for (Player p : audience) p.sendMessage("[附近·女仆] " + maid.getName().getString() + "：" + text);
+        for (Player p : audience) p.sendMessage("[附近·伙伴] " + maid.getName().getString() + "：" + text);
         plugin.publishSceneSpeech(maid,operation,text,audience.size());
         plugin.conversationSpoken();
         submit(maid,operation,text,"combat",null);
@@ -280,7 +280,7 @@ final class NativeMaidSpeech implements AutoCloseable {
         nextAmbient=System.nanoTime()+MaidAmbientPolicy.GLOBAL_GAP;
         String operation="a_"+UUID.randomUUID();
         int delivered=0;
-        for(Player p:audience){p.sendMessage("[附近·女仆] "+maid.getName().getString()+"："+text);delivered++;}
+        for(Player p:audience){p.sendMessage("[附近·伙伴] "+maid.getName().getString()+"："+text);delivered++;}
         // Ambient clips are player-facing presentation. Their text can sound
         // like a question, but it is not an NPC initiating a conversation.
         plugin.publishSceneSpeech(maid,operation,text,delivered);

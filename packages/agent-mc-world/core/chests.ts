@@ -130,8 +130,6 @@ export function chestBlockName(rec: ChestRecord): string {
 
 /** 已注册 ID 只匹配自身；未注册的类别名按 `_query` 后缀匹配。 */
 export function matchItemName(query: string, name: string, reg?: NameRegistry | null): boolean {
-  const qualified = qualifiedItemKey(reg, query);
-  if (qualified !== null) return name === query || name === qualified;
   return matchMaterialName(reg, query, name);
 }
 
@@ -168,6 +166,9 @@ export function matchMaterialName(
   name: string,
 ): boolean {
   if (name === query) return true;
+  // Like matchItemName, resolve a vanilla item against this connection only.
+  // A qualified name never denotes a family (e.g. minecraft:planks).
+  if (query.includes(':')) return qualifiedItemKey(reg, query) === name;
   if (isRealId(reg, query)) return false;
   return name.endsWith(`_${query}`);
 }

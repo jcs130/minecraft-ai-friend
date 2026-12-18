@@ -308,7 +308,8 @@ describe('MinecraftWorld end-to-end whispers, third-party chat gating, mc_social
     const reply = () => mcChat.handler({ text: '回复', reply: true }, ctx);
     const receive = () => r.bot.emit('message', { toString: () => '[Fishy -> 我] 收到吗' }, 'system', null);
 
-    expect((await reply()).failed).toBe(true);
+    expect(await reply()).toMatchObject({failed:true,data:{status:'not_dispatched',sent:false,code:'chat.no_verified_whisper'},
+      feedback:{outcomeKind:'fail_precondition',code:'chat.no_verified_whisper'}});
     const rejectedNative = { translate: 'commands.message.display.incoming',
       with: ['Fishy', '来源与账号不符'], toString: () => '来源与账号不符' };
     r.bot.emit('message', rejectedNative, 'chat', 'uuid-littlefish');

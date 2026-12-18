@@ -114,11 +114,11 @@ final class GuildManager implements Listener {
             new Contract("light_pack", "轻装远行", "背包占用不超过 10 格通关第 2 层", Material.FEATHER,
                     Goal.LIGHT_FLOOR, 1, 2, 2, 12, 5, Material.ENDER_PEARL, 2, null, 2),
             // —— 社会协作（dim 3）——
-            new Contract("party_oath", "结伴试炼", "至少两名队友共同通关地下城第 2 层", Material.SHIELD,
+            new Contract("party_oath", "结伴试炼", CompanionTrial.partyHint(2), Material.SHIELD,
                     Goal.PARTY_FLOOR, 1, 2, 0, 8, 4, Material.GOLDEN_APPLE, 1, null, 3),
-            new Contract("pair_deep", "同行深远", "至少两名队友共同通关地下城第 4 层", Material.LEAD,
+            new Contract("pair_deep", "同行深远", CompanionTrial.partyHint(4), Material.LEAD,
                     Goal.PARTY_FLOOR, 1, 4, 2, 12, 5, Material.GOLDEN_APPLE, 2, null, 3),
-            new Contract("pair_teach", "薪火相传", "与青铜或黑铁队友共同通关任意层", Material.WRITABLE_BOOK,
+            new Contract("pair_teach", "薪火相传", "与青铜或黑铁玩家队友共同通关任意层，随行伙伴不能代替新人", Material.WRITABLE_BOOK,
                     Goal.PARTY_FLOOR, 1, 0, 3, 15, 6, Material.EXPERIENCE_BOTTLE, 5, null, 3),
             // —— 语言理解（dim 4）——
             new Contract("oracle_road", "神谕问路", "先用 goddess pray 向女神问路，再走想远方（200格外）", Material.SPYGLASS,
@@ -152,6 +152,7 @@ final class GuildManager implements Listener {
     GuildManager(AgentFriendPlugin plugin, DungeonManager dungeon) {
         this.plugin = plugin;
         this.dungeon = dungeon;
+        if (GuildContractRuns.migrate(plugin.getConfig())) plugin.saveConfig();
         expeditions = new DungeonExpeditions(plugin);
         Bukkit.getPluginManager().registerEvents(this, plugin);
     }
@@ -180,6 +181,7 @@ final class GuildManager implements Listener {
         out.addProperty("joined", member(p));
         out.addProperty("completed", plugin.getConfig().getInt(base(p.getUniqueId()) + ".completed", 0));
         out.addProperty("activeId", activeId(p));
+        GuildContractRuns.identify(plugin.getConfig(), p.getUniqueId(), adventureId(p), out);
         return out;
     }
     /** Progress already written by the existing player ledger, without live eligibility checks. */
@@ -192,6 +194,7 @@ final class GuildManager implements Listener {
         result.addProperty("completed", config.getInt(path + ".completed"));
         result.addProperty("reputation", config.getInt(path + ".fame"));
         result.addProperty("activeId", active);
+        GuildContractRuns.identify(config, id, active, result);
         result.addProperty("status", active.isEmpty() ? "none" : expiredDaily(active) ? "expired" : "recorded");
         if (!active.isEmpty()) {
             result.addProperty("recordedProgress", config.getInt(path + ".active.progress"));
@@ -233,6 +236,7 @@ final class GuildManager implements Listener {
         if(quest.goal()==Goal.DONATE){Material material=Material.matchMaterial(quest.siteId()==null?"":quest.siteId());current=material==null?0:Math.min(quest.target(),countPlainStorage(p,material));}
         boolean verify=EngineeringSites.GOALS.contains(quest.goal());
         out.addProperty("title",quest.title());out.addProperty("condition",TaskGuidance.step(quest.goal(),quest.description()));
+        if (quest.goal() == Goal.PARTY_FLOOR) GuildContractRuns.partyRequirement(out, id, quest.floor());
         out.addProperty("progress",current);out.addProperty("target",quest.target());
         out.addProperty("remaining",Math.max(0,quest.target()-current));
         out.addProperty("progressSource",quest.goal()==Goal.DONATE?"current_player_inventory":"server_action_ledger");
@@ -277,6 +281,10 @@ final class GuildManager implements Listener {
         }
         else if(out.has("market")&&out.getAsJsonObject("market").has("guidance")){var guide=out.getAsJsonObject("market").getAsJsonObject("guidance");if(guide.has("requiresWorldAction"))out.add("requiresWorldAction",guide.get("requiresWorldAction"));}
         else if(out.has("guidance"))out.add("requiresWorldAction",out.getAsJsonObject("guidance").get("requiresWorldAction"));
+        if (out.has("runId") && "/mycli guild claim".equals(out.get("nextCommand").getAsString())) {
+            String token = id.startsWith("tm_") ? plugin.taskMarket().stepToken(p) : ticket(p);
+            if (!token.isEmpty()) out.addProperty("nextCommand","/mycli guild claim "+id+" "+token);
+        }
         return out;
     }
     private int fame(Player p) { return plugin.getConfig().getInt(base(p.getUniqueId()) + ".fame", 0); }
@@ -456,8 +464,18 @@ final class GuildManager implements Listener {
         if (!expiredDaily(activeId(player))) return false;
         String path=base(player.getUniqueId())+".active";
         String beneficiary=plugin.getConfig().getString(path+".beneficiary","公会伙伴");
+        String id = adventureId(player);
+        var config = plugin.getConfig();
+        String run = ticket(player);
+        if (!GuildContractRuns.finish(config, player.getUniqueId(), id, run,
+                config.getString(path + ".snapshot.title", id), "expired", config.getInt(path + ".progress"),
+                config.getInt(path + ".snapshot.target"), System.currentTimeMillis())) {
+            player.sendMessage("§e[contract_run_unknown] 未能确认原批次，保留原记录，请核对。");
+            return false;
+        }
         plugin.getConfig().set(path,null);
         plugin.saveConfig();
+        runReceipt(player, id, run, "expired");
         player.sendMessage(ChatColor.YELLOW+"给"+beneficiary+"的今日委托已过期或撤下，未交付物品不会扣除；任务槽已释放。");
         return true;
     }
@@ -485,6 +503,52 @@ final class GuildManager implements Listener {
         return day.equals(plugin.getConfig().getString(base(p.getUniqueId()) + ".daily." + quest.id()));
     }
 
+    void describeOffer(Player player, String id, com.google.gson.JsonObject item) {
+        String state = acceptanceReason(player, id);
+        item.addProperty("state", state);
+        item.addProperty("canAccept", state.equals("available"));
+        if (state.equals("available")) item.addProperty("acceptCommand","guild accept " + id);
+        if (state.equals("in_progress")) {
+            item.addProperty("runId", ticket(player));
+            item.addProperty("taskKey", "contract:" + id + ":" + ticket(player));
+            item.addProperty("nextCommand", "/mycli guild status");
+        }
+    }
+    private String ticket(Player player) {
+        if (lifeActive(player)) return plugin.getConfig().getString("life-guild." + player.getUniqueId() + ".active.runId", "");
+        return GuildContractRuns.run(plugin.getConfig(), player.getUniqueId(), adventureId(player));
+    }
+    private String currentToken(Player player) {
+        String id = activeId(player);
+        return id + "|" + (id.startsWith("tm_") ? plugin.taskMarket().stepToken(player) : ticket(player));
+    }
+    private boolean requestedSlot(Player player, String[] args) {
+        // An unqualified click/command targets the current slot. A receipt-qualified command
+        // is a compare-and-submit operation and may not fall back to the current slot.
+        if (args.length == 2) return true;
+        if (args.length < 3 || args.length > 4 || !activeId(player).equalsIgnoreCase(args[2])) return false;
+        return args.length == 3 || (!args[3].isEmpty() && currentToken(player).equals(activeId(player) + "|" + args[3]));
+    }
+    private void runReceipt(Player player, String id, String run, String state) {
+        if (run.isEmpty() || !player.isOnline() || !plugin.communication().compact(player)) return;
+        var data = plugin.communication().envelope(player, "guild_contract");
+        data.addProperty("type", "MC_GUILD_RECEIPT");
+        data.addProperty("contractId", id);
+        data.addProperty("runId", run);
+        data.addProperty("taskKey", "contract:" + id + ":" + run);
+        data.addProperty("state", state);
+        data.addProperty("readOnly", false);
+        data.addProperty("goalCompleted", state.equals("completed"));
+        data.addProperty("committed", true);
+        player.sendMessage("MC_GUILD_RECEIPT " + data);
+    }
+    private boolean validRun(Player player) {
+        if (!ticket(player).isEmpty() && (adventureId(player).startsWith("tm_") ||
+                GuildContractRuns.history(plugin.getConfig(), player.getUniqueId()).stream()
+                .noneMatch(r -> ticket(player).equals(r.get("runId").getAsString())))) return true;
+        player.sendMessage("§e[contract_run_unknown] 委托批次待核对，未执行交付或放弃。");
+        return false;
+    }
     void command(Player player, String[] args) {
         String action = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "board";
         switch (action) {
@@ -516,11 +580,14 @@ final class GuildManager implements Listener {
                 }
             }
             case "abandon", "放弃" -> {
-                if (args.length > 3 || args.length == 3 && !activeId(player).equalsIgnoreCase(args[2]))
+                if (!requestedSlot(player, args))
                     player.sendMessage("§e[active_id_mismatch] 已保留当前委托，请用 /mycli journal mine 核对原事项。");
                 else abandon(player);
             }
-            case "claim", "交付", "领取" -> claim(player);
+            case "claim", "交付", "领取" -> {
+                if (requestedSlot(player, args)) claim(player);
+                else player.sendMessage("§e[active_id_mismatch] 委托批次已变化，请重新查询本人任务中心。");
+            }
             case "rewards", "箱子" -> dungeon.command(player, new String[]{"arena", "rewards"});
             case "stash", "储物" -> dungeon.openStash(player);
             case "trader", "商人" -> {
@@ -583,23 +650,21 @@ final class GuildManager implements Listener {
             player.sendMessage(ChatColor.YELLOW + quest.id() + ChatColor.WHITE + " " + quest.title()
                     + " · " + TaskGuidance.step(quest.goal(),quest.description()) + " · 声望+" + quest.fame()
                     + " / 绿宝石×" + quest.emeralds() + rankPointHint(player,quest)
-                    + " [" + (doneToday(player, quest) ? "今日已完成" : examBlocks(player, quest.id()) ? "不适合本场考试" : "可接") + "]");
+                    + " [" + boardText(player, quest) + "]");
         }
         if (plugin.lifeGuild() != null) {
             player.sendMessage(ChatColor.GOLD + "【冒险者公会 · 生活委托】");
             for (var q : plugin.lifeGuild().catalog()) player.sendMessage(ChatColor.YELLOW + q.id() + " " + q.title()
-                    + " · " + q.description() + " · 公会声望+" + q.fame() + " [" + acceptanceReason(player, q.id()) + "]");
+                    + " · " + q.description() + " · 公会声望+" + q.fame() + " [" + boardText(player, q) + "]");
         }
         player.sendMessage(ChatColor.GOLD + "【冒险者公会 · 常驻委托】");
         int[] focus = todayFocus();
         player.sendMessage(ChatColor.GOLD + "【今日公会看板 · " + today() + " · 主考维度："
                 + DIMS[focus[0]] + "、"
                 + (focus.length > 1 ? DIMS[focus[1]] : "综合") + "】");
-        int rank = effectiveRank(player);
         for (Contract quest : CONTRACTS) {
-            if (!availableToday(player, quest)) continue;
-            String gate = quest.minRank() > rank ? "需" + RANKS[quest.minRank()] : "可接";
-            String state = doneToday(player, quest) ? "今日已完成" : examBlocks(player, quest.id()) ? "不适合本场考试" : gate;
+            if (!availableToday(player, quest) && !quest.id().equals(activeId(player))) continue;
+            String state = boardText(player, quest);
             player.sendMessage(ChatColor.YELLOW + quest.id() + ChatColor.WHITE + " " + quest.title()
                     + " · " + TaskGuidance.step(quest.goal(),quest.description()) + " · 声望+" + quest.fame()
                     + " / 绿宝石×" + quest.emeralds() + rankPointHint(player,quest) + " [" + DIMS[quest.dim()] + "|" + state + "]");
@@ -657,8 +722,29 @@ final class GuildManager implements Listener {
                 && !plugin.skillAssessments().canAttachContract(player,id);
     }
 
+    private String boardText(Player p, Contract quest) {
+        String reason = acceptanceReason(p, quest.id());
+        return switch (reason) {
+            case "in_progress" -> "本人在办";
+            case "rank_required" -> "需" + RANKS[quest.minRank()];
+            case "exam_contract_incompatible" -> "不适合本场考试";
+            case "not_offered_today" -> "今日未开放";
+            case "retired" -> "已撤下";
+            case "requires_survival" -> "需生存模式";
+            case "dungeon_not_built" -> "试炼尚未开放";
+            case "prior_task_categories_required" -> "先完成其他类型的委托";
+            default -> TaskRouteCatalog.stateText(reason);
+        };
+    }
+
     /** Shared discovery/preflight gate. It neither accepts a task nor spends inventory. */
     String acceptanceReason(Player player,String id) {
+        if (!id.isEmpty() && id.equals(activeId(player)) && !expiredDaily(id)) {
+            if (ticket(player).isEmpty() || id.startsWith("tm_") && plugin.taskMarket().active(player)==null)
+                return "active_snapshot_invalid";
+            return "in_progress";
+        }
+        if (expiredDaily(adventureId(player)) && ticket(player).isEmpty()) return "active_snapshot_invalid";
         if (plugin.lifeGuild() != null && plugin.lifeGuild().contractId(id)) return plugin.lifeGuild().acceptanceReason(player, id);
         if(RetiredActivities.retired(id))return "retired";
         if (plugin.lifeGuild() != null && plugin.lifeGuild().hasActiveContract(player)) return "another_contract_active";
@@ -680,39 +766,51 @@ final class GuildManager implements Listener {
     }
 
     /** A bounded machine catalogue includes daily IDs without legacy colour prefixes. */
-    private com.google.gson.JsonObject residentBoard(Player player,int page) {
+    com.google.gson.JsonObject residentBoard(Player player,int page) {
+        return residentBoard(player,page,false);
+    }
+
+    com.google.gson.JsonObject residentBoard(Player player,int page,boolean compact) {
         var all=new java.util.LinkedHashMap<String,Contract>();
-        for(var task:plugin.taskMarket().offers()){var q=plugin.taskMarket().offered(task.id());if(q!=null)all.put(q.id(),q);}
+        String held=activeId(player);
+        if (lifeActive(player)) {
+            for (var q : plugin.lifeGuild().catalog()) if (q.id().equals(held)) all.put(held,q);
+        } else if (!held.isEmpty() && !expiredDaily(held)) {
+            var q = active(player);
+            if (q != null) all.put(held,q);
+        }
+        for(var task:plugin.taskMarket().offers()){var q=plugin.taskMarket().offered(task.id());if(q!=null)all.putIfAbsent(q.id(),q);}
         for(var card:plugin.dailyBoard().cards())all.putIfAbsent(card.id(),card.contract());
         for(var q:CONTRACTS)if(availableToday(player,q))all.putIfAbsent(q.id(),q);
         if (plugin.lifeGuild() != null) for (var q : plugin.lifeGuild().catalog()) all.putIfAbsent(q.id(), q);
-        int size=12,offset=(page-1)*size;var rows=new com.google.gson.JsonArray();int index=0;
+        int size=compact?4:12,offset=(page-1)*size;var rows=new com.google.gson.JsonArray();int index=0;
         for(var q:all.values()){
             if(index++<offset)continue;if(rows.size()==size)break;
-            var item=new com.google.gson.JsonObject();String state=acceptanceReason(player,q.id());
+            var item=new com.google.gson.JsonObject();
             item.addProperty("id",q.id());item.addProperty("title",q.title());item.addProperty("condition",TaskGuidance.step(q.goal(),q.description()));
             item.addProperty("goal",q.goal().name().toLowerCase(Locale.ROOT));item.addProperty("target",q.target());
+            if (q.goal() == Goal.PARTY_FLOOR) GuildContractRuns.partyRequirement(item, q.id(), q.floor());
             item.addProperty("fame",q.fame());item.addProperty("emeralds",q.emeralds());item.addProperty("minRank",q.minRank());
             item.addProperty("track", "guild");
             item.addProperty("source", plugin.lifeGuild() != null && plugin.lifeGuild().contractId(q.id()) ? "life" : "adventure");
-            item.addProperty("state",state);item.addProperty("canAccept",state.equals("available"));
-            item.addProperty("acceptCommand","guild accept "+q.id());rows.add(item);
+            describeOffer(player, q.id(), item);
+            rows.add(item);
         }
         var out=new com.google.gson.JsonObject();out.addProperty("schemaVersion",1);out.addProperty("type","MC_GUILD_BOARD");
         out.addProperty("success",true);out.addProperty("queryOnly",true);out.addProperty("reason","guild_catalogue_observed");
         out.addProperty("actorId",player.getUniqueId().toString());out.addProperty("observedAt",java.time.Instant.now().toString());
         out.addProperty("dailyBoardDate",plugin.dailyBoard().boardDate());out.addProperty("dailyRevision",plugin.dailyBoard().revision());
         out.addProperty("page",page);out.addProperty("pageSize",size);out.addProperty("total",all.size());out.addProperty("returnedCount",rows.size());
-        out.addProperty("complete",offset==0&&rows.size()==all.size());out.add("items",rows);out.add("self",progressState(player));
+        out.addProperty("complete",offset==0&&rows.size()==all.size());out.add("items",rows);out.add("self",compact ? onboardingState(player) : progressState(player));
         out.addProperty("remaining",Math.max(0,all.size()-offset-rows.size()));
-        if(offset+rows.size()<all.size())out.addProperty("nextCommand","guild board "+(page+1));
+        if(offset+rows.size()<all.size())out.addProperty("nextCommand",compact ? "/mycli guild board "+(page+1)+" --json" : "guild board "+(page+1));
         out.addProperty("autoContinue",false);return out;
     }
     private void accept(Player player, String id) {
         if (plugin.lifeGuild() != null && plugin.lifeGuild().contractId(id)) {
             plugin.lifeGuild().command(player, new String[]{"life", "accept", id}); return;
         }
-        releaseExpiredDaily(player);
+        if (expiredDaily(adventureId(player)) && !releaseExpiredDaily(player)) return;
         String state=acceptanceReason(player,id);
         if(!state.equals("available")) {
             String advice=switch(state){
@@ -720,6 +818,7 @@ final class GuildManager implements Listener {
                 case "retired" -> RetiredActivities.HINT;
                 case "requires_survival" -> "旁观者不能接单；请使用生存角色。";
                 case "dungeon_not_built" -> "地下城暂未建成；/mycli guild board 选择其他开放任务，或联系服主检查场地。";
+                case "in_progress" -> "这张委托已在办理，无需重复接单。请查看任务中心。";
                 case "another_contract_active" -> {
                     String activeId = plugin.getConfig().getString(base(player.getUniqueId()) + ".active.id", "");
                     Contract active = activeId.isEmpty() ? null : contract(activeId);
@@ -743,6 +842,7 @@ final class GuildManager implements Listener {
         plugin.getConfig().set(path + ".progress", 0);
         plugin.getConfig().set(path + ".accepted", today());
         if (market) plugin.taskMarket().accepted(player, id);
+        else GuildContractRuns.start(plugin.getConfig(), player.getUniqueId(), id, System.currentTimeMillis());
         DailyBoardManager.Card offered = plugin.dailyBoard().card(quest.id());
         if (offered != null) {
             plugin.getConfig().set(path + ".snapshot", offered.save());
@@ -765,6 +865,7 @@ final class GuildManager implements Listener {
         plugin.getConfig().set(base(player.getUniqueId()) + ".attempts." + quest.id(),
                 plugin.getConfig().getInt(base(player.getUniqueId()) + ".attempts." + quest.id(), 0) + 1);
         plugin.saveConfig();
+        runReceipt(player, id, ticket(player), "active");
         player.sendMessage(ChatColor.GREEN + "已接公会委托：" + quest.title() + "。" + TaskGuidance.step(quest.goal(),quest.description())
                 + "；完成后用 /mycli guild claim 领取声望与箱中物资。");
         showBiomeBorderRequirement(player, quest);
@@ -773,7 +874,7 @@ final class GuildManager implements Listener {
                 + "用传送罗盘选择「" + DungeonExpeditions.site(quest.siteId()).name()
                 + "」或输入 /mycli guild travel " + quest.siteId() + "；落点在遗迹外约 70 格。");
         if (market) plugin.taskMarket().command(player, new String[]{"guild", "engineering", id});
-        plugin.getLogger().info("Guild accepted: player=" + player.getUniqueId() + ", contract=" + quest.id());
+        plugin.getLogger().info("Guild accepted: player=" + player.getUniqueId() + ", contract=" + quest.id() + ", run=" + ticket(player));
     }
 
     void onDungeonMobDefeated(Player player, org.bukkit.entity.EntityType type) {
@@ -791,15 +892,30 @@ final class GuildManager implements Listener {
         if(quest!=null && quest.id().equals("trial_seven"))advance(player,quest);
     }
 
-    void onDungeonFloorCleared(Player player, int floor, int partySize) {
+    void onDungeonFloorCleared(Player player, int floor, List<Player> team, long companionHit, String trialRun) {
         Contract quest = active(player);
         if (quest == null) return;
         String path = base(player.getUniqueId());
         switch (quest.goal()) {
             case FLOOR -> { if (quest.floor() == floor) advance(player, quest); }
             case PARTY_FLOOR -> {
-                if ((quest.floor() == 0 || quest.floor() == floor) && partySize >= 2
-                        && (!quest.id().equals("pair_teach") || hasNoviceTeammate(player))) advance(player, quest);
+                var config = plugin.getConfig();
+                if (progress(player) >= quest.target() || expiredDaily(quest.id())) return;
+                boolean market = plugin.taskMarket().isMarket(quest.id());
+                boolean withPlayer = team.stream().anyMatch(other -> !other.getUniqueId().equals(player.getUniqueId())
+                        && (!market || other.getGameMode() == GameMode.SURVIVAL));
+                boolean novice = quest.id().equals("pair_teach") && team.stream().anyMatch(other ->
+                        !other.getUniqueId().equals(player.getUniqueId()) && adventurerRank(other) <= 1);
+                String source = CompanionTrial.qualification(quest.id(), quest.floor(), floor, withPlayer, novice,
+                        config.getLong(path + ".active.acceptedAt"), companionHit, System.currentTimeMillis());
+                if (source.isEmpty()) return;
+                if (!market) {
+                    String attempt = trialRun + ":" + floor;
+                    if (attempt.equals(config.getString(path + ".active.trialRoom"))) return;
+                    config.set(path + ".active.trialRoom", attempt);
+                    config.set(path + ".active.partyProof", source);
+                }
+                advance(player, quest);
             }
             case FAST_FLOOR -> {
                 if (quest.floor() != floor) return;
@@ -995,16 +1111,6 @@ final class GuildManager implements Listener {
                 return name;
         }
         return null;
-    }
-
-    private boolean hasNoviceTeammate(Player player) {
-        for (Player other : Bukkit.getOnlinePlayers()) {
-            if (other == player || !dungeon.isParticipant(other) || other.isDead()
-                    || other.getGameMode() == GameMode.SPECTATOR || other.getGameMode() == GameMode.CREATIVE
-                    || other.getWorld() != player.getWorld()) continue;
-            if (adventurerRank(other) <= 1) return true;
-        }
-        return false;
     }
 
     private void checkExplore(Player player, org.bukkit.Location from, org.bukkit.Location to) {
@@ -1303,13 +1409,14 @@ final class GuildManager implements Listener {
         if (quest == null || quest.goal() == Goal.DONATE || quest.goal() == Goal.SKILL_ASSESSMENT
                 || EngineeringSites.GOALS.contains(quest.goal())) return;
         if (progress(player) < quest.target()) return;
+        String original = currentToken(player);
         Bukkit.getScheduler().runTask(plugin, () -> {
-            if (!player.isOnline() || !plugin.isHumanPlayer(player)) return;
+            if (!player.isOnline() || !plugin.isHumanPlayer(player) || !original.equals(currentToken(player))) return;
             Contract now = active(player);
             if (now == null || !now.id().equals(quest.id()) || progress(player) < now.target()) return;
             if (now.goal() == Goal.DONATE || now.goal() == Goal.SKILL_ASSESSMENT || EngineeringSites.GOALS.contains(now.goal())) return;
             if (plugin.taskMarket().isMarket(now.id())) {
-                plugin.taskMarket().verify(player, now, ready -> { if (ready) claimVerified(player); });
+                plugin.taskMarket().verify(player, now, ready -> { if (ready && player.isOnline() && original.equals(currentToken(player))) claimVerified(player); });
             } else {
                 claimVerified(player);
             }
@@ -1321,12 +1428,17 @@ final class GuildManager implements Listener {
         if(releaseExpiredDaily(player))return;
         Contract quest = active(player);
         if (quest == null) { player.sendMessage(ChatColor.YELLOW + "当前没有可放弃的任务；/mycli guild status 核对，想接单请 guild board 查看开放清单。"); return; }
+        if (!validRun(player)) return;
+        String run = ticket(player);
         if (plugin.taskMarket().isMarket(quest.id())) plugin.taskMarket().abandoned(player);
+        else if (!GuildContractRuns.finish(plugin.getConfig(), player.getUniqueId(), quest.id(), run, quest.title(),
+                "cancelled", progress(player), quest.target(), System.currentTimeMillis())) return;
         plugin.getConfig().set(base(player.getUniqueId()) + ".active", null);
         plugin.saveConfig();
         plugin.archives().syncSources();
+        runReceipt(player, quest.id(), run, "cancelled");
         player.sendMessage(ChatColor.YELLOW + "已放弃「" + quest.title() + "」，本次进度清零；可重新接单。");
-        plugin.getLogger().info("Guild abandoned: player=" + player.getUniqueId() + ", contract=" + quest.id());
+        plugin.getLogger().info("Guild abandoned: player=" + player.getUniqueId() + ", contract=" + quest.id() + ", run=" + run);
     }
 
     private void claim(Player player) { claim(player,()->{}); }
@@ -1337,7 +1449,11 @@ final class GuildManager implements Listener {
         }
         Contract quest = active(player);
         if (quest != null && plugin.taskMarket().isMarket(quest.id())) {
-            plugin.taskMarket().verify(player, quest, ready -> { try{if (ready) claimVerified(player);}finally{finished.run();} });
+            String original = currentToken(player);
+            plugin.taskMarket().verify(player, quest, ready -> {
+                try { if (ready && player.isOnline() && original.equals(currentToken(player))) claimVerified(player); }
+                finally { finished.run(); }
+            });
             return;
         }
         try{claimVerified(player);}finally{finished.run();}
@@ -1362,27 +1478,45 @@ final class GuildManager implements Listener {
         String preflight=action.equals("accept")&&args.length==3?acceptanceReason(player,args[2]):"guild_conditions_not_met";
         var before=progressState(player);int fameBefore=reputation(player);
         boolean[] verified={false};
+        boolean scoped = !java.util.Set.of("abandon","claim").contains(action) || requestedSlot(player,args);
+        boolean[] settled = {false};
         Runnable done=()->{
             var after=progressState(player);var result=new com.google.gson.JsonObject();
-            boolean success=switch(action){
+            boolean newRun = before.has("runId") && !before.get("runId").equals(after.get("runId"));
+            boolean fresh = !before.get("status").getAsString().equals("expired");
+            boolean success=scoped && switch(action){
                 case "join" -> after.get("joined").getAsBoolean();
-                case "accept" -> args.length==3&&after.get("activeId").getAsString().equals(args[2]);
-                case "abandon" -> !before.get("activeId").getAsString().isEmpty()&&after.get("activeId").getAsString().isEmpty();
+                case "accept" -> preflight.equals("available") && args.length==3 && after.get("activeId").getAsString().equals(args[2]);
+                case "abandon" -> fresh && !before.get("activeId").getAsString().isEmpty() && after.get("activeId").getAsString().isEmpty();
                 case "verify" -> verified[0];
-                case "claim" -> after.get("completed").getAsInt()>before.get("completed").getAsInt()
-                    || !after.get("activeId").equals(before.get("activeId"))
-                    || before.has("market")&&after.has("market")&&before.getAsJsonObject("market").has("stage")&&after.getAsJsonObject("market").has("stage")&&after.getAsJsonObject("market").get("stage").getAsInt()>before.getAsJsonObject("market").get("stage").getAsInt();
+                case "claim" -> fresh && (settled[0] || !newRun && before.has("market")&&after.has("market")&&before.getAsJsonObject("market").has("stage")&&after.getAsJsonObject("market").has("stage")&&after.getAsJsonObject("market").get("stage").getAsInt()>before.getAsJsonObject("market").get("stage").getAsInt());
                 default -> true;
             };
             result.addProperty("schemaVersion",1);result.addProperty("action",action);result.addProperty("success",success);
-            result.addProperty("reason",success?"guild_state_verified":preflight.equals("available")?"guild_conditions_changed":preflight);
+            result.addProperty("reason",!scoped?"active_id_mismatch":success?"guild_state_verified":preflight.equals("available")?"guild_conditions_changed":preflight);
             if(!success){result.addProperty("retryable",false);result.addProperty("nextSafeRead",action.equals("accept")?"guild board":"guild status");}
             result.addProperty("actorId",player.getUniqueId().toString());result.add("before",before);result.add("after",after);
             result.addProperty("fameBefore",fameBefore);result.addProperty("fame",reputation(player));
-            result.addProperty("goalCompleted",action.equals("claim")&&after.get("completed").getAsInt()>before.get("completed").getAsInt());
+            result.addProperty("goalCompleted",action.equals("claim") && success && settled[0]);
+            var identity = action.equals("accept") ? after : before;
+            if (identity.has("runId")) result.add("runId",identity.get("runId").deepCopy());
             finish.accept(result);
         };
-        if(action.equals("claim")){claim(player,done);return;}
+        if(!scoped){done.run();return;}
+        if(action.equals("claim")){
+            claim(player,()->{
+                String id=before.get("activeId").getAsString();
+                if (!id.isEmpty() && before.has("runId") && !id.equals(activeId(player))) {
+                    var history = id.startsWith("tm_") ? plugin.taskMarket().journalHistory(player)
+                            : plugin.lifeGuild()!=null && plugin.lifeGuild().contractId(id) ? plugin.lifeGuild().completionHistory(player)
+                            : GuildContractRuns.history(plugin.getConfig(),player.getUniqueId());
+                    settled[0]=history.stream().anyMatch(row->before.get("runId").equals(row.get("runId"))
+                            && id.equals(row.get("id").getAsString()) && row.get("state").getAsString().equals("completed"));
+                }
+                done.run();
+            });
+            return;
+        }
         if(action.equals("verify")){
             if (lifeActive(player)) { verified[0] = plugin.lifeGuild().verify(player); done.run(); return; }
             Contract quest=active(player);
@@ -1403,6 +1537,8 @@ final class GuildManager implements Listener {
         if (doneToday(player, quest)) {
             player.sendMessage(ChatColor.RED + "今日奖励已结算；请联系服主核对异常记录。"); return;
         }
+        if (!validRun(player)) return;
+        String finishedRun = ticket(player);
         var finishedTask = plugin.taskMarket().find(player, quest.id());
         // Freeze legacy rank before changing lifetime fame or delivered-contract history.
         if (assessments != null && assessments.rankPointLedgerReady()) assessments.grade(player);
@@ -1500,9 +1636,13 @@ final class GuildManager implements Listener {
         plugin.getConfig().set(path + ".daily." + quest.id(), completedDate);
         plugin.getConfig().set(path + ".everDone." + quest.id(), completedDate);
         if (plugin.taskMarket().isMarket(quest.id())) plugin.taskMarket().completed(player);
+        else if (!GuildContractRuns.finish(plugin.getConfig(), player.getUniqueId(), quest.id(), finishedRun, quest.title(),
+                "completed", quest.target(), quest.target(), System.currentTimeMillis()))
+            throw new IllegalStateException("Guild run changed while settling");
         plugin.getConfig().set(path + ".active", null);
         plugin.saveConfig();
         plugin.archives().syncSources();
+        runReceipt(player, quest.id(), finishedRun, "completed");
         plugin.recordWorldLesson(player, "commission");
         if (plugin.taskMarket().isMarket(quest.id())) plugin.taskMarket().afterComplete(player, quest.id());
         if (human) {
@@ -1522,7 +1662,7 @@ final class GuildManager implements Listener {
         if (delivery != null) delivery.announce(player, deliveryCategory, deliveredMaterial, quest.target());
         if (rankIndex(nextFame) > certified(player)) checkCertify(player);
         plugin.getLogger().info("Guild claimed: player=" + player.getUniqueId() + ", contract=" + quest.id()
-                + ", fame=" + nextFame);
+                + ", run=" + finishedRun + ", fame=" + nextFame);
     }
 
     private ItemStack[] cloneItems(ItemStack[] source) {
@@ -1595,14 +1735,8 @@ final class GuildManager implements Listener {
             if (!activeId.isEmpty()) return icon(Material.GRAY_DYE, "§7已有在途委托", "打开看板的当前委托继续");
             Contract offer = contract(id);
             if (offer == null) return icon(Material.GRAY_DYE, "§7这张委托暂不可接");
-            var task = plugin.taskMarket().find(p, id);
-            if (task != null) {
-                String state = plugin.taskMarket().offerState(task, p);
-                if (!state.equals("available"))
-                    return icon(Material.GRAY_DYE, "§7当前不可接取", TaskRouteCatalog.stateText(state));
-            } else if (doneToday(p, offer) || !availableToday(p, offer)) {
-                return icon(Material.GRAY_DYE, "§7本轮不可接取", doneToday(p, offer) ? "本轮已经交付" : "等待看板轮换");
-            }
+            String gate = acceptanceReason(p, id);
+            if (!gate.equals("available")) return icon(Material.GRAY_DYE, "§7当前不可接取", boardText(p, offer));
             return markTaskButton(icon(Material.LIME_DYE, "§a接取委托", offer.title() + rankPointHint(p,offer)), "accept|" + id);
         }
 
@@ -1623,7 +1757,7 @@ final class GuildManager implements Listener {
         String reward = ready ? (stage == stages ? "奖励存入个人奖励箱" : "继续下一阶段")
                 : state.has("advice") ? state.get("advice").getAsString() : "达成后回到这里交付";
         String stepToken = plugin.taskMarket().stepToken(p);
-        if (market == null) stepToken = plugin.getConfig().getString(base(p.getUniqueId()) + ".active.accepted", "");
+        if (market == null) stepToken = ticket(p);
         ItemStack button = icon(ready || needsCheck ? Material.EMERALD : Material.BOOK, title,
                 SpellGuide.menuLines("第 " + stage + "/" + stages + " 阶段 · " + summary, condition, reward));
         return markTaskButton(button, (ready || needsCheck ? "claim" : "refresh") + "|" + id + "|" + stepToken);
@@ -1648,6 +1782,11 @@ final class GuildManager implements Listener {
         if (token == null) return false;
         String[] action = token.split("\\|", -1);
         if (action.length < 2) return true;
+        if (action[0].equals("abandon")) {
+            if (token.equals("abandon|" + currentToken(p)) && !ticket(p).isEmpty()) abandon(p);
+            refresh.run();
+            return true;
+        }
         if (!token.equals(taskButtonToken(taskButton(p, action[1])))) {
             refresh.run();
             return true;
@@ -1661,7 +1800,6 @@ final class GuildManager implements Listener {
     }
 
     void fillBoard(Player player, Inventory inventory) {
-        int rank = effectiveRank(player);
         inventory.setItem(0, icon(Material.BOOK, "§6冒险者档案", "公会段位：" + adventurerRankName(player),
                 "声望：" + fame(player), member(player) ? "点击查看当前任务" : "点击注册入会"));
         ItemStack village = VillageGuildCommissions.tab(player);
@@ -1674,22 +1812,20 @@ final class GuildManager implements Listener {
             Contract quest = dynamic.get(i).contract();
             inventory.setItem(1 + i, quest.id().equals(activeId(player)) ? taskButton(player, quest.id()) : icon(quest.icon(), "§6今日 §e" + quest.title() + " §7(" + quest.id() + ")",
                     TaskGuidance.step(quest.goal(),quest.description()), "声望 +" + quest.fame() + " / 绿宝石 ×" + quest.emeralds() + rankPointHint(player,quest),
-                    doneToday(player, quest) ? "今天已完成" : "点击接单"));
+                    boardText(player, quest)));
         }
         for (int i = 0; i < CONTRACTS.size(); i++) {
             Contract quest = CONTRACTS.get(i);
             if (RetiredActivities.retired(quest.id())) continue;
-            String state = !availableToday(player, quest) ? "今日未开放（轮换）"
-                    : doneToday(player, quest) ? "今天已完成"
-                    : quest.minRank() > rank ? "需要" + RANKS[quest.minRank()] : "点击接单";
+            String state = boardText(player, quest);
             inventory.setItem(10 + i, quest.id().equals(activeId(player)) ? taskButton(player, quest.id()) : icon(quest.icon(), "§e" + quest.title() + " §7(" + quest.id() + ")",
                 new String[]{"§7维度：" + DIMS[quest.dim()], TaskGuidance.step(quest.goal(),quest.description()),
                     "声望 +" + quest.fame() + " / 绿宝石 ×" + quest.emeralds() + rankPointHint(player,quest), state}));
         }
         Contract quest = active(player);
-        inventory.setItem(48, icon(Material.BARRIER, "§c放弃当前委托", lifeActive(player)
+        inventory.setItem(48, markTaskButton(icon(Material.BARRIER, "§c放弃当前委托", lifeActive(player)
                 ? "放弃「" + plugin.lifeGuild().taskState(player).get("title").getAsString() + "」；进度清零"
-                : quest == null ? "没有在办的任务" : "放弃「" + quest.title() + "」；进度清零"));
+                : quest == null ? "没有在办的任务" : "放弃「" + quest.title() + "」；进度清零"), "abandon|" + currentToken(player)));
         inventory.setItem(49, taskButton(player, activeId(player)));
         inventory.setItem(50, icon(Material.CHEST, "§6个人奖励箱", "左键第1页；右键选择10页540格；远程2魔力"));
         inventory.setItem(51, icon(Material.IRON_SWORD, "§c前往地下城", "前往试炼塔入口"));
@@ -1716,7 +1852,7 @@ final class GuildManager implements Listener {
         else if (slot >= 1 && slot <= plugin.dailyBoard().cards().size())
             accept(player, plugin.dailyBoard().cards().get(slot - 1).id());
         else if (slot >= 10 && slot < 10 + CONTRACTS.size()) accept(player, CONTRACTS.get(slot - 10).id());
-        else if (slot == 48) abandon(player);
+        // Slot 48 is handled only via its stamped, server-created button.
         else if (slot == 50) dungeon.command(player, new String[]{"arena", "rewards"});
     }
 

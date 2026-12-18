@@ -9,7 +9,8 @@ import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction 
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
 import {RecordedSceneStore,type RecordedScene} from '../src/learning/recorded-scene.ts';
-import { extractExecutionDiagnostic, operationInventory } from './operation-experience.ts';
+import { ActionWindow, type ActionGate, type ActionReadiness, breathingCue, focusAfterBlock, visibleEngagement, withReadSelectorRepair } from './action-feedback.ts';
+import { ExperienceEvidenceError, extractExecutionDiagnostic, operationInventory, operationActionHash } from './operation-experience.ts';
 import { TrajectoryScoreError } from './jitrl-trajectory.ts';
 import { withFactState } from './fact-state.ts';
 import { viewerRiderLook } from './viewer-vehicle-state.ts';
@@ -26,6 +27,7 @@ import { TaskRecoveryBook } from './task-recovery.ts';
 import { GoalCheckpointBook, type GoalCheckpointScope } from './goal-checkpoint.ts';
 import { serverLoginFailureText } from './server-login.mjs';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { readGearIds } from './gear-slots.ts';
 import { readBodyPerformance } from './body-performance.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
@@ -35,7 +37,7 @@ import {
 } from './water-voyage.ts';
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { compactMemoryReceipt } from './memory-receipt.ts';
-import { GameMemoryBook } from './game-memory.ts';
+import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError } from './game-memory.ts';
 import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
 import { resolvedPublicServerAddress } from './viewer-server-join.ts';
 import {
@@ -54,7 +56,7 @@ import { INVENTORY_CLICK_CONFIRM_MS, inventoryClickState } from './inventory-cli
 import { attachTemporaryScaffoldBook, temporaryScaffoldReadout } from './temporary-scaffold.ts';
 import { ScaffoldBook } from './scaffold-book.ts';
 import { setViewerBodyState } from './viewer-body-state.ts';
-import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine } from './work-routines.ts';
+import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine, workTermination, WorkRoutineInputError } from './work-routines.ts';
 /**
  * MinecraftWorld — 实时游戏 World(worlds-minecraft),实时游戏 World 的范例实现。
  *
@@ -81,7 +83,7 @@ import { readMapDat } from './level-dat.ts';
 import { Vec3 } from 'vec3';
 import { ServerFeedbackLedger, parseServerActionDenial } from './server-feedback.ts';
 import { ProtectedRegions } from './protection-regions.ts';
-import { ServerQueryLane, serverQueryTool, serverQueryContextNotice, structuredServerReply, type ServerQueryDefinition } from './server-query.ts';
+import { exactServerRead, matchingReadIds, ServerQueryLane, serverQueryTool, serverQueryContextNotice, structuredServerReply, type ServerQueryDefinition } from './server-query.ts';
 import { supervisorEventView } from '../src/client/event-context.ts';
 import { executionFeedbackContext } from '../src/client/execution-context.ts';
 import type { Bot } from 'mineflayer';
@@ -89,7 +91,8 @@ import { readMaterialBudget } from './material-budget.ts';
 import { inventoryReadState } from './inventory-window-sync.ts';
 import { buriedBlueprintNote, residentialAnchor, type ResidentialGrade } from './blueprint-ground.ts';
 import { roomLayout } from './room-layout.ts';
-import { carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { projectReading } from './project-reading.ts';
+import { currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -174,6 +177,7 @@ import {
   renderBagReadout, renderBlockedReadout, renderLastTaskReadout, renderQueueReadout, renderStorageReadout,
   renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, strongerStoredWeaponHint,
 } from './readouts.ts';
+import { LayoutReadWindow, sceneTextView, slotTextView } from './readout-projection.ts';
 import { parseItemCategory, type ItemCategory } from './item-categories.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, isAirState, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
@@ -188,12 +192,12 @@ import {
 } from './blueprint-plan.ts';
 import { BlueprintResourceLedger, blueprintContentHash, createBlueprintJobId, createBlueprintVersionId } from './blueprint-resource.ts';
 import {
-  MinecraftAnalysisJobs, parseSceneReview, SCENE_REVIEW_ARGUMENT_ERROR, SCENE_REVIEW_PNG_LIMIT, GODVIEW_REVIEW_PNG_LIMIT, type MinecraftAnalysisWork,
+  MinecraftAnalysisJobs, parseSceneReview, invalidSceneReview, SCENE_REVIEW_PNG_LIMIT, GODVIEW_REVIEW_PNG_LIMIT, type MinecraftAnalysisWork,
 } from './analysis-jobs.ts';
-import { gameChatAddress, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
+import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, trustedGameChatSender, type GameChatBatch, type GameChatChannel,
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
-import { GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
+import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { goalAttention, goalContinuityLine } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
@@ -213,11 +217,11 @@ import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
 
 import {
-  blueprintCheckText, parseChecks, renderChecks, type CheckMarkProbe, type CheckSite,
+  blueprintCheckText, parseChecks, checkReport, type CheckMarkProbe, type CheckSite,
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { coordinateGoalPlan, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -235,7 +239,7 @@ import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
   buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
-  CombatSummaryCadence, WaterPollWindow, type ObserveHistoryEntry,
+  CombatSummaryCadence, TravelSummaryCadence, StationarySurvey, terrainFan, completeTerrainFan, densePageHint, denseScanPlan, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
@@ -260,7 +264,7 @@ import {
   type BodyOwnerKind,
 } from './body-lease.ts';
 import {
-  bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, headInWater, isRaining,
+  bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, headInWater, isNight, isRaining,
   droppedStackOf, narrateWorld, narrateWorldSegments, scanMatureCrops, snapshotFingerprint, snapshotFromBot,
   standCellsAround, worldDelta, DIRECTION_ZH, WATER_BLOCKS,
   type BlockReader, type WorldSnapshot,
@@ -285,7 +289,7 @@ import { WorksBook } from './works.ts';
 import { CombatSession } from './combat.ts';
 
 import { ordinaryFullMeal, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
-import { automaticMealStep, pausedMeals, routineMeal } from './auto-meal.ts';
+import { automaticMealStep, mealSnapshot, pausedMeals, routineMeal } from './auto-meal.ts';
 
 import {
   BowController,
@@ -318,10 +322,11 @@ import {
   type SkinRole,
 } from './client-skins.ts';
 import {
-  ESCAPE_TP_MS, SET_SPAWN_TRANSLATE, normalizeDimension, playerDatPath, readPlayerDatFile, runEscape,
+  ESCAPE_TP_MS, SET_SPAWN_TRANSLATE, normalizeDimension, playerDatPath, readPlayerDatFile, escapeAttempt,
   spawnAt, type SpawnTarget, type Vec3like,
 } from './escape.ts';
 import { MINECRAFT_DEFAULTS, MINECRAFT_CONFIG_GROUP, MINECRAFT_RHYTHM_CONFIG_GROUP, MINECRAFT_CLIENT_CONFIG_GROUP, MINECRAFT_PLAYER_CONFIG_GROUP, type MinecraftConfigSection } from './config.ts';
+import { prematureSupplyClaim, disprovedShortage, repeatedIngredient, requestedUse, supplyRequest, supplyWording } from './material-conversation.ts';
 import { chatDeliveryMessage, playerChatLine } from './chat-delivery.ts';
 import { isPrivateEcho, notePlayerLine, trackWhisperEchoes } from './private-echo.ts';
 import { playerCommandTool } from './player-command.ts';
@@ -337,9 +342,9 @@ export { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.t
 import { PwsrTables, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 export { PwsrTables } from './realm-tables.ts';
 import {
-  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
+  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
-  GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice,
+  GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, expiredHoldNotice,
   goalTableStatus, GOAL_TABLE_DECL,
 } from './goal-board.ts';
 export {
@@ -389,6 +394,10 @@ const EXECUTION_FACT_KEYS = ['sample', 'identity', 'place', 'body', 'queue', 'ta
 export const BLUEPRINT_PLACEMENT_SETTLE_MS = 1_500;
 /** 单笔未决施工扣料锁的最长保留时长：若放置同刻捡起同类掉落物把总数补回，超时后自动释放，避免该材料被永久锁死。 */
 export const BLUEPRINT_PENDING_CONSUMPTION_TTL_MS = 5_000;
+
+function pendingBillNote(keys: ReadonlySet<string>): string {
+  return keys.size ? '\n在建图纸 ' + [...keys].slice(0,2).join('、') + ' 余料待原址复测，保留手头建材，勿按旧清单或游标补采。' : '';
+}
 
 interface BlueprintResourceReading {
   scope: string;
@@ -774,7 +783,7 @@ export class MinecraftWorld implements World {
   private readonly speakerRepliesSinceIncoming = new Map<string, { count: number; lastSentAt: number }>();
   private readonly unsolicitedPublicSentAt: number[] = [];
   private readonly lastUnsolicitedWhisperTo = new Map<string, number>();
-  private readonly recentOutboundChats: Array<{ channel: 'public' | 'private'; to: string; norm: string; at: number; epoch: number; presencePing?: boolean }> = [];
+  private readonly recentOutboundChats: Array<{ channel: 'public' | 'private'; to: string; norm: string; at: number; epoch: number; request?: string; use?: ReturnType<typeof requestedUse>; presencePing?: boolean }> = [];
   private readonly publicChatFloor = new PublicChatFloorTracker();
   private readonly publicSpeechDrafts = new PublicSpeechDrafts();
   private chatClassifierQueue: Promise<void> = Promise.resolve();
@@ -835,6 +844,7 @@ export class MinecraftWorld implements World {
     this.publicChatAbort?.abort();
     this.publicChatAbort = undefined;
     this.publicChatFloor.reset();
+    if (this.recentOutboundChats) this.recentOutboundChats.length = 0;
     this.publicSpeechDrafts?.reset();
     this.chatClassifierQueue = Promise.resolve();
     this.pendingChatClassifications = 0;
@@ -936,9 +946,14 @@ export class MinecraftWorld implements World {
           lastThirdPartyMessage,
         };
         const signal = (this.publicChatAbort ??= new AbortController()).signal;
-        const classified = host.classifyMinecraftChat
-          ? await host.classifyMinecraftChat(input, signal)
-          : await classifyPublicChat(host.decisions, input, { allowAmbientPiggyback: true, signal });
+        // Keep the normal queue, speaker binding and fast-reply batching. A complete
+        // addressed check-in does not need a second guess about who was addressed.
+        const classified: IncomingChatClassification = heuristicAddress === 'self' && isNamedCheckIn(this.chatAddressBody(body, speaker), input.selfNames)
+          ? { route: 'reply_public', ...buildChatAdvisory({ route: 'reply_public' }),
+              triggerReason: candidate.reason, recentTranscript, source: 'fallback', confidence: 1, probability: 1 }
+          : host.classifyMinecraftChat
+            ? await host.classifyMinecraftChat(input, signal)
+            : await classifyPublicChat(host.decisions, input, { allowAmbientPiggyback: true, signal });
         if (!current()) return;
         const doneAt = Date.now();
         if (classified.advisoryKind === 'ambient' && !this.publicChatFloor.consumeAmbientPiggybackBudget(doneAt)) {
@@ -1027,18 +1042,57 @@ export class MinecraftWorld implements World {
     return gameChatAddress(text,[window.name],others)==='self';
   }
 
+  private outgoingDraftOnly(now:number) {
+    if (this.policy.get().chatListen==='all' || now-this.lastAddressedSelfAt<=120_000 ||
+        now-this.lastAdvisoryPublicAt<=90_000 || this.namedReply && now-this.namedReply.at<=30_000) return false;
+    for(const [key,at] of this.lastWhisperFrom){
+      if (now-at<=600_000 && (this.speakerRepliesSinceIncoming.get(key)?.lastSentAt??-Infinity)<at) return false;
+    }
+    return true;
+  }
+
+  /** The public posting budget and burst limit overlap. Reading this forecast
+   * must not consume, expire or extend history. Receipt checks stay authoritative. */
+  private publicDraftWindow(now: number): ReturnType<MinecraftWorld['outboundChatCooldown']> {
+    const recent = this.unsolicitedPublicSentAt.filter(at => now-at<=600_000);
+    if (!recent.length) return null;
+    const hasNearbyCompanion = this.hasAnyNearbyPlayer(16);
+    const spacingMs = hasNearbyCompanion ? 60_000 : 90_000;
+    const capPer10Min = hasNearbyCompanion ? 4 : 3;
+    const last = recent[recent.length - 1];
+    if (last !== undefined && now - last < spacingMs) {
+      const remainingMs = spacingMs - (now - last);
+      return { remainingMs, publicLimit: 'spacing', reason: '公屏主动发言冷却中' };
+    }
+    if (recent.length >= capPer10Min) {
+      const oldest = recent[0]!;
+      return {
+        remainingMs: Math.max(1_000, 600_000 - (now - oldest)),
+        publicLimit: 'quota', reason: `10 分钟公屏主动发言已达上限（${capPer10Min} 条）`,
+      };
+    }
+    return null;
+  }
+
+  private recentPublicHold(now:number) {
+    const latest=this.unsolicitedPublicSentAt.at(-1);
+    if (latest===undefined || now<latest || !this.outgoingDraftOnly(now)) return;
+    const remaining = this.publicDraftWindow(now)?.remainingMs;
+    if (!remaining) return;
+    // Both new outreach routes must be unavailable. Never close a valid
+    // private turn merely because proactive public messages are spaced.
+    const burst=this.lastOutboundMcChatAt+4_000;
+    const privateUntil=Math.max(burst,this.nextUnsolicitedWhisper());
+    return {remaining, quietUntil:Math.min(privateUntil,now+remaining,now+60_000)};
+  }
+
   private repeatedOutreachPause(now:number):number|undefined {
     const last=this.lastGlobalUnsolicitedWhisperAt;
     const until=this.nextUnsolicitedWhisper();
     // The same global send window blocks new proactive DMs even when the
     // caller rotates targets. This is a bounded disclosure hint, never a
     // queued retry. Incoming conversations still take precedence.
-    if(last<=0||now<last||now>=until
-      ||this.policy.get().chatListen==='all'||now-this.lastAddressedSelfAt<=120_000
-      ||now-this.lastAdvisoryPublicAt<=90_000||this.namedReply&&now-this.namedReply.at<=30_000)return;
-    for(const [key,at] of this.lastWhisperFrom){
-      if(now-at<600_000&&(this.speakerRepliesSinceIncoming.get(key)?.lastSentAt??-Infinity)<at)return;
-    }
+    if (last<=0 || now<last || now>=until || !this.outgoingDraftOnly(now)) return;
     const previous=this.lastOutreachRefusal;
     if(!previous||previous.last!==last||now<previous.at||now-previous.at>=120_000){
       this.lastOutreachRefusal={last,at:now};
@@ -1246,6 +1300,15 @@ export class MinecraftWorld implements World {
     while (this.recentOutboundChats.length && now - this.recentOutboundChats[0]!.at >= presenceWindowMs) {
       this.recentOutboundChats.shift();
     }
+    const request = supplyRequest(parsed.text);
+    if (/缺|还差|我需要|来源/u.test(parsed.text)) {
+      const rows = this.currentGoalMaterials(false);
+      const context = this.goalInventoryContext();
+      const verified = (context ? verifiedStock(this.goals().list,context) : []).filter(r=>!rows.some(b=>b.item===r.item && b.required>r.required));
+      const stale = disprovedShortage(parsed.text,[...rows,...verified])
+        ?? repeatedIngredient(parsed.text,now,this.recentOutboundChats,verified,rows);
+      if (stale) return {dedup:true,remainingMs:1_000,reason:stale+'本次未发，不要重复索取。'};
+    }
     const norm = MinecraftWorld.normalizeOutboundChat(parsed.text);
     const toKey = (parsed.to ?? '').trim().toLowerCase();
     const dedupScope = parsed.channel === 'private' ? `private:${toKey}` : 'public';
@@ -1276,7 +1339,7 @@ export class MinecraftWorld implements World {
         && entry.epoch === currentEpoch
         && now - entry.at < dedupWindowMs
         && (parsed.channel === 'public' || (entry.to === toKey && lastWhisperFromTarget <= entry.at))
-        && MinecraftWorld.isNearDuplicateOutboundChat(norm, entry.norm));
+        && ((request && entry.request === request) || MinecraftWorld.isNearDuplicateOutboundChat(norm, entry.norm)));
       if (dup) {
         const remainingMs = Math.max(1_000, dedupWindowMs - (now - dup.at));
         return {
@@ -1290,6 +1353,11 @@ export class MinecraftWorld implements World {
         };
       }
     }
+    return this.channelSpacing(parsed, currentEpoch, toKey, now);
+  }
+
+  private channelSpacing(parsed: NonNullable<ReturnType<typeof chatDeliveryMessage>>, currentEpoch: number, toKey: string, now: number):
+    ReturnType<MinecraftWorld['outboundChatCooldown']> {
     // Listening to everyone must not grant endless outbound turns. Allow a
     // greeting + one follow-up per channel, not a new invitation on each
     // movement packet. A real reply opens the floor again without waiting.
@@ -1312,7 +1380,7 @@ export class MinecraftWorld implements World {
       return { remainingMs, publicLimit: 'burst', reason: '刚刚发过游戏消息，勿高频连发；本条已跳过，请直接继续下一步行动或 end_turn，勿重试 mc_chat。' };
     }
     if (parsed.channel === 'public') {
-      if(this.namedResponse(parsed.text,now))return null;
+      if(parsed.text && this.namedResponse(parsed.text,now))return null;
       if (now - this.lastAddressedSelfAt <= 120_000) {
         if (this.publicRepliesSinceAddress >= 1 && now - this.lastPublicReplyAt < 10_000) {
           const remainingMs = 10_000 - (now - this.lastPublicReplyAt);
@@ -1325,25 +1393,7 @@ export class MinecraftWorld implements World {
       if (now - this.lastAdvisoryPublicAt <= 90_000 && now - this.lastPublicReplyAt >= 10_000) {
         return null;
       }
-      while (this.unsolicitedPublicSentAt.length && now - this.unsolicitedPublicSentAt[0]! > 600_000) {
-        this.unsolicitedPublicSentAt.shift();
-      }
-      const hasNearbyCompanion = this.hasAnyNearbyPlayer(16);
-      const spacingMs = hasNearbyCompanion ? 60_000 : 90_000;
-      const capPer10Min = hasNearbyCompanion ? 4 : 3;
-      const last = this.unsolicitedPublicSentAt[this.unsolicitedPublicSentAt.length - 1];
-      if (last !== undefined && now - last < spacingMs) {
-        const remainingMs = spacingMs - (now - last);
-        return { remainingMs, publicLimit: 'spacing', reason: '公屏主动发言冷却中' };
-      }
-      if (this.unsolicitedPublicSentAt.length >= capPer10Min) {
-        const oldest = this.unsolicitedPublicSentAt[0]!;
-        return {
-          remainingMs: Math.max(1_000, 600_000 - (now - oldest)),
-          publicLimit: 'quota', reason: `10 分钟公屏主动发言已达上限（${capPer10Min} 条）`,
-        };
-      }
-      return null;
+      return this.publicDraftWindow(now);
     }
     if (parsed.channel === 'private' && parsed.to) {
       const key = parsed.to.trim().toLowerCase();
@@ -1385,7 +1435,9 @@ export class MinecraftWorld implements World {
     return this.outboundChatCooldown(line, now)?.reason ?? null;
   }
 
-  private recordOutboundChatSent(delivery: ChatDeliveryReceipt, now = Date.now()): void {
+  /** True only when this send spent an unsolicited turn. */
+  private recordOutboundChatSent(delivery: ChatDeliveryReceipt, now = Date.now()): boolean {
+    let outreach=false;
     this.lastOutboundMcChatAt = now;
     const norm = MinecraftWorld.normalizeOutboundChat(delivery.text ?? '');
     if (norm) {
@@ -1394,7 +1446,7 @@ export class MinecraftWorld implements World {
       this.recentOutboundChats.push({
         channel: delivery.channel,
         to: toKey,
-        norm,
+        norm, request: supplyRequest(delivery.text ?? ''), use: requestedUse(delivery.text ?? ''),
         at: now,
         epoch: chatInputEpoch(this.bridge?.bot, dedupScope),
         presencePing: delivery.channel === 'public' && MinecraftWorld.PRESENCE_PING_RE.test(delivery.text ?? ''),
@@ -1410,6 +1462,7 @@ export class MinecraftWorld implements World {
         this.lastPublicReplyAt = now;
         this.lastAdvisoryPublicAt = 0;
       } else {
+        outreach=true;
         this.unsolicitedPublicSentAt.push(now);
         while (this.unsolicitedPublicSentAt.length > 10) this.unsolicitedPublicSentAt.shift();
       }
@@ -1417,14 +1470,17 @@ export class MinecraftWorld implements World {
       const key = delivery.to.trim().toLowerCase();
       const lastWhisper = this.lastWhisperFrom.get(key) ?? 0;
       if (now - lastWhisper > 600_000) {
+        outreach=true;
         this.lastUnsolicitedWhisperTo.set(key, now);
         this.lastGlobalUnsolicitedWhisperAt = now;
       }
       const prev = this.speakerRepliesSinceIncoming.get(key);
       this.speakerRepliesSinceIncoming.set(key, { count: (prev?.count ?? 0) + 1, lastSentAt: now });
     }
+    return outreach;
   }
   private resetObserveCounters(): void {
+    this.stationarySurvey?.reset();
     this.consecutiveObserveCount = 0;
     this.consecutiveSameModeObserve = 0;
     this.consecutiveObserveThrottles = 0;
@@ -1563,18 +1619,21 @@ export class MinecraftWorld implements World {
   }
   // Reserve before async indexing. Late completions belong to the old window,
   // even if a body action or a connection/world change has reset the budget.
-  private memoryWindow?: { scope: string; attempts: number; pending: number; limit: number };
+  private memoryWindow?: { scope: string; attempts: number; pending: number; limit: number; refusals?: number };
   private memoryWriteSequence = 0;
   private lastMemoryWrite?: { scope: string; sequence: number; pos: [number, number, number] };
   private readonly scoutOrDryRunTaskIds = new Set<number>();
 
-  private activeMemoryWindow() {
+  private activeMemoryWindow(readOnly = false) {
     const bot = this.bridge?.bot;
     if (!bot?.entity) return undefined; // Offline SDK notebooks have no body to advance.
     const worldKey = readWorldIdentity(bot).key ?? '';
     const scope = JSON.stringify([this.connectionGeneration, this.realmKey(), worldKey, worldDimensionOf(bot),
       this.cfg.auth, this.cfg.username, this.cfg.memoryAgentId ?? this.botName]);
-    if (this.memoryWindow?.scope !== scope) this.memoryWindow = { scope, attempts: 0, pending: 0, limit: 3 };
+    if (this.memoryWindow?.scope !== scope) {
+      if (readOnly) return undefined;
+      this.memoryWindow = { scope, attempts: 0, pending: 0, limit: 3 };
+    }
     return this.memoryWindow;
   }
 
@@ -1914,7 +1973,15 @@ export class MinecraftWorld implements World {
   /** 任务号:排进队列的每一件事领一个,回报时认它 */
   protected taskSeq = 0;
   private priorMapTaskCutoff = 0;
+  private retainedArrival?: { id: number; step: number };
   protected readonly executionEpoch = randomUUID();
+  // MethodRunner and the task queue both start at 1. External consumers bind
+  // the admission to the terminal by (source, id), even across event kinds.
+  // Keep the UUID:number wire format and the local number used by mc_script.
+  private readonly methodEpoch = randomUUID();
+  private methodExecutionId(id: number): string {
+    return `${this.methodEpoch}:${id}`;
+  }
   private readonly taskRecovery = new TaskRecoveryBook();
   protected readonly shoreTracker = new ConfirmedShoreTracker();
   protected readonly waterFailureGuard = new WaterFailureGuard();
@@ -1947,14 +2014,20 @@ export class MinecraftWorld implements World {
   /** mc_escape 的落点流水:同一个点短时间反复逃回时,回执照实说这是第几次 */
   protected escapeLog: Array<{ key: string; at: number }> = [];
   private observeScope = '';
+  // Only a short-lived fingerprint. Neither the sample nor a bot reference
+  // survives in this projection, and every read resamples the visible world.
+  private layoutReads?: LayoutReadWindow;
   private readonly observeCache = new Map<string, {
     observedAt: string;
     revision: string;
     summary: Record<string, unknown>;
+    raySample?: { at: number; health: number; key: string };
     lastFullObservedAtMs?: number;
     fullRepeatCount?: number;
   }>();
   private readonly combatSummaryCadence = new CombatSummaryCadence();
+  private readonly travelSummaryCadence = new TravelSummaryCadence();
+  private stationarySurvey?: StationarySurvey;
   private readonly waterPollWindow = new WaterPollWindow();
   private readonly recentObserveHistory: ObserveHistoryEntry[] = [];
   /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
@@ -1974,6 +2047,7 @@ export class MinecraftWorld implements World {
     this.protectedRegions = new ProtectedRegions(this.dataDir ? join(this.dataDir, 'minecraft-protected-regions.json') : null);
     this.protectedRegions.load();
     this.proximityVoice = new ProximityVoiceLane({
+      speechRejection: text => this.groupArrivalRejection(text),
       config: () => this.useNativeSpeech()
         ? {enabled:true,audioProducerUrl:this.cfg.simpleVoiceChat!.publicChatArtifactUrl!,outputMode:'game-only',speechSource:'artifact'}
         : {enabled:false,audioProducerUrl:'',outputMode:'game-only',...this.cfg.proximityVoice},
@@ -2428,7 +2502,7 @@ export class MinecraftWorld implements World {
         return (this.executor?.current ?? '(手上没有在做的事)')
           + (method ? `；自主方法#${method.id}「${method.name}」仍在运行，包含自己的后续动作；mc_script可查终态或取消` : '');
       } catch { return '(读取当前任务失败)'; } })(),
-      'minecraft.goals': (() => { try { return goalSnapshotLine(this.goalTable().list, (k) => this.blueprintNoteOf(k), this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
+      'minecraft.goals': (() => { try { return goalSnapshotLine(goalInventoryView(this.goalTable().list,this.goalInventoryContext()), (k) => this.blueprintNoteOf(k), this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
     };
   }
 
@@ -2445,8 +2519,10 @@ export class MinecraftWorld implements World {
     const offhand = snap.equipment.find(piece => piece.slot === 'offhand');
     const stacks = [...snap.inventory,
       ...(offhand?.count === undefined ? [] : [{ name: offhand.name, count: offhand.count }])];
-    return renderFoodReserveReadout(stacks, this.bridge?.bot?.registry?.foodsByName ?? {}, snap.invSynced,
-      includeIds ? name => `${zhName(name)} (${name})` : zhName, this.bridge?.bot?.registry?.itemsByName ?? {});
+    const bot = this.bridge?.bot;
+    const paused = bot?.inventory && snap.invSynced ? pausedMeals(bot, itemsInReach(bot), { readOnly: true }) : undefined;
+    return renderFoodReserveReadout(stacks, bot?.registry?.foodsByName ?? {}, snap.invSynced,
+      includeIds ? name => `${zhName(name)} (${name})` : zhName, bot?.registry?.itemsByName ?? {}, paused);
   }
 
   /** 已有快照及最近执行终态；只读已有状态，不扫描、不推进增量基线。 */
@@ -2499,17 +2575,25 @@ export class MinecraftWorld implements World {
   /** Derive a view without mutating the saved plan or granting verification.
    * A server pack may recognize two differently worded goals as one exclusive
    * assignment. Generic topic/target equality alone is never a unique ID. */
-  private goalConflict(goal: GoalCandidate, existing: readonly MinecraftGoal[], slot?: number): string | null {
+  private goalConflict(goal: GoalCandidate, existing: readonly MinecraftGoal[], slot?: number, markPackRejection?:()=>void): string | null {
     const issue = this.extensionGoalAdmission?.(goal, existing, slot);
-    if (issue) return issue;
+    if (issue) { markPackRejection?.(); return issue; }
     const key = this.extensionGoalIdentity?.(goal);
     const fields = ['kind','target','projectId','blueprint','siteId','structureId'] as const;
     const duplicate = existing.find(other => key
       ? key === this.extensionGoalIdentity?.(other)
       : !this.extensionGoalIdentity?.(other) && goal.text.trim() === other.text.trim()
         && fields.every(k => (goal[k] ?? null) === (other[k] ?? null)));
+    if (duplicate && key) markPackRejection?.();
     return duplicate ? '已挂同类目标 #' + duplicate.slot + ' v' + (duplicate.revision ?? 1)
       + '，不要重建。查原槽位，条件变化时用 revise 更新。' : null;
+  }
+
+  private goalInventoryContext() {
+    const bot = this.bridge?.bot;
+    return this.bridge?.connected && this.bridge.invSynced === true && bot?.inventory && !bot.currentWindow
+      && this.goalLoadedRealm && this.goalLoadedRealm === this.realmKey() && readWorldIdentity(bot).key
+      ? this.goalProbeContext(bot) : undefined;
   }
 
   private sceneGoals(snap: WorldSnapshot | null, now: number, goals = this.goalTable().list) {
@@ -2530,12 +2614,35 @@ export class MinecraftWorld implements World {
         if (waiting && need.slots.includes(goal.slot)) held.push(goal);
       }
     }
-    const view = goalAttention(held.length ? considered.filter(g=>!held.includes(g)) : goals, now, bot?.players && readWorldIdentity(bot).key ? {
+    const presented = goalInventoryView(held.length ? considered.filter(g=>!held.includes(g)) : goals,
+      snap?.invSynced === false ? undefined : this.goalInventoryContext());
+    const view = goalAttention(presented, now, bot?.players && readWorldIdentity(bot).key ? {
       recent: this.playerObservations?.recentEncounters?.(bot, now) ?? [],
       players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
     if (held.length) view.ordered=[...view.ordered,...held];
-    return {...view, adjustment, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    // Admission may expire before the last known prerequisite. Allow one
+    // explicitly bound active slot to say "recheck" only. Its projection
+    // stays blocked above; never revive it or infer an invitation here.
+    const recheck = need?.recheckOnly && need.slots.length === 1 && adjustment?.phase === 'defer';
+    const slot = waiting && (recheck ? goals : considered).find(g => need.slots.includes(g.slot)
+      && (g.status === undefined || g.status === 'active') && !g.recheckHold)?.slot;
+    const collaboration = need && slot && adjustment && adjustment.phase !== 'ready' && adjustment.phase !== 'engaged' ? {
+      slot, phase: adjustment.phase, expiresAt: need.expiresAt,
+      ...(view.first && !view.first.recheckHold ? {other:view.first.slot} : {}),
+    } : undefined;
+    // Derived holds and stale evidence never imply an explicit pause.
+    const pausedGoalsOnly = goals.length>0 && goals.every(g=>g.status==='paused' && !g.recheckHold);
+    // Preserve actual blocked slots without treating a derived hold or
+    // a human pause as an opportunity to resume. No changes to the board.
+    const blockedGoalsOnly = !need && !held.length && goals.length &&
+      goals.every(g=>g.status==='blocked' && !g.recheckHold)
+      ? goals.map(g=>g.slot) : undefined;
+    // A revised plan retains its original hold. Only the actual board, never a
+    // projected conflict, can offer a check. Keep it out of resumable work.
+    const single = !need && !held.length && goals.length === 1 ? goals[0] : undefined;
+    const recheckSlot = single?.status === 'blocked' && single.recheckHold === true ? single.slot : undefined;
+    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, recheckSlot, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -2548,7 +2655,10 @@ export class MinecraftWorld implements World {
     const observedAt = Date.now();
     const attention = this.sceneGoals(snap, observedAt);
     const goals = attention.ordered;
-    const materials = snap.invSynced ? goalMaterialsText(this.currentGoalMaterials(true,goals),8) : '';
+    const pendingBills = new Set<string>();
+    const supply = snap.invSynced ? this.currentGoalMaterials(true,goals,pendingBills) : [];
+    const materials = snap.invSynced ? currentSupplySummary(supply,
+      verifiedStock(goals,this.goalInventoryContext())) + pendingBillNote(pendingBills) : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
@@ -2635,7 +2745,8 @@ export class MinecraftWorld implements World {
       .slice(0, 2)
       .map(({ design: d, binding: b, dist }) => {
         const measured = this.currentIrrigation(d.key);
-        const miss = billForSteps(measured?.remaining ?? this.blueprintRemainingBill(d.key), this.stockNow()).lines
+        const remaining = measured?.remaining ?? this.blueprintRemainingBill(d.key, 'confirmed');
+        const miss = billForSteps(remaining ?? [], this.stockNow()).lines
           .filter((l) => l.missing > 0)
           .slice(0, 2)
           .map(l => l.item === 'water_bucket'
@@ -2643,10 +2754,11 @@ export class MinecraftWorld implements World {
             : zhName(l.item) + '×' + l.missing)
           .join('、');
         const distNote = dist !== null && dist > 64 ? `,距${Math.round(dist)}格` : '';
-        return `${d.key}(${b.cursor}/${d.plan.steps.length}${distNote}${miss ? `,缺:${miss}` : ''})`;
+        return `${d.key}(${b.cursor}/${d.plan.steps.length}${distNote}${!remaining ? ',余料待复测' : miss ? `,缺:${miss}` : ''})`;
       });
     const options = minecraftOptionsFromSnapshot(snap, bot?.registry?.foodsByName ?? {}, {
       version: bot?.version,
+      pausedMeals: bot?.inventory && snap.invSynced ? pausedMeals(bot, itemsInReach(bot), { readOnly: true }) : undefined,
       freeSlots: snap.invSynced && typeof bot?.inventory?.emptySlotCount === 'function' ? bot.inventory.emptySlotCount() : null,
       task: running?.step ?? null, travelling: !!running?.skill && ['goto', 'find', 'follow', 'ride', 'transit'].includes(running.skill),
       restriction: this.bodyInhibitReason,
@@ -2689,7 +2801,7 @@ export class MinecraftWorld implements World {
       this.socialScope(), this.resolveOnlineAccounts(bot), this.chatName(),
     );
     if (socialRoster) parts.push({ key: 'socialRoster', text: socialRoster });
-    const ownBase = bot ? this.ownBaseFactSummary(bot, snap.position) : null;
+    const ownBase = bot ? this.ownBaseFactSummary(bot, snap.position, goals) : null;
     if (ownBase) parts.push({ key: 'ownBase', text: ownBase });
     // 终态可能刚投递，而下一拍快照尚未发生。读取最新原文，避免只有受理回执
     // 留在历史里时重做已经完成或受阻的单；日期也保留，不能当成当前队列。
@@ -2721,8 +2833,29 @@ export class MinecraftWorld implements World {
         || threats.some(entity => entity.distance <= 8),
       running: queue.running, waiting: queue.waiting.length,
     }) : undefined;
+    const engaging = queue?.hold && this.combat?.fighting
+      ? visibleEngagement(this.combat.reactionState?.().targetId, threats) : undefined;
+    const afterBlock = performanceActivity?.mode === 'idle' && !riding
+      && !performanceActivity.inventoryRecovery && !attention.cue && !attention.collaboration
+      ? focusAfterBlock(attention.first, this.unresolvedFailure, observedAt) : undefined;
+    const readiness = { ...this.actionReadiness(observedAt, queue?.running),
+      ...(afterBlock ? {afterBlock} : {}),
+      ...(engaging ? {engaging} : {}),
+      ...(performanceActivity?.mode==='idle' && attention.collaboration ? {collaboration:attention.collaboration} : {}),
+      ...(performanceActivity?.mode==='idle' && attention.pausedGoalsOnly ? {pausedGoalsOnly:true as const} : {}),
+      ...(performanceActivity?.mode==='idle' && attention.blockedGoalsOnly ? {blockedGoalsOnly:attention.blockedGoalsOnly} : {}),
+      ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
+    const idleAndFree = performanceActivity?.mode === 'idle' && !riding && !performanceActivity.inventoryRecovery
+      && !queue?.hold && !queue?.running && !queue?.waiting.length && !readiness.commandBusy && readiness.windowId==null && !readiness.escaping;
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
-      ? this.idleWorkFacts(snap, goals, observedAt, attention) : undefined;
+      ? this.idleWorkFacts(snap, goals, observedAt, {
+        ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
+        recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
+        project: idleAndFree && !readiness.submerged && !attention.deferred && !attention.collaboration
+          && !attention.cue && !readiness.afterBlock && !readiness.engaging && goals.length === 1
+          && (attention.recheckSlot || attention.blockedGoalsOnly?.length)
+          ? this.projectEvidence(goals[0], supply, pendingBills) : undefined,
+      }, readiness.meal) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
       && observedJourney.journey.stepIndex === running.stepIndex && observedJourney.journey.dimension === running.travel.dimension
@@ -2754,7 +2887,7 @@ export class MinecraftWorld implements World {
         ...(mountOptions ? ['mountOptions'] as const : []),
         ...(animalOptions ? ['animalOptions'] as const : []),
       ],
-      options: this.withChallenge(options, bot), world, selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
+      options: this.withChallenge(options, bot), world, readiness, selfSkin: selfSkin(bot), ...(queue ? { liveQueue: this.sampleQueue(queue, observedAt) } : {}),
       ...(performanceActivity ? { performanceActivity } : {}),
       ...(idleWork ? { idleWork } : {}),
       ...projectWorldDecisionFacts({ snap, bot, threats, running, queue, last, journey, movement,
@@ -2771,7 +2904,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention = goalAttention(goals, now)): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -2792,8 +2925,15 @@ export class MinecraftWorld implements World {
     const furnace = record?.furnace && record.furnace.expectedDoneAt !== null
       ? { at: [record.x, record.y, record.z] as const, loadedAtMs: record.furnace.loadedAt,
         estimatedDoneAtMs: record.furnace.expectedDoneAt } : undefined;
+    const stalled = attention.blockedGoalsOnly;
+    const last = stalled && !goal && goals.filter(g=>stalled.includes(g.slot) && g.status==='blocked' &&
+      !g.recheckHold && g.blockerReason && g.blockedSince && g.blockedSince<=now)
+      .sort((a,b)=>b.blockedSince!-a.blockedSince!)[0];
+    const obstacle = last && last.blockerReason ? {
+      slot:last.slot, revision:last.revision ?? 1, reason:last.blockerReason.slice(0,120),
+    } : undefined;
     const blockedBuild = !goal ? goals.flatMap(g => {
-      if (g.status !== 'blocked') return [];
+      if (g.status !== 'blocked' || g.recheckHold) return [];
       const bpKey = g.blueprint ?? (g.kind === 'build' ? g.target : null);
       if (!bpKey || !/缺|羊毛|材料|蓝图/u.test(g.blockerReason ?? '')) return [];
       const design = this.blueprints.get(bpKey);
@@ -2801,13 +2941,15 @@ export class MinecraftWorld implements World {
       const binding = this.blueprints.binding(bpKey);
       const cursor = binding?.cursor ?? 0;
       if (binding && binding.startedAt !== null && cursor >= design.plan.steps.length) return [];
-      const short = this.blueprints.shortest(design, cursor);
+      const remaining = this.blueprintRemainingBill(bpKey, 'confirmed');
+      if (!remaining) return [];
+      const short = this.blueprints.shortest(design, cursor, remaining);
       if (!short) return [];
       const carriedBlocks = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .filter((it) => /(?:_planks|_log|_wood|cobblestone|stone_bricks|deepslate_bricks|stone|sandstone|bricks)$/u.test(it.name))
         .reduce((map, it) => map.set(it.name, (map.get(it.name) ?? 0) + it.count), new Map<string, number>());
-      const suggestedTo = [...carriedBlocks.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'spruce_planks';
-      if (short.item === suggestedTo) return [];
+      const suggestedTo = [...carriedBlocks.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (!suggestedTo || short.item === suggestedTo) return [];
       return [{
         slot: g.slot,
         revision: g.revision ?? 1,
@@ -2819,11 +2961,25 @@ export class MinecraftWorld implements World {
         suggestedTo,
       }];
     })[0] : undefined;
-    return goal || blockedBuild || furnace
+    // This is a read of explicit pauses only. Never expose old project prose,
+    // re-open a slot, or treat a projected hold as an invitation to switch.
+    const parked = attention.pausedGoalsOnly && !goal && !blockedBuild && !obstacle && !furnace && !meal
+      && goals.length && goals.every(g=>g.status==='paused'&&!g.recheckHold)
+      ? { slots:goals.map(g=>g.slot), ...(isNight(snap.timeOfDay) ? {night:true as const} : {}), ...(snap.invSynced ? { item:
+        (['fishing_rod','filled_map','writable_book'] as const).find(name=>(snap.inventory??[]).some(it=>it.name===name&&it.count>0))
+      } : {}) } : undefined;
+    const check = goals.length === 1 && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked
+      && goals[0].slot === attention.recheckSlot && goals[0].status === 'blocked' && goals[0].recheckHold === true
+      ? {slot: goals[0].slot, revision: goals[0].revision ?? 1} : undefined;
+    return goal || blockedBuild || obstacle || furnace || meal || parked || check
       ? {
         sampledAtMs: now,
+        ...(parked ? {parked} : {}),
+        ...(check ? {recheck: check} : {}),
+        ...((check || obstacle || blockedBuild) && !furnace && !meal && attention.project ? {project:attention.project} : {}),
+        ...(meal ? { meal } : {}),
         ...(goal ? { goal } : {}),
-        ...(blockedBuild ? { blockedBuild } : {}),
+        ...(blockedBuild ? { blockedBuild } : obstacle ? { obstacle } : {}),
         ...(furnace ? { furnace } : {}),
         ...(onlinePlayers.length > 0 ? { onlinePlayers } : {}),
       }
@@ -2855,7 +3011,7 @@ export class MinecraftWorld implements World {
         : 'Minecraft 当前现场读数不可用；位置、维度、生命、背包、周围环境及身体任务进展均未验证，null 表示未知，不表示空或没有任务。历史快照和增量不能充当当前状态；原文仍在事件账本。恢复后重新读取现场，并核对原动作终态再决定下一步。' },
       ...(reason === 'body-not-ready' && this.bridge?.bot
         ? [{ key: 'bodyAvailability', text: '游戏连接与身体可行动状态分别判断；body-not-ready 不表示服务器断线。' + nativeBodyBlockedReason(this.bridge.bot)! }] : []),
-      { key: 'goals', text: goalSnapshotLine(this.goalTable().list, undefined, this.goalWorld()) },
+      { key: 'goals', text: goalSnapshotLine(goalInventoryView(this.goalTable().list,this.goalInventoryContext()), undefined, this.goalWorld()) },
       { key: 'lastTask', text: renderLastTaskReadout(last
         ? { ...last, at: nowIso(this.timezone, new Date(last.at)) } : null) },
     ];
@@ -3904,6 +4060,7 @@ export class MinecraftWorld implements World {
     this.taskReadouts.clear();
     this.lastSummaryTerminal = undefined;
     this.lastFinishedTask = null;
+    this.unresolvedFailure = undefined;
     this.taskProgressReading.clear();
     this.taskProgressStallState = null;
     this.shoreTracker.clear();
@@ -3952,6 +4109,7 @@ export class MinecraftWorld implements World {
     this.blueprintPlacementBot = null;
     this.blueprintOwnedConsumptions.length = 0;
     this.blueprintResourceReadings.clear();
+    this.billSurveys?.clear();
     for (const detach of this.blueprintInventoryWriteDetach.values()) detach();
     this.blueprintInventoryWriteDetach.clear();
     /* 先停止 bridge 与两份客户端，再停止 MC 服务器，避免退出期间安排重连或重启。 */
@@ -3994,6 +4152,17 @@ export class MinecraftWorld implements World {
   private chatDeliverySequence = 0;
   private readonly detachedStorageWindow = new DetachedStorageWindow<NonNullable<Bot['currentWindow']>>();
   private readonly detachedStorageOpeners: readonly DetachedStorageOpener[];
+  private groupArrivalRejection(text:string,now=Date.now()): ToolOutcome | undefined {
+    const early = prematureSupplyClaim(text, this.bridge?.bot, this.bridge?.invSynced === true, this.executor?.pendingSupply?.());
+    if (early) return early;
+    if (!claimsGroupArrival(text)) return;
+    const need=this.extensionGoalRequirement?.(now);
+    // Head-count-only integrations, expired assignments and a live round
+    // supply no negative pre-entry evidence for this decision.
+    if (!need?.attempt || need.participationReady!==false || need.busy || !(now<need.expiresAt)) return;
+    return {failed:true, text:'未发送。当前合作目标只核实了名单，尚未核实共同到场。可以说本人位置或询问同伴，勿改频道重复宣称。'+need.verify,
+      data:{status:'noop',code:'GROUP_ARRIVAL_UNVERIFIED',sent:false,terminal:true,retryable:false,goal_completed:false}};
+  }
   private dispatchServerChat(text: string, send: () => void, context?: ChatDispatchContext, routed = false): ChatDeliveryReceipt | undefined {
     const restricted = this.restrictedWorld();
     if (restricted) throw new Error(restricted);
@@ -4007,6 +4176,8 @@ export class MinecraftWorld implements World {
       const blocked = this.bystanderRejection(outbound.to, bot);
       if (blocked) throw new Error(blocked.error);
     }
+    const rejection = outbound && bot && this.groupArrivalRejection(outbound.text);
+    if (rejection) throw new Error(rejection.text);
     if (outbound && bot && isMeetingClaim(outbound.text)) {
       const scope = this.socialScope();
       for (const inv of this.socialInvitations.list(scope)) {
@@ -4085,7 +4256,7 @@ export class MinecraftWorld implements World {
     return { bot, world, scope: JSON.stringify([this.connectionGeneration, world.key, world.revision]) };
   }
 
-  private chatAddress(bot: Bot, text: string, speaker?: string) {
+  private chatAddressBody(text: string, speaker?: string): string {
     let body = text.replace(/§[0-9a-fk-orx]/gi, '').trimStart();
     if (speaker) {
       for (const prefix of [`<${speaker}>`, `${speaker}:`, `[${speaker}]`]) {
@@ -4095,14 +4266,14 @@ export class MinecraftWorld implements World {
         }
       }
     }
+    return body;
+  }
+
+  private chatAddress(bot: Bot, text: string, speaker?: string) {
+    const body = this.chatAddressBody(text, speaker);
     const scope = this.socialScope();
     const selfAccount = this.chatName();
-    const names = [
-      selfAccount,
-      this.botName,
-      ...this.botName.split(/\s+/u),
-      ...this.socialRoster.selfAliases(scope, selfAccount),
-    ];
+    const names = this.selfChatNames();
     const players = [
       ...Object.values(bot.players).flatMap(player => [player.username, player.displayName?.toString() ?? '']),
       ...this.socialRoster.knownOtherNames(scope, selfAccount),
@@ -4452,6 +4623,7 @@ export class MinecraftWorld implements World {
       send: (batch, text) => {
         const scene = this.gameChatScene();
         if (!scene || scene.scope !== batch.scope) return false;
+        text = supplyWording(text,scene.bot.registry?.itemsByName,scene.bot.players);
         const now = Date.now();
         const scope = this.socialScope();
         const openers = batch.messages.filter(row => row.opensConversation);
@@ -4496,6 +4668,7 @@ export class MinecraftWorld implements World {
           const requireSoleNearby = speaker.address === 'none';
           const distance = requireSoleNearby ? this.nativeVoiceDistance() : null;
           if (requireSoleNearby && (distance === null || !this.isSoleNearbyPlayer(scene.bot, speaker.speakerUuid, distance))) return false;
+          if (this.groupArrivalRejection(text, now)) return false;
           const queued = this.simpleVoiceChat.nearbyReply({ id: batch.id, text, speakerUuid: speaker.speakerUuid }, requireSoleNearby) || false;
           if (typeof queued === 'string' && queued && activeInv) {
             this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
@@ -4690,6 +4863,8 @@ export class MinecraftWorld implements World {
       || (boundAccount && boundAccount.toLowerCase() !== activeInv.inviter.toLowerCase()))) {
       return rejected('邀约对象或世界已变更，聊天未发送');
     }
+    const unverified = parsed && this.groupArrivalRejection(parsed.text, now);
+    if (unverified) return { ...rejected(unverified.text), data:unverified.data };
     if (parsed?.channel === 'public' && this.publicSpeechDrafts.find(parsed.text, now)?.via === 'voice') {
       return { ...rejected('同一句已提交游戏语音，本次未另发文字。无需补发或换频道。'),
         data: { status: 'noop', code: 'CHAT_DUPLICATE', sent: false, terminal: true, retryable: false, goal_completed: false } };
@@ -4766,8 +4941,8 @@ export class MinecraftWorld implements World {
         delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId }, name === 'mc_chat');
       });
       if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
+      const outreach = name==='mc_chat' && delivery && this.recordOutboundChatSent(delivery);
       if (delivery) {
-        if (name === 'mc_chat') this.recordOutboundChatSent(delivery);
         if (activeInv) {
           this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
             status: 'sent',
@@ -4816,11 +4991,16 @@ export class MinecraftWorld implements World {
         && /(?:等我.{0,18}(?:带你|给你|找你|修好|弄好|看看)|欠你的|补给你|给你(?:带|拿|送|留)|已经(?:放|给|塞).{0,8}(?:包|箱|你)|这就去.{0,10}(?:找|带|给你))/u.test(text)
         ? '。[玩家承诺提醒] 你在聊天中作出了物品交付/带路/后续约定：涉及物品交付必须先有 toss 或容器交接的真实成功回执再口头确认已送达；若需稍后兑现请立即用 mc_goal 记下跟进目标以免遗忘'
         : '';
+      const sent = outreach && delivery?.status==='sent' && dispatchStarted && !activeInv && !bound
+        && !args.reply && !args.replyTo && !args.replyToMessageId;
+      const hold = sent ? this.recentPublicHold(this.lastOutboundMcChatAt) : undefined;
+      const nextDraft = hold && delivery?.channel==='public'
+        ? '。主动公聊间隔尚余约'+Math.ceil(hold.remaining/1000)+'秒，有新对话另判，勿补发' : '';
       return { text: this.toolLog(name, args, `[游戏聊天] 已发送：${text}。当前任务和待办保留`
         + (name === 'mc_chat' && audio ? `。游戏语音请求 ${audio}，可用 mc_svc status 查询` : '')
-        + soloPublicNote
+        + nextDraft + soloPublicNote
         + promiseNote
-        + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery } } : {}) };
+        + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery, ...(hold ? {draftQuietUntil:hold.quietUntil} : {}) } } : {}) };
     } catch (error) {
       if (error instanceof SkillNoop) {
         return { text: this.toolLog(name, args, `[游戏聊天] ${error.message}（请勿重复调用 ${name}）`) };
@@ -4877,7 +5057,8 @@ export class MinecraftWorld implements World {
         return send();
       });
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:')) return { failed: true, text: error.message };
+      if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:'))
+        return { failed: true, text: error.message, data: {status:'blocked',reason:'LOCAL_COMMAND_TIMEOUT',sent:false} };
       throw error;
     }
   }
@@ -5084,10 +5265,19 @@ export class MinecraftWorld implements World {
   }
 
   protected reservedGoalMaterials(): readonly GoalMaterialRow[] {
-    return this.currentGoalMaterials(false);
+    return this.currentGoalMaterials(false, undefined, 'reserve');
   }
 
-  private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list']) {
+  private projectEvidence(goal: MinecraftGoal, rows: readonly GoalMaterialRow[], pending: ReadonlySet<string>) {
+    const bot = this.bridge?.bot;
+    if (!goal.blueprint || !bot || !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey()
+      || this.blueprints.realm !== this.goalLoadedRealm || this.blueprints.dimension !== normalizeDimension(bot.game?.dimension)
+      || (!pending.has(goal.blueprint) && !rows.some(r=>r.slots.includes(goal.slot)))) return;
+    const free = bot.inventory?.emptySlotCount?.() ?? null;
+    return projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free);
+  }
+
+  private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list'], mode?: 'reserve' | Set<string>) {
     const bot = this.bridge?.bot;
     if (!bot?.inventory || !bot.registry?.itemsByName || !this.goalLoadedRealm
       || this.goalLoadedRealm !== this.realmKey() || !readWorldIdentity(bot).key
@@ -5100,7 +5290,11 @@ export class MinecraftWorld implements World {
     const active = this.extensionMaterialProjects();
     const needs = goalRequirements(goals, id=>Object.hasOwn(bot.registry.itemsByName,id), key=>{
       if (!this.blueprints.get(key)) return;
-      if (!memo.has(key)) memo.set(key,billForSteps(this.blueprintRemainingBill(key)).lines);
+      if (!memo.has(key)) {
+        const steps = mode === 'reserve' ? this.blueprintRemainingBill(key) : this.blueprintRemainingBill(key,'confirmed');
+        if (!steps && mode instanceof Set) mode.add(key);
+        memo.set(key,billForSteps(steps ?? []).lines);
+      }
       return memo.get(key);
     },active.length ? active : this.recentBuildForSupplies(all));
     const groups = this.extensionMaterialAlternatives();
@@ -5115,7 +5309,12 @@ export class MinecraftWorld implements World {
         ?? valid.find(id => stock.some(s => s.item === id && s.count > 0));
       if (item && !needs.some(n => n.item === item)) needs.push({ item, required: 1, slots: [] });
     }
-    return goalMaterialRows(needs, stacks, stock);
+    const rows = goalMaterialRows(needs, stacks, stock);
+    if (!withStorage || !this.chests || !rows.some(r=>r.missing>0)) return rows;
+    const dimension = String(bot.game.dimension);
+    return goalChestLeads(rows, this.chestBook().chestsIn(dimension), {
+      realm:this.goalLoadedRealm, dimension, now:Date.now(), position:bot.entity?.position,
+    });
   }
 
   /** A worker can already be building while the goal board still holds only
@@ -5141,6 +5340,162 @@ export class MinecraftWorld implements World {
   }
 
   protected createBridge(options: ConstructorParameters<typeof Bridge>[0]): Bridge { return new Bridge(options); }
+  private actionWindow?: ActionWindow;
+  protected extensionActionGates(_now: number): ActionGate[] { return []; }
+
+  private actionScope(): string {
+    const bot = this.bridge?.bot;
+    return JSON.stringify([this.connectionGeneration, this.cfg?.activeServer, bot?.username,
+      bot ? worldDimensionOf(bot) : null, this.executionEpoch]);
+  }
+
+  /** Forecast the same exclusive section as a non-query command. Sample the
+   * current queue once when building facts and re-check on actual dispatch. */
+  private commandBlock(bot: Bot, running: {id:number} | null | undefined): string | false {
+    if (running) return '任务 #' + running.id + ' 仍在执行，等终态，勿轮询';
+    if (this.bodyInhibitReason || this.combat?.active || this.reflexes?.envActive) return '身体由安全动作占用，先避险';
+    if (bot.currentWindow) return '窗口 #' + bot.currentWindow.id + ' 尚未关闭，用 mc_command {action:"window"} 读取，操作完且光标空后用 mc_do {"steps":[{"skill":"menu_close"}]} 关窗';
+    if (bot.isSleeping || bot.usingHeldItem) return '正在休息或使用物品，等动作结束';
+    return false;
+  }
+
+  private breathingRisk(bot: Bot): ActionReadiness['submerged'] {
+    if (typeof bot.entity?.position?.offset !== 'function' || typeof bot.blockAt !== 'function' || !headInWater(bot)) return;
+    const oxygen = submapOxygen(bot);
+    const active = this.reflexes?.environmentOwnerKind === 'drown';
+    if (oxygen !== null && oxygen >= 10 && !active) return;
+    return { oxygen, rescue: active ? 'active' :
+      this.resolveReflexPolicy('emergencyDrown', this.cfg.reflex.emergencyDrown !== false) ? 'enabled' : 'off' };
+  }
+
+  private actionReadiness(at: number, running?: {id:number} | null) {
+    const gates: ActionGate[] = [];
+    // Do not manufacture a chat message or consume a reply slot to compute a hint.
+    if (this.recentOutboundChats?.length && this.policy) {
+      const recent = this.recentOutboundChats.filter(row => row.channel === 'public');
+      if (recent.length) {
+        const left = this.channelSpacing({channel:'public', text:''}, chatInputEpoch(this.bridge?.bot,'public'), '', at)?.remainingMs ?? 0;
+        const publicWait = left>0 && left<=4000 ? Math.max(left,this.recentPublicHold(at)?.remaining ?? 0) : left;
+        if (publicWait>0) gates.push({tool:'chat',until:at+publicWait});
+      }
+    }
+    if (this.proximityVoice?.busy) gates.push({tool:'voice',busy:true});
+    gates.push(...this.extensionActionGates(at));
+    const notes = this.memoryWindow && this.activeMemoryWindow(true);
+    if (notes && notes.attempts + notes.pending >= notes.limit) gates.unshift({tool:'memory:write',busy:true,
+      ...(notes.attempts >= notes.limit && notes.refusals === 2 ? { repeated:true as const } : {}),
+    });
+    const bot = this.bridge?.bot;
+    const stock = bot && mealSnapshot(bot, this.bridge?.invSynced === true);
+    const pending = stock ? !!this.executor?.hasPendingEat?.() : false;
+    const recentDenial = this.actionWindow?.recentDeniedChange(this.actionScope(),at);
+    const submerged = bot && this.breathingRisk(bot);
+    return { at, gates,
+      ...(submerged ? {submerged} : {}),
+      ...(recentDenial ? {recentDenial}:{}),
+      ...(bot && this.commandBlock(bot, running) ? {commandBusy:true as const} : {}),
+      ...(this.combat?.ownsRetreat?.(at) ? {escaping:true as const} : {}),
+      ...(Number.isSafeInteger(bot?.currentWindow?.id) ? {windowId:bot!.currentWindow!.id} : {}),
+      ...(this.actionWindow?.recentFootingMiss(this.actionScope(),at) ? {checkFooting:true as const} : {}),
+      ...(stock?.item && !pending ? {routineItem: stock.item} : {}),
+      ...(stock && !stock.candidates && !pending && stock.food > 6 && stock.food <= 16
+        ? {noRoutineFood: true as const} : {}),
+      ...(stock && stock.food <= 6 ? {meal:{food:stock.food,candidates:stock.candidates,paused:stock.paused,pending}} : {}) };
+  }
+
+  /** Wait only for the admitted method. Expiry/abort ends the wait, not the run. */
+  private async scriptAdmission(run: MethodRun, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome> {
+    const id = this.methodExecutionId(run.id);
+    let waitingCancelled = false;
+    try { await this.methods.wait(run.id, Number(args.waitMs ?? 0), signal); }
+    catch (error) { if (signal?.aborted) waitingCancelled = true; else throw error; }
+    const current = this.methods.read(run.id)[0];
+    const terminal = current.status !== 'running';
+    const result = this.methods.inspect(run.id) as Record<string, unknown>;
+    const summary = JSON.stringify({ ...result, ...(waitingCancelled ? { waitingCancelled } : {}) });
+    const heading = run.routine ? '工作脚本' : '方法';
+    return {
+      text: this.toolLog('mc_script', args, `${heading}#${run.id}${terminal ? '已取得程序终态' : '已启动，尚无执行终态'}：${summary}`),
+      ...(terminal && ['failed','cancelled'].includes(current.status) ? { failed: true } : {}),
+      execution: { kind: 'method', id, phase: terminal ? workTermination(current).phase : 'accepted', terminal,
+        goalCompleted: false, evidence: { localId: run.id, ...(run.mode === 'execution' ? { methodStarted:true } : {}),
+          ...(run.routine ? { routine: run.routine } : {}) } },
+    };
+  }
+
+  private guardedTool(tool: ToolDef): ToolDef {
+    const name = tool.name;
+    if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast','mc_goal','mc_bag','mc_help','mc_script'].includes(name)) return tool;
+    return { ...tool, handler: async (args, ctx) => {
+      ctx?.signal?.throwIfAborted();
+      // Inspecting a recipe between two invalid starts must not clear that budget.
+      if (name === 'mc_script' && (args.routine as {op?: unknown} | undefined)?.op !== 'run') return tool.handler(args, ctx);
+      const window = this.actionWindow ??= new ActionWindow();
+      const scope = this.actionScope();
+      let key = name;
+      let live: boolean | undefined;
+      if (name === 'mc_do' || name === 'mc_command' || name === 'mc_query') {
+        key += operationActionHash(name, args);
+        const q = this.executor?.status?.();
+        if (name === 'mc_do') {
+          key += ':' + queueStamp(q ?? { running:null,waiting:[] }, this.lastFinishedTask?.at ?? null);
+          live = Boolean(q?.running || q?.waiting.length);
+        }
+        if (name === 'mc_command') live = Boolean(q?.running || this.bridge?.bot?.currentWindow);
+      } else if (name === 'mc_voice') {
+        if (args.action !== 'speak') return tool.handler(args, ctx);
+        live = !!this.proximityVoice?.busy;
+      } else if (name === 'mc_cast') {
+        key += ':' + args.spell;
+        live = this.extensionActionGates(Date.now()).some(g => g.tool === 'cast:' + args.spell);
+      } else if (name === 'mc_chat') {
+        if (args.reply || args.replyTo || args.replyToMessageId || args.invitationId) return tool.handler(args, ctx);
+        const route = typeof args.to === 'string' ? 'private:' + args.to.toLowerCase() : 'public';
+        key += ':' + route + ':' + chatInputEpoch(this.bridge?.bot, route);
+        // The channel-aware cooldown is already a pre-dispatch gate. It
+        // supplies chatDelivery, a non-sliding rest deadline and any original
+        // invitation receipt. A generic cached refusal would discard those.
+      } else if (name === 'mc_queue' && (args.taskId !== undefined || args.detail === 'full')) {
+        return tool.handler(args, ctx);
+      }
+      if (live !== undefined) {
+        const held = window.check(scope, key, live);
+        if (held) return held;
+      }
+      const result = await tool.handler(args, ctx);
+      if (scope !== this.actionScope()) return result;
+      const change = name==='mc_command' && args.action==='run' || name==='mc_goal';
+      const denial = change ? window.noteChange(scope,name,typeof result==='string'?{text:result}:result) : undefined;
+      const readArgumentsOnly = name==='mc_bag' || name==='mc_help' || name==='mc_script';
+      if (readArgumentsOnly || name==='mc_observe' || name==='mc_do' || name==='mc_goal') {
+        const rejected = window.noteArguments(scope,name,typeof result==='string'?{text:result}:result);
+        if (rejected?.terminalNoRetry && typeof result!=='string') return {...result, feedback:rejected};
+        if (readArgumentsOnly) return result;
+      }
+      if (typeof result === 'string') { window.note(scope,key,{text:result}); return result; }
+      if (name === 'mc_observe') {
+        const data = result.data;
+        if (args.cursor !== undefined || args.detail === 'full' || args.format === 'dense'
+          || data?.next_safe_read != null || data?.next_cursor != null
+          || (data?.readout as {continuationAvailable?:boolean}|undefined)?.continuationAvailable) return result;
+        key += ':' + JSON.stringify(args.mode==='scene_graph' || args.mode==='camp'
+          ? [ctx?.role,args.mode,data?.origin,data?.radius] : data?.query_anchor ?? null);
+      }
+      if (name === 'mc_do' && result.data?.executed === false &&
+          (result.data?.code === 'navigation.already-satisfied' || result.data?.reason === 'navigation.already-satisfied')) {
+        // This is a post-check. Re-evaluate every target first, even when two
+        // different adjacent targets led to the same stationary receipt.
+        const pos = this.bridge?.bot?.entity?.position;
+        if (pos) key = 'arrival:' + [pos.x, pos.y, pos.z].map(Math.floor).join(',');
+      }
+      const feedback = window.note(scope, key, result);
+      if (denial) return { ...result, feedback:denial,
+        text:result.text+'\n连续两次未生效。此轮到此为止，先查缺少的前提，勿换写法重试。' };
+      if (feedback.terminalNoRetry) return { ...result, feedback };
+      return result;
+    } };
+  }
+
   onTurnEnded(): void { this.readGate.reset(); }
 
   tools(): ToolDef[] {
@@ -5150,14 +5505,18 @@ export class MinecraftWorld implements World {
       rules: () => this.cfg.serverSafety,
       policyInstalled: true,
       commandAdmission: command => this.extensionCommandAdmission(command),
-      busy: bot => {
-        const running = this.executor?.status().running;
-        if (running) return '任务 #' + running.id + ' 仍在执行，等终态，勿轮询';
-        if (this.bodyInhibitReason || this.combat?.active || this.reflexes?.envActive) return '身体由安全动作占用，先避险';
-        if (bot.currentWindow) return '窗口 #' + bot.currentWindow.id + ' 尚未关闭，用 mc_command {action:"window"} 读取，操作完再关窗';
-        if (bot.isSleeping || bot.usingHeldItem) return '正在休息或使用物品，等动作结束';
-        return false;
+      suggestReads: prefix => matchingReadIds(prefix, this.serverQueryDefinitions()),
+      routeRead: (command, signal) => {
+        const read = exactServerRead(command, this.serverQueryDefinitions());
+        if (!read) return null;
+        const denied = this.extensionCommandAdmission(command);
+        if (denied) return Promise.resolve({ text:denied, failed:true as const, data:{status:'blocked',reason:'policy_denied'} });
+        return this.queryServer(read, signal).then(result => ({
+          ...result, text:'[只读转交] mc_query ' + JSON.stringify(read) + '\n' + result.text,
+          meta:{...result.meta, readRoute:read},
+        }));
       },
+      busy: bot => this.commandBlock(bot, this.executor?.status().running),
     });
     const handlers: Record<string, ToolDef['handler']> = {
       [commands.name]: async (args, ctx) => {
@@ -5177,8 +5536,20 @@ export class MinecraftWorld implements World {
           return {
             text: resolved.error,
             failed: true,
-            ...(resolved.rejection ? { data: { chatRoutingRejection: resolved.rejection }, meta: { chatRoutingRejection: resolved.rejection } } : {}),
+            ...(resolved.rejection ? {
+              // Implicit replies bypass the proactive rate window. Preserve
+              // that route but still classify a missing binding before send.
+              feedback: { outcomeKind:'fail_precondition' as const, code:'chat.'+resolved.rejection.reason },
+              data: { status:'not_dispatched', sent:false, code:'chat.'+resolved.rejection.reason, chatRoutingRejection:resolved.rejection },
+              meta: { chatRoutingRejection:resolved.rejection },
+            } : {}),
           };
+        }
+        const draft = resolved.args.text;
+        if (typeof draft === 'string') {
+          const bot = this.bridge?.bot;
+          const spoken = supplyWording(draft,bot?.registry?.itemsByName,bot?.players);
+          if (spoken !== draft) resolved.args = {...resolved.args,text:spoken};
         }
         const chat = playerChatLine(resolved.args);
         if ('error' in chat) return { text: chat.error, failed: true };
@@ -5199,7 +5570,8 @@ export class MinecraftWorld implements World {
         ctx.signal?.throwIfAborted();
         if (args.action !== 'speak' || typeof args.text !== 'string' || !args.text.trim()
           || args.text.length > 2000 || args.audio_handle !== undefined) return this.proximityVoice.call(args);
-        const text = args.text;
+        const text = supplyWording(args.text,this.bridge?.bot?.registry?.itemsByName,this.bridge?.bot?.players);
+        if(text!==args.text) args={...args,text};
         const draft = this.publicSpeechDrafts.find(text);
         if (args.requestId === undefined && this.useNativeSpeech()) {
           const existing = this.simpleVoiceChat.recentPublicChatSpeech(text);
@@ -5283,7 +5655,8 @@ export class MinecraftWorld implements World {
       mc_help: async (args) => {
         const help = readSkillHelp(args);
         return 'error' in help
-          ? { text: this.toolLog('mc_help', args, `[mc_help 失败] ${help.error}`), failed: true }
+          ? { text: this.toolLog('mc_help', args, `[mc_help 失败] ${help.error}`), failed: true,
+            data:{status:'invalid_arguments',code:'invalid_help_request',executed:false} }
           : this.toolLog('mc_help', args, help.text);
       },
 
@@ -5296,37 +5669,46 @@ export class MinecraftWorld implements World {
         }
         if(args.scene!==undefined){try{if(Object.keys(args).length!==1||!args.scene||typeof args.scene!=='object'||Array.isArray(args.scene))throw Error('Use scene separately');
           return {text:JSON.stringify(this.practiceScenes(args.scene as Record<string,unknown>))};}catch(error){return {text:String(error),failed:true};}}
+        const invalid = (reason: string): ToolOutcome => ({ failed: true,
+          text: '未启动脚本。' + reason,
+          data: { status: 'invalid_arguments', code: args.routine === undefined ? 'arguments.script' : 'arguments.routine', executed: false } });
         try {
           const native = nativeInvocation(args);
           if (args.find !== undefined) args = blockFindRequest(args);
-          if(args.waitMs!==undefined&&(typeof args.waitMs!=='number'||!Number.isInteger(args.waitMs)||args.waitMs<0||args.waitMs>30000))throw new Error('waitMs须为0至30000');
+          if(args.waitMs!==undefined&&(typeof args.waitMs!=='number'||!Number.isInteger(args.waitMs)||args.waitMs<0||args.waitMs>30000))return invalid('waitMs须为0至30000');
           if (args.routine !== undefined) {
             const input = args.routine as Record<string, unknown>;
             if (!input || typeof input !== 'object' || Array.isArray(input)
-              || Object.keys(input).some(key => key !== 'op' && key !== 'id' && key !== 'category' && key !== 'params')) throw new Error('用 {routine:{op:"run",id},params:{...}}；category 仅用于 list。');
+              || Object.keys(input).some(key => key !== 'op' && key !== 'id' && key !== 'category' && key !== 'params')) return invalid('用 {routine:{op:"run",id},params:{...}}；category 仅用于 list。');
             if (Object.hasOwn(input, 'params')) {
-              if (input.op !== 'run') throw new Error('routine.params 仅用于 run；查询用 {routine:{op:"read",id}} 或 {routine:{op:"list"}}。');
-              if (Object.hasOwn(args, 'params')) throw new Error('params 与 routine.params 只能传一处。用 {routine:{op:"run",id},params:{...}}。');
+              if (input.op !== 'run') return invalid('routine.params 仅用于 run；查询用 {routine:{op:"read",id}} 或 {routine:{op:"list"}}。');
+              if (Object.hasOwn(args, 'params')) return invalid('params 与 routine.params 只能传一处。用 {routine:{op:"run",id},params:{...}}。');
             }
-            if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate'].includes(key))) throw new Error('用 {routine:{op:"list"}} 查内置脚本；运行后用 {runId:编号,waitMs:1000} 等待。');
+            if (Object.keys(args).some(key => !['routine', 'params', 'durationMs', 'validate', ...(input.op === 'run' ? ['waitMs'] : [])].includes(key))) {
+              return invalid(input.op === 'run'
+                ? '启动只传 {routine:{op:"run",id},params}，可加 durationMs、validate 或 waitMs。移除 runId、call 和其他字段。拿到编号后另传 {runId:原编号,waitMs:1000} 读结果。'
+                : '用 {routine:{op:"list"}} 查内置脚本，或 {routine:{op:"read",id}} 查参数。不与运行字段混用。');
+            }
             if (input.op === 'list' || input.op === 'read') {
               if (Object.keys(args).length !== 1 || (input.op === 'list' && input.id !== undefined) || (input.op === 'read' && input.category !== undefined)) {
-                throw new Error('用 {routine:{op:"list",category?}} 或 {routine:{op:"read",id:"craft_to_stock"}}，不要附加无关参数。');
+                return invalid('用 {routine:{op:"list",category?}} 或 {routine:{op:"read",id:"craft_to_stock"}}，不要附加无关参数。');
               }
-              if (input.op === 'read' && /^\d+$/.test(String(input.id))) throw new Error(`用 {runId:${Number(input.id)}} 读执行回执；routine.read 的 id 是内置脚本名称，例如 "craft_to_stock"。`);
+              if (input.op === 'read' && /^\d+$/.test(String(input.id))) return invalid(`用 {runId:${Number(input.id)}} 读执行回执；routine.read 的 id 是内置脚本名称，例如 "craft_to_stock"。`);
               return this.toolLog('mc_script', args, JSON.stringify(input.op === 'list' ? listWorkRoutines(input.category) : readWorkRoutine(input.id)));
             }
-            if (input.op !== 'run') throw new Error('routine.op 只认 list/read/run');
-            if (input.category !== undefined) throw new Error('routine.category 仅用于 op:"list"');
-            if (args.validate !== undefined && typeof args.validate !== 'boolean') throw new Error('validate须为布尔值');
+            if (input.op !== 'run') return invalid('routine.op 只认 list/read/run');
+            if (input.category !== undefined) return invalid('routine.category 仅用于 op:"list"');
+            if (args.validate !== undefined && typeof args.validate !== 'boolean') return invalid('validate须为布尔值');
             const restricted = args.validate === true ? null : this.restrictedWorld();
             if (restricted) throw new Error(restricted);
             if (args.validate !== true && (!this.executor || !this.bridge?.bot?.entity)) throw new Error('Minecraft尚未连接');
             const request = prepareWorkRoutine(input.id, Object.hasOwn(input, 'params') ? input.params : args.params);
+            ctx.signal?.throwIfAborted();
             const run = this.methods.start({ ...request,
               ...(args.durationMs === undefined ? {} : { durationMs: args.durationMs as number }), validate: args.validate === true });
+            if (args.waitMs) return await this.scriptAdmission(run, args, ctx.signal);
             return { text: this.toolLog('mc_script', args, `工作脚本#${run.id}已启动，尚无执行终态：${JSON.stringify(run)}`),
-              execution: { kind: 'method', id: `${this.executionEpoch}:${run.id}`, phase: 'accepted', terminal: false, goalCompleted: false, evidence: { localId: run.id, routine: run.routine } } };
+              execution: { kind: 'method', id: this.methodExecutionId(run.id), phase: 'accepted', terminal: false, goalCompleted: false, evidence: { localId: run.id, routine: run.routine } } };
           }
           if (args.library !== undefined) {
             if (Object.keys(args).some(key => key !== 'library')) throw new Error('library 须单独使用');
@@ -5388,19 +5770,17 @@ export class MinecraftWorld implements World {
               params: args.params as Record<string, unknown> | undefined,
               durationMs: args.durationMs as number | undefined, validate: args.validate === true,
               ...(graph && reference ? { procedure: { reference, graph } } : {}) });
-            let waitingCancelled=false;
-            try{await this.methods.wait(run.id,Number(args.waitMs??0),ctx.signal);}catch(error){if(ctx.signal?.aborted)waitingCancelled=true;else throw error;}
-            const current=this.methods.read(run.id)[0],terminal=current.status!=='running';
-            return {text:this.toolLog('mc_script', args, `方法#${run.id}${terminal?'已取得程序终态':'已启动，尚无执行终态'}：${JSON.stringify({...(this.methods.inspect(run.id) as Record<string,unknown>),...(waitingCancelled?{waitingCancelled:true}:{})})}`),
-              ...(terminal&&['failed','cancelled'].includes(current.status)?{failed:true}:{}),
-              execution:{kind:'method',id:`${this.executionEpoch}:${run.id}`,phase:terminal?(current.status==='cancelled'?'cancelled':['completed','validated'].includes(current.status)?'completed':'blocked'):'accepted',terminal,goalCompleted:false,evidence:{localId:run.id}}};
+            return await this.scriptAdmission(run, args, ctx.signal);
           }
           if (args.runId !== undefined && (!Number.isInteger(args.runId) || Number(args.runId) <= 0)) throw new Error('runId须为正整数');
           if (args.call !== undefined && (args.runId === undefined || !Number.isInteger(args.call)
             || Number(args.call) < 1 || Number(args.call) > METHOD_LIMITS.reads + METHOD_LIMITS.calls)) throw new Error(`查整段脚本传 {runId:方法编号}；只看其中一次调用才加 call（1 至 ${METHOD_LIMITS.reads + METHOD_LIMITS.calls}），例如 {runId:3,call:1}`);
           if(args.runId!==undefined)await this.methods.wait(Number(args.runId),Number(args.waitMs??0),ctx.signal);
           return this.toolLog('mc_script', args, JSON.stringify(this.methods.inspect(args.runId as number | undefined, args.call as number | undefined)));
-        } catch (error) { return { text: this.toolLog('mc_script', args, String(error)), failed: true }; }
+        } catch (error) {
+          if (error instanceof WorkRoutineInputError) return invalid(error.message);
+          return { text: this.toolLog('mc_script', args, String(error)), failed: true };
+        }
       },
       // 路标表在受理这一刻取一次:at 写名字时按当刻登记解析
       mc_do: async (args, ctx) => this.enqueueTool('mc_do', args, (raw) => parseSteps(raw, this.markLookup()), undefined, ctx.role, ctx.attribution?.controller, ctx),
@@ -5408,19 +5788,31 @@ export class MinecraftWorld implements World {
         ctx.signal?.throwIfAborted();
         const plainSummary = (args.mode ?? 'summary') === 'summary' && (args.detail ?? 'summary') === 'summary'
           && Object.keys(args).every(k => k === 'mode' || k === 'detail');
-        if (!plainSummary) this.combatSummaryCadence.reset();
-        let rotateSummary = false;
-        const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>) => {
-          if (rotateSummary && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
+        const fan = terrainFan(args);
+        if (!plainSummary) {
+          if (!fan) this.combatSummaryCadence.reset();
+          this.travelSummaryCadence.reset();
+        }
+        let rotateSummary = false, progressing = false;
+        let scan: ReturnType<typeof denseScanPlan>;
+        const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>): ToolOutcome => {
+          if ((rotateSummary || progressing) && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
               && (data.status === 'partial' || data.status === 'complete')) {
             // Advice for tool discovery only. Preserve all facts and SDK reads.
-            const display = { ...(textData ?? data), note: '自动战斗中，已连续扫描。按最新读数应对危险，否则结束本轮等战况变化。' };
+            const next = progressing ? '赶路在推进，未验到达。无新危险或发现就 end_turn 等终态，不必跟走连查。'
+              : '自动战斗中，已连续扫描。新危险按读数处理，否则 end_turn 等变化，勿跟随移动连查或重交排队动作。';
+            const { note, ...visible } = textData ?? data;
+            const display = { note: note ? next+' '+String(note) : next, ...visible };
             if (JSON.stringify(display).length <= SPATIAL_TOOL_TEXT_CAP) {
               textData = display;
-              data = { ...data, summaryPoll: 'active_combat' };
+              data = { ...data, summaryPoll: progressing ? 'advancing_travel' : 'active_combat' };
             }
           }
-          const text = JSON.stringify(textData ?? data);
+          let text = JSON.stringify(textData ?? data);
+          if (scan && !failed) {
+            const withPlan = JSON.stringify({ scan, ...(textData ?? data) });
+            if (withPlan.length <= SPATIAL_TOOL_TEXT_CAP) text = withPlan;
+          }
           if (text.length <= SPATIAL_TOOL_TEXT_CAP) return { text, data, ...(failed ? { failed: true } : {}),
             ...(observation === undefined ? {} : { meta: { observation } }) };
           const status = data.status === 'invalid_arguments' ? 'invalid_arguments' : 'blocked';
@@ -5435,9 +5827,35 @@ export class MinecraftWorld implements World {
             note: '回执超出字符预算；请缩小 bounds 或减少目标格、射线。' };
           return { text: JSON.stringify(minimal), data: minimal, ...(failed ? { failed: true } : {}) };
         };
+        const layoutReply = (data:Record<string,unknown>):ToolOutcome => {
+          const {observedAt, ...sample}=data;
+          const digest=createHash('sha256').update(JSON.stringify(sample)).digest('hex');
+          const reader=createHash('sha256').update(JSON.stringify([this.actionScope(),ctx?.role,args.mode,data.world,data.origin])).digest('hex');
+          // A realm binding may contain a connection address. Only the SDK
+          // needs that routing key. Keep the public world and dimension.
+          let visible=data;
+          if (data.world && typeof data.world==='object' && 'realm' in data.world) {
+            const {realm: _realm,...world}=data.world;
+            visible={...data,world};
+          }
+          const fresh=reply(data,false,undefined,args.detail==='full' ? visible : sceneTextView(visible));
+          const radius=typeof data.radius==='number'?data.radius:0;
+          if (fresh.failed || !(this.layoutReads??=new LayoutReadWindow()).same(reader,radius,digest,Date.now(),args.detail==='full')) return fresh;
+          const brief={protocol:data.protocol,status:'unchanged',mode:args.mode,origin:data.origin,
+            ...(data.radius===undefined?{}:{radius:data.radius}),observedAt,
+            note:'该范围布局未变。无需来回调整半径，环境变化后再查。完整布局用 detail:"full"。'};
+          return {...reply(data,false,undefined,brief),feedback:{outcomeKind:'ok_reused',code:'same_layout',redundantPoll:true}};
+        };
+        if (args.mode === 'camp' || args.mode === 'scene_graph') {
+          const fields = args.mode === 'camp' ? ['mode','detail'] : ['mode','detail','radius'];
+          if (Object.keys(args).some(k=>!fields.includes(k))
+              || args.detail !== undefined && args.detail !== 'summary' && args.detail !== 'full') {
+            return reply(spatialArgumentDiagnostic(args, `${args.mode} 只接受 ${fields.join('、')}，detail 可取 summary/full，均返回有界现场读数。`), true);
+          }
+        }
         if (args.mode === 'camp') {
           const bot = this.connectionReadiness().ready ? this.bridge?.bot : null;
-          if (!bot || Object.keys(args).length !== 1) {
+          if (!bot) {
             return { text: '已登录后用 mc_observe {mode:"camp"} 读取营地，参数只需 mode。', failed: true };
           }
           try {
@@ -5450,7 +5868,7 @@ export class MinecraftWorld implements World {
               if (this.blueprints.siteAt(at)) return 'blueprint' as const;
               return null;
             };
-            return reply(observeCampLayout(bot, { maxTextChars: SPATIAL_TOOL_TEXT_CAP, ownCell }));
+            return layoutReply(observeCampLayout(bot, { maxTextChars: SPATIAL_TOOL_TEXT_CAP, ownCell }));
           } catch (error) {
             return reply({ status: 'blocked', reason: error instanceof Error ? error.message : String(error),
               retryable: false, next_safe_read: null }, true);
@@ -5458,16 +5876,15 @@ export class MinecraftWorld implements World {
         }
         if (args.mode === 'scene_graph') {
           const bot = this.connectionReadiness().ready ? this.bridge?.bot : null;
-          const keys = Object.keys(args);
-          if (!bot || keys.some(k => k !== 'mode' && k !== 'radius')) {
+          if (!bot) {
             return { text: '已登录后用 mc_observe {mode:"scene_graph", radius?:8..28} 读取三维营地拓扑。', failed: true };
           }
-          const radius = args.radius === undefined ? 16 : Number(args.radius);
-          if (!Number.isSafeInteger(radius) || radius < 8 || radius > 28) {
-            return { text: 'scene_graph 的 radius 必须是 8..28 的整数。', failed: true };
+          const radius = args.radius === undefined ? 16 : args.radius;
+          if (typeof radius !== 'number' || !Number.isSafeInteger(radius) || radius < 8 || radius > 28) {
+            return reply(spatialArgumentDiagnostic(args, 'radius 必须是 8..28 的整数。'), true);
           }
           try {
-            return reply(observeSceneGraph(bot, {
+            return layoutReply(observeSceneGraph(bot, {
               blueprints: this.blueprints,
               works: this.works,
               chests: this.chestBook(),
@@ -5482,7 +5899,15 @@ export class MinecraftWorld implements World {
         const explicitDense = args.format === 'dense';
         const parsed = parseSpatialObservation(args.mode === 'voxels' && args.format === undefined && args.cursor === undefined ? {...args,format:'dense'} : args);
         if ('error' in parsed) {
-          return reply(spatialArgumentDiagnostic(args, parsed.error), true);
+          const diagnostic = spatialArgumentDiagnostic(args, parsed.error);
+          // A bounds error used to repeat the entire paging manual even for a single
+          // bad height. Keep the schema and actual values on the SDK response.
+          const error = diagnostic.errors[0];
+          if (error?.path === '/bounds' && args.mode === 'voxels') {
+            return reply(diagnostic, true, undefined, { ...diagnostic,
+              errors: [{ path: error.path, problem: error.problem }] });
+          }
+          return reply(diagnostic, true);
         }
         const bot = this.bridge?.bot;
         if (!bot?.entity?.position) {
@@ -5500,6 +5925,7 @@ export class MinecraftWorld implements World {
             this.resetObserveCounters();
             this.waterPollWindow.reset();
             this.combatSummaryCadence.reset();
+            this.travelSummaryCadence.reset();
             this.observeScope = scope;
           }
           const hasCursor = 'cursor' in query && typeof (query as { cursor?: unknown }).cursor === 'string';
@@ -5536,7 +5962,8 @@ export class MinecraftWorld implements World {
           const cacheKey = JSON.stringify([rawAnchor, query]);
           const previous = this.observeCache.get(cacheKey);
           const unchanged = previous !== undefined && previous.revision === readout?.revision;
-          const currentTask = this.executor?.status().running;
+          const observationQueue = this.executor?.status();
+          const currentTask = observationQueue?.running;
           const runningTask = Boolean(currentTask);
           const movingTask = currentTask?.skill !== undefined && PURE_MOVEMENT_SKILLS.has(currentTask.skill);
           const footing = (data.focus as { footing?: unknown } | undefined)?.footing;
@@ -5563,11 +5990,37 @@ export class MinecraftWorld implements World {
               });
             }
           }
+          const fanRisk = fan && this.combat?.active && !wet && completeTerrainFan(data) ? hazardTouch(bot) : null;
+          const standardScan = plainSummary && parsed.mode === 'summary' && historyEntry;
           rotateSummary = this.combatSummaryCadence.record(nowMs, bot.health, Boolean(
-            plainSummary && parsed.mode === 'summary' && this.combat?.active && !this.reflexes?.environmentOwnerKind
-            && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
+            (standardScan || (fanRisk && !fanRisk.touching && !fanRisk.onFire && !fanRisk.submerged))
+            && this.combat?.active && !this.reflexes?.environmentOwnerKind
+            && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
-          ));
+          ), observationQueue?.hold ? observationQueue.waiting?.[0]?.id : undefined, fan);
+          progressing = this.travelSummaryCadence.record(nowMs,bot.health,
+            plainSummary && parsed.mode === 'summary' && currentTask?.skill === 'goto' && currentTask.travel
+            && !this.combat?.active && !this.reflexes?.environmentOwnerKind && !observationQueue?.hold
+            && !unchanged && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
+            && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
+            ? { task:currentTask.id,step:currentTask.stepIndex,anchor:currentBotAnchor,...currentTask.travel }
+            : undefined);
+          const surveyCandidate = (parsed.mode === 'sites' || parsed.mode === 'voxels') && !hasCursor && detail === 'summary'
+            && !wet && !runningTask && !observationQueue?.hold && !this.combat?.active && !this.reflexes?.environmentOwnerKind
+            && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
+          const surveyRisk = surveyCandidate && hazardTouch(bot);
+          const quiet = surveyRisk && !surveyRisk.touching && !surveyRisk.onFire && !surveyRisk.submerged;
+          if (!quiet) this.stationarySurvey?.reset();
+          const survey = quiet ? (this.stationarySurvey ??= new StationarySurvey()).sample(data, currentBotAnchor, bot.health, nowMs) : undefined;
+          const rayCandidate = parsed.mode === 'rays' && !hasCursor && detail === 'summary'
+            && !wet && !runningTask && !this.combat?.active && !this.reflexes?.environmentOwnerKind
+            && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
+          const danger = rayCandidate && hazardTouch(bot);
+          const rayKey = rayCandidate && danger && !danger.touching && !danger.onFire && !danger.submerged
+            ? raySummaryKey(data) : undefined;
+          const priorRay = previous?.raySample;
+          const repeatRays = !unchanged && rayKey && priorRay && rayKey === priorRay.key
+            && priorRay.health === bot.health && nowMs >= priorRay.at && nowMs - priorRay.at < 10_000;
           const withinFullBurst = detail === 'full' && !hasCursor
             && unchanged
             && previous?.lastFullObservedAtMs !== undefined
@@ -5583,6 +6036,7 @@ export class MinecraftWorld implements World {
               observedAt: unchanged ? previous.observedAt : observedAt,
               revision: readout.revision,
               summary,
+              ...(rayKey ? {raySample:{key:rayKey, health:bot.health, at:repeatRays ? priorRay.at : nowMs}} : {}),
               ...(detail === 'full' && !hasCursor
                 ? { lastFullObservedAtMs: nowMs, fullRepeatCount: nextFullRepeat }
                 : unchanged && previous?.lastFullObservedAtMs !== undefined
@@ -5596,6 +6050,8 @@ export class MinecraftWorld implements World {
             while (this.recentObserveHistory.length > 16) this.recentObserveHistory.shift();
           };
           const next = data.next_safe_read as Record<string, unknown> | null | undefined;
+          scan = denseScanPlan(data);
+          const pageHint = next ? densePageHint(data, hasCursor) : '';
           if (detail === 'full') {
             if (!hasCursor) {
               this.consecutiveObserveCount = nextTotal;
@@ -5636,7 +6092,7 @@ export class MinecraftWorld implements World {
                 observedCells: 0,
                 unknownCells: voxelSummary.unknownCells,
                 ...(next ? { next_safe_read: { ...next, detail: 'summary' } } : {}),
-                note: '该范围所有采样格均不可见（observedCells=0），已省略空体素明细；请先移动、换视角或改用小范围 summary/sites 查询。',
+                note: pageHint + '本页采样均未知（observedCells=0），已省略空体素明细；可换视角或用 summary/sites 核对。',
               };
               return reply(fullData, false, readout, compactBlind);
             }
@@ -5646,6 +6102,21 @@ export class MinecraftWorld implements World {
             this.consecutiveObserveCount = nextTotal;
             this.consecutiveSameModeObserve = nextSameMode;
             this.lastObserveMode = parsed.mode;
+          }
+          // An unchanged geometry revision says nothing about oxygen, health
+          // or who owns rescue. Always read those live, even during poll bursts.
+          const breathing = plainSummary && !hasCursor && parsed.mode === 'summary' ? this.breathingRisk(bot) : undefined;
+          if (breathing) {
+            this.consecutiveObserveThrottles = 0;
+            this.lastObserveAtMs = nowMs;
+            this.lastObserveAnchor = currentBotAnchor;
+            const report = { status: data.status, mode: parsed.mode, detail, changed: !unchanged,
+              query_anchor: anchor, observed_at: observedAt, headWet:true, ...breathing, health: bot.health,
+              note: breathingCue(breathing), ...(next ? {next_safe_read:next} : {}) };
+            const visible = { ...report, openExits:summary.openExits, unknownCells:summary.unknownCells,
+              ...(footing ? {footing:compactFootingForText(footing,anchor)} : {}) };
+            return reply({ ...report, readout, summary, footing, frame:data.frame }, false, readout,
+              JSON.stringify(visible).length <= SPATIAL_TOOL_TEXT_CAP ? visible : report);
           }
           if (waterPolls > 0) {
             const report = { status: data.status, mode: parsed.mode, detail, changed: !unchanged,
@@ -5729,21 +6200,39 @@ export class MinecraftWorld implements World {
           if (!unchanged) recordFreshHistory();
           const delta = previous && !unchanged ? computeSpatialDelta(previous.summary, summary) : null;
           const activeSubmap = this.consecutiveObserveCount >= 2 ? this.submapKeyframes.active(this.submapScopeState(bot)) : null;
+          const pageNote = parsed.mode === 'voxels' && next
+            ? pageHint + (survey === 'restarted_below_feet' ? '多次停留在脚下方的首页。' : '') + (hasCursor
+                ? '续页仍以首次坐标为中心，每页时刻不同。仅需精查特定格才续读；出行无需翻完，可直接用 goto [x,z]。'
+                : (summary.nearFeet
+                  ? 'nearFeet 为另采的附近绝对脚位，stand 有支撑和两格空气，liquid 为液体，未列处未知，不保证路径。'
+                  : '') + 'remainingCount 不是待办。出行不必翻页，可直接 goto [x,z]；核对特定格用 sites。')
+            : null;
           const baseDigest = {
             status: unchanged ? 'unchanged' : data.status ?? 'complete',
             mode: parsed.mode, detail, changed: !unchanged,
+            ...(survey ? { summaryPoll: survey } : {}),
             readout, query_anchor: anchor, observed_at: observedAt,
             ...(data.frame !== undefined && data.frame !== null ? { frame: data.frame } : {}),
             ...(unchanged ? { since: previous.observedAt } : {}),
             summary,
             ...(footing ? { footing } : {}),
             ...(next ? { next_safe_read: next } : {}),
-            note: activeSubmap
+            note: pageNote ?? (activeSubmap
               ? `刚才对周围的环视印象仍有效（距原处 ${activeSubmap.horizontalDist.toFixed(1)} 格），直接结合印象行动，勿反复扫体素。`
               : unchanged && !next && this.consecutiveObserveCount >= 5
                 ? '已连续观察多次，无变化；场景未变时可直接行动或结束本轮。'
-                : '仅摘要；明细传 detail:"full"。',
+                : '仅摘要；明细传 detail:"full"。'),
           };
+          if (repeatRays) {
+            // The origin moved vertically. Preserve the measured frame and
+            // revision. Reuse only the unchanged summary of verified hits.
+            const note = '视点有变化，逐条射线命中与距离未变。已复用摘要，可据此行动。';
+            return reply({ ...baseDigest, summaryPoll:'same_ray_hits', note }, false, readout, {
+              status:baseDigest.status, mode:'rays', detail, changed:true, summaryPoll:'same_ray_hits',
+              query_anchor:anchor, observed_at:observedAt, since:previous!.observedAt,
+              frame:compactFrameForText(data.frame, parsed.mode, anchor), note,
+            });
+          }
           const dataOut = delta && JSON.stringify({ ...baseDigest, delta }).length <= SPATIAL_TOOL_TEXT_CAP
             ? { ...baseDigest, delta }
             : baseDigest;
@@ -5751,7 +6240,9 @@ export class MinecraftWorld implements World {
           const compactFrame = compactFrameForText(data.frame, parsed.mode, anchor);
           const compactSummary = compactSummaryForText(summary);
           const compactFoot = compactFootingForText(footing, anchor);
-          const repeatedSitesHere = parsed.mode === 'sites' && !hasCursor && nextSameMode >= 2;
+          const repeatedSitesHere = survey === 'same_site_samples';
+          const unknownSite = parsed.mode === 'sites' && !next && Number(summary?.unknownTargets) > 0;
+          const unknownHint = '目标有未看清的格子，未知≠空气。原地连查无益，先换位置或视角。';
           const textBase = unchanged
             ? {
                 status: 'unchanged',
@@ -5761,15 +6252,15 @@ export class MinecraftWorld implements World {
                 query_anchor: anchor,
                 ...(next ? { next_safe_read: next } : {}),
                 ...(!next ? {
-                  hint: repeatedSitesHere
+                  hint: unknownSite ? unknownHint : repeatedSitesHere
                     ? '你已站在同一格反复核对过这些落点；goto 自带完整寻路，请直接用 mc_do 提交 goto/collect/build 行动，不要继续轮询 mc_observe sites。'
                     : '场景未变，勿连续轮询 mc_observe；请直接提交动作或 end_turn。',
                 } : {}),
                 since: previous.observedAt,
                 observed_at: observedAt,
-                note: !next && runningTask ? '与上次读数一致。' + TASK_DELIVERY_HINT : !next && this.consecutiveObserveCount >= 3
+                note: pageNote ?? (!next && runningTask ? '与上次读数一致。' + TASK_DELIVERY_HINT : !next && this.consecutiveObserveCount >= 3
                   ? '已连续观察多次，与上次读数完全一致；场景未变时请直接行动或结束本轮。'
-                  : '与上次读数完全一致，无变化。',
+                  : '与上次读数完全一致，无变化。'),
               }
             : {
                 status: dataOut.status,
@@ -5780,8 +6271,8 @@ export class MinecraftWorld implements World {
                 query_anchor: anchor,
                 observed_at: observedAt,
                 ...(compactFrame ? { frame: compactFrame } : {}),
-                ...(repeatedSitesHere && !next ? {
-                  hint: '你已站在同一格反复核对过这些落点（仅视角微动）；goto 自带完整寻路，请直接用 mc_do 提交 goto/collect/build 行动，不要继续轮询 mc_observe sites。',
+                ...(unknownSite ? {hint:unknownHint} : repeatedSitesHere && !next ? {
+                  hint: '同一位置重查，这些落点的采样与刚才相同。未知仍是未知。出行可直接 goto [x,z]，无需逐格重查。',
                 } : {}),
                 summary: compactSummary,
                 ...(compactFoot ? { footing: compactFoot } : {}),
@@ -5821,7 +6312,7 @@ export class MinecraftWorld implements World {
       mc_visual: async (args, ctx) => this.visualObservation(args, ctx),
       mc_review_view: async (args, ctx) => {
         const review = parseSceneReview(args);
-        if (!review) return { text: SCENE_REVIEW_ARGUMENT_ERROR, failed: true };
+        if (!review) return invalidSceneReview(args);
         if (this.host?.reviewMinecraftScene) return this.analyze({ ...review, op: 'view' }, ctx);
         const { outcome } = await this.captureSceneReview(review, ctx);
         if (review.purpose === 'build_critique' && outcome.blobs?.length) {
@@ -5853,7 +6344,12 @@ export class MinecraftWorld implements World {
           }
           const window = ctx.role !== 'dream' && ['remember', 'revise'].includes(String(args.action)) ? this.activeMemoryWindow() : undefined;
           if (window && window.attempts + window.pending >= window.limit) {
+            // A heartbeat is not evidence. Count rejections across turns of
+            // this exact budget only, never while an in-flight write might fail.
+            if (ctx.role === 'main' && window.attempts >= window.limit)
+              window.refusals = Math.min(2, (window.refusals ?? 0) + 1);
             return {
+              feedback:{outcomeKind:'fail_cooldown',code:'memory_write_budget',terminalNoRetry:true},
               text: this.toolLog('mc_memory', args, JSON.stringify({
                 saved: false,
                 written: false,
@@ -5862,8 +6358,8 @@ export class MinecraftWorld implements World {
                 reason: this.executor?.status().running
                   ? '已暂停重复写入。' + TASK_DELIVERY_HINT
                   : window.limit === 1
-                    ? '本段移动已完成 1 次笔记写入（含处理中或去重）。需完成新的实质动作终态或取得新证据后再写；更新已有记录请优先用 revise。读取仍可用，勿为解除限制而发言或传送。'
-                    : `本轮已提交 ${window.limit} 次笔记（含处理中或去重）。需完成新的实质动作终态或取得新证据后再写；若参数被拒且未执行，修正后重提。读取仍可用，勿为解除限制而发言或传送。`,
+                    ? '本段移动已完成 1 次笔记写入（含处理中或去重）。需完成新的实质动作终态或取得新证据后再写。换轮不会解锁，读仍可用。勿为解除限制而发言或传送。'
+                    : `已提交 ${window.limit} 次笔记（含处理中或去重）。暂停 remember/revise，等时间或换轮不会解锁。可读，先推进实际工作或取得新的玩家消息，勿为解除限制而发言或传送。`,
               })),
               failed: true,
             };
@@ -5917,7 +6413,7 @@ export class MinecraftWorld implements World {
               x: Math.floor(bot.entity.position.x),
               y: Math.floor(bot.entity.position.y),
               z: Math.floor(bot.entity.position.z),
-            })
+            }, [], true)
             : null;
           return { text: this.toolLog('mc_memory', args, compactMemoryReceipt(args.action, result, loopHint, liveBaseMatch)), meta: { gameMemory: result } };
         } catch (error) {
@@ -5925,7 +6421,10 @@ export class MinecraftWorld implements World {
             const outcome=error.toolOutcome();
             return {...outcome,text:this.toolLog('mc_memory',args,outcome.text)};
           }
-          return { text: this.toolLog('mc_memory', args, `[mc_memory] ${String(error)}`), failed: true };
+          return { text: this.toolLog('mc_memory', args, `[mc_memory] ${String(error)}`), failed: true,
+            ...(error instanceof MemoryInputError ? {feedback:{outcomeKind:'fail_schema' as const,code:'memory_arguments'}}
+              : error instanceof MemoryAbsentInScope ? {feedback:{outcomeKind:'fail_precondition' as const,code:'memory_absent_in_scope'}}
+              : error instanceof ExperienceEvidenceError ? {feedback:{outcomeKind:'fail_precondition' as const,code:'experience_evidence'}} : {}) };
         } finally {
           if (reserved) reserved.pending--;
         }
@@ -5933,15 +6432,25 @@ export class MinecraftWorld implements World {
       mc_goal: async (args) => {
         const op = this.parseGoalRequest(args, this.goalTable());
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`
-          + (args.revise ? ' 修订格式 revise:{slot,expectedRevision,text,reason,plan:[{do,judgment}]}，填真实依据。' : '')), failed: true,
+          + (args.revise ? ' 修订格式 revise:{slot,expectedRevision,text,plan:[{do,judgment}],reason?}，填真实依据。' : '')), failed: true,
+          feedback:op.code ? {outcomeKind:'fail_precondition',code:op.code} : {outcomeKind:'fail_schema',code:'goal_arguments'},
           ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
         const goal = op.kind === 'done' ? this.goalTable().list.find(value => value.slot === op.slot) : null;
-        const result = this.goalClosure(args);
+        // Attribute the actual rejecting hook, not the label, text or current server.
+        let rejectedByPack=false;
+        const result = this.goalClosure(args,()=>{rejectedByPack=true;});
         if (op.kind === 'query') {
-          const rows = this.currentGoalMaterials(true);
-          if (rows.length) {
+          const pending = new Set<string>();
+          const rows = this.currentGoalMaterials(true,undefined,pending);
+          if (rows.length || pending.size) {
             const out = typeof result === 'string' ? {text:result} : result;
-            return {...out,text:out.text + '\n' + goalMaterialsText(rows,12),data:{...out.data,goalMaterials:rows}};
+            const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
+            // Keep the user's original goals, but precede the old plan with live evidence,
+            // including when a host delivers only the first part of a long receipt.
+            const summary = projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' +
+              projects.map(p=>p.summary).join('\n') + '\n' : '';
+            return {...out,text:summary + out.text + '\n' + goalMaterialsText(rows,12) + pendingBillNote(pending),
+              data:{...out.data,goalMaterials:rows,...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
         }
         if (goal && !this.goalTable().list.includes(goal)) {
@@ -5951,6 +6460,11 @@ export class MinecraftWorld implements World {
               phase: 'closed', requestedBy: 'host', verification: verification.verified_by === 'environment'
                 ? 'environment-conditions' : 'host-judgment', semanticGoalVerified: false }, taskVerification: verification } };
         }
+        if (typeof result !== 'string' && result.failed) {
+          // Parsing already succeeded. A refused revision, stale run or missing
+          // completion proof is not a defect in the proposed argument schema.
+          return { ...result, feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind } };
+        }
         return result;
       },
       mc_map: async (args) => args.camp !== undefined ? this.campTool(args,true) : this.toolLog('mc_map', args, this.setMap(args)),
@@ -5958,16 +6472,54 @@ export class MinecraftWorld implements World {
         const outcome = this.setBlueprint(args);
         return { ...outcome, text: this.toolLog('mc_blueprint', args, outcome.text) };
       },
-      mc_check: async (args) => this.toolLog('mc_check', args, this.runCheck(args)),
+      mc_check: async (args) => {
+        const out=this.checkReceipt(args);
+        // Always read again. An identical negative answer is neither new
+        // evidence of progress nor an error performing the observation.
+        if (!out.failed && out.feedback) {
+          const at=Date.now(), prior=this.lastCheckDigest;
+          const digest=createHash('sha256').update(JSON.stringify([this.actionScope(),
+            readWorldIdentity(this.bridge?.bot).revision,this.lastFinishedTask?.at,args.checks,out.text])).digest('hex');
+          this.lastCheckDigest={at,digest};
+          if (prior?.digest===digest && at>=prior.at && at-prior.at<5000) {
+            out.feedback={...out.feedback,outcomeKind:'ok_repeat_warn'};
+            out.text+='\n本次重读结果相同，不代表有新进展。等条件变化再核对。';
+          }
+        }
+        return {...out,text:this.toolLog('mc_check',args,out.text)};
+      },
       mc_bag: async (args, ctx) => {
+        const invalidBag=(text:string) => ({failed:true as const,text,
+          data:{status:'invalid_arguments',code:'invalid_bag_arguments',executed:false}});
+        // A slots query can only select carried stacks. Preserve storage queries,
+        // reject ambiguous selectors, and never reinterpret a chest coordinate.
+        if (args.detail==='slots' && typeof args.query==='string' && args.query.trim() && args.query.length<=128 &&
+            Object.keys(args).every(k=>k==='detail'||k==='query')) {
+          args={detail:'slots',item:args.query.trim()};
+        }
         if (args.at!==undefined || args.query!==undefined) {
-          if (args.detail!=='storage'||Object.keys(args).some(k=>!['detail','at','query','item'].includes(k))
+          // Coordinates select the historical chest view unambiguously. Never
+          // reinterpret other modes or a free-text inventory query as storage.
+          const detail = args.detail === undefined && args.at !== undefined ? 'storage' : args.detail;
+          const validAt=Array.isArray(args.at)&&args.at.length===3&&args.at.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=30_000_000);
+          if (validAt && args.detail==='slots' && Object.keys(args).length===2) {
+            // A location and personal slots are incompatible. Neither read the
+            // other person's container nor silently replace one query with another.
+            const choices=[{detail:'slots'},{detail:'storage',at:args.at}];
+            return {failed:true,text:'slots 只查随身背包，换坐标重试也无效。查随身用 '+JSON.stringify(choices[0])
+              +'，查箱子历史用 '+JSON.stringify(choices[1])+'。历史不代表当前库存。',
+              data:{status:'invalid_arguments',code:'invalid_storage_lookup',executed:false,correction_choices:choices}};
+          }
+          if (detail!=='storage'||Object.keys(args).some(k=>!['detail','at','query','item'].includes(k))
             || args.query!==undefined && (typeof args.query!=='string'||args.query.length>512)
             || args.item!==undefined && typeof args.item!=='string'
-            || args.at!==undefined && (!Array.isArray(args.at)||args.at.length!==3||!args.at.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=30_000_000)))
-            return {failed:true,text:'查箱记录使用 detail:storage、整数坐标 at:[x,y,z]、可选的 query 或 item。'};
+            || args.at!==undefined && !validAt)
+            return {failed:true,text:'随身物品用 detail:"slots" + item。历史箱子用 detail:"storage"，可选整数坐标 at:[x,y,z]、query 或 item。'
+              + (validAt ? '查历史记录可用 '+JSON.stringify({detail:'storage',at:args.at})+'。' : ''),
+              data:{status:'invalid_arguments',code:'invalid_storage_lookup',executed:false}};
           const scope=this.campScope();
-          if(!scope||!this.bridge?.connected)return {failed:true,text:'当前账号或世界尚未确认，无法查箱记录。'};
+          if(!scope||!this.bridge?.connected)return {failed:true,text:'当前账号或世界尚未确认，无法查箱记录。',
+            feedback:{outcomeKind:'fail_auth_guard',code:'storage_scope_unavailable'}};
           const at=args.at as [number,number,number]|undefined;
           const needle=[args.item,args.query].filter(Boolean).join(' ');
           const data=this.campStock.recallStorage(scope,needle,at?{x:at[0],y:at[1],z:at[2]}:undefined);
@@ -5984,11 +6536,11 @@ export class MinecraftWorld implements World {
           return {text:JSON.stringify(data),data};
         }
         if (args.detail==='camp') return this.campTool(args,false);
-        if (args.camp!==undefined) return {failed:true,text:'查询营地请用 detail:"camp"。'};
+        if (args.camp!==undefined) return invalidBag('查询营地请用 detail:"camp"。');
         if (args.detail === 'equipment') {
           ctx.signal?.throwIfAborted();
           if (Object.keys(args).length !== 1)
-            return { failed: true, text: '查穿戴装备仅使用 detail:"equipment"。' };
+            return invalidBag('查穿戴装备仅使用 detail:"equipment"。');
           const snap = this.snapshot({ scanBlocks: false });
           if (!snap?.invSynced) return { failed: true, text: '当前连接的背包还未同步，穿戴装备未知。' };
           const data = { source: 'current-inventory', equipment: snap.equipment };
@@ -5999,7 +6551,7 @@ export class MinecraftWorld implements World {
         if (args.detail === 'book') {
           ctx.signal?.throwIfAborted();
           if (Object.keys(args).some(key => !['detail', 'windowSlot', 'page'].includes(key)))
-            return { failed: true, text: '读书仅使用 detail:"book"、windowSlot 和 page。' };
+            return invalidBag('读书仅使用 detail:"book"、windowSlot 和 page。');
           const slots = this.bridge?.bot?.inventory?.slots;
           if (!this.bridge?.connected || !this.bridge.invSynced || !slots || slots.length < 45)
             return { failed: true, text: '当前连接的背包还未同步，书本目录未知。' };
@@ -6016,13 +6568,13 @@ export class MinecraftWorld implements World {
           }
         }
         if (args.windowSlot !== undefined || args.page !== undefined)
-          return { failed: true, text: '书本槽位和页码仅可用于 detail:"book"。' };
+          return invalidBag('书本槽位和页码仅可用于 detail:"book"。');
         if ((args.offset !== undefined || args.revision !== undefined) && args.detail !== 'changes')
-          return {failed:true,text:'库存变化分页仅可用于 detail:"changes"。'};
+          return invalidBag('库存变化分页仅可用于 detail:"changes"。');
         if (typeof args.item === 'string' && !/^[^\p{Cc}\p{Cf}]{1,64}$/u.test(args.item.trim().replace(/^minecraft:/i,'')))
-          return {failed:true,text:'[物资查询] 物品名格式不对。'};
+          return invalidBag('[物资查询] 物品名格式不对。');
         if (args.requirements !== undefined) {
-          if (args.item !== undefined || (args.detail && args.detail !== 'summary')) return { failed: true, text: 'requirements 是独立的材料核算查询；槽号或单件定位请用另一次查询。' };
+          if (args.item !== undefined || (args.detail && args.detail !== 'summary')) return invalidBag('requirements 是独立的材料核算查询；槽号或单件定位请用另一次查询。');
           try {
             const data = readMaterialBudget(this.bridge?.bot ?? undefined, this.bridge?.invSynced === true, args.requirements);
             const text = JSON.stringify(data);
@@ -6033,7 +6585,7 @@ export class MinecraftWorld implements World {
           }
         }
         if (args.detail === 'changes') {
-          if (args.item !== undefined) return {failed:true,text:'changes 核对随身库存净变化。定位某物品请单独提供 item。'};
+          if (args.item !== undefined) return invalidBag('changes 核对随身库存净变化。定位某物品请单独提供 item。');
           let reading = this.inventoryReading(this.snapshot({scanBlocks:false}))?.reading;
           if (reading && (args.offset !== undefined || args.revision !== undefined)) {
             const page = this.carriedInventory?.page(reading,args.revision,args.offset);
@@ -6061,7 +6613,12 @@ export class MinecraftWorld implements World {
         const itemArg = typeof args.item === 'string' && args.item.trim() ? args.item.trim() : undefined;
         const readout=this.bagReadout(itemArg,args.detail==='slots',args.detail==='storage',category);
         if ((!args.detail || args.detail==='summary') && !category) {
-          const rows = this.currentGoalMaterials(true).filter(r=>!itemArg || r.item===this.campItem(itemArg));
+          const pending = new Set<string>();
+          const rows = this.currentGoalMaterials(true,undefined,pending).filter(r=>!itemArg || r.item===this.campItem(itemArg));
+          if (pending.size) {
+            readout.text += pendingBillNote(pending);
+            readout.stamp += '|pending:'+JSON.stringify([...pending]);
+          }
           if (rows.length) {
             readout.text += '\n以当前蓝图余料为准，旧清单勿重复采。' + goalMaterialsText(rows,12);
             readout.stamp += '|materials:'+JSON.stringify(rows);
@@ -6103,6 +6660,14 @@ export class MinecraftWorld implements World {
       mc_queue: async (args, ctx) => {
         const readout=this.queueReadout(args);
         const repeated=!this.readGate.answered('mc_queue',roundTokenOf(ctx),readout.stamp);
+        if (args.taskId === undefined && args.detail !== 'full' && readout.data && readout.progress) {
+          const recent = this.actionWindow?.recentAdmission(this.actionScope(), readout.stamp);
+          if (recent != null) {
+            const text = this.toolLog('mc_queue',args,readout.progress + ' #' + recent + ' 刚受理，队列未变，等终态事件。');
+            return {text, data:{...readout.data,redundantPoll:true,reused:true},
+              feedback:{outcomeKind:'ok_reused',code:'post_admission_poll',redundantPoll:true}};
+          }
+        }
         let compactPollText: string | null = null;
         if (args.taskId === undefined && args.detail !== 'full' && readout.progress) {
           const runningId = (readout.data?.current as { running?: { id?: number } | null } | undefined)?.running?.id ?? null;
@@ -6138,7 +6703,9 @@ export class MinecraftWorld implements World {
         const rawText = compactPollText ?? (repeated && readout.progress ? readout.progress : readout.text);
         const text=this.toolLog('mc_queue',args,rawText);
         if(!readout.data)return text;
-        return {text:args.taskId!==undefined||args.detail==='full'?'[任务读数结构] '+JSON.stringify(readout.data)+'\n'+text:text,data:readout.data};
+        return { ...(repeated && args.taskId===undefined && args.detail!=='full'
+          ? {feedback:{outcomeKind:'ok_reused' as const,code:'queue_unchanged'}} : {}),
+          text:args.taskId!==undefined||args.detail==='full'?'[任务读数结构] '+JSON.stringify(readout.data)+'\n'+text:text,data:readout.data};
       },
       mc_blocked: async (_args, ctx) => this.readOnce('mc_blocked', ctx, () => this.blockedReadout()),
       mc_stop: async () => {
@@ -6152,19 +6719,21 @@ export class MinecraftWorld implements World {
         const bits = [fight, cleared].filter(Boolean);
         return this.toolLog('mc_stop', {}, bits.length > 0 ? bits.join(';') : '手上本来就没有在做的事,队列也是空的');
       },
-      mc_escape: async () => {
-        this.resetObserveCounters();
-        const from = this.bridge?.bot?.entity?.position?.clone();
-        const result = await this.doEscape();
+      mc_escape: async (_args, ctx) => {
+        const bot = this.bridge?.bot;
+        const from = bot?.entity?.position?.clone();
+        const outcome = await this.requestEscape(ctx?.signal);
+        if (outcome.data?.sent) this.resetObserveCounters();
         const to = this.bridge?.bot?.entity?.position;
-        if (from && to && from.distanceTo(to) >= 8) this.reopenMemoryAfterTravel();
-        return this.toolLog('mc_escape', {}, result);
+        if (!outcome.failed && bot === this.bridge?.bot && from && to && from.distanceTo(to) >= 8) this.reopenMemoryAfterTravel();
+        this.toolLog('mc_escape', {}, outcome.text);
+        return outcome;
       },
     };
     return [...minecraftToolDecls().map((decl) => ({
       ...(decl.name === 'mc_query' ? serverQueryTool(this.serverQueryDefinitions()) : decl),
-      handler: handlers[decl.name],
-    })), ...this.extensionTools()];
+      handler: withReadSelectorRepair(decl.name, handlers[decl.name]!),
+    })), ...this.extensionTools()].map(tool => this.guardedTool(tool));
   }
 
   protected methodState(): Record<string, unknown> {
@@ -6286,11 +6855,12 @@ export class MinecraftWorld implements World {
     }
     const work = run.routine && run.result && typeof run.result === 'object'
       && (run.result as { schema?: string }).schema === 'agent-mc.work/v1' ? run.result as Record<string, unknown> : undefined;
+    const resultStatus = workTermination(run);
     const workSummary = work ? { routine: run.routine, outcome: work.outcome, goalCompleted: work.goalCompleted,
       reason: work.reason, remaining: work.remaining, inventoryDelta: work.inventoryDelta } : undefined;
     let blobs: BlobInput[] | undefined = receipt ? [{ bytes: new TextEncoder().encode(JSON.stringify({ ...receipt, versions: procedure!.versions })),
       mime: PROCEDURE_RECEIPT_MIME, name: 'procedure-run.json', fallbackText: '方法完整执行回执；按执行 UUID 查询摘要，再按调用编号展开。' }] : undefined;
-    if (work) (blobs ??= []).push({ bytes: new TextEncoder().encode(JSON.stringify({ runId: run.id, executionId: `${this.executionEpoch}:${run.id}`,
+    if (work) (blobs ??= []).push({ bytes: new TextEncoder().encode(JSON.stringify({ runId: run.id, executionId: this.methodExecutionId(run.id),
       sourceHash: run.sourceHash, routine: run.routine, startedAt: run.startedAt, endedAt: run.endedAt, result: work })),
       mime: 'application/json', name: 'work-run.json', fallbackText: '工作脚本实际结果；原始逐格记录与库存净变化，不自动重放。' });
     const returned = !procedure && !work && run.status === 'completed' && run.result != null ? JSON.stringify(run.result) : undefined;
@@ -6312,7 +6882,9 @@ export class MinecraftWorld implements World {
       + (shortResult ? `程序返回值 ${shortResult}。` : '')
       + (workSummary ? `工作结果 ${workSummary.outcome}，goalCompleted=${String(workSummary.goalCompleted)}，原因 ${String(workSummary.reason)}；逐格回执已保存。` : '')
       + '脚本结束不等于原目标已达成。核对执行后状态，修订方法并记录已验证范围。', true,
-    { execution:{kind:'method',id:`${this.executionEpoch}:${run.id}`,phase:run.status==='validated'?'validated':run.status==='completed'?'completed':run.status==='cancelled'?'cancelled':'blocked',terminal:true,goalCompleted:false,evidence:{sourceHash:run.sourceHash,receipt:receipt??null,...(workSummary ? {work:workSummary} : {})}}, meta: { runId: run.id, sourceHash: run.sourceHash, status: run.status, ...(workSummary ? {work:workSummary} : {}), ...(receipt ? { procedureReceipt: {
+    { execution:{kind:'method',id:this.methodExecutionId(run.id),phase:resultStatus.phase,terminal:true,
+       goalCompleted:false,evidence:{sourceHash:run.sourceHash,receipt:receipt??null,
+         ...(resultStatus.code?{code:resultStatus.code}:{}),...(workSummary ? {work:workSummary} : {})}}, meta: { runId: run.id, sourceHash: run.sourceHash, status: run.status, ...(workSummary ? {work:workSummary} : {}), ...(receipt ? { procedureReceipt: {
       schema: receipt.schema, executionId: receipt.executionId, root: receipt.root, status: receipt.status } } : {}) }, blobs });
   }
 
@@ -6417,50 +6989,31 @@ export class MinecraftWorld implements World {
     return { outcome, structureEvidence };
   }
 
-  private ownBaseFactSummary(bot: Bot, pos: { x: number; y: number; z: number }): string | null {
+  private ownBaseFactSummary(bot: Bot, pos: { x: number; y: number; z: number },
+    goals: readonly MinecraftGoal[] = [], onDemand = false): string | null {
+    const world = readWorldIdentity(bot).key;
     const dim = dimensionOf(bot);
-    const worldKey = readWorldIdentity(bot).key;
-    const nearbyBlueprints = this.blueprints.list()
-      .flatMap((d) => {
-        const b = this.blueprints.binding(d.key);
-        if (!b) return [];
-        const [ax, ay, az] = b.anchor;
-        const [sx, sy, sz] = d.blueprint.size_xyz;
-        const cx = ax + sx / 2, cy = ay + sy / 2, cz = az + sz / 2;
-        const dist = Math.hypot(cx - pos.x, cy - pos.y, cz - pos.z);
-        if (dist > 56) return [];
-        const done = b.cursor >= d.plan.steps.length;
-        const started = b.startedAt !== null || b.cursor > 0;
-        const status = done ? '已完工' : started ? '在建' : '未开工';
-        return [{
-          dist,
-          unstarted: !done && !started,
-          text: `「${d.name || d.key}」(${d.key}, [${ax},${ay},${az}]..[${ax + sx - 1},${ay + sy - 1},${az + sz - 1}], ${b.cursor}/${d.plan.steps.length}${status})`,
-        }];
-      })
-      .sort((a, b) => Number(a.unstarted) - Number(b.unstarted) || a.dist - b.dist)
-      .slice(0, 3);
-    const workSites = this.works.summarizeSites(dim, pos, 48);
-    let verifiedWorkCells = 0;
-    let legacyWorkCells = 0;
-    for (const s of workSites) {
-      if (worldKey && s.world === worldKey) verifiedWorkCells += s.cellCount;
-      else if (s.world === null) legacyWorkCells += s.cellCount;
+    // This read may run between a dimension packet and syncRealm. Never use
+    // the previous site's coordinates to introduce the new location.
+    if (!world || this.bridge?.bot !== bot || this.blueprints.realm !== this.realmKey()
+      || this.blueprints.dimension !== normalizeDimension(dim)) return null;
+    const selected = goals.flatMap(g => g.status === 'blocked' || g.status === 'paused'
+      ? [] : [g.blueprint, g.target].filter((v): v is string => typeof v === 'string' && !!v));
+    const nearby = this.blueprints.nearbyRecord(pos, this.activeBuildingBlueprintKey, new Set(selected));
+    let owned = 0, legacy = 0;
+    for (const s of this.works.summarizeSites(dim, pos, 48)) {
+      if (s.world === world) owned += s.cellCount;
+      else if (s.world === null) legacy += s.cellCount;
     }
-    const nearbyChests = this.chests.uniqueChestsIn(dim).filter(
-      (c) => Math.hypot(c.x - pos.x, c.y - pos.y, c.z - pos.z) <= 32,
-    );
-    if (nearbyBlueprints.length === 0 && verifiedWorkCells + legacyWorkCells === 0 && nearbyChests.length === 0) {
-      return null;
-    }
-    const segs: string[] = [];
-    if (nearbyBlueprints.length > 0) segs.push(`本人绑定蓝图：${nearbyBlueprints.map(b => b.text).join('、')}`);
-    const totalWorks = verifiedWorkCells + legacyWorkCells;
-    if (totalWorks > 0) {
-      segs.push(`周边自建账本 ${totalWorks} 格（同世界已核验 ${verifiedWorkCells}${legacyWorkCells > 0 ? ` / 旧版待认领 ${legacyWorkCells}` : ''}）`);
-    }
-    if (nearbyChests.length > 0) segs.push(`32 格内已登记箱子 ${nearbyChests.length} 口`);
-    return `[本人自建基地/结构] 当前位于/靠近你自己的建筑区域：${segs.join('；')}。清理改造自家区域时：工作台/自建块用 built:"remove"，箱子先 take 转存再用单格 storage:"remove"（带告示牌/火把时先拆附着件或同时带 built:"remove"）。`;
+    const chests = this.chests.uniqueChestsIn(dim)
+      .filter(c => Math.hypot(c.x - pos.x, c.y - pos.y, c.z - pos.z) <= 32).length;
+    const fields = [nearby, owned && `自建${owned}格`, legacy && `旧账待核${legacy}格`,
+      chests && `登记箱${chests}口(32格内，非权属)`].filter(Boolean);
+    if (!fields.length) return null;
+    const help = onDemand && owned
+      ? '。确认有权改造才用 built:"remove"，箱子先 take 转存再用单格 storage:"remove"。'
+      : '';
+    return '[附近记录] ' + fields.join('；') + help;
   }
 
   private analyze(args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome {
@@ -6469,11 +7022,16 @@ export class MinecraftWorld implements World {
     const keys = (allowed: string[]) => Object.keys(args).every(key => key === 'op' || allowed.includes(key));
     if (ctx.signal?.aborted) return fail('Minecraft analysis request was cancelled.');
     if (op === 'status' || op === 'cancel') {
-      if (!keys(['job_id']) || typeof job_id !== 'string' || job_id.length > 40) return fail('请给出原任务号 job_id。');
+      if (!keys(['job_id']) || typeof job_id !== 'string' || !job_id.trim() || job_id.length > 40)
+        return {failed:true,text:'status/cancel 只收原分析回执的 jobId，填入 job_id。没有编号就等 minecraft.analysis 事件，不猜编号。',
+          data:{status:'invalid_arguments',executed:false,code:'arguments.analysis_id'}};
+      const unavailable:ToolOutcome={failed:true,text:'本次连接没有对应的可用分析任务。核对原 jobId 或等结果事件，勿重发。',
+        data:{status:'precondition',executed:false,code:'analysis_job_unavailable'},
+        feedback:{outcomeKind:'fail_precondition',code:'analysis_job_unavailable',terminalNoRetry:true}};
       if (op === 'cancel') return this.analysisJobs.cancel(job_id)
-        ? { text: '已请求取消 ' + job_id } : fail('该任务已结束或不属于本次连接。');
+        ? { text: '已请求取消 ' + job_id } : unavailable;
       const receipt = this.analysisJobs.read(job_id);
-      return receipt ? { text: JSON.stringify(receipt), data: { ...receipt } } : fail('本次连接没有这条近期记录。');
+      return receipt ? { text: JSON.stringify(receipt), data: { ...receipt } } : unavailable;
     }
     const bot = this.bridge?.bot;
     const host = this.host;
@@ -6515,9 +7073,9 @@ export class MinecraftWorld implements World {
     } else if (op === 'view' || op === 'battle') {
       const { mode: viewMode, purpose: viewPurpose, focus, force_image, godview } = args;
       if (op === 'battle' && !keys(['focus'])) return fail('战况分析只接收可选的 focus。');
-      if (!keys(['mode', 'purpose', 'focus', 'force_image', 'godview'])) return fail(SCENE_REVIEW_ARGUMENT_ERROR);
+      if (!keys(['mode', 'purpose', 'focus', 'force_image', 'godview'])) return invalidSceneReview(args, 'view');
       const request = parseSceneReview({ mode: viewMode, purpose: viewPurpose, focus, force_image, godview });
-      if (!request) return fail(SCENE_REVIEW_ARGUMENT_ERROR);
+      if (!request) return invalidSceneReview(args, 'view');
       const review = host.reviewMinecraftScene;
       if (!review) return fail('分析模型未配置。可用 mc_review_view 看图或 mc_observe 读取现场。');
       const { mode, purpose, focus: question } = request;
@@ -6626,7 +7184,7 @@ export class MinecraftWorld implements World {
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
       const goalsLine = ((focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
-        ? goalContinuityLine(focus) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered, (k) => this.blueprints.noteOf(k), this.goalWorld()))).slice(0, 600);
+        ? goalContinuityLine(focus) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered, (k) => this.blueprintNoteOf(k), this.goalWorld()))).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
       const last = this.lastFinishedTask;
       const lastTaskLine = renderLastTaskReadout(last
@@ -6664,9 +7222,13 @@ export class MinecraftWorld implements World {
       };
     } else return fail('请选择 view、battle、blueprint、diagnose、script、status 或 cancel。');
     const accepted = this.analysisJobs.submit(work);
-    if ('error' in accepted) return fail(accepted.error);
+    if ('error' in accepted) return {text:accepted.error, failed:true,
+      data:{status:'blocked',code:accepted.code,executed:false},
+      feedback:{outcomeKind:accepted.code==='analysis-busy' ? 'fail_busy' : 'fail_precondition',
+        code:accepted.code,terminalNoRetry:true}};
     return { text: `后台分析 ${accepted.receipt.jobId}${accepted.reused ? ' 已在进行' : ' 已受理'}。结果将随事件送达。`,
-      data: { ...accepted.receipt }, meta: { analysis: accepted.receipt } };
+      data: { ...accepted.receipt }, meta: { analysis: accepted.receipt },
+      ...(accepted.reused ? {feedback:{outcomeKind:'ok_reused' as const,code:'analysis-pending'}} : {}) };
   }
 
   /**
@@ -7545,8 +8107,9 @@ export class MinecraftWorld implements World {
       if (category === 'food' && !Object.keys(bot.registry?.foodsByName ?? {}).length)
         return {stamp:'slots:food:unavailable',text:'[背包槽位] 食物注册表尚不可用，随身食物未知。可去掉 category 查看全部槽位。'};
       const data=inventorySlotReadout(bot.inventory.slots,item,bot.registry,category);
-      const text=JSON.stringify(data);
-      return {stamp:`slots:${text}`,text,data};
+      const raw=JSON.stringify(data);
+      const view=raw.length > 1000 ? slotTextView(data) : data;
+      return {stamp:`slots:${raw}`,text:view===data ? raw : JSON.stringify(view),data};
     }
     if (item?.trim()) {
       const data=this.carriedItem(item,snap.invSynced);
@@ -7702,6 +8265,7 @@ export class MinecraftWorld implements World {
    * 最近一单的终态。onTaskReport 每收一条非反射汇报就换掉这一格 —— 那条回执本身
    * 早被后续事件挤出上下文,而「我刚才那一单到底怎么了」正是她最常拿重下单去问的事。
    */
+  private unresolvedFailure?: { at:number; kind:'blocked'; taskId:number };
   protected lastFinishedTask: { at: number; kind: string; text: string; taskId?: number; steps?: TaskReport['steps'] } | null = null;
   protected readonly taskReadouts = new Map<number, NonNullable<MinecraftWorld['lastFinishedTask']>>();
 
@@ -7812,7 +8376,7 @@ export class MinecraftWorld implements World {
         }))),
       } : null;
     },
-    invoke: (args) => this.setGoal(args),
+    invoke: (args,markPackRejection) => this.setGoal(args,markPackRejection),
     log: (args, text) => this.toolLog('mc_goal', args, text),
   });
 
@@ -7842,8 +8406,21 @@ export class MinecraftWorld implements World {
   // object that was addressed so a subsequent bare slot drop can't erase it.
   private readonly rejectedGoalBlocks = new WeakSet<MinecraftGoal>();
 
-  private parseGoalRequest(args: Record<string, unknown>, table: GoalTable) {
+  private parseGoalRequest(args: Record<string, unknown>, table: GoalTable): ReturnType<typeof parseGoal> {
     const op = parseGoal(args, table);
+    if (!('error' in op) && (op.kind==='add' || op.kind==='revise')) {
+      const issue=goalBlockTypeIssue(op.plan,this.bridge?.bot?.registry);
+      if (issue) return {error:issue};
+    }
+    // Keep capacity authoritative, including malformed adds. A valid proposal
+    // can still point to its existing slot without running any goal mutation.
+    if ('error' in op && op.code === 'GOAL_BOARD_FULL') {
+      const proposed = parseGoal(args);
+      if (!('error' in proposed) && proposed.kind === 'add') {
+        const issue = this.goalConflict({ ...proposed, kind: proposed.trackingKind }, table.list);
+        if (issue) return {...op, error: issue + ' ' + op.error};
+      }
+    }
     if ('error' in op && Object.keys(args).length === 1 && args.block && typeof args.block === 'object') {
       const { slot } = args.block as Record<string, unknown>;
       const goal = table.list.find(g => g.slot === slot);
@@ -7852,7 +8429,7 @@ export class MinecraftWorld implements World {
     return op;
   }
 
-  protected setGoal(args: Record<string, unknown>): string {
+  protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void): string {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
@@ -7862,14 +8439,14 @@ export class MinecraftWorld implements World {
       // the owner of an external commitment. Never bypass its evidence gate.
       if (goal && (!op.confirmation || op.confirmation.expectedRevision === (goal.revision ?? 1))) {
         const refusal = this.extensionGoalDropRejection?.(goal);
-        if (refusal) return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销。${refusal}`;
+        if (refusal) { markPackRejection?.(); return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销。${refusal}`; }
       }
     }
     if (op.kind === 'drop' && !op.confirmation) {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal && (goal.status ?? 'active') === 'active') {
         const reason = this.rejectedGoalBlocks.has(goal) ? '上次阻塞未登记'
-          : this.goalConflict(goal, table.list.filter(g => g !== goal), goal.slot);
+          : this.goalConflict(goal, table.list.filter(g => g !== goal), goal.slot, markPackRejection);
         if (reason) return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销（${reason}）。用 block:{slot,reason} 记录后先排障，或 pause 暂放。仅确已取消才用 drop:{slot,expectedRevision,reason}。`;
       }
     }
@@ -7906,7 +8483,7 @@ export class MinecraftWorld implements World {
         : old && op.kind === 'revise' && op.expectedRevision === (old.revision ?? 1)
           ? { ...old, ...op, kind: old.kind } : op.kind === 'resume' ? old : undefined;
       if (next) {
-        const conflict = this.goalConflict(next, table.list.filter(g => g !== old), old?.slot);
+        const conflict = this.goalConflict(next, table.list.filter(g => g !== old), old?.slot, markPackRejection);
         if (conflict) return '[mc_goal 失败] ' + conflict;
         if (op.kind === 'revise' && op.restartAttempt && old) {
           // Derive the new key from current server evidence only. Never trust
@@ -7962,7 +8539,7 @@ export class MinecraftWorld implements World {
         const checkpoint = registered && op.kind === 'milestone'
           ? { do: registered.do, judgment: registered.judgment, claim: op.judgment } : undefined;
         const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope, checkpoint);
-        if (issue) return '#' + goal.slot + ' 验收未通过：' + issue;
+        if (issue) { markPackRejection?.(); return '#' + goal.slot + ' 验收未通过：' + issue; }
         const criterion = [step, registered?.judgment].filter(Boolean).join(' ');
         const fullCount = /(?:^|\D)([1-9]\d{0,6})\s*\/\s*\1(?!\d)/u.exec(criterion);
         const finalBuild = op.kind === 'done' || (goal.blueprint && fullCount &&
@@ -8037,22 +8614,35 @@ export class MinecraftWorld implements World {
     }, (k) => this.blueprintNoteOf(k, op.kind === 'query', verifiedDesigns), (k) => verifiedSite ?? this.goalDoneSurvey(k), this.goalWorld(), (g) => {
       if (!g.blueprint || !this.blueprints.get(g.blueprint)) return null;
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
-      const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint);
+      const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
+      if (!remaining) return '材料待原址复测，勿按旧清单或游标补采。';
       if (remaining.length === 0) return '材料就绪: 无剩余放置材料';
+      const bot = this.bridge?.bot;
+      if (!bot?.inventory || inventoryReadState(bot, this.bridge?.invSynced === true).phase !== 'ready')
+        return '背包待同步，勿按旧库存补料。';
       const bill = billForSteps(remaining, this.stockNow());
-      const readyKinds = bill.lines.filter(l => l.missing === 0).length;
-      const missing = bill.lines.filter(l => l.missing > 0).slice(0, 4).map(l => `${zhName(l.item)}×${l.missing}`);
-      const missingCount = bill.lines.filter(l => l.missing > 0).length;
-      return missingCount === 0
-        ? `材料就绪: ${readyKinds}/${bill.lines.length} 项在账齐备`
-        : `材料就绪: ${readyKinds}/${bill.lines.length} 项齐备，按历史账尚缺 ${missing.join('、')}${missingCount > 4 ? ' 等' : ''}`;
-    }, confirmedNewAttempt);
+      const gaps = bill.lines.filter(l => l.need > l.carried);
+      const missing = gaps.slice(0,4).map(l=>zhName(l.item)+'×'+(l.need-l.carried));
+      return gaps.length ? '随身还缺 '+missing.join('、')+(gaps.length>4?' 等':'')+'；先核实储物，再决定补采。'
+        : '清单材料已随身备够，仍须按现场验收。';
+    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined);
     if (op.kind === 'block' || op.kind === 'pause' || op.kind === 'resume' || op.kind === 'revise' || op.kind === 'milestone') {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal && op.kind === 'block' && goal.status !== 'blocked') this.rejectedGoalBlocks.add(goal);
       else if (goal && this.rejectedGoalBlocks.has(goal) && writeBefore !== writeState()) this.rejectedGoalBlocks.delete(goal);
     }
-    if(op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{'))
+    const revised = op.kind==='revise' && table.list.find(g=>g.slot===op.slot)?.revision!==revisionBefore && receipt.startsWith('{');
+    // A legacy verify string is valid, but is a host judgment. Do not turn
+    // prose into a guessed predicate or imply that dispatch verified a goal.
+    if (revised || (op.kind==='add' && table.list.some(goal=>goal.plan===op.plan))) {
+      const plan = (args[op.kind] as {plan?:unknown} | undefined)?.plan;
+      if (Array.isArray(plan) && plan.some(step=>typeof step?.verify==='string')) {
+        const hint='文字 verify 已按 judgment 登记，需另核实。检查当前库存、位置或方块可用 verify 对象。';
+        if (revised) receipt=JSON.stringify({...JSON.parse(receipt),verificationNote:hint});
+        else receipt+=' '+hint;
+      }
+    }
+    if(revised)
       this.emit('minecraft.goal.revision',receipt,false,{trigger:'piggyback',meta:{goalRevision:JSON.parse(receipt)}});
 
     if (closingGoal && !table.list.includes(closingGoal) && (op.kind === 'done' || op.kind === 'drop')) {
@@ -8073,6 +8663,18 @@ export class MinecraftWorld implements World {
       this.bindGoalAttempts(table);
     }
     const notices = [...before, ...after];
+    if (op.kind==='add' || op.kind==='revise' || op.kind==='milestone' || op.kind==='done' || op.kind==='query') {
+      const bot=this.bridge?.bot;
+      if (bot?.entity && this.bridge?.invSynced===true && !nativeBodyBlockedReason(bot)) {
+        const ctx=this.goalProbeContext(bot);
+        for (const goal of table.list) {
+          if ((goal.status && goal.status!=='active') || (op.kind==='add' ? goal.plan!==op.plan :
+            op.kind!=='query' && goal.slot!==op.slot)) continue;
+          const hint=equippedGoalHint(goal.plan,ctx);
+          if (hint) {notices.unshift(`#${goal.slot} v${goal.revision??1} ${hint}`);break;}
+        }
+      }
+    }
     if (notices.length > 0) receipt += `\n[目标旁证] ${notices.join('；')}`;
     if (writeState() !== writeBefore) {
       this.markGoalWrite();
@@ -8103,12 +8705,12 @@ export class MinecraftWorld implements World {
           const distNote = dist !== null && dist > 64 ? `, 距约 ${Math.round(dist)} 格` : '';
           const eff = this.blueprints.effectiveProgress(d, b);
           const pctText = eff.matchedCells !== null
-            ? `实测 ${eff.pct}%（${eff.matchedCells}/${eff.totalCells} 格，游标 ${b.cursor}/${d.plan.steps.length}）`
-            : `进度 ${b.cursor}/${d.plan.steps.length}（${eff.pct}%）`;
+            ? `上次实测 ${eff.pct}%（${eff.matchedCells}/${eff.totalCells} 格，游标 ${b.cursor}/${d.plan.steps.length}）`
+            : `上次游标 ${b.cursor}/${d.plan.steps.length}（${eff.pct}%）`;
           return `「${d.name || d.key}」(${d.key}, ${pctText}, 锚点 [${b.anchor.join(',')}]${distNote})`;
         });
       if (unfinished.length > 0) {
-        receipt += `\n[在建未完工蓝图] ${unfinished.join('；')} — 若仍需收尾请直接 build confirm:true 或挂进 mc_goal，勿遗忘。`;
+        receipt += `\n[在建未完工蓝图] ${unfinished.join('；')} — 先核对现场与权限，再决定续建。`;
       }
     }
     return receipt;
@@ -8233,19 +8835,33 @@ export class MinecraftWorld implements World {
    * 没连上服务器时整单不受理:一条断言都对不了,给一份"全没加载"的空账反而像结论。
    */
   protected runCheck(args: Record<string, unknown>): string {
+    return this.checkReceipt(args).text;
+  }
+
+  private lastCheckDigest?: {at:number;digest:string};
+
+  private checkReceipt(args: Record<string, unknown>): ToolOutcome {
     const bot = this.bridge?.bot;
-    if (!bot) return '[mc_check] 角色尚不可操作，对不了账；连接、密码提交、认证成功与进世界分别确认。当前状态：'
-      + JSON.stringify(this.bridge?.connectionState ?? { active: false, ready: false });
+    if (!bot) return {text:'[mc_check] 角色尚不可操作，对不了账；连接、密码提交、认证成功与进世界分别确认。当前状态：'
+      + JSON.stringify(this.bridge?.connectionState ?? { active: false, ready: false }),
+      failed:true,feedback:{outcomeKind:'fail_precondition',code:'checks.unavailable'},data:{verified:null,verdicts:[]}};
     // 蓝图与路标两类断言查的是 realm 域的表:取之前先对一次命名空间
     this.syncRealm();
     const world = this.checkWorld(bot);
     const parsed = parseChecks(args, world.knowsBlock);
-    if ('error' in parsed) return `[mc_check 失败] ${parsed.error}`;
-    const report = renderChecks(parsed, world);
+    if ('error' in parsed) return {text:`[mc_check 失败] ${parsed.error}`,failed:true,
+      feedback:{outcomeKind:'fail_schema',code:'arguments.checks'},data:{verified:null,verdicts:[]}};
+    const {text,verdicts,verified}=checkReport(parsed,world);
+    const data={verdicts,verified};
+    if (parsed.every(a=>!a.ok)) return {text,failed:true,feedback:{outcomeKind:'fail_schema',code:'arguments.checks'},data};
+    if (verdicts.every(v=>v==='error')) return {text,failed:true,feedback:{outcomeKind:'fail_precondition',code:'checks.unavailable'},data};
+    const code=verdicts.includes('error') ? 'checks.partial' :
+      verified===null ? 'checks.inconclusive' : verified ? 'checks.matched' : 'checks.unmet';
+    const reply: ToolOutcome={text,data,feedback:{outcomeKind:'ok',code}};
     // "is: water" is an identity assertion, not a source-level or site verdict.
     // Preserve its literal result even when a caller queried the foundation.
     const probes = parsed.flatMap(a => a.ok && a.assert.kind === 'at' && a.assert.is === 'water' ? [a.assert.at] : []);
-    if (!probes.length) return report;
+    if (!probes.length) return reply;
     for (const {key} of this.blueprints?.list?.() ?? []) {
       const site = this.checkSite(key);
       if (!site?.anchor || !site.plan.steps.some(step => step.item === 'water_bucket')) continue;
@@ -8263,10 +8879,11 @@ export class MinecraftWorld implements World {
         (channel(wrongLayer[0],wrongLayer[1]+1,wrongLayer[2]) ? wrongLayer[1]+1 : wrongLayer[1]-1)
         + '，所查 Y=' + wrongLayer[1] + ' 不是水层，勿据此开挖或倒水。' : '';
       const measured = this.currentIrrigation(key);
-      return report + '\n[蓝图 ' + key + '] ' + hint + '单格有水不等于源水或全图完工。'
+      reply.text += '\n[蓝图 ' + key + '] ' + hint + '单格有水不等于源水或全图完工。'
         + (measured ? measured.summary : '按蓝图整体验收，当前没有完整现场读数。');
+      break;
     }
-    return report;
+    return reply;
   }
 
   /**
@@ -8274,6 +8891,7 @@ export class MinecraftWorld implements World {
    * 不缓存也不预取。遮挡、超距、未加载或读取失败都可能返回 null，回执保留未知。
    */
   protected checkWorld(bot: NonNullable<Bridge['bot']>): CheckWorld {
+    const ready=this.bridge?.invSynced!==false && inventoryReadConfirmed(bot);
     bot=observationView(bot);
     const registry = (bot.registry as { blocksByName?: Record<string, unknown> } | undefined)?.blocksByName;
     const peek = this.blockPeek(bot);
@@ -8296,6 +8914,7 @@ export class MinecraftWorld implements World {
           return null; // 对账读不到则保留未知，不推断未加载或空气
         }
       },
+      inventoryReady: () => ready,
       inventory: () => {
         const m = new Map<string, number>();
         for (const it of bot.inventory?.items?.() ?? []) m.set(it.name, (m.get(it.name) ?? 0) + it.count);
@@ -8393,6 +9012,8 @@ export class MinecraftWorld implements World {
       realm: this.realmKey(),
       dimension,
       world: this.checkWorld(bot),
+      inventoryReady: () => this.bridge?.invSynced!==false && !bot.currentWindow && inventoryReadConfirmed(bot),
+      equipment: () => this.bridge?.invSynced===true ? readGearIds(bot.inventory?.slots) : {},
       position: () => {
         const p = bot.entity.position;
         return [p.x, p.y, p.z];
@@ -8538,7 +9159,8 @@ export class MinecraftWorld implements World {
           if (!site || site.startedAt === null) return [];
           const progress = this.blueprints.effectiveProgress(design, site);
           return [{ key: design.key, cursor: site.cursor, total: design.plan.steps.length,
-            completed: progress.pct === 100, percent: progress.pct }];
+            completed: progress.pct === 100 && progress.matchedCells != null
+              && progress.matchedCells === progress.totalCells && progress.totalCells > 0, percent: progress.pct }];
         }),
       } };
       case 'import': return this.importBlueprintTemplate(op.id, op.label);
@@ -8863,14 +9485,20 @@ export class MinecraftWorld implements World {
     if (!design) {
       return { text: `[mc_blueprint 失败] 蓝图「${key}」未装载，先用 {} 查看已装载列表或 catalog 导入模板。`, failed: true };
     }
+    this.billSurveys?.delete(key);
     const live = this.localProjectReading(key);
     const site = this.blueprints.binding(key);
     const estimate = !live && (site?.startedAt != null || site?.protectExisting);
+    const steps = live?.remaining ?? (estimate && !this.blueprintResourceReadings.has(key)
+      ? null : this.blueprintRemainingBill(design.key,'confirmed'));
+    if (!steps) {
+      return { text: '未能完整复测工地。请在原址加载后复测，不按施工游标补采或换料。' };
+    }
     const prepPlan = buildBlueprintPrepPlan({
       key: design.key,
       name: design.name,
       sizeXYZ: design.blueprint.size_xyz,
-      steps: live?.remaining ?? this.blueprintRemainingBill(design.key),
+      steps,
     }, stockCtx);
     const personal=personalWithdrawals(samples,prepPlan.withdraw,prepPlan.chestWithdrawals ?? []);
     return {
@@ -8941,16 +9569,43 @@ export class MinecraftWorld implements World {
     return JSON.stringify([this.realmKey(), normalizeDimension(this.bridge?.bot?.game?.dimension), key, versionId, anchor]);
   }
 
-  protected blueprintRemainingBill(key: string): BlueprintStep[] {
+  // A construction cursor is only the contiguous prefix. After a reconnect
+  // finished cells beyond the first gap must not become a shopping list.
+  // Keep read-only surveys separate from the mutable placement ledger.
+  private billSurveys?: Map<string, { bot: Bot; scope: string; expires: number; steps: BlueprintStep[] | null }>;
+
+  protected blueprintRemainingBill(key: string): BlueprintStep[];
+  protected blueprintRemainingBill(key: string, mode: 'confirmed'): BlueprintStep[] | null;
+  protected blueprintRemainingBill(key: string, mode?: 'confirmed'): BlueprintStep[] | null {
     const design = this.blueprints.get(key);
     if (!design) return [];
     const bound = this.blueprints.binding(key);
+    const bot = this.bridge?.bot;
     const reading = this.blueprintResourceReadings.get(key);
-    const fresh = !!reading && reading.bot === this.bridge?.bot && !!bound
-      && reading.scope === this.blueprintResourceScope(key, design.versionId, bound.anchor);
-    return fresh
-      ? remainingPlacementBillSteps(design.plan.steps.filter((step) => reading.remainingSteps.has(step.index)), reading.placements)
-      : design.plan.steps.slice(bound?.cursor ?? 0);
+    const scope = bound && this.blueprintResourceScope(key, design.versionId, bound.anchor);
+    if (reading && bot && reading.bot === bot && reading.scope === scope) {
+      return remainingPlacementBillSteps(design.plan.steps.filter((step) => reading.remainingSteps.has(step.index)), reading.placements);
+    }
+    if (bound && (bound.startedAt != null || bound.protectExisting)) {
+      if (bot) {
+        const now = Date.now();
+        const stamp = JSON.stringify([scope, this.blueprintPlacementLives?.get(bot), bound.at, bound.startedAt,
+          bound.cursor, bound.matchedCells, bound.doneSteps]);
+        const cache = this.billSurveys ??= new Map();
+        let survey = cache.get(key);
+        if (!survey || survey.bot !== bot || survey.scope !== stamp || survey.expires <= now) {
+          const steps = this.localProjectReading(key)?.remaining ?? null;
+          survey = { bot, scope: stamp, steps, expires: now + (steps ? 15_000 : 1_000) };
+          if (!cache.has(key) && cache.size >= 8) cache.delete(cache.keys().next().value!);
+          cache.set(key, survey);
+        }
+        if (survey.steps) return survey.steps;
+      }
+      // Still protect supplies from stowing/tossing while the site is unloaded.
+      // Unknown quantities are neither "short" nor "ready".
+      if (mode === 'confirmed') return null;
+    }
+    return design.plan.steps.slice(bound?.cursor ?? 0);
   }
 
   protected observeBlueprintRemaining(key: string, versionId: string, anchor: PositionXYZ,
@@ -8963,6 +9618,7 @@ export class MinecraftWorld implements World {
     const activeChanged = this.activeBuildingBlueprintKey !== key;
     this.activeBuildingBlueprintKey = key;
     if (activeChanged) this.bridge?.publishViewerBuildings?.();
+    this.billSurveys?.delete(key);
     this.blueprintResourceReadings.set(key, { bot,
       scope: this.blueprintResourceScope(key, versionId, anchor), remainingSteps: new Set(remainingSteps),
       placements: Object.fromEntries(Object.entries(placements).map(([index, cells]) => [index, cells.map((cell) => [...cell])])),
@@ -9291,7 +9947,7 @@ export class MinecraftWorld implements World {
     return this.blueprints.list()
       .flatMap((design) => {
         const binding = this.blueprints.binding(design.key);
-        if (!binding || binding.cursor >= design.plan.steps.length) return [];
+        if (!binding || this.blueprints.effectiveProgress(design, binding).pct === 100) return [];
         const [ax, ay, az] = binding.anchor;
         const [sx, sy, sz] = design.blueprint.size_xyz;
         const dist = pos
@@ -9351,6 +10007,7 @@ export class MinecraftWorld implements World {
       },
       keys: () => this.blueprints.keys(),
       activeKey: () => this.activeBlueprintKey(),
+      recentBuildKey: () => current() ? this.activeBuildingBlueprintKey : null,
       bind: (key, anchor) => {
         if (!current()) return;
         this.blueprints.bind(key, anchor);
@@ -9427,20 +10084,22 @@ export class MinecraftWorld implements World {
     const lines = all.map((d) => {
       const bound = this.blueprints.binding(d.key);
       const progress = blueprintProgress(d.plan.steps, bound?.cursor ?? 0);
+      const eff = this.blueprints.effectiveProgress(d, bound);
       const where = bound
         ? bound.startedAt === null
           ? `锚点 (${bound.anchor.join(', ')});`
             + (bound.survey
               ? `初探已保存,尚未开工(冲突 ${bound.survey.wrongBlock + bound.survey.shouldBeAir} 格,读不到 ${bound.survey.unknown} 格)`
               : '新版本待现场复测')
-          : `锚点 (${bound.anchor.join(', ')});已施工 ${progress.steps.done}/${progress.steps.total} 步`
-            + `(${Math.round(progress.ratio * 100)}%${progress.layer.y === null ? '' : `,正在第 ${progress.layer.y} 层`}`
+          : `锚点 (${bound.anchor.join(', ')});游标 ${progress.steps.done}/${progress.steps.total} 步`
+            + (eff.matchedCells == null ? '(现场待核' : `(匹配 ${eff.matchedCells}/${eff.totalCells} 格，${eff.pct}%`)
             + `,${CURSOR_AS_OF})`
         : '这个世界里还没开工(第一次 build 要给 at 锚点)';
-      const bill = billForSteps(this.blueprintRemainingBill(d.key), this.stockNow());
+      const remaining = this.blueprintRemainingBill(d.key, 'confirmed');
+      const bill = billForSteps(remaining ?? [], this.stockNow());
       const short = bill.lines.find((line) => line.missing > 0);
       const heldGap = bill.lines.find((line) => line.carried < line.need);
-      const miss = short ? `;按历史账还缺${zhName(short.item)} ${short.missing}`
+      const miss = !remaining ? ';余料待原址复测，勿按游标补采' : short ? `;按历史账还缺${zhName(short.item)} ${short.missing}`
         : heldGap ? `;随身还需${zhName(heldGap.item)} ${heldGap.need - heldGap.carried}`
           + `（容器历史合计 ${heldGap.stored}，需复核来源并取出）`
           : bill.lines.length > 0 ? ';随身材料数量够' : ';无剩余放置材料';
@@ -9675,10 +10334,18 @@ export class MinecraftWorld implements World {
       || this.blueprints.realm !== this.realmKey() || this.blueprints.dimension !== normalizeDimension(bot.game.dimension)
       || design.blueprint.size_xyz.reduce((n,v) => n*v,1) > 1536
       || Math.hypot(p.x-b.anchor[0], p.y-b.anchor[1], p.z-b.anchor[2]) > 40) return null;
-    const d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}), { checkAir: true });
+    let d: ReturnType<typeof diffBlueprint>;
+    try {
+      d = diffBlueprint(design.blueprint, design.plan, b.anchor, (x,y,z) => worldStateAt(bot, {x,y,z}), { checkAir: true });
+    } catch {
+      // A chunk can be unloaded between reading two cells.
+      return null;
+    }
     if (d.unknown) return null;
     const remaining = remainingPlacementBillSteps(d.remaining, d.placements);
-    const pct = Math.round(100 * d.matched / Math.max(1, d.total));
+    const matched = d.total > 0 && d.matched === d.total && !d.missing && !d.remaining.length
+      && !d.conflictCounts['wrong-block'] && !d.conflictCounts['should-be-air'];
+    const pct = matched ? 100 : Math.min(99, Math.round(100 * d.matched / Math.max(1, d.total)));
     if (!design.plan.steps.some(s => s.item === 'water_bucket')) {
       const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格。已扣除实测符合的格子。';
       return { remaining, text, summary: text, pct };
@@ -9703,7 +10370,7 @@ export class MinecraftWorld implements World {
   }
 
   protected blueprintNoteOf(key: string, explicitRead = false, verifiedDesigns?: Set<string>): string | null {
-    // Don't scan ordinary buildings while rendering passive snapshots.
+    // Explicit requests can refresh evidence. Passive views use the bounded bill memo.
     if (explicitRead) {
       const b = this.blueprints.binding(key), bot = this.bridge?.bot;
       if (b?.startedAt && b.cursor > 0 && bot?.entity) {
@@ -9716,8 +10383,9 @@ export class MinecraftWorld implements World {
     }
     const live = this.currentIrrigation(key);
     if (live) return live.text;
-    const remaining = this.blueprintRemainingBill(key);
-    return this.blueprints.noteOf(key, remaining);
+    const remaining = this.blueprintRemainingBill(key, 'confirmed');
+    const note = this.blueprints.noteOf(key, remaining ?? []);
+    return !remaining && note ? note + '，余料待原址复测，勿按游标补采' : note;
   }
 
   /** draft → accepted/current；可选 expected 是后台 job 的同键代次比较并交换边界。 */
@@ -9766,7 +10434,7 @@ export class MinecraftWorld implements World {
         .slice(0, 2)
         .map(({ design: d, binding: b }) => {
           const eff = this.blueprints.effectiveProgress(d, b);
-          return `「${d.name || d.key}」(${d.key}, 实测 ${eff.pct}%, 锚点 [${b.anchor.join(',')}])`;
+          return `「${d.name || d.key}」(${d.key}, 上次${eff.matchedCells === null ? '游标' : '实测'} ${eff.pct}%, 锚点 [${b.anchor.join(',')}])`;
         })
       : [];
     const candidate = !this.blueprints.binding(design.key)?.anchor
@@ -9804,19 +10472,20 @@ export class MinecraftWorld implements World {
       const cursor = binding?.cursor ?? 0;
       const progress = blueprintProgress(current.plan.steps, cursor);
       const eff = this.blueprints.effectiveProgress(current, binding);
+      this.billSurveys?.delete(op.key);
       const live = this.localProjectReading(op.key);
       const pct = live?.pct ?? eff.pct;
-      const remBill = live?.remaining ?? this.blueprintRemainingBill(op.key);
-      const billNote = live?.text ?? this.blueprints.noteOf(op.key, remBill);
+      const remBill = live?.remaining ?? this.blueprintRemainingBill(op.key, 'confirmed');
+      const billNote = live?.text ?? this.blueprints.noteOf(op.key, remBill ?? []);
       const top = materialsTop(current.plan);
-      const short = this.blueprints.shortest(current, cursor, remBill);
+      const short = remBill ? this.blueprints.shortest(current, cursor, remBill) : null;
       const carriedAll = (this.bridge?.bot?.inventory?.items?.() ?? [])
         .reduce((map, it) => map.set(it.name, (map.get(it.name) ?? 0) + it.count), new Map<string, number>());
       const smartSub = short ? suggestBlueprintSubstitute(short.item, carriedAll) : null;
       const resumeNote = !live && binding && binding.startedAt === null && anchor
         ? '（保留原址，先 dryRun 复测已建格与占格）'
         : '';
-      const replaceHint = short?.item === 'water_bucket'
+      const replaceHint = !remBill ? `\n余料待原址复测，整图用量不是缺口，勿按游标补采。若复测证实缺料，再用 mc_blueprint {"replace_material":{"key":"${op.key}","only_unbuilt":true,"from":"<旧方块id>","to":"<同类方块id>"}}。` : short?.item === 'water_bucket'
         ? '\n空桶可重复从 level=0 源水取水，水渠不换成建材。'
         : short
         ? smartSub && smartSub.to !== short.item
@@ -9838,11 +10507,11 @@ export class MinecraftWorld implements World {
           + `版本 ${current.versionId}，摘要 ${current.contentHash}；`
           + `${current.plan.placeCells} 格/${progress.steps.total} 步，`
           + (!anchor ? '当前世界未开工' : live ? '当前实测 '+pct+'%' : binding?.startedAt == null
-            ? '原址待复测' : `锚点 [${anchor.join(',')}]，实测 ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）`)
+            ? '原址待复测' : `锚点 [${anchor.join(',')}]，${eff.matchedCells === null ? '游标估计' : '上次实测'} ${pct}%（游标 ${cursor}/${progress.steps.total}，${CURSOR_AS_OF}）`)
           + (billNote ? `（${billNote}）` : '')
           + resumeNote
           + (candidate ? '，齐地试算 at:['+candidate.join(',')+']，站立 Y'+(candidate[1]+1) : '')
-          + (pct === 100 && anchor ? '\n' + (this.roomLayoutHint(op.key) ?? '') : '')
+          + (live && pct === 100 && anchor ? '\n' + (this.roomLayoutHint(op.key) ?? '') : '')
           + `；用料 top: ${top}。`
           + replaceHint
           + '\n查设计用 inspect:{key,cells:[[x,y,z]]}（图内从 0 起算，世界坐标须减锚点）；施工用 mc_do build。',
@@ -10377,12 +11046,14 @@ export class MinecraftWorld implements World {
     });
     // Recheck in the body process, after host inference and IPC, immediately before admission.
     if (name === 'mc_do' && args.explorationOrigin !== undefined) {
-      const expected = args.explorationOrigin as {position?: number[]; dimension?: string; generation?:number; epoch?:number} | null;
+      const expected = args.explorationOrigin as {position?: number[]; dimension?: string; generation?:number; epoch?:number; worldRevision?:number} | null;
       const bot = this.bridge?.bot, queue = this.executor?.status(), pos = bot?.entity?.position;
       if (!expected || !pos || !Array.isArray(expected.position) || expected.position.length !== 3
         || !expected.position.every(Number.isFinite) || Math.hypot(pos.x-expected.position[0]!,pos.y-expected.position[1]!,pos.z-expected.position[2]!) > 1.5
         || expected.generation !== this.connectionGeneration || expected.epoch !== this.routePositionEpoch
-        || expected.dimension !== normalizeDimension(dimensionOf(bot!)) || !queue || queue.running || queue.waiting.length || queue.hold
+        || expected.dimension !== worldDimensionOf(bot)
+        || (expected.worldRevision !== undefined && expected.worldRevision !== readWorldIdentity(bot).revision)
+        || !queue || queue.running || queue.waiting.length || queue.hold
         || this.methodOwnsBody() || this.combat?.active || this.reflexes?.envActive || bot?.currentWindow) {
         return {text:'探路选择已过时，身体或位置已变化；没有提交动作。',failed:true,data:{status:'stale',executed:false}};
       }
@@ -10392,6 +11063,50 @@ export class MinecraftWorld implements World {
     }
     const mode = parseQueueMode(name === 'mc_scout' ? 'append' : args.queue);
     if ('error' in mode) return invalidArguments('arguments.queue', mode.error);
+    // Never discard a top-level build even if a second, valid steps array
+    // is present. Only the caller can decide clearance or skip policy.
+    if (name === 'mc_do' && args.skill === 'build' && Object.hasOwn(args,'blueprint')) {
+      const hint = '蓝图施工的 skill、blueprint 以及原有 at 等参数要放进同一个步骤（单步用 steps[0]），queue 留在顶层。'
+        + '保留原步骤和顺序。confirm 清除冲突与 skipConflicts 跳过冲突二选一，均用布尔值，不传字符串。'
+        + '未核实清场时不要确认。整批未提交。';
+      return invalidArguments('arguments.steps', hint, {
+        path:'/steps',hint,helpArguments:{skill:'build'},suppliedExcerpt:'',
+        errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:null,
+      });
+    }
+    // Never silently execute an unwrapped command. Offer the very same
+    // numeric destination, only if it parses and no fields would be discarded.
+    if (name === 'mc_do' && args.skill === 'goto' && Array.isArray(args.at)
+        && [2,3].includes(args.at.length) && args.at.every(Number.isSafeInteger)
+        && (args.queue === undefined || args.queue === mode.mode)
+        && Object.keys(args).every(k => k === 'skill' || k === 'at' || k === 'queue' || (k==='mode' && args.mode==='auto'))) {
+      const step = {skill:'goto', at:[...args.at], ...(args.mode==='auto' ? {posture:'auto'} : {})};
+      const example = {...(args.queue ? {queue:mode.mode} : {}), steps:[step]};
+      if (!('error' in parse(example.steps))) {
+        const hint = 'skill 和 at 必须放在 steps 数组里。'
+          + (args.mode==='auto' ? '步态不写 mode，用 posture 或省略。' : '')
+          + '整单未提交，仍需移动时用 '+JSON.stringify(example);
+        return invalidArguments('arguments.steps', hint, {
+          path:'/steps',hint,helpArguments:{skill:'goto'},suppliedExcerpt:'',
+          errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:example,
+        });
+      }
+    }
+    if (name === 'mc_do' && Object.hasOwn(args, 'skill')) {
+      // Never dispatch a second, nested order when a top-level skill might
+      // describe a different target. Don't silently drop dryRun or dimensions.
+      const goto = args.skill === 'goto';
+      const mixed = Object.hasOwn(args, 'steps');
+      const detail = mixed
+        ? '顶层 skill 与 steps 同时出现，无法判断要执行哪一步。请保留意图和顺序，去掉重复的顶层字段。'
+        : 'skill 和动作参数一起放在 steps[0]，queue 留在顶层。';
+      const hint = detail + (goto && args.mode !== undefined
+        ? 'goto 不读 mode。步态用 posture（auto/walk/sneak/sprint）。' : '') + '整单未提交。';
+      return invalidArguments('arguments.steps', hint, {
+        path:'/steps',hint,helpArguments:goto ? {skill:'goto'} : {},suppliedExcerpt:'',
+        errors:[{path:'/steps',expected:'array',problem:hint,actual:null}],minimal_legal_example:null,
+      });
+    }
     const misplaced = misplacedQueueFields(args);
     if (misplaced.length) {
       const expected = name === 'mc_scout' ? SCOUT_QUEUE_SCHEMA : QUEUE_SCHEMA;
@@ -10451,6 +11166,19 @@ export class MinecraftWorld implements World {
       return invalidArguments('arguments.steps', `${parsed.error}\n[参数修正；示例仅演示格式，不是建议目标或自动重试]\n${JSON.stringify(visible)}\n${recoveryLine}`, correction);
     }
     if (!this.executor) return { text: this.toolLog(name, args, `[${name} 失败] World 未启动`), failed: true };
+    // The synthetic death screen has no clickable dialog. Invalidating
+    // an entire stale batch here preserves the queue even for now/replace.
+    if (parsed.steps.some(step => step.skill === 'menu_click' || step.skill === 'menu_close')) {
+      const body = this.bridge?.bot as (Bot & { deathLifecycle?: import('./death-lifecycle.ts').DeathLifecycle }) | null;
+      const phase = body?.deathLifecycle?.phase;
+      if (serverScreen(body)?.kind === 'death' || phase === 'dead' || phase === 'respawn_pending') {
+        const text = this.toolLog(name, args, '[自动重生] 这批界面操作未提交，原队列保留。等新位置同步，勿重试旧按钮。');
+        methodAdmission?.({ accepted:false, receipt:text });
+        return { text, failed:true, feedback:{ outcomeKind:'fail_busy', code:'respawn_pending', terminalNoRetry:true },
+          data:{ status:'blocked', reason:'respawn_pending', executed:false, retryable:false },
+          meta:{ admission:{ accepted:false, dispatched:false, kind:'blocked', rule:'body.respawning' } } };
+      }
+    }
     // A stopped login cannot execute a new body task. Reject before queue=replace
     // can cancel existing work or create a misleading accepted task receipt.
     if (!this.bridge?.bot && (this.bridge?.connectionState?.phase === 'stopped'
@@ -10602,12 +11330,15 @@ export class MinecraftWorld implements World {
     // 原文一并交过去:受理回执只回念解析+冻结之后与她所写不同的那几个字段
     let admitted = true;
     let admittedTaskId: number | undefined;
+    let sameShapeCount: number | undefined, repeatWarning: true | undefined;
     let completedImmediately = false;
     let rejection: TaskAdmissionRejection | undefined;
     const isScoutOrDryRunTask = name === 'mc_scout'
       || parsed.steps.every((step) => ('dryRun' in step && step.dryRun === true)
         || INTERNAL_TASK_SKILLS.has(step.skill) || step.skill === 'chat');
-    const accepted = this.executor.submit(parsed.steps, mode.mode, args.steps, (value, retryAfterMs, completed, rejected, taskId) => {
+    const accepted = this.executor.submit(parsed.steps, mode.mode, args.steps, (value, retryAfterMs, completed, rejected, taskId, count, warned) => {
+      sameShapeCount = count;
+      repeatWarning = warned;
       admitted = value;
       admittedTaskId = taskId;
       completedImmediately = completed === true;
@@ -10673,6 +11404,11 @@ export class MinecraftWorld implements World {
     // 受理回执附当前队列状态，与结局回执和世界快照共用渲染。
     const state = this.executor.status();
     const queue = renderQueue(state);
+    if (name === 'mc_do' && admitted && !completedImmediately && admittedTaskId != null
+      && (state.running?.id === admittedTaskId || state.waiting.some(t => t.id === admittedTaskId))) {
+      const stamp = queueStamp(state, this.lastFinishedTask?.at ?? null) + `:${this.methods?.current?.id ?? ''}:latest:summary`;
+      (this.actionWindow ??= new ActionWindow()).rememberAdmission(this.actionScope(), admittedTaskId, stamp);
+    }
     const wait = admitted && !completedImmediately && (state.running || state.waiting.length)
       ? ' ' + TASK_DELIVERY_HINT : '';
     const receipt = this.toolLog(
@@ -10695,23 +11431,34 @@ export class MinecraftWorld implements World {
     // Preserve machine-readable admission evidence instead of requiring a host
     // to classify a localized receipt. A processing correction carries the
     // actual registry documentation, without another model/server request.
-    const processing = parsed.steps.some(step => step.skill === 'craft' && !step.grid
-      && (step.item === 'charcoal' || Object.values(FOOD_COOKING).includes(step.item ?? '')));
-    const craftCorrection = !admitted && rejection?.rule === 'craft.invalid' && parsed.steps.some(step => step.skill === 'craft');
+    const cause = !admitted ? rejection?.cause : undefined;
+    const targetCraft = cause ? parsed.steps[cause.step] : parsed.steps.find(step => step.skill === 'craft');
+    const craftCorrection = !admitted && rejection?.rule === 'craft.invalid' && targetCraft?.skill === 'craft';
+    const processing = craftCorrection && !targetCraft.grid && (!cause || cause.code === 'craft.recipeMissing')
+      && (targetCraft.item === 'charcoal' || Object.values(FOOD_COOKING).includes(targetCraft.item ?? ''));
     const recoverySkill = !admitted && rejection
-      ? craftCorrection ? processing ? 'smelt' : 'craft' : parsed.steps[0]?.skill : undefined;
-    const targetCraft = parsed.steps.find(step => step.skill === 'craft' && !step.grid && step.item);
-    const recipeRead = craftCorrection && !processing && targetCraft?.skill === 'craft'
+      ? craftCorrection ? processing ? 'smelt' : 'craft' : parsed.steps[cause?.step ?? 0]?.skill : undefined;
+    const recipeRead = craftCorrection && !processing && !targetCraft.grid && targetCraft.item
       ? { tool: 'mc_knowledge', arguments: { kind: 'recipe', query: targetCraft.item } } : null;
     const help = recoverySkill ? readSkillHelp({ skill: recoverySkill }) : null;
     const admission = !admitted && rejection ? { accepted: false, ...rejection,
       recovery: help && 'text' in help ? [{ tool: 'mc_help', arguments: { skill: recoverySkill }, text: help.text }] : [] } : null;
-    return {text:receipt, data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
-      reason: rejection?.rule ?? null, ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
+    // The resulting task may succeed although the submitted arguments were
+    // dropped, rewritten or decoded. Keep that fact separate from admission,
+    // repetition and the later task outcome. No user-provided values in code.
+    const adjusted = !!parsed.notes?.length;
+    const arrived = name === 'mc_do' && admittedTaskId === undefined && parsed.steps.length === 1
+      && parsed.steps[0].skill === 'goto' && ((admitted && completedImmediately) || rejection?.rule === 'navigation.already-satisfied');
+    return {text:receipt, ...(!arrived && admitted && (sameShapeCount || adjusted) ? {feedback:{
+      ...(sameShapeCount ? {sameShapeCount} : {}), ...(adjusted ? {code:'arguments.adjusted'} : {}),
+      outcomeKind: repeatWarning ? 'ok_repeat_warn' as const : 'ok' as const}} : {}), data: { status: admitted ? completedImmediately ? 'completed' : 'accepted' : 'blocked',
+      ...(arrived ? { executed:false, code:'navigation.already-satisfied', ...(admitted ? {reused:true} : {}) } : {}),
+      reason: rejection?.rule ?? null, ...(cause ? {code:cause.code,failedStep:cause.step} : {}), ...(rejection?.existingTask ? {existingTask:rejection.existingTask} : {}), completed: admitted ? completedImmediately ? parsed.steps.length : null : 0,
       remaining: admitted ? completedImmediately ? 0 : null : parsed.steps.length, retryable:false, retry_after:null,
-      next_safe_read: rejection?.existingTask ? null : recipeRead ?? (craftCorrection ? { tool:'mc_help', arguments:{ skill:recoverySkill } } : null)
-        ?? { tool:'mc_queue', arguments:admittedTaskId === undefined
-        ? rejection?.review ? { taskId:rejection.review.latestTaskId, detail:true } : {} : { taskId:admittedTaskId } },
+      // A queued task pushes its terminal result. Polling is not its next
+      // recovery step. Only point to a known historical result for review.
+      next_safe_read: admitted || rejection?.existingTask ? null : recipeRead ?? (craftCorrection ? { tool:'mc_help', arguments:{ skill:recoverySkill } } : null)
+        ?? (rejection?.review ? { tool:'mc_queue', arguments:{ taskId:rejection.review.latestTaskId, detail:true } } : null),
       goal_completed:false }, ...(admission ? { meta: { admission } } : {}), ...(execution ? {execution} : {}),
       ...(!admitted ? { failed: true, ...(rejection?.rule === 'task.no-observed-effect' ? { endsTurn:true } : {}) } : {})};
   }
@@ -11064,13 +11811,10 @@ export class MinecraftWorld implements World {
 
   protected mergedStoredTally(dimension: string): Record<string, number> {
     const out: Record<string, number> = {};
-    const chests = this.mergedStorageRecords(dimension);
-    for (const rec of chests) {
-      for (const it of rec.items) out[it.name] = (out[it.name] ?? 0) + it.count;
-    }
-    for (const rec of this.chestBook().loadedFurnaces(dimension)) {
-      for (const it of rec.items) out[it.name] = (out[it.name] ?? 0) + it.count;
-    }
+    // Blueprint estimates must use the same ownership and freshness rules
+    // as prep. A public container or an occupied furnace is not free stock.
+    if (dimension !== String(this.bridge?.bot?.game?.dimension)) return out;
+    for (const it of this.recentMaterialStock()) out[it.item] = (out[it.item] ?? 0) + it.count;
     return out;
   }
 
@@ -11192,6 +11936,7 @@ export class MinecraftWorld implements World {
       this.plannedAnchors.clear();
       this.activeBuildingBlueprintKey = null;
       this.blueprintResourceReadings.clear();
+      this.billSurveys?.clear();
       this.blueprintOwnedConsumptions.length = 0;
       this.pendingGoalSightings = undefined;
       this.designCancellation?.abort();
@@ -11223,6 +11968,7 @@ export class MinecraftWorld implements World {
   private clearTaskProjection(): void {
     // Old receipts remain in the append-only event stream, never in the next world's live snapshot.
     this.lastFinishedTask = null;
+    this.unresolvedFailure = undefined;
     this.taskReadouts?.clear();
     this.lastSummaryTerminal = undefined;
     this.taskProgressReading?.clear();
@@ -11230,6 +11976,7 @@ export class MinecraftWorld implements World {
     this.taskRecovery?.clear();
     this.lastRunningQueuePoll = null;
     this.priorMapTaskCutoff = this.taskSeq;
+    this.retainedArrival = undefined;
     this.taskReportVersions?.clear();
     this.executor?.clearWorldHistory?.();
   }
@@ -11298,8 +12045,10 @@ export class MinecraftWorld implements World {
       this.spatialWorldKey = toWorld;
       this.lastDimension = dim || null;
       this.syncRealm();
+      this.retainedArrival = undefined;
       const cancelled = this.executor?.cancelForDimensionChange(from, dim, worldChanged ? { from: fromWorld, to: toWorld } : undefined) ?? null;
       this.clearTaskProjection(); // Cancelled work belongs to the previous map.
+      this.retainedArrival = this.executor?.verifyingArrival;
       this.combat?.onConnectionLost();
       this.reflexes?.stop();
       if (!this.restrictedWorld(bot)) this.reflexes?.start();
@@ -12352,6 +13101,11 @@ export class MinecraftWorld implements World {
     onServerScreen(bot, (screen) => {
       if (!screen) return;
       this.interruptIdle('server-screen');
+      if (screen.kind === 'death') {
+        // The dedicated death event already wakes the owner.
+        this.emit('minecraft.event', '[Minecraft] ' + renderScreen(screen), false);
+        return;
+      }
       if (screen.kind === 'book') {
         this.emit('minecraft.event', `[Minecraft] 打开书本《${screen.title}》，页数 ${screen.bookPageCount ?? '未知'}。用 mc_window {"bookPage":1} 读取，或用 menu_close 合上。`, true);
         return;
@@ -12570,7 +13324,11 @@ export class MinecraftWorld implements World {
         if (minecraftTextComponent(bar.title).trim()) hudBars.delete(key);
         return;
       }
-      const reason = bossBarChange(hudBars.get(key), current);
+      const previous = hudBars.get(key);
+      // Preserve all pre-existing ledger events. Hosts can discard raw ticks in
+      // the inference view without losing evidence or changing the HUD.
+      const reason = bossBarChange(previous, current) ??
+        (previous && previous.title !== current.title && bossBarChange(previous,current,10,false) === 'stage' ? 'timer' : null);
       hudBars.set(key, current);
       if (!reason) return;
       const name = current.kind === 'boss' ? 'Boss 血条' : '顶部状态条';
@@ -12578,6 +13336,9 @@ export class MinecraftWorld implements World {
       const text = reason === 'appeared' ? `出现了${name}:${current.title}。`
         : `${current.title}${current.progress === null ? '' : ' ' + level + ' ' + Math.round(current.progress * 100) + '%'}。`;
       this.emit('minecraft.event', '[Minecraft] ' + text, reason === 'appeared', {
+        // A tick must not enqueue a wake before the host filters the rendered text.
+        // The journal retains every emitted event. The HUD still holds the exact reading.
+        ...(reason === 'timer' ? { trigger: 'piggyback' as const, deliver: false } : {}),
         meta: { bossBar: { id: current.id, kind: current.kind, reason } },
       });
     };
@@ -12869,7 +13630,7 @@ export class MinecraftWorld implements World {
       this.idleMovementAnchor = { generation, position: bot.entity.position.clone() };
     }
     const presentation = this.idleContext.snapshot({ now: Date.now(), lastTask: this.lastFinishedTask,
-      goals: this.goals().list.filter(g => g.status !== 'paused' && g.status !== 'blocked').map(goal => ({ slot: goal.slot, intention: goal.text,
+      goals: goalInventoryView(this.goals().list,this.goalInventoryContext()).filter(g => g.status !== 'paused' && g.status !== 'blocked').map(goal => ({ slot: goal.slot, intention: goal.text,
         nextStep: goalPlanSummary(goal.plan).next?.do ?? '' })) });
     const sample = sampleIdleActions(bot, {
       allowMovement: (this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).allowMovement && this.canWander(),
@@ -13335,14 +14096,17 @@ export class MinecraftWorld implements World {
     const since = now - this.lastGoalWriteAt;
     const sinceNotice = this.lastStaleNoticeAt === 0 ? Infinity : now - this.lastStaleNoticeAt;
     const recent = this.recentGoalActions.filter(at => now >= at && now - at <= GOAL_HIGH_CHURN_MS).length;
-    if (!isGoalBoardStale(since, this.tasksSinceGoalWrite, sinceNotice, recent, list.length > 0)) return;
+    const cleanup = now - (this.lastHoldReviewAt ?? 0) >= 6 * 3_600_000 && sinceNotice >= GOAL_HIGH_CHURN_COOLDOWN_MS
+      ? expiredHoldNotice(list, now) : null;
+    if (!cleanup && !isGoalBoardStale(since, this.tasksSinceGoalWrite, sinceNotice, recent, list.length > 0)) return;
     while (this.noticeTimes.length > 0 && now - this.noticeTimes[0] >= 3_600_000) this.noticeTimes.shift();
     if (this.noticeTimes.length >= GOAL_NOTICE_HOURLY_CAP) return;
+    if (cleanup) this.lastHoldReviewAt = now;
     this.lastStaleNoticeAt = now;
     this.noticeTimes.push(now);
     this.emit(
       'minecraft.event',
-      `[Minecraft] ${staleGoalNotice(list, since, this.tasksSinceGoalWrite, this.sceneGoals(null, now, list))}`,
+      `[Minecraft] ${cleanup ?? staleGoalNotice(list, since, this.tasksSinceGoalWrite, this.sceneGoals(null, now, list))}`,
       false,
       { trigger: 'piggyback' },
     );
@@ -13362,12 +14126,14 @@ export class MinecraftWorld implements World {
     this.tasksSinceGoalWrite = 0;
     this.recentGoalActions.length = 0;
     this.lastStaleNoticeAt = 0;
+    this.lastHoldReviewAt = 0;
     // Keep the hourly notice budget across transitions.
   }
 
   /** 上一次 mc_goal 写入(add/milestone/reopen/done/drop)的时刻;0 = 本进程还没见过 */
   protected lastGoalWriteAt = 0;
   /** 上一次陈旧提醒的时刻(冷却基准) */
+  private lastHoldReviewAt = 0;
   protected lastStaleNoticeAt = 0;
   /** 上一次记账之后收到的独立行动终态数，包含部分完成。 */
   protected tasksSinceGoalWrite = 0;
@@ -13803,16 +14569,61 @@ export class MinecraftWorld implements World {
    * 工具调用与回执入日志。下的每一道令与当场回的那句话是排查的起点;
    * session 里也有,但那份要跟事件、执行器轨迹分头对时间戳才拼得起来。
    */
+  /** The reflex and the explicit tool share one in-flight operation per connection. */
+  private readonly escapingBots = new WeakSet<Bot>();
+
   protected async doEscape(): Promise<string> {
-    const restricted = this.restrictedWorld();
-    if (restricted) return restricted;
-    this.interruptIdle('escape');
-    if (!this.executor) return '[mc_escape 失败] World 未启动';
-    const bot = this.bridge?.bot;
-    if (!bot?.entity) return '[mc_escape 失败] 未连接服务器';
+    return (await this.requestEscape()).text;
+  }
+
+  private async requestEscape(signal?: AbortSignal): Promise<ToolOutcome> {
+    signal?.throwIfAborted();
+    const bot = this.bridge?.bot, owner = this.executor;
+    const refused = (reason: string, message: string): ToolOutcome => ({
+      failed: true, text: '[mc_escape 失败] ' + message,
+      data: { status: 'blocked', reason, sent: false },
+    });
+    if (!owner) return refused('DISCONNECTED', 'World 未启动');
+    if (!bot?.entity || !this.bridge?.connected || this.shuttingDown || this.bridge.connectionState?.ready === false)
+      return refused('DISCONNECTED', '当前连接未就绪，未发送。');
+    const restricted = this.restrictedWorld(bot);
+    if (restricted) return refused('restricted_world', restricted);
+    if (this.escapingBots.has(bot)) return refused('combat.already-escaping', '脱困指令正在等待发送或核实落点，未重复发送。');
+    const queued = needsCommandPacingWait(bot);
+    const stamp = () => queueStamp(owner.status(), this.lastFinishedTask?.at ?? null) + ':' + (this.methods?.current?.id ?? '');
+    const before = queued ? stamp() : null, from = bot.entity.position.clone();
+    const command = this.cfg.escapeCommand;
+    const send = (): Promise<ToolOutcome> | ToolOutcome => {
+      signal?.throwIfAborted();
+      const locked = this.restrictedWorld(bot);
+      if (locked) return refused('restricted_world', locked);
+      if (!bot.entity || owner !== this.executor || command !== this.cfg.escapeCommand
+        || (before !== null && (before !== stamp() || bot.entity.position.distanceTo(from) >= 8))) {
+        return refused('execution-context-changed', '等待期间身体、任务或落点已变，未停手、未发送。');
+      }
+      // Dispatch synchronously. The FIFO releases its slot before the first await.
+      this.interruptIdle('escape');
+      return this.dispatchEscape(bot);
+    };
+    this.escapingBots.add(bot);
+    try {
+      const outcome = queued ? await this.paceConnectedCommand<ToolOutcome>(bot, signal, send) : await send();
+      return outcome.failed && !outcome.data ? refused('execution-context-changed', outcome.text) : outcome;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const guard = error instanceof Error && /^(LOCAL_COMMAND_(?:PACING|NOT_ALLOWED|BLOCKED)|LOCAL_PRIVATE_MESSAGE_DISABLED):/.exec(error.message);
+      if (!guard) throw error;
+      return refused(guard[1] === 'LOCAL_COMMAND_PACING' ? guard[1] : 'policy_denied', (error as Error).message);
+    } finally {
+      this.escapingBots.delete(bot);
+    }
+  }
+
+  private async dispatchEscape(bot: Bot): Promise<ToolOutcome> {
     const marks = this.markTable().list;
-    return runEscape({
-      getBot: () => this.bridge?.bot ?? null,
+    const generation = this.connectionGeneration;
+    const { text, ...data } = await escapeAttempt({
+      getBot: () => this.connectionGeneration === generation && this.bridge?.bot === bot && this.bridge.connected ? bot : null,
       playerName: this.chatName(),
       personalSpawn: this.personalSpawn ?? null,
       // 她自己圈的落脚处也是安全锚。词表里能当"去处"的只有这两类:「家」与「床」;
@@ -13847,6 +14658,7 @@ export class MinecraftWorld implements World {
       timeoutMs: ESCAPE_TP_MS,
       noteRepeat: (target) => this.noteEscapeRepeat(target, Date.now()),
     });
+    return { text, data, ...(data.reason ? {failed:true} : {}) };
   }
 
   /** 报告同一逃生点在窗口内的重复到达次数，不评价或推荐行动。 */
@@ -14108,8 +14920,25 @@ export class MinecraftWorld implements World {
     }
     // Settle original task handles above. Never project a delayed old-world
     // cancellation into this world's queue, goal counters or companion claims.
-    if (r.taskId !== undefined && r.taskId <= this.priorMapTaskCutoff && r.kind !== 'reflex'
-      && r.lastSkill !== 'server_travel' && r.lastSkill !== 'transit') {
+    // The final skill may be a follow-up, or absent when landing verification fails.
+    // Only the executor can attest that this task survived this specific map change.
+    const arrival = r.taskId !== undefined && r.taskId === this.retainedArrival?.id
+      && r.kind !== 'reflex' ? this.retainedArrival : undefined;
+    if (arrival && r.kind !== 'suspended' && r.kind !== 'resumed') {
+      this.retainedArrival = undefined;
+      if (arrival.step > 1) {
+        // Keep earlier steps in the original method log only. In particular,
+        // never attach an old-map edit to a new-map milestone or recovery probe.
+        const steps = (r.steps ?? []).filter(s => s.step >= arrival.step);
+        const last = steps.find(s => s.outcome === 'fail' || s.outcome === 'partial') ?? steps.at(-1);
+        const step = last?.skill ? `，第 ${last.step} 步 ${last.skill}` : '';
+        const status = {done:'已完成', partial:'部分完成', blocked:'受阻', cancelled:'已取消', superseded:'已替换',
+          reflex:'反射'}[r.kind];
+        r = { taskId:r.taskId, kind:r.kind, lastSkill:r.lastSkill, steps,
+          text:`任务#${r.taskId} 跨世界后${status}${step}。` };
+      }
+    }
+    if (r.taskId !== undefined && r.taskId <= this.priorMapTaskCutoff && r.kind !== 'reflex' && !arrival) {
       const phase = r.kind === 'done' ? 'completed' : r.kind === 'resumed' ? 'running' : r.kind;
       this.emit('minecraft.task', '[旧世界回执] ' + r.text, false, {
         trigger: 'piggyback', deliver: false,
@@ -14243,13 +15072,20 @@ export class MinecraftWorld implements World {
       const workChanged = taskEffectProgress(workSteps).workObservation === 'changed';
       const moved = bodySteps.some(s => s.observedEffect?.changed.position === true);
       const newFeedback = (r.kind === 'blocked' || r.kind === 'partial') && !r.repeatFailure && Boolean(feedback);
+      // A read, same-cell arrival or already matching placement must not erase
+      // a stalled task. This is a recovery hint only, not a replay queue.
+      if (workChanged || moved) this.unresolvedFailure = undefined;
+      if (!workSubtask && r.kind === 'blocked' && bodySteps.length && r.taskId !== undefined)
+        this.unresolvedFailure = {at:this.lastFinishedTask.at,kind:'blocked',taskId:r.taskId};
       if (workChanged || moved || newFeedback) {
         this.resetObserveCounters();
         if (workChanged || newFeedback) this.reopenMemoryWindow(3);
         else this.reopenMemoryAfterTravel();
       }
     }
-    if (firstTerminal && !workSubtask && (r.kind === 'done' || r.kind === 'partial')
+    const readOnlyBuild = Boolean(r.steps?.length && r.steps.every(s=>s.skill==='build'
+      && s.observation?.kind==='build' && ['trial','already_matched'].includes(String(s.observation.effect))));
+    if (firstTerminal && !workSubtask && !isScoutOrDryRun && !readOnlyBuild && (r.kind === 'done' || r.kind === 'partial')
       && r.steps?.some(s => (s.outcome === 'ok' || s.outcome === 'partial') && s.skill
         && !INTERNAL_TASK_SKILLS.has(s.skill) && s.skill !== 'chat')) {
       this.lastGoalWriteAt ||= Date.now();
@@ -14266,7 +15102,7 @@ export class MinecraftWorld implements World {
     const reportedSteps = r.steps ?? [];
     const taskSkills = [...new Set(reportedSteps.flatMap(({ skill }) => typeof skill === 'string' && skill ? [skill] : []))];
     const taskPhase = r.kind === 'done' ? 'completed' : r.kind;
-    const isInternalActionReceipt = workSubtask
+    const isInternalActionReceipt = workSubtask || readOnlyBuild || isScoutOrDryRun
       || r.kind === 'cancelled'
       || (r.kind === 'done' && reportedSteps.length > 0
         && reportedSteps.every(({ skill }) => skill !== undefined && INTERNAL_TASK_SKILLS.has(skill)));
@@ -14296,6 +15132,20 @@ export class MinecraftWorld implements World {
         });
       }
     }
+    // Only credit a threshold crossing backed by this task's own samples.
+    let goalMilestone: ReturnType<typeof taskMilestoneProgress> | undefined;
+    if (firstTerminal && !workSubtask && !isScoutOrDryRun && reportBot?.entity) {
+      try {
+        if (this.connectionReadiness().ready) goalMilestone = taskMilestoneProgress(this.goalTable().list,reportedSteps,{
+          dimension:worldDimensionOf(reportBot),realm:this.realmKey(),
+          connectionGeneration:this.connectionGeneration,observedAt:Date.now(),
+        });
+      } catch { /* An unavailable goal read must not suppress the terminal. */ }
+    }
+    if (firstTerminal && !workSubtask && !isScoutOrDryRun && failedSkills.includes('goto')
+        && (diag.code === 'noStand' || diag.code === 'noSupport')) {
+      (this.actionWindow ??= new ActionWindow()).recordFootingMiss(this.actionScope(), Date.now());
+    }
     const taskMeta: Record<string, unknown> = {
       taskPhase,
       ...(taskSkills.length ? { taskSkills } : {}),
@@ -14316,7 +15166,7 @@ export class MinecraftWorld implements World {
     this.emit('minecraft.task', `[执行器] ${reportText}${queue}`, !workSubtask && r.kind !== 'cancelled',
       {...(workSubtask ? { trigger: 'piggyback' as const } : {}), execution: r.taskId === undefined ? undefined : {kind:'task',id:`${this.executionEpoch}:${r.taskId}`,
         phase:taskPhase,
-        terminal:!['suspended','resumed','reflex'].includes(r.kind),goalCompleted:false,evidence:{receipt:reportText,steps:r.steps??[],...(r.progress?{progress:r.progress}:{})}},
+        terminal:!['suspended','resumed','reflex'].includes(r.kind),goalCompleted:false,evidence:{receipt:reportText,steps:r.steps??[],...(goalMilestone?{goalMilestone}:{}),...(r.progress?{progress:r.progress}:{})}},
         meta: taskMeta });
     if (r.kind === 'done' && r.lastSkill === 'goto'
       && (this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).afterArrival

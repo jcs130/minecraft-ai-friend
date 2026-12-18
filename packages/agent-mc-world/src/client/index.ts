@@ -61,7 +61,8 @@ export {TaskRecoveryBook,type TaskRecoveryEvidence} from '../../core/task-recove
 export * from './schema-reading.ts';
 export { spatialReadout, type SpatialReadout } from '../../core/spatial-readout.ts';
 export { withFactState, type FactState } from '../../core/fact-state.ts';
-export { TOOL_HELP_TOOL, ToolHelpWindow, readToolHelp, createToolHelpTool, deferToolParameters, withToolHelp, mapToolRecovery } from './tool-help.ts';
+export { EXPLORATION_ACTION_OUTLINE } from './exploration.ts';
+export { TOOL_HELP_TOOL, GOAL_PLAN_OUTLINE, ToolHelpWindow, readToolHelp, createToolHelpTool, deferToolParameters, withToolHelp, mapToolRecovery } from './tool-help.ts';
 export type { ToolHelpOptions } from './tool-help.ts';
 export { createServerToolRouter, SERVER_TOOL_PORT_TOOL } from './server-tools.ts';
 export { classifyWake, WAKE_DEFAULT, WAKE_ACTIVE_GOAL, compactEvents, clockTime, capModelText, condenseText, compactToolSchema, compactFacts, observationDigest, terseField, type CompactFacts,
@@ -137,3 +138,7 @@ export { validateServerGuide, type MinecraftServerGuide } from '../../core/serve
 export * from '../../core/spatial-contracts.ts';
 export { ActivityPlanner, type ActivityOption, type ActivityFrame, type ActivityAdvice } from './activity-planner.ts';
 export type { BodyVisionMode, BodyVisionFrame, BodyVisionPort } from './body-vision.ts';
+
+export { ObservationDisclosure } from './turn-poll.ts';
+export { actionFeedback, actionStateText, unavailableNoteChoices, unavailableVoiceChoices, type ActionOutcomeKind, type ActionFeedback, type ActionReadiness } from '../../core/action-feedback.ts';
+export { exactServerRead } from '../../core/server-query.ts';

@@ -777,7 +777,8 @@ function previewTunnelFooting(bot: Bot, floor: readonly Cell[], ctx: SkillContex
 export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 'tunnel' }>, ctx: SkillContext): Promise<string> {
   let start = feetOf(bot);
   const target = resolveAt(bot, call.at);
-  let run = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
+  const runFrom = (from: Cell) => Math.max(Math.abs(target.x - from.x), Math.abs(target.z - from.z));
+  let run = runFrom(start);
   let rise = target.y - start.y;
   let vertical = run === 0;
   // Only a completed approach in this task can supply the intended shaft column.
@@ -802,7 +803,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       if (!bot.entity.onGround || start.x !== alignCell.x || start.y !== alignCell.y || start.z !== alignCell.z) {
         throw new SkillBlocked(`未在对齐格 ${cellText(alignCell)} 确认落脚；未开始挖螺旋楼梯`);
       }
-      run = Math.max(Math.abs(target.x - start.x), Math.abs(target.z - start.z));
+      run = runFrom(start);
       rise = target.y - start.y;
       vertical = run === 0;
     }
@@ -1130,6 +1131,15 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     if (await keep.footing(under)) return next;
     if (next.y >= cur.y) return null;
     const level = { x: next.x, y: cur.y, z: next.z };
+    // 重铺也要遵守起步时的坡度限制。否则纵轴成为最长轴，栅格会生成
+    // 原地下降的一步，走平又退回同一脚格，反复把原地到达计作进度。
+    const remainingRun = runFrom(level);
+    const drop = level.y - target.y;
+    if (drop > remainingRun) {
+      return stop(`前面 ${cellText(next)} 脚下悬空,垫脚也没垫上(${keep.why('footing')})。` +
+        `走平后只剩横向 ${remainingRun} 格要下降 ${drop} 格，坡度超过 45°，请补齐支撑或改走更长的路线。`,
+        undefined, next);
+    }
     const below = blockAtCell(bot, { x: level.x, y: level.y - 1, z: level.z });
     if (below?.boundingBox === 'block') return level;
     if (await keep.footing({ x: level.x, y: level.y - 1, z: level.z })) return level;
@@ -1317,12 +1327,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     if (hitText) return hitText;
     if (replanned) {
       const rest = rasterize('line', [cur, target], 'solid');
-      if (!Array.isArray(rest) || rest.length < 2) {
-        if (cur.x === target.x && cur.y === target.y && cur.z === target.z) return through();
-        // 走平避开的那一格塌方也带走了高度:横向到了终点头上/脚下,通道并没有到终点
-        const dy = target.y - cur.y;
-        return stop(`走平之后横向到了终点${dy < 0 ? '上方' : '下方'} ${Math.abs(dy)} 格,${cellText(target)} 还是没通。`);
-      }
+      if (!Array.isArray(rest)) return stop(rest.error);
       plan = connectedTunnelFloor(rest);
       i = 1;
     } else i++;

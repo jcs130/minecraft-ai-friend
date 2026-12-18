@@ -35,7 +35,7 @@ recorded operation parameters also allow `block` and `recipe`; an older host
 does not gain these fields until it normally loads the updated core. Never infer
 missing historical arguments or replay operations to obtain them.
 
-An optional local 1.21.1 viewer subscriber records live avatar state and a
+An optional local viewer subscriber records live avatar state and a
 7×5×7 grid of client-loaded cells at 2 Hz by default, including periods when
 the operation journal is quiet. It retains up to 256 serialized columns / 64 MiB
 from the viewer footprint and decodes at most nine local columns. This matters
@@ -59,7 +59,29 @@ configure an existing read-only local connection-state endpoint with the expecte
 server address. It is checked every 15 seconds; a stale binding stops samples
 after 30 seconds. Without that port, a fresh same-scope physical operation and
 matching location/dimension must confirm the stream after each connection.
-The endpoint is supplied by the caller, not imported from a host implementation.
+The caller supplies the endpoint.
+
+### Switching the local viewer between servers
+
+The original single-profile recorder defaults to Java 1.21.1. To record Java
+1.21.11, explicitly set `viewer.expectedVersion` and use the same loopback
+viewer's `/healthz` for `connectionRead.url`. Pin the advertised address
+including port, the username and UUID. Both the health response and socket
+version must match the exact block registry. Set `viewer.expectedWorld` to
+require an explicit world key. A dimension type alone cannot satisfy it.
+
+For a shared viewer, pass `{statusFile, profiles: [first, second]}` to the
+recorder CLI or `startProfiledGameplayRecording` from `agent-mc-world/learning`.
+Supply one complete recording configuration per scope with explicit versions,
+distinct source journals, archives and status paths. The selector checks
+the local join badge every 2.5 seconds. Unknown combinations release the
+viewer slot and report `waiting-for-profile`. Each scoped operation follower
+continues to receive late results. Selection alone never confirms an avatar.
+
+Each new viewer observation and matching environment record stores its
+`minecraftVersion`. Older recordings can lack this field. Keep their original
+provenance when decoding block IDs. The 1.21.1 motor shadow skips frames
+that name a different registry and counts them as `incompatibleFrames`.
 
 This viewer exposes partial sprint/sneak state, **not complete per-tick inputs**.
 Requested keys in an operation are retained as intent, not relabeled as actual

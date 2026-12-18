@@ -15,6 +15,10 @@ it('reports capacity before plan validation and preserves every occupied slot', 
     expect(rejected).toMatchObject({failed:true, meta:{goalAdmission:{code:'GOAL_BOARD_FULL',registered:false,capacity:5}}});
     expect(text(rejected)).not.toContain('project-1');
   }
+  const repeat = await call({add:project(4)});
+  expect(repeat).toMatchObject({failed:true,meta:{goalAdmission:{code:'GOAL_BOARD_FULL',registered:false}}});
+  expect(text(repeat)).toContain('#4 v1');
+  expect(text(repeat)).not.toContain('project-4');
   const mixed = await call({...invalid,drop:2});
   expect(mixed).toMatchObject({failed:true});
   expect(text(mixed)).not.toContain('5/5');

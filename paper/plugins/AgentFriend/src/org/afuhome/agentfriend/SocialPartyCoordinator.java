@@ -23,7 +23,7 @@ import org.bukkit.event.player.PlayerQuitEvent;
 /** Lightweight ready/gathering coordinator layered cleanly over native VortexRPG expedition parties. */
 final class SocialPartyCoordinator implements Listener {
     private final AgentFriendPlugin plugin;
-    private final Map<UUID, Boolean> readyState = new HashMap<>();
+    private final Map<UUID, String> readyState = new HashMap<>();
     private final Map<UUID, Long> lastGatherAt = new HashMap<>();
 
     SocialPartyCoordinator(AgentFriendPlugin plugin) {
@@ -34,6 +34,7 @@ final class SocialPartyCoordinator implements Listener {
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         readyState.remove(event.getPlayer().getUniqueId());
+        lastGatherAt.remove(event.getPlayer().getUniqueId());
     }
 
     void command(Player p, String[] raw, int subIndex) {
@@ -50,7 +51,7 @@ final class SocialPartyCoordinator implements Listener {
                 err.addProperty("schemaVersion", 1);
                 err.addProperty("success", false);
                 err.addProperty("reason", "usage");
-                err.addProperty("message", "用法：/mycli social party status|create|invite <玩家>|accept [队长]|decline|leave|ready [on|off]|gather [arena|camp|here] [--json]");
+                err.addProperty("message", "用法：/mycli social party status|create|invite <玩家>|accept [邀请编号]|decline [邀请编号]|leave|ready [on|off]|gather [arena|camp|here] [--json]");
                 if (json) p.sendMessage("MC_PARTY_STATE " + err);
                 else p.sendMessage("§e" + err.get("message").getAsString());
             }
@@ -63,48 +64,89 @@ final class SocialPartyCoordinator implements Listener {
             forwarded = Arrays.copyOf(forwarded, forwarded.length + 1);
             forwarded[forwarded.length - 1] = "--json";
         }
-        String verb = args[subIndex].toLowerCase(Locale.ROOT);
-        if (verb.equals("leave") || verb.equals("disband")) {
-            readyState.remove(p.getUniqueId());
-        }
-        if (plugin.nativeRpg() != null && plugin.nativeRpg().selected()) {
-            String[] guildPartyArgs = new String[forwarded.length + 2];
-            guildPartyArgs[0] = "guild";
-            guildPartyArgs[1] = "party";
-            System.arraycopy(forwarded, 0, guildPartyArgs, 2, forwarded.length);
-            plugin.nativeRpg().route(p, guildPartyArgs);
-        } else {
-            p.sendMessage("§e原生组队服务未启用。");
+        if (plugin.nativeRpg() == null || !plugin.nativeRpg().selected()) {
+            unavailable(p, json);
             return;
         }
-        // Emit lightweight structured event for invite/accept so both agents can update social state.
-        if (verb.equals("invite") && args.length > subIndex + 1) {
-            Player invitee = Bukkit.getPlayerExact(args[subIndex + 1]);
-            if (invitee != null && invitee.isOnline()) {
-                JsonObject ev = new JsonObject();
-                ev.addProperty("schemaVersion", 1);
+        String[] guildPartyArgs = new String[forwarded.length + 2];
+        guildPartyArgs[0] = "guild";
+        guildPartyArgs[1] = "party";
+        System.arraycopy(forwarded, 0, guildPartyArgs, 2, forwarded.length);
+        plugin.nativeRpg().route(p, guildPartyArgs);
+    }
+
+    /** Route is only command consumption. Only the native manager can attest to a transition. */
+    void confirmed(Player p, JsonObject proof) {
+        if (!proof.has("verified") || !proof.get("verified").getAsBoolean()
+                || !p.getUniqueId().toString().equals(proof.get("actorUuid").getAsString())) return;
+        String verb = proof.get("action").getAsString();
+        String partyId = proof.get("partyId").getAsString();
+        JsonObject ev = proof.deepCopy();
+        ev.addProperty("schemaVersion", 1);
+        switch (verb) {
+            case "invite" -> {
+                Player to = Bukkit.getPlayer(UUID.fromString(proof.get("targetUuid").getAsString()));
+                if (to == null || !to.isOnline() || proof.get("expiresAt").getAsLong() <= System.currentTimeMillis()) return;
+                String key = proof.get("inviteId").getAsString();
                 ev.addProperty("event", "party_invite");
                 ev.addProperty("fromUuid", p.getUniqueId().toString());
                 ev.addProperty("fromName", p.getName());
-                ev.addProperty("toUuid", invitee.getUniqueId().toString());
-                ev.addProperty("toName", invitee.getName());
-                ev.addProperty("acceptCommand", "/mycli social party accept --json");
-                invitee.sendMessage("MC_PARTY_EVENT " + ev);
+                ev.addProperty("toUuid", to.getUniqueId().toString());
+                ev.addProperty("toName", to.getName());
+                ev.addProperty("acceptCommand", "/mycli social party accept " + key + " --json");
+                ev.addProperty("declineCommand", "/mycli social party decline " + key + " --json");
+                to.sendMessage("MC_PARTY_EVENT " + ev);
             }
-        } else if (verb.equals("accept")) {
-            broadcastPartyEvent(p, "party_member_joined", p.getName() + " 加入了队伍。");
+            case "accept" -> {
+                readyState.remove(p.getUniqueId());
+                broadcastPartyEvent(p, "party_member_joined", p.getName() + " 加入了队伍。", ev);
+            }
+            case "decline" -> {
+                Player from = Bukkit.getPlayer(UUID.fromString(proof.get("inviterUuid").getAsString()));
+                if (from != null && from.isOnline() && partyId.equals(partyId(nativeParty(from)))) {
+                    ev.addProperty("event", "party_invite_declined");
+                    ev.addProperty("actorName", p.getName());
+                    from.sendMessage("MC_PARTY_EVENT " + ev);
+                }
+            }
+            case "leave", "create" -> readyState.remove(p.getUniqueId());
+            case "kick" -> readyState.remove(UUID.fromString(proof.get("targetUuid").getAsString()), partyId);
+            case "disband" -> readyState.values().removeIf(partyId::equals);
+            default -> {return;}
         }
         if (plugin.socialFeed() != null && Set.of("create", "invite", "accept", "leave").contains(verb)) {
             JsonObject detail = new JsonObject();
             detail.addProperty("verb", verb);
-            if (args.length > subIndex + 1) detail.addProperty("target", args[subIndex + 1]);
+            detail.add("eventId", proof.get("eventId"));
             plugin.socialFeed().record("party", verb, p.getUniqueId(), p.getName(), null, null,
-                    p.getName() + " 执行了队伍操作：" + verb, detail);
+                    p.getName() + " 完成了队伍操作：" + verb, detail);
         }
+    }
+
+    private static String partyId(JsonObject party) {
+        return party.has("partyId") && party.get("partyId").isJsonPrimitive() ? party.get("partyId").getAsString() : "";
+    }
+
+    private static void unavailable(Player p, boolean json) {
+        JsonObject err = new JsonObject();
+        err.addProperty("schemaVersion", 1);
+        err.addProperty("success", false);
+        err.addProperty("available", false);
+        err.addProperty("reason", "service_unavailable");
+        err.addProperty("message", "暂不能确认原生队伍，请稍后查询。");
+        p.sendMessage(json ? "MC_PARTY_STATE " + err : "§e" + err.get("message").getAsString());
+    }
+
+    private static boolean canRead(Player p, JsonObject party, boolean json) {
+        if (party.has("available") && party.get("available").getAsBoolean()
+                && party.has("inParty") && (!party.get("inParty").getAsBoolean() || !partyId(party).isBlank())) return true;
+        unavailable(p, json);
+        return false;
     }
 
     private void handleReady(Player p, String[] args, int subIndex, boolean json) {
         JsonObject party = nativeParty(p);
+        if (!canRead(p, party, json)) return;
         if (!party.has("inParty") || !party.get("inParty").getAsBoolean()) {
             JsonObject err = new JsonObject();
             err.addProperty("schemaVersion", 1);
@@ -120,9 +162,9 @@ final class SocialPartyCoordinator implements Listener {
             String flag = args[subIndex + 1].toLowerCase(Locale.ROOT);
             next = Set.of("on", "true", "1", "yes").contains(flag);
         } else {
-            next = !readyState.getOrDefault(p.getUniqueId(), false);
+            next = !partyId(party).equals(readyState.get(p.getUniqueId()));
         }
-        readyState.put(p.getUniqueId(), next);
+        if (next) readyState.put(p.getUniqueId(), partyId(party)); else readyState.remove(p.getUniqueId());
         JsonObject enriched = enrichedState(p, party);
         enriched.addProperty("success", true);
         enriched.addProperty("action", "ready");
@@ -136,6 +178,7 @@ final class SocialPartyCoordinator implements Listener {
 
     private void handleGather(Player p, String[] args, int subIndex, boolean json) {
         JsonObject party = nativeParty(p);
+        if (!canRead(p, party, json)) return;
         if (!party.has("inParty") || !party.get("inParty").getAsBoolean()) {
             JsonObject err = new JsonObject();
             err.addProperty("schemaVersion", 1);
@@ -164,6 +207,9 @@ final class SocialPartyCoordinator implements Listener {
         JsonObject ev = new JsonObject();
         ev.addProperty("schemaVersion", 1);
         ev.addProperty("event", "party_gather");
+        ev.addProperty("partyId", partyId(party));
+        ev.addProperty("at", now);
+        ev.addProperty("eventId", UUID.randomUUID().toString());
         ev.addProperty("leaderUuid", p.getUniqueId().toString());
         ev.addProperty("leaderName", p.getName());
         ev.addProperty("goal", goal);
@@ -181,8 +227,10 @@ final class SocialPartyCoordinator implements Listener {
             notified++;
         }
         if (plugin.socialFeed() != null) {
+            JsonObject detail = new JsonObject();
+            detail.add("eventId", ev.get("eventId"));
             plugin.socialFeed().record("party", "gather", p.getUniqueId(), p.getName(), null, null,
-                    p.getName() + " 向队伍发起了集结（" + goal + "）", ev);
+                    p.getName() + " 向队伍发起了集结", detail);
         }
         JsonObject out = enrichedState(p, party);
         out.addProperty("success", true);
@@ -194,11 +242,18 @@ final class SocialPartyCoordinator implements Listener {
     }
 
     private void emitStatus(Player p, boolean json) {
-        JsonObject out = enrichedState(p, nativeParty(p));
+        JsonObject party = nativeParty(p);
+        if (!canRead(p, party, json)) return;
+        JsonObject out = enrichedState(p, party);
         out.addProperty("success", true);
         out.addProperty("action", "status");
         if (json) {
             p.sendMessage("MC_PARTY_STATE " + out);
+            return;
+        }
+        if (out.has("pendingInvite") && out.get("pendingInvite").isJsonObject()) {
+            JsonObject pending = out.getAsJsonObject("pendingInvite");
+            p.sendMessage("§b收到 " + pending.get("inviter").getAsString() + " 的队伍邀请。可在队伍菜单接受或拒绝。");
             return;
         }
         if (!out.get("inParty").getAsBoolean()) {
@@ -254,7 +309,7 @@ final class SocialPartyCoordinator implements Listener {
             row.addProperty("uuid", uid.toString());
             row.addProperty("online", member != null && member.isOnline());
             row.addProperty("name", member != null ? member.getName() : uid.toString());
-            boolean isReady = Boolean.TRUE.equals(readyState.get(uid));
+            boolean isReady = member != null && member.isOnline() && partyId(party).equals(readyState.get(uid));
             if (isReady) readyCount++;
             row.addProperty("ready", isReady);
             if (member != null && member.isOnline()) {
@@ -291,15 +346,21 @@ final class SocialPartyCoordinator implements Listener {
     }
 
     private void broadcastPartyEvent(Player actor, String eventType, String text) {
+        broadcastPartyEvent(actor, eventType, text, new JsonObject());
+    }
+
+    private void broadcastPartyEvent(Player actor, String eventType, String text, JsonObject ev) {
         JsonObject party = nativeParty(actor);
         if (!party.has("inParty") || !party.get("inParty").getAsBoolean()) return;
-        JsonObject ev = new JsonObject();
+        if (ev.has("partyId") && !partyId(party).equals(partyId(ev))) return;
+        ev.addProperty("partyId", partyId(party));
+        if (!ev.has("eventId")) ev.addProperty("eventId", UUID.randomUUID().toString());
         ev.addProperty("schemaVersion", 1);
         ev.addProperty("event", eventType);
         ev.addProperty("actorUuid", actor.getUniqueId().toString());
         ev.addProperty("actorName", actor.getName());
         ev.addProperty("message", text);
-        ev.addProperty("at", System.currentTimeMillis());
+        if (!ev.has("at")) ev.addProperty("at", System.currentTimeMillis());
         for (Player member : onlinePartyMembers(party)) {
             member.sendMessage("MC_PARTY_EVENT " + ev);
             if (!member.getUniqueId().equals(actor.getUniqueId())) {

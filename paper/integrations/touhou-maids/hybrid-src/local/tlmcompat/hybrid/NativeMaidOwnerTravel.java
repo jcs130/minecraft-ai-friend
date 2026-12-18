@@ -303,11 +303,11 @@ final class NativeMaidOwnerTravel implements Listener {
                 Location landing = trip.trialStage() > 0
                     ? safe(current, spot -> trialArrival(owner, trip.trialStage(), spot), true) : safe(current, spot -> true, plugin.personalTravel(id));
                 if (landing == null) {
-                    owner.sendMessage("[女仆·随行] 附近没有安全落点。请站到有实心地面和两格净空的地方，再用 /qdmaid recall 召回。");
+                    owner.sendMessage("[伙伴·随行] 附近没有安全落点。请站到有实心地面和两格净空的地方，再用 /qdcompanion recall 召回。");
                     continue;
                 }
                 if (!transfer(maid, landing)) {
-                    owner.sendMessage("[女仆·随行] 尚未确认伙伴到达。请用 /qdmaid list 查看原女仆，再用 /qdmaid recall 召回。");
+                    owner.sendMessage("[伙伴·随行] 尚未确认伙伴到达。请用 /qdcompanion list 查看原伙伴，再用 /qdcompanion recall 召回。");
                 }
             }
         } finally {

@@ -37,7 +37,7 @@ def build(server, native, bridge, friend, jdk, output):
 
     source = here / "src/org/qiandengji/vortex"
     catalog = paper / "plugins/AgentFriend/src/org/afuhome/agentfriend/AgentCliCatalog.java"
-    sources = [source / (name + ".java") for name in ["NativeParties", "NativePartyView", "PartyFormation"]]
+    sources = [source / (name + ".java") for name in ["NativeParties", "PartyTransition", "NativePartyView", "PartyFormation"]]
     sources += [catalog, paper / "ops/patches/CompassMethodPatch.java"]
     subprocess.run([str(jdk / ("bin/javac" + suffix)), args_file("compile", [
         "-proc:none", "-implicit:none", "--release", "21", "-encoding", "UTF-8", "-cp", cp,
@@ -73,7 +73,7 @@ def build(server, native, bridge, friend, jdk, output):
                 raise ValueError("unrelated_jar_entries_changed")
         report["artifacts"][kind] = {"file": filename, "sha256": digest(target), "changedEntries": sorted(changed)}
 
-    owners = ["NativeParties", "NativePartyView", "PartyFormation", "PartyFormation$Actor", "PartyFormation$Team", "PartyFormation$Invitation"]
+    owners = ["NativeParties", "PartyTransition", "NativePartyView", "PartyFormation", "PartyFormation$Actor", "PartyFormation$Team", "PartyFormation$Invitation"]
     package("bridge", "QiandengjiRpg-0.2.15-party4.jar", "0.2.15-party4", {
         "org/qiandengji/vortex/" + owner + ".class": (classes / ("org/qiandengji/vortex/" + owner + ".class")).read_bytes()
         for owner in owners})

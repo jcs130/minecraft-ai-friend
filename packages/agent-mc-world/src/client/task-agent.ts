@@ -259,6 +259,13 @@ export function buildFocusedWorkerFacts(
   })), maxChars);
 }
 
+// A short-lived carried-count view outranks older procurement wording. A
+// missing view after a change must invalidate a former positive reading.
+function supplyReading(facts: ReturnType<MinecraftTaskBodyPort['currentFacts']>) {
+  const text = facts.parts?.find(p => p.key === 'goalMaterials')?.text;
+  return text && capModelText(text, 320);
+}
+
 function buildCompactTurnDelta(
   facts: ReturnType<MinecraftTaskBodyPort['currentFacts']>,
 ): Record<string, unknown> {
@@ -430,6 +437,13 @@ export function taskVerificationEvidence(verified: MinecraftTaskVerification, st
     ...(verified === true ? {} : { observations: structuredClone(verified.evidence) }) };
 }
 
+/** Preserve a successful state reading without promoting it to a newly achieved goal. */
+export function baselineCheckNotice(evidence: MinecraftTaskEvidence): string | undefined {
+  const observations = evidence.observations;
+  if (observations?.verifiedBy !== 'done_checks' || observations.initiallyMet !== true) return;
+  return '验收条件在派单前就满足，不能证明这次有新进展。请核对实际目标与本次结果，勿按原条件重复提交。';
+}
+
 export function taskVerificationFeedback(verified: MinecraftTaskVerification): string | undefined {
   if (typeof verified === 'object' && verified !== null && verified.verified === false && typeof verified.feedback === 'string') {
     return verified.feedback.trim() || undefined;
@@ -582,6 +596,7 @@ export async function runMinecraftTask(
 
     // Seed or resume the per-ticket KV-cache-friendly conversation.
     const initActiveGoals = options.cooperative ? extractGoalsPart(freshStartFacts, 500) : undefined;
+    let lastSupply = supplyReading(freshStartFacts);
     const initFocusedFacts = buildFocusedWorkerFacts(freshStartFacts, 4800);
     if (conversation.length === 0) {
       const ticketBrief = JSON.stringify({
@@ -593,6 +608,7 @@ export async function runMinecraftTask(
         ...(doneChecks ? { doneChecks } : {}),
         ...(initActiveGoals ? { activeGoals: initActiveGoals } : {}),
         ...(scratchpad ? { scratchpad } : {}),
+        ...(lastSupply && !initFocusedFacts.includes(lastSupply) ? { currentSupplies: lastSupply } : {}),
         initialFacts: initFocusedFacts,
       });
       conversation.push({ type: 'user', content: ticketBrief });
@@ -604,6 +620,7 @@ export async function runMinecraftTask(
           resumed: true,
           notice: options.initialState?.resumeNotice ?? 'Ticket resumed from saved checkpoint. Verify fresh facts before continuing; never blindly replay unknown writes.',
           ...(scratchpad ? { scratchpad } : {}),
+          currentSupplies: lastSupply || '材料需现读，旧缺口与库存不能作为当前读数。',
           freshFacts: initFocusedFacts,
         }),
       });
@@ -618,6 +635,12 @@ export async function runMinecraftTask(
       const available = filterToolsForRole(baseAvailable, client.toolPrefix, options.role);
       const facts = client.currentFacts();
       const helpTool = available.find(tool => tool.name === client.toolPrefix + '_tool_help')?.name;
+      const supplies = supplyReading(facts);
+      if (supplies !== lastSupply) {
+        conversation.push({ type:'user', content: JSON.stringify({currentSupplies:supplies || '用料读数已失效，重新核实后再取料。'}) });
+        lastSupply = supplies;
+        conversation = trimConversationWindow(conversation);
+      }
       const steering = options.readSteering?.() ?? [];
       const newSteering = steering.slice(deliveredSteeringCount);
       if (newSteering.length > 0) {
@@ -692,7 +715,11 @@ export async function runMinecraftTask(
         if (!verify) return finalize('reported', decision.summary);
         const checked = await verifyGoal('finish');
         if (checked.reportOnly) return finalize('reported', decision.summary);
-        if (checked.evidence) return finalize('completed', decision.summary || 'The requested goal was verified from game evidence.', checked.evidence);
+        if (checked.evidence) {
+          const notice = baselineCheckNotice(checked.evidence);
+          if (notice) return finalize(steps.length ? 'reported' : 'completed', notice, checked.evidence);
+          return finalize('completed', decision.summary || 'The requested goal was verified from game evidence.', checked.evidence);
+        }
         verificationFailed = true;
         verificationFeedback = checked.feedback;
         const finishCallId = decision.callId ?? `finish-${stepBaseOffset + turn}`;
@@ -784,6 +811,7 @@ export async function runMinecraftTask(
       else if (bodyId) delete step.execution;
       checkpoint?.onStep('returned', step);
       if (client.pendingBarrier() === requestId) client.acknowledgeBarrier(requestId);
+      let preexisting: string | undefined;
       if (reply.execution) {
         const { kind, id: executionId } = reply.execution;
         while (!step.execution?.terminal) {
@@ -801,7 +829,14 @@ export async function runMinecraftTask(
         }
         if (verify && kind !== 'observation') {
           const checked = await verifyGoal('step');
-          if (checked.evidence) return finalize('completed', 'The requested goal was verified from game evidence.', checked.evidence);
+          if (checked.evidence) {
+            const notice = baselineCheckNotice(checked.evidence);
+            if (!notice) return finalize('completed', 'The requested goal was verified from game evidence.', checked.evidence);
+            // Don't preempt a route survey/round trip just because its start
+            // and end share an acceptance radius. Let normal step limits apply.
+            if (verificationFeedback !== notice) preexisting = notice;
+            verificationFeedback = notice;
+          }
         }
       }
 
@@ -810,11 +845,17 @@ export async function runMinecraftTask(
       const freshSteering = (options.readSteering?.() ?? []).slice(deliveredSteeringCount);
       if (freshSteering.length > 0) deliveredSteeringCount = (options.readSteering?.() ?? []).length;
       const live = buildCompactTurnDelta(freshAfterStep);
+      const nextSupply = supplyReading(freshAfterStep);
+      if (nextSupply !== lastSupply) {
+        live.currentSupplies = nextSupply || '用料读数已失效，重新核实后再取料。';
+        lastSupply = nextSupply;
+      }
       if (unchangedQueue) delete live.queue;
       const outputPayload: Record<string, unknown> = {
         failed: step.failed === true,
         ...(step.execution ? { execution: step.execution } : {}),
         receipt: capModelText(step.text ?? '', 2400),
+        ...(preexisting ? { verificationFeedback: preexisting } : {}),
         live,
         ...(freshSteering.length > 0 ? { steering: freshSteering } : {}),
       };

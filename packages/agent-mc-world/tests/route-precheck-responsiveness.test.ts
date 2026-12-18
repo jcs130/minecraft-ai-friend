@@ -39,7 +39,8 @@ it('rejects an immutable exact footing cell before starting any A* search', asyn
   try {
     const search = vi.spyOn(bot.pathfinder, 'getPathFromTo');
     const before = bot.entity.position.clone();
-    await expect(runSkill(bot, { skill: 'goto', at: [10, 64, 0], exact: true }, context)).rejects.toThrow(/精确落脚格.*bedrock/);
+    await expect(runSkill(bot, { skill: 'goto', at: [10, 64, 0], exact: true }, context))
+      .rejects.toMatchObject({ code:'noStand', message:expect.stringMatching(/精确落脚格.*bedrock/) });
     expect(search).not.toHaveBeenCalled();
     expect(bot.entity.position).toEqual(before);
   } finally {

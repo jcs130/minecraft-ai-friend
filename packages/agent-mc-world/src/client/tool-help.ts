@@ -33,29 +33,44 @@ const TOOL_HELP_INLINE_CHARS = 3_000;
 export const TOOL_HELP_TOOL = {
   name: 'mc_tool_help', tags: ['read'],
   helpFor: (args: Record<string, unknown>) => typeof args.name === 'string' ? args.name : null,
-  description: 'Read the Minecraft tool catalogue or a parameter schema by JSON pointer. full:true returns the exact selected node in structured data if it is too large to show inline. For one Minecraft action, prefer mc_help with its skill name. For bot.* or mineflayer_* calls, name describes the native arguments and canonical tool. Read-only.',
+  description: 'Read the Minecraft tool catalogue or a parameter schema by JSON pointer. full:true returns the exact selected node in structured data if it is too large to show inline. For an action call mc_help {"skill":"use"} directly. Never combine name and query. For bot.* or mineflayer_* calls, name describes the native arguments and canonical tool. Read-only.',
   parameters: { type: 'object', additionalProperties: false, properties: {
     name: { type: 'string', minLength: 1 },
     path: { type: 'string', description: 'JSON pointer into the advertised input schema, e.g. /properties/steps/items. Empty means root. Use only returned child pointers.' },
     full: { type: 'boolean', description: 'Include the exact node in structured data when too large for text. Expand a smaller child path for inline details.' },
     query: { type: 'string', minLength: 1, maxLength: 200, description: 'Natural-language intent query (zh/en) to find matching Minecraft tools.' },
-    limit: { type: 'integer', minimum: 1, maximum: 8, description: 'Max tools returned for query (default 5).' },
+    limit: { type: 'integer', minimum: 1, maximum: 8, description: 'Max tools for query (default 5). An exact name selects at most one.' },
   } },
 } satisfies Omit<ToolDef, 'handler'>;
 
 type CatalogTool = ToolSchema & Partial<Pick<ToolDef, 'tags'>>;
+class HelpInputError extends Error {}
 const pointer = (base: string, key: string) => `${base}/${key.replaceAll('~', '~0').replaceAll('/', '~1')}`;
 const container = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object';
 
+// A field path can only stand for a field this schema actually advertises.
+// Never reinterpret a real schema keyword, traverse prototypes or treat
+// an instance index as an alternative in a homogeneous array schema.
+function fieldPointer(schema: unknown, requested: string) {
+  if (!requested.startsWith('/') || !container(schema) || Array.isArray(schema)) return requested;
+  const field = requested.slice(1).split('/', 1)[0].replaceAll('~1','/').replaceAll('~0','~');
+  if (Object.hasOwn(schema, field) || !Object.hasOwn(schema,'properties') ||
+      !container(schema.properties) || Array.isArray(schema.properties) ||
+      !Object.hasOwn(schema.properties,field)) return requested;
+  return '/properties' + requested;
+}
+
 function schemaAt(schema: unknown, path: string): unknown {
   if (path === '') return schema;
-  if (!path.startsWith('/') || /~(?![01])/u.test(path)) throw new Error('path must be a JSON pointer returned by this tool');
+  if (!path.startsWith('/') || /~(?![01])/u.test(path)) throw new HelpInputError('path must be a JSON pointer returned by this tool');
   let value = schema;
   for (const encoded of path.slice(1).split('/')) {
     const key = encoded.replaceAll('~1', '/').replaceAll('~0', '~');
     if (!container(value) || !Object.hasOwn(value, key)
       || Array.isArray(value) && !/^(?:0|[1-9]\d*)$/.test(key))
-      throw new Error(`No schema node at ${path}; expand a returned child path first`);
+      throw new HelpInputError(`No schema node at ${path}; expand a returned child path first`
+        + (/^\/properties\/steps\/items\/\d+(?:\/|$)/.test(path)
+          ? '. All steps share /properties/steps/items. Use its returned child pointers, not instance indices.' : ''));
     value = (value as Record<string, unknown>)[key];
   }
   return value;
@@ -99,18 +114,20 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
   const protocol = 'agent-mc-tool-help/v1';
   try {
     if (Object.keys(args).some(key => !['name', 'path', 'full', 'query', 'limit'].includes(key))) {
-      throw new Error('Only name, path, full, query and limit are accepted');
+      const manual = (args.skill !== undefined || args.skills !== undefined)
+        && tools.find(t => /^(?:my)?mc_help$/.test(t.name));
+      throw new HelpInputError('Only name, path, full, query and limit are accepted'
+        + (manual ? '. Read an action directly with ' + manual.name + ' {"skill":"use"} or {"skills":["eat","take"]}' : ''));
     }
+    const limit = args.limit === undefined ? 5 : args.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 8)
+      throw new HelpInputError('limit must be an integer 1..8');
     if (args.query !== undefined) {
       if (args.name !== undefined || args.path !== undefined || args.full !== undefined) {
-        throw new Error('query cannot be combined with name, path or full');
+        throw new HelpInputError('query cannot be combined with name, path or full. Use query alone to find tools; name alone to read a known schema.');
       }
       if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 200) {
-        throw new Error('query must be 1..200 non-whitespace characters');
-      }
-      const limit = args.limit === undefined ? 5 : args.limit;
-      if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 8) {
-        throw new Error('limit must be an integer 1..8');
+        throw new HelpInputError('query must be 1..200 non-whitespace characters');
       }
       const ranked = rankHybridDocuments(
         tools.map(tool => ({ id: tool.name, title: tool.name, text: tool.description, tags: tool.tags ?? [], tool })),
@@ -131,22 +148,35 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
         }),
       };
     }
-    if (args.limit !== undefined) throw new Error('limit requires query');
+    // An exact name already selects at most one record. Respect a valid
+    // upper bound without losing the spelling diagnostic on an unknown name.
+    if (args.limit !== undefined && args.name === undefined) throw new HelpInputError('limit requires query or name');
     if (args.name === undefined) {
-      if (args.path !== undefined || args.full !== undefined) throw new Error('name is required with path/full');
+      if (args.path !== undefined || args.full !== undefined) throw new HelpInputError('name is required with path/full');
       return { text: JSON.stringify({ protocol, tools: tools.map(tool => ({ name: tool.name,
         descriptionExcerpt: tool.description.slice(0, 160), tags: tool.tags ?? [] })) }) };
     }
-    if (typeof args.name !== 'string' || !args.name) throw new Error('name must be an advertised tool name');
-    if (args.path !== undefined && typeof args.path !== 'string') throw new Error('path must be a JSON pointer string');
-    if (args.full !== undefined && typeof args.full !== 'boolean') throw new Error('full must be boolean');
+    if (typeof args.name !== 'string' || !args.name) throw new HelpInputError('name must be an advertised tool name');
+    if (args.path !== undefined && typeof args.path !== 'string') throw new HelpInputError('path must be a JSON pointer string');
+    if (args.full !== undefined && typeof args.full !== 'boolean') throw new HelpInputError('full must be boolean');
     const prefix=tools.find(t=>t.name.endsWith('_script'))?.name.slice(0,-7) ?? tools.find(t=>t.name.endsWith('_bag'))?.name.slice(0,-4);
     const alias=prefix ? mineflayerCallHelp(args.name,prefix) : undefined;
     const tool = tools.find(tool => tool.name === (alias?.canonicalTool ?? args.name));
-    if (!tool) throw new Error(`Unknown Minecraft tool ${args.name}; omit name for the actual catalogue`);
-    const path = args.path as string ?? '';
-    const node = schemaAt(exactParameters(tool.parameters), path);
-    const identity = { protocol, name: tool.name, path };
+    if (!tool) {
+      // Correct a pluralization typo using only this reader's current tools.
+      // Never substitute the suggested call or enumerate a hidden catalogue.
+      const name = args.name;
+      const similar = tools.filter(t => t.name === name + 's' || name === t.name + 's');
+      const suggestion = similar.length === 1 ? {name:similar[0].name} : undefined;
+      return {failed:true, data:{status:'invalid_arguments',code:'invalid_tool_name',executed:false},
+        text:JSON.stringify({protocol, error:`Unknown Minecraft tool ${name.slice(0,96)}; omit name for the actual catalogue`,
+          ...(suggestion ? {suggestedHelp:suggestion} : {}), executed:false})};
+    }
+    const requested = args.path as string ?? '';
+    const parameters = exactParameters(tool.parameters);
+    const path = fieldPointer(parameters, requested);
+    const node = schemaAt(parameters, path);
+    const identity = { protocol, name: tool.name, path, ...(requested !== path ? {requestedPath:requested} : {}) };
     const selected = { ...identity, ...(alias ? { alias } : {}), ...(path === '' ? { description: tool.description } : {}), tags: tool.tags ?? [],
       ...(args.full ? { schema: node, complete: true } : { schemaSummary: summarize(node, path) }) };
     const text = JSON.stringify(selected);
@@ -162,7 +192,8 @@ export function readToolHelp(tools: readonly CatalogTool[], args: Record<string,
       : pageText.length <= TOOL_HELP_INLINE_CHARS ? pageText : JSON.stringify({ protocol, complete: false, guidance }),
       ...(args.full ? { data: selected } : {}) };
   } catch (error) {
-    return { text: JSON.stringify({ protocol, error: String(error), executed: false }), failed: true };
+    return { text: JSON.stringify({ protocol, error: String(error), executed: false }), failed: true,
+      ...(error instanceof HelpInputError ? {data:{status:'invalid_arguments',code:'invalid_tool_help',executed:false}} : {}) };
   }
 }
 
@@ -189,6 +220,11 @@ function withoutParameterDescriptions(value: unknown): unknown {
   }));
 }
 
+/** Goal hints for hosts projecting the current SDK's compact tool menu.
+ * Preserve one complete example per evidence family when nested step
+ * parameters are deferred. Exact help and dispatch validation stay native. */
+export const GOAL_PLAN_OUTLINE = "{} lists slots. 顶层无 status/action。One op. {\"add\":{\"text\":\"备粮\",\"plan\":[{\"do\":\"备面包\",\"verify\":{\"source\":\"inventory\",\"item\":\"bread\",\"count\":\">=3\"}}]}} 或 {\"add\":{\"text\":\"交货\",\"plan\":[{\"do\":\"交货\",\"judgment\":\"核对收货回执\"}]}}。verify 用对象，另有 {\"source\":\"block\",\"at\":[1,64,2],\"is\":\"chest\"} 或 {\"source\":\"position\",\"dimension\":\"minecraft:overworld\",\"region\":[[1,64,2],[3,66,4]]}。inventory 不含穿戴和副手。装备按 mc_bag 槽名，如 {\"source\":\"equipment\",\"slot\":\"head\",\"item\":\"iron_helmet\"}。verify 自动核验，verify.source=status 限自身。事件、交付、命令、任务状态和 mc_map 登记用步骤内 judgment。revise:{slot,expectedRevision,text,plan,reason?}，reason 写在 revise 内。milestone:{slot,step,judgment} 仅判断步，序号从 1 起。evidenceId 仅本步地标的16位小写十六进制编号，平时省略。block:{slot,reason,step?}，暂缓用 pause:slot，恢复 resume:slot，验收后 done:slot。永久撤销才用 drop:{slot,expectedRevision,reason}。新场次核实后同槽 revise 带 target、restartAttempt:true、新 plan，重置进度。";
+
 // Only the advertised copy changes. Keep field names, simple bounds and required
 // keys visible. A host must still validate against the original before dispatch.
 export function parameterOutline(name: string, description: string, schema: Record<string, unknown>, help: string) {
@@ -196,6 +232,12 @@ export function parameterOutline(name: string, description: string, schema: Reco
   const fields = Object.entries(schema.properties).map(([key, value]) => {
     if (!value || typeof value !== 'object') return [key, value];
     const field = value as Record<string, unknown>;
+    // Keep the compact read selector visible. Losing its required key leads
+    // callers to put key alongside inspect and to overrun the cell budget.
+    if ((name === 'mc_blueprint' || name === 'mymc_blueprint') && key === 'inspect'
+        && field.type === 'object' && field.properties) {
+      return [key, withoutParameterDescriptions(field)];
+    }
     const short = Object.fromEntries(Object.entries(field).filter(([k]) =>
       ['type', 'enum', 'const', 'minimum', 'maximum', 'minItems', 'maxItems', 'minLength', 'maxLength'].includes(k)));
     if (short.type === 'array') short.items = {};

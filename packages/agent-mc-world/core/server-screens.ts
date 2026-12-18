@@ -149,6 +149,12 @@ export function closeLocalScreen(bot: object, kinds: ServerScreen['kind'][] = ['
 export function renderScreen(s: ServerScreen): string {
   const lines = [`[界面] ${s.kind === 'dialog' ? '服务端对话框' : s.kind === 'book' ? '书本' : '死亡界面'}「${s.title}」${s.dialogType ? `（${s.dialogType}）` : ''}`];
   for (const b of s.body.slice(0, 12)) lines.push('  ' + b.slice(0, 300));
+  // The synthetic button remains available to the renderer. Recovery is
+  // driven by the connection's death lifecycle, never by dialog clicks.
+  if (s.kind === 'death') {
+    lines.push('客户端自动重生。等新位置同步后再行动，无需操作此界面。');
+    return lines.join('\n');
+  }
   for (const b of s.buttons) lines.push(`  按钮 #${b.index}「${b.label}」${b.action ? ` → ${b.action.type}${b.action.command ? ' ' + b.action.command : ''}` : ''}`);
   if (s.inputs.length) lines.push(`  输入框：${s.inputs.join('、')}`);
   if (s.exitAction) lines.push(`  关闭时动作：${s.exitAction.label}`);

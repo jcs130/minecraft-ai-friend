@@ -11,6 +11,9 @@ export interface GoalRequirement {
    * is missing, invalid or stale. Omit for head-count-only integrations.
    * True never bypasses the required count or completes the goal. */
   participationReady?: boolean;
+  /** Bound to this attempt, but too old to claim the requirement is still
+   * current. Preserve the plan without proposing outreach or admission. */
+  recheckOnly?: boolean;
   slots: readonly number[];
   invite: string;
   verify: string;
@@ -27,6 +30,18 @@ type History = { attempts: Set<string>; sent: Map<string,number> };
 const replyWindow = 75_000;
 const retryWindow = 15 * 60_000;
 const accountName = /^[A-Za-z0-9_]{3,16}$/u;
+
+// This only recognizes explicit group arrivals. "I'm here", questions,
+// quotations and conditional plans are useful even while assembly is pending.
+export function claimsGroupArrival(text:string): boolean {
+  if (!/(?:人齐|到齐|来齐|全到|都到了|到场了|all (?:here|arrived))/iu.test(text)) return false;
+  for (const part of text.replace(/[“「『"][^”」』"\n]{0,250}[”」』"]/gu,'').split(/[，,。！!；;\n]/u)) {
+    if (/[?？]|还没|如果|要是|等(?!级)|不知|是不是|听说|说过|以为|问|假如|只要|并非|别说|没说|没法说|不能说|不是|\b(?:if|when|until|whether|not)\b/iu.test(part)) continue;
+    if (/(?:(?<!机器|稻草)人齐|(?:所有人|全部人|大家|全员|队员|队友|我们|大伙|队伍)(?:已经|已)?(?:都)?(?:到齐|来齐|全到|都到了|到场了))(?:了|啦|咯|喽|啊|呀|[~～\s])*(?:$|[、：:])/u.test(part)
+      || /\b(?:we(?:'re| are)|everyone(?:'s| is)) all (?:here|arrived)\b/iu.test(part)) return true;
+  }
+  return false;
+}
 
 export class GoalFeasibility {
   private history = new Map<string,History>();
@@ -57,9 +72,11 @@ export class GoalFeasibility {
     const shortfalls=row?.attempts.size??0;
     const head=need.label+' '+need.confirmed+'/'+need.required+(shortfalls?'，此前人数不足 '+shortfalls+' 场':'');
     if (need.busy) return {phase:'engaged',shortfalls,cue:head+'。先处理本场，结算再核。'};
+    if (need.recheckOnly) return {phase:'defer',shortfalls,
+      cue:need.label+'。目前条件待核，先推进不依赖组队的事。'+need.verify};
     if (need.confirmed>=need.required) {
       if (need.participationReady === false) {
-        return {phase:'defer',shortfalls,cue:head+'。人齐，行动条件还没核实。'+need.verify+
+        return {phase:'defer',shortfalls,cue:head+'。仅名单人数达标，未核实共同到场或参与资格。'+need.verify+
           ' 暂不重复邀请。保留约定，条件未变时先推进独立事项。'};
       }
       return {phase:'ready',shortfalls,cue:head+'。'+need.verify};

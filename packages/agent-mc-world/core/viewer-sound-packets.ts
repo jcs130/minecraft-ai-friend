@@ -47,16 +47,24 @@ const seed = (value: unknown): string | undefined => {
   return undefined;
 };
 
+/** Also used by explosion packets, whose SoundEvent holder is not a sound_effect. */
+export function viewerSoundName(value: unknown, registry: SoundRegistry): string | undefined {
+  const packet = record(value);
+  if (!packet) return;
+  const holder = record(packet.sound);
+  const inline = record(holder?.data);
+  const id = holder?.soundId ?? packet.soundId;
+  return name(packet.soundName ?? inline?.soundName ??
+    (Number.isSafeInteger(id) ? registry.sounds?.[Number(id)]?.name : undefined));
+}
+
 export function viewerSoundPacket(kind: string, value: unknown, registry: SoundRegistry,
   entityPosition: (id: number) => unknown): ViewerSound | null {
   const packet = record(value);
   if (!packet || !finite(packet.volume) || !finite(packet.pitch)) return null;
-  const holder = record(packet.sound);
-  const inline = record(holder?.data);
-  const id = holder?.soundId ?? packet.soundId;
-  const soundName = name(packet.soundName ?? inline?.soundName ??
-    (Number.isSafeInteger(id) ? registry.sounds?.[Number(id)]?.name : undefined));
+  const soundName = viewerSoundName(packet, registry);
   if (!soundName) return null;
+  const inline = record(record(packet.sound)?.data);
   let pos: Position | null;
   let entityId: number | undefined;
   if (kind === 'entity_sound_effect') {

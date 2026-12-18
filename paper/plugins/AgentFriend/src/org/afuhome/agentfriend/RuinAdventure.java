@@ -55,6 +55,20 @@ final class RuinAdventure {
     private final Map<UUID,String> votes=new LinkedHashMap<>();
     private int phase;
     private boolean won,missed;
+    // The authored installation requires an observed arrival; the pre-install map has no running rail.
+    private boolean installed;
+    RuinAdventure installed(boolean value){ installed=value; return this; }
+    boolean physicalRail(){return installed && trial==Trial.RAIL;}
+    boolean needsCart(){return physicalRail() && !won && (phase&1)==0;}
+    boolean arrived(){
+        if(!needsCart())return false;
+        phase|=1;
+        return won=phase==3;
+    }
+    String procession(){
+        if(!installed || !voting() || route.isEmpty())return "";
+        return route.equals("seal")?"北门金灯下行到王令壁廊，再沿金阶向东":"东门蓝灯下行到双闸水廊，再沿蓝阶向北";
+    }
     private String route="";
     private RuinAdventure(Trial t){trial=t;}
     // A second-room branch can be completed by one participant or relayed.
@@ -145,7 +159,7 @@ final class RuinAdventure {
                 case FLAG -> { if(s.dx>=3&&s.sneaking)phase=1; if(prior==1&&heart)won=true; }
                 case DUEL -> { if(s.square()>=25)phase=1; if(prior==1&&s.huskNear)won=true; }
                 case MOOR -> { if(s.dx>=3)phase|=1; if(s.dx<=-3)phase|=2; won=phase==3; }
-                case RAIL -> { if(Math.abs(s.dx)>=4)phase=1; }
+                case RAIL -> { if(!installed&&Math.abs(s.dx)>=4)phase=1; }
                 case MIRROR -> { if(s.dz<=-3&&s.sneaking)phase=1; if(prior==1&&s.dz>=3)won=true; }
                 case WIND -> {
                     if(prior==0&&s.dx>=3||prior==1&&s.dz>=3)phase=prior+1;
@@ -170,7 +184,12 @@ final class RuinAdventure {
         switch(trial){
             case SPORES -> { won=kind.equals("BOGGED"); missed=!won; }
             case CROSSFIRE -> won=phase==1&&kind.equals("PILLAGER");
-            case RAIL -> won=phase==1&&kind.equals("CAVE_SPIDER");
+            case RAIL -> {
+                if(kind.equals("CAVE_SPIDER")){
+                    if(installed)phase|=2;
+                    won=phase==(installed?3:1);
+                }
+            }
             case QUENCH -> { won=magmaRemaining&&kind.equals("BLAZE"); missed=!magmaRemaining&&!won; }
             case POLLEN -> { if(kind.equals("SPIDER"))phase=1; else if(phase==1&&kind.equals("BOGGED"))won=true; }
             case ECHO -> { if(kind.equals("STRAY"))phase=1; }
@@ -189,7 +208,13 @@ final class RuinAdventure {
     String step(){
         if(won)return "已达成，继续清场";
         if(missed)return "本轮错过，照常清场即可";
-        if(!route.isEmpty())return routeLabel(route);
+        if(!route.isEmpty())return (procession().isEmpty()?"":procession()+"。")+routeLabel(route);
+        if(physicalRail())return switch(phase){
+            case 1 -> "试车到站，击倒洞穴蜘蛛";
+            case 2 -> "已清蜘蛛，踩南侧金轨任一端的亮铜闸，等矿车到站";
+            default -> "踩南侧金轨一端的亮铜闸发车，待矿车到站且击倒洞穴蜘蛛";
+        };
+        if(installed && voting())return "东门蓝灯护送灯舟，北门金灯封印日晷。清场前投票，平票走东门";
         if(phase==0)return trial.objective;
         return switch(trial){
             case BELL -> "退到距厅心五格外";
@@ -217,6 +242,7 @@ final class RuinAdventure {
         v.put("benefit",benefit()); v.put("eliteHint",trial.tactic);
         if(voting()){
             if(!route.isEmpty())v.put("bridgeComplete",bridge);
+            if(installed && !route.isEmpty())v.put("passage",procession());
             v.put("route",route);v.put("myVote",voteOf(viewer));
             v.put("routes",ROUTES.stream().map(option->{
                 var entry=new LinkedHashMap<String,Object>();

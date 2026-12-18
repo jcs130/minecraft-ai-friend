@@ -291,3 +291,27 @@ it('does not let a stated success bypass completion checks using the cancellatio
   expect(await attempt('目标未完成，委托人已明确取消')).toContain('委托人已明确取消');
   expect(w.goalsNow()).toHaveLength(0);
 });
+
+it('keeps the original slot and evidence when the reason explicitly asks to defer instead of cancelling',async()=>{
+  const dir=directory(),w=world(dir);
+  await call(w,{add:{text:'Deliver supplies',plan}});
+  const before=structuredClone(w.goalsNow());
+  const cancel=(reason:string)=>call(w,{drop:{slot:1,expectedRevision:1,reason}});
+  for (const reason of ['领取地点未核实，暂缓','目标#1护送任务暂缓，等队友到场','先暂停','稍后继续','defer until tomorrow']){
+    expect(await cancel(reason)).toMatchObject({failed:true,text:expect.stringContaining('{"pause":1}')});
+    expect(w.goalsNow()).toEqual(before);
+    expect(world(dir).goalsNow()).toEqual(before.map(goal=>({...goal,recoveredAt:expect.any(Number)})));
+  }
+  await call(w,{pause:1});
+  expect(w.goalsNow()[0]?.status).toBe('paused');
+  expect(await cancel('此前暂缓，现在已明确取消')).toContain('已明确取消');
+  expect(w.goalsNow()).toHaveLength(0);
+});
+
+it('does not infer deferral from a cancelled task mentioning a pause or a temporary barrier',async()=>{
+  for(const reason of ['重复目标，合并到其他槽位','撤销临时设施，原路线废弃','计划暂停站建设项目由委托人终止','任务不暂缓，永久撤销']){
+    const w=world();await call(w,{add:{text:'Local plan',plan}});
+    expect(await call(w,{drop:{slot:1,expectedRevision:1,reason}})).toContain(reason);
+    expect(w.goalsNow()).toHaveLength(0);
+  }
+});

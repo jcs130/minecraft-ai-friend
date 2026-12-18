@@ -624,9 +624,9 @@ final class NativeMaidResidence implements AutoCloseable, Listener {
         out.addProperty("patrolVisitsThisRun", visits);
         out.addProperty("rejoinDistance", REJOIN_DISTANCE);
         if (state.equals("awaiting_original")) {
-            out.addProperty("nextStep", "正在按原 UUID 重查最后确认的区块。未加载时不会判定死亡；可用 /qdmaid recall 主动召回。");
+            out.addProperty("nextStep", "正在按原 UUID 重查最后确认的区块。未加载时不会判定死亡；可用 /qdcompanion recall 主动召回。");
         } else if (state.equals("awaiting_safe_reunion")) {
-            out.addProperty("nextStep", "女仆会自动寻找你附近的安全落点，支持跨维度和副本。也可用 /qdmaid recall 主动召回。");
+            out.addProperty("nextStep", "伙伴会自动寻找你附近的安全落点，支持跨维度和副本。也可用 /qdcompanion recall 主动召回。");
         }
         World world = Bukkit.getWorld(config.world());
         out.addProperty("holdingResidenceChunk", world != null && world.getPluginChunkTickets(

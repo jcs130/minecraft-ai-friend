@@ -5,7 +5,7 @@ p=argparse.ArgumentParser();p.add_argument('--server',type=Path,required=True);p
 assert hashlib.sha256(a.base.read_bytes()).hexdigest()=='c7275c72d20b9cbc2e03489fa05bc218983d8a4c1226d6d8b67b79b9cfb73f2a'
 assert not a.output.exists()and a.server.resolve()not in a.output.resolve().parents
 root=Path(__file__).resolve().parent;out=a.output.parent/(a.output.stem+'.build');out.mkdir();classes=out/'classes';classes.mkdir();(out/'empty').mkdir()
-names=['RpgJourney','VortexBridge','NativeParties','ClassInfoView'];src=[root/'src/org/qiandengji/vortex'/(n+'.java')for n in names]
+names=['RpgJourney','VortexBridge','NativeParties','PartyTransition','ClassInfoView'];src=[root/'src/org/qiandengji/vortex'/(n+'.java')for n in names]
 cp=os.pathsep.join(map(str,[a.base,*sorted((a.server/'plugins').glob('*.jar')),*sorted((a.server/'libraries').rglob('*.jar')),*sorted((a.server/'versions').rglob('*.jar'))]))
 args=['-proc:none','-implicit:none','-encoding','UTF-8','--release','21','-sourcepath',str(out/'empty'),'-cp',cp,'-d',str(classes),*map(str,src)]
 af=out/'javac.args';af.write_text('\n'.join('"'+s.replace('\\','/')+'"'for s in args),encoding='utf8')

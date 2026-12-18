@@ -12,7 +12,9 @@ final class TaskJournalModel {
     private static final Set<String> FILTERS = Set.of("all", "guild", "skills", "mine", "ready", "available", "history", "story");
     private static final Set<String> OPEN = Set.of("in_progress", "paused", "ready_to_turn_in", "ready_to_claim", "blocked");
     private static final Set<String> CLOSED = Set.of("completed", "expired", "failed", "cancelled");
-    private static final Set<String> FIELDS = Set.of("progress", "target", "remaining", "stage", "stages",
+    private static final Set<String> FIELDS = Set.of("partyRequirement", "companionEligible", "requiredFloor",
+            "partyProof", "trialRoom", "progress", "target", "remaining", "stage", "stages",
+            "contactState", "interactionCommand", "travelCommand", "destination",
             "floor", "maxFloor", "remainingMobs", "gradeIndex", "gradeName", "fame", "fameTarget",
             "fameRemaining", "certificateCount", "missingProofs", "houseChecks", "missingConditions",
             "available", "canSubmit", "startedAt", "expiresAt", "untimed", "timeLimitSeconds", "acceptedAt",
@@ -24,6 +26,12 @@ final class TaskJournalModel {
     static boolean flag(JsonObject data, String key) {
         JsonElement value = data.get(key);
         return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean() && value.getAsBoolean();
+    }
+    static String submitKey(JsonObject row) {
+        if (!"contract".equals(text(row,"sourceSystem","")) || text(row,"runId","").isEmpty())
+            return row.get("itemId").getAsString();
+        String stage = text(row,"stage","");
+        return row.get("taskKey").getAsString() + (stage.isEmpty() ? "" : ":stage_" + stage);
     }
     static String command(String value, String fallback) {
         return value != null && value.startsWith("/mycli ") && value.length() <= 200
@@ -44,7 +52,7 @@ final class TaskJournalModel {
         if (Set.of("won", "practice_completed").contains(text(outcome, "outcome", ""))) return "completed";
         return switch (text(outcome, "reason", "")) {
             case "reconnect_timeout", "timeout" -> "expired";
-            case "party_outside_floor" -> "cancelled";
+            case "party_outside_floor", "player_left" -> "cancelled";
             default -> text(outcome, "outcome", "").equals("failed") ? "failed" : "none";
         };
     }
@@ -117,12 +125,19 @@ final class TaskJournalModel {
             String accept = command(text(source, "acceptCommand", ""), "");
             if (!accept.isEmpty()) out.addProperty("acceptCommand", accept);
         }
+        for (String field : FIELDS) if (source.has(field)) out.add(field, source.get(field).deepCopy());
         if (!interrupted && !submit.isEmpty() && (!source.has("canSubmit") || flag(source,"canSubmit"))
                 && !Set.of("complete", "cancelled", "expired", "failed", "unavailable", "idle").contains(out.get("state").getAsString())) {
-            out.addProperty("submitCommand", command(submit, fallbackRead));
-            out.addProperty("journalSubmitCommand", "/mycli journal submit " + out.get("itemId").getAsString());
+            String command = command(submit, fallbackRead);
+            String journalCommand = "/mycli journal submit " + submitKey(out);
+            if (system.equals("contract") && !run.isEmpty()) {
+                command = journalCommand;
+                if ("/mycli guild claim".equals(out.get("nextCommand").getAsString()))
+                    out.addProperty("nextCommand", journalCommand);
+            }
+            out.addProperty("submitCommand", command);
+            out.addProperty("journalSubmitCommand", journalCommand);
         }
-        for (String field : FIELDS) if (source.has(field)) out.add(field, source.get(field).deepCopy());
         if (interrupted) out.addProperty("canSubmit", false);
         if (system.equals("assessment")) {
             JsonArray proofs = currentPracticeProofs(source.get("currentPracticeProofs"));
@@ -176,9 +191,18 @@ final class TaskJournalModel {
         JsonObject shortRow = new JsonObject();
         shortRow.addProperty("detailsOmitted", true);
         for (String field : List.of("itemId", "taskKey", "group", "sourceSystem", "sourceId", "runId", "title", "state",
-                "sourceState", "journalState", "phase", "progress", "target", "expiresAt", "untimed", "timeLimitSeconds", "acceptedAt", "detailsCommand",
-                "nextCommand", "acceptCommand", "journalSubmitCommand", "stage", "stages", "id", "kind", "parentId", "requires", "linkedTaskKey")) {
+                "sourceState", "journalState", "phase", "progress", "target",
+                "partyRequirement", "companionEligible", "requiredFloor", "partyProof", "trialRoom", "expiresAt", "untimed", "timeLimitSeconds", "acceptedAt", "detailsCommand",
+                "nextCommand", "contactState", "interactionCommand", "travelCommand", "destination", "nextAction",
+                "acceptCommand", "journalSubmitCommand", "stage", "stages", "id", "kind", "parentId", "requires", "linkedTaskKey")) {
             JsonElement value = row.get(field);
+            if (field.equals("target") && row.has("contactState") && value!=null && value.isJsonObject()) {
+                var dest=new JsonObject();
+                var original=value.getAsJsonObject();
+                for (String k : List.of("id","world","worldKey","x","y","z","talkRange","nearby","positionSource","distance"))
+                    if (original.has(k)) dest.add(k,original.get(k).deepCopy());
+                value=dest;
+            }
             if (value == null || wireBytes(value.toString()) > 225) continue;
             shortRow.add(field, value.deepCopy());
             if (wireBytes(shortRow.toString()) > ROW_BUDGET - 10) shortRow.remove(field);

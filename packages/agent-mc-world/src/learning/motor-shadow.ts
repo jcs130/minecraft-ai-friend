@@ -12,7 +12,9 @@ export class MotorPolicyShadow {
   private run=`shadow-${randomUUID()}`;
   private evaluated=0;
   private missingTarget=0;
+  private incompatibleFrames=0;
   private missingObservation=0;
+  private horizontalTargetFrames=0;
   private failures=0;
   private times:number[]=[];
   private actions:Record<string,number>={};
@@ -38,16 +40,22 @@ export class MotorPolicyShadow {
     if(!row.operations.some(x=>['goto','move','control','flight','surface','collect','attack','craft','cast','interact','place','dig'].includes(x)))return;
     const at=Date.parse(row.at);if(at<this.latestActionAt)return;this.latestActionAt=at;this.target=null;
     if(!row.operations.includes('goto')||!row.operations.every(x=>['goto','look'].includes(x))||row.terminal===true||row.dispatch!=='returned'
-      ||!row.executionId||!['accepted','running'].includes(row.phase??'')||!row.intents.some(x=>x.skill==='goto'&&(x.at||x.toward)))return;
+      ||!row.executionId||!['accepted','running'].includes(row.phase??'')||!row.intents.some(x=>x.skill==='goto'&&(x.at||x.toward||x.horizontalAt)))return;
     this.target=row;
   }
   async observe(row:GameplayRecord,now=Date.now()) {
     if(row.kind!=='observation')return;
     const target=this.target,o=row.observation;
+    // A captured world can be newer than the policy's fixed physics and registry.
+    if(o?.minecraftVersion!=null&&o.minecraftVersion!==MOTOR_VERSION){this.incompatibleFrames++;return;}
     if(!target||target.scopeKey!==row.scopeKey||now-Date.parse(target.at)>(this.options.targetMaxAgeMs??30000)
       ||Date.parse(row.at)<Date.parse(target.at)||!target.before?.dimension||!o?.dimension
       ||normalizeDimension(target.before.dimension)!==normalizeDimension(o.dimension)){this.missingTarget++;return;}
-    const goal=target.intents.filter(x=>x.skill==='goto').map(x=>x.at??x.toward).find(Boolean);
+    // The final-target model requires XYZ. Do not fabricate altitude or skip
+    // forward into a later, unrelated 3-D leg of a horizontal route.
+    const intent=target.intents.find(x=>x.skill==='goto');
+    if(intent?.horizontalAt) { this.horizontalTargetFrames++; return; }
+    const goal=intent?.at??intent?.toward;
     if(!goal||!o?.position||!o.velocity||typeof o.yaw!=='number'||typeof o.onGround!=='boolean'||o.voxels?.length!==245
       ||o.voxels.filter(x=>x&1).length<221||now-Date.parse(o.at)>1000||Date.parse(o.at)>now+50){this.missingObservation++;return;}
     try {
@@ -57,7 +65,7 @@ export class MotorPolicyShadow {
       if(!action)throw Error('Invalid motor policy output');
       const featureHash=createHash('sha256').update(JSON.stringify(input)).digest('hex');
       const id=createHash('sha256').update(JSON.stringify([this.run,row.id,target.sourceId,this.options.sha256])).digest('hex');
-      const proposal:GameplayRecord={...row,id,sourceId:id,revision:id,sourceHash:id,previousRevision:null,kind:'policy-shadow',run:this.run,
+      const proposal:GameplayRecord={...row,id,sourceId:id,revision:id,sourceHash:id,previousRevision:null,kind:'policy-shadow',run:this.run,decisionId:id,sessionId:row.run,
         operations:['goto'],intents:[{skill:'goto',at:goal}],requestId:target.requestId,executionId:null,
         phase:null,terminal:null,dispatch:null,before:null,after:null,
         policy:{layer:'motor',source:'learned',policyId:'motor-mlp',revision:this.options.sha256,mode:'shadow',
@@ -72,7 +80,7 @@ export class MotorPolicyShadow {
   status() {
     const values=[...this.times].sort((a,b)=>a-b),q=(p:number)=>values.length?values[Math.floor((values.length-1)*p)]:null;
     return {mode:'shadow',policyId:'motor-mlp',revision:this.options.sha256,experimentId:this.options.experimentId,evaluated:this.evaluated,
-      missingTarget:this.missingTarget,missingObservation:this.missingObservation,failures:this.failures,lastAt:this.lastAt,
+      missingTarget:this.missingTarget,incompatibleFrames:this.incompatibleFrames,horizontalTargetFrames:this.horizontalTargetFrames,missingObservation:this.missingObservation,failures:this.failures,lastAt:this.lastAt,
       inferenceMs:{sampleSize:values.length,p50:q(.5),p95:q(.95)},proposedActions:{...this.actions},
       baselineActionsKnown:false,agreementRate:null,executedActions:0,goalSuccessRate:null,bodyControlCalls:0};
   }

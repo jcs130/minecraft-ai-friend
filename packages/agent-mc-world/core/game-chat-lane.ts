@@ -79,6 +79,23 @@ function expandPlayerNames(rawNames: readonly string[]): string[] {
   return [...out];
 }
 
+// An unpunctuated CJK vocative is easy to mistake for a reference to a player.
+// Accept a complete check-in or sign-off, never a prefix of a longer sentence.
+const CHECK_IN = /^(?:还?在(?:不在|吗|么|嘛)|在不|我(?:先)?(?:下(?:来|线|了)|走了?|回(?:来|去|家)|撤了?))[啊呀呢啦哦哈吧了~!?.。…]*$/u;
+
+function checkInAfterName(text: string, name: string): boolean {
+  if (!name || !text.startsWith(name)) return false;
+  let rest = text.slice(name.length).replace(/^[\s,:!]+/u, '');
+  if (name.length >= 2 && rest.startsWith(name)) rest = rest.slice(name.length).replace(/^[\s,:!]+/u, '');
+  return CHECK_IN.test(rest);
+}
+
+/** Use only after recipient resolution, so a longer peer name always wins. */
+export function isNamedCheckIn(message: string, selfNames: readonly string[]): boolean {
+  const text = normalize(message).replace(/^@/u, '');
+  return selfNames.some(name => checkInAfterName(text, normalize(name)));
+}
+
 /** A directed leading mention takes precedence over later mentions quoted as conversation content. */
 export function gameChatAddress(
   message: string,
@@ -108,7 +125,7 @@ export function gameChatAddress(
     const asciiId = /^[a-z0-9_.-]{3,}$/u.test(name);
     const cue = '(?=$|[\\s,，:：!?！？]|你|我(?:要|想|能不能|可以|准备|打算|来|已经|刚才|刚)?(?:把你|跟你|和你|给你|问你|帮你|找你|带你|去你|到你|在你)|在吗|说话|呢|啊|呀|帮[我忙]|能不能|请|来[一下]|去哪|要不要|怎么|为什么|快|还记得|在哪|干嘛|听得到|听到|什么|啥|弄好|好了吗|上[船车马岸来去]|下[船车马]|走[吧呀啊]|看[看这边这里]|等[一下我]|跟[我上]|别|小心|注意|这边|这里|那边|那里|一起|咱们|我们)';
     const repeatedCallout = name.length >= 2 && new RegExp('^(?:' + exact + '[\\s,，!！]*){2,}' + cue, 'u').test(text);
-    if (repeatedCallout
+    if (checkInAfterName(text, name) || repeatedCallout
       || new RegExp('^' + exact + cue, 'u').test(text)
       || (asciiId && new RegExp('^' + exact + '[\\u4e00-\\u9fff]', 'u').test(text))
       || new RegExp('^(?:hi|hey|hello|嗨|嘿|哈喽|你好|喂|诶|哎)[\\s,，!！]*' + exact + '(?=$|[\\s,，:：!?！？]|你|说话|在吗|呢|啊|呀)', 'u').test(text)) {

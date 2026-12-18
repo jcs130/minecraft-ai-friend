@@ -250,7 +250,7 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
     }
   });
 
-  it('does not send an inferred reply if another player arrives during drafting', async () => {
+  it.each(['new bystander','unverified assembly'])('withholds an inferred reply on %s during drafting', async (why) => {
     const { r, world } = createWorldFixture();
     try {
       let context: any;
@@ -276,11 +276,12 @@ describe('nearby voice routing, address detection, fast SVC reply & cooldown han
       });
       await vi.waitFor(() => expect(draft).toHaveBeenCalled(), { timeout: 2500 });
       const arrival = { id: 11, type: 'player', username: 'PlayerTwo', isValid: true, position: new Vec3(6, 64, 0) };
-      r.bot.players.PlayerTwo = { username: 'PlayerTwo', uuid: UUID_OTHER, entity: arrival };
-      finishDraft(JSON.stringify({ kind: 'reply', text: '听得到' }));
+      if (why === 'new bystander') r.bot.players.PlayerTwo = { username: 'PlayerTwo', uuid: UUID_OTHER, entity: arrival };
+      else world.extensionGoalRequirement=()=>({attempt:'test-team',required:2,confirmed:2,participationReady:false,expiresAt:Date.now()+30_000,verify:'check'});
+      finishDraft(JSON.stringify({ kind: 'reply', text: why === 'new bystander' ? '听得到' : '平台人齐了！' }));
       await vi.waitFor(() => expect(r.host.events.some(e => e.type === 'minecraft.chat.intent')).toBe(true));
       expect(nearbyReply).not.toHaveBeenCalled();
-      expect(r.host.events.find(e => e.type === 'minecraft.chat.intent')?.text).not.toContain('mc_voice');
+      if (why === 'new bystander') expect(r.host.events.find(e => e.type === 'minecraft.chat.intent')?.text).not.toContain('mc_voice');
     } finally {
       r.close();
     }

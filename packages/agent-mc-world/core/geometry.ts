@@ -5,6 +5,12 @@
 
 export interface Cell { x: number; y: number; z: number }
 
+/** Match the block (floor) semantics of GoalNearXZ, including negative coordinates. */
+export const LEVEL_GOTO_RANGE = 2;
+export function horizontalBlockDistance(position: readonly [number, number, number], goal: readonly [number, number]): number {
+  return Math.hypot(Math.floor(position[0]) - Math.floor(goal[0]), Math.floor(position[2]) - Math.floor(goal[1]));
+}
+
 /** 一个坐标分量:绝对数字,或 "~"/"~±n" 相对写法 */
 export type AnchorCoord = number | string;
 export type Anchor = [AnchorCoord, AnchorCoord, AnchorCoord];

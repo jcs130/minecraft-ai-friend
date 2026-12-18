@@ -85,6 +85,17 @@ final class NativeRpg {
         try {return backend().getClass().getMethod(method,types).invoke(backend(),args);}
         catch(Exception error){throw new IllegalStateException("RPG资料暂不可用；稍后查询 /mycli status，不要重复执行。");}
     }
+    boolean needsCombatProjection(UUID id, long cumulative) {
+        if (!selected) return true;
+        Object checkpoint=call("residentCombatCheckpoint",new Class<?>[]{UUID.class},id);
+        if (!(checkpoint instanceof Map<?,?> fields) || !(fields.get("state") instanceof String state))
+            throw new IllegalStateException("invalid_resident_projection_checkpoint");
+        if ("inactive".equals(state) || "profile_loading".equals(state)) return false;
+        if (!"ready".equals(state)) throw new IllegalStateException(state);
+        if (!(fields.get("projectedXp") instanceof Long applied) || applied<0 || applied>cumulative)
+            throw new IllegalStateException("resident_combat_ledger_mismatch");
+        return applied<cumulative;
+    }
     JsonObject originalRoleProgress(UUID id) {
         try {
             return JsonParser.parseString((String)call("originalRoleProgress", new Class<?>[]{UUID.class}, id)).getAsJsonObject();
@@ -302,6 +313,30 @@ final class NativeRpg {
         owner.communication().chatPolicy(p,json);
         return true;
     }
+    private void routeParty(Player p, String[] args) {
+        String evidence;
+        try {
+            Plugin bridge=backend();
+            java.lang.reflect.Method method;
+            try {
+                method=bridge.getClass().getMethod("partyCommandReceipt",Player.class,String[].class);
+            } catch (NoSuchMethodException olderBridge) {
+                // The old bridge can run once, but its void return cannot attest to any action.
+                bridge.getClass().getMethod("partyCommand",Player.class,String[].class).invoke(bridge,p,args);
+                return;
+            }
+            evidence=(String)method.invoke(bridge,p,args);
+        } catch(ReflectiveOperationException | RuntimeException unavailable) {
+            p.sendMessage("§e[service_unavailable] 组队结果未确认；先查 /mycli guild party status，不重复创建或接受邀请。");
+            return;
+        }
+        if (owner.socialParty() == null || evidence == null || evidence.equals("{}")) return;
+        try {
+            owner.socialParty().confirmed(p,JsonParser.parseString(evidence).getAsJsonObject());
+        } catch(RuntimeException malformed) {
+            owner.getLogger().warning("Could not publish verified party event: "+malformed.getClass().getSimpleName());
+        }
+    }
     boolean route(Player p,String[] args) {
         if(!selected)return false;
         if(market.blockPending(p))return true;
@@ -371,8 +406,7 @@ final class NativeRpg {
             if(words.size()>=3&&Set.of("ready","gather","rally").contains(words.get(2).toLowerCase(Locale.ROOT))&&owner.socialParty()!=null){
                 owner.socialParty().command(p,args,2);return true;
             }
-            try{call("partyCommand",new Class<?>[]{Player.class,String[].class},p,Arrays.copyOfRange(args,2,args.length));}
-            catch(RuntimeException e){p.sendMessage("§e[service_unavailable] 组队服务暂不可用；先查 /mycli guild party status，不重复创建或接受邀请。");}return true;
+            routeParty(p,Arrays.copyOfRange(args,2,args.length));return true;
         }
         if(Set.of("status","profession","职业","skills","spells","技能","tasks","任务路线").contains(group)) {
             if(Set.of("skills","spells","技能").contains(group)&&args.length>1&&args[1].equalsIgnoreCase("wheel"))return false;

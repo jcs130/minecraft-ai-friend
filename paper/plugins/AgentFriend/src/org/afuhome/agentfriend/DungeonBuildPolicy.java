@@ -54,6 +54,15 @@ final class DungeonBuildPolicy implements Listener {
 
     private boolean scopedCrypt(String domain) { return reservedCrypt && CryptBuildingRules.DOMAIN.equals(domain); }
 
+    // Interior lighting, pillars, corridors and backing stone all belong to the map.
+    static boolean fixedArena(String domain) {
+        return domain != null && (domain.equals("tower") || domain.startsWith("site-"));
+    }
+
+    private boolean canMine(Player player, String domain, Location at) {
+        return !fixedArena(domain) && editable(player, domain, at);
+    }
+
     private boolean allowedCryptPlacement(Player player, Location at, Material original, Material placed) {
         return cryptRules != null && cryptRules.permits(at, original, placed)
                 && plugin.siteDungeons().activeBuilder(CryptBuildingRules.SITE, player)
@@ -87,8 +96,13 @@ final class DungeonBuildPolicy implements Listener {
     private boolean editable(Player player, String domain, Location at) {
         if (plugin.dungeonEdits() == null || !plugin.dungeonEdits().ready(domain)) return false;
         if (plugin.lands() == null || !plugin.lands().readyForDungeonEdits(at.getWorld()) || plugin.lands().contains(at)) return false;
-        if (domain.equals("tower")) return plugin.dungeon().editableInterior(player, at);
-        if (domain.startsWith("site-")) return plugin.siteDungeons().editableInterior(domain.substring(5), player, at);
+        if (fixedArena(domain)) {
+            // A separately surveyed, opt-in air placement never grants mining.
+            return scopedCrypt(domain) && cryptRules != null
+                    && cryptRules.reserved(at.getWorld().getUID(), at.getBlockX(), at.getBlockY(), at.getBlockZ())
+                    && plugin.siteDungeons().activeBuilder(CryptBuildingRules.SITE, player)
+                    && plugin.siteDungeons().editableInterior(CryptBuildingRules.SITE, player, at);
+        }
         return plugin.wildResets() != null && plugin.wildResets().editable(at);
     }
     String denial(Player player, String action, Location at) {
@@ -96,10 +110,10 @@ final class DungeonBuildPolicy implements Listener {
         if (domain == null) return null;
         if (action.equals("container") && (plugin.lands().contains(at) || plugin.dungeon().stashAnchor(at)
                 || publicStorage(at.getBlock()) || containerAllowed(player, domain, at))) return null;
-        if (scopedCrypt(domain) && !maintenance(player, domain)) {
-            boolean place = action.equals("place") && editable(player, domain, at)
+        if (fixedArena(domain) && !maintenance(player, domain)) {
+            boolean place = action.equals("place") && scopedCrypt(domain) && editable(player, domain, at)
                     && allowedCryptPlacement(player, at, at.getBlock().getType(), player.getInventory().getItemInMainHand().getType());
-            return place ? null : "site_dungeon";
+            return place ? null : domain.equals("tower") ? "dungeon" : "site_dungeon";
         }
         if ((action.equals("break") || action.equals("place") || action.equals("damage"))
                 && (editable(player, domain, at) || maintenance(player, domain))) return null;
@@ -107,9 +121,10 @@ final class DungeonBuildPolicy implements Listener {
     }
     private boolean containerAllowed(Player player, String domain, Location at) {
         if (plugin.dungeonEdits() == null || !plugin.dungeonEdits().ready(domain)
-                || !plugin.lands().readyForDungeonEdits(at.getWorld())) return false;
-        return domain.startsWith("site-") ? plugin.siteDungeons().canUseSite(domain.substring(5), player)
-                : editable(player, domain, at);
+                || plugin.lands() == null || !plugin.lands().readyForDungeonEdits(at.getWorld())) return false;
+        if (domain.startsWith("site-")) return plugin.siteDungeons().canUseSite(domain.substring(5), player);
+        if (domain.equals("tower")) return !plugin.lands().contains(at) && plugin.dungeon().mayUseInteriorContainer(player, at);
+        return editable(player, domain, at);
     }
     private boolean before(Player p, String domain, BlockState state) {
         if (!editable(p, domain, state.getLocation())) return false;
@@ -132,7 +147,7 @@ final class DungeonBuildPolicy implements Listener {
     @EventHandler(priority=EventPriority.HIGHEST, ignoreCancelled=true)
     public void damage(BlockDamageEvent e) {
         String domain = domain(e.getBlock().getLocation());
-        if (domain != null && (scopedCrypt(domain) || !editable(e.getPlayer(), domain, e.getBlock().getLocation()))
+        if (domain != null && !canMine(e.getPlayer(), domain, e.getBlock().getLocation())
                 && !maintenance(e.getPlayer(), domain)) {
             e.setCancelled(true); denied(e.getPlayer(), "break", e.getBlock(), domain);
         }
@@ -142,7 +157,7 @@ final class DungeonBuildPolicy implements Listener {
         Block block = e.getBlock();
         String domain = domain(block.getLocation());
         if (domain == null || maintenance(e.getPlayer(), domain)) return;
-        if (scopedCrypt(domain) || !before(e.getPlayer(), domain, block.getState()) || !captureNeighbors(e.getPlayer(), domain, block)) {
+        if (fixedArena(domain) || !before(e.getPlayer(), domain, block.getState()) || !captureNeighbors(e.getPlayer(), domain, block)) {
             e.setCancelled(true); denied(e.getPlayer(), "break", block, domain);
         }
     }
@@ -169,7 +184,7 @@ final class DungeonBuildPolicy implements Listener {
             if (d != null) { target = d; break; }
         }
         if (target == null || maintenance(e.getPlayer(), target)) return;
-        if (scopedCrypt(target) && (e instanceof BlockMultiPlaceEvent || !allowedCryptPlacement(e.getPlayer(),
+        if (fixedArena(target) && (!scopedCrypt(target) || e instanceof BlockMultiPlaceEvent || !allowedCryptPlacement(e.getPlayer(),
                 e.getBlockPlaced().getLocation(), e.getBlockReplacedState().getType(), e.getBlockPlaced().getType()))) {
             e.setCancelled(true); denied(e.getPlayer(), "place", e.getBlockPlaced(), target); return;
         }
@@ -269,8 +284,8 @@ final class DungeonBuildPolicy implements Listener {
         // Opening a workbench, door or container while holding a tool is a regular use.
         if (b.getType().isInteractable() && !e.getPlayer().isSneaking()) return;
         String domain = domain(b.getLocation());
-        if (domain != null && (scopedCrypt(domain) && !maintenance(e.getPlayer(), domain)
-                || !before(e.getPlayer(), domain, b.getState()))) e.setUseItemInHand(org.bukkit.event.Event.Result.DENY);
+        if (domain != null && (fixedArena(domain) ? !maintenance(e.getPlayer(), domain)
+                : !before(e.getPlayer(), domain, b.getState()))) e.setUseItemInHand(org.bukkit.event.Event.Result.DENY);
     }
     @EventHandler(ignoreCancelled=true) public void fertilize(BlockFertilizeEvent e) {
         if (e.getBlocks().stream().anyMatch(s -> managed(s.getLocation()))) e.setCancelled(true);

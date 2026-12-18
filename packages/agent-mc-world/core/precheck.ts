@@ -18,7 +18,7 @@ import { matchItemName, type ChestBook } from './chests.ts';
 import { equipDestOf, equippedAlready } from './tools.ts';
 import { itemsInReach, offHandItem, playerInvIn, wornItemNamed } from './inventory.ts';
 import { DRINKABLES } from './item-facts.ts';
-import { pausedMeals } from './auto-meal.ts';
+import { namedMealRetryMs, pausedMeals } from './auto-meal.ts';
 import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId } from './nutrition.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
@@ -184,6 +184,9 @@ function precheckEat(
   if (DRINKABLES[call.item]) return null;
   if (bot.food >= 20) return null;
   const paused = pausedMeals(bot, stacks, { readOnly: true });
+  const retryMs = namedMealRetryMs(bot, call.item, stacks);
+  if (retryMs > 0) return { level: 'hard', rule: 'eat.namedUnconfirmed',
+    text: `命名 ${call.item} 连续未扣减，未再次使用；优先换其他口粮或补给。相同存量冷却 ${Math.ceil(retryMs / 1000)} 秒。` + (edibleInBag(bot) ?? '') };
   const caution = paused.has(call.item) ? `上次${zhName(call.item)}进食未确认，请核对背包和饥饿读数；` : '';
   const cooked = FOOD_COOKING[call.item];
   if (cooked && foods[cooked] && !paused.has(cooked) && stacks.some(item => item.count > 0 && item.name === cooked)) {
@@ -208,19 +211,24 @@ export function edibleInBag(bot: Bot): string | null {
   const bag = bot.inventory.items();
   const off = offHandItem(bot);
   const paused = pausedMeals(bot, off ? [...bag, off] : bag, { readOnly: true });
-  const counts = new Map<string, number>();
+  // Registry food IDs can also back special server items. Keep plain and
+  // named stacks separate even when their base ID is the same.
+  const counts = new Map<string, number>(), variants = new Map<string, number>();
   for (const it of bag) {
-    if (it.count > 0 && foods[it.name]) counts.set(it.name, (counts.get(it.name) ?? 0) + it.count);
+    if (!(it.count > 0 && foods[it.name])) continue;
+    const group = itemCustomName(it) ? variants : counts;
+    group.set(it.name, (group.get(it.name) ?? 0) + it.count);
   }
   // eat takes exact registry IDs. Recovery feedback must expose those IDs,
   // otherwise copying our localized observation repeats the same failed call.
   const label = (name: string): string => zhName(name) === name ? name : `${zhName(name)}(${name})`;
   const parts: string[] = [], other: string[] = [];
-  const describe = (where: string, entries: Iterable<[string, number]>): void => {
+  const describe = (where: string, entries: Iterable<[string, number]>, named = false): void => {
     const routine: string[] = [];
     for (const [name, count] of entries) {
       const notes = [];
       if (paused.has(name)) notes.push('进食未确认，先核对');
+      if (named) notes.push('命名变体，能否进食待核对');
       if (RISKY_FOODS.has(name)) notes.push('有风险');
       if (SPECIAL_FOODS.has(name)) notes.push('特殊补给');
       const item = `${label(name)}×${count}`;
@@ -230,7 +238,8 @@ export function edibleInBag(bot: Bot): string | null {
     if (routine.length) parts.push(`${where}能吃的有:${routine.join('、')}`);
   };
   describe('包里', counts);
-  if (off && off.count > 0 && foods[off.name]) describe('副手', [[off.name, off.count]]);
+  describe('包里', variants, true);
+  if (off && off.count > 0 && foods[off.name]) describe('副手', [[off.name, off.count]], !!itemCustomName(off));
   if (other.length) parts.push(`不建议作常规口粮：${other.join('、')}`);
   return parts.length > 0 ? parts.join(';') : null;
 }

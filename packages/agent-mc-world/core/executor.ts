@@ -81,7 +81,7 @@ import {followRoute} from './follow-route.ts';
 import {crossFire,fireRoutes,fireRouteGeometryCurrent,intentionalFireCrossing,type FireRoute} from './fire-route.ts';
 import { sendDeduplicatedChat } from './chat-dedup.ts';
 import { needsCommandPacingWait, withCommandPacing } from './server-profiles.ts';
-import { taggedCraftChoice } from './tagged-crafting.ts';
+import { taggedCraftChoice, taggedRecipeIngredients } from './tagged-crafting.ts';
 import { flyToLanding, flyToPosition, landFlight, flightState, previewFlight, missingLandingFloor, unsupportedLanding } from './flight.ts';
 import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambooTower,
   temporaryScaffoldReadout, scaffoldCleanupCheckpoint } from './temporary-scaffold.ts';
@@ -95,7 +95,7 @@ import { taskEffectProgress, type TaskEffectProgress } from './task-effect-progr
 import { NoEffectPlanBook, type NoEffectPlanReview } from './no-effect-plans.ts';
 import { captureDeathTarget, matchesDeathTarget, type DeathTargetIdentity } from './entity-death-identity.ts';
 import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
-import { assertInventoryClicksReady, isInventoryClickError } from './inventory-click-sync.ts';
+import { assertInventoryClicksReady, InventoryClickSyncError, isInventoryClickError } from './inventory-click-sync.ts';
 import { ContainerWindowOwnership } from './container-window-ownership.ts';
 import { isBabyPiglin, piglinIsHostile } from './piglin.ts';
 import {
@@ -223,6 +223,7 @@ import {
 import { spatialObservationText } from './spatial-observation.ts';
 import { stepDecision, type StepDecision } from './step-decision.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
+import { observedBlock } from './perception-sight.ts';
 import { skillExcavate, skillTunnel } from './skills-dig.ts';
 import { skillHarvest, REPLANT_SEEDS } from './skills-harvest.ts';
 import { reachCell, withMovementPosture } from './travel.ts';
@@ -443,6 +444,8 @@ function craftInputNames(bot: Bot, item: string): string[] {
   if (!def) return [];
   const smithing = smithingInputs(def.name);
   if (smithing) return smithing;
+  const variants = taggedRecipeIngredients(bot,def.name);
+  if (variants.length) return [...new Set(variants.flatMap(r => r.slots.flat()))];
   const items = bot.registry.items as unknown as Record<number, { name: string } | undefined>;
   const all = bot.recipesAll(def.id, null, true as never) as unknown as CraftRecipeLike[];
   const names = new Set<string>();
@@ -516,6 +519,9 @@ export function deriveExpect(bot: Bot, call: SkillCall): Expectation | null {
 
 /** 这一步点名的那一格(三个数的 at / 第一个锚点);交给踩水判断,见 holdTreadWater */
 function stepTargetCell(bot: Bot, call: SkillCall): Cell | null {
+  // groundY stores an internal zero placeholder. Neither water control nor the
+  // observed effect may read this as an actual block at y=0.
+  if (call.skill === 'goto' && call.groundY) return null;
   const c = call as { at?: unknown; anchors?: unknown[] };
   const anchor = [c.at, c.anchors?.[0]].find((a) => Array.isArray(a) && a.length === 3) as Anchor | undefined;
   if (!anchor) return null;
@@ -760,7 +766,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     try { assertInventoryClicksReady(bot); }
     catch (err) {
       if (!isInventoryClickError(err)) throw err;
-      throw new SkillBlocked((err as Error).message, [], 'server', 'inventory-click-sync');
+      throw new SkillBlocked((err as Error).message, [], err instanceof InventoryClickSyncError ? err.source : 'local', 'inventory-click-sync');
     }
   }
   switch (call.skill) {
@@ -938,7 +944,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             const block = blockAtCell(bot, diag.at);
             if (call.walkOnly || movements?.canDig === false
               || (block?.name === diag.block && (block.diggable === false || movements?.blocksCantBreak?.has(block.type)))) {
-              throw new SkillBlocked(diagText(diag) ?? '精确落脚格被占用');
+              throw new SkillBlocked(diagText(diag) ?? '精确落脚格被占用', [], 'local', 'noStand');
             }
           }
         }
@@ -1485,7 +1491,7 @@ export interface TaskReport {
   progress?: TaskEffectProgress;
   /** Last completed step of a successful task. */
   lastSkill?: SkillCall['skill'];
-  steps?: Array<{ step: number; practiceInput?: RecoveryInput; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
+  steps?: Array<{ step: number; code?: SkillBlocked['code']; practiceInput?: RecoveryInput; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
     detail?: { text: string; chars: number; truncated: boolean }; observedEffect?: ObservedEffect;
     decision?: StepDecision; observation?: Record<string,unknown> }>;
   /** 同形状任务在短时间内再次未达整体目标时，附上上一回的受阻事实。 */
@@ -1833,6 +1839,18 @@ function labelOf(task: QueuedTask): string {
   return task.steps.map((c) => describeSkill(c)).join(';');
 }
 
+function waitingStep(task: QueuedTask, bot?: Bot | null) {
+  const call = task.program ? undefined : task.steps[task.resumeFrom ?? 0];
+  // Project only a concrete destination in the current world. A queued
+  // operation may contain labels, expressions or a later dimension switch.
+  const destination = bot && call?.skill === 'goto' &&
+    (!call.dimension || normalizeDimension(call.dimension) === normalizeDimension(worldDimensionOf(bot))) &&
+    call.at.length === 3 && call.at.every(n=>typeof n==='number' && Number.isFinite(n))
+      ? (call.groundY ? [call.at[0],call.at[2]] : [...call.at]) as number[] : undefined;
+  const next = call && task.steps[(task.resumeFrom ?? 0) + 1];
+  return { id: task.id, ...(call ? { skill:call.skill } : {}), ...(next ? {nextSkill:next.skill} : {}), ...(destination ? {destination} : {}) };
+}
+
 /** 步骤尚未结束时，账本不能用于断言这一步没有发生效果。 */
 function cancelledNote(
   who: string,
@@ -1915,6 +1933,7 @@ interface RoundaboutSnapshot {
   times: number;
   spanMs: number;
   ranBefore: number;
+  samePlaceAndSteps: number;
 }
 
 function priorOutcomeNote(prev: PriorOutcome, now: number, round: RoundaboutSnapshot | null): string {
@@ -1937,10 +1956,10 @@ function priorOutcomeNote(prev: PriorOutcome, now: number, round: RoundaboutSnap
 
 /** 成功的同类任务没有失败旧账，仍把重复提交次数交给模型判断。 */
 function repeatedSubmissionNote(round: RoundaboutSnapshot): string | null {
-  if (round.times < 6) return null;
+  if (round.samePlaceAndSteps < 6) return null;
   const spanMin = Math.round(round.spanMs / 60_000);
   const span = spanMin >= 1 ? `${spanMin} 分钟内` : '这几分钟里';
-  return `这是${span}第 ${round.times} 次提交同类任务(技能和目标类型相同，坐标与参数可能不同；次数未判定有无进展)`;
+  return `这是${span}第 ${round.samePlaceAndSteps} 次提交同类任务(起点格和整单参数相同，进展以实际回执为准)`;
 }
 
 /** 拦截重生锚破坏后，在此窗口内原样重发同一任务视为确认。 */
@@ -2223,6 +2242,8 @@ export interface QueueStatus {
     id: number; label: string; step: string; stepIndex: number; stepCount: number; elapsedMs: number;
     /** Structured current intent; never infer control ownership by parsing the label. */
     skill?: SkillCall['skill'];
+    /** Optional next declared action, not evidence of execution. */
+    nextSkill?: SkillCall['skill'];
     /** This exact step can be suspended and resumed without replaying a side effect. */
     resumable?: boolean;
     /** Original current goto intent; no inference from a label or a partial local path. */
@@ -2233,7 +2254,7 @@ export interface QueueStatus {
     count: { done: number; total: number } | null;
     pos: { x: number; y: number; z: number } | null;
   } | null;
-  waiting: Array<{ id: number; label: string }>;
+  waiting: Array<{ id: number; label: string; skill?: string; nextSkill?: string; destination?: number[] }>;
   /** 身体当前被反射或战斗持有的原因；未占用时为 null，供受理及队列回执共用。 */
   hold?: string | null;
 }
@@ -2270,7 +2291,23 @@ export interface TaskQueueTail {
   stepCount: number;
 }
 
+interface CraftCheckFailure {
+  text: string;
+  kind: 'correction';
+  rule: 'craft.invalid';
+  cause: {
+    code: 'craft.short' | 'craft.unknownItem' | 'craft.conflict' | 'craft.emptyGrid' | 'craft.recipeMissing' | 'eat.notFood';
+    /** Zero-based index into the checked steps, not a count of executed steps. */
+    step: number;
+  };
+}
+function craftCheckFailure(step: number, code: CraftCheckFailure['cause']['code'], text: string): CraftCheckFailure {
+  return { text, kind:'correction', rule:'craft.invalid', cause:{code, step} };
+}
+
 export interface TaskAdmissionRejection {
+  /** Keeps the stable admission rule while distinguishing stock from bad ids or process. */
+  cause?: CraftCheckFailure['cause'];
   /** A fresh correction permits replanning; known refusals and waits end this turn. */
   kind: 'correction' | 'repeat' | 'wait';
   rule: string;
@@ -2284,6 +2321,8 @@ export interface TaskAdmissionDecision {
   taskId?: number;
   retryAfterMs?: number;
   completedImmediately?: true;
+  sameShapeCount?: number;
+  repeatWarning?: true;
   rejection?: TaskAdmissionRejection;
 }
 
@@ -2469,7 +2508,7 @@ export class Executor {
     attempts: number; at: number; evidence: string; after: TaskObservation | null;
   }>();
   /** 同类签名在 15 分钟内的提交时刻及开跑首步次数，不据此推断目标未推进。 */
-  private readonly roundabout = new Map<string, { submits: Array<{ id: number; at: number; started: boolean }> }>();
+  private readonly roundabout = new Map<string, { submits: Array<{ id: number; at: number; started: boolean; context?: string }> }>();
   /** 实际成功的步骤按目标技能归并；启用 fallback 前也保留窗口内事实。 */
   private readonly successfulIntents = new Map<string, number[]>();
   /** 原样重试的失败账；换目标、站位或维度后重新计数。 */
@@ -2577,10 +2616,34 @@ export class Executor {
     return t ? { id: t.id, label: labelOf(t), elapsedMs: Date.now() - t.startedAt } : null;
   }
 
+  /** Read synchronously after cancelForDimensionChange, before the next step starts. */
+  get verifyingArrival(): { id: number; step: number } | undefined {
+    const t = this.task;
+    if (!t || t.flag.aborted || t.flag.epoch !== this.executionEpoch) return;
+    const skill = t.steps[t.stepIndex]?.skill;
+    const transfer = t.dimensionTransition;
+    if (skill === 'transit' || (skill === 'server_travel' && transfer?.observed && transfer.stepIndex === t.stepIndex)) {
+      return { id: t.id, step: t.stepIndex + 1 };
+    }
+  }
+
   /** A running placement still holds its own blueprint snapshot and may write progress. */
   isBuildingBlueprint(key: string): boolean {
     const step = this.task?.steps[this.task.stepIndex];
     return step?.skill === 'build' && 'blueprint' in step && step.blueprint === key;
+  }
+
+  /** A future acquisition is only an intention. Never infer an item from a
+   * route label, another queued task, an old world or a running interaction. */
+  pendingSupply(): string | undefined {
+    const t = this.task;
+    if (!t || t.program || this.stopped || t.flag.aborted || t.flag.epoch !== this.executionEpoch) return;
+    const current = t.steps[t.stepIndex];
+    if (!current || (current.skill !== 'goto' && current.skill !== 'swim' && current.skill !== 'follow_route')
+      || ('dryRun' in current && current.dryRun)) return;
+    const next = t.steps[t.stepIndex + 1];
+    if (next?.skill === 'collect' || next?.skill === 'harvest') return next.block;
+    if (next?.skill === 'take' || next?.skill === 'pickup' || next?.skill === 'craft') return next.item;
   }
 
   /** Only current consumption or an executable checkpoint meal reserves nutrition.
@@ -2625,6 +2688,7 @@ export class Executor {
             label: labelOf(t),
             step: t.program?.name ?? describeSkill(t.steps[Math.min(t.stepIndex, t.steps.length - 1)]),
             ...(!t.program ? { skill: t.steps[t.stepIndex]?.skill, resumable: reRunnable(t.steps[t.stepIndex]),
+              ...(call && t.steps[t.stepIndex+1] ? {nextSkill:t.steps[t.stepIndex+1]!.skill} : {}),
               ...(travel?{travel}:{}),
               ...(t.steps[t.stepIndex]?.skill === 'follow'
                 ? { followTarget: (t.steps[t.stepIndex] as Extract<SkillCall, {skill:'follow'}>).name } : {}) } : {}),
@@ -2640,11 +2704,11 @@ export class Executor {
           }
         : null,
       waiting: [
-        ...(this.frozen ? [{ id: this.frozen.id, label: `${labelOf(this.frozen)}(被打断,待续)` }] : []),
-        ...this.queue.map((q) => ({ id: q.id, label: labelOf(q)
+        ...(this.frozen ? [{ ...waitingStep(this.frozen,bot), label: `${labelOf(this.frozen)}(被打断,待续)` }] : []),
+        ...this.queue.map((q) => ({ ...waitingStep(q,bot), label: labelOf(q)
           + (q.checkpointContinuation ? '(检查点待续)' : q.checkpointOwnerId !== undefined ? '(等待检查点)' : '') })),
         ...(this.checkpointDrain?.continuation
-          ? [{ id: this.checkpointDrain.continuation.id,
+          ? [{ ...waitingStep(this.checkpointDrain.continuation,bot),
             label: `${labelOf(this.checkpointDrain.continuation)}(检查点收尾后待续)` }] : []),
       ],
       // 与受理句读同一份来源(见 submit 里的 hold),两处不再各说各的
@@ -2716,10 +2780,10 @@ export class Executor {
    */
   submit(steps: SkillCall[], mode: QueueMode = 'replace', wrote?: unknown,
     onDecision?: (accepted: boolean, retryAfterMs?: number, completedImmediately?: true,
-      rejection?: TaskAdmissionRejection, taskId?: number) => void, beforeEnqueue?: () => void,
+      rejection?: TaskAdmissionRejection, taskId?: number, count?: number, repeatWarning?: true) => void, beforeEnqueue?: () => void,
     source: 'mc_do' | 'mc_scout' = 'mc_do'): string {
     const decision = this.submitDetailed(steps, mode, wrote, beforeEnqueue, source);
-    onDecision?.(decision.accepted, decision.retryAfterMs, decision.completedImmediately, decision.rejection, decision.taskId);
+    onDecision?.(decision.accepted, decision.retryAfterMs, decision.completedImmediately, decision.rejection, decision.taskId, decision.sameShapeCount, decision.repeatWarning);
     return decision.receipt;
   }
 
@@ -2825,7 +2889,7 @@ export class Executor {
     ].filter((note): note is string => Boolean(note));
     // 受理刻驳回排在入队之前：队列一个字都不动；前置试算只报现场否定，不改变执行。
     const refusal = (text: string | null | undefined, rule: string,
-      kind: TaskAdmissionRejection['kind'] = 'wait') => text ? { text, rule, kind } : null;
+      kind: TaskAdmissionRejection['kind'] = 'wait'): (TaskAdmissionRejection & {text:string}) | null => text ? { text, rule, kind } : null;
     const duplicate=this.duplicatePendingNote(task.steps,mode);
     const refused = refusal(tunnelPrecheckHold?.text, tunnelPrecheckHold?.rule ?? 'tunnel.geometry', 'correction')
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
@@ -2846,7 +2910,7 @@ export class Executor {
       ?? refusal(this.missingStowItemNote(task.steps), 'stow.missingItem', 'correction')
       ?? refusal(this.missingUseItemNote(task.steps), 'use.missingItem', 'correction')
       ?? refusal(this.missingBuildMaterialNote(task.steps, mode), 'build.missingMaterial', 'correction')
-      ?? refusal(this.impossibleCraftStartNote(task.steps), 'craft.invalid', 'correction')
+      ?? this.impossibleCraftStartNote(task.steps)
       ?? refusal(this.fullInventoryGridCraftNote(task.steps), 'craft.capacity', 'correction')
       ?? refusal(this.fullInventoryTakeNote(task.steps), 'take.capacity', 'correction');
     const echo = echoDiff(task.steps, wrote);
@@ -2863,12 +2927,12 @@ export class Executor {
       return {
       receipt: `[${this.clock(at)}] 这一单我没接:${refused.text}${echoText ? `\n${echoText}` : ''}`,
       accepted: false,
-      rejection: { kind, rule: refused.rule, ...(refused.rule==='queue.pending' && duplicate ? { existingTask:duplicate.existingTask } : {}) },
+      rejection: { kind, rule: refused.rule, ...(refused.cause ? {cause:refused.cause} : {}), ...(refused.rule==='queue.pending' && duplicate ? { existingTask:duplicate.existingTask } : {}) },
       };
     }
     // 受理了才进打转账;没接的那几单不算她"下过一次"。快照要在 pump 之前取
     const sig = taskSignature(task.steps);
-    const round = this.noteSubmitted(sig, at, id);
+    const round = this.noteSubmitted(sig, at, id, task.priorContext);
     this.noteStorageIntent(task.steps, at);
     if ([6, 10, 15].includes(round.times)) {
       this.opts.diag?.write({ lane: 'task', event: 'repeated-intent', taskId: id,
@@ -2928,14 +2992,14 @@ export class Executor {
           : `任务#${id} 排进队尾,前面还有 ${ahead} 件`;
     const notes = [
       mode === 'replace' && (this.task && this.task.id !== id || this.frozen)
-        ? `本单尚未执行：queue:"replace" 只替换待执行队列，当前任务#${this.task?.id ?? this.frozen!.id}仍会继续；若要立即中断并执行新动作，使用 queue:"now"，不必重复提交 replace`
+        ? `本单尚未执行：queue:"replace" 只替换待执行队列，当前任务#${this.task?.id ?? this.frozen!.id}仍会继续；原单勿重交。仅插入不同的紧急动作才用 queue:"now"`
         : null,
       // 她自己圈过的危险区排在这一组最前面:这是关于世界的事实,别的几句是关于队列的
       this.dangerNote(task.steps),
       // 战斗被这一单打断了:照实说一句,别让"怎么突然不打了"成为她要自己解释的事
       combatCut ? `战斗被这单打断了(刚才${combatCut},已经放开手)` : null,
       mode !== 'now' && !this.holdReason() && this.opts.busyWith?.()
-        ? '本单尚未执行。立即进食或撤离可用 queue:"now" 插队；默认 replace 会撤销排队中的旧任务，append 则继续等待'
+        ? '本单已排队，尚未执行。等原回执，原单改 now 仍会被拒。仅新紧急动作可用 queue:"now" 插队（如进食或撤离）；默认 replace 撤销旧待办，append 继续等待'
         : null,
       cut,
       cut && mode === 'now'
@@ -2959,19 +3023,22 @@ export class Executor {
       this.hikeNote(task.steps, frozen?.origin ?? null),
     ].filter(Boolean);
     /** 回执先列重要现场事实和警告，受理状态置后。 */
+    const prior = this.priorNote(task, at, round);
+    const repeat = prior ? null : repeatedSubmissionNote(round);
     const warn = [
       // 受理试算只读并报告否定结果，不改变执行。
       precheck,
       history.length ? `复核提示（本单照常受理）：${history.slice(0, 4).join('；')}` : null,
       // 同一件事上次的下场:补的是已经滑出上下文的那一段
-      this.priorNote(task, at, round) ?? repeatedSubmissionNote(round),
+      prior ?? repeat,
       // 相对锚点转为绝对坐标的差异优先呈现。
       echo.hoist,
     ].filter(Boolean);
     const receipt = `[${this.clock(at)}] ${warn.length > 0 ? `⚠ ${warn.join(';')} → ` : ''}` +
       `${place}。${echo.tail ?? ''}` +
       `${notes.length > 0 ? `\n${notes.join(';')}。` : ''}`;
-    return { receipt, accepted: true, taskId: id };
+    return { receipt, accepted: true, taskId: id, sameShapeCount: round.times,
+      ...(repeat || (prior && round.samePlaceAndSteps >= 2) ? { repeatWarning: true as const } : {}) };
   }
 
   /** 同一整单已经在途时不再入队；换坐标或数量的修正计划照常受理。 */
@@ -3269,16 +3336,26 @@ export class Executor {
     const bot = this.opts.getBot();
     if (!bot?.entity) return null;
     const target = findEntity(bot, first.target, 32, candidate => canSeeEntity(bot, candidate));
+    if (!target && /^(?:nearest[_-]?(?:hostile|enemy|mob)|@e|@p)$/i.test(first.target)) {
+      return 'target 是可见实体的实际类型或玩家名，不解析选择器。用现场精确英文类型，可另传 entityId；未执行，保留当前任务。';
+    }
     return target ? null : `附近 32 格内没看见${zhEntity(first.target)}；即时攻击没有可执行目标，本次不打断当前任务或撤销待办。目标出现后再按现场决定`;
   }
 
-  /** 已观测到的窗口和访问失败，不再作为当前存物计划的可用目标。 */
-  private storageAlternativeNote(bot: Bot, wrong: Cell): string {
-    const visible = findContainers(bot, 32)
-      .filter((spot) => spot.x !== wrong.x || spot.y !== wrong.y || spot.z !== wrong.z)
-      .slice(0, 3);
-    if (visible.length) return `附近实际看见的容器: ${visible.map((spot) =>
-      `${zhName(spot.name)}(${spot.x},${spot.y},${spot.z})`).join('、')}；请先核验容量与访问权限，不要逐格猜坐标`;
+  /** Candidates identify visible containers only. Never open one or infer its contents. */
+  private storageAlternativeNote(bot: Bot, wrong: Cell, intent: 'take' | 'stow' = 'stow'): string {
+    const visible: string[] = [];
+    const range = intent === 'take' ? 6 : 32;
+    try {
+      for (const spot of findContainers(bot, range)) {
+        if (spot.d > range || (spot.x === wrong.x && spot.y === wrong.y && spot.z === wrong.z)
+          || !CONTAINER_FIND.includes(spot.name) || !observedBlock(bot, spot)) continue;
+        visible.push(`${zhName(spot.name)}(${spot.x},${spot.y},${spot.z})`);
+        if (visible.length === 3) break;
+      }
+    } catch { return '本次无法确认附近容器，稍后用 find target:"chest" 核对实际方块坐标'; }
+    if (visible.length) return `附近实际看见的容器: ${visible.join('、')}；请先核验${intent === 'take' ? '物品' : '容量'}与访问权限，不要逐格猜坐标`;
+    if (intent === 'take') return '先用 find target:"chest" 核对实际方块坐标，勿逐格猜';
     const known = knownChestNote(bot, this.chestBook());
     return known
       ? `32 格内没观察到容器；${known}。先去现场核验，不要逐格猜坐标`
@@ -3410,7 +3487,10 @@ export class Executor {
       if (!CONTAINER_FIND.includes(block.name) && !FURNACE_KINDS.has(block.name)
         && block.name !== 'brewing_stand') {
         this.chestBook()?.forget(dimensionOf(bot), target);
-        return { text: `目标格 (${target.x},${target.y},${target.z}) 当前是${zhName(block.name)}，不是可取物容器。先 find chest 核对实际方块坐标；本单不入队，原队列保留`,
+        const pos = bot.entity.position;
+        const feet = target.x === Math.floor(pos.x) && target.y === Math.floor(pos.y) && target.z === Math.floor(pos.z);
+        const cue = feet ? '这里是自己脚下的格子。query_anchor 是观察原点，不能据此认定箱位。' : '';
+        return { text: `目标格 (${target.x},${target.y},${target.z}) 当前是${zhName(block.name)}，不是可取物容器。${cue}${this.storageAlternativeNote(bot, target, 'take')}；本单不入队，原队列保留`,
           retryAfterMs: 8_000, step, proof: 'not-container' };
       }
       if (!step.item) continue;
@@ -3423,25 +3503,25 @@ export class Executor {
   }
 
   /** Only reject proven recipe/identity errors throughout a batch; stock may change before execution. */
-  private impossibleCraftStartNote(steps: readonly SkillCall[]): string | null {
+  private impossibleCraftStartNote(steps: readonly SkillCall[]): CraftCheckFailure | null {
     const bot = this.opts.getBot();
     for (const [index, step] of steps.entries()) {
       if (bot && step.skill === 'eat' && step.item && this.opts.precheck?.() !== false
         && Object.keys(bot.registry?.foodsByName ?? {}).length > 0
         && bot.registry?.itemsByName?.[nativeFoodId(step.item)] && !bot.registry?.foodsByName?.[nativeFoodId(step.item)]
         && !DRINKABLES[nativeFoodId(step.item)]) {
-        return `第 ${index + 1} 步${notFoodText(bot, nativeFoodId(step.item))}；本单未入队，原队列保留`;
+        return craftCheckFailure(index,'eat.notFood',`第 ${index + 1} 步${notFoodText(bot, nativeFoodId(step.item))}；本单未入队，原队列保留`);
       }
       if (step.skill === 'craft' && step.grid && step.item) {
-        return `合成同时写了 item 和 grid；实际只会按 grid 摆，item 会被忽略。若要做${zhName(step.item)}，只写 item 走官方配方；若要试自摆配方，只写 grid。原队列保留`;
+        return craftCheckFailure(index,'craft.conflict',`合成同时写了 item 和 grid；实际只会按 grid 摆，item 会被忽略。若要做${zhName(step.item)}，只写 item 走官方配方；若要试自摆配方，只写 grid。原队列保留`);
       }
       if (bot?.registry?.itemsByName && this.opts.precheck?.() !== false && step.skill === 'craft' && step.grid) {
         const unknown = step.grid.flat().find(name => name && !registeredCraftItem(bot, name));
-        if (unknown) return `${unknownCraftItemText(bot, unknown)}先核对 ID 再提交；原队列保留`;
+        if (unknown) return craftCheckFailure(index,'craft.unknownItem',`${unknownCraftItemText(bot, unknown)}先核对 ID 再提交；原队列保留`);
       }
       if (bot?.registry?.itemsByName && this.opts.precheck?.() !== false && step.skill === 'craft' && !step.grid) {
         const def = craftItemDef(bot, step.item ?? '');
-        if (!def) return `第 ${index + 1} 步${unknownCraftItemText(bot, step.item ?? '')}先核对 ID 再提交；原队列保留`;
+        if (!def) return craftCheckFailure(index,'craft.unknownItem',`第 ${index + 1} 步${unknownCraftItemText(bot, step.item ?? '')}先核对 ID 再提交；原队列保留`);
         // Smithing has its own station path; tagged crafting can supply a
         // recipe absent from minecraft-data. A custom grid has no assumed
         // output. None of these is a missing ordinary crafting recipe.
@@ -3449,7 +3529,7 @@ export class Executor {
           try {
             const all = bot.recipesAll(def.id, null, true as never);
             if (Array.isArray(all) && all.length === 0) {
-              return `第 ${index + 1} 步${missingCraftRecipeText(def.name)}本单未入队，前面的步骤也未执行；原队列保留`;
+              return craftCheckFailure(index,'craft.recipeMissing',`第 ${index + 1} 步${missingCraftRecipeText(def.name)}本单未入队，前面的步骤也未执行；原队列保留`);
             }
           } catch { /* An unavailable recipe reader is unknown, not an empty recipe table. */ }
         }
@@ -3458,7 +3538,7 @@ export class Executor {
     return this.craftStockStartNote(steps, false);
   }
 
-  private craftStockStartNote(steps: readonly SkillCall[], atDispatch: boolean): string | null {
+  private craftStockStartNote(steps: readonly SkillCall[], atDispatch: boolean): CraftCheckFailure | null {
     const bot = this.opts.getBot();
     // Discarding cannot supply a missing ingredient. Check the dependent craft before
     // starting irreversible discards. Other prefixes may acquire materials.
@@ -3475,7 +3555,7 @@ export class Executor {
       // A queued task may still supply ingredients before this task starts.
       if (!atDispatch && (this.task || this.queue.length > 0 || this.frozen)) return null;
       if (afterDiscard && recentlyEmptyCraftGrid(bot, first.grid)) {
-        return `${position}自摆合成：这个摆法刚才在本世界的产出槽没有返回物品。换一种丢弃物不会改变摆法；先查配方，若有新依据也可以单独试摆。原队列保留`;
+        return craftCheckFailure(index,'craft.emptyGrid',`${position}自摆合成：这个摆法刚才在本世界的产出槽没有返回物品。换一种丢弃物不会改变摆法；先查配方，若有新依据也可以单独试摆。原队列保留`);
       }
       const needed = new Map<string, number>();
       for (const name of first.grid.flat()) {
@@ -3488,14 +3568,14 @@ export class Executor {
       const missing = [...needed].filter(([name, count]) => countOf(name) < count)
         .map(([name, count]) => `${zhName(name)}要 ${count} 个,包里 ${countOf(name)} 个`);
       return missing.length > 0
-        ? `${position}自摆合成当前做不了：${missing.join('；')}。先取得材料或换格子，再提交整单；原队列保留`
+        ? craftCheckFailure(index,'craft.short',`${position}自摆合成当前做不了：${missing.join('；')}。先取得材料或换格子，再提交整单；原队列保留`)
         : null;
     }
     const hit = precheckSteps(bot, [first], this.precheckDeps(bot))[0]?.note;
     if (hit?.level !== 'hard' || !['craft.short', 'craft.unknownItem'].includes(hit.rule)) return null;
     const product = first.item ? registeredCraftItem(bot, first.item) : null;
     if (!afterDiscard && product && invCountById(bot, product.id) >= first.count) return null;
-    return `${position}合成当前做不了：${hit.text}。先取得材料或换配方，再提交整单；原队列保留`;
+    return craftCheckFailure(index, hit.rule === 'craft.short' ? 'craft.short' : 'craft.unknownItem',`${position}合成当前做不了：${hit.text}。先取得材料或换配方，再提交整单；原队列保留`);
   }
 
   /** 账本合并了同类槽位；仅计入能保证腾出的格数，再扣除本单先前存物。 */
@@ -3651,7 +3731,7 @@ export class Executor {
     if (!travelGoalReached(bot, gotoArrivalGoal(call, target))) return null;
     const where = call.groundY ? `水平 (${target.x},${target.z})` : cellText(target);
     return `goto 已达成：当前位置已满足目标 ${where} 的寻路到达条件，实测脚下 ${cellText(here)}${gotoArrivalNote(call, target, here)}；`
-      + '本次无移动、未创建新任务。';
+      + '本次无移动、未创建新任务。' + (call.groundY ? '要站上指定格，核对安全脚位后用三维 at:[x,y,z] 和 exact:true。' : '');
   }
 
   /** 同目标、位置与移动前提未变时，十五秒内重复提交不会增加位移。 */
@@ -4791,7 +4871,7 @@ export class Executor {
    * 记录窗口内同类签名的提交与首步开跑次数，仅报告事实。
    * 必须在 pump() 前取快照，避免将本次开跑计入先前尝试。
    */
-  private noteSubmitted(sig: string, at: number, id: number): RoundaboutSnapshot {
+  private noteSubmitted(sig: string, at: number, id: number, context?: string): RoundaboutSnapshot {
     for (const [k, v] of this.roundabout) {
       v.submits = v.submits.filter((submission) => at - submission.at <= PRIOR_OUTCOME_WINDOW_MS);
       if (v.submits.length === 0) this.roundabout.delete(k);
@@ -4799,9 +4879,10 @@ export class Executor {
     const entry = this.roundabout.get(sig) ?? { submits: [] };
     const ranBefore = entry.submits.filter((submission) => submission.started).length;
     const first = entry.submits[0]?.at ?? at;
-    entry.submits.push({ id, at, started: false });
+    entry.submits.push({ id, at, started: false, context });
     this.roundabout.set(sig, entry);
-    return { times: entry.submits.length, spanMs: at - first, ranBefore };
+    return { times: entry.submits.length, spanMs: at - first, ranBefore,
+      samePlaceAndSteps: context ? entry.submits.filter(v => v.context === context).length : 0 };
   }
 
   /** 这一签名的单真开跑了(第 1 步进了执行循环) */
@@ -6025,7 +6106,7 @@ export class Executor {
     if (!task.program && !task.resumeFrom && !task.stepLog.length && task.steps[0]?.skill === 'toss') {
       const correction = this.craftStockStartNote(task.steps, true);
       if (correction) {
-        this.finish(flag, {kind:'blocked', taskId:id, text:`${span()}${label()}开工前受阻：${correction}`});
+        this.finish(flag, {kind:'blocked', taskId:id, text:`${span()}${label()}开工前受阻：${correction.text}`});
         return;
       }
     }
@@ -6190,7 +6271,7 @@ export class Executor {
       // Successful lifecycle completion can still mean "command not sent" or
       // "arrived in water". Keep the native qualification beside its outcome.
       // Spatial reads already have typed coverage; never copy their bulk payload.
-      const detail = why ?? (observation ? undefined : result);
+      const detail = why ?? (observation && observation.kind !== 'build' ? undefined : result);
       const readDecision: Partial<StepDecision> = observation?.kind === 'voxels' ? {
         status: observation.unobserved_count === 0 ? 'completed' : 'partial',
         reason: typeof observation.partial_reason === 'string' ? observation.partial_reason : null,
@@ -6624,8 +6705,12 @@ export class Executor {
             ? soleBuildCell(call) : null);
           const effectCell = observedCell ? [observedCell.x, observedCell.y, observedCell.z] as [number, number, number] : null;
           const effectDimension = worldDimensionOf(bot);
+          const effectOpts = call.skill==='equip' ? {equipment:true} : undefined;
           const effectBefore = ('dryRun' in call && call.dryRun)
-            || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell);
+            || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell, effectOpts);
+          // Resolve relative destinations at dispatch, never from the post-cleanup position.
+          const arrivalGoal = run.skill === 'goto' && !run.dryRun
+            ? gotoArrivalGoal(run, resolveAt(bot, run.at)) : null;
           let skillResult: string;
           try {
             siteChecks.delete(i);
@@ -6637,19 +6722,15 @@ export class Executor {
           }
           finally {
             if (effectBefore && !ctx.aborted() && worldDimensionOf(bot) === effectDimension)
-              effectReadbacks.set(i, observedEffect(call.skill, effectDimension, effectCell, effectBefore, sampleEffect(bot, effectCell)));
+              effectReadbacks.set(i, observedEffect(call.skill, effectDimension, effectCell, effectBefore, sampleEffect(bot, effectCell, effectOpts)));
           }
           if (ctx.aborted()) return;
           promoteTemporaryScaffold(bot, intended);
           if (!bot.currentWindow && !flightState(bot).flying && scaffoldCleanupCheckpoint(steps, i)) {
             try {
-              const hasPathfinder = Boolean((bot as { pathfinder?: unknown }).pathfinder);
-              const lightMove = hasPathfinder && (call.skill === 'goto' || call.skill === 'collect' || call.skill === 'excavate' || call.skill === 'surface');
-              skillResult += await reclaimPendingTemporaryScaffold(
-                bot,
-                ctx,
-                lightMove ? { move: true, stepOff: true, includePersisted: false, maxMoveTargets: 4 } : undefined,
-              );
+              // A checkpoint must not start a second journey. Keep distant supports
+              // on the ledger for explicit cleanup or a later pass within reach.
+              skillResult += await reclaimPendingTemporaryScaffold(bot, ctx);
             } catch (err) {
               if (err instanceof Aborted || ctx.aborted()) throw err;
               const reason = err instanceof Error ? err.message : String(err);
@@ -6658,6 +6739,12 @@ export class Executor {
                 msg: reason, data: { call } });
             }
             if (ctx.aborted()) return;
+          }
+          if (arrivalGoal && (!bot.entity?.position || this.opts.getBot() !== bot
+            || worldDimensionOf(bot) !== effectDimension || !travelGoalReached(bot, arrivalGoal))) {
+            const here = bot.entity?.position && this.opts.getBot() === bot ? '，现位于 ' + cellText(feetOf(bot)) : '';
+            throw new SkillBlocked('移动收尾时落点已变化' + here + '，未确认仍在目的地；按当前现场核对后再操作。',
+              [], 'local', 'navigation-location-changed');
           }
           const next = steps[i + 1];
           if ((call.skill === 'use' || (call.skill === 'chat' && call.text.startsWith('/')))
@@ -6785,12 +6872,18 @@ export class Executor {
           // A skill may lose its GUI/connection context without the executor
           // cancelling this task. Only a real cancellation has an external
           // terminal receipt; otherwise settle this step instead of orphaning it.
+          // A click can be rejected after dispatch as well as in the inventory precheck.
+          // A new authoritative snapshot restores access, not the effect of this step.
+          const syncReason = err instanceof InventoryClickSyncError ? err.reason : undefined;
           const blocked = err instanceof SkillBlocked ? err : err instanceof Aborted
             ? new SkillBlocked(`动作被打断：${err.by ?? '原生操作上下文已失效'}；本步未重放`, [], 'local', 'execution-context-changed')
-            : null;
+            : isInventoryClickError(err)
+              ? new SkillBlocked((err as Error).message || '库存点击未确认，未重试', [],
+                err instanceof InventoryClickSyncError ? err.source : 'local', 'inventory-click-sync')
+              : null;
           if (call.skill === 'transit' || call.skill === 'server_travel') transitBoundary = i + 1;
           if (call.skill === 'chat' && blocked?.code === 'execution-context-changed') staleCommand = i + 1;
-          const reason = blocked || err instanceof SkillNoop ? (err as Error).message : `技能内部错误: ${zhErrorText((err as Error).message)}`;
+          const reason = blocked?.message ?? (err instanceof SkillNoop ? err.message : `技能内部错误: ${zhErrorText((err as Error).message)}`);
           // 技能报阻但期望已达成(战利品自己进了包、人已经在目的地):按达成算
           const expect = call.expect ?? deriveExpect(bot, call);
           const verdict = expect && !nativeBodyBlockedReason(bot, call.skill) ? evaluateExpect(bot, expect, gainBase) : null;
@@ -6805,6 +6898,9 @@ export class Executor {
             || (call.expect === undefined && expect !== null && 'near' in expect && effectReadbacks.get(i)?.status === 'unchanged')
             || blocked?.code === 'container-window-rollback' || blocked?.code === 'container-transfer-unconfirmed' || blocked?.code === 'use-hand-changed'
             || blocked?.code === 'execution-context-changed'
+            || blocked?.code === 'inventory-read-unconfirmed' || blocked?.code === 'inventory-selector-unmatched'
+            || blocked?.code === 'container-selector-unmatched' || blocked?.code === 'no-loaded-container'
+            || blocked?.code === 'container-full' || blocked?.code?.startsWith('protection.rule.')
             || isInventoryClickError(err);
           if (!opensForNext && !operationUnconfirmed && verdict?.met
             && (call.expect !== undefined || mayOverturnBlocked(expect!))) {
@@ -6839,7 +6935,8 @@ export class Executor {
               lane: 'skill', event: 'blocked', taskId: id, durMs: Date.now() - startedAt,
               msg: `${describeSkill(call)}受阻: ${(err as Error).message}`,
               data: {
-                call, error: (err as Error).message, source: blockedSourceOf(err),
+                call, error: (err as Error).message, source: blockedSourceOf(blocked ?? err),
+                ...(syncReason ? { syncReason } : {}),
                 ...(blocked?.code ? { code: blocked.code } : {}),
                 ...(verdict ? { actual: verdict.actual } : {}),
               },
@@ -7238,7 +7335,8 @@ export class Executor {
     const retryKey = t && failedWaterStep ? waterRetryKey(t.steps[failedWaterStep.step - 1]) : undefined;
     this.opts.report({ ...report, text,
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
-      ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
+      ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck, code }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
+        ...(code ? { code } : {}),
         ...(siteCheck && observedEffect ? {practiceInput:{site:siteCheck}} :
           observedEffect ? recoveryInput(t.steps[step-1], observedEffect,
           outcome==='fail' && bot && worldDimensionOf(bot)===observedEffect.dimension

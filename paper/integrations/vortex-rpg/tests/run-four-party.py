@@ -44,6 +44,8 @@ def run(native_source=None, java="java"):
 """
                     target.write_text(text.replace(needle, addition + needle), encoding="utf-8")
                 sources.append(target)
+            sources.extend([root / "src/org/qiandengji/vortex/PartyTransition.java", root / "tests/PartyTransitionTest.java"])
+            mains.append("org.qiandengji.vortex.PartyTransitionTest")
             sources.append(root / "tests/NativeFourPartyTest.java")
             sources.append(root / "tests/NativeFivePartyTest.java")
             mains.append("org.qiandengji.vortex.NativeFourPartyTest")

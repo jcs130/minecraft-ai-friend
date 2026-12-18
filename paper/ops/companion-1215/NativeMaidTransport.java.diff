@@ -1,0 +1,14 @@
+--- a/NativeMaidTransport.java
++++ b/NativeMaidTransport.java
+@@ -30,0 +31,2 @@
++        data.addProperty("companionCommand","/qdcompanion");
++        data.addProperty("companionFields",true);
+@@ -46,2 +48,3 @@
+-            if(command.length()>256||!command.startsWith("/qdmaid ")||command.codePoints().anyMatch(Character::isISOControl))return;
+-            String[] args=command.substring(8).split(" +");if(args.length==0||!ACTIONS.contains(args[0]))return;
++            String label=MaidChatReply.commandLabel(command);
++            if(label==null)return;
++            String[] args=command.substring(label.length()+2).split(" +");if(args.length==0||!ACTIONS.contains(args[0]))return;
+@@ -55 +58 @@
+-            plugin.onCommand(actor,plugin.getCommand("qdmaid"),"qdmaid",args);
++            plugin.onCommand(actor,plugin.getCommand("qdmaid"),label,args);

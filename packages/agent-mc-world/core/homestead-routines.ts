@@ -7,6 +7,7 @@
  */
 import type { RoutineCategory } from './movement-routines.ts';
 import { FEED_ITEMS } from './animal-state.ts';
+import { ROUTINE_WORLD_SCOPE } from './routine-world-scope.ts';
 
 const cell = {
   type: 'array',
@@ -23,7 +24,7 @@ const shared = {
 const COMMON = String.raw`
 let state = await mc.state();
 const initial = state;
-const dim = value => String(value).replace(/^minecraft:/, '');
+${ROUTINE_WORLD_SCOPE}
 const counts = s => {
   if (!s || !s.snapshot || s.snapshot.invSynced !== true || !Array.isArray(s.snapshot.inventory)) return null;
   const result = Object.create(null);
@@ -35,7 +36,7 @@ const records = [];
 const unsafe = () => {
   if (!state || !state.snapshot) return 'observation_unavailable';
   if (state.connectionGeneration !== initial.connectionGeneration) return 'connection_changed';
-  if (dim(state.snapshot.dimension) !== dim(params.dimension)) return 'dimension_mismatch';
+  if (!inLevel(params.dimension)) return 'dimension_mismatch';
   if (state.snapshot.invSynced !== true || !Array.isArray(state.snapshot.inventory)) return 'inventory_unavailable';
   if (state.snapshot.cursorItem) return 'cursor_not_empty';
   if (state.bodyRestriction) return 'body_restricted';
@@ -54,7 +55,7 @@ const finish = (reason, remaining, extra = {}) => {
     outcome: reason ? (changed ? 'partial' : 'blocked') : (changed ? 'completed' : 'noop'),
     goalCompleted: !reason, reason: reason || null, remaining, records, inventoryDelta: delta,
     startedAt: initial.sampledAt, sampledAt: state && state.sampledAt,
-    connectionGeneration: initial.connectionGeneration, dimension: params.dimension,
+    connectionGeneration: initial.connectionGeneration, dimension: levelOf(state),
     position: state && state.snapshot && state.snapshot.position, ...extra };
 };
 const firstStop = unsafe();

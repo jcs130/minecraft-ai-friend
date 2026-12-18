@@ -2,7 +2,7 @@ const get = id => document.getElementById(id);
 const login = get('login');
 const approve = get('approve');
 const status = get('status');
-const prefix = '/maid-connect';
+const prefix = '/companion-connect';
 const candidate = new URLSearchParams(location.hash.slice(1)).get('request');
 let request = /^[a-f0-9-]{36}$/.test(candidate || '') ? candidate : null;
 let session;
@@ -58,11 +58,11 @@ async function display() {
   await showConnections();
   if (!request) return;
   const preview = await api(prefix + '/requests/' + request);
-  if (!preview.maids.length) {
-    status.textContent = '此账号没有可连接的女仆。请核对网站绑定的游戏角色，或请服主启用该女仆。';
+  if (!preview.companions.length) {
+    status.textContent = '此账号没有可连接的伙伴。请核对网站绑定的游戏角色，或请服主启用该伙伴。';
     return;
   }
-  approve.elements.maidId.replaceChildren(...preview.maids.map(row => new Option(row.name, row.id)));
+  (approve.elements.companionId ?? approve.elements.maidId).replaceChildren(...preview.companions.map(row => new Option(row.name, row.companionId)));
   approve.hidden = false;
 }
 

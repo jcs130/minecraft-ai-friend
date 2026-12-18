@@ -5,6 +5,7 @@
  */
 import type { Bot } from 'mineflayer';
 import { soilConflictEvidence } from './recovery-input.ts';
+import { blueprintEvidence, manualBuildContext, recordBuild, type BuildObservation } from './build-evidence.ts';
 import { approachPour, checkChannel, sameObstruction, sourceAt, waterDisplacement } from './blueprint-irrigation.ts';
 import { buriedBlueprintNote, residentialAnchor } from './blueprint-ground.ts';
 import {
@@ -264,7 +265,8 @@ class PlacementApproaches {
     }));
   }
 
-  async approach(bot: Bot, spot: BuildSpot, ctx: SkillContext, blocked: (reason: string) => void): Promise<boolean> {
+  async approach(bot: Bot, spot: BuildSpot, ctx: SkillContext, blocked: (reason: string) => void,
+    occludedMaterial?: string): Promise<boolean> {
     const { x, y, z } = bot.entity.position;
     const start = { x, y, z };
     const distance = (p: Cell, q: Cell) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
@@ -309,7 +311,7 @@ class PlacementApproaches {
           msg: '施工接近停滞，记录未发出目标放置的站位', data: { target, start, code: error.code, dryApproachStalls: this.dryApproachStalls },
         });
       }
-    });
+    }, occludedMaterial);
   }
 }
 
@@ -434,6 +436,19 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     return { todo, already, occupied, unloaded, settled };
   };
   const first = classify();
+  // Grading, blueprint placements and automatic bridges belong to their parent step.
+  const context = !options ? manualBuildContext(bot, ctx, cells) : undefined;
+  const projectNote = () => {
+    try { return context?.note(call.temporary ? undefined : call.material) ?? ''; }
+    catch { return ''; } // A failed recheck must not turn a completed placement into a retry.
+  };
+  const report = (effect: BuildObservation['effect'], placedCells?: number) => {
+    if (!options) recordBuild(ctx, {
+      kind: 'build', mode: call.temporary ? 'temporary' : 'manual', effect,
+      alreadyCells: first.already, ...(placedCells !== undefined ? { placedCells } : {}),
+      ...(context ? { project: context.project } : {}),
+    });
+  };
   if (call.dryRun) {
     const have = stock();
     const bits = [
@@ -450,7 +465,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     }
     if (first.unloaded > 0) bits.push(`${first.unloaded} 格区块没加载`);
     const stations = stationNotes(bot, ctx, cells);
-    return `试算${what}: ${bits.join(';')}。${stations.join('')}没动工`;
+    report('trial', 0);
+    return `试算${what}: ${bits.join(';')}。${stations.join('')}没动工${projectNote()}`;
   }
   // Even an already-matching target becomes part of the intended work. Dry runs above never promote it.
   if (!call.temporary) {
@@ -459,7 +475,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   }
   if (first.todo.length === 0) {
     if (first.already === cells.length) {
-      return one ? `${cellText(cells[0])} 本来就是${label}` : `${spanText}已经都是${label}了`;
+      report('already_matched', 0);
+      return (one ? `${cellText(cells[0])} 本来就是${label}` : `${spanText}已经都是${label}了`) + `，本次新增 0 格${projectNote()}`;
     }
     const bits = [`${first.already} 格已经是${label}`, `${first.occupied} 格被别的方块占着`];
     if (first.unloaded > 0) bits.push(`${first.unloaded} 格区块没加载`);
@@ -472,8 +489,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       .map((c) => occupantText(bot, c));
     const occupiedBrief = blockers.length > 0 ? `;占格:${blockers.slice(0, 2).join('、')}` : '';
     // 标出回读时刻，便于区分稍后核验得到的新读数。
+    report('blocked', 0);
     throw new SkillBlocked(
-      `一块都没放上:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})`,
+      `一块都没放上:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})${projectNote()}`,
       one && first.occupied > 0
         ? [...blockers, ...singlePlaceScene(bot, cells[0], call.material)] : blockers,
     );
@@ -593,6 +611,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
                 ...ctx,
                 progress: undefined,
                 partial: undefined,
+                recordObservation: undefined,
                 blueprintPlacement: undefined,
               }, new PlacementApproaches());
               if (solidAt(bot, bridgeCell)) {
@@ -722,10 +741,11 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           continue;
         }
       }
-      const approach = async () => {
+      const clickFace = s.face ?? (requiresGroundSupport ? 'up' : undefined);
+      const approach = async (occluded = false) => {
         const release = verticalAccess ? walkOnlyPath(bot) : undefined;
         try {
-          return await approaches.approach(bot, s, ctx, reason => {
+          return await approaches.approach(bot, { ...s, face: clickFace ?? null }, ctx, reason => {
             const curFeet = feetOf(bot);
             const curPos = bot.entity.position;
             const distNow = Math.hypot(c.x + 0.5 - curPos.x, c.y - curPos.y, c.z + 0.5 - curPos.z);
@@ -752,7 +772,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
             }
             approachFailures.set(key, `${cellText(c)} 接近阶段受阻，尚未发出对该目标的放置：${reason};` +
               `接近结束时脚格 ${cellText(curFeet)}，目标方块比脚格高 ${c.y - curFeet.y} 格${occluderHint}`);
-          });
+          }, occluded ? call.material : undefined);
         } finally { release?.(); }
       };
       if (occupiedByMe(bot, c)) {
@@ -850,13 +870,13 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         clearFirstCells.delete(key);
       }
       const p = bot.entity.position;
-      const hasVisibleFace = orderedPlacementFaces(guidance, s.face ?? undefined, call.material)
+      const hasVisibleFace = orderedPlacementFaces(guidance, clickFace, call.material)
         .some((f) => usableVisibleReference(bot, c, f, 4.6, call.material) !== null);
       const hasWorldBlocks = Boolean(bot.world && typeof (bot.world as { getBlock?: unknown }).getBlock === 'function');
       const needsVisibleApproach = !hasVisibleFace
         && (hasWorldBlocks || (bot as { _cortiPlaceGuarded?: boolean })._cortiPlaceGuarded === true);
       if ((Math.hypot(c.x + 0.5 - p.x, c.y - p.y, c.z + 0.5 - p.z) > PLACE_REACH || needsVisibleApproach)
-        && !(await approach())) continue;
+        && !(await approach(needsVisibleApproach))) continue;
       // 对占身位的材料，中心格外的碰撞箱擦边也须避开；gotoPlaceable 只保证可及距离。
       if (materialCollides(bot, call.material) && hitboxBlocks(bot, c)
         && !(await stepOffCell(bot, ctx, c))) {
@@ -877,7 +897,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       const temporaryProof = call.temporary ? prepareTemporaryScaffoldPlacement(bot, blockAtCell(bot, c)) : null;
       try {
         deferredPlacements.delete(key);
-        landed = await placeIntoCell(bot, c, call.material, ctx, s.face ?? (requiresGroundSupport ? 'up' : undefined),
+        landed = await placeIntoCell(bot, c, call.material, ctx, clickFace,
           error => { deferredPlacements.set(key, error.message); missCachedCells.add(key); },
           () => sentPlacements.add(key), call.state,
           options?.inBlueprint ? undefined : () => {
@@ -1004,10 +1024,11 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   const enclosed = placed > 0 ? describeSelfEnclosure(bot) : null;
   if (enclosed) notes.push(enclosed);
   const where = `。现在人在 ${cellText(feetOf(bot))}`;
-  const tail = `${notes.length > 0 ? `;${notes.join(';')}` : ''}${where}`;
+  const tail = `${notes.length > 0 ? `;${notes.join(';')}` : ''}${where}${projectNote()}`;
   // 一处一处下的单,一处一处回报:一处贴不住不牵连另外几处
   const spotLines = shape === undefined ? spots.map(spotLine) : [];
   if (halt && placed === 0) {
+    report('blocked', sentPlacements.size ? undefined : 0);
     // 床/门这类占两格的:她从快照里看不到"哪儿有连续两格空位",把附近够用的位置报出来
     const fp = footprintOf(bot, call.material);
     const scene = fp === 'single' ? [] : footprintScene(bot, first.todo[0].cell, call.material, fp);
@@ -1020,6 +1041,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   if (gap.length > 0) {
     ctx.partial?.(`${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})`);
   }
+  report('placed', placed);
   if (listed) return `放上了 ${placed}/${cells.length} 处:${spotLines.join(';')}${tail}`;
   const along = shape ? `沿${SHAPE_ZH[shape]}` : '';
   if (halt) return `${one ? '' : along}放了 ${placed}/${total} 块${label},停在:${halt}${tail}`;
@@ -1090,6 +1112,19 @@ export function conflictCellLines(conflicts: readonly BlueprintConflict[]): stri
     `${cellText({ x: c.pos[0], y: c.pos[1], z: c.pos[2] })} 现在是${blockStateLabel(c.actual)},该是${blockStateLabel(c.expect)}`);
   const rest = conflicts.length - lines.length;
   return rest > 0 ? [...lines, `另外 ${rest} 格同样没清掉`] : lines;
+}
+
+/** Exact decorative earth can turn back into grass. Keep the mismatch, but
+ * offer a scoped design change rather than encouraging another clear cycle. */
+export function groundMaterialHint(key: string, conflicts: readonly BlueprintConflict[]): string {
+  const occupied = conflicts.filter(c => c.local[1] === 0 && c.kind === 'wrong-block'
+    && blockIdOf(c.actual) === 'minecraft:grass_block' && blockIdOf(c.expect) !== 'minecraft:farmland');
+  if (!occupied.length) return '';
+  const check = '。草方块占位，先核实原地改造权限。改图不会清除占位，未获授权可跳过冲突或暂缓。';
+  if (!occupied.some(c => blockIdOf(c.expect) === 'minecraft:dirt')) return check;
+  const edit = { replace_material: { key, from:'dirt', to:'cobblestone', y_min:0, y_max:0, only_unbuilt:true } };
+  return check + '地面泥土可能自然长草，反复换土不稳。若可改铺石，核对第 0 层未匹配的泥土后可用 mc_blueprint '
+    + JSON.stringify(edit) + '，保留已匹配格，再试算。';
 }
 
 function blockStateLabel(state: string): string {
@@ -2464,9 +2499,11 @@ async function autoGradeBlueprintPerimeter(
 }
 
 /** Promote intended building cells, then reclaim proven temporary supports around the site. */
-export async function reclaimSiteScaffold(bot: Bot, ctx: SkillContext, siteKey?: string): Promise<string> {
+export async function reclaimSiteScaffold(bot: Bot, ctx: SkillContext, siteKey?: string, finished = false): Promise<string> {
   promoteTemporaryScaffold(bot, ctx.intended ?? []);
-  const hasPathfinder = Boolean((bot as { pathfinder?: unknown }).pathfinder);
+  // Partial passes must not begin a second trip through the historical support list.
+  // Preserve local cleanup and the ledger for an explicit sweep or verified completion.
+  const hasPathfinder = finished && Boolean((bot as { pathfinder?: unknown }).pathfinder);
   return reclaimPendingTemporaryScaffold(bot, ctx, {
     move: hasPathfinder,
     stepOff: hasPathfinder,
@@ -2627,6 +2664,7 @@ export async function skillBuildBlueprint(
     ? total
     : stepCountThroughLayer(site.plan.steps, call.stopAfter);
   let diff = readBlueprintWorld(bot, site, anchor);
+  const report = blueprintEvidence(bot, ctx, site, anchor, diff);
   // Record the existing diff once. A work record is provenance, never permission
   // to clear a block or to substitute a different material in the exact grade.
   let siteCheck: import('./recovery-input.ts').SiteReadback | undefined;
@@ -2647,7 +2685,7 @@ export async function skillBuildBlueprint(
   };
   observeRemaining();
   const head = `「${site.key}」${site.name ? `「${site.name}」` : ''}`
-    + `(${site.blueprint.size_xyz.join('×')},共 ${total} 步 / ${site.plan.placeCells} 格,`
+    + `(${site.versionId ? `版本 ${site.versionId}，` : ''}${site.blueprint.size_xyz.join('×')},共 ${total} 步 / ${site.plan.placeCells} 格,`
     + `锚点 ${cellText({ x: anchor[0], y: anchor[1], z: anchor[2] })})`;
   const unknownNote = diff.unknown > 0
     ? `;${diff.unknown} 格区块没加载,读不到——这几格既没算已建也没算还缺`
@@ -2662,6 +2700,7 @@ export async function skillBuildBlueprint(
 
   // ── 试算:不动工,只把账摊开 ────────────────────────────────────────────
   if (call.dryRun) {
+    report('trial');
     const todo = remainingPlacementBillSteps(diff.remaining.filter((s) => s.index < limit), diff.placements);
     const carried = carriedTally(bot);
     const stored = desk.stored();
@@ -2677,6 +2716,7 @@ export async function skillBuildBlueprint(
       `试算${head}:已经对上 ${diff.matched} 格,还差 ${diff.missing} 格(${todo.length} 步)`
         + `;${conflictNote}${unknownNote}。`,
       overlapWarning,
+      groundMaterialHint(site.key, diff.conflicts),
       rehearsal ? rehearsal.summary : '',
       `料:${blueprintBillText(todo, carried, stored,
         ctx.chests ? { chests: ctx.chests, dimension: dimensionOf(bot) } : undefined)}。`,
@@ -2726,6 +2766,7 @@ export async function skillBuildBlueprint(
       const nextAction = conflicts > 0
         ? `请审阅冲突后用 {"skill":"build","blueprint":"${site.key}","confirm":true} 清场并正式施工`
         : `请再用 {"skill":"build","blueprint":"${site.key}"} 正式开工放置`;
+      report('readback');
       const partialSummary = `「${site.key}」⚠尚未开工（仅保存初始探测，0 格已放，绝对不是施工完成！）：`
         + `待施工 ${survey.missing} 格、冲突 ${conflicts} 格；${nextAction}`;
       ctx.partial?.(partialSummary);
@@ -2743,6 +2784,7 @@ export async function skillBuildBlueprint(
   }
 
   if (diff.unknown > 0) {
+    report('blocked');
     throw new SkillBlocked(`${head}有 ${diff.unknown} 格区块没加载,不能安全清场或施工`);
   }
   const activeMaxY = call.stopAfter === undefined ? Number.POSITIVE_INFINITY : call.stopAfter + 1;
@@ -2772,6 +2814,7 @@ export async function skillBuildBlueprint(
     ? activeConflicts.filter((c) => !isAutoSweepableConflict(c))
     : [];
   const skippedCells = new Set(skipped.map(conflict => conflict.pos.join(',')));
+  const retainedPlacements = new Map<number, PositionXYZ[]>();
   // Skipping conflicts is never permission to displace water or right-click an occupied cell.
   const occupiedCompanionSteps = new Set(site.plan.checks
     .filter(check => skippedCells.has(toWorld(anchor, check.pos).join(',')))
@@ -2779,17 +2822,26 @@ export async function skillBuildBlueprint(
   if (skipped.length) {
     const waterCells = new Set(skipped.filter(waterDisplacement).map(c => c.pos.join(',')));
     for (const step of diff.remaining) {
+      // A merged step can already match in part. Only defer it if every
+      // remaining target is an explicitly retained conflict.
+      if (step.method.kind === 'place') {
+        const targets = diff.placements[step.index]?.map(local => toWorld(anchor, local));
+        if (targets?.length && targets.every(pos => skippedCells.has(pos.join(',')))) {
+          retainedPlacements.set(step.index, targets);
+        }
+      }
       if (stepWorldCells(step, anchor).some(pos => skippedCells.has(pos.join(','))
         && (step.method.kind === 'use' || waterCells.has(pos.join(','))))) occupiedCompanionSteps.add(step.index);
     }
   }
   if (conflictTotal > 0 && skipped.length === 0 && call.confirm !== true && !pureClutter) {
+    report('blocked');
     const activeSurvey = surveyFromDiff({ ...diff, conflicts: activeConflicts });
     const sample = activeSurvey.samples.slice(0, 2).join('、');
     const higherNote = higherLayerConflicts > 0
       ? `（另有 ${higherLayerConflicts} 个位于更高层的冲突留待后续层再处理）` : '';
     throw new SkillBlocked(
-      `${head}${call.stopAfter === undefined ? '的现场' : `第 0–${activeMaxY} 层施工区`}比蓝图多出 ${conflictTotal} 个冲突格;没有自动清掉${higherNote}${sample ? '。' + sample : ''}`,
+      `${head}${call.stopAfter === undefined ? '的现场' : `第 0–${activeMaxY} 层施工区`}比蓝图多出 ${conflictTotal} 个冲突格;没有自动清掉${higherNote}${sample ? '。' + sample : ''}${groundMaterialHint(site.key, activeConflicts)}`,
       [
         ...activeSurvey.samples,
         '接受清掉这些格就原调用加 confirm:true;'
@@ -2958,8 +3010,9 @@ export async function skillBuildBlueprint(
         const heightHint = minConflictWorldY - curFeetY >= 3
           ? `（当前脚格 y=${curFeetY}，冲突格在 y=${minConflictWorldY}，先登上相应楼层/屋顶靠近后再清）`
           : '';
+        report('blocked', diff);
         throw new SkillBlocked(
-          `清场后回读仍有 ${left} 个冲突格(${sample})、${diff.unknown} 格读不到,没有开始放置${heightHint}；若要保留这些格先完工其余部分可加 skipConflicts:true`,
+          `${head}清场后回读仍有 ${left} 个冲突格(${sample})、${diff.unknown} 格读不到,没有开始放置${heightHint}${groundMaterialHint(site.key,remainingActive)}；若要保留这些格先完工其余部分可加 skipConflicts:true`,
           [...conflictCellLines(remainingActive), ...said()],
         );
       }
@@ -3033,7 +3086,8 @@ export async function skillBuildBlueprint(
     const roadmark = firstStart && bound
       ? '我已经把开工位置写入施工绑定；现在我要用 mc_map 的 set 给这处工地登记名字和锚点，免得之后忘了在哪。'
       : '';
-    const reclaimedDone = await reclaimSiteScaffold(bot, ctx, site.key);
+    const reclaimedDone = await reclaimSiteScaffold(bot, ctx, site.key,
+      whole && !diff.unknown && !diff.remaining.length && diff.matched === site.plan.placeCells);
     let exactDiff = whole
       ? diffBlueprint(site.blueprint, site.plan, anchor, (x, y, z) => worldStateAt(bot, { x, y, z }), { sampleLimit: 64 })
       : null;
@@ -3062,6 +3116,8 @@ export async function skillBuildBlueprint(
         }
       }
     }
+    const deltaNote = report(cleared === 0 && !todoZeroSweepNote && !diff.unknown && !diff.remaining.length && !diff.conflicts.length
+      ? 'already_matched' : 'readback', exactDiff ?? undefined);
     const extraCount = exactDiff ? exactDiff.conflictCounts['should-be-air'] : 0;
     const wrongCount = exactDiff ? exactDiff.conflictCounts['wrong-block'] : 0;
     const missingCount = exactDiff ? exactDiff.missing : 0;
@@ -3080,6 +3136,7 @@ export async function skillBuildBlueprint(
       return [
         `${head}:主体放置步骤虽已对齐，但整图逐格核对尚未完全匹配（${mismatchMsg}）`,
         todoZeroSweepNote,
+        deltaNote,
         skipNote,
         reclaimedDone,
         roadmark,
@@ -3097,6 +3154,7 @@ export async function skillBuildBlueprint(
       todoZeroSweepNote,
       skipNote,
       reclaimedDone,
+      deltaNote,
       gradedDone?.note ?? '',
       siteAudit,
       reviewDone,
@@ -3104,11 +3162,12 @@ export async function skillBuildBlueprint(
     ].filter(Boolean).join('\n');
   }
 
+  const actionable = retainedPlacements.size ? todo.filter(step => !retainedPlacements.has(step.index)) : todo;
   // 开工前检查底层地基下方（y = anchor[1] - 1）是否有悬空洞：手头有土/圆石时自动补实最多 24 格，避免墙体凌空起建。
   let underpinNote = '';
   if (typeof bot.placeBlock === 'function' && pickGradingFillMaterial(bot, undefined, ctx)) {
     const layer0Cols = new Set<string>();
-    for (const step of todo) {
+    for (const step of actionable) {
       if (AIR_NAMES.has(step.item.replace(/^minecraft:/u, ''))) continue;
       for (const [wx, wy, wz] of stepWorldCells(step, anchor)) {
         if (wy === anchor[1]) layer0Cols.add(`${wx},${wz}`);
@@ -3164,7 +3223,7 @@ export async function skillBuildBlueprint(
     anchor,
     limit: effectiveLimit,
     mode: JSON.stringify([Boolean(call.confirm), Boolean(call.skipConflicts), ctx.policy?.get(), desk.retryResourceState?.()]),
-    steps: todo.slice(0, BLUEPRINT_FAIL_STREAK),
+    steps: actionable.slice(0, BLUEPRINT_FAIL_STREAK),
     stock: carriedTally(bot),
   }) : null;
   const before = cleared === 0 ? retryScene() : null;
@@ -3185,6 +3244,16 @@ export async function skillBuildBlueprint(
   const approaches = new PlacementApproaches();
   for (const [todoIndex, step] of todo.entries()) {
     checkAbort(ctx);
+    const retained = retainedPlacements.get(step.index);
+    if (retained) {
+      // Keep lower gaps protected and the step unfinished without consuming
+      // or resetting the streak of failed physical attempts.
+      for (const [x, y, z] of retained) {
+        const column = `${x},${z}`;
+        failedLowerCols.set(column, Math.min(y, failedLowerCols.get(column) ?? y));
+      }
+      continue;
+    }
     if (occupiedCompanionSteps.has(step.index)) {
       failures.push({ index: step.index, text: `第 ${step.index + 1}/${total} 步保留：已跳过的冲突格或从部件位置还有方块。` });
       continue;
@@ -3276,7 +3345,11 @@ export async function skillBuildBlueprint(
   // 收工后直接按现场已加载方块实测匹配格数，杜绝部分已完成步骤叠加整步格数造成虚高/下一趟倒退。
   // Even a blocked merged step can change cells. A previous success can also be
   // lost to flow, trampling or cleanup. Replace the set; never union old successes.
-  const reclaimed = await reclaimSiteScaffold(bot, ctx, site.key);
+  // A successful placement report alone is insufficient to authorize a moving sweep.
+  const finalCheck = !halt && effectiveLimit >= total && done.size === total
+    ? readBlueprintWorld(bot, site, anchor) : null;
+  const reclaimed = await reclaimSiteScaffold(bot, ctx, site.key,
+    !!finalCheck && !finalCheck.unknown && !finalCheck.remaining.length && finalCheck.matched === site.plan.placeCells);
   const preWork = diff;
   const postDiff = readBlueprintWorld(bot, site, anchor);
   diff = postDiff;
@@ -3428,6 +3501,7 @@ export async function skillBuildBlueprint(
       }
     }
   }
+  const deltaNote = report('readback', finalExactDiff ?? postDiff);
   const finalExtra = finalExactDiff ? finalExactDiff.conflictCounts['should-be-air'] : 0;
   const finalWrong = finalExactDiff ? finalExactDiff.conflictCounts['wrong-block'] : 0;
   const finalMissing = finalExactDiff ? finalExactDiff.missing : 0;
@@ -3499,6 +3573,7 @@ export async function skillBuildBlueprint(
       + `(${progress.layer.y === null ? '已到顶层' : `卡在第 ${progress.layer.y} 层`})`
       + `${gapNote}`
       + `${doneNote ? `,${doneNote}` : ''}${stopNote ? `,${stopNote}` : ''}${finalLeadingWarn}。`,
+    deltaNote,
     underpinNote,
     canopyDeferNote,
     failNote,

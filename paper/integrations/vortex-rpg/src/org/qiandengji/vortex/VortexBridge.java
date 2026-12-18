@@ -38,12 +38,23 @@ public final class VortexBridge extends JavaPlugin {
     public boolean residentMana(UUID id,double amount,boolean spend){return residents!=null&&residents.mana(id,amount,spend);}
     public boolean residentRefill(UUID id){return residents!=null&&residents.refill(id);}
     public void residentExperience(UUID id,long amount){if(residents==null)throw new IllegalStateException("profile_loading");residents.xp(id,amount);}
+    /** Internal read probe. Does not load a body, create a profile or allocate XP. */
+    public Map<String,Object> residentCombatCheckpoint(UUID id) {
+        if (!Bukkit.isPrimaryThread() || !isEnabled() || id == null) throw new IllegalStateException("resident_probe_unavailable");
+        return residents == null ? Map.of("state","inactive") : residents.combatCheckpoint(id);
+    }
     public void residentCombatExperience(UUID id,long cumulative){if(residents==null)throw new IllegalStateException("profile_loading");residents.combatXp(id,cumulative);}
     private CustomItemService items;
     private Map<?,?> registeredEffects=Map.of();
     private YamlConfiguration city;
     private final AuctionSafety auctionSafety=new AuctionSafety();
-    public void partyCommand(Player player,String[] args){if(!Bukkit.isPrimaryThread())throw new IllegalStateException("party command requires primary thread");new NativeParties(vortex).command(player,args);}
+    public void partyCommand(Player player,String[] args){if(!Bukkit.isPrimaryThread())throw new IllegalStateException("party command requires primary thread");partyCommandReceipt(player,args);}
+    public String partyCommandReceipt(Player player,String[] args){
+        if(!Bukkit.isPrimaryThread())throw new IllegalStateException("party command requires primary thread");
+        var command = new NativeParties(vortex);
+        command.command(player,args);
+        return command.receipt();
+    }
     private final Set<UUID> pending=ConcurrentHashMap.newKeySet();
     private final Gson gson=new GsonBuilder().registerTypeAdapter(Instant.class,(JsonSerializer<Instant>)(value,type,context)->new JsonPrimitive(value.toString())).create();
     @Override public void onEnable(){

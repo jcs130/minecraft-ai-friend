@@ -134,7 +134,7 @@ final class TaskProgressGuidance {
             case FLOOR -> q.id().equals("trial_seven")
                     ? "从试炼塔第6层随队进入第7层驿站，落地后即可交单。驿站供休整，单独传送到驿站没有本场行程记录。"
                     : "参加初始村试炼塔，随队清完第 " + q.floor() + " 层后即可交单。可继续挑战后续楼层。";
-            case PARTY_FLOOR -> "至少两名队友共同通关试炼场" + (q.floor() > 0 ? "第 " + q.floor() + " 层" : "允许的楼层") + "；本单若要求带新人，还需符合队友等级条件。";
+            case PARTY_FLOOR -> q.description() + " 在围墙内集合，先核对实际入场名单，队伍人数不能代替同层通关。";
             case FAST_FLOOR -> "接单后保持禁食，通关试炼场第 " + q.floor() + " 层；这是不进食约束。已有进食记录须先核对状态，再由本人决定是否重接。";
             case NO_DEATH -> "接单后保持零死亡，通关试炼场第 " + q.floor() + " 层；已经死亡须先核对状态，再由本人决定是否重接。";
             case LIGHT_FLOOR -> "通关试炼场第 " + q.floor() + " 层时，本人背包占用须不超过10格；可提前将多余物品收好，再参战。";

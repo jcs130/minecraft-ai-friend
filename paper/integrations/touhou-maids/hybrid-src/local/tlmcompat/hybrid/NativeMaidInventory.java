@@ -42,7 +42,7 @@ public final class NativeMaidInventory implements Listener {
     }
     private static int maidSlot(EntityMaid maid,String value){
         int usable=capacity(maid);try{int slot=Integer.parseInt(value);if(slot>=0&&slot<usable)return slot;}catch(NumberFormatException ignored){}
-        throw new CompatibilityException("maid_slot_unavailable","女仆背包槽未解锁或编号无效；当前可用槽为 "+(usable==0?"无":"0–"+(usable-1))+"（从0开始）。先 inventory 查 usableSlotIndexes/freeSlotIndexes；availableSlots 是容量，不是空槽数。不要使用锁定槽。");
+        throw new CompatibilityException("maid_slot_unavailable","伙伴背包槽未解锁或编号无效；当前可用槽为 "+(usable==0?"无":"0–"+(usable-1))+"（从0开始）。先 inventory 查 usableSlotIndexes/freeSlotIndexes；availableSlots 是容量，不是空槽数。不要使用锁定槽。");
     }
     private static int integer(String value,int min,int max){try{int number=Integer.parseInt(value);if(number>=min&&number<=max)return number;}catch(NumberFormatException ignored){}throw new CompatibilityException("bad_slot_or_count","Read current inventory slots");}
     public void validateTransfer(Player actor,EntityMaid maid,String arguments){transfer(actor,maid,arguments,false);}
@@ -80,7 +80,7 @@ public final class NativeMaidInventory implements Listener {
     public static JsonObject equipment(EntityMaid maid){JsonObject result=new JsonObject();EQUIPMENT.forEach((name,slot)->result.add(name,HybridMaidPlugin.item(maid.getItemBySlot(slot))));return result;}
     public void validateEquip(Player actor,EntityMaid maid,String arguments){
         String[] values=arguments==null?new String[0]:arguments.split(" +");
-        if(values.length!=2||!EQUIPMENT.containsKey(values[0]))throw new CompatibilityException("bad_equipment","/qdmaid equip <UUID> <requestId> main|off|head|chest|legs|feet <女仆背包槽>；先 inventory 查槽位，空槽可卸装。");
+        if(values.length!=2||!EQUIPMENT.containsKey(values[0]))throw new CompatibilityException("bad_equipment","/qdcompanion equip <UUID> <requestId> main|off|head|chest|legs|feet <伙伴背包槽>；先 inventory 查槽位，空槽可卸装。");
         int slot=maidSlot(maid,values[1]);EquipmentSlot target=EQUIPMENT.get(values[0]);
         ItemStack before=maid.getItemBySlot(target),incoming=maid.getMaidInv().getStackInSlot(slot);
         if(target.getType()==EquipmentSlot.Type.HUMANOID_ARMOR){
@@ -90,7 +90,7 @@ public final class NativeMaidInventory implements Listener {
                 throw new CompatibilityException("binding_curse","当前护甲具有绑定诅咒，原生规则不允许卸下；本次没有转移物品。");
         }
         if(!acceptsEquipmentSwap(maid,slot,before))
-            throw new CompatibilityException("slot_rejected","原装备无法放回该女仆背包槽；先清理一个允许的槽位。");
+            throw new CompatibilityException("slot_rejected","原装备无法放回该伙伴背包槽；先清理一个允许的槽位。");
     }
     public JsonObject equip(Player actor,EntityMaid maid,String arguments){
         validateEquip(actor,maid,arguments);String[] values=arguments.split(" +");int slot=Integer.parseInt(values[1]);EquipmentSlot target=EQUIPMENT.get(values[0]);
@@ -132,20 +132,20 @@ public final class NativeMaidInventory implements Listener {
     private static org.bukkit.inventory.ItemStack visible(ItemStack stack){
         if(stack.isEmpty())return null;
         if(net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).getNamespace().equals("minecraft"))return CraftItemStack.asBukkitCopy(stack);
-        return button(Material.BARRIER,net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem())+" ×"+stack.getCount()+"（原物品保存在女仆中）");
+        return button(Material.BARRIER,net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem())+" ×"+stack.getCount()+"（原物品保存在伙伴中）");
     }
     private static org.bukkit.inventory.ItemStack button(Material type,String text){var stack=new org.bukkit.inventory.ItemStack(type);var meta=stack.getItemMeta();meta.displayName(Component.text(text));stack.setItemMeta(meta);return stack;}
     private void refresh(View view,EntityMaid maid){
         for(int i=0;i<45;i++)view.inventory.setItem(i,i<capacity(maid)?visible(maid.getMaidInv().getStackInSlot(i)):button(Material.GRAY_STAINED_GLASS_PANE,"未解锁的原生背包槽位"));
         var bond = button(Material.BOOK, "伙伴好感 Lv." + maid.getFavorabilityManager().getLevel() + " · " + maid.getFavorability() + "/384");
         var info = bond.getItemMeta();
-        info.lore(List.of(Component.text("准备食物和女仆床，或安排读书、下棋。"),
+        info.lore(List.of(Component.text("准备食物和伙伴床，或安排读书、下棋。"),
                 Component.text("好感度变化沿用模组的活动与冷却规则。")));
         bond.setItemMeta(info);
         view.inventory.setItem(44, bond);
         view.inventory.setItem(45,button(Material.LIME_DYE,"跟随"));view.inventory.setItem(46,button(Material.RED_DYE,"停留"));
         view.inventory.setItem(47,button(Material.CLOCK,"日程："+maid.getSchedule()));view.inventory.setItem(48,button(Material.HOPPER,"拾取："+maid.isPickup()));
-        view.inventory.setItem(49,button(Material.IRON_SWORD,"选择原生工作模式"));view.inventory.setItem(53,button(Material.ARMOR_STAND,"武器与护甲管理（先存进女仆背包）"));
+        view.inventory.setItem(49,button(Material.IRON_SWORD,"选择原生工作模式"));view.inventory.setItem(53,button(Material.ARMOR_STAND,"武器与护甲管理（先存进伙伴背包）"));
         view.inventory.setItem(50,button(Material.PLAYER_HEAD,"更换皮肤"));
         view.inventory.setItem(51,button(Material.NOTE_BLOCK,"更换音色、试听和语音素材"));
     }
@@ -198,7 +198,7 @@ public final class NativeMaidInventory implements Listener {
             applyInventoryClick(actor, view, "transfer", "put " + slot + " " + count + " " + playerSlot);
             return;
         }
-        actor.sendMessage(Component.text("女仆背包没有可用槽位。先取出一件物品，再放入这一件。"));
+        actor.sendMessage(Component.text("伙伴背包没有可用槽位。先取出一件物品，再放入这一件。"));
     }
     @EventHandler(priority=EventPriority.HIGHEST,ignoreCancelled=true)public void click(InventoryClickEvent event){
         if(!(event.getView().getTopInventory().getHolder() instanceof View view))return;event.setCancelled(true);
@@ -208,10 +208,10 @@ public final class NativeMaidInventory implements Listener {
             if(event.getClick()!=ClickType.LEFT&&event.getClick()!=ClickType.RIGHT)return;
             if(view.equipment){
                 if(raw==49){openAfterClick(actor,view,body->open(actor,body));return;}
-                if(raw>=0&&raw<capacity(maid)&&raw<36){view.selectedSlot=raw;actor.sendMessage("已选女仆背包槽 "+raw+"；点击下方装备部位。选择空槽可卸下。");return;}
+                if(raw>=0&&raw<capacity(maid)&&raw<36){view.selectedSlot=raw;actor.sendMessage("已选伙伴背包槽 "+raw+"；点击下方装备部位。选择空槽可卸下。");return;}
                 if (raw >= 36 && raw < 42) {
                     if (view.selectedSlot < 0)
-                        throw new CompatibilityException("select_slot", "先点击上方一个女仆背包槽，再点击主手、副手或护甲部位。");
+                        throw new CompatibilityException("select_slot", "先点击上方一个伙伴背包槽，再点击主手、副手或护甲部位。");
                     String part = List.of("main", "off", "head", "chest", "legs", "feet").get(raw - 36);
                     if (applyInventoryClick(actor, view, "equip", part + " " + view.selectedSlot))
                         openAfterClick(actor, view, body -> openEquipment(actor, body));

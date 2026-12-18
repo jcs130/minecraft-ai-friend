@@ -47,7 +47,7 @@ import {
 import { BREAK_ACL_CHANNEL, BreakPermissions } from './break-permissions.ts';
 import {
   type BlockProtectionPort, type ProtectReply, NearbyProtectionBackoff, holdUnverifiedPathAction,
-  selectHeldPathAction, protectionCheck, protectInDeclaredRegions, type ProtectAction, type ProtectCell, type ProtectStatus,
+  selectHeldPathAction, bindPlacementRule, protectionCheck, protectInDeclaredRegions, type ProtectAction, type ProtectCell, type ProtectStatus,
 } from './protection-port.ts';
 import { assessScaffoldMaterials } from './scaffold-material.ts';
 import { isTemporaryScaffoldCell } from './temporary-scaffold.ts';
@@ -532,7 +532,8 @@ export class Bridge {
     if (!bot || reply.status!=='deny' || reply.dimension.replace(/^minecraft:/,'')!==protectionWorld(bot).replace(/^minecraft:/,'')) return false;
     if (reply.action==='place') {
       const key=`${reply.dimension.replace(/^minecraft:/,'')}|${reply.x},${reply.y},${reply.z}`;
-      this.observedPlaceDenials.set(key,{reply,until:Date.now()+300_000});
+      const exact = bindPlacementRule(reply, this.serverProtection, 'place', readWorldIdentity(bot).key, reply);
+      this.observedPlaceDenials.set(key,{reply:exact,until:Date.now()+300_000});
       if (this.observedPlaceDenials.size>1024) this.observedPlaceDenials.delete(this.observedPlaceDenials.keys().next().value!);
       return false;
     }
@@ -1080,7 +1081,7 @@ export class Bridge {
     (bot as mineflayer.Bot & { cortiProtectionPreflight?: () => boolean }).cortiProtectionPreflight =
       () => this.opts.protectionPreflight?.() === true;
     const serverCheck=this.serverProtection ? protectionCheck(this.serverProtection, () => protectionWorld(bot),
-      () => this.opts.protectionPreflight?.() === true) : null;
+      () => this.opts.protectionPreflight?.() === true, () => this._bot === bot ? readWorldIdentity(bot).key : null) : null;
     const regionCheck=serverCheck?protectInDeclaredRegions(serverCheck,
       cell=>this.opts.protectedRegion?.(protectionWorld(bot),cell)??null,
       (reply,region,action,cell)=>{
@@ -1228,6 +1229,7 @@ export class Bridge {
       this.liveMovements = null;
       this.digFails.clear();
       this.serverProtection = null;
+      this.observedPlaceDenials.clear();
       heldPathAction = null;
       releaseProtectionWalk?.();
       releaseProtectionWalk = null;

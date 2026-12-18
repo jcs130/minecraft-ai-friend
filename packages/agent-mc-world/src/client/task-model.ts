@@ -78,6 +78,7 @@ function buildResponsesInputItems(input: MinecraftTaskInput): Array<Record<strin
       facts: input.facts,
       recent: input.recent,
       verificationFailed: input.verificationFailed,
+      ...(input.verificationFeedback ? { verificationFeedback: input.verificationFeedback } : {}),
       ...(input.steering?.length ? { steering: input.steering } : {}),
       ...(input.scratchpad ? { scratchpad: input.scratchpad } : {}),
     }),

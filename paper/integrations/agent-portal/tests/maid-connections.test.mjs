@@ -109,6 +109,10 @@ test('official website session consents to one verified maid and revokes without
   const account = signup.data.owner.id;
   f.portal.store.db.prepare('INSERT INTO ownerships VALUES(?,?,?,?)').run(account, ownerUuid, 'fixture confirmed', now);
   assert.deepEqual((await browser(approval)).data.maids, [{ id: maidId, name: '禾穗' }]);
+  const canonical = '/api/v1/companion-connect';
+  const snapshot = canonical + '/requests/' + id;
+  assert.deepEqual((await browser(snapshot)).data.companions, [{ companionId: maidId, name: '禾穗' }]);
+  assert.equal((await browser(snapshot, 'POST', { confirmationCode, maidId, companionId: otherMaid })).status, 404);
   const body = { confirmationCode, maidId };
   assert.equal((await browser(approval, 'POST', body, { 'X-CSRF-Token': 'wrong' })).status, 403);
   assert.equal((await browser(approval, 'POST', body, { Origin: 'https://unrelated.example' })).status, 403);
@@ -120,6 +124,7 @@ test('official website session consents to one verified maid and revokes without
   await outsider('/api/v1/session');
   await outsider('/api/v1/sessions', 'POST', { username: 'fixture-admin', password: testPassword });
   assert.deepEqual((await outsider(approval)).data.maids, []);
+  assert.deepEqual((await outsider(snapshot)).data.companions, []);
   assert.equal((await outsider(approval, 'POST', body)).status, 404);
   const approved = await browser(approval, 'POST', body);
   assert.equal(approved.status, 200);
@@ -130,14 +135,19 @@ test('official website session consents to one verified maid and revokes without
   assert.deepEqual((await check(token)).data, {
     state: 'approved', ownerId: ownerUuid, maidId, bodyEndpoint: endpoint, expiresAt: now + 86_400_000,
   });
+  const checked = () => device(canonical + '/check', 'POST', {}, { Origin:'', Authorization: 'Bearer ' + token });
+  assert.deepEqual((await checked()).data, {
+    state: 'approved', ownerId: ownerUuid, companionId: maidId, bodyEndpoint: endpoint, expiresAt: now + 86_400_000,
+  });
   assert.equal((await outsider(base + '/' + id, 'DELETE')).status, 404);
   assert.equal((await browser(base + '/' + id, 'DELETE')).status, 200);
   assert.equal((await check(token)).status, 401);
+  assert.equal((await checked()).status, 401);
 
   const second = tokenFor();
   const pending = (await start(second)).data;
   const request = base + '/requests/' + pending.verificationUrl.split('=')[1];
-  assert.equal((await browser(request, 'POST', { maidId, confirmationCode: pending.confirmationCode })).status, 200);
+  assert.equal((await browser(request.replace(base, canonical), 'POST', { companionId: maidId, confirmationCode: pending.confirmationCode })).status, 200);
   f.portal.store.db.prepare('DELETE FROM ownerships WHERE agent_uuid=?').run(ownerUuid);
   assert.equal((await check(second)).status, 401);
   f.portal.store.db.prepare('INSERT INTO ownerships VALUES(?,?,?,?)').run(account, ownerUuid, 'fixture confirmed', now + 1);

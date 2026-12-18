@@ -128,3 +128,20 @@ it('uses actual visible snapshot blocks, never a hidden chest or a map guessed f
     }));
   } finally { detach(); r.close(); }
 });
+
+it('only offers a recorded landmark for the active world and revision after a made-up reference', () => {
+  const { table, goal, milestone } = fixture();
+  const wrong = { milestone: { ...milestone, evidenceId: '0000000000000000' } };
+  const before = JSON.stringify(table);
+  const local = call(table, wrong);
+  expect(local).toContain('判断未登记');
+  expect(local).toContain(milestone.evidenceId);
+  expect(local).toContain('bell');
+  const away = call(table, wrong, other);
+  expect(away).toContain('不要猜 evidenceId');
+  expect(away).not.toContain(milestone.evidenceId);
+  expect(away).not.toContain('bell');
+  expect(JSON.stringify(table)).toBe(before);
+  goal.revision = (goal.revision ?? 1) + 1;
+  expect(call(table, wrong)).not.toContain(milestone.evidenceId);
+});

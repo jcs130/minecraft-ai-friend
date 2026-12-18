@@ -9,6 +9,20 @@ public final class CompanionTrialTest {
         var a=new CompanionTrial();
         var player=UUID.randomUUID();var maid=UUID.randomUUID();var other=UUID.randomUUID();
         String key="tower:"+UUID.randomUUID(),room=key+":2";
+        String card="db_20261215_team_day";
+        check(CompanionTrial.qualification(card,2,2,false,false,50,100,101).equals("companion_in_combat"));
+        check(CompanionTrial.qualification(card,2,2,true,false,50,100,101).equals("teammate"));
+        check(CompanionTrial.qualification(card,2,1,false,false,50,100,101).isEmpty());
+        check(CompanionTrial.qualification(card,2,2,false,false,50,0,101).isEmpty());
+        check(CompanionTrial.qualification(card,2,2,false,false,110,100,120).isEmpty());
+        check(CompanionTrial.qualification(card,2,2,false,false,0,310,101).isEmpty());
+        check(CompanionTrial.qualification("pair_teach",0,2,false,true,50,100,101).isEmpty());
+        check(CompanionTrial.qualification("pair_teach",0,2,true,false,50,100,101).isEmpty());
+        check(CompanionTrial.qualification("pair_teach",0,2,true,true,50,100,101).equals("novice_teammate"));
+        for(String id : List.of("tm_field_team_day", card+"_extra", "db_20261215_other")) {
+            check(CompanionTrial.qualification(id,2,2,false,false,0,100,101).isEmpty());
+            check(CompanionTrial.qualification(id,2,2,true,false,50,0,101).equals("teammate"));
+        }
         a.record(player,player,room,5);
         check(a.witness(player,room)==null);
         a.record(player,maid,room,100);

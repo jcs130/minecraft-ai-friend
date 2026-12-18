@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { noSuchItem } from '../core/inventory.ts';
 import { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
 import { canonicalStorageTargetKey, enableScopedStorageWindows, openStorageWindow, storageOpenBackoff } from '../core/storage-window.ts';
 import { installBorrowedCraftTransactions } from '../core/mineflayer-fixes.ts';
@@ -260,6 +261,7 @@ describe('inventory read recovery', () => {
     const r = rig(), w = r.open();
     r.full(w.id, w.inventoryStart);
     expect(inventoryReadConfirmed(r.bot)).toBe(false);
+    expect(noSuchItem(r.bot,'oak_log').code).toBe('inventory-read-unconfirmed');
     r.full(w.id, w.slots.length, { [w.inventoryStart]: r.raw('oak_log', 7) });
     expect(inventoryReadConfirmed(r.bot)).toBe(true);
     expect(r.bot.inventory.slots[9]?.count).toBe(7); // available before closing
@@ -351,7 +353,7 @@ describe('failed inventory click recovery', () => {
     r.full(0,46,{31:r.raw('rotten_flesh',12),9:r.raw('oak_log',8)});
     expect(inventoryClickState(r.bot).phase).toBe('pending');
     await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS);
-    expect(await result).toMatchObject({ok:false,error:{code:'inventory-click-sync',reason:'rollback'}});
+    expect(await result).toMatchObject({ok:false,error:{code:'inventory-click-sync',reason:'rollback',source:'server'}});
     expect(inventoryClickState(r.bot).phase).toBe('ready');
     expect(inventoryReadConfirmed(r.bot)).toBe(true);
     expect(r.bot.inventory.slots[31]?.count).toBe(12);
@@ -694,7 +696,7 @@ it('reconciles a post-close player window_items snapshot instead of permanently 
   r.full(0, 46, { 9: r.raw('oak_log', 4), 36: r.raw('cooked_beef', 10) });
 
   const outcome = await settled;
-  expect(outcome).toMatchObject({ ok: false, error: { code: 'inventory-click-sync', reason: 'rollback' } });
+  expect(outcome).toMatchObject({ ok: false, error: { code: 'inventory-click-sync', reason: 'rollback', source: 'server' } });
   expect(inventoryClickState(r.bot).phase).toBe('ready');
   expect(r.bot.inventory.slots[36]?.name).toBe('cooked_beef');
 

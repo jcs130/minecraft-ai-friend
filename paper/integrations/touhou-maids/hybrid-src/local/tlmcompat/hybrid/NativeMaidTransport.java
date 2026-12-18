@@ -28,6 +28,8 @@ public final class NativeMaidTransport implements PluginMessageListener, Listene
         JsonObject data=new JsonObject();data.addProperty("requestChannel",REQUEST);data.addProperty("maximumBytes",2048);data.addProperty("requestsPerSecond",16);
         data.addProperty("workshop",true);
         data.addProperty("spellCast",true);
+        data.addProperty("companionCommand","/qdcompanion");
+        data.addProperty("companionFields",true);
         plugin.reply(actor,"transport","transport",data,null);
     }
     @EventHandler public void quit(PlayerQuitEvent event){requests.remove(event.getPlayer().getUniqueId());}
@@ -43,8 +45,9 @@ public final class NativeMaidTransport implements PluginMessageListener, Listene
             JsonObject input=JsonParser.parseString(decoded).getAsJsonObject();
             if(!input.keySet().equals(Set.of("schema","protocol","command"))||!input.get("schema").isJsonPrimitive()||!input.getAsJsonPrimitive("schema").isNumber()||input.get("schema").getAsInt()!=1||!input.get("protocol").isJsonPrimitive()||!input.getAsJsonPrimitive("protocol").isString()||!input.get("protocol").getAsString().equals("qiandengji-maids/v1")||!input.get("command").isJsonPrimitive()||!input.getAsJsonPrimitive("command").isString())return;
             String command=input.get("command").getAsString();
-            if(command.length()>256||!command.startsWith("/qdmaid ")||command.codePoints().anyMatch(Character::isISOControl))return;
-            String[] args=command.substring(8).split(" +");if(args.length==0||!ACTIONS.contains(args[0]))return;
+            String label=MaidChatReply.commandLabel(command);
+            if(label==null)return;
+            String[] args=command.substring(label.length()+2).split(" +");if(args.length==0||!ACTIONS.contains(args[0]))return;
             long now=System.nanoTime();var window=requests.computeIfAbsent(actor.getUniqueId(),ignored->new ArrayDeque<>());
             while(!window.isEmpty()&&now-window.peekFirst()>=1_000_000_000L)window.removeFirst();
             if(window.size()>=16){
@@ -52,7 +55,7 @@ public final class NativeMaidTransport implements PluginMessageListener, Listene
                 if(args.length>correlation&&args[correlation].matches("[A-Za-z0-9_-]{1,48}"))plugin.reply(actor,args[0],args[correlation],null,"rate_limited");return;
             }
             window.addLast(now);
-            plugin.onCommand(actor,plugin.getCommand("qdmaid"),"qdmaid",args);
+            plugin.onCommand(actor,plugin.getCommand("qdmaid"),label,args);
         }catch(RuntimeException|CharacterCodingException ignored){/* Invalid input is never dispatched. */}
     }
     @Override public void close(){plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin,REQUEST,this);HandlerList.unregisterAll(this);requests.clear();}

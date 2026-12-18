@@ -1,0 +1,29 @@
+--- a/NativeMaidInventory.java
++++ b/NativeMaidInventory.java
+@@ -45 +45 @@
+-        throw new CompatibilityException("maid_slot_unavailable","女仆背包槽未解锁或编号无效；当前可用槽为 "+(usable==0?"无":"0–"+(usable-1))+"（从0开始）。先 inventory 查 usableSlotIndexes/freeSlotIndexes；availableSlots 是容量，不是空槽数。不要使用锁定槽。");
++        throw new CompatibilityException("maid_slot_unavailable","伙伴背包槽未解锁或编号无效；当前可用槽为 "+(usable==0?"无":"0–"+(usable-1))+"（从0开始）。先 inventory 查 usableSlotIndexes/freeSlotIndexes；availableSlots 是容量，不是空槽数。不要使用锁定槽。");
+@@ -83 +83 @@
+-        if(values.length!=2||!EQUIPMENT.containsKey(values[0]))throw new CompatibilityException("bad_equipment","/qdmaid equip <UUID> <requestId> main|off|head|chest|legs|feet <女仆背包槽>；先 inventory 查槽位，空槽可卸装。");
++        if(values.length!=2||!EQUIPMENT.containsKey(values[0]))throw new CompatibilityException("bad_equipment","/qdcompanion equip <UUID> <requestId> main|off|head|chest|legs|feet <伙伴背包槽>；先 inventory 查槽位，空槽可卸装。");
+@@ -93 +93 @@
+-            throw new CompatibilityException("slot_rejected","原装备无法放回该女仆背包槽；先清理一个允许的槽位。");
++            throw new CompatibilityException("slot_rejected","原装备无法放回该伙伴背包槽；先清理一个允许的槽位。");
+@@ -135 +135 @@
+-        return button(Material.BARRIER,net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem())+" ×"+stack.getCount()+"（原物品保存在女仆中）");
++        return button(Material.BARRIER,net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem())+" ×"+stack.getCount()+"（原物品保存在伙伴中）");
+@@ -142 +142 @@
+-        info.lore(List.of(Component.text("准备食物和女仆床，或安排读书、下棋。"),
++        info.lore(List.of(Component.text("准备食物和伙伴床，或安排读书、下棋。"),
+@@ -148 +148 @@
+-        view.inventory.setItem(49,button(Material.IRON_SWORD,"选择原生工作模式"));view.inventory.setItem(53,button(Material.ARMOR_STAND,"武器与护甲管理（先存进女仆背包）"));
++        view.inventory.setItem(49,button(Material.IRON_SWORD,"选择原生工作模式"));view.inventory.setItem(53,button(Material.ARMOR_STAND,"武器与护甲管理（先存进伙伴背包）"));
+@@ -201 +201 @@
+-        actor.sendMessage(Component.text("女仆背包没有可用槽位。先取出一件物品，再放入这一件。"));
++        actor.sendMessage(Component.text("伙伴背包没有可用槽位。先取出一件物品，再放入这一件。"));
+@@ -211 +211 @@
+-                if(raw>=0&&raw<capacity(maid)&&raw<36){view.selectedSlot=raw;actor.sendMessage("已选女仆背包槽 "+raw+"；点击下方装备部位。选择空槽可卸下。");return;}
++                if(raw>=0&&raw<capacity(maid)&&raw<36){view.selectedSlot=raw;actor.sendMessage("已选伙伴背包槽 "+raw+"；点击下方装备部位。选择空槽可卸下。");return;}
+@@ -214 +214 @@
+-                        throw new CompatibilityException("select_slot", "先点击上方一个女仆背包槽，再点击主手、副手或护甲部位。");
++                        throw new CompatibilityException("select_slot", "先点击上方一个伙伴背包槽，再点击主手、副手或护甲部位。");

@@ -53,6 +53,29 @@ final class RpgCampaign implements Listener {
         content=next;npcs.reload(next);return "success";
     }catch(Exception invalid){plugin.getLogger().warning("RPG content retained: "+invalid.getMessage());return "invalid_configuration";}}
     JsonArray places(){return npcs.places();}
+    Location campArrival() {
+        var guide=content.npc(StoryContact.CAMP_ID);
+        if(!content.enabled || guide==null || !StoryContact.surveyed(guide.world(),guide.x(),guide.y(),guide.z()))return null;
+        World world=Bukkit.getWorld(guide.world());
+        if(world==null || !"minecraft:overworld".equals(world.getKey().toString()))return null;
+        return new Location(world,guide.x(),guide.y(),guide.z()+2,180f,0f);
+    }
+
+    private StoryContact.Step contact(Player p,String id,String configured,JsonObject out,JsonObject target) {
+        Location site=npcs.target(id);
+        boolean known=site!=null && site.getWorld()!=null;
+        boolean active=npcs.retired() || flag(target,"loaded");
+        boolean same=known && site.getWorld().equals(p.getWorld());
+        double distance=same?site.distance(p.getLocation()):Double.NaN;
+        boolean ready=npcs.nearby(p,id);
+        boolean travel=StoryContact.CAMP_ID.equals(id) && campArrival()!=null && plugin.nativeRpgMayAct(p)
+                && !plugin.pvpParticipant(p) && !plugin.dungeonParticipant(p) && !p.isInsideVehicle()
+                && (plugin.siteDungeons()==null || !plugin.siteDungeons().isParticipant(p));
+        var step=StoryContact.plan(id,string(target,"name",id),configured,ready,active,known,same,distance,travel);
+        if(same)target.addProperty("distance",Math.round(distance*10.0)/10.0);
+        step.describe(out,target);
+        return step;
+    }
     JsonArray places(Player player) {
         JsonArray places = npcs.places();
         for (var value : places) {
@@ -176,11 +199,30 @@ final class RpgCampaign implements Listener {
         }
         return s.title();
     }
+    private boolean villageRide(Player p, RpgStoryRules.Stage stage) {
+        if (stage.kind()!=RpgStoryRules.Kind.VISIT_AREA || !"arrive_village".equals(stage.id())
+                || !npcs.nearby(p,StoryContact.CAMP_ID) || !plugin.nativeRpgMayAct(p)
+                || plugin.dungeonParticipant(p) || plugin.pvpParticipant(p)
+                || (plugin.siteDungeons()!=null && plugin.siteDungeons().isParticipant(p))) return false;
+        var arrival=plugin.villageCarriageArrival();
+        var area=RpgStoryRules.parseArea(stage.reference());
+        if(arrival==null || arrival.getWorld()==null || !area.contains(arrival.getWorld().getName(),
+                arrival.getX(),arrival.getY(),arrival.getZ()))return false;
+        var guide=content.npc(StoryContact.CAMP_ID);
+        return guide!=null && guide.topics().stream().anyMatch(t->"village".equals(t.id()) && "carriage".equals(t.action()));
+    }
+
     Location activeTargetLocation(Player p){
         var s=currentStage(p);if(s==null)return null;
         if(s.kind()==RpgStoryRules.Kind.CONTRACT){
             var guide=contractGuidance(p,s);
             if(!contractNavigationAllowed(s,guide))return null;
+        }
+        if("arrive_village".equals(s.id()) && s.kind()==RpgStoryRules.Kind.VISIT_AREA) {
+            if(villageRide(p,s))return npcs.target(StoryContact.CAMP_ID);
+            var area=RpgStoryRules.parseArea(s.reference());
+            World world=Bukkit.getWorld(area.world());
+            return world==null?null:new Location(world,area.x(),area.y(),area.z());
         }
         Location resolved=null;
         if(Set.of(RpgStoryRules.Kind.TALK,RpgStoryRules.Kind.TALK_OR_GRADUATE).contains(s.kind()))resolved=npcs.target(s.reference());
@@ -197,13 +239,10 @@ final class RpgCampaign implements Listener {
                 &&resolved.getWorld().getName().equals("world")){
             Location pl=p.getLocation();
             boolean inSpawnCamp=Math.abs(pl.getX()+1112.5)<=95&&Math.abs(pl.getZ()+600.5)<=95;
-            if(inSpawnCamp&&resolved.distanceSquared(pl)>250.0*250.0){
-                String campNpc=(s.id().equals("choose_class")||s.id().equals("prepare_combat_skill"))?"xinglan":"dengya";
-                Location redirected=npcs.target(campNpc);
-                if(redirected!=null)return redirected;
-                return campNpc.equals("xinglan")
-                        ?new Location(resolved.getWorld(),-1111.5,65.0,-596.5)
-                        :new Location(resolved.getWorld(),-1112.5,64.0,-600.5);
+            if(inSpawnCamp&&resolved.distanceSquared(pl)>250.0*250.0
+                    &&(s.id().equals("choose_class")||s.id().equals("prepare_combat_skill"))){
+                Location teacher=npcs.target("xinglan");
+                if(teacher!=null)return teacher;
             }
         }
         return resolved;
@@ -377,10 +416,38 @@ final class RpgCampaign implements Listener {
             if(Set.of(RpgStoryRules.Kind.TALK,RpgStoryRules.Kind.TALK_OR_GRADUATE).contains(stage.kind())){
                 var target=npcs.view(stage.reference());
                 if(target!=null){
-                    out.add("target",target);
-                    if(!plugin.isHumanPlayer(p)&&npcs.retired()&&!advice.contains("/mycli world story talk"))
-                        advice+="（走到8格内执行 /mycli world story talk "+stage.reference()+"）";
+                    var step=contact(p,stage.reference(),view.nextCommand(),out,target);
+                    advice=step.action();
+                    nextCmd=step.command();
+                    stageChecklist.get(progress.completed()).getAsJsonObject().addProperty("nextCommand",nextCmd);
                 }
+            }else if(stage.kind()==RpgStoryRules.Kind.VISIT_AREA&&"arrive_village".equals(stage.id())){
+                var area=RpgStoryRules.parseArea(stage.reference());
+                var dest=new JsonObject();
+                dest.addProperty("world",area.world());dest.addProperty("x",area.x());dest.addProperty("y",area.y());
+                var world=Bukkit.getWorld(area.world());
+                if(world!=null)dest.addProperty("worldKey",world.getKey().toString());
+                dest.addProperty("z",area.z());dest.addProperty("radius",area.radius());
+                dest.addProperty("name","千灯主城广场");dest.addProperty("kind","visit_area");
+                out.add("destination",dest);
+                var at=p.getLocation();
+                if(area.contains(p.getWorld().getName(),at.getX(),at.getY(),at.getZ())){
+                    out.add("target",dest.deepCopy());
+                    out.remove("travelCommand");
+                    advice="已在主城范围内，等主线确认抵达即可。";
+                    nextCmd="/mycli world story status";
+                }else if(villageRide(p,stage)){
+                    var stop=npcs.view(StoryContact.CAMP_ID);
+                    nextCmd=StoryContact.talk(StoryContact.CAMP_ID,null)+" village";
+                    advice="和灯芽交谈选择「千灯主城怎么去？」或在主线页坐免费马车。到达主城广场后登记。";
+                    new StoryContact.Step("in_range",advice,nextCmd,nextCmd).describe(out,stop);
+                    out.addProperty("travelCommand",nextCmd);
+                }else{
+                    out.add("target",dest.deepCopy());
+                    advice="前往千灯主城广场。主线菜单提供免费马车，公共传送点另需 6 魔力。";
+                }
+                out.addProperty("nextAction",advice);
+                stageChecklist.get(progress.completed()).getAsJsonObject().addProperty("nextCommand",nextCmd);
             }else if(view.target()!=null&&(contract==null||contractNavigationAllowed(view,contract))){
                 var t=new JsonObject();
                 t.addProperty("name",view.target().label().isEmpty()?view.title():view.target().label());
@@ -524,7 +591,10 @@ final class RpgCampaign implements Listener {
             copyJournalFields(proof, node, "contractId");
             if (current) {
                 node.addProperty("nextCommand", string(snapshot, "nextCommand", "/mycli world story status"));
-                copyJournalFields(snapshot, node, "progressCurrent", "progressTarget", "blockedReason", "contractState", "acceptedAt");
+                copyJournalFields(snapshot, node, "progressCurrent", "progressTarget", "blockedReason", "contractState", "acceptedAt",
+                        "nextAction", "contactState", "interactionCommand", "travelCommand");
+                if(snapshot.has("contactState")||snapshot.has("destination"))
+                    copyJournalFields(snapshot,node,"target","destination");
                 if (snapshot.has("progressCurrent")) node.add("progress", snapshot.get("progressCurrent").deepCopy());
                 if (snapshot.has("progressTarget")) node.add("target", snapshot.get("progressTarget").deepCopy());
                 if (snapshot.has("contractState")) node.add("sourceState", snapshot.get("contractState").deepCopy());
@@ -588,12 +658,12 @@ final class RpgCampaign implements Listener {
             JsonObject target=out.has("target")&&out.get("target").isJsonObject()?out.getAsJsonObject("target"):out;
             if(target.has("world")&&target.has("x")&&target.has("y")&&target.has("z")){
                 String coord=target.get("world").getAsString()+" ("+target.get("x").getAsInt()+", "+target.get("y").getAsInt()+", "+target.get("z").getAsInt()+")";
-                if(target.has("talkRange"))p.sendMessage("§7"+string(target,"name","目标")+"："+coord+"，"+(flag(target,"loaded")||npcs.retired()?"走到8格内交谈。":"登记位置，走近后重查；不要挖掘寻找。"));
+                if(target.has("talkRange"))p.sendMessage("§7"+string(target,"name","目标")+"："+coord+"，"+(flag(target,"nearby")?"已在交谈范围。":flag(target,"loaded")||npcs.retired()?"走到8格内交谈。":"登记位置，走近后重查，请保留地面。"));
                 else p.sendMessage("§7"+string(target,"name","目标")+"："+coord);
             }
             if(out.has("travelCommand")&&!string(out,"travelCommand","").equals(string(out,"nextCommand","")))
                 p.sendMessage("§b快速前往 §f"+out.get("travelCommand").getAsString());
-            if(out.has("nextCommand"))p.sendMessage("§e下一步 "+out.get("nextCommand").getAsString());
+            if(out.has("nextCommand")&&!out.has("contactState"))p.sendMessage("§e下一步 "+out.get("nextCommand").getAsString());
         }else p.sendMessage("MC_STORY "+out);}
     private void announceChapterStart(Player p,RpgStoryRules.Chapter raw,boolean human){
         var c=presentedChapter(raw);if(c==null)return;
@@ -880,11 +950,8 @@ final class RpgCampaign implements Listener {
                         if(stage.kind()==RpgStoryRules.Kind.VISIT_AREA){
                             var area=RpgStoryRules.parseArea(stage.reference());
                             Location at=p.getLocation();
-                            if(at.getWorld()!=null&&at.getWorld().getName().equals(area.world())){
-                                double dx=at.getX()-area.x(),dy=at.getY()-area.y(),dz=at.getZ()-area.z();
-                                if(dx*dx+dy*dy+dz*dz<=area.radius()*area.radius())
-                                    commit(y->y.set(base(p)+".visited."+stage.id(),true));
-                            }
+                            if(at.getWorld()!=null&&area.contains(at.getWorld().getName(),at.getX(),at.getY(),at.getZ()))
+                                commit(y->y.set(base(p)+".visited."+stage.id(),true));
                         }
                     }
                 }

@@ -1,0 +1,10 @@
+--- a/NativeMaidFollowSupport.java
++++ b/NativeMaidFollowSupport.java
+@@ -95 +95 @@
+-        try{limits=limits(maid);}catch(IllegalArgumentException invalid){out.addProperty("active",false);out.addProperty("state","follow_profile_invalid");out.addProperty("nextStep","请服主核对该女仆的跟随距离配置；不要反复重发follow。");return out;}
++        try{limits=limits(maid);}catch(IllegalArgumentException invalid){out.addProperty("active",false);out.addProperty("state","follow_profile_invalid");out.addProperty("nextStep","请服主核对该伙伴的跟随距离配置；不要反复重发follow。");return out;}
+@@ -102,2 +102,2 @@
+-        if(reason.equals("sitting")||reason.equals("home_mode"))out.addProperty("nextStep",MaidCompanionActions.waiting(maid)?"短暂停等结束后自动恢复跟随。":"当前处于驻守。可以在同维度近处说“肥鱼，跟我走”，也可用 /qdmaid follow <maidId> <新requestId> 立即切换。");
+-        if(reason.equals("different_dimension"))out.addProperty("nextStep","伙伴与女仆不在同一维度；可用 /qdmaid recall 召回，随后核对实际维度和位置。");
++        if(reason.equals("sitting")||reason.equals("home_mode"))out.addProperty("nextStep",MaidCompanionActions.waiting(maid)?"短暂停等结束后自动恢复跟随。":"当前处于驻守。可以在同维度近处说“肥鱼，跟我走”，也可用 /qdcompanion follow <companionId> <新requestId> 立即切换。");
++        if(reason.equals("different_dimension"))out.addProperty("nextStep","伙伴与伙伴不在同一维度；可用 /qdcompanion recall 召回，随后核对实际维度和位置。");

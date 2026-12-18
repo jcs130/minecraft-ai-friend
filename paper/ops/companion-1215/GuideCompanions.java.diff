@@ -1,0 +1,11 @@
+--- a/GuideCompanions.java
++++ b/GuideCompanions.java
+@@ -210,0 +211,5 @@
++    boolean confirmedPartner(Player actor, EntityMaid body) {
++        var guide=owners.get(actor.getUniqueId());
++        return available && guide!=null && guide.confirmed && guide.body.equals(body.getUUID())
++                && guide.owner.equals(owner(guide.body)) && loaded(guide)==body;
++    }
+@@ -368 +373 @@
+-            .append(Component.text("[召回伙伴]", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdmaid guide recall"))));
++            .append(Component.text("[召回伙伴]", NamedTextColor.AQUA).clickEvent(ClickEvent.runCommand("/qdcompanion guide recall"))));

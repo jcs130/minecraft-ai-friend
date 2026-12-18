@@ -303,9 +303,8 @@ export const GAME_MEMORY_TOOL: Omit<ToolDef, 'handler'> = {
     || args.action === 'scene' && ['help','list','recall','get'].includes(String(args.operation??'help')),
   learningCall: args => args.action === 'experience' && ['reflect', 'rank', 'feedback', 'distill', ...TRAJECTORY_OPERATIONS].includes(String(args.operation))
     || args.action === 'scene' && ['upsert','archive'].includes(String(args.operation)),
-  description: 'Persistent game-only notebook, isolated by server/account/agent. Search summaries, then get details. '
+  description: 'action:"remember" or action:"revise" with top-level kind, summary <=180 chars, content <=6000, source.kind=agent_note for own notes. topic only for help. Persistent notebook isolated by server/account/agent. '
     + 'Historical observations and attributed notes never establish current facts, permissions or goal success. '
-    + 'remember needs top-level kind/summary/content/source (your conclusion: source.kind=agent_note). '
     + 'capture only samples current runtime facts. Use action:help,topic:remember for exact arguments. '
     + 'scene/help exposes model-organized, source-attributed scene guides. Save classifications in background; recall only relevant guidance for this task. No fixed skill taxonomy or automatic success claims. '
     + 'experience/list returns paginated evidence summaries; experience/get with input:{id} expands one record. Use action:experience,operation:help for filters and evidence-linked reflection. experience/policy_help explains local JitRL candidate ranking and receipt-based feedback (no model calls). Optional service learning uses action:service; local lessons need no remote service. No body actions; requires dataDir.',
@@ -380,8 +379,15 @@ function actionHelp(topic: unknown): Record<string, unknown> {
     example, note: 'Replace placeholders with your own attributed content and real references. References are unverified pointers. After saving get the returned id; later search and recheck applicability before reuse.' };
 }
 
+export class MemoryInputError extends Error {}
+/** No claim about existence, deletion, or ownership in any other partition. */
+export class MemoryAbsentInScope extends Error {
+  constructor() {
+    super('Memory not found in this server/account/agent scope. 当前世界的记忆范围内未找到此 ID。换世界后先用 search 核对本地 ID 和 revision，勿重试旧 ID 或据此断言记忆丢失。');
+  }
+}
 function text(value: unknown, name: string, max: number): string {
-  if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${name}: expected 1..${max} characters`);
+  if (typeof value !== 'string' || !value.trim() || value.length > max) throw new MemoryInputError(`${name}: expected 1..${max} characters`);
   return value.trim();
 }
 function date(value: unknown, name: string): string {
@@ -506,12 +512,15 @@ export class GameMemoryBook {
   private readOrWrite(args: Record<string, unknown>, context: GameMemoryContext, retrieval?: NotebookHooks,
     exact?: ColdArchivedRecord | null, extra?: ReadonlyMap<string, ColdArchivedRecord>): Record<string, unknown> {
     const action = args.action ?? 'help';
+    if (args.action == null && ('summary' in args || 'content' in args) && ('kind' in args || 'source' in args)) {
+      throw new MemoryInputError('Missing action. No write. Add action:"remember" for a new note, or action:"revise" with id and expectedRevision to correct one. Both require kind,summary,content,source at top level.');
+    }
     const allowed = LOCAL_FIELDS;
-    if (typeof action !== 'string' || !Object.hasOwn(allowed, action)) throw new Error('Unknown memory action');
+    if (typeof action !== 'string' || !Object.hasOwn(allowed, action)) throw new MemoryInputError('Unknown memory action');
     for (const key of Object.keys(args)) if (key !== 'action' && !allowed[action].includes(key)) {
       const hint = action === 'capture' ? 'capture only samples current runtime facts; it cannot store your lesson. Use remember with top-level kind,summary,content,source; service capture_source requires action:service and configured remote learning.'
         : `Allowed fields: ${allowed[action].join(', ')}. Use action:help for the contract.`;
-      throw new Error(`${key} does not apply to ${action}; ${hint}`);
+      throw new MemoryInputError(`${key} does not apply to ${action}; ${hint}`);
     }
     if (action === 'help') return { ...(args.topic === undefined ? { help: HELP } : actionHelp(args.topic)), persistent: Boolean(this.directory) };
     if (!this.directory) throw new Error('Game memory requires dataDir; no persistent store configured');
@@ -836,7 +845,7 @@ export class GameMemoryBook {
         return { ...envelope, entry: view(cold.entry, structuredClone(cold.entry.versions[revision - 1]!), true, cold) };
       }
       if (window.partial && exact === undefined) throw new OutsideColdWindow('Not found in active notes or recent archive window; use service get(id) for full historical lookup');
-      throw new Error('Memory not found in this server/account/agent scope');
+      throw new MemoryAbsentInScope();
     }
     if (action === 'get') {
       const revision = integer(args.revision, existing!.versions.length, existing!.versions.length, 'revision');
@@ -846,7 +855,7 @@ export class GameMemoryBook {
     if (action === 'remember') {
       const missing = NOTE_FIELDS.filter(field => args[field] == null
         || typeof args[field] === 'string' && !(args[field] as string).trim());
-      if (missing.length) throw new Error(JSON.stringify({
+      if (missing.length) throw new MemoryInputError(JSON.stringify({
         error: 'INCOMPLETE_MEMORY_NOTE', written: false, missing, keepSuppliedFields: true,
         required: NOTE_FIELDS,
         hint: 'One call, all fields at top level. summary = short headline, content = facts. source is required; use {kind:"agent_note"} for your own note. Do not invent evidence.',
@@ -858,7 +867,7 @@ export class GameMemoryBook {
         || typeof args[field] === 'string' && !(args[field] as string).trim());
       if (missing.length) {
         const previous = existing.versions.at(-1)!;
-        throw new Error(JSON.stringify({error:'INCOMPLETE_MEMORY_REVISION',written:false,missing,
+        throw new MemoryInputError(JSON.stringify({error:'INCOMPLETE_MEMORY_REVISION',written:false,missing,
           id:existing.id,expectedRevision:previous.revision,previousKind:previous.kind,
           next:{action:'revise',keepSuppliedFields:true,fill:missing},
           ...(missing.includes('source')?{sourceHint:'source is required for the revised claim. For your own assessment use {kind:"agent_note",reference:"<actual task or receipt>"}.'}:{}),
@@ -879,14 +888,14 @@ export class GameMemoryBook {
       if (sampled) source = { kind: 'runtime_observation', observedAt: date(sampled.observedAt, 'observedAt'), reference: sampled.reference };
       else {
         const raw = args.source as Record<string, unknown>;
-        if (raw === undefined) throw new Error('source is required for remember/revise; for your own conclusion add source:{kind:"agent_note",speaker:"<actual author>",reference:"<actual run/task/receipt location>"}. All note fields are top-level. Use action:help,topic:remember. Nothing saved.');
+        if (raw === undefined) throw new MemoryInputError('source is required for remember/revise; for your own conclusion add source:{kind:"agent_note",speaker:"<actual author>",reference:"<actual run/task/receipt location>"}. All note fields are top-level. Use action:help,topic:remember. Nothing saved.');
         if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !['agent_note', 'user_report', 'hypothesis'].includes(String(raw.kind))
-          || Object.keys(raw).some(k => !['kind', 'reference', 'speaker', 'observedAt'].includes(k))) throw new Error('source must be an attributed note; runtime observations can only be captured');
+          || Object.keys(raw).some(k => !['kind', 'reference', 'speaker', 'observedAt'].includes(k))) throw new MemoryInputError('source must be an attributed note; runtime observations can only be captured');
         source = { kind: raw.kind as GameMemorySource['kind'] };
         if (raw.reference !== undefined) source.reference = text(raw.reference, 'source.reference', 300);
         if (raw.speaker !== undefined) source.speaker = text(raw.speaker, 'source.speaker', 120);
         if (raw.observedAt !== undefined) source.observedAt = date(raw.observedAt, 'source.observedAt');
-        if (source.kind === 'user_report' && (!source.speaker || !source.reference)) throw new Error('user_report requires speaker and reference');
+        if (source.kind === 'user_report' && (!source.speaker || !source.reference)) throw new MemoryInputError('user_report requires speaker and reference');
       }
       if (source.observedAt && Date.parse(source.observedAt) > now) throw new Error('observedAt cannot be in the future');
       if (args.tags !== undefined && (!Array.isArray(args.tags) || args.tags.length > 12)) throw new Error('tags: at most 12 strings');

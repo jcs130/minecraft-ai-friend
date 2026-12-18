@@ -1,0 +1,17 @@
+--- a/NativeMaidRendezvous.java
++++ b/NativeMaidRendezvous.java
+@@ -99,0 +100,14 @@
++    // Re-resolve via the same character directory on every read. A reconnect with the same
++    // UUID, a second body or a different world cannot inherit a walk in progress.
++    static LivingEntity walkingTarget(UUID id, UUID targetId, org.bukkit.World world) {
++        try {
++            var target = service("CharacterLocationAccess").getMethod("target", UUID.class, UUID.class)
++                    .invoke(null, id, targetId);
++            if (target instanceof LivingEntity body && !id.equals(targetId) && targetId.equals(body.getUniqueId())
++                    && body.isValid() && !body.isDead() && body.getWorld() == world) return body;
++        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
++            return null;
++        }
++        return null;
++    }
++

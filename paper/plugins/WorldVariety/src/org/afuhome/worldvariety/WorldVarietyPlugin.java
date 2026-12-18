@@ -33,10 +33,23 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
     private File stateFile;
     private EncounterTiming clock;
     private PatrolSession patrol;
+    private PatrolSites hints;
+    private NativePatrolSearch search;
+    private boolean invalidHints;
     private final Executor main = task -> { if (isEnabled()) Bukkit.getScheduler().runTask(this, task); };
 
     @Override public void onEnable() {
         saveDefaultConfig();
+        File catalogue = new File(getDataFolder(),"patrol-sites.yml");
+        if (catalogue.exists()) {
+            try {
+                hints = PatrolSites.read(catalogue);
+                getLogger().info("Patrol search hints loaded: " + hints.sites().size());
+            } catch (Exception invalid) {
+                invalidHints = true;
+                getLogger().warning("Invalid patrol hints; automatic patrols paused");
+            }
+        }
         stateFile = new File(getDataFolder(), "state.yml");
         state = YamlConfiguration.loadConfiguration(stateFile);
         long now = System.currentTimeMillis();
@@ -55,17 +68,38 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
                     boolean json = args[args.length-1].equalsIgnoreCase("--json");
                     String action = args.length == 2 || (args.length == 3 && json) ? "status" : args[2].toLowerCase(Locale.ROOT);
                     if (action.equals("join") || action.equals("leave")) {
-                        if (player.getGameMode() == GameMode.SPECTATOR) {
-                            player.sendMessage("§c观战账号只能查看，请让本体角色到现场参加。");
-                        } else {
-                            boolean ok = patrol != null && (action.equals("join") ? patrol.join(player) : patrol.leave(player));
-                            player.sendMessage(ok ? "§a"+(action.equals("join") ? "已登记，靠近至 64 格迎战并造成伤害，清场时留在现场。"
-                                    : "已退出野外遭遇。") : "§e请确认同世界、距离不超过 96 格和生存状态，退出前须已登记。");
-                            if(json || player.getName().toLowerCase(Locale.ROOT).startsWith("ag_")) {
-                                JsonObject receipt=new JsonObject();receipt.addProperty("type","encounter_result");
-                                receipt.addProperty("action",action);receipt.addProperty("status",ok?"success":"denied");
-                                receipt.addProperty("nextCommand","/mycli world events status");player.sendMessage("MC_WORLD "+receipt);
+                        int length=args.length-(json?1:0);
+                        String issue;
+                        if (length<3 || length>4) issue="invalid_arguments";
+                        else if (patrol==null) issue="no_encounter";
+                        else if (length==4 && !patrol.id.equals(args[3])) issue="encounter_changed";
+                        else if (player.getGameMode()==GameMode.SPECTATOR) issue="requires_live_player";
+                        else if (action.equals("join")) issue=patrol.joinIssue(player);
+                        else issue=patrol.member(player)?null:"not_joined";
+                        if (issue==null && !(action.equals("join") ? patrol.join(player) : patrol.leave(player)))
+                            issue="state_changed";
+                        if (issue==null) player.sendMessage("§a"+(action.equals("join") ?
+                                "已登记，靠近至 64 格迎战并造成伤害，清场时留在现场。" : "已退出野外遭遇。"));
+                        else player.sendMessage("§e"+switch(issue) {
+                            case "already_joined" -> "已经报名，靠近至 64 格迎战。";
+                            case "outside_join_radius" -> "未到报名范围，先靠近到 "+patrol.joinRadius()+" 格以内。";
+                            case "requires_live_player" -> "请让存活的生存角色到场参加。";
+                            case "other_world" -> "遭遇在另一个世界，请先查看路线。";
+                            case "not_joined" -> "你没有报名本场巡逻。";
+                            default -> "这场巡逻不可用，请重新查看当前野外遭遇。";
+                        });
+                        if(json || player.getName().toLowerCase(Locale.ROOT).startsWith("ag_")) {
+                            JsonObject receipt=new JsonObject();
+                            receipt.addProperty("type","encounter_result");
+                            receipt.addProperty("action",action);
+                            receipt.addProperty("status",issue==null?"success":"denied");
+                            if (issue!=null) receipt.addProperty("reason",issue);
+                            if (patrol!=null) {
+                                receipt.addProperty("id",patrol.id);
+                                receipt.addProperty("joined",patrol.member(player));
                             }
+                            receipt.addProperty("nextCommand","/mycli world events status");
+                            player.sendMessage("MC_WORLD "+receipt);
                         }
                         return true;
                     }
@@ -113,11 +147,19 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
     }
 
     private boolean available(World world) {
-        return patrol == null && world != null && getConfig().getBoolean("automatic-encounters.enabled")
+        return isEnabled() && !invalidHints && patrol == null && world != null
+                && Bukkit.getWorld(world.getUID()) == world && (hints==null || hints.applies(world))
+                && getConfig().getBoolean("automatic-encounters.enabled")
                 && world.getName().equals(getConfig().getString("automatic-encounters.world","world"))
-                && world.getPlayers().stream().anyMatch(p -> p.getGameMode() == GameMode.SURVIVAL)
+                && world.getPlayers().stream().anyMatch(WorldVarietyPlugin::participant)
                 && Bukkit.getTPS()[0] >= getConfig().getDouble("automatic-encounters.minimum-tps", 18)
+                && (!ol().getConfigManager().isTpsGuardEnabled()
+                || Bukkit.getTPS()[0] >= ol().getConfigManager().getMinimumAutoTps())
                 && ol().getMeteorEventManager().getActiveEvents().isEmpty();
+    }
+
+    private static boolean participant(Player p) {
+        return p.isOnline() && !p.isDead() && !p.hasMetadata("NPC") && p.getGameMode() == GameMode.SURVIVAL;
     }
 
     private void saveClock() throws Exception {
@@ -146,47 +188,93 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
                 finish(ticket, profile, "profile_or_protection_unavailable", null);
                 return;
             }
-            // The native finder applies the active profile, terrain and location
-            // cooldown. Only patrol mobs are spawned, with no Ol/FAWE terrain editing.
-            ol().getLocationFinder().findSuitableLocationAsync(w, MeteorType.SMALL)
-                    .thenComposeAsync(position -> {
-                        if (position.isEmpty()) return CompletableFuture.completedFuture(MeteorStartResult.LOCATION_NOT_FOUND);
-                        Location point = position.get().clone();
-                        if (!clock.owns(ticket) || !available(w) || point.getWorld() != w)
-                            return CompletableFuture.completedFuture(MeteorStartResult.CANCELLED);
-                        String chunks = EncounterSite.chunks(point);
-                        if (!EncounterSite.CLEAR.equals(chunks)) return reject(chunks);
-                        var ledger = EncounterSite.history();
-                        return CompletableFuture.supplyAsync(() -> EncounterSite.noPlacements(ledger, point),
-                                task -> Bukkit.getScheduler().runTaskAsynchronously(this, task))
-                                .thenComposeAsync(clear -> {
-                                    if (!clear || ledger != EncounterSite.history()) return reject("block_history");
-                                    if (!clock.owns(ticket) || !available(w) || !EncounterSite.reviewed(ol(), profile))
-                                        return reject("state_changed");
-                                    try {
-                                        String reason = EncounterSite.check(point,true);
-                                        if (!EncounterSite.CLEAR.equals(reason)) return reject(reason);
-                                        var definition = ol().getEncounterRegistry().get(profile);
-                                        if (!EncounterSite.eligible(definition, point)) return reject("profile_conditions");
-                                        PatrolSession offer = new PatrolSession(definition,point,System.currentTimeMillis());
-                                        ol().getLocationFinder().recordImpact(point);
-                                        patrol = offer;
-                                        offer.announce();
-                                        return CompletableFuture.completedFuture(MeteorStartResult.STARTED);
-                                    } catch (ReflectiveOperationException failure) {
-                                        return reject("protection_unavailable");
-                                    }
-                                }, main);
-                    }, main)
-                    .whenCompleteAsync((result, error) -> finish(ticket, profile, String.valueOf(result), error), main);
-        } catch (RuntimeException | LinkageError error) {
+            final List<PatrolSites.Site> candidates;
+            if (hints!=null) {
+                search = new NativePatrolSearch(ol(),w);
+                var viewers = w.getPlayers().stream().filter(WorldVarietyPlugin::participant)
+                        .map(Player::getLocation).toList();
+                candidates = hints.ranked(viewers,ThreadLocalRandom.current()).stream()
+                        .filter(search::inBounds).filter(s -> s.readyToProbe(w)).limit(search.limit).toList();
+            } else candidates = List.of();
+            attempt(ticket,w,profile,candidates,0)
+                    .whenCompleteAsync((result,error) -> finish(ticket,profile,String.valueOf(result),error),main);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             finish(ticket, profile, "failed", error);
         }
     }
 
-    private CompletableFuture<MeteorStartResult> reject(String reason) {
+    private boolean stillReady(long ticket, World world, String profile) {
+        return clock.owns(ticket) && (search == null || search.current())
+                && available(world) && EncounterSite.reviewed(ol(),profile);
+    }
+
+    private CompletableFuture<MeteorStartResult> attempt(long ticket, World w, String profile,
+                                                          List<PatrolSites.Site> points, int next) {
+        if (!stillReady(ticket,w,profile)) return rejected("state_changed");
+        if (search != null && next >= points.size())
+            return CompletableFuture.completedFuture(MeteorStartResult.LOCATION_NOT_FOUND);
+        var hint = search==null ? null : points.get(next);
+        CompletableFuture<Optional<Location>> lookup;
+        try {
+            // On other servers without a local catalogue keep the public native finder.
+            lookup = search==null ? ol().getLocationFinder().findSuitableLocationAsync(w,MeteorType.SMALL)
+                    : search.test(hint,next+1).orTimeout(16,java.util.concurrent.TimeUnit.SECONDS);
+        } catch (ReflectiveOperationException ex) {
+            return CompletableFuture.failedFuture(ex);
+        }
+        return lookup.thenComposeAsync(pos -> {
+            if (!stillReady(ticket,w,profile)) return rejected("state_changed");
+            if (pos.isEmpty()) return CompletableFuture.completedFuture(MeteorStartResult.LOCATION_NOT_FOUND);
+            Location point = pos.get().clone();
+            if (point.getWorld()!=w || (hint!=null && (!search.inBounds(hint) || point.getBlockX()!=hint.x()
+                    || point.getBlockZ()!=hint.z() || Math.abs(point.getBlockY()-hint.y())>1)))
+                return rejected("surface_changed");
+            String footprint = EncounterSite.generated(point);
+            if (!EncounterSite.CLEAR.equals(footprint)) return rejected(footprint);
+            var ledger = EncounterSite.history();
+            return CompletableFuture.supplyAsync(() -> EncounterSite.placements(ledger,point),
+                    task -> Bukkit.getScheduler().runTaskAsynchronously(this,task))
+                    .thenComposeAsync(reason -> {
+                        if (!stillReady(ticket,w,profile) || ledger==null || ledger!=EncounterSite.history())
+                            return rejected("state_changed");
+                        if (!EncounterSite.CLEAR.equals(reason)) return rejected(reason);
+                        java.util.function.BooleanSupplier verify = () -> {
+                            if (!stillReady(ticket,w,profile) || ledger!=EncounterSite.history()) return false;
+                            try {
+                                String live = EncounterSite.check(point,true);
+                                if (!EncounterSite.CLEAR.equals(live)) { deny(live); return false; }
+                                var definition = ol().getEncounterRegistry().get(profile);
+                                if (!EncounterSite.eligible(definition,point)) { deny("profile_conditions"); return false; }
+                                var offer = new PatrolSession(definition,point,System.currentTimeMillis());
+                                ol().getLocationFinder().recordImpact(point);
+                                patrol = offer;
+                                offer.announce();
+                                return true;
+                            } catch (ReflectiveOperationException failure) {
+                                deny("protection_unavailable"); return false;
+                            }
+                        };
+                        var confirmed = hint==null ? CompletableFuture.completedFuture(verify.getAsBoolean())
+                                : search.confirm(new NativePatrolSearch.SiteCheck(hint,verify));
+                        return confirmed.thenApply(ok -> ok ? MeteorStartResult.STARTED : MeteorStartResult.CANCELLED);
+                    },main);
+        },main).thenComposeAsync(result -> {
+            if (result==MeteorStartResult.STARTED || next+1>=points.size() || !stillReady(ticket,w,profile) || !search.mayTryNext())
+                return CompletableFuture.completedFuture(result);
+            getLogger().info("Patrol site rejected; checking candidate " + (next+2) + "/" + points.size());
+            var delay = new CompletableFuture<Void>();
+            Bukkit.getScheduler().runTaskLater(this,()->delay.complete(null),search.delayTicks);
+            return delay.thenComposeAsync(v->attempt(ticket,w,profile,points,next+1),main);
+        },main);
+    }
+
+    private MeteorStartResult deny(String reason) {
         getLogger().info("Encounter site denied: " + reason);
-        return CompletableFuture.completedFuture(MeteorStartResult.CANCELLED);
+        return MeteorStartResult.CANCELLED;
+    }
+
+    private CompletableFuture<MeteorStartResult> rejected(String reason) {
+        return CompletableFuture.completedFuture(deny(reason));
     }
 
     private void patrolTick() {
@@ -231,12 +319,22 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
 
     private void finish(long ticket, String profile, String result, Throwable error) {
         long now = System.currentTimeMillis();
-        if (!clock.finish(ticket, now, interval(), error == null && "STARTED".equals(result))) return;
+        if (!clock.finish(ticket, now, interval(), patrol!=null || error == null && "STARTED".equals(result))) return;
+        if (search!=null) {
+            search.close();
+            search = null;
+        }
         try { saveClock(); } catch (Exception failure) {
             getLogger().warning("Encounter outcome retained in memory; disk still has the crash reservation");
         }
         getLogger().info("Encounter search " + profile + ": " + (error == null ? result : "failed"));
-        if (error != null) getLogger().warning("Encounter search failure: " + error.getClass().getSimpleName());
+        if (error != null) {
+            Throwable cause = error;
+            while ((cause instanceof java.util.concurrent.CompletionException
+                    || cause instanceof java.lang.reflect.InvocationTargetException) && cause.getCause()!=null)
+                cause = cause.getCause();
+            getLogger().warning("Encounter search failure: " + cause.getClass().getSimpleName());
+        }
         getLogger().info("Next automatic encounter check in " + (clock.next()-now)/1000 + " seconds");
     }
 
@@ -246,8 +344,12 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
         output.addProperty("status", "listed");output.addProperty("readOnly",true); JsonArray events = new JsonArray();
         if (patrol != null) events.add(patrol.describe(player));
         output.add("encounters", events);
-        output.addProperty("nextCommand", events.isEmpty()?"/mycli tasks list":
-                patrol.member(player)?"/mycli world events status":"/mycli world events join");
+        if (events.isEmpty()) output.addProperty("nextCommand","/mycli tasks list");
+        else if (events.get(0).getAsJsonObject().get("canJoin").getAsBoolean())
+            output.addProperty("nextCommand","/mycli world events join "+patrol.id);
+        // An out-of-range player needs movement, not another read or failed join.
+        else output.addProperty("nextAction",events.get(0).getAsJsonObject()
+                .getAsJsonObject("navigation").get("step").getAsString());
         if (events.isEmpty()) player.sendMessage("§7当前没有野外遭遇。遗迹可单独挑战。");
         else player.sendMessage("§e到场后 /mycli world events join 参加，/mycli world events leave 退出。不会自动传送。");
         EncounterLead.append(player, output, patrol == null ? null : patrol.lead.profile);
@@ -316,6 +418,7 @@ public final class WorldVarietyPlugin extends JavaPlugin implements Listener {
         return true;
     }
     @Override public void onDisable() {
+        if (search!=null) search.close();
         if (patrol != null) patrol.close("maintenance");
         if (mycli != null && mycli.getExecutor() == wrapper) mycli.setExecutor(previous);
     }

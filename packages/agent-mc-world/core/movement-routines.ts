@@ -1,4 +1,5 @@
 /** Bounded movement recipes use the existing executor, never a second physics/controller loop. */
+import { ROUTINE_WORLD_SCOPE } from './routine-world-scope.ts';
 const cell = { type: 'array', items: { type: 'integer', minimum: -30_000_000, maximum: 30_000_000 }, minItems: 3, maxItems: 3 };
 const shared = {
   dimension: { type: 'string', pattern: '^[a-z0-9_:./-]+$', minLength: 1, maxLength: 96 },
@@ -9,8 +10,9 @@ const route = { type: 'array', items: cell, minItems: 1, maxItems: 8 };
 const COMMON = String.raw`
 let state = await mc.state();
 const initial = state;
+let expectedDimension = params.dimension;
 const records = [];
-const dim = value => String(value).replace(/^minecraft:/, '');
+${ROUTINE_WORLD_SCOPE}
 const position = s => s && s.snapshot && s.snapshot.position;
 const valid = p => p && [p.x,p.y,p.z].every(Number.isFinite);
 const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
@@ -18,7 +20,7 @@ const center = at => ({x:at[0]+0.5,y:at[1],z:at[2]+0.5});
 const unsafe = () => {
   if (!state || !state.snapshot || !valid(position(state))) return 'observation_unavailable';
   if (state.connectionGeneration !== initial.connectionGeneration) return 'connection_changed';
-  if (dim(state.snapshot.dimension) !== dim(params.dimension)) return 'dimension_mismatch';
+  if (!inLevel(expectedDimension)) return 'dimension_mismatch';
   if (state.bodyRestriction) return 'body_restricted';
   if (state.combatActive) return 'combat_active';
   if (!Number.isFinite(state.snapshot.health)) return 'health_unknown';
@@ -32,7 +34,7 @@ const finish = (reason, remaining, extra = {}) => {
     outcome:reason?(changed?'partial':'blocked'):(changed?'completed':'noop'),
     goalCompleted:!reason,reason:reason||null,remaining,records,inventoryDelta:null,
     startedAt:initial.sampledAt,sampledAt:state && state.sampledAt,
-    connectionGeneration:initial.connectionGeneration,dimension:params.dimension,
+    connectionGeneration:initial.connectionGeneration,dimension:levelOf(state),
     position:position(state),movement:state && state.movement,...extra};
 };
 const record = (at,from,group,met,verifiedChange=false) => {
@@ -169,12 +171,11 @@ if(params.dismountAtEnd===true) {
 return finish(null,[],{vehicle:mounted()});
 `;
 
-const PORTAL_ROUTE = `const ROUTINE_ID = 'portal_route';let expectedDimension=params.dimension;\n`
-  + COMMON.replace('dim(params.dimension)','dim(expectedDimension)').replace('params.waypoints || [params.at]','params.portals')
-    .replace('dimension:params.dimension','dimension:state && state.snapshot && state.snapshot.dimension') + String.raw`
+const PORTAL_ROUTE = `const ROUTINE_ID = 'portal_route';\n`
+  + COMMON.replace('params.waypoints || [params.at]','params.portals') + String.raw`
 for(let i=0;i<params.portals.length;i++) {
   const portal=params.portals[i];
-  if(dim(state.snapshot.dimension)!==dim(portal.fromDimension))return finish('portal_origin_dimension_mismatch',params.portals.slice(i));
+  if(!inLevel(portal.fromDimension))return finish('portal_origin_dimension_mismatch',params.portals.slice(i));
   const from=position(state),group=await mc.do([{skill:'transit',at:portal.at}]);
   state=group.state;expectedDimension=portal.toDimension;stop=unsafe();
   const met=!stop && group.done && (dim(portal.fromDimension)!==dim(portal.toDimension) || distance(from,position(state))>64);

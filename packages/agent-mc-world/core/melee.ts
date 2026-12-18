@@ -341,7 +341,12 @@ export async function skillAttack(
   if (times !== undefined && (!Number.isSafeInteger(times) || times < 1 || times > 64)) throw new SkillBlocked('attack.times 要 1–64 的整数');
   if (forcedRanged && weaponName === 'unarmed') throw new SkillBlocked('空手不能发射远程武器，请选择 melee');
   if (!isKnownTarget(bot, target)) {
-    throw new SkillBlocked(`不认识「${target}」这种目标；attack.target 要实体英文类型或玩家名，数字实体编号另填 entityId 并同时提供实际类型；未选择或攻击其他实体`);
+    // A displayed translation is not a player or entity identity. Give
+    // the registry spelling only on an unambiguous round trip. Never retarget.
+    const ids = /[\u4e00-\u9fff]/u.test(target) ? Object.keys(bot.registry.entitiesByName ?? {})
+      .filter(id=>/^[a-z_]{1,64}$/.test(id) && id!=='player' && zhEntity(id)===target) : [];
+    const hint = ids.length===1 ? '本版本该译名对应类型 '+ids[0]+'，请先核对可见实体。' : '';
+    throw new SkillBlocked(`不认识「${target}」这种目标；${hint}attack.target 要实体英文类型或玩家名，数字实体编号另填 entityId 并同时提供实际类型；未选择或攻击其他实体`);
   }
   const radius = attackTargetRadius(target);
   const entity = findEntity(bot, target, radius, (candidate) => candidate.isValid !== false

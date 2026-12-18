@@ -1,0 +1,26 @@
+--- a/NativeMaidBrainSupport.java
++++ b/NativeMaidBrainSupport.java
+@@ -156 +156 @@
+-        result.addProperty("nextCommand","/qdmaid brain "+maid.getUUID());
++        result.addProperty("nextCommand","/qdcompanion brain "+maid.getUUID());
+@@ -165 +165 @@
+-        result.addProperty("meaning","运行方式与模型分别显示；配置可选不等于本轮调用成功。动作由原生女仆执行，以真实位置/工作/装备验收。");
++        result.addProperty("meaning","运行方式与模型分别显示；配置可选不等于本轮调用成功。动作由原生伙伴执行，以真实位置/工作/装备验收。");
+@@ -167 +167 @@
+-        else if(!isScoped(maid))result.addProperty("reason","当前女仆沿用原生交互或已配置的托管身份。");
++        else if(!isScoped(maid))result.addProperty("reason","当前伙伴沿用原生交互或已配置的托管身份。");
+@@ -171 +171 @@
+-        if(!allowed(maid))throw new CompatibilityException("brain_not_enabled","此女仆尚未启用共享 Harness；原生行为照常，先查询 brain。");
++        if(!allowed(maid))throw new CompatibilityException("brain_not_enabled","此伙伴尚未启用共享 Harness；原生行为照常，先查询 brain。");
+@@ -173 +173 @@
+-        if(row==null)throw new CompatibilityException("brain_choice_unknown","运行方式不存在；/qdmaid brain "+maid.getUUID()+" 返回当前有效选项。");
++        if(row==null)throw new CompatibilityException("brain_choice_unknown","运行方式不存在；/qdcompanion brain "+maid.getUUID()+" 返回当前有效选项。");
+@@ -184 +184 @@
+-        Menu(Player player,EntityMaid entity){owner=player.getUniqueId();maid=entity.getUUID();inventory=Bukkit.createInventory(this,27,Component.text("引导伙伴 · 运行方式"));}
++        Menu(Player player,EntityMaid entity){owner=player.getUniqueId();maid=entity.getUUID();inventory=Bukkit.createInventory(this,27,Component.text("伙伴 · 运行方式"));}
+@@ -189 +189 @@
+-        if(info.getAsJsonArray("choices").isEmpty())throw new CompatibilityException("brain_not_enabled","此引导伙伴尚未配置共享运行方式；原生工作仍可使用。");
++        if(info.getAsJsonArray("choices").isEmpty())throw new CompatibilityException("brain_not_enabled","此伙伴尚未配置共享运行方式；原生工作仍可使用。");
+@@ -193 +193 @@
+-            meta.lore(List.of(Component.text("模型："+row.get("model").getAsString()),Component.text("切换保留原引导伙伴、记忆和物品；对话中需等待。")));item.setItemMeta(meta);menu.inventory.setItem(slot,item);menu.buttons.put(slot,choice);slot+=2;
++            meta.lore(List.of(Component.text("模型："+row.get("model").getAsString()),Component.text("切换保留原伙伴、记忆和物品；对话中需等待。")));item.setItemMeta(meta);menu.inventory.setItem(slot,item);menu.buttons.put(slot,choice);slot+=2;

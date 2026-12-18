@@ -164,6 +164,12 @@ final class CombatRpg implements Listener {
         // No award exists for a new or private companion with an empty combat ledger.
         if(cumulative==0||now<nextResidentProjection.getOrDefault(id,0L))return;
         try{
+            // Loaded companion entities can outlive their owner's session. Keep the
+            // durable ledger intact until the RPG controller confirms readiness.
+            if (!plugin.nativeRpg().needsCombatProjection(id,cumulative)) {
+                nextResidentProjection.remove(id);
+                return;
+            }
             // Reconcile the cumulative ledger; the RPG profile applies only its outstanding delta.
             ResidentCli.nativeCall("combatExperience",new Class[]{UUID.class,long.class},id,cumulative);
             nextResidentProjection.remove(id);

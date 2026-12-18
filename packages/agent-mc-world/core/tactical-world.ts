@@ -330,7 +330,7 @@ protected sampleCombatDecision(): CombatDecisionFrame | null {
     // Count the next objective's typed travel, stock or construction checks. A remembered goal title
     // or an opaque combat judgment alone does not establish a competing physical destination.
     const competingGoal = this.goals().list.some(goal => goalPlanSummary(goal.plan).next?.verify?.some(probe =>
-      ['position','inventory','block','blueprint','item'].includes(probe.source)));
+      ['position','inventory','equipment','block','blueprint','item'].includes(probe.source)));
     const search=this.searchHistory.filter(searchScope,
       combatSearchCandidates(bot,battlefield,control.bodyFree&&!queue?.running&&!queue?.waiting.length,
         cfg.allowMovement&&!bot.currentWindow&&!(this.executor?.eating??false),hint=>this.searchHistory.allowSound(hint,competingGoal)),now);

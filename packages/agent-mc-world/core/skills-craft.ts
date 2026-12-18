@@ -1,6 +1,6 @@
 import { ShowPacer, withShowPacer } from './show.ts';
 import { nativeFoodId } from './nutrition.ts';
-import { confirmMeal, pauseAutomaticMeal } from './auto-meal.ts';
+import { confirmMeal, namedMealRetryMs, pauseAutomaticMeal } from './auto-meal.ts';
 /**
  * 合成、吃喝与换装:craft、eat、equip。
  *
@@ -217,6 +217,7 @@ export async function skillCraft(
   const registry = bot.registry;
 
   let recipe: CraftRecipeLike;
+  let taggedProduct: string | undefined;
   let label: string;
   let targetId: number | null = null;
   let repairInfo: RepairCombineInfo | null = null;
@@ -258,20 +259,24 @@ export async function skillCraft(
     if (smithing) return smithNetherite(bot, def.name, smithing, call.count, ctx);
     // 配方表里同一样东西可能有好几种摆法(木棍:竹子/木板)。挑手上材料齐的那一种;
     // 都不齐就把配方要的直接材料照实说出来 —— 不再往下递归找"材料的材料"。
+    const shortage = (message: string) => inventoryReadConfirmed(bot) && !(bot.currentWindow ?? bot.inventory).selectedItem
+      ? new SkillBlocked(message, [], 'local', 'craft-ingredients-short')
+      : new SkillBlocked('背包尚未确认，无法判定配方缺料。等同步后核对库存。', [], 'server', 'inventory-read-unconfirmed');
     const tagged = taggedCraftChoice(bot, def.name, call.count);
     if (tagged?.recipe) {
+      taggedProduct = def.name;
       recipe = tagged.recipe;
     } else if (tagged) {
       const stock = invCountById(bot, def.id);
       const needed = `${label}的官方配方需要 ${tagged.needs};包里凑不齐${tagged.shortfall ? '；' + tagged.shortfall : ''}`;
       if (stock >= call.count) {
         // Existing output is not evidence that this requested crafting action ran.
-        throw new SkillBlocked(
+        throw shortage(
           needed + ';'
           + `包里虽有 ${stock} 个成品，但未现场合成。持有≠任务制作进度，请凑齐材料后重试 craft`,
         );
       }
-      throw new SkillBlocked(needed);
+      throw shortage(needed);
     } else {
       const all = bot.recipesAll(def.id, null, true as never) as unknown as CraftRecipeLike[];
       if (all.length === 0) throw new SkillBlocked(missingCraftRecipeText(def.name));
@@ -284,13 +289,13 @@ export async function skillCraft(
         // Keep actual crafting distinct from merely owning its output.
         const stock = invCountById(bot, def.id);
         if (stock >= call.count) {
-          throw new SkillBlocked(
+          throw shortage(
             `${label}的配方要:${options};包里凑不齐;` +
             `包里虽有 ${stock} 个成品，但未现场合成。持有≠任务制作进度，请凑齐材料后重试 craft`,
           );
         }
         const gap = precheckCraft(bot, call);
-        throw new SkillBlocked(gap?.rule === 'craft.short' ? gap.text : `${label}的配方要:${options};包里凑不齐`);
+        throw shortage(gap?.rule === 'craft.short' ? gap.text : `${label}的配方要:${options};包里凑不齐`);
       }
       recipe = ready;
     }
@@ -306,6 +311,7 @@ export async function skillCraft(
     if (short.length > 0) {
       throw new SkillBlocked(
         `合成 ${label}: 第一次摆格缺材料（${short.map(([id, need]) => `${nameOf(id)}需 ${need}、有 ${have.get(id) ?? 0}`).join('，')}），未动合成格。`,
+        [], 'local', 'craft-grid-shortage',
       );
     }
   }
@@ -372,6 +378,14 @@ export async function skillCraft(
   try {
     for (let n = 0; n < times; n++) {
       checkAbort(ctx);
+      // A successful round can exhaust e.g. logs while bark blocks still
+      // satisfy the very same recipe. Never change yield or table mid-plan.
+      if (n > 0 && taggedProduct && inventoryReadConfirmed(bot)
+          && !(bot.currentWindow ?? bot.inventory).selectedItem) {
+        const next = taggedCraftChoice(bot, taggedProduct)?.recipe;
+        if (next && next.result.id === recipe.result.id && next.result.count === recipe.result.count
+            && next.requiresTable === recipe.requiresTable) recipe = next;
+      }
       const beforeOne = targetId === null ? null : invCountById(bot, targetId);
       try {
         await withShowPacer(bot, show, () => {
@@ -600,6 +614,7 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
   const saturationBefore = bot.foodSaturation;
   const effectsBefore = activeEffects(bot);
   const bagBefore = invCount(bot, (n) => n === foodName);
+  let namedNoDebit = false;
   const emptyBefore = drink ? invCount(bot, (n) => n === drink.empty) : 0;
   const entityBefore = bot.entity;
   let windowChanged = Boolean(bot.currentWindow), completed = false;
@@ -647,7 +662,9 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     checkState();
     const bagAfter = invCount(bot, n => n === foodName), removed = bagBefore - bagAfter;
     if (removed !== 1) {
-      throw unconfirmed(`${zhName(foodName)}随身数量 ${bagBefore} → ${bagAfter}，一次应只消耗一个；饥饿 ${before} → ${bot.food}/20`);
+      namedNoDebit = removed === 0 && bot.heldItem?.name === foodName && !!itemCustomName(bot.heldItem);
+      const qualifier = namedNoDebit ? '命名变体未扣减，原版 ID 不能证明可食；换其他口粮或补给。' : '';
+      throw unconfirmed(`${qualifier}${zhName(foodName)}随身数量 ${bagBefore} → ${bagAfter}，一次应只消耗一个；饥饿 ${before} → ${bot.food}/20`);
     }
     if (!confirmed()) throw unconfirmed(`食物少了一个，但未收到本人进食完成或营养变化，饥饿 ${before} → ${bot.food}/20`);
     if (drink) {
@@ -663,7 +680,7 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     return `吃了一个${zhName(foodName)},饥饿 ${before} → ${bot.food}/20${newEffectText(bot, effectsBefore)}`;
   } catch (error) {
     if (!drink && error instanceof SkillBlocked && error.code === 'food-consumption-unconfirmed'
-      && bot.entity === entityBefore && !(bot.health <= 0)) pauseAutomaticMeal(bot, foodName);
+      && bot.entity === entityBefore && !(bot.health <= 0)) pauseAutomaticMeal(bot, foodName, namedNoDebit);
     throw error;
   } finally {
     bot._client?.removeListener('entity_status', onStatus);
@@ -721,10 +738,17 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
     }
   }
   // eat 的 item 是完整物品 id。这里不做后缀或模糊匹配，避免把另一样食物替换进来。
-  const food = itemsInReach(bot).find((item) => item.name === itemName && item.count > 0);
+  const stacks = itemsInReach(bot);
+  const retryMs = namedMealRetryMs(bot, itemName, stacks);
+  if (retryMs) throw new SkillBlocked(`命名 ${itemName} 连续未扣减，未再次使用；换其他口粮或补给。相同存量冷却 ${Math.ceil(retryMs / 1000)} 秒`,
+    [], 'server', 'food-consumption-unconfirmed');
+  const matching = stacks.filter(item => item.name === itemName && item.count > 0);
+  const food = matching.find(item => !itemCustomName(item)) ?? matching[0];
   if (!food) {
     // 手边还有什么能吃是她下一单要用的事实;一样都没有就是「包里没有任何食物」那一句
-    throw new SkillBlocked(`包里没有点名的${zhName(itemName)};${edibleInBag(bot) ?? '包里没有任何食物'}`);
+    if (!inventoryReadConfirmed(bot)) throw noSuchItem(bot, itemName);
+    throw new SkillBlocked(`包里没有点名的${zhName(itemName)};${edibleInBag(bot) ?? '包里没有任何食物'}`,
+      [], 'local', 'inventory-selector-unmatched');
   }
   await equipHandConfirmed(bot, food, checkActive);
   await clearMealTarget(bot, checkActive);

@@ -1,0 +1,13 @@
+--- a/SoulTalismanGuidance.java
++++ b/SoulTalismanGuidance.java
+@@ -42 +42 @@
+-            explain(player,"魂符不再收纳女仆；用技能罗盘召回已有伙伴。物品未消耗。");
++            explain(player,"魂符不再收纳伙伴；用技能罗盘召回已有伙伴。物品未消耗。");
+@@ -56 +56 @@
+-            explain(event.getPlayer(),"每人只有一位伙伴。请用技能罗盘领取或召回；魂符未消耗，也没有放出女仆。");
++            explain(event.getPlayer(),"每人只有一位伙伴。请用技能罗盘领取或召回；魂符未消耗，也没有放出伙伴。");
+@@ -66,2 +66,2 @@
+-        event.getPlayer().sendMessage("§e[魂符归属不符] 这枚初始魂符属于 "+(name==null?owner:name)+"，你当前是 "+event.getPlayer().getName()+"。魂符未消耗，也没有放出女仆。");
+-        event.getPlayer().sendMessage("§7请使用绑定本人或未绑定的初始魂符；共享箱拿到的他人初始魂符不能代用。首次领取有问题请联系服主核对，不要重复右键。已经收纳女仆的魂符不可改绑。");
++        event.getPlayer().sendMessage("§e[魂符归属不符] 这枚初始魂符属于 "+(name==null?owner:name)+"，你当前是 "+event.getPlayer().getName()+"。魂符未消耗，也没有放出伙伴。");
++        event.getPlayer().sendMessage("§7请使用绑定本人或未绑定的初始魂符；共享箱拿到的他人初始魂符不能代用。首次领取有问题请联系服主核对，不要重复右键。已经收纳伙伴的魂符不可改绑。");

@@ -10,6 +10,16 @@ export type ServerQueryDefinition = {
   argumentsSchema?: { type: 'array'; minItems: number; maxItems: number;
     items: { type: 'string'; pattern?: string; maxLength?: number; description?: string } };
   command(arguments_: readonly string[]): string | null;
+  /** Reverse lookup for typed read commands. A pack may declare a final
+   * formatting flag optional on input. Only command() can produce the wire
+   * form. Set false on discovery aliases to avoid competing for one command. */
+  commandRoute?: false | { optionalFormatFlag: string;
+    /** Exact, argument-free, read-only spellings mapped to command([]). Never transmitted. */
+    fixedReadAliases?: readonly string[] };
+  /** Volatile previews (inventory, costs) cannot authorize even a second
+   * preview from an old success. Identical pending reads, failed/unknown
+   * receipts and explicit ID lookups still use the original record. */
+  reuseSuccessful?: false;
   /** Opt-in bounded multi-message replies. Partial rows never settle a query. */
   maxReplyParts?: number;
   /** Optional deterministic view of a successful reply. Receives a detached
@@ -17,9 +27,66 @@ export type ServerQueryDefinition = {
    * routing, outcome, truncation and proof fields are never taken from this view. */
   presentReply?(reply: Readonly<NonNullable<ServerQueryReceipt['reply']>>):
     { text: string; data?: unknown } | undefined;
+  /** A custom display normally owns its text. Opt in to folding an exact
+   * JSON echo after projection, or on a reply the projector leaves alone. */
+  foldProjectedEcho?: boolean;
   matchReply(text: string, args: readonly string[], username: string, parts?: readonly unknown[]):
     { data?: unknown; ok?: boolean; partial?: boolean } | null;
 };
+
+/** Resolve only an unambiguous round trip through active, allowlisted query encoders.
+ * Never derive permission from a path suffix or from model-authored metadata. */
+export function exactServerRead(command: string, definitions: readonly ServerQueryDefinition[]):
+  { query: string; arguments: string[] } | null {
+  if (command.length > 256 || !/^\/[^\s]+(?: [^\s]+)*$/u.test(command) || /[\p{Cc}]/u.test(command)) return null;
+  const words = command.split(' ');
+  let match: { query: string; arguments: string[] } | null = null;
+  for (const def of definitions) {
+    if (def.commandRoute === false) continue;
+    const flag = def.commandRoute?.optionalFormatFlag;
+    if (flag !== undefined && !/^--[a-z][a-z0-9-]{0,31}$/.test(flag)) continue;
+    const suffix = flag ? ' ' + flag : '';
+    const explicit = !!flag && words.at(-1) === flag;
+    const end = words.length - Number(explicit);
+    const { minItems = 0, maxItems = 0 } = def.argumentsSchema ?? {};
+    for (let n = minItems; n <= Math.min(maxItems, end - 1, 16); n++) {
+      const args = words.slice(end - n, end);
+      try {
+        const wire = def.command(Object.freeze([...args]));
+        if (!wire) continue;
+        if (wire !== command && !(flag && !explicit && wire === command + suffix)) {
+          // An alias cannot drop an argument, confirmation, preview or safety flag.
+          if (n || minItems || maxItems || !def.commandRoute?.fixedReadAliases?.some(alias =>
+            typeof alias === 'string' && /^\/[a-z0-9:_-]+(?: [a-z0-9_]+)+$/.test(alias)
+              && alias + (explicit ? suffix : '') === command)) continue;
+        }
+      } catch { continue; }
+      if (match) return null;
+      match = { query: def.id, arguments: args };
+    }
+  }
+  return match;
+}
+
+/** An offline index, never a server completion or permission grant. Use only
+ * canonical zero-argument commands at token boundaries. Do not echo prefixes. */
+export function matchingReadIds(prefix: string, definitions: readonly ServerQueryDefinition[]): string[] {
+  if (!/^\/[a-z0-9:_-]+(?: [a-z0-9_-]+)* ?$/.test(prefix) || prefix.length > 128) return [];
+  const key = prefix.trimEnd();
+  const safe = (id:string) => /^[a-zA-Z0-9._-]{1,80}$/.test(id);
+  const exact = exactServerRead(key, definitions);
+  if (exact && safe(exact.query)) return [exact.query];
+  const ids = new Set<string>();
+  for (const def of definitions) {
+    if (def.commandRoute === false || def.argumentsSchema?.minItems || !safe(def.id)) continue;
+    try {
+      const wire = def.command([]);
+      if (wire?.startsWith(key + ' ') && exactServerRead(wire, definitions)?.query === def.id) ids.add(def.id);
+      if (ids.size >= 5) break;
+    } catch { /* a pack without a no-argument form cannot supply a hint */ }
+  }
+  return [...ids];
+}
 
 /** Keep mounted tools and offline discovery on the configured protocol's same facts. */
 export function serverQueryTool(definitions: readonly ServerQueryDefinition[]): Omit<ToolDef, 'handler'> {
@@ -66,7 +133,7 @@ function queryArgumentFailure(message: string, definition: ServerQueryDefinition
   const queryDefinition = queryContract(definition);
   const next_safe_read = { tool: 'mc_query', arguments: {} };
   return { text: message + '\n' + JSON.stringify({ queryDefinition, next_safe_read }), failed: true,
-    data: { goal_completed: false, queryDefinition, next_safe_read } };
+    data: { status:'invalid_arguments',code:'query_arguments',sent:false,goal_completed: false, queryDefinition, next_safe_read } };
 }
 
 export type ServerQueryContext = {
@@ -204,19 +271,39 @@ const receiptRead = (requestId: unknown, tool = SERVER_QUERY_RECEIPT_TOOL.name, 
 const isReceiptRead = (keys: string[]) => keys.includes('requestId') && keys.every(key => key === 'requestId' || key === 'offset');
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
+/** Fold only an exact wire echo, never a paraphrase or independent status.
+ * The prefix is kept separately so the original line is reconstructible.
+ * The model can still read every value in reply.data. */
+function exactEchoView(reply: NonNullable<ServerQueryReceipt['reply']>) {
+  if (reply.ok !== true || reply.textTruncated || (!object(reply.data) && !Array.isArray(reply.data))) return;
+  const json = JSON.stringify(reply.data);
+  if (json.length < 160 || !reply.text.endsWith(json)) return;
+  const prefix = reply.text.slice(0, -json.length);
+  if (prefix && !/^[A-Z][A-Z0-9_.:-]{0,63} $/.test(prefix)) return;
+  return { ...reply, text: prefix + '[same JSON as reply.data]', textPrefix: prefix };
+}
+
 /** Freeze the model view once for all readers of this request. The callback
  * has no reference to the archive and cannot replace the receipt envelope. */
 function presentation(record: Record_): string | undefined {
   const { receipt, definition } = record;
   const reply = receipt.reply;
-  if (receipt.phase !== 'replied' || !definition.presentReply || !reply ||
-      reply.ok === false || reply.dataTruncated) return;
+  if (receipt.phase !== 'replied' || !reply || reply.ok === false || reply.dataTruncated) return;
   try {
+    if (!definition.presentReply) {
+      const projected = exactEchoView(reply);
+      if (projected) return JSON.stringify({ ...receipt, reply: projected });
+      return;
+    }
     const view = definition.presentReply(JSON.parse(JSON.stringify(reply)));
-    if (!view || typeof view.text !== 'string') return;
-    const projected = { ...reply, text: view.text };
-    if (reply.data !== undefined && view.data !== undefined) projected.data = view.data;
-    const json = JSON.stringify({ ...receipt, reply: projected });
+    if (view !== undefined && typeof view?.text !== 'string') return;
+    const projected = view ? { ...reply, text: view.text } : reply;
+    if (view && reply.data !== undefined && view.data !== undefined) projected.data = view.data;
+    // A pack can rename fields or remove private data. Compare only the
+    // two halves of the final display, never fold against the raw archive.
+    const folded = definition.foldProjectedEcho === true ? exactEchoView(projected) : undefined;
+    if (!view && !folded) return;
+    const json = JSON.stringify({ ...receipt, reply: folded ?? projected });
     if (Buffer.byteLength(json, 'utf8') <= MULTIPART_LIMIT) return json;
   } catch { /* Invalid presentation must never strand a waiter or hide a server response. */ }
 }
@@ -279,7 +366,7 @@ function queryInputFailure(message: string, definitions: readonly ServerQueryDef
     rule: 'Choose one form. arguments is optional and query-specific. requestId is returned by a sent query; never invent it or combine it with query. Only registered queries are supported. For the suggested read, use next_safe_read directly.',
   };
   return { text: message + '\n' + JSON.stringify({ recovery, next_safe_read }), failed: true,
-    data: { goal_completed: false, recovery, next_safe_read } };
+    data: { status:'invalid_arguments',code:'query_input',sent:false,goal_completed: false, recovery, next_safe_read } };
 }
 const scopeKey = (context: Pick<ServerQueryContext, 'generation' | 'username'>) => JSON.stringify([context.generation, context.username]);
 
@@ -393,6 +480,10 @@ export class ServerQueryLane {
     }
     for (const record of [...this.records.values()].reverse()) {
       if (record.key === key && record.endedAtMs !== undefined && this.now() - record.endedAtMs < REUSE_MS) {
+        // Stop at the latest record. Older denials must not shadow a more
+        // recent success when a volatile read requires fresh evidence.
+        if ((definition.reuseSuccessful===false || record.definition.reuseSuccessful===false)
+            && record.receipt.phase==='replied' && record.receipt.reply?.ok===true) break;
         return this.outcome(record, { reused: true });
       }
     }

@@ -78,11 +78,13 @@ final class ProtectionQuery {
     static String nextAction(JsonObject data) {
         String reason = data.get("reason").getAsString();
         if (reason.startsWith("unknown_")) return data.has("nextAction") ? data.get("nextAction").getAsString() : "权限未知，暂缓操作并重新查询。";
+        if (reason.equals("public_structure_guard")) return "保护范围内停止同类拆建，范围外按新目标格重新查询。";
+        if (reason.equals("event_cancelled")) return "本次操作被取消，原因未确认。仅停止这一格，不推定整片区域。";
         if (reason.endsWith("unavailable") || data.has("boundsIncomplete")) return "权限数据未就绪，停止操作并联系服主。";
         if (reason.equals("worldguard") && data.has("regionGuidance")) return data.get("regionGuidance").getAsString();
         if (reason.equals("no_known_protection")) return "可尝试操作；最终以实际操作结果为准。";
         if (reason.equals("land_notice_board")) return "右键公告牌查看归属和协作者；位置调整请联系服主。";
-        if (reason.equals("site_dungeon") || reason.equals("dungeon")) return "外围及机关受保护，临时拆建请选可编辑的房间内部。先用 " + DUNGEON_DISCOVERY_COMMAND
+        if (reason.equals("site_dungeon") || reason.equals("dungeon")) return "副本外围和房间内部全程禁止挖掘。沿通道走，使用按钮或机关。先用 " + DUNGEON_DISCOVERY_COMMAND
                 + " 确认副本ID，再用 /mycli dungeon info <ID> --verbose 查详情。首室坐标不是入口，也不证明有直达路线。";
         if (Set.of("generated_structure", "village_structure", "life_guild_building").contains(reason)) return "沿原有门、楼梯或梯子通行；施工换目标后重查权限。";
         if (data.has("publicCommand")) return "私产需主人授权；公共物资用 /mycli guild shared。";
@@ -103,7 +105,7 @@ final class ProtectionQuery {
     static JsonObject policy(JsonObject full) {
         JsonObject out = full.deepCopy();
         for (String key : List.of("x", "y", "z", "schemaVersion", "kind", "readOnly", "sessionId", "sequence", "observedAt",
-                "suppressedNotices", "noticeWindowMs", "detailCommand", "detailAvailable")) out.remove(key);
+                "eventId", "suppressedNotices", "noticeWindowMs", "detailCommand", "detailAvailable")) out.remove(key);
         return out;
     }
     static JsonObject batch(Request query, String world, List<JsonObject> results) {

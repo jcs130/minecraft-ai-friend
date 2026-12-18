@@ -1,10 +1,18 @@
+import {zhName} from './names.ts';
+import type {GoalProbeContext} from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
-import { deduplicateDoubleChests, type ChestRecord } from './chests.ts';
+import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
 
 export interface MaterialStockSample { item:string; count:number; source:string; checkedAt:number; at?:[number,number,number] }
+/** A location to verify, never authorization, a withdrawal, or credit against the bill. */
+export interface GoalChestLead {
+  at:[number,number,number]; seenCount:number; checkedAt:number;
+  stale:boolean; ownership:'self'|'unverified';
+}
 export interface GoalMaterialRow {
   item:string; slots:number[]; required:number; carried:number; reserved:number;
   stored:number; retrieve:number; missing:number; sources:MaterialStockSample[];
+  lead?:GoalChestLead;
 }
 type Bill = (key:string) => readonly {item:string; need:number}[] | undefined;
 
@@ -72,16 +80,74 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
 }
 
 const SAMPLE_LIFETIME = 30 * 60_000;
+const LEAD_LIFETIME = 6 * 60 * 60_000;
+const storageNames = new Set<string>(CHEST_BLOCKS);
+const ownStorage = (c:ChestRecord) => c.owner === 'self' || (!c.owner && !!c.placedAt);
+
+/** Collapse superseded observations before testing contents. An empty observation
+ * of the other half of a double chest also invalidates its previous contents. */
+function observedStorage(chests:readonly ChestRecord[]) {
+  const latest = new Map<string,ChestRecord>();
+  for (const c of chests) {
+    const key = c.dimension+':'+c.x+','+c.y+','+c.z;
+    const old = latest.get(key);
+    if (!old || (c.observedAt ?? 0) >= (old.observedAt ?? 0)) latest.set(key,c);
+  }
+  return deduplicateDoubleChests([...latest.values()]).filter((c):c is ChestRecord & {observedAt:number} =>
+    c.observedAt !== undefined && Number.isSafeInteger(c.observedAt) && c.observedAt > 0
+    && (c.placedAt === undefined || (c.placedAt > 0 && c.placedAt <= c.observedAt))
+    && [c.x,c.y,c.z].every(Number.isSafeInteger) && !c.furnace && c.name !== 'ender_chest'
+    && storageNames.has(c.name ?? 'chest') && (c.slots === 27 || c.slots === 54));
+}
 /** Input has already been scoped by realm and account. Only personally owned
  * storage or the server pack's explicit personal stock can offset a shortage. */
 export function goalStockSamples(chests:readonly ChestRecord[], personal:readonly MaterialStockSample[], now:number) {
   const out = [...personal];
-  for (const c of deduplicateDoubleChests(chests)) {
-    if (!c.observedAt || c.furnace || c.name === 'ender_chest'
-      || !(c.owner === 'self' || (!c.owner && c.placedAt)) || ![27,54].includes(c.slots)) continue;
+  for (const c of observedStorage(chests)) {
+    if (!ownStorage(c)) continue;
     for (const it of c.items) out.push({item:it.name,count:it.count,checkedAt:c.observedAt,at:[c.x,c.y,c.z],source:'箱['+[c.x,c.y,c.z].join(',')+']'});
   }
   return out.filter(s=>s.checkedAt <= now && now - s.checkedAt <= SAMPLE_LIFETIME && Number.isSafeInteger(s.count) && s.count > 0);
+}
+
+/** Join current shortages to the best historical window reading. The realm
+ * includes the native world key: equal protocol dimensions do not imply that
+ * two chests at the same coordinates are the same storage. */
+export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly ChestRecord[], scope:{
+  realm:string; dimension:string; now:number; position?:{x:number;y:number;z:number};
+}):GoalMaterialRow[] {
+  const {realm,dimension,now,position}=scope;
+  const missing=new Set(rows.filter(r=>r.missing>0).map(r=>r.item));
+  const best=new Map<string,{lead:GoalChestLead;distance:number}>();
+  const local=realm && dimension && missing.size && Number.isFinite(now)
+    ? chests.filter(c=>c.realm===realm && c.dimension===dimension) : [];
+  for (const c of observedStorage(local)) {
+    const checkedAt=c.observedAt;
+    const age=now-checkedAt;
+    if (age<0 || age>LEAD_LIFETIME || c.owner==='other_player' || c.owner==='protected') continue;
+    const stale=age>SAMPLE_LIFETIME, self=ownStorage(c);
+    if (self && !stale) continue; // already accounted for by goalStockSamples
+    const distance=position ? Math.hypot(c.x-position.x,c.y-position.y,c.z-position.z) : 0;
+    const seen=new Map<string,number>();
+    for (const it of c.items) {
+      if (missing.has(it.name) && Number.isSafeInteger(it.count) && it.count>0)
+        seen.set(it.name,(seen.get(it.name)??0)+it.count);
+    }
+    for (const [item,seenCount] of seen) {
+      const prior=best.get(item);
+      if (prior) {
+        // Prefer recent observations, then the nearer source, then the latest reading.
+        if (prior.lead.stale!==stale) { if (stale) continue; }
+        else if (prior.distance!==distance) { if (prior.distance<distance) continue; }
+        else if (prior.lead.checkedAt>=checkedAt) continue;
+      }
+      best.set(item,{distance,lead:{at:[c.x,c.y,c.z],seenCount,checkedAt,stale,ownership:self?'self':'unverified'}});
+    }
+  }
+  return rows.map(({lead:_,...row})=>{
+    const hit=best.get(row.item);
+    return hit ? {...row,lead:hit.lead} : row;
+  });
 }
 
 /** Share verified inventory with the recipe planner. Remote slots have no
@@ -133,8 +199,45 @@ export function goalMaterialRows(needs:ReturnType<typeof goalRequirements>, stac
 
 export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):string {
   if (!rows.length) return '';
-  const lines = rows.slice(0,limit).map(r=>r.item+' '+r.carried+'/'+r.required+
+  const rank=(r:GoalMaterialRow)=>r.retrieve ? 0 : r.lead ? 1 : r.missing ? 2 : 3;
+  const shown=[...rows].sort((a,b)=>rank(a)-rank(b)).slice(0,limit);
+  const lines = shown.map(r=>r.item+' '+r.carried+'/'+r.required+
     (r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
-    (r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'));
-  return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')+(rows.length>limit?'，其余见 mc_bag':'');
+    (r.lead ? ' 缺'+r.missing+'，'+(r.lead.stale?'旧':'')+'箱['+r.lead.at.join(',')+']曾见×'+r.lead.seenCount
+      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'));
+  return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')
+    +(shown.some(r=>r.lead)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')
+    +(rows.length>limit?'，其余见 mc_bag':'');
+}
+
+/** A completed inventory probe leaves the reservation list. Keep its current
+ * reading visible while its successor is pending, without renewing a hold. */
+export function verifiedStock(goals:readonly MinecraftGoal[], ctx?:GoalProbeContext) {
+  const verified=new Map<string,number>();
+  if (!ctx) return [];
+  for (const g of goals) {
+    if ((g.status && g.status!=='active') || g.recheckHold || !g.plan?.steps.some(s=>s.state==='pending')) continue;
+    for (const step of g.plan.steps) {
+      const e=step.evidence;
+      if (step.state!=='verified'||step.blocker||!e||!('verdict' in e)||e.verdict!=='ok'
+        ||e.realm!==ctx.realm||e.dimension!==ctx.dimension||e.connectionGeneration!==ctx.connectionGeneration
+        ||!(e.observedAt<=ctx.observedAt)) continue;
+      for (const v of step.verify??[]) {
+        if (v.source==='inventory' && v.count.op==='>=' && v.count.n>0)
+          verified.set(v.item,Math.max(verified.get(v.item)??0,v.count.n));
+      }
+    }
+  }
+  if (!verified.size || ctx.inventoryReady?.()===false || ctx.world.inventoryReady?.()===false) return [];
+  const inv=ctx.world.inventory();
+  return Array.from(verified,([item,required])=>({item,required,carried:inv.get(item)??0}))
+    .filter(r=>Number.isSafeInteger(r.carried)&&r.carried>=r.required);
+}
+
+export function currentSupplySummary(rows:readonly GoalMaterialRow[], verified:ReturnType<typeof verifiedStock>) {
+  // A bigger bill must never be hidden by a smaller, already checked threshold.
+  const live=verified.filter(r=>!rows.some(b=>b.item===r.item && b.required>r.required)).slice(0,3);
+  const header=live.length ? '当前已满足 '+live.map(r=>zhName(r.item)+' '+r.carried+'/'+r.required).join('、')+
+    '。勿再为此求料，旧缺口不作数。' : '';
+  return header+goalMaterialsText(rows.filter(b=>!live.some(r=>r.item===b.item)),8);
 }

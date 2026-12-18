@@ -76,10 +76,9 @@ final class AgentMessagePolicy {
                 || text.startsWith("Agent：/mycli intro")
                 || text.startsWith("用 /mycli skills info <ID> 查各级效果");
     }
-    static boolean launcherWarning(String componentJson) {
-        // Exact upstream notification links, independent of the player's locale.
-        // Normal chat, skin failures and API errors are not launcher warnings.
-        return componentJson != null && componentJson.contains("/skin notification ignore-cracked-client")
-                && componentJson.contains("https://skinsrestorer.net/docs/troubleshooting/launcher-issues");
+    static final String IGNORE_CRACKED = "/skin notification ignore-cracked-client";
+    static final String LAUNCHER_HELP = "https://skinsrestorer.net/docs/troubleshooting/launcher-issues";
+    static boolean launcherWarning(String command, String link) {
+        return IGNORE_CRACKED.equals(command) && LAUNCHER_HELP.equals(link);
     }
 }

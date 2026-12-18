@@ -119,6 +119,20 @@ describe('real bounded world reads (no mocked visibility)', () => {
     expect(invalid.data).toMatchObject({ status: 'invalid_arguments', executed: false, errors: [{ path: '/bounds' }] });
   });
 
+  it('names each out-of-range offset without echoing the paging schema or executing a clamped query', async () => {
+    const r = rig(), tool = r.world.tools().find(t => t.name === 'mc_observe')!;
+    for (const bounds of [[-16,-5,-16,16,50,16],[-30,-10,-30,30,40,30]]) {
+      const out = await tool.handler({mode:'voxels',bounds}, {role:'test',log:r.host.log}) as any;
+      expect(out.failed).toBe(true);
+      expect(out.data.errors[0]).toMatchObject({path:'/bounds',actual:bounds,expected:{items:{minimum:-16,maximum:16}}});
+      const view = JSON.parse(out.text);
+      expect(view).toMatchObject({status:'invalid_arguments',reason:'invalid_spatial_query',executed:false,next_safe_read:null});
+      expect(view.errors[0].problem).toContain('ymax=' + bounds[4]);
+      if (bounds[0] === -30) expect(view.errors[0].problem).toContain('xmin=-30');
+      expect(out.text.length).toBeLessThan(480);
+    }
+  });
+
   it('returns actual partial data on the first 2205-cell request, with consistent coverage and no automatic read of the remainder', async () => {
     const r = rig(), tool = r.world.tools().find(t => t.name === 'mc_observe')!;
     r.set(-8,64,-8,'glass');

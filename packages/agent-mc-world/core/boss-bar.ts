@@ -22,9 +22,17 @@ export interface BossBarReading {
 const labeledClock = /((?:剩[余餘]|倒[计計][时時]|距(?:结束|結束)|\bremaining\b|\btime left\b|\bexpires in\b)\s*[:：]?\s*(?:大[约約]|[约約]|about\s+)?\s*)(\d{1,3}):([0-5]\d)(?=$|[\s|｜，,。；;）)])/giu;
 const standaloneClock = /(^|[\s|｜])\d{1,3}:[0-5]\d(?=$|[\s|｜])/g;
 
-function statusPhase(title: string) {
+// "9m 1s left", "9m left" and "59s left" are the same timer. Requiring
+// the suffix keeps distances, scores and coordinates out of this parser.
+const durationClock = /(?:^|(?<=\s))(?:(\d{1,3})m(?:\s+(\d{1,2})s)?|(\d{1,4})s)\s+left\b/giu;
+function statusPhase(title: string, durations: boolean) {
   const clocks: number[] = [];
-  const phase = title.replace(labeledClock, (_token, label: string, min: string, sec: string) => {
+  const withTimers = !durations ? title : title.replace(durationClock, (match, min, sec, only) => {
+    if (Number(sec ?? 0) >= 60) return match;
+    clocks.push(Number(min ?? 0) * 60 + Number(only ?? sec ?? 0));
+    return '<clock> left';
+  });
+  const phase = withTimers.replace(labeledClock, (_token, label: string, min: string, sec: string) => {
     clocks.push(Number(min) * 60 + Number(sec));
     return label + '<clock>';
   }).replace(standaloneClock, '$1<clock>').replace(/[（(]\s*(\d+(?:\.\d+)?)\s*(?:m|米|格)\s*[)）]\s*$/iu, (_token, raw: string) => {
@@ -43,12 +51,12 @@ export type BossBarChange = 'appeared' | 'stage' | 'timer-restarted' | 'deadline
  * connection and bar ID. Exact current readings remain available in the HUD.
  * A timed task can supply its own deadline in seconds without changing other
  * readers' cadence. Only an explicitly labelled countdown can cross it. */
-export function bossBarChange(previous: BossBarReading | undefined, current: BossBarReading, deadlineSeconds = 10): BossBarChange | null {
+export function bossBarChange(previous: BossBarReading | undefined, current: BossBarReading, deadlineSeconds = 10, durations = true): BossBarChange | null {
   if (!previous) return 'appeared';
   if (previous.kind !== current.kind || previous.id !== current.id) return 'stage';
   if (previous.title !== current.title) {
     if (current.kind === 'boss') return 'stage';
-    const before = statusPhase(previous.title), after = statusPhase(current.title);
+    const before = statusPhase(previous.title, durations), after = statusPhase(current.title, durations);
     if (before.phase !== after.phase) return 'stage';
     if (before.seconds !== null && after.seconds !== null) {
       if (after.seconds > before.seconds) return 'timer-restarted';

@@ -23,3 +23,12 @@ it('only describes aliases whose canonical target is available', () => {
   expect(JSON.parse(readToolHelp([tool],{name:'bot.inventory.items'}).text).alias.canonicalTool).toBe('my_bag');
   expect(readToolHelp([tool],{name:'bot.dig'}).failed).toBe(true);
 });
+
+it('offers an exact declared plural only as a help pointer', () => {
+  const commands = [{name:'mc_skills',description:'List',parameters:{type:'object'}}];
+  const out = readToolHelp(commands,{name:'mc_skill'});
+  expect(out.failed).toBe(true);
+  expect(out.data).toMatchObject({status:'invalid_arguments',executed:false});
+  expect(JSON.parse(out.text)).toMatchObject({suggestedHelp:{name:'mc_skills'},executed:false});
+  expect(JSON.parse(readToolHelp([],{name:'mc_skill'}).text)).not.toHaveProperty('suggestedHelp');
+});
