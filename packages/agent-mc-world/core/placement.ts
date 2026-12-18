@@ -5,7 +5,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Bot } from 'mineflayer';
-import pathfinderPkg from 'mineflayer-pathfinder';
+import pathfinderPkg, { type PartiallyComputedPath } from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { chestBlockName, matchItemName, matchMaterialName } from './chests.ts';
 import { blockStateItem, cropPlantingItem } from './blueprint-registry.ts';
@@ -13,14 +13,14 @@ import { BLOCK_FACES, FACE_NAMES, cellOnFace, resolveAnchors, type BlockFace, ty
 import { bodyInWater, droppedStackOf, isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
 import {
   AIR_NAMES, BUILD_CELL_CAP, FACE_TRY_ORDER, LIQUIDS, NO_PLACE_REFERENCE, PLACE_REACH, blockAtCell, cellKeyOf,
-  cellText, chebyshev, dimensionOf, feetOf, isReplaceableClutter, isVanillaPlaceReplaceable, refCellOf, shapeCells, skyBlocked, solidAt,
+  cellText, chebyshev, dimensionOf, feetOf, isReplaceableClutter, isVanillaPlaceReplaceable, nearLavaAt, refCellOf, shapeCells, skyBlocked, solidAt,
 } from './cell-facts.ts';
 import {
   Aborted, SkillBlocked, checkAbort, sleep, type BlueprintSite, type ResourcePlacementPermit,
   type SkillContext,
 } from './skill-context.ts';
 import { zhName } from './names.ts';
-import { breakPermissionNote, digBlock, gotoGoal, gotoGoalOnce, GoalVisibleBlockReach, reachCell, walkOnlyPath } from './travel.ts';
+import { breakPermissionNote, digBlock, dryLanding, gotoGoal, gotoGoalOnce, GoalVisibleBlockReach, reachCell, walkOnlyPath } from './travel.ts';
 import { approachContainer, ContainerWaterApproachBlocked } from './container-water-footing.ts';
 import { INVENTORY_SLOTS, invCount, type InvItem } from './inventory.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
@@ -31,7 +31,7 @@ import { type PositionXYZ } from './blueprint.ts';
 import { assessScaffoldMaterials, BUILD_MODE_PATH_SCAFFOLDS, isBuildModePathScaffold, isStableScaffoldMaterial } from './scaffold-material.ts';
 import { isBuildModePathGuardActive } from './pathfinder-perf.ts';
 import { captureTemporaryScaffoldScope, isAnyTemporaryScaffoldCell, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
-import { canClickBlockFace, interactionBlockVisible } from './perception-sight.ts';
+import { canClickBlockFace, currentEyeHeight, interactionBlockVisible } from './perception-sight.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { flightState } from './flight.ts';
 import { equipHandConfirmed } from './equipment.ts';
@@ -219,12 +219,12 @@ export function usableReferenceForMaterial(
 
 /** 可点击且正面可见无遮挡的施工参照。 */
 export function usableVisibleReference(
-  bot: Bot, cell: Cell, face: BlockFace, reach = 5.0, material?: string,
+  bot: Bot, cell: Cell, face: BlockFace, reach = 5.0, material?: string, eye?: Cell,
 ): ReturnType<Bot['blockAt']> {
   const ref = usableReferenceForMaterial(bot, cell, face, material);
   if (!ref) return null;
   const [dx, dy, dz] = BLOCK_FACES[face];
-  if (!canClickBlockFace(bot, ref.position, { x: dx, y: dy, z: dz }, reach)) return null;
+  if (!canClickBlockFace(bot, ref.position, { x: dx, y: dy, z: dz }, reach, eye)) return null;
   return ref;
 }
 
@@ -796,12 +796,71 @@ export function buildSpots(bot: Bot, call: PlaceCall & { state?: string }): Buil
 }
 
 /**
+ * Near an occluded target, GoalPlaceBlock's generic ray can accept the current
+ * stance or an unusable face. Search a single walk-only slice for a different
+ * stance with the actual material/face constraints, then walk to its feet cell.
+ * This runs BEFORE the placement. It never retries a sent or uncertain click.
+ */
+async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext, material: string): Promise<boolean> {
+  const pf = bot.pathfinder;
+  const { cell } = spot;
+  const start = bot.entity.position.floored();
+  if (!pf?.movements || typeof pf.getPathFromTo !== 'function' || pf.goal != null
+    || bot.entity.onGround !== true || (bot as Bot & { vehicle?: unknown }).vehicle || occupiedByMe(bot, cell)
+    || Math.hypot(start.x - cell.x, start.y - cell.y, start.z - cell.z) > PLACE_REACH) return false;
+  checkAbort(ctx);
+  const inScope = captureTemporaryScaffoldScope(bot);
+  const before = blockAtCell(bot, cell);
+  if (!before) throw new SkillBlocked('当前施工格未加载，不尝试换位放置', [], 'local', 'target-not-ready');
+  const faces = orderedPlacementFaces(planBlockPlacement(spot.targetState), spot.face ?? undefined, material);
+  const clickable = (eye?: Cell) => faces.some(f => usableVisibleReference(bot, cell, f, 4.6, material, eye));
+  const goal = new goals.GoalNear(cell.x, cell.y, cell.z, PLACE_REACH);
+  goal.isEnd = node => {
+    if ((node.x === start.x && node.z === start.z)
+      || (node.x === cell.x && node.z === cell.z)
+      || Math.abs(node.y - start.y) > 1 || Math.hypot(node.x - start.x, node.z - start.z) > 4) return false;
+    const feet = new Vec3(node.x, node.y, node.z);
+    return dryLanding(bot, feet) && !nearLavaAt(bot, feet)
+      && clickable(feet.offset(.5, currentEyeHeight(bot), .5));
+  };
+  const release = walkOnlyPath(bot);
+  try {
+    // getPathTo would replace the live pathfinder context. Only consume a
+    // complete, short route from the independent iterator, never a partial.
+    const plan: PartiallyComputedPath | undefined = pf.getPathFromTo(pf.movements, bot.entity.position, goal, {
+      timeout: 60, tickTimeout: 25, optimizePath: false, searchRadius: 6,
+    }).next().value?.result;
+    if (plan?.status !== 'success' || plan.path.length > 6 || plan.path.some(step =>
+      step.toBreak.length || step.toPlace.length || step.parkour)) return false;
+    const dest = plan.path.at(-1);
+    if (!dest || !goal.isEnd(dest)) return false;
+    checkAbort(ctx);
+    ctx.diag?.write({ lane: 'skill', event: 'build-stance-detour', taskId: ctx.taskId,
+      msg: '参照面受阻，沿已核实的步行路线换站位后复核', data: { target: cell, start,
+        stance: { x: dest.x, y: dest.y, z: dest.z }, steps: plan.path.length } });
+    await gotoGoalOnce(bot, new goals.GoalBlock(dest.x, dest.y, dest.z), ctx, 3_500);
+    checkAbort(ctx);
+    if (!inScope()) throw new SkillBlocked('施工换位期间世界或连接已变化', [], 'local', 'execution-context-changed');
+    const after = blockAtCell(bot, cell);
+    if (!after || before.stateId !== after.stateId || before.name !== after.name) {
+      throw new SkillBlocked('施工换位时目标格已变化，先重新核验，未发出放置', [], 'local', 'target-not-ready');
+    }
+    if (hitboxBlocks(bot, cell) || !clickable()) {
+      throw new SkillBlocked('施工换位后实测仍无可点击面，未发出放置', [], 'local', 'target-not-visible');
+    }
+    return true;
+  } finally {
+    release();
+  }
+}
+
+/**
  * 走到"放得上这一格"的位置。落脚点不能选在要填的那一格里:GoalNear(c,2) 常把人送到
  * 目标格上站着,服务端随即以"那儿有个玩家"拒掉这一次放置。GoalPlaceBlock 的 `isStandingIn`
  * 把脚与脑袋两格都算作站在里面,并按视线求交挑落脚点,与服务端那一次射线判定同口径。
  */
 export async function gotoPlaceable(
-  bot: Bot, s: BuildSpot, ctx: SkillContext, onBlocked?: (cause: unknown) => void,
+  bot: Bot, s: BuildSpot, ctx: SkillContext, onBlocked?: (cause: unknown) => void, occludedMaterial?: string,
 ): Promise<boolean> {
   // GoalPlaceBlock 的 faces 是"参照方块相对落点的方位",与面向量正好反向;
   // 不指名面时由它自己兜六个面。facing 也一律兜默认(不限朝向)
@@ -841,10 +900,12 @@ export async function gotoPlaceable(
     );
   }
   try {
+    if (occludedMaterial && await walkToPlacementFace(bot, s, ctx, occludedMaterial)) return true;
     await gotoGoal(bot, placementGoal(), ctx);
     return true;
   } catch (err) {
-    if (err instanceof Aborted) throw err;
+    if (err instanceof Aborted || (err instanceof SkillBlocked
+      && (err.code === 'navigation-location-changed' || err.code === 'execution-context-changed'))) throw err;
     onBlocked?.(err);
     return false;
   }

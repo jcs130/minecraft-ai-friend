@@ -1,3 +1,4 @@
+import { constructionChoice } from './idle-work.ts';
 import type { WorldRequestFacts } from './contracts.ts';
 
 const INITIAL_IDLE_MS = 90_000;
@@ -102,10 +103,18 @@ export class IdleReadinessWakePolicy {
     if (!facts?.world?.key || body?.mode !== 'idle' || !body.scopeId || body.inventoryRecovery || body.parkedBoatId != null
       || !Number.isFinite(body.observedAt) || nowMs < body.observedAt || nowMs - body.observedAt > 10_000
       || !work || work.sampledAtMs !== body.observedAt || work.meal || work.goal || work.furnace
-      || work.blockedBuild || work.intention || work.bodyReady
+      || work.intention || work.bodyReady
       || !r || r.at !== body.observedAt || r.afterBlock
       || r.collaboration || r.meal || r.engaging || r.submerged || r.escaping || r.commandBusy || r.windowId != null
       || q?.observedAt !== body.observedAt || q.hold !== null || q.running !== null || q.waiting?.length !== 0) return;
+    // One re-evaluation on the existing budget. Do not repeat the original
+    // failure or require another state change just to check a prerequisite.
+    if (!r.pausedGoalsOnly && work.project && (work.recheck && !r.blockedGoalsOnly?.length
+      || !work.recheck && r.blockedGoalsOnly?.length===1 && r.blockedGoalsOnly[0]===work.project.slot)) {
+      const advice = constructionChoice(work, true);
+      if (advice) return {advice, due:this.retryIssued && body.observedAt-this.idleSinceMs>=120_000};
+    }
+    if (work.blockedBuild) return;
     // No recorded failure is a pause. A different route is eligible only
     // when every slot is explicitly blocked and its last obstacle is current.
     const blocked = !work.parked && !r.pausedGoalsOnly && work.obstacle && r.blockedGoalsOnly;

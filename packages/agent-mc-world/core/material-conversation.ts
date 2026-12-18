@@ -1,9 +1,35 @@
 import { zhName } from './names.ts';
+import type { Bot } from 'mineflayer';
+import { inventoryReadState } from './inventory-window-sync.ts';
 import type { GoalMaterialRow } from './goal-materials.ts';
 
 const supply = /(?:缺|求|借|给我|送我|有没|你有|哪有|需要|还差|哪里能|能给|来源|哪里找|哪里挖)/u;
 const literal = /(?:指令|命令|英文|翻译|原名|全称|编号|物品名|代码|[\/@#\x60]|名称|\bID\b)/iu;
 type Items = Record<string,unknown>;
+
+/** Reject only a current possession claim matching the next, not-yet-started
+ * acquisition. This is not a test for whether someone ever obtained an item.
+ * No broad "all ready" checks: a speaker may be discussing a different job. */
+export function prematureSupplyClaim(text: string, bot: Bot | null | undefined, synced: boolean, pending?: string) {
+  if (!pending || !bot || !synced || bot.currentWindow || text.length > 512 || literal.test(text)
+    || !/(?:到手|拿到|取到|捡到|采到|砍到|合成好)/u.test(text)
+    || /[“”「」‘’"'？?]|(?:你|他|她|咱们|我们|谁|有人|别人|听说|说过|问|帮忙|借|需要|如果|假如|要是|能不能|等到|一旦|还没|没有|刚才|之前|上次|昨天|已经用|用掉|存了|放进|送给|交给|丢了|不在)/u.test(text)) return;
+  const id = pending.replace(/^minecraft:/u, '');
+  if (!/^[a-z][a-z0-9_]{0,63}$/u.test(id) || !Object.hasOwn(bot.registry?.itemsByName ?? {}, id)) return;
+  const name = zhName(id);
+  if (!/^[\p{Script=Han}]{2,20}$/u.test(name)) return;
+  const claim = new RegExp('^(?:我(?:已经|刚刚|刚)?(?:拿到|取到|捡到|采到|砍到|合成好)(?:了' + name + '|' + name + '了)'
+    + '|(?:[东西南北]{1,2}[边面侧][\\p{Script=Han}]{0,10}的)?' + name + '(?:已经)?到手了)[啦啊呀哟]?$','u');
+  if (!text.split(/[\s，,。！!；;~～…]+/u).some(part => claim.test(part))) return;
+  const inventory = bot.inventory;
+  if (!inventory?.slots || inventory.slots.length < 45 || inventory.selectedItem
+    || inventoryReadState(bot, synced).phase !== 'ready'
+    || inventory.slots.some(stack => stack?.name === id && stack.count > 0)
+    || bot.heldItem?.name === id) return;
+  return { failed: true as const,
+    text: '未发送。还在赶路，下一步尚未执行，随身未见' + name + '。等实际入包再报获取；可以说正在找，别重复派单。',
+    data: { status: 'noop', code: 'SUPPLY_NOT_YET_ACQUIRED', sent: false, terminal: true, retryable: false, goal_completed: false } };
+}
 
 // Never touch a player, command, deliberate identifier, or non-Chinese message.
 // Translate only item positions in a Chinese supply request.

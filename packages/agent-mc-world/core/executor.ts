@@ -2633,6 +2633,19 @@ export class Executor {
     return step?.skill === 'build' && 'blueprint' in step && step.blueprint === key;
   }
 
+  /** A future acquisition is only an intention. Never infer an item from a
+   * route label, another queued task, an old world or a running interaction. */
+  pendingSupply(): string | undefined {
+    const t = this.task;
+    if (!t || t.program || this.stopped || t.flag.aborted || t.flag.epoch !== this.executionEpoch) return;
+    const current = t.steps[t.stepIndex];
+    if (!current || (current.skill !== 'goto' && current.skill !== 'swim' && current.skill !== 'follow_route')
+      || ('dryRun' in current && current.dryRun)) return;
+    const next = t.steps[t.stepIndex + 1];
+    if (next?.skill === 'collect' || next?.skill === 'harvest') return next.block;
+    if (next?.skill === 'take' || next?.skill === 'pickup' || next?.skill === 'craft') return next.item;
+  }
+
   /** Only current consumption or an executable checkpoint meal reserves nutrition.
    * Future/past steps and frozen work are proposals, not a claim on the held item.
    * Actual handoff still goes through the native checkpoint/ownership barriers.
