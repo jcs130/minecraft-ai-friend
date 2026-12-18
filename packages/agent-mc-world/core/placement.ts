@@ -768,7 +768,15 @@ export function singlePlaceScene(bot: Bot, center: Cell, material: string): stri
 export const FOOTPRINT_SPOTS_MAX = 5;
 
 /** 一处要放的地方:落点那一格,以及她指名的贴面(没指名 = null,由执行器挑) */
-export interface BuildSpot { cell: Cell; face: BlockFace | null; targetState?: string }
+export interface BuildSpot { cell: Cell; face: BlockFace | null; targetState?: string; inBlueprint?: boolean }
+
+// A room may only have a doorway on its far side. For furniture near floor
+// level, require a proven route to a real click face on the first approach.
+// Keep elevated masonry and other work on the existing scaffold-capable path.
+function roomPlacement(spot: BuildSpot, material: string, start: Cell): boolean {
+  return spot.inBlueprint === true && isGroundedFacilityBlock(material)
+    && Math.abs(start.y - spot.cell.y) <= 1;
+}
 
 /**
  * build 的两种入参落到同一批落点上:贴面形态给的是(参照方块,面),落点由这一对算出来;
@@ -809,8 +817,7 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
   const { cell } = spot;
   const start = bot.entity.position.floored();
   if (!pf?.movements || typeof pf.getPathFromTo !== 'function' || pf.goal != null
-    || bot.entity.onGround !== true || (bot as Bot & { vehicle?: unknown }).vehicle || occupiedByMe(bot, cell)
-    || Math.hypot(start.x - cell.x, start.y - cell.y, start.z - cell.z) > PLACE_REACH + 2) return false;
+    || bot.entity.onGround !== true || (bot as Bot & { vehicle?: unknown }).vehicle || occupiedByMe(bot, cell)) return false;
   checkAbort(ctx);
   const inScope = captureTemporaryScaffoldScope(bot);
   const before = blockAtCell(bot, cell);
@@ -836,8 +843,9 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
     // entrance. Bound total work and yield between slices; reach and sight
     // are checked from the destination rather than from the original feet.
     const movements = pf.movements;
-    const detourSteps = history.retry ? 28 : 16;
-    const slices = history.retry ? 8 : 4;
+    const room = roomPlacement(spot, material, start);
+    const detourSteps = room || history.retry ? 28 : 16;
+    const slices = room ? 12 : history.retry ? 8 : 4;
     const search = pf.getPathFromTo(movements, bot.entity.position, goal, {
       timeout: 15 * slices, tickTimeout: 16, optimizePath: false, searchRadius: detourSteps,
     });
@@ -872,6 +880,13 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
       throw new SkillBlocked('施工换位后实测仍无可点击面，未发出放置', [], 'local', 'target-not-visible');
     }
     return true;
+  } catch (err) {
+    // A rejected goto can race a world switch. Never treat a stale route
+    // as a placement miss and continue to another cell in the new world.
+    if (!(err instanceof Aborted) && !inScope()) {
+      throw new SkillBlocked('施工换位期间世界或连接已变化', [], 'local', 'execution-context-changed');
+    }
+    throw err;
   } finally {
     release();
     restoreParkour();
@@ -926,8 +941,9 @@ export async function gotoPlaceable(
   // A route failure is scoped to the physical target, not the submitting task.
   // Even on retry we probe again: a newly opened door may be far from the target.
   const here = feetOf(bot);
+  const room = occludedMaterial && roomPlacement(s, occludedMaterial, here);
   const history = occludedMaterial && typeof bot.pathfinder?.getPathFromTo === 'function'
-    && Math.hypot(here.x - s.cell.x, here.y - s.cell.y, here.z - s.cell.z) <= PLACE_REACH + 2
+    && Math.hypot(here.x - s.cell.x, here.y - s.cell.y, here.z - s.cell.z) <= (room ? 12 : PLACE_REACH + 2)
     ? placementApproach(bot, s.cell, occludedMaterial) : undefined;
   let destination: Cell | undefined;
   try {
@@ -938,6 +954,10 @@ export async function gotoPlaceable(
       }
       if (history.retry) {
         throw new PlacementRouteBlocked('复查未找到可安全步行且看得见参照面的新站位，已跳过原失败路线。先沿现有入口换到内侧或补其它可达格', false);
+      }
+      if (room) {
+        throw new SkillBlocked('未找到能走到并看清指定贴面的室内站位，未尝试隔墙放置。先核对入口或补其它可达格',
+          [], 'local', 'pathfinder-no-path');
       }
     }
     await gotoGoal(bot, placementGoal(), ctx);

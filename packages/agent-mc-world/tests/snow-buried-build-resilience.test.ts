@@ -1,3 +1,6 @@
+import { EventEmitter } from 'node:events';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { WorksBook } from '../core/works.ts';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -287,7 +290,7 @@ describe('sealed cavity detection, blueprint auto-unseal, and self-enclosure gua
     expect(wouldSelfEncloseOnPlace(bot, { x: 3, y: 72, z: 0 })).toBe(false);
   });
 
-  it('skillBuild in blueprint mode auto-unseals buried cap block, fills hole, and restores cap', async () => {
+  it.each(['owned','lost ack','no proof','another world','another project','failed fill'])('only opens verified caps and restores on a failed fill: %s', async mode => {
     const blocks = new Map<string, any>();
     for (let x = -3; x <= 3; x++) {
       for (let y = 78; y <= 85; y++) {
@@ -326,21 +329,38 @@ describe('sealed cavity detection, blueprint auto-unseal, and self-enclosure gua
       dig: vi.fn(async (b: any) => {
         dug.push(`${b.position.x},${b.position.y},${b.position.z}`);
         blocks.set(`${b.position.x},${b.position.y},${b.position.z}`, makeCell('air', b.position.x, b.position.y, b.position.z));
+        if (mode==='lost ack') throw new Error('late dig receipt');
       }),
       blockAt: (v: Vec3) => blocks.get(`${Math.floor(v.x)},${Math.floor(v.y)},${Math.floor(v.z)}`) ?? null,
       placeBlock: vi.fn(async (ref: any, face: Vec3) => {
         const dest = ref.position.plus(face);
+        if (dest.y===80 && mode==='failed fill') throw new Error('click rejected');
         placedCells.push(`${dest.x},${dest.y},${dest.z}`);
         blocks.set(`${dest.x},${dest.y},${dest.z}`, makeCell('cobblestone', dest.x, dest.y, dest.z));
       }),
     };
+    Object.setPrototypeOf(bot,EventEmitter.prototype);
+    bot._client = new EventEmitter();
+    installWorldIdentity(bot);
+    bot._client.emit('login',{worldName:'minecraft:one'});
+    const works = new WorksBook(null);
+    if (mode!=='no proof') works.note('overworld',0,81,0,{kind:'blueprint',block:'cobblestone',
+      site:mode==='another project'?'other':'pavilion-v1',world:mode==='another world'?'minecraft:two':'minecraft:one'});
     const ctx = {
-      taskId: 1,
+      taskId: 1, works,
       aborted: () => false,
       intended: new Set(['0,80,0', '0,81,0']),
     } as unknown as SkillContext;
 
-    const out = await skillBuild(bot, { skill: 'build', material: 'cobblestone', anchors: [[0, 80, 0]] }, ctx, undefined, { inBlueprint: true, site: 'pavilion-v1' });
+    const build = () => skillBuild(bot, { skill: 'build', material: 'cobblestone', anchors: [[0, 80, 0]] }, ctx, undefined, { inBlueprint: true, site: 'pavilion-v1' });
+    if (mode !== 'owned' && mode !== 'lost ack') {
+      await expect(build()).rejects.toThrow();
+      expect(dug).toEqual(mode==='failed fill'?['0,81,0']:[]);
+      expect(placedCells).toEqual(mode==='failed fill'?['0,81,0']:[]);
+      expect(blocks.get('0,81,0')?.name).toBe('cobblestone');
+      return;
+    }
+    const out = await build();
     expect(out).toContain('(0, 80, 0)');
     expect(dug).toContain('0,81,0');
     expect(placedCells).toContain('0,80,0');

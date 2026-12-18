@@ -3,7 +3,7 @@ import pathfinder from 'mineflayer-pathfinder';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { methodHarness } from './method-harness.ts';
-import { usableVisibleReference } from '../core/placement.ts';
+import { gotoPlaceable, usableVisibleReference } from '../core/placement.ts';
 import { placementApproach } from '../core/placement-approach.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { skillBuild } from '../core/skills-build.ts';
@@ -210,4 +210,68 @@ it('places a furnace inside a raised room via its side entrance after a failed d
   expect(click.mock.calls[0][1]).toEqual(new Vec3(0, 1, 0));
   expect(bot.blockAt(new Vec3(0,65,2))?.name).toBe('furnace');
   expect(bot.dig).not.toHaveBeenCalled();
+});
+
+function farDoorRoom(door: boolean) {
+  const fixture = scenario('1.21.11', 'furnace');
+  for (let x = -4; x <= 4; x++) for (let z = 1; z <= 10; z++) {
+    if (Math.abs(x) < 4 && z > 1 && z < 10) continue;
+    for (const y of [64, 65, 66]) {
+      if (door && x === 0 && z === 10 && y < 66) continue;
+      fixture.h.set(x, y, z, 'cobblestone');
+    }
+  }
+  return fixture;
+}
+
+it('routes to the opposite doorway on the first blueprint furniture attempt', async () => {
+  const { bot, target, ctx, diag, click } = farDoorRoom(true);
+  const go = vi.spyOn(bot.pathfinder, 'goto');
+  const work = gotoPlaceable(bot, { cell: target, face: 'up', inBlueprint: true }, ctx, undefined, 'furnace');
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(await work).toBe(true);
+  const route = diag.mock.calls.find(([row]) => row.event === 'build-stance-detour')?.[0].data;
+  expect(route.steps).toBeGreaterThan(16);
+  expect(route.steps).toBeLessThanOrEqual(28);
+  expect(route.stance.z).toBeGreaterThan(1);
+  expect(route.replan).toBe(false);
+  expect(go).toHaveBeenCalledTimes(1);
+  expect(go.mock.calls[0][0]).toBeInstanceOf(pathfinder.goals.GoalBlock);
+  expect(usableVisibleReference(bot, target, 'up')).not.toBeNull();
+  expect(bot.dig).not.toHaveBeenCalled();
+  expect(click).not.toHaveBeenCalled();
+});
+
+it('does not walk to a generic exterior ray when the room has no entrance', async () => {
+  const { bot, target, ctx, click } = farDoorRoom(false);
+  const go = vi.spyOn(bot.pathfinder, 'goto');
+  const blocked = vi.fn();
+  await expect(gotoPlaceable(bot, { cell: target, face: 'up', inBlueprint: true }, ctx, blocked, 'barrel'))
+    .resolves.toBe(false);
+  expect(blocked.mock.calls[0][0].message).toContain('未找到能走到并看清指定贴面的室内站位');
+  expect(go).not.toHaveBeenCalled();
+  expect(bot.dig).not.toHaveBeenCalled();
+  expect(click).not.toHaveBeenCalled();
+  expect(bot.pathfinder.movements.canDig).toBe(true);
+});
+
+it('drops a room approach on a world change without saving the stale endpoint', async () => {
+  const { bot, target, ctx, click } = scenario('1.21.11', 'barrel');
+  const dispose = installWorldIdentity(bot);
+  try {
+    bot._client.emit('login', { worldName: 'minecraft:one' });
+    const go = vi.spyOn(bot.pathfinder, 'goto').mockImplementation(async () => {
+      expect(bot.pathfinder.movements.canDig).toBe(false);
+      bot._client.emit('respawn', { worldName: 'minecraft:two' });
+      throw new Error('original route interrupted by world transfer');
+    });
+    await expect(gotoPlaceable(bot, { cell: target, face: 'up', inBlueprint: true }, ctx, undefined, 'barrel'))
+      .rejects.toMatchObject({ code: expect.stringMatching(/^(execution-context-changed|navigation-location-changed)$/) });
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(placementApproach(bot, target, 'barrel').retry).toBe(false);
+    expect(bot.pathfinder.movements.canDig).toBe(true);
+    expect(click).not.toHaveBeenCalled();
+  } finally {
+    dispose();
+  }
 });

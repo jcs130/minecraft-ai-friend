@@ -91,6 +91,7 @@ import { readMaterialBudget } from './material-budget.ts';
 import { inventoryReadState } from './inventory-window-sync.ts';
 import { buriedBlueprintNote, residentialAnchor, type ResidentialGrade } from './blueprint-ground.ts';
 import { roomLayout } from './room-layout.ts';
+import { constructionUnits, unitGuidance, unitInspection } from './blueprint-units.ts';
 import { projectReading } from './project-reading.ts';
 import { projectSupply } from './project-supply.ts';
 import { projectSupplyClaim } from './project-claims.ts';
@@ -5420,6 +5421,13 @@ export class MinecraftWorld implements World {
     return projectSupply(steps,readable ? this.stockNow().carried : undefined);
   }
 
+  /** The survey can be cached briefly, the contents of the hand cannot. */
+  private constructionHint(key: string, live: ReturnType<MinecraftWorld['localProjectReading']>) {
+    const bot = this.bridge?.bot;
+    if (!live?.units || !bot?.inventory || inventoryReadState(bot,this.bridge?.invSynced===true).phase!=='ready') return '';
+    return unitGuidance(key,live.units,live.counts.conflicts,this.stockNow().carried);
+  }
+
   private projectDecisionLine() {
     const selected=this.scopedConstruction();
     if (!selected) return;
@@ -5427,8 +5435,10 @@ export class MinecraftWorld implements World {
     if (!live) return;
     const {matched,total,conflicts}=live.counts;
     const supply=this.placementSupply(live.remaining);
+    const units=this.constructionHint(key,live);
     const action=goal.recheckHold
-      ? '原目标仍受阻。只核验当前缺格、朝向和站位，取得条件变化的证据再决定是否恢复。'
+      ? '原目标仍受阻。只核验当前缺格、朝向和站位，取得条件变化的证据再决定是否恢复。'+unitInspection(key,live.units)
+      : units ? (goal.status==='blocked' ? '先核对新方案与原阻碍，确认可恢复后再续。' : '')+units
       : supply.state==='ready' && matched<total && !conflicts
         ? '按当前图纸缺格换侧试放，勿照旧计划取料。' : '';
     return '#'+goal.slot+' '+key+' 实测'+matched+'/'+total+'格，余'+(total-matched)+'格，冲突'+conflicts+'格。'+supply.text+action;
@@ -5447,7 +5457,9 @@ export class MinecraftWorld implements World {
     const obstacles=evidence?.reference.slot===goal.slot && evidence.conflicts.length
       ? '上次占格 '+conflictLine(evidence.conflicts)+'。' : '';
     const candidates=live && 'candidates' in live ? live.candidates : '';
-    return { ...card, next: obstacles+(candidates??'')+card.next,
+    const units = goal.recheckHold ? unitInspection(goal.blueprint,live?.units) : this.constructionHint(goal.blueprint,live);
+    return { ...card, next: obstacles+(units || (candidates??'')+card.next),
+      ...(units ? {other:card.next} : {}),
       ...(live ? {measurement:{version:this.blueprints.get(goal.blueprint)!.versionId, ...live.counts}} : {}) };
   }
 
@@ -8940,6 +8952,13 @@ export class MinecraftWorld implements World {
         receipt += `\n[在建未完工蓝图] ${unfinished.join('；')} — 先核对现场与权限，再决定续建。`;
       }
     }
+    if (op.kind==='block' && writeBefore!==writeState()) {
+      const g = table.list.find(g=>g.slot===op.slot);
+      if (g?.blueprint && g.status==='blocked' && !g.recheckHold && this.scopedConstruction()?.goal===g) {
+        const hint=this.constructionHint(g.blueprint,this.billSurvey(g.blueprint,'refresh'));
+        if (hint) receipt+='\n仅记录原阻碍，未自动恢复。具备独立施工条件并核准后可用 mc_goal {"resume":'+g.slot+'}。'+hint;
+      }
+    }
     return receipt;
   }
 
@@ -10593,7 +10612,9 @@ export class MinecraftWorld implements World {
     if (!design.plan.steps.some(s => s.item === 'water_bucket')) {
       const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格。已扣除实测符合的格子。';
       const candidates=remainingCandidates(d,b.anchor);
-      return { remaining, text:text+candidates, summary:text+candidates, pct, counts, candidates,
+      const units=(b.startedAt!=null || (b.protectExisting && d.matched>0)) && d.remaining.length
+        ? constructionUnits(bot,d,b.anchor,d.remaining,design.plan.checks) : undefined;
+      return { remaining, text:text+candidates, summary:text+candidates, pct, counts, candidates, units,
         gapPage:(offset:number)=>projectGapPage(d,b.anchor,offset) };
     }
     const water = remaining.filter(s => s.item === 'water_bucket').reduce((n,s) => n+s.cells,0);
@@ -10750,7 +10771,8 @@ export class MinecraftWorld implements World {
         totalSteps: progress.steps.total, placeCells: current.plan.placeCells,
         versionId: current.versionId, contentHash: current.contentHash,
         anchor, cursor, progressPct: pct, topMaterials: top,
-        ...(page && live ? {measurement:{...live.counts,...page}} : {}),
+        ...(page && live ? {measurement:{...live.counts,...page,
+          ...(live.units ? {units:live.units.map(({at,access,stance,below,step})=>({at,access,stance,below,state:step.state}))} : {})}} : {}),
       };
       return {
         text: `[mc_blueprint] 「${op.key}」${current.name ? `「${current.name}」` : ''} `
@@ -10765,7 +10787,7 @@ export class MinecraftWorld implements World {
           + (live && pct === 100 && anchor ? '\n' + (this.roomLayoutHint(op.key) ?? '') : '')
           + (live ? '；实测余料 '+(billForSteps(live.remaining).lines.slice(0,8).map(row=>row.item+'×'+row.need).join('、')||'无')+'。'
             : `；整图用料 top: ${top}。`)
-          + replaceHint
+          + (this.constructionHint(op.key,live) || replaceHint)
           + '\n查设计用 inspect:{key,cells:[[x,y,z]]}（图内从 0 起算，世界坐标须减锚点）；施工用 mc_do build。',
         meta: { blueprintSummary },
       };
