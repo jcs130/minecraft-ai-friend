@@ -82,3 +82,58 @@ it('keeps goal identity, rejects stale revisions and invalidates old evidence fo
   expect(apply({done:1})).toContain('还不能结案');
   expect(apply({revise})).toContain('未修订');expect(goal.revision).toBe(2);
 });
+
+it('does not invalidate verified steps, current blockers or a revision on a repeated host plan', () => {
+  const table:GoalTable={list:[]},stamp={day:null,realTime:'2026-10-13T00:00:00Z',at:100};
+  const apply=(args:Record<string,unknown>)=>{
+    const op=parseGoal(args); if('error' in op)throw new Error(op.error);
+    return applyGoal(table,op,stamp);
+  };
+  const plan=[
+    {id:'survey',do:'Read the site',judgment:'Survey receipt'},
+    {id:'collect',dependsOn:['survey'],do:'Gather wood',verify:{source:'inventory',item:'oak_log',count:'>=2'}},
+  ];
+  const text='Gather at a verified site';
+  apply({add:{text:'Review the route',plan}});
+  const edit={slot:1,text,plan,reason:'A new area is available'};
+  expect(JSON.parse(apply({revise:{...edit,expectedRevision:1}})).after.revision).toBe(2);
+  const hit=table.list[0], first=hit.plan.steps[0];
+  first.state='judged';first.completedAt=105;
+  first.evidence={note:'reviewed the local report',judgedAt:105};
+  hit.evidenceScope='attempt-a';
+  hit.status='blocked';
+  hit.blockerReason='The original route is blocked';
+  hit.plan.steps[1].blocker={reason:hit.blockerReason,blockedAt:106};
+  const saved=structuredClone(hit);
+  for(let i=0;i<9;i++) {
+    const receipt=JSON.parse(apply({revise:{...edit,expectedRevision:hit.revision,reason:'Recheck '+i}}));
+    expect(receipt).toMatchObject({kind:'goal-unchanged',changed:false,revision:2,goalCompleted:false,slot:1});
+    expect(receipt).not.toHaveProperty('after');
+    expect(hit).toEqual(saved);
+  }
+  expect(apply({revise:{...edit,expectedRevision:1}})).toContain('未修订');
+  expect(hit).toEqual(saved);
+  const different=structuredClone(plan);
+  different[1].verify!.count='>=3';
+  expect(JSON.parse(apply({revise:{...edit,plan:different,expectedRevision:2}})).after.revision).toBe(3);
+  expect(hit.recheckHold).toBe(true);
+});
+it('compares effective progress, target, binding and normalized step declarations separately',()=>{
+  const table:GoalTable={list:[]},stamp={day:null,realTime:'2026-10-13T00:00:00Z',at:100};
+  const apply=(args:Record<string,unknown>)=>{
+    const op=parseGoal(args); if('error' in op)throw new Error(op.error);
+    return applyGoal(table,op,stamp);
+  };
+  const plan=[{id:'intro',do:'Check arrival',judgment:'Read the actual marker'}],text='Explore';
+  apply({add:{text,plan,target:'village'}});
+  const edit=(extra:Record<string,unknown>)=>JSON.parse(apply({revise:{slot:1,text,plan,
+    expectedRevision:table.list[0].revision??1,reason:'New observations',...extra}}));
+  expect(edit({text:' Explore ',target:'village',siteId:null,progress:null}).kind).toBe('goal-unchanged');
+  expect(edit({progress:{current:1,total:5,unit:'markers'}}).after.revision).toBe(2);
+  expect(edit({progress:{current:1}}).kind).toBe('goal-unchanged');
+  expect(edit({progress:{current:2}}).after.revision).toBe(3);
+  expect(edit({progress:null}).after.revision).toBe(4);
+  expect(edit({target:null}).after.revision).toBe(5);
+  expect(edit({siteId:'post'}).after.revision).toBe(6);
+  expect(edit({plan:[{...plan[0],id:'second'}]}).after.revision).toBe(7);
+});

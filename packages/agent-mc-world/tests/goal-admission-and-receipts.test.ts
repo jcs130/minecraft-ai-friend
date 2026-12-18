@@ -316,3 +316,23 @@ it('gives the current paused slots without claiming a standing pause order or re
   const held=[{...goals[0],recheckHold:{reason:'unverified'}}];
   expect(w.idleWorkFacts(snap,held,now,w.sceneGoals(null,now,held))?.parked).toBeUndefined();
 });
+
+it('keeps repeated identical edits out of revision events and goal storage', () => {
+  const w=setup().world as any;
+  const changed = vi.spyOn(w,'emit');
+  const save = vi.spyOn(w.goalCheckpoints,'save');
+  const original = {text:'Walk the road',plan};
+  w.setGoal({add:original});
+  const revised = {text:'Visit the landmark',plan,slot:1,expectedRevision:1,reason:'Road closed'};
+  expect(w.goalClosure({revise:revised})).toContain('"kind":"goal-revision"');
+  const writes = save.mock.calls.length;
+  const before = structuredClone(w.goalTable().list[0]);
+  for (let i=0;i<8;i++) {
+    const again = w.goalClosure({revise:{...revised,expectedRevision:2}});
+    expect(JSON.parse(again)).toMatchObject({kind:'goal-unchanged',revision:2,changed:false,goalCompleted:false});
+  }
+  expect(w.goalTable().list[0]).toEqual(before);
+  expect(save).toHaveBeenCalledTimes(writes);
+  expect(changed.mock.calls.filter(([name])=>name==='minecraft.goal.revision')).toHaveLength(1);
+  expect(w.goalClosure({revise:revised})).toMatchObject({failed:true});
+});

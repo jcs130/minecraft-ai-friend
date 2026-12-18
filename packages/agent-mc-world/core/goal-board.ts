@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
@@ -551,6 +552,26 @@ function restText(list: readonly MinecraftGoal[]): string {
   return list.length === 0 ? '别的没有了' : `其余 ${list.length} 条没动`;
 }
 
+// Compare the requested plan, not runtime observations attached to it. A
+// changed rationale or current revision is not a new step or a new attempt.
+function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
+  if (edit.restartAttempt || goal.text !== edit.text) return false;
+  for (const field of ['blueprint','target','projectId','siteId','structureId'] as const) {
+    if (edit[field] !== undefined && edit[field] !== (goal[field] ?? null)) return false;
+  }
+  if (edit.progress === null && goal.progress != null) return false;
+  if (edit.progress && (edit.progress.current !== goal.progress?.current ||
+      edit.progress.total !== undefined && edit.progress.total !== (goal.progress?.total ?? null) ||
+      edit.progress.unit !== undefined && edit.progress.unit !== (goal.progress?.unit ?? null))) return false;
+  const proposed = edit.plan.steps;
+  return goal.plan.steps.length === proposed.length && goal.plan.steps.every((step, i) => {
+    const next = proposed[i];
+    return step.id === next.id && step.do === next.do && step.judgment === next.judgment &&
+      isDeepStrictEqual(step.dependsOn ?? [], next.dependsOn ?? []) &&
+      isDeepStrictEqual(step.verify, next.verify);
+  });
+}
+
 /**
  * 就地更新目标表并以 diff 回执；done 与 drop 分别表示完成和放弃。
  * 仅成功写入时附过夜提醒。
@@ -616,6 +637,12 @@ export function applyGoal(
     if(op.restartAttempt && (hit.blueprint || !confirmedNewAttempt?.trim() || confirmedNewAttempt.length>160
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
+    if (sameGoalIntent(hit, op)) {
+      return JSON.stringify({protocol:'agent-mc/v1', kind:'goal-unchanged', slot:hit.slot,
+        goalId:`${hit.slot}:${hit.at}:${hit.realTime}`, revision, changed:false, goalCompleted:false,
+        status:hit.status ?? 'active', reason:'same-plan',
+        next:'当前计划已登记，原进度、验收与阻塞记录保留。不要重复修订。按现有步骤行动或核实阻碍，有新依据再调整。'});
+    }
     const before=structuredClone({text:hit.text,plan:hit.plan,progress:hit.progress??null,revision});
     if(op.restartAttempt){
       hit.evidenceScope=confirmedNewAttempt;
