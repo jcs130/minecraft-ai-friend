@@ -74,6 +74,9 @@ interface BlueprintBinding {
   at: number;
   survey: BlueprintSurvey | null;
   startedAt: number | null;
+  /** First real start of a material-only continuation at the same site.
+   * Never authorizes a build or verifies the current revision. */
+  continuedFrom?: number;
   /** Retain protection across a new revision, without carrying over progress. */
   protectExisting?: boolean;
   reserveHistory?: ReserveHistory;
@@ -203,7 +206,7 @@ export class BlueprintBook {
     plan: BlueprintPlan;
     metrics: VoxelMetrics;
   }, identity: BlueprintVersionIdentity = createBlueprintVersion(accepted.blueprint), sourceJobId: string | null = null,
-  at = Date.now(), options?: { preserveAnchors?: boolean }): BlueprintDesign {
+  at = Date.now(), options?: { preserveAnchors?: boolean; continueWork?: boolean }): BlueprintDesign {
     if (!identity.versionId.trim() || identity.contentHash !== blueprintContentHash(accepted.blueprint)) {
       throw new Error('蓝图版本身份与规范化内容不一致');
     }
@@ -231,7 +234,11 @@ export class BlueprintBook {
           cursor: 0,
           at,
           survey: null,
+          // A change of material in the unbuilt part keeps the same job. The
+          // new version still invalidates every quantity, survey and receipt.
           startedAt: null,
+          ...(options.continueWork && (binding.continuedFrom ?? binding.startedAt)!=null
+            ? {continuedFrom:binding.continuedFrom ?? binding.startedAt!} : {}),
           ...(binding.startedAt !== null || binding.protectExisting ? { protectExisting: true } : {}),
         });
       } else space.delete(label.key);
@@ -394,6 +401,7 @@ export class BlueprintBook {
       at,
       survey: moved ? null : prev.survey,
       startedAt: moved ? at : (prev.startedAt ?? at),
+      ...(!moved && prev.continuedFrom!=null ? {continuedFrom:prev.continuedFrom} : {}),
       ...(!moved && prev.reserveHistory ? { reserveHistory: prev.reserveHistory } : {}),
     });
     this.persist();
@@ -411,6 +419,7 @@ export class BlueprintBook {
       at: result.at,
       survey: result,
       startedAt: moved ? null : prev.startedAt,
+      ...(!moved && prev.continuedFrom!=null ? {continuedFrom:prev.continuedFrom} : {}),
       ...(!moved && prev.protectExisting ? { protectExisting: true } : {}),
       ...(!moved && prev.reserveHistory ? { reserveHistory: prev.reserveHistory } : {}),
     });
@@ -691,6 +700,9 @@ export class BlueprintBook {
         at: typeof bind.at === 'number' ? bind.at : Date.now(),
         survey: bind.survey && typeof bind.survey === 'object' ? bind.survey : null,
         ...(bind.protectExisting === true ? { protectExisting: true } : {}),
+        ...(typeof bind.continuedFrom==='number' && Number.isSafeInteger(bind.continuedFrom)
+          && bind.continuedFrom>0 && bind.continuedFrom<=(bind.at??0) && (bind.protectExisting || bind.startedAt!=null)
+          ? {continuedFrom:bind.continuedFrom} : {}),
         startedAt: bind.startedAt === null
           ? null
           : typeof bind.startedAt === 'number'

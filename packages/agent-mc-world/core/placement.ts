@@ -21,7 +21,8 @@ import {
   type SkillContext,
 } from './skill-context.ts';
 import { zhName } from './names.ts';
-import { breakPermissionNote, digBlock, dryLanding, gotoGoal, gotoGoalOnce, GoalVisibleBlockReach, reachCell, walkOnlyPath } from './travel.ts';
+import { breakPermissionNote, digBlock, dryLanding, gotoGoal, gotoGoalOnce, GoalVisibleBlockReach, reachCell, walkOnlyPath, Wedged, withParkourSuspended } from './travel.ts';
+import { placementApproach, PlacementRouteBlocked } from './placement-approach.ts';
 import { approachContainer, ContainerWaterApproachBlocked } from './container-water-footing.ts';
 import { INVENTORY_SLOTS, invCount, type InvItem } from './inventory.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
@@ -802,13 +803,14 @@ export function buildSpots(bot: Bot, call: PlaceCall & { state?: string }): Buil
  * stance with the actual material/face constraints, then walk to its feet cell.
  * This runs BEFORE the placement. It never retries a sent or uncertain click.
  */
-async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext, material: string): Promise<boolean> {
+async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext, material: string,
+  history: ReturnType<typeof placementApproach>, onDestination: (at: Cell) => void): Promise<boolean> {
   const pf = bot.pathfinder;
   const { cell } = spot;
   const start = bot.entity.position.floored();
   if (!pf?.movements || typeof pf.getPathFromTo !== 'function' || pf.goal != null
     || bot.entity.onGround !== true || (bot as Bot & { vehicle?: unknown }).vehicle || occupiedByMe(bot, cell)
-    || Math.hypot(start.x - cell.x, start.y - cell.y, start.z - cell.z) > PLACE_REACH) return false;
+    || Math.hypot(start.x - cell.x, start.y - cell.y, start.z - cell.z) > PLACE_REACH + 2) return false;
   checkAbort(ctx);
   const inScope = captureTemporaryScaffoldScope(bot);
   const before = blockAtCell(bot, cell);
@@ -819,11 +821,13 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
   goal.isEnd = node => {
     if ((node.x === start.x && node.z === start.z)
       || (node.x === cell.x && node.z === cell.z)
-      || Math.abs(node.y - start.y) > 1 || Math.hypot(node.x - cell.x, node.z - cell.z) > 5) return false;
+      || Math.abs(node.y - start.y) > (history.retry ? 3 : 1)
+      || Math.hypot(node.x - cell.x, node.z - cell.z) > 5 || history.excluded(node)) return false;
     const feet = new Vec3(node.x, node.y, node.z);
     return dryLanding(bot, feet) && !nearLavaAt(bot, feet)
       && clickable(feet.offset(.5, currentEyeHeight(bot), .5));
   };
+  const restoreParkour = withParkourSuspended(bot);
   const release = walkOnlyPath(bot);
   try {
     // getPathTo would replace the live pathfinder context. Only consume a
@@ -832,12 +836,13 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
     // entrance. Bound total work and yield between slices; reach and sight
     // are checked from the destination rather than from the original feet.
     const movements = pf.movements;
-    const detourSteps = 16;
+    const detourSteps = history.retry ? 28 : 16;
+    const slices = history.retry ? 8 : 4;
     const search = pf.getPathFromTo(movements, bot.entity.position, goal, {
-      timeout: 60, tickTimeout: 16, optimizePath: false, searchRadius: detourSteps,
+      timeout: 15 * slices, tickTimeout: 16, optimizePath: false, searchRadius: detourSteps,
     });
     let plan: PartiallyComputedPath | undefined;
-    for (let slice = 0; slice < 4; slice++) {
+    for (let slice = 0; slice < slices; slice++) {
       plan = search.next().value?.result;
       if (plan?.status !== 'partial') break;
       await yieldPlacementSearch();
@@ -851,9 +856,10 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
     const dest = plan.path.at(-1);
     if (!dest || !goal.isEnd(dest)) return false;
     checkAbort(ctx);
+    onDestination(dest);
     ctx.diag?.write({ lane: 'skill', event: 'build-stance-detour', taskId: ctx.taskId,
       msg: '参照面受阻，沿已核实的步行路线换站位后复核', data: { target: cell, start,
-        stance: { x: dest.x, y: dest.y, z: dest.z }, steps: plan.path.length } });
+        stance: { x: dest.x, y: dest.y, z: dest.z }, steps: plan.path.length, replan: history.retry } });
     await gotoGoalOnce(bot, new goals.GoalBlock(dest.x, dest.y, dest.z), ctx, Math.max(3_500, plan.path.length * 350));
     checkAbort(ctx);
     if (!inScope()) throw new SkillBlocked('施工换位期间世界或连接已变化', [], 'local', 'execution-context-changed');
@@ -861,12 +867,14 @@ async function walkToPlacementFace(bot: Bot, spot: BuildSpot, ctx: SkillContext,
     if (!after || before.stateId !== after.stateId || before.name !== after.name) {
       throw new SkillBlocked('施工换位时目标格已变化，先重新核验，未发出放置', [], 'local', 'target-not-ready');
     }
-    if (hitboxBlocks(bot, cell) || !clickable()) {
+    if (!dryLanding(bot, bot.entity.position.floored()) || nearLavaAt(bot, bot.entity.position.floored())
+      || hitboxBlocks(bot, cell) || !clickable()) {
       throw new SkillBlocked('施工换位后实测仍无可点击面，未发出放置', [], 'local', 'target-not-visible');
     }
     return true;
   } finally {
     release();
+    restoreParkour();
   }
 }
 
@@ -915,14 +923,40 @@ export async function gotoPlaceable(
       `当前悬停位置放不到 ${cellText(s.cell)}；先用 flight 调整空中位置，或 land 落地后再施工`,
     );
   }
+  // A route failure is scoped to the physical target, not the submitting task.
+  // Even on retry we probe again: a newly opened door may be far from the target.
+  const here = feetOf(bot);
+  const history = occludedMaterial && typeof bot.pathfinder?.getPathFromTo === 'function'
+    && Math.hypot(here.x - s.cell.x, here.y - s.cell.y, here.z - s.cell.z) <= PLACE_REACH + 2
+    ? placementApproach(bot, s.cell, occludedMaterial) : undefined;
+  let destination: Cell | undefined;
   try {
-    if (occludedMaterial && await walkToPlacementFace(bot, s, ctx, occludedMaterial)) return true;
+    if (history && occludedMaterial) {
+      if (await walkToPlacementFace(bot, s, ctx, occludedMaterial, history, at => { destination = at; })) {
+        history.clear();
+        return true;
+      }
+      if (history.retry) {
+        throw new PlacementRouteBlocked('复查未找到可安全步行且看得见参照面的新站位，已跳过原失败路线。先沿现有入口换到内侧或补其它可达格', false);
+      }
+    }
     await gotoGoal(bot, placementGoal(), ctx);
+    history?.clear();
     return true;
   } catch (err) {
     if (err instanceof Aborted || (err instanceof SkillBlocked
       && (err.code === 'navigation-location-changed' || err.code === 'execution-context-changed'))) throw err;
-    onBlocked?.(err);
+    checkAbort(ctx);
+    const routing = err instanceof Wedged || (err instanceof SkillBlocked && err.source === 'local'
+      && !(err instanceof PlacementRouteBlocked)
+      && (!err.code || ['pathfinder-planning-stalled', 'control-no-progress', 'pathfinder-no-path',
+        'route-timeout', 'route-obstructed', 'target-not-visible'].includes(err.code)));
+    if (history && routing) {
+      const canReplan = history.failed(destination);
+      const where = destination ? '站位 ' + cellText(destination) : '当前路线';
+      onBlocked?.(new PlacementRouteBlocked(where + ' 受阻，' + (canReplan ? '下次重新探查其他站位' : '先换施工面')
+        + '。' + err.message, canReplan, err instanceof Wedged ? 'control-no-progress' : err.code));
+    } else onBlocked?.(err);
     return false;
   }
 }

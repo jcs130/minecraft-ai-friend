@@ -57,7 +57,7 @@ export type BlueprintOp =
       replace?: Record<string, string>;
     }
   | { kind: 'plan'; request: LandscapePlanRequest }
-  | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[] }
+  | { kind: 'inspect'; key: string; cells?: BlueprintCellPosition[]; gapOffset?: number }
   | { kind: 'rehearse'; key: string; at?: PositionXYZ }
   | { kind: 'prep'; key?: string; targets?: ResourceTarget[]; label?: string }
   | { kind: 'patch'; key: string; baseContentHash: string; edits: BlueprintCellEdit[] }
@@ -427,8 +427,13 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
   }
   if (which === 'inspect') {
     const { cells } = body;
-    if (Object.keys(body).some(key => key !== 'key' && key !== 'cells')) {
-      return { error: `inspect 只接受 key 和可选的 cells（1–${BLUEPRINT_CELL_INSPECT_LIMIT} 个局部 [x,y,z] 整数坐标）` };
+    if (Object.keys(body).some(key => key !== 'key' && key !== 'cells' && key !== 'gapOffset')) {
+      return { error: `inspect 只接受 key 和可选的 gapOffset 或 cells（1–${BLUEPRINT_CELL_INSPECT_LIMIT} 个局部 [x,y,z] 整数坐标）` };
+    }
+    if (body.gapOffset!==undefined) {
+      if(cells!==undefined || typeof body.gapOffset!=='number' || !Number.isSafeInteger(body.gapOffset) || body.gapOffset<0)
+        return { error:'inspect.gapOffset 要非负整数，查实测缺口时不传设计坐标 cells' };
+      return {kind:'inspect',key:label.key,gapOffset:body.gapOffset};
     }
     if (cells === undefined) {
       return { kind: 'inspect', key: label.key };
@@ -517,7 +522,7 @@ export interface BlueprintReadyDraft extends BlueprintVersionIdentity {
   metrics: VoxelMetrics;
   repairText: string;
   at: number;
-  replacementBase?: BlueprintVersionIdentity & { preserveAnchors: boolean };
+  replacementBase?: BlueprintVersionIdentity & { preserveAnchors: boolean; continueWork?: boolean };
 }
 
 export interface BlueprintDesignJob {

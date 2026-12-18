@@ -56,6 +56,7 @@ import { rehearseBlueprintBuild, type BlueprintRehearsalResult } from './bluepri
 import { bboxFromAnchorSize } from './spatial-contracts.ts';
 import { blueprintCompanionConflictText } from './blueprint-submission.ts';
 import { BlueprintRetryBook } from './blueprint-retry.ts';
+import { approachTerrain, PlacementRouteBlocked } from './placement-approach.ts';
 import { ensureAxeForWoodWork, skillExcavate } from './skills-dig.ts';
 import { enterBlueprintBuildScaffold, enterBuildModePathGuard } from './pathfinder-perf.ts';
 import { isBuildModeDedicatedScaffold } from './scaffold-material.ts';
@@ -242,6 +243,8 @@ class PlacementApproaches {
   private stalls: Array<{ target: Cell; terrain: string; approach: string; recoveryTried: boolean }> = [];
   /** Cumulative dry approach stalls since the last actual block placement (survives 0.3-block micro-jitter). */
   private dryApproachStalls = 0;
+  // An unchanged blueprint may still have a different verified approach to try.
+  canReplan = false;
   private static readonly MAX_DRY_APPROACH_STALLS = 4;
 
   get dryStalls(): number {
@@ -255,14 +258,7 @@ class PlacementApproaches {
   notePlaced(): void {
     this.dryApproachStalls = 0;
     this.stalls = [];
-  }
-
-  private terrain(bot: Bot, cell: Cell): string {
-    const cells = [cell, ...NEIGHBORS6.map(([dx, dy, dz]) => ({ x: cell.x + dx, y: cell.y + dy, z: cell.z + dz }))];
-    return JSON.stringify(cells.map(at => {
-      const b = blockAtCell(bot, at);
-      return b ? [b.name, b.stateId] : null;
-    }));
+    this.canReplan = false;
   }
 
   async approach(bot: Bot, spot: BuildSpot, ctx: SkillContext, blocked: (reason: string) => void,
@@ -271,10 +267,10 @@ class PlacementApproaches {
     const start = { x, y, z };
     const distance = (p: Cell, q: Cell) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z);
     const dimension = dimensionOf(bot);
-    const terrain = this.terrain(bot, feetOf(bot));
+    const terrain = approachTerrain(bot, feetOf(bot));
     if (!this.stance || this.stance.dimension !== dimension || this.stance.terrain !== terrain
       || distance(this.stance.position, start) >= 0.3
-      || this.stalls.some(stall => this.terrain(bot, stall.target) !== stall.terrain)) {
+      || this.stalls.some(stall => approachTerrain(bot, stall.target) !== stall.terrain)) {
       this.stance = { position: start, dimension, terrain };
       this.stalls = [];
     }
@@ -295,6 +291,7 @@ class PlacementApproaches {
     return gotoPlaceable(bot, spot, ctx, error => {
       blocked(error instanceof Error ? error.message : String(error));
       if (!(error instanceof SkillBlocked)) return;
+      if (error instanceof PlacementRouteBlocked && error.canReplan) this.canReplan = true;
       const isRouteStall = error.code === 'pathfinder-planning-stalled'
         || error.code === 'control-no-progress'
         || error.code === 'pathfinder-no-path'
@@ -305,7 +302,7 @@ class PlacementApproaches {
       if (distance(start, bot.entity.position) >= 0.3) return;
       if (error.code === 'pathfinder-planning-stalled' || error.code === 'control-no-progress') {
         // The route already tried safe physical recovery. A second dry search from this stance adds no evidence.
-        this.stalls.push({ target, terrain: this.terrain(bot, target), approach,
+        this.stalls.push({ target, terrain: approachTerrain(bot, target), approach,
           recoveryTried: error.code === 'control-no-progress' });
         ctx.diag?.write({ lane: 'skill', event: 'build-approach-stalled', taskId: ctx.taskId,
           msg: '施工接近停滞，记录未发出目标放置的站位', data: { target, start, code: error.code, dryApproachStalls: this.dryApproachStalls },
@@ -3462,7 +3459,7 @@ export async function skillBuildBlueprint(
       + `${capped ? `(只回读了前 ${BLUEPRINT_READBACK_CAP} 格)` : ''}。`;
 
   // 回收放在回读之后:回读量的是施工结果,垫脚不该混进那一笔
-  if (before && placed === 0 && failures.length > 0
+  if (before && placed === 0 && failures.length > 0 && !approaches.canReplan
     && !/材料扣减仍待同步|材料数量尚未扣减/u.test(failures[0]!.text)) {
     blueprintRetries.remember(bot, before, retryScene(), failures[0]!.text);
   }

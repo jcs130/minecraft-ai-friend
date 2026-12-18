@@ -19,11 +19,12 @@ export function selectConstruction(goals: readonly Goal[], loaded: readonly stri
 }
 
 export function executionReference(g:Goal, key:string, scope:ProjectExecution['scope'], world:string, generation:number,
-  design:{versionId:string}, site:{anchor:PositionXYZ;startedAt:number|null}):ProjectExecution|null {
+  design:{versionId:string}, site:{anchor:PositionXYZ;startedAt:number|null;continuedFrom?:number}):ProjectExecution|null {
   const step=g.plan.steps.findIndex(s=>s.state==='pending');
-  if (!world || !design.versionId || step<0 || site.startedAt==null || !Number.isSafeInteger(g.at)) return null;
+  const siteStartedAt=site.continuedFrom ?? site.startedAt;
+  if (!world || !design.versionId || step<0 || siteStartedAt==null || !Number.isSafeInteger(siteStartedAt) || !Number.isSafeInteger(g.at)) return null;
   return { scope, world, generation, subject:'blueprint:'+key, instance:g.slot+':'+g.at, slot:g.slot,
-    revision:g.revision??1, step:step+1, blueprint:key, version:design.versionId, anchor:[...site.anchor], siteStartedAt:site.startedAt };
+    revision:g.revision??1, step:step+1, blueprint:key, version:design.versionId, anchor:[...site.anchor], siteStartedAt };
 }
 
 /** Only the executor can settle a dispatch. Unmatched jobs don't overwrite remembered evidence. */
@@ -84,20 +85,33 @@ export function checkedBlockerReason(reason:string, receipt:ProjectReceipt|undef
 
 /** Diff coordinates are local; every action candidate below is in absolute world coordinates.
  * Do not disclose the material of an unseen obstacle, infer permission, or call a cell reachable. */
-export function remainingCandidates(diff: BlueprintDiff, anchor:PositionXYZ):string {
-  if(diff.unknown) return '';
-  const cells:string[]=[];
-  const seen=new Set<string>();
+export function projectGapPage(diff:BlueprintDiff, anchor:PositionXYZ, offset=0, limit=16) {
+  if(diff.unknown) return;
+  const cells:{at:number[];item:string;conflict:boolean}[]=[];
+  let listed=0;
   for(const step of diff.remaining) {
-    if(step.method.kind!=='place' || seen.has(step.item)) continue;
-    const p=diff.placements[step.index]?.[0];
-    if(!p) continue;
-    seen.add(step.item);
-    const at=p.map((v,i)=>v+anchor[i]);
-    const occupied=diff.conflicts.some(c=>c.pos.every((v,i)=>v===at[i]));
-    cells.push(point(at)+short(step.item)+(occupied?'(冲突)':''));
-    if(cells.length>=4) break;
+    for(const p of diff.placements[step.index] ?? []) {
+      if(listed++ < offset || cells.length>=limit) continue;
+      const at=p.map((v,i)=>v+anchor[i]);
+      const conflict=diff.conflicts.some(c=>c.pos.every((v,i)=>v===at[i]));
+      cells.push({at,item:short(step.item),conflict});
+    }
   }
-  const gaps=diff.conflictCounts['should-be-air'];
-  return (cells.length?'按图待核世界格 '+cells.join('、')+'。':'')+(gaps?'另有设计净空占格×'+gaps+'。':'');
+  const missing=Number.isFinite(diff.total-diff.matched)?diff.total-diff.matched:listed;
+  return {missing, listed, offset, cells, nextOffset:offset+cells.length<listed?offset+cells.length:null,
+    airConflicts:diff.conflictCounts['should-be-air']};
+}
+
+export function describeGapPage(page:ReturnType<typeof projectGapPage>):string {
+  if(!page) return '';
+  const {missing,listed,offset,cells,nextOffset,airConflicts}=page;
+  const range=cells.length && (offset || nextOffset!=null) ? '（仅列第'+(offset+1)+'–'+(offset+cells.length)+'格）' : '';
+  const points=cells.map(c=>point(c.at)+c.item+(c.conflict?'(冲突)':'')).join('、');
+  const more=nextOffset!=null?'，续查 inspect.gapOffset='+nextOffset:'';
+  return (missing?'全图还差'+missing+'格'+range+(points?'，按图待核世界格 '+points:'')
+    +(listed<missing?'，另核多格结构或附属部分':'')+more+'。':'')+(airConflicts?'另有设计净空占格×'+airConflicts+'。':'');
+}
+
+export function remainingCandidates(diff: BlueprintDiff, anchor:PositionXYZ):string {
+  return describeGapPage(projectGapPage(diff,anchor,0,4));
 }

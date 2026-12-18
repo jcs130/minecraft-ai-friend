@@ -119,7 +119,8 @@ export function listBlueprintCatalog(options: { query?: string; limit?: number }
   const limit = Number.isFinite(requestedLimit) ? Math.max(0, Math.trunc(requestedLimit)) : catalog.length;
   return catalog.filter(asset => {
     const searchable = [asset.id, asset.name, categoryOf(asset), asset.description, ...asset.keywords].join(' ').toLowerCase();
-    return terms.every(term => searchable.includes(term));
+    return terms.every(term => /^[a-z0-9]+$/.test(term)
+      ? searchable.split(/[^a-z0-9]+/).includes(term) : searchable.includes(term));
   }).slice(0, limit).map(summarize);
 }
 

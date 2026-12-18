@@ -92,6 +92,8 @@ import { inventoryReadState } from './inventory-window-sync.ts';
 import { buriedBlueprintNote, residentialAnchor, type ResidentialGrade } from './blueprint-ground.ts';
 import { roomLayout } from './room-layout.ts';
 import { projectReading } from './project-reading.ts';
+import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
+import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
 import { currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
@@ -169,6 +171,7 @@ import { MinecraftChatProvenance, incomingPrivateParts, outgoingPrivateParts, is
 import { nearbySpeakerContext, type NearbySpeakerOrigin } from './nearby-speaker.mjs';
 import { chatInputEpoch, configureChatDedup, noteChatInput } from './chat-dedup.ts';
 import { PublicSpeechDrafts } from './public-speech-drafts.ts';
+import { PublicChatTurns, RejectedChatDrafts, sameDraft } from './public-chat-turns.ts';
 import { railwayReadout } from '../src/railway.ts';
 import {
   REPEATED_QUERY_RECEIPT, RoundOnceGate, roundTokenOf,
@@ -788,6 +791,9 @@ export class MinecraftWorld implements World {
   private readonly recentOutboundChats: Array<{ channel: 'public' | 'private'; to: string; norm: string; at: number; epoch: number; request?: string; use?: ReturnType<typeof requestedUse>; presencePing?: boolean }> = [];
   private readonly publicChatFloor = new PublicChatFloorTracker();
   private readonly publicSpeechDrafts = new PublicSpeechDrafts();
+  private readonly publicChatTurns = new PublicChatTurns();
+  private readonly bystanderDrafts = new RejectedChatDrafts();
+  private readonly pacedDrafts = new RejectedChatDrafts(30_000);
   private chatClassifierQueue: Promise<void> = Promise.resolve();
   private pendingChatClassifications = 0;
   private readonly incomingChatBindings = new Map<string, ChatRoutingBinding>();
@@ -848,6 +854,9 @@ export class MinecraftWorld implements World {
     this.publicChatFloor.reset();
     if (this.recentOutboundChats) this.recentOutboundChats.length = 0;
     this.publicSpeechDrafts?.reset();
+    this.publicChatTurns?.reset();
+    this.bystanderDrafts?.clear();
+    this.pacedDrafts?.clear();
     this.chatClassifierQueue = Promise.resolve();
     this.pendingChatClassifications = 0;
     this.lastAddressedSelfAt = this.lastAdvisoryPublicAt = this.publicRepliesSinceAddress = 0;
@@ -1107,6 +1116,7 @@ export class MinecraftWorld implements World {
     this.lastOutreachRefusal=undefined;
     if (channel === 'public') {
       this.publicSpeechDrafts?.input(now);
+      this.pacedDrafts.clear();
       this.lastAddressedSelfAt = Math.max(this.lastAddressedSelfAt, now);
       this.publicRepliesSinceAddress = 0;
     }
@@ -1291,11 +1301,14 @@ export class MinecraftWorld implements World {
     return dice >= 0.68;
   }
 
-  private outboundChatCooldown(line: string, now = Date.now()): {
+  private outboundChatCooldown(line: string, now = Date.now(), proactive = false): {
     reason: string; remainingMs: number; dedup?: boolean; draftKey?: string; publicLimit?: 'burst' | 'spacing' | 'quota'; globalWhisper?: true;
   } | null {
     const parsed = chatDeliveryMessage(line);
     if (!parsed) return null;
+    if (parsed.channel === 'public' && this.pacedDrafts.matches(parsed.text, undefined, now)) {
+      return { remainingMs: 1_000, reason:'该公屏草稿已因防刷屏结束，未排队。请勿换词重发。' };
+    }
     // Anti-duplicate guard (180s exact/near-dup, 300s repeated presence-ping) applies across all chatListen modes.
     const dedupWindowMs = 180_000;
     const presenceWindowMs = 300_000;
@@ -1341,7 +1354,8 @@ export class MinecraftWorld implements World {
         && entry.epoch === currentEpoch
         && now - entry.at < dedupWindowMs
         && (parsed.channel === 'public' || (entry.to === toKey && lastWhisperFromTarget <= entry.at))
-        && ((request && entry.request === request) || MinecraftWorld.isNearDuplicateOutboundChat(norm, entry.norm)));
+        && ((request && entry.request === request) || MinecraftWorld.isNearDuplicateOutboundChat(norm, entry.norm)
+          || (parsed.channel === 'public' && now-entry.at < 45_000 && sameDraft(norm,entry.norm))));
       if (dup) {
         const remainingMs = Math.max(1_000, dedupWindowMs - (now - dup.at));
         return {
@@ -1355,10 +1369,10 @@ export class MinecraftWorld implements World {
         };
       }
     }
-    return this.channelSpacing(parsed, currentEpoch, toKey, now);
+    return this.channelSpacing(parsed, currentEpoch, toKey, now, proactive);
   }
 
-  private channelSpacing(parsed: NonNullable<ReturnType<typeof chatDeliveryMessage>>, currentEpoch: number, toKey: string, now: number):
+  private channelSpacing(parsed: NonNullable<ReturnType<typeof chatDeliveryMessage>>, currentEpoch: number, toKey: string, now: number, proactive = false):
     ReturnType<MinecraftWorld['outboundChatCooldown']> {
     // Listening to everyone must not grant endless outbound turns. Allow a
     // greeting + one follow-up per channel, not a new invitation on each
@@ -1369,7 +1383,17 @@ export class MinecraftWorld implements World {
         entry.channel === parsed.channel && entry.epoch === currentEpoch
         && (parsed.channel === 'public' || entry.to === toKey)
         && now - entry.at < windowMs);
+      const last = recent.at(-1);
+      if (parsed.channel === 'public' && last && now-last.at < 4_000) {
+        return {remainingMs: last.at+4_000-now, publicLimit:'burst',
+          reason:'刚刚在公屏发过消息。本条未发，继续行动，勿换词重发。'};
+      }
       if (recent.length < 2) return null;
+      // In all-listen mode a far-away conversational partner may follow
+      // up without a mention. Credit one response to that peer, never an
+      // announcement, a different recipient or an arbitrary overheard line.
+      const peer = parsed.channel === 'public' && !proactive && this.publicChatTurns.continuation(now);
+      if (peer && !this.addressedElsewhere(parsed.text, peer)) return null;
       return {
         remainingMs: Math.max(1, windowMs - (now - recent[recent.length - 2]!.at)),
         ...(parsed.channel === 'public' ? { publicLimit: 'spacing' as const } : {}),
@@ -1437,10 +1461,11 @@ export class MinecraftWorld implements World {
     return this.outboundChatCooldown(line, now)?.reason ?? null;
   }
 
-  /** True only when this send spent an unsolicited turn. */
-  private recordOutboundChatSent(delivery: ChatDeliveryReceipt, now = Date.now()): boolean {
-    let outreach=false;
-    this.lastOutboundMcChatAt = now;
+  private addressedElsewhere(text: string, peer: string): boolean {
+    return gameChatAddress(text, [peer], Object.keys(this.bridge?.bot?.players ?? {})) === 'other';
+  }
+
+  private rememberChatSend(delivery: ChatDeliveryReceipt, now: number, proactive: boolean): void {
     const norm = MinecraftWorld.normalizeOutboundChat(delivery.text ?? '');
     if (norm) {
       const toKey = (delivery.to ?? '').trim().toLowerCase();
@@ -1455,6 +1480,14 @@ export class MinecraftWorld implements World {
       });
       while (this.recentOutboundChats.length > 16) this.recentOutboundChats.shift();
     }
+    if (delivery.channel === 'public') this.publicChatTurns.sent(now, proactive, peer => this.addressedElsewhere(delivery.text, peer));
+  }
+
+  /** True only when this send spent an unsolicited turn. */
+  private recordOutboundChatSent(delivery: ChatDeliveryReceipt, now = Date.now(), proactive = false): boolean {
+    let outreach=false;
+    this.lastOutboundMcChatAt = now;
+    this.rememberChatSend(delivery, now, proactive);
     if (delivery.channel === 'public') {
       if (delivery.text) this.publicChatFloor.recordBotPublic(delivery.text, now);
       if(delivery.text&&this.namedResponse(delivery.text,now)){
@@ -2698,7 +2731,10 @@ export class MinecraftWorld implements World {
         const site = this.blueprints.binding(g.blueprint);
         if (!site) return [];
         siteKeys.add(g.blueprint);
-        const measured = site.matchedCells != null && site.totalCells && site.totalCells > 0
+        const counts = this.billSurvey(g.blueprint,'peek')?.counts;
+        const measured = counts
+          ? '现场 ' + counts.matched + '/' + counts.total + ' 格，余 ' + (counts.total-counts.matched) + ' 格，冲突 ' + counts.conflicts + ' 格（优先于计划文字）'
+          : site.matchedCells != null && site.totalCells && site.totalCells > 0
           ? '上次实测 ' + site.matchedCells + '/' + site.totalCells + ' 格，竣工仍需核验'
           : '无实测格数，不能按游标认定完工';
         return ['#' + g.slot + ' ' + g.blueprint + ' @[' + site.anchor.join(',') + '] ' + measured];
@@ -2873,9 +2909,12 @@ export class MinecraftWorld implements World {
     // A newer blocked errand can coexist with one started build. Never infer
     // priority between sites, or turn a pause/derived hold into an opportunity.
     const projects = idleAndFree && !readiness.submerged && !attention.deferred && !attention.collaboration
-      && !attention.cue && !readiness.afterBlock && !readiness.engaging
-      && (attention.recheckSlot || attention.blockedGoalsOnly?.length)
-      ? goals.map(g => this.projectEvidence(g, supply, pendingBills)).filter(p=>p!==undefined) : [];
+      && !attention.cue && !readiness.engaging
+      ? attention.first?.blueprint
+        ? [this.projectEvidence(attention.first,supply,pendingBills)]
+        : !readiness.afterBlock && (attention.recheckSlot || attention.blockedGoalsOnly?.length)
+          ? goals.map(g => this.projectEvidence(g, supply, pendingBills)).filter(p=>p!==undefined) : []
+      : [];
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
@@ -3007,7 +3046,7 @@ export class MinecraftWorld implements World {
         ...(parked ? {parked} : {}),
         ...(check ? {recheck: check} : {}),
         ...(projectHold && !meal && !furnace ? {projectHold:{slot:projectHold.slot,revision:projectHold.revision ?? 1}} : {}),
-        ...((check || obstacle || blockedBuild) && !furnace && !meal && attention.project ? {project:attention.project} : {}),
+        ...((goal?.isBuild || check || obstacle || blockedBuild) && !furnace && !meal && attention.project ? {project:attention.project} : {}),
         ...(meal ? { meal } : {}),
         ...(goal ? { goal } : {}),
         ...(blockedBuild ? { blockedBuild } : obstacle ? { obstacle } : {}),
@@ -4354,12 +4393,16 @@ export class MinecraftWorld implements World {
     if (input.channel === 'nearby' && input.replyEligibility === 'eligible' && !this.incomingChatBindings.has(messageId)) {
       this.publicSpeechDrafts.input(observedAt);
     }
+    if (!this.incomingChatBindings.has(messageId)) this.publicChatTurns.receive(binding);
     this.incomingChatBindings.set(messageId, binding);
     while (this.incomingChatBindings.size > 256) {
       this.incomingChatBindings.delete(this.incomingChatBindings.keys().next().value!);
     }
     if (input.channel === 'public') {
-      if (binding.replyEligibility === 'eligible') this.publicBystanders.clear();
+      if (binding.replyEligibility === 'eligible') {
+        this.publicBystanders.clear();
+        this.bystanderDrafts.clear();
+      }
       else if (binding.replyEligibility === 'bystander') {
         const key = input.speaker.toLowerCase();
         this.publicBystanders.delete(key);
@@ -4383,7 +4426,7 @@ export class MinecraftWorld implements World {
         && trustedGameChatSender(whisper.uuid, bot.players[whisper.account]?.uuid)) return;
     }
     return {
-      error: '[mc_chat] 这段公屏是在和别人说话，不能代答或换私聊接话。仅在主动开启新话题时用 proactive:true。',
+      error: '[mc_chat] 这段公屏是在和别人说话，未发送。到此为止，不要换词、改参数或转私聊继续接话。',
       rejection: { reason: 'bystander_only_context', messageId: binding.messageId, replyEligibility: 'bystander' as const },
     };
   }
@@ -4413,6 +4456,9 @@ export class MinecraftWorld implements World {
           rejection: { reason: 'unknown_message_id', messageId: rawReplyTo } };
       }
       if (binding.replyEligibility === 'bystander' || binding.address === 'other') {
+        if (binding.channel === 'public' && typeof args.text === 'string') {
+          this.bystanderDrafts.reject(args.text, typeof args.to === 'string' ? args.to : undefined, now);
+        }
         return { error: '[mc_chat] 该公屏消息明确在叫其他玩家（旁听消息），不得代答或接话。聊天未发送。',
           rejection: { reason: 'bystander_addressed_other', messageId: rawReplyTo, replyEligibility: binding.replyEligibility } };
       }
@@ -4501,9 +4547,14 @@ export class MinecraftWorld implements World {
         args.to = rawTo;
       }
     }
-    if (!proactive && !matchedBinding) {
-      const blocked = this.bystanderRejection(typeof args.to === 'string' ? args.to : undefined, bot);
-      if (blocked) return blocked;
+    if (!matchedBinding || matchedBinding.replyEligibility !== 'eligible') {
+      const to = typeof args.to === 'string' ? args.to : undefined;
+      const blocked = this.bystanderRejection(to, bot);
+      const text = typeof args.text === 'string' ? args.text : '';
+      if (blocked && ((!proactive && !matchedBinding) || this.bystanderDrafts.matches(text,to,now))) {
+        this.bystanderDrafts.reject(text,to,now);
+        return blocked;
+      }
     }
     return {
       args,
@@ -4735,6 +4786,10 @@ export class MinecraftWorld implements World {
             delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId: batch.id }, true);
           });
         } catch (err) {
+          if (String(err).includes('LOCAL_CHAT_PACING') && !batch.recipient) {
+            this.endPacedDraft(text,now);
+            return false;
+          }
           if (dispatchStarted && activeInv) {
             this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
               status: 'unknown-delivery',
@@ -4747,6 +4802,7 @@ export class MinecraftWorld implements World {
           throw err;
         }
         const sent = delivery?.status === 'sent';
+        if (sent && delivery?.channel === 'public') this.rememberChatSend(delivery, now, false);
         if (sent && activeInv) {
           this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
             status: 'sent',
@@ -4852,6 +4908,11 @@ export class MinecraftWorld implements World {
     return this.hasNearbyCompanionOrNpc(bot, maxDist);
   }
 
+  private endPacedDraft(text:string, now:number):void {
+    this.publicSpeechDrafts.suppressed(text, now, 30_000);
+    this.pacedDrafts.reject(text, undefined, now);
+  }
+
   private sendPlayerChat(
     name: 'mc_chat' | 'mc_do',
     args: Record<string, unknown>,
@@ -4915,9 +4976,12 @@ export class MinecraftWorld implements World {
           return rejected(`邀约状态（${claim.status}）已变化或未完成接近核验（${claim.reason}），请先按当前任务回执核实后再说`);
         }
       }
-      const cooldown = this.outboundChatCooldown(text, now);
+      const cooldown = this.outboundChatCooldown(text, now, routing?.proactive);
       if (cooldown) {
-        if (parsed?.channel === 'public') this.publicSpeechDrafts.suppressed(parsed.text, now, cooldown.remainingMs);
+        if (parsed?.channel === 'public') {
+          if (!activeInv && cooldown.publicLimit === 'burst') this.endPacedDraft(parsed.text,now);
+          else this.publicSpeechDrafts.suppressed(parsed.text, now, cooldown.remainingMs);
+        }
         if (activeInv) {
           const parsedLine = chatDeliveryMessage(text);
           this.socialInvitations.recordRateLimitedFollowUp(scope, activeInv.invitationId, {
@@ -4973,7 +5037,7 @@ export class MinecraftWorld implements World {
         delivery = this.dispatchServerChat(line, () => { dispatchStarted = true; send(); }, { callId }, name === 'mc_chat');
       });
       if (name === 'mc_chat' && !delivery) return rejected('没有聊天发送回执，请核对原请求。');
-      const outreach = name==='mc_chat' && delivery && this.recordOutboundChatSent(delivery);
+      const outreach = name==='mc_chat' && delivery && this.recordOutboundChatSent(delivery, Date.now(),routing?.proactive);
       if (delivery) {
         if (activeInv) {
           this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
@@ -5034,11 +5098,17 @@ export class MinecraftWorld implements World {
         + promiseNote
         + (notes.length ? `\n${notes.join(';')}。` : '')), ...(delivery ? { meta: { chatDelivery: delivery, ...(hold ? {draftQuietUntil:hold.quietUntil} : {}) } } : {}) };
     } catch (error) {
-      if (error instanceof SkillNoop) {
-        return { text: this.toolLog(name, args, `[游戏聊天] ${error.message}（请勿重复调用 ${name}）`) };
-      }
-      if (String(error).includes('LOCAL_CHAT_PACING')) {
-        return { text: this.toolLog(name, args, `[游戏聊天] 触发防刷屏频率限制，本次未发出；请直接继续手头行动或 end_turn，勿立即重发 ${name}。`) };
+      const paced = String(error).includes('LOCAL_CHAT_PACING');
+      if (paced || error instanceof SkillNoop || String(error).includes('LOCAL_CHAT_DEDUP')) {
+        // The local transport wrapper rejects before the underlying socket.
+        // Entering bot.chat is not evidence that this line was dispatched.
+        if (paced && parsed?.channel === 'public') this.endPacedDraft(parsed.text,now);
+        const reason = paced ? '触发防刷屏频率限制，本次未发出'
+          : error instanceof SkillNoop ? error.message : '重复消息，本次未发出';
+        return { text: this.toolLog(name, args, `[游戏聊天] ${reason}；继续行动，勿重试 ${name}。`),
+          ...(paced ? { failed:true } : {}),
+          data: { status:'noop', code:paced?'CHAT_RATE_LIMITED':'CHAT_DUPLICATE', sent:false, terminal:true, retryable:false, goal_completed:false },
+          meta: { chatDelivery: { protocol:'agent-mc/chat-delivery/v1', status:'rejected', dispatchStarted:false } } };
       }
       if (dispatchStarted && activeInv) {
         this.socialInvitations.recordClientSend(scope, activeInv.invitationId, {
@@ -5313,7 +5383,8 @@ export class MinecraftWorld implements World {
     const obstacles=evidence?.reference.slot===goal.slot && evidence.conflicts.length
       ? '上次占格 '+conflictLine(evidence.conflicts)+'。' : '';
     const candidates=live && 'candidates' in live ? live.candidates : '';
-    return { ...card, next: obstacles+(candidates??'')+card.next };
+    return { ...card, next: obstacles+(candidates??'')+card.next,
+      ...(live ? {measurement:{version:this.blueprints.get(goal.blueprint)!.versionId, ...live.counts}} : {}) };
   }
 
   private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list'], mode?: 'reserve' | Set<string>) {
@@ -5595,8 +5666,10 @@ export class MinecraftWorld implements World {
             ...(resolved.rejection ? {
               // Implicit replies bypass the proactive rate window. Preserve
               // that route but still classify a missing binding before send.
-              feedback: { outcomeKind:'fail_precondition' as const, code:'chat.'+resolved.rejection.reason },
-              data: { status:'not_dispatched', sent:false, code:'chat.'+resolved.rejection.reason, chatRoutingRejection:resolved.rejection },
+              feedback: { outcomeKind:'fail_precondition' as const, code:'chat.'+resolved.rejection.reason,
+                ...(resolved.rejection.replyEligibility === 'bystander' ? {terminalNoRetry:true as const} : {}) },
+              data: { status:'not_dispatched', sent:false, code:'chat.'+resolved.rejection.reason, chatRoutingRejection:resolved.rejection,
+                ...(resolved.rejection.replyEligibility === 'bystander' ? {terminal:true,retryable:false,goal_completed:false} : {}) },
               meta: { chatRoutingRejection:resolved.rejection },
             } : {}),
           };
@@ -8504,7 +8577,7 @@ export class MinecraftWorld implements World {
         const refusal = this.extensionGoalDropRejection?.(goal);
         if (refusal) { markPackRejection?.(); return `[mc_goal 失败] #${goal.slot} v${goal.revision ?? 1} 未撤销。${refusal}`; }
         const site=goal.blueprint ? this.blueprints?.binding?.(goal.blueprint) : null;
-        if (goal.blueprint && site?.startedAt!=null && op.confirmation?.cancelProject!==goal.blueprint) {
+        if (goal.blueprint && (site?.startedAt!=null || site?.protectExisting) && op.confirmation?.cancelProject!==goal.blueprint) {
           return '[mc_goal 失败] 已开工，未撤销。卡住先 block 或 pause，保留工地、材料与原目标；永久取消才给 drop 加 cancelProject:'+JSON.stringify(goal.blueprint)+'。';
         }
       }
@@ -8550,6 +8623,25 @@ export class MinecraftWorld implements World {
         : old && op.kind === 'revise' && op.expectedRevision === (old.revision ?? 1)
           ? { ...old, ...op, kind: old.kind } : op.kind === 'resume' ? old : undefined;
       if (next) {
+        if(op.kind==='add' && !this.extensionGoalIdentity?.(next)) {
+          const keys=this.blueprints?.list?.().map(d=>d.key) ?? [];
+          const proposed={...op,kind:op.trackingKind};
+          const unresolved=unavailableBuildKey(proposed,keys);
+          if (unresolved) return '[mc_goal 失败] 未装载图纸「'+unresolved+'」，没有可验收的工地。先查目录、导入或设计，再用实际 blueprint 键登记；可单独安排选图。';
+          const resolved=resolveConstructionLink(proposed,keys,this.blueprints);
+          const key=op.blueprint || resolved;
+          if (key) {
+            const prior=table.list.find(g=>!this.extensionGoalIdentity?.(g) &&
+              (g.blueprint || (g.kind==='build' && g.target))===key);
+            if (prior) return '[mc_goal 失败] 图纸「'+key+'」已有工程 #'+prior.slot+'，请核实已有步骤并用 revise 或 resume，不要另建平行进度。';
+            if(resolved) {
+              op.blueprint=resolved;
+              op.trackingKind='build';
+              op.target=resolved;
+              Object.assign(next,{blueprint:resolved,kind:'build',target:resolved});
+            }
+          }
+        }
         const conflict = this.goalConflict(next, table.list.filter(g => g !== old), old?.slot, markPackRejection);
         if (conflict) return '[mc_goal 失败] ' + conflict;
         if (op.kind === 'revise' && op.restartAttempt && old) {
@@ -10433,7 +10525,8 @@ export class MinecraftWorld implements World {
     if (!design.plan.steps.some(s => s.item === 'water_bucket')) {
       const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格。已扣除实测符合的格子。';
       const candidates=remainingCandidates(d,b.anchor);
-      return { remaining, text:text+candidates, summary:text+candidates, pct, counts, candidates };
+      return { remaining, text:text+candidates, summary:text+candidates, pct, counts, candidates,
+        gapPage:(offset:number)=>projectGapPage(d,b.anchor,offset) };
     }
     const water = remaining.filter(s => s.item === 'water_bucket').reduce((n,s) => n+s.cells,0);
     const needs = billForSteps(remaining).lines
@@ -10446,7 +10539,7 @@ export class MinecraftWorld implements World {
       + (needs.length > 0 ? '；其余待施工用料 ' + needs.slice(0,4).join('、') + (needs.length > 4 ? '等' : '') : '；其余用料无需再收集')
       + (blocks ? '；占格 ' + blocks + '。如继续，核准后用原蓝图 build confirm:true 按格处理，勿整片挖' : '');
     const summary = '全图 ' + d.matched + '/' + d.total + ' 格，待补源水 ' + water + ' 格' + (blocks ? '，占格 ' + blocks : '');
-    return { remaining, text, summary, pct, counts };
+    return { remaining, text, summary, pct, counts, gapPage:(offset:number)=>projectGapPage(d,b.anchor,offset) };
   }
 
   /** Avoid surveying ordinary projects on every tick. */
@@ -10558,9 +10651,14 @@ export class MinecraftWorld implements World {
       const progress = blueprintProgress(current.plan.steps, cursor);
       const eff = this.blueprints.effectiveProgress(current, binding);
       const live = this.billSurvey(op.key, 'refresh');
+      const page=live?.gapPage?.(op.gapOffset??0);
+      if(op.gapOffset!==undefined && !page)
+        return {text:'[mc_blueprint] 该工地现场未完整读到，无法给出缺口分页。先在安全外沿复测。',failed:true};
       const pct = live?.pct ?? eff.pct;
       const remBill = live?.remaining ?? this.blueprintRemainingBill(op.key, 'confirmed');
-      const billNote = live?.text ?? this.blueprints.noteOf(op.key, remBill ?? []);
+      const billNote = live && page
+        ? live.text.slice(0,live.text.length-(live.candidates?.length??0))+describeGapPage(page)
+        : live?.text ?? this.blueprints.noteOf(op.key, remBill ?? []);
       const top = materialsTop(current.plan);
       const short = remBill ? this.blueprints.shortest(current, cursor, remBill) : null;
       const carriedAll = (this.bridge?.bot?.inventory?.items?.() ?? [])
@@ -10584,6 +10682,7 @@ export class MinecraftWorld implements World {
         totalSteps: progress.steps.total, placeCells: current.plan.placeCells,
         versionId: current.versionId, contentHash: current.contentHash,
         anchor, cursor, progressPct: pct, topMaterials: top,
+        ...(page && live ? {measurement:{...live.counts,...page}} : {}),
       };
       return {
         text: `[mc_blueprint] 「${op.key}」${current.name ? `「${current.name}」` : ''} `
@@ -10596,7 +10695,8 @@ export class MinecraftWorld implements World {
           + resumeNote
           + (candidate ? '，齐地试算 at:['+candidate.join(',')+']，站立 Y'+(candidate[1]+1) : '')
           + (live && pct === 100 && anchor ? '\n' + (this.roomLayoutHint(op.key) ?? '') : '')
-          + `；用料 top: ${top}。`
+          + (live ? '；实测余料 '+(billForSteps(live.remaining).lines.slice(0,8).map(row=>row.item+'×'+row.need).join('、')||'无')+'。'
+            : `；整图用料 top: ${top}。`)
           + replaceHint
           + '\n查设计用 inspect:{key,cells:[[x,y,z]]}（图内从 0 起算，世界坐标须减锚点）；施工用 mc_do build。',
         meta: { blueprintSummary },
@@ -10680,7 +10780,8 @@ export class MinecraftWorld implements World {
     const draft: BlueprintReadyDraft = {
       kind: 'ready', sourceJobId: null, label: { key: current.key, name: current.name },
       versionId: createBlueprintVersionId(), contentHash: blueprintContentHash(blueprint),
-      replacementBase: { versionId: current.versionId, contentHash: current.contentHash, preserveAnchors: true },
+      replacementBase: { versionId: current.versionId, contentHash: current.contentHash, preserveAnchors: true,
+        continueWork: guarded && preserveBuilt },
       blueprint, plan, metrics, repairText: '', at: Date.now(),
     };
     const promoted = this.blueprintPromote(draft);
@@ -13604,47 +13705,26 @@ export class MinecraftWorld implements World {
     return this.idleUnavailableReason() === null;
   }
 
-  /** 自动对齐建造目标与已装载蓝图键，防止目标板长期挂着已弃用旧蓝图名（如 castle-keep-v2）而实际在盖新版。 */
+  /** Restore only a provable in-scope link. Never choose a goal slot for the host. */
   protected syncGoalBlueprintLinks(table: GoalTable): boolean {
-    const loadedKeys = this.blueprints.list().map((s) => s.key).sort((a, b) => b.length - a.length);
-    if (loadedKeys.length === 0) return false;
-    let changed = false;
-    for (const g of table.list) {
-      // revise can turn a scouting goal into construction without replacing its
-      // old kind. Only bind an unambiguous, already sited design in this realm.
-      const changedIntent = !g.blueprint && !g.progress && !g.target
-        && /^(?:explore|exploration|探索)$/iu.test(g.kind ?? '')
-        && /^(?:完成|建好|盖好|搭好|建造|继续施工|继续建造|完工|finish building|complete construction)/iu.test(g.text.trim())
-        && !/(?:参观|寻找|考察|选址|探索|备料|设计|供应|清单|拆除|拆掉|放弃|取消|路过)/u.test(g.text.split(/[（(，。]/u, 1)[0]);
-      const explicit = (!g.kind || changedIntent) && !g.blueprint ? loadedKeys.filter(key => {
-        if (!g.text.includes(key) || !this.blueprints.binding(key)) return false;
-        if (!changedIntent) return true;
-        const escaped = key.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
-        return new RegExp('(?:^|[^A-Za-z0-9_-])' + escaped + '(?=$|[^A-Za-z0-9_-])', 'u').test(g.text);
-      }) : [];
-      if (changedIntent && explicit.length === 1) {
-        g.kind = 'build';
-        changed = true;
-      }
-      const isBuild = g.kind === 'build' || g.kind === '建造' || Boolean(g.blueprint)
-        || (!g.kind && explicit.length === 1 && /(?:盖完|建造|施工|搭建|竣工|建好|finish building)/iu.test(g.text));
-      if (!isBuild) continue;
-      const curBp = g.blueprint;
-      if (curBp && this.blueprints.get(curBp)) {
-        if (g.target && g.target !== curBp && !this.blueprints.get(g.target) && g.text.includes(curBp)) {
-          g.target = curBp;
-          changed = true;
+    const keys=this.blueprints.list().map(d=>d.key);
+    if(!keys.length) return false;
+    let changed=false;
+    for(const g of table.list) {
+      if(g.blueprint && this.blueprints.get(g.blueprint)) {
+        if(g.target && g.target!==g.blueprint && !this.blueprints.get(g.target) && g.text.includes(g.blueprint)) {
+          g.target=g.blueprint;
+          changed=true;
         }
         continue;
       }
-      const targetMatch = g.target && this.blueprints.get(g.target) ? g.target : null;
-      const matched = targetMatch ?? explicit[0] ?? loadedKeys.find((k) => g.text.includes(k));
-      if (matched) {
-        g.blueprint = matched;
-        g.progress = null;
-        if (!g.target || !this.blueprints.get(g.target)) g.target = matched;
-        changed = true;
-      }
+      const key=resolveConstructionLink(g,keys,this.blueprints);
+      if (!key || table.list.some(other=>other!==g && other.blueprint===key)) continue;
+      g.kind='build';
+      g.blueprint=key;
+      g.target=key;
+      g.progress=null;
+      changed=true;
     }
     return changed;
   }

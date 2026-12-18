@@ -2,6 +2,7 @@ import type { GoalMaterialRow } from './goal-materials.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 
 interface SiteReading {
+  protectExisting?: boolean;
   anchor: readonly number[];
   startedAt: number | null;
   matchedCells?: number;
@@ -14,7 +15,7 @@ export function projectReading(goal: MinecraftGoal, site: SiteReading | undefine
   materials: readonly GoalMaterialRow[], pending: ReadonlySet<string>, free: number | null,
   position?: {x: number; z: number}, live?: {matched:number; total:number; conflicts:number}) {
   const key = goal.blueprint;
-  if (!key || goal.status === 'paused' || !site || site.startedAt == null
+  if (!key || goal.status === 'paused' || !site || (site.startedAt == null && !site.protectExisting)
     || site.anchor.length !== 3 || !site.anchor.every(Number.isSafeInteger)) return;
   const {matchedCells, totalCells} = site;
   const measured = matchedCells != null && totalCells != null && Number.isSafeInteger(matchedCells)
@@ -24,7 +25,7 @@ export function projectReading(goal: MinecraftGoal, site: SiteReading | undefine
   const current = !incomplete && live && [live.matched,live.total,live.conflicts].every(Number.isSafeInteger)
     && live.matched>=0 && live.matched<=live.total && live.total>0 && live.conflicts>=0;
   const state = '#' + goal.slot + ' 工地' + where + (current
-    ? ` 现场匹配${live.matched}/${live.total}格，冲突${live.conflicts}格`
+    ? ` 现场匹配${live.matched}/${live.total}格，冲突${live.conflicts}格，余${live.total-live.matched}格`
     : measured ? ' 上次匹配' + matchedCells + '/' + totalCells + '格' : ' 格数待核');
   if (incomplete && position && Number.isFinite(position.x) && Number.isFinite(position.z)) {
     const dx = site.anchor[0]! - position.x, dz = site.anchor[2]! - position.z;
