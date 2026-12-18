@@ -8,6 +8,7 @@ export * from './voxel-scene.ts';
 export * from './java-client.ts';
 export * from './options.ts';
 export * from './work-state.ts';
+export * from './project-execution.ts';
 export type { InventoryOrganization, InventoryDisposition, OrganizationStack, OrganizationMove,
   InventoryOrganizationPlan, InventoryOrganizationPlanView, InventoryShortcutExchange } from '../../core/inventory-organization.ts';
 export * from './chat-delivery.ts';

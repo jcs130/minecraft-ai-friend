@@ -45,6 +45,11 @@ it('keeps only the most recent measured unfinished site, subordinate to an expli
   expect(read('construction')).toContain('#1 old @[42,64,7]');
   expect(read('construction')).not.toContain('hut');
   w.setGoal({drop:1});
+  expect(w.goalTable().list).toHaveLength(1);
+  const cancel = {slot:1,expectedRevision:w.goalTable().list[0].revision,reason:'owner cancelled'};
+  expect(w.setGoal({drop:{...cancel,cancelProject:'hut'}})).toContain('已开工，未撤销');
+  expect(read('construction')).toContain('#1 old @[42,64,7]');
+  w.setGoal({drop:{...cancel,cancelProject:'old'}});
   const line = read('construction');
   expect(line).toContain('hut @[12,64,7] 上次实测 91/160 格');
   expect(line).toContain('勿自动续单');

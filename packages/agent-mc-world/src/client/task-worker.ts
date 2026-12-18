@@ -55,7 +55,7 @@ const RESUMABLE_STATUSES = new Set<MinecraftTaskSnapshot['status']>([
 
 const VALID_ROLES = new Set<MinecraftTaskRole>(['builder', 'gatherer', 'explorer', 'maintenance', 'general']);
 
-function publicStep({ text: _text, ...step }: MinecraftTaskStep): MinecraftTaskStep { return step; }
+function publicStep({ text: _text, watchdog: _watchdog, ...step }: MinecraftTaskStep): MinecraftTaskStep { return step; }
 
 /** One background goal per body. Native requests and game observations remain separate evidence. */
 export class MinecraftTaskWorker {
@@ -448,6 +448,8 @@ export class MinecraftTaskWorker {
           ? await this.body.pollTaskTerminal?.(step.execution.kind, step.execution.id, signal) : null;
         const terminal = live ?? await this.body.readTaskTerminal?.(run, step.execution.kind, step.execution.id, signal);
         if (terminal) {
+          if (!terminal.terminal || terminal.kind !== step.execution.kind || terminal.id !== step.execution.id)
+            throw new TaskReferenceError('Unconfirmed or mismatched terminal. Reconcile the original execution ID.');
           const { kind, id, phase } = terminal;
           step.execution = { kind, id, phase, terminal: true };
           if (live) { step.returned = true; step.failed = phase !== 'completed'; }
@@ -553,7 +555,11 @@ export class MinecraftTaskWorker {
         if (request?.reason === 'request_not_found') return { ...step, requiresBody: false };
         return structuredClone(step);
       }
-      const execution = outcome.execution && (this.body.task(outcome.execution.kind, outcome.execution.id) ?? outcome.execution);
+      const original = outcome.execution;
+      const execution = original && (this.body.task(original.kind, original.id) ?? original);
+      if (execution && original && (execution.id !== original.id || execution.kind !== original.kind
+          || step.execution && (step.execution.id !== execution.id || step.execution.kind !== execution.kind)))
+        throw new TaskReferenceError('Mismatched execution. Reconcile the original request ID.');
       return { ...step, returned: true, failed: outcome.failed === true,
         text: capModelText(execution?.terminal ? JSON.stringify(execution) : outcome.text, 3200),
         ...(execution ? { execution: { kind: execution.kind, id: execution.id, phase: execution.phase, terminal: execution.terminal } } : {}) };

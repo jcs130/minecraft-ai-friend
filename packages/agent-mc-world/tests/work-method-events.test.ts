@@ -17,7 +17,8 @@ describe('work method event scheduling',()=>{
       const run=r.runner.start({...request,code:`
         await mc.do([{skill:'chat',text:'first'}]);
         await mc.do([{skill:'chat',text:'second'}]);
-        return {schema:'agent-mc.work/v1',outcome:'completed',goalCompleted:true,remaining:[],inventoryDelta:{}};`});
+        return {schema:'agent-mc.work/v1',routine:${JSON.stringify(request.routine!.id)},version:${request.routine!.version},
+          outcome:'completed',goalCompleted:true,remaining:[],inventoryDelta:{}};`});
       expect((await methodEnded(r,run.id)).status).toBe('completed');
       const delivered=r.host.events.map((event,i)=>({event,options:r.host.pushOpts[i]}));
       const substeps=delivered.filter(row=>row.event.type==='minecraft.task'&&row.event.execution?.kind==='task');
@@ -33,6 +34,19 @@ describe('work method event scheduling',()=>{
       expect(classifyWake({...terminal!.event,trigger:terminal!.options?.trigger}).wake).toBe(false);
       expect(terminal?.event.meta).toMatchObject({work:{goalCompleted:true,outcome:'completed'}});
       expect(terminal?.event.blobs?.some(blob=>blob.name==='work-run.json')).toBe(true);
+    } finally {r.close();}
+  });
+
+  it('archives an unverified result but never hands its claimed completion to the host', async () => {
+    const r=methodHarness();
+    try {
+      const request=prepareWorkRoutine('restock',{dimension:'overworld',chest:[1,64,0],items:[{item:'bread',count:1}]});
+      const run=r.runner.start({...request,code:`return {schema:'agent-mc.work/v1',outcome:'completed',goalCompleted:true,remaining:[],inventoryDelta:{}};`});
+      await methodEnded(r,run.id);
+      const terminal=r.host.events.find(event=>event.type==='minecraft.method');
+      expect(terminal?.execution).toMatchObject({terminal:true,phase:'blocked',goalCompleted:false,evidence:{code:'work_unverified'}});
+      expect(terminal?.meta).not.toHaveProperty('work');
+      expect(terminal?.blobs?.some(blob=>blob.name==='work-run.json')).toBe(true);
     } finally {r.close();}
   });
 

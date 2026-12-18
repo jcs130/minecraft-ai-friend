@@ -511,9 +511,10 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           anyOf: [{ type: 'integer', minimum: 1, maximum: GOAL_SLOTS }, {
             type: 'object', additionalProperties: false, required: ['slot', 'expectedRevision', 'reason'],
             properties: { slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
-              expectedRevision: { type: 'integer', minimum: 1 }, reason: { type: 'string', minLength: 1, maxLength: 2000 } },
+              expectedRevision: { type: 'integer', minimum: 1 }, reason: { type: 'string', minLength: 1, maxLength: 2000 },
+              cancelProject: { type:'string', minLength:1, description:'永久撤销已开工项目须明确原蓝图键。受阻请用 block 或 pause。' } },
           }],
-          description: '永久撤销。仅活动目标可只给槽位号。',
+          description: '永久撤销。仅未开工的活动目标可只给槽位号。',
         },
       },
       required: [],

@@ -7314,7 +7314,7 @@ export class Executor {
     if (top === 0) return null;
     const mins = Math.round(BLOCKED_HEADLINE_WINDOW_MS / 60_000);
     const escalate = top >= 3
-      ? '（勿在主循环继续原地重试：请把清障/备料/续建交由 mc_worker {"action":"start","role":"builder|gatherer","goal":"...","context":"关键坐标与挡路块"} 独立专注处理，或调用 mc_analyze {"op":"diagnose","brief":"..."} 深度查因）'
+      ? '（这是同类统计。核对原动作的具体阻碍，换可达面、改前置步骤或先推进独立部分；条件未变别重复派单。）'
       : '';
     return `⚠ 这一类受阻在过去 ${mins} 分钟里已经是第 ${top} 次${escalate}\n`;
   }

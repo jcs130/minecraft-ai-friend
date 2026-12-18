@@ -13,16 +13,26 @@ function fixture() {
   const call=h.world.tools().find(t=>t.name==='mc_script')!;
   return {
     close:()=>{ undo(); h.close(); },
-    async routine(id:string,params:Record<string,unknown>) {
-      const r=await call.handler({routine:{op:'run',id,params}},{role:'main',log:h.host.log});
-      expect(r.execution,r.text).toMatchObject({kind:'method',phase:'accepted',terminal:false});
+    async routine(id:string,params:Record<string,unknown>,waitMs=0) {
+      const r=await call.handler({routine:{op:'run',id,params},waitMs},{role:'main',log:h.host.log});
+      if (!waitMs) expect(r.execution,r.text).toMatchObject({kind:'method',phase:'accepted',terminal:false});
       const run=await methodEnded(h,1);
       const e=h.host.events.find(e=>e.execution?.id===r.execution!.id&&e.execution?.terminal);
-      return {run,meta:e?.meta,execution:e?.execution};
+      return {run,meta:e?.meta,execution:e?.execution,admission:r.execution};
     },
   };
 }
 describe('built-in routine observations and terminals',()=>{
+  it('preserves the same trusted blocker in a waited admission and the async method event',async()=>{
+    const h=fixture();
+    try {
+      const out=await h.routine('camp_torch_patrol',{dimension:'minecraft:ridge',minHealth:80},3000);
+      const terminal={kind:'method',id:out.execution?.id,phase:'blocked',terminal:true,
+        evidence:{sourceHash:out.run.sourceHash,routine:{id:'camp_torch_patrol'},code:'low_health',work:{reason:'low_health'}}};
+      expect(out.execution).toMatchObject(terminal);
+      expect(out.admission).toMatchObject(terminal);
+    } finally { h.close(); }
+  });
   it.each([
     ['camp_torch_patrol',{}],
     ['restock',{chest:[1,64,0],items:[{item:'bread',count:1}]}],

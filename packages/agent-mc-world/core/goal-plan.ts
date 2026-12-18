@@ -317,7 +317,7 @@ function parseProbe(value: unknown, path: string): GoalProbe | { error: string }
     const matched = body.matched === undefined ? null : parseCompare(body.matched, `${path}.matched`);
     if (matched && 'error' in matched) return matched;
     const loaded = typeof body.loaded === 'boolean' ? body.loaded : null;
-    if (loaded === null && matched === null) return { error: `${path} 至少给 loaded 或 matched` };
+    if (loaded === null && matched === null) return { error: `${path} 至少给 loaded 或 matched。查是否存在用 loaded:true；进度用 matched:">=12"（12 改为实际目标格数），保留核验条件。查缺料请用物资读数。` };
     if (loaded === false && matched !== null) return { error: `${path} 不能同时要求 loaded=false 和 matched` };
     return { source, key, loaded, matched };
   }

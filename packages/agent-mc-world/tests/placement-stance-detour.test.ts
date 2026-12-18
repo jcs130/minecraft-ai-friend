@@ -65,6 +65,22 @@ it('retains the explicit requested face in a blueprint and never digs the occlud
   expect(bot.dig).not.toHaveBeenCalled();
 });
 
+it('finds an entrance beyond the short straight-line radius without cutting the wall', async () => {
+  const { bot, click, diag, ctx, h } = scenario();
+  for (let x=-5; x<=5; x++) for (const y of [64,65]) h.set(x,y,1,'cobblestone');
+  const work = skillBuild(bot,{skill:'build',on:[{at:[0,63,2],face:'up'}],material:'crafting_table'},
+    ctx, undefined, {inBlueprint:true}).catch(err => err);
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(await work).toContain('放下了工作台');
+  const detour = diag.mock.calls.find(([row])=>row.event==='build-stance-detour')?.[0];
+  expect(detour.data.steps).toBeGreaterThan(6);
+  expect(detour.data.steps).toBeLessThanOrEqual(16);
+  expect(detour.data.stance.z).toBeGreaterThan(1);
+  expect(bot.dig).not.toHaveBeenCalled();
+  expect(click).toHaveBeenCalledTimes(1);
+  expect(bot.pathfinder.movements.canDig).toBe(true);
+});
+
 it.each([
   ['air', 63, '施工换位后实测仍无可点击面'],
   ['crafting_table', 64, '施工换位时目标格已变化'],
