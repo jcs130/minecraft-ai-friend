@@ -2857,14 +2857,17 @@ export class MinecraftWorld implements World {
       ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
     const idleAndFree = performanceActivity?.mode === 'idle' && !riding && !performanceActivity.inventoryRecovery
       && !queue?.hold && !queue?.running && !queue?.waiting.length && !readiness.commandBusy && readiness.windowId==null && !readiness.escaping;
+    // A newer blocked errand can coexist with one started build. Never infer
+    // priority between sites, or turn a pause/derived hold into an opportunity.
+    const projects = idleAndFree && !readiness.submerged && !attention.deferred && !attention.collaboration
+      && !attention.cue && !readiness.afterBlock && !readiness.engaging
+      && (attention.recheckSlot || attention.blockedGoalsOnly?.length)
+      ? goals.map(g => this.projectEvidence(g, supply, pendingBills)).filter(p=>p!==undefined) : [];
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
-        project: idleAndFree && !readiness.submerged && !attention.deferred && !attention.collaboration
-          && !attention.cue && !readiness.afterBlock && !readiness.engaging && goals.length === 1
-          && (attention.recheckSlot || attention.blockedGoalsOnly?.length)
-          ? this.projectEvidence(goals[0], supply, pendingBills) : undefined,
+        project: projects.length === 1 ? projects[0] : undefined,
       }, readiness.meal) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
@@ -2942,7 +2945,11 @@ export class MinecraftWorld implements World {
     const obstacle = last && last.blockerReason ? {
       slot:last.slot, revision:last.revision ?? 1, reason:last.blockerReason.slice(0,120),
     } : undefined;
-    const blockedBuild = !goal ? goals.flatMap(g => {
+    const projectHold = obstacle && attention.project && stalled && stalled.length > 1
+      ? goals.find(g => g.slot === attention.project!.slot && stalled.includes(g.slot)
+        && g.status === 'blocked' && !g.recheckHold && (g.revision ?? 1) === attention.project!.revision)
+      : undefined;
+    const blockedBuild = !goal && !projectHold ? goals.flatMap(g => {
       if (g.status !== 'blocked' || g.recheckHold) return [];
       const bpKey = g.blueprint ?? (g.kind === 'build' ? g.target : null);
       if (!bpKey || !/缺|羊毛|材料|蓝图/u.test(g.blockerReason ?? '')) return [];
@@ -2986,6 +2993,7 @@ export class MinecraftWorld implements World {
         sampledAtMs: now,
         ...(parked ? {parked} : {}),
         ...(check ? {recheck: check} : {}),
+        ...(projectHold && !meal && !furnace ? {projectHold:{slot:projectHold.slot,revision:projectHold.revision ?? 1}} : {}),
         ...((check || obstacle || blockedBuild) && !furnace && !meal && attention.project ? {project:attention.project} : {}),
         ...(meal ? { meal } : {}),
         ...(goal ? { goal } : {}),
