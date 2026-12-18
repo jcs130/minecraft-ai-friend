@@ -1,4 +1,4 @@
-"""Rebuild the qd29 plugin set and compare it against the published files.
+"""Rebuild the qd30 branch candidate and compare it against the checked-in files.
 
 Run in an independent checkout. Outputs go to module/build only. Never pass a
 server directory. Like build.py, a missing compile dependency is downloaded
@@ -58,18 +58,18 @@ def assemble(cache):
 
 def main(cache):
     jars = compile_plugins(cache)
-    with ZipFile(HERE / NAME) as published:
+    with ZipFile(HERE / NAME) as candidate:
         for module, file in sorted(jars.items()):
-            if file.read_bytes() != published.read("plugins/" + file.name):
-                raise ValueError(f"{module} differs from the published plugin, check the checkout and JDK build")
-    print("PASS all 14 clean plugin builds match the published jars", flush=True)
+            if file.read_bytes() != candidate.read("plugins/" + file.name):
+                raise ValueError(f"{module} differs from the checked-in plugin, check the checkout and JDK build")
+    print("PASS all 14 clean plugin builds match the qd30 candidate jars", flush=True)
     subprocess.run([sys.executable, "-B", ROOT / "society/pack.py"], check=True)
     subprocess.run([sys.executable, "-B", HERE / "bundle.py"], check=True)
     for file in (ROOT / "society/build/qideng-folk-26.3.zip",
                  *(ROOT / "cloud/build" / name for name in (NAME, GUIDE, "SHA256SUMS"))):
         data = file.read_bytes()
         if data != (HERE / file.name).read_bytes():
-            raise ValueError(f"{file.name} differs from the published asset, check the build platform")
+            raise ValueError(f"{file.name} differs from the checked-in asset, check the build platform")
         print("PASS", file.name, sha256(data).hexdigest(), flush=True)
 
 

@@ -35,10 +35,12 @@ final class SkyAgents implements Listener {
     private final Map<UUID,Offer> offers=new HashMap<>();
     private record Offer(SkyRole speaker, String action, String description, int state, long until) {}
     private final Map<UUID,UUID> windows=new HashMap<>();
+    private final Map<SkyRole,NamespacedKey> memoryKeys=new EnumMap<>(SkyRole.class);
     private final Map<SkyRole,Long> pointing=new EnumMap<>(SkyRole.class);
 
     SkyAgents(SkyCity plugin,SkyLandmarks sites,HubStore db,SkyMenus menus) {
         this.plugin=plugin; this.sites=sites; this.db=db; this.menus=menus;
+        for(var r:SkyRole.values()) memoryKeys.put(r,new NamespacedKey(plugin,"met_"+r.id));
         sites.cast.forEach((role,npc)->home.put(role,npc.getYaw()));
         Bukkit.getScheduler().runTaskTimer(plugin,this::observe,40,20);
     }
@@ -109,13 +111,20 @@ final class SkyAgents implements Listener {
             default -> "找苏璃分享茶点";
         };
         return new Scene(profile.coins(),profile.tokens(),profile.dailyFeedCount(),comp.bondLevel(),
-            comp.elo(),db.getClaimedCount(id),SkyMenus.bonus(p),profile.ftueStep(),
+            comp.elo(),db.getClaimedCount(id),menus.offenseBonus(p),profile.ftueStep(),
             profile.blessingExpiresAtMs()>System.currentTimeMillis(),!p.getWorld().isDayTime(),
             pending.title(),pending.isCompleted(),duty,profile.dailyFeedCount()>=HubStore.MAX_DAILY_FEED
                 || profile.dailyBondGained()>=HubStore.MAX_DAILY_BOND);
     }
 
-    private NamespacedKey memory(SkyRole role) { return new NamespacedKey(plugin,"met_"+role.id); }
+    private NamespacedKey memory(SkyRole role) { return memoryKeys.get(role); }
+
+    private static boolean isGuildHandoff(String q) {
+        for(String k:new String[]{"西街","货单","小票","收购","捎货","手艺","归灯","公会单","街坊","学徒","纸条"}) {
+            if(q.contains(k)) return true;
+        }
+        return false;
+    }
 
     private Intent advice(SkyRole role,Scene s) {
         SkyAdvisor advisor=Bukkit.getServicesManager().load(SkyAdvisor.class);
@@ -153,12 +162,15 @@ final class SkyAgents implements Listener {
         var data=p.getPersistentDataContainer();
         String last=data.getOrDefault(memory(role),PersistentDataType.STRING,"");
         Intent topic=intent(question);
-        if(service!=null && !question.isBlank() && topic!=Intent.MONEY && topic!=Intent.NEXT
-                && topic!=Intent.WHO && topic!=Intent.TRAVEL) {
-            boolean small=switch(topic) {
-                case GREET, STORY, OTHER -> true;
-                default -> false;
-            };
+        Intent origTopic=topic;
+        boolean small=switch(topic) {
+            case GREET, STORY, CARE, THANKS, OTHER -> true;
+            default -> false;
+        };
+        // "还记得我喜欢什么颜色吗" and "还记得上次吗" share the same prefix.
+        // Let Society recognize personal memory first. Passing small=false keeps
+        // ordinary follow-ups on the last island service when it declines.
+        if(service!=null && !question.isBlank() && (small || topic==Intent.AGAIN || isGuildHandoff(question))) {
             var person=new SkyCity.StageRole(role.id,role.name,npc);
             if(service.ask(p,person,question.strip(),voice,small,line->{
                 if(!Bukkit.isPrimaryThread() || !plugin.isEnabled() || stories()!=service
@@ -186,8 +198,8 @@ final class SkyAgents implements Listener {
             }
         }
         Plan plan=decide(role,topic,s,!last.isEmpty(),last);
-        if(intent(question)==Intent.AGAIN && !last.isEmpty())
-            plan=new Plan("上回聊的是"+last+"。"+plan.words(),plan.task(),plan.contact());
+        if(origTopic==Intent.AGAIN && !last.isEmpty())
+            plan=new Plan("上回聊的是"+last+"。"+plan.words(),plan.task());
         String task=TASKS.get(plan.task());
         if(last.isEmpty() || switch(topic) {
             case WHO,GREET,STORY,CARE,THANKS,OTHER -> false;
@@ -218,7 +230,7 @@ final class SkyAgents implements Listener {
                 +"　X "+to.getBlockX()+"　Z "+to.getBlockZ(),NamedTextColor.AQUA));
             task="warp";
         }
-        send(p,npc,role,new Plan(line.words(),task,role),withDialog);
+        send(p,npc,role,new Plan(line.words(),task),withDialog);
         plugin.narrate(p,npc,role.id,line.words());
         return true;
     }
@@ -236,29 +248,71 @@ final class SkyAgents implements Listener {
     }
 
     private int progress(Player p,String task,Scene s) {
-        var data=p.getPersistentDataContainer();
         return switch(task) {
             case "tea" -> s.feeds();
-            case "stargaze" -> Objects.hash(db.getProfile(p.getUniqueId()).blessingExpiresAtMs());
+            case "stargaze" -> Long.hashCode(db.getProfile(p.getUniqueId()).blessingExpiresAtMs());
             case "commissions" -> s.claims();
-            case "forge" -> Objects.hash(data.get(gear("weapon"),PersistentDataType.STRING),
-                    data.get(gear("armor"),PersistentDataType.STRING),data.get(gear("rune"),PersistentDataType.STRING));
+            case "forge" -> {
+                var data=p.getPersistentDataContainer();
+                yield Objects.hash(data.get(SkyMenus.KEY_WEAPON_ID,PersistentDataType.STRING),
+                        data.get(SkyMenus.KEY_ARMOR_ID,PersistentDataType.STRING),
+                        data.get(SkyMenus.KEY_RUNE_ID,PersistentDataType.STRING));
+            }
             case "arena" -> Objects.hash(s.elo(),s.training());
             default -> 0;
         };
     }
-    private NamespacedKey gear(String type) { return new NamespacedKey("qideng","sky_"+type); }
+
+    private int offerState(Player p,String action) {
+        UUID id=p.getUniqueId();
+        return switch(action) {
+            case "tea" -> {
+                var prof=db.getProfile(id);
+                yield prof==null?0:prof.dailyFeedCount();
+            }
+            case "stargaze" -> {
+                var prof=db.getProfile(id);
+                yield prof==null?0:Long.hashCode(prof.blessingExpiresAtMs());
+            }
+            case "commissions" -> db.getClaimedCount(id);
+            case "forge" -> {
+                var data=p.getPersistentDataContainer();
+                yield Objects.hash(data.get(SkyMenus.KEY_WEAPON_ID,PersistentDataType.STRING),
+                        data.get(SkyMenus.KEY_ARMOR_ID,PersistentDataType.STRING),
+                        data.get(SkyMenus.KEY_RUNE_ID,PersistentDataType.STRING));
+            }
+            case "arena" -> {
+                var prof=db.getProfile(id);
+                var comp=db.getCompanion(id);
+                yield Objects.hash(comp==null?0:comp.elo(),prof==null?0:prof.ftueStep());
+            }
+            default -> 0;
+        };
+    }
 
     private void observe() {
         long now=System.nanoTime();
         var cast=new ArrayList<SkyCity.StageRole>();
+        List<Player> worldPlayers=null;
         for(var entry:sites.cast.entrySet()) {
             SkyRole role=entry.getKey();
             Mannequin npc=entry.getValue();
             if(!npc.isValid()) continue;
             cast.add(new SkyCity.StageRole(role.id,role.name,npc));
-            Player focus=npc.getWorld().getPlayers().stream().filter(p->reachable(p,npc))
-                    .min(Comparator.comparingDouble(p->p.getLocation().distanceSquared(npc.getLocation()))).orElse(null);
+            if(worldPlayers==null) worldPlayers=npc.getWorld().getPlayers();
+            if(worldPlayers.isEmpty()) {
+                if(npc.getYaw()!=home.get(role)) npc.setRotation(home.get(role),0);
+                continue;
+            }
+            Player focus=null;
+            double bestDistSq=Double.MAX_VALUE;
+            List<Player> visible=new ArrayList<>();
+            for(Player p:worldPlayers) {
+                if(!reachable(p,npc)) continue;
+                visible.add(p);
+                double d2=p.getLocation().distanceSquared(npc.getLocation());
+                if(d2<bestDistSq) { bestDistSq=d2; focus=p; }
+            }
             if(focus==null) {
                 if(!sites.walking(role) && npc.getYaw()!=home.get(role)) npc.setRotation(home.get(role),0);
                 continue;
@@ -268,14 +322,13 @@ final class SkyAgents implements Listener {
                 var direction=npc.getLocation().setDirection(delta);
                 npc.setRotation(direction.getYaw(),Math.clamp(direction.getPitch(),-24f,24f));
             }
-            for(Player p:npc.getWorld().getPlayers()) {
+            for(Player p:visible) {
                 UUID id=p.getUniqueId();
                 var offer=offers.get(id);
                 if(offer!=null && offer.until()<now) { offers.remove(id); offer=null; }
-                if(!reachable(p,npc)) continue;
                 if(offer!=null && offer.speaker()==role) {
-                    Scene live=sense(p);
-                    if(progress(p,offer.action(),live)!=offer.state()) {
+                    if(offerState(p,offer.action())!=offer.state()) {
+                        Scene live=sense(p);
                         offers.remove(id);
                         String line=switch(offer.action()) {
                             case "tea" -> "纱织收到了！今天已分享"+live.feeds()+"次。";
@@ -289,7 +342,7 @@ final class SkyAgents implements Listener {
                         p.sendMessage(Component.text("【"+role.name+"】"+line,NamedTextColor.YELLOW));
                         plugin.say(p,npc,role.id,line);
                     }
-                } else if(p==focus && p.getLocation().distanceSquared(npc.getLocation())<=16
+                } else if(p==focus && bestDistSq<=16
                         && now>=greetings.getOrDefault(id,Long.MIN_VALUE)) {
                     greetings.put(id,now+90_000_000_000L);
                     boolean met=p.getPersistentDataContainer().has(memory(role));

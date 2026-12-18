@@ -111,8 +111,8 @@ landmarks:
     enabled: true
     kind: "PEDESTAL"
     appearance: "AMETHYST_CLUSTER"
-    title: "§d✦ 西北星环圣塔 · 封印中 ✦"
-    subtitle: "§7星塔尚未开启 · 右键返回导览"
+    title: "§d✦ 西北星环圣塔 · 极速试炼 ✦"
+    subtitle: "§7右键开启单人 3 波速通 · 轻羽赐福可滑翔"
     scale: 0.75
     x: -67.5
     y: 110.0

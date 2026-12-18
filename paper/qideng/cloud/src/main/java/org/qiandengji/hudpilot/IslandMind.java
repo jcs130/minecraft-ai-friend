@@ -8,7 +8,7 @@ final class IslandMind {
     enum Intent { WHO, AGAIN, GREET, TRAVEL, TEA, STARS, GUILD, FORGE, COURT, PROFILE, MONEY, NEXT, STORY, CARE, THANKS, OTHER }
     record Scene(int coins,int badges,int feeds,int bond,int elo,int claims,int bonus,int training,
                  boolean blessed,boolean night,String pending,boolean canClaim,String duty,boolean full) {}
-    record Plan(String words,String task, SkyRole contact) {}
+    record Plan(String words,String task) {}
     private static boolean has(String q,String... words) {
         for(String word:words) if(q.contains(word)) return true;
         return false;
@@ -35,19 +35,20 @@ final class IslandMind {
 
     private static Plan job(SkyRole r,Scene s) {
         return switch(r) {
-            case LINXI -> new Plan(s.night?"夜里跟着灯走。迷路就先回星泉广场。":"沿南桥往北走就是星泉。用罗盘也能直接去各家店。","warp",r);
-            case SULI -> s.full ? new Plan("今天分享已经够啦，别再花钱了。明天我再留一壶。","profile",r)
-                    : s.coins<5 ? new Plan("先把钱袋收好，去找米娅看看有没有能领的单子。","commissions",MIA)
-                    : new Plan("今天已分享"+s.feeds+"次。"+(s.coins>=10?"十枚灯币的云雾红茶，正好分两杯。":"松饼只要五枚灯币，掰一半给纱织吧。"),"tea",r);
+            case LINXI -> new Plan(s.night?"夜里跟着灯走。迷路就先回星泉广场。":"沿南桥往北走就是星泉。用罗盘也能直接去各家店。","warp");
+            case SULI -> s.full ? new Plan("今天分享已经够啦，别再花钱了。明天我再留一壶。","profile")
+                    : s.coins<5 ? new Plan("先把钱袋收好，去找米娅看看有没有能领的单子。","commissions")
+                    : new Plan("今天已分享"+s.feeds+"次。"+(s.coins>=10?"十枚灯币的云雾红茶，正好分两杯。":"松饼只要五枚灯币，掰一半给纱织吧。"),"tea");
             case VERA -> new Plan("纱织的羁绊是"+s.bond+"级。"+(s.blessed?
-                    "已有赐福，重新祈愿会覆盖它。":"观瀑亭的星图亮了，赐福能维持半小时。"),s.blessed?"profile":"stargaze",r);
-            case MIA -> s.claims>=2 ? new Plan("今天两份报酬都结清啦，明天再接新单。","profile",r)
+                    "已有赐福，重新祈愿会覆盖它。":"观瀑亭的星图亮了，赐福能维持半小时。"),s.blessed?"profile":"stargaze");
+            case MIA -> s.claims>=2 ? new Plan("今天两份报酬都结清啦，明天再接新单。","profile")
                     : new Plan("今天已领"+s.claims+"份。"+(s.canClaim?"「"+s.pending+"」能结账了，点委托板领取。":
-                    "先做「"+s.pending+"」，"+s.duty+"。"),"commissions",r);
+                    "先做「"+s.pending+"」，"+s.duty+"。"),"commissions");
             case BARTON -> new Plan("你有"+s.coins+"灯币，擂台加成是"+s.bonus+"。"+(s.coins<40?
-                    "先打守卫攒钱，旧装备可以免费换回来。":"先看四十灯币的入门装，同一件只收一次钱。"),"forge",r);
-            case ALLEN -> new Plan("擂台积分"+s.elo+"。"+(s.training<2?"空手也能打，先试三次近身命中。":
-                    "躲开脚下的圈。重剑落地前，潜行能挡。"),"arena",r);
+                    "先打守卫攒钱，旧装备可以免费换回来。":"先看四十灯币的入门装，同一件只收一次钱。"),"forge");
+            case ALLEN -> new Plan("擂台积分"+s.elo+"。"+(s.training<2
+                    ?"进场自动配发专属武装，先试三次命中；左键连击、F 键翻滚，重剑可右键举剑弹反，也能先找木桩试招。"
+                    :"注意脚下光圈，左键连击、F 键 8 向翻滚，重剑可右键举剑弹反。"),"arena");
         };
     }
 
@@ -63,9 +64,9 @@ final class IslandMind {
     }
 
     static Plan decide(SkyRole r,Intent topic,Scene s,boolean familiar,String previous) {
-        if(topic==Intent.WHO) return new Plan(r.identity,r.service,r);
-        if(topic==Intent.STORY) return new Plan(story(r,s.night),r.service,r);
-        if(topic==Intent.THANKS) return new Plan(s.night?"晚安，回去记得沿着灯走。":"一路顺风。下次来，说声继续就好。",r.service,r);
+        if(topic==Intent.WHO) return new Plan(r.identity,r.service);
+        if(topic==Intent.STORY) return new Plan(story(r,s.night),r.service);
+        if(topic==Intent.THANKS) return new Plan(s.night?"晚安，回去记得沿着灯走。":"一路顺风。下次来，说声继续就好。",r.service);
         if(topic==Intent.CARE) return new Plan(switch(r) {
             case LINXI -> "坐在桥边歇一会儿吧。我陪你看云。";
             case SULI -> "空椅子一直给你留着呢。不点茶也能坐。";
@@ -73,14 +74,14 @@ final class IslandMind {
             case MIA -> "今天不接单也行。明天我还在这里。";
             case BARTON -> "炉火也得歇一歇。等你有精神了再来。";
             case ALLEN -> "输了也能再来。下一场，先试试躲开第一个圈。";
-        },r.service,r);
-        if(topic==Intent.TRAVEL) return new Plan("离岛用 /sky back 回原地，落点被挡就用 /spawn。岛内走星光罗盘。","warp",LINXI);
+        },r.service);
+        if(topic==Intent.TRAVEL) return new Plan("离岛用 /sky back 回原地，落点被挡就用 /spawn。岛内走星光罗盘。","warp");
         if(topic==Intent.MONEY) return new Plan("账上有"+s.coins+"灯币、"+s.badges+"星徽。"+
-                (s.claims<2?"公会今天还能领"+(2-s.claims)+"单。":"单子领完了，可挑战还没首胜的守卫。"),
-                s.claims<2?"commissions":"arena",s.claims<2?MIA:ALLEN);
-        if(topic==Intent.STARS) return new Plan((s.blessed?"已点亮一项，切换会覆盖。":"先去观瀑亭。")+"锋芒加擂台伤害，溪风增加分享羁绊。","stargaze",VERA);
-        if(topic==Intent.PROFILE) return new Plan("纱织羁绊"+s.bond+"级，擂台积分"+s.elo+"。查看档案还能找到职业进度。","profile",VERA);
-        if(topic==Intent.OTHER) return new Plan("这件事我还拿不准。"+r.identity,r.service,r);
+                (s.claims<2?"委托所今天还能领"+(2-s.claims)+"单。":"单子领完了，可挑战还没首胜的守卫。"),
+                s.claims<2?"commissions":"arena");
+        if(topic==Intent.STARS) return new Plan((s.blessed?"已点亮一项，切换会覆盖。":"先去观瀑亭。")+"锋芒加擂台伤害，溪风增加分享羁绊。","stargaze");
+        if(topic==Intent.PROFILE) return new Plan("纱织羁绊"+s.bond+"级，擂台积分"+s.elo+"。查看档案还能找到职业进度。","profile");
+        if(topic==Intent.OTHER) return new Plan("这件事我还拿不准。"+r.identity,r.service);
         SkyRole target=switch(topic) {
             case COURT -> ALLEN;
             case FORGE -> BARTON;
@@ -93,6 +94,6 @@ final class IslandMind {
         Plan offer=job(target,s);
         String lead=target!=r?"这事找"+target.name+"。":topic==Intent.GREET?
                 (familiar?"又见面了。":r.greeting):topic==Intent.AGAIN && !previous.isBlank()?"记得，上回说到"+previous+"。":"";
-        return new Plan(lead+offer.words,offer.task,target);
+        return new Plan(lead+offer.words,offer.task);
     }
 }

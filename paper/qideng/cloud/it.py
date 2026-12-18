@@ -85,8 +85,18 @@ def main():
         seeded=flags.read_text("utf8")
         assert "voice-permissions-v1: true" in seeded
         flags.write_text(seeded.replace("voice-permissions-v1: true","voice-permissions-v1: false"),"utf8")
+        sign=plugins/"QidengSky/config.yml"
+        fresh=sign.read_bytes()
+        legacy=fresh.replace("西北星环圣塔 · 极速试炼".encode(),"西北星环圣塔 · 封印中".encode()).replace(
+            "右键开启单人 3 波速通 · 轻羽赐福可滑翔".encode(),"星塔尚未开启 · 右键返回导览".encode())
+        assert legacy!=fresh
+        sign.write_bytes(legacy)
         with lab.run():
             assert sky==check_ready(lab)
+            base.test(lab,"execute in qideng:sky positioned -67.5 110 -76.5 run data get entity "
+                      "@e[type=minecraft:text_display,distance=..4,sort=nearest,limit=1] text","极速试炼.*3 波速通")
+            assert sign.read_bytes()==legacy
+            print("PASS qd29 spire sign upgraded without writing configuration",flush=True)
             base.test(lab,"skyvoice status",f"SKYVOICE local={str(bool(speech)).lower()} asr=false tts=false pending=0")
             p=base.enter(lab,again=True)
             assert "voice-permissions-v1: true" in flags.read_text("utf8")

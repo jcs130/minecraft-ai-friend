@@ -242,6 +242,44 @@ public final class HubStore implements PlayerProgressProvider {
             long createdAt
     ) {}
 
+    public record GearEnhanceState(
+            String itemId,
+            int enhanceLevel,
+            int pityPct
+    ) {}
+
+    public record EnhanceTxResult(
+            CurrencyTxStatus txStatus,
+            boolean succeeded,
+            int previousLevel,
+            int nextLevel,
+            int nextPity
+    ) {}
+
+    public record ArenaMatchRecord(
+            String matchId,
+            UUID attackerUuid,
+            UUID defenderUuid,
+            String queueType,
+            String winner,
+            int eloDelta,
+            String replayJson,
+            long createdAt
+    ) {}
+
+    public record EloRankEntry(
+            UUID uuid,
+            String playerName,
+            int elo
+    ) {}
+
+    public record CodexRankEntry(
+            UUID uuid,
+            String playerName,
+            double bestValue,
+            long unlockedAt
+    ) {}
+
     private record CommissionTemplate(
             String id,
             String title,
@@ -270,7 +308,13 @@ public final class HubStore implements PlayerProgressProvider {
     private final Map<UUID, List<CommissionEntry>> commissionCache = new ConcurrentHashMap<>();
     private final Map<UUID, CompanionRecord> companionCache = new ConcurrentHashMap<>();
     private final Map<UUID, List<ProfessionRecord>> professionCache = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<String, GearEnhanceState>> enhanceCache = new ConcurrentHashMap<>();
+    private final Set<String> appliedIdempotencyKeys = ConcurrentHashMap.newKeySet();
     private volatile boolean closed = false;
+
+    private static final java.time.ZoneId SHANGHAI = java.time.ZoneId.of("Asia/Shanghai");
+    private static volatile long cachedEpochDay = Long.MIN_VALUE;
+    private static volatile String cachedToday = "";
 
     public HubStore(Path dbPath) throws SQLException, IOException, ClassNotFoundException {
         this.dbPath = dbPath;
@@ -318,6 +362,11 @@ public final class HubStore implements PlayerProgressProvider {
             ensureColumn(st, "player_profiles", "daily_arena_bond_gained", "INTEGER NOT NULL DEFAULT 0");
             ensureColumn(st, "player_profiles", "daily_bond_date", "TEXT NOT NULL DEFAULT ''");
             ensureColumn(st, "player_profiles", "last_seen_version", "TEXT NOT NULL DEFAULT ''");
+            // One in-flight exchange and one rollback fence per owner. Normal profile
+            // upserts deliberately never copy these fields from the in-memory cache.
+            ensureColumn(st, "player_profiles", "recycle_paid", "TEXT");
+            ensureColumn(st, "player_profiles", "recycle_pending", "TEXT");
+            ensureColumn(st, "player_profiles", "recycle_coins", "INTEGER NOT NULL DEFAULT 0");
 
             // 2. daily_commissions
             st.execute("""
@@ -403,6 +452,8 @@ public final class HubStore implements PlayerProgressProvider {
                     """);
             st.execute("CREATE INDEX IF NOT EXISTS idx_arena_matches_def "
                     + "ON arena_matches(defender_uuid, unseen_by_defender);");
+            st.execute("CREATE INDEX IF NOT EXISTS idx_arena_matches_att "
+                    + "ON arena_matches(attacker_uuid, created_at DESC);");
 
             // 7. pending_inbox
             st.execute("""
@@ -469,6 +520,18 @@ public final class HubStore implements PlayerProgressProvider {
                         created_at INTEGER NOT NULL
                     );
                     """);
+
+            // 12. gear_enhancements
+            st.execute("""
+                    CREATE TABLE IF NOT EXISTS gear_enhancements (
+                        uuid TEXT NOT NULL,
+                        item_id TEXT NOT NULL,
+                        enhance_level INTEGER NOT NULL DEFAULT 0,
+                        pity_pct INTEGER NOT NULL DEFAULT 0,
+                        updated_at INTEGER NOT NULL,
+                        PRIMARY KEY (uuid, item_id)
+                    );
+                    """);
         }
     }
 
@@ -485,7 +548,12 @@ public final class HubStore implements PlayerProgressProvider {
     }
 
     private static String todayString() {
-        return LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).toString();
+        long day = Math.floorDiv(System.currentTimeMillis() + 28_800_000L, 86_400_000L);
+        if (day != cachedEpochDay) {
+            cachedToday = LocalDate.now(SHANGHAI).toString();
+            cachedEpochDay = day;
+        }
+        return cachedToday;
     }
 
     @Override
@@ -567,6 +635,34 @@ public final class HubStore implements PlayerProgressProvider {
         }
         commissionDayCache.put(uuid, today);
         commissionCache.put(uuid, new ArrayList<>(list));
+        Map<String, GearEnhanceState> enhMap = new ConcurrentHashMap<>();
+        try (PreparedStatement ep = conn.prepareStatement(
+                "SELECT item_id, enhance_level, pity_pct FROM gear_enhancements WHERE uuid = ?")) {
+            ep.setString(1, uuid.toString());
+            try (ResultSet rs = ep.executeQuery()) {
+                while (rs.next()) {
+                    String itemId = rs.getString("item_id");
+                    if (itemId != null && !itemId.isBlank()) {
+                        enhMap.put(itemId, new GearEnhanceState(
+                                itemId,
+                                rs.getInt("enhance_level"),
+                                rs.getInt("pity_pct")
+                        ));
+                    }
+                }
+            }
+        }
+        enhanceCache.put(uuid, enhMap);
+        try (PreparedStatement ik = conn.prepareStatement(
+                "SELECT idempotency_key FROM economy_ledger WHERE uuid = ? AND idempotency_key IS NOT NULL")) {
+            ik.setString(1, uuid.toString());
+            try (ResultSet rs = ik.executeQuery()) {
+                while (rs.next()) {
+                    String k = rs.getString(1);
+                    if (k != null && !k.isBlank()) appliedIdempotencyKeys.add(k);
+                }
+            }
+        }
         return profile;
     }
 
@@ -655,6 +751,19 @@ public final class HubStore implements PlayerProgressProvider {
     @Override
     public synchronized CompanionRecord getCompanion(UUID uuid) {
         return companionCache.get(uuid);
+    }
+
+    public synchronized GearEnhanceState getGearEnhancement(UUID uuid, String itemId) {
+        if (itemId == null || itemId.isBlank()) return new GearEnhanceState("", 0, 0);
+        Map<String, GearEnhanceState> map = enhanceCache.get(uuid);
+        if (map == null) return new GearEnhanceState(itemId, 0, 0);
+        return map.getOrDefault(itemId, new GearEnhanceState(itemId, 0, 0));
+    }
+
+    public synchronized Map<String, GearEnhanceState> getGearEnhancements(UUID uuid) {
+        Map<String, GearEnhanceState> map = enhanceCache.get(uuid);
+        if (map == null || map.isEmpty()) return Map.of();
+        return Collections.unmodifiableMap(new java.util.HashMap<>(map));
     }
 
     @Override
@@ -754,10 +863,59 @@ public final class HubStore implements PlayerProgressProvider {
         return ClaimStatus.CLAIMED;
     }
 
+    record RecycleState(String paid, String pending, int coins) {}
+
+    synchronized RecycleState recycleState(UUID uuid) {
+        return runDbSync(() -> {
+            try (PreparedStatement st = conn.prepareStatement(
+                    "SELECT recycle_paid, recycle_pending, recycle_coins FROM player_profiles WHERE uuid=?")) {
+                st.setString(1, uuid.toString());
+                try (ResultSet rs = st.executeQuery()) {
+                    if (!rs.next()) throw new SQLException("Missing recycler profile");
+                    return new RecycleState(rs.getString(1), rs.getString(2), rs.getInt(3));
+                }
+            }
+        });
+    }
+
+    // A stale preparation may be replaced only if the player still carries
+    // the last paid stamp (including null for an account's first exchange).
+    synchronized boolean prepareRecycle(UUID uuid, String paid, String receipt, int coins) {
+        if (coins <= 0 || receipt == null || receipt.equals(paid)) return false;
+        return runDbSync(() -> {
+            try (PreparedStatement st = conn.prepareStatement(
+                    "UPDATE player_profiles SET recycle_pending=?, recycle_coins=? "
+                    + "WHERE uuid=? AND recycle_paid IS ? AND coins <= ?")) {
+                st.setString(1, receipt);
+                st.setInt(2, coins);
+                st.setString(3, uuid.toString());
+                st.setString(4, paid);
+                st.setInt(5, Integer.MAX_VALUE - coins);
+                return st.executeUpdate() == 1;
+            }
+        });
+    }
+
+    synchronized CurrencyTxStatus settleRecycle(UUID uuid, String receipt, int coins) {
+        if (coins <= 0 || receipt == null || !receipt.matches("RQ-[0-9A-F]{6}:[0-9a-f-]{36}"))
+            throw new IllegalArgumentException("Invalid recycle receipt");
+        return applyCurrencyDeltaAtomic(uuid, coins, 0, "atomic_recycle:" + receipt.substring(0, 9),
+                "recycle:" + uuid + ":" + receipt, receipt);
+    }
+
     public synchronized CurrencyTxStatus applyCurrencyDeltaAtomic(
             UUID uuid, int deltaCoins, int deltaTokens, String reason, String idempotencyKey) {
+        return applyCurrencyDeltaAtomic(uuid, deltaCoins, deltaTokens, reason, idempotencyKey, null);
+    }
+
+    private CurrencyTxStatus applyCurrencyDeltaAtomic(
+            UUID uuid, int deltaCoins, int deltaTokens, String reason, String idempotencyKey, String receipt) {
         PlayerProfile cached = getProfile(uuid);
         if (cached == null) return CurrencyTxStatus.INSUFFICIENT_FUNDS;
+        boolean hasIdem = idempotencyKey != null && !idempotencyKey.isBlank();
+        if (hasIdem && appliedIdempotencyKeys.contains(idempotencyKey)) {
+            return CurrencyTxStatus.DUPLICATE_IDEMPOTENCY;
+        }
 
         record TxOutcome(CurrencyTxStatus status, int newCoins, int newTokens) {}
         TxOutcome outcome = runDbSync(() -> withTransaction(() -> {
@@ -806,6 +964,16 @@ public final class HubStore implements PlayerProgressProvider {
             if (updated == 0) {
                 return new TxOutcome(CurrencyTxStatus.INSUFFICIENT_FUNDS, curCoins, curTokens);
             }
+            if (receipt != null) {
+                try (PreparedStatement st = conn.prepareStatement(
+                        "UPDATE player_profiles SET recycle_paid=recycle_pending, recycle_pending=NULL, recycle_coins=0 "
+                        + "WHERE uuid=? AND recycle_pending=? AND recycle_coins=?")) {
+                    st.setString(1, uuid.toString());
+                    st.setString(2, receipt);
+                    st.setInt(3, deltaCoins);
+                    if (st.executeUpdate() != 1) throw new SQLException("Recycle receipt mismatch");
+                }
+            }
             insertLedgerSync(uuid, deltaCoins, deltaTokens, reason, idempotencyKey, now);
             return new TxOutcome(CurrencyTxStatus.SUCCESS, curCoins + deltaCoins, curTokens + deltaTokens);
         }));
@@ -813,12 +981,118 @@ public final class HubStore implements PlayerProgressProvider {
         if (outcome.status() == CurrencyTxStatus.SUCCESS) {
             profileCache.put(uuid, cached.withCurrency(outcome.newCoins(), outcome.newTokens()));
         }
+        if (hasIdem && (outcome.status() == CurrencyTxStatus.SUCCESS
+                || outcome.status() == CurrencyTxStatus.DUPLICATE_IDEMPOTENCY)) {
+            appliedIdempotencyKeys.add(idempotencyKey);
+        }
         return outcome.status();
     }
 
     public synchronized PlayerProfile grantCurrency(UUID uuid, int deltaCoins, int deltaTokens, String reason) {
         CurrencyTxStatus status = applyCurrencyDeltaAtomic(uuid, deltaCoins, deltaTokens, reason, null);
         return status == CurrencyTxStatus.SUCCESS ? profileCache.get(uuid) : getProfile(uuid);
+    }
+
+    public synchronized EnhanceTxResult enhanceGearAtomic(
+            UUID uuid, String itemId, int maxLevel, int coinsCost, int successPct, int pityGainPct, double roll01) {
+        PlayerProfile cached = getProfile(uuid);
+        if (cached == null || itemId == null || itemId.isBlank() || coinsCost < 0 || maxLevel <= 0) {
+            return new EnhanceTxResult(CurrencyTxStatus.INSUFFICIENT_FUNDS, false, 0, 0, 0);
+        }
+
+        record EnhanceOutcome(EnhanceTxResult result, int newCoins, int newTokens) {}
+        EnhanceOutcome outcome = runDbSync(() -> withTransaction(() -> {
+            int curLvl = 0;
+            int curPity = 0;
+            try (PreparedStatement sel = conn.prepareStatement(
+                    "SELECT enhance_level, pity_pct FROM gear_enhancements WHERE uuid = ? AND item_id = ?")) {
+                sel.setString(1, uuid.toString());
+                sel.setString(2, itemId);
+                try (ResultSet rs = sel.executeQuery()) {
+                    if (rs.next()) {
+                        curLvl = rs.getInt("enhance_level");
+                        curPity = rs.getInt("pity_pct");
+                    }
+                }
+            }
+            if (curLvl >= maxLevel) {
+                return new EnhanceOutcome(
+                        new EnhanceTxResult(CurrencyTxStatus.DUPLICATE_IDEMPOTENCY, false, curLvl, curLvl, curPity),
+                        cached.coins(), cached.tokens());
+            }
+
+            int curCoins;
+            int curTokens;
+            try (PreparedStatement q = conn.prepareStatement(
+                    "SELECT coins, tokens FROM player_profiles WHERE uuid = ?")) {
+                q.setString(1, uuid.toString());
+                try (ResultSet rs = q.executeQuery()) {
+                    if (!rs.next()) {
+                        return new EnhanceOutcome(
+                                new EnhanceTxResult(CurrencyTxStatus.INSUFFICIENT_FUNDS, false, curLvl, curLvl, curPity),
+                                cached.coins(), cached.tokens());
+                    }
+                    curCoins = rs.getInt("coins");
+                    curTokens = rs.getInt("tokens");
+                }
+            }
+            if (curCoins < coinsCost) {
+                return new EnhanceOutcome(
+                        new EnhanceTxResult(CurrencyTxStatus.INSUFFICIENT_FUNDS, false, curLvl, curLvl, curPity),
+                        curCoins, curTokens);
+            }
+
+            long now = System.currentTimeMillis();
+            int updated;
+            try (PreparedStatement upd = conn.prepareStatement(
+                    "UPDATE player_profiles SET coins = coins - ?, updated_at = ? "
+                            + "WHERE uuid = ? AND coins >= ?")) {
+                upd.setInt(1, coinsCost);
+                upd.setLong(2, now);
+                upd.setString(3, uuid.toString());
+                upd.setInt(4, coinsCost);
+                updated = upd.executeUpdate();
+            }
+            if (updated == 0) {
+                return new EnhanceOutcome(
+                        new EnhanceTxResult(CurrencyTxStatus.INSUFFICIENT_FUNDS, false, curLvl, curLvl, curPity),
+                        curCoins, curTokens);
+            }
+
+            int clampedPity = Math.max(0, Math.min(100, curPity));
+            boolean guaranteed = clampedPity >= 100;
+            boolean hit = guaranteed || roll01 < (successPct / 100.0);
+            int nextLvl = hit ? curLvl + 1 : curLvl;
+            int nextPity = hit ? 0 : Math.min(100, clampedPity + Math.max(0, pityGainPct));
+
+            try (PreparedStatement up = conn.prepareStatement("""
+                    INSERT INTO gear_enhancements (uuid, item_id, enhance_level, pity_pct, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(uuid, item_id) DO UPDATE SET
+                        enhance_level = excluded.enhance_level,
+                        pity_pct = excluded.pity_pct,
+                        updated_at = excluded.updated_at
+                    """)) {
+                up.setString(1, uuid.toString());
+                up.setString(2, itemId);
+                up.setInt(3, nextLvl);
+                up.setInt(4, nextPity);
+                up.setLong(5, now);
+                up.executeUpdate();
+            }
+            insertLedgerSync(uuid, -coinsCost, 0,
+                    "enhance:" + itemId + ":+" + (curLvl + 1) + (hit ? ":ok" : ":pity"), null, now);
+            return new EnhanceOutcome(
+                    new EnhanceTxResult(CurrencyTxStatus.SUCCESS, hit, curLvl, nextLvl, nextPity),
+                    curCoins - coinsCost, curTokens);
+        }));
+
+        if (outcome.result().txStatus() == CurrencyTxStatus.SUCCESS) {
+            profileCache.put(uuid, cached.withCurrency(outcome.newCoins(), outcome.newTokens()));
+            enhanceCache.computeIfAbsent(uuid, k -> new ConcurrentHashMap<>())
+                    .put(itemId, new GearEnhanceState(itemId, outcome.result().nextLevel(), outcome.result().nextPity()));
+        }
+        return outcome.result();
     }
 
     public synchronized boolean consumeEnergy(UUID uuid, int amount) {
@@ -881,15 +1155,6 @@ public final class HubStore implements PlayerProgressProvider {
                 upsertCompanionSync(updatedComp, now);
             }
         });
-        return updated;
-    }
-
-    public synchronized CompanionRecord addCompanionBondXp(UUID uuid, int xp) {
-        CompanionRecord comp = companionCache.get(uuid);
-        if (comp == null || xp <= 0) return comp;
-        CompanionRecord updated = applyBondXp(comp, xp);
-        companionCache.put(uuid, updated);
-        queueDbTask(() -> upsertCompanionSync(updated, System.currentTimeMillis()));
         return updated;
     }
 
@@ -1169,6 +1434,34 @@ public final class HubStore implements PlayerProgressProvider {
         });
     }
 
+    public List<ArenaMatchRecord> listRecentArenaMatches(UUID attackerUuid, int limit) {
+        int safeLimit = Math.max(1, Math.min(20, limit));
+        return runDbSync(() -> {
+            List<ArenaMatchRecord> out = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT match_id, attacker_uuid, defender_uuid, queue_type, winner, elo_delta, replay_json, created_at "
+                            + "FROM arena_matches WHERE attacker_uuid = ? ORDER BY created_at DESC LIMIT ?")) {
+                ps.setString(1, attackerUuid.toString());
+                ps.setInt(2, safeLimit);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new ArenaMatchRecord(
+                                rs.getString("match_id"),
+                                UUID.fromString(rs.getString("attacker_uuid")),
+                                UUID.fromString(rs.getString("defender_uuid")),
+                                rs.getString("queue_type"),
+                                rs.getString("winner"),
+                                rs.getInt("elo_delta"),
+                                rs.getString("replay_json"),
+                                rs.getLong("created_at")
+                        ));
+                    }
+                }
+            }
+            return Collections.unmodifiableList(out);
+        });
+    }
+
     public String createMarketListing(UUID sellerUuid, String itemBlob, int priceCoins, long ttlMs) {
         String id = "MKT-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         long now = System.currentTimeMillis();
@@ -1234,6 +1527,58 @@ public final class HubStore implements PlayerProgressProvider {
                         out.add(new CodexEntry(
                                 rs.getString("category"),
                                 rs.getString("entry_id"),
+                                rs.getDouble("best_value"),
+                                rs.getLong("unlocked_at")
+                        ));
+                    }
+                }
+            }
+            return Collections.unmodifiableList(out);
+        });
+    }
+
+    public List<EloRankEntry> listTopElo(int limit) {
+        int lim = Math.clamp(limit, 1, 20);
+        return runDbSync(() -> {
+            List<EloRankEntry> out = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT c.uuid, COALESCE(p.name, substr(c.uuid, 1, 8)) AS player_name, c.elo "
+                            + "FROM companion_state c "
+                            + "LEFT JOIN player_profiles p ON p.uuid = c.uuid "
+                            + "ORDER BY c.elo DESC, c.updated_at ASC LIMIT ?")) {
+                ps.setInt(1, lim);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new EloRankEntry(
+                                UUID.fromString(rs.getString("uuid")),
+                                rs.getString("player_name"),
+                                rs.getInt("elo")
+                        ));
+                    }
+                }
+            }
+            return Collections.unmodifiableList(out);
+        });
+    }
+
+    public List<CodexRankEntry> listTopCodex(String category, String entryId, int limit) {
+        int lim = Math.clamp(limit, 1, 20);
+        return runDbSync(() -> {
+            List<CodexRankEntry> out = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT x.uuid, COALESCE(p.name, substr(x.uuid, 1, 8)) AS player_name, x.best_value, x.unlocked_at "
+                            + "FROM player_codex x "
+                            + "LEFT JOIN player_profiles p ON p.uuid = x.uuid "
+                            + "WHERE x.category = ? AND x.entry_id = ? "
+                            + "ORDER BY x.best_value DESC, x.unlocked_at ASC LIMIT ?")) {
+                ps.setString(1, category);
+                ps.setString(2, entryId);
+                ps.setInt(3, lim);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new CodexRankEntry(
+                                UUID.fromString(rs.getString("uuid")),
+                                rs.getString("player_name"),
                                 rs.getDouble("best_value"),
                                 rs.getLong("unlocked_at")
                         ));
@@ -1359,6 +1704,7 @@ public final class HubStore implements PlayerProgressProvider {
         );
         commissionDayCache.put(uuid, today);
         commissionCache.put(uuid, new ArrayList<>(freshComms));
+        enhanceCache.put(uuid, new ConcurrentHashMap<>());
 
         runDbSync(() -> withTransaction(() -> {
             long now = System.currentTimeMillis();
@@ -1371,9 +1717,18 @@ public final class HubStore implements PlayerProgressProvider {
                 del.setString(1, uuid.toString());
                 del.executeUpdate();
             }
+            try (PreparedStatement clear = conn.prepareStatement(
+                    "UPDATE player_profiles SET recycle_pending=NULL, recycle_coins=0 WHERE uuid=?")) {
+                clear.setString(1, uuid.toString());
+                clear.executeUpdate();
+            }
             try (PreparedStatement delLed = conn.prepareStatement("DELETE FROM economy_ledger WHERE uuid = ?")) {
                 delLed.setString(1, uuid.toString());
                 delLed.executeUpdate();
+            }
+            try (PreparedStatement delEnh = conn.prepareStatement("DELETE FROM gear_enhancements WHERE uuid = ?")) {
+                delEnh.setString(1, uuid.toString());
+                delEnh.executeUpdate();
             }
             insertCommissionsSync(uuid, today, freshComms);
             return null;
@@ -1752,7 +2107,7 @@ public final class HubStore implements PlayerProgressProvider {
                 migratedStore.flushAndClose();
             }
 
-            // 2. Test full 11-table operations on fresh database
+            // 2. Test full 12-table operations on fresh database
             Path db = tmp.resolve("cloud-city-v070.db");
             UUID uid = UUID.randomUUID();
             UUID defUid = UUID.randomUUID();
@@ -1761,8 +2116,8 @@ public final class HubStore implements PlayerProgressProvider {
                 try (Statement st = store.conn.createStatement();
                      ResultSet rs = st.executeQuery(
                              "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';")) {
-                    if (!rs.next() || rs.getInt(1) != 11) {
-                        throw new AssertionError("Expected exactly 11 core tables, got " + rs.getInt(1));
+                    if (!rs.next() || rs.getInt(1) != 12) {
+                        throw new AssertionError("Expected exactly 12 core tables, got " + rs.getInt(1));
                     }
                 }
 
@@ -1851,20 +2206,82 @@ public final class HubStore implements PlayerProgressProvider {
                 if (sc == null || sc.uses() != 1) throw new AssertionError("Share code uses mismatch");
 
                 store.markVersionSeen(uid, "0.7.0");
+
+                // Atomic gear enhancement + pity + max cap
+                EnhanceTxResult insuf = store.enhanceGearAtomic(uid, "t2_greatsword", 5, 9999, 100, 0, 0.5);
+                if (insuf.txStatus() != CurrencyTxStatus.INSUFFICIENT_FUNDS || store.getProfile(uid).coins() != 150) {
+                    throw new AssertionError("Expected enhancement overdraft rejection: " + insuf);
+                }
+                EnhanceTxResult miss1 = store.enhanceGearAtomic(uid, "t2_greatsword", 5, 40, 60, 60, 0.99);
+                if (miss1.txStatus() != CurrencyTxStatus.SUCCESS || miss1.succeeded()
+                        || miss1.nextLevel() != 0 || miss1.nextPity() != 60) {
+                    throw new AssertionError("Expected miss1 pity=60: " + miss1);
+                }
+                EnhanceTxResult miss2 = store.enhanceGearAtomic(uid, "t2_greatsword", 5, 40, 60, 60, 0.99);
+                if (miss2.txStatus() != CurrencyTxStatus.SUCCESS || miss2.succeeded()
+                        || miss2.nextLevel() != 0 || miss2.nextPity() != 100) {
+                    throw new AssertionError("Expected miss2 pity=100: " + miss2);
+                }
+                EnhanceTxResult guar = store.enhanceGearAtomic(uid, "t2_greatsword", 5, 40, 10, 20, 0.99);
+                if (guar.txStatus() != CurrencyTxStatus.SUCCESS || !guar.succeeded()
+                        || guar.nextLevel() != 1 || guar.nextPity() != 0) {
+                    throw new AssertionError("Expected guaranteed hit at pity 100: " + guar);
+                }
+                store.grantCurrency(uid, 500, 0, "enhance_test_topup");
+                for (int lv = 1; lv < 5; lv++) {
+                    EnhanceTxResult up = store.enhanceGearAtomic(uid, "t2_greatsword", 5, 20, 100, 0, 0.0);
+                    if (!up.succeeded() || up.nextLevel() != lv + 1) {
+                        throw new AssertionError("Expected enhance step to +" + (lv + 1) + ": " + up);
+                    }
+                }
+                int coinsBeforeCap = store.getProfile(uid).coins();
+                EnhanceTxResult capped = store.enhanceGearAtomic(uid, "t2_greatsword", 5, 100, 100, 0, 0.0);
+                if (capped.txStatus() != CurrencyTxStatus.DUPLICATE_IDEMPOTENCY
+                        || store.getProfile(uid).coins() != coinsBeforeCap) {
+                    throw new AssertionError("Expected max-level rejection without coin charge: " + capped);
+                }
+
+                UUID uid2 = UUID.randomUUID();
+                store.loadOrCreate(uid2, "TopRunner");
+                store.applyArenaOutcome(uid2, 120, 0);
+                store.upsertCodexBest(uid2, "fish", "creek_trout", 88.0);
+
                 store.flushAndClose();
 
                 HubStore reopened = new HubStore(db);
                 try {
                     PlayerProfile reloaded = reopened.loadOrCreate(uid, "OfflineTester");
-                    if (!"0.7.0".equals(reloaded.lastSeenVersion()) || reloaded.coins() != 150) {
+                    if (!"0.7.0".equals(reloaded.lastSeenVersion()) || reloaded.coins() != coinsBeforeCap) {
                         throw new AssertionError("Reopen profile mismatch: " + reloaded);
                     }
                     if (reopened.countUnseenDefenderMatches(defUid) != 1) {
                         throw new AssertionError("Expected 1 unseen arena match");
                     }
+                    List<ArenaMatchRecord> recentMatches = reopened.listRecentArenaMatches(uid, 5);
+                    if (recentMatches.size() != 1 || !"ATTACKER".equals(recentMatches.get(0).winner())
+                            || recentMatches.get(0).eloDelta() != 18) {
+                        throw new AssertionError("Expected 1 recorded attacker match: " + recentMatches);
+                    }
+                    GearEnhanceState enhState = reopened.getGearEnhancement(uid, "t2_greatsword");
+                    if (enhState.enhanceLevel() != 5 || enhState.pityPct() != 0) {
+                        throw new AssertionError("Expected persisted +5 enhancement: " + enhState);
+                    }
                     List<CodexEntry> codex = reopened.getCodexEntries(uid, "fish");
                     if (codex.size() != 1 || codex.get(0).bestValue() != 42.5) {
                         throw new AssertionError("Expected monotonic max codex 42.5, got " + codex);
+                    }
+                    List<EloRankEntry> topElo = reopened.listTopElo(5);
+                    if (topElo.size() < 2 || !uid2.equals(topElo.get(0).uuid())
+                            || !"TopRunner".equals(topElo.get(0).playerName())
+                            || topElo.get(0).elo() <= topElo.get(1).elo()) {
+                        throw new AssertionError("Expected TopRunner #1 in ELO rank: " + topElo);
+                    }
+                    List<CodexRankEntry> topCodex = reopened.listTopCodex("fish", "creek_trout", 5);
+                    if (topCodex.size() != 2 || !uid2.equals(topCodex.get(0).uuid())
+                            || !"TopRunner".equals(topCodex.get(0).playerName())
+                            || topCodex.get(0).bestValue() != 88.0
+                            || !uid.equals(topCodex.get(1).uuid())) {
+                        throw new AssertionError("Expected TopRunner #1 in codex rank: " + topCodex);
                     }
                     if (reopened.getCompanion(uid).revision() != 2) {
                         throw new AssertionError("Expected companion revision 2");
@@ -1875,7 +2292,7 @@ public final class HubStore implements PlayerProgressProvider {
             } finally {
                 if (!store.closed) store.flushAndClose();
             }
-            System.out.println("HUBSTORE_11TABLE_TESTS_PASSED");
+            System.out.println("HUBSTORE_12TABLE_TESTS_PASSED");
         } finally {
             Files.walk(tmp).sorted((a, b) -> b.compareTo(a)).forEach(p -> {
                 try {

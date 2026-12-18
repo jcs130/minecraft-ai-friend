@@ -2,6 +2,8 @@ package org.qiandengji.hudpilot;
 
 import city.qideng.session.Session;
 import java.util.*;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.*;
 import org.bukkit.entity.*;
@@ -24,7 +26,9 @@ final class SkyLandmarks implements Listener {
     private final List<Display> station=new ArrayList<>();
     private org.bukkit.scheduler.BukkitTask task;
     SkyAgents agents;
+    SkyGear gear;
     private final Map<String,Location> arrivals=new LinkedHashMap<>();
+    private final Map<String,String> labels=new LinkedHashMap<>();
     private SkyMenus menus;
 
     SkyLandmarks(JavaPlugin plugin, World world) { this.plugin=plugin; this.world=world; }
@@ -51,6 +55,16 @@ final class SkyLandmarks implements Listener {
         var text=LegacyComponentSerializer.legacySection();
         for(String id:cfg.getKeys(false)) {
             var s=Objects.requireNonNull(cfg.getConfigurationSection(id));
+            // saveDefaultConfig() preserves the pre-trial sign on upgraded instances.
+            // Resolve the original pair against the bundled defaults without writing operator settings.
+            var sign=s;
+            if(id.equals("nw_spire_seal") && "§d✦ 西北星环圣塔 · 封印中 ✦".equals(s.getString("title"))
+                    && "§7星塔尚未开启 · 右键返回导览".equals(s.getString("subtitle"))
+                    && s.getDefaultSection()!=null) sign=s.getDefaultSection();
+            String heading=sign.getString("title",id);
+            String hint=sign.getString("subtitle","");
+            String plainTitle=heading.replaceAll("§.","").trim();
+            labels.put(id,plainTitle.isEmpty()?id:plainTitle);
             var at=new Location(world,s.getDouble("x"),s.getDouble("y"),s.getDouble("z"),(float)s.getDouble("yaw"),0);
             world.addPluginChunkTicket(at.getBlockX()>>4,at.getBlockZ()>>4,plugin);
             at=landing(at,false);
@@ -64,6 +78,7 @@ final class SkyLandmarks implements Listener {
                 case "npc_vera" -> "profile";
                 case "npc_allen","arena_spar_pedestal" -> "arena";
                 case "stargaze_altar" -> "stargaze";
+                case "nw_spire_seal" -> "spire";
                 default -> "warp";
             };
             boolean npc=id.startsWith("npc_");
@@ -88,7 +103,7 @@ final class SkyLandmarks implements Listener {
                 d.setBillboard(Display.Billboard.CENTER);
                 d.setShadowed(true);
                 d.setViewRange(.4f);
-                d.text(text.deserialize(s.getString("title")+"\n"+s.getString("subtitle")
+                d.text(text.deserialize(heading+"\n"+hint
                         +(npc?"\n§f潜行右键交谈":"")));
             });
             remember(title);
@@ -101,6 +116,7 @@ final class SkyLandmarks implements Listener {
                     SouthDesk.place(at,station);
                 }
             }
+            SkyDecor.place(id,at,station);
         }
         task=Bukkit.getScheduler().runTaskTimer(plugin,()->{
             var viewers=world.getPlayers().stream().filter(SkyWalks::visitor).toList();
@@ -134,7 +150,11 @@ final class SkyLandmarks implements Listener {
         var p=e.getPlayer();
         if(e.getHand()==EquipmentSlot.HAND && p.getWorld()==world && Session.ready(p)
                 && p.getLocation().distanceSquared(e.getRightClicked().getLocation())<36) {
-            for(var pair:cast.entrySet()) if(pair.getValue()==e.getRightClicked())greet(pair.getKey(),p);
+            if(gear!=null && gear.inMode(p,"tea") && !p.isSneaking()) {
+                p.sendActionBar(Component.text("移开视线按住右键品饮试饮茶，或切换 9 号格归还",NamedTextColor.AQUA));
+                return;
+            }
+            for(var pair:cast.entrySet()) if(pair.getValue()==e.getRightClicked()) greet(pair.getKey(),p);
             if(p.isSneaking() && e.getRightClicked() instanceof Mannequin m && agents!=null)
                 agents.talk(p,m,"",true);
             else menus.open(p,action);
@@ -145,9 +165,13 @@ final class SkyLandmarks implements Listener {
         Location loc=arrivals.get(id);
         if(loc!=null && SkyCity.safe(loc) && p.teleport(loc)) {
             p.setFallDistance(0);
-            if(id.startsWith("npc_"))greet(SkyRole.find(id.substring(4)),p);
+            p.playSound(p,Sound.ENTITY_ENDERMAN_TELEPORT,0.35f,1.45f);
+            p.spawnParticle(Particle.END_ROD,loc.clone().add(0,0.4,0),8,0.35,0.3,0.35,0.02);
+            p.sendActionBar(Component.text("✦ 已抵达 · "+labels.getOrDefault(id,id),NamedTextColor.AQUA));
+            if(id.startsWith("npc_")) greet(SkyRole.find(id.substring(4)),p);
+        } else {
+            p.sendMessage("地标落点暂不可用。请用 /sky plaza 回广场。");
         }
-        else p.sendMessage("地标落点暂不可用。请用 /sky plaza 回广场。");
     }
 
     String status() {
