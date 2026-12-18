@@ -4,6 +4,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { VOXEL_BUDGET, SPATIAL_QUERY_LIMITS } from './voxel-query-contract.ts';
 
 /** Only broad, fully accounted terrain fans can share combat cadence with a
  * default summary. Keep targeted rays, entity hits and unknowns independent.
@@ -481,6 +482,22 @@ export class StationarySurvey {
     } else this.lowPages = [];
     return undefined;
   }
+}
+
+/** A dense continuation is optional. Expose its cost before the cursor, even
+ * when the text omits the detailed machine coverage or an all-unknown page.
+ * The signed query's original absolute box survives movement between reads. */
+export function denseScanPlan(data: Record<string, unknown>) {
+  if (data.kind !== 'voxels' || data.format !== 'dense' || !data.next_safe_read) return;
+  const c = data.coverage as { requestedCount: number; remainingCount: number; requestedBounds: number[];
+    returnedBounds: number[]; observedCount: number } | undefined;
+  if (!c || !(c.requestedCount > 3 * VOXEL_BUDGET && c.remainingCount > 0)) return;
+  return {
+    absoluteBounds: c.requestedBounds, pageBounds: c.returnedBounds,
+    minimumMorePages: Math.ceil(c.remainingCount / VOXEL_BUDGET),
+    hint: (c.observedCount === 0 ? '本页全未知，先换可见位置。' : '')
+      + '范围外翻页也看不到。核对已知格用 sites（1–' + SPATIAL_QUERY_LIMITS.sites + ' 格），仅需遍历全区才续页。',
+  };
 }
 
 export function densePageHint(data: Record<string, unknown>, cursor: boolean) {

@@ -238,7 +238,7 @@ import { worldStateAt } from './skills-build.ts';
 import { describeSkillInputCorrection, readSkillHelp } from './skills.ts';
 import {
   buildObserveHistoryEntry, compactFootingForText, compactFullObserveForText, compactSummaryForText, findReusableObservation,
-  CombatSummaryCadence, TravelSummaryCadence, StationarySurvey, terrainFan, completeTerrainFan, densePageHint, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
+  CombatSummaryCadence, TravelSummaryCadence, StationarySurvey, terrainFan, completeTerrainFan, densePageHint, denseScanPlan, WaterPollWindow, raySummaryKey, type ObserveHistoryEntry,
 } from './observe-reuse.ts';
 import {
   computeSpatialDelta, eyeInsideOpaqueBlock, nearCameraWall, observeSpatial,
@@ -2637,7 +2637,11 @@ export class MinecraftWorld implements World {
     const blockedGoalsOnly = !need && !held.length && goals.length &&
       goals.every(g=>g.status==='blocked' && !g.recheckHold)
       ? goals.map(g=>g.slot) : undefined;
-    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    // A revised plan retains its original hold. Only the actual board, never a
+    // projected conflict, can offer a check. Keep it out of resumable work.
+    const single = !need && !held.length && goals.length === 1 ? goals[0] : undefined;
+    const recheckSlot = single?.status === 'blocked' && single.recheckHold === true ? single.slot : undefined;
+    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, recheckSlot, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -2839,10 +2843,12 @@ export class MinecraftWorld implements World {
       ...(performanceActivity?.mode==='idle' && attention.pausedGoalsOnly ? {pausedGoalsOnly:true as const} : {}),
       ...(performanceActivity?.mode==='idle' && attention.blockedGoalsOnly ? {blockedGoalsOnly:attention.blockedGoalsOnly} : {}),
       ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
+    const idleAndFree = performanceActivity?.mode === 'idle' && !riding && !performanceActivity.inventoryRecovery
+      && !queue?.hold && !queue?.running && !queue?.waiting.length && !readiness.commandBusy && readiness.windowId==null && !readiness.escaping;
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, {
-        ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && !riding && !performanceActivity?.inventoryRecovery
-          && !queue?.hold && !queue?.running && !queue?.waiting.length && !readiness.commandBusy && readiness.windowId==null && !readiness.escaping,
+        ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
+        recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
       }, readiness.meal) : undefined;
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
@@ -2892,7 +2898,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; recheckSlot?: number} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -2956,10 +2962,14 @@ export class MinecraftWorld implements World {
       ? { slots:goals.map(g=>g.slot), ...(isNight(snap.timeOfDay) ? {night:true as const} : {}), ...(snap.invSynced ? { item:
         (['fishing_rod','filled_map','writable_book'] as const).find(name=>(snap.inventory??[]).some(it=>it.name===name&&it.count>0))
       } : {}) } : undefined;
-    return goal || blockedBuild || obstacle || furnace || meal || parked
+    const check = goals.length === 1 && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked
+      && goals[0].slot === attention.recheckSlot && goals[0].status === 'blocked' && goals[0].recheckHold === true
+      ? {slot: goals[0].slot, revision: goals[0].revision ?? 1} : undefined;
+    return goal || blockedBuild || obstacle || furnace || meal || parked || check
       ? {
         sampledAtMs: now,
         ...(parked ? {parked} : {}),
+        ...(check ? {recheck: check} : {}),
         ...(meal ? { meal } : {}),
         ...(goal ? { goal } : {}),
         ...(blockedBuild ? { blockedBuild } : obstacle ? { obstacle } : {}),
@@ -5761,6 +5771,7 @@ export class MinecraftWorld implements World {
           this.travelSummaryCadence.reset();
         }
         let rotateSummary = false, progressing = false;
+        let scan: ReturnType<typeof denseScanPlan>;
         const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>): ToolOutcome => {
           if ((rotateSummary || progressing) && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
               && (data.status === 'partial' || data.status === 'complete')) {
@@ -5774,7 +5785,11 @@ export class MinecraftWorld implements World {
               data = { ...data, summaryPoll: progressing ? 'advancing_travel' : 'active_combat' };
             }
           }
-          const text = JSON.stringify(textData ?? data);
+          let text = JSON.stringify(textData ?? data);
+          if (scan && !failed) {
+            const withPlan = JSON.stringify({ scan, ...(textData ?? data) });
+            if (withPlan.length <= SPATIAL_TOOL_TEXT_CAP) text = withPlan;
+          }
           if (text.length <= SPATIAL_TOOL_TEXT_CAP) return { text, data, ...(failed ? { failed: true } : {}),
             ...(observation === undefined ? {} : { meta: { observation } }) };
           const status = data.status === 'invalid_arguments' ? 'invalid_arguments' : 'blocked';
@@ -6012,6 +6027,7 @@ export class MinecraftWorld implements World {
             while (this.recentObserveHistory.length > 16) this.recentObserveHistory.shift();
           };
           const next = data.next_safe_read as Record<string, unknown> | null | undefined;
+          scan = denseScanPlan(data);
           const pageHint = next ? densePageHint(data, hasCursor) : '';
           if (detail === 'full') {
             if (!hasCursor) {

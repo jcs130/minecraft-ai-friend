@@ -24,6 +24,8 @@ export interface IdleWorkFacts {
   onlinePlayers?: readonly string[];
   /** Parked slots on this board only. Never a grant to act or evidence of a global stop. */
   parked?: {slots: readonly number[]; night?: true; item?: 'fishing_rod'|'filled_map'|'writable_book'};
+  /** Sole revised, still blocked goal. No old evidence, eligibility or authorization. */
+  recheck?: {slot: number; revision: number};
   /** Last recorded blocker. Neither a new task nor evidence that the prerequisite has cleared. */
   obstacle?: {slot:number; revision:number; reason:string};
   blockedBuild?: {
@@ -121,6 +123,9 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
         : '缺灵感可查一次 mc_options {"intent":"inspire"}。';
       lines.push(slots.map(n=>'#'+n).join('/')+' 仅暂停这些项目。要求停手或等人就守约；获准自主游玩且无此约定时，本轮另选一件能收尾的事开始做。'+idea);
     }
+  } else if (work?.recheck && !work.parked && !work.obstacle && !work.furnace && !work.intention && !work.bodyReady) {
+    const {slot, revision} = work.recheck;
+    lines.push(`#${slot} v${revision} 已改计划，仍受阻。遵守停手与等待约定。若获准自主行动且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
   } else if (work?.obstacle) {
     const b=work.obstacle;
     const note=b.reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim().slice(0,90).replace(/[\uD800-\uDBFF]$/u,'');

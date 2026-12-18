@@ -234,6 +234,37 @@ it('keeps blocked-only boards actionable without turning a hold into permission'
   }
 });
 
+it('offers only a read-only verification cue for one genuinely blocked revised goal',async()=>{
+  const r=setup(),w=r.world as any;
+  const {describeIdleWork,currentIdleWork}=await import('../src/client/idle-work.ts');
+  w.setGoal({add:{text:'unfinished site',plan}});
+  w.setGoal({block:{slot:1,reason:'obsolete-note'}});
+  w.setGoal({revise:{slot:1,expectedRevision:1,text:'check-condition',plan,reason:'updated'}});
+  const now=Date.now(),goals=w.goalTable().list,prior=JSON.stringify(goals);
+  const snap={dimension:'overworld',position:r.bot.entity.position};
+  const sample=(board=goals)=>w.idleWorkFacts(snap,board,now,w.sceneGoals(null,now,board));
+  expect(goals).toMatchObject([{status:'blocked',recheckHold:true,revision:2}]);
+  const facts=sample();
+  expect(facts).toMatchObject({recheck:{slot:1,revision:2}});
+  expect(facts.goal ?? facts.parked ?? facts.obstacle ?? facts.blockedBuild).toBeUndefined();
+  const cue=describeIdleWork(facts).join('\n');
+  expect(cue).toMatch(/#1 v2.*核验.*独立.*验收/u);
+  expect(cue).not.toMatch(/obsolete-note|check-condition|resume|已解除/u);
+  expect(currentIdleWork({idleWork:facts},now+10001)).toBeUndefined();
+  expect(describeIdleWork({...facts,meal:{food:3,candidates:1,paused:0}}).join('')).not.toContain('核验一处');
+  for(const change of [{status:'paused'},{status:'active'},{recheckHold:false},{recheckHold:{}}])
+    expect(sample([{...goals[0],...change}])?.recheck).toBeUndefined();
+  expect(sample([...goals,{...goals[0],slot:2}])?.recheck).toBeUndefined();
+  w.goalConflict=()=> 'derived';
+  expect(sample()?.recheck).toBeUndefined();
+  w.goalConflict=()=>undefined;
+  w.extensionGoalRequirement=()=>({slots:[1],expiresAt:now+1000});
+  w.goalAdjustment=()=>({phase:'defer'});
+  expect(sample()?.recheck).toBeUndefined();
+  expect(JSON.stringify(goals)).toBe(prior);
+  expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+});
+
 it('keeps assertion truth separate from a successful read and from goal credit',async()=>{
   const r=setup(),w=r.world as any;
   const cmd=w.tools().find((t:any)=>t.name==='mc_check')!;
