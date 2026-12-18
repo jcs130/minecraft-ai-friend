@@ -52,7 +52,7 @@ final class SkyDuel implements Listener {
     private static final double PVP_DAMAGE_SCALE = 0.70;
     private static final List<String> VFX_DODGE = List.of("sr_ribbon");
 
-    private record Invite(UUID challengerId, String challengerName, long expiresAtMs) {}
+    private record Invite(UUID challengerId, String challengerName, String id, long expiresAtMs) {}
 
     private static final class Fighter {
         final Player player;
@@ -164,7 +164,7 @@ final class SkyDuel implements Listener {
             return;
         }
         if (args.length <= 1) {
-            p.sendMessage("用法：/sky duel <玩家名> | accept | decline | leave");
+            p.sendMessage("用法：/sky duel <玩家名> | accept <邀请编号> | decline <邀请编号> | leave");
             return;
         }
         String sub = args[1];
@@ -179,16 +179,32 @@ final class SkyDuel implements Listener {
             finish(s, opp, me, "FORFEIT");
             return;
         }
-        if ("decline".equalsIgnoreCase(sub)) {
-            declineInvite(p);
-            return;
-        }
-        if ("accept".equalsIgnoreCase(sub)) {
-            acceptInvite(p);
+        if ("decline".equalsIgnoreCase(sub) || "accept".equalsIgnoreCase(sub)) {
+            UUID target = p.getUniqueId();
+            long now = System.currentTimeMillis();
+            Invite inv = pendingByTarget.get(target);
+            if (inv == null || now >= inv.expiresAtMs()) {
+                pendingByTarget.remove(target);
+                p.sendMessage("这份约战邀请已失效。");
+                return;
+            }
+            // Old chat buttons have no ID. They may show the current offer, never answer it.
+            if (args.length == 2) {
+                p.sendMessage("尚未应答，请核对当前对手后再选择。");
+                showInvite(p, inv);
+                return;
+            }
+            if (args.length != 3 || !inv.id().equals(args[2])) {
+                p.sendMessage("这份约战邀请已失效，请使用最新邀请上的按钮。");
+                return;
+            }
+            pendingByTarget.remove(target);
+            if ("accept".equalsIgnoreCase(sub)) acceptInvite(p, inv, now);
+            else declineInvite(p, inv);
             return;
         }
         if (args.length != 2) {
-            p.sendMessage("用法：/sky duel <玩家名> | accept | decline | leave");
+            p.sendMessage("用法：/sky duel <玩家名> | accept <邀请编号> | decline <邀请编号> | leave");
             return;
         }
         sendInvite(p, sub);
@@ -200,7 +216,6 @@ final class SkyDuel implements Listener {
             return;
         }
         Player target = Bukkit.getPlayerExact(targetName);
-        if (target == null) target = Bukkit.getPlayer(targetName);
         if (target == null || !target.isOnline()) {
             p.sendMessage("玩家 [" + targetName + "] 当前不在线。");
             return;
@@ -214,20 +229,21 @@ final class SkyDuel implements Listener {
             return;
         }
         long exp = System.currentTimeMillis() + INVITE_TTL_MS;
-        pendingByTarget.put(target.getUniqueId(), new Invite(p.getUniqueId(), p.getName(), exp));
+        Invite inv = new Invite(p.getUniqueId(), p.getName(), UUID.randomUUID().toString().substring(24), exp);
+        pendingByTarget.put(target.getUniqueId(), inv);
         p.sendMessage(Component.text("已向 " + target.getName() + " 发出东斗技场 1v1 约战邀请（30 秒内有效）。", NamedTextColor.GOLD));
-        target.sendMessage(Component.text(p.getName() + " 向你发起东斗技场 1v1 切磋约战！", NamedTextColor.GOLD)
-                .append(Component.text(" 〔接受约战〕", NamedTextColor.GREEN).clickEvent(ClickEvent.runCommand("/sky duel accept")))
-                .append(Component.text(" 〔婉拒〕", NamedTextColor.RED).clickEvent(ClickEvent.runCommand("/sky duel decline"))));
+        showInvite(target, inv);
         target.playSound(target, Sound.BLOCK_NOTE_BLOCK_CHIME, 0.7f, 1.3f);
     }
 
-    private void declineInvite(Player p) {
-        Invite inv = pendingByTarget.remove(p.getUniqueId());
-        if (inv == null || System.currentTimeMillis() > inv.expiresAtMs()) {
-            p.sendMessage("暂无待处理的约战邀请。");
-            return;
-        }
+    private static void showInvite(Player target, Invite inv) {
+        target.sendMessage(Component.text(inv.challengerName() + " 向你发起东斗技场 1v1 切磋约战！", NamedTextColor.GOLD)
+                .append(Component.text(" 〔接受约战〕", NamedTextColor.GREEN).clickEvent(ClickEvent.runCommand("/sky duel accept " + inv.id())))
+                .append(Component.text(" 〔婉拒〕", NamedTextColor.RED).clickEvent(ClickEvent.runCommand("/sky duel decline " + inv.id())))
+                .append(Component.text(" 邀请编号 " + inv.id(), NamedTextColor.GRAY)));
+    }
+
+    private void declineInvite(Player p, Invite inv) {
         p.sendMessage("已婉拒 " + inv.challengerName() + " 的约战邀请。");
         Player chall = Bukkit.getPlayer(inv.challengerId());
         if (chall != null && chall.isOnline()) {
@@ -235,13 +251,7 @@ final class SkyDuel implements Listener {
         }
     }
 
-    private void acceptInvite(Player p) {
-        Invite inv = pendingByTarget.remove(p.getUniqueId());
-        long now = System.currentTimeMillis();
-        if (inv == null || now > inv.expiresAtMs()) {
-            p.sendMessage("约战邀请已过期或不存在。");
-            return;
-        }
+    private void acceptInvite(Player p, Invite inv, long now) {
         Player chall = Bukkit.getPlayer(inv.challengerId());
         if (chall == null || !court.isEligiblePlayer(chall) || court.isBusy(chall) || isInDuel(chall)) {
             p.sendMessage("发起方当前已无法入场，约战取消。");
@@ -273,6 +283,8 @@ final class SkyDuel implements Listener {
         Fighter fa = new Fighter(chall, statsA, now);
         Fighter fb = new Fighter(p, statsB, now);
         DuelSession s = new DuelSession(fa, fb);
+        clearInvites(fa.uuid);
+        clearInvites(fb.uuid);
         activeByPlayer.put(fa.uuid, s);
         activeByPlayer.put(fb.uuid, s);
         gear.equipArenaLoadout(chall, statsA);
@@ -702,10 +714,15 @@ final class SkyDuel implements Listener {
         }
     }
 
+    private void clearInvites(UUID id) {
+        pendingByTarget.remove(id);
+        pendingByTarget.values().removeIf(inv -> inv.challengerId().equals(id));
+    }
+
     void cleanupPlayer(Player p, String reason) {
         if (p == null) return;
         UUID id = p.getUniqueId();
-        pendingByTarget.remove(id);
+        clearInvites(id);
         DuelSession s = activeByPlayer.get(id);
         if (s != null) {
             finish(s, s.opponentOf(id), s.fighterOf(id), reason != null ? reason : "LEAVE");

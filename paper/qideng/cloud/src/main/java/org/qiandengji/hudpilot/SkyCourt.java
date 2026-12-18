@@ -1055,11 +1055,12 @@ final class SkyCourt implements Listener {
         ItemStack held = e.getItem();
         if (!SkyGear.isTempItem(held)) return;
         String role = SkyGear.tempRole(held);
+        // PvE and duels share the arena kit. Only the owner may consume this input.
+        Match m = players.get(p.getUniqueId());
+        DummySession d = m == null ? dummies.get(p.getUniqueId()) : null;
+        if (m == null && d == null) return;
         if (act == Action.LEFT_CLICK_AIR || act == Action.LEFT_CLICK_BLOCK) {
             if (!"arena_weapon".equals(role)) return;
-            Match m = players.get(p.getUniqueId());
-            DummySession d = m == null ? dummies.get(p.getUniqueId()) : null;
-            if (m == null && d == null) return;
             String archetype = m != null ? m.archetype : d.archetype;
             if (!"STAFF".equals(archetype) && !"CROSSBOW".equals(archetype)) return;
             e.setUseItemInHand(Event.Result.DENY);
@@ -1073,9 +1074,6 @@ final class SkyCourt implements Listener {
             triggerDodge(p);
             return;
         }
-        Match m = players.get(p.getUniqueId());
-        DummySession d = m == null ? dummies.get(p.getUniqueId()) : null;
-        if (m == null && d == null) return;
         if (m != null && (m.awaitingBlessing || m.body == null)) {
             if ("arena_potion_dew".equals(role) || "arena_potion_bark".equals(role) || "arena_skill".equals(role) || "arena_weapon".equals(role)) {
                 e.setUseItemInHand(Event.Result.DENY);

@@ -7,6 +7,7 @@ import io.papermc.paper.registry.data.dialog.DialogBase;
 import io.papermc.paper.registry.data.dialog.action.DialogAction;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -17,6 +18,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import net.kyori.adventure.text.Component;
@@ -25,6 +27,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
@@ -32,9 +35,12 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.scheduler.BukkitRunnable;
 
 /**
  * Atomic, SHA-256 verified vanilla resource recycling inside qideng:sky.
@@ -51,6 +57,7 @@ final class SkyRecycle implements Listener {
     private final World sky;
     private final HubStore store;
     private final SkyGear gear;
+    private final NamespacedKey stampKey;
     private final Map<UUID, RecycleQuote> quotesByPlayer = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> dialogTokens = new ConcurrentHashMap<>();
     private final SecureRandom rng = new SecureRandom();
@@ -60,6 +67,7 @@ final class SkyRecycle implements Listener {
         this.sky = sky;
         this.store = store;
         this.gear = gear;
+        stampKey = new NamespacedKey(plugin, "recycle_receipt");
     }
 
     void clear(Player p) {
@@ -74,6 +82,68 @@ final class SkyRecycle implements Listener {
         if (e.getFrom() == sky) clear(e.getPlayer());
     }
     @EventHandler public void death(PlayerDeathEvent e) { clear(e.getEntity()); }
+
+    @EventHandler public void join(PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        if (!p.getPersistentDataContainer().has(stampKey)) return;
+        new BukkitRunnable() {
+            @Override public void run() {
+                if (!p.isOnline() || Bukkit.getPlayer(p.getUniqueId()) != p) {
+                    cancel();
+                    return;
+                }
+                if (!Session.ready(p) || p.isDead()) return;
+                cancel();
+                recover(p);
+            }
+        }.runTaskTimer(plugin, 10L, 20L);
+    }
+
+    private String stamp(Player p) {
+        return p.getPersistentDataContainer().get(stampKey, PersistentDataType.STRING);
+    }
+
+    // The inventory and this stamp are persisted in the same player snapshot.
+    // A prepared receipt alone is never proof that the player surrendered items.
+    private boolean pay(Player p, String receipt, int coins) {
+        try {
+            p.saveData();
+            if (!SavedRecycleReceipt.matches(Bukkit.getServer().getLevelDirectory(), p.getUniqueId(),
+                    stampKey.toString(), receipt)) throw new IOException("No matching persisted receipt");
+            if (store.settleRecycle(p.getUniqueId(), receipt, coins) != HubStore.CurrencyTxStatus.SUCCESS)
+                throw new IllegalStateException("Recycle payment not acknowledged");
+            return true;
+        } catch (IOException | RuntimeException ex) {
+            // The commit outcome may be uncertain. Never hand items back, debit a
+            // second time, or erase the stamp. Reconcile against SQLite next time.
+            plugin.getLogger().warning("Recycle awaiting reconciliation " + receipt + " (" + ex.getClass().getSimpleName() + ")");
+            p.sendMessage(Component.text("回收凭据待结算，请重新登录或再次打开回收台核账，无需再次交付物资。", NamedTextColor.GOLD));
+            return false;
+        }
+    }
+
+    /** True only if the caller may start a new exchange. No inventory writes on replay. */
+    private boolean recover(Player p) {
+        if (!p.isOnline() || p != Bukkit.getPlayer(p.getUniqueId()) || !Session.ready(p)) return false;
+        try {
+            UUID id = p.getUniqueId();
+            store.loadOrCreate(id, p.getName());
+            HubStore.RecycleState state = store.recycleState(id);
+            String current = stamp(p);
+            if (Objects.equals(current, state.paid())) return true;
+            if (current == null || !current.equals(state.pending())) {
+                p.sendMessage(Component.text("回收凭据与上次结算不一致，请联系管理员核对存档。", NamedTextColor.RED));
+                return false;
+            }
+            if (pay(p, current, state.coins())) {
+                p.sendMessage(Component.text("回收补账完成，已入账 +" + state.coins() + " 灯币。", NamedTextColor.GREEN));
+            }
+        } catch (RuntimeException ex) {
+            plugin.getLogger().warning("Could not check recycle receipt: " + ex.getClass().getSimpleName());
+            p.sendMessage(Component.text("回收台暂时无法核账，请稍后重试。", NamedTextColor.RED));
+        }
+        return false;
+    }
 
     static boolean isProtected(ItemStack item) {
         if (item == null || item.isEmpty()) return true;
@@ -141,7 +211,7 @@ final class SkyRecycle implements Listener {
             p.sendMessage("体验装启用期间请先收起装备再使用物资回收。");
             return;
         }
-        store.loadOrCreate(p.getUniqueId(), p.getName());
+        if (!recover(p)) return;
         PlayerInventory inv = p.getInventory();
         List<QuotedSlot> quoted = new ArrayList<>();
         int totalCoins = 0;
@@ -170,8 +240,8 @@ final class SkyRecycle implements Listener {
 
         p.playSound(p, Sound.BLOCK_AMETHYST_BLOCK_CHIME, 0.7f, 1.3f);
         p.sendMessage(Component.text(String.format(Locale.ROOT,
-                "✦ 原子回收报价 [%s]：%d 格物资共估价 %d 灯币（60 秒有效）。输入 /sky recycle confirm %s 确认结算。",
-                quoteId, quoted.size(), totalCoins, quoteId), NamedTextColor.GOLD)
+                "✦ 巴顿的回收报价 [%s]  ·  %d 格物资可换 %d 灯币，60 秒内有效。",
+                quoteId, quoted.size(), totalCoins), NamedTextColor.GOLD)
                 .append(Component.text(" 〔确认回收〕", NamedTextColor.GREEN)
                         .clickEvent(ClickEvent.runCommand("/sky recycle confirm " + quoteId))));
         openConfirmDialog(p, quoteId, quoted, totalCoins);
@@ -182,19 +252,19 @@ final class SkyRecycle implements Listener {
         UUID token = UUID.randomUUID();
         dialogTokens.put(id, token);
 
-        StringBuilder lines = new StringBuilder();
-        lines.append("报价单号：").append(quoteId).append("（60 秒有效）\n");
-        lines.append("待回收格数：").append(quoted.size()).append(" 格  |  预计入账：+").append(totalCoins).append(" 灯币\n");
-        int preview = Math.min(4, quoted.size());
-        for (int i = 0; i < preview; i++) {
-            QuotedSlot qs = quoted.get(i);
-            lines.append("· 格").append(qs.slot() + 1).append(" ").append(qs.material().name())
-                    .append(" ×").append(qs.amount()).append(" -> ").append(qs.coins()).append(" 币\n");
+        String title = "巴顿工坊 · 物资回收";
+        String summary = "报价 " + quoteId + "  ·  60 秒内有效\n"
+                + "共 " + quoted.size() + " 格，可换 " + totalCoins + " 灯币。\n"
+                + "请核对下方全部物资。想留下某一组，可先取消，移到快捷栏再询价。";
+        List<DialogBody> body = new ArrayList<>(
+                SkyUiCards.glazedOrNative(p, title, Material.HOPPER, summary));
+        // Keep every quoted slot visible, including when the illustrated header has limited space.
+        for (QuotedSlot qs : quoted) {
+            body.add(DialogBody.plainMessage(Component.text("第 " + (qs.slot() + 1) + " 格  ", NamedTextColor.GRAY)
+                    .append(Component.translatable(qs.material().translationKey()).color(NamedTextColor.WHITE))
+                    .append(Component.text(" × " + qs.amount(), NamedTextColor.WHITE))
+                    .append(Component.text("   +" + qs.coins() + " 灯币", NamedTextColor.GOLD)), 300));
         }
-        if (quoted.size() > preview) {
-            lines.append("· 其余 ").append(quoted.size() - preview).append(" 格物资已计入 SHA-256 锁定清单\n");
-        }
-        lines.append("红线保护：快捷栏、绿宝石及任何带自定义标签/附魔物品绝不触碰。");
 
         List<ActionButton> buttons = List.of(
                 dialogButton(id, token, "确认回收 (+" + totalCoins + " 灯币)", () -> confirmQuote(p, quoteId)),
@@ -203,9 +273,9 @@ final class SkyRecycle implements Listener {
                     p.sendMessage("已取消本次物资回收报价。");
                 }));
         p.showDialog(Dialog.create(factory -> factory.empty()
-                .base(DialogBase.builder(Component.text("巴顿工坊 · 原子物资回收确认", NamedTextColor.GOLD))
+                .base(DialogBase.builder(Component.text(title, NamedTextColor.GOLD))
                         .pause(false).canCloseWithEscape(true)
-                        .body(SkyUiCards.glazedOrNative(p, "巴顿工坊 · 原子物资回收确认", Material.HOPPER, lines.toString()))
+                        .body(body)
                         .build())
                 .type(DialogType.multiAction(buttons, null, 2))));
     }
@@ -248,6 +318,7 @@ final class SkyRecycle implements Listener {
         }
 
         PlayerInventory inv = p.getInventory();
+        ItemStack[] before = new ItemStack[36];
         for (QuotedSlot qs : quote.items()) {
             ItemStack live = inv.getItem(qs.slot());
             if (isProtected(live) || !slotHash(qs.slot(), live).equals(qs.sha256Hex())) {
@@ -255,10 +326,11 @@ final class SkyRecycle implements Listener {
                 dialogTokens.remove(id);
                 p.playSound(p, Sound.BLOCK_NOTE_BLOCK_BASS, 0.7f, 0.7f);
                 p.sendMessage(Component.text(
-                        "背包内容在报价后发生变动（SHA-256 校验未通过），本次回收已原子回滚！",
+                        "背包内容在报价后发生变动，物资没有扣除。请重新询价。",
                         NamedTextColor.RED));
                 return;
             }
+            before[qs.slot()] = live.clone();
         }
 
         if (!quotesByPlayer.remove(id, quote)) {
@@ -266,24 +338,40 @@ final class SkyRecycle implements Listener {
         }
         dialogTokens.remove(id);
 
-        HubStore.CurrencyTxStatus tx = store.applyCurrencyDeltaAtomic(
-                id,
-                quote.totalCoins(),
-                0,
-                "atomic_recycle:" + quote.quoteId(),
-                "recycle:" + quote.quoteId());
-        if (tx != HubStore.CurrencyTxStatus.SUCCESS) {
-            p.sendMessage(Component.text("回收结算状态异常 (" + tx + ")，背包物品未扣除。", NamedTextColor.RED));
+        if (!recover(p)) return;
+        String previous = stamp(p);
+        // The short, human-facing quote number is not globally unique.
+        String receipt = quote.quoteId() + ":" + UUID.randomUUID();
+        try {
+            if (!store.prepareRecycle(id, previous, receipt, quote.totalCoins())) {
+                p.sendMessage(Component.text("回收台余额或凭据异常，背包物品未扣除。", NamedTextColor.RED));
+                return;
+            }
+        } catch (RuntimeException ex) {
+            p.sendMessage(Component.text("回收暂不可用，背包物品未扣除。", NamedTextColor.RED));
             return;
         }
 
-        for (QuotedSlot qs : quote.items()) {
-            inv.setItem(qs.slot(), null);
+        try {
+            for (QuotedSlot qs : quote.items()) inv.setItem(qs.slot(), null);
+            for (QuotedSlot qs : quote.items()) {
+                ItemStack remaining = inv.getItem(qs.slot());
+                if (remaining != null && !remaining.isEmpty())
+                    throw new IllegalStateException("Inventory debit not applied");
+            }
+            p.getPersistentDataContainer().set(stampKey, PersistentDataType.STRING, receipt);
+        } catch (RuntimeException failure) {
+            if (previous == null) p.getPersistentDataContainer().remove(stampKey);
+            else p.getPersistentDataContainer().set(stampKey, PersistentDataType.STRING, previous);
+            for (QuotedSlot qs : quote.items()) inv.setItem(qs.slot(), before[qs.slot()]);
+            p.sendMessage(Component.text("回收扣除未完成，物品已恢复。", NamedTextColor.RED));
+            return;
         }
+        if (!pay(p, receipt, quote.totalCoins())) return;
         p.updateInventory();
         p.playSound(p, Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.3f);
         p.sendMessage(Component.text(String.format(Locale.ROOT,
-                "✦ 原子回收完成 [%s]：已安全结算 %d 格物资，入账 +%d 灯币！",
+                "✦ 回收完成 [%s]  ·  已收取 %d 格物资，入账 +%d 灯币！",
                 quote.quoteId(), quote.items().size(), quote.totalCoins()), NamedTextColor.GREEN));
     }
 }

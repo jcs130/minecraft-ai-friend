@@ -84,6 +84,9 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
             sources = sorted((PILOT / "src").glob("*.java"))
             if len(sources) < 16:
                 raise ValueError("missing upstream Pilot classes")
+            # Only the isolated harness gets the receipt fixture. It never ships in the plugin.
+            sources.extend((source / "java/org/qiandengji/hudpilot/SavedRecycleReceipt.java",
+                            ROOT / "cloud/tests/RecycleProof.java"))
             packets = "packetevents-spigot-2.15.1.jar"
             extra = [fetch(cache / packets, "https://cdn.modrinth.com/data/HYKaKraK/versions/qayhOCO2/" + packets,
                            "7574f06ce5bbe2fc6c342c220465eeba4bae95b1aa9765d7ae2c636f370ddd53")]
@@ -99,7 +102,7 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
             runner = work / "test_args"
             cp = os.pathsep.join([str(classes), classpath])
             runner.write_text('-cp\n"' + cp.replace("\\", "/") + '"\n', "utf-8")
-            for test in ("HubStore", "EquipmentEngine"):
+            for test in ("HubStore", "EquipmentEngine", "RecycleProof"):
                 subprocess.run([jdk("java"), "-Djava.io.tmpdir=" + str(work), "@" + str(runner),
                                 "org.qiandengji.hudpilot." + test, str(PILOT / "content.yml")], check=True)
             legacy, preview = work / "source.zip", work / "preview.zip"
@@ -108,7 +111,7 @@ def build(module="core", cache=ROOT / ".lab", extra=()):
             subprocess.run([sys.executable, "-B", str(PILOT / "pack26.py"), str(legacy), str(preview)], check=True)
             subprocess.run([jdk("jar"), "--validate", "--file", str(preview)], check=True)
             preview.replace(target / "qiandeng-vfx-preview.zip")
-            print("PASS compiled", len(sources), "Pilot sources with PacketEvents 2.15.1", flush=True)
+            print("PASS compiled", len(sources), "Pilot and receipt check sources with PacketEvents 2.15.1", flush=True)
             return
         name = "qideng-" + module + ".jar"
         with zipfile.ZipFile(work / name, "w") as out:

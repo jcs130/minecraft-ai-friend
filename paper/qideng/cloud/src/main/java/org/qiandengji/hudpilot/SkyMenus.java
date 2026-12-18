@@ -614,7 +614,7 @@ final class SkyMenus implements Listener {
         info.setData(DataComponentTypes.TOOLTIP_DISPLAY,HIDE_ATTRS);
         page.add(46,Material.SMITHING_TABLE,"巴顿强化台 · +1→+5 保底强化","当前武器 +"+live.weaponEnhance()+" · 不碎装不掉级 (/sky enhance)",()->open(p,"enhance"));
         page.add(47,Material.BREWING_STAND,"擂台炼金台 · 战备耗材","星露回血 / 坚壁加甲 / 能量星矢 (/sky alchemy)",()->open(p,"alchemy"));
-        page.add(48,Material.HOPPER,"原子物资回收 · /sky recycle","扫描背包基础物资并 SHA-256 校验换灯币",()->recycle.createQuote(p));
+        page.add(48,Material.HOPPER,"物资回收","先看报价和清单，确认后换取灯币",()->recycle.createQuote(p));
         page.add(49,info,()->open(p,"profile"));
         page.add(50,Material.NETHER_STAR,"原生弹窗 · 流派速配","用 Paper 原生弹窗查看并切换四系武器",()->open(p,"forge_dialog"));
         show(p,page);
@@ -684,7 +684,7 @@ final class SkyMenus implements Listener {
             portraitTabs.add(folioTab(id,token,4,"保底强化","打开 +1 → +5 保底强化",()->open(p,"enhance")));
             portraitTabs.add(folioTab(id,token,5,"完整工坊","打开巴顿完整锻造箱",()->open(p,"forge")));
             portraitTabs.add(folioTab(id,token,6,"配装分享","生成或导入 10 位配装码",()->p.performCommand("sky build")));
-            portraitTabs.add(folioTab(id,token,7,"物资回收","打开原子物资回收台",()->recycle.command(p,new String[]{"recycle"})));
+            portraitTabs.add(folioTab(id,token,7,"物资回收","查看巴顿的回收报价",()->recycle.command(p,new String[]{"recycle"})));
             List<String> details=List.of(
                     "武器：["+curW.archetype()+"] "+live.weaponDisplayName(),
                     "战甲："+armorLabel,

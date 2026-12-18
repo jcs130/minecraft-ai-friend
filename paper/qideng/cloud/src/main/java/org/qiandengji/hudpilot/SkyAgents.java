@@ -167,7 +167,10 @@ final class SkyAgents implements Listener {
             case GREET, STORY, CARE, THANKS, OTHER -> true;
             default -> false;
         };
-        if(service!=null && !question.isBlank() && (small || isGuildHandoff(question))) {
+        // "还记得我喜欢什么颜色吗" and "还记得上次吗" share the same prefix.
+        // Let Society recognize personal memory first. Passing small=false keeps
+        // ordinary follow-ups on the last island service when it declines.
+        if(service!=null && !question.isBlank() && (small || topic==Intent.AGAIN || isGuildHandoff(question))) {
             var person=new SkyCity.StageRole(role.id,role.name,npc);
             if(service.ask(p,person,question.strip(),voice,small,line->{
                 if(!Bukkit.isPrimaryThread() || !plugin.isEnabled() || stories()!=service

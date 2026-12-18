@@ -362,6 +362,11 @@ public final class HubStore implements PlayerProgressProvider {
             ensureColumn(st, "player_profiles", "daily_arena_bond_gained", "INTEGER NOT NULL DEFAULT 0");
             ensureColumn(st, "player_profiles", "daily_bond_date", "TEXT NOT NULL DEFAULT ''");
             ensureColumn(st, "player_profiles", "last_seen_version", "TEXT NOT NULL DEFAULT ''");
+            // One in-flight exchange and one rollback fence per owner. Normal profile
+            // upserts deliberately never copy these fields from the in-memory cache.
+            ensureColumn(st, "player_profiles", "recycle_paid", "TEXT");
+            ensureColumn(st, "player_profiles", "recycle_pending", "TEXT");
+            ensureColumn(st, "player_profiles", "recycle_coins", "INTEGER NOT NULL DEFAULT 0");
 
             // 2. daily_commissions
             st.execute("""
@@ -858,8 +863,53 @@ public final class HubStore implements PlayerProgressProvider {
         return ClaimStatus.CLAIMED;
     }
 
+    record RecycleState(String paid, String pending, int coins) {}
+
+    synchronized RecycleState recycleState(UUID uuid) {
+        return runDbSync(() -> {
+            try (PreparedStatement st = conn.prepareStatement(
+                    "SELECT recycle_paid, recycle_pending, recycle_coins FROM player_profiles WHERE uuid=?")) {
+                st.setString(1, uuid.toString());
+                try (ResultSet rs = st.executeQuery()) {
+                    if (!rs.next()) throw new SQLException("Missing recycler profile");
+                    return new RecycleState(rs.getString(1), rs.getString(2), rs.getInt(3));
+                }
+            }
+        });
+    }
+
+    // A stale preparation may be replaced only if the player still carries
+    // the last paid stamp (including null for an account's first exchange).
+    synchronized boolean prepareRecycle(UUID uuid, String paid, String receipt, int coins) {
+        if (coins <= 0 || receipt == null || receipt.equals(paid)) return false;
+        return runDbSync(() -> {
+            try (PreparedStatement st = conn.prepareStatement(
+                    "UPDATE player_profiles SET recycle_pending=?, recycle_coins=? "
+                    + "WHERE uuid=? AND recycle_paid IS ? AND coins <= ?")) {
+                st.setString(1, receipt);
+                st.setInt(2, coins);
+                st.setString(3, uuid.toString());
+                st.setString(4, paid);
+                st.setInt(5, Integer.MAX_VALUE - coins);
+                return st.executeUpdate() == 1;
+            }
+        });
+    }
+
+    synchronized CurrencyTxStatus settleRecycle(UUID uuid, String receipt, int coins) {
+        if (coins <= 0 || receipt == null || !receipt.matches("RQ-[0-9A-F]{6}:[0-9a-f-]{36}"))
+            throw new IllegalArgumentException("Invalid recycle receipt");
+        return applyCurrencyDeltaAtomic(uuid, coins, 0, "atomic_recycle:" + receipt.substring(0, 9),
+                "recycle:" + uuid + ":" + receipt, receipt);
+    }
+
     public synchronized CurrencyTxStatus applyCurrencyDeltaAtomic(
             UUID uuid, int deltaCoins, int deltaTokens, String reason, String idempotencyKey) {
+        return applyCurrencyDeltaAtomic(uuid, deltaCoins, deltaTokens, reason, idempotencyKey, null);
+    }
+
+    private CurrencyTxStatus applyCurrencyDeltaAtomic(
+            UUID uuid, int deltaCoins, int deltaTokens, String reason, String idempotencyKey, String receipt) {
         PlayerProfile cached = getProfile(uuid);
         if (cached == null) return CurrencyTxStatus.INSUFFICIENT_FUNDS;
         boolean hasIdem = idempotencyKey != null && !idempotencyKey.isBlank();
@@ -913,6 +963,16 @@ public final class HubStore implements PlayerProgressProvider {
             }
             if (updated == 0) {
                 return new TxOutcome(CurrencyTxStatus.INSUFFICIENT_FUNDS, curCoins, curTokens);
+            }
+            if (receipt != null) {
+                try (PreparedStatement st = conn.prepareStatement(
+                        "UPDATE player_profiles SET recycle_paid=recycle_pending, recycle_pending=NULL, recycle_coins=0 "
+                        + "WHERE uuid=? AND recycle_pending=? AND recycle_coins=?")) {
+                    st.setString(1, uuid.toString());
+                    st.setString(2, receipt);
+                    st.setInt(3, deltaCoins);
+                    if (st.executeUpdate() != 1) throw new SQLException("Recycle receipt mismatch");
+                }
             }
             insertLedgerSync(uuid, deltaCoins, deltaTokens, reason, idempotencyKey, now);
             return new TxOutcome(CurrencyTxStatus.SUCCESS, curCoins + deltaCoins, curTokens + deltaTokens);
@@ -1656,6 +1716,11 @@ public final class HubStore implements PlayerProgressProvider {
             try (PreparedStatement del = conn.prepareStatement("DELETE FROM daily_commissions WHERE uuid = ?")) {
                 del.setString(1, uuid.toString());
                 del.executeUpdate();
+            }
+            try (PreparedStatement clear = conn.prepareStatement(
+                    "UPDATE player_profiles SET recycle_pending=NULL, recycle_coins=0 WHERE uuid=?")) {
+                clear.setString(1, uuid.toString());
+                clear.executeUpdate();
             }
             try (PreparedStatement delLed = conn.prepareStatement("DELETE FROM economy_ledger WHERE uuid = ?")) {
                 delLed.setString(1, uuid.toString());

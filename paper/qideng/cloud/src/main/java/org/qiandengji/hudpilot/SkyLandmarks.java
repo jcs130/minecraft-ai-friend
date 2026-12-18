@@ -55,7 +55,15 @@ final class SkyLandmarks implements Listener {
         var text=LegacyComponentSerializer.legacySection();
         for(String id:cfg.getKeys(false)) {
             var s=Objects.requireNonNull(cfg.getConfigurationSection(id));
-            String plainTitle=s.getString("title",id).replaceAll("§.","").trim();
+            // saveDefaultConfig() preserves the pre-trial sign on upgraded instances.
+            // Resolve the original pair against the bundled defaults without writing operator settings.
+            var sign=s;
+            if(id.equals("nw_spire_seal") && "§d✦ 西北星环圣塔 · 封印中 ✦".equals(s.getString("title"))
+                    && "§7星塔尚未开启 · 右键返回导览".equals(s.getString("subtitle"))
+                    && s.getDefaultSection()!=null) sign=s.getDefaultSection();
+            String heading=sign.getString("title",id);
+            String hint=sign.getString("subtitle","");
+            String plainTitle=heading.replaceAll("§.","").trim();
             labels.put(id,plainTitle.isEmpty()?id:plainTitle);
             var at=new Location(world,s.getDouble("x"),s.getDouble("y"),s.getDouble("z"),(float)s.getDouble("yaw"),0);
             world.addPluginChunkTicket(at.getBlockX()>>4,at.getBlockZ()>>4,plugin);
@@ -95,7 +103,7 @@ final class SkyLandmarks implements Listener {
                 d.setBillboard(Display.Billboard.CENTER);
                 d.setShadowed(true);
                 d.setViewRange(.4f);
-                d.text(text.deserialize(s.getString("title")+"\n"+s.getString("subtitle")
+                d.text(text.deserialize(heading+"\n"+hint
                         +(npc?"\n§f潜行右键交谈":"")));
             });
             remember(title);
