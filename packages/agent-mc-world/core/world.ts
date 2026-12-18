@@ -2697,7 +2697,10 @@ export class MinecraftWorld implements World {
     // blocked goals. Never choose between holds, or displace active/paused work.
     const revised = !need && !held.length && goals.every(g=>g.status==='blocked')
       ? goals.filter(g=>g.recheckHold) : [];
-    const check = revised.length===1 && revised[0].recheckHold===true ? revised[0] : undefined;
+    // A second revised errand must not suppress the one verifiable worksite.
+    // This path carries inspection metadata only, never an active goal.
+    const check = revised.length===1 && revised[0].recheckHold===true ? revised[0]
+      : revised.length>1 ? this.heldWorksite(goals) : undefined;
     const recheckSlot = check && (goals.length===1 ||
       (check.blueprint && selectConstruction(goals,[check.blueprint])?.goal===check)) ? check.slot : undefined;
     return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, recheckSlot, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
@@ -5398,6 +5401,13 @@ export class MinecraftWorld implements World {
     return this.currentGoalMaterials(false, undefined, 'reserve');
   }
 
+  private heldWorksite(goals: readonly MinecraftGoal[]) {
+    if (!goals.length || !goals.every(g=>g.status==='blocked' && (g.recheckHold==null || typeof g.recheckHold==='boolean'))) return;
+    const selected=this.scopedConstruction();
+    if (!selected?.goal.blueprint || selected.goal.recheckHold!==true || !goals.includes(selected.goal)) return;
+    return selected.goal;
+  }
+
   /** Hold a reference to a genuine, local site. Reading a blocked job never resumes it. */
   private scopedConstruction() {
     const bot=this.bridge?.bot;
@@ -5452,7 +5462,16 @@ export class MinecraftWorld implements World {
     const free = bot.inventory?.emptySlotCount?.() ?? null;
     const live = this.billSurvey(goal.blueprint, 'peek');
     const card = projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free, bot.entity?.position, live?.counts);
-    if (!card || pending.has(goal.blueprint)) return card;
+    if (!card) return;
+    if (pending.has(goal.blueprint)) {
+      // An old prose diagnosis is not a survey. Keep the source plan intact,
+      // but deliver an alternative before it, even in a clipped tool receipt.
+      if (goal.recheckHold && this.heldWorksite(this.goals().list) === goal) {
+        const inspection = '旧判断待核，单侧遮挡不证明全封。可回工地安全外沿，换站位逐格复测，先看独立可做部分。勿隔空放置或擅拆。';
+        return {...card, summary:card.summary+'。'+inspection};
+      }
+      return card;
+    }
     const evidence=this.projectExecutions?.current(this.projectReference(),Date.now());
     const obstacles=evidence?.reference.slot===goal.slot && evidence.conflicts.length
       ? '上次占格 '+conflictLine(evidence.conflicts)+'。' : '';
