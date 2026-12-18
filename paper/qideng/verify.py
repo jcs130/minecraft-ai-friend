@@ -27,7 +27,7 @@ def verify_downloads(directory: Path):
     from cloud.release.bundle import PUBLISHED
     from cloud.release.check_update import digest, regular
 
-    # qd30 is a branch-only candidate. The public pack and plugin ZIP still belong to qd29.
+    # The qd30 server rollout did not replace the published qd29 download set.
     edition = PUBLISHED
     require(re.fullmatch(r"qd[0-9]+[a-z]?", edition), "unrecognized release name")
     manifest = ROOT / "reports" / edition / "public.sha256"
@@ -202,7 +202,7 @@ def verify_bundle():
             ROOT / "reports/QD22.md", ROOT / "reports/QD22-LIVE.md",
             ROOT / "reports/QD23.md", ROOT / "reports/QD24.md", ROOT / "reports/QD25.md", ROOT / "reports/QD26.md", ROOT / "reports/QD27.md", ROOT / "reports/QD27-LIVE.md",
             ROOT / "reports/QD28.md", ROOT / "reports/QD28-LIVE.md", ROOT / "reports/QD29.md", ROOT / "reports/QD29-LIVE.md",
-            ROOT / "reports/QD30.md", ROOT / "portal/client/README.md",
+            ROOT / "reports/QD30.md", ROOT / "reports/QD30-LIVE.md", ROOT / "portal/client/README.md",
             ROOT / "agents/COMPANION.md", ROOT / "wardrobe/COMPANIONS.md",
             *sorted((ROOT / "docs").glob("*.md"))]
     for doc in docs:
