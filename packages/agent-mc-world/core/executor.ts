@@ -4593,6 +4593,11 @@ export class Executor {
     const now = Date.now();
     const dim = dimensionOf(bot);
     const step = [...steps].reverse().find(s => s.skill === 'goto' && !s.dryRun);
+    // Exact occupancy is a constraint on a single feet cell, not evidence about
+    // routes to a nearby entrance. The exact request ledger and live collision
+    // preflight still apply. Never count this as a failure of the whole area.
+    if (failed && step?.skill === 'goto' && step.exact
+      && /精确落脚格(?:的身体空间被|被占用)/u.test(why)) return;
     this.recordTargetClusterOutcome('goto', target, dim, failed, why, now, step?.skill === 'goto' && !!step.groundY);
     const occupied = why.includes('目标那一格站不进人');
     const near = (entry: (typeof this.spatialFailures)[number]): boolean => entry.dimension === dim
