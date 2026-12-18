@@ -314,6 +314,30 @@ it('recognizes a reordered set and subsets of site evidence, not unseen location
   expect((await scan(a,b)).data.summaryPoll).toBeUndefined();
 });
 
+it.each(['summary','full'])('makes the actual cost and limits of a large dense scan visible before paging (%s)', async detail => {
+  const { call, bot } = rig();
+  const args = { mode:'voxels',bounds:[-10,-2,-10,10,14,10],detail };
+  let r=await call('mc_observe',args);
+  for(let page=0;page<3;page++) {
+    const view=JSON.parse(r.text);
+    expect(view.scan).toMatchObject({absoluteBounds:[-10,62,-10,10,78,10]});
+    expect(view.scan.minimumMorePages).toBe(Math.ceil(r.data.readout.remainingCount / 512));
+    expect(view.scan.hint).toContain('sites');
+    expect(r.text.indexOf('"scan"')).toBeLessThan(r.text.indexOf('"next_safe_read"'));
+    expect(r.meta.observation).toEqual(r.data.readout);
+    expect(view.next_safe_read.cursor).toEqual(r.data.next_safe_read.cursor);
+    expect(r.data.scan).toBeUndefined();
+    const cursor=view.next_safe_read.cursor;
+    bot.entity.position.x+=1;
+    r=await call('mc_observe',view.next_safe_read);
+    expect(r.data.next_safe_read.cursor).not.toEqual(cursor);
+  }
+  const small=await call('mc_observe',{mode:'voxels',bounds:[-2,-1,-2,2,1,2],detail});
+  expect(JSON.parse(small.text).scan).toBeUndefined();
+  const visible=await call('mc_observe',{...args,format:'visible'});
+  expect(JSON.parse(visible.text).scan).toBeUndefined();
+});
+
 it('reports absolute page coverage and restarts, not the entire requested volume, and can always continue', async () => {
   const { call } = rig();
   const first = (top:number) => call('mc_observe',{mode:'voxels',format:'dense',bounds:[-6,-6,-6,6,top,6]});
