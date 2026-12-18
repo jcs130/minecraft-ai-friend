@@ -35,6 +35,6 @@ export function outlineError(tool: Pick<ToolSchema, 'name' | 'parameters'>, args
   if (!outlines.has(tool.parameters)) return;
   const validate = parameterValidator(tool.parameters);
   if (validate(args)) return;
-  const data = invalidToolArguments(tool.name, validate.errors, exactParameters(tool.parameters));
+  const data = invalidToolArguments(tool.name, validate.errors, exactParameters(tool.parameters), undefined, args);
   return { failed: true as const, text: JSON.stringify(data), data };
 }

@@ -8,7 +8,7 @@ import { applyGoal, parseGoal, type GoalTable } from '../core/goal-board.ts';
 import { requestsGameAction } from '../core/game-chat-lane.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
-import { deferToolParameters } from '../src/client/tool-help.ts';
+import { deferToolParameters, GOAL_PLAN_OUTLINE } from '../src/client/tool-help.ts';
 import { parameterValidator } from '../src/contracts/tool-parameters.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -79,6 +79,8 @@ describe('mc_goal usability and player goal-suggestion handoff', () => {
       expect(parameterValidator(tool.parameters)(result.data.minimal_legal_example)).toBe(true);
     }
     expect(outline.validate({ revise: { ...change, expectedRevision: 21, reason: 'field check' } })).toBeUndefined();
+    expect(outline.validate({ revise: { ...change, expectedRevision: 21 } })).toBeUndefined();
+    expect(parseGoal({ revise: { ...change, expectedRevision: 21 } })).toMatchObject({ kind:'revise', reason:expect.any(String) });
     expect(outline.validate({ milestone: { slot: 2 } })!.data.minimal_legal_example).toHaveProperty('milestone');
   });
 
@@ -163,4 +165,108 @@ describe('mc_goal usability and player goal-suggestion handoff', () => {
     await goalTool.handler({ drop: 1 }, { role: 'test', log: r.host.log });
     expect(world.disclosureSceneHint()).toBeNull();
   });
+});
+
+describe('goal help on the compressed tool menu', () => {
+  const tool = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_goal')!;
+  it.each(['mc_goal','mymc_goal'])('identifies the failing plan step instead of rewriting valid revision fields (%s)', name => {
+    const outline = deferToolParameters({ ...tool, name })!;
+    for (const op of ['revise','add']) {
+      const base = { text:'private-project', ...(op === 'revise' ? {slot:2,expectedRevision:9} : {}) };
+      for (const verify of [{source:'quest.status'}, [{source:'status',field:'task',check:'private-value'}]]) {
+        const plan = [{do:'go',judgment:'Arrive'}, {do:'inspect',verify}];
+        const bad = outline.validate({[op]:{...base,plan}})!;
+        expect(bad.data.executed).toBe(false);
+        expect(bad.data.message).toMatch(/第 2 步.*verify.*status.*health.*judgment/);
+        expect(bad.data.message).not.toMatch(/放在 revise 内|private-|quest\.status/);
+        expect(bad.data.minimal_legal_example).toHaveProperty(op);
+        const fixed = { [op]:{ ...base,plan:[plan[0],{do:'inspect',judgment:'Check final receipt'}] } };
+        expect(outline.validate(fixed)).toBeFalsy();
+        expect(parseGoal(fixed)).toMatchObject({kind:op});
+      }
+    }
+  });
+
+  it.each(['mc_goal','mymc_goal'])('reports equipment slot errors on the original step without implying main-hand use (%s)',name=>{
+    const outline=deferToolParameters({...tool,name})!;
+    for (const op of ['add','revise']) for (const array of [false,true]) {
+      const check={source:'equipment',slot:'main',item:'private-tool'};
+      const body={text:'private-project',...(op==='revise'?{slot:1,expectedRevision:4}:{}),
+        plan:[{do:'prepare',judgment:'Check first'}, {do:'wear',verify:array?[{source:'inventory',item:'bread',count:1},check]:check}]};
+      const input={[op]:body};
+      const bad=outline.validate(input)!;
+      expect(bad.data.message).toMatch(/第 2 步.*equipment.slot.*head.*offhand.*主手.*judgment/);
+      expect(bad.data.message).not.toMatch(/private-|source 仅|health/);
+      expect(bad.data.minimal_legal_example).toHaveProperty(op);
+      expect(parseGoal(input)).toMatchObject({error:expect.stringMatching(/offhand.*主手.*judgment/s)});
+      check.slot='head';check.item='iron_helmet';
+      expect(outline.validate(input)).toBeFalsy();
+      expect(parseGoal(input)).toMatchObject({kind:op});
+    }
+  });
+  it('distinguishes a loaded project from matching cells and proof of completion',()=>{
+    const b=parseGoal({add:{text:'review',plan:[{do:'review',verify:{source:'blueprint',key:'sample'}}]}});
+    expect(b).toMatchObject({error:expect.stringMatching(/loaded.*matched.*格数.*竣工/s)});
+  });
+
+  it('also corrects an invalid status probe when the wire permits extra fields', () => {
+    const bad = parseGoal({add:{text:'test',plan:[{do:'inspect',verify:{source:'status',check:'private-value'}}]}});
+    expect(bad).toMatchObject({error:expect.stringMatching(/health.*judgment/s)});
+  });
+
+  it('rejects copying read-only completion state into a revision without recording progress', () => {
+    const bad = parseGoal({revise:{slot:1,expectedRevision:2,text:'test',
+      plan:[{do:'inspect',judgment:'Review',completedAt:1}]}});
+    expect(bad).toMatchObject({error:expect.stringMatching(/completedAt.*只读.*milestone/)});
+  });
+
+  it('locates misplaced judgment on a plan step even outside schema preflight', () => {
+    for (const op of ['add','revise']) {
+      const parsed = parseGoal({[op]:{slot:1,text:'sample',expectedRevision:2,judgment:'private-value'}});
+      expect(parsed).toMatchObject({error:expect.stringMatching(/plan\[i\].*judgment/)});
+    }
+  });
+
+  it('keeps required collection fields and the landmark identifier format discoverable', () => {
+    const head = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_do')!.description.slice(0,440);
+    for (const term of ['harvest:block+at','smelt:input+fuel','grindstone:item','实体不写 at','attack:target','anvil combine/repair:item+with']) expect(head).toContain(term);
+    expect(head).toContain('Task ID=acceptance. Await terminal minecraft.task.');
+    expect(head).toContain('take:item+count（at、from互斥）或at+all:true');
+    for (const term of ['collect:block 勿填 at','tunnel:at[x,y,z]','server_travel:command+at']) expect(head).toContain(term);
+    expect(GOAL_PLAN_OUTLINE).toMatch(/evidenceId.*16位小写十六进制/);
+  });
+});
+
+it('corrects misplaced slot commands without authorizing a resume, a completion or a new project',()=>{
+  for(const name of ['mc_goal','mymc_goal']){
+    const base=MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_goal')!;
+    const outline=deferToolParameters({...base,name})!;
+    for(const bad of [{slot:2,action:'resume'},{action:'resume',slot:2},{operation:'resume',slot:3},{resume:{slot:4}}]){
+      const result=outline.validate(bad)!;
+      expect(result.data).toMatchObject({executed:false,retryable:false,minimal_legal_example:{}});
+      expect(result.data.message).toMatch(/resume.*整数.*原槽.*核实/u);
+      expect(result.data.message).not.toMatch(/\d|add|新建/u);
+    }
+    for (const input of [{slot:2,action:'resume',operation:'done'},{action:'resume',pause:1},{slot:2,action:'not-a-real-op'}]) {
+      expect(outline.validate(input)!.data.message).not.toContain('resume');
+    }
+    expect(outline.validate({resume:2})).toBeUndefined();
+    const done=outline.validate({action:'done',slot:3})!;
+    expect(done.data.message).toMatch(/done.*整数.*验收/u);
+    expect(done.data.minimal_legal_example).toEqual({});
+  }
+});
+
+it('separates a board read from a player status check on full and deferred menus', () => {
+  const declaration = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_goal')!;
+  for (const guide of [GOAL_PLAN_OUTLINE, declaration.description]) {
+    expect(guide.slice(0, 160)).toMatch(/\{\} lists slots.*(?:no top-level|顶层无) (?:action\/status|status\/action)/);
+  }
+  expect(GOAL_PLAN_OUTLINE).toContain('verify.source=status');
+  expect(GOAL_PLAN_OUTLINE.length).toBeLessThanOrEqual(900);
+  for (const name of ['mc_goal', 'mymc_goal']) {
+    const outline = deferToolParameters({ ...declaration, name })!;
+    expect(outline.validate({})).toBeFalsy();
+    expect(outline.validate({status:true})?.data).toMatchObject({executed:false, minimal_legal_example:{}});
+  }
 });

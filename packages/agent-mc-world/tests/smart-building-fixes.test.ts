@@ -1106,11 +1106,15 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
   });
 
   it('deduplicates both a finished later floor and a partially built step in prep after reconnect', async () => {
-    const { key, book, call } = await resumedShelter();
+    const { key, book, call, unloadChunks } = await resumedShelter();
     const prep = await call({ prep: { key } });
     expect(prep.failed, prep.text).not.toBe(true);
     expect(prep.meta).toMatchObject({ blueprintPrep: { remainingSteps: 1, remainingCells: 4 } });
     expect(prep.text).not.toContain('"from":"terracotta"');
+    unloadChunks();
+    const unknown = await call({ prep:{ key } });
+    expect(unknown.text).toContain('复测');
+    expect(unknown.meta?.blueprintPrep).toBeUndefined();
     expect(book.binding(key)).toMatchObject({ cursor: 1, doneSteps: 2, matchedCells: 20 });
   });
 

@@ -227,6 +227,7 @@ export class ObservationDisclosure {
   private key = '';
   private samples: { at: number; same: boolean }[] = [];
   private until = 0;
+  private pausedForRepeat = false;
   epoch = 0;
 
   available(now=Date.now()) { return now >= this.until; }
@@ -234,8 +235,30 @@ export class ObservationDisclosure {
   reset() {
     this.epoch++;
     this.key = '';
+    this.pausedForRepeat = false;
     this.until = 0;
     this.samples = [];
+  }
+
+  /** A retired read is not an idle body's only possible tool. Offer one
+   * different decision on the first menu rotation, never on late polls.
+   * The three samples are produced together by one native facts read.
+   * No deadline, retry permission, world action or progress is implied. */
+  recordForTurn(epoch:number, scope:string|undefined, args:Dict, result:unknown, facts:unknown,
+                now=Date.now()): 'normal'|'yield'|'alternative' {
+    const visible=this.available(now);
+    if (!this.record(epoch,scope,args,result,now)) return 'normal';
+    const d=object(result);
+    if (!visible || d?.mode!=='summary' || d.changed!==false || d.summaryPoll==='active_combat'
+        || (d.status!=='unchanged' && d.status!=='reused')
+        || Object.keys(args).some(k=>(k!=='mode' && k!=='detail') || args[k]!=='summary')) return 'yield';
+    const f=object(facts), q=object(f?.liveQueue), ready=object(f?.readiness), body=object(f?.performanceActivity);
+    const at=q?.observedAt;
+    if (!q || !ready || !body || typeof at!=='number' || !Number.isFinite(now-at)
+        || now<at || now-at>2000 || body.observedAt!==at || ready.at!==at || body.mode!=='idle'
+        || q.running!==null || q.hold!==null || !Array.isArray(q.waiting) || q.waiting.length
+        || ready.commandBusy || ready.escaping || ready.windowId!=null) return 'yield';
+    return 'alternative';
   }
 
   record(epoch:number, scope:string|undefined, args:Dict, result:unknown, now=Date.now()) {
@@ -248,26 +271,39 @@ export class ObservationDisclosure {
       return false;
     }
     const key=JSON.stringify([scope,anchor]);
-    if (key!==this.key) { this.samples=[]; this.until=0; this.key=key; }
+    if (key!==this.key) { this.samples=[]; this.until=0; this.pausedForRepeat=false; this.key=key; }
     // The engine has already sampled the moving scene. Offer actions on the
     // next request without claiming an unchanged read or hiding a continuation.
-    if (data.summaryPoll==='active_combat' && data.mode==='summary' && data.changed===true
+    const plain = data.mode==='summary' && Object.keys(args).every(k=>(k==='mode'||k==='detail') && args[k]==='summary');
+    const fan = data.mode==='rays' && data.status==='complete' && args.mode==='rays'
+      && Array.isArray(args.rays) && args.rays.length>=3 && Object.keys(args).every(k=>k==='mode'||k==='detail'||k==='rays')
+      && object(data.summary)?.entityHits===0 && object(data.summary)?.unknownRays===0;
+    if (data.summaryPoll==='active_combat' && (plain || fan) && data.changed===true
         && (data.status==='complete'||data.status==='partial') && data.next_safe_read==null
-        && data.next_cursor==null && object(data.readout)?.continuationAvailable!==true
-        && Object.keys(args).every(k=>(k==='mode'||k==='detail') && args[k]==='summary')) {
-      this.samples=[]; this.until=now+1500;
+        && data.next_cursor==null && object(data.readout)?.continuationAvailable!==true) {
+      this.samples=[]; this.pausedForRepeat=false; this.until=now+1500;
       return false;
     }
-    const repeated=data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status));
+    const repeated=(data.changed===false && ['unchanged','throttled','reused'].includes(String(data.status)))
+      || (data.mode==='rays' && data.status==='complete' && data.summaryPoll==='same_ray_hits')
+      || (data.mode==='sites' && data.summaryPoll==='same_site_samples'
+        && (data.status==='complete'||data.status==='partial') && object(data.readout)?.scanComplete===true);
     this.samples=this.samples.filter(s=>now>=s.at && now-s.at<=30000).slice(-15);
     this.samples.push({at:now,same:repeated});
     // Never retire the tool on a page boundary or on fresh evidence.
     if (data.next_safe_read!=null || data.next_cursor!=null || object(data.readout)?.continuationAvailable===true
         || !repeated) {
+      this.pausedForRepeat=false;
       this.until=0;
       return false;
     }
-    if (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2)) return false;
+    // Concurrent calls and cached tool lists can outlive menu rotation.
+    // A verified repeat must still yield, without extending the original pause.
+    if (this.pausedForRepeat && now<this.until) return true;
+    const recent=this.samples.slice(-2);
+    const hot=recent.length===2 && recent.every(v=>v.same && now-v.at<10_000);
+    if (!hot && (this.samples.length<8 || (data.status!=='throttled' && this.samples.filter(s=>s.same).length<2))) return false;
+    this.pausedForRepeat=true;
     this.until=now+25000;
     this.samples=[];
     return true;

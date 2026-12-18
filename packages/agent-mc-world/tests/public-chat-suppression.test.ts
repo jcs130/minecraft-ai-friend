@@ -162,3 +162,29 @@ it('does not collapse a real incoming conversation into an unsolicited pause', a
     expect(r.said).toHaveLength(2);
   } finally {clock.mockRestore();r.close();}
 });
+
+it('discloses the longer public cooldown without blocking private contact or spending a new reply',async()=>{
+  const r=await setup();
+  const start=Date.now();
+  const clock=vi.spyOn(Date,'now').mockReturnValue(start);
+  try {
+    const first=await r.send('这边种点南瓜');
+    expect(first.meta?.draftQuietUntil).toBe(start+4000);
+    expect(first.text).toContain('主动公聊间隔尚余约90秒');
+    const state=r.world.actionReadiness(start+300);
+    expect(state.gates).toContainEqual({tool:'chat',until:start+90_000});
+    expect(r.world.unsolicitedPublicSentAt).toEqual([start]);
+    clock.mockReturnValue(start+4100);
+    const both=await r.send('附近有河吗？',{to:'Alex'});
+    expect(both.meta?.chatDelivery).toMatchObject({status:'sent',channel:'private'});
+    expect(both.meta?.draftQuietUntil).toBe(start+64100);
+    r.world.noteDirectChatAddress('Alex','private',start+4700);
+    expect(r.world.recentPublicHold(start+5000)).toBeUndefined();
+    clock.mockReturnValue(start+9000);
+    expect(await r.send('我看到水了',{to:'Alex'})).not.toHaveProperty('meta.draftQuietUntil');
+    expect(r.said).toHaveLength(3);
+    const copy=r.world.unsolicitedPublicSentAt.slice();
+    expect(r.world.publicDraftWindow(start+700_000)).toBeNull();
+    expect(r.world.unsolicitedPublicSentAt).toEqual(copy);
+  } finally { clock.mockRestore();r.close(); }
+});

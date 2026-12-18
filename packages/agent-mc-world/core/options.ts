@@ -65,6 +65,7 @@ function aggregateCounts(
 export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Record<string, FoodValue | undefined>,
   state: { freeSlots: number | null; task: string | null; travelling: boolean; restriction: string | null;
     version?: string;
+    pausedMeals?: ReadonlySet<string>;
     frontier?: Pick<ExplorationPulse, 'shallowDirections' | 'maxDistance' | 'guideTopic'>
       & Partial<Pick<ExplorationPulse, 'pacingLoop'>>;
     waterCrossing?: 'none' | 'ditch' | 'long_water';
@@ -75,7 +76,7 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
   const inventory = snapshot.invSynced ? [...snapshot.inventory,
     ...snapshot.equipment.filter(s => s.slot === 'offhand' && s.count !== undefined)
       .map(s => ({ name: s.name, count: s.count! }))] : null;
-  const edible = inventory && Object.keys(foods).length ? inventory.filter(s => !RISKY_FOODS.has(s.name)
+  const edible = inventory && Object.keys(foods).length ? inventory.filter(s => !RISKY_FOODS.has(s.name) && !state.pausedMeals?.has(s.name)
     && (foods[s.name]?.foodPoints ?? 0) > 0) : null;
   const foodNames = edible?.slice(0, 4).map(s => `${s.name}×${s.count}`).join('、');
   const boats = inventory?.filter(s => boatItem(s.name)) ?? null;
@@ -152,7 +153,7 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
         '未知附魔结果先核对原物品和资源，不重复付费；砂轮会移除普通附魔'],
       read:[guide({skills:['craft','enchant','anvil','grindstone']}),{tool:'mc_script',args:{api:'fabrication'}},{tool:'mc_bag',args:{}}], source },
     { id: 'core.carried-food', intents: ['food'], title: '吃已有食物', purpose: '恢复当前饥饿；随身储备和当前饱食分开判断。',
-      support: 'supported', evidence: [edible ? `已同步随身常规食物 ${context.carriedFood} 个${foodNames ? `：${foodNames}` : ''}` : '随身食物未同步或未分类；自定义物品可食性未知'],
+      support: 'supported', evidence: [edible ? `已同步随身常规食物 ${context.carriedFood} 个${state.pausedMeals?.size ? '（进食未确认的未计）' : ''}${foodNames ? `：${foodNames}` : ''}` : '随身食物未同步或未分类；自定义物品可食性未知'],
       checks: ['核对饥饿、食物效果及当前身体任务；未知可食性先读物品说明'],
       read: [guide({ skill: 'eat' }), { tool: 'mc_bag', args: {} }], source },
     { id: 'core.food-production', intents: ['food'], title: '制作、烹饪或取得口粮',

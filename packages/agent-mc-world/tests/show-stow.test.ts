@@ -4,7 +4,9 @@ import { Vec3 } from 'vec3';
 import { fixtureTerrain } from './fixture-terrain.ts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChestBook } from '../core/chests.ts';
-import { skillStow } from '../core/skills-container.ts';
+import { skillStow, skillTake, takeFromChestAt, takeFromOpenWindow, takeFromBrewingStand, takeFromFurnace } from '../core/skills-container.ts';
+import { containerReadConfirmed, installInventoryWindowSyncGuard } from '../core/inventory-window-sync.ts';
+import { skillEat } from '../core/skills-craft.ts';
 import { Aborted } from '../core/skill-context.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { InventoryClickSyncError } from '../core/inventory-click-sync.ts';
@@ -137,5 +139,196 @@ it('records interrupted observations without closing or transferring into a repl
   expect(r.clicks.every(click => click.windowId === 1)).toBe(true);
   expect(r.notes.filter(n => n.event === 'stow-done').map(n => [n.data.status, n.data.confirmed]))
     .toEqual([['timeout', 0], ['timeout', 0]]);
-  expect(r.absorb.mock.calls[0]).toEqual([1, expect.stringContaining('包里没回灌确认'), true]);
+  expect(r.absorb.mock.calls[0]).toEqual([1, expect.stringContaining('包里没回灌确认'), true,
+    expect.objectContaining({ status:'unknown', unit:'items', completed:null, remaining:null, retryable:false })]);
+});
+
+it.each(['at','open'] as const)('distinguishes a verified container selector miss from an attempted transfer (%s)',async source=>{
+  const r=rig(false);
+  const call={skill:'take' as const,item:'bread',count:3};
+  const cell=new Vec3(1,64,0);
+  if(source==='open') await r.bot.openContainer();
+  const run=source==='open' ? takeFromOpenWindow(r.bot,{...call,from:'open'},r.ctx)
+    : takeFromChestAt(r.bot,call,cell,r.bot.blockAt(cell),r.ctx);
+  const blocked=expect(run).rejects.toMatchObject({code:'container-selector-unmatched',
+    decision:{status:'blocked',completed:0,remaining:3,unit:'items'}});
+  await Promise.all([blocked,vi.runAllTimersAsync()]);
+  expect(r.clicks).toHaveLength(0);
+});
+
+it.each(['missing-slots','not-confirmed','withdraw-error'] as const)('does not report a missing selector on %s',async state=>{
+  const r=rig(false), cell=new Vec3(1,64,0);
+  const open=r.bot.openContainer;
+  let attempts=0;
+  r.bot.openContainer=async()=>{
+    const win=await open();
+    if(state==='missing-slots')delete win.slots[0];
+    else {
+      const Item=mf('prismarine-item')(r.bot.registry);
+      win.updateSlot(0,new Item(r.bot.registry.itemsByName.bread.id,2));
+      win.withdraw=async()=>{attempts++;if(state==='withdraw-error')throw Error('network interrupt');};
+    }
+    return win;
+  };
+  const run=takeFromChestAt(r.bot,{skill:'take',item:'bread',count:1},cell,r.bot.blockAt(cell),r.ctx);
+  const blocked=expect(run).rejects.toMatchObject(state==='missing-slots'
+    ? {code:'inventory-read-unconfirmed'} : {code:'container-transfer-unconfirmed', decision:{status:'unknown',completed:null}});
+  await Promise.all([blocked,vi.runAllTimersAsync()]);
+  expect(attempts).toBe(state==='missing-slots'?0:1);
+});
+
+it('distinguishes missing named food from a failed consumption', async()=>{
+  const r=rig(false);
+  await expect(skillEat(r.bot,'bread')).rejects.toMatchObject({code:'inventory-selector-unmatched'});
+  expect(r.clicks).toHaveLength(0);
+});
+
+it('does not equate player-only sync with a container snapshot, even when a numeric window id is reused',async()=>{
+  const {bot}=rig(false);
+  installInventoryWindowSyncGuard(bot);
+  const old=await bot.openContainer();
+  expect(containerReadConfirmed(bot,old)).toBe(true);
+  old.close();
+  bot._client.emit('open_window',{windowId:1,inventoryType:2,windowTitle:'{"text":"Chest"}'});
+  const win=bot.currentWindow;
+  const Item=mf('prismarine-item')(bot.registry);
+  const empty=(window:any)=>({windowId:window.id,stateId:3,items:window.slots.map(()=>Item.toNotch(null)),carriedItem:Item.toNotch(null)});
+  bot._client.emit('window_items',empty(bot.inventory));
+  expect(containerReadConfirmed(bot,win)).toBe(false);
+  expect(containerReadConfirmed(bot,old)).toBe(false);
+  bot._client.emit('window_items',empty(win));
+  expect(containerReadConfirmed(bot,win)).toBe(true);
+  win.close();
+});
+
+async function settled<T>(promise:Promise<T>) {
+  const [result]=await Promise.all([promise.then(value=>({value}),error=>({error})),vi.runAllTimersAsync()]);
+  return result;
+}
+
+it.each(['loaded-empty','unloaded','short','withdraw-failed','verified'] as const)(
+  'requires an actual inventory change after automatic chest lookup (%s)',async mode=>{
+    const {bot,ctx}=rig(false);
+    const cell=new Vec3(1,64,0);
+    bot.entities={};
+    bot.findBlocks=()=>mode==='unloaded'?[]:[cell];
+    const open=bot.openContainer;
+    const Item=mf('prismarine-item')(bot.registry);
+    const bread=(count:number)=>new Item(bot.registry.itemsByName.bread.id,count);
+    bot.openContainer=async()=>{
+      const win=await open();
+      if(mode==='loaded-empty')return win;
+      win.updateSlot(0,bread(2));
+      win.withdraw=async()=>{
+        if(mode==='withdraw-failed')throw new Error('response not verified');
+        win.updateSlot(0,null);
+        win.updateSlot(win.inventoryStart+4,bread(2));
+        if(mode==='short') {
+          const close=win.close.bind(win);
+          win.close=()=>{close();bot.inventory.updateSlot(bot.inventory.inventoryStart+4,bread(1))};
+        }
+      };
+      return win;
+    };
+    const result=await settled(skillTake(bot,{skill:'take',item:'bread',count:2},ctx));
+    if(mode==='verified')expect(result).toMatchObject({value:expect.stringContaining('×2')});
+    else if(mode==='loaded-empty'||mode==='unloaded')expect(result).toMatchObject({error:{
+      code:mode==='loaded-empty'?'container-selector-unmatched':'no-loaded-container'}});
+    else expect(result).toMatchObject({error:{code:'container-transfer-unconfirmed',decision:{status:'unknown',remaining:null}}});
+  });
+
+it.each(['furnace','brewing_stand'] as const)('an empty source after a click is not a confirmed gain (%s)',async kind=>{
+  const {bot,ctx}=rig(false);
+  const cell=new Vec3(1,64,0);
+  bot.blockAt=fixtureTerrain(bot.registry,[[cell,kind]]);
+  const Item=mf('prismarine-item')(bot.registry);
+  const item=new Item(bot.registry.itemsByName.coal.id,2);
+  const take={skill:'take' as const,all:true as const};
+  bot.openFurnace=async()=>{
+    let held=true;
+    return {outputItem:()=>held?item:null,inputItem:()=>null,fuelItem:()=>null,
+      takeOutput:async()=>{held=false},close:()=>{}};
+  };
+  bot.openBlock=async()=>{
+    const slots=[null,null,null,item,null];item.slot=3;
+    bot.putAway=async()=>{slots[3]=null};
+    return {type:'minecraft:brewing_stand',slots,close:()=>{}};
+  };
+  const fn=kind==='furnace'?takeFromFurnace:takeFromBrewingStand;
+  const result=await settled(fn(bot,take,cell,bot.blockAt(cell),ctx));
+  expect(result).toMatchObject({error:{code:'container-transfer-unconfirmed',decision:{status:'unknown'}}});
+});
+
+it.each(['matching','partial','different','only-one','rolled-back'] as const)(
+  'checks the complete multi-stack player delta by item after closing a chest (%s)',async mode=>{
+    const {bot,ctx}=rig(false);
+    const cell=new Vec3(1,64,0), open=bot.openContainer;
+    const Item=mf('prismarine-item')(bot.registry);
+    const item=(name:string,n:number)=>new Item(bot.registry.itemsByName[name].id,n);
+    bot.openContainer=async()=>{
+      const win=await open();
+      win.updateSlot(0,item('bread',2));
+      win.updateSlot(1,item('apple',1));
+      win.withdraw=async(type:number)=>{
+        const i=type===bot.registry.itemsByName.bread.id?0:1;
+        const taken=win.slots[i];
+        win.updateSlot(i,null);win.updateSlot(win.inventoryStart+4+i,taken);
+      };
+      const close=win.close.bind(win);
+      win.close=()=>{
+        close();
+        const s=bot.inventory.inventoryStart+4;
+        if(mode==='partial')bot.inventory.updateSlot(s,item('bread',1));
+        if(mode==='different')bot.inventory.updateSlot(s,item('apple',3));
+        if(mode==='only-one')bot.inventory.updateSlot(s+1,null);
+        if(mode==='rolled-back')setTimeout(()=>bot.inventory.updateSlot(s+1,null),40);
+      };
+      return win;
+    };
+    const result=await settled(takeFromChestAt(bot,{skill:'take',all:true},cell,bot.blockAt(cell),ctx));
+    if(mode==='matching')expect(result).toMatchObject({value:expect.stringContaining('×2')});
+    else expect(result).toMatchObject({error:{
+      code:mode==='rolled-back'?'container-window-rollback':'container-transfer-unconfirmed',
+      decision:{status:'unknown',retryable:false}
+    }});
+  });
+
+it('does not try a different chest after an unconfirmed transfer', async()=>{
+  const {bot,ctx}=rig(false);
+  const cells=[new Vec3(1,64,0),new Vec3(0,64,1)];
+  bot.blockAt=fixtureTerrain(bot.registry,cells.map(cell=>[cell,'chest'] as [Vec3,string]));
+  bot.entities={};
+  bot.findBlocks=()=>cells;
+  const open=bot.openContainer, Item=mf('prismarine-item')(bot.registry);
+  bot.openContainer=vi.fn(async()=>{
+    const win=await open();
+    win.updateSlot(0,new Item(bot.registry.itemsByName.bread.id,1));
+    win.withdraw=async()=>{};
+    return win;
+  });
+  const result=await settled(skillTake(bot,{skill:'take',item:'bread',count:1},ctx));
+  expect(result).toMatchObject({error:{code:'container-transfer-unconfirmed'}});
+  expect(bot.openContainer).toHaveBeenCalledTimes(1);
+});
+
+it.each([true, false])('preserves click uncertainty without trying another chest (explicit=%s)', async explicit => {
+  const { bot, ctx } = rig(false);
+  const cells = [new Vec3(1,64,0), new Vec3(0,64,1)];
+  bot.blockAt = fixtureTerrain(bot.registry, cells.map(cell => [cell,'chest'] as [Vec3,string]));
+  bot.entities = {};
+  bot.findBlocks = () => cells;
+  const error = new InventoryClickSyncError('unverified transfer', 'rollback', 'server');
+  const withdraw = vi.fn().mockRejectedValue(error);
+  const open = bot.openContainer, Item = mf('prismarine-item')(bot.registry);
+  bot.openContainer = vi.fn(async () => {
+    const win = await open();
+    win.updateSlot(0, new Item(bot.registry.itemsByName.bread.id, 1));
+    win.withdraw = withdraw;
+    return win;
+  });
+  const call = { skill:'take', item:'bread', count:1 } as const;
+  const operation = explicit ? takeFromChestAt(bot, call, cells[0], bot.blockAt(cells[0]), ctx) : skillTake(bot, call, ctx);
+  await Promise.all([expect(operation).rejects.toBe(error), vi.runAllTimersAsync()]);
+  expect(bot.openContainer).toHaveBeenCalledOnce();
+  expect(withdraw).toHaveBeenCalledOnce();
 });

@@ -27,8 +27,8 @@ import { RAILWAY_TOOL_DECL } from '../src/railway.ts';
 import { CHECK_BOX_CELL_CAP, CHECK_MAX_ASSERTS, CHECK_SEALED_VOLUME_CAP } from './check.ts';
 import { GOAL_PLAN_SCHEMA } from './goal-plan.ts';
 import { QUEUE_SCHEMA, SCOUT_SKILL_DOC, SCOUT_STEP_SCHEMA, SKILL_STEP_SCHEMA, SKILL_HELP_MAX_SKILLS, SKILL_SIGNATURE_DOC } from './skills.ts';
-import { SPATIAL_QUERY_SCHEMA, SPATIAL_QUERY_EXAMPLE } from './spatial-observation.ts';
-import { VOXEL_QUERY_DOC } from './voxel-query-contract.ts';
+import { IMMEDIATE_SPATIAL_SCHEMA, SPATIAL_QUERY_EXAMPLE } from './spatial-query-schema.ts';
+import { SPATIAL_QUERY_LIMITS, VOXEL_QUERY_DOC } from './voxel-query-contract.ts';
 import { TOOL_HELP_TOOL } from '../src/client/tool-help.ts';
 import { POLICY_DOC, POLICY_SCHEMA } from './policy.ts';
 import { GOAL_SLOTS } from './goal-board.ts';
@@ -137,7 +137,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     learningCall: methodLearningCall,
     readOnlyCall: args => !!args.find || (args.api !== undefined && Object.keys(args).length===1) || ['list','read'].includes(String((args.scene as {op?:unknown}|undefined)?.op)) || ['list', 'read', 'evidence', 'candidates'].includes(String((args.library as { op?: unknown } | undefined)?.op))
       || Object.keys(args).length===1 && ['list','read'].includes(String((args.routine as {op?:unknown}|undefined)?.op)),
-    description: 'Run async JavaScript with {code} (help: {api:"authoring"}). Omit api when running. Use await mc.state() and await bot.waitForTicks(n); no setTimeout. '
+    description: 'Run async JavaScript with {code} (help: {api:"authoring"}). Start with {code} or {routine:{op:"run",id},params}; runId only for later reads. Omit api when running. Use await mc.state() and await bot.waitForTicks(n); no setTimeout. '
       + 'Read state.snapshot only after awaiting the state. For spatial grids use mc_observe, so a block scan does not spend the 32 script calls on individual blocks. For multi-stage crafting read {routine:{op:"read",id:"craft_to_stock"}}. '
       + 'The guide covers writing, validation, saving, execution, review and reuse. Use feedback, calculations or conditional steps to adapt your actions. {library:{op:"list",query:"purpose"}} searches this scoped game-method library. A host procedure_find may use a different library. '
       + 'scene:{op:"capture",id,target:[x,y,z],radius?:8} records current local collision geometry and initial pose for isolated replay without moving. scene list/read discovers immutable cases; unloaded cells remain unknown. This is not a combat/plugin simulator. '
@@ -158,7 +158,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'No imports, process, filesystem, network or protected raw bot access. Calls must be awaited serially. For a delay use await bot.waitForTicks(ticks) with an integer from 1 to 200. The sandbox has no global setTimeout. '
       + `Limits: ${METHOD_LIMITS.sourceChars} chars, ${METHOD_LIMITS.calls} action/SDK calls (${METHOD_LIMITS.reads} local reads), ${METHOD_LIMITS.actions} action groups, ${METHOD_LIMITS.durationMs}ms (max ${METHOD_LIMITS.maxDurationMs}ms). `
       + 'One body program and one offline syntax validation may run concurrently. New admitted body work, stop, death, disconnect, World stop or timeout revoke body execution and its own pending task; validation has no body lease. '
-      + 'Returns a run id immediately; {runId} reads result and call summaries, {runId,call} expands one complete SDK call; {} lists the last eight run summaries, {stop:true} cancels the current run. '
+      + 'Omit waitMs for immediate admission; {runId} reads result and call summaries, {runId,call} expands one complete SDK call; {} lists the last eight run summaries, {stop:true} cancels the current run. '
       + '{validate:true,name,code} checks syntax without running any action. Program completion does not certify a learned method. '
       + 'Expand an SDK call to inspect its actual fields before interpreting results; compare the returned observations with the method objective before saving verified claims. '
       + 'Alternatively use {procedure:{handle,revision},params,validate?} to resolve and run a pinned agent-mc.procedure/v1 dependency graph (legacy cortico.procedure/v1 is also accepted) for adapter minecraft-method/v1. '
@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      'Queue Minecraft actions, get a task ID on acceptance and check the terminal minecraft.task event for completion or obstruction. '
+      'Task ID=acceptance. Await terminal minecraft.task. queue顶层勿轮询。goto:at[x,z]/[x,y,z]；goto_player/follow:name；look/swim/tunnel:at[x,y,z]；server_travel:command+at；eat/equip/grindstone:item；harvest:block+at；collect:block 勿填 at；smelt:input+fuel；take:item+count（at、from互斥）或at+all:true；stow/toss:item+count≤64；build:material+anchors:[[x,y,z]]|blueprint+at。方块at；实体不写 at，use/find/attack:target。entityId整数 never UUID。anvil combine/repair:item+with。craft:item；line锚点2个。stow禁slot。use:方块at。build 也可 material+on:[{at,face}]。实体填类型/玩家名，跟随只认在线。示例 {"steps":[{"skill":"menu_close"}]}。server_travel:command+at[x,y,z]. observe:sites/voxels/rays，勿填 radius。No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -202,14 +202,14 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     parameters: {
       type: 'object',
       properties: {
+        queue: QUEUE_SCHEMA,
         // items 是一份扁平字段池,由 skills.ts 注册表生成:每技能的必填与横向规则
         // 由签名与 mc_help 陈述,parseSteps 裁决(判别式 oneOf 见 stepSchemaOf 注释)
         steps: {
-          type: 'array',
+          type: 'array', minItems: 1,
           description: SKILL_SIGNATURE_DOC,
           items: SKILL_STEP_SCHEMA,
         },
-        queue: QUEUE_SCHEMA,
         lessonRef: { type: 'string', description: 'Only when applying a lesson: mc-memory:<id>:<revision>.' },
       },
       examples: [{ steps: [{ skill: 'observe', ...SPATIAL_QUERY_EXAMPLE }] }],
@@ -238,15 +238,9 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'Immediate spatial read (never changes world or queue). Detail defaults to summary; use detail:"full" for raw page arrays and follow next_safe_read for omitted geometry. modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: 'summary 无过滤。原始页加 detail:"full"。仅 {"mode":"scene_graph","radius":16} 收 radius (8..28)。{"mode":"rays"} 前方扇扫 15 条，24 格。水平环视只改第2项 {"mode":"rays","rays":[[0,0,24],[0,90,24],[0,180,24],[0,-90,24]]} 1..' + SPATIAL_QUERY_LIMITS.rays + ' [pitch,yaw,range] 相对， pitch ±90°, yaw ±180° (left +90, right -90), 0<range<=64。query_anchor=脚位，非容器。{"mode":"sites","sites":[[1,64,2]]} 绝对坐标，至多4格. voxels: bounds=[-2,-1,-2,2,2,2], 脚位相对偏移，6个整数 -16..16，Y 也相对。dense 自最低 Y 排列；续页仅用 next_safe_read 的 cursor，不带 bounds/format。 modes: summary/voxels/rays/sites/camp/scene_graph. '
       + VOXEL_QUERY_DOC,
-    parameters: { ...SPATIAL_QUERY_SCHEMA, properties: {
-      ...SPATIAL_QUERY_SCHEMA.properties,
-      mode: { type: 'string', enum: ['summary', 'voxels', 'rays', 'sites', 'camp', 'scene_graph'],
-        description: 'summary gives a compact nearby digest + change delta; camp surveys immediate camp footing/hazards; scene_graph builds a 3D topology of structures, deduplicated storage, lighting, facilities and open buildable pads.' },
-      radius: { type: 'integer', minimum: 8, maximum: 28,
-        description: 'scene_graph only: horizontal scan radius in blocks (default 16).' },
-    } },
+    parameters: IMMEDIATE_SPATIAL_SCHEMA,
   },
   {
     name: 'mc_scout',
@@ -269,7 +263,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Review visuals: first/third (only modes for structure_survey), overview for seen terrain, godview 3D drone/compare (prebuild_review/build_critique), submap BEV.',
+    description: 'Top level: mode, purpose, focus (text). structure_survey only first/third. overview for seen terrain, submap BEV. godview 3D prebuild_review/build_critique: only camera/blueprint fields inside godview.',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -377,20 +371,21 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     bodyControl: 'independent',
       description:
       'Optionally track projects in this world in five slots (#1..#5). '
-      + 'Operations (one per call): {} lists slots; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
-      + 'revise:{slot,expectedRevision,text,plan,reason}; milestone:{slot,step,judgment,evidenceId?}; '
-      + 'reopen:{slot,step,reason}; block:{slot,reason,step?}; pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; drop:{slot,expectedRevision,reason}. Actions can run without a slot. '
+      + 'Operations (one per call): {} lists slots; no top-level status/action; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
+      + 'revise:{slot,expectedRevision,text,plan,reason} (reason optional); milestone:{slot,step,judgment,evidenceId?}; '
+      + 'reopen:{slot,step,reason}; block:{slot,reason,step?}; defer with pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; cancel permanently with drop:{slot,expectedRevision,reason}. Actions can run without a slot. '
       + 'Try alternatives when blocked. Keep the slot while doing other work. Recheck before resuming. '
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
       + 'the supplied predicate; it does not check its semantic relevance. Use judgment with actual '
       + 'evidence for understood information, conversation and server command results. '
-      + 'For observable position, inventory or entity conditions, use verify probes. A failed observation or a scan without a hit does not establish absence or safety. '
+      + 'For position, bag stock, equipment or entities, use verify. inventory excludes worn and offhand slots. equipment uses slot and item. A failed observation or a scan without a hit does not establish absence or safety. '
       + 'Judgment registration records the host claim; it is not independent world verification. '
       + 'Call with no fields to read them all back. Scoped to world, account and Agent. When dataDir is configured, '
       + 'intentions and historical judgments survive restarts; mechanical conditions are rechecked and no actions are replayed. '
       + 'Without dataDir this table is temporary. Personal memories remain in your own notes.' + GOAL_CLOSURE_CONTRACT,
     parameters: {
       type: 'object',
+      additionalProperties: false,
       examples: [
         {
           add: {
@@ -437,7 +432,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
           },
           required: ['text', 'plan'],
         },
-        revise: {type:'object',additionalProperties:false,required:['slot','expectedRevision','text','plan','reason'],
+        revise: {type:'object',additionalProperties:false,required:['slot','expectedRevision','text','plan'],
           description:'Host-authored revision of an existing goal; preserves identity and returns both original and replacement plans and recorded counts. New milestones require fresh evidence. Numeric progress is a host report, not a live world reading or proof of completion.',
           properties:{slot:{type:'integer',minimum:1,maximum:GOAL_SLOTS},expectedRevision:{type:'integer',minimum:1},
             restartAttempt:{type:'boolean',description:'仅已确认本人新场次时配合 target 和新 plan；不沿用原进度。'},
@@ -465,7 +460,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
             step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '1 起序号、id 或唯一完整步骤文字。' },
             judgment: { type: 'string', description: '现场复看后的明确判断及依据。' },
-            evidenceId: { type: 'string', description: '可选。引用本世界当前步骤的历史观察编号（mc_goal 空参查），绑定原始位置和时间。' },
+            evidenceId: { type: 'string', description: '可选。仅本世界当前步骤的地标观察编号，16位小写十六进制，mc_goal 空参查。绑定原位置和时间。' },
           },
           required: ['slot', 'step', 'judgment'],
         },
@@ -576,7 +571,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       key === 'catalog' || key === 'inspect' || key === 'prep' || key === 'rehearse'
       || (key === 'import_file' && (args.import_file as { list?: unknown } | undefined)?.list === true)),
     description:
-      'Manage blueprints: catalog, import_template, import_file, plan, rehearse (3D virtual build sim), prep, design, inspect, replace_material, patch, save, accept, unload.',
+      'Use one top-level operation, no action field. Manage blueprints: catalog, import_template, import_file, plan, rehearse (3D virtual build sim), prep, design, inspect, replace_material, patch, save, accept, unload.',
     parameters: {
       type: 'object',
       description: BLUEPRINT_DOC,
@@ -881,7 +876,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_bag',
     tags: ['read', 'snapshot'],
     description:
-      'Read inventory now, or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
+      'Read inventory. detail:"slots" is personal (no at). Use at:[x,y,z] only with detail:"storage" for prior chest counts. item filters stacks by name. windowSlot/pages only for detail:"book". Or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
       + 'what is in your hand, and what armour you are wearing. Read-only and instant — '
       + 'it never moves you, never touches the world and never touches the work queue. '
       + 'Use detail:"camp" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock. '
@@ -898,8 +893,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       item: { type: 'string', description: 'Optional focused stock lookup by material ID, Chinese material name, or exact custom display name.' },
       detail: { type: 'string', enum: ['summary', 'slots', 'changes','storage','book','camp','equipment'], description: 'Default summary; slots reads the player window (9–44); changes returns latest net changes; storage gives a categorized warehouse overview or locates a specific item; book lists or reads carried books; equipment expands worn items and the offhand.' },
       category: { type: 'string', description: 'For detail:slots or detail:storage without item. Filter by weapon_gear(武器装备), tool(实用工具), consumable(消耗品), material(耗材建材), misc(杂物), or special(特殊珍贵). Slots also accept food(食物) for registry foods including risky items.' },
-      at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'For detail:storage. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
-      query:{type:'string',maxLength:512,description:'For detail:storage. Find last opened chests by item names in a short question, independently of the carried bag.'},
+      at:{type:'array',items:{type:'integer'},minItems:3,maxItems:3,description:'Implies detail:storage when omitted. Recall the chest at exact XYZ and separately labelled adjacent elevations.'},
+      query:{type:'string',maxLength:512,description:'detail:storage searches chest history. With detail:slots alone, a short item name (1–128) is an alias for item.'},
       camp: {type:'string',maxLength:64,description:'Registered camp name for detail:camp.'},
       windowSlot: { type: 'integer', minimum: 9, maximum: 45, description: 'detail:book only. Use the player window slot from the book list (45 is offhand).' },
       page: { type: 'integer', minimum: 1, description: 'detail:book with windowSlot only. One book page, first page is 1.' },
@@ -928,9 +923,8 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_queue',
     tags: ['read', 'snapshot'],
     description:
-      'Read the Minecraft work queue right now: the task being executed and which step it is on, '
-      + 'the tasks waiting behind it, and how the most recent finished task ended. Read-only and '
-      + 'instant — it changes nothing. Ask this instead of re-submitting a task to check progress. '
+      'Inspect a missing historical receipt or recover queue state after a gap. Read-only. '
+      + 'Prefer current state and task events to polling or resubmitting. '
       + 'Default output includes a compact historical terminal summary; taskId reads that task’s full original receipt (latest 64 tasks in this World), '
       + 'or detail:"full" expands the latest receipt. Task terminal events arrive automatically; queued work continues without polling or another model turn. '
       + 'Once per turn: asking again in the same turn returns a one-line pointer to the answer above.',

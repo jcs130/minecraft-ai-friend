@@ -227,7 +227,7 @@ export function formatEscapeReceipt(
     ? `还在${here.dimension ? `[${zhDimension(here.dimension)}] ` : ' '}`
       + `(${Math.round(here.x)}, ${Math.round(here.y)}, ${Math.round(here.z)})。`
     : '';
-  return `没能传送(服务器拒了指令,多半没有 op)。本来会把你送到${place} ${at}${moved}。${now}${again}${queue}`;
+  return `未确认传送成功，先核对当前位置和服务端回执，勿直接重发。目标是${place} ${at}${moved}。${now}${again}${queue}`;
 }
 
 interface EscapeBot {
@@ -269,8 +269,21 @@ interface EscapeDeps {
 }
 
 export async function runEscape(deps: EscapeDeps): Promise<string> {
+  return (await escapeAttempt(deps)).text;
+}
+
+/** A sent command proves neither arrival nor server rejection. */
+export async function escapeAttempt(deps: EscapeDeps): Promise<{
+  status: 'blocked' | 'arrived' | 'already' | 'unconfirmed';
+  sent: boolean;
+  /** A forced move can also be a correction. Never infer a command receipt from this flag alone. */
+  movement?: { forced: boolean; distance?: number; changedWorld: boolean };
+  reason?: string;
+  text: string;
+}> {
   const bot = deps.getBot();
-  if (!bot?.entity) return '[mc_escape 失败] 未连接服务器';
+  if (!bot?.entity) return { status: 'blocked', sent: false, reason: 'DISCONNECTED',
+    text: '[mc_escape 失败] 未连接服务器' };
   const readDim = (b: EscapeBot | null | undefined, fallback: string): string =>
     normalizeDimension((b && deps.worldDimension ? deps.worldDimension(b) : b?.game?.dimension) ?? fallback);
   const dim = readDim(bot, 'minecraft:overworld');
@@ -281,7 +294,8 @@ export async function runEscape(deps: EscapeDeps): Promise<string> {
   const playerCommand = deps.playerCommand?.trim();
   if (playerCommand) {
     if (!/^\/[a-z][a-z0-9_:]*(?: [a-z0-9_:.-]+)*$/i.test(playerCommand)) {
-      return '[mc_escape 失败] 普通玩家脱困指令格式无效';
+      return { status: 'blocked', sent: false, reason: 'invalid_escape_command',
+        text: '[mc_escape 失败] 普通玩家脱困指令格式无效' };
     }
     const timeoutMs = deps.timeoutMs ?? ESCAPE_TP_MS;
     deps.hold(timeoutMs + 500);
@@ -292,9 +306,9 @@ export async function runEscape(deps: EscapeDeps): Promise<string> {
       ? queueCleared
       : `${queueCleared ?? '队列本来就是空的'};${reflexDropped}`;
     deps.chat(playerCommand);
-    await deps.waitMove(timeoutMs);
+    const forced = await deps.waitMove(timeoutMs);
     const current = deps.getBot();
-    const here = current?.entity?.position;
+    const here = current === bot ? current.entity?.position : undefined;
     const hereDim = readDim(current, dim);
     const distance = here ? Math.hypot(here.x - from.x, here.y - from.y, here.z - from.z) : 0;
     const repeat = here
@@ -307,23 +321,31 @@ export async function runEscape(deps: EscapeDeps): Promise<string> {
         name: playerCommand,
       }) ?? '')
       : '';
+    const movement = here ? { forced, changedWorld: hereDim !== dim,
+      ...(hereDim === dim && Number.isFinite(distance) ? {distance} : {}) } : undefined;
     if (here && (hereDim !== dim || distance >= 8)) {
       const repeatGuidance = repeat
         ? `${repeat}该脱困点已被反复传回，不要继续重复 mc_escape；请先 mc_observe 看清周围地形，改用走路、梯子或垫脚方块离开该处。`
         : '';
-      return `已通过玩家指令脱困，当前位置 [${hereDim}] (${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)})。${repeatGuidance}${cleared ?? '队列本来就是空的'}`;
+      return { status: 'arrived', sent: true, movement,
+        text: `已通过玩家指令脱困，当前位置 [${hereDim}] (${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)})。${repeatGuidance}${cleared ?? '队列本来就是空的'}` };
     }
     const hereText = here ? `（当前 [${hereDim}] (${Math.floor(here.x)}, ${Math.floor(here.y)}, ${Math.floor(here.z)})）` : '';
     const repeatGuidance = repeat
       ? `${repeat}你很可能已经在该指令落点附近，重复调用 mc_escape 不会离开这里；请先 mc_observe 找出口或用方块/走路脱身。`
       : '';
-    return `[mc_escape 失败] 已发送玩家脱困指令 ${playerCommand}，但位置未确认改变${hereText}。${repeatGuidance}${cleared ?? '队列本来就是空的'}`;
+    const observed = movement?.distance != null && distance >= 0.1
+      ? `${forced ? '已收到服务器调整位置事件' : '等待期间位置变化'}，位移 ${distance.toFixed(1)} 格，未确认脱困`
+      : '位置未确认改变';
+    return { status: 'unconfirmed', sent: true, reason: 'completion_unconfirmed', ...(movement ? {movement} : {}),
+      text: `[mc_escape 失败] 已发送玩家脱困指令 ${playerCommand}，${observed}${hereText}。${repeatGuidance}${cleared ?? '队列本来就是空的'}` };
   }
   const candidates = escapeCandidates(
     deps.personalSpawn, bot.spawnPoint, deps.safeMarks ?? [], from, dim, deps.dangerAt, deps.landingAt,
   );
   const anchor = pickEscapeTarget(candidates, deps.personalSpawn, bot.spawnPoint);
-  if (!anchor) return '[mc_escape 失败] 还不知道出生点,也没有圈过可以去的地方';
+  if (!anchor) return { status: 'blocked', sent: false, reason: 'escape_anchor_missing',
+    text: '[mc_escape 失败] 还不知道出生点,也没有圈过可以去的地方' };
   const chosen = candidates.find((c) => c.target === anchor);
   const target = chosen?.landing ? { ...anchor, ...chosen.landing } : anchor;
   const chosenBad = chosen?.standable === false;
@@ -344,13 +366,14 @@ export async function runEscape(deps: EscapeDeps): Promise<string> {
   const inLanding = (p: Vec3like): boolean => Math.floor(p.x) === Math.floor(target.x)
     && Math.floor(p.y) === Math.floor(target.y) && Math.floor(p.z) === Math.floor(target.z);
   if (alreadyNear(from, dim, target) && (!chosen?.landing || inLanding(from))) {
-    return formatEscapeReceipt('already', target, cleared, undefined, undefined, repeat, list);
+    return { status: 'already', sent: false,
+      text: formatEscapeReceipt('already', target, cleared, undefined, undefined, repeat, list) };
   }
 
   const line = tpLine(deps.playerName, target);
   const readHere = (): Vec3like & { dimension: string } => {
     const cur = deps.getBot();
-    const p = cur?.entity.position ?? bot.entity.position;
+    const p = cur?.entity?.position ?? bot.entity.position;
     return { x: p.x, y: p.y, z: p.z, dimension: readDim(cur, dim) };
   };
   const arrived = (h: Vec3like & { dimension: string }): boolean => alreadyNear(h, h.dimension, target)
@@ -364,10 +387,16 @@ export async function runEscape(deps: EscapeDeps): Promise<string> {
     if (left <= 0 || !(await deps.waitMove(left))) break;
     here = readHere();
   }
-  if (arrived(here)) {
-    return formatEscapeReceipt('arrived', target, cleared, undefined, from, repeat, list);
+  if (deps.getBot() !== bot || !bot.entity?.position) {
+    return { status: 'unconfirmed', sent: true, reason: 'completion_unconfirmed',
+      text: '[mc_escape 失败] 指令发出后原连接已变化，未确认落点。先核对当前世界和位置，勿直接重发。' };
   }
-  return formatEscapeReceipt('rejected', target, cleared, here, from, repeat, list);
+  if (arrived(here)) {
+    return { status: 'arrived', sent: true,
+      text: formatEscapeReceipt('arrived', target, cleared, undefined, from, repeat, list) };
+  }
+  return { status: 'unconfirmed', sent: true, reason: 'completion_unconfirmed',
+    text: formatEscapeReceipt('rejected', target, cleared, here, from, repeat, list) };
 }
 
 function asNumber(v: unknown): number | null {

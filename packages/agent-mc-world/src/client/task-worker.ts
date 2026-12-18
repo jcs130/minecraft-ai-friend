@@ -5,7 +5,7 @@ import type { ToolDef } from './contracts.ts';
 import { capModelText } from './context-budget.ts';
 import { MinecraftTaskStore, taskDimensionChanged, taskLevel, type StoredGoal } from './task-store.ts';
 import {
-  awaitTaskRead, runMinecraftTask, taskVerificationEvidence, workerActionSucceeded,
+  awaitTaskRead, baselineCheckNotice, runMinecraftTask, taskVerificationEvidence, workerActionSucceeded,
   type MinecraftTaskBodyPort, type MinecraftTaskDoneCheck, type MinecraftTaskOptions,
   type MinecraftTaskResult, type MinecraftTaskRole, type MinecraftTaskStep,
   type MinecraftTaskVerification,
@@ -60,6 +60,9 @@ function publicStep({ text: _text, ...step }: MinecraftTaskStep): MinecraftTaskS
 /** One background goal per body. Native requests and game observations remain separate evidence. */
 export class MinecraftTaskWorker {
   private active?: string;
+  private activityVersion = 0;
+  /** Monotonic within one worker, including steer, pause and failed steps. */
+  get activityRevision(): number { return this.activityVersion; }
   private job?: {
     id: string;
     entry: StoredGoal;
@@ -114,15 +117,15 @@ export class MinecraftTaskWorker {
     const existing = this.job?.id === id ? this.job.entry : this.store.read(id);
     if (existing && !this.visible(existing)) throw new Error('Ticket ID is reserved by another or unknown world. Use a new ID.');
     if (existing) {
-      if (run !== existing.snapshot.run) throw new Error('Body run does not own this goal');
+      if (run !== existing.snapshot.run) throw new TaskReferenceError('Body run does not own this goal');
       if (existing.goal !== goal) throw new Error('Task ID already has a different goal');
       if (JSON.stringify(validateMinecraftDoneChecks(existing.doneChecks)) !== JSON.stringify(doneChecks)
           || existing.doneCriteria !== doneCriteria || existing.role !== role || existing.context !== context)
         throw new Error('Task ID already has different doneChecks, criteria, role or context.');
       return this.snapshot(existing);
     }
-    if (run !== this.body.journal.run) throw new Error('Body run changed. Reconcile the original task before starting a new one.');
-    if (this.active) throw new Error(`Another goal is running: ${this.active}`);
+    if (run !== this.body.journal.run) throw new TaskReferenceError('Body run changed. Reconcile the original task before starting a new one.');
+    if (this.active) throw new TaskAlreadyActiveError(`Another goal is running: ${this.active}`);
     this.checkReady();
     const scope = this.scope();
     const { level } = scope;
@@ -156,11 +159,11 @@ export class MinecraftTaskWorker {
    */
   resume(id: string, run: string, instruction?: string): MinecraftTaskSnapshot {
     this.checkId(id);
-    if (run !== this.body.journal.run) throw new Error('Body run changed. Use the current body run to resume a ticket.');
-    if (this.active) throw new Error(`Another goal is running: ${this.active}`);
+    if (run !== this.body.journal.run) throw new TaskReferenceError('Body run changed. Use the current body run to resume a ticket.');
+    if (this.active) throw new TaskAlreadyActiveError(`Another goal is running: ${this.active}`);
     this.checkReady();
     const stored = this.entry(id);
-    if (!stored) throw new Error(`Unknown ticket ID: ${id}`);
+    if (!stored) throw new TaskReferenceError('Unknown ticket ID.');
     const currentSnap = this.snapshot(stored);
     if (currentSnap.status === 'running') return currentSnap;
     if (currentSnap.status === 'completed') throw new Error(`Ticket ${id} is already completed.`);
@@ -325,7 +328,14 @@ export class MinecraftTaskWorker {
         all.push(entry);
       }
     }
-    all.sort((a, b) => Date.parse(b.updatedAt ?? '') - Date.parse(a.updatedAt ?? ''));
+    // Older checkpoints need not carry timestamps. A NaN comparator would
+    // preserve file-name order and hide recent work behind the result limit.
+    const updated = (entry: StoredGoal) => {
+      const time = Date.parse(entry.updatedAt ?? '');
+      return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
+    };
+    all.sort((a,b) => Number(b.snapshot.id === this.active) - Number(a.snapshot.id === this.active)
+      || updated(b) - updated(a));
     return all.slice(0, limit).map(entry => {
       const snap = this.snapshot(entry);
       return {
@@ -418,7 +428,7 @@ export class MinecraftTaskWorker {
     if (!entry) return null;
     const snapshot = this.snapshot(entry);
     if (snapshot.status === 'completed' || !snapshot.result) return snapshot;
-    if (this.active) throw new Error(`Another goal is running: ${this.active}`);
+    if (this.active) throw new TaskAlreadyActiveError(`Another goal is running: ${this.active}`);
     this.checkReady();
     const state = this.body.executionState();
     const revision = this.body.currentFacts()?.world?.revision;
@@ -468,7 +478,11 @@ export class MinecraftTaskWorker {
       if (latest.run !== state.run || latest.generation !== state.generation || this.body.status().connection?.ready !== true)
         throw new Error('Body changed while reconciling the goal');
       const evidence = taskVerificationEvidence(verified, state);
-      if (evidence) this.finish(entry, { id, run, status: 'completed', summary: 'The original goal was verified from fresh game evidence.', steps, evidence });
+      if (evidence) {
+        const notice = baselineCheckNotice(evidence);
+        this.finish(entry, { id, run, status: notice && steps.length ? 'reported' : 'completed',
+          summary: notice ?? 'The original goal was verified from fresh game evidence.', steps, evidence });
+      }
       else if (JSON.stringify(steps) !== JSON.stringify(entry.steps)) this.finish(entry, { ...snapshot.result, steps });
       return this.snapshot(entry);
     } finally { this.active = undefined; release?.(); }
@@ -517,7 +531,7 @@ export class MinecraftTaskWorker {
   private forRun(id: string, run: string) {
     this.checkId(id);
     const entry = this.entry(id);
-    if (entry ? entry.snapshot.run !== run : run !== this.body.journal.run) throw new Error('Body run does not own this goal');
+    if (entry ? entry.snapshot.run !== run : run !== this.body.journal.run) throw new TaskReferenceError('Body run does not own this goal');
     return entry;
   }
 
@@ -556,6 +570,7 @@ export class MinecraftTaskWorker {
   }
 
   private emit(entry: StoredGoal, phase: 'accepted' | 'progress' | 'terminal', occurrence: string, meta: Record<string, unknown>) {
+    this.activityVersion++;
     if (!this.options.onEvent || !this.visible(entry)) return;
     const { id: taskId, run: bodyRun } = entry.snapshot;
     const type = `minecraft.task_agent.${phase}` as const;
@@ -565,11 +580,14 @@ export class MinecraftTaskWorker {
   }
 }
 
+class TaskAlreadyActiveError extends Error {}
+class TaskReferenceError extends Error {}
+
 const ACTIONS = ['start', 'resume', 'steer', 'status', 'list', 'cancel', 'wait', 'reconcile'];
 
 export const MINECRAFT_TASK_AGENT_TOOL = {
   name: 'mc_task_agent',
-  description: 'Delegate a focused multi-step Minecraft execution ticket (building, gathering, crafting, stowing, farming, exploring) to a silent isolated-context background worker with native tool calling, independent checkpoint persistence, and mechanical verification. Supply role, concise context (coords, blueprint key/anchor, material rules), doneCriteria and optional structured doneChecks. Start returns immediately while you stay free for chat/livestream; sub-steps stay silent until milestone/pause/completion. If paused by combat/preemption or a turn window, call action:"resume" to continue from checkpoint (even after restart). Use list to inspect resumable tickets, steer for mid-flight corrections, status/cancel/reconcile as needed.',
+  description: 'Delegate one focused goal. Use ticket id, never a body action number. Omit run on resume. For receipts use the original run. waitMs: integer 0..30000. Unknown ticket? list once. Start returns immediately. Supply goal, role, concise context (coords, blueprint key/anchor, materials), doneCriteria and optional doneChecks. Substeps stay silent until milestone/pause/completion. Resume a paused ticket from its checkpoint using the current run, even after restart. Use steer for changes, status/cancel/reconcile as needed.',
   tags: ['act'],
   parameters: { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: { type: 'string', enum: ACTIONS },
@@ -609,6 +627,22 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
   currentRun: () => string;
   onSettled?: (id: string, result: MinecraftTaskResult) => void | Promise<void>;
 }): ToolDef {
+  let subscribed: {id:string;run:string;role:string} | undefined;
+  let prior: {revision:number;at:number} | undefined;
+  const resumeHint = 'Resume by ticket id. Omit run or use the top-level list run. A stored ticket run identifies the prior attempt.';
+  const missingTicket = (staleResume=false) => ({
+    failed: true as const,
+    text: staleResume ? 'Body run changed. Nothing resumed. ' + resumeHint
+      : 'No matching worker ticket in this run. Use action:"list" once. Do not guess or replay. ' + resumeHint,
+    data: {status:'precondition',executed:false,code:'worker_ticket_unavailable',
+      next_safe_read:{tool:options.name ?? MINECRAFT_TASK_AGENT_TOOL.name,arguments:{action:'list'}}},
+    feedback: {outcomeKind:'fail_precondition' as const,code:'worker_ticket_unavailable',terminalNoRetry:true as const},
+  });
+  const invalidHandle = () => ({
+    failed: true as const, text: 'Supply a valid action, worker ticket id (string, 1..120) and body run (string, 1..256). Use action:"list" once for handles.',
+    data: {status:'invalid_arguments',executed:false,code:'arguments.worker_handle'},
+    feedback: {outcomeKind:'fail_schema' as const,code:'arguments.worker_handle'},
+  });
   return {
     ...MINECRAFT_TASK_AGENT_TOOL,
     name: options.name ?? MINECRAFT_TASK_AGENT_TOOL.name,
@@ -616,10 +650,26 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
     handler: async (args, context) => {
       context.signal?.throwIfAborted();
       const action = args.action;
-      const run = typeof args.run === 'string' ? args.run : options.currentRun();
+      // Only absent handles may use implicit defaults. In particular a malformed
+      // cancel or resume must never select another active/saved task.
+      if (typeof action !== 'string' || !ACTIONS.includes(action)
+        || (args.id !== undefined && (typeof args.id !== 'string' || !args.id.trim() || args.id.length > 120))
+        || (args.run !== undefined && (typeof args.run !== 'string' || !args.run.trim() || args.run.length > 256)))
+        return invalidHandle();
       if (action === 'list') {
-        const tickets = worker.listTickets(8);
-        return { text: JSON.stringify({ run, tickets }), data: { run, tickets } };
+        const run = options.currentRun(), tickets = worker.listTickets(8);
+        const data = { run, ...(tickets.some(t => t.resumable && t.run !== run) ? { resumeHint } : {}), tickets };
+        return { text: JSON.stringify(data), data };
+      }
+      const run = typeof args.run === 'string' ? args.run : options.currentRun();
+      // Do not silently reinterpret an explicit stale run as permission to
+      // start work in another session. The worker rechecks scope on resume.
+      if (action === 'resume' && args.run !== undefined && run !== options.currentRun()) return missingTicket(true);
+      if (action === 'wait' && args.waitMs !== undefined
+          && (typeof args.waitMs !== 'number' || !Number.isInteger(args.waitMs) || args.waitMs < 0 || args.waitMs > 30000)) {
+        return {failed:true,text:'waitMs must be an integer from 0 to 30000. Await the receipt without polling.',
+          data:{status:'invalid_arguments',code:'arguments.worker_wait',executed:false},
+          feedback:{outcomeKind:'fail_schema' as const,code:'arguments.worker_wait'}};
       }
       const active = worker.activeTask();
       const latestResumable = action === 'resume' && typeof args.id !== 'string'
@@ -629,8 +679,21 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
         : action === 'start' ? (context.callId ?? `w-${Date.now()}`)
         : action === 'resume' ? latestResumable
         : (action === 'steer' || action === 'status' || action === 'cancel') ? active?.id : undefined;
-      if (!id || !run || !ACTIONS.includes(String(action))) return { failed: true, text: 'Supply a valid action, task id and body run.' };
+      if (!run || (!id && (action === 'wait' || action === 'reconcile'))) return invalidHandle();
+      if (!id) return missingTicket();
       try {
+        const subscribe = (attemptRun: string) => {
+          const attempt = { id, run: attemptRun, role: context.role };
+          subscribed = attempt;
+          prior = undefined;
+          void worker.settled(id, attemptRun)
+            .finally(() => {
+              // The same id can be resumed again before this callback runs.
+              if (subscribed === attempt) { subscribed = undefined; prior = undefined; }
+            })
+            .then(result => options.onSettled!(id, result))
+            .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
+        };
         let snapshot;
         switch (action) {
           case 'start': {
@@ -642,18 +705,12 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
               role: typeof args.role === 'string' && VALID_ROLES.has(args.role as MinecraftTaskRole) ? args.role as MinecraftTaskRole : undefined,
               doneChecks: validateMinecraftDoneChecks(args.doneChecks),
             });
-            if (!existing && options.onSettled) {
-              void worker.settled(id, snapshot.run).then(result => options.onSettled!(id, result))
-                .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
-            }
+            if (!existing && options.onSettled) subscribe(snapshot.run);
             break;
           }
           case 'resume': {
             snapshot = worker.resume(id, run, typeof args.instruction === 'string' ? args.instruction : undefined);
-            if (snapshot.status === 'running' && options.onSettled) {
-              void worker.settled(id, snapshot.run).then(result => options.onSettled!(id, result))
-                .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
-            }
+            if (snapshot.status === 'running' && options.onSettled) subscribe(snapshot.run);
             break;
           }
           case 'steer': {
@@ -666,9 +723,25 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
           case 'reconcile': snapshot = await worker.reconcile(id, run, context.signal); break;
           default: snapshot = worker.status(id, run) ?? (args.run === undefined ? worker.inspectTicket(id) : null);
         }
-        if (!snapshot) return { failed: true, text: 'Unknown task id in this body run.' };
+        if (!snapshot) return missingTicket();
+        if (snapshot.status==='running' && action==='status' && options.onSettled && subscribed?.id===snapshot.id
+          && subscribed.run===snapshot.run && subscribed.role===context.role && worker.activeTask()?.id===snapshot.id) {
+          // Only a second identical read on the same subscribed attempt is
+          // redundant. A new step (including a failed one) reopens the read.
+          const now=Date.now(), version=worker.activityRevision;
+          const repeated=prior && prior.revision===version && prior.at<=now && now-prior.at<5000;
+          if (!repeated) prior={revision:version,at:now};
+          if (repeated) return {text:JSON.stringify(snapshot),data:snapshot,
+            feedback:{outcomeKind:'ok_reused' as const,code:'worker_status_unchanged',redundantPoll:true as const,
+              terminalNoRetry:true as const}};
+        }
         return { text: JSON.stringify(snapshot), data: snapshot };
       } catch (error) {
+        if(error instanceof TaskReferenceError)return missingTicket();
+        if(error instanceof TaskAlreadyActiveError)return {
+          failed:true as const,text:error.message,
+          feedback:{outcomeKind:'fail_busy' as const,code:'worker_busy',terminalNoRetry:true as const}
+        };
         return { failed: true, text: error instanceof Error ? error.message : String(error) };
       }
     },

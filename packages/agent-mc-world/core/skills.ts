@@ -837,11 +837,11 @@ function parseShaped(skill: 'build' | 'excavate' | 'probe') {
     if (!anchors) {
       return {
         error: singleAt
-          ? `${at} ${skill} 的单格 at 要 [x,y,z](${RELATIVE_HINT})`
+          ? `${at} /at ${skill} 的单格 at 要 [x,y,z](${RELATIVE_HINT})`
           : listed
-            ? `${at} build 不写 shape 时 anchors 是 1-${PLACE_SPOTS_MAX} 个格子,` +
-              `每个是 [x,y,z](${RELATIVE_HINT})`
-            : `${at} ${shape} 要 ${ANCHOR_COUNT[shape as ShapeName]} 个锚点,` +
+            ? `${at} /anchors build 不写 shape 时 anchors 是 1-${PLACE_SPOTS_MAX} 个格子,` +
+              `每个是 [x,y,z](${RELATIVE_HINT})。目标格写 anchors:[[x,y,z]]；贴参照面用 on:[{"at":[x,y,z],"face":"up"}]，二选一`
+            : `${at} /anchors ${shape} 要 ${ANCHOR_COUNT[shape as ShapeName]} 个锚点,` +
               `每个是 [x,y,z](${RELATIVE_HINT})`,
       };
     }
@@ -950,7 +950,11 @@ function nameListOf(
   return names.length > 0 ? { names } : null;
 }
 
+const USE_TARGET_CONFLICT = 'use 的 at 与 target 只能给一个。点实体时删除 at，填 target（现场类型）和可选的本连接数字 entityId；点方块时保留 at，删除 target 和 entityId。';
+const USE_MISSING_TYPE = 'use 的 entityId 要与 target 一起给。target 填现场实体类型，entityId 只用本连接数字，别取 UUID 或其前段';
+
 function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
+  if(c.command!==undefined) return {error:`${at} use 不接收 command。服务端指令走 mc_command {action:"run",command}，只读优先 mc_query。未发指令`};
   const item = str(c.item);
   const useAt = c.at === undefined ? null : anchorOf(c.at, marks);
   if (c.at !== undefined && !useAt) {
@@ -959,14 +963,15 @@ function parseUse(c: Record<string, unknown>, at: string, marks?: MarkLookup): P
   const target = str(c.target);
   let entityId: number | undefined;
   if (c.entityId !== undefined) {
-    if (!target || useAt) return { error: `${at} use 的 entityId 要与 target 一起给` };
+    if (useAt) return { error: `${at} ${USE_TARGET_CONFLICT}` };
+    if (!target) return { error: `${at} ${USE_MISSING_TYPE}` };
     if (typeof c.entityId !== 'number' || !Number.isInteger(c.entityId) || c.entityId < 0 || c.entityId > 2_147_483_647) {
-      return { error: `${at} use 的 entityId 要是本连接里观察到的非负整数实体 ID` };
+      return { error: `${at} use 的 entityId 要是本连接里观察到的非负整数实体 ID，不能填 UUID 或其前段` };
     }
     entityId = c.entityId;
   }
   if (useAt && target) {
-    return { error: `${at} use 的 at 与 target 只能给一个：at 点击方块，target 点击活物；点击方块只给 at，不填 target` };
+    return { error: `${at} ${USE_TARGET_CONFLICT}` };
   }
   // 空手又不说对哪儿使,右键不出任何东西
   if (!item && !useAt && !target) {
@@ -1390,7 +1395,10 @@ function parseOrganize(c: Record<string, unknown>, at: string, marks?: MarkLooku
   return { step: out };
 }
 
-const TAKE_ITEM_ALL_CONFLICT = '保留 item 和原容器位置，删除 all；定量取物要写 count（1–64），已有数量沿用。整箱取会转移其他物品。';
+const TAKE_MAX = 1728;
+const TAKE_ITEM_ALL_CONFLICT = `保留 item 和原容器位置，删除 all；定量取物要写 count（1–${TAKE_MAX}），已有数量沿用。整箱取会转移其他物品。`;
+const TAKE_SOURCE_CONFLICT = 'take 的 from:open 不能与 at 或 all:true 一起用。定量取物保留 item+count，指定容器用 at，已开窗口用 from:"open"，核实来源后只选一个。';
+const TAKE_MODE_MISSING = 'take 点名容器后还要说明操作:定量取物写 item+count;仅明确整箱才写 all:true';
 
 /** `take` 的两种操作必须显式区分：定量取物，或取指定容器的可取物。 */
 function parseTake(c: Record<string, unknown>, at: string, marks?: MarkLookup): ParseResult {
@@ -1406,7 +1414,7 @@ function parseTake(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
   const all = c.all === true;
   if (item && all) return { error: `${at} /all ${TAKE_ITEM_ALL_CONFLICT}` };
   if (fromOpen && (takeAt || all)) {
-    return { error: `${at} take 的 from:open 不能与 at 或 all:true 一起用` };
+    return { error: `${at} ${TAKE_SOURCE_CONFLICT}` };
   }
   if (c.all !== undefined && c.all !== true) {
     return { error: `${at} take 的 all 只认 true;取指定容器的可取物写 all:true` };
@@ -1419,15 +1427,17 @@ function parseTake(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
     return { step: { skill: 'take', at: takeAt, all: true } };
   }
   if (!item) {
+    if (fromOpen || c.count != null || c.pick != null)
+      return { error: `${at} /item take 定量取物需要 item+count。按容器记录确认物品，保留原数量和来源，不可用 all 替代。` };
     return { error: takeAt
-      ? `${at} take 点名容器后还要说明操作:定量取物写 item+count;取当前可取物写 all:true`
+      ? `${at} ${TAKE_MODE_MISSING}`
       : `${at} take 要 item+count(定量取物),或 at+all:true(取指定容器的可取物)` };
   }
   if (c.count === undefined || c.count === null) {
-    return { error: `${at} take 定量取物必须写 count(1-1728),不再默认成 1` };
+    return { error: `${at} take 定量取物必须写 count(1-${TAKE_MAX}),不再默认成 1。保留原物品和来源` };
   }
-  const count = intIn(c.count, 1, 1728, 1);
-  if (count === null) return { error: `${at} take 的 count 要在 1-1728 之间` };
+  const count = intIn(c.count, 1, TAKE_MAX, 1);
+  if (count === null) return { error: `${at} take 的 count 要在 1-${TAKE_MAX} 之间` };
   const pick = str(c.pick);
   return {
     step: {
@@ -1622,7 +1632,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       + `                                                 dryRun:true 试算。脚位至目标格底面中心三维距离≤${SWIM_RANGE}格；更远按已知水格分段。4096搜索节点，未知格不通行。坐标和进度有现场与回执，无新发现无需逐段记笔记。\n`
       + '                                                 自动核验换气点与实际进展，最多两次有限重算；每段氧气保留reserveOxygen（默认6/20）。\n'
       + '                                                 完整结果在mc.state().lastSwim，包含实际位置、路径节点数、输入次数、重算次数和耗时；失败不自动重放。',
-    fields:[{key:'at',kind:'anchor',required:true,doc:`水格，脚位至格底中心三维距离≤${SWIM_RANGE}格，超出分段试算`,error:`swim 要 at:[x,y,z](${RELATIVE_HINT})`},
+    fields:[{key:'at',kind:'anchor',required:true,doc:`水格，脚位至格底中心三维距离≤${SWIM_RANGE}格，超出分段试算`,error:`swim 要 at:[x,y,z](${RELATIVE_HINT}) 指向已见水格，不收 direction/distance`},
       {key:'dimension',kind:'string',doc:'当前维度前置条件，不符不移动'},
       {key:'reserveOxygen',kind:'int',lo:6,hi:16,def:6,unit:'氧气'},
       {key:'maxDurationMs',kind:'int',lo:1000,hi:90000,def:45000,unit:'毫秒'},
@@ -2278,7 +2288,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   {
     name: 'attack',
     doc: `{"skill":"attack","target":"对手的玩家名","entityId":42,"mode":"melee","weapon":"unarmed","times":3} 约定空手切磋：每击确认主手为空，最多挥三下就收手。对玩家选 auto/melee 且省略 weapon 时按当前主手顺手执行（主手已拿武器就继续用该武器，空手或拿着杂物则保持空手、不会偷拔剑）；约好空手或指定剑可明确写 weapon:"unarmed" 或武器 ID。times 统计挥击/发射，命中和胜负另看回执。
-{"skill":"attack","target":"zombie"}             攻击最近的该目标。mode 不写/auto = 8 格切可用远程、5.5 格切回近战，两者都不可用时明确受阻，不降级为空手。
+{"skill":"attack","target":"zombie"}             只按可见实体的英文类型或名字匹配最近的同类，不解析选择器。mode 不写/auto = 8 格切可用远程、5.5 格切回近战，两者都不可用时明确受阻，不降级为空手。
 {"skill":"attack","target":"zombie","entityId":42} 精确指定现场观察到的这一只；target 是英文类型或玩家名，编号另填 entityId，不把 "42" 写成 target。
                                                  ID 只在当前连接有效；失效、类型不符或被遮挡时不改打附近同类，重新观察。
 {"skill":"attack","target":"skeleton","entityId":42,"mode":"ranged","weapon":"crossbow"}  指定弩，可用已装填箭的弩，或用普通箭、光灵箭、药箭装填。
@@ -2412,7 +2422,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     parse: parseTake,
     fields: [
       { key: 'item', kind: 'string', hint: '物品英文 id', doc: '定量取物时与 count 一起写' },
-      { key: 'count', kind: 'opaque', schema: { type: 'integer', minimum: 1, maximum: 1728 }, doc: '定量取物必须显式写(1-1728,支持跨多组自动连取);不默认数量' },
+      { key: 'count', kind: 'opaque', schema: { type: 'integer', minimum: 1, maximum: TAKE_MAX }, doc: `定量取物必须显式写(1-${TAKE_MAX},支持跨多组自动连取);不默认数量` },
       { key: 'at', kind: 'anchor', error: `take 的 at 要 [x,y,z](${RELATIVE_HINT})`, doc: '点名哪一格容器' },
       { key: 'from', kind: 'enum', values: ['open'], error: 'from 只认 open', doc: '从当前打开的容器窗口取;不写 = 找附近箱子' },
       { key: 'all', kind: 'flag', doc: '整箱取。只想取一种物品用 item+count 并省略 all；炉子有原料时保留原料和燃料' },
@@ -2504,7 +2514,7 @@ const SKILL_DOC_TAIL = `坐标写成 [x,y,z];at 是一个坐标,anchors 是一�
 until 名单认带井号的 ${UNTIL_CATEGORY_DOC}。
 **写一个真实物品 id 就只认它自己**:obsidian 不会拿哭泣的黑曜石顶,torch 不是灵魂火把,
 chest 不是末影箱,dirt 不是土径 —— 要"随便哪种木板"就写裸类别名 planks。
-take 的 count 为 1-1728(支持跨多组一次取足),其余技能 count 一律 1-64;distance:flee 1-128,find 1-1024(不给 direction 时站着扫,最远 ${FIND_STATIC_MAX})。
+take 的 count 为 1-${TAKE_MAX}(支持跨多组一次取足),其余技能 count 一律 1-64;distance:flee 1-128,find 1-1024(不给 direction 时站着扫,最远 ${FIND_STATIC_MAX})。
 "needs" 声明这一步依赖哪些更早的步(序号 1 起);"needs":[] = 独立步。缺省见字段说明。
 容器窗口在每单结束时关闭；from/into:"open" 的搬运和开窗步骤须在同一次 mc_do.steps 中，不能跨单沿用窗口。
 每一步都会核验:判据由执行器按 (skill, 参数) 推,达成与落空都写进回执
@@ -2572,7 +2582,7 @@ export async function searchPublicSkills(query: string, limit: number, embedding
 /** 只读取注册表，不读取连接、排队或执行技能。 */
 export function readSkillHelp(args: Record<string, unknown>): { text: string } | { error: string } {
   if (args.query !== undefined && (args.skill !== undefined || args.skills !== undefined)) {
-    return { error: 'query 与 skill/skills 不能混用' };
+    return { error: 'query 与 skill/skills 不能混用。按名称查签名只传 skill 或 skills；按用途找技能只传 query，可选 limit。' };
   }
   if (args.query === undefined && args.limit !== undefined) {
     return { error: 'limit 仅用于 query 检索' };
@@ -2604,6 +2614,7 @@ export function readSkillHelp(args: Record<string, unknown>): { text: string } |
   }
   const names = [...new Set(requested as string[])];
   const unknown = names.filter((name) => !SKILL_INDEX.has(name));
+  if (unknown.includes('explore')) return {error:'explore 不是步骤技能。若当前 mc_do 支持探路，它是顶层参数。用 mc_tool_help {"name":"mc_do"} 核对，没提供时用 goto 指定实际坐标。'};
   if (unknown.length) return { error: `未知技能:${unknown.join('、')};mc_help {} 可查看目录` };
   return { text: skillDocOf(names.map((name) => SKILL_INDEX.get(name)!), '技能完整说明:') };
 }
@@ -2750,7 +2761,8 @@ function skillGenerationContracts(skills: readonly SkillSpec[]): Record<string, 
     } else if (spec.name === 'control') {
       variants = [{ ...variant(Object.keys(fields), []), anyOf: ['keys', 'yawDeg', 'pitchDeg'].map(key => ({ required: [key] })) }];
     } else if (spec.name === 'take') {
-      variants = [variant(['item', 'count', 'at', 'from', 'pick'], ['item', 'count']),
+      variants = [variant(['item', 'count', 'at', 'pick'], ['item', 'count']),
+        variant(['item', 'count', 'from', 'pick'], ['item', 'count', 'from']),
         variant(['at', 'all'], ['at', 'all'], { all: { type: 'boolean', const: true } })];
     } else if (spec.name === 'observe') {
       variants = [variant(['mode','format','bounds'], ['mode'], { mode: { const: 'voxels' } }),
@@ -2934,7 +2946,8 @@ function parseStep(item: unknown, i: number, marks: MarkLookup | undefined, note
   const name = str(c.skill);
   const spec = name ? SKILL_INDEX.get(name) : undefined;
   if (!spec) {
-    return { error: `${at}的 skill「${String(c.skill)}」不是技能表里的动作` };
+    const windowHint = name === 'window' ? '。读取窗口用 mc_window。关窗用 skill:"menu_close"。点击用 skill:"menu_click"。' : '';
+    return { error: `${at}的 skill「${String(c.skill)}」不是技能表里的动作${windowHint}` };
   }
   // Typed control/target fields cannot disappear into defaults. In particular,
   // dryRun:"true" must never become a real write, or count:1.9 become count:1.
@@ -2998,7 +3011,12 @@ export function parseSteps(
   const serialized = typeof raw === 'string' ? raw : null;
   if (serialized !== null) {
     try { raw = JSON.parse(serialized); }
-    catch { return { error: 'steps 字符串不是完整 JSON 数组；请发送实际数组，不要 stringify，也不要带多余括号或代码围栏。没有修剪或执行合法前缀' }; }
+    catch {
+      // Explain the trap without accepting a prefix, looking up a guessed entity or rewriting arguments.
+      const idHint=/"entityId"\s*:/.test(serialized)
+        ? '。entityId 只能用现场数字，不能取 UUID 或前段；use 还须 target 实体类型' : '';
+      return { error: 'steps 字符串不是完整 JSON 数组；请发送实际数组，不要 stringify，也不要带多余括号或代码围栏。没有修剪或执行合法前缀'+idHint };
+    }
   }
   if (!Array.isArray(raw) || raw.length === 0) return { error: 'steps 要是一个非空的技能数组' };
   const steps: SkillCall[] = [];
@@ -3016,9 +3034,13 @@ export function parseSteps(
         // A missing field is certain only if every legal form needs it. For
         // example, leave the choice between craft.item and craft.grid to the caller.
         const variants = skillGenerationContracts([spec])[spec.name];
+        // Quantity, an open window or a selector is never a request to empty
+        // a container. Surface missing fields together with a source conflict.
+        const relevant = spec.name === 'take' && item.all == null && (item.from === 'open' || item.count != null || item.pick != null)
+          ? variants.filter(form => (form.required as string[]).includes('item')) : variants;
         for (const field of spec.fields) {
           if (item[field.key] != null || path === `/steps/${i}/${field.key}`) continue;
-          if (!variants.every(form => (form.required as string[]).includes(field.key))) continue;
+          if (!relevant.length || !relevant.every(form => (form.required as string[]).includes(field.key))) continue;
           errors.push(`第 ${i + 1} 步 /${field.key} 是 ${spec.name} 的必填字段`);
           if (errors.length === MAX_STEP_ERRORS) break;
         }
@@ -3044,15 +3066,28 @@ function locateStepProblem(value: unknown, error: string) {
   const spec = item && typeof item === 'object' && !Array.isArray(item)
     ? SKILL_INDEX.get(str(item.skill) ?? '') : undefined;
   const hint = spec ? spec.target?.hint ?? spec.inputHint ?? skillSignature(spec)
+    : item && typeof item === 'object' && !Array.isArray(item)
+    ? (item.skill === 'place'
+      ? 'skill 要用已登记的动作名。放建材查 mc_help 的 build，使用道具或点方块查 use。保留步骤顺序，核对字段再提交。'
+      : 'skill 要用当前技能表里的动作名。可查 mc_help，保留步骤顺序，核对字段再提交。')
     : 'steps 写成真正的 JSON 数组；只可完整解码一次，损坏的 JSON 不补括号、不截取前缀。保留原来全部步骤的顺序和依赖，再纠正参数。';
   const base = index >= 0 ? `/steps/${index}` : '/steps';
   const filterConflict = spec?.name === 'take' && error.endsWith(TAKE_ITEM_ALL_CONFLICT);
-  const field = filterConflict ? 'all' : /^第 \d+ 步 \/([\w]+) /.exec(error)?.[1] ?? spec?.fields.find(f => error.includes(f.key))?.key
+  // A block click and an entity interaction are different choices. The
+  // step itself conflicts; neither branch is a safe automatic repair.
+  const useConflict = spec?.name === 'use' && error.endsWith(USE_TARGET_CONFLICT);
+  const missingType = spec?.name === 'use' && error.endsWith(USE_MISSING_TYPE);
+  const takeChoice = spec?.name === 'take' && (error.endsWith(TAKE_SOURCE_CONFLICT) || error.endsWith(TAKE_MODE_MISSING));
+  const field = useConflict || takeChoice ? undefined : missingType ? 'target' : filterConflict ? 'all' : /^第 \d+ 步 \/([\w]+) /.exec(error)?.[1] ?? spec?.fields.find(f => error.includes(f.key))?.key
     ?? (item && !spec ? 'skill' : undefined);
   const path = field ? `${base}/${field}` : base;
   const declaration = spec?.fields.find(f => f.key === field);
-  return { item, spec, path, hint, filterConflict, problem: {
-    path, expected: filterConflict ? {absent:true} : declaration ? fieldSchema(declaration) : hint, problem: error,
+  const expected = useConflict ? 'at OR target [+entityId]' : takeChoice
+    ? (item.count != null || item.pick != null
+      ? 'item + count with at OR from:"open"' : 'item + count [at OR from:"open"] OR at + all:true')
+    : filterConflict ? {absent:true} : declaration ? fieldSchema(declaration) : hint;
+  return { item, spec, path, hint, filterConflict, useConflict, missingType, problem: {
+    path, expected, problem: error,
     actual: field ? item?.[field] ?? null : index >= 0 ? item : value ?? null,
   } };
 }
@@ -3067,7 +3102,7 @@ export function describeSkillInputCorrection(raw: unknown, error: string, additi
 } {
   let value = raw;
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { /* Keep malformed input opaque. */ } }
-  const { item, spec, path, hint, problem, filterConflict } = locateStepProblem(value, error);
+  const { item, spec, path, hint, problem, filterConflict, useConflict, missingType } = locateStepProblem(value, error);
   const supplied = JSON.stringify(raw) ?? String(raw);
   let example: unknown = null;
   try {
@@ -3080,6 +3115,16 @@ export function describeSkillInputCorrection(raw: unknown, error: string, additi
       const {all: _all, ...targeted} = item;
       chosen = Number.isInteger(targeted.count) ? targeted : null;
     }
+    // A registry example must not replace an inventory selector, source
+    // or quantity. Leave the explicit alternatives in the help contract.
+    if (spec?.name === 'take' && !filterConflict) chosen = null;
+    // A face specification addresses a support block. Converting it to
+    // a destination cell would move the build and may remove a constraint.
+    const ambiguousAnchor = spec?.name === 'build' && path.endsWith('/anchors')
+      && Array.isArray(item.anchors) && item.anchors.some((x: unknown) => x && typeof x === 'object' && !Array.isArray(x));
+    // A plain material-placement example could silently replace a blueprint
+    // job (or omit dryRun). Leave its original site and clearance policy intact.
+    if (useConflict || missingType || ambiguousAnchor || (spec?.name === 'build' && item.blueprint != null)) chosen = null;
     if (chosen && !('error' in parseSteps([chosen]))) example = { steps: [chosen] };
   } catch { /* No invented example when the registry has none. */ }
   const errors = [problem];

@@ -84,6 +84,49 @@ describe('mc_observe summary and incremental delta cache', () => {
     expect(raysFull.data.rays).toHaveLength(1);
   });
 
+  it('summarizes visible near feet separately from a low dense page and preserves exact continuation', async () => {
+    const r = rig(), observe = r.world.tools().find(t => t.name === 'mc_observe')!;
+    const run = async (args: Record<string,unknown>) => await observe.handler(args,{role:'test',log:r.host.log}) as any;
+    const box = {mode:'voxels', bounds:[-8,-8,-8,8,8,8]};
+    const first = await run(box);
+    const near = first.data.summary.nearFeet;
+    expect(near.sampled).toBe(60);
+    expect(near.stand).toContainEqual([1,64,0]);
+    expect(near.stand).toContainEqual([0,64,-1]);
+    expect(near.liquid).toEqual([]);
+    expect(first.data.readout.remainingCount).toBe(4913 - 289);
+    expect(first.text).toContain('不必翻页');
+    const page = await run(first.data.next_safe_read);
+    expect(page.data.summary.nearFeet).toBeUndefined();
+    expect(page.data.readout.remainingCount).toBe(4913 - 2 * 289);
+    expect(page.text).toContain('无需翻完');
+    const full = await run({...box, detail:'full'});
+    expect(full.data.coverage.readAttemptedCount).toBe(289);
+    expect(full.data.cells).toHaveLength(289);
+    expect(full.data.focus.columns).toEqual(near);
+    expect(full.data.next_safe_read.cursor).toEqual(first.data.next_safe_read.cursor);
+  });
+
+  it('never promotes liquid, obstruction, hidden or out-of-bounds cells to standing samples', async () => {
+    const r = rig(), observe = r.world.tools().find(t => t.name === 'mc_observe')!;
+    const run = async (bounds:number[]) => await observe.handler({mode:'voxels',bounds},{role:'test',log:r.host.log}) as any;
+    const b = [-5,-6,-5,5,5,5];
+    const before = await run(b);
+    r.set(1,64,0,'water');
+    for(let y=64; y<67; ++y) for(let x=-2; x<=2; ++x) r.set(x,y,-1,'stone');
+    const after = await run(b);
+    expect(after.data.changed).toBe(true);
+    const near = after.data.summary.nearFeet;
+    expect(before.data.summary.nearFeet).not.toEqual(near);
+    expect(near.stand).not.toContainEqual([1,64,0]);
+    expect(near.liquid).toContainEqual([1,64,0]);
+    expect(near.stand.every(([x,,z]:number[]) => Math.abs(x)<=5 && z>=0)).toBe(true);
+    const small = await run([-2,-1,-2,2,2,2]);
+    expect(small.data.summary.nearFeet).toBeUndefined();
+    const high = await run([-8,2,-8,8,8,8]);
+    expect(high.data.summary.nearFeet).toBeUndefined();
+  });
+
   it('retains continuation and does not reuse a digest across connection generations', async () => {
     const r = rig(), observe = r.world.tools().find(t => t.name === 'mc_observe')!;
     const ctx = { role: 'test', log: r.host.log };

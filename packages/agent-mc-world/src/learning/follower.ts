@@ -18,10 +18,20 @@ export class OperationFollower {
   private lastSourceReadAt:string|null=null;
   private droppedNotifications=0;
   constructor(private readonly sourceDirectory:string,private readonly scopeKey:string,private readonly archive:GameplayArchive,
-    private readonly outputDirectory:string,private readonly onRecord?:(row:GameplayRecord)=>void){}
-  status(){return {sourceReads:this.readCount,duplicateReads:this.duplicates,sourceErrors:this.failures,pendingSources:this.queue.size,
+    private readonly outputDirectory:string,private readonly onRecord?: (row:GameplayRecord)=>void,private readonly recentIndexOnly=false){}
+  status(){return {coverage:this.recentIndexOnly?'recent-index-and-live-changes':'all-stable-files',sourceReads:this.readCount,duplicateReads:this.duplicates,sourceErrors:this.failures,pendingSources:this.queue.size,
     lastSourceAt:this.lastSourceAt,lastSourceReadAt:this.lastSourceReadAt,droppedNotifications:this.droppedNotifications};}
   private enqueue(name:string){if(!/^[a-f0-9]{64}\.json$/.test(name))return;if(this.queue.size>=2048&&!this.queue.has(name)){this.droppedNotifications++;return;}this.queue.add(name);}
+  private async journalNames(source:string):Promise<string[]>{
+    if(!this.recentIndexOnly)return readdir(source);
+    // Live collection may opt out of cold backfill. The watcher still sees changes to older operations.
+    const index=join(source,'recent.json');
+    if((await stat(index)).size>256000)throw Error('Oversized recent operation index');
+    const ids:unknown=JSON.parse(await readFile(index,'utf8'));
+    if(!Array.isArray(ids)||ids.length>2048||!ids.every(id=>typeof id==='string'&&/^[a-f0-9]{64}$/.test(id)))
+      throw Error('Invalid recent operation index');
+    return [...new Set(ids)].map(id=>id+'.json');
+  }
   async start(){
     if(this.running)throw Error('Operation follower already running');
     const source=await realpath(this.sourceDirectory),output=await realpath(this.outputDirectory);
@@ -30,7 +40,7 @@ export class OperationFollower {
     this.watcher=watch(source,(_event,file)=>{if(file)this.enqueue(String(file));});
     this.watcher.on('error',()=>{this.failures++;});
     // Watch first, then read the existing journal; updates racing the backfill remain queued.
-    for(const name of (await readdir(source)).filter(x=>/^[a-f0-9]{64}\.json$/.test(x)).sort()){
+    for(const name of (await this.journalNames(source)).filter(x=>/^[a-f0-9]{64}\.json$/.test(x)).sort()){
       if(!this.running)break;await this.read(name);
     }
     await this.drain();
@@ -56,7 +66,8 @@ export class OperationFollower {
     return this.reading;
   }
   async reconcile(){
-    for(const name of await readdir(this.sourceDirectory)){
+    for(const name of await this.journalNames(this.sourceDirectory)){
+      if(!this.running)break;
       if(!/^[a-f0-9]{64}\.json$/.test(name))continue;
       try{const s=await stat(join(this.sourceDirectory,name));if(this.seen.get(name)!==`${s.mtimeMs}:${s.size}`){
         // A complete reconciliation must drain bounded batches, not drop every

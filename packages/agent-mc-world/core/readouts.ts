@@ -380,9 +380,12 @@ export function liveQueueSample(q: QueueStatus, observedAt: number): import('../
   const r = q.running;
   return { observedAt, running: r ? {
     id: r.id, stepIndex: r.stepIndex, stepCount: r.stepCount, skill: r.skill,
+    ...(r.nextSkill ? {nextSkill:r.nextSkill} : {}),
     elapsedMs: r.elapsedMs, taskElapsedMs: r.taskElapsedMs, pos: r.pos, count: r.count,
     ...(r.travel ? { travel: r.travel } : {}),
-  } : null, waiting: q.waiting.map(({ id }) => ({ id })), hold: q.hold ?? null };
+  } : null, waiting: q.waiting.map(({ id, skill, nextSkill, destination }) => ({ id, ...(skill ? { skill } : {}),
+    ...(nextSkill ? {nextSkill} : {}),
+    ...(skill==='goto' && destination ? {destination:[...destination]} : {}) })), hold: q.hold ?? null };
 }
 
 export const TASK_DELIVERY_HINT = '任务会继续，终态由事件流送达。无新需求可结束本轮，无需轮询或重交。';

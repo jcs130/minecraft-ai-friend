@@ -46,6 +46,8 @@ export interface ToolCallContext {
   queueExternalEvents?: (events: EventEnvelope[]) => void;
 }
 export interface ToolOutcome {
+  /** Producer classification. Does not change the execution or failure state. */
+  feedback?: import('../../core/action-feedback.ts').ActionFeedback;
   text: string; blobs?: BlobInput[]; failed?: true; endsTurn?: boolean; retryAfterMs?: number; meta?: Record<string, unknown>;
   execution?: ExecutionReceipt; events?: EventEnvelope[]; control?: CallControl;
   /** Structured query data or diagnostics; task lifecycle remains separate. */
@@ -166,15 +168,20 @@ export interface BodyPerformanceReading {
 export interface LiveQueueSample {
   observedAt: number;
   running: { id: number; stepIndex: number; stepCount: number; skill?: string;
+    /** Following declared step in this task, not an assertion that it will execute. */
+    nextSkill?: string;
     pos: { x: number; y: number; z: number } | null;
     elapsedMs: number; taskElapsedMs: number; count: { done: number; total: number } | null;
     travel?: { destination: number[]; dimension: string } } | null;
-  waiting: Array<{ id: number }>;
+  /** Resume action and optional successor name and same-world waypoint. No labels, scripts or raw arguments. */
+  waiting: Array<{ id: number; skill?: string; nextSkill?: string; destination?: number[] }>;
   hold: string | null;
 }
 export interface WorldRequestFacts {
   /** Structured only. Never append this sample to the model prefix. */
   liveQueue?: LiveQueueSample;
+  /** Scoped live cooldowns. Consumers subtract their own clock and expire stale samples. */
+  readiness?: import('../../core/action-feedback.ts').ActionReadiness;
   /** Scoped unfinished work and background timers sampled with the live body. */
   idleWork?: import('../client/idle-work.ts').IdleWorkFacts;
   /** Fresh motion and queue sample, independent of model or tool descriptions. */
@@ -220,6 +227,8 @@ export interface WorldRequestFacts {
     guards: Readonly<Record<string, unknown>>;
     /** Producer-owned current navigation identity, not permission to interrupt or execute a route. */
     route?: { generation: number; positionEpoch: number; speedBlocksPerSec: number;
+      /** Connection-local level revision. A round trip can end at identical coordinates. */
+      worldRevision?: number;
       policy: import('../../core/journey.ts').JourneyChoicePolicy; risks: readonly string[];
       task: { id: number; stepIndex: number; stepCount: number; step: string; skill: string;
         resumable: boolean; destination: readonly number[]; dimension: string } | null;

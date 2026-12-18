@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { MinecraftWorld } from '../core/world.ts';
+import { actionStateText, unavailableNoteChoices } from '../core/action-feedback.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -16,7 +17,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-import {CombatSummaryCadence} from '../core/observe-reuse.ts';
+import {CombatSummaryCadence, TravelSummaryCadence, terrainFan, completeTerrainFan} from '../core/observe-reuse.ts';
 
 it('rotates only rapid combat summaries, with immediate damage, hazard and time resets',()=>{
   const c=new CombatSummaryCadence();
@@ -38,6 +39,8 @@ it('keeps changed summaries and explicit reads available when combat shifts the 
   for(let i=0;i<3;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
   const fourth=await sample(3);
   expect(fourth.data).toMatchObject({summaryPoll:'active_combat',changed:true,query_anchor:[9,64,0]});
+  expect(fourth.text.slice(0,100)).toContain('end_turn');
+  expect(fourth.data.note??'').not.toContain('end_turn');
   expect(fourth.data.readout).toEqual(fourth.meta.observation);
   expect(JSON.parse(fourth.text).note).toContain('自动战斗');
   for(let i=4;i<7;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
@@ -45,6 +48,61 @@ it('keeps changed summaries and explicit reads available when combat shifts the 
   expect((await sample(8)).data.summaryPoll).toBeUndefined();
   (world as any).combat=undefined;
   for(let i=9;i<14;i++)expect((await sample(i)).data.summaryPoll).toBeUndefined();
+});
+
+it('paces interleaved broad terrain scans only after bringing back each real reading',async()=>{
+  const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  (world as any).combat={active:true};
+  r.bot.health=20;
+  let x=0;
+  const sample=async(args:Record<string,unknown>)=>{
+    r.bot.entity.position=new Vec3(++x*3,64,0);
+    return await tool.handler({mode:'summary',...args},{role:'main',log:r.host.log}) as any;
+  };
+  const fan={mode:'rays',rays:[[0,0,12],[0,90,12],[-90,0,12],[90,0,12]]};
+  for(const args of [fan,{},fan])expect((await sample(args)).data.summaryPoll).toBeUndefined();
+  const fresh=await sample(fan);
+  expect(fresh.data).toMatchObject({summaryPoll:'active_combat',mode:'rays',changed:true,query_anchor:[12,64,0],
+    summary:{checked:4,entityHits:0,unknownRays:0}});
+  expect(fresh.data.readout).toEqual(fresh.meta.observation);
+  expect(JSON.parse(fresh.text)).toMatchObject({note:expect.stringContaining('自动战斗'),summary:{checked:4}});
+  const aimed={mode:'rays',rays:[[0,0,10]]};
+  for(const args of [fan,fan,{},aimed,fan,{},fan,{...fan,detail:'full'},fan]) {
+    expect((await sample(args)).data.summaryPoll).toBeUndefined();
+  }
+});
+
+it('does not retain a previous fan across a pause or a completed window',()=>{
+  const c=new CombatSummaryCadence();
+  const read=(at:number,fan?:string)=>c.record(at,20,true,undefined,fan);
+  expect(read(0,'a')).toBe(false);
+  for(const t of [6900,7000,7100])expect(read(t)).toBe(false);
+  expect(read(7200,'a')).toBe(false);
+  for(const t of [7300,7400])expect(read(t)).toBe(false);
+  expect(read(7500,'a')).toBe(true);
+  for(const t of [7600,7700,7800])expect(read(t)).toBe(false);
+  expect(read(7900,'a')).toBe(false);
+});
+
+it('excludes targeted, unread, unsafe and changed fan scans from rotation',()=>{
+  const c=new CombatSummaryCadence();
+  const fan={mode:'rays',rays:[[0,0,24],[90,0,24],[-90,0,24]]};
+  const pattern=terrainFan(fan);
+  expect(pattern).toBeTruthy();
+  for(const args of [{...fan,cursor:'page'},{...fan,detail:'full'},{...fan,rays:[[0,0,4],[5,0,4],[0,90,4]]}])expect(terrainFan(args)).toBeUndefined();
+  const clear={first:'clear'}, data={kind:'rays',complete:true,status:'complete',unreadEntityIds:[],rays:[clear,clear,clear]};
+  expect(completeTerrainFan(data)).toBe(true);
+  for(const patch of [{complete:false},{status:'partial'},{unreadEntityIds:[3]},
+    {rays:[clear,{first:'entity'},clear]},{rays:[clear,{...clear,entity:{}},clear]},{rays:[clear,{first:'unknown'},clear]}])
+    expect(completeTerrainFan({...data,...patch})).toBe(false);
+  for(let i=0;i<3;i++)expect(c.record(500*i,20,true,3)).toBe(false);
+  expect(c.record(1500,20,true,3,pattern)).toBe(false);
+  expect(c.record(2000,20,true,3,pattern)).toBe(false);
+  expect(c.record(2500,20,true,3)).toBe(false);
+  expect(c.record(3000,20,true,3,'other')).toBe(false);
+  expect(c.record(3500,20,true,3,'other')).toBe(false);
+  expect(c.record(4000,20,true,3)).toBe(false);
+  expect(c.record(4500,17,true,3,'other')).toBe(false);
 });
 
 function fixture() {
@@ -157,6 +215,39 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     expect(inWater.data.changed).toBe(true);
   });
 
+  it('reads air and effective rescue policy live even when the underwater scene repeats', async () => {
+    const {r,world}=fixture();
+    const tool=world.tools().find(t=>t.name==='mc_observe')!;
+    const read=async()=>tool.handler({mode:'summary'},{role:'test',log:r.host.log}) as any;
+    const ready=()=>(world as any).actionReadiness(Date.now());
+    (world as any).policy.set({emergencyDrown:'off'});
+    for (let y=64;y<=66;y++) r.set(0,y,0,'water');
+    Object.assign(r.bot,{health:17,oxygenLevel:18});
+    expect(ready().submerged).toBeUndefined();
+    await read();
+    for (const value of [-1,8,5,3,2,0,0,0,0,0,0,0]) {
+      Object.assign(r.bot,{health:value===0?14:17,oxygenLevel:value});
+      const oxygen=value===-1?null:value;
+      const result=await read();
+      expect(result.failed).not.toBe(true);
+      expect(ready().submerged).toEqual({oxygen,rescue:'off'});
+      expect(JSON.parse(result.text)).toMatchObject({headWet:true,oxygen,rescue:'off',health:r.bot.health});
+      expect(result.data).toMatchObject({headWet:true,oxygen,rescue:'off'});
+      expect(result.data.frame).toBeDefined();
+      expect(result.data.summary).toBeDefined();
+      expect(result.data.readout).toEqual(result.meta.observation);
+      expect(result.data.waterPolls).toBeUndefined();
+      expect(result.text).not.toMatch(/end_turn|无变化|场景未变/);
+    }
+    (world as any).policy.set({emergencyDrown:'on'});
+    expect(ready().submerged).toEqual({oxygen:0,rescue:'enabled'});
+    expect(JSON.parse((await read()).text).rescue).toBe('enabled');
+    r.set(0,65,0,'air');
+    r.set(0,66,0,'air');
+    expect(ready().submerged).toBeUndefined();
+    expect((await read()).data.rescue).toBeUndefined();
+  });
+
   it('compresses a water polling burst, preserves live data and breaks on new risk, exits or fresh detail', async () => {
     const {r,world}=fixture();
     const obs=world.tools().find(t=>t.name==='mc_observe')!;
@@ -196,6 +287,14 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
     // Exhaust initial 3-write budget
     for (let i = 1; i <= 3; i++) expect((await writeNote(i)).failed).not.toBe(true);
     expect((await writeNote(4)).failed).toBe(true);
+    const sample = (at:number) => (world as any).actionReadiness(at);
+    expect(unavailableNoteChoices(sample(1000),1000)).toBeUndefined();
+    expect(actionStateText(undefined,sample(1000),1000)).toContain('换轮不恢复');
+    expect((await writeNote(4)).failed).toBe(true);
+    expect(unavailableNoteChoices(sample(61_000),61_001)).toEqual({property:'action',values:['remember','revise']});
+    expect(unavailableNoteChoices(sample(61_000),71_000)).toBeUndefined();
+    expect(unavailableNoteChoices(sample(61_000),60_999)).toBeUndefined();
+    expect(await mem.handler({action:'search',query:'note-1'},ctx)).not.toMatchObject({failed:true});
 
     // 1) Sending mc_chat must NOT reopen memory write budget
     const chatted = await chat.handler({ text: '测试发言', proactive: true }, ctx) as any;
@@ -244,6 +343,7 @@ describe('mc_observe spatial reuse and mc_memory terminal/new-evidence gating', 
       steps: [{ step: 1, skill: 'craft', outcome: 'ok', why: null, observedEffect: { schema: 'agent-mc-observed-effect/v1', status: 'changed', changed: { inventory: true } } }],
       progress: { protocol: 'agent-mc-task-effect-progress/v1', observation: 'changed', workObservation: 'changed', workSteps: 1, workNoopSteps: 0, measuredSteps: 1, unknownSteps: 0, noopSteps: 0, goalVerified: false },
     });
+    expect(unavailableNoteChoices(sample(62_000),62_001)).toBeUndefined();
     expect((await writeNote(9)).failed).not.toBe(true);
     expect((await writeNote(10)).failed).not.toBe(true);
     expect((await writeNote(11)).failed).not.toBe(true);
@@ -368,4 +468,84 @@ it('rejects a redundant immediate meal before it interrupts a live build, leavin
     expect(result.data).toMatchObject({reason:'already_full',executed:false,retryable:false,runningTaskId:42});
     expect(result.meta.admission.dispatched).toBe(false);
   } finally { executor.status=status; }
+});
+
+it('distinguishes fresh travel progress from polling, preserves evidence and never assumes arrival', async()=>{
+  const c=new TravelSummaryCadence();
+  const scan=(ms:number,x:number,p={},hp=20)=>c.record(ms,hp,{task:8,step:0,dimension:'a',destination:[50,0],anchor:[x,64,0],...p});
+  expect([scan(0,0),scan(2,2),scan(4,4)]).toEqual([false,false,true]);
+  for(const [i,x] of [9,11,11,12,10,13].entries())expect(scan(10+i,x)).toBe(false);
+  expect(scan(30,14,{dimension:'b'})).toBe(false);
+  expect(scan(31,15,{task:10})).toBe(false);
+  expect(scan(32,17,{step:1})).toBe(false);
+  expect(scan(34,20,{step:1})).toBe(false);
+  expect(scan(35,22,{step:1},12)).toBe(false);
+  for (const [i,x] of [24,27,30].entries()) expect(scan(40+i*7000,x)).toBe(false);
+  expect(scan(15_000,46)).toBe(false);
+  const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  const ctx={role:'main',log:r.host.log};
+  r.bot.health=20;
+  const exec=(world as any).executor, real=exec.status.bind(exec);
+  exec.status=()=>({...real(), running:{skill:'goto',id:1,stepIndex:0,travel:{destination:[80,0],dimension:'minecraft:overworld'}}});
+  const scanNow=async(i:number,args:Record<string,string>={})=>{
+    r.bot.entity.position=new Vec3(i*4,64,0);
+    return await tool.handler({mode:'summary',...args},ctx) as any;
+  };
+  for (let i=0;i<2;i++)expect((await scanNow(i)).data.summaryPoll).toBeUndefined();
+  const third=await scanNow(2);
+  expect(third.data).toMatchObject({summaryPoll:'advancing_travel',changed:true,query_anchor:[8,64,0]});
+  expect(third.data.readout).toEqual(third.meta.observation);
+  expect(JSON.parse(third.text).note).toContain('未验到达');
+  for (let i=3;i<5;i++)expect((await scanNow(i)).data.summaryPoll).toBeUndefined();
+  expect((await scanNow(5,{detail:'full'})).data.summaryPoll).toBeUndefined();
+  expect((await scanNow(6)).data.summaryPoll).toBeUndefined();
+  exec.status=real;
+});
+
+it('paces slow combat checks only with the same suspended task, preserving health loss and all unheld reads',()=>{
+  const c=new CombatSummaryCadence();
+  const at=(s:number,id?:number,health=20)=>c.record(s*1000,health,true,id);
+  expect([at(0,1),at(5,1),at(10,1),at(15,1)]).toEqual([false,false,false,true]);
+  for(const [i,id] of [1,1,1,2,2,2,3,3,3].entries())expect(at(20+4*i,id)).toBe(false);
+  expect(at(56,3,13)).toBe(false);
+  for(let i=0;i<6;i++)expect(at(60+4*i)).toBe(false);
+});
+
+it('offers an exact wrapper for a bare numeric goto without moving or losing fields in a larger request',async()=>{
+  const {r,world}=fixture(),go=world.tools().find(t=>t.name==='mc_do')!;
+  const ctx={role:'main',log:r.host.log};
+  for(const at of [[7,-9],[7,0,-9]]){
+    const original={skill:'goto',at};
+    const result=await go.handler(original,ctx) as any;
+    expect(result.failed).toBe(true);
+    expect(result.data).toMatchObject({status:'invalid_arguments',executed:false,minimal_legal_example:{steps:[original]}});
+    expect(result.text).toContain(JSON.stringify({steps:[original]}));
+    for(const extra of [{queue:'now'},{exact:true},{fake:true}])
+      expect((await go.handler({...original,...extra},ctx) as any).data?.minimal_legal_example).not.toEqual({steps:[original]});
+    expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+  }
+});
+
+it('fails closed on a remembered ID from a different world, even when the dimension type matches', async () => {
+  const {r,world}=fixture(), mem=world.tools().find(t=>t.name==='mc_memory')!;
+  const ctx={role:'main',log:r.host.log};
+  const note=await mem.handler({action:'remember',kind:'note',summary:'fixture note',
+    content:'original-local-value',source:{kind:'agent_note',speaker:'tester',reference:'fixture:one'}},ctx);
+  const {entry}=JSON.parse(note.text);
+  const found=await mem.handler({action:'search',query:'fixture'},ctx);
+  expect(found.text).toContain(entry.id);
+  expect(JSON.parse(found.text).warning).toMatch(/本世界|当前世界/);
+  r.bot._client.emit('respawn',{worldName:'minecraft:extra'});
+  for(const id of [entry.id,'unknown-id']){
+    const result=await mem.handler({action:'get',id},ctx);
+    expect(result).toMatchObject({failed:true,feedback:{outcomeKind:'fail_precondition',code:'memory_absent_in_scope'}});
+    expect(result.text).toMatch(/当前世界/);
+    expect(result.text).not.toMatch(/original-local-value|minecraft:overworld|fixture note/);
+    expect(result.meta?.gameMemory).toBeUndefined();
+  }
+  const unrelated=await mem.handler({action:'get'},ctx);
+  expect(unrelated.feedback?.code).toBe('memory_arguments');
+  r.bot._client.emit('respawn',{worldName:'minecraft:overworld'});
+  const again=await mem.handler({action:'get',id:entry.id},ctx);
+  expect(JSON.parse(again.text).entry).toMatchObject({id:entry.id,revision:entry.revision,content:'original-local-value'});
 });

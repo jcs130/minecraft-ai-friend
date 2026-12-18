@@ -45,6 +45,13 @@ function makeBot(items: any[]) {
 
 const ctx = { aborted: () => false };
 
+it('identifies a confirmed grid shortage before dispatching craft', async () => {
+  const {bot,craftSpy}=makeBot([]);
+  await expect(skillCraft(bot as never, {skill:'craft',grid:[['oak_log']],count:1}, ctx as never))
+    .rejects.toMatchObject({code:'craft-grid-shortage',source:'local'});
+  expect(craftSpy).not.toHaveBeenCalled();
+});
+
 describe('2x2 bare-hand tool repair combining', () => {
   it('selects the two most-damaged unenchanted tools and skips full or enchanted ones', async () => {
     const full = makeTool('stone_pickaxe', 9, 0);

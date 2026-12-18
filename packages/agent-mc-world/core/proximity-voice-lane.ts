@@ -104,6 +104,7 @@ export class ProximityVoiceLane {
   private readonly seen = new Set<string>();
   private readonly receipts = new Map<string, GameVoiceReceipt>();
   private active: {requestId:string;abort:AbortController} | null = null;
+  get busy(): boolean { return !!this.active; }
   private job: Promise<void> | null = null;
   private loaded = false;
   private loading?: Promise<void>;
@@ -275,7 +276,8 @@ export class ProximityVoiceLane {
       // Existing request IDs above are ledger reads, not new speech.
       const refusal=action==='speak' && this.options.speechRejection?.(args.text as string);
       if(refusal)return refusal;
-      if(this.active)throw Error('VOICE_BUSY_READ_EXISTING_REQUEST_'+this.active.requestId);
+      if(this.active)return {text:'VOICE_BUSY_READ_EXISTING_REQUEST_'+this.active.requestId, failed:true,
+        data:{code:'VOICE_BUSY',status:'not_dispatched',goal_completed:false,requestId:this.active.requestId}};
       const config=structuredClone(this.options.config());
       if(!['game-only','live-and-game'].includes(config.outputMode))throw Error('VOICE_OUTPUT_MODE_INVALID');
       const speechSource=config.speechSource??'artifact';

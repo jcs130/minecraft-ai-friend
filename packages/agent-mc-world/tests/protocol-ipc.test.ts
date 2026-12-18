@@ -59,3 +59,23 @@ it('carries turn boundaries, receipt bytes and cancellation through SDK, MCP and
     rmSync(dir,{recursive:true,force:true});
   }
 },15000);
+
+it('observes cancellation even when the parent reacts before the child receives the push acknowledgement', async()=>{
+  const fixture=await import(new URL('./fixtures/protocol-engine.mjs',import.meta.url).href);
+  const engine=fixture.createEngine();
+  const controller=new AbortController();
+  const seen:string[]=[];
+  await engine.start({
+    pushDeferred(){},
+    async pushEvent(event:{type:string}){
+      seen.push(event.type);
+      if(event.type==='fixture.waiting') controller.abort();
+    },
+  });
+  try {
+    await expect(engine.tools()[0].handler({hold:true},{callId:'early',signal:controller.signal})).rejects.toThrow('cancelled');
+    expect(seen).toEqual(['fixture.waiting','fixture.cancelled']);
+  } finally {
+    await engine.stop();
+  }
+});

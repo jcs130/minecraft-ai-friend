@@ -179,3 +179,85 @@ it('permits one fresh recovery on repeated refusals after exhausting ordinary cu
   expect(sample(230_050)).toBeNull();
   expect(sample(230_051,true)).toBeNull();
 });
+
+it('uses only live hunger evidence in idle guidance, retaining the goal without replaying an unsafe route', () => {
+  const idleWork = { sampledAtMs: 2_000, goal: { slot: 2, revision: 7, text: '爬山', next: '照旧登顶', completed: 1, total: 3 },
+    meal: { food: 0, candidates: 0, paused: 3 } };
+  const line = describeIdleWork(currentIdleWork({ idleWork }, 3_000)).join(' ');
+  expect(line).toContain('候选 0 件，另有 3 件暂停尝试');
+  expect(line).toContain('mc_options {"intent":"food"}');
+  expect(line).toContain('#2 v7（1/3）');
+  expect(line).not.toContain('照旧登顶');
+  expect(describeIdleWork(currentIdleWork({ idleWork }, 12_001))).toEqual([]);
+  const render = (patch: object) => describeIdleWork({ ...idleWork, meal: { ...idleWork.meal, ...patch } }).join(' ');
+  expect(render({ pending: true })).toContain('勿重发');
+  expect(render({ pending: true })).not.toContain('mc_options');
+  expect(render({ candidates: 1 })).toContain('核对口粮');
+  expect(render({ food: 9 })).toContain('照旧登顶');
+  expect(render({ food: -1 })).toContain('照旧登顶');
+});
+
+describe('independent choices while a project is paused', () => {
+  function facts(at: number) {
+    return {
+      world: { key:'minecraft:ridge' },
+      performanceActivity: { mode:'idle', observedAt:at, activityId:'idle', scopeId:'ridge' },
+      liveQueue: { observedAt:at, running:null, waiting:[], hold:null },
+      readiness: { at, gates:[], pausedGoalsOnly:true },
+      idleWork: { sampledAtMs:at, parked:{slots:[2]} },
+    } as Parameters<IdleReadinessWakePolicy['parkedOpportunity']>[0] & {};
+  }
+  function quiet() {
+    const p = new IdleReadinessWakePolicy({initialIdleMs:10_000, retryAfterCueMs:20_000,
+      recheckAfterRetryMs:25_000, maxRechecks:3});
+    const tick = (at:number) => p.sample({nowMs:at, ready:true, busy:false,
+      recheck:p.parkedOpportunity(facts(at),at)?.due});
+    expect(tick(0)).toBeNull();
+    expect(tick(10_000)).toBe('initial');
+    expect(tick(30_000)).toBe('retry');
+    return {p,tick};
+  }
+  it('spends just one existing follow-up after two minutes, never a repeating task', () => {
+    const {p,tick}=quiet();
+    const f=facts(119_999);
+    expect(p.parkedOpportunity(f,119_999)?.advice).toContain('walkOnly');
+    expect(p.parkedOpportunity(f,119_999,true)?.advice).toContain('"explore"');
+    expect(tick(119_999)).toBeNull();
+    expect(tick(120_000)).toBe('recheck');
+    for (const at of [150_000,300_000,1_800_000]) expect(tick(at)).toBeNull();
+    expect(f.idleWork?.parked?.slots).toEqual([2]);
+    p.reset();
+    expect(p.parkedOpportunity(facts(2_000_000),2_000_000)).toBeUndefined();
+  });
+  it('does not lose the choice when a paused project becomes a confirmed blocker', () => {
+    const {p}=quiet(), at=120_000, f=facts(at);
+    delete f.idleWork!.parked;
+    f.idleWork!.obstacle={slot:2,revision:3,reason:'private noted blocker'};
+    expect(p.parkedOpportunity(f,at)).toBeUndefined();
+    delete f.readiness!.pausedGoalsOnly;
+    f.readiness!.blockedGoalsOnly=[1];
+    expect(p.parkedOpportunity(f,at)).toBeUndefined();
+    f.readiness!.blockedGoalsOnly=[2];
+    const offered=p.parkedOpportunity(f,at,true);
+    expect(offered?.due).toBe(true);
+    expect(offered?.advice).toMatch(/#2.*受阻.*不重复结案/);
+    expect(offered?.advice).not.toContain('private');
+  });
+  it('needs fresh simultaneous evidence, not just a parked board', () => {
+    const {p}=quiet(), at=130_000, f=facts(at);
+    for (const patch of [
+      {readiness:undefined}, {world:undefined}, {liveQueue:undefined},
+      {liveQueue:{...f.liveQueue,observedAt:at-1}}, {liveQueue:{...f.liveQueue,hold:'combat'}},
+      {liveQueue:{...f.liveQueue,waiting:[{id:1}]}}, {idleWork:{...f.idleWork,sampledAtMs:at-1}},
+      {performanceActivity:{...f.performanceActivity,mode:'travel'}},
+      ...['windowId','engaging','commandBusy','escaping','collaboration','afterBlock','meal','submerged'].map(
+        key=>({readiness:{...f.readiness,[key]:true}})),
+    ]) expect(p.parkedOpportunity({...f,...patch} as typeof f,at)).toBeUndefined();
+    expect(p.parkedOpportunity(f,at+10_001)).toBeUndefined();
+    expect(p.parkedOpportunity(f,at-1)).toBeUndefined();
+    f.idleWork!.parked!.night=true;
+    expect(p.parkedOpportunity(f,at,true)?.advice).not.toContain('"explore"');
+    p.sample({nowMs:at,ready:true,busy:false,waitingUntilMs:at+100});
+    expect(p.parkedOpportunity(f,at)).toBeUndefined();
+  });
+});

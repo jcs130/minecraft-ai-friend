@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { furnaceDoneAt, furnaceReadings, trackWindowProps } from '../core/containers.ts';
-import { skillSmelt } from '../core/skills-container.ts';
+import { pickSmeltInput, skillSmelt, skillTakeAt } from '../core/skills-container.ts';
+import { matchMaterialName } from '../core/chests.ts';
 import { skillUse } from '../core/skills-interact.ts';
 import { SkillBlocked } from '../core/skill-context.ts';
 
@@ -388,5 +389,59 @@ describe('furnaceReadings and skillSmelt stability', () => {
     await expect(
       skillUse(makeUseBot('furnace') as never, { skill: 'use', at: [1, 64, 0], open: true }, ctx),
     ).rejects.toThrow(/不支持 open.*smelt.*take/);
+  });
+});
+
+// The same registered ID can appear as a vanilla resource location on the
+// wire and a bare item name in the player's window.
+describe('exact furnace item selectors and early pickup evidence',()=>{
+  it('only resolves known vanilla items and never turns an exact selector into a suffix',()=>{
+    const rig=makeFurnaceRig([['cooked_cod',16],['cod',2],['oak_planks',3]]);
+    expect(pickSmeltInput(rig.bot as never,'minecraft:cod')?.name).toBe('cod');
+    expect(pickSmeltInput(rig.bot as never,'minecraft:cooked_cod')?.name).toBe('cooked_cod');
+    expect(pickSmeltInput(rig.bot as never,'minecraft:planks')).toBeUndefined();
+    expect(pickSmeltInput(rig.bot as never,'planks')?.name).toBe('oak_planks');
+    expect(matchMaterialName(registry,'mod:cod','cod')).toBe(false);
+    expect(matchMaterialName(registry,'mod:cod','cod_mod:cod')).toBe(false);
+    expect(matchMaterialName(registry,'mod:cod','mod:cod')).toBe(true);
+    expect(matchMaterialName(registry,'minecraft:cod','cooked_cod')).toBe(false);
+    expect(matchMaterialName(null,'minecraft:cod','cod')).toBe(false);
+    expect(matchMaterialName(registry,'minecraft:cod','mod:cod')).toBe(false);
+    expect(matchMaterialName(registry,'minecraft:planks','oak_planks')).toBe(false);
+  });
+
+  it('accepts a registered input and fuel with the vanilla namespace',async()=>{
+    const rig=makeFurnaceRig([['cod',2],['charcoal',3]],{
+      onPutFuel: (type,_meta,count)=>{
+        rig.changeCarried(registry.items[type].name,-count);
+        rig.setCurFuel('charcoal',count);
+        rig.client.emit('craft_progress_bar',{windowId:rig.windowId,property:0,value:350});
+        rig.client.emit('craft_progress_bar',{windowId:rig.windowId,property:2,value:13});
+      },
+    });
+    await skillSmelt(rig.bot as never,'minecraft:cod',1,'minecraft:charcoal',rig.ctx as never,rig.at);
+    expect(rig.putFuel.mock.calls[0]?.[0]).toBe(registry.itemsByName.charcoal.id);
+    expect(rig.putInput.mock.calls[0]?.[0]).toBe(registry.itemsByName.cod.id);
+  });
+
+  it('matches a namespaced cooked output, verifies the actual gain and never pulls the raw stack',async()=>{
+    const rig=makeFurnaceRig([['cooked_cod',1]],{input:{name:'cod',count:2},output:{name:'cooked_cod',count:1}});
+    rig.furnaceWindow.takeOutput.mockImplementationOnce(async()=>{
+      rig.setCurOutput(null);
+      rig.changeCarried('cooked_cod',1);
+    });
+    const receipt=await skillTakeAt(rig.bot as never,{skill:'take',at:rig.at,item:'minecraft:cooked_cod',count:1},rig.ctx as never);
+    expect(receipt).toContain('熟鳕鱼');
+    expect(rig.furnaceWindow.takeOutput).toHaveBeenCalledOnce();
+    expect(rig.furnaceWindow.inputItem()?.count).toBe(2);
+  });
+
+  it.each([true,false])('separates empty output from verified heat and progress (active=%s)',async active=>{
+    const rig=makeFurnaceRig([],{input:{name:'cod',count:3},fuelProp:active?0.3:0,progressProp:0.4});
+    await expect(skillTakeAt(rig.bot as never,{skill:'take',at:rig.at,item:'minecraft:cooked_cod',count:1},rig.ctx as never))
+      .rejects.toThrow(active?/进度.*约 6 秒.*核对/:/未同时确认.*炉火.*进度/);
+    expect(rig.furnaceWindow.takeOutput).not.toHaveBeenCalled();
+    expect(rig.furnaceWindow.inputItem()?.count).toBe(3);
+    expect(rig.furnaceWindow.close).toHaveBeenCalledOnce();
   });
 });

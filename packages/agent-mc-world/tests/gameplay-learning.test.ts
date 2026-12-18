@@ -147,3 +147,18 @@ describe('durable isolated gameplay archive',()=>{
     }finally{await follower.stop();await archive.close();await cleanup(root);}
   });
 });
+
+it('limits cold backfill to the explicit recent index and validates each id',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'mc-gameplay-recent-')),source=join(root,scope),directory=join(root,'output');
+  await mkdir(source);const current=raw(),old=raw({id:'c'.repeat(64)});
+  for(const entry of [current,old])await writeFile(join(source,entry.id+'.json'),JSON.stringify(entry));
+  const index=join(source,'recent.json');await writeFile(index,JSON.stringify([current.id,current.id]));
+  const archive=new GameplayArchive({directory,scopeKey:scope});
+  const follower=new OperationFollower(source,scope,archive,directory,undefined,true);
+  try{
+    await archive.start();await follower.start();expect(archive.status().records).toBe(1);
+    await writeFile(index,JSON.stringify(['../unrelated']));await expect(follower.reconcile()).rejects.toThrow('Invalid recent');
+    await writeFile(index,JSON.stringify([old.id,current.id]));await follower.reconcile();
+    expect(archive.status().records).toBe(2);expect(follower.status().sourceErrors).toBe(0);
+  }finally{await follower.stop();await archive.close();await cleanup(root);}
+});

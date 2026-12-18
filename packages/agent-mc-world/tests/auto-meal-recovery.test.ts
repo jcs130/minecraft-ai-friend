@@ -2,7 +2,10 @@ import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CombatSession } from '../core/combat.ts';
 import { automaticMealStep, pauseAutomaticMeal, routineMeal } from '../core/auto-meal.ts';
-import { consumeHeldFood } from '../core/skills-craft.ts';
+import { mealReadiness, mealSnapshot, namedMealRetryMs, pausedMeals } from '../core/auto-meal.ts';
+import { precheckStep, type PrecheckDeps } from '../core/precheck.ts';
+import { renderFoodReserveReadout } from '../core/nutrition.ts';
+import { consumeHeldFood, skillEat } from '../core/skills-craft.ts';
 import { methodHarness } from './method-harness.ts';
 
 const close: Array<() => void> = [];
@@ -211,4 +214,98 @@ it('finds a meal behind another checkpoint and rechecks its eligibility before d
   expect(r.consume).not.toHaveBeenCalled();
   expect(r.exec.status().waiting).toHaveLength(0);
   expect(routineMeal(r.bot)).toBe('cod');
+});
+
+it('does not retry an unchanged named stack after passive hunger updates, yet new supply reopens immediately', async () => {
+  const r = rig(7);
+  Object.assign(r.cod, { customName:'Sample catch', count:1 });
+  r.bag.push(Object.assign(r.stack('cod'),{customName:'Other catch'}));
+  r.tick();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(r.consume).toHaveBeenCalledTimes(1);
+  for(const hunger of [6,5,10,8,0]) {
+    vi.setSystemTime(Date.now()+31_000);
+    r.bot.food = hunger;
+    r.observe();
+    r.tick();
+    expect(routineMeal(r.bot)).toBeNull();
+    const combat = Object.create(CombatSession.prototype) as { combatFood(bot: Bot): { name: string } | null };
+    expect(combat.combatFood(r.bot)).toBeNull();
+  }
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(r.consume).toHaveBeenCalledTimes(1);
+  const held = pausedMeals(r.bot,r.bag,{readOnly:true});
+  const view = renderFoodReserveReadout(r.bag,r.bot.registry.foodsByName,true,n=>n,{},held);
+  expect(view).toContain('已识别可直接进食 0');
+  expect(view).toContain('未确认');
+  r.bag.push(r.stack('cod'));
+  expect(routineMeal(r.bot)).toBe('cod');
+  r.tick();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(r.bot.heldItem).toBe(r.bag.at(-1));
+});
+
+it('backs off only a repeated explicit no-debit of custom variants and never treats passive hunger gain as success', async () => {
+  const r = rig(6);
+  Object.assign(r.cod,{ customName:'Sample catch' });
+  const check = () => precheckStep(r.bot,{skill:'eat',item:'cod'},{} as PrecheckDeps);
+  for(let i=0;i<2;i++){
+    r.consume.mockImplementationOnce(async () => { r.bot.food += 2; });
+    const observed = expect(skillEat(r.bot,'cod')).rejects.toMatchObject({code:'food-consumption-unconfirmed'});
+    await vi.advanceTimersByTimeAsync(3000);
+    await observed;
+    if(i===0) expect(check()?.level).toBe('soft');
+  }
+  expect(checkedMs()).toBeGreaterThan(0);
+  function checkedMs(){return namedMealRetryMs(r.bot,'cod',r.bag);}
+  expect(check()).toMatchObject({level:'hard',rule:'eat.namedUnconfirmed'});
+  await expect(skillEat(r.bot,'minecraft:cod')).rejects.toMatchObject({code:'food-consumption-unconfirmed'});
+  expect(r.consume).toHaveBeenCalledTimes(2);
+  vi.setSystemTime(Date.now()+61_000);
+  expect(checkedMs()).toBe(0);
+  expect(check()?.level).toBe('soft');
+  expect(routineMeal(r.bot)).toBeNull();
+  r.cod.count++;
+  expect(check()).toBeNull();
+});
+
+it('keeps uncertain meals distinct from usable candidates in an urgent, read-only hint', () => {
+  const r = rig(0);
+  r.bag.push(r.stack('rotten_flesh'), r.stack('golden_apple'));
+  expect(mealReadiness(r.bot, false)).toBeUndefined();
+  expect(mealReadiness(r.bot, true)).toEqual({food:0,candidates:2,paused:0});
+  pauseAutomaticMeal(r.bot, 'cod');
+  const stalled = {food:0,candidates:0,paused:2};
+  expect(mealReadiness(r.bot, true)).toEqual(stalled);
+  r.bag.push(r.stack('bread',3));
+  expect(mealReadiness(r.bot, true)).toEqual({...stalled,candidates:3});
+  r.bag.pop();
+  r.cod.count = 1;
+  expect(mealReadiness(r.bot, true)).toEqual({food:0,candidates:1,paused:0});
+  r.cod.count = 2;
+  expect(mealReadiness(r.bot, true)).toEqual(stalled);
+  r.bot.food = 10;
+  expect(mealReadiness(r.bot,true)).toBeUndefined();
+  expect(r.consume).not.toHaveBeenCalled();
+});
+
+it('exposes a real routine item before starvation, without promoting a pause, custom name or a risky fallback', () => {
+  const named = rig(17);
+  Object.assign(named.cod, {customName:'Special catch'});
+  expect(mealSnapshot(named.bot,true)?.item).toBeUndefined();
+  const r = rig(17);
+  expect(mealSnapshot(r.bot,false)).toBeUndefined();
+  expect(mealSnapshot(r.bot,true)?.item).toBe('cod');
+  expect(mealReadiness(r.bot,true)).toBeUndefined();
+  pauseAutomaticMeal(r.bot,'cod');
+  r.bag.push(r.stack('spider_eye'), r.stack('rotten_flesh'), r.stack('golden_apple'));
+  expect(mealSnapshot(r.bot,true)?.item).toBeUndefined();
+  r.bag.push(r.stack('bread'));
+  expect(mealSnapshot(r.bot,true)?.item).toBe('bread');
+  r.bot.food=20;
+  expect(mealSnapshot(r.bot,true)).toBeUndefined();
+  const empty = rig(0);
+  empty.bag.splice(0, empty.bag.length, empty.stack('rotten_flesh'), empty.stack('golden_apple'));
+  expect(mealSnapshot(empty.bot,true)?.item).toBeUndefined();
+  expect(r.consume).not.toHaveBeenCalled();
 });

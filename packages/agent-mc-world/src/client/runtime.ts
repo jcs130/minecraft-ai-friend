@@ -15,6 +15,7 @@ import { runtimeExecutionState } from './execution-state.ts';
 import { currentIdleWork } from './idle-work.ts';
 import {readTextPage} from './text-pages.ts';
 import { familiarStepAction } from './familiar-action.ts';
+import { actionFeedback } from '../../core/action-feedback.ts';
 import { ClientOperationLearning } from './operation-learning.ts';
 import { operationObservation, type OperationAttribution } from '../../core/operation-experience.ts';
 import { appendFileSync } from 'node:fs';
@@ -937,6 +938,7 @@ export class MinecraftAgentClient {
       if (!outcome.failed && /_(?:observe|state|bag|window|tool_help|help|protocol|query|knowledge|read_text)$/.test(name))
         this.commandRepetition.inspected();
       if(!outcome.failed&&outcome.execution?.terminal!==false&&/_(?:observe|scout|state|tool_help)$/.test(name))this.motionReview.inspected();
+      outcome.feedback ??= actionFeedback(outcome);
       const recorded = this.learning.finish(experience,outcome);
       // Observation artifacts have immutable metadata shared by capture and later reads.
       if(recorded&&outcome.execution?.kind!=='observation') {
@@ -964,14 +966,16 @@ export class MinecraftAgentClient {
       this.requests.write({ requestId: callId, signature, phase: 'returned', outcome, ...bodyRecord });
       this.metrics.toolEnded(callId, outcome.failed === true);
       appendFileSync(join(this.options.dataDir, 'tools.jsonl'), JSON.stringify({ at: new Date().toISOString(),
-        run: this.journal.run, callId, name, failed: outcome.failed === true, text: outcome.text }) + '\n');
+        run: this.journal.run, callId, name, failed: outcome.failed === true, ...outcome.feedback,
+        ...(outcome.execution ? {executionId:outcome.execution.id,phase:outcome.execution.phase} : {}),
+        ...(attribution?.decisionId ? {decisionId:attribution.decisionId} : {}), text: outcome.text }) + '\n');
       return outcome;
     } catch (error) {
       this.learning.finish(experience,null);
       this.requests.write({ requestId: callId, signature, phase: 'failed', error: String(error), ...bodyRecord, ...(combined.aborted ? {cancelled:true} : {}) });
       this.metrics.toolEnded(callId, true);
       appendFileSync(join(this.options.dataDir, 'tools.jsonl'), JSON.stringify({ at: new Date().toISOString(),
-        run: this.journal.run, callId, name, failed: true, error: String(error) }) + '\n');
+        run: this.journal.run, callId, name, failed: true, outcomeKind:'fail_exec', error: String(error) }) + '\n');
       throw error;
     } finally {
       state.pending = false;

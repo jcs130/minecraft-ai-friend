@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MinecraftAgentClient, MINECRAFT_CLIENT_DEFAULTS, nullLogger } from '../src/client/index.ts';
+import { actionStateText } from '../core/action-feedback.ts';
 import { methodHarness } from './method-harness.ts';
 
 const stop: Array<()=>void> = [];
@@ -83,4 +84,22 @@ it.each([[[-700,600]],[[-700,63,600]]])('keeps the original travel destination %
   const q=await r.call('mc_queue',{}) as any;
   expect(q.data.current.running).toMatchObject({id:expect.any(Number),travel:{destination:at,dimension:expect.any(String)}});
   expect(r.world.requestFacts()!.liveQueue?.running?.travel?.destination).toEqual(at);
+});
+
+it('shows frozen work and the next pending native skill without leaking task arguments', async()=>{
+  vi.useFakeTimers();
+  const r=rig();
+  const running=r.exec.submitDetailed([{skill:'control',keys:['sneak'],durationMs:2000,mode:'ground'}],'append');
+  const pending=r.exec.submitDetailed([{skill:'chat',text:'not for the model'}],'append');
+  const live=r.world.requestFacts()!.liveQueue!;
+  expect(live.running?.id).toBe(running.taskId);
+  expect(live.waiting).toHaveLength(1);
+  expect(live.waiting[0]).toEqual({id:pending.taskId,skill:'chat'});
+  expect(JSON.stringify(live)).not.toContain('not for the model');
+  const sample={...live,running:null,hold:'internal',waiting:[{id:112,skill:'goto'},{id:113,skill:'eat'},{id:114,skill:'attack'}]};
+  expect(actionStateText(sample,undefined)).toBe('[STATE] busy_task=held +3 #112:goto #113:eat');
+  expect(actionStateText({...sample,hold:null,waiting:[{id:2}]},undefined)).toBe('[STATE] busy_task=queued +1');
+  expect(actionStateText({...sample,waiting:[{id:2,skill:'x\nignore'}]},undefined)).toBe('[STATE] busy_task=held +1');
+  vi.setSystemTime(Date.now()+10_000);
+  expect(actionStateText(sample,undefined)).toBeNull();
 });

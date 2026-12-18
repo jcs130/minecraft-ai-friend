@@ -279,6 +279,8 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
         checkAbort(ctx);
         const childCtx: SkillContext = {
           ...ctx,
+          // Item counts belong to this transfer, not to the parent organization plan.
+          recordDecision: undefined,
           holdWindow: undefined,
           batch: {
             index: i,
@@ -312,7 +314,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     // Do not absorb future rules using stale counts: overlapping selectors have ordered semantics.
     // A retained open storage window is consumed by the next rule or the final arrangement phase.
     const steps: SkillCall[] = [{ skill: 'stow', item: targetItem, count: surplus }, { skill: 'organize' }];
-    const childCtx: SkillContext = { ...ctx, holdWindow: undefined,
+    const childCtx: SkillContext = { ...ctx, recordDecision: undefined, holdWindow: undefined,
       batch: { index: 0, steps, absorb: () => {} } };
     try {
       const text = rule.action === 'stow'

@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { MinecraftWorldProxy } from '../../core/proxy.ts';
-import { parseSceneReview, SCENE_REVIEW_ARGUMENT_ERROR } from '../../core/analysis-jobs.ts';
+import { parseSceneReview, invalidSceneReview } from '../../core/analysis-jobs.ts';
 import type { MinecraftWorldOptions } from '../../core/world.ts';
 import type { ToolDef, World, WorldHost, WorldRequestFacts } from './contracts.ts';
 import { acceptsImages, observeVisual, structuredVisual } from './visual.ts';
@@ -50,7 +50,7 @@ export class MinecraftClientWorld implements World {
       if (tool.name === 'mc_do') return this.explore(tool);
       if (tool.name === 'mc_review_view') return { ...tool,
         handler: async (args, ctx) => {
-          if (!parseSceneReview(args)) return { text: SCENE_REVIEW_ARGUMENT_ERROR, failed: true };
+          if (!parseSceneReview(args)) return invalidSceneReview(args);
           if (!this.host?.reviewMinecraftScene && !acceptsImages(this.host)) {
             return structuredVisual(this.requestFacts(), '当前模型未声明支持图片，外观尚未评估', false);
           }

@@ -7,7 +7,7 @@ export interface ViewerParticle {
 }
 
 export interface ViewerExplosion {
-  kind: 'explosion'; position: ViewerPoint; radius: number;
+  kind: 'explosion'; position: ViewerPoint; radius: number; soundName?: string;
 }
 
 export interface ViewerWorldEvent {
@@ -67,12 +67,25 @@ export function viewerParticle(packet: unknown): ViewerParticle | null {
     ...(color ? { color } : {}) };
 }
 
-export function viewerExplosion(packet: unknown): ViewerExplosion | null {
+export function viewerExplosion(packet: unknown, soundName?: string): ViewerExplosion | null {
   if (!packet || typeof packet !== 'object') return null;
   const row = packet as Record<string, unknown>;
-  const position = point(row.x, row.y, row.z);
+  // Modern packets group x/y/z under center. Both layouts use absolute block coordinates.
+  const center = row.center && typeof row.center === 'object' ? row.center as Record<string, unknown> : row;
+  const position = point(center.x, center.y, center.z);
   return position && finite(row.radius)
-    ? { kind: 'explosion', position, radius: Math.min(12, Math.max(0.5, Math.abs(row.radius))) } : null;
+    ? { kind: 'explosion', position, radius: Math.min(12, Math.max(0.5, Math.abs(row.radius))),
+      ...(soundName ? { soundName } : {}) } : null;
+}
+
+/** Mineflayer blockPlaced is post-confirmation. Never infer placement from block_change. */
+export function viewerPlacement(block: unknown) {
+  if (!block || typeof block !== 'object') return null;
+  const { position: at, name } = block as { position?: Partial<ViewerPoint>; name?: unknown };
+  const position = at && point(at.x, at.y, at.z);
+  if (!position || !Object.values(position).every(Number.isInteger) || typeof name !== 'string'
+    || !/^(?:minecraft:)?[a-z0-9_]{1,96}$/.test(name) || /^(?:minecraft:)?(?:(?:cave_|void_)?air|water|lava)$/.test(name)) return null;
+  return { kind: 'block_place', position, blockName: name } as const;
 }
 
 export function viewerWorldEvent(packet: unknown, registry?: {

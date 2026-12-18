@@ -65,7 +65,11 @@ export class SkillBlocked extends Error {
   /** 机器可读原因；调用方不靠中文回执做重复失败判定。 */
   readonly code?: 'target-not-visible' | 'target-not-ready' | 'container-window-changed' | 'container-window-rollback' | 'container-transfer-unconfirmed' | 'inventory-click-sync' | 'use-hand-changed' | 'resource-unavailable'
     | 'fishing-loot-unconfirmed' | 'fishing-reel-unconfirmed' | 'fishing-no-bite' | 'execution-context-changed' | 'pathfinder-no-path' | 'pathfinder-planning-stalled' | 'navigation-location-changed' | 'control-no-progress' | 'container-full' | 'protection-denied' | 'interaction-hand-unavailable' | 'food-consumption-unconfirmed' | 'attack-target-unconfirmed' | 'route-obstructed' | 'route-timeout' | 'placement-retry-cached' | 'shore-boat-prep-required'
-    | 'control-left-water' | 'swim-left-water' | 'water-open-sea-no-boat' | 'unbreakable-block';
+    | 'control-left-water' | 'swim-left-water' | 'water-open-sea-no-boat' | 'unbreakable-block'
+    | 'container-selector-unmatched' | 'no-loaded-container'
+    | 'inventory-read-unconfirmed' | 'inventory-selector-unmatched' | 'craft-grid-shortage' | 'book-not-writable'
+    | 'craft-ingredients-short' | 'swim-low-oxygen' | 'swim-no-loaded-route' | 'swim-oxygen-unknown' | 'swim-water-unknown'
+    | 'noStand' | 'noSupport' | 'sealed' | `protection.rule.${string}`;
   readonly decision?: Partial<StepDecision>;
   /**
    * 受阻来源：server 表示操作后的回读或服务端结果，local 表示本地前置判断。
@@ -132,6 +136,8 @@ export interface BlueprintDesk {
   keys(): string[];
   /** 采集搭车认的那一张:被目标点名的,或者一共就装载了一张;说不清时 null */
   activeKey(): string | null;
+  /** Last bound work site for evidence only. Never selects a design to execute. */
+  recentBuildKey?(): string | null;
   /** 首次开工登记锚点(realm 域) */
   bind(key: string, anchor: PositionXYZ): void;
   /** 改造模式的初探结果与锚点。 */

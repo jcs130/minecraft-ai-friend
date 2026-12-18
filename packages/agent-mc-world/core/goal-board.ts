@@ -1,8 +1,8 @@
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
-  goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
-  type GoalPlan,
+  goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  type GoalPlan, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 
@@ -43,6 +43,7 @@ export interface MinecraftGoal {
   signAnchor?: { x: number; y: number; z: number; dimension: string; text?: string } | null;
   /** 最近一次推进时间戳。 */
   lastProgressAt?: number;
+  blockedSince?: number;
   /** A deliberate change of focus, distinct from a successful step. */
   resumedAt?: number;
   /** Revising a plan does not clear the previous hold or verify a new attempt. */
@@ -57,6 +58,17 @@ export interface MinecraftGoal {
 
 export interface GoalTable {
   list: MinecraftGoal[];
+}
+
+/** Per-read presentation for snapshots, handoff and reminders. Keep the
+ * registered wording on the board and never infer a release from a hold. */
+export function goalInventoryView(goals: MinecraftGoal[], ctx?: GoalProbeContext): MinecraftGoal[] {
+  if (!ctx) return goals;
+  return goals.map(goal => {
+    if (goal.status === 'paused' || goal.status === 'blocked' || goal.recheckHold) return goal;
+    const plan = goalInventoryPlan(goal.plan, ctx);
+    return plan === goal.plan ? goal : { ...goal, plan };
+  });
 }
 
 function nextGoalSlot(table: GoalTable): number | undefined {
@@ -240,8 +252,8 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     return {
       error: `mc_goal 有未知字段: ${extras.join(', ')}。顶层每次只选一项：{} 查询；`
         + 'add:{text,plan:[{do,verify|judgment}],kind?,target?}；'
-        + 'revise:{slot,expectedRevision,text,plan,reason}；'
-        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/resume/anchorSign；done:槽位号；drop:{slot,expectedRevision,reason}。',
+        + 'revise:{slot,expectedRevision,text,plan,reason}（reason 可省）；'
+        + 'milestone:{slot,step,judgment,evidenceId?}；reopen:{slot,step,reason}；block/pause/anchorSign；resume:槽位号；done:槽位号；drop:{slot,expectedRevision,reason}。',
     };
   }
   const given = operations.filter((k) => args[k] !== undefined && args[k] !== null);
@@ -250,6 +262,13 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     return { error: `一次只受理一件事,这次给了 ${given.join(' 和 ')};分开调用` };
   }
   const which = given[0];
+  if (which === 'add' || which === 'revise') {
+    const body = args[which];
+    if (body && typeof body === 'object' && !Array.isArray(body)
+      && (Object.hasOwn(body, 'judgment') || Object.hasOwn(body, 'verify'))) {
+      return {error: `${which}.plan[i] 的 do 旁只写 judgment 或 verify 之一，不放在 ${which} 顶层。本次未写入。`};
+    }
+  }
   if (which === 'add') {
     const obj = args.add;
     if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
@@ -306,13 +325,14 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
   }
   if (which === 'revise') {
     const value=args.revise;
-    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason, blueprint?, target?, progress?, projectId?, siteId?, structureId?}'};
+    if(!value || typeof value!=='object' || Array.isArray(value))return {error:'revise requires {slot, expectedRevision, text, plan, reason?, blueprint?, target?, progress?, projectId?, siteId?, structureId?}'};
     const r=value as Record<string,unknown>;
     const reviseExtras=Object.keys(r).filter(k=>!['slot','expectedRevision','text','plan','reason','blueprint','target','progress','projectId','siteId','structureId','restartAttempt'].includes(k));
     if(reviseExtras.length>0)return {error:`Unknown revision field: ${reviseExtras.join(', ')} (allowed: slot, expectedRevision, text, plan, reason, blueprint, target, progress, projectId, siteId, structureId, restartAttempt)`};
     if(!Number.isInteger(r.slot) || Number(r.slot)<1 || Number(r.slot)>GOAL_SLOTS || !Number.isInteger(r.expectedRevision) || Number(r.expectedRevision)<1)
       return {error:'Invalid goal slot or expectedRevision'};
     for (const field of ['text', 'reason'] as const) {
+      if (field === 'reason' && r.reason === undefined) continue;
       if (typeof r[field] !== 'string' || !r[field].trim()) {
         return {error:`revise.${field} 必须是非空字符串（最多 2000 字符）；${field === 'text' ? '只改计划也须带上保留或修订后的目标 text。' : '请说明此次修订依据。'}本次未修订，原目标和版本保留。`};
       }
@@ -355,7 +375,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (parsedSiteId && typeof parsedSiteId === 'object') return { error: 'revise.siteId 要字符串或 null' };
     if (parsedStructureId && typeof parsedStructureId === 'object') return { error: 'revise.structureId 要字符串或 null' };
     const plan=parseGoalPlan(r.plan,'revise.plan');if('error' in plan)return plan;
-    return {kind:'revise',...(r.restartAttempt===true?{restartAttempt:true}:{}),slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:(r.reason as string).trim(),
+    return {kind:'revise',...(r.restartAttempt===true?{restartAttempt:true}:{}),slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:r.reason === undefined ? '修订计划，未提供原因' : (r.reason as string).trim(),
       ...(progress !== undefined ? {progress} : {}),
       ...(parsedBlueprint !== undefined ? { blueprint: parsedBlueprint } : {}),
       ...(parsedTarget !== undefined ? { target: parsedTarget } : {}),
@@ -430,7 +450,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       return { error: `${which}.${which === 'milestone' ? 'judgment' : 'reason'} 要一句说明` };
     }
     const id = record.evidenceId;
-    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 仅用于本步地标观察的 16 位编号。普通判断省略该字段，查询回执写入 judgment，仍须核验实际结果。' };
+    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 仅用于本步地标观察的 16 位编号。仅限小写十六进制。普通判断省略该字段，查询回执写入 judgment，仍须核验实际结果。' };
     return which === 'milestone'
       ? { kind: which, slot, step: resolvedStep, judgment: note, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
       : { kind: which, slot, step: resolvedStep, reason: note };
@@ -449,6 +469,14 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     // completion must use the real completion checks, even on a paused slot.
     if (/(?:^|[，,。；;！!\s])(?:本次|本|此|该|当前)?(?:目标(?:已|已经)?(?:达成|完成)|任务(?:已|已经)?完成|(?:goal|task) (?:achieved|completed|done))[。！.!\s]*$/iu.test(reason)) {
       return { error: '目标达成须先核验，再用 done 标记。drop 只用于撤销，不能代替验收；暂停时先核实条件、按需 resume。' };
+    }
+    // A stated deferral must not silently delete a live slot. Recognize only
+    // explicit disposition clauses, not a guessed obstacle or the task topic.
+    // Never perform a different write on the caller's behalf.
+    const temporary = /(?:^|[\s，,。;；:：]|目标|计划|项目|委托|任务)(?:先|暂时)?(?:暂缓|暂停|搁置一下|稍后继续|稍后再做|明天再做)(?=$|[\s，,。;；！!]|等)/u.test(reason)
+      || /^(?:pause|defer)(?: for now| until\b.*)?[.!]?$/iu.test(reason);
+    if (temporary && !/(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续)/u.test(reason)) {
+      return { error: `未撤销 #${slot}。暂缓用 {"pause":${slot}} 保留进度，条件恢复用 {"resume":${slot}}。drop 是永久撤销。` };
     }
     return { kind: 'drop', slot, confirmation: { expectedRevision, reason } };
   }
@@ -536,8 +564,9 @@ export function applyGoal(
   world?: string | null,
   materialSummary?: (g: MinecraftGoal) => string | null,
   confirmedNewAttempt?: string,
+  ctx?: GoalProbeContext,
 ): string {
-  if (op.kind === 'query') return renderGoalQuery(table.list, stamp.at, note, world, materialSummary);
+  if (op.kind === 'query') return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary);
   if (op.kind === 'add') {
     const repeated = repeatedSupplyGoal(table.list, op);
     if (repeated) return '[mc_goal 失败] ' + repeated;
@@ -624,6 +653,7 @@ export function applyGoal(
       }
       targetStep.blocker = { reason: op.reason, blockedAt: stamp.at };
     }
+    if (hit.status !== 'blocked' || hit.blockerReason !== op.reason) hit.blockedSince = stamp.at;
     hit.status = 'blocked';
     delete hit.recheckHold;
     hit.blockerReason = op.reason;
@@ -673,11 +703,21 @@ export function applyGoal(
     return `#${op.slot} ${op.kind === 'done' ? '还不能结案' : '判断没登记'}：仍有阻塞记录，解除后用 resume 恢复再核验。`;
   }
   if (op.kind === 'milestone') {
-    const evidence = op.evidenceId && currentExploration(hit, world).find(e => e.id === op.evidenceId && e.step === op.step);
-    if (op.evidenceId && !evidence) return '判断未登记：观察编号不属于当前世界、目标版本或步骤。请用 mc_goal {} 核对。';
+    const sightings = op.evidenceId ? currentExploration(hit, world).filter(e => e.step === op.step) : [];
+    const evidence = op.evidenceId && sightings.find(e => e.id === op.evidenceId);
+    if (op.evidenceId && !evidence) {
+      const last = sightings.at(-1);
+      const correction = last
+        ? '用 mc_goal {} 对照观察记录，仅在确实相符时引用。最近一条 ' + sighting(last)
+        : '本步无可引用的地标编号。不要猜 evidenceId。普通判断有实据时省略此字段，写入 judgment；未核实则继续。';
+      return '判断未登记：观察编号不属于当前世界、目标版本或步骤。#' + op.slot + ' v' +
+        (hit.revision ?? 1) + ' 第' + op.step + '步。' + correction;
+    }
     const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
+      const probe=hit.plan.steps[op.step-1]?.verify;
+      if (probe?.some(p=>p.source==='equipment')) return `#${op.slot} 判断没登记：${result.error}。核对 mc_bag 的 equipment，整套需逐槽核验。`;
       return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;
     }
     hit.lastProgressAt = stamp.at;
@@ -754,9 +794,26 @@ export function staleGoalNotice(list: readonly MinecraftGoal[], sinceMs: number,
   if (!list.length) return `目标表已空 ${mins} 分钟，${activity}。若正在推进一件持续的事，可用 mc_goal 记下目标、已核实的进度和下一步。`;
   const intro = `目标表 ${mins} 分钟没动了，${activity}。`;
   if (!top) return intro + '现有目标暂无可执行步骤。用 mc_goal 核对待验或受阻原因，有新证据才恢复。';
-  const next = goalPlanSummary(top.plan).next!.do.replace(/\s+/gu, ' ').trim();
+  const step = goalPlanSummary(top.plan).next!;
+  const next = step.do.replace(/\s+/gu, ' ').trim();
   const brief = next.length > 72 ? next.slice(0,71).replace(/[\uD800-\uDBFF]$/u, '') + '…' : next;
-  return intro + `当前 #${top.slot} v${top.revision ?? 1} 下一步:${brief}。有实证用 mc_goal 登记 milestone，受阻时标明原因或 revise，勿仅因提醒切换目标。`;
+  const cue = step.verify ? '按登记条件自动核验' : '有实证用 milestone 登记';
+  return intro + `当前 #${top.slot} v${top.revision ?? 1} 下一步:${brief}。mc_goal ${cue}，受阻时标明原因或 revise，勿仅因提醒切换目标。`;
+}
+
+/** Review holds separately from current priorities. A reminder never changes the board. */
+export function expiredHoldNotice(goals: readonly MinecraftGoal[], now: number): string | null {
+  const rows = goals.flatMap(goal => {
+    if (goal.status !== 'blocked' && goal.status !== 'paused' && !goal.recheckHold) return [];
+    const reason = goal.blockerReason ?? '';
+    if (!/(?:过期|已结束|已失效|跨(?:服|世界|维度)|另一(?:个)?世界|缺少权限|未授权|无权限|等待(?:队友|其他玩家|对方|服主|服务器)|对方离线|expired|cross[-_ ](?:world|server)|external[-_ ]block|permission denied|awaiting (?:party|player|server))/iu.test(reason)) return [];
+    const stamp = Math.max(goal.at, goal.lastProgressAt ?? 0, goal.blockedSince ?? 0,
+      ...(goal.plan?.steps ?? []).map(s => s.blocker?.blockedAt ?? 0));
+    if (!Number.isFinite(stamp) || now - stamp < 86_400_000) return [];
+    return [`#${goal.slot} v${goal.revision ?? 1} (${Math.floor((now-stamp)/3_600_000)}h)`];
+  });
+  return rows.length ? '长期外部阻碍待复核 ' + rows.join('、') +
+    '。mc_goal {} 核实有效期、地点和前提，能恢复就继续，仍受阻可暂挂。仅确认失效才按版本说明原因撤销。' : null;
 }
 
 /** 目标表在「暂态:」现状一行里那一段 */

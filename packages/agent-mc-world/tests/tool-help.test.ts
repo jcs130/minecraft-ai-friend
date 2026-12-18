@@ -165,3 +165,16 @@ it('projects a declaration for hosts with their own handlers and help routing', 
   expect(deferToolParameters(target, target.name)).toBeUndefined();
   expect(deferToolParameters({ ...target, parameters: { type: 'object', properties: {} } })).toBeUndefined();
 });
+
+it('resolves only unambiguous top-level field pointers and keeps exact child paths', () => {
+  const full=read({name:'mc_do',path:'/steps/items/oneOf/1',full:true});
+  expect(full).toMatchObject({path:'/properties/steps/items/oneOf/1',requestedPath:'/steps/items/oneOf/1',
+    schema:schema.properties.steps.items.oneOf[1]});
+  expect(read({name:'mc_do',path:'/a~1b~0c',full:true}).schema).toEqual(schema.properties['a/b~c']);
+  expect(read({name:'mc_do',path:'/steps/items/42'}).error).toContain('/properties/steps/items');
+  for (const path of ['/__proto__','/steps/constructor','/steps/items/oneOf/01','/a~2b~0c'])
+    expect(readToolHelp([target],{name:'mc_do',path})).toMatchObject({failed:true,data:{executed:false}});
+  const ambiguous={...target,parameters:{...schema,properties:{type:{type:'number'}}}};
+  const rootType=readToolHelp([ambiguous],{name:'mc_do',path:'/type',full:true});
+  expect(JSON.parse(rootType.text).schema).toBe('object');
+});

@@ -9,7 +9,8 @@ describe('direct server action denial', () => {
   it('reads explicit coordinates without depending on one server prefix or translating a protected region', () => {
     expect(parseServerActionDenial(raw)).toMatchObject({ action:'break', dimension:'overworld', x:-472, y:67, z:-493, reason:'guild_hall' });
     expect(parseServerActionDenial(raw.replace('MC_PROTECTION ', 'OTHER_SERVER '))).toBeTruthy();
-    for (const changed of [raw.replace('"deny"','"allow_likely"'), raw.replace('-472','"-472"'), raw.replace('"world":','"elsewhere":'), raw.replace('"break"','"chat"')]) {
+    for (const changed of [raw.replace('"deny"','"allow_likely"'), raw.replace('-472','"-472"'), raw.replace('"world":','"elsewhere":'), raw.replace('"break"','"chat"'), raw.replace('"break"','["break"]'),
+      raw.replace('"world":','"dimension":{},"world":'), raw.replace('"world":','"world":42,"dimension":')]) {
       expect(parseServerActionDenial(changed)).toBeNull();
     }
     expect(parseServerActionDenial('这里禁止深挖，请到村西矿坑')).toBeNull();

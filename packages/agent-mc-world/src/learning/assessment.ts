@@ -2,15 +2,18 @@
 import { experienceHash } from '../../core/operation-experience.ts';
 import { normalizePolicyEvidence, type PolicyEvidence } from '../../core/policy-evidence.ts';
 export const GAMEPLAY_PROTOCOL = 'agent-mc-gameplay/v1';
+import { horizontalBlockDistance } from '../../core/geometry.ts';
 export type Point = [number, number, number];
 export type GameObservation = {
   at: string; dimension: string | null; position: Point | null; velocity?: Point | null; yaw?: number | null;
   onGround?: boolean | null; health: number | null; food: number | null; oxygen?: number | null;
   inventory: Record<string, number> | null; voxels?: number[]; stateIds?: number[];
+  /** Registry which gives stateIds meaning. Absent on older archives. */
+  minecraftVersion?: string | null;
   controls?: string[]; controlsKnown?: boolean; coverage?: string;receivedAt?:string|null;worldAt?:string|null;
 };
 export type GameIntent = { skill?: string; operation?: string; item?: string; kind?: string; mode?: string; block?:string;recipe?:string;spell?:string;
-  count?: number; durationMs?: number; targetId?: number; distance?:number; yawDeg?:number; pitchDeg?:number; keys?:string[]; land?:boolean; at?: Point; toward?: Point };
+  count?: number; durationMs?: number; targetId?: number; distance?:number; yawDeg?:number; pitchDeg?:number; keys?:string[]; land?:boolean; at?: Point; horizontalAt?: [number,number]; toward?: Point };
 export type Assessment = { label: 'positive'|'negative'|'mixed'|'unknown'; reasons: string[];
   signals: { name: string; value: number | null }[]; trainingUse: string; goalVerified: false };
 export type GameEffect = { step:number;skill:string;status:string;at:Point|null;target:boolean|null;inventory:boolean|null;position:boolean|null;window:boolean|null };
@@ -35,7 +38,9 @@ export function sanitizeGameObservation(value: any): GameObservation | null {
   const inventory = value.inventory && typeof value.inventory === 'object' && !Array.isArray(value.inventory)
     ? Object.fromEntries(Object.entries(value.inventory).slice(0,256).filter(([k,v]) => token(k) && Number.isSafeInteger(v) && Number(v)>=0)) as Record<string,number> : null;
   const grid = (x:any, max:number,min=0) => Array.isArray(x) && x.length===245 && x.every((v:any)=>Number.isInteger(v)&&v>=min&&v<=max) ? [...x] : [];
-  return { at:value.at,dimension:token(value.dimension),position:point(value.position),velocity:point(value.velocity),
+  return { at:value.at,dimension:token(value.dimension),
+    ...(typeof value.minecraftVersion==='string' && /^\d{1,3}\.\d{1,3}(?:\.\d{1,3})?$/.test(value.minecraftVersion) ? {minecraftVersion:value.minecraftVersion} : {}),
+    position:point(value.position),velocity:point(value.velocity),
     yaw:numeric(value.yaw)?value.yaw:null,onGround:typeof value.onGround==='boolean'?value.onGround:null,
     health:numeric(value.health)&&value.health>=0?value.health:null,food:numeric(value.food)&&value.food>=0?value.food:null,
     oxygen:numeric(value.oxygen)&&value.oxygen>=0?value.oxygen:null,inventory,voxels:grid(value.voxels,15),stateIds:grid(value.stateIds,2**31-1,-1),
@@ -49,6 +54,8 @@ function intent(value:any):GameIntent {
   for(const key of ['count','durationMs','targetId','distance','yawDeg','pitchDeg'] as const)if(numeric(value?.[key]))out[key]=value[key];
   if(Array.isArray(value?.keys))out.keys=value.keys.filter((x:any)=>['forward','back','left','right','jump','sneak','sprint'].includes(x)).slice(0,7);
   if(typeof value?.land==='boolean')out.land=value.land;
+  if (out.skill === 'goto' && Array.isArray(value.at) && value.at.length === 2 && numeric(value.at[0]) && numeric(value.at[1]))
+    out.horizontalAt = [value.at[0], value.at[1]];
   for(const key of ['at','toward'] as const){const v=point(value?.[key]);if(v)out[key]=v;}
   return out;
 }
@@ -80,11 +87,21 @@ export function assessGameplay(row: Pick<GameplayRecord,'kind'|'before'|'after'|
     if(harm)reasons.push('health-loss-observed-cause-unverified');
     if(row.operations.includes('eat')&&food!==null&&food>0&&progressEligible){benefit=true;reasons.push('food-restored');}
     const movement=row.operations.some(x=>['goto','move','control','flight','surface'].includes(x));
-    const target=movement?row.intents.map(x=>x.at??x.toward).find(Boolean):undefined;
+    const declared=movement?row.intents.find(x=>x.at||x.toward||x.horizontalAt):undefined;
+    const target=declared?.at??declared?.toward;
     if(movement&&before!.position&&after!.position){
       signal('displacement',distance(before!.position,after!.position));
       if(target){const initial=distance(before!.position,target),remaining=distance(after!.position,target);signal('targetDistanceBefore',initial);signal('targetDistanceAfter',remaining);
         if(initial-remaining>.25&&progressEligible){benefit=true;reasons.push(remaining<=1?'declared-operation-target-reached':'declared-operation-target-progress');}
+      } else if (declared?.horizontalAt && row.intents.length === 1 && row.operations.length === 1 && row.operations[0] === 'goto') {
+        const initial = horizontalBlockDistance(before!.position, declared.horizontalAt);
+        const remaining = horizontalBlockDistance(after!.position, declared.horizontalAt);
+        signal('horizontalDistanceBefore', initial);
+        signal('horizontalDistanceAfter', remaining);
+        if (initial-remaining>.25 && progressEligible && row.effects?.some(e=>e.step===1 && e.skill==='goto' && e.position===true)) {
+          benefit=true;
+          reasons.push('horizontal-target-progress');
+        }
       } else reasons.push('movement-without-declared-target');
     }
     const resource=row.operations.some(x=>['craft','smelt','collect','pickup','take'].includes(x));
@@ -123,6 +140,15 @@ export function gameplayFromExperience(raw:any,expectedScope:string,sourceHash:s
       const skill=token(e?.skill);if(!skill||!Number.isSafeInteger(e.step)||e.step<0||!['changed','unchanged','unknown'].includes(e.status)||e.coverage!=='client-visible-only')return [];
       return [{step:e.step,skill,status:e.status,at:point(e.at),...Object.fromEntries(['target','inventory','position','window'].map(key=>[key,typeof e.changed?.[key]==='boolean'?e.changed[key]:null]))}] as GameEffect[];
     }),decision:null,policy:meta.policy?normalizePolicyEvidence(meta.policy):null};
+  // Historical captures may contain an executor-internal [x,0,z]. Discard only
+  // the placeholder target of a proven XZ intent, never a real XYZ y=0.
+  for (const effect of row.effects) {
+    const xz = row.intents[effect.step-1]?.horizontalAt;
+    if (effect.skill==='goto' && xz && effect.at?.[1]===0 && horizontalBlockDistance(effect.at,xz)===0) {
+      effect.at = null;
+      effect.target = null;
+    }
+  }
   if(raw.decision&&row.kind==='decision'){
     const d=raw.decision;
     row.decision={category:token(d.category),selected:token(d.selected),status:token(d.status),model:token(d.model),

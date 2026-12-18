@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { Vec3 } from 'vec3';
 import { fixtureTerrain } from './fixture-terrain.ts';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { skillStow } from '../core/skills-container.ts';
 import { skillOrganize } from '../core/skills-organize.ts';
 import { installInventoryClickSync, inventoryClickState } from '../core/inventory-click-sync.ts';
@@ -97,7 +97,13 @@ it.each(['stow', 'organize'] as const)('preserves the explicit reserve through %
 
 it('retains a partial receipt with a single explicitly selected full chest', async () => {
   const r = rig();
+  r.ctx.partial = vi.fn();
+  r.ctx.recordDecision = vi.fn();
   const text = await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98, at: [1, 64, 0] }, r.ctx);
+  expect(r.ctx.partial).toHaveBeenCalledOnce();
+  expect(r.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
+    status: 'partial', unit: 'items', completed: 44, remaining: 54, retryable: false,
+  }));
   expect(r.stock()).toBe(86);
   expect(r.opens).toEqual([1]);
   expect(text).toContain('小麦种子×44');
@@ -110,4 +116,42 @@ it('can continue past a completely full chest without inventing a partial transf
   await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
   expect(r.stock()).toBe(32);
   expect(r.notes.find(n => n.event === 'stow-none').data).toMatchObject({ deposited: 0, confirmed: 0, chestDelta: 0 });
+});
+
+it('counts the two compatible chests as one verified transfer, not two full successes', async () => {
+  const r = rig();
+  r.ctx.partial = vi.fn();
+  r.ctx.recordDecision = vi.fn();
+  await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
+  expect(r.ctx.partial).not.toHaveBeenCalled();
+  expect(r.ctx.recordDecision).toHaveBeenCalledOnce();
+  expect(r.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
+    status: 'completed', unit: 'items', completed: 98, remaining: 0,
+  }));
+});
+
+it('does not attribute a child transfer to an entire organization plan', async () => {
+  const r = rig();
+  r.ctx.recordDecision = vi.fn();
+  await skillOrganize(r.bot, { skill: 'organize', rules: [{ item: 'wheat_seeds', keep: 32, action: 'stow' }] }, r.ctx);
+  expect(r.ctx.recordDecision).not.toHaveBeenCalledWith(expect.objectContaining({ unit:'items', completed:98 }));
+});
+
+it('stops without opening a second chest when the returned bag disagrees with the transfer', async () => {
+  const r = rig(), open = r.bot.openContainer;
+  r.bot.openContainer = async (block: unknown) => {
+    const win = await open(block), close = win.close;
+    win.close = () => {
+      close();
+      const Item = mf('prismarine-item')(r.bot.registry);
+      // 44 moved in the open chest but a net loss of only 43 in the returned bag.
+      r.bot.inventory.updateSlot(25, new Item(r.bot.registry.itemsByName.wheat_seeds.id, 1));
+    };
+    return win;
+  };
+  await expect(skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx))
+    .rejects.toMatchObject({ code: 'container-transfer-unconfirmed',
+      decision: { status:'unknown', completed:null, remaining:null, unit:'items', retryable:false } });
+  expect(r.opens).toEqual([1]);
+  expect(r.stock()).toBe(87);
 });

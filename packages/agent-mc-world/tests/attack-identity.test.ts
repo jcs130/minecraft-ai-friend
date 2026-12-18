@@ -125,3 +125,11 @@ describe('attack target identity shared by declarations, precheck and execution'
     expect(Object.values(f.controls).some(Boolean)).toBe(false);
   });
 });
+
+it('suggests registry spelling for localized labels without selecting another entity',async()=>{
+  const {bot,ctx}=fixture();
+  Object.assign(bot.registry.entitiesByName,{bogged:{name:'bogged'}});
+  await expect(skillAttack(bot as never,'沼骸','auto',ctx as never)).rejects.toThrow(/类型 bogged/);
+  await expect(skillAttack(bot as never,'不存在的实体','auto',ctx as never)).rejects.not.toThrow(/译名对应类型/);
+  expect(bot.attack).not.toHaveBeenCalled();
+});

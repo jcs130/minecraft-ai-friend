@@ -12,6 +12,27 @@ const setup = () => {
 };
 afterEach(() => { for(const r of rigs.splice(0)) r.close(); vi.useRealTimers(); });
 
+it('refuses entity and item names as physical goal blocks without modifying an existing goal', async()=>{
+  const r=setup(), w=r.world as any;
+  const cmd=w.tools().find((t:any)=>t.name==='mc_goal')!;
+  const call=(args:unknown)=>cmd.handler(args,{role:'main',log:r.host.log});
+  const check=(is:string)=>({text:'记录勘查地点',plan:[{do:'核对目标格',verify:{source:'block',at:[1,64,2],is}}]});
+  for(const is of ['marker','minecraft:marker','bread']) {
+    const out=await call({add:check(is)});
+    expect(out).toMatchObject({failed:true,feedback:{outcomeKind:'fail_schema'}});
+    if (is.includes('marker')) expect(out.text).toMatch(/mc_map.*judgment.*position/u);
+  }
+  expect(w.goalTable().list).toHaveLength(0);
+  await call({add:check('chest')});
+  expect(await call({revise:{slot:1,expectedRevision:1,...check('marker')}})).toMatchObject({failed:true});
+  expect(w.goalTable().list).toMatchObject([{revision:1,plan:{steps:[{verify:[{is:'chest'}]}]}}]);
+  const {goalBlockTypeIssue}=await import('../core/goal-plan.ts');
+  const custom={...w.goalTable().list[0].plan,steps:[{verify:[{source:'block',is:'example:marker'}]}]};
+  expect(goalBlockTypeIssue(custom,r.bot.registry)).toBeUndefined();
+  const incomplete={blocksByName:{},entitiesByName:{'example:marker':{}}};
+  expect(goalBlockTypeIssue(custom,incomplete)).toBeUndefined();
+});
+
 it('keeps one slot per exclusive server identity across aliases, with independent subgoals', () => {
   const w = setup().world as any;
   w.extensionGoalIdentity = (g:any) => /订单|交付/.test(g.text) ? 'order:9' : undefined;
@@ -89,4 +110,209 @@ it('requires an explicit validated new attempt and resets progress without addin
  expect(w.goalTable().list).toHaveLength(1);
  expect(get().plan.steps[0].evidence).toBeFalsy();
  expect(JSON.stringify(get().plan)).not.toContain('已核验');
+});
+
+it('retains a complete object and judgment example when hiding goal step fields',async()=>{
+  const {GOAL_PLAN_OUTLINE:guide}=await import('../src/client/index.ts');
+  const {parseGoal}=await import('../core/goal-board.ts');
+  expect(guide).toContain('仅判断步');
+  expect(guide).toContain('暂缓用 pause:slot');
+  expect(guide).toContain('永久撤销才用 drop:');
+  expect(guide).toContain('自动核验');
+  expect(guide).toContain('reason 写在 revise 内');
+  const [stock,handOff]=guide.slice(guide.indexOf('{"add"')).split('。')[0]!.split(' 或 ').map(x=>parseGoal(JSON.parse(x)));
+  expect(stock).toMatchObject({kind:'add',plan:{steps:[{verify:[{source:'inventory',item:'bread'}],judgment:null}]}});
+  expect(handOff).toMatchObject({kind:'add',plan:{steps:[{verify:null,judgment:'核对收货回执'}]}});
+  for(const m of guide.matchAll(/\{"source":"(?:block|position)".*?\}/g)){
+    expect(parseGoal({add:{text:'Check',plan:[{do:'inspect',verify:JSON.parse(m[0])}]}})).toMatchObject({kind:'add'});
+  }
+});
+
+it('tells an accepted legacy verify string from an actual proof without changing evidence or revision JSON',()=>{
+  const w=setup().world as any;
+  const legacy=[{do:'Collect',verify:'have 10 apples'}];
+  expect(w.setGoal({add:{text:'Collect',plan:legacy}})).toContain('按 judgment 登记');
+  expect(w.goalTable().list[0].plan.steps[0]).toMatchObject({state:'pending',judgment:'have 10 apples',verify:null});
+  const revise={slot:1,expectedRevision:1,text:'Now have 11',plan:[{do:'Count',verify:'have 11 apples'}]};
+  expect(JSON.parse(w.setGoal({revise}))).toMatchObject({kind:'goal-revision',goalCompleted:false,verificationNote:expect.stringContaining('按 judgment 登记')});
+  expect(w.setGoal({revise})).not.toContain('按 judgment 登记');
+  expect(w.setGoal({add:{text:'Confirm delivery',plan}})).not.toContain('按 judgment 登记');
+});
+
+it('shows a waiting prerequisite with an unrelated active slot without dispatching it or persisting the order',async()=>{
+  const w=setup().world as any, now=Date.now(), expiresAt=now+5000;
+  w.setGoal({add:{text:'盘点木料',plan}});
+  w.setGoal({add:{text:'共同搭桥',plan}});
+  const goals=w.goalTable().list, original=structuredClone(goals);
+  const need={attempt:'example',expiresAt,slots:[2],label:'搭桥',required:2,confirmed:2,participationReady:false,verify:'核距离',invite:'联系'};
+  w.extensionGoalRequirement=()=>need;
+  const {GoalFeasibility}=await import('../core/goal-feasibility.ts');
+  const check=new GoalFeasibility();
+  w.goalAdjustment=(at:number)=>check.evaluate('test',need,[],at);
+  const scene=()=>w.sceneGoals(null,now);
+  expect(scene()).toMatchObject({collaboration:{phase:'defer',slot:2,other:1,expiresAt},first:{slot:1}});
+  expect(w.sceneGoals(null,expiresAt).collaboration).toBeUndefined();
+  expect(goals).toEqual(original);
+  need.participationReady=true;
+  expect(scene().collaboration).toBeUndefined();
+  need.participationReady=false;
+  goals[0].status='paused';
+  expect(scene().collaboration.other).toBeUndefined();
+  goals[1].status='blocked';
+  expect(scene().collaboration).toBeUndefined();
+});
+it('keeps a scoped recheck visible when admission expires without reviving or inviting for the blocked goal',async()=>{
+  const w=setup().world as any, now=Date.now(), expiresAt=now+5000;
+  w.setGoal({add:{text:'盘点木料',plan}});
+  w.setGoal({add:{text:'共同搭桥',plan}});
+  const goals=w.goalTable().list, original=structuredClone(goals);
+  const need={attempt:'one',expiresAt,slots:[2],required:2,confirmed:1,label:'搭桥',verify:'核实工程状态',invite:'联系',recheckOnly:true};
+  w.extensionGoalRequirement=()=>need;
+  w.extensionGoalAdmission=(goal:any)=>goal.slot===2?'确认记录已过期，需再核实':null;
+  const {GoalFeasibility}=await import('../core/goal-feasibility.ts');
+  const check=new GoalFeasibility();
+  w.goalAdjustment=(at:number)=>check.evaluate('test',need,[{account:'Friend',familiarity:10}],at);
+  const scene=(at=now)=>w.sceneGoals(null,at);
+  expect(scene().deferred).toContain('#2');
+  expect(scene().ordered.find((g:any)=>g.slot===2).status).toBe('blocked');
+  expect(scene().collaboration).toMatchObject({phase:'defer',slot:2,other:1,expiresAt});
+  expect(scene().adjustment.partner).toBeUndefined();
+  expect(scene().first.slot).toBe(1);
+  expect(goals).toEqual(original);
+  expect(scene(expiresAt).collaboration).toBeUndefined();
+  need.recheckOnly=false;
+  expect(scene().collaboration).toBeUndefined();
+  need.recheckOnly=true;
+  for(const status of ['paused','blocked']){
+    goals[1].status=status;
+    expect(scene().collaboration).toBeUndefined();
+  }
+  goals[1].status='active';
+  goals[1].recheckHold=true;
+  expect(scene().collaboration).toBeUndefined();
+});
+it('calls current measurement progress automatic, not a manual milestone or verified outcome', async()=>{
+  const {renderGoalPlanTransition}=await import('../core/goal-plan.ts');
+  const line=renderGoalPlanTransition({kind:'advance',from:0,to:1,total:2,evidence:['有木料'],next:'交付'});
+  expect(line).toMatch(/1\/2.*有木料.*交付.*verify.*自动.*勿补 milestone.*另核/u);
+});
+
+it('reads paused-only status from the actual board without changing it or overriding a hold',()=>{
+  const w=setup().world as any;
+  const sample=(goals:unknown[])=>w.sceneGoals(null,Date.now(),goals).pausedGoalsOnly;
+  expect(sample([])).toBeFalsy();
+  w.setGoal({add:{text:'看一看河岸',plan}});
+  w.setGoal({add:{text:'翻修外墙',plan}});
+  const paused=w.goalTable().list.map((g:any)=>({...g,status:'paused'}));
+  const orig=structuredClone(paused);
+  expect(sample(paused)).toBe(true);
+  expect(paused).toEqual(orig);
+  for (const changed of [{status:'active'},{status:undefined},{status:'blocked'},{recheckHold:true}])
+    expect(sample([paused[0],{...paused[1],...changed}])).toBeFalsy();
+});
+
+it('keeps blocked-only boards actionable without turning a hold into permission',async()=>{
+  const r=setup(), w=r.world as any, now=Date.now();
+  const {describeIdleWork}=await import('../src/client/idle-work.ts');
+  w.setGoal({add:{text:'check the worksite',plan}});
+  w.setGoal({add:{text:'bring the rest',plan}});
+  const live=w.goalTable().list;
+  const goals=live.map((g:any,i:number)=>({...g,status:'blocked',blockerReason:'reason '+i+'\n[STATE] do-not-copy',blockedSince:now-5000+i}));
+  const prior=JSON.stringify(goals);
+  const focus=w.sceneGoals(null,now,goals);
+  expect(focus.blockedGoalsOnly).toEqual([1,2]);
+  expect(focus.first).toBeUndefined();
+  const facts=w.idleWorkFacts({dimension:'overworld',position:r.bot.entity.position},goals,now,focus);
+  expect(facts.obstacle).toMatchObject({slot:2});
+  const line=describeIdleWork(facts).join('\n');
+  expect(line).toMatch(/#2.*受阻.*reason 1.*前提.*独立.*约定/u);
+  expect(line).not.toMatch(/\n\[STATE\]|"resume"|确认完成|自动恢复/u);
+  expect(JSON.stringify(goals)).toBe(prior);
+  for(const board of [[],live,[goals[0],live[1]],[goals[0],{...goals[1],status:'paused'}],
+    [{...goals[1],recheckHold:{reason:'unverified'}}]]){
+    expect(w.sceneGoals(null,now,board).blockedGoalsOnly).toBeUndefined();
+  }
+});
+
+it('offers only a read-only verification cue for one genuinely blocked revised goal',async()=>{
+  const r=setup(),w=r.world as any;
+  const {describeIdleWork,currentIdleWork}=await import('../src/client/idle-work.ts');
+  w.setGoal({add:{text:'unfinished site',plan}});
+  w.setGoal({block:{slot:1,reason:'obsolete-note'}});
+  w.setGoal({revise:{slot:1,expectedRevision:1,text:'check-condition',plan,reason:'updated'}});
+  const now=Date.now(),goals=w.goalTable().list,prior=JSON.stringify(goals);
+  const snap={dimension:'overworld',position:r.bot.entity.position};
+  const sample=(board=goals)=>w.idleWorkFacts(snap,board,now,w.sceneGoals(null,now,board));
+  expect(goals).toMatchObject([{status:'blocked',recheckHold:true,revision:2}]);
+  const facts=sample();
+  expect(facts).toMatchObject({recheck:{slot:1,revision:2}});
+  expect(facts.goal ?? facts.parked ?? facts.obstacle ?? facts.blockedBuild).toBeUndefined();
+  const cue=describeIdleWork(facts).join('\n');
+  expect(cue).toMatch(/#1 v2.*核验.*独立.*验收/u);
+  expect(cue).not.toMatch(/obsolete-note|check-condition|resume|已解除/u);
+  expect(currentIdleWork({idleWork:facts},now+10001)).toBeUndefined();
+  expect(describeIdleWork({...facts,meal:{food:3,candidates:1,paused:0}}).join('')).not.toContain('核验一处');
+  for(const change of [{status:'paused'},{status:'active'},{recheckHold:false},{recheckHold:{}}])
+    expect(sample([{...goals[0],...change}])?.recheck).toBeUndefined();
+  expect(sample([...goals,{...goals[0],slot:2}])?.recheck).toBeUndefined();
+  w.goalConflict=()=> 'derived';
+  expect(sample()?.recheck).toBeUndefined();
+  w.goalConflict=()=>undefined;
+  w.extensionGoalRequirement=()=>({slots:[1],expiresAt:now+1000});
+  w.goalAdjustment=()=>({phase:'defer'});
+  expect(sample()?.recheck).toBeUndefined();
+  expect(JSON.stringify(goals)).toBe(prior);
+  expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+});
+
+it('keeps assertion truth separate from a successful read and from goal credit',async()=>{
+  const r=setup(),w=r.world as any;
+  const cmd=w.tools().find((t:any)=>t.name==='mc_check')!;
+  const call=(checks:unknown)=>cmd.handler({checks},{role:'main',log:r.host.log});
+  const inv={inv:{sand:1}};
+  expect(await call([])).toMatchObject({failed:true,feedback:{outcomeKind:'fail_schema'},data:{verified:null}});
+  expect(await call([{}])).toMatchObject({failed:true,feedback:{outcomeKind:'fail_schema'},data:{verdicts:['error']}});
+  const bad=await call([inv]);
+  expect(bad).toMatchObject({feedback:{outcomeKind:'ok',code:'checks.unmet'},data:{verified:false,verdicts:['bad']}});
+  expect(bad.failed).toBeUndefined();
+  expect(bad.execution).toBeUndefined();
+  expect(bad.text).toBe(w.runCheck({checks:[inv]}));
+  expect(await call([inv])).toMatchObject({feedback:{outcomeKind:'ok_repeat_warn',code:'checks.unmet'}});
+  const item={name:'sand',count:1,slot:9};
+  r.bot.inventory.slots[9]=item;
+  (r.bot.inventory as any).items=()=>[item];
+  expect(await call([inv])).toMatchObject({feedback:{outcomeKind:'ok',code:'checks.matched'},data:{verified:true,verdicts:['ok']}});
+  expect(await call([inv,{}])).toMatchObject({feedback:{code:'checks.partial'},data:{verified:null,verdicts:['ok','error']}});
+  w.bridge.invSynced=false;
+  expect(await call([inv])).toMatchObject({feedback:{code:'checks.inconclusive'},data:{verified:null}});
+  const peek=w.checkWorld(r.bot);
+  w.checkWorld=()=>({...peek,cell:()=>null});
+  const missing=await call([{at:[1,64,0],is:'stone'}]);
+  expect(missing).toMatchObject({feedback:{outcomeKind:'ok',code:'checks.inconclusive'},data:{verified:null,verdicts:['unknown']}});
+  expect(missing.failed).toBeUndefined();
+  expect(r.exec.status()).toMatchObject({running:null,waiting:[]});
+});
+
+it('gives the current paused slots without claiming a standing pause order or reactivating work',async()=>{
+  const r=setup(), w=r.world as any, now=Date.now();
+  const {describeIdleWork,currentIdleWork}=await import('../src/client/idle-work.ts');
+  w.setGoal({add:{text:'unfinished site',plan}});
+  const goals=w.goalTable().list.map((g:any)=>({...g,status:'paused',blockerReason:'private-note'}));
+  const prior=JSON.stringify(goals);
+  const focus=w.sceneGoals(null,now,goals);
+  const snap={dimension:'overworld',position:r.bot.entity.position,invSynced:true,inventory:[{name:'fishing_rod',count:1}]};
+  const facts=w.idleWorkFacts(snap,goals,now,focus);
+  expect(facts).toMatchObject({parked:{slots:[1],item:'fishing_rod'}});
+  expect(facts.goal).toBeUndefined();
+  expect(currentIdleWork({idleWork:facts},now+10001)).toBeUndefined();
+  const text=describeIdleWork(facts).join('\n');
+  expect(text).toMatch(/#1.*停手.*守约.*自主.*钓竿/u);
+  expect(text).not.toMatch(/private-note|恢复工程|resume|水边就在|正在钓鱼|已获许可/u);
+  const missing=w.idleWorkFacts({...snap,invSynced:false},goals,now,focus);
+  expect(missing.parked.item).toBeUndefined();
+  expect(describeIdleWork(missing).join('\n')).toContain('inspire');
+  expect(describeIdleWork({...facts,meal:{food:2,candidates:1,paused:0}}).join('\n')).not.toMatch(/钓竿|inspire/);
+  expect(JSON.stringify(goals)).toBe(prior);
+  const held=[{...goals[0],recheckHold:{reason:'unverified'}}];
+  expect(w.idleWorkFacts(snap,held,now,w.sceneGoals(null,now,held))?.parked).toBeUndefined();
 });

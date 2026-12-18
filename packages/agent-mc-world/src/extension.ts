@@ -35,7 +35,7 @@ export { preferExistingRoute, type TravelRoutePreference } from '../core/travel.
 export type { RouteProbe } from '../core/skill-context.ts';
 export { HOSTILE } from '../core/melee.ts';
 export { piglinIsHostile } from '../core/piglin.ts';
-export { type ProtectReply } from '../core/protection-port.ts';
+export type { BlockProtectionPort, ProtectReply } from '../core/protection-port.ts';
 export { MinecraftWorldProxy } from '../core/proxy.ts';
 export { applyServerProfile, describeServerProfiles, selectedServerId, validateServerProfile,
   type MinecraftServerProfile, type ServerSafetyRules } from '../core/server-profiles.ts';
@@ -111,7 +111,7 @@ export { observedEntity } from '../core/perception-sight.ts';
 export { signTextSnapshot, observedSignText, type SignTextSnapshot } from '../core/sign-read.ts';
 export { OPTIONS_TOOL, minecraftOptionsFromSnapshot, extendMinecraftOptions, relevantMinecraftOptionIntents,
   renderMinecraftOptionIndex, renderMinecraftTravelOptions, renderMinecraftMountOptions, renderMinecraftAnimalOptions,
-  hasMountScene, hasAnimalScene, readMinecraftOptions } from '../core/options.ts';
+  hasMountScene, hasAnimalScene, readMinecraftOptions, compactOptionsForText } from '../core/options.ts';
 export * from './contracts/options.ts';
 export { createMinecraftChoiceTool } from './client/choice.ts';
 export { explorationActions } from './client/exploration.ts';

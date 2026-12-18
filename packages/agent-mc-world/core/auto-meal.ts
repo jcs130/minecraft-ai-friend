@@ -7,8 +7,10 @@ import { chooseRoutineFood, isRoutineFoodStack, type FoodStack } from './nutriti
 import type { SkillCall } from './skills.ts';
 
 // The same native action serves explicit meals, combat and routine checkpoints.
-// This evidence affects automatic selection and advice, never an explicit use.
-type Reading = { stock: string; hunger: number; hungerChanged?: boolean };
+// A server item can share a vanilla food id without being consumable. A hunger
+// change alone does not make a previously refused custom stack usable.
+type Reading = { stock: string; hunger: number; hungerChanged?: boolean;
+  namedNoDebit?: { attempts: number; at: number } };
 const unconfirmed = new WeakMap<Bot, Map<string, Reading | null>>();
 
 // A different component variant is new evidence even at the same total count.
@@ -28,12 +30,30 @@ function canRead(bot: Bot): boolean {
     && Number.isFinite(bot.food) && bot.food >= 0 && bot.food <= 20 && !(bot.health <= 0);
 }
 
-export function pauseAutomaticMeal(bot: Bot, item: string): void {
+export function pauseAutomaticMeal(bot: Bot, item: string, noDebit = false): void {
   const held = unconfirmed.get(bot) ?? new Map<string, Reading | null>();
   // Use the final synchronized totals, including offhand. Ambiguous loss itself
   // must not unlock the next use, and moving a stack between slots changes nothing.
-  held.set(item, canRead(bot) ? { stock: stockOf(itemsInReach(bot), item), hunger: bot.food } : null);
+  if (canRead(bot)) {
+    const stacks = itemsInReach(bot);
+    const stock = stockOf(stacks, item);
+    const matching = stacks.filter(s => s.name === item && s.count > 0);
+    const prior = held.get(item);
+    const refusal = prior?.stock === stock ? prior.namedNoDebit : undefined;
+    const namedNoDebit = noDebit && matching.length && matching.every(s => itemCustomName(s))
+      ? { attempts: 1 + (refusal?.attempts ?? 0), at: Date.now() } : refusal;
+    held.set(item, { stock, hunger: bot.food, ...(namedNoDebit ? { namedNoDebit } : {}) });
+  } else held.set(item, null);
   unconfirmed.set(bot, held);
+}
+
+/** A new explicit attempt is possible after a short backoff. Never infer
+ * permanent inedibility. A new stock fingerprint opens it immediately. */
+export function namedMealRetryMs(bot: Bot, item: string, stacks: readonly FoodStack[], now = Date.now()): number {
+  const read = unconfirmed.get(bot)?.get(item);
+  if (!read?.namedNoDebit || read.namedNoDebit.attempts < 2 || now < read.namedNoDebit.at ||
+      !canRead(bot) || read.stock !== stockOf(stacks, item)) return 0;
+  return Math.max(0, read.namedNoDebit.at + 60_000 - now);
 }
 
 export function confirmMeal(bot: Bot, item: string): void {
@@ -61,11 +81,39 @@ export function pausedMeals(bot: Bot, stacks: readonly FoodStack[], options?: { 
     const alternative = [...ordinary].some(name => !held.has(name));
     const paused = new Set<string>();
     for (const [item, read] of held) {
-      if (!read?.hungerChanged || (alternative && ordinary.has(item))) paused.add(item);
+      if (read?.namedNoDebit || !read?.hungerChanged || (alternative && ordinary.has(item))) paused.add(item);
     }
     return paused;
   }
   return new Set(held.keys());
+}
+
+/** A confirmed inventory is evidence of stock only. A routine item is not a consumption receipt. */
+export function mealSnapshot(bot: Bot, synced: boolean) {
+  if (!synced || !bot.inventory || !Number.isInteger(bot.food) || bot.food < 0 || bot.food > 17 || !canRead(bot)) return;
+  const foods = bot.registry?.foodsByName;
+  if (!foods || !Object.keys(foods).length) return;
+  const stacks = itemsInReach(bot), held = pausedMeals(bot, stacks, { readOnly: true });
+  let candidates = 0, paused = 0;
+  const routine: FoodStack[] = [];
+  for (const stack of stacks) {
+    if (!Number.isSafeInteger(stack.count) || stack.count < 1 || !isRoutineFoodStack(stack, foods)) continue;
+    if (held.has(stack.name)) paused += stack.count;
+    else {
+      candidates += stack.count;
+      if (/^[a-z_]{1,26}$/.test(stack.name) && !itemCustomName(stack)) routine.push(stack);
+    }
+  }
+  // Never ask the emergency selector to pick from the full inventory here.
+  const item = chooseRoutineFood(bot.food, routine, foods) ?? routine[0]?.name;
+  return { food: bot.food, candidates, paused, item };
+}
+
+/** Keep the low-food wake independent of the optional live stock hint. */
+export function mealReadiness(bot: Bot, synced: boolean) {
+  if (bot.food > 6) return;
+  const sample = mealSnapshot(bot, synced);
+  return sample && { food: sample.food, candidates: sample.candidates, paused: sample.paused };
 }
 
 export function routineMeal(bot: Bot): string | null {

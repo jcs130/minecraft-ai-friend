@@ -238,6 +238,82 @@ describe('Focused Super-Agent Ticket Worker', () => {
     }
   });
 
+  it('does not end a survey on a failed step within the original start radius', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      vi.spyOn(client, 'call').mockResolvedValue({ failed:true, text:'route blocked',
+        execution: { kind:'task', id:'original:17', phase:'blocked', terminal:true } } as never);
+      let decisions = 0;
+      const result = await runMinecraftTask(client, 'Survey a route near the start', {
+        tools:['mc_do'], cooperative:true, verify:createMinecraftTaskVerifier(client),
+        doneChecks:[{kind:'reach_position',at:[0,64,0],radius:2}], maxTurns:3,
+        decide:async input => {
+          if (++decisions === 1) return {type:'call',tool:'mc_do',args:{steps:[{skill:'goto',at:[9,64,8]}]}};
+          expect(input.verificationFeedback).toContain('派单前');
+          expect(JSON.stringify(input.conversation)).toContain('派单前');
+          return {type:'finish',summary:'Survey completed'};
+        },
+      });
+      expect(decisions).toBe(2);
+      expect(result.status).toBe('reported');
+      expect(result.summary).not.toContain('Survey completed');
+      expect(result.report).toMatchObject({stepsSucceeded:0,stepsFailed:1,movedBlocks:0});
+      expect(result.evidence?.observations).toMatchObject({initiallyMet:true});
+    } finally { await close(); }
+  });
+
+  it('preserves the original position on resume, distinguishes crossing the threshold and handles mixed criteria', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      await client.refreshFacts();
+      const current = client.currentFacts()!;
+      const verify=createMinecraftTaskVerifier(client);
+      const start = structuredClone(current);
+      Object.assign(start.observation!, {position:{x:20,y:64,z:0},inventory:[{name:'minecraft:stone',count:2}]});
+      const arrived = structuredClone(current);
+      Object.assign(arrived.observation!, {position:{x:0.5,y:64,z:0.4},inventory:[{name:'stone',count:2}]});
+      const place = {kind:'reach_position' as const,at:[0,64,0] as [number,number,number],radius:2};
+      const stock = {kind:'inventory_at_least' as const,item:'stone',count:2};
+      const test = async (before: typeof current, checks: Array<typeof place|typeof stock>) => verify(
+        {goal:'Verify progress',trigger:'reconcile',before,after:arrived,steps:[],doneChecks:checks},new AbortController().signal);
+      expect(await test(start,[stock])).toMatchObject({verified:true,evidence:{initiallyMet:true}});
+      expect(await test(arrived,[stock,place])).toMatchObject({verified:true,evidence:{initiallyMet:true}});
+      expect(await test(start,[stock,place])).toMatchObject({verified:true});
+      expect(await test(start,[stock,place])).not.toHaveProperty('evidence.initiallyMet');
+      const result = await runMinecraftTask(client, 'Arrive', {
+        tools:['mc_do'],doneChecks:[place],initialState:{before:start},verify,maxTurns:1,
+        decide: async () => ({type:'finish',summary:'there'}),
+      });
+      expect(result.status).toBe('completed');
+    } finally { await close(); }
+  });
+
+  it('needs native read-back before certifying a historically complete project when mc_check is advertised', async () => {
+    const { client, close } = await createWorkerFixture();
+    try {
+      await client.refreshFacts();
+      const current=client.currentFacts();
+      let verified:boolean|null=null;
+      let storedComplete=true;
+      const call=vi.spyOn(client,'call').mockImplementation(async (name) => name==='mc_blueprint'
+        ? {text:'stored',data:{blueprintProgress:[{key:'home',cursor:4,total:4,completed:storedComplete,percent:storedComplete ? 100 : 99}]}}
+        : {text:'read back',data:{verified,verdicts:[verified===true?'ok':'unknown']}});
+      const verify=createMinecraftTaskVerifier(client);
+      const test=async () => verify({goal:'complete',before:current,after:current,steps:[],
+        doneChecks:[{kind:'blueprint_complete',key:'home'}]},new AbortController().signal);
+      expect(await test()).toMatchObject({verified:false});
+      expect(call.mock.calls.at(-1)?.slice(0,2)).toEqual(['mc_check',{checks:[{blueprint:'home'}]}]);
+      verified=false;
+      expect(await test()).toMatchObject({verified:false});
+      verified=true;
+      expect(await test()).toMatchObject({verified:true});
+      storedComplete=false; // legacy cursor-only binding now holds back completion
+      expect(await test()).toMatchObject({verified:true});
+      verified=null;
+      expect(await test()).toMatchObject({verified:false});
+    } finally { await close(); }
+  });
+
   it('enforces structured doneChecks mechanically and rejects premature worker_finish claims with exact shortfall feedback', async () => {
     const { rig, client, close } = await createWorkerFixture();
     try {
@@ -436,4 +512,80 @@ describe('Focused Super-Agent Ticket Worker', () => {
       await close();
     }
   });
+});
+
+it('marks only unchanged same-subscription reads, preserving new progress and terminal status',async()=>{
+  const { client, close } = await createWorkerFixture();
+  let finish!:()=>void;
+  const gate=new Promise<void>(ok=>{finish=ok;});
+  const run=client.journal.run, id='pending-test';
+  const settled=vi.fn();
+  const worker=new MinecraftTaskWorker(client,{tools:['mc_do'],verify:createMinecraftTaskVerifier(client),
+    decide:async()=>{await gate;return {type:'finish',summary:'reported'};}});
+  const tool=createMinecraftTaskAgentTool(worker,{currentRun:()=>run,onSettled:settled});
+  const other=createMinecraftTaskAgentTool(worker,{currentRun:()=>run});
+  const read=async (otherRole='main')=>await tool.handler({action:'status',id},{role:otherRole,log:nullLogger()}) as any;
+  try{
+    await tool.handler({action:'start',goal:'explore',id},{role:'main',log:nullLogger()});
+    const first=await read();
+    expect(first.data.status).toBe('running');expect(first.feedback).toBeUndefined();
+    const unchanged=await read();
+    expect(unchanged.data).toEqual(first.data);
+    expect(unchanged.feedback).toMatchObject({outcomeKind:'ok_reused',redundantPoll:true,terminalNoRetry:true});
+    expect((await read('review')).feedback).toBeUndefined();
+    expect((await other.handler({action:'status',id},{role:'main',log:nullLogger()}) as any).feedback).toBeUndefined();
+    await tool.handler({action:'steer',id,instruction:'inspect once'},{role:'main',log:nullLogger()});
+    expect((await read()).feedback).toBeUndefined();
+    const conflict=await tool.handler({action:'resume',id},{role:'main',log:nullLogger()});
+    expect(conflict).toMatchObject({failed:true,feedback:{outcomeKind:'fail_busy',code:'worker_busy',terminalNoRetry:true}});
+    finish();
+    await worker.settled(id,run);
+    expect((await read()).feedback).toBeUndefined();
+    expect((await read()).data.status).not.toBe('running');
+    expect(settled).toHaveBeenCalledTimes(1);
+  }finally{finish(); await worker.settled(id,run).catch(()=>undefined);await close();}
+});
+
+it('classifies stale body runs and missing persisted tickets without starting a replacement goal',async()=>{
+  const {client, close}=await createWorkerFixture();
+  const decide=vi.fn(async()=>({type:'finish' as const,summary:'reported'}));
+  const worker=new MinecraftTaskWorker(client,{tools:['mc_do'], verify:createMinecraftTaskVerifier(client),decide});
+  const run=client.journal.run;
+  const tool=createMinecraftTaskAgentTool(worker,{currentRun:()=>run});
+  try {
+    for(const action of ['resume','status','cancel']){
+      for(const bodyRun of [run,run+'-stale']){
+        const receipt=await tool.handler({action,id:'missing-private',run:bodyRun},{role:'main',log:nullLogger()});
+        expect(JSON.stringify(receipt)).not.toContain('missing-private');
+        expect(receipt).toMatchObject({failed:true,feedback:{outcomeKind:'fail_precondition',code:'worker_ticket_unavailable',terminalNoRetry:true}});
+      }
+    }
+    expect(decide).not.toHaveBeenCalled();
+    expect(worker.activeTask()).toBeFalsy();
+  } finally {await close();}
+});
+
+it('replaces the initial supply shortage in the decision conversation without replaying it on unchanged turns',async()=>{
+  const {client,close}=await createWorkerFixture();
+  const read=client.currentFacts.bind(client);
+  let stock='torch 1/4 缺3';
+  const spy=vi.spyOn(client,'currentFacts').mockImplementation(()=>{
+    const f=read();
+    return {...f,parts:[{key:'goalMaterials',text:stock},...f.parts??[]]};
+  });
+  const turns:string[]=[];
+  try {
+    await runMinecraftTask(client,'Check supplies before building',{
+      cooperative:true,tools:['mc_bag'],maxTurns:3,decide:async input=>{
+        turns.push(JSON.stringify(input.conversation));
+        if(turns.length===3) return {type:'finish',summary:'checked'};
+        stock='torch 16/4 已够';
+        return {type:'call',tool:'mc_bag',args:{}};
+      },
+    });
+    expect(turns).toHaveLength(3);
+    expect(turns[0]).toContain('torch 1/4');
+    expect(turns[1]).toContain('torch 16/4');
+    expect(turns[2].split('torch 16/4')).toHaveLength(2);
+  } finally {spy.mockRestore();await close();}
 });

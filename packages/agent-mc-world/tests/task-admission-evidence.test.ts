@@ -3,6 +3,7 @@ import { readSkillHelp } from '../core/skills.ts';
 import type { Bot } from 'mineflayer';
 import { observeCraftGrid, recentlyEmptyCraftGrid } from '../core/craft-grid-observation.ts';
 import { methodHarness } from './method-harness.ts';
+import { installServerScreens } from '../core/server-screens.ts';
 
 afterEach(() => vi.restoreAllMocks());
 it('returns correlated no-effect admission and ends only this decision turn, preserving the task terminal', async () => {
@@ -65,7 +66,7 @@ it('returns native recipe rejection and exact cooking help without altering queu
       queue: 'now', steps: [{ skill: 'craft', item: 'cooked_chicken', count: 1 }],
     }, { role: 'test', log: r.host.log });
     expect(result).toMatchObject({ failed: true, meta: { admission: {
-      accepted: false, rule: 'craft.invalid', kind: 'correction',
+      accepted: false, rule: 'craft.invalid', kind: 'correction', cause:{code:'craft.recipeMissing',step:0},
       recovery: [{ tool: 'mc_help', arguments: { skill: 'smelt' }, text: (readSkillHelp({ skill: 'smelt' }) as { text: string }).text }],
     } } });
     expect(r.exec.status().waiting.map(t => t.id)).toEqual(before.waiting.map(t => t.id));
@@ -110,7 +111,7 @@ it('refuses a known ingredient shortage before sacrificing a stack and returns t
       {skill:'toss',item:'rotten_flesh',count:10}, {skill:'craft',item:'iron_pickaxe',count:1},
       {skill:'equip',item:'iron_pickaxe'},
     ]}, {role:'test',log:r.host.log});
-    expect(result).toMatchObject({failed:true,data:{completed:0,next_safe_read:{
+    expect(result).toMatchObject({failed:true,data:{code:'craft.short',reason:'craft.invalid',failedStep:1,completed:0,next_safe_read:{
       tool:'mc_knowledge',arguments:{kind:'recipe',query:'iron_pickaxe'}}},
       meta:{admission:{accepted:false,recovery:[{tool:'mc_help',arguments:{skill:'craft'}}]}}});
     expect(result.text).toContain('木棍×1');
@@ -152,5 +153,78 @@ it('checks stock again when previously queued work releases the body', async () 
     await vi.waitFor(() => expect(report.mock.calls.some(([outcome]) =>
       outcome.kind === 'blocked' && outcome.text.includes('开工前受阻') && outcome.text.includes('木棍×1'))).toBe(true));
     expect(toss).not.toHaveBeenCalled();
+  } finally { r.close(); }
+});
+
+it('preserves task identity and distinguishes normalized arguments from exact positive examples', async () => {
+  const r=methodHarness();
+  try {
+    let serial=100;
+    vi.spyOn(r.exec,'submit').mockImplementation((_s,_mode,_wrote,onDecision)=>{
+      onDecision?.(true,undefined,undefined,undefined,++serial,1); return 'accepted';
+    });
+    const action=r.world.tools().find(t=>t.name==='mc_do')!;
+    const ctx={role:'test',log:r.host.log};
+    const adjusted=await action.handler({steps:[{skill:'eat',item:'bread',count:2}]},ctx);
+    expect(adjusted.failed).not.toBe(true);
+    expect(adjusted.feedback).toMatchObject({outcomeKind:'ok',code:'arguments.adjusted'});
+    expect(adjusted.execution).toMatchObject({kind:'task',phase:'accepted',terminal:false,evidence:{localId:101}});
+    const clean=await action.handler({steps:[{skill:'eat',item:'apple'}]},ctx);
+    expect(clean.failed).not.toBe(true);
+    expect(clean.feedback?.code).not.toBe('arguments.adjusted');
+    const missing=await action.handler({steps:[{skill:'eat'}]},ctx);
+    expect(missing.failed).toBe(true);
+    expect(missing.feedback?.code).not.toBe('arguments.adjusted');
+    expect(serial).toBe(102);
+  }finally{r.close()}
+});
+
+it('does not dispatch death-screen clicks, close, or a batch prefix while the client respawns', async () => {
+  const r = methodHarness();
+  const detach = installServerScreens(r.bot);
+  try {
+    const submit = vi.spyOn(r.exec, 'submit').mockReturnValue('not dispatched');
+    const run = (steps:unknown[]) => r.world.tools().find(t=>t.name==='mc_do')!.handler(
+      {steps,queue:'now'}, {role:'test',log:r.host.log});
+    r.bot.emit('death');
+    for (const steps of [[{skill:'menu_click',button:'left'}], [{skill:'menu_click',slot:0,button:'left'}],
+      [{skill:'look',at:[0,66,0]},{skill:'menu_close'}]]) {
+      const result = await run(steps);
+      expect(result).toMatchObject({failed:true,feedback:{outcomeKind:'fail_busy',code:'respawn_pending',terminalNoRetry:true},
+        data:{status:'blocked',executed:false,retryable:false},meta:{admission:{accepted:false,dispatched:false}}});
+      expect(result).not.toHaveProperty('data.taskId');
+    }
+    expect(submit).not.toHaveBeenCalled();
+    Object.assign(r.bot,{deathLifecycle:{phase:'dead'}});
+    r.bot.emit('respawn');
+    expect(await run([{skill:'menu_close'}])).toMatchObject({failed:true,feedback:{code:'respawn_pending'}});
+    expect(submit).not.toHaveBeenCalled();
+    Object.assign(r.bot,{deathLifecycle:{phase:'alive'}});
+    r.bot.emit('spawn');
+    await run([{skill:'menu_close'}]);
+    expect(submit).toHaveBeenCalledOnce();
+  } finally { detach(); r.close(); }
+});
+
+it('separates an invalid material id from a shortage and attributes the right step in a batch', async () => {
+  const r = methodHarness('1.21.11');
+  try {
+    const result = await r.world.tools().find(t => t.name === 'mc_do')!.handler({steps:[
+      {skill:'craft',item:'oak_planks',count:4}, {skill:'craft',item:'missing_iridium_bars',count:1}
+    ]}, {role:'test',log:r.host.log});
+    expect(result).toMatchObject({failed:true,data:{completed:0,failedStep:1,code:'craft.unknownItem',
+      next_safe_read:{tool:'mc_knowledge',arguments:{kind:'recipe',query:'missing_iridium_bars'}}},
+      meta:{admission:{rule:'craft.invalid',cause:{code:'craft.unknownItem',step:1}}}});
+    expect(result).not.toHaveProperty('execution');
+  } finally { r.close(); }
+});
+it('does not blame cooking for a missing plank earlier in a batch', async () => {
+  const r = methodHarness('1.21.11');
+  try {
+    const result = await r.world.tools().find(t => t.name === 'mc_do')!.handler({steps:[
+      {skill:'craft',item:'oak_planks',count:4}, {skill:'craft',item:'charcoal',count:1}
+    ]}, {role:'test',log:r.host.log});
+    expect(result).toMatchObject({failed:true,data:{completed:0,failedStep:0,code:'craft.short'},
+      meta:{admission:{rule:'craft.invalid',recovery:[{arguments:{skill:'craft'}}]}}});
   } finally { r.close(); }
 });

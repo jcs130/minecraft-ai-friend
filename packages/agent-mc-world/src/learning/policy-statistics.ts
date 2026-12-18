@@ -1,3 +1,4 @@
+import { approachWitness, decisionChains, isPendingDecisionPlaceholder } from './decision-chain.ts';
 import type { GameplayRecord } from './assessment.ts';
 import type { PolicySource } from '../../core/policy-evidence.ts';
 
@@ -20,11 +21,12 @@ export function summarizePolicyUsage(records:Iterable<GameplayRecord>, options:{
   if(!/^[a-f0-9]{64}$/.test(options.scopeKey)||!Number.isFinite(start)||!Number.isFinite(end)||start>end)throw Error('Explicit scope and time window required');
   const latest=new Map<string,GameplayRecord>(),conflicts=new Set<string>();
   let shadow=0;
-  const shadowIds=new Set<string>();
+  const shadowRows = new Map<string,GameplayRecord>();
   for(const row of records) {
     if(row.scopeKey!==options.scopeKey)throw Error('Mixed game scopes');
     if(Date.parse(row.at)<start||Date.parse(row.at)>end)continue;
-    if(row.kind==='policy-shadow'){if(!shadowIds.has(row.id)){shadow++;shadowIds.add(row.id);}continue;}
+    if(isPendingDecisionPlaceholder(row))continue;
+    if(row.kind==='policy-shadow'){if(!shadowRows.has(row.id)){shadow++;shadowRows.set(row.id,row);}continue;}
     if(row.kind!=='operation'&&row.kind!=='decision')continue;
     const old=latest.get(row.sourceId);
     if(!old||row.revision===old.revision||row.previousRevision===old.revision||Date.parse(row.updatedAt)>Date.parse(old.updatedAt))latest.set(row.sourceId,row);
@@ -34,9 +36,9 @@ export function summarizePolicyUsage(records:Iterable<GameplayRecord>, options:{
   let selectionEvents=0,unadoptedSelections=0;
   const adoptedDecisionKeys=new Set([...latest.entries()].filter(([id,r])=>!conflicts.has(id)&&r.kind==='operation'&&r.decisionId&&r.dispatch==='returned'&&r.executionId)
     .map(([,r])=>JSON.stringify([r.run,r.sessionId,r.decisionId])));
-  for(const [id,row] of latest)if(row.kind==='decision'&&row.decision?.selected&&!conflicts.has(id)) {
+  for(const [id,row] of latest)if(row.kind==='decision'&&row.policy?.mode!=='shadow'&&row.decision?.selected&&!conflicts.has(id)) {
     selectionEvents++;
-    const source=row.policy?.mode==='shadow'&&row.policy.selectedSource==='learned'?'unknown':row.policy?.selectedSource??'unknown';selected[source]++;
+    const source=row.policy?.selectedSource??'unknown';selected[source]++;
     if(!adoptedDecisionKeys.has(JSON.stringify([row.run,row.sessionId,row.decisionId])))unadoptedSelections++;
   }
   const verified=empty(),success=empty();
@@ -75,6 +77,7 @@ export function summarizePolicyUsage(records:Iterable<GameplayRecord>, options:{
   }
   const operationCount=Object.values(count).reduce((a,b)=>a+b,0),known=operationCount-count.unknown;
   return {protocol:'agent-mc-policy-usage/v1',scopeKey:options.scopeKey,from:options.from,to:options.to,
+    decisionChains:decisionChains([...shadowRows.values(),...[...latest].filter(([id])=>!conflicts.has(id)).map(([,r])=>r)],linkedWitnesses),
     operationCount,shadowRecommendations:shadow,conflictingOperations:conflicts.size,startEvidenceUnknown,policyAttributionCoverage:fraction(known,operationCount),
     submitted:count,selected,selectionEvents,unadoptedSelections,selectedForSubmission:submittedSelections,unknownSelection,admitted,started,terminal,completed,progressWitnessed:progress,overrides,
     selectedShare:Object.fromEntries(sources.map(s=>[s,s!=='unknown'&&selected.unknown?null:fraction(selected[s],selectionEvents)])),
@@ -93,6 +96,7 @@ export function summarizePolicyUsage(records:Iterable<GameplayRecord>, options:{
 export class PolicyUsageWindow {
   private rows=new Map<string,GameplayRecord>();
   private conflicts=new Map<string,GameplayRecord>();
+  private readonly witnesses=new Map<string, PolicyGoalWitness>();
   private evicted=0;
   private observedFrom=new Date().toISOString();
   constructor(private readonly scopeKey:string,private readonly maxRows=50000) {
@@ -100,25 +104,34 @@ export class PolicyUsageWindow {
   }
   observe(row:GameplayRecord) {
     if(row.scopeKey!==this.scopeKey)throw Error('Mixed policy monitor scopes');
-    if(!['operation','decision','policy-shadow'].includes(row.kind))return;
+    if(!['operation','decision','policy-shadow'].includes(row.kind)||isPendingDecisionPlaceholder(row))return;
     if(Date.parse(row.at)<Date.now()-3600000)return;
     const key=row.kind==='policy-shadow'?row.id:row.sourceId;
+    // An anomalous operation in the old reserved namespace can only be
+    // distinguished from an empty pre-write by its payload. Keep the
+    // minimum evidence needed when compacting it for the rolling window.
+    const reserved = row.kind==='operation' && row.tool==='host-decision';
+    const trimmed = {...row,before:null,after:null,observation:null,
+      intents:reserved?row.intents.slice(0,2):[], effects:reserved?row.effects.slice(0,1):[],
+      decision:row.decision?{...row.decision,candidates:[],recalledMemoryRefs:[]}:null};
     const old=this.rows.get(key);
     if(old) {
       if(row.revision===old.revision||old.previousRevision===row.revision||Date.parse(row.updatedAt)<Date.parse(old.updatedAt))return;
       if(row.previousRevision!==old.revision&&Date.parse(row.updatedAt)===Date.parse(old.updatedAt)) {
-        this.conflicts.set(key,{...row,before:null,after:null,observation:null,intents:[],effects:[],decision:null});return;
+        this.conflicts.set(key,trimmed);return;
       }
     }
+    const goal = approachWitness(row);
+    if (goal) this.witnesses.set(key,goal);
+    else this.witnesses.delete(key);
     // Keep metadata only; grids/inventories are already stored in the archive.
-    this.rows.delete(key);this.rows.set(key,{...row,before:null,after:null,observation:null,intents:[],effects:[],
-      decision:row.decision?{...row.decision,candidates:[],recalledMemoryRefs:[]}:null});
-    while(this.rows.size>this.maxRows){const first=this.rows.keys().next().value!;this.rows.delete(first);this.conflicts.delete(first);this.evicted++;}
+    this.rows.delete(key);this.rows.set(key,trimmed);
+    while(this.rows.size>this.maxRows){const first=this.rows.keys().next().value!;this.rows.delete(first);this.conflicts.delete(first);this.witnesses.delete(first);this.evicted++;}
   }
   status(now=Date.now()) {
     const from=new Date(now-3600000).toISOString();
-    for(const [key,row] of this.rows)if(Date.parse(row.at)<now-3600000){this.rows.delete(key);this.conflicts.delete(key);}
-    return {...summarizePolicyUsage([...this.rows.values(),...this.conflicts.values()],{scopeKey:this.scopeKey,from,to:new Date(now).toISOString()}),
+    for(const [key,row] of this.rows)if(Date.parse(row.at)<now-3600000){this.rows.delete(key);this.conflicts.delete(key);this.witnesses.delete(key);}
+    return {...summarizePolicyUsage([...this.rows.values(),...this.conflicts.values()],{scopeKey:this.scopeKey,from,to:new Date(now).toISOString()},[...this.witnesses.values()]),
       observedFrom:this.observedFrom,shadowObservedFrom:this.observedFrom,shadowHistory:'current-recorder-process-only',capacityEvictions:this.evicted,
       coverage:this.evicted?'bounded-incomplete':'source-snapshot-and-live-revisions'};
   }

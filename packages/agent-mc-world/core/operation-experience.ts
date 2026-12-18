@@ -5,8 +5,13 @@ import { open, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ExecutionReceipt, ToolOutcome } from '../src/contracts/host.ts';
 import type { GameMemoryScope, GameMemoryContext } from './game-memory.ts';
-import { GameMemoryBook } from './game-memory.ts';
+import { GameMemoryBook, MemoryInputError } from './game-memory.ts';
+
+import { JournalPublisher } from './operation-publication.ts';
 import { normalizePolicyEvidence } from './policy-evidence.ts';
+
+/** A well-formed review lacks matching evidence. No positive inference was made. */
+export class ExperienceEvidenceError extends Error {}
 
 export type OperationObservation = {
   at: string; dimension: string | null; position: { x: number; y: number; z: number } | null;
@@ -68,19 +73,22 @@ export function extractExecutionDiagnostic(receipt?: ExecutionReceipt): Executio
   const decision = failing?.decision as { reason?: unknown } | undefined;
   // Native task reports project a SkillBlocked code through StepDecision.reason.
   // Some decisions carry prose there instead, so only accept an identifier as a code.
-  const nativeCode = typeof decision?.reason === 'string' && /^[a-z][a-z0-9_-]{1,63}$/u.test(decision.reason)
+  const nativeCode = typeof decision?.reason === 'string' && /^(?:[a-z][a-z0-9_-]{1,63}|noStand|noSupport)$/u.test(decision.reason)
     ? decision.reason : undefined;
   // The first line of a route report is only its destination. Its diagnostic
   // lives below the dry-run disclaimer. Never persist the whole route menu.
   const heading = /^探路到\s*.*[:：]$/u.test(String(failing?.why ?? '').trim());
   const detail = (failing?.detail as { text?: unknown } | undefined)?.text;
   const route = heading ? [decision?.reason, detail].filter(v => typeof v === 'string')
-    .map(v => v.slice(0, 2500)).join('\n') : '';
-  const routeProblem = /目标那一格站不进人/u.test(route)
+    .map(v => v.slice(0, 2500)).join('\n') : failing?.skill==='goto' &&
+        typeof decision?.reason==='string' &&
+        /^(?:目标那一格站不进人|目标附近有能容身的空位 \([^)]{1,64}\)，但脚下缺少支撑|目标封在一个约)/u.test(decision.reason)
+      ? decision.reason.slice(0, 120) : '';
+  const routeProblem = nativeCode === 'noStand' || /目标那一格站不进人/u.test(route)
     ? { code: 'noStand', reason: '目标格被占，若只需水平接近改用二维 [x,z]，精确落脚先核对高度' }
-    : /脚下缺少支撑/u.test(route)
+    : nativeCode === 'noSupport' || /脚下缺少支撑/u.test(route)
       ? { code: 'noSupport', reason: '目标脚下缺少支撑，若只需水平接近改用二维 [x,z]，精确落脚先核对高度' }
-      : /目标封在一个约/u.test(route)
+      : nativeCode === 'sealed' || /目标封在一个约/u.test(route)
         ? { code: 'sealed', reason: '目标封在死角，先核对可达入口' } : undefined;
   const code = cleanDiagText(failing?.code, 64) ?? nativeCode ?? cleanDiagText(ev.code, 64) ?? routeProblem?.code;
   const reason = routeProblem?.reason ?? cleanDiagText((heading ? undefined : failing?.why) ?? failing?.reason, 160)
@@ -128,7 +136,7 @@ const reflectionTextLimits = {requestId:128,summary:180,lesson:1800,conditions:6
 function bounded(v: unknown, name: string, max = 256): string {
   if (typeof v !== 'string' || !v.trim() || v.length > max || /[\x00-\x1f]/.test(v)) {
     const received=Array.isArray(v)?'array':v===null?'null':typeof v==='string'?`string (length ${v.length})`:typeof v;
-    throw new Error(`Invalid ${name}: expected a non-empty single-line string, at most ${max} UTF-16 code units, with no control characters (U+0000..U+001F); received ${received}. Supply one string within this limit, not an array or object.`);
+    throw new MemoryInputError(`Invalid ${name}: expected a non-empty single-line string, at most ${max} UTF-16 code units, with no control characters (U+0000..U+001F); received ${received}. Supply one string within this limit, not an array or object.`);
   }
   return v;
 }
@@ -155,6 +163,9 @@ function parameters(args:Record<string,unknown>):Record<string,unknown>[] {
     for(const key of ['skill','operation','spell','kind','item','block','recipe','mode']) if(name(s[key]))result[key]=s[key];
     for(const key of ['durationMs','count','targetId','distance','yawDeg','pitchDeg']) if(number(s[key])!==null)result[key]=s[key];
     for(const key of ['at','toward']) if(Array.isArray(s[key])&&s[key].length===3&&s[key].every((v:unknown)=>number(v)!==null))result[key]=s[key];
+    // A two-component goto is a horizontal intent. The executor resolves its height later.
+    if (s.skill === 'goto' && Array.isArray(s.at) && s.at.length === 2 && number(s.at[0]) !== null && number(s.at[1]) !== null)
+      result.at = [s.at[0], s.at[1]];
     if(Array.isArray(s.keys))result.keys=s.keys.filter((k:unknown)=>['forward','back','left','right','jump','sneak','sprint'].includes(String(k))).slice(0,7);
     if(typeof s.land==='boolean')result.land=s.land;
     return result;
@@ -271,6 +282,8 @@ async function readExperienceJson(file: string): Promise<unknown> {
 
 /** One immutable identity per run/request; rows update atomically. A bounded recent index never deletes evidence files. */
 export class OperationExperienceBook {
+  private readonly publisher = new JournalPublisher((file, bytes) => this.replace(file, bytes));
+  publicationStatus() { return this.publisher.status(); }
   private readonly hotScopes = new Map<string, HotScope>();
   private readonly background = new Set<Promise<void>>();
   private activeWarmups = 0;
@@ -358,6 +371,7 @@ export class OperationExperienceBook {
   /** Call after stopping new operations, before releasing a shared data directory. */
   async flushSnapshots(): Promise<void> {
     while (true) {
+      await this.publisher.flush();
       for (const [scopeKey, state] of this.hotScopes) {
         if (!state.timer) continue;
         clearTimeout(state.timer);
@@ -388,37 +402,53 @@ export class OperationExperienceBook {
       await unlink(temp).catch(() => {});
     }
   }
-  private write(file: string, value: unknown) {
+  private serialize(value: unknown) {
     const bytes = JSON.stringify(value);
     if (Buffer.byteLength(bytes) > MAX_EXPERIENCE_BYTES) throw new Error('Experience size limit');
+    return bytes;
+  }
+  private write(file: string, value: unknown) { this.replace(file, this.serialize(value)); }
+  private replace(file: string, bytes: string) {
     const tmp = file + '.' + randomUUID() + '.tmp';
     try { writeFileSync(tmp,bytes,{flag:'wx',mode:0o600}); renameSync(tmp,file); }
     finally { if (existsSync(tmp)) unlinkSync(tmp); }
   }
   private save(scope: GameMemoryScope, row: OperationExperience, fresh = false) {
     const dir = this.folder(scope); mkdirSync(dir,{recursive:true});
-    this.write(join(dir,row.id+'.json'),row);
+    const file = join(dir,row.id+'.json');
     const state = this.hotScope(row.scopeKey);
+    const committed = () => {
+      // Only the durable receipt is eligible for recall.
+      if (this.hotScopes.get(row.scopeKey) !== state) return;
+      if (state.ids.includes(row.id)) state.rows.set(row.id, { comparison: comparisonOf(row), local:true });
+      state.revision++;
+      state.retries = 0;
+      this.scheduleSnapshot(dir, row.scopeKey, state);
+    };
     if (fresh) {
+      this.write(file,row);
       const path = join(dir,'recent.json');
-      const ids: string[] = existsSync(path) ? JSON.parse(readFileSync(path,'utf8')) : [];
+      const ids: string[] = existsSync(path) ? JSON.parse(this.publisher.staged(path) ?? readFileSync(path,'utf8')) : [];
       const nextIds = [...ids.filter(id=>id!==row.id),row.id].slice(-1024);
-      this.write(path, nextIds);
+      this.publisher.write(path, this.serialize(nextIds));
       this.setHotIds(state, nextIds);
       state.journalOrder = true;
+      committed();
+      void this.warmCounterexamples(scope);
+    } else {
+      this.publisher.write(file, this.serialize(row), committed);
     }
-    if (state.ids.includes(row.id)) state.rows.set(row.id, { comparison: comparisonOf(row), local:true });
-    if (fresh) void this.warmCounterexamples(scope);
-    state.revision++;
-    state.retries = 0;
-    this.scheduleSnapshot(dir, row.scopeKey, state);
     return structuredClone(row);
   }
   get(scope: GameMemoryScope, id: string): OperationExperience {
-    if (!EXPERIENCE_ID.test(id)) throw new Error('Invalid experience ID');
+    return this.readRow(scope,id,false);
+  }
+  private readRow(scope: GameMemoryScope, id: string, updating: boolean): OperationExperience {
+    if (typeof id !== 'string' || !EXPERIENCE_ID.test(id)) throw new MemoryInputError('Invalid experience ID');
     const file = join(this.folder(scope),id+'.json');
-    if (!existsSync(file)) throw new Error('Experience not found in this game scope');
-    const row = JSON.parse(readFileSync(file,'utf8')) as OperationExperience;
+    if (!existsSync(file)) throw new ExperienceEvidenceError('Experience not found in this game scope');
+    const staged = updating ? this.publisher.staged(file) : undefined;
+    const row = JSON.parse(staged ?? readFileSync(file,'utf8')) as OperationExperience;
     if (row.schema !== 'agent-mc-experience/v1' || row.id !== id || row.scopeKey !== operationScopeKey(scope)) throw new Error('Experience identity mismatch');
     return row;
   }
@@ -477,7 +507,7 @@ export class OperationExperienceBook {
   }
   list(scope: GameMemoryScope, input: Record<string,unknown> = {}) {
     const limit = input.limit ?? 8, offset = input.offset ?? 0;
-    if (!Number.isInteger(limit) || Number(limit)<1 || Number(limit)>20 || !Number.isInteger(offset) || Number(offset)<0 || Number(offset)>1024) throw new Error('limit 1..20, offset 0..1024');
+    if (!Number.isInteger(limit) || Number(limit)<1 || Number(limit)>20 || !Number.isInteger(offset) || Number(offset)<0 || Number(offset)>1024) throw new MemoryInputError('limit 1..20, offset 0..1024');
     if(!['run','kind','operation','controller'].some(key=>input[key])){
       const ids=this.recentIds(scope);
       return {window:'latest-1024-records',retained:ids.length,total:ids.length,
@@ -489,27 +519,44 @@ export class OperationExperienceBook {
       entries:rows.slice(Number(offset),Number(offset)+Number(limit)), historical:true, goalVerified:false};
   }
   begin(scope: GameMemoryScope, run: string, requestId: string, tool: string, args: Record<string,unknown>, before: OperationObservation | null, meta?: OperationAttribution) {
+    const {row,fresh} = this.initialRow(scope,run,requestId,tool,args,before,meta);
+    return fresh ? this.save(scope,row,true) : row;
+  }
+  private initialRow(scope: GameMemoryScope, run: string, requestId: string, tool: string, args: Record<string,unknown>,
+    before: OperationObservation | null, meta?: OperationAttribution): {row:OperationExperience;fresh:boolean} {
     bounded(run,'run'); bounded(requestId,'requestId'); bounded(tool,'tool',120);
     const a = attribution(meta), inputHash = experienceHash([tool,args,a]), id=experienceHash([operationScopeKey(scope),run,requestId]);
     const file = join(this.folder(scope),id+'.json');
     if (existsSync(file)) {
-      const old = this.get(scope,id); if (old.inputHash !== inputHash) throw new Error('Experience request ID conflict'); return old;
+      const old = this.readRow(scope,id,true); if (old.inputHash !== inputHash || old.requestId !== requestId || old.run !== run || old.tool !== tool) throw new Error('Experience request ID conflict');
+      return {row:old,fresh:false};
     }
     const at=new Date().toISOString();
-    return this.save(scope,{schema:'agent-mc-experience/v1',id,scopeKey:operationScopeKey(scope),run,requestId,at,updatedAt:at,
+    return {fresh:true,row:{schema:'agent-mc-experience/v1',id,scopeKey:operationScopeKey(scope),run,requestId,at,updatedAt:at,
       kind:'operation',tool,operations:operationNames(args),inputHash,actionHash:operationActionHash(tool,args),parameters:parameters(args),attribution:a,decision:null,
-      before:operationObservation(before),after:null,execution:null,dispatch:'pending',elapsedMs:null,goalVerified:false},true);
+      before:operationObservation(before),after:null,execution:null,dispatch:'pending',elapsedMs:null,goalVerified:false}};
   }
   decision(scope: GameMemoryScope, run: string, value: OperationDecision, before: OperationObservation | null) {
     const decision=normalizedDecision(value);
-    const row=this.begin(scope,run,`decision:${decision.id}`, 'host-decision', {},before,{controller:decision.controller??'system1',sessionId:decision.sessionId,decisionId:decision.id,policy:decision.policy});
-    if (row.decision) {if(experienceHash(row.decision)!==experienceHash(decision)) throw new Error('Decision ID conflict');return row;}
-    return this.save(scope,{...row,kind:'decision',decision,before:null,after:row.before,dispatch:'returned',elapsedMs:decision.elapsedMs??null,updatedAt:new Date().toISOString()});
+    // A decision has no admission phase. A concurrent recorder must never
+    // see a body operation between writing its identity and the proposal.
+    const {row,fresh}=this.initialRow(scope,run,`decision:${decision.id}`, 'host-decision', {},before,{controller:decision.controller??'system1',sessionId:decision.sessionId,decisionId:decision.id,policy:decision.policy});
+    if (row.decision) {
+      if (row.kind!=='decision' || row.execution || experienceHash(row.decision)!==experienceHash(decision))
+        throw new Error('Decision ID conflict');
+      return row;
+    }
+    // Only an exact pending stub from a pre-atomic writer can be finished.
+    if (row.kind!=='operation'||row.dispatch!=='pending'||row.execution||row.after||
+        row.operations.length||row.parameters.some(p=>Object.keys(p).length>0)||row.attribution.decisionId!==decision.id)
+      throw new Error('Decision ID conflict');
+    return this.save(scope,{...row,kind:'decision',decision,before:null,after:row.before,dispatch:'returned',elapsedMs:decision.elapsedMs??null,updatedAt:new Date().toISOString()},fresh);
   }
   finish(scope: GameMemoryScope, id: string, outcome: ToolOutcome | null, after: OperationObservation | null, elapsedMs: number,
     combatEffect?: CombatEffectObservation) {
-    const row=this.get(scope,id);
+    const row=this.readRow(scope,id,true);
     if (row.dispatch !== 'pending') return row;
+    if (row.kind!=='operation'||row.tool==='host-decision') throw new Error('Cannot finish a decision as an operation');
     const raw=outcome?.execution;
     const diag = raw ? extractExecutionDiagnostic(raw) : {};
     const execution = raw ? {kind:raw.kind,id:raw.id,phase:raw.phase,terminal:raw.terminal,...diag} : null;
@@ -521,7 +568,8 @@ export class OperationExperienceBook {
       after:row.execution?.terminal?row.after:operationObservation(after),elapsedMs:count(elapsedMs),updatedAt:new Date().toISOString()});
   }
   terminal(scope: GameMemoryScope, id: string, receipt: ExecutionReceipt, after: OperationObservation | null) {
-    const row=this.get(scope,id);
+    const row=this.readRow(scope,id,true);
+    if (row.kind!=='operation' || row.tool==='host-decision') throw new Error('Cannot attach an execution to a decision');
     if (row.execution?.terminal) return row;
     if (row.execution && (row.execution.id!==receipt.id || row.execution.kind!==receipt.kind)) throw new Error('Execution identity mismatch');
     const stepEffects = operationStepEffects(receipt);
@@ -531,20 +579,24 @@ export class OperationExperienceBook {
   }
   async query(args: Record<string,unknown>, ctx: GameMemoryContext, notebook: GameMemoryBook): Promise<Record<string,unknown>> {
     const rawInput=args.input??{};
-    if (!rawInput || typeof rawInput!=='object' || Array.isArray(rawInput)) throw new Error('Experience input must be an object');
+    if (!rawInput || typeof rawInput!=='object' || Array.isArray(rawInput)) throw new MemoryInputError('Experience input must be an object');
     const input={...rawInput} as Record<string,unknown>;
-    const operation=String(args.operation??'help');
+    const operation = args.operation === undefined ? 'help' : args.operation;
+    if (typeof operation !== 'string' || !['help','list','stats','get','reflect'].includes(operation))
+      throw new MemoryInputError('Unknown experience operation');
     // Never silently infer a write from a nested operation in a read-classified call.
     if (operation === 'help' && Object.keys(input).length) {
-      throw new Error('Set operation at the TOP level. List evidence: {"action":"experience","operation":"list","input":{"limit":5}}. input.operation only filters by skill. Use returned evidence IDs for operation:"reflect" with top-level requestId, or operation:"distill" to group repeated failures. Nothing written.');
+      throw new MemoryInputError('Set operation at the TOP level. List evidence: {"action":"experience","operation":"list","input":{"limit":5}}. input.operation only filters by skill. Use returned evidence IDs for operation:"reflect" with top-level requestId, or operation:"distill" to group repeated failures. Nothing written.');
     }
     const fields:Record<string,string[]>={help:[],list:['operation','controller','kind','run','limit','offset','detail'],
       get:['id'],stats:['operation','controller','kind','run'],reflect:['ids','summary','lesson','conditions','counterexample','verdict']};
     // The public memory schema exposes pagination at the top level for local
     // notes. Accept those same read-only aliases explicitly, never ignore them.
     for(const key of Object.keys(args))if(!['action','operation','input','requestId'].includes(key)){
-      if(operation!=='list'||!['limit','offset'].includes(key))throw new Error(`Experience ${operation}: ${key} belongs inside input when supported; use operation:help for the exact contract`);
-      if(input[key]!==undefined&&input[key]!==args[key])throw new Error(`Conflicting experience ${key}: use one value in input or at top level`);
+      if(operation!=='list'||!['limit','offset'].includes(key))throw new MemoryInputError(key === 'query'
+        ? 'Experience has no free text query. For skills use {"action":"experience","operation":"list","input":{"operation":"goto","limit":5}}. For notes use action:search with query. Use operation:help for the exact contract.'
+        : `Experience ${operation}: ${key} belongs inside input when supported; use operation:help for the exact contract`);
+      if(input[key]!==undefined&&input[key]!==args[key])throw new MemoryInputError(`Conflicting experience ${key}: use one value in input or at top level`);
       input[key]=args[key];
     }
     if (operation === 'reflect') {
@@ -557,7 +609,9 @@ export class OperationExperienceBook {
         delete input.requestId;
       }
     }
-    if(fields[operation])for(const key of Object.keys(input))if(!fields[operation].includes(key))throw new Error(`Unknown experience ${operation} input field: ${key}`);
+    for (const key of Object.keys(input)) if (!fields[operation].includes(key))
+      throw new MemoryInputError(`Unknown experience ${operation} input field: ${key}. Allowed: ${fields[operation].join(', ')}`
+        + (key === 'query' ? '. Use input.operation for the skill name or action:search for notebook text.' : ''));
     if (args.operation==='help' || !args.operation) return {protocol:'agent-mc-experience/v1',usage:'Set operation at top level, e.g. {"action":"experience","operation":"list","input":{"limit":5}}. input.operation filters by skill only.',operations:{
       list:'input:{operation?,controller?,kind?,run?,limit:1..20,offset?,detail?:summary|full}; bounded summaries by default. Top-level limit/offset are accepted when unambiguous. Follow nextOffset; get(input:{id}) expands one full record. Recent 1024 rows; exact get retains older rows.',
       get:'input:{id}; exact scope-bound evidence',stats:'input:{operation?,controller?,run?}; bounded window, not model accuracy',
@@ -574,9 +628,12 @@ export class OperationExperienceBook {
       privacy:'No prompts, model prose, code, chat or raw arguments. Hashes and allowlisted observations/choice metadata only.',
       meaning:'RPC return, choice probability, execution completion and goal success are different. Unknown effects are never replayed.',
       next:'When applying a lesson, pass mc_do.lessonRef as mc-memory:<id>:<revision>. Stale citations are ignored. Inspect attribution.memoryRefs with experience get and compare the actual terminal outcome. SDK callers can also pass decisionId and exact method revision. distill groups distinct native failures as historical notes. Use bounded methods and discover server abilities from real help.'};
-    if (args.operation==='get') return {entry:this.get(ctx.scope,String(input.id)),historical:true};
+    if (args.operation==='get') {
+      if (typeof input.id !== 'string') throw new MemoryInputError('Invalid experience ID');
+      return {entry:this.get(ctx.scope,input.id),historical:true};
+    }
     if (args.operation==='list') {
-      if(input.detail!==undefined&&!['summary','full'].includes(String(input.detail)))throw new Error('Experience list detail must be summary or full');
+      if(input.detail!==undefined && input.detail!=='summary' && input.detail!=='full')throw new MemoryInputError('Experience list detail must be summary or full');
       const page=this.list(ctx.scope,input);
       if(input.detail==='full')return {...page,detail:'full'};
       const entries:Record<string,unknown>[]=[];let chars=0;
@@ -601,22 +658,25 @@ export class OperationExperienceBook {
       return {window:'latest-1024-records',sampleSize:rows.length,from:rows.at(-1)?.at??null,to:rows[0]?.at??null,counts,
         measuredPairs:rows.filter(r=>r.kind==='operation'&&r.before&&r.after).length,goalSuccessRate:null,modelAccuracy:null,masteryVerified:false};
     }
-    if (args.operation!=='reflect') throw new Error('Unknown experience operation');
+    if (args.operation!=='reflect') throw new MemoryInputError('Unknown experience operation');
     const rawRequestId = args.requestId !== undefined
       ? args.requestId
       : `reflect-${experienceHash([input.ids ?? [], input.summary ?? '', input.verdict ?? '']).slice(0, 16)}`;
     const requestId=bounded(rawRequestId,'reflection requestId',reflectionTextLimits.requestId);
-    if (!Array.isArray(input.ids)||input.ids.length<1||input.ids.length>8||new Set(input.ids).size!==input.ids.length) throw new Error('Use 1..8 unique evidence IDs');
-    const rows=input.ids.map(id=>this.get(ctx.scope,String(id)));
-    if (!['helpful','harmful','unclear'].includes(String(input.verdict))) throw new Error('Invalid verdict');
+    if (!Array.isArray(input.ids)||input.ids.length<1||input.ids.length>8||new Set(input.ids).size!==input.ids.length
+      || !Array.from(input.ids).every(id => typeof id === 'string' && EXPERIENCE_ID.test(id)))
+      throw new MemoryInputError('Use 1..8 unique evidence IDs');
+    if (typeof input.verdict !== 'string' || !['helpful','harmful','unclear'].includes(input.verdict))
+      throw new MemoryInputError('Invalid verdict. Supply one string: helpful, harmful or unclear.');
+    const rows=input.ids.map(id=>this.get(ctx.scope,id));
     if (input.verdict==='helpful' && !rows.some(r=>r.kind==='operation'&&r.dispatch==='returned'&&r.execution?.terminal&&r.execution.phase==='completed'&&r.before&&r.after))
-      throw new Error('Helpful review needs a completed operation and measured before/after; advice or RPC acceptance is insufficient');
+      throw new ExperienceEvidenceError('Helpful review needs a completed operation and measured before/after. Advice or RPC acceptance is insufficient. No review saved.');
     const body={ids:input.ids,summary:bounded(input.summary,'summary',reflectionTextLimits.summary),lesson:bounded(input.lesson,'lesson',reflectionTextLimits.lesson),
       conditions:bounded(input.conditions,'conditions',reflectionTextLimits.conditions),counterexample:bounded(input.counterexample,'counterexample',reflectionTextLimits.counterexample),verdict:input.verdict};
     const reviewId=experienceHash([operationScopeKey(ctx.scope),requestId]), digest=experienceHash(body), reference=`mc-experience:${reviewId}`;
     const dir=this.folder(ctx.scope);mkdirSync(dir,{recursive:true});const file=join(dir,`review-${reviewId}.json`);
     const old=existsSync(file)?JSON.parse(readFileSync(file,'utf8')):null;
-    if(old&&old.digest!==digest)throw new Error('Reflection request ID conflict');
+    if(old&&old.digest!==digest)throw new ExperienceEvidenceError('Reflection request ID conflict');
     if(old?.receipt)return {...old.receipt,duplicate:true};
     this.write(file,{digest,body,status:'pending'});
     // Recover a local save after process loss before receipt publication. Never repeat a remote model request.

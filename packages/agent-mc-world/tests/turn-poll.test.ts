@@ -215,3 +215,127 @@ test('a combat burst rotates only the next brief disclosure, without claiming un
   take({},{mode:'sites'});assert.equal(g.available(5100),true);
   take();g.reset();assert.equal(g.available(5001),true);
 });
+
+test('a fresh combat fan is never a stale read; pages and entity hits stay available',()=>{
+  const g=new ObservationDisclosure();
+  const args={mode:'rays',rays:[[0,0,8],[-90,0,8],[90,0,8]]};
+  const sample={summaryPoll:'active_combat',query_anchor:[1,2,3],status:'complete',mode:'rays',changed:true,
+    summary:{entityHits:0,unknownRays:0}};
+  assert.equal(g.record(g.epoch,'s',args,sample,5000),false);
+  assert.equal(g.available(6100),false);
+  assert.equal(g.available(6500),true);
+  for(const patch of [{next_safe_read:{}},{readout:{continuationAvailable:true}},{summaryPoll:null},
+    {summary:{entityHits:1,unknownRays:0}},{status:'partial'},{summary:{entityHits:0,unknownRays:1}}]) {
+    g.reset();
+    assert.equal(g.record(g.epoch,'s',args,{...sample,...patch},6000),false);
+    assert.equal(g.available(6050),true);
+  }
+});
+
+test('two short-window repeat observations retire discovery, while a fresh result, new page or scope still wins',()=>{
+  const g=new ObservationDisclosure(),a={mode:'rays'},s={...a,query_anchor:[0,1,2],changed:true,status:'complete',summaryPoll:'same_ray_hits'};
+  assert.equal(g.record(g.epoch,'a',a,s,1500),false);
+  assert.equal(g.record(g.epoch,'a',a,s,9000),true);
+  assert.equal(g.available(9100),false);
+  assert.equal(g.record(g.epoch,'a',a,{...s,summaryPoll:undefined},9200),false);
+  assert.equal(g.available(9201),true);
+  for(const change of [{next_safe_read:{}},{status:'partial'},{query_anchor:[1,1,2]}]){
+    g.reset();
+    assert.equal(g.record(g.epoch,'a',a,s,10000),false);
+    assert.equal(g.record(g.epoch,'a',a,{...s,...change},11000),false);
+  }
+  g.reset();
+  assert.equal(g.record(g.epoch,'a',a,s,1000),false);
+  assert.equal(g.record(g.epoch,'a',a,s,11000),false);
+  assert.equal(g.record(g.epoch,'b',a,s,11001),false);
+});
+
+test('verified site permutations can yield once even if unknown neighbours keep the sample partial', () => {
+  const g = new ObservationDisclosure(), args={mode:'sites',sites:[[0,1,2]]};
+  const sample = {mode:'sites',query_anchor:[0,1,2],status:'partial',changed:true,
+    summaryPoll:'same_site_samples',readout:{scanComplete:true}};
+  const take=(t:number,patch={})=>g.record(g.epoch,'a',args,{...sample,...patch},t);
+  assert.equal(take(1),false);
+  assert.equal(take(100),true);
+  assert.equal(g.available(101),false);
+  assert.equal(take(102,{summaryPoll:null}),false);
+  assert.equal(g.available(102),true);
+  for (const patch of [{readout:{scanComplete:false}},{next_safe_read:args},{readout:{scanComplete:true,continuationAvailable:true}}]) {
+    g.reset();
+    assert.equal(take(110),false);
+    assert.equal(take(111,patch),false);
+    assert.equal(g.available(112),true);
+  }
+});
+
+test('in-flight repeat calls do not reopen a retired menu or renew its lease',()=>{
+  const g=new ObservationDisclosure(),args={mode:'sites',sites:[[0,1,2]]};
+  const sample={mode:'sites',query_anchor:[0,1,2],status:'partial',changed:true,
+    summaryPoll:'same_site_samples',readout:{scanComplete:true}};
+  const take=(t:number,patch={})=>g.record(g.epoch,'a',args,{...sample,...patch},t);
+  assert.equal(take(100),false);
+  assert.equal(take(200),true);
+  assert.equal(take(6000),true);
+  assert.equal(g.available(25199),false);
+  assert.equal(g.available(25200),true);
+  assert.equal(take(26000),false);
+  assert.equal(take(26100),true);
+  assert.equal(take(26200,{next_safe_read:args}),false);
+  assert.equal(g.available(26300),true);
+});
+
+const rested = (at=1000) => ({
+  liveQueue:{observedAt:at, running:null, waiting:[], hold:null},
+  readiness:{at, gates:[]}, performanceActivity:{observedAt:at,mode:'idle'},
+});
+const repeatHere={mode:'summary',query_anchor:[3,70,-1],status:'unchanged',changed:false};
+
+test('idle repeated summaries offer a different tool exactly once without reopening observation',()=>{
+  const g=new ObservationDisclosure();
+  const take=(now:number, sample:unknown=repeatHere)=>g.recordForTurn(g.epoch,'r',{mode:'summary'},sample,rested(now),now);
+  assert.equal(take(1000),'normal');
+  assert.equal(take(1100,{...repeatHere,status:'reused'}),'alternative');
+  assert.equal(g.available(1101),false);
+  assert.equal(take(1101),'yield');
+  assert.equal(take(24999),'yield');
+  assert.equal(g.available(26100),true);
+  assert.equal(take(29000,{...repeatHere,status:'complete',changed:true}),'normal');
+  assert.equal(g.available(29001),true);
+});
+
+test('a hold, motion, stale snapshots and a live owner never get the optional decision',()=>{
+  const idle=rested(),f=(patch:object)=>({...idle,...patch});
+  for(const facts of [null,{},rested(-1200),rested(2300),
+    ...[{running:{id:1}},{waiting:[{id:2}]},{hold:'combat'},{observedAt:0}].map(p=>f({liveQueue:{...idle.liveQueue,...p}})),
+    ...[{windowId:0},{escaping:true},{commandBusy:true},{at:0}].map(p=>f({readiness:{...idle.readiness,...p}})),
+    f({performanceActivity:undefined}),f({performanceActivity:{mode:'idle',observedAt:0}}),
+    ...['busy','travel'].map(mode=>f({performanceActivity:{mode,observedAt:1000}}))]){
+    const g=new ObservationDisclosure();
+    assert.equal(g.recordForTurn(g.epoch,'r',{},repeatHere,idle,1000),'normal');
+    assert.equal(g.recordForTurn(g.epoch,'r',{},repeatHere,facts,2100),'yield',JSON.stringify(facts));
+    assert.equal(g.recordForTurn(g.epoch,'r',{},repeatHere,rested(2101),2101),'yield');
+  }
+});
+
+test('the alternative only applies to a successful plain summary in the same epoch and scope',()=>{
+  const f=rested(), g=new ObservationDisclosure();
+  for (const [args,sample] of [
+    [{mode:'sites'},{...repeatHere,mode:'sites'}],
+    [{mode:'summary',extra:true},repeatHere],
+    [{},{...repeatHere,status:'throttled'}],
+    [{},{...repeatHere,summaryPoll:'active_combat'}],
+  ] as const){
+    g.reset();
+    assert.equal(g.recordForTurn(g.epoch,'r',{},repeatHere,f,1000),'normal');
+    assert.equal(g.recordForTurn(g.epoch,'r',args,sample,f,1100),'yield');
+  }
+  g.reset();
+  const previous=g.epoch;
+  assert.equal(g.recordForTurn(previous,'r',{},repeatHere,f,1200),'normal');
+  assert.equal(g.recordForTurn(previous,'another',{},repeatHere,f,1300),'normal');
+  g.reset();
+  assert.equal(g.recordForTurn(previous,'another',{},repeatHere,f,1400),'normal');
+  assert.equal(g.recordForTurn(g.epoch,'another',{},repeatHere,f,1500),'normal');
+  assert.equal(g.recordForTurn(g.epoch,'another',{}, {...repeatHere,next_safe_read:{}},f,1600),'normal');
+  assert.equal(g.available(1601),true);
+});
