@@ -74,6 +74,7 @@ it('reopens listen-all whisper turns only for the recipient who replies', async 
 
 it('keeps local presence distinct from public delivery and host playback', async () => {
   const r = methodHarness('1.21.1');
+  const start = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(start);
   try {
     const bridge = Reflect.get(r.world, 'bridge');
     bridge.connectionState = { ready: true };
@@ -84,17 +85,21 @@ it('keeps local presence distinct from public delivery and host playback', async
     expect(await send('早上好')).toMatchObject({ text: expect.stringContaining(hint) });
     expect(await send('你好', 'Alex')).toMatchObject({ text: expect.not.stringContaining(hint) });
     bot.entities[42] = { type: 'player', username: 'Alex', position: bot.entity.position.offset(48, 0, 0) };
-    expect(await send('一起走吗')).toMatchObject({ text: expect.not.stringContaining(hint) });
-    // The third unsolicited public turn is terminal, even with listen-all.
+    clock.mockReturnValue(start + 3_999);
+    expect(await send('跟上我吧')).toMatchObject({ failed: true, data: { sent: false, reason: 'burst' } });
+    clock.mockReturnValue(start + 4_000);
+    expect(await send('一起走吗')).toMatchObject({ text: expect.not.stringContaining(hint),
+      meta: { chatDelivery: { status: 'sent', channel: 'public' } } });
+    // The third unsolicited public turn remains terminal after burst spacing
+    // has elapsed, until the first public send ages out of the 120s window.
+    clock.mockReturnValue(start + 119_999);
     expect(await send('要再问一次吗')).toMatchObject({ failed: true, data: { sent: false, terminal: true, retryable: false } });
     expect(r.said).toHaveLength(3);
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_001);
-    try {
-      bot.entities[42].position.x += 1;
-      expect(await send('到村庄了')).toMatchObject({ text: expect.stringContaining(hint) });
-      expect(r.said).toHaveLength(4);
-    } finally { clock.mockRestore(); }
-  } finally { r.close(); }
+    clock.mockReturnValue(start + 120_000);
+    bot.entities[42].position.x += 1;
+    expect(await send('到村庄了')).toMatchObject({ text: expect.stringContaining(hint) });
+    expect(r.said).toHaveLength(4);
+  } finally { clock.mockRestore(); r.close(); }
 });
 
 it('relays nearby transcripts with identity and timing, and keeps transport receipts distinct', () => {

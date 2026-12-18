@@ -671,10 +671,11 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         },
         inspect: {
           type: 'object',
-          description: '查蓝图摘要或指定格。',
+          description: '查摘要与现场缺口。gapOffset 从 0 分页，不能与设计格 cells 同传。',
           additionalProperties: false,
           properties: {
             key: { type: 'string' },
+            gapOffset: { type: 'integer', minimum: 0 },
             cells: { type: 'array', items: BLUEPRINT_CELL_SCHEMA, minItems: 1, maxItems: BLUEPRINT_CELL_INSPECT_LIMIT },
           },
           required: ['key'],

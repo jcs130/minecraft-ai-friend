@@ -32,6 +32,42 @@ export interface IdleReadinessWakeOptions {
 
 /** Measures one quiet period per ready connection. The host chooses what to do with a cue. */
 export class IdleReadinessWakePolicy {
+  private workSample?: {key:string;at:number;count:number;measurement?:string};
+
+  /** Separate from the wake timer. Dispatch, a short walk, chat and a
+   * transient busy sample cannot by themselves prove a construction effect.
+   * Called only when a host has already elected to deliver a cue. */
+  followThrough(facts:WorldRequestFacts | undefined | null, now:number) {
+    const body=facts?.performanceActivity, r=facts?.readiness, w=facts?.idleWork, q=facts?.liveQueue;
+    if (!facts?.world?.key || body?.mode!=='idle' || !body.scopeId || body.inventoryRecovery || body.parkedBoatId!=null
+      || !Number.isFinite(now) || !Number.isFinite(body.observedAt) || now<body.observedAt || now-body.observedAt>10000
+      || !w || w.sampledAtMs!==body.observedAt || w.meal || w.parked || w.furnace || w.intention || w.bodyReady
+      || r?.at!==body.observedAt || r.pausedGoalsOnly || r.collaboration || r.engaging || r.submerged || r.escaping
+      || r.meal || r.commandBusy || r.windowId!=null || q?.observedAt!==body.observedAt
+      || q.hold!==null || q.running!==null || q.waiting?.length!==0) return;
+    const goal=w.goal ?? w.projectHold ?? w.recheck ?? w.obstacle ?? w.blockedBuild;
+    if (!goal || !Number.isSafeInteger(goal.slot) || !Number.isSafeInteger(goal.revision)) return;
+    const p=w.project;
+    if (p && (p.slot!==goal.slot || p.revision!==goal.revision)) return;
+    const key=JSON.stringify([facts.world.key,body.scopeId,goal.slot,goal.revision,w.goal?.completed,w.goal?.next,!!w.goal]);
+    const measurement=p?.measurement && JSON.stringify(p.measurement);
+    const last=this.workSample;
+    if (last && body.observedAt<=last.at) return;
+    const same=last && key===last.key && body.observedAt-last.at<=300_000
+      && !(measurement && last.measurement && measurement!==last.measurement);
+    const count=same?last.count+1:1;
+    this.workSample={key,at:body.observedAt,count,measurement:measurement??(same?last.measurement:undefined)};
+    if(count===1) return;
+    const note=p
+      ? (count===2?'同一工程尚无新的进度确认，换施工面或解决缺料。'+p.other
+        :'保留工程与验收点。先换可达缺格或备料，现场未变勿原样重试。')
+      : '同一步还没有推进凭证。选一个可验证的前置动作，受阻则记录恢复条件，换具体方法。';
+    return {slot:goal.slot, revision:goal.revision, observations:count, note};
+  }
+
+  /** Invalidate across an explicit stop, different body, or verified effect. */
+  clearFollowThrough() { this.workSample=undefined; }
+
   private idleSinceMs: number | null = null;
   private lastCueAtMs: number | null = null;
   private retryIssued = false;
