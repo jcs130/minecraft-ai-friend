@@ -26,6 +26,21 @@ it('reconciles stock and distinguishes a lead from a withdrawal, without alterin
   expect(goal.status).toBe('blocked');
 });
 
+it('prefers current measured counts and changes location on retry without granting access',()=>{
+  const old={...site,matchedCells:474,totalCells:576},live={matched:472,total:576,conflicts:14};
+  const goods=rows.map(r=>({...r}));
+  goods[2].lead={...goods[1].lead!,at:[4,68,8]};
+  const read=()=>projectReading(goal,old,goods,new Set(),3,undefined,live)!;
+  expect(read().summary).toContain('现场匹配472/576格，冲突14格');
+  expect(read().summary).not.toContain('474');
+  expect(read().other).not.toContain('4,68,8');
+  goods[2].lead.at=[3,68,9];
+  expect(read().other).toMatch(/3,68,9.*核归属.*有权.*×6/);
+  const pending=projectReading(goal,old,goods,new Set(['workshop']),3,undefined,live)!;
+  expect(pending.summary).toContain('上次匹配474/576');
+  expect(pending.summary+pending.other).not.toMatch(/472|3,68,9|4,68,8/);
+});
+
 it('only offers a different prerequisite on a fresh same-version empty-queue sample, once',()=>{
   const p=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
   const facts=(at:number)=>({world:{key:'minecraft:test'},performanceActivity:{mode:'idle',observedAt:at,scopeId:'site'},

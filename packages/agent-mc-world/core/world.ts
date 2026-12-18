@@ -5292,7 +5292,8 @@ export class MinecraftWorld implements World {
       || this.blueprints.realm !== this.goalLoadedRealm || this.blueprints.dimension !== normalizeDimension(bot.game?.dimension)
       || (!pending.has(goal.blueprint) && !rows.some(r=>r.slots.includes(goal.slot)))) return;
     const free = bot.inventory?.emptySlotCount?.() ?? null;
-    return projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free, bot.entity?.position);
+    const live = this.billSurvey(goal.blueprint, 'peek')?.counts;
+    return projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free, bot.entity?.position, live);
   }
 
   private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list'], mode?: 'reserve' | Set<string>) {
@@ -9507,8 +9508,7 @@ export class MinecraftWorld implements World {
     if (!design) {
       return { text: `[mc_blueprint 失败] 蓝图「${key}」未装载，先用 {} 查看已装载列表或 catalog 导入模板。`, failed: true };
     }
-    this.billSurveys?.delete(key);
-    const live = this.localProjectReading(key);
+    const live = this.billSurvey(key, 'refresh');
     const site = this.blueprints.binding(key);
     const estimate = !live && (site?.startedAt != null || site?.protectExisting);
     const steps = live?.remaining ?? (estimate && !this.blueprintResourceReadings.has(key)
@@ -9606,7 +9606,22 @@ export class MinecraftWorld implements World {
   // A construction cursor is only the contiguous prefix. After a reconnect
   // finished cells beyond the first gap must not become a shopping list.
   // Keep read-only surveys separate from the mutable placement ledger.
-  private billSurveys?: Map<string, { bot: Bot; scope: string; expires: number; steps: BlueprintStep[] | null }>;
+  private billSurveys?: Map<string, { bot: Bot; scope: string; expires: number; live: ReturnType<MinecraftWorld['localProjectReading']> }>;
+
+  private billSurvey(key: string, mode: 'peek' | 'read' | 'refresh') {
+    const bot = this.bridge?.bot, bound = this.blueprints.binding(key), design = this.blueprints.get(key);
+    if (!bot || !bound || !design || (bound.startedAt == null && !bound.protectExisting)) return null;
+    const scope = JSON.stringify([this.blueprintResourceScope(key, design.versionId, bound.anchor),
+      this.blueprintPlacementLives?.get(bot), bound.at, bound.startedAt, bound.cursor, bound.matchedCells, bound.doneSteps]);
+    const now = Date.now(), survey = this.billSurveys?.get(key);
+    if (mode !== 'refresh' && survey?.bot === bot && survey.scope === scope && survey.expires > now) return survey.live;
+    if (mode === 'peek') return null;
+    const live = this.localProjectReading(key);
+    const cache = this.billSurveys ??= new Map();
+    if (!cache.has(key) && cache.size >= 8) cache.delete(cache.keys().next().value!);
+    cache.set(key, { bot, scope, live, expires: now + (live ? 15_000 : 1_000) });
+    return live;
+  }
 
   protected blueprintRemainingBill(key: string): BlueprintStep[];
   protected blueprintRemainingBill(key: string, mode: 'confirmed'): BlueprintStep[] | null;
@@ -9621,20 +9636,8 @@ export class MinecraftWorld implements World {
       return remainingPlacementBillSteps(design.plan.steps.filter((step) => reading.remainingSteps.has(step.index)), reading.placements);
     }
     if (bound && (bound.startedAt != null || bound.protectExisting)) {
-      if (bot) {
-        const now = Date.now();
-        const stamp = JSON.stringify([scope, this.blueprintPlacementLives?.get(bot), bound.at, bound.startedAt,
-          bound.cursor, bound.matchedCells, bound.doneSteps]);
-        const cache = this.billSurveys ??= new Map();
-        let survey = cache.get(key);
-        if (!survey || survey.bot !== bot || survey.scope !== stamp || survey.expires <= now) {
-          const steps = this.localProjectReading(key)?.remaining ?? null;
-          survey = { bot, scope: stamp, steps, expires: now + (steps ? 15_000 : 1_000) };
-          if (!cache.has(key) && cache.size >= 8) cache.delete(cache.keys().next().value!);
-          cache.set(key, survey);
-        }
-        if (survey.steps) return survey.steps;
-      }
+      const survey = this.billSurvey(key, 'read');
+      if (survey) return survey.remaining;
       // Still protect supplies from stowing/tossing while the site is unloaded.
       // Unknown quantities are neither "short" nor "ready".
       if (mode === 'confirmed') return null;
@@ -10377,13 +10380,15 @@ export class MinecraftWorld implements World {
       return null;
     }
     if (d.unknown) return null;
+    const counts = { matched: d.matched, total: d.total,
+      conflicts: d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air'] };
     const remaining = remainingPlacementBillSteps(d.remaining, d.placements);
     const matched = d.total > 0 && d.matched === d.total && !d.missing && !d.remaining.length
       && !d.conflictCounts['wrong-block'] && !d.conflictCounts['should-be-air'];
     const pct = matched ? 100 : Math.min(99, Math.round(100 * d.matched / Math.max(1, d.total)));
     if (!design.plan.steps.some(s => s.item === 'water_bucket')) {
       const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格。已扣除实测符合的格子。';
-      return { remaining, text, summary: text, pct };
+      return { remaining, text, summary: text, pct, counts };
     }
     const water = remaining.filter(s => s.item === 'water_bucket').reduce((n,s) => n+s.cells,0);
     const needs = billForSteps(remaining).lines
@@ -10396,7 +10401,7 @@ export class MinecraftWorld implements World {
       + (needs.length > 0 ? '；其余待施工用料 ' + needs.slice(0,4).join('、') + (needs.length > 4 ? '等' : '') : '；其余用料无需再收集')
       + (blocks ? '；占格 ' + blocks + '。如继续，核准后用原蓝图 build confirm:true 按格处理，勿整片挖' : '');
     const summary = '全图 ' + d.matched + '/' + d.total + ' 格，待补源水 ' + water + ' 格' + (blocks ? '，占格 ' + blocks : '');
-    return { remaining, text, summary, pct };
+    return { remaining, text, summary, pct, counts };
   }
 
   /** Avoid surveying ordinary projects on every tick. */
@@ -10507,8 +10512,7 @@ export class MinecraftWorld implements World {
       const cursor = binding?.cursor ?? 0;
       const progress = blueprintProgress(current.plan.steps, cursor);
       const eff = this.blueprints.effectiveProgress(current, binding);
-      this.billSurveys?.delete(op.key);
-      const live = this.localProjectReading(op.key);
+      const live = this.billSurvey(op.key, 'refresh');
       const pct = live?.pct ?? eff.pct;
       const remBill = live?.remaining ?? this.blueprintRemainingBill(op.key, 'confirmed');
       const billNote = live?.text ?? this.blueprints.noteOf(op.key, remBill ?? []);
