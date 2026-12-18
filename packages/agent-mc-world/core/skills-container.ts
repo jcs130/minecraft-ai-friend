@@ -584,7 +584,12 @@ export function assertGoalSurplus(stacks:readonly {name:string;count:number}[], 
     const move = Math.min(s.count,wanted);
     const left = counts.get(s.name)! - move;
     const floor = ctx.materialFloor(s.name);
-    if (left<floor) throw new SkillBlocked(goalHold(s.name)+' 需保留 '+floor+'。');
+    if (left<floor) {
+      const carried = stacks.reduce((total, stack) => total + (stack.name === s.name ? stack.count : 0), 0);
+      throw new SkillBlocked(goalHold(s.name) + (carried <= floor
+        ? '这批 '+carried+' 个全部保留，改选非预留物品腾格。保护数量不代表缺口，不据此补采。'
+        : '这批最多移出 '+(carried-floor)+' 个，需保留 '+floor+'。'));
+    }
     counts.set(s.name,left);
     wanted-=move;
   }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
@@ -44,6 +45,24 @@ export interface BlueprintDesign {
 /** 施工游标反映上次施工的进度，不持续回读世界；回执须注明读数时点。 */
 export const CURSOR_AS_OF = '截至上次施工';
 
+const RESERVE_MAX_AGE = 24 * 60 * 60 * 1_000;
+const RESERVE_MAX_ITEMS = 128;
+type ReserveHistory = { at: number; scope: string; rows: [string, number][] };
+
+/** Reject the entire reading on corruption. A partial list could release protected supplies. */
+function validReserveRows(design: BlueprintDesign, rows: [string, number][]): boolean {
+  if (!Array.isArray(rows) || !rows.length || rows.length > RESERVE_MAX_ITEMS) return false;
+  const limits = new Map(billForSteps(design.plan.steps).lines.map(line => [line.item, line.need]));
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length !== 2) return false;
+    const [item, need] = row;
+    if (typeof item !== 'string' || item.length > 128 || !Number.isSafeInteger(need)
+      || need < 1 || need > (limits.get(item) ?? 0)) return false;
+    limits.delete(item);
+  }
+  return true;
+}
+
 /** 一张图在某个世界里的施工绑定。游标 = 已完成的 IR 步数(从头连着那些)，另记录实测已完成步数/格数。 */
 interface BlueprintBinding {
   dimension: string;
@@ -57,6 +76,7 @@ interface BlueprintBinding {
   startedAt: number | null;
   /** Retain protection across a new revision, without carrying over progress. */
   protectExisting?: boolean;
+  reserveHistory?: ReserveHistory;
 }
 
 /** 缓存文件里一份设计的样子:palette 编码,与她交上来的 save 同形 */
@@ -141,6 +161,7 @@ export class BlueprintBook {
     /** 三分账单的两栏库存;拿不到(没连上服务器)给空表 */
     protected readonly stock: () => BlueprintStock = () => ({ carried: {}, stored: {} }),
     protected readonly warn: (msg: string, data?: unknown) => void = () => {},
+    private readonly resolveReserveScope?: () => string | undefined,
   ) {
     this.load();
   }
@@ -229,6 +250,52 @@ export class BlueprintBook {
 
   binding(key: string): BlueprintBinding | undefined {
     return this.sites.get(this.currentRealm)?.get(this.currentDimension)?.get(key);
+  }
+
+  private reserveScope(design: BlueprintDesign, site: BlueprintBinding): string | undefined {
+    const owner = this.resolveReserveScope?.();
+    if (!owner || !this.currentRealm || site.dimension !== this.currentDimension
+      || site.startedAt === null || !Number.isSafeInteger(site.startedAt)
+      || !site.anchor.every(Number.isSafeInteger)) return;
+    return createHash('sha256').update(JSON.stringify([owner, this.currentRealm, this.currentDimension,
+      design.key, design.versionId, design.contentHash, site.anchor, site.startedAt])).digest('hex');
+  }
+
+  /** Only a complete on-site reading may replace this one historical reservation. */
+  rememberReserveBill(key: string, lines: readonly { item: string; need: number }[], now = Date.now()): void {
+    const site = this.binding(key), design = this.get(key);
+    if (!site || !design || site.startedAt === null || !Number.isSafeInteger(now) || now < site.startedAt
+      || !Array.isArray(lines) || lines.length > RESERVE_MAX_ITEMS) return;
+    const scope = this.reserveScope(design, site);
+    if (!scope) return;
+    const rows: [string, number][] = [];
+    for (const line of lines) {
+      if (!line || !Number.isSafeInteger(line.need) || line.need < 0) return;
+      if (line.need > 0) rows.push([line.item, line.need]);
+    }
+    const prev = site.reserveHistory;
+    if (!rows.length) {
+      if (prev?.scope !== scope) return;
+      delete site.reserveHistory;
+    } else {
+      if (!validReserveRows(design, rows)) return;
+      // Passive rechecks often see the same site. Avoid rewriting the whole book on every poll.
+      if (prev?.scope === scope && now >= prev.at && now - prev.at < 60_000
+        && rows.length === prev.rows.length && rows.every(([id, n], i) =>
+          id === prev.rows[i][0] && n === prev.rows[i][1])) return;
+      site.reserveHistory = { scope, at: now, rows };
+    }
+    this.persist();
+  }
+
+  /** Inventory protection only. These counts never establish a material shortage or progress. */
+  reserveBill(key: string, now = Date.now()): { item: string; need: number }[] | undefined {
+    const site = this.binding(key), saved = site?.reserveHistory;
+    if (!site || !saved || site.startedAt === null || saved.at < site.startedAt
+      || !Number.isSafeInteger(now) || saved.at > now || now - saved.at >= RESERVE_MAX_AGE) return;
+    const design = this.get(key);
+    if (!design || saved.scope !== this.reserveScope(design, site)) return;
+    return saved.rows.map(([item, need]) => ({ item, need }));
   }
 
   /** Return all bound blueprints in the active realm & dimension paired with design metadata. */
@@ -327,6 +394,7 @@ export class BlueprintBook {
       at,
       survey: moved ? null : prev.survey,
       startedAt: moved ? at : (prev.startedAt ?? at),
+      ...(!moved && prev.reserveHistory ? { reserveHistory: prev.reserveHistory } : {}),
     });
     this.persist();
   }
@@ -344,6 +412,7 @@ export class BlueprintBook {
       survey: result,
       startedAt: moved ? null : prev.startedAt,
       ...(!moved && prev.protectExisting ? { protectExisting: true } : {}),
+      ...(!moved && prev.reserveHistory ? { reserveHistory: prev.reserveHistory } : {}),
     });
     this.persist();
   }
@@ -636,6 +705,14 @@ export class BlueprintBook {
         for (const [key, bind] of Object.entries(binds)) {
           const restored = restore(bind);
           if (!restored) continue;
+          const history = bind.reserveHistory;
+          if (data.version === 4 && history && typeof history.scope === 'string'
+            && /^[a-f0-9]{64}$/.test(history.scope) && Number.isSafeInteger(history.at)) {
+            const design = this.projects.get(this.projectSpace(realm, dim))?.get(key);
+            if (design && validReserveRows(design, history.rows)) {
+              restored.reserveHistory = { scope: history.scope, at: history.at, rows: history.rows };
+            }
+          }
           space.set(key, { ...restored, dimension: dim });
           // Only an explicit v3 site binding authorizes import. Never infer ownership
           // from a matching project name, last login or the dimension type alone.

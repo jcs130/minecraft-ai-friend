@@ -402,6 +402,7 @@ function pendingBillNote(keys: ReadonlySet<string>): string {
 interface BlueprintResourceReading {
   scope: string;
   bot: Bot;
+  incomplete?: boolean;
   remainingSteps: Set<number>;
   placements: Record<number, PositionXYZ[]>;
 }
@@ -2195,6 +2196,9 @@ export class MinecraftWorld implements World {
       ledger('minecraft-blueprints.json'),
       () => this.stockNow(),
       (msg, data) => fwd.warn(msg, data),
+      () => readWorldIdentity(this.bridge?.bot).key && this.blueprints?.realm === this.realmKey()
+        && this.blueprints.dimension === normalizeDimension(this.bridge?.bot?.game?.dimension)
+        ? JSON.stringify(this.goalCheckpointScope()) : undefined,
     );
     // 保留账读三份外部事实:垫脚/照明名单与她读到的 mc_policy 同一份,箱子存货与三分账单同一份
     this.blueprintResources = new BlueprintResourceLedger({
@@ -5280,7 +5284,7 @@ export class MinecraftWorld implements World {
       || this.blueprints.realm !== this.goalLoadedRealm || this.blueprints.dimension !== normalizeDimension(bot.game?.dimension)
       || (!pending.has(goal.blueprint) && !rows.some(r=>r.slots.includes(goal.slot)))) return;
     const free = bot.inventory?.emptySlotCount?.() ?? null;
-    return projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free);
+    return projectReading(goal, this.blueprints.binding(goal.blueprint), rows, pending, free, bot.entity?.position);
   }
 
   private currentGoalMaterials(withStorage:boolean, ordered?:GoalTable['list'], mode?: 'reserve' | Set<string>) {
@@ -5297,7 +5301,11 @@ export class MinecraftWorld implements World {
     const needs = goalRequirements(goals, id=>Object.hasOwn(bot.registry.itemsByName,id), key=>{
       if (!this.blueprints.get(key)) return;
       if (!memo.has(key)) {
-        const steps = mode === 'reserve' ? this.blueprintRemainingBill(key) : this.blueprintRemainingBill(key,'confirmed');
+        if (mode === 'reserve') {
+          memo.set(key, this.blueprintReservation(key));
+          return memo.get(key);
+        }
+        const steps = this.blueprintRemainingBill(key,'confirmed');
         if (!steps && mode instanceof Set) mode.add(key);
         memo.set(key,billForSteps(steps ?? []).lines);
       }
@@ -9565,10 +9573,22 @@ export class MinecraftWorld implements World {
     const changed = this.blueprintResources.sync(started.map(({ design }) => ({
       key: design.key,
       versionId: design.versionId,
-      remaining: this.blueprintRemainingBill(design.key),
+      remaining: [],
+      reserveLines: this.blueprintReservation(design.key),
     })));
     const observed = this.blueprintResources.observe(this.stockNow().carried, Date.now(), consumption);
     this.recordBlueprintResourceObservation(observed, changed);
+  }
+
+  /** Only the protection paths can consult a previous full survey. Neither
+   * procurement nor completion is inferred from it, even on a reconnect. */
+  private blueprintReservation(key: string) {
+    const current = this.blueprintRemainingBill(key,'confirmed');
+    if (current === null) {
+      const prior = this.blueprints.reserveBill?.(key);
+      if (prior) return prior;
+    }
+    return billForSteps(current ?? this.blueprintRemainingBill(key)).lines;
   }
 
   protected blueprintResourceScope(key: string, versionId: string, anchor: PositionXYZ): string {
@@ -9589,7 +9609,7 @@ export class MinecraftWorld implements World {
     const bot = this.bridge?.bot;
     const reading = this.blueprintResourceReadings.get(key);
     const scope = bound && this.blueprintResourceScope(key, design.versionId, bound.anchor);
-    if (reading && bot && reading.bot === bot && reading.scope === scope) {
+    if (reading && bot && reading.bot === bot && reading.scope === scope && !(reading.incomplete && mode === 'confirmed')) {
       return remainingPlacementBillSteps(design.plan.steps.filter((step) => reading.remainingSteps.has(step.index)), reading.placements);
     }
     if (bound && (bound.startedAt != null || bound.protectExisting)) {
@@ -9615,7 +9635,7 @@ export class MinecraftWorld implements World {
   }
 
   protected observeBlueprintRemaining(key: string, versionId: string, anchor: PositionXYZ,
-    remainingSteps: readonly number[], placements: Readonly<Record<number, readonly PositionXYZ[]>>): void {
+    remainingSteps: readonly number[], placements: Readonly<Record<number, readonly PositionXYZ[]>>, complete = true): void {
     const bot = this.bridge?.bot;
     const design = this.blueprints.get(key);
     const bound = this.blueprints.binding(key);
@@ -9625,10 +9645,11 @@ export class MinecraftWorld implements World {
     this.activeBuildingBlueprintKey = key;
     if (activeChanged) this.bridge?.publishViewerBuildings?.();
     this.billSurveys?.delete(key);
-    this.blueprintResourceReadings.set(key, { bot,
+    this.blueprintResourceReadings.set(key, { bot, incomplete: !complete,
       scope: this.blueprintResourceScope(key, versionId, anchor), remainingSteps: new Set(remainingSteps),
       placements: Object.fromEntries(Object.entries(placements).map(([index, cells]) => [index, cells.map((cell) => [...cell])])),
     });
+    if (complete) this.blueprints.rememberReserveBill?.(key, billForSteps(this.blueprintRemainingBill(key)).lines);
     this.syncBlueprintResources();
   }
 
@@ -10046,8 +10067,8 @@ export class MinecraftWorld implements World {
           });
         }
       },
-      observeRemaining: (key, versionId, anchor, remaining, placements) =>
-        current() ? this.observeBlueprintRemaining(key, versionId, anchor, remaining, placements) : undefined,
+      observeRemaining: (key, versionId, anchor, remaining, placements, complete) =>
+        current() ? this.observeBlueprintRemaining(key, versionId, anchor, remaining, placements, complete) : undefined,
       remainingBill: (key) => this.blueprintRemainingBill(key),
       retryResourceState: () => [
         this.blueprintResources.reserve(),

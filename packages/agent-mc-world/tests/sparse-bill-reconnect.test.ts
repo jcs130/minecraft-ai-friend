@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { MinecraftWorld } from '../core/world.ts';
 import { compileBlueprint } from '../core/blueprint-plan.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
+import { assertGoalSurplus } from '../core/skills-container.ts';
 import type { NormalizedBlueprint } from '../core/blueprint.ts';
 
 function scene() {
@@ -25,6 +26,40 @@ function scene() {
   return {w,bot,binding,blockAt,design,current};
 }
 afterEach(()=>vi.useRealTimers());
+
+it('uses historical requirements for protection only and replaces them with loaded evidence',()=>{
+  vi.useFakeTimers();
+  const {w,bot,current}=scene();
+  w.blueprints.reserveBill=()=>[{item:'cobblestone',need:2}];
+  bot.entity.position.x=201;
+  expect(current()).toEqual([]);
+  expect(w.reservedGoalMaterials()[0]).toMatchObject({required:2,reserved:2});
+  expect(w.blueprintRemainingBill('arch','confirmed')).toBeNull();
+  bot.entity.position.x=0;
+  vi.advanceTimersByTime(1100);
+  expect(w.reservedGoalMaterials()[0].required).toBe(1);
+});
+
+it('never overwrites a full survey with unloaded cells or reads them as a confirmed bill',()=>{
+  const {w,bot,design}=scene();
+  w.syncBlueprintResources=vi.fn();
+  w.blueprints.rememberReserveBill=vi.fn();
+  bot.entity.position.x=205;
+  const record=(complete:boolean)=>w.observeBlueprintRemaining('arch','v1',[0,64,0],
+    design.plan.steps.map(s=>s.index),{},complete);
+  record(true);
+  record(false);
+  expect(w.blueprints.rememberReserveBill).toHaveBeenCalledTimes(1);
+  expect(w.blueprintRemainingBill('arch','confirmed')).toBeNull();
+});
+
+it('never turns the fallback protection ceiling into a shopping list',()=>{
+  const items=[{name:'cobblestone',count:2},{name:'cobblestone',count:14},{name:'cobblestone',count:64}];
+  const move=(n:number,floor:number)=>assertGoalSurplus(items,n,{materialFloor:()=>floor});
+  expect(()=>move(64,381)).toThrow(/这批 80 个全部保留/);
+  expect(()=>move(64,77)).toThrow(/最多移出 3 个/);
+  expect(()=>move(3,77)).not.toThrow();
+});
 
 it('restores a sparse bill without issuing work or treating the cursor as the count of built cells',()=>{
   vi.useFakeTimers();
