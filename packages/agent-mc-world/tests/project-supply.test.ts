@@ -54,6 +54,19 @@ describe('one live construction reading during inventory transitions',()=>{
     list.push({...goal,slot:4});
     expect(world.scopedConstruction()).toBeUndefined();
   });
+  it('verifies live stock on a revised blocked site even with unrelated holds, without granting a restart',()=>{
+    const {world,list,goal}=fixture();
+    Object.assign(goal,{recheckHold:true,revision:2});
+    for(const slot of [1,3,4]) list.push({slot,status:'blocked',blueprint:'',text:'unrelated'});
+    const before=JSON.stringify(list);
+    expect(world.projectDecisionLine()).toMatch(/14\/20格.*背包待同步.*原目标仍受阻/);
+    world.bridge.invSynced=true;
+    expect(world.projectDecisionLine()).not.toContain('试放');
+    expect(world.groupArrivalRejection('东楼缺料卡住了')?.data.stock).toBe('ready');
+    expect(JSON.stringify(list)).toEqual(before);
+    goal.status='paused';
+    expect(world.scopedConstruction()).toBeUndefined();
+  });
   it('keeps water and unloaded requirements unknown',()=>{
     expect(projectSupply(null,{}).state).toBe('unknown');
     expect(projectSupply([{...remaining[0],item:'water_bucket'}],{}).state).toBe('unknown');
