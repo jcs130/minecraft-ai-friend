@@ -39,6 +39,8 @@ export interface MinecraftGoal {
   structureId?: string | null;
   /** 目标板调度状态（缺省视为 active）。 */
   status?: 'active' | 'paused' | 'blocked';
+  /** 结构化阻塞类型：用于无须依赖自然语言正则即可识别缺料保护等状态。 */
+  blockerKind?: GoalBlockerKind | null;
   blockerReason?: string | null;
   /** 实体告示牌/成书锚点坐标。 */
   signAnchor?: { x: number; y: number; z: number; dimension: string; text?: string } | null;
@@ -58,6 +60,8 @@ export interface MinecraftGoal {
   /** 登记那一刻的毫秒戳,只用来算「挂了多久」 */
   at: number;
 }
+
+export type GoalBlockerKind = 'material_shortage' | 'access' | 'dependency' | 'other';
 
 export interface GoalTable {
   list: MinecraftGoal[];
@@ -179,7 +183,7 @@ type GoalOp =
   | { kind: 'done'; slot: number }
   | { kind: 'milestone'; slot: number; step: number; judgment: string; evidenceId?: string }
   | { kind: 'reopen'; slot: number; step: number; reason: string }
-  | { kind: 'block'; slot: number; reason: string; step?: number }
+  | { kind: 'block'; slot: number; reason: string; step?: number; blockerKind?: GoalBlockerKind }
   | { kind: 'pause'; slot: number; reason?: string }
   | { kind: 'resume'; slot: number }
   | { kind: 'anchorSign'; slot: number; pos: readonly [number, number, number]; dimension?: string; text?: string }
@@ -248,20 +252,36 @@ function repeatedSupplyGoal(list: MinecraftGoal[], op: Extract<GoalOp, {kind:'ad
     + '，未新增。核对原目标后用 revise 更新；不同工程请明确 siteId 或 projectId。';
 }
 
+/** Explicit permanent cancellation / abandonment / duplicate-merge clauses. */
+export function isExplicitPermanentCancel(reason: string): boolean {
+  return /(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续|明确放弃|彻底取消)/u.test(reason)
+    || /\b(?:permanently (?:cancell?ed|abandoned|dropped)|cancell?ed by (?:the )?(?:owner|player|host|user)|no longer (?:needed|continuing|pursuing)|duplicate goal|superseded by)\b/iu.test(reason);
+}
+
+/** Recognize material/supply shortage statements across Chinese & English phrasings,
+ * including bare reasons like "材料不足" and quantified items like "缺两块橡木板，补齐后续建". */
+export function isMaterialShortageReason(reason: string): boolean {
+  if (/(?:材料|物资|原料|建材|库存|木料|木头|原木|木板|圆石|石头|石砖|方块|工具|羊毛|铁锭?|金锭?|铜锭?|煤炭?|砖|玻璃|沙子?|泥土)(?:还|暂时|目前|依然|仍)?(?:不够|不足|不够用|短缺|用完了?|耗尽|还差|缺(?:少|货|口)?)/u.test(reason)) return true;
+  if (/(?:缺料|缺材|缺方块|缺建材|材料缺口|物资短缺)/u.test(reason)) return true;
+  if (/(?:还差|还缺|尚缺|缺少|缺了|缺)\s*(?:[\d一二两三四五六七八九十百千万几多少]+\s*(?:个|块|组|份|根|把|条|朵|张|颗|片)?)?\s*(?:[橡云白桦丛林金合欢深色樱花红树竹绯红诡异圆黑深板岩砂红青绿白灰黄蓝紫粉橙棕淡石木铁金铜煤]{0,4})?(?:材料|物资|原料|建材|木料|木头|原木|木板|圆石|石头|石砖|方块|工具|羊毛|铁锭?|金锭?|铜锭?|煤炭?|砖|玻璃|沙子?|泥土|火把|栅栏|梯子|楼梯|台阶)/u.test(reason)) return true;
+  return /\b(?:short on|out of|not enough|insufficient|missing|lack(?:ing)?) (?:[\d]+ )?(?:[a-z_]+ )?(?:materials?|supplies|resources|blocks|wood|planks|logs|stone|cobblestone|iron|wool|glass|bricks?)\b/iu.test(reason);
+}
+
 /** Classify explicit deferral or temporary material-shortage clauses in a
  * drop reason. Returns null for permanent cancellations or unrelated drops. */
 export function isTemporaryDeferralReason(reason: string): 'defer' | 'shortage' | null {
-  const permanentCancel = /(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续|明确放弃|彻底取消)/u.test(reason)
-    || /\b(?:permanently (?:cancell?ed|abandoned|dropped)|cancell?ed by (?:the )?(?:owner|player|host|user)|no longer (?:needed|continuing|pursuing)|duplicate goal|superseded by)\b/iu.test(reason);
-  if (permanentCancel) return null;
-  const shortage = /(?:材料|物资|原料|库存|木料|木头|原木|木板|圆石|石头|方块|工具|羊毛|铁锭?|砖|玻璃|沙子|泥土)(?:还|暂时|目前)?(?:不够|不足|不够用|短缺|用完了?|耗尽|还差|缺(?:少|货)?)|缺料|缺少(?:材料|物资|原料|方块|木头|原木|木板|圆石|羊毛|铁锭?|砖|玻璃|沙子|泥土)|还差\s*\d*\s*(?:个|块|组|份)?(?:材料|物资|原料|木头|原木|木板|圆石|石头|方块|羊毛|铁锭?|砖|玻璃|沙子|泥土)/u.test(reason);
-  const temporaryFollowup = /(?:回头.{0,16}(?:材料|物资|齐了?|够了?|再来|再盖|再建|再做|再继续|继续|补)|(?:材料|物资|原料|库存|木板|原木|木头|圆石|东西)(?:齐了?|够了?|凑齐了?|补齐了?|到位了?)(?:之后|后)?(?:再|就)(?:来|盖|建|做|继续|开工|续建)|等.{0,16}(?:材料|物资|原料|库存|木板|原木|木头|补足|凑齐|齐了|够了|恢复)(?:之后|后)?(?:再|再来|再继续|再盖|再建|再做|继续)|(?:先|得先|需要先|要先)(?:去)?(?:采|砍|挖|收|补|攒|备|找|拿|凑|合|制作|准备).{0,24}(?:再|回头|先撤|撤了)|先撤了|暂时先撤|暂撤|先搁|先停|暂缓|暂停|稍后再|以后再|改天再)/u.test(reason);
-  if (shortage && temporaryFollowup) return 'shortage';
-  if (/\b(?:short on|out of|not enough|missing|lack(?:ing)?) (?:materials?|supplies|resources|blocks|wood|planks|logs|stone|iron|wool|glass|bricks?)\b.*\b(?:gather|collect|restock|later|come back|resume|once|when|temporar|pause|defer)/iu.test(reason)) return 'shortage';
-  const defer = /(?:^|[\s，,。;；:：]|目标|计划|项目|委托|任务)(?:先|暂时)?(?:暂缓|暂停|搁置一下|稍后继续|稍后再做|明天再做)(?=$|[\s，,。;；！!]|等)/u.test(reason)
+  if (isExplicitPermanentCancel(reason)) return null;
+  if (isMaterialShortageReason(reason)) return 'shortage';
+  const defer = /(?:^|[\s，,。;；:：]|目标|计划|项目|委托|任务)(?:先|暂时)?(?:暂缓|暂停|搁置一下|稍后继续|稍后再做|明天再做|补齐后再|补齐后续建|凑齐后再|齐了再)(?=$|[\s，,。;；！!]|等|建|盖|做|续|来)/u.test(reason)
     || /^(?:pause|defer)(?: for now| until\b.*)?[.!]?$/iu.test(reason);
   if (defer) return 'defer';
   return null;
+}
+
+/** Format a consistent MATERIAL_SHORTAGE_DROP rejection message. */
+export function materialShortageDropError(slot: number, detail?: string): string {
+  const lead = detail ? `（${detail}）` : '';
+  return `未撤销 #${slot}${lead}。临时缺料不要用 drop 永久删除目标或原验收标准。先用 {"block":{"slot":${slot},"reason":"...","kind":"material_shortage"}} 或 {"pause":${slot}} 保留进度，核对随身与已观察箱子库存（取用箱内物品前须确认归属或已获授权），补齐后再用 {"resume":${slot}} 继续。drop 仅用于已明确永久取消的目标。`;
 }
 
 function compareImplies(next: GoalCompare, prev: GoalCompare): boolean {
@@ -459,19 +479,26 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
   }
   if (which === 'block') {
     const body = args.block;
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'block 要 {slot, reason, step?}' };
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'block 要 {slot, reason, step?, kind?}' };
     const b = body as Record<string, unknown>;
-    if (Object.keys(b).some(k => !['slot', 'reason', 'step'].includes(k))) return { error: 'block 有未知字段' };
+    if (Object.keys(b).some(k => !['slot', 'reason', 'step', 'kind'].includes(k))) return { error: 'block 有未知字段' };
     if (typeof b.slot !== 'number' || !Number.isInteger(b.slot) || b.slot < 1 || b.slot > GOAL_SLOTS) return { error: `block.slot 要 1..${GOAL_SLOTS}` };
     const reason = optionalText(b.reason);
     if (!reason || typeof reason === 'object') return { error: 'block.reason 要非空说明' };
+    if (b.kind !== undefined && (typeof b.kind !== 'string' || !['material_shortage', 'access', 'dependency', 'other'].includes(b.kind))) {
+      return { error: 'block.kind 仅支持 material_shortage | access | dependency | other' };
+    }
     let step: number | undefined;
     if (b.step !== undefined) {
       const resolved = resolveGoalStep(b.step, b.slot, table, 'block.step');
       if (typeof resolved !== 'number') return resolved;
       step = resolved;
     }
-    return { kind: 'block', slot: b.slot, reason, ...(step !== undefined ? { step } : {}) };
+    return {
+      kind: 'block', slot: b.slot, reason,
+      ...(step !== undefined ? { step } : {}),
+      ...(typeof b.kind === 'string' ? { blockerKind: b.kind as GoalBlockerKind } : {}),
+    };
   }
   if (which === 'pause') {
     const val = args.pause;
@@ -545,18 +572,28 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (/(?:^|[，,。；;！!\s])(?:本次|本|此|该|当前)?(?:目标(?:已|已经)?(?:达成|完成)|任务(?:已|已经)?完成|(?:goal|task) (?:achieved|completed|done))[。！.!\s]*$/iu.test(reason)) {
       return { error: '目标达成须先核验，再用 done 标记。drop 只用于撤销，不能代替验收；暂停时先核实条件、按需 resume。' };
     }
-    // A stated deferral must not silently delete a live slot. Recognize only
-    // explicit disposition clauses, not a guessed obstacle or the task topic.
+    // A stated deferral must not silently delete a live slot. Recognize BOTH
+    // structured material-shortage goal state AND shortage/deferral reasons.
     // Never perform a different write on the caller's behalf.
     const deferral = isTemporaryDeferralReason(reason);
     if (deferral === 'shortage') {
-      return {
-        code: 'MATERIAL_SHORTAGE_DROP',
-        error: `未撤销 #${slot}。临时缺料不要用 drop 永久删除目标或原验收标准。先用 {"block":{"slot":${slot},"reason":"..."}} 或 {"pause":${slot}} 保留进度，核对随身与已观察箱子库存（取用箱内物品前须确认归属或已获授权），补齐后再用 {"resume":${slot}} 继续。drop 仅用于已明确永久取消的目标。`,
-      };
+      return { code: 'MATERIAL_SHORTAGE_DROP', error: materialShortageDropError(slot) };
     }
     if (deferral === 'defer') {
       return { error: `未撤销 #${slot}。暂缓用 {"pause":${slot}} 保留进度，条件恢复用 {"resume":${slot}}。drop 是永久撤销。` };
+    }
+    // Structured state guard: if this goal is already structurally marked blocked
+    // for material shortage, do not allow an unconfirmed non-permanent drop even
+    // when the drop reason omits shortage keywords.
+    if (table && !isExplicitPermanentCancel(reason)) {
+      const existing = table.list.find(g => g.slot === slot);
+      if (existing && (existing.blockerKind === 'material_shortage'
+        || (existing.status === 'blocked' && isMaterialShortageReason(existing.blockerReason ?? '')))) {
+        return {
+          code: 'MATERIAL_SHORTAGE_DROP',
+          error: materialShortageDropError(slot, `当前处于结构化缺料阻塞状态：${existing.blockerReason ?? '材料缺口未补齐'}`),
+        };
+      }
     }
     return { kind: 'drop', slot, confirmation: { expectedRevision, reason,
       ...(typeof body.cancelProject==='string' ? { cancelProject:body.cancelProject } : {}) } };
@@ -810,6 +847,7 @@ export function applyGoal(
     hit.status = 'blocked';
     delete hit.recheckHold;
     hit.blockerReason = op.reason;
+    hit.blockerKind = op.blockerKind ?? (isMaterialShortageReason(op.reason) ? 'material_shortage' : 'other');
     onAccepted?.();
     return `已将 #${op.slot}${op.step ? ' 第' + op.step + '步' : ''} 标记为阻塞（${op.reason}）。先排障或换方法，暂时无解可做别的；条件变化后核实再用 {"resume":${op.slot}}。${PWSR_OVERNIGHT_NOTE}`;
   }
@@ -827,6 +865,7 @@ export function applyGoal(
     }
     hit.status = 'active';
     hit.blockerReason = null;
+    hit.blockerKind = null;
     delete hit.recheckHold;
     hit.resumedAt = stamp.at;
     hit.lastProgressAt = stamp.at;

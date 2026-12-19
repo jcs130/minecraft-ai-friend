@@ -123,6 +123,22 @@ export function routineMeal(bot: Bot): string | null {
   return chooseRoutineFood(bot.food, stacks.filter(s => !held.has(s.name)), bot.registry?.foodsByName ?? {});
 }
 
+/**
+ * Last-resort automatic starvation rescue when food hits 0/20 and zero routine/rotten-flesh food exists:
+ * allows unpaused plain `golden_apple` (safe, +4 food + Regen II + Absorption) to stop starvation damage.
+ * Never selects poisonous/debuff foods (`pufferfish`, `spider_eye`, `poisonous_potato`, etc.) or enchanted apples.
+ */
+export function emergencyStarvationMeal(bot: Bot): string | null {
+  if (!canRead(bot) || bot.food > 0) return null;
+  const foods = bot.registry?.foodsByName ?? {};
+  if (!foods.golden_apple) return null;
+  const stacks = itemsInReach(bot);
+  const held = pausedMeals(bot, stacks);
+  if (held.has('golden_apple')) return null;
+  const apple = stacks.find(s => s.name === 'golden_apple' && s.count > 0 && !itemCustomName(s));
+  return apple ? 'golden_apple' : null;
+}
+
 // Preserve the public eat call shape. A combat meal or policy change while
 // waiting for the checkpoint can invalidate this automatic request before use.
 const checks = new WeakMap<SkillCall, () => boolean>();

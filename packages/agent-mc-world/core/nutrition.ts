@@ -27,6 +27,10 @@ export interface NutritionNeed {
   routineUnits: number; riskyUnits: number; specialUnits: number; unclassifiedUnits:number;
   /** A subset of routineUnits, still carried but with an unresolved native use. */
   pausedRoutineUnits?: number;
+  /** Known nearby containers (historical ChestBook reads) holding edible food when carried routine food is empty. */
+  nearbyStorageLeads?: readonly string[];
+  /** Currently visible nearby wild food sources (passive animals / mature crops) when carried routine food is empty. */
+  nearbyWildLeads?: readonly string[];
   registryReferenceOnly:true;pendingMeal: boolean; goalCompleted: false;
 }
 export class NutritionNeedObserver {
@@ -34,15 +38,21 @@ export class NutritionNeedObserver {
   private announced = new Set<string>();
   private serial = 0;
   private lastFood: number | null = null;
+  private lastStarvingAtMs: number | null = null;
+  private lastStarvingHealth: number | null = null;
   observe(input: {scope:string;generation:string;atMs:number;food:number|null;synced:boolean;
     stacks:readonly FoodStack[];foods:Record<string,FoodValue|undefined>;knownItems?:Readonly<Record<string,unknown>>;travelling:boolean;pendingMeal:boolean;
-    paused?:ReadonlySet<string>}): NutritionNeed | null {
+    paused?:ReadonlySet<string>;health?:number|null;
+    nearbyStorageLeads?:readonly string[];nearbyWildLeads?:readonly string[]}): NutritionNeed | null {
     const owner=JSON.stringify([input.scope,input.generation]);
-    if(owner!==this.owner){this.owner=owner;this.announced.clear();this.lastFood=null;}
+    if(owner!==this.owner){this.owner=owner;this.announced.clear();this.lastFood=null;this.lastStarvingAtMs=null;this.lastStarvingHealth=null;}
     if(!input.synced||input.food===null||!Number.isFinite(input.food)||input.food<0||input.food>20
       ||!Number.isFinite(input.atMs)||!Object.keys(input.foods).length)return null;
     let routineUnits=0,riskyUnits=0,specialUnits=0,unclassifiedUnits=0,pausedRoutineUnits=0;
-    if(this.lastFood!==null&&this.lastFood<=6&&input.food>6){this.announced.delete('critical');this.announced.delete('starving');}
+    if(this.lastFood!==null&&this.lastFood<=6&&input.food>6){
+      this.announced.delete('critical');this.announced.delete('starving');
+      this.lastStarvingAtMs=null;this.lastStarvingHealth=null;
+    }
     this.lastFood=input.food;
     for(const stack of input.stacks){
       if(!Number.isSafeInteger(stack.count)||stack.count<=0)continue;
@@ -57,22 +67,42 @@ export class NutritionNeedObserver {
         if(input.paused?.has(stack.name))pausedRoutineUnits+=stack.count;
       }
     }
-    if(routineUnits>0&&input.food>16){this.announced.clear();return null;}
+    if(routineUnits>0&&input.food>16){this.announced.clear();this.lastStarvingAtMs=null;this.lastStarvingHealth=null;return null;}
     // A known pending meal is not a successful recovery; its receipt provides the next evidence.
     if(input.pendingMeal)return null;
     const urgency=input.food===0?'starving':input.food<=6?'critical':routineUnits===pausedRoutineUnits&&input.food<=16?'low'
       :routineUnits===0&&input.travelling?'reserve':null;
-    if(!urgency||this.announced.has(urgency))return null;
+    if(!urgency)return null;
+    const liveHealth = typeof input.health === 'number' && Number.isFinite(input.health) ? input.health : null;
+    // Bounded starvation deterioration re-alert: never fire on a bare timer when
+    // nothing worsened, but re-surface recovery leads if starvation actively drains HP (>=2 HP drop after 30s).
+    const starvingRepeat = urgency === 'starving' && this.announced.has('starving')
+      && this.lastStarvingAtMs !== null
+      && liveHealth !== null && this.lastStarvingHealth !== null
+      && liveHealth <= this.lastStarvingHealth - 2 && input.atMs - this.lastStarvingAtMs >= 30_000;
+    if(this.announced.has(urgency) && !starvingRepeat)return null;
     this.announced.add(urgency);
+    if(urgency==='starving'){this.lastStarvingAtMs=input.atMs;this.lastStarvingHealth=liveHealth;}
+    const usableRoutine = routineUnits - pausedRoutineUnits;
+    const storageLeads = usableRoutine <= 0 && (urgency === 'critical' || urgency === 'starving')
+      && input.nearbyStorageLeads?.length ? input.nearbyStorageLeads.slice(0, 3) : undefined;
+    const wildLeads = usableRoutine <= 0 && (urgency === 'critical' || urgency === 'starving')
+      && input.nearbyWildLeads?.length ? input.nearbyWildLeads.slice(0, 3) : undefined;
     return{schema:'agent-mc-nutrition-need/v1',id:`nutrition:${input.generation}:${++this.serial}`,scope:input.scope,
       generation:input.generation,atMs:input.atMs,food:input.food,urgency,routineUnits,riskyUnits,specialUnits,
-      unclassifiedUnits,...(pausedRoutineUnits ? {pausedRoutineUnits} : {}),registryReferenceOnly:true,pendingMeal:false,goalCompleted:false};
+      unclassifiedUnits,...(pausedRoutineUnits ? {pausedRoutineUnits} : {}),
+      ...(storageLeads ? { nearbyStorageLeads: storageLeads } : {}),
+      ...(wildLeads ? { nearbyWildLeads: wildLeads } : {}),
+      registryReferenceOnly:true,pendingMeal:false,goalCompleted:false};
   }
 }
 export function nutritionNeedText(need:NutritionNeed):string {
   return `[补给观察 ${need.id}] 饥饿 ${need.food}/20；按已同步物品和当前注册表识别，随身常规口粮 ${need.routineUnits} 个，`
     +`有风险食物 ${need.riskyUnits} 个，特殊补给 ${need.specialUnits} 个，未分类 ${need.unclassifiedUnits} 个（不代表不可吃）。`
     +(need.pausedRoutineUnits ? `其中常规口粮有 ${need.pausedRoutineUnits} 个进食未确认，已暂停自动使用；命名变体未扣减时不能仅凭饥饿变化重试。请核对背包，优先换用其他口粮或补给。` : '')
+    +(need.nearbyStorageLeads?.length ? `已知附近容器曾记录口粮：${need.nearbyStorageLeads.join('；')}（历史读数，取用前核对归属与权限；可直接同批 take+eat）。` : '')
+    +(need.nearbyWildLeads?.length ? `附近可见潜在食物来源：${need.nearbyWildLeads.join('、')}。` : '')
+    +(need.urgency === 'starving' ? '已饿到 0/20，暂停非紧急查询与重复寻路，优先立刻取得并吃下安全食物恢复饱食。' : '')
     +'原料和未知物品不算现成口粮；没有自动代选危险或特殊食物。请结合当前任务、食物帮助与现场选择进食或补给。'
     +'原任务仍保留；需要插入短行动时用 afterCheckpoint，不要为了查看状态撤销赶路，也不要把受理当成吃到了。';
 }
