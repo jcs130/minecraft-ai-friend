@@ -293,7 +293,7 @@ export class IdleBehaviorController {
     // make authorized local strolling ten times less likely. Intervals and the
     // recent-action filter still leave pauses and prevent constant marching.
     const pool = movement.length && other.length
-      ? (this.random() < 1 / 3 ? movement : other) : candidates;
+      ? (this.random() < 1 / 5 ? movement : other) : candidates;
     return pool[Math.min(pool.length - 1, Math.floor(this.random() * pool.length))].id;
   }
 

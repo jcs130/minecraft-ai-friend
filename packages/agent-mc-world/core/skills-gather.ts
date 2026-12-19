@@ -23,7 +23,7 @@ import {
 } from './inventory.ts';
 import { Upkeep, canInventoryAcceptDrops, pushPocketLine, standableCell } from './placement.ts';
 import { zhEntity, zhName } from './names.ts';
-import { metaOf } from './entity-facts.ts';
+import { entityCustomName, metaOf } from './entity-facts.ts';
 import { equipToolFor, harvestFact, miningToolPlan } from './tools.ts';
 import { bestWeapon } from './melee.ts';
 import { type FindKind } from './search-observation.ts';
@@ -1932,9 +1932,29 @@ export async function skillTrade(
     const d = e.position.distanceTo(me);
     if (d <= TRADE_FIND_R && d < bestD) { bestD = d; entity = e; }
   }
-  if (!entity) throw new SkillBlocked(call.entityId === undefined
-    ? `附近 ${TRADE_FIND_R} 格内没看见${zhEntity(call.target)}`
-    : `${zhEntity(call.target)} entityId=${call.entityId} 当前不可见、超出范围或编号已失效；重新观察后再选择`);
+  if (!entity) {
+    if (call.entityId !== undefined) {
+      const direct = bot.entities[call.entityId];
+      if (direct && direct !== bot.entity && direct.position && direct.isValid !== false) {
+        const dist = Math.round(direct.position.distanceTo(me) * 10) / 10;
+        if (dist <= TRADE_FIND_R) {
+          if (direct.name !== call.target) {
+            const actualType = direct.type === 'player' ? 'player' : (direct.name || direct.type || 'unknown');
+            const displayName = (direct.type === 'player' ? direct.username : null) || entityCustomName(bot, direct);
+            throw new SkillBlocked(
+              `entityId=${call.entityId}${displayName ? `（${displayName}）` : ''} 距离 ${dist} 格，实际实体类型为 ${actualType}，不是${zhEntity(call.target)}，无法用 trade 打开原版村民交易；`
+              + `若为插件 NPC 商店或交互界面，改用 {"skill":"use","target":"${actualType}","entityId":${call.entityId}}`,
+            );
+          }
+          if (!canSeeEntity(bot, direct)) {
+            throw new SkillBlocked(`${zhEntity(call.target)} entityId=${call.entityId} 距离 ${dist} 格但当前被遮挡；先靠近或换角度再交易`);
+          }
+        }
+      }
+      throw new SkillBlocked(`${zhEntity(call.target)} entityId=${call.entityId} 当前不可见、超出范围或编号已失效；重新观察后再选择`);
+    }
+    throw new SkillBlocked(`附近 ${TRADE_FIND_R} 格内没看见${zhEntity(call.target)}`);
+  }
   if (bestD > 3.5) await gotoGoal(bot, new goals.GoalFollow(entity, 2), ctx).catch(() => undefined);
   checkAbort(ctx);
   if (entity.isValid === false || (call.entityId !== undefined && bot.entities[String(call.entityId)] !== entity)) {

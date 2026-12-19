@@ -1,6 +1,7 @@
 /** Conservative geometry gate for public observations. Unloaded is unknown. */
 import { Vec3 } from 'vec3';
 import type { Bot } from 'mineflayer';
+import { positiveDimension } from './geometry.ts';
 import { bindEntityIdentityResolver, observedEntityIdentity } from './entity-identity.ts';
 type Point={x:number;y:number;z:number};
 const observationSources=new WeakMap<object,Bot>();
@@ -155,7 +156,7 @@ function sampleActorSight(bot:any,entity:any,cone:boolean|undefined,shoulders:bo
   const eye={x:self.position.x,y:self.position.y+(Number.isFinite(self.eyeHeight)?self.eyeHeight:1.62),z:self.position.z};
   let unknown=false, tested=false;
   function sample(part:number, offsetX=0, offsetZ=0):boolean {
-    const point={x:p.x+offsetX,y:p.y+(entity.height??1)*part,z:p.z+offsetZ};
+    const point={x:p.x+offsetX,y:p.y+positiveDimension(entity.height,1)*part,z:p.z+offsetZ};
     const dx=point.x-eye.x,dy=point.y-eye.y,dz=point.z-eye.z,flat=Math.hypot(dx,dz);
     if(cone??scope.view==='camera'){
       const diff=Math.atan2(Math.sin(Math.atan2(-dx,-dz)-(self.yaw??0)),Math.cos(Math.atan2(-dx,-dz)-(self.yaw??0)));

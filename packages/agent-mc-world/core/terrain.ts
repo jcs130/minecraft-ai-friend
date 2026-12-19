@@ -37,6 +37,8 @@ import type { WorldIdentityObservation } from '../src/contracts/world-scope.ts';
 import { signTextSnapshot, type SignTextSnapshot } from './sign-read.ts';
 import { entityMaxHealth } from './entity-max-health.ts';
 import { displayOnlyPlayerProfile, entityDisplayLabel, entityIdentityOwnedBySelf, observedEntityIdentity, type EntityIdentity } from './entity-identity.ts';
+import { positiveDimension } from './geometry.ts';
+export { positiveDimension } from './geometry.ts';
 export { WATER_BLOCKS } from './fluid-blocks.ts';
 export { BURNING_BLOCKS, SCORCHING_FLOOR } from './hazard-geometry.ts';
 
@@ -1172,12 +1174,13 @@ export function canSeeBlockAt(bot: any, p: { x: number; y: number; z: number }):
 export function canSeeEntity(bot: any, e: any): boolean {
   const me = bot.entity;
   // raycast 的迭代器要求真 Vec3(内部调 .minus/.plus),裸 {x,y,z} 会在首次求交时崩
-  const eye = new Vec3(me.position.x, me.position.y + (me.eyeHeight ?? 1.62), me.position.z);
+  const eye = new Vec3(me.position.x, me.position.y + positiveDimension(me.eyeHeight, 1.62), me.position.z);
   // 与方块同一条透光集:隔窗看见村民和隔窗看见箱子是同一件事
   const match = (hit: any, iter: any): boolean =>
     blocksSight(hit?.name) && iter.intersect(hit.shapes, hit.position) != null;
+  const height = positiveDimension(e.height, 1);
   return [0.25, 0.5, 0.85].some(part => {
-    const tgt = new Vec3(e.position.x, e.position.y + (e.height ?? 1) * part, e.position.z);
+    const tgt = new Vec3(e.position.x, e.position.y + height * part, e.position.z);
     const delta = tgt.minus(eye), dist = delta.norm();
     return dist < 0.001 || bot.world.raycast(eye, delta.scaled(1 / dist), dist, match) === null;
   });

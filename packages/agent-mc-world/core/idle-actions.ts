@@ -1,6 +1,6 @@
 import type { Bot, ControlState } from 'mineflayer';
 import { Vec3 } from 'vec3';
-import { canSeeBlockAt, canSeeEntity } from './terrain.ts';
+import { canSeeBlockAt, canSeeEntity, positiveDimension } from './terrain.ts';
 import type { IdleBehaviorCandidate } from './idle-behavior.ts';
 import { spatialBody } from './spatial-site.ts';
 import { sampleIdleRoam, executeIdleRoam, idleRoamCanStart, type IdleRoam } from './idle-roam.ts';
@@ -99,7 +99,7 @@ export function loadedSight(bot: Bot, to: Point): boolean {
 
 function visibleEntity(bot: Bot, entity: Bot['entity']): boolean {
   if (entity.isValid === false || entity.id === bot.entity.id || distance(bot.entity.position, entity.position) > 8) return false;
-  const target = entity.position.offset(0, (entity.height ?? 1) * 0.5, 0);
+  const target = entity.position.offset(0, positiveDimension(entity.height, 1) * 0.5, 0);
   return loadedSight(bot, target) && canSeeEntity(bot, entity);
 }
 
@@ -202,7 +202,7 @@ export function sampleIdleActions(bot: Bot, options: {
         : ANIMALS.has(entity.name ?? '') ? 'look_animal' : entity.name === 'item' ? 'look_item' : null;
     if (!id || state.targets[id]) continue;
     state.targets[id] = { entityId: entity.id, ...(entity.username ? { playerName: entity.username } : {}),
-      point: point(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0)) };
+      point: point(entity.position.offset(0, positiveDimension(entity.height, 1) * 0.5, 0)) };
     allowed.add(id);
   }
   if (typeof bot.findBlocks === 'function' && typeof bot.canSeeBlock === 'function') {
@@ -416,7 +416,7 @@ export async function executeIdleAction(bot: Bot, id: string, sceneState: Record
         if (target.entityId !== undefined) {
           const entity = bot.entities[target.entityId];
           if (!entity || !visibleEntity(bot, entity)) return;
-          aim = entity.position.offset(0, (entity.height ?? 1) * 0.5, 0);
+          aim = entity.position.offset(0, positiveDimension(entity.height, 1) * 0.5, 0);
         } else if (target.block) {
           const block = bot.blockAt(new Vec3(target.block.position.x, target.block.position.y, target.block.position.z));
           if (!block || block.name !== target.block.name || !loadedSight(bot, aim)

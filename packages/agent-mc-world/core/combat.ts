@@ -54,7 +54,7 @@ import {
 } from './policy.ts';
 import { zhEntity, zhName } from './names.ts';
 import { zhErrorText } from './receipt.ts';
-import { BURNING_BLOCKS, SCORCHING_FLOOR, bodyInWater, canSeeEntity, findBankCell, headInWater } from './terrain.ts';
+import { BURNING_BLOCKS, SCORCHING_FLOOR, bodyInWater, canSeeEntity, findBankCell, headInWater, positiveDimension } from './terrain.ts';
 import { headWaterObservation } from './water-observation.ts';
 import { piglinIsHostile } from './piglin.ts';
 import { corridorSafe } from './idle-actions.ts';
@@ -331,8 +331,8 @@ type EndReason = 'clear' | 'lost-sight' | 'flee' | 'timeout' | 'stuck' | 'mc_sto
 /** 眼睛到实体 AABB 最近点的距离 */
 function aabbReach(bot: Bot, e: { position: Vec3; height?: number; width?: number }): number {
   const eye = bot.entity.position.offset(0, EYE, 0);
-  const w = (e.width ?? 0.6) / 2;
-  const h = e.height ?? 1.8;
+  const w = positiveDimension(e.width, 0.6) / 2;
+  const h = positiveDimension(e.height, 1.8);
   const cx = Math.max(e.position.x - w, Math.min(eye.x, e.position.x + w));
   const cy = Math.max(e.position.y, Math.min(eye.y, e.position.y + h));
   const cz = Math.max(e.position.z - w, Math.min(eye.z, e.position.z + w));
@@ -342,7 +342,7 @@ function aabbReach(bot: Bot, e: { position: Vec3; height?: number; width?: numbe
 /** 从某只眼睛看不看得见这只怪(苦力怕引信全程要视线,断视线即熄) */
 function hasLosFrom(bot: Bot, eye: Vec3, e: { position: Vec3; height?: number }): boolean {
   try {
-    const to = e.position.offset(0, (e.height ?? 1.8) * 0.6, 0);
+    const to = e.position.offset(0, positiveDimension(e.height, 1.8) * 0.6, 0);
     const d = to.minus(eye);
     const len = d.norm();
     if (len < 0.5) return true;
@@ -386,6 +386,8 @@ export class CombatSession {
   private readonly busyLog: Array<{ from: number; to: number }> = [];
   /** 打过我们的实体(末影人只有惹过我们才进目标池) */
   private readonly provoked = new Set<number>();
+  /** 本场用投射物打中过我们的实体(含协议未标注 species 的远程怪) */
+  private readonly provokedRanged = new Set<number>();
   private readonly provokedPlayers = new Map<number, Bot['entities'][number]>();
   /** 我们出手打过的:关联目标死亡的观察，不据此认领本人击杀。 */
   private readonly struck = new Map<number, DeathTargetIdentity>();
@@ -750,6 +752,7 @@ export class CombatSession {
   onConnectionLost(): void {
     this.deferredHit = null;
     this.provokedPlayers.clear();
+    this.provokedRanged.clear();
     this.cursorRecovery = null;
     if (this.state !== 'idle') this.end('gone');
     else this.cancelRanged();
@@ -759,6 +762,7 @@ export class CombatSession {
   inhibit(): void {
     this.deferredHit = null;
     this.provokedPlayers.clear();
+    this.provokedRanged.clear();
     if (this.state !== 'idle') this.end('inhibited');
     else this.cancelRanged();
   }
@@ -792,7 +796,10 @@ export class CombatSession {
     const isPlayerAttacker = attacker?.type === 'player';
     const recordProvocation = () => {
       if (isPlayerAttacker) this.provokedPlayers.set(attackerId, attacker);
-      else this.provoked.add(attackerId);
+      else {
+        this.provoked.add(attackerId);
+        if (projectile) this.provokedRanged.add(attackerId);
+      }
     };
     if (this.state === 'retreating') {
       this.retreatHits += 1;
@@ -832,19 +839,28 @@ export class CombatSession {
         target: captureDeathTarget(attacker), id: attackerId, name, until: Date.now() + 3_000 };
     }
     if (this.opts.taskEquipping?.()) {
-      if (!isPlayerAttacker) this.provoked.add(attackerId);
+      if (!isPlayerAttacker) {
+        this.provoked.add(attackerId);
+        if (projectile) this.provokedRanged.add(attackerId);
+      }
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-equip',
         msg: '换装仍等待装备回执，受击未另起战斗', data: { attackerId, name, health: this.opts.getBot()?.health } });
       return true;
     }
     if (this.opts.taskEating?.()) {
-      if (!isPlayerAttacker) this.provoked.add(attackerId);
+      if (!isPlayerAttacker) {
+        this.provoked.add(attackerId);
+        if (projectile) this.provokedRanged.add(attackerId);
+      }
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-eat',
         msg: '进食仍持有主手，受击未另起战斗', data: { attackerId, name, health: this.opts.getBot()?.health } });
       return true;
     }
     if (this.opts.taskEscaping?.()) {
-      if (!isPlayerAttacker) this.provoked.add(attackerId);
+      if (!isPlayerAttacker) {
+        this.provoked.add(attackerId);
+        if (projectile) this.provokedRanged.add(attackerId);
+      }
       const bot = this.opts.getBot();
       if (bot && t.fleeHealth > 0 && (bot.health ?? 20) < t.fleeHealth) this.opts.onLowHealth?.(bot);
       this.opts.diag?.write({ lane: 'combat', event: 'hurt-during-escape',
@@ -979,9 +995,9 @@ export class CombatSession {
     const health = metaOf(bot, entity, 'health');
     if (typeof health !== 'number' || !Number.isFinite(health) || health <= 0) return false;
     const p = entity.position, me = bot.entity.position, flat = Math.hypot(p.x - me.x, p.z - me.z);
-    if (!Number.isFinite(flat) || flat > (RANGED.has(hit.name) ? 20 : t.chaseMax + 4)
+    if (!Number.isFinite(flat) || flat > (RANGED.has(hit.name) || this.provokedRanged.has(hit.id) ? 20 : t.chaseMax + 4)
       || (t.arena && Math.abs(p.y - me.y) > 4)
-      || !loadedSight(bot, { x: p.x, y: p.y + (entity.height ?? 1) * 0.5, z: p.z })
+      || !loadedSight(bot, { x: p.x, y: p.y + positiveDimension(entity.height, 1) * 0.5, z: p.z })
       || !canSeeEntity(bot, entity)) return false;
     this.opts.diag?.write({ lane: 'combat', event: 'hurt-after-handoff',
       msg: '主手已交还，复核受击目标仍在视野内', data: { attackerId: hit.id, name: hit.name } });
@@ -1340,7 +1356,7 @@ export class CombatSession {
       // A ranged attacker identified from an unattributed hit may be farther
       // than the normal pursuit radius. Keep that specific threat in the fight
       // instead of entering the "empty arena" hold while still taking arrows.
-      if (flat > maxFlat && !(provoked && RANGED.has(name) && flat <= 20)) continue;
+      if (flat > maxFlat && !(provoked && (RANGED.has(name) || this.provokedRanged.has(e.id)) && flat <= 20)) continue;
       // 试炼塔楼层上下重叠，不能把隔层怪当成本层卡关目标。
       if (t.arena && Math.abs(e.position.y - bot.entity.position.y) > 4) continue;
       out.push({ id: e.id, name, ent: e as never, pos: e.position, reach: aabbReach(bot, e as never), flat,
@@ -1367,6 +1383,10 @@ export class CombatSession {
         : this.bot?.entities[foe.id]?.uuid === selected.uuid);
   }
 
+  private isRangedThreat(foe: { id: number; name: string }): boolean {
+    return RANGED.has(foe.name) || this.provokedRanged.has(foe.id);
+  }
+
   /** An admitted explicit target stays selected while present and visible. */
   private pick(foes: Foe[]): Foe | null {
     const noFight = this.noFightSet();
@@ -1380,7 +1400,7 @@ export class CombatSession {
       let s = f.reach;
       // 已引爆的苦力怕应躲避而非硬贴近战；贴身/近距已在输出的敌对目标优先清掉
       if (bot && f.name === 'creeper' && creeperFuseActive(bot, f.ent)) s += 4.0;
-      if (this.provoked.has(f.id) && RANGED.has(f.name) && f.flat <= 14) s -= 1.5;
+      if (this.provoked.has(f.id) && this.isRangedThreat(f) && f.flat <= 14) s -= 1.5;
       return Math.max(0.1, s);
     };
     const best = [...pool].sort((a, b) => score(a) - score(b))[0];
@@ -1404,7 +1424,7 @@ export class CombatSession {
     if (crowd >= KB_CROWD) return 'kb';
     const others = foes.filter((f) => f.id !== target.id).map((f) => f.flat).sort((a, b) => a - b);
     const space = others.length === 0 || others[0] > SOLO_SPACE;
-    if (space || RANGED.has(target.name)) return 'crit';
+    if (space || this.isRangedThreat(target)) return 'crit';
     return 'kb';
   }
 
@@ -1714,7 +1734,7 @@ export class CombatSession {
    */
   private aimAt(bot: Bot, f: Foe): void {
     const y = f.reach <= REACH_MAX
-      ? f.pos.y + (f.ent.height ?? 1.8) * 0.75
+      ? f.pos.y + positiveDimension(f.ent.height, 1.8) * 0.75
       : bot.entity.position.y + EYE;
     void bot.lookAt(new Vec3(f.pos.x, y, f.pos.z), true).catch(() => undefined);
   }
@@ -1910,8 +1930,8 @@ export class CombatSession {
     void ranged.shoot({
       id: target.id,
       position: target.pos,
-      height: target.ent.height,
-      width: target.ent.width,
+      height: positiveDimension(target.ent.height, 1.8),
+      width: positiveDimension(target.ent.width, 0.6),
     }, owner).then(result => {
       if (result.kind === 'blocked') this.onRangedBlocked(owner, target.id, result);
     }).catch((error: unknown) => {
@@ -2038,7 +2058,7 @@ export class CombatSession {
     // 它以 v 逼近,我就以 v 后退(spacing,单独值 1.8×)
     const tx = target.pos.x - me.x, tz = target.pos.z - me.z;
     const tlen = Math.hypot(tx, tz) || 1;
-    const ideal = RANGED.has(target.name) ? RANGED_STOP : t.space;
+    const ideal = this.isRangedThreat(target) ? RANGED_STOP : t.space;
     const tv = (target.ent as unknown as { velocity?: { x: number; z: number } }).velocity;
     const closing = tv ? -((tv.x * tx + tv.z * tz) / tlen) * 20 : 0;
     const err = (target.reach - closing * SPACE_PREDICT_S) - ideal;
@@ -2454,8 +2474,8 @@ export class CombatSession {
 
   /** 远程怪在射程内且近处没贴脸的就举着;出手前放下(抬起要 5 tick 才生效) */
   private shieldLogic(bot: Bot, foes: Foe[], now: number): void {
-    const ranged = foes.some((f) => RANGED.has(f.name) && f.flat < 18);
-    const closeMelee = foes.some((f) => !RANGED.has(f.name) && f.reach < 3.2);
+    const ranged = foes.some((f) => this.isRangedThreat(f) && f.flat < 18);
+    const closeMelee = foes.some((f) => !this.isRangedThreat(f) && f.reach < 3.2);
     const want = ranged && !closeMelee && now >= this.shieldHoldUntil;
     if (want && !this.shieldUp) this.raiseShield(bot);
     if (!want && this.shieldUp) this.lowerShield(bot);
@@ -3009,6 +3029,7 @@ export class CombatSession {
     this.pathTargetId = -1;
     this.busyLog.push({ from: this.startedAt, to: Date.now() });
     this.provoked.clear();
+    this.provokedRanged.clear();
     this.provokedPlayers.clear();
     // 够不着收工的怪下一拍还在圈里:不设冷却就是 1 秒一开(见 STUCK_COOLDOWN_MS)
     if (reason === 'stuck') this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + STUCK_COOLDOWN_MS);

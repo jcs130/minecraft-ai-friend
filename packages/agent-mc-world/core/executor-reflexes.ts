@@ -1906,11 +1906,23 @@ export class Reflexes {
       return;
     }
     const attacker = actor.entity;
+    const attackerRecord = attacker as (typeof attacker & {
+      entityType?: unknown; kind?: unknown; width?: unknown; height?: unknown; metadata?: unknown;
+    }) | undefined;
     this.opts.diag?.write({ lane: 'reflex', event: 'damage-source',
       msg: `${evidence.origin === 'packet' ? '原始伤害包' : '实体受击事件'}的来源绑定实体 ${actor.id} (${actor.name})`,
       data: { origin: evidence.origin, sequence: evidence.sequence, sourceType: evidence.sourceType,
-        causeId: evidence.causeId, directId: evidence.directId,
-        loaded: !!attacker?.isValid, attacker: actor.name, health: bot.health } });
+        causeId: evidence.causeId, directId: evidence.directId, projectile: evidence.projectile,
+        loaded: !!attacker?.isValid, attacker: actor.name, health: bot.health,
+        ...(!attacker?.name || attacker.name === 'unknown' ? {
+          entityName: attacker?.name ?? null,
+          entityType: attacker?.type ?? null,
+          entityProtocolType: attackerRecord?.entityType ?? null,
+          entityKind: attackerRecord?.kind ?? null,
+          width: attackerRecord?.width ?? null,
+          height: attackerRecord?.height ?? null,
+          metaLen: Array.isArray(attackerRecord?.metadata) ? attackerRecord.metadata.length : 0,
+        } : {}) } });
     // 战斗会话在场就归它:反击、血线撤退、退出闸门都是它的(反射这套 10 秒挥两下
     // 保留为 combat.enabled 关掉时的降级行为)
     if (this.opts.taskHurt?.(actor.id, actor.name)) return;

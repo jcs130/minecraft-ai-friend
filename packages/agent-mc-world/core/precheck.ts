@@ -9,7 +9,7 @@
  *
  * 不 equip、place、寻路或发包；goto 的路线试算成本较高，只由 dryRun 显式调用。
  */
-import { isAnyBoatEntityName } from './boat-entities.ts';
+import { isAnyBoatEntityName, isChestBoatEntityName } from './boat-entities.ts';
 import type { Bot } from 'mineflayer';
 import { craftItemDef, registeredCraftItem } from './craft-product.ts';
 import type { SkillCall } from './skills.ts';
@@ -22,6 +22,7 @@ import { namedMealRetryMs, pausedMeals } from './auto-meal.ts';
 import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId } from './nutrition.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
+import { entityCustomName } from './entity-facts.ts';
 import { zhDimension, zhEntity, zhName } from './names.ts';
 import { heldInventoryCursor, invItemNamed, missingTossItem, noSuchItem } from './inventory.ts';
 import { itemCustomName } from './item-display.ts';
@@ -655,17 +656,47 @@ function precheckBuild(
   return null;
 }
 
-/** 活物当前不在目标半径内仅报告 soft；它可能在步骤执行前进入范围。 */
-function precheckTarget(bot: Bot, target: string, radius: number, rule: string): PrecheckNote | null {
+/** 活物当前不在目标半径内仅报告 soft；指定 entityId 若为另一类型（如 player 型 NPC）则直接指明。 */
+function precheckTarget(bot: Bot, target: string, radius: number, rule: string, entityId?: number): PrecheckNote | null {
   if (!target) return null;
   const want = String(target).toLowerCase();
-  let near = 0;
   const p = bot.entity?.position;
   if (!p) return null;
+  if (entityId !== undefined) {
+    const direct = bot.entities?.[entityId] as {
+      id?: number; name?: string; username?: string; type?: string; isValid?: boolean;
+      position?: { x: number; y: number; z: number };
+    } | undefined;
+    if (direct && direct !== bot.entity && direct.isValid !== false && direct.position) {
+      const dist = Math.hypot(direct.position.x - p.x, direct.position.y - p.y, direct.position.z - p.z);
+      if (dist <= radius) {
+        const matched = want === 'chest_boat'
+          ? isChestBoatEntityName(direct.name)
+          : want === 'player'
+            ? direct.type === 'player'
+            : (direct.type === 'player' ? direct.username : direct.name)?.toLowerCase() === want;
+        if (matched) return null;
+        const actualType = direct.type === 'player' ? 'player' : (direct.name || direct.type || 'unknown');
+        const displayName = (direct.type === 'player' ? direct.username : null) || entityCustomName(bot as never, direct as never);
+        return {
+          level: 'soft',
+          rule: `${rule}.typeMismatch`,
+          text: `entityId=${entityId}${displayName ? `（${displayName}）` : ''} 的实际实体类型为 ${actualType}，不是${zhEntity(target)}；`
+            + `若要交互请改用 {"skill":"use","target":"${actualType}","entityId":${entityId}}`,
+        };
+      }
+    }
+  }
+  let near = 0;
   for (const e of Object.values(bot.entities ?? {})) {
-    const n = String((e as { name?: string }).name ?? '').toLowerCase();
-    if (n !== want) continue;
-    const q = (e as { position?: { x: number; y: number; z: number } }).position;
+    const rec = e as { name?: string; username?: string; type?: string; position?: { x: number; y: number; z: number } };
+    if (e === bot.entity) continue;
+    const matched = want === 'player'
+      ? rec.type === 'player' || String(rec.name ?? '').toLowerCase() === 'player'
+      : String(rec.name ?? '').toLowerCase() === want
+        || (rec.type === 'player' && String(rec.username ?? '').toLowerCase() === want);
+    if (!matched) continue;
+    const q = rec.position;
     if (!q) continue;
     if (Math.hypot(q.x - p.x, q.y - p.y, q.z - p.z) <= radius) near++;
   }
@@ -897,7 +928,8 @@ export function precheckStep(bot: Bot, call: SkillCall, deps: PrecheckDeps,
             ?? precheckBedHere(bot, call as { at?: unknown }, deps);
         }
         const tgt = (call as { target?: string }).target;
-        if (tgt) return precheckTarget(bot, tgt, 32, 'use.noTarget');
+        const eid = (call as { entityId?: number }).entityId;
+        if (tgt) return precheckTarget(bot, tgt, 32, 'use.noTarget', eid);
         return precheckBedHere(bot, call as { at?: unknown }, deps);
       }
       case 'attack': return precheckAttack(bot, call);
