@@ -428,7 +428,8 @@ describe('Reflexes de-hardcoded hurt, water-trap, and fall-stop controls', () =>
     }
   });
 
-  it('waterTrapEscape: false skips onWaterTrap teleport while still reporting water stall', async () => {
+  it.each(['disabled','repeated','unrelated','air','hold','dry'] as const)(
+    'water trap requires fresh, repeated drowning evidence before early escape (%s)', async scenario => {
     const h = methodHarness('1.21.1');
     try {
       for (let x = -14; x <= 14; x++) {
@@ -457,16 +458,49 @@ describe('Reflexes de-hardcoded hurt, water-trap, and fall-stop controls', () =>
         fightBack: () => false,
         fleeHealth: () => 6,
         onWaterTrap,
-        waterTrapEscape: () => false,
+        waterTrapEscape: () => scenario !== 'disabled' && scenario !== 'hold',
         reactCooldownSec: () => 8,
         antiDrown: () => true,
         emergencyDrown: () => true,
         antiLava: () => false,
       });
       reflexes.start();
-      await vi.advanceTimersByTimeAsync(95_000);
-      expect(onWaterTrap).not.toHaveBeenCalled();
-      expect(reports.map(r => r.text).join('\n')).toContain('已关闭自动传送脱困');
+      if (scenario === 'disabled') {
+        await vi.advanceTimersByTimeAsync(95_000);
+        expect(onWaterTrap).not.toHaveBeenCalled();
+        expect(reports.map(r => r.text).join('\n')).toContain('已关闭自动传送脱困');
+      } else {
+        const hit = (source = 'minecraft:drown', echo = false) => {
+          if (!echo) {
+            h.bot.health -= 2;
+            h.bot._client.emit('update_health',{health:h.bot.health});
+          }
+          h.bot._client.emit('damage_event',{entityId:h.bot.entity.id, nativeDecodedIds:true,
+            nativeSourceType:source, sourceCauseId:-1, sourceDirectId:-1});
+        };
+        await vi.advanceTimersByTimeAsync(5_000);
+        hit(); hit('minecraft:drown', true);
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(onWaterTrap).not.toHaveBeenCalled();
+        if (scenario === 'air') {
+          // An opening appeared during backoff. A fresh scan must take it.
+          h.set(1,66,0,'air'); h.set(1,67,0,'air'); h.set(1,68,0,'air');
+        }
+        if (scenario === 'dry') {
+          h.set(0,66,0,'air'); h.set(0,67,0,'air');
+          await vi.advanceTimersByTimeAsync(700);
+          h.set(0,66,0,'water'); h.set(0,67,0,'water');
+        }
+        hit(scenario === 'unrelated' ? 'minecraft:fall' : 'minecraft:drown');
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(onWaterTrap).toHaveBeenCalledTimes(scenario === 'repeated' ? 1 : 0);
+        if (scenario === 'hold') expect(reports.map(r => r.text).join('\n')).toContain('已关闭自动传送脱困');
+        if (scenario === 'repeated') {
+          hit();
+          await vi.advanceTimersByTimeAsync(4_000);
+          expect(onWaterTrap).toHaveBeenCalledTimes(1);
+        }
+      }
       reflexes.stop();
     } finally {
       h.close();
