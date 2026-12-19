@@ -72,8 +72,59 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention>):
   const hold = ordered.find(g => g.status === 'blocked' && g.recheckHold)
     ?? ordered.find(g => g.status === 'blocked')
     ?? (!first ? ordered.find(g => g.status === 'paused') : undefined);
+  const otherRechecks = !first
+    ? ordered.filter(g => g !== hold && g.status === 'blocked' && g.recheckHold)
+    : [];
+  const otherRecheckTag = otherRechecks.length
+    ? '；另 ' + otherRechecks.map(g => ref(g)).join('/') + ' 亦待核实 resume'
+    : '';
   const why = hold ? ' · ' + ref(hold) + (hold.recheckHold ? '已改计划，旧阻塞待核实:' : hold.status === 'paused' ? '暂停:' : '阻塞:')
-    + clip(hold.blockerReason ?? '查原目标', 24) + '，条件变化核实后 resume' : '';
+    + clip(hold.blockerReason ?? '查原目标', 24) + '，条件变化核实后 resume' + otherRecheckTag : '';
   const rest = ordered.filter(g => g !== first).map(g => ref(g) + ' ' + clip(g.text, 25));
   return [clip(head + ' · ' + index + why, 265), ...rest].join(' · ');
+}
+
+const NOCTURNAL_MOB_GOAL_RE = /(?:骷髅(?!马)|skeleton(?!_horse)|僵尸(?!村民|猪灵)|zombie(?!_villager|_piglin)|苦力怕|爬行者|creeper|幻翼|phantom|夜怪|刷夜怪|(?:刷|打|猎|狩猎|收集|获取|攒|交付).{0,14}(?:骨头|bones?|腐肉|火药|gunpowder))/iu;
+const WITHER_ONLY_RE = /(?:凋灵骷髅|凋零骷髅|wither_skeleton)/iu;
+
+function hasDaylightCycle(snap: Pick<WorldSnapshot, 'dimension' | 'world'>): boolean {
+  const dimType = String(snap.world?.dimensionType ?? '').toLowerCase();
+  if (dimType) {
+    if (dimType.includes('nether') || dimType.includes('end')) return false;
+    if (dimType.includes('overworld')) return true;
+  }
+  const dim = String(snap.dimension ?? '').toLowerCase();
+  if (dim.includes('nether') || dim.includes('the_end') || dim === 'end') return false;
+  return true;
+}
+
+function goalSeeksNocturnalMobs(goal: MinecraftGoal): boolean {
+  const pendingSteps = goal.plan.steps.filter(s => s.state === 'pending');
+  if (pendingSteps.length === 0) return false;
+  const text = [goal.text, goal.target ?? '', ...pendingSteps.map(s => s.do)].join(' ');
+  if (!NOCTURNAL_MOB_GOAL_RE.test(text)) return false;
+  if (WITHER_ONLY_RE.test(text)) {
+    const stripped = text.replace(new RegExp(WITHER_ONLY_RE.source, 'giu'), '');
+    if (!NOCTURNAL_MOB_GOAL_RE.test(stripped)) return false;
+  }
+  return true;
+}
+
+/** Concise survival cue when hunting nocturnal/undead mobs outdoors in sunlit daytime. */
+export function daytimeNocturnalGoalCue(
+  goals: readonly MinecraftGoal[],
+  snap: Pick<WorldSnapshot, 'dimension' | 'world' | 'timeOfDay' | 'light' | 'position'>,
+): string | null {
+  if (!goals.length || !hasDaylightCycle(snap)) return null;
+  if (!Number.isFinite(snap.timeOfDay) || snap.timeOfDay < 0 || snap.timeOfDay >= 12000) return null;
+  const sunlitOutdoors = snap.light !== null ? snap.light >= 12 : snap.position.y >= 55;
+  if (!sunlitOutdoors) return null;
+  const active = goals.filter(g => g.status !== 'blocked' && g.status !== 'paused');
+  const pool = active.length > 0 ? active : goals;
+  const nocturnalGoals = pool.filter(goalSeeksNocturnalMobs);
+  if (!nocturnalGoals.length) return null;
+  const hasDaytimeAlternative = goals.some(g => !goalSeeksNocturnalMobs(g));
+  return hasDaytimeAlternative
+    ? '[昼夜参考] 当前白天露天不刷骷髅/僵尸且亡灵怪见光燃烧；刷怪宜入地下矿洞/刷怪笼，或趁白天先推进其他建筑/采集目标，入夜再回地表。'
+    : '[昼夜参考] 当前白天露天不刷骷髅/僵尸且亡灵怪见光燃烧；白天刷怪宜下地下矿洞/找刷怪笼，或先采集/建造，入夜再回地表猎怪。';
 }

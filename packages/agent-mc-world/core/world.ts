@@ -206,7 +206,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
-import { goalAttention, goalContinuityLine } from './goal-attention.ts';
+import { daytimeNocturnalGoalCue, goalAttention, goalContinuityLine } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
@@ -779,6 +779,17 @@ export class MinecraftWorld implements World {
     dimension: string;
     scope: string;
   } | null = null;
+  private lastVisualSummary: {
+    at: number;
+    pos: { x: number; y: number; z: number };
+    dimension: string;
+    scope: string;
+    mode: string;
+    summary: string;
+  } | null = null;
+  private ambientVisualInFlight = false;
+  private ambientVisualAttemptAt = 0;
+  private ambientVisualController: AbortController | null = null;
   private connectedAtMs = 0;
   private lastCommentarySnapshotAt = 0;
   private submapTrail: Array<{ x: number; z: number }> = [];
@@ -2807,9 +2818,37 @@ export class MinecraftWorld implements World {
         ? goalContinuityLine(attention) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const returnTrip = this.returnHint(observedAt);
-    if(returnTrip) {
-      const goalPart=parts.find(p=>p.key==='goals');
-      if(goalPart) goalPart.text=returnTrip+'\n'+goalPart.text;
+    const goalPart = parts.find(p => p.key === 'goals');
+    if (returnTrip && goalPart) {
+      goalPart.text = returnTrip + '\n' + goalPart.text;
+    }
+    if (goalPart && goals.length > 0) {
+      const extraGoalLines: string[] = [];
+      const botForGoal = this.bridge.bot;
+      if (!attention.first && botForGoal?.entity && snap.invSynced && !nativeBodyBlockedReason(botForGoal)) {
+        const heldGoals = goals.filter(g => g.status === 'blocked' || g.status === 'paused');
+        if (heldGoals.length) {
+          const probeCtx = this.goalProbeContext(botForGoal);
+          const readySlots: string[] = [];
+          for (const g of heldGoals) {
+            const step = heldGoalCheck(g.plan, probeCtx);
+            if (step) readySlots.push(`#${g.slot}第${step}步`);
+          }
+          if (readySlots.length) {
+            extraGoalLines.push(`[待恢复核实] ${readySlots.join('、')}所列条件当前符合（未自动恢复），核实原阻碍解除后用 mc_goal {"resume":槽位}。`);
+          }
+        }
+      }
+      const daytimeCue = daytimeNocturnalGoalCue(goals, snap);
+      if (daytimeCue) extraGoalLines.push(daytimeCue);
+      if (extraGoalLines.length) {
+        const extra = extraGoalLines.join('\n');
+        const maxBase = Math.max(265, 485 - extra.length - 1);
+        const base = goalPart.text.length > maxBase
+          ? goalPart.text.slice(0, maxBase - 1).replace(/[\uD800-\uDBFF]$/u, '') + '…'
+          : goalPart.text;
+        goalPart.text = base + '\n' + extra;
+      }
     }
     if (materials) parts.push({key:'goalMaterials',text:materials});
     const last = this.lastFinishedTask;
@@ -4125,6 +4164,9 @@ export class MinecraftWorld implements World {
         this.hearingDetach?.();this.hearingDetach=null;this.attention.reset();
         this.methods.cancelForDisconnect('游戏连接已断开，原方法坐标和权限作废');
         this.visualInFlight?.controller.abort(new Error('游戏连接已断开'));
+        this.ambientVisualController?.abort(new Error('游戏连接已断开'));
+        this.ambientVisualController = null;
+        this.ambientVisualInFlight = false;
         this.analysisJobs.cancelAll();
         this.gameChat?.reset();
         this.resetPublicChatContext();
@@ -4251,6 +4293,11 @@ export class MinecraftWorld implements World {
     this.recentActionContracts.clear();
     this.resetFocusWindow();
     this.visualInFlight?.controller.abort(new Error('Minecraft World 已停止'));
+    this.ambientVisualController?.abort(new Error('Minecraft World 已停止'));
+    this.ambientVisualController = null;
+    this.ambientVisualInFlight = false;
+    this.lastVisualSummary = null;
+    this.ambientVisualAttemptAt = 0;
     this.analysisJobs.cancelAll();
     this.gameChat?.reset();
     this.resetPublicChatContext();
@@ -5536,13 +5583,172 @@ export class MinecraftWorld implements World {
     return unitGuidance(key,live.units,live.counts.conflicts,this.stockNow().carried);
   }
 
-  /** Light, per-request reminder that live VLM eyes are available when the agent has not looked recently. */
+  private static compactVisualSummary(raw: string, maxChars: number): string {
+    const cleaned = raw
+      .replace(/```[\s\S]*?```/gu, ' ')
+      .replace(/^\s{0,3}#{1,6}\s+/gmu, '')
+      .replace(/\*\*([^*]+)\*\*/gu, '$1')
+      .replace(/[`*_]/gu, '')
+      .replace(/^\s*[-•·]\s+/gmu, '')
+      .replace(/\r?\n+/gu, ' ')
+      .replace(/\s+/gu, ' ')
+      .trim();
+    if (!cleaned) return '';
+    if (cleaned.length <= maxChars) return cleaned;
+    return cleaned.slice(0, Math.max(1, maxChars - 1)).replace(/[\uD800-\uDBFF]$/u, '') + '…';
+  }
+
+  /** Rate-limited background VLM sight pass: keeps live Viewer PiP and visualSight fresh without blocking body or main LLM. */
+  protected maybeRunAmbientVisualReview(now = Date.now()): void {
+    if (this.shuttingDown || this.ambientVisualInFlight || this.visualInFlight) return;
+    const host = this.host;
+    const review = host?.reviewMinecraftScene;
+    const bridge = this.bridge;
+    const bot = bridge?.bot;
+    if (!host || !review || !bridge?.connected || !bot?.entity || !bridge.viewerUrl || bridge.viewerKind === 'basic') return;
+    if (this.analysisJobs.hasActive('view')) return;
+    if (this.combat?.active || this.reflexes?.environmentOwnerKind || this.bodyInhibitReason) return;
+    if (nativeBodyBlockedReason(bot) || eyeInsideOpaqueBlock(bot)) return;
+    if (now - this.ambientVisualAttemptAt < 60_000) return;
+
+    const scope = this.realmKey();
+    const dim = normalizeDimension(bot.game?.dimension);
+    const pos = bot.entity.position;
+    const prev = this.lastVisualCapture;
+    const nearBp = this.prioritizedUnfinishedBlueprints(pos)
+      .find(({ dist }) => dist !== null && dist <= 32);
+
+    let reason: 'initial' | 'moved' | 'worksite' | 'periodic' | null = null;
+    if (!prev || prev.scope !== scope || prev.dimension !== dim) {
+      if (this.connectedAtMs <= 0 || now - this.connectedAtMs < 35_000) return;
+      reason = 'initial';
+    } else {
+      const ageMs = now - prev.at;
+      const moved = Math.hypot(pos.x - prev.pos.x, pos.z - prev.pos.z);
+      if (moved >= 56 && ageMs >= 90_000) reason = 'moved';
+      else if (nearBp && ageMs >= 180_000) reason = 'worksite';
+      else if (moved >= 6 && ageMs >= 180_000) reason = 'periodic';
+      else if (ageMs >= 300_000) reason = 'periodic';
+    }
+    if (!reason) return;
+
+    const focus = nearBp
+      ? `实景巡视工地 ${nearBp.design.key}：用1到2句简述建筑当前外观、结构缺口、出入口与周边阻挡。`
+      : '实景巡视周围环境：用1到2句简述眼前地形、建筑外观、可见生物或玩家与可行方向。';
+
+    this.ambientVisualAttemptAt = now;
+    this.ambientVisualInFlight = true;
+    const controller = new AbortController();
+    this.ambientVisualController = controller;
+    const timeout = setTimeout(() => {
+      controller.abort(new Error('后台实景视觉巡视超时（45秒）'));
+    }, 45_000);
+    timeout.unref?.();
+
+    const generation = this.connectionGeneration;
+    const worldKey = readWorldIdentity(bot).key;
+    const worldDim = worldDimensionOf(bot);
+    const sceneCurrent = () => !this.shuttingDown
+      && this.bridge?.bot === bot
+      && !!bot.entity
+      && this.connectionGeneration === generation
+      && readWorldIdentity(bot).key === worldKey
+      && worldDimensionOf(bot) === worldDim;
+
+    void (async () => {
+      try {
+        const callId = `ambient-sight-${now}`;
+        const { outcome: capture, structureEvidence } = await this.captureSceneReview(
+          { mode: 'third', focus },
+          { role: 'ambient', log: host.log, callId, signal: controller.signal },
+        );
+        if (!sceneCurrent() || controller.signal.aborted || capture.failed) return;
+        const image = capture.blobs?.find(blob => 'bytes' in blob && blob.mime === 'image/png');
+        if (!image || !('bytes' in image) || image.bytes.byteLength > SCENE_REVIEW_PNG_LIMIT) return;
+        const frame = this.visualFrames.get(capture);
+        frame?.gallery.setReview(frame.id, { status: 'pending' });
+        let summary: string;
+        try {
+          summary = await review({
+            kind: 'view',
+            png: image.bytes,
+            focus,
+            mode: 'third',
+            ...(structureEvidence.length ? { structureEvidence } : {}),
+          }, controller.signal);
+        } catch (err) {
+          frame?.gallery.setReview(frame.id, { status: 'failed', text: err instanceof Error ? err.message : String(err) });
+          throw err;
+        }
+        if (!sceneCurrent() || controller.signal.aborted) return;
+        frame?.gallery.setReview(frame.id, { status: 'completed', text: summary });
+        const curPos = this.bridge?.bot?.entity?.position ?? pos;
+        const doneAt = Date.now();
+        const curDim = normalizeDimension(this.bridge?.bot?.game?.dimension);
+        this.lastVisualCapture = {
+          at: doneAt,
+          pos: { x: curPos.x, y: curPos.y, z: curPos.z },
+          dimension: curDim,
+          scope,
+        };
+        const compact = MinecraftWorld.compactVisualSummary(summary, 160);
+        if (compact) {
+          this.lastVisualSummary = {
+            at: doneAt,
+            pos: { x: curPos.x, y: curPos.y, z: curPos.z },
+            dimension: curDim,
+            scope,
+            mode: 'third',
+            summary: compact,
+          };
+        }
+        this.diag.write({
+          lane: 'world',
+          event: 'ambient-visual-review',
+          msg: `[实景巡视/${reason}] ${compact || 'completed'}`,
+          data: { reason, mode: 'third', frameId: frame?.id ?? null, summaryChars: summary.length },
+        });
+      } catch (error) {
+        if (!controller.signal.aborted && !this.shuttingDown) {
+          this.diag.write({
+            lane: 'world',
+            event: 'ambient-visual-review-failed',
+            msg: error instanceof Error ? error.message : String(error),
+            level: 'debug',
+            data: { reason },
+          });
+        }
+      } finally {
+        clearTimeout(timeout);
+        if (this.ambientVisualController === controller) this.ambientVisualController = null;
+        this.ambientVisualInFlight = false;
+      }
+    })();
+  }
+
+  /** Light, per-request live VLM summary or sight reminder when the agent has not looked recently. */
   private visualSightCue(snap: WorldSnapshot, now: number, hasSiteConflict: boolean): string | null {
     if (!this.host?.reviewMinecraftScene || !this.bridge?.viewerUrl || this.bridge.viewerKind === 'basic') return null;
     if (this.visualInFlight || this.analysisJobs.hasActive('view')) return null;
     if (this.combat?.active || this.reflexes?.environmentOwnerKind || this.bodyInhibitReason) return null;
     const scope = this.realmKey();
     const dim = normalizeDimension(snap.dimension);
+    const cached = this.lastVisualSummary;
+    if (cached && cached.scope === scope && cached.dimension === dim) {
+      const ageMs = now - cached.at;
+      if (ageMs <= 360_000) {
+        const ageLabel = ageMs < 60_000 ? '刚刚' : `${Math.max(1, Math.round(ageMs / 60_000))}分前`;
+        const moved = Math.round(Math.hypot(snap.position.x - cached.pos.x, snap.position.z - cached.pos.z));
+        const moveTag = moved >= 12 ? `·移${moved}格` : '';
+        const prefix = `[实景视野 ${ageLabel}${moveTag}] `;
+        const suffix = hasSiteConflict && ageMs >= 120_000
+          ? '（工地冲突可用 mc_review_view godview 核对）'
+          : '（画面参考，坐标以读数为准；详看用 mc_review_view）';
+        const bodyMax = Math.max(40, 215 - prefix.length - suffix.length);
+        return prefix + MinecraftWorld.compactVisualSummary(cached.summary, bodyMax) + suffix;
+      }
+    }
+    if (this.ambientVisualInFlight) return null;
     const prev = this.lastVisualCapture;
     if (!prev || prev.scope !== scope || prev.dimension !== dim) {
       if (this.connectedAtMs <= 0 || now - this.connectedAtMs < 45_000) return null;
@@ -7545,12 +7751,25 @@ export class MinecraftWorld implements World {
           frame?.gallery.setReview(frame.id, { status: 'completed', text: summary });
           const curPos = this.bridge?.bot?.entity?.position;
           if (curPos) {
+            const doneAt = Date.now();
+            const curDim = normalizeDimension(this.bridge?.bot?.game?.dimension);
             this.lastVisualCapture = {
-              at: Date.now(),
+              at: doneAt,
               pos: { x: curPos.x, y: curPos.y, z: curPos.z },
-              dimension: normalizeDimension(this.bridge?.bot?.game?.dimension),
+              dimension: curDim,
               scope,
             };
+            const compact = MinecraftWorld.compactVisualSummary(summary, 160);
+            if (compact) {
+              this.lastVisualSummary = {
+                at: doneAt,
+                pos: { x: curPos.x, y: curPos.y, z: curPos.z },
+                dimension: curDim,
+                scope,
+                mode: resolvedMode,
+                summary: compact,
+              };
+            }
           }
           const evidence = purpose === 'structure_survey' ? capture.text.split('\n').at(-1) : undefined;
           const finalText = [capture.text.split('\n')[0], evidence, summary].filter(Boolean).join('\n');
@@ -12036,6 +12255,9 @@ export class MinecraftWorld implements World {
     if (!bot) return;
     this.hearingDetach?.();this.hearingDetach=attachHearing(bot,this.cfg.viewerAssetsDir??'');this.attention.reset();
     this.visualInFlight?.controller.abort(new Error('游戏连接代次已改变'));
+    this.ambientVisualController?.abort(new Error('游戏连接代次已改变'));
+    this.ambientVisualController = null;
+    this.ambientVisualInFlight = false;
     this.analysisJobs.cancelAll();
     this.gameChat?.reset();
     this.resetPublicChatContext();
@@ -12044,6 +12266,8 @@ export class MinecraftWorld implements World {
     this.requestFactsCache = null;
     this.connectedAtMs = Date.now();
     this.lastVisualCapture = null;
+    this.lastVisualSummary = null;
+    this.ambientVisualAttemptAt = 0;
     this.lastCommentarySnapshotAt = 0;
     const connectionGeneration = ++this.connectionGeneration;
     this.taskProgressReading.clear();
@@ -14490,6 +14714,7 @@ export class MinecraftWorld implements World {
       this.syncSpectator('周期重下');
     }
     this.armSnapshot(now);
+    this.maybeRunAmbientVisualReview(now);
     if (this.lastWorldEmitAt === 0) this.lastWorldEmitAt = now;
     if (now - this.lastWorldEmitAt < this.cfg.world.tickSec * 1000) return;
     this.reportWorldDelta();
