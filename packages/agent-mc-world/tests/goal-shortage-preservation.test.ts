@@ -1,0 +1,216 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { applyGoal, isTemporaryDeferralReason, parseGoal, type GoalTable } from '../core/goal-board.ts';
+import { createGoalCheckpoint, restoreGoalCheckpoint } from '../core/goal-checkpoint.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { methodHarness } from './method-harness.ts';
+
+const dirs: string[] = [];
+const scope = { realm: 'test', account: 'account', agent: 'fixture' };
+const makeTempDir = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cormy-goal-shortage-'));
+  dirs.push(dir);
+  return dir;
+};
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe('temporary material shortage goal preservation', () => {
+  it('rejects shortage-and-return drop reasons while keeping explicit cancellations allowed', () => {
+    for (const reason of [
+      '材料不够，得先去采丛林原木，这个目标先撤了，回头材料齐了再盖',
+      '缺料，先去砍木头回头再继续',
+      '木板不足，先撤了，等材料齐了再建',
+      '暂时缺料先搁一边',
+      'Not enough wood right now, going to gather logs and come back later',
+    ]) {
+      expect(isTemporaryDeferralReason(reason), reason).toBe('shortage');
+      const parsed = parseGoal({ drop: { slot: 2, expectedRevision: 2, reason } });
+      expect(parsed).toMatchObject({ code: 'MATERIAL_SHORTAGE_DROP', error: expect.stringContaining('block') });
+    }
+    for (const reason of [
+      '材料不够，委托人已明确取消',
+      '缺料且不再继续，永久撤销',
+      '分类存旧物无实际意义，换更实际的目标',
+      '重复目标，合并到 #1',
+    ]) {
+      expect(isTemporaryDeferralReason(reason), reason).toBeNull();
+      expect(parseGoal({ drop: { slot: 2, expectedRevision: 2, reason } })).toMatchObject({ kind: 'drop', slot: 2 });
+    }
+  });
+
+  it('rejects a shortage-admitting milestone on a sufficiency step but allows gap-recording steps', () => {
+    const t: GoalTable = { list: [] };
+    const add = parseGoal({
+      add: {
+        text: '在营地空地盖个小储物棚',
+        plan: [
+          { do: '去营地空地', judgment: '已到空地附近' },
+          { do: '查看材料是否够', judgment: '确认有足够方块' },
+          { do: '盖小棚子', judgment: '棚子完工' },
+        ],
+      },
+    }, t);
+    if ('error' in add) throw Error(add.error);
+    applyGoal(t, add, { day: 1, realTime: '2026-12-19T12:39:48.000+08:00', at: 1000 });
+    const step1 = parseGoal({ milestone: { slot: 1, step: 1, judgment: '已到附近' } }, t);
+    if ('error' in step1) throw Error(step1.error);
+    applyGoal(t, step1, { day: 1, realTime: '2026-12-19T12:40:03.000+08:00', at: 2000 });
+
+    const badStep2 = parseGoal({
+      milestone: { slot: 1, step: 2, judgment: '丛林原木剩4、丛林木板剩1，刚放了1块木板立柱，材料还缺，得再去采点木头' },
+    }, t);
+    if ('error' in badStep2) throw Error(badStep2.error);
+    const receipt = applyGoal(t, badStep2, { day: 1, realTime: '2026-12-19T12:40:04.000+08:00', at: 3000 });
+    expect(receipt).toContain('未满足「够用/足够」条件');
+    expect(t.list[0].plan.steps[1].state).toBe('pending');
+
+    // A later resolved clause is accepted.
+    const okStep2 = parseGoal({
+      milestone: { slot: 1, step: 2, judgment: '先前材料不够，但已补齐丛林木板16块，已经够用' },
+    }, t);
+    if ('error' in okStep2) throw Error(okStep2.error);
+    applyGoal(t, okStep2, { day: 1, realTime: '2026-12-19T12:45:00.000+08:00', at: 4000 });
+    expect(t.list[0].plan.steps[1].state).toBe('judged');
+
+    // A step explicitly asking to record gaps still accepts an honest shortage note.
+    const gapTable: GoalTable = { list: [] };
+    const addGap = parseGoal({
+      add: {
+        text: '复核木棚状态',
+        plan: [{ do: '复核营地可用材料', judgment: '记录实测位置、可用材料与半成品缺口' }],
+      },
+    }, gapTable);
+    if ('error' in addGap) throw Error(addGap.error);
+    applyGoal(gapTable, addGap, { day: 1, realTime: '2026-12-19T12:51:36.000+08:00', at: 5000 });
+    const recordGap = parseGoal({
+      milestone: { slot: 1, step: 1, judgment: '随身丛林木板0块，材料还缺，得再去采点木头' },
+    }, gapTable);
+    if ('error' in recordGap) throw Error(recordGap.error);
+    applyGoal(gapTable, recordGap, { day: 1, realTime: '2026-12-19T12:51:37.000+08:00', at: 6000 });
+    expect(gapTable.list[0].plan.steps[0].state).toBe('judged');
+  });
+
+  it('preserves blocked project across restart, handles slot reuse safely, and flags weakened criteria on revise/done', () => {
+    const t: GoalTable = { list: [] };
+    const add = parseGoal({
+      add: {
+        text: '搭临时木棚',
+        plan: [
+          { do: '备齐木板', verify: { source: 'inventory', item: 'jungle_planks', count: '>=8' } },
+          { do: '盖棚子', judgment: '棚子完工' },
+        ],
+      },
+    }, t);
+    if ('error' in add) throw Error(add.error);
+    applyGoal(t, add, { day: 1, realTime: '2026-12-19T12:40:50.000+08:00', at: 1000 });
+    // Put into slot 2 manually to replay slot reuse.
+    t.list[0].slot = 2;
+
+    // Temporary shortage drop fails without deleting slot #2.
+    expect(parseGoal({
+      drop: { slot: 2, expectedRevision: 1, reason: '材料不够，得先去采丛林原木，这个目标先撤了，回头材料齐了再盖' },
+    }, t)).toMatchObject({ code: 'MATERIAL_SHORTAGE_DROP' });
+    expect(t.list).toHaveLength(1);
+
+    // Block -> checkpoint restart -> resume preserves original plan & criteria.
+    const blk = parseGoal({ block: { slot: 2, reason: '丛林木板缺料，等待补料后继续' } }, t);
+    if ('error' in blk) throw Error(blk.error);
+    applyGoal(t, blk, { day: 1, realTime: '2026-12-19T12:41:00.000+08:00', at: 2000 });
+    const reloaded: GoalTable = { list: restoreGoalCheckpoint(createGoalCheckpoint(scope, t.list), scope) };
+    expect(reloaded.list[0]).toMatchObject({ slot: 2, status: 'blocked', revision: 1 });
+    expect(reloaded.list[0].plan.steps[0].verify).toMatchObject([{ source: 'inventory', item: 'jungle_planks', count: { op: '>=', n: 8 } }]);
+
+    // Weakening mechanical verify -> judgment marks criteriaWeakened across restart & done.
+    const rev = parseGoal({
+      revise: {
+        slot: 2,
+        expectedRevision: 1,
+        text: '搭临时木棚（仅记录当前缺口）',
+        reason: '木板耗尽，改为记录半成品',
+        plan: [
+          { do: '记录当前木板与缺口', judgment: '记录实测位置与缺口' },
+          { do: '收尾记录', judgment: '已记录' },
+        ],
+      },
+    }, reloaded);
+    if ('error' in rev) throw Error(rev.error);
+    const revReceipt = JSON.parse(applyGoal(reloaded, rev, { day: 1, realTime: '2026-12-19T12:51:36.000+08:00', at: 3000 }));
+    expect(revReceipt).toMatchObject({ kind: 'goal-revision', criteriaWeakened: true, goalCompleted: false });
+    expect(revReceipt.verificationNote).toContain('不代表原计划已全部达成');
+
+    // Resume after restart retains criteriaWeakened.
+    const reloaded2: GoalTable = { list: restoreGoalCheckpoint(createGoalCheckpoint(scope, reloaded.list), scope) };
+    expect(reloaded2.list[0].criteriaWeakened).toBe(true);
+    const res = parseGoal({ resume: 2 }, reloaded2);
+    if ('error' in res) throw Error(res.error);
+    applyGoal(reloaded2, res, { day: 1, realTime: '2026-12-19T12:52:00.000+08:00', at: 4000 });
+    for (const [step, judgment] of [[1, '实测0块木板，缺口已记录'], [2, '已记录完毕']] as const) {
+      const m = parseGoal({ milestone: { slot: 2, step, judgment } }, reloaded2);
+      if ('error' in m) throw Error(m.error);
+      applyGoal(reloaded2, m, { day: 1, realTime: '2026-12-19T12:52:10.000+08:00', at: 4000 + step * 10 });
+    }
+    const done = parseGoal({ done: 2 }, reloaded2);
+    if ('error' in done) throw Error(done.error);
+    const doneText = applyGoal(reloaded2, done, { day: 1, realTime: '2026-12-19T12:52:20.000+08:00', at: 5000 });
+    expect(doneText).toContain('仅代表修订后范围结案，不代表初始计划已全部达成');
+
+    // Slot reuse: add new goal into slot 2; stale v2 cancellation must NOT drop it.
+    const addNew = parseGoal({
+      add: { text: '新任务', plan: [{ do: '核对现场', judgment: '现场确认' }] },
+    }, reloaded2);
+    if ('error' in addNew) throw Error(addNew.error);
+    applyGoal(reloaded2, addNew, { day: 1, realTime: '2026-12-19T12:55:00.000+08:00', at: 6000 });
+    reloaded2.list[0].slot = 2;
+    const staleDrop = parseGoal({ drop: { slot: 2, expectedRevision: 2, reason: '旧目标已明确取消' } }, reloaded2);
+    if ('error' in staleDrop) throw Error(staleDrop.error);
+    expect(applyGoal(reloaded2, staleDrop, { day: 1, realTime: '2026-12-19T12:55:05.000+08:00', at: 6500 })).toContain('未撤销');
+    expect(reloaded2.list[0]).toMatchObject({ slot: 2, text: '新任务', revision: 1 });
+  });
+
+  it('surfaces live carried and observed stock hint when rejecting a shortage drop in world boundary', () => {
+    const dir = makeTempDir();
+    const h = methodHarness('1.21.1');
+    try {
+      const w = h.world as any;
+      installWorldIdentity(h.bot as never);
+      (h.bot._client as any).emit('login', { worldName: 'minecraft:overworld' });
+      w.goalLoadedRealm = w.realmKey();
+      w.bridge.invSynced = true;
+      h.bot.inventory.items = (() => [{ name: 'jungle_planks', count: 1 }]) as never;
+      Object.assign(w, {
+        recentMaterialStock: () => [
+          { source: 'chest:(2,64,0)', item: 'jungle_planks', count: 6, checkedAt: Date.now() },
+        ],
+      });
+      w.setGoal({
+        add: {
+          text: '营地储物棚',
+          plan: [
+            { do: '准备木板', verify: { source: 'inventory', item: 'jungle_planks', count: '>=8' } },
+            { do: '完工', judgment: '完工' },
+          ],
+        },
+      });
+      const out = w.setGoal({
+        drop: {
+          slot: 1,
+          expectedRevision: 1,
+          reason: '材料不够，得先去采丛林原木，这个目标先撤了，回头材料齐了再盖',
+        },
+      });
+      expect(out).toContain('[mc_goal 失败]');
+      expect(out).toContain('未撤销 #1');
+      expect(out).toContain('当前随身与已观察箱内线索');
+      expect(out).toContain('jungle_planks');
+      expect(out).toContain('归属');
+      expect(w.goalTable().list).toHaveLength(1);
+    } finally {
+      h.close();
+    }
+    void dir;
+  });
+});

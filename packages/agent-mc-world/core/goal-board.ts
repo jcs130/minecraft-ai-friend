@@ -49,6 +49,8 @@ export interface MinecraftGoal {
   resumedAt?: number;
   /** Revising a plan does not clear the previous hold or verify a new attempt. */
   recheckHold?: boolean;
+  /** Set when a revision removed or relaxed a mechanical verification criterion. */
+  criteriaWeakened?: boolean;
   /** 登记那一刻的游戏内天数;拿不到(没连上/服务端没给)为 null */
   day: number | null;
   /** 登记那一刻的现实时刻(部署时区的 nowIso 串) */
@@ -245,8 +247,57 @@ function repeatedSupplyGoal(list: MinecraftGoal[], op: Extract<GoalOp, {kind:'ad
     + '，未新增。核对原目标后用 revise 更新；不同工程请明确 siteId 或 projectId。';
 }
 
+/** Classify explicit deferral or temporary material-shortage clauses in a
+ * drop reason. Returns null for permanent cancellations or unrelated drops. */
+export function isTemporaryDeferralReason(reason: string): 'defer' | 'shortage' | null {
+  const permanentCancel = /(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续|明确放弃|彻底取消)/u.test(reason);
+  if (permanentCancel) return null;
+  const defer = /(?:^|[\s，,。;；:：]|目标|计划|项目|委托|任务)(?:先|暂时)?(?:暂缓|暂停|搁置一下|稍后继续|稍后再做|明天再做)(?=$|[\s，,。;；！!]|等)/u.test(reason)
+    || /^(?:pause|defer)(?: for now| until\b.*)?[.!]?$/iu.test(reason);
+  if (defer) return 'defer';
+  const shortage = /(?:材料|物资|原料|库存|木料|原木|木板|圆石|石头|方块|工具)(?:还|暂时|目前)?(?:不够|不足|不够用|短缺|缺(?:少|货)?)|缺料|缺少(?:材料|物资|原料|方块|木头|原木|木板|圆石)/u.test(reason);
+  const temporaryFollowup = /(?:回头.{0,16}(?:材料|物资|齐了?|够了?|再来|再盖|再建|再做|再继续|继续|补)|(?:材料|物资|原料|库存|东西)(?:齐了?|够了?|凑齐了?|补齐了?|到位了?)(?:之后|后)?(?:再|就)(?:来|盖|建|做|继续|开工|续建)|等.{0,16}(?:材料|物资|原料|库存|补足|凑齐|齐了|够了|恢复)(?:之后|后)?(?:再|再来|再继续|再盖|再建|再做|继续)|(?:先|得先|需要先|要先)(?:去)?(?:采|砍|挖|收|补|攒|备|找|拿|凑|合|制作|准备).{0,24}(?:再|回头|先撤|撤了)|先撤了|暂时先撤|暂撤|先搁|先停|稍后再|以后再|改天再)/u.test(reason);
+  if (shortage && temporaryFollowup) return 'shortage';
+  if (/\b(?:short on|out of|not enough|missing|lack(?:ing)?) (?:materials?|supplies|resources|blocks|wood|planks|logs|stone)\b.*\b(?:gather|collect|restock|later|come back|resume|once|when|temporar)/iu.test(reason)
+    || /\b(?:gather|collect|restock)\b.*\b(?:come back|resume|later)\b/iu.test(reason)) return 'shortage';
+  return null;
+}
+
+/** Detect when a revision removed a mechanical verify probe or lowered a
+ * required inventory/blueprint threshold so completion won't masquerade as
+ * proving the original plan. */
+function didWeakenCriteria(before: GoalPlan['steps'], after: GoalPlan['steps']): boolean {
+  const numericMin = (c: { op: '=' | '>=' | '<='; n: number } | null | undefined): number | null =>
+    c && (c.op === '>=' || c.op === '=') ? c.n : null;
+  for (let i = 0; i < before.length; i++) {
+    const prev = before[i];
+    if (!prev?.verify?.length) continue;
+    const match = (prev.id ? after.find(s => s.id === prev.id) : undefined) ?? after[i];
+    if (!match?.verify?.length) return true;
+    for (const probe of prev.verify) {
+      if (probe.source === 'inventory') {
+        const min = numericMin(probe.count);
+        const next = match.verify.find(p => p.source === 'inventory' && p.item === probe.item);
+        if (!next || next.source !== 'inventory') return true;
+        const nextMin = numericMin(next.count);
+        if (min !== null && (nextMin === null || nextMin < min)) return true;
+      } else if (probe.source === 'blueprint') {
+        const min = numericMin(probe.matched);
+        const next = match.verify.find(p => p.source === 'blueprint' && p.key === probe.key);
+        if (!next || next.source !== 'blueprint') return true;
+        if (probe.loaded === true && next.loaded !== true) return true;
+        const nextMin = numericMin(next.matched);
+        if (min !== null && (nextMin === null || nextMin < min)) return true;
+      } else if (!match.verify.some(p => isDeepStrictEqual(p, probe))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
-export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' } {
+export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' | 'MATERIAL_SHORTAGE_DROP' } {
   const operations = ['add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
   const extras = Object.keys(args).filter((key) => !operations.some((operation) => operation === key));
   if (extras.length > 0) {
@@ -475,9 +526,14 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     // A stated deferral must not silently delete a live slot. Recognize only
     // explicit disposition clauses, not a guessed obstacle or the task topic.
     // Never perform a different write on the caller's behalf.
-    const temporary = /(?:^|[\s，,。;；:：]|目标|计划|项目|委托|任务)(?:先|暂时)?(?:暂缓|暂停|搁置一下|稍后继续|稍后再做|明天再做)(?=$|[\s，,。;；！!]|等)/u.test(reason)
-      || /^(?:pause|defer)(?: for now| until\b.*)?[.!]?$/iu.test(reason);
-    if (temporary && !/(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续)/u.test(reason)) {
+    const deferral = isTemporaryDeferralReason(reason);
+    if (deferral === 'shortage') {
+      return {
+        code: 'MATERIAL_SHORTAGE_DROP',
+        error: `未撤销 #${slot}。临时缺料不要用 drop 永久删除目标或原验收标准。先用 {"block":{"slot":${slot},"reason":"..."}} 或 {"pause":${slot}} 保留进度，核对随身与已观察箱子库存（取用箱内物品前须确认归属或已获授权），补齐后再用 {"resume":${slot}} 继续。drop 仅用于已明确永久取消的目标。`,
+      };
+    }
+    if (deferral === 'defer') {
       return { error: `未撤销 #${slot}。暂缓用 {"pause":${slot}} 保留进度，条件恢复用 {"resume":${slot}}。drop 是永久撤销。` };
     }
     return { kind: 'drop', slot, confirmation: { expectedRevision, reason,
@@ -705,6 +761,8 @@ export function applyGoal(
     if (op.projectId !== undefined) hit.projectId = op.projectId;
     if (op.siteId !== undefined) hit.siteId = op.siteId;
     if (op.structureId !== undefined) hit.structureId = op.structureId;
+    const criteriaWeakened = didWeakenCriteria(before.plan.steps, op.plan.steps);
+    if (criteriaWeakened) hit.criteriaWeakened = true;
     hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
     if (hit.status === 'blocked') hit.recheckHold = true;
     delete hit.exploration;
@@ -712,6 +770,8 @@ export function applyGoal(
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
       ...(hit.recheckHold ? { status: 'blocked', previousBlocker: hit.blockerReason ?? null,
         next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
+      ...(criteriaWeakened ? { criteriaWeakened: true,
+        verificationNote: '原机械核验条件已移除或放宽；后续完成仅代表修订后范围，不代表原计划已全部达成。' } : {}),
       ...(op.restartAttempt?{attemptRestarted:true}:{}),hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
   }
   if (op.kind === 'block') {
@@ -823,9 +883,10 @@ export function applyGoal(
   table.list = table.list.filter((g) => g.slot !== op.slot);
   onAccepted?.();
   const verb = op.kind === 'done'
-    ? hit.plan.steps.some(step => step.judgment)
+    ? (hit.plan.steps.some(step => step.judgment)
       ? '已按宿主判断结案；判断原文已登记，系统未独立证明目标完成'
-      : '已按现场条件核验结案；只证明所列条件，不判定条件与目标的语义关系'
+      : '已按现场条件核验结案；只证明所列条件，不判定条件与目标的语义关系')
+      + (hit.criteriaWeakened ? '（注：本目标曾修订并移除或放宽原机械核验条件，仅代表修订后范围结案，不代表初始计划已全部达成）' : '')
     : '撤了(不是干完,是不干了)' + (op.confirmation ? '，原因：' + op.confirmation.reason : '');
   // 蓝图那一条的游标摆在最前面:她按这个数决定"这算不算干完"
   const head = hit.blueprint
