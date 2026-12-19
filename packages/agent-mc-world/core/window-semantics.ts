@@ -2,12 +2,19 @@ import { minecraftTextComponent } from './text-component.ts';
 import type { SkillCall } from './skills.ts';
 import { isChestBoatEntityName } from './boat-entities.ts';
 
-/** Steps that consume the same open window, including explicitly dependent steps. */
-export function consumesOpenWindow(call: SkillCall | undefined): boolean {
+/** Steps that transfer/organize items inside an already-open storage container window. */
+export function consumesStorageWindow(call: SkillCall | undefined): boolean {
   return call?.skill === 'compact'
     || call?.skill === 'organize'
     || (call?.skill === 'stow' && call.into === 'open')
     || (call?.skill === 'take' && call.from === 'open');
+}
+
+/** Steps that consume the same open window (including nested GUI menu clicks or explicit menu_close). */
+export function consumesOpenWindow(call: SkillCall | undefined): boolean {
+  return consumesStorageWindow(call)
+    || call?.skill === 'menu_click'
+    || call?.skill === 'menu_close';
 }
 
 /** A container needs both container slots and player slots; selection menus are excluded. */

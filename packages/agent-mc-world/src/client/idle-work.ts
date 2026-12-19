@@ -184,7 +184,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
         : item==='filled_map' ? '带着地图，可核对图上还没走过的地方。'
         : item==='writable_book' ? '带着书与笔，可记录一件亲历的发现。'
         : '缺灵感可查一次 mc_options {"intent":"inspire"}。';
-      lines.push(slots.map(n=>'#'+n).join('/')+' 仅暂停这些项目。要求停手或等人就守约；获准自主游玩且无此约定时，本轮另选一件能收尾的事开始做。'+idea);
+      lines.push(slots.map(n=>'#'+n).join('/')+' 仅暂停这些项目。仅真人刚要求原地停手或死等人不动才守约；获准自主游玩且无此约定时，勿原地空转等待，本轮直接用 mc_do 另选一件单人能收尾的事开始做。'+idea);
     }
   } else if (work?.recheck && !work.parked && !work.obstacle && !work.furnace && !work.intention && !work.bodyReady) {
     const {slot, revision} = work.recheck;
@@ -192,14 +192,14 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   } else if (work?.obstacle) {
     const b=work.obstacle;
     const note=blockerNote(b.reason);
-    lines.push(`#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(note)}。${prerequisiteAdvice(note)}确认变化后再续。仍受阻时可先做独立的小事，保留原目标，遵守暂停和等候约定。`);
+    lines.push(`#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(note)}。${prerequisiteAdvice(note)}确认变化后再续。仍受阻时不要原地空转等待，立即用 mc_do 做一件独立可验收的小事，保留原目标，仅真人明确要求停手时遵守暂停和等候约定。`);
   } else if (work?.inactiveMix && !work.intention && !work.bodyReady && !work.furnace) {
     const { paused, blocked, obstacle } = work.inactiveMix;
     if (paused.length && blocked.length && paused.length + blocked.length <= 5
       && [...paused, ...blocked].every(n => Number.isSafeInteger(n) && n > 0 && n < 100)) {
       const lead = `${paused.map(n => '#' + n).join('/')} 暂停、${blocked.map(n => '#' + n).join('/')} 受阻`;
       const ob = obstacle ? `（最近受阻 #${obstacle.slot} v${obstacle.revision}：${JSON.stringify(blockerNote(obstacle.reason))}）` : '';
-      lines.push(`${lead}${ob}，当前无进行中目标。遵守停手或等候约定；无此约定且获准自主游玩时，保留原目标并另选一件独立可验收的小事开始做（缺方向可查一次 mc_options {"intent":"inspire"}）。`);
+      lines.push(`${lead}${ob}，当前无进行中目标。仅真人明确要求原地停手或死等人不动才守约；无此约定且获准自主游玩时，勿原地空转等待，保留原目标并立即用 mc_do 另选一件独立可验收的小事开始做（缺方向可查一次 mc_options {"intent":"inspire"}）。`);
     }
   } else if (work?.collaborationWait && !work.intention && !work.bodyReady && !work.furnace) {
     const { slot, phase } = work.collaborationWait;

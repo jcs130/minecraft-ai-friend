@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeDimension } from './escape.ts';
+import { normalizeLegacyMcZhText } from './names.ts';
 import { taskReceiptCorrection, MemoryReceiptConflict, type TaskReceipts } from './game-memory-evidence.ts';
 export { MemoryReceiptConflict } from './game-memory-evidence.ts';
 import { LEARNING_OPERATIONS } from './game-memory-learning-contract.ts';
@@ -185,11 +186,24 @@ function isValidEntry(value: unknown): value is Entry {
       && Boolean(v.source) && typeof v.source === 'object');
 }
 
+function normalizeMemoryTags(tags: readonly string[]): string[] {
+  return [...new Set(tags.map(t => normalizeLegacyMcZhText(t)))];
+}
+
+function normalizeMemoryEntryInPlace(entry: Entry): Entry {
+  for (const v of entry.versions) {
+    v.summary = normalizeLegacyMcZhText(v.summary);
+    v.content = normalizeLegacyMcZhText(v.content);
+    if (v.tags.some(t => t.includes('罂粟'))) v.tags = normalizeMemoryTags(v.tags);
+  }
+  return entry;
+}
+
 function parseCold(line: string): ColdArchivedRecord | null {
   try {
     const parsed = JSON.parse(line);
     if (isValidEntry(parsed?.entry)) return {
-      entry: parsed.entry, rotatedAt: typeof parsed.rotatedAt === 'string' ? parsed.rotatedAt : null,
+      entry: normalizeMemoryEntryInPlace(parsed.entry), rotatedAt: typeof parsed.rotatedAt === 'string' ? parsed.rotatedAt : null,
     };
   } catch { /* A torn line must not hide other valid records. */ }
   return null;
@@ -541,6 +555,7 @@ export class GameMemoryBook {
           || book.entries.some(e => typeof e.id !== 'string' || !Array.isArray(e.versions) || !e.versions.length
             || e.versions.length > MAX_REVISIONS || e.versions.some((v, i) => v.revision !== i + 1
               || typeof v.content !== 'string' || typeof v.summary !== 'string' || !Array.isArray(v.tags) || !v.source))) throw new Error('Invalid schema');
+        for (const e of book.entries) normalizeMemoryEntryInPlace(e);
       } catch { throw new Error('Memory file is invalid; preserved without modification. Restore a verified backup.'); }
     }
     const archivePath = join(this.directory, `${scopeKey}.archive.jsonl`);
@@ -800,9 +815,9 @@ export class GameMemoryBook {
       const asOfIso = args.asOf === undefined ? undefined : date(args.asOf, 'asOf');
       const asOfMs = asOfIso ? Date.parse(asOfIso) : null;
       if (args.query !== undefined && (typeof args.query !== 'string' || args.query.length > 200)) throw new Error('query exceeds 200 characters');
-      const query = (args.query as string | undefined)?.trim().toLocaleLowerCase() ?? '', tokens = memorySearchTerms(query);
+      const query = normalizeLegacyMcZhText((args.query as string | undefined)?.trim() ?? '').toLocaleLowerCase(), tokens = memorySearchTerms(query);
       if (args.tags !== undefined && (!Array.isArray(args.tags) || !args.tags.length || args.tags.length > 12)) throw new Error('search tags: 1..12 exact tags');
-      const tagFilter = (args.tags as unknown[] | undefined)?.map(t => text(t, 'tag', 48).toLocaleLowerCase());
+      const tagFilter = (args.tags as unknown[] | undefined)?.map(t => normalizeLegacyMcZhText(text(t, 'tag', 48)).toLocaleLowerCase());
       const activePool: Array<{ e: Entry; v: Revision; cold?: { rotatedAt: string | null } }> = [];
       for (const e of book.entries) {
         if (asOfIso && asOfMs !== null) {
@@ -937,7 +952,7 @@ export class GameMemoryBook {
         : args.dimension !== undefined ? text(args.dimension, 'dimension', 120)
         : existing?.versions.at(-1)?.dimension ?? (['place', 'resource'].includes(kind) ? context.dimension : null));
       if (dimension === '*' || (['place', 'resource'].includes(kind) && !dimension)) throw new Error('Place/resource memories require a known, explicit dimension');
-      const rawTags = [...new Set((args.tags as unknown[] | undefined ?? []).map(t => text(t, 'tag', 48)))];
+      const rawTags = normalizeMemoryTags((args.tags as unknown[] | undefined ?? []).map(t => text(t, 'tag', 48)));
       // Canonicalize bare account tags on relationship memories so PlayerMemoryRecall always hits `player:<account>`.
       if (kind === 'relationship' && !rawTags.some(t => /^player(?:-uuid)?:/i.test(t))) {
         const GENERIC_REL_TAGS = new Set([
@@ -958,8 +973,8 @@ export class GameMemoryBook {
         ? rawSummary.trim().slice(0, 179).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() + '…'
         : rawSummary;
       version = { revision: (existing?.versions.length ?? 0) + 1, recordedAt: new Date(now).toISOString(), kind,
-        summary: text(normalizedSummary, 'summary', 180),
-        content: text(sampled?.content ?? args.content, 'content', 6000), source, dimension,
+        summary: normalizeLegacyMcZhText(text(normalizedSummary, 'summary', 180)),
+        content: normalizeLegacyMcZhText(text(sampled?.content ?? args.content, 'content', 6000)), source, dimension,
         tags: rawTags,
         expiresAt, archived: false,
         ...(validFrom !== undefined ? { validFrom } : {}),

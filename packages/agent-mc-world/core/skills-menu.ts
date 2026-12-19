@@ -1,7 +1,9 @@
 import type { Bot } from 'mineflayer';
 import type { SkillCall } from './skills.ts';
 import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
-import { readOpenWindow, spendingRisk } from './window-readout.ts';
+import { readOpenWindow, spendingRisk, type WindowReadout } from './window-readout.ts';
+import { consumesOpenWindow } from './window-semantics.ts';
+import { detectNestedContainerMenu, formatNestedContainerMenuHint } from './nested-container-menu.ts';
 import { submitSingleSale } from './single-sale.ts';
 import { serverWindows } from './orphan-windows.ts';
 import { minecraftTextComponent } from './text-component.ts';
@@ -52,8 +54,18 @@ async function dialogClick(bot: Bot, call: MenuClick, ctx: MenuAbort): Promise<s
 
 
 type MenuClick = Extract<SkillCall, { skill: 'menu_click' }>;
-type MenuAbort = Pick<SkillContext, 'aborted' | 'abortedBy'>;
+type MenuAbort = Pick<SkillContext, 'aborted' | 'abortedBy'> & Partial<Pick<SkillContext, 'batch' | 'holdWindow'>>;
 export type ConnectedMenuAction = (MenuClick | { skill: 'menu_close' }) & { windowId: number };
+
+function compactWindowPreview(r: WindowReadout, maxSlots = 16): string {
+  const nonFiller = r.slots.filter(s => !(!s.name && !s.lore.length && /glass_pane$/u.test(s.id)));
+  if (!nonFiller.length) return '';
+  const items = nonFiller.slice(0, maxSlots)
+    .map(s => `#${s.slot} ${s.name ? `${s.name}(${s.id}×${s.count})` : `${s.id}×${s.count}`}`)
+    .join('、');
+  const tail = nonFiller.length > maxSlots ? `…等共 ${nonFiller.length} 格` : '';
+  return `；内容预览：${items}${tail}`;
+}
 
 const posText = (bot: Bot): string => {
   const p = bot.entity?.position;
@@ -99,11 +111,26 @@ export async function skillMenuClick(bot: Bot, call: MenuClick, ctx: MenuAbort):
   // Plugin menus answer by reopening, closing, teleporting or messaging.
   const until = Date.now() + 2_500;
   while (Date.now() < until && bot.currentWindow === win) { checkAbort(ctx); await sleep(100); }
+  if (bot.currentWindow && bot.currentWindow !== win) {
+    const fillUntil = Date.now() + 400;
+    while (Date.now() < fillUntil && readOpenWindow(bot).slots.length === 0) {
+      checkAbort(ctx);
+      await sleep(50);
+    }
+  }
+  const nextStep = ctx.batch?.steps[(ctx.batch.index ?? 0) + 1];
+  if (bot.currentWindow && consumesOpenWindow(nextStep)) {
+    ctx.holdWindow?.(bot.currentWindow);
+  }
   const after = readOpenWindow(bot);
+  const nestedAfter = bot.currentWindow ? detectNestedContainerMenu(bot.currentWindow) : null;
+  const nestedNote = nestedAfter ? `；${formatNestedContainerMenuHint(nestedAfter)}` : '';
+  const preview = after.state === 'tracked' ? compactWindowPreview(after) : '';
   const moved = pos0 && bot.entity?.position ? pos0.distanceTo(bot.entity.position) : 0;
   const windowText = after.state === 'none' ? '菜单已关闭'
     : after.windowId !== before.windowId || after.title !== before.title
-      ? `打开了新菜单 #${after.windowId}「${after.title ?? ''}」（用 mc_window 读）` : '菜单仍开着（内容可能已刷新，用 mc_window 复读）';
+      ? `打开了新菜单 #${after.windowId}「${after.title ?? ''}」${preview || '（用 mc_window 读）'}${nestedNote}`
+      : `菜单仍开着${preview || '（内容可能已刷新，用 mc_window 复读）'}${nestedNote}`;
   return `点了菜单 #${before.windowId}「${before.title ?? ''}」第 ${target.slot} 格「${target.name ?? target.id}」；${windowText}；`
     + `${moved > 4 ? `位置已变到 ${posText(bot)}（移动 ${moved.toFixed(0)} 格）` : `位置 ${posText(bot)}`}。效果以服务端消息为准`;
 }

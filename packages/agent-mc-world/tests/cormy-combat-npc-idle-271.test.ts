@@ -299,6 +299,6 @@ describe('271 fix 4: anti-paralysis followThrough across goal edits & calmer idl
   });
 
   it('uses calmer default minMovementIdleMs while keeping look actions responsive', () => {
-    expect(MINECRAFT_DEFAULTS.idle.minMovementIdleMs).toBe(45_000);
+    expect(MINECRAFT_DEFAULTS.idle.minMovementIdleMs).toBe(15_000);
   });
 });

@@ -1,7 +1,7 @@
 import { diffBlueprint } from './blueprint-plan.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
 import { GEAR_SLOT_INDEX } from './gear-slots.ts';
-import { zhName } from './names.ts';
+import { normalizeLegacyMcZhText, zhName } from './names.ts';
 import type { EquipmentSample, ObservedEffect } from '../src/contracts/observed-effect.ts';
 import type { PositionXYZ } from './blueprint.ts';
 
@@ -442,7 +442,8 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
         if (list.length > 0) depsRaw = [...new Set(list)];
       }
     }
-    const action = text(body.do);
+    const rawAction = text(body.do);
+    const action = rawAction ? normalizeLegacyMcZhText(rawAction) : null;
     if (!action) reject(`${path}.do 不能空`);
     // Public snapshots represent the unused branch as null. Accept that exact
     // round-trip without accepting two real criteria or weakening verification.
@@ -450,7 +451,8 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
     const hasJudgment = body.judgment != null;
     if (hasVerify === hasJudgment) { reject(`${path} 要恰好给 verify 或 judgment`); continue; }
     if (hasJudgment || typeof body.verify === 'string') {
-      const judgment = text(hasJudgment ? body.judgment : body.verify);
+      const rawJudgment = text(hasJudgment ? body.judgment : body.verify);
+      const judgment = rawJudgment ? normalizeLegacyMcZhText(rawJudgment) : null;
       if (!judgment) reject(`${path}.${hasJudgment ? 'judgment' : 'verify'} 不能空`);
       if (action && judgment) {
         steps.push({
@@ -1100,7 +1102,7 @@ export function recordGoalJudgment(
         + (nextJudgment >= 0 ? `；能登记判断的是第 ${nextJudgment + 1} 步` : '；这条目标里没有判断型里程碑'),
     };
   }
-  const trimmed = note.trim();
+  const trimmed = normalizeLegacyMcZhText(note.trim());
   if (!trimmed) return { ok: false, error: 'judgment 说明不能空' };
   if (step.blocker) return { ok: false, incomplete: true, error: `第 ${stepNumber} 步仍有阻塞记录，解除后用 resume 恢复再核验` };
   if (judgmentNeedsReview(step)) return { ok: false, incomplete: true, error: `第 ${stepNumber} 步原判断尚未达标，先用 reopen 重开该步` };

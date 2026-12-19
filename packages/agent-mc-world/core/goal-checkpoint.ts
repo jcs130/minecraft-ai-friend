@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync,
 import { join } from 'node:path';
 import { parseGoalPlan, type GoalPlan } from './goal-plan.ts';
 import { validateExploration } from './goal-exploration.ts';
+import { normalizeLegacyMcZhText } from './names.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 
 export interface GoalCheckpointScope { realm: string; account: string; agent: string }
@@ -97,13 +98,13 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
     plan.steps.forEach((step, i) => {
       const previous = goal.plan.steps[i];
       if (previous?.blocker && typeof previous.blocker.reason === 'string' && previous.blocker.reason.trim() && finite(previous.blocker.blockedAt)) {
-        step.blocker = { reason: previous.blocker.reason, blockedAt: previous.blocker.blockedAt };
+        step.blocker = { reason: normalizeLegacyMcZhText(previous.blocker.reason), blockedAt: previous.blocker.blockedAt };
       }
       if (step.judgment && previous.state === 'judged' && previous.evidence && 'note' in previous.evidence
         && typeof previous.evidence.note === 'string' && previous.evidence.note.trim()
         && finite(previous.evidence.judgedAt)) {
         step.state = 'judged';
-        step.evidence = { note: previous.evidence.note, judgedAt: previous.evidence.judgedAt };
+        step.evidence = { note: normalizeLegacyMcZhText(previous.evidence.note), judgedAt: previous.evidence.judgedAt };
         if (previous.evidence.observation) {
           const observed = previous.evidence.observation;
           validateExploration({ ...goal, exploration: [observed] });
@@ -114,16 +115,16 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
       }
     });
     validateExploration(goal);
-    return { ...(goal.exploration ? { exploration: structuredClone(goal.exploration) } : {}), slot: goal.slot, revision: goal.revision ?? 1, text: goal.text, kind: goal.kind ?? null,
-      target: goal.target ?? null, blueprint: goal.blueprint ?? null, progress: progress ? { ...progress } : null,
+    return { ...(goal.exploration ? { exploration: structuredClone(goal.exploration) } : {}), slot: goal.slot, revision: goal.revision ?? 1, text: normalizeLegacyMcZhText(goal.text), kind: goal.kind ?? null,
+      target: goal.target ? normalizeLegacyMcZhText(goal.target) : null, blueprint: goal.blueprint ?? null, progress: progress ? { ...progress } : null,
       ...(goal.evidenceScope !== undefined ? { evidenceScope: goal.evidenceScope } : {}),
       ...(goal.projectId !== undefined ? { projectId: goal.projectId } : {}),
       ...(goal.siteId !== undefined ? { siteId: goal.siteId } : {}),
       ...(goal.structureId !== undefined ? { structureId: goal.structureId } : {}),
       ...(goal.status !== undefined ? { status: goal.status } : {}),
       ...(goal.blockerKind !== undefined ? { blockerKind: goal.blockerKind } : {}),
-      ...(goal.blockerReason !== undefined ? { blockerReason: goal.blockerReason } : {}),
-      ...(goal.signAnchor !== undefined ? { signAnchor: goal.signAnchor ? { ...goal.signAnchor } : null } : {}),
+      ...(goal.blockerReason !== undefined ? { blockerReason: goal.blockerReason ? normalizeLegacyMcZhText(goal.blockerReason) : null } : {}),
+      ...(goal.signAnchor !== undefined ? { signAnchor: goal.signAnchor ? { ...goal.signAnchor, ...(goal.signAnchor.text ? { text: normalizeLegacyMcZhText(goal.signAnchor.text) } : {}) } : null } : {}),
       ...(goal.lastProgressAt !== undefined ? { lastProgressAt: goal.lastProgressAt } : {}),
       ...(goal.resumedAt !== undefined ? { resumedAt: goal.resumedAt } : {}),
       ...(goal.recheckHold && goal.status === 'blocked' ? { recheckHold: true } : {}),

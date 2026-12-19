@@ -61,7 +61,7 @@ import { itemMatchesPick } from './item-pick.ts';
 import { itemCustomName } from './item-display.ts';
 import { windowSnapshot } from './viewer-state.ts';
 import { minecraftTextComponent } from './text-component.ts';
-import { consumesOpenWindow, entityStorageKind, selectionMenuTitle, storageWindow } from './window-semantics.ts';
+import { consumesOpenWindow, consumesStorageWindow, entityStorageKind, selectionMenuTitle, storageWindow } from './window-semantics.ts';
 import { openEntityStorageWindow } from './storage-window.ts';
 import { clearHandForBlockInteraction, needsBareHandToInteract, safeEmptyHand, withPreparedInteractionHand } from './hand-interaction.ts';
 import { farmingClickCell, floodedCropSpace } from './farming-target.ts';
@@ -1452,9 +1452,10 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     const interactionStartedAt = Date.now();
     assertBlockVisibleForInteraction(bot, cell, `右键${zhName(target.name)}`);
     await activateBlock(target, call.face ? faceVector(call.face) : undefined);
-    const keepWindow = (call.times ?? 1) === 1 && consumesOpenWindow(nextStep);
-    if (keepWindow && bot.currentWindow !== beforeWindow && storageWindow(bot.currentWindow)) {
-      ctx.holdWindow?.(bot.currentWindow!);
+    const keepMenuWindow = (call.times ?? 1) === 1 && (nextStep?.skill === 'menu_click' || nextStep?.skill === 'menu_close');
+    const keepStorageWindow = (call.times ?? 1) === 1 && consumesStorageWindow(nextStep);
+    if (bot.currentWindow && bot.currentWindow !== beforeWindow && (keepMenuWindow || (keepStorageWindow && storageWindow(bot.currentWindow)))) {
+      ctx.holdWindow?.(bot.currentWindow);
     }
     await sleep(USE_SETTLE_MS);
     const frameNote = target.name === 'end_portal_frame' ? endFrameNote(bot, cell) : '';
@@ -1465,9 +1466,11 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     if (bot.currentWindow && bot.currentWindow !== beforeWindow) {
       seen = rememberWindow(bot, ctx, cell, target.name, bot.currentWindow);
       const next = ctx.batch?.steps[(ctx.batch.index ?? 0) + 1];
-      const consumesWindow = (call.times ?? 1) === 1 && consumesOpenWindow(next);
-      if (consumesWindow && storageWindow(bot.currentWindow)) ctx.holdWindow?.(bot.currentWindow);
-      if (!consumesWindow || selectionMenuTitle(bot.currentWindow.title)) {
+      const nextMenu = (call.times ?? 1) === 1 && (next?.skill === 'menu_click' || next?.skill === 'menu_close');
+      const nextStorage = (call.times ?? 1) === 1 && consumesStorageWindow(next);
+      if (nextMenu || (nextStorage && storageWindow(bot.currentWindow))) {
+        ctx.holdWindow?.(bot.currentWindow);
+      } else {
         bot.closeWindow(bot.currentWindow);
       }
     }

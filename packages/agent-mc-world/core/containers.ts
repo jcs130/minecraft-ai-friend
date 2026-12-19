@@ -24,6 +24,7 @@ import {
 import { type ItemStack } from './terrain.ts';
 import { contentsText } from './receipt.ts';
 import { selectionMenuTitle } from './window-semantics.ts';
+import { detectNestedContainerMenu, formatNestedContainerMenuHint } from './nested-container-menu.ts';
 import { approachContainer } from './container-water-footing.ts';
 import { canonicalStorageTargetKey, checkStorageTaskOpenRetry, hasScopedStorageWindows, openStorageWindow, storageOpenBackoff } from './storage-window.ts';
 
@@ -404,6 +405,12 @@ export function rememberWindow(
     return `。打开的是${menu}选择菜单，不能当储物箱存东西`;
   }
   if (CONTAINER_FIND.includes(blockName)) {
+    const nested = detectNestedContainerMenu(win);
+    if (nested) {
+      rememberNonStorageMenu(bot, cell);
+      const snap = containerStacks(win as Parameters<typeof containerStacks>[0], bot.registry as never);
+      return `。箱里:${contentsText(snap.items)}。${formatNestedContainerMenuHint(nested, cell)}`;
+    }
     clearStorageMenu(bot, cell);
     const snap = rememberChest(ctx, bot, cell, win as Parameters<typeof containerStacks>[0]);
     return `。箱里:${contentsText(snap.items)}`;

@@ -391,7 +391,11 @@ export function contentsText(items: ItemStack[], includeIds = false): string {
   return items
     .slice()
     .sort((a, b) => b.count - a.count)
-    .map((i) => `${zhName(i.name)}${includeIds && zhName(i.name) !== i.name ? `(${i.name})` : ''}${i.potion ? `(${i.potion})` : ''}×${i.count}`)
+    .map((i) => {
+      const base = zhName(i.name);
+      const label = i.displayName && i.displayName !== base ? `${i.displayName}(${base})` : base;
+      return `${label}${includeIds && base !== i.name ? `(${i.name})` : ''}${i.potion ? `(${i.potion})` : ''}×${i.count}`;
+    })
     .join('、');
 }
 

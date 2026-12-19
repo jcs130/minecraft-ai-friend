@@ -210,7 +210,7 @@ import {
 } from './placement.ts';
 import { contentsText } from './receipt.ts';
 import { itemCustomName } from './item-display.ts';
-import { consumesOpenWindow, selectionMenuTitle, storageWindow } from './window-semantics.ts';
+import { consumesOpenWindow, consumesStorageWindow, selectionMenuTitle, storageWindow } from './window-semantics.ts';
 import {
   UNTIL_DIG_RADIUS, UNTIL_TRAVEL_RADIUS, type UntilHit, untilBlockIds, untilHit, untilUnknownNote,
 } from './until.ts';
@@ -2500,7 +2500,7 @@ interface ExecutorOptions {
   /** 容器 GUI 演出节拍(SkillContext 同名字段的来源) */
   showTempo?: SkillContext['showTempo'];
   /** 任务做完且队列空了:兜底关掉忘关的容器窗口(GUI 演出的窗口卫生) */
-  onDrain?: () => void;
+  onDrain?: (info?: { lastSkill?: SkillCall['skill'] }) => void;
   /** 白天点床时重生点已经悄悄搬走了没有(World 持有 set_spawn 的时刻) */
   spawnNote?: SkillContext['spawnNote'];
   serverFeedbackSince?: SkillContext['serverFeedbackSince'];
@@ -6483,11 +6483,14 @@ export class Executor {
           blockedSteps.push(line);
           continue;
         }
-        if (consumesOpenWindow(call) && !storageWindow(bot.currentWindow)
+        const missingRequiredWindow = consumesStorageWindow(call) ? !storageWindow(bot.currentWindow) : !bot.currentWindow;
+        if (consumesOpenWindow(call) && missingRequiredWindow
           && i > 0 && (outcomes[i - 1] === 'fail' || outcomes[i - 1] === 'skip')
-          && (consumesOpenWindow(preceding) || preceding.skill === 'use'
+          && (consumesOpenWindow(preceding) || preceding.skill === 'use' || preceding.skill === 'swap_hands'
             || (preceding.skill === 'chat' && preceding.text.startsWith('/')))) {
-          const why = `第 ${i} 步没有留下可存取的容器窗口`;
+          const why = consumesStorageWindow(call)
+            ? `第 ${i} 步没有留下可存取的容器窗口`
+            : `第 ${i} 步没有留下打开的菜单或容器窗口`;
           const line = `${stepLabel(i)} 跳过(${why})`;
           land(i, 'skip', why, line);
           blockedSteps.push(line);
@@ -6829,12 +6832,18 @@ export class Executor {
         let skillDecision: Partial<StepDecision> = {};
         ctx.recordDecision = (decision) => { skillDecision = decision; };
         ctx.partial = (gap) => { gapNote = gap; };
-        const opensForNext = (call.skill === 'use' || (call.skill === 'chat' && call.text.startsWith('/')))
-          && consumesOpenWindow(steps[i + 1]);
+        const nextForWindow = steps[i + 1];
+        const opensForNext = (call.skill === 'use' || call.skill === 'menu_click' || call.skill === 'swap_hands'
+          || (call.skill === 'chat' && call.text.startsWith('/')))
+          && consumesOpenWindow(nextForWindow);
         const windowBaseline = bot.currentWindow;
         const onWindowOpen = (window: NonNullable<Bot['currentWindow']>): void => windows.onWindowOpen(window);
         if (opensForNext) {
-          windows.beginOpening(windowBaseline);
+          windows.beginOpening(windowBaseline, {
+            allowAnyWindow: !consumesStorageWindow(nextForWindow),
+            allowReplaceHeld: call.skill === 'menu_click' || call.skill === 'swap_hands',
+            allowInPlace: call.skill === 'menu_click',
+          });
           bot.on('windowOpen', onWindowOpen);
         }
         try {
@@ -6903,11 +6912,17 @@ export class Executor {
               [], 'local', 'navigation-location-changed');
           }
           const next = steps[i + 1];
-          if ((call.skill === 'use' || (call.skill === 'chat' && call.text.startsWith('/')))
-            && consumesOpenWindow(next) && (!storageWindow(bot.currentWindow) || bot.currentWindow === windowBaseline)) {
+          const needsStorageNext = consumesStorageWindow(next);
+          const needsMenuNext = !needsStorageNext && consumesOpenWindow(next);
+          if ((call.skill === 'use' || call.skill === 'menu_click' || call.skill === 'swap_hands'
+            || (call.skill === 'chat' && call.text.startsWith('/')))
+            && ((needsStorageNext && (!storageWindow(bot.currentWindow) || (call.skill !== 'menu_click' && bot.currentWindow === windowBaseline)))
+              || (needsMenuNext && (!bot.currentWindow || (call.skill !== 'menu_click' && bot.currentWindow === windowBaseline))))) {
             const oldWindowOnly = bot.currentWindow !== null && bot.currentWindow === windowBaseline;
             const why = call.skill === 'use' && call.at === undefined
               ? `使用物品后${oldWindowOnly ? '没有打开新的容器窗口' : '没有打开容器窗口'}，下一步无法使用当前窗口`
+              : needsMenuNext
+              ? `操作后${oldWindowOnly ? '没有打开新的菜单或容器窗口' : '没有打开菜单或容器窗口'}，下一步无法使用当前窗口`
               : `操作后${oldWindowOnly ? '没有打开新的可存取容器窗口' : '没有打开可存取的容器窗口'}，下一步无法使用当前窗口`;
             const line = `${stepHead(i, startedAt)}: ${skillResult};${why}`;
             land(i, 'fail', why, line);
@@ -7122,7 +7137,10 @@ export class Executor {
           if (goalProgressTimer) clearInterval(goalProgressTimer);
           ctx.progress = undefined;
           const outcome = outcomes[i];
-          if (outcome === 'fail' || outcome === 'noop' || ctx.aborted()
+          const keepInteractiveMenu = (outcome === 'ok' || outcome === 'noop') && !ctx.aborted()
+            && steps[i + 1] === undefined && (call.skill === 'menu_click' || call.skill === 'swap_hands');
+          if (keepInteractiveMenu) windows.releaseForInteractiveGrace();
+          else if (outcome === 'fail' || outcome === 'noop' || ctx.aborted()
             || !consumesOpenWindow(steps[i + 1])) closeHeldWindow();
           if (opensForNext) windows.endOpening();
         }
@@ -7518,7 +7536,10 @@ export class Executor {
     // Finish body-owned window cleanup at the last body task. A later scout must
     // not close a window opened by another controller during observation.
     if (completed && !completed.scout && !this.task && !this.checkpointDrain && this.queue.every(next => next.scout)) {
-      this.opts.onDrain?.();
+      const lastLanded = completed.stepLog?.at(-1);
+      const lastSkill = lastLanded && (lastLanded.outcome === 'ok' || lastLanded.outcome === 'noop')
+        ? completed.steps[lastLanded.step - 1]?.skill : undefined;
+      this.opts.onDrain?.({ lastSkill });
     }
   }
 }

@@ -6,6 +6,7 @@ import {
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
+import { normalizeLegacyMcZhText } from './names.ts';
 
 
 // ---------------------------------------------------------------------------
@@ -154,7 +155,7 @@ export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: Blueprin
     (g.kind === 'build' || Boolean(g.blueprint))
     && /缺|羊毛|材料|蓝图/u.test(g.blockerReason ?? ''));
   const pivotHint = allStalled
-    ? '（当前无活跃目标：先排障，暂时无解可做别的；条件变化后核实再 resume。'
+    ? '（当前无活跃目标：勿原地站着发呆或连调 end_turn 空等搭档；先排障，暂时无解就保留原目标挂起，立即用 mc_do 做一件单人能验收的事（取粮烹饪、钓鱼、探索、整理或 mc_goal 新增单人目标）；条件变化后核实再 resume。'
       + (stalledBuildWithMaterial
         ? '若建造目标因缺稀缺材料阻塞，可直接用 mc_blueprint {"replace_material":{"key":"<蓝图键>","from":"<缺料英文id>","to":"<已有建材英文id>"}} 一键换料并 mc_goal {"resume":<槽位号>} 恢复施工，勿干等玩家上线；'
         : '')
@@ -220,7 +221,8 @@ function resolveGoalStep(
         }
         // Keep numeric and declared id handles stable. Never infer a step
         // from a substring, its order of completion or a partial label.
-        const matches = goal.plan.steps.flatMap((step, index) => step.do === trimmed ? [index + 1] : []);
+        const normTrimmed = normalizeLegacyMcZhText(trimmed);
+        const matches = goal.plan.steps.flatMap((step, index) => (step.do === trimmed || step.do === normTrimmed) ? [index + 1] : []);
         if (matches.length === 1) return matches[0];
         if (matches.length > 1) return { error: `${fieldLabel} 步骤重名，请用序号 ${matches.join('、')} 或 id 明确指定。` };
         const ids = goal.plan.steps.map((s, i) => (s.id ? `${i + 1}(${s.id})` : `${i + 1}`)).join('、');
@@ -402,10 +404,10 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if ('error' in parsedPlan) return parsedPlan;
     const proposal: Extract<GoalOp, {kind:'add'}> = {
       kind: 'add',
-      text: text.trim(),
+      text: normalizeLegacyMcZhText(text.trim()),
       blueprint: key === '' ? null : key,
       trackingKind,
-      target: trackedTarget,
+      target: trackedTarget ? normalizeLegacyMcZhText(trackedTarget) : null,
       projectId: parsedProjectId,
       siteId: parsedSiteId,
       structureId: parsedStructureId,
@@ -469,10 +471,10 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (parsedSiteId && typeof parsedSiteId === 'object') return { error: 'revise.siteId 要字符串或 null' };
     if (parsedStructureId && typeof parsedStructureId === 'object') return { error: 'revise.structureId 要字符串或 null' };
     const plan=parseGoalPlan(r.plan,'revise.plan');if('error' in plan)return plan;
-    return {kind:'revise',...(r.restartAttempt===true?{restartAttempt:true}:{}),slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:(r.text as string).trim(),plan,reason:r.reason === undefined ? '修订计划，未提供原因' : (r.reason as string).trim(),
+    return {kind:'revise',...(r.restartAttempt===true?{restartAttempt:true}:{}),slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:normalizeLegacyMcZhText((r.text as string).trim()),plan,reason:r.reason === undefined ? '修订计划，未提供原因' : normalizeLegacyMcZhText((r.reason as string).trim()),
       ...(progress !== undefined ? {progress} : {}),
       ...(parsedBlueprint !== undefined ? { blueprint: parsedBlueprint } : {}),
-      ...(parsedTarget !== undefined ? { target: parsedTarget } : {}),
+      ...(parsedTarget !== undefined ? { target: parsedTarget ? normalizeLegacyMcZhText(parsedTarget) : null } : {}),
       ...(parsedProjectId !== undefined ? { projectId: parsedProjectId } : {}),
       ...(parsedSiteId !== undefined ? { siteId: parsedSiteId } : {}),
       ...(parsedStructureId !== undefined ? { structureId: parsedStructureId } : {})};
@@ -495,7 +497,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
       step = resolved;
     }
     return {
-      kind: 'block', slot: b.slot, reason,
+      kind: 'block', slot: b.slot, reason: normalizeLegacyMcZhText(reason),
       ...(step !== undefined ? { step } : {}),
       ...(typeof b.kind === 'string' ? { blockerKind: b.kind as GoalBlockerKind } : {}),
     };
@@ -512,7 +514,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (typeof p.slot !== 'number' || !Number.isInteger(p.slot) || p.slot < 1 || p.slot > GOAL_SLOTS) return { error: `pause.slot 要 1..${GOAL_SLOTS}` };
     const reason = p.reason === undefined ? undefined : optionalText(p.reason);
     if (reason && typeof reason === 'object') return { error: 'pause.reason 要字符串' };
-    return { kind: 'pause', slot: p.slot, ...(typeof reason === 'string' ? { reason } : {}) };
+    return { kind: 'pause', slot: p.slot, ...(typeof reason === 'string' ? { reason: normalizeLegacyMcZhText(reason) } : {}) };
   }
   if (which === 'anchorSign') {
     const val = args.anchorSign;
@@ -528,7 +530,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     const signText = a.text === undefined ? undefined : optionalText(a.text);
     if (signText && typeof signText === 'object') return { error: 'anchorSign.text 要字符串' };
     return { kind: 'anchorSign', slot: a.slot, pos: [a.pos[0] as number, a.pos[1] as number, a.pos[2] as number] as const,
-      ...(typeof dim === 'string' ? { dimension: dim } : {}), ...(typeof signText === 'string' ? { text: signText } : {}) };
+      ...(typeof dim === 'string' ? { dimension: dim } : {}), ...(typeof signText === 'string' ? { text: normalizeLegacyMcZhText(signText) } : {}) };
   }
   if (which === 'milestone' || which === 'reopen') {
     const body = args[which];
@@ -552,9 +554,10 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     }
     const id = record.evidenceId;
     if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 仅用于本步地标观察的 16 位编号。仅限小写十六进制。普通判断省略该字段，查询回执写入 judgment，仍须核验实际结果。' };
+    const normalizedNote = normalizeLegacyMcZhText(note);
     return which === 'milestone'
-      ? { kind: which, slot, step: resolvedStep, judgment: note, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
-      : { kind: which, slot, step: resolvedStep, reason: note };
+      ? { kind: which, slot, step: resolvedStep, judgment: normalizedNote, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
+      : { kind: which, slot, step: resolvedStep, reason: normalizedNote };
   }
   if (which === 'drop' && typeof args.drop === 'object' && args.drop !== null && !Array.isArray(args.drop)) {
     const body = args.drop as Record<string, unknown>;
