@@ -2,6 +2,21 @@ import type { SkillCall } from './skills.ts';
 import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
 
 import { procedureHash } from './support/procedure.ts';
+import { isPlainBoatEntityName } from './boat-entities.ts';
+
+/** A short-lived receipt subject, never a replayable practice input. Mount
+ * IDs are connection-local and the mount may already be gone at settlement. */
+export interface RideEvidence {
+  entityId: number;
+  operation: 'drive' | 'dismount' | 'recover';
+  dryAfter?: true;
+}
+export function rideSubject(call: Extract<SkillCall, {skill:'ride'}>, vehicle?: {id?:number; name?:string}|null): RideEvidence | undefined {
+  if (call.recover && Number.isSafeInteger(call.entityId)) return {entityId:call.entityId!, operation:'recover'};
+  if ((!call.off && !call.to) || !Number.isSafeInteger(vehicle?.id) || !isPlainBoatEntityName(vehicle?.name)
+    || (call.entityId !== undefined && call.entityId !== vehicle?.id)) return;
+  return {entityId:vehicle!.id!, operation:call.off ? 'dismount' : 'drive'};
+}
 
 export function soilConflictEvidence(version:string,anchor:readonly number[],
   conflicts:readonly {kind:string;pos:[number,number,number];expect:string;actual:string}[],

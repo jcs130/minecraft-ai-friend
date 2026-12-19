@@ -1,7 +1,8 @@
 /** Equipment slot moves wait for server inventory snapshots before reporting success. */
 import type { Bot } from 'mineflayer';
-import { clickInventoryConfirmed, isInventoryClickError, resumeInventoryCursor,
+import { assertInventoryClicksReady, clickInventoryConfirmed, isInventoryClickError, resumeInventoryCursor,
   sameInventoryStack, waitForPendingInventoryClick } from './inventory-click-sync.ts';
+import { onConnectionEnd } from './connection-end.ts';
 import { itemCustomName } from './item-display.ts';
 import { zhName } from './names.ts';
 import { SkillBlocked } from './skill-context.ts';
@@ -151,6 +152,80 @@ export async function equipHandConfirmed(bot: Bot, item: Item, checkActive?: () 
   if (!bot.heldItem || !sameInventoryStack(bot.heldItem, item) || bot.inventory.selectedItem) {
     throw new SkillBlocked('主手回读未确认拿起点名物品，先核对库存和游标', [], 'server');
   }
+}
+
+const handMovesInstalled = new WeakSet<Bot>();
+
+/** Owned Mineflayer bodies only. Pathfinding, mining and other plugins call
+ * bot.equip directly, bypassing the skill helpers. Do not change a borrowed
+ * body's methods, non-hand destinations, or pre-stateId protocols. */
+export function installConfirmedHandMoves(bot: Bot): void {
+  if (handMovesInstalled.has(bot) || bot.supportFeature?.('stateIdUsed') !== true
+    || typeof bot.equip !== 'function' || typeof bot.unequip !== 'function') return;
+  const equip = bot.equip.bind(bot), unequip = bot.unequip.bind(bot);
+  let closed = false;
+  onConnectionEnd(bot, () => { closed = true; });
+  const owner = () => {
+    const inventory = bot.inventory, player = bot.entity;
+    return () => {
+      if (closed || bot.inventory !== inventory || bot.entity !== player)
+        throw new SkillBlocked('角色或连接已改变，原换手操作已停止', [], 'local', 'execution-context-changed');
+      requirePlayerInventory(bot);
+    };
+  };
+  bot.equip = async (item, destination) => {
+    if (bot.supportFeature?.('stateIdUsed') !== true || (destination != null && destination !== 'hand')) {
+      assertInventoryClicksReady(bot);
+      return equip(item, destination);
+    }
+    const check = owner();
+    check();
+    const stack = typeof item === 'number' ? bot.inventory.findInventoryItem(item, null, false) : item;
+    if (!stack) throw new SkillBlocked('没有找到待手持的物品，先核对背包');
+    return equipHandConfirmed(bot, stack, check);
+  };
+  bot.unequip = async destination => {
+    if (bot.supportFeature?.('stateIdUsed') !== true || destination !== 'hand') {
+      assertInventoryClicksReady(bot);
+      return unequip(destination);
+    }
+    return clearMainHandConfirmed(bot, owner());
+  };
+  handMovesInstalled.add(bot);
+}
+
+/** Mineflayer's unequip('hand') can blindly follow a locally predicted pickup
+ * with a second click and even drop the remaining cursor. On stateId servers
+ * select an empty hotbar slot or perform one confirmed number-key swap. */
+async function clearMainHandConfirmed(bot: Bot, checkActive: () => void): Promise<void> {
+  checkActive();
+  await waitForPendingInventoryClick(bot, 1_500, checkActive);
+  checkActive();
+  assertInventoryClicksReady(bot);
+  if (!bot.heldItem) return;
+  const window = bot.inventory;
+  const held = bot.heldItem, handSlot = bot.getEquipmentDestSlot('hand');
+  const stillSelected = () => {
+    checkActive();
+    if (bot.getEquipmentDestSlot('hand') !== handSlot)
+      throw new SkillBlocked('腾手期间窗口或快捷栏已切换，先核对主手', [], 'local', 'interaction-hand-unavailable');
+  };
+  const hotbar = window.hotbarStart;
+  for (let slot = hotbar; slot < hotbar + 9; slot++) {
+    if (window.slots[slot] != null) continue;
+    bot.setQuickBarSlot(slot - hotbar);
+    return;
+  }
+  const empty = window.slots.findIndex((item, i) => i >= window.inventoryStart && i < hotbar && !item);
+  if (empty < 0 || handSlot < hotbar || handSlot >= hotbar + 9 || window.selectedItem)
+    throw new SkillBlocked('没有可安全交换的空格或光标仍有物品，未腾手或丢弃', [], 'local', 'interaction-hand-unavailable');
+  await equipmentMove(bot, handSlot, async () => {
+    await clickInventoryConfirmed(bot, empty, handSlot - hotbar, 2, window, stillSelected);
+  });
+  stillSelected();
+  const stored = window.slots[empty];
+  if (bot.heldItem || window.selectedItem || !stored || !sameInventoryStack(stored, held) || stored.count !== held.count)
+    throw new SkillBlocked('未确认原主手物品完整移入背包，先核对库存；未重试', [], 'server', 'inventory-click-sync');
 }
 
 /** The caller checks storage capacity; cursor recovery never drops the item. */

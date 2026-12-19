@@ -37,6 +37,7 @@ import { armTemporaryScaffoldPlacement, assertTemporaryScaffoldDigSafe, closeTem
   hasPreparedTemporaryScaffoldPlacement, isTemporaryScaffoldBlock, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
 import { assertInventoryClicksReady, clickInventoryConfirmed, installInventoryClickSync,
   inventoryClickState, isInventoryClickError, isInventoryCursorPacket, sameInventoryStack } from './inventory-click-sync.ts';
+import { installConfirmedHandMoves } from './equipment.ts';
 import { PLACE_REACH } from './cell-facts.ts';
 import { canClickBlockFace, firstBlockingBlock, interactionBlockVisible, visibleInteractionFace } from './perception-sight.ts';
 
@@ -199,6 +200,7 @@ export function installMineflayerFixes(
   installClosedWindowItemsDrop(bot, diag);
   installPacketTrace(bot, trace);
   installInventoryClickSync(bot, diag);
+  installConfirmedHandMoves(bot);
   installConfirmedPlace(bot as PatchedBot, diag, (n) => { tracing += n; });
   installPlacementMissState(bot);
   installConfirmedDig(bot as PatchedBot, log, diag);

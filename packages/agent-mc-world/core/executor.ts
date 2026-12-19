@@ -1476,7 +1476,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
   }
 }
 
-import { recoveryInput, type RecoveryInput } from './recovery-input.ts';
+import { recoveryInput, type RecoveryInput, rideSubject, type RideEvidence } from './recovery-input.ts';
 
 /** 执行器 → World 的汇报。text 已渲染好,World 包成 minecraft.task 事件。 */
 export interface TaskReport {
@@ -1492,7 +1492,7 @@ export interface TaskReport {
   /** Last completed step of a successful task. */
   lastSkill?: SkillCall['skill'];
   steps?: Array<{ step: number; code?: SkillBlocked['code']; practiceInput?: RecoveryInput; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
-    detail?: { text: string; chars: number; truncated: boolean }; observedEffect?: ObservedEffect;
+    detail?: { text: string; chars: number; truncated: boolean }; observedEffect?: ObservedEffect; rideEvidence?: RideEvidence;
     decision?: StepDecision; observation?: Record<string,unknown> }>;
   /** 同形状任务在短时间内再次未达整体目标时，附上上一回的受阻事实。 */
   repeatFailure?: { attempts: number; previousReceipt: string; scope: 'target' | 'shape'; observation: 'changed' | 'unchanged' | 'unavailable' };
@@ -1521,6 +1521,7 @@ interface AbortFlag {
 
 /** 已落地步骤的终态；供未运行 finish 的取消路径通过 reportCancelled 回报各步结果。 */
 interface StepLanding {
+  rideEvidence?: RideEvidence;
   siteCheck?:RecoveryInput['site'];
   decision?: StepDecision;
   observation?: Record<string,unknown>;
@@ -6299,6 +6300,7 @@ export class Executor {
     /** 各步在验收后的结局。显式依赖要求 ok/partial；自动因果边还可凭现有入料放行。 */
     const outcomes: StepOutcome[] = [];
     const siteChecks = new Map<number, NonNullable<RecoveryInput['site']>>();
+    const rides = new Map<number,RideEvidence>();
     const effectReadbacks = new Map<number, ObservedEffect>();
     const observations = new Map<number, Record<string,unknown>>();
     const counts = new Map<number, { done: number; total: number }>();
@@ -6323,6 +6325,7 @@ export class Executor {
           ? {tool:'mc_observe',arguments:observation.next_safe_read as Record<string,unknown>} : null,
       } : {};
       task.stepLog.push({
+        ...(rides.has(i) ? { rideEvidence: rides.get(i)! } : {}),
         step: i + 1, what: describeSkill(steps[i]), outcome, why: shortWhy(why), line,
         ...(detail ? { detail: { text: detail.slice(0, 600), chars: detail.length, truncated: detail.length > 600 } } : {}),
         ...(siteChecks.has(i) ? { siteCheck: siteChecks.get(i) } : {}),
@@ -6747,6 +6750,7 @@ export class Executor {
             ? soleBuildCell(call) : null);
           const effectCell = observedCell ? [observedCell.x, observedCell.y, observedCell.z] as [number, number, number] : null;
           const effectDimension = worldDimensionOf(bot);
+          const ride = run.skill === 'ride' ? rideSubject(run, vehicleOf(bot)) : undefined;
           const effectOpts = call.skill==='equip' ? {equipment:true} : undefined;
           const effectBefore = ('dryRun' in call && call.dryRun)
             || ['chat', 'observe', 'probe', 'look', 'wait'].includes(call.skill) ? null : sampleEffect(bot, effectCell, effectOpts);
@@ -6763,8 +6767,15 @@ export class Executor {
             if (run.skill === 'observe') observations.set(i, JSON.parse(skillResult));
           }
           finally {
-            if (effectBefore && !ctx.aborted() && worldDimensionOf(bot) === effectDimension)
+            if (effectBefore && !ctx.aborted() && worldDimensionOf(bot) === effectDimension) {
               effectReadbacks.set(i, observedEffect(call.skill, effectDimension, effectCell, effectBefore, sampleEffect(bot, effectCell, effectOpts)));
+              if (ride) {
+                try {
+                  if (!vehicleOf(bot) && bot.entity?.onGround && loadedDryBankCell(bot, feetOf(bot))) ride.dryAfter = true;
+                } catch { /* A missing block read must not change the action outcome. */ }
+                rides.set(i, ride);
+              }
+            }
           }
           if (ctx.aborted()) return;
           promoteTemporaryScaffold(bot, intended);
@@ -7382,7 +7393,8 @@ export class Executor {
     }
     this.opts.report({ ...report, text,
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
-      ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck, code }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
+      ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck, rideEvidence, code }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
+        ...(rideEvidence ? {rideEvidence} : {}),
         ...(code ? { code } : {}),
         ...(siteCheck && observedEffect ? {practiceInput:{site:siteCheck}} :
           observedEffect ? recoveryInput(t.steps[step-1], observedEffect,

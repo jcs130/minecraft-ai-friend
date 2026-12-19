@@ -37,7 +37,8 @@ import {
 } from './water-voyage.ts';
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { compactMemoryReceipt } from './memory-receipt.ts';
-import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError } from './game-memory.ts';
+import { GoalJourney, type RouteContext } from './goal-journey.ts';
+import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError, MemoryReceiptConflict } from './game-memory.ts';
 import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
 import { resolvedPublicServerAddress } from './viewer-server-join.ts';
 import {
@@ -1973,6 +1974,53 @@ export class MinecraftWorld implements World {
   /** 已装载可执行版本的剩余耗材保留账；草稿不进账。 */
   protected readonly blueprintResources: BlueprintResourceLedger;
   protected activeBuildingBlueprintKey: string | null = null;
+  private readonly goalJourney = new GoalJourney();
+  private pendingReturn?: { token:NonNullable<ReturnType<GoalJourney['settle']>>; until:number };
+  private routeContext():RouteContext|undefined {
+    const bot=this.bridge?.bot;
+    if (!bot?.entity || !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey()
+      || this.blueprints.realm!==this.goalLoadedRealm || this.blueprints.dimension!==normalizeDimension(bot.game?.dimension)) return;
+    const world=readWorldIdentity(bot).key;
+    if (!world) return;
+    return {
+      world, scope:JSON.stringify([this.journeyScope(),world,this.connectionGeneration]),
+      position:bot.entity.position, goals:this.goals().list,
+      site:key=>{
+        const d=this.blueprints.get(key), b=this.blueprints.binding(key);
+        return d && b ? {anchor:b.anchor,version:d.versionId,size:d.blueprint.size_xyz} : undefined;
+      },
+    };
+  }
+
+  private returnHint(now:number) {
+    if(!this.goalJourney?.tracking) return '';
+    const ctx=this.routeContext();
+    return ctx ? this.goalJourney.hint(ctx,now) : '';
+  }
+
+  /** Sample after the executor has released the recovery step. No tool is
+   * invoked while constructing observations or rendering a goal snapshot. */
+  private continueRoute(bot: Bot, now:number) {
+    const pending=this.pendingReturn;
+    if(!pending) return;
+    if(now>=pending.until || !this.goalJourney.tracking) { this.pendingReturn=undefined; return; }
+    if(!this.canIdle() || !this.connectionReadiness().ready || this.idleBehavior?.active
+        || (bot as {vehicle?:unknown}).vehicle || bot.inventory?.selectedItem || !bot.entity.onGround || bodyInWater(bot)
+        || inventoryClickState(bot).phase!=='ready' || this.commandBlock(bot,undefined) || this.bodyInhibitReason) return;
+    this.pendingReturn=undefined;
+    const ctx=this.routeContext();
+    if (!ctx) return;
+    const attention=this.sceneGoals(null,now);
+    if (attention.collaboration || attention.deferred || attention.cue) return;
+    const next=this.goalJourney.take(ctx,pending.token,now);
+    if(!next) return;
+    // Pass through normal admission and movement policy, never re-run a
+    // previous task batch or bypass a denial. The fresh trip cannot recurse.
+    const args={steps:[next.step],queue:'append'};
+    const outcome=this.enqueueTool('mc_do',args,raw=>parseSteps(raw,this.markLookup()),undefined,'goal-return');
+    const text=typeof outcome==='string' ? outcome : outcome.text;
+    this.emit('minecraft.task','[续程 #'+next.slot+'] '+text,false,{trigger:'piggyback'});
+  }
   private projectExecutions?: ProjectExecutions;
   private projectReference() {
     const bot=this.bridge?.bot, world=readWorldIdentity(bot).key;
@@ -2727,6 +2775,11 @@ export class MinecraftWorld implements World {
       { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
         ? goalContinuityLine(attention) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
+    const returnTrip = this.returnHint(observedAt);
+    if(returnTrip) {
+      const goalPart=parts.find(p=>p.key==='goals');
+      if(goalPart) goalPart.text=returnTrip+'\n'+goalPart.text;
+    }
     if (materials) parts.push({key:'goalMaterials',text:materials});
     const last = this.lastFinishedTask;
     const bot = this.bridge.bot;
@@ -4143,6 +4196,8 @@ export class MinecraftWorld implements World {
     this.methodTerminals.clear();
     this.taskReadouts.clear();
     this.projectExecutions=undefined;
+    this.goalJourney?.clear();
+    this.pendingReturn=undefined;
     this.lastSummaryTerminal = undefined;
     this.lastFinishedTask = null;
     this.unresolvedFailure = undefined;
@@ -6617,6 +6672,7 @@ export class MinecraftWorld implements World {
             scope: { realm: args.action==='scene' ? this.learningRealm(stableMemoryRealm) : stableMemoryRealm, account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
             serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
             dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
+            taskReceipts: { epoch:this.executionEpoch, versions:this.taskReportVersions, reports:this.taskReadouts },
             knownPlayers: rosterProfiles,
             observation: () => this.requestFacts()?.experience?.observation ?? null,
             capture: () => {
@@ -6649,6 +6705,10 @@ export class MinecraftWorld implements World {
             : null;
           return { text: this.toolLog('mc_memory', args, compactMemoryReceipt(args.action, result, loopHint, liveBaseMatch)), meta: { gameMemory: result } };
         } catch (error) {
+          if(error instanceof MemoryReceiptConflict) return {
+            failed:true, feedback:{outcomeKind:'fail_precondition',code:'stale_task_evidence',terminalNoRetry:true},
+            text:this.toolLog('mc_memory',args,error.message),
+          };
           if(error instanceof TrajectoryScoreError){
             const outcome=error.toolOutcome();
             return {...outcome,text:this.toolLog('mc_memory',args,outcome.text)};
@@ -6946,6 +7006,8 @@ export class MinecraftWorld implements World {
       },
       mc_blocked: async (_args, ctx) => this.readOnce('mc_blocked', ctx, () => this.blockedReadout()),
       mc_stop: async () => {
+        this.goalJourney?.clear();
+        this.pendingReturn=undefined;
         this.resetObserveCounters();
         this.methods.stop('mc_stop取消方法');
         this.interruptIdle('stop-command');
@@ -7419,7 +7481,7 @@ export class MinecraftWorld implements World {
           + (this.billSurvey(activeBp.key,'refresh')?.summary ?? '。当前缺格未核实，不能按游标猜落点。')
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
-      const goalsLine = ((focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
+      const goalsLine = (this.returnHint(Date.now())+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
         ? goalContinuityLine(focus) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered, (k) => this.blueprintNoteOf(k), this.goalWorld()))).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
       const last = this.lastFinishedTask;
@@ -9432,7 +9494,14 @@ export class MinecraftWorld implements World {
       case 'importFile': return this.blueprintImportFile(op);
       case 'plan': return this.blueprintPlan(op.request);
       case 'rehearse': return this.blueprintRehearse(op);
-      case 'unload': return { text: this.blueprintUnload(op.key) };
+      case 'unload': {
+        const linked = this.goals().list.find(g => g.blueprint===op.key || (g.kind==='build' && g.target===op.key));
+        if (linked && this.blueprints.binding(op.key)) {
+          return { failed:true, feedback:{outcomeKind:'fail_precondition',code:'project_in_use',terminalNoRetry:true},
+            text:'[mc_blueprint] 工地仍由目标 #'+linked.slot+' 引用，未删除图纸和进度。受阻请用 inspect 核对同一版本，不要卸载重导。确需放弃时先明确结束对应目标。' };
+        }
+        return { text: this.blueprintUnload(op.key) };
+      }
       case 'inspect': return this.blueprintInspect(op);
       case 'prep': return this.blueprintPrep(op);
       case 'patch': return this.blueprintPatch(op);
@@ -10726,7 +10795,7 @@ export class MinecraftWorld implements World {
     const candidate = !this.blueprints.binding(design.key)?.anchor
       && residentialAnchor(design.blueprint, this.extensionResidentialGrade());
     const antiHalfBuiltWarn = otherUnfinished.length > 0
-      ? `\n⚠ 防烂尾提醒：当前世界尚有未完工工地 ${otherUnfinished.join('、')}；请优先把已有工地收口完工（或显式 mc_blueprint {"unload":"旧key"} 放弃），避免反复新开同名建筑造成记混和烂尾。`
+      ? `\n⚠ 防烂尾提醒：当前世界尚有未完工工地 ${otherUnfinished.join('、')}；请优先把已有工地收口完工；遇阻用 inspect 复核原图纸，卸载会丢失锚点和进度，避免反复新开同名建筑造成记混和烂尾。`
       : '';
     return {
       ok: true, design,
@@ -11637,6 +11706,16 @@ export class MinecraftWorld implements World {
       repeatWarning = warned;
       admitted = value;
       admittedTaskId = taskId;
+      if (value && taskId!==undefined && name==='mc_do' && !isScoutOrDryRunTask && this.goalJourney) {
+        this.pendingReturn=undefined;
+        const primary=controller==='system2' || (controller===undefined && role==='main');
+        if(!primary || methodAdmission) this.goalJourney.clear();
+        else if(this.goalJourney.tracking || parsed.steps[0]?.skill==='goto') {
+          const route=this.routeContext();
+          if(route) this.goalJourney.accept(route,taskId,parsed.steps,Date.now());
+          else this.goalJourney.clear();
+        }
+      }
       if (value && project && taskId!==undefined) {
         (this.projectExecutions??=new ProjectExecutions()).submit(this.executionEpoch+':'+taskId,project);
       }
@@ -12273,6 +12352,8 @@ export class MinecraftWorld implements World {
     this.taskProgressReading?.clear();
     this.taskProgressStallState = null;
     this.taskRecovery?.clear();
+    this.goalJourney?.clear();
+    this.pendingReturn=undefined;
     this.lastRunningQueuePoll = null;
     this.priorMapTaskCutoff = this.taskSeq;
     this.retainedArrival = undefined;
@@ -14196,6 +14277,7 @@ export class MinecraftWorld implements World {
     }
     this.autoEatTick(bot);
     this.nutritionTick(bot);
+    if(this.pendingReturn) this.continueRoute(bot,Date.now());
     this.campRestTick(bot);
     this.tryArrivalIdle();
     this.idleBehavior?.tick();
@@ -15330,7 +15412,16 @@ export class MinecraftWorld implements World {
         }
       }
     }
-    const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}${waterFallbackText}`;
+    let routeHint='';
+    if (this.goalJourney?.tracking && r.taskId!==undefined && !this.taskReadouts.has(r.taskId)) {
+      const ctx=this.routeContext(), now=Date.now();
+      if(ctx) {
+        const token=this.goalJourney.settle(ctx,r,now);
+        if(token) this.pendingReturn={token,until:now+12_000};
+        routeHint=this.goalJourney.hint(ctx,now);
+      } else this.goalJourney.clear();
+    }
+    const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}${waterFallbackText}`+(routeHint?'\n'+routeHint:'');
     // 「最近一单是什么下场」的单槽:mc_queue 现读它(见 lastFinishedTask)
     const firstTerminal = r.taskId !== undefined && !this.taskReadouts.has(r.taskId);
     this.lastFinishedTask = { at: Date.now(), kind: r.kind, taskId: r.taskId, text: reportText, steps: r.steps };
@@ -15635,7 +15726,7 @@ export class MinecraftWorld implements World {
     // 目标与路标两行:空表也报一行事实(表空着是有信息的,静默 = 那张表不存在)。
     // 它们是暂态的机械投影,不是世界读数,所以进不了 WorldSnapshot —— 与重生点
     // 同一个待遇,由持有它们的 World 自己拼进段表与比对键
-    const goals = goalSnapshotLine(this.sceneGoals(snap, now).ordered, (k) => this.blueprintNoteOf(k), this.goalWorld());
+    const goals = [this.returnHint(now),goalSnapshotLine(this.sceneGoals(snap, now).ordered, (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n');
     const marks = mapSnapshotLine(this.markTable().list);
     const blueprints = this.blueprints.siteFacts();
     const foodReserve = this.currentFoodReserve(snap);

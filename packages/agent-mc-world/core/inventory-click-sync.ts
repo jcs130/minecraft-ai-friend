@@ -209,6 +209,33 @@ function record(state: SyncState, event: string, data: Record<string, unknown>):
 
 function activeWindow(bot: Bot): Window { return bot.currentWindow ?? bot.inventory; }
 
+/** Mirror the player rows that the server actually sent in the active container.
+ * The window sync guard already mirrors the visible slots. The click guard
+ * needs the same raw evidence after close, otherwise it can keep a pre-open
+ * cursor/occupied slot and attempt to return an item that was already stowed.
+ * This is NOT a complete window-0 packet and cannot acknowledge a click. */
+function mirrorContainerSlots(bot: Bot, state: SyncState, window: Window, seq: number,
+  items: unknown[], onlySlot?: number, cursor?: unknown): void {
+  if (window === bot.inventory || window !== bot.currentWindow || window.id === 0
+    || window.inventoryEnd - window.inventoryStart !== bot.inventory.inventoryEnd - bot.inventory.inventoryStart
+    || (state.pending && state.pending.window !== window)) return;
+  const player = state.authority.get(bot.inventory);
+  if (!player) return;
+  const first = window.inventoryStart;
+  for (let slot = first; slot < window.inventoryEnd && slot < items.length; slot++) {
+    if (onlySlot !== undefined && slot !== onlySlot) continue;
+    if (items[slot] !== undefined) player.items[bot.inventory.inventoryStart + slot - first] = items[slot];
+  }
+  // Never create a player cursor from a carried container item. Closing the
+  // container can put that item away automatically. A confirmed empty cursor
+  // does invalidate an older one left behind in the inactive player window.
+  if (cursor !== undefined && stackKey(cursor) === 'null') {
+    player.cursor = cursor;
+    bot.inventory.selectedItem = null;
+  }
+  player.seq = seq;
+}
+
 /**
  * 1.21.9+ set_player_inventory uses vanilla Inventory indices (0-8 hotbar, 9-35 main,
  * 36-39 armor feet-to-head, 40 offhand), not window 0 slot indices (36-44 hotbar, 9-35 main,
@@ -354,13 +381,17 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
     if (isInventoryCursorPacket(packet) && packet.item !== undefined) {
       window.selectedItem = decode(packet.item);
       const frame = state.authority.get(window);
-      if (frame) { frame.cursor = structuredClone(packet.item); frame.seq = seq; }
+      if (frame) {
+        frame.cursor = structuredClone(packet.item); frame.seq = seq;
+        mirrorContainerSlots(bot, state, window, seq, [], undefined, frame.cursor);
+      }
       confirmPendingClick(bot, state, 'set_slot', packet.stateId);
     } else {
       const target = packet.windowId === 0 ? bot.inventory : packet.windowId === window.id ? window : null;
       const frame = target ? state.authority.get(target) : undefined;
       if (frame && typeof packet.slot === 'number' && packet.slot >= 0 && packet.item !== undefined) {
         frame.items[packet.slot] = structuredClone(packet.item); frame.seq = seq;
+        if (target) mirrorContainerSlots(bot, state, target, seq, frame.items, packet.slot);
         if (target === window) confirmPendingClick(bot, state, 'set_slot', packet.stateId);
       }
     }
@@ -372,7 +403,10 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
     const seq = ++state.packetSeq, window = activeWindow(bot);
     window.selectedItem = decode(packet.contents);
     const frame = state.authority.get(window);
-    if (frame) { frame.cursor = structuredClone(packet.contents); frame.seq = seq; }
+    if (frame) {
+      frame.cursor = structuredClone(packet.contents); frame.seq = seq;
+      mirrorContainerSlots(bot, state, window, seq, [], undefined, frame.cursor);
+    }
     confirmPendingClick(bot, state, 'set_slot', undefined);
   });
   // 1.21.9+ Paper/Vanilla sends server-initiated player inventory updates via
@@ -406,6 +440,7 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
     if (!items || items.length < target.slots.length || packet.carriedItem === undefined) return;
     const frame = { seq, fullSeq: seq, items: structuredClone(items), cursor: structuredClone(packet.carriedItem) };
     state.authority.set(target, frame);
+    mirrorContainerSlots(bot, state, target, seq, frame.items, undefined, frame.cursor);
     // A full player snapshot can also race with the local close. Keep it for
     // rollback, but never unlock an active container based on player slots.
     if (target !== window) return;

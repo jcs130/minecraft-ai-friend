@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeDimension } from './escape.ts';
+import { taskReceiptCorrection, MemoryReceiptConflict, type TaskReceipts } from './game-memory-evidence.ts';
+export { MemoryReceiptConflict } from './game-memory-evidence.ts';
 import { LEARNING_OPERATIONS } from './game-memory-learning-contract.ts';
 import { TRAJECTORY_OPERATIONS, TRAJECTORY_READ_OPERATIONS } from './jitrl-trajectory.ts';
 import type { ToolDef } from './support/host-contract.ts';
@@ -74,6 +76,8 @@ export function memoryDimension(context: GameMemoryContext, value: string): stri
 }
 
 export interface GameMemoryContext {
+  /** Bound by the runtime to the current world and connection, never supplied by tool arguments. */
+  taskReceipts?: TaskReceipts;
   dimensionType?: string | null;
   scope: GameMemoryScope;
   /** Host-owned stable service identity; local historical records can still be partitioned by native map. */
@@ -582,10 +586,19 @@ export class GameMemoryBook {
       try { writeFileSync(temp, bytes, { encoding: 'utf8', flag: 'wx', mode: 0o600 }); renameSync(temp, path); }
       finally { rmSync(temp, { force: true }); }
     };
+    const recentCorrection = (v: Revision) => {
+      const dim = context.dimension && normalizeDimension(context.dimension);
+      if (dim && context.taskReceipts && (!v.dimension || memoryDimension(context,v.dimension)===dim))
+        return taskReceiptCorrection(context.taskReceipts,dim,now,v);
+    };
     const view = (e: Entry, v: Revision, full = false, cold?: { rotatedAt: string | null }) => {
       const endMs = validUntilMs(v);
+      // Overlay only. As-of reads and persisted/replicated versions must not
+      // acquire new evidence from the future or a later visit.
+      const correction = (action==='search' || action==='get') && !args.asOf && !args.revision && recentCorrection(v);
       return {
         id: e.id, ...v, ...(full ? {} : { content: undefined }),
+        ...(correction ? {newerReceipt:correction} : {}),
         ...(cold ? { coldArchived: true, ...(cold.rotatedAt ? { rotatedAt: cold.rotatedAt } : {}) } : {}),
         historical: true, ageMs: v.source.observedAt ? Math.max(0, now - Date.parse(v.source.observedAt)) : null,
         expired: endMs !== null && endMs <= now,
@@ -959,6 +972,8 @@ export class GameMemoryBook {
     // A retry of the same attributed note is not a new observation. Keep the
     // original timestamp/revision (including expiry), even across restarts.
     if (action === 'remember' || action === 'revise') {
+      const correction = recentCorrection(version);
+      if (correction) throw new MemoryReceiptConflict(correction);
       const identity = (v: Revision) => JSON.stringify({ kind: v.kind, summary: v.summary,
         content: v.content, source: v.source, dimension: v.dimension,
         tags: [...v.tags].sort(), expiresAt: v.expiresAt,
@@ -970,6 +985,25 @@ export class GameMemoryBook {
       const duplicate = (existing ? [existing] : book.entries).find(e => !e.versions.at(-1)!.archived && !e.versions.at(-1)!.supersededBy && identity(e.versions.at(-1)!) === key);
       if (duplicate) return { ...envelope, entry: view(duplicate, duplicate.versions.at(-1)!, true),
         saved: true, deduplicated: true, written: false, goalCompleted: false };
+    }
+    const sameClaim = (prior: Revision) => !!version.claimKey && !isSupersededOrArchived(prior)
+      && prior.claimKey?.toLowerCase() === version.claimKey.toLowerCase()
+      && (prior.dimension === version.dimension || (!!prior.dimension && !!version.dimension
+        && memoryDimension(context, prior.dimension) === memoryDimension(context, version.dimension)));
+    if (action === 'remember' || action === 'revise') {
+      // Expected revision serializes writes, not observations. Check evidence
+      // time before rotation, supersession, persistence and remote indexing.
+      const stamp = (v: Revision) => v.source.observedAt ?? v.verifiedAt ?? v.validFrom;
+      const observed = stamp(version);
+      if (observed && (version.claimKey || existing)) {
+        const candidates = version.claimKey ? book.entries : [existing!];
+        for (const candidate of candidates) {
+          const prior = candidate.versions.at(-1)!;
+          if (candidate !== existing && !sameClaim(prior)) continue;
+          if (Date.parse(observed) < Date.parse(stamp(prior) ?? prior.recordedAt))
+            throw new MemoryReceiptConflict('已有更新的同一事实记录。保留旧证据的真实时间，勿用晚到的旧观测改写当前版本。');
+        }
+      }
     }
     if (existing && existing.versions.length >= MAX_REVISIONS) throw new Error('Revision limit reached; create a new note referencing this history');
     let rotatedEntry: Entry | null = null;
@@ -986,14 +1020,9 @@ export class GameMemoryBook {
     const entry = existing ?? { id: randomUUID(), versions: [] };
     const supersededIds: string[] = [];
     if (action === 'remember' && version.claimKey) {
-      const targetClaim = version.claimKey.toLowerCase();
       for (const prev of book.entries) {
         const prevCur = prev.versions.at(-1)!;
-        if (isSupersededOrArchived(prevCur) || prevCur.claimKey?.toLowerCase() !== targetClaim) continue;
-        const dimCompat = prevCur.dimension === null || version.dimension === null
-          || prevCur.dimension === version.dimension
-          || normalizeDimension(prevCur.dimension) === normalizeDimension(version.dimension);
-        if (!dimCompat) continue;
+        if (!sameClaim(prevCur)) continue;
         if (prev.versions.length < MAX_REVISIONS) {
           prev.versions.push({
             ...prevCur,
