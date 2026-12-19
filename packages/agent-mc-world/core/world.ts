@@ -2827,8 +2827,15 @@ export class MinecraftWorld implements World {
         if (!site) return [];
         siteKeys.add(g.blueprint);
         const counts = this.billSurvey(g.blueprint,'peek')?.counts;
+        const conflictBrief = counts && counts.conflicts > 0
+          ? (counts.conflictSample ? `；占格 ${counts.conflictSample}` : '')
+            + (site.protectExisting && (counts.foreignConflicts ?? 0) > 0
+              ? '（既有建筑占格勿硬拆，核实后用 mc_blueprint patch 改为 structure_void 并 accept）'
+              : (counts.orientationConflicts ?? 0) > 0
+                ? '（同材质朝向/形态不符，核准属自建后单格重放或 patch 对齐）' : '')
+          : '';
         const measured = counts
-          ? '现场 ' + counts.matched + '/' + counts.total + ' 格，余 ' + (counts.total-counts.matched) + ' 格，冲突 ' + counts.conflicts + ' 格（优先于计划文字）'
+          ? '现场 ' + counts.matched + '/' + counts.total + ' 格，余 ' + (counts.total-counts.matched) + ' 格，冲突 ' + counts.conflicts + ' 格（优先于计划文字）' + conflictBrief
           : site.matchedCells != null && site.totalCells && site.totalCells > 0
           ? '上次实测 ' + site.matchedCells + '/' + site.totalCells + ' 格，竣工仍需核验'
           : '无实测格数，不能按游标认定完工';

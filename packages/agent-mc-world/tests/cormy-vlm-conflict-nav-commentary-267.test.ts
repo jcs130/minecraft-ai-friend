@@ -87,6 +87,9 @@ describe('267 closure regressions: VLM sight cue, retrofit blueprint conflicts, 
       const decision = w.projectDecisionLine();
       expect(decision).toContain('mc_blueprint patch');
       expect(decision).toContain('同材质朝向/形态不符');
+      const constructionPart = w.requestFacts().parts.find((p: any) => p.key === 'construction')?.text ?? '';
+      expect(constructionPart).toContain('jungle_planks→torch');
+      expect(constructionPart).toContain('mc_blueprint patch');
     } finally {
       detach();
     }
