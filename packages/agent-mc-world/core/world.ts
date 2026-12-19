@@ -6751,7 +6751,7 @@ export class MinecraftWorld implements World {
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`
           + (args.revise ? ' 修订格式 revise:{slot,expectedRevision,text,plan:[{do,judgment}],reason?}，填真实依据。' : '')), failed: true,
           feedback:op.code ? {outcomeKind:'fail_precondition',code:op.code} : {outcomeKind:'fail_schema',code:'goal_arguments'},
-          ...(op.code ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
+          ...(op.code === 'GOAL_BOARD_FULL' ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
         const goal = op.kind === 'done' ? this.goalTable().list.find(value => value.slot === op.slot) : null;
         // Attribute the actual rejecting hook, not the label, text or current server.
         let rejectedByPack=false;
@@ -6780,7 +6780,8 @@ export class MinecraftWorld implements World {
           return { ...(typeof result === 'string' ? { text: result } : result),
             meta: { goalClosure: { protocol: 'agent-mc/v1', goalId: verification.task_id,
               phase: 'closed', requestedBy: 'host', verification: verification.verified_by === 'environment'
-                ? 'environment-conditions' : 'host-judgment', semanticGoalVerified: false }, taskVerification: verification } };
+                ? 'environment-conditions' : 'host-judgment', semanticGoalVerified: false,
+              ...(goal.criteriaWeakened ? { criteriaWeakened: true } : {}) }, taskVerification: verification } };
         }
         if (typeof result !== 'string' && result.failed) {
           // Parsing already succeeded. A refused revision, stale run or missing
@@ -8765,6 +8766,16 @@ export class MinecraftWorld implements World {
         if (issue) return {...op, error: issue + ' ' + op.error};
       }
     }
+    if ('error' in op && op.code === 'MATERIAL_SHORTAGE_DROP' && args.drop && typeof args.drop === 'object' && !Array.isArray(args.drop)) {
+      const slot = (args.drop as { slot?: unknown }).slot;
+      const goal = typeof slot === 'number' ? table.list.find(g => g.slot === slot) : undefined;
+      if (goal) {
+        const rows = this.currentGoalMaterials(true, [goal]);
+        if (rows.length > 0) {
+          return { ...op, error: `${op.error}\n当前随身与已观察箱内线索：${goalMaterialsText(rows, 8)}` };
+        }
+      }
+    }
     if ('error' in op && Object.keys(args).length === 1 && args.block && typeof args.block === 'object') {
       const { slot } = args.block as Record<string, unknown>;
       const goal = table.list.find(g => g.slot === slot);
@@ -8776,19 +8787,7 @@ export class MinecraftWorld implements World {
   protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void, onAccepted?:()=>void): string {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
-    if ('error' in op) {
-      if (op.code === 'MATERIAL_SHORTAGE_DROP' && args.drop && typeof args.drop === 'object' && !Array.isArray(args.drop)) {
-        const slot = (args.drop as { slot?: unknown }).slot;
-        const goal = typeof slot === 'number' ? table.list.find(g => g.slot === slot) : undefined;
-        if (goal) {
-          const rows = this.currentGoalMaterials(true, [goal]);
-          if (rows.length > 0) {
-            return `[mc_goal 失败] ${op.error}\n当前随身与已观察箱内线索：${goalMaterialsText(rows, 8)}`;
-          }
-        }
-      }
-      return `[mc_goal 失败] ${op.error}`;
-    }
+    if ('error' in op) return `[mc_goal 失败] ${op.error}`;
     if (op.kind==='block' && this.projectExecutions) {
       const receipt=this.projectExecutions.current(this.projectReference(),Date.now());
       if (receipt && receipt.reference.slot===op.slot && (!op.step || receipt.reference.step===op.step)) {

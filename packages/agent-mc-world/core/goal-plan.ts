@@ -22,10 +22,10 @@ const GOAL_PROBE_FIELDS: Record<string, readonly string[]> = {
   equipment: ['source', 'slot', 'item'],
 };
 
-type GoalCompare = { op: '=' | '>=' | '<='; n: number };
+export type GoalCompare = { op: '=' | '>=' | '<='; n: number };
 type Region = { min: PositionXYZ; max: PositionXYZ; dimension: string };
 
-type GoalProbe =
+export type GoalProbe =
   | { source: 'block'; at: PositionXYZ; is: string }
   | { source: 'inventory'; item: string; count: GoalCompare }
   | { source: 'equipment'; slot: keyof EquipmentSample; item: string }
@@ -1061,13 +1061,15 @@ function shortageContradictsStep(step: GoalPlanStep, note: string): boolean {
   const criterion = [step.do, step.judgment ?? ''].join(' ');
   const expectsSufficiency = /(?:是否够|够不够|够用|足够|备够|备齐|齐全|充足|准备就绪|\b(?:enough|sufficient)\b)/iu.test(criterion);
   if (!expectsSufficiency) return false;
-  if (/(?:记录.{0,8}缺口|列出.{0,8}缺口|缺口|盘点并记录|统计|核清.{0,8}缺口)/u.test(step.judgment ?? '')) return false;
-  const shortage = /(?:材料|物资|原料|木料|原木|木板|圆石|石头|方块|工具)(?:还|仍|依然)?(?:缺|不够|不足)|还缺(?:点|些|不少)?(?:材料|物资|原料|木头|原木|木板|圆石|石头|方块)|(?:得|需|要|还得)再去(?:采|砍|挖|补|凑|收集)|\b(?:still (?:short|missing|need more)|not enough (?:materials?|supplies|wood|planks|logs|stone))\b/iu;
-  const resolved = /(?:已|已经)(?:补齐|备齐|凑齐|够用|足够|采够|不再缺)|不再缺/u;
+  if (/(?:(?:记录|列出|登记|盘点|核清|统计).{0,10}缺口|记录实测.{0,10}缺口|盘点并记录|统计缺口)/u.test(step.judgment ?? '')) return false;
+  const shortage = /(?:材料|物资|原料|木料|木头|原木|木板|圆石|石头|方块|工具|羊毛|铁锭?|砖|玻璃|沙子|泥土)(?:还|仍|依然)?(?:缺|不够|不足|还差|用完了?|耗尽)|(?:还缺|还差)(?:点|些|不少|\s*\d+\s*(?:个|块|组|份)?)?(?:材料|物资|原料|木头|原木|木板|圆石|石头|方块|羊毛|铁锭?|砖|玻璃|沙子|泥土)|(?:得|需|要|还得)再去(?:采|砍|挖|补|凑|收集)|\b(?:still (?:short|missing|need more)|not enough (?:materials?|supplies|wood|planks|logs|stone|iron|wool|glass|bricks?))\b/iu;
+  const resolved = /(?:已|已经)(?:补齐|备齐|凑齐|够用|足够|采够|不再缺)|不再缺|\b(?:now enough|gathered enough|restocked|sufficient now|no longer short|have enough now)\b/iu;
   let state: 'unknown' | 'short' | 'ready' = 'unknown';
-  for (const part of note.split(/[，,。；;！!\n]|(?:但是?|不过|随后|后来|最终|\bbut\b)/iu)) {
-    if (resolved.test(part)) state = 'ready';
-    else if (shortage.test(part)) state = 'short';
+  for (const part of note.split(/[，,、。；;！!\n]|(?:但是?|不过|随后|后来|最终|\bbut\b)/iu)) {
+    const hasShortage = shortage.test(part);
+    const hasResolved = resolved.test(part);
+    if (hasShortage) state = 'short';
+    else if (hasResolved) state = 'ready';
   }
   return state === 'short';
 }
@@ -1076,7 +1078,7 @@ function shortageContradictsStep(step: GoalPlanStep, note: string): boolean {
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (reportsUnfinishedOutcome(note) || accessUnresolved(step, note));
+  return typeof note === 'string' && (reportsUnfinishedOutcome(note) || accessUnresolved(step, note) || shortageContradictsStep(step, note));
 }
 
 export function recordGoalJudgment(

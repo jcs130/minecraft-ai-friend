@@ -3,7 +3,7 @@ import { currentExploration, explorationSummary, sighting, type ExplorationEvide
 import { goalAttention } from './goal-attention.ts';
 import {
   goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
-  type GoalPlan, type GoalProbeContext,
+  type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 
@@ -117,6 +117,7 @@ function goalBody(g: MinecraftGoal): string {
         + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
       : '',
     `里程碑:${plan.completed}/${plan.total}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
+    g.criteriaWeakened ? '原核验已放宽' : '',
     review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开` : '',
   ].filter(Boolean);
   return `#${g.slot} v${g.revision??1}${statusTag} ${g.text}[${facts.join(';')}]`;
@@ -250,48 +251,69 @@ function repeatedSupplyGoal(list: MinecraftGoal[], op: Extract<GoalOp, {kind:'ad
 /** Classify explicit deferral or temporary material-shortage clauses in a
  * drop reason. Returns null for permanent cancellations or unrelated drops. */
 export function isTemporaryDeferralReason(reason: string): 'defer' | 'shortage' | null {
-  const permanentCancel = /(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续|明确放弃|彻底取消)/u.test(reason);
+  const permanentCancel = /(?:已(?:经)?(?:明确)?(?:取消|撤销|终止|作废)|永久(?:取消|撤销)|合并到|重复目标|不再承接|不再继续|明确放弃|彻底取消)/u.test(reason)
+    || /\b(?:permanently (?:cancell?ed|abandoned|dropped)|cancell?ed by (?:the )?(?:owner|player|host|user)|no longer (?:needed|continuing|pursuing)|duplicate goal|superseded by)\b/iu.test(reason);
   if (permanentCancel) return null;
+  const shortage = /(?:材料|物资|原料|库存|木料|木头|原木|木板|圆石|石头|方块|工具|羊毛|铁锭?|砖|玻璃|沙子|泥土)(?:还|暂时|目前)?(?:不够|不足|不够用|短缺|用完了?|耗尽|还差|缺(?:少|货)?)|缺料|缺少(?:材料|物资|原料|方块|木头|原木|木板|圆石|羊毛|铁锭?|砖|玻璃|沙子|泥土)|还差\s*\d*\s*(?:个|块|组|份)?(?:材料|物资|原料|木头|原木|木板|圆石|石头|方块|羊毛|铁锭?|砖|玻璃|沙子|泥土)/u.test(reason);
+  const temporaryFollowup = /(?:回头.{0,16}(?:材料|物资|齐了?|够了?|再来|再盖|再建|再做|再继续|继续|补)|(?:材料|物资|原料|库存|木板|原木|木头|圆石|东西)(?:齐了?|够了?|凑齐了?|补齐了?|到位了?)(?:之后|后)?(?:再|就)(?:来|盖|建|做|继续|开工|续建)|等.{0,16}(?:材料|物资|原料|库存|木板|原木|木头|补足|凑齐|齐了|够了|恢复)(?:之后|后)?(?:再|再来|再继续|再盖|再建|再做|继续)|(?:先|得先|需要先|要先)(?:去)?(?:采|砍|挖|收|补|攒|备|找|拿|凑|合|制作|准备).{0,24}(?:再|回头|先撤|撤了)|先撤了|暂时先撤|暂撤|先搁|先停|暂缓|暂停|稍后再|以后再|改天再)/u.test(reason);
+  if (shortage && temporaryFollowup) return 'shortage';
+  if (/\b(?:short on|out of|not enough|missing|lack(?:ing)?) (?:materials?|supplies|resources|blocks|wood|planks|logs|stone|iron|wool|glass|bricks?)\b.*\b(?:gather|collect|restock|later|come back|resume|once|when|temporar|pause|defer)/iu.test(reason)) return 'shortage';
   const defer = /(?:^|[\s，,。;；:：]|目标|计划|项目|委托|任务)(?:先|暂时)?(?:暂缓|暂停|搁置一下|稍后继续|稍后再做|明天再做)(?=$|[\s，,。;；！!]|等)/u.test(reason)
     || /^(?:pause|defer)(?: for now| until\b.*)?[.!]?$/iu.test(reason);
   if (defer) return 'defer';
-  const shortage = /(?:材料|物资|原料|库存|木料|原木|木板|圆石|石头|方块|工具)(?:还|暂时|目前)?(?:不够|不足|不够用|短缺|缺(?:少|货)?)|缺料|缺少(?:材料|物资|原料|方块|木头|原木|木板|圆石)/u.test(reason);
-  const temporaryFollowup = /(?:回头.{0,16}(?:材料|物资|齐了?|够了?|再来|再盖|再建|再做|再继续|继续|补)|(?:材料|物资|原料|库存|东西)(?:齐了?|够了?|凑齐了?|补齐了?|到位了?)(?:之后|后)?(?:再|就)(?:来|盖|建|做|继续|开工|续建)|等.{0,16}(?:材料|物资|原料|库存|补足|凑齐|齐了|够了|恢复)(?:之后|后)?(?:再|再来|再继续|再盖|再建|再做|继续)|(?:先|得先|需要先|要先)(?:去)?(?:采|砍|挖|收|补|攒|备|找|拿|凑|合|制作|准备).{0,24}(?:再|回头|先撤|撤了)|先撤了|暂时先撤|暂撤|先搁|先停|稍后再|以后再|改天再)/u.test(reason);
-  if (shortage && temporaryFollowup) return 'shortage';
-  if (/\b(?:short on|out of|not enough|missing|lack(?:ing)?) (?:materials?|supplies|resources|blocks|wood|planks|logs|stone)\b.*\b(?:gather|collect|restock|later|come back|resume|once|when|temporar)/iu.test(reason)
-    || /\b(?:gather|collect|restock)\b.*\b(?:come back|resume|later)\b/iu.test(reason)) return 'shortage';
   return null;
 }
 
-/** Detect when a revision removed a mechanical verify probe or lowered a
- * required inventory/blueprint threshold so completion won't masquerade as
- * proving the original plan. */
+function compareImplies(next: GoalCompare, prev: GoalCompare): boolean {
+  if (prev.op === '>=') return (next.op === '>=' || next.op === '=') && next.n >= prev.n;
+  if (prev.op === '<=') return (next.op === '<=' || next.op === '=') && next.n <= prev.n;
+  return next.op === '=' && next.n === prev.n;
+}
+
+function probeImplies(next: GoalProbe, prev: GoalProbe): boolean {
+  if (next.source !== prev.source) return false;
+  if (prev.source === 'inventory' && next.source === 'inventory') {
+    return next.item === prev.item && compareImplies(next.count, prev.count);
+  }
+  if (prev.source === 'blueprint' && next.source === 'blueprint') {
+    if (next.key !== prev.key) return false;
+    if (prev.loaded !== null && next.loaded !== prev.loaded) return false;
+    if (prev.matched !== null && (!next.matched || !compareImplies(next.matched, prev.matched))) return false;
+    return true;
+  }
+  if (prev.source === 'entity' && next.source === 'entity') {
+    return next.type === prev.type && isDeepStrictEqual(next.region, prev.region) && compareImplies(next.count, prev.count);
+  }
+  if (prev.source === 'item' && next.source === 'item') {
+    return next.item === prev.item && isDeepStrictEqual(next.region, prev.region) && compareImplies(next.count, prev.count);
+  }
+  if (prev.source === 'status' && next.source === 'status') {
+    if (next.field !== prev.field) return false;
+    if (typeof prev.equals === 'boolean') return next.equals === prev.equals;
+    return typeof next.equals !== 'boolean' && compareImplies(next.equals, prev.equals);
+  }
+  return isDeepStrictEqual(next, prev);
+}
+
+/** Detect when a revision removed a mechanical verify probe or weakened a
+ * required comparison so completion won't masquerade as proving the original plan. */
 function didWeakenCriteria(before: GoalPlan['steps'], after: GoalPlan['steps']): boolean {
-  const numericMin = (c: { op: '=' | '>=' | '<='; n: number } | null | undefined): number | null =>
-    c && (c.op === '>=' || c.op === '=') ? c.n : null;
+  const satisfies = (step: GoalPlan['steps'][number] | undefined, required: readonly GoalProbe[]): boolean =>
+    Boolean(step?.verify?.length) && required.every(probe => step!.verify!.some(next => probeImplies(next, probe)));
   for (let i = 0; i < before.length; i++) {
     const prev = before[i];
     if (!prev?.verify?.length) continue;
-    const match = (prev.id ? after.find(s => s.id === prev.id) : undefined) ?? after[i];
-    if (!match?.verify?.length) return true;
-    for (const probe of prev.verify) {
-      if (probe.source === 'inventory') {
-        const min = numericMin(probe.count);
-        const next = match.verify.find(p => p.source === 'inventory' && p.item === probe.item);
-        if (!next || next.source !== 'inventory') return true;
-        const nextMin = numericMin(next.count);
-        if (min !== null && (nextMin === null || nextMin < min)) return true;
-      } else if (probe.source === 'blueprint') {
-        const min = numericMin(probe.matched);
-        const next = match.verify.find(p => p.source === 'blueprint' && p.key === probe.key);
-        if (!next || next.source !== 'blueprint') return true;
-        if (probe.loaded === true && next.loaded !== true) return true;
-        const nextMin = numericMin(next.matched);
-        if (min !== null && (nextMin === null || nextMin < min)) return true;
-      } else if (!match.verify.some(p => isDeepStrictEqual(p, probe))) {
-        return true;
-      }
+    const byId = prev.id ? after.find(s => s.id === prev.id) : undefined;
+    if (byId) {
+      if (!satisfies(byId, prev.verify)) return true;
+      continue;
     }
+    const byDo = after.filter(s => s.do === prev.do);
+    if (byDo.length > 0) {
+      if (!byDo.some(s => satisfies(s, prev.verify!))) return true;
+      continue;
+    }
+    if (!after.some(s => satisfies(s, prev.verify!))) return true;
   }
   return false;
 }
