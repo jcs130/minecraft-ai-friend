@@ -5070,6 +5070,84 @@ export class MinecraftWorld implements World {
     });
   }
 
+  /** Identify an online player explicitly addressed at the start of a nearby-only public chat who is not observed within `radius`. */
+  private distantAddressedOnlinePlayer(bot: Bot, text: string, radius: number): { account: string; label: string } | null {
+    const trimmed = text.trimStart();
+    if (!trimmed || trimmed.startsWith('/')) return null;
+    const selfLower = this.chatName().toLowerCase();
+    const onlineAccounts = Object.keys(bot.players ?? {}).filter(
+      name => name && name.toLowerCase() !== selfLower && !this.isCamera(name),
+    );
+    if (!onlineAccounts.length) return null;
+
+    const scope = this.socialScope();
+    const resolveOnline = (rawLabel: string): { account: string; label: string } | null => {
+      const resolved = this.socialRoster.resolveAccount(scope, rawLabel, onlineAccounts);
+      if (resolved.status !== 'ok') return null;
+      const onlineExact = onlineAccounts.find(n => n.toLowerCase() === resolved.account.toLowerCase());
+      if (!onlineExact) return null;
+      if (resolved.matchedBy === 'alias') {
+        const profileUuid = resolved.profile?.uuid ?? undefined;
+        const playerUuid = bot.players[onlineExact]?.uuid;
+        if (profileUuid && playerUuid && !trustedGameChatSender(profileUuid, playerUuid)) return null;
+      }
+      return { account: onlineExact, label: rawLabel };
+    };
+
+    let matched: { account: string; label: string } | null = null;
+    const tokenMatch = /^@?([\p{L}\p{N}_.-]{2,32})(?=\s*[,，:：、!！?？~～]|\s|$)/u.exec(trimmed);
+    if (tokenMatch) {
+      matched = resolveOnline(tokenMatch[1]!);
+    }
+    if (!matched) {
+      const stripped = trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+      const strippedLower = stripped.toLowerCase();
+      const candidates: Array<{ label: string; account: string }> = [];
+      for (const account of onlineAccounts) {
+        candidates.push({ label: account, account });
+        const profile = this.socialRoster.getProfile(scope, account);
+        const playerUuid = bot.players[account]?.uuid;
+        if (profile?.aliases.length && (!profile.uuid || !playerUuid || trustedGameChatSender(profile.uuid, playerUuid))) {
+          for (const alias of profile.aliases) {
+            if (alias.length >= 2) candidates.push({ label: alias, account });
+          }
+        }
+      }
+      candidates.sort((a, b) => b.label.length - a.label.length);
+      for (const cand of candidates) {
+        const key = cand.label.toLowerCase();
+        if (!strippedLower.startsWith(key)) continue;
+        const nextChar = stripped[cand.label.length] ?? '';
+        const asciiLabel = /^[A-Za-z0-9_.-]+$/u.test(cand.label);
+        if (asciiLabel && /^[A-Za-z0-9_.-]$/u.test(nextChar)) continue;
+        const verified = resolveOnline(cand.label);
+        if (verified && verified.account.toLowerCase() === cand.account.toLowerCase()) {
+          matched = verified;
+          break;
+        }
+      }
+    }
+    if (!matched) return null;
+
+    const me = bot.entity?.position;
+    if (!me) return null;
+    const targetLower = matched.account.toLowerCase();
+    const labelLower = matched.label.toLowerCase();
+    for (const entity of Object.values(bot.entities ?? {})) {
+      if (!entity || entity === bot.entity || entity.isValid === false || !entity.position) continue;
+      const dist = Math.hypot(entity.position.x - me.x, entity.position.y - me.y, entity.position.z - me.z);
+      if (dist > radius) continue;
+      if (entity.type === 'player' && typeof entity.username === 'string' && entity.username.toLowerCase() === targetLower) {
+        return null;
+      }
+      if (entity.type !== 'player') {
+        const custom = entityCustomName(bot, entity)?.trim().toLowerCase();
+        if (custom && (custom === labelLower || custom.includes(labelLower))) return null;
+      }
+    }
+    return matched;
+  }
+
   private hasNearbyOtherPlayer(bot: Bot, maxDist: number): boolean | undefined {
     const me = bot.entity?.position;
     if (!me || !bot.entities) return undefined;
@@ -5137,6 +5215,31 @@ export class MinecraftWorld implements World {
     if (parsed?.channel === 'public' && this.publicSpeechDrafts.find(parsed.text, now)?.via === 'voice') {
       return { ...rejected('同一句已提交游戏语音，本次未另发文字。无需补发或换频道。'),
         data: { status: 'noop', code: 'CHAT_DUPLICATE', sent: false, terminal: true, retryable: false, goal_completed: false } };
+    }
+    if (name === 'mc_chat' && parsed?.channel === 'public' && !activeInv && !bound
+      && !args.reply && !args.replyTo && !args.replyToMessageId) {
+      const audience = this.extensionChatAudience(text, undefined, 'outgoing');
+      if (audience?.channel === 'nearby' && audience.scope === 'same-world-range') {
+        const radius = audience.radius && audience.radius > 0 ? audience.radius : 48;
+        const distant = this.distantAddressedOnlinePlayer(bot, parsed.text, radius);
+        if (distant) {
+          return {
+            ...rejected(
+              `当前默认频道仅限同世界附近 ${radius} 格，未在附近观测到「${distant.label}」（在线账号 ${distant.account}），普通喊话对方收不到；本次未发送，未占用冷却。联系远处在线玩家请显式改用私聊 to:"${distant.account}"（或在确认有权限时使用全服喊话前缀）。`,
+            ),
+            data: {
+              status: 'noop',
+              code: 'NEARBY_RECIPIENT_OUT_OF_RANGE',
+              recipient: distant.account,
+              radius,
+              sent: false,
+              terminal: true,
+              retryable: false,
+              goal_completed: false,
+            },
+          };
+        }
+      }
     }
     if (name === 'mc_chat' || activeInv) {
       if (activeInv) {
@@ -5256,8 +5359,13 @@ export class MinecraftWorld implements World {
         }, 60);
         this.chatSpeechMotionTimer.unref?.();
       }
-      const soloPublicNote = name === 'mc_chat' && delivery?.channel === 'public' && this.hasNearbyOtherPlayer(bot, 48) === false
-        ? '。48 格内暂未观测到其他玩家，远处仍可能收到消息。游戏发送回执不能确认直播播音，面向观众的解说优先用宿主提供的播音工具'
+      const nearbyAudience = delivery?.audience?.channel === 'nearby' && delivery.audience.scope === 'same-world-range';
+      const nearbyRadius = nearbyAudience && delivery?.audience?.radius && delivery.audience.radius > 0
+        ? delivery.audience.radius : 48;
+      const soloPublicNote = name === 'mc_chat' && delivery?.channel === 'public' && this.hasNearbyOtherPlayer(bot, nearbyRadius) === false
+        ? (nearbyAudience
+          ? `。附近 ${nearbyRadius} 格内暂未观测到其他玩家；当前默认频道仅限同世界附近范围，远处玩家收不到。找远处在线玩家请用 to:"账号" 私聊或按服务端说明使用全服喊话前缀`
+          : '。48 格内暂未观测到其他玩家，远处仍可能收到消息。游戏发送回执不能确认直播播音，面向观众的解说优先用宿主提供的播音工具')
         : '';
       const promiseNote = name === 'mc_chat' && !text.trimStart().startsWith('/')
         && /(?:等我.{0,18}(?:带你|给你|找你|修好|弄好|看看)|欠你的|补给你|给你(?:带|拿|送|留)|已经(?:放|给|塞).{0,8}(?:包|箱|你)|这就去.{0,10}(?:找|带|给你))/u.test(text)
