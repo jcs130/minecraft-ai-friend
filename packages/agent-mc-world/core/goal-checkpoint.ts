@@ -89,6 +89,13 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         throw Error('Invalid goal checkpoint signAnchor');
       }
     }
+    const hold=goal.materialHold;
+    const validHold=hold && goal.status==='blocked' && goal.blockerKind==='material_shortage'
+      && hold.revision===(goal.revision??1) && !goal.recheckHold && Array.isArray(hold.bill)
+      && hold.bill.length>0 && hold.bill.length<=256
+      && hold.bill.every(line=>line && typeof line.item==='string' && /^[a-z0-9_]+$/.test(line.item)
+        && Number.isSafeInteger(line.required) && line.required>0)
+      && new Set(hold.bill.map(line=>line.item)).size===hold.bill.length;
     const progress = goal.progress;
     if (progress != null && (!finite(progress.current) || progress.current < 0
       || (progress.total !== null && (!finite(progress.total) || progress.total < 0))
@@ -123,6 +130,7 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
       ...(goal.structureId !== undefined ? { structureId: goal.structureId } : {}),
       ...(goal.status !== undefined ? { status: goal.status } : {}),
       ...(goal.blockerKind !== undefined ? { blockerKind: goal.blockerKind } : {}),
+      ...(validHold ? {materialHold:structuredClone(hold)} : {}),
       ...(goal.blockerReason !== undefined ? { blockerReason: goal.blockerReason ? normalizeLegacyMcZhText(goal.blockerReason) : null } : {}),
       ...(goal.signAnchor !== undefined ? { signAnchor: goal.signAnchor ? { ...goal.signAnchor, ...(goal.signAnchor.text ? { text: normalizeLegacyMcZhText(goal.signAnchor.text) } : {}) } : null } : {}),
       ...(goal.lastProgressAt !== undefined ? { lastProgressAt: goal.lastProgressAt } : {}),

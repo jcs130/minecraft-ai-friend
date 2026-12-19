@@ -116,11 +116,24 @@ export function mealReadiness(bot: Bot, synced: boolean) {
   return sample && { food: sample.food, candidates: sample.candidates, paused: sample.paused };
 }
 
-export function routineMeal(bot: Bot): string | null {
+export function routineMeal(bot: Bot, recovering = false, reserve?: ReadonlyMap<string,number>): string | null {
   if (!canRead(bot)) return null;
   const stacks = itemsInReach(bot);
   const held = pausedMeals(bot, stacks);
-  return chooseRoutineFood(bot.food, stacks.filter(s => !held.has(s.name)), bot.registry?.foodsByName ?? {});
+  const foods = bot.registry?.foodsByName ?? {};
+  const available=stacks.filter(s=>!held.has(s.name));
+  // At 17/20 an injured player still cannot regenerate naturally. Prefer
+  // spare food, but a goal must not prevent a life-saving meal.
+  const hunger = recovering && bot.food===17 ? 16 : bot.food;
+  if (reserve?.size) {
+    const counts = new Map<string, number>();
+    for (const s of available) counts.set(s.name,(counts.get(s.name)??0)+s.count);
+    const spare=available.filter(s=>isRoutineFoodStack(s,foods) && counts.get(s.name)!>(reserve.get(s.name)??0));
+    const preferred = chooseRoutineFood(hunger,spare,foods);
+    if (preferred) return preferred;
+    if (bot.food>6 && !recovering) return null;
+  }
+  return chooseRoutineFood(hunger,available,foods);
 }
 
 /**

@@ -51,7 +51,7 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
     const lines = key ? bill(key) : undefined;
     // A supply hold cannot itself release the materials needed to unblock a build.
     // Pausing or dropping the project explicitly does release them.
-    if (g.status==='blocked' && !lines) continue;
+    if (g.status==='blocked' && !lines && g.blockerKind !== 'material_shortage') continue;
     if (key && lines && !projects.has(key)) {
       projects.add(key);
       for (const line of lines) include(line.item,line.need,true);
@@ -77,6 +77,30 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
     for (const line of bill(key) ?? []) add(line.item,line.need,true);
   }
   return [...needs].map(([item,n])=>({item,slots:n.slots,required:Math.max(n.floor,n.planned)}));
+}
+
+/** Scope a wait to its own slot. A different pending construction or an extension's
+ * preferred material is not evidence for this goal. Stored units are leads, not carried. */
+export function goalSupplyRows(rows: readonly GoalMaterialRow[], slot: number) {
+  return rows.filter(r => r.slots.includes(slot) && r.required > 0);
+}
+
+/** Remember the exact positive thresholds that were short when the hold began.
+ * Never turn a smaller revised bill or a stale chest observation into a resume. */
+export function blockedSupplyBill(rows: readonly GoalMaterialRow[], slot: number) {
+  const bill = goalSupplyRows(rows, slot);
+  if (!bill.some(r => r.carried < r.required)) return;
+  return bill.map(({item,required}) => ({item, required})).sort((a,b)=>a.item.localeCompare(b.item));
+}
+
+export function carriedSupplyReady(goal: MinecraftGoal, rows: readonly GoalMaterialRow[]): boolean {
+  const hold = goal.materialHold;
+  if (!hold || goal.status !== 'blocked' || goal.blockerKind !== 'material_shortage'
+    || goal.recheckHold || goal.evidenceScope || (goal.revision ?? 1) !== hold.revision
+    || !hold.bill.length || goal.plan.steps.some(s => s.blocker && s.blocker.reason !== goal.blockerReason)) return false;
+  const own = goalSupplyRows(rows,goal.slot);
+  return own.length === hold.bill.length && hold.bill.every(({item,required}) =>
+    own.some(r => r.item === item && r.required === required && r.carried >= required));
 }
 
 const SAMPLE_LIFETIME = 30 * 60_000;

@@ -42,6 +42,8 @@ export interface MinecraftGoal {
   status?: 'active' | 'paused' | 'blocked';
   /** 结构化阻塞类型：用于无须依赖自然语言正则即可识别缺料保护等状态。 */
   blockerKind?: GoalBlockerKind | null;
+  /** Internal only. Evidence for an explicitly declared, purely material wait. */
+  materialHold?: { revision:number; bill:{item:string;required:number}[] };
   blockerReason?: string | null;
   /** 实体告示牌/成书锚点坐标。 */
   signAnchor?: { x: number; y: number; z: number; dimension: string; text?: string } | null;
@@ -283,7 +285,7 @@ export function isTemporaryDeferralReason(reason: string): 'defer' | 'shortage' 
 /** Format a consistent MATERIAL_SHORTAGE_DROP rejection message. */
 export function materialShortageDropError(slot: number, detail?: string): string {
   const lead = detail ? `（${detail}）` : '';
-  return `未撤销 #${slot}${lead}。临时缺料不要用 drop 永久删除目标或原验收标准。先用 {"block":{"slot":${slot},"reason":"...","kind":"material_shortage"}} 或 {"pause":${slot}} 保留进度，核对随身与已观察箱子库存（取用箱内物品前须确认归属或已获授权），补齐后再用 {"resume":${slot}} 继续。drop 仅用于已明确永久取消的目标。`;
+  return `未撤销 #${slot}${lead}。临时缺料不要用 drop 永久删除目标或原验收标准。先用 {"block":{"slot":${slot},"reason":"...","kind":"material_shortage"}} 或 {"pause":${slot}} 保留进度，核对随身与已观察箱子库存（取用箱内物品前须确认归属或已获授权），已登记实测缺口时随身补齐后自动恢复，否则核实再用 {"resume":${slot}} 继续。drop 仅用于已明确永久取消的目标。`;
 }
 
 function compareImplies(next: GoalCompare, prev: GoalCompare): boolean {
@@ -850,11 +852,13 @@ export function applyGoal(
     hit.status = 'blocked';
     delete hit.recheckHold;
     hit.blockerReason = op.reason;
+    delete hit.materialHold;
     hit.blockerKind = op.blockerKind ?? (isMaterialShortageReason(op.reason) ? 'material_shortage' : 'other');
     onAccepted?.();
     return `已将 #${op.slot}${op.step ? ' 第' + op.step + '步' : ''} 标记为阻塞（${op.reason}）。先排障或换方法，暂时无解可做别的；条件变化后核实再用 {"resume":${op.slot}}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'pause') {
+    delete hit.materialHold;
     hit.status = 'paused';
     onAccepted?.();
     delete hit.recheckHold;
@@ -868,6 +872,7 @@ export function applyGoal(
     }
     hit.status = 'active';
     hit.blockerReason = null;
+    delete hit.materialHold;
     hit.blockerKind = null;
     delete hit.recheckHold;
     hit.resumedAt = stamp.at;

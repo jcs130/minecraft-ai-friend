@@ -1,0 +1,159 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { routineMeal } from '../core/auto-meal.ts';
+import { emergencyRations, emergencyTakeGuard } from '../core/emergency-supply.ts';
+import { mealStillNeeded } from '../core/auto-meal.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { recordLocalStall } from '../core/travel.ts';
+import { methodHarness } from './method-harness.ts';
+
+const closes: (()=>void)[]=[];
+it('stops a zero-progress two-leg repeat before queuing, until the departure actually changes',()=>{
+  const {exec,bot}=rig();
+  bot.entity.onGround=true;
+  const to={x:28,z:11};
+  const route:any=[{skill:'goto',at:[28,64,11]},{skill:'goto',at:[40,64,16]}];
+  recordLocalStall(bot,to); recordLocalStall(bot,to);
+  expect(exec.submitDetailed(route,'now').rejection?.rule).toBe('navigation.stalled-departure');
+  expect(exec.status().running).toBeNull();
+  expect((exec as any).immediateDepartureNote([{skill:'goto',at:[-20,64,-10]}],'now')).toBeNull();
+  expect((exec as any).immediateDepartureNote([{...route[0],dryRun:true}],'now')).toBeNull();
+  bot.entity.position.x+=2;
+  expect((exec as any).immediateDepartureNote(route,'now')).toBeNull();
+});
+it('rejects phantom emergency food before a takeover and permits acquisition first',()=>{
+  const {exec,bot,bag}=rig();
+  bot.food=5;
+  const eat:any={skill:'eat',item:'golden_apple'};
+  expect(exec.submitDetailed([eat],'now').rejection?.rule).toBe('eat.missingItem');
+  expect((exec as any).impossibleMealNote([{skill:'take',item:'golden_apple'},eat],'now')).toBeNull();
+  bag.push({name:'golden_apple',count:1});
+  expect((exec as any).impossibleMealNote([eat],'now')).toBeNull();
+});
+afterEach(()=>{ for(const close of closes.splice(0)) close(); vi.useRealTimers(); });
+function rig() {
+  const h=methodHarness('1.21.1');
+  closes.push(h.close);
+  const w=h.world as any, bot=h.bot as any;
+  installWorldIdentity(bot);
+  bot._client.emit('login',{worldName:'minecraft:overworld'});
+  w.goalLoadedRealm=w.realmKey();
+  const bag:{name:string;count:number}[]=[];
+  bot.inventory.items=()=>bag.filter(s=>s.count>0);
+  const call=(name:string,args:any)=>w.tools().find((t:any)=>t.name===name).handler(args,{role:'test',log:h.host.log,round:1});
+  const goal=(args:any)=>call('mc_goal',args);
+  return {...h,w,bot,bag,call,goal};
+}
+const add={add:{kind:'gather',text:'备足木板再施工',plan:[
+  {do:'备齐木板',verify:{source:'inventory',item:'oak_planks',count:'>=8'}},
+  {do:'加盖',judgment:'屋顶验收'}
+]}};
+const block={block:{slot:1,reason:'尚需补齐',kind:'material_shortage'}};
+it('advertises structured shortage and distinct non-supply blockers to every host',()=>{
+  const {w}=rig();
+  const decl=w.tools().find((tool:any)=>tool.name==='mc_goal');
+  expect(decl.parameters.properties.block.properties.kind.enum).toEqual(['material_shortage','access','dependency','other']);
+});
+it('reserves a blocked supply target, requires live inventory, and resumes once without completing or replaying it',async()=>{
+  const {w,bag,goal,exec}=rig();
+  bag.push({name:'oak_planks',count:2});
+  w.recentMaterialStock=()=>[{source:'private',item:'oak_planks',count:6,checkedAt:Date.now()}];
+  await goal(add);
+  expect((await goal({drop:{slot:1,expectedRevision:1,reason:'换个方向'}})).failed).toBe(true);
+  expect((await goal(block)).failed).not.toBe(true);
+  expect(w.reservedGoalMaterials()[0]).toMatchObject({reserved:2,required:8});
+  const table=w.goalTable();
+  expect(table.list[0].materialHold.bill).toEqual([{item:'oak_planks',required:8}]);
+  table.list=w.goalCheckpoints.load(w.goalCheckpointScope());
+  w.publishGoalPlanEdges('debounce');
+  expect(table.list[0].status).toBe('blocked');
+  bag[0].count=8;
+  w.bridge.invSynced=false;
+  w.publishGoalPlanEdges('debounce');
+  expect(table.list[0].status).toBe('blocked');
+  w.bridge.invSynced=true;
+  w.publishGoalPlanEdges('debounce');
+  expect(table.list[0]).toMatchObject({status:'active',slot:1});
+  expect(table.list[0].materialHold).toBeUndefined();
+  expect(w.resumeSuppliedGoals()).toEqual([]);
+  expect(w.goalCheckpoints.load(w.goalCheckpointScope())[0].status).toBe('active');
+  expect(exec.status().running).toBeNull();
+});
+it.each(['access','dependency','other','pause','revise'])('stock never clears an unrelated %s hold',async(kind)=>{
+  const {w,bag,goal}=rig();
+  await goal(add);
+  await goal({block:{...block.block,kind:['pause','revise'].includes(kind)?'material_shortage':kind}});
+  if(kind==='pause')await goal({pause:1});
+  if(kind==='revise')await goal({revise:{slot:1,expectedRevision:1,text:'修订木板目标',plan:add.add.plan}});
+  bag.push({name:'oak_planks',count:8});
+  expect(w.resumeSuppliedGoals()).toEqual([]);
+  expect(w.goalTable().list[0].status).toBe(kind==='pause'?'paused':'blocked');
+});
+it('keeps goal food for later when a spare is available, but avoids starving for a reservation',()=>{
+  const {bot,bag}=rig();
+  const reserved=new Map([['cooked_beef',1]]);
+  bag.push({name:'cooked_beef',count:1},{name:'bread',count:1});
+  bot.food=10;
+  expect(routineMeal(bot,false,reserved)).toBe('bread');
+  bag.pop();
+  expect(routineMeal(bot,false,reserved)).toBeNull();
+  bot.food=0;
+  expect(routineMeal(bot,false,reserved)).toBe('cooked_beef');
+});
+it('uses actual max health, 17 food and native checkpoint revalidation',()=>{
+  const {w,bot,bag,exec}=rig();
+  bot.entity.attributes={'minecraft:generic.max_health':{value:90,modifiers:[]}};
+  bot.food=17;bot.health=26;bag.push({name:'bread',count:2});
+  const submit=vi.spyOn(exec,'submitDetailed').mockReturnValue({accepted:true,receipt:'ok'} as any);
+  w.autoEatTick(bot);
+  expect(submit).toHaveBeenCalledTimes(1);
+  const step=submit.mock.calls[0][0][0];
+  expect(mealStillNeeded(step)).toBe(true);
+  bot.food=18;
+  expect(mealStillNeeded(step)).toBe(false);
+});
+it('never scavenges unowned, stale, relocated, other-world, remote, double or hazardous storage',()=>{
+  const {bot}=rig(), now=Date.now();
+  const s={owner:'self',name:'chest',realm:'a',dimension:'overworld',slots:27,x:0,y:64,z:2,placedAt:now-200,observedAt:now,
+    items:[{name:'bread',count:1},{name:'pufferfish',count:1},{name:'golden_apple',count:1}]};
+  const lookup=(delta:any,reserve=new Set<string>())=>emergencyRations([{...s,...delta}],'a','overworld',now,
+    bot.entity.position,bot.registry.foodsByName,reserve);
+  expect(lookup({}).map(x=>x.item)).toEqual(['bread']);
+  for(const delta of [{owner:'shared'},{owner:'unknown'},{placedAt:undefined},{placedAt:now+1},{realm:'b'},{dimension:'other'},
+    {observedAt:now-700000},{x:6},{partner:{}},{slots:54},{name:'trapped_chest'}]) expect(lookup(delta)).toEqual([]);
+  expect(lookup({},new Set(['bread']))).toEqual([]);
+});
+it('uses one guarded take before eat, without travel, and invalidates it on world change',()=>{
+  const {w,bot,exec,set}=rig();
+  bot.food=2;
+  set(1,64,0,'barrel');
+  const book=w.chestBook(), p={x:1,y:64,z:0};
+  book.remember('overworld',p,[{name:'bread',count:2}],1,27,'barrel',{owner:'self'});
+  book.get('overworld',p).placedAt=Date.now()-2;
+  const submit=vi.spyOn(exec,'submitDetailed').mockReturnValue({accepted:true,receipt:'ok'} as any);
+  w.autoEatTick(bot);
+  expect(submit).toHaveBeenCalledTimes(1);
+  const steps=submit.mock.calls[0][0];
+  expect(steps).toEqual([{skill:'take',item:'bread',count:1,at:[1,64,0]},{skill:'eat',item:'bread',needs:[1]}]);
+  expect(emergencyTakeGuard(steps[0])?.()).toBe(true);
+  w.connectionGeneration++;
+  expect(emergencyTakeGuard(steps[0])?.()).toBe(false);
+});
+it('coalesces now and unfinished suffix requests by original identity and keeps explicit stop available',async()=>{
+  const {exec,call}=rig(), now=Date.now();
+  const steps=[{skill:'goto',at:[5,64,6]},{skill:'use',at:[5,63,6]},{skill:'observe',mode:'voxels',bounds:[-1,-1,-1,1,1,1]}];
+  const active={id:93,escape:{active:false},steps,stepIndex:0,startedAt:now,stepStartedAt:now,count:0,flag:{aborted:false,by:null,controller:new AbortController()}};
+  (exec as any).task=active;
+  try {
+    const next=[...steps.slice(0,2),{...steps[2],bounds:[-2,-1,-2,2,1,2]}];
+    const repeat=exec.submitDetailed(next as any,'now');
+    expect(repeat.rejection).toMatchObject({sameAction:true,existingTask:{id:93,phase:'running'}});
+    expect(active.flag.aborted).toBe(false);
+    active.stepIndex=1;
+    const response=await call('mc_do',{steps:next.slice(1),queue:'now'});
+    expect(response.failed).not.toBe(true);
+    expect(response.data).toMatchObject({taskId:93,reused:true,dispatched:false,goal_completed:false});
+    expect(exec.status().waiting).toHaveLength(0);
+    expect((exec as any).duplicatePendingNote([{skill:'flee'}],'now')).toBeNull();
+    expect((exec as any).duplicatePendingNote([{skill:'use',at:[6,63,6]}],'now')).toBeNull();
+  } finally { (exec as any).task=null; }
+});
