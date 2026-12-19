@@ -1925,11 +1925,19 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
   const after = invCount(bot, (n) => n === held);
   if (after >= before) {
     if (automaticCell || selectedView) noteBoatMiss(bot, (automaticCell ?? selectedView)!);
-    const feet = bot.entity?.position ? feetOf(bot) : null;
-    const selfOverlap = Boolean(feet && feet.x === face.x && feet.z === face.z && Math.abs(face.y - feet.y) <= 1);
+    const pos = bot.entity?.position;
+    const feet = pos ? feetOf(bot) : null;
+    const selfOverlap = Boolean(
+      pos && feet
+      && Math.hypot(face.x + 0.5 - pos.x, face.z + 0.5 - pos.z) < 1.15
+      && Math.abs(face.y - feet.y) <= 1,
+    );
+    const landHint = !isWaterSurface && !underIsWater && cell !== null
+      ? `（目标格 ${cellText(effectiveCell)} 是陆地${here ? zhName(here.name) : '方块'}而非水面；水面放船请省略 at，直接用 {"skill":"use","item":"${held}"} 自动选身旁开阔水面，或把 at 指到实际水面格）`
+      : '';
     const eyeY = bot.entity?.position ? eyeYNow().toFixed(2) : '?';
     throw new SkillBlocked(
-      `${direction}放${label},未确认放置:包里还是 ${after} 条${selfOverlap ? '（目标格与当前站位重叠，可能被自身碰撞箱挡住；请退开 1–2 格再朝相邻水面格放船）' : ''}${shiftedNote}`,
+      `${direction}放${label},未确认放置:包里还是 ${after} 条${selfOverlap ? '（目标格与当前站位重叠，可能被自身碰撞箱挡住；请退开 1–2 格再朝相邻水面格放船）' : ''}${landHint}${shiftedNote}`,
       [`计算瞄准点在 (${at.x.toFixed(1)}, ${at.y.toFixed(2)}, ${at.z.toFixed(1)}) 的${isWaterSurface ? '水面' : `${zhName(under!.name)}顶面`}（eyeY=${eyeY}）；这不是服务端实际命中结果`],
       'server',
     );
