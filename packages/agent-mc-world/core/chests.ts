@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { dirname } from 'node:path';
 import type { OwnershipKind } from './spatial-contracts.ts';
 import type { ItemStack } from './terrain.ts';
+import { RISKY_FOODS, SPECIAL_FOODS, type FoodValue } from './nutrition.ts';
 
 /** 炉子族方块名(原版三种炉子;槽位名照原版 input/fuel/output) */
 export const FURNACE_BLOCKS = ['furnace', 'smoker', 'blast_furnace'] as const;
@@ -483,4 +484,74 @@ export class ChestBook {
 export const CONTAINER_FIND: readonly string[] = CHEST_BLOCKS;
 
 export const FURNACE_KINDS = new Set<string>(FURNACE_BLOCKS);
+
+export interface NearbyFoodChestLead {
+  x: number;
+  y: number;
+  z: number;
+  distance: number;
+  routine: Array<{ name: string; count: number }>;
+  special: Array<{ name: string; count: number }>;
+  owner?: OwnershipKind | 'unknown';
+  observedAt?: number;
+}
+
+/**
+ * Summarize nearby recorded containers that hold edible food (routine first, then safe special like golden_apple).
+ * Strictly read-only historical chest-book data; never claims ownership or current live contents.
+ */
+export function findNearbyFoodChests(
+  chests: readonly ChestRecord[],
+  foods: Record<string, FoodValue | undefined>,
+  origin: { x: number; y: number; z: number } | null | undefined,
+  options?: { maxDistance?: number; limit?: number; nameOf?: (name: string) => string },
+): { leads: NearbyFoodChestLead[]; texts: string[] } {
+  if (!origin || !chests.length || !foods || !Object.keys(foods).length) return { leads: [], texts: [] };
+  const maxDist = options?.maxDistance ?? 64;
+  const limit = options?.limit ?? 3;
+  const nameOf = options?.nameOf ?? ((n: string) => n);
+  const leads: NearbyFoodChestLead[] = [];
+  for (const rec of deduplicateDoubleChests(chests)) {
+    if (rec.furnace || !rec.items?.length) continue;
+    if (rec.owner === 'other_player' || rec.owner === 'protected') continue;
+    const distance = Math.hypot(rec.x - origin.x, rec.y - origin.y, rec.z - origin.z);
+    if (!Number.isFinite(distance) || distance > maxDist) continue;
+    const routineMap = new Map<string, number>();
+    const specialMap = new Map<string, number>();
+    for (const item of rec.items) {
+      if (!item || !Number.isSafeInteger(item.count) || item.count <= 0) continue;
+      if (!((foods[item.name]?.foodPoints ?? 0) > 0) || item.name === 'ominous_bottle') continue;
+      if (RISKY_FOODS.has(item.name)) continue;
+      if (SPECIAL_FOODS.has(item.name)) specialMap.set(item.name, (specialMap.get(item.name) ?? 0) + item.count);
+      else routineMap.set(item.name, (routineMap.get(item.name) ?? 0) + item.count);
+    }
+    if (!routineMap.size && !specialMap.size) continue;
+    const toList = (m: Map<string, number>) => [...m.entries()]
+      .sort(([a, ca], [b, cb]) => (foods[b]?.foodPoints ?? 0) - (foods[a]?.foodPoints ?? 0) || cb - ca || a.localeCompare(b))
+      .map(([name, count]) => ({ name, count }));
+    leads.push({
+      x: rec.x, y: rec.y, z: rec.z,
+      distance: Math.round(distance * 10) / 10,
+      routine: toList(routineMap),
+      special: toList(specialMap),
+      owner: rec.owner,
+      observedAt: rec.observedAt,
+    });
+  }
+  leads.sort((a, b) =>
+    Number(b.routine.length > 0) - Number(a.routine.length > 0)
+    || a.distance - b.distance
+    || (b.observedAt ?? 0) - (a.observedAt ?? 0));
+  const picked = leads.slice(0, limit);
+  const ownerTag = (owner?: OwnershipKind | 'unknown') =>
+    owner === 'self' ? '本人' : owner === 'shared' ? '共享' : owner === 'vanilla' ? '自然' : '归属待核';
+  const texts = picked.map((lead) => {
+    const items = (lead.routine.length ? lead.routine : lead.special)
+      .slice(0, 3)
+      .map(i => `${nameOf(i.name)}(${i.name})×${i.count}`)
+      .join('、');
+    return `(${lead.x},${lead.y},${lead.z})[约${Math.round(lead.distance)}格,${ownerTag(lead.owner)}] ${items}`;
+  });
+  return { leads: picked, texts };
+}
 

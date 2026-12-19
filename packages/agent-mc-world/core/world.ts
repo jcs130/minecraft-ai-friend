@@ -280,7 +280,7 @@ import {
 import { ensureOps, loadProperties, readProperty, settingsFrom, worldEnvLine, worldIdentityOf, type WorldIdentity } from './server-config.ts';
 import { createWorldConsole, createAccessConsole } from './server-console.ts';
 export type { MinecraftWorldState, MinecraftAccessMember, MinecraftAccessState } from './server-console.ts';
-import { ChestBook, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
+import { ChestBook, deduplicateDoubleChests, findNearbyFoodChests, type ChestRecord } from './chests.ts';
 import { bedsWorkHere } from './world-scope.ts';
 import { CampStockBook, campScopeKey, bedFoot, isCampFacility, type Cell } from './camp-stock.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
@@ -297,7 +297,7 @@ import { WorksBook } from './works.ts';
 import { CombatSession } from './combat.ts';
 
 import { ordinaryFullMeal, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
-import { automaticMealStep, mealSnapshot, pausedMeals, routineMeal } from './auto-meal.ts';
+import { automaticMealStep, emergencyStarvationMeal, mealSnapshot, pausedMeals, routineMeal } from './auto-meal.ts';
 
 import {
   BowController,
@@ -353,7 +353,7 @@ import {
   GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
   GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, expiredHoldNotice,
-  goalTableStatus, GOAL_TABLE_DECL,
+  goalTableStatus, GOAL_TABLE_DECL, isExplicitPermanentCancel, materialShortageDropError,
 } from './goal-board.ts';
 export {
   type MinecraftGoal, type GoalTable, type GoalStamp, goalLine, goalAge, goalSnapshotLine,
@@ -2952,6 +2952,7 @@ export class MinecraftWorld implements World {
         const distNote = dist !== null && dist > 64 ? `,距${Math.round(dist)}格` : '';
         return `${d.key}(${b.cursor}/${d.plan.steps.length}${distNote}${!remaining ? ',余料待复测' : miss ? `,缺:${miss}` : ''})`;
       });
+    const nearbyFoodChests = bot ? this.nearbyFoodStorageLeads(bot) : [];
     const options = minecraftOptionsFromSnapshot(snap, bot?.registry?.foodsByName ?? {}, {
       version: bot?.version,
       pausedMeals: bot?.inventory && snap.invSynced ? pausedMeals(bot, itemsInReach(bot), { readOnly: true }) : undefined,
@@ -2960,6 +2961,7 @@ export class MinecraftWorld implements World {
       restriction: this.bodyInhibitReason,
       frontier,
       ...(campBlueprints.length > 0 ? { campBlueprints } : {}),
+      ...(nearbyFoodChests.length > 0 ? { nearbyFoodChests } : {}),
       ...(waterCrossing ? { waterCrossing } : {}),
       ...(confirmedShore ? { confirmedShore } : {}),
       ...(parkedBoat ? { parkedBoat } : {}),
@@ -9171,6 +9173,30 @@ export class MinecraftWorld implements World {
         }
       }
     }
+    // Structured material-deficit linkage: even when a drop reason omits shortage keywords,
+    // protect a build/blueprint goal that currently has a verified live material deficit
+    // unless explicit permanent cancellation or cancelProject is provided.
+    if (!('error' in op) && op.kind === 'drop' && op.confirmation) {
+      const goal = table.list.find(g => g.slot === op.slot);
+      if (goal && op.confirmation.expectedRevision === (goal.revision ?? 1)
+        && !isExplicitPermanentCancel(op.confirmation.reason)
+        && !(goal.blueprint && op.confirmation.cancelProject === goal.blueprint)
+        && (goal.blueprint || goal.kind === 'build' || goal.blockerKind === 'material_shortage')) {
+        const rows = this.currentGoalMaterials(true, [goal]);
+        if (rows.some(r => r.missing > 0)) {
+          return {
+            code: 'MATERIAL_SHORTAGE_DROP',
+            error: `${materialShortageDropError(goal.slot, '当前目标仍有未补齐的结构化材料缺口')}\n当前随身与已观察箱内线索：${goalMaterialsText(rows, 8)}`,
+          };
+        }
+      }
+    }
+    if (!('error' in op) && op.kind === 'block' && !op.blockerKind) {
+      const goal = table.list.find(g => g.slot === op.slot);
+      if (goal && this.currentGoalMaterials(true, [goal]).some(r => r.missing > 0)) {
+        op.blockerKind = 'material_shortage';
+      }
+    }
     if ('error' in op && Object.keys(args).length === 1 && args.block && typeof args.block === 'object') {
       const { slot } = args.block as Record<string, unknown>;
       const goal = table.list.find(g => g.slot === slot);
@@ -14862,6 +14888,35 @@ export class MinecraftWorld implements World {
     }
   }
 
+  private nearbyFoodStorageLeads(bot: Bot): string[] {
+    if (!this.chests || !bot?.entity?.position || !bot.game) return [];
+    const foods = bot.registry?.foodsByName ?? {};
+    if (!Object.keys(foods).length) return [];
+    try {
+      const dim = dimensionOf(bot);
+      return findNearbyFoodChests(this.chestBook().chestsIn(dim), foods, bot.entity.position, {
+        maxDistance: 64, limit: 3, nameOf: zhName,
+      }).texts;
+    } catch {
+      return [];
+    }
+  }
+
+  private nearbyWildFoodLeads(bot: Bot): string[] {
+    if (!bot?.entity?.position || !bot.entities) return [];
+    const p = bot.entity.position;
+    const FOOD_ANIMALS = new Set(['cow', 'pig', 'sheep', 'chicken', 'rabbit', 'mooshroom']);
+    const hits: Array<{ dist: number; label: string }> = [];
+    for (const e of Object.values(bot.entities)) {
+      if (!e || e === bot.entity || e.isValid === false || !e.position || !FOOD_ANIMALS.has(e.name ?? '')) continue;
+      const dist = e.position.distanceTo(p);
+      if (!Number.isFinite(dist) || dist > 24 || !canSeeEntity(bot, e)) continue;
+      hits.push({ dist, label: `${zhEntity(e.name!)}#${e.id}(约${Math.round(dist)}格)` });
+    }
+    hits.sort((a, b) => a.dist - b.dist);
+    return hits.slice(0, 3).map(h => h.label);
+  }
+
   /** Routine food fallback uses the executor's safe handoff and preserves current work. */
   protected autoEatTick(bot: Bot): void {
     if (!this.resolveAutoEat()) return;
@@ -14871,24 +14926,28 @@ export class MinecraftWorld implements World {
       || this.combat?.active || this.reflexes?.envActive || now < this.escapeHoldUntil
       || !this.executor || !bot.entity?.onGround) return;
     if (this.executor.hasPendingEat() || this.executor.status().hold) return;
-    const item = routineMeal(bot);
+    const routine = routineMeal(bot);
+    const emergency = routine ? null : emergencyStarvationMeal(bot);
+    const item = routine ?? emergency;
     if (!item) return;
     if (hazardTouch(bot).touching) return;
     this.lastAutoEatAttemptAt = now;
     const step = automaticMealStep(item, () => this.bridge?.bot === bot && this.bridge.invSynced !== false
-      && this.resolveAutoEat() && routineMeal(bot) === item);
+      && this.resolveAutoEat() && (routine ? routineMeal(bot) === item : emergencyStarvationMeal(bot) === item));
     const result = this.executor.submitDetailed([step], 'afterCheckpoint', undefined, () => this.interruptIdle('eat'));
     this.diag.write({ lane: 'body', event: result.accepted ? 'auto-eat' : 'auto-eat-refused',
-      taskId: result.taskId, msg: result.receipt, data: { item, food: bot.food, connectionGeneration: this.connectionGeneration } });
+      taskId: result.taskId, msg: result.receipt, data: { item, emergency: Boolean(emergency), food: bot.food, connectionGeneration: this.connectionGeneration } });
   }
   protected nutritionNeeds = new NutritionNeedObserver();
   /** Edge-triggered evidence lets the host reason during movement; it never starts a second body or model loop. */
   protected nutritionTick(bot:Bot):void {
     const queue=this.executor?.status(),food=typeof bot.food==='number'?bot.food:null;
     const stacks = itemsInReach(bot), synced = this.bridge?.invSynced === true;
+    const urgent = food !== null && food <= 6;
     const need=(this.nutritionNeeds??=new NutritionNeedObserver()).observe({scope:this.journeyScope(),generation:String(this.connectionGeneration),
-      atMs:Date.now(),food,synced,stacks,paused: synced ? pausedMeals(bot, stacks) : undefined,
-      foods:bot.registry?.foodsByName??{},knownItems:bot.registry?.itemsByName??{},travelling:!!queue?.running?.travel,pendingMeal:this.executor?.hasPendingEat()??false});
+      atMs:Date.now(),food,health:typeof bot.health==='number'?bot.health:null,synced,stacks,paused: synced ? pausedMeals(bot, stacks) : undefined,
+      foods:bot.registry?.foodsByName??{},knownItems:bot.registry?.itemsByName??{},travelling:!!queue?.running?.travel,pendingMeal:this.executor?.hasPendingEat()??false,
+      ...(urgent ? { nearbyStorageLeads: this.nearbyFoodStorageLeads(bot), nearbyWildLeads: this.nearbyWildFoodLeads(bot) } : {})});
     if(need)this.emit('minecraft.event',`[Minecraft] ${nutritionNeedText(need)}`,need.urgency==='critical'||need.urgency==='starving',
       {trigger:need.urgency==='critical'||need.urgency==='starving'?'flush':'debounce',meta:{nutritionNeed:need}});
   }

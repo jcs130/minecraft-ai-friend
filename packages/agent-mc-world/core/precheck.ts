@@ -14,7 +14,8 @@ import type { Bot } from 'mineflayer';
 import { craftItemDef, registeredCraftItem } from './craft-product.ts';
 import type { SkillCall } from './skills.ts';
 import type { BlockFace, Cell } from './geometry.ts';
-import { matchItemName, type ChestBook } from './chests.ts';
+import { findNearbyFoodChests, matchItemName, type ChestBook } from './chests.ts';
+import { botMaxHealth } from './entity-threat.ts';
 import { equipDestOf, equippedAlready } from './tools.ts';
 import { itemsInReach, offHandItem, playerInvIn, wornItemNamed } from './inventory.ts';
 import { DRINKABLES } from './item-facts.ts';
@@ -159,6 +160,23 @@ export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft
   return { level: 'hard', text: `做${label}${scope}还差 ${gaps}${more}${logHint}`, rule: 'craft.short' };
 }
 
+function nearbyFoodStorageNote(bot: Bot, deps: PrecheckDeps): string {
+  const pos = bot.entity?.position;
+  const foods = (bot.registry?.foodsByName ?? {}) as Record<string, { foodPoints?: number } | undefined>;
+  if (!deps?.chests || !pos || !Object.keys(foods).length) return '';
+  try {
+    const dim = dimensionOf(bot);
+    const { texts } = findNearbyFoodChests(deps.chests.chestsIn(dim), foods, pos, {
+      maxDistance: 64, limit: 3, nameOf: zhName,
+    });
+    return texts.length > 0
+      ? `；已知附近容器曾记录口粮：${texts.join('、')}（历史读数，核对归属与权限后可直接同批 take+eat）`
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 /** eat:点名的食物是否存在。与 skillEat 共用精确物品 id 口径。 */
 function precheckEat(
   bot: Bot,
@@ -169,7 +187,7 @@ function precheckEat(
   const foods = (bot.registry?.foodsByName ?? {}) as Record<string, unknown>;
   // 牛奶桶不给饱食度、不在 foods 表里,但它是喝得掉的(见 DRINKABLES)
   if (!foods[call.item] && !DRINKABLES[call.item]) {
-    return { level: 'hard', text: notFoodText(bot, call.item), rule: 'eat.notFood' };
+    return { level: 'hard', text: notFoodText(bot, call.item) + nearbyFoodStorageNote(bot, deps), rule: 'eat.notFood' };
   }
   const stacks = itemsInReach(bot);
   if (!stacks.some((i) => i.name === call.item && i.count > 0)) {
@@ -269,7 +287,7 @@ export function notFoodText(bot: Bot, item: string): string {
 function rationText(bot: Bot, deps: PrecheckDeps): string {
   const ate = deps.lastAte?.() ?? null;
   const since = ate === null ? '这一场还没吃过东西' : `上次进食 ${Math.round((Date.now() - ate) / 60_000)} 分钟前`;
-  return `包里没有任何食物;${since};饱食度 ${Math.round(bot.food ?? 0)}/20;生命 ${Math.ceil(bot.health ?? 0)}/20`;
+  return `包里没有任何食物;${since};饱食度 ${Math.round(bot.food ?? 0)}/20;生命 ${Math.ceil(bot.health ?? 0)}/${botMaxHealth(bot)}${nearbyFoodStorageNote(bot, deps)}`;
 }
 
 /** 玩家主物品栏格数:9 格快捷栏 + 27 格背包。盔甲四槽与副手不在其中 */

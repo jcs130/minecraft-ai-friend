@@ -1935,6 +1935,40 @@ function exactTaskKey(steps: readonly SkillCall[]): string {
     Object.keys(step).sort().map((key) => [key, (step as unknown as Record<string, unknown>)[key]])));
 }
 
+const READ_ONLY_TRAILING_SKILLS = new Set(['observe', 'look', 'probe']);
+
+/** Strip trailing read-only observation steps to isolate the physical action core. */
+export function actionCoreSteps(steps: readonly SkillCall[]): SkillCall[] {
+  let end = steps.length;
+  while (end > 0 && READ_ONLY_TRAILING_SKILLS.has(steps[end - 1]!.skill)) end--;
+  return steps.slice(0, end);
+}
+
+/**
+ * Semantic key for the non-empty physical action core of a batch, ignoring trailing
+ * read-only `observe`/`look`/`probe` parameter tweaks (e.g. changing voxel bounds) and
+ * normalizing equivalent default-omitted flags. Returns null for pure read-only or dryRun batches.
+ */
+export function actionSemanticKey(steps: readonly SkillCall[]): string | null {
+  if (steps.some((step) => (step as { dryRun?: boolean }).dryRun === true)) return null;
+  const core = actionCoreSteps(steps);
+  if (core.length === 0) return null;
+  const normalized = core.map((step) => {
+    const rec: Record<string, unknown> = {};
+    for (const key of Object.keys(step).sort()) {
+      const val = (step as unknown as Record<string, unknown>)[key];
+      if (val === undefined) continue;
+      if (step.skill === 'goto' && (key === 'exact' || key === 'walkOnly' || key === 'groundY') && val === false) continue;
+      rec[key] = val;
+    }
+    if (step.skill === 'goto' && rec.groundY === true && Array.isArray(rec.at) && rec.at.length === 3) {
+      rec.at = [rec.at[0], rec.at[2]];
+    }
+    return rec;
+  });
+  return JSON.stringify(normalized);
+}
+
 /** 同一来源窗口取同一物品，前面是否多了一段赶路不改变失败原因。 */
 function openTakeRetryKey(steps: readonly SkillCall[]): string | null {
   const take = steps.at(-1);
@@ -3140,6 +3174,24 @@ export class Executor {
     const pending = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
       .find((task) => task && exactTaskKey(task.steps) === key);
     if (pending) return keep(pending.id,`任务#${pending.id} 已在队列里；原任务与队列保留`);
+    // Semantic action deduplication: changing only trailing read-only observe/look/probe
+    // parameters while the exact same physical actions are already running or queued must
+    // NOT enqueue a duplicate copy (which previously triggered self-cancelling mc_stop loops).
+    if (mode !== 'now') {
+      const semKey = actionSemanticKey(steps);
+      if (semKey !== null) {
+        if (active && actionSemanticKey(active.steps) === semKey) {
+          return keep(active.id,
+            `任务#${active.id} 正在执行相同的实际行动步骤（仅末尾观察或只读参数不同）；原任务与队列保留，未重复入队。如需扩大观察范围，等原任务到达后再单独调用 mc_observe，勿用 mc_stop 叫停`);
+        }
+        const semPending = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
+          .find((task) => task && actionSemanticKey(task.steps) === semKey);
+        if (semPending) {
+          return keep(semPending.id,
+            `任务#${semPending.id} 已排入相同的实际行动步骤（仅末尾观察或只读参数不同）；原任务与队列保留，未重复入队`);
+        }
+      }
+    }
     // Reordering generic mob types while a combat session owns the body
     // used to cancel the same waiting batch on every observation. Keep
     // deliberate changes of target, cardinality, tactics and immediate orders.
@@ -3157,10 +3209,18 @@ export class Executor {
     // Replace may revise an unstarted task. It cannot replace the running
     // task, so resubmitting that route with one extra stop would walk it twice.
     const predecessor = mode === 'append' ? this.queue.at(-1) ?? active : active;
-    if (mode !== 'now' && predecessor && predecessor.steps.length < steps.length
-      && steps[0]?.skill === 'goto' && !steps[0].dryRun
-      && exactTaskKey(predecessor.steps) === exactTaskKey(steps.slice(0, predecessor.steps.length))) {
-      return keep(predecessor.id,`前 ${predecessor.steps.length} 步已在任务#${predecessor.id} 中。本批未入队；要接着做，可只追加第 ${predecessor.steps.length + 1} 步及以后，或等原任务终态后调整。原任务与队列保留`);
+    if (mode !== 'now' && predecessor && steps[0]?.skill === 'goto' && !steps[0].dryRun) {
+      const predCore = actionCoreSteps(predecessor.steps);
+      const nextCore = actionCoreSteps(steps);
+      const exactPrefix = predecessor.steps.length < steps.length
+        && exactTaskKey(predecessor.steps) === exactTaskKey(steps.slice(0, predecessor.steps.length));
+      const semanticPrefix = !exactPrefix && predCore.length > 0 && predCore.length < nextCore.length
+        && actionSemanticKey(predCore) !== null
+        && actionSemanticKey(predCore) === actionSemanticKey(nextCore.slice(0, predCore.length));
+      if (exactPrefix || semanticPrefix) {
+        const count = exactPrefix ? predecessor.steps.length : predCore.length;
+        return keep(predecessor.id,`前 ${count} 步已在任务#${predecessor.id} 中。本批未入队；要接着做，可只追加第 ${count + 1} 步及以后，或等原任务终态后调整。原任务与队列保留`);
+      }
     }
     return null;
   }

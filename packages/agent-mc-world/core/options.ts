@@ -72,6 +72,7 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
     confirmedShore?: { at: [number, number, number]; distanceBlocks: number; direction: string } | null;
     parkedBoat?: { entityId: number; name: string; at: [number, number, number]; distance: number; loaded: boolean } | null;
     campBlueprints?: readonly string[];
+    nearbyFoodChests?: readonly string[];
   }): MinecraftOptionsSnapshot {
   const inventory = snapshot.invSynced ? [...snapshot.inventory,
     ...snapshot.equipment.filter(s => s.slot === 'offhand' && s.count !== undefined)
@@ -153,12 +154,17 @@ export function minecraftOptionsFromSnapshot(snapshot: WorldSnapshot, foods: Rec
         '未知附魔结果先核对原物品和资源，不重复付费；砂轮会移除普通附魔'],
       read:[guide({skills:['craft','enchant','anvil','grindstone']}),{tool:'mc_script',args:{api:'fabrication'}},{tool:'mc_bag',args:{}}], source },
     { id: 'core.carried-food', intents: ['food'], title: '吃已有食物', purpose: '恢复当前饥饿；随身储备和当前饱食分开判断。',
-      support: 'supported', evidence: [edible ? `已同步随身常规食物 ${context.carriedFood} 个${state.pausedMeals?.size ? '（进食未确认的未计）' : ''}${foodNames ? `：${foodNames}` : ''}` : '随身食物未同步或未分类；自定义物品可食性未知'],
+      support: 'supported', evidence: [
+        edible ? `已同步随身常规食物 ${context.carriedFood} 个${state.pausedMeals?.size ? '（进食未确认的未计）' : ''}${foodNames ? `：${foodNames}` : ''}` : '随身食物未同步或未分类；自定义物品可食性未知',
+        ...(state.nearbyFoodChests?.length ? [`已知附近容器曾记录口粮（历史读数，取用前核对归属与权限）：${state.nearbyFoodChests.join('；')}`] : []),
+      ],
       checks: ['核对饥饿、食物效果及当前身体任务；未知可食性先读物品说明'],
       read: [guide({ skill: 'eat' }), { tool: 'mc_bag', args: {} }], source },
     { id: 'core.food-production', intents: ['food'], title: '制作、烹饪或取得口粮',
       purpose: '取得能随身携带的食物，比较已见来源、实际配方、成本和副作用。', support: 'supported',
-      evidence: [`随身常规食物 ${context.carriedFood ?? '未知'}；未搜索仓库或推断周围食物不存在`],
+      evidence: [
+        `随身常规食物 ${context.carriedFood ?? '未知'}；${state.nearbyFoodChests?.length ? `已知附近容器曾记录口粮：${state.nearbyFoodChests.join('；')}（取用前核对归属与权限，可直接同批 take+eat）` : '未搜索仓库或推断周围食物不存在'}`,
+      ],
       checks: ['当前食谱、原料、工作台/炉子、燃料与空位；补给够用后继续原目标'],
       read: [{ tool: 'mc_knowledge', args: { query: 'cooking', limit: 3 } }, guide({ skills: ['craft', 'smelt', 'take'] }), method('food')], source },
     { id: 'core.walk-route', intents: ['travel'], title: '步行、现有道路或绕行', purpose: '沿已测通路分段到达，比较距离、危险和挖放成本。',

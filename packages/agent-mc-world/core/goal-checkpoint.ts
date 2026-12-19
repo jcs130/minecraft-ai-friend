@@ -75,6 +75,8 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
     if (goal.evidenceScope !== undefined && (typeof goal.evidenceScope !== 'string'
       || !goal.evidenceScope.trim() || goal.evidenceScope.length > 160)) throw Error('Invalid goal evidence scope');
     if (goal.status !== undefined && !['active', 'paused', 'blocked'].includes(goal.status)) throw Error('Invalid goal checkpoint status');
+    if (goal.blockerKind !== undefined && goal.blockerKind !== null
+      && !['material_shortage', 'access', 'dependency', 'other'].includes(goal.blockerKind)) throw Error('Invalid goal checkpoint blockerKind');
     if (goal.lastProgressAt !== undefined && !finite(goal.lastProgressAt)) throw Error('Invalid goal checkpoint lastProgressAt');
     if (goal.resumedAt !== undefined && !finite(goal.resumedAt)) throw Error('Invalid goal checkpoint resumedAt');
     if (goal.recheckHold !== undefined && typeof goal.recheckHold !== 'boolean') throw Error('Invalid goal hold');
@@ -119,6 +121,7 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
       ...(goal.siteId !== undefined ? { siteId: goal.siteId } : {}),
       ...(goal.structureId !== undefined ? { structureId: goal.structureId } : {}),
       ...(goal.status !== undefined ? { status: goal.status } : {}),
+      ...(goal.blockerKind !== undefined ? { blockerKind: goal.blockerKind } : {}),
       ...(goal.blockerReason !== undefined ? { blockerReason: goal.blockerReason } : {}),
       ...(goal.signAnchor !== undefined ? { signAnchor: goal.signAnchor ? { ...goal.signAnchor } : null } : {}),
       ...(goal.lastProgressAt !== undefined ? { lastProgressAt: goal.lastProgressAt } : {}),
