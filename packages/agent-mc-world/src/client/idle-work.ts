@@ -105,6 +105,20 @@ function blockerNote(reason:string) {
   return reason.replace(/[\s\u0000-\u001f\u007f]+/gu,' ').trim().slice(0,90).replace(/[\uD800-\uDBFF]$/u,'');
 }
 
+/** Advisory only. The recorded reason can guide the next check, never establish
+ * a live shortage, permission to use a chest, or a destination to walk to.
+ * Keep the retry safe to display without copying arbitrary goal text. */
+export function prerequisiteAdvice(reason: string): string {
+  const hint = blockerNote(reason);
+  if (/缺料|缺材料|用完|耗尽|材料不足|缺\s*\d+\s*(?:格|块|个|份)|\b(?:shortage|out of materials|missing materials)\b/iu.test(hint)) {
+    return '若仍缺料，先核对随身库存和已知箱存，按需用 mc_bag 的 storage 明细查物品。确认有权取用再取，仍不足就找安全来源或核实可替代材料。';
+  }
+  if (/路堵|堵路|入口|挡路|绕不过|无法到达|够不到|不可达|no[-_ ]?path|unreachable/iu.test(hint)) {
+    return '若通行仍受阻，围绕原目的地核对另一侧入口、落脚点或可先做的部分。不要重复冲撞同一格。';
+  }
+  return '选一个尚未试过的办法补齐前提，用实际回执核对是否可继续。';
+}
+
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const lines: string[] = [];
   const meal = work?.meal;
@@ -160,7 +174,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   } else if (work?.obstacle) {
     const b=work.obstacle;
     const note=blockerNote(b.reason);
-    lines.push(`#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(note)}。先换办法解决前提，确认变化后再续。仍受阻时可先做独立的小事，保留原目标，遵守暂停和等候约定。`);
+    lines.push(`#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(note)}。${prerequisiteAdvice(note)}确认变化后再续。仍受阻时可先做独立的小事，保留原目标，遵守暂停和等候约定。`);
   }
   if (work?.furnace) {
     const remaining = Math.max(0, Math.ceil((work.furnace.estimatedDoneAtMs - work.sampledAtMs) / 1000));

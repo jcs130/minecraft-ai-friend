@@ -243,6 +243,26 @@ describe('independent choices while a project is paused', () => {
     expect(offered?.advice).toMatch(/#2.*受阻.*不重复结案/);
     expect(offered?.advice).not.toContain('private');
   });
+  it.each([false, true])('keeps an unsupplied manual build on its actual prerequisite, explore=%s', canExplore => {
+    const {p}=quiet(), at=120_000, f=facts(at);
+    delete f.idleWork!.parked;
+    delete f.readiness!.pausedGoalsOnly;
+    f.readiness!.blockedGoalsOnly=[1,2];
+    f.idleWork!.obstacle={slot:2,revision:4,reason:'圆石用完，平台缺4格，private text'};
+    expect(describeIdleWork(f.idleWork)[0]).toContain('库存');
+    const offered=p.parkedOpportunity(f,at,canExplore);
+    expect(offered?.due).toBe(true);
+    expect(offered?.advice).toMatch(/#1\/#2.*受阻.*#2 v4.*库存.*来源/);
+    expect(offered?.advice).not.toMatch(/private|探路|返程|explore|walkOnly|mc_do|resume/);
+    f.idleWork!.obstacle={slot:1,revision:5,reason:'入口被挡住'};
+    const route=p.parkedOpportunity(f,at,canExplore)?.advice;
+    expect(route).toMatch(/#1 v5.*入口/);
+    expect(route).not.toMatch(/库存|来源|探路|返程|explore|walkOnly|mc_do/);
+    f.idleWork!.obstacle={slot:1,revision:6,reason:'private request'};
+    expect(p.parkedOpportunity(f,at,canExplore)?.advice).not.toMatch(/private|入口|库存|返程|explore|walkOnly/);
+    f.idleWork!.obstacle.revision=0;
+    expect(p.parkedOpportunity(f,at,canExplore)).toBeUndefined();
+  });
   it('needs fresh simultaneous evidence, not just a parked board', () => {
     const {p}=quiet(), at=130_000, f=facts(at);
     for (const patch of [

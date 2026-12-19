@@ -1,4 +1,4 @@
-import { constructionChoice } from './idle-work.ts';
+import { constructionChoice, prerequisiteAdvice } from './idle-work.ts';
 import type { WorldRequestFacts } from './contracts.ts';
 
 const INITIAL_IDLE_MS = 90_000;
@@ -164,10 +164,17 @@ export class IdleReadinessWakePolicy {
     const { item, night } = work.parked ?? {};
     if (!Array.isArray(slots) || !slots.length || slots.length > 5 ||
       !slots.every(n => Number.isSafeInteger(n) && n > 0 && n < 100)) return;
-    if (blocked && !slots.includes(work.obstacle!.slot)) return;
-    const lead = slots.map(n => '#' + n).join('/') + (blocked
-      ? ' 受阻，先保留。可换办法补前提；没新证据不重复结案或在原位换半径重扫。'
-      : ' 继续暂存。');
+    const lead = slots.map(n => '#' + n).join('/');
+    const due = this.retryIssued && body.observedAt-this.idleSinceMs >= 120_000;
+    // On retries the host can send only this advice, without the original
+    // context. A blocked goal is not a request to start a new journey.
+    if (blocked) {
+      const b = work.obstacle!;
+      if (!slots.includes(b.slot) || !Number.isSafeInteger(b.revision) || b.revision < 1) return;
+      return { due, advice: lead + ' 受阻，先保留。没新证据不重复结案或原地重扫。'
+        + `先核对 #${b.slot} v${b.revision} 的阻碍。${prerequisiteAdvice(b.reason)}`
+        + '已试过且条件没变时，可推进另一项可验收的小事，保留恢复条件。' };
+    }
     const advice = night
       ? '现在是夜里。若有床且允许睡觉，可安全入睡，或在掩体内备好下一次出门的口粮和工具。按实际结果核对。'
       : item === 'fishing_rod' ? '有钓竿。若附近有安全水边，可钓一份口粮，按渔获验收。'
@@ -175,7 +182,7 @@ export class IdleReadinessWakePolicy {
       : item === 'writable_book' ? '有书与笔。可把亲自确认的地标和返程线索写入游戏内的书。'
       : canExplore ? '可选一条不破坏建筑的返程路线，找出入口。适合短探时可用 mc_do {"explore":{"distance":24,"goal":"核实附近一处可通行的路口作为返程地标"}}，按实到位置和所见验收。'
       : '可从已知地标选一处，用 walkOnly 实走一段安全的返程路，按实际到达的位置验收。';
-    return { advice: lead + advice, due: this.retryIssued && body.observedAt - this.idleSinceMs >= 120_000 };
+    return { advice: lead + ' 继续暂存。' + advice, due };
   }
 
   sample({ nowMs, ready, busy, recheck, waitingUntilMs }: IdleReadinessSample): IdleReadinessCue | null {
