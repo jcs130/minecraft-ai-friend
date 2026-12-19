@@ -109,6 +109,25 @@ describe('returning to a verified destination after an interruption',()=>{
     ctx.site=()=>undefined;
     expect(relatedSiteReview(ctx)).toBeUndefined();
   });
+  it('still surveys a unique nearby held site after the approach was retired, with no travel authority',()=>{
+    const {ctx,trip}=scenario();
+    const project=ctx.goals[0]!;
+    project.status='paused';
+    const approach={...project,slot:4,status:'blocked' as const,blueprint:null};
+    ctx.goals=[project,approach];
+    expect(relatedSiteReview(ctx)).toBeUndefined(); // far from the site
+    ctx.position={x:2,z:-1};
+    const before=JSON.stringify(ctx.goals);
+    expect(relatedSiteReview(ctx)).toMatchObject({key:'workshop',slot:2,via:undefined});
+    expect(JSON.stringify(ctx.goals)).toBe(before);
+    expect(trip.hint(ctx,20)).toBeFalsy();
+    ctx.goals=[project,{...approach,status:'active'}];
+    expect(relatedSiteReview(ctx)).toBeUndefined();
+    ctx.goals=[project,{...approach,blueprint:'other'}];
+    expect(relatedSiteReview(ctx)).toBeUndefined();
+    ctx.goals=[project];ctx.site=()=>undefined;
+    expect(relatedSiteReview(ctx)).toBeUndefined();
+  });
   it('also associates explicitly scoped position probes without a blueprint',()=>{
     const {ctx,trip}=scenario();
     ctx.goals[0].blueprint=null;

@@ -2001,7 +2001,10 @@ export class MinecraftWorld implements World {
     const link=relatedSiteReview(route);
     if(!link || (key && key!==link.key)) return '';
     const live=this.billSurvey(link.key,mode);
-    const relation='#'+link.via+' 的入口与 #'+link.slot+' 工地同址。';
+    if (!live && link.via===undefined) return '';
+    const relation=link.via===undefined
+      ? '#'+link.slot+' 工地现场复测优先于旧阻碍。'
+      : '#'+link.via+' 的入口与 #'+link.slot+' 工地同址。';
     if(!live) return relation+'到安全外沿再逐格复测；原施工状态不变。';
     const {matched,total,conflicts}=live.counts;
     const gaps=live.units?.filter(u=>u.access!=='conflict').slice(0,3)
@@ -2009,7 +2012,7 @@ export class MinecraftWorld implements World {
     const state=matched+'/'+total+' 格，冲突 '+conflicts+'。';
     return relation+state+(gaps?'待补'+gaps+'。':'')+
       (unitInspection(link.key,live.units) || '核对 mc_blueprint inspect 和收尾条件。')+
-      '同址排障沿用原目标，不另开单；暂停或阻碍未解除前不动工。';
+      '核实阻碍已解除且允许继续时，用 mc_goal {"resume":'+link.slot+'} 续原单。未解除前不动工，不重建目标。';
   }
 
   private returnHint(now:number) {
@@ -5517,7 +5520,7 @@ export class MinecraftWorld implements World {
 
   private projectDecisionLine() {
     const selected=this.scopedConstruction();
-    if (!selected) return;
+    if (!selected) return this.goalJourney ? this.accessReview() || undefined : undefined;
     const {key,goal}=selected,live=this.billSurvey(key,'read');
     if (!live) return;
     const {matched,total,conflicts}=live.counts;

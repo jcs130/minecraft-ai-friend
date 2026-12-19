@@ -18,7 +18,19 @@ export function relatedSiteReview(ctx:RouteContext) {
   const links=new Map<string,{key:string;slot:number;via:number;site:Site}>();
   const candidates=ctx.goals.filter(g=>!g.blueprint && !g.kind && !g.recheckHold
     && (!g.status || g.status==='active'));
-  if(!candidates.length) return;
+  if(!candidates.length) {
+    // An approach can be completed or put on hold independently. When no
+    // active work remains, an adjacent, uniquely bound project may still be
+    // inspected. Never infer access rights or a movement goal from proximity.
+    if (!ctx.goals.every(g=>g.status==='paused'||g.status==='blocked')) return;
+    const held=ctx.goals.filter(g=>g.blueprint);
+    if (held.length!==1) return;
+    const project=held[0]!, key=project.blueprint!, site=ctx.site(key);
+    if (!site) return;
+    const [x,,z]=site.anchor, [w,,d]=site.size, p=ctx.position;
+    if (!(p.x>=x!-4 && p.x<x!+w!+4 && p.z>=z!-4 && p.z<z!+d!+4)) return;
+    return {key,slot:project.slot,site,via:undefined};
+  }
   for(const source of ctx.goals) {
     if(!source.blueprint || source.status!=='paused' && source.status!=='blocked') continue;
     const key=source.blueprint, site=ctx.site(key);
