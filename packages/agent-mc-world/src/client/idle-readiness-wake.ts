@@ -33,6 +33,7 @@ export interface IdleReadinessWakeOptions {
 /** Measures one quiet period per ready connection. The host chooses what to do with a cue. */
 export class IdleReadinessWakePolicy {
   private workSample?: {key:string;at:number;count:number;measurement?:string};
+  private idleStreak?: {scope:string;at:number;count:number;goalCompleted?:string;measurement?:string};
 
   /** Separate from the wake timer. Dispatch, a short walk, chat and a
    * transient busy sample cannot by themselves prove a construction effect.
@@ -49,24 +50,51 @@ export class IdleReadinessWakePolicy {
     if (!goal || !Number.isSafeInteger(goal.slot) || !Number.isSafeInteger(goal.revision)) return;
     const p=w.project;
     if (p && (p.slot!==goal.slot || p.revision!==goal.revision)) return;
+    const scope=JSON.stringify([facts.world.key,body.scopeId]);
     const key=JSON.stringify([facts.world.key,body.scopeId,goal.slot,goal.revision,w.goal?.completed,w.goal?.next,!!w.goal]);
     const measurement=p?.measurement && JSON.stringify(p.measurement);
     const last=this.workSample;
     if (last && body.observedAt<=last.at) return;
-    const same=last && key===last.key && body.observedAt-last.at<=300_000
-      && !(measurement && last.measurement && measurement!==last.measurement);
-    const count=same?last.count+1:1;
-    this.workSample={key,at:body.observedAt,count,measurement:measurement??(same?last.measurement:undefined)};
-    if(count===1) return;
+    const measuredProgress=Boolean(measurement && last?.measurement && measurement!==last.measurement);
+    const same=Boolean(last && key===last.key && body.observedAt-last.at<=300_000 && !measuredProgress);
+    const count=same?last!.count+1:1;
+    this.workSample={key,at:body.observedAt,count,measurement:measurement??(same?last?.measurement:undefined)};
+
+    // Also track continuous zero-body-progress idle streaks across goal edits/slot switches
+    // so rewriting goal text or toggling slots without dispatching body work cannot hide a stall.
+    const prevStreak=this.idleStreak;
+    const goalCompleted=w.goal ? `${goal.slot}:${w.goal.completed}` : undefined;
+    const completedAdvanced=Boolean(
+      w.goal && prevStreak?.goalCompleted?.startsWith(`${goal.slot}:`)
+      && w.goal.completed > Number(prevStreak.goalCompleted.slice(prevStreak.goalCompleted.indexOf(':') + 1)),
+    );
+    const streakMeasuredProgress=Boolean(measurement && prevStreak?.measurement && measurement!==prevStreak.measurement);
+    const sameScope=Boolean(prevStreak && scope===prevStreak.scope && body.observedAt-prevStreak.at<=300_000
+      && !completedAdvanced && !streakMeasuredProgress);
+    const streakCount=sameScope?prevStreak!.count+1:1;
+    this.idleStreak={scope,at:body.observedAt,count:streakCount,goalCompleted,
+      measurement:measurement??(sameScope?prevStreak?.measurement:undefined)};
+
+    if (count===1) {
+      if (streakCount<2) return;
+      return {
+        slot: goal.slot,
+        revision: goal.revision,
+        observations: streakCount,
+        note: '连续空闲期间多次调整目标或只读观察，身体仍还没有推进凭证。若无需原地死等未响应的同伴或外部消息，立即用 mc_do 执行一个当前可独立推进并验收的身体动作；若确需等待，请记录恢复条件后转做其他可执行事项。',
+      };
+    }
     const note=p
       ? (count===2?'同一工程尚无新的进度确认，换施工面或解决缺料。'+p.other
         :'保留工程与验收点。先换可达缺格或备料，现场未变勿原样重试。')
-      : '同一步还没有推进凭证。选一个可验证的前置动作，受阻则记录恢复条件，换具体方法。';
+      : (count===2
+        ? '同一步还没有推进凭证。选一个可验证的前置动作，受阻则记录恢复条件，换具体方法。'
+        : '同一步还没有推进凭证。不要继续原地等待或只做只读观察；立即换具体方法用 mc_do 推进可验证动作，或记录恢复条件后改做另一项可独立完成的事。');
     return {slot:goal.slot, revision:goal.revision, observations:count, note};
   }
 
   /** Invalidate across an explicit stop, different body, or verified effect. */
-  clearFollowThrough() { this.workSample=undefined; }
+  clearFollowThrough() { this.workSample=undefined; this.idleStreak=undefined; }
 
   private idleSinceMs: number | null = null;
   private lastCueAtMs: number | null = null;

@@ -44,6 +44,8 @@ export function isKnownTarget(bot: Bot, name: string): boolean {
   const n = name.toLowerCase();
   const entities = (bot.registry as unknown as { entitiesByName?: Record<string, unknown> }).entitiesByName;
   if (entities?.[n]) return true;
-  return Object.keys(bot.players ?? {}).some((p) => p.toLowerCase() === n);
+  if (Object.keys(bot.players ?? {}).some((p) => p.toLowerCase() === n)) return true;
+  return Object.values(bot.entities ?? {}).some((e) =>
+    e?.isValid !== false && e?.type === 'player' && typeof e.username === 'string' && e.username.toLowerCase() === n);
 }
 

@@ -7,7 +7,7 @@ import { suppressSpeciesThreat, creeperFuseActive } from './entity-threat.ts';
 import { piglinIsHostile } from './piglin.ts';
 import { fatalDamageText, ownKillCredit } from './mob-death.ts';
 import { sleep, type TaskAttackLease } from './skill-context.ts';
-import { canSeeEntity, headInWater } from './terrain.ts';
+import { canSeeEntity, headInWater, positiveDimension } from './terrain.ts';
 import {
   HYBRID_MELEE_AT, HYBRID_RANGED_AT, KITE_MAX_RANGE, KITE_MIN_RANGE, hasRangedLos, hasReadyRangedWeapon,
   type BowShotResult, type RangedTarget,
@@ -141,7 +141,7 @@ export function releaseMelee(bot: Bot): void {
 }
 
 export async function aimAt(bot: Bot, entity: { position: { offset(x: number, y: number, z: number): unknown }; height?: number }): Promise<void> {
-  await bot.lookAt(entity.position.offset(0, entity.height ?? 1.6, 0) as never, true);
+  await bot.lookAt(entity.position.offset(0, positiveDimension(entity.height, 1.6), 0) as never, true);
 }
 
 /**

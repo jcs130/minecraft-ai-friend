@@ -53,6 +53,12 @@ export function noteNativeAggressor(bot: object, entity: object): void {
   seen.set(entity, Date.now());
 }
 
+/** True when this exact entity object was verified as a damage source within the recency window. */
+export function isNativeAggressor(bot: object, entity: object, windowMs = 30_000): boolean {
+  const hit = aggressors.get(bot)?.get(entity);
+  return hit !== undefined && Date.now() - hit < windowMs;
+}
+
 /** Only suppress automatic species-based admission, never explicit damage/server hostility. */
 export function suppressSpeciesThreat(bot: FactBot, entity: FactEntity, provoked = false): boolean {
   const hit = aggressors.get(bot)?.get(entity);

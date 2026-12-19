@@ -1,3 +1,4 @@
+import { positiveDimension } from './geometry.ts';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { readDurability, type ItemLike } from './item-facts.ts';
@@ -184,7 +185,7 @@ function usableBow(item: ItemLike | null | undefined): boolean {
 function targetCenter(target: RangedTarget): Point3 {
   return {
     x: target.position.x,
-    y: target.position.y + (target.height ?? 1.8) * 0.55,
+    y: target.position.y + positiveDimension(target.height, 1.8) * 0.55,
     z: target.position.z,
   };
 }
@@ -786,13 +787,13 @@ export function rangedTargetDistance(bot: Bot, target: RangedTarget): number {
   const entity = bot.entity as Bot['entity'] & { eyeHeight?: number };
   const eye = {
     x: entity.position.x,
-    y: entity.position.y + (entity.eyeHeight ?? 1.62),
+    y: entity.position.y + positiveDimension(entity.eyeHeight, 1.62),
     z: entity.position.z,
   };
-  const halfWidth = (target.width ?? 0.6) / 2;
+  const halfWidth = positiveDimension(target.width, 0.6) / 2;
   const nearest = {
     x: clamp(eye.x, target.position.x - halfWidth, target.position.x + halfWidth),
-    y: clamp(eye.y, target.position.y, target.position.y + (target.height ?? 1.8)),
+    y: clamp(eye.y, target.position.y, target.position.y + positiveDimension(target.height, 1.8)),
     z: clamp(eye.z, target.position.z - halfWidth, target.position.z + halfWidth),
   };
   return pointDistance(eye, nearest);

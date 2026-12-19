@@ -42,7 +42,7 @@ import {
 } from './inventory.ts';
 import { SEED_CROP, noteTilled, noteWork } from './placed-ledger.ts';
 import { isBabyPiglin } from './piglin.ts';
-import { DIRECTION_ZH, bearing, canSeeEntity, droppedStackOf } from './terrain.ts';
+import { DIRECTION_ZH, bearing, canSeeEntity, droppedStackOf, positiveDimension } from './terrain.ts';
 import { isGroundedFacilityBlock } from './placement.ts';
 import { assertBlockVisibleForInteraction, findEntity, gotoGoal, reachCell } from './travel.ts';
 import { type SkillCall } from './skills.ts';
@@ -643,15 +643,44 @@ export function useNoteOn(bot: Bot, item: string | null, target: string, entity:
   return state ? `;${state}` : '';
 }
 
-/** 指定 ID 失效时不改点另一只同类动物。 */
+/** 指定 ID 失效时不改点另一只同类动物；若实体存在但类型不符（如 player 型插件 NPC）则如实报出类型。 */
 export function useEntityOf(bot: Bot, target: string, entityId?: number): NonNullable<Bot['entities'][string]> {
+  const want = target.toLowerCase();
   const valid = (candidate: NonNullable<Bot['entities'][string]>) =>
     candidate.isValid !== false && (entityId === undefined || candidate.id === entityId);
-  const entity = target === 'chest_boat'
-    ? Object.values(bot.entities).filter(candidate => candidate?.position && valid(candidate) && isChestBoatEntityName(candidate.name)
-      && candidate.position.distanceTo(bot.entity.position) <= 32)
-      .sort((a, b) => a.position.distanceSquared(bot.entity.position) - b.position.distanceSquared(bot.entity.position))[0]
-    : findEntity(bot, target, 32, valid);
+  let entity: NonNullable<Bot['entities'][string]> | null = null;
+  if (entityId !== undefined) {
+    const direct = bot.entities[entityId];
+    if (direct && direct !== bot.entity && direct.position && direct.isValid !== false
+      && direct.position.distanceTo(bot.entity.position) <= 32) {
+      const matched = target === 'chest_boat'
+        ? isChestBoatEntityName(direct.name)
+        : want === 'player'
+          ? direct.type === 'player'
+          : (direct.type === 'player' ? direct.username : direct.name)?.toLowerCase() === want;
+      if (matched) {
+        entity = direct;
+      } else {
+        const actualType = direct.type === 'player' ? 'player' : (direct.name || direct.type || 'unknown');
+        const displayName = (direct.type === 'player' ? direct.username : null) || entityCustomName(bot, direct);
+        const dist = Math.round(direct.position.distanceTo(bot.entity.position) * 10) / 10;
+        throw new SkillBlocked(
+          `entityId=${entityId}${displayName ? `（${displayName}）` : ''} 距离 ${dist} 格，实际实体类型为 ${actualType}，不是${zhEntity(target)}；未改点其他实体。`
+          + `若要与其交互，改用 {"skill":"use","target":"${actualType}","entityId":${entityId}}`,
+        );
+      }
+    }
+  } else {
+    entity = target === 'chest_boat'
+      ? Object.values(bot.entities).filter(candidate => candidate?.position && valid(candidate) && isChestBoatEntityName(candidate.name)
+        && candidate.position.distanceTo(bot.entity.position) <= 32)
+        .sort((a, b) => a.position.distanceSquared(bot.entity.position) - b.position.distanceSquared(bot.entity.position))[0] ?? null
+      : want === 'player'
+        ? Object.values(bot.entities).filter(candidate => candidate && candidate !== bot.entity && candidate.position
+          && valid(candidate) && candidate.type === 'player' && candidate.position.distanceTo(bot.entity.position) <= 32)
+          .sort((a, b) => a.position.distanceSquared(bot.entity.position) - b.position.distanceSquared(bot.entity.position))[0] ?? null
+        : findEntity(bot, target, 32, valid);
+  }
   if (!entity) {
     if (entityId !== undefined) throw new SkillBlocked(`当前连接 32 格内没有 ${target} entityId=${entityId}；未改点其他实体，重新观察`);
     throw new SkillNoop(`附近 32 格内没有${zhEntity(target)}`);
@@ -826,7 +855,7 @@ export async function barterPiglinOnce(bot: Bot, ctx: SkillContext,
   await gotoGoal(bot, new goals.GoalFollow(piglin, 2), ctx).catch(() => undefined);
   checkAbort(ctx);
   if (!piglin.isValid) throw new SkillBlocked('走到跟前时成年猪灵已经走了');
-  await bot.lookAt(piglin.position.offset(0, (piglin.height ?? 1) * 0.5, 0));
+  await bot.lookAt(piglin.position.offset(0, positiveDimension(piglin.height, 1) * 0.5, 0));
 
   const beforeInv = invSnapshot(bot);
   const beforeGold = invCount(bot, (name) => name === 'gold_ingot');
@@ -1130,7 +1159,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
         if (!retained && bot.currentWindow === window) bot.closeWindow(window);
       }
     }
-    await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
+    await bot.lookAt(entity.position.offset(0, positiveDimension(entity.height, 1) * 0.5, 0));
     if (typeof call.sit === 'boolean') {
       if (TAME_ITEMS[call.target] === undefined) {
         throw new SkillBlocked(`${zhEntity(call.target)}不支持坐下/站立切换；sit 仅用于已驯服的狼、猫或鹦鹉`);
@@ -1195,6 +1224,10 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       boxNote = knownStorage
         ? `。开出了它的箱子窗口,里面:${contentsText(containerStacks(win as never, bot.registry as never).items)};窗口已关,要取东西用 take`
         : `。打开了界面「${title}」；这是交互界面，槽位图标尚未确认是可取物品，不能据此记成实体背包或已获得装备；窗口已关，请查询服务端该界面的控制/装备入口`;
+      bot.closeWindow(win);
+    } else if (win && win !== beforeWindow && String(win.type) === 'minecraft:merchant') {
+      const title = minecraftTextComponent(win.title).slice(0, 160) || '交易界面';
+      boxNote = `。打开了交易界面「${title}」；窗口已关，请通过服务端或对应交易入口核对报价后再交易`;
       bot.closeWindow(win);
     }
     const note = useInvNote(beforeInv, bot);
@@ -2079,7 +2112,7 @@ async function mountEntityOnce(
   requireReach();
   // 手上拿着食物/鞍右键会变成喂食/上鞍,空手骑最稳;驾驭用的钓竿骑上之后再拿
   await safeEmptyHand(bot, '上坐骑');
-  await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
+  await bot.lookAt(entity.position.offset(0, positiveDimension(entity.height, 1) * 0.5, 0));
   requireReach();
   if (bot.heldItem) throw new SkillBlocked('主手尚未确认空出，未发送上坐骑指令');
   bot.mount(entity as never);
@@ -2434,7 +2467,7 @@ export async function leadAttach(
   await equipNamed(bot, LEAD_ITEM, () => checkAbort(ctx));
   const hand = useHandOf(bot.heldItem);
   const beforeLeads = leadCount(bot);
-  await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
+  await bot.lookAt(entity.position.offset(0, positiveDimension(entity.height, 1) * 0.5, 0));
   await dispatchUse(bot, hand, ctx, { kind: 'entity', id: entity.id }, () => {
     if (!validTarget()) throw new SkillBlocked(`entityId=${entity.id} 发送前已失效或不可见；未拴其他实体`);
     const holder = entity.vehicle;
@@ -2557,7 +2590,7 @@ export async function leadRelease(bot: Bot, entity: NonNullable<Bot['entities'][
   const who = zhEntity(entity.name ?? '它');
   await safeEmptyHand(bot, '松开拴绳');
   checkAbort(ctx);
-  await bot.lookAt(entity.position.offset(0, (entity.height ?? 1) * 0.5, 0));
+  await bot.lookAt(entity.position.offset(0, positiveDimension(entity.height, 1) * 0.5, 0));
   await bot.useOn(entity);
   const until = Date.now() + LEAD_ATTACH_MS;
   while (Date.now() < until && stillLeashed(bot, entity)) {

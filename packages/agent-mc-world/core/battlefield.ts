@@ -6,7 +6,7 @@ import { metaOf } from './animal-state.ts';
 import {entityCustomName, observedEntityIdentity, observedEntityLabel, type EntityIdentity} from './entity-identity.ts';
 import { HOSTILE } from './melee.ts';
 import { piglinIsHostile } from './piglin.ts';
-import { canSeeEntity } from './terrain.ts';
+import { canSeeEntity, positiveDimension } from './terrain.ts';
 import { entityAwareness, type EntityAwareness } from './perception-sight.ts';
 import { loadedSight } from './idle-actions.ts';
 import { entityMaxHealth as maxHealth } from './entity-max-health.ts';
@@ -192,7 +192,7 @@ export class BattlefieldObserver {
       let visible: boolean | null = observation.lineOfSight;
       if (observation.visibility === 'visible' && typeof bot.world?.raycast === 'function' && typeof bot.blockAt === 'function') {
         try {
-          const to = { x: e.position.x, y: e.position.y + (e.height ?? 1) * 0.5, z: e.position.z };
+          const to = { x: e.position.x, y: e.position.y + positiveDimension(e.height, 1) * 0.5, z: e.position.z };
           if (loadedSight(bot, to)) visible = canSeeEntity(bot, e);
         } catch { /* An unloaded ray is unknown. */ }
       }

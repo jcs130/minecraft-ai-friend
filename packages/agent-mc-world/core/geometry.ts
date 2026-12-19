@@ -5,6 +5,14 @@
 
 export interface Cell { x: number; y: number; z: number }
 
+/**
+ * `prismarine-entity` initializes bare/unspawned entity shells with `height = 0, width = 0`,
+ * which bypasses `??` nullish fallbacks (`0 ?? 1 === 0`). Use positive finite dimensions only.
+ */
+export function positiveDimension(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 /** Match the block (floor) semantics of GoalNearXZ, including negative coordinates. */
 export const LEVEL_GOTO_RANGE = 2;
 export function horizontalBlockDistance(position: readonly [number, number, number], goal: readonly [number, number]): number {
