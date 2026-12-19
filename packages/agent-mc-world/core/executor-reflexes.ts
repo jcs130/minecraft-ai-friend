@@ -140,6 +140,9 @@ const DROWN_STALL_MOVE = 0.5;
 /** A looping route must expire even when repeated sideways motion resets its progress clock. */
 const DROWN_ROUTE_MAX_MS = 45_000;
 const WATER_TRAP_MS = 90_000;
+// A confirmed pair of drowning hits must not wait out the slow no-damage
+// keepalive. Re-scan the escape routes before escalating even in this case.
+const DROWN_HIT_WINDOW_MS = 12_000;
 const DROWN_ROUTE_INTERVAL_MS = 8_000;
 const DROWN_KEEPALIVE_INTERVAL_MS = 32_000;
 const DROWN_KEEPALIVE_MISSES = 3;
@@ -1260,6 +1263,15 @@ export class Reflexes {
     if (this.opts.antiLava()) void this.antiLava(bot);
     if (headInWater(bot)) {
       this.hurtUnderwaterAt = now;
+      const trap = this.waterTrap;
+      if (trap && !trap.escalated && evidence.origin === 'packet'
+        && (evidence.sourceType === 'minecraft:drown' || evidence.sourceType === 'drown')) {
+        const gap = now - (trap.lastDrownHit ?? -Infinity);
+        if (gap >= 500) {
+          trap.consecutiveDrownHits = gap <= DROWN_HIT_WINDOW_MS;
+          trap.lastDrownHit = now;
+        }
+      }
       if (this.drownRescueEnabled()) void this.antiDrown(bot);
     }
     // hurting=true:实心方块闷头那一路(圆石/石头)只在掉血时起手,口径在这条挂钩上
@@ -1541,7 +1553,8 @@ export class Reflexes {
   private lastDrownReportAt = 0;
   private lastDrownEscapeAt = 0;
   private submergedAt = 0;
-  private waterTrap: { since: number; x: number; z: number; escalated: boolean } | null = null;
+  private waterTrap: { since: number; x: number; z: number; escalated: boolean;
+    lastDrownHit?: number; consecutiveDrownHits?: boolean } | null = null;
   /** 头在水下时挨了环境伤害的时刻;HURT_UNDERWATER_WINDOW_MS 内算数 */
   private hurtUnderwaterAt = 0;
   /** 危机中头出水的起点;氧气读数不可信时靠它判「已经在换气」 */
@@ -1599,6 +1612,10 @@ export class Reflexes {
     const oxygen = Math.max(0, Math.min(20, rawOxygen ?? 20));
     // 已找到的登岸路线保留到干燥落脚；只有换气目标时可在氧气恢复后交还队列。
     if (!headWet) {
+      if (this.waterTrap) {
+        delete this.waterTrap.consecutiveDrownHits;
+        delete this.waterTrap.lastDrownHit;
+      }
       if (hasDryFooting(bot)) {
         this.waterTrap = null;
         this.rescuedSurfaceBot = null;
@@ -1736,14 +1753,21 @@ export class Reflexes {
     const probe = this.drownProbe = moved
       ? { from: { x: p.x, y: p.y, z: p.z }, dimension, misses: 0, criticalAir }
       : previous;
+    const trap = this.waterTrap;
+    if (trap && moved) {
+      delete trap.consecutiveDrownHits;
+      delete trap.lastDrownHit;
+    }
+    const urgent = !!trap?.consecutiveDrownHits && !trap.escalated && probe.misses > 0
+      && now - (trap.lastDrownHit ?? -Infinity) <= HURT_UNDERWATER_WINDOW_MS && headInWater(bot);
     const worsening = criticalAir && !probe.criticalAir;
     probe.criticalAir = criticalAir;
     // A low-air transition or changed geometry gets an immediate chance. The heartbeat
     // still owns ascent and monitors the rescue deadline while searches are throttled.
-    if (probe.misses > 0) this.noteWaterTrap(bot, now);
+    if (probe.misses > 0 && !urgent) this.noteWaterTrap(bot, now);
     const keepalive = probe.misses >= DROWN_KEEPALIVE_MISSES;
     const interval = keepalive ? DROWN_KEEPALIVE_INTERVAL_MS : DROWN_ROUTE_INTERVAL_MS;
-    if (!moved && !worsening && now - this.lastDrownEscapeAt <= interval) return;
+    if (!moved && !worsening && !urgent && now - this.lastDrownEscapeAt <= interval) return;
     this.lastDrownEscapeAt = now;
     const up = landSearchUp(bot);
     const excluded = (c: Cell): boolean => this.drownExcluded.has(cellKeyOf(c));
@@ -1770,7 +1794,8 @@ export class Reflexes {
       this.waterTrap = null;
     } else {
       probe.misses++;
-      this.noteWaterTrap(bot, now);
+      this.noteWaterTrap(bot, now, urgent);
+      if (urgent) return;
       if (probe.misses === DROWN_KEEPALIVE_MISSES && !this.drownKeepaliveReported) {
         this.drownKeepaliveReported = true;
         const at = feetOf(bot);
@@ -1815,14 +1840,14 @@ export class Reflexes {
     this.opts.report({ kind: 'reflex', text });
   }
 
-  private noteWaterTrap(bot: Bot, now: number): void {
+  private noteWaterTrap(bot: Bot, now: number, repeatedDrowning = false): void {
     const p = bot.entity.position;
     const prior = this.waterTrap;
     if (!prior || Math.hypot(p.x - prior.x, p.z - prior.z) >= WATER_TRAP_MOVE) {
       this.waterTrap = { since: now, x: p.x, z: p.z, escalated: false };
       return;
     }
-    if (prior.escalated || now - prior.since < WATER_TRAP_MS) return;
+    if (prior.escalated || (!repeatedDrowning && now - prior.since < WATER_TRAP_MS)) return;
     prior.escalated = true;
     if (this.opts.waterTrapEscape?.() === false) {
       this.opts.diag?.write({
@@ -1837,7 +1862,7 @@ export class Reflexes {
     this.opts.diag?.write({
       lane: 'reflex', event: 'drown-trap', incident: true,
       msg: `持续找不到岸且水平未推进，人在 (${Math.floor(p.x)}, ${Math.floor(p.y)}, ${Math.floor(p.z)})`,
-      data: { since: prior.since, position: p },
+      data: { since: prior.since, position: p, repeatedDrowning },
     });
     this.opts.report({ kind: 'reflex', hurt: true,
       text: '[反射] 水里持续找不到岸，水平位置也没推进，正在尝试已登记的安全落点。' });

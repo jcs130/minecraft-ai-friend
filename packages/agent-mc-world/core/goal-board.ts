@@ -574,6 +574,39 @@ function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise
   });
 }
 
+// This is a contradiction check, never proof of completion. A saved current
+// count is historical and cannot override a live verify or a later observation.
+function reducedQuota(goal: MinecraftGoal, index: number, note: string): string | null {
+  const step = goal.plan.steps[index];
+  if (!step?.judgment || step.verify) return null;
+  // Read only an explicit closing clause. A "last batch" count, date,
+  // coordinate, or earlier partial result is not the final total.
+  const conclusion = note.normalize('NFKC').trim().replace(/[。，,;!\s]+$/u, '');
+  const claim = /(?:^|[，,。;!\n])\s*(?:本步|本目标|合计|总计)?(?:改按(?:实际|实做|实测)?|仅完成了?|只完成了?|实做|最终完成|实际完成|(?:完成)?进度:?)\s*(\d{1,7}|[零一二三四五六七八九十两])(?:\s*\/\s*(\d{1,7}))?\s*([\p{L}]{0,16}?)(?:收口|结案|算完成|完成)?$/u.exec(conclusion);
+  if (!claim) return null;
+  const integer = (s: string) => /^\d+$/u.test(s) ? Number(s) : '零一二三四五六七八九十'.indexOf(s.replace('两', '二'));
+  const quantities = (s: string) => [...s.normalize('NFKC').matchAll(
+    /(?<![\d.第十百千万一二三四五六七八九两×xX/~-])(\d{1,7}|[一二三四五六七八九十两])\s*(格|块|株|棵|个|件|只|座|组|张|趟)/gu,
+  )].map(m => ({ total: integer(m[1]), unit: m[2] }));
+  // Prefer the declared total on a single-step goal. For legacy free-form
+  // goals require the same unique amount in both the title and step.
+  const declared = goal.progress;
+  let quota: { total: number; unit: string } | undefined;
+  if (goal.plan.steps.length === 1 && declared?.total && (declared.unit || claim[2])) {
+    quota = { total: declared.total, unit: declared.unit ?? '' };
+  } else {
+    if (/(?:至多|最多|上限|范围|以内|是否|能否|检查|调查|[~～至到-]\s*\d)/u.test(step.do)) return null;
+    const title = quantities(goal.text), action = quantities(step.do);
+    if (title.length !== 1 || action.length !== 1 || title[0].total !== action[0].total || title[0].unit !== action[0].unit) return null;
+    quota = action[0];
+  }
+  if (claim[2] && Number(claim[2]) !== quota.total) return null;
+  if (claim[3] ? claim[3] !== quota.unit : !claim[2]) return null;
+  const actual = integer(claim[1]);
+  if (actual >= quota.total) return null;
+  return `第 ${index + 1} 步只报告 ${actual}/${quota.total} ${quota.unit}。保留原定额，补齐并核实；确需调整范围请用 revise 写明依据`;
+}
+
 /**
  * 就地更新目标表并以 diff 回执；done 与 drop 分别表示完成和放弃。
  * 仅成功写入时附过夜提醒。
@@ -588,8 +621,14 @@ export function applyGoal(
   materialSummary?: (g: MinecraftGoal) => string | null,
   confirmedNewAttempt?: string,
   ctx?: GoalProbeContext,
+  onAccepted?: () => void,
 ): string {
-  if (op.kind === 'query') return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary);
+  // A successful read or idempotent request is accepted. Any refusal, including
+  // a preflight exit in the world, leaves this signal unset.
+  if (op.kind === 'query') {
+    onAccepted?.();
+    return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary);
+  }
   if (op.kind === 'add') {
     const repeated = repeatedSupplyGoal(table.list, op);
     if (repeated) return '[mc_goal 失败] ' + repeated;
@@ -616,6 +655,7 @@ export function applyGoal(
       ...stamp,
     };
     table.list.push(goal);
+    onAccepted?.();
     table.list.sort((a, b) => a.slot - b.slot);
     const rest = table.list.filter((g) => g.slot !== slot);
     const dropped = op.blueprint && op.progress
@@ -640,6 +680,7 @@ export function applyGoal(
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
     if (sameGoalIntent(hit, op)) {
+      onAccepted?.();
       return JSON.stringify({protocol:'agent-mc/v1', kind:'goal-unchanged', slot:hit.slot,
         goalId:`${hit.slot}:${hit.at}:${hit.realTime}`, revision, changed:false, goalCompleted:false,
         status:hit.status ?? 'active', reason:'same-plan',
@@ -667,6 +708,7 @@ export function applyGoal(
     hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
     if (hit.status === 'blocked') hit.recheckHold = true;
     delete hit.exploration;
+    onAccepted?.();
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
       ...(hit.recheckHold ? { status: 'blocked', previousBlocker: hit.blockerReason ?? null,
         next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
@@ -686,15 +728,18 @@ export function applyGoal(
     hit.status = 'blocked';
     delete hit.recheckHold;
     hit.blockerReason = op.reason;
+    onAccepted?.();
     return `已将 #${op.slot}${op.step ? ' 第' + op.step + '步' : ''} 标记为阻塞（${op.reason}）。先排障或换方法，暂时无解可做别的；条件变化后核实再用 {"resume":${op.slot}}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'pause') {
     hit.status = 'paused';
+    onAccepted?.();
     delete hit.recheckHold;
     if (op.reason !== undefined && !hit.blockerReason) hit.blockerReason = op.reason;
     return `已暂停 #${op.slot}${hit.blockerReason ? `（${hit.blockerReason}）` : ''}，条件变化后核实再用 {"resume":${op.slot}}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'resume') {
+    onAccepted?.();
     if ((hit.status ?? 'active') === 'active' && !hit.blockerReason && !hit.plan.steps.some(step => step.blocker)) {
       return `#${op.slot} 当前已活跃，未更改进度。`;
     }
@@ -710,6 +755,7 @@ export function applyGoal(
   }
   if (op.kind === 'anchorSign') {
     const dim = op.dimension ?? world ?? 'overworld';
+    onAccepted?.();
     hit.signAnchor = { x: op.pos[0], y: op.pos[1], z: op.pos[2], dimension: dim, ...(op.text ? { text: op.text } : {}) };
     return `已登记 #${op.slot} 的告示牌锚点 (${op.pos.join(',')}) [${dim}]。${PWSR_OVERNIGHT_NOTE}`;
   }
@@ -742,6 +788,8 @@ export function applyGoal(
       return '判断未登记：观察编号不属于当前世界、目标版本或步骤。#' + op.slot + ' v' +
         (hit.revision ?? 1) + ' 第' + op.step + '步。' + correction;
     }
+    const conflict = reducedQuota(hit, op.step - 1, op.judgment);
+    if (conflict) return `#${op.slot} 判断没登记：${conflict}。`;
     const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
@@ -751,6 +799,7 @@ export function applyGoal(
     }
     hit.lastProgressAt = stamp.at;
     const judgment = hit.plan.steps[op.step - 1].evidence;
+    onAccepted?.();
     if (evidence && judgment && 'note' in judgment) judgment.observation = structuredClone(evidence);
     const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';
     return `这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${op.judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
@@ -759,13 +808,20 @@ export function applyGoal(
     const result = reopenGoalJudgment(hit.plan, op.step);
     if (!result.ok) return `#${op.slot} 没有重开：${result.error}。`;
     if (hit.exploration) hit.exploration = hit.exploration.filter(e => e.step < op.step);
+    onAccepted?.();
     return `这次重开 #${op.slot} 第 ${op.step}/${result.total} 项判断（${op.reason}）；进度回到 ${result.completed}/${result.total}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'done') {
     const issue = goalPlanDoneIssue(hit.plan);
     if (issue) return `#${op.slot} 还不能结案：${issue}。`;
+    for (const [index, step] of hit.plan.steps.entries()) {
+      if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
+      const conflict = reducedQuota(hit, index, step.evidence.note);
+      if (conflict) return `#${op.slot} 还不能结案：${conflict}。可用 reopen 重开该步。`;
+    }
   }
   table.list = table.list.filter((g) => g.slot !== op.slot);
+  onAccepted?.();
   const verb = op.kind === 'done'
     ? hit.plan.steps.some(step => step.judgment)
       ? '已按宿主判断结案；判断原文已登记，系统未独立证明目标完成'

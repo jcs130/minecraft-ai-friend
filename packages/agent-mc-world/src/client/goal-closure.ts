@@ -11,17 +11,22 @@ export interface GoalClosureState {
 /** Recheck every closure and leave the next decision to the host. */
 export function createGoalClosureHandler(options: {
   state(args: Record<string, unknown>): GoalClosureState | null;
-  invoke(args: Record<string, unknown>, markPackRejection?: () => void): string;
+  invoke(args: Record<string, unknown>, markPackRejection?: () => void): string | { text: string; accepted: boolean };
   log(args: Record<string, unknown>, text: string): string;
 }): (args: Record<string, unknown>, markPackRejection?: () => void) => string | ToolOutcome {
   const rejected = new Map<number, { identity: string; fingerprint: string }>();
   return (args,markPackRejection) => {
     const before = options.state(args);
-    const receipt = markPackRejection ? options.invoke(args,markPackRejection) : options.invoke(args);
+    const response = markPackRejection ? options.invoke(args,markPackRejection) : options.invoke(args);
+    const receipt = typeof response === 'string' ? response : response.text;
     const after = options.state(args);
     if (!before || !after || before.identity !== after.identity) {
       if (before) rejected.delete(before.slot);
-      if (/^\[mc_goal 失败\]|^判断未登记|^#\d+ 第 \d+ 步判断自相矛盾|^#\d+ (?:未修订|未标记阻塞|判断没登记|验收未通过|住所尚未验收|蓝图尚未验收|那一格本来就空着)/u.test(receipt)) {
+      // Only legacy, string-only adapters need a text fallback. The board
+      // reports acceptance independently of wording and unrelated plan updates.
+      const refused = typeof response !== 'string' ? !response.accepted
+        : /^\[mc_goal 失败\]|^判断未登记|^#\d+ 第 \d+ 步(?:判断自相矛盾|暂不能登记完成判断)|^#\d+ (?:没有重开|未修订|未标记阻塞|判断没登记|验收未通过|尚在等待验收|住所尚未验收|蓝图尚未验收|那一格本来就空着)/u.test(receipt);
+      if (refused) {
         return {text: options.log(args, receipt), failed: true};
       }
       return options.log(args, receipt);

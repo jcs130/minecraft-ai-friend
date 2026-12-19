@@ -44,8 +44,11 @@ describe('closure-mainline-73 intelligence & protocol fixes', () => {
     const premature = await mcGoal.handler({
       milestone: { slot: 1, step: 1, judgment: '已拆完悬空木板' },
     }, ctx);
-    expect(String(premature)).toContain('暂不能登记完成判断');
-    expect(String(premature)).toContain('禁止在行动未落地前提前勾选完成');
+    expect(premature).toMatchObject({
+      failed: true, feedback: { outcomeKind: 'fail_precondition', code: 'goal.milestone' },
+      text: expect.stringContaining('暂不能登记完成判断'),
+    });
+    expect((premature as { text: string }).text).toContain('禁止在行动未落地前提前勾选完成');
 
     // Step 1 must still be pending
     const queryBefore = String(await mcGoal.handler({}, ctx));

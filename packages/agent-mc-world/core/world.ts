@@ -8716,7 +8716,11 @@ export class MinecraftWorld implements World {
         }))),
       } : null;
     },
-    invoke: (args,markPackRejection) => this.setGoal(args,markPackRejection),
+    invoke: (args,markPackRejection) => {
+      let accepted = false;
+      const text = this.setGoal(args, markPackRejection, () => { accepted = true; });
+      return { text, accepted };
+    },
     log: (args, text) => this.toolLog('mc_goal', args, text),
   });
 
@@ -8769,7 +8773,7 @@ export class MinecraftWorld implements World {
     return op;
   }
 
-  protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void): string {
+  protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void, onAccepted?:()=>void): string {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
@@ -8987,7 +8991,7 @@ export class MinecraftWorld implements World {
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       return this.placementSupply(remaining).text;
-    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined);
+    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined, onAccepted);
     if (op.kind === 'block' || op.kind === 'pause' || op.kind === 'resume' || op.kind === 'revise' || op.kind === 'milestone') {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal && op.kind === 'block' && goal.status !== 'blocked') this.rejectedGoalBlocks.add(goal);

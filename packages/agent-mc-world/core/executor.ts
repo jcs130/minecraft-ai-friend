@@ -2560,6 +2560,7 @@ export class Executor {
     dimension: string;
     skill: 'goto' | 'tunnel';
     heightOnly: boolean;
+    groundY: boolean;
     sampleTarget: { x: number; y: number; z: number };
     lastWhy: string;
   }>();
@@ -4489,11 +4490,12 @@ export class Executor {
     skill: 'goto' | 'tunnel',
     target: { x: number; y: number; z: number },
     heightOnly?: boolean,
+    groundY = false,
   ) {
     const dim = normalizeDimension(dimension);
     let best;
     for (const entry of this.targetClusterFailures.values()) {
-      if (entry.dimension !== dim || entry.skill !== skill) continue;
+      if (entry.dimension !== dim || entry.skill !== skill || entry.groundY !== groundY) continue;
       // A failed landing cell says nothing about access to the surface above it.
       // Record these separately so a route failure cannot inherit their count.
       if (heightOnly !== undefined && entry.heightOnly !== heightOnly) continue;
@@ -4526,7 +4528,7 @@ export class Executor {
     const dim = normalizeDimension(dimension);
     const heightOnly = skill === 'goto' && !groundY && /目标那一格站不进人|脚下缺少支撑|\b(?:noStand|noSupport)\b/u.test(why);
     if (!failed) {
-      const match = this.findTargetClusterEntry(dim, skill, target, false);
+      const match = this.findTargetClusterEntry(dim, skill, target, false, groundY);
       const landing = skill === 'goto' && !groundY && this.findTargetClusterEntry(dim, skill, target, true);
       for (const [k, entry] of this.targetClusterFailures) {
         if (entry === match || entry === landing || (skill === 'tunnel' && entry.dimension === dim
@@ -4537,7 +4539,7 @@ export class Executor {
       return;
     }
     if (/(?:mc_stop|顶替|World 停止|自保反射|当前已经乘坐载具|前方为长距离水路)/.test(why)) return;
-    const match = this.findTargetClusterEntry(dim, skill, target, heightOnly);
+    const match = this.findTargetClusterEntry(dim, skill, target, heightOnly, groundY);
     const sanitizedWhy = maskCoords(why).slice(0, 160);
     if (match) {
       match.count++;
@@ -4546,14 +4548,14 @@ export class Executor {
       match.lastWhy = sanitizedWhy;
       return;
     }
-    const key = `${dim}:${skill}:${heightOnly}:${target.x},${target.y},${target.z}:${now}`;
+    const key = `${dim}:${skill}:${groundY}:${heightOnly}:${target.x},${target.y},${target.z}:${now}`;
     this.targetClusterFailures.set(key, {
       count: 1,
       firstAt: now,
       lastAt: now,
       dimension: dim,
       skill,
-      heightOnly,
+      heightOnly, groundY,
       sampleTarget: { ...target },
       lastWhy: sanitizedWhy,
     });
@@ -4582,7 +4584,7 @@ export class Executor {
     const dim = normalizeDimension(dimension);
     for (const [key, entry] of this.targetClusterFailures) {
       if (entry.dimension !== dim) continue;
-      if (Math.hypot(entry.sampleTarget.x - cell.x, entry.sampleTarget.y - cell.y, entry.sampleTarget.z - cell.z) <= radius) {
+      if (Math.hypot(entry.sampleTarget.x - cell.x, entry.groundY ? 0 : entry.sampleTarget.y - cell.y, entry.sampleTarget.z - cell.z) <= radius) {
         this.targetClusterFailures.delete(key);
       }
     }
@@ -4616,12 +4618,13 @@ export class Executor {
     if (!skill || !target) return null;
     this.pruneTargetClusterFailures(now);
     // The parser stores [x,z] as [x,0,z] + groundY. That zero is not a requested height.
-    const entry = this.findTargetClusterEntry(dimensionOf(bot), skill, target,
-      first.skill === 'goto' && first.groundY ? false : undefined);
-    const closeRange = Math.hypot(target.x - pos.x, target.y - pos.y, target.z - pos.z) < 10;
+    const groundY = first.skill === 'goto' && !!first.groundY;
+    const entry = this.findTargetClusterEntry(dimensionOf(bot), skill, target, groundY ? false : undefined, groundY);
+    const closeRange = Math.hypot(target.x - pos.x, groundY ? 0 : target.y - pos.y, target.z - pos.z) < 10;
     const limit = closeRange ? TARGET_CLUSTER_REFUSE_COUNT + 2 : TARGET_CLUSTER_REFUSE_COUNT;
     if (!entry || entry.count < limit) return null;
-    return `目标区域 (${target.x},${target.y},${target.z}) 附近在过去 60 分钟内 ${skill} 已连续受阻 ${entry.count} 次（最近卡在：${entry.lastWhy}），本单不再重复派发。`
+    const destination = groundY ? `[${target.x},${target.z}]` : `(${target.x},${target.y},${target.z})`;
+    return `目标区域 ${destination} 附近在过去 60 分钟内 ${skill} 已连续受阻 ${entry.count} 次（最近卡在：${entry.lastWhy}），本单不再重复派发。`
       + '请换做法或换目标：例如先核对落脚与地面坐标、清出背包空位，或改用 mc_observe {mode:"scene_graph"} / mc_goal 调整计划；若人困在高空柱顶或死角无路可走，直接调用 mc_escape 返回安全地面。';
   }
 

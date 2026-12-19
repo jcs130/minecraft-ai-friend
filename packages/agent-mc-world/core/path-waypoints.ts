@@ -5,6 +5,7 @@
  * 在 path_update 事件里就地修正，事件之后寻路器才把同一条 path 交给运动层。
  */
 import type { Bot } from 'mineflayer';
+import { spatialBody } from './spatial-site.ts';
 import { Vec3 } from 'vec3';
 import { createRequire } from 'node:module';
 import { repairWaterWaypoints } from './water-navigation.ts';
@@ -172,8 +173,71 @@ export function repairDoorWaypoints(
   return repaired;
 }
 
+/** A diagonal climb can be legal from the node centre but impossible from
+ * the actual standing position. Feed a same-cell correction to the existing
+ * motor, never acquire controls or replace the goal. */
+export function repairJumpStart(bot: Bot, path: Waypoint[]): boolean {
+  const p = bot.entity?.position, next = path[0];
+  if (!p || !next || !bot.entity.onGround || (bot.entity as {isInWater?: boolean}).isInWater
+    || (bot as Bot & {vehicle?: unknown}).vehicle != null || ['creative','spectator'].includes(bot.game?.gameMode ?? '')
+    || !bot.blockAt || next.toBreak?.length || next.toPlace?.length
+    || Math.abs(p.y - Math.round(p.y)) > .001 || Math.abs(next.y - p.y - 1) > .001) return false;
+  const x = Math.floor(p.x) + .5, z = Math.floor(p.z) + .5;
+  const dx = x - p.x, dz = z - p.z;
+  if (Math.max(Math.abs(dx), Math.abs(dz)) <= .2 || Math.hypot(next.x - x, next.z - z) > 1.5) return false;
+  // Avoid sampling a full swept body for ordinary open-air climbs.
+  let overhead = false;
+  for (let i = Math.floor(p.x - .3); i <= Math.floor(p.x + .3); i++)
+    for (let j = Math.floor(p.z - .3); j <= Math.floor(p.z + .3); j++) {
+      if (i === Math.floor(p.x) && j === Math.floor(p.z)) continue;
+      for (const dy of [2,3]) {
+        if (bot.blockAt(new Vec3(i, Math.round(p.y)+dy, j), false)?.shapes?.length) overhead = true;
+      }
+    }
+  if (!overhead) return false;
+  type Sample = ReturnType<Parameters<typeof spatialBody>[0]>;
+  const samples = new Map<string, Sample>();
+  const read = (cell: [number, number, number]): Sample => {
+    const key = cell.join(',');
+    const seen = samples.get(key);
+    if (seen) return seen;
+    const b = bot.blockAt(new Vec3(...cell), false);
+    const unsafe = b && (b.isWaterlogged || ['campfire','soul_campfire','wither_rose','cobweb','pointed_dripstone'].includes(b.name));
+    const s: Sample = b && !unsafe ? {material: {name: b.name, properties: b.getProperties?.() ?? null,
+      collision: b.shapes?.map(v => [...v] as [number, number, number, number, number, number]) ?? null,
+      liquid: b.name === 'water' || b.name === 'lava'}} : {unknown: 'unloaded'};
+    samples.set(key, s);
+    return s;
+  };
+  const y = p.y;
+  const from: [number, number, number] = [p.x,y,p.z];
+  const blocked = spatialBody(read, from, [p.x,y+1.25,p.z]);
+  if (blocked.unknown || !blocked.collision) return false;
+  // Pathfinder consumes a waypoint within ±.35. Bias the aim .17 inside
+  // the cell so a .3-wide shoulder has actually cleared the overhang.
+  const aimX = x + (Math.abs(dx) > .2 ? Math.sign(dx)*.17 : 0);
+  const aimZ = z + (Math.abs(dz) > .2 ? Math.sign(dz)*.17 : 0);
+  const clear = spatialBody(read, [x,y,z], [x,y+1.25,z]);
+  if (clear.unknown || clear.collision || clear.water || clear.hazard) return false;
+  for (const t of [0,.25,.5,.75,1]) {
+    const body = spatialBody(read, from, [p.x+(aimX-p.x)*t,y,p.z+(aimZ-p.z)*t]);
+    if (body.unknown || body.collision || body.water || body.hazard || !body.supported) return false;
+  }
+  path.unshift(Object.assign(new Vec3(aimX,y,aimZ), {toBreak:[],toPlace:[]}));
+  return true;
+}
+
 export function installDoorWaypointRepair(bot: Bot): void {
   let path: Waypoint[] = [], braking = false;
+  let inspected: Waypoint | undefined;
+  // A later ascent may only become the first waypoint in the middle of a
+  // long route. Inspect once when grounded. Never prepend twice to that step.
+  function inspectAscent() {
+    const step = path[0];
+    if (!step || step === inspected || !bot.entity?.onGround) return;
+    inspected = step;
+    repairJumpStart(bot, path);
+  }
   bot.prependListener('path_update', (result: { path?: Waypoint[]; status?: string }) => {
     clearNavigationDrop(bot);
     if (!result.path) return;
@@ -183,6 +247,8 @@ export function installDoorWaypointRepair(bot: Bot): void {
     // Restore the planned cell before ground checks and movement consume it.
     repairWaterWaypoints(bot, result.path);
     repairDoorWaypoints(bot, result.path);
+    inspected = undefined;
+    inspectAscent();
     const issue = checkGroundPath(bot, result.path);
     if (issue) {
       groundPathIssues.set(bot, { ...issue, sequence: (groundPathIssues.get(bot)?.sequence ?? 0) + 1 });
@@ -194,6 +260,7 @@ export function installDoorWaypointRepair(bot: Bot): void {
   // next tick, including shortcut/sprint execution, rather than only its A* nodes.
   bot.on('physicsTick', () => {
     if (braking) { bot.setControlState('sneak', false); braking = false; }
+    if (bot.pathfinder?.goal && path[0]?.y > bot.entity?.position?.y) inspectAscent();
     // Health may change after A* completed. Check again before leaving support.
     const next = path[0];
     const issue = (bot.entity?.onGround && bot.pathfinder?.goal && next && estimateFallDamage(bot.entity.position.y - next.y, bot) > 0

@@ -5,6 +5,47 @@ import { MINECRAFT_CLIENT_DEFAULTS } from '../src/client/config.ts';
 const stamp = { day: null, realTime: '2026-10-21T08:00:00Z', at: 100 };
 const plan = [{ do: 'inspect the actual crop receipts', judgment: 'crop observations, not a declared counter' }];
 
+function goalTool() {
+  const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_CLIENT_DEFAULTS) });
+  const tool = world.tools().find(t => t.name === 'mc_goal')!;
+  return (args: Record<string, unknown>) => tool.handler(args, {} as never);
+}
+
+it('does not shrink an agreed count through a milestone or certify the old scope', async () => {
+  const call = goalTool();
+  await call({add:{text:'收掉近处六格作物并补种', plan:[
+    {do:'收割当前六格成熟作物并补种',judgment:'核实收获与补种'}, ...plan]}});
+  const milestone = {slot:1,step:1,judgment:'(1,70,2) 等四格均有回执，改按实际四格收口。'};
+  expect(await call({milestone})).toMatchObject({failed:true, text:expect.stringContaining('4/6 格'),
+    feedback:{outcomeKind:'fail_precondition', code:'goal.milestone'}});
+  expect(await call({done:1})).toMatchObject({failed:true});
+  expect(await call({})).toContain('里程碑:0/2');
+  expect(await call({milestone:{...milestone,judgment:'原先只完成四格，随后补齐，实际完成六格。'}})).toContain('这次登记');
+});
+
+it('preserves older disputed notes for reopen and ignores stale progress with newer results', () => {
+  const {table,apply} = fixture();
+  const report = (judgment:string) => apply({milestone:{slot:1,step:1,judgment}});
+  expect(report('完成进度：4/12')).toContain('判断没登记');
+  expect(report('进度: 4/12 crops')).toContain('判断没登记');
+  expect(report('进度: 12/12 crops')).toContain('这次登记');
+  const step = table.list[0].plan.steps[0];
+  step.evidence = {judgedAt:100,note:'实际完成4 crops'};
+  expect(apply({done:1})).toContain('reopen');
+  expect(table.list).toHaveLength(1);
+  apply({reopen:{slot:1,step:1,reason:'旧记录不足'}});
+  expect(report('实测 12/12 crops，最后一批只完成4 crops')).toContain('这次登记');
+  expect(apply({done:1})).toContain('已按宿主判断结案');
+});
+
+it('accepts idempotent requests and reports rejected reopen without keying on prose', async () => {
+  const call = goalTool();
+  await call({add:{text:'检查是否有六格种植空间',plan:[{do:'检查六格是否足够',judgment:'以现场为准'}]}});
+  expect(await call({resume:1})).toContain('当前已活跃');
+  expect(await call({reopen:{slot:1,step:1,reason:'pending'}})).toMatchObject({failed:true});
+  expect(await call({milestone:{slot:1,step:1,judgment:'实际完成四格'}})).toContain('这次登记');
+});
+
 function fixture(blueprint?: string) {
   const table: GoalTable = { list: [] };
   const apply = (args: Record<string, unknown>) => {
