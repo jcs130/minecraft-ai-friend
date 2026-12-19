@@ -37,6 +37,13 @@ export interface IdleWorkFacts {
     blocked: readonly number[];
     obstacle?: { slot: number; revision: number; reason: string };
   };
+  /** Sole active goal is temporarily held waiting on a co-op partner with zero solo active goals. */
+  collaborationWait?: {
+    slot: number;
+    phase: 'invite' | 'waiting' | 'defer';
+    paused?: readonly number[];
+    blocked?: readonly number[];
+  };
   /** Live projection for a single started project. Never a grant to resume. */
   project?: {slot:number; revision:number; summary:string; next:string; other:string;
     measurement?:{version:string;matched:number;total:number;conflicts:number}};
@@ -193,6 +200,12 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
       const lead = `${paused.map(n => '#' + n).join('/')} 暂停、${blocked.map(n => '#' + n).join('/')} 受阻`;
       const ob = obstacle ? `（最近受阻 #${obstacle.slot} v${obstacle.revision}：${JSON.stringify(blockerNote(obstacle.reason))}）` : '';
       lines.push(`${lead}${ob}，当前无进行中目标。遵守停手或等候约定；无此约定且获准自主游玩时，保留原目标并另选一件独立可验收的小事开始做（缺方向可查一次 mc_options {"intent":"inspire"}）。`);
+    }
+  } else if (work?.collaborationWait && !work.intention && !work.bodyReady && !work.furnace) {
+    const { slot, phase } = work.collaborationWait;
+    if (Number.isSafeInteger(slot) && slot > 0 && slot < 100) {
+      const label = phase === 'waiting' ? '邀约待答' : '协作搭档未到场';
+      lines.push(`协作目标 #${slot}（${label}）当前缺搭档在场，且表内无其他进行中单人目标。若未与真人明确约定原地死等，不要一直蹲在集合点空等：可先用 mc_goal 将 #${slot} 标为 block 或 pause 记录恢复条件，立即另选一件可独立推进并验收的单人事项开始做（缺方向可查一次 mc_options {"intent":"inspire"}）。`);
     }
   }
   if (work?.furnace) {
