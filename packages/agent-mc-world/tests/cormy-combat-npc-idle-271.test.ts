@@ -212,6 +212,8 @@ describe('271 fix 2: viewer streams verified active unknown aggressors while sup
       socket.disconnect();
       await viewer.close();
     }
+    expect(bot.listenerCount('respawn')).toBe(0);
+    expect(protocol.listenerCount('damage_event')).toBe(0);
   }, 10_000);
 });
 

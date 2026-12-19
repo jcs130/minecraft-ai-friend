@@ -122,8 +122,7 @@ import { viewerServerScreen, SERVER_SCREEN_SCRIPT } from './viewer-server-screen
 import { onViewerInteraction, viewerInteraction } from './viewer-interaction.ts';
 import { observedEntityIdentity } from './entity-identity.ts';
 import { entityCustomName } from './animal-state.ts';
-import { isNativeAggressor } from './entity-threat.ts';
-import { observeDamage } from './damage-evidence.ts';
+import { isNativeAggressor, noteNativeAggressor } from './entity-threat.ts';
 import type { GodViewBuildingEntry, GodViewShowcaseEvent } from './visual-godview.ts';
 export { viewerItem } from './viewer-state.ts';
 
@@ -2174,10 +2173,25 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         socket.emit('entityAnimation', { id: entity.id, animation: 'oneSwing' });
       }
     };
-    const stopDamageObserver = observeDamage(bot, (evidence) => {
-      const actor = evidence.actor?.entity as ViewerEntity | undefined;
-      if (actor) queueEntity(actor, true);
-    });
+    const onViewerDamageEvent = (packet: {
+      entityId?: number; sourceCauseId?: number; sourceDirectId?: number; nativeDecodedIds?: boolean;
+    }) => {
+      if (!active || packet?.entityId !== bot.entity?.id) return;
+      const decode = (id: unknown): number | null => {
+        if (!Number.isSafeInteger(id)) return null;
+        const n = id as number;
+        return packet.nativeDecodedIds ? (n >= 0 ? n : null) : (n > 0 ? n - 1 : null);
+      };
+      const causeId = decode(packet.sourceCauseId);
+      const directId = decode(packet.sourceDirectId);
+      const targetId = causeId !== null && causeId !== bot.entity?.id ? causeId
+        : (directId !== null && directId !== bot.entity?.id ? directId : null);
+      if (targetId === null) return;
+      const attacker = bot.entities[targetId];
+      if (!attacker?.position || attacker.isValid === false) return;
+      noteNativeAggressor(bot, attacker);
+      queueEntity(attacker, true);
+    };
     const entityHurt = (entity: ViewerEntity) => {
       if (active && entity && (entity === bot.entity || nearby(entity))) {
         socket.emit('entityDamage', { id: entity.id, isSelf: entity === bot.entity });
@@ -2215,7 +2229,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       bot.off('entityDead', retireEntity);
       bot.off('entitySwingArm', otherSwing);
       bot.off('entityHurt', entityHurt);
-      stopDamageObserver();
+      protocol.off('damage_event', onViewerDamageEvent);
       stopBossBars();
       clearInterval(bossBarTimer);
       protocol.off('craft_progress_bar', onWindowProperty);
@@ -2276,6 +2290,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     bot.on('entityDead', retireEntity);
     bot.on('entitySwingArm', otherSwing);
     bot.on('entityHurt', entityHurt);
+    protocol.on('damage_event', onViewerDamageEvent);
     if (!overlay) worldView.listenToBot(bot);
     for (const entity of Object.values(bot.entities)) entitySpawn(entity);
     flushEntities();
