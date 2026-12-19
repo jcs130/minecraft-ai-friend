@@ -37,6 +37,26 @@ function rig() {
 }
 
 describe('P2-A cross-turn blocked-target loop breaker & goal pivot', () => {
+  it('measures a horizontal destination in XZ and keeps real Y=0 routes independent', () => {
+    const { exec, bot } = rig();
+    try {
+      const ledger = exec as unknown as {
+        recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string): void;
+        repeatedBlockedTargetNote(steps: readonly SkillCall[], now: number): string | null;
+      };
+      const horizontal: SkillCall[] = [{skill:'goto', at:[40,0,60], groundY:true}];
+      const exactHeight: SkillCall[] = [{skill:'goto', at:[40,0,60]}];
+      bot.entity.position.set(41.5, 80, 60.5);
+      for (let i=0;i<3;i++) ledger.recordSpatialOutcome(horizontal, true, '没有推进');
+      expect(ledger.repeatedBlockedTargetNote(horizontal, Date.now())).toBeNull();
+      bot.entity.position.set(41.5, 80, 85);
+      expect(ledger.repeatedBlockedTargetNote(horizontal, Date.now())).toContain('[40,60]');
+      expect(ledger.repeatedBlockedTargetNote(exactHeight, Date.now())).toBeNull();
+      ledger.recordSpatialOutcome(horizontal, false, '');
+      expect(ledger.repeatedBlockedTargetNote(horizontal, Date.now())).toBeNull();
+    } finally { exec.shutdown(); }
+  });
+
   it('allows a return to the entrance after one route failure and two solid exact cells', () => {
     const { exec, bot } = rig();
     try {
