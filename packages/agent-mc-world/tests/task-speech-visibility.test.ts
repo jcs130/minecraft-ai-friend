@@ -8,6 +8,29 @@ afterEach(() => {
 });
 
 describe('minecraft.task speech visibility metadata', () => {
+  it('distinguishes temporary access work from completion of the structure',()=>{
+    const r=methodHarness('1.21.1');
+    rigs.push(r);
+    const w=r.world as any;
+    const site={version:'v1',anchor:[4,70,9],size:[8,7,8]};
+    w.routeContext=()=>({site:()=>site,goals:[
+      {slot:1,blueprint:'hut',status:'paused'},
+      {slot:2,plan:{steps:[{state:'pending',do:'寻找工地 [4,70,9] 的入口'}]}}
+    ]});
+    w.billSurvey=()=>({counts:{matched:8,total:9,conflicts:0},
+      units:[{access:'here',step:{item:'stone'},at:[5,70,9]}]});
+    const temp={step:1,skill:'build',temporaryBuild:true,outcome:'ok'};
+    w.onTaskReport({kind:'done',taskId:1,text:'access',steps:[temp]});
+    const event=r.host.events.find(e=>e.type==='minecraft.task');
+    expect(event?.meta).toMatchObject({taskSpeechVisibility:'silent',internalActionReceipt:true});
+    expect(event?.text).toContain('临时搭路');
+    expect(event?.text).toContain('8/9');
+    expect(event?.text).toContain('[5,70,9]');
+    expect(event?.text).not.toContain('mc_do');
+    w.onTaskReport({kind:'done',taskId:2,text:'mixed',steps:[temp,{step:2,skill:'build',outcome:'ok'}]});
+    expect(r.host.events.filter(e=>e.type==='minecraft.task').at(-1)?.meta?.taskSpeechVisibility).toBe('ambient');
+  });
+
   it('marks cancelled tasks and pure sensor/housekeeping micro-actions as silent internal receipts', () => {
     const r = methodHarness('1.21.1');
     rigs.push(r);

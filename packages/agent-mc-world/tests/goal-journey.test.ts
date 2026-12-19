@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GoalJourney, type RouteContext } from '../core/goal-journey.ts';
+import { GoalJourney, relatedSiteReview, type RouteContext } from '../core/goal-journey.ts';
 import type { TaskReport } from '../core/executor.ts';
 import { methodHarness } from './method-harness.ts';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
@@ -72,6 +72,42 @@ describe('returning to a verified destination after an interruption',()=>{
     ctx.goals=[...ctx.goals,{...ctx.goals[0],slot:3}];
     trip.accept(ctx,4,[{skill:'goto',at:[1,64,0]}],13);
     expect(trip.tracking).toBe(false);
+  });
+  it('can continue after measured escape progress but never retraces a repeated or retreating warp',()=>{
+    const {ctx,trip}=scenario();
+    expect(trip.afterEscape(ctx,11,false)).toBeUndefined();
+    ctx.position.x=40;
+    expect(trip.afterEscape(ctx,12,true)).toBeUndefined();
+    expect(trip.afterEscape({...ctx,world:'elsewhere'},13,false)).toBeUndefined();
+    const token=trip.afterEscape(ctx,14,false)!;
+    expect(trip.take(ctx,token,16)?.step).toEqual({skill:'goto',at:[1,0],walkOnly:true});
+    expect(trip.afterEscape(ctx,17,false)).toBeUndefined();
+    const water=journey();
+    expect(water.trip.afterEscape(water.ctx,18,false)).toBeUndefined();
+  });
+
+  it('links only an unambiguous pending approach for review without granting movement or build rights',()=>{
+    const {ctx,trip}=scenario();
+    const project=ctx.goals[0]!;
+    project.status='paused';
+    const approach={...project,slot:3,status:undefined,kind:null,blueprint:null,
+      plan:{steps:[{...project.plan.steps[0]!,do:'找工地 [0,64,0] 的入口'}]}};
+    ctx.goals=[project,approach];
+    const before=JSON.stringify(ctx.goals);
+    expect(relatedSiteReview(ctx)).toMatchObject({key:'workshop',slot:2,via:3});
+    expect(JSON.stringify(ctx.goals)).toBe(before);
+    trip.accept(ctx,2,[{skill:'goto',at:[0,64,0]}],100);
+    expect(trip.tracking).toBe(false);
+    for(const text of ['工地 [0,64,1]','工地 [0,65,0]','工地 [0,64,0] 到 [1,64,2]','钓鱼 [0,64,0]']) {
+      approach.plan.steps[0]!.do=text;
+      expect(relatedSiteReview(ctx)).toBeUndefined();
+    }
+    approach.plan.steps[0]!.do='工地 (0, 64, 0)';
+    ctx.goals=[project,approach,{...project,slot:1,blueprint:'ambiguous'}];
+    expect(relatedSiteReview(ctx)).toBeUndefined();
+    ctx.goals=[project,approach];
+    ctx.site=()=>undefined;
+    expect(relatedSiteReview(ctx)).toBeUndefined();
   });
   it('also associates explicitly scoped position probes without a blueprint',()=>{
     const {ctx,trip}=scenario();

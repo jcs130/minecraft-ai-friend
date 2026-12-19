@@ -12,6 +12,28 @@ export interface RouteContext {
   goals: readonly MinecraftGoal[];
   site:(key:string)=>Site|undefined;
 }
+/** Read-only association. A route note may reference an existing site's exact
+ * anchor. It can prompt a recheck, never grant ownership or unpause a goal. */
+export function relatedSiteReview(ctx:RouteContext) {
+  const links=new Map<string,{key:string;slot:number;via:number;site:Site}>();
+  const candidates=ctx.goals.filter(g=>!g.blueprint && !g.kind && !g.recheckHold
+    && (!g.status || g.status==='active'));
+  if(!candidates.length) return;
+  for(const source of ctx.goals) {
+    if(!source.blueprint || source.status!=='paused' && source.status!=='blocked') continue;
+    const key=source.blueprint, site=ctx.site(key);
+    if(!site) continue;
+    for(const g of candidates) {
+      const step=g.plan.steps.find(s=>s.state==='pending');
+      if(!step || typeof step.do!=='string' || !/(?:工地|施工|蓝图|工区|build site|worksite|blueprint)/i.test(step.do)) continue;
+      const coords=[...step.do.matchAll(/(?:\[|\()\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*(?:\]|\))/g)];
+      if(coords.length!==1 || !site.anchor.every((n,i)=>n===Number(coords[0]![i+1]))) continue;
+      links.set(key,{key,slot:source.slot,via:g.slot,site});
+    }
+  }
+  return links.size===1 ? [...links.values()][0] : undefined;
+}
+
 type Destination = [number,number] | [number,number,number];
 type Route = {
   scope:string; slot:number; identity:string; at:Destination; expires:number;
@@ -120,7 +142,18 @@ export class GoalJourney {
     return {trip,after:r.taskId};
   }
 
-  take(ctx:RouteContext, token:NonNullable<ReturnType<GoalJourney['settle']>>,now:number){
+  /** A measured same-world escape may clear an obstruction. A repeated
+   * teleport or a retreat away from the goal cannot justify retracing it. */
+  afterEscape(ctx:RouteContext, now:number, repeated:boolean) {
+    const trip=this.valid(ctx,now);
+    if(!trip?.blocked || trip.used || trip.boat || repeated) return;
+    const remaining=distance(ctx.position,trip.at);
+    if(remaining<=6){ this.clear();return; }
+    if(remaining>trip.distance-4) return;
+    return {trip,after:trip.recovery};
+  }
+
+  take(ctx:RouteContext, token:NonNullable<ReturnType<GoalJourney['settle'|'afterEscape']>>,now:number){
     const r=this.valid(ctx,now);
     if(!r || r!==token.trip || r.recovery!==token.after || r.used || distance(ctx.position,r.at)<=6) return;
     r.used=true;
