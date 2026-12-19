@@ -1478,6 +1478,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
 
 import { recoveryInput, type RecoveryInput, rideSubject, type RideEvidence } from './recovery-input.ts';
 
+function isTemporaryBuild(s:SkillCall|undefined) {
+  return s?.skill==='build' && 'temporary' in s && s.temporary===true;
+}
+
 /** 执行器 → World 的汇报。text 已渲染好,World 包成 minecraft.task 事件。 */
 export interface TaskReport {
   [WATER_RETRY_KEY]?: string | null;
@@ -1491,7 +1495,7 @@ export interface TaskReport {
   progress?: TaskEffectProgress;
   /** Last completed step of a successful task. */
   lastSkill?: SkillCall['skill'];
-  steps?: Array<{ step: number; code?: SkillBlocked['code']; practiceInput?: RecoveryInput; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
+  steps?: Array<{ step: number; temporaryBuild?: true; code?: SkillBlocked['code']; practiceInput?: RecoveryInput; skill?: SkillCall['skill']; what?: string; outcome: StepOutcome | 'cut'; why: string | null;
     detail?: { text: string; chars: number; truncated: boolean }; observedEffect?: ObservedEffect; rideEvidence?: RideEvidence;
     decision?: StepDecision; observation?: Record<string,unknown> }>;
   /** 同形状任务在短时间内再次未达整体目标时，附上上一回的受阻事实。 */
@@ -7395,6 +7399,7 @@ export class Executor {
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
       ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck, rideEvidence, code }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
         ...(rideEvidence ? {rideEvidence} : {}),
+        ...(isTemporaryBuild(t.steps[step-1]) ? {temporaryBuild:true as const} : {}),
         ...(code ? { code } : {}),
         ...(siteCheck && observedEffect ? {practiceInput:{site:siteCheck}} :
           observedEffect ? recoveryInput(t.steps[step-1], observedEffect,

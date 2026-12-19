@@ -835,7 +835,9 @@ export class WaterFailureGuard {
       category,
       count: entry.count,
       message: `当前泡在水里，「${categoryLabel[category]}」已在附近连续受阻 ${entry.count} 次，已停止重复重试。`
-        + formatReturnShoreHint(shore),
+        + (headInWater(bot)
+          ? '头部仍在水下，请先用 surface 上浮换气。若上方受阻，先找可达的换气点。'
+          : formatReturnShoreHint(shore)),
     };
   }
 
@@ -854,7 +856,8 @@ export class WaterFailureGuard {
   ): { blocked: true; reason: 'water-open-sea-no-boat'; wetDurationMs: number; message: string } | null {
     this.syncPosition(bot, scope, generation, nowMs);
     const mounted = (bot as Bot & { vehicle?: unknown }).vehicle;
-    if (mounted || typeof bot.blockAt !== 'function' || (!bodyInWater(bot) && !headInWater(bot))) return null;
+    // 水下的水平水层不能证明有可放船的水面。放行换气路线，出水后沿用原泡水计时。
+    if (mounted || typeof bot.blockAt !== 'function' || headInWater(bot) || !bodyInWater(bot)) return null;
     const pos = bot.entity?.position;
     if (!pos || steps.length === 0 || this.wetSinceMs === null || !this.wetStartPos) return null;
 

@@ -162,6 +162,9 @@ it('wires native reports through mc_memory without charging a write or treating 
     const native=rig.world as unknown as {onTaskReport:(r:TaskReport)=>void};
     native.onTaskReport({taskId:2,text:'blocked',kind:'blocked',steps:[drive]});
     native.onTaskReport({taskId:8,text:'done',kind:'done',steps:[pickup]});
+    native.onTaskReport({taskId:2,text:'delayed duplicate',kind:'blocked',steps:[drive]});
+    expect(native.lastFinishedTask).toMatchObject({taskId:8,kind:'done'});
+    expect(native.taskReadouts.get(2).text).not.toContain('delayed duplicate');
     const tool=rig.world.tools().find(t=>t.name==='mc_memory')!;
     const send=(summary:string)=>tool.handler({...note,summary},{role:'main',log:rig.host.log});
     for(let i=0;i<3;i++) expect(await send(note.summary)).toMatchObject({failed:true,

@@ -37,7 +37,7 @@ import {
 } from './water-voyage.ts';
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { compactMemoryReceipt } from './memory-receipt.ts';
-import { GoalJourney, type RouteContext } from './goal-journey.ts';
+import { GoalJourney, relatedSiteReview, type RouteContext } from './goal-journey.ts';
 import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError, MemoryReceiptConflict } from './game-memory.ts';
 import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
 import { resolvedPublicServerAddress } from './viewer-server-join.ts';
@@ -1975,7 +1975,7 @@ export class MinecraftWorld implements World {
   protected readonly blueprintResources: BlueprintResourceLedger;
   protected activeBuildingBlueprintKey: string | null = null;
   private readonly goalJourney = new GoalJourney();
-  private pendingReturn?: { token:NonNullable<ReturnType<GoalJourney['settle']>>; until:number };
+  private pendingReturn?: { token:NonNullable<ReturnType<GoalJourney['settle'|'afterEscape']>>; until:number };
   private routeContext():RouteContext|undefined {
     const bot=this.bridge?.bot;
     if (!bot?.entity || !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey()
@@ -1990,6 +1990,29 @@ export class MinecraftWorld implements World {
         return d && b ? {anchor:b.anchor,version:d.versionId,size:d.blueprint.size_xyz} : undefined;
       },
     };
+  }
+
+  /** A pending access step can name the anchor of a held site. Give the
+   * owner fresh evidence without assigning a goal, granting build permission
+   * or treating a temporary approach as a completed design cell. */
+  private accessReview(key?:string, mode:'read'|'refresh'='read') {
+    const route=this.routeContext();
+    if(!route) return '';
+    const link=relatedSiteReview(route);
+    if(!link || (key && key!==link.key)) return '';
+    const live=this.billSurvey(link.key,mode);
+    if (!live && link.via===undefined) return '';
+    const relation=link.via===undefined
+      ? '#'+link.slot+' 工地现场复测优先于旧阻碍。'
+      : '#'+link.via+' 的入口与 #'+link.slot+' 工地同址。';
+    if(!live) return relation+'到安全外沿再逐格复测；原施工状态不变。';
+    const {matched,total,conflicts}=live.counts;
+    const gaps=live.units?.filter(u=>u.access!=='conflict').slice(0,3)
+      .map(u=>'['+u.at.join(',')+']').join('、');
+    const state=matched+'/'+total+' 格，冲突 '+conflicts+'。';
+    return relation+state+(gaps?'待补'+gaps+'。':'')+
+      (unitInspection(link.key,live.units) || '核对 mc_blueprint inspect 和收尾条件。')+
+      '核实阻碍已解除且允许继续时，用 mc_goal {"resume":'+link.slot+'} 续原单。未解除前不动工，不重建目标。';
   }
 
   private returnHint(now:number) {
@@ -2801,7 +2824,9 @@ export class MinecraftWorld implements World {
           : site.matchedCells != null && site.totalCells && site.totalCells > 0
           ? '上次实测 ' + site.matchedCells + '/' + site.totalCells + ' 格，竣工仍需核验'
           : '无实测格数，不能按游标认定完工';
-        return ['#' + g.slot + ' ' + g.blueprint + ' @[' + site.anchor.join(',') + '] ' + measured];
+        const review=(g.status==='paused'||g.status==='blocked') && this.goalJourney
+          ? this.accessReview(g.blueprint) : '';
+        return ['#' + g.slot + ' ' + g.blueprint + ' @[' + site.anchor.join(',') + '] ' + (review || measured)];
       });
       // A dropped goal does not undo the actual construction. Do not promote a
       // survey, an unbound design or a progress cursor into active work.
@@ -5495,7 +5520,7 @@ export class MinecraftWorld implements World {
 
   private projectDecisionLine() {
     const selected=this.scopedConstruction();
-    if (!selected) return;
+    if (!selected) return this.goalJourney ? this.accessReview() || undefined : undefined;
     const {key,goal}=selected,live=this.billSurvey(key,'read');
     if (!live) return;
     const {matched,total,conflicts}=live.counts;
@@ -7021,10 +7046,27 @@ export class MinecraftWorld implements World {
       mc_escape: async (_args, ctx) => {
         const bot = this.bridge?.bot;
         const from = bot?.entity?.position?.clone();
+        const previousTrip=this.goalJourney?.tracking ? this.routeContext() : undefined;
         const outcome = await this.requestEscape(ctx?.signal);
         if (outcome.data?.sent) this.resetObserveCounters();
         const to = this.bridge?.bot?.entity?.position;
-        if (!outcome.failed && bot === this.bridge?.bot && from && to && from.distanceTo(to) >= 8) this.reopenMemoryAfterTravel();
+        if (!outcome.failed && bot === this.bridge?.bot && from && to && from.distanceTo(to) >= 8) {
+          this.reopenMemoryAfterTravel();
+          if (outcome.data?.status==='arrived' && this.goalJourney && !ctx?.signal?.aborted) {
+            const route=this.routeContext(), now=Date.now();
+            if(route && previousTrip?.scope===route.scope && previousTrip.world===route.world) {
+              const repeated=this.escapeLog.filter(x=>now-x.at<=ESCAPE_REPEAT_WINDOW_MS).length>1;
+              const token=this.goalJourney.afterEscape(route,now,repeated);
+              if(token) this.pendingReturn={token,until:now+12_000};
+            }
+            const recovery=[this.returnHint(now),this.accessReview()].filter(Boolean).join(' ');
+            if(recovery) {
+              const updated={...outcome,text:outcome.text+'\n'+recovery};
+              this.toolLog('mc_escape',{},updated.text);
+              return updated;
+            }
+          }
+        }
         this.toolLog('mc_escape', {}, outcome.text);
         return outcome;
       },
@@ -15274,6 +15316,9 @@ export class MinecraftWorld implements World {
     // Independent tasks and reflex/damage events retain their existing urgent delivery.
     const workSubtask = r.taskId !== undefined && this.methodTasks.has(r.taskId) && !!this.methods.current?.routine;
     if (r.taskId !== undefined && r.kind !== 'suspended' && r.kind !== 'resumed' && r.kind !== 'reflex') {
+      // A terminal is immutable within this execution epoch. A late duplicate
+      // cannot replace a more recent outcome, release a method twice or wake speech.
+      if (this.taskReadouts?.has(r.taskId)) return;
       this.methodTerminals.set(r.taskId, r);
       while (this.methodTerminals.size > 64) this.methodTerminals.delete(this.methodTerminals.keys().next().value!);
       this.methodTasks.get(r.taskId)?.(r);
@@ -15421,6 +15466,12 @@ export class MinecraftWorld implements World {
         routeHint=this.goalJourney.hint(ctx,now);
       } else this.goalJourney.clear();
     }
+    const temporaryOnly=r.steps?.length && r.steps.some(s=>s.temporaryBuild)
+      && r.steps.every(s=>s.temporaryBuild || s.skill && INTERNAL_TASK_SKILLS.has(s.skill));
+    if(temporaryOnly) {
+      const review=this.goalJourney ? this.accessReview(undefined,'refresh') : '';
+      routeHint=[routeHint,'临时搭路回执，不证明蓝图补格或完工。',review].filter(Boolean).join(' ');
+    }
     const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}${waterFallbackText}`+(routeHint?'\n'+routeHint:'');
     // 「最近一单是什么下场」的单槽:mc_queue 现读它(见 lastFinishedTask)
     const firstTerminal = r.taskId !== undefined && !this.taskReadouts.has(r.taskId);
@@ -15471,7 +15522,7 @@ export class MinecraftWorld implements World {
     const reportedSteps = r.steps ?? [];
     const taskSkills = [...new Set(reportedSteps.flatMap(({ skill }) => typeof skill === 'string' && skill ? [skill] : []))];
     const taskPhase = r.kind === 'done' ? 'completed' : r.kind;
-    const isInternalActionReceipt = workSubtask || readOnlyBuild || isScoutOrDryRun
+    const isInternalActionReceipt = workSubtask || readOnlyBuild || isScoutOrDryRun || !!temporaryOnly
       || r.kind === 'cancelled'
       || (r.kind === 'done' && reportedSteps.length > 0
         && reportedSteps.every(({ skill }) => skill !== undefined && INTERNAL_TASK_SKILLS.has(skill)));

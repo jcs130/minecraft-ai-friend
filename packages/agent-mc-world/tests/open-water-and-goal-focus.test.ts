@@ -169,6 +169,36 @@ describe('open-water swim guards, journey cues, bobbing tolerance & goal focus',
     }
   });
 
+  it('allows submerged escape after a minute in open water and resumes drift checks at the surface', () => {
+    const h = methodHarness('1.21.1');
+    try {
+      fillOpenSeaWorld(h, { waterFromX: 2, waterToX: 60, bankAfter: false });
+      const bot = h.bot as unknown as Bot;
+      bot.entity.position = new Vec3(26.5, 61, 0.5);
+      bot.entity.onGround = false;
+      bot.inventory.items = (() => [{ name: 'oak_boat', count: 1 }]) as never;
+      const guard = new WaterFailureGuard();
+      guard.syncPosition(bot, 's', '1', 0);
+      const escape = [{ skill: 'goto', at: [30, 63, 0] }];
+      bot.oxygenLevel = 0;
+      expect(guard.checkOpenWaterDrift(bot, 's', '1', escape, null, 60_000)).toBeNull();
+
+      guard.recordFailure(bot, 's', '1', 'boat_place_blocked', 'blocked', 60_100);
+      guard.recordFailure(bot, 's', '1', 'boat_place_blocked', 'blocked', 60_200);
+      const blocked = guard.checkBlockedRetry(bot, 's', '1', [{ skill: 'use', item: 'oak_boat' }], null, 60_300);
+      expect(blocked?.message).toContain('换气');
+      expect(guard.checkBlockedRetry(bot, 's', '1', [{ skill: 'surface' }], null, 60_400)).toBeNull();
+
+      bot.entity.position.y = 63;
+      const onward = [{ skill: 'goto', at: [52, 0] }];
+      expect(guard.checkOpenWaterDrift(bot, 's', '1', onward, null, 61_000)).toMatchObject({
+        reason: 'water-open-sea-no-boat', wetDurationMs: 61_000,
+      });
+    } finally {
+      h.close();
+    }
+  });
+
   it('never mislabels long/sustained open-water hops as short water legs and suppresses seabed P1 cues while surface swimming', () => {
     const observer = new JourneyObserver();
     const base: JourneySample = {
