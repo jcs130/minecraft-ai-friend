@@ -160,6 +160,7 @@ export class IdleBehaviorController {
   private nextAtMs = -Infinity;
   private operation: Operation | null = null;
   private readonly recent: string[] = [];
+  private nonMoveStreak = 0;
 
   constructor(private readonly options: IdleBehaviorOptions) {
     this.host = options.host;
@@ -256,6 +257,7 @@ export class IdleBehaviorController {
     this.operation = null;
     this.sceneGeneration = null;
     this.idleSinceMs = null;
+    this.nonMoveStreak = 0;
     if (!operation) return;
     operation.controller.abort(reason);
     this.record(operation, 'cancelled', { reason });
@@ -293,7 +295,7 @@ export class IdleBehaviorController {
     // make authorized local strolling ten times less likely. Intervals and the
     // recent-action filter still leave pauses and prevent constant marching.
     const pool = movement.length && other.length
-      ? (this.random() < 1 / 5 ? movement : other) : candidates;
+      ? ((this.nonMoveStreak >= 2 || this.random() < 2 / 5) ? movement : other) : candidates;
     return pool[Math.min(pool.length - 1, Math.floor(this.random() * pool.length))].id;
   }
 
@@ -317,6 +319,8 @@ export class IdleBehaviorController {
       this.record(operation, 'action-stale', { actionId: choice, reason: 'subject-changed' });
       return;
     }
+    if (isMovement(selected)) this.nonMoveStreak = 0;
+    else if (operation.candidates.some(isMovement)) this.nonMoveStreak++;
     operation.actionId = choice;
     const previous = this.recent.indexOf(choice);
     if (previous >= 0) this.recent.splice(previous, 1);

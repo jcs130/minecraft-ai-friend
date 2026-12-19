@@ -88,7 +88,7 @@ describe('272 Fix 5: mixed paused + blocked goal board exits silent idle dead zo
         { do: '完成阶段一', judgment: '实测完成阶段一' },
         { do: '完成阶段二', judgment: '实测完成阶段二' },
       ];
-      w.setGoal({ add: { text: '收集8朵罂粟花', plan } });
+      w.setGoal({ add: { text: '收集8朵虞美人', plan } });
       w.setGoal({ add: { text: '结伴通关试炼塔第2层', plan } });
       w.setGoal({ add: { text: '公会晋升考试', plan } });
       const now = Date.now();

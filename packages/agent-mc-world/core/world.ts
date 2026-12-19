@@ -286,7 +286,7 @@ import { CampStockBook, campScopeKey, bedFoot, isCampFacility, type Cell } from 
 import { DirectionalSweepBook } from './directional-sweeps.ts';
 import { containerStacks } from './containers.ts';
 import { invItemNamed, itemsInReach } from './inventory.ts';
-import { selectionMenuTitle } from './window-semantics.ts';
+import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
 import { readOpenWindow, renderWindowReadout, type WindowReadout } from './window-readout.ts';
 import { serverWindows } from './orphan-windows.ts';
 import { DetachedStorageWindow, detachedStorageMatcher, type DetachedStorageOpener } from './detached-storage-window.ts';
@@ -315,7 +315,7 @@ import { ExploreBook } from './explored.ts';
 import { ServerActionWait } from './server-action-wait.ts';
 import { CommandInventoryArrival, type InventoryArrivalMatcher } from './command-inventory-arrival.ts';
 import { CarriedInventoryObserver, carriedInventoryText } from './carried-inventory.ts';
-import { zhDimension, zhEntity, zhName } from './names.ts';
+import { zhDimension, zhEntity, zhLegacyItemId, zhName } from './names.ts';
 import { respawnBlockTarget } from './respawn-block.ts';
 import {
   applySkins,
@@ -3942,7 +3942,15 @@ export class MinecraftWorld implements World {
         environmentOwnerKind: this.reflexes?.environmentOwnerKind ?? null,
       }),
       showTempo: () => this.showTempo(),
-      onDrain: () => this.closeStrayWindow(),
+      onDrain: (info) => {
+        const w = this.bridge?.bot?.currentWindow;
+        if (w && (info?.lastSkill === 'menu_click' || info?.lastSkill === 'swap_hands')) {
+          this.interactiveMenuGrace = { window: w, until: Date.now() + 45_000 };
+          return;
+        }
+        this.interactiveMenuGrace = null;
+        this.closeStrayWindow();
+      },
       onQueueTail: (notice) => this.onQueueTail(notice),
       spawnNote: () => this.freshSpawnNote(),
       serverFeedbackSince: (startedAt) => this.freshServerFeedback(startedAt),
@@ -4425,6 +4433,7 @@ export class MinecraftWorld implements World {
   private chatDeliverySequence = 0;
   private readonly detachedStorageWindow = new DetachedStorageWindow<NonNullable<Bot['currentWindow']>>();
   private readonly detachedStorageOpeners: readonly DetachedStorageOpener[];
+  private interactiveMenuGrace: { window: NonNullable<Bot['currentWindow']>; until: number } | null = null;
   private groupArrivalRejection(text:string,now=Date.now()): ToolOutcome | undefined {
     const early = prematureSupplyClaim(text, this.bridge?.bot, this.bridge?.invSynced === true, this.executor?.pendingSupply?.());
     if (early) return early;
@@ -12294,6 +12303,13 @@ export class MinecraftWorld implements World {
       // Appending or replacing the backlog preserves the current owner.
       // The executor cancels individual queued tasks removed by replace.
       if (!methodAdmission && mode.mode === 'now' && this.methodOwnsBody()) this.methods.stop('紧急身体任务已受理，原身体方法取消');
+      if (this.interactiveMenuGrace) {
+        const graceWin = this.interactiveMenuGrace.window;
+        this.interactiveMenuGrace = null;
+        if (!consumesOpenWindow(parsed.steps[0]) && this.bridge?.bot?.currentWindow === graceWin) {
+          try { this.bridge.bot.closeWindow(graceWin); } catch { /* ignore */ }
+        }
+      }
       this.interruptIdle('task');
     }, name);
     if (admitted) this.lastRunningQueuePoll = null;
@@ -12723,6 +12739,8 @@ export class MinecraftWorld implements World {
     const query=item.trim().replace(/^minecraft:/,'');
     if(query==='床')return 'bed';
     if(query==='白床')return 'white_bed';
+    const legacy=zhLegacyItemId(query);
+    if(legacy)return legacy;
     if(/^[a-z0-9_:.-]+$/.test(query))return query;
     return Object.keys(this.bridge?.bot?.registry?.itemsByName??{}).find(key=>zhName(key)===query)??query;
   }
@@ -14494,7 +14512,7 @@ export class MinecraftWorld implements World {
     if (!bot?.entity || (bot as (Bot & { vehicle?: unknown }) | null)?.vehicle) return false;
     // 后台分析/算图进行中，或活跃目标刚结束动作的 45 秒衔接窗口内，抑制无意义原地来回踱步（保留轻微转头/点头）。
     if (this.analysisJobs.hasAnyActive() || this.designInFlight !== null) return false;
-    if (this.lastFinishedTask && Date.now() - this.lastFinishedTask.at < 45_000
+    if (this.lastFinishedTask && this.lastFinishedTask.kind === 'done' && Date.now() - this.lastFinishedTask.at < 12_000
       && this.goalTable().list.some((g) => g.status !== 'paused' && g.status !== 'blocked')) {
       return false;
     }
@@ -14842,6 +14860,17 @@ export class MinecraftWorld implements World {
       try { this.closeStrayWindow(); }
       catch (error) {
         this.diag.write({ lane: 'skill', event: 'stray-window-close-failed', msg: String(error), level: 'warn' });
+      }
+    }
+    if (this.interactiveMenuGrace) {
+      if (bot.currentWindow !== this.interactiveMenuGrace.window) {
+        this.interactiveMenuGrace = null;
+      } else if (Date.now() >= this.interactiveMenuGrace.until) {
+        this.interactiveMenuGrace = null;
+        try { this.closeStrayWindow(); }
+        catch (error) {
+          this.diag.write({ lane: 'skill', event: 'stray-window-close-failed', msg: String(error), level: 'warn' });
+        }
       }
     }
     this.autoEatTick(bot);

@@ -10,7 +10,7 @@ import { itemMatchesPick, pickLabel, pickMissText, pickTargetOf } from './item-p
 import { isRealId, matchItemName, qualifiedItemKey, type NameRegistry } from './chests.ts';
 import { readMapId, type ItemLike } from './item-facts.ts';
 import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
-import { zhName } from './names.ts';
+import { zhLegacyItemId, zhName } from './names.ts';
 import { itemCustomName } from './item-display.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 
@@ -47,7 +47,14 @@ function itemNamedAmong(bot: Bot, candidates: InvItem[], want: string, pick?: st
   if (qualified !== null) return items.find((i) => i.name === want || i.name === qualified);
   const exact = items.find((i) => i.name === want);
   if (exact || isRealId(bot.registry, want)) return exact;
-  return items.find((i) => itemCustomName(i) === want)
+  const customHit = items.find((i) => itemCustomName(i) === want);
+  if (customHit) return customHit;
+  const legacyId = zhLegacyItemId(want);
+  if (legacyId) {
+    const aliased = items.find((i) => i.name === legacyId);
+    if (aliased) return aliased;
+  }
+  return items.find((i) => zhName(i.name) === want)
     ?? items.find((i) => i.name.endsWith(`_${want}`))
     ?? items.find((i) => i.name.startsWith(`${want}_`));
 }

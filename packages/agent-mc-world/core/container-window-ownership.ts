@@ -36,6 +36,9 @@ function descriptor(window: ContainerWindow): WindowDescriptor {
 interface Opening {
   baseline: Bot['currentWindow'];
   scope: string;
+  allowAnyWindow: boolean;
+  allowReplaceHeld: boolean;
+  allowInPlace: boolean;
   first: WindowDescriptor | null;
   candidate: ContainerWindow | null;
   ready: Set<ContainerWindow>;
@@ -68,9 +71,17 @@ export class ContainerWindowOwnership {
     onEvent(event: WindowOwnershipEvent): void;
   }) { this.unknownWindows = unconfirmedWindowsOf(bot); }
 
-  beginOpening(baseline: Bot['currentWindow']): void {
-    this.opening = { baseline, scope: this.options.scope(), first: null,
-      candidate: null, ready: new Set(), contents: new Set(), opened: false, committed: false, failed: false };
+  beginOpening(baseline: Bot['currentWindow'], opts?: {
+    allowAnyWindow?: boolean;
+    allowReplaceHeld?: boolean;
+    allowInPlace?: boolean;
+  }): void {
+    this.opening = { baseline, scope: this.options.scope(),
+      allowAnyWindow: Boolean(opts?.allowAnyWindow),
+      allowReplaceHeld: Boolean(opts?.allowReplaceHeld),
+      allowInPlace: Boolean(opts?.allowInPlace),
+      first: null, candidate: null, ready: new Set(), contents: new Set(),
+      opened: false, committed: false, failed: false };
     this.bot._client?.on('window_items', this.onWindowItems);
     this.bot._client?.on('open_window', this.onOpenPacket);
     this.bot._client?.on('open_horse_window', this.onOpenPacket);
@@ -81,6 +92,10 @@ export class ContainerWindowOwnership {
     const opening = this.opening;
     const current = this.bot.currentWindow;
     if (!opening || opening.failed || !current || current === opening.baseline || !this.options.valid()) return;
+    if (opening.allowReplaceHeld && this.heldWindow === opening.baseline) {
+      this.heldWindow = null;
+      this.heldClosed = false;
+    }
     opening.opened = true;
     this.unknownWindows.add(current);
     const next = descriptor(current);
@@ -130,14 +145,27 @@ export class ContainerWindowOwnership {
 
   retain(window: ContainerWindow, source: string): void {
     if (!this.options.valid()) this.fail(window, source);
-    if (this.heldWindow) {
-      if (this.heldClosed || this.heldWindow !== window || this.bot.currentWindow !== window) this.fail(window, source);
-      return;
-    }
     const opening = this.opening;
     if (opening) {
       if (opening.failed || opening.scope !== this.options.scope()) this.fail(window, source);
-      if (window === opening.baseline || this.bot.currentWindow !== window || !storageWindow(window)) {
+      if (opening.allowReplaceHeld && this.heldWindow === opening.baseline && window !== opening.baseline) {
+        this.heldWindow = null;
+        this.heldClosed = false;
+      }
+      if (opening.allowInPlace && window === opening.baseline && !opening.opened && !opening.candidate) {
+        if (this.bot.currentWindow !== window || (!opening.allowAnyWindow && !storageWindow(window))) {
+          this.fail(window, source);
+        }
+        this.heldWindow = window;
+        this.heldClosed = false;
+        return;
+      }
+      if (this.heldWindow) {
+        if (this.heldClosed || this.heldWindow !== window || this.bot.currentWindow !== window) this.fail(window, source);
+        return;
+      }
+      if (window === opening.baseline || this.bot.currentWindow !== window
+        || (!opening.allowAnyWindow && !storageWindow(window))) {
         this.fail(window, source);
       }
       const current = descriptor(window);
@@ -151,6 +179,10 @@ export class ContainerWindowOwnership {
       }
       return;
     }
+    if (this.heldWindow) {
+      if (this.heldClosed || this.heldWindow !== window || this.bot.currentWindow !== window) this.fail(window, source);
+      return;
+    }
     if (this.unknownWindows.has(window)) this.fail(window, source);
     if (this.bot.currentWindow !== window) this.fail(window, source);
     this.heldWindow = window;
@@ -161,7 +193,7 @@ export class ContainerWindowOwnership {
     const opening = this.opening;
     // Mineflayer may emit an old prepareWindow callback after currentWindow has changed.
     if (!opening || !this.options.valid() || window === opening.baseline
-      || this.bot.currentWindow !== window || !storageWindow(window)) return;
+      || this.bot.currentWindow !== window || (!opening.allowAnyWindow && !storageWindow(window))) return;
     try {
       // Native replacements are first observed through their open packet. A ready
       // callback alone cannot establish that another object belongs to this opening.
@@ -175,6 +207,13 @@ export class ContainerWindowOwnership {
   }
 
   onWindowClose(window: ContainerWindow | null): void {
+    if (this.opening?.allowReplaceHeld && window && window === this.opening.baseline) {
+      if (this.heldWindow === window) {
+        this.heldWindow = null;
+        this.heldClosed = false;
+      }
+      return;
+    }
     if (this.heldWindow && (!window || window === this.heldWindow)) this.heldClosed = true;
     if (this.opening?.opened) this.opening.failed = true;
   }
@@ -210,6 +249,15 @@ export class ContainerWindowOwnership {
     const opening = this.opening;
     if (!opening) return;
     const current = this.bot.currentWindow;
+    if (!opening.opened && !opening.candidate && opening.allowInPlace
+      && this.options.valid() && !opening.failed && opening.scope === this.options.scope()
+      && current && current === opening.baseline && (opening.allowAnyWindow || storageWindow(current))) {
+      this.heldWindow = current;
+      this.heldClosed = false;
+      opening.committed = true;
+      this.unconfirmedOpening = false;
+      return;
+    }
     if (!this.options.valid() || opening.failed || opening.scope !== this.options.scope()
       || !current || current !== opening.candidate || !opening.ready.has(current)
       || !opening.contents.has(current) || !isDeepStrictEqual(opening.first, descriptor(current))
@@ -218,6 +266,12 @@ export class ContainerWindowOwnership {
     opening.committed = true;
     this.unconfirmedOpening = false;
     this.event('bound', current, 'opener-result');
+  }
+
+  releaseForInteractiveGrace(): void {
+    this.heldWindow = null;
+    this.heldClosed = false;
+    this.unconfirmedOpening = false;
   }
 
   close(): void {

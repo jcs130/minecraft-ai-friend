@@ -377,3 +377,24 @@ export function roman(n: number): string {
 export function zhDimension(name: string): string {
   return DIMENSIONS[name.replace(/^minecraft:/, '')] ?? name;
 }
+
+/** 将旧版或误译的「罂粟(花)/罂粟盆栽」统一规范为 Minecraft 官方简体中文译名「虞美人/虞美人盆栽」。 */
+export function normalizeLegacyMcZhText(text: string): string {
+  if (!text.includes('罂粟')) return text;
+  return text.replace(/罂粟盆栽/g, '虞美人盆栽').replace(/罂粟花?/g, '虞美人');
+}
+
+const LEGACY_ZH_ITEM_ALIASES: Readonly<Record<string, string>> = {
+  '罂粟': 'poppy',
+  '罂粟花': 'poppy',
+  '虞美人': 'poppy',
+  '虞美人花': 'poppy',
+  '罂粟盆栽': 'potted_poppy',
+  '虞美人盆栽': 'potted_poppy',
+};
+
+/** 常见中文物品别名/旧译名到原版物品 ID 的解析。 */
+export function zhLegacyItemId(query: string): string | null {
+  const key = query.trim();
+  return Object.hasOwn(LEGACY_ZH_ITEM_ALIASES, key) ? LEGACY_ZH_ITEM_ALIASES[key]! : null;
+}

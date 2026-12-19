@@ -123,7 +123,7 @@ export const MINECRAFT_DEFAULTS = {
     minIdleMs: 6_000,
     minIntervalMs: 12_000,
     maxIntervalMs: 28_000,
-    minMovementIdleMs: 45_000,
+    minMovementIdleMs: 15_000,
     afterArrival: false,
     allowMovement: false,
   },

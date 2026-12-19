@@ -136,17 +136,19 @@ export function sampleIdleRoam(bot: Bot, anchor: Point, random = Math.random): I
   const deadline=performance.now()+60;
   for(let i=0;i<directions && performance.now()<deadline;i++) {
     const a=(wet?0:bot.entity.yaw)+((start+i)%directions)*2*Math.PI/directions;
-    const x=wet?Math.floor(origin.x)-Math.round(Math.sin(a)):Math.floor(origin.x-Math.sin(a)*5);
-    const z=wet?Math.floor(origin.z)-Math.round(Math.cos(a)):Math.floor(origin.z-Math.cos(a)*5);
-    for(const dy of wet?[0,1]:[0,1,-1,2,-2]) {
-      if(performance.now()>=deadline) break;
-      const destination={x,y:Math.floor(origin.y)+dy,z};
-      if(distance(destination,anchor)>11 || !dryCell(bot,destination)) continue;
-      const below=bot.blockAt(new Vec3(x,destination.y-1,z),false);
-      if(!below?.shapes?.length)continue;
-      const result=bot.pathfinder.getPathTo(moves,new pathfinderPkg.goals.GoalBlock(x,destination.y,z),Math.min(35,Math.max(1,deadline-performance.now())));
-      if(result.status==='success' && (!wet||result.path.length===1) && safeRoute(bot,result.path,anchor))
-        return {origin:plain(origin),destination,anchor:plain(anchor)};
+    for(const dist of wet?[1]:[5,3,4,2]) {
+      const x=wet?Math.floor(origin.x)-Math.round(Math.sin(a)):Math.floor(origin.x-Math.sin(a)*dist);
+      const z=wet?Math.floor(origin.z)-Math.round(Math.cos(a)):Math.floor(origin.z-Math.cos(a)*dist);
+      for(const dy of wet?[0,1]:[0,1,-1,2,-2]) {
+        if(performance.now()>=deadline) break;
+        const destination={x,y:Math.floor(origin.y)+dy,z};
+        if(distance(destination,anchor)>11 || !dryCell(bot,destination)) continue;
+        const below=bot.blockAt(new Vec3(x,destination.y-1,z),false);
+        if(!below?.shapes?.length)continue;
+        const result=bot.pathfinder.getPathTo(moves,new pathfinderPkg.goals.GoalBlock(x,destination.y,z),Math.min(35,Math.max(1,deadline-performance.now())));
+        if(result.status==='success' && (!wet||result.path.length===1) && safeRoute(bot,result.path,anchor))
+          return {origin:plain(origin),destination,anchor:plain(anchor)};
+      }
     }
   }
   return null;

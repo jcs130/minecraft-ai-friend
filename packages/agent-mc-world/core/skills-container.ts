@@ -46,6 +46,10 @@ import { itemCustomName } from './item-display.ts';
 import { meleeWeaponScore } from './item-categories.ts';
 import { normalizeDimension } from './escape.ts';
 import { consumesOpenWindow, entityStorageKind, selectionMenuTitle } from './window-semantics.ts';
+import {
+  detectNestedContainerMenu, formatNestedContainerMenuHint, stowToNestedContainerMenu, takeFromNestedContainerMenu,
+  type NestedContainerMenu, type NestedSightedMatch,
+} from './nested-container-menu.ts';
 import { containerReadConfirmed, inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { withdrawStack } from './container-withdraw.ts';
 import { observedEntity } from './perception-sight.ts';
@@ -691,7 +695,7 @@ function stowDecision(item: string, requested: number, confirmed: number | null)
 }
 
 async function stowIntoOne(
-  bot: Bot, ctx: SkillContext, target: ReturnType<typeof findContainers>[number], plan: StowPlanStep[], show: ShowPacer,
+  bot: Bot, ctx: SkillContext, target: ReturnType<typeof findContainers>[number], plan: StowPlanStep[], show: ShowPacer, explicitAt = false,
 ): Promise<{ done: StowResult[]; aborted: Aborted | null }> {
   const where = `(${target.x}, ${target.y}, ${target.z}) 的${zhName(target.name)}`;
   let chest: Awaited<ReturnType<Bot['openContainer']>>;
@@ -715,6 +719,68 @@ async function stowIntoOne(
     ctx.diag?.write({ lane: 'skill', event: 'stow-menu-skip', taskId: ctx.taskId,
       msg: `${where}打开的是${menu}，跳过并寻找普通箱子`, data: { at: target, menu } });
     throw new SkillBlocked(`${where}打开的是${menu}选择菜单`);
+  }
+  const nestedMenu = detectNestedContainerMenu(chest);
+  if (nestedMenu) {
+    rememberNonStorageMenu(bot, target);
+    if (!explicitAt) {
+      show.closeWindow(chest as never, () => chest.close());
+      ctx.diag?.write({ lane: 'skill', event: 'stow-nested-menu-skip', taskId: ctx.taskId,
+        msg: `${where}打开的是嵌套子箱菜单(${nestedMenu.entries.length}项)，自动巡箱已跳过`, data: { at: target } });
+      throw new SkillBlocked(`${where}是嵌套子箱菜单（共 ${nestedMenu.entries.length} 个子容器入口），自动找箱已跳过；要存入该菜单箱请显式指定 at:[${target.x},${target.y},${target.z}]`);
+    }
+    const first = plan[0]!;
+    const pred = itemPredOf(bot, first.item, first.pick);
+    const invBefore = invCount(bot, pred);
+    const want = Math.min(first.count, invBefore);
+    let nestedRes: Awaited<ReturnType<typeof stowToNestedContainerMenu>> | null = null;
+    let abortedNested: Aborted | null = null;
+    try {
+      nestedRes = await stowToNestedContainerMenu({
+        bot,
+        initialOuter: chest,
+        reopenOuter: () => openNearbyContainer(bot, target, ctx),
+        menu: nestedMenu,
+        pred,
+        want,
+        ctx,
+      });
+    } catch (err) {
+      if (!(err instanceof Aborted)) throw err;
+      abortedNested = err;
+    }
+    if (!nestedRes?.notMenu) {
+      if (bot.currentWindow) bot.closeWindow(bot.currentWindow);
+      const deposited = nestedRes?.deposited ?? 0;
+      if (deposited <= 0 && !abortedNested) {
+        const hint = formatNestedContainerMenuHint(nestedMenu, target);
+        throw new SkillBlocked(
+          nestedRes?.readOnlyChild
+            ? `${where}的嵌套子箱（已尝试 ${nestedRes.visitedLabels.join('、')}）拒绝直接拖拽存入（只读/命令托管面板）；请改用该服对应的仓库存入命令或菜单按钮。${hint}`
+            : `${where}的嵌套子箱当前没有可存入的未满子容器。${hint}`,
+        );
+      }
+      const conf = deposited > 0 ? await awaitInvConfirm(() => invCount(bot, pred), invBefore, -1, ctx).catch(err => {
+        if (!(err instanceof Aborted)) throw err;
+        abortedNested ??= err;
+        return null;
+      }) : null;
+      const confirmedMoved = conf?.status === 'confirmed' ? conf.moved : deposited;
+      const entry: StowEntry = {
+        stepIndex: null, item: first.item, count: first.count, pick: first.pick, pred, picked: [],
+        invBefore, deposited: confirmedMoved, failure: null, chestBefore: 0, chestDelta: confirmedMoved,
+        snap: { items: [], usedSlots: 0, slots: 27 },
+      };
+      return {
+        done: [{
+          e: entry,
+          ok: confirmedMoved > 0,
+          text: `往${where}的嵌套子箱（${nestedRes?.visitedLabels.join('、') ?? ''}）存进${zhName(first.item)}×${confirmedMoved}`,
+          decision: stowDecision(first.item, first.count, confirmedMoved > 0 ? confirmedMoved : null),
+        }],
+        aborted: abortedNested,
+      };
+    }
   }
   clearStorageMenu(bot, target);
   const entries: StowEntry[] = [];
@@ -935,7 +1001,7 @@ export async function skillStow(
     const plan = opened.length === 0 ? [here, ...collectStowBatch(bot, ctx, found, target, call.at)] : [here];
     let result: Awaited<ReturnType<typeof stowIntoOne>>;
     try {
-      result = await stowIntoOne(bot, ctx, target, plan, show);
+      result = await stowIntoOne(bot, ctx, target, plan, show, call.at !== undefined);
     } catch (err) {
       if (!(err instanceof SkillBlocked) || err.code === 'navigation-location-changed' || isInventoryClickError(err)) throw err;
       if (err instanceof ContainerWaterApproachBlocked) {
@@ -1489,43 +1555,112 @@ export async function takeFromChestAt(
   let failure: string | null = null;
   let noRoom = false;
   let missing = false, attempted = false;
+  let nestedMenu: NestedContainerMenu | null = null;
+  let nestedVisited: string[] = [];
+  let nestedSighted: NestedSightedMatch[] = [];
+  let nestedReadOnly = false;
   let snap: ReturnType<typeof rememberChest> = { items: [], usedSlots: 0, slots: 27 };
   try {
     await show.beat('open');
     const matches = (typeof chest.containerItems === 'function' ? chest.containerItems() : [])
       .filter((i: InvItem) => pred(i.name, i));
-    missing = matches.length === 0 && containerSelectorMissing(bot, chest, pred);
-    const view = playerInvIn(bot, chest);
-    for (const it of matches) {
-      if (took >= want) break;
-      checkAbort(ctx);
-      const n = Math.min(it.count, want - took);
-      const beforeN = invCountIn(view, (name) => name === it.name);
-      try {
-        attempted = true;
-        await withdrawStack(bot, chest, it, n, ctx);
-      } catch (err) {
-        if (err instanceof Aborted || isInventoryClickError(err)) throw err;
-        if (/inventory is full/i.test((err as Error).message)) noRoom = true;
-        failure = zhErrorText((err as Error).message);
-        break;
+    if (matches.length === 0 && call.item) {
+      const candidateMenu = detectNestedContainerMenu(chest);
+      if (candidateMenu) {
+        rememberNonStorageMenu(bot, cell);
+        const nestedRes = await takeFromNestedContainerMenu({
+          bot,
+          initialOuter: chest,
+          reopenOuter: () => openContainerBlock(bot, block, ctx),
+          menu: candidateMenu,
+          requestedItem: call.item,
+          pred,
+          want,
+          ctx,
+        });
+        if (!nestedRes.notMenu) {
+          nestedMenu = candidateMenu;
+          nestedVisited = nestedRes.visitedLabels;
+          nestedSighted = nestedRes.sightedMatches;
+          nestedReadOnly = nestedRes.readOnlyChild;
+          took = nestedRes.took;
+          for (const [k, v] of nestedRes.taken) taken.set(k, (taken.get(k) ?? 0) + v);
+        }
       }
-      const moved = invCountIn(view, (name) => name === it.name) - beforeN;
-      if (moved <= 0) break;
-      took += moved;
-      taken.set(it.name, (taken.get(it.name) ?? 0) + moved);
-      await show.beat('click');
     }
-    snap = rememberChest(ctx, bot, cell, chest);
+    if (!nestedMenu) {
+      missing = matches.length === 0 && containerSelectorMissing(bot, chest, pred);
+      const view = playerInvIn(bot, chest);
+      for (const it of matches) {
+        if (took >= want) break;
+        checkAbort(ctx);
+        const n = Math.min(it.count, want - took);
+        const beforeN = invCountIn(view, (name) => name === it.name);
+        try {
+          attempted = true;
+          await withdrawStack(bot, chest, it, n, ctx);
+        } catch (err) {
+          if (err instanceof Aborted || isInventoryClickError(err)) throw err;
+          if (/inventory is full/i.test((err as Error).message)) noRoom = true;
+          failure = zhErrorText((err as Error).message);
+          break;
+        }
+        const moved = invCountIn(view, (name) => name === it.name) - beforeN;
+        if (moved <= 0) break;
+        took += moved;
+        taken.set(it.name, (taken.get(it.name) ?? 0) + moved);
+        await show.beat('click');
+      }
+      snap = rememberChest(ctx, bot, cell, chest);
+    } else {
+      snap = containerStacks(chest, bot.registry as never);
+    }
     await show.beat('close');
   } finally {
-    show.closeWindow(chest as never, () => chest.close());
+    if (bot.currentWindow && bot.currentWindow !== chest) {
+      bot.closeWindow(bot.currentWindow);
+    } else {
+      show.closeWindow(chest as never, () => chest.close());
+    }
   }
   ctx.diag?.write({
     lane: 'skill', event: took === 0 ? 'take-none' : 'take-done', taskId: ctx.taskId,
     msg: `${where}:窗口里点出 ${took} 个`,
-    data: { at: cell, item: call.item ?? null, took, failure, noRoom },
+    data: { at: cell, item: call.item ?? null, took, failure, noRoom, nested: Boolean(nestedMenu) },
   });
+  if (nestedMenu) {
+    if (took === 0) {
+      const hint = formatNestedContainerMenuHint(nestedMenu, cell);
+      if (nestedReadOnly && nestedSighted.length > 0) {
+        const hitText = nestedSighted.slice(0, 4).map(h => {
+          const itemLabel = h.displayName ? `${h.displayName}(${zhName(h.id)})` : zhName(h.id);
+          const globalNote = h.globalSlot !== null ? `，推算全局槽号 ${h.globalSlot}` : '';
+          return `子箱「${h.entry.name}」${h.childTitle ? `（窗口「${h.childTitle}」）` : ''}槽位 #${h.slot}${globalNote} 有 ${itemLabel}×${h.count}`;
+        }).join('；');
+        throw new SkillBlocked(
+          `已在${where}的嵌套子箱中找到目标物品（${hitText}），但该服务端分页子界面拦截了直接拖拽取物（只读展示面板）；`
+            + '请按该服仓库取物命令（用对应页码与全局槽号核实取出）或菜单按钮操作，无需再盲猜地面箱。',
+          [], 'server', 'nested-container-readonly', {
+            status: 'blocked', completed: 0, remaining: Number.isFinite(want) ? want : null, unit: 'items',
+            next_safe_read: { tool: 'mc_bag', arguments: {} },
+          },
+        );
+      }
+      throw new SkillBlocked(
+        `${where}的嵌套子箱（已翻查 ${nestedVisited.join('、') || '0 个非空子箱'}）里没找到${itemAsked(call.item!, call.pick)}。${hint}`,
+        [], 'local', 'container-selector-unmatched', {
+          status: 'blocked', completed: 0, remaining: Number.isFinite(want) ? want : null, unit: 'items',
+          next_safe_read: { tool: 'mc_bag', arguments: {} },
+        },
+      );
+    }
+    await confirmWithdrawals(bot, ctx, before, taken, where);
+    const what = [...taken].map(([n, c]) => `${zhName(n)}×${c}`).join('、');
+    const short = call.item && took < (call.count ?? 1) ? `(要 ${call.count ?? 1} 个,嵌套子箱里就取到这么多)` : '';
+    ctx.progress?.(took, Number.isFinite(want) ? want : took);
+    if (Number.isFinite(want) && took < want) ctx.partial?.(`实际取出 ${took}/${want}；其余未取`);
+    return `从${where}的嵌套子箱（${nestedVisited.join('、')}）取出${what}${short}`;
+  }
   const inside = `箱里现在:${contentsText(snap.items)}`;
   if (took === 0) {
     if (noRoom) {
@@ -1777,7 +1912,16 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
       notes.push(`${at} 打开的是${menu}选择菜单`);
       continue;
     }
-    if (!target.entity) clearStorageMenu(bot, target);
+    if (!target.entity) {
+      const nestedAuto = detectNestedContainerMenu(chest);
+      if (nestedAuto) {
+        show.closeWindow(chest as never, () => chest.close());
+        rememberNonStorageMenu(bot, target);
+        notes.push(`${at} 是嵌套子箱菜单（共 ${nestedAuto.entries.length} 个子入口），自动巡箱已跳过；要从该菜单箱取物请指定 at:[${target.x},${target.y},${target.z}]`);
+        continue;
+      }
+      clearStorageMenu(bot, target);
+    }
     // 开窗期间 bot.inventory 冻在开窗前那本账,正好是 close() 之后要对的账底
     const invBefore = invCount(bot, pred);
     let took = 0;
