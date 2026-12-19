@@ -1,0 +1,50 @@
+name: "[LiveOps] 运营巡检发现 / 内容与平衡性提案"
+description: "由运营部（LiveOps）基于只读日志、对话质检或玩家反馈提交的需求/异常交接单"
+title: "[LiveOps] "
+labels: ["studio:liveops", "triage"]
+body:
+  - type: dropdown
+    id: priority
+    attributes:
+      label: "优先级"
+      options:
+        - "P0 - 阻断核心主线或高频异常"
+        - "P1 - NPC 穿帮 / 经济或副本失衡 / 明显卡点"
+        - "P2 - 文案润色 / 公告同步 / 体验优化"
+    validations:
+      required: true
+  - type: dropdown
+    id: target_department
+    attributes:
+      label: "建议承接部门"
+      options:
+        - "研发部 - 游戏服务端/插件"
+        - "研发部 - 智能居民/AI 大脑"
+        - "研发部 - 官网门户/客户端"
+        - "运营部自闭环（仅配置/档案/文档 PR）"
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "只读证据与现象摘要"
+      description: "粘贴 liveops_audit.py 输出摘要、脱敏后的日志片段或具体 NPC 对话异常样本（严禁粘贴任何密钥、私有路径或玩家隐私凭据）"
+      placeholder: "例如：过去 24h 内 resident_turns 共 42 轮，出现 2 次提及已移除地名或误报不存在命令……"
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "期望改动与验收标准"
+      description: "明确改什么、怎么算修好、需要 QA 覆盖哪些游戏内场景"
+    validations:
+      required: true
+  - type: checkboxes
+    id: guardrails
+    attributes:
+      label: "运营红线确认"
+      options:
+        - label: "本次数据均来自只读日志/数据库/公开 API，未对正式服执行写操作"
+          required: true
+        - label: "内容已脱敏，不含私有路径、令牌或凭据"
+          required: true

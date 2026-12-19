@@ -1,0 +1,54 @@
+name: "[QA] 游戏内实机缺陷与复现回执"
+description: "由游戏内测试部（QA）在隔离 Staging 环境复现并提交的缺陷单"
+title: "[QA] "
+labels: ["studio:qa", "bug"]
+body:
+  - type: dropdown
+    id: severity
+    attributes:
+      label: "严重级别"
+      options:
+        - "P0 - 阻断发版（崩溃 / 未捕获异常 / 存档或权限风险）"
+        - "P1 - 核心玩法或协议失败（副本卡死 / 回执挂起 / 错乱回显）"
+        - "P2 - 边界展示或轻度体验瑕疵"
+    validations:
+      required: true
+  - type: input
+    id: target_ref
+    attributes:
+      label: "测试分支 / PR / Commit SHA"
+      placeholder: "例如：PR #580 / dev/agentfriend-xxx / commit abc1234"
+    validations:
+      required: true
+  - type: dropdown
+    id: layer
+    attributes:
+      label: "命中的验收层级"
+      options:
+        - "L1 静态配置与公开源码卫生"
+        - "L2 隔离服 Mineflayer / /mycli 协议实机"
+        - "L3 伙伴与居民 AI 对话 / 回执"
+        - "L4 官网门户 / Skill / 观战 UI"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: "最小复现步骤与命令"
+      description: "给出可在隔离环境直接复跑的命令、测试角色动作顺序或脚本路径"
+    validations:
+      required: true
+  - type: textarea
+    id: actual_vs_expected
+    attributes:
+      label: "预期结果 vs 实际回执与日志"
+      description: "附上结构化 JSON 回执、报错堆栈摘要（不含敏感凭据）"
+    validations:
+      required: true
+  - type: checkboxes
+    id: isolation
+    attributes:
+      label: "隔离边界确认"
+      options:
+        - label: "该缺陷在隔离测试环境（Staging / 单测）复现，未污染正式服世界或玩家进度"
+          required: true

@@ -21,6 +21,7 @@
 
 ## 维护
 
+- [AI 游戏工作室协作宪章](studio/README.md)：研发、测试、运营与运维发版四部门多智能体分工、交接模板与巡检脚本。
 - [玩法运营手册](../paper/docs/AI_WORLD_OPERATIONS.md) · [维护与发布](../paper/docs/OPERATIONS.md)。
 - [源码边界检查](../tools/check_public_source.py) · [自部署入口](../paper/self-host/README.md)。
 - [网站登录保护与插件直下](../paper/docs/WEBSITE_SECURITY_DOWNLOADS.md)：持久化限流、官网下载中心与 OSS 公开文件边界。
