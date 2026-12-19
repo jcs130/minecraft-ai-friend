@@ -184,16 +184,33 @@ export class IdleReadinessWakePolicy {
     }
     if (work.blockedBuild) return;
     // No recorded failure is a pause. A different route is eligible only
-    // when every slot is explicitly blocked and its last obstacle is current.
+    // when every slot is explicitly blocked/paused with zero active goals.
     const blocked = !work.parked && !r.pausedGoalsOnly && work.obstacle && r.blockedGoalsOnly;
     const parked = !work.obstacle && r.pausedGoalsOnly && !r.blockedGoalsOnly?.length && work.parked;
-    if (!blocked && !parked) return;
+    const mixed = !work.parked && !work.obstacle && !r.pausedGoalsOnly && !r.blockedGoalsOnly?.length
+      && work.inactiveMix && r.inactiveMixGoals;
+    if (!blocked && !parked && !mixed) return;
+    const due = this.retryIssued && body.observedAt-this.idleSinceMs >= 120_000;
+    if (mixed) {
+      const { paused, blocked: blk } = mixed;
+      const all = [...paused, ...blk];
+      if (!paused.length || !blk.length || all.length > 5
+        || !all.every(n => Number.isSafeInteger(n) && n > 0 && n < 100)) return;
+      const lead = `${paused.map(n => '#' + n).join('/')} 暂停、${blk.map(n => '#' + n).join('/')} 受阻`;
+      const ob = work.inactiveMix!.obstacle;
+      const obHint = ob && blk.includes(ob.slot) && Number.isSafeInteger(ob.revision) && ob.revision >= 1
+        ? `先核对 #${ob.slot} v${ob.revision} 是否有新变化；${prerequisiteAdvice(ob.reason)}`
+        : '';
+      return {
+        due,
+        advice: `${lead}，当前无进行中目标，先保留原目标。${obHint}若条件未变且无停手或等候约定，另选一件可独立验收的小事开始做（缺方向可查一次 mc_options {"intent":"inspire"}）。`,
+      };
+    }
     const slots = blocked || work.parked!.slots;
     const { item, night } = work.parked ?? {};
     if (!Array.isArray(slots) || !slots.length || slots.length > 5 ||
       !slots.every(n => Number.isSafeInteger(n) && n > 0 && n < 100)) return;
     const lead = slots.map(n => '#' + n).join('/');
-    const due = this.retryIssued && body.observedAt-this.idleSinceMs >= 120_000;
     // On retries the host can send only this advice, without the original
     // context. A blocked goal is not a request to start a new journey.
     if (blocked) {

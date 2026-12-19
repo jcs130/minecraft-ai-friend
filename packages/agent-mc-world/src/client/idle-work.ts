@@ -31,6 +31,12 @@ export interface IdleWorkFacts {
   obstacle?: {slot:number; revision:number; reason:string};
   /** On a fully blocked board, the unique site can differ from the latest obstacle. */
   projectHold?: {slot:number; revision:number};
+  /** Board has both paused and blocked goals with zero active goals. Never a grant to resume. */
+  inactiveMix?: {
+    paused: readonly number[];
+    blocked: readonly number[];
+    obstacle?: { slot: number; revision: number; reason: string };
+  };
   /** Live projection for a single started project. Never a grant to resume. */
   project?: {slot:number; revision:number; summary:string; next:string; other:string;
     measurement?:{version:string;matched:number;total:number;conflicts:number}};
@@ -180,6 +186,14 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
     const b=work.obstacle;
     const note=blockerNote(b.reason);
     lines.push(`#${b.slot} v${b.revision} 受阻，原记录 ${JSON.stringify(note)}。${prerequisiteAdvice(note)}确认变化后再续。仍受阻时可先做独立的小事，保留原目标，遵守暂停和等候约定。`);
+  } else if (work?.inactiveMix && !work.intention && !work.bodyReady && !work.furnace) {
+    const { paused, blocked, obstacle } = work.inactiveMix;
+    if (paused.length && blocked.length && paused.length + blocked.length <= 5
+      && [...paused, ...blocked].every(n => Number.isSafeInteger(n) && n > 0 && n < 100)) {
+      const lead = `${paused.map(n => '#' + n).join('/')} 暂停、${blocked.map(n => '#' + n).join('/')} 受阻`;
+      const ob = obstacle ? `（最近受阻 #${obstacle.slot} v${obstacle.revision}：${JSON.stringify(blockerNote(obstacle.reason))}）` : '';
+      lines.push(`${lead}${ob}，当前无进行中目标。遵守停手或等候约定；无此约定且获准自主游玩时，保留原目标并另选一件独立可验收的小事开始做（缺方向可查一次 mc_options {"intent":"inspire"}）。`);
+    }
   }
   if (work?.furnace) {
     const remaining = Math.max(0, Math.ceil((work.furnace.estimatedDoneAtMs - work.sampledAtMs) / 1000));

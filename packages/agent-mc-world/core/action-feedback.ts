@@ -36,6 +36,8 @@ export type ActionReadiness = {
   afterBlock?: { slot:number; at:number };
   /** All goals explicitly blocked. Slots only, never free text from notes. */
   blockedGoalsOnly?: readonly number[];
+  /** Board has a mix of paused and blocked goals with zero active goals. */
+  inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] };
   /** Current co-operation prerequisite, independent of player names and text.
    * No attendance, permission, progress or departure is implied. */
   collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number };
@@ -458,6 +460,15 @@ export function actionStateText(
     const head=blocked.map(id=>'#'+id).join('/')+' 受阻';
     groupShown = hint(head+'。换办法补前提，仍无解可做独立事项。遵守等候约定。') ||
       hint(head+'，先补前提，遵守等候约定。') || hint(head);
+  }
+  const mix = ready?.inactiveMixGoals;
+  if (available && !ready?.pausedGoalsOnly && !blocked?.length && !group
+      && mix && mix.paused.length && mix.blocked.length
+      && mix.paused.length + mix.blocked.length <= 5
+      && [...mix.paused, ...mix.blocked].every(id => Number.isSafeInteger(id) && id > 0 && id < 100)) {
+    const head = `${mix.paused.map(id => '#' + id).join('/')} 暂停、${mix.blocked.map(id => '#' + id).join('/')} 受阻`;
+    groupShown = hint(head + '，当前无进行中目标。遵守停手或等候约定；无约定且可自主游玩时，可先做独立可验收的小事。')
+      || hint(head + '，无进行中目标，遵守等候约定。') || hint(head);
   }
   const prior = ready?.afterBlock;
   // A quiet body after a failure is not necessarily waiting on the original

@@ -25,6 +25,12 @@ const standaloneClock = /(^|[\s|｜])\d{1,3}:[0-5]\d(?=$|[\s|｜])/g;
 // "9m 1s left", "9m left" and "59s left" are the same timer. Requiring
 // the suffix keeps distances, scores and coordinates out of this parser.
 const durationClock = /(?:^|(?<=\s))(?:(\d{1,3})m(?:\s+(\d{1,2})s)?|(\d{1,4})s)\s+left\b/giu;
+// Live compass/tracker BossBars (e.g. "农民·46ba ↓ 343格 主世界(world) -341, 69, -324")
+// rotate direction arrows and jitter distance/coordinates every second while the
+// player turns or a tracked entity walks. Preserve target identity, world label,
+// and coarse proximity zones; exact real-time readings stay in renderBossBarHud.
+const compassTracker =
+  /[↑↗→↘↓↙←↖⬆➡⬇⬅]\s*(\d+(?:\.\d+)?)\s*(?:blocks?|m|米|格)(?=$|[\s,，|｜)）])(\s+[^\d,\s\-（(][^\s,，]*)?(?:\s*[（(]?\s*-?\d+\s*,\s*-?\d+\s*,\s*-?\d+\s*[)）]?)?/giu;
 function statusPhase(title: string, durations: boolean) {
   const clocks: number[] = [];
   const withTimers = !durations ? title : title.replace(durationClock, (match, min, sec, only) => {
@@ -35,7 +41,11 @@ function statusPhase(title: string, durations: boolean) {
   const phase = withTimers.replace(labeledClock, (_token, label: string, min: string, sec: string) => {
     clocks.push(Number(min) * 60 + Number(sec));
     return label + '<clock>';
-  }).replace(standaloneClock, '$1<clock>').replace(/[（(]\s*(\d+(?:\.\d+)?)\s*(?:m|米|格)\s*[)）]\s*$/iu, (_token, raw: string) => {
+  }).replace(standaloneClock, '$1<clock>').replace(compassTracker, (_token, rawDist: string, worldLabel?: string) => {
+    const distance = Number(rawDist);
+    const zone = distance <= 12 ? 'arrived' : distance <= 48 ? 'near' : 'far';
+    return `<compass:${zone}>${worldLabel ?? ''}`;
+  }).replace(/[（(]\s*(\d+(?:\.\d+)?)\s*(?:m|米|格)\s*[)）]\s*$/iu, (_token, raw: string) => {
     // Distance-only jitter is not a new stage. Keep objective IDs, map
     // coordinates and deadlines. Full precision remains in the current HUD.
     const distance = Number(raw);

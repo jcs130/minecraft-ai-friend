@@ -2781,6 +2781,15 @@ export class MinecraftWorld implements World {
     const blockedGoalsOnly = !need && !held.length && goals.length &&
       goals.every(g=>g.status==='blocked' && !g.recheckHold)
       ? goals.map(g=>g.slot) : undefined;
+    // Mixed paused + blocked board with zero active goals: preserve pausedGoalsOnly
+    // and blockedGoalsOnly contracts while avoiding a silent idle dead zone.
+    const inactiveMixGoals = !need && !held.length && goals.length > 0 && !pausedGoalsOnly && !blockedGoalsOnly
+      && goals.every(g => (g.status === 'paused' || g.status === 'blocked') && !g.recheckHold)
+      ? {
+          paused: goals.filter(g => g.status === 'paused').map(g => g.slot),
+          blocked: goals.filter(g => g.status === 'blocked').map(g => g.slot),
+        }
+      : undefined;
     // A revised plan retains its original hold. Only the actual board, never a
     // projected conflict, can offer a check. Keep it out of resumable work.
     // A revised site can be the sole pending verification among unrelated
@@ -2793,7 +2802,7 @@ export class MinecraftWorld implements World {
       : revised.length>1 ? this.heldWorksite(goals) : undefined;
     const recheckSlot = check && (goals.length===1 ||
       (check.blueprint && selectConstruction(goals,[check.blueprint])?.goal===check)) ? check.slot : undefined;
-    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, recheckSlot, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, recheckSlot, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -3051,6 +3060,7 @@ export class MinecraftWorld implements World {
       ...(performanceActivity?.mode==='idle' && attention.collaboration ? {collaboration:attention.collaboration} : {}),
       ...(performanceActivity?.mode==='idle' && attention.pausedGoalsOnly ? {pausedGoalsOnly:true as const} : {}),
       ...(performanceActivity?.mode==='idle' && attention.blockedGoalsOnly ? {blockedGoalsOnly:attention.blockedGoalsOnly} : {}),
+      ...(performanceActivity?.mode==='idle' && attention.inactiveMixGoals ? {inactiveMixGoals:attention.inactiveMixGoals} : {}),
       ...(goals.length >= GOAL_SLOTS ? {goalBoardFull:true as const} : {}) };
     const idleAndFree = performanceActivity?.mode === 'idle' && !riding && !performanceActivity.inventoryRecovery
       && !queue?.hold && !queue?.running && !queue?.waiting.length && !readiness.commandBusy && readiness.windowId==null && !readiness.escaping;
@@ -3068,6 +3078,7 @@ export class MinecraftWorld implements World {
     const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
+        inactiveMixGoals: idleAndFree ? readiness.inactiveMixGoals : undefined,
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
         project: projects.length === 1 ? projects[0] : undefined,
       }, readiness.meal) : undefined;
@@ -3119,7 +3130,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -3191,11 +3202,29 @@ export class MinecraftWorld implements World {
       goals.find(g=>g.slot===attention.recheckSlot && g.status==='blocked' && g.recheckHold===true);
     const check = held && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked
       ? {slot:held.slot, revision:held.revision ?? 1} : undefined;
-    return goal || blockedBuild || obstacle || furnace || meal || parked || check
+    const mix = attention.inactiveMixGoals;
+    const mixLastBlocked = mix ? goals.filter(g => mix.blocked.includes(g.slot) && g.status === 'blocked'
+      && !g.recheckHold && g.blockerReason && g.blockedSince && g.blockedSince <= now)
+      .sort((a, b) => b.blockedSince! - a.blockedSince!)[0] : undefined;
+    const inactiveMix = mix && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked && !check
+      ? {
+          paused: mix.paused,
+          blocked: mix.blocked,
+          ...(mixLastBlocked?.blockerReason ? {
+            obstacle: {
+              slot: mixLastBlocked.slot,
+              revision: mixLastBlocked.revision ?? 1,
+              reason: mixLastBlocked.blockerReason.slice(0, 120),
+            },
+          } : {}),
+        }
+      : undefined;
+    return goal || blockedBuild || obstacle || furnace || meal || parked || check || inactiveMix
       ? {
         sampledAtMs: now,
         ...(parked ? {parked} : {}),
         ...(check ? {recheck: check} : {}),
+        ...(inactiveMix ? {inactiveMix} : {}),
         ...(projectHold && !meal && !furnace ? {projectHold:{slot:projectHold.slot,revision:projectHold.revision ?? 1}} : {}),
         ...((goal?.isBuild || check || obstacle || blockedBuild) && !furnace && !meal && attention.project ? {project:attention.project} : {}),
         ...(meal ? { meal } : {}),
