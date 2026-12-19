@@ -3079,6 +3079,7 @@ export class MinecraftWorld implements World {
       ? this.idleWorkFacts(snap, goals, observedAt, {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
         inactiveMixGoals: idleAndFree ? readiness.inactiveMixGoals : undefined,
+        collaboration: idleAndFree ? readiness.collaboration : undefined,
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
         project: projects.length === 1 ? projects[0] : undefined,
       }, readiness.meal) : undefined;
@@ -3130,7 +3131,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -3219,12 +3220,23 @@ export class MinecraftWorld implements World {
           } : {}),
         }
       : undefined;
-    return goal || blockedBuild || obstacle || furnace || meal || parked || check || inactiveMix
+    const collab = attention.collaboration;
+    const collaborationWait = collab && now < collab.expiresAt
+      && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked && !check && !inactiveMix
+      ? {
+          slot: collab.slot,
+          phase: collab.phase,
+          paused: goals.filter(g => g.slot !== collab.slot && g.status === 'paused').map(g => g.slot),
+          blocked: goals.filter(g => g.slot !== collab.slot && g.status === 'blocked').map(g => g.slot),
+        }
+      : undefined;
+    return goal || blockedBuild || obstacle || furnace || meal || parked || check || inactiveMix || collaborationWait
       ? {
         sampledAtMs: now,
         ...(parked ? {parked} : {}),
         ...(check ? {recheck: check} : {}),
         ...(inactiveMix ? {inactiveMix} : {}),
+        ...(collaborationWait ? {collaborationWait} : {}),
         ...(projectHold && !meal && !furnace ? {projectHold:{slot:projectHold.slot,revision:projectHold.revision ?? 1}} : {}),
         ...((goal?.isBuild || check || obstacle || blockedBuild) && !furnace && !meal && attention.project ? {project:attention.project} : {}),
         ...(meal ? { meal } : {}),
@@ -8808,11 +8820,13 @@ export class MinecraftWorld implements World {
       }
     }
     if (available.size === 0) return `饥饿 ${hunger}/20，包里没看到食物`;
-    return `饥饿 ${hunger}/20，包里的食物：${[...available]
+    const entries = [...available];
+    const allToxic = entries.every(([name]) => Boolean(foodRiskReference(name)?.effects.some(ef => ef.effect === 'poison')));
+    return `饥饿 ${hunger}/20，包里的食物：${entries
       .map(([name, count]) => {
         const risk = foodRiskReference(name);
         return `${zhName(name)}(${name})×${count}` + (risk ? `（1.21.1原版风险参考：${risk.caution}）` : '');
-      }).join('、')}`;
+      }).join('、')}` + (allToxic ? '（⚠以上均为中毒食物，食用只会扣血且无法回血，切勿为回血食用）' : '');
   }
 
   /** 一轮一答闸的账(见 round.ts);三个只读原语共用一本,各占一格 */
@@ -16272,12 +16286,13 @@ export class MinecraftWorld implements World {
       const self = this.chatName();
       snap.players = snap.players.filter((n) => n !== self && !this.isCamera(n));
       for (const entity of snap.entities) {
-        if (entity.companion || entity.kind === 'hostile' || entity.kind === 'player') continue;
+        const allowPlayerProjection = entity.kind === 'player' && displayOnlyPlayerProfile(entity.name, entity.uuid);
+        if (entity.companion || entity.kind === 'hostile' || (entity.kind === 'player' && !allowPlayerProjection)) continue;
         const label = entity.identity?.label ?? entity.customName;
         if (!label) continue;
         const raw = typeof entity.entityId === 'number' ? bot.entities[entity.entityId] : undefined;
         const owned = entityIdentityOwnedBySelf(bot, entity.identity ?? null)
-          || (!!raw && tamedByMe(bot, raw)) || /归属本人|主人是你/.test(entity.note ?? '');
+          || (entity.kind !== 'player' && !!raw && tamedByMe(bot, raw)) || /归属本人|主人是你/.test(entity.note ?? '');
         if (owned) entity.companion = { key: entity.identity?.uuid ?? entity.uuid ?? `entity:${entity.entityId ?? label}`, label };
       }
       this.observeCamp(bot,snap);

@@ -35,7 +35,9 @@ export function bindEntityIdentityResolver(bot: object, resolver: EntityIdentity
 
 /** Identity is not visibility, ownership permission, friendliness or proof of life. */
 export function observedEntityIdentity(bot: object, entity: IdentityEntity): EntityIdentity | null {
-  if (!entity.uuid || !uuid.test(entity.uuid) || entity.type === 'player' || entity.name === 'player') return null;
+  const isPlayerPacket = entity.type === 'player' || entity.name === 'player';
+  if (!entity.uuid || !uuid.test(entity.uuid)
+    || (isPlayerPacket && !displayOnlyPlayerProfile(entity.username ?? '', entity.uuid))) return null;
   const value = resolvers.get(bot)?.(entity);
   if (!value || typeof value.uuid !== 'string' || value.uuid.toLowerCase() !== entity.uuid.toLowerCase()
     || !Number.isFinite(Date.parse(value.observedAt))) return null;
@@ -62,7 +64,13 @@ export function entityDisplayLabel(name: string, customName?: string | null, ide
 
 /** Callers must suppress metadata for nearby, non-visible observations. */
 export function observedEntityLabel(bot: object, entity: IdentityEntity, includeCustomName = true): string {
-  if (entity.type === 'player' || entity.name === 'player') return entity.username ?? '玩家';
+  if (entity.type === 'player' || entity.name === 'player') {
+    if (displayOnlyPlayerProfile(entity.username ?? '', entity.uuid)) {
+      const identity = observedEntityIdentity(bot, entity);
+      if (identity) return identity.label;
+    }
+    return entity.username ?? '玩家';
+  }
   return entityDisplayLabel(entity.name ?? 'unknown',includeCustomName ? entityCustomName(bot,entity) : null,
     observedEntityIdentity(bot, entity));
 }

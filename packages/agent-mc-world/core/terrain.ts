@@ -524,7 +524,9 @@ export function narrateWorldSegments(
     && SWARM_AMBIENT_MOBS.has(e.name);
   // Player packets are also used for NPCs and projections. Keep raw observations
   // intact but never use these labels as social roster keys or message addresses.
+  // Server-attested identities (e.g. owned player-projected companions) leave displayOnly.
   const displayOnly = new Set(s.entities.filter(e => e.kind === 'player'
+    && !e.identity && !e.companion
     && displayOnlyPlayer(e.name, e.uuid)));
   const displayNote = '外观显示名，不能据此私聊或认定队友';
   const shownName = (e: EntityInfo) => displayOnly.has(e)
@@ -535,8 +537,15 @@ export function narrateWorldSegments(
       const ref = e.entityId === undefined ? '' : `，entityId=${e.entityId}`;
       return `${whereIs(e.direction, e.distance, e.dy)}有${shownName(e)}（${displayNote}${ref}）`;
     }
-    const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
-    const notes = [e.kind === 'hostile' ? '敌对种类，攻击意图未确认' : e.kind === 'player' ? `玩家，${playerTag}` : '', e.note].filter(Boolean);
+    const attestedProjection = e.kind === 'player' && Boolean(e.identity || e.companion);
+    const playerTag = e.kind === 'player' && !attestedProjection ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
+    const notes = [
+      e.kind === 'hostile' ? '敌对种类，攻击意图未确认'
+        : e.kind === 'player' && !attestedProjection ? `玩家，${playerTag}`
+        : '',
+      e.note,
+      e.companion ? '常态随行伙伴' : '',
+    ].filter(Boolean);
     const tag = notes.length > 0 ? `（${notes.join('，')}）` : '';
     return `${whereIs(e.direction, e.distance, e.dy)}有${entityDisplayLabel(e.name, e.kind === 'player' ? null : e.customName, e.identity)}${tag}`;
   };
@@ -568,7 +577,13 @@ export function narrateWorldSegments(
       ? [`${s.entityObservation.view === 'camera' ? '朝向视野' : '周边视线'}（${s.entityObservation.range} 格；近处 ${s.entityObservation.nearbyOccludedRange ?? 0} 格内未直视实体另列，来自当前实体同步，不是声音）。`]
       : [];
     if (mobs.length > 0) {
-      lines.push('看得见的：' + groupSeenMobs(mobs).map((entry) => {
+      // Place routine self-owned companions at the tail so newly spotted threats,
+      // players, and world entities lead the visible list instead of always trailing behind a close companion.
+      const orderedMobs = [
+        ...mobs.filter(e => !companionObservation(e)),
+        ...mobs.filter(e => Boolean(companionObservation(e))),
+      ];
+      lines.push('看得见的：' + groupSeenMobs(orderedMobs).map((entry) => {
         if (entry.kind === 'single') return formatVisibleEntity(entry.entity);
         const nearest = entry.list[0]!;
         const farthest = entry.list[entry.list.length - 1]!;
@@ -583,8 +598,9 @@ export function narrateWorldSegments(
         const visibility = e.observation?.visibility === 'occluded' ? '视线被遮挡' : '视线未验证';
         return `${whereIs(e.direction,e.distance,e.dy)}有${shownName(e)}（${visibility}，${displayNote}）`;
       }
-      const playerTag = e.kind === 'player' ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
-      return `${whereIs(e.direction,e.distance,e.dy)}有${e.identity?.label ?? zhEntity(e.name)}（${e.observation?.visibility === 'occluded' ? '视线被遮挡' : '视线未验证'}${e.kind === 'player' ? `，玩家${playerTag}` : ''}${e.identity && e.note ? `，${e.note}` : ''}）`;
+      const attestedProjection = e.kind === 'player' && Boolean(e.identity || e.companion);
+      const playerTag = e.kind === 'player' && !attestedProjection ? (describePlayer?.(e.identity?.name ?? e.name) ?? '关系未确认') : '';
+      return `${whereIs(e.direction,e.distance,e.dy)}有${e.identity?.label ?? zhEntity(e.name)}（${e.observation?.visibility === 'occluded' ? '视线被遮挡' : '视线未验证'}${e.kind === 'player' && !attestedProjection ? `，玩家${playerTag}` : ''}${e.identity && e.note ? `，${e.note}` : ''}）`;
     }).join('、') + '；不代表可以攻击、交互或抵达。');
     if (s.entitiesOmitted > 0) lines.push(`另有 ${s.entitiesOmitted} 个感知实体未展开；可按需查询，未列出不等于没有。`);
     lines.push(...narrateDrops(seenDrops));
@@ -1954,8 +1970,9 @@ export function snapshotFromBot(
     const identity = observedEntityIdentity(bot, e);
     const note = visible ? entityObservationNote(bot, e) : identity ? entityIdentityNote(bot, e) : null;
     const companionLabel = identity?.label ?? customName;
-    const companion = kind !== 'hostile' && kind !== 'player' && companionLabel
-      && (entityIdentityOwnedBySelf(bot, identity) || tamedByMe(bot, e))
+    const allowPlayerProjectionCompanion = kind === 'player' && displayOnlyPlayerProfile(name, e.uuid);
+    const companion = kind !== 'hostile' && (kind !== 'player' || allowPlayerProjectionCompanion) && companionLabel
+      && (entityIdentityOwnedBySelf(bot, identity) || (kind !== 'player' && tamedByMe(bot, e)))
       ? { key: identity?.uuid ?? e.uuid ?? `entity:${e.id ?? companionLabel}`, label: companionLabel }
       : undefined;
     entities.push({
