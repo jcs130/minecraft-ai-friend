@@ -2,9 +2,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { applyGoal, isTemporaryDeferralReason, parseGoal, type GoalTable } from '../core/goal-board.ts';
+import { applyGoal, goalLine, isTemporaryDeferralReason, parseGoal, type GoalTable } from '../core/goal-board.ts';
 import { createGoalCheckpoint, restoreGoalCheckpoint } from '../core/goal-checkpoint.ts';
+import { judgmentNeedsReview } from '../core/goal-plan.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
+import { acceptedIdleWork, prerequisiteAdvice } from '../src/client/idle-work.ts';
 import { methodHarness } from './method-harness.ts';
 
 const dirs: string[] = [];
@@ -212,5 +214,195 @@ describe('temporary material shortage goal preservation', () => {
       h.close();
     }
     void dir;
+  });
+
+  it('surfaces stock hint through the real mc_goal tool handler without leaking goalAdmission metadata and emits criteriaWeakened on done', async () => {
+    const h = methodHarness('1.21.1');
+    try {
+      const w = h.world as any;
+      installWorldIdentity(h.bot as never);
+      (h.bot._client as any).emit('login', { worldName: 'minecraft:overworld' });
+      w.goalLoadedRealm = w.realmKey();
+      w.bridge.invSynced = true;
+      h.bot.inventory.items = (() => [{ name: 'jungle_planks', count: 1 }]) as never;
+      Object.assign(w, {
+        recentMaterialStock: () => [
+          { source: 'chest:(2,64,0)', item: 'jungle_planks', count: 6, checkedAt: Date.now() },
+        ],
+      });
+      const mcGoal = w.tools().find((t: any) => t.name === 'mc_goal');
+      expect(mcGoal).toBeDefined();
+      const callGoal = (args: Record<string, unknown>) => mcGoal.handler(args, {} as never);
+      await callGoal({
+        add: {
+          text: '营地储物棚',
+          plan: [
+            { do: '准备木板', verify: { source: 'inventory', item: 'jungle_planks', count: '>=8' } },
+            { do: '完工', judgment: '完工' },
+          ],
+        },
+      });
+      const rejected = await callGoal({
+        drop: {
+          slot: 1,
+          expectedRevision: 1,
+          reason: '材料不够，目标先暂缓，等木板齐了再继续',
+        },
+      });
+      expect(rejected.failed).toBe(true);
+      expect(rejected.feedback).toEqual({ outcomeKind: 'fail_precondition', code: 'MATERIAL_SHORTAGE_DROP' });
+      expect(rejected.meta?.goalAdmission).toBeUndefined();
+      expect(rejected.text).toContain('当前随身与已观察箱内线索');
+      expect(rejected.text).toContain('jungle_planks');
+      expect(w.goalTable().list).toHaveLength(1);
+
+      // Revise to weaken criteria -> board shows 原核验已放宽, done emits structured criteriaWeakened metadata.
+      await callGoal({
+        revise: {
+          slot: 1,
+          expectedRevision: 1,
+          text: '营地储物棚（降级版）',
+          reason: '放宽核验测试',
+          plan: [
+            { do: '记录余料', judgment: '已记录' },
+            { do: '完工', judgment: '完工' },
+          ],
+        },
+      });
+      expect(goalLine(w.goalTable().list[0])).toContain('原核验已放宽');
+      await callGoal({ milestone: { slot: 1, step: 1, judgment: '已记录余料' } });
+      await callGoal({ milestone: { slot: 1, step: 2, judgment: '已完工' } });
+      const closed = await callGoal({ done: 1 });
+      expect(closed.meta?.goalClosure?.criteriaWeakened).toBe(true);
+      expect(closed.meta?.taskVerification?.criteriaWeakened).toBe(true);
+
+      // Normal non-weakened done omits criteriaWeakened from closure metadata.
+      await callGoal({ add: { text: '普通目标', plan: [{ do: '检查', judgment: '已检查' }] } });
+      await callGoal({ milestone: { slot: 1, step: 1, judgment: '已核对完成' } });
+      const normalDone = await callGoal({ done: 1 });
+      expect(normalDone.meta?.goalClosure?.criteriaWeakened).toBeUndefined();
+      expect(normalDone.meta?.taskVerification?.criteriaWeakened).toBeUndefined();
+    } finally {
+      h.close();
+    }
+  });
+
+  it('handles didWeakenCriteria comparisons, prep-step insertion, broadened shortage clauses, and idle-work helpers accurately', () => {
+    // 1. Broadened Chinese & English deferral/shortage classification
+    expect(isTemporaryDeferralReason('材料不够，目标先暂缓，等木板齐了再继续')).toBe('shortage');
+    expect(isTemporaryDeferralReason('木头不够，先撤了，回头再来盖')).toBe('shortage');
+    expect(isTemporaryDeferralReason('羊毛用完了，先停一下，凑齐了再建')).toBe('shortage');
+    expect(isTemporaryDeferralReason('还差10个圆石，先去挖了再继续')).toBe('shortage');
+    expect(isTemporaryDeferralReason('Permanently cancelled by owner; will collect wood later for another build')).toBeNull();
+    expect(isTemporaryDeferralReason('No longer needed, cancelling goal')).toBeNull();
+    expect(isTemporaryDeferralReason('目标先暂缓')).toBe('defer');
+
+    // 2. didWeakenCriteria: prep step insertion & tightening are NOT weakening; relaxing <= or = IS weakening
+    const t: GoalTable = { list: [] };
+    const add = parseGoal({
+      add: {
+        text: '收集与清理',
+        plan: [
+          { do: '备齐木板', verify: { source: 'inventory', item: 'oak_planks', count: '>=3' } },
+          { do: '清空泥土', verify: { source: 'inventory', item: 'dirt', count: '<=5' } },
+          { do: '刚好8块石砖', verify: { source: 'inventory', item: 'stone_bricks', count: '=8' } },
+        ],
+      },
+    }, t);
+    if ('error' in add) throw Error(add.error);
+    applyGoal(t, add, { day: 1, realTime: '2026-12-19T14:00:00.000+08:00', at: 1000 });
+    // Insert a prep step at index 0 + tighten >=3->=5 and <=5-><=2
+    const tightenRev = parseGoal({
+      revise: {
+        slot: 1,
+        expectedRevision: 1,
+        text: '收集与清理',
+        reason: '前面加一个准备步骤并收紧数量',
+        plan: [
+          { do: '先去仓库', judgment: '到达仓库' },
+          { do: '备齐木板', verify: { source: 'inventory', item: 'oak_planks', count: '>=5' } },
+          { do: '清空泥土', verify: { source: 'inventory', item: 'dirt', count: '<=2' } },
+          { do: '刚好8块石砖', verify: { source: 'inventory', item: 'stone_bricks', count: '=8' } },
+        ],
+      },
+    }, t);
+    if ('error' in tightenRev) throw Error(tightenRev.error);
+    const tightenOut = JSON.parse(applyGoal(t, tightenRev, { day: 1, realTime: '2026-12-19T14:01:00.000+08:00', at: 2000 }));
+    expect(tightenOut.criteriaWeakened).toBeUndefined();
+
+    // Relax <=2 to <=64 -> MUST flag criteriaWeakened
+    const relaxMax = parseGoal({
+      revise: {
+        slot: 1,
+        expectedRevision: 2,
+        text: '收集与清理',
+        reason: '放宽上限',
+        plan: [
+          { do: '先去仓库', judgment: '到达仓库' },
+          { do: '备齐木板', verify: { source: 'inventory', item: 'oak_planks', count: '>=5' } },
+          { do: '清空泥土', verify: { source: 'inventory', item: 'dirt', count: '<=64' } },
+          { do: '刚好8块石砖', verify: { source: 'inventory', item: 'stone_bricks', count: '=8' } },
+        ],
+      },
+    }, t);
+    if ('error' in relaxMax) throw Error(relaxMax.error);
+    const relaxMaxOut = JSON.parse(applyGoal(t, relaxMax, { day: 1, realTime: '2026-12-19T14:02:00.000+08:00', at: 3000 }));
+    expect(relaxMaxOut.criteriaWeakened).toBe(true);
+
+    // Relax =8 to >=8 on a fresh goal -> MUST flag criteriaWeakened
+    const tEq: GoalTable = { list: [] };
+    const addEq = parseGoal({
+      add: { text: '精确数量', plan: [{ do: '刚好8块', verify: { source: 'inventory', item: 'stone_bricks', count: '=8' } }] },
+    }, tEq);
+    if ('error' in addEq) throw Error(addEq.error);
+    applyGoal(tEq, addEq, { day: 1, realTime: '2026-12-19T14:02:00.000+08:00', at: 3100 });
+    const relaxEq = parseGoal({
+      revise: {
+        slot: 1,
+        expectedRevision: 1,
+        text: '精确数量',
+        reason: '改为>=8',
+        plan: [{ do: '至少8块', verify: { source: 'inventory', item: 'stone_bricks', count: '>=8' } }],
+      },
+    }, tEq);
+    if ('error' in relaxEq) throw Error(relaxEq.error);
+    const relaxEqOut = JSON.parse(applyGoal(tEq, relaxEq, { day: 1, realTime: '2026-12-19T14:02:10.000+08:00', at: 3200 }));
+    expect(relaxEqOut.criteriaWeakened).toBe(true);
+
+    // 3. shortageContradictsStep: enumeration comma、, same-clause resolved+shortage, "确认没有缺口" not exempted, English resolved, and judgmentNeedsReview
+    const tShort: GoalTable = { list: [] };
+    const addShort = parseGoal({
+      add: { text: '核料', plan: [{ do: '查看材料是否够', judgment: '确认没有缺口且足够开工' }] },
+    }, tShort);
+    if ('error' in addShort) throw Error(addShort.error);
+    applyGoal(tShort, addShort, { day: 1, realTime: '2026-12-19T14:03:00.000+08:00', at: 4000 });
+    for (const badNote of ['原木已补齐、木板还不够', '原木已补齐木板还不够', '材料还差10块']) {
+      const m = parseGoal({ milestone: { slot: 1, step: 1, judgment: badNote } }, tShort);
+      if ('error' in m) throw Error(m.error);
+      expect(applyGoal(tShort, m, { day: 1, realTime: '2026-12-19T14:03:05.000+08:00', at: 4100 }), badNote).toContain('未满足「够用/足够」条件');
+    }
+    // Persisted shortage note triggers judgmentNeedsReview
+    expect(judgmentNeedsReview({
+      do: '查看材料是否够',
+      verify: null,
+      judgment: '确认有足够方块',
+      state: 'judged',
+      evidence: { judgedAt: 1000, note: '木板还不够，得再去采点木头' },
+      completedAt: 1000,
+    })).toBe(true);
+    // English resolved clause accepted
+    const enOk = parseGoal({ milestone: { slot: 1, step: 1, judgment: 'Was short on wood, restocked and sufficient now' } }, tShort);
+    if ('error' in enOk) throw Error(enOk.error);
+    applyGoal(tShort, enOk, { day: 1, realTime: '2026-12-19T14:03:10.000+08:00', at: 4200 });
+    expect(tShort.list[0].plan.steps[0].state).toBe('judged');
+
+    // 4. idle-work helpers: prerequisiteAdvice & acceptedIdleWork(mc_body)
+    expect(prerequisiteAdvice('木板不够，无法继续')).toContain('随身库存和已知箱存');
+    expect(prerequisiteAdvice('材料不够')).toContain('随身库存和已知箱存');
+    const acceptedReceipt = { text: '{}', execution: { kind: 'task' as const, id: 'body:1', phase: 'accepted' as const, terminal: false, goalCompleted: false } };
+    expect(acceptedIdleWork('mc_body', { op: 'act', verb: 'move' }, acceptedReceipt)).toBe(true);
+    expect(acceptedIdleWork('mc_body', { op: 'act', verb: 'chat' }, acceptedReceipt)).toBe(false);
+    expect(acceptedIdleWork('mc_body', { op: 'result', requestId: 'r1' }, acceptedReceipt)).toBe(false);
+    expect(acceptedIdleWork('mc_body', { op: 'stop' }, acceptedReceipt)).toBe(false);
   });
 });

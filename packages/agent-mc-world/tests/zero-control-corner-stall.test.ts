@@ -7,7 +7,7 @@ import { installPathfinderPerf } from '../core/pathfinder-perf.ts';
 import { installDoorWaypointRepair } from '../core/path-waypoints.ts';
 import {
   GOTO_ZERO_CONTROL_STALL_MS, goals, gotoGoal,
-  localStallFailureCount, recordLocalStall, tryAlternateEntryStaging,
+  localStallFailureCount, microStepSafe, recordLocalStall, tryAlternateEntryStaging,
   unwedgeBody, wallEdgeRecenterTarget,
 } from '../core/travel.ts';
 import type { TaskReport } from '../core/executor.ts';
@@ -271,5 +271,108 @@ describe('zero-control corner stall detection, safe recentering, and alternate s
     // At most one walk goto attempt (no existing-route-refreshed loop), and fast failure!
     expect(gotoCalls).toBe(1);
     expect(routeChoices.filter(c => c.includes('existing-route-refreshed'))).toHaveLength(0);
+  });
+
+  it('stages from wall-edge off-center and diagonal-only open cells (>1.2m) and invalidates stall on terrain change or due-west jitter', async () => {
+    const h = methodHarness('1.21.1');
+    rigs.push(h);
+    const bot = h.bot as unknown as Bot;
+    Object.assign(h.bot, {
+      dig: vi.fn(() => { throw Error('Unexpected digging'); }),
+      placeBlock: vi.fn(() => { throw Error('Unexpected placing'); }),
+      lookAt: async (at: Vec3) => {
+        const v = at.minus(bot.entity.position);
+        await bot.look(Math.atan2(-v.x, -v.z), 0, true);
+      },
+    });
+    // Due-west headingOctant normalization (-4 vs +4 across dz = ±0.01)
+    await settled(h);
+    expect(recordLocalStall(bot, { x: -10, z: 0.49 })).toBe(1);
+    expect(localStallFailureCount(bot, { x: -10, z: 0.51 })).toBe(1);
+    // Terrain change invalidates cached stall count immediately
+    h.set(-1, 64, 0, 'stone');
+    expect(localStallFailureCount(bot, { x: -10, z: 0.51 })).toBe(0);
+    h.set(-1, 64, 0, 'air');
+
+    // Diagonal microStepSafe (√2 ≈ 1.414 > 1.2) is valid on open flat ground.
+    expect(microStepSafe(bot, { x: 0.5, y: 64, z: 0.5 }, { x: 1.5, y: 64, z: 1.5 })).toBe(true);
+
+    // Off-center staging from (0.143, 64, 0.5) to (1.5, 64, 0.5) (distance 1.357 > 1.2)
+    // when (0,64,±1) are stone walls and target is west (-10, 0), so (1,0) ranks ahead of (-1,0).
+    h.set(0, 64, -1, 'stone'); h.set(0, 64, 1, 'stone');
+    h.bot.physicsEnabled = false;
+    bot.entity.position.set(0.143, 64, 0.5);
+    bot.entity.onGround = true;
+    h.bot.physicsEnabled = true;
+    await settled(h);
+    const staged = await tryAlternateEntryStaging(bot, { x: -10, z: 0 }, { aborted: () => false } as SkillContext);
+    expect(staged).toBe(true);
+    expect(bot.entity.position.x).toBeGreaterThan(0.9);
+    expect(h.bot.dig).not.toHaveBeenCalled();
+  });
+
+  it('triggers control-no-progress Wedged recovery even after wander >= 1.5 blocks and avoids flat 2-high ceiling false recenter and frozen-body 8-axis whips', async () => {
+    // 1. Flat 2-high ceiling (overhead solid, walls open) does NOT trigger wallEdgeRecenterTarget
+    const hFlat = methodHarness('1.21.1');
+    rigs.push(hFlat);
+    const botFlat = hFlat.bot as unknown as Bot;
+    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) hFlat.set(dx, 66, dz, 'oak_planks');
+    botFlat.entity.position.set(0.143, 64, 0.5);
+    expect(wallEdgeRecenterTarget(botFlat)).toBeNull();
+    // Adding an actual wall at (-1, 64, 0) still triggers recenter
+    hFlat.set(-1, 64, 0, 'stone');
+    expect(wallEdgeRecenterTarget(botFlat)).toEqual(new Vec3(0.5, 64, 0.5));
+
+    // 2. Frozen body with safe yaw corridors: unwedgeBody tries yaw moves, skips 8 world-axis lookAt whips
+    const hFreeze = methodHarness('1.21.1');
+    rigs.push(hFreeze);
+    const botFreeze = hFreeze.bot as unknown as Bot;
+    hFreeze.bot.physicsEnabled = false;
+    botFreeze.entity.position.set(0.5, 64, 0.5);
+    botFreeze.entity.onGround = true;
+    botFreeze.entity.yaw = 0;
+    const lookAtSpy = vi.fn(async () => {});
+    Object.assign(hFreeze.bot, { lookAt: lookAtSpy });
+    const moved = await unwedgeBody(botFreeze, { aborted: () => false } as SkillContext);
+    expect(moved).toBe(0);
+    expect(lookAtSpy).not.toHaveBeenCalled();
+
+    // 3. Zero-control stall after wander >= 1.5 still classifies as wedged -> control-no-progress
+    vi.useFakeTimers();
+    const hWander = methodHarness('1.21.1');
+    rigs.push(hWander);
+    const botWander = hWander.bot as unknown as Bot;
+    hWander.bot.physicsEnabled = false;
+    let resolveGoto: (() => void) | undefined;
+    Object.assign(hWander.bot.pathfinder, {
+      isMoving: () => true,
+      isMining: () => false,
+      isBuilding: () => false,
+      isUsingBlock: () => false,
+      movements: { allowParkour: false },
+      goto: async (next: unknown) => {
+        hWander.bot.pathfinder.goal = next as never;
+        await new Promise<void>(r => { resolveGoto = r; });
+      },
+      setGoal: (next: unknown) => {
+        hWander.bot.pathfinder.goal = next as never;
+        if (next === null) resolveGoto?.();
+      },
+    });
+    // Island around (2,64,0) so unwedge fails cleanly after initial wander
+    for (let x = -3; x <= 5; x++) for (let z = -3; z <= 3; z++) {
+      if ((x === 0 && z === 0) || (x === 2 && z === 0)) continue;
+      for (let y = 35; y < 64; y++) hWander.set(x, y, z, 'air');
+    }
+    const ctx = { aborted: () => false } as unknown as SkillContext;
+    const pending = gotoGoal(botWander, new goals.GoalBlock(0, 64, 10), ctx)
+      .then(() => null, err => err);
+    // Simulate bot walking sideways 2 blocks (wander >= 1.5 without lowering dist to (0,64,10)) then stalling zero-control
+    await vi.advanceTimersByTimeAsync(250);
+    botWander.entity.position.set(2.5, 64, 0.5);
+    await vi.advanceTimersByTimeAsync(GOTO_ZERO_CONTROL_STALL_MS + 1_200);
+    const err = await pending;
+    expect(err).toMatchObject({ code: 'control-no-progress' });
+    expect(err.message).toContain('寻路器虽保留路线但未发出移动按键');
   });
 });

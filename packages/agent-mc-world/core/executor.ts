@@ -985,9 +985,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             const nextWalk = probes?.find(probe => probe.profile === 'walk');
             if ((failedWalk && nextWalk?.routeSignature === failedWalk.signature)
               || (walkControlStalled && (!failedWalk || !nextWalk?.routeSignature || nextWalk.routeSignature === failedWalk.signature))) {
-              const configured = probes?.find(probe => probe.profile === 'style');
-              if (configured?.status !== 'complete' || !configured.routeSignature
-                || (failedWalk && configured.routeSignature === failedWalk.signature)) {
+              const configured = probes?.find(probe => (probe.profile === 'style' || probe.profile === 'dig')
+                && probe.status === 'complete' && Boolean(probe.routeSignature)
+                && (!failedWalk || probe.routeSignature !== failedWalk.signature));
+              if (!configured) {
                 throw failedWalk?.error ?? lastWalkError!;
               }
             } else {

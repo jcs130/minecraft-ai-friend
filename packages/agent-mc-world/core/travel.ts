@@ -1015,6 +1015,7 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
     return corridorSafe(bot, p, destination, { fractionalFooting: true, landingY: perched ? boat.floorY : undefined });
   };
   const rejected: string[] = [], pressed:string[] = [];
+  let yawPressed = 0;
   const walkToTarget = async (label: string, target: Vec3, ms: number): Promise<void> => {
     if (typeof bot.lookAt !== 'function') return;
     attempted = true;
@@ -1049,6 +1050,7 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
       }
       attempted = true;
       pressed.push(direction);
+      yawPressed += 1;
       if (!boat) bot.setControlState('sneak', true);
       bot.setControlState(direction, true);
       try {
@@ -1069,7 +1071,7 @@ export async function unwedgeBody(bot: Bot, ctx: BodyInputContext): Promise<numb
         await walkToTarget('recenter', center, 450);
       }
     }
-    if (!boat && bot.entity.position.distanceTo(before) < UNWEDGE_MOVED) {
+    if (!boat && yawPressed === 0 && bot.entity.position.distanceTo(before) < UNWEDGE_MOVED) {
       const dirs: ReadonlyArray<readonly [string, number, number]> = [
         ['+x', 1, 0], ['-x', -1, 0], ['+z', 0, 1], ['-z', 0, -1],
         ['+x+z', Math.SQRT1_2, Math.SQRT1_2], ['+x-z', Math.SQRT1_2, -Math.SQRT1_2],
@@ -1160,7 +1162,7 @@ export function microStepSafe(
   if (!bot.entity?.onGround || typeof bot.blockAt !== 'function') return false;
   if (Math.abs(to.y - from.y) > 0.01) return false;
   const length = Math.hypot(to.x - from.x, to.z - from.z);
-  if (length < 0.01 || length > 1.2) return false;
+  if (length < 0.01 || length > 1.8) return false;
   type Cell3 = [number, number, number];
   type Sample = ReturnType<Parameters<typeof spatialBody>[0]>;
   const cache = new Map<string, Sample>(), unsafe: Cell3[] = [];
@@ -1207,10 +1209,14 @@ export function wallEdgeRecenterTarget(bot: Pick<Bot, 'entity' | 'blockAt'>): Ve
   if (Math.hypot(0.5 - fx, 0.5 - fz) <= 0.12) return null;
   const solidAt = (dx: number, dy: number, dz: number): boolean =>
     bot.blockAt(new Vec3(x + dx, y + dy, z + dz))?.boundingBox === 'block';
-  const nearWall = (fx < 0.34 && [-1, 0, 1].some(dz => [0, 1, 2].some(dy => solidAt(-1, dy, dz))))
-    || (fx > 0.66 && [-1, 0, 1].some(dz => [0, 1, 2].some(dy => solidAt(1, dy, dz))))
-    || (fz < 0.34 && [-1, 0, 1].some(dx => [0, 1, 2].some(dy => solidAt(dx, dy, -1))))
-    || (fz > 0.66 && [-1, 0, 1].some(dx => [0, 1, 2].some(dy => solidAt(dx, dy, 1))));
+  const overheadSolid = solidAt(0, 2, 0);
+  const sideBlocked = (dx: number, dz: number): boolean =>
+    (!overheadSolid && solidAt(dx, 2, dz))
+    || [-1, 0, 1].some(o => [0, 1].some(dy => solidAt(dx === 0 ? o : dx, dy, dz === 0 ? o : dz)));
+  const nearWall = (fx < 0.34 && sideBlocked(-1, 0))
+    || (fx > 0.66 && sideBlocked(1, 0))
+    || (fz < 0.34 && sideBlocked(0, -1))
+    || (fz > 0.66 && sideBlocked(0, 1));
   return nearWall ? new Vec3(x + 0.5, p.y, z + 0.5) : null;
 }
 
@@ -1235,7 +1241,7 @@ async function recenterBeforePath(bot: Bot, ctx: SkillContext): Promise<void> {
     }
   } finally {
     bot.setControlState('forward', false);
-    if (usedSneak) bot.setControlState('sneak', false);
+    if (usedSneak && activeMovementPosture(bot) !== 'sneak') bot.setControlState('sneak', false);
   }
   const moved = Math.hypot(bot.entity.position.x - before.x, bot.entity.position.z - before.z);
   if (moved > 0.05) ctx.diag?.write({ lane: 'path', event: 'recenter', taskId: ctx.taskId,
@@ -1249,6 +1255,7 @@ interface LocalStallEntry {
   worldKey: string;
   revision: number;
   cell: Cell;
+  terrainDigest: string;
   triedDirs: Set<string>;
 }
 const LOCAL_STALL_TTL_MS = 60_000;
@@ -1257,7 +1264,21 @@ const localStalls = new WeakMap<Bot, Map<string, LocalStallEntry>>();
 function headingOctant(from: { x: number; z: number }, target: { x: number; z: number }): string {
   const dx = target.x - from.x, dz = target.z - from.z;
   if (Math.hypot(dx, dz) < 0.5) return 'here';
-  return String(Math.round(Math.atan2(dz, dx) / (Math.PI / 4)));
+  return String(((Math.round(Math.atan2(dz, dx) / (Math.PI / 4)) % 8) + 8) % 8);
+}
+
+function localStallTerrainDigest(bot: Bot, cell: Cell): string {
+  if (typeof bot.blockAt !== 'function') return '';
+  const parts: string[] = [];
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dy = 0; dy <= 2; dy++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const b = bot.blockAt(new Vec3(cell.x + dx, cell.y + dy, cell.z + dz), false);
+        parts.push(b ? `${b.name}:${b.boundingBox ?? ''}` : '?');
+      }
+    }
+  }
+  return parts.join('|');
 }
 
 function stallKey(bot: Bot, target: { x: number; z: number }): {
@@ -1281,10 +1302,12 @@ function pruneLocalStalls(bot: Bot, now: number): Map<string, LocalStallEntry> {
   const p = bot.entity?.position;
   for (const [k, entry] of map) {
     const movedAway = p && Math.hypot(p.x - (entry.cell.x + 0.5), p.y - entry.cell.y, p.z - (entry.cell.z + 0.5)) >= 1.5;
+    const terrainChanged = Boolean(entry.terrainDigest) && localStallTerrainDigest(bot, entry.cell) !== entry.terrainDigest;
     if (now - entry.lastAt > LOCAL_STALL_TTL_MS
       || entry.worldKey !== (id.key ?? 'unknown')
       || entry.revision !== id.revision
-      || movedAway) map.delete(k);
+      || movedAway
+      || terrainChanged) map.delete(k);
   }
   return map;
 }
@@ -1303,7 +1326,10 @@ export function recordLocalStall(bot: Bot, target: { x: number; z: number }, now
     existing.lastAt = now;
     return existing.failures;
   }
-  map.set(info.key, { failures: 1, lastAt: now, worldKey: info.worldKey, revision: info.revision, cell: info.cell, triedDirs: new Set() });
+  map.set(info.key, {
+    failures: 1, lastAt: now, worldKey: info.worldKey, revision: info.revision,
+    cell: info.cell, terrainDigest: localStallTerrainDigest(bot, info.cell), triedDirs: new Set(),
+  });
   return 1;
 }
 
@@ -1334,9 +1360,10 @@ export async function tryAlternateEntryStaging(
     .filter(c => !entry?.triedDirs.has(c.label))
     .sort((a, b) => a.score - b.score);
   for (const cand of ranked) {
+    const cur = bot.entity.position.clone();
     const destCell = new Vec3(info.cell.x + cand.dx, info.cell.y, info.cell.z + cand.dz);
-    const dest = new Vec3(destCell.x + 0.5, p.y, destCell.z + 0.5);
-    if (!dryLanding(bot, destCell) || !microStepSafe(bot, p, dest)) continue;
+    const dest = new Vec3(destCell.x + 0.5, cur.y, destCell.z + 0.5);
+    if (!dryLanding(bot, destCell) || !microStepSafe(bot, cur, dest)) continue;
     entry?.triedDirs.add(cand.label);
     await bot.lookAt(dest.offset(0, 1.5, 0));
     bot.setControlState('sneak', true);
@@ -1817,6 +1844,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     // 不留观察期的话攒了一阵的账龄会把 10s 闸当场引爆
     let lastWorkAt = 0;
     let zeroControlSince: number | null = null;
+    let zeroControlPos: { x: number; y: number; z: number } | null = null;
     while (!done) {
       // 中止由发起方撤销目标；watchdog 仅处理 deadline 与原地打转。
       if (ctx.aborted()) return;
@@ -1866,8 +1894,16 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         bot.controlState?.[key as keyof typeof bot.controlState]);
       const zeroControl = !working && resting <= 0 && pathfinder?.isMoving?.() === true
         && !pathfinder?.isUsingBlock?.() && controls.every(value => value === false);
-      if (zeroControl && moved <= GOTO_STALL_MOVE) zeroControlSince ??= now;
-      else zeroControlSince = null;
+      if (zeroControl) {
+        if (zeroControlSince === null || zeroControlPos === null
+          || Math.hypot(here.x - zeroControlPos.x, here.y - zeroControlPos.y, here.z - zeroControlPos.z) > 0.25) {
+          zeroControlSince = now;
+          zeroControlPos = { x: here.x, y: here.y, z: here.z };
+        }
+      } else {
+        zeroControlSince = null;
+        zeroControlPos = null;
+      }
       const zeroControlMs = zeroControlSince === null ? 0 : now - zeroControlSince;
       const zeroControlStalled = zeroControlSince !== null && zeroControlMs >= GOTO_ZERO_CONTROL_STALL_MS;
       const idleLimitMs = motionSinceProgress === false
@@ -1879,8 +1915,8 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         stalled = {
           best, now: dist, at: feetOf(bot), metric: goalDistanceMetric(goal),
           ms: now - bestAt, gate: working ? 'work' : 'idle',
-          // 挖/搭那一档不算钉住:人本来就该站着不动
-          wedged: !working && wander < GOTO_WEDGE_MOVE && motionSinceProgress !== false,
+          // 挖/搭那一档不算钉住:人本来就该站着不动;零按键卡死即使此前绕行过也应触发解卡与备用入口
+          wedged: !working && (wander < GOTO_WEDGE_MOVE || zeroControlStalled) && motionSinceProgress !== false,
           activity: working ? 'work' : motionSinceProgress === false ? 'planning' : 'movement',
           leg: goalCell(goal),
           ...(zeroControlStalled ? { zeroControl: true } : {}),

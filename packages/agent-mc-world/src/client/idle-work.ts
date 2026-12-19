@@ -1,6 +1,7 @@
 import type { EventEnvelope, ToolOutcome, WorldRequestFacts } from './contracts.ts';
 
 const nonProgressSkills = new Set(['observe', 'probe', 'check', 'look', 'menu_close', 'chat', 'wait']);
+const nonProgressBodyVerbs = new Set(['observe', 'inventory', 'look', 'chat', 'wait', 'stop']);
 
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
@@ -59,6 +60,10 @@ export function acceptedIdleWork(name: string, args: Record<string, unknown>, re
   const receipt = result.execution;
   if (result.failed || !receipt || receipt.terminal || !['accepted', 'running'].includes(receipt.phase)) return false;
   if (name === 'mc_script') return receipt.kind === 'method';
+  if (name === 'mc_body') {
+    return receipt.kind === 'task' && args.op === 'act'
+      && typeof args.verb === 'string' && !nonProgressBodyVerbs.has(args.verb);
+  }
   return receipt.kind === 'task' && name === 'mc_do' && Array.isArray(args.steps)
     && includesBodyWork(args.steps);
 }
@@ -110,7 +115,7 @@ function blockerNote(reason:string) {
  * Keep the retry safe to display without copying arbitrary goal text. */
 export function prerequisiteAdvice(reason: string): string {
   const hint = blockerNote(reason);
-  if (/缺料|缺材料|用完|耗尽|材料不足|缺\s*\d+\s*(?:格|块|个|份)|\b(?:shortage|out of materials|missing materials)\b/iu.test(hint)) {
+  if (/缺料|缺材料|缺木头|缺木板|缺原木|材料不够|木板不够|原木不够|木头不够|还缺|还差|用完|耗尽|材料不足|缺\s*\d+\s*(?:格|块|个|份)|\b(?:shortage|out of materials|missing materials|not enough materials)\b/iu.test(hint)) {
     return '若仍缺料，先核对随身库存和已知箱存，按需用 mc_bag 的 storage 明细查物品。确认有权取用再取，仍不足就找安全来源或核实可替代材料。';
   }
   if (/路堵|堵路|入口|挡路|绕不过|无法到达|够不到|不可达|no[-_ ]?path|unreachable/iu.test(hint)) {
