@@ -1768,13 +1768,14 @@ function findOpenWaterBoatCell(bot: Bot, preferred?: Cell | null, requireReachab
     : Math.floor(pos.y) - 1;
   const maxY = Math.floor(pos.y) + 2;
   let best: { cell: Cell; score: number } | null = null;
+  const radius = requireReachable ? 4 : 3;
   for (let sy = minY; sy <= maxY; sy++) {
-    for (let dx = -3; dx <= 3; dx++) {
-      for (let dz = -3; dz <= 3; dz++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
         const cx = baseX + dx;
         const cz = baseZ + dz;
         const dist = Math.hypot(cx + 0.5 - pos.x, cz + 0.5 - pos.z);
-        if (dist < 1.35 || dist > 3.5) continue;
+        if (dist < 1.35 || dist > radius + .5) continue;
         const surface = blockAtCell(bot, { x: cx, y: sy, z: cz });
         if (!surface || !WATER_BLOCKS.has(surface.name)) continue;
         const above1 = blockAtCell(bot, { x: cx, y: sy + 1, z: cz });
@@ -1855,6 +1856,12 @@ export async function useBoat(bot: Bot, cell: Cell | null, held: string, label: 
   const before = invCount(bot, (n) => n === held);
   const existing = new Set(Object.keys(bot.entities));
   const underIsWater = Boolean(under && WATER_BLOCKS.has(under.name) && (!here || AIR_NAMES.has(here.name)));
+  if (!isWaterSurface && !underIsWater && bot.entity?.position) {
+    const feet = feetOf(bot);
+    if (feet.x === face.x && feet.z === face.z && Math.abs(face.y - feet.y) <= 1) {
+      throw new SkillBlocked(`放船目标和当前站位重叠，未发包。退到旁边，或在岸上用 {"skill":"use","item":"${held}"} 自动选开阔水面。`);
+    }
+  }
   const aimY = isWaterSurface
     ? boatWaterAimY(bot, effectiveCell) ?? effectiveCell.y + 0.88
     : underIsWater

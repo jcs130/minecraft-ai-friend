@@ -404,10 +404,13 @@ export function assessShoreEmbarkation(
   const carried = carriedBoatItems(bot);
   if (carried.length > 0) {
     const boat = carried[0]!;
-    const waterAt = crossing.firstWaterCell ? `[${crossing.firstWaterCell.join(',')}]` : '[x,y,z]';
-    const launchStep = crossing.entryDistance > 4 && crossing.lastShoreCell
-      ? `先走到水边干燥岸点 [${crossing.lastShoreCell.join(', ')}]（短距离 goto 可直接通行），再面向水面用 {"skill":"use","item":"${boat.name}","at":${waterAt}} 放船，然后按回执 entityId 用 ride 划船。`
-      : `请直接在当前干燥岸点 ${shoreCell} 面向前方水面用 {"skill":"use","item":"${boat.name}","at":${waterAt}} 放船，再按回执 entityId 用 ride 划船。`;
+    // The first water column is a route sample, often touching the bank or
+    // under the player. Only the actual launch can check the ray and hull.
+    const edge = crossing.firstWaterCell ? `水边[${crossing.firstWaterCell.join(',')}]仅标水域边界。` : '';
+    const approach = crossing.entryDistance > 3 && crossing.lastShoreCell
+      ? `先走到水边干燥岸点 [${crossing.lastShoreCell.join(', ')}]，`
+      : `在当前岸点 ${shoreCell}，`;
+    const launchStep = `${edge}${approach}用 {"skill":"use","item":"${boat.name}"} 自动选开阔水面放船，不用 swap_hands；按新船回执 entityId 上船。`;
     return {
       action: 'use_carried_boat',
       boatName: boat.name,

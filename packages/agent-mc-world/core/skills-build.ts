@@ -673,8 +673,22 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         if (!options?.restoring && !call.temporary && isSealedCavity(bot, c)) {
           // 封闭空腔高度最多 2 格（isSealedCavity 允许 cur.y < cell.y + 2），真正封顶块可能在 y+1 或 y+2，
           // 若正上方受阻也可尝试临时拆开一块外侧紧邻的蓝图实心墙块，补填完立即复原。
+          // The top plug may itself be roofed. An open two-high side corridor
+          // exposes the same plug without taking down the roof. Consider that
+          // plug once, still requiring recorded ownership, sight and restoration.
+          const top = { x: c.x, y: c.y + 1, z: c.z };
+          const roof = { x: c.x, y: c.y + 2, z: c.z };
+          const exposedSide = () => {
+            if (blockAtCell(bot, roof)?.boundingBox !== 'block') return;
+            for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+              const side = { x: top.x + dx, y: top.y, z: top.z + dz };
+              const foot = blockAtCell(bot, side);
+              const head = blockAtCell(bot, { ...side, y: side.y + 1 });
+              if (foot && head && AIR_NAMES.has(foot.name) && AIR_NAMES.has(head.name)) return side;
+            }
+          };
           const unsealCandidates: Array<{ capCell: Cell; outsideCell: Cell }> = [
-            { capCell: { x: c.x, y: c.y + 1, z: c.z }, outsideCell: { x: c.x, y: c.y + 2, z: c.z } },
+            { capCell: top, outsideCell: exposedSide() ?? roof },
             { capCell: { x: c.x, y: c.y + 2, z: c.z }, outsideCell: { x: c.x, y: c.y + 3, z: c.z } },
             ...([[1, 0], [-1, 0], [0, 1], [0, -1]] as const).map(([dx, dz]) => ({
               capCell: { x: c.x + dx, y: c.y, z: c.z + dz },
