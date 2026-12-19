@@ -99,7 +99,7 @@ import { projectSupplyClaim } from './project-claims.ts';
 import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
-import { currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -297,6 +297,7 @@ import { WorksBook } from './works.ts';
 import { CombatSession } from './combat.ts';
 
 import { ordinaryFullMeal, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
+import { emergencyRations, emergencyTake, inReach as rationInReach } from './emergency-supply.ts';
 import { automaticMealStep, emergencyStarvationMeal, mealSnapshot, pausedMeals, routineMeal } from './auto-meal.ts';
 
 import {
@@ -9219,7 +9220,7 @@ export class MinecraftWorld implements World {
       const slot = (args.drop as { slot?: unknown }).slot;
       const goal = typeof slot === 'number' ? table.list.find(g => g.slot === slot) : undefined;
       if (goal) {
-        const rows = this.currentGoalMaterials(true, [goal]);
+        const rows = goalSupplyRows(this.currentGoalMaterials(true, [goal]),goal.slot);
         if (rows.length > 0) {
           return { ...op, error: `${op.error}\n当前随身与已观察箱内线索：${goalMaterialsText(rows, 8)}` };
         }
@@ -9233,9 +9234,10 @@ export class MinecraftWorld implements World {
       if (goal && op.confirmation.expectedRevision === (goal.revision ?? 1)
         && !isExplicitPermanentCancel(op.confirmation.reason)
         && !(goal.blueprint && op.confirmation.cancelProject === goal.blueprint)
-        && (goal.blueprint || goal.kind === 'build' || goal.blockerKind === 'material_shortage')) {
-        const rows = this.currentGoalMaterials(true, [goal]);
-        if (rows.some(r => r.missing > 0)) {
+        && (goal.blueprint || goal.kind === 'build' || goal.blockerKind === 'material_shortage'
+          || goal.plan.steps.some(s=>s.state==='pending' && s.verify?.some(p=>p.source==='inventory' && p.count.op!== '<=')))) {
+        const rows = goalSupplyRows(this.currentGoalMaterials(true, [goal]), goal.slot);
+        if (rows.some(r => r.carried < r.required)) {
           return {
             code: 'MATERIAL_SHORTAGE_DROP',
             error: `${materialShortageDropError(goal.slot, '当前目标仍有未补齐的结构化材料缺口')}\n当前随身与已观察箱内线索：${goalMaterialsText(rows, 8)}`,
@@ -9243,12 +9245,7 @@ export class MinecraftWorld implements World {
         }
       }
     }
-    if (!('error' in op) && op.kind === 'block' && !op.blockerKind) {
-      const goal = table.list.find(g => g.slot === op.slot);
-      if (goal && this.currentGoalMaterials(true, [goal]).some(r => r.missing > 0)) {
-        op.blockerKind = 'material_shortage';
-      }
-    }
+    // Missing stock does not turn an unrelated permission or partner wait into a supply hold.
     if ('error' in op && Object.keys(args).length === 1 && args.block && typeof args.block === 'object') {
       const { slot } = args.block as Record<string, unknown>;
       const goal = table.list.find(g => g.slot === slot);
@@ -9304,6 +9301,8 @@ export class MinecraftWorld implements World {
       structureId: goal.structureId ?? null,
       status: goal.status ?? 'active',
       blockerReason: goal.blockerReason ?? null,
+      blockerKind: goal.blockerKind ?? null,
+      materialHold: goal.materialHold ?? null,
       signAnchor: goal.signAnchor ?? null,
       plan: goal.plan.steps.map((step) => ({
         id: step.id ?? null,
@@ -9466,6 +9465,7 @@ export class MinecraftWorld implements World {
     const closingGoal = op.kind === 'done' || op.kind === 'drop' ? table.list.find(goal => goal.slot === op.slot) : null;
     const day = (this.bridge?.bot as { time?: { day?: number } } | null | undefined)?.time?.day;
     const verifiedDesigns = new Set<string>(); // synchronously scoped to this read only
+    let applied = false;
     let receipt = applyGoal(table, op, {
       day: typeof day === 'number' ? Math.floor(day) : null,
       realTime: nowIso(this.timezone),
@@ -9475,7 +9475,20 @@ export class MinecraftWorld implements World {
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       return this.placementSupply(remaining).text;
-    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined, onAccepted);
+    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined, () => { applied = true; onAccepted?.(); });
+    // Only an explicitly typed shortage may opt into stock-driven reactivation.
+    // Natural-language hints alone never clear a permission, party or repair hold.
+    if (applied && op.kind === 'block' && op.blockerKind === 'material_shortage') {
+      const goal = table.list.find(g=>g.slot===op.slot);
+      if (goal && !goal.evidenceScope && !this.extensionGoalIdentity?.(goal) && this.goalInventoryContext()) {
+        const pending = new Set<string>();
+        const bill = blockedSupplyBill(this.currentGoalMaterials(false,[goal],pending),goal.slot);
+        if (!pending.size && bill && bill.length <= 256) {
+          goal.materialHold = {revision:goal.revision ?? 1,bill};
+          receipt += ' 实测随身补齐此版用料后自动恢复原目标，不代表已施工或交付。';
+        }
+      }
+    }
     if (op.kind === 'block' || op.kind === 'pause' || op.kind === 'resume' || op.kind === 'revise' || op.kind === 'milestone') {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal && op.kind === 'block' && goal.status !== 'blocked') this.rejectedGoalBlocks.add(goal);
@@ -9979,8 +9992,26 @@ export class MinecraftWorld implements World {
     // The normal goals snapshot carries the edge. No additional wake-up or stale-goal timer reset.
   }
 
+  private resumeSuppliedGoals(): string[] {
+    const waiting = this.goalTable().list.filter(g=>g.materialHold && g.status==='blocked' && !g.recheckHold);
+    if (!waiting.length || !this.goalInventoryContext() || nativeBodyBlockedReason(this.bridge!.bot!)) return [];
+    const notices: string[] = [];
+    for (const goal of waiting) {
+      if (this.extensionGoalIdentity?.(goal)) continue;
+      const pending = new Set<string>();
+      const rows = this.currentGoalMaterials(false, [goal], pending);
+      if (pending.size || !carriedSupplyReady(goal,rows)) continue;
+      // Same synchronous mutation and durable checkpoint as an explicit resume.
+      // Do not replay movement, claim a delivery or preempt the active task.
+      this.setGoal({resume:goal.slot},undefined,()=>{
+        notices.push('#'+goal.slot+' 随身用料已补齐，已恢复原目标；沿原计划继续，尚未验收。');
+      });
+    }
+    return notices;
+  }
+
   protected publishGoalPlanEdges(trigger: 'piggyback' | 'debounce'): void {
-    const notices = this.coordinateGoalPlans(true);
+    const notices = [...this.resumeSuppliedGoals(), ...this.coordinateGoalPlans(true)];
     const table = this.goalTable();
     if (this.bindGoalAttempts(table)) {
       try { this.goalCheckpoints.save(this.goalCheckpointScope(), table.list); }
@@ -12364,6 +12395,18 @@ export class MinecraftWorld implements World {
       const stamp = queueStamp(state, this.lastFinishedTask?.at ?? null) + `:${this.methods?.current?.id ?? ''}:latest:summary`;
       (this.actionWindow ??= new ActionWindow()).rememberAdmission(this.actionScope(), admittedTaskId, stamp);
     }
+    // Strict admission for methods. Direct repeats follow the original task ID,
+    // never an invented acceptance, completion or retryable failure.
+    // A timed key pulse is not a durable job. Preserve its strict rejection and repeat throttle.
+    if (name==='mc_do' && !methodAdmission && !admitted && rejection?.sameAction && rejection.existingTask
+      && !parsed.steps.some(s=>s.skill==='control')) {
+      const existing = rejection.existingTask;
+      return {text: this.toolLog(name,args,`沿用任务#${existing.id}（${existing.phase==='running'?'执行中':'排队中'}），动作未重发；观察参数如有变化可另查。终态由事件流送达，勿为查进度叫停或重交。`),
+        feedback:{outcomeKind:'ok_reused' as const,code:'queue.pending'},
+        data:{status:existing.phase,existingTask:existing,taskId:existing.id,reason:'queue.pending',reused:true,
+          dispatched:false,goal_completed:false,retryable:false,next_safe_read:null},
+        meta:{admission:{accepted:false,dispatched:false,existingTask:existing,existingTaskId:existing.id}}};
+    }
     const wait = admitted && !completedImmediately && (state.running || state.waiting.length)
       ? ' ' + TASK_DELIVERY_HINT : '';
     const receipt = this.toolLog(
@@ -14510,9 +14553,9 @@ export class MinecraftWorld implements World {
   protected canWander(): boolean {
     const bot = this.bridge?.bot;
     if (!bot?.entity || (bot as (Bot & { vehicle?: unknown }) | null)?.vehicle) return false;
-    // 后台分析/算图进行中，或活跃目标刚结束动作的 45 秒衔接窗口内，抑制无意义原地来回踱步（保留轻微转头/点头）。
+    // 后台分析/算图进行中，或活跃目标刚结束动作的 12 秒衔接窗口内，抑制无意义原地来回踱步（保留轻微转头/点头）。
     if (this.analysisJobs.hasAnyActive() || this.designInFlight !== null) return false;
-    if (this.lastFinishedTask && this.lastFinishedTask.kind === 'done' && Date.now() - this.lastFinishedTask.at < 12_000
+    if (this.lastFinishedTask && Date.now() - this.lastFinishedTask.at < 12_000
       && this.goalTable().list.some((g) => g.status !== 'paused' && g.status !== 'blocked')) {
       return false;
     }
@@ -14989,23 +15032,62 @@ export class MinecraftWorld implements World {
     return hits.slice(0, 3).map(h => h.label);
   }
 
+  private supplyAttempts?: WeakMap<ChestRecord,number>;
+  private tryEmergencyRation(bot:Bot, now:number, reserve:ReadonlyMap<string,number>):void {
+    if (!(bot.food>=0 && bot.food<=6) || !this.chests || !this.executor || this.shuttingDown
+      || !this.bridge?.connected || !this.bridge.invSynced || bot.currentWindow || bot.inventory.selectedItem
+      || !inventoryReadConfirmed(bot) || !readWorldIdentity(bot).key || this.methodOwnsBody()
+      || this.executor.currentTask || this.executor.status().waiting.length || hazardTouch(bot).touching) return;
+    const realm=this.realmKey(), generation=this.connectionGeneration, dimension=dimensionOf(bot);
+    const book=this.chestBook();
+    const candidates=emergencyRations(book.chestsIn(dimension),realm,dimension,now,
+      bot.entity.position,bot.registry.foodsByName??{},new Set(reserve.keys()));
+    const attempts=this.supplyAttempts??=new WeakMap<ChestRecord,number>();
+    const ration=candidates.find(({store,item})=>{
+      if (now-(attempts.get(store)??-Infinity)<60_000) return false;
+      return !itemsInReach(bot).some(s=>s.name===item) && rationInReach(bot,store);
+    });
+    if (!ration) return;
+    const {store,item}=ration;
+    const current=()=>this.bridge?.bot===bot && this.bridge.invSynced===true && this.bridge.connected
+      && this.connectionGeneration===generation && this.realmKey()===realm && dimensionOf(bot)===dimension && this.resolveAutoEat()
+      && bot.health>0 && bot.food>=0 && bot.food<=6 && !this.shuttingDown
+      && !this.combat?.active && !this.reflexes?.envActive && !hazardTouch(bot).touching;
+    const take=emergencyTake(ration,()=>current() && book.get(dimension,store)===store
+      && rationInReach(bot,store) && Date.now()-now<10_000);
+    const eat=automaticMealStep(item,()=>current() && routineMeal(bot)===item);
+    eat.needs=[1];
+    attempts.set(store,now);
+    this.lastAutoEatAttemptAt=now;
+    const result=this.executor.submitDetailed([take,eat],'afterCheckpoint',undefined,()=>this.interruptIdle('eat'));
+    this.diag.write({lane:'body',event:'emergency-ration',taskId:result.taskId,msg:result.receipt,
+      data:{item,food:bot.food,accepted:result.accepted}});
+  }
+
   /** Routine food fallback uses the executor's safe handoff and preserves current work. */
   protected autoEatTick(bot: Bot): void {
     if (!this.resolveAutoEat()) return;
     const now = Date.now();
-    const interval = bot.food <= 6 ? 5_000 : 30_000;
+    const recovering = () => bot.health>0 && bot.health<botMaxHealth(bot) && bot.food<=17;
+    const interval = bot.food <= 6 || recovering() ? 5_000 : 30_000;
     if (now - this.lastAutoEatAttemptAt < interval || this.bridge?.invSynced === false
       || this.combat?.active || this.reflexes?.envActive || now < this.escapeHoldUntil
       || !this.executor || !bot.entity?.onGround) return;
     if (this.executor.hasPendingEat() || this.executor.status().hold) return;
-    const routine = routineMeal(bot);
+    if (bot.food>17 || (bot.food===17 && !recovering())) return;
+    const reserve = () => new Map(this.reservedGoalMaterials().map(r=>[r.item,r.required]));
+    const floor=reserve();
+    const routine = routineMeal(bot,recovering(),floor);
     const emergency = routine ? null : emergencyStarvationMeal(bot);
     const item = routine ?? emergency;
-    if (!item) return;
+    if (!item) {
+      this.tryEmergencyRation(bot,now,floor);
+      return;
+    }
     if (hazardTouch(bot).touching) return;
     this.lastAutoEatAttemptAt = now;
     const step = automaticMealStep(item, () => this.bridge?.bot === bot && this.bridge.invSynced !== false
-      && this.resolveAutoEat() && (routine ? routineMeal(bot) === item : emergencyStarvationMeal(bot) === item));
+      && this.resolveAutoEat() && (routine ? routineMeal(bot,recovering(),reserve()) === item : emergencyStarvationMeal(bot) === item));
     const result = this.executor.submitDetailed([step], 'afterCheckpoint', undefined, () => this.interruptIdle('eat'));
     this.diag.write({ lane: 'body', event: result.accepted ? 'auto-eat' : 'auto-eat-refused',
       taskId: result.taskId, msg: result.receipt, data: { item, emergency: Boolean(emergency), food: bot.food, connectionGeneration: this.connectionGeneration } });

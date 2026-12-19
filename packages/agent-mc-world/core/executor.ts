@@ -620,6 +620,16 @@ function lastAbsoluteGoto(steps: readonly SkillCall[]): { x: number; y: number; 
   return { x: step.at[0] as number, y: step.at[1] as number, z: step.at[2] as number };
 }
 
+/** Same evidence at admission and dispatch. A new world, tile or terrain
+ * invalidates the observation in localStallFailureCount, without a second timer. */
+function stalledDeparture(bot:Bot, target:{x:number;z:number}): string|null {
+  if (flightState(bot).flying) return null;
+  const n=localStallFailureCount(bot,target);
+  if (n<2) return null;
+  const p=feetOf(bot);
+  return `在同一位置 (${p.x},${p.y},${p.z}) 朝该方向已连续 ${n} 次零位移受阻（已尝试重新居中与相邻干地换路）；暂缓原地重试，先换方向走到可达干地，保留原目标。站位或地形改变后再续行。`;
+}
+
 function firstAbsoluteGoto(steps: readonly SkillCall[]): { x: number; y: number; z: number } | null {
   const step = steps[0];
   if (step?.skill !== 'goto') return null;
@@ -948,16 +958,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             }
           }
         }
-        if (!flightState(bot).flying) {
-          const priorStalls = localStallFailureCount(bot, at);
-          if (priorStalls >= 2) {
-            const p = feetOf(bot);
-            throw new SkillBlocked(
-              `在同一位置 (${p.x},${p.y},${p.z}) 朝该方向已连续 ${priorStalls} 次零位移受阻（已尝试重新居中与相邻干地换路）；暂缓原地重试，需先移至相邻干地、改换入口或等待现场变化后再继续`,
-              [], 'local', 'control-no-progress',
-            );
-          }
-        }
+        const stalled=stalledDeparture(bot,at);
+        if (stalled) throw new SkillBlocked(stalled, [], 'local','control-no-progress');
         let walkProbes = await probe(at, goal, ['walk']);
         sceneProbes = walkProbes;
         const preference = preferExistingRoute(walkProbes);
@@ -2388,6 +2390,8 @@ export interface TaskAdmissionRejection {
   rule: string;
   review?: NoEffectPlanReview;
   existingTask?: { id:number; phase:'running'|'waiting' };
+  /** Only identical physical work, never a partial overlap or a fresh dispatch. */
+  sameAction?: true;
 }
 
 export interface TaskAdmissionDecision {
@@ -3011,6 +3015,8 @@ export class Executor {
         ? unsupportedLanding(botForInspection) : null, 'flight.landing-unavailable', 'correction')
       ?? refusal(this.knownEmptyLanding(task.steps[0], botForInspection), 'flight.unsupported-target', 'correction')
       ?? refusal(this.duplicateEscapeNote(task.steps), 'combat.already-escaping', 'wait')
+      ?? refusal(this.immediateDepartureNote(task.steps,mode), 'navigation.stalled-departure', 'repeat')
+      ?? refusal(this.impossibleMealNote(task.steps,mode), 'eat.missingItem','correction')
       ?? refusal(this.repeatedBlockedTargetNote(task.steps, at), 'navigation.repeated-blocked-target', 'repeat')
       ?? refusal(this.duplicateActiveCombatAttackNote(task.steps), 'combat.already-engaging', 'wait')
       ?? refusal(this.immediateAttackTargetNote(task.steps, mode), 'attack.noTarget', 'correction')
@@ -3038,7 +3044,7 @@ export class Executor {
       return {
       receipt: `[${this.clock(at)}] 这一单我没接:${refused.text}${echoText ? `\n${echoText}` : ''}`,
       accepted: false,
-      rejection: { kind, rule: refused.rule, ...(refused.cause ? {cause:refused.cause} : {}), ...(refused.rule==='queue.pending' && duplicate ? { existingTask:duplicate.existingTask } : {}) },
+      rejection: { kind, rule: refused.rule, ...(refused.cause ? {cause:refused.cause} : {}), ...(refused.rule==='queue.pending' && duplicate ? { existingTask:duplicate.existingTask, ...(duplicate.sameAction ? {sameAction:true as const} : {}) } : {}) },
       };
     }
     // 受理了才进打转账;没接的那几单不算她"下过一次"。快照要在 pump 之前取
@@ -3164,32 +3170,32 @@ export class Executor {
   }
 
   private duplicatePendingNote(steps: readonly SkillCall[], mode: QueueMode) {
-    const keep=(id:number,text:string)=>({text:text+'。终态由事件流送达，无新需求可结束本轮，无需轮询或重交。',
+    const keep=(id:number,text:string,sameAction=false)=>({text:text+'。终态由事件流送达，无新需求可结束本轮，无需轮询或重交。',
+      ...(sameAction ? {sameAction:true as const} : {}),
       existingTask:{id,phase:this.task?.id===id?'running' as const:'waiting' as const}});
     const key = exactTaskKey(steps);
     const active = this.task;
-    if (active && exactTaskKey(active.steps) === key) {
-      return keep(active.id,`任务#${active.id} 正在做同一整单；原任务与队列保留`);
+    if (active && !active.flag.aborted && exactTaskKey(active.steps) === key) {
+      return keep(active.id,`任务#${active.id} 正在做同一整单；原任务与队列保留`,actionSemanticKey(steps)!==null);
     }
     const pending = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
       .find((task) => task && exactTaskKey(task.steps) === key);
-    if (pending) return keep(pending.id,`任务#${pending.id} 已在队列里；原任务与队列保留`);
+    if (pending) return keep(pending.id,`任务#${pending.id} 已在队列里；原任务与队列保留`,actionSemanticKey(steps)!==null);
     // Semantic action deduplication: changing only trailing read-only observe/look/probe
     // parameters while the exact same physical actions are already running or queued must
     // NOT enqueue a duplicate copy (which previously triggered self-cancelling mc_stop loops).
-    if (mode !== 'now') {
-      const semKey = actionSemanticKey(steps);
-      if (semKey !== null) {
-        if (active && actionSemanticKey(active.steps) === semKey) {
-          return keep(active.id,
-            `任务#${active.id} 正在执行相同的实际行动步骤（仅末尾观察或只读参数不同）；原任务与队列保留，未重复入队。如需扩大观察范围，等原任务到达后再单独调用 mc_observe，勿用 mc_stop 叫停`);
-        }
-        const semPending = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
-          .find((task) => task && actionSemanticKey(task.steps) === semKey);
-        if (semPending) {
-          return keep(semPending.id,
-            `任务#${semPending.id} 已排入相同的实际行动步骤（仅末尾观察或只读参数不同）；原任务与队列保留，未重复入队`);
-        }
+    const semKey = actionSemanticKey(steps);
+    if (semKey !== null) {
+      // A new read tail cannot preempt the same live effects, even with "now".
+      // A handoff often resubmits just the uncompleted suffix of a batch.
+      if (active && !active.program && !active.flag.aborted && (actionSemanticKey(active.steps) === semKey
+        || (active.stepIndex > 0 && actionSemanticKey(active.steps.slice(active.stepIndex)) === semKey))) {
+        return keep(active.id,`任务#${active.id} 正在执行相同的实际行动步骤；原任务与队列保留，未重复入队。观察范围可另查，勿用 mc_stop 叫停`,true);
+      }
+      if (mode !== 'now') {
+        const waiting = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
+          .find(t=>t && !t.program && actionSemanticKey(t.steps)===semKey);
+        if (waiting) return keep(waiting.id,`任务#${waiting.id} 已排入相同的实际行动步骤；未重复入队`,true);
       }
     }
     // Reordering generic mob types while a combat session owns the body
@@ -4684,6 +4690,25 @@ export class Executor {
         this.targetClusterFailures.delete(key);
       }
     }
+  }
+
+  // A future queued action may start with a different inventory and position.
+  private immediateDepartureNote(steps:readonly SkillCall[],mode:QueueMode):string|null {
+    const target=firstAbsoluteGoto(steps);
+    if (!target || (mode!=='now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain))) return null;
+    const bot=this.opts.getBot();
+    if (!bot?.entity?.position || !bot.entity.onGround || (bot as Bot & {vehicle?:unknown}).vehicle || bodyInWater(bot)) return null;
+    return stalledDeparture(bot,target);
+  }
+
+  private impossibleMealNote(steps:readonly SkillCall[],mode:QueueMode):string|null {
+    const first=steps[0];
+    if (first?.skill!=='eat' || (mode!=='now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain))) return null;
+    const bot=this.opts.getBot();
+    if (!bot?.inventory || !(bot.food<=6) || bot.currentWindow || !inventoryReadConfirmed(bot)) return null;
+    const note=precheckSteps(bot,[first],this.precheckDeps(bot))[0]?.note;
+    if (!note || !['eat.noStock','eat.none'].includes(note.rule)) return null;
+    return note.text+'。口粮尚未到手，不打断当前动作；先脱险或找安全食物，可在同一单先取再吃。';
   }
 
   private repeatedBlockedTargetNote(steps: readonly SkillCall[], now: number): string | null {

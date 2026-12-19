@@ -87,15 +87,17 @@ describe('item selection feedback follows the execution contract', () => {
     await expect(skillBook(bot,{skill:'book',pages:['a']},{aborted:()=>false} as never))
       .rejects.toMatchObject({code:'book-not-writable', source:'local'});
   });
-  it.each(['use', 'equip'] as const)('rejects a localized label before %s and reports the real ID', async skill => {
+  it.each(['use', 'equip'] as const)('rejects an untranslated display label before %s and reports the real ID', async skill => {
     const r = rig();
-    const call = { skill, item: '水桶', ...(skill === 'use' ? { at: AT } : {}) } as SkillCall;
+    const call = { skill, item: 'Water Bucket', ...(skill === 'use' ? { at: AT } : {}) } as SkillCall;
     const note = precheckStep(r.bot, call, r.deps);
     expect(note).toMatchObject({ level: 'hard', rule: `${skill}.noStock` });
     expect(note!.text).toContain('未命中当前库存');
     expect(note!.text).toContain('water_bucket');
     expect(note!.text).not.toContain('包里没有水桶');
-    expect(invItemNamed(r.bot, '水桶')).toBeUndefined();
+    expect(invItemNamed(r.bot, 'Water Bucket')).toBeUndefined();
+    expect(invItemNamed(r.bot, '水桶')).toBe(r.stack);
+    expect(precheckStep(r.bot, { ...call, item:'水桶' } as SkillCall, r.deps)).toBeNull();
     const work = skill === 'use'
       ? useOnce(r.bot, call as Extract<SkillCall, { skill: 'use' }>, { aborted: () => false } as never)
       : skillEquip(r.bot, call as Extract<SkillCall, { skill: 'equip' }>);
@@ -110,7 +112,8 @@ describe('item selection feedback follows the execution contract', () => {
 
   it('distinguishes a real missing item from a label mismatch, including offhand stock', () => {
     const r = rig('water_bucket', true);
-    expect(precheckStep(r.bot, { skill: 'equip', item: '水桶' }, r.deps)?.text).toContain('water_bucket');
+    expect(precheckStep(r.bot, { skill: 'equip', item: 'Water Bucket' }, r.deps)?.text).toContain('water_bucket');
+    expect(precheckStep(r.bot, { skill: 'equip', item: '水桶' }, r.deps)).toBeNull();
     expect(precheckStep(r.bot, { skill: 'equip', item: 'water_bucket' }, r.deps)).toBeNull();
     expect(noSuchItem(r.bot, 'iron_pickaxe').code).toBe('inventory-selector-unmatched');
     expect(noSuchItem(r.bot, 'iron_pickaxe').message).toContain('包里没有铁镐');

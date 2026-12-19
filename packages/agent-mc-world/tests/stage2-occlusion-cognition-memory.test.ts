@@ -99,7 +99,7 @@ describe('occlusion diagnostics, cognition retry, idle wander suppression & Stag
     expect(world.diag.write).toHaveBeenCalledWith(expect.objectContaining({ event: 'cognition-transient-retry' }));
   });
 
-  it('suppresses canWander while analysis/design is running or within 45s after task on active goal', () => {
+  it('suppresses canWander while analysis/design is running or within 12s after task on active goal', () => {
     const bot = {
       entity: { id: 1, position: new Vec3(0.5, 64, 0.5) },
       entities: {},
@@ -118,12 +118,12 @@ describe('occlusion diagnostics, cognition retry, idle wander suppression & Stag
     expect(world.canWander()).toBe(false);
     world.analysisJobs = { hasAnyActive: () => false };
 
-    // Recent finished task (<45s) with active goal suppresses wander
-    world.lastFinishedTask = { at: Date.now() - 5_000 };
+    // A blocked task also needs the handoff interval for a new approach.
+    world.lastFinishedTask = { at: Date.now() - 5_000, kind:'blocked' };
     expect(world.canWander()).toBe(false);
 
-    // Older finished task (>45s) re-enables wander
-    world.lastFinishedTask = { at: Date.now() - 60_000 };
+    // Older finished task (>12s) re-enables wander
+    world.lastFinishedTask = { at: Date.now() - 13_000, kind:'done' };
     expect(world.canWander()).toBe(true);
   });
 

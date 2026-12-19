@@ -4,6 +4,8 @@
  * 每一次存取都以回读槽位为准;开窗与账本在 containers.ts。
  */
 import type { Bot } from 'mineflayer';
+import { emergencyTakeGuard } from './emergency-supply.ts';
+import { carriedItemVariant } from './carried-inventory.ts';
 import { transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
 import { assertInventoryClicksReady, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
   isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
@@ -1387,7 +1389,10 @@ export async function skillTakeAt(
   ctx: SkillContext,
 ): Promise<string> {
   const cell = resolveAt(bot, call.at!);
-  await approachContainer(bot, () => reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: true }));
+  const rescue = emergencyTakeGuard(call);
+  if (rescue) {
+    if (!rescue()) throw new SkillBlocked('补给条件已变化，未移动或打开容器');
+  } else await approachContainer(bot, () => reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: true }));
   checkAbort(ctx);
   const block = blockAtCell(bot, cell);
   if (!block) throw new SkillBlocked(`${cellText(cell)} 所在区块没加载`);
@@ -1564,6 +1569,11 @@ export async function takeFromChestAt(
     await show.beat('open');
     const matches = (typeof chest.containerItems === 'function' ? chest.containerItems() : [])
       .filter((i: InvItem) => pred(i.name, i));
+    const rescue=emergencyTakeGuard(call);
+    if (rescue && (!rescue() || chest.inventoryStart !== 27 || detectNestedContainerMenu(chest)
+      || !matches.length || matches.some(it => carriedItemVariant(it,itemCustomName(it))))) {
+      throw new SkillBlocked('应急口粮未能在本人单箱中确认，未取物');
+    }
     if (matches.length === 0 && call.item) {
       const candidateMenu = detectNestedContainerMenu(chest);
       if (candidateMenu) {

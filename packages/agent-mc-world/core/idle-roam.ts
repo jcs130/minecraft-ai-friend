@@ -142,6 +142,9 @@ export function sampleIdleRoam(bot: Bot, anchor: Point, random = Math.random): I
       for(const dy of wet?[0,1]:[0,1,-1,2,-2]) {
         if(performance.now()>=deadline) break;
         const destination={x,y:Math.floor(origin.y)+dy,z};
+        // A diagonal two-block sample can round down to the adjacent tile.
+        // Do not shuffle at a hazard edge. A one-block exit from water remains valid.
+        if (!wet && Math.hypot(x-Math.floor(origin.x),z-Math.floor(origin.z))<2) continue;
         if(distance(destination,anchor)>11 || !dryCell(bot,destination)) continue;
         const below=bot.blockAt(new Vec3(x,destination.y-1,z),false);
         if(!below?.shapes?.length)continue;

@@ -373,7 +373,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       'Optionally track projects in this world in five slots (#1..#5). '
       + 'Operations (one per call): {} lists slots; no top-level status/action; add:{text,plan:[{id?,dependsOn?,do,verify|judgment}],kind?,target?,projectId?,siteId?,structureId?}; '
       + 'revise:{slot,expectedRevision,text,plan,reason} (reason optional); milestone:{slot,step,judgment,evidenceId?}; '
-      + 'reopen:{slot,step,reason}; block:{slot,reason,step?}; defer with pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; cancel permanently with drop:{slot,expectedRevision,reason}. Actions can run without a slot. '
+      + 'reopen:{slot,step,reason}; block:{slot,reason,step?,kind?} (material_shortage keeps stock); defer with pause:slot; resume:slot; anchorSign:{slot,pos,dimension?,text?}; done:slot; cancel permanently with drop:{slot,expectedRevision,reason}. Actions can run without a slot. '
       + 'Try alternatives when blocked. Keep the slot while doing other work. Recheck before resuming. '
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
       + 'the supplied predicate; it does not check its semantic relevance. Use judgment with actual '
@@ -476,8 +476,9 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         },
         block: {
           type: 'object',
-          description: '标记目标或步骤受阻（暂停材料预留）。',
+          description: '受阻保留计划。明确缺料时保留用料，实测随身补齐登记的缺口后恢复，不自动施工或交付。',
           properties: {
+            kind: { type:'string', enum:['material_shortage','access','dependency','other'], description:'仅缺料选 material_shortage。权限选 access，等队友等前置条件选 dependency。' },
             slot: { type: 'integer', minimum: 1, maximum: GOAL_SLOTS },
             reason: { type: 'string' },
             step: { anyOf: [{ type: 'integer' }, { type: 'string' }], description: '1 起序号、id 或唯一完整步骤文字。' },
