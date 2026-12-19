@@ -290,24 +290,27 @@ describe('sealed cavity detection, blueprint auto-unseal, and self-enclosure gua
     expect(wouldSelfEncloseOnPlace(bot, { x: 3, y: 72, z: 0 })).toBe(false);
   });
 
-  it.each(['owned','lost ack','no proof','another world','another project','failed fill'])('only opens verified caps and restores on a failed fill: %s', async mode => {
+  it.each(['owned','side access','lost ack','no proof','another world','another project','failed fill'])('only opens verified caps and restores on a failed fill: %s', async mode => {
+    const sideAccess = mode === 'side access';
     const blocks = new Map<string, any>();
     for (let x = -3; x <= 3; x++) {
       for (let y = 78; y <= 85; y++) {
         for (let z = -3; z <= 3; z++) {
-          blocks.set(`${x},${y},${z}`, makeCell(y <= 81 ? 'cobblestone' : 'air', x, y, z));
+          const floor = sideAccess && x >= 1 ? 80 : 81;
+          blocks.set(`${x},${y},${z}`, makeCell(y <= floor ? 'cobblestone' : 'air', x, y, z));
         }
       }
     }
     // Buried air pocket at (0,80,0) sealed under blueprint cap (0,81,0) cobblestone
     blocks.set('0,80,0', makeCell('air', 0, 80, 0));
+    if (sideAccess) blocks.set('0,82,0', makeCell('stone', 0, 82, 0));
 
     const cobbleItem = { name: 'cobblestone', type: 4, count: 64 };
     const pickItem = { name: 'iron_pickaxe', type: 257, count: 1 };
     const dug: string[] = [];
     const placedCells: string[] = [];
     const bot: any = {
-      entity: { position: new Vec3(1.5, 82, 0.5), height: 1.8 },
+      entity: { position: sideAccess ? new Vec3(2.5, 81, 0.5) : new Vec3(1.5, 82, 0.5), height: 1.8 },
       heldItem: cobbleItem,
       game: { dimension: 'minecraft:overworld' },
       inventory: { items: () => [cobbleItem, pickItem] },
@@ -353,7 +356,7 @@ describe('sealed cavity detection, blueprint auto-unseal, and self-enclosure gua
     } as unknown as SkillContext;
 
     const build = () => skillBuild(bot, { skill: 'build', material: 'cobblestone', anchors: [[0, 80, 0]] }, ctx, undefined, { inBlueprint: true, site: 'pavilion-v1' });
-    if (mode !== 'owned' && mode !== 'lost ack') {
+    if (mode !== 'owned' && mode !== 'lost ack' && !sideAccess) {
       await expect(build()).rejects.toThrow();
       expect(dug).toEqual(mode==='failed fill'?['0,81,0']:[]);
       expect(placedCells).toEqual(mode==='failed fill'?['0,81,0']:[]);
@@ -362,9 +365,9 @@ describe('sealed cavity detection, blueprint auto-unseal, and self-enclosure gua
     }
     const out = await build();
     expect(out).toContain('(0, 80, 0)');
-    expect(dug).toContain('0,81,0');
-    expect(placedCells).toContain('0,80,0');
-    expect(placedCells).toContain('0,81,0');
+    expect(dug).toEqual(['0,81,0']);
+    expect(placedCells).toEqual(['0,80,0', '0,81,0']);
+    if (sideAccess) expect(blocks.get('0,82,0')?.name).toBe('stone');
     expect(blocks.get('0,80,0')?.name).toBe('cobblestone');
     expect(blocks.get('0,81,0')?.name).toBe('cobblestone');
   });
