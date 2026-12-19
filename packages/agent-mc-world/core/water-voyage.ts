@@ -259,6 +259,7 @@ export function classifyWaterCrossing(
 
   const scanLimit = opts?.maxScan ?? 32;
   const targetScan = Math.min(scanLimit, Math.max(1, Math.ceil(targetDistance)));
+  const maxLoopScan = Math.min(scanLimit + 12, 48);
   const baseY = Math.floor(pos.y);
   let waterBlocks = 0;
   let maxWaterRun = 0;
@@ -270,9 +271,13 @@ export function classifyWaterCrossing(
   let openEnded = false;
   let lastColumnKey = '';
 
-  // 先扫描到目标距离；若目标恰好落在未见对岸的水面中，沿同一方向继续前探至 scanLimit，
-  // 防止 12-20 格短途入海 goto 因提前截断而被误判为小水沟。
-  for (let d = 0; d <= scanLimit; d++) {
+  // 先扫描到目标距离；若目标落在未见对岸的水面中，沿同一方向继续前探完整水面宽度（离岸 ≥4 格出发时补足入水后的 30 格水面扫描），
+  // 防止离岸 8–12 格出发时因总距截断把 20–30 格有限河道误判为无尽开阔水域。
+  for (let d = 0; d <= maxLoopScan; d++) {
+    const effectiveLimit = entryDistance !== null && entryDistance >= 4
+      ? Math.min(maxLoopScan, entryDistance + Math.min(scanLimit, 30))
+      : scanLimit;
+    if (d > effectiveLimit) break;
     if (d > targetScan && (entryDistance === null || oppositeBank !== null || currentWaterRun === 0)) {
       break;
     }
@@ -404,13 +409,17 @@ export function assessShoreEmbarkation(
   const carried = carriedBoatItems(bot);
   if (carried.length > 0) {
     const boat = carried[0]!;
+    const nearbyBoat = visibleEmptyBoatsNear(bot, 12)[0];
     // The first water column is a route sample, often touching the bank or
     // under the player. Only the actual launch can check the ray and hull.
     const edge = crossing.firstWaterCell ? `水边[${crossing.firstWaterCell.join(',')}]仅标水域边界。` : '';
     const approach = crossing.entryDistance > 3 && crossing.lastShoreCell
       ? `先走到水边干燥岸点 [${crossing.lastShoreCell.join(', ')}]，`
       : `在当前岸点 ${shoreCell}，`;
-    const launchStep = `${edge}${approach}用 {"skill":"use","item":"${boat.name}"} 自动选开阔水面放船，不用 swap_hands；按新船回执 entityId 上船。`;
+    const reuseNote = nearbyBoat
+      ? `（岸边 ${nearbyBoat.distance} 格已有可见空船 ${nearbyBoat.name}#${nearbyBoat.entityId}，也可直接 {"skill":"ride","target":"boat","entityId":${nearbyBoat.entityId}} 上船以免重复放船）`
+      : '';
+    const launchStep = `${edge}${approach}用 {"skill":"use","item":"${boat.name}"} 自动选开阔水面放船，不用 swap_hands；按新船回执 entityId 上船。${reuseNote}`;
     return {
       action: 'use_carried_boat',
       boatName: boat.name,

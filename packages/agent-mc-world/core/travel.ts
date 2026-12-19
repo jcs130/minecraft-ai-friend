@@ -1800,6 +1800,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   let clearedEscape = false;
   let noPath = false;
   let noPathEmpty = false;
+  let emptyPartial = false;
   let lastPathStatus: string | null = null;
   // Upstream goto resolves an empty noPath result before checking its status.
   // Keep only the result of this owned goal, without changing the path or retrying here.
@@ -1807,7 +1808,9 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     if (bot.pathfinder.goal === goal && goalOwnerKind(bot) === 'task') {
       lastPathStatus = typeof result.status === 'string' ? result.status : null;
       noPath = result.status === 'noPath';
-      noPathEmpty = noPath && (!Array.isArray(result.path) || result.path.length === 0);
+      const empty = !Array.isArray(result.path) || result.path.length === 0;
+      noPathEmpty = noPath && empty;
+      emptyPartial = result.status === 'partial' && empty;
     }
   };
   bot.on?.('path_update', onPath);
@@ -1907,7 +1910,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
       const zeroControlMs = zeroControlSince === null ? 0 : now - zeroControlSince;
       const zeroControlStalled = zeroControlSince !== null && zeroControlMs >= GOTO_ZERO_CONTROL_STALL_MS;
       const idleLimitMs = motionSinceProgress === false
-        ? (noPathEmpty ? 1_200 : GOTO_PLANNING_STALL_MS)
+        ? ((noPathEmpty || emptyPartial) ? 1_200 : GOTO_PLANNING_STALL_MS)
         : GOTO_STALL_MS;
       if (best !== Infinity && (working
         ? now - bestAt > GOTO_WORK_STALL_MS
@@ -2185,9 +2188,26 @@ export function stallBlocked(bot: Bot, s: Stall, unwedged: number | null = null)
     && (effectiveMovementPosture(bot) === 'sneak' || bot.getControlState?.('sneak') === true)
     ? '；当前正处于潜行蹲伏状态(posture:"sneak")，潜行会锁死箱子/台阶边缘导致无法下步；若非潜行脱险，先用 mc_policy {"posture":"auto"} 恢复正常行走'
     : '';
+  let legObstruction = '';
+  if (s.activity === 'planning' && s.leg && typeof bot.blockAt === 'function') {
+    const legFeet = bot.blockAt(new Vec3(s.leg.x, s.leg.y, s.leg.z));
+    const legHead = bot.blockAt(new Vec3(s.leg.x, s.leg.y + 1, s.leg.z));
+    const legAboveHead = bot.blockAt(new Vec3(s.leg.x, s.leg.y + 2, s.leg.z));
+    const legSupport = bot.blockAt(new Vec3(s.leg.x, s.leg.y - 1, s.leg.z));
+    if (legFeet?.boundingBox === 'block') {
+      const topClear = legHead?.boundingBox === 'empty' && !WATER_BLOCKS.has(legHead.name)
+        && legAboveHead?.boundingBox === 'empty' && !WATER_BLOCKS.has(legAboveHead.name);
+      legObstruction = `；落点格 ${cellText(s.leg)} 本身是实心${zhName(legFeet.name)}无法站入`
+        + (topClear ? `，可改去上方 ${cellText({ x: s.leg.x, y: s.leg.y + 1, z: s.leg.z })}` : '');
+    } else if (legHead?.boundingBox === 'block') {
+      legObstruction = `；落点头部格 ${cellText({ x: s.leg.x, y: s.leg.y + 1, z: s.leg.z })} 被${zhName(legHead.name)}挡住，净空不足 2 格`;
+    } else if (legFeet?.boundingBox === 'empty' && legSupport?.boundingBox === 'empty' && !WATER_BLOCKS.has(legSupport.name)) {
+      legObstruction = `；落点下方 ${cellText({ x: s.leg.x, y: s.leg.y - 1, z: s.leg.z })} 是${zhName(legSupport.name)}，缺乏实体落脚支撑`;
+    }
+  }
   return new SkillBlocked(
     `${head}(最近到过 ${s.metric} ${fmtDist(s.best)} 格,现在 ${s.metric} ${fmtDist(s.now)} 格),` +
-    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${perchedPartial}${sneakLock}${boatNote}`,
+    `人在 ${cellText(s.at)},脚下${under ? '是' + zhName(under.name) : '方块未读取'}${legObstruction}${perchedPartial}${sneakLock}${boatNote}`,
     [], 'local', s.activity === 'planning' ? 'pathfinder-planning-stalled'
       : s.wedged ? 'control-no-progress' : undefined,
   );

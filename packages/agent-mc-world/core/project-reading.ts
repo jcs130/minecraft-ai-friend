@@ -9,11 +9,21 @@ interface SiteReading {
   totalCells?: number;
 }
 
+export interface ProjectLiveReading {
+  matched: number;
+  total: number;
+  conflicts: number;
+  orientationConflicts?: number;
+  foreignConflicts?: number;
+  allRemainingConflicted?: boolean;
+  conflictSample?: string;
+}
+
 /** A read model, not another journal. The original goal and its predicates
  * stay intact. Never turn inventory, a material lead or a cursor into a pass. */
 export function projectReading(goal: MinecraftGoal, site: SiteReading | undefined,
   materials: readonly GoalMaterialRow[], pending: ReadonlySet<string>, free: number | null,
-  position?: {x: number; z: number}, live?: {matched:number; total:number; conflicts:number}) {
+  position?: {x: number; z: number}, live?: ProjectLiveReading) {
   const key = goal.blueprint;
   if (!key || goal.status === 'paused' || !site || (site.startedAt == null && !site.protectExisting)
     || site.anchor.length !== 3 || !site.anchor.every(Number.isSafeInteger)) return;
@@ -49,9 +59,23 @@ export function projectReading(goal: MinecraftGoal, site: SiteReading | undefine
   const lead = gaps.find(r=>r.lead);
   const need = gaps.find(r=>r.missing && !r.lead && r.item!=='water_bucket');
   const verify = '从安全外沿换侧站位复测可见放置面，别拆主体或在原位重试。';
+  const foreignConflicts = current ? (live.foreignConflicts ?? 0) : 0;
+  const orientationConflicts = current ? (live.orientationConflicts ?? 0) : 0;
+  const conflictSample = current && live.conflictSample ? `（${live.conflictSample}）` : '';
+  const retrofitConflictBlocked = Boolean(current && live.conflicts > 0 && !gaps.length && site.protectExisting && foreignConflicts > 0);
+  const orientationConflictBlocked = Boolean(current && live.conflicts > 0 && !gaps.length && orientationConflicts > 0);
+  const allConflictBlocked = Boolean(current && live.conflicts > 0 && !gaps.length && live.allRemainingConflicted);
   let next: string;
   if (incomplete) next = '余料未知，先回工地附近复测，不按旧缺口补采。';
-  else if (!gaps.length) next = held.length ? '清单用料已随身备够，回工地' + verify : '回工地核对剩余格与净空，按全图验收。';
+  else if (retrofitConflictBlocked && orientationConflictBlocked) {
+    next = `清单用料已随身备够，但现场有 ${live!.conflicts} 处冲突${conflictSample}：既有建筑占格不可硬拆，核实属原结构后用 mc_blueprint patch 改为 minecraft:structure_void 或移至空位并 accept；同材质朝向/形态不符格核准属自建后先单格拆除再按图重放，或 patch 对齐朝向，勿在原位反复换侧重试。`;
+  } else if (retrofitConflictBlocked) {
+    next = `清单用料已随身备够，但现场有 ${live!.conflicts} 处既有占格冲突${conflictSample}，不可硬拆主体；核实属原结构后用 mc_blueprint patch 将冲突格改为 minecraft:structure_void 或移至空位再 accept，勿在原位反复换侧重试。`;
+  } else if (orientationConflictBlocked && allConflictBlocked) {
+    next = `清单用料已随身备够，但剩余格均存在同材质朝向/形态冲突${conflictSample}，无法直接覆盖；核准属自建后先单格拆除再按图重放，或用 mc_blueprint patch 对齐现场朝向。`;
+  } else if (allConflictBlocked) {
+    next = `清单用料已随身备够，但所有剩余待建格均被占格冲突${conflictSample}；先用 mc_blueprint inspect 逐格核实，确认属可清杂物/自建块时按格清理，属受保护结构时用 mc_blueprint patch 调整蓝图再 accept。`;
+  } else if (!gaps.length) next = held.length ? '清单用料已随身备够，回工地' + verify : '回工地核对剩余格与净空，按全图验收。';
   else if (own) {
     const s = own.sources[0];
     next = '先核对自有' + (s.at?'箱['+s.at.join(',')+']':'储物') + '，确认后取' + own.item + '×' + Math.min(s.count,own.retrieve,64) + '。';
@@ -73,6 +97,8 @@ export function projectReading(goal: MinecraftGoal, site: SiteReading | undefine
     ? '原箱走不通就换线索。箱['+alternative.lead.at.join(',')+']曾见'+alternative.item+'，先核归属与余量，有权才补差额×'+(alternative.required-alternative.carried)+'。'
     : missing && missing.item!=='water_bucket' && missing.required<=64
     ? '原路不通可先查本服配方；能自制且不占其他预留时，可用 craft_to_stock 补'+missing.item+'到随身'+missing.required+'个，按入包验收。'
+    : (retrofitConflictBlocked || allConflictBlocked)
+    ? `先用 mc_blueprint {"inspect":{"key":"${key}"}} 核对冲突局部坐标与摘要，再决定 patch 改图或单格清理；暂不处理就保留工程，改做能独立验收的小事。`
     : gaps.length ? '暂不可得就'+verify : '仍受阻就保留工程，改做能独立验收的小事。';
   const summary = state + (incomplete ? '，余量待复测' :
     (gaps.length ? '，随身不足 '+gaps.slice(0,4).map(r=>r.item+' '+r.carried+'/'+r.required).join('、') : '') +

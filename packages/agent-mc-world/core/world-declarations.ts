@@ -263,7 +263,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_review_view', tags: ['read'], bodyControl: 'independent', interruptible: true,
-    description: 'Top level: mode, purpose, focus (text). structure_survey only first/third. overview for seen terrain, submap BEV. godview 3D prebuild_review/build_critique: only camera/blueprint fields inside godview.',
+    description: 'Live VLM eyes (non-blocking) for surroundings, entrances, buildings, conflicts, companions & scenery. Top level: mode, purpose, focus (text). structure_survey only first/third. overview for seen terrain, submap BEV. godview 3D prebuild_review/build_critique: only camera/blueprint fields inside godview.',
     parameters: {
       type: 'object',
       additionalProperties: false,

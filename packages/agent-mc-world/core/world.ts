@@ -773,6 +773,14 @@ export class MinecraftWorld implements World {
     at: number;
     summary: string;
   } | null = null;
+  private lastVisualCapture: {
+    at: number;
+    pos: { x: number; y: number; z: number };
+    dimension: string;
+    scope: string;
+  } | null = null;
+  private connectedAtMs = 0;
+  private lastCommentarySnapshotAt = 0;
   private submapTrail: Array<{ x: number; z: number }> = [];
   private trailBot?: WeakRef<Bot>;
   private trailScope = '';
@@ -2920,6 +2928,9 @@ export class MinecraftWorld implements World {
     try { parts.push({ key: 'methods', text: this.methodLibrary().facts() }); }
     catch { parts.push({ key: 'methods', text: '[动作方法索引] 读取失败，已有方法状态未验证；mc_script {api:"authoring"} 可读编写及恢复入口。' }); }
     if (frontier) parts.push({ key: 'explorationPulse', text: renderExplorationPulse(frontier) });
+    const hasSiteConflict = goals.some(g => Boolean(g.blueprint && (this.billSurvey(g.blueprint, 'peek')?.counts.conflicts ?? 0) > 0));
+    const visualSight = this.visualSightCue(snap, observedAt, hasSiteConflict);
+    if (visualSight) parts.push({ key: 'visualSight', text: visualSight });
     if (bot) {
       parts.unshift({ key: 'identity', text: JSON.stringify({ realm: this.realmKey(), world: readWorldIdentity(bot),
         account: `${this.cfg.auth ?? 'offline'}:${bot.player?.uuid || bot.username}`, agent: this.cfg.memoryAgentId ?? this.botName }) });
@@ -5518,6 +5529,31 @@ export class MinecraftWorld implements World {
     return unitGuidance(key,live.units,live.counts.conflicts,this.stockNow().carried);
   }
 
+  /** Light, per-request reminder that live VLM eyes are available when the agent has not looked recently. */
+  private visualSightCue(snap: WorldSnapshot, now: number, hasSiteConflict: boolean): string | null {
+    if (!this.host?.reviewMinecraftScene || !this.bridge?.viewerUrl || this.bridge.viewerKind === 'basic') return null;
+    if (this.visualInFlight || this.analysisJobs.hasActive('view')) return null;
+    if (this.combat?.active || this.reflexes?.environmentOwnerKind || this.bodyInhibitReason) return null;
+    const scope = this.realmKey();
+    const dim = normalizeDimension(snap.dimension);
+    const prev = this.lastVisualCapture;
+    if (!prev || prev.scope !== scope || prev.dimension !== dim) {
+      if (this.connectedAtMs <= 0 || now - this.connectedAtMs < 45_000) return null;
+      return '[视觉视野] 本次在当前世界尚未实景看图；需要看清地形、建筑外观、出入口或风景时，可顺手调 mc_review_view {"mode":"third","focus":"..."}（独立后台分析，不占身体动作）。';
+    }
+    const ageMs = now - prev.at;
+    const moved = Math.hypot(snap.position.x - prev.pos.x, snap.position.z - prev.pos.z);
+    if (hasSiteConflict && ageMs >= 180_000) {
+      const mins = Math.max(1, Math.round(ageMs / 60_000));
+      return `[视觉视野] 当前工地存在占格/朝向冲突，且距上次实景观察已过 ${mins} 分钟；可调 mc_review_view {"mode":"third","focus":"..."}（建筑全景用 mode:"godview"）直观核对现场外观与阻挡。`;
+    }
+    if (ageMs >= 360_000 || (moved >= 64 && ageMs >= 90_000)) {
+      const mins = Math.max(1, Math.round(ageMs / 60_000));
+      return `[视觉视野] 距上次实景观察已过 ${mins} 分钟（水平移动约 ${Math.round(moved)} 格）；到新区域、看建筑外观或欣赏风景时，可顺手调 mc_review_view {"mode":"third","focus":"..."}（建筑全景用 mode:"godview"）。`;
+    }
+    return null;
+  }
+
   private projectDecisionLine() {
     const selected=this.scopedConstruction();
     if (!selected) return this.goalJourney ? this.accessReview() || undefined : undefined;
@@ -5526,9 +5562,19 @@ export class MinecraftWorld implements World {
     const {matched,total,conflicts}=live.counts;
     const supply=this.placementSupply(live.remaining);
     const units=this.constructionHint(key,live);
+    const conflictNote = !units && conflicts > 0 && matched < total
+      ? ((live.counts.conflictSample ? `占格 ${live.counts.conflictSample}。` : '')
+        + (this.blueprints.binding(key)?.protectExisting && (live.counts.foreignConflicts ?? 0) > 0
+          ? '既有建筑占格不可硬拆，核实属原结构后用 mc_blueprint patch 改图再 accept；'
+          : '')
+        + ((live.counts.orientationConflicts ?? 0) > 0
+          ? '同材质朝向/形态不符格核准属自建后单格重放或 patch 对齐朝向。'
+          : '先用 mc_blueprint inspect 逐格核对冲突后再处理。'))
+      : '';
     const action=goal.recheckHold
       ? '原目标仍受阻。只核验当前缺格、朝向和站位，取得条件变化的证据再决定是否恢复。'+unitInspection(key,live.units)
       : units ? (goal.status==='blocked' ? '先核对新方案与原阻碍，确认可恢复后再续。' : '')+units
+      : conflictNote ? conflictNote
       : supply.state==='ready' && matched<total && !conflicts
         ? '按当前图纸缺格换侧试放，勿照旧计划取料。' : '';
     return '#'+goal.slot+' '+key+' 实测'+matched+'/'+total+'格，余'+(total-matched)+'格，冲突'+conflicts+'格。'+supply.text+action;
@@ -7490,6 +7536,15 @@ export class MinecraftWorld implements World {
             throw err;
           }
           frame?.gallery.setReview(frame.id, { status: 'completed', text: summary });
+          const curPos = this.bridge?.bot?.entity?.position;
+          if (curPos) {
+            this.lastVisualCapture = {
+              at: Date.now(),
+              pos: { x: curPos.x, y: curPos.y, z: curPos.z },
+              dimension: normalizeDimension(this.bridge?.bot?.game?.dimension),
+              scope,
+            };
+          }
           const evidence = purpose === 'structure_survey' ? capture.text.split('\n').at(-1) : undefined;
           const finalText = [capture.text.split('\n')[0], evidence, summary].filter(Boolean).join('\n');
           if (op === 'view' && resolvedMode === 'godview' && godViewCacheKey) {
@@ -8355,6 +8410,12 @@ export class MinecraftWorld implements World {
         ...(dronePanelCam ? { cameraAt: dronePanelCam } : {}),
       });
       if (gallery && frameId) this.visualFrames.set(outcome, { id: frameId, gallery, ...(droneMeta ? { drone: droneMeta } : {}) });
+      this.lastVisualCapture = {
+        at: Date.now(),
+        pos: { x: after.x, y: after.y, z: after.z },
+        dimension: normalizeDimension(dimension),
+        scope: this.realmKey(),
+      };
       return outcome;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -10751,14 +10812,51 @@ export class MinecraftWorld implements World {
       return null;
     }
     if (d.unknown) return null;
-    const counts = { matched: d.matched, total: d.total,
-      conflicts: d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air'] };
+    let orientationConflicts = 0;
+    let foreignConflicts = 0;
+    const conflictPosSet = new Set<string>();
+    for (const c of d.conflicts) {
+      conflictPosSet.add(c.pos.join(','));
+      if (c.kind === 'wrong-block' && blockIdOf(c.actual) === blockIdOf(c.expect)) {
+        orientationConflicts++;
+      } else {
+        foreignConflicts++;
+      }
+    }
+    const remainingPlacementKeys: string[] = [];
+    for (const step of d.remaining) {
+      const cells = d.placements[step.index];
+      if (!cells?.length) continue;
+      for (const local of cells) {
+        remainingPlacementKeys.push(`${b.anchor[0] + local[0]},${b.anchor[1] + local[1]},${b.anchor[2] + local[2]}`);
+      }
+    }
+    const allRemainingConflicted = remainingPlacementKeys.length > 0
+      && remainingPlacementKeys.every(cellKey => conflictPosSet.has(cellKey));
+    const conflictSample = d.conflicts.slice(0, 4).map(c => {
+      const actualId = blockIdOf(c.actual).replace(/^minecraft:/, '');
+      const expectId = blockIdOf(c.expect).replace(/^minecraft:/, '');
+      const posStr = `[${c.pos.join(',')}]`;
+      return c.kind === 'wrong-block' && actualId === expectId
+        ? `${posStr}${expectId}(朝向/形态不符)`
+        : `${posStr}${actualId}→${expectId}`;
+    }).join('、');
+    const counts = {
+      matched: d.matched,
+      total: d.total,
+      conflicts: d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air'],
+      ...(orientationConflicts > 0 ? { orientationConflicts } : {}),
+      ...(foreignConflicts > 0 ? { foreignConflicts } : {}),
+      ...(allRemainingConflicted ? { allRemainingConflicted } : {}),
+      ...(conflictSample ? { conflictSample } : {}),
+    };
     const remaining = remainingPlacementBillSteps(d.remaining, d.placements);
     const matched = d.total > 0 && d.matched === d.total && !d.missing && !d.remaining.length
       && !d.conflictCounts['wrong-block'] && !d.conflictCounts['should-be-air'];
     const pct = matched ? 100 : Math.min(99, Math.round(100 * d.matched / Math.max(1, d.total)));
     if (!design.plan.steps.some(s => s.item === 'water_bucket')) {
-      const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格。已扣除实测符合的格子。';
+      const conflictNote = conflictSample ? `（占格 ${conflictSample}）` : '';
+      const text = '现场[' + b.anchor.join(',') + '] ' + d.matched + '/' + d.total + ' 格，冲突 ' + (d.conflictCounts['wrong-block'] + d.conflictCounts['should-be-air']) + ' 格' + conflictNote + '。已扣除实测符合的格子。';
       const candidates=remainingCandidates(d,b.anchor);
       const units=(b.startedAt!=null || (b.protectExisting && d.matched>0)) && d.remaining.length
         ? constructionUnits(bot,d,b.anchor,d.remaining,design.plan.checks) : undefined;
@@ -11937,6 +12035,9 @@ export class MinecraftWorld implements World {
     this.designCancellation?.abort();
     // 新连接还没有现场读数，不能沿用上一代连接的事实。
     this.requestFactsCache = null;
+    this.connectedAtMs = Date.now();
+    this.lastVisualCapture = null;
+    this.lastCommentarySnapshotAt = 0;
     const connectionGeneration = ++this.connectionGeneration;
     this.taskProgressReading.clear();
     this.taskProgressStallState = null;
@@ -15615,6 +15716,16 @@ export class MinecraftWorld implements World {
         phase:taskPhase,
         terminal:!['suspended','resumed','reflex'].includes(r.kind),goalCompleted:false,evidence:{receipt:reportText,steps:r.steps??[],...(goalMilestone?{goalMilestone}:{}),...(r.progress?{progress:r.progress}:{})}},
         meta: taskMeta });
+    if (!workSubtask && !['suspended', 'resumed', 'reflex'].includes(r.kind)
+      && this.bridge?.connected && Date.now() - this.lastCommentarySnapshotAt >= 20_000) {
+      queueMicrotask(() => {
+        if (this.shuttingDown || !this.bridge?.connected) return;
+        const nowAfterTask = Date.now();
+        if (nowAfterTask - this.lastCommentarySnapshotAt < 20_000) return;
+        const postTaskSnap = this.snapshot({ scanBlocks: false });
+        if (postTaskSnap) this.emitCommentarySceneSnapshot(postTaskSnap, nowAfterTask);
+      });
+    }
     if (r.kind === 'done' && r.lastSkill === 'goto'
       && (this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).afterArrival
       && q && !q.running && q.waiting.length === 0 && !q.hold) {
@@ -15837,6 +15948,7 @@ export class MinecraftWorld implements World {
     const dirty = anchorDue ? segs : segs.filter((g) => this.snapshotBaseline?.get(g.key) !== g.cmp);
     if (dirty.length === 0) return null;
     this.snapshotBaseline = new Map(segs.map((g) => [g.key, g.cmp]));
+    this.snapshotFullCommentaryText = this.buildCommentarySceneText(snap, now, segs);
     if (anchorDue) {
       this.snapshotAnchorPending = false;
       this.lastSnapshotFullAt = now;
@@ -15858,6 +15970,33 @@ export class MinecraftWorld implements World {
   }
   protected snapshotEventMeta: Record<string, unknown> | null = null;
   protected snapshotCommentaryProjection: { text: string; companions: Array<{ key: string; label: string }> } | null = null;
+  protected snapshotFullCommentaryText: string | null = null;
+  private buildCommentarySceneText(
+    snap: WorldSnapshot,
+    now: number,
+    segsInput?: Array<{ key: string; text: string; commentaryText?: string }>,
+  ): string | null {
+    const segs = segsInput ?? [
+      ...this.currentWorldSegments(snap),
+      { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
+      { key: 'goals', text: [this.returnHint(now), goalSnapshotLine(this.sceneGoals(snap, now).ordered, (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n') },
+    ];
+    const fullText = segs.map((g) => g.text).filter(Boolean).join('\n');
+    if (!fullText.trim()) return null;
+    const projection = this.commentarySnapshotProjection(segs, snap, fullText);
+    return (projection?.text ?? fullText).trim() || null;
+  }
+  private emitCommentarySceneSnapshot(
+    snap: WorldSnapshot,
+    now: number,
+    segsInput?: Array<{ key: string; text: string; commentaryText?: string }>,
+  ): void {
+    const safeText = this.buildCommentarySceneText(snap, now, segsInput);
+    if (!safeText) return;
+    this.lastCommentarySnapshotAt = now;
+    this.emit('minecraft.commentary.snapshot', `[Minecraft] ${safeText}`, false,
+      { deliver: false, trigger: 'debounce', tags: ['snapshot'] });
+  }
   private commentarySnapshotProjection(
     segs: Array<{ key: string; text: string; commentaryText?: string }>,
     snap: WorldSnapshot,
@@ -15898,13 +16037,17 @@ export class MinecraftWorld implements World {
     this.host.pushDeferred({
       type: 'minecraft.world.snapshot', senderKey: 'minecraft', tags: ['snapshot'], meta,
       render: () => {
+        this.snapshotFullCommentaryText = null;
         const text = this.renderSnapshotEvent();
         if (text && this.snapshotEventMeta) Object.assign(meta, this.snapshotEventMeta);
         const projection = this.snapshotCommentaryProjection;
         if (text) {
-          const safeText = projection?.text ?? text.replace(/^\[Minecraft\] /, '');
-          if (safeText.trim()) this.emit('minecraft.commentary.snapshot', `[Minecraft] ${safeText}`, false,
-            { deliver: false, trigger: 'debounce', tags: ['snapshot'] });
+          const safeText = this.snapshotFullCommentaryText ?? projection?.text ?? text.replace(/^\[Minecraft\] /, '');
+          if (safeText.trim()) {
+            this.lastCommentarySnapshotAt = Date.now();
+            this.emit('minecraft.commentary.snapshot', `[Minecraft] ${safeText}`, false,
+              { deliver: false, trigger: 'debounce', tags: ['snapshot'] });
+          }
         }
         return text;
       },
