@@ -8776,7 +8776,19 @@ export class MinecraftWorld implements World {
   protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void, onAccepted?:()=>void): string {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
-    if ('error' in op) return `[mc_goal 失败] ${op.error}`;
+    if ('error' in op) {
+      if (op.code === 'MATERIAL_SHORTAGE_DROP' && args.drop && typeof args.drop === 'object' && !Array.isArray(args.drop)) {
+        const slot = (args.drop as { slot?: unknown }).slot;
+        const goal = typeof slot === 'number' ? table.list.find(g => g.slot === slot) : undefined;
+        if (goal) {
+          const rows = this.currentGoalMaterials(true, [goal]);
+          if (rows.length > 0) {
+            return `[mc_goal 失败] ${op.error}\n当前随身与已观察箱内线索：${goalMaterialsText(rows, 8)}`;
+          }
+        }
+      }
+      return `[mc_goal 失败] ${op.error}`;
+    }
     if (op.kind==='block' && this.projectExecutions) {
       const receipt=this.projectExecutions.current(this.projectReference(),Date.now());
       if (receipt && receipt.reference.slot===op.slot && (!op.step || receipt.reference.step===op.step)) {
@@ -9004,7 +9016,10 @@ export class MinecraftWorld implements World {
       const plan = (args[op.kind] as {plan?:unknown} | undefined)?.plan;
       if (Array.isArray(plan) && plan.some(step=>typeof step?.verify==='string')) {
         const hint='文字 verify 已按 judgment 登记，需另核实。检查当前库存、位置或方块可用 verify 对象。';
-        if (revised) receipt=JSON.stringify({...JSON.parse(receipt),verificationNote:hint});
+        if (revised) {
+          const parsed = JSON.parse(receipt) as { verificationNote?: string };
+          receipt = JSON.stringify({ ...parsed, verificationNote: parsed.verificationNote ? `${hint} ${parsed.verificationNote}` : hint });
+        }
         else receipt+=' '+hint;
       }
     }

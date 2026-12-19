@@ -185,8 +185,8 @@ import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './n
 import { fmtDur, serverCommandView } from './receipt.ts';
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
-  findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, releaseBody,
-  renderRouteMenu, routeNote, setOwnedGoal, travelGoalReached, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
+  findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
+  renderRouteMenu, routeNote, setOwnedGoal, travelGoalReached, tryAlternateEntryStaging, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
   passiveWaterAscentBlocked,
 } from './travel.ts';
 import {
@@ -948,12 +948,25 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             }
           }
         }
+        if (!flightState(bot).flying) {
+          const priorStalls = localStallFailureCount(bot, at);
+          if (priorStalls >= 2) {
+            const p = feetOf(bot);
+            throw new SkillBlocked(
+              `在同一位置 (${p.x},${p.y},${p.z}) 朝该方向已连续 ${priorStalls} 次零位移受阻（已尝试重新居中与相邻干地换路）；暂缓原地重试，需先移至相邻干地、改换入口或等待现场变化后再继续`,
+              [], 'local', 'control-no-progress',
+            );
+          }
+        }
         let walkProbes = await probe(at, goal, ['walk']);
         sceneProbes = walkProbes;
         const preference = preferExistingRoute(walkProbes);
         let evidence: string = preference.evidence;
         let walk = call.walkOnly === true || !permitsTerrain || preference.walkOnly;
         let fallbackUsed = false;
+        let walkControlStalled = false;
+        let lastWalkError: SkillBlocked | undefined;
+        let stagingTried = false;
         let failedWalk: { signature: string; error: SkillBlocked } | undefined;
         let configuredProbes: RouteProbe[] | null | undefined;
         const readConfigured = async () => {
@@ -970,10 +983,13 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
           const freshPreference = !walk ? preferExistingRoute(probes) : null;
           if (freshPreference?.evidence === 'complete' || freshPreference?.evidence === 'partial') {
             const nextWalk = probes?.find(probe => probe.profile === 'walk');
-            if (failedWalk && nextWalk?.routeSignature === failedWalk.signature) {
+            if ((failedWalk && nextWalk?.routeSignature === failedWalk.signature)
+              || (walkControlStalled && (!failedWalk || !nextWalk?.routeSignature || nextWalk.routeSignature === failedWalk.signature))) {
               const configured = probes?.find(probe => probe.profile === 'style');
               if (configured?.status !== 'complete' || !configured.routeSignature
-                || configured.routeSignature === failedWalk.signature) throw failedWalk.error;
+                || (failedWalk && configured.routeSignature === failedWalk.signature)) {
+                throw failedWalk?.error ?? lastWalkError!;
+              }
             } else {
               walk = true; walkProbes = nextWalk ? [nextWalk] : null; probes = walkProbes;
               evidence = 'existing-route-refreshed';
@@ -1010,19 +1026,38 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             await gotoGoal(bot, goal, ctx);
             return;
           } catch (error) {
+            if (error instanceof SkillBlocked && error.code === 'control-no-progress' && !flightState(bot).flying) {
+              const fails = recordLocalStall(bot, at);
+              if (!stagingTried && fails === 1) {
+                stagingTried = true;
+                if (await tryAlternateEntryStaging(bot, at, ctx)) {
+                  configuredProbes = undefined;
+                  walkProbes = await probe(at, goal, ['walk']);
+                  sceneProbes = walkProbes;
+                  continue;
+                }
+              }
+            }
             if (!walk || fallbackUsed || call.walkOnly || !permitsTerrain || !(error instanceof SkillBlocked)
               || error.code === 'navigation-location-changed') throw error;
             const noPathError = error.code === 'pathfinder-no-path';
+            const controlStallError = error.code === 'control-no-progress';
+            if (controlStallError) {
+              walkControlStalled = true;
+              lastWalkError = error;
+            }
             // The native walking attempt can move the body or change the scene.
             // Never reuse the pre-departure route to authorize terrain changes.
             configuredProbes = await probe(at, goal);
             sceneProbes = configuredProbes;
+            const walkSig = walkProbes?.[0]?.routeSignature;
             const provenTerrain = !noPathError
-              && (configuredProbes?.some(p => (p.profile === 'style' || p.profile === 'dig') && p.status === 'complete') ?? false);
+              && (configuredProbes?.some(p => (p.profile === 'style' || p.profile === 'dig')
+                && p.status === 'complete'
+                && (!controlStallError || (Boolean(p.routeSignature) && p.routeSignature !== walkSig))) ?? false);
             if (!noPathError && !provenTerrain) throw error;
             checkAbort(ctx);
-            const signature = walkProbes?.[0]?.routeSignature;
-            if (signature) failedWalk = { signature, error };
+            if (walkSig) failedWalk = { signature: walkSig, error };
             walk = false;
             fallbackUsed = true;
             evidence = noPathError ? 'execution-no-path' : 'configured-route-proven';

@@ -1054,6 +1054,24 @@ function missingSocialResult(step: GoalPlanStep, note: string): string | null {
   return null;
 }
 
+// A sufficiency check ("is material enough?") must not be accepted as complete
+// when the closing note still admits shortage or needing to gather more.
+// Steps whose criterion explicitly asks to record/list gaps remain allowed.
+function shortageContradictsStep(step: GoalPlanStep, note: string): boolean {
+  const criterion = [step.do, step.judgment ?? ''].join(' ');
+  const expectsSufficiency = /(?:是否够|够不够|够用|足够|备够|备齐|齐全|充足|准备就绪|\b(?:enough|sufficient)\b)/iu.test(criterion);
+  if (!expectsSufficiency) return false;
+  if (/(?:记录.{0,8}缺口|列出.{0,8}缺口|缺口|盘点并记录|统计|核清.{0,8}缺口)/u.test(step.judgment ?? '')) return false;
+  const shortage = /(?:材料|物资|原料|木料|原木|木板|圆石|石头|方块|工具)(?:还|仍|依然)?(?:缺|不够|不足)|还缺(?:点|些|不少)?(?:材料|物资|原料|木头|原木|木板|圆石|石头|方块)|(?:得|需|要|还得)再去(?:采|砍|挖|补|凑|收集)|\b(?:still (?:short|missing|need more)|not enough (?:materials?|supplies|wood|planks|logs|stone))\b/iu;
+  const resolved = /(?:已|已经)(?:补齐|备齐|凑齐|够用|足够|采够|不再缺)|不再缺/u;
+  let state: 'unknown' | 'short' | 'ready' = 'unknown';
+  for (const part of note.split(/[，,。；;！!\n]|(?:但是?|不过|随后|后来|最终|\bbut\b)/iu)) {
+    if (resolved.test(part)) state = 'ready';
+    else if (shortage.test(part)) state = 'short';
+  }
+  return state === 'short';
+}
+
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
@@ -1117,6 +1135,9 @@ export function recordGoalJudgment(
   }
   if (accessUnresolved(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };
+  }
+  if (shortageContradictsStep(step, trimmed)) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执说明当前材料仍缺，未满足「够用/足够」条件；保留待办，先用 block 记录缺料阻碍并核对随身与已观察箱子库存（取用箱内物品前须确认归属），补齐后再登记` };
   }
   const missing = missingSocialResult(step, trimmed);
   if (missing) {
