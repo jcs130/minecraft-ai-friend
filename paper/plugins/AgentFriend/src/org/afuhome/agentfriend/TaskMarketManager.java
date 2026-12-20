@@ -1396,6 +1396,8 @@ final class TaskMarketManager implements Listener {
             JsonObject guide=data.getAsJsonObject("guidance");command=guide.get("nextCommand").getAsString();
             shortNotice.addProperty("phase",guide.get("phase").getAsString());shortNotice.addProperty("summary",guide.get("summary").getAsString());
             shortNotice.addProperty("nextAction",guide.get("nextAction").getAsString());
+            if (type.equals("MC_MARKET_STATUS") && guide.has("surveyCheck"))
+                ExplorationGuidance.compactSurvey(shortNotice, data, guide);
         }
         shortNotice.addProperty("command",command);shortNotice.addProperty("nextCommand",command);
         if (data.has("task")) shortNotice.add("task", data.get("task"));

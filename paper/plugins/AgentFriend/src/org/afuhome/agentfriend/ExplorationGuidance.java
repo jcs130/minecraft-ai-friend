@@ -203,6 +203,18 @@ final class ExplorationGuidance {
         }
         return phase(out, "survey", summary, next + route);
     }
+    // Chat-only clients receive the flat MC_MARKET_STATUS envelope, without the plugin channel.
+    static void compactSurvey(JsonObject notice, JsonObject data, JsonObject guide) {
+        for (String key : List.of("runId", "step", "observedAt"))
+            if (data.has(key)) notice.add(key, data.get(key));
+        JsonObject full = guide.getAsJsonObject("surveyCheck"), check = new JsonObject();
+        for (String key : List.of("state", "worldKey", "feetY", "sample", "cellVisited", "zoneVisited",
+                "lastCredit", "lastCreditedAt", "distinctZones", "zonesRemaining", "sectionsRemaining"))
+            if (full.has(key)) check.add(key, full.get(key));
+        notice.add("surveyCheck", check);
+        if (guide.has("entryWaypoint")) notice.add("entryWaypoint", guide.get("entryWaypoint"));
+    }
+
     /** A public warp verified against this loaded start. Arrival still uses the normal travel gates. */
     static void publicPassage(JsonObject guide, int x, int y, int z) {
         JsonObject point = new JsonObject();

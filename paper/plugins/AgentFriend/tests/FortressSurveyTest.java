@@ -31,6 +31,12 @@ public final class FortressSurveyTest {
         check("find_entrance".equals(above.get("phase").getAsString()) && above.get("summary").getAsString().contains("上方"), "0m above");
         check(!above.has("entryWaypoint") && !above.get("targetMatch").getAsBoolean(), "warp must be verified");
         ExplorationGuidance.publicPassage(above,-224,68,-410);
+        JsonObject data=new JsonObject(), compact=new JsonObject();
+        data.addProperty("runId","test"); data.addProperty("step",1); data.addProperty("observedAt",1234L);
+        ExplorationGuidance.compactSurvey(compact,data,above);
+        check("test".equals(compact.get("runId").getAsString()) && compact.get("step").getAsInt()==1 &&
+                compact.getAsJsonObject("surveyCheck").get("state").getAsString().equals("above_passage") &&
+                compact.getAsJsonObject("entryWaypoint").get("y").getAsInt()==68,"chat-only envelope");
         check(above.getAsJsonObject("entryWaypoint").get("y").getAsInt()==68 && !above.get("ready").getAsBoolean(),"no arrival credit");
         check(guide("below_passage",-224,true,false,false).get("summary").getAsString().contains("下方"), "below");
         check(guide("above_passage",-150,true,false,false).getAsJsonObject("surveyCheck").get("state").getAsString().equals("outside_piece"), "no private hint");
