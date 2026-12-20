@@ -1540,10 +1540,18 @@ final class SiteDungeonManager implements Listener {
             site.world,List.copyOf(waves),site.emeralds,site.bonus,site.bonusCount,site.entry,site.outdoor,site.conquestFloor,site.minimumLevel);
     }
     private Site siteView(String id) {
+        if (id == null || id.isEmpty()) return null;
         Run current = runs.get(id);
         if (current != null) return current.site;
         if (beaconLayout != null && id.equals(BeaconExpedition.SITE)) return beaconLayout.site;
         return encounterArena(sites.get(id));
+    }
+    static <T> T requireKnownSite(T site) {
+        require(site != null, "unknown_dungeon");
+        return site;
+    }
+    private Site requiredSiteView(String id) {
+        return requireKnownSite(siteView(id));
     }
 
     private BeaconLayout readBeacon(Map<String, Site> definitions) throws Exception {
@@ -1890,9 +1898,9 @@ final class SiteDungeonManager implements Listener {
             switch(action){
                 case "list"->listing(p,page);
                 case "menu"->open(p,id);
-                case "info"->info(p,siteView(id));
+                case "info"->info(p,requiredSiteView(id));
                 case "travel"->travel(p,site(id));
-                case "start"->{Site scene=siteView(id);if(args.length<=3&&(wildCamp(scene)||sameArena(scene)))openDifficulty(p,scene);else start(p,scene,Mode.parse(args.length>3?args[3]:"normal"),confirmation);}
+                case "start"->{Site scene=requiredSiteView(id);if(args.length<=3&&(wildCamp(scene)||sameArena(scene)))openDifficulty(p,scene);else start(p,scene,Mode.parse(args.length>3?args[3]:"normal"),confirmation);}
                 case "enter"->stationPassage(p,site(id),false,false,confirmation);
                 case "exit"->stationPassage(p,site(id),true);
                 case "join"->{

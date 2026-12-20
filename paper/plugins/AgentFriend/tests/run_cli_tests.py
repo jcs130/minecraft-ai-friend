@@ -32,7 +32,8 @@ def main():
              "TrialGuideTest", "DownedCompanionsTest", "DownedCompanionProjectionTest", "CompanionTrialTest", "CompanionFieldsTest",
              "TrialMobRecoveryTest", "StoryContactTest", "RuinExitPathTest", "DungeonBoundariesTest",
              "DungeonPieceInteriorTest", "ProtectionQueryTest", "DungeonProtectionGuidanceTest",
-             "LegacyPointSourcePolicyTest", "DungeonAdviceTest", "WaypointTravelReceiptTest"]
+             "LegacyPointSourcePolicyTest", "DungeonAdviceTest", "WaypointTravelReceiptTest",
+             "LiveopsAuditFixesTest"]
     suffix = ".exe" if os.name == "nt" else ""
     tool = lambda name: str(args.jdk / "bin" / (name + suffix)) if args.jdk else name
     version = subprocess.run([tool("javac"), "-version"], capture_output=True, text=True, check=True)
