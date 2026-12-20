@@ -1,5 +1,6 @@
 import { currentEyeHeight, interactionBlockVisible, observationTransparent, observationView, observedBlock } from './perception-sight.ts';
 import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
+import { CHEST_BLOCKS } from './chests.ts';
 import { registryTargetName } from './registry-target.ts';
 import { observedEntityLabel } from './entity-identity.ts';
 /**
@@ -82,6 +83,8 @@ export function collectVisible(bot: Bot, p: { x: number; y: number; z: number })
   return !hit || ('position' in hit && b.position.equals(hit.position as Vec3));
 }
 
+const storageTargets = new Set<string>(CHEST_BLOCKS);
+const takeHint = '这次是采掘，未尝试打开容器。获准取物时用 take 指定 at、item 和 count';
 export function assertExactCollectTarget(bot: Bot, cell: Cell, block: string): void {
   const actual = blockAtCell(bot, cell);
   if (!actual) throw new SkillBlocked(`${cellText(cell)} 尚未加载；没有改采别处`, [], 'local', 'target-not-ready');
@@ -90,12 +93,14 @@ export function assertExactCollectTarget(bot: Bot, cell: Cell, block: string): v
   if (!visible) {
     const distance = Math.round(bot.entity.position.distanceTo(new Vec3(cell.x + .5, cell.y + .5, cell.z + .5)));
     throw new SkillBlocked(
-      `${cellText(cell)} 当前视线被遮挡或距离偏远（约 ${distance} 格）；请先走近后核对原格，或用 collect 采集附近可见${zhName(block)}`,
+      `${cellText(cell)} 当前视线被遮挡或距离偏远（约 ${distance} 格）；请先走近后核对原格` +
+        (storageTargets.has(block) ? '。'+takeHint : `，或用 collect 采集附近可见${zhName(block)}`),
       [], 'local', 'target-not-visible',
     );
   }
   if (actual.name !== block) throw new SkillBlocked(
-    `${cellText(cell)} 实际是 ${actual.name}，需要 ${block}；没有改采别处` +
+    `采集目标类型不符：本次指定采集 ${block}，${cellText(cell)} 实际是 ${actual.name}，未挖掘；没有改采别处` +
+      (storageTargets.has(actual.name) ? '。'+takeHint : '') +
       (actual.name === 'farmland' && Object.hasOwn(CROP_MAX_AGE, block)
         ? `。这是耕地，请先核对上一格 [${cell.x},${cell.y + 1},${cell.z}] 的作物和成熟度` : ''),
     [], 'local', 'target-not-ready',

@@ -311,6 +311,8 @@ export function structureProtectionEvidence(bot: Bot, block: { name: string; pos
 
 export function structureProtectionNote(evidence: NonNullable<ReturnType<typeof structureProtectionEvidence>>): string {
   const observed = `${cellText(evidence.at)} 的${zhName(evidence.name)}`;
+  if (evidence.role === 'material' && CHEST_BLOCKS.some(name=>name===evidence.name))
+    return `${observed} 触发本地容器保护，来源未核实，没拆。未测试开箱权限，归属未知；获准取物时用 take 指定 at、item 和 count`;
   if (evidence.role === 'material') return `${observed} 属于应保留的建材或设施，来源未核实，没拆`;
   if (evidence.role === 'fixture-above') return `${observed} 是可见设施，保留其下方方块`;
   if (evidence.role === 'fixture-attached') return `${observed} 附着在该方块上，保留其支撑方块`;

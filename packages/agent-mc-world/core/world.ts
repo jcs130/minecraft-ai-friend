@@ -38,6 +38,7 @@ import {
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { compactMemoryReceipt } from './memory-receipt.ts';
 import { routeBearing, RouteLegs, type RouteReference } from './route-reference.ts';
+import { LocalRouteLoop } from './local-route-loop.ts';
 import { GoalJourney, relatedSiteReview, type RouteContext } from './goal-journey.ts';
 import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError, MemoryReceiptConflict, gameMemoryScopeKey } from './game-memory.ts';
 import { PortalHistory } from './portal-history.ts';
@@ -2030,6 +2031,38 @@ export class MinecraftWorld implements World {
   protected activeBuildingBlueprintKey: string | null = null;
   private readonly goalJourney = new GoalJourney();
   private readonly routeLegs = new RouteLegs();
+  private readonly localRoute = new LocalRouteLoop();
+  private localLeg?: {id:number;scope:string;from:{x:number;y:number;z:number}};
+  private localFooting() {
+    const bot=this.bridge?.bot, p=bot?.entity?.position;
+    if(!this.localRoute || !p || !this.bridge?.connected || this.combat?.active ||
+       this.reflexes?.environmentOwnerKind || this.executor?.escaping ||
+       (bot as Bot & {vehicle?:unknown}).vehicle || bot.entity.vehicle)return;
+    const world=readWorldIdentity(bot).key;
+    if(world)return {scope:JSON.stringify([this.journeyScope(),world,this.connectionGeneration]),
+      from:{x:p.x,y:p.y,z:p.z}};
+  }
+  private localDetour(now:number) {
+    const pos=this.localFooting();
+    return pos ? this.localRoute.peek(pos.scope,pos.from,now) : '';
+  }
+  private clearLocalRoute() {
+    this.localLeg=undefined;
+    this.localRoute?.clear();
+  }
+  private finishLocalLeg(r:TaskReport) {
+    if(r.hurt || r.kind==='suspended' || this.combat?.active || this.reflexes?.environmentOwnerKind){
+      this.clearLocalRoute();
+      return '';
+    }
+    const leg=this.localLeg;
+    if(!leg || leg.id!==r.taskId || r.kind==='resumed' || r.kind==='reflex')return '';
+    this.localLeg=undefined;
+    if(r.kind!=='done' && r.kind!=='partial')return '';
+    const at=this.localFooting();
+    if(!at || at.scope!==leg.scope || r.steps?.some(s=>s.skill!=='goto'))return '';
+    return this.localRoute.record(at.scope,leg.from,at.from,Date.now());
+  }
   protected extensionRouteReference?(): RouteReference | undefined;
   /** Re-check an earlier crossing on this account and map. No reverse inference. */
   protected portalLead(to:string) {
@@ -2888,7 +2921,7 @@ export class MinecraftWorld implements World {
       { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
         ? goalContinuityLine(attention) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
-    const returnTrip = [this.currentBearing?.()?.text,this.returnHint(observedAt)].filter(Boolean).join('\n');
+    const returnTrip = [this.localDetour(observedAt),this.currentBearing?.()?.text,this.returnHint(observedAt)].filter(Boolean).join('\n');
     const goalPart = parts.find(p => p.key === 'goals');
     if (returnTrip && goalPart) {
       goalPart.text = returnTrip + '\n' + goalPart.text;
@@ -4417,6 +4450,7 @@ export class MinecraftWorld implements World {
     this.taskReadouts.clear();
     this.projectExecutions=undefined;
     this.routeLegs?.clear();
+    this.clearLocalRoute();
     this.goalJourney?.clear();
     this.pendingReturn=undefined;
     this.lastSummaryTerminal = undefined;
@@ -12519,8 +12553,13 @@ export class MinecraftWorld implements World {
     const leg = name==='mc_do' && !methodAdmission && parsed.steps.length===1 && parsed.steps[0]?.skill==='goto'
       ? parsed.steps[0] : undefined;
     const bearing = leg && this.currentBearing?.();
-    const beforeLeg = bearing && this.executor?.status?.();
+    const beforeLeg = leg && this.executor?.status?.();
     const directLeg = beforeLeg && !beforeLeg.running && !beforeLeg.waiting.length;
+    const footing = directLeg && !beforeLeg.hold && this.localFooting();
+    if(footing && !leg?.dryRun){
+      const hint=this.localRoute.hint(footing.scope,footing.from,Date.now());
+      if(hint)notes.push(hint);
+    }
     const away = bearing && leg && Array.isArray(leg.at) && bearing.divergence(leg.at);
     if (away) {
       // Only the optional chooser's long, open-ended probe can be declined.
@@ -12561,6 +12600,12 @@ export class MinecraftWorld implements World {
       admittedTaskId = taskId;
       if (value && !completed && taskId!==undefined && bearing && directLeg && !isScoutOrDryRunTask)
         this.routeLegs?.start(taskId,bearing);
+      // A queued leg can start somewhere else. Record only immutable feet at
+      // admission and terminal, even when the original objective is blocked.
+      if(value && !completed && !isScoutOrDryRunTask){
+        if(footing && taskId!==undefined)this.localLeg={id:taskId,...footing};
+        else this.clearLocalRoute();
+      }
       if (value && taskId!==undefined && name==='mc_do' && !isScoutOrDryRunTask && this.goalJourney) {
         this.pendingReturn=undefined;
         const primary=controller==='system2' || (controller===undefined && role==='main');
@@ -13247,6 +13292,7 @@ export class MinecraftWorld implements World {
     this.taskProgressStallState = null;
     this.taskRecovery?.clear();
     this.routeLegs?.clear();
+    this.clearLocalRoute();
     this.goalJourney?.clear();
     this.pendingReturn=undefined;
     this.lastRunningQueuePoll = null;
@@ -16508,6 +16554,8 @@ export class MinecraftWorld implements World {
       const delta=this.routeLegs.finish(r.taskId, r.kind==='cancelled'||r.kind==='superseded'?undefined:this.currentBearing());
       if(delta) routeHint=[delta,routeHint].filter(Boolean).join('\n');
     }
+    const localDetour=this.finishLocalLeg(r);
+    if(localDetour)routeHint=[localDetour,routeHint].filter(Boolean).join('\n');
     const temporaryOnly=r.steps?.length && r.steps.some(s=>s.temporaryBuild)
       && r.steps.every(s=>s.temporaryBuild || s.skill && INTERNAL_TASK_SKILLS.has(s.skill));
     if(temporaryOnly) {

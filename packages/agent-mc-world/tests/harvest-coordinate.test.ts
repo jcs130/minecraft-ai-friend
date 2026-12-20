@@ -3,7 +3,8 @@ import type { Bot } from 'mineflayer';
 import pathfinder from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { describe, expect, it, vi } from 'vitest';
-import { collectVisible, skillCollect } from '../core/skills-gather.ts';
+import { assertExactCollectTarget, collectVisible, skillCollect } from '../core/skills-gather.ts';
+import { structureProtectionNote } from '../core/navigation-stewardship.ts';
 import { skillHarvest } from '../core/skills-harvest.ts';
 import { cropAgeAt } from '../core/terrain.ts';
 import { diagText } from '../core/travel.ts';
@@ -17,6 +18,19 @@ const registry = req('prismarine-registry')('1.20.6');
 const Block = req('prismarine-block')(registry);
 
 describe('exact crop cells at the Mineflayer boundary', () => {
+  it('distinguishes a wrong harvest target and local preservation from a denied container interaction',()=>{
+    const h=methodHarness('1.21.11'), at={x:2,y:64,z:0};
+    try {
+      h.set(2,64,0,'chest');
+      const bot=h.bot as unknown as Bot;
+      Object.assign(bot,{canSeeBlock:()=>true});
+      const mine=()=>assertExactCollectTarget(bot,at,'cobblestone');
+      expect(mine).toThrow(/指定采集 cobblestone.*实际是 chest.*未尝试打开容器.*take/);
+      expect(mine).not.toThrow(/需要 cobblestone/);
+      expect(structureProtectionNote({at,name:'barrel',role:'material'}))
+        .toMatch(/本地容器保护.*未测试开箱权限，归属未知/);
+    } finally { h.close(); }
+  });
   it.each([false, true])('accepts plain crop coordinates and checks past the first block for walls (%s)', blocked => {
     const at = {x:-8,y:64,z:13};
     const wheat = {name:'wheat',boundingBox:'empty',position:new Vec3(at.x,at.y,at.z),getProperties:()=>({age:'7'})};
