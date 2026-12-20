@@ -77,6 +77,26 @@ it('recognizes an exact duplicate goal write without changing evidence or consum
   expect(await call({milestone:{slot:1,step:1,judgment:'another account'}})).toMatchObject({failed:true});
 });
 
+it('only a fresh directed invitation from the same unique account can lift a private deferral',()=>{
+  const w=new MinecraftWorld({cfg:structuredClone(MINECRAFT_CLIENT_DEFAULTS),botName:'测试员'}) as any;
+  const players:Record<string,{uuid:string;username:string}>={Peer:{uuid:'account',username:'Peer'},Other:{uuid:'other',username:'Other'}};
+  const q=new CooperationFocus();
+  Object.assign(w,{bridge:{bot:{username:'Tester',players}},cooperationFocus:q,helpScope:()=> 'one',chatName:()=> 'Tester'});
+  const invite='测试员！我恢复了，现在一起去探险吗？';
+  expect(w.notePeerPlan('Peer','private','我卡住了，等我恢复就去。',t)).toBe(true);
+  expect(q.hint('one',online,t+1)).toBeUndefined();
+  expect(w.noteDirectedPeerPlan('account','Other，一起去探险吗？',t+2)).toBe(false);
+  expect(w.noteDirectedPeerPlan('unrelated',invite,t+2)).toBe(false);
+  expect(w.noteDirectedPeerPlan('account',invite,t-1)).toBe(false);
+  players.Clone={uuid:'account',username:'Clone'};
+  expect(w.noteDirectedPeerPlan('account',invite,t+3)).toBe(false);
+  delete players.Clone;
+  expect(q.availableAt('one','Peer','account',t+4)).toBeGreaterThan(t+4);
+  expect(w.noteDirectedPeerPlan('account',invite,t+5)).toBe(true);
+  expect(q.availableAt('one','Peer','account',t+6)).toBe(0);
+  expect(w.noteDirectedPeerPlan('account',invite,t+7)).toBe(false);
+});
+
 it('binds an autonomous meeting to normal walk-only admission without replacing another task',()=>{
   const {q}=queue('public');
   const w=new MinecraftWorld({cfg:structuredClone(MINECRAFT_CLIENT_DEFAULTS)}) as any;

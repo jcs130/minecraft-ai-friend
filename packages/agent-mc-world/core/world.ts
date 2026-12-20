@@ -1848,6 +1848,18 @@ export class MinecraftWorld implements World {
     const world = readWorldIdentity(bot);
     return world.key ? JSON.stringify([this.socialScope(),world.key,world.uuid,this.connectionGeneration]) : '';
   }
+  /** Call only for a transport-verified, recipient-bound nearby envelope.
+   * A caption or display label alone is never an account binding. */
+  protected noteDirectedPeerPlan(speakerUuid:string,text:string,at:number):boolean {
+    const bot=this.bridge?.bot;
+    if(!bot||!speakerUuid||!Number.isSafeInteger(at)||at<=0)return false;
+    const id=speakerUuid.toLowerCase();
+    const matches=Object.entries(bot.players??{}).filter(([,p])=>p?.uuid?.toLowerCase()===id);
+    if(matches.length!==1)return false;
+    const [account,player]=matches[0];
+    if(player.username?.toLowerCase()!==account.toLowerCase()||this.chatAddress(bot,text,account)!=='self')return false;
+    return this.notePeerPlan(account,'nearby',text,at);
+  }
   /** The transport must verify the account and intended audience before calling. */
   protected notePeerPlan(account:string,channel:CooperationChannel,text:string,now=Date.now()) {
     const bot=this.bridge?.bot;
