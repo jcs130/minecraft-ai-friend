@@ -1,0 +1,633 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>千灯纪 · 行旅手记　西街卷</title>
+<style>
+:root{--bg:#f6f2e7;--text:#193735;--deep:#103937;--teal:#19665b;--muted:#586862;--brass:#967035;--line:#dad4c2;--rust:#a74028;--title:"STSong","Songti SC","Noto Serif CJK SC","SimSun",serif;font-family:"Microsoft YaHei UI","PingFang SC","Noto Sans CJK SC",sans-serif;color-scheme:light;color:var(--text);font-size:16px}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at 13% 12%,#fffdf6,transparent 47%),var(--bg);min-height:100vh}
+button,input,select{font:inherit;color:inherit}
+button,summary,select{cursor:pointer}
+button{border:0;background:transparent;padding:0}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #df8839;outline-offset:3px}
+header{background:var(--deep);color:#faf4dc;position:relative;box-shadow:0 3px 14px #0a343318}
+header:before{content:"";position:absolute;inset:0;pointer-events:none;opacity:.19;background:repeating-radial-gradient(ellipse at 94% 270%,transparent 0 37px,#d9c99870 38px,transparent 39px 57px);mask-image:linear-gradient(110deg,transparent 40%,black)}
+.wrap,main,footer{max-width:1490px;margin:auto;padding-inline:clamp(18px,4.3vw,76px)}
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px;height:84px;position:relative}
+.logo{display:flex;gap:16px;align-items:center;font:700 26px/1.1 var(--title);letter-spacing:.16em}
+.logo svg{height:53px;width:38px;color:#e7c182;flex:none}
+.logo i{display:block;font:500 11px/1.5 sans-serif;letter-spacing:.39em;color:#cbb987;margin-top:7px}
+.top small{font:13px/1.8 sans-serif;color:#d9dccd;letter-spacing:.06em}
+.top small b{color:#efd497;font-weight:500}
+nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;position:relative;border-top:1px solid #ffffff20}
+nav button{position:relative;font-size:16px;line-height:3.35;color:#ccdbcf;letter-spacing:.07em}
+nav button.active,nav button:hover{color:#ffe2a3}
+nav button.active:after{content:"";position:absolute;bottom:0;left:0;right:0;height:3px;background:#e8bd75}
+nav button span{font:italic 13px Georgia,serif;letter-spacing:0;color:#b7bea2;margin-right:7px}
+nav button.active span{color:#e6bd76}
+.intro{display:flex;gap:1.5em;justify-content:space-between;align-items:flex-end;margin:30px 0 23px}
+.intro h1,h2,h3{font-family:var(--title);font-weight:700;line-height:1.35;letter-spacing:.07em;margin:0;text-wrap:balance}
+h1{font-size:clamp(27px,2.5vw,42px)}h2{font-size:clamp(23px,2vw,33px)}h3{font-size:21px}
+.intro p{margin:6px 0 0;color:var(--muted);font-size:15px;line-height:1.8}
+.kicker{font:600 13px/1.6 sans-serif;letter-spacing:.1em;color:var(--brass)}
+.seal{display:inline-block;vertical-align:.15em;border:1px solid #b94e31;box-shadow:inset 0 0 0 2px var(--bg),inset 0 0 0 3px #c26b5288;color:var(--rust);border-radius:4px;font:700 14px/1.45 var(--title);padding:4px 6px;margin-left:12px;letter-spacing:.1em;transform:rotate(-3deg)}
+.counter{display:flex;gap:12px;align-items:center;flex-shrink:0;font:italic 19px Georgia;color:#806947}
+.arr,.pill,.link{padding:9px 15px;font-size:14px;line-height:1.4;border:1px solid #c4c6b6;color:var(--deep);border-radius:4px;background:#fcfbf5}
+.arr{font:21px Georgia;padding:5px;width:41px;height:41px;border-radius:50%}
+.arr:hover,.pill:hover,.link:hover,.pill.active,.primary{color:white;border-color:var(--teal);background:var(--teal)}
+.pill{border-radius:30px;padding:7px 16px}
+.layout{display:grid;grid-template-columns:minmax(0,1.92fr) minmax(310px,1fr);align-items:start;gap:clamp(20px,3.1vw,48px)}
+.frame{display:block;width:100%;aspect-ratio:1100/680;overflow:hidden;border-radius:5px;position:relative;background:#163f3b;box-shadow:0 10px 27px #0c241921}
+.frame img{width:100%;height:100%;display:block;object-fit:contain}
+.frame span{position:absolute;right:12px;bottom:12px;font-size:12px;color:#fff;border-radius:30px;background:#0c2625c7;padding:6px 13px;letter-spacing:.1em}
+.frame:hover span{background:#9e4829}
+.under{display:flex;align-items:center;justify-content:space-between;gap:18px;color:var(--muted);line-height:1.6;font-size:13px;margin-top:15px}
+.under span:last-child{font-family:Georgia,serif;font-size:15px;font-style:italic;color:#8a703f}
+.article{border-top:2px solid #b39b67;padding:22px 0 0}
+.article h2,.sheet h2{margin:9px 0 13px}
+.copy{font-size:16px;line-height:1.96;letter-spacing:.026em;margin:14px 0;color:#334d46}
+.quote{font:600 18px/1.94 var(--title);color:var(--deep);border-left:2px solid #c3a76a;background:#f0eadb;padding:14px 18px;margin:20px 0}
+.note{font-size:14px;line-height:1.8;color:var(--muted)}
+.controls{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin:15px 0}
+.strip{display:flex;overflow-x:auto;gap:13px;padding:8px 3px 14px;margin:18px -3px 0;scrollbar-width:thin;scrollbar-color:#b7bca9 transparent;scroll-snap-type:x proximity}
+.strip button{flex:0 0 clamp(98px,10.3vw,160px);text-align:left;color:#586863;font-size:13px;scroll-snap-align:start}
+.strip button img{width:100%;aspect-ratio:1100/680;object-fit:cover;border-radius:3px;display:block;margin-bottom:8px;opacity:.76}
+.strip button.active img,.strip button:hover img{opacity:1;outline:2px solid var(--teal);outline-offset:2px}
+.strip button.active{color:var(--teal);font-weight:bold}
+.strip button i{font:italic 14px Georgia;margin-right:6px;color:#916e34}
+.directory,.sim,.atlas{display:grid;grid-template-columns:minmax(288px,30%) 1fr;gap:30px;align-items:start}
+.listbox{min-width:0;border-top:2px solid var(--brass)}
+.search,.choice{display:block;width:100%;border:1px solid #bcc4b7;background:#fffef9;color:var(--text);border-radius:4px;padding:12px;margin-top:12px;min-width:0}
+.rows{max-height:604px;overflow:auto;padding:3px;scrollbar-width:thin;scrollbar-color:#b7bca9 transparent}
+.rows button{position:relative;display:flex;gap:12px;border-bottom:1px solid #e0dccd;align-items:center;text-align:left;width:100%;padding:12px 10px}
+.rows button.active,.rows button:hover{background:#e5eee5}
+.fork{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
+.fork button{padding:7px 14px;border-radius:3px;border:1px solid #b4bdad;color:var(--teal);font-size:15px;min-height:43px;line-height:1.65}
+.fork button:hover{background:#f2f5ef}
+.fork [aria-pressed=true],.fork [aria-pressed=true]:hover{background:var(--teal);color:white;border-color:var(--teal)}
+.reading .paper{padding:clamp(12px,2vw,27px);background:linear-gradient(125deg,#f8f6ed,#f6f0e2);border:1px solid #e4d8c1;margin:18px 0 4px}
+.paper h3{font:700 clamp(21px,2.1vw,28px)/1.5 var(--title);margin:6px 0}
+.paper .byline,.paper .handover{font-size:16px;line-height:1.92;background:#fffef9c7;padding:11px 16px;border-left:2px solid #77a091;margin:14px 0 23px}
+.paper .quote{margin:14px 0;font-size:17px}
+.paper .note{margin:6px 0}
+.paper .controls{margin-bottom:0}
+.paper .kicker{letter-spacing:.1em;line-height:1.8}
+.paper b{color:var(--teal)}
+.ending details{margin-bottom:0}
+.issue{display:flex;flex-wrap:wrap;gap:8px}
+.issue .choice{flex:1 1 173px;max-width:100%;font-size:15px;min-height:44px}
+.report{margin:15px 0;border-left:3px solid #cca361;padding:12px 16px 6px;background:#fffdfa}
+.report .copy{margin:8px 0}
+.outcome{border-bottom:1px solid var(--line)}
+.rows button.active:before{content:"";position:absolute;left:0;top:4px;bottom:4px;width:3px;background:var(--teal)}
+.rows strong{display:block;font-size:16px;line-height:1.6}
+.rows small{font-size:13px;color:var(--muted);line-height:1.7}
+.disk{display:grid;place-items:center;width:38px;height:38px;border-radius:50%;border:1px solid #c7c9b4;color:var(--teal);font:700 17px var(--title);background:#ffffff74;flex:none}
+.active .disk{background:var(--teal);color:#fff;border-color:var(--teal)}
+.sheet{min-width:0;position:relative;padding:clamp(20px,2.7vw,42px);background:#fffef8;border:1px solid var(--line);box-shadow:0 9px 34px #5544220b;border-radius:5px}
+.sheet:before{content:"";position:absolute;left:12px;right:12px;top:7px;height:1px;background:#f0e5ce}
+.sheet .copy{max-width:44em}
+.twins{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr));margin:18px 0 22px}
+.tile{padding:17px 20px;background:#eaf0e8;border-radius:4px;color:var(--deep);line-height:1.6;display:block}
+.tile:nth-child(even){background:#f3eddc}
+.tile small,.label{display:block;font-size:13px;color:var(--muted);margin-bottom:7px}
+.tile b{font:700 19px var(--title)}
+.tile p{font-size:14px;line-height:1.85;margin:7px 0}
+details{border-block-start:1px solid var(--line);padding:14px 0;line-height:1.9}
+summary{font-size:16px;font-weight:600;color:var(--teal)}
+ol{padding-left:1.6em;line-height:2}
+ol li{padding:4px 8px}
+li::marker{color:var(--brass);font-family:Georgia}
+.atlas{grid-template-columns:minmax(315px,.83fr) minmax(0,1.24fr)}
+.map{position:relative;isolation:isolate;aspect-ratio:1;border-radius:50%;border:1px solid #bdc8b3;background:repeating-radial-gradient(circle,#b9c3a34d 0 1px,transparent 1px 16.5%),linear-gradient(33deg,#e2e9d9,#f7f1dd);margin:16px auto 24px;width:min(100%,570px)}
+.map:before,.map:after{content:"";position:absolute;background:#919d803f;z-index:-1}
+.map:before{top:50%;left:0;right:0;height:1px}
+.map:after{left:50%;top:0;bottom:0;width:1px}
+.map button{position:absolute;transform:translate(-50%,-50%);font:15px/1 Georgia,serif;color:#f9f7eb;width:32px;height:32px;border-radius:50%;background:#266153;border:2px solid #faf7ef;box-shadow:0 1px 6px #19373544}
+.map button:hover,.map button.active{background:#af482d;box-shadow:0 0 0 3px #b26c4380;z-index:4}
+.map button.city{font-family:var(--title);font-size:16px}
+.map aside{position:absolute;color:#776740;font-size:12px;top:5%;left:5%;text-align:center;line-height:1.6;font-weight:600}
+.map label{position:absolute;bottom:4%;right:0;font-size:11px;color:#876d49}
+.pinlist{display:grid;grid-template-columns:1fr 1fr;gap:1px 11px}
+.pinlist button{text-align:left;padding:8px 5px;font-size:14px;border-bottom:1px solid var(--line);color:#455e54}
+.pinlist button.active,.pinlist button:hover{color:#a3402c;background:#f0e7d1}
+.pinlist em{display:inline-block;min-width:29px;color:var(--brass);font-family:Georgia}
+.brief{padding-top:18px}
+.brief h2{margin:8px 0 15px}
+.point{font:bold 17px Georgia,serif;letter-spacing:.12em}
+.steps{border-left:1px solid #ceb789;margin-left:8px;padding-left:16px}
+.steps article{margin:15px 0;position:relative}
+.steps article:before{content:"";position:absolute;left:-21px;top:7px;width:9px;height:9px;transform:rotate(45deg);background:#9a7c44;box-shadow:0 0 0 3px var(--bg)}
+.steps p{margin:4px 0}
+.steps b,.steps button{line-height:1.6;color:var(--teal);font-weight:600}
+.steps button{text-decoration:underline;text-underline-offset:4px}
+.sim{grid-template-columns:minmax(290px,.6fr) minmax(0,1.4fr)}
+.sim label{display:block;font-weight:600;font-size:14px;line-height:1.75;margin-bottom:14px}
+.sim select{font-size:15px;font-weight:400;margin:4px 0 0}
+.results{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-top:24px}
+.results figure{padding:0;margin:0;background:#fffef9;border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.results img{width:100%;display:block}
+.results figcaption{padding:18px}
+.results figcaption p{line-height:1.8;margin:.6em 0}
+.results .kicker{margin-bottom:6px}
+dialog{border:none;background:transparent;max-width:100vw;width:100%;height:100%;max-height:100vh;padding:0}
+dialog::backdrop{background:#081d1bec}
+dialog .zoom{display:grid;justify-items:center;align-content:center;gap:10px;height:100%;color:#fff}
+dialog img{max-height:82vh;max-width:96vw;aspect-ratio:1100/680;object-fit:contain}
+dialog button{border:1px solid #f8f1d580;border-radius:20px;padding:7px 22px}
+footer{margin:44px auto 30px;font-size:13px;color:var(--muted);line-height:1.9}
+footer div{border-top:1px solid var(--line);padding-top:15px}
+@media(max-width:980px){.layout{grid-template-columns:1.4fr 1fr;gap:18px}.article{padding-top:13px}.article .copy{font-size:15px;line-height:1.75}.quote{font-size:16px;padding:9px 12px;margin:12px 0}.sim,.directory{gap:18px}.results{gap:9px}.results figcaption{padding:12px}nav{justify-content:space-between;gap:7px}nav button{font-size:15px}.top small{font-size:12px}}
+@media(max-width:800px){.layout,.directory,.atlas,.sim{grid-template-columns:minmax(0,1fr)}.rows{max-height:235px}.intro{margin-top:18px;display:block}.counter{margin-top:10px;float:right}.intro:after{content:"";display:block;clear:both}nav{display:grid;grid-template-columns:repeat(3,1fr);gap:0}nav button{font-size:15px;line-height:2.8}nav button span{font-size:11px;margin-right:3px}.article{padding-top:15px}.strip{margin-top:13px}.article h2{margin-bottom:10px}.copy{margin:8px 0}.map{width:min(90%,470px)}.sim .listbox{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding-top:12px}.sim label{margin:0}.sim .note{grid-column:1/-1}.sim select{font-size:14px;padding:8px 3px}.sim label{min-width:0}.pinlist{gap:0 9px}.top small{font-size:11px}.top{height:74px}.logo{font-size:22px;gap:8px}.logo i{font-size:10px}.twins{gap:8px}.tile{padding:12px}.sheet{padding:20px}.map button{width:28px;height:28px;font-size:14px}}
+@media(max-width:460px){.top small{display:none}.top{justify-content:center}.logo svg{height:44px}.twins,.results{grid-template-columns:1fr}.tile{padding:13px 18px}.pill,.link{font-size:14px;padding:9px 12px}.counter{float:none;justify-content:flex-end}.under{gap:5px}.intro p{font-size:14px}.map{width:100%}.pinlist button{font-size:13px}.sim .listbox{display:block}.sim label{margin-bottom:9px}nav button{font-size:14px}nav button span{display:none}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+.yearline{background:#fffdf7;border-block:1px solid #b6ab8e;padding:20px clamp(14px,2vw,28px) 16px}
+.yearhead,.dial,.metric,.ystops,.keys{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.yearhead,.metric{justify-content:space-between}
+.yearhead h2{font-size:24px}.yearhead small{font-size:15px;color:var(--teal);margin-left:.9em}
+.dial{margin:4px 0 8px;justify-content:space-between;align-items:center}
+.dial input{min-width:0;flex:1;accent-color:var(--rust);height:38px;cursor:ew-resize;margin-inline:0}
+.dial .arr:disabled{opacity:.35;cursor:default}
+.keys{font-size:13px;color:#40554e;gap:7px 19px;margin-top:14px}
+.keys span{display:flex;gap:5px;align-items:center}.keys i{width:11px;height:11px;border-radius:2px}
+.tape{display:grid;grid-template-columns:74px minmax(0,1fr);align-items:center;gap:12px;height:30px}
+.tape b{font-size:14px;font-weight:500}
+.tape button{position:relative;height:18px;cursor:crosshair;width:100%;border-radius:2px}
+.tape button:after{content:"";position:absolute;left:var(--day);top:-3px;bottom:-3px;width:2px;background:#fff;box-shadow:0 0 0 1.5px #153736;transform:translateX(-50%)}
+.yearcards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin:22px 0}
+.season{background:#fffdf7;border:1px solid #dbd3bf;border-top:4px solid var(--issue);padding:clamp(14px,1.5vw,23px)}
+.season .metric{font-size:13px;color:var(--muted);gap:5px}
+.season .metric strong{font-size:16px;color:var(--teal)}
+.season h3{margin:17px 0 11px;min-height:2.7em;line-height:1.35}
+.season progress{width:100%;height:6px;display:block;accent-color:var(--issue);margin:9px 0 14px;appearance:none;background:#e7e2d5;border:0;border-radius:3px;overflow:hidden}
+.season progress::-webkit-progress-bar{background:#e7e2d5}
+.season progress::-webkit-progress-value{background:var(--issue)}
+.season progress::-moz-progress-bar{background:var(--issue)}
+.season .witness{color:#55675f;margin:0 0 19px;font-size:13px}
+.season button{width:100%;text-align:left;display:flex;gap:9px;align-items:center;padding:13px 0;border-top:1px solid var(--line);color:var(--deep);font-size:15px}
+.season button:after{content:"↗";margin-left:auto;color:var(--brass)}
+.season button i{font:italic 15px Georgia;color:var(--rust)}
+.season button:hover{color:var(--rust)}
+.season .total{margin:9px 0 0;font-size:13px;color:var(--muted);line-height:1.75}
+.yearfoot{display:flex;gap:12px 25px;align-items:start;flex-wrap:wrap}
+.yearfoot p{flex:1;min-width:min(370px,100%);margin:0}
+@media(max-width:1190px){nav{gap:0 8px;justify-content:space-between}.yearcards{grid-template-columns:repeat(2,minmax(0,1fr))}.season h3{min-height:0}}
+@media(max-width:930px){nav{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0}nav button{letter-spacing:0;line-height:2.9}nav button span{display:none}}
+@media(max-width:575px){.yearcards{grid-template-columns:minmax(0,1fr);gap:15px}.yearhead h2{font-size:21px}.tape{grid-template-columns:71px minmax(0,1fr);gap:7px}.tape b{font-size:13px;white-space:nowrap}.dial .arr{width:35px;height:35px}.ystops{gap:7px}.ystops button{padding:7px 11px;font-size:13px}.keys{gap:6px 12px;font-size:12px}}
+@media(max-width:380px){nav button{font-size:13px}}
+</style>
+<header><div class="wrap"><div class="top"><div class="logo">
+<svg viewBox="0 0 44 64" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M22 0V8M12 11H32M13 48H31M18 51L16 62M22 51V64M26 51L28 62"/><path fill="#c55a39" d="M9 17Q22 7 35 17L40 26V36L34 43Q22 49 10 43L4 36V26Z"/><path d="M14 16Q4 31 14 43M30 16Q40 31 30 43M22 18V41M15 25L29 21M13 30L31 31" stroke="#ffe1a3"/></svg>
+<div>千灯纪 · 行旅手记<i>栖灯云城　／　西街卷</i></div></div>
+<small>纯 Paper 26.3　·　<b>QD20</b><br>实机影集　/　离线阅览</small></div>
+<nav aria-label="章节" id="nav"></nav></div></header>
+<main><section id="intro" class="intro"></section><div id="stage"></div></main>
+<footer><div>图像来自隔离服的 Java 26.3 合成测试角色。界面和街景为客户端原图，俯瞰使用旁观视角，房间巡览另用夜视。剧情图绘可选，未启用也能看台词、选分支。<br>手柄示例使用 Controlify 与虚拟手柄。城议推演使用合成数据，所有查询都在本地完成。实际货价、资格与可接委托以游戏内回执为准。</div></footer>
+<dialog id="large" aria-label="查看原图"><div class="zoom"><img id="full" alt=""><button id="dismiss">关闭原图　Esc</button></div></dialog>
+<script>
+"use strict";
+const D=/*CATALOG*/,PH=/*PHOTOGRAPHS*/;
+const $=id=>document.getElementById(id);
+const ui={i:0,g:0,shop:"r10",job:"undead_explorer",pin:"trial",floor:1,day:5,
+  prefs:["lantern","0","1","1","0","r10"]};
+const el=(tag,cls="",text="")=>{const x=document.createElement(tag);if(cls)x.className=cls;if(text)x.textContent=text;return x};
+function b(title,cb,cls="",current){let e=el("button",cls,title);e.type="button";e.onclick=cb;if(current!==undefined){e.classList.toggle("active",current);e.setAttribute("aria-pressed",String(current))}return e}
+const label=(t)=>el("div","kicker",t),note=t=>el("p","note",t),copy=t=>el("p","copy",t);
+const num=n=>String(n).padStart(2,"0");
+function img(key,alt){const e=el("img");e.alt=alt;e.src=PH[key];return e}
+function frame(key,alt){const x=b("",()=>{$("full").src=PH[key];$("full").alt=alt;$("large").showModal()},"frame");x.append(img(key,alt),el("span","","查看原图 ↗"));return x}
+$("dismiss").onclick=()=>$("large").close();
+$("large").onclick=e=>{if(e.target!==$("full"))$("large").close()};
+const navs=["初入西街","七盏归灯","街巷百工","公会委托","试炼远征","城议推演","灯河年历","留影共建"];
+function intro(h,desc,badge=""){let row=el("div"),a=el("h1","",h);if(badge)a.append(el("span","seal",badge));row.append(a,el("p","",desc));$("intro").replaceChildren(row)}
+function who(id){return D.people[id][0]}
+function controls(...items){let e=el("div","controls");e.append(...items);return e}
+const names=Object.keys(D.sites);
+const street=[
+["cloudgate","进城先读幡","云津里　·　从广场面向西","两盏路灯之间架起门楼。左手的青幡能读晨报，右手的红幡通冒险者公会。匾下写着今天城里要办的事和大家一起攒下的进度。","今天的消息在这里就能看。要查那一夜的旧报纸，得上西街找报亭。"],
+["routekey","领一枚路签","行旅手册　·　键鼠与手柄","双手空着，视线移开居民和叹号，按交换副手键（默认 F）。依次选「任务指引」「冒险者公会」「指向公会」。手柄映射同一个动作，用方向键移动焦点，确认键选中。","路签只为你亮。再点一次收起。途中不用输坐标。"],
+["eaststeps","循光上西街","云津里　·　东阶下口","走过门楼，向右看铜灯下的石阶。青色光点跟着你走到转角。四级台阶衔接石路，直走就能上去。","台阶上方右手是物资廊。往前走到门灯下，再右转进公会。"],
+["gamedoor","西街正门","主世界　·　−40　75　−12","从云津里向西，沿石路找粉色屋顶。池边的樱花树下挂着灯，石阶尽头是公会。进门找柜台，沿北坡去试炼场。","第一次来，找头顶有叹号的阿莉娅，问她「那封信呢？」"],
+["gamealia","柜台文书","阿莉娅　·　−44　75　−12","问候、问路、接着讲故事，都可以面对她开口。有人在旁边，也可以直接叫她的名字。交易、选路、结算要自己点。","试试「今天谁轮值」「我想学手艺」「昨天的货怎么样了」。"],
+["hall","公会大厅","柜台　·　原版对话框","同一时间可以有一件正式公会委托、四封街坊来信和一条归灯长篇。物资和报酬先记在自己的个人箱。","手册里选任务指引，来到西街就能在大厅上驿车。"],
+["gameboard","灯河晨报","街边报亭　·　−54　75　−12","每天清晨五点换刊。看城议、公共物资和前哨消息。昨天有人完成顺路托付，今天这里就会多一篇续闻。","城里缺什么、昨天去了哪里，会影响下一次派遣。"],
+["gamearch","归灯拱门","西街北口　·　七盏长灯","每章首次有人完成，拱门下就有一盏蓝灯转暖。换日后，留灯的进度仍在。","这幅画面从已经读完七章的合成记录回放。新世界从零开始。"],
+["gamesteps","铜灯台阶","西街北坡　·　从报亭向北","抬头看双塔之间的空隙。从报亭经过拱门，沿坡上的灯走到平台。走进普通采矿洞不会替你报名。","要进副本，先到集合点确认出发。"],
+["landing","听塔上的消息","工坊通道　·　试炼塔前","穿过炉子中间的通道，抬头看铜梁下的牌子。有人在组队会显示当前人数，已经出发就显示楼层，第七层的队伍可以歇脚。","站到祁岳身边，问「试炼塔怎么走」。看牌不会自动入队。"],
+["gamekeeper","试炼接引","祁岳　·　−40　91　−68","跟祁岳问研修、查楼层，确认独行或邀请同行。队伍最多四个人，每间按在场出力结算。","第七层有驿站。喝杯茶，再决定要不要上楼。"],
+["gamewest","西街俯瞰","旁观记录　·　晴日","近处粉色樱木屋顶是冒险者公会。记住门外的八棵樱花树。两座高塔之间，长梯把公会与试炼平台连了起来。","出发、归来和下一封信，都能从这条街接上。"],
+["gamelights","归城时分","旁观记录　·　入夜","沿阶灯往南看，能找到回到镇里的那条石路。城外委托可以隔夜，回信不会因你下线就消失。","紧急的收购有每日限额，货架上的数量由街坊共同改变。"],
+["bare","素页模式","原版客户端　·　未启用图绘","不接收资源包时，柜台保留台词和所有行动。启用图绘能看到章节插画。","语音还需要匹配的 Simple Voice Chat 客户端和本人同意。"],
+["storyguide","用手柄开手册","Controlify　·　虚拟手柄","双手空着，使用换副手键打开手册。方向键移动焦点，确认选择，返回关闭。","这一组记录来自虚拟手柄接入 Java 客户端。"],
+["storyguild","用手柄选公会","Controlify　·　任务指引","在任务指引找到冒险者公会。点选下方对应的按钮，出发前留意浅色焦点框。","不必输入公会命令。画册和手册可用两套入口。"]
+];
+const story=[
+["scroll1","封蜡里的一根线","第一章　·　旧刊","六位冒险者都到了，阿莉娅却还有一封信没有交出去。信里夹着一截蓝绳。","先让闻潮认绳结，还是请雨笺查蜡印？"],
+["scroll2","空船多算一位","第二章　·　货票","去店里做一笔真实买卖。跟你交易的那位街坊，会在后面的信里再出现。","先问「你卖什么」，再决定买成品还是交原料。"],
+["scroll3","三声以后","第三章　·　试炼","到平台找祁岳，带着来信走过第三层。有人听见的钟声，总比名册上多一次。","在塔内实际出力，才会留下自己的凭据。"],
+["scroll4","河流从裂缝经过","第四章　·　第一封派遣","这一站由公会择址。先看集合点，再随队深入末室，带着找到的证物去见知情人。","已经选定的地点会写进个人记录，隔日不改。"],
+["scroll5","第七只茶杯","第五章　·　火炉","越过第六层，到驿站看看桌上为谁多摆了一只杯子。你愿意留下来替人值班吗？","选择会影响下一站。旅途中也要办妥一张正式委托。"],
+["scroll6","钟口一道金","第六章　·　第二封派遣","在第十层和另一座遗迹之间，最后一位证人的话会把过去的记录连起来。","公会会排除第一封派遣去过的地方。"],
+["scroll7","把灯挂在低处","第七章　·　回西街","把灯留在低檐，或送上最后一班船。结局会留在自己的证词里，也会为城里添一份实物。","结算一次。回看旧页不会重复发放。"],
+["storyseal","选择证人","Controlify　·　分支确认","方向键选中右侧的蜡印线索。主线要当着相关人物的面做选择。","画面中浅色边框是手柄焦点。"],
+["storyaccepted","收到路标","Controlify　·　翻页","确认选项之后，故事翻到下一页，给出西街报亭的坐标。","返回可以合上这一页，稍后再读。"]
+];
+const stalls=[
+["baker","到白石镇","第一步　·　面包师阿禾","走到阿禾身边问她今天有什么委托。店里列出本期买入和卖出的方向。","这里的 3 枚是测试日的价钱，实际以当期货单为准。"],
+["rate","当面核价","第二步　·　确认购买","交易优先取个人箱的绿宝石，再看背包。走开后再确认，柜台不会替你扣款。","收购原料时也走同一份当面确认。"],
+["receipt","一张新小票","第三步　·　顺路托付","收下交易回执，点击「留给夜班的那炉」。接不接都由你决定。","每天每店一趟，个人总计两趟。"],
+["parcel","留给夜班的那炉","第四步　·　选一门手艺","把刚买的四个面包捎给竹声。可以看看灯，也可以自己烤一个面包比对出炉时间。","整批交付、完成托付后，按原价退货款，另给一枚绿宝石。"],
+["lamp","竹声在等你","第五步　·　去修灯铺","到店先跟竹声打招呼，再去五格内看准一盏灯，打开来信核验。墙后面的灯看不清，无需敲掉灯。","回阿禾处收回条。下一期晨报会登出「修灯人的午钟」。"],
+["offers","公会收购","西街　·　公用货单","公共箱和公会仓不足时发布补货单。这是面向全城的物资筹备，不会签发个人捎货小票。","职业买卖请到店家身边。"],
+["notes","未完的信","手册　·　街坊来信","选一封来信继续，追踪谁由你自己决定。开篇之后，再向同一个人问「还有下文吗」。","一封签下的故事会保存它原本的步骤。"],
+["duty","轮值六选","公会委托　·　今日轮值","今日轮值会结合城议、会籍和已经盖过的印记推荐。按分类册还能读其他常设委托。","同一天完成第三类及以后的委托，结算时多给两成声望。"],
+["north","灯塔前","试炼平台　·　祁岳","点选普通、冒险或末日，再确定是否要组队。在队伍中也需要自己在场出力。","到试炼远征页可以查每一层。"],
+["nextpage","少一拍的船谣","云津里　·　雨笺的旧信夹","面对雨笺问「上次的信后来呢？」。旧信夹按你们交过的信留底。手柄方向键选中「读下一封」，确认后先看选路。","旧信说起的夜航复灯，当期只收到 7 / 12。另一组玩家凑足了 12 / 12，两封信有了不同的下文。"],
+["thirdpage","两条路，先看行囊","同一封信　·　不同的城议结果","也可以直接问「雨笺，《少一拍的船谣》后来呢？」。上期没凑齐，留店要给闻潮补一支火把。若上期按时完工，便改去听工地上的消息。","游戏会列出这次要交的物品。手艺要自己做，准备的原材料另计。手柄返回不会替你选路。"],
+["signed","先去给柳墨送纸","第三回　·　抄书人的回信","这位旅人选择留在城里。按「带我认路」找柳墨，见到本人再交纸。交出那张薄纸之后，才知道旧账背面压着什么字。","集齐初习、复习和出行三枚印后，会有人托你去另一家店合办差事。看看名册里阿禾的「不响的面包铃」。"]
+];
+const coast=[
+["hand","举起第一张相片","西街　·　留影手账","站在樱花树下，把门框和小池塘收进视野，说「拍张照」。想把自己也拍进去，转身背对景色，给面前留两三格，再说「我要自拍」。","原版地图会在面前停留二十秒。按潜行收起，点照片回手账，背包里不用留空位。"],
+["one","我的那面墙","公会西墙　·　个人相册","从留影手账打开「我的相册」，挑一幅放在公会。即便两个人并肩站在这里，每个人也只会看到自己挑的画面。还没有照片时，看到的是封面。","墙上这幅门廊是测试旅人在门前刚拍的。换张照片，或者收起来，都由你决定。"],
+["us","两个人的纪念","文书柜台　·　结伴入镜","和同伴站在同一层，近一点，说「合影」。受邀者在四十五秒内从留影手账打开合影邀请。你也可以请身边已登记的角色入镜。","玩家和 Agent 各自确认。拍照与公开是两次决定，公开到官网还要再单独确认。入镜的两名玩家都能撤展。"],
+["entry","把今天写进书里","留影手账　·　图文日记","说「写日记」或「写本书」。填好题名和正文，点「选择配图」插入自己的一张单人照片。还没写完就先存下，改天用「续写一节」接着写。","私人作品只有自己能看。想给别人读，先核对署名、正文、插图和范围。撤回插图会连同引用它的公开文章一起撤下。"],
+["worldcard","一条大家走的路","南岸旧码头　·　−40　64　106","空手按换手键选「世界任务」，也能问阿莉娅「南岸现在缺什么」。首期栈桥要八份材料，一个人每天最多交五份，上海时间清晨五点换日。","画面是测试世界完工后的样子。新服从码头起步，工程簿里能查今天缺的材料和自己的谢礼。"],
+["dusk","暮色里的雾礁","引潮门　·　−70　64　111","从码头向西走，右键校对三处航灯。第一潮还需要两份干粮，每份三个面包。想上潮台，在引潮门点「加入守潮」。","未报名可以围观。离开后要重新加入。首领会记住大家的进度，校灯、送粮、实战和照料队友都能出力。"],
+["evening","灯塔亮起来以后","潮汐里　·　完工预览","栈桥通向渡市。选青瓦还是赤瓦，开工前由大家投票。再往后，船工客栈、白帆灯塔和樱汀茶庭会顺次落成。灯塔的楼梯一直通到瞭望台。","新工地最早次日开放。照片里灯火齐全的海湾来自加速日历的测试世界。回到游戏，看看你们建到了哪里。"]
+];
+const galleries={0:street,1:story,2:stalls,7:coast};
+function gallery(){
+  let tab=ui.i,set=galleries[tab],k=ui.g%set.length;
+  if(tab===7)intro("把西街的花带到海边","跟着一位初来西街的旅人拍照、写日记，再去南岸和大家盖一座临海聚落。","南岸");
+  else intro(["从云津里的门楼出发","七盏归灯","从一炉面包开始"][tab],
+    ["出门找线索，回来交一封信。用左右键翻页，点画面查看原图。","七章，三十五段。跟随来信读下去，或者去城议推演替公会选路。","面包师阿禾带你看买卖和捎货。翻到第十幅，去读抄书人雨笺的两封旧信。"][tab],
+    ["初访","七章","实录"][tab]);
+  function change(i){ui.g=(i+set.length)%set.length;gallery()}
+  let counter=el("div","counter");
+  const arrow=(c,dir)=>{const x=b(c,()=>{change(k+dir);$("intro").querySelectorAll("button")[dir===1?1:0].focus({preventScroll:true})},"arr");x.setAttribute("aria-label",dir>0?"下一幅":"上一幅");return x};
+  counter.append(arrow("←",-1),el("span","",num(k+1)+" / "+num(set.length)),arrow("→",1));$("intro").append(counter);
+  let [key,title,where,desc,aside]=set[k],grid=el("div","layout"),figure=el("div"),article=el("article","article");
+  let under=el("div","under");under.append(el("span","",where),el("span","","JAVA 26.3"));
+  figure.append(frame(key,title),under);
+  article.append(label("行旅图记　／　"+num(k+1)),el("h2","",title),copy(desc),el("div","quote",aside));
+  let actions=controls();
+  if(tab===0)actions.append(b("读七盏归灯",()=>go(1),"link primary"),b("留影与共建",()=>go(7),"link"),b("看一桩买卖",()=>go(2,0),"link"));
+  if(tab===1)actions.append(b("推演派遣",()=>go(5),"link primary"),b("查试炼塔",()=>site("trial"),"link"));
+  if(tab===2)actions.append(b("查街坊名册",()=>store(k>=9?"r03":"r10"),"link primary"),b("翻委托册",()=>go(3),"link"));
+  if(tab===7)actions.append(b(k<4?"到旧码头去":"从第一张照片开始",()=>go(7,k<4?4:0),"link primary"),b("回公会",()=>go(0,street.findIndex(r=>r[0]==="gamedoor")),"link"));
+  article.append(actions);grid.append(figure,article);
+  let strip=el("div","strip");strip.setAttribute("aria-label","图记缩略图");
+  set.forEach(([key,t],n)=>{let card=b("",()=>{change(n);$("stage").querySelector(".strip button.active").focus({preventScroll:true})},"",n===k);
+    card.append(img(key,""),el("i","",num(n+1)),document.createTextNode(t));strip.append(card)});
+  $("stage").replaceChildren(grid,strip);
+  strip.scrollLeft=Math.max(0,strip.children[k].offsetLeft-strip.offsetLeft-strip.clientWidth/2+strip.children[k].clientWidth/2);
+}
+function tile(title,val,detail){
+ let x=el("div","tile");x.append(el("small","",title),el("b","",val));if(detail)x.append(el("p","",detail));return x
+}
+function twins(a,b){let x=el("div","twins");x.append(a,b);return x}
+function fold(text,...rows){let x=el("details");x.append(el("summary","",text),...rows);return x}
+function rowpos(box,e){
+ const top=e.offsetTop-box.offsetTop;
+ if(top<box.scrollTop||top+e.clientHeight>box.scrollTop+box.clientHeight)
+   box.scrollTop=top-box.clientHeight/2+e.clientHeight/2
+}
+function store(key){ui.shop=key;go(2)}
+function entry(key){ui.job=key;go(3)}
+function letters(k){
+ const a=D.stores[k],name=who(k),pair=D.replies[k];
+ let inside=el("section","reading"),paper=el("div","paper"),switches=el("div","fork"),sign=el("div","byline");
+ switches.setAttribute("role","group");switches.setAttribute("aria-label","第一回的选择");
+ paper.setAttribute("aria-live","polite");
+ function read(i){
+   let x=pair[i],actor=who(x.who),person=D.people[x.who];
+   for(let [j,key] of [...switches.children].entries())key.setAttribute("aria-pressed",String(i===j));
+   let middle=el("div","fork"),last=el("div","fork"),action=el("div","handover"),ending=el("div","ending");
+   middle.setAttribute("role","group");middle.setAttribute("aria-label","第二回的回信");
+   last.setAttribute("role","group");last.setAttribute("aria-label","第三回的去向");
+   let previous=0,now=0;
+   const issue=el("select","choice"),state=el("select","choice"),report=el("div","report");
+   issue.setAttribute("aria-label","上封信签下时的工程");state.setAttribute("aria-label","工程进展");
+   for(const [key,name] of Object.entries(D.topics))issue.append(new Option(name,key));
+   issue.value="lantern";
+   for(const [key,name] of [["DEFERRED","到期未完成"],["FINISHED","已经办成"],["OPEN","还在筹备"],["ENOUGH","凑齐待验收"]])state.append(new Option(name,key));
+   const choices=el("div","issue");
+   choices.append(issue,state);
+   function update(){
+     let tail="|"+(previous+1)+"|"+state.value,prefix=issue.value+"|";
+     let [to,item,line]=(D.outcomes[prefix+k+tail]||D.outcomes[prefix+"*"+tail])[now];
+     let where=D.people[to][2],job=who(to);
+     report.replaceChildren(el("b","",where+"　·　"+(item?"给"+job+"补"+item+" ×1":"与"+job+"交谈")),copy(job+"　「"+line+"」"));
+   }
+   issue.onchange=state.onchange=update;
+   const outcome=fold("上期公事会怎样改路？",note("见过"+actor+"以后，下一步由上封信当时的工程、你走过的路和签新信时的进展决定。试着换一下上面的选择，或在这里换一期城议。"),
+     choices,report,note("用公会插件的样本推演。延期补交的物资会入库，已封存的期数保留原结果。"));
+   outcome.classList.add("outcome");
+   const visit=x.who in D.stores?b("去看"+actor+"的故事",()=>store(x.who),"link"):
+      x.who==="alia"?b("去公会找阿莉娅",()=>go(0,street.findIndex(r=>r[0]==="gamealia")),"link"):
+      b("去塔前找祁岳",()=>site("trial"),"link");
+   function turn(which){
+     previous=which;update();
+     if(ending.firstChild)ending.firstChild.open=false;
+     for(let [j,key] of [...middle.children].entries())key.setAttribute("aria-pressed",String(which===j));
+     sign.replaceChildren(el("b","",name+"　"),document.createTextNode(x.second[which]));
+   }
+   function finish(which){
+     now=which;update();
+     for(let [j,key] of [...last.children].entries())key.setAttribute("aria-pressed",String(which===j));
+     action.replaceChildren(el("b","",actor+"　"),document.createTextNode(x.task[which]));
+     ending.replaceChildren(fold("拆开"+name+"的落款",el("div","quote",x.end[which])));
+   }
+   middle.append(b("留下学手艺",()=>turn(0)),b("出门探路",()=>turn(1)));
+   last.append(b("交"+x.item+" ×1",()=>finish(0)),b("带口信去探路",()=>finish(1)));
+   paper.replaceChildren(label("第二回　／　"+person[2]+" · "+person[1]+actor),el("h3","",x.title),copy(x.news),
+     el("div","quote",actor+"　「"+x.line+"」"),middle,sign,
+     label("第三回　／　再访"+actor),last,action,ending,
+     outcome,controls(visit));
+   turn(0);finish(0)
+ }
+ for(let i=0;i<2;i++)switches.append(b(a.story[i+2],()=>read(i)));
+ inside.append(note("第一回，你怎么回答"+name+"？选一句，看看哪位故人会来信。"),switches,paper);
+ read(0);
+ const area=fold("拆看两封续信　·　含剧情",inside);
+ area.classList.add("correspondence");
+ return area;
+}
+function partnership(k){
+ let a=D.stores[k],name=who(k),[title,request,near,far]=a.joint;
+ let task=fold("两家合办　"+title,
+   note("在任一家集齐三枚手艺印，下一次会请另一家合作。每册 39 家各拜访一次，优先考虑晨报、缺货、城议和你上次的买卖。"),
+   el("div","quote",name+"　「"+request+"」"),
+   note("如果"+name+"是搭档，第一册会请你帮忙试一试「"+a.craft+"」的第一门手艺，第二册换另一门。也可以走远征这条路。"),
+   fold("读两条路的回音　·　含剧情",twins(tile("留在店里",name,near),tile("从前哨回来",name,far))),
+   copy("回信后，合作店家第二天优先进料，按同业价出售。其他人也能按当天的价钱买。仓里缺料时仍会断货。"),
+   note("想看自己的记录，就问发起人「翻翻我们的合办簿」。印记只给本人看，不会替搭档那家盖手艺印。"));
+ task.classList.add("partnership");
+ return task;
+}
+function shopView(k){
+ const a=D.stores[k],[name,job,town]=D.people[k],f=who(a.friend);
+ let panel=el("article","sheet");
+ panel.append(label(town+"　／　"+job),el("h2","",name+" · "+a.name),copy(a.why),
+  twins(tile("店家收购　／　你交货",a.buy),tile("店家出售　／　你买入",a.sell)),
+  el("h3","","来信　"+a.story[0]),el("div","quote",a.story[1]),
+  note("开篇可选「"+a.story[2]+"」或「"+a.story[3]+"」。后续的实作与走访记在这家店的手艺札里。"));
+ let thread=el("div","steps");
+ for(const [title,desc] of [["交易回执 · "+a.errand,a.ask],["下一期 · "+a.follow,f+"说，"+a.hook]]){
+    let r=el("article");r.append(el("b","",title),note(desc));thread.append(r)
+ }
+ panel.append(fold("顺路托付　"+name+" → "+f,thread,b("去找"+f,()=>store(a.friend),"link")),
+  letters(k),
+  fold("百工手艺札　"+a.craft,copy(a.learn[0]),copy(a.learn[1]),note("两项手艺和一次探路都收到回信，就能以熟客身份每天多买、多交各一批。")),
+  partnership(k),
+  controls(b("看面包店实录",()=>go(2,0),"link"),b("翻雨笺旧信",()=>go(2,9),"link"),b("用这笔交易推演",()=>{ui.prefs[5]=k;go(5)},"link primary")));
+ return panel;
+}
+function jobView(k){
+ const a=D.jobs[k],f=a.giver;
+ let panel=el("article","sheet");
+ panel.append(label(a.kind+"　／　"+a.badge+"起　·　"+(a.once?"仅一次":"可再办")),el("h2","",a.title),
+   el("div","quote",who(f)+"　"+a.opening),twins(tile("本单基础声望","+"+a.fame),tile("绿宝石","+"+a.coin)),
+   el("h3","","沿途要办的事"));
+ let list=el("ol");for(let item of a.steps)list.append(el("li","",item));
+ panel.append(list,note("关联城议「"+a.topic+"」。签约后按公会单的要求逐步核验。一次可签一张，个人来信另计。"));
+ let links=controls();
+ if(f in D.stores)links.append(b("看"+who(f)+"的手艺",()=>store(f),"link"));
+ links.append(b("下一条线索 · "+D.jobs[a.after].title,()=>entry(a.after),"link primary"));panel.append(links);
+ return panel;
+}
+function directory(shop){
+ const data=shop?D.stores:D.jobs,keys=Object.keys(data),key=shop?"shop":"job";
+ if(shop)intro("四十间店，四十条来路","搜名字、职业、物品、镇名或续信篇名。打开「拆看两封续信」，试试不同的回答。","名册");
+ else intro("冒险者公会委托册","四十件市场委托与三十六件轮值。打开回信的下一条线索，可以沿着委托人的关系读下去。","七十六单");
+ let grid=el("section","directory"),rail=el("aside","listbox"),rows=el("div","rows"),holder=el("div");
+ let picker=el("select","choice");picker.setAttribute("aria-label",shop?"筛选地点":"筛选种类");
+ let field=el("input","search");field.type="search";field.placeholder=shop?"查找阿禾、茶农、小麦…":"查找委托、委托人…";field.setAttribute("aria-label",shop?"搜索店铺":"搜索委托");
+ let group=k=>shop?D.people[k][2]:data[k].kind;
+ picker.append(new Option(shop?"所有地方":"所有委托",""));
+ for(let tag of new Set(keys.map(group)))picker.append(new Option(tag,tag));
+ let count=note("");count.setAttribute("aria-live","polite");
+ function pick(k,scroll=false){
+   ui[key]=k;
+   holder.replaceChildren(shop?shopView(k):jobView(k));
+   for(let e of rows.children){const current=e.dataset.key===k;e.setAttribute("aria-pressed",String(current));e.classList.toggle("active",current);if(current)rowpos(rows,e)}
+   if(scroll&&innerWidth<801)holder.scrollIntoView({block:"start"});
+ }
+ function draw(){
+   const q=field.value.trim().toLowerCase();
+   const ids=keys.filter(k=>(!picker.value||picker.value===group(k))&&(!q||(
+      shop?[...D.people[k],...Object.values(data[k]).filter(x=>!Array.isArray(x)),...data[k].story,data[k].joint[0],who(data[k].friend),...D.replies[k].map(x=>x.title)]:
+           [who(data[k].giver),data[k].title,data[k].topic,...data[k].steps]).join(" ").toLowerCase().includes(q)));
+   rows.replaceChildren();count.textContent="找到 "+ids.length+" / "+keys.length+(shop?" 家店":" 份委托");
+   for(let k of ids){
+     const a=data[k],p=shop?k:a.giver;
+     let item=b("",()=>pick(k,true),"",false),text=el("div");
+     text.append(el("strong","",shop?who(p)+" · "+D.people[p][1]:a.title),el("small","",shop?group(k)+"　"+a.sell:a.kind+"　"+who(p)+"　"+a.badge));
+     item.dataset.key=k;
+     item.append(el("span","disk",shop?who(p)[0]:num(keys.indexOf(k)+1)),text);rows.append(item)
+   }
+   if(!ids.length)holder.replaceChildren(el("div","sheet","没有找到匹配的条目。试试换一个地名或人物。"));
+   else pick(ids.includes(ui[key])?ui[key]:ids[0]);
+ }
+ field.oninput=draw;picker.onchange=draw;rail.append(field,picker,count,rows);
+ grid.append(rail,holder);$("stage").replaceChildren(grid);draw()
+}
+function site(k){ui.pin=k;ui.floor=1;go(4)}
+const short=k=>D.sites[k].title.split("·")[0];
+// Respect the world axes while making neighbouring markers independently tappable.
+function placePins(map){
+ const w=map.clientWidth;
+ if(!w)return;
+ const marks=[...map.querySelectorAll("button")],size=marks[0].offsetWidth;
+ const points=marks.map(mark=>{
+   const [x,,z]=D.sites[mark.dataset.pin].pos;
+   return [w*(.5+x*.00041),w*(.5+z*.00041)]
+ });
+ for(let pass=0;pass<16;pass++){
+   for(let i=0;i<points.length;i++){
+     const a=points[i];
+     for(const p of points.slice(i+1)){
+       let x=p[0]-a[0],y=p[1]-a[1],d=Math.hypot(x,y);
+       if(d>0&&d<size+5){
+         let push=(size+5-d)/2/d;
+         a[0]-=x*push;a[1]-=y*push;p[0]+=x*push;p[1]+=y*push
+       }
+     }
+   }
+   for(const p of points)for(let i of [0,1])p[i]=Math.max(size/2,Math.min(w-size/2,p[i]))
+ }
+ marks.forEach((m,i)=>{m.style.left=points[i][0]+"px";m.style.top=points[i][1]+"px"})
+}
+const pinObserver=new ResizeObserver(entries=>{for(const {target} of entries)placePins(target)});
+function mapView(){
+ intro("从西街出发","选图上的编号或下方地名，查看集合点的准确坐标。坐标按 X · Y · Z 排列，北在上，东在右。","主世界");
+ let grid=el("section","atlas"),left=el("div"),map=el("div","map"),list=el("div","pinlist"),right=el("article");
+ let north=el("aside");north.innerText="北 ↑";map.append(north,el("label","","坐标示意图"));
+ function focus(k,scroll=false){
+   ui.pin=k;
+   for(let e of left.querySelectorAll("button")){
+      let sel=e.dataset.pin===k;e.classList.toggle("active",sel);e.setAttribute("aria-pressed",String(sel))
+   }
+   let item=D.sites[k],main=k==="trial",n=names.indexOf(k);
+   let shot=main?({1:"towermoss",3:"towerice",7:"towerstop",10:"towerchime",15:"towersummit"})[ui.floor]:item.photo;
+   let under=el("div","under");
+   let loc=main?"第 "+ui.floor+" 层　"+item.rooms[ui.floor-1][0]:item.rooms.at(-1)[0]+"附近";
+   under.append(el("span","","夜视旁观　·　"+loc),el("span","","JAVA 26.3"));
+   let detail=el("div","brief");detail.append(label((main?"试炼塔台":num(n)+"　/　集合处")+"　　 "+item.pos.join("　·　")),el("h2","",item.title));
+   if(main){
+     let line=controls();for(let f of [1,3,7,10,15])line.append(b(f+" 层",()=>{ui.floor=f;focus(k)},"pill",ui.floor===f));
+     detail.append(line,copy("十四层战斗，第七层是灯火驿站。柜台可以出发，塔台找祁岳。每间的奖赏都看这一间的实际贡献。"),
+       note("初入塔，带好护甲和熟食。清完一层有十秒歇脚，趁这时吃东西。第三层留意冰柱后的弓手。要收队，从公会页点「回到队伍」，再选「离开本次」。"))
+   }else{
+     let [person,topic,lead]=item.echo;
+     detail.append(el("div","quote",lead),note("城议「"+D.topics[topic]+"」　·　见证人 "+who(person)+"　·　遗物 "+item.relic),
+       controls(b("拜访"+who(person),()=>store(person),"link"),b("看派遣依据",()=>go(5),"link")))
+   }
+   let steps=el("div","steps");
+   item.rooms.forEach(([name,tip],i)=>{let row=el("article");row.append(el("b","",num(i+1)+"　"+name),note(tip));steps.append(row)});
+   detail.append(steps);
+   right.replaceChildren(frame(shot,loc),under,detail);
+   if(scroll&&innerWidth<801)right.scrollIntoView({block:"start"})
+ }
+ names.forEach((k,n)=>{
+    let item=D.sites[k],mark=b(n?num(n):"塔",()=>focus(k,true),n?"":"city");
+    mark.setAttribute("aria-label",item.title);mark.title=item.title;mark.dataset.pin=k;
+    map.append(mark);
+    let opt=b("",()=>focus(k,true));opt.dataset.pin=k;
+    opt.append(el("em","",n?num(n):"塔"),document.createTextNode(short(k)));list.append(opt);
+ });
+ left.append(map,list,note("地图只标集合点，挨得近的编号稍作错开。遇到保护区时请循游戏内提示找入口。普通矿洞和原生地堡可自由探索。"));
+ grid.append(left,right);$("stage").replaceChildren(grid);placePins(map);pinObserver.observe(map);focus(ui.pin)
+}
+function sampler(){
+ intro("如果今天下雨","同一封信，天气、城议、交易对象和既往足迹都可能改变下一站。调一项试试。","推演");
+ const inputs=[
+   ["本期城议",Object.entries(D.topics)],["清晨天气",[["0","晴"],["1","雨"]]],
+   ["第一章 · 找谁作证",[["1","让闻潮认绳结"],["2","请雨笺查蜡印"]]],
+   ["第五章 · 回应祁岳",[["1","我来替他守一班"],["2","查清谁还没回来"]]],
+   ["原首站的出勤记录",[["0","各地还没人去过"],["1","全城去过 7 次，自己去过 2 次"]]],
+   ["第二章 · 跟谁交易",Object.keys(D.stores).map(k=>[k,who(k)+" · "+D.people[k][1]])]];
+ const grid=el("section","sim"),col=el("div","listbox"),box=el("section");
+ box.setAttribute("aria-live","polite");
+ let prior=null;
+ function recalc(){
+   const route=D.routes[ui.prefs.join("|")],result=el("div","results");
+   for(let i=0;i<2;i++){
+      let k=route[i],a=D.sites[k],fig=el("figure"),body=el("figcaption");
+      let open=b("",()=>site(k));open.append(img(a.photo,a.title));
+      body.append(label(i?"第六章　·　下一封派遣":"第四章　·　首封派遣"),el("h3","",short(k)),el("p","",D.reasons[route[i+2]]+"。"),note("见证人　"+who(a.echo[0])+"　/　"+a.rooms.length+" 间"),b("查集合点 ↗",()=>site(k),"link"));
+      fig.append(open,body);result.append(fig)
+   }
+   let trail="这两处目的地分别写进派遣信。先签下的地点会保留。";
+   if(prior){
+      trail="上次　"+short(prior[0])+" → "+short(prior[1])+"。";
+      if(prior[0]===route[0]&&prior[1]===route[1])trail+="这次去处相同。单改一项未必足以改变顺序。";
+      else trail+="本次　"+short(route[0])+" → "+short(route[1])+"。";
+   }
+   prior=route;
+   box.replaceChildren(label("公会拟派　／　"+D.topics[ui.prefs[0]]+" · "+(ui.prefs[1]==="0"?"晨晴":"晨雨")),
+      el("h2","",short(route[0])+"　→　"+short(route[1])),result,el("div","quote",trail),
+      note("4,480 组样本均由服务端的派遣方法计算。取第 11 期合成城账，前哨关切为虚空回响城，未加额外票数。繁忙情形先查清空出勤时的首站，再增加该站的全城与个人记录。实服会另计当日票数、交割和已经签收的地点。"));
+ }
+ inputs.forEach(([title,opts],i)=>{
+    let field=el("label","",title),choice=el("select","choice");
+    for(let [k,name] of opts)choice.append(new Option(name,k));
+    choice.value=ui.prefs[i];choice.onchange=()=>{ui.prefs[i]=choice.value;recalc()};
+    field.append(choice);col.append(field);
+ });
+ col.append(note("推演只读，不会给账号接任务或写入任何城账。"));
+ grid.append(col,box);$("stage").replaceChildren(grid);recalc()
+}
+function annual(){
+ intro("灯河这一年","同一位旅人，四种城况。选一天，看全城的买卖与远征怎样影响阿莉娅寄出的两封派遣信。","年历");
+ const names={quiet:"无人参与",market:"每日赶集",expeditions:"每日远征",mixed:"赶集兼远征"};
+ const tones={lantern:"#c88735",relief:"#b44c43",bridge:"#347e7b",survey:"#566fa1",convoy:"#93708c",archive:"#747d49",watch:"#49435d"};
+ const line=el("section","yearline"),header=el("div","yearhead"),stamp=el("h2"),stops=el("div","ystops");
+ const dial=el("div","dial"),rail=el("input"),key=el("div","keys"),rows=el("div"),cards=el("section","yearcards");
+ cards.setAttribute("aria-live","polite");
+ const jump=d=>{ui.day=Math.max(1,Math.min(365,d));draw()};
+ const back=b("‹",()=>jump(ui.day-1),"arr"),ahead=b("›",()=>jump(ui.day+1),"arr");
+ back.setAttribute("aria-label","前一天");ahead.setAttribute("aria-label","后一天");
+ rail.type="range";rail.min=1;rail.max=365;rail.step=1;rail.setAttribute("aria-label","推演日期");
+ rail.oninput=()=>jump(+rail.value);
+ for(const [title,d] of [["同一起点",1],["四条岔路",5],["年末",365]]) {
+    const item=b(title,()=>jump(d),"pill");item.dataset.day=d;stops.append(item)
+ }
+ header.append(stamp,stops);dial.append(back,rail,ahead);
+ line.append(header,dial,rows,key);
+ for(const [k,t] of Object.entries(D.topics)){
+   const item=el("span","",t),swatch=el("i");swatch.style.background=tones[k];item.prepend(swatch);key.append(item)
+ }
+ const pairCounts={};
+ for(const [mode,days] of Object.entries(D.years)){
+   const strip=el("div","tape"),track=b("",e=>{
+      const rect=track.getBoundingClientRect();
+      if(e.detail===0)jump(1+days.findIndex(r=>r[1]>days[ui.day-1][1])||365);
+      else jump(1+Math.floor((e.clientX-rect.left)/rect.width*365));
+   });
+   const paints=[];
+   for(let i=0;i<days.length;){
+      let j=i+1;
+      while(j<days.length&&days[i][2]===days[j][2])j++;
+      paints.push(tones[days[i][2]]+" "+i*100/365+"% "+j*100/365+"%");i=j
+   }
+   track.style.background="linear-gradient(to right,"+paints.join(",")+")";
+   track.setAttribute("aria-label",names[mode]+"，按回车跳到这座城的下一期");
+   track.onpointermove=e=>{
+      const rect=track.getBoundingClientRect(),i=Math.min(364,Math.max(0,Math.floor((e.clientX-rect.left)/rect.width*365)));
+      track.title="第 "+(i+1)+" 天 · "+D.topics[days[i][2]]
+   };
+   strip.append(el("b","",names[mode]),track);rows.append(strip);
+   pairCounts[mode]=new Set(days.map(r=>r[7]+"/"+r[8])).size
+ }
+ function draw(){
+   const i=ui.day-1,weather=D.years.quiet[i][0]?"晨雨":"清晴";
+   stamp.replaceChildren(document.createTextNode("第 "+ui.day+" 天"),el("small","",weather+"　/　365 日"));
+   rail.value=ui.day;rail.setAttribute("aria-valuetext","第 "+ui.day+" 天，"+weather);
+   back.disabled=i===0;ahead.disabled=i===364;
+   rows.style.setProperty("--day",100*(i+.5)/365+"%");
+   for(const button of stops.children){
+      const on=+button.dataset.day===ui.day;
+      button.classList.toggle("active",on);button.setAttribute("aria-pressed",String(on))
+   }
+   cards.replaceChildren();
+   for(const [mode,days] of Object.entries(D.years)){
+      const [,season,project,done,goal,total,urgent,a,c]=days[i];
+      const card=el("article","season"),top=el("div","metric"),metric=el("div","metric"),bar=el("progress");
+      card.style.setProperty("--issue",tones[project]);
+      top.append(el("strong","",names[mode]),el("span","","第 "+season+" 期"));
+      metric.append(el("span","","晨间进度"),el("span","",done+" / "+goal));
+      bar.max=goal;bar.value=done;bar.setAttribute("aria-label",D.topics[project]+"当前进度");
+      card.append(top,el("h3","",D.topics[project]),metric,bar,el("div","witness","全城缺人　"+short(urgent)));
+      for(const [n,id] of [a,c].entries()){
+         const link=b(short(id),()=>site(id));link.prepend(el("i","",num(n+1)));
+         link.title="查看"+D.sites[id].title+"的集合点";card.append(link)
+      }
+      card.append(el("p","total","截至今晨完工 "+total+" 项　·　全年 "+pairCounts[mode]+" 种路线"));cards.append(card)
+   }
+ }
+ const foot=el("div","yearfoot");
+ foot.append(note("每次都请闻潮认绳结、与阿禾交易、替祁岳守一班。色带记录工程换期，点色带选日。「全城缺人」标出出勤最少的前哨。编号 01、02 是你分别会收到的派遣，点地名查集合点。签下的路线跨期也不变。"),
+ note("推演使用发布版派遣规则。四组都从同一晨雨天开始，每 17 天的前五天下雨。赶集日有四人买卖，远征日有四份出勤。最后一组每周前五天赶集、后四天远征。未完成的工程满四天也会换期。"));
+ $("stage").replaceChildren(line,cards,foot);draw();
+}
+function go(i,n){
+ pinObserver.disconnect();ui.i=i;ui.g=n??0;ui.photo=i<2||i===7||(i===2&&n!==undefined);
+ for(let [j,button] of [...$("nav").children].entries()){button.classList.toggle("active",i===j);button.setAttribute("aria-pressed",String(j===i))}
+ if(ui.photo)gallery();else if(i===2||i===3)directory(i===2);else if(i===4)mapView();else if(i===5)sampler();else annual();
+ window.scrollTo(0,0)
+}
+navs.forEach((title,i)=>{let item=b(title,()=>go(i));item.prepend(el("span","",num(i+1)));$("nav").append(item)});
+document.addEventListener("keydown",e=>{
+ if(e.ctrlKey||e.altKey||e.metaKey||e.target.matches("input,select")||$("large").open)return;
+ if(ui.photo&&["ArrowLeft","ArrowRight"].includes(e.key)){
+   e.preventDefault();let length=galleries[ui.i].length;
+   ui.g=(ui.g+(e.key==="ArrowLeft"?-1:1)+length)%length;gallery();
+   $("stage").querySelector(".strip .active").focus({preventScroll:true});
+ }
+});
+go(0);
+</script>
+</html>

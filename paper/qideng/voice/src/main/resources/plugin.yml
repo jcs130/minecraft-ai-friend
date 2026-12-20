@@ -1,0 +1,14 @@
+name: QidengVoice
+main: city.qideng.voice.QidengVoice
+version: '0.7.1'
+api-version: '26.3'
+softdepend: [voicechat, QidengResidents]
+commands:
+  qdvoice:
+    description: 附近语音字幕、角色对话和私人语音
+    usage: /qdvoice panel|status|on|talk|off|mute|unmute|test|stop|captions [on|off]
+permissions:
+  qideng.voice.use:
+    default: true
+  qideng.voice.codec:
+    default: op

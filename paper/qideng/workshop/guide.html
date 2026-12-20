@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>百工渡 · 七行工坊簿</title>
+<style>
+:root{--paper:#fbf4dd;--ink:#123c40;--edge:#d9caaa;--gold:#ffdb86;--aqua:#86e7c2}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.66 "Microsoft YaHei","PingFang SC",sans-serif;color:var(--ink);background:#09282c}
+main{display:grid;grid-template-columns:minmax(0,1.16fr) minmax(370px,1fr);max-width:1140px;margin:clamp(0px,4vh,52px) auto;background:var(--paper);box-shadow:0 18px 55px #031c20}
+h1,h2,h3,p{margin:0}h1,h2{font-family:"STKaiti","KaiTi","SimSun",serif}
+button{font:inherit;cursor:pointer;color:inherit;border:0;background:none;transition:background .15s}
+button:focus-visible,[role=button]:focus-visible{outline:3px solid #e78d3b;outline-offset:2px}
+header{display:flex;justify-content:space-between;align-items:center;letter-spacing:.12em;font-size:13px}
+article{padding:clamp(24px,4vw,52px);border-top:6px solid #9b4636;display:flex;flex-direction:column}
+h1{font-size:54px;letter-spacing:.1em;line-height:1.3;margin:14px 0 8px}h1 span{font:15px "Microsoft YaHei",sans-serif;color:#9b4636;border:1px solid;border-radius:3px;vertical-align:middle;padding:7px 10px;letter-spacing:.12em}
+h2{font-size:34px;line-height:1.45}small{font-size:13px;letter-spacing:.05em}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:20px 0 25px}
+nav button{background:#f3e7c9;padding:7px 0;border:1px solid var(--edge);border-radius:4px;font-size:15px}
+nav button:hover{background:#e2d0a2}nav button[aria-pressed=true]{color:white;background:var(--ink);border-color:var(--ink)}
+#eyebrow{font-size:14px;color:#8c4131;letter-spacing:.1em;font-weight:bold}
+section{min-height:264px}section p{margin:8px 0 14px}strong{color:#99472d}
+code{font:15px Consolas,monospace;overflow-wrap:anywhere}
+.copy{display:flex;justify-content:space-between;align-items:center;background:var(--ink);color:var(--paper);padding:9px 14px;border-radius:4px;width:100%;text-align:left;gap:6px}
+.copy:hover{background:#206064}.copy b{font-size:13px;color:var(--gold);white-space:nowrap}
+footer{margin-top:auto;padding-top:15px;border-top:1px solid var(--edge);font-size:14px}
+footer strong{display:block;margin-bottom:3px}.start{color:#913827;text-decoration:underline;text-underline-offset:4px;padding:0 3px}
+figure{margin:0;background:#104850;display:flex;align-items:center;position:relative;overflow:hidden}
+svg{width:100%;height:auto;display:block;max-height:850px}svg text{text-anchor:middle;user-select:none}
+.point{cursor:pointer}.point rect{fill:#103538;stroke:#759f97}.point text{fill:#e8efd9;font-size:17px;font-weight:bold}
+.point:hover rect,.point.active rect{fill:var(--gold);stroke:#fdebba}.point:hover text,.point.active text{fill:#472b1e}
+.point line{stroke:#88b3a6;stroke-width:1.6}.point.active line{stroke:var(--gold);stroke-width:3}
+@media(max-width:800px){main{max-width:590px;display:flex;flex-direction:column;margin:0 auto}article{padding:22px 24px}h1{font-size:42px}nav{margin:14px 0}section{min-height:0;margin-bottom:18px}figure{order:2}}
+@media(prefers-reduced-motion:reduce){*{transition:none}}
+</style>
+<main>
+<figure>
+<svg viewBox="0 0 580 724" role="group" aria-label="百工渡手绘平面图。北侧接东桥。点选工匠姓名查看路线。">
+<defs>
+<pattern id="ripples" width="78" height="38" patternUnits="userSpaceOnUse"><path d="M2 16h14m-8 5h25m15 11h16m2-26h6" stroke="#3f8380" opacity=".4" stroke-linecap="round" stroke-width="2"/></pattern>
+<pattern id="boards" width="42" height="21" patternUnits="userSpaceOnUse"><rect width="42" height="21" fill="#ce9960"/><path d="M0 0H42M0 21H42M21 0V21" stroke="#855732" stroke-width="1"/><path d="M4 8h10m12 7h10" stroke="#efc986" stroke-width="1.8" opacity=".65"/></pattern>
+<pattern id="mosaic" width="21" height="21" patternUnits="userSpaceOnUse"><rect width="21" height="21" fill="#ebbf77"/><path d="M0 5h21m-21 5h21m-21 5h21M0 0v21h21" stroke="#bd844c" fill="none"/></pattern>
+<pattern id="grass" width="36" height="22" patternUnits="userSpaceOnUse"><rect width="36" height="22" fill="#7d9857"/><path d="M9 7l2 4 3-6m13 11 3 4 2-5" stroke="#b0bc69" fill="none" stroke-width="2"/></pattern>
+<radialGradient id="light"><stop stop-color="#ffe292" stop-opacity=".9"/><stop offset="1" stop-color="#ed7324" stop-opacity="0"/></radialGradient>
+<g id="lamp"><circle r="26" fill="url(#light)"/><path d="M-7 -9h14v17h-14z" fill="#553e36"/><path d="M-5 -6h10v11h-10z" fill="#ffde72"/><path d="M0 -5v8" stroke="#fff5c1" stroke-width="4"/></g>
+<g id="bin"><rect x="-9" y="-9" width="18" height="18" fill="#8a552e" stroke="#633f26"/><path d="M-8 -5h16M-8 6h16" stroke="#c89757" stroke-width="3"/><rect x="-2" y="-3" width="4" height="6" fill="#3a3431"/></g>
+<g id="flock"><rect x="-11" y="-8" width="22" height="16" fill="currentColor" stroke="#655c40"/><path d="M5 -6h11v12H5z" fill="#594b42"/><path d="M13 -4v2m0 4v2" stroke="#fff4ce" stroke-width="2"/></g>
+<marker id="arrow" markerWidth="5" markerHeight="5" refX="4" refY="2.5" orient="auto"><path d="M0 0L5 2.5 0 5Z" fill="#91311d"/></marker>
+</defs>
+<rect width="580" height="724" fill="url(#ripples)"/>
+<path d="M0 17H580V60H0Z" fill="url(#boards)" stroke="#5d432c" stroke-width="6"/>
+<path d="M227 58H311V120H227Z" fill="url(#boards)" stroke="#694527" stroke-width="5"/>
+<rect x="154" y="116" width="282" height="516" fill="#062f34" opacity=".6"/>
+<rect x="154" y="103" width="272" height="504" fill="url(#boards)" stroke="#634023" stroke-width="8"/>
+<rect x="258.5" y="106" width="63" height="495" fill="url(#mosaic)"/>
+<g stroke="#77472a" stroke-width="6" fill="none"><path d="M174 108V399H240V108M340 108V399H406V108"/><path d="M170 430H269V557H170Z" fill="url(#grass)"/><path d="M290 442H395V588H290Z" fill="#e6c38e" stroke="#bc6b41"/></g>
+<path d="M207 83h124l10 10v13H197V93Z" fill="#267168" stroke="#193c39" stroke-width="3"/>
+<path d="M213 110H327" stroke="#b1432c" stroke-width="8"/>
+<g font-size="15" fill="#fff5d8" font-weight="bold"><text x="269" y="100">月　门</text><text x="269" y="44" fill="#482f1f">东桥　·　驿站落点</text></g>
+<g fill="#dfebc2" font-size="17"><text x="84" y="134">西 廊</text><text x="498" y="134">东 廊</text></g>
+<path d="M340 558h26v26h-26zm-21 0h21v26h-21z" fill="#fff1c3" stroke="#a54834" stroke-width="3"/>
+<path d="M330 566v10m23-10v10" stroke="#b0472e" stroke-width="8"/>
+<g color="#fdf5d6"><use href="#flock" x="206" y="451"/><use href="#flock" x="248" y="472"/></g>
+<use href="#flock" x="206" y="514" color="#beb4a0"/>
+<g fill="#5b3926" font-weight="bold" font-size="15"><text x="217" y="542">草场</text><text x="343" y="544">演练场</text></g>
+<path d="M392 186h16v17h-16z" fill="#367790" stroke="#453d39" stroke-width="3"/>
+<path d="M396 385v43" stroke="#543f29" stroke-width="3"/><path d="M396 385l-25 6 25 11z" fill="#b43b32"/>
+<g id="scenery"></g><g id="trail"></g><g id="markers"></g>
+<g fill="#d1e6cf" font-size="13"><text x="70" y="511">北</text><path d="M70 520l-10 26 10-5 10 5Z" fill="#ffda86"/><text x="70" y="565">南</text><text x="501" y="543">灯　河</text>
+<text x="290" y="654" fill="#ffde97" font-size="16" id="routeText"></text>
+<text x="290" y="684">工作台平面图　·　红线为选中工序　·　点名字切换</text></g>
+</svg>
+</figure>
+<article>
+<header><strong>千灯纪　／　栖灯云城</strong><small>原版 Java 26.3</small></header>
+<h1>百工渡 <span>七行工坊簿</span></h1>
+<p>输入 <button class="start" data-copy="/workshop go"><code>/workshop go</code></button>，原地等 3 秒。穿过东桥南面的月门，潜行右键工匠。</p>
+<nav aria-label="选择工坊"></nav>
+<section aria-live="polite">
+<div id="eyebrow"></div><h2></h2><p id="lead"></p><p id="action"></p>
+<button class="copy"><code></code><b>复制指令</b></button>
+</section>
+<footer><strong>邻桶是公仓</strong>生存模式手持普通原料，右键邻桶并确认才会扣料。捐入后全渡口共用。缺料、交接或休息都可以用 <button class="start" data-copy="/workshop status"><code>/workshop status</code></button> 查看。</footer>
+</article>
+</main>
+<script>
+'use strict';
+const jobs=[
+['铜钟','南场演练','drill',38,18,0,'钟声一响，前卫阿砾、弓手弦星和水路巡哨泊青沿东侧木道走到南场。','先等前卫、弓手拿到主手，箭囊有药箭。右键铜钟或在附近输入指令。演练只影响队员，旁观者没有伤害或掉落。','铜钟 → 南场 → 归营补修',[[38,18],[39,18],[39,26],[40,28]]],
+['砺川','武器匠','smith',33,11,10,'先给空手队员配装，再按工单换装和修补。阿砾可用剑、斧或长矛，弦星用弓，泊青用三叉戟。','打开配装簿查看第一次制作的材料。换下来的装备连同磨损留在架上，换回时不再收费。','铁料 → 砂轮 → 守渡队',[[33,10],[34,10],[34,11],[34,12],[36,12]]],
+['砧秋','盔甲匠','armor',33,14,15,'三位队员共十二个护甲位。她会依次做靴子、头盔、护腿和胸甲，一件一件送过去。','演练结束再来找她。公仓里每有一枚铁锭，就能把一件穿旧的护甲修好。','铁锭 → 高炉 → 补齐护甲',[[33,15],[34,15],[34,14],[35,14],[36,14],[36,15]]],
+['兰芷','牧师','cleric',43,11,10,'十九种主方，按顺序投料。红石可延时、荧石可强化，菜单只列出当前药方可用的选项。','想做药箭就选留锅。想取药就装瓶，每份用一个玻璃瓶，喷溅另加一份火药。开工后改方从下一锅生效。','药材 → 酿造台 → 炼药锅',[[43,10],[42,10],[42,11],[42,12],[43,12]]],
+['青羽','制箭师','fletch',43,13,14,'锅里有余液时，取八支普通箭浸成一束，送给空囊的弦星。每锅三份，最多能制二十四支。','演练每次射击各有一半概率消耗一支药箭。箭袋满时，青羽会把下一束留在桶里等候。','炼药锅 → 制箭台 → 弦星',[[43,12],[42,12],[42,13],[42,14],[40,14]]],
+['白绒','牧羊人','sheep',33,20,21,'她只剪已经长好羊毛的成年羊。每次剪出一至三团，带着羊毛和剪刀一起回仓。','羊在草地上休息九十秒后长毛。白羊毛为制图师留六团，其余可空手领取。羊毛和药水共用每分钟一次的领取间隔。','取剪刀 → 草场 → 送回公仓',[[33,21],[34,21],[34,23],[34,24]]],
+['锦书','制图师','flag',43,20,19,'从牧羊人的仓里领六团白羊毛，再用一根木棍立旗。青、橙、红、白四种染料都能派上用场。','可选十一种期望纹样。每层等两分钟再动工，两成机会出现异纹。满六层可重织，新旗立好后旧效果消失。','白羊毛 → 制图台 → 挂旗',[[33,21],[34,21],[42,21],[42,20],[42,22],[43,22]]],
+['知微','图书管理员','ward',33,17,18,'一颗绿宝石点亮一小时。铜钟周围十四格内，旅人和守卫每秒恢复一点生命，敌人虚弱，袭击者发光。','右键桶看存量。暂停续灯不会浪费已付的时间。离线时仍然计时，渡口无人时不自动花下一颗。','绿宝石 → 讲台 → 铜钟结界',[[33,18],[34,18],[34,17],[34,16],[37,16],[37,18],[38,18]]]
+];
+const $=s=>document.querySelector(s),x=a=>290+21*(a-38),y=a=>325+21*(a-18);
+function draw(tag,a,parent=$('#scenery'),content=''){
+ const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [k,v] of Object.entries(a))e.setAttribute(k,v);
+ if(content)e.textContent=content;
+ parent.appendChild(e);return e
+}
+for(let z of [9,16,23,31])for(let t of [32,44])draw('use',{href:'#lamp',x:x(t),y:y(z)});
+for(let xx of [35,41])for(let zz of [9,16,23])draw('rect',{x:x(xx)-10,y:y(zz)-10,width:20,height:20,fill:'#6b3824',stroke:'#daa058','stroke-width':3});
+for(let i=0;i<jobs.length;i++){
+ const [name,role,id,xx,zz,bin]=jobs[i],east=xx>=38,tx=east?494:86,py=y(zz);
+ const button=document.createElement('button');button.textContent=name;
+ button.onclick=()=>select(i);$('nav').appendChild(button);
+ if(bin)draw('use',{href:'#bin',x:x(xx),y:y(bin)});
+ let g=draw('g',{class:'point',tabindex:0,role:'button','aria-label':name+' '+role},$('#markers'));
+ g.onclick=button.onclick;
+ g.onkeydown=e=>{if([' ','Enter'].includes(e.key)){e.preventDefault();select(i)}};
+ draw('line',{x1:tx,y1:py,x2:x(xx),y2:py},g);
+ draw('rect',{x:tx-51,y:py-17,width:102,height:34,rx:7},g);
+ draw('text',{x:tx,y:py+6},g,name);
+ draw('rect',{x:x(xx)-10,y:py-10,width:20,height:20,rx:i?4:10},g);
+ draw('text',{x:x(xx),y:py+6},g,i?String(i):'钟');
+}
+function select(i){
+ const [name,role,id,xx,zz,bin,lead,help,label,path]=jobs[i];
+ document.querySelectorAll('nav button').forEach((e,n)=>e.setAttribute('aria-pressed',n===i));
+ document.querySelectorAll('.point').forEach((e,n)=>{e.classList.toggle('active',n===i);e.setAttribute('aria-pressed',n===i)});
+ $('#eyebrow').textContent=(i?(xx===33?'西廊':'东廊'):'中庭')+'　／　'+xx+'  72  '+zz;
+ $('h2').textContent=name+' · '+role;
+ $('#lead').textContent=lead;$('#action').textContent=help;
+ $('#routeText').textContent=label;
+ $('#trail').replaceChildren();
+ if(id==='ward')draw('circle',{cx:x(38),cy:y(18),r:95,fill:'#ffef8d','fill-opacity':.18,stroke:'#fff2b1','stroke-width':4,'stroke-dasharray':'5 8'},$('#trail'));
+ let pts=path.map(v=>x(v[0])+','+y(v[1])).join(' ');
+ for(let back of [true,false])draw('polyline',{points:pts,fill:'none',stroke:back?'#ffedbc':'#91311d','stroke-width':back?9:4,'stroke-linejoin':'round','marker-end':back?'none':'url(#arrow)'},$('#trail'));
+ $('.copy code').textContent=$('.copy').dataset.copy='/workshop '+id;
+ $('.copy b').textContent='复制指令';
+ history.replaceState(null,'','#'+id)
+}
+for(const button of document.querySelectorAll('.copy,.start')){
+ button.onclick=async()=>{
+  let e=button.querySelector('b')||button.querySelector('code'),old=e.textContent;
+  try{await navigator.clipboard.writeText(button.dataset.copy);e.textContent='已复制';setTimeout(()=>{if(e.textContent==='已复制')e.textContent=old},1300)}
+  catch{let r=document.createRange();r.selectNodeContents(button.querySelector('code'));getSelection().removeAllRanges();getSelection().addRange(r);if(button.querySelector('b'))e.textContent='请手动复制'}
+ }
+}
+select(Math.max(0,jobs.findIndex(j=>j[2]===location.hash.slice(1))))
+</script>
+</html>

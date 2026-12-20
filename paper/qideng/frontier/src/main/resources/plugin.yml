@@ -1,0 +1,15 @@
+name: QidengFrontier
+main: city.qideng.frontier.Frontier
+version: '0.4.2'
+api-version: '26.3'
+load: STARTUP
+description: 栖灯云城 · 灯河驿路与遗迹
+commands:
+  trail:
+    description: 查阅当前驿路、酒馆、遗迹与路标
+    usage: /trail [entrance|inn|vault|market|tower|hall|home]
+permissions:
+  qideng.frontier.build:
+    default: false
+  qideng.frontier.inspect:
+    default: op

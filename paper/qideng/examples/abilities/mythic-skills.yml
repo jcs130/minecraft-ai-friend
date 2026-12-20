@@ -1,0 +1,4 @@
+# MythicMobs 技能文件示例。服务端把获准的队友放到 trigger 和目标集合。
+QDCompanionCare:
+  Skills:
+  - heal{amount=4} @trigger

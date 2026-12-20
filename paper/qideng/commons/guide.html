@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>樱渡里 · 看房与安家 | 千灯纪</title>
+<style>
+:root{color-scheme:light;--ink:#143838;--sub:#536861;--red:#973929;--line:#d2d6c9;--deep:#0e3939;--soft:#d5e8dd;--paper:#f7f6f0;--song:"Source Han Serif SC","Noto Serif CJK SC","Songti SC",SimSun,serif}
+*{box-sizing:border-box}html{background:var(--paper);color:var(--ink);scroll-padding-top:1rem}
+body{margin:0;font:16px/1.75 "PingFang SC","Microsoft YaHei",sans-serif}
+button,a,input{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}button{border:0;background:none;padding:0}a{text-decoration:none}
+:focus-visible{outline:3px solid #ca632f;outline-offset:4px}
+header{background:var(--deep);color:#f9f1dc}
+nav,.wrap,footer{width:min(1220px,92vw);margin:auto}
+nav{display:flex;align-items:center;gap:28px;padding:16px 0;font-size:14px}
+.brand{display:flex;align-items:center;gap:12px;letter-spacing:.13em;margin-right:auto;font-weight:600}
+.stamp{display:grid;place-items:center;background:#b64634;width:35px;height:35px;border-radius:4px;font-size:20px;font-family:var(--song);outline:1px solid #e4a783;outline-offset:-4px}
+nav a:hover{text-decoration:underline;text-underline-offset:6px}
+.intro,.line{display:flex;align-items:end;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.intro{margin:35px auto 24px}
+h1,h2,h3,p{margin:0}h1,h2,h3{font-family:var(--song);letter-spacing:.05em;line-height:1.34}
+h1{font-size:clamp(37px,4vw,54px)}h2{font-size:clamp(27px,3vw,35px)}h3{font-size:22px}
+p{color:var(--sub)}.eyebrow{font-size:13px;letter-spacing:.14em;font-weight:650;color:var(--red);margin:0 0 8px}
+.intro p{text-align:right;font-size:15px}
+code,kbd{font:bold .98em/1.4 Consolas,"Microsoft YaHei",monospace;color:#164c42;background:#e2e9df;padding:.14em .4em;border-radius:4px;white-space:nowrap}
+.shell{display:grid;grid-template-columns:minmax(0,2.25fr) minmax(288px,1fr);border:1px solid var(--line);background:#fffef9;border-radius:14px;overflow:hidden}
+#stage{display:grid;align-content:center;background:#102f30;min-width:0}
+#lens{display:block;width:100%;position:relative;cursor:zoom-in}
+#lens:focus-visible{outline-offset:-4px}img{display:block;width:100%;height:auto}img[hidden]{display:none}
+#lens::after{content:"放大";position:absolute;right:12px;bottom:12px;border-radius:5px;background:#0d292bd9;color:white;font-size:12px;padding:2px 10px}
+.bar{background:#102f30;color:#fbf4da;display:flex;align-items:center;padding:12px 20px;gap:15px;font-size:14px}
+#count{color:#f6ca83;font:14px Consolas,monospace}
+#caption{flex:1}.bar button{border:1px solid #88a29a;border-radius:50%;width:36px;height:36px;line-height:1;font-size:19px}
+.bar button:hover{background:#255052}
+aside{display:flex;flex-direction:column;padding:25px 24px;gap:14px}
+aside p,.small{font-size:14px}
+.set{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.set button{border:1px solid var(--line);padding:7px 8px;border-radius:6px;font-size:15px}
+.set button:hover{background:#edf3eb}
+.set button[aria-pressed=true]{background:var(--ink);color:#fffcf2;border-color:var(--ink)}
+hr{border:0;border-top:1px solid var(--line);margin:2px 0;width:100%}
+.note{font-size:14px;color:#785236;background:#fcf0de;padding:10px 14px;border-left:3px solid #d99849;margin-top:auto}
+.chapter{margin-top:45px;padding-top:32px;border-top:1px solid var(--line)}
+.steps{display:grid;grid-template-columns:1fr 1fr;column-gap:34px;margin:20px 0 0}
+label{display:flex;padding:13px 0;align-items:center;gap:12px;border-top:1px solid var(--line)}
+label input{width:20px;height:20px;flex:none;accent-color:var(--deep);margin:0}
+label span b{font-weight:600;display:block}label small{display:block;font-size:14px;color:var(--sub)}
+label:has(:checked) span b{color:#316d58;text-decoration:line-through}
+.status{display:flex;align-items:center;gap:12px;font-size:14px}
+progress{height:10px;width:120px;accent-color:var(--deep)}
+#reset{color:var(--red);text-decoration:underline;text-underline-offset:4px;padding:3px}
+.commands{display:grid;grid-template-columns:repeat(3,1fr);gap:21px;margin-top:20px}
+.commands article{border-top:2px solid var(--deep);padding-top:12px}
+.commands p{font-size:14px;margin-top:6px}
+details{margin:22px 0;padding:16px;background:#e6ebe4;border-radius:7px;font-size:15px}
+summary{font-weight:bold;cursor:pointer}
+details p{margin-top:8px}
+footer{font-size:13px;color:var(--sub);border-top:1px solid var(--line);padding:20px 0 32px}
+dialog{border:0;background:#102f30;padding:0;color:white;width:min(96vw,135vh,1350px);border-radius:8px}
+dialog::backdrop{background:#061311dd}
+dialog button{display:block;margin:6px auto 10px;padding:2px 20px}
+@media(max-width:930px){
+.shell{grid-template-columns:1fr}aside{gap:11px}.set{grid-template-columns:repeat(4,1fr)}
+.intro p{text-align:left}.intro{margin-top:22px}.steps{grid-template-columns:1fr}
+.commands{grid-template-columns:1fr 1fr}}
+@media(max-width:580px){
+nav{gap:17px;font-size:13px}.brand{letter-spacing:0;gap:6px}.stamp{width:31px;height:31px}
+.intro{gap:9px}aside{padding:16px 14px}.set{grid-template-columns:1fr 1fr}
+.commands{grid-template-columns:1fr}.bar{padding:8px 12px;gap:9px;font-size:13px}
+.bar button{height:34px;width:34px}#lens::after{bottom:6px;right:6px}
+.chapter{margin-top:28px;padding-top:20px}.intro p{font-size:14px}
+}
+@media print{.bar button,nav a,#reset,#lens::after{display:none}.chapter{break-inside:avoid}.shell{display:block}#lens img{max-width:610px;margin:auto}}
+</style>
+<header><nav><div class="brand"><span class="stamp">灯</span>千灯纪</div>
+<a href="#gallery">看房</a><a href="#steps">七步入门</a><a href="#travel">传送</a></nav></header>
+<main class="wrap">
+<div class="intro"><div><div class="eyebrow">栖灯云城　/　安家手册</div><h1>樱渡里</h1></div>
+<p>双手空着按 <kbd>F</kbd> 选「家园」，或输入 <code>/家园</code>。<br>一人一院，40 × 40 格。先逛样板，再决定住哪儿。</p></div>
+<section id="gallery" class="shell" aria-label="家园实景和游戏界面">
+<div id="stage">
+<button id="lens" aria-label="放大当前实机画面"><!-- SCENES --></button>
+<div class="bar"><span id="count"></span><span id="caption" aria-live="polite"></span>
+<button id="prev" aria-label="上一张">←</button><button id="next" aria-label="下一张">→</button></div>
+</div>
+<aside>
+<div><div class="eyebrow" id="kicker"></div><h2 id="name"></h2></div>
+<p id="detail"></p>
+<div class="set" id="yards" aria-label="四款院子"></div>
+<hr>
+<div><h3>从手册到门廊</h3></div>
+<div class="set" id="walk" aria-label="实机操作与室内"></div>
+<div class="note">看房不占地。点「确认入住并前往」后地址固定。院内都能拆改，门廊和街巷保留。</div>
+</aside>
+</section>
+<section id="steps" class="chapter">
+<div class="line"><div><p class="eyebrow">初来云津里　/　个人清单</p><h2>第一天，点一盏灯</h2></div>
+<div class="status"><span id="score" aria-live="polite">0 / 7</span><progress value="0" max="7"></progress><button id="reset">重置勾选</button></div></div>
+<p class="small">这张清单只在本页勾选，刷新即清空。游戏里会自动记录做过的事，暂停引导也能继续。</p>
+<form class="steps" autocomplete="off" id="todo"></form>
+</section>
+<section id="travel" class="chapter">
+<p class="eyebrow">驿车　/　命令与按钮</p><h2>回家，还是回城？</h2>
+<div class="commands">
+<article><code>/回家</code>　回自己的门廊<p>也可用 <code>/house go</code>，或点「回家」。还没领地时只打开选房页。在其他维度先返回主世界。</p></article>
+<article><code>/回城</code>　回云津里<p>也可用 <code>/spawn</code>，或点「回云津里」。原地等三秒，移动、受伤或点「取消」都会停下驿车。</p></article>
+<article><code>/home 名称</code>　去旧地点<p>用 <code>/sethome 名称</code> 保存，用 <code>/homelist</code> 查找。宅地不占这些名额。</p></article>
+</div>
+<details><summary>聊天、手柄和 Agent 需要注意什么？</summary>
+<p>聊天说「回家」不会触发传送。确实想出发时，用上面的命令或点游戏里的按钮。中途改变主意可用 <code>/家园 取消</code>。刚结束战斗请等 15 秒。</p>
+<p>手柄用交换副手键打开手册，方向键移动焦点，确认选择，返回键退出。看房和入住是两个独立按钮。游览样板时点吊牌可以重新选。</p>
+<p>普通玩家账号和 Agent 适用相同规则。Mineflayer 可选订阅本人只读进度，使用 <code>/house</code> 看面板，<code>/house guide</code> 查引导。未确认入住房产前，不要自动选中永久登记。</p>
+<p>户外街景人人可见。容器、门廊补给和改建只给主人，私人物件请妥善收好。手册中展示的门牌及位置属于测试账号，每人的地址都不同。</p>
+</details>
+</section></main>
+<footer>千灯纪　·　纯 Paper 26.3　/　qd21　　　十二张实机画面来自独立测试世界。离线浏览，不连接游戏或读取账号。</footer>
+<dialog aria-label="实景大图"><img id="large" alt=""><button>关闭大图　Esc</button></dialog>
+<noscript>若要浏览院子和实机步骤，请在本地浏览器允许本页脚本。</noscript>
+<script>
+'use strict'
+const $=s=>document.querySelector(s)
+const scenes=[
+['sakura','樱瓦小筑','粉樱，池边，深色瓦檐','沿着石径进屋，窗边就是樱树。想添一座亭子，可以从小池旁边开始。'],
+['bamboo','竹影小院','青檐，竹林，浅色围墙','屋檐一层层收起，门前有坐凳和吊灯。可以在竹林边种一排花，或把小池连进自己的院景。'],
+['pine','松风木舍','尖顶，木垛，松林','陡坡屋顶下留着一扇高窗，木垛旁边已经点了灯。在门边摆一座工作台，就能开始自己的工坊。'],
+['field','留白空庭','从第一块木板开始','篱边留出一片空地，门口有菜畦。喜欢自己设计平面，就从这里动工。木桶中的床和木板可以先搭个落脚处。'],
+['book','行旅手册','用手柄或鼠标选「家园」','两手空着按交换副手键，避开头上有任务的居民。也能输入 /家园 直达。图里是启用图绘后的手册，普通文字界面也能办入住。'],
+['tour','实地看房','先看一看，再做决定','点款式，再点左边的「实地看房」。门可以打开，样板的补给不开放。选好了再点右边的「确认入住并前往」。'],
+['arrival','到达门廊','左边是木桶，右边是工作台','木桶只发一份补给。拿上火把和小麦种子，向前走几格进院。门楣下的吊牌可打开家园面板。'],
+['home','家园面板','查看下一步，随时能回家','面板显示自己做到哪一步。点「回家」落在门廊，点「回云津里」去驿站。想先探索别处，可以暂停引导。'],
+['guide','七步引导','每个人按自己的节奏','「此刻」指向接下来要做的事。先种小麦再点灯也能记住。最后只需看看公会委托，不必接下它。'],
+['deed','个人地契','核对自己院子的边界','地面 Y 64，向下可以挖到 Y 48。示例里的 X 和 Z 只属于演示账号。街道、桥和门廊在建造区之外。'],
+['inside','屋内陈设','给自己的第一间屋添张床','樱木地板、地毯、工作台和一盆小花。屋内可以按喜好重布，留扇窗给院子里的树。'],
+['evening','樱树入夜','窗前灯亮，樱花落在石径旁','晚上回家可以直接用 /回家。客人能沿街散步，地面建筑公开可见，容器只有你能开。']]
+let current=0
+const controls=[]
+const dlg=$('dialog')
+function show(n){
+  current=(n+scenes.length)%scenes.length
+  const [id,title,cap,detail]=scenes[current]
+  for(const [index,[key]] of scenes.entries()){
+    $('#'+key).hidden=index!==current
+    controls[index].setAttribute('aria-pressed',String(index===current))
+  }
+  $('#count').textContent=String(current+1).padStart(2,'0')+' / 12'
+  $('#caption').textContent=cap
+  $('#name').textContent=title
+  $('#detail').textContent=detail
+  $('#kicker').textContent=current<4?'院落实景　/　四款可选':current<10?'在游戏里　/　操作指引':'院落实景　/　生活一角'
+  $('#lens').setAttribute('aria-label','放大'+title)
+}
+scenes.forEach(([key,title,cap],i)=>{
+  const b=document.createElement('button')
+  b.textContent=title
+  b.addEventListener('click',()=>show(i))
+  $('#'+key).alt='栖灯云城实景，'+title+'，'+cap
+  $(i<4?'#yards':'#walk').append(b)
+  controls.push(b)
+})
+$('#prev').onclick=()=>show(current-1)
+$('#next').onclick=()=>show(current+1)
+$('#gallery').addEventListener('keydown',e=>{
+  if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return
+  e.preventDefault()
+  show(current+(e.key==='ArrowRight'?1:-1))
+  if(controls.includes(e.target))controls[current].focus()
+})
+$('#lens').onclick=()=>{
+  const shot=$('#'+scenes[current][0])
+  $('#large').src=shot.src
+  $('#large').alt=shot.alt
+  dlg.showModal()
+}
+dlg.onclick=()=>dlg.close()
+show(0)
+const steps=[
+['选一处院子','先去样板院逛逛，决定好再确认入住。'],
+['打开门廊木桶','面对院子往左看，取出火把和小麦种子。'],
+['点亮院子','进篱墙以内，把火把放在小径上。'],
+['播下第一粒种子','在左前方用小麦种子点深色的耕地。'],
+['回到云津里','点「回云津里」或用 /回城，等到驿站再走。'],
+['和附近居民说句话','去南侧步道，说「木槿你好」，等对方回应。'],
+['看看公会委托','打开家园点「翻开委托」。有没有想接的活儿？']]
+function update(){
+  const count=document.querySelectorAll('#todo input:checked').length
+  $('progress').value=count
+  $('#score').textContent=count+' / 7'
+}
+steps.forEach(([heading,hint],i)=>{
+  const row=document.createElement('label')
+  const box=document.createElement('input')
+  box.type='checkbox'
+  box.onchange=update
+  const group=document.createElement('span')
+  const b=document.createElement('b')
+  b.textContent=(i+1)+'　'+heading
+  const small=document.createElement('small')
+  small.textContent=hint
+  group.append(b,small)
+  row.append(box,group)
+  $('#todo').append(row)
+})
+$('#reset').onclick=()=>{$('#todo').reset();update()}
+update()
+</script></html>

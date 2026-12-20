@@ -1,0 +1,15 @@
+# A realm and its accounts must be provisioned locally. Empty means no managed player.
+realm: qideng-paper
+hosted: {}
+# hosted:
+#   example:
+#     account: SampleOnly
+#     uuid: 00000000-0000-4000-8000-000000000001
+#     nearby-chat: false # opt-in local @account chat only; needs QidengCommons
+#     personal-companion: false # permits questions only, for an already active partner
+#     storage: ["minecraft:overworld@10,67,20"] # Explicitly designated single chest or barrel only.
+# Public residents remain under QidengResidents. Only personal roles are created here.
+partners: true
+# One gift on the first verified visit. Set false for invitation-only realms.
+# Existing companions keep their actor and pause state. No voice, field work or care consent is implied.
+welcome-partner: true

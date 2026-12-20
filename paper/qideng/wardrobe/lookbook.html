@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>灯河百相 · 千灯纪</title>
+<style>
+:root{--ink:#182f2d;--muted:#566862;--paper:#fffdf6;--bg:#efeee4;--rule:#d9daca;--jade:#19564f;--stamp:#aa4937;--serif:"Songti SC","Noto Serif CJK SC","STSong","SimSun",serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+button,input{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none;padding:0}button:focus-visible,input:focus-visible,canvas:focus-visible{outline:3px solid #e99441;outline-offset:2px}
+svg{display:block}b,h1,h2,p{margin:0}button{transition:background .14s,color .14s}button:hover{color:var(--stamp)}header{background:#183934;color:#f6f3dc;box-shadow:inset 0 -3px #b39258}
+.top{max-width:1472px;padding:0 34px;height:84px;display:flex;gap:15px;align-items:center;margin:auto}.top svg{width:38px;color:#f4c786}
+.brand{font:700 29px/1 var(--serif);letter-spacing:.16em}.cap{font-size:12px;letter-spacing:.17em;color:#e6c798;border-left:1px solid #79908b;padding-left:20px}.stamp{margin-left:auto;display:flex;gap:12px;align-items:center;font-size:13px;color:#e0e7d8;letter-spacing:.08em}
+.stamp span{background:#be5037;color:#fff8e6;font:700 16px/1 var(--serif);padding:6px 7px;border:1px solid #eca18c;box-shadow:0 0 0 3px #a34a35}
+.shell{max-width:1472px;margin:auto;padding:26px 34px 20px;display:grid;grid-template-columns:minmax(260px,303px) minmax(0,1fr);gap:24px;align-items:start}
+aside,.folio{background:var(--paper);border:1px solid #ced3c2;border-radius:13px;overflow:hidden;box-shadow:0 4px 15px #183a3410}
+aside{display:flex;flex-direction:column;height:clamp(638px,calc(100dvh - 144px),892px)}.find{padding:19px 18px 15px;border-bottom:1px solid var(--rule)}
+.heading{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}.heading b{font:700 19px var(--serif);letter-spacing:.12em}
+#total{font:12px system-ui;color:var(--muted);font-variant-numeric:tabular-nums}.search{display:flex;align-items:center;background:#eeefe6;border-radius:6px;padding:0 10px;gap:8px}.search svg{width:19px;color:#657b74;flex-shrink:0}
+#find{background:none;min-width:0;width:100%;border:0;font-size:14px;padding:9px 0;outline:0}.search:focus-within{box-shadow:0 0 0 2px var(--jade)}#areas{display:flex;gap:6px;flex-wrap:wrap;margin-top:14px}
+#areas button{font-size:13px;border-radius:5px;background:#f0efe7;padding:4px 9px;color:#4d655f}#areas button:hover{background:#e3e6d9}#areas [aria-pressed=true]{background:var(--jade);color:#fff}
+#list{overflow:auto;scrollbar-width:thin;scrollbar-color:#bbc8bd transparent;padding:9px 9px 16px}
+.entry{display:flex;gap:13px;align-items:center;position:relative;text-align:left;border-radius:7px;padding:10px 13px;width:100%;min-height:68px}.entry:hover{background:#f4f1e8}
+.entry[aria-current=true]{background:#e0eee6;color:var(--jade)}.entry[aria-current=true]::before{content:'';display:block;width:3px;height:33px;position:absolute;left:0;background:#2e7769;border-radius:2px}
+.avatar{background:#efe4cc;border-radius:8px;width:44px;height:44px;padding:5px;image-rendering:pixelated;flex:none}
+.entry b,.who b{font-size:16px;display:block}.entry small,.who small{display:block;color:var(--muted);font-size:12px}.entry i{margin-left:auto;font:12px ui-monospace,monospace;color:#798b82}
+.empty{padding:30px 12px;font-size:14px;color:var(--muted)}.empty button{display:block;color:var(--jade);margin:auto;margin-top:12px;text-decoration:underline}
+.folio{display:grid;grid-template-columns:minmax(302px,1.10fr) minmax(312px,1fr);min-height:clamp(638px,calc(100dvh - 144px),892px)}
+.art{position:relative;display:flex;flex-direction:column;align-items:stretch;isolation:isolate;background:linear-gradient(#d8e6d8 0%,#f8eac9 62%,#cbddce);overflow:hidden;--deep:#305c55;--far:#9cb9a9;--near:#75a193;--sun:#efa464}
+.art[data-home="杉岚宿"]{--far:#caba91;--near:#c48c73;--sun:#ee9065;--deep:#844c3b;background:linear-gradient(#f4dfc6,#faebc9 65%,#efd8b3)}
+.art[data-home="白石镇"]{--far:#acb4c5;--near:#728799;--sun:#ebb891;--deep:#35466b;background:linear-gradient(#ccdbe4,#f5e7d2 62%,#ccd5dc)}
+.art[data-home="百工渡"]{--far:#b2c9b3;--near:#79a899;--sun:#f1b043;--deep:#2e5851;background:linear-gradient(#cee3df,#f6f3d9 68%,#d9e4c6)}
+.art[data-home="浮空岛"]{--far:#b6b3c7;--near:#827da2;--sun:#ffbd80;--deep:#544676;background:linear-gradient(#d6ddf7,#f9e5d1 65%,#e2dfef)}
+.scene{position:absolute;width:100%;height:100%;inset:0;z-index:-2;pointer-events:none}.topline{display:flex;align-items:center;justify-content:space-between;padding:25px 27px 0;gap:12px;color:var(--deep)}
+#plate{font:600 14px ui-monospace,monospace;letter-spacing:.07em}#place{font:700 16px var(--serif);letter-spacing:.11em}.stage{height:100%;min-height:438px;flex:1;position:relative;display:flex;justify-content:center;align-items:center}
+#model{position:absolute;inset:0;width:100%;height:100%;touch-action:pan-y;cursor:grab;image-rendering:pixelated}#model:active{cursor:grabbing}
+#placard{width:32px;height:32px;image-rendering:pixelated;padding:2px;border:1px solid currentColor}
+.play{text-align:center;color:var(--deep);padding:0 14px 26px}.play small{display:block;font-size:12px;letter-spacing:.04em;margin:6px 0 12px}.bar{display:inline-flex;align-items:stretch;gap:3px;background:#fffdf6ca;box-shadow:0 2px 5px #1b403117;padding:4px;border:1px solid #ffffffb9;border-radius:8px}
+.bar button{padding:7px 12px;font-size:13px;border-radius:5px;min-width:40px;white-space:nowrap}.bar button:hover{background:#eeeade}.bar button[aria-pressed=true]{color:#fffdf8;background:var(--deep)}#pause,#reset{display:flex;align-items:center;justify-content:center}.bar svg{width:16px;height:17px}
+article{padding:clamp(25px,2.3vw,43px);display:flex;gap:21px;flex-direction:column;justify-content:center;position:relative}
+.eyebrow{display:flex;align-items:center;justify-content:space-between;gap:5px;border-bottom:1px solid var(--rule);padding-bottom:13px}
+#profession{font-size:14px;letter-spacing:.055em;color:var(--stamp);font-weight:700}.pager{display:flex;gap:6px}.pager button{width:30px;height:30px;border:1px solid var(--rule);border-radius:50%;font-size:18px;line-height:1}.pager button:hover{background:#f1eee3}
+#name{font:700 clamp(43px,4vw,66px)/1.1 var(--serif);letter-spacing:.12em}#nature{margin-top:10px;font-size:14px;letter-spacing:.04em;color:var(--muted)}.stars{display:flex;gap:4px;margin-top:16px}.stars i{display:block;width:23px;height:6px;border-radius:1px}
+#story{font:500 18px/1.85 var(--serif);letter-spacing:.025em}.note h2{font-size:13px;font-weight:700;color:var(--stamp);letter-spacing:.10em;margin-bottom:5px}.note p{color:#294641;line-height:1.75}
+.who{padding:12px 13px;display:flex;gap:13px;background:#f2f0e7;width:100%;align-items:center;text-align:left;border-radius:8px}.who:hover{background:#e7eee2}.who strong{margin-left:auto;font-size:13px;font-weight:500;white-space:nowrap;color:#276254}.who .avatar{width:39px;height:39px}
+.action{border-top:1px solid var(--rule);padding-top:17px;display:grid;gap:11px}.cmd{background:var(--jade);color:#fbf9e9;display:flex;align-items:center;justify-content:space-between;padding:13px 16px;border-radius:7px;gap:10px}.cmd code{font:15px ui-monospace,Consolas,monospace;user-select:all}.cmd span{font-size:13px}.cmd:hover{background:#25665a;color:#fff}
+#tip{color:var(--muted);font-size:13px;line-height:1.65}.fine{font-size:12px;color:var(--muted);margin-top:14px;display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap}.fine b{color:var(--jade)}
+[hidden]{display:none!important}
+@media(max-width:1130px){.shell{padding:20px;gap:15px;grid-template-columns:252px 1fr}.folio{grid-template-columns:1fr 1fr}.bar button{padding:7px 8px}.top{padding:0 22px}article{padding:22px;gap:17px}.find{padding:16px 12px}#areas button{padding:4px 7px}.topline{padding:22px 17px 0}}
+@media(max-width:946px){.shell{display:flex;flex-direction:column;align-items:stretch;max-width:860px}aside{height:auto}.find{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:12px 16px}.heading{margin:0}#areas{margin:0;grid-column:1/-1}#list{display:flex;overflow:auto;padding:6px 12px}.entry{flex:none;width:auto;gap:10px;padding:6px 11px;min-height:52px}.entry small{max-width:122px;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}.entry i,.cap{display:none}.folio{min-height:625px}.avatar{width:37px;height:37px}.empty{padding:4px}.empty button{display:inline}.stamp{font-size:12px}.top{height:69px}.brand{font-size:25px}}
+@media(max-width:680px){.shell{padding:12px}.folio{display:flex;flex-direction:column}.stamp{display:none}.top{padding:0 18px;height:60px}.top svg{width:30px}.brand{font-size:22px}.cap{display:block;letter-spacing:0;padding-left:10px}.art{min-height:0;height:clamp(390px,64vh,525px)}.stage{min-height:0}.play{padding:0 4px 14px}.play small{margin:0 0 6px}.topline{padding-top:13px}#name{font-size:45px}.find{grid-template-columns:135px 1fr;padding:11px 13px;gap:7px}.heading b{font-size:17px}.search{padding:0 6px;gap:4px}.search svg{width:14px}#find{padding:6px 0}.entry small{font-size:11px}.entry b{font-size:14px}.entry{gap:7px}.fine{margin:14px 4px}#story{font-size:17px}.bar button{font-size:13px}.who strong{font-size:12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head>
+<body>
+<header><div class="top">
+<svg aria-hidden="true" viewBox="0 0 42 56" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 1v7M11 8h20M9 12h24l5 6v16l-5 6H9l-5-6V18Zm0 6h24M9 34h24M12 41h18M21 40v13m-4-8v6m8-6v6M15 14l-3 4v16l3 4m12-24 3 4v16l-3 4"/><path fill="#f2b765" d="m21 21 4 5-4 5-4-5Z"/></svg>
+<div class="brand">灯河百相</div><div class="cap">千灯纪 · 栖灯云城</div>
+<div class="stamp">三镇一渡与浮空岛<span>卷一</span></div>
+</div></header>
+<div class="shell">
+<aside aria-label="查找居民与行装"><div class="find"><div class="heading"><b>名录</b><span id="total" aria-live="polite"></span></div>
+<label class="search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+<input id="find" type="search" placeholder="查找居民" aria-label="搜名字、职业、故事" autocomplete="off" spellcheck="false"></label>
+<nav id="areas" aria-label="地区与类别"></nav></div>
+<nav id="list" aria-label="角色列表"></nav></aside>
+<main><div class="folio">
+<section class="art" id="art" aria-label="立体试览">
+<svg viewBox="0 0 420 660" class="scene" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<defs><pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><path d="M0 0h18v18" fill="none" stroke="var(--deep)" stroke-opacity=".075" stroke-width="1"/></pattern>
+<g id="cloud" fill="#fff9e7"><path d="M0 0h18v-4h12v-6h8v-6h20v6h8v4h20v4h14v4H0zM28 6h40v3H28zM8 6h12v3H8z"/></g>
+<g id="pines" fill="var(--deep)"><path d="M0 0v-16h4v-6h-3v-6h6v-7h3v-9h4v9h3v7h6v6h-4v6h6V0zM22 0v-10h4v-5h-2v-5h5v-6h3v-5h4v5h4v6h4v5h-2v5h4V0z"/></g></defs>
+<rect width="420" height="660" fill="url(#grid)"/>
+<circle cx="295" cy="178" r="70" fill="var(--sun)" opacity=".78"/><circle cx="295" cy="178" r="78" fill="none" stroke="#fff6cf" stroke-width="1.5"/>
+<g opacity=".8"><use href="#cloud" x="-10" y="155"/><use href="#cloud" x="319" y="207"/><use href="#cloud" x="265" y="224"/><use href="#cloud" x="42" y="284"/></g>
+<path fill="var(--far)" opacity=".55" d="M0 300h24v30h23v18h24v20h16v-11h10v-20h10v-21h13v-26h24v16h14v24h22v17h17v31h28v9h20v-20h20v-19h23v-12h20v-15h21v-26h19v-29h30v18h22v22h20v250H0Z"/>
+<path fill="var(--near)" opacity=".48" d="M0 358h23v25h25v17h39v20h20v28h85v-7h68v-18h42v-11h28v-21h26v-18h21v-20h43v201H0z"/>
+<g opacity=".62"><use href="#pines" x="13" y="429"/><use href="#pines" x="58" y="448"/><use href="#pines" x="373" y="423"/><use href="#pines" x="324" y="454"/></g>
+<path fill="var(--deep)" opacity=".65" d="M0 414h31v10h21v13h25v8h35v12h14v7h40v9H0zm420-3h-30v11h-24v17h-17v11h-47v9h-9v11h127z"/>
+<path fill="var(--far)" opacity=".7" d="M0 468h420v82H0Z"/>
+<g fill="#fff8e4" opacity=".8"><path d="M0 475h75v3H0zM42 483h66v3H42zM325 477h28v3h-28zM374 486h46v3h-46zM11 491h44v3H11zM288 498h75v3h-75zM82 505h34v3H82zM329 519h69v3h-69z"/></g>
+<path fill="#fffcf2" opacity=".32" d="M0 524h84v-8h39v-7h164v9h37v7h96v135H0Z"/>
+</svg>
+<div class="topline"><div id="place"></div><span id="plate"></span><canvas width="7" height="7" id="placard" aria-hidden="true"></canvas></div>
+<div class="stage"><canvas id="model" tabindex="0" role="img" aria-label="角色立体模型，左右方向键转动"></canvas></div>
+<div class="play"><small>左右拖动看衣装 · 双击回正</small><div class="bar" id="poses" aria-label="预览动作">
+<button data-pose="idle">站立</button><button data-pose="walk">走路</button><button data-pose="run">跑步</button><button data-pose="sneak">潜行</button>
+<button id="pause" aria-label="暂停动作" title="暂停动作"></button>
+<button id="reset" aria-label="回到正面" title="回到正面"><svg viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="2"><path d="M3 3v6h6M3.5 8a7 7 0 1 1 1 6"/></svg></button>
+</div></div></section>
+<article><div class="eyebrow"><span id="profession"></span><div class="pager"><button id="prev" title="上一位" aria-label="上一位">←</button><button id="next" title="下一位" aria-label="下一位">→</button></div></div>
+<div><h1 id="name" aria-live="polite"></h1><div id="nature"></div><div class="stars" id="colors" aria-hidden="true"></div></div>
+<p id="story"></p><section class="note"><h2 id="wishhead">眼下的心愿</h2><p id="wish"></p></section>
+<button class="who" id="familiar"></button>
+<div class="action"><button class="cmd" id="copy"><code id="cmd"></code><span id="status" aria-live="polite">复制指令</span></button><p id="tip"></p></div>
+</article></div>
+<div class="fine"><span><b>栖灯云城</b>　40 位居民 · 3 套行装 · 6 套伙伴衣装</span><span>离线图鉴 · 模型预览取自行装原始数据，实际显示以游戏为准</span></div></main></div>
+<noscript>请在本地浏览器开启 JavaScript 以查看居民和衣装。</noscript>
+<script id="data" type="application/json">/*ROSTER*/</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), records=JSON.parse($('data').textContent);
+const index=new Map(records.map(item=>[item.id,item]));
+const images=new Map();
+const model=$('model'),ctx=model.getContext('2d');
+let current=null, pose='idle', yaw=-.34, running=!matchMedia('(prefers-reduced-motion: reduce)').matches, elapsed=0;
+let frame, depth, size, tex, ready=false;
+const DEG=Math.PI/180;
+function imageOf(rec){
+  if(images.has(rec.id))return images.get(rec.id);
+  const img=new Image();
+  img.src='data:image/png;base64,'+rec.texture;
+  const data=img.decode().then(()=>{
+    const buf=document.createElement('canvas');buf.width=128;buf.height=64;
+    const g=buf.getContext('2d');g.drawImage(img,0,0);
+    return {img,bytes:g.getImageData(0,0,128,64).data};
+  });
+  images.set(rec.id,data);return data;
+}
+function head(rec){
+  const tile=document.createElement('canvas');tile.width=tile.height=8;tile.className='avatar';tile.setAttribute('aria-hidden','true');
+  tile.style.background='#'+rec.palette[3]+'30';
+  imageOf(rec).then(({img})=>{
+    const g=tile.getContext('2d');g.drawImage(img,8,8,8,8,0,0,8,8);g.drawImage(img,40,8,8,8,0,0,8,8);
+  });
+  return tile;
+}
+function resize(){
+  const w=model.clientWidth,h=model.clientHeight;
+  if(!h||!w)return;
+  const dpi=Math.min(devicePixelRatio,660/h,690/w);
+  const a=Math.round(w*dpi),b=Math.round(h*dpi);
+  if(frame&&a===model.width&&b===model.height)return;
+  model.width=a;model.height=b;size=Math.min(b/39,a/24);
+  frame=ctx.createImageData(a,b);depth=new Float32Array(a*b);draw();
+}
+
+
+// Draw the same cuboids and nearest-neighbor UVs as the outfit. A depth buffer
+// keeps the outer skin transparent and the back crest visible through a full turn.
+function quad(a,b,c,u,v,w,h,shade){
+  const ux=b.x-a.x,uy=b.y-a.y,vx=c.x-a.x,vy=c.y-a.y;
+  const det=ux*vy-uy*vx;
+  if(det<.01)return;
+  const W=frame.width,H=frame.height,out=frame.data;
+  const left=Math.max(0,Math.floor(a.x+Math.min(ux,0)+Math.min(vx,0)));
+  const right=Math.min(W,Math.ceil(a.x+Math.max(ux,0)+Math.max(vx,0)));
+  const y0=Math.max(0,Math.floor(a.y+Math.min(uy,0)+Math.min(vy,0)));
+  const y1=Math.min(H,Math.ceil(a.y+Math.max(uy,0)+Math.max(vy,0)));
+  const du=vy/det,dv=-uy/det;
+  for(let y=y0;y<y1;y++){
+    let s=((left+.5-a.x)*vy-(y+.5-a.y)*vx)/det;
+    let t=((y+.5-a.y)*ux-(left+.5-a.x)*uy)/det;
+    for(let x=left;x<right;x++,s+=du,t+=dv){
+      if(s<0||t<0||s>=1||t>=1)continue;
+      const index=y*W+x, z=a.z+(b.z-a.z)*s+(c.z-a.z)*t;
+      if(depth[index]<z-.0001)continue;
+      const i=(Math.floor(v+t*h)*128+Math.floor(u+s*w))*4;
+      if(!tex[i+3])continue;
+      depth[index]=z;
+      const p=index*4;
+      out[p]=shade*tex[i];out[p+1]=shade*tex[i+1];out[p+2]=shade*tex[i+2];out[p+3]=255;
+    }
+  }
+}
+function pivot(parent,[cx,cy,cz],[rx,ry,rz]){
+  if(!(rx||ry||rz))return parent;
+  const a=Math.sin(rx*DEG),b=Math.cos(rx*DEG),c=Math.sin(ry*DEG),d=Math.cos(ry*DEG),e=Math.sin(rz*DEG),f=Math.cos(rz*DEG);
+  return (x,y,z)=>{
+    x-=cx;y-=cy;z-=cz;
+    let q=y*b-z*a;z=y*a+z*b;y=q;
+    q=x*d+z*c;z=z*d-x*c;x=q;
+    return parent(x*f-y*e+cx,x*e+y*f+cy,z+cz);
+  };
+}
+function cube(box,project){
+  if(box.rotation)project=pivot(project,box.pivot,box.rotation);
+  const [x,y,z]=box.origin,[w,h,d]=box.size,[u,v]=box.uv,e=box.inflate||0;
+  const p=[];
+  for(let k=0;k<8;k++)p.push(project(x+(k&1?w+e:-e),y+(k&2?h+e:-e),z+(k&4?d+e:-e)));
+  quad(p[2],p[3],p[0],u+d,v+d,w,h,1);
+  quad(p[7],p[6],p[5],u+d+d+w,v+d,w,h,.94);
+  quad(p[6],p[2],p[4],u,v+d,d,h,.87);
+  quad(p[3],p[7],p[1],u+d+w,v+d,d,h,.78);
+  quad(p[6],p[7],p[2],u+d,v,w,d,1.08);
+  quad(p[0],p[1],p[4],u+d+w,v+d,w,d,.67);
+}
+function draw(){
+  if(!ready||!frame)return;
+  const W=frame.width,H=frame.height;
+  frame.data.fill(0);depth.fill(Infinity);
+  const c=Math.cos(yaw),s=Math.sin(yaw),tilt=.105;
+  const view=(x,y,z)=>{
+    const d=s*x+c*z;
+    return {x:W*.5+(x*c-z*s)*size,y:H*.935-(y*Math.cos(tilt)+d*Math.sin(tilt))*size,z:d*Math.cos(tilt)-y*Math.sin(tilt)};
+  };
+  const motion=current.poses[pose], nodes={};
+  const fraction=elapsed/motion.animation_length%1,beat=(1-Math.cos(fraction*Math.PI*2))*.5;
+  for(const bone of current.bones){
+    const key=bone.name;
+    let branch=nodes[bone.parent]||view;
+    if(key in motion.bones){
+      const rot=motion.bones[key].rotation;
+      const [a,b]=Object.keys(rot).map(Number).sort((a,b)=>a-b);
+      const angles=rot[a].map((x,i)=>x+(rot[b][i]-x)*beat);
+      if(key==='Body')angles[0]*=-1;
+      branch=pivot(branch,bone.pivot,angles);
+    }
+    nodes[key]=branch;
+    for(const cuboid of bone.cubes||[])cube(cuboid,branch);
+  }
+  ctx.putImageData(frame,0,0);
+  ctx.save();ctx.globalCompositeOperation='destination-over';ctx.fillStyle='#183f3a38';
+  ctx.beginPath();ctx.ellipse(W/2,H*.93,size*9.4,size*1.29,0,0,Math.PI*2);ctx.fill();ctx.restore();
+}
+let prev=0,anim=0;
+function tick(now){
+  if(running&&ready&&!document.hidden&&now-prev>39){
+    elapsed+=Math.min(.08,(now-prev)/1000);
+    prev=now;draw();
+  }
+  if(running)anim=requestAnimationFrame(tick);
+}
+function state(run){
+  const start=run&&!running;running=run;
+  const title=run?'暂停动作':'播放动作';
+  $('pause').title=title;$('pause').setAttribute('aria-label',title);
+  $('pause').innerHTML='<svg viewBox="0 0 20 20" fill="currentColor"><path d="'+(run?'M4 3h4v14H4zm8 0h4v14h-4z':'M4 2v16l13-8z')+'"/></svg>';
+  if(!run){cancelAnimationFrame(anim);anim=0}
+  if(start)anim=requestAnimationFrame(tick);
+}
+function position(p){
+  pose=p;elapsed=0;
+  for(const el of document.querySelectorAll('[data-pose]'))el.setAttribute('aria-pressed',el.dataset.pose===p);
+  draw();
+}
+let drag=null;
+model.onpointerdown=e=>{drag=[e.pointerId,e.clientX,yaw];model.setPointerCapture(e.pointerId)};
+model.onpointermove=e=>{if(drag&&drag[0]===e.pointerId){yaw=drag[2]+(e.clientX-drag[1])*.015;draw()}};
+model.onlostpointercapture=()=>{drag=null};
+model.ondblclick=$('reset').onclick=()=>{yaw=0;draw()};
+model.onkeydown=e=>{
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){yaw+=e.key==='ArrowLeft'?-.24:.24;draw();e.preventDefault()}
+  if(e.key===' '){state(!running);e.preventDefault()}
+};
+$('pause').onclick=()=>state(!running);
+for(const el of document.querySelectorAll('[data-pose]'))el.onclick=()=>position(el.dataset.pose);
+state(running);if(running)anim=requestAnimationFrame(tick);
+position(pose);
+new ResizeObserver(resize).observe(model.parentElement);
+
+
+let area='全部',matches=[],historyTimer;
+function elem(tag,body){
+  const n=document.createElement(tag);n.textContent=body;return n;
+}
+const num=i=>('0'+i).slice(-2);
+for(const name of ['全部','云津里','杉岚宿','白石镇','百工渡','浮空岛','同行伙伴','行旅衣装']){
+  const b=elem('button',name);
+  b.onclick=()=>{area=name;$('find').value='';filter(true)};
+  $('areas').appendChild(b);
+}
+function label(item){
+  const box=document.createElement('span');
+  box.append(elem('b',item.name),elem('small',item.job));return box;
+}
+function highlight(scroll){
+  for(const b of $('list').querySelectorAll('[data-id]')){
+    const selected=!!current&&b.dataset.id===current.id;
+    b.setAttribute('aria-current',selected);
+    if(selected&&scroll){
+      const pane=$('list'), child=b.getBoundingClientRect(), rect=pane.getBoundingClientRect();
+      if(child.left<rect.left||child.right>rect.right)pane.scrollLeft+=child.left-rect.left-6;
+      if(child.top<rect.top||child.bottom>rect.bottom)pane.scrollTop+=child.top-rect.top-6;
+    }
+  }
+}
+function filter(focusFirst=false){
+  const needle=$('find').value.trim().toLowerCase();
+  matches=records.filter(e=>(area==='全部'||area===e.town)&&[e.name,e.job,e.temper,e.wish,e.story,e.place,e.town,e.id].join(' ').includes(needle));
+  for(const b of $('areas').children)b.setAttribute('aria-pressed',b.textContent===area);
+  $('list').replaceChildren();$('total').textContent=matches.length+' / '+records.length;
+  for(const rec of matches){
+    const b=document.createElement('button');b.className='entry';b.dataset.id=rec.id;
+    b.append(head(rec),label(rec),elem('i',num(rec.n)));b.onclick=()=>select(rec);
+    $('list').appendChild(b);
+  }
+  if(!matches.length){
+    const empty=elem('div','没找到这个名字或职业。');empty.className='empty';
+    const reset=elem('button','查看全部');reset.onclick=()=>{area='全部';$('find').value='';filter()};
+    empty.append(reset);$('list').append(empty);
+  }
+  if(matches.length&&focusFirst&&!matches.includes(current))select(matches[0]);
+  $('next').disabled=$('prev').disabled=matches.length<2;
+  highlight(true);
+}
+$('find').oninput=()=>filter(true);
+$('find').onkeydown=e=>{if(e.key==='Enter'&&matches.length)select(matches[0])};
+function turn(step){
+  if(matches.length)select(matches[(matches.indexOf(current)+step+matches.length)%matches.length]);
+}
+$('prev').onclick=()=>turn(-1);$('next').onclick=()=>turn(1);
+function jump(rec){
+  if(!matches.includes(rec)){area=rec.town;$('find').value='';filter()}
+  select(rec);if(innerWidth<681)$('art').scrollIntoView({block:'start'});
+}
+async function select(rec){
+  if(!rec)return;
+  current=rec;ready=false;elapsed=0;yaw=-.34;highlight(true);
+  const companion=rec.town==='同行伙伴',guest=rec.town==='行旅衣装',home=guest?rec.place:rec.town,ink=rec.palette;
+  document.title=rec.name+' · 灯河百相';
+  $('name').textContent=rec.name;$('profession').textContent=rec.job;
+  $('nature').textContent=rec.temper;$('story').textContent=rec.story;
+  $('place').textContent=rec.place;$('art').dataset.home=home;
+  $('plate').textContent=companion?'伙伴  '+num(rec.n-43)+' / 06':(guest?'行装  '+num(rec.n-40)+' / 03':'百相  '+num(rec.n)+' / 40');
+  $('wishhead').textContent=guest||companion?'如何试穿':'眼下的心愿';
+  $('wish').textContent=guest?'登录后用 /ysm 打开行装。安装适配的 ModernYSM 并用 /ysm on 启用同步，即可看到立体衣装。':rec.wish.replace(/。$/,'')+'。';
+  $('colors').replaceChildren(...ink.map(c=>{const i=document.createElement('i');i.style.backgroundColor='#'+c;return i}));
+  $('cmd').textContent=rec.cmd;$('status').textContent='复制指令';
+  let tip=companion?'可搭配同声部职业。使用可选资源包查看专属皮肤，或开启 ModernYSM 查看立体行装。':guest?'普通客户端选好后，开启同步的朋友也能看到。输入 /ysm off 收起行装。':
+    '走到'+(home==='百工渡'?'六':/^s\d\d$/.test(rec.id)?'四':'八')+'格内，看着对方打字，或说“'+rec.name+'，你好”。双手空着，潜行加交换副手键翻开居民簿。';
+  $('tip').textContent=guest?tip:rec.gender+'声  ·  '+tip;
+  const pal=index.get(rec.friend),buddy=$('familiar');
+  buddy.hidden=!pal;
+  if(pal){
+    buddy.replaceChildren(head(pal),label(pal),elem('strong','看小传 →'));buddy.title=rec.name+'的熟人';
+    buddy.onclick=()=>jump(pal);
+  }
+  const seal=$('placard').getContext('2d');seal.clearRect(0,0,7,7);
+  seal.fillStyle=getComputedStyle($('art')).getPropertyValue('--deep').trim();
+  rec.crest.forEach((line,y)=>{for(let x=0;x<5;x++)if(line&(16>>x))seal.fillRect(x+1,y+1,1,1)});
+  model.setAttribute('aria-label',rec.name+'的立体行装，左右方向键转动，空格暂停或播放');
+  ctx.clearRect(0,0,model.width,model.height);
+  if(location.hash!=='#'+rec.id)try{history.replaceState(null,'','#'+rec.id)}catch{}
+  const asset=await imageOf(rec);if(current!==rec)return;
+  tex=asset.bytes;ready=true;resize();draw();
+}
+$('copy').onclick=async()=>{
+  const marker=current;
+  try{await navigator.clipboard.writeText(current.cmd);if(current===marker)$('status').textContent='已复制'}
+  catch{
+    if(current!==marker)return;
+    const range=document.createRange();range.selectNodeContents($('cmd'));
+    const s=window.getSelection();s.removeAllRanges();s.addRange(range);$('status').textContent='已选中，请复制';
+  }
+  clearTimeout(historyTimer);historyTimer=setTimeout(()=>$('status').textContent='复制指令',2600);
+};
+filter();select(index.get(location.hash.slice(1))||records[0]);
+window.addEventListener('hashchange',()=>{const actor=index.get(location.hash.slice(1));if(actor)jump(actor)});
+</script></body></html>

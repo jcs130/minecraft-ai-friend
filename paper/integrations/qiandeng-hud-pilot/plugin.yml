@@ -1,0 +1,82 @@
+name: QiandengHudPilot
+version: 0.9.0
+main: org.qiandengji.hudpilot.QiandengHudPlugin
+api-version: '26.3'
+softdepend:
+  - packetevents
+  - MythicMobs
+  - floodgate
+commands:
+  hud:
+    description: 栖灯云城 SAO 风格星光玻璃 HUD、双情境状态栏与全息面板控制
+    usage: /hud <demo|mode|menu|bless|event|holo|cast|style|pack>
+  combat:
+    description: 栖灯云城四系武器战斗、盾反闪避、木桩测伤与演武控制
+    usage: /combat <kit|equip|dummy|cast|combo|dodge|parrydemo|spar|showcase|serenedemo|vfx|clear>
+  spawn:
+    description: 返回中心星泉广场
+    usage: /spawn [玩家]
+  hub:
+    description: 栖灯云城 P1/P2 主城地标、配置热重载、工坊、茶馆、擂台、配对与引导控制
+    usage: /hub <status|commissions|stargaze|warp|forge|tea|arena|inbox|pair|confirm-proposal|revoke|share-code|repair|enhance|mint|ftue|landmarks|reload|set-landmark|set-spawn|respawn-npcs|reset-ftue>
+  inbox:
+    description: 打开 Pending Inbox 待领邮箱（满包/退件物品防吞暂存）
+    usage: /inbox [test-overflow [玩家]]
+  recycle:
+    description: 使用一次性 SHA-256 quoteId 原子安全回收主背包多余物品
+    usage: /recycle [quote|confirm <quoteId>]
+  mycli:
+    description: 玩家与 AI Agent 同源只读状态查询接口（支持 --json）
+    usage: /mycli <status|commissions|professions|inbox|companion|landmarks|catalog|changelog> [--json]
+permissions:
+  qiandeng.menu:
+    description: 打开云城罗盘、3 选 2 委托板、观星祈愿、全息终端及切换 HUD 显示模式
+    default: true
+  qiandeng.spawn:
+    description: 使用 /spawn 返回中心星泉广场
+    default: true
+  qiandeng.vfx:
+    description: 调整个人战斗特效预设 (/combat vfx)
+    default: true
+  qiandeng.inbox:
+    description: 访问与领取 Pending Inbox 待领邮箱
+    default: true
+  qiandeng.recycle:
+    description: 使用 /recycle 原子安全回收主背包物资
+    default: true
+  qiandeng.pair:
+    description: 生成 5 分钟一次性云端 MCP 配对短码与吊销令牌
+    default: true
+  qiandeng.cli:
+    description: 使用 /mycli 只读文本查询
+    default: true
+  qiandeng.cli.json:
+    description: 使用 /mycli --json 结构化只读查询
+    default: true
+  qiandeng.default:
+    description: 真人玩家最小权限组
+    default: false
+    children:
+      qiandeng.menu: true
+      qiandeng.spawn: true
+      qiandeng.vfx: true
+      qiandeng.inbox: true
+      qiandeng.recycle: true
+      qiandeng.pair: true
+      qiandeng.cli: true
+  qiandeng.agent:
+    description: AI Agent 同权组（零作弊特权，仅增开结构化 --json 只读权限）
+    default: false
+    children:
+      qiandeng.default: true
+      qiandeng.cli.json: true
+  qiandeng.tester:
+    description: 灰度测试只读体验组（禁止刷取高阶物品）
+    default: false
+    children:
+      qiandeng.agent: true
+  qiandeng.admin:
+    description: 管理员配置热重载、图内微调写回与验收指令权限
+    default: op
+    children:
+      qiandeng.tester: true

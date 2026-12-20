@@ -1,0 +1,15 @@
+name: QidengWardrobe
+main: city.qideng.wardrobe.Wardrobe
+version: '0.3.1'
+api-version: '26.3'
+depend: [QidengAccess, QidengSociety]
+softdepend: [QidengCommons]
+description: 栖灯行装 · 玩家、同行伙伴和居民的立体衣装
+commands:
+  ysm:
+    description: 选择个人衣装或自愿开启 ModernYSM 同步
+    aliases: [wardrobe, qdysm]
+    usage: /ysm [on|wear <jade|dusk|maple>|residents <on|off>|local|clear|off]
+permissions:
+  qideng.wardrobe.use:
+    default: true

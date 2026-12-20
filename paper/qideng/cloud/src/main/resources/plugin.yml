@@ -1,0 +1,11 @@
+name: QidengSky
+version: '0.10.0-qd30'
+main: org.qiandengji.hudpilot.SkyCity
+api-version: '26.3'
+depend: [QidengAccess, QidengCommons]
+commands:
+  skin:
+    description: 我的普通皮肤 · 主动指定正版玩家名时访问 Minecraft 官方服务
+  sky:
+    description: 浮空岛 · 登岛、地标、委托与返程
+    aliases: [hub]

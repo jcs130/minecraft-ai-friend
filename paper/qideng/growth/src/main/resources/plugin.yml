@@ -1,0 +1,9 @@
+name: QidengGrowth
+main: city.qideng.growth.Growth
+version: '0.1.0'
+api-version: '26.3'
+description: 栖灯云城 · 伙伴成长与定向照护
+commands:
+  qdgrowth:
+    description: 栖灯云城伙伴照护授权
+    usage: /qdgrowth allow|deny <characterId>
