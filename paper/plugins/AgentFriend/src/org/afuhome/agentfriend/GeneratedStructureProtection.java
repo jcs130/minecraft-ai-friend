@@ -199,7 +199,7 @@ final class GeneratedStructureProtection implements Listener {
             Cached cached = read(at.getWorld(), at.getBlockX() >> 4, at.getBlockZ() >> 4);
             for (Building b : cached.buildings) {
                 if (!b.envelope.contains(at)) continue;
-                for (ProtectionArea piece : b.pieces) if (piece.contains(at)) return new Hit(b.envelope, false);
+                for (ProtectionArea piece : b.pieces) if (piece.contains(at)) return new Hit(b.envelope, cached.unknown);
             }
             return new Hit(null, cached.unknown);
         } catch (RuntimeException | LinkageError failure) {
@@ -267,7 +267,7 @@ final class GeneratedStructureProtection implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true) public void flow(BlockFromToEvent e) {
         Hit to = hit(e.getToBlock().getLocation()); if (to.area == null && !to.unknown) return;
         Hit from = hit(e.getBlock().getLocation());
-        boolean internal = from.area != null && to.area != null && from.area.id().equals(to.area.id());
+        boolean internal = !from.unknown && !to.unknown && from.area != null && to.area != null && from.area.id().equals(to.area.id());
         if (!internal || !(e.getToBlock().getType().isAir() || e.getToBlock().isLiquid() || crop(e.getToBlock().getType()))) e.setCancelled(true);
     }
     private boolean piston(Block piston, List<Block> blocks, org.bukkit.block.BlockFace direction) {

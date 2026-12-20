@@ -76,6 +76,22 @@ public final class HomeLandingRecoveryTest {
         return HomeLanding.recoverSupport(player, anchor, permitted);
     }
     private void run() {
+        var same = LandmarkManager.resultFields("teleport", true, "already_at_destination", "test");
+        check(same.get("spentMana").getAsInt() == 0 && same.get("status").getAsString().equals("success"), "free landmark repeat");
+        var moved = LandmarkManager.resultFields("teleport", true, "ok", "test");
+        check(moved.get("spentMana").getAsInt() == 6, "landmark debit");
+        var unknown = LandmarkManager.resultFields("teleport", false, "travel_outcome_unconfirmed", "test");
+        check(!unknown.has("spentMana") && unknown.get("status").getAsString().equals("unknown")
+                && !unknown.get("retryable").getAsBoolean() && unknown.get("nextRead").getAsString().equals("/mycli status"), "unconfirmed landmark effect");
+        Location look = anchor.clone();
+        look.setYaw(180);
+        check(TravelMagic.sameWaypoint(anchor, look), "allow yaw changes");
+        check(TravelMagic.sameWaypoint(anchor, anchor.clone().add(0,1e-8,0)), "float noise");
+        check(!TravelMagic.sameWaypoint(anchor, anchor.clone().add(1,0,0)), "reject event redirect to adjacent tile");
+        check(!TravelMagic.sameWaypoint(anchor, anchor.clone().add(0,.5,0)), "reject different support in same tile");
+        check(!TravelMagic.sameWaypoint(anchor, anchor.clone().subtract(0,1e-8,0)), "reject floor boundary crossing");
+        check(!TravelMagic.sameWaypoint(anchor, new Location(null,8.5,70,8.5)), "reject missing world");
+        check(!TravelMagic.sameWaypoint(anchor, null), "reject missing landing");
         // Replay A: two blocks of air below the bookmark and a grass floor below that.
         set(8,67,8,Material.GRASS_BLOCK,CUBE);
         set(9,69,8,Material.STONE,CUBE);

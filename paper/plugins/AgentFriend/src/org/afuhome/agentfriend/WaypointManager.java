@@ -506,7 +506,7 @@ final class WaypointManager implements Listener {
         }
     }
 
-    private void travelLine(Player p, String target, Outcome outcome) {
+    void travelLine(Player p, String target, Outcome outcome) {
         // Existing hosts full-match this entire line. Extra guidance belongs in the JSON receipts.
         p.sendMessage("MC_TRAVEL target=" + target + " status=" + outcome.status() + " reason=" + outcome.reason());
         if (!outcome.reason().equals("loading")) {

@@ -64,7 +64,19 @@ final class TravelMagic implements Listener {
     }
 
     String teleportCheckedProblem(Player player, Location destination, String id, String name, int mana) {
-        return teleportCheckedProblem(player, destination, destination, at -> true, id, name, mana);
+        // The waypoint resolver has already selected and authorized one landing.
+        // Keep a detached copy in case a teleport listener mutates an event Location in place.
+        Location approved = destination.clone();
+        return teleportCheckedProblem(player, approved, destination, at -> sameWaypoint(approved, at), id, name, mana);
+    }
+
+    static boolean sameWaypoint(Location approved, Location actual) {
+        return actual != null && approved.getWorld() != null && approved.getWorld() == actual.getWorld()
+                && approved.getBlockX() == actual.getBlockX() && approved.getBlockY() == actual.getBlockY()
+                && approved.getBlockZ() == actual.getBlockZ()
+                && Math.abs(approved.getX() - actual.getX()) <= 1.0e-6
+                && Math.abs(approved.getY() - actual.getY()) <= 1.0e-6
+                && Math.abs(approved.getZ() - actual.getZ()) <= 1.0e-6;
     }
 
     private String teleportCheckedProblem(Player player, Location anchor, Location destination,
@@ -303,7 +315,8 @@ final class TravelMagic implements Listener {
         if (plugin.namedTravelActivityArea(here, id) || plugin.pvpParticipant(current)) return;
         current.setNoDamageTicks(Math.max(current.getNoDamageTicks(), 100));
         boolean publicWarp = publicWarpCommands.remove(current.getUniqueId());
-        if (("command".equals(id) && !publicWarp) || id.startsWith("personal:")) return;
+        if (("command".equals(id) && !publicWarp) || id.regionMatches(true, 0, "personal:", 0, 9)
+                || id.regionMatches(true, 0, "shared:", 0, 7)) return;
         clearUnsafeWarpMobs(current);
         UUID uuid = current.getUniqueId();
         org.bukkit.World destWorld = here.getWorld();
