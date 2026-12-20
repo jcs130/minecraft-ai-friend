@@ -20,7 +20,7 @@ import { equipDestOf, equippedAlready } from './tools.ts';
 import { itemsInReach, offHandItem, playerInvIn, wornItemNamed } from './inventory.ts';
 import { DRINKABLES } from './item-facts.ts';
 import { namedMealRetryMs, pausedMeals } from './auto-meal.ts';
-import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId } from './nutrition.ts';
+import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId, poisonMealWarning } from './nutrition.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
 import { entityCustomName } from './entity-facts.ts';
@@ -220,10 +220,11 @@ function precheckEat(
     const poisonSelfHarm = hunger >= 6 && reference.effects.some(ef => ef.effect === 'poison')
       ? `；⚠当前饥饿 ${hunger}/20 尚不危急，食用中毒食物只会扣血无法回血（河豚还会因饥饿 III 倒扣饱食并中毒掉至 1 血），无特殊验证目的请勿食用`
       : '';
-    return { level: 'soft', rule: safer ? 'eat.riskyWithSafe' : 'eat.risky',
+    const reject = poisonMealWarning(call.item, call.confirm);
+    return { level: reject ? 'hard' : 'soft', rule: safer ? 'eat.riskyWithSafe' : 'eat.risky',
       text: caution + `${reference.caution}（Java ${reference.source.version} 原版参考，服务器/物品组件可能覆盖）。`
         + (safer ? `包里还有${zhName(safer.name)}；` : '未见常规安全替代口粮；')
-        + `仍会按点名物品进食，不自动替换；详情查 mc_knowledge ${reference.knowledgeId}，事后核对状态效果${poisonSelfHarm}` };
+        + (reject ? `未确认中毒风险，不进食；` : `仍会按点名物品进食，不自动替换；`) + `详情查 mc_knowledge ${reference.knowledgeId}，事后核对状态效果${poisonSelfHarm}` };
   }
   return caution ? { level: 'soft', rule: 'eat.unconfirmed', text: caution + '仍按点名物品进食，不自动替换。' } : null;
 }

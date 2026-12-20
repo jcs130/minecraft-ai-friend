@@ -1,4 +1,4 @@
-/** Routine food selection. Explicit player/agent eat requests remain unrestricted. */
+/** Routine food selection. Poison is not a recovery ration. Allow a deliberate, confirmed experiment. */
 import { FOOD_COOKING, FOOD_CAUTIONS, FOOD_EFFECTS, VANILLA_KNOWLEDGE_VERSION, MOJANG_1211_SOURCE,
   type FoodEffect } from './vanilla-food.ts';
 export const RISKY_FOODS = new Set([
@@ -10,6 +10,12 @@ export interface FoodStack { name: string; count: number }
 export interface FoodValue { foodPoints?: number; saturation?: number }
 /** Vanilla's namespace is optional in Mineflayer registry keys; other namespaces remain distinct. */
 export const nativeFoodId = (id: string): string => id.startsWith('minecraft:') ? id.slice(10) : id;
+export function poisonMealWarning(item: string, confirm?: boolean): string | undefined {
+  if (confirm === true) return;
+  const ref = foodRiskReference(nativeFoodId(item));
+  if (!ref?.effects.some(effect => effect.effect === 'poison')) return;
+  return ref.caution + '（原版风险，服内效果未核实）。不能用作恢复口粮。先脱险，选安全食物；已中毒可查蜂蜜瓶或牛奶桶。仅刻意试验才在该 eat 步写 confirm:true。';
+}
 export const SPECIAL_FOODS: ReadonlySet<string> = new Set(['golden_apple', 'enchanted_golden_apple']);
 
 /** Ordinary nutrition cannot justify interrupting active work at full hunger.

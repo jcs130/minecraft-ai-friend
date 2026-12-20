@@ -89,7 +89,7 @@ import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { mealStillNeeded } from './auto-meal.ts';
-import { nativeFoodId } from './nutrition.ts';
+import { nativeFoodId, poisonMealWarning } from './nutrition.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
 import { taskEffectProgress, type TaskEffectProgress } from './task-effect-progress.ts';
 import { NoEffectPlanBook, type NoEffectPlanReview } from './no-effect-plans.ts';
@@ -1448,7 +1448,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
     case 'enchant': return skillEnchant(bot, call, ctx);
     case 'eat': return surfacePause(bot,ctx,check=>{
       if (!mealStillNeeded(call)) throw new SkillNoop('检查点复核后不再需要这次自动进食，未使用物品');
-      return skillEat(bot, call.item, check);
+      return skillEat(bot, call.item, check, call.confirm);
     });
     case 'attack': return skillAttack(bot, call.target, call.mode ?? 'auto', ctx, call.entityId, call.weapon, call.times, call.noRetreat);
     case 'equip': return skillEquip(bot, call, ctx);
@@ -2966,6 +2966,13 @@ export class Executor {
     if (scout && (mode !== 'append' || !steps.every(isObservationStep))) {
       return { receipt: 'mc_scout 仅接受加入队尾的观察或试算。', accepted: false,
         rejection: { kind: 'correction', rule: 'scout.observations' } };
+    }
+    // Check every step before queue:now can cancel a retreat or a safe meal.
+    for (const [index, step] of steps.entries()) {
+      if (step.skill !== 'eat') continue;
+      const risk = poisonMealWarning(step.item, step.confirm);
+      if (risk) return { receipt: '第 '+(index+1)+' 步 '+step.item+'：'+risk+' 本单未入队，原队列保留。', accepted:false,
+        rejection: { kind:'correction', rule:'eat.poison' } };
     }
     for (const call of steps) {
       if (call.skill !== 'build' || !('blueprint' in call)) continue;

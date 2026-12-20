@@ -2889,7 +2889,10 @@ export class MinecraftWorld implements World {
     // This path carries inspection metadata only, never an active goal.
     const check = revised.length===1 && revised[0].recheckHold===true ? revised[0]
       : revised.length>1 ? this.heldWorksite(goals) : undefined;
+    // A single revised, server-bound attempt may still need verification
+    // after respawn among unrelated blocked errands. Never turn it into work.
     const recheckSlot = check && (goals.length===1 ||
+      (revised.length===1 && !!check.evidenceScope && !check.blueprint) ||
       (check.blueprint && selectConstruction(goals,[check.blueprint])?.goal===check)) ? check.slot : undefined;
     // A projected hold is neither a user pause nor an instruction to forget the
     // work. Never put a credential, raw reason or untrusted goal text in STATE.

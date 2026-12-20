@@ -160,3 +160,5 @@ export * from '../core/spatial-contracts.ts';
 export { GoalFeasibility, type GoalAdjustment, type GoalPartner, type GoalRequirement } from '../core/goal-feasibility.ts';
 
 export { CooperationFocus, type CooperationChannel } from '../core/cooperation-focus.ts';
+
+export { ConfirmedTravelCycle } from '../core/confirmed-travel.ts';

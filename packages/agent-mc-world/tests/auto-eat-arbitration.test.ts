@@ -53,7 +53,7 @@ it('accepts an explicit harmful meal with a concrete warning even when all carri
   const r = rig();
   r.stack.name = 'pufferfish'; r.stack.type = minecraftData('1.21.1').itemsByName.pufferfish.id;
   r.exec.pauseForEnvironment('isolated preflight');
-  const submitted = r.exec.submitDetailed([{ skill: 'eat', item: 'pufferfish' }], 'append');
+  const submitted = r.exec.submitDetailed([{ skill: 'eat', item: 'pufferfish', confirm:true }], 'append');
   expect(submitted.accepted).toBe(true);
   expect(submitted.receipt).toContain('中毒 II 60 秒');
   expect(r.exec.status().waiting[0].label).toContain('吃河豚');
@@ -168,4 +168,30 @@ it('does not take a meal lease while auto-eating is disabled and resumes after r
   } finally {
     r.exec.shutdown();
   }
+});
+
+it.each(['pufferfish','minecraft:spider_eye','poisonous_potato'])('blocks poison %s before preemption and on held-item routes',async item=>{
+  const r=rig();
+  r.exec.pauseForEnvironment('recovery');
+  r.exec.submit([{skill:'chat',text:'safe'}],'append');
+  const before=r.exec.status().waiting.map(t=>t.id);
+  const decision=r.exec.submitDetailed([{skill:'eat',item:'bread'},{skill:'eat',item}],'now');
+  expect(decision).toMatchObject({accepted:false,rejection:{rule:'eat.poison'}});
+  expect(r.exec.status().waiting.map(t=>t.id)).toEqual(before);
+  const {consumeHeldFood,skillEat,eatStack}=await import('../core/skills-craft.ts');
+  await expect(consumeHeldFood(r.bot as never,item)).rejects.toThrow('恢复口粮');
+  await expect(skillEat(r.bot as never,item)).rejects.toThrow('恢复口粮');
+  await expect(eatStack(r.bot as never,{name:item} as never)).rejects.toThrow('恢复口粮');
+  expect(r.bot.consume).not.toHaveBeenCalled();
+  expect(r.bot.equip).not.toHaveBeenCalled();
+  r.exec.shutdown();
+});
+it('requires boolean per-step consent and keeps non-poison food and foreign ids distinct',async()=>{
+  const {parseSteps}=await import('../core/skills.ts');
+  const {poisonMealWarning}=await import('../core/nutrition.ts');
+  const call={skill:'eat',item:'pufferfish',confirm:true};
+  expect(parseSteps([call])).toMatchObject({steps:[call]});
+  expect(poisonMealWarning(call.item, true)).toBeUndefined();
+  for(const name of ['other:pufferfish','cod','rotten_flesh','chicken','bread','milk_bucket'])
+    expect(poisonMealWarning(name)).toBeUndefined();
 });

@@ -1,5 +1,5 @@
 import { ShowPacer, withShowPacer } from './show.ts';
-import { nativeFoodId } from './nutrition.ts';
+import { nativeFoodId, poisonMealWarning } from './nutrition.ts';
 import { confirmMeal, namedMealRetryMs, pauseAutomaticMeal } from './auto-meal.ts';
 /**
  * 合成、吃喝与换装:craft、eat、equip。
@@ -607,8 +607,9 @@ function newEffectText(bot: Bot, before: Map<number, ActiveEffect>): string {
 
 // A number-key swap can be refused by the server (e.g. a bound hotbar item).
 // Use the existing offhand directly. Never infer consumption from use_item.
-export async function eatStack(bot: Bot, food: InvItem, checkActive?: () => void, clearTarget = false): Promise<string> {
+export async function eatStack(bot: Bot, food: InvItem, checkActive?: () => void, clearTarget = false, confirm?: boolean): Promise<string> {
   checkActive?.();
+  guardPoisonMeal(food.name, confirm);
   const off = food === offHandItem(bot) && typeof bot.activateItem === 'function'
     && bot.supportFeature?.('useItemWithOwnPacket') && !bot.supportFeature?.('useItemWithBlockPlace');
   if (!off) {
@@ -621,11 +622,12 @@ export async function eatStack(bot: Bot, food: InvItem, checkActive?: () => void
     }
   }
   if (clearTarget) await clearMealTarget(bot, checkActive);
-  return consumeHeldFood(bot, food.name, checkActive, off ? food : undefined);
+  return consumeHeldFood(bot, food.name, checkActive, off ? food : undefined, confirm);
 }
 
-export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: () => void, off?: InvItem): Promise<string> {
+export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: () => void, off?: InvItem, confirm?: boolean): Promise<string> {
   foodName = nativeFoodId(foodName);
+  guardPoisonMeal(foodName, confirm);
   // 牛奶这类东西不给饱食度,拿 food 读数当结果就是编:它的结果是状态效果没了、
   // 手里剩个空桶(见 DRINKABLES)。判成没成仍用同一条「包里少了一个」的因果事实。
   const drink = DRINKABLES[foodName] ?? null;
@@ -746,8 +748,14 @@ async function clearMealTarget(bot: Bot, checkActive?: () => void): Promise<void
   }
 }
 
-export async function skillEat(bot: Bot, itemName: string, checkActive?: () => void): Promise<string> {
+function guardPoisonMeal(item: string, confirm?: boolean) {
+  const risk = poisonMealWarning(item, confirm);
+  if (risk) throw new SkillBlocked(risk, [], 'local', 'target-not-ready');
+}
+
+export async function skillEat(bot: Bot, itemName: string, checkActive?: () => void, confirm?: boolean): Promise<string> {
   itemName = nativeFoodId(itemName);
+  guardPoisonMeal(itemName, confirm);
   checkActive?.();
   const foods = (bot.registry.foodsByName ?? {}) as Record<string, unknown>;
   if (!foods[itemName] && !DRINKABLES[itemName]) {
@@ -782,7 +790,7 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
     throw new SkillBlocked(`包里没有点名的${zhName(itemName)};${edibleInBag(bot) ?? '包里没有任何食物'}`,
       [], 'local', 'inventory-selector-unmatched');
   }
-  return eatStack(bot, food, checkActive, true);
+  return eatStack(bot, food, checkActive, true, confirm);
 }
 
 /** 按名字拿到手上 */

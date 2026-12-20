@@ -13,7 +13,7 @@ describe('food risk reaches explicit action and current decision contracts', () 
   it('warns about the observed poison meal even when there is no safe alternative, without changing the requested action', () => {
     const call = { skill: 'eat' as const, item: 'pufferfish' };
     const note = precheckStep(bot(['pufferfish', 'rotten_flesh', 'spider_eye']), call, deps);
-    expect(note).toMatchObject({ level: 'soft', rule: 'eat.risky' });
+    expect(note).toMatchObject({ level: 'hard', rule: 'eat.risky' });
     expect(note?.text).toContain('中毒 II 60 秒');
     expect(note?.text).toContain('饥饿 III 15 秒');
     expect(note?.text).toContain('反胃 I 15 秒');
@@ -23,7 +23,7 @@ describe('food risk reaches explicit action and current decision contracts', () 
   });
   it('offers an actually carried safe alternative and keeps safe raw fish usable', () => {
     expect(precheckStep(bot(['pufferfish', 'cod']), { skill: 'eat', item: 'pufferfish' }, deps))
-      .toMatchObject({ level: 'soft', rule: 'eat.riskyWithSafe', text: expect.stringContaining('生鳕鱼') });
+      .toMatchObject({ level: 'hard', rule: 'eat.riskyWithSafe', text: expect.stringContaining('生鳕鱼') });
     expect(precheckStep(bot(['cod']), { skill: 'eat', item: 'cod' }, deps)).toBeNull();
     expect(chooseRoutineFood(15, [{ name: 'pufferfish', count: 1 }, { name: 'cod', count: 1 }], registry.foodsByName)).toBe('cod');
   });

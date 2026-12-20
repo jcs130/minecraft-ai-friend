@@ -177,7 +177,7 @@ export type SkillCall = StepBounds & (
   | { skill: 'smelt'; input: string; count: number; fuel: string; at?: Anchor }
   | { skill: 'brew'; at?: Anchor; input: string; bottle: string; count: number; fuel: string }
   | { skill: 'enchant'; at: Anchor; item: string; pick?: string; index?: number }
-  | { skill: 'eat'; item: string }
+  | { skill: 'eat'; item: string; confirm?: boolean }
   | { skill: 'attack'; target: string; entityId?: number; mode?: AttackMode; weapon?: string; times?: number; noRetreat?: boolean }
   | { skill: 'equip'; item?: string; pick?: string; hand?: 'main' | 'off' }
   | { skill: 'pickup'; item?: string }
@@ -2279,11 +2279,12 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   },
   {
     name: 'eat',
-    doc: `{"skill":"eat","item":"bread"}                 吃点名的食物;item 必须写完整英文 id。食物先补饥饿；若服务端开启自然回血，饥饿达到 18/20 后生命才会逐渐恢复。低血且饥饿不足时脱离危险后吃。
+    doc: `{"skill":"eat","item":"bread"}                 吃点名的食物;item 必须写完整英文 id。食物先补饥饿；若服务端开启自然回血，饥饿达到 18/20 后生命才会逐渐恢复。低血且饥饿不足时脱离危险后吃。原版可致中毒的食物默认拒食；仅刻意试验才写 confirm:true。
                                                  战斗或撤退占用身体时这一步会排队，等脱身后执行。
                                                  回执给出进食前后的饱食度和新增或延长的状态效果。吃成功仅说明动作完成；是否有助于恢复，要结合副作用和身体读数判断，并在下次选食物时复用已验证的经验。
                                                  milk_bucket 也走这条:喝掉清光身上的状态效果,不管饱,剩个空桶`,
-    fields: [{ key: 'item', kind: 'string', required: true, hint: '食物英文 id(牛奶桶写 milk_bucket)' }],
+    fields: [{ key: 'item', kind: 'string', required: true, hint: '食物英文 id(牛奶桶写 milk_bucket)' },
+      { key: 'confirm', kind: 'flag', doc: '仅刻意试验原版中毒食物才确认，补给时省略' }],
   },
   {
     name: 'attack',

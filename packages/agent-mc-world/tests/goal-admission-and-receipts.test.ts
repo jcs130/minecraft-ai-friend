@@ -449,3 +449,19 @@ it('keeps repeated identical edits out of revision events and goal storage', () 
   expect(changed.mock.calls.filter(([name])=>name==='minecraft.goal.revision')).toHaveLength(1);
   expect(w.goalClosure({revise:revised})).toMatchObject({failed:true});
 });
+
+it('surfaces only an inspection for a unique revised bound attempt on a blocked board',()=>{
+  const r=setup(), w=r.world as any, now=Date.now();
+  w.setGoal({add:{text:'verify a bound attempt',plan}});
+  const board=[1,2,3,4,5].map(slot=>({...w.goalTable().list[0],slot,text:'different goal '+slot,at:now-2000,status:'blocked',blockerReason:'old',revision:3}));
+  Object.assign(board[3],{recheckHold:true,evidenceScope:'bound:1'});
+  const sample=(rows:any[])=>w.idleWorkFacts({dimension:'overworld',position:r.bot.entity.position},rows,now,w.sceneGoals(null,now,rows));
+  const before=JSON.stringify(board);
+  expect(sample(board)?.recheck).toEqual({slot:4,revision:3});
+  expect(sample(board)?.goal).toBeUndefined();
+  expect(JSON.stringify(board)).toBe(before);
+  for (const change of [{status:'paused'},{status:'active'},{recheckHold:true}])
+    expect(sample([{...board[0],...change},...board.slice(1)])?.recheck).toBeUndefined();
+  expect(sample(board.map(g=>({...g,evidenceScope:undefined})))?.recheck).toBeUndefined();
+  r.exec.shutdown();
+});

@@ -154,7 +154,7 @@ describe('273 Core Fix B: co-op partner wait surfaces anti-camping solo guidance
 });
 
 describe('273 Core Fix C: explicit self-poisoning warning at non-starving hunger', () => {
-  it('warns clearly against eating pufferfish at 16/20 hunger while keeping soft risky contract intact', () => {
+  it('warns clearly against eating pufferfish at 16/20 hunger and requires deliberate confirmation', () => {
     const registry = minecraftData('1.21.1');
     const deps = { learned: { list: [] }, blueprints: { list: [] } } as unknown as PrecheckDeps;
     const bot = {
@@ -163,7 +163,7 @@ describe('273 Core Fix C: explicit self-poisoning warning at non-starving hunger
       inventory: { items: () => [{ name: 'pufferfish', count: 2 }], slots: [] },
     } as never;
     const note = precheckStep(bot, { skill: 'eat', item: 'pufferfish' }, deps);
-    expect(note).toMatchObject({ level: 'soft', rule: 'eat.risky' });
+    expect(note).toMatchObject({ level: 'hard', rule: 'eat.risky' });
     expect(note?.text).toContain('中毒 II 60 秒');
     expect(note?.text).toContain('当前饥饿 16/20 尚不危急');
     expect(note?.text).toContain('只会扣血无法回血');
