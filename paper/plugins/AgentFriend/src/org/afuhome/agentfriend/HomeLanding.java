@@ -17,7 +17,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.entity.Entity;
 import org.bukkit.util.BoundingBox;
 
-/** Public home only: bounded native collision checks, no terrain edits or chunk generation. */
+/** Bounded native collision checks, no terrain edits or chunk generation. */
 final class HomeLanding {
     static final int RADIUS = 3, VERTICAL = 2, MAX_READS = 512;
     private static final double EPS = 1e-5;
@@ -32,6 +32,9 @@ final class HomeLanding {
         boolean alternate() { return found() && originalIssue != null; }
     }
     private record Key(int x, int y, int z) {}
+    private static final List<Key> SUPPORT_STEPS = List.of(
+            new Key(0, -1, 0), new Key(0, -2, 0),
+            new Key(0, 0, -1), new Key(1, 0, 0), new Key(0, 0, 1), new Key(-1, 0, 0));
     private record Cell(Block block, List<BoundingBox> boxes) {}
     private final Location anchor;
     private final World world;
@@ -102,6 +105,47 @@ final class HomeLanding {
         catch (ScanLimit limit) { return new Issue("scan_limit", "落点安全检查达到上限"); }
     }
 
+    /**
+     * An owner's bookmark may have lost its floor. Resolve only an unsupported, otherwise
+     * clear anchor. The caller supplies a position-only authorization check and still
+     * validates the final destination. Never mutate the saved point or request a chunk.
+     */
+    static Location recoverSupport(Player player, Location anchor, Predicate<Location> permitted) {
+        if (player == null || anchor == null || permitted == null || !finite(anchor)) return null;
+        HomeLanding scan = new HomeLanding(player, anchor);
+        try {
+            if (scan.world == null || !permitted.test(anchor.clone())) return null;
+            Issue issue = scan.inspect(scan.anchor);
+            if (issue == null || !issue.code().equals("no_support")) return null;
+            for (Key step : SUPPORT_STEPS) {
+                Location at = scan.anchor.clone().add(step.x(), step.y(), step.z());
+                if (scan.inspect(at) == null && scan.clearSweep(at, permitted)) return at;
+            }
+        } catch (ScanLimit limit) { return null; }
+        return null;
+    }
+
+    private BoundingBox bodyAt(Location at) {
+        return new BoundingBox(at.getX() - halfWidth + EPS, at.getY() + EPS, at.getZ() - halfWidth + EPS,
+                at.getX() + halfWidth - EPS, at.getY() + height - EPS, at.getZ() + halfWidth - EPS);
+    }
+
+    private boolean clearSweep(Location at, Predicate<Location> permitted) {
+        if (!permitted.test(at.clone())) return false;
+        // Every step is axis-aligned. The union covers the full path, including the
+        // gap between the two endpoint hitboxes where a thin door can stand.
+        BoundingBox sweep = bodyAt(anchor).union(bodyAt(at));
+        int floor = (int)Math.floor(at.getY() - EPS);
+        for (int x = (int)Math.floor(sweep.getMinX()); x <= (int)Math.floor(sweep.getMaxX()); x++)
+            for (int z = (int)Math.floor(sweep.getMinZ()); z <= (int)Math.floor(sweep.getMaxZ()); z++)
+                for (int y = floor; y <= (int)Math.floor(sweep.getMaxY()); y++) {
+                    Cell cell = cell(x, y, z);
+                    if (cell == null || dangerous(cell.block()) || cell.boxes().stream().anyMatch(sweep::overlaps)
+                            || !permitted.test(new Location(world, x + .5, y + .5, z + .5))) return false;
+                }
+        return true;
+    }
+
     static Issue walkIssue(Location at) {
         try { return new HomeLanding(at).inspect(at,false); }
         catch (ScanLimit limit) { return new Issue("scan_limit", "路线检查达到上限"); }
@@ -113,8 +157,7 @@ final class HomeLanding {
         if (Math.pow(at.getX() - anchor.getX(), 2) + Math.pow(at.getZ() - anchor.getZ(), 2) > RADIUS * RADIUS + EPS
                 || Math.abs(at.getY() - anchor.getY()) > VERTICAL + EPS) return new Issue("outside_search", "目标超出村庄安全搜索范围");
         if (at.getY() < world.getMinHeight() || at.getY() + height > world.getMaxHeight()) return new Issue("world_height", "目标高度不可用");
-        BoundingBox body = new BoundingBox(at.getX() - halfWidth + EPS, at.getY() + EPS, at.getZ() - halfWidth + EPS,
-                at.getX() + halfWidth - EPS, at.getY() + height - EPS, at.getZ() + halfWidth - EPS);
+        BoundingBox body = bodyAt(at);
         var border = world.getWorldBorder(); var center = border.getCenter(); double half = border.getSize() / 2;
         if (body.getMinX() < center.getX() - half || body.getMaxX() > center.getX() + half
                 || body.getMinZ() < center.getZ() - half || body.getMaxZ() > center.getZ() + half)

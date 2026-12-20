@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import { command } from 'file:///E:/MC/ops/rcon-client.mjs';
 
 const [root, phase = 'before'] = process.argv.slice(2);
-assert(root && ['before', 'after', 'stop'].includes(phase));
+assert(root && ['before', 'after', 'health', 'stop'].includes(phase));
 const game = resolve(root, 'game');
 assert.equal((await readFile(resolve(game, '.tracked-waypoint-qa'), 'utf8')).trim(), 'SYNTHETIC_TRACKED_WAYPOINTS_ONLY');
 const properties = resolve(game, 'server.properties');
@@ -77,7 +77,8 @@ async function travel(bot, target, id, expectedStatus) {
   const read = await send(bot, command);
   try {
     const receipt = await waitFor(() => tagged(read(), 'MC_TRAVEL_REQUEST ')
-      .findLast(item => item.requestId === id && item.status === expectedStatus), command);
+      .findLast(item => item.requestId === id && item.status !== 'pending'), command);
+    assert.equal(receipt.status, expectedStatus, target + ' returned ' + receipt.status + ' / ' + receipt.reason);
     return { receipt, lines: read };
   } catch (error) { notes.lastOutput = read().slice(-10); throw error; }
 }
@@ -92,9 +93,87 @@ const warp = async (bot, x, z) => {
 };
 
 try {
-  const owner = await join('QaTravelOwner');
-  const observer = await join('QaTravelOther');
-  if (phase === 'after') {
+  const cohort = process.env.QA_TRAVEL_COHORT || '';
+  assert.match(cohort, /^[0-9]{0,2}$/);
+  const owner = await join((phase === 'health' ? 'QaBookOwner' : 'QaTravelOwner') + cohort);
+  const observer = await join((phase === 'health' ? 'QaBookGuest' : 'QaTravelOther') + cohort);
+  if (phase !== 'after') {
+    // The blank fixture uses the legacy skill ledger. Qualify through ordinary gameplay.
+    await send(owner, '/mycli skills learn travel');
+    await send(observer, '/mycli skills learn travel');
+  }
+  if (phase === 'health') {
+    const waypoints = (bot, sub = '') => taggedCommand(bot, '/mycli waypoint' + sub + ' --json', 'MC_WAYPOINT_LIST ');
+    const action = (bot, sub) => taggedCommand(bot, '/mycli waypoint ' + sub, 'MC_WAYPOINT_RESULT ');
+    const ordinary = async (bot, target, status) => {
+      const read = await send(bot, '/mycli goto ' + target);
+      const terminal = await waitFor(() => read().find(s => s.startsWith('MC_TRAVEL target=' + target + ' status=') && !s.includes('status=pending')), target);
+      assert.ok(terminal.includes('status=' + status + ' '), terminal);
+      // The deployed Numen parser uses fullmatch, including the end of the reason code.
+      for (const line of read().filter(s => s.startsWith('MC_TRAVEL target=')))
+        assert.match(line, /^MC_TRAVEL target=\S+ status=(pending|arrived|denied) reason=[a-z0-9_]+$/);
+      return read();
+    };
+    await rcon('minecraft:gamerule doMobSpawning false');
+    const floor = await rcon('minecraft:fill 14 78 12 29 80 26 minecraft:stone');
+    notes.fixtureFloor = floor.slice(0,120);
+    assert.ok(!/not loaded|未加载|未被加载/i.test(floor), 'use the loaded spawn chunks');
+    await rcon('minecraft:fill 14 81 12 29 88 26 minecraft:air');
+    await warp(owner, 18.5, 18.5);
+    await warp(observer, 24.5, 21.5);
+    if ((await waypoints(owner)).points.some(row => row.name === 'tower')) await action(owner, 'remove tower');
+    await rcon('minecraft:op ' + owner.username);
+    try { await send(owner, '/essentials:setwarp castle'); await sleep(700); }
+    finally { await rcon('minecraft:deop ' + owner.username); }
+    check('not every configured warp is an advertised public destination', !(await waypoints(observer)).publicTargets.includes('castle'));
+    check('ordinary account creates a bookmark', (await action(owner,'add tower')).success);
+    const share = await action(owner,'share tower');
+    check('directory verifies an exact published warp by the same owner',
+      share.success && (await waypoints(observer)).publicTargets.includes('castle'));
+    const directory = await waypoints(observer,' shared');
+    check('shared read has bounded pages and does not teleport',
+      directory.pageSize === 4 && directory.scope === 'shared' && close(position(observer), [24.5,81,21.5]));
+    const arrived = await ordinary(observer,'castle','arrived');
+    check('public shortcut has exactly one settlement', close(position(observer),[18.5,81,18.5])
+      && tagged(arrived, 'MC_TRAVEL_SETTLEMENT ').filter(r => r.spentMana === 6).length === 1);
+    const same = await ordinary(observer,'castle','arrived');
+    check('ordinary repeat at destination costs zero', tagged(same,'MC_TRAVEL_SETTLEMENT ').some(r => r.spentMana === 0));
+    await warp(observer, 24.5, 21.5);
+    const invalid = await ordinary(observer, 'list', 'denied');
+    check('ordinary invalid destination has a machine denial', invalid.some(l => l.includes('reason=unknown_destination')));
+    const noWorld = await travel(observer, 'overworld', randomUUID(), 'denied');
+    check('original tracked rejection points to a read only directory', noWorld.receipt.retryable === false
+      && noWorld.receipt.nextRead === '/mycli waypoint' && noWorld.receipt.spentMana === 0);
+    await warp(owner, 24.5, 18.5);
+    await rcon('minecraft:fill 18 79 18 18 80 18 minecraft:air');
+    const guest = await travel(observer, share.point.target, randomUUID(), 'denied');
+    const refused = tagged(await ordinary(observer, share.point.target, 'denied'), 'MC_WAYPOINT_RESULT ')
+      .find(row => row.status === 'denied');
+    check('ordinary shared refusal preserves the original shared target and read scope',
+      refused?.point?.target === share.point.target && refused.nextRead === '/mycli waypoint shared'
+      && refused.retryable === false && refused.spentMana === 0);
+    check('no alternate landing for shared point or public shortcut', guest.receipt.reason === 'unsafe_landing'
+      && (await ordinary(observer,'castle','denied')).some(l => l.includes('reason=unsafe_landing'))
+      && close(position(observer),[24.5,81,21.5]));
+    const repaired = (await waypoints(owner, ' list')).points.find(row => row.name === 'tower');
+    check('read-only alternate does not rewrite the saved position', repaired.y === 81 && repaired.landingY === 79
+      && repaired.alternateSupport === true && close(position(owner), [24.5,81,18.5]));
+    const first = await ordinary(owner, 'personal:tower', 'arrived');
+    check('missing two blocks resolves vertically, one fee and one terminal receipt', close(position(owner),[18.5,79,18.5])
+      && tagged(first, 'MC_WAYPOINT_RESULT ').filter(r => r.success && r.spentMana === 6).length === 1);
+    await action(owner,'unshare tower');
+    check('withdrawal removes shortcut without restart', !(await waypoints(observer)).publicTargets.includes('castle'));
+    await warp(owner, 24.5, 18.5);
+    await rcon('minecraft:setblock 18 80 18 minecraft:spruce_stairs[facing=east,half=bottom,shape=straight]');
+    const second = await travel(owner,'personal:tower',randomUUID(),'arrived');
+    check('unsafe stair support resolves one safe cardinal block, never across walls', second.receipt.spentMana === 6
+      && close(position(owner),[18.5,81,17.5]));
+    await rcon('minecraft:setblock 18 82 18 minecraft:stone');
+    const head = await travel(owner,'personal:tower',randomUUID(),'denied');
+    check('obstructed original is never redirected or charged', head.receipt.reason === 'unsafe_landing'
+      && head.receipt.spentMana === 0 && close(position(owner),[18.5,81,17.5]));
+    check('private bookmarks stay invisible to another player', !(await waypoints(observer)).points.some(row => row.name === 'tower'));
+  } else if (phase === 'after') {
     const prior = JSON.parse(await readFile(priorPath, 'utf8'));
     check('original UUID recovered after restart', owner.player.uuid === prior.owner);
     const before = position(owner);
@@ -111,8 +190,13 @@ try {
     await rcon('minecraft:gamerule doMobSpawning false');
     await rcon('minecraft:gamemode survival ' + owner.username);
     await rcon('minecraft:gamemode survival ' + observer.username);
-    await rcon('minecraft:fill 46 80 43 65 80 62 minecraft:stone');
-    await rcon('minecraft:fill 46 81 43 65 86 62 minecraft:air');
+    // Reset only the specific synthetic fixture so the same suite can run again.
+    await rcon('rg remove -w world tracked_waypoint_deny');
+    const old = await taggedCommand(owner, '/mycli waypoint list --json', 'MC_WAYPOINT_LIST ');
+    if (old.points.some(row => row.name === '回执营地'))
+      await taggedCommand(owner, '/mycli waypoint remove 回执营地', 'MC_WAYPOINT_RESULT ', row => row.action === 'remove' && row.success);
+    await rcon('minecraft:fill 46 80 43 63 80 62 minecraft:stone');
+    await rcon('minecraft:fill 46 81 43 63 86 62 minecraft:air');
     await warp(owner, 58.5, 52.5);
     await rcon('minecraft:op ' + owner.username);
     await send(owner, '/essentials:setwarp snow');

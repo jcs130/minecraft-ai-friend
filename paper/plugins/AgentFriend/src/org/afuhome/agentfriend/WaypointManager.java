@@ -53,6 +53,8 @@ import org.bukkit.inventory.meta.ItemMeta;
 /** Named, owner-scoped exploration bookmarks. Sharing grants travel, never edit rights. */
 final class WaypointManager implements Listener {
     private static final int PAGE_SIZE = 36;
+    // A full bookmark with owner, dimension and share metadata can exceed 600 characters.
+    private static final int LIST_SIZE = 4;
     private record Point(UUID id, UUID owner, String ownerName, String name, UUID world,
                          String dimension, double x, double y, double z, float yaw, float pitch,
                          String share) {
@@ -91,6 +93,21 @@ final class WaypointManager implements Listener {
         return points.values().stream().filter(v -> v.owner.equals(p.getUniqueId())).sorted(Comparator.comparing(v -> v.name)).toList();
     }
     boolean contains(Player p, String value) { return own(p, value) != null; }
+    boolean publishedAt(UUID owner, Location at) {
+        if (!available || owner == null || at == null || at.getWorld() == null) return false;
+        return points.values().stream().anyMatch(point -> !point.share.isEmpty() && point.owner.equals(owner)
+                && point.world.equals(at.getWorld().getUID()) && point.dimension.equals(at.getWorld().getKey().toString())
+                && point.x == at.getX() && point.y == at.getY() && point.z == at.getZ());
+    }
+
+    static boolean isDirectoryRead(String[] args) {
+        if (args.length < 2 || args.length > 4 || !args[args.length - 1].equals("--json")
+                || !(args[0].equalsIgnoreCase("waypoint") || args[0].equals("传送点"))) return false;
+        return args.length == 2 || ((args[1].equalsIgnoreCase("list") || args[1].equalsIgnoreCase("shared"))
+                && (args.length == 3 || args[2].matches("[0-9]{1,5}")));
+    }
+
+    static boolean validTarget(String id) { return id != null && id.matches("[\\p{L}\\p{N}_:-]{1,64}"); }
     List<String> names(Player p) { return own(p).stream().map(v -> v.name).toList(); }
     private int limit() { return Math.max(1, Math.min(256, plugin.getConfig().getInt("waypoints.max-per-player", 32))); }
 
@@ -229,23 +246,43 @@ final class WaypointManager implements Listener {
     private void list(Player p, boolean shared, int page) {
         List<Point> all = shared ? points.values().stream().filter(v -> !v.share.isEmpty())
                 .sorted(Comparator.comparing((Point v) -> v.ownerName).thenComparing(v -> v.name)).toList() : own(p);
-        int pages = Math.max(1, (all.size() + PAGE_SIZE - 1) / PAGE_SIZE);
+        int pages = Math.max(1, (all.size() + LIST_SIZE - 1) / LIST_SIZE);
         if (page < 1 || page > pages) { result(p, "list", false, "invalid_page", null); return; }
         JsonObject json = new JsonObject(); json.addProperty("schemaVersion", 1); json.addProperty("scope", shared ? "shared" : "own");
         json.addProperty("page", page); json.addProperty("pages", pages); json.addProperty("total", all.size()); json.addProperty("limit", limit());
         JsonArray entries = new JsonArray();
-        for (Point v : all.subList((page - 1) * PAGE_SIZE, Math.min(page * PAGE_SIZE, all.size()))) {
+        json.addProperty("pageSize", LIST_SIZE);
+        if (!shared && page == 1) {
+            JsonArray targets = new JsonArray();
+            plugin.publicTravelIds().forEach(targets::add);
+            json.add("publicTargets", targets);
+        }
+        for (Point v : all.subList((page - 1) * LIST_SIZE, Math.min(page * LIST_SIZE, all.size()))) {
             JsonObject entry = json(v, shared);
             Location at = v.location();
             String landing = at == null ? "world_unavailable" : !at.getWorld().isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)
                     ? "not_loaded_not_checked" : safe(p, at);
+            if (!shared && "unsafe_landing".equals(landing)) {
+                Location resolved = ownerLanding(p, at);
+                if (!at.equals(resolved) && safe(p, resolved) == null) {
+                    landing = null;
+                    entry.addProperty("alternateSupport", true);
+                    entry.addProperty("landingX", resolved.getX());
+                    entry.addProperty("landingY", resolved.getY());
+                    entry.addProperty("landingZ", resolved.getZ());
+                }
+            }
+            boolean usable = landing == null || "not_loaded_not_checked".equals(landing);
+            entry.addProperty("available", usable);
+            entry.addProperty("availabilityMeaning", "preflight_only_recheck_before_travel");
             entry.addProperty("landingStatus", landing == null ? "checked_safe" : landing);
             entry.addProperty("landingChecked", at != null && at.getWorld().isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4));
             entry.addProperty("sameWorld", at != null && at.getWorld().equals(p.getWorld()));
             if (at != null && at.getWorld().equals(p.getWorld())) entry.addProperty("distanceBlocks", (int)Math.ceil(at.distance(p.getLocation())));
             entries.add(entry);
             p.sendMessage(ChatColor.AQUA + v.name + " · " + label(v) + (shared ? " · " + v.ownerName : "")
-                    + " → /mycli goto " + (shared ? "shared:" + v.share : "personal:" + v.name));
+                    + (usable ? " → /mycli goto " + (shared ? "shared:" + v.share : "personal:" + v.name)
+                    : " · 目前不可用 [" + landing + "]，请改选其他地点"));
         }
         json.add("points", entries); p.sendMessage("MC_WAYPOINT_LIST " + json);
     }
@@ -289,7 +326,34 @@ final class WaypointManager implements Listener {
         return null;
     }
     boolean gotoPoint(Player p, String raw) {
-        return gotoPoint(p, raw, (point, outcome) -> result(p, "teleport", outcome.success(), outcome.reason(), point));
+        return gotoPoint(p, raw, (point, outcome) -> {
+            travelLine(p, raw, outcome);
+            result(p, "teleport", outcome.success(), outcome.reason(), point, raw);
+        });
+    }
+
+    // Only repair a missing floor for the owner. A shared code never acquires
+    // permission to move its recipient to a different block.
+    Location ownerLanding(Player p, Location at) {
+        if (at == null || at.getWorld() == null) return at;
+        try {
+            var issue = HomeLanding.exactIssue(p, at);
+            if (issue == null || !"no_support".equals(issue.code())) return at;
+            var query = WorldGuard.getInstance().getPlatform().getRegionContainer().createQuery();
+            var local = WorldGuardPlugin.inst().wrapPlayer(p);
+            var land = plugin.lands().landAt(at);
+            var originalRegions = query.getApplicableRegions(BukkitAdapter.adapt(at)).getRegions();
+            Location candidate = HomeLanding.recoverSupport(p, at, pos -> {
+                if (plugin.dungeon().deniesEdit(pos) || plugin.namedTravelActivityArea(pos)
+                        || !java.util.Objects.equals(land, plugin.lands().landAt(pos))) return false;
+                var adapted = BukkitAdapter.adapt(pos);
+                return query.testState(adapted, local, Flags.ENTRY)
+                        && originalRegions.equals(query.getApplicableRegions(adapted).getRegions());
+            });
+            return candidate == null ? at : candidate;
+        } catch (RuntimeException | LinkageError unavailable) {
+            return at; // Original point still has to pass safe().
+        }
     }
 
     boolean gotoTrackedPoint(Player p, String raw, Consumer<Outcome> reply) {
@@ -301,16 +365,18 @@ final class WaypointManager implements Listener {
         String value = raw.substring(raw.indexOf(':') + 1);
         Point point = publicShare ? shared(value.toLowerCase(Locale.ROOT)) : own(p, value);
         // Only a real legacy home can fall through to Essentials.
-        if (!publicShare && point == null && value.matches("[A-Za-z0-9_-]{1,24}") && plugin.personalHome(p, value) != null) return false;
         if (!available) {
             reply.accept(null, new Outcome(false, "data_unavailable"));
             return true;
         }
+        if (!publicShare && point == null && value.matches("[A-Za-z0-9_-]{1,24}") && plugin.personalHome(p, value) != null) return false;
         if (point == null) {
             reply.accept(null, new Outcome(false, publicShare ? "share_unavailable" : "not_found"));
             return true;
         }
-        travel(p, raw, point.name, point.location(), () -> point.equals(points.get(point.id)),
+        Location anchor = point.location();
+        travel(p, raw, point.name, anchor, () -> point.equals(points.get(point.id)),
+                TravelMagic.LOCAL_MANA, () -> publicShare ? anchor : ownerLanding(p, anchor),
                 outcome -> reply.accept(point, outcome));
         return true;
     }
@@ -335,7 +401,7 @@ final class WaypointManager implements Listener {
         UUID request;
         try {
             boolean validArguments = query ? length == 3 : length == 4 && args[2].equalsIgnoreCase("--request-id")
-                    && target.matches("[\\p{L}\\p{N}_:-]{1,64}");
+                    && validTarget(target);
             if (!validArguments) throw new IllegalArgumentException("usage");
             request = WaypointTravelReceipt.id(args[length - 1]);
         } catch (IllegalArgumentException invalid) {
@@ -396,12 +462,59 @@ final class WaypointManager implements Listener {
     }
 
     private static void sendTravelReceipt(Player p, WaypointTravelReceipt.Receipt receipt) {
-        p.sendMessage("MC_TRAVEL_REQUEST " + receipt.message());
+        JsonObject message = receipt.message();
+        message.addProperty("retryable", false);
+        if (receipt.state() == WaypointTravelReceipt.State.DENIED)
+            message.addProperty("nextRead", nextRead(receipt.target(), receipt.reason()));
+        else if (receipt.state() != WaypointTravelReceipt.State.ARRIVED)
+            message.addProperty("nextRead", "/mycli goto result " + receipt.requestId());
+        p.sendMessage("MC_TRAVEL_REQUEST " + message);
+    }
+
+    static String nextRead(String target, String reason) {
+        return switch (reason) {
+            case "in_activity", "busy", "not_standing", "moved", "spectator_or_dead", "not_enough_mana",
+                    "insufficient_mana", "skill_unavailable", "travel_outcome_unconfirmed" -> "/mycli status";
+            case "protected_exit", "protected_entry", "protected" -> "/mycli land here";
+            default -> target != null && target.startsWith("personal:") ? "/mycli waypoint list"
+                    : target != null && target.startsWith("shared:") ? "/mycli waypoint shared"
+                    : target != null && target.startsWith("landmark:") ? "/mycli landmark list" : "/mycli waypoint";
+        };
     }
 
     record Outcome(boolean success, String reason, String trackedReason) {
         Outcome(boolean success, String reason) { this(success, reason, reason); }
         boolean unknown() { return reason.equals("travel_outcome_unconfirmed"); }
+        String status() { return reason.equals("loading") ? "pending" : unknown() ? "unknown" : success ? "arrived" : "denied"; }
+    }
+
+    void reject(Player p, String target, String reason) { report(p, target, new Outcome(false, reason)); }
+
+    void report(Player p, String target, Outcome outcome) {
+        travelLine(p, target, outcome);
+        if (outcome.success() || outcome.reason().equals("loading")) return;
+        if (outcome.unknown()) {
+            p.sendMessage("§e传送结果未确认。先核对当前位置与魔力，请勿重发。");
+        } else if (outcome.reason().equals("unknown_destination") || outcome.reason().equals("invalid_argument")) {
+            p.sendMessage("§e未传送。请用 /mycli waypoint 查看有效地点，再复制一项 ID。"
+                    + ("home".equals(target) ? "回家请使用归乡术 /mycli cast home。" : ""));
+        } else if (outcome.reason().equals("unsafe_landing") && !target.startsWith("personal:")) {
+            p.sendMessage("§e落点没有安全支撑或空间。请用 /mycli waypoint 另选入口，等待修复，不要反复传送。");
+        } else {
+            var advice = ActionFeedback.advice("waypoint", outcome.trackedReason(), "");
+            p.sendMessage("§e[" + outcome.trackedReason() + "] " + advice.message() + advice.next());
+        }
+    }
+
+    private void travelLine(Player p, String target, Outcome outcome) {
+        // Existing hosts full-match this entire line. Extra guidance belongs in the JSON receipts.
+        p.sendMessage("MC_TRAVEL target=" + target + " status=" + outcome.status() + " reason=" + outcome.reason());
+        if (!outcome.reason().equals("loading")) {
+            // Do not log private names, codes, supplied arguments, or coordinates.
+            String kind = target.contains(":") ? "bookmark" : outcome.reason().equals("unknown_destination") ? "unknown" : target;
+            plugin.getLogger().info("Waypoint result actor=" + p.getUniqueId() + " destination=" + kind
+                    + " status=" + outcome.status() + " reason=" + outcome.trackedReason());
+        }
     }
     /** Personal points and landmarks share one pending-request gate and the same paid, safe travel. */
     void travel(Player p, String raw, String title, Location at, BooleanSupplier stillValid, Consumer<Outcome> reply) {
@@ -414,7 +527,11 @@ final class WaypointManager implements Listener {
         if (denied != null) { reply.accept(new Outcome(false, denied)); return; }
         if (requests.containsKey(p.getUniqueId())) { reply.accept(new Outcome(false, "busy")); return; }
         if (at == null) { reply.accept(new Outcome(false, "world_unavailable")); return; }
-        if (!alreadyAt(raw, p.getLocation(), at) && !plugin.hasMana(p, mana)) { reply.accept(new Outcome(false, "not_enough_mana")); return; }
+        boolean ownerPoint = raw.regionMatches(true, 0, "personal:", 0, 9);
+        if (!alreadyAt(raw, p.getLocation(), at) && !plugin.hasMana(p, mana)
+                && !(ownerPoint && p.getWorld() == at.getWorld() && p.getLocation().distanceSquared(at) < 10)) {
+            reply.accept(new Outcome(false, "not_enough_mana")); return;
+        }
         Location origin = p.getLocation().clone();
         UUID request = UUID.randomUUID(), player = p.getUniqueId(); requests.put(player, request);
         reply.accept(new Outcome(false, "loading"));
@@ -430,15 +547,16 @@ final class WaypointManager implements Listener {
                     reply.accept(new Outcome(false, "connection_changed"));
                     return;
                 }
-                boolean ticket = chunk != null && chunk.addPluginChunkTicket(plugin);
+                boolean ticket = false, started = false, answered = false;
                 try {
+                    ticket = chunk != null && chunk.addPluginChunkTicket(plugin);
                     String reason = actor(online, false);
                     if (reason == null && !stillValid.getAsBoolean()) reason = "point_changed";
                     if (reason == null && (online.getWorld() != origin.getWorld() || online.getLocation().distanceSquared(origin) > 4)) reason = "moved";
                     if (reason == null && (error != null || chunk == null)) reason = "chunk_unavailable";
                     Location landing = null;
                     if (reason == null) {
-                        // Recheck the recorded location only; never redirect through walls into somebody else's room.
+                        // The resolver is scoped to the destination type. Always recheck the returned block.
                         try {
                             landing = selectLanding.get();
                             if (landing == null || landing.getWorld() != at.getWorld()) reason = "unsafe_landing";
@@ -456,10 +574,14 @@ final class WaypointManager implements Listener {
                     Double before = plugin.travelManaBalance(online);
                     if (alreadyAt(raw, online.getLocation(), landing)) {
                         publishSettlement(online, raw, 0, before, before);
+                        online.sendMessage("MC_DESTINATION id=" + raw + " " + LocationOutput.fields(online.getLocation()));
+                        answered = true;
                         reply.accept(new Outcome(true, "already_at_destination"));
                         return;
                     }
+                    if (!plugin.hasMana(online, mana)) { reply.accept(new Outcome(false, "not_enough_mana")); return; }
                     final String problem;
+                    started = true;
                     try { problem = plugin.travelMagic().teleportCheckedProblem(online, landing, raw, "传送点术·" + title, mana); }
                     catch (RuntimeException | LinkageError unconfirmed) {
                         reply.accept(new Outcome(false, "travel_outcome_unconfirmed"));
@@ -476,9 +598,15 @@ final class WaypointManager implements Listener {
                     if (moved) {
                         publishSettlement(online, raw, mana, before, plugin.travelManaBalance(online));
                         online.sendMessage("MC_DESTINATION id=" + raw + " " + LocationOutput.fields(online.getLocation()));
+                        if (ownerPoint && at.distanceSquared(landing) > 0.00001)
+                            online.sendMessage("§e原私人点缺少支撑，已落在相邻安全位置。原坐标未改动。");
                     }
+                    answered = true;
                     reply.accept(new Outcome(moved, outcome, moved ? "ok" : problem));
                     plugin.refreshAgentState(online);
+                } catch (RuntimeException | LinkageError failure) {
+                    plugin.getLogger().warning("Waypoint completion failed: " + failure.getClass().getSimpleName());
+                    if (!answered) reply.accept(new Outcome(false, started ? "travel_outcome_unconfirmed" : "chunk_unavailable"));
                 } finally { if (ticket) chunk.removePluginChunkTicket(plugin); }
             });
         }); } catch (RuntimeException error) {
@@ -531,14 +659,23 @@ final class WaypointManager implements Listener {
         return j;
     }
     private void result(Player p, String action, boolean success, String reason, Point v) {
+        result(p, action, success, reason, v, null);
+    }
+    private void result(Player p, String action, boolean success, String reason, Point v, String travelTarget) {
         JsonObject j = new JsonObject(); j.addProperty("schemaVersion", 1); j.addProperty("action", action);
         j.addProperty("success", success); j.addProperty("reason", reason); j.addProperty("manaCost", action.equals("teleport") ? 6 : 0);
         boolean uncertain = reason.equals("travel_outcome_unconfirmed");
         j.addProperty("status", reason.equals("loading") ? "pending" : uncertain ? "unknown" : success ? "success" : "denied");
         if (!uncertain) j.addProperty("spentMana", success && action.equals("teleport") && !reason.equals("already_at_destination") ? 6 : 0);
-        if (v != null) j.add("point", json(v, action.equals("share") || action.equals("unshare")));
+        boolean shared = travelTarget != null && travelTarget.regionMatches(true, 0, "shared:", 0, 7);
+        if (v != null) j.add("point", json(v, shared || action.equals("share") || action.equals("unshare")));
         ActionFeedback.Advice advice = !success && !reason.equals("loading") ? ActionFeedback.advice("waypoint", reason, "") : null;
         if (advice != null) advice.add(j);
+        if (action.equals("teleport")) {
+            j.addProperty("retryable", false);
+            if (!success && !reason.equals("loading")) j.addProperty("nextRead",
+                    nextRead(shared ? "shared:" : "personal:", reason));
+        }
         p.sendMessage("MC_WAYPOINT_RESULT " + j);
         String hint = switch (reason) {
             case "ok" -> switch (action) {
@@ -563,7 +700,7 @@ final class WaypointManager implements Listener {
             case "not_standing" -> "请先离开载具、停止滑翔或飞行，站在安全平地。";
             case "unsafe_landing", "unsafe_height" -> "落点受阻或不安全；请站在安全平地记录，传送不会挖开方块。";
             case "world_border" -> "地点已在世界边界之外。";
-            case "world_unavailable", "chunk_unavailable", "timeout" -> "目的地暂不可用，请稍后重试。";
+            case "world_unavailable", "chunk_unavailable", "timeout" -> "目的地暂不可用，请改选开放地点，勿反复传送。";
             case "point_changed" -> "地点已被修改、删除或撤回分享，请重新查询。";
             case "protected_entry" -> "目的地拒绝进入；请让地点管理者开放通行，或 /mycli waypoint 选择公共入口。未传送、未耗魔。";
             case "protected_exit" -> "当前位置限制离开；先 /mycli land here 核对区域，再用活动的正常离场方式。未传送、未耗魔。";

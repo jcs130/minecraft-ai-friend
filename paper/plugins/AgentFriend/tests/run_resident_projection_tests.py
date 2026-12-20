@@ -22,6 +22,7 @@ def build(paper):
         method(api,'Map<String,Object> combatCheckpoint('),method(api,'void combatXp(')]))\
         .replace('//BRIDGE',method(bridge,'public Map<String,Object> residentCombatCheckpoint('))\
         .replace('//AF',method(native,'boolean needsCombatProjection('))\
+        .replace('//RETRY',method(combat,'private record ProjectionRetry('))\
         .replace('//SYNC',method(combat,'private void projectResidentExperience('))
 
 HARNESS=r"""
@@ -59,12 +60,13 @@ public class ProjectionTest {
  }
  static class Bukkit {static boolean isPrimaryThread(){return true;}}
  static class Plugin {
-    boolean selected=true;
+    boolean selected=true,probeUnavailable;
     Api residents;
     boolean isEnabled(){return true;}
     //BRIDGE
     Object call(String name,Class<?>[] kinds,Object... values) {
        check(name.equals("residentCombatCheckpoint") && Arrays.equals(kinds,new Class[]{UUID.class}));
+       if(probeUnavailable)throw new IllegalStateException("checkpoint_unavailable");
        return residentCombatCheckpoint((UUID)values[0]);
     }
     //AF
@@ -75,9 +77,11 @@ public class ProjectionTest {
  }
  static class ResidentCli {
     static int calls;
+    static boolean lostProfile;
     static void nativeCall(String name,Class<?>[] types,Object... values) throws ReflectiveOperationException {
       check(name.equals("combatExperience")&&Arrays.equals(types,new Class[]{UUID.class,long.class}));
       check(values[0].equals(id));calls++;
+      if(lostProfile)throw new java.lang.reflect.InvocationTargetException(new IllegalArgumentException("vortex_profile_not_ready"));
       plugin.residents.combatXp((UUID)values[0],(long)values[1]);
     }
  }
@@ -89,7 +93,8 @@ public class ProjectionTest {
     long xp(){return points;}
  }
  static Ledger ledger=new Ledger();
- Map<UUID,Long> nextResidentProjection=new HashMap<>();
+ //RETRY
+ Map<UUID,ProjectionRetry> nextResidentProjection=new HashMap<>();
  //SYNC
  static int checks;
  static void check(boolean good){checks++;if(!good)throw new AssertionError("check "+checks);}
@@ -142,6 +147,27 @@ public class ProjectionTest {
    }
    ledger.points=0;projectResidentExperience(p,t+=61000);
    check(copy.vortex.grants==1 && ResidentCli.calls==2 && plugin.warnings==3);
+   // A profile can still detach after the probe. One hour of ticks must not mean
+   // sixty failed writes or sixty warnings, even if new combat credit arrives.
+   copy.vortex.p.putMetadata(key,"29");ledger.points=34;ResidentCli.lostProfile=true;
+   for(int i=0;i<=720;i++){
+      if(i==60)ledger.points=41;
+      projectResidentExperience(p,t+=5000);
+   }
+   check(ResidentCli.calls==10 && plugin.warnings==5 && copy.vortex.grants==1);
+   check(copy.vortex.p.m.get(key).equals("29") && nextResidentProjection.get(id).nextAt()==t+900_000);
+   // A distinct read fault must be visible and must not fall back to a blind write.
+   ResidentCli.lostProfile=false;plugin.probeUnavailable=true;
+   projectResidentExperience(p,t+=900_000);
+   check(plugin.warnings==6 && ResidentCli.calls==10 && nextResidentProjection.get(id).nextAt()==t+60_000);
+   projectResidentExperience(p,t+=60_000);
+   check(plugin.warnings==6 && ResidentCli.calls==10 && nextResidentProjection.get(id).nextAt()==t+120_000);
+   plugin.probeUnavailable=false;
+   projectResidentExperience(p,t+=120_000);
+   check(nextResidentProjection.isEmpty() && copy.vortex.grants==2 && copy.vortex.p.xp==1034);
+   check(copy.vortex.p.m.get(key).equals("41") && ResidentCli.calls==11);
+   projectResidentExperience(p,t+=5000);
+   check(ResidentCli.calls==11 && copy.vortex.grants==2);
    plugin.selected=false;check(plugin.needsCombatProjection(id,24));
    System.out.println("PASS "+checks+" resident projection assertions, dormant -> loading -> confirmed delta -> reload");
  }

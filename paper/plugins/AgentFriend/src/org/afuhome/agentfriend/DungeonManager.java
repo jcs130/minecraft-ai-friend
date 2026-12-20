@@ -855,6 +855,7 @@ final class DungeonManager implements Listener {
         boolean accepted = confirmation != null && offer != null &&
             (confirmation.isEmpty() || offer.token().toString().equals(confirmation));
         if (!accepted && (issues || underleveledManual || confirmation != null)) {
+            boolean repeated = offer != null;
             if (offer == null) {
                 offer = new EntryOffer(UUID.randomUUID(), System.currentTimeMillis() + ENTRY_REVIEW_MS,
                     starter.getWorld().getUID(), targetFloor, planned.id, memberChecks(assembly), assembly.absent());
@@ -873,29 +874,42 @@ final class DungeonManager implements Listener {
                 receipt.addProperty("recommendedDifficulty", recommended.id);
                 receipt.addProperty("estimatedRewardPercent", estPercent);
                 receipt.addProperty("recommendedStartCommand", recommendedCmd);
-                starter.sendMessage("§e[难度提示] 你当前手动选择了「" + planned.label + "」难度，低于你的推荐难度「"
-                        + recommended.label + "」（本档重复收益 " + estPercent + "%；推荐档可享 100% 奖励与完整装备池）。");
-                starter.sendMessage("§a一键切回推荐难度并开场：" + recommendedCmd + "  （或在难度菜单点星标按钮）");
+                if (!repeated) {
+                    starter.sendMessage("§e[难度提示] 你当前手动选择了「" + planned.label + "」难度，低于你的推荐难度「"
+                            + recommended.label + "」（本档重复收益 " + estPercent + "%；推荐档可享 100% 奖励与完整装备池）。");
+                    starter.sendMessage("§a如要改用推荐难度，请在确认前点难度菜单的星标，或改用 " + recommendedCmd + "。");
+                }
             }
-            starter.sendMessage("§e[试炼集结] 尚未传送。请核对" + planned.label + "难度第" + targetFloor + "层的入场名单：");
-            if (!assembly.absent().isEmpty()) starter.sendMessage("§e[试炼集结] " + assembly.absenceNotice());
-            for (Admission entry : assembly.attendees()) {
-                String message = "[试炼集结] " + entry.player().getName() + "：" + (entry.ready() ? "准备就绪"
-                    : entry.detail() + (entry.mayEnter() ? "；确认后可带缺装入场" : "；确认后仍留在原地"));
-                starter.sendMessage(message);
-                if (!entry.ready() && !entry.player().getUniqueId().equals(starter.getUniqueId())) entry.player().sendMessage(message);
+            // Re-send the original receipt, without replaying the same warnings to the whole party.
+            if (!repeated) {
+                starter.sendMessage("§e[试炼集结] 尚未传送。请核对" + planned.label + "难度第" + targetFloor + "层的入场名单：");
+                if (!assembly.absent().isEmpty()) starter.sendMessage("§e[试炼集结] " + assembly.absenceNotice());
+                for (Admission entry : assembly.attendees()) {
+                    String message = "[试炼集结] " + entry.player().getName() + "：" + (entry.ready() ? "准备就绪"
+                        : entry.detail() + (entry.mayEnter() ? "；确认后可带缺装入场" : "；确认后仍留在原地"));
+                    starter.sendMessage(message);
+                    if (!entry.ready() && !entry.player().getUniqueId().equals(starter.getUniqueId())) entry.player().sendMessage(message);
+                }
             }
-            starter.sendMessage("§e请在 45 秒内点菜单的「确认入场」，或输入 " + command + "。也可以先去补给。");
+            starter.sendMessage(entryPrompt(offer.until(), System.currentTimeMillis(), command, repeated, confirmation != null));
             starter.sendMessage("MC_TRIAL_ASSEMBLY " + receipt);
             return List.of();
         }
         entryOffers.clear();
         return assembly.attendees().stream().filter(Admission::mayEnter).map(Admission::player).toList();
     }
+    static String entryPrompt(long until, long now, String command, boolean repeated, boolean rejected) {
+        if (until <= now) return "§e[试炼集结] 确认已过期，尚未传送。请重新核对入场名单。";
+        String note = rejected ? "原确认已过期或不匹配。" : repeated ? "重复开场不会确认或延时。" : "";
+        return "§e[试炼集结] " + note + "还剩 " + ((until - now + 999) / 1000)
+                + " 秒。按当前名单入场须二次确认，请点菜单「确认入场」或输入 " + command + "。也可以先去补给。";
+    }
     private static void addOffer(com.google.gson.JsonObject receipt, EntryOffer offer) {
         receipt.addProperty("requiresConfirmation", true);
         receipt.addProperty("confirmationId", offer.token().toString());
         receipt.addProperty("expiresAt", offer.until());
+        receipt.addProperty("remainingSeconds", Math.max(0L, (offer.until() - System.currentTimeMillis() + 999L) / 1000L));
+        receipt.addProperty("retryable", false);
         receipt.addProperty("nextCommand", entryCommand(offer.floor()) + " confirm " + offer.token());
     }
 
