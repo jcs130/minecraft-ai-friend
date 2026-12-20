@@ -185,7 +185,7 @@ import { installNavigationBoundaryGuard, navigationBoundaryFailureOf } from './n
 import { fmtDur, serverCommandView } from './receipt.ts';
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
-  findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
+  findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, stalledPathBudget, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
   renderRouteMenu, routeNote, setOwnedGoal, travelGoalReached, tryAlternateEntryStaging, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
   passiveWaterAscentBlocked,
 } from './travel.ts';
@@ -1026,14 +1026,18 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
               permitsTerrain, strictWalkOnly: call.walkOnly === true } });
           const release = walk ? walkOnlyPath(bot) : undefined;
           try {
-            await gotoGoal(bot, goal, ctx);
+            if(stalledPathBudget(bot,ctx.taskId,false)>=2)throw new SkillBlocked(
+              '当前起点已两次有路线但未发出移动键，已停止这段重复规划。保留目标，改从可见开口或安全侧路接近。',[], 'local','control-no-progress');
+            await gotoGoal(bot, goal, ctx,undefined,true);
             return;
           } catch (error) {
             if (error instanceof SkillBlocked && error.code === 'control-no-progress' && !flightState(bot).flying) {
               const fails = recordLocalStall(bot, at);
+              if(stalledPathBudget(bot,ctx.taskId,false)>=2)throw error;
               if (!stagingTried && fails === 1) {
                 stagingTried = true;
                 if (await tryAlternateEntryStaging(bot, at, ctx)) {
+                  if(travelGoalReached(bot,goal))return;
                   configuredProbes = undefined;
                   walkProbes = await probe(at, goal, ['walk']);
                   sceneProbes = walkProbes;

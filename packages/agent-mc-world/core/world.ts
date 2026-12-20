@@ -2176,6 +2176,7 @@ export class MinecraftWorld implements World {
   // Only a short-lived fingerprint. Neither the sample nor a bot reference
   // survives in this projection, and every read resamples the visible world.
   private layoutReads?: LayoutReadWindow;
+  private readonly readEvidence = new Map<string,{at:number; hash:string;count:number}>();
   private readonly observeCache = new Map<string, {
     observedAt: string;
     revision: string;
@@ -5420,9 +5421,14 @@ export class MinecraftWorld implements World {
             : undefined,
         );
       }
+      if (delivery?.status==='sent'&&delivery.channel==='public'&&this.cooperationFocus?.pending) {
+        const named=/^@?([a-zA-Z0-9_]{1,16})[，,：:！!\s]/u.exec(delivery.text??text)?.[1];
+        const to=boundAccount??named;
+        if(to&&(!named||to===named))this.cooperationFocus.sent(this.helpScope(bot),to,bot.players[to]?.uuid,delivery.text??text,now);
+      }
       if (delivery?.channel === 'private' && delivery.to) {
         if (/组队|一起(?:去|来|打|做|玩|跑|刷|过|开|挑战|试炼|集合)|(?:要不要|方便|愿意|要不).{0,8}(?:来|去|打|集合|碰面|汇合)|join (?:me|us)|team up/iu.test(delivery.text??text)) this.noteGoalContact?.(delivery.to);
-        this.cooperationFocus?.sent(this.helpScope(bot),delivery.to,bot.players[delivery.to]?.uuid,delivery.text??text,now);
+        if(delivery.status==='sent')this.cooperationFocus?.sent(this.helpScope(bot),delivery.to,bot.players[delivery.to]?.uuid,delivery.text??text,now);
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
       }
       if (!this.shuttingDown && dispatchStarted && !text.trimStart().startsWith('/')) {
@@ -6169,11 +6175,15 @@ export class MinecraftWorld implements World {
     };
   }
 
+  // Same inline tool batch only. Never keep a pending read across a yield or
+  // another action. Full reads and pagination must reach the real reader.
+  private observationWave?: { key:string; ctx:Parameters<ToolDef['handler']>[1]; result:ReturnType<ToolDef['handler']> };
   private guardedTool(tool: ToolDef): ToolDef {
     const name = tool.name;
     if (!['mc_do','mc_observe','mc_query','mc_queue','mc_chat','mc_voice','mc_command','mc_cast','mc_goal','mc_bag','mc_help','mc_script'].includes(name)) return tool;
     return { ...tool, handler: async (args, ctx) => {
       ctx?.signal?.throwIfAborted();
+      if(name!=='mc_observe')this.observationWave=undefined;
       // Inspecting a recipe between two invalid starts must not clear that budget.
       if (name === 'mc_script' && (args.routine as {op?: unknown} | undefined)?.op !== 'run') return tool.handler(args, ctx);
       const window = this.actionWindow ??= new ActionWindow();
@@ -6208,9 +6218,22 @@ export class MinecraftWorld implements World {
         const held = window.check(scope, key, live);
         if (held) return held;
       }
-      const result = await tool.handler(args, ctx);
+      const waveKey = name==='mc_observe' && ctx && !args.cursor && args.detail!=='full' && args.format!=='dense'
+        && (args.mode==='summary'||args.mode==='rays') ? JSON.stringify([scope,args]) : undefined;
+      const wave=this.observationWave;
+      if(waveKey && wave && wave.ctx===ctx && wave.key===waveKey){
+        const shared=await wave.result;
+        ctx.signal?.throwIfAborted();
+        return typeof shared==='string'?shared:{...shared};
+      }
+      const pending=tool.handler(args, ctx);
+      if(waveKey){
+        const entry=this.observationWave={key:waveKey,ctx,result:pending};
+        queueMicrotask(()=>{if(this.observationWave===entry)this.observationWave=undefined;});
+      }else this.observationWave=undefined;
+      const result = await pending;
       if (scope !== this.actionScope()) return result;
-      const change = name==='mc_command' && args.action==='run' || name==='mc_goal';
+      const change = name==='mc_command' && args.action==='run' || (name==='mc_goal' && Object.keys(args).length>0);
       const denial = change ? window.noteChange(scope,name,typeof result==='string'?{text:result}:result) : undefined;
       const readArgumentsOnly = name==='mc_bag' || name==='mc_help' || name==='mc_script';
       if (readArgumentsOnly || name==='mc_observe' || name==='mc_do' || name==='mc_goal') {
@@ -6677,6 +6700,7 @@ export class MinecraftWorld implements World {
           const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
           if (this.observeScope !== scope) {
             this.observeCache.clear();
+            this.readEvidence?.clear();
             this.recentObserveHistory.length = 0;
             this.resetObserveCounters();
             this.waterPollWindow.reset();
@@ -7036,6 +7060,31 @@ export class MinecraftWorld implements World {
                 ...('delta' in dataOut ? { delta: dataOut.delta } : {}),
                 note: dataOut.note,
               };
+          // Compare fresh facts, not the wall clock, and do not cache a
+          // replacement response. Repeated alternate scans used to evade the
+          // per-mode counter. Preserve every original SDK sample and revision.
+          if(this.readEvidence&&detail==='summary'&&!hasCursor&&!next&&!explicitDense&&!wet
+            && !runningTask&&!observationQueue?.hold&&!this.combat?.active&&!this.reflexes?.environmentOwnerKind
+            && !bot.currentWindow&&!bot.inventory?.selectedItem&&bot.health>10&&readout?.scanComplete
+            && !readout.continuationAvailable && (plainSummary||parsed.mode==='rays')){
+            const hazard=hazardTouch(bot);
+            if(!hazard.touching&&!hazard.onFire&&!hazard.submerged){
+              const id=JSON.stringify([scope,ctx?.role,anchor,query]);
+              const hash=createHash('sha256').update(JSON.stringify([bot.health,bot.food,air,
+                this.taskReportVersion,summary,footing,data.frame,data.focus,compactReadout])).digest('hex');
+              const prior=this.readEvidence.get(id);
+              const same=prior&&nowMs>=prior.at&&nowMs-prior.at<30_000&&prior.hash===hash;
+              const row=same?{...prior,count:prior.count+1}:{at:nowMs,hash,count:1};
+              this.readEvidence.delete(id);
+              this.readEvidence.set(id,row);
+              if(this.readEvidence.size>16)this.readEvidence.delete(this.readEvidence.keys().next().value!);
+              if(row.count>=3&&!unchanged){
+                return reply({...dataOut,redundantPoll:true},false,readout,{
+                  status:'reused',mode:parsed.mode,detail,changed:false,query_anchor:anchor,
+                  observed_at:observedAt,note:'已复核，本格同项读数一致。保留原任务，按已知条件执行，或等条件变化。'});
+              }
+            }
+          }
           const textOut = JSON.stringify(textBase).length <= SPATIAL_TOOL_TEXT_CAP ? textBase
             : { ...textBase, delta: undefined, summary: undefined, note: '摘要较大，请缩小范围或分页读取。' };
           return reply(dataOut, false, readout, textOut);
@@ -7197,6 +7246,19 @@ export class MinecraftWorld implements World {
           feedback:op.code ? {outcomeKind:'fail_precondition',code:op.code} : {outcomeKind:'fail_schema',code:'goal_arguments'},
           ...(op.code === 'GOAL_BOARD_FULL' ? { meta: { goalAdmission: { code: op.code, registered: false, capacity: GOAL_SLOTS } } } : {}) };
         const goal = op.kind === 'done' ? this.goalTable().list.find(value => value.slot === op.slot) : null;
+        // Read the actual step, never close or rewrite an existing assessment
+        // on replay. A changed claim still goes through the complete validator.
+        if(op.kind==='milestone'&&!op.evidenceId){
+          const entry=this.goalTable().list.find(g=>g.slot===op.slot);
+          const step=entry?.plan.steps[op.step-1];
+          if(entry&&step?.state==='judged'&&!step.blocker&&step.evidence&&'note' in step.evidence
+            &&step.evidence.note===op.judgment&&(!entry.status||entry.status==='active')){
+            const next=goalPlanSummary(entry.plan).next;
+            return {text:this.toolLog('mc_goal',args,'原步骤已登记，无新进展，保留原证据。'+
+              (next?'下一步 '+next.do:'需另核验目标。')),data:{status:'unchanged',changed:false,
+                revision:entry.revision??1,slot:entry.slot,step:op.step,goalCompleted:false}};
+          }
+        }
         // Attribute the actual rejecting hook, not the label, text or current server.
         let rejectedByPack=false;
         const result = this.goalClosure(args,()=>{rejectedByPack=true;});
@@ -7230,7 +7292,14 @@ export class MinecraftWorld implements World {
         if (typeof result !== 'string' && result.failed) {
           // Parsing already succeeded. A refused revision, stale run or missing
           // completion proof is not a defect in the proposed argument schema.
-          return { ...result, feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind } };
+          const g='slot' in op?this.goalTable().list.find(row=>row.slot===op.slot):undefined;
+          const pending=g&&goalPlanSummary(g.plan).next;
+          const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
+            step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
+          return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
+            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96),
+            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false}}:{}),
+            feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind } };
         }
         return result;
       },
@@ -12409,6 +12478,8 @@ export class MinecraftWorld implements World {
             taskReceiptVersion: this.taskReportVersion,
           });
           this.socialInvitations.linkTask(scope, accepted.invitationId, admittedTaskId, this.taskReportVersion);
+          if(admitted&&bot&&this.cooperationFocus?.pending)this.cooperationFocus.link(this.helpScope(bot),meetStep.name,
+            bot.players?.[meetStep.name]?.uuid,admittedTaskId,Date.now());
         }
       }
     }
@@ -14699,6 +14770,51 @@ export class MinecraftWorld implements World {
     this.diag.write({ lane: 'body', event: 'body-status', level: 'info', msg: record.title, data: record });
   }
 
+  private peerDistance(bot:Bot,name:string,id:string) {
+    const player=bot.players?.[name];
+    const e=player?.entity;
+    if(!bot.entity?.position || !e?.position || e.isValid===false || player.uuid!==id ||
+       !trustedGameChatSender(id,e.uuid) || !canSeeEntity(bot,e))return;
+    return bot.entity.position.distanceTo(e.position);
+  }
+  private servicePeerWork(bot:Bot,now:number){
+    if(!this.cooperationFocus?.pending||!this.bridge?.connectionState?.ready||bot._client?.state!=='play'
+       ||this.shuttingDown||this.restrictedWorld(bot)||this.bodyInhibitReason)return;
+    this.cooperationFocus.service(this.helpScope(bot),now,{
+      online:name=>bot.players?.[name]?.uuid,
+      distance:(name,id)=>this.peerDistance(bot,name,id),
+      terrain:()=>{
+        const p=bot.entity?.position?.floored();
+        if(p&&bot.entity.onGround&&!bodyInWater(bot))return {biome:biomeAt(bot,p),at:[p.x,p.y,p.z]};
+      },
+      inventory:()=>{
+        if(bot.currentWindow||bot.inventory?.selectedItem||inventoryClickState(bot).phase!=='ready')return;
+        const snap=this.snapshot({scanBlocks:false});
+        if(snap?.invSynced)return {stacks:snap.inventory,reserved:this.reservedGoalMaterials()};
+      },
+      canJoin:()=>this.canIdle()&&this.connectionReadiness().ready&&!this.idleBehavior?.active
+        &&!this.pendingReturn&&!(bot as Bot&{vehicle?:unknown}).vehicle&&!bot.inventory?.selectedItem&&bot.entity.onGround&&!bodyInWater(bot)
+        &&bot.health>10&&bot.food>6&&inventoryClickState(bot).phase==='ready'&&!this.commandBlock(bot,undefined),
+      join:name=>{
+        // Bound the trip to a visible, grounded rendezvous. Never follow a
+        // moving player indefinitely or edit terrain on somebody else's behalf.
+        const peer=bot.players?.[name],entity=peer?.entity;
+        if(!peer?.uuid||!entity?.position||entity.isValid===false||entity.onGround===false)return;
+        const at=entity.position.floored().toArray();
+        const scope=this.helpScope(bot);
+        this.enqueueTool('mc_do',{steps:[{skill:'goto',at,walkOnly:true}],queue:'append'},
+          raw=>parseSteps(raw,this.markLookup()),decision=>{
+            if(decision.accepted&&decision.taskId!==undefined)
+              this.cooperationFocus.link(scope,name,peer.uuid,decision.taskId,now);
+          },'peer-meeting');
+      },
+      publish:(state,detail,privateOnly)=>{
+        this.emit('minecraft.event','【互助】'+detail,false,{trigger:'debounce',
+          meta:{peerWork:state,privateOnly,replyEligibility:'system',chatRoutingSource:'peer-work'}});
+      },
+    });
+  }
+
   private tickSocialInvitations(bot: Bot, now = Date.now()): void {
     const scope = this.socialScope();
     this.socialInvitations.invalidateRealm(scope, scope.realm, now);
@@ -14945,6 +15061,10 @@ export class MinecraftWorld implements World {
     }
     this.autoEatTick(bot);
     this.nutritionTick(bot);
+    if(this.cooperationFocus?.pending){
+      try{ this.servicePeerWork(bot,Date.now()); }
+      catch(error){this.diag.write({lane:'world',level:'warn',event:'peer-work-unavailable',msg:error instanceof Error?error.name:'unavailable'});}
+    }
     if(this.pendingReturn) this.continueRoute(bot,Date.now());
     this.campRestTick(bot);
     this.tryArrivalIdle();
@@ -16241,6 +16361,11 @@ export class MinecraftWorld implements World {
       receiptVersion: reportVersion,
       playerDistanceBlocks: invDist,
     });
+    if(invBot&&this.cooperationFocus?.pending&&r.taskId!==undefined){
+      const state=this.cooperationFocus.settle(this.helpScope(invBot),r.taskId,Date.now(),
+        (name,id)=>r.kind==='done'&&(this.peerDistance(invBot,name,id)??Infinity)<=4);
+      if(state)this.diag.write({lane:'world',event:'peer-work-terminal',taskId:r.taskId,msg:state});
+    }
     const invScene = this.gameChatScene(invBot);
     for (const inv of updatedInvs) {
       if (inv.status === 'blocked' && inv.inviterUuid && invScene && this.gameChat) {
