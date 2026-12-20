@@ -1293,13 +1293,13 @@ export class Reflexes {
     });
   }
 
-  private buried: { startedAt: number; block: string; digging: boolean; reported: boolean; confirmedCell?: string; retryAfter?: number; protectedReported?: boolean } | null = null;
+  private buried: { startedAt: number; block: string; digging: boolean; reported: boolean; confirmedCell?: string; retryAfter?: number; protectedReported?: boolean; clearedOnce?: boolean; triedSide?: boolean; failureReported?: boolean } | null = null;
 
   /**
    * 环境伤害入口启动窒息自救，启动后逐心跳复查头部方块。
    * 下落方块直接进入处理分支；其他方块须为不透明实心块且本次受伤或已有自救状态。
    * 身体所有权沿用环境身份优先级，队列冻结受 beginEnvironment 约束。
-   * 下落方块优先寻找可用横向出口，找不到时挖头部格；其他窒息方块直接挖头部格。
+   * 先挖实际堵眼的方块；连续落沙或被拒时才尝试已畅通的安全侧向出口。
    */
   private async antiSuffocate(bot: Bot, hurting = false, inWall = false): Promise<void> {
     const confirmed = inWall || this.buried?.confirmedCell
@@ -1346,7 +1346,7 @@ export class Reflexes {
       });
     }
     const esc = this.buried;
-    bot.setControlState('jump', true);
+    bot.setControlState('jump', !faller);
     if (!esc.reported) {
       esc.reported = true;
       this.opts.report({
@@ -1359,36 +1359,42 @@ export class Reflexes {
     if (esc.digging || (esc.retryAfter !== undefined && now < esc.retryAfter)) return;
     esc.digging = true;
     try {
-      if (faller) {
-        // 横向出口:头层四邻里第一个非下落方块的格。挖穿走出去,重力填不回来
-        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
-          const side = bot.blockAt(headPos.offset(dx, 0, dz));
-          if (side === null || isSuffocatingFaller(side.name)) continue;
-          if (side.boundingBox === 'block' && side.diggable === false) continue;
-          const aim = headPos.offset(dx, 0, dz);
-          void bot.lookAt(new Vec3(Math.floor(aim.x) + 0.5, Math.floor(aim.y) + 0.5, Math.floor(aim.z) + 0.5), true)
-            .catch(() => undefined);
-          bot.setControlState('forward', true);
-          if (side.boundingBox === 'block') {
-            await bot.dig(side, true);
+      if (faller) {        // Never mine a neighbour through the block enclosing our eyes. In
+        // falling columns take a known open exit if the head cell fills again.
+        bot.setControlState('forward', false);
+        if (!esc.triedSide && (esc.clearedOnce || esc.retryAfter !== undefined)) {
+          const feet = bot.entity.position.floored();
+          for (const [dx,dz] of [[1,0],[-1,0],[0,1],[0,-1]] as const) {
+            const at = feet.offset(dx,0,dz);
+            const open = (pos:Vec3) => /^(air|cave_air|void_air)$/.test(bot.blockAt(pos)?.name ?? '');
+            const support = bot.blockAt(at.offset(0,-1,0));
+            if (!open(at) || !open(at.offset(0,1,0)) || support?.boundingBox !== 'block'
+              || /magma|campfire|cactus|powder_snow|fire|lava/.test(support.name)) continue;
+            await bot.lookAt(at.offset(.5,1.5,.5),true);
+            if (this.buried !== esc || !feet.equals(bot.entity.position.floored())) return;
+            if (!open(at) || !open(at.offset(0,1,0)) || bot.blockAt(at.offset(0,-1,0))?.stateId!==support.stateId) break;
+            bot.setControlState('forward',true);
+            // A nominally open cell can have an entity in the way. Do not
+            // leave forward pressed or skip the next attempt at the head.
+            esc.clearedOnce=false;
+            esc.retryAfter=now+250;
+            esc.triedSide=true;
             return;
           }
-          // 头层出口已通:脚层那格还实心就把它也挖穿,人才走得出去
-          const feetSide = bot.blockAt(bot.entity.position.offset(dx, 0, dz));
-          if (feetSide && feetSide.boundingBox === 'block' && feetSide.diggable !== false) {
-            await bot.dig(feetSide, true);
-          }
-          return;
         }
-        // 没有可用横向出口时，尝试挖开头部格。
-        bot.setControlState('forward', false);
       }
+      esc.triedSide=false;
       await bot.dig(head, true);
+      esc.clearedOnce=true;
     } catch (err) {
       // 挖这一下没成:若受服务端领地/副本保护则拉长退避并立刻提示传送脱困，避免每拍狂刷权限拒挖
       const detail = err instanceof Error ? err.message : String(err);
-      const blocked = /受保护|保护权限|protected/i.test(detail);
-      if (this.buried !== null) {
+      const blocked = /受保护|保护权限|保护预检|protected/i.test(detail);
+      if (this.buried === esc) {
+        if (!esc.failureReported) {
+          esc.failureReported=true;
+          this.opts.diag?.write({lane:'reflex',event:'buried-dig-failed',msg:'头部挖掘未完成',data:{cell:head.position,block:head.name,reason:detail.slice(0,160)}});
+        }
         this.buried.retryAfter = Date.now() + (blocked ? 3000 : 350);
         if (blocked && !this.buried.protectedReported) {
           this.buried.protectedReported = true;
@@ -1400,7 +1406,7 @@ export class Reflexes {
         }
       }
     } finally {
-      if (this.buried !== null) this.buried.digging = false;
+      if (this.buried === esc) esc.digging = false;
     }
   }
 
