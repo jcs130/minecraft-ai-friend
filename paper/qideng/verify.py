@@ -27,7 +27,7 @@ def verify_downloads(directory: Path):
     from cloud.release.bundle import PUBLISHED
     from cloud.release.check_update import digest, regular
 
-    # The qd30 server rollout did not replace the published qd29 download set.
+    # The qd31 server rollout did not replace the published qd29 download set.
     edition = PUBLISHED
     require(re.fullmatch(r"qd[0-9]+[a-z]?", edition), "unrecognized release name")
     manifest = ROOT / "reports" / edition / "public.sha256"

@@ -1,6 +1,6 @@
 name: QidengAccess
 main: city.qideng.access.Access
-version: '0.1.1'
+version: '0.1.2'
 api-version: '26.3'
 depend: [AuthMe, packetevents]
 commands:

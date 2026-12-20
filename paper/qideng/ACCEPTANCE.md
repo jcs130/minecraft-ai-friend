@@ -2,7 +2,9 @@
 
 当前验收以 `main` 或 PR 的实际提交号为准，先读[两服开发与发布](../../SERVER_DEVELOPMENT.md)。参阅[共主干验收记录](reports/SHARED_MAIN.md)。下方按版本保留的分支名只用于复现当期结果。
 
-**qd30 已上线**　[线上核验](reports/QD30-LIVE.md) · [独立复验步骤与结果](reports/QD30.md) · [更新包](cloud/release/qideng-paper-26.3-qd30.zip) · [文件摘要](cloud/release/SHA256SUMS)。核对约战邀请、翻滚、玩家背包、回收故障恢复和旧版圣塔标牌。仅在空白测试实例复验。
+**qd31 已上线**　[登录后 OP 与复验记录](reports/QD31.md) · [更新包](cloud/release/qideng-paper-26.3-qd31.zip) · [绑定及撤销](access/README.md)。已有授权的管理员正常登录即可，离线后收回本次权限。无需重新安装客户端。
+
+**qd30**　[线上核验](reports/QD30-LIVE.md) · [独立复验步骤与结果](reports/QD30.md) · [更新包](cloud/release/qideng-paper-26.3-qd30.zip)。核对约战邀请、翻滚、玩家背包、回收故障恢复和旧版圣塔标牌。仅在空白测试实例复验。
 
 **qd29**　[上线核验](reports/QD29-LIVE.md) · [插件更新包](cloud/release/qideng-paper-26.3-qd29.zip) · [手柄试穿和 40 位居民问路联测](reports/QD29.md) · [官网进服指南](https://mc.kangqiang.site/#play)。试穿期间双手空着按换手键，直接回到试衣间。点「穿上这套」才会保存。玩家继续使用官网整合包 1.1.0。
 

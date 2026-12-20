@@ -1,4 +1,4 @@
-"""Rebuild the qd30 branch candidate and compare it against the checked-in files.
+"""Rebuild the qd31 branch candidate and compare it against the checked-in files.
 
 Run in an independent checkout. Outputs go to module/build only. Never pass a
 server directory. Like build.py, a missing compile dependency is downloaded
@@ -62,7 +62,7 @@ def main(cache):
         for module, file in sorted(jars.items()):
             if file.read_bytes() != candidate.read("plugins/" + file.name):
                 raise ValueError(f"{module} differs from the checked-in plugin, check the checkout and JDK build")
-    print("PASS all 14 clean plugin builds match the qd30 candidate jars", flush=True)
+    print("PASS all 14 clean plugin builds match the qd31 candidate jars", flush=True)
     subprocess.run([sys.executable, "-B", ROOT / "society/pack.py"], check=True)
     subprocess.run([sys.executable, "-B", HERE / "bundle.py"], check=True)
     for file in (ROOT / "society/build/qideng-folk-26.3.zip",

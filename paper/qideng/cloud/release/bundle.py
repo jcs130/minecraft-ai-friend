@@ -9,7 +9,7 @@ import sys
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 MODULES=("access","agents","cloud","commons","core","frontier","growth","guild","residents","skyvoice","society","voice","wardrobe","workshop")
-NAME="qideng-paper-26.3-qd30.zip"
+NAME="qideng-paper-26.3-qd31.zip"
 PUBLISHED="qd29"
 SKY="qideng-sky-26.3.zip"
 GUIDE="qideng-lookbook-26.3.zip"
@@ -28,6 +28,7 @@ def verify_plugin(module,contents):
     if b"name: Qideng" not in source or contents.read("plugin.yml").replace(b"\r\n",b"\n")!=source:
         raise ValueError(f"stale plugin descriptor: {module}")
     required={
+        "access":("Access","SessionOperator"),
         "agents":("PartnerCard","CompanionDuty","ModelRoles","CompanionStyles","SatchelLedger","Counsel"),
         "cloud":("SkyWalks","SouthDesk","SkyCourt","SkyDuel","SkyCombatRules","SkySpire",
                  "SkySocial","SkyRecycle","SavedRecycleReceipt","SkyPack","SkyUiCards","SkyDecor","HubStore","ContentRegistry"),
@@ -41,7 +42,7 @@ def verify_plugin(module,contents):
     root="org/qiandengji/hudpilot" if module=="cloud" else "city/qideng/"+module
     names=contents.namelist()
     if len(set(names))!=len(names) or any(f"{root}/{k}.class" not in names for k in required.get(module,())):
-        raise ValueError(f"incomplete or duplicate qd30 classes in {module}")
+        raise ValueError(f"incomplete or duplicate qd31 classes in {module}")
     if any(n.endswith((".ysm",".qdc",".wav",".sqlite")) or "model-roles.tsv" in n or "companions/" in n for n in names):
         raise ValueError(f"owner-only files in {module}")
     if module=="cloud":
@@ -122,14 +123,15 @@ def verify_wardrobe(contents):
 
 
 def verify_delta(files):
-    """The branch candidate may replace Sky only. Keep the published login and all other jars pinned."""
-    previous=HERE/f"qideng-paper-26.3-{PUBLISHED}.zip"
-    if sha256(previous.read_bytes()).hexdigest()!="1bf2e614a7a793be326fea979ea6e79e025bead7e136b5b65ad6d32af3284d9c":
-        raise ValueError("qd29 baseline mismatch")
+    """Only the authentication plugin and its pin may change since qd30."""
+    previous=HERE/"qideng-paper-26.3-qd30.zip"
+    if sha256(previous.read_bytes()).hexdigest()!="4eeda3b1fc432dfc303faf12eedb53e5f1f714454d1b3862574079c902ddf905":
+        raise ValueError("qd30 baseline mismatch")
     with ZipFile(previous) as old:
         changed={m for m in MODULES if old.read(f"plugins/qideng-{m}.jar")!=files[f"plugins/qideng-{m}.jar"]}
-        if changed!={"cloud"} or old.read("access.sha256")!=files["access.sha256"]:
-            raise ValueError(f"expected only Sky to change from qd29, got {sorted(changed)}")
+        pin=(sha256(files["plugins/qideng-access.jar"]).hexdigest()+"\n").encode("ascii")
+        if changed!={"access"} or old.read("access.sha256")==pin or files["access.sha256"]!=pin:
+            raise ValueError(f"expected only Access and its pin to change from qd30, got {sorted(changed)}")
 
 
 def archive(path,files):

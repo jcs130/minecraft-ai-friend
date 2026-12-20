@@ -111,3 +111,36 @@ function Assert-QidengOfflineSettings {
         if ($actual -ine $hashes[$key]) { throw "Offline plugin integrity check failed: $key" }
     }
 }
+
+# Watch only, with the instance lock held and both game ports unbound.
+# A crash between setOp(true) and quit can leave one temporary OP on disk.
+function Repair-QidengSessionOperator {
+    $owner = Join-Path $ServerDir 'plugins\QidengAccess\operator.txt'
+    $markerPath = Join-Path $ServerDir 'plugins\QidengAccess\operator.active'
+    $list = Join-Path $ServerDir 'ops.json'
+    foreach ($file in @($owner, $markerPath, $list)) { Assert-QidengPath $file }
+    if (![IO.File]::Exists($markerPath)) { return }
+    $line = [IO.File]::ReadAllText($markerPath)
+    if ($line -cnotmatch '\A[A-Za-z0-9_]{3,16} [a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12} [1-9][0-9]{12}\z' -or
+        ![string]::Equals($line, [IO.File]::ReadAllText($owner).Trim(), [StringComparison]::Ordinal)) {
+        throw 'Unknown session OP marker. Inspect the local binding.'
+    }
+    $fields = $line.Split(' ')
+    $doc = [Text.Json.JsonDocument]::Parse([IO.File]::ReadAllText($list), [Text.Json.JsonDocumentOptions]::new())
+    try {
+        $entries = $doc.RootElement
+        if ($entries.GetArrayLength() -gt 1) { throw 'Unexpected operators. Check ops.json.' }
+        if ($entries.GetArrayLength() -eq 1) {
+            $entry = $entries[0]
+            if (@($entry.EnumerateObject()).Count -ne 4 -or
+                ![string]::Equals($entry.GetProperty('uuid').GetString(), $fields[1], [StringComparison]::Ordinal) -or
+                ![string]::Equals($entry.GetProperty('name').GetString(), $fields[0], [StringComparison]::Ordinal) -or
+                $entry.GetProperty('level').GetInt32() -ne 4 -or
+                $entry.GetProperty('bypassesPlayerLimit').GetBoolean()) {
+                throw 'Unexpected operator. Check ops.json.'
+            }
+            [IO.File]::WriteAllText($list, '[]', $Utf8)
+        }
+    } finally { $doc.Dispose() }
+    [IO.File]::Delete($markerPath)
+}

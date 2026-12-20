@@ -2,6 +2,7 @@ package city.qideng.access;
 
 import com.destroystokyo.paper.event.profile.ProfileWhitelistVerifyEvent;
 import fr.xephi.authme.api.v3.AuthMeApi;
+import fr.xephi.authme.events.LoginEvent;
 import fr.xephi.authme.events.LogoutEvent;
 import io.papermc.paper.event.player.PlayerTradeEvent;
 import java.util.*;
@@ -24,6 +25,7 @@ public final class Access extends JavaPlugin implements Listener {
     private static final String KEY="qideng.session";
     private static final Component CLOSED=Component.text("登录服务未就绪，请稍后重试");
     private final Map<Player,PermissionAttachment> locked=new IdentityHashMap<>();
+    private SessionOperator operator;
     private volatile boolean accepting;
     private int denied;
 
@@ -35,6 +37,7 @@ public final class Access extends JavaPlugin implements Listener {
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
+        operator=new SessionOperator(this);
         Bukkit.getPluginManager().registerEvents(this,this);
         Bukkit.getScheduler().runTaskTimer(this, this::refresh, 1, 5);
         accepting=true;
@@ -42,7 +45,11 @@ public final class Access extends JavaPlugin implements Listener {
     }
 
     private boolean authenticated(Player p) {
-        return accepting && !p.isOp() && AuthMeApi.getInstance().isAuthenticated(p);
+        return accepting && (!p.isOp() || operator.owns(p)) && AuthMeApi.getInstance().isAuthenticated(p);
+    }
+    @EventHandler(priority=EventPriority.MONITOR) public void login(LoginEvent e) {
+        var p=e.getPlayer();
+        if(accepting && e.isLogin() && p.isOnline() && !p.isOp()) operator.login(p);
     }
     private void refresh() {
         try {
@@ -53,6 +60,7 @@ public final class Access extends JavaPlugin implements Listener {
                         p.setMetadata(KEY,new FixedMetadataValue(this,p));
                         p.sendMessage(Component.text("栖灯云城 · 验证通过。"));
                     }
+                    operator.verified(p);
                 } else if (!locked.containsKey(p)) {
                     disconnect(p);
                 }
@@ -68,6 +76,7 @@ public final class Access extends JavaPlugin implements Listener {
         if(attachment!=null) attachment.remove();
     }
     private void disconnect(Player p) {
+        if(operator!=null) operator.revoke(p);
         p.removeMetadata(KEY,this);
         p.closeInventory();
         p.kick(CLOSED);
@@ -87,15 +96,21 @@ public final class Access extends JavaPlugin implements Listener {
         e.joinMessage(null);
         p.sendMessage(Component.text("栖灯云城 · 首次 /register 密码 重复密码，回访 /login 密码。至少 8 位，请用本服专用密码。"));
     }
-    @EventHandler public void quit(PlayerQuitEvent e) {
+    @EventHandler(priority=EventPriority.LOWEST) public void quit(PlayerQuitEvent e) {
         var p=e.getPlayer();
+        operator.revoke(p);
         if(!Session.ready(p)) e.quitMessage(null);
         p.removeMetadata(KEY,this);
         unlockVoice(p);
     }
     @EventHandler public void logout(LogoutEvent e) {
         var p=e.getPlayer();
-        if(p.isOnline()) disconnect(p);
+        operator.revoke(p);
+        if(p.isOnline()) {
+            p.removeMetadata(KEY,this);
+            p.closeInventory();
+            p.kick(Component.text("已退出账号，重新连接后可再次登录。"));
+        }
     }
     @EventHandler public void disabled(PluginDisableEvent e) {
         if(Set.of("AuthMe","packetevents").contains(e.getPlugin().getName())) {
@@ -104,8 +119,12 @@ public final class Access extends JavaPlugin implements Listener {
         }
     }
     @EventHandler(priority=EventPriority.LOWEST) public void command(PlayerCommandPreprocessEvent e) {
-        if(Session.ready(e.getPlayer())) return;
         String cmd=e.getMessage().split(" ",2)[0].toLowerCase(Locale.ROOT);
+        if(Session.ready(e.getPlayer())) {
+            // Do not let the login plugin snapshot an elevated identity for the next session.
+            if(Set.of("/logout","/authme:logout").contains(cmd)) operator.revoke(e.getPlayer());
+            return;
+        }
         if(!Set.of("/register","/reg","/login","/l").contains(cmd)) {
             e.setCancelled(true);
             denied++;
@@ -135,6 +154,7 @@ public final class Access extends JavaPlugin implements Listener {
     }
     @Override public void onDisable() {
         accepting=false;
+        if(operator!=null) operator.close();
         for(Player p:List.copyOf(Bukkit.getOnlinePlayers())) disconnect(p);
         locked.clear();
     }

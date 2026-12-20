@@ -33,7 +33,6 @@ function Set-QidengPhase([string]$Phase) {
 }
 
 function Start-QidengChild {
-    Assert-QidengSettings
     $network = [Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
     foreach ($endpoint in $network.GetActiveTcpListeners()) {
         if ($endpoint.Port -eq 25633) { throw 'TCP 25633 is already in use.' }
@@ -41,6 +40,13 @@ function Start-QidengChild {
     foreach ($endpoint in $network.GetActiveUdpListeners()) {
         if ($endpoint.Port -eq 24633) { throw 'UDP 24633 is already in use.' }
     }
+    if (Test-Path -LiteralPath (Join-Path $ServerDir 'plugins\QidengAccess\operator.active')) {
+        $policy = Join-Path $PSScriptRoot 'Offline.ps1'
+        Assert-QidengPath $policy
+        . $policy
+        Repair-QidengSessionOperator
+    }
+    Assert-QidengSettings
     $child = [Diagnostics.Process]::new()
     $info = $child.StartInfo
     $info.FileName = $JavaExe
