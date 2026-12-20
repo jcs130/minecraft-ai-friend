@@ -2506,9 +2506,9 @@ class NpcHost:
             party_line = (trial_party_answer(owner_turn.text, names=(self.role.name, self.role.id, "伙伴", "女仆"),
                                             limit=self.role.max_speech_chars) if len(dialogue) == 1 else None)
             if len(dialogue) == 1 and not party_line:
-                party_line = companion_trial_answer(owner_turn.text, (self.role.name, self.role.id, "伙伴", "女仆"))
-                if party_line:
-                    party_line = party_line[:self.role.max_speech_chars]
+                party_line = companion_trial_answer(
+                    owner_turn.text, (self.role.name, self.role.id, "伙伴", "女仆"), limit=self.role.max_speech_chars
+                )
             line = party_line or (question_line(onboarding, owner_turn.text) if isinstance(onboarding, dict) else None)
             if line:
                 reason = "guide_trial_party_answer" if party_line else "guide_verified_answer"

@@ -800,8 +800,10 @@ def test_guide_host_answers_original_owner_from_latest_snapshot_without_model(tm
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("commission", [False, True])
 @pytest.mark.parametrize("scene_changed", [False, True])
-def test_guide_party_rules_bypass_the_model_but_recheck_the_scene(tmp_path, scene_changed):
+def test_guide_party_rules_bypass_the_model_but_recheck_the_scene(tmp_path, scene_changed, commission):
+    from agent_mc_harness.guide_feedback import companion_trial_answer
     from agent_mc_harness.models import BodyEvent, utcnow
     from agent_mc_harness.npc import DIALOGUE_GOAL
     from agent_mc_harness.guide_feedback import trial_party_answer
@@ -826,8 +828,9 @@ def test_guide_party_rules_bypass_the_model_but_recheck_the_scene(tmp_path, scen
         body = GuideBody(body_id=str(role.body_id))
         planner = NpcPlanner(role, client)
         host = NpcHost(role, body, planner, None, journal)
-        text = f"{role.name}，试炼塔能组队吗？"
-        expected = trial_party_answer(text, names=(role.name,), limit=role.max_speech_chars)
+        text = f"{role.name}，结伴练习怎么做？" if commission else f"{role.name}，试炼塔能组队吗？"
+        answer = companion_trial_answer if commission else trial_party_answer
+        expected = answer(text, names=(role.name,), limit=role.max_speech_chars)
         assert expected and len(expected) <= role.max_speech_chars
         try:
             event = BodyEvent(kind="dialogue", body_id=str(role.body_id), body_kind="maid", text=text,

@@ -68,7 +68,7 @@ def merchant_supply_answer(resident_id: str, text: str) -> str | None:
     return "请靠近我，空手右键打开交易界面，先看有无合适的食物和价格。确认购买后，请核对扣款和背包到账。"
 
 
-def companion_trial_answer(text: str, names: tuple[str, ...] = ()) -> str | None:
+def companion_trial_answer(text: str, names: tuple[str, ...] = (), *, limit: int = 90) -> str | None:
     """Explain the two verified commission steps without claiming a party exists."""
     line = re.sub(r"\s+", "", text).rstrip("。？！.?!")
     for name in names:
@@ -85,7 +85,10 @@ def companion_trial_answer(text: str, names: tuple[str, ...] = ()) -> str | None
         return None
     if re.search(r"邀请|帮我|替我|代我|你来|你能|愿意|已经|是否完成|完成了|还有谁|同意|拒绝|取消|不要|别打扰", line):
         return None
-    return "结伴练习要至少两位队员一起通过第2层，再从个人试炼奖励箱领取一次奖励。先等队友确认，在入口墙内同台集合，由一人开场。"
+    full = "结伴练习要至少两位队员一起通过第2层，再从个人试炼奖励箱领取一次奖励。先等队友确认，在入口墙内同台集合，由一人开场。"
+    short = "等队友确认，至少两位队员同过第2层，再从个人试炼奖励箱领取一次奖励。"
+    return next((s for s in (full, short, "至少两人同过第2层，再领个人试炼奖励。", "至少两人同过第2层。")
+                 if len(s) <= limit), None)
 
 
 def _scene(onboarding: dict) -> dict:

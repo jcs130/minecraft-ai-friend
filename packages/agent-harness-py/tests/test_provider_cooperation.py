@@ -183,3 +183,11 @@ def test_partner_message_needs_current_party_and_does_not_imply_acceptance(tmp_p
     finally:
         host.unsubscribe()
         journal.close()
+
+
+@pytest.mark.parametrize("limit", [10, 20, 40, 90])
+def test_guide_uses_whole_sentences_within_voice_budget(limit):
+    text = companion_trial_answer("结伴练习怎么做", limit=limit)
+    assert len(text) <= limit and text.endswith("。") and "第2层" in text
+    if limit >= 40:
+        assert "队友确认" in text and "个人试炼奖励箱" in text
