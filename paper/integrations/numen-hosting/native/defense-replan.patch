@@ -1,0 +1,111 @@
+diff --git a/numen/common/src/main/java/com/dwinovo/numen/task/combat/AttackCompanionTask.java b/numen/common/src/main/java/com/dwinovo/numen/task/combat/AttackCompanionTask.java
+--- a/numen/common/src/main/java/com/dwinovo/numen/task/combat/AttackCompanionTask.java
++++ b/numen/common/src/main/java/com/dwinovo/numen/task/combat/AttackCompanionTask.java
+@@ -79,6 +79,7 @@
+     /** 手上这件远程武器的名字(提供者说的),站位日志用它,不写死某一种武器。 */
+     private String rangedName = "ranged";
+ 
++    private final DefenseReplan defense;
+     private Entity target;
+     private Vec3 lastTargetPosition;
+     /**
+@@ -114,6 +115,7 @@
+ 
+     public AttackCompanionTask(NumenPlayer player, AttackTaskRecord record) {
+         super(player, record);
++        defense = record.indiscriminate && MobDefenseChain.ID.equals(record.getToolName()) ? new DefenseReplan() : null;
+     }
+ 
+     /**
+@@ -555,6 +557,7 @@
+         if (victim == null) {
+             return;
+         }
++        if (defense != null) defense.reset();   // In melee reach, even during weapon cooldown.
+         ItemStack before = player.getMainHandItem();
+         if (loadout.hasMelee()) {
+             player.hotbar().hold(loadout.melee().slot());
+@@ -600,6 +603,21 @@
+ 
+ 
+ 
++    private boolean deferDefenseSearch() {
++        // Called after shield and weapon checks. A normal trip or weapon action
++        // always wins over the short replan delay. Never change route permissions.
++        if (target == null || target.isRemoved() || bowFighting || hostiles.size() != 1
++                || hostiles.getFirst() != target || Menace.explodes(target)
++                || !player.onGround() || Menace.outmatched(player)) {
++            defense.reset();
++            return false;
++        }
++        var refusal = nav == null ? null : nav.nearestRefusal();
++        boolean urgent = player.hurtTime > 0 || (refusal != null && !nav.remaining().isEmpty());
++        return defense.defer(player.level().getGameTime(), target, Feet.cell(player).asLong(),
++                player.distanceTo(target), refusal, urgent);
++    }
++
+     /**
+      * 走位:保持在目标够得着的距离上,同时离别的敌对生物远一点。
+      *
+@@ -607,6 +625,10 @@
+      * 分开写的时候,姿态一变就会拆掉刚算好的路径,而击退每砍一刀就让姿态变一次。
+      */
+     private void driveApproach() {
++        if (defense != null && deferDefenseSearch()) {
++            stopNav();
++            return;
++        }
+         // <b>没有目标也要走。</b>判据的 SKIRMISH 可以是"对全场的"(挑不出能打的,但还有
+         // 东西追她),那时该退开等机会。什么时候不用走由 standoffGoal 说(既无目标也无怪才返回 null)。
+         Goal goal = standoffGoal();
+diff --git a/numen/common/src/main/java/com/dwinovo/numen/task/combat/DefenseReplan.java b/numen/common/src/main/java/com/dwinovo/numen/task/combat/DefenseReplan.java
+new file mode 100644
+--- /dev/null
++++ b/numen/common/src/main/java/com/dwinovo/numen/task/combat/DefenseReplan.java
+@@ -0,0 +1,46 @@
++package com.dwinovo.numen.task.combat;
++
++/** Only the navigation of a single, out-of-reach, native defense target may wait. */
++final class DefenseReplan {
++    private Object foe;
++    private long cell;
++    private double closest;
++    private Object lastRefusal;
++    private int refusals;
++    private long retryAt;
++    private int delay;
++
++    void reset() {
++        foe = null;
++        lastRefusal = null;
++        refusals = delay = 0;
++        retryAt = 0;
++    }
++
++    boolean defer(long tick, Object target, long feet, double distance, Object refusal, boolean urgent) {
++        if (urgent || target == null || !Double.isFinite(distance)) {
++            reset();
++            return false;
++        }
++        // A moving enemy jitters on every tick. Reset on actual approach, not tiny
++        // fluctuations or retreat followed by a return to the same distance.
++        if (target != foe || cell != feet || distance <= closest - 0.25) {
++            reset();
++            foe = target;
++            cell = feet;
++            closest = distance;
++            lastRefusal = refusal;
++            return false;
++        }
++        if (tick < retryAt) return true;
++        // The navigator retains the last Blockage across ticks. Only another
++        // native search returning a fresh refusal contributes evidence.
++        if (refusal == null || refusal == lastRefusal) return false;
++        lastRefusal = refusal;
++        if (++refusals < 3) return false;
++        refusals = 0;
++        delay = delay == 0 ? 10 : Math.min(40, delay * 2);
++        retryAt = tick + delay;
++        return true;
++    }
++}
