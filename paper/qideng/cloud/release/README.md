@@ -1,6 +1,8 @@
-# 千灯纪 · 栖灯云城 Paper 26.3 · qd30 分支联测包
+# 千灯纪 · 栖灯云城 Paper 26.3 · qd31
 
-本包供独立测试实例使用。官网、线上服务器及客户端整合包维持原版。以 qd29 为基线，十四个插件中只替换 `qideng-cloud.jar`，并配套本目录的浮岛资源包。保留登录摘要和其他十三个插件。联测前检查旧配置中的 `pack-url`，如有自定义地址，需提供同一份 F-2 文件。
+本版从 qd30 升级 QidengAccess 至 0.1.2，其余十三个插件保持原样。请在停服后一起更换 `plugins/qideng-access.jar` 和 `access.sha256`。默认没有玩家获得 OP。若要在密码验证后授予指定账号原版 OP，请先按[登录说明](../../access/README.md)同步同版 `Watch.ps1` 与 `Offline.ps1`，再在实例本地绑定已有账号。安装包不含账号、授权文件和世界。
+
+浮岛沿用 qd30 的 F-2 文件。如有自定义 `pack-url`，请确保地址提供配套资源包。
 
 用 `/sky` 登岛，在巴顿工坊配装，到东斗技场切磋。输入 `/sky duel <完整玩家名>` 发出 30 秒邀请。收到邀请后看清对手，直接点聊天中的接受或婉拒。Agent 可读消息里的邀请编号，使用 `/sky duel accept <邀请编号>` 或 `/sky duel decline <邀请编号>`。最新邀请替代前一份，旧按钮不能代表你接战。进入对战后，主手拿着翻滚道具右键闪避。
 
@@ -46,11 +48,11 @@
 
 ## qd29 及以前的本地登录服升级记录
 
-从 qd28 升级只需替换 qideng-wardrobe.jar。所有模型和玩家记录保留，已使用 1.1.0 整合包或衣橱组件的玩家无需重新下载。
+从 qd28 升至 qd29 只需替换 qideng-wardrobe.jar。所有模型和玩家记录保留，已使用 1.1.0 整合包或衣橱组件的玩家无需重新下载。
 
-从 qd27 还要更新 commons、society、voice 三个插件。原登录数据、世界、角色音色和整合包均可继续用。老玩家没有未领的启程礼时不会再发一份。
+从 qd27 升至 qd28 还要更新 commons、society、voice 三个插件。原登录数据、世界、角色音色和整合包均可继续用。老玩家没有未领的启程礼时不会再发一份。
 
-由更早版本升级也需带上中间版本的改动。qd26 到 qd27 成组更新 agents、commons、society、wardrobe 四个插件。已有特别行装、身份、配色以及世界数据都保留。首次安装可选作品见 [特别行装](../../wardrobe/COMPANIONS.md)。玩家通过[整合包](https://mc.kangqiang.site/#play)添加本机衣橱。未升级的兼容客户端也可直接选本服特别行装。由 qd25 成组更新 agents、cloud、commons、guild、society、wardrobe 六个插件。资源包随登录加载。公会镜头兼容原图。由 qd22 或 qd24 直接升级还要一起更换 skyvoice 和 voice。可在关服时将核准的原展照 rain.exhibit 放到 QidengGuild 目录，详见 guild/COURTYARD.md。请勿安装私人典藏档案。qd21 与 qd21a 升级到本版时，需要成组替换九个插件。登录摘要沿用 qd21a。仅更新已核验的独立 Paper 26.3 #277 实例，使用 JDK 25。不要对 Youer 服执行这些步骤。
+由更早版本升级也需带上中间版本的改动。qd26 到 qd27 成组更新 agents、commons、society、wardrobe 四个插件。已有特别行装、身份、配色以及世界数据都保留。首次安装可选作品见 [特别行装](../../wardrobe/COMPANIONS.md)。玩家通过[整合包](https://mc.kangqiang.site/#play)添加本机衣橱。未升级的兼容客户端也可直接选本服特别行装。由 qd25 成组更新 agents、cloud、commons、guild、society、wardrobe 六个插件。资源包随登录加载。公会镜头兼容原图。由 qd22 或 qd24 直接升级还要一起更换 skyvoice 和 voice。可在关服时将核准的原展照 rain.exhibit 放到 QidengGuild 目录，详见 guild/COURTYARD.md。请勿安装私人典藏档案。qd21 与 qd21a 升级到本版时，需要成组替换十个插件和登录摘要。仅更新已核验的独立 Paper 26.3 #277 实例，使用 JDK 25。不要对 Youer 服执行这些步骤。
 
 先核对同版分支的包外 SHA256SUMS，将 ZIP 解压到空目录，**不要直接解压到服务器**。在解压目录用 Python 3.11 或更新版本运行以下检查。第一条检查包内文件。第二条在更新后、启动前，对照独立测试实例。示例参数为包含 `qideng.instance` 的根目录。
 
@@ -63,7 +65,7 @@ python -I -B -S check_update.py --instance D:\ExampleCity
 
 ### 从 qd21、qd21a 或 qd20a 升级
 
-1. 确认无人，正常关服并冷备整个实例，保留世界、插件、配置、许可和数据库。用包内及包外的 SHA256SUMS 核验。qd21 或 qd21a 成组换下 `server/plugins` 下的 `qideng-agents.jar`、`qideng-cloud.jar`、`qideng-commons.jar`、`qideng-guild.jar`、`qideng-residents.jar`、`qideng-skyvoice.jar`、`qideng-society.jar`、`qideng-voice.jar` 和 `qideng-wardrobe.jar`。公会相机认可 qd20、qd22 和本版的三种图绘文件。原有的 `lens.paths` 和已核对的本地镜头资源可继续使用。从 qd20a 升级还要一起换 Access 和 Frontier，并将包根的 `access.sha256` 放到 `server/access.sha256`。摘要必须与包内登录插件相符。无需重签公会建造许可。
+1. 确认无人，正常关服并冷备整个实例，保留世界、插件、配置、许可和数据库。用包内及包外的 SHA256SUMS 核验。qd21 或 qd21a 成组换下 `server/plugins` 下的 `qideng-access.jar`、`qideng-agents.jar`、`qideng-cloud.jar`、`qideng-commons.jar`、`qideng-guild.jar`、`qideng-residents.jar`、`qideng-skyvoice.jar`、`qideng-society.jar`、`qideng-voice.jar` 和 `qideng-wardrobe.jar`。公会相机认可 qd20、qd22 和本版的三种图绘文件。原有的 `lens.paths` 和已核对的本地镜头资源可继续使用。从 qd20a 升级还需多换 Frontier。所有这些版本都须将包根的 `access.sha256` 放到 `server/access.sha256`。摘要必须与包内登录插件相符。无需重签公会建造许可。
 2. 查看 `plugins/QidengAgents/config.yml`。默认 `partners: true`，`welcome-partner: true` 仅首次赠送，`hosted: {}` 没有托管账号。自备的特别行装、角色表及本机语音素材在发布包之外，见[服主导入说明](../../wardrobe/COMPANIONS.md)。无这些文件仍可使用普通搭配，音色服务需要另设。运行上述第二条检查，并在实例根目录使用 PowerShell 7 执行 `. .\ops\Instance.ps1` 和 `Assert-QidengSettings`。两项都通过再用原监督器开服。确认伙伴配方、家园、公会、浮岛、语音与访问状态。玩家若仍用旧图绘，可从居民簿重新申请。官网包不变。托管适配器 0.1.6 同步新版说明，0.1.5 的玩家动作保持兼容。
 3. 后续备份必须完整包含 `<level-name>/dimensions/qideng/homestead`（含 `qideng-home.v1`）、`plugins/QidengCommons/homesteads.sqlite` 及日志文件、伙伴行囊和角色库、主世界和玩家数据。缺失或不匹配时停用登记。停止实例，核对并恢复同一时间点的备份，不能只删一边、重建世界或只降级一个插件。已有玩家入住后，回滚前先评估新进度的保留。
 
@@ -102,13 +104,13 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 
 面向 `feat/qideng-pure-paper-26.3` 的独立栖灯实例。客户端可直接用原版 Java 26.3 进入。服务端以 Paper 26.3 #277、JDK 25 和独立账号验证组合测试。
 
-- [栖灯联测包](qideng-paper-26.3-qd30.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
+- [栖灯联测包](qideng-paper-26.3-qd31.zip) 内含十四个栖灯插件、自研项目许可、编解码库许可、使用说明、只读核对工具、登录插件摘要与 SHA-256 清单。
 - [灯河百相画册与衣装包](qideng-folk-26.3.zip) 约 14.85 MiB，含 36 套地面皮肤（34 位居民和 2 位公会当值人员）、40 张人物画、灯河 24 幅剧情全景、西街 7 幅章节画、24 幅神态、伙伴肖像和独立工具界面。在居民簿点击「启用图绘与衣装」即可。用 `/folk pack` 申请，`/folk pack off` 卸下。接受后客户端从 GitHub 获取。拒绝仍可交谈与交易。
 - [浮岛可选资源包](qideng-sky-26.3.zip) 仅供 Java 26.3。含 47 个图标、4 幅场景横幅和 34 个特效模型。进岛用 `/sky pack` 下载，`/sky pack preview` 查看，`/sky pack off` 关闭。未加载时沿用原版图标。
 - [灯河百相离线图鉴](qideng-lookbook-26.3.zip) 解压后用浏览器打开 `qideng-lookbook.html`，含 40 位居民、3 套个人衣装与 6 套普通伙伴行装。无需登录或联网。请勿将图鉴放进服务端插件或客户端资源包目录。
 - [Cortico World 0.1.6](cortico-world-qideng-0.1.6.tgz) 是可选的服主机扩展。保持在服务端插件目录之外。按[接入说明](../../agents/CORTICO.md)准备本机 SDK、独立普通账号和授权。未绑定时不会自动登录。包内只有已核对的源文件和说明。
 - [官网独立运行包](https://github.com/jcs130/minecraft-ai-friend/releases/download/qideng-paper-26.3-qd20/qideng-portal-26.3-qd20.zip) 部署在网站主机。含 57 个公开文件和一份清单，账号后端独立。
-- [联测文件摘要](SHA256SUMS) 用于核验本目录的 qd30 套件。[qd29 原始清单](qd29.SHA256SUMS) 仅用于比对既有公开下载，两个版本的同名浮岛资源包摘要不同。
+- [联测文件摘要](SHA256SUMS) 用于核验本目录的 qd31 套件。[qd29 原始清单](qd29.SHA256SUMS) 仅用于比对既有公开下载，两个版本的同名浮岛资源包摘要不同。
 
 ## 故人来信与两家合办
 
@@ -146,4 +148,4 @@ qd20a 更新了 QidengGuild 0.9.1。南岸的水面长出海带或海草后，�
 4. 检查 `FOLK ready=true cast=34` 与同一行的 `island=6 directory=40`、`Agent services ready` 和 `WARDROBE ready=true outfits=49（另加已安装的特别行装数）`。镇民活动与商人登记依赖已配置的 Residents 与 Frontier。发行包采用本地规则。只在已备好本机模型的实例按[接入说明](../../society/README.md)设置 `local-model: true`。默认不绑定任何托管账号。控制器源码、[可选 Cortico World](../../agents/CORTICO.md)及 SDK 单独管理。
 5. 外部依赖沿用 AuthMe 6.0.1、LuckPerms 5.5.95、HuskHomes 4.11.2、GSit 3.9.0、BetonQuest 3.3.0、PacketEvents 2.15.1 与 Simple Voice Chat 2.6.25。未捆绑 Paper、Minecraft、第三方插件、世界、账号、密钥、语音模型或解释器。不要仅靠本包创建离线公网服。
 
-从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD20.md)。从 `paper/qideng` 运行 `python -B cloud/release/rebuild.py --cache .lab --assemble`，生成的联测文件位于 `cloud/build`。去掉 `--assemble` 可逐字节对照已提交的 qd30 文件。`python -B verify.py --quest` 检查离线交付和任务图。`--downloads <目录>` 仍核验 qd29 已发布的八个下载文件。另在 agents 下用 `npm pack --offline --ignore-scripts --pack-destination <临时目录>` 独立复建可选扩展。
+从头复核请阅读[分支入口](../../README.md)、[验收流程](../../ACCEPTANCE.md)、[语音环境](../../skyvoice/README.md)与[运行记录](../../reports/QD20.md)。从 `paper/qideng` 运行 `python -B cloud/release/rebuild.py --cache .lab --assemble`，生成的联测文件位于 `cloud/build`。去掉 `--assemble` 可逐字节对照已提交的 qd31 文件。`python -B verify.py --quest` 检查离线交付和任务图。`--downloads <目录>` 仍核验 qd29 已发布的八个下载文件。另在 agents 下用 `npm pack --offline --ignore-scripts --pack-destination <临时目录>` 独立复建可选扩展。

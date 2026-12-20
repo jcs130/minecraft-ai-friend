@@ -1,6 +1,8 @@
 # 千灯纪 · 栖灯云城纯 Paper 版
 
-**qd30 已上线**　[线上核验](reports/QD30-LIVE.md) · [浮岛插件包](cloud/release/qideng-paper-26.3-qd30.zip) · [复验记录](reports/QD30.md) · [可选浮岛资源包](cloud/release/qideng-sky-26.3.zip)。用 `/sky` 登岛，在巴顿工坊强化装备或回收物资，前往东斗技场约战，或挑战星环圣塔。用 `/sky pack` 加载浮岛图标和横幅。继续使用[官网整合包 1.1.0](https://mc.kangqiang.site/#play)，无需重装。
+**qd31 已上线**　[登录后 OP 与复验记录](reports/QD31.md) · [更新包](cloud/release/qideng-paper-26.3-qd31.zip) · [绑定及撤销](access/README.md)。已有授权的管理员正常登录即可，离线后收回本次权限。无需重新安装客户端。
+
+**qd30**　[线上核验](reports/QD30-LIVE.md) · [浮岛插件包](cloud/release/qideng-paper-26.3-qd30.zip) · [复验记录](reports/QD30.md) · [可选浮岛资源包](cloud/release/qideng-sky-26.3.zip)。用 `/sky` 登岛，在巴顿工坊强化装备或回收物资，前往东斗技场约战，或挑战星环圣塔。用 `/sky pack` 加载浮岛图标和横幅。继续使用[官网整合包 1.1.0](https://mc.kangqiang.site/#play)，无需重装。
 
 **qd29**　[插件更新包](cloud/release/qideng-paper-26.3-qd29.zip) · [手柄试穿和 40 位居民问路联测](reports/QD29.md) · [官网进服指南](https://mc.kangqiang.site/#play)。试穿期间双手空着按换手键，直接回到试衣间。点「穿上这套」才会保存。玩家继续使用官网整合包 1.1.0。
 
