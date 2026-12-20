@@ -158,6 +158,8 @@ final class TaskMarketManager implements Listener {
         JsonObject state = progressState(player), guide = state.getAsJsonObject("guidance");
         if (plugin.communication().compact(player)) {
             JsonObject notice = new JsonObject(); notice.addProperty("task", task.id());
+            if (state.has("runId")) notice.add("runId", state.get("runId"));
+            notice.addProperty("step", index(player) + 1);
             notice.add("progress", state.get("progress")); notice.add("target", state.get("target"));
             notice.add("remaining", state.get("remaining")); notice.add("guidance", guide);
             send(player, "MC_MARKET_STATUS", notice);
@@ -180,11 +182,41 @@ final class TaskMarketManager implements Listener {
                     player.getGameMode()==GameMode.SURVIVAL&&!player.isDead()&&!player.isFlying(),photo);
         }
         JsonObject guide=ExplorationGuidance.guide(step.exploration,step.target,step.exploration.navigation(at),result.evidence(),result.reason(),landmarks,at.getBlockX(),at.getBlockZ());
+        if (guide.has("surveyCheck")) {
+            JsonObject check = guide.getAsJsonObject("surveyCheck");
+            check.addProperty("runId", run(player));
+            check.addProperty("step", index(player) + 1);
+            check.addProperty("worldKey", at.getWorld().getKey().toString());
+            check.addProperty("feetY", at.getBlockY());
+        }
+        if (guide.has("atReference") && guide.get("atReference").getAsBoolean()) {
+            var reference = guide.getAsJsonObject("landmark");
+            var entry = plugin.publicWarp("nether_fortress");
+            if (entry != null && entry.getWorld() == at.getWorld() && entry.distanceSquared(at) <= 128 * 128
+                    && entry.distanceSquared(at) > 4
+                    && ExplorationObjectives.publicPassage(entry, step.exploration, reference.get("x").getAsInt(), reference.get("z").getAsInt())
+                    && HomeLanding.exactIssue(player, entry) == null)
+                ExplorationGuidance.publicPassage(guide, entry.getBlockX(), entry.getBlockY(), entry.getBlockZ());
+        }
         if (step.exploration.area() != null && !result.ready()) {
             guide.addProperty("nextAction", step.description + "；" + guide.get("nextAction").getAsString());
             guide.addProperty("stageTitle", step.title);
         }
         return QuestGuidance.exploration(guide,photo);
+    }
+    // Called only after the original owner, share and coordinates have been verified.
+    org.bukkit.Location publicEntrance(String id, org.bukkit.Location published) {
+        for (var place : landmarks) {
+            var entry = place.entry();
+            if (entry == null || !place.id().equals(id) || !place.world().equals(published.getWorld().getKey().toString())
+                    || !entry.matches(published.getWorld().getUID(), published.getX(), published.getY(), published.getZ())) continue;
+            var landing = published.clone();
+            landing.setX(entry.x() + .5);
+            landing.setY(entry.y());
+            landing.setZ(entry.z() + .5);
+            return landing;
+        }
+        return published;
     }
     JsonObject planningGuidance(Player player, Step step) {
         var at = player.getLocation(); JsonObject evidence = new JsonObject(); evidence.addProperty("validCurrentTarget", false);
@@ -1364,6 +1396,8 @@ final class TaskMarketManager implements Listener {
             JsonObject guide=data.getAsJsonObject("guidance");command=guide.get("nextCommand").getAsString();
             shortNotice.addProperty("phase",guide.get("phase").getAsString());shortNotice.addProperty("summary",guide.get("summary").getAsString());
             shortNotice.addProperty("nextAction",guide.get("nextAction").getAsString());
+            if (type.equals("MC_MARKET_STATUS") && guide.has("surveyCheck"))
+                ExplorationGuidance.compactSurvey(shortNotice, data, guide);
         }
         shortNotice.addProperty("command",command);shortNotice.addProperty("nextCommand",command);
         if (data.has("task")) shortNotice.add("task", data.get("task"));

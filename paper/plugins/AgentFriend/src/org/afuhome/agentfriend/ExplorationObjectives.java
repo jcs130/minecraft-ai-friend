@@ -150,40 +150,79 @@ final class ExplorationObjectives {
         }
         return null;
     }
-    private static Place structure(Location at, Target target) {
+    private record StructureCheck(Place place, String state) {}
+    // Index only large starts. A weak key must never be retained by its value.
+    private static final Map<StructureStart, SurveyStructureIndex> LARGE = new java.util.WeakHashMap<>();
+    private static synchronized SurveyStructureIndex index(String key, StructureStart start) {
+        SurveyStructureIndex known = LARGE.get(start);
+        if (known != null) return known;
+        if (LARGE.size() >= 16) {
+            var oldest = LARGE.keySet().iterator();
+            if (oldest.hasNext()) LARGE.remove(oldest.next());
+        }
+        var pieces = start.getPieces();
+        var built = SurveyStructureIndex.build(pieces.size(), key.equals("minecraft:fortress"), i -> {
+            var b = surveyPieceBounds(key, pieces.get(i));
+            return new SurveyStructureIndex.Box(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
+        });
+        LARGE.put(start, built);
+        return built;
+    }
+    private static Place structure(Location at, Target target) { return inspect(at, target).place; }
+    static boolean publicPassage(Location at, Target target, int referenceX, int referenceZ) {
+        if (!at.getWorld().isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) return false;
+        Place place = structure(at, target);
+        long start = ChunkPos.asLong(referenceX >> 4, referenceZ >> 4);
+        return place != null && place.instance.equals(at.getWorld().getUID() + ":" + place.key + ":" + start);
+    }
+    private static StructureCheck inspect(Location at, Target target) {
         var source = ((CraftWorld) at.getWorld()).getHandle().getChunkSource();
         int cx = at.getBlockX() >> 4, cz = at.getBlockZ() >> 4;
         LevelChunk current = source.getChunkAtIfLoadedImmediately(cx, cz);
-        if (current == null) return null;
+        if (current == null) return new StructureCheck(null, "current_chunk_unloaded");
+        String state = "structure_not_found";
+        boolean missing = false, limited = false;
         for (String key : target.keys) {
             Structure type = Registry.STRUCTURE.get(NamespacedKey.fromString(key));
             if (type == null) continue;
             var nms = CraftStructure.bukkitToMinecraft(type);
             Set<Long> starts = new LinkedHashSet<>(); starts.add(ChunkPos.asLong(cx, cz));
             var references = current.getReferencesForStructure(nms);
-            if (references.size() > 128) continue;
+            if (references.size() > 128) { limited = true; continue; }
             for (long packed : references) starts.add(packed);
             for (long packed : starts) {
                 LevelChunk startChunk = source.getChunkAtIfLoadedImmediately(ChunkPos.getX(packed), ChunkPos.getZ(packed));
-                if (startChunk == null) continue; // Never synchronously load a remote structure start.
+                if (startChunk == null) { missing = true; continue; } // Never load a remote start.
                 StructureStart start = startChunk.getStartForStructure(nms);
-                if (start == null || !start.isValid() || start.getPieces().size() > 4096) continue;
+                if (start == null || !start.isValid()) continue;
+                List<String> parts;
+                if (start.getPieces().size() > 4096) {
+                    var hit = index(key, start).find(at.getBlockX(), at.getBlockY(), at.getBlockZ());
+                    if (hit.state().equals("structure_index_limit")) { limited = true; continue; }
+                    if (state.equals("structure_not_found") || state.equals("outside_piece")) state = hit.state();
+                    parts = hit.parts();
+                    if (parts.isEmpty()) continue;
+                } else {
+                    if (state.equals("structure_not_found")) state = "outside_piece";
+                    if (!surveyStartBounds(key, start).isInside(at.getBlockX(), at.getBlockY(), at.getBlockZ())) continue;
+                    parts = new ArrayList<>(); int ordinal = 0;
+                    for (var piece : start.getPieces()) {
+                        var bounds = surveyPieceBounds(key, piece);
+                        if (bounds.isInside(at.getBlockX(), at.getBlockY(), at.getBlockZ())) parts.add(Integer.toString(ordinal));
+                        ordinal++;
+                    }
+                    if (parts.isEmpty()) continue;
+                }
                 // BuriedTreasurePiece moves its one-block box down during terrain placement.
                 // StructureStart may still cache its pre-placement height until a chunk reload.
                 var box = surveyStartBounds(key, start);
                 if (!box.isInside(at.getBlockX(), at.getBlockY(), at.getBlockZ())) continue;
-                List<String> parts = new ArrayList<>(); int index = 0;
-                for (var piece : start.getPieces()) {
-                    var b = surveyPieceBounds(key, piece);
-                    if (b.isInside(at.getBlockX(), at.getBlockY(), at.getBlockZ())) parts.add(Integer.toString(index));
-                    index++;
-                }
-                if (parts.isEmpty()) continue;
-                return new Place(at.getWorld().getUID() + ":" + key + ":" + packed, key, parts,
-                        box.minX() + "," + box.minY() + "," + box.minZ() + ":" + box.maxX() + "," + box.maxY() + "," + box.maxZ());
+                return new StructureCheck(new Place(at.getWorld().getUID() + ":" + key + ":" + packed, key, parts,
+                        box.minX() + "," + box.minY() + "," + box.minZ() + ":" + box.maxX() + "," + box.maxY() + "," + box.maxZ()), "inside_piece");
             }
         }
-        return null;
+        return new StructureCheck(null, limited ? "structure_index_limit" : missing && state.equals("structure_not_found")
+                ? "structure_start_unloaded" : state);
     }
     static BoundingBox surveyStartBounds(String key, StructureStart start) {
         if (start.getPieces().size() == 1) {
@@ -203,7 +242,7 @@ final class ExplorationObjectives {
             return new BoundingBox(box.minX(), box.minY() - 4, box.minZ(), box.maxX(), box.maxY(), box.maxZ());
         return box;
     }
-    private static final class Survey {
+    static final class Survey {
         final String token;
         final Set<String> zones = new LinkedHashSet<>(), parts = new LinkedHashSet<>(), biomes = new LinkedHashSet<>(), trail = new LinkedHashSet<>();
         String instance = "", structure = "", bounds = "";
@@ -213,7 +252,29 @@ final class ExplorationObjectives {
         Location previous;
         long previousAt;
         JsonObject position = new JsonObject();
-        final SurveyMovement movement = new SurveyMovement();
+        SurveyMovement movement = new SurveyMovement();
+        String lastCredit = "";
+        record Sample(boolean credited, String reason) {}
+        Sample track(Target target, int required, String instance, int x, int y, int z, String biome,
+                     List<String> parts, double moved, long elapsed) {
+            if (!this.instance.isEmpty() && !this.instance.equals(instance)) return new Sample(false, "different_structure_or_world");
+            String point = x + "," + y + "," + z;
+            boolean fresh = trail.size() < 2048 && trail.add(point);
+            SurveyMovement.Credit credit = movement.sample(point, fresh, moved, elapsed);
+            if (!fresh && credit.distance() <= 0)
+                return new Sample(false, trail.contains(point) ? "revisited_cell" : "trail_limit");
+            boolean newZone = zones.size() < 256 && zones.add(zone(x, y, z, target));
+            this.instance = instance;
+            distance = Math.min(10000, distance + credit.distance());
+            movingMs = Math.min(3600000, movingMs + credit.milliseconds());
+            minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+            if (biomes.size() < 64) biomes.add(biome);
+            for (String part : parts) if (this.parts.size() < 128) this.parts.add(part);
+            ready = zones.size() >= required && distance >= target.minDistance && movingMs >= target.minSeconds * 1000.0
+                    && this.parts.size() >= target.minParts && biomes.size() >= target.minBiomes && maxY - minY >= target.minHeightSpan;
+            lastCredit = newZone ? "new_zone" : fresh ? "new_cell" : "continuing_cell";
+            return new Sample(true, lastCredit);
+        }
         Survey(String token, String json) {
             this.token = token;
             if (json.isBlank()) return;
@@ -273,14 +334,16 @@ final class ExplorationObjectives {
         if (target.area != null && !target.area.contains(at.getWorld().getName(), at.getX(), at.getY(), at.getZ())) return result(s, target, required, "outside_survey_area");
         if (!at.getWorld().isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) return result(s, target, required, "current_chunk_unloaded");
         if (target.goal == GuildManager.Goal.RETURN) return result(s, target, required, s.ready ? "ready" : "survey_incomplete");
-        Place place = target.goal == GuildManager.Goal.STRUCTURE ? structure(at, target) : null;
-        if (target.goal == GuildManager.Goal.STRUCTURE && place == null) return result(s, target, required, "structure_unobserved_or_start_unloaded");
+        StructureCheck check = target.goal == GuildManager.Goal.STRUCTURE ? inspect(at, target) : null;
+        Place place = check == null ? null : check.place;
+        if (check != null && place == null) return miss(s, target, required, check.state);
         if (place != null && !boundInstance.isEmpty() && !place.instance.equals(boundInstance)) return result(s, target, required, "different_map_structure");
         String biome = WorldBiomes.at(at);
         if (!BiomeBorder.known(biome)) return result(s, target, required, "current_chunk_unloaded");
         if (target.goal == GuildManager.Goal.BIOME && !target.keys.contains(biome)) return result(s, target, required, "outside_survey_biome");
         String instance = place == null ? at.getWorld().getUID().toString() : place.instance;
-        return result(s, target, required, !s.instance.isEmpty() && !s.instance.equals(instance) ? "different_structure_or_world" : "survey_incomplete");
+        if (!s.instance.isEmpty() && !s.instance.equals(instance)) return result(s, target, required, "different_structure_or_world");
+        return current(s, target, required, at, "snapshot");
     }
     EngineeringSites.Result observe(Player p, Target target, int required, String token) {
         return observe(p, target, required, token, "");
@@ -309,8 +372,9 @@ final class ExplorationObjectives {
         }
         Place place = null;
         if (target.goal == GuildManager.Goal.STRUCTURE) {
-            place = structure(at, target);
-            if (place == null) { s.previous = null; return result(s, target, required, "structure_unobserved_or_start_unloaded"); }
+            StructureCheck check = inspect(at, target);
+            place = check.place;
+            if (place == null) { s.previous = null; return miss(s, target, required, check.state); }
             if (!boundInstance.isEmpty() && !boundInstance.equals(place.instance)) {
                 s.previous = null; return result(s, target, required, "different_map_structure");
             }
@@ -328,30 +392,46 @@ final class ExplorationObjectives {
         }
         Location previous = s.previous; long elapsed = now - s.previousAt;
         s.previous = at.clone(); s.previousAt = now;
-        if (previous == null || !previous.getWorld().equals(at.getWorld()) || elapsed < 150 || elapsed > 3000)
-            return result(s, target, required, "survey_incomplete");
+        if (previous == null || !previous.getWorld().equals(at.getWorld()) || elapsed < 150 || elapsed > 3000) {
+            if (previous == null || !previous.getWorld().equals(at.getWorld()) || elapsed > 3000)
+                s.movement = new SurveyMovement();
+            return current(s, target, required, at, "awaiting_motion");
+        }
         double moved = previous.distance(at);
-        if (moved < 0.2 || moved > 24 * elapsed / 1000.0 + 2) return result(s, target, required, "survey_incomplete");
+        if (moved > 24 * elapsed / 1000.0 + 2) s.movement = new SurveyMovement();
+        if (moved < 0.2 || moved > 24 * elapsed / 1000.0 + 2)
+            return current(s, target, required, at, moved < 0.2 ? "stationary" : "movement_discontinuity");
         // Only new spatial coverage earns distance/time: repeatedly walking the same cells cannot finish a survey.
-        String zone = Math.floorDiv(at.getBlockX(), target.zoneSize) + ","
-                + (target.goal == GuildManager.Goal.STRUCTURE ? Math.floorDiv(at.getBlockY(), target.zoneSize) : 0)
-                + "," + Math.floorDiv(at.getBlockZ(), target.zoneSize);
-        String point = at.getBlockX() + "," + at.getBlockY() + "," + at.getBlockZ();
-        boolean fresh = s.trail.size() < 2048 && s.trail.add(point);
-        SurveyMovement.Credit credit = s.movement.sample(point, fresh, moved, elapsed);
-        if (fresh || credit.distance() > 0) {
-            if (s.zones.size() < 256) s.zones.add(zone);
-            s.instance = instance; s.distance = Math.min(10000, s.distance + credit.distance()); s.movingMs = Math.min(3600000, s.movingMs + credit.milliseconds());
+        var sample = s.track(target, required, instance, at.getBlockX(), at.getBlockY(), at.getBlockZ(), biome,
+                place == null ? List.of() : place.parts, moved, elapsed);
+        if (sample.credited()) {
             if (place != null) { s.structure = place.key; s.bounds = place.bounds; }
-            s.minY = Math.min(s.minY, at.getBlockY()); s.maxY = Math.max(s.maxY, at.getBlockY());
-            if (s.biomes.size() < 64) s.biomes.add(biome);
-            if (place != null) for (String part : place.parts) if (s.parts.size() < 128) s.parts.add(part);
             s.position = position(at, now);
-            s.ready = s.zones.size() >= required && s.distance >= target.minDistance && s.movingMs >= target.minSeconds * 1000.0
-                    && s.parts.size() >= target.minParts && s.biomes.size() >= target.minBiomes && s.maxY - s.minY >= target.minHeightSpan;
             persist(p, s);
         }
-        return result(s, target, required, s.ready ? "ready" : "survey_incomplete");
+        return current(s, target, required, at, sample.reason());
+    }
+    private static String zone(int x, int y, int z, Target target) {
+        return Math.floorDiv(x, target.zoneSize) + ","
+                + (target.goal == GuildManager.Goal.STRUCTURE ? Math.floorDiv(y, target.zoneSize) : 0)
+                + "," + Math.floorDiv(z, target.zoneSize);
+    }
+    private EngineeringSites.Result miss(Survey s, Target target, int required, String state) {
+        var out = result(s, target, required, "structure_unobserved_or_start_unloaded");
+        out.evidence().addProperty("structureCheck", state);
+        return out;
+    }
+    private EngineeringSites.Result current(Survey s, Target target, int required, Location at, String sample) {
+        var out = result(s, target, required, s.ready ? "ready" : "survey_incomplete");
+        if (target.goal != GuildManager.Goal.STRUCTURE) return out;
+        var data = out.evidence();
+        data.addProperty("structureCheck", "inside_piece");
+        data.addProperty("zoneVisited", s.zones.contains(zone(at.getBlockX(), at.getBlockY(), at.getBlockZ(), target)));
+        data.addProperty("cellVisited", s.trail.contains(at.getBlockX() + "," + at.getBlockY() + "," + at.getBlockZ()));
+        data.addProperty("sample", sample);
+        if (!s.lastCredit.isEmpty()) data.addProperty("lastCredit", s.lastCredit);
+        if (s.position.has("observedAt")) data.add("lastCreditedAt", s.position.get("observedAt"));
+        return out;
     }
     private void persist(Player p, Survey s) { plugin.getConfig().set(path(p), s.json().toString()); dirty = true; }
     private static JsonObject position(Location at, long time) {

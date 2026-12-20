@@ -15,7 +15,15 @@ import java.util.List;
 /** Short, read-only instructions derived from frozen rules and real survey evidence.
  * Public coordinates are hints, never arrival evidence or a verified safe entrance. */
 final class ExplorationGuidance {
-    record Landmark(String id, String name, String world, int x, int z, String structureKey, String verifiedAt) {
+    record PublicEntry(java.util.UUID worldUid, int fromX, int fromY, int fromZ, int x, int y, int z) {
+        boolean matches(java.util.UUID world, double px, double py, double pz) {
+            return worldUid.equals(world) && px == fromX + .5 && py == fromY && pz == fromZ + .5;
+        }
+    }
+    record Landmark(String id, String name, String world, int x, int z, String structureKey, String verifiedAt, PublicEntry entry) {
+        Landmark(String id, String name, String world, int x, int z, String structureKey, String verifiedAt) {
+            this(id, name, world, x, z, structureKey, verifiedAt, null);
+        }
         JsonObject json() {
             JsonObject j = new JsonObject();
             j.addProperty("id", id); j.addProperty("name", name); j.addProperty("world", world);
@@ -54,7 +62,18 @@ final class ExplorationGuidance {
                     || p.get("entranceVerified").getAsBoolean() || p.has("y"))
                 throw new IllegalArgumentException("invalid horizontal landmark");
             int x = coordinate(p, "x"), z = coordinate(p, "z");
-            result.add(new Landmark(id, name, world, x, z, key, verified));
+            PublicEntry entry = null;
+            if (p.has("publicEntry")) {
+                JsonObject e = p.getAsJsonObject("publicEntry");
+                entry = new PublicEntry(java.util.UUID.fromString(e.get("worldUid").getAsString()),
+                        coordinate(e,"fromX"), coordinate(e,"fromY"), coordinate(e,"fromZ"),
+                        coordinate(e,"x"), coordinate(e,"y"), coordinate(e,"z"));
+                if (!id.equals("nether_fortress") || !world.equals("minecraft:the_nether") || !key.equals("minecraft:fortress")
+                        || Math.hypot(entry.fromX - x, entry.fromZ - z) > 32 || Math.hypot(entry.x - x, entry.z - z) > 32
+                        || entry.y < 1 || entry.y > 125 || entry.fromY < 1 || entry.fromY > 125)
+                    throw new IllegalArgumentException("invalid fortress public entry");
+            }
+            result.add(new Landmark(id, name, world, x, z, key, verified, entry));
         }
         return List.copyOf(result);
     }
@@ -72,6 +91,24 @@ final class ExplorationGuidance {
         out.add("missingConditions", missing);
         boolean ready = flag(evidence, "ready"), matches = flag(navigation, "dimensionMatches");
         out.addProperty("ready", ready); out.addProperty("targetMatch", flag(evidence, "validCurrentTarget"));
+        String check = text(evidence, "structureCheck");
+        if (target.goal() == GuildManager.Goal.STRUCTURE) {
+            if (check.equals("above_passage") || check.equals("below_passage")) {
+                Landmark place = nearest(target, navigation, places, x, z);
+                if (place == null || !place.id.equals("nether_fortress") || target.area() != null
+                        || !place.world.equals(text(navigation, "currentDimension"))
+                        || Math.hypot((double)place.x - x, (double)place.z - z) > 32) check = "outside_piece";
+            }
+            JsonObject status = new JsonObject();
+            status.addProperty("state", ready ? "complete" : !matches ? "wrong_dimension"
+                    : !check.isEmpty() ? check : reason.isBlank() ? "not_checked" : reason);
+            for (String field : List.of("sample", "cellVisited", "zoneVisited", "lastCredit", "lastCreditedAt",
+                    "distinctZones", "distinctSections", "distance", "movingSeconds"))
+                if (evidence.has(field)) status.add(field, evidence.get(field));
+            status.addProperty("zonesRemaining", Math.max(0, count - (int)number(evidence, "distinctZones")));
+            status.addProperty("sectionsRemaining", Math.max(0, target.minParts() - (int)number(evidence, "distinctSections")));
+            out.add("surveyCheck", status);
+        }
         out.addProperty("nextCommand", ready ? "/mycli guild claim" : "/mycli guild status");
         String route = target.goal() == GuildManager.Goal.STRUCTURE && target.keys().contains("minecraft:jungle_pyramid")
                 ? "丛林神庙不要求指定入口打卡。沿建筑现有楼梯走查主层、上层和地下机关室；地下室以下的天然矿洞不计入，不要继续向下挖。" : "";
@@ -93,6 +130,12 @@ final class ExplorationGuidance {
                         "按本阶段路线前往" + target.area().conditions() + "；沿现有道路或台阶通行，不在村里另挖竖井。抵达后以生存模式步行走查。");
             }
         }
+        if (check.equals("structure_index_limit") || check.equals("structure_start_unloaded")) {
+            boolean limited = check.equals("structure_index_limit");
+            return phase(out, "wait_for_terrain", limited ? "这座建筑的结构记录超出安全上限。" : "原建筑的起始区块暂未加载。",
+                    limited ? "保留委托和进度，先做其他活动并反馈服主，不要重复传送或交付。"
+                            : "沿可通行的原路向建筑中心靠近，等待区块就绪。不要竖挖或重复交付。");
+        }
         boolean started = number(evidence, "distinctZones") > 0 || !text(evidence, "structureInstance").isEmpty();
         if (target.goal() == GuildManager.Goal.STRUCTURE && !flag(evidence, "validCurrentTarget")) {
             if (started) {
@@ -109,6 +152,18 @@ final class ExplorationGuidance {
             if (hint != null) {
                 JsonObject landmark = hint.json(); int distance = (int) Math.ceil(Math.hypot((double)hint.x - x, (double)hint.z - z));
                 landmark.addProperty("horizontalDistance", distance); out.add("landmark", landmark);
+                if (distance <= 32 && hint.id.equals("nether_fortress") && hint.structureKey.equals("minecraft:fortress")
+                        && hint.world.equals(text(navigation, "currentDimension")) && target.area() == null) {
+                    out.addProperty("atReference", true);
+                    out.addProperty("reason", "REFERENCE_REACHED_OUTSIDE_PASSAGE");
+                    String where = switch (check) {
+                        case "above_passage" -> "你在回廊上方。";
+                        case "below_passage" -> "你在回廊下方。";
+                        default -> "脚下还不在要塞通路内。";
+                    };
+                    return phase(out, "find_entrance", "已到要塞参考点附近。" + where,
+                            "沿现有楼梯或侧向桥廊寻找入口，不要沿坐标竖挖。走进回廊后再查进度，原地重复传送不计分。");
+                }
                 if (target.keys().contains("minecraft:ancient_city") && distance > 2048) {
                     out.addProperty("optionalExpedition", true);
                     out.addProperty("nearbyTask", "tm_local_mine_journal");
@@ -140,7 +195,37 @@ final class ExplorationGuidance {
                 ? "沿可通行的上下通道探索不同高度，再走未经过的区域；不要只在同一层绕圈。"
                 : "步行进入尚未走过的区域；站着等、重复原路和传送位移不补足行进证据。";
         if (target.goal() == GuildManager.Goal.STRUCTURE) next += "分区是同一座建筑内的" + target.zoneSize() + "格空间网格，不是多座建筑或固定打卡方块。";
-        return phase(out, "survey", "正在记录实际探索；只需补齐下列缺项。", next + route);
+        String summary = "正在记录实际探索；只需补齐下列缺项。";
+        if (check.equals("inside_piece")) {
+            summary = flag(evidence,"zoneVisited") ? "已在有效通路，这个分区已记录。"
+                    : "已在有效通路，向前步行可记录新分区。";
+            if ("new_zone".equals(text(evidence,"sample"))) summary = "刚记录了一个新分区。";
+        }
+        return phase(out, "survey", summary, next + route);
+    }
+    // Chat-only clients receive the flat MC_MARKET_STATUS envelope, without the plugin channel.
+    static void compactSurvey(JsonObject notice, JsonObject data, JsonObject guide) {
+        for (String key : List.of("runId", "step", "observedAt"))
+            if (data.has(key)) notice.add(key, data.get(key));
+        JsonObject full = guide.getAsJsonObject("surveyCheck"), check = new JsonObject();
+        for (String key : List.of("state", "worldKey", "feetY", "sample", "cellVisited", "zoneVisited",
+                "lastCredit", "lastCreditedAt", "distinctZones", "zonesRemaining", "sectionsRemaining"))
+            if (full.has(key)) check.add(key, full.get(key));
+        notice.add("surveyCheck", check);
+        if (guide.has("entryWaypoint")) notice.add("entryWaypoint", guide.get("entryWaypoint"));
+    }
+
+    /** A public warp verified against this loaded start. Arrival still uses the normal travel gates. */
+    static void publicPassage(JsonObject guide, int x, int y, int z) {
+        JsonObject point = new JsonObject();
+        point.addProperty("id", "nether_fortress");
+        point.addProperty("worldKey", guide.getAsJsonObject("landmark").get("world").getAsString());
+        point.addProperty("x", x); point.addProperty("y", y); point.addProperty("z", z);
+        point.addProperty("structureVerified", true);
+        point.addProperty("command", "/mycli goto nether_fortress");
+        guide.add("entryWaypoint", point);
+        guide.addProperty("nextAction", "用罗盘选「下界炎魔堡垒」前往桥廊入口（站立高度 Y=" + y
+                + "，落点由传送时检查）。切勿竖挖。抵达后步行穿过不同通路，传送本身不计分。");
     }
     private static String discovery(ExplorationObjectives.Target t) {
         if (t.keys().contains("minecraft:mansion")) return "可向制图师购买林地探险家地图，先核对原图目标，再规划行程。";
