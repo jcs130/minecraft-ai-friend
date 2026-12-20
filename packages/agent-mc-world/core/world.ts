@@ -275,7 +275,7 @@ import {
 import {
   bearing, biomeAt, bodyInWater, canSeeEntity, classifyEntity, dayNightTransition, hazardTouch, headInWater, isNight, isRaining,
   droppedStackOf, narrateWorld, narrateWorldSegments, scanMatureCrops, snapshotFingerprint, snapshotFromBot,
-  standCellsAround, worldDelta, DIRECTION_ZH, WATER_BLOCKS,
+  standCellsAround, worldDelta, villagerNote, DIRECTION_ZH, WATER_BLOCKS,
   type BlockReader, type WorldSnapshot,
 } from './terrain.ts';
 import { ensureOps, loadProperties, readProperty, settingsFrom, worldEnvLine, worldIdentityOf, type WorldIdentity } from './server-config.ts';
@@ -6593,6 +6593,11 @@ export class MinecraftWorld implements World {
             if (withPlan.length <= SPATIAL_TOOL_TEXT_CAP) text = withPlan;
           }
           if (text.length <= SPATIAL_TOOL_TEXT_CAP) return { text, data, ...(failed ? { failed: true } : {}),
+            // A fourth safe scan in autonomous combat needn't start a fifth
+            // model call. Preserve new readings and allow urgent actions.
+            ...(data.summaryPoll==='active_combat' && plainSummary && ctx?.role==='main' &&
+                this.combat?.active && !this.reflexes?.environmentOwnerKind
+              ? {feedback:{outcomeKind:'ok' as const,code:'combat_scan_delivered',terminalNoRetry:true as const}} : {}),
             ...(observation === undefined ? {} : { meta: { observation } }) };
           const status = data.status === 'invalid_arguments' ? 'invalid_arguments' : 'blocked';
           const problem = Array.isArray(data.errors) ? data.errors[0] : null;
@@ -7299,7 +7304,8 @@ export class MinecraftWorld implements World {
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
             ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96),
             data:{...result.data,goalCursor:next,changed:false,goalCompleted:false}}:{}),
-            feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind } };
+            feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind,
+              ...(result.data?.status==='waiting_for_task'?{terminalNoRetry:true as const}:{}) } };
         }
         return result;
       },
@@ -9262,8 +9268,9 @@ export class MinecraftWorld implements World {
     },
     invoke: (args,markPackRejection) => {
       let accepted = false;
-      const text = this.setGoal(args, markPackRejection, () => { accepted = true; });
-      return { text, accepted };
+      let waitingTaskId: number | undefined;
+      const text = this.setGoal(args, markPackRejection, () => { accepted = true; }, id=>{waitingTaskId=id;});
+      return { text, accepted, waitingTaskId };
     },
     log: (args, text) => this.toolLog('mc_goal', args, text),
   });
@@ -9347,7 +9354,7 @@ export class MinecraftWorld implements World {
     return op;
   }
 
-  protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void, onAccepted?:()=>void): string {
+  protected setGoal(args: Record<string, unknown>, markPackRejection?:()=>void, onAccepted?:()=>void, onPending?:(taskId:number)=>void): string {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
@@ -9532,6 +9539,8 @@ export class MinecraftWorld implements World {
           ...(activeMutating ? [`正在执行任务#${activeMutating.id}「${activeMutating.label}」`] : []),
           ...waitingTasks.slice(0, 2).map((w) => `排队任务#${w.id}「${w.label}」`),
         ];
+        const task=activeMutating ?? waitingTasks[0];
+        if(task)onPending?.(task.id);
         return `#${op.slot} 第 ${op.step} 步暂不能登记完成判断：身体队列还有未完成动作（${pending.join('、')}）。请先等待终态回执并核验现场结果后再登记 milestone，禁止在行动未落地前提前勾选完成。`;
       }
     }
@@ -14783,6 +14792,15 @@ export class MinecraftWorld implements World {
     this.cooperationFocus.service(this.helpScope(bot),now,{
       online:name=>bot.players?.[name]?.uuid,
       distance:(name,id)=>this.peerDistance(bot,name,id),
+      villager:job=>{
+        const here=bot.entity?.position;
+        if(!here)return;
+        for(const entity of Object.values(bot.entities??{})){
+          if(entity?.name==='villager'&&entity.isValid!==false&&entity.position&&
+            here.distanceTo(entity.position)<=24&&villagerNote(entity)===job&&canSeeEntity(bot,entity))
+            return entity.position.floored().toArray();
+        }
+      },
       terrain:()=>{
         const p=bot.entity?.position?.floored();
         if(p&&bot.entity.onGround&&!bodyInWater(bot))return {biome:biomeAt(bot,p),at:[p.x,p.y,p.z]};

@@ -112,3 +112,28 @@ it('shares a simultaneous summary only within the original dispatch context',asy
   await Promise.all([read(args,ctx),read({...args,detail:'full'},ctx),read({...args,detail:'full'},ctx)]);
   expect(handler).toHaveBeenCalledTimes(5);
 });
+
+it('checks a requested profession locally, rate limits misses and only publishes one actual sighting',()=>{
+  const {q,ports,publish}=queue('party','我在找制图师，有位置线索吗？');
+  const villager=vi.fn((job:string):number[]|undefined=>undefined);
+  q.service('one',t+1,{...ports,villager});
+  q.service('one',t+150,{...ports,villager});
+  expect(villager.mock.calls).toEqual([['制图师']]);
+  expect(publish.mock.calls.some(c=>String(c[1]).includes('亲眼'))).toBe(false);
+  villager.mockReturnValue([9,72,3]);
+  q.service('one',t+2600,{...ports,villager});
+  q.service('one',t+5500,{...ports,villager});
+  expect(villager).toHaveBeenCalledTimes(2);
+  expect(publish.mock.calls.filter(c=>String(c[1]).includes('制图师，位置 [9,72,3]'))).toHaveLength(1);
+});
+it('yields at the first busy milestone and only accepts a fresh decision after its original task clears',async()=>{
+  const w=new MinecraftWorld({cfg:structuredClone(MINECRAFT_CLIENT_DEFAULTS)}) as any;
+  const tool=w.tools().find((x:any)=>x.name==='mc_goal');
+  await tool.handler({add:{text:'survey',plan:[{do:'check',judgment:'receipt'}]}},{});
+  let task:any={id:13,label:'in transit',skill:'goto'};
+  w.executor={status:()=>({running:task,waiting:[]})};
+  const attempt={milestone:{slot:1,step:1,judgment:'seen'}};
+  expect(await tool.handler(attempt,{})).toMatchObject({failed:true,data:{waitingTaskId:13,executed:false},feedback:{terminalNoRetry:true}});
+  task=null;
+  expect((await tool.handler(attempt,{})).failed).not.toBe(true);
+});

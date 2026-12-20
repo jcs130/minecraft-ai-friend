@@ -11,7 +11,7 @@ export interface GoalClosureState {
 /** Recheck every closure and leave the next decision to the host. */
 export function createGoalClosureHandler(options: {
   state(args: Record<string, unknown>): GoalClosureState | null;
-  invoke(args: Record<string, unknown>, markPackRejection?: () => void): string | { text: string; accepted: boolean };
+  invoke(args: Record<string, unknown>, markPackRejection?: () => void): string | { text: string; accepted: boolean; waitingTaskId?: number };
   log(args: Record<string, unknown>, text: string): string;
 }): (args: Record<string, unknown>, markPackRejection?: () => void) => string | ToolOutcome {
   const rejected = new Map<number, { identity: string; fingerprint: string }>();
@@ -27,7 +27,9 @@ export function createGoalClosureHandler(options: {
       const refused = typeof response !== 'string' ? !response.accepted
         : /^\[mc_goal 失败\]|^判断未登记|^#\d+ 第 \d+ 步(?:判断自相矛盾|暂不能登记完成判断)|^#\d+ (?:没有重开|未修订|未标记阻塞|判断没登记|验收未通过|尚在等待验收|住所尚未验收|蓝图尚未验收|那一格本来就空着)/u.test(receipt);
       if (refused) {
-        return {text: options.log(args, receipt), failed: true};
+        const task = typeof response === 'string' ? undefined : response.waitingTaskId;
+        return {text: options.log(args, receipt), failed: true,
+          ...(task!==undefined ? { data:{status:'waiting_for_task',waitingTaskId:task,executed:false,changed:false} } : {})};
       }
       return options.log(args, receipt);
     }
