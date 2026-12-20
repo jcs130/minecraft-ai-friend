@@ -27,6 +27,7 @@ from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
 from craft_fence import CRAFT, craft_conflict, stopped_recipe, unresolved
+from meal_read import finished_meal_read
 from speech_gate import NearbySpeech
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
 
@@ -448,7 +449,7 @@ async def serve(file):
         if at := stopped_waypoint(body.port, parent):
             landings[parent] = at
 
-    async def idle_sample():
+    async def idle_sample(inventory_read=None):
         await refresh_walk()
         from autonomy import idle_owned_body
         def locally_idle():
@@ -457,6 +458,8 @@ async def serve(file):
             stopped = None
             if (skills.latest and skills.state().get("status") == "unknown"
                     and (stopped_recipe(body.port, skills.latest)
+                         or (inventory_read is not None and control.state() == "ready"
+                             and finished_meal_read(body.port, skills.latest, inventory_read))
                          or (skills.latest in landings
                              and stopped_waypoint(body.port, skills.latest) == landings[skills.latest]))):
                 stopped = skills.latest
@@ -469,7 +472,7 @@ async def serve(file):
         if evidence and body.port is port and locally_idle():
             return evidence
 
-    async def unavailable_walk(rid, *, target=None, sequence=False, waypoint=None):
+    async def unavailable_walk(rid, *, target=None, sequence=False, waypoint=None, inventory_read=None):
         await refresh_walk()
         pending = next(columns.outstanding(), None)
         # Keep the same native gate even when there is no unfinished walk.
@@ -482,7 +485,10 @@ async def serve(file):
                     if target is not None else ((pending or held) if sequence else None))
         evidence = None
         if not conflict:
-            evidence = await idle_sample()
+            # Only an inventory read qualifies. columns.idle still rechecks every
+            # unfinished walk and its lease, even for historical stopped walks.
+            read = inventory_read if not (target or sequence or waypoint) else None
+            evidence = await idle_sample(read)
         elif (waypoint and target and conflict in landings and not columns.conflict(target)
               and not skills.busy and not actions_in_flight and owns_social_body()):
             # Never infer altitude for an unresolved column. Keep the native
@@ -845,6 +851,7 @@ async def serve(file):
         column = action.name == DIRECT_WALK and action.args.get("column") is True
         if verb != "stop":
             if blocked := await unavailable_walk(rid, target=action.args if column else None,
+                                                 inventory_read=action if action.verb == "inventory" else None,
                                                  sequence=verb == "move" and not column):
                 return blocked
         journal.begin(body_id, action)
