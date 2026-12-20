@@ -1,0 +1,32 @@
+--- a/NativeMaidMagicSupport.java
++++ b/NativeMaidMagicSupport.java
+@@ -46,0 +47,15 @@
++    private CompanionCombatEvents combatEvents;
++
++    void observeCombat(CompanionCombatEvents events) {
++        combatEvents = events;
++        // The server API only has an additive listener. Never replace the RPG bridge listener.
++        try {
++            var ref = new java.lang.ref.WeakReference<>(events);
++            vortex.spellbookService().addCastListener((player, id) -> {
++                var live = ref.get();
++                if (live != null) live.residentCast(player, id);
++            });
++        } catch (RuntimeException | LinkageError unavailable) {
++            host.getLogger().warning("Vortex companion cast events unavailable");
++        }
++    }
+@@ -334,0 +350 @@
++        LivingEntity observedTarget = null;
+@@ -345 +361,2 @@
+-            target.damage(damage, caster);
++            if (combatEvents == null) target.damage(damage, caster);
++            else combatEvents.staffDamage(maid, target, damage, caster);
+@@ -350 +367 @@
+-            if (impact == null) impact = hit;
++            if (impact == null) { impact = hit; observedTarget = target; }
+@@ -363 +380 @@
+-            if (impact == null) impact = healTarget;
++            if (impact == null) { impact = healTarget; observedTarget = ally; }
+@@ -388,0 +406 @@
++        if (combatEvents != null) combatEvents.staffCast(maid, observedTarget, !hits.isEmpty(), spell.id());

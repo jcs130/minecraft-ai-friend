@@ -1,0 +1,23 @@
+--- a/NativeMaidMagicSupport.java
++++ b/NativeMaidMagicSupport.java
+@@ -45,0 +46 @@
++    private final HybridMaidPlugin host;
+@@ -50 +51,2 @@
+-    private NativeMaidMagicSupport(VortexCorePlugin vortex, MaidSpellPolicy policy) {
++    private NativeMaidMagicSupport(HybridMaidPlugin host, VortexCorePlugin vortex, MaidSpellPolicy policy) {
++        this.host = host;
+@@ -55 +57 @@
+-    static NativeMaidMagicSupport create(JavaPlugin host) {
++    static NativeMaidMagicSupport create(HybridMaidPlugin host) {
+@@ -60 +62 @@
+-            return plugin instanceof VortexCorePlugin vortex ? new NativeMaidMagicSupport(vortex, MaidSpellPolicy.fromConfig(host)) : null;
++            return plugin instanceof VortexCorePlugin vortex ? new NativeMaidMagicSupport(host, vortex, MaidSpellPolicy.fromConfig(host)) : null;
+@@ -133 +135 @@
+-        if (free < 0) throw new CompatibilityException("maid_inventory_full", "伙伴已解锁背包没有空位。请先整理背包。");
++        if (free < 0) throw new CompatibilityException("maid_inventory_full", "女仆已解锁背包没有空位。请先整理背包。");
+@@ -164 +166 @@
+-        if (!PlayerStateGate.allowed(owner) || !owner.canSee(maid.getBukkitEntity()))
++        if (!PlayerStateGate.allowed(owner) || !host.canSeeMaid(owner, maid))
+@@ -463 +465 @@
+-        data.addProperty("nextCommand", "/qdcompanion cast " + maid.getUUID() + " <requestId> <spellId>");
++        data.addProperty("nextCommand", "/qdmaid cast " + maid.getUUID() + " <requestId> <spellId>");

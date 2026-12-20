@@ -1,0 +1,11 @@
+--- a/NativeMaidCompanionSupport.java
++++ b/NativeMaidCompanionSupport.java
+@@ -53,0 +54 @@
++    private final CompanionCombatEvents combatEvents;
+@@ -84,0 +86,2 @@
++        combatEvents = new CompanionCombatEvents(plugin);
++        if (magic != null) magic.observeCombat(combatEvents);
+@@ -125,0 +129 @@
++                combatEvents.hit(maid, target.getBukkitEntity(), event.getSource(), event.getNewDamage());
+@@ -161,0 +166 @@
++        combatEvents.close();
