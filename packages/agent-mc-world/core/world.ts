@@ -9373,7 +9373,7 @@ export class MinecraftWorld implements World {
         !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey() || !this.goalWorld()) return;
     const board = this.goals().list;
     const candidates = this.reviewableGoals(board);
-    if (!candidates.length || !this.canIdle() || this.bridge?.bot?.inventory?.selectedItem || (this.bridge?.bot as {vehicle?:unknown})?.vehicle ||
+    if (!candidates.length || !this.canIdle('goal-proof') || this.bridge?.bot?.inventory?.selectedItem || (this.bridge?.bot as {vehicle?:unknown})?.vehicle ||
         this.bodyInhibitReason != null || this.extensionGoalRequirement?.(now)) return;
     // Old assignments may still have active rows. Do not pick by slot order,
     // and don't disturb another actionable goal. The pack must prove identity.
@@ -14771,8 +14771,8 @@ export class MinecraftWorld implements World {
       Date.now() >= this.escapeHoldUntil;
   }
 
-  protected canIdle(): boolean {
-    return this.idleUnavailableReason() === null;
+  protected canIdle(purpose: 'behavior' | 'goal-proof' = 'behavior'): boolean {
+    return this.idleUnavailableReason(purpose) === null;
   }
 
   /** Restore only a provable in-scope link. Never choose a goal slot for the host. */
@@ -14814,10 +14814,15 @@ export class MinecraftWorld implements World {
       && (classifyEntity(e.type, e.name ?? '') === 'hostile' || (e.name === 'piglin' && piglinIsHostile(bot, e))));
   }
 
-  protected idleUnavailableReason(): string | null {
+  protected idleUnavailableReason(purpose: 'behavior' | 'goal-proof' = 'behavior'): string | null {
     const bot = this.bridge?.bot;
     const queue = this.executor?.status();
-    if (this.shuttingDown || !this.host || !(this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).enabled) return 'world-unavailable';
+    if (this.shuttingDown || !this.host) return 'world-unavailable';
+    // Reading a bound prerequisite is independent of spontaneous behavior.
+    // It still needs a settled body, including during an idle-owned walk.
+    if (purpose === 'goal-proof') {
+      if (this.idleBehavior?.active || (bot && idleRoamOwnsPath(bot))) return 'idle-action';
+    } else if (!(this.cfg.idle ?? MINECRAFT_DEFAULTS.idle).enabled) return 'world-unavailable';
     if (!this.bridge?.connected || !this.bridge.invSynced || !bot?.entity || !queue) return 'connection-unavailable';
     if (this.restrictedWorld(bot)) return 'world-restricted';
     if (queue.running || queue.waiting.length || queue.hold) return 'task';

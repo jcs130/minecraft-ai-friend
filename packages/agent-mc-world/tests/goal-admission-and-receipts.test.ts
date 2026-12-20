@@ -61,6 +61,60 @@ it('keeps the only unverified assignment visible and reads it once off the snaps
   expect(board).toEqual(before);
 });
 
+it.each([false,true])('reviews a held goal once without requiring random idle behavior (enabled=%s)',async enabled=>{
+  const {world,bot,said,keys}=setup(), w=world as any;
+  Object.assign(w.cfg.idle,{enabled,allowMovement:false});
+  Object.assign(bot.pathfinder,{isMoving:()=>false});
+  Object.assign(bot,{getControlState:(key:string)=>!!keys[key as keyof typeof keys]});
+  w.setGoal({add:{text:'inspect the crossing',plan}});
+  const board=w.goalTable().list;
+  board[0].evidenceScope='fixture:crossing';
+  const original=structuredClone(board), now=Date.now();
+  const read=vi.fn(async()=>({status:'sent'}));
+  w.goalWorld=()=> 'fixture:field';
+  w.extensionGoalAdmission=()=> 'awaiting current facts';
+  w.extensionGoalRefresh=()=>({key:'fixture:observation',read});
+
+  expect(w.canIdle()).toBe(enabled);
+  expect(w.sceneGoals(null,now).admissionReview).toEqual([{slot:1,revision:1}]);
+  expect(read).not.toHaveBeenCalled();
+  // A veto does not spend the one read allowed for this observation.
+  const blocked=(obj:any,key:string,value:unknown)=>{
+    const old=obj[key];
+    try {
+      obj[key]=value;
+      w.refreshGoalProof(now);
+      expect(read,key).not.toHaveBeenCalled();
+    } finally { obj[key]=old; }
+  };
+  blocked(w.bridge,'connected',false);
+  blocked(w.bridge,'invSynced',false);
+  blocked(w,'shuttingDown',true);
+  blocked(w,'host',undefined);
+  blocked(w.executor,'status',()=>({running:{id:1},waiting:[],hold:null}));
+  blocked(w.executor,'status',()=>({running:null,waiting:[{id:2}],hold:null}));
+  blocked(w.executor,'status',()=>({running:null,waiting:[],hold:'safety'}));
+  blocked(w,'combat',{active:true});
+  blocked(w,'reflexes',{envActive:true});
+  blocked(w,'idleQuietUntil',now+60_000);
+  blocked(w,'idleBehavior',{active:true});
+  blocked(bot,'currentWindow',{id:7});
+  blocked(bot.inventory,'selectedItem',{name:'stone'});
+  blocked(bot.entity,'onGround',false);
+  blocked(bot.pathfinder,'isMoving',()=>true);
+  blocked(keys,'forward',true);
+  w.refreshGoalProof(now);
+  await Promise.resolve();
+  w.refreshGoalProof(now+121_000);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(w.sceneGoals(null,now).first).toBeUndefined();
+  expect(board).toEqual(original);
+  expect(w.canIdle()).toBe(enabled);
+  expect(w.cfg.idle.allowMovement).toBe(false);
+  expect(said).toEqual([]);
+  expect(Object.values(keys).some(Boolean)).toBe(false);
+});
+
 it('selects the one refreshable witness among historical slots without selecting a job',()=>{
   const w=setup().world as any;
   const now=Date.now();
