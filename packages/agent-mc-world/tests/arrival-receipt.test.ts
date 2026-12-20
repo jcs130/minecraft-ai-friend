@@ -52,6 +52,10 @@ describe('World and executor exchange the same arrival receipt', () => {
     bot.game.dimension='the_nether';
     r.move('minecraft:the_nether');
     expect(r.exec.verifyingArrival?.id).toBe(crossing.taskId);
+    // Two Mineflayer game notifications before the destination column is ready.
+    // The authenticated bot is identical, the public bridge still hides it.
+    r.world.observeNativeWorldChange(bot);
+    expect(r.exec.verifyingArrival?.id).toBe(crossing.taskId);
     expect(r.events.find(e=>e.execution?.id.endsWith(':'+queued.taskId)))
       .toMatchObject({deliver:false,meta:{priorMap:true},execution:{phase:'cancelled'}});
     bot.entity.position.set(12.5,64,-4.5);
@@ -83,6 +87,10 @@ describe('World and executor exchange the same arrival receipt', () => {
     expect(reports[0].execution.goalCompleted).toBe(false);
     expect(r.world.goalLoadedRealm).toEqual(r.world.realmKey());
     expect(r.world.lastFinishedTask?.taskId).toBe(crossing.taskId);
+    expect(r.world.portalLead('minecraft:overworld')).toBeUndefined();
+    bot.game.dimension='overworld';
+    r.move('minecraft:overworld');
+    expect(r.world.portalLead('minecraft:the_nether')).toMatchObject({at:[0,64,0],evidence:'settled'});
   });
 
   it.each(['landed','missed','other','again'] as const)('only the expected crossing can finish on the destination map (%s)', async which => {

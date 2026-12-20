@@ -7,11 +7,10 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { type Cell } from './geometry.ts';
 import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
-import { assertBlockVisibleForInteraction, breakPermissionNote, canObserveCellFromFeet, digBlock, reachCell, tryAlternateEntryStaging } from './travel.ts';
+import { assertBlockVisibleForInteraction, blockedBlueprintExit, breakPermissionNote, canObserveCellFromFeet, digBlock, reachCell, tryAlternateEntryStaging } from './travel.ts';
 import { firstBlockingBlock, interactionBlockVisible } from './perception-sight.ts';
 import { LIQUIDS, PLACE_REACH, blockAtCell, cellText, dimensionOf, nearLavaAt } from './cell-facts.ts';
 import { readWorldIdentity } from './world-scope.ts';
-import { plannedEntry } from './blueprint-entry.ts';
 import { isProtectedBuiltBlock, structureProtectionEvidence } from './navigation-stewardship.ts';
 import { isGravityBlock, isSpawnAnchorBlock } from './policy.ts';
 import { isStorageBlock } from './storage-removal.ts';
@@ -797,34 +796,6 @@ export async function ensureChestLidUnobstructed(
   assertChestLidUnobstructed(bot, pos);
 }
 
-/** A bound drawing can locate an opening, never authorize demolition. Only
- * report an actual obstruction that is visible from the current position. */
-function blockedStorageExit(bot: Bot, target: Cell, ctx: SkillContext): string | undefined {
-  const desk = ctx.blueprints?.();
-  if (!desk) return;
-  const p = bot.entity.position.floored();
-  for (const key of desk.keys()) {
-    const site = desk.get(key);
-    if (!site?.anchor) continue;
-    const [ax, ay, az] = site.anchor;
-    const { size_xyz: [w,h,d] } = site.blueprint;
-    const inside = (c: Cell) => c.x >= ax && c.x < ax+w && c.z >= az && c.z < az+d;
-    if (!inside(p) || inside(target) || p.y < ay || p.y >= ay+h) continue;
-    // Check only nearby two-high openings with a lintel, floor and two jambs.
-    for (let y = p.y-ay; y >= p.y-ay-1; y--) {
-      for (let x = p.x-ax-4; x <= p.x-ax+4; x++) for (let z = p.z-az-4; z <= p.z-az+4; z++) {
-        if (!plannedEntry(site,x,y,z)) continue;
-        for (const dy of [0,1]) {
-          const cell = {x: ax+x, y: ay+y+dy, z: az+z};
-          const block = blockAtCell(bot, cell);
-          if (block?.boundingBox !== 'block' || /_(?:door|fence_gate)$/.test(block.name) || !interactionBlockVisible(bot, cell)) continue;
-          return `前往屋外容器无路，图纸预留开口 ${cellText(cell)} 可见 ${block.name} 占格。先查其他出口或可用的室外传送点，仅在有权改建时核对并疏通入口。`;
-        }
-      }
-    }
-  }
-}
-
 /** A no-path result can miss an exposed side one careful step away. Never
  * mistake a simulated view for the real line of sight needed to open. */
 export async function reachStorageCell(bot: Bot, cell: Cell, ctx: SkillContext): Promise<void> {
@@ -853,7 +824,7 @@ export async function reachStorageCell(bot: Bot, cell: Cell, ctx: SkillContext):
     }
     if (interactionBlockVisible(bot, cell)) throw error;
     const wall = firstBlockingBlock(bot,cell,true);
-    const hint = blockedStorageExit(bot,cell,ctx) ?? (wall
+    const hint = blockedBlueprintExit(bot,cell,ctx) ?? (wall
       ? `容器方向被 ${wall.name} ${cellText(wall.cell)} 遮住。先绕到看得见操作面的位置或改用可达补给。` : undefined);
     if (!hint) throw error;
     throw new SkillBlocked(hint + error.message, error.scene, error.source, error.code, {

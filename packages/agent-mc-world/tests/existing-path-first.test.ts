@@ -103,6 +103,23 @@ it('permits configured terrain abilities after a bounded noPath search, without 
   } finally { r.close(); }
 });
 
+it('returns the plugged opening in the terminal report of an outward horizontal goto', async () => {
+  const r = rig(null);
+  try {
+    r.set(0,64,-2,'stone_bricks');
+    const layers = Array.from({length:4}, (_,y)=>Array.from({length:7},(_,z)=>
+      Array.from({length:9},(_,x)=>y===0 || z===1 && (x!==4 || y===3) ? 'minecraft:stone' : 'minecraft:air')));
+    (r.exec as any).opts.blueprints=()=>({keys:()=>['home'],get:()=>({
+      anchor:[-4,63,-3],blueprint:{size_xyz:[9,4,7],layers},
+    })});
+    r.run(async()=>{throw Object.assign(new Error('No path to the goal'),{name:'NoPath'});});
+    r.exec.submitDetailed([{skill:'goto', at:[64,64,0], groundY:true}]);
+    await finish(r);
+    expect(r.reports[0].kind).toBe('blocked');
+    expect(r.reports[0].text).toMatch(/预留开口.*stone_bricks/);
+  } finally { r.close(); }
+});
+
 it.each(['NoPath', 'empty-noPath'] as const)('retries at most once with configured abilities after owned %s', async kind => {
   const r = rig(null);
   try {

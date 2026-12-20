@@ -2775,13 +2775,16 @@ export class Executor {
   }
 
   /** Read synchronously after cancelForDimensionChange, before the next step starts. */
-  get verifyingArrival(): { id: number; step: number } | undefined {
+  get verifyingArrival(): { id: number; step: number; portalAt?: number[] } | undefined {
     const t = this.task;
     if (!t || t.flag.aborted || t.flag.epoch !== this.executionEpoch) return;
     const skill = t.steps[t.stepIndex]?.skill;
     const transfer = t.dimensionTransition;
     if ((skill === 'transit' || skill === 'server_travel') && transfer?.observed && transfer.stepIndex === t.stepIndex) {
-      return { id: t.id, step: t.stepIndex + 1 };
+      const call=t.steps[t.stepIndex];
+      const at=call?.skill==='transit'?call.at:undefined;
+      return { id: t.id, step: t.stepIndex + 1,
+        ...(at?.every(n=>typeof n==='number'&&Number.isSafeInteger(n))?{portalAt:at.map(Number)}:{}) };
     }
   }
 

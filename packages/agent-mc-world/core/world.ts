@@ -39,7 +39,8 @@ import { validateServerGuide, type ServerConnectionInfo } from './server-guide.t
 import { compactMemoryReceipt } from './memory-receipt.ts';
 import { routeBearing, RouteLegs, type RouteReference } from './route-reference.ts';
 import { GoalJourney, relatedSiteReview, type RouteContext } from './goal-journey.ts';
-import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError, MemoryReceiptConflict } from './game-memory.ts';
+import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError, MemoryReceiptConflict, gameMemoryScopeKey } from './game-memory.ts';
+import { PortalHistory } from './portal-history.ts';
 import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
 import { resolvedPublicServerAddress } from './viewer-server-join.ts';
 import {
@@ -1823,6 +1824,7 @@ export class MinecraftWorld implements World {
   protected readonly directionalSweeps: DirectionalSweepBook;
   protected readonly explored: ExploreBook;
   protected readonly deaths: DeathBook;
+  private readonly portalHistory: PortalHistory;
   /** 成果登记(建成的蓝图格、锄成的耕地、种下的作物);完工转长期保留,不随施工结束失效 */
   protected readonly works: WorksBook;
   /** 跨区块卸载与重连保留的自建临时垫脚账本 */
@@ -2029,6 +2031,12 @@ export class MinecraftWorld implements World {
   private readonly goalJourney = new GoalJourney();
   private readonly routeLegs = new RouteLegs();
   protected extensionRouteReference?(): RouteReference | undefined;
+  /** Re-check an earlier crossing on this account and map. No reverse inference. */
+  protected portalLead(to:string) {
+    const bot=this.bridge?.bot,from=readWorldIdentity(bot).key;
+    if (!bot?.entity || !from || !this.bridge?.connected || this.goalLoadedRealm!==this.realmKey()) return;
+    return this.portalHistory?.lookup(gameMemoryScopeKey(this.goalCheckpointScope()),from,to);
+  }
   private currentBearing() {
     const bot=this.bridge?.bot;
     if (!this.extensionRouteReference || !bot?.entity?.position || !this.bridge?.connected) return;
@@ -2157,6 +2165,7 @@ export class MinecraftWorld implements World {
   private retainedArrival?: {
     id: number; step: number; bot: WeakRef<Bot>; generation: number;
     scope: GoalCheckpointScope; worldRevision: number;
+    portal?: {scope:string;from:string;to:string;at:number[]};
   };
   protected readonly executionEpoch = randomUUID();
   // MethodRunner and the task queue both start at 1. External consumers bind
@@ -2355,6 +2364,7 @@ export class MinecraftWorld implements World {
     this.directionalSweeps = new DirectionalSweepBook(ledger('minecraft-directional-sweeps.json'));
     this.explored = new ExploreBook(ledger('minecraft-explored.json'));
     this.deaths = new DeathBook(ledger('minecraft-deaths.json'), this.timezone);
+    this.portalHistory = new PortalHistory(ledger('minecraft-portals.json'));
     this.works = new WorksBook(ledger('minecraft-works.json'));
     this.scaffolds = new ScaffoldBook(ledger('minecraft-scaffolds.json'));
     this.policy = new PolicyBook(ledger('minecraft-policy.json'));
@@ -13294,14 +13304,20 @@ export class MinecraftWorld implements World {
   protected observeNativeWorldChange(bot: Bot | null | undefined): void {
     if (!bot || (this.bridge?.bot && this.bridge.bot !== bot)) return;
     const dim = bot.game?.dimension ? normalizeDimension(bot.game.dimension) : '';
-    const scope = this.realmKey();
     const toWorld = readWorldIdentity(bot).key;
+    // Repeated game notifications can arrive between respawn and the first
+    // column, while the bridge deliberately exposes no actionable bot. Compare
+    // spatial identities from the same packet owner throughout that interval.
+    // Do not admit actions, switch ledger scope or confirm arrival early.
+    const scope = !this.bridge?.bot && toWorld
+      ? worldScopedRealm(this.contactRealm(), bot) : this.realmKey();
     const worldChanged = this.spatialRealm !== null && this.spatialRealm !== undefined && this.spatialRealm !== scope;
     const typeChanged = !!dim && this.lastDimension !== null && this.lastDimension !== undefined && dim !== this.lastDimension;
     if (worldChanged || typeChanged) {
       setViewerPeersDowned(bot, []);
       const from = this.lastDimension ?? dim;
       const fromWorld = this.spatialWorldKey ?? this.lastReported?.world?.key ?? null;
+      const sourceRealm = this.spatialRealm;
       this.requestFactsCache = null;
       this.lastReported = null;
       this.carriedInventory = undefined;
@@ -13332,8 +13348,11 @@ export class MinecraftWorld implements World {
         // its first column as a second trip or assume the goal succeeded.
         const destination = worldScopedRealm(this.contactRealm(), bot);
         this.spatialRealm = destination;
+        const portal = arrival.portalAt && fromWorld && fromWorld!==toWorld && sourceRealm
+          ? {scope:gameMemoryScopeKey(this.goalCheckpointScope(sourceRealm)),from:fromWorld,to:toWorld,at:arrival.portalAt}
+          : undefined;
         this.retainedArrival = { ...arrival, bot: new WeakRef(bot), generation: this.connectionGeneration,
-          scope: this.goalCheckpointScope(destination), worldRevision: readWorldIdentity(bot).revision };
+          scope: this.goalCheckpointScope(destination), worldRevision: readWorldIdentity(bot).revision, portal };
       }
       this.combat?.onConnectionLost();
       this.reflexes?.stop();
@@ -16346,6 +16365,9 @@ export class MinecraftWorld implements World {
       this.retainedArrival = undefined;
     }
     if (arrival && r.kind !== 'suspended' && r.kind !== 'resumed') {
+      if (arrival.portal && r.steps?.some(s=>s.step===arrival.step && s.skill==='transit' && s.outcome==='ok')) {
+        this.portalHistory?.remember({...arrival.portal,observedAt:Date.now(),evidence:'settled'});
+      }
       if (this.goalLoadedRealm !== arrival.scope.realm) this.syncRealm();
       if (arrival.step > 1) {
         // Keep earlier steps in the original method log only. In particular,

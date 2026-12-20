@@ -5,6 +5,7 @@
  */
 import { awaitMiningBudget } from './mining-limiter.ts';
 import { farmRouteHint } from './farm-entry.ts';
+import { plannedEntry } from './blueprint-entry.ts';
 import { assertMovementAllowed } from './movement-pace.ts';
 import type { Bot } from 'mineflayer';
 import pathfinderPkg, { type ComputedPath } from 'mineflayer-pathfinder';
@@ -706,6 +707,34 @@ export function underwaterRouteNote(bot: Bot, target: Cell,
   return '目标需要下潜：从陆上起步的 goto 不规划水下下降路线，寻路失败不代表目标不可达；已经入水可用 swim 试算并核对水路和氧气，surface 可换气登岸';
 }
 
+/** Only report a visible solid obstruction in an opening of a bound plan.
+ * A drawing neither proves enclosure nor grants permission to remove blocks. */
+export function blockedBlueprintExit(bot: Bot, target: Cell, ctx: SkillContext): string | undefined {
+  const desk = ctx.blueprints?.();
+  if (!desk) return;
+  const p = feetOf(bot);
+  for (const key of desk.keys()) {
+    const site = desk.get(key);
+    if (!site?.anchor || !site.blueprint?.layers) continue;
+    const [ax, ay, az] = site.anchor;
+    const { size_xyz: [w,h,d] } = site.blueprint;
+    const inside = (c: Cell) => c.x >= ax && c.x < ax+w && c.z >= az && c.z < az+d;
+    if (!inside(p) || inside(target) || p.y < ay || p.y >= ay+h) continue;
+    for (let y = p.y-ay; y >= p.y-ay-1; y--) {
+      for (let x = p.x-ax-4; x <= p.x-ax+4; x++) for (let z = p.z-az-4; z <= p.z-az+4; z++) {
+        if (!plannedEntry(site,x,y,z)) continue;
+        for (const dy of [0,1]) {
+          const cell = new Vec3(ax+x, ay+y+dy, az+z);
+          const block = bot.blockAt(cell);
+          if (block?.boundingBox !== 'block' || /_(?:door|trapdoor|fence_gate)$/.test(block.name)
+            || !interactionBlockVisible(bot, cell)) continue;
+          return `图纸预留开口 ${cellText(cell)} 可见 ${block.name} 占格。先查其他出口或可用的室外传送点，出屋后再续程。仅在有权改建时核对并疏通入口。`;
+        }
+      }
+    }
+  }
+}
+
 /**
  * 受阻回执附位置、目标高差和三种路线试算；行动选择留给 agent。
  * 目标格分诊结论优先呈现，A* 超时信息随后。
@@ -743,7 +772,11 @@ export function withRouteScene(
   }
   const lead = diagText(diag, goto && !goal ? target : undefined);
   const enclosed = !probes?.some((probe) => probe.status === 'complete') ? describeSelfEnclosure(bot) : null;
-  const parts = [lead, enclosed, err.message].filter((s): s is string => Boolean(s));
+  // Directional exploration also resolves to goto. Annotate only the final
+  // failed leg after all eligible route fallbacks have been exhausted.
+  const exit = goto && err.source === 'local' && err.code === 'pathfinder-no-path'
+    ? blockedBlueprintExit(bot, target, ctx) : undefined;
+  const parts = [exit, lead, enclosed, err.message].filter((s): s is string => Boolean(s));
   const message = parts.reduce((acc, part) => (acc.includes(part) ? acc : acc ? `${acc};${part}` : part), '');
   return new SkillBlocked(message, [...err.scene, ...scene], err.source, err.code ?? routeFailureCode(diag), err.decision);
 }
