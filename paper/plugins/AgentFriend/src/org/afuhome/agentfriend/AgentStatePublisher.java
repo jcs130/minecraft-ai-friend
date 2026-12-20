@@ -42,7 +42,17 @@ final class AgentStatePublisher implements Listener {
         this.abilities = new AgentAbilityState(plugin, combat, prospecting, utility);
     }
 
+    private TrialRescueManager subscribedRescue;
+    private final java.util.function.Consumer<UUID> companionRefresh = this::onCompanionChange;
+    private void onCompanionChange(UUID id) {
+        Player member = Bukkit.getPlayer(id);
+        if (member == null || !member.isOnline()) return;
+        publish(member, true, false);
+    }
+
     void start() {
+        subscribedRescue = plugin.trialRescue();
+        if (subscribedRescue != null) subscribedRescue.listenCompanionState(companionRefresh);
         Bukkit.getMessenger().registerOutgoingPluginChannel(plugin, CHANNEL);
         Bukkit.getPluginManager().registerEvents(this, plugin);
         // Poll once per second for AuraSkills' natural recovery and changes made
@@ -51,6 +61,8 @@ final class AgentStatePublisher implements Listener {
     }
 
     void stop() {
+        if (subscribedRescue != null) subscribedRescue.forgetCompanionState(companionRefresh);
+        subscribedRescue = null;
         if (pollTask != null) pollTask.cancel();
         Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, CHANNEL);
         lastStates.clear();
@@ -123,7 +135,7 @@ final class AgentStatePublisher implements Listener {
         root.add("equipmentEffects", equipmentEffects);
         var moves = plugin.dungeonEnemyMoves().hazards(player);
         if (!moves.isEmpty()) root.add("enemyMoves", JSON.toJsonTree(moves));
-        if (plugin.trialRescue() != null) root.add("trialRescue", plugin.trialRescue().state(player));
+        if (plugin.trialRescue() != null) root.add("trialRescue", plugin.trialRescue().state(player, player));
         if (plugin.professions() != null) root.add("profession", plugin.professions().state(player));
         if (plugin.skillAssessments() != null) root.add("academy",plugin.skillAssessments().summary(player));
         StatePayload payload = encodeBounded(root);

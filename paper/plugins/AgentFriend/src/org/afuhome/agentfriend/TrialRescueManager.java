@@ -45,6 +45,28 @@ final class TrialRescueManager implements Listener {
     private final Map<UUID, Companion> companions = new HashMap<>();
 
     private final CompanionTrial partnership = new CompanionTrial();
+    // A lethal companion hit can end the room before the next 5/20-tick publisher poll.
+    private final Set<Consumer<UUID>> companionListeners = new LinkedHashSet<>();
+    void listenCompanionState(Consumer<UUID> listener) { companionListeners.add(listener); }
+    void forgetCompanionState(Consumer<UUID> listener) { companionListeners.remove(listener); }
+
+    private void publishCompanionState(Collection<UUID> members) {
+        for (UUID member : members) for (var listener : companionListeners) {
+            try {
+                listener.accept(member);
+            } catch (RuntimeException | LinkageError failure) {
+                // A missing optional viewer integration must never interrupt a wipe or a recovery.
+                plugin.getLogger().warning("Companion state refresh unavailable: " + failure.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private void refreshAfterReset(String key) {
+        if (!partnership.fallen(key) || !plugin.isEnabled()) return;
+        // All seats were down at impact. Re-read current subjects after the room finishes its reset.
+        var recipients = downs.values().stream().filter(d -> d.team.equals(key)).map(d -> d.player).toList();
+        if (!recipients.isEmpty()) Bukkit.getScheduler().runTask(plugin, () -> publishCompanionState(recipients));
+    }
 
     Set<UUID> seats(String run,Set<UUID> members){return partnership.seats(run,members);}
 
@@ -150,6 +172,7 @@ final class TrialRescueManager implements Listener {
             tell(team,"§c全队已倒地，伙伴救援生命耗尽，本队战败。伙伴和装备保留。");
             tell(team,"MC_TRIAL_RESCUE status=companion_down health=0 team="+team.id);
             plugin.getLogger().info("Companion down: team="+team.id+" body="+body.getUniqueId()+" reason=encounter_damage");
+            publishCompanionState(team.members);
             // The owning room consumes the defeat before clear/reward, outside mob damage dispatch.
         }else{
             player.sendActionBar(net.kyori.adventure.text.Component.text("伙伴受击 · 剩余生命 "+(int)Math.ceil(left)));
@@ -586,12 +609,14 @@ final class TrialRescueManager implements Listener {
         for (var entry : new ArrayList<>(downs.entrySet())) if (entry.getValue().team.equals(team)) revive(entry.getKey(), reason);
     }
     void releaseTeam(String team, Location exit) {
+        refreshAfterReset(team);
         partnership.end(team);
         plugin.getConfig().set(ROOT+".spent-teams",partnership.save());
         returnToCheckpoint(team,exit);
     }
     void returnToCheckpoint(String team,Location exit) {
         // A retry is the same run. In particular it cannot buy another rescue.
+        refreshAfterReset(team);
         partnership.checkpoint(team);
         for (var entry : new ArrayList<>(downs.entrySet())) if (entry.getValue().team.equals(team)) {
             recoveries.put(entry.getKey(), new Recovery(exit.clone(), team, true)); remove(entry.getKey());
@@ -625,11 +650,22 @@ final class TrialRescueManager implements Listener {
     private void tell(Team team, String message) {
         for (UUID id : team.members) { Player p = ResidentCli.find(id); if (p != null) p.sendMessage(message); }
     }
-    JsonObject state(Player p) {
+    JsonObject state(Player p) { return state(p, null); }
+
+    // Only the two private channels provide a receiving connection. Direct CLI / RPG reads stay unchanged.
+    JsonObject state(Player p, Player recipient) {
         JsonObject state = new JsonObject(); state.addProperty("schema", 1); state.addProperty("downed", downed(p));
         state.addProperty("radius", RADIUS); state.addProperty("seconds", RESCUE_MS / 1000);
         state.addProperty("instruction", "试炼塔/遗迹地下城组队挑战倒地不退出。存活队友走到倒地坐标4格内，连续停留10秒自动救起，无需点击/命令；上方显示进度与剩余秒数，离开范围重计。金色圈标记救援范围，绿色表示救援进度。清完本层/本室自动复活队友；全队倒下才失败撤离。");
         Team team = team(p.getUniqueId()); JsonArray teammates = new JsonArray();
+        if (recipient != null) {
+            Player observed = recipient == p ? null : plugin.observedPlayer(recipient);
+            var rows = team == null ? new JsonArray() : DownedCompanions.rows(
+                partnership, team.id, team.members, p.getUniqueId(), recipient.getUniqueId(),
+                observed == null ? null : observed.getUniqueId(),
+                id -> DownedCompanionProjection.tracked(recipient, id));
+            state.add("downedCompanions", rows);
+        }
         boolean rescueHere=rescueActive(team,p);
         int count=team==null?0:team.members.size();
         state.addProperty("active",team!=null);state.addProperty("team",team==null?"":team.id);

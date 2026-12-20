@@ -29,7 +29,7 @@ def main():
              "AdventureChoiceTest", "AtomicConfigFileTest",
              "DurableConfigFilesTest", "EconomyPresentationTest", "StashGuidanceCatalogTest", "DungeonEnchantmentsTest",
              "WeaponSkillRollsTest", "EchoCitadelTest", "CryptBuildingRulesTest", "TaskJournalModelTest", "GuildContractRunsTest", "PublicStructureGuardsTest",
-             "TrialGuideTest", "CompanionTrialTest", "CompanionFieldsTest",
+             "TrialGuideTest", "DownedCompanionsTest", "DownedCompanionProjectionTest", "CompanionTrialTest", "CompanionFieldsTest",
              "TrialMobRecoveryTest", "StoryContactTest", "RuinExitPathTest", "DungeonBoundariesTest",
              "DungeonPieceInteriorTest", "ProtectionQueryTest", "DungeonProtectionGuidanceTest",
              "LegacyPointSourcePolicyTest", "DungeonAdviceTest", "WaypointTravelReceiptTest"]
