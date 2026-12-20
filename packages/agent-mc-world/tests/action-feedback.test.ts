@@ -180,6 +180,9 @@ it('keeps pending nutrition separate from decisions and forgets stale samples', 
   const meal={food:0,candidates:0,paused:3}, sample={at:3000,meal,gates:[{tool:'cast:test',until:8500}]};
   const header=actionStateText(undefined,sample,3000)!;
   expect(header).toContain('饥饿0/20 常规候选0 暂停3 先找补给');
+  const checked=actionStateText(undefined,{...sample,meal:{...meal,optionsChecked:true}},3000)!;
+  expect(checked).toContain('已查补给');
+  expect(checked).not.toContain('options food');
   expect(header.split('\n')).toHaveLength(3);
   expect(actionStateText(undefined,{...sample,meal:{...meal,pending:true}},3000)).toContain('进食待核');
   expect(actionStateText(undefined,sample,14000)).toBeNull();

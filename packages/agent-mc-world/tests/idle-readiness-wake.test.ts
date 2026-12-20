@@ -191,6 +191,8 @@ it('uses only live hunger evidence in idle guidance, retaining the goal without 
   expect(describeIdleWork(currentIdleWork({ idleWork }, 12_001))).toEqual([]);
   const render = (patch: object) => describeIdleWork({ ...idleWork, meal: { ...idleWork.meal, ...patch } }).join(' ');
   expect(render({ pending: true })).toContain('勿重发');
+  expect(render({ optionsChecked: true })).toContain('勿循环查询');
+  expect(render({ optionsChecked: true })).not.toContain('mc_options');
   expect(render({ pending: true })).not.toContain('mc_options');
   expect(render({ candidates: 1 })).toContain('核对口粮');
   expect(render({ food: 9 })).toContain('照旧登顶');

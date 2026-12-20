@@ -156,6 +156,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
     const keep = goal ? `原目标 #${goal.slot} v${goal.revision}（${goal.completed}/${goal.total}）保留待核。` : '';
     const action = meal.pending ? '进食待确认，勿重发。'
       : meal.candidates > 0 ? '核对口粮后尝试补给，以实际饱食变化为准。'
+      : meal.optionsChecked ? '补给办法已查过，勿循环查询或重吃未确认的同一份。按已知条件取用可用口粮、就近安全补给或向同伴求援；有危险先避险。'
       : '用 mc_options {"intent":"food"} 比较可行补给，已查过就先做安全的一步并核实结果。';
     return [`饥饿 ${meal.food}/20，常规口粮候选 ${meal.candidates} 件${meal.paused ? '，另有 ' + meal.paused + ' 件暂停尝试' : ''}。${action}${keep}仍须遵守授权、暂停和等待条件。`];
   }

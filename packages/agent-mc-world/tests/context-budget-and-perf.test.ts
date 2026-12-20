@@ -92,6 +92,43 @@ describe('context budget & runtime performance optimizations', () => {
     expect(seg2.cmp).toBe(seg1.cmp);
   });
 
+  it('breaks hungry repeat lookups without caching discovery or hiding changes', async () => {
+    const r = methodHarness('1.21.11');
+    try {
+      const w = r.world as any;
+      const bot = r.bot as any;
+      const meal = { food: 4, candidates: 0, paused: 2 };
+      const options = { schema: 'minecraft-options/v1', context: { sampledAt: 't1', food: 4, carriedFood: 0 },
+        options: [{ id: 'core.food-production', intents: ['food'], title: '补给', evidence: ['original'] }] };
+      w.requestFacts = () => ({ options, readiness: {meal} });
+      const tool = r.world.tools().find(t=>t.name==='mc_options')!;
+      const read = async(role='main') => {
+        const res = await tool.handler({intent:'food'},{role,log:r.host.log} as any) as any;
+        expect(res.failed).not.toBe(true);
+        expect(res.meta.discovery.options).toEqual(options.options);
+        return JSON.parse(res.text);
+      };
+      expect((await read()).options).toHaveLength(1);
+      const first = w.foodLookup.at;
+      options.context.sampledAt='t2';
+      for(let i=0;i<14;i++) expect(await read()).toMatchObject({status:'unchanged',context:{sampledAt:'t2'}});
+      expect(w.foodLookup.at).toBe(first);
+      expect(w.recentlyReadFood(first+60_000,meal)).toBe(false);
+      expect(w.recentlyReadFood(first-1,meal)).toBe(false);
+      expect((await read('other')).options).toHaveLength(1);
+      expect((await read()).options).toHaveLength(1);
+      options.options[0]!.evidence=['new supply'];
+      expect((await read()).options).toHaveLength(1);
+      bot.entity.position.x += 2;
+      expect((await read()).options).toHaveLength(1);
+      w.connectionGeneration++;
+      expect((await read()).options).toHaveLength(1);
+      meal.candidates++;
+      expect((await read()).options).toHaveLength(1);
+      expect((await read()).options).toHaveLength(1);
+    } finally { r.close(); }
+  });
+
   it('compacts mc_options LLM JSON text by lifting shared core source and filtering irrelevant context while preserving full meta', async () => {
     const r = methodHarness('1.21.11');
     try {

@@ -6131,6 +6131,18 @@ export class MinecraftWorld implements World {
   private actionWindow?: ActionWindow;
   protected extensionActionGates(_now: number): ActionGate[] { return []; }
 
+  // One bounded, non-sliding receipt per engine. Reads still re-evaluate all
+  // prerequisites. A repeated lookup never serves a cached fact or restarts the clock.
+  private foodLookup?: { at:number; scope:string; role:unknown; stock:string; digest:string };
+  private foodLookupScope() {
+    const pos = this.bridge?.bot?.entity?.position;
+    return JSON.stringify([this.actionScope(),pos && [Math.floor(pos.x), Math.floor(pos.y), Math.floor(pos.z)]]);
+  }
+  private recentlyReadFood(at:number, meal:{food:number;candidates:number;paused:number}) {
+    const last=this.foodLookup;
+    return !!last && at>=last.at && at-last.at<60_000 && last.scope===this.foodLookupScope()
+      && last.stock===JSON.stringify([meal.food,meal.candidates,meal.paused]);
+  }
   private actionScope(): string {
     const bot = this.bridge?.bot;
     return JSON.stringify([this.connectionGeneration, this.cfg?.activeServer, bot?.username,
@@ -6188,7 +6200,8 @@ export class MinecraftWorld implements World {
       ...(stock?.item && !pending ? {routineItem: stock.item} : {}),
       ...(stock && !stock.candidates && !pending && stock.food > 6 && stock.food <= 16
         ? {noRoutineFood: true as const} : {}),
-      ...(stock && stock.food <= 6 ? {meal:{food:stock.food,candidates:stock.candidates,paused:stock.paused,pending}} : {}) };
+      ...(stock && stock.food <= 6 ? {meal:{food:stock.food,candidates:stock.candidates,paused:stock.paused,pending,
+        ...(this.recentlyReadFood(at,stock) ? {optionsChecked:true as const} : {})}} : {}) };
   }
 
   /** The wait and event paths must identify the same work. A free-form script
@@ -6463,8 +6476,24 @@ export class MinecraftWorld implements World {
             const result = this.drawInspirationGacha();
             return { text: this.toolLog('mc_options', args, JSON.stringify(compactOptionsForText(result))), meta: { discovery: result } };
           }
-          const result = readMinecraftOptions(this.requestFacts()?.options, args);
-          return { text: this.toolLog('mc_options', args, JSON.stringify(compactOptionsForText(result))), meta: { discovery: result } };
+          const facts = this.requestFacts();
+          const result = readMinecraftOptions(facts?.options, args);
+          const compact = compactOptionsForText(result);
+          let text = JSON.stringify(compact);
+          const meal = facts?.readiness?.meal;
+          if (args.intent === 'food' && facts?.options && meal && meal.food <= 6 && !meal.candidates && !meal.pending) {
+            const at=Date.now();
+            const {context, ...rest}=compact as {context?:Record<string,unknown>};
+            const digest=createHash('sha256').update(JSON.stringify({...rest,context:{...context,sampledAt:undefined}})).digest('hex');
+            if (this.recentlyReadFood(at,meal) && this.foodLookup?.role===ctx?.role && this.foodLookup?.digest===digest) {
+              text=JSON.stringify({schema:'minecraft-options/v1',intent:'food',status:'unchanged',context,
+                paused:meal.paused,warning:'同处补给选项无变化，未执行取食。不要反复查表或重吃未确认的同一份。先避险，就近安全取食、制作有配方的食物或向同伴求援；已有补给行动就等回执。'});
+            } else {
+              this.foodLookup={at,scope:this.foodLookupScope(),role:ctx?.role,digest,
+                stock:JSON.stringify([meal.food,meal.candidates,meal.paused])};
+            }
+          }
+          return { text: this.toolLog('mc_options', args, text), meta: { discovery: result } };
         } catch (error) { return { text: String(error), failed: true }; }
       },
       mc_railway: async (args, ctx) => {

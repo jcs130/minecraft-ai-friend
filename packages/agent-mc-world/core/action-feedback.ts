@@ -49,7 +49,7 @@ export type ActionReadiness = {
   routineItem?: string;
   noRoutineFood?: true;
   checkFooting?: true;
-  meal?: { food: number; candidates: number; paused: number; pending?: boolean };
+  meal?: { food: number; candidates: number; paused: number; pending?: boolean; optionsChecked?: true };
 };
 
 function field(value: unknown, key: string): unknown {
@@ -389,7 +389,8 @@ export function actionStateText(
   if (breath) return [...lines,breath].join('\n');
   if (urgent) {
     const units = (v: number) => v > 999 ? '999+' : v;
-    const advice = meal.pending ? '进食待核' : meal.candidates ? '先核对口粮' : '先找补给 ' + prefix + '_options food';
+    const advice = meal.pending ? '进食待核' : meal.candidates ? '先核对口粮'
+      : meal.optionsChecked ? '已查补给，先取食或求援，勿复查' : '先找补给 ' + prefix + '_options food';
     const critical = '饥饿' + meal.food + '/20';
     const full = critical + ' 常规候选' + units(meal.candidates)
       + (meal.paused ? ' 暂停' + units(meal.paused) : '') + ' ' + advice;
