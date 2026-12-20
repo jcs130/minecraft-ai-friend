@@ -1,0 +1,141 @@
+--- a/NativeMaidCompanionSupport.java
++++ b/NativeMaidCompanionSupport.java
+@@ -71,2 +71,7 @@
+-    private UUID rescuing;
+-    boolean rescuing(EntityMaid maid){return maid.getUUID().equals(rescuing);}
++    private final GuardRoster<EntityMaid, Guard> guards =
++        new GuardRoster<>(EntityMaid::getUUID, EntityMaid::getOwnerUUID, Guard::new);
++
++    boolean rescuing(EntityMaid maid) {
++        Guard guard = guards.current(maid);
++        return guard != null && guard.rescuing;
++    }
+@@ -81 +85,0 @@
+-    private Guard guard = new Guard();
+@@ -131,2 +135,3 @@
+-                    String mode = guard.mode == null ? "MELEE" : guard.mode.name();
+-                    if(guard.maid==maid){guard.hits++;guard.lastHit=Instant.now();}
++                    Guard guard = guards.current(maid);
++                String mode = guard == null || guard.mode == null ? "MELEE" : guard.mode.name();
++                    if (guard != null) { guard.hits++; guard.lastHit = Instant.now(); }
+@@ -167,0 +173 @@
++        guards.clear();
+@@ -228 +234,4 @@
+-    boolean closingIn(EntityMaid maid) { return guard.maid == maid && guard.closingIn; }
++    boolean closingIn(EntityMaid maid) {
++        Guard guard = guards.current(maid);
++        return guard != null && guard.closingIn;
++    }
+@@ -230 +239,2 @@
+-        return rescuing(maid) || guard.maid == maid && (guard.pending != null || guard.closingIn);
++        Guard guard = guards.current(maid);
++        return guard != null && (guard.rescuing || guard.pending != null || guard.closingIn);
+@@ -288,0 +299,4 @@
++    private int guardRange(EntityMaid maid, Player owner) {
++        return owner != null && combatPosition(owner, owner.getLocation()) ? Math.max(32, partnerRange(maid)) : partnerRange(maid);
++    }
++
+@@ -290 +304 @@
+-        int range = owner != null && combatPosition(owner, owner.getLocation()) ? Math.max(32, partnerRange(maid)) : partnerRange(maid);
++        int range = guardRange(maid, owner);
+@@ -326 +340,3 @@
+-        if (guard.maid != maid) return;
++        Guard guard = guards.current(maid);
++        if (guard == null) return;
++        guard.rescuing = false;
+@@ -334,0 +351 @@
++        guard.reason = "reset";
+@@ -339,3 +356,8 @@
+-        EntityMaid maid=guard.maid;
+-        if(maid==null||maid.isRemoved()||!maid.isAlive()||!plugin.nativeGuard(maid.getUUID())
+-                || !plugin.sharedDialogueEnabled(maid)
++        guards.pulse(maid -> !maid.isRemoved() && maid.isAlive()
++                && plugin.sharedDialogueEnabled(maid)
++                && (!plugin.nativeExclusive(maid.getUUID()) || plugin.nativeGuard(maid.getUUID()))
++                && HybridMaidPlugin.nativeMaid(Bukkit.getEntity(maid.getUUID())) == maid, this::pulseOne);
++    }
++
++    private void pulseOne(EntityMaid maid, Guard guard) {
++        if(!plugin.nativeGuard(maid.getUUID())
+@@ -355 +377,4 @@
+-        if(plugin.nativeExclusive(maid.getUUID())&&!plugin.nativeGuard(maid.getUUID()))return;
++        if(plugin.nativeExclusive(maid.getUUID())&&!plugin.nativeGuard(maid.getUUID())) {
++            guards.release(maid);
++            return;
++        }
+@@ -357,4 +382 @@
+-        if (guard.maid != maid) {
+-            guard = new Guard();
+-            guard.maid = maid;
+-        }
++        Guard guard = guards.acquire(maid);
+@@ -369 +391,2 @@
+-        rescuing=null;
++        guard.reason = "checking";
++        guard.rescuing = false;
+@@ -376,0 +400,7 @@
++            guard.reason = manualTask ? "owner_selected_task"
++                : owner == null || !owner.isOnline() ? "owner_offline"
++                : owner.isDead() || owner.getGameMode() == GameMode.SPECTATOR ? "owner_unavailable"
++                : !owner.getWorld().equals(maid.getBukkitEntity().getWorld()) ? "different_world"
++                : owner.getLocation().distanceSquared(maid.getBukkitEntity().getLocation()) > Math.pow(guardRange(maid, owner), 2)
++                    ? "owner_out_of_range"
++                : lowHealth(maid) ? "low_health" : "guard_unavailable";
+@@ -382 +412,2 @@
+-            stopNative(maid);restoreHand(maid);clearPlan(maid);rescuing=maid.getUUID();
++            stopNative(maid);restoreHand(maid);clearPlan(maid);guard.rescuing = true;
++            guard.reason = "rescuing_teammate";
+@@ -404,0 +436 @@
++            guard.reason = "no_eligible_target";
+@@ -408,0 +441 @@
++        guard.reason = "target_available";
+@@ -434,0 +468 @@
++            guard.reason = "no_usable_attack";
+@@ -444 +478 @@
+-        Mode suggested = consumeDecision(scene, choices, now);
++        Mode suggested = consumeDecision(guard, scene, choices, now);
+@@ -450 +484 @@
+-        Mode selected = guard.plan != null ? guard.mode : fallback(choices, maid, previous, now);
++        Mode selected = guard.plan != null ? guard.mode : fallback(guard, choices, maid, previous, now);
+@@ -454 +488 @@
+-        if (!use(maid, candidate)) {
++        if (!use(guard, maid, candidate)) {
+@@ -456,0 +491 @@
++            guard.reason = "guard_equipment_changed";
+@@ -470 +505 @@
+-        requestDecision(scene, choices, maid, nearest, now);
++        requestDecision(guard, scene, choices, maid, nearest, now);
+@@ -498,5 +533,2 @@
+-        if (guard.maid != maid) {
+-            guard = new Guard();
+-            guard.maid = maid;
+-        }
+-        if (!use(maid, new Candidate(kit, attempt.enemy(), attempt))) return refusedSpell(maid, spell, "rpg_equipment_changed");
++        Guard guard = guards.acquire(maid);
++        if (!use(guard, maid, new Candidate(kit, attempt.enemy(), attempt))) return refusedSpell(maid, spell, "rpg_equipment_changed");
+@@ -506,0 +539 @@
++        guard.reason = "spell_requested";
+@@ -566 +599 @@
+-    private Mode fallback(Map<Mode, Candidate> choices, EntityMaid maid, Mode previous, long now) {
++    private Mode fallback(Guard guard, Map<Mode, Candidate> choices, EntityMaid maid, Mode previous, long now) {
+@@ -576 +609 @@
+-    private Mode consumeDecision(Scene scene, Map<Mode, Candidate> choices, long now) {
++    private Mode consumeDecision(Guard guard, Scene scene, Map<Mode, Candidate> choices, long now) {
+@@ -589 +622 @@
+-    private void requestDecision(Scene scene, Map<Mode, Candidate> choices, EntityMaid maid, Mob nearest, long now) {
++    private void requestDecision(Guard guard, Scene scene, Map<Mode, Candidate> choices, EntityMaid maid, Mob nearest, long now) {
+@@ -621 +654 @@
+-    private boolean use(EntityMaid maid, Candidate choice) {
++    private boolean use(Guard guard, EntityMaid maid, Candidate choice) {
+@@ -703 +736,2 @@
+-        boolean current = scoped && guard.maid == maid;
++        Guard guard = guards.current(maid);
++        boolean current = scoped && guard != null;
+@@ -715,0 +750,2 @@
++            out.addProperty("rescuing", guard.rescuing);
++            out.addProperty("guardReason", guard.reason);
+@@ -744 +780 @@
+-        EntityMaid maid;
++        boolean rescuing;
+@@ -755,0 +792 @@
++        String reason = "awaiting_native_tick";
