@@ -84,6 +84,7 @@ final class CompanionTrial {
         return members>0 && confirmedDown==members && openWindow && !spent(team) && !fallen(team);
     }
     boolean fallen(String team){return fallen.containsKey(team);}
+    UUID fallenBody(String team) { return fallen.get(team); }
     double hit(String team, UUID maid, double hp, double damage, int tick){
         if (maid==null||team==null||team.isBlank()||!Double.isFinite(damage)||damage<=0
                 ||!Double.isFinite(hp)||hp<=0||fallen(team)) return -1;

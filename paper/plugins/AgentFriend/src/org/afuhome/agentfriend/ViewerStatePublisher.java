@@ -66,7 +66,20 @@ final class ViewerStatePublisher implements Listener {
         this.utilitySpells = utilitySpells;
     }
 
+    private TrialRescueManager subscribedRescue;
+    private final java.util.function.Consumer<UUID> companionRefresh = this::onCompanionChange;
+    private void onCompanionChange(UUID id) {
+        Player member = Bukkit.getPlayer(id);
+        if (member == null || !member.isOnline()) return;
+        publish(member, true);
+        for (Player eye : plugin.attachedEyes(member)) {
+            if (plugin.observedPlayer(eye) == member) publish(eye, true);
+        }
+    }
+
     void start() {
+        subscribedRescue = plugin.trialRescue();
+        if (subscribedRescue != null) subscribedRescue.listenCompanionState(companionRefresh);
         Bukkit.getMessenger().registerOutgoingPluginChannel(plugin, CHANNEL);
         Bukkit.getMessenger().registerOutgoingPluginChannel(plugin, LEGACY_CHANNEL);
         Bukkit.getPluginManager().registerEvents(this, plugin);
@@ -74,6 +87,8 @@ final class ViewerStatePublisher implements Listener {
     }
 
     void stop() {
+        if (subscribedRescue != null) subscribedRescue.forgetCompanionState(companionRefresh);
+        subscribedRescue = null;
         if (pollTask != null) pollTask.cancel();
         Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, CHANNEL);
         Bukkit.getMessenger().unregisterOutgoingPluginChannel(plugin, LEGACY_CHANNEL);
@@ -122,7 +137,7 @@ final class ViewerStatePublisher implements Listener {
         boolean observer = plugin.isObserver(player);
         Player subject = observer ? observed : player;
         JsonObject root;
-        if (subject != null) root = buildState(subject);
+        if (subject != null) root = buildState(subject, player);
         else {
             root = new JsonObject(); root.addProperty("schemaVersion", 1);
             root.add("mana", JsonNull.INSTANCE); root.add("skills", new JsonArray());
@@ -175,7 +190,7 @@ final class ViewerStatePublisher implements Listener {
         return listening.contains(LEGACY_CHANNEL) && !listening.contains(CHANNEL);
     }
 
-    private JsonObject buildState(Player player) {
+    private JsonObject buildState(Player player, Player recipient) {
         JsonObject root = new JsonObject();
         root.addProperty("schemaVersion", 1);
         if(plugin.nativeRpg().selected()){
@@ -215,7 +230,7 @@ final class ViewerStatePublisher implements Listener {
                 }
             }
             root.add("foundation",FoundationGrowth.view(player));
-            if(plugin.trialRescue()!=null)root.add("rescue",plugin.trialRescue().state(player));
+            if(plugin.trialRescue()!=null)root.add("rescue",plugin.trialRescue().state(player, recipient));
             root.addProperty("keepInventory",Boolean.TRUE.equals(player.getWorld().getGameRuleValue(org.bukkit.GameRule.KEEP_INVENTORY)));
         }else{
             SkillsUser user=AuraSkillsApi.get().getUser(player.getUniqueId());
@@ -238,7 +253,7 @@ final class ViewerStatePublisher implements Listener {
 
     String snapshot(Player player){
         if(!Bukkit.isPrimaryThread())throw new IllegalStateException("main thread required");
-        JsonObject state=buildState(player);state.addProperty("playerUuid",player.getUniqueId().toString());
+        JsonObject state=buildState(player, null);state.addProperty("playerUuid",player.getUniqueId().toString());
         byte[] payload=encodeBounded(state);
         if(payload==null)throw new IllegalStateException("viewer state too large");
         return new String(payload,StandardCharsets.UTF_8);
