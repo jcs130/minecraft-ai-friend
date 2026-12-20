@@ -366,6 +366,7 @@ async def serve(file):
     attempts = GoalAttempts(journal, body_id)
     progression = ProgressGate(journal, body_id)
     skills = SkillSequence(body, journal, body_id, control, in_flight, send, attempts=attempts)
+    control.skills_busy = lambda: skills.busy
 
     def saved_action(rid):
         row = journal.db.execute("SELECT action FROM dispatch WHERE body=? AND id=?", (body_id, rid)).fetchone()

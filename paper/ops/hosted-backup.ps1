@@ -120,13 +120,19 @@ function Get-HostedBackupShared($State, [switch]$Drained) {
 }
 
 function Add-HostedBackupHold($State) {
-    $stream = [IO.File]::Open($State.Profile.sharedHold, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    # The reader treats a partial/empty marker as an ordinary operator stop.
+    # Publish complete bytes without ever replacing another owner's pause.
+    $temp = $State.Profile.sharedHold + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    $stream = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
     try {
-        $bytes = [Text.Encoding]::UTF8.GetBytes($State.Operation)
-        $stream.Write($bytes, 0, $bytes.Length)
-        $stream.Flush($true)
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes($State.Operation)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        [IO.File]::Move($temp,$State.Profile.sharedHold)
         $State.OwnsHold = $true
-    } finally { $stream.Dispose() }
+    } finally { [IO.File]::Delete($temp) }
 }
 
 function Remove-HostedBackupHold($State) {
@@ -134,6 +140,35 @@ function Remove-HostedBackupHold($State) {
     if ([IO.File]::ReadAllText($State.Profile.sharedHold) -cne $State.Operation) { throw 'Hosted backup lost ownership of resident hold' }
     [IO.File]::Delete($State.Profile.sharedHold)
     $State.OwnsHold = $false
+    if ($State.Proof) {
+        # Only this operation's file. A stale receipt cannot satisfy another nonce.
+        try { [IO.File]::Delete($State.Proof) } catch { Write-Warning 'Lease receipt cleanup deferred' }
+    }
+}
+
+function Test-HostedBackupLease($State) {
+    if (-not $State.OwnsHold -or [IO.File]::ReadAllText($State.Profile.sharedHold) -cne $State.Operation) { return $false }
+    if (-not $State.Proof) { return $true } # A distinct seat pause file does not revoke this port.
+    if (-not [IO.File]::Exists($State.Proof)) { return $false }
+    $proof = Read-HostedBackupJson $State.Proof
+    return ($proof.schema -eq 1 -and $proof.operation -ceq $State.Operation -and
+        $proof.roleUuid -ceq $State.Body -and $proof.epoch -eq $State.OriginalEpoch -and
+        $proof.idle -is [bool] -and $proof.idle -and
+        [math]::Abs([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [long]$proof.checkedAtMs) -le 10000)
+}
+
+function Test-HostedBackupDrain($State) {
+    if ((Get-HostedBackupListener 25565) -ne $State.OriginalGamePid -or
+        -not (Get-HostedBackupShared $State -Drained)) { return $false }
+    $loop = Get-HostedBackupLoop $State
+    if (-not $loop.paused -or $loop.phase.state -cne 'idle' -or -not (Test-HostedBackupLease $State)) { return $false }
+    $facts = Read-HostedBackupNative $State -Drain
+    return ($facts.roleUuid -ceq $State.Body -and $facts.ready -is [bool] -and $facts.ready -and
+        $facts.fenced -is [bool] -and $facts.fenced -and $facts.mode -ceq 'harness' -and
+        $facts.epoch -eq $State.OriginalEpoch -and $facts.workPending -is [bool] -and -not $facts.workPending -and
+        $facts.originalReceipts -is [array] -and @($facts.originalReceipts | Where-Object {
+            $_.state -cnotin @('completed','failed','blocked','cancelled')
+        }).Count -eq 0 -and (Test-HostedBackupLease $State))
 }
 
 function Resume-HostedBackup($State, [bool]$GameReady, [string]$Terminal = 'complete') {
@@ -187,6 +222,10 @@ function Stop-HostedBackupWork($Profile, [int]$GamePid) {
         $native.mode -cne 'harness' -or $native.epoch -le 0) {
         throw 'Original native fence is unavailable before backup'
     }
+    $state.OriginalEpoch = $native.epoch
+    if ($seat.maintenanceFile -and [IO.Path]::GetFullPath($seat.maintenanceFile) -ieq [IO.Path]::GetFullPath($Profile.sharedHold)) {
+        $state.Proof = $Profile.sharedHold + '.lease-' + $state.Operation.Split(':')[1]
+    }
     $state.WasPaused = (Get-HostedBackupLoop $state).paused
     Write-HostedBackupIntent $state 'prepared' -Begin
     $pauseAcknowledged = $state.WasPaused
@@ -201,17 +240,9 @@ function Stop-HostedBackupWork($Profile, [int]$GamePid) {
         Write-HostedBackupIntent $state 'draining_writers'
         if (-not (Wait-HostedBackup {
             try {
-                if ((Get-HostedBackupListener 25565) -ne $GamePid -or -not (Get-HostedBackupShared $state -Drained)) { return $false }
-                $loop = Get-HostedBackupLoop $state
-                if (-not $loop.paused -or $loop.phase.state -cne 'idle') { return $false }
-                $facts = Read-HostedBackupNative $state -Drain
-                $facts.roleUuid -ceq $state.Body -and $facts.ready -eq $true -and $facts.fenced -eq $true -and
-                    $facts.mode -ceq 'harness' -and $facts.epoch -eq $native.epoch -and $facts.workPending -eq $false -and
-                    $null -ne $facts.originalReceipts -and @($facts.originalReceipts | Where-Object {
-                        $_.state -cnotin @('completed','failed','blocked','cancelled')
-                    }).Count -eq 0
+                Test-HostedBackupDrain $state
             } catch { $false }
-        } 125)) { throw 'Hosted work or original receipt is still outstanding; cold backup skipped' }
+        } 125)) { throw 'Hosted lease, work or original receipt is still outstanding; cold backup skipped' }
         Write-HostedBackupIntent $state 'writers_drained'
         $state
     } catch {

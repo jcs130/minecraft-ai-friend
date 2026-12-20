@@ -990,6 +990,7 @@ function Backup-Server($HostedProfile) {
                 $humans = @(HumanPlayers)
                 if ($humans.Count) { Log "Backup skipped: human joined during hosted drain: $($humans -join ', ')"; return }
                 if (Test-ContentChallengeActive $announcedContent) { Log 'Backup skipped: dungeon run became active during hosted drain'; return }
+                if (-not (Test-HostedBackupDrain $hostedBackup)) { throw 'Hosted control changed after activity checks; cold backup skipped' }
             }
             $proceed = $true
         } finally {

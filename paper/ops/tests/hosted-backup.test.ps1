@@ -42,6 +42,8 @@ function Reset-Case {
     $script:recover = $true
     $script:readState = 'blocked'
     $script:workPending = $false
+    $script:loseAtFinal = $false
+    $script:hasSharedMarker = $false
     $script:worldOnline = $true
     $script:controllerOnline = $true
     $script:losePauseAck = $false
@@ -52,7 +54,7 @@ function Reset-Case {
 }
 function Read-HostedBackupJson($Path) {
     switch ($Path) {
-        'fixture-seat' { @{bodyId=$role} }
+        'fixture-seat' { if ($script:hasSharedMarker) { @{bodyId=$role;maintenanceFile=$profile.sharedHold} } else { @{bodyId=$role} } }
         'fixture-supervisor' { if ($script:drainedSupervisor) { $script:drainedSupervisor } else { @{children=@{npc=@{pid=5004}}} } }
         'fixture-shared' { if ($script:drainedShared) { $script:drainedShared } else { @{pid=5005} } }
         default { Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
@@ -74,6 +76,7 @@ function Get-HostedBackupLoop($State, $Operation) {
 function Read-HostedBackupNative($State, [switch]$Drain) {
     $value = @{roleUuid=$role;ready=$true;fenced=$true;mode='harness';epoch=2;workPending=$script:workPending}
     if ($Drain) {
+        if ($script:loseAtFinal -and $script:calls.Contains('result:original-request')) { $value.epoch++ }
         $script:calls.Add('result:original-request')
         $value.originalReceipts = @(@{id='original-request';state=$script:readState})
     }
@@ -102,6 +105,17 @@ function Relocation-NewPrivateTarget { throw 'fixture backup copy failure' }
 try {
     Reset-Case
     $held = Stop-HostedBackupWork $profile $script:game
+    $held.Proof = Join-Path $work 'receipt'
+    $good = @{operation=$held.Operation;schema=1;roleUuid=$role;epoch=2;idle=$true;checkedAtMs=[datetimeoffset]::UtcNow.ToUnixTimeMilliseconds()}
+    Assert (-not (Test-HostedBackupLease $held)) 'Missing acknowledgment blocks backup'
+    foreach($key in @('operation','schema','roleUuid','epoch','idle','checkedAtMs')){
+        $bad=$good.Clone()
+        $bad[$key]=0
+        $bad|ConvertTo-Json|Set-Content $held.Proof -Encoding UTF8
+        Assert (-not (Test-HostedBackupLease $held)) "Wrong proof $key accepted"
+    }
+    $good|ConvertTo-Json|Set-Content $held.Proof -Encoding UTF8
+    Assert (Test-HostedBackupLease $held) 'Matching lease evidence not accepted'
     Assert ($held.OwnsHold -and $script:paused) 'Original loop and shared work must be paused'
     Assert ($script:calls -join ',' -ceq 'pause,result:original-request') 'Drain must read the existing ID exactly'
     $script:game = 6000
@@ -115,6 +129,16 @@ try {
     Resume-HostedBackup $held $true
     Assert ($script:paused -and ('resume' -cnotin $script:calls)) 'An existing operator pause must stay set'
 
+    Reset-Case
+    $script:hasSharedMarker=$true
+    $blocked=$false
+    try { Backup-Server $profile } catch { $blocked=$_ -match 'still outstanding' }
+    Assert ($blocked -and ('stop-game' -cnotin $script:calls)) 'A legacy running bridge cannot permit a shared-marker shutdown'
+    Reset-Case
+    $script:loseAtFinal=$true
+    $blocked=$false
+    try { Backup-Server $profile } catch { $blocked=$_ -match 'control changed' }
+    Assert ($blocked -and ('stop-game' -cnotin $script:calls) -and -not $script:paused) 'Late lease change must abort without a stop'
     Reset-Case
     $script:readState = 'unknown'
     $blocked = $false
@@ -131,7 +155,7 @@ try {
     $copyFailed = $false
     try { Backup-Server $profile } catch { $copyFailed = $_ -match 'backup copy failure' }
     Assert ($copyFailed -and $script:game -eq 6000 -and -not $script:paused -and -not (Test-Path $profile.sharedHold)) 'Copy failure must still restart the game and restore the writers'
-    Assert ($script:calls -join ',' -ceq 'pause,result:original-request,stop-game,start-game,resume') 'Ordered handoff changed'
+    Assert ($script:calls -join ',' -ceq 'pause,result:original-request,result:original-request,stop-game,start-game,resume') 'Ordered handoff changed'
 
     Reset-Case
     $script:recover = $false
