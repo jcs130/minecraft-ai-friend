@@ -1,4 +1,7 @@
 # World entities only. Tab-list names, chat, terrain and sound are not an anti-cheat sandbox.
+# Use native player and mob tracking through terrain. False restores geometric checks.
+# Items, private displays, spectator rules and other plugins' hides remain unchanged.
+native-living-tracking: true
 radius: 64
 check-interval-ticks: 4
 max-checks-per-tick: 128

@@ -77,6 +77,7 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
     private NativeTracking tracking;
     private BukkitTask tickTask;
     private double radiusSquared;
+    private boolean nativeLivingTracking;
     private int interval, maxChecks, maxVisits;
     private long budgetNanos;
     private int budgetTick = Integer.MIN_VALUE, tickChecks, peakChecks;
@@ -85,6 +86,7 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
 
     @Override public void onEnable() {
         saveDefaultConfig();
+        nativeLivingTracking = getConfig().getBoolean("native-living-tracking", true);
         double radius = getConfig().getDouble("radius", 64);
         interval = getConfig().getInt("check-interval-ticks", 4);
         maxChecks = getConfig().getInt("max-checks-per-tick", 128);
@@ -116,6 +118,7 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
                 var work = NearbyEntities.work();
                 long targets = viewers.values().stream().mapToLong(v -> v.targets.size()).sum();
                 sender.sendMessage("MC_VISION {\"enabled\":" + running + ",\"viewers\":" + viewers.size()
+                        + ",\"nativeLivingTracking\":" + nativeLivingTracking
                         + ",\"platform\":\"" + tracking.platform() + "\",\"queuedViewers\":" + roundRobin.size()
                         + ",\"targets\":" + targets + ",\"checks\":" + checks + ",\"hides\":" + hides
                         + ",\"shows\":" + shows + ",\"deferred\":" + deferrals
@@ -157,6 +160,13 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
         return target.isVisibleByDefault() && (target instanceof LivingEntity || target instanceof Item);
     }
 
+    // Bukkit player facades include Citizens avatars. Use the underlying Mob type
+    // for modded bodies whose CraftBukkit wrapper may only expose LivingEntity.
+    private boolean nativeLiving(Entity target) {
+        return nativeLivingTracking && (target instanceof Player
+                || ((CraftEntity) target).getHandle() instanceof net.minecraft.world.entity.Mob);
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onTrack(PlayerTrackEntityEvent event) {
         Viewer viewer = ensureViewer(event.getPlayer());
@@ -171,13 +181,16 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
         // A rejected spatial pairing can be retried by Paper every tick. Reuse
         // this filter's current decision instead of treating budget deferral as
         // a new hide of an already-visible player.
-        if (!checkNewPair && target.nextCheck > Bukkit.getCurrentTick()) {
+        // No ray is needed for a native pair. A spent ray budget must not
+        // manufacture a hide, or let an earlier visible decision mask invisibility.
+        boolean direct = nativeLiving(entity);
+        if (!direct && !checkNewPair && target.nextCheck > Bukkit.getCurrentTick()) {
             if (target.hidden) { event.setCancelled(true); forgetCancelledPair(viewer, target); }
             return;
         }
         boolean visible;
         if (target.revealUntil > System.currentTimeMillis()) visible = true;
-        else if (reserve()) visible = visible(viewer, target, false);
+        else if (direct || reserve()) visible = visible(viewer, target, false);
         else { deferrals++; visible = false; }
         target.nextCheck = Bukkit.getCurrentTick() + interval;
         if (!visible) {
@@ -205,6 +218,11 @@ public final class AgentVisionPlugin extends JavaPlugin implements Listener, Age
             if (entity.level() != observer.level() || distance > radiusSquared) {
                 target.clearOcclusion();
                 return false;
+            }
+            if (nativeLiving(target.entity)) {
+                // Pairing, range, world, private entities and other plugins'
+                // visibility still apply. Only the terrain ray is omitted.
+                return !entity.isSpectator() && !entity.isInvisible() && !entity.isInvisibleTo(observer);
             }
             boolean sight = NearbyEntities.visibleTo(observer, entity);
             if (target.occlusion == null) return sight;
