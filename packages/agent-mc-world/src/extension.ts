@@ -34,6 +34,7 @@ export { acceptedIdleWork, currentIdleWork, describeIdleWork, idleTaskEffect, ty
 export { preferExistingRoute, type TravelRoutePreference } from '../core/travel.ts';
 export type { RouteProbe } from '../core/skill-context.ts';
 export { HOSTILE } from '../core/melee.ts';
+export { botMaxHealth } from '../core/entity-threat.ts';
 export { piglinIsHostile } from '../core/piglin.ts';
 export type { BlockProtectionPort, ProtectReply } from '../core/protection-port.ts';
 export { MinecraftWorldProxy } from '../core/proxy.ts';

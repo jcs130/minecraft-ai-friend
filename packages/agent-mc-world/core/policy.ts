@@ -339,7 +339,7 @@ const POLICY_FIELDS: readonly PolicyField[] = [
     '挨打只播报不自动撤退生物名单：数组或 "default"（默认 ender_dragon）',
     'reportOnly ["ender_dragon",...] | "default" 挨打只报告不触发自动撤退的生物名单。'),
   enumField('onHurt', ON_HURT_MODES,
-    '受击反应：default 无可用装备时撤退；fight 尽量还手，空手仅防卫近身单怪；flee 立刻撤退；report 只报不打断任务；ignore 忽略',
+    '受击反应：default 无可用装备时撤退；fight 尽量还手，空手仅防卫近身单怪；flee 临时立刻撤退（90秒，重连失效）；report 只报不打断任务；ignore 忽略',
     'onHurt    "default" | "fight" | "flee" | "report" | "ignore"  受击后的自主决策模式。'),
   enumField('stopMode', STOP_MODES,
     'mc_stop 停止战斗时的行为：retreat 撤离（默认）；halt 原地收手',
@@ -397,7 +397,7 @@ export const POLICY_DOC = [
   ...POLICY_FIELDS.map((f) => f.doc),
   `方块/物品与实体一律用英文 id(dirt、torch、warden、sculk_sensor)。
 料不在包里的那一条就不做,不算受阻;做过的进收工回执报数。
-回执列出当前生效的规矩，未修改项显示默认值；fight/fleeHealth 与反射及保底开关重启回默认，其余设置跨重启保留。`,
+回执列出当前生效的规矩，未修改项显示默认值；onHurt:flee 临时90秒，fight/fleeHealth 与反射及保底开关重启回默认，其余设置跨重启保留。`,
 ].join('\n');
 
 /**
@@ -539,7 +539,7 @@ const ANTI_LAVA_ZH: Record<ReflexMode, string> = { default: '防烧逃逸沿宿�
 const ON_HURT_ZH: Record<OnHurtMode, string> = {
   default: '受击处理沿默认规则',
   fight: '受击优先还手',
-  flee: '受击立刻撤退',
+  flee: '受击立刻撤退（临时90秒，重连失效）',
   report: '受击只报告不打断任务',
   ignore: '受击忽略不接管',
 };
@@ -714,6 +714,8 @@ export function loadPolicyReport(file: string | null): PolicyLoad {
     }
     if (isVolatilePolicy(f.key)) continue;
     const v = data[f.key];
+    // Older ledgers persisted emergency flight even after fight reset to armed.
+    if (f.key === 'onHurt' && v === 'flee') continue;
     if (v === undefined || v === null) continue;
     const r = f.parse(v);
     if (!('why' in r)) (out as unknown as Record<string, unknown>)[f.key] = r.value;
@@ -747,6 +749,11 @@ export function renderFightRollback(prev: FightMode): string {
  */
 export class PolicyBook {
   private s: PolicySettings;
+  // Overlay a short escape order on the durable preference. Other policy
+  // updates must neither persist it nor renew the deadline.
+  private fleeUntil = 0;
+
+  clearTemporaryFlight(): void { this.fleeUntil = 0; }
   /** 载入时磁盘带来的非默认项至今没被动过 —— 连入播报据此点明来路 */
   private restoredFromDisk: boolean;
   /** 载入时被丢掉的 `fight` 档,等着连入播报取走(取过就清) */
@@ -779,6 +786,7 @@ export class PolicyBook {
   get(): PolicySettings {
     return {
       ...this.s,
+      onHurt: this.fleeUntil > Date.now() ? 'flee' : this.s.onHurt,
       scaffold: this.s.scaffold ? [...this.s.scaffold] : null,
       light: this.s.light ? [...this.s.light] : null,
       reserve: [...this.s.reserve],
@@ -791,7 +799,8 @@ export class PolicyBook {
 
   /** 给哪一格就改哪一格;没给的一个字都不动 */
   set(patch: Partial<PolicySettings>): void {
-    this.s = { ...this.s, ...patch };
+    if (patch.onHurt !== undefined) this.fleeUntil = patch.onHurt === 'flee' ? Date.now() + 90_000 : 0;
+    this.s = { ...this.s, ...patch, onHurt: patch.onHurt === 'flee' ? this.s.onHurt : patch.onHurt ?? this.s.onHurt };
     this.restoredFromDisk = false;
     // 她自己重新拧了这一格,回弹就没什么可报的了 —— 再报只会把人绕晕
     if (patch.fight !== undefined) this.droppedFight = null;
@@ -799,7 +808,7 @@ export class PolicyBook {
   }
 
   stat(): string {
-    const env = renderPolicyEnv(this.s);
+    const env = renderPolicyEnv(this.get());
     if (!this.file || !existsSync(this.file)) return env === '' ? '(全默认)' : '非默认(未落盘)';
     const kb = (statSync(this.file).size / 1024).toFixed(1);
     return `${env === '' ? '全默认' : '有非默认项'} / ${kb}KB`;

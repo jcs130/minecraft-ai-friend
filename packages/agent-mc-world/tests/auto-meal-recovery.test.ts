@@ -309,3 +309,31 @@ it('exposes a real routine item before starvation, without promoting a pause, cu
   expect(mealSnapshot(empty.bot,true)?.item).toBeUndefined();
   expect(r.consume).not.toHaveBeenCalled();
 });
+
+it.each(['confirmed', 'no debit', 'no nutrition'] as const)('uses offhand food without swapping a protected hotbar item: %s', async mode => {
+  const r = rig(12);
+  const beef = r.stack('cooked_beef', 3);
+  const equip = vi.fn(), deactivateItem = vi.fn();
+  r.bot.inventory.slots[45] = beef as never;
+  const activateItem = vi.fn((off: boolean) => {
+    if (!off) throw Error('wrong hand');
+    r.bot.usingHeldItem = true;
+    setTimeout(() => {
+      if (mode !== 'no debit') beef.count--;
+      if (mode !== 'no nutrition') r.bot.food += 8;
+    }, 1600);
+  });
+  Object.assign(r.bot, { heldItem: r.unrelated, activateItem, deactivateItem, equip,
+    supportFeature: (feature: string) => feature === 'useItemWithOwnPacket' });
+  const meal = skillEat(r.bot, beef.name);
+  const result = mode === 'confirmed' ? expect(meal).resolves.toContain('12 → 20')
+    : expect(meal).rejects.toMatchObject({ code: 'food-consumption-unconfirmed' });
+  await vi.advanceTimersByTimeAsync(3050);
+  await result;
+  expect(activateItem).toHaveBeenCalledTimes(1);
+  expect(activateItem).toHaveBeenCalledWith(true);
+  expect(r.bot.heldItem).toBe(r.unrelated);
+  expect(equip).not.toHaveBeenCalled();
+  expect(r.consume).not.toHaveBeenCalled();
+  if (mode !== 'confirmed') expect(pausedMeals(r.bot, [beef])).toContain(beef.name);
+});

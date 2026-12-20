@@ -12650,6 +12650,7 @@ export class MinecraftWorld implements World {
     this.hookBotEvents(bot);
     this.observeWorldRestriction();
     for (const record of this.viewerActivity.snapshot()) publishViewerActivity(bot, record);
+    this.policy.clearTemporaryFlight();
     this.extensionSpawn(bot);
     this.diag.write({
       lane: 'link', event: 'spawn',

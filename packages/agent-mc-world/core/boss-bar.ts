@@ -38,7 +38,16 @@ function statusPhase(title: string, durations: boolean) {
     clocks.push(Number(min ?? 0) * 60 + Number(only ?? sec ?? 0));
     return '<clock> left';
   });
-  const phase = withTimers.replace(labeledClock, (_token, label: string, min: string, sec: string) => {
+  // Some status bars send the same measurement three ways (percent,
+  // decimal seconds left and the bar value), often in different packets.
+  // Fold only an adjacent pair. Keep the participant, phase and final 100%.
+  const paired = !durations ? withTimers : withTimers.replace(
+    /(^|\s)(100|[1-9]?\d)%(\s*[·|｜-]\s*剩[余餘]\s*)(\d{1,4}(?:\.\d{1,3})?)\s*秒(?=$|[\s|｜·])/gu,
+    (_token, lead: string, percent: string, label: string, seconds: string) => {
+      clocks.push(Number(seconds));
+      return lead + (percent === '100' ? '100%' : '<progress>') + label + '<seconds>';
+    });
+  const phase = paired.replace(labeledClock, (_token, label: string, min: string, sec: string) => {
     clocks.push(Number(min) * 60 + Number(sec));
     return label + '<clock>';
   }).replace(standaloneClock, '$1<clock>').replace(compassTracker, (_token, rawDist: string, worldLabel?: string) => {

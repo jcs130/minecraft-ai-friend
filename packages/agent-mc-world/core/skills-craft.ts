@@ -16,7 +16,7 @@ import { gridText, zhErrorText } from './receipt.ts';
 import {
   CRAFT_SETTLE_MS, INVENTORY_SLOTS, awaitCraftGain, invCount, invCountById, invGains,
   invItemNamed, invSnapshot, invVariantGains, invVariantSnapshot,
-  itemsInReach, namedLike, noSuchItem, offHandItem, playerInvIn,
+  itemsInReach, namedLike, noSuchItem, offHandItem, playerInvIn, type InvItem,
 } from './inventory.ts';
 import { Vec3 } from 'vec3';
 import { currentEyeHeight } from './perception-sight.ts';
@@ -605,7 +605,26 @@ function newEffectText(bot: Bot, before: Map<number, ActiveEffect>): string {
   return changed.length ? `;进食后观察到状态:${changed.join('、')}` : '';
 }
 
-export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: () => void): Promise<string> {
+// A number-key swap can be refused by the server (e.g. a bound hotbar item).
+// Use the existing offhand directly. Never infer consumption from use_item.
+export async function eatStack(bot: Bot, food: InvItem, checkActive?: () => void, clearTarget = false): Promise<string> {
+  checkActive?.();
+  const off = food === offHandItem(bot) && typeof bot.activateItem === 'function'
+    && bot.supportFeature?.('useItemWithOwnPacket') && !bot.supportFeature?.('useItemWithBlockPlace');
+  if (!off) {
+    try { await equipHandConfirmed(bot, food, checkActive); }
+    catch (error) {
+      checkActive?.();
+      if ((isInventoryClickError(error) || (error instanceof SkillBlocked && error.code === 'inventory-click-sync'))
+        && !DRINKABLES[food.name]) pauseAutomaticMeal(bot, food.name);
+      throw error;
+    }
+  }
+  if (clearTarget) await clearMealTarget(bot, checkActive);
+  return consumeHeldFood(bot, food.name, checkActive, off ? food : undefined);
+}
+
+export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: () => void, off?: InvItem): Promise<string> {
   foodName = nativeFoodId(foodName);
   // 牛奶这类东西不给饱食度,拿 food 读数当结果就是编:它的结果是状态效果没了、
   // 手里剩个空桶(见 DRINKABLES)。判成没成仍用同一条「包里少了一个」的因果事实。
@@ -613,9 +632,11 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
   const before = bot.food;
   const saturationBefore = bot.foodSaturation;
   const effectsBefore = activeEffects(bot);
-  const bagBefore = invCount(bot, (n) => n === foodName);
+  const held = () => off ? offHandItem(bot) : bot.heldItem;
+  const count = (name: string) => itemsInReach(bot).reduce((n, s) => n + (s.name === name ? s.count : 0), 0);
+  const bagBefore = count(foodName);
   let namedNoDebit = false;
-  const emptyBefore = drink ? invCount(bot, (n) => n === drink.empty) : 0;
+  const emptyBefore = drink ? count(drink.empty) : 0;
   const entityBefore = bot.entity;
   let windowChanged = Boolean(bot.currentWindow), completed = false;
   const unconfirmed = (detail: string): SkillBlocked => new SkillBlocked(
@@ -629,8 +650,9 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     if (bot.health <= 0 || bot.entity !== entityBefore) throw unconfirmed('生命或身体实例已变化');
   };
   checkState();
-  if (bot.heldItem?.name !== foodName || bagBefore <= 0) {
-    throw new SkillBlocked(`进食前主手没有确认拿着${zhName(foodName)}，未使用物品`, [], 'server', 'use-hand-changed');
+  if (held()?.name !== foodName || bagBefore <= 0
+    || (off && (off !== offHandItem(bot) || bot.usingHeldItem || bot.inventory.selectedItem))) {
+    throw new SkillBlocked(`进食前${off ? '副手' : '主手'}没有确认拿着${zhName(foodName)}，未使用物品`, [], 'server', 'use-hand-changed');
   }
   // Native consume also resolves on heldItemChanged. Only the matching own
   // consume status, nutrition or returned drink container can corroborate loss.
@@ -641,7 +663,10 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
   bot._client?.on('entity_status', onStatus);
   bot.on('windowOpen', onWindow);
   try {
-    try { await bot.consume(); } catch (err) {
+    try {
+      if (off) bot.activateItem(true);
+      else await bot.consume();
+    } catch (err) {
       checkState();
       const message = (err as Error).message;
       if (message === 'Food is full' && bot.food === 20) return `饥饿已经是 ${bot.food}/20,吃不下,没吃`;
@@ -649,27 +674,28 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
       throw new SkillBlocked(`吃不下去: ${zhErrorText(message)}`);
     }
     const confirmed = (): boolean => completed || bot.food > before
-      || bot.foodSaturation > saturationBefore || Boolean(drink && invCount(bot, n => n === drink.empty) > emptyBefore);
+      || bot.foodSaturation > saturationBefore || Boolean(drink && count(drink.empty) > emptyBefore);
     const settle = Date.now() + EAT_SETTLE_MS;
     while (Date.now() < settle) {
       checkState();
-      const removed = bagBefore - invCount(bot, n => n === foodName);
+      const removed = bagBefore - count(foodName);
       if (removed !== 0 && (removed !== 1 || confirmed())) break;
       await sleep(50);
     }
     // Inventory, health and effects arrive in separate server packets.
     await sleep(200);
     checkState();
-    const bagAfter = invCount(bot, n => n === foodName), removed = bagBefore - bagAfter;
+    const bagAfter = count(foodName), removed = bagBefore - bagAfter;
     if (removed !== 1) {
-      namedNoDebit = removed === 0 && bot.heldItem?.name === foodName && !!itemCustomName(bot.heldItem);
+      const remaining = held();
+      namedNoDebit = removed === 0 && remaining?.name === foodName && !!itemCustomName(remaining);
       const qualifier = namedNoDebit ? '命名变体未扣减，原版 ID 不能证明可食；换其他口粮或补给。' : '';
       throw unconfirmed(`${qualifier}${zhName(foodName)}随身数量 ${bagBefore} → ${bagAfter}，一次应只消耗一个；饥饿 ${before} → ${bot.food}/20`);
     }
     if (!confirmed()) throw unconfirmed(`食物少了一个，但未收到本人进食完成或营养变化，饥饿 ${before} → ${bot.food}/20`);
     if (drink) {
       // 空桶回没回包里也照报；喝奶不记入「上次进食」。
-      const emptyAfter = invCount(bot, (n) => n === drink.empty);
+      const emptyAfter = count(drink.empty);
       const back = emptyAfter > emptyBefore
         ? `,${zhName(drink.empty)}回到包里(现在 ${emptyAfter} 个)`
         : `,但包里的${zhName(drink.empty)}还是 ${emptyAfter} 个`;
@@ -685,6 +711,10 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
   } finally {
     bot._client?.removeListener('entity_status', onStatus);
     bot.removeListener('windowOpen', onWindow);
+    if (off && !completed && bot.usingHeldItem && bot.entity === entityBefore && offHandItem(bot) === off) {
+      // Never release a newer owner's shield/bow when this meal was cancelled.
+      try { checkActive?.(); bot.deactivateItem(); } catch { /* keep original result */ }
+    }
   }
 }
 
@@ -743,16 +773,16 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
   if (retryMs) throw new SkillBlocked(`命名 ${itemName} 连续未扣减，未再次使用；换其他口粮或补给。相同存量冷却 ${Math.ceil(retryMs / 1000)} 秒`,
     [], 'server', 'food-consumption-unconfirmed');
   const matching = stacks.filter(item => item.name === itemName && item.count > 0);
-  const food = matching.find(item => !itemCustomName(item)) ?? matching[0];
+  const plain = matching.filter(item => !itemCustomName(item));
+  const food = plain.find(item => item === bot.heldItem) ?? plain.find(item => item === offHandItem(bot))
+    ?? plain[0] ?? matching[0];
   if (!food) {
     // 手边还有什么能吃是她下一单要用的事实;一样都没有就是「包里没有任何食物」那一句
     if (!inventoryReadConfirmed(bot)) throw noSuchItem(bot, itemName);
     throw new SkillBlocked(`包里没有点名的${zhName(itemName)};${edibleInBag(bot) ?? '包里没有任何食物'}`,
       [], 'local', 'inventory-selector-unmatched');
   }
-  await equipHandConfirmed(bot, food, checkActive);
-  await clearMealTarget(bot, checkActive);
-  return consumeHeldFood(bot, itemName, checkActive);
+  return eatStack(bot, food, checkActive, true);
 }
 
 /** 按名字拿到手上 */

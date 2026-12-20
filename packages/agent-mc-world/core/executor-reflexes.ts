@@ -1970,7 +1970,7 @@ export class Reflexes {
     try {
       if (bleedingOut) {
         // 血少或策略强制撤退:脱离
-        this.opts.onLowHealth?.(bot);
+        if (bot.health > 0 && bot.health < fleeFloor) this.opts.onLowHealth?.(bot);
         this.opts.preempt(onHurtMode === 'flee' ? '受击策略撤退,脱离战斗' : '血量过低,脱离战斗');
         const away = bot.entity.position.minus(attacker.position).normalize().scaled(16);
         const dest = bot.entity.position.plus(away);

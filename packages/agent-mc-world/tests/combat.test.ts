@@ -2119,6 +2119,18 @@ describe('战斗:水里与逃不掉', () => {
  * 空手且低血时，受击的默认反应是脱离。
  */
 describe('空手低血:挨打的默认反应改成脱离', () => {
+  it('an explicit full-health retreat does not consume the emergency heal', () => {
+    const { bot } = combatRigBot([foe(7, 'stray', 3)]);
+    Object.assign(bot, { health: 90.33 });
+    const heal = vi.fn();
+    const { session } = rig(bot, { arena: true, fleeHealth: 23, onHurt: 'flee' }, undefined, undefined, heal);
+    try {
+      session.onHurtBy(7, 'stray', true);
+      expect(session.ownsRetreat()).toBe(true);
+      expect(heal).not.toHaveBeenCalled();
+    } finally { session.stop(); }
+  });
+
   it('低血撤退前先给即时防护技能一次机会', () => {
     const { bot } = combatRigBot([foe(7, 'zombie', 2.5)]);
     (bot as unknown as { health: number }).health = 7;

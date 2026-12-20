@@ -58,7 +58,7 @@ import { BURNING_BLOCKS, SCORCHING_FLOOR, bodyInWater, canSeeEntity, findBankCel
 import { headWaterObservation } from './water-observation.ts';
 import { piglinIsHostile } from './piglin.ts';
 import { corridorSafe } from './idle-actions.ts';
-import { consumeHeldFood } from './skills-craft.ts';
+import { eatStack } from './skills-craft.ts';
 import { SkillBlocked } from './skill-context.ts';
 import { heldInventoryCursor, itemsInReach } from './inventory.ts';
 import { inventoryStackKind } from './inventory-click-sync.ts';
@@ -2436,8 +2436,7 @@ export class CombatSession {
     this.stopMovement(bot);
     void (async () => {
       try {
-        await equipHandConfirmed(bot, food, checkActive);
-        const receipt = await consumeHeldFood(bot, food.name, checkActive);
+        const receipt = await eatStack(bot, food, checkActive);
         if (generation !== this.supplyGeneration) return;
         this.opts.diag?.write({ lane: 'combat', event: 'combat-food', msg: receipt,
           data: { item: food.name, health: bot.health, food: bot.food } });
@@ -2590,7 +2589,9 @@ export class CombatSession {
     if (!this.alive(bot) || (this.active && this.bodyEnded(bot))) { this.end('death'); return; }
     this.cancelCombatFood(bot);
     this.releaseWalkOnly ??= walkOnlyPath(bot);
-    if (why === 'flee') this.opts.onLowHealth?.(bot);
+    // A flight order, a lost target and a failed equip are not health evidence.
+    const floor = this.opts.tuning().fleeHealth;
+    if (why === 'flee' && bot.health > 0 && bot.health < floor) this.opts.onLowHealth?.(bot);
     if (!this.alive(bot) || (this.active && this.bodyEnded(bot))) { this.end('death'); return; }
     // 没打起来就直接撤(E7 / 血线挡下):E4 滑窗记的是这一场,起点得是现在,
     // 否则 end() 会把上一场的开始时刻算成本场时长
