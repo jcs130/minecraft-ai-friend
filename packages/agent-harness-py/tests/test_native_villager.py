@@ -378,6 +378,7 @@ def test_chat_without_fresh_original_is_proactive_not_an_invented_reply(run, eve
 @pytest.mark.parametrize("args", [
     {"text": "/op someone"}, {"text": "§red"}, {"text": "line\nbreak"}, {"text": ""},
     {"text": "你好", "eventId": "one"}, {"text": "你好", "listenerId": PLAYER},
+    {"text": "你好", "eventId": "", "listenerId": PLAYER},
     {"text": "你好", "listenerId": "not-a-uuid"}, {"text": "你好", "residentId": "other"},
 ])
 def test_chat_and_identity_arguments_are_rejected_before_send(run, args):
@@ -388,6 +389,25 @@ def test_chat_and_identity_arguments_are_rejected_before_send(run, args):
         try:
             result = await body.act(BodyAction(verb="chat", args=args, request_id="bad_chat_1"))
             assert result.status == "rejected" and result.terminal
+            assert not server.writes
+        finally:
+            await body.destroy()
+    run(scenario())
+
+
+def test_incomplete_reply_is_not_rebound_to_another_player(run):
+    async def scenario():
+        server = VillagerServer()
+        server.events = [{"sequence": 1, "eventId": "other-question", "residentId": RESIDENT, "bodyId": BODY,
+                          "listenerId": BODY, "speakerId": OTHER_PLAYER, "text": "你好", "occurredAt": now_ms(),
+                          "channel": "chat", "deliveryScope": "nearby", "world": "world"}]
+        body = make(server)
+        await body.spawn()
+        try:
+            action = BodyAction(verb="chat", args={"text": "这是给原听众的回复。", "listenerId": PLAYER},
+                                request_id="incomplete_targeted_reply")
+            receipt = await body.act(action)
+            assert receipt.status == "rejected" and receipt.terminal
             assert not server.writes
         finally:
             await body.destroy()

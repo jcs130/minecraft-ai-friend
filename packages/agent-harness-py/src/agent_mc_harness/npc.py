@@ -31,7 +31,7 @@ from .conversation import (
     repeats_companion_speech,
     whale_speech,
 )
-from .guide_feedback import ground_model_reply, question_line, signal_line
+from .guide_feedback import ground_model_reply, question_line, signal_line, trial_party_answer
 from .journal import ActionJournal, work_key
 from .life_loop import WAITING_FOR_RESPAWN, LifeLoop, native_respawn_state, next_delay, observe as observe_life, validate_proposal
 from .maid_companions import WALK_TIMEOUT, MaidCompanions, nearby_maid_listener, parse_choice, walk_available
@@ -54,6 +54,8 @@ COMPANION_CHECK_IN_SECONDS = 180
 GUIDE_FAIRY_STAGE_COOLDOWN_SECONDS = 8
 GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS = 5
 GUIDE_FAIRY_REPLY_TTL_MS = 15_000
+GUIDE_NO_ANSWER = "刚才那句我没能答上来。"
+GUIDE_NO_ANSWER_COOLDOWN_SECONDS = 90
 GUIDE_FAIRY_URGENT_COOLDOWN_SECONDS = 45
 GUIDE_FAIRY_URGENT_BURST_COOLDOWN = 8
 GUIDE_FAIRY_MAX_STALE_SECONDS = 20
@@ -553,6 +555,61 @@ def leave_journey_anchor(role: NpcRole, context: PlanContext) -> list[Step] | No
     if scene is None or scene[0] != "waiting":
         return None
     steps = [Step(tool="body:follow"), Step(tool="body:native:guard")]
+    if context.capabilities is None or any(
+            step.tool not in role.allowed_tools or step_support(step, context.capabilities) for step in steps):
+        return None
+    return steps
+
+
+def resume_expedition_guard(role: NpcRole, context: PlanContext) -> list[Step] | None:
+    """Resume native 20-TPS expedition following for an external resident stuck on homeMode or un-delegated.
+
+    Uses [body:native:guard, body:follow] when guard is off and homeMode is on so that
+    NativeMaidBodyActions clears MaidIsHome atomically under resumeGuard without exposing
+    the maid to TLM owner-follow on any intermediate tick.
+    """
+    native = current_native_state(context)
+    if (not role.default_native_guard or role.expedition_wait_seconds is None
+            or native.get("nativeGuardAvailable") is False):
+        return None
+    resident = native.get("resident")
+    if not isinstance(resident, dict) or resident.get("loaded") is not True:
+        return None
+    expedition = resident.get("expedition") or {}
+    leader_id = expedition.get("leaderId")
+    leader_dim = expedition.get("leaderDimension")
+    exp_state = expedition.get("state")
+    if not leader_id or not leader_dim:
+        return None
+    if (native.get("taskId") != "touhou_little_maid:idle"
+            or native.get("passenger") is not False
+            or native.get("sitting") is not False
+            or native.get("canMove") is not True
+            or not isinstance(native.get("follow"), dict)
+            or native["follow"].get("temporaryWait") is True):
+        return None
+    if (resident.get("sleeping") or resident.get("leased") or resident.get("thinking")
+            or (resident.get("combat") or {}).get("targetId")
+            or resident.get("activeRequest") not in (None, "", "none")
+            or resident.get("recovery")
+            or expedition.get("pendingTravelRequestId")
+            or exp_state in {"travel_ledger_unavailable", "travel_unconfirmed_check_ledger", "inspect_original_travel"}):
+        return None
+    if danger(context.snapshot):
+        return None
+    guard_on = native.get("nativeGuardDelegated") is True
+    home_on = native.get("homeMode") is True
+    if guard_on and not home_on:
+        return None
+    same_dim_as_leader = context.snapshot is not None and context.snapshot.dimension == leader_dim
+    if home_on and same_dim_as_leader and at_registered_home(context.snapshot, resident.get("home")) is True:
+        return None
+    if not guard_on and not home_on:
+        steps = [Step(tool="body:native:guard")]
+    elif not guard_on and home_on:
+        steps = [Step(tool="body:native:guard"), Step(tool="body:follow")]
+    else:
+        steps = [Step(tool="body:follow")]
     if context.capabilities is None or any(
             step.tool not in role.allowed_tools or step_support(step, context.capabilities) for step in steps):
         return None
@@ -1137,6 +1194,10 @@ class NpcPlanner:
                 self.next_anchor_leave = now + JOURNEY_ANCHOR_RETRY_SECONDS
                 self.last_route = {"layer": "native-policy", "reason": "leave_expired_journey_anchor"}
                 return leave
+            if now >= self.next_anchor_leave and (resume := resume_expedition_guard(role, context)):
+                self.next_anchor_leave = now + GUARD_RESTORE_RETRY_SECONDS
+                self.last_route = {"layer": "native-policy", "reason": "resume_expedition_guard"}
+                return resume
         guide_position = guide_speech_available(role, context, guide_signal) if guide_signal is not None else None
         guide_signal_fresh = False
         if (guide_signal is not None and not waiting_for_respawn and not context.dialogue
@@ -1888,6 +1949,8 @@ class NpcHost:
         self.pausing = False
         self.next_plan = 0.0
         self.next_ack = 0.0
+        self.next_expedition_resume = 0.0
+        self._last_guide_failure_at: float | None = None
         self.last_danger = False
         self.last_activity_scene = None
         self.desktop_request_id = None
@@ -2064,6 +2127,9 @@ class NpcHost:
     async def _plan(self, intent: Intent, context: PlanContext):
         self.last_plan_started_at = utcnow().isoformat()
         try:
+            if self.pausing:
+                self.last_plan_outcome = "deferred"
+                return []
             cast_scene = maid_combat_observation(context.snapshot) if self.role.body_kind == "maid" else None
             if self.role.body_kind == "maid":
                 context.maid_cast_review = self._maid_cast_review(cast_scene)
@@ -2236,11 +2302,11 @@ class NpcHost:
                     ):
                         speech_cooldown = guide_speech_gap(sig)
             context.nearby_speech_on_cooldown = self.journal.contacted_recently(body_id, "speech", speech_cooldown)
-        inbox_at_start = set(self.pending_dialogue)
         if self.role.agenda_enabled and context.snapshot and context.snapshot.life_state == "alive":
             context.agenda = self.journal.agenda(str(self.role.character_id), time.time())
         scene = None
         inbox_at_start = set(self.pending_dialogue)
+        desktop_at_start = self.desktop_request_id
         if self.companions and context.capabilities and context.capabilities.supports("move"):
             ready = social_walk_available(context.snapshot)
             if ready or self.companions.last_transfer:
@@ -2384,6 +2450,7 @@ class NpcHost:
         owner_turn = next((event for event in dialogue if guide_owner_question(self.role, event)), None)
         native = current_native_state(context)
         guide_turn = owner_turn is not None and is_player_guide(self.role, native)
+        guide_failure_step: Step | None = None
         idle_sample = None
         review = False
         if self.role.body_kind == "maid" and intent.goal == IDLE_GOAL and not intent.source_events:
@@ -2409,19 +2476,28 @@ class NpcHost:
                 self.journal.listen(body_id, intent.source_events, "guide-question-expired")
                 return self._ack_steps(intent.source_events)
             onboarding = native.get("ownerOnboarding")
-            line = question_line(onboarding, owner_turn.text) if isinstance(onboarding, dict) else None
+            party_line = (trial_party_answer(owner_turn.text, names=(self.role.name, self.role.id, "伙伴", "女仆"),
+                                            limit=self.role.max_speech_chars) if len(dialogue) == 1 else None)
+            line = party_line or (question_line(onboarding, owner_turn.text) if isinstance(onboarding, dict) else None)
             if line:
-                self.planner.last_route = {"layer": "native-policy", "reason": "guide_verified_answer"}
-                steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(line)})]
+                reason = "guide_trial_party_answer" if party_line else "guide_verified_answer"
+                self.planner.last_route = {"layer": "native-policy", "reason": reason}
+                steps = [Step(tool="body:chat", args={"text": party_line or canonical_guide_speech(line)})]
             else:
                 try:
                     steps = await asyncio.wait_for(self.planner(intent, context), GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS)
-                except (TimeoutError, httpx.HTTPError, ValueError, KeyError, ResidentDecisionError):
+                except (TimeoutError, httpx.HTTPError, ValueError, KeyError, ResidentDecisionError, RuntimeError):
                     self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
-                    steps = [Step(tool="body:chat", args={"text": "我在，可以再说具体一点吗？"})]
-                if steps == [] and re.search(r"[？?]|[哪怎么吗嘛]", owner_turn.text):
-                    self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
-                    steps = [Step(tool="body:chat", args={"text": "我没听明白，可以换种说法吗？"})]
+                    context.proposed_life = context.proposed_agenda = context.companion_choice = None
+                    last_failure = self._last_guide_failure_at
+                    steps = []
+                    if last_failure is None or time.monotonic() - last_failure >= GUIDE_NO_ANSWER_COOLDOWN_SECONDS:
+                        guide_failure_step = Step(tool="body:chat", args={"text": GUIDE_NO_ANSWER[:self.role.max_speech_chars]})
+                        steps = [guide_failure_step]
+                else:
+                    if steps == [] and re.search(r"[？?]|[哪怎么吗嘛]", owner_turn.text):
+                        self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
+                        steps = [Step(tool="body:chat", args={"text": "我没听明白，可以换种说法吗？"})]
             if steps and any(step.tool == "body:chat" for step in steps):
                 latest = await self.body.snapshot()
                 latest_context = context.model_copy(update={"snapshot": latest, "dialogue": []})
@@ -2433,8 +2509,8 @@ class NpcHost:
                     return self._ack_steps(intent.source_events)
                 if line:
                     updated = latest_native.get("ownerOnboarding")
-                    answer = question_line(updated, owner_turn.text) if isinstance(updated, dict) else None
-                    steps = [Step(tool="body:chat", args={"text": canonical_guide_speech(answer)})] if answer else []
+                    answer = party_line or (question_line(updated, owner_turn.text) if isinstance(updated, dict) else None)
+                    steps = [Step(tool="body:chat", args={"text": party_line or canonical_guide_speech(answer)})] if answer else []
                 elif latest_native.get("ownerOnboarding") != onboarding:
                     # Do not tell the player to repeat a step finished during a slow model call.
                     steps = [step for step in steps if step.tool != "body:chat"]
@@ -2442,6 +2518,11 @@ class NpcHost:
                         steps = [Step(tool="body:chat", args={"text": "情况刚有变化，你想先确认哪一步？"})]
         else:
             steps = [opening] if opening else await self.planner(intent, context)
+        if (steps and isinstance(self.planner, NpcPlanner)
+                and self.planner.last_route.get("reason") == "resume_expedition_guard"
+                and (self.pausing or self.desktop_request_id or self._has_new_addressed_turn(inbox_at_start))):
+            self.next_plan = 0
+            return []
         if isinstance(self.planner, NpcPlanner) and self.planner.last_settled_guide_signal is not None:
             settled_key, settled_prio, settled_at = self.planner.last_settled_guide_signal
             self.journal.mark_guide_signal_delivered(body_id, settled_key, settled_prio, settled_at)
@@ -2499,32 +2580,51 @@ class NpcHost:
                     self.planner.pending_companion_check_in = None
                     self.planner.pending_guide_signal_key = None
                     self.planner.pending_guide_signal = None
+        native_expedition_choice = False
         if context.companion_choice is not None:
             choice = context.companion_choice
             travel = choice.get("travel", "auto")
             target = choice.get("targetUuid")
             latest = rechecked or await self.body.snapshot()
-            changed_inbox = any(k not in inbox_at_start and addressed_dialogue(e, body_id, (self.role.name, self.role.id))
-                                for k, e in self.pending_dialogue.items())
+            latest_context = context.model_copy(update={"snapshot": latest})
+            latest_native = current_native_state(latest_context)
+            leader = ((latest_native.get("resident") or {}).get("expedition") or {}).get("leaderId")
+            resume = None
+            if (choice["mode"] == "follow" and travel != "teleport" and leader and target == leader
+                    and self.role.default_native_guard):
+                resume = resume_expedition_guard(self.role, latest_context)
+                native_expedition_choice = bool(resume or (
+                    latest_native.get("nativeGuardDelegated") is True and latest_native.get("homeMode") is False
+                ))
+            body_available = (latest is not None and latest.life_state == "alive" and not danger(latest)
+                              if native_expedition_choice else social_walk_available(latest))
             refusal = None
             if self.pausing:
                 refusal = "rendezvous_paused_for_maintenance"
-            elif changed_inbox:
+            elif self._has_new_addressed_turn(inbox_at_start):
                 refusal = "rendezvous_superseded_by_addressed_dialogue"
-            elif not social_walk_available(latest):
+            elif self.desktop_request_id and self.desktop_request_id != desktop_at_start:
+                refusal = "rendezvous_superseded_by_desktop_command"
+            elif not body_available:
                 refusal = "rendezvous_body_unavailable"
             elif scene and activity_scene(latest) != scene:
                 refusal = "rendezvous_scene_changed"
-            elif not self.companions.choose(choice["mode"], target, latest, travel=travel,
-                                            turn_hash=intent.resident_turn_hash):
+            elif not native_expedition_choice and not self.companions.choose(
+                choice["mode"], target, latest, travel=travel, turn_hash=intent.resident_turn_hash
+            ):
                 refusal = "rendezvous_target_unavailable"
             if refusal:
                 if travel == "teleport":
                     self.companions.reject_transfer(target, refusal, turn_hash=intent.resident_turn_hash)
                 self.next_plan = 0
                 return []
-            # The decision is a compass selection. Only raw planner steps go through activity review.
-            steps = []
+            if native_expedition_choice:
+                if self.companions and self.companions.active:
+                    self.companions.choose("stop", None, latest)
+                steps = [step for step in steps if step.tool == "body:chat"] + (resume or [])
+            else:
+                # The decision is a compass selection. Only raw planner steps go through activity review.
+                steps = []
             if isinstance(self.planner, NpcPlanner):
                 self.planner.last_route["companion"] = dict(choice)
             context.snapshot = latest
@@ -2654,7 +2754,7 @@ class NpcHost:
         # Speech's original receipt must complete before these ack steps.
         ack_steps = self._ack_steps(intent.source_events) if silent or context.companion_choice or any(
             step.tool == "body:chat" for step in steps) else []
-        if context.companion_choice is not None:
+        if context.companion_choice is not None and not native_expedition_choice:
             # next_step reserves the original trip against retries. Materialize it only after all
             # review and inbox bookkeeping, immediately before handing it to the body runtime.
             move = self.companions.next_step(context.snapshot, can_teleport=self._can_rendezvous(context.capabilities))
@@ -2664,6 +2764,8 @@ class NpcHost:
                     self.companion_trip = intent
         if scene is not None and isinstance(self.planner, NpcPlanner):
             self.planner.last_route["activityReview"] = {"observed": scene[0], "selected": [s.tool for s in steps] or ["continue"]}
+        if guide_failure_step is not None and any(step is guide_failure_step for step in steps):
+            self._last_guide_failure_at = time.monotonic()
         return steps + ack_steps
 
     def _event(self, event: BodyEvent):
@@ -2776,6 +2878,12 @@ class NpcHost:
                 trip.state, trip.reason, trip.needs_host = "failed", reason, False
         self.companion_trip = None
 
+    def _has_new_addressed_turn(self, known: set[str]) -> bool:
+        body_id = str(self.role.body_id)
+        aliases = (self.role.name, self.role.id)
+        return any(key not in known and addressed_dialogue(event, body_id, aliases)
+                   for key, event in self.pending_dialogue.items())
+
     async def _actor_loop(self, identity):
         while not self.closed:
             self.last_loop_at = utcnow().isoformat()
@@ -2823,6 +2931,8 @@ class NpcHost:
                 # This read never preempts a running world action. Native guard runs
                 # every tick; the fast model chooses modes only when danger changes.
                 snapshot = recovery_snapshot if recovery_snapshot is not None else await self._observe()
+                if self.pausing:
+                    continue
                 native = current_native_state(PlanContext(snapshot=snapshot))
                 life_view = observe_life(self.role, snapshot, native, [], [])
                 respawn_finished = (self.last_life_view is not None and self.last_life_view.activity == WAITING_FOR_RESPAWN
@@ -2895,6 +3005,16 @@ class NpcHost:
                             and guide_speech_available(self.role, PlanContext(snapshot=snapshot, capabilities=self.body.capabilities()), cur_sig) is not None
                             and not self.journal.contacted_recently(identity.body_id, "speech", burst_cd)
                         )
+                priority_turn = bool(events or desktop_ready or activity_changed or respawn_finished
+                                     or (threatened and not self.last_danger) or guide_wake)
+                expedition_resume = None
+                if (not priority_turn and not self.desktop_request_id and not (self.companions and self.companions.active)
+                        and snapshot is not None and snapshot.life_state == "alive"
+                        and -1 <= time.time() - snapshot.sampled_at.timestamp() <= 5
+                        and self.body.health().connected and self.body.health().lifecycle == "ready"
+                        and now >= self.next_expedition_resume):
+                    expedition_resume = resume_expedition_guard(
+                        self.role, PlanContext(snapshot=snapshot, capabilities=self.body.capabilities()))
                 if acknowledged and self.role.body_kind == "maid":
                     # Submission is not confirmation. Retain the original inbox event
                     # through definite refusals; unresolved acks use the original-ID
@@ -2910,7 +3030,11 @@ class NpcHost:
                             self.runtime.submit_intent("Acknowledge already handled dialogue without repeating speech.", agent=self.role.id,
                                                        steps=[step.model_dump() for step in ack_steps])
                             self.next_ack = now + 5  # Ack-only bounded lifecycle-race backoff.
-                elif events or desktop_ready or activity_changed or respawn_finished or (threatened and not self.last_danger) or guide_wake or now >= self.next_plan:
+                elif expedition_resume:
+                    self.runtime.submit_intent("Resume native expedition guard and follow.", agent=self.role.id,
+                                               steps=[step.model_dump() for step in expedition_resume])
+                    self.next_expedition_resume = now + GUARD_RESTORE_RETRY_SECONDS
+                elif priority_turn or now >= self.next_plan:
                     goal = DIALOGUE_GOAL if events else DANGER_GOAL if threatened else DESKTOP_GOAL if desktop_ready else IDLE_GOAL
                     intent = self.runtime.submit_intent(goal, agent=self.role.id)
                     intent.source_events = events

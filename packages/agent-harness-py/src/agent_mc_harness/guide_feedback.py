@@ -19,6 +19,39 @@ _FALSE_CITY_GATE = re.compile(r"(?:书衡|任务向导).{0,8}登记|登记.{0,5}
 _VILLAGE_LOCATION_CLAIM = re.compile(r"(?:这里|这儿|我们(?:现在)?)(?:是|在)(?:千灯纪的?)?(?:千灯新村|新村广场)")
 
 
+_TRIAL_PARTY_RULE = (
+    "试炼塔可以组队。接受邀请后在入口墙内集合，一人 /mycli arena start。"
+    "同台合格队友进同一层，桥上不算。/mycli arena status 查入场。"
+)
+_TRIAL_PARTY_QUESTION = re.compile(
+    r"(?:正式)?试炼塔(?:里|内)?(?:怎么|如何|怎样|可不可以|可以|能不能|能否|能|不能|只能单人还是能)"
+    r"(?:和队友|跟队友|多人)?(?:组队|联机|一起打)(?:同台|同层|进场|开场)?(?:吗|么|呢|对吗)?"
+    r"|(?:我们|我|队友)?(?:怎么|如何|怎样|可以|可不可以|能否|能不能|能|不能)"
+    r"(?:在(?:正式)?试炼塔(?:里|内)?组队|"
+    r"(?:跟队友|和队友)?(?:组队|一起)(?:打|进|进入|挑战)?(?:正式)?试炼塔"
+    r")(?:吗|么|呢)?"
+    r"|(?:组队(?:打|进|进入|挑战)?(?:正式)?试炼塔|(?:正式)?试炼塔组队)"
+    r"(?:怎么(?:进场|开场)|(?:必须|需要|要)(?:同台|同层|集合)|(?:会|能)(?:同台|同层)|"
+    r"(?:会|能)进(?:入)?同一层)(?:吗|么|呢)?"
+)
+
+
+def trial_party_answer(text: str, *, names: tuple[str, ...] = (), limit: int = 90) -> str | None:
+    question = re.sub(r"\s+", "", text).rstrip("。？！.?!")
+    for name in names:
+        if name and question.startswith(name):
+            question = question[len(name):].lstrip("，,：:")
+            break
+    if question.startswith("请问"):
+        question = question[2:].lstrip("，,：:")
+    if not _TRIAL_PARTY_QUESTION.fullmatch(question):
+        return None
+    if len(_TRIAL_PARTY_RULE) <= limit:
+        return _TRIAL_PARTY_RULE
+    short = "试炼塔可以组队。接受邀请后在入口墙内集合，同台合格队友会进同一层。"
+    return short if len(short) <= limit else "试炼塔可以组队。"
+
+
 def _scene(onboarding: dict) -> dict:
     scene = onboarding.get("scene")
     return scene if isinstance(scene, dict) else {}

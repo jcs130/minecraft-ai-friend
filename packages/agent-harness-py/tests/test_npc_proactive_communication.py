@@ -800,6 +800,111 @@ def test_guide_host_answers_original_owner_from_latest_snapshot_without_model(tm
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("scene_changed", [False, True])
+def test_guide_party_rules_bypass_the_model_but_recheck_the_scene(tmp_path, scene_changed):
+    from agent_mc_harness.models import BodyEvent, utcnow
+    from agent_mc_harness.npc import DIALOGUE_GOAL
+    from agent_mc_harness.guide_feedback import trial_party_answer
+
+    async def run():
+        role, context = guide_context()
+        context.snapshot.raw["ownerOnboarding"] = {"campaignStageTitle": "测试阶段"}
+
+        class GuideBody(SimBody):
+            async def snapshot(self):
+                snap = await super().snapshot()
+                snap.raw = {**context.snapshot.raw, "ownerOnboarding": {"campaignStageTitle": "新阶段"}}
+                if scene_changed:
+                    snap.dimension = "minecraft:the_nether"
+                return snap
+
+        def fail_model(*_):
+            pytest.fail("A single grounded rules question must bypass model inference")
+
+        client = model(fail_model)
+        journal = ActionJournal(tmp_path / "guide-party.db")
+        body = GuideBody(body_id=str(role.body_id))
+        planner = NpcPlanner(role, client)
+        host = NpcHost(role, body, planner, None, journal)
+        text = f"{role.name}，试炼塔能组队吗？"
+        expected = trial_party_answer(text, names=(role.name,), limit=role.max_speech_chars)
+        assert expected and len(expected) <= role.max_speech_chars
+        try:
+            event = BodyEvent(kind="dialogue", body_id=str(role.body_id), body_kind="maid", text=text,
+                              data={"eventId": "party-rules", "serverAttributed": True,
+                                    "speakerId": str(role.native_owner_id), "maidId": str(role.body_id),
+                                    "recipientId": str(role.body_id), "deliveryScope": "addressed",
+                                    "channel": "chat", "receivedAt": utcnow().isoformat()})
+            host._event(event)
+            intent = Intent(id="party-rules", agent=role.id, goal=DIALOGUE_GOAL,
+                            state="active", source_events=["party-rules"])
+            steps = await host._plan(intent, context)
+            assert steps[-1].args == {"eventId": "party-rules"}
+            if scene_changed:
+                assert [step.tool for step in steps] == ["body:native:ack"]
+                assert journal.handled(str(role.body_id), "party-rules")
+            else:
+                assert [step.tool for step in steps] == ["body:chat", "body:native:ack"]
+                assert steps[0].args["text"] == expected
+                assert planner.last_route["reason"] == "guide_trial_party_answer"
+        finally:
+            await client.close()
+            journal.close()
+
+    asyncio.run(run())
+
+
+def test_guide_model_failure_uses_grounded_answers_and_suppresses_repetition(tmp_path):
+    from agent_mc_harness.models import BodyEvent, utcnow
+    from agent_mc_harness.npc import DIALOGUE_GOAL, GUIDE_NO_ANSWER
+
+    async def run():
+        role, context = guide_context()
+        context.snapshot.raw["ownerOnboarding"] = {}
+
+        class GuideBody(SimBody):
+            async def snapshot(self):
+                snap = await super().snapshot()
+                snap.raw = context.snapshot.raw
+                return snap
+
+        def fail_model(*_):
+            raise RuntimeError("synthetic provider failure")
+
+        client = model(fail_model)
+        journal = ActionJournal(tmp_path / "guide-fallback.db")
+        body = GuideBody(body_id=str(role.body_id))
+        host = NpcHost(role, body, NpcPlanner(role, client), None, journal)
+        try:
+            async def ask(number, text):
+                event_id = f"fallback-{number}"
+                host._event(BodyEvent(kind="dialogue", body_id=str(role.body_id), body_kind="maid", text=text,
+                                      data={"eventId": event_id, "serverAttributed": True,
+                                            "speakerId": str(role.native_owner_id), "maidId": str(role.body_id),
+                                            "recipientId": str(role.body_id), "deliveryScope": "addressed",
+                                            "channel": "chat", "receivedAt": utcnow().isoformat()}))
+                intent = Intent(id=event_id, agent=role.id, goal=DIALOGUE_GOAL,
+                                state="active", source_events=[event_id])
+                steps = await host._plan(intent, context)
+                assert steps[-1].args == {"eventId": event_id}
+                return [step.args["text"] for step in steps if step.tool == "body:chat"]
+
+            assert await ask(1, "附近有补给吗？") == ["要补给的话，先回最近的安全区找补给。"]
+            assert host._last_guide_failure_at is None
+            assert await ask(2, "那件事能帮我看看吗？") == [GUIDE_NO_ANSWER]
+            admitted = host._last_guide_failure_at
+            assert admitted is not None
+            assert await ask(3, "附近有补给吗？") == ["要补给的话，先回最近的安全区找补给。"]
+            assert host._last_guide_failure_at == admitted
+            assert await ask(4, "能帮我查查吗？") == []
+            assert host._last_guide_failure_at == admitted
+        finally:
+            await client.close()
+            journal.close()
+
+    asyncio.run(run())
+
+
 def test_current_guide_stage_skips_native_idle_and_model_queue():
     async def run():
         role, context = guide_context()

@@ -529,6 +529,13 @@ class VillagerBody(BaseBody):
 
     async def _bind_speech(self, args: dict[str, Any], action: BodyAction) -> None:
         explicit_event, explicit_listener = action.args.get("eventId"), action.args.get("listenerId")
+        if action.args.get("silent") is not True:
+            if explicit_event == "":
+                explicit_event = None
+                args.pop("eventId", None)
+            if explicit_listener == "":
+                explicit_listener = None
+                args.pop("listenerId", None)
         if explicit_event is not None and not isinstance(explicit_event, str):
             raise ArgumentError("eventId must be a string")
         if explicit_listener is not None and (not isinstance(explicit_listener, str) or UUID_TEXT.fullmatch(explicit_listener) is None):
