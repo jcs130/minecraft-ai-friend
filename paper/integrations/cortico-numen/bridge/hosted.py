@@ -22,7 +22,7 @@ from gameplay import RECYCLE_NEXT, command_display, gameplay_receipt, make_actio
 from goal_attempts import GUILD_SLOT, RECYCLE_SALE, RECYCLE_SLOT, GoalAttempts, SHOP_BROKE_GOAL, slot_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
 from team_travel import TEAM_GOAL, structured_command, team_travel
-from tracked_travel import project_travel, read_travel, skipped_travel, tracked_command, travel_target
+from tracked_travel import pending_head, recent_pending, project_travel, read_travel, skipped_travel, tracked_command, travel_target
 from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
@@ -437,9 +437,65 @@ async def serve(file):
                 return await dispatch(message, arrived)
         return await dispatch(message)
 
+    travel_check = None
+
+    async def refresh_travel(*, attached=False):
+        """Reconcile the journal head before blaming a previously stopped walk."""
+        nonlocal travel_check
+        if actions_in_flight or skills.busy or not owns_social_body():
+            return
+        port = body.port
+        def candidate():
+            head = pending_head(journal, body_id, attempts, port=port)
+            if head is None and attached:
+                return recent_pending(journal, body_id, attempts, time.time())
+            return head
+
+        pair = candidate()
+        if not pair:
+            return
+        action, _, _ = pair
+        generation = lease(port)
+        if not generation or port.body != body_id or port.action_journal is not journal:
+            return
+        key = (generation, action.request_id)
+        now = time.monotonic()
+        count = 0
+        if travel_check and travel_check[0] == key:
+            _, count, earliest = travel_check
+            if count >= 3 or now < earliest:
+                return
+        travel_check = key, count + 1, now + (5 if not count else 20)
+
+        def current():
+            return (body.port is port and generation == lease(port) and owns_social_body()
+                    and not skills.busy and not actions_in_flight
+                    and candidate() == pair)
+
+        try:
+            from fenced_walk import native_idle
+            if not await native_idle(port, generation) or not current():
+                return
+            with in_flight():
+                async with asyncio.timeout(4):
+                    result = await read_travel(body, body_id, action, strict=True)
+            if result is not None and current():
+                settle_once(result)
+        except (TimeoutError, RuntimeError, ValueError, KeyError, TypeError, OSError, OverflowError):
+            return  # Preserve the exact pending receipt. A manual original-ID lookup remains possible.
+
     async def refresh_walk():
         if skills.busy or actions_in_flight or not owns_social_body():
             return
+        port = body.port
+        if columns.pending:
+            with in_flight():
+                checked = await columns.recheck_after_stop(port)
+            if checked and body.port is port and owns_social_body():
+                # Only a current native idle sample may pin a level for a new target.
+                sample = await columns.idle(port)
+                if sample and body.port is port and owns_social_body():
+                    stopped_levels[checked] = sample["worldKey"]
         parent = skills.latest
         if not parent or skills.state().get("status") != "unknown":
             return
@@ -450,6 +506,7 @@ async def serve(file):
             landings[parent] = at
 
     async def idle_sample(read=None):
+        await refresh_travel()
         await refresh_walk()
         from autonomy import idle_owned_body
         def locally_idle():
@@ -512,6 +569,14 @@ async def serve(file):
                     pass  # Unavailable position proof retains the original exclusion.
         if evidence and (target is None or target["dimension"] == evidence["worldKey"]):
             return None
+        trip = pending_head(journal, body_id, attempts) if not conflict and not unverified else None
+        if trip:
+            original = trip[0].request_id
+            return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
+                    "reason": "original_action_still_unverified", "retry_allowed": False,
+                    "original_request_id": original, "next_safe_read": "numen_result",
+                    "next_safe_args": {"requestId": original},
+                    "nextCheck": "请只查这笔原传送的结果，不要重发移动。"}
         return {"request_id": rid, "status": "rejected", "terminal": True, "dispatch_skipped": True,
                 "reason": "original_action_still_unverified", "retry_allowed": False,
                 "original_request_id": conflict or unverified or pending or held or craft[0],
@@ -900,6 +965,7 @@ async def serve(file):
 
     async def on_attached():
         if owns_social_body() and not actions_in_flight and not skills.busy:
+            await refresh_travel(attached=True)
             try:
                 await reconcile_finished_meal(skills, lambda: owns_social_body() and not actions_in_flight)
             except Exception:

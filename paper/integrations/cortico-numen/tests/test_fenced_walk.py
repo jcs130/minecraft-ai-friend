@@ -293,6 +293,39 @@ class FencedWalk(IsolatedAsyncioTestCase):
         finally:
             journal.close()
 
+    async def test_travel_behind_a_real_stop_and_one_occupancy_read(self):
+        from goal_attempts import GoalAttempts
+        from tracked_travel import pending_head, server_request_id
+        await self.stop("pause_after")
+        columns = UnresolvedColumns(self.journal, BODY)
+        self.assertIsNone(await columns.recheck_after_stop(self.port))
+        self.assertTrue(await columns.check_result(self.port, self.walk, self.unknown))
+        action = hosted.BodyAction(verb="command", request_id="original_trip", args={"line": "/mycli goto arena"})
+        self.journal.begin(BODY, action)
+        goals = GoalAttempts(self.journal, BODY)
+        goals.remember("travel:arena", action.request_id)
+        server_id = server_request_id(BODY, action)
+        pending = dict(schemaVersion=1, requestId=server_id, status="pending", terminal=False,
+                       reason="loading", target="arena", spentMana=0)
+        receipt = self.body.receipt(action.request_id, "command", "accepted",
+                    data=dict(kind="tracked_travel", target="arena", serverRequestId=server_id, receipt=pending))
+        self.journal.settle(BODY, receipt)
+        await self.stop("pause_after_trip")
+        self.assertIsNone(pending_head(self.journal, BODY, goals))
+        self.assertEqual(pending_head(self.journal, BODY, goals, port=self.port)[:2], (action, receipt))
+        reads = self.session.ops.count(("result", RID))
+        self.assertEqual(await columns.recheck_after_stop(self.port), RID)
+        self.assertIsNone(await columns.recheck_after_stop(self.port))
+        self.assertEqual(columns.conflict(TARGET), RID)
+        self.assertEqual(self.session.ops.count(("result", RID)), reads + 1)
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+        self.assertEqual(self.journal.receipt(BODY, action.request_id), receipt)
+        self.port.ledger.db.execute("UPDATE hosted_stops SET pause_confirmed=0 WHERE id='pause_after_trip'")
+        self.assertIsNone(pending_head(self.journal, BODY, goals, port=self.port))
+        restored = UnresolvedColumns(self.journal, BODY)
+        self.assertIsNone(await restored.recheck_after_stop(self.port))
+
     async def test_inspection_race_does_not_release_a_walk_or_enable_other_work(self):
         await self.stop("pause_after")
         columns = UnresolvedColumns(self.journal, BODY)

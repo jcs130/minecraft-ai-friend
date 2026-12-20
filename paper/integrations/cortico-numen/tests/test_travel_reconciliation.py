@@ -6,13 +6,14 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from contextlib import ExitStack
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 import hosted
 from agent_mc_harness.models import ActionReceipt, BodyAction, BodySnapshot
 from goal_attempts import GoalAttempts
-from tracked_travel import server_request_id
+from tracked_travel import server_request_id, project_travel
 
 
 BODY = "10000000-0000-0000-0000-000000000012"
@@ -77,8 +78,9 @@ class TravelReconciliationTest(unittest.IsolatedAsyncioTestCase):
         frames = await self.exchange_frames([message])
         return next(frame for frame in frames if frame.get("id") == "one")
 
-    async def exchange_frames(self, messages, original_read=None):
+    async def exchange_frames(self, messages, original_read=None, *, attached=False, recovery=False):
         config, journal, body = hosted.load_body(self.config)
+        self.live_journal = journal
         frames = []
 
         async def act(action):
@@ -111,7 +113,15 @@ class TravelReconciliationTest(unittest.IsolatedAsyncioTestCase):
               patch.object(hosted, "load_body", return_value=(config, journal, body)),
               patch.object(hosted, "Control", ReadyControl), patch.object(hosted, "send", frames.append),
               patch.object(hosted.sys, "stdin", inbox)):
-            await hosted.serve(self.config)
+            with ExitStack() as stack:
+                if recovery:
+                    self.mock_lease = stack.enter_context(patch.object(hosted, "lease", return_value=("epoch", "one")))
+                    stack.enter_context(patch("fenced_walk.native_idle", return_value={"bodyReady": True}))
+                if attached:
+                    async def attach(_, *, on_attached=None):
+                        await on_attached()
+                    stack.enter_context(patch.object(ReadyControl, "run", attach))
+                await hosted.serve(self.config)
         return frames
 
     async def test_reconciles_old_arrival_without_reporting_a_new_arrival_or_replaying(self):
@@ -187,3 +197,110 @@ class TravelReconciliationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results["blocked"]["reason"], "previous_request_reconciled")
         self.assertEqual((await self.exchange("result", ORIGINAL))["result"], results["read"])
         self.assertEqual(self.calls, [f"/mycli goto result {self.server_id} --json"] * 2)
+
+    def pending_travel(self, *, with_column=False):
+        journal = hosted.ActionJournal(self.root / "cortico-actions.sqlite3")
+        try:
+            if with_column:
+                walk = BodyAction(verb="move", name=hosted.DIRECT_WALK, request_id="old_column",
+                                  args=dict(x=17, z=30, dimension="minecraft:overworld", column=True))
+                journal.begin(BODY, walk)
+                journal.settle(BODY, ActionReceipt(request_id=walk.request_id, verb="move", status="unknown", terminal=False))
+            journal.begin(BODY, self.original)
+            GoalAttempts(journal, BODY).remember(GOAL, ORIGINAL)
+            pending = dict(schemaVersion=1, requestId=self.server_id, status="pending", reason="loading",
+                           terminal=False, spentMana=0, target="village")
+            original = ActionReceipt(request_id=ORIGINAL, verb="command", terminal=True, status="completed",
+                                     text="ok\nstdout:\nMC_TRAVEL_REQUEST " + json.dumps(pending))
+            self.prior = project_travel(BODY, self.original, original)
+            self.assertEqual(self.prior.status, "accepted")
+            journal.settle(BODY, self.prior)
+        finally:
+            journal.close()
+
+    def receipt(self, rid=ORIGINAL):
+        journal = hosted.ActionJournal(self.root / "cortico-actions.sqlite3")
+        try:
+            return journal.receipt(BODY, rid)
+        finally:
+            journal.close()
+
+    async def test_attach_recovers_exact_arrival_without_replaying_or_releasing_walk(self):
+        self.pending_travel(with_column=True)
+        await self.exchange_frames([{"id":"check","op":"status"}], recovery=True, attached=True)
+        self.assertEqual(self.calls, [f"/mycli goto result {self.server_id} --json"])
+        self.assertEqual(self.receipt().status, "completed")
+        self.assertEqual(self.receipt().data["receipt"], self.old_arrived)
+        self.assertEqual(self.position, FAR)
+        self.assertEqual(self.receipt("old_column").status, "unknown")
+        await self.exchange_frames([{"id":"idle","op":"recovery_check"}], recovery=True)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_attach_recovers_historical_trip_without_changing_a_later_terminal(self):
+        self.pending_travel()
+        journal = hosted.ActionJournal(self.root / "cortico-actions.sqlite3")
+        try:
+            latest = BodyAction(verb="inventory", request_id="recent_inventory")
+            journal.begin(BODY, latest)
+            observed = ActionReceipt(request_id=latest.request_id, verb="inventory", status="completed", terminal=True)
+            journal.settle(BODY, observed)
+        finally:
+            journal.close()
+        await self.exchange_frames([{"id":"check","op":"status"}], recovery=True, attached=True)
+        self.assertEqual(self.calls, [f"/mycli goto result {self.server_id} --json"])
+        self.assertEqual(self.receipt().status, "completed")
+        self.assertEqual(self.receipt(latest.request_id), observed)
+        self.assertEqual(self.position, FAR)
+
+    async def test_idle_recovers_denial_without_travel(self):
+        self.pending_travel()
+        self.original_reply = dict(schemaVersion=1, requestId=self.server_id, target="village",
+                                   status="denied", reason="insufficient_mana", terminal=True, spentMana=0)
+        await self.exchange_frames([{"id":"idle","op":"recovery_check"}], recovery=True)
+        self.assertEqual(self.receipt().status, "rejected")
+        self.assertEqual(self.calls, [f"/mycli goto result {self.server_id} --json"])
+
+    async def test_pending_points_to_trip_not_stopped_column_and_bounds_reads(self):
+        self.pending_travel(with_column=True)
+        self.original_reply = self.prior.data["receipt"]
+        frames = await self.exchange_frames([dict(id="act", op="act", verb="inventory",
+                                                  request_id="read_after_trip", args={})], recovery=True)
+        gate = next(f["result"] for f in frames if f.get("id") == "act")
+        self.assertEqual(gate["original_request_id"], ORIGINAL)
+        self.assertEqual(gate["next_safe_args"], {"requestId": ORIGINAL})
+        self.assertTrue(gate["dispatch_skipped"])
+        self.assertEqual(self.receipt(), self.prior)
+        self.assertEqual(self.position, FAR)
+        self.assertEqual(self.calls, [f"/mycli goto result {self.server_id} --json"])
+        await self.exchange_frames([dict(id=str(i), op="recovery_check") for i in range(6)], recovery=True)
+        self.assertEqual(len(self.calls), 2)
+
+    async def test_malformed_or_foreign_result_does_not_change_head(self):
+        self.pending_travel()
+        for change in (dict(requestId="wrong"), dict(target="other"), dict(terminal=False),
+                       dict(spentMana=-1), dict(arrival={}), dict(arrival=dict(ARRIVAL,y=float("nan"))),
+                       dict(arrival=dict(ARRIVAL,dimension=""))):
+            self.original_reply = dict(self.old_arrived, **change)
+            await self.exchange_frames([dict(id="check",op="recovery_check")], recovery=True)
+            self.assertEqual(self.receipt(), self.prior)
+        self.assertEqual(set(self.calls), {f"/mycli goto result {self.server_id} --json"})
+
+    async def test_timeout_changed_lease_or_head_never_settles_the_old_trip(self):
+        self.pending_travel()
+
+        async def timeout():
+            raise TimeoutError
+
+        async def changed_lease():
+            self.mock_lease.return_value = ("epoch", "two")
+            return self.old_arrived
+
+        async def changed_head():
+            self.live_journal.begin(BODY, BodyAction(verb="inventory", request_id="other_action"))
+            return self.old_arrived
+
+        for read in (timeout, changed_lease, changed_head):
+            await self.exchange_frames([dict(id="check",op="recovery_check")], read, recovery=True)
+            self.assertEqual(self.receipt(), self.prior)
+        await self.exchange_frames([dict(id="check",op="recovery_check")], recovery=True)
+        self.assertEqual(len(self.calls), 3)

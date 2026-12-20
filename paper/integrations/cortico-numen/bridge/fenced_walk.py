@@ -18,6 +18,7 @@ class UnresolvedColumns:
     def __init__(self, journal, body):
         self.journal, self.body = journal, body
         self._stops = {}
+        self._stop_check = None
         self._inspection = None
         self.pending = {rid for rid, in journal.db.execute(
             "SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.name')=? "
@@ -76,6 +77,39 @@ class UnresolvedColumns:
             self._stops[rid] = (generation, action, receipt)
             return proof
         return None
+
+    async def recheck_after_stop(self, port):
+        """One original read per confirmed halt and lease. Never send another move."""
+        pending = tuple(self.outstanding())
+        generation = lease(port)
+        if (not generation or len(pending) != 1 or port.body != self.body
+                or port.action_journal is not self.journal):
+            return None
+        rid, = pending
+        known = self._stops.get(rid)
+        # A restart must still obtain its first proof via the explicit original
+        # result path. Only recheck a prior proof invalidated by a later halt.
+        if not known or known[0] == generation:
+            return None
+        head = self.journal.db.execute("SELECT id FROM dispatch WHERE body=? ORDER BY rowid DESC LIMIT 1",
+                                       (self.body,)).fetchone()
+        if not head or not confirmed_stop(port, head[0]):
+            return None
+        key = (generation, head[0], rid)
+        if key == self._stop_check:
+            return None
+        self._stop_check = key
+        action = self.journal.action(self.body, rid)
+        receipt = self.journal.receipt(self.body, rid)
+        if (not action or not receipt or action.request_id != rid
+                or not await self.check_result(port, action, receipt)):
+            return None
+        if (generation != lease(port) or not confirmed_stop(port, head[0])
+                or pending != tuple(self.outstanding())
+                or self.journal.receipt(self.body, rid) != receipt):
+            self._stops.pop(rid, None)
+            return None
+        return rid
 
     async def inspection_idle(self, port):
         """One original-result lookup for a first read racing the reconnect monitor.
@@ -194,6 +228,16 @@ def _stop(port, row):
             and receipt.data == {"fingerprint": HOSTED_STOP, "connection": connection}):
         return boot, epoch
     return None
+
+
+def confirmed_stop(port, rid):
+    if port.ledger.body != port.body:
+        return None
+    row = port.ledger.db.execute(
+        "SELECT c.id,c.epoch,c.status,s.boot,s.pause_epoch,s.pause_confirmed "
+        "FROM calls c JOIN hosted_stops s ON s.id=c.id WHERE c.id=? AND c.body=? AND c.fingerprint=?",
+        (rid, port.body, HOSTED_STOP)).fetchone()
+    return _stop(port, row)
 
 
 def fenced_launch(port, action):
