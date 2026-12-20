@@ -4705,7 +4705,7 @@ export class Executor {
     const first=steps[0];
     if (first?.skill!=='eat' || (mode!=='now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain))) return null;
     const bot=this.opts.getBot();
-    if (!bot?.inventory || !(bot.food<=6) || bot.currentWindow || !inventoryReadConfirmed(bot)) return null;
+    if (!bot?.inventory || bot.currentWindow || !inventoryReadConfirmed(bot)) return null;
     const note=precheckSteps(bot,[first],this.precheckDeps(bot))[0]?.note;
     if (!note || !['eat.noStock','eat.none'].includes(note.rule)) return null;
     return note.text+'。口粮尚未到手，不打断当前动作；先脱险或找安全食物，可在同一单先取再吃。';
