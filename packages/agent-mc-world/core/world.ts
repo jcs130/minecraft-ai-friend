@@ -15505,12 +15505,21 @@ export class MinecraftWorld implements World {
   protected nutritionTick(bot:Bot):void {
     const queue=this.executor?.status(),food=typeof bot.food==='number'?bot.food:null;
     const stacks = itemsInReach(bot), synced = this.bridge?.invSynced === true;
-    const urgent = food !== null && food <= 6;
     const need=(this.nutritionNeeds??=new NutritionNeedObserver()).observe({scope:this.journeyScope(),generation:String(this.connectionGeneration),
       atMs:Date.now(),food,health:typeof bot.health==='number'?bot.health:null,synced,stacks,paused: synced ? pausedMeals(bot, stacks) : undefined,
       foods:bot.registry?.foodsByName??{},knownItems:bot.registry?.itemsByName??{},travelling:!!queue?.running?.travel,pendingMeal:this.executor?.hasPendingEat()??false,
-      ...(urgent ? { nearbyStorageLeads: this.nearbyFoodStorageLeads(bot), nearbyWildLeads: this.nearbyWildFoodLeads(bot) } : {})});
-    if(need)this.emit('minecraft.event',`[Minecraft] ${nutritionNeedText(need)}`,need.urgency==='critical'||need.urgency==='starving',
+    });
+    if(!need)return;
+    // Read optional leads at the edge only, never on every tick while hungry.
+    if(need.availableRoutineUnits===0){
+      const storage=this.nearbyFoodStorageLeads(bot);
+      if(storage.length)need.nearbyStorageLeads=storage.slice(0,3);
+      if(need.urgency==='critical'||need.urgency==='starving'){
+        const wild=this.nearbyWildFoodLeads(bot);
+        if(wild.length)need.nearbyWildLeads=wild.slice(0,3);
+      }
+    }
+    this.emit('minecraft.event',`[Minecraft] ${nutritionNeedText(need)}`,need.urgency==='critical'||need.urgency==='starving',
       {trigger:need.urgency==='critical'||need.urgency==='starving'?'flush':'debounce',meta:{nutritionNeed:need}});
   }
   /**

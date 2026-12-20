@@ -5,6 +5,50 @@ import {methodHarness} from './method-harness.ts';
 const sample=()=>({scope:'realm:DeepFish',generation:'1',atMs:1000,food:15 as number|null,synced:true,travelling:true,pendingMeal:false,
   stacks:[{name:'wheat',count:2},{name:'spider_eye',count:2},{name:'pufferfish',count:2}],
   foods:{bread:{foodPoints:5},spider_eye:{foodPoints:2},pufferfish:{foodPoints:1},golden_apple:{foodPoints:4}}});
+it('uses settled usable portions, not full hunger or a refused stack, for travel reserves',()=>{
+ const observer=new NutritionNeedObserver();
+ const cod={name:'cod',count:3},last={name:'honey_bottle',count:1};
+ const input={...sample(),food:16,travelling:false,foods:{cod:{foodPoints:2},honey_bottle:{foodPoints:6}},
+   paused:new Set(['cod']),stacks:[cod,last],nearbyStorageLeads:['previously seen supply']};
+ expect(observer.observe(input)).toBeNull();
+ const full={...input,food:20,stacks:[cod]};
+ expect(observer.observe({...full,pendingMeal:true})).toBeNull();
+ const need=observer.observe(full)!;
+ expect(need).toMatchObject({urgency:'reserve',routineUnits:3,pausedRoutineUnits:3,availableRoutineUnits:0,
+   nearbyStorageLeads:['previously seen supply']});
+ expect(nutritionNeedText(need)).toContain('可用常规口粮 0 个');
+ expect(nutritionNeedText(need)).not.toContain('常规口粮 3 个');
+ for(let i=0;i<40;i++)expect(observer.observe({...full,travelling:true})).toBeNull();
+ expect(observer.observe({...input,food:20})).toBeNull();
+ expect(observer.observe(full)?.urgency).toBe('reserve');
+ expect(observer.observe({...full,scope:'other'})).toBeNull();
+ expect(observer.observe({...full,scope:'other',travelling:true})?.urgency).toBe('reserve');
+ expect(observer.observe({...full,food:5,stacks:[cod,last]})).toMatchObject({availableRoutineUnits:1,urgency:'critical'});
+});
+
+it('looks up chest evidence only once per shortage alert, without starting a task',()=>{
+ const h=methodHarness('1.21.1');
+ try{
+  const world=h.world as any;
+  let storage=0,wild=0;
+  world.nearbyFoodStorageLeads=()=>{storage++;return ['nearby supply'];};
+  world.nearbyWildFoodLeads=()=>{wild++;return [];};
+  Object.assign(h.bot,{food:20});
+  h.bot.inventory.items=()=>[{name:'bread',count:1}] as never;
+  world.nutritionTick(h.bot);
+  h.bot.inventory.items=()=>[];
+  for(let i=0;i<20;i++)world.nutritionTick(h.bot);
+  expect([storage,wild]).toEqual([1,0]);
+  const event=h.host.events.find(e=>e.meta?.nutritionNeed);
+  expect(event?.text).toContain('nearby supply');
+  expect(h.host.pushOpts[h.host.events.indexOf(event!)]?.trigger).toBe('debounce');
+  Object.assign(h.bot,{food:4});
+  for(let i=0;i<20;i++)world.nutritionTick(h.bot);
+  expect([storage,wild]).toEqual([2,1]);
+  expect(h.exec.status().running).toBeNull();
+ }finally{h.close();}
+});
+
 it('reports missing routine rations without turning wheat or poisonous food into an automatic meal',()=>{
  const observer=new NutritionNeedObserver(),input=sample(),before=structuredClone(input),report=observer.observe(input)!;
  expect(report).toMatchObject({food:15,urgency:'low',routineUnits:0,riskyUnits:4,specialUnits:0,goalCompleted:false});
