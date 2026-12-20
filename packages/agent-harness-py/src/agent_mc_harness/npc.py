@@ -57,6 +57,18 @@ GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS = 5
 GUIDE_FAIRY_REPLY_TTL_MS = 15_000
 GUIDE_NO_ANSWER = "刚才那句我没能答上来。"
 GUIDE_NO_ANSWER_COOLDOWN_SECONDS = 90
+GUIDE_LIMITED = "对话暂时受限，还能查试炼和补给规则。"
+GUIDE_LIMITED_COOLDOWN_SECONDS = 300
+
+
+def guide_failure_code(error):
+    if isinstance(error, RateLimitDecisionError) or isinstance(error.__cause__, RateLimitDecisionError):
+        return "rate_limited"
+    if isinstance(error, httpx.HTTPStatusError):
+        return "rate_limited" if error.response.status_code == 429 else "provider_http_error"
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
+        return "timeout"
+    return "decision_failed"
 GUIDE_FAIRY_URGENT_COOLDOWN_SECONDS = 45
 GUIDE_FAIRY_URGENT_BURST_COOLDOWN = 8
 GUIDE_FAIRY_MAX_STALE_SECONDS = 20
@@ -1971,6 +1983,7 @@ class NpcHost:
         self.next_ack = 0.0
         self.next_expedition_resume = 0.0
         self._last_guide_failure_at: float | None = None
+        self._guide_notice_until = 0.0
         self.last_danger = False
         self.last_activity_scene = None
         self.desktop_request_id = None
@@ -2478,6 +2491,7 @@ class NpcHost:
         native = current_native_state(context)
         guide_turn = owner_turn is not None and is_player_guide(self.role, native)
         guide_failure_step: Step | None = None
+        notice_cooldown = GUIDE_NO_ANSWER_COOLDOWN_SECONDS
         idle_sample = None
         review = False
         if self.role.body_kind == "maid" and intent.goal == IDLE_GOAL and not intent.source_events:
@@ -2517,13 +2531,21 @@ class NpcHost:
             else:
                 try:
                     steps = await asyncio.wait_for(self.planner(intent, context), GUIDE_FAIRY_MODEL_TIMEOUT_SECONDS)
-                except (TimeoutError, httpx.HTTPError, ValueError, KeyError, ResidentDecisionError, RuntimeError):
-                    self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback"}
+                except (TimeoutError, httpx.HTTPError, ValueError, KeyError, ResidentDecisionError, RuntimeError) as failure:
+                    code = guide_failure_code(failure)
+                    self.planner.last_route = {"layer": "native-policy", "reason": "guide_reply_fallback",
+                                               "errorCode": code}
+                    if code == "rate_limited":
+                        notice_cooldown = GUIDE_LIMITED_COOLDOWN_SECONDS
                     context.proposed_life = context.proposed_agenda = context.companion_choice = None
                     last_failure = self._last_guide_failure_at
                     steps = []
-                    if last_failure is None or time.monotonic() - last_failure >= GUIDE_NO_ANSWER_COOLDOWN_SECONDS:
-                        guide_failure_step = Step(tool="body:chat", args={"text": GUIDE_NO_ANSWER[:self.role.max_speech_chars]})
+                    if (time.monotonic() >= self._guide_notice_until
+                            and (last_failure is None or time.monotonic() - last_failure >= notice_cooldown)):
+                        message = GUIDE_LIMITED if code == "rate_limited" else GUIDE_NO_ANSWER
+                        if len(message) > self.role.max_speech_chars:
+                            message = "对话暂时受限。" if code == "rate_limited" else "这次没能回答。"
+                        guide_failure_step = Step(tool="body:chat", args={"text": message})
                         steps = [guide_failure_step]
                 else:
                     if steps == [] and re.search(r"[？?]|[哪怎么吗嘛]", owner_turn.text):
@@ -2797,6 +2819,7 @@ class NpcHost:
             self.planner.last_route["activityReview"] = {"observed": scene[0], "selected": [s.tool for s in steps] or ["continue"]}
         if guide_failure_step is not None and any(step is guide_failure_step for step in steps):
             self._last_guide_failure_at = time.monotonic()
+            self._guide_notice_until = self._last_guide_failure_at + notice_cooldown
         return steps + ack_steps
 
     def _event(self, event: BodyEvent):

@@ -857,7 +857,10 @@ def test_guide_party_rules_bypass_the_model_but_recheck_the_scene(tmp_path, scen
     asyncio.run(run())
 
 
-def test_guide_model_failure_uses_grounded_answers_and_suppresses_repetition(tmp_path):
+@pytest.mark.parametrize("limited", [False, True])
+def test_guide_model_failure_uses_grounded_answers_and_suppresses_repetition(tmp_path, limited):
+    from agent_mc_harness.npc import GUIDE_LIMITED
+    from agent_mc_harness.qwenpaw_decisions import RateLimitDecisionError
     from agent_mc_harness.models import BodyEvent, utcnow
     from agent_mc_harness.npc import DIALOGUE_GOAL, GUIDE_NO_ANSWER
 
@@ -872,6 +875,8 @@ def test_guide_model_failure_uses_grounded_answers_and_suppresses_repetition(tmp
                 return snap
 
         def fail_model(*_):
+            if limited:
+                raise RateLimitDecisionError("provider_cooling_down")
             raise RuntimeError("synthetic provider failure")
 
         client = model(fail_model)
@@ -894,7 +899,9 @@ def test_guide_model_failure_uses_grounded_answers_and_suppresses_repetition(tmp
 
             assert await ask(1, "附近有补给吗？") == ["要补给的话，先回最近的安全区找补给。"]
             assert host._last_guide_failure_at is None
-            assert await ask(2, "那件事能帮我看看吗？") == [GUIDE_NO_ANSWER]
+            assert await ask(2, "那件事能帮我看看吗？") == [GUIDE_LIMITED if limited else GUIDE_NO_ANSWER]
+            assert host.planner.last_route["errorCode"] == ("rate_limited" if limited else "decision_failed")
+            assert host._guide_notice_until - host._last_guide_failure_at == pytest.approx(300 if limited else 90)
             admitted = host._last_guide_failure_at
             assert admitted is not None
             assert await ask(3, "附近有补给吗？") == ["要补给的话，先回最近的安全区找补给。"]
