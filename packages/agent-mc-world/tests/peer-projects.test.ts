@@ -5,6 +5,34 @@ import {CooperationFocus} from '../core/cooperation-focus.ts';
 import {MinecraftWorld} from '../core/world.ts';
 import {MINECRAFT_CLIENT_DEFAULTS} from '../src/client/config.ts';
 import {stalledPathBudget} from '../core/travel.ts';
+import {randomUUID} from 'node:crypto';
+import {methodHarness} from './method-harness.ts';
+import {installWorldIdentity} from '../core/world-scope.ts';
+
+it('checks the current entity as well as the roster before showing or servicing a cooperation plan',()=>{
+  const h=methodHarness('1.21.1');
+  try {
+    const w=h.world as any, id=randomUUID(),name='Peer';
+    const entity={id:7,type:'player',username:name,uuid:id,isValid:true,position:new Vec3(4.5,64,0.5)};
+    const bot=Object.assign(h.bot,{username:'Self',players:{[name]:{username:name,uuid:id,entity}}});
+    w.bridge.connectionState={ready:true,phase:'ready',protocolState:'play'};
+    installWorldIdentity(h.bot as unknown as Bot);
+    h.bot._client.emit('login',{worldName:'minecraft:overworld'});
+    const hint=()=>w.requestFacts().parts.find((p:{key:string})=>p.key==='commitments')?.text??'';
+    const t=Date.now();
+    expect(w.notePeerPlan(name,'public','我缺面包，过来帮我',t)).toBe(true);
+    expect(hint()).toContain(name);
+    entity.uuid=id.replaceAll('-','').toUpperCase();
+    expect(hint()).toContain(name);
+    entity.uuid=randomUUID();
+    expect(hint()).not.toContain(name);
+    expect(w.notePeerPlan(name,'public','需要盔甲，来帮我',t+1)).toBe(false);
+    w.servicePeerWork(bot,t+2);
+    expect(w.cooperationFocus.pending).toBe(false);
+    entity.uuid=id;
+    expect(hint()).not.toContain(name);
+  } finally {h.close();}
+});
 
 const t=1000000,online=(name:string)=>name==='Peer'?'account':undefined;
 function queue(channel:'public'|'party'|'private'='party',text='我缺面包，过来帮我'){

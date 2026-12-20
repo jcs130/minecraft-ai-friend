@@ -1861,10 +1861,17 @@ export class MinecraftWorld implements World {
     if(player.username?.toLowerCase()!==account.toLowerCase()||this.chatAddress(bot,text,account)!=='self')return false;
     return this.notePeerPlan(account,'nearby',text,at);
   }
+  // An online player may be outside tracking range. A conflicting tracked
+  // entity, however, invalidates the name binding even if the roster lags.
+  private currentPeerId(bot: Bot, name: string): string | undefined {
+    const player = bot.players?.[name];
+    if (player?.entity?.uuid && !trustedGameChatSender(player.uuid, player.entity.uuid)) return;
+    return player?.uuid;
+  }
   /** The transport must verify the account and intended audience before calling. */
   protected notePeerPlan(account:string,channel:CooperationChannel,text:string,now=Date.now()) {
     const bot=this.bridge?.bot;
-    const uuid=bot?.players?.[account]?.uuid;
+    const uuid=bot && this.currentPeerId(bot,account);
     if(!bot||!uuid||!this.cooperationFocus||account.toLowerCase()===bot.username?.toLowerCase())return false;
     return this.cooperationFocus.observe(this.helpScope(bot),account,uuid,channel,text,now);
   }
@@ -2903,7 +2910,7 @@ export class MinecraftWorld implements World {
     // bindings count. Cursor progress must not stand in for a cell survey.
     if (bot && readWorldIdentity(bot).key) {
       const invites = this.socialInvitations?.pendingHere?.(this.socialScope(), readWorldIdentity(bot).key!);
-      const help = this.cooperationFocus?.hint(this.helpScope(bot),name=>bot.players?.[name]?.uuid, Date.now(),
+      const help = this.cooperationFocus?.hint(this.helpScope(bot),name=>this.currentPeerId(bot,name), Date.now(),
         ()=>snap.invSynced&&!bot.currentWindow?{stacks:snap.inventory,reserved:this.reservedGoalMaterials()}:undefined);
       const commitments = [attention.cue, help, invites?.length ? '有效约定：' + invites.join('、') : ''].filter(Boolean);
       if (commitments.length) parts.push({ key: 'commitments', text: commitments.join(' ') });
@@ -14847,7 +14854,7 @@ export class MinecraftWorld implements World {
     if(!this.cooperationFocus?.pending||!this.bridge?.connectionState?.ready||bot._client?.state!=='play'
        ||this.shuttingDown||this.restrictedWorld(bot)||this.bodyInhibitReason)return;
     this.cooperationFocus.service(this.helpScope(bot),now,{
-      online:name=>bot.players?.[name]?.uuid,
+      online:name=>this.currentPeerId(bot,name),
       distance:(name,id)=>this.peerDistance(bot,name,id),
       villager:job=>{
         const here=bot.entity?.position;
