@@ -1359,17 +1359,23 @@ export async function tryAlternateEntryStaging(
     })
     .filter(c => !entry?.triedDirs.has(c.label))
     .sort((a, b) => a.score - b.score);
+  const deadline=Date.now()+1_600;
+  const beforeWorld=readWorldIdentity(bot);
   for (const cand of ranked) {
+    checkAbort(ctx);
+    if(Date.now()>=deadline||readWorldIdentity(bot).revision!==beforeWorld.revision)return false;
     const cur = bot.entity.position.clone();
     const destCell = new Vec3(info.cell.x + cand.dx, info.cell.y, info.cell.z + cand.dz);
     const dest = new Vec3(destCell.x + 0.5, cur.y, destCell.z + 0.5);
     if (!dryLanding(bot, destCell) || !microStepSafe(bot, cur, dest)) continue;
     entry?.triedDirs.add(cand.label);
     await bot.lookAt(dest.offset(0, 1.5, 0));
+    checkAbort(ctx);
+    if(readWorldIdentity(bot).revision!==beforeWorld.revision||!microStepSafe(bot,bot.entity.position,dest))return false;
     bot.setControlState('sneak', true);
     bot.setControlState('forward', true);
     try {
-      const until = Date.now() + 900;
+      const until = Math.min(deadline,Date.now() + 900);
       while (Date.now() < until && Math.hypot(bot.entity.position.x - dest.x, bot.entity.position.z - dest.z) > 0.12) {
         checkAbort(ctx);
         if (!microStepSafe(bot, bot.entity.position, dest)) break;
@@ -1381,7 +1387,7 @@ export async function tryAlternateEntryStaging(
       bot.clearControlStates();
     }
     const moved = Math.hypot(bot.entity.position.x - p.x, bot.entity.position.z - p.z);
-    if (moved >= 0.45) {
+    if (moved >= 0.45 && bot.entity.onGround && bot.entity.position.floored().equals(destCell) && dryLanding(bot,destCell)) {
       ctx.diag?.write({ lane: 'path', event: 'goto-alternate-entry', taskId: ctx.taskId,
         msg: `原起点受阻，已安全横移到相邻干地 (${destCell.x},${destCell.y},${destCell.z}) 尝试备用入口`,
         data: { from: { x: p.x, y: p.y, z: p.z }, to: { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z }, moved: Number(moved.toFixed(3)) } });
@@ -1571,11 +1577,30 @@ export async function stepOffPartialBlock(bot: Bot, ctx: SkillContext): Promise<
  * 走满时限不重放；支撑三次未确认时，只试算一次不挖不垫的通路。
  * 逃生路上尤其不许白等 —— 那 10 秒静止档是 flee 三十秒时限里的三分之一。
  */
+// A "successful" path with every key released is not a collision. Recentring
+// immediately after a tiny nudge recreates the same failed start. Share the
+// retry allowance across route variants and legs, even if their targets differ.
+const silentDepartures = new WeakMap<Bot,{task:number;world:string;revision:number;at:number;origin:Vec3;hits:number}>();
+export function stalledPathBudget(bot:Bot,task:number,record:boolean,now=Date.now()){
+  const world=readWorldIdentity(bot);
+  const p=bot.entity.position;
+  const entry=silentDepartures.get(bot);
+  if(!entry || entry.task!==task || entry.world!==(world.key??'') || entry.revision!==world.revision
+      || now<entry.at || now-entry.at>15_000 || p.distanceTo(entry.origin)>2.5){
+    if(!record)return 0;
+    silentDepartures.set(bot,{task,world:world.key??'',revision:world.revision,at:now,origin:p.clone(),hits:1});
+    return 1;
+  }
+  if(record){entry.at=now;entry.hits++;}
+  return entry.hits;
+}
+
 export async function gotoGoal(
   bot: Bot,
   goal: InstanceType<typeof goals.Goal>,
   ctx: SkillContext,
   timeBudgetMs?: number,
+  stagedDeparture = false,
 ): Promise<void> {
   if (flightState(bot).flying) {
     if (goal.isEnd(bot.entity.position.floored() as unknown as Parameters<typeof goal.isEnd>[0])) return;
@@ -1624,6 +1649,10 @@ export async function gotoGoal(
         if (clearedFoliage > 0) continue;
       }
       if (!(err instanceof Wedged)) throw err;
+      if(stagedDeparture&&err.stall.zeroControl&&bot.entity.onGround&&!bodyInWater(bot)&&!initialHull){
+        stalledPathBudget(bot,ctx.taskId,true);
+        throw stallBlocked(bot,err.stall,unwedged);
+      }
       if (attempt > 0) throw stallBlocked(bot, err.stall, unwedged);
       if (initialHull && floatingBoatUnderfoot(bot)?.entity === initialHull.entity) throw stallBlocked(bot, err.stall, 0);
       unwedged = await unwedgeBody(bot, ctx);
