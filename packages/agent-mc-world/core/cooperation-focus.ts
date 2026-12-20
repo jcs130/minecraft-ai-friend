@@ -203,7 +203,7 @@ export class CooperationFocus {
   hint(scope:string,online:(name:string)=>string|undefined,now:number,
     supplies?:()=>{stacks:readonly {name:string;count:number}[];reserved:readonly {item:string;reserved:number}[]}|undefined):string|undefined{
     if(this.scope!==scope)return;
-    const p=[...this.peers.values()].reverse().find(p=>p.need!=='leave'&&p.at<=now&&now<p.expires&&online(p.name)===p.id);
+    const p=[...this.peers.values()].reverse().find(p=>p.need!=='leave'&&p.need!=='later'&&p.at<=now&&now<p.expires&&online(p.name)===p.id);
     if(!p)return;
     if(p.channel==='private')return '【互助】有私下沟通的需求。只在原私聊核对，不公开转述或催约。';
     const inventory=(p.need==='equipment'||p.need==='food')?supplies?.():undefined;
