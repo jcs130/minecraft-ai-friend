@@ -293,6 +293,40 @@ class FencedWalk(IsolatedAsyncioTestCase):
         finally:
             journal.close()
 
+    async def test_inspection_race_does_not_release_a_walk_or_enable_other_work(self):
+        await self.stop("pause_after")
+        columns = UnresolvedColumns(self.journal, BODY)
+        prior_reads = self.session.ops.count(("result", RID))
+        baseline = self.journal.db.total_changes
+        for _ in range(2):
+            self.assertTrue((await columns.inspection_idle(self.port))["bodyReady"])
+            self.assertIsNone(await columns.idle(self.port))
+            self.assertEqual(columns.conflict(TARGET), RID)
+        self.session.extra_facts["workPending"] = True
+        self.assertIsNone(await columns.inspection_idle(self.port))
+        self.session.extra_facts["workPending"] = False
+        self.assertEqual(self.session.ops.count(("result", RID)), prior_reads + 1)
+        self.assertEqual(self.session.ops.count(("call", RID)), 1)
+        self.assertEqual(self.journal.db.total_changes, baseline)
+        self.assertEqual(self.journal.receipt(BODY, RID), self.unknown)
+        self.assertIsNotNone(await columns.check_result(self.port, self.walk, self.unknown))
+        self.assertIsNotNone(await columns.idle(self.port))
+
+    async def test_failed_inspection_never_polls_or_uses_an_old_generation(self):
+        await self.stop("pause_after")
+        columns = UnresolvedColumns(self.journal, BODY)
+        prior_reads = self.session.ops.count(("result", RID))
+        self.session.launch = LAUNCH.replace("t154", "t155")
+        self.assertIsNone(await columns.inspection_idle(self.port))
+        self.session.launch = LAUNCH
+        self.assertIsNone(await columns.inspection_idle(self.port))
+        self.assertEqual(self.session.ops.count(("result", RID)), prior_reads + 1)
+        columns.restore()
+        self.session.after_read = self.port.stopping.set
+        self.assertIsNone(await columns.inspection_idle(self.port))
+        self.port.stopping.clear()
+        self.assertIsNone(await columns.idle(self.port))
+
     async def test_restart_restores_identity_not_occupancy_and_never_polls_a_parked_walk(self):
         await self.stop("pause_after")
         columns = UnresolvedColumns(self.journal, BODY)

@@ -80,7 +80,17 @@ class LateMeal(IsolatedAsyncioTestCase):
         self.assertFalse(finished_meal_read(self.port, PARENT, self.read))
         self.port.stopping.clear()
 
-    async def run_read(self, busy):
+    async def test_inspection_excludes_writes_other_players_and_extra_fields(self):
+        for kind in ("party_chat", "invite_partner", "locate_character", "plan_invitation", "meet_partner"):
+            bad = self.read.model_copy(update=dict(verb="native", name="adventure_query", args={"kind": kind}))
+            self.assertFalse(finished_meal_read(self.port, PARENT, bad))
+        for verb, name, args in [("native", "adventure_action", {"kind":"party"}),
+                                 ("native", "adventure_query", {"kind":"party","target":"other"}),
+                                 ("command", None, {"line":"/mycli guild party status --json"})]:
+            bad = self.read.model_copy(update=dict(verb=verb, name=name, args=args))
+            self.assertFalse(finished_meal_read(self.port, PARENT, bad))
+
+    async def run_read(self, busy, kind=None):
         self.session.extra_facts["workPending"] = busy
         frames = []
 
@@ -90,9 +100,11 @@ class LateMeal(IsolatedAsyncioTestCase):
             def state(self): return "ready"
             async def run(self, **kwargs): pass
 
-        stream = io.StringIO(json.dumps(dict(id="probe", op="act", verb="inventory",
-                                             request_id=self.read.request_id, args={})) + "\n")
-        result = self.body.receipt(self.read.request_id, "inventory", "completed")
+        if kind:
+            self.read = self.read.model_copy(update=dict(verb="native", name="adventure_query", args={"kind":kind}))
+        stream = io.StringIO(json.dumps(dict(id="probe", op="act", verb=self.read.name or "inventory",
+                                             request_id=self.read.request_id, args=self.read.args)) + "\n")
+        result = self.body.receipt(self.read.request_id, self.read.verb, "completed")
         with (patch.object(hosted, "load_body", return_value=(self.cfg, self.journal, self.body)),
               patch.object(hosted, "Control", Control), patch.object(hosted, "send", frames.append),
               patch.object(self.body, "act", return_value=result) as act, patch.object(hosted.sys, "stdin", stream)):
@@ -115,6 +127,15 @@ class LateMeal(IsolatedAsyncioTestCase):
 
     async def test_fresh_inventory_without_replay(self):
         await self.run_read(False)
+
+    async def test_read_own_party(self):
+        await self.run_read(False, "party")
+
+    async def test_read_own_quest(self):
+        await self.run_read(False, "quest_status")
+
+    async def test_cannot_read_quest_while_busy(self):
+        await self.run_read(True, "quest_status")
 
     async def test_busy_still_blocked(self):
         await self.run_read(True)

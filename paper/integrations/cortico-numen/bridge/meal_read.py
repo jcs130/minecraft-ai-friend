@@ -1,4 +1,4 @@
-"""Allow a fresh inventory read after a finished single meal, without settling it."""
+"""Allow narrow, read-only inspections after a finished single meal, without settling it."""
 import hashlib
 import json
 import re
@@ -9,10 +9,19 @@ from minecraft_skills import EAT, SEQUENCE, compile_step
 from toolkit import program
 
 
+def inspection(read):
+    """No player command, arbitrary native action, peer lookup, or input beyond a fixed kind."""
+    if not read:
+        return False
+    if read.verb == "inventory":
+        return read.name is None and read.args == {}
+    return (read.verb == "native" and read.name == "adventure_query"
+            and read.args in ({"kind": "quest_status"}, {"kind": "party"}))
+
+
 def finished_meal_read(port, parent, read):
     """Task completion is not proof of consumption. Never grant an actuator here."""
-    if (not read or read.verb != "inventory" or read.name is not None or read.args != {}
-            or not parent or not lease(port)):
+    if not inspection(read) or not parent or not lease(port):
         return False
     try:
         body, journal, db = port.body, port.action_journal, port.ledger.db

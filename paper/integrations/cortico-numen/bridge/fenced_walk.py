@@ -18,6 +18,7 @@ class UnresolvedColumns:
     def __init__(self, journal, body):
         self.journal, self.body = journal, body
         self._stops = {}
+        self._inspection = None
         self.pending = {rid for rid, in journal.db.execute(
             "SELECT id FROM dispatch WHERE body=? AND json_extract(action,'$.name')=? "
             "AND json_extract(action,'$.args.column')=1 "
@@ -36,6 +37,7 @@ class UnresolvedColumns:
     def restore(self):
         """Only identity and target, never transfer an earlier seat's occupancy decision."""
         self._stops.clear()
+        self._inspection = None
         rows = []
         for rid in self.outstanding():
             original = self.journal.action(self.body, rid)
@@ -74,6 +76,39 @@ class UnresolvedColumns:
             self._stops[rid] = (generation, action, receipt)
             return proof
         return None
+
+    async def inspection_idle(self, port):
+        """One original-result lookup for a first read racing the reconnect monitor.
+
+        The separate proof never releases a walk or marks the actor idle for
+        another operation. Cache even a failed lookup until the lease changes.
+        """
+        generation = lease(port)
+        pending = tuple(self.outstanding())
+        if not generation or port.body != self.body:
+            return None
+        if len(pending) != 1 or pending[0] in self._stops:
+            return await self.idle(port)
+        rid, = pending
+        key = (generation, rid)
+        if not self._inspection or self._inspection[0] != key:
+            shadow = UnresolvedColumns(self.journal, self.body)
+            self._inspection = (key, shadow)
+            action = self.journal.action(self.body, rid)
+            receipt = self.journal.receipt(self.body, rid)
+            if (not action or not receipt or action.request_id != rid
+                    or tuple(shadow.outstanding()) != pending
+                    or not await shadow.check_result(port, action, receipt)):
+                return None
+        if not self._inspection or self._inspection[0] != key:
+            return None
+        _, shadow = self._inspection
+        if tuple(shadow.outstanding()) != pending:
+            return None
+        facts = await shadow.idle(port)
+        if (generation == lease(port) and pending == tuple(self.outstanding())
+                and self._inspection == (key, shadow)):
+            return facts
 
     async def idle(self, port):
         """Revalidate the lease, world and native queue without polling old task results."""
