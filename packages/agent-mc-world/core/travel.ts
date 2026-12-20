@@ -1337,6 +1337,7 @@ export function recordLocalStall(bot: Bot, target: { x: number; z: number }, now
  * directions perpendicular to target) to escape a stalled departure cell. */
 export async function tryAlternateEntryStaging(
   bot: Bot, target: { x: number; z: number }, ctx: SkillContext, now = Date.now(),
+  usable?: (feet: Vec3) => boolean,
 ): Promise<boolean> {
   if (!bot.entity?.onGround || typeof bot.blockAt !== 'function'
     || typeof bot.lookAt !== 'function' || typeof bot.setControlState !== 'function') return false;
@@ -1367,7 +1368,7 @@ export async function tryAlternateEntryStaging(
     const cur = bot.entity.position.clone();
     const destCell = new Vec3(info.cell.x + cand.dx, info.cell.y, info.cell.z + cand.dz);
     const dest = new Vec3(destCell.x + 0.5, cur.y, destCell.z + 0.5);
-    if (!dryLanding(bot, destCell) || !microStepSafe(bot, cur, dest)) continue;
+    if (!dryLanding(bot, destCell) || !microStepSafe(bot, cur, dest) || (usable && !usable(destCell))) continue;
     entry?.triedDirs.add(cand.label);
     await bot.lookAt(dest.offset(0, 1.5, 0));
     checkAbort(ctx);
@@ -1378,7 +1379,7 @@ export async function tryAlternateEntryStaging(
       const until = Math.min(deadline,Date.now() + 900);
       while (Date.now() < until && Math.hypot(bot.entity.position.x - dest.x, bot.entity.position.z - dest.z) > 0.12) {
         checkAbort(ctx);
-        if (!microStepSafe(bot, bot.entity.position, dest)) break;
+        if (readWorldIdentity(bot).revision !== beforeWorld.revision || !microStepSafe(bot, bot.entity.position, dest)) break;
         await sleep(50);
       }
     } finally {
@@ -2420,6 +2421,18 @@ export function assertBlockVisibleForInteraction(bot: Bot, c: Cell, actionLabel 
   throw new SkillBlocked(detail, [], 'local', 'target-not-visible');
 }
 
+// An interaction can reach the right neighbourhood, then fail to expose a
+// usable face. Remember only the last failed view, never the item's contents.
+// A new task ID (or take vs stow) does not alter this local geometry.
+const failedFace = new WeakMap<Bot, { at: number; view: string }>();
+function interactionViewKey(bot: Bot, c: Cell): string {
+  const world = readWorldIdentity(bot);
+  const feet = bot.entity.position.floored();
+  const blocker = firstBlockingBlock(bot, c, true);
+  return JSON.stringify([world.key, world.revision, feet.toArray(), c.x, c.y, c.z,
+    blocker?.cell, blocker?.name, localStallTerrainDigest(bot, feet), localStallTerrainDigest(bot, c)]);
+}
+
 /** Reach is normally geometric. Facility callers also require an exposed interaction face. */
 export async function reachCell(
   bot: Bot, c: Cell, ctx: SkillContext, options?: { preserveTerrainWhenObstructed?: boolean },
@@ -2429,15 +2442,54 @@ export async function reachCell(
   const d = Math.hypot(me.x - (c.x + 0.5), me.y - (c.y + 0.5), me.z - (c.z + 0.5));
   const requireVisibleFace = options?.preserveTerrainWhenObstructed === true;
   const visible = !requireVisibleFace || interactionBlockVisible(bot, c);
-  if (d <= PLACE_REACH && visible) return;
+  if (d <= PLACE_REACH && visible) {
+    if (requireVisibleFace) failedFace.delete(bot);
+    return;
+  }
+  const previous = failedFace.get(bot);
+  if (requireVisibleFace && !visible && d <= PLACE_REACH && previous) {
+    const age = Date.now() - previous.at;
+    if (age >= 0 && age < 15_000 && previous.view === interactionViewKey(bot, c)) {
+      throw new SkillBlocked(cellText(c) + ' 的站位和遮挡未变，已跳过重复寻路。请先从看得见操作面的另一侧接近，或改查别处。', [], 'local', 'target-not-visible');
+    }
+    failedFace.delete(bot);
+  }
+  const initial = readWorldIdentity(bot);
   const goal = requireVisibleFace ? new GoalVisibleBlockReach(bot, c, PLACE_REACH)
     : new GoalWithinBlockReach(c.x, c.y, c.z, PLACE_REACH);
   const release = !visible ? walkOnlyPath(bot) : undefined;
   try {
     await gotoGoal(bot, goal, ctx);
+  } catch (err) {
+    if (!(err instanceof SkillBlocked) || err.code !== 'pathfinder-planning-stalled'
+      || !requireVisibleFace || err.source !== 'local') throw err;
+    checkAbort(ctx);
+    const sameWorld = () => {
+      const here = readWorldIdentity(bot);
+      return here.revision === initial.revision && here.key === initial.key;
+    };
+    const inReach = (p: Vec3) => Math.hypot(p.x - c.x - 0.5, p.y - c.y - 0.5, p.z - c.z - 0.5) <= PLACE_REACH;
+    const canAdjust = () => sameWorld() && inReach(bot.entity.position) && bot.entity.onGround
+      && !(bot as Bot & {vehicle?: unknown}).vehicle && !bodyInWater(bot);
+    if (!canAdjust()) throw err;
+    if (!interactionBlockVisible(bot, c)) {
+      // One short, walk-only correction. A neighbouring floor must provide
+      // actual sight of this exact block, not merely be closer to its centre.
+      await tryAlternateEntryStaging(bot, c, ctx, Date.now(), feet =>
+        sameWorld() && inReach(feet.offset(0.5, 0, 0.5)) && canObserveCellFromFeet(bot, feet, c));
+    }
+    checkAbort(ctx);
+    if (!canAdjust()) throw err;
+    if (!interactionBlockVisible(bot, c)) {
+      failedFace.set(bot, { at: Date.now(), view: interactionViewKey(bot, c) });
+      assertBlockVisibleForInteraction(bot, c);
+    }
   } finally {
     release?.();
   }
   checkAbort(ctx);
-  if (requireVisibleFace) assertBlockVisibleForInteraction(bot, c);
+  if (requireVisibleFace) {
+    assertBlockVisibleForInteraction(bot, c);
+    failedFace.delete(bot);
+  }
 }
