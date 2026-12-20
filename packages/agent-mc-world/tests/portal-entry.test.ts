@@ -120,13 +120,12 @@ it('restores the portal exclusion when cancelled during approach', async () => {
 
 it('returns the actual transit contract when ordinary goto cannot enter an observed portal', async () => {
   const r = rig(), reports: TaskReport[] = [];
-  // This intentionally unreachable search has an unbounded flat fixture world.
-  // Bound each A* pass; the simulated 10-second navigation watchdog is unchanged.
-  r.bot.pathfinder.thinkTimeout = 100;
+  // The adapter sends only the start of the step reason to the model.
   Object.assign((r.h.exec as any).opts, { report: (report: TaskReport) => reports.push(report), fleeHealth: () => 0 });
   r.h.exec.submitDetailed([{ skill: 'goto', at: [4, 65, 0], exact: true, walkOnly: true }]);
-  await vi.advanceTimersByTimeAsync(26000);
+  await vi.advanceTimersByTimeAsync(250);
   expect(reports).toHaveLength(1);
+  expect(reports[0].steps?.[0].detail?.text.slice(0, 120)).toContain('"skill":"transit","at":[4,65,0]');
   expect(reports[0].text).toContain('"skill":"transit","at":[4,65,0]');
   expect(reports[0].text).toContain('不证明穿门');
   expect(r.bot.game.dimension).toBe('overworld');

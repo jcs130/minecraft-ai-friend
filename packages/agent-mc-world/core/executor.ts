@@ -794,10 +794,13 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       // a diagnostic reference; unloaded destination columns do not prevent travel.
       const target = call.groundY ? { ...resolved, y: feetOf(bot).y } : resolved;
       const portalKind = !call.groundY ? blockAtCell(bot, target)?.name : undefined;
-      const portalNote = portalKind && PORTAL_BLOCKS.has(portalKind)
+      const portalNote = portalKind && PORTAL_BLOCKS.has(portalKind) && observedBlock(bot, target)
         ? `目标格实读为${zhName(portalKind)}；goto 只负责普通走路并避开传送面，不证明穿门。`
           + `需要穿过时使用 {"skill":"transit","at":[${target.x},${target.y},${target.z}]}，以实际维度或折跃落点变化验收；无需用定时前进替代。`
         : null;
+      // Exact portal cells are excluded from walking. Put the alternative in
+      // the step reason (also delivered by compact clients), never auto-cross.
+      if (portalNote && call.exact && !call.dryRun) throw new SkillBlocked(portalNote, [], 'local', 'target-not-ready');
       const finalGoal = gotoArrivalGoal(call, target);
       const waterLegFor = (at: Cell, goal: InstanceType<typeof goals.Goal>) => {
         if (!bodyInWater(bot) || bot.physicsEnabled !== true || flightState(bot).flying) return null;
