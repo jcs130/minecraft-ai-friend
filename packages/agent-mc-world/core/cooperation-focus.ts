@@ -1,11 +1,13 @@
 /** Short, local, non-authoritative plans for helping another player.
  * No transcripts, destinations, chat commands or consent inferred from proximity.
  * Hosts still decide when/whether to act. Only an explicit handoff can move items. */
+import { VILLAGER_PROFESSION_ZH } from './names.ts';
+
 export type CooperationChannel = 'party' | 'private' | 'public' | 'nearby';
 type Need = 'equipment'|'food'|'terrain'|'explore'|'build'|'rendezvous'|'later'|'leave';
 type Support = 'requested'|'prepared'|'joining'|'nearby'|'blocked';
 type Supplies = {stacks:readonly {name:string;count:number}[];reserved:readonly {item:string;reserved:number}[]};
-type Peer = {terrain?:string; found?:boolean; work?:Support; ready?:string; item?:RegExp; meetUntil?:number; committedUntil?:number; task?:number; name:string; id:string; at:number; expires:number; need:Need; channel:CooperationChannel; defer:boolean; offered?:number};
+type Peer = {profession?:string; nextLook?:number; terrain?:string; found?:boolean; work?:Support; ready?:string; item?:RegExp; meetUntil?:number; committedUntil?:number; task?:number; name:string; id:string; at:number; expires:number; need:Need; channel:CooperationChannel; defer:boolean; offered?:number};
 const minute=60_000;
 // Neither overheard conversation nor a guess about the speaker can authorize
 // travel. Require a concrete invitation AND a first-person commitment we sent.
@@ -16,6 +18,10 @@ const terrainFamilies:Record<string,RegExp>={
   mountain:/mountain|peaks|windswept_hills|snowy_slopes/,
   forest:/forest|taiga|jungle/,desert:/desert/,plains:/plains/,snow:/snowy|ice_spikes/
 };
+function wantedProfession(s:string){
+  if(!/(?:找|哪[里儿]|位置|线索|带路|looking for|where)/iu.test(s))return;
+  return VILLAGER_PROFESSION_ZH.slice(1).find(title=>s.includes(title));
+}
 function wantedTerrain(s:string){
   if(/山地|山脉|mountain/iu.test(s))return 'mountain';
   if(/森林|林地|forest/iu.test(s))return 'forest';
@@ -27,6 +33,7 @@ function wanted(s:string):RegExp|undefined {
   for(const [match,item] of [
     [/靴子|鞋子|boots/iu,/_boots$/], [/护腿|裤子|leggings/iu,/_leggings$/],
     [/头盔|helmet/iu,/_helmet$/], [/胸甲|chestplate/iu,/_chestplate$/],
+    [/石剑|stone sword/iu,/^stone_sword$/], [/弓弩|弓箭|弓|弩|bow/iu,/^(?:bow|crossbow)$/],
     [/面包|bread/iu,/^bread$/], [/牛排|熟牛肉|steak/iu,/^cooked_beef$/], [/箭|arrow/iu,/^arrow$/],
   ] as const) if(match.test(s))return item;
 }
@@ -34,7 +41,7 @@ function surplus(p:Peer,inventory:Supplies){
   const spare=new Map<string,number>();
   for(const item of inventory.stacks){
     if(!(p.need==='food'?/^(?:bread|cooked_beef|cooked_porkchop|baked_potato|cooked_chicken)$/:
-      /^(?:(?:iron|diamond|leather|golden|chainmail|netherite)_(?:helmet|chestplate|leggings|boots)|bow|crossbow|arrow)$/).test(item.name)
+      /^(?:(?:iron|diamond|leather|golden|chainmail|netherite)_(?:helmet|chestplate|leggings|boots)|stone_sword|bow|crossbow|arrow)$/).test(item.name)
       || (p.item&&!p.item.test(item.name)))continue;
     spare.set(item.name,(spare.get(item.name)??0)+item.count);
   }
@@ -59,8 +66,9 @@ const request=/(?:一起|来找我|来帮|能帮|一起吗|汇合|会合|join me
 const invite=/(?:来集合|邀|组队|快来|来不来|约你|等你了|要不要一起|一起(?:打|去|刷|开|过)|join me|team up)/iu;
 function recognize(s:string):Need|undefined{
   if(/别打扰|别来|不要找我|不用帮|别再叫|leave me alone|don't contact/iu.test(s))return 'leave';
+  if(wantedProfession(s))return 'terrain';
   if(/(?:在找|寻找|去哪找|找不到|我想找|looking for).{0,12}(?:山地|山脉|森林|林地|村庄|沙漠|雪地|平原|群系|mountain|village|biome)/iu.test(s))return 'terrain';
-  if(/(?:我|装备|现在|手头|^).{0,16}(?:缺|不齐|补|拿不到|没拿到|还没拿|找|需要|没有).{0,13}(?:装[备甲]|头盔|护腿|靴子|胸甲|弓弩|武器|铁甲|弹药)|装备不齐|(?:need|missing).{0,12}(?:armor|armour|boots|weapon)/iu.test(s))return 'equipment';
+  if(/(?:我|装备|现在|手头|^).{0,16}(?:缺|不齐|补|拿不到|没拿到|还没拿|找|需要|没有).{0,13}(?:装[备甲]|头盔|护腿|靴子|胸甲|弓弩|武器|石剑|铁甲|弹药)|装备不齐|(?:need|missing).{0,12}(?:armor|armour|boots|weapon)/iu.test(s))return 'equipment';
   if(/(?:我|^).{0,15}(?:缺|没有|找|需要|用完).{0,6}(?:吃的|面包|食物|口粮)|我.*饿了|i need food/iu.test(s))return 'food';
   if(/(?:我|一起|帮忙|要不要).{0,28}(?:矿道|踏查|探索|探险|遗迹|找矿|explore)|(?:explore|survey).{0,16}with me/iu.test(s))return 'explore';
   if(/(?:我|一起|帮忙).{0,12}(?:盖房|修路|造房|建造|建桥|建家|build)/iu.test(s))return 'build';
@@ -90,13 +98,14 @@ export class CooperationFocus {
     const old=prev?.id===id&&prev.expires>now?prev:undefined;
     if(old?.need==='leave'&&!/可以来找我|来帮我|come help/iu.test(s))return false;
     const defer=need==='leave'||postpone.test(s)||!!old?.defer&&!request.test(s);
-    const item=wanted(s),terrain=need==='terrain'?wantedTerrain(s):undefined;
-    const same=old?.need===need&&old.defer===defer&&old.channel===channel&&old.item?.source===item?.source&&old.terrain===terrain;
+    const profession=need==='terrain'?wantedProfession(s):undefined;
+    const item=wanted(s),terrain=need==='terrain'&&!profession?wantedTerrain(s):undefined;
+    const same=old?.need===need&&old.defer===defer&&old.channel===channel&&old.item?.source===item?.source&&old.terrain===terrain&&old.profession===profession;
     const requested=!defer&&approach.test(s)&&!negative.test(s.replace(/[?？]/gu,''))&&!/[“”「」"『』]/u.test(s)&&!/他说|她说|转告|比如|别跟|别去/u.test(s);
     if(same&&requested&&(!old.meetUntil||old.meetUntil<now)&&old.work!=='joining')old.meetUntil=now+90_000;
     if(same&&now-old.at<15_000)return false;
     this.peers.delete(key);
-    this.peers.set(key,{...(same?old:{}),name,id,item,terrain,at:now,
+    this.peers.set(key,{...(same?old:{}),name,id,item,terrain,profession,at:now,
       ...(requested?{meetUntil:now+90_000}:{}),
       ...(!same&&need!=='leave'&&need!=='later'?{work:'requested' as const}:{}),expires:now+(defer?30:12)*minute,need,channel,defer,offered:same?old?.offered:undefined});
     if(this.peers.size>24)this.peers.delete(this.peers.keys().next().value!);
@@ -124,6 +133,7 @@ export class CooperationFocus {
   /** Body-independent work is sampled from real inventory. Only a bilateral
    * meeting enters the body queue. An attempted dispatch is never replayed. */
   service(scope:string,now:number,ports:{
+    villager?:(job:string)=>number[]|undefined;
     online:(name:string)=>string|undefined;
     distance:(name:string,id:string)=>number|undefined;
     inventory:()=>Supplies|undefined;
@@ -147,7 +157,15 @@ export class CooperationFocus {
         }else{
           const d=ports.distance(p.name,p.id);
           p.work='prepared';
-          emit(tips[p.need]+(d===undefined?'。暂未核实同场位置。':'。同场实测相距 '+Math.ceil(d)+' 格。'));
+          emit((p.profession?'沿途留意可见的'+p.profession:tips[p.need])+(d===undefined?'。暂未核实同场位置。':'。同场实测相距 '+Math.ceil(d)+' 格。'));
+        }
+      }
+      if(p.profession&&!p.found&&(!p.nextLook||now>=p.nextLook)){
+        p.nextLook=now+2500;
+        const pos=ports.villager?.(p.profession);
+        if(pos?.length===3&&pos.every(Number.isSafeInteger)){
+          p.found=true;
+          emit('刚亲眼看见'+p.profession+'，位置 ['+pos.join(',')+']。村民会移动，核准世界后可报线索，不能当作交易已完成。');
         }
       }
       if(p.terrain&&!p.found){
@@ -191,7 +209,7 @@ export class CooperationFocus {
     const inventory=(p.need==='equipment'||p.need==='food')?supplies?.():undefined;
     const option=inventory&&surplus(p,inventory);
     const ready=option?'。扣预留后可核对多余的 '+option:inventory?'。未见明显富余，可帮查来源':'';
-    if(p.found)return '【互助】已实地找到 '+p.name+' 所需的地形。'+(p.defer?'对方暂缓，先不打扰。':'核对同世界后再问是否带路。');
+    if(p.found)return '【互助】已实地找到 '+p.name+' 所需的'+(p.profession??'地形')+'。'+(p.defer?'对方暂缓，先不打扰。':'核对同世界后再问是否带路。');
     if(p.work==='joining')return '【互助】正在去找 '+p.name+'，保留当前会合任务，未到达。';
     if(p.work==='nearby')return '【互助】已核对过与 '+p.name+' 近距离会合，接着核对对方需求。会合不代表已交付。';
     if(p.work==='blocked')return '【互助】与 '+p.name+' 会合受阻。先确认对方位置，换可达地点再约，不重派原动作。';
