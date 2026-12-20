@@ -6,6 +6,8 @@ const nonProgressBodyVerbs = new Set(['observe', 'inventory', 'look', 'chat', 'w
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
   sampledAtMs: number;
+  /** Active in storage but not cleared for execution. Keep the board intact. */
+  admissionReview?: NonNullable<WorldRequestFacts['readiness']>['admissionReview'];
   /** Inventory-derived options only. No pre-authorized clicks, transfers, or work. */
   preparation?: {free:number;note:string} & (
     | {kind:'merge';steps:readonly [{skill:'organize';sort:false;includeHotbar:true}]}
@@ -159,6 +161,14 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   }
   const choice = work && constructionChoice(work);
   if (choice) return [choice];
+  const review = work?.admissionReview;
+  if (review && !work.goal && !work.parked && !work.collaborationWait &&
+      review.length > 0 && review.length <= 5 && review.every(r =>
+      Number.isSafeInteger(r.slot) && r.slot > 0 && r.slot <= 5 &&
+      Number.isSafeInteger(r.revision) && r.revision > 0)) {
+    lines.push('目标 '+review.map(r=>'#'+r.slot+' v'+r.revision).join('/')+' 的前提待复核，保留原槽，勿重复领取、暂停或结案。'
+      +'先看最新回执。若仍无凭据且允许自主行动，可先补给或核实另一条可走的路线，勿原地重复观察。');
+  }
   if (work?.intention && !work.goal) {
     lines.push('上次自己留下的计划（历史记录，先核对现况与原单，再决定续做、调整或归档）：' + work.intention.summary);
   }

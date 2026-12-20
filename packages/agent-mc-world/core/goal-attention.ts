@@ -4,6 +4,32 @@ import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
 
 type Encounter = { name: string; uuid: string; at: number };
+
+/** A pack can re-read a previously bound prerequisite, never reissue the action.
+ * One outstanding read, one attempt per source observation, no retry on timeout.
+ * The result itself is not trusted. Only normal admission against fresh facts
+ * can put the slot back into the active view. */
+export class GoalProofReader {
+  private readonly attempts = new Set<string>();
+  private pending?: object;
+  private nextAt = -Infinity;
+
+  tryRead(now: number, plan: {key: string; read: () => Promise<unknown>}, report: (failed: boolean) => void) {
+    if (!Number.isFinite(now) || now < this.nextAt || this.pending || !plan.key ||
+        plan.key.length > 256 || this.attempts.has(plan.key)) return;
+    if (this.attempts.size >= 64) this.attempts.delete(this.attempts.values().next().value!);
+    this.attempts.add(plan.key);
+    this.nextAt = now + 60_000;
+    const token = this.pending = {};
+    const finish = (failed: boolean) => {
+      if (this.pending !== token) return;
+      this.pending = undefined;
+      report(failed);
+    };
+    try { void plan.read().then(() => finish(false), () => finish(true)); }
+    catch { finish(true); }
+  }
+}
 type Scene = {
   recent: readonly Encounter[];
   players: Record<string, { uuid?: string } | undefined>;

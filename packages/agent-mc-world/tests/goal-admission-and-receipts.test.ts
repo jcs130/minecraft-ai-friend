@@ -12,6 +12,98 @@ const setup = () => {
 };
 afterEach(() => { for(const r of rigs.splice(0)) r.close(); vi.useRealTimers(); });
 
+it('keeps the only unverified assignment visible and reads it once off the snapshot path',async()=>{
+  const {actionStateText}=await import('../core/action-feedback.ts');
+  const {describeIdleWork}=await import('../src/client/idle-work.ts');
+  const r=setup(), w=r.world as any;
+  const now=Date.now();
+  w.extensionGoalScope=()=> 'self:bound';
+  w.setGoal({add:{text:'check the crossing',plan}});
+  const board=w.goalTable().list;
+  const entry=board[0];
+  entry.evidenceScope='self:bound';
+  const before=structuredClone(board);
+  let held=true;
+  w.extensionGoalAdmission=()=>held?'not current':null;
+  const read=vi.fn(async()=>({delivered:true}));
+  w.extensionGoalRefresh=()=>held?{key:'sample1',read}:undefined;
+  w.goalWorld=()=> 'overworld';
+  w.canIdle=()=>false;
+  const view=w.sceneGoals(null,now);
+  expect(view.first).toBeUndefined();
+  expect(view.admissionReview).toEqual([{slot:1,revision:1}]);
+  const work=w.idleWorkFacts({dimension:'overworld',position:r.bot.entity.position},view.ordered,now,view);
+  expect(work.goal).toBeUndefined();
+  expect(describeIdleWork(work).join('')).toContain('#1 v1');
+  const ready={at:now,gates:[],goalBoardFull:true,admissionReview:work.admissionReview};
+  const queue={observedAt:now,running:null,hold:null,waiting:[]};
+  expect(actionStateText(queue,ready,now)).toMatch(/#1 前提待核.*保留原槽/u);
+  expect(actionStateText({...queue,hold:'combat'},ready,now)).not.toContain('前提待核');
+  expect(actionStateText(queue,ready,now+11_000)).toBeNull();
+  w.refreshGoalProof(now);
+  expect(read).not.toHaveBeenCalled();
+  w.canIdle=()=>true;
+  for (const status of ['paused','blocked']) {
+    entry.status=status;
+    expect(w.sceneGoals(null,now).admissionReview).toBeUndefined();
+    w.refreshGoalProof(now);
+  }
+  if (before[0].status===undefined) delete entry.status; else entry.status=before[0].status;
+  expect(read).not.toHaveBeenCalled();
+  w.refreshGoalProof(now);
+  await Promise.resolve();
+  w.refreshGoalProof(now+121_000);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(w.sceneGoals(null,now).first).toBeUndefined();
+  held=false;
+  expect(w.sceneGoals(null,now).first.slot).toBe(1);
+  expect(w.sceneGoals(null,now).admissionReview).toBeUndefined();
+  expect(board).toEqual(before);
+});
+
+it('selects the one refreshable witness among historical slots without selecting a job',()=>{
+  const w=setup().world as any;
+  const now=Date.now();
+  w.setGoal({add:{text:'older contract',plan}});
+  w.setGoal({add:{text:'latest contract',plan}});
+  const board=w.goalTable().list;
+  for(const row of board)row.evidenceScope='bound:'+row.slot;
+  w.goalWorld=()=> 'overworld';
+  w.canIdle=()=>true;
+  w.extensionGoalAdmission=()=> 'not verified';
+  const read=vi.fn(async()=>{});
+  w.extensionGoalRefresh=(g:any)=>({key:'sample'+g.slot,read});
+  w.refreshGoalProof(now);
+  expect(read).not.toHaveBeenCalled();
+  w.extensionGoalRefresh=(g:any)=>g.slot===2?{key:'sample2',read}:undefined;
+  w.extensionGoalAdmission=(g:any)=>g.slot===2?'not verified':null;
+  w.refreshGoalProof(now+1);
+  expect(read).not.toHaveBeenCalled();
+  w.extensionGoalAdmission=()=> 'not verified';
+  expect(w.sceneGoals(null,now).admissionReview).toHaveLength(2);
+  w.refreshGoalProof(now+2);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(w.sceneGoals(null,now).first).toBeUndefined();
+});
+
+it('coalesces stale evidence by identity, including pending reads and unknown delivery',async()=>{
+  const {GoalProofReader}=await import('../core/goal-attention.ts');
+  const reader=new GoalProofReader(), report=vi.fn();
+  let settle!:()=>void;
+  const read=vi.fn(()=>new Promise<void>(resolve=>{settle=resolve;}));
+  reader.tryRead(1,{key:'one',read},report);
+  reader.tryRead(65_000,{key:'two',read},report);
+  expect(read).toHaveBeenCalledTimes(1);
+  settle();await Promise.resolve();
+  const lost=vi.fn(async()=>{throw Error('timeout');});
+  reader.tryRead(66_000,{key:'two',read:lost},report);
+  await Promise.resolve();
+  reader.tryRead(160_000,{key:'two',read:lost},report);
+  reader.tryRead(170_000,{key:'one',read:lost},report);
+  expect(lost).toHaveBeenCalledTimes(1);
+  expect(report.mock.calls).toEqual([[false],[true]]);
+});
+
 it('refuses entity and item names as physical goal blocks without modifying an existing goal', async()=>{
   const r=setup(), w=r.world as any;
   const cmd=w.tools().find((t:any)=>t.name==='mc_goal')!;

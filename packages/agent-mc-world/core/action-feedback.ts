@@ -30,6 +30,10 @@ export type ActionReadiness = {
   /** Visible hostile species matching the current reflex target. No user labels. */
   engaging?: string;
   goalBoardFull?: true;
+  /** Projected holds awaiting proof, never actionable assignments. */
+  admissionReview?: readonly {slot: number; revision: number}[];
+  /** A stationary arrival is useful position evidence but not goal completion. */
+  stationaryArrival?: number;
   /** Exact board state, independent of the availability of a co-op partner. */
   pausedGoalsOnly?: true;
   /** Last native failure and current open slot are separate facts; no task/goal link inferred. */
@@ -490,6 +494,20 @@ export function actionStateText(
   if (q?.waiting.some(w=>w.skill==='goto'&&w.destination))hint('已排队，勿用 now 重交');
   if (ready?.recentDenial==='mc_command' && !ready.commandBusy) hint('指令未发，先用 '+prefix+'_query 查前提，勿连发');
   if (ready?.recentDenial==='mc_goal') hint('目标未改，先查 '+prefix+'_goal {}，核对原槽与凭据');
+  const review = ready?.admissionReview;
+  const stationary = ready?.stationaryArrival;
+  if (available && !review && stationary && q.observedAt===ready.at && !ready.engaging && !ready.submerged &&
+      !group && !blocked?.length && !ready.pausedGoalsOnly && !mix && !ready.meal &&
+      Number.isSafeInteger(stationary) && stationary > 0 && stationary <= 5) {
+    hint('上次到点未位移。#'+stationary+' 未完，无停等约定就接下一步，勿重发原路。');
+  }
+  if (available && review && q.observedAt===ready.at && !ready.engaging && !ready.submerged &&
+      !group && !blocked?.length && !ready.pausedGoalsOnly && !mix && !ready.meal &&
+      review.length > 0 && review.length <= 5 && review.every(r =>
+      Number.isSafeInteger(r.slot) && r.slot > 0 && r.slot <= 5 &&
+      Number.isSafeInteger(r.revision) && r.revision > 0)) {
+    hint(review.map(r=>'#'+r.slot).join('/')+' 前提待核。保留原槽，勿重接或结案；可先做独立准备。');
+  }
   if (ready?.goalBoardFull) hint('目标已满，核对原槽，勿 add。');
   if (windowId !== undefined && !running && !q?.hold && !q?.waiting.length)
     hint('改动受阻，用完窗口且光标空再 menu_close，查询用 '+prefix+'_query');

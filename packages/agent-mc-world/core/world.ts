@@ -206,7 +206,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
-import { daytimeNocturnalGoalCue, goalAttention, goalContinuityLine } from './goal-attention.ts';
+import { daytimeNocturnalGoalCue, goalAttention, goalContinuityLine, GoalProofReader } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
@@ -2839,7 +2839,13 @@ export class MinecraftWorld implements World {
       : revised.length>1 ? this.heldWorksite(goals) : undefined;
     const recheckSlot = check && (goals.length===1 ||
       (check.blueprint && selectConstruction(goals,[check.blueprint])?.goal===check)) ? check.slot : undefined;
-    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, recheckSlot, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    // A projected hold is neither a user pause nor an instruction to forget the
+    // work. Never put a credential, raw reason or untrusted goal text in STATE.
+    const reviews = !need && !view.first && deferred.length
+      ? this.reviewableGoals(goals).filter(g => held.some(h => h.slot === g.slot))
+        .map(({slot,revision}) => ({slot,revision:revision ?? 1})) : [];
+    const admissionReview = reviews.length ? reviews : undefined;
+    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -3093,7 +3099,17 @@ export class MinecraftWorld implements World {
     const afterBlock = performanceActivity?.mode === 'idle' && !riding
       && !performanceActivity.inventoryRecovery && !attention.cue && !attention.collaboration
       ? focusAfterBlock(attention.first, this.unresolvedFailure, observedAt) : undefined;
+    const stationary = performanceActivity?.mode === 'idle' && attention.first && last?.kind === 'done'
+      && last.at >= attention.first.at && observedAt >= last.at && observedAt - last.at < 120_000
+      && last.steps?.some(s => s.skill === 'server_travel' || s.skill === 'goto')
+      && last.steps.every(s => s.skill === 'look' || s.skill === 'observe' ||
+        ((s.skill === 'server_travel' || s.skill === 'goto') && s.outcome === 'ok' &&
+        s.observedEffect?.changed.position === false && s.observedEffect.changed.inventory === false &&
+        s.observedEffect.changed.target === false));
     const readiness = { ...this.actionReadiness(observedAt, queue?.running),
+      ...(stationary ? {stationaryArrival: attention.first!.slot} : {}),
+      ...(performanceActivity?.mode === 'idle' && attention.admissionReview
+        ? {admissionReview: attention.admissionReview} : {}),
       ...(afterBlock ? {afterBlock} : {}),
       ...(engaging ? {engaging} : {}),
       ...(performanceActivity?.mode==='idle' && attention.collaboration ? {collaboration:attention.collaboration} : {}),
@@ -3117,6 +3133,7 @@ export class MinecraftWorld implements World {
     let idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
+        admissionReview: idleAndFree && !readiness.submerged && !readiness.engaging ? attention.admissionReview : undefined,
         inactiveMixGoals: idleAndFree ? readiness.inactiveMixGoals : undefined,
         collaboration: idleAndFree ? readiness.collaboration : undefined,
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
@@ -3176,7 +3193,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {admissionReview?: ActionReadiness['admissionReview']; blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -3275,9 +3292,11 @@ export class MinecraftWorld implements World {
           blocked: goals.filter(g => g.slot !== collab.slot && g.status === 'blocked').map(g => g.slot),
         }
       : undefined;
-    return goal || blockedBuild || obstacle || furnace || meal || parked || check || inactiveMix || collaborationWait
+    const admissionReview = !goal && !meal && !collaborationWait && attention.admissionReview;
+    return goal || admissionReview || blockedBuild || obstacle || furnace || meal || parked || check || inactiveMix || collaborationWait
       ? {
         sampledAtMs: now,
+        ...(admissionReview ? {admissionReview} : {}),
         ...(parked ? {parked} : {}),
         ...(check ? {recheck: check} : {}),
         ...(inactiveMix ? {inactiveMix} : {}),
@@ -4383,6 +4402,7 @@ export class MinecraftWorld implements World {
     this.lastSummaryTerminal = undefined;
     this.lastFinishedTask = null;
     this.unresolvedFailure = undefined;
+    this.proofReader = undefined;
     this.taskProgressReading.clear();
     this.taskProgressStallState = null;
     this.shoreTracker.clear();
@@ -9307,6 +9327,42 @@ export class MinecraftWorld implements World {
   /** A pack may bind a goal to an actual attempt. An arbitrary goal label is never proof of success. */
   protected extensionGoalIdentity(_goal: GoalCandidate): string | undefined { return undefined; }
   protected extensionGoalAdmission(_goal: GoalCandidate, _others: readonly MinecraftGoal[], _slot?: number): string | null { return null; }
+  /** Read-only extension hook. A ticket describes one stale observation, not permission to act. */
+  protected extensionGoalRefresh?(_goal: MinecraftGoal, _now: number): {key:string; read:()=>Promise<unknown>} | undefined;
+  private proofReader?: GoalProofReader;
+  private reviewableGoals(goals: readonly MinecraftGoal[]) {
+    return goals.filter(goal => {
+      if ((goal.status && goal.status !== 'active') || !goal.evidenceScope || goal.recheckHold) return false;
+      const next = goalPlanSummary(goal.plan).next;
+      return next && !next.blocker;
+    });
+  }
+
+  /** Run only on the world clock. Repeated fact snapshots never send packets. */
+  private refreshGoalProof(now: number) {
+    if (!this.extensionGoalRefresh ||
+        !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey() || !this.goalWorld()) return;
+    const board = this.goals().list;
+    const candidates = this.reviewableGoals(board);
+    if (!candidates.length || !this.canIdle() || this.bridge?.bot?.inventory?.selectedItem || (this.bridge?.bot as {vehicle?:unknown})?.vehicle ||
+        this.bodyInhibitReason != null || this.extensionGoalRequirement?.(now)) return;
+    // Old assignments may still have active rows. Do not pick by slot order,
+    // and don't disturb another actionable goal. The pack must prove identity.
+    const plans = candidates.flatMap(goal => {
+      const plan = this.extensionGoalRefresh!(goal, now);
+      return plan ? [{goal,plan}] : [];
+    });
+    if (plans.length !== 1) return;
+    const {goal,plan} = plans[0]!;
+    const view = this.sceneGoals(null, now, board);
+    if (!view.admissionReview?.some(row => row.slot === goal.slot)) return;
+    const reader = this.proofReader ??= new GoalProofReader();
+    reader.tryRead(now, plan, failed => {
+      if (this.proofReader !== reader || this.shuttingDown) return;
+      this.diag.write({lane:'world', event:'goal-proof-read', msg: failed ? '目标条件复核请求异常，保留原目标' : '目标条件复核请求已结束，是否可推进以现场为准',
+        data:{slot:goal.slot, revision:goal.revision ?? 1, failed}});
+    });
+  }
   /** A server pack can require evidence before dropping an outstanding obligation. */
   protected extensionGoalDropRejection(_goal: Readonly<MinecraftGoal>): string | null { return null; }
   protected extensionGoalScope(_goal: MinecraftGoal): string | undefined { return undefined; }
@@ -13118,6 +13174,7 @@ export class MinecraftWorld implements World {
     // Old receipts remain in the append-only event stream, never in the next world's live snapshot.
     this.lastFinishedTask = null;
     this.unresolvedFailure = undefined;
+    this.proofReader = undefined;
     this.taskReadouts?.clear();
     this.lastSummaryTerminal = undefined;
     this.taskProgressReading?.clear();
@@ -15163,6 +15220,10 @@ export class MinecraftWorld implements World {
     }
     this.collectGoalExploration(Date.now());
     this.staleGoalTick(Date.now());
+    try { this.refreshGoalProof(Date.now()); }
+    catch (error) {
+      this.diag.write({lane:'world', event:'goal-proof-unavailable', level:'warn', msg:error instanceof Error ? error.name : 'unavailable'});
+    }
     const now0 = Date.now();
     if (now0 - this.lastCropScanAt >= this.cropScanMs) {
       this.lastCropScanAt = now0;
