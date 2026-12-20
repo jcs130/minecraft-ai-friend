@@ -35,6 +35,7 @@ final class TrialRescueManager implements Listener {
         }
     }
     private final AgentFriendPlugin plugin;
+    private final Runnable detachDeathGuard;
     private final Map<UUID, Down> downs = new LinkedHashMap<>();
     private final Map<UUID, Recovery> recoveries = new LinkedHashMap<>();
     private final Set<UUID> internalTeleports = new HashSet<>();
@@ -250,6 +251,7 @@ final class TrialRescueManager implements Listener {
         // Register after combat damage/ward listeners: final damage already includes their effects.
         Bukkit.getPluginManager().registerEvents(this, plugin);
         Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 5, 5);
+        detachDeathGuard=EncounterDeathGuard.attach(plugin,this);
     }
     Team team(UUID id) {
         Team team = plugin.dungeon().rescueTeam(id);
@@ -329,12 +331,29 @@ final class TrialRescueManager implements Listener {
         if (p.getInventory().getItemInMainHand().getType() == Material.TOTEM_OF_UNDYING
                 || p.getInventory().getItemInOffHand().getType() == Material.TOTEM_OF_UNDYING) return;
         e.setCancelled(true);
+        beginDown(p,team,"lethal_damage");
+    }
+
+    // The native death check is after the totem decision. The health value
+    // is already zero here, so standing() is intentionally not applicable.
+    void fieldDeath(Player p,Mob source,Runnable preventDeath){
+        if(!plugin.isEnabled()||!p.isOnline()||Bukkit.getPlayer(p.getUniqueId())!=p
+                ||p.getGameMode()!=GameMode.SURVIVAL||p.getHealth()>0||downed(p)
+                ||plugin.siteDungeons()==null||!plugin.siteDungeons().activeFieldEnemy(p,source))return;
+        Team team=plugin.siteDungeons().rescueTeam(p.getUniqueId());
+        if(team==null||team.paused||!team.members.contains(p.getUniqueId())||!covers(team,p))return;
+        preventDeath.run();
+        p.setHealth(1);
+        beginDown(p,team,"native_lethal_damage");
+    }
+
+    private void beginDown(Player p,Team team,String reason){
         Down d = new Down(p.getUniqueId(), team.id, p.getLocation(), team.exit);
         downs.put(p.getUniqueId(), d);
         nativeHold(p,true);p.closeInventory(); p.setHealth(1); p.setFireTicks(0); p.setVelocity(new Vector());
         p.setFallDistance(0);
         persist();
-        audit(d, "downed", "lethal_damage");
+        audit(d, "downed", reason);
         boolean alone=team.members.size()==1&&(partnership.spent(team.id)||companions(team).isEmpty());
         boolean practiceExit = alone && onboardingPractice(team);
         String downedMessage = "§c" + p.getName() + " 已倒地！队友或随行伙伴靠近4格并停留10秒可自动救起；清完本层/本室也会自动复活。";
@@ -760,5 +779,5 @@ final class TrialRescueManager implements Listener {
                     pending.getString(raw + ".team", ""), pending.getBoolean(raw + ".relocate", true)));
         } catch (RuntimeException e) { plugin.getLogger().warning("Invalid recovery checkpoint: " + raw); }
     }
-    void shutdown() { persist(); for (Down d : downs.values()) if (d.bar != null) d.bar.removeAll(); }
+    void shutdown() { detachDeathGuard.run(); persist(); for (Down d : downs.values()) if (d.bar != null) d.bar.removeAll(); }
 }

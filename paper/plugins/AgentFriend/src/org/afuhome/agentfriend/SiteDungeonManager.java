@@ -4122,6 +4122,11 @@ final class SiteDungeonManager implements Listener {
     private boolean owned(Entity e){return e!=null&&e.getScoreboardTags().contains(TAG);}
     private Run owner(Entity e){if(e==null)return null;Shot shot=shots.get(e.getUniqueId());if(shot!=null)return shot.run;if(!owned(e))return null;return runs.values().stream().filter(r->r.mobs.containsKey(e.getUniqueId())).findFirst().orElse(null);}
     private Entity actor(Entity e){if(e instanceof Projectile p){ProjectileSource source=p.getShooter();return source instanceof Entity a?a:null;}return e;}
+    boolean activeFieldEnemy(Player player, Mob enemy){
+        Run r=owner(enemy);
+        return r!=null&&r.sharedEncounter&&enemy.getWorld()==player.getWorld()
+                &&companionCombatPosition(r,player,player.getLocation());
+    }
     private boolean companionCombatPosition(Run run, Player player, Location position) {
         return ready && run != null
             && run.phase.equals("fighting") && run.fault.isEmpty() && run.pausedAt == 0 && !run.invalid
