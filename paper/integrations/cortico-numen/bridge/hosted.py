@@ -22,7 +22,7 @@ from gameplay import RECYCLE_NEXT, command_display, gameplay_receipt, make_actio
 from goal_attempts import GUILD_SLOT, RECYCLE_SALE, RECYCLE_SLOT, GoalAttempts, SHOP_BROKE_GOAL, slot_goal
 from progression_gate import ProgressGate, inspect_progress, progression_intent
 from team_travel import TEAM_GOAL, structured_command, team_travel
-from tracked_travel import pending_head, recent_pending, project_travel, read_travel, skipped_travel, tracked_command, travel_target
+from tracked_travel import invalid_destination, pending_head, recent_pending, project_travel, read_travel, skipped_travel, tracked_command, travel_target
 from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
@@ -376,6 +376,10 @@ async def serve(file):
         data = view.get("data")
         if action.verb == "chat":
             return project_voice_receipt(view)
+        if isinstance(data, dict) and data.get("kind") == "travel_input_gate":
+            return {**view, "reason": data["reason"], "dispatch_skipped": True,
+                    "next_safe_read": data["next_safe_read"], "next_safe_args": data["next_safe_args"],
+                    "next_safe_command": data["next_safe_command"]}
         if isinstance(data, dict) and data.get("kind") in {"tracked_travel_gate", "guild_slot_gate", "recycle_gate", "trade_gate"}:
             return {**view, "reason": data["reason"], "dispatch_skipped": True,
                     "retry_allowed": False,
@@ -878,6 +882,9 @@ async def serve(file):
                         "dispatch_skipped": True, "retry_allowed": False, "retry_after_ms": retry_after_ms,
                         "next_safe_read": "numen_result",
                         **({"next_safe_command": next_cmd} if next_cmd else {})}
+        if target and (skipped := invalid_destination(action, target)):
+            attempts.record_skip(action, skipped)
+            return receipt_view(action, skipped)
         if skills.busy and verb != "stop":
             return {"request_id": rid, "status": "rejected", "terminal": True,
                     "reason": "skill_sequence_active_use_numen_queue"}

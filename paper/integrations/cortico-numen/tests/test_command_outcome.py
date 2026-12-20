@@ -33,6 +33,27 @@ class CommandOutcomeTest(unittest.TestCase):
         result = self.receipt("/mycli goto guild", f"{pending}\nMC_TRAVEL target=guild status=denied reason=protected_exit")
         self.assertEqual((result.status, result.data["reason"]), ("rejected", "protected_exit"))
 
+    def test_delivery_without_a_matching_travel_result_is_not_arrival(self):
+        for line in ("sent", "MC_TRAVEL target=arena status=arrived reason=ok",
+                     "MC_TRAVEL target=guild status=arrived reason=ok extra"):
+            result = self.receipt("/mycli goto guild", line)
+            self.assertEqual((result.status, result.terminal), ("unknown", False))
+            self.assertEqual(result.data["reason"], "travel_receipt_missing")
+            self.assertEqual(result.data["next_safe_read"], "numen_status")
+
+    def test_unconfirmed_result_supersedes_pending_and_blocks_replay(self):
+        result = self.receipt("/mycli goto guild", "MC_TRAVEL target=guild status=pending reason=loading\n"
+                              "MC_TRAVEL target=guild status=unknown reason=travel_outcome_unconfirmed")
+        self.assertEqual((result.status, result.terminal), ("unknown", False))
+        self.assertEqual(result.data["reason"], "travel_outcome_unconfirmed")
+
+    def test_standing_at_personal_landing_is_a_free_success(self):
+        result = self.receipt("/mycli goto personal:camp",
+                              'MC_WAYPOINT_RESULT {"schemaVersion":1,"action":"teleport","success":true,'
+                              '"status":"success","reason":"already_at_destination","spentMana":0,"point":{"target":"personal:camp"}}')
+        self.assertEqual((result.status, result.terminal), ("completed", True))
+        self.assertEqual(result.data["receipt"]["spentMana"], 0)
+
     def test_personal_pending_mana_unchanged(self):
         result = self.receipt("/mycli goto personal:guild_supplies",
                               'MC_WAYPOINT_RESULT {"schemaVersion":1,"action":"teleport","success":false,'

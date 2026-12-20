@@ -105,13 +105,17 @@ final class WildRuinResets {
     }
 
     static boolean empty(List<ProtectionArea> pieces) {
+        return empty(pieces, entity -> false);
+    }
+
+    static boolean empty(List<ProtectionArea> pieces, java.util.function.Predicate<Entity> outside) {
         if (pieces.isEmpty()) return false;
         World world = pieces.getFirst().world();
         if (Bukkit.getWorld(world.getUID()) != world) return false;
-        for (var player : world.getPlayers()) if (inside(player, pieces)) return false;
+        for (var player : world.getPlayers()) if (inside(player, pieces) && !outside.test(player)) return false;
         for (UUID id : NativeResidentIdentities.all().keySet()) {
             Entity resident = Bukkit.getEntity(id);
-            if (resident != null && resident.isValid() && inside(resident, pieces)) return false;
+            if (resident != null && resident.isValid() && inside(resident, pieces) && !outside.test(resident)) return false;
         }
         return true;
     }

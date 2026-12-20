@@ -8,7 +8,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import io.papermc.paper.adventure.AdventureComponent;
-import net.minecraft.network.chat.Component;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.nbt.api.BinaryTagHolder;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TranslatableComponent;
+import net.kyori.adventure.text.TranslationArgument;
+import net.kyori.adventure.text.event.DataComponentValueConverterRegistry;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
@@ -44,14 +50,28 @@ final class AgentMessageTransport implements Listener, PluginMessageListener {
             @Override public void onPacketSending(PacketEvent event) {
                 if (event.isCancelled() || event.isPlayerTemporary() || event.getPlayer() == null) return;
                 if(event.getPacketType()==PacketType.Play.Server.BOSS){activityBars.filter(event);return;}
-                // Action bars, danger notices and normal native chat remain untouched.
+                // Action bars and native player chat remain untouched.
                 if (!(event.getPacket().getHandle() instanceof ClientboundSystemChatPacket packet) || packet.overlay()) return;
+                var component = packet.content();
+                if (component == null) return;
+                // A broken item hover also fails in the network encoder for ordinary players,
+                // even when this listener never asks for a JSON view of the message.
+                if (component instanceof AdventureComponent wrapper) {
+                    try {
+                        Component original = wrapper.adventure$component();
+                        Component repaired = ItemHovers.forTransport(original);
+                        if (original != repaired) {
+                            component = new AdventureComponent(repaired);
+                            event.setPacket(new PacketContainer(event.getPacketType(), new ClientboundSystemChatPacket(component, false)));
+                        }
+                    } catch (RuntimeException | LinkageError undecodable) {
+                        return; // Leave unrelated/unsupported component implementations intact.
+                    }
+                }
                 Player p = event.getPlayer(); UUID id = p.getUniqueId(); long now = System.currentTimeMillis();
                 boolean agent = AgentMessagePolicy.agent(p.getName());
                 boolean joining = now - joined.getOrDefault(id, 0L) < 10_000 && now > manual.getOrDefault(id, 0L);
                 if (!agent && !joining) return;
-                Component component=packet.content();
-                if (component==null) return;
                 // The native plain-text view never serializes item hover data. Registry-only mod
                 // components cannot round-trip through ProtocolLib's JSON serializer.
                 String text;
@@ -82,9 +102,59 @@ final class AgentMessageTransport implements Listener, PluginMessageListener {
         };
         ProtocolLibrary.getProtocolManager().addPacketListener(packets);
     }
+    // EvenMoreFish serializes SHOW_ITEM values as bare NBT tags. Youer 1.21.1 cannot
+    // convert these to Paper data components. Keep native values, item/count, legacy
+    // item NBT, formatting and click actions. Never mutate a shared component.
+    static final class ItemHovers {
+        private static final boolean HAS_PAPER_CONVERTER = DataComponentValueConverterRegistry.knownProviders()
+                .contains(Key.key("adventure", "platform/paper"));
+        static Component forTransport(Component original) {
+            // Native Paper registers this converter. The Youer module path may not expose it.
+            return HAS_PAPER_CONVERTER ? original : new ItemHovers().repair(original, 0);
+        }
+        private int remaining = 256;
+        Component repair(Component node, int depth) {
+            if (remaining <= 0 || depth > 32) return node;
+            remaining--;
+            var hover = node.hoverEvent();
+            if (hover != null && hover.value() instanceof HoverEvent.ShowItem item) {
+                if (item.dataComponents().values().stream().anyMatch(BinaryTagHolder.class::isInstance)) {
+                    var kept = new LinkedHashMap<>(item.dataComponents());
+                    kept.values().removeIf(BinaryTagHolder.class::isInstance);
+                    node = node.hoverEvent(HoverEvent.showItem(item.dataComponents(kept)));
+                }
+            } else if (hover != null) {
+                var repaired = hover.withRenderedValue(this::repair, depth + 1);
+                if (repaired != hover) node = node.hoverEvent(repaired);
+            }
+            if (node instanceof TranslatableComponent translated) {
+                var args = translated.arguments();
+                List<TranslationArgument> changed = null;
+                for (int i = 0; i < args.size() && remaining > 0; i++) {
+                    if (!(args.get(i).value() instanceof Component arg)) continue;
+                    Component repaired = repair(arg, depth + 1);
+                    if (repaired != arg) {
+                        if (changed == null) changed = new ArrayList<>(args);
+                        changed.set(i, TranslationArgument.component(repaired));
+                    }
+                }
+                if (changed != null) node = translated.arguments(changed);
+            }
+            var children = node.children();
+            List<Component> changed = null;
+            for (int i = 0; i < children.size() && remaining > 0; i++) {
+                Component child = children.get(i), repaired = repair(child, depth + 1);
+                if (repaired != child) {
+                    if (changed == null) changed = new ArrayList<>(children);
+                    changed.set(i, repaired);
+                }
+            }
+            return changed == null ? node : node.children(changed);
+        }
+    }
     // Match only the two actual link actions of this opt-out prompt. Do not inspect
     // hover items, arbitrary text, private body content or a serialized copy of the packet.
-    static boolean launcherNotice(Component root) {
+    static boolean launcherNotice(net.minecraft.network.chat.Component root) {
         var pending = new ArrayDeque<Object>();
         pending.add(root);
         String command=null, url=null;
@@ -93,10 +163,10 @@ final class AgentMessageTransport implements Listener, PluginMessageListener {
             if (node instanceof AdventureComponent wrapper) node=wrapper.adventure$component();
             String value=null;
             List<?> children;
-            if (node instanceof net.kyori.adventure.text.Component part) {
+            if (node instanceof Component part) {
                 if (part.clickEvent()!=null) value=part.clickEvent().value();
                 children=part.children();
-            } else if (node instanceof Component part) {
+            } else if (node instanceof net.minecraft.network.chat.Component part) {
                 var click=part.getStyle().getClickEvent();
                 if (click!=null) value=click.getValue();
                 children=part.getSiblings();

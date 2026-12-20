@@ -30,7 +30,10 @@ final class CombatRpg implements Listener {
     private final ExecutorService io=Executors.newSingleThreadExecutor(r->{var t=new Thread(r,"AgentFriend-Combat-Ledger");t.setDaemon(true);return t;});
     private final Map<UUID,Map<UUID,Contribution>> contributions=new HashMap<>();
     private final LinkedHashMap<UUID,CombatRpgLedger.Award> pending=new LinkedHashMap<>();
-    private final Map<UUID,Long> nextResidentProjection=new HashMap<>();
+    private record ProjectionRetry(long nextAt,long delay,String reason) {
+        static final long MAX_DELAY=15*60_000L;
+    }
+    private final Map<UUID,ProjectionRetry> nextResidentProjection=new HashMap<>();
     private final NamespacedKey origin,healthKey,attackKey;
     private boolean writing,stopping,fault;
     private int ticks;
@@ -162,7 +165,8 @@ final class CombatRpg implements Listener {
         UUID id=player.getUniqueId();
         long cumulative=ledger.snapshot().player(id,player.getName()).xp();
         // No award exists for a new or private companion with an empty combat ledger.
-        if(cumulative==0||now<nextResidentProjection.getOrDefault(id,0L))return;
+        var retry=nextResidentProjection.get(id);
+        if(cumulative==0||retry!=null&&now<retry.nextAt())return;
         try{
             // Loaded companion entities can outlive their owner's session. Keep the
             // durable ledger intact until the RPG controller confirms readiness.
@@ -174,10 +178,16 @@ final class CombatRpg implements Listener {
             ResidentCli.nativeCall("combatExperience",new Class[]{UUID.class,long.class},id,cumulative);
             nextResidentProjection.remove(id);
         }catch(ReflectiveOperationException|RuntimeException unavailable){
-            nextResidentProjection.put(id,now+60_000);
             Throwable cause=unavailable;
             while(cause.getCause()!=null&&cause.getCause()!=cause)cause=cause.getCause();
-            plugin.getLogger().warning("Resident combat projection pending for "+id+": "+cause);
+            // Keep the ledger authoritative even if the bridge fails between probe and write.
+            // Repeated failures defer only this resident; never replay a cached XP delta.
+            String reason=cause.toString();
+            boolean repeated=retry!=null&&reason.equals(retry.reason());
+            long delay=repeated?Math.min(ProjectionRetry.MAX_DELAY,retry.delay()*2):60_000L;
+            nextResidentProjection.put(id,new ProjectionRetry(now+delay,delay,reason));
+            if(!repeated||delay==ProjectionRetry.MAX_DELAY&&retry.delay()<delay)
+                plugin.getLogger().warning("Resident combat projection pending for "+id+"; next check in "+delay/1000+"s: "+reason);
         }
     }
 
@@ -193,6 +203,7 @@ final class CombatRpg implements Listener {
                 if(!ledger.snapshot().player(p.getUniqueId(),p.getName()).cleared().contains(number))formalClear(run.toString(),p,number);
             }catch(IllegalArgumentException invalid){plugin.getLogger().warning("Invalid conquest proof retained; no progression granted");}
         }
+        if(ticks%60==0)nextResidentProjection.values().removeIf(r->now-r.nextAt()>ProjectionRetry.MAX_DELAY);
         contributions.entrySet().removeIf(e->{e.getValue().values().removeIf(c->now-c.at>60_000);return e.getValue().isEmpty();});
         flush();
         for(Player p:Bukkit.getOnlinePlayers()){

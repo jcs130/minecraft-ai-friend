@@ -114,7 +114,10 @@ final class LandmarkManager implements Listener {
         if (store(player, next, action)) { result(player, action, true, "ok", id); machine(player, "MC_LANDMARK_ITEM", json(saved)); }
     }
     void travel(Player player, String id) {
-        travel(player, id, outcome -> result(player, "teleport", outcome.success(), outcome.reason(), id));
+        travel(player, id, outcome -> {
+            plugin.waypoints().travelLine(player, "landmark:" + id, outcome);
+            result(player, "teleport", outcome.success(), outcome.reason(), id);
+        });
     }
     void travel(Player player, String id, java.util.function.Consumer<WaypointManager.Outcome> reply) {
         Point point = points.get(id);
@@ -153,14 +156,25 @@ final class LandmarkManager implements Listener {
         if (chat.toString().length() > 360) { chat.remove("owner"); chat.remove("title"); }
         player.sendMessage(type + " " + chat);
     }
-    private void result(Player player, String action, boolean success, String reason, String id) {
-        JsonObject data = new JsonObject(); data.addProperty("action", action); data.addProperty("status", reason.equals("loading") ? "pending" : success ? "success" : "denied");
+    static JsonObject resultFields(String action, boolean success, String reason, String id) {
+        boolean uncertain = reason.equals("travel_outcome_unconfirmed");
+        JsonObject data = new JsonObject(); data.addProperty("action", action); data.addProperty("status", reason.equals("loading") ? "pending" : uncertain ? "unknown" : success ? "success" : "denied");
         data.addProperty("reason", reason); data.addProperty("id", id); data.addProperty("manaCost", action.equals("teleport") ? 6 : 0);
-        data.addProperty("spentMana", success && action.equals("teleport") ? 6 : 0);
-        ActionFeedback.Advice advice = !success && !reason.equals("loading") ? ActionFeedback.advice("landmark", reason, id) : null;
+        if (!uncertain) data.addProperty("spentMana", success && action.equals("teleport") && !reason.equals("already_at_destination") ? 6 : 0);
+        if (action.equals("teleport")) {
+            data.addProperty("retryable", false);
+            if (!success && !reason.equals("loading")) data.addProperty("nextRead", WaypointManager.nextRead("landmark:" + id, reason));
+        }
+        return data;
+    }
+    private void result(Player player, String action, boolean success, String reason, String id) {
+        JsonObject data = resultFields(action, success, reason, id);
+        ActionFeedback.Advice advice = !success && !reason.equals("loading") && !reason.equals("travel_outcome_unconfirmed") ? ActionFeedback.advice("landmark", reason, id) : null;
         if (advice != null) advice.add(data);
         machine(player, "MC_LANDMARK_RESULT", data);
         String hint = switch (reason) {
+            case "already_at_destination" -> "你已经在地标落点，未耗魔。";
+            case "travel_outcome_unconfirmed" -> "传送结果尚未确认，请先核对当前位置和魔力，勿重复传送。";
             case "ok" -> action.equals("teleport") ? "已到达公共地标。" : action.equals("unpublish") ? "已撤回公共传送，建筑管理权保留。" : "公共地标已登记：/mycli goto landmark:" + id + "；每次 6 魔力。";
             case "published" -> "此地标已公开，管理者及建造履历见领地信息。";
             case "unpublished" -> "尚未公开安全落点，主人可站进建筑后登记。";

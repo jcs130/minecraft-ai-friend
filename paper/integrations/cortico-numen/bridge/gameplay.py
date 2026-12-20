@@ -161,7 +161,7 @@ def _cast_record(line: str, skill: str) -> dict | None:
     return {"type": tag, **row}
 
 
-PUBLIC_TRAVEL_RESULT = re.compile(r"MC_TRAVEL target=(\S+) status=(pending|arrived|denied) reason=([a-z0-9_]+)")
+PUBLIC_TRAVEL_RESULT = re.compile(r"MC_TRAVEL target=(\S+) status=(pending|arrived|denied|unknown) reason=([a-z0-9_]+)")
 DUNGEON_PRECONDITIONS = frozenset({
     "choose_difficulty", "walk_to_first_room", "site_busy", "site_cooldown", "muster_closed",
     "claim_previous_reward_first", "conquest_profession_required", "conquest_level_required",
@@ -350,7 +350,7 @@ def _travel_outcomes(lines: list[str], target: str):
         match = PUBLIC_TRAVEL_RESULT.fullmatch(line)
         if match and match[1].casefold() == target:
             status, reason = match.group(2, 3)
-            yield {"pending": "accepted", "arrived": "completed", "denied": "rejected"}[status], {
+            yield {"pending": "accepted", "arrived": "completed", "denied": "rejected", "unknown": "unknown"}[status], {
                 "type": "MC_TRAVEL", "target": target, "status": status, "reason": reason,
             }
     if not target.startswith(("personal:", "shared:")):
@@ -363,8 +363,10 @@ def _travel_outcomes(lines: list[str], target: str):
         state, success, reason = row.get("status"), row.get("success"), row.get("reason")
         if state == "pending" and success is False and reason == "loading":
             yield "accepted", row
-        elif state == "success" and success is True and reason == "ok":
+        elif state == "success" and success is True and reason in ("ok", "already_at_destination"):
             yield "completed", row
+        elif state == "unknown" and success is False and isinstance(reason, str):
+            yield "unknown", row
         elif state == "denied" and success is False and isinstance(reason, str):
             yield "rejected", row
 
@@ -497,6 +499,11 @@ def _gameplay_command_receipt(receipt: ActionReceipt, line: str, body_id=None) -
             choices = [("unknown", {"reason": "guild_effect_unconfirmed"})]
     else:
         choices = list(_command_outcomes(args, lines))
+    if len(args) == 2 and args[0] in {"goto", "teleport"}:
+        # A delivered command is not an arrival. Ignore foreign-target results;
+        # an explicit uncertainty also supersedes the earlier loading notice.
+        uncertain = [item for item in choices if item[0] == "unknown"]
+        choices = uncertain or choices or [("unknown", {"reason": "travel_receipt_missing"})]
     if not choices:
         return receipt
     terminal = [(status, row) for status, row in choices if status in {"completed", "rejected"}]

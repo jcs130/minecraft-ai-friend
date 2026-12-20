@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge"))
 from agent_mc_harness.models import ActionReceipt, BodyAction, BodySnapshot
 from minecraft_skills import bounded_goto_code, compile_step, goto_arrived, goto_check_room, resolve_goto
-from tracked_travel import project_travel, read_travel, server_request_id, tracked_command
+from tracked_travel import invalid_destination, project_travel, read_travel, server_request_id, skipped_travel, tracked_command
 
 
 def evidence(action, tag, *rows):
@@ -67,6 +67,33 @@ class NearTravelTest(unittest.IsolatedAsyncioTestCase):
                                 "reason": "ok", "arrival": {"dimension": "minecraft:overworld", "x": 3, "y": 80, "z": 0}})
         later = await read_travel(Body(), "qa-body", original)
         self.assertEqual((later.request_id, later.status, later.terminal), (original.request_id, "completed", True))
+
+    def test_denial_advice_is_scoped_and_never_uses_a_server_suggested_write(self):
+        for target, reason, command in (
+            ("personal:list", "unsafe_landing", "/mycli waypoint list"),
+            ("shared:help", "share_unavailable", "/mycli waypoint shared"),
+            ("landmark:overworld", "not_found", "/mycli landmark list"),
+            ("arena", "unknown_destination", "/mycli waypoint"),
+            ("guild", "in_activity", "/mycli status"),
+            ("guild", "protected_exit", "/mycli land here"),
+            ("personal:camp", "not_enough_mana", "/mycli status"),
+        ):
+            with self.subTest(target=target, reason=reason):
+                action = BodyAction(verb="command", request_id="original_trip", args={"line": f"/mycli goto {target}"})
+                self.assertIsNone(invalid_destination(action, target))
+                server_id = server_request_id("qa-body", action)
+                row = dict(schemaVersion=1, requestId=server_id, target=target, status="denied", reason=reason,
+                           terminal=True, spentMana=0, nextCommand="/mycli goto village")
+                submitted = tracked_command("qa-body", action)
+                result = project_travel("qa-body", action, evidence(submitted, "MC_TRAVEL_REQUEST", row))
+                self.assertEqual(result.status, "rejected")
+                self.assertEqual(result.data["receipt"], row)
+                self.assertEqual(result.data["next_safe_command"], command)
+                duplicate = action.model_copy(update={"request_id": "new_trip"})
+                gate = skipped_travel(duplicate, action.request_id, result, None)
+                self.assertEqual(gate.data["nextCommand"], command)
+                self.assertEqual(gate.data["previousReceipt"], row)
+                self.assertNotIn("/mycli goto", result.text + gate.text)
 
     async def test_original_goal_matches_server_normalization_without_changing_its_id(self):
         body = "qa-body"

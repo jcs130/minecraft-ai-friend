@@ -194,13 +194,13 @@ final class ActionFeedback {
                 case "not_found", "share_unavailable", "point_changed", "landmark_unavailable", "land_unavailable" -> a("地点不存在、未公开或已改变。", "重新 /mycli waypoint list 或 /mycli landmark list，复制当前有效的目标；分享已撤回时请联系发现者。", "/mycli waypoint list", "/mycli landmark list");
                 case "protected_entry", "protected_exit", "protection_unavailable", "teleport_rejected" -> a("出发点或目的地的权限/安全条件不允许传送。", "先 /mycli land here 核对出发点；用地点列表核对目的地，请主人确认通行权或选择其他公开地点，不拆保护方块。", "/mycli land here", "/mycli waypoint list", "/mycli landmark list");
                 case "world_border" -> a("地点位于当前世界边界之外。", "请地点主人在世界边界内的安全平地更新地点，或从列表选择另一个有效目标。", "/mycli waypoint list");
-                case "moved", "busy" -> a("等待期间已移动，或已有传送在准备。", "停在原地等当前最终回执；已取消时只重新发起一次 goto，不要同时提交多个传送。", "/mycli status");
+                case "moved", "busy" -> a("等待期间已移动，或已有传送在准备。", "停在原地等待原请求的最终结果，先查 /mycli status 核实位置，不要重复传送。", "/mycli status");
                 case "not_land_owner" -> a("只有当前领地主人能管理地标。", "用 /mycli land info " + id + " 核对主人；请主人本人到场登记，你可使用已公开地标。", "/mycli land info " + id);
                 case "outside_land" -> a("登记地点不在该领地的完整站立空间内。", "用 /mycli land info " + id + " 查边界；主人站入范围，脚下地板和头顶也须在内，再登记。", "/mycli land info " + id);
                 case "invalid_name", "name_exists", "limit_reached" -> a("地点名称或数量不符合要求。", "先查本人地点；使用1至24个中文字母数字或_-的不重复名字；更新用 update，数量满时自行删除不用的点。", "/mycli waypoint list", "/mycli help waypoint");
                 case "not_standing", "unsafe_landing", "unsafe_height" -> a("落点不安全或角色没有站稳。", "离开载具，停止飞行/滑翔，在有完整支撑和两格净空的平地记录；原点受阻请主人更新，不拆私产。", "/mycli waypoint list");
                 case "landmark_not_enabled" -> a("此领地尚未获准成为公共地标。", "用 /mycli land info " + id + " 查来源，将领地ID告知服主核对委托交接及地标配置。", "/mycli land info " + id);
-                case "world_unavailable", "chunk_unavailable", "timeout" -> a("目的地世界或区块暂不可用。", "先从列表核对目的地，稍后只重试一次；持续失败联系服主，不反复加载区块。", "/mycli waypoint list");
+                case "world_unavailable", "chunk_unavailable", "timeout" -> a("目的地世界或区块暂不可用。", "先查 /mycli waypoint，改选开放地点。原请求结果不明时请核对当前位置，勿重发。", "/mycli waypoint");
                 default -> fallback(reason, scope.equals("landmark") ? "/mycli landmark list" : "/mycli waypoint list");
             };
             default -> fallback(reason, "/mycli help");

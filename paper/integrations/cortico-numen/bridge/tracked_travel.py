@@ -11,6 +11,7 @@ from gameplay import _records, _stdout
 
 
 TARGET_ALIASES = {"公会": "guild", "工会": "guild", "试炼场": "arena"}
+NON_DESTINATIONS = {"list", "help", "overworld", "minecraft:overworld"}
 
 
 def travel_target(action: BodyAction) -> str | None:
@@ -20,7 +21,7 @@ def travel_target(action: BodyAction) -> str | None:
     if not isinstance(line, str):
         return None
     words = line.split()
-    if words[-1:] == ["--json"]:
+    if words and words[-1].casefold() == "--json":
         words.pop()
     if (len(words) != 3 or words[0].casefold() not in {"/mycli", "mycli"}
             or words[1].casefold() not in {"goto", "teleport", "传送"}):
@@ -29,6 +30,37 @@ def travel_target(action: BodyAction) -> str | None:
     if target.startswith("-") or target.casefold() == "result":
         return None
     return TARGET_ALIASES.get(target, target)
+
+
+def _denial_guidance(target: str, reason: str) -> tuple[str, str]:
+    """Offer a read only. Never execute a suggested command from a receipt."""
+    if reason == "in_activity":
+        return "/mycli status", "先核实当前活动，按本场规则完成或正常离场。"
+    if reason in {"not_enough_mana", "insufficient_mana", "spectator_or_dead", "not_standing", "busy", "cooldown"}:
+        return "/mycli status", "先核对角色状态，条件改变前不要重试。"
+    if reason == "protected_exit":
+        return "/mycli land here", "先核对当前位置的离场限制。"
+    scope = normalize("NFKC", target).lower().partition(":")[0]
+    command = {"personal": "/mycli waypoint list", "shared": "/mycli waypoint shared",
+               "landmark": "/mycli landmark list"}.get(scope, "/mycli waypoint")
+    if reason in {"unsafe_landing", "unsafe_height", "unsafe_destination", "protected_entry", "activity_area"}:
+        return command, "原落点受阻或不允许进入，另选安全入口，不要挖开落点。"
+    return command, "从目录核实可用地点和完整目标名，不要原样重试。"
+
+
+def invalid_destination(action: BodyAction, target: str) -> ActionReceipt | None:
+    # Keep these tokens parseable for pre-upgrade result lookups. Only new
+    # dispatches are refused; explicit names like personal:list remain valid.
+    if normalize("NFKC", target).lower() not in NON_DESTINATIONS:
+        return None
+    command = "/mycli waypoint"
+    return ActionReceipt(
+        request_id=action.request_id, verb=action.verb, status="rejected", terminal=True,
+        text=f"未发送传送请求。{target} 不是地点名。用 {command} 只读查询可用地点。",
+        data={"kind": "travel_input_gate", "reason": "unknown_destination", "target": target,
+              "dispatchSkipped": True, "next_safe_command": command,
+              "next_safe_read": "numen_command", "next_safe_args": {"line": command}},
+    )
 
 
 def server_request_id(body_id: str, action: BodyAction) -> str:
@@ -72,6 +104,10 @@ def project_travel(body_id: str, action: BodyAction, native: ActionReceipt) -> A
     if not terminal:
         text += f' Check this travel with numen_result {{"requestId":"{action.request_id}"}}.'
         data.update(next_safe_read="numen_result", next_safe_args={"requestId": action.request_id})
+    elif status == "rejected":
+        command, guidance = _denial_guidance(canonical_target, reason)
+        text += f" {guidance}只读查询 {command}。"
+        data.update(next_safe_command=command, next_safe_read="numen_command", next_safe_args={"line": command})
     return ActionReceipt(request_id=action.request_id, verb="command", status=status, terminal=terminal, text=text, data=data)
 
 
@@ -96,9 +132,10 @@ def skipped_travel(action, original_id, previous, retry_after_ms, *, team=False)
             "previousRequestId": original_id, "previousStatus": previous.status if previous else "unknown",
             "previousReceipt": previous_data.get("receipt"), "nextSafeRead": "numen_status" if settled else "numen_result",
             "nextSafeArgs": {} if settled else {"requestId": original_id}}
-    if settled and retry_after_ms is None and not team:
-        data["nextCommand"] = f"/mycli goto {target}"
-        text += f" If still away, use a new request for {data['nextCommand']}."
+    if settled and previous.status == "rejected" and not team and target:
+        command, guidance = _denial_guidance(target, previous_data.get("reason", ""))
+        text = f"本次未发送，上次传送已被拒绝。{guidance}只读查询 {command}。"
+        data.update(nextSafeRead="numen_command", nextSafeArgs={"line": command}, nextCommand=command)
     return ActionReceipt(request_id=action.request_id, verb=action.verb, status="blocked_by_safety", terminal=True,
                          text=text, data=data, retry_after_ms=retry_after_ms)
 

@@ -283,6 +283,19 @@ function Deploy-PendingContent([string]$coldBackup='', [string]$mirrorBackup='')
         } elseif (Content-ResidentTarget $relative) {
             if ($file.beforeSha256 -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Resident replacement requires its current digest' }
             $target = Join-Path $serverDir $relative
+        } elseif ($relative -ceq 'numen_hosted-1.21.1-0.1.5-hosted.2-craftclose1-guiclick2.jar') {
+            # Only the reviewed defense backoff and its inverse. Pin the matching hosted API too.
+            $previousNative = '562e8cd5ede0dc090f1abbd825908157e30d1aed3e60797b7c004da4cc15d374'
+            $defenseNative = 'c7871d9df06518442301e63086bc750733992c7382e6ebe038fcd0a73574db47'
+            $applyDefense = $plan.id -ceq 'waypoint-health-20261220-r1' -and $file.beforeSha256 -eq $previousNative -and $file.sha256 -eq $defenseNative
+            $undoDefense = $plan.id -ceq 'waypoint-health-20261220-r1-revert' -and $file.beforeSha256 -eq $defenseNative -and $file.sha256 -eq $previousNative
+            $hostedApi = Join-Path $serverDir 'plugins/numen_hosted_api-1.21.1-0.1.5-hosted.2-interact1.jar'
+            if (-not ($applyDefense -or $undoDefense) -or $plan.maintenanceWindow -cne 'reviewed-party-checkpoint-v1' -or
+                -not $coldBackup -or -not (Test-Path -LiteralPath (Join-Path $coldBackup '.complete')) -or
+                (Get-FileHash -LiteralPath $hostedApi -Algorithm SHA256).Hash -ne '6cbe69bf48ef9f0e4fed277c7cd8f282ef9565126b7a46a8c914edbc27023cf1') {
+                throw 'Unreviewed hosted defense pair or incompatible Numen API'
+            }
+            $target = Join-Path (Join-Path $serverDir 'plugins') $relative
         } elseif (Content-MaidBridgeTarget $relative) {
             if ($file.beforeSha256 -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Maid bridge replacement requires its current digest' }
             $target = Join-Path (Join-Path $serverDir 'plugins') $relative

@@ -8,9 +8,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.level.levelgen.structure.Structure;
+import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -43,7 +47,9 @@ import org.bukkit.event.world.StructureGrowEvent;
 final class GeneratedStructureProtection implements Listener {
     private record ChunkKey(UUID world, long position) { }
     private record StartKey(ChunkKey chunk, String structure) { }
-    private record Building(ProtectionArea envelope, List<ProtectionArea> pieces) { }
+    record Building(ProtectionArea envelope, List<ProtectionArea> pieces, boolean chunkLocal) { }
+    private static final int MAX_PIECES = 512;
+    private static final int MAX_SCAN = 8192;
     private record Hit(ProtectionArea area, boolean unknown) { }
     private record Cached(List<Building> buildings, boolean unknown, long at) { }
     private final AgentFriendPlugin plugin;
@@ -111,19 +117,30 @@ final class GeneratedStructureProtection implements Listener {
                 + " unresolved=" + unresolved + " errors=" + errors + " loadPolicy=loaded_only");
     }
     private boolean selected(String key) { return structures.contains(key) || namespaces.contains(key.split(":", 2)[0]); }
-    private static ProtectionArea area(String id, String name, World world, net.minecraft.world.level.levelgen.structure.BoundingBox b, String shape) {
+    private static ProtectionArea area(String id, String name, World world, BoundingBox b, String shape) {
         // Native bounds are inclusive. CraftStructurePiece's Bukkit BoundingBox also contains these raw max values.
         return new ProtectionArea(id, name, world, b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ(), shape);
     }
-    private Building building(World world, String key, StructureStart start) {
-        var b = start.getBoundingBox();
+    // A large structure can span many chunks. Keep the same 512-piece cache budget
+    // by filtering its *entire* loaded outline for this chunk, never by truncation.
+    // A null result means the bounds remain unknown and edits must stay denied.
+    static <P> Building building(World world, String key, Supplier<BoundingBox> envelope, List<P> source,
+                                 Function<P, BoundingBox> bounds, int x, int z) {
+        if (source.isEmpty() || source.size() > MAX_SCAN) return null;
+        BoundingBox b = envelope.get();
         String id = "generated:" + key + ":" + b.minX() + ":" + b.minY() + ":" + b.minZ();
         List<ProtectionArea> pieces = new ArrayList<>();
-        if (start.getPieces().size() > 512) throw new IllegalStateException("structure_piece_limit");
+        boolean local = source.size() > MAX_PIECES;
         int index = 0;
-        for (var piece : start.getPieces()) pieces.add(area(id + ":" + index++, "遗迹建筑 " + key, world, piece.getBoundingBox(), "cuboid"));
-        if (pieces.isEmpty()) throw new IllegalStateException("structure_pieces_missing");
-        return new Building(area(id, "遗迹建筑 " + key, world, b, "structure_piece_envelope"), List.copyOf(pieces));
+        for (var piece : source) {
+            BoundingBox box = bounds.apply(piece);
+            int ordinal = index++;
+            if (local && ((box.minX() >> 4) > x || (box.maxX() >> 4) < x
+                    || (box.minZ() >> 4) > z || (box.maxZ() >> 4) < z)) continue;
+            if (pieces.size() == MAX_PIECES) return null;
+            pieces.add(area(id + ":" + ordinal, "遗迹建筑 " + key, world, box, "cuboid"));
+        }
+        return new Building(area(id, "遗迹建筑 " + key, world, b, "structure_piece_envelope"), List.copyOf(pieces), local);
     }
     private Cached read(World world, int x, int z) {
         ChunkKey chunkKey = new ChunkKey(world.getUID(), ChunkPos.asLong(x, z));
@@ -155,13 +172,23 @@ final class GeneratedStructureProtection implements Listener {
                     LevelChunk origin = level.getChunkSource().getChunkNow(ChunkPos.getX(position), ChunkPos.getZ(position));
                     StructureStart start = origin == null ? null : origin.getStartForStructure(entry.getKey());
                     if (start == null || !start.isValid()) { unknown = true; unresolved++; continue; }
-                    building = building(world, key, start); starts.put(startKey, building);
-                    while (starts.size() > 128) starts.remove(starts.keySet().iterator().next());
+                    building = building(world, key, start::getBoundingBox, start.getPieces(), StructurePiece::getBoundingBox, x, z);
+                    if (building == null) {
+                        unresolved++;
+                        // Do not allow internal piston or fluid exceptions against partial bounds.
+                        return remember(chunkKey, new Cached(List.of(), true, System.currentTimeMillis()));
+                    }
+                    if (!building.chunkLocal) {
+                        starts.put(startKey, building);
+                        while (starts.size() > 128) starts.remove(starts.keySet().iterator().next());
+                    }
                 }
                 found.put(building.envelope.id(), building);
             }
         }
-        Cached result = new Cached(List.copyOf(found.values()), unknown, System.currentTimeMillis());
+        return remember(chunkKey, new Cached(List.copyOf(found.values()), unknown, System.currentTimeMillis()));
+    }
+    private Cached remember(ChunkKey chunkKey, Cached result) {
         chunks.put(chunkKey, result);
         while (chunks.size() > 256) chunks.remove(chunks.keySet().iterator().next());
         return result;
@@ -172,7 +199,7 @@ final class GeneratedStructureProtection implements Listener {
             Cached cached = read(at.getWorld(), at.getBlockX() >> 4, at.getBlockZ() >> 4);
             for (Building b : cached.buildings) {
                 if (!b.envelope.contains(at)) continue;
-                for (ProtectionArea piece : b.pieces) if (piece.contains(at)) return new Hit(b.envelope, false);
+                for (ProtectionArea piece : b.pieces) if (piece.contains(at)) return new Hit(b.envelope, cached.unknown);
             }
             return new Hit(null, cached.unknown);
         } catch (RuntimeException | LinkageError failure) {
@@ -240,7 +267,7 @@ final class GeneratedStructureProtection implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true) public void flow(BlockFromToEvent e) {
         Hit to = hit(e.getToBlock().getLocation()); if (to.area == null && !to.unknown) return;
         Hit from = hit(e.getBlock().getLocation());
-        boolean internal = from.area != null && to.area != null && from.area.id().equals(to.area.id());
+        boolean internal = !from.unknown && !to.unknown && from.area != null && to.area != null && from.area.id().equals(to.area.id());
         if (!internal || !(e.getToBlock().getType().isAir() || e.getToBlock().isLiquid() || crop(e.getToBlock().getType()))) e.setCancelled(true);
     }
     private boolean piston(Block piston, List<Block> blocks, org.bukkit.block.BlockFace direction) {

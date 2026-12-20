@@ -63,7 +63,7 @@ public final class TravelPointQa extends JavaPlugin implements Listener {
             }
             JsonArray rows=new JsonArray();var ess=(Essentials)Bukkit.getPluginManager().getPlugin("Essentials");
             Class<?> landing=af.getClass().getClassLoader().loadClass("org.afuhome.agentfriend.HomeLanding");
-            var ctor=landing.getDeclaredConstructor(Player.class,Location.class);ctor.setAccessible(true);
+            var ctor=landing.getDeclaredConstructor(org.bukkit.entity.Entity.class,Location.class);ctor.setAccessible(true);
             for(var raw:JsonParser.parseString(Files.readString(Path.of("public-points.json"))).getAsJsonArray()){
                 JsonObject point=raw.getAsJsonObject().deepCopy();World world=Bukkit.getWorld(point.get("worldName").getAsString());
                 if(world==null)throw new IllegalStateException("world unavailable");

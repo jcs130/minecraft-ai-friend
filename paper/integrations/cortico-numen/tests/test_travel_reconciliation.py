@@ -177,6 +177,58 @@ class TravelReconciliationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("nextCommand", gate["data"])
         self.assertEqual(len(self.calls), 1)
 
+    async def test_directory_keywords_and_dimension_do_not_dispatch_or_invent_a_trip(self):
+        for i, line in enumerate(("/mycli goto list", "mycli teleport ＨＥＬＰ --json",
+                                  "/mycli 传送 OverWorld --JSON", "/mycli goto minecraft:overworld")):
+            with self.subTest(line=line):
+                rid = f"invalid_target_{i}"
+                gate = (await self.exchange(request_id=rid, line=line))["result"]
+                self.assertEqual((gate["request_id"], gate["status"], gate["reason"]),
+                                 (rid, "rejected", "unknown_destination"))
+                self.assertTrue(gate["terminal"] and gate["dispatch_skipped"])
+                self.assertFalse(gate["retry_allowed"])
+                self.assertEqual((gate["next_safe_read"], gate["next_safe_args"]),
+                                 ("numen_command", {"line": "/mycli waypoint"}))
+                self.assertNotIn("receipt", gate["data"])
+                self.assertEqual((await self.exchange("result", rid))["result"], gate)
+                self.assertEqual((await self.exchange(request_id=rid, line=line))["result"], gate)
+                self.assertEqual((await self.exchange(request_id=rid))["error"], "request_id_conflict")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.position, FAR)
+
+    async def test_old_reserved_target_reconciles_before_new_input_gate(self):
+        line = "/mycli goto list"
+        self.original = BodyAction(verb="command", args={"line": line}, request_id=ORIGINAL)
+        self.seed(legacy=True)
+        self.original_reply = dict(schemaVersion=1, requestId=self.server_id, target="list",
+                                   status="denied", reason="unknown_destination", terminal=True, spentMana=0)
+        gate = (await self.exchange(line=line))["result"]
+        self.assertEqual(gate["previous_request_id"], ORIGINAL)
+        self.assertEqual(gate["data"]["previousReceipt"], self.original_reply)
+        self.assertEqual(gate["next_safe_args"], {"line": "/mycli waypoint"})
+        self.assertEqual((await self.exchange("result", ORIGINAL))["result"]["status"], "rejected")
+        self.assertEqual((await self.exchange(line=line, request_id=EXPLICIT))["result"]["reason"],
+                         "unknown_destination")
+        self.assertEqual(self.calls, [f"/mycli goto result {self.server_id} --json"])
+        self.assertEqual(self.position, FAR)
+
+    async def test_denied_result_and_recent_gate_keep_the_rejection_and_read_only_next_step(self):
+        self.seed(recent=True)
+        self.original_reply = dict(schemaVersion=1, requestId=self.server_id, target="village",
+                                   status="denied", reason="in_activity", terminal=True, spentMana=0)
+        result = (await self.exchange("result", ORIGINAL))["result"]
+        self.assertEqual(result["data"]["next_safe_command"], "/mycli status")
+        self.assertEqual(result["data"]["receipt"], self.original_reply)
+        gate = (await self.exchange())["result"]
+        self.assertEqual(gate["reason"], "same_goal_recently_attempted")
+        self.assertGreater(gate["retry_after_ms"], 0)
+        self.assertEqual(gate["data"]["previousStatus"], "rejected")
+        self.assertEqual(gate["data"]["nextCommand"], "/mycli status")
+        self.assertEqual(gate["next_safe_args"], {"line": "/mycli status"})
+        self.assertNotIn("/mycli goto", gate["text"])
+        self.assertEqual(self.calls, [f"/mycli goto result {self.server_id} --json"])
+        self.assertEqual(self.position, FAR)
+
     async def test_concurrent_terminal_read_is_not_overwritten_by_slow_unknown(self):
         self.seed()
         second_answered = asyncio.Event()

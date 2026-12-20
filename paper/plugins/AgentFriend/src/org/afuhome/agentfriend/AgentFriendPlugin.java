@@ -173,6 +173,23 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             new PublicPlace("cherry", 11, Material.CHERRY_SAPLING, "§d樱花林", "探索樱花树林"),
             new PublicPlace("plains", 12, Material.MAP, "§e平原村庄", "探索另一座村庄"),
             new PublicPlace("aincrad", 27, Material.ENDER_EYE, "§6艾恩葛朗特", "独立世界的主城与楼层冒险；不是出生村试炼塔"));
+    // Additional destinations need BOTH a curated ID and a still-published waypoint
+    // at exactly the same location from the warp owner. Never enumerate user warps.
+    private static final List<PublicPlace> GUIDE_PLACES = List.of(
+            new PublicPlace("homestead", 30, Material.OAK_DOOR, "§a千灯新宅地区", "抵达公共道路；建造前核对自己的宅地"),
+            new PublicPlace("castle", 31, Material.STONE_BRICKS, "§6荒野古堡", "前往古堡外围探险"),
+            new PublicPlace("flower_town", 32, Material.PEONY, "§d繁花小镇", "花田与小镇"),
+            new PublicPlace("oriental_village", 33, Material.CHERRY_DOOR, "§6东方古村", "探访古村"),
+            new PublicPlace("sky_palace", 34, Material.QUARTZ_PILLAR, "§b天穹空殿", "高空区域，注意脚下"),
+            new PublicPlace("ain_tavern", 35, Material.BARREL, "§e艾因旅馆村", "艾恩葛朗特 · 旅馆村"),
+            new PublicPlace("ain_skyvillage", 36, Material.FEATHER, "§b艾因空岛村", "艾恩葛朗特 · 高空村庄"),
+            new PublicPlace("ain_jungle_village", 37, Material.JUNGLE_SAPLING, "§2艾因丛林村", "艾恩葛朗特 · 丛林村庄"),
+            new PublicPlace("ain_savanna", 38, Material.ACACIA_SAPLING, "§6艾因萨瓦纳", "艾恩葛朗特 · 热带草原"),
+            new PublicPlace("nether_fortress", 39, Material.NETHER_BRICKS, "§c下界炎魔堡垒", "下界险地，备好抗火和装备"),
+            new PublicPlace("nether_bastion", 40, Material.BLACKSTONE, "§c下界猪灵堡垒", "下界险地，注意猪灵"),
+            new PublicPlace("nether_lab", 41, Material.BREWING_STAND, "§c下界禁忌实验室", "下界险地，备好抗火和装备"),
+            new PublicPlace("end_city", 42, Material.PURPUR_BLOCK, "§5末地浮空城", "末地高空，留意虚空"),
+            new PublicPlace("end_palace", 43, Material.END_STONE_BRICKS, "§5末地水晶宫", "末地高空，留意虚空"));
     private final Map<Inventory, String> menus = new HashMap<>();
     private final Map<UUID, Integer> spellGuidePages = new HashMap<>();
     private record CompassButton(int slot, Material icon, String title, String hint, String action) { }
@@ -1907,6 +1924,11 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             waypoints.trackedCommand(p, args, (target, reply) -> gotoTracked(p, target, reply));
             return true;
         }
+        if (sender instanceof Player p && WaypointManager.isDirectoryRead(args)) {
+            if (trialRescue != null && trialRescue.blockCommand(p,args)) return true;
+            waypoint(p, java.util.Arrays.copyOf(args, args.length - 1));
+            return true;
+        }
         if(sender instanceof Player p && java.util.Arrays.asList(args).contains("--json")) {
             communication.jsonCommand(p,args);return true;
         }
@@ -2771,6 +2793,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     }
     private void gotoPlace(Player p, String raw) {
         String id = raw.toLowerCase(Locale.ROOT);
+        if (!WaypointManager.validTarget(id)) { waypoints.reject(p, "invalid", "invalid_argument"); return; }
         if ((id.startsWith("personal:") || id.startsWith("shared:")) && waypoints.gotoPoint(p, raw)) return;
         if (id.startsWith("landmark:")) { landmarks.travel(p, raw.substring(raw.indexOf(':') + 1)); return; }
         if (id.equals("guild") || id.equals("公会") || id.equals("工会")) {
@@ -2778,28 +2801,29 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             return;
         }
         if (id.equals("arena") || id.equals("试炼场")) {
-            if (!arenaBuilt) { p.sendMessage(ChatColor.RED + "试炼场尚未建成；请联系服主检查场地，或 /mycli guild board 选择其他委托。"); return; }
+            if (!arenaBuilt) { waypoints.reject(p, "arena", "world_unavailable"); return; }
             travelPublic(p, "arena", "村庄试炼塔集合平台", arenaEntrance());
             return;
         }
-        if (availablePublicPlaces().stream().anyMatch(place -> place.id().equals(id))) {
+        if (knownPublicPlace(id)) {
             Location destination = publicWarp(id);
-            if (destination == null) { p.sendMessage(ChatColor.RED + "公共传送点不可用；/mycli waypoint 查看当前有效地点，另选公开目标；持续异常请联系服主。"); return; }
             travelPublic(p, id, "公共传送点", destination);
             return;
         }
         if (id.startsWith("personal:")) {
             String name = raw.substring("personal:".length());
-            if (!name.matches("[A-Za-z0-9_-]{1,24}")) { p.sendMessage(ChatColor.RED + "私人传送点名只用英文、数字、_、-，最长 24 字符。"); return; }
+            if (!name.matches("[A-Za-z0-9_-]{1,24}")) { waypoints.reject(p, raw, "invalid_name"); return; }
             Location destination = personalHome(p, name);
-            if (destination == null) { p.sendMessage(ChatColor.RED + "私人传送点不可用；/mycli waypoint list 查看本人有效地点，确认名字；需要新点可站在安全平地 waypoint add <名字>。"); return; }
-            if (travelMagic.command(p, "home " + name, destination, "personal:" + name,
-                    "私人传送术", TravelMagic.LOCAL_MANA)) {
-                p.sendMessage("MC_DESTINATION id=personal:" + name + " " + LocationOutput.fields(destination));
-            }
+            if (destination == null) { waypoints.reject(p, raw, "not_found"); return; }
+            travelHome(p, raw, name, destination, outcome -> waypoints.report(p, raw, outcome));
             return;
         }
-        p.sendMessage(ChatColor.RED + "未知或重名地点；先 /mycli waypoint 查看准确目标，个人点用 personal:<名字>，分享点用 shared:<码>，地标用 landmark:<ID>。");
+        waypoints.reject(p, id, "unknown_destination");
+    }
+
+    private void travelHome(Player p, String target, String name, Location home, java.util.function.Consumer<WaypointManager.Outcome> reply) {
+        waypoints.travel(p, target, "私人传送点", home, () -> java.util.Objects.equals(home, personalHome(p, name)),
+                TravelMagic.LOCAL_MANA, () -> waypoints.ownerLanding(p, home), reply);
     }
 
     private void gotoTracked(Player p, String target, java.util.function.Consumer<WaypointManager.Outcome> reply) {
@@ -2811,8 +2835,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if (target.startsWith("personal:")) {
             String name = target.substring("personal:".length());
             Location home = personalHome(p, name);
-            waypoints.travel(p, target, "私人传送点", home, () -> java.util.Objects.equals(home, personalHome(p, name)),
-                    TravelMagic.LOCAL_MANA, () -> new HomeLanding(p, home).select(at -> true).destination(), reply);
+            travelHome(p, target, name, home, reply);
             return;
         }
         if (target.equals("guild")) {
@@ -2823,7 +2846,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             travelPublic(p, target, "村庄试炼塔集合平台", arenaBuilt ? arenaEntrance() : null, reply);
             return;
         }
-        if (availablePublicPlaces().stream().anyMatch(place -> place.id().equals(target))) {
+        if (knownPublicPlace(target)) {
             travelPublic(p, target, "公共传送点", publicWarp(target), reply);
             return;
         }
@@ -2867,11 +2890,9 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         else gotoPlace(p,key);
     }
     void travelPublic(Player p, String id, String title, Location destination) {
-        if (destination == null) { p.sendMessage("§e[world_unavailable] 地点暂未开放；/mycli waypoint 查看当前目录。"); return; }
+        if (destination == null) { waypoints.reject(p, id, "world_unavailable"); return; }
         travelPublic(p, id, title, destination, outcome -> {
-                String status = outcome.reason().equals("loading") ? "pending" : outcome.unknown() ? "unknown"
-                        : outcome.success() ? "arrived" : "denied";
-                p.sendMessage("MC_TRAVEL target=" + id + " status=" + status + " reason=" + outcome.reason());
+                waypoints.report(p, id, outcome);
                 if (outcome.reason().equals("loading")) p.sendMessage("§b正在检查「" + id + "」落点，请留在原地。实际传送成功才消耗6魔力。");
                 else if (outcome.success()) {
                     boolean alreadyThere = outcome.reason().equals("already_at_destination");
@@ -2882,9 +2903,6 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                                 : id.equals("guild") ? "；右键任务板，或 /mycli guild board。"
                                 : id.equals("cloud") ? "；浮空云城若跌落云海将自动传回云城广场。" : ""));
                 }
-                else if (outcome.unknown()) p.sendMessage("§e传送结果未确认，请先查看当前位置和魔力。");
-                else p.sendMessage("§e[" + outcome.reason() + "] 未传送、未耗魔。地点「" + id + "」：" + LocationOutput.fields(destination)
-                    + "。落点需有安全支撑和两格净空；/mycli waypoint 另选公共点，持续失败请服主修复此点。参战中先查看活动 status 后正常离场。");
             });
     }
 
@@ -2898,9 +2916,10 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
     private void travelPublic(Player p, String id, String title, Location destination,
                               java.util.function.Consumer<WaypointManager.Outcome> reply) {
         boolean trial = id.equals("arena");
+        boolean guide = GUIDE_PLACES.stream().anyMatch(place -> place.id().equals(id));
         waypoints.travel(p, id, title, destination,
                 () -> trial ? arenaBuilt && destination.equals(arenaEntrance()) : destination.equals(publicWarp(id)),
-                TravelMagic.LOCAL_MANA, () -> new HomeLanding(p, destination)
+                TravelMagic.LOCAL_MANA, () -> guide ? destination : new HomeLanding(p, destination)
                         .select(at -> !trial || arenaPublicLanding(at)).destination(), reply);
     }
 
@@ -2909,9 +2928,10 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             // Essentials /homes teleports immediately when only one home exists.
             // Listing waypoints must stay read-only; enumerate personal homes below.
             p.sendMessage("传送：/mycli goto <ID>，6魔力。个人点名称由玩家自定，不代表官方任务入口；任务目标请查 /mycli guild status 或 /mycli tasks status。");
-            p.sendMessage("公共地点：" + String.join("、", availablePublicPlaces().stream().map(PublicPlace::id).toList()) + "、arena");
-            p.sendMessage("MC_WAYPOINT id=arena " + LocationOutput.fields(arenaEntrance()));
-            for (PublicPlace place : availablePublicPlaces()) {
+            var places = availablePublicPlaces();
+            p.sendMessage("公共地点：" + String.join("、", places.stream().map(PublicPlace::id).toList()) + (arenaBuilt ? "、arena" : ""));
+            if (arenaBuilt) p.sendMessage("MC_WAYPOINT id=arena " + LocationOutput.fields(arenaEntrance()));
+            for (PublicPlace place : places) {
                 Location at = publicWarp(place.id());
                 if (at != null) p.sendMessage("MC_WAYPOINT id=" + place.id() + " " + LocationOutput.fields(at));
             }
@@ -2999,6 +3019,17 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         return answer;
     }
 
+    private static boolean knownPublicPlace(String id) {
+        return "cloud".equals(id) || PUBLIC_PLACES.stream().anyMatch(place -> place.id().equals(id))
+                || GUIDE_PLACES.stream().anyMatch(place -> place.id().equals(id));
+    }
+
+    List<String> publicTravelIds() {
+        var ids = new ArrayList<>(availablePublicPlaces().stream().map(PublicPlace::id).toList());
+        if (arenaBuilt) ids.add("arena");
+        return ids;
+    }
+
     private List<PublicPlace> availablePublicPlaces() {
         var places = new ArrayList<PublicPlace>();
         for (PublicPlace place : PUBLIC_PLACES) {
@@ -3007,6 +3038,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if (publicWarp("cloud") != null) {
             places.add(new PublicPlace("cloud", 29, Material.QUARTZ_PILLAR, "§b千灯云城", "浮空云端主城维度，跌落云海将自动托举回城"));
         }
+        for (PublicPlace place : GUIDE_PLACES) if (publicWarp(place.id()) != null) places.add(place);
         return places;
     }
 
@@ -3021,6 +3053,9 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         try {
             Warps warps = essentials.getWarps();
             Location target = warps.getWarp(id);
+            if (target == null || target.getWorld() == null) return null;
+            if (GUIDE_PLACES.stream().anyMatch(place -> place.id().equals(id))
+                    && (waypoints == null || !waypoints.publishedAt(warps.getLastOwner(id), target))) return null;
             if ("cloud".equals(id) && (target == null || target.getWorld() == null
                     || !"qiandengji:cloud_citadel".equals(target.getWorld().getKey().toString()))) {
                 return null;
@@ -3934,7 +3969,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
                     ? "§d✦ " + SpellGuide.find(page.substring("spell_info:".length())).name()
                     : "§6✦ 造物术";
         };
-        Inventory inv = Bukkit.createInventory(null, page.equals("skills") ? 45 : page.equals("places") ? 36
+        Inventory inv = Bukkit.createInventory(null, page.equals("skills") ? 45 : page.equals("places") ? 45
                 : page.equals("guild") || page.equals("imprint") || isSpellGuidePage(page) ? 54 : 27, title);
         if (page.equals("skills")) {
             fillCompass(p, inv);
@@ -4054,7 +4089,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             for (PublicPlace place : availablePublicPlaces()) {
                 inv.setItem(place.slot(), item(place.icon(), place.title(), place.hint(), publicWarp(place.id()) == null ? "地点未就绪" : LocationOutput.worldLabel(publicWarp(place.id()).getWorld()) + " " + LocationOutput.shortForm(publicWarp(place.id())), "先查看，确认后传送；到达消耗 6 魔力"));
             }
-            inv.setItem(13, item(Material.IRON_SWORD, "§6试炼场", dungeon.isBuilt() ? "入口传送6魔力；三个按钮选难度，再确认组队" : "传送 6 魔力；按钮启动三波战斗"));
+            if (arenaBuilt) inv.setItem(13, item(Material.IRON_SWORD, "§6试炼场", dungeon.isBuilt() ? "入口传送6魔力；三个按钮选难度，再确认组队" : "传送 6 魔力；按钮启动三波战斗"));
             inv.setItem(14, item(Material.NAME_TAG, "§b新建传送点", "记录当前位置，在聊天框起名字", "支持中文；默认私有；记录免费"));
             inv.setItem(15, item(Material.ENDER_EYE, "§b我的传送点", "查看、传送、改名和分享；传送 6 魔力"));
             inv.setItem(16, item(Material.FILLED_MAP, "§e自然遗迹游览", "用于探险图、考察和自然宝藏", "想开战请选右下角「遗迹地下城」"));
@@ -4996,8 +5031,8 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         if (args.length == 2 && args[0].equalsIgnoreCase("goddess")) return List.of("skills", "learn", "pray");
         if (args.length == 3 && args[0].equalsIgnoreCase("goddess") && args[1].equalsIgnoreCase("learn")) return List.of("feather", "night");
         if (args.length == 2 && args[0].equalsIgnoreCase("goto")) {
-            List<String> places = new ArrayList<>(availablePublicPlaces().stream().map(PublicPlace::id).toList());
-            places.add("arena"); places.add("guild"); places.add("personal:"); places.add("shared:");
+            List<String> places = publicTravelIds();
+            places.add("personal:"); places.add("shared:");
             places.addAll(landmarks.targets());
             if (sender instanceof Player player) places.addAll(waypoints.names(player).stream().map(name -> "personal:" + name).toList());
             return places;
