@@ -44,6 +44,7 @@ public class MusterRosterProbe {
  boolean authored(Site site){return site.authored;}
  boolean mineLayout(Site site){return site.mine;}
  __GROUP_STATION__
+ __SHARED__
  static class EntryMember {final UUID id;EntryMember(UUID id){this.id=id;}}
  static final int PARTY_LIMIT=40;
  static Map<String,Object> groundMusters=new HashMap<>();
@@ -83,6 +84,19 @@ public class MusterRosterProbe {
   check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter)));
   s.authored=true;
   check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter,readyA)));
+  // Shared encounters admit each visitor individually. An older run in
+  // the same room must retain the roster rules in force when it opened.
+  encounters.put(s.id,new Object());
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter)));
+  check(ids(m.entryRoster(player(starter),s,false)).equals(List.of(starter)));
+  Run restored=new Run();
+  runs.put(s.id,restored);
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter,readyA)));
+  restored.sharedEncounter=true;
+  check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter)));
+  runs.clear();
+  encounters.clear();
+  // End shared encounters
   admissions.put(readyA,blocked);
   check(ids(m.entryRoster(player(starter),s,true)).equals(List.of(starter)));
   admissions.put(readyA,"");s.authored=false;s.mine=true;
@@ -120,6 +134,17 @@ public class MusterRosterProbe {
 }
 '''
     generated = template.replace("__SELECT__", select).replace("__ROSTER__", roster)
+    if "shared(site)" in roster:
+        generated = generated.replace("__SHARED__", """
+ static class Run {boolean sharedEncounter;}
+ static Map<String,Run> runs=new HashMap<>();
+ static Map<String,Object> encounters=new HashMap<>();
+ """ + method(site, "private boolean shared(Site s)"))
+    elif args.source_root:
+        generated = generated.replace("__SHARED__", "")
+        generated = generated[:generated.index("// Shared encounters")] + generated[generated.index("// End shared encounters"):]
+    else:
+        raise AssertionError("Current roster must check shared encounter admission")
     if "groupStation(site)" in roster:
         generated = generated.replace("__GROUP_STATION__", method(site, "private boolean groupStation(Site site)"))
     else:
@@ -130,6 +155,13 @@ public class MusterRosterProbe {
     source.write_text(generated, encoding="utf-8")
     suffix = ".exe" if os.name == "nt" else ""
     subprocess.run([str(args.jdk / "bin" / ("javac" + suffix)), "--release", "21", "-encoding", "UTF-8", "-d", str(args.output), str(source)], check=True)
+    if not args.source_root:
+        package = Path("org/afuhome/agentfriend")
+        subprocess.run([str(args.jdk / "bin" / ("javac" + suffix)), "--release", "21", "-encoding", "UTF-8",
+                        "-d", str(args.output), str(root / "src" / package / "SharedEncounter.java"),
+                        str(root / "tests" / package / "SharedEncounterTest.java")], check=True)
+        subprocess.run([str(args.jdk / "bin" / ("java" + suffix)), "-ea", "-Dfile.encoding=UTF-8",
+                        "-cp", str(args.output), "org.afuhome.agentfriend.SharedEncounterTest"], check=True)
     result = subprocess.run([str(args.jdk / "bin" / ("java" + suffix)), "-Dfile.encoding=UTF-8", "-cp", str(args.output), "MusterRosterProbe"])
     raise SystemExit(result.returncode)
 

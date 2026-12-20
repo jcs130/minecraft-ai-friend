@@ -262,6 +262,7 @@ class SiteDungeonManager {
  }
  static final String ROOT="site-dungeons";static final int PARTY_LIMIT=40,HISTORY_LIMIT=1024,MAX_FAILURES=3;static final long REJOIN_MS=300000,TIMEOUT_MS=1800000;
  static final Map<String,Object> BOSS_SKILLS=Map.of();
+ Map<String,Object> encounters=new HashMap<>();
  Map<String,Run> runs=new LinkedHashMap<>();Map<String,Site> sites=new LinkedHashMap<>();Set<UUID> campVisits=new HashSet<>(),passages=new HashSet<>();Set<String> blockedCheckpoints=new HashSet<>();
  Map<String,Set<UUID>> waveVisits=new HashMap<>();Map<String,BossBar> campBars=new HashMap<>();Map<String,Station> stations=new HashMap<>();
  Map<UUID,Integer> designedPhases=new HashMap<>();

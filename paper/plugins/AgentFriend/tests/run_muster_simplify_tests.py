@@ -51,7 +51,14 @@ public class MusterSimplifyProbe {
  static class Player {final UUID id;final Location loc=new Location();Player(UUID id){this.id=id;}public UUID getUniqueId(){return id;}public Location getLocation(){return loc;}}
  static class Site {String id="illager_camp";String name="黑旗林营";boolean inside=true;boolean contains(Location l){return inside;}}
  static class EntryMember {final UUID id;EntryMember(UUID id){this.id=id;}}
- static class Run {Site site=new Site();String id="run1";Set<UUID> declined=new HashSet<>();}
+ static class Run {
+  Site site=new Site();String id="run1";Set<UUID> declined=new HashSet<>();
+  boolean sharedEncounter;int stage=0;Site[] rooms={new Site(),new Site()};
+  int stages(){return rooms.length;} Site roomAt(int index){return rooms[index];}
+ }
+ static class ResidentCli {static UUID resident;static boolean isResident(UUID id){return id.equals(resident);}}
+ static Map<String,Object> encounters=new HashMap<>();
+ __SHARED__
  static Map<String,Run> runs=new HashMap<>();
  static Set<UUID> observers=new HashSet<>();
  static boolean station=false;
@@ -130,11 +137,33 @@ public class MusterSimplifyProbe {
   m.join(player(readyA),s,null);
   check(events.equals(List.of("musterTravel")));
 
+  // Shared admission
+  reset();r=run();r.sharedEncounter=true;encounters.put(s.id,new Object());ResidentCli.resident=maid;
+  check("not_survival_or_observer".equals(thrown(()->m.join(player(maid),s,null))));
+  check(events.isEmpty());
+  r.rooms[0].inside=false;
+  m.join(player(readyA),s,null);
+  check(events.equals(List.of("musterTravel")));
+  events.clear();r.stage=1;
+  m.join(player(readyA),s,null);
+  check(events.equals(List.of("enroll","runResult")));
+  events.clear();r.sharedEncounter=false;r.stage=0;
+  m.join(player(readyB),s,null);
+  check(events.equals(List.of("enroll","runResult")));
+  // End shared admission
   System.out.println("PASS "+passed+" muster simplify checks");
  }
 }
 '''
     generated = template.replace("__INVITEES__", invitees).replace("__JOIN__", join)
+    if "shared(s)" in join:
+        generated = generated.replace("__SHARED__", method(site, "private boolean shared(Site s)") +
+                                      "\n" + method(site, "private boolean openRoom(Run r,Location at)"))
+    elif args.source_root:
+        generated = generated.replace("__SHARED__", "")
+        generated = generated[:generated.index("// Shared admission")] + generated[generated.index("// End shared admission"):]
+    else:
+        raise AssertionError("Current join must enforce shared encounter admission")
     args.output.mkdir(parents=True, exist_ok=False)
     source = args.output / "MusterSimplifyProbe.java"
     source.write_text(generated, encoding="utf-8")
