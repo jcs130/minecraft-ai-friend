@@ -3042,7 +3042,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
         return places;
     }
 
-    private Location publicWarp(String id) {
+    Location publicWarp(String id) {
         if (id.equals("guild")) return guildHall.destination();
         if (StoryContact.CAMP.equals(id)) {
             var story = worldLife == null ? null : worldLife.story();
@@ -3056,6 +3056,7 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             if (target == null || target.getWorld() == null) return null;
             if (GUIDE_PLACES.stream().anyMatch(place -> place.id().equals(id))
                     && (waypoints == null || !waypoints.publishedAt(warps.getLastOwner(id), target))) return null;
+            if ("nether_fortress".equals(id) && taskMarket != null) return taskMarket.publicEntrance(id, target);
             if ("cloud".equals(id) && (target == null || target.getWorld() == null
                     || !"qiandengji:cloud_citadel".equals(target.getWorld().getKey().toString()))) {
                 return null;
