@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>灯河百相 · 千灯纪</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5efe2;color:#223c39;font:15px/1.65 "Microsoft YaHei UI","PingFang SC",sans-serif}
+:root{--paper:#fffaf0;--line:#dcd4c1;--jade:#125952;--ink:#173c3b;--red:#ab462c;--gold:#fac473}
+button,input{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none;padding:0}button:focus-visible,input:focus-visible{outline:3px solid #d3773e;outline-offset:2px}
+.serif,h1,h2,h3{font-family:"Noto Serif SC","Songti SC","SimSun",serif;margin:0}
+header{background:#123d3c;color:var(--paper);border-bottom:4px solid #b8985e}
+.top,main,footer{max-width:1440px;margin:auto;padding:0 4vw}.top{height:126px;display:flex;align-items:center;gap:22px}
+.seal{background:#ae422b;color:#ffe8b4;padding:8px 10px;line-height:1.12;font-size:21px;text-align:center;box-shadow:inset 0 0 0 3px #ae422b,inset 0 0 0 4px #e7c99a}
+h1{font-weight:700;font-size:40px;letter-spacing:.18em;line-height:1.3}.top small{color:#d3ded0;letter-spacing:3px}
+.top .rule{flex:1;border-top:1px solid #658278}.volume{color:#f5d399;text-align:right;font-size:14px;letter-spacing:1px}
+.volume strong{font:29px Georgia;display:block;letter-spacing:3px}.brand{display:flex;gap:18px;align-items:center}
+main{display:grid;grid-template-columns:minmax(335px,35%) 1fr;gap:36px;margin-top:30px;align-items:start}
+aside{position:sticky;top:16px;border:1px solid #cdbf9d;background:var(--paper);box-shadow:0 6px 18px #4035180d}
+.stage{position:relative;height:258px;isolation:isolate;overflow:hidden;background:linear-gradient(#193c4d,#3c7569 76%,#1f5153 76%,#204149)}
+#vista{width:100%;height:100%;position:absolute;inset:0;z-index:-1;image-rendering:pixelated}
+canvas{image-rendering:pixelated;vertical-align:middle}.stage .large{height:224px;position:absolute;bottom:16px;left:50%;transform:translateX(-50%);filter:drop-shadow(0 5px 1px #112d32aa)}
+#turn,.no{position:absolute;border:1px solid #dde3ca77;background:#13383acc;color:#fff1ce;font-size:13px;padding:4px 10px}
+#turn{bottom:14px;right:14px}.no{top:14px;left:14px;letter-spacing:2px;font:14px/1.6 Georgia}
+.bio{padding:20px 24px 23px}.identity{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.identity h2{font-size:32px;letter-spacing:.08em;line-height:1.2}
+#job{color:var(--red);font-size:16px;font-weight:bold}#town{margin-left:auto;font-size:13px;color:#536a60}
+#story{font-size:16px;line-height:1.85;margin:16px 0}.details{font-size:14px;display:grid;grid-template-columns:auto 1fr;gap:8px 14px;border-top:1px dashed #d9ccb3;padding:14px 0}.key{color:#70614d}
+#friend{text-align:left;color:var(--jade);font-weight:bold}.command{background:#eee9dc;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+#code{font:bold 15px Consolas,monospace}#copy{font-size:13px;color:#a2412c}
+nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:17px}
+#tabs{display:flex;gap:4px;flex-wrap:wrap}#tabs button{padding:6px 12px;font-weight:600;border-radius:2px}
+#tabs button[aria-pressed=true]{color:var(--paper);background:var(--jade)}
+#search{background:var(--paper);width:168px;border:1px solid var(--line);padding:6px 10px;border-radius:2px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(102px,1fr));gap:10px}
+.entry{border:1px solid var(--line);position:relative;background:#fffaf1;padding:10px 3px 9px;transition:transform .15s}
+.entry:hover{transform:translateY(-2px);border-color:#b59d77}.entry[aria-pressed=true]{outline:2px solid var(--jade);outline-offset:-2px;background:#e5efe4}
+.entry[aria-pressed=true]::after{content:"◆";position:absolute;font-size:12px;right:8px;top:4px;color:var(--red)}
+.entry canvas{height:80px;margin:0 auto 6px;display:block;filter:drop-shadow(0 3px 0 #37251819)}
+.entry b,.entry small{display:block;white-space:nowrap}.entry b{letter-spacing:2px;font-size:16px}.entry small{color:#675f51;font-size:12px}
+#heading{display:flex;align-items:center;font-size:13px;letter-spacing:1px;color:#726750;margin:0 0 14px;gap:10px}
+#heading:after{content:"";border-top:1px solid var(--line);flex:1}footer{font-size:13px;color:#6b685c;padding-top:24px;padding-bottom:32px}
+@media(max-width:900px){.top,main,footer{padding-left:20px;padding-right:20px}main{grid-template-columns:315px 1fr;gap:20px}.bio{padding:16px}.stage{height:228px}.stage .large{height:192px}#tabs button{padding:5px 8px}}
+@media(max-width:695px){.top{height:96px;gap:8px}.seal{font-size:16px}.volume{font-size:11px}.volume strong{font-size:18px}.brand{gap:10px}h1{font-size:28px}.top small{letter-spacing:1px;font-size:11px}main{margin-top:15px;display:block}aside{position:static;margin-bottom:24px}#grid{grid-template-columns:repeat(3,minmax(0,1fr))}.bio{padding:16px}.entry small{font-size:11px}.top,main,footer{padding-left:12px;padding-right:12px}#tabs{gap:1px}#tabs button{padding:5px 7px;font-size:14px}#search{width:100%}.stage{height:188px}.stage .large{height:160px}}
+</style></head>
+<body>
+<header><div class="top"><div class="brand"><div class="seal serif">千灯<br>云城</div><div><h1>灯河百相</h1><small>栖灯云城　·　居民图鉴</small></div></div><div class="rule"></div><div class="volume"><strong>34</strong>三镇一渡</div></div></header>
+<main>
+<aside id="detail" aria-live="polite"><div class="stage"><canvas id="vista" width="164" height="100"></canvas><span class="no" id="folio"></span><div id="hero"></div><button id="turn">↻ 看背面</button></div>
+<div class="bio"><div class="identity"><h2 id="name"></h2><span id="job"></span><span id="town"></span></div>
+<p id="story"></p>
+<div class="details"><span class="key">脾性</span><span id="nature"></span><span class="key">心愿</span><span id="wish"></span><span class="key">熟人</span><button id="friend"></button></div>
+<div class="command"><span id="code"></span><button id="copy">复制指令</button></div></div>
+</aside>
+<section><nav><div id="tabs"></div><input type="search" id="search" placeholder="查姓名或职业" aria-label="查姓名或职业"></nav>
+<div id="heading"></div><div id="grid"></div></section></main>
+<footer>在游戏里输入 /folk pack 可选用本册皮肤，/folk 打开居民簿。在居民身边谈话，才能听到他们的答复。图鉴只展示公开设定，人物关系与个人记忆以游戏为准。</footer>
+<script>
+const cast=/* CAST */[], $=id=>document.getElementById(id);
+const paint=(id,value)=>$(id).textContent=value;
+let area='全部',back=false,choice=cast[0];
+function portrait(person,rear=false,big=false) {
+ const canvas=document.createElement('canvas'), image=new Image();
+ canvas.width=16;canvas.height=32;canvas.className=big?'large':'small';
+ const ctx=canvas.getContext('2d');ctx.imageSmoothingEnabled=false;
+ const put=(x,y,w,h,dx,dy,depth=4)=>ctx.drawImage(image,x+(rear?w+depth:0),y,w,h,dx,dy,w,h);
+ image.onload=()=>{
+   for(const n of [0,1]){
+     put(8+n*32,8,8,8,4,0,8);
+     put(20,20+16*n,8,12,4,8);
+     put(44,20+16*n,4,12,rear?12:0,8);
+     put(36+16*n,52,4,12,rear?0:12,8);
+     put(4,20+n*16,4,12,rear?8:4,20);
+     put(20-16*n,52,4,12,rear?4:8,20);
+   }
+ };
+ image.src='data:image/png;base64,'+person[12];return canvas;
+}
+const c=$('vista').getContext('2d');
+function rect(x,y,w,h,color){c.fillStyle=color;c.fillRect(x,y,w,h)}
+function vista(row){
+ c.clearRect(0,0,164,100);
+ for(let i=0;i<42;i++)rect((i*73+row[0].length)%164,(i*i+13*i)%48,1,1,i%3?'#a7d8b988':'#ffdb84');
+ for(let y=-10;y<=10;y++){let w=Math.floor(Math.sqrt(100-y*y));rect(129-w,22+y,2*w,1,'#ffdd98')}
+ for(let i=0;i<164;i++)for(let j=0;j<2;j++) {
+   let y=Math.floor(56+6*j+6*Math.sin(i*.099+j)+6*Math.sin(i*.027+2*j)+3*Math.sin(i*.211+j));
+   rect(i,y,1,76-y,j?'#264d54':'#467177');
+ }
+ for(let i=0;i<6;i++){
+   let x=[1,22,44,98,127,147][i],h=[17,26,10,12,15,23][i];
+   rect(x,76-h,21,h,'#183c47');rect(x-2,75-h,25,2,'#102f3b');
+   for(let j=0;j<7;j++)rect(x+j,74-h-j,21-2*j,1,'#143441');
+   for(let a=0;a<4;a++)rect(x+3+a*4,79-h,2,4,a%2?'#d19a60':'#ffca72');
+   for(let j=0;j<13;j++)rect(x+((i+j*3)%10),77+j,6-(j%3),1,j%3?'#a57e5669':'#edc18063');
+ }
+ for(let x of [13,150]){
+   rect(x-1,34,2,60,'#102e37');rect(x-5,32,10,2,'#122b33');
+   rect(x-3,35,6,9,'#CE6233');rect(x-2,36,4,7,'#ffc469');rect(x-1,44,2,3,'#f89d40');
+ }
+ for(let i=0;i<9;i++){rect(40-i*2,91+i,84+i*4,1,i%3?'#8b5940':'#5d4237');rect(81,91+i,2,1,'#563531')}
+ rect(65,93,34,2,'#322e2b');rect(69,92,26,1,'#533932');
+}
+function show(row,scroll=false) {
+ choice=row;back=false;
+ let friend=cast.find(r=>r[0]===row[7]);
+ for(let [k,i] of Object.entries({name:1,job:2,town:3,nature:4,story:5,wish:6}))paint(k,row[i]);
+ paint('code','/folk '+row[0]);paint('copy','复制指令');paint('folio','Nº '+String(cast.indexOf(row)+1).padStart(2,'0'));
+ paint('friend',friend[1]+' · '+friend[2]+'  →');paint('turn','↻ 看背面');
+ $('friend').onclick=()=>{if(area!=='全部')area=friend[3];$('search').value='';show(friend);list()};
+ vista(row);$('hero').replaceChildren(portrait(row,false,true));
+ document.querySelectorAll('.entry').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.key===row[0])));
+ if(scroll && innerWidth<=695)$('detail').scrollIntoView({block:'start'});
+ if(location.hash.slice(1)!==row[0]) history.replaceState(null,'','#'+row[0]);
+}
+function list(){
+ let q=$('search').value.trim().toLowerCase(),data=cast.filter(r=>(area==='全部'||area===r[3])&&r.slice(0,4).join(' ').toLowerCase().includes(q));
+ $('tabs').replaceChildren();$('grid').replaceChildren();
+ for(let a of ['全部','云津里','杉岚宿','白石镇','百工渡']){
+   let tab=document.createElement('button');tab.textContent=a;tab.setAttribute('aria-pressed',String(a===area));tab.onclick=()=>{
+     area=a;$('search').value='';list();if(a!=='全部'&&choice[3]!==area)show(cast.find(r=>r[3]===a))
+   };$('tabs').append(tab);
+ }
+ paint('heading',data.length?'人物名录　/　'+data.length+' 位':'没有找到相符的居民');
+ for(let r of data){
+  let b=document.createElement('button');b.className='entry';b.dataset.key=r[0];b.title=r[3]+' · '+r[1];b.setAttribute('aria-pressed',String(choice===r));
+  b.append(portrait(r));for(let i of [1,2]){let t=document.createElement(i===1?'b':'small');t.textContent=r[i];b.append(t)}
+  b.onclick=()=>show(r,true);$('grid').append(b);
+ }
+}
+$('search').oninput=list;$('turn').onclick=()=>{back=!back;$('hero').replaceChildren(portrait(choice,back,true));paint('turn',back?'↻ 看正面':'↻ 看背面')};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('code').textContent);paint('copy','已复制')}catch{const s=window.getSelection(),r=document.createRange();r.selectNodeContents($('code'));s.removeAllRanges();s.addRange(r);paint('copy','已选中')}};
+if(cast.length){show(cast.find(r=>r[0]===location.hash.slice(1))||cast.find(r=>r[0]==='flag'));list()}
+else{paint('story','请先运行 python pack.py 居民图鉴.html，打开生成的离线图鉴。')}
+</script></body></html>

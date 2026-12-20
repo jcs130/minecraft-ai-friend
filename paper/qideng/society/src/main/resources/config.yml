@@ -1,0 +1,10 @@
+# Only 127.0.0.1:18110 can be used. No network discovery, forwarding or API key.
+local-model: false
+# Optional local aliases by resident ID, including linxi, suli, vera, mia, barton and allen.
+# Example under models, r01: qwen4-35b-a3b-nvfp4
+models: {}
+# No autonomous inference in unoccupied districts.
+ambient-seconds: 35
+visuals: true
+# Offer the optional theme once after authentication. Declining keeps the text UI.
+offer-art-on-login: true

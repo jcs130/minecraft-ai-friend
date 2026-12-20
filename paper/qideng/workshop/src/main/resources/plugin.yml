@@ -1,0 +1,15 @@
+name: QidengWorkshop
+main: city.qideng.workshop.Workshop
+version: '0.2.0'
+api-version: '26.3'
+depend: [QidengAccess, QidengFrontier]
+softdepend: [QidengCommons]
+description: 千灯纪 · 百工渡，灯河七行与守渡队
+commands:
+  workshop:
+    aliases: [yard, baigong]
+    description: 百工渡 · 查看工坊、访客指引与驻防演练
+    usage: /workshop [go|status|drill|help]
+permissions:
+  qideng.workshop.use:
+    default: true

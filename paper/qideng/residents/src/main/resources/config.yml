@@ -1,0 +1,3 @@
+# Enable only on a fresh QidengFrontier world. Lab registration and town life are mutually exclusive.
+town-life: false
+frontier-shops: false

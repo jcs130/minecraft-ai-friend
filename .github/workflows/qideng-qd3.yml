@@ -1,0 +1,42 @@
+name: Publish Qideng Paper 26.3 qd3
+on:
+  push:
+    branches: [feat/qideng-pure-paper-26.3]
+    paths: ['.github/workflows/qideng-qd3.yml']
+
+permissions: {}
+
+jobs:
+  publish:
+    # Only the transition from the tested qd3 revision. Do not publish future development pushes.
+    if: github.repository == 'jcs130/minecraft-ai-friend' && github.event.before == 'f4932770b797e05e1944fa85e7e912b2a1b08807'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f4932770b797e05e1944fa85e7e912b2a1b08807
+          persist-credentials: false
+          sparse-checkout: paper/qideng/cloud/release
+      - name: Check the two fixed archives before publishing
+        working-directory: paper/qideng/cloud/release
+        run: |
+          set -eu
+          sha256sum --check --strict SHA256SUMS
+          unzip -tq qideng-paper-26.3-qd3.zip
+          unzip -tq qideng-sky-26.3.zip
+      - name: Publish only the Qideng prerelease
+        working-directory: paper/qideng/cloud/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh release create qideng-paper-26.3-qd3 \
+            --repo jcs130/minecraft-ai-friend \
+            --target f4932770b797e05e1944fa85e7e912b2a1b08807 \
+            --prerelease --latest=false \
+            --title "栖灯云城 · Paper 26.3 qd3 开发预发布" \
+            --notes "独立栖灯服务器的九件插件更新包，另附可选客户端资源包和 SHA-256 清单。包含六位浮岛居民、本机普通话问答和可选特效。请保留原服配置、账号和存档。依赖与复验见 [发行说明](https://github.com/jcs130/minecraft-ai-friend/tree/f4932770b797e05e1944fa85e7e912b2a1b08807/paper/qideng/cloud/release)。" \
+            qideng-paper-26.3-qd3.zip qideng-sky-26.3.zip SHA256SUMS

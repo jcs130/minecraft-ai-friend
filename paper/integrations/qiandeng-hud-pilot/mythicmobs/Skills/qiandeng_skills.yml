@@ -1,0 +1,40 @@
+# Qiandeng Cloud City — Telegraph Combat Skills (Paper 1.21.1 / MythicMobs 5.12.1)
+
+QiandengTelegraphSlam:
+  Cooldown: 4
+  Conditions:
+  - playerwithin{d=9} true
+  Skills:
+  - potion{type=GLOWING;duration=32;lvl=1} @Self
+  - message{m="&c[预警] &b失控矿傀 &f正在蓄力震地猛击！潜行举盾格挡或按 &eF &f闪避！"} @PlayersInRadius{r=12}
+  - effect:sound{s=entity.iron_golem.repair;v=1.0;p=0.6} @Self
+  - effect:particlering{particle=dust;color=#EF4444;radius=4.5;points=44;amount=2;yOffset=0.18} @Self
+  - effect:particlering{particle=dust;color=#FCD34D;radius=3.2;points=28;amount=1;yOffset=0.18} @Self
+  - delay 14
+  - effect:particlering{particle=dust;color=#EF4444;radius=4.5;points=44;amount=2;yOffset=0.22} @Self
+  - delay 14
+  - effect:sound{s=entity.generic.explode;v=0.9;p=1.15} @Self
+  - effect:particlering{particle=flame;radius=4.5;points=36;amount=2;yOffset=0.25} @Self
+  - damage{amount=14} @PlayersInRadius{r=4.5}
+  - throw{velocity=4;velocityY=3} @PlayersInRadius{r=4.5}
+
+QiandengCrystalLunge:
+  Cooldown: 5
+  Conditions:
+  - targetwithin{d=8}
+  Skills:
+  - potion{type=GLOWING;duration=20;lvl=1} @Self
+  - effect:particlering{particle=dust;color=#38BDF8;radius=2.2;points=24;amount=1;yOffset=0.2} @Self
+  - delay 18
+  - lunge{velocity=1.4;velocityY=0.35} @Target
+  - damage{amount=9} @PlayersInRadius{r=2.5}
+
+QiandengShadowVolley:
+  Cooldown: 6
+  Conditions:
+  - targetwithin{d=18}
+  Skills:
+  - effect:particlering{particle=dust;color=#A855F7;radius=1.8;points=20;amount=1;yOffset=0.3} @Self
+  - effect:sound{s=entity.skeleton.shoot;v=0.9;p=0.8} @Self
+  - delay 16
+  - shoot{type=ARROW;velocity=2.2;damage=8} @Target

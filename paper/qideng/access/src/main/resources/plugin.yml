@@ -1,0 +1,11 @@
+name: QidengAccess
+main: city.qideng.access.Access
+version: '0.1.1'
+api-version: '26.3'
+depend: [AuthMe, packetevents]
+commands:
+  qdaccess:
+    description: 仅服务器控制台检查认证状态
+permissions:
+  qideng.access.admin:
+    default: false

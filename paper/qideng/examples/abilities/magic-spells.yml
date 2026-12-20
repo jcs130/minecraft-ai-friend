@@ -1,0 +1,13 @@
+# Magic 自定义法术模板示例。与 Mythic 技能独立测试。
+qd_rest:
+  name: 静息
+  icon: paper
+  actions:
+    cast:
+      - class: Heal
+  parameters:
+    target: self
+    target_type: LivingEntity
+    target_self: true
+    cooldown: 20000
+    amount: 2

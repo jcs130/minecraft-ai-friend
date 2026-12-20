@@ -1,0 +1,12 @@
+name: QidengCore
+main: city.qideng.Core
+version: '0.2.0'
+api-version: '26.3'
+description: 栖灯云城 · 居民与茶摊
+commands:
+  qd:
+    description: 栖灯云城
+    usage: /qd status
+permissions:
+  qideng.admin:
+    default: op

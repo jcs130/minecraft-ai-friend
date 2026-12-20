@@ -1,5 +1,7 @@
 # 千灯纪：重返艾恩葛朗特
 
+> **栖灯云城 · Paper 26.3 共享开发分支**　`feat/qideng-pure-paper-26.3` 的新服入口在 [paper/qideng](paper/qideng/README.md)。浮岛与原型依赖见[联合开发说明](paper/qideng/cloud/README.md)，异机验收见[复验清单](paper/qideng/ACCEPTANCE.md)。下方为原项目历史说明，新服无需执行旧服部署脚本。
+
 **服务器托管候选已完成联测，待维护启用：**官网选择本人原角色、自带 API Key，支持 Numen 原生循环或独立 Harness Hub + MC 核心，观战页可打字和语音交流；原 Mineflayer 保留。原角色交接、51 项服务检查及 448/447 项原生检查通过，个人模型账户和真人麦克风仍由用户验收。见[接入、边界与回滚](paper/integrations/numen-hosting/README.md)。
 
 **11月6日整批修复已上线：**Numen 退出生命周期、拍照恢复、Web 本人模型/镜头/手机界面和 Skill1.3.8 下载已发布，原账号与角色保持，RTX 相机已恢复。游戏32项、Web17项及公网匿名横竖屏检查通过；真人语音录音和手机本人操作仍单独验收。见[本次发布与保留边界](paper/docs/ALL_FIXES_RELEASE_20261106.md)。

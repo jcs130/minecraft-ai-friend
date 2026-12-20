@@ -1,0 +1,47 @@
+# Qiandeng Cloud City — Wild Gather Mobs (Paper 1.21.1 / MythicMobs 5.12.1)
+
+QiandengMineGolem:
+  Type: IRON_GOLEM
+  Display: '&b[晶矿谷] 失控矿傀'
+  Health: 180
+  Damage: 12
+  Options:
+    AlwaysShowName: true
+    KnockbackResistance: 0.4
+    FollowRange: 18
+    MovementSpeed: 0.25
+    PreventOtherDrops: true
+  AITargetSelectors:
+  - clear
+  - hurtbytarget
+  - players
+  Skills:
+  - skill{s=QiandengTelegraphSlam} @Self ~onTimer:80
+
+QiandengCrystalBeetle:
+  Type: SPIDER
+  Display: '&3[晶矿谷] 晶壳甲虫'
+  Health: 85
+  Damage: 8
+  Options:
+    AlwaysShowName: true
+    FollowRange: 16
+    MovementSpeed: 0.28
+    PreventOtherDrops: true
+  Skills:
+  - skill{s=QiandengCrystalLunge} @Target ~onTimer:90
+
+QiandengTwilightRanger:
+  Type: SKELETON
+  Display: '&d[暮光林地] 林影游侠'
+  Health: 140
+  Damage: 11
+  Equipment:
+  - BOW HAND
+  Options:
+    AlwaysShowName: true
+    FollowRange: 22
+    MovementSpeed: 0.27
+    PreventOtherDrops: true
+  Skills:
+  - skill{s=QiandengShadowVolley} @Target ~onTimer:100

@@ -1,0 +1,43 @@
+name: QidengCommons
+main: city.qideng.commons.Commons
+version: '0.6.0'
+api-version: '26.3'
+depend: [QidengAccess, QidengFrontier, LuckPerms]
+softdepend: [QidengResidents, GSit]
+commands:
+  menu:
+    description: 栖灯行旅手册、任务指引、好友与聊天
+    aliases: [mycli]
+  rank:
+    description: 居住等级与个人进度
+  house:
+    description: 家园、七步入门和宅地地契
+    aliases: [家园]
+  backhome:
+    description: 回到本人的宅地门廊
+    aliases: [回家]
+  spawn:
+    description: 返回云津里
+    aliases: [回城]
+  warp:
+    description: 灯河三镇驿站
+    aliases: [town, warps]
+  backpack:
+    description: 私人大背包
+    aliases: [bp]
+  shout:
+    description: 全服喊话
+  commonscheck:
+    description: 本地控制台诊断
+    permission: qideng.commons.admin
+permissions:
+  qideng.commons.admin:
+    default: op
+  qideng.travel:
+    default: false
+  qideng.pack.use:
+    default: false
+  qideng.chat.local:
+    default: false
+  qideng.chat.shout:
+    default: false

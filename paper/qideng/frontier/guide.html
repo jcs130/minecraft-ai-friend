@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>灯河驿路图 · 栖灯云城</title>
+<style>
+:root{--ink:#233f3a;--muted:#59665b;--red:#a53726;--rust:#9a542a;--paper:#fbf5e5;--gold:#b18b51;--song:"Songti SC","Noto Serif CJK SC",STSong,SimSun,serif;--sans:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:15px/1.55 var(--sans);background:#e5dec9;min-width:304px}
+button,select{font:inherit;color:inherit;cursor:pointer}
+button{border:0;background:transparent;padding:0;display:inline-flex;align-items:center;justify-content:center;gap:6px}
+button:hover{color:var(--red)}
+:focus-visible{outline:3px solid #c05228;outline-offset:3px}
+h1,h2,h3,p,ol{margin:0}
+button svg,.key svg{width:18px;height:18px;flex-shrink:0;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+header{background:#193b36;color:#fff8e4;border-bottom:3px solid #bb924e}
+.head,.shell{max-width:1680px;margin:auto}
+.head{display:flex;align-items:center;gap:17px;padding:14px 3.1vw}
+.seal{width:46px;height:46px;border:2px solid #efc37d;color:#ffcf84;display:grid;place-items:center;font:700 17px/1.05 var(--song);padding:3px;letter-spacing:1.5px;background:#8e3727;box-shadow:inset 0 0 0 1px #702518,inset 0 0 0 2px #ebb963;transform:rotate(-4deg)}
+h1{font:700 clamp(22px,2.5vw,35px)/1.3 var(--song);letter-spacing:.14em}
+.head p{color:#eadac1;font-size:13px;letter-spacing:.08em;border-left:1px solid #8e947e;padding-left:18px}
+.head .last{margin-left:auto;display:flex;align-items:center;gap:11px;color:#f4d996;font-size:13px}
+.head .last:before{content:"";width:7px;height:7px;background:#efc279;transform:rotate(45deg)}
+.shell{padding:clamp(10px,1.8vw,28px) clamp(12px,2.7vw,43px)}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(315px,25vw,397px);align-items:stretch;box-shadow:0 5px 20px #554f371b;border:1px solid #bda980;background:var(--paper)}
+figure{margin:0;min-width:0;display:grid;grid-template-rows:1fr auto;background:#efe1bd;border-right:1px solid #bda980;position:relative}
+.map{display:flex;position:relative;align-items:center;justify-content:center;overflow:hidden;background:radial-gradient(ellipse at 52% 50%,#f9edc9,#ead9b4);min-height:503px}
+#atlas{display:block;width:100%;aspect-ratio:1030/750;touch-action:none;cursor:grab;user-select:none}
+#atlas.dragging{cursor:grabbing}
+#atlas text{font-family:var(--song);font-weight:700;fill:#2e4338;pointer-events:none;user-select:none}
+#atlas .type{paint-order:stroke;stroke:#f6e9c7;stroke-linejoin:round;stroke-width:5.5px;letter-spacing:.055em;font-size:18.5px}
+#atlas .tiny{font:600 13.5px var(--sans);letter-spacing:.05em}
+#atlas .hit{cursor:pointer;outline:none;pointer-events:bounding-box}
+#atlas .hit text{pointer-events:visiblePainted}
+#atlas .hit .halo{opacity:0}
+#atlas .hit:focus-visible .halo,#atlas .hit:hover .halo,#atlas .hit.chosen .halo{opacity:1}
+#atlas .hit.chosen .type{fill:#922f1e}
+#atlas .town-name{font-size:21px;letter-spacing:.13em;fill:#fff7d9}
+#atlas .shop-id{font:700 13px var(--sans);fill:#fff8df}
+#atlas .trace{stroke-dasharray:5 8;animation:walk 3s linear infinite}
+@keyframes walk{to{stroke-dashoffset:-52}}
+@media(prefers-reduced-motion:reduce){#atlas .trace{animation:none}}
+.zoom{position:absolute;right:12px;bottom:14px;display:grid;overflow:hidden;border-radius:6px;border:1px solid #aa976e;box-shadow:0 3px 6px #413d2621;background:#fff9e5eb}
+.zoom button{width:34px;height:34px}
+.zoom button+button{border-top:1px solid #c9bc99}
+.zoom button:hover{background:#f9efce}
+.zoom button:disabled{opacity:.42;cursor:default}
+figcaption{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:13px 18px;background:#f8efd9;border-top:1px solid #c6b593;font-size:13px;color:#555c4e}
+.key{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.key b{display:block;width:25px;height:6px;background:#fff7d9;border-block:1px solid #9e8158}
+.key .planned{height:0;border-top:3px dashed #ac3d26;border-bottom:0}
+.key .water{width:20px;height:6px;background:#72a5a3;border:0;transform:skewX(-30deg)}
+.key .home{background:#244d43;color:#fff8dc;border-radius:50%;display:grid;place-items:center;width:17px;height:17px;font:600 11px var(--sans)}
+.note{margin-left:auto;color:#716b53}
+aside{padding:21px clamp(17px,1.7vw,28px);display:flex;flex-direction:column;gap:16px;background:linear-gradient(100deg,#f6efdc,#fffaf0 10%,#fbf4df)}
+.kicker{letter-spacing:.18em;font:600 12px var(--sans);color:#826034}
+nav{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid #c1ae81;margin-bottom:12px;gap:5px}
+nav button{font:700 17px var(--song);padding:10px 0 9px;position:relative;border-bottom:3px solid transparent;white-space:nowrap}
+nav button[aria-pressed=true]{color:var(--red);border-color:var(--red)}
+select{background:#fffaf0;width:100%;border-radius:4px;padding:9px 10px;border:1px solid #af9970;font-size:14px}
+select option{font:14px var(--sans)}
+.heading{display:flex;gap:3px;align-items:center;}
+.heading h2{font:700 29px/1.35 var(--song);letter-spacing:.08em}
+#badge{background:#844333;color:#fff4da;display:inline-block;font-size:12px;letter-spacing:.06em;padding:3px 8px;border-radius:3px;margin-left:auto;white-space:nowrap}
+#desc{margin-top:5px;color:#596052;font-size:14px;min-height:43px}
+.coords{display:grid;grid-template-columns:1fr auto;align-items:center;border-block:1px solid #cdba93;padding:9px 0;gap:2px 12px;font-size:13px}
+#coord,#centre,#command{font:600 15px "Cascadia Mono",Consolas,monospace;letter-spacing:.035em;font-variant-numeric:tabular-nums}
+#centre{font-size:13px}
+.coords span{color:#6e6856}
+.coords button{grid-column:2;grid-row:1 / span 2;padding:8px 10px;border:1px solid #ac986e;border-radius:4px;font-size:13px}
+#coord{display:inline-block;color:#8f3521}
+#guide{margin-bottom:auto}
+#guide h3{font:700 17px var(--song);letter-spacing:.08em;margin-bottom:12px;display:flex;align-items:baseline;gap:8px}
+#guide h3 small{margin-left:auto;font:13px var(--sans);letter-spacing:0;color:#7a5b30}
+#steps{padding:0;list-style:none;counter-reset:route}
+#steps li{counter-increment:route;position:relative;padding:0 0 13px 33px;font-size:14px}
+#steps li:last-child{padding-bottom:0}
+#steps li:before{content:counter(route);position:absolute;left:0;top:1px;width:21px;height:21px;border-radius:50%;border:1px solid #78866a;background:#f8f0d8;color:#3f5744;font:600 13px/21px var(--sans);text-align:center}
+#steps li:last-child:before{background:#a63b25;border-color:#a63b25;color:#fffae8}
+#steps li:not(:last-child):after{content:"";position:absolute;top:24px;left:11px;bottom:0;border-left:1px dashed #b09d72}
+#steps b{font-weight:600;color:#8f3521}
+.cmd{display:flex;align-items:center;justify-content:space-between;background:#254840;color:#fff8df;padding:10px 13px;font-size:13px;border-radius:4px}
+.cmd:hover{color:white;background:#345c51}
+.cmd small{margin-right:auto;font-size:13px;color:#f2dcad}
+#command{margin-right:4px}
+footer{display:flex;justify-content:space-between;color:#59624f;font-size:13px;padding:13px 1px 0;gap:12px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translate(-50%,15px);padding:9px 20px;background:#203f35;color:#fffae2;z-index:5;border-radius:4px;opacity:0;pointer-events:none;transition:.16s}
+#toast.open{opacity:1;transform:translate(-50%,0)}
+@media(max-width:1130px){.shell{padding:14px}aside{gap:12px;padding:16px}figcaption{gap:11px;font-size:12px;padding:11px}.note{display:none}.map{min-height:420px}}
+@media(max-width:905px){main{display:block}figure{border-right:none;border-bottom:1px solid #bda980}.map{min-height:0}aside{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-content:start;gap:14px 26px}#guide{grid-column:2;grid-row:1/5}.cmd{grid-column:1}figcaption{justify-content:center}.head .last{display:none}.head{padding:11px 16px}}
+@media(max-width:590px){.head{gap:11px;padding:12px}.head p{margin-left:auto;font-size:12px;padding-left:10px;letter-spacing:0}.seal{width:36px;height:36px;font-size:13px}.shell{padding:0}main{border:0}.map{min-height:288px}aside{display:flex;padding:16px;gap:13px}figcaption{gap:7px 13px;padding:9px 7px;font-size:11px}.key{gap:4px}.key b{width:18px}.zoom{right:6px;bottom:6px}.zoom button{width:29px;height:29px}footer{flex-direction:column;gap:4px;padding:12px 16px;font-size:12px}.heading h2{font-size:25px}#desc{min-height:0}.kicker{font-size:11px}.coords{gap:4px}#atlas .type{font-size:21px}.head h1{letter-spacing:.07em;font-size:21px}}
+@media print{body{background:white}main{display:grid;grid-template-columns:2fr 1fr}.shell{padding:0}.zoom,nav,.cmd,select,.kicker{display:none}.head{color:#163a32}#atlas{width:100%}.map{min-height:0}aside{display:flex;font-size:12px}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}@page{size:landscape;margin:8mm}}
+</style>
+</head>
+<body>
+<header><div class="head">
+  <div class="seal" aria-label="栖灯云城">栖灯<br>云城</div><h1>灯河驿路图</h1>
+  <p>初生河谷 · 驿路示意图</p><span class="last">三镇　十五工坊　两座桥</span>
+</div></header>
+<div class="shell">
+<main>
+<figure>
+<div class="map">
+<svg id="atlas" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1030 750" role="group" aria-label="灯河驿路示意图。上北下南，西为杉岚宿，中为云津里，东为白石镇。点选地标查看路线。">
+<defs>
+  <linearGradient id="paper" x2=".2" y2="1"><stop stop-color="#e3d7b5"/><stop offset=".55" stop-color="#f8edcf"/><stop offset="1" stop-color="#ebddb6"/></linearGradient>
+  <linearGradient id="hill" x2="0" y2="1"><stop stop-color="#718f77"/><stop offset="1" stop-color="#b5b884"/></linearGradient>
+  <linearGradient id="stream" x2=".9" y2=".2"><stop stop-color="#659a9b"/><stop offset=".4" stop-color="#90bfbb"/><stop offset="1" stop-color="#4c868e"/></linearGradient>
+  <pattern id="paperDots" width="23" height="29" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".7" fill="#675a29"/><path d="M3 20l5 -1M17 9l2 1" stroke="#785530" stroke-width=".55"/></pattern>
+  <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse"><path d="M0 5L5 0" stroke="#51482a" opacity=".5" stroke-width=".8"/></pattern>
+  <g id="mount" stroke-linejoin="round"><path d="M-46 0L-29-18 -24-18 -7-46 0-50 9-37 15-35 33-10 45 2Q21-5 15 2T-7 0Q-23-4-46 0" fill="url(#hill)" stroke="#52694f" stroke-width="1.5"/><path d="M-3-45L-12-24 -5-27 -16-5 -2-15 4-6 27-2 1-48Z" fill="url(#hatch)"/><path d="M-21-22L-7-46 0-50 9-37 15-35 22-22 9-30 8-23 0-32 -8-27 -9-35Z" fill="#f3edce"/><path d="M-27-13l8-4m-5 9 14-8M9-17l8 7M7-20l16 15" stroke="#485d45"/></g>
+  <g id="pine"><path d="M0 0V-22" stroke="#6c5331" stroke-width="2.3"/><path d="M0-30L-6-19 -3-20 -9-10 -5-12 -11-4Q-5-1 0-3Q7-1 11-4L5-12 9-10 3-20 6-19Z" fill="currentColor" stroke="#465e43" stroke-width="1.1"/><path d="M0-26L0-5 -8-5 -3-11 -6-11 -1-20 -4-19Z" fill="#dbd484" opacity=".45"/></g>
+  <g id="grove"><use href="#pine" transform="translate(-12 -4) scale(.82)"/><use href="#pine" transform="translate(0 -8) scale(1.1)"/><use href="#pine" transform="translate(10 2) scale(.76)"/></g>
+  <g id="cloud" fill="none" stroke-linecap="round"><path d="M0 0H29q14 0 14-9a7 7 0 0 0-14 0q0 4 5 4M15 6h59m-50 5h21m6-11h15" stroke="#fffbe7" stroke-width="3"/></g>
+  <g id="lantern" stroke="#533b2c" stroke-width="1.25"><path d="M0-12V9"/><path d="M-4-6Q-7-1-4 4L4 4Q7-1 4-6Z" fill="#f4b851"/><path d="M-3 1h6M-3-3h6" stroke="#c94c28"/></g>
+  <g id="roof" stroke="#314738" stroke-linejoin="round" stroke-width="1.8">
+    <path d="M-40 0Q-29 5-21-3L-13-15H13L21-3Q29 5 40 0Q37 9 24 8H-24Q-37 9-40 0Z" fill="currentColor"/>
+    <path d="M-41 0Q-34 8-24 6H24Q34 8 41 0M-18-16h36" stroke="#775631" stroke-width="2" fill="none"/>
+    <path d="M-16-10l-8 14M-9-12l-4 15M0-12V3M9-12l4 15M16-10l8 14" stroke="#fff5c2" opacity=".43" stroke-width="1.4"/>
+  </g>
+  <g id="store" stroke="#443527" stroke-width="1.6" stroke-linejoin="round">
+    <path d="M-28 0v-25h56V0Z" fill="#f1d6a0"/><path d="M-22-23v23M22-23V0M-31 0H31" stroke-width="3" stroke="#6a4532"/>
+    <path d="M-7 0v-16H7V0M-18-17h6v8h-6zM12-17h6v8h-6z" fill="currentColor"/>
+    <path d="M-15-17v8m30 0v-8" stroke="#ffce7d"/>
+  </g>
+  <g id="tiered">
+    <use href="#store"/><use href="#store" transform="translate(0 -19) scale(.7)"/>
+    <use href="#roof" transform="translate(0 -28) scale(.98 .7)"/><use href="#roof" transform="translate(0 -38) scale(.82 .8)"/>
+    <path d="M0-50V-59l12 2-12 4" fill="#a34929" stroke="#644332"/><use href="#lantern" x="-24" y="-13"/><use href="#lantern" x="24" y="-13"/>
+  </g>
+  <g id="torii" stroke-linejoin="round">
+    <use href="#store" transform="translate(0 -8) scale(.82)"/><use href="#roof" transform="translate(0 -31)"/>
+    <path d="M-20 2L-17-32M20 2L17-32M-30-17H30M-34-30Q0-27 34-30" fill="none" stroke="#8f2e1f" stroke-width="5.5"/>
+    <path d="M-36-32Q0-29 36-32" fill="none" stroke="#433b2e" stroke-width="4"/><path d="M-25 2h10M25 2H15" stroke="#513b2b" stroke-width="5"/>
+    <use href="#lantern" x="-23" y="-9"/><use href="#lantern" x="23" y="-9"/>
+  </g>
+  <g id="chapel" stroke="#4c4334" stroke-width="1.6" stroke-linejoin="round">
+    <path d="M-35 0v-24H30V0Z" fill="#eddbac"/><path d="M-39-20l12-16H19l15 16Z" fill="currentColor"/>
+    <path d="M8 0v-42h19V0" fill="#f2e0b2"/><path d="M4-41l13-26 14 26Z" fill="currentColor"/>
+    <path d="M13-28v-6q5-8 9 0v6Z" fill="#744736"/><path d="M-25 0v-9q6-13 12 0V0M-7-4v-9a4 4 0 0 1 8 0v9Z" fill="#967345"/>
+    <circle cx="17.5" cy="-19" r="5" fill="#eeb853"/><path d="M-38 0h71" stroke-width="3"/>
+  </g>
+  <g id="lodge" stroke="#563b28" stroke-linejoin="round" stroke-width="1.7">
+    <use href="#store"/><path d="M16-19v-25h7v25M-32-22L0-52 32-22Z" fill="#916444"/>
+    <path d="M-34-17L0-54 34-17" stroke="#385849" stroke-width="6" fill="none"/>
+    <path d="M-30-24L0-55 27-28" stroke="#fff8df" stroke-width="3" fill="none"/>
+    <path d="M-4-26v-9H4v9Z" fill="#f6c975"/><path d="M-23-22h46M0-46v11"/>
+  </g>
+  <g id="dome" stroke="#604530" stroke-width="1.7" stroke-linejoin="round">
+    <use href="#store" transform="translate(4 0)"/><path d="M-37 0v-23H1V0" fill="#d7c19a"/>
+    <path d="M-38-23q-2-15 20-26Q4-38 2-23Z" fill="#bc6c3e"/><path d="M-37-24H2v-6h-39Z" fill="#477b6b"/>
+    <path d="M-19-52v8M-17-45q-10 8-8 15M-15-44q7 7 7 14" fill="none"/>
+    <path d="M-22 0v-11q5-8 10 0V0M5-21h29l-4-7H4Z" fill="currentColor"/>
+    <use href="#lantern" x="24" y="-11"/>
+  </g>
+  <g id="gate" stroke="#4b4339" stroke-width="1.7" stroke-linejoin="round">
+    <path d="M-33 0v-23H33V0L8 0V-13Q0-24-8-13V0Z" fill="currentColor"/>
+    <path d="M-33-25h66v6H-33Z" fill="#dfbd74"/><path d="M-36 0h72" stroke-width="4"/>
+    <path d="M-25-16v12M25-16v12" stroke="#efefbf" stroke-width="3"/>
+  </g>
+  <g id="tide"><use href="#gate"/><path d="M-16-25L-16-42 -10-38V-29H-4V-48L0-54 4-48V-29H10V-38L16-42V-25Z" fill="#d5f0db" stroke="#29504a" stroke-width="2"/><path d="M-51-5q7-18 19-9T-20-8M51-5q-7-18-19-9T20-8" fill="none" stroke="currentColor" stroke-width="6"/></g>
+  <g id="forge"><use href="#gate"/><path d="M-32-25V-49h13v24M18-25v-13h12v13Z" stroke="#412d21" stroke-width="2" fill="#734734"/><path d="M-25-44v8m49 1v8" fill="none" stroke="#ffbe54" stroke-width="3"/>
+    <path d="M0-23Q-15-24-3-39L-2-32 5-46Q6-36 10-32Q13-22 0-23" fill="#f5ac40" stroke="#994125" stroke-width="2"/></g>
+  <g id="star"><use href="#gate"/><path d="M6-54A16 16 0 1 0 10-27Q-11-26 6-54Z" stroke="#62466b" fill="#a08ab8" stroke-width="1.7"/><path d="M10-46L12-40 18-38 12-36 10-30 8-36 2-38 8-40Z" fill="#ffd475" stroke="#655173"/></g>
+  <g id="watch" stroke="#49372e" stroke-width="1.5"><path d="M-15 0l4-21h22l4 21Z" fill="#8f8269"/><path d="M-14-21v-8h6v5h5v-5h6v5h5v-5h6v8Z" fill="#776e60"/><path d="M-4 0v-8q4-6 8 0V0" fill="#4f3d34"/><path d="M-4-27Q-10-32 0-40l-1 6 6-4q6 12-9 11Z" fill="#65d6cd" stroke="#1d6662"/></g>
+  <g id="booth" stroke="#493a28" stroke-linejoin="round" stroke-width="1.6"><path d="M-16-17V0M16-17V0" stroke-width="3"/><path d="M-18-9H18V0H-18Z" fill="#bb8950"/><path d="M-13-26H13l10 11Q19-9 13-15Q10-9 5-15Q0-9-5-15Q-10-9-13-15Q-18-9-23-15Z" fill="currentColor"/><path d="M-10-25l-4 11M0-25v11m10-11 4 11" stroke="#fff2bd" stroke-width="3"/></g>
+</defs>
+<g id="sheet"></g>
+</svg>
+<div class="zoom">
+<button id="plus" title="放大" aria-label="放大"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+<button id="minus" title="缩小" aria-label="缩小"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+<button id="fit" title="全图" aria-label="恢复全图"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg></button>
+</div></div>
+<figcaption><span class="key"><b></b>五格驿路</span><span class="key"><b class="planned"></b>推荐路线</span><span class="key"><i class="home">1</i>工坊</span><span class="key"><b class="water"></b>灯河</span><span class="note">点选地标 · 放大后拖动</span></figcaption>
+</figure>
+<aside>
+<div>
+<div class="kicker">选择目的地</div>
+<nav aria-label="城镇"></nav>
+<select id="place" aria-label="地标、工坊与职业"></select>
+</div>
+<section aria-live="polite"><div class="heading"><h2 id="name"></h2><span id="badge"></span></div><p id="desc"></p></section>
+<div class="coords">
+<div><span id="pinName"></span>　<strong id="coord"></strong></div>
+<div><span>中心 X / Z</span>　<span id="centre"></span></div>
+<button id="copy" aria-label="复制目标 X Z 坐标"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="12" rx="2"/><path d="M6 15H4V3h11v3"/></svg>坐标</button>
+</div>
+<section id="guide"><h3>从出生点出发<small id="length"></small></h3><ol id="steps"></ol></section>
+<button class="cmd" id="cmd" title="复制游戏内查询指令"><small>复制查询指令</small><span id="command"></span><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="12" rx="2"/><path d="M6 15H4V3h11v3"/></svg></button>
+</aside>
+</main>
+<footer><span>以世界原点 X 0、Z 0 为起点。北行时 Z 减小，东行时 X 增大。</span><span>游戏内输入 /trail 可查所在区域。建筑与山林为手绘示意。</span></footer>
+</div>
+<div id="toast" role="status"></div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const towns=[
+  {x:-112,name:"杉岚宿",tone:"#93412b",style:"日式",zone:"西",hall:"山灯神社",inn:"松烟客栈",vault:"琥珀熔坊",
+   hints:["穿过朱红鸟居，沿参道看樱树。神社在客栈后方的高台上。","认准积雪屋脊。进门左侧上阁楼，炉火在东墙边。","找两根高低不同的炉柱，从南门下行。沿东梯到风箱，北行转西，留意琥珀炉主。"],
+   jobs:[["染织屋","牧羊人","千代","浅葱织毯"],["矢铺","制箭师","青岚","竹格小窗"],["鱼市","渔夫","汐子","潮间灯草"],["革屋","皮匠","雪乃","枫纹挂框"],["锻冶屋","工具匠","枫太","樱木铭牌"]]},
+  {x:0,name:"云津里",tone:"#236157",style:"中式",zone:"中",hall:"听潮书院",inn:"归帆居",vault:"潮汐水宫",
+   hints:["绕过归帆居，沿北侧石路上坡，走东阶可以登阁。","青瓦白墙，门外挂着青色招旗。西门连栈桥，客房在二楼。","认准白色三叉尖顶，从南门沿白色镶边下行。两岸各藏一卷，北殿有潮汐司祭。"],
+   jobs:[["稻香铺","农夫","沈穗","稻香竹席"],["藏书楼","图书管理员","柳墨","松烟书烛"],["绘舆坊","制图师","陆川","青泥笔筒"],["鱼行","渔夫","江舟","清塘荷叶"],["药庐","牧师","温兰","露华兰"]]},
+  {x:112,name:"白石镇",tone:"#7f5930",style:"欧式",zone:"东",hall:"暮钟堂",inn:"铜壶酒馆",vault:"紫曜星库",
+   hints:["尖塔立在酒馆后方的高地。从南面前庭进，东阶通钟阁。","穿过橙色招旗下的院门，西院铜顶下酿造，东厅有热食。","看见紫色月牙和悬星就到了。北室看星图，往西下书廊，再折向东，留意紫曜织梦者。"],
+   jobs:[["甲胄工坊","盔甲匠","艾妲","钟楼花窗"],["熏肉坊","屠夫","奥托","山毛榉炉火"],["石刻坊","石匠","伊莎","旧城雕砖"],["铁匠铺","武器匠","鲁本","工坊风灯"],["书院","图书管理员","莉娅","圣堂白烛"]]}
+];
+const sites=[], names={market:"市集",inn:"酒馆",hall:"地标",vault:"地下城",tower:"烽台",home:"工坊"};
+for(const [n,t] of towns.entries()){
+  function site(kind,name,x,z,desc,job=-1){
+    sites.push({id:n+"-"+kind+(job>=0?job:""),n,t,kind,name,x,z,desc,job});
+  }
+  site("market",t.name,t.x,18,t.style+"街区的市集。钟在东南角，摊位分列两侧。图中 1 至 5 号小屋都是可以拜访的工坊。");
+  site("inn",t.inn,t.x,-16,t.hints[1]);
+  site("hall",t.hall,t.x,-55,t.hints[0]);
+  site("vault",t.vault,t.x,-134,t.hints[2]);
+  for(const [i,j] of t.jobs.entries())
+    site("home",j[0],t.x+[-16,16,-16,0,16][i],i<2?18:46,t.name+" · "+(i+1)+" 号工坊。"+j[1]+j[2]+"在这里工作，特色商品是「"+j[3]+"」。",i);
+  if(n!==1)site("tower",t.zone+"断烽台",Math.sign(t.x)*75,-77,"沿古道边的小路前往石塔。夜间可能遇到断烽游魂，白天适合登塔看路。");
+}
+const ax=x=>515+2.95*x, ay=z=>518+3.05*z;
+const smooth=t=>(t=Math.min(1,Math.max(0,t)), t*t*(3-2*t));
+const bend=x=>6*smooth((Math.min(Math.abs(x),112-Math.abs(x))-24)/32);
+const link=z=>56+4*Math.sin(z*.065), river=z=>35+3*Math.sin((z+20)/21);
+const northRoad=x=>-112-bend(x), pair=(x,z)=>x+" / "+z;
+function span(a,b,f,step=1){
+  const len=Math.max(1,Math.ceil(Math.abs(a-b)/step));
+  return Array.from({length:len+1},(_,i)=>f(a+(b-a)*i/len));
+}
+const horizontal=(a,b,f)=>span(a,b,x=>[x,f(x)]);
+const connector=(s,a,b)=>span(a,b,z=>[s*link(z),z]);
+const dpath=pts=>"M"+pts.map(([x,z])=>ax(x).toFixed(1)+" "+ay(z).toFixed(1)).join("L");
+function plan(site){
+  const {t,kind,x,z,job}=site;
+  const steps=[], pts=[[0,0]], side=t.x>0?1:-1;
+  function cross(x){
+    pts.push(...horizontal(0,x,bend));
+    if(x)steps.push("沿南驿路向<b>"+(x>0?"东":"西")+"</b>"+(x>=48?"过木桥":"")+"，到 <b>X "+x+"</b> 附近的路口。");
+  }
+  if(kind==="tower"||kind==="vault"){
+    cross(side*58);
+    let to=kind==="tower"?-77:-118;
+    pts.push(...connector(side,6,to));
+    if(kind==="tower"){
+      pts.push([side*70,-77],[side*70,-72],[x,-72],[x,-74]);
+      steps.push("转北走弯曲的山路，在 <b>Z −77</b> 看支路。","向"+t.zone+"离开主路，绕到塔南面，从 <b>Z −74</b> 进入。");
+    }else{
+      pts.push(...horizontal(side*52,x,northRoad),[x,-120],[x,-124]);
+      steps.push("沿山路<b>向北</b>，经过断烽台岔口，继续到 <b>Z −118</b> 的北驿路。",
+        "转<b>"+(x<0?"西":"东")+"</b>，沿北驿路到 <b>X "+x+"</b>。","向北到 <b>Z −124</b> 穿过拱门，沿镶边下阶。可用 <b>/trail entrance</b> 查入口。");
+    }
+  }else if(kind==="market"||kind==="inn"){
+    cross(x);
+    pts.push([x,kind==="inn"?-8:10]);
+    if(kind==="inn")steps.push("沿镇中轴线<b>往北</b>看招牌。","从酒馆南面的正门进入。");
+    else steps.push("沿中轴线<b>向南</b>，在市集北口找到两排彩棚。","穿过棚间小路就是工坊街。");
+  }else{
+    const inside=t.x? t.x-side*23: (kind==="home"&&x>0?23:-23);
+    cross(inside);
+    const north=kind==="hall", row=north?-33:32;
+    pts.push([inside,row],[x,row],[x,north?-42:job<2?24:40]);
+    steps.push("沿镇边的路向<b>"+(north?"北":"南")+"</b>，到 <b>Z "+row+"</b> 转弯。",
+      "向<b>"+(x>inside?"东":"西")+"</b>走，到 <b>X "+x+"</b>。");
+    if(north){
+      pts.push([x,t.x===-112?-44:-45]);
+      steps.push("向北上坡，走进"+site.name+"前庭。");
+    }
+    else steps.push((job<2?"往北":"往南")+"看 <b>"+(job+1)+" 号</b>铺面，认准「"+site.name+"」的牌子。");
+  }
+  let length=0;
+  for(let i=1;i<pts.length;i++)length+=Math.hypot(pts[i][0]-pts[i-1][0],pts[i][1]-pts[i-1][1]);
+  return {steps,pts,length:Math.round(length),pin:pts.at(-1)};
+}
+function render(){
+ let out='<rect width="1030" height="750" fill="url(#paper)"/>';
+ const add=s=>out+=s;
+ const use=(id,x,y,sc=1,color="#49684c")=>add(`<use href="#${id}" color="${color}" transform="translate(${x} ${y}) scale(${sc})"/>`);
+ const path=(d,color,width,extra="")=>add(`<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round" ${extra}/>`);
+ let seed=2603277;
+ const rng=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+ for(let [x,y,r,h,c] of [[38,176,180,162,"#a6ab7c"],[250,302,210,127,"#b2be89"],[625,202,286,148,"#b5b382"],[951,161,197,193,"#a7ae80"],[491,568,215,192,"#d3c58e"],[83,668,145,150,"#bbb376"],[930,658,198,212,"#babe87"]]){
+   for(let j=0;j<5;j++){
+     let g=span(0,6.29,a=>{
+       let k=(1-j*.145)*(1+.06*Math.cos(5*a+y)+.045*Math.sin(9*a+x));
+       return [x+Math.cos(a)*r*k,y+Math.sin(a)*h*k].map(d=>d.toFixed(1)).join(" ");
+     },.075);
+     add(`<path fill="${c}" fill-opacity="${j===0?.34:.062}" stroke="#7e8356" stroke-opacity=".23" d="M${g.join('L')}Z"/>`);
+   }
+ }
+ add('<rect width="1030" height="750" fill="url(#paperDots)" opacity=".33"/>');
+ const stream=dpath(span(-180,84,z=>[river(z),z]));
+ path(stream,"#9d9968",53);path(stream,"#dfcba3",50);path(stream,"#6b958a",42);path(stream,"url(#stream)",38);
+ for(let i=0;i<63;i++){
+   const z=rng()*245-170,x=ax(river(z))+(rng()-.5)*28;
+   path(`M${x} ${ay(z)}q-2 5 0 ${rng()*11+3}`,"#deebce",1.5,'opacity=".65"');
+ }
+ for(let [x,y,s] of [[18,228,1.55],[72,198,1.1],[115,216,.85],[295,103,.8],[347,110,1.52],[411,99,1.13],[694,112,1.45],[743,102,.8],[933,88,1.2],[981,115,1.8],[460,273,1.1],[504,268,1.45],[550,276,.9],[982,342,1.5],[72,428,1.05]])use("mount",x,y,s);
+ for(let [x,y,w,n] of [[8,277,121,6],[78,373,80,4],[245,233,70,3],[276,370,43,2],[382,356,53,3],[438,293,116,6],[849,209,135,6],[872,372,111,5],[695,468,65,4],[6,611,91,5],[288,660,122,7],[697,608,25,3],[941,646,65,5],[348,100,24,2],[889,646,59,3],[29,715,62,3]]){
+   for(let i=0;i<n;i++)use("grove",x+rng()*w,y-17+rng()*31,.55+rng()*.52,["#345d48","#4f7351","#8f8e47","#62855b"][i%4]);
+ }
+ for(let i=0;i<160;i++){
+   let x=12+rng()*1006,y=20+rng()*715;
+   if(Math.abs(x-620)<34)continue;
+   path(`M${x} ${y}l-3-3m4 4 1-5m1 5 4-4`,"#a19a62",1.25,'opacity=".59"');
+ }
+ for(let t of towns){
+   let x=ax(t.x);
+   add(`<rect x="${x-79}" y="405" width="158" height="274" rx="31" fill="#f1d6a0" opacity=".51"/><ellipse cx="${x}" cy="341" rx="58" ry="23" fill="#dbc480" opacity=".47"/>`);
+ }
+ for(let [x,y] of [[49,126],[259,53],[471,192],[733,224],[814,300],[898,416],[272,547],[666,56],[17,522],[672,686]])use("cloud",x,y,.83);
+ const roads=[horizontal(-112,112,bend),horizontal(-112,112,northRoad)];
+ for(let s of [-1,1]) roads.push(connector(s,-118,6),[[s*52,-77],[s*71,-77]]);
+ for(let {x} of towns){
+   roads.push([[x,-120],[x,-112]],[[x,-6],[x,10]],[[x,-42],[x,-33]],
+     [[x-23,-33],[x+23,-33],[x+23,32],[x-23,32],[x-23,-33]]);
+   for(let a of [-16,0,16])roads.push([[x+a,25],[x+a,40]]);
+ }
+ const network=roads.map(dpath).join(" ");
+ path(network,"#a58c60",15.3);path(network,"#e0c595",13);path(network,"#fdf1cb",8);
+ path(network,"#aa9164",1,'stroke-dasharray="2 6" opacity=".7"');
+ for(let f of [bend,northRoad]){
+   let deck=horizontal(30,46,f);
+   path(dpath(deck),"#62402b",20);path(dpath(deck),"#c09661",16);
+   for(let x=31;x<46;x+=1.5)path(`M${ax(x)+1} ${ay(f(x))-8}l-2 16`,"#795331",1.2);
+   for(let x of [30,46])for(let a of [-1,1])add(`<circle cx="${ax(x)}" cy="${ay(f(x))+a*9}" r="3" fill="#a0663c" stroke="#593d29"/>`);
+ }
+ for(let [x,y,t] of [[510,203,"北　驿　路"],[394,544,"南 驿 路"],[628,128,"北桥"],[628,561,"南桥"]])
+   add(`<text class="type tiny" text-anchor="middle" x="${x}" y="${y}">${t}</text>`);
+ add(`<text class="type" x="610" y="298" text-anchor="middle" style="fill:#275f65">灯<tspan x="610" dy="29">河</tspan></text>`);
+ add('<g id="route" pointer-events="none"></g>');
+ for(let a of sites){
+   const {id,x,z,kind,name,n,t,job}=a,cx=ax(x),cy=ay(z);
+   const shop=kind==="home", vault=kind==="vault", watch=kind==="tower", market=kind==="market";
+   const icon={vault:["forge","tide","star"],hall:["torii","tiered","chapel"],inn:["lodge","tiered","dome"]}[kind]?.[n];
+   const scale=kind==="inn"?.8:kind==="hall"?.95:1;
+   const ink=vault?["#91442c","#28706f","#71608e"][n]:["#945035","#316453","#9e5832"][n];
+   const title=shop?(job+1)+" 号 · "+name+" · "+t.jobs[job][1]:name;
+   add(`<g id="node-${id}" data-site="${id}" class="hit" tabindex="0" role="button" aria-label="${title}" transform="translate(${cx} ${cy})"><title>${title}　${pair(x,z)}</title>`);
+   const r=shop?17:watch?23:market?24:kind==="inn"?36:44;
+   add(`<ellipse class="halo" cy="${-r*.27}" rx="${r+2}" ry="${r*.78}" fill="#fff1ac" fill-opacity=".7" stroke="#a23b22" stroke-dasharray="5 3" stroke-width="2.8"/><ellipse rx="${r*.9}" ry="${r*.19}" cy="5" fill="#57391a" opacity=".19"/><rect x="${-r}" y="${-r*1.18}" width="${2*r}" height="${r*1.7}" fill="transparent"/>`);
+   if(shop){
+     add(`<path d="M-11 5V-9H11V5Z" fill="#f4e2b1" stroke="#604e38"/><path d="M-15-6L0-18L15-6Z" fill="${t.tone}" stroke="#624532"/><circle cx="0" cy="0" r="10" fill="${t.tone}" stroke="#fff0c5" stroke-width="1.6"/><text y="4.5" class="shop-id" text-anchor="middle">${job+1}</text>`);
+   }else if(market){
+     use("booth",0,8,.91,t.tone);
+     add(`<g transform="translate(0 49)"><path d="M-63 0H63L57 15 63 30H-63L-57 15Z" fill="${t.tone}" stroke="#5b4b2e" stroke-width="1.4"/><text x="1" y="22" text-anchor="middle" class="town-name">${name}</text></g>`);
+   }else if(watch){
+     use("watch",0,4,.97);add(`<text class="type" x="0" y="27" text-anchor="middle" style="font-size:15.5px">${name}</text>`);
+   }else{
+     use(icon,0,9,scale,ink);
+     if(vault)add(`<text class="type" text-anchor="middle" y="-53" style="font-size:21px">${name}</text>`);
+     else{
+       const s=n===2?1:-1;
+       add(`<text class="type" x="${s*(kind==="inn"?42:49)}" y="-6" text-anchor="${s<0?"end":"start"}">${name}</text>`);
+     }
+   }
+   add("</g>");
+ }
+ add(`<g transform="translate(515 518)"><circle r="11" fill="#fff5cf" stroke="#803424" stroke-width="2.5"/><path d="M0-8L6 6 0 3-6 6Z" fill="#a23423"/><text x="17" y="-11" class="type tiny" style="fill:#832e1d">出生点</text></g>
+ <g transform="translate(66 68)" stroke="#705e37" fill="none">
+   <circle r="26"/><circle r="21" stroke-dasharray="1 3"/><path d="M-34 0H34M0-32V32"/>
+   <path d="M0-32L7 0 0 31-7 0Z" fill="#f4eac8"/><path d="M0-32L7 0H-7Z" fill="#ae3e25"/><path d="M0 0H7L0 31Z" fill="#32554c"/>
+   <circle r="3.2" fill="#dfb664"/>
+   <g font-size="14" text-anchor="middle" stroke="none"><text y="-37">北</text><text y="48">南</text><text x="44" y="5">东</text><text x="-44" y="5">西</text></g>
+ </g>
+ <g transform="translate(328 707)" fill="#6e6749"><path d="M0-7V0H94.4V-7M47.2 0V-6" fill="none" stroke="#66583c" stroke-width="2"/><text x="47" y="17" text-anchor="middle" class="tiny">约 32 格</text></g>
+ <path d="M9 9H1021V741H9Z" fill="none" stroke="#a69163" stroke-width="1.4"/><path d="M14 14H1016V736H14Z" fill="none" stroke="#a69163" stroke-width=".7"/>`);
+ $("sheet").innerHTML=out;
+}
+const atlas=$("atlas");
+const frame={zoom:1, x:0, y:0};
+let current=null, timer=null;
+function viewport(){
+  let w=1030/frame.zoom,h=750/frame.zoom;
+  frame.x=Math.max(0,Math.min(1030-w,frame.x));
+  frame.y=Math.max(0,Math.min(750-h,frame.y));
+  atlas.setAttribute("viewBox",[frame.x,frame.y,w,h].join(" "));
+  $("minus").disabled=frame.zoom===1;
+  $("plus").disabled=frame.zoom===3.5;
+}
+function zoom(factor){
+  const old=frame.zoom;
+  frame.zoom=Math.max(1,Math.min(3.5,old*factor));
+  frame.x+=515*(1/old-1/frame.zoom);
+  frame.y+=375*(1/old-1/frame.zoom);
+  viewport();
+}
+function choose(id,center=true){
+  const a=sites.find(s=>s.id===id);
+  if(!a)return;
+  current=a;
+  let {steps,pts,length,pin}=plan(a);
+  const {kind,name,t,x,z,n}=a;
+  $("place").value=id;
+  document.querySelectorAll("#atlas .hit").forEach(g=>{
+    const on=g.dataset.site===id;
+    g.classList.toggle("chosen",on);
+    g.setAttribute("aria-pressed",on);
+  });
+  document.querySelectorAll("nav button").forEach((b,i)=>b.setAttribute("aria-pressed",i===n));
+  $("name").textContent=name;
+  $("badge").textContent=kind==="home"?t.jobs[a.job][1]:names[kind];
+  $("badge").style.background=t.tone;
+  $("desc").textContent=a.desc;
+  $("pinName").textContent=kind==="market"?"北口 X / Z":kind==="home"?"门前 X / Z":"入口 X / Z";
+  $("coord").textContent=pair(...pin);
+  $("centre").textContent=pair(x,z);
+  $("steps").innerHTML=steps.map(s=>"<li>"+s+"</li>").join("");
+  $("length").textContent="沿路约 "+length+" 格";
+  $("command").textContent="/trail "+kind;
+  const [u,v]=pin, route=dpath(pts);
+  $("route").innerHTML=`<path d="${route}" stroke="#fff6d7" fill="none" stroke-width="8" stroke-linejoin="round"/>
+    <path class="trace" d="${route}" stroke="#b03925" fill="none" stroke-width="5.3" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="${ax(u)}" cy="${ay(v)}" r="8" fill="#b03925" stroke="#fff7ce" stroke-width="3"/>`;
+  if(center&&frame.zoom!==1){
+    frame.x=ax(x)-515/frame.zoom;frame.y=ay(z)-375/frame.zoom;viewport();
+  }
+}
+function message(value){
+  $("toast").textContent=value;
+  $("toast").classList.add("open");
+  clearTimeout(timer);timer=setTimeout(()=>$("toast").classList.remove("open"),2300);
+}
+async function copy(text,source){
+  try{
+    await navigator.clipboard.writeText(text);
+    message("已复制　"+text);return;
+  }catch{}
+  const area=document.createElement("textarea");
+  area.value=text;area.style.cssText="position:fixed;left:0;top:0;opacity:0";
+  document.body.append(area);area.select();
+  let ok=false;
+  try{ok=document.execCommand("copy")}catch{}
+  area.remove();
+  if(ok){message("已复制　"+text);return}
+  const range=document.createRange();range.selectNodeContents($(source));
+  const selection=getSelection();selection.removeAllRanges();selection.addRange(range);message("已选中，请手动复制");
+}
+render();
+for(const [n,t] of towns.entries()){
+ const btn=document.createElement("button");
+ btn.textContent=t.name;
+ btn.onclick=()=>choose(n+"-market");
+ document.querySelector("nav").append(btn);
+ const group=document.createElement("optgroup");
+ group.label=t.zone+" · "+t.name;
+ for(const a of sites.filter(s=>s.n===n)){
+   const label=a.kind==="home"?(a.job+1)+"  "+a.name+" · "+t.jobs[a.job][1]:names[a.kind]+" · "+a.name;
+   group.append(new Option(label,a.id));
+ }
+ $("place").append(group);
+}
+$("place").onchange=e=>choose(e.target.value);
+$("copy").onclick=()=>copy(plan(current).pin.join(" "),"coord");
+$("cmd").onclick=()=>copy($("command").textContent,"command");
+$("plus").onclick=()=>zoom(1.5);
+$("minus").onclick=()=>zoom(1/1.5);
+$("fit").onclick=()=>{frame.zoom=1;viewport()};
+let drag=null;
+atlas.addEventListener("pointerdown",e=>{
+ if(e.button!==0)return;
+ drag={x:e.clientX,y:e.clientY,ox:frame.x,oy:frame.y,id:e.pointerId,site:e.target.closest("[data-site]")?.dataset.site};
+ if(frame.zoom>1)atlas.setPointerCapture(e.pointerId);
+});
+atlas.addEventListener("pointermove",e=>{
+ if(!drag||drag.id!==e.pointerId)return;
+ const w=atlas.getBoundingClientRect().width, scale=1030/w/frame.zoom;
+ const dx=e.clientX-drag.x, dy=e.clientY-drag.y;
+ if(Math.hypot(dx,dy)>6){drag.site=null;atlas.classList.add("dragging")}
+ frame.x=drag.ox-dx*scale;frame.y=drag.oy-dy*scale;viewport();
+});
+atlas.addEventListener("pointerup",e=>{
+ if(!drag||drag.id!==e.pointerId)return;
+ if(drag.site)choose(drag.site,false);
+ drag=null;atlas.classList.remove("dragging");
+});
+atlas.addEventListener("pointercancel",()=>{drag=null;atlas.classList.remove("dragging")});
+atlas.addEventListener("keydown",e=>{
+ if(e.key==="Enter"||e.key===" "){
+   e.preventDefault();choose(e.target.closest("[data-site]")?.dataset.site);
+ }
+});
+atlas.addEventListener("click",e=>{
+ if(e.detail===0)choose(e.target.closest("[data-site]")?.dataset.site);
+});
+viewport();choose("1-vault");
+</script>
+</body>
+</html>

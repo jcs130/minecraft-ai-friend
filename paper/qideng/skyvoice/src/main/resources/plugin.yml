@@ -1,0 +1,12 @@
+name: QidengSkyVoice
+main: city.qideng.skyvoice.IslandVoice
+version: '0.3.2'
+api-version: '26.3'
+depend: [QidengSky, QidengVoice]
+commands:
+  skyvoice:
+    description: 本机浮岛语音自检
+    permission: qideng.skyvoice.probe
+permissions:
+  qideng.skyvoice.probe:
+    default: op
