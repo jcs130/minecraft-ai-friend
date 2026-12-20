@@ -187,7 +187,7 @@ import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
   findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, stalledPathBudget, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
   renderRouteMenu, routeNote, setOwnedGoal, travelGoalReached, tryAlternateEntryStaging, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
-  passiveWaterAscentBlocked,
+  passiveWaterAscentBlocked, forwardDetours, TravelLoopBlocked,
 } from './travel.ts';
 import {
   HOSTILE, MELEE_CHASE, MELEE_REACH,
@@ -892,7 +892,10 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       let configuredLegs = 0;
       let dryBankPathAttempted = false;
       let sceneProbes: RouteProbe[] | null = null;
-      const runLeg = async (at: Cell, goal: InstanceType<typeof goals.Goal>, diagnoseTarget = false): Promise<void> => {
+      let detourBudget = 3;
+      let recoveredLoop = false;
+      const runLeg = async (at: Cell, goal: InstanceType<typeof goals.Goal>, diagnoseTarget = false,
+        correction?: TravelLoopBlocked): Promise<void> => {
         sceneProbes = null;
         if (!ctx.escape?.active && !flightState(bot).flying) {
           const blocked = ctx.blockOpenWaterTravel?.(at);
@@ -960,7 +963,33 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         }
         const stalled=stalledDeparture(bot,at);
         if (stalled) throw new SkillBlocked(stalled, [], 'local','control-no-progress');
-        let walkProbes = await probe(at, goal, ['walk']);
+        let walkProbes = correction ? null : await probe(at, goal, ['walk']);
+        // A straight-line intermediate column is not a mandatory destination.
+        // Prefer a verified forward branch over a long backtrack across floors.
+        const from = bot.entity.position.clone();
+        const distance = Math.hypot(at.x-from.x,at.z-from.z);
+        const planned = walkProbes?.[0]?.steps ?? 0;
+        let diverted = false;
+        if (at !== target && detourBudget > 0 && distance >= 18 && (correction || planned >= distance*2.5)
+            && !ctx.escape?.active && !flightState(bot).flying && !bodyInWater(bot) && bot.entity.onGround) {
+          detourBudget--;
+          for (const via of forwardDetours(from,at)) {
+            if (ctx.blockOpenWaterTravel?.(via) || shouldBlockShoreEmbarkation(assessShoreEmbarkation(bot,via))) continue;
+            const next = levelTravelGoal(via.x,via.z);
+            const rows = await probe(via,next,['walk']);
+            const route = rows?.[0];
+            if (!route || route.status !== 'complete' || route.breaks !== 0 || route.place !== 0 ||
+                !(route.steps > 0 && route.steps <= distance*1.5)) continue;
+            ctx.diag?.write({lane:'path',event:'goto-forward-detour',taskId:ctx.taskId,
+              msg:'只换中途航点，沿已试算的现有通路继续',data:{at,via,planned,steps:route.steps,loop:!!correction}});
+            at = sceneTarget = via;
+            goal = next;
+            walkProbes = rows;
+            diverted = true;
+            break;
+          }
+        }
+        if (correction && !diverted) throw correction;
         sceneProbes = walkProbes;
         const preference = preferExistingRoute(walkProbes);
         let evidence: string = preference.evidence;
@@ -1031,6 +1060,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             await gotoGoal(bot, goal, ctx,undefined,true);
             return;
           } catch (error) {
+            if (error instanceof TravelLoopBlocked || diverted) throw error;
             if (error instanceof SkillBlocked && error.code === 'control-no-progress' && !flightState(bot).flying) {
               const fails = recordLocalStall(bot, at);
               if(stalledPathBudget(bot,ctx.taskId,false)>=2)throw error;
@@ -1086,7 +1116,17 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             if (!leg) break;
             if (++legs > 96) throw new SkillBlocked('长途分段超过 96 段仍未到目标附近，停止这条路线');
             sceneTarget = { x: leg.x, y: Math.floor(from.y), z: leg.z };
-            await runLeg(sceneTarget, levelTravelGoal(leg.x, leg.z));
+            try {
+              await runLeg(sceneTarget, levelTravelGoal(leg.x, leg.z));
+            } catch (error) {
+              if (!(error instanceof TravelLoopBlocked) || recoveredLoop || ctx.escape?.active) throw error;
+              checkAbort(ctx);
+              recoveredLoop = true;
+              const retry = nextLongTravelLeg(bot.entity.position,target,legBlocks,directBlocks);
+              if (!retry) break;
+              sceneTarget = {x:retry.x,y:feetOf(bot).y,z:retry.z};
+              await runLeg(sceneTarget,levelTravelGoal(retry.x,retry.z),false,error);
+            }
             const moved = Math.hypot(bot.entity.position.x - from.x, bot.entity.position.z - from.z);
             if (moved < 4) throw new SkillBlocked('长途这一段没有足够位移，停止原路线');
             // A leg can settle before navigateWithCheckpoints polls pending work.

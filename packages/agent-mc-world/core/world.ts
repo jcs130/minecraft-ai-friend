@@ -37,6 +37,7 @@ import {
 } from './water-voyage.ts';
 import { validateServerGuide, type ServerConnectionInfo } from './server-guide.ts';
 import { compactMemoryReceipt } from './memory-receipt.ts';
+import { routeBearing, RouteLegs, type RouteReference } from './route-reference.ts';
 import { GoalJourney, relatedSiteReview, type RouteContext } from './goal-journey.ts';
 import { GameMemoryBook, MemoryAbsentInScope, MemoryInputError, MemoryReceiptConflict } from './game-memory.ts';
 import { compactMinecraftKnowledgeForText, queryMinecraftKnowledge } from './knowledge.ts';
@@ -2026,6 +2027,14 @@ export class MinecraftWorld implements World {
   protected readonly blueprintResources: BlueprintResourceLedger;
   protected activeBuildingBlueprintKey: string | null = null;
   private readonly goalJourney = new GoalJourney();
+  private readonly routeLegs = new RouteLegs();
+  protected extensionRouteReference?(): RouteReference | undefined;
+  private currentBearing() {
+    const bot=this.bridge?.bot;
+    if (!this.extensionRouteReference || !bot?.entity?.position || !this.bridge?.connected) return;
+    const ref=this.extensionRouteReference();
+    if (ref) return routeBearing(ref,readWorldIdentity(bot).key,bot.entity.position);
+  }
   private pendingReturn?: { token:NonNullable<ReturnType<GoalJourney['settle'|'afterEscape']>>; until:number };
   private routeContext():RouteContext|undefined {
     const bot=this.bridge?.bot;
@@ -2869,7 +2878,7 @@ export class MinecraftWorld implements World {
       { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
         ? goalContinuityLine(attention) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
-    const returnTrip = this.returnHint(observedAt);
+    const returnTrip = [this.currentBearing?.()?.text,this.returnHint(observedAt)].filter(Boolean).join('\n');
     const goalPart = parts.find(p => p.key === 'goals');
     if (returnTrip && goalPart) {
       goalPart.text = returnTrip + '\n' + goalPart.text;
@@ -4397,6 +4406,7 @@ export class MinecraftWorld implements World {
     this.methodTerminals.clear();
     this.taskReadouts.clear();
     this.projectExecutions=undefined;
+    this.routeLegs?.clear();
     this.goalJourney?.clear();
     this.pendingReturn=undefined;
     this.lastSummaryTerminal = undefined;
@@ -12496,6 +12506,21 @@ export class MinecraftWorld implements World {
     }
     // 解析结果与她写的不一致就明说:被静默吃掉的参数是这条链上最贵的一类失败
     const notes = parsed.notes?.map(parseNoteText) ?? [];
+    const leg = name==='mc_do' && !methodAdmission && parsed.steps.length===1 && parsed.steps[0]?.skill==='goto'
+      ? parsed.steps[0] : undefined;
+    const bearing = leg && this.currentBearing?.();
+    const beforeLeg = bearing && this.executor?.status?.();
+    const directLeg = beforeLeg && !beforeLeg.running && !beforeLeg.waiting.length;
+    const away = bearing && leg && Array.isArray(leg.at) && bearing.divergence(leg.at);
+    if (away) {
+      // Only the optional chooser's long, open-ended probe can be declined.
+      // Preserve explicit endpoints, interrupts and intentional detours.
+      if ((args.explorationOrigin as {directional?:boolean}|undefined)?.directional && mode.mode==='append') {
+        return {failed:true,text:'未发出反向探路。'+away,
+          data:{status:'not_dispatched',code:'navigation.opposite-probe',executed:false,retryable:false,goal_completed:false}};
+      }
+      notes.push(away);
+    }
     const extAdmissionNote = name === 'mc_do' ? this.extensionAdmissionNote(parsed.steps) : null;
     if (extAdmissionNote) notes.push(extAdmissionNote);
     // Snapshot ownership before submit can release a survival reflex. Acceptance
@@ -12524,6 +12549,8 @@ export class MinecraftWorld implements World {
       repeatWarning = warned;
       admitted = value;
       admittedTaskId = taskId;
+      if (value && !completed && taskId!==undefined && bearing && directLeg && !isScoutOrDryRunTask)
+        this.routeLegs?.start(taskId,bearing);
       if (value && taskId!==undefined && name==='mc_do' && !isScoutOrDryRunTask && this.goalJourney) {
         this.pendingReturn=undefined;
         const primary=controller==='system2' || (controller===undefined && role==='main');
@@ -13209,6 +13236,7 @@ export class MinecraftWorld implements World {
     this.taskProgressReading?.clear();
     this.taskProgressStallState = null;
     this.taskRecovery?.clear();
+    this.routeLegs?.clear();
     this.goalJourney?.clear();
     this.pendingReturn=undefined;
     this.lastRunningQueuePoll = null;
@@ -16453,6 +16481,10 @@ export class MinecraftWorld implements World {
         if(token) this.pendingReturn={token,until:now+12_000};
         routeHint=this.goalJourney.hint(ctx,now);
       } else this.goalJourney.clear();
+    }
+    if (r.taskId!==undefined && this.routeLegs && ['done','partial','blocked','cancelled','superseded'].includes(r.kind)) {
+      const delta=this.routeLegs.finish(r.taskId, r.kind==='cancelled'||r.kind==='superseded'?undefined:this.currentBearing());
+      if(delta) routeHint=[delta,routeHint].filter(Boolean).join('\n');
     }
     const temporaryOnly=r.steps?.length && r.steps.some(s=>s.temporaryBuild)
       && r.steps.every(s=>s.temporaryBuild || s.skill && INTERNAL_TASK_SKILLS.has(s.skill));

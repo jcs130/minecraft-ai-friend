@@ -24,6 +24,7 @@ import {
   placeReferenceFace, scaffoldNames, siteAtCellAnywhere, stationNotes, singlePlaceScene,
   placementReadback, stepOffCell, usableReference, usableReferenceForMaterial, usableVisibleReference, type BuildSpot,
 } from './placement.ts';
+import { blocksPlannedEntry } from './blueprint-entry.ts';
 import { breakPermissionNote, describeSelfEnclosure, digBlock, goals, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath, wouldSelfEncloseOnPlace } from './travel.ts';
 import { readWorldIdentity } from './world-scope.ts';
 import { isStorageBlock } from './storage-removal.ts';
@@ -388,6 +389,15 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   // Decide per expanded cell before clearance, scaffold promotion or pathfinding.
   const context = !options ? manualBuildContext(bot, ctx, cells) : undefined;
   const guard = call.temporary ? undefined : context?.guard;
+  // Finished projects no longer have an active material guard. Their
+  // scoped openings still need clearance when adding unrelated masonry.
+  const desk = !options && !call.temporary && !/_(?:door|fence_gate)$/.test(call.material)
+    && materialCollides(bot,call.material) ? ctx.blueprints?.() : undefined;
+  const entries = desk?.keys?.().flatMap(key=>{
+    const site=desk.get(key);
+    return site?.anchor && site.blueprint?.layers ? [site] : [];
+  }) ?? [];
+  let keptEntry = false;
   const skipped = new Map<string,string>();
   const occupiedTargets: Cell[] = [];
   const assertProject = (cell:Cell, material = call.material) => {
@@ -405,7 +415,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     let occupied = 0;
     let unloaded = 0;
     for (const s of spots) {
-      const why = guard?.mismatch(s.cell,call.material);
+      const entry = entries.find(site=>blocksPlannedEntry(site,s.cell));
+      if(entry) keptEntry=true;
+      const why = entry ? '蓝图门洞或门前通道需留两格净空，铺地应在脚下层' : guard?.mismatch(s.cell,call.material);
       if (why) {
         const k = cellKeyOf(s.cell);
         skipped.set(k,`${cellText(s.cell)} ${why}`);
@@ -435,7 +447,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   };
   const first = classify();
   const skippedNote = skipped.size
-    ? `蓝图「${context!.project.key}」跳过不符主体的 ${skipped.size} 格：${[...skipped.values()].slice(0,3).join('、')}。按蓝图缺格续建；独立改造先调整设计或暂停施工目标`
+    ? keptEntry ? `保留门洞和通道，跳过 ${skipped.size} 格：${[...skipped.values()].slice(0,3).join('、')}。改入口先更新原蓝图`
+    : `蓝图「${context!.project.key}」跳过不符主体的 ${skipped.size} 格：${[...skipped.values()].slice(0,3).join('、')}。按蓝图缺格续建；独立改造先调整设计或暂停施工目标`
     : '';
   const projectNote = () => {
     if (skippedNote) return '。'+skippedNote;

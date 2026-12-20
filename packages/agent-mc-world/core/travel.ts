@@ -417,6 +417,50 @@ export function nextLongTravelLeg(
     z: Math.round(from.z + dz / distance * legBlocks) };
 }
 
+/** Two distinct returns to the same volume on a single owned walking leg.
+ * Crossing a bridge over the old path or backing out once is not a cycle. */
+export class TravelLoopWatch {
+  private readonly samples: Array<Cell & {at:number; best:number}> = [];
+  private best = Infinity;
+  reset() { this.samples.length = 0; this.best = Infinity; }
+  sample(p: Cell, distance: number, now: number): boolean {
+    const last = this.samples.at(-1);
+    if (last && (now < last.at || now - last.at > 3_000)) this.reset();
+    else if (last && now - last.at < 1_000) return false;
+    if (!Number.isFinite(distance)) { this.reset(); return false; }
+    this.best = Math.min(this.best, distance);
+    const samples = this.samples;
+    samples.push({x:p.x,y:p.y,z:p.z,at:now,best:this.best});
+    while (samples.length > 76) samples.shift();
+    let returns = 0, away = false;
+    for (let i = samples.length-2; i >= 0; i--) {
+      const s = samples[i]!;
+      if (s.best-this.best >= 5) break;
+      const gap = Math.hypot(s.x-p.x,s.y-p.y,s.z-p.z);
+      if (gap >= 12) away = true;
+      if (gap <= 4) {
+        if (away) returns++;
+        away = false;
+        if (returns >= 2 && now-s.at >= 24_000) return true;
+      }
+    }
+    return false;
+  }
+}
+
+export class TravelLoopBlocked extends SkillBlocked {
+  constructor(at:Cell) {
+    super('同段两度绕回 '+cellText(at)+' 附近，未继续接近目标。保留终点，改从其他入口或可见通路分段走。',[], 'local','route-obstructed');
+  }
+}
+
+/** Keep side probes well ahead of the departure and inside the original leg radius. */
+export function forwardDetours(from: Cell, leg: Cell): Cell[] {
+  const dx=leg.x-from.x, dz=leg.z-from.z;
+  return [-1,1].map(side=>({x:Math.round(from.x+dx*.75-side*dz*.4),
+    y:Math.floor(from.y),z:Math.round(from.z+dz*.75+side*dx*.4)}));
+}
+
 /** 超过这些数就把试算附进回执(只管啰不啰嗦,不管走不走) */
 export const ROUTE_PLACE_LIMIT = 12;
 export const ROUTE_BREAK_LIMIT = 20;
@@ -1623,7 +1667,7 @@ export async function gotoGoal(
   for (let attempt = 0; ; attempt++) {
     try {
       await recenterBeforePath(bot, ctx);
-      await gotoGoalOnce(bot, goal, ctx, remainingBudget());
+      await gotoGoalOnce(bot, goal, ctx, remainingBudget(), stagedDeparture);
       return;
     } catch (err) {
       if (ctx.blueprints && (err instanceof Wedged || (err instanceof SkillBlocked &&
@@ -1812,7 +1856,7 @@ async function navigateWithCheckpoints(bot: Bot, goal: InstanceType<typeof goals
 }
 
 export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goal>, ctx: SkillContext,
-  timeBudgetMs?: number): Promise<void> {
+  timeBudgetMs?: number, watchTravel = false): Promise<void> {
   {
     const g = goal as unknown as { x?: number; y?: number; z?: number };
     assertMovementAllowed(bot, Number.isFinite(g.x) && Number.isFinite(g.z) ? { x: g.x as number, y: g.y ?? 0, z: g.z as number } : null);
@@ -1827,6 +1871,8 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   let done = false;
   let timedOut = false;
   let stalled: Stall | null = null;
+  let looped: TravelLoopBlocked | undefined;
+  const loop = watchTravel ? new TravelLoopWatch() : undefined;
   let clearedEscape = false;
   let noPath = false;
   let noPathEmpty = false;
@@ -1909,6 +1955,16 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
       const pathfinder = bot.pathfinder as Bot['pathfinder'] & { isUsingBlock?: () => boolean };
       const working = Boolean(pathfinder?.isMining?.() || (pathfinder?.isBuilding?.() && !pathfinder.isUsingBlock?.()));
       const motion = navigationMotionEvidence(bot);
+      if (loop) {
+        if (resting > 0 || working || ctx.escape?.active || bot.pathfinder.goal !== goal
+            || goalOwnerKind(bot) !== 'task' || bodyInWater(bot) || (bot as Bot & {vehicle?:unknown}).vehicle
+            || bot.entity.vehicle || boundaryBlocked()) loop.reset();
+        else if (loop.sample(here,dist,now) && !travelGoalReached(bot,goal)) {
+          looped = new TravelLoopBlocked(feetOf(bot));
+          dropGoal(bot,'task','同段反复回到原地，换路',ctx.diag);
+          return;
+        }
+      }
       // 还在挪窝就不算卡住:绕远路时直线距离可以一直不降,人却一路在走
       const moved = Math.hypot(here.x - bestPos.x, here.y - bestPos.y, here.z - bestPos.z);
       wander = Math.max(wander, moved);
@@ -1972,9 +2028,9 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         // A* 在 thinkTimeout 内没算到目标时,寻路器手里有一段朝目标最好的路且正照着走,
         // goto 却当场 reject。等这一段走完,从新位置再算下一段;零推进和总时限归上面的看门狗
         if ((err as Error).name !== 'Timeout') throw err;
-        while (!stalled && !timedOut && !ctx.aborted()
+        while (!stalled && !looped && !timedOut && !ctx.aborted()
           && bot.pathfinder.goal === goal && bot.pathfinder.isMoving()) await sleep(200);
-        if (stalled || timedOut || ctx.aborted() || bot.pathfinder.goal !== goal) throw err;
+        if (stalled || looped || timedOut || ctx.aborted() || bot.pathfinder.goal !== goal) throw err;
       }
     }
   } catch (err) {
@@ -1992,6 +2048,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     if (geometryBlocked()) throw new SkillBlocked(geometryBlocked()!);
     const support = supportBlocked();
     if (support) throw new PathSupportBlocked(support);
+    if (looped) throw looped;
     if (stalled) throw stallError(stalled);
     if (clearedEscape) return;
     if (timedOut) throw new SkillBlocked(`走不过去: 走了 ${Math.round(deadlineMs / 1000)} 秒还没到`, [], 'local', 'route-timeout');
@@ -2019,6 +2076,7 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
     throw new PathSupportBlocked(support);
   }
   // 撤目标之后 goto 也可能是 resolve 而不是 reject,两条路都要认这份卡住
+  if (looped) throw looped;
   if (stalled) throw stallError(stalled);
   if (clearedEscape) return;
   if (!travelGoalReached(bot, goal)) {

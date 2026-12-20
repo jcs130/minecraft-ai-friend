@@ -213,6 +213,7 @@ export function explorationActions(getHost: () => WorldHost | null, facts: () =>
           const reply=await tool.handler({...(args.lessonRef!==undefined ? {lessonRef:args.lessonRef} : {}),steps:[{skill:'goto',at:endpoint.at,dimension:before.dimension,
             ...(endpoint.at.length===3 ? {exact:true} : {})}],queue:'append',explorationOrigin:{
               position:before.position,dimension:before.dimension,generation:before.route.generation,epoch:before.route.positionEpoch,
+              ...(endpoint.id!=='destination' && {directional:true}),
               ...(before.route.worldRevision!==undefined && {worldRevision:before.route.worldRevision})
             }}, {...ctx,attribution:{...ctx.attribution,controller:'system1'}});
           const outcome=typeof reply==='string' ? {text:reply} : reply;

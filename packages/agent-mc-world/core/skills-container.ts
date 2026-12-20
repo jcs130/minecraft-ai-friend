@@ -30,7 +30,7 @@ import { type SkillCall } from './skills.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarget } from './item-pick.ts';
 import {
   AUTO_CONTAINER_OPEN_LIMIT, clearStorageMenu, clearStorageWriteFailure, containerStacks,
-  findContainers, furnaceDoneAt, furnaceReadings, noContainerNearby, openContainerBlock, openNearbyContainer,
+  findContainers, furnaceDoneAt, furnaceReadings, noContainerNearby, openContainerBlock, openNearbyContainer, reachStorageCell,
   openWindowGuarded, orderForStow, orderForTake, rememberChest, refreshObservedWindow, rememberNonStorageMenu,
   rememberStorageAccessFailure, rememberStorageWriteFailure, slotStack, smeltPerItemMs,
   BREW_BOTTLE_SLOTS, BREW_FUEL_SLOT, BREW_INPUT_SLOT, BREW_PROP_FUEL, BREW_PROP_TIME,
@@ -1392,7 +1392,7 @@ export async function skillTakeAt(
   const rescue = emergencyTakeGuard(call);
   if (rescue) {
     if (!rescue()) throw new SkillBlocked('补给条件已变化，未移动或打开容器');
-  } else await approachContainer(bot, () => reachCell(bot, cell, ctx, { preserveTerrainWhenObstructed: true }));
+  } else await reachStorageCell(bot, cell, ctx);
   checkAbort(ctx);
   const block = blockAtCell(bot, cell);
   if (!block) throw new SkillBlocked(`${cellText(cell)} 所在区块没加载`);
