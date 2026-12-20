@@ -26,6 +26,59 @@ function makeBlock(name: string, pos: Vec3): Block {
   return b;
 }
 
+describe('close interaction after a planner stall', () => {
+  function scene(allowSide: boolean) {
+    const target = { x: 0, y: 64, z: 2 };
+    const movements = { canDig: true, scafoldingBlocks: [1] };
+    let covered = true;
+    let facing: Vec3;
+    let finish: (() => void) | undefined;
+    const pf = {
+      goal: null as unknown, movements, isMoving: () => false,
+      goto: vi.fn((goal: unknown) => { pf.goal = goal; return new Promise<void>(resolve => { finish = resolve; }); }),
+      setGoal(goal: unknown) { pf.goal = goal; if (!goal) finish?.(); },
+    };
+    const goto = pf.goto;
+    const entity = { id: 1, position: new Vec3(0.5, 64, 0.5), onGround: true, height: 1.8, eyeHeight: 1.62 };
+    const lookAt = vi.fn(async (pos: Vec3) => { facing = pos; });
+    const bot = Object.assign(new EventEmitter(), {
+      registry, version: '1.21.1', entity, entities: {}, game: { dimension: 'overworld' },
+      pathfinder: pf, controlState: { forward:false,back:false,left:false,right:false,jump:false },
+      lookAt, clearControlStates() {}, setControlState(k: string, on: boolean) {
+        if (k === 'forward' && on) entity.position = new Vec3(facing.x, 64, facing.z);
+      },
+      blockAt(p: Vec3) {
+        const cell = p.floored();
+        const {x, y, z} = cell;
+        const ground = y === 63 && (allowSide || (x === 0 && z === 0));
+        const wall = covered && z === 1 && x === 0 && (y === 64 || y === 65);
+        return makeBlock(ground || wall ? 'stone' : x === 0 && z === 2 && y === 64 ? 'chest' : 'air', cell);
+      },
+    }) as unknown as Bot;
+    const run = (taskId: number) => reachCell(bot, target, { aborted: () => false, taskId } as never, { preserveTerrainWhenObstructed: true });
+    return { run, bot, target, goto, movements, lookAt, uncover: () => { covered = false; } };
+  }
+  it('does not replan into the same blind corner under another task ID, and actual exposure wins immediately', async () => {
+    const s = scene(false);
+    await expect(s.run(1)).rejects.toMatchObject({code:'target-not-visible'});
+    await expect(s.run(2)).rejects.toMatchObject({code:'target-not-visible'});
+    expect(s.goto).toHaveBeenCalledTimes(1);
+    expect(s.lookAt).not.toHaveBeenCalled();
+    s.uncover();
+    await s.run(3);
+    expect(s.goto).toHaveBeenCalledTimes(1);
+    expect(s.movements).toEqual({canDig:true,scafoldingBlocks:[1]});
+  }, 15_000);
+  it('steps to an exposed face on dry footing and verifies the view before opening', async () => {
+    const s = scene(true);
+    await s.run(1);
+    expect(s.goto).toHaveBeenCalledTimes(1);
+    expect(s.lookAt).toHaveBeenCalledTimes(1);
+    expect(() => assertBlockVisibleForInteraction(s.bot, s.target)).not.toThrow();
+    expect(s.movements).toEqual({canDig:true,scafoldingBlocks:[1]});
+  }, 15_000);
+});
+
 describe('container occlusion & station support & player observation debounce', () => {
   it.each(['dirt', 'glass'])('blocks opening a furnace behind %s and reuses it after approaching an exposed face', async (obstacle) => {
     const cells = new Map<string, Block>();
