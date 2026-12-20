@@ -201,6 +201,17 @@ def social_receipt(request, result):
     row = {"requestId": request["id"], "status": result["status"], "hearingVerified": False}
     if type(result.get("captionRecipients")) is int:
         row["captionRecipients"] = result["captionRecipients"]
+    # Only correlate the server-generated private caption with this exact request.
+    # A submitted frame never establishes client receipt, consent, or a response.
+    if (request["channel"] == "private" and result["status"] == "answered"
+            and result.get("replyMode") == "text" and row.get("captionRecipients") == 1
+            and result.get("messageId") == "qd:npc-private-reply:" + str(request["id"])):
+        row["messageId"] = result["messageId"]
+        state = result.get("privatePacket")
+        row["privatePacket"] = state if state in (
+            "submitted", "not_registered", "connection_changed", "unavailable"
+        ) else "unknown"
+        row["clientReceipt"] = "unverified"
     if isinstance(result.get("speechRequestId"), str):
         row["voice"] = {"requestId": result["speechRequestId"], "state": "submitted"}
         actual = result.get("voice")

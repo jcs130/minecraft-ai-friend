@@ -559,12 +559,16 @@ def public_outing(roster, invitation, creation, trial, travel, peer, snapshot):
 
     status = value(roster, "MC_RPG")
     sent_to = value(invitation, "MC_RPG")
-    original_message = str(sent_to.get("message", "")).startswith(f"已向 {peer} 发送邀请，")
-    if (status.get("phase") != "awaiting_teammates" or status.get("inParty") is not True or status.get("memberCount") != 1
+    original_message = not invitation.get("peer") and str(sent_to.get("message", "")).startswith(f"已向 {peer} 发送邀请，")
+    if (roster.get("at", 0) < sent or status.get("available") is False
+            or status.get("phase") != "awaiting_teammates" or status.get("inParty") is not True or status.get("memberCount") != 1
             or not status.get("selfUuid") or status["selfUuid"] != status.get("leaderUuid")
             or sent_to.get("success") is not True or not (invitation.get("peer") == peer or original_message)):
         return None
-    offer = {"place": "试炼塔公共入口", "partnerAttendance": "unconfirmed", "next": "trial"}
+    # A native invitation receipt proves dispatch only. A roster cannot prove consent.
+    offer = {"place": "试炼塔公共入口", "partnerAttendance": "unconfirmed", "next": "trial",
+             "invitationEvidence": {"dispatch": "confirmed", "sentAt": sent,
+                                    "rosterAt": roster["at"], "partnerResponse": "unverified"}}
     if trial.get("at", 0) < sent or not 0 <= now - trial.get("at", 0) < 180:
         return offer
     facts = value(trial, "MC_TRIAL_STATE")

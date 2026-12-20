@@ -31,11 +31,12 @@ from .conversation import (
     repeats_companion_speech,
     whale_speech,
 )
-from .guide_feedback import ground_model_reply, question_line, signal_line, trial_party_answer
+from .guide_feedback import companion_trial_answer, ground_model_reply, question_line, signal_line, trial_party_answer
 from .journal import ActionJournal, work_key
 from .life_loop import WAITING_FOR_RESPAWN, LifeLoop, native_respawn_state, next_delay, observe as observe_life, validate_proposal
 from .maid_companions import WALK_TIMEOUT, MaidCompanions, nearby_maid_listener, parse_choice, walk_available
 from .models import BodyEvent, Scope, utcnow
+from .qwenpaw_decisions import ProviderBackoff, RateLimitDecisionError, retry_delay
 from .resident_protocol import social_communication, speech_receipt
 from .resident_trace import ResidentDecisionError, correlation_hash, validate_resident_decision
 from .runtime import HarnessRuntime, Intent, PlanContext, Step, intent_health, step_support
@@ -780,21 +781,33 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any, *, enforce_
 
 class ModelClient:
     """Provider connection, not a second harness or a tool executor."""
-    def __init__(self, base_url: str, api_key: str, *, http=None):
+    def __init__(self, base_url: str, api_key: str, *, http=None, backoff=None):
         url = urlsplit(base_url)
         loopback = url.scheme == "http" and url.hostname == "127.0.0.1"
         if not (loopback or url.scheme == "https") or url.username or url.query or url.fragment or not api_key:
             raise ValueError("reviewed_provider_endpoint_required")
+        self.backoff = backoff or ProviderBackoff()
         self.base = base_url.rstrip("/")
         self.headers = {"Authorization": "Bearer " + api_key}
         self.http = http or httpx.AsyncClient(trust_env=False, follow_redirects=False)
 
     async def request(self, route: str, payload: dict, timeout: float):
-        response = await self.http.post(self.base + route, headers=self.headers, json=payload, timeout=timeout)
-        response.raise_for_status()
-        if len(response.content) > 256 * 1024:
-            raise ValueError("model_response_too_large")
-        return response.json()
+        probe = self.backoff.enter()
+        limited = success = False
+        delay = 0.0
+        try:
+            response = await self.http.post(self.base + route, headers=self.headers, json=payload, timeout=timeout)
+            limited = response.status_code == 429
+            if limited:
+                delay = retry_delay(response.headers.get("Retry-After"))
+            response.raise_for_status()
+            if len(response.content) > 256 * 1024:
+                raise ValueError("model_response_too_large")
+            value = response.json()
+            success = True
+            return value
+        finally:
+            self.backoff.finish(probe, limited=limited, delay=delay, success=success)
 
     async def close(self):
         await self.http.aclose()
@@ -1029,7 +1042,14 @@ class NpcPlanner:
                         response = await self.paw_decisions.request(self.role, payload, remaining)
                         timing["answerReceived"] = True
                         return response, "qwenpaw"
-                    response = await self.model.request("/chat/completions", payload, remaining)
+                    try:
+                        response = await self.model.request("/chat/completions", payload, remaining)
+                    except RateLimitDecisionError:
+                        timing["providerError"] = "cooling_down"
+                        raise
+                    except httpx.HTTPStatusError as failure:
+                        timing["providerStatus"] = failure.response.status_code
+                        raise
                     timing["answerReceived"] = True
                     return response, self.role.provider
             finally:
@@ -2090,6 +2110,13 @@ class NpcHost:
             notice = None
         if team:
             context.party_context = dict(team)
+            # Bound to the configured partner and current party by the native adapter.
+            # Membership, a message, and explicit agreement are different facts.
+            context.party_context["partnerEvidence"] = {
+                "membership": "observed", "rosterAt": latest["at"],
+                "partyMessage": "observed" if notice else "unverified",
+                "messageAtMs": notice["at"] if notice else None,
+            }
             if notice:
                 context.party_context["message"] = {"from": peer, "text": notice["text"], "eventId": notice["eventId"],
                                                     "replyChannel": "party_only"}
@@ -2478,6 +2505,10 @@ class NpcHost:
             onboarding = native.get("ownerOnboarding")
             party_line = (trial_party_answer(owner_turn.text, names=(self.role.name, self.role.id, "伙伴", "女仆"),
                                             limit=self.role.max_speech_chars) if len(dialogue) == 1 else None)
+            if len(dialogue) == 1 and not party_line:
+                party_line = companion_trial_answer(owner_turn.text, (self.role.name, self.role.id, "伙伴", "女仆"))
+                if party_line:
+                    party_line = party_line[:self.role.max_speech_chars]
             line = party_line or (question_line(onboarding, owner_turn.text) if isinstance(onboarding, dict) else None)
             if line:
                 reason = "guide_trial_party_answer" if party_line else "guide_verified_answer"

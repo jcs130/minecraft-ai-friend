@@ -24,6 +24,7 @@ def event_for(actor, channel, text):
     return BodyEvent(kind="dialogue", body_kind=actor.body_kind, body_id=body, text=text,
                      data={"eventId": f"qdvoice:{speaker}:{channel}_{uuid4()}", "serverAttributed": True,
                            "listenerId": body, "maidId": body, "speaker": "Alice", "speakerId": speaker,
+                           "receivedAt": int(time.time() * 1000),
                            "deliveryScope": "nearby", "channel": channel})
 
 

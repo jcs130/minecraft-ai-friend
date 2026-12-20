@@ -21,7 +21,9 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import Field, ValidationError
 
+from .guide_feedback import merchant_supply_answer
 from .npc import ModelClient
+from .qwenpaw_decisions import ProviderBackoff
 from .resident_lines import Candidate, Library, may_save_reply, needs_live_facts, reusable_context, select_line, shortlist, social_reply
 from .resident_roster import Personality, ResidentRoster
 from .typed_choice import SystemOneClient
@@ -377,6 +379,7 @@ class ResidentDecisions:
         self.settings = settings
         self.profiles = {profile.character_id: profile for profile in roster.residents}
         self.model_token = model_token
+        self.provider_backoff = ProviderBackoff()
         self.library = (
             Library.read(Path(settings.reply_library_file), {row.body.resident_id for row in roster.residents})
             if settings.reply_library_file is not None
@@ -395,6 +398,9 @@ class ResidentDecisions:
     async def evaluate(self, profile: Profile, observation: Observation) -> Reply | Continue:
         deadline = time.monotonic() + self.settings.model_timeout_seconds
         resident = self.profiles[profile.memory_character_id]
+        directions = merchant_supply_answer(resident.body.resident_id, observation.utterance)
+        if directions and not observation.scene.sleeping:
+            return Reply(kind="reply", text=directions)
         selector = self.settings.selector
         library = self.library
         interchangeable = not needs_live_facts(observation)
@@ -413,7 +419,7 @@ class ResidentDecisions:
                 if selected is not None and time.time() * 1000 - observation.scene.observed_at < MAX_AGE_MS:
                     return ResidentReply(kind="reply", text=selected.text, audio_scope=selected.audio_scope)
         can_reuse = library is not None and selector is not None and interchangeable
-        model = ModelClient(self.settings.model_base_url, self.model_token)
+        model = ModelClient(self.settings.model_base_url, self.model_token, backoff=self.provider_backoff)
         try:
             choice = await choose(model, profile, observation, max(0, deadline - time.monotonic()), review_reuse=can_reuse)
             if isinstance(choice, Reply) and choice.reusable and can_reuse and may_save_reply(choice.text):

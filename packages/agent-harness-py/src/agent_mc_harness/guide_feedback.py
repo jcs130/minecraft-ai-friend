@@ -52,6 +52,42 @@ def trial_party_answer(text: str, *, names: tuple[str, ...] = (), limit: int = 9
     return short if len(short) <= limit else "试炼塔可以组队。"
 
 
+def merchant_supply_answer(resident_id: str, text: str) -> str | None:
+    """Public directions only. A sale requires the merchant's actual trade receipt."""
+    if resident_id != "village_supply_merchant":
+        return None
+    line = re.sub(r"\s+", "", text).rstrip("。！？?!")
+    if not re.fullmatch(
+        r"(?:(?:村庄)?补给商[，,:：]?)?(?:请问[，,]?)?"
+        r"(?:我(?:身上|背包里)?(?:常规)?(?:食物|口粮|干粮)(?:是零|为零|没了|不够|没有了)[，,]?)?"
+        r"(?:有|有没有|还有|卖|能买|可以买|想买|怎么买|哪里买|多少钱能买|能不能买)?(?:一份|一点|一个)?"
+        r"(?:口粮|干粮|面包|熟肉|熟牛肉|食物)(?:[或和、](?:面包|熟肉|熟牛肉|干粮))?"
+        r"(?:可以|能|怎么|是否能)?(?:买|卖|购买)?(?:一份|一点|一个|给我)?(?:吗|呢|么|多少钱)?", line
+    ):
+        return None
+    return "请靠近我，空手右键打开交易界面，先看有无合适的食物和价格。确认购买后，请核对扣款和背包到账。"
+
+
+def companion_trial_answer(text: str, names: tuple[str, ...] = ()) -> str | None:
+    """Explain the two verified commission steps without claiming a party exists."""
+    line = re.sub(r"\s+", "", text).rstrip("。？！.?!")
+    for name in names:
+        if name and line.startswith(name):
+            line = line[len(name):].lstrip("，,：:")
+            break
+    if not re.fullmatch(
+        r"(?:请问[，,]?)?(?:我(?:们)?(?:接了|正在做|在做|要做)?)?[「《]?结伴练习[」》]?(?:任务|委托)?[，,：:]?"
+        r"(?:[\u4e00-\u9fff0-9]{0,12}(?:开场|组队|几个人|几人|几层|同过|通关|怎么做|怎么领|怎么完成|领奖)"
+        r"|(?:需要|要|至少|要求|需|得){1,2}(?:两|二|2)(?:位队员|人)(?:一起)?(?:同过|通过|通关)第?[二2]层"
+        r"(?:[，,]我[\u4e00-\u9fff]{0,4}第?[一1]层开场(?:[，,][\u4e00-\u9fff]{1,6})?)?)"
+        r"(?:[吗呢么]|[，,](?:要|该|能|怎么|如何)[\u4e00-\u9fff0-9]{1,12})?", line
+    ):
+        return None
+    if re.search(r"邀请|帮我|替我|代我|你来|你能|愿意|已经|是否完成|完成了|还有谁|同意|拒绝|取消|不要|别打扰", line):
+        return None
+    return "结伴练习要至少两位队员一起通过第2层，再从个人试炼奖励箱领取一次奖励。先等队友确认，在入口墙内同台集合，由一人开场。"
+
+
 def _scene(onboarding: dict) -> dict:
     scene = onboarding.get("scene")
     return scene if isinstance(scene, dict) else {}
