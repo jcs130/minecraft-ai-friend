@@ -8,6 +8,7 @@ import { io } from 'socket.io-client';
 import { Vec3 } from 'vec3';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { installWorldIdentity } from '../core/world-scope.ts';
+import { setViewerPeersDowned, viewerBodyState } from '../core/viewer-body-state.ts';
 import { startModernViewer } from '../core/modern-viewer.ts';
 import { SvcViewerAudio, type ViewerSvcFrame } from '../core/svc-viewer-audio.ts';
 import { freeViewerPort, viewerBot } from './fixtures/viewer-bot.ts';
@@ -121,6 +122,42 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
       peer.destroy();
       await (closing ?? viewer.close());
     }
+  });
+
+  it('updates stationary peers on down and rescue, including late join, without spawning hidden UUIDs', async () => {
+    const fixture = await chunkFixture(assetsDir, version);
+    const { bot } = fixture;
+    const uuid = 'aaaaaaab-1111-4111-8111-111111111111';
+    const hidden = 'bbbbbbbb-1111-4111-8111-111111111111';
+    const actor = { ...bot.entity, position: new Vec3(2,64,2), id: 11, username: 'Peer', uuid };
+    Object.assign(bot.entities, { 11: actor });
+    const observe = () => {
+      const events: string[] = [];
+      fixture.connect().socket.on('entity', e => {
+        if (e.id === 11 || e.uuid === hidden) events.push([e.id,e.bodyState?.source,e.bodyState?.pose,e.bodyState?.canAct].join('/'));
+      });
+      return events;
+    };
+    try {
+      const first = observe();
+      await expect.poll(() => first.at(-1)).toBe('11///');
+      setViewerPeersDowned(bot, [uuid.toUpperCase(),hidden]);
+      await expect.poll(() => first.at(-1)).toBe('11/server/downed/false');
+      const late = observe();
+      await expect.poll(() => late.at(-1)).toBe('11/server/downed/false');
+      expect(viewerBodyState(bot)).toBeUndefined();
+      setViewerPeersDowned(bot, [uuid,hidden]);
+      setViewerPeersDowned(bot, []);
+      await expect.poll(() => late.at(-1)).toBe('11/server/standing/true');
+      expect(first).toEqual(['11///','11/server/downed/false','11/server/standing/true']);
+      expect(late).toEqual(first.slice(1));
+      setViewerPeersDowned(bot, [uuid]);
+      await expect.poll(() => first.at(-1)).toBe('11/server/downed/false');
+      const next = { ...actor, uuid: 'cccccccc-1111-4111-8111-111111111111' };
+      Object.assign(bot.entities, { 11: next });
+      bot.emit('entitySpawn', next);
+      await expect.poll(() => first.at(-1)).toBe('11/server/standing/true');
+    } finally { await fixture.close(); }
   });
 
   it('delivers native SVC audio only to live opted-in audience sockets', async () => {

@@ -4,7 +4,7 @@ import { declareDecodedChannels } from './decoded-channels.ts';
 import { createViewerHeadTextures } from './viewer-head-textures.mjs';
 import { viewerVersionRegistry, viewerVersionCss, selectViewerAssets, viewerVersionTexture, type ViewerAssetSelection } from './viewer-version.mjs';
 import {viewerRuntimeRegistry,viewerRuntimeScript} from './viewer-runtime-registry.mjs';
-import { viewerBodyState } from './viewer-body-state.ts';
+import { viewerBodyState, viewerPeerBodyState, viewerPeerDowned } from './viewer-body-state.ts';
 import { viewerSleepState } from './viewer-sleep.ts';
 /** Read-only modern Minecraft picture served from the current Mineflayer bot. */
 import { createRequire } from 'node:module';
@@ -542,7 +542,7 @@ function effectiveEntityPosition(entity: ViewerEntity): ViewerEntity['position']
 }
 
 export function viewerEntity(bot: mineflayer.Bot, entity: ViewerEntity,
-  fishingBobberOwners?: ReadonlyMap<number, number>, remoteTextures = false): Record<string, unknown> {
+  fishingBobberOwners?: ReadonlyMap<number, number>, remoteTextures = false, previouslyDowned = false): Record<string, unknown> {
   const record = entity as unknown as Record<string, unknown>;
   const registry = bot.registry?.entitiesByName as Record<string,
     { name?: string; width?: number; height?: number; metadataKeys?: string[] }> | undefined;
@@ -566,6 +566,7 @@ export function viewerEntity(bot: mineflayer.Bot, entity: ViewerEntity,
     headYaw: record.headYaw, ...viewerVehicleState(bot, entity),
     velocity: entity.velocity ? { x: entity.velocity.x, y: entity.velocity.y, z: entity.velocity.z } : undefined,
     username, uuid: entity.uuid, age: record.age,
+    bodyState: viewerPeerBodyState(bot, entity.uuid, previouslyDowned),
     ...(identity ? { companionKind: identity.kind, companionName: identity.name } : {}),
     ...(name === 'player' ? { skinUrl: null, skinModel: null, ...viewerPlayerSkin(bot, entity.username, entity.uuid, remoteTextures) } : {}),
     metadata: activeUnknownAggressor ? undefined : viewerRenderableMetadata(record.metadata),
@@ -1595,6 +1596,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
     const lightTimer = setInterval(publishLight, 500);
     const pendingEntities = new Map<string, { entity: ViewerEntity; full: boolean; due?: number }>();
     const knownEntities = new Set<string>();
+    const sentDowned = new Set<string>();
     const retired = new WeakSet<ViewerEntity>();
     const outside = new Set<number>();
     let scan: Iterator<number> | undefined;
@@ -1621,6 +1623,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       pendingEntities.delete(id);
       lastSentEntityMotion.delete(id);
       lastSentEntityFullSig.delete(id);
+      sentDowned.delete(id);
       if (riders.delete(entity.id)) seatsChanged = true;
       if (knownEntities.delete(id)) {
         scanX = NaN; // A stationary actor may be waiting for this slot.
@@ -1677,7 +1680,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       let complete = full || !knownEntities.has(id);
       let fullEntity: Record<string, unknown> | null = null;
       if (complete) {
-        fullEntity = viewerEntity(bot, entity, fishingBobberOwners, options.remoteTextures);
+        fullEntity = viewerEntity(bot, entity, fishingBobberOwners, options.remoteTextures, sentDowned.has(id));
         // Avoid streaming unspawned ghost shells (equipment/metadata received before spawn_entity).
         if (!knownEntities.has(id) && fullEntity.name === 'unknown') return;
         const fullSig = JSON.stringify({
@@ -1687,6 +1690,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
           height: fullEntity.height,
           username: fullEntity.username,
           uuid: fullEntity.uuid,
+          downed: viewerPeerDowned(bot, entity.uuid),
           companionKind: fullEntity.companionKind,
           companionName: fullEntity.companionName,
           skinUrl: fullEntity.skinUrl,
@@ -1737,7 +1741,11 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         }
       }
       lastSentEntityMotion.set(id, { x: pos.x, y: pos.y, z: pos.z, yaw: headYaw, veh: vehKey, at: now });
-      if (fullEntity) headTextures.observeValue(fullEntity);
+      if (fullEntity) {
+        if (viewerPeerDowned(bot, entity.uuid)) sentDowned.add(id);
+        else sentDowned.delete(id);
+        headTextures.observeValue(fullEntity);
+      }
       socket.emit(complete ? 'entity' : 'entityMoved', fullEntity ??
         { id: entity.id, pos: { x: pos.x, y: pos.y, z: pos.z }, position: { x: pos.x, y: pos.y, z: pos.z },
           headYaw: (entity as unknown as { headYaw?: number }).headYaw, ...vehState,
@@ -1828,6 +1836,9 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         if (seatsChanged && entity && entity !== hull && (riders.has(entity.id) || entity.vehicle || entity.passengers?.length)) queueEntity(entity);
         if (!entity) removeEntity({ id: Number(id) } as ViewerEntity);
         else if (!nearby(entity)) leaveRange(entity);
+        // Rescue receipts may arrive with no movement or metadata. Compare with
+        // the last emitted pose, so a full pending queue retries on the next flush.
+        else if (viewerPeerDowned(bot, entity.uuid) !== sentDowned.has(id)) queueEntity(entity, true);
         else if (knownEntities.size + pendingEntities.size >= 128 && entity !== hull
           && entity.type !== 'player' && entity.name !== 'player' && !riders.has(entity.id)
           && !entity.vehicle && !entity.passengers?.length && !transientEntity(entity)
@@ -2249,7 +2260,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       clearInterval(minimapTimer);
       clearInterval(lightTimer);
       protocol.off('set_passengers', seats);
-      pendingEntities.clear(); knownEntities.clear(); riders.clear(); lastSentEntityFullSig.clear();
+      pendingEntities.clear(); knownEntities.clear(); sentDowned.clear(); riders.clear(); lastSentEntityFullSig.clear();
       lastSentEntityMotion.clear(); outside.clear(); scan = undefined;
       if (!overlay) worldView.removeListenersFromBot(bot);
       sessions.delete(stop);

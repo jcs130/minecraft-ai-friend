@@ -56,7 +56,7 @@ import { buildExplorationPulse, ExplorationLoopTracker, renderExplorationPulse }
 import { INVENTORY_CLICK_CONFIRM_MS, inventoryClickState } from './inventory-click-sync.ts';
 import { attachTemporaryScaffoldBook, temporaryScaffoldReadout } from './temporary-scaffold.ts';
 import { ScaffoldBook } from './scaffold-book.ts';
-import { setViewerBodyState } from './viewer-body-state.ts';
+import { setViewerBodyState, setViewerPeersDowned } from './viewer-body-state.ts';
 import { listWorkRoutines, readWorkRoutine, prepareWorkRoutine, workTermination, WorkRoutineInputError } from './work-routines.ts';
 /**
  * MinecraftWorld — 实时游戏 World(worlds-minecraft),实时游戏 World 的范例实现。
@@ -5623,6 +5623,11 @@ export class MinecraftWorld implements World {
       },
     });
     this.worldReturnGuard.observe();
+  }
+
+  /** Replace the authoritative visual snapshot for peers, without changing action ownership. */
+  protected setViewerPeersDowned(uuids: readonly string[]): void {
+    if (this.bridge?.bot) setViewerPeersDowned(this.bridge.bot, uuids);
   }
 
   /** Optional server adapters translate authoritative incapacitation/recovery into this generic lifecycle. */
@@ -12652,6 +12657,7 @@ export class MinecraftWorld implements World {
     this.observeWorldRestriction();
     for (const record of this.viewerActivity.snapshot()) publishViewerActivity(bot, record);
     this.policy.clearTemporaryFlight();
+    setViewerPeersDowned(bot, []);
     this.extensionSpawn(bot);
     this.diag.write({
       lane: 'link', event: 'spawn',
@@ -13152,6 +13158,7 @@ export class MinecraftWorld implements World {
     const worldChanged = this.spatialRealm !== null && this.spatialRealm !== undefined && this.spatialRealm !== scope;
     const typeChanged = !!dim && this.lastDimension !== null && this.lastDimension !== undefined && dim !== this.lastDimension;
     if (worldChanged || typeChanged) {
+      setViewerPeersDowned(bot, []);
       const from = this.lastDimension ?? dim;
       const fromWorld = this.spatialWorldKey ?? this.lastReported?.world?.key ?? null;
       this.requestFactsCache = null;
