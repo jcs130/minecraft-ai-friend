@@ -4,7 +4,7 @@ import { declareDecodedChannels } from './decoded-channels.ts';
 import { createViewerHeadTextures } from './viewer-head-textures.mjs';
 import { viewerVersionRegistry, viewerVersionCss, selectViewerAssets, viewerVersionTexture, type ViewerAssetSelection } from './viewer-version.mjs';
 import {viewerRuntimeRegistry,viewerRuntimeScript} from './viewer-runtime-registry.mjs';
-import { viewerBodyState, viewerPeerBodyState, viewerPeerDowned } from './viewer-body-state.ts';
+import { onViewerPeersChanged, viewerBodyState, viewerPeerBodyState, viewerPeerDowned } from './viewer-body-state.ts';
 import { viewerSleepState } from './viewer-sleep.ts';
 /** Read-only modern Minecraft picture served from the current Mineflayer bot. */
 import { createRequire } from 'node:module';
@@ -566,7 +566,7 @@ export function viewerEntity(bot: mineflayer.Bot, entity: ViewerEntity,
     headYaw: record.headYaw, ...viewerVehicleState(bot, entity),
     velocity: entity.velocity ? { x: entity.velocity.x, y: entity.velocity.y, z: entity.velocity.z } : undefined,
     username, uuid: entity.uuid, age: record.age,
-    bodyState: viewerPeerBodyState(bot, entity.uuid, previouslyDowned),
+    bodyState: viewerPeerBodyState(bot, entity.uuid, previouslyDowned, entity.id),
     ...(identity ? { companionKind: identity.kind, companionName: identity.name } : {}),
     ...(name === 'player' ? { skinUrl: null, skinModel: null, ...viewerPlayerSkin(bot, entity.username, entity.uuid, remoteTextures) } : {}),
     metadata: activeUnknownAggressor ? undefined : viewerRenderableMetadata(record.metadata),
@@ -1690,7 +1690,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
           height: fullEntity.height,
           username: fullEntity.username,
           uuid: fullEntity.uuid,
-          downed: viewerPeerDowned(bot, entity.uuid),
+          downed: viewerPeerDowned(bot, entity.uuid, entity.id),
           companionKind: fullEntity.companionKind,
           companionName: fullEntity.companionName,
           skinUrl: fullEntity.skinUrl,
@@ -1742,7 +1742,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       }
       lastSentEntityMotion.set(id, { x: pos.x, y: pos.y, z: pos.z, yaw: headYaw, veh: vehKey, at: now });
       if (fullEntity) {
-        if (viewerPeerDowned(bot, entity.uuid)) sentDowned.add(id);
+        if (viewerPeerDowned(bot, entity.uuid, entity.id)) sentDowned.add(id);
         else sentDowned.delete(id);
         headTextures.observeValue(fullEntity);
       }
@@ -1838,7 +1838,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         else if (!nearby(entity)) leaveRange(entity);
         // Rescue receipts may arrive with no movement or metadata. Compare with
         // the last emitted pose, so a full pending queue retries on the next flush.
-        else if (viewerPeerDowned(bot, entity.uuid) !== sentDowned.has(id)) queueEntity(entity, true);
+        else if (viewerPeerDowned(bot, entity.uuid, entity.id) !== sentDowned.has(id)) queueEntity(entity, true);
         else if (knownEntities.size + pendingEntities.size >= 128 && entity !== hull
           && entity.type !== 'player' && entity.name !== 'player' && !riders.has(entity.id)
           && !entity.vehicle && !entity.passengers?.length && !transientEntity(entity)
@@ -1864,6 +1864,18 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
         }
       }
     };
+    // Down and recovery can both arrive between two motion ticks. Update only
+    // already streamed actors, under the normal backpressure and range checks.
+    // A congested socket catches up from the authoritative state on its next tick.
+    const stopPeerPoses = onViewerPeersChanged(bot, () => {
+      if (resetting || !entityTransportWritable()) return;
+      for (const id of knownEntities) {
+        const entity = bot.entities[id];
+        if (!entity || viewerPeerDowned(bot, entity.uuid, entity.id) === sentDowned.has(id)) continue;
+        if (!entityTransportWritable()) break;
+        sendEntity(entity, true);
+      }
+    });
     const entityTimer = setInterval(flushEntities, 50);
     const publishDigging = () => {
       const block = bot.targetDigBlock;
@@ -2251,6 +2263,7 @@ export async function startModernViewer(bot: mineflayer.Bot, options: ModernView
       clearTimeout(blockEntityTimer);
       requestedChunks.clear();
       socket.off('requestMissingChunks', onRequestMissingChunks);
+      stopPeerPoses();
       clearInterval(entityTimer);
       clearInterval(biomeTimer);
       clearInterval(containerTimer);

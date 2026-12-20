@@ -5626,8 +5626,8 @@ export class MinecraftWorld implements World {
   }
 
   /** Replace the authoritative visual snapshot for peers, without changing action ownership. */
-  protected setViewerPeersDowned(uuids: readonly string[]): void {
-    if (this.bridge?.bot) setViewerPeersDowned(this.bridge.bot, uuids);
+  protected setViewerPeersDowned(uuids: readonly string[], entityIds?: ReadonlyMap<string, number>): void {
+    if (this.bridge?.bot) setViewerPeersDowned(this.bridge.bot, uuids, entityIds);
   }
 
   /** Optional server adapters translate authoritative incapacitation/recovery into this generic lifecycle. */

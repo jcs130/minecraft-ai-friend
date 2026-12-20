@@ -160,6 +160,27 @@ describe.each(['1.21.1', '1.21.11'])('viewer chunk repair transport (Java %s)', 
     } finally { await fixture.close(); }
   });
 
+  it('sends a sub-tick defeat and recovery in order and pins the visible entity ID', async () => {
+    const fixture = await chunkFixture(assetsDir, version);
+    const { bot } = fixture;
+    const uuid = 'bbbbbbbb-1111-4111-8111-111111111111';
+    Object.assign(bot.entities, { 11: { ...bot.entity, position: new Vec3(2,64,2), id: 11, username: 'Peer', uuid } });
+    const seen: string[] = [];
+    try {
+      fixture.connect().socket.on('entity', e => {
+        if (e.id === 11) seen.push(e.bodyState?.pose ?? 'initial');
+      });
+      await expect.poll(() => seen.length).toBe(1);
+      setViewerPeersDowned(bot, [uuid], new Map([[uuid, 15]]));
+      setViewerPeersDowned(bot, [uuid], new Map([[uuid, 11]]));
+      setViewerPeersDowned(bot, [uuid], new Map([[uuid, 11]]));
+      setViewerPeersDowned(bot, [uuid], new Map([[uuid, 15]]));
+      await expect.poll(() => seen).toEqual(['initial', 'downed', 'standing']);
+      setViewerPeersDowned(bot, []);
+      expect(viewerBodyState(bot)).toBeUndefined();
+    } finally { await fixture.close(); }
+  });
+
   it('delivers native SVC audio only to live opted-in audience sockets', async () => {
     const fixture = await chunkFixture(assetsDir, version);
     try {
