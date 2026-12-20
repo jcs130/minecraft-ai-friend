@@ -39,4 +39,23 @@ Check (@(HumanPlayers) -contains 'RuntimeNoPrefix') 'owner veto also overrides a
 $veto.reconnectAllowed=$true;SaveRegistry @($account,$veto)
 Check (@(HumanPlayers) -notcontains 'RuntimeNoPrefix') 'later explicit consent restores this exact UUID exemption'
 Check (@(Maintenance-UuidsFromNbt 'x has the following entity data: [I; 0, 0, 0, 1]')[0] -eq '00000000-0000-0000-0000-000000000001') 'NBT UUID decoding'
+# Exercise the actual Rcon -> node argument boundary without contacting a server.
+# Comparing the entire query also guards against accidentally dropping either
+# the opt-in flag or the active session binding from the selector.
+foreach ($name in @('Rcon','RuntimeControllerUuids')) {
+    $method=$ast.Find({param($item)$item -is [Management.Automation.Language.FunctionDefinitionAst] -and $item.Name -ceq $name},$true)
+    . ([scriptblock]::Create($method.Extent.Text))
+}
+$node=(Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+@'
+import {writeFileSync} from 'node:fs';
+if (process.argv.length !== 3) throw Error('expected one command argument');
+writeFileSync(new URL('query.txt', import.meta.url), process.argv[2]);
+process.stdout.write('Example has the following entity data: [I; 0, 0, 0, 1]');
+'@ | Set-Content -LiteralPath (Join-Path $out 'rcon-command.mjs') -Encoding UTF8
+$received=@(RuntimeControllerUuids)
+$wire=Get-Content -LiteralPath (Join-Path $out 'query.txt') -Raw -Encoding UTF8
+$expected="minecraft:execute as @a if data entity @s BukkitValues{'agentfriend:automation_reconnect':1b} if data entity @s BukkitValues.'agentfriend:automation_session' run minecraft:data get entity @s UUID"
+Check ($wire -ceq $expected) 'both quoted identity predicates reach node unchanged'
+Check ($received.Count -eq 1 -and $received[0] -eq '00000000-0000-0000-0000-000000000001') 'only the matched UUID is returned'
 Write-Output "Client identity: $checks checks passed; production untouched"

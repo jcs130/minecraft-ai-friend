@@ -326,7 +326,9 @@ function NumenBodyUuids {
 
 function RuntimeControllerUuids {
     # Current authenticated connection only; join/quit clear the marker.
-    $reply=Rcon 'minecraft:execute as @a if data entity @s BukkitValues{"agentfriend:automation_reconnect":1b} if data entity @s BukkitValues."agentfriend:automation_session" run minecraft:data get entity @s UUID'
+    # Windows PowerShell 5.1 strips embedded double quotes at the node.exe boundary.
+    # SNBT accepts single quotes for both keys. Keep both session checks intact.
+    $reply=Rcon "minecraft:execute as @a if data entity @s BukkitValues{'agentfriend:automation_reconnect':1b} if data entity @s BukkitValues.'agentfriend:automation_session' run minecraft:data get entity @s UUID"
     Maintenance-UuidsFromNbt $reply
 }
 
