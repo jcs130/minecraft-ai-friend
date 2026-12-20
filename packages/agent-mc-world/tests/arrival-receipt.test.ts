@@ -35,6 +35,56 @@ const travel = { skill:'server_travel' as const, command:'/home', at:[10,64,10] 
 const wait = { skill:'control' as const, keys:['sneak' as const],durationMs:2000, mode:'ground' as const };
 
 describe('World and executor exchange the same arrival receipt', () => {
+  it.each(['rebind','report','again','generation','account','server','revision'] as const)(
+    'only the expected portal receipt survives a delayed destination column (%s)', async which => {
+    const r=fixture(), bot=r.bot;
+    // Start already standing in the selected portal. Run the real transit,
+    // including its settle timer, while changing the observed packet world.
+    r.set(0,64,0,'nether_portal');
+    Object.assign(bot.pathfinder, { movements: { getBlock: vi.fn() }, goto: async () => {} });
+    const crossing=r.exec.submitDetailed([{skill:'transit',at:[0,64,0]}],'append');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(r.exec.currentTask?.id).toBe(crossing.taskId);
+    const queued=r.exec.submitDetailed([{skill:'chat',text:'old-map-only'}],'append');
+    // An authenticated bridge still owns the login but hides .bot while
+    // worldReady is false between respawn and the first destination column.
+    r.world.bridge.bot = null;
+    bot.game.dimension='the_nether';
+    r.move('minecraft:the_nether');
+    expect(r.exec.verifyingArrival?.id).toBe(crossing.taskId);
+    expect(r.events.find(e=>e.execution?.id.endsWith(':'+queued.taskId)))
+      .toMatchObject({deliver:false,meta:{priorMap:true},execution:{phase:'cancelled'}});
+    bot.entity.position.set(12.5,64,-4.5);
+    r.world.bridge.bot = bot;
+    if (which==='generation') r.world.connectionGeneration++;
+    if (which==='account') r.world.cfg.username='different-account';
+    if (which==='server') r.world.cfg.host='elsewhere.invalid';
+    if (which==='revision') {
+      bot._client.emit('respawn',{worldState:{name:'minecraft:overworld'}});
+      bot._client.emit('respawn',{worldState:{name:'minecraft:the_nether'}});
+    }
+    if (which==='again') r.move('minecraft:other');
+    if (which==='rebind') r.world.syncRealm();
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(r.said).toEqual([]);
+    const reports=r.events.filter(e=>e.execution?.terminal && e.execution.id.endsWith(':'+crossing.taskId));
+    expect(reports).toHaveLength(1);
+    expect(r.world.retainedArrival).toBeUndefined();
+    if (which!=='rebind' && which!=='report') {
+      expect(reports[0]).toMatchObject({deliver:false,meta:{priorMap:true},execution:{goalCompleted:false}});
+      if (which==='again') expect(reports[0].execution.phase).toBe('cancelled');
+      expect(r.world.lastFinishedTask).toBeNull();
+      return;
+    }
+    expect(reports[0].execution.phase).toBe('completed');
+    expect(reports[0].deliver).not.toBe(false);
+    expect(reports[0].meta?.priorMap).toBeUndefined();
+    expect(reports[0].execution.evidence.steps[0].detail.text).toContain('穿门成功');
+    expect(reports[0].execution.goalCompleted).toBe(false);
+    expect(r.world.goalLoadedRealm).toEqual(r.world.realmKey());
+    expect(r.world.lastFinishedTask?.taskId).toBe(crossing.taskId);
+  });
+
   it.each(['landed','missed','other','again'] as const)('only the expected crossing can finish on the destination map (%s)', async which => {
     const r = fixture();
     r.bot.chat = vi.fn(text => {

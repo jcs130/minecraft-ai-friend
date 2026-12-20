@@ -6,6 +6,13 @@ const nonProgressBodyVerbs = new Set(['observe', 'inventory', 'look', 'chat', 'w
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
   sampledAtMs: number;
+  /** Inventory-derived options only. No pre-authorized clicks, transfers, or work. */
+  preparation?: {free:number;note:string} & (
+    | {kind:'merge';steps:readonly [{skill:'organize';sort:false;includeHotbar:true}]}
+    | {kind:'equip';steps:readonly [{skill:'equip';item:string}]}
+    | {kind:'storage';steps:readonly []}
+    | {kind:'craft';iron:number;cost:number;steps:readonly {skill:'craft'|'equip';item:string}[]}
+  );
   /** Same fresh, optional signal as request readiness. Never authorizes consumption. */
   meal?: NonNullable<WorldRequestFacts['readiness']>['meal'];
   /** An agent-pinned historical intention, never a proof of progress. */
@@ -212,5 +219,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
     const remaining = Math.max(0, Math.ceil((work.furnace.estimatedDoneAtMs - work.sampledAtMs) / 1000));
     lines.push(`炉子 (${work.furnace.at.join(', ')}) 有已记录的后台烧炼，预计剩 ${remaining} 秒，实际成品须核对输出槽；身体可以同时做别的事。`);
   }
+  if (work?.preparation && !work.project && !work.blockedBuild && !work.parked && !work.furnace && !work.collaborationWait)
+    lines.push(work.preparation.note);
   return lines;
 }

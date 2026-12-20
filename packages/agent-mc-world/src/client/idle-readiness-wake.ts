@@ -12,6 +12,8 @@ export interface IdleReadinessSample {
   busy: boolean;
   /** The host has an unresolved body outcome worth checking again. */
   recheck?: boolean;
+  /** A fresh preparationOpportunity is available at this sample. */
+  preparation?: boolean;
   /** A host-attested bounded wait which currently owns the activity. A
    * background timer, such as a furnace ETA, is not an exclusive wait. */
   waitingUntilMs?: number;
@@ -32,6 +34,26 @@ export interface IdleReadinessWakeOptions {
 
 /** Measures one quiet period per ready connection. The host chooses what to do with a cue. */
 export class IdleReadinessWakePolicy {
+  /** One extra decision per quiet period, backed by current item evidence. Never dispatches work. */
+  preparationOpportunity(facts: WorldRequestFacts | null | undefined, now: number): string | undefined {
+    const w=facts?.idleWork, r=facts?.readiness, q=facts?.liveQueue, b=facts?.performanceActivity;
+    if (!w?.preparation || this.preparationIssued || !this.retryIssued || this.idleSinceMs == null
+        || !Number.isFinite(now) || now-this.idleSinceMs<80_000 || !facts?.world?.key
+        || b?.mode!=='idle' || !b.scopeId || b.inventoryRecovery || b.parkedBoatId!=null
+        || !Number.isFinite(b.observedAt) || b.observedAt<this.idleSinceMs || b.observedAt>now || now-b.observedAt>10_000
+        || w.sampledAtMs!==b.observedAt || r?.at!==b.observedAt || q?.observedAt!==b.observedAt
+        || q.running!==null || q.hold!==null || q.waiting?.length!==0 || r.engaging || r.escaping
+        || r.commandBusy || r.windowId!=null || r.submerged || r.pausedGoalsOnly || r.collaboration
+        || r.meal || w.meal || w.furnace || w.project || w.goal?.isBuild || w.blockedBuild || w.parked
+        || w.intention || w.bodyReady || w.collaborationWait || w.projectHold || w.recheck) return;
+    const p=w.preparation;
+    const focus=w.goal ? '保留原目标 #'+w.goal.slot+'，' : '';
+    const example=p.steps.length ? '可选 mc_do 步骤 '+JSON.stringify(p.steps.slice(0,2))+'。' : '';
+    return focus+'条件未变不重查。若有持续自主授权且无等待约定，优先解决可验证的前提。'+p.note+example+
+      '若条件不符换一件能独立收尾的事，按实际结果再续原目标。';
+  }
+
+  private preparationIssued = false;
   private workSample?: {key:string;at:number;count:number;measurement?:string};
   private idleStreak?: {scope:string;at:number;count:number;goalCompleted?:string;measurement?:string};
 
@@ -137,6 +159,7 @@ export class IdleReadinessWakePolicy {
     this.lastCueAtMs = null;
     this.retryIssued = false;
     this.rechecks = 0;
+    this.preparationIssued = false;
     this.clearRefusals();
     this.lastRecovery = null;
   }
@@ -233,7 +256,7 @@ export class IdleReadinessWakePolicy {
     return { advice: lead + ' 继续暂存。' + advice, due };
   }
 
-  sample({ nowMs, ready, busy, recheck, waitingUntilMs }: IdleReadinessSample): IdleReadinessCue | null {
+  sample({ nowMs, ready, busy, recheck, preparation, waitingUntilMs }: IdleReadinessSample): IdleReadinessCue | null {
     if (!ready || busy) {
       this.reset();
       return null;
@@ -258,10 +281,12 @@ export class IdleReadinessWakePolicy {
         this.clearRefusals();
         return 'recheck';
       }
-      if (!recheck || this.rechecks >= this.maxRechecks || this.recheckAfterRetryMs === undefined
+      const prepare = preparation && !this.preparationIssued && nowMs-this.idleSinceMs>=80_000;
+      if ((!recheck && !prepare) || this.rechecks >= this.maxRechecks || this.recheckAfterRetryMs === undefined
         || elapsedMs < this.recheckAfterRetryMs) return null;
       this.lastCueAtMs = nowMs;
       this.rechecks++;
+      if (prepare) this.preparationIssued = true;
       return 'recheck';
     }
     if (elapsedMs < this.retryAfterCueMs) return null;

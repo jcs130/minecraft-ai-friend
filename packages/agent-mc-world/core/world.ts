@@ -286,6 +286,7 @@ import { bedsWorkHere } from './world-scope.ts';
 import { CampStockBook, campScopeKey, bedFoot, isCampFacility, type Cell } from './camp-stock.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
 import { containerStacks } from './containers.ts';
+import { idlePreparation } from './idle-preparation.ts';
 import { invItemNamed, itemsInReach } from './inventory.ts';
 import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
 import { readOpenWindow, renderWindowReadout, type WindowReadout } from './window-readout.ts';
@@ -2144,7 +2145,10 @@ export class MinecraftWorld implements World {
   /** 任务号:排进队列的每一件事领一个,回报时认它 */
   protected taskSeq = 0;
   private priorMapTaskCutoff = 0;
-  private retainedArrival?: { id: number; step: number };
+  private retainedArrival?: {
+    id: number; step: number; bot: WeakRef<Bot>; generation: number;
+    scope: GoalCheckpointScope; worldRevision: number;
+  };
   protected readonly executionEpoch = randomUUID();
   // MethodRunner and the task queue both start at 1. External consumers bind
   // the admission to the terminal by (source, id), even across event kinds.
@@ -3110,7 +3114,7 @@ export class MinecraftWorld implements World {
           : !readiness.afterBlock && attention.blockedGoalsOnly?.length
             ? goals.map(g => this.projectEvidence(g, supply, pendingBills)).filter(p=>p!==undefined) : []
       : [];
-    const idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
+    let idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
         inactiveMixGoals: idleAndFree ? readiness.inactiveMixGoals : undefined,
@@ -3118,6 +3122,12 @@ export class MinecraftWorld implements World {
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
         project: projects.length === 1 ? projects[0] : undefined,
       }, readiness.meal) : undefined;
+    if (bot && idleAndFree && !readiness.submerged && !readiness.engaging && !attention.deferred
+        && !attention.cue && !attention.collaboration && !idleWork?.project && !idleWork?.blockedBuild
+        && !idleWork?.furnace && !idleWork?.parked && !readiness.meal?.pending && !pendingBills.size) {
+      const preparation = idlePreparation(bot, snap, supply);
+      if (preparation) idleWork = {sampledAtMs:observedAt,...idleWork,preparation};
+    }
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
       && observedJourney.journey.stepIndex === running.stepIndex && observedJourney.journey.dimension === running.travel.dimension
@@ -4241,6 +4251,7 @@ export class MinecraftWorld implements World {
       // 第一次掉线值得叫醒她(手上的事全废了);之后每一次重连没成只是同一件事的
       // 复述,压成不唤醒的一条,免得连不上的那半小时里每隔几十秒炸一次
       onDisconnect: (reason, willReconnect, attempt) => {
+        this.retainedArrival = undefined;
         this.worldReturnGuard?.clear();
         this.proximityVoice.disconnect('Minecraft disconnected; query original voice request');
         this.simpleVoiceChat?.disconnect('Minecraft disconnected');
@@ -13063,7 +13074,12 @@ export class MinecraftWorld implements World {
     this.extensionRealm(key);
     this.explored.useRealm(key);
     if (this.goalLoadedRealm != null && this.goalLoadedRealm !== key) {
+      // During respawn the authenticated bridge hides its bot until the new
+      // column loads. Rebinding from that temporary scope must not discard
+      // the executor's still-verifying arrival on this exact destination.
+      const arrival = this.arrivalForRealm(key);
       this.clearTaskProjection();
+      this.retainedArrival = arrival;
       this.blueprintStreams.clear();
       this.blueprintReadyDrafts.clear();
       this.plannedAnchors.clear();
@@ -13118,6 +13134,17 @@ export class MinecraftWorld implements World {
 
   protected goalCheckpointScope(realm = this.realmKey()): GoalCheckpointScope {
     return { realm, account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName };
+  }
+
+  private arrivalForRealm(realm: string): typeof this.retainedArrival {
+    const arrival = this.retainedArrival;
+    if (!arrival) return;
+    const bot = this.bridge?.bot;
+    if (!bot || bot !== arrival.bot.deref() || this.connectionGeneration !== arrival.generation
+      || readWorldIdentity(bot).revision !== arrival.worldRevision) return;
+    const scope = this.goalCheckpointScope(realm);
+    if (arrival.scope.realm === scope.realm && arrival.scope.account === scope.account
+      && arrival.scope.agent === scope.agent) return arrival;
   }
 
   /**
@@ -13184,7 +13211,16 @@ export class MinecraftWorld implements World {
       this.retainedArrival = undefined;
       const cancelled = this.executor?.cancelForDimensionChange(from, dim, worldChanged ? { from: fromWorld, to: toWorld } : undefined) ?? null;
       this.clearTaskProjection(); // Cancelled work belongs to the previous map.
-      this.retainedArrival = this.executor?.verifyingArrival;
+      const arrival = this.executor?.verifyingArrival;
+      if (arrival && toWorld) {
+        // The packet owner already knows the destination, even when the
+        // bridge is not yet ready to admit actions. Do not treat loading
+        // its first column as a second trip or assume the goal succeeded.
+        const destination = worldScopedRealm(this.contactRealm(), bot);
+        this.spatialRealm = destination;
+        this.retainedArrival = { ...arrival, bot: new WeakRef(bot), generation: this.connectionGeneration,
+          scope: this.goalCheckpointScope(destination), worldRevision: readWorldIdentity(bot).revision };
+      }
       this.combat?.onConnectionLost();
       this.reflexes?.stop();
       if (!this.restrictedWorld(bot)) this.reflexes?.start();
@@ -16185,10 +16221,14 @@ export class MinecraftWorld implements World {
     // cancellation into this world's queue, goal counters or companion claims.
     // The final skill may be a follow-up, or absent when landing verification fails.
     // Only the executor can attest that this task survived this specific map change.
-    const arrival = r.taskId !== undefined && r.taskId === this.retainedArrival?.id
-      && r.kind !== 'reflex' ? this.retainedArrival : undefined;
-    if (arrival && r.kind !== 'suspended' && r.kind !== 'resumed') {
+    const matchesArrival = r.taskId !== undefined && r.taskId === this.retainedArrival?.id && r.kind !== 'reflex';
+    const arrival = matchesArrival && r.kind !== 'cancelled' && r.kind !== 'superseded'
+      ? this.arrivalForRealm(this.realmKey()) : undefined;
+    if (matchesArrival && r.kind !== 'suspended' && r.kind !== 'resumed') {
       this.retainedArrival = undefined;
+    }
+    if (arrival && r.kind !== 'suspended' && r.kind !== 'resumed') {
+      if (this.goalLoadedRealm !== arrival.scope.realm) this.syncRealm();
       if (arrival.step > 1) {
         // Keep earlier steps in the original method log only. In particular,
         // never attach an old-map edit to a new-map milestone or recovery probe.

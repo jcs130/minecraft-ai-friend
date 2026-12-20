@@ -1144,7 +1144,11 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
       const at=resolveAt(bot,call.at);
       return skillSwim(bot,{...call,at:[at.x,at.y,at.z]},ctx);
     }
-    case 'transit': return skillTransit(bot, call, ctx);
+    case 'transit': {
+      const endTransition = ctx.beginDimensionTransition?.();
+      try { return await skillTransit(bot, call, ctx); }
+      finally { endTransition?.(); }
+    }
     case 'find': return skillFind(bot, call.target, call.direction, call.distance, ctx, call.until);
     case 'goto_player': {
       if (!isKnownTarget(bot, call.name)) throw new SkillBlocked(`${call.name} 不在线`);
@@ -1775,7 +1779,7 @@ function resumedCollect(
 }
 
 interface RunningTask extends QueuedTask {
-  /** One command-scoped transition; queued old-world work is never covered. */
+  /** One travel step owns a single transition; queued old-world work is never covered. */
   dimensionTransition?: { stepIndex: number; from: string; destination?: string; observed: boolean };
   /** 当前执行实例的尾步提示；恢复后的新实例不继承旧提示。 */
   queueTailNotice?: TaskQueueTail;
@@ -2736,7 +2740,7 @@ export class Executor {
     if (!t || t.flag.aborted || t.flag.epoch !== this.executionEpoch) return;
     const skill = t.steps[t.stepIndex]?.skill;
     const transfer = t.dimensionTransition;
-    if (skill === 'transit' || (skill === 'server_travel' && transfer?.observed && transfer.stepIndex === t.stepIndex)) {
+    if ((skill === 'transit' || skill === 'server_travel') && transfer?.observed && transfer.stepIndex === t.stepIndex) {
       return { id: t.id, step: t.stepIndex + 1 };
     }
   }
@@ -5991,10 +5995,10 @@ export class Executor {
       this.opts.onHoldsReleased?.();
     }
     const t = this.task;
-    if (t?.steps[t.stepIndex]?.skill === 'transit') return null;
+    const portal = t?.steps[t.stepIndex]?.skill === 'transit';
     const transition = t?.dimensionTransition;
     const expected = !!t && !t.flag.aborted && t.flag.epoch === this.executionEpoch
-      && t.steps[t.stepIndex]?.skill === 'server_travel'
+      && (portal || t.steps[t.stepIndex]?.skill === 'server_travel')
       && !!transition && transition.stepIndex === t.stepIndex && !transition.observed
       && transition.from === normalizeDimension(worlds?.from ?? from)
       && (!transition.destination || transition.destination === normalizeDimension(worlds?.to ?? to));
@@ -6014,10 +6018,11 @@ export class Executor {
     if (expected) {
       transition!.observed = true;
       for (const d of dropped) this.reportCancelled(d, by, Executor.frozenProgress(d));
+      const travel = portal ? '穿门' : '服务端传送';
       this.opts.diag?.write({ lane: 'task', event: 'dimension-transition-observed', taskId: t!.id,
-        msg: '服务端传送发生维度变化，当前任务继续核验落点；其他旧维度排队任务已撤',
+        msg: travel + '发生维度变化，当前任务继续核验落点；其他旧维度排队任务已撤',
         data: { from, to, taskId: t!.id, dropped: dropped.map(d => d.id) } });
-      return `任务#${t!.id}的服务端传送正在核验落点`
+      return `任务#${t!.id}的${travel}正在核验落点`
         + (dropped.length ? `；旧维度排队的 ${dropped.map(d => `任务#${d.id}`).join('、')} 已撤` : '');
     }
     if (t) {
