@@ -19,7 +19,7 @@ For an online backup, the game must still be available while the external loop a
 
 ### Shared pause marker and independent controller
 
-When the external seat and the shared supervisor use the same pause path, update the Cortico bridge first. Both \`bridge/hosted.py\` and \`bridge/recovery.py\` must be active in the same release. Confirm that the old process is gone and the original body has an active harness fence before installing the matching manager and backup helper. Preserve local manager hooks.
+When the external seat and the shared supervisor use the same pause path, update the Cortico bridge first. Both `bridge/hosted.py` and `bridge/recovery.py` must be active in the same release. Confirm that the old process is gone and the original body has an active harness fence before installing the matching manager and backup helper. Preserve local manager hooks.
 
 The manager atomically publishes its existing operation marker. A manual pause still releases the native body. During a scheduled cold backup the bridge closes action intake and keeps the original session. It waits for pending actions and skill sequences, checks the same boot and epoch with a native heartbeat, and writes a short-lived receipt scoped to this operation beside the hold. No raw boot values or credentials are included. A replacement bridge cannot attach while the marker is present.
 
