@@ -1,6 +1,9 @@
 """A late task terminal permits only inspection after a verified stop, never a new meal."""
 import hashlib
 import io
+import sqlite3
+from contextlib import nullcontext
+from types import SimpleNamespace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,8 +11,10 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from test_fenced_walk import Session, BODY, OWNER
+from autonomy import idle_owned_body
 import hosted
-from meal_read import finished_meal_read
+from meal_read import finished_meal_read, reconcile_finished_meal
+from goal_attempts import sequence_goal
 from minecraft_skills import SEQUENCE, compile_step
 from toolkit import program
 
@@ -60,6 +65,71 @@ class LateMeal(IsolatedAsyncioTestCase):
         await self.port.close()
         self.journal.close()
         await self.attach()
+
+    def skills_for_recovery(self):
+        control = SimpleNamespace(state=lambda: "ready")
+        skills = hosted.SkillSequence(self.body, self.journal, BODY, control, nullcontext, lambda _: None)
+        skills.attempts.remember(sequence_goal([STEP]), PARENT)
+        return skills
+
+    async def test_close_verification_only_and_never_replay(self):
+        skills = self.skills_for_recovery()
+        self.journal.begin(BODY, self.read)
+        self.journal.settle(BODY, self.body.receipt(self.read.request_id, "inventory", "completed"))
+        native = self.port.ledger.get(RID, self.port.task_connection)
+        self.assertTrue(await reconcile_finished_meal(skills, lambda: True))
+        self.assertFalse(await reconcile_finished_meal(skills, lambda: True))
+        current = await skills.read_back(PARENT)
+        self.assertEqual((current["status"], current["terminal"], current["steps_completed"]), ("failed", True, 0))
+        self.assertEqual(current["reason"], "meal_finished_consumption_unverified")
+        self.assertFalse(current["retry_allowed"])
+        self.assertTrue(current["outcomes"][0]["effect"]["effectsPossible"])
+        child = self.journal.receipt(BODY, RID)
+        self.assertEqual((child.status, child.terminal, child.retry_allowed), ("failed", True, False))
+        self.assertFalse(child.data["consumptionVerified"])
+        self.assertEqual(child.data["originalReceipt"]["status"], "accepted")
+        self.assertEqual(self.port.ledger.get(RID, self.port.task_connection), native)
+        self.assertEqual(skills.submit(PARENT, [STEP]), current)
+        self.assertEqual(skills.submit("different_meal_id", [STEP])["request_id"], PARENT)
+        self.assertFalse(any(op in ("call", "result") for op, _ in self.session.ops))
+        self.assertTrue(idle_owned_body(lambda: True, set(), skills, self.journal, BODY))
+
+    async def test_no_ownership_no_idle_no_recovery(self):
+        skills = self.skills_for_recovery()
+        self.assertFalse(await reconcile_finished_meal(skills, lambda: False))
+        self.session.extra_facts["workPending"] = True
+        self.assertFalse(await reconcile_finished_meal(skills, lambda: True))
+        self.session.extra_facts.clear()
+        self.session.after_read = self.port.stopping.set
+        self.assertFalse(await reconcile_finished_meal(skills, lambda: True))
+        self.port.stopping.clear()
+        self.assertEqual(skills.state()["status"], "unknown")
+        self.assertEqual(self.journal.receipt(BODY, RID).status, "accepted")
+
+    async def test_never_close_measured_result_or_foreign_attempt(self):
+        skills = self.skills_for_recovery()
+        self.port.ledger.db.execute("UPDATE calls SET text='QD_NPC_MEAL minecraft:bread 2 1 4 9' WHERE id=?", (RID,))
+        self.assertFalse(await reconcile_finished_meal(skills, lambda: True))
+        self.port.ledger.db.execute("UPDATE calls SET text='No measured counts.' WHERE id=?", (RID,))
+        skills.attempts.remember(sequence_goal([STEP]), "other_request")
+        self.assertFalse(await reconcile_finished_meal(skills, lambda: True))
+        self.assertEqual(skills.state()["status"], "unknown")
+
+    async def test_new_dispatch_during_check_invalidates_proof(self):
+        skills = self.skills_for_recovery()
+        self.session.after_read = lambda: self.journal.begin(BODY, self.read)
+        self.assertFalse(await reconcile_finished_meal(skills, lambda: True))
+        self.assertEqual(skills.state()["status"], "unknown")
+        self.assertEqual(self.journal.receipt(BODY, RID).status, "accepted")
+
+    async def test_failure_on_parent_rolls_back_child_too(self):
+        skills = self.skills_for_recovery()
+        self.journal.db.execute("CREATE TEMP TRIGGER refuse_parent BEFORE UPDATE ON dispatch "
+                                "WHEN NEW.id='test_late_meal' BEGIN SELECT RAISE(ABORT, 'simulated failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):
+            await reconcile_finished_meal(skills, lambda: True)
+        self.assertEqual(skills.state()["status"], "unknown")
+        self.assertEqual(self.journal.receipt(BODY, RID).status, "accepted")
 
     async def test_bound_history_only(self):
         self.assertTrue(finished_meal_read(self.port, PARENT, self.read))
