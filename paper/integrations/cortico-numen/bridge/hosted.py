@@ -27,7 +27,7 @@ from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
 from craft_fence import CRAFT, craft_conflict, stopped_recipe, unresolved
-from meal_read import finished_meal_read, inspection, reconcile_finished_meal
+from meal_read import finished_meal_read, inspection, reconcile_finished_find, reconcile_finished_meal
 from speech_gate import NearbySpeech
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
 
@@ -970,6 +970,10 @@ async def serve(file):
                 await reconcile_finished_meal(skills, lambda: owns_social_body() and not actions_in_flight)
             except Exception:
                 print("Meal verification is still pending. Do not replay.", file=sys.stderr)
+            try:
+                await reconcile_finished_find(skills, lambda: owns_social_body() and not actions_in_flight)
+            except Exception:
+                print("Search verification is still pending. Do not replay.", file=sys.stderr)
             try:
                 await skills.reconcile_last_walk()
             except Exception:
