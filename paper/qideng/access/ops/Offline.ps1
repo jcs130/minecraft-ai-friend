@@ -99,8 +99,10 @@ function Assert-QidengOfflineSettings {
 
     $digest = [IO.File]::ReadAllText($paths.Digest)
     if ($digest -cnotmatch '\A[A-Fa-f0-9]{64}(?:\r?\n)?\z') { throw 'Invalid access.sha256' }
+    # Pinned SHA-256 of the public AuthMe 6.0.1 Paper artifact, also used by accounts.py.
+    $loginPluginSha256 = '7704335e9e73a634d9d926344f77897f4c74f78f82453a59f5aa0f8d2722450a'
     $hashes = @{
-        AuthJar = '7704335e9e73a634d9d926344f77897f4c74f78f82453a59f5aa0f8d2722450a'
+        AuthJar = $loginPluginSha256
         Packets = '7574f06ce5bbe2fc6c342c220465eeba4bae95b1aa9765d7ae2c636f370ddd53'
         Access = $digest.Trim()
     }

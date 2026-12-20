@@ -11,6 +11,7 @@ def prep(cl,cache,ysm=None,vulkan=False,controller=None):
         raise RuntimeError("Run the Windows lab with assertions enabled")
     cl=cl.resolve(strict=True)
     api=cl/'fabric-api-0.165.0+26.3.jar'
+    fabric_sha256='18442e2ad466d6ef41c37dbb4cb68495e6ca6658b1f1ee9be76143d155ef2c88'
     looks=ysm is not None
     cache.mkdir(parents=True,exist_ok=True)
     tmp=Path(tempfile.mkdtemp(prefix='gpu-',dir=cache))
@@ -35,7 +36,7 @@ def prep(cl,cache,ysm=None,vulkan=False,controller=None):
         if not f.is_file() or lib.resolve() not in f.resolve().parents:raise ValueError(f.name)
         cp.append(f)
     check(cl/'assets/indexes/34.json','917ff6d74b9f635c46bac0d28857206bbcc1ffe4')
-    shutil.copy2(check(api,'18442e2ad466d6ef41c37dbb4cb68495e6ca6658b1f1ee9be76143d155ef2c88'),mods)
+    shutil.copy2(check(api,fabric_sha256),mods)
     if looks:shutil.copy2(check(ysm,'a191b1a7a49172f26b589763e01a3c57256002d3b08e775d9804f303afa935ae'),mods)
     compilecp=list(cp)
     with zipfile.ZipFile(api) as z:
