@@ -339,7 +339,7 @@ const POLICY_FIELDS: readonly PolicyField[] = [
     '挨打只播报不自动撤退生物名单：数组或 "default"（默认 ender_dragon）',
     'reportOnly ["ender_dragon",...] | "default" 挨打只报告不触发自动撤退的生物名单。'),
   enumField('onHurt', ON_HURT_MODES,
-    '受击反应：default 无可用装备时撤退；fight 尽量还手，空手仅防卫近身单怪；flee 临时立刻撤退（90秒，重连失效）；report 只报不打断任务；ignore 忽略',
+    '受击反应：default 无可用装备时撤退；fight 尽量还手，空手仅防卫近身单怪；flee 临时立刻撤退（90秒，倒地或重连失效）；report 只报不打断任务；ignore 忽略',
     'onHurt    "default" | "fight" | "flee" | "report" | "ignore"  受击后的自主决策模式。'),
   enumField('stopMode', STOP_MODES,
     'mc_stop 停止战斗时的行为：retreat 撤离（默认）；halt 原地收手',
@@ -463,7 +463,7 @@ function policyDiff(before: PolicySettings, after: PolicySettings): string[] {
 
 /** `fight` 那一格不跨重启:改了它就得当场说一句,别让她带着一条已经弹回去的规矩干活 */
 const FIGHT_VOLATILE_NOTE =
-  `fight 这一格不跨重启,重启会弹回 ${DEFAULT_FIGHT}(其余设置落盘,跨重启还在)。`;
+  `fight 这一格不跨重启,重启会弹回 ${DEFAULT_FIGHT}；临时受击撤退最长90秒，倒地或重连失效。`;
 
 /** 查询与修改使用不同回执开头；修改报告 diff，并注明未变项和不跨重启项。 */
 export function renderPolicyChange(
@@ -539,7 +539,7 @@ const ANTI_LAVA_ZH: Record<ReflexMode, string> = { default: '防烧逃逸沿宿�
 const ON_HURT_ZH: Record<OnHurtMode, string> = {
   default: '受击处理沿默认规则',
   fight: '受击优先还手',
-  flee: '受击立刻撤退（临时90秒，重连失效）',
+  flee: '受击立刻撤退（临时90秒，倒地或重连失效）',
   report: '受击只报告不打断任务',
   ignore: '受击忽略不接管',
 };

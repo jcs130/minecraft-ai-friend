@@ -5735,12 +5735,25 @@ export class Executor {
   }
 
   /** An explicit body restriction freezes even escape tasks; never replay an interrupted non-idempotent step. */
-  pauseForExternal(reason: string): QueueHoldToken {
+  pauseForExternal(reason: string, pose: 'downed' | null = null): QueueHoldToken {
     const token: QueueHoldToken = { owner: Symbol('external-hold') };
     this.queueHolds.external = { token, reason };
     this.suspend(reason, 'queue');
     // The combat controller cannot release a checkpoint while another body owner inhibits it.
     if (this.frozen) this.frozen.frozenBy = 'queue';
+    if (pose === 'downed') {
+      // Escape is tied to the threat and position before incapacitation. Do not replay
+      // a delayed escape into a new encounter (or move away from a pending rescue).
+      // Snapshot the IDs under the external hold; a terminal callback can submit
+      // fresh work. Never splice a step out of a chain and run its dependants.
+      const stale = new Set<number>();
+      for (const pending of [this.frozen, this.checkpointDrain?.continuation, ...this.queue]) {
+        if (pending?.steps.some((s, i) => i >= (pending.resumeFrom ?? 0) && s.skill === 'flee')) {
+          stale.add(pending.id);
+        }
+      }
+      for (const id of stale) this.cancelTask(id, '倒地前的撤退计划已过期，恢复后按当前危险重新判断');
+    }
     return token;
   }
 

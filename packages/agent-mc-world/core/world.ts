@@ -5648,9 +5648,10 @@ export class MinecraftWorld implements World {
     }
     this.bodyInhibitReason = reason;
     if (reason) {
+      if (pose === 'downed') this.policy?.clearTemporaryFlight();
       this.bodyInhibition = {
         bot: this.bridge?.bot ?? null, generation: this.connectionGeneration, awaitingWorld: false,
-        hold: this.executor?.pauseForExternal(reason) ?? null,
+        hold: this.executor?.pauseForExternal(reason, pose) ?? null,
       };
       this.interruptIdle('body-inhibited');
       this.methods.stop(reason);

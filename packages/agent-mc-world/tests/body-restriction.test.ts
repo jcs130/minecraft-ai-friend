@@ -12,9 +12,10 @@ function rig() {
   const bot = Object.assign(new EventEmitter(), { entity: { position: new Vec3(0.5,64,0.5) },
     game: { dimension: 'overworld' }, inventory: { items: () => [], slots: [] },
     chat: vi.fn(), clearControlStates() {}, stopDigging() {}, blockAt: () => null });
-  const exec = new Executor({ getBot: () => bot as never, nextId: () => ++id, report: vi.fn(),
+  const report = vi.fn();
+  const exec = new Executor({ getBot: () => bot as never, nextId: () => ++id, report,
     log: { child() { return this; }, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {} } as never });
-  return { exec, bot };
+  return { exec, bot, report };
 }
 
 it('keeps task identity and queued work until an explicit external recovery, independently of environment recovery', async () => {
@@ -54,6 +55,46 @@ function bodyWorld(exec:Executor,bridge:unknown) {
     reflexes:{inhibit:vi.fn(),start:vi.fn()}, proximityVoice:{sync:vi.fn()}, syncManagedServerLifecycle:vi.fn()
   });
 }
+
+it('expires pre-downing escapes once while preserving the rescue, supplies and other holds', async () => {
+  const {exec,bot,report}=rig();
+  const world=bodyWorld(exec,{connected:true,bot});
+  world.policy={clearTemporaryFlight:vi.fn()};
+  const hazard=exec.pauseForEnvironment('hazard');
+  exec.submit([{skill:'chat',text:'/approach'}],'append');
+  exec.submit([{skill:'flee',distance:12}],'append');
+  exec.submit([{skill:'chat',text:'/supplies'}],'append');
+  const ids=exec.status().waiting.map(x=>x.id);
+  expect(ids).toHaveLength(3);
+  world.setBodyInhibited('injured','downed');
+  world.setBodyInhibited('injured','downed');
+  expect(world.policy.clearTemporaryFlight).toHaveBeenCalledTimes(1);
+  expect(exec.status().waiting.map(x=>x.id)).toEqual([ids[0],ids[2]]);
+  expect(report.mock.calls.filter(([r])=>r.kind==='cancelled')).toEqual([
+    [expect.objectContaining({taskId:ids[1],text:expect.stringContaining('撤退计划已过期')})],
+  ]);
+  world.setBodyInhibited(null);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(bot.chat).not.toHaveBeenCalled();
+  exec.resumeAfterEnvironment(hazard);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(bot.chat.mock.calls).toEqual([['/approach'],['/supplies']]);
+  exec.shutdown();
+});
+
+it('preserves escapes on ordinary holds and never expires a new escape or skips a dependent step', () => {
+  const {exec,report}=rig();
+  exec.pauseForExternal('network');
+  exec.submit([{skill:'flee',distance:8},{skill:'chat',text:'/after'}],'append');
+  exec.pauseForExternal('loading');
+  expect(exec.status().waiting).toHaveLength(1);
+  exec.pauseForExternal('incapacitated','downed');
+  expect(exec.status().waiting).toHaveLength(0);
+  expect(report.mock.calls[0][0].kind).toBe('cancelled');
+  exec.submit([{skill:'flee',distance:6}],'append');
+  expect(exec.status().waiting).toHaveLength(1);
+  exec.shutdown();
+});
 
 function interruptedBody() {
   const {exec,bot}=rig();
