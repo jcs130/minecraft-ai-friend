@@ -28,6 +28,35 @@ def craft_conflict(journal, body, rid, *, steps=(), verb=None):
                     nextCheck="上次制作的材料和产出未核实。只查原单，不要重新制作。可以先探索或联络队友。")
 
 
+def independent_recipe(port, pending_child, steps):
+    """Check only an unrelated, explicit recipe. This is not permission to replay or evidence of production."""
+    try:
+        if (not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict)
+                or steps[0].get("skill") != "craft"
+                or set(steps[0]) - {"skill", "item", "count", "useNearbyTable"}):
+            return False
+        candidate = compile_step(steps[0], "recipe_validation_only")
+        if candidate.name != CRAFT:
+            return False
+        recipe, _ = _craft_parameters(candidate.args)
+        journal, body = port.action_journal, port.body
+        if unresolved(journal, body) != (pending_child,):
+            return False
+        # Only the immediate single-step parent with the deterministic child
+        # and the original acknowledged stop can prove this actuator stopped.
+        row = journal.db.execute(
+            "SELECT id FROM dispatch WHERE body=? AND rowid < "
+            "(SELECT rowid FROM dispatch WHERE body=? AND id=?) ORDER BY rowid DESC LIMIT 1",
+            (body, body, pending_child)).fetchone()
+        if not row or not stopped_recipe(port, row[0]):
+            return False
+        original, _ = _craft_parameters(journal.action(body, pending_child).args)
+        return (recipe.startswith("minecraft:") and original.startswith("minecraft:")
+                and recipe != original)
+    except (KeyError, AttributeError, ValueError, TypeError, sqlite3.Error, RuntimeError):
+        return False
+
+
 def stopped_recipe(port, parent):
     """Prove a different boot and an acknowledged stop. Still require fresh native idle."""
     try:

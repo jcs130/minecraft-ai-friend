@@ -26,7 +26,7 @@ from tracked_travel import pending_head, recent_pending, project_travel, read_tr
 from trade_view import TRADE, validate_trade
 from minecraft_skills import DIRECT_WALK, NATIVE_SKILLS, SEQUENCE, SkillSequence, SkillsBody, validate_column
 from recovery import Control
-from craft_fence import CRAFT, craft_conflict, stopped_recipe, unresolved
+from craft_fence import CRAFT, craft_conflict, independent_recipe, stopped_recipe, unresolved
 from meal_read import finished_meal_read, inspection, reconcile_finished_meal
 from speech_gate import NearbySpeech
 from voice import make_voice_action, project_incoming_chat, project_incoming_voice, project_voice_receipt
@@ -163,14 +163,16 @@ def load_body(file):
     )
 
 
-def single_waypoint(steps):
+def single_waypoint(steps, *, allow_radius=False):
     """Do not infer a footprint for relative, mutable or multi-step paths."""
     if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
         return None
     step = steps[0]
     at = step.get("at")
     if (step.get("skill") != "goto" or step.get("walkOnly") is not True
-            or set(step) - {"skill", "at", "walkOnly", "dimension"}
+            or set(step) - {"skill", "at", "walkOnly", "dimension", "radius"}
+            or ("radius" in step and (not allow_radius or type(step["radius"]) is not int
+                                      or not 1 <= step["radius"] <= 4))
             or not isinstance(at, list) or len(at) != 3
             or not all(type(v) is int and abs(v) <= 30_000_000 for v in at)):
         return None
@@ -280,10 +282,10 @@ def local_step(target, waypoint, scene):
         return b, y
 
 
-def landing_conflict(target, landings, *, waypoint=None, scene=None):
+def landing_conflict(target, landings, *, waypoint=None, scene=None, radius=0):
     floors = local_step(target, waypoint, scene)
     for parent, (x, y, z) in landings.items():
-        if max(abs(target["x"] - x), abs(target["z"] - z)) <= 4:
+        if max(abs(target["x"] - x), abs(target["z"] - z)) <= 4 + radius:
             if not floors or min(abs(f - y) for f in floors) <= 4:
                 return parent
 
@@ -542,14 +544,17 @@ async def serve(file):
         if not pending and not craft and not landings and not unverified:
             return None
         held = next(iter(landings), None)
-        conflict = ((columns.conflict(target) or landing_conflict(target, landings))
+        # Check the whole permitted destination, including radius. A radius
+        # never qualifies for the exact local-step (different floor) exception.
+        radius = waypoint.get("radius", 0) if waypoint else 0
+        conflict = ((columns.conflict(target, radius=radius) or landing_conflict(target, landings, radius=radius))
                     if target is not None else ((pending or held) if sequence else None))
         evidence = None
         if not conflict:
             # Never transfer a read-only proof to a movement or sequence.
             read = inspection_read if not (target or sequence or waypoint) else None
             evidence = await idle_sample(read)
-        elif (waypoint and target and conflict in landings and not columns.conflict(target)
+        elif (waypoint and not radius and target and conflict in landings and not columns.conflict(target)
               and not skills.busy and not actions_in_flight and owns_social_body()):
             # Never infer altitude for an unresolved column. Keep the native
             # idle check separate from the fresh, lease-bound pose.
@@ -612,18 +617,24 @@ async def serve(file):
                 return {"request_id": rid, "status": "rejected", "reason": "body_busy"}
             steps = message.get("steps")
             saved = saved_action(rid)
-            waypoint = single_waypoint(steps)
+            waypoint = single_waypoint(steps, allow_radius=True)
             pending = tuple(columns.outstanding()) if waypoint else ()
-            pinned = None
+            pinned = recipe_check = None
             if saved is not None and saved.name == SEQUENCE and waypoint and "dimension" not in waypoint:
                 # An exact retry may omit the world that this bridge pinned on
                 # first submission. Reuse only the same stored request.
-                previous = single_waypoint(saved.args.get("steps"))
+                previous = single_waypoint(saved.args.get("steps"), allow_radius=True)
                 if previous and previous == dict(waypoint, dimension=previous.get("dimension")):
                     steps = [previous]
             if saved is None and isinstance(steps, list):
                 if blocked := craft_conflict(journal, body_id, rid, steps=steps):
-                    return blocked
+                    child = blocked["original_request_id"]
+                    port = body.port
+                    generation = lease(port)
+                    if (not generation or not independent_recipe(port, child, steps)
+                            or not await idle_sample() or body.port is not port or lease(port) != generation):
+                        return blocked
+                    recipe_check = (port, generation, child)
                 moves = any(isinstance(s, dict) and s.get("skill") == "goto" for s in steps)
                 target = None
                 if waypoint:
@@ -649,6 +660,12 @@ async def serve(file):
                     return blocked
 
             def can_submit():
+                if recipe_check:
+                    checked_port, fence, pending_child = recipe_check
+                    if (body.port is not checked_port or not owns_social_body() or actions_in_flight
+                            or skills.busy or lease(checked_port) != fence
+                            or not independent_recipe(checked_port, pending_child, steps)):
+                        return False
                 if pinned:
                     port, generation, world, anchors = pinned
                     if (port is not body.port or generation != port.generation() or not owns_social_body()
@@ -723,7 +740,7 @@ async def serve(file):
                     if occupancy and owns_social_body() and journal.receipt(body_id, rid) == original:
                         stopped_levels[rid] = occupancy.get("currentWorldKey", action.args["dimension"])
                         return {**receipt_view(action, original), "walkOccupancy": occupancy,
-                                "nextCheck": "原步行已停止，效果未知。不要重发或循环查单。可在当前世界选择相隔超过4格的新位置，单步绝对坐标 goto 须指定 walkOnly:true。"}
+                                "nextCheck": "原步行已停止，效果未知。不要重发或循环查单。单步绝对坐标 goto 须指定 walkOnly:true，整个到达范围与旧目标水平相隔须超过4格。"}
                 if travel_target(action) is not None:
                     result = await read_travel(body, body_id, action)
                     return receipt_view(action, settle_once(result))
@@ -790,6 +807,12 @@ async def serve(file):
             return receipt_view(action, existing or
                                 {"request_id": rid, "status": "unknown", "terminal": False, "retry_allowed": False})
         if blocked := craft_conflict(journal, body_id, rid, verb=verb):
+            # A direct or manual-grid request must never be converted into a
+            # different action. Only the normal single-step skill path can
+            # distinguish a new recipe after rechecking both journals.
+            if verb == "craft":
+                blocked["nextCheck"] = ("查原单，不重试旧配方。若本次确实是另一种配方，"
+                                        "仅可用单步 numen_do craft 指定物品，由服务端复核。")
             return blocked
         if action.verb == "native" and action.name == TRADE and (pending := attempts.pending_trades()):
             original_id = pending[0]

@@ -51,15 +51,17 @@ class UnresolvedColumns:
                 break  # the bridge still enforces the entire set
         return rows
 
-    def conflict(self, target):
+    def conflict(self, target, *, radius=0):
         validate_column(target)
+        if type(radius) is not int or not 0 <= radius <= 4:
+            raise ValueError("invalid_waypoint_radius")
         for rid in self.outstanding():
             original = self.journal.action(self.body, rid)
             if not original or original.request_id != rid or original.verb != "move" or original.name != DIRECT_WALK:
                 return rid
             validate_column(original.args)
             # Changing the level must not turn a replay into independent work.
-            if max(abs(target[k] - original.args[k]) for k in ("x", "z")) <= 4:
+            if max(abs(target[k] - original.args[k]) for k in ("x", "z")) <= 4 + radius:
                 return rid
         return None
 

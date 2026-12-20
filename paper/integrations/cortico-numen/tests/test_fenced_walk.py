@@ -478,6 +478,9 @@ class FencedWalk(IsolatedAsyncioTestCase):
             go("too_close", at=[TARGET["x"] + 4, 90, TARGET["z"]]), go("rel_step", at=["~1", 68, 3]),
             go("denied_world", dimension=WORLD), go("after_transfer"), go("while_busy"),
             go("new_independent"),
+            go("too_close_radius", at=[TARGET["x"] + 6, 68, TARGET["z"]], radius=2),
+            go("bad_radius", radius=True), go("oversized_radius", radius=5),
+            go("separate_radius", at=[TARGET["x"] + 7, 68, TARGET["z"]], radius=2),
         ]
 
         def emit(row):
@@ -496,11 +499,16 @@ class FencedWalk(IsolatedAsyncioTestCase):
             await hosted.serve(self.file)
         data = {row["id"]: row["result"] for row in frames if "id" in row}
         self.assertEqual(data[1]["walkOccupancy"]["currentWorldKey"], current)
-        for i in (0, 2, 3, 4, 5, 6):
+        for i in (0, 2, 3, 4, 5, 6, 8, 9, 10):
             self.assertEqual(data[i]["original_request_id"], RID)
             self.assertTrue(data[i]["dispatch_skipped"])
-        self.assertEqual(seen, [("new_independent", [dict(skill="goto", walkOnly=True,
-                                                          at=[-314, 68, -2], dimension=current)], True)])
+        self.assertEqual(seen, [
+            ("new_independent", [dict(skill="goto", walkOnly=True, at=[-314, 68, -2], dimension=current)], True),
+            ("separate_radius", [dict(skill="goto", walkOnly=True, radius=2,
+                                      at=[TARGET["x"] + 7, 68, TARGET["z"]], dimension=current)], True)])
+        self.assertEqual(hosted.landing_conflict(dict(x=6, z=0), {"prior": (0, 67, 0)}, radius=2), "prior")
+        self.assertIsNone(hosted.landing_conflict(dict(x=7, z=0), {"prior": (0, 67, 0)}, radius=2))
+        self.assertIsNone(hosted.single_waypoint(sequence[-1]["steps"]))
         self.assertEqual(self.session.ops.count(("call", RID)), 1)
 
     async def replay(self, current, quiet=False):

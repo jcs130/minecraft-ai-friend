@@ -230,6 +230,64 @@ class CraftFence(IsolatedAsyncioTestCase):
         self.assertIsNone(craft_conflict(self.journal, OWNER, "other_body", verb="craft"))
         self.assertIsNone(craft_conflict(self.journal, BODY, "survey_001", steps=[{"skill": "survey"}]))
 
+    async def test_independent_recipe_requires_the_original_child_and_a_confirmed_fence(self):
+        from craft_fence import independent_recipe
+        step = dict(STEP, item="minecraft:iron_sword", useNearbyTable=True)
+        self.assertTrue(independent_recipe(self.port, RID, [step]))
+        for proposed in ([STEP], [dict(STEP, count=2)], [dict(STEP, useNearbyTable=True)],
+                         [dict(step, item="other:iron_sword")], [dict(step, grid=[])],
+                         [dict(skill="survey"), step], [], [dict(skill="eat")]):
+            self.assertFalse(independent_recipe(self.port, RID, proposed))
+        self.assertFalse(independent_recipe(self.port, "unrelated", [step]))
+        self.port.ledger.db.execute("UPDATE hosted_stops SET pause_confirmed=0 WHERE id=?", ("stop_recipe",))
+        self.assertFalse(independent_recipe(self.port, RID, [step]))
+
+    async def independent_submit(self, busy, change_owner=False):
+        self.session.extra_facts["workPending"] = busy
+        frames, accepted = [], []
+        step = dict(STEP, item="minecraft:iron_sword", useNearbyTable=True)
+        class Control:
+            attached = False
+            def __init__(self, *args): pass
+            def state(self): return "ready"
+            async def run(self, **kwargs): pass
+
+        async def submit(skills, rid, steps, can_submit):
+            if change_owner:
+                self.port.owned_epoch += 1
+            if not can_submit():
+                return {"request_id": rid, "status": "rejected"}
+            accepted.append(steps)
+            return {"request_id": rid, "status": "accepted"}
+
+        stream = io.StringIO(json.dumps({"id":"test", "op":"skill_submit",
+                             "request_id":"new_independent_012", "steps":[step]}) + "\n")
+        with (patch.object(hosted, "load_body", return_value=(self.cfg, self.journal, self.body)),
+              patch.object(hosted, "Control", Control), patch.object(hosted, "send", frames.append),
+              patch.object(hosted.SkillSequence, "submit_with_read_back", submit),
+              patch.object(hosted.sys, "stdin", stream)):
+            await hosted.serve(self.file)
+        result = next(row for row in frames if row.get("id") == "test")["result"]
+        self.assertEqual(result["status"], "rejected" if busy or change_owner else "accepted")
+        self.assertEqual(accepted, [] if busy or change_owner else [[step]])
+        self.assertFalse(any(op in ("call", "result") for op, _ in self.session.ops))
+        journal = hosted.ActionJournal(self.file.parent / "cortico-actions.sqlite3")
+        try:
+            for rid in (PARENT, RID):
+                saved = journal.receipt(BODY, rid)
+                self.assertEqual((saved.status, saved.terminal, saved.retry_allowed), ("unknown", False, False))
+        finally:
+            journal.close()
+
+    async def test_only_new_independent_recipe_submitted(self):
+        await self.independent_submit(False)
+
+    async def test_no_independent_recipe_when_native_queue_busy(self):
+        await self.independent_submit(True)
+
+    async def test_recheck_control_before_submission(self):
+        await self.independent_submit(False, True)
+
     async def replay(self, busy):
         self.session.extra_facts["workPending"] = busy
         frames = []
