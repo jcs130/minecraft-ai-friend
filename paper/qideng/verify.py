@@ -178,11 +178,11 @@ def verify_west_street():
                     "b8d476d4353fd2a569f8b565d41da1ccb18f9a0295ebc4da7c8d7275145b153a",
                     "garden guide differs from the 12 approved synthetic-account screenshots and commands")
         subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/client/pack.py"), "--check"], check=True)
-        portal = Path(work) / "qideng-portal-26.3-qd29.zip"
+        portal = Path(work) / "qideng-portal-26.3-main.1.zip"
         subprocess.run([sys.executable, "-I", "-B", "-S", str(ROOT / "portal/package.py"), str(portal)], check=True)
         with portal.open("rb") as f:
             require(hashlib.file_digest(f, "sha256").hexdigest() ==
-                    "7a59fb98bb25cbb8f7dad457384520bdf32cf2e5bf7ba18e6f35ddf3b1456090",
+                    "ae73dbc7d954aa29f49e085f05bd6eeebddfa2c6b1a5570c99f0f1c746b4eee7",
                     "public portal changed, review the new allowlist, routes, bundle and release")
     print("OK: isolated website, 12 garden scenes, offline guild guide, 40 stores, 80 continuations, 40 collaborations, 76 commissions, 4480 paired routes and 1460 civic days", flush=True)
 
@@ -190,7 +190,9 @@ def verify_west_street():
 def verify_bundle():
     verify_archives()
     verify_west_street()
-    docs = [ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
+    docs = [ROOT.parents[1] / "SERVER_DEVELOPMENT.md", ROOT / "CORE_PROBE.md", ROOT / "cloud/README.md",
+            ROOT / "reports/SHARED_MAIN.md",
+            ROOT / "README.md", ROOT / "ACCEPTANCE.md", ROOT / "examples/quest/README.md",
             ROOT / "society/README.md", ROOT / "cloud/release/README.md", ROOT / "reports/QD6.md", ROOT / "reports/QD7.md", ROOT / "reports/QD8.md",
             ROOT / "wardrobe/README.md", ROOT / "reports/QD9.md", ROOT / "cloud/AGENTS-AND-UI.md",
             ROOT / "reports/QD10.md", ROOT / "reports/QD11.md", ROOT / "reports/QD12.md", ROOT / "reports/QD13.md", ROOT / "reports/QD14.md", ROOT / "society/DIRECTOR.md",

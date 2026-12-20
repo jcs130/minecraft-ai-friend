@@ -14,7 +14,7 @@ DOWNLOADS={
 }
 GUIDE=["reports/qd28/lesson.png","reports/qd28/lights.png","reports/qd21/sakura.png","reports/qd27/local.png"]
 APP="package.json package-lock.json project.mjs server.mjs bridge.mjs README.md deploy/link.inc deploy/site.inc".split()
-ARCHIVE="qideng-portal-26.3-qd29.zip"
+ARCHIVE="qideng-portal-26.3-main.1.zip"
 
 def parts():
     assert len(set(PORTRAITS))==40

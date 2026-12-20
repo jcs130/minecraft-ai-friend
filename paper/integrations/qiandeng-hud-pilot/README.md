@@ -1,6 +1,6 @@
 # QiandengHudPilot (v0.9.0)
 
-> **栖灯联合开发分支 `feat/qideng-pure-paper-26.3`** 使用 [QidengSky 实例入口及依赖矩阵](../../qideng/cloud/README.md)。从 `paper/qideng` 执行 `python -B build.py pilot-check` 编译全部原型源码并运行本地测试。原型单世界入口默认关闭，禁止与栖灯同时启用。下面保留的是 1.21.1 原型说明和历史验收，旧资源包、命令和 MCP 服务均未在栖灯开放。
+> **栖灯联合开发分支 `main`** 使用 [QidengSky 实例入口及依赖矩阵](../../qideng/cloud/README.md)。从 `paper/qideng` 执行 `python -B build.py pilot-check` 编译全部原型源码并运行本地测试。原型单世界入口默认关闭，禁止与栖灯同时启用。下面保留的是 1.21.1 原型说明和历史验收，旧资源包、命令和 MCP 服务均未在栖灯开放。
 
 零客户端 Mod 的 Paper `1.21.1` 星轨 HUD、3D `ItemDisplay` 战斗特效、「云城罗盘」全闭环交互与伴侣 MCP 桥接插件，配套全功能对等的原生/基岩 `FALLBACK` 降级通道与 11 表 SQLite WAL 持久化。
 

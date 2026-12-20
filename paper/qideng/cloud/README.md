@@ -1,6 +1,6 @@
 # 栖灯云城 · 独立浮岛与协作开发
 
-开发分支为 [`feat/qideng-pure-paper-26.3`](https://github.com/jcs130/minecraft-ai-friend/tree/feat/qideng-pure-paper-26.3)。两位开发者从这里同步，提交前先拉取最新提交，保留对方的提交历史。功能改动同时更新可重放测试和[验收记录](../ACCEPTANCE.md)。仓库其他历史服务器的启动脚本不适用。
+协作者从 [main](https://github.com/jcs130/minecraft-ai-friend/tree/main) 建短分支并提交 PR。同步时保留对方历史。功能改动同时更新可重放测试和[验收记录](../ACCEPTANCE.md)。部署边界见[两服开发说明](../../../SERVER_DEVELOPMENT.md)。
 
 [合并点 77feabf82](https://github.com/jcs130/minecraft-ai-friend/commit/77feabf82e3b3ef800aa44dc4c62a0346ae7192d) 保留了 [CN-Zephyr 的两个提交](https://github.com/CN-Zephyr/minecraft-ai-friend/tree/62428eeaaba8c66d9962da5f0cded8ca80ddef85)、[3 个资产文件](../../../assets/cloud-city/)、[3 篇设计文档](../../../docs/cloud-city/)与 [23 个原型文件](../../integrations/qiandeng-hud-pilot/)。两套入口分开构建。新增 Paper 行为放在本目录，通用账本、目录解析、内容表与蓝图沿用合入路径。
 

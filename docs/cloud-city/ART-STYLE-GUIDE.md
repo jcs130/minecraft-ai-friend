@@ -1,6 +1,6 @@
 # 《栖灯云城》美术风格与视觉资产规范 v1.0（千灯漆金 × 星穹清辉）
 
-> **文档状态**：协作规范 v1.0（2026-12-17，对齐上游 `qd29` 提交 `e922cd01` 与 Phase F-1 云城实现）  
+> **文档状态**：协作规范 v1.0（2026-12-17，对齐上游 `qd29` 提交 `e922cd01` 与 Phase F-1 云城实现）<br>
 > **关联文档**：[Pure Paper 协作路线图](./ROADMAP-PAPER-26.3.md)｜[总策划与系统架构](./SERVER-MASTER-DESIGN.md)｜[上游西街原画规范](../../paper/qideng/society/stations/ART.md)｜[浮空岛协作指南](../../paper/qideng/cloud/README.md)｜[角色、界面与选型](../../paper/qideng/cloud/AGENTS-AND-UI.md)
 
 ---

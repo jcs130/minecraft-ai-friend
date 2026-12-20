@@ -76,6 +76,15 @@ def main(cache):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=ROOT / ".lab")
-    parser.add_argument("--assemble",action="store_true",help="prepare new outputs under build/ only")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--compile-only", action="store_true", help="compile every plugin without creating or comparing release archives")
+    mode.add_argument("--assemble",action="store_true",help="prepare new outputs under build/ only")
     args=parser.parse_args()
-    (assemble if args.assemble else main)(args.cache.resolve())
+    cache=args.cache.resolve()
+    if args.compile_only:
+        jars=compile_plugins(cache)
+        print("PASS compiled",len(jars),"plugins")
+    elif args.assemble:
+        assemble(cache)
+    else:
+        main(cache)

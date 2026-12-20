@@ -1,6 +1,6 @@
 # 《栖灯云城》Pure Paper 26.3 协作总路线图（Phase A–E）
 
-> **文档状态**：协作执行路线图 v1.7（2026-12-17，已合入上游 `qd29` 基线 `e922cd01`，完成 Phase A–E-1 与 Phase F-1/F-2 全套视觉资产与实装验证）  
+> **文档状态**：协作执行路线图 v1.7（2026-12-17，已合入上游 `qd29` 基线 `e922cd01`，完成 Phase A–E-1 与 Phase F-1/F-2 全套视觉资产与实装验证）<br>
 > **关联文档**：[云城美术风格规范 v1.0](./ART-STYLE-GUIDE.md)｜[总策划与系统架构](./SERVER-MASTER-DESIGN.md)｜[日常机制细案](./DAILY-EXPERIENCE-AND-MECHANICS.md)｜[内容配表与 FTUE](./CONTENT-TABLES-AND-FTUE.md)｜[Pure Paper 总入口](../../paper/qideng/README.md)｜[浮空岛协作指南](../../paper/qideng/cloud/README.md)｜[角色、界面与选型](../../paper/qideng/cloud/AGENTS-AND-UI.md)｜[qd3 发布与实测记录](../../paper/qideng/reports/QD3.md)｜[qd20a 发布记录](../../paper/qideng/reports/QD20A.md)
 
 ---
@@ -9,7 +9,7 @@
 
 ### 1.1 运行与构建基线
 
-- **共享分支**：`jcs130/minecraft-ai-friend:feat/qideng-pure-paper-26.3`（已合入上游 `qd20` `1603d9a0`、`qd20a` `69c83f4a`、`qd21a` `7a05a2c9` 与 `qd29` `e922cd01`，早期合并点 `77feabf8` 保留 `62428eea`）。
+- **共享分支**：`jcs130/minecraft-ai-friend:main`（已合入上游 `qd20` `1603d9a0`、`qd20a` `69c83f4a`、`qd21a` `7a05a2c9` 与 `qd29` `e922cd01`，早期合并点 `77feabf8` 保留 `62428eea`）。
 - **核心版本**：`Minecraft Java 26.3`（协议 `777`）+ `Paper 26.3 #277`（`io.papermc.paper:paper-api:26.3.build.277-stable`）+ **JDK 25**（`25.0.5.1+2`，`javac --release 25`）+ `Python 3.10+`。
 - **确定性构建入口**：统一通过 [build.py](../../paper/qideng/build.py) 构建与校验；基线 `qd3`（`a9077389`）曾实测 Windows / macOS arm64 双平台逐字节一致（现行最新 `qideng-cloud.jar` 实测哈希见第五节）：
   - `qideng-sky-26.3.zip`（格式 `97.1`，`262` 文件，`1,424,540 bytes`）SHA-256：`1f65bd6555dca0f78fb91017e7ff66b1c13e900fc142965423b4cbde23ebfeb1` / SHA-1：`5f0ce2527345d4f1c7fcc7e96c1a13ec8329543b`
@@ -29,7 +29,7 @@
 1. **单一可选资源包入口与零强制体验**：全服仅按需下发独立命名空间资源包（如 `/sky pack` 的 `qideng-sky-26.3.zip`），禁止替换原版字体、界面贴图或全局文本着色器；拒绝资源包的客户端与基岩端（后续联调）须保持 100% 核心功能可玩。
 2. **主世界生存背包与经济严格隔离**：`qideng:sky` 试玩装备、虚拟擂台数值与茶点体验不得直接漏入主世界生存背包；未来跨模块发放纪念品或材料必须经过单一权威账本与幂等键核验。
 3. **强制登录门禁与实体单人私有隔离**：所有指令、交互台、武器技能、弹窗与特效触发均须校验 `Session.ready(player)`；所有临时战斗展示实体与擂台守卫统一设 `setVisibleByDefault(false)` + `setPersistent(false)`，做到多人并发零冲突、关服零残留。
-4. **共享基线统一构建与协作约定**：一切构建依赖 `build.py` 锁定的 `Paper 26.3 #277` + `JDK 25`（严禁回退使用无公开 API 约束的内部类或未登记端口 `25974/25975`）；提交前拉取 `feat/qideng-pure-paper-26.3` 最新提交并完整保留双方提交历史。
+4. **共享基线统一构建与协作约定**：一切构建依赖 `build.py` 锁定的 `Paper 26.3 #277` + `JDK 25`（严禁回退使用无公开 API 约束的内部类或未登记端口 `25974/25975`）；提交前拉取 `main` 最新提交并完整保留双方提交历史。
 5. **可重放自动化证据门禁**：任何合入分享分支的功能提交都必须附带对应阶段测试通过结果（`verify.py`、`build.py pilot-check`、`build.py cloud`、`cloud/it.py`、`sky_verify.py`）与脱敏验收记录，并在交付前由真实图形客户端补充视觉/交互确认。
 
 ---

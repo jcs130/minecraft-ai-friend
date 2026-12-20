@@ -4,7 +4,7 @@
 
 ## 栖灯整合包 1.1.0
 
-[下载 .mrpack](https://mc.kangqiang.site/qideng/qideng-26.3-1.1.0.mrpack) · [安装说明](https://mc.kangqiang.site/#play) · [构建与验收](https://github.com/jcs130/minecraft-ai-friend/tree/feat/qideng-pure-paper-26.3/paper/qideng/portal/client)
+[下载 .mrpack](https://mc.kangqiang.site/qideng/qideng-26.3-1.1.0.mrpack) · [安装说明](https://mc.kangqiang.site/#play) · [构建与验收](https://github.com/jcs130/minecraft-ai-friend/tree/main/paper/qideng/portal/client)
 
 在支持 Modrinth 格式的启动器内导入新实例，选择 Java 25。预填多人服务器地址，保留语音、行装和资源包的个人选择。新版包含固定版本的模组索引、栖灯衣橱组件、苏溟的 CC0 雪鸢原包和一份新服务器列表。首次安装需要联网获取五个模组。旧实例可单独更新衣橱组件，避免覆盖自己的服务器列表。
 

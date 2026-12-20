@@ -13,6 +13,8 @@ import tempfile
 
 BASE=Path(__file__).resolve().parent
 EXPECTED="97eab301e33aafce3a9e3c94fdda611234bb3de687e9fa3e2503fcb153d5013c"
+PROBE_VERSION="0.5.7-rc.160-preview.360.joint.135"
+PROBE_SHA256="02cc5ca0b288d87f2567a95f1e35b1c9b9e73af3765f23f4e3f5261caf993823"
 
 
 def package_files():
@@ -48,10 +50,10 @@ def check_bundle(bundle):
     print("PASS offline package matches the entire source allowlist")
 
 
-def prepare(stage,tarball,framework):
+def prepare(stage,tarball,framework,probe=False):
     with tarball.open("rb") as f:
-        if hashlib.sha256(f.read()).hexdigest()!=EXPECTED:
-            raise ValueError("Supply the approved preview.359 tarball. No alternate or network install.")
+        if hashlib.sha256(f.read()).hexdigest()!=(PROBE_SHA256 if probe else EXPECTED):
+            raise ValueError("Unexpected SDK archive for "+(PROBE_VERSION if probe else "preview.359"))
     target=stage/"node_modules/agent-mc-world"
     with tarfile.open(tarball) as tf:
         for entry in tf:
@@ -70,6 +72,17 @@ def prepare(stage,tarball,framework):
         dest=stage/source.relative_to(BASE)
         dest.parent.mkdir(exist_ok=True,parents=True)
         shutil.copy2(source,dest)
+    # Never relax the published peer dependency. Only adjust the disposable test package.
+    manifest=stage/"package.json"
+    pkg=json.loads(manifest.read_text("utf8"))
+    if probe:
+        pkg["peerDependencies"]["agent-mc-world"]=PROBE_VERSION
+        pkg["version"]+="-probe."+PROBE_VERSION.rsplit(".",1)[1]
+        manifest.write_text(json.dumps(pkg,ensure_ascii=False,indent=2)+"\n","utf8")
+        print("Testing an unpublished adapter against "+PROBE_VERSION,flush=True)
+    installed=json.loads((target/"package.json").read_text("utf8"))
+    if installed["name"]!="agent-mc-world" or installed["version"]!=pkg["peerDependencies"]["agent-mc-world"]:
+        raise ValueError("The SDK name or version does not match the staged adapter")
     (stage/"tsconfig.json").write_text(json.dumps({
         "extends":(framework/"tsconfig.json").as_posix(),
         "compilerOptions":{"paths":{"cortico/*":[(framework/"src/*").as_posix()]},
@@ -87,7 +100,11 @@ def main():
     parser.add_argument("--cache",type=Path,default=BASE.parent/".lab")
     parser.add_argument("--accept-eula",action="store_true",help="Run the optional disposable Paper lab. I agree to https://aka.ms/MinecraftEULA")
     parser.add_argument("--social",action="store_true",help="Use the public square and an ordinary peer for the optional Paper fixture")
+    parser.add_argument("--probe-sdk",action="store_true",
+                        help="Test the pinned main SDK in a disposable prerelease adapter only")
     args=parser.parse_args()
+    if args.probe_sdk and args.bundle:
+        parser.error("--probe-sdk cannot certify a release bundle")
     if args.social and not args.accept_eula:
         parser.error("--social needs a disposable test world")
     if not __debug__ or not args.node:
@@ -98,7 +115,7 @@ def main():
     node=args.node.resolve(strict=True)
     with tempfile.TemporaryDirectory() as tmp:
         stage=Path(tmp)
-        prepare(stage,args.sdk,root)
+        prepare(stage,args.sdk,root,args.probe_sdk)
         subprocess.run([node,root/"node_modules/typescript/bin/tsc","-p",stage/"tsconfig.json"],cwd=stage,check=True)
         subprocess.run([node,"--import","tsx","scripts/extension-check.ts",stage],cwd=root,check=True)
         subprocess.run([node,"--import",(root/"node_modules/tsx/dist/loader.mjs").as_uri(),

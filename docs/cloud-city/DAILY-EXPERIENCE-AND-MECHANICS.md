@@ -1,7 +1,7 @@
 # 《栖灯云城》日常体验与核心机制细案 v1.2
 
-> **文档状态**：可编码细案 v1.2（2026-12-14 进度同步：已完成 `QiandengHudPilot v0.9.0` M1 主城全闭环实装，落地 11 表 SQLite WAL、`content.yml` 全配表、巴顿铁匠工坊 / 苏璃茶馆 / 东斗技场 4 守卫 1v1 擂台、`RECOVERY_COMPASS` 防冲突罗盘与全槽位激活、8 区快捷传送、实战软耐久磨损与整修、`/mycli [--json]` 及回环 MCP 桥接）  
-> **实施范围**：双运行世界（`hub_cloud_city` + `wild_gather`）× 首期 4 个自研 Java 模块（`QiandengHubCore`、`QiandengCombatVFX`、`QiandengjiMaidArena`、`QiandengGatherCraft`；`QiandengSpireTower` 随爬塔冻结至 `P3+`）  
+> **文档状态**：可编码细案 v1.2（2026-12-14 进度同步：已完成 `QiandengHudPilot v0.9.0` M1 主城全闭环实装，落地 11 表 SQLite WAL、`content.yml` 全配表、巴顿铁匠工坊 / 苏璃茶馆 / 东斗技场 4 守卫 1v1 擂台、`RECOVERY_COMPASS` 防冲突罗盘与全槽位激活、8 区快捷传送、实战软耐久磨损与整修、`/mycli [--json]` 及回环 MCP 桥接）<br>
+> **实施范围**：双运行世界（`hub_cloud_city` + `wild_gather`）× 首期 4 个自研 Java 模块（`QiandengHubCore`、`QiandengCombatVFX`、`QiandengjiMaidArena`、`QiandengGatherCraft`；`QiandengSpireTower` 随爬塔冻结至 `P3+`）<br>
 > **关联文档**：总策划书 [SERVER-MASTER-DESIGN.md](./SERVER-MASTER-DESIGN.md)｜内容配表 [CONTENT-TABLES-AND-FTUE.md](./CONTENT-TABLES-AND-FTUE.md)｜主城基准 [qiandeng-v3.schem](../../assets/cloud-city/qiandeng-v3.schem)｜斗技场原型 `ArenaPlugin.java`（独立工作台原型，未随本分支引入）｜UI 与主城插件 [QiandengHudPlugin.java](../../paper/integrations/qiandeng-hud-pilot/src/QiandengHudPlugin.java)｜运行时配表 [content.yml](../../paper/integrations/qiandeng-hud-pilot/content.yml)
 
 ---

@@ -1,6 +1,6 @@
 # 千灯纪：重返艾恩葛朗特
 
-> **栖灯云城 · Paper 26.3 共享开发分支**　`feat/qideng-pure-paper-26.3` 的新服入口在 [paper/qideng](paper/qideng/README.md)。浮岛与原型依赖见[联合开发说明](paper/qideng/cloud/README.md)，异机验收见[复验清单](paper/qideng/ACCEPTANCE.md)。下方为原项目历史说明，新服无需执行旧服部署脚本。
+> **共同开发入口**　千灯纪 Youer 与栖灯纯 Paper 26.3 共用 `main`。请先看[两服开发与发布](SERVER_DEVELOPMENT.md)，再按目标选择[千灯纪](paper/README.md)、[栖灯](paper/qideng/README.md)或[浮空岛](paper/qideng/cloud/README.md)。
 
 **服务器托管候选已完成联测，待维护启用：**官网选择本人原角色、自带 API Key，支持 Numen 原生循环或独立 Harness Hub + MC 核心，观战页可打字和语音交流；原 Mineflayer 保留。原角色交接、51 项服务检查及 448/447 项原生检查通过，个人模型账户和真人麦克风仍由用户验收。见[接入、边界与回滚](paper/integrations/numen-hosting/README.md)。
 
