@@ -11,7 +11,7 @@ export interface IdleWorkFacts {
     | {kind:'merge';steps:readonly [{skill:'organize';sort:false;includeHotbar:true}]}
     | {kind:'equip';steps:readonly [{skill:'equip';item:string}]}
     | {kind:'storage';steps:readonly []}
-    | {kind:'craft';iron:number;cost:number;steps:readonly {skill:'craft'|'equip';item:string}[]}
+    | {kind:'craft';iron:number;cost:number;station?:'carried'|'can-craft'|'unconfirmed';steps:readonly {skill:'craft'|'equip';item:string}[]}
   );
   /** Same fresh, optional signal as request readiness. Never authorizes consumption. */
   meal?: NonNullable<WorldRequestFacts['readiness']>['meal'];

@@ -64,6 +64,31 @@ export function idlePreparation(bot: Bot, snap: Pick<WorldSnapshot,'invSynced'|'
   }
   if (!steps.length) return;
   const parts=steps.filter(x=>x.skill==='craft').map(x=>x.item).join('、');
-  return {kind:'craft', free, iron, cost, steps,
-    note:'空护甲槽可补 '+parts+'。扣除预留后随身铁锭 '+iron+'，本版配方共需 '+cost+'。若缺甲受阻，先找可用工作台，逐件 craft→equip，按实服背包和穿戴验收。'};
+  // requestFacts uses scanBlocks:false. Never equate missing terrain data
+  // with a missing station, or dispatch a chain on the strength of ingots alone.
+  const need='空护甲槽可补 '+parts+'。扣除预留后随身铁锭 '+iron+'，本版配方共需 '+cost+'。';
+  if (available('crafting_table')>0) return {kind:'craft', free, iron, cost, station:'carried', steps,
+    note:need+'随身有工作台，确认地点允许使用。先只做一件，入包后 equip 用 item 指定同件并验收，受阻停下。'};
+  // A reserved table, planks or a server-specific recipe cannot authorize a new craft.
+  let canCraft=false;
+  const table=items.crafting_table?.id;
+  if (held('crafting_table')===0 && table!=null) {
+    try {
+      const recipes=bot.recipesAll(table,null,false as never) as unknown as CraftRecipeLike[];
+      canCraft=Array.isArray(recipes) && recipes.some(r=>{
+        if (r?.requiresTable!==false || r.result?.id!==table || r.result.count!==1) return false;
+        const input=craftNeeds(r);
+        if (input.size!==1) return false;
+        const [[id,n]]=[...input];
+        const name=bot.registry.items[id]?.name;
+        return n===4 && !!name?.endsWith('_planks') && available(name)>=n;
+      });
+    } catch { /* optional recipe unavailable: request confirmation only */ }
+  }
+  return {kind:'craft',free,iron,cost,station:canCraft?'can-craft':'unconfirmed',
+    steps:canCraft?[{skill:'craft',item:'crafting_table'}]:[],
+    note:'先解决工作台，未确认可用前不排合成护甲或穿戴。'+
+      (canCraft?'手头木板够用；若无可用工作台，先只做一个 crafting_table，核对入包。'
+        :'随身无可用工作台。就近找已有工作台，或在安全处备齐 4 块可用木板；已查无台就先补给或换地点。')+need};
+
 }

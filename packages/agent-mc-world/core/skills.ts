@@ -2942,12 +2942,25 @@ function parseStep(item: unknown, i: number, marks: MarkLookup | undefined, note
   if (typeof item !== 'object' || item === null || Array.isArray(item)) {
     return { error: `${at}不是一个对象` };
   }
-  const c = item as Record<string, unknown>;
+  let c = item as Record<string, unknown>;
   const name = str(c.skill);
   const spec = name ? SKILL_INDEX.get(name) : undefined;
   if (!spec) {
     const windowHint = name === 'window' ? '。读取窗口用 mc_window。关窗用 skill:"menu_close"。点击用 skill:"menu_click"。' : '';
     return { error: `${at}的 skill「${String(c.skill)}」不是技能表里的动作${windowHint}` };
+  }
+  // The flat step schema also exposes ride.equip. A personal equip using that
+  // spelling must never lose its item and accidentally empty the selected hand.
+  if (spec.name === 'equip' && c.equip !== undefined && (c.equip !== null || c.item == null)) {
+    const { equip, ...rest } = c;
+    const alias = str(equip);
+    if (!alias) return { error: `${at} equip 请用 item 指定非空的物品名称，未执行空手操作` };
+    if (c.item != null && str(c.item) !== alias)
+      return { error: `${at} equip 的 item 与 equip 指定了不同物品，请只用 item 指定一种；整批未执行` };
+    if (c.target != null || c.entityId != null || c.slot != null || c.windowSlot != null)
+      return { error: `${at} 自己穿戴请用 equip + item，按类型分槽；给坐骑装备请用 ride + equip，整批未执行` };
+    c = { ...rest, item: alias };
+    notes.push({ step: i + 1, field: 'equip', given: equip, kind: 'rewritten', as: `item:${JSON.stringify(alias)}` });
   }
   // Typed control/target fields cannot disappear into defaults. In particular,
   // dryRun:"true" must never become a real write, or count:1.9 become count:1.

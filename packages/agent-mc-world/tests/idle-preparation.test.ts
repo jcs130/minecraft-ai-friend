@@ -17,8 +17,11 @@ function fixture(version='1.21.1') {
 }
 describe('idle preparation uses inventory evidence, never dispatches',()=>{
   it.each(['1.21.1','1.21.11'])('prices only missing gear with the current %s recipes', version=>{
-    const {bot,snap}=fixture(version);
+    const {bot,snap,slots}=fixture(version);
+    slots[10]={type:bot.registry.itemsByName.crafting_table.id,name:'crafting_table',count:1,stackSize:64};
+    snap.inventory.push(slots[10]);
     const result=idlePreparation(bot,snap,[]);
+    expect(result).toMatchObject({station:'carried'});
     expect(result).toMatchObject({kind:'craft',iron:64,cost:19});
     expect(result?.steps.map(x=>x.skill)).toEqual(['craft','equip','craft','equip','craft','equip']);
     expect(idlePreparation(bot,snap,[{item:'iron_ingot',required:60}])).toMatchObject({cost:4});
@@ -43,6 +46,19 @@ describe('idle preparation uses inventory evidence, never dispatches',()=>{
     expect(slots[11].count).toBe(3);
     slots[41].nbt={value:'other'};
     expect(idlePreparation(bot,snap,[])).toMatchObject({kind:'storage',steps:[]});
+  });
+  it.each(['1.21.1','1.21.11'])('withholds gear steps until a station is available on %s',version=>{
+    const {bot,snap,slots}=fixture(version);
+    bot.findBlocks=()=>{throw Error('requestFacts must not scan terrain')};
+    expect(idlePreparation(bot,snap,[])).toMatchObject({station:'unconfirmed',steps:[],cost:19});
+    slots[10]={type:bot.registry.itemsByName.oak_planks.id,name:'oak_planks',count:4,stackSize:64};
+    snap.inventory.push(slots[10]);
+    expect(idlePreparation(bot,snap,[])).toMatchObject({station:'can-craft',steps:[{skill:'craft',item:'crafting_table'}]});
+    expect(idlePreparation(bot,snap,[{item:'oak_planks',required:1}])).toMatchObject({steps:[]});
+    slots[11]={type:bot.registry.itemsByName.crafting_table.id,name:'crafting_table',count:1,stackSize:64};
+    snap.inventory.push(slots[11]);
+    expect(idlePreparation(bot,snap,[{item:'crafting_table',required:1}])).toMatchObject({steps:[]});
+    expect(idlePreparation(bot,snap,[])).toMatchObject({station:'carried',cost:19});
   });
   it('offers one fresh alternative without requiring a milestone, respects risk, stale samples and pause',()=>{
     const p=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
