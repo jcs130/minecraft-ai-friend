@@ -601,6 +601,11 @@ final class DungeonManager implements Listener {
         return isParticipant(player) && pausedAt == 0 && floor == stage && committedCurrentRun()
             && inFloor(player.getLocation(), stage) && inFloor(landing, stage);
     }
+    String companionCombatScene(Player player) {
+        return companionCombatPosition(player, player.getLocation())
+            ? "tower:" + runId + ":" + floor + ":" + floorStartedAt : "";
+    }
+
     boolean companionCombatPosition(Player player, Location position) {
         return active && spawned && !cleared && pausedAt == 0 && committedCurrentRun()
             && validParticipantTarget(player) && inFloor(position, floor);
@@ -802,16 +807,25 @@ final class DungeonManager implements Listener {
     boolean isGatheringPlatform(Location at) { return inLobby(at); }
 
     private record Admission(Player player, String reason, String detail, String nextCommand,
-                             List<String> missingEquipment) {
+                             List<String> missingEquipment, String companion) {
         boolean ready() { return reason.isEmpty(); }
         boolean mayEnter() { return ready() || reason.equals("equipment_missing"); }
     }
 
     // Freeze the check-in and the absences together. Once the first teleport
     // happens, checking the platform again would report the wrong guests.
-    private record PlatformGroup(List<Admission> attendees, Set<UUID> absent) {
+    private record PlatformGroup(List<Admission> attendees, Map<UUID,String> pending) {
+        Set<UUID> absent() { return pending.keySet(); }
+        boolean solo() {
+            return TrialAssemblyFeedback.solo(attendees.stream().filter(Admission::mayEnter).count(), attendees.size(), pending.size());
+        }
+        String warning() {
+            return solo() ? "确认后将单人入场，其他队友不会自动加入。" : "";
+        }
         String absenceNotice() {
-            return "还有 " + absent.size() + " 位队友未在平台报到。等队友进入围墙再开场，或确认仅让名单中可入场者先走。";
+            var names = pending.values().stream().filter(s -> !s.isBlank()).sorted().toList();
+            return "还有 " + pending.size() + " 位队友未在平台报到" + (names.isEmpty() ? "" : "（" + String.join("、", names) + "）")
+                + "。" + warning() + "可以等队友到台内再开场。";
         }
     }
     private record MemberCheck(UUID id, String reason, List<String> missing) {}
@@ -842,7 +856,7 @@ final class DungeonManager implements Listener {
         var self = assembly.attendees().stream().filter(a -> a.player().getUniqueId().equals(starter.getUniqueId())).findFirst();
         if (self.isEmpty() || !self.get().mayEnter()) {
             entryOffers.remove(starter.getUniqueId());
-            reportAssembly(starter, self.isEmpty() ? new PlatformGroup(List.of(admission(starter)), Set.of()) : assembly, false, targetFloor, false);
+            reportAssembly(starter, self.isEmpty() ? new PlatformGroup(List.of(admission(starter)), Map.of()) : assembly, false, targetFloor, false);
             return List.of();
         }
         boolean issues = !assembly.absent().isEmpty() || assembly.attendees().stream().anyMatch(a -> !a.ready());
@@ -859,6 +873,7 @@ final class DungeonManager implements Listener {
                 offer = new EntryOffer(UUID.randomUUID(), System.currentTimeMillis() + ENTRY_REVIEW_MS,
                     starter.getWorld().getUID(), targetFloor, planned.id, memberChecks(assembly), assembly.absent());
                 entryOffers.put(starter.getUniqueId(), offer);
+                if (confirmation == null) notifyAbsent(starter, offer);
             }
             var receipt = assemblyReceipt(assembly, "confirmation_required", false, targetFloor);
             addOffer(receipt, offer);
@@ -879,10 +894,12 @@ final class DungeonManager implements Listener {
             }
             starter.sendMessage("§e[试炼集结] 尚未传送。请核对" + planned.label + "难度第" + targetFloor + "层的入场名单：");
             if (!assembly.absent().isEmpty()) starter.sendMessage("§e[试炼集结] " + assembly.absenceNotice());
+            else if (assembly.solo()) starter.sendMessage("§e[试炼集结] " + assembly.warning());
+            starter.sendMessage("§7[试炼集结] " + TrialAssemblyFeedback.RULE);
             for (Admission entry : assembly.attendees()) {
                 String message = "[试炼集结] " + entry.player().getName() + "：" + (entry.ready() ? "准备就绪"
                     : entry.detail() + (entry.mayEnter() ? "；确认后可带缺装入场" : "；确认后仍留在原地"));
-                starter.sendMessage(message);
+                starter.sendMessage(message + "。伙伴：" + TrialAssemblyFeedback.companion(entry.companion()).get("detail").getAsString());
                 if (!entry.ready() && !entry.player().getUniqueId().equals(starter.getUniqueId())) entry.player().sendMessage(message);
             }
             starter.sendMessage("§e请在 45 秒内点菜单的「确认入场」，或输入 " + command + "。也可以先去补给。");
@@ -918,7 +935,9 @@ final class DungeonManager implements Listener {
                 next = DungeonLoadoutRules.SUPPLIES;
             }
         }
-        return new Admission(player, reason, detail, next, missing);
+        String companion = reason.isEmpty() || reason.equals("equipment_missing")
+            ? CompanionTravelAccess.previewTrialCompanion(player) : "owner_unavailable";
+        return new Admission(player, reason, detail, next, missing, companion);
     }
 
     // Accepted party members still have to gather on the platform. Physical
@@ -932,8 +951,61 @@ final class DungeonManager implements Listener {
             .filter(p -> p.getUniqueId().equals(starter.getUniqueId()) || plugin.trialRescue()==null
                     || !plugin.trialRescue().accompanying(p,Set.of(starter.getUniqueId())))
             .sorted(java.util.Comparator.comparing(Player::getName)).map(this::admission).toList();
-        return new PlatformGroup(checkedIn, TrialGuide.absent(starter.getUniqueId(), allowed,
-                checkedIn.stream().map(a -> a.player().getUniqueId()).toList()));
+        Map<UUID,String> pending = new HashMap<>();
+        for (UUID id : TrialGuide.absent(starter.getUniqueId(), allowed,
+                checkedIn.stream().map(a -> a.player().getUniqueId()).toList())) {
+            Player p = availableTeammate(starter, id);
+            pending.put(id, p == null ? "" : p.getName());
+        }
+        return new PlatformGroup(checkedIn, Map.copyOf(pending));
+    }
+
+    private final TrialAssemblyFeedback.Reminders gatheringReminders = new TrialAssemblyFeedback.Reminders();
+
+    // Do not distinguish hidden players from offline ones, or disclose remote locations.
+    private Player availableTeammate(Player starter, UUID id) {
+        Player p = ResidentCli.find(id);
+        if (p == null || !p.isOnline() || p.isDead() || p.hasMetadata("NPC") || plugin.isObserver(p)
+                || p.getGameMode() == GameMode.SPECTATOR || onLobbyPlatform(p)) return null;
+        Entity member = ResidentCli.actual(p), sender = ResidentCli.actual(starter);
+        if (member == null || sender == null || member instanceof LivingEntity m && m.isInvisible()
+                || sender instanceof LivingEntity s && s.isInvisible()) return null;
+        return starter.canSee(member) && p.canSee(sender) ? p : null;
+    }
+
+    private boolean stillTeammates(Player member, UUID starter) {
+        return plugin.nativeRpg().selected() && TrialGuide.acceptedParty(member.getUniqueId(),
+            plugin.nativeRpg().party(member)).contains(starter);
+    }
+
+    private void notifyAbsent(Player starter, EntryOffer offer) {
+        if (!onLobbyPlatform(starter)) return;
+        long now = System.currentTimeMillis();
+        for (UUID id : offer.absent()) {
+            Player p = availableTeammate(starter, id);
+            if (p == null || !stillTeammates(p, starter.getUniqueId()) || plugin.isDowned(p)
+                    || plugin.pvpParticipant(p) || plugin.siteDungeons() != null && plugin.siteDungeons().isParticipant(p)
+                    || !gatheringReminders.reserve(id, now, offer.until())) continue;
+            p.sendMessage("§b[试炼集结] " + TrialAssemblyFeedback.NOTICE);
+            p.sendMessage("MC_PARTY_EVENT " + TrialAssemblyFeedback.reminder(offer.until()));
+        }
+    }
+
+    // Hosted actors can pull their own pending call through the normal arena status query.
+    private com.google.gson.JsonObject pendingAssembly(Player actor) {
+        if (active || onLobbyPlatform(actor)) return null;
+        long now = System.currentTimeMillis();
+        for (var row : entryOffers.entrySet()) {
+            EntryOffer offer = row.getValue();
+            if (offer.until() <= now || !offer.absent().contains(actor.getUniqueId())) continue;
+            Player starter = ResidentCli.find(row.getKey());
+            if (starter != null && starter.isOnline() && !starter.isDead() && onLobbyPlatform(starter)
+                    && availableTeammate(starter, actor.getUniqueId()) != null && stillTeammates(actor, row.getKey())
+                    && stillTeammates(starter, actor.getUniqueId())
+                    && currentOffer(starter, offer.floor(), platformAssembly(starter)) == offer)
+                return TrialAssemblyFeedback.reminder(offer.until());
+        }
+        return null;
     }
 
     private boolean needsFirstHunt(Player starter) {
@@ -978,6 +1050,12 @@ final class DungeonManager implements Listener {
         out.addProperty("schemaVersion", 1); out.addProperty("phase", phase);
         out.addProperty("groupRule", TrialGuide.GROUP_RULE); out.addProperty("runStarted", started);
         out.addProperty("absentCount", assembly.absent().size());
+        out.add("absentMembers", TrialAssemblyFeedback.absentees(assembly.pending()));
+        out.addProperty("companionRule", TrialAssemblyFeedback.RULE);
+        if (!started && !phase.equals("blocked") && !phase.equals("result")) {
+            out.addProperty("wouldEnterAlone", assembly.solo());
+            if (assembly.solo()) out.addProperty("soloWarning", assembly.warning());
+        }
         out.addProperty("registeredCount", assembly.attendees().size() + assembly.absent().size());
         if (!assembly.absent().isEmpty()) {
             out.addProperty("absenceReason", "party_member_not_checked_in");
@@ -999,6 +1077,7 @@ final class DungeonManager implements Listener {
             row.addProperty("status", status); row.addProperty("reason", arrived ? "" : status.equals("transfer_failed") ? "teleport_failed" : entry.reason());
             if (!entry.missingEquipment().isEmpty()) row.addProperty("warningReason", "equipment_missing");
             row.addProperty("canEnterOnConfirmation", entry.mayEnter());
+            row.add("companion", TrialAssemblyFeedback.companion(entry.companion()));
             row.addProperty("detail", status.equals("transfer_failed") ? "传送未成功，未加入本场；请核对落点与传送拦截" : entry.detail());
             row.addProperty("nextCommand", entry.nextCommand());
             row.add("missingEquipment", new com.google.gson.Gson().toJsonTree(entry.missingEquipment())); rows.add(row);
@@ -1015,8 +1094,10 @@ final class DungeonManager implements Listener {
         var assembly = platformAssembly(viewer);
         if (onLobbyPlatform(viewer)) lines.add("本队从第 " + scheduledFirstFloor(viewer, assembly) + " 层开场");
         if (onLobbyPlatform(viewer) && !assembly.absent().isEmpty()) lines.add("§e" + assembly.absenceNotice());
+        else if (onLobbyPlatform(viewer) && assembly.solo()) lines.add("§e" + assembly.warning());
         for (Admission entry : assembly.attendees().stream().limit(8).toList())
-            lines.add(entry.player().getName() + "：" + (entry.ready() ? "已就绪" : entry.detail()));
+            lines.add(entry.player().getName() + "：" + (entry.ready() ? "已就绪" : entry.detail()) + "。伙伴："
+                + TrialAssemblyFeedback.companion(entry.companion()).get("detail").getAsString());
         if (assembly.attendees().size() > 8) lines.add("其余 " + (assembly.attendees().size()-8) + " 人见 /mycli arena status --json");
         if (!onLobbyPlatform(viewer)) lines.add("请先进入围墙内集合平台或站在管理员「祁岳」旁；桥上不计入队伍");
         lines.add("点击时重新检查；全队采用你选定的难度");
@@ -1026,7 +1107,7 @@ final class DungeonManager implements Listener {
     private void reportAssembly(Player starter, PlatformGroup assembly, boolean started, int targetFloor, boolean attempted) {
         var receipt = assemblyReceipt(assembly, attempted ? "result" : "blocked", started, targetFloor);
         starter.sendMessage("§6[试炼集结] " + (started ? "已入场 " + receipt.get("enteredCount").getAsInt() + " 人，从第 " + targetFloor + " 层开场。" : "本场未启动。")
-            + "仅发起人与平台上的已组队队友入场，各自伙伴随行。未入场者可补齐条件后再支援队友。");
+            + "仅发起人与平台上的已组队队友入场。伙伴随行以前置授权及实际到场为准。");
         for (var element : receipt.getAsJsonArray("members")) {
             var row = element.getAsJsonObject(); String status = row.get("status").getAsString();
             String result = status.equals("entered") ? "已入场" : status.equals("not_started") ? "已就绪，本场未启动"
@@ -1106,6 +1187,8 @@ final class DungeonManager implements Listener {
         Location at = player.getLocation();
         boolean onEntranceBridge=sameWorld(at) && Math.abs(at.getBlockX()-X)<=2 && at.getBlockZ()>=Z-23 && at.getBlockZ()<=Z-12
                 && at.getY()>=LOBBY_Y && at.getY()<=LOBBY_Y+5;
+        var gathering = pendingAssembly(player);
+        if (gathering != null) out.add("assemblyReminder", gathering);
         if(onEntranceBridge)out.add("walkTarget",JSON.toJsonTree(Map.of("world","world","x",X,"y",LOBBY_Y+1,"z",Z-9)));
         if (onEntranceBridge && Set.of("reach_trial_entrance", "travel_mana_required", "mana_unknown").contains(out.get("reason").getAsString())) {
             out.addProperty("reason", "enter_gathering_platform");
@@ -1165,7 +1248,7 @@ final class DungeonManager implements Listener {
                 addOffer(receipt, offer);
                 out.addProperty("nextCommand", receipt.get("nextCommand").getAsString());
                 out.addProperty("nextAction", !roster.absent().isEmpty() ? roster.absenceNotice()
-                        : "核对点名名单，确认后缺装队员可一起进入第 " + targetFloor + " 层。");
+                        : roster.solo() ? roster.warning() : "核对点名名单，确认后缺装队员可一起进入第 " + targetFloor + " 层。");
             }
             out.add("assembly", receipt);
         }
@@ -1560,7 +1643,7 @@ final class DungeonManager implements Listener {
             starter.sendMessage(ChatColor.YELLOW + "试炼暂不可开场，还需 " + ((remainingCooldown + 999) / 1000) + " 秒。");
             return;
         }
-        PlatformGroup assembly = onLobbyPlatform(starter) ? platformAssembly(starter) : new PlatformGroup(List.of(admission(starter)), Set.of());
+        PlatformGroup assembly = onLobbyPlatform(starter) ? platformAssembly(starter) : new PlatformGroup(List.of(admission(starter)), Map.of());
         List<Player> group = reviewEntry(starter, assembly, REST_FLOOR, confirmation);
         if (group.isEmpty()) return;
         participants.clear(); mobs.clear();

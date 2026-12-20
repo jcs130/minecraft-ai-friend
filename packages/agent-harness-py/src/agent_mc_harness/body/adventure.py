@@ -394,6 +394,21 @@ def game_result(result, name: str, args: dict, *, account=None, body_id=None, pe
                 explanation = str(guide.get("nextAction") or row.get("nextAction") or "Check entry equipment.")[:350]
                 missing = re.match(r"缺少[：:]?([^。；]+)", explanation)
                 details["missingEquipment"] = row.get("missingEquipment") or (missing[1].split("、") if missing else [])
+    if kind == "trial" and name == QUERY:
+        # Only a fresh, self-addressed status reply can advise the hosted actor.
+        # Never interpret a party notification as consent to move, pay or start.
+        now_ms = int(time() * 1000)
+        for tag, row in records:
+            if tag != "MC_TRIAL_STATE" or not isinstance(row, dict) or "assemblyReminder" not in row:
+                continue
+            notice = row.pop("assemblyReminder")
+            if (not recovered and not refused and account and row.get("recipient") == account
+                    and row.get("active") is False and row.get("participant") is False
+                    and isinstance(notice, dict) and notice.get("schemaVersion") == 1
+                    and notice.get("event") == "trial_assembly" and notice.get("requiresSelfCheckIn") is True
+                    and type(notice.get("expiresAtMs")) is int and now_ms < notice["expiresAtMs"] <= now_ms + 45_000):
+                details["assemblyReminder"] = {"requiresSelfCheckIn": True, "expiresAtMs": notice["expiresAtMs"]}
+                explanation = "同队试炼正在集结。如愿参加，请自己到围墙内的集合台报到。未签到不会自动入场。"
     if kind == "trial" and any(tag == "MC_TRIAL_STATE" and isinstance(row, dict)
                                and row.get("reason") == "trial_busy" for tag, row in records):
         explanation = "A run is active. Ask in party chat whether your teammate is in it. You can reinforce a participating teammate once equipped."

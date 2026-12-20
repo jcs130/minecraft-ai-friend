@@ -1,0 +1,109 @@
+--- a/NativeMaidOwnerTravel.java
++++ b/NativeMaidOwnerTravel.java
+@@ -156,2 +156,4 @@
+-            if (range > 0 && ((personal && crossWorld) || from != null && source.distanceSquared(from) <= range * range)) {
+-                companions.add(new Candidate(id, personal ? source : null));
++            boolean trialFollow = trialStage > 0 && canRecoverFollowing(maid)
++                    && (from == null || source.distanceSquared(from) <= 64.0 * 64.0);
++            if (trialFollow || (range > 0 && ((personal && crossWorld) || from != null && source.distanceSquared(from) <= range * range))) {
++                companions.add(new Candidate(id, (personal || trialStage > 0) ? source : null));
+@@ -186,0 +189,4 @@
++        return canRecoverFollowing(plugin, maid);
++    }
++
++    private static boolean canRecoverFollowing(HybridMaidPlugin plugin, EntityMaid maid) {
+@@ -187,0 +194,2 @@
++        boolean personalOrGuide = plugin.personalTravel(id)
++            || (maid.getOwnerUUID() != null && maid.getOwnerUUID().equals(plugin.guideOwner(id)));
+@@ -190 +198,2 @@
+-            && !plugin.editingMaidInventory(maid) && !plugin.workshops().busy(id) && idleOrAutoDefending(maid);
++            && !plugin.editingMaidInventory(maid) && !plugin.workshops().busy(id)
++            && (idleOrAutoDefending(maid) || (personalOrGuide && maid.getTask() instanceof IAttackTask));
+@@ -306 +315 @@
+-                    owner.sendMessage("[伙伴·随行] 附近没有安全落点。请站到有实心地面和两格净空的地方，再用 /qdcompanion recall 召回。");
++                    owner.sendMessage("[伙伴·随行] 附近没有安全落点。请站到有实心地面和两格净空的地方，再用 /qdmaid recall 召回。");
+@@ -310 +319,3 @@
+-                    owner.sendMessage("[伙伴·随行] 尚未确认伙伴到达。请用 /qdcompanion list 查看原伙伴，再用 /qdcompanion recall 召回。");
++                    owner.sendMessage("[伙伴·随行] 尚未确认伙伴到达。请用 /qdmaid list 查看原引导伙伴，再用 /qdmaid recall 召回。");
++                } else if (trip.trialStage() > 0) {
++                    plugin.notifyTrialEvent(id, ownerId, "floor_enter", String.valueOf(trip.trialStage()));
+@@ -373,0 +385 @@
++        if (canRecoverFollowing(plugin, body) && distance <= 64.0 * 64.0) return "eligible_to_follow";
+@@ -453,3 +465,16 @@
+-        return floor.isSolid() && floor.isOccluding() && world.getBlockAt(x,y,z).getType().isAir()
+-            && world.getBlockAt(x,y+1,z).getType().isAir()
+-            && !Set.of(Material.MAGMA_BLOCK,Material.CACTUS,Material.CAMPFIRE,Material.SOUL_CAMPFIRE).contains(floor);
++        if (!floor.isSolid()) return false;
++        if (Set.of(Material.MAGMA_BLOCK,Material.CACTUS,Material.CAMPFIRE,Material.SOUL_CAMPFIRE,
++                Material.SWEET_BERRY_BUSH,Material.POWDER_SNOW,Material.POINTED_DRIPSTONE).contains(floor)) return false;
++        boolean floorOk = floor.isOccluding();
++        if (!floorOk) {
++            String n = floor.name();
++            floorOk = n.endsWith("_SLAB") || n.endsWith("_STAIRS") || n.contains("GLASS") && !n.endsWith("_PANE")
++                    || n.endsWith("_BLOCK") || n.equals("SEA_LANTERN") || n.equals("ICE") || n.equals("PACKED_ICE")
++                    || n.equals("BLUE_ICE") || n.equals("AMETHYST_BLOCK") || n.equals("BUDDING_AMETHYST")
++                    || n.equals("GLOWSTONE") || n.equals("BEACON") || n.equals("FROSTED_ICE")
++                    || n.equals("DIRT_PATH") || n.equals("FARMLAND") || n.equals("SOUL_SAND") || n.equals("MUD");
++        }
++        Material feet = world.getBlockAt(x, y, z).getType();
++        Material head = world.getBlockAt(x, y + 1, z).getType();
++        boolean feetOpen = feet.isAir() || feet.name().endsWith("_CARPET") || feet == Material.SNOW;
++        return floorOk && feetOpen && head.isAir();
+--- a/NativeMaidSpeech.java
++++ b/NativeMaidSpeech.java
+@@ -58,0 +59 @@
++        final Map<UUID,MaidVoiceSpeakerBinding.Projection> publishedBindings=new HashMap<>();
+@@ -111 +112 @@
+-            if(allowed!=null&&!allowed.contains(p.getUniqueId())||!p.canSee(maid.getBukkitEntity())||!MaidConversationRange.hears(maid,p))continue;
++            if(allowed!=null&&!allowed.contains(p.getUniqueId())||!plugin.canSeeMaid(p,maid)||!MaidConversationRange.hears(maid,p))continue;
+@@ -222 +223 @@
+-            Player p=Bukkit.getPlayer(entry.getKey());if(p==entry.getValue().player&&p.isOnline()&&p.getWorld().getUID().equals(job.world)&&p.canSee(job.maid.getBukkitEntity())&&MaidConversationRange.hears(job.maid,p))ids.add(p.getUniqueId());
++            Player p=Bukkit.getPlayer(entry.getKey());if(p==entry.getValue().player&&p.isOnline()&&p.getWorld().getUID().equals(job.world)&&plugin.canSeeMaid(p,job.maid)&&MaidConversationRange.hears(job.maid,p))ids.add(p.getUniqueId());
+@@ -224 +225,20 @@
+-        if(job.spatial!=null&&api!=null&&job.world.equals(job.maid.getBukkitEntity().getWorld().getUID()))job.spatial.updateLocation(api.createPosition(job.maid.getX(),job.maid.getEyeY(),job.maid.getZ()));
++        if(job.spatial!=null&&api!=null&&job.world.equals(job.maid.getBukkitEntity().getWorld().getUID())){
++            job.spatial.updateLocation(api.createPosition(job.maid.getX(),job.maid.getEyeY(),job.maid.getZ()));
++            publishBindings(job);
++        }
++    }
++
++    private void publishBindings(Job job){
++        job.publishedBindings.keySet().retainAll(job.audible);
++        for(UUID id:job.audible){
++            Player listener=job.listeners.get(id).player();
++            if(!listener.getListeningPluginChannels().contains(MaidVoiceSpeakerBinding.CHANNEL))continue;
++            try{
++                var projection=plugin.trackedVoiceProjection(listener,job.maid);
++                if(projection.equals(job.publishedBindings.get(id)))continue;
++                byte[] payload=MaidVoiceSpeakerBinding.encode(job.channel,id,maidId,job.request,job.kind,
++                        job.maid.level().dimension().location().toString(),projection);
++                listener.sendPluginMessage(plugin,MaidVoiceSpeakerBinding.CHANNEL,payload);
++                job.publishedBindings.put(id,projection);
++            }catch(RuntimeException unavailable){/* Optional attribution must never interrupt SVC playback. */}
++        }
+@@ -251 +271 @@
+-            finishRecord(job,"playing","");job.player.startPlaying();
++            finishRecord(job,"playing","");publishBindings(job);job.player.startPlaying();
+@@ -273 +293,3 @@
+-        result.addProperty("transport","simple_voice_chat_position");result.addProperty("connectedListeners",job.listeners.size());
++        result.addProperty("transport","simple_voice_chat_position");result.addProperty("speakerUuid",maidId.toString());
++        if(job.channel!=null)result.addProperty("channelId",job.channel.toString());
++        result.addProperty("connectedListeners",job.listeners.size());
+@@ -286,0 +309 @@
++        if (com.github.tartaricacid.touhoulittlemaid.config.subconfig.MaidConfig.GLOBAL_MAID_SOUND_FREQUENCY.get() <= 0) return;
+@@ -291 +314 @@
+-            .filter(p -> p.isOnline() && !p.isDead() && p.canSee(maid.getBukkitEntity()) && MaidConversationRange.hears(maid,p)).toList();
++            .filter(p -> p.isOnline() && !p.isDead() && plugin.canSeeMaid(p, maid) && MaidConversationRange.hears(maid,p)).toList();
+@@ -308 +331,3 @@
+-        submit(maid,operation,text,"combat",null);
++        Set<UUID> recipients = new HashSet<>();
++        for (Player listener : audience) recipients.add(listener.getUniqueId());
++        submit(maid,operation,text,"combat",recipients);
+@@ -320 +345 @@
+-        List<Player> audience=maid.getBukkitEntity().getLocation().getNearbyPlayers(MaidConversationRange.PARTNER).stream().filter(p->p.isOnline()&&!p.isDead()&&p.getGameMode()!=org.bukkit.GameMode.SPECTATOR&&p.canSee(maid.getBukkitEntity())&&MaidConversationRange.hears(maid,p)).toList();
++        List<Player> audience=maid.getBukkitEntity().getLocation().getNearbyPlayers(MaidConversationRange.PARTNER).stream().filter(p->p.isOnline()&&!p.isDead()&&p.getGameMode()!=org.bukkit.GameMode.SPECTATOR&&plugin.canSeeMaid(p,maid)&&MaidConversationRange.hears(maid,p)).toList();
+--- a/TrialCompanionPreview.java
++++ b/TrialCompanionPreview.java
+@@ -26 +26 @@
+-        if (!plugin.trialPartner(owner, body)) return "not_authorized";
++        if (plugin.guideRecallPending(id)) return "not_authorized";

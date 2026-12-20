@@ -80,6 +80,27 @@ public final class CompanionTravelAccess {
             && !plugin.namedTravelActivityArea(partner.getLocation()) && !plugin.namedTravelActivityArea(landing);
     }
 
+    // Opaque server-only identity of a live combat room. Never exposed to clients.
+    public static String companionCombatScene(Player player) {
+        if (!Bukkit.isPrimaryThread() || player == null || !player.isOnline() || player.isDead()
+                || !(Bukkit.getPluginManager().getPlugin("AgentFriend") instanceof AgentFriendPlugin plugin)
+                || !plugin.isEnabled() || !plugin.nativeRpgMayAct(player) || plugin.isDowned(player)) return "";
+        String tower = plugin.dungeon().companionCombatScene(player);
+        return !tower.isEmpty() || plugin.siteDungeons() == null ? tower : plugin.siteDungeons().companionCombatScene(player);
+    }
+
+    static String previewTrialCompanion(Player owner) {
+        var bridge = Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
+        if (bridge == null || !bridge.isEnabled() || !Bukkit.isPrimaryThread()) return "unverified";
+        try {
+            var type = Class.forName("local.tlmcompat.hybrid.TrialCompanionPreview", false, bridge.getClass().getClassLoader());
+            Object result = type.getMethod("inspect", Player.class).invoke(null, owner);
+            return result instanceof String s ? s : "unverified";
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            return "unverified"; // Optional bridge, including independent rollback.
+        }
+    }
+
     static void followTrialTransfer(Player partner, Location from, int stage) {
         var maids=Bukkit.getPluginManager().getPlugin("QiandengjiMaidBridge");
         if (maids == null || !maids.isEnabled()) return;

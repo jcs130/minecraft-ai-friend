@@ -365,7 +365,20 @@ final class NativeMaidOwnerTravel implements Listener {
         return owner.isOnline() && !owner.isDead() && owner.getGameMode() != GameMode.SPECTATOR;
     }
 
+    static String trialDeparture(HybridMaidPlugin plugin, Player owner, UUID id) {
+        if (!canTravel(owner)) return "owner_unavailable";
+        EntityMaid body = followingMaid(plugin, id, owner.getUniqueId(), owner.getWorld());
+        if (body == null) return "not_following";
+        int range = departureRange(body);
+        double distance = body.getBukkitEntity().getLocation().distanceSquared(owner.getLocation());
+        return range > 0 && distance <= range * range ? "eligible_to_follow" : "out_of_range";
+    }
+
     private EntityMaid followingMaid(UUID id, UUID ownerId, World source) {
+        return followingMaid(plugin, id, ownerId, source);
+    }
+
+    private static EntityMaid followingMaid(HybridMaidPlugin plugin, UUID id, UUID ownerId, World source) {
         if(!plugin.nativeTravelAllowed(id) || local.qdj.maids.brain.ResidentBodyAccess.managesCompanionMovement(id))return null;
         EntityMaid maid = HybridMaidPlugin.nativeMaid(Bukkit.getEntity(id));
         boolean personal = plugin.personalTravel(id);

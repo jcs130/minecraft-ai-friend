@@ -3789,6 +3789,11 @@ final class SiteDungeonManager implements Listener {
             && position.getWorld().equals(player.getWorld()) && player.getWorld().getName().equals(run.site.world())
             && run.room().contains(player.getLocation()) && run.room().contains(position);
     }
+    String companionCombatScene(Player player) {
+        Run run = own(player);
+        return companionCombatPosition(run, player, player.getLocation()) ? "site:" + run.id + ":" + run.stage : "";
+    }
+
     boolean companionCombatPosition(Player player, Location position) {
         return companionCombatPosition(own(player), player, position);
     }

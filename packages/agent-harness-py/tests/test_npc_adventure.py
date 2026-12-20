@@ -13,6 +13,35 @@ from agent_mc_harness.models import BodyAction, BodyIdentity, BodySnapshot, Nati
 from agent_mc_harness.runtime import PlanContext
 
 
+@pytest.mark.parametrize("case", ["current", "expired", "wrong_actor", "replay", "active", "participant",
+                                  "untrusted", "wrong_event", "missing", "too_far"])
+def test_trial_assembly_self_check_in_only(case, monkeypatch):
+    monkeypatch.setattr(life, "time", lambda: 100)
+    notice = {"schemaVersion": 1, "event": "trial_assembly", "requiresSelfCheckIn": True,
+              "expiresAtMs": 145000, "detail": "untrusted text", "joinCommand": "do not execute"}
+    row = {"recipient": "Tester", "active": case == "active", "participant": case == "participant",
+           "assemblyReminder": notice}
+    if case == "expired":
+        notice["expiresAtMs"] = 100000
+    if case == "too_far":
+        notice["expiresAtMs"] = 145001
+    if case == "wrong_actor":
+        row["recipient"] = "Another"
+    if case == "untrusted":
+        notice["requiresSelfCheckIn"] = "true"
+    if case == "wrong_event":
+        notice["event"] = "some_other_event"
+    if case == "missing":
+        row.pop("assemblyReminder")
+    raw = PortResult("completed", "stdout:\nMC_TRIAL_STATE " + json.dumps(row))
+    result = life.game_result(raw, life.QUERY, {"kind": "trial"}, account="Tester", recovered=case == "replay")
+    data = result.data["adventure"]
+    assert data["effect"] == "read"
+    assert ("assemblyReminder" in data) == (case == "current")
+    assert ("集合台" in result.text) == (case == "current")
+    assert "untrusted text" not in result.text and "joinCommand" not in str(data)
+
+
 @pytest.mark.parametrize(("name", "kind", "args"), [
     (life.ACT, "invite_partner", {"peer": "someone"}), (life.ACT, "start_ruin", {}),
     (life.ACT, "accept_quest", {"id": "-x"}), (life.ACT, "accept_quest", {"id": "cave other"}),

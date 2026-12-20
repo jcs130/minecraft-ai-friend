@@ -53,6 +53,8 @@ final class NativeMaidSpeech implements AutoCloseable {
         final EntityMaid maid;final String request,text,kind;final UUID world;final Map<UUID,Stamp> listeners;final MaidVoiceClips.Clip original;
         volatile Set<UUID> audible=Set.of();volatile boolean cancelled,exhausted;boolean finished;final AtomicInteger offers=new AtomicInteger();
         final long created = System.nanoTime();
+        TrialWarning warning;
+        long warningReadyNs, warningPlayingNs;
         AudioPlayer player;OpusEncoder encoder;UUID channel;LocationalAudioChannel spatial;Future<?> media;int offset;
         final UUID turn=UUID.randomUUID();
         short[] prepared;
@@ -110,7 +112,7 @@ final class NativeMaidSpeech implements AutoCloseable {
             var c=current.getConnectionOf(p.getUniqueId());if(c!=null&&c.isInstalled()&&c.isConnected()&&!c.isDisabled())result.put(p.getUniqueId(),new Stamp(p,p.getWorld().getUID()));
         }return result;
     }
-    void reply(EntityMaid maid,String operation,String text,Set<UUID> allowed){submit(maid,MaidReplyReceipt.requestId(operation),text,"reply",allowed);}
+    void reply(EntityMaid maid,String operation,String text,Set<UUID> allowed){submit(maid,MaidReplyReceipt.requestId(operation),text,"reply",allowed,null,TrialWarning.matches(operation));}
     JsonObject replyState(EntityMaid maid,String operation,String spoken){
         return MaidReplyReceipt.read(receipts,maid.getUUID(),maid.getOwnerUUID(),operation,spoken,describe(maid));
     }
@@ -132,6 +134,9 @@ final class NativeMaidSpeech implements AutoCloseable {
         submit(maid,request,raw,kind,allowed,null);
     }
     private void submit(EntityMaid maid,String request,String raw,String kind,Set<UUID> allowed,MaidVoiceClips.Clip original){
+        submit(maid,request,raw,kind,allowed,original,false);
+    }
+    private void submit(EntityMaid maid,String request,String raw,String kind,Set<UUID> allowed,MaidVoiceClips.Clip original,boolean healthWarning){
         if(!valid(maid)||request.length()>48)return;
         String text=kind.equals("social_reply")?raw.strip():MaidShortReply.text(raw);if(text.isEmpty())return;
         if(!MaidCombatSpeech.lowPriority(kind))nextAmbient=System.nanoTime()+MaidAmbientPolicy.GLOBAL_GAP;
@@ -148,6 +153,11 @@ final class NativeMaidSpeech implements AutoCloseable {
             if(receipts.read(maidId,request)!=null)return; // Never replay a voice whose outcome survived restart.
             receipts.reserve(maidId,ownerId,request,"speech",voice+"\n"+kind+"\n"+text+(original==null?"":"\n"+original.sourceSha256()));
             Job job=new Job(maid,request,text,kind,listeners,original);
+            if (healthWarning) {
+                job.warning = new TrialWarning(ownerId, combatScene(Bukkit.getPlayer(ownerId)), job.created);
+                String reason = staleWarning(job);
+                if (!reason.isEmpty()) { finish(job,"skipped",reason); return; }
+            }
             if(listeners.isEmpty()){finish(job,"skipped","no_connected_voice_listener");return;}
             if(active!=null&&MaidCombatSpeech.lowPriority(active.kind)&&!MaidCombatSpeech.lowPriority(kind))cancel("ambient_interrupted_for_reply");
             if(active!=null){
@@ -162,7 +172,31 @@ final class NativeMaidSpeech implements AutoCloseable {
             begin(job);
         }catch(Exception error){if(active!=null&&active.request.equals(request))active=null;lastState="unknown";lastReason="speech_receipt_unavailable_no_replay";}
     }
+    // Bukkit state is read only from the server thread, never in the synthesis or audio workers.
+    private static String combatScene(Player player) {
+        if (player == null || !Bukkit.isPrimaryThread()) return "";
+        var af = Bukkit.getPluginManager().getPlugin("AgentFriend");
+        if (af == null || !af.isEnabled()) return "";
+        try {
+            var access = Class.forName("org.afuhome.agentfriend.CompanionTravelAccess", false, af.getClass().getClassLoader());
+            Object result = access.getMethod("companionCombatScene", Player.class).invoke(null, player);
+            return result instanceof String scene ? scene : "";
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            return ""; // Older AF or rollback: suppress only unverified low-health audio.
+        }
+    }
+    private String staleWarning(Job job) {
+        if (job.warning == null) return "";
+        Player owner = Bukkit.getPlayer(job.warning.owner());
+        if (owner == null || !owner.isOnline() || owner.isDead() || !valid(job.maid)
+                || !job.world.equals(owner.getWorld().getUID()) || !job.world.equals(job.maid.getBukkitEntity().getWorld().getUID())
+                || !MaidConversationRange.within(job.maid,owner,24)) return "warning_owner_unavailable";
+        return job.warning.stale(job.maid.getOwnerUUID(), combatScene(owner), owner.getHealth(), owner.getMaxHealth(),
+                System.nanoTime(), job.player != null);
+    }
     private void begin(Job job){
+        String reason = staleWarning(job);
+        if (!reason.isEmpty()) { finish(job,"skipped",reason); return; }
         active=job;
         lastSpeech=System.nanoTime();
         try{
@@ -190,7 +224,11 @@ final class NativeMaidSpeech implements AutoCloseable {
         if(job.spatial!=null&&api!=null&&job.world.equals(job.maid.getBukkitEntity().getWorld().getUID()))job.spatial.updateLocation(api.createPosition(job.maid.getX(),job.maid.getEyeY(),job.maid.getZ()));
     }
     private void play(Job job,short[] pcm){
-        if(job!=active)return;refresh(job);
+        if(job!=active)return;
+        if (job.warning != null && job.warningReadyNs == 0) job.warningReadyNs = System.nanoTime();
+        String reason = staleWarning(job);
+        if (!reason.isEmpty()) { finish(job,"skipped",reason); return; }
+        refresh(job);
         if(job.kind.equals("combat")&&!MaidCombatSpeech.fresh(job.created,System.nanoTime())){finish(job,"skipped","combat_scene_expired");return;}
         if(job.audible.isEmpty()||api==null){finish(job,"cancelled","audience_or_entity_changed");return;}
         try{
@@ -209,6 +247,7 @@ final class NativeMaidSpeech implements AutoCloseable {
                 if(job.offset>=pcm.length){job.exhausted=true;return null;}short[] frame=new short[960];int n=Math.min(960,pcm.length-job.offset);volume.copy(pcm,job.offset,frame,n);job.offset+=n;return frame;
             });
             job.player.setOnStopped(()->{job.encoder.close();main(()->finish(job,job.exhausted&&!job.cancelled?"sent":"cancelled",job.exhausted&&!job.cancelled?(job.offers.get()>0?"hearing_unverified":"no_packet_receiver"):"playback_interrupted"));});
+            if (job.warning != null) job.warningPlayingNs = System.nanoTime();
             finishRecord(job,"playing","");job.player.startPlaying();
         }catch(Exception error){if(job.encoder!=null)job.encoder.close();finish(job,"failed","playback_unavailable_no_replay");}
     }
@@ -222,6 +261,12 @@ final class NativeMaidSpeech implements AutoCloseable {
     }
     private void finishRecord(Job job,String state,String reason)throws Exception{
         JsonObject result=new JsonObject();result.addProperty("voice",voice);result.addProperty("kind",job.kind);result.addProperty("reason",reason);result.addProperty("packetOffers",job.offers.get());result.addProperty("hearingVerified",false);result.addProperty("retryAllowed",false);
+        if (job.warning != null) {
+            result.addProperty("callout", "owner_low_hp");
+            result.addProperty("ageMs", (System.nanoTime() - job.created) / 1_000_000L);
+            if (job.warningReadyNs != 0) result.addProperty("audioReadyAfterMs", (job.warningReadyNs - job.created) / 1_000_000L);
+            if (job.warningPlayingNs != 0) result.addProperty("playbackAfterMs", (job.warningPlayingNs - job.created) / 1_000_000L);
+        }
         result.addProperty("audioSource",job.original==null?"server_tts":"original_chinese_maid_pack");
         result.addProperty("voiceGainDb",gainDb);
         if(job.original!=null)result.addProperty("originalAudioSha256",job.original.sourceSha256());
@@ -289,6 +334,14 @@ final class NativeMaidSpeech implements AutoCloseable {
     void tick(){
         EntityMaid maid=HybridMaidPlugin.nativeMaid(Bukkit.getEntity(maidId));
         if(maid==null||!valid(maid)){cancelWaiting("companion_unavailable");cancel("companion_unavailable");return;}
+        if (active != null) {
+            String reason = staleWarning(active);
+            if (!reason.isEmpty()) cancel(reason);
+        }
+        if (waiting.peek() != null) {
+            String reason = staleWarning(waiting.peek().item());
+            if (!reason.isEmpty()) cancelWaiting(reason);
+        }
         if(active!=null){refresh(active);if(active.audible.isEmpty())cancel("audience_left");else if(active.prepared!=null)play(active,active.prepared);}
         var next=waiting.peek();
         if(next!=null&&next.expired(System.nanoTime())){waiting.take();finish(next.item(),"skipped","reply_wait_expired");}
