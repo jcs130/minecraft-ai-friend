@@ -261,6 +261,7 @@ import {
   DEFAULT_NO_FIGHT, DEFAULT_REPORT_ONLY, isEnvironmentReflexPolicy, parsePolicy, policyNoteText,
   renderFightRollback, renderPolicy, renderPolicyChange, renderPolicyEnv, PolicyBook, type TravelPrefer,
 } from './policy.ts';
+import { CooperationFocus, type CooperationChannel } from './cooperation-focus.ts';
 import { SocialRosterBook } from './social-roster.ts';
 import { markShowWindowClosed, nativeGuiPresented, type ShowTempo } from './show.ts';
 import { MinecraftLog, type MinecraftLogEntry } from './log.ts';
@@ -1330,6 +1331,11 @@ export class MinecraftWorld implements World {
   } | null {
     const parsed = chatDeliveryMessage(line);
     if (!parsed) return null;
+    if (parsed.to && this.bridge?.bot && this.cooperationFocus) {
+      const bot=this.bridge.bot;
+      const hold=this.cooperationFocus.refusal(this.helpScope(bot),parsed.to,bot.players?.[parsed.to]?.uuid,parsed.text,now);
+      if(hold)return {...hold,dedup:true};
+    }
     if (parsed.channel === 'public' && this.pacedDrafts.matches(parsed.text, undefined, now)) {
       return { remainingMs: 1_000, reason:'该公屏草稿已因防刷屏结束，未排队。请勿换词重发。' };
     }
@@ -1836,6 +1842,18 @@ export class MinecraftWorld implements World {
 
   private learningRealm(realm: string) {
     return this.cfg.activeServer ? JSON.stringify([realm,this.cfg.activeServer]) : realm;
+  }
+  private readonly cooperationFocus = new CooperationFocus();
+  private helpScope(bot: Bot) {
+    const world = readWorldIdentity(bot);
+    return world.key ? JSON.stringify([this.socialScope(),world.key,world.uuid,this.connectionGeneration]) : '';
+  }
+  /** The transport must verify the account and intended audience before calling. */
+  protected notePeerPlan(account:string,channel:CooperationChannel,text:string,now=Date.now()) {
+    const bot=this.bridge?.bot;
+    const uuid=bot?.players?.[account]?.uuid;
+    if(!bot||!uuid||!this.cooperationFocus||account.toLowerCase()===bot.username?.toLowerCase())return false;
+    return this.cooperationFocus.observe(this.helpScope(bot),account,uuid,channel,text,now);
   }
   private socialScope() {
     const server = this.serverRealmKey();
@@ -2712,7 +2730,8 @@ export class MinecraftWorld implements World {
       const key=account.toLowerCase();
       const availableAt=this.policy.get().chatListen==='all'||now-(this.lastWhisperFrom.get(key)??0)<=600_000 ? 0 :
         Math.max(this.nextUnsolicitedWhisper(),(this.lastUnsolicitedWhisperTo.get(key)??-Infinity)+900_000);
-      return [{account, directContact, availableAt, familiarity:directContact ? profile.familiarity : 0}];
+      const deferred = this.cooperationFocus?.availableAt(this.helpScope(bot),account,uuid,now) ?? 0;
+      return [{account, directContact, availableAt:Math.max(availableAt,deferred), familiarity:directContact ? profile.familiarity : 0}];
     });
     return this.feasibility.evaluate(this.requirementScope(need),need,online,now);
   }
@@ -2867,7 +2886,9 @@ export class MinecraftWorld implements World {
     // bindings count. Cursor progress must not stand in for a cell survey.
     if (bot && readWorldIdentity(bot).key) {
       const invites = this.socialInvitations?.pendingHere?.(this.socialScope(), readWorldIdentity(bot).key!);
-      const commitments = [attention.cue, invites?.length ? '有效约定：' + invites.join('、') : ''].filter(Boolean);
+      const help = this.cooperationFocus?.hint(this.helpScope(bot),name=>bot.players?.[name]?.uuid, Date.now(),
+        ()=>snap.invSynced&&!bot.currentWindow?{stacks:snap.inventory,reserved:this.reservedGoalMaterials()}:undefined);
+      const commitments = [attention.cue, help, invites?.length ? '有效约定：' + invites.join('、') : ''].filter(Boolean);
       if (commitments.length) parts.push({ key: 'commitments', text: commitments.join(' ') });
       const siteKeys = new Set<string>();
       const sites = goals.flatMap(g => {
@@ -5096,7 +5117,7 @@ export class MinecraftWorld implements World {
   private receiveGameChat(bot: Bot, channel: GameChatChannel, username: string, uuid: string | undefined, text: string,
     observedAt = Date.now(), id: string = randomUUID(), address = this.chatAddress(bot, text),
     binding?: ChatRoutingBinding): boolean {
-    if (!this.gameChat || this.isCamera(username) || username.toLowerCase() === this.chatName().toLowerCase()) return false;
+    if (this.isCamera(username) || username.toLowerCase() === this.chatName().toLowerCase()) return false;
     const chatListen = this.policy.get().chatListen;
     if (channel === 'public' && (chatListen === 'private' || (chatListen === 'mentioned' && address !== 'self'))) return false;
     const scene = this.gameChatScene(bot);
@@ -5104,7 +5125,9 @@ export class MinecraftWorld implements World {
     const replyEligibility = binding?.replyEligibility ?? (address === 'other' ? 'bystander' : channel === 'private' || address === 'self' ? 'eligible' : 'ambiguous');
     const opensConversation = (channel === 'private' || address === 'self' || (channel === 'nearby' && replyEligibility === 'eligible'))
       && replyEligibility !== 'bystander' && address !== 'other';
-    return !!scene && !!speakerUuid && this.gameChat.receive({
+    if(scene && opensConversation && speakerUuid && replyEligibility==='eligible' && channel!=='public' && binding?.verifiedSpeaker)
+      this.notePeerPlan(username,channel,text,observedAt);
+    return !!this.gameChat && !!scene && !!speakerUuid && this.gameChat.receive({
       scope: scene.scope,
       channel,
       speaker: username,
@@ -5399,6 +5422,7 @@ export class MinecraftWorld implements World {
       }
       if (delivery?.channel === 'private' && delivery.to) {
         if (/组队|一起(?:去|来|打|做|玩|跑|刷|过|开|挑战|试炼|集合)|(?:要不要|方便|愿意|要不).{0,8}(?:来|去|打|集合|碰面|汇合)|join (?:me|us)|team up/iu.test(delivery.text??text)) this.noteGoalContact?.(delivery.to);
+        this.cooperationFocus?.sent(this.helpScope(bot),delivery.to,bot.players[delivery.to]?.uuid,delivery.text??text,now);
         this.socialRoster.recordInteraction(this.socialScope(), delivery.to, 'reply', bot.players[delivery.to]?.uuid);
       }
       if (!this.shuttingDown && dispatchStarted && !text.trimStart().startsWith('/')) {
@@ -9476,11 +9500,12 @@ export class MinecraftWorld implements World {
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       return this.placementSupply(remaining).text;
     }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined, () => { applied = true; onAccepted?.(); });
-    // Only an explicitly typed shortage may opt into stock-driven reactivation.
-    // Natural-language hints alone never clear a permission, party or repair hold.
-    if (applied && op.kind === 'block' && op.blockerKind === 'material_shortage') {
+    // Inferred shortages still require a measured deficit on this exact revision.
+    // Never clear a mixed access, party, safety or placement hold on stock alone.
+    if (applied && op.kind === 'block' && (op.blockerKind === 'material_shortage' ||
+        (op.blockerKind===undefined && !/权限|保护|许可|占格|遮挡|碰撞|支撑|队友|同伴|伙伴|等人|验收|审核|不缺|并非|不是|到达|不可达|路径|危险|冷却|permission|access|blocked|party|wait|denied|not short/iu.test(op.reason)))) {
       const goal = table.list.find(g=>g.slot===op.slot);
-      if (goal && !goal.evidenceScope && !this.extensionGoalIdentity?.(goal) && this.goalInventoryContext()) {
+      if (goal?.blockerKind==='material_shortage' && !goal.evidenceScope && !this.extensionGoalIdentity?.(goal) && this.goalInventoryContext()) {
         const pending = new Set<string>();
         const bill = blockedSupplyBill(this.currentGoalMaterials(false,[goal],pending),goal.slot);
         if (!pending.size && bill && bill.length <= 256) {
@@ -13438,6 +13463,8 @@ export class MinecraftWorld implements World {
             observedAt,
           })
           : undefined;
+        if (!fromSelf && effectiveDeliver && !piggybackByClassifier && effectiveAddress==='self'
+          && routingBinding?.verifiedSpeaker) this.notePeerPlan(username,channel,message,observedAt);
         const bypassFastLane = micRequest || classified?.route === 'action_request' || piggybackByClassifier || wakeByBorderline;
         const claimed = effectiveDeliver && !piggybackByClassifier && effectiveAddress !== 'other' && !bypassFastLane
           && this.receiveGameChat(bot, 'public', username,

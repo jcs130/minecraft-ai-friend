@@ -157,3 +157,20 @@ it('coalesces now and unfinished suffix requests by original identity and keeps 
     expect((exec as any).duplicatePendingNote([{skill:'use',at:[6,63,6]}],'now')).toBeNull();
   } finally { (exec as any).task=null; }
 });
+
+it.each([['缺少六块橡木板',true],['材料不足且没有施工权限',false],['不缺木板，等队友',false]] as const)('inferred shortage %s still needs specific inventory evidence',async(reason,resumes)=>{
+  const {w,bag,goal}=rig();
+  bag.push({name:'oak_planks',count:2});
+  await goal(add);
+  await goal({block:{slot:1,reason}});
+  w.publishGoalPlanEdges('debounce');
+  expect(w.goalTable().list[0].status).toBe('blocked');
+  bag[0].count=8;
+  w.publishGoalPlanEdges('debounce');
+  expect(w.goalTable().list[0].status).toBe(resumes?'active':'blocked');
+});
+it('rejects a missing meal at ordinary hunger, allowing a supply step first',()=>{
+  const {exec,bot}=rig(); bot.food=14;
+  expect(exec.submitDetailed([{skill:'eat',item:'bread'}] as any,'now').rejection?.rule).toBe('eat.missingItem');
+  expect((exec as any).impossibleMealNote([{skill:'take',item:'bread'},{skill:'eat',item:'bread'}],'now')).toBeNull();
+});
