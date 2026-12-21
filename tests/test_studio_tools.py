@@ -128,6 +128,233 @@ class LiveOpsAuditTest(unittest.TestCase):
             md = liveops_audit.render_markdown(report)
             self.assertIn("新手引路人·灯芽", md)
             self.assertIn("村庄说书人·阿卷", md)
+            self.assertIn("采样时间窗口：全量历史", md)
+
+    def test_youer_signature_preservation_and_watchdog_collapse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log_path = root / "latest.log"
+            watchdog_lines = [
+                "[11:48:02] [Watchdog Thread/ERROR]: --- 请勿向 YOUER 报告此内容 - 这不是 bug 或崩溃 - 1.21.1-0aa81759 (MC: 1.21.1) ---",
+                "[11:48:02] [Watchdog Thread/ERROR]: 服务器已 10 秒无响应！正在创建线程转储",
+                "[11:48:02] [Watchdog Thread/ERROR]: ------------------------------",
+                "[11:48:02] [Watchdog Thread/ERROR]: 服务器线程转储（在报告 Youer 之前请先在此查找插件）：",
+                "[11:48:02] [Watchdog Thread/ERROR]: ------------------------------",
+                "[11:48:02] [Watchdog Thread/ERROR]: 当前线程：Server thread",
+                "[11:48:02] [Watchdog Thread/ERROR]: \tPID：159 | 挂起：false | 原生：false | 状态：TIMED_WAITING",
+                "[11:48:02] [Watchdog Thread/ERROR]: \t堆栈：",
+            ] + [
+                f"[11:48:02] [Watchdog Thread/ERROR]: \t\tTRANSFORMER/minecraft@1.21.1/net.minecraft.world.level.Level.getChunk(Level.java:{400 + i})"
+                for i in range(31)
+            ] + [
+                "[11:48:02] [Watchdog Thread/ERROR]: ------------------------------",
+                "[11:48:02] [Watchdog Thread/ERROR]: --- 请勿向 YOUER 报告此内容 - 这不是 bug 或崩溃 ---",
+                "[11:48:02] [Watchdog Thread/ERROR]: ------------------------------",
+            ]
+            self.assertEqual(len(watchdog_lines), 42)
+
+            long_prefix = "Context " + ("segment_" * 30)
+            log_lines = [
+                "[00:00:51] [Server thread/WARN] [AgentFriend]: Resident combat projection pending for 00000000-0000-4000-8000-000000000001: java.lang.IllegalArgumentException: vortex_profile_not_ready",
+                "[00:01:51] [Server thread/WARN] [AgentFriend]: Resident combat projection pending for 00000000-0000-4000-8000-000000000002: java.lang.IllegalArgumentException: vortex_profile_not_ready",
+                f"[02:08:56] [Server thread/ERROR] [Bukkit]: [AgentFriend] {long_prefix} java.lang.IllegalStateException: structure_piece_limit",
+                *watchdog_lines,
+                "[11:48:05] [Server thread/INFO]: Server recovered",
+            ]
+            log_path.write_text("\n".join(log_lines), encoding="utf-8")
+
+            report = liveops_audit.build_report(
+                log_path=log_path, turns_db=None, roster_path=None, canon_path=None, since_hours=None
+            )
+            server_log = report["serverLog"]
+
+            # Watchdog 42 lines collapse into 1 ERROR event + 1 normal AgentFriend ERROR = 2 total ERRORs.
+            self.assertEqual(server_log["watchdogEvents"], 1)
+            self.assertEqual(server_log["watchdogCollapsedLines"], 42)
+            self.assertEqual(server_log["levels"]["ERROR"], 2)
+
+            err_sigs = [item["signature"] for item in server_log["topErrors"]]
+            self.assertTrue(any(s.startswith("[Watchdog]") and "无响应" in s for s in err_sigs), err_sigs)
+            self.assertFalse(any("------------------------------" in s for s in err_sigs), err_sigs)
+            self.assertTrue(
+                any(s.startswith("[AgentFriend]") and "java.lang.IllegalStateException: structure_piece_limit" in s for s in err_sigs),
+                err_sigs,
+            )
+
+            # Youer Log4j2 WARN preserves [AgentFriend] and full vortex_profile_not_ready without truncation.
+            warn_sigs = server_log["topWarns"]
+            self.assertEqual(len(warn_sigs), 1)
+            self.assertEqual(warn_sigs[0]["count"], 2)
+            self.assertIn("[AgentFriend]", warn_sigs[0]["signature"])
+            self.assertIn("java.lang.IllegalArgumentException: vortex_profile_not_ready", warn_sigs[0]["signature"])
+
+            md = liveops_audit.render_markdown(report)
+            self.assertIn("看门狗转储事件：`1`（折叠 `42` 行）", md)
+            self.assertIn("vortex_profile_not_ready", md)
+
+    def test_resident_delivery_breakdown_and_window_display(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            roster_path = root / "resident-roster.json"
+            roster_path.write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "residents": [
+                            {
+                                "characterId": "cid-qiyue",
+                                "displayName": "试炼管理员·祁岳",
+                                "body": {"residentId": "trial-platform-manager"},
+                            },
+                            {
+                                "characterId": "cid-supply",
+                                "displayName": "村庄补给商",
+                                "body": {"residentId": "village-supplier"},
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            db_path = root / "turns.sqlite3"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                """
+                CREATE TABLE resident_turns (
+                    event_id TEXT PRIMARY KEY,
+                    character_id TEXT NOT NULL,
+                    body_uuid TEXT NOT NULL,
+                    speaker_uuid TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    received_at INTEGER NOT NULL,
+                    decision TEXT,
+                    outcome TEXT,
+                    question TEXT,
+                    answer TEXT,
+                    reuse_context TEXT
+                )
+                """
+            )
+            now_ms = int(liveops_audit.time.time() * 1000)
+            rows = [
+                ("e1", "cid-qiyue", "b1", "s1", "f1", now_ms - 3600_000, "reply", "reply_delivered", "怎么开试炼？", "站上平台选难度即可。", None),
+                ("e2", "cid-qiyue", "b1", "s1", "f2", now_ms - 3000_000, "reply", "reply_delivered", "有补给吗？", "旁边有补给箱。", None),
+                ("e3", "cid-qiyue", "b1", "s1", "f3", now_ms - 2400_000, None, "backend_unavailable", None, None, None),
+                ("e4", "cid-qiyue", "b1", "s1", "f4", now_ms - 1800_000, "reply", "audience_changed", "还在吗？", "", None),
+                ("e5", "cid-supply", "b2", "s1", "f5", now_ms - 1200_000, None, "timed_out", None, None, None),
+                ("e6", "cid-supply", "b2", "s1", "f6", now_ms - 600_000, "reply", "observed_reply", "有面包吗？", "柜台还有存货。", None),
+                # Old record outside 24h window should be excluded
+                ("e_old", "cid-supply", "b2", "s1", "f7", now_ms - 48 * 3600_000, "reply", "reply_delivered", "旧消息", "旧回复", None),
+            ]
+            conn.executemany("INSERT INTO resident_turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            conn.commit()
+            conn.close()
+
+            report = liveops_audit.build_report(
+                log_path=None, turns_db=db_path, roster_path=roster_path, canon_path=None, since_hours=24
+            )
+            turns = report["residentTurns"]
+            self.assertEqual(turns["totalTurns"], 6)
+            self.assertEqual(turns["windowSinceHours"], 24)
+            self.assertIsNotNone(turns["minReceivedAtUtc"])
+            self.assertIsNotNone(turns["maxReceivedAtUtc"])
+
+            by_name = {item["resident"]: item for item in turns["topResidents"]}
+            self.assertEqual(by_name["试炼管理员·祁岳"]["turns"], 4)
+            self.assertEqual(by_name["试炼管理员·祁岳"]["delivered"], 2)
+            self.assertEqual(by_name["试炼管理员·祁岳"]["failed"], 1)
+            self.assertEqual(by_name["试炼管理员·祁岳"]["other"], 1)
+            self.assertEqual(by_name["试炼管理员·祁岳"]["outcomes"]["backend_unavailable"], 1)
+
+            self.assertEqual(by_name["村庄补给商"]["turns"], 2)
+            self.assertEqual(by_name["村庄补给商"]["delivered"], 1)
+            self.assertEqual(by_name["村庄补给商"]["failed"], 1)
+            self.assertEqual(by_name["村庄补给商"]["outcomes"]["timed_out"], 1)
+
+            md = liveops_audit.render_markdown(report)
+            self.assertIn("--since-hours=24", md)
+            self.assertIn("| 居民 | 总轮次 | 已送达 | 失败 | 其他 | 结果明细 |", md)
+            self.assertIn("backend_unavailable:1", md)
+            self.assertIn("timed_out:1", md)
+
+    def test_watchdog_fatal_preserved_info_ignored_and_consecutive_dumps_split(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "latest.log"
+            lines = [
+                # Ordinary INFO line mentioning [Watchdog Thread/ERROR] in chat must NOT be treated as Watchdog.
+                "[12:00:00] [Server thread/INFO]: <PlayerA> typed [Paper Watchdog Thread/ERROR] in chat",
+                # Pure FATAL watchdog dump must increment FATAL, not ERROR.
+                "[12:01:00] [Paper Watchdog Thread/FATAL]: --- DO NOT REPORT THIS ---",
+                "[12:01:00] [Paper Watchdog Thread/FATAL]: The server has not responded for 10 seconds!",
+                "[12:01:00] [Paper Watchdog Thread/FATAL]: \tat net.minecraft.server.MinecraftServer.tick(MinecraftServer.java:1)",
+                # Back-to-back second watchdog dump with no intervening non-watchdog line must split into event #2.
+                "[12:01:15] [Paper Watchdog Thread/ERROR]: The server has not responded for 25 seconds!",
+                "[12:01:15] [Paper Watchdog Thread/ERROR]: \tat net.minecraft.server.MinecraftServer.tick(MinecraftServer.java:2)",
+            ]
+            log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            res = liveops_audit.analyze_server_log(log_path)
+            self.assertEqual(res["watchdogEvents"], 2)
+            self.assertEqual(res["watchdogCollapsedLines"], 5)
+            self.assertEqual(res["levels"].get("INFO", 0), 1)
+            self.assertEqual(res["levels"].get("FATAL", 0), 1)
+            self.assertEqual(res["levels"].get("ERROR", 0), 1)
+
+    def test_same_display_name_distinct_character_ids_not_merged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            roster_path = root / "roster.json"
+            roster_path.write_text(
+                json.dumps(
+                    {
+                        "schema": 1,
+                        "residents": [
+                            {"characterId": "cid-guard-1", "displayName": "巡逻卫兵", "body": {"residentId": "guard-1"}},
+                            {"characterId": "cid-guard-2", "displayName": "巡逻卫兵", "body": {"residentId": "guard-2"}},
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            db_path = root / "turns.sqlite3"
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                """
+                CREATE TABLE resident_turns (
+                    event_id TEXT PRIMARY KEY,
+                    character_id TEXT NOT NULL,
+                    body_uuid TEXT NOT NULL,
+                    speaker_uuid TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    received_at INTEGER NOT NULL,
+                    decision TEXT,
+                    outcome TEXT,
+                    question TEXT,
+                    answer TEXT,
+                    reuse_context TEXT
+                )
+                """
+            )
+            now_ms = int(liveops_audit.time.time() * 1000)
+            conn.executemany(
+                "INSERT INTO resident_turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    ("g1", "cid-guard-1", "b1", "s1", "f1", now_ms - 1000, "reply", "reply_delivered", "你好", "欢迎。", None),
+                    ("g2", "cid-guard-2", "b2", "s1", "f2", now_ms - 500, None, "backend_unavailable", None, None, None),
+                ],
+            )
+            conn.commit()
+            conn.close()
+
+            turns = liveops_audit.build_report(
+                log_path=None, turns_db=db_path, roster_path=roster_path, canon_path=None, since_hours=24
+            )["residentTurns"]
+            by_cid = {item["characterId"]: item for item in turns["topResidents"]}
+            self.assertEqual(len(by_cid), 2)
+            self.assertEqual(by_cid["cid-guard-1"]["delivered"], 1)
+            self.assertEqual(by_cid["cid-guard-2"]["failed"], 1)
 
 
 class QaSmokePlanTest(unittest.TestCase):

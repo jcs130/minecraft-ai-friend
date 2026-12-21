@@ -72,6 +72,7 @@ public final class ResidentConversationTest {
             } catch (IllegalArgumentException expected) { checks++; }
             checkRosterCapacity(roster,temp.resolve("npc-voices.json"));
             http(token);
+            failureDiagnosticsAndSafeRetry(token);
             receiptRestart(temp.resolve("receipts"));
         } finally {
             Files.deleteIfExists(token);
@@ -268,6 +269,131 @@ public final class ResidentConversationTest {
             check(reports.get().keySet().equals(Set.of("schemaVersion","eventId","characterId","bodyUuid","speakerUuid","outcome")),
                     "terminal ledger contains no utterance, reply or credential");
             check(reports.get().get("outcome").getAsString().equals("timed_out"),"exact outcome delivered on original event");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void failureDiagnosticsAndSafeRetry(java.nio.file.Path token) throws Exception {
+        check("resident_busy".equals(FolkwaysDialogueContract.extractErrorCode(
+                "{\"error\":\"resident_busy\"}".getBytes(StandardCharsets.UTF_8))), "extracts safe error code");
+        check("".equals(FolkwaysDialogueContract.extractErrorCode(
+                "{\"error\":\"contains spaces or secrets!\"}".getBytes(StandardCharsets.UTF_8))), "rejects unsafe error code chars");
+        check("".equals(FolkwaysDialogueContract.extractErrorCode(
+                "not-json".getBytes(StandardCharsets.UTF_8))), "ignores non-json error body");
+
+        check("http_503:decision_unavailable".equals(ResidentConversationTurns.classifyFailure(
+                new FolkwaysDialogueContract.HttpFailure("Resident decision", 503, "decision_unavailable"))), "classifies 503 with error code");
+        check("http_429:resident_busy".equals(ResidentConversationTurns.classifyFailure(
+                new FolkwaysDialogueContract.HttpFailure("Resident decision", 429, "resident_busy"))), "classifies 429 with error code");
+        check("connect_refused".equals(ResidentConversationTurns.classifyFailure(
+                new IOException("Resident decision transport failed", new java.net.ConnectException("Connection refused")))), "classifies connect refused");
+        check("transport_reset".equals(ResidentConversationTurns.classifyFailure(
+                new IOException("Resident decision transport failed", new java.io.EOFException("EOF reached while reading")))), "classifies EOF reset");
+        check("malformed_response".equals(ResidentConversationTurns.classifyFailure(
+                new IOException("Malformed resident decision"))), "classifies malformed decision");
+        check("executor_rejected".equals(ResidentConversationTurns.classifyFailure(
+                new java.util.concurrent.RejectedExecutionException("full"))), "classifies rejected execution");
+
+        check(ResidentConversationTurns.isSafeToRetry(new FolkwaysDialogueContract.HttpFailure("Resident decision", 429, "resident_busy")),
+                "HTTP 429 resident_busy happens pre-claim and is safe to retry");
+        check(ResidentConversationTurns.isSafeToRetry(new FolkwaysDialogueContract.HttpFailure("Resident decision", 429, "resident_service_busy")),
+                "HTTP 429 resident_service_busy happens pre-claim and is safe to retry");
+        check(!ResidentConversationTurns.isSafeToRetry(new FolkwaysDialogueContract.HttpFailure("Resident decision", 429, "")),
+                "HTTP 429 without known pre-claim error code must not retry");
+        check(!ResidentConversationTurns.isSafeToRetry(new FolkwaysDialogueContract.HttpFailure("Resident decision", 429, "unknown_limit")),
+                "HTTP 429 with unknown error code must not retry");
+        check(ResidentConversationTurns.isSafeToRetry(new IOException("transport", new java.net.ConnectException("refused"))),
+                "ConnectException happens pre-claim and is safe to retry");
+        check(!ResidentConversationTurns.isSafeToRetry(new FolkwaysDialogueContract.HttpFailure("Resident decision", 503, "decision_unavailable")),
+                "HTTP 503 happens post-claim and must not retry");
+        check(!ResidentConversationTurns.isSafeToRetry(new FolkwaysDialogueContract.HttpFailure("Resident decision", 422, "stale_observation")),
+                "HTTP 422 must not retry");
+        check(!ResidentConversationTurns.isSafeToRetry(new IOException("transport", new java.io.EOFException("eof"))),
+                "ambiguous EOF must not retry");
+
+        var busyCalls = new java.util.concurrent.atomic.AtomicInteger();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/resident/decide", exchange -> {
+            var row = JsonParser.parseString(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+            String eventId = row.get("eventId").getAsString();
+            if ("retry_429_ok".equals(eventId) && busyCalls.incrementAndGet() == 1) {
+                byte[] err = "{\"error\":\"resident_busy\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(429, err.length);
+                exchange.getResponseBody().write(err);
+                exchange.close();
+                return;
+            }
+            if ("fail_503".equals(eventId)) {
+                byte[] err = "{\"error\":\"decision_unavailable\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(503, err.length);
+                exchange.getResponseBody().write(err);
+                exchange.close();
+                return;
+            }
+            if ("fail_422".equals(eventId)) {
+                byte[] err = "{\"error\":\"stale_observation\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(422, err.length);
+                exchange.getResponseBody().write(err);
+                exchange.close();
+                return;
+            }
+            var result = new JsonObject();
+            result.addProperty("schemaVersion", 1);
+            result.addProperty("eventId", eventId);
+            var decision = new JsonObject();
+            decision.addProperty("kind", "reply");
+            decision.addProperty("text", "刚才人多，现在听到了。");
+            result.add("decision", decision);
+            byte[] bytes = result.toString().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            var rpc = new ResidentDialogueContract("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/resident/decide", token);
+            var sleeps = new java.util.ArrayList<Long>();
+
+            // 1. Transient HTTP 429 recovers on single safe retry without touching main thread.
+            var req429 = new ResidentDialogueContract.Request("retry_429_ok", FOLK, BODY, PLAYER, "chat", 100, "你好",
+                    "minecraft:overworld", "minecraft:none", 500, 0, FolkwaysWorksiteFacts.EMPTY);
+            var ok = ResidentConversationTurns.executeDecision(t -> rpc.decide(req429, t), 15_000, sleeps::add);
+            check("reply_delivered".equals(ok.outcome()) && ok.attempts() == 2 && sleeps.size() == 1
+                    && sleeps.getFirst() == ResidentConversationTurns.RETRY_BACKOFF_MS,
+                    "transient 429 retries once and succeeds");
+
+            // 2. HTTP 503 never retries (post-claim) and preserves structured reason http_503:decision_unavailable.
+            sleeps.clear();
+            var req503 = new ResidentDialogueContract.Request("fail_503", FOLK, BODY, PLAYER, "chat", 100, "你好",
+                    "minecraft:overworld", "minecraft:none", 500, 0, FolkwaysWorksiteFacts.EMPTY);
+            var fail503 = ResidentConversationTurns.executeDecision(t -> rpc.decide(req503, t), 15_000, sleeps::add);
+            check("backend_unavailable".equals(fail503.outcome()) && fail503.attempts() == 1 && sleeps.isEmpty()
+                    && "http_503:decision_unavailable".equals(fail503.failureReason()),
+                    "503 fails fast without retry and records reason");
+
+            // 3. HTTP 422 never retries and preserves http_422:stale_observation.
+            var req422 = new ResidentDialogueContract.Request("fail_422", FOLK, BODY, PLAYER, "chat", 100, "你好",
+                    "minecraft:overworld", "minecraft:none", 500, 0, FolkwaysWorksiteFacts.EMPTY);
+            var fail422 = ResidentConversationTurns.executeDecision(t -> rpc.decide(req422, t), 15_000, sleeps::add);
+            check("backend_unavailable".equals(fail422.outcome()) && fail422.attempts() == 1
+                    && "http_422:stale_observation".equals(fail422.failureReason()),
+                    "422 fails fast without retry and records reason");
+
+            // 4. Insufficient remaining budget suppresses retry even on 429.
+            var lowBudget = ResidentConversationTurns.executeDecision(t -> {
+                throw new FolkwaysDialogueContract.HttpFailure("Resident decision", 429, "resident_busy");
+            }, 1_500, sleeps::add);
+            check("backend_unavailable".equals(lowBudget.outcome()) && lowBudget.attempts() == 1 && sleeps.isEmpty()
+                    && "http_429:resident_busy".equals(lowBudget.failureReason()),
+                    "low remaining budget skips retry");
+
+            // 5. HttpTimeoutException maps to timed_out with reason http_timeout.
+            var timedOut = ResidentConversationTurns.executeDecision(t -> {
+                throw new java.net.http.HttpTimeoutException("deadline");
+            }, 15_000, sleeps::add);
+            check("timed_out".equals(timedOut.outcome()) && "http_timeout".equals(timedOut.failureReason()) && timedOut.attempts() == 1,
+                    "http timeout reports timed_out with reason");
         } finally {
             server.stop(0);
         }

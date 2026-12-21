@@ -22,10 +22,19 @@ from urllib.parse import quote
 
 
 LOG_TS_RE = re.compile(r"^\[(\d{2}:\d{2}:\d{2})\]")
-LOG_LEVEL_RE = re.compile(r"\[[^/\]]+/(INFO|WARN|ERROR|FATAL)\]")
-LOG_SOURCE_RE = re.compile(r"\[(?:[^/\]]+/(?:INFO|WARN|ERROR|FATAL))\]:\s*(?:\[([^\]]+)\])?\s*(.*)$")
+LOG_LEVEL_RE = re.compile(r"^(?:\[[^\]]+\]\s+)?\[([^/\]]+)/(INFO|WARN|ERROR|FATAL)\]")
+# Matches both Paper/Spigot (`[Server thread/ERROR]: [Plugin] msg`) and
+# Youer/NeoForge Log4j2 (`[Server thread/WARN] [Plugin]: msg` or `[Server thread/ERROR] [Bukkit]: [Plugin] msg`).
+LOG_SOURCE_RE = re.compile(
+    r"^(?:\[[^\]]+\]\s+)?\[[^/\]]+/(?:INFO|WARN|ERROR|FATAL)\](?:\s*\[([^\]]+)\])?:\s*(?:\[([^\]]+)\])?\s*(.*)$"
+)
+WATCHDOG_DETAIL_RE = re.compile(r"(?:无响应|has not responded)", re.I)
+EXC_TAIL_RE = re.compile(r"([A-Za-z0-9_$.]+(?:Exception|Error)(?::\s*[^\r\n]+)?)$")
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+DELIVERED_OUTCOMES = {"reply_delivered", "observed_reply"}
+FAILED_OUTCOMES = {"backend_unavailable", "timed_out", "resident_unavailable", "stopped"}
 
 DENIAL_TERMS = ("不存在", "没有", "已移除", "彻底移除", "早就没", "不是千灯纪", "无此", "并无", "并未")
 COMMAND_ASK_TERMS = ("指令", "命令", "mycli", "warp", "agent", "机器人", "脚本", "cli", "json")
@@ -60,11 +69,35 @@ class AuditFinding:
         }
 
 
-def normalize_error_signature(message: str) -> str:
+def normalize_error_signature(message: str, max_len: int = 240) -> str:
     cleaned = UUID_RE.sub("<uuid>", message.strip())
     cleaned = NUM_RE.sub("<n>", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
-    return cleaned[:140]
+    if len(cleaned) <= max_len:
+        return cleaned
+    # Keep exception class and core reason intact when a log line exceeds max_len.
+    exc_match = EXC_TAIL_RE.search(cleaned)
+    if exc_match and len(exc_match.group(1)) < max_len - 24:
+        tail = exc_match.group(1)
+        head_budget = max_len - len(tail) - 5
+        return cleaned[:head_budget].rstrip() + " ... " + tail
+    return cleaned[: max_len - 1].rstrip() + "…"
+
+
+def _extract_source_and_message(line: str) -> tuple[str, str]:
+    src_match = LOG_SOURCE_RE.search(line)
+    if not src_match:
+        return "server", line
+    outer_tag, inner_tag, msg = src_match.group(1), src_match.group(2), src_match.group(3)
+    if inner_tag and (not outer_tag or outer_tag.lower() in ("bukkit", "minecraft", "server")):
+        plugin = inner_tag
+    elif outer_tag:
+        plugin = outer_tag
+        if inner_tag:
+            msg = f"[{inner_tag}] {msg}" if msg else f"[{inner_tag}]"
+    else:
+        plugin = "server"
+    return plugin, msg
 
 
 def analyze_server_log(log_path: Path, max_samples: int = 10) -> dict[str, Any]:
@@ -79,6 +112,34 @@ def analyze_server_log(log_path: Path, max_samples: int = 10) -> dict[str, Any]:
     error_signatures: Counter[str] = Counter()
     warn_signatures: Counter[str] = Counter()
     recent_errors: list[str] = []
+    watchdog_events = 0
+    watchdog_collapsed_lines = 0
+
+    in_watchdog = False
+    watchdog_lines = 0
+    watchdog_severity = "ERROR"
+    watchdog_detail = ""
+    watchdog_first_line = ""
+
+    def flush_watchdog() -> None:
+        nonlocal in_watchdog, watchdog_lines, watchdog_severity, watchdog_detail, watchdog_first_line
+        nonlocal watchdog_events, watchdog_collapsed_lines
+        if not in_watchdog:
+            return
+        watchdog_events += 1
+        watchdog_collapsed_lines += watchdog_lines
+        level_counts[watchdog_severity] += 1
+        summary = watchdog_detail or "Server unresponsive thread dump"
+        sig = f"[Watchdog] {normalize_error_signature(summary)}"
+        error_signatures[sig] += 1
+        recent_errors.append(f"{watchdog_first_line} (collapsed {watchdog_lines} watchdog lines)")
+        if len(recent_errors) > max_samples:
+            recent_errors.pop(0)
+        in_watchdog = False
+        watchdog_lines = 0
+        watchdog_severity = "ERROR"
+        watchdog_detail = ""
+        watchdog_first_line = ""
 
     with log_path.open("r", encoding="utf-8", errors="replace") as fh:
         for raw_line in fh:
@@ -92,22 +153,39 @@ def analyze_server_log(log_path: Path, max_samples: int = 10) -> dict[str, Any]:
                     first_ts = ts
                 last_ts = ts
 
+            lvl_match = LOG_LEVEL_RE.match(line)
+            if lvl_match and "watchdog" in lvl_match.group(1).lower() and lvl_match.group(2) in ("ERROR", "FATAL"):
+                wlevel = lvl_match.group(2)
+                _, wmsg = _extract_source_and_message(line)
+                is_detail = bool(WATCHDOG_DETAIL_RE.search(wmsg))
+                if in_watchdog and is_detail and watchdog_detail:
+                    flush_watchdog()
+                if not in_watchdog:
+                    in_watchdog = True
+                    watchdog_lines = 1
+                    watchdog_severity = wlevel
+                    watchdog_first_line = line[:200]
+                    watchdog_detail = wmsg if is_detail else ""
+                else:
+                    watchdog_lines += 1
+                    if wlevel == "FATAL":
+                        watchdog_severity = "FATAL"
+                    if not watchdog_detail and is_detail:
+                        watchdog_detail = wmsg
+                continue
+
+            if in_watchdog:
+                flush_watchdog()
+
             if "Can't keep up!" in line or "请检查服务器是否过载" in line:
                 cant_keep_up += 1
 
-            lvl_match = LOG_LEVEL_RE.search(line)
             if not lvl_match:
                 continue
-            level = lvl_match.group(1)
+            level = lvl_match.group(2)
             level_counts[level] += 1
 
-            src_match = LOG_SOURCE_RE.search(line)
-            if src_match:
-                plugin = src_match.group(1) or "server"
-                msg = src_match.group(2)
-            else:
-                plugin = "server"
-                msg = line
+            plugin, msg = _extract_source_and_message(line)
 
             if level in ("ERROR", "FATAL"):
                 sig = f"[{plugin}] {normalize_error_signature(msg)}"
@@ -119,6 +197,8 @@ def analyze_server_log(log_path: Path, max_samples: int = 10) -> dict[str, Any]:
                 sig = f"[{plugin}] {normalize_error_signature(msg)}"
                 warn_signatures[sig] += 1
 
+    flush_watchdog()
+
     return {
         "present": True,
         "totalLines": total_lines,
@@ -126,6 +206,8 @@ def analyze_server_log(log_path: Path, max_samples: int = 10) -> dict[str, Any]:
         "lastTimestamp": last_ts,
         "levels": dict(level_counts),
         "cantKeepUpCount": cant_keep_up,
+        "watchdogEvents": watchdog_events,
+        "watchdogCollapsedLines": watchdog_collapsed_lines,
         "topErrors": [{"signature": k, "count": v} for k, v in error_signatures.most_common(10)],
         "topWarns": [{"signature": k, "count": v} for k, v in warn_signatures.most_common(10)],
         "recentErrors": recent_errors,
@@ -350,6 +432,8 @@ def analyze_turns_db(
     decision_counts: Counter[str] = Counter()
     outcome_counts: Counter[str] = Counter()
     resident_counts: Counter[str] = Counter()
+    resident_outcomes: dict[str, Counter[str]] = {}
+    resident_display_names: dict[str, str] = {}
     findings: list[AuditFinding] = []
     min_ts = None
     max_ts = None
@@ -366,7 +450,10 @@ def analyze_turns_db(
         meta = roster_map.get(str(character_id), {})
         display_name = meta.get("displayName") or str(character_id)
         resident_id = meta.get("residentId") or ""
-        resident_counts[display_name] += 1
+        resident_key = str(character_id or display_name)
+        resident_counts[resident_key] += 1
+        resident_outcomes.setdefault(resident_key, Counter())[outcome_str] += 1
+        resident_display_names[resident_key] = display_name
 
         findings.extend(
             check_dialogue_canon(
@@ -380,6 +467,29 @@ def analyze_turns_db(
             )
         )
 
+    def _ms_to_utc(ms: int | None) -> str | None:
+        if ms is None:
+            return None
+        return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    top_residents: list[dict[str, Any]] = []
+    for key, total in resident_counts.most_common(12):
+        oc = resident_outcomes.get(key, Counter())
+        delivered = sum(v for k, v in oc.items() if k in DELIVERED_OUTCOMES)
+        failed = sum(v for k, v in oc.items() if k in FAILED_OUTCOMES)
+        other = total - delivered - failed
+        top_residents.append(
+            {
+                "characterId": key,
+                "resident": resident_display_names.get(key, key),
+                "turns": total,
+                "delivered": delivered,
+                "failed": failed,
+                "other": other,
+                "outcomes": dict(oc),
+            }
+        )
+
     return {
         "present": True,
         "hasResidentTurns": True,
@@ -387,9 +497,11 @@ def analyze_turns_db(
         "windowSinceHours": since_hours,
         "minReceivedAtMs": min_ts,
         "maxReceivedAtMs": max_ts,
+        "minReceivedAtUtc": _ms_to_utc(min_ts),
+        "maxReceivedAtUtc": _ms_to_utc(max_ts),
         "decisions": dict(decision_counts),
         "outcomes": dict(outcome_counts),
-        "topResidents": [{"resident": k, "turns": v} for k, v in resident_counts.most_common(12)],
+        "topResidents": top_residents,
         "findingCount": len(findings),
         "findings": [f.to_dict() for f in findings],
     }
@@ -407,11 +519,14 @@ def render_markdown(report: dict[str, Any]) -> str:
     log_info = report.get("serverLog")
     if log_info and log_info.get("present"):
         levels = log_info.get("levels", {})
+        wd_events = log_info.get("watchdogEvents", 0)
+        wd_lines = log_info.get("watchdogCollapsedLines", 0)
+        wd_note = f" · 看门狗转储事件：`{wd_events}`（折叠 `{wd_lines}` 行）" if wd_events else ""
         lines += [
             "## 一、服务端日志健康摘要",
             "",
             f"- 日志总行数：`{log_info['totalLines']}`（时间段：`{log_info['firstTimestamp']}` ~ `{log_info['lastTimestamp']}`）",
-            f"- `ERROR`：`{levels.get('ERROR', 0)}` · `FATAL`：`{levels.get('FATAL', 0)}` · `WARN`：`{levels.get('WARN', 0)}` · `Can't keep up!`：`{log_info['cantKeepUpCount']}`",
+            f"- `ERROR`：`{levels.get('ERROR', 0)}` · `FATAL`：`{levels.get('FATAL', 0)}` · `WARN`：`{levels.get('WARN', 0)}` · `Can't keep up!`：`{log_info['cantKeepUpCount']}`{wd_note}",
             "",
         ]
         if log_info["topErrors"]:
@@ -429,9 +544,15 @@ def render_markdown(report: dict[str, Any]) -> str:
 
     turns = report.get("residentTurns")
     if turns and turns.get("present") and turns.get("hasResidentTurns"):
+        since_h = turns.get("windowSinceHours")
+        window_label = f"最近 `{since_h:g}h`（`--since-hours={since_h:g}`）" if since_h is not None else "全量历史（未传 `--since-hours`）"
+        min_utc = turns.get("minReceivedAtUtc")
+        max_utc = turns.get("maxReceivedAtUtc")
+        range_label = f"；实际记录范围：`{min_utc}` ~ `{max_utc}`" if min_utc and max_utc else ""
         lines += [
             "## 二、居民与伙伴对话质检（只读）",
             "",
+            f"- 采样时间窗口：{window_label}{range_label}",
             f"- 采样轮次：`{turns['totalTurns']}`",
             f"- 决策分布：`{json.dumps(turns['decisions'], ensure_ascii=False)}`",
             f"- 结果分布：`{json.dumps(turns['outcomes'], ensure_ascii=False)}`",
@@ -439,9 +560,19 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
         ]
         if turns["topResidents"]:
-            lines += ["### 活跃居民 Top 10", ""]
+            lines += [
+                "### 活跃居民与送达/失败明细（Top 10）",
+                "",
+                "| 居民 | 总轮次 | 已送达 | 失败 | 其他 | 结果明细 |",
+                "| :--- | ---: | ---: | ---: | ---: | :--- |",
+            ]
             for item in turns["topResidents"][:10]:
-                lines.append(f"- **{item['resident']}**：{item['turns']} 轮")
+                outcomes_map = item.get("outcomes") or {}
+                detail = ", ".join(f"{k}:{v}" for k, v in sorted(outcomes_map.items(), key=lambda kv: (-kv[1], kv[0])))
+                lines.append(
+                    f"| **{item['resident']}** | {item['turns']} | {item.get('delivered', 0)} | "
+                    f"{item.get('failed', 0)} | {item.get('other', 0)} | `{detail}` |"
+                )
             lines.append("")
         if turns["findings"]:
             lines += ["### 质检告警明细", ""]

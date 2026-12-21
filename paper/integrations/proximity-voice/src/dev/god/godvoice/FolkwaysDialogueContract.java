@@ -24,13 +24,34 @@ final class FolkwaysDialogueContract {
 
     static final class HttpFailure extends IOException {
         private final int status;
+        private final String errorCode;
 
         HttpFailure(String lane, int status) {
-            super(lane + " unavailable (HTTP " + status + ")");
+            this(lane, status, "");
+        }
+
+        HttpFailure(String lane, int status, String errorCode) {
+            super(lane + " unavailable (HTTP " + status + (errorCode == null || errorCode.isEmpty() ? "" : ": " + errorCode) + ")");
             this.status = status;
+            this.errorCode = errorCode == null ? "" : errorCode;
         }
 
         int status() { return status; }
+        String errorCode() { return errorCode; }
+    }
+
+    static String extractErrorCode(byte[] body) {
+        if (body == null || body.length == 0 || body.length > 512) return "";
+        try {
+            var parsed = JsonParser.parseString(new String(body, StandardCharsets.UTF_8));
+            if (!parsed.isJsonObject()) return "";
+            var err = parsed.getAsJsonObject().get("error");
+            if (err == null || !err.isJsonPrimitive() || !err.getAsJsonPrimitive().isString()) return "";
+            String code = err.getAsString().strip();
+            return code.matches("[A-Za-z0-9_.-]{1,64}") ? code : "";
+        } catch (RuntimeException ignored) {
+            return "";
+        }
     }
 
     static URI loopback(String address, String path) {
@@ -56,14 +77,18 @@ final class FolkwaysDialogueContract {
             throws IOException, InterruptedException {
         var future = http.sendAsync(request, info -> {
             long size = info.headers().firstValueAsLong("Content-Length").orElse(-1);
-            return info.statusCode() == 200 && size >= 1 && size <= limit
-                ? HttpResponse.BodySubscribers.ofByteArray()
-                : HttpResponse.BodySubscribers.replacing(new byte[0]);
+            if (info.statusCode() == 200 && size >= 1 && size <= limit) {
+                return HttpResponse.BodySubscribers.ofByteArray();
+            }
+            if (info.statusCode() != 200 && size >= 1 && size <= 512) {
+                return HttpResponse.BodySubscribers.ofByteArray();
+            }
+            return HttpResponse.BodySubscribers.replacing(new byte[0]);
         });
         try {
             var response = future.get(request.timeout().orElseThrow().toMillis(), TimeUnit.MILLISECONDS);
             if (response.statusCode() != 200) {
-                throw new HttpFailure(lane, response.statusCode());
+                throw new HttpFailure(lane, response.statusCode(), extractErrorCode(response.body()));
             }
             byte[] body = response.body();
             if (body.length == 0 || body.length > limit) throw new IOException(lane + " has invalid response size");

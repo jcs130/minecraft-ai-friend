@@ -45,8 +45,11 @@ final class ResidentDialogueContract {
         }
     }
 
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
-            .followRedirects(HttpClient.Redirect.NEVER).build();
+    private final HttpClient http = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(2))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
     private final URI decide;
     private final URI outcome;
     private final String key;
@@ -58,7 +61,12 @@ final class ResidentDialogueContract {
     }
 
     Answer decide(Request request) throws IOException, InterruptedException {
-        var packet = request(decide, request.json(), Duration.ofSeconds(12));
+        return decide(request, Duration.ofSeconds(12));
+    }
+
+    Answer decide(Request request, Duration timeout) throws IOException, InterruptedException {
+        var effective = timeout == null || timeout.toMillis() <= 0 ? Duration.ofMillis(1) : timeout;
+        var packet = request(decide, request.json(), effective);
         return parse(new String(FolkwaysDialogueContract.exchange(http,packet,4096,"Resident decision"),
                 StandardCharsets.UTF_8),request.event());
     }

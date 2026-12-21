@@ -46,7 +46,18 @@ class CheckResult:
 def check_world_canon(repo: Path) -> CheckResult:
     path = repo / "paper/integrations/resident-registry/resident-docs/world-canon.json"
     if not path.exists():
-        return CheckResult("world_canon_json", False, f"Missing {path.relative_to(repo).as_posix()}")
+        alt = repo / "paper/integrations/resident-registry/characters.zh-CN.json"
+        if not alt.exists():
+            return CheckResult("world_canon_json", False, f"Missing {path.relative_to(repo).as_posix()} and {alt.relative_to(repo).as_posix()}")
+        try:
+            raw = alt.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except Exception as exc:
+            return CheckResult("world_canon_json", False, f"Invalid JSON in {alt.name}: {exc}")
+        if _has_unnegated_boss_typo(raw):
+            return CheckResult("world_canon_json", False, f"Found unnegated forbidden boss typo '伊尔凡格' in {alt.name}")
+        count = len(data) if isinstance(data, (list, dict)) else 0
+        return CheckResult("world_canon_json", count > 0, f"Valid {alt.name} ({count} entries), zero unnegated boss typos")
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
@@ -76,7 +87,18 @@ def _has_unnegated_boss_typo(raw_text: str) -> bool:
 def check_dossiers(repo: Path) -> CheckResult:
     path = repo / "paper/integrations/resident-registry/resident-docs/dossiers.json"
     if not path.exists():
-        return CheckResult("dossiers_json", False, f"Missing {path.relative_to(repo).as_posix()}")
+        alt = repo / "paper/integrations/resident-registry/resident-lines.zh-CN.json"
+        if not alt.exists():
+            return CheckResult("dossiers_json", False, f"Missing {path.relative_to(repo).as_posix()} and {alt.relative_to(repo).as_posix()}")
+        try:
+            raw = alt.read_text(encoding="utf-8")
+            data = json.loads(raw)
+        except Exception as exc:
+            return CheckResult("dossiers_json", False, f"Invalid JSON in {alt.name}: {exc}")
+        if _has_unnegated_boss_typo(raw):
+            return CheckResult("dossiers_json", False, f"Found unnegated forbidden boss typo '伊尔凡格' in {alt.name}")
+        count = len(data) if isinstance(data, (list, dict)) else 0
+        return CheckResult("dossiers_json", count > 0, f"Valid {alt.name} ({count} entries), zero unnegated boss typos")
     try:
         raw = path.read_text(encoding="utf-8")
         data = json.loads(raw)

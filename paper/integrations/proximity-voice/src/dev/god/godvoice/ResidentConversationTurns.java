@@ -48,11 +48,26 @@ final class ResidentConversationTurns implements AutoCloseable {
     private boolean closed;
     private volatile boolean restored;
 
+    static final long RETRY_BACKOFF_MS = 300;
+    static final long MIN_RETRY_BUDGET_MS = 2_000;
+    private static final long DECISION_HTTP_TIMEOUT_MS = 12_000;
+
+    @FunctionalInterface interface DecisionCall {
+        ResidentDialogueContract.Answer call(java.time.Duration timeout) throws IOException, InterruptedException;
+    }
+    @FunctionalInterface interface Sleeper {
+        void sleep(long millis) throws InterruptedException;
+    }
+
     private record Turn(ResidentDialogueContract.Request request, UUID id, Entity body, Player speaker,
                         NpcDialoguePolicy.Profile profile, boolean direct, long deadline) {}
     private record Receipt(UUID speaker, UUID character, UUID body, String event, String outcome) {}
-    private record Decision(String text, String outcome, ResidentDialogueContract.AudioReuse reuseAudio) {
-        Decision(String text,String outcome) { this(text,outcome,ResidentDialogueContract.AudioReuse.NONE); }
+    record Decision(String text, String outcome, ResidentDialogueContract.AudioReuse reuseAudio,
+                    String failureReason, long elapsedMs, int attempts) {
+        Decision(String text,String outcome) { this(text,outcome,ResidentDialogueContract.AudioReuse.NONE,"",0,0); }
+        Decision(String text,String outcome,ResidentDialogueContract.AudioReuse reuseAudio) {
+            this(text,outcome,reuseAudio,"",0,1);
+        }
     }
 
     static ResidentConversationTurns configured(PaperVoicePlugin plugin, NpcConversations npcs, Path config) {
@@ -196,6 +211,87 @@ final class ResidentConversationTurns implements AutoCloseable {
         return id;
     }
 
+    static String classifyFailure(Throwable failure) {
+        if (failure == null) return "unknown";
+        if (failure instanceof RejectedExecutionException) return "executor_rejected";
+        if (failure instanceof java.net.http.HttpTimeoutException) return "http_timeout";
+        if (failure instanceof FolkwaysDialogueContract.HttpFailure http) {
+            return http.errorCode().isEmpty() ? "http_" + http.status() : "http_" + http.status() + ":" + http.errorCode();
+        }
+        Throwable cursor = failure;
+        while (cursor != null) {
+            if (cursor instanceof java.net.http.HttpTimeoutException) return "http_timeout";
+            if (cursor instanceof java.net.ConnectException) return "connect_refused";
+            if (cursor instanceof java.io.EOFException
+                    || cursor instanceof java.net.SocketException
+                    || cursor instanceof java.nio.channels.ClosedChannelException) return "transport_reset";
+            if (cursor.getCause() == cursor) break;
+            cursor = cursor.getCause();
+        }
+        String msg = failure.getMessage();
+        if (failure instanceof IOException) {
+            if (msg != null && msg.contains("Malformed")) return "malformed_response";
+            if (msg != null && msg.contains("invalid response size")) return "invalid_response_size";
+            Throwable root = rootCause(failure);
+            return "io_" + root.getClass().getSimpleName();
+        }
+        return "runtime_" + rootCause(failure).getClass().getSimpleName();
+    }
+
+    private static Throwable rootCause(Throwable failure) {
+        Throwable cursor = failure;
+        while (cursor.getCause() != null && cursor.getCause() != cursor) cursor = cursor.getCause();
+        return cursor;
+    }
+
+    /** Only retry failures guaranteed to happen before the loopback service claims the eventId. */
+    static boolean isSafeToRetry(Throwable failure) {
+        if (failure instanceof FolkwaysDialogueContract.HttpFailure http) {
+            return http.status() == 429
+                    && ("resident_busy".equals(http.errorCode()) || "resident_service_busy".equals(http.errorCode()));
+        }
+        Throwable cursor = failure;
+        while (cursor != null) {
+            if (cursor instanceof java.net.ConnectException) return true;
+            if (cursor.getCause() == cursor) break;
+            cursor = cursor.getCause();
+        }
+        return false;
+    }
+
+    static Decision executeDecision(DecisionCall call, long budgetMs, Sleeper sleeper) throws InterruptedException {
+        long startedNs = System.nanoTime();
+        long deadlineNs = startedNs + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, budgetMs));
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
+            if (remainingMs <= 0) {
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+                return new Decision("", "timed_out", ResidentDialogueContract.AudioReuse.NONE, "deadline_exhausted", elapsed, attempt - 1);
+            }
+            long callTimeoutMs = Math.min(DECISION_HTTP_TIMEOUT_MS, remainingMs);
+            try {
+                var answer = call.call(java.time.Duration.ofMillis(callTimeoutMs));
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+                return new Decision(answer.text(), answer.text().isBlank() ? "continued" : "reply_delivered",
+                        answer.reuseAudio(), "", elapsed, attempt);
+            } catch (java.net.http.HttpTimeoutException failure) {
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+                return new Decision("", "timed_out", ResidentDialogueContract.AudioReuse.NONE, "http_timeout", elapsed, attempt);
+            } catch (IOException | RuntimeException failure) {
+                long leftAfterFailureMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
+                if (attempt == 1 && isSafeToRetry(failure) && leftAfterFailureMs >= RETRY_BACKOFF_MS + MIN_RETRY_BUDGET_MS) {
+                    sleeper.sleep(RETRY_BACKOFF_MS);
+                    continue;
+                }
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+                return new Decision("", "backend_unavailable", ResidentDialogueContract.AudioReuse.NONE,
+                        classifyFailure(failure), elapsed, attempt);
+            }
+        }
+        long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+        return new Decision("", "backend_unavailable", ResidentDialogueContract.AudioReuse.NONE, "unknown", elapsed, 2);
+    }
+
     private void start(ResidentTurnQueue.Entry<Turn> entry) {
         var turn=entry.value();
         String rejection=audienceFailure(turn);
@@ -208,15 +304,11 @@ final class ResidentConversationTurns implements AutoCloseable {
             pending.put(entry,decisions.submit(()->{
                 Decision result;
                 try {
-                    var answer=gateway.decide(turn.request());
-                    result=new Decision(answer.text(),answer.text().isBlank()?"continued":"reply_delivered",answer.reuseAudio());
-                } catch (java.net.http.HttpTimeoutException failure) {
-                    result=new Decision("","timed_out");
+                    long budgetMs = TimeUnit.NANOSECONDS.toMillis(turn.deadline() - System.nanoTime());
+                    result = executeDecision(timeout -> gateway.decide(turn.request(), timeout), budgetMs, Thread::sleep);
                 } catch (InterruptedException cancelled) {
                     Thread.currentThread().interrupt();
                     return;
-                } catch (IOException | RuntimeException failure) {
-                    result=new Decision("","backend_unavailable");
                 }
                 var finished=result;
                 if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin,()->{
@@ -227,7 +319,7 @@ final class ResidentConversationTurns implements AutoCloseable {
             }));
         } catch (RejectedExecutionException busy) {
             queue.complete(entry);
-            finish(turn,new Decision("","backend_unavailable"));
+            finish(turn,new Decision("","backend_unavailable",ResidentDialogueContract.AudioReuse.NONE,"executor_rejected",0,0));
         }
     }
 
@@ -283,6 +375,11 @@ final class ResidentConversationTurns implements AutoCloseable {
         var payload=turn.request().identity();
         payload.addProperty("outcome",terminalOutcome);
         report(turn.id(),payload);
+        if ("backend_unavailable".equals(terminalOutcome) || "timed_out".equals(terminalOutcome)) {
+            String reason = decision.failureReason().isEmpty() ? terminalOutcome : decision.failureReason();
+            plugin.getLogger().warning("Resident dialogue failed receipt="+turn.id()+" body="+turn.request().body()
+                    +" outcome="+terminalOutcome+" reason="+reason+" elapsedMs="+decision.elapsedMs()+" attempts="+decision.attempts());
+        }
         plugin.getLogger().info("Resident dialogue finished receipt="+turn.id()+" body="+turn.request().body()+" outcome="+terminalOutcome);
     }
 
