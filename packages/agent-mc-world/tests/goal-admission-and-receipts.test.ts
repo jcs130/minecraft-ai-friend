@@ -12,6 +12,29 @@ const setup = () => {
 };
 afterEach(() => { for(const r of rigs.splice(0)) r.close(); vi.useRealTimers(); });
 
+it('keeps a measured zero-stock pause across reads until the item arrives or the bounded hold expires',()=>{
+  const w=setup().world as any;
+  const inv=new Map<string,number>(), start=Date.now();
+  let observedAt=start;
+  w.goalInventoryContext=()=>({observedAt,realm:'demo',dimension:'overworld',connectionGeneration:7,
+    inventoryReady:()=>true,world:{inventory:()=>inv}});
+  w.setGoal({add:{text:'灯台检查',plan}});
+  expect(w.setGoal({pause:1,reason:'施工缺红石；库房待核'})).toContain('已暂停');
+  observedAt+=28_000;
+  inv.set('stone',4);
+  expect(w.setGoal({resume:1})).toContain('redstone');
+  expect(w.goalTable().list[0].status).toBe('paused');
+  inv.set('redstone',1);
+  expect(w.setGoal({resume:1})).toContain('已恢复');
+  inv.clear();
+  w.setGoal({pause:{slot:1,reason:'missing redstone'}});
+  expect(w.setGoal({resume:1})).toContain('仍暂停');
+  observedAt+=120_000;
+  expect(w.setGoal({resume:1})).toContain('已恢复');
+  w.setGoal({pause:{slot:1,reason:'并不缺红石，等同伴'}});
+  expect(w.setGoal({resume:1})).toContain('已恢复');
+});
+
 it('pivots on a temporary evidence hold without requiring a journal refresh or rewriting a goal',()=>{
   const w=setup().world as any, now=Date.now();
   w.setGoal({add:{text:'check the crossing',plan}});

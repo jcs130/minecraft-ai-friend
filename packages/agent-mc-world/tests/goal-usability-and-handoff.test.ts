@@ -21,6 +21,18 @@ afterEach(() => {
 });
 
 describe('mc_goal usability and player goal-suggestion handoff', () => {
+  it('accepts only an unambiguous numeric pause plus reason, preserving schema and operation boundaries',()=>{
+    const tool=MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_goal')!;
+    const outline=deferToolParameters(tool)!;
+    const pair={pause:1,reason:'缺红石'};
+    expect(outline.validate(pair)).toBeUndefined();
+    expect(parseGoal(pair)).toEqual(parseGoal({pause:{slot:1,reason:pair.reason}}));
+    for(const bad of [{...pair,pause:7},{...pair,reason:3},{...pair,done:1},{...pair,pause:{slot:1}},{drop:1,reason:'test'}]){
+      expect(outline.validate(bad)).toBeTruthy();
+      expect(parseGoal(bad)).toHaveProperty('error');
+    }
+    expect(pair.pause).toBe(1);
+  });
   it('advertises valid mc_goal examples and returns minimal_legal_example on deferred schema errors', () => {
     const goalTool = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_goal');
     expect(goalTool).toBeDefined();

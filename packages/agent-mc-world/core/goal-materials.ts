@@ -1,4 +1,17 @@
 import {zhName} from './names.ts';
+
+/** Recognize an explicit missing item only. Never turn a narrative into a
+ * bill of materials, inferred quantity, automatic resume or completion. */
+export function namedPauseShortage(reason:string, registry:Readonly<Record<string,unknown>>): string|undefined {
+  const match=/(?:^|[^不无没])(?:还缺|缺少|缺|还差|missing\s+|out of\s+)\s*(?:minecraft:)?([a-z_]{2,64}|[\u4e00-\u9fff]{2,15})(?=$|[\s，,。.;；、!！])/iu.exec(reason);
+  if(!match)return;
+  const label=match[1]!.toLowerCase().replace(/材料$/u,'');
+  if(!label)return;
+  if(Object.hasOwn(registry,label))return label;
+  if((label==='红石'||label==='红石粉')&&Object.hasOwn(registry,'redstone'))return 'redstone';
+  const ids=Object.keys(registry).filter(id=>zhName(id)===label);
+  return ids.length===1?ids[0]:undefined;
+}
 import type {GoalProbeContext} from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';

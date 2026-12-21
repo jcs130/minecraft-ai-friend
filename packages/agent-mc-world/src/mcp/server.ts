@@ -15,7 +15,7 @@ import { PROTOCOL, requireProtocol, type ArchiveQuery } from '../contracts/proto
 import { exactParameters } from '../contracts/tool-parameters.ts';
 import { parameterOutline, readToolHelp } from '../client/tool-help.ts';
 import { EventCursorError } from '../client/journal.ts';
-import { invalidToolArguments } from '../contracts/tool-diagnostics.ts';
+import { invalidToolArguments, scalarPausePair } from '../contracts/tool-diagnostics.ts';
 import { RequestOutcomeUnknownError } from '../client/request-ledger.ts';
 import {textPageMeta,TextPageRangeError} from '../client/text-pages.ts';
 import { CALL_CAPABILITY_SCHEMA } from '../contracts/call-capability.ts';
@@ -197,6 +197,7 @@ export function createMinecraftMcpServer(runtime: MinecraftAgentClient, version:
     try {
       const mapped=resolveMineflayerCall(name,args,prefix);
       if(mapped){name=mapped.name;args=mapped.args;}
+      args=scalarPausePair(name,args)??args;
       const validate = validators.get(name);
       if (!validate) throw new Error(`Unknown tool: ${name}`);
       if (options.turnOwnership === 'host' && name === protocol.name && args.protocol === PROTOCOL && hostTurnActions.has(String(args.action))) {

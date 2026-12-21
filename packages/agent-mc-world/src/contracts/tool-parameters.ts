@@ -1,6 +1,6 @@
 import { Ajv, type ValidateFunction } from 'ajv';
 import type { ToolSchema } from './host.ts';
-import { invalidToolArguments } from './tool-diagnostics.ts';
+import { invalidToolArguments, scalarPausePair } from './tool-diagnostics.ts';
 
 type Parameters = ToolSchema['parameters'];
 // The projection is local to the mounted catalogue. Never use its wire shape
@@ -33,6 +33,7 @@ export function registerOutline(outline: Parameters, original: Parameters) {
 
 export function outlineError(tool: Pick<ToolSchema, 'name' | 'parameters'>, args: unknown) {
   if (!outlines.has(tool.parameters)) return;
+  args=scalarPausePair(tool.name,args)??args;
   const validate = parameterValidator(tool.parameters);
   if (validate(args)) return;
   const data = invalidToolArguments(tool.name, validate.errors, exactParameters(tool.parameters), undefined, args);
