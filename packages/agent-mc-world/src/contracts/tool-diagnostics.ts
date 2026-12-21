@@ -1,5 +1,16 @@
 import type { ErrorObject } from 'ajv';
 import { EQUIPMENT_SLOTS } from './observed-effect.ts';
+
+// Only fold this unambiguous pair. Run normal slot and schema checks
+// afterwards. Never rewrite a destructive operation or ignore extra keys.
+export function scalarPausePair(name:string, value:unknown) {
+  if ((name !== 'mc_goal' && name !== 'mymc_goal') || !value || typeof value !== 'object' || Array.isArray(value)) return;
+  const v=value as Record<string,unknown>;
+  if (Object.hasOwn(v,'pause') && Object.hasOwn(v,'reason') && Object.keys(v).length===2 &&
+      typeof v.pause==='number' && Number.isInteger(v.pause) && typeof v.reason==='string') {
+    return {pause:{slot:v.pause,reason:v.reason}};
+  }
+}
 /** API errors only. World refusals belong in execution/business receipts. */
 export function argumentDiagnostics(errors: readonly ErrorObject[] | null | undefined, problem: string, prefix = '') {
   const leaves = (errors ?? []).filter(e => !['anyOf','oneOf','if'].includes(e.keyword));
@@ -73,7 +84,7 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
   // one known operation key from the request. Never echo its proposed values.
   const keys = board && attempted && typeof attempted === 'object' ? Object.keys(attempted).filter(k =>
     ['revise','block','milestone','reopen','pause','resume','done','drop','anchorSign','add'].includes(k)
-    && typeof (attempted as Record<string,unknown>)[k] === 'object' && (attempted as Record<string,unknown>)[k] !== null) : [];
+    && (k==='pause'||typeof (attempted as Record<string,unknown>)[k] === 'object' && (attempted as Record<string,unknown>)[k] !== null)) : [];
   const op = keys.length===1 ? keys[0] : details.map(e => /^\/([a-zA-Z_][\w-]*)\//u.exec(e.path)?.[1]).find(Boolean);
   const example = op && examples.find(v => v && typeof v === 'object' && Object.hasOwn(v, op));
   // A missing example must not turn an edit or a hold into a new project.
@@ -98,7 +109,8 @@ export function invalidToolArguments(name: string, errors: readonly ErrorObject[
         + 'status 只查自身 field:health/food/oxygen/burning 与 equals。外部任务或命令回执用同一步 judgment 写验收标准，二选一。'
         + (op === 'revise' ? '保留原槽位和版本。' : '')
     : op === 'revise' ? '修订原目标时把 slot、expectedRevision、text、plan 和可选的 reason 放在 revise 内。用原槽位和实读版本，勿照抄示例编号或改用 add。'
-    : op && ['block','reopen','pause','milestone'].includes(op)
+    : op === 'pause' ? '暂停用 pause:{slot,reason}，保留原槽号，不能混传其他操作。查参数用 mc_tool_help({name:"mc_goal",path:"/properties/pause"})。'
+    : op && ['block','reopen','milestone'].includes(op)
       ? `把原目标的 slot 放在 ${op} 对象内，按报错字段改原请求。示例编号仅示意，不要另建目标。`
       : '核对操作和字段。{} 只读当前目标，保留原槽位，不要用新目标替代。';
   return { status: 'invalid_arguments', reason: 'schema_validation', message: `Invalid arguments: ${correction}`, completed: 0, remaining: null,

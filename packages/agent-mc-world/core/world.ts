@@ -5,6 +5,7 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
+import { namedPauseShortage } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -9478,6 +9479,29 @@ export class MinecraftWorld implements World {
   // An invalid step must not mutate the plan. Remember only the in-memory
   // object that was addressed so a subsequent bare slot drop can't erase it.
   private readonly rejectedGoalBlocks = new WeakSet<MinecraftGoal>();
+  private readonly emptySupplyPauses = new WeakMap<MinecraftGoal,{
+    item:string;at:number;revision:number;realm:string;dimension:string;connection:number;
+  }>();
+
+  private noteSupplyPause(goal:MinecraftGoal,reason:string|undefined){
+    if(!reason||this.emptySupplyPauses.has(goal))return;
+    const ctx=this.goalInventoryContext(), registry=this.bridge?.bot?.registry?.itemsByName;
+    if(!ctx||!registry||ctx.inventoryReady?.()!==true||ctx.world.inventoryReady?.()===false)return;
+    const item=namedPauseShortage(reason,registry);
+    if(!item||(ctx.world.inventory().get(item)??0)!==0)return;
+    this.emptySupplyPauses.set(goal,{item,at:ctx.observedAt,revision:goal.revision??1,realm:ctx.realm,
+      dimension:ctx.dimension,connection:ctx.connectionGeneration});
+  }
+
+  private unchangedSupplyPause(goal:MinecraftGoal){
+    const hold=this.emptySupplyPauses.get(goal);
+    if(!hold||goal.status!=='paused'||(goal.revision??1)!==hold.revision)return;
+    const ctx=this.goalInventoryContext();
+    if(!ctx||ctx.realm!==hold.realm||ctx.dimension!==hold.dimension||ctx.connectionGeneration!==hold.connection||
+      ctx.observedAt<hold.at||ctx.observedAt-hold.at>=120_000||ctx.inventoryReady?.()!==true||
+      ctx.world.inventoryReady?.()===false||(ctx.world.inventory().get(hold.item)??0)>0)return;
+    return '目标 #'+goal.slot+' 仍暂停，随身 '+hold.item+' 仍为 0。查任务不会补货。可直接取料、交易、采集，实收后再恢复；也可修订方案或推进其他目标。';
+  }
 
   private parseGoalRequest(args: Record<string, unknown>, table: GoalTable): ReturnType<typeof parseGoal> {
     const op = parseGoal(args, table);
@@ -9621,6 +9645,10 @@ export class MinecraftWorld implements World {
         }
         const conflict = this.goalConflict(next, table.list.filter(g => g !== old), old?.slot, markPackRejection);
         if (conflict) return '[mc_goal 失败] ' + conflict;
+        if(op.kind==='resume'&&old){
+          const same=this.unchangedSupplyPause(old);
+          if(same)return '[mc_goal 失败] '+same;
+        }
         if (op.kind === 'revise' && op.restartAttempt && old) {
           // Derive the new key from current server evidence only. Never trust
           // an id in the proposed plan or carry judgments between attempts.
@@ -9772,6 +9800,10 @@ export class MinecraftWorld implements World {
     }
     if (op.kind === 'block' || op.kind === 'pause' || op.kind === 'resume' || op.kind === 'revise' || op.kind === 'milestone') {
       const goal = table.list.find(g => g.slot === op.slot);
+      if(applied&&goal){
+        if(op.kind==='pause')this.noteSupplyPause(goal,op.reason);
+        else this.emptySupplyPauses.delete(goal);
+      }
       if (goal && op.kind === 'block' && goal.status !== 'blocked') this.rejectedGoalBlocks.add(goal);
       else if (goal && this.rejectedGoalBlocks.has(goal) && writeBefore !== writeState()) this.rejectedGoalBlocks.delete(goal);
     }

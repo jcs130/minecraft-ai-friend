@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
@@ -344,6 +345,7 @@ function didWeakenCriteria(before: GoalPlan['steps'], after: GoalPlan['steps']):
 
 /** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
 export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' | 'MATERIAL_SHORTAGE_DROP' } {
+  args=scalarPausePair('mc_goal',args)??args;
   const operations = ['add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
   const extras = Object.keys(args).filter((key) => !operations.some((operation) => operation === key));
   if (extras.length > 0) {
