@@ -1348,10 +1348,10 @@ function localStallTerrainDigest(bot: Bot, cell: Cell): string {
   if (typeof bot.blockAt !== 'function') return '';
   const parts: string[] = [];
   for (let dx = -1; dx <= 1; dx++) {
-    for (let dy = 0; dy <= 2; dy++) {
+    for (let dy = -1; dy <= 2; dy++) {
       for (let dz = -1; dz <= 1; dz++) {
         const b = bot.blockAt(new Vec3(cell.x + dx, cell.y + dy, cell.z + dz), false);
-        parts.push(b ? `${b.name}:${b.boundingBox ?? ''}` : '?');
+        parts.push(b ? `${b.name}:${b.stateId ?? b.boundingBox ?? ''}` : '?');
       }
     }
   }
@@ -1408,6 +1408,66 @@ export function recordLocalStall(bot: Bot, target: { x: number; z: number }, now
     cell: info.cell, terrainDigest: localStallTerrainDigest(bot, info.cell), triedDirs: new Set(),
   });
   return 1;
+}
+
+// A new task ID or a sidestep must not erase the first physical failure.
+// Keep this separate from the per-task retry budget and from admission for
+// short, intentional moves out of the area.
+interface SilentStart {
+  at:number; origin:Cell; target:Cell; waypoint:Cell; terrain:string;
+  key:string|null; revision:number;
+}
+const silentStarts=new WeakMap<Bot,SilentStart[]>();
+function matchingStarts(bot:Bot,target:Cell,now:number){
+  const all=silentStarts.get(bot);
+  if(!all?.length)return [];
+  const id=readWorldIdentity(bot), pos=bot.entity.position;
+  const current=all.filter(s=>s.key===id.key&&s.revision===id.revision&&now>=s.at&&now-s.at<35_000
+    &&Math.hypot(pos.x-s.origin.x-0.5,pos.y-s.origin.y,pos.z-s.origin.z-0.5)<=3
+    &&s.terrain===localStallTerrainDigest(bot,s.origin));
+  if(current.length!==all.length)silentStarts.set(bot,current);
+  return current.filter(s=>target.x===s.target.x&&target.y===s.target.y&&target.z===s.target.z);
+}
+export function repeatedSilentStart(bot:Bot,target:{x:number;y?:number;z:number},now=Date.now()){
+  if(!silentStarts.has(bot))return false;
+  const p=bot.entity.position;
+  if(target.y===undefined||!bot.entity.onGround||Math.hypot(target.x-p.x,target.z-p.z)<6||bodyInWater(bot))return false;
+  return matchingStarts(bot,{...target,y:target.y},now).length>=2;
+}
+function silentWaypoint(bot:Bot,goal:InstanceType<typeof goals.Goal>,path:unknown[]|undefined,ctx:SkillContext){
+  if(!path?.length||ctx.escape?.active||ctx.bodyState?.()?.environmentOwnerKind||!bot.entity.onGround
+    ||(bot as Bot & {vehicle?:unknown}).vehicle||bot.entity.vehicle||bodyInWater(bot)
+    ||bot.pathfinder.goal!==goal||goalOwnerOf(bot)?.goal!==goal||goalOwnerKind(bot)!=='task')return;
+  const target=goalCell(goal),origin=feetOf(bot);
+  if(!target||Math.hypot(target.x-origin.x,target.z-origin.z)<6)return;
+  // Mineflayer shifts the live array as nodes are passed. Never guess a
+  // direction from the distant goal or mark a dig/place action as bad footing.
+  const n=path[0] as (Cell & {toBreak?:unknown[];toPlace?:unknown[]})|undefined;
+  if(!n||n.toBreak?.length||n.toPlace?.length||![n.x,n.y,n.z].every(Number.isFinite))return;
+  const waypoint={x:Math.floor(n.x),y:Math.floor(n.y),z:Math.floor(n.z)};
+  if(Math.max(Math.abs(waypoint.x-origin.x),Math.abs(waypoint.z-origin.z))!==1
+    ||Math.abs(waypoint.y-origin.y)>1)return;
+  return {origin,target,waypoint};
+}
+function penalizeSilentStarts(bot:Bot,goal:InstanceType<typeof goals.Goal>,ctx:SkillContext){
+  const movements=bot.pathfinder.movements, target=goalCell(goal);
+  if(!target||!movements||!noDigLeases.has(movements)||ctx.escape?.active||!silentStarts.has(bot)
+    ||!bot.entity.onGround||bodyInWater(bot)||ctx.bodyState?.()?.environmentOwnerKind)return;
+  const steps=matchingStarts(bot,target,Date.now()).map(s=>s.waypoint);
+  if(!steps.length||!Array.isArray(movements.exclusionAreasStep))return;
+  // A cost, not a ban. If the sole route uses this step it stays available.
+  const cost=(block:{position?:{x:number;y:number;z:number}})=>{
+    const p=block?.position;
+    return p&&steps.some(s=>s.x===p.x&&s.z===p.z&&Math.abs(s.y-p.y)<=1)
+      &&bot.pathfinder.goal===goal&&goalOwnerKind(bot)==='task'?16:0;
+  };
+  ctx.diag?.write({lane:'path',event:'goto-replan-departure',taskId:ctx.taskId,
+    msg:'原起步格未产生按键，优先绕行其他步行出口',data:{target,steps}});
+  movements.exclusionAreasStep.push(cost);
+  return ()=>{
+    const list=movements.exclusionAreasStep,index=list.indexOf(cost);
+    if(index>=0)list.splice(index,1);
+  };
 }
 
 /** Attempt one verified safe adjacent dry staging step (preferring lateral
@@ -1701,6 +1761,10 @@ export async function gotoGoal(
     try {
       await recenterBeforePath(bot, ctx);
       await gotoGoalOnce(bot, goal, ctx, remainingBudget(), stagedDeparture);
+      if(stagedDeparture&&silentStarts.has(bot)&&travelGoalReached(bot,goal)){
+        const target=goalCell(goal);
+        if(target)matchingStarts(bot,target,Date.now()); // prune only after actually leaving the area
+      }
       return;
     } catch (err) {
       if (ctx.blueprints && (err instanceof Wedged || (err instanceof SkillBlocked &&
@@ -1911,11 +1975,13 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   let noPathEmpty = false;
   let emptyPartial = false;
   let lastPathStatus: string | null = null;
+  let livePath:unknown[]|undefined;
   // Upstream goto resolves an empty noPath result before checking its status.
   // Keep only the result of this owned goal, without changing the path or retrying here.
   const onPath = (result: { status?: string; path?: unknown[] }) => {
     if (bot.pathfinder.goal === goal && goalOwnerKind(bot) === 'task') {
       lastPathStatus = typeof result.status === 'string' ? result.status : null;
+      livePath = lastPathStatus==='success'&&Array.isArray(result.path)?result.path:undefined;
       noPath = result.status === 'noPath';
       const empty = !Array.isArray(result.path) || result.path.length === 0;
       noPathEmpty = noPath && empty;
@@ -2027,7 +2093,9 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         zeroControlPos = null;
       }
       const zeroControlMs = zeroControlSince === null ? 0 : now - zeroControlSince;
-      const zeroControlStalled = zeroControlSince !== null && zeroControlMs >= GOTO_ZERO_CONTROL_STALL_MS;
+      const silent=watchTravel&&zeroControlMs>=1_200&&lastPathStatus==='success'
+        ?silentWaypoint(bot,goal,livePath,ctx):undefined;
+      const zeroControlStalled = zeroControlSince !== null && (silent!==undefined||zeroControlMs >= GOTO_ZERO_CONTROL_STALL_MS);
       const idleLimitMs = motionSinceProgress === false
         ? ((noPathEmpty || emptyPartial) ? 1_200 : GOTO_PLANNING_STALL_MS)
         : GOTO_STALL_MS;
@@ -2045,7 +2113,13 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
         };
         // 撤目标之前采样:dropGoal 会把 digging/placing/控制键一起清掉,
         // 清完再看等于把要找的证据先擦了
-        writeStallProbe(bot, ctx, goal, 'stall', { zeroControlMs, lastPathStatus });
+        if(silent&&zeroControlStalled){
+          const {key,revision}=readWorldIdentity(bot);
+          const history=silentStarts.get(bot)??[];
+          silentStarts.set(bot,[...history.slice(-3),{...silent,key,revision,at:now,
+            terrain:localStallTerrainDigest(bot,silent.origin)}]);
+        }
+        writeStallProbe(bot, ctx, goal, 'stall', { zeroControlMs, lastPathStatus, failedWaypoint:silent?.waypoint });
         dropGoal(bot, 'task', '寻路零推进', ctx.diag);
         return;
       }
@@ -2055,7 +2129,8 @@ export async function gotoGoalOnce(bot: Bot, goal: InstanceType<typeof goals.Goa
   try {
     for (;;) {
       try {
-        await navigateWithCheckpoints(bot, goal, ctx);
+        const release=watchTravel?penalizeSilentStarts(bot,goal,ctx):undefined;
+        try {await navigateWithCheckpoints(bot, goal, ctx);} finally {release?.();}
         break;
       } catch (err) {
         // A* 在 thinkTimeout 内没算到目标时,寻路器手里有一段朝目标最好的路且正照着走,
@@ -2135,7 +2210,7 @@ export function travelGoalReached(bot: Bot, goal: InstanceType<typeof goals.Goal
 /** 看门狗跳闸时记录控制、寻路与持有权的结构化快照；只进诊断日志，不进回执。 */
 export function writeStallProbe(
   bot: Bot, ctx: SkillContext, goal: InstanceType<typeof goals.Goal>, trip: 'stall' | 'timeout',
-  extra?: { zeroControlMs?: number; lastPathStatus?: string | null },
+  extra?: { zeroControlMs?: number; lastPathStatus?: string | null; failedWaypoint?:Cell },
 ): void {
   const diag = ctx.diag;
   if (!diag) return;
@@ -2211,6 +2286,7 @@ export function writeStallProbe(
       pathSupportSeq: patched.pathSupportFailure?.seq ?? 0,
       zeroControlMs: extra?.zeroControlMs ?? null,
       lastPathStatus: extra?.lastPathStatus ?? null,
+      failedWaypoint: extra?.failedWaypoint ?? null,
       nearbyBlocks,
     },
   });

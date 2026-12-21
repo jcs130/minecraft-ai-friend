@@ -6,7 +6,7 @@ import { methodHarness } from './method-harness.ts';
 import { installPathfinderPerf } from '../core/pathfinder-perf.ts';
 import { installDoorWaypointRepair } from '../core/path-waypoints.ts';
 import {
-  GOTO_ZERO_CONTROL_STALL_MS, goals, gotoGoal,
+  GOTO_ZERO_CONTROL_STALL_MS, goals, gotoGoal, gotoGoalOnce, repeatedSilentStart, walkOnlyPath,
   localStallFailureCount, microStepSafe, recordLocalStall, tryAlternateEntryStaging,
   unwedgeBody, wallEdgeRecenterTarget,
 } from '../core/travel.ts';
@@ -28,6 +28,47 @@ const settled = (h: ReturnType<typeof methodHarness>) => new Promise<void>((reso
 });
 
 describe('zero-control corner stall detection, safe recentering, and alternate staging', () => {
+  it('remembers two silent exits across task IDs and removes temporary path costs even on abort', async()=>{
+    vi.useFakeTimers();
+    const h=methodHarness('1.21.1');rigs.push(h);
+    const bot=h.bot as unknown as Bot;
+    h.bot.physicsEnabled=false;
+    const target={x:21,y:64,z:0};
+    const fees:number[]=[], probes:any[]=[];
+    const previous=()=>0;
+    const costs:Array<(b:{position:Vec3})=>number>=[previous];
+    let finish:()=>void=()=>{};
+    const pf=h.bot.pathfinder;
+    const ctx={taskId:1,aborted:()=>false,diag:{write:(x:any)=>{if(x.event==='goto-stall-probe')probes.push(x.data);}}} as unknown as SkillContext;
+    Object.assign(pf,{movements:{exclusionAreasStep:costs,scafoldingBlocks:[],canDig:true},
+      isMoving:()=>true,isBuilding:()=>false,isMining:()=>false,isUsingBlock:()=>false,
+      goto:async(goal:unknown)=>{
+        pf.goal=goal as never;
+        fees.push(costs.reduce((v,f)=>v+f({position:new Vec3(1,64,0)}),0));
+        const path=[{x:0.5,y:64,z:0.5},{x:1.5,y:64,z:bot.entity.position.z}];
+        h.bot.emit('path_update' as never,{status:'success',path} as never);
+        path.shift();
+        await new Promise<void>(r=>{finish=r;});
+      },setGoal:(g:unknown)=>{pf.goal=g as never;if(g===null)finish();}});
+    for(const z of [0,1]){
+      bot.entity.position.set(.5,64,z+.5);bot.entity.onGround=true;
+      const release=walkOnlyPath(bot);
+      try {
+        const attempt=gotoGoalOnce(bot,new goals.GoalNear(21,64,0,1),{...ctx,taskId:z+1},undefined,true)
+          .catch(e=>e);
+        await vi.advanceTimersByTimeAsync(1800);
+        expect(probes.at(-1)?.failedWaypoint).toEqual({x:1,y:64,z});
+        expect(await attempt).toBeInstanceOf(Error);
+      }finally{release();}
+      expect(costs).toEqual([previous]);
+    }
+    expect(fees).toEqual([0,16]);
+    expect(repeatedSilentStart(bot,target)).toBe(true);
+    expect(repeatedSilentStart(bot,{...target,x:4})).toBe(false);
+    expect(repeatedSilentStart(bot,{...target,x:22})).toBe(false);
+    h.set(0,63,1,'air');
+    expect(repeatedSilentStart(bot,target)).toBe(false);
+  });
   it('recenters from diagonal/corner/lintel edges like (-701.857,69,446.7) and (-669.627,67,441.849)', () => {
     const h = methodHarness('1.21.1');
     rigs.push(h);

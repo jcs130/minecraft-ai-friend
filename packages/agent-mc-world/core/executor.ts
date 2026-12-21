@@ -186,7 +186,7 @@ import { fmtDur, serverCommandView } from './receipt.ts';
 import {
   FLEE_DEADLINE_MS, clearEscapeGoalOwner, diagText, digBackoffScene, digBlock, dropGoal, escapeIntent,
   findEntity, fmtDist, gotoGoal, gotoGoalOnce, holdTreadWater, localStallFailureCount, stalledPathBudget, onEscapeGoal, goalOwnerKind, goalOwnerOf, levelTravelGoal, nextLongTravelLeg, matchBlockIds, recordLocalStall, releaseBody,
-  renderRouteMenu, routeNote, setOwnedGoal, travelGoalReached, tryAlternateEntryStaging, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
+  renderRouteMenu, repeatedSilentStart, routeNote, setOwnedGoal, travelGoalReached, tryAlternateEntryStaging, type DistanceMetric, walkOnlyPath, withRouteScene, underwaterRouteNote, preferExistingRoute,
   passiveWaterAscentBlocked, forwardDetours, TravelLoopBlocked,
 } from './travel.ts';
 import {
@@ -622,8 +622,9 @@ function lastAbsoluteGoto(steps: readonly SkillCall[]): { x: number; y: number; 
 
 /** Same evidence at admission and dispatch. A new world, tile or terrain
  * invalidates the observation in localStallFailureCount, without a second timer. */
-function stalledDeparture(bot:Bot, target:{x:number;z:number}): string|null {
+function stalledDeparture(bot:Bot, target:{x:number;y?:number;z:number}): string|null {
   if (flightState(bot).flying) return null;
+  if(repeatedSilentStart(bot,target))return '这个出口到同一远处目标已两次有路却未起步，换任务编号也不会改变路线。先走到三格外的可达侧路或换交通方式；原目标保留。';
   const n=localStallFailureCount(bot,target);
   if (n<2) return null;
   const p=feetOf(bot);
@@ -964,7 +965,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
             }
           }
         }
-        const stalled=stalledDeparture(bot,at);
+        const stalled=ctx.escape?.active?null:stalledDeparture(bot,at);
         if (stalled) throw new SkillBlocked(stalled, [], 'local','control-no-progress');
         let walkProbes = correction ? null : await probe(at, goal, ['walk']);
         // A straight-line intermediate column is not a mandatory destination.

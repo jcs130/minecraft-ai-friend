@@ -2835,9 +2835,13 @@ export class MinecraftWorld implements World {
     const waiting = need && adjustment && adjustment.phase !== 'ready' && adjustment.phase !== 'engaged';
     const held: MinecraftGoal[] = [];
     const deferred: string[] = [];
+    const conflicts = new Set<number>();
     const considered: MinecraftGoal[] = [];
     for (const goal of goals) {
-      const reason = this.goalConflict?.(goal, considered, goal.slot);
+      const conflict = this.goalConflict?.(goal, considered, goal.slot);
+      if (conflict) conflicts.add(goal.slot);
+      const reason = conflict || ((!goal.status || goal.status === 'active') && !goal.recheckHold
+        ? this.extensionGoalDeferral?.(goal, now) : undefined);
       if (reason) {
         deferred.push('#' + goal.slot + ' ' + reason);
         held.push({ ...goal, status: 'blocked', blockerReason: reason });
@@ -2896,8 +2900,8 @@ export class MinecraftWorld implements World {
       (check.blueprint && selectConstruction(goals,[check.blueprint])?.goal===check)) ? check.slot : undefined;
     // A projected hold is neither a user pause nor an instruction to forget the
     // work. Never put a credential, raw reason or untrusted goal text in STATE.
-    const reviews = !need && !view.first && deferred.length
-      ? this.reviewableGoals(goals).filter(g => held.some(h => h.slot === g.slot))
+    const reviews = !need && !view.first && conflicts.size
+      ? this.reviewableGoals(goals).filter(g => conflicts.has(g.slot))
         .map(({slot,revision}) => ({slot,revision:revision ?? 1})) : [];
     const admissionReview = reviews.length ? reviews : undefined;
     return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
@@ -9413,6 +9417,9 @@ export class MinecraftWorld implements World {
   /** A pack may bind a goal to an actual attempt. An arbitrary goal label is never proof of success. */
   protected extensionGoalIdentity(_goal: GoalCandidate): string | undefined { return undefined; }
   protected extensionGoalAdmission(_goal: GoalCandidate, _others: readonly MinecraftGoal[], _slot?: number): string | null { return null; }
+  /** Read-only scheduling hint from current evidence. Never changes admission,
+   * board revisions, completion checks or recovery permissions. */
+  protected extensionGoalDeferral(_goal: Readonly<MinecraftGoal>, _now: number): string | undefined { return undefined; }
   /** Read-only extension hook. A ticket describes one stale observation, not permission to act. */
   protected extensionGoalRefresh?(_goal: MinecraftGoal, _now: number): {key:string; read:()=>Promise<unknown>} | undefined;
   private proofReader?: GoalProofReader;
