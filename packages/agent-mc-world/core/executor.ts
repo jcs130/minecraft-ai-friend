@@ -235,7 +235,7 @@ import {
   slotStack, smeltPerItemMs, stationItemFacts, type GenericWindow,
 } from './containers.ts';
 import {
-  consumeHeldFood, craftItemDef, craftNeeds, equipNamed, missingCraftRecipeText, skillCraft, skillEat, skillEquip, smithingInputs,
+  consumeHeldFood, craftItemDef, craftNeeds, stationInBag, equipNamed, missingCraftRecipeText, skillCraft, skillEat, skillEquip, smithingInputs,
   type CraftRecipeLike,
 } from './skills-craft.ts';
 import { registeredCraftItem } from './craft-product.ts';
@@ -4120,6 +4120,8 @@ export class Executor {
       const block = blockAtCell(bot, cell);
       return !!block && matchPlacedMaterialName(bot, planned.material, block.name);
     })) return null;
+    const finished = /^(?:minecraft:)?iron_block$/.test(planned.material) && stationInBag(bot,'anvil');
+    if (finished) return '铁块已不在包里，本次未放置。'+finished+'若确需铁块，另行取材。';
     return `包里没有${zhName(planned.material)}，无法放置；原任务与队列保留。请先从箱子取料、合成或换现有材料后再提交`;
   }
 

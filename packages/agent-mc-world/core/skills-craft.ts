@@ -9,6 +9,7 @@ import { confirmMeal, namedMealRetryMs, pauseAutomaticMeal } from './auto-meal.t
 import type { Bot } from 'mineflayer';
 import { craftItemDef, registeredCraftItem } from './craft-product.ts';
 export { craftItemDef } from './craft-product.ts';
+import { worldDimensionOf } from './world-scope.ts';
 import { Aborted, SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import { type SkillCall } from './skills.ts';
 import { zhEffect, zhName } from './names.ts';
@@ -200,6 +201,27 @@ function repairCombineSelection(
   };
 }
 
+// Track confirmed station gains, never an accepted task or merely having the item.
+// A consumption or world change invalidates the hint. Explicit counts stay additive.
+const stations = new WeakMap<Bot, Map<string,{world:string; at:number; stock:number}>>();
+export function recordStationGain(bot:Bot, name:string, stock:number, now=Date.now()) {
+  if (!/^(?:anvil|enchanting_table|smithing_table|grindstone|stonecutter|brewing_stand)$/.test(name) || stock<1) return;
+  let recent=stations.get(bot);
+  if(!recent) stations.set(bot,recent=new Map());
+  recent.set(name,{world:worldDimensionOf(bot),at:now,stock});
+}
+export function stationInBag(bot:Bot,name:string,now=Date.now()):string|null {
+  const recent=stations.get(bot), entry=recent?.get(name);
+  if(!entry)return null;
+  if(entry.world!==worldDimensionOf(bot)||now<entry.at||now-entry.at>=90_000){
+    recent?.delete(name);return null;
+  }
+  if(!inventoryReadConfirmed(bot))return null;
+  const stock=invCount(bot,n=>n===name);
+  if(stock<entry.stock){recent?.delete(name);return null;}
+  return '刚已合成'+zhName(name)+'，背包核实共 '+stock+' 个。放置用 build 的 material="'+name+'" 和目标 anchors。';
+}
+
 export async function skillCraft(
   bot: Bot, call: Extract<SkillCall, { skill: 'craft' }>, ctx: SkillContext,
 ): Promise<string> {
@@ -229,6 +251,8 @@ export async function skillCraft(
   } else {
     const def = craftItemDef(bot, call.item ?? '');
     if (!def) throw new SkillBlocked(unknownCraftItemText(bot, call.item ?? ''));
+    const prior = call.implicitSingle && call.count===1 && stationInBag(bot,def.name);
+    if(prior)throw new SkillBlocked(prior+'本次未再次合成。确需额外制作请显式传 count:1。',[], 'local');
     targetId = def.id;
     label = zhName(def.name);
     if (isPlainBoatItemName(def.name)) {
@@ -459,6 +483,7 @@ export async function skillCraft(
         gains.length > 0 ? [`这一步包里多出来的是:${gains.join('、')}`] : [], 'server',
       );
     }
+    if(targetId!==null && targetGain>0)recordStationGain(bot,nameOfId(bot,targetId),targetBefore+targetGain);
     // 合成出来的手持工具和武器立即拿上;运输用的方块不动。
     if (blockedRound) ctx.partial?.(blockedRound);
     const held = !blockedRound && targetId !== null ? await equipIfHandheld(bot, nameOfId(bot, targetId)) : false;
@@ -467,7 +492,9 @@ export async function skillCraft(
     if (call.grid) observeCraftGrid(bot, call.grid, 'produced');
     finishViewerInteraction(bot, view, 'confirmed', targetId === null ? '库存净增 ' + product.join('、') : product.join('、'));
     const otherGains = targetId === null ? [] : gains.filter((gain) => !product.includes(gain));
+    const station = targetId !== null && stations.get(bot)?.has(nameOfId(bot,targetId)) ? nameOfId(bot,targetId) : undefined;
     return `${made.length > 0 ? `${made.join('、')};` : ''}合成出来:${product.join('、')}` +
+      (station ? '。放置成品用 build 的 material="'+station+'" 和 anchors，勿放配方原料' : '') +
       (otherGains.length ? `;此外库存净增:${otherGains.join('、')}(不计作本次产物)` : '') +
       (targetId !== null && targetGain < call.count ? `(要 ${call.count} 个,只多出 ${targetGain} 个)${late}` : '') +
       (held ? ',已经拿在手上' : '');

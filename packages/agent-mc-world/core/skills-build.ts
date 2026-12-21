@@ -1044,6 +1044,11 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         const state = placementReadback(bot, s.cell);
         if (sentPlacements.has(key)) {
           let scaffoldHint = '';
+          if (call.material === 'redstone' && AIR_NAMES.has(blockAtCell(bot,s.cell)?.name ?? '')) {
+            const below=blockAtCell(bot,{...s.cell,y:s.cell.y-1});
+            scaffoldHint='（红石粉落地为 redstone_wire。核对下方支撑的完整顶面和点击视线，不要重复点同一面或拆已有线路）';
+            if (below && AIR_NAMES.has(below.name)) scaffoldHint='（下方空气，红石粉不能悬空。仅在获准区域选已有完整顶面）';
+          }
           if (call.material.replace(/^minecraft:/u, '') === 'scaffolding') {
             const belowB = blockAtCell(bot, { x: s.cell.x, y: s.cell.y - 1, z: s.cell.z });
             const hasHorizScaffold = ([[1, 0], [-1, 0], [0, 1], [0, -1]] as const)
