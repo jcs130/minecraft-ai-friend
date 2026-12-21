@@ -172,7 +172,7 @@ export type SkillCall = StepBounds & (
   | { skill: 'tunnel'; at: Anchor; spiral?: boolean; dryRun?: boolean; until?: string[]; tool?: string }
   | { skill: 'probe'; shape: ShapeName; anchors: Anchor[]; fill?: BoxFill; where?: string[]; slice?: SpatialSliceAxis }
   | ({ skill: 'observe' } & SpatialObserveInput)
-  | { skill: 'craft'; item?: string; count: number; grid?: string[][] }
+  | { skill: 'craft'; item?: string; count: number; grid?: string[][]; implicitSingle?: true }
   | { skill: 'book'; pages: string[]; windowSlot?: number; title?: string }
   | { skill: 'smelt'; input: string; count: number; fuel: string; at?: Anchor }
   | { skill: 'brew'; at?: Anchor; input: string; bottle: string; count: number; fuel: string }
@@ -612,6 +612,8 @@ function parseBuildOnFaces(c: Record<string, unknown>, at: string): ParseResult 
 // A directional gate is still the same inventory item. Keep its orientation
 // for the native placement and readback code, never discard unknown properties.
 function buildMaterial(material: string, at: string): {material: string; state?: string} | {error: string} {
+  // Redstone dust in the inventory places a wire block in the world.
+  if (/^(?:minecraft:)?redstone(?:_wire)?$/.test(material)) return {material:'redstone'};
   if (!/^(?:minecraft:)?[a-z0-9_]+_fence_gate\[/.test(material)) return {material};
   const gate = /^(?:minecraft:)?([a-z0-9_]+_fence_gate)\[facing=(north|south|east|west)\]$/.exec(material);
   if (!gate) return {error: `${at} 栅栏门材料只可附加 [facing=north|south|east|west] 中一个方向；开关要在放好后用 use 操作`};
@@ -1488,7 +1490,9 @@ function parseCraft(c: Record<string, unknown>, at: string): ParseResult {
     return { step: { skill: 'craft', grid, count } };
   }
   if (!item) return { error: `${at} craft 要 item(物品英文 id)或 grid(自己摆的格子)` };
-  return { step: { skill: 'craft', item, count } };
+  return { step: { skill: 'craft', item, count,
+    ...(c.count == null && /^(?:minecraft:)?(?:anvil|enchanting_table|smithing_table|grindstone|stonecutter|brewing_stand)$/.test(item)
+      ? { implicitSingle: true as const } : {}) } };
 }
 
 /** 锚点的 schema 片段([x,y,z],分量数字或 "~" 相对写法;整个给一个字符串 = mc_map 路标名) */

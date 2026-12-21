@@ -208,6 +208,10 @@ export function usableReferenceForMaterial(
   const ref = usableReference(bot, cell, face);
   if (!ref || !material) return ref;
   const clean = material.replace(/^minecraft:/u, '');
+  if ((clean === 'redstone' || clean === 'redstone_wire') && face === 'up') {
+    // Prefer top support. Never imply a side click makes floating wire valid.
+    if (ref.name !== 'hopper' && ref.shapes?.length && ref.shapes.every(s => (s[4] ?? 0) < 0.99)) return null;
+  }
   if (TORCH_LIKE_MATERIALS.has(clean)) {
     if (face === 'down') return null;
     if (face === 'up') {
@@ -1014,7 +1018,8 @@ export function hitboxBlocks(bot: Bot, c: Cell): boolean {
  */
 export function materialCollides(bot: Bot, material: string): boolean {
   const byName = bot.registry.blocksByName as Record<string, { boundingBox?: string } | undefined>;
-  return byName[material.replace(/^minecraft:/, '')]?.boundingBox !== 'empty';
+  const item = material.replace(/^minecraft:/, '');
+  return byName[item === 'redstone' ? 'redstone_wire' : item]?.boundingBox !== 'empty';
 }
 
 /** Block collision top height within its own cell (0 when empty/no shapes). */

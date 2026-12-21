@@ -3335,7 +3335,12 @@ async function shiftTakeOutput(bot: Bot, win: StationWindow, outName: string): P
 
 export async function skillAnvil(bot: Bot, call: Extract<SkillCall, { skill: 'anvil' }>, ctx: SkillContext): Promise<string> {
   const cell = call.at ? resolveAt(bot, call.at) : findStationCell(bot, ANVIL_BLOCKS);
-  if (!cell) throw new SkillBlocked(`附近 ${STATION_FIND_R} 格内没有铁砧;放一个再来,或用 at 指一格`);
+  if (!cell) {
+    const carried=bot.inventory?.items?.().find(i=>ANVIL_BLOCKS.some(n=>n===i.name));
+    throw new SkillBlocked(`附近 ${STATION_FIND_R} 格内没有铁砧;`+(carried
+      ? '背包已有 '+carried.name+'，用 build 的 material="'+carried.name+'" 放置到允许施工的实心地面上，再维修'
+      : '放一个再来,或用 at 指一格'));
+  }
   const reg = bot.registry as never;
   const matchesName = (want: string | undefined, name: string, it: Parameters<InvPred>[1]): boolean =>
     want !== undefined && (name === want || (!isRealId(bot.registry, want) && itemCustomName(it) === want));
