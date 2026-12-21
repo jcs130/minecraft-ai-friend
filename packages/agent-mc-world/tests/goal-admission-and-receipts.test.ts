@@ -12,6 +12,25 @@ const setup = () => {
 };
 afterEach(() => { for(const r of rigs.splice(0)) r.close(); vi.useRealTimers(); });
 
+it('pivots on a temporary evidence hold without requiring a journal refresh or rewriting a goal',()=>{
+  const w=setup().world as any, now=Date.now();
+  w.setGoal({add:{text:'check the crossing',plan}});
+  const first=w.goalTable().list[0].slot;
+  w.extensionGoalDeferral=(g:{slot:number},time:number)=>g.slot===first&&time<now+100?'no new evidence':undefined;
+  const idle=w.sceneGoals(null,now);
+  expect(idle.first).toBeUndefined();
+  expect(idle.admissionReview).toBeUndefined();
+  expect(idle.deferred).toContain('no new evidence');
+  w.setGoal({add:{text:'restore food reserves',plan}});
+  const board=structuredClone(w.goalTable().list);
+  expect(board).toHaveLength(2);
+  const focus=w.sceneGoals(null,now);
+  expect(focus.first?.slot).toBe(board.find((g:{slot:number})=>g.slot!==first).slot);
+  expect(focus.ordered.at(-1)).toMatchObject({slot:first,status:'blocked'});
+  expect(w.sceneGoals(null,now+100).deferred).toBe('');
+  expect(w.goalTable().list).toEqual(board);
+});
+
 it('keeps the only unverified assignment visible and reads it once off the snapshot path',async()=>{
   const {actionStateText}=await import('../core/action-feedback.ts');
   const {describeIdleWork}=await import('../src/client/idle-work.ts');
