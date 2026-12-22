@@ -1204,10 +1204,64 @@ def test_cli_check_fails_when_model_token_or_fallback_provider_file_is_missing_o
         existing_plugins.mkdir()
         write_cfg(pluginsDir=str(existing_plugins))
         assert dialogue.main() == 0
+
+        # 6. Offline --validate-config works even when targeting an unlistening port
+        write_cfg(port=1, pluginsDir=str(existing_plugins), fallbackProviders=[{"providerFile": str(good_provider)}])
+        monkeypatch.setattr("sys.argv", ["resident_dialogue", "--config", str(config_path), "--validate-config"])
+        assert dialogue.main() == 0
+        write_cfg(port=1, modelTokenFile=str(tmp_path / "missing.token"))
+        assert dialogue.main() == 1
     finally:
         server.shutdown()
         worker.join(5)
         server.server_close()
+
+
+def test_plugins_dir_rejects_unc_and_escaped_files_and_oversized_configs(tmp_path: Path, monkeypatch):
+    from agent_mc_harness import resident_tools
+
+    resident_tools.clear_cache()
+    for unc in (r"\\fileserver\share\plugins", "//fileserver/share/plugins"):
+        cfg_path = tmp_path / "unc.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "rosterFile": str(tmp_path / "roster.json"),
+                    "journalFile": str(tmp_path / "turns.sqlite3"),
+                    "pluginsDir": unc,
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="UNC"):
+            dialogue.settings_at(cfg_path)
+
+    plugins_dir = tmp_path / "plugins"
+    docs_dir = plugins_dir / "QiandengVoice" / "resident-docs"
+    docs_dir.mkdir(parents=True)
+    outside = tmp_path / "outside-secret.json"
+    outside.write_text('{"residents":{"spawn-skill-guide":{"zone":"ESCAPED"}}}', encoding="utf-8")
+
+    # Path escaping pluginsDir root must be refused by _resolve_contained_file
+    assert resident_tools._resolve_contained_file(plugins_dir, plugins_dir / ".." / "outside-secret.json") is None
+    # Simulated symlink resolving outside pluginsDir must be refused
+    real_resolve = Path.resolve
+
+    def fake_resolve(self, strict=False):
+        if self.name == "dossiers.json":
+            return real_resolve(outside, strict=True)
+        return real_resolve(self, strict=strict)
+
+    (docs_dir / "dossiers.json").write_text('{"residents":{"spawn-skill-guide":{"zone":"OK"}}}', encoding="utf-8")
+    monkeypatch.setattr(Path, "resolve", fake_resolve)
+    assert resident_tools._resolve_contained_file(plugins_dir, docs_dir / "dossiers.json") is None
+    monkeypatch.setattr(Path, "resolve", real_resolve)
+
+    # Oversized dossier (> MAX_CONFIG_BYTES) must be refused
+    huge = '{"residents":{"spawn-skill-guide":{"zone":"' + ("x" * (resident_tools.MAX_CONFIG_BYTES + 128)) + '"}}}'
+    (docs_dir / "dossiers.json").write_text(huge, encoding="utf-8")
+    assert resident_tools._read_bounded_text(plugins_dir, docs_dir / "dossiers.json") is None
+    assert resident_tools.load_character_dossier_prompt("spawn-skill-guide", plugins_dir=plugins_dir) == ""
 
 
 def test_option_a_config_with_plugins_dir_tool_call_and_remember_dialogue_turn(tmp_path: Path, monkeypatch):
@@ -1276,8 +1330,15 @@ def test_option_a_config_with_plugins_dir_tool_call_and_remember_dialogue_turn(t
     def transport_handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         seen_payloads.append(payload)
-        # Round 0: model invokes authorized read-only tool
-        if len(seen_payloads) == 1:
+        user_facts = json.loads(payload["messages"][1]["content"])
+        # Undelivered turn 1
+        if user_facts["utterance"] == "未送达的草稿测试":
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"这条未送达不应入记忆。"}}'}}]},
+            )
+        # Delivered turn 2 (round 0 tool call -> round 1 final JSON reply)
+        if user_facts["utterance"] == "骑士有哪些技能？" and len(payload["messages"]) == 2:
             assert "tools" in payload and payload["tool_choice"] == "auto"
             assert payload["chat_template_kwargs"] == {"enable_thinking": False}
             assert "千灯新村广场" in payload["messages"][0]["content"]
@@ -1304,13 +1365,20 @@ def test_option_a_config_with_plugins_dir_tool_call_and_remember_dialogue_turn(t
                     ]
                 },
             )
-        # Round 1: final JSON decision using verified tool output
-        assert payload["response_format"] == {"type": "json_object"}
-        tool_msgs = [m for m in payload["messages"] if m.get("role") == "tool"]
-        assert len(tool_msgs) == 1 and "fortify" in tool_msgs[0]["content"]
+        if user_facts["utterance"] == "骑士有哪些技能？":
+            assert payload["response_format"] == {"type": "json_object"}
+            tool_msgs = [m for m in payload["messages"] if m.get("role") == "tool"]
+            assert len(tool_msgs) == 1 and "fortify" in tool_msgs[0]["content"]
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"骑士可学习 fortify、war_stomp 等技能。"}}'}}]},
+            )
+        # Turn 3: verify only delivered reply is recalled, never undelivered draft
+        assert all("不应入记忆" not in m for m in user_facts["memories"])
+        assert any("fortify" in m for m in user_facts["memories"])
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"骑士可学习 fortify、war_stomp 等技能。"}}'}}]},
+            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"记得刚才聊过骑士技能。"}}'}}]},
         )
 
     real_model_client = dialogue.ModelClient
@@ -1326,16 +1394,31 @@ def test_option_a_config_with_plugins_dir_tool_call_and_remember_dialogue_turn(t
 
     monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
     service = ResidentDecisions(parsed, roster_obj, None)
-    result = service.decide(Turn.model_validate(turn("option-a-tool-1", question="骑士有哪些技能？")))
-    assert result["decision"] == {"kind": "reply", "text": "骑士可学习 fortify、war_stomp 等技能。"}
-    assert len(seen_payloads) == 2
 
-    # Verify remember_dialogue_turn persisted the turn into memoryFile
+    # 1. Undelivered draft (disconnected) must NEVER be persisted to memoryFile
+    undelivered_raw = turn("option-a-undelivered", question="未送达的草稿测试")
+    assert service.decide(Turn.model_validate(undelivered_raw))["decision"]["text"] == "这条未送达不应入记忆。"
+    service.record_outcome(Delivery.model_validate({**key(undelivered_raw), "outcome": "disconnected"}))
+    assert not mem_path.exists() or sqlite3.connect(mem_path).execute("SELECT COUNT(*) FROM episodes").fetchone() == (0,)
+
+    # 2. Delivered turn is NOT in memoryFile before receipt, persisted after reply_delivered, and idempotent on replay
+    delivered_raw = turn("option-a-tool-1", question="骑士有哪些技能？")
+    result = service.decide(Turn.model_validate(delivered_raw))
+    assert result["decision"] == {"kind": "reply", "text": "骑士可学习 fortify、war_stomp 等技能。"}
+    assert not mem_path.exists() or sqlite3.connect(mem_path).execute("SELECT COUNT(*) FROM episodes").fetchone() == (0,)
+
+    delivered_receipt = Delivery.model_validate({**key(delivered_raw), "outcome": "reply_delivered"})
+    service.record_outcome(delivered_receipt)
+    service.record_outcome(delivered_receipt)  # idempotent replay
     with sqlite3.connect(mem_path) as db:
         rows = db.execute("SELECT kind, body FROM episodes").fetchall()
     assert len(rows) == 1
     assert rows[0][0] == "resident_dialogue"
     assert "骑士有哪些技能" in rows[0][1] and "fortify" in rows[0][1]
+
+    # 3. Follow-up turn recalls delivered turn and never recalls undelivered draft
+    followup = service.decide(Turn.model_validate(turn("option-a-followup", question="我刚才问了什么骑士技能？")))
+    assert followup["decision"] == {"kind": "reply", "text": "记得刚才聊过骑士技能。"}
 
     # Unauthorized tool must be rejected by role scope
     denied = json.loads(resident_tools.execute_tool("spawn-skill-guide", "lookup_waypoints", "{}", plugins_dir=plugins_dir))

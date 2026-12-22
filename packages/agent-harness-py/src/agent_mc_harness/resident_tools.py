@@ -23,6 +23,8 @@ except ImportError:  # pragma: no cover - optional dependency in minimal install
 _CACHE_TTL_SECONDS = 60.0
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[tuple[str, str], tuple[float, Any]] = {}
+MAX_CONFIG_BYTES = 512 * 1024
+MAX_WARP_FILES = 128
 
 
 _TRIAL_PARTY_RULE = (
@@ -53,14 +55,36 @@ def trial_party_answer(text: str, *, names: tuple[str, ...] = ()) -> str | None:
     return _TRIAL_PARTY_RULE if _TRIAL_PARTY_QUESTION.fullmatch(question) else None
 
 
+def is_unc_path(value: str) -> bool:
+    text = value.strip()
+    return text.startswith(("\\\\", "//"))
+
+
+def validate_local_plugins_dir(value: str, *, require_exists: bool = False) -> Path:
+    text = value.strip()
+    if not text or is_unc_path(text):
+        raise ValueError("pluginsDir must be a local path, not a UNC network path")
+    candidate = Path(text)
+    if not candidate.is_absolute():
+        raise ValueError("pluginsDir must be an absolute local directory path")
+    if require_exists:
+        if not candidate.is_dir():
+            raise ValueError("pluginsDir must be an existing local directory")
+        resolved = candidate.resolve(strict=True)
+        if is_unc_path(str(resolved)) or not resolved.is_dir():
+            raise ValueError("pluginsDir must resolve to a local directory")
+        return resolved
+    return candidate
+
+
 def _plugins_dir(explicit: str | Path | None = None) -> Path:
     if explicit is not None:
         text = str(explicit).strip()
         if text:
-            return Path(text)
+            return validate_local_plugins_dir(text)
     raw = os.environ.get("QIANDENG_SERVER_PLUGINS_DIR", "").strip()
     if raw:
-        return Path(raw)
+        return validate_local_plugins_dir(raw)
     return Path.cwd() / "plugins"
 
 
@@ -88,16 +112,51 @@ def _cached(root: Path, key: str, loader: Callable[[], Any]) -> Any:
     return value
 
 
-def _load_yaml(path: Path) -> Any:
-    if yaml is None or not path.is_file():
+def _resolve_contained_file(root: Path, path: Path) -> Path | None:
+    try:
+        resolved_root = root.resolve(strict=True)
+        if is_unc_path(str(resolved_root)) or not resolved_root.is_dir():
+            return None
+        resolved_target = path.resolve(strict=True)
+        if is_unc_path(str(resolved_target)) or not resolved_target.is_file():
+            return None
+        if not resolved_target.is_relative_to(resolved_root):
+            return None
+        return resolved_target
+    except OSError:
         return None
-    return yaml.safe_load(path.read_text(encoding="utf-8", errors="ignore"))
 
 
-def _load_json(path: Path) -> Any:
-    if not path.is_file():
+def _read_bounded_text(root: Path, path: Path, *, encoding: str = "utf-8") -> str | None:
+    resolved = _resolve_contained_file(root, path)
+    if resolved is None:
         return None
-    return json.loads(path.read_text(encoding="utf-8-sig", errors="ignore"))
+    try:
+        if resolved.stat().st_size > MAX_CONFIG_BYTES:
+            return None
+        with resolved.open("rb") as handle:
+            raw = handle.read(MAX_CONFIG_BYTES + 1)
+    except OSError:
+        return None
+    if len(raw) > MAX_CONFIG_BYTES:
+        return None
+    return raw.decode(encoding, errors="ignore")
+
+
+def _load_yaml(root: Path, path: Path) -> Any:
+    if yaml is None:
+        return None
+    text = _read_bounded_text(root, path, encoding="utf-8")
+    if text is None:
+        return None
+    return yaml.safe_load(text)
+
+
+def _load_json(root: Path, path: Path) -> Any:
+    text = _read_bounded_text(root, path, encoding="utf-8-sig")
+    if text is None:
+        return None
+    return json.loads(text)
 
 
 def clear_cache() -> None:
@@ -188,12 +247,14 @@ _VERIFIED_COMMANDS: list[dict[str, str]] = [
 def load_character_dossier_prompt(resident_id: str, *, plugins_dir: str | Path | None = None) -> str:
     """Load concise canonical world facts + per-character dossier for prompt grounding."""
     plugins = _plugins_dir(plugins_dir)
+    docs_root = plugins
     docs_dir = plugins / "QiandengVoice" / "resident-docs"
-    if not (docs_dir / "dossiers.json").is_file():
+    if _resolve_contained_file(docs_root, docs_dir / "dossiers.json") is None:
         fallback_dir = _repo_resident_docs_dir()
         if fallback_dir is not None:
+            docs_root = fallback_dir
             docs_dir = fallback_dir
-    dossiers = _cached(docs_dir, "resident_dossiers", lambda: _load_json(docs_dir / "dossiers.json")) or {}
+    dossiers = _cached(docs_dir, "resident_dossiers", lambda: _load_json(docs_root, docs_dir / "dossiers.json")) or {}
     entry = (dossiers.get("residents") or {}).get(resident_id)
     lines: list[str] = []
     if isinstance(entry, dict):
@@ -215,11 +276,11 @@ def load_character_dossier_prompt(resident_id: str, *, plugins_dir: str | Path |
 def lookup_classes_and_skills(query: str = "", *, plugins_dir: str | Path | None = None) -> str:
     q = (query or "").strip().lower()
     plugins = _plugins_dir(plugins_dir)
-    spells_yml = _cached(plugins, "vortex_spells", lambda: _load_yaml(plugins / "VortexRPG" / "spells.yml")) or {}
+    spells_yml = _cached(plugins, "vortex_spells", lambda: _load_yaml(plugins, plugins / "VortexRPG" / "spells.yml")) or {}
     spells_map = spells_yml.get("spells", {}) if isinstance(spells_yml, dict) else {}
-    af_skills_yml = _cached(plugins, "af_skills", lambda: _load_yaml(plugins / "AgentFriend" / "skills.yml")) or {}
+    af_skills_yml = _cached(plugins, "af_skills", lambda: _load_yaml(plugins, plugins / "AgentFriend" / "skills.yml")) or {}
     af_skills = af_skills_yml.get("skills", {}) if isinstance(af_skills_yml, dict) else {}
-    sp_yml = _cached(plugins, "af_skill_points", lambda: _load_yaml(plugins / "AgentFriend" / "skill-points.yml")) or {}
+    sp_yml = _cached(plugins, "af_skill_points", lambda: _load_yaml(plugins, plugins / "AgentFriend" / "skill-points.yml")) or {}
     pool = sp_yml.get("pool", {}) if isinstance(sp_yml, dict) else {}
     sp_initial = pool.get("initial", 6)
     sp_cap = pool.get("cap", 30)
@@ -349,7 +410,7 @@ def _matches_dungeon_query(q: str, sid: str, name: str) -> bool:
 def lookup_dungeon_info(dungeon_id: str = "", *, plugins_dir: str | Path | None = None) -> str:
     q = (dungeon_id or "").strip().lower()
     plugins = _plugins_dir(plugins_dir)
-    dy = _cached(plugins, "af_dungeons", lambda: _load_yaml(plugins / "AgentFriend" / "dungeons.yml")) or {}
+    dy = _cached(plugins, "af_dungeons", lambda: _load_yaml(plugins, plugins / "AgentFriend" / "dungeons.yml")) or {}
     sites = dy.get("sites", {}) if isinstance(dy, dict) else {}
     rows: list[dict[str, Any]] = []
     for sid, cfg in sites.items():
@@ -389,8 +450,8 @@ def lookup_dungeon_info(dungeon_id: str = "", *, plugins_dir: str | Path | None 
 
 def lookup_guild_rules_and_quests(topic: str = "", *, plugins_dir: str | Path | None = None) -> str:
     plugins = _plugins_dir(plugins_dir)
-    chests = _cached(plugins, "guild_chests", lambda: _load_json(plugins / "AgentFriend" / "guild-shared-chests.yml")) or {}
-    quests_yml = _cached(plugins, "vortex_quests", lambda: _load_yaml(plugins / "VortexRPG" / "quests.yml")) or {}
+    chests = _cached(plugins, "guild_chests", lambda: _load_json(plugins, plugins / "AgentFriend" / "guild-shared-chests.yml")) or {}
+    quests_yml = _cached(plugins, "vortex_quests", lambda: _load_yaml(plugins, plugins / "VortexRPG" / "quests.yml")) or {}
     quests_map = quests_yml.get("quests", {}) if isinstance(quests_yml, dict) else {}
     field_kit = quests_map.get("qd_field_kit", {}) if isinstance(quests_map, dict) else {}
 
@@ -447,20 +508,33 @@ def lookup_waypoints(keyword: str = "", *, plugins_dir: str | Path | None = None
 
     def _load_warps() -> list[dict[str, Any]]:
         res = []
-        if warps_dir.is_dir():
-            for fp in sorted(warps_dir.glob("*.yml")):
-                d = _load_yaml(fp)
-                if not isinstance(d, dict):
-                    continue
-                name = str(d.get("name", fp.stem))
-                wname = str(d.get("world-name", ""))
-                if "folkways" in name.lower() or "folkways" in wname.lower() or "青穗里" in name:
-                    continue
-                res.append({
-                    "id": name,
-                    "world": wname,
-                    "pos": [round(float(d.get("x", 0)), 1), round(float(d.get("y", 0)), 1), round(float(d.get("z", 0)), 1)],
-                })
+        try:
+            resolved_plugins = plugins.resolve(strict=True)
+            resolved_warps = warps_dir.resolve(strict=True)
+            if not resolved_warps.is_dir() or not resolved_warps.is_relative_to(resolved_plugins):
+                return res
+        except OSError:
+            return res
+        entries: list[Path] = []
+        with os.scandir(resolved_warps) as it:
+            for entry in it:
+                if entry.name.endswith(".yml"):
+                    entries.append(Path(entry.path))
+                    if len(entries) >= MAX_WARP_FILES:
+                        break
+        for fp in sorted(entries):
+            d = _load_yaml(resolved_plugins, fp)
+            if not isinstance(d, dict):
+                continue
+            name = str(d.get("name", fp.stem))
+            wname = str(d.get("world-name", ""))
+            if "folkways" in name.lower() or "folkways" in wname.lower() or "青穗里" in name:
+                continue
+            res.append({
+                "id": name,
+                "world": wname,
+                "pos": [round(float(d.get("x", 0)), 1), round(float(d.get("y", 0)), 1), round(float(d.get("z", 0)), 1)],
+            })
         return res
 
     warps = _cached(plugins, "warps_list", _load_warps) or []
@@ -506,7 +580,7 @@ def lookup_waypoints(keyword: str = "", *, plugins_dir: str | Path | None = None
 def lookup_village_residents(keyword: str = "", *, plugins_dir: str | Path | None = None) -> str:
     q = (keyword or "").strip().lower()
     plugins = _plugins_dir(plugins_dir)
-    roster = _cached(plugins, "roster", lambda: _load_json(plugins / "QiandengVoice" / "resident-roster.json")) or {}
+    roster = _cached(plugins, "roster", lambda: _load_json(plugins, plugins / "QiandengVoice" / "resident-roster.json")) or {}
     items = []
     for r in roster.get("residents", []):
         if not isinstance(r, dict):

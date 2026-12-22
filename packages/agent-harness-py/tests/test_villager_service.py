@@ -388,28 +388,24 @@ def test_real_sqlite_write_lock_on_village_memory_degrades_within_budget_without
     assert any("vq_after_unlock" in fact for fact in asked[1]["memories"])
 
 
-def test_remember_dialogue_turn_persists_and_degrades_cleanly_under_lock(tmp_path):
+def test_remember_dialogue_turn_is_idempotent_and_degrades_under_lock(tmp_path):
     from agent_mc_harness.memory.local import LocalMemory
+    from agent_mc_harness.villager_service import remember_dialogue_turn
 
     mem_path = tmp_path / "turn-memory.sqlite3"
     init_mem = LocalMemory(mem_path)
     asyncio.run(init_mem.close())
     profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+    obs = Observation.model_validate(data())
+    identity = VillagerTurnBody(obs, profile).identity()
 
-    def respond(_call):
-        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"记得按时来领委托。"}}'}}]})
-
-    # 1. Normal write persists episode and keeps reply intact
-    async def run_ok():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
-            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
-            return await choose(client, profile, Observation.model_validate(data()), 3.0, memory_file=str(mem_path), remember_turns=True)
-
-    assert asyncio.run(run_ok()) == Reply(kind="reply", text="记得按时来领委托。")
+    # 1. Idempotent by event_id
+    asyncio.run(remember_dialogue_turn(str(mem_path), identity, "evt-1", "有委托吗？", "记得按时来领委托。", obs.scene.observed_at, timeout=1.0))
+    asyncio.run(remember_dialogue_turn(str(mem_path), identity, "evt-1", "有委托吗？", "记得按时来领委托。", obs.scene.observed_at, timeout=1.0))
     with sqlite3.connect(mem_path) as db:
         assert db.execute("SELECT COUNT(*) FROM episodes WHERE kind='resident_dialogue'").fetchone() == (1,)
 
-    # 2. Under active write lock, remember_dialogue_turn degrades within budget without dropping the reply
+    # 2. Under active write lock, remember_dialogue_turn fails fast within bounded timeout without raising
     lock_acquired = threading.Event()
     release_lock = threading.Event()
 
@@ -423,18 +419,97 @@ def test_remember_dialogue_turn_persists_and_degrades_cleanly_under_lock(tmp_pat
     holder = threading.Thread(target=hold_lock, daemon=True)
     holder.start()
     assert lock_acquired.wait(4)
-
-    async def run_locked_write():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
-            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
-            event = Observation.model_validate(data() | {"eventId": "voice:locked-write"})
-            return await choose(client, profile, event, 1.2, memory_file=str(mem_path), remember_turns=True)
-
     started = time.monotonic()
     try:
-        res = asyncio.run(run_locked_write())
+        asyncio.run(remember_dialogue_turn(str(mem_path), identity, "evt-2", "锁测试", "锁测试回复", obs.scene.observed_at, timeout=0.25))
     finally:
         release_lock.set()
         holder.join(4)
-    assert res == Reply(kind="reply", text="记得按时来领委托。")
-    assert time.monotonic() - started < 1.3
+    assert time.monotonic() - started < 0.9
+
+
+def test_slow_tool_does_not_stall_asyncio_run_and_fallback_re_evaluates_use_tools(monkeypatch):
+    import agent_mc_harness.villager_service as vs
+
+    # 1. Slow synchronous tool (5s sleep) must be cancelled by daemon pool without blocking asyncio.run() teardown
+    def slow_tool(*_args, **_kwargs):
+        time.sleep(5.0)
+        return '{"ok":true}'
+
+    monkeypatch.setattr(vs, "execute_tool", slow_tool)
+    monkeypatch.setattr(vs, "load_character_dossier_prompt", lambda *a, **kw: "")
+    profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+    rounds: list[dict] = []
+
+    def respond_slow_tool(call: httpx.Request) -> httpx.Response:
+        payload = json.loads(call.content)
+        rounds.append(payload)
+        if len(rounds) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {"id": "tc_slow", "type": "function", "function": {"name": "lookup_waypoints", "arguments": "{}"}}
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        tool_msgs = [m for m in payload["messages"] if m.get("role") == "tool"]
+        assert tool_msgs and "tool_unavailable" in tool_msgs[0]["content"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"工具超时后已按时答复。"}}'}}]})
+
+    async def run_slow_tool():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond_slow_tool)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            return await choose(client, profile, Observation.model_validate(data()), 5.0, enable_tools=True)
+
+    started = time.monotonic()
+    res = asyncio.run(run_slow_tool())
+    elapsed_outer = time.monotonic() - started
+    assert res == Reply(kind="reply", text="工具超时后已按时答复。")
+    # Outer asyncio.run() must return immediately after tool_cap (~1.0s), NOT wait 5.0s for the background thread.
+    assert elapsed_outer < 2.5
+
+    # 2. When primary stalls and leaves < 4.0s for fallback, fallback attempt must re-evaluate use_tools -> False
+    fb_payloads: list[dict] = []
+
+    async def primary_stall(_call: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5.0)
+        return httpx.Response(200, json={})
+
+    def fallback_direct(call: httpx.Request) -> httpx.Response:
+        payload = json.loads(call.content)
+        fb_payloads.append(payload)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"兜底直出 JSON。"}}'}}]})
+
+    async def run_re_eval():
+        p_route = vs.ModelRoute(base_url="http://127.0.0.1:4000/v1", model="primary-m", api_key=KEY, label="primary")
+        f_route = vs.ModelRoute(base_url="http://127.0.0.1:4000/v1", model="fallback-m", api_key=KEY, label="fallback-1")
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(primary_stall)) as t1,
+            httpx.AsyncClient(transport=httpx.MockTransport(fallback_direct)) as t2,
+        ):
+            c1 = ModelClient(p_route.base_url, KEY, http=t1)
+            c2 = ModelClient(f_route.base_url, KEY, http=t2)
+            # Total timeout 4.5s: primary starts with >=4.0s (tools on, capped at ~2.5s), leaving ~2.0s (<4.0s) for fallback -> tools OFF.
+            return await choose(
+                c1,
+                profile,
+                Observation.model_validate(data()),
+                4.5,
+                enable_tools=True,
+                primary_route=p_route,
+                fallback_clients=[(f_route, c2)],
+            )
+
+    assert asyncio.run(run_re_eval()) == Reply(kind="reply", text="兜底直出 JSON。")
+    assert len(fb_payloads) == 1
+    assert "tools" not in fb_payloads[0]
+    assert fb_payloads[0]["response_format"] == {"type": "json_object"}

@@ -36,7 +36,7 @@ from .memory.router import MemoryRouter
 from .models import ActionReceipt, BodyAction, BodyEvent, BodyIdentity, BodySnapshot, Capabilities, LifecycleCaps, NativeAction, Scope, WorldRef
 from .npc import ModelClient
 from .qwenpaw_decisions import ProviderBackoff, RateLimitDecisionError
-from .resident_tools import execute_tool, load_character_dossier_prompt, tool_schemas_for
+from .resident_tools import execute_tool, load_character_dossier_prompt, tool_schemas_for, validate_local_plugins_dir
 from .runtime import HarnessRuntime, Intent, PlanContext, Step
 
 MODEL = "codingplan-qwen3.7-plus"
@@ -637,8 +637,8 @@ def settings_at(path: Path) -> Settings:
         raise ValueError("villager character IDs must be unique")
     if settings.memory_file is not None and not Path(settings.memory_file).is_absolute():
         raise ValueError("memoryFile must be an absolute local file path")
-    if settings.plugins_dir is not None and not Path(settings.plugins_dir).is_absolute():
-        raise ValueError("pluginsDir must be an absolute local directory path")
+    if settings.plugins_dir is not None:
+        validate_local_plugins_dir(settings.plugins_dir)
     return settings
 
 
@@ -769,6 +769,44 @@ async def remember_dialogue_turn(
             await memory.close()
 
 
+class _BoundedDaemonPool:
+    """Bounded daemon worker pool so cancelled tool/dossier I/O never stalls asyncio.run() teardown."""
+
+    def __init__(self, max_workers: int = 2):
+        self._slots = threading.BoundedSemaphore(max_workers)
+
+    async def run(self, timeout: float, fn, /, *args, **kwargs):
+        if timeout <= 0 or not self._slots.acquire(blocking=False):
+            raise TimeoutError("tool_pool_busy")
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+
+        def _worker() -> None:
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:
+                try:
+                    if not future.done() and not loop.is_closed():
+                        loop.call_soon_threadsafe(future.set_exception, exc)
+                except RuntimeError:
+                    pass
+            else:
+                try:
+                    if not future.done() and not loop.is_closed():
+                        loop.call_soon_threadsafe(future.set_result, result)
+                except RuntimeError:
+                    pass
+            finally:
+                self._slots.release()
+
+        thread = threading.Thread(target=_worker, name="resident-tool-io", daemon=True)
+        thread.start()
+        return await asyncio.wait_for(future, timeout)
+
+
+_TOOL_POOL = _BoundedDaemonPool(max_workers=2)
+
+
 def _attempt_budget(remaining: float, remaining_fallbacks: int) -> float:
     """Cap an attempt's timeout when eligible fallback routes remain so a stalled primary cannot starve them."""
     if remaining_fallbacks <= 0:
@@ -794,7 +832,6 @@ async def choose(
     primary_route: ModelRoute | None = None,
     plugins_dir: str | None = None,
     enable_tools: bool = False,
-    remember_turns: bool = False,
 ) -> Reply | Continue:
     body = VillagerTurnBody(request, profile)
     started = time.monotonic()
@@ -826,10 +863,7 @@ async def choose(
     if tools_enabled:
         dossier_cap = min(1.0, max(0.05, (end_at - time.monotonic()) * 0.2))
         try:
-            dossier = await asyncio.wait_for(
-                asyncio.to_thread(load_character_dossier_prompt, request.resident_id, plugins_dir=plugins_dir),
-                dossier_cap,
-            )
+            dossier = await _TOOL_POOL.run(dossier_cap, load_character_dossier_prompt, request.resident_id, plugins_dir=plugins_dir)
         except Exception:
             dossier = ""
         if end_at - time.monotonic() < 0.5:
@@ -907,7 +941,6 @@ async def choose(
                     last_status = None
                     last_reason = "timeout"
                 break
-            use_tools = bool(tools) and round_idx < max_rounds and round_remaining >= 4.0
             if used_route is not None and used_client is not None:
                 round_attempts = [(used_route, used_client)] + [
                     (r, c) for r, c in attempts if r.key != used_route.key
@@ -915,6 +948,7 @@ async def choose(
             else:
                 round_attempts = attempts
             round_output: Any = None
+            round_used_tools = False
             for index, (route, client) in enumerate(round_attempts):
                 shared_pool = next(
                     (pool for prior in rate_limited_routes if (pool := shares_rate_limited_upstream(prior, route)) is not None),
@@ -943,6 +977,8 @@ async def choose(
                         last_status = None
                         last_reason = "timeout"
                     break
+                # Re-evaluate tool eligibility on every attempt against the live remaining budget.
+                attempt_use_tools = bool(tools) and round_idx < max_rounds and remaining >= 4.0
                 remaining_fallbacks = sum(
                     1
                     for next_route, _ in round_attempts[index + 1 :]
@@ -950,7 +986,7 @@ async def choose(
                 )
                 attempt_timeout = _attempt_budget(remaining, remaining_fallbacks)
                 # When a follow-up answer round may follow a tool-call round, keep budget for the final JSON round.
-                if use_tools and remaining >= 4.0:
+                if attempt_use_tools:
                     attempt_timeout = min(attempt_timeout, max(1.0, remaining - 2.0))
                 payload = build_chat_payload(
                     route.model,
@@ -958,12 +994,13 @@ async def choose(
                     facts,
                     thinking_control=route.thinking_control,
                     messages=messages,
-                    tools=tools if use_tools else None,
+                    tools=tools if attempt_use_tools else None,
                 )
                 try:
                     round_output = await asyncio.wait_for(client.request("/chat/completions", payload, attempt_timeout), attempt_timeout)
                     used_route = route
                     used_client = client
+                    round_used_tools = attempt_use_tools
                     if index > 0 and round_idx == 0:
                         log.info(
                             "resident %s failover succeeded via %s (%s @ %s)",
@@ -1040,7 +1077,7 @@ async def choose(
             except (IndexError, KeyError, TypeError):
                 break
             tool_calls = msg.get("tool_calls") or []
-            if use_tools and isinstance(tool_calls, list) and tool_calls:
+            if round_used_tools and isinstance(tool_calls, list) and tool_calls:
                 messages.append(
                     {
                         "role": "assistant",
@@ -1058,9 +1095,8 @@ async def choose(
                     else:
                         tool_cap = min(1.0, max(0.05, tool_rem - 0.5))
                         try:
-                            t_res = await asyncio.wait_for(
-                                asyncio.to_thread(execute_tool, request.resident_id, t_name, t_args, plugins_dir=plugins_dir),
-                                tool_cap,
+                            t_res = await _TOOL_POOL.run(
+                                tool_cap, execute_tool, request.resident_id, t_name, t_args, plugins_dir=plugins_dir
                             )
                         except Exception:
                             t_res = json.dumps({"error": "tool_unavailable"}, ensure_ascii=False)
@@ -1126,28 +1162,8 @@ async def choose(
         receipt = intent.receipts[0]
         if receipt.status != "completed" or receipt.data["eventId"] != request.event_id:
             return Continue()
-        reply_text = receipt.data["text"]
-        if memory_file is not None and remember_turns:
-            rem_write = end_at - time.monotonic()
-            if rem_write >= 0.25:
-                write_cap = min(1.0, rem_write - 0.15)
-                write_sql_timeout = max(0.05, write_cap - 0.05)
-                try:
-                    await asyncio.wait_for(
-                        remember_dialogue_turn(
-                            memory_file,
-                            body.identity(),
-                            request.event_id,
-                            request.utterance,
-                            reply_text,
-                            request.scene.observed_at,
-                            timeout=write_sql_timeout,
-                        ),
-                        write_cap,
-                    )
-                except TimeoutError:
-                    log.warning("resident %s village memory write timed out after %.2fs", request.resident_id, write_cap)
-        return Reply(kind="reply", text=reply_text, reusable=reusable)
+        # Draft replies are never persisted to recallable memory until delivery is confirmed.
+        return Reply(kind="reply", text=receipt.data["text"], reusable=reusable)
     finally:
         await body.destroy()
         await runtime.close()
@@ -1196,7 +1212,6 @@ class Decisions:
                 fallback_clients=fallbacks,
                 primary_route=primary,
                 plugins_dir=self.settings.plugins_dir,
-                remember_turns=self.settings.memory_file is not None,
             )
         finally:
             for client in clients:
@@ -1340,15 +1355,29 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--check", action="store_true", help="Query the authenticated loopback process health")
+    parser.add_argument("--validate-config", action="store_true", help="Validate config, credentials, routes, and pluginsDir offline")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         settings = settings_at(args.config)
         secret = read_token(settings.token_file, "VILLAGER_HARNESS_KEY")
         model_secret = read_token(settings.model_token_file, "VILLAGER_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
-        resolve_model_routes(settings, model_secret)
-        if settings.plugins_dir is not None and not Path(settings.plugins_dir).is_dir():
-            raise ValueError("pluginsDir must be an existing directory")
+        routes = resolve_model_routes(settings, model_secret)
+        if settings.plugins_dir is not None:
+            validate_local_plugins_dir(settings.plugins_dir, require_exists=True)
+        if args.validate_config:
+            print(
+                json.dumps(
+                    {
+                        "valid": True,
+                        "runtime": "agent_mc_harness",
+                        "model": settings.model,
+                        "fallbacks": len(routes) - 1,
+                        "profiles": len(settings.profiles),
+                    }
+                )
+            )
+            return 0
         if args.check:
             req = urllib.request.Request(f"http://127.0.0.1:{settings.port}{HEALTH}", headers={"Authorization": "Bearer " + secret})
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3) as response:

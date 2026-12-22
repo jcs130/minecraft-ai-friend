@@ -21,9 +21,11 @@ import httpx
 from pydantic import AliasChoices, Field, ValidationError
 
 from .guide_feedback import merchant_supply_answer
+from .models import BodyIdentity, Scope, WorldRef
 from .npc import ModelClient
 from .resident_lines import Candidate, Library, may_save_reply, needs_live_facts, reusable_context, select_line, shortlist, social_reply
 from .resident_roster import Personality, ResidentRoster
+from .resident_tools import validate_local_plugins_dir
 from .typed_choice import SystemOneClient
 from .villager_service import (
     DECISION_HTTP_WINDOW_SECONDS,
@@ -53,6 +55,7 @@ from .villager_service import (
     choose,
     envelope,
     read_token,
+    remember_dialogue_turn,
     resolve_model_routes,
     strict_json,
     validate_model_settings,
@@ -181,8 +184,8 @@ def settings_at(path: Path) -> Settings:
         raise ValueError("roster and journal require absolute local paths")
     if settings.memory_file is not None and not Path(settings.memory_file).is_absolute():
         raise ValueError("memoryFile must be an absolute local path")
-    if settings.plugins_dir is not None and not Path(settings.plugins_dir).is_absolute():
-        raise ValueError("pluginsDir must be an absolute local directory path")
+    if settings.plugins_dir is not None:
+        validate_local_plugins_dir(settings.plugins_dir)
     if (settings.reply_library_file is None) != (settings.selector is None):
         raise ValueError("replyLibraryFile and selector must be configured together")
     if settings.reply_library_file is not None and not Path(settings.reply_library_file).is_absolute():
@@ -342,7 +345,7 @@ class DialogueJournal:
                 "receivedAt": row["received_at"],
             }
 
-    def finish(self, delivery: Delivery) -> None:
+    def finish(self, delivery: Delivery) -> tuple[str, str, int] | None:
         with closing(self.connection()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = self.original(db, delivery)
@@ -364,11 +367,11 @@ class DialogueJournal:
                         delivery.outcome,
                     ),
                 )
-                return
+                return None
             if row["outcome"] is not None:
                 if row["outcome"] != delivery.outcome:
                     raise ServiceError(409, "event_already_finished")
-                return
+                return None
             if delivery.outcome == "reply_delivered" and row["received_at"] < int(time.time() * 1000) - MAX_AGE_MS:
                 raise ServiceError(409, "event_timed_out")
             if (
@@ -379,6 +382,9 @@ class DialogueJournal:
             ):
                 raise ServiceError(409, "decision_outcome_mismatch")
             if delivery.outcome == "reply_delivered":
+                question = row["question"]
+                answer = row["answer"]
+                received_at = int(row["received_at"])
                 db.execute("UPDATE resident_turns SET outcome=? WHERE event_id=?", (delivery.outcome, delivery.event_id))
                 db.execute(
                     """
@@ -400,10 +406,14 @@ class DialogueJournal:
                 """,
                     (delivery.character_id, delivery.speaker_uuid, RECENT_LIMIT),
                 )
+                if isinstance(question, str) and isinstance(answer, str) and question and answer:
+                    return (question, answer, received_at)
+                return None
             else:
                 db.execute(
                     "UPDATE resident_turns SET outcome=?,question=NULL,answer=NULL WHERE event_id=?", (delivery.outcome, delivery.event_id)
                 )
+                return None
 
 
 class ResidentDecisions:
@@ -435,6 +445,36 @@ class ResidentDecisions:
         if resident is None or resident.body.uuid != request.body_uuid or request.speaker_uuid == request.body_uuid:
             raise ServiceError(403, "resident_identity_mismatch")
         return resident
+
+    def record_outcome(self, delivery: Delivery) -> None:
+        resident = self.identity(delivery)
+        delivered = self.journal.finish(delivery)
+        if delivered is None or self.settings.memory_file is None:
+            return
+        question, answer, received_at = delivered
+        body_identity = BodyIdentity(
+            kind="villager",
+            body_id=delivery.body_uuid,
+            name=resident.display_name,
+            world=WorldRef(server_id="qiandengji", dimension=resident.body.world or "minecraft:overworld"),
+            scope=Scope(
+                realm="qiandengji",
+                account=delivery.speaker_uuid,
+                agent=resident.body.resident_id,
+                character=delivery.character_id,
+            ),
+        )
+        asyncio.run(
+            remember_dialogue_turn(
+                self.settings.memory_file,
+                body_identity,
+                delivery.event_id,
+                question,
+                answer,
+                received_at,
+                timeout=1.0,
+            )
+        )
 
     async def evaluate(self, profile: Profile, observation: Observation) -> Reply | Continue:
         # Use the end-to-end absolute deadline established at decide() entry (before claim/recent).
@@ -485,7 +525,6 @@ class ResidentDecisions:
             extra: dict[str, Any] = {}
             if self.settings.memory_file is not None:
                 extra["memory_file"] = self.settings.memory_file
-                extra["remember_turns"] = True
             if self.settings.plugins_dir is not None:
                 extra["plugins_dir"] = self.settings.plugins_dir
             if primary.model != MODEL:
@@ -640,8 +679,7 @@ class ResidentHandler(Handler):
                 body = decisions.decide(request)
             elif self.path == OUTCOME:
                 request = Delivery.model_validate(self.input())
-                decisions.identity(request)
-                decisions.journal.finish(request)
+                decisions.record_outcome(request)
                 body = {"schemaVersion": 1, "eventId": request.event_id, "outcome": request.outcome}
             elif self.path == STATUS:
                 request = EventKey.model_validate(self.input())
@@ -694,17 +732,32 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--validate-config", action="store_true", help="Validate config, roster, credentials, routes, and pluginsDir offline")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     try:
         settings = settings_at(args.config)
         roster = ResidentRoster.model_validate(strict_json(Path(settings.roster_file).read_bytes()))
         secret = read_token(settings.token_file, "RESIDENT_DIALOGUE_KEY")
-        # Validate primary model credentials, pluginsDir, and all referenced fallback provider/token files before --check returns.
+        # Validate primary model credentials, pluginsDir, and all referenced fallback provider/token files offline.
         model_token = read_token(settings.model_token_file, "RESIDENT_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
-        resolve_model_routes(settings, model_token)
-        if settings.plugins_dir is not None and not Path(settings.plugins_dir).is_dir():
-            raise ValueError("pluginsDir must be an existing directory")
+        routes = resolve_model_routes(settings, model_token)
+        if settings.plugins_dir is not None:
+            validate_local_plugins_dir(settings.plugins_dir, require_exists=True)
+        if args.validate_config:
+            print(
+                json.dumps(
+                    {
+                        "valid": True,
+                        "runtime": "resident_dialogue",
+                        "model": settings.model,
+                        "fallbacks": len(routes) - 1,
+                        "residents": len(roster.residents),
+                        "rosterRevision": revision(roster),
+                    }
+                )
+            )
+            return 0
         if args.check:
             request = urllib.request.Request(f"http://127.0.0.1:{settings.port}{HEALTH}", headers={"Authorization": "Bearer " + secret})
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3) as response:
