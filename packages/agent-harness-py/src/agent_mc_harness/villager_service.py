@@ -18,6 +18,8 @@ import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,7 +27,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .body.base import BaseBody
 from .memory.base import village_commission_memory
@@ -33,6 +35,7 @@ from .memory.local import LocalMemory
 from .memory.router import MemoryRouter
 from .models import ActionReceipt, BodyAction, BodyEvent, BodyIdentity, BodySnapshot, Capabilities, LifecycleCaps, NativeAction, Scope, WorldRef
 from .npc import ModelClient
+from .qwenpaw_decisions import ProviderBackoff, RateLimitDecisionError
 from .runtime import HarnessRuntime, Intent, PlanContext, Step
 
 MODEL = "codingplan-qwen3.7-plus"
@@ -41,6 +44,10 @@ HEALTH = "/v1/villager/health"
 MAX_BYTES = 16_384
 MAX_AGE_MS = 24_000
 TOKEN = re.compile(r"[A-Za-z0-9._~-]{32,512}\Z")
+MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}\Z")
+MODEL_NAME = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$")]
+ThinkingControl = Literal["top_level", "chat_template_kwargs", "both", "none"]
+ModelAuth = Literal["bearer", "none"]
 ID = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")]
 UUID = Annotated[str, Field(pattern=r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")]
 KEY = Annotated[str, Field(max_length=160, pattern=r"^[a-z0-9_.-]+:[a-z0-9_./-]+$")]
@@ -174,24 +181,89 @@ class Profile(Strict):
         return self.character_id or self.body_uuid
 
 
+class FallbackProviderSettings(Strict):
+    base_url: str | None = Field(default=None, alias="baseUrl")
+    model: MODEL_NAME | None = Field(default=None, validation_alias=AliasChoices("model", "modelName"))
+    token_file: str | None = Field(default=None, alias="tokenFile")
+    provider_file: str | None = Field(default=None, alias="providerFile")
+    auth: ModelAuth | None = None
+    thinking_control: ThinkingControl | None = Field(default=None, alias="thinkingControl")
+
+    @model_validator(mode="after")
+    def validate_source(self) -> FallbackProviderSettings:
+        if self.provider_file is not None:
+            if self.base_url is not None or self.token_file is not None or self.auth is not None:
+                raise ValueError("fallback providerFile cannot be combined with inline baseUrl, tokenFile, or auth")
+            return self
+        if self.model is None:
+            raise ValueError("inline fallback provider requires model")
+        if self.auth == "none" and self.token_file is not None:
+            raise ValueError("fallback tokenFile cannot be set when auth is none")
+        return self
+
+
+@dataclass(frozen=True)
+class ModelRoute:
+    base_url: str
+    model: str
+    api_key: str | None = None
+    thinking_control: ThinkingControl = "top_level"
+    allow_unauthenticated_loopback: bool = False
+    label: str = "primary"
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.base_url.rstrip("/"), self.model)
+
+    @property
+    def safe_endpoint(self) -> str:
+        parsed = urlsplit(self.base_url)
+        port = f":{parsed.port}" if parsed.port else ""
+        return f"{parsed.scheme}://{parsed.hostname}{port}{parsed.path}"
+
+
+class ModelBackoffPool:
+    """Independent per-(endpoint, model) ProviderBackoff registry shared across turns."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._gates: dict[tuple[str, str], ProviderBackoff] = {}
+
+    def for_route(self, route: ModelRoute) -> ProviderBackoff:
+        with self._lock:
+            gate = self._gates.get(route.key)
+            if gate is None:
+                gate = ProviderBackoff(self._clock)
+                self._gates[route.key] = gate
+            return gate
+
+
 class Settings(Strict):
     port: int = Field(default=19122, ge=1, le=65535)
     profiles: list[Profile] = Field(min_length=1, max_length=32)
     token_file: str | None = Field(default=None, alias="tokenFile")
     model_token_file: str | None = Field(default=None, alias="modelTokenFile")
     model_base_url: str = Field(default="http://127.0.0.1:4000/v1", alias="modelBaseUrl")
-    model: Literal["codingplan-qwen3.7-plus"] = MODEL
-    model_timeout_seconds: float = Field(default=11, alias="modelTimeoutSeconds", ge=1, le=13)
+    model: MODEL_NAME = Field(default=MODEL, validation_alias=AliasChoices("model", "modelName"))
+    model_auth: ModelAuth = Field(default="bearer", alias="modelAuth")
+    thinking_control: ThinkingControl = Field(default="top_level", alias="thinkingControl")
+    model_timeout_seconds: float = Field(default=11, alias="modelTimeoutSeconds", ge=1, le=22)
+    fallback_models: list[MODEL_NAME] = Field(default_factory=list, alias="fallbackModels", max_length=4)
+    fallback_provider_file: str | None = Field(default=None, alias="fallbackProviderFile")
+    fallback_providers: list[FallbackProviderSettings] = Field(default_factory=list, alias="fallbackProviders", max_length=4)
     memory_file: str | None = Field(default=None, alias="memoryFile")
 
 
 class ServiceError(Exception):
-    def __init__(self, status: int, code: str, *, provider_status: int | None = None):
+    def __init__(self, status: int, code: str, *, provider_status: int | None = None, reason: str | None = None):
         super().__init__(code)
         self.status = status
         self.body: dict[str, str | int] = {"error": code}
         if provider_status is not None:
             self.body["providerStatus"] = provider_status
+        if reason is not None:
+            self.body["reason"] = reason
 
 
 def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -222,11 +294,268 @@ def read_token(file: str | None, env: str) -> str:
     return token
 
 
+def is_loopback_base_url(value: str) -> bool:
+    url = urlsplit(value)
+    return (
+        url.scheme == "http"
+        and url.hostname == "127.0.0.1"
+        and bool(url.port)
+        and not url.username
+        and not url.password
+        and not url.query
+        and not url.fragment
+    )
+
+
+def validate_loopback_base_url(value: str, field_name: str = "modelBaseUrl") -> str:
+    url = urlsplit(value)
+    if (
+        (url.scheme, url.hostname, url.path) != ("http", "127.0.0.1", "/v1")
+        or not url.port
+        or url.username
+        or url.password
+        or url.query
+        or url.fragment
+    ):
+        raise ValueError(f"{field_name} must be an explicit loopback OpenAI /v1 base URL")
+    return value.rstrip("/")
+
+
+def validate_provider_base_url(value: str, field_name: str = "baseUrl") -> str:
+    url = urlsplit(value)
+    loopback = is_loopback_base_url(value) and url.path.rstrip("/") == "/v1"
+    https = (
+        url.scheme == "https"
+        and bool(url.hostname)
+        and bool(url.path)
+        and not url.username
+        and not url.password
+        and not url.query
+        and not url.fragment
+    )
+    if not (loopback or https):
+        raise ValueError(f"{field_name} must be an explicit loopback /v1 or HTTPS provider URL")
+    return value.rstrip("/")
+
+
+def upstream_family(route: ModelRoute) -> str | None:
+    """Identify known cloud upstream families so 429 failovers skip the same rate-limited pool."""
+    url = urlsplit(route.base_url)
+    host = (url.hostname or "").lower()
+    model = route.model.lower()
+    if host == "coding.dashscope.aliyuncs.com":
+        return f"dashscope-codingplan:{model}"
+    if host == "127.0.0.1" and model.startswith("codingplan-"):
+        return f"dashscope-codingplan:{model.removeprefix('codingplan-')}"
+    if host == "token-plan.cn-beijing.maas.aliyuncs.com":
+        return f"aliyun-tokenplan:{model}"
+    if host == "127.0.0.1":
+        if model.startswith("tokenplan/"):
+            return f"aliyun-tokenplan:{model.removeprefix('tokenplan/')}"
+        if model.startswith("tokenplan-"):
+            return f"aliyun-tokenplan:{model.removeprefix('tokenplan-')}"
+    if host == "open.bigmodel.cn":
+        return f"bigmodel-codingplan:{model}"
+    if host == "127.0.0.1" and model.startswith("glm-codingplan-"):
+        return f"bigmodel-codingplan:{model.removeprefix('glm-codingplan-')}"
+    return None
+
+
+def validate_model_settings(
+    *,
+    model_base_url: str,
+    model: str,
+    model_auth: ModelAuth,
+    model_token_file: str | None,
+    fallback_models: Sequence[str],
+    fallback_provider_file: str | None,
+    fallback_providers: Sequence[FallbackProviderSettings],
+) -> None:
+    primary_base = validate_loopback_base_url(model_base_url, "modelBaseUrl")
+    if model_auth == "none" and model_token_file is not None:
+        raise ValueError("modelTokenFile cannot be configured when modelAuth is none")
+    seen_targets: set[tuple[str, str]] = {(primary_base, model)}
+    for fb_model in fallback_models:
+        key = (primary_base, fb_model)
+        if key in seen_targets:
+            raise ValueError("fallbackModels must not duplicate the primary or an earlier fallback model")
+        seen_targets.add(key)
+    if fallback_provider_file is not None and not Path(fallback_provider_file).is_absolute():
+        raise ValueError("fallbackProviderFile must be an absolute local path")
+    for fb in fallback_providers:
+        for file_path in (fb.token_file, fb.provider_file):
+            if file_path is not None and not Path(file_path).is_absolute():
+                raise ValueError("fallback provider files must be absolute local paths")
+        if fb.provider_file is not None:
+            continue
+        effective_base = validate_provider_base_url(fb.base_url, "fallbackProviders.baseUrl") if fb.base_url else primary_base
+        effective_auth: ModelAuth = fb.auth if fb.auth is not None else (model_auth if fb.base_url is None else "bearer")
+        if effective_auth == "none" and not is_loopback_base_url(effective_base):
+            raise ValueError("unauthenticated fallback provider is only permitted on loopback")
+        if effective_auth == "bearer" and fb.token_file is None and (effective_base != primary_base or model_auth == "none"):
+            raise ValueError("fallback provider with auth=bearer requires tokenFile or an authenticated primary modelBaseUrl")
+        assert fb.model is not None
+        key = (effective_base, fb.model)
+        if key in seen_targets:
+            raise ValueError("fallbackProviders must not duplicate the primary or an earlier fallback target")
+        seen_targets.add(key)
+
+
+def load_provider_file(
+    path: str,
+    *,
+    model_override: str | None = None,
+    thinking_control: ThinkingControl | None = None,
+    label: str = "fallback-file",
+) -> ModelRoute:
+    raw = strict_json(Path(path).read_bytes())
+    if not isinstance(raw, dict):
+        raise ValueError("fallback provider file must contain a JSON object")
+    base_url = raw.get("baseUrl")
+    model = model_override or raw.get("model") or raw.get("modelName")
+    api_key = raw.get("apiKey")
+    file_thinking = raw.get("thinkingControl")
+    if not isinstance(base_url, str) or not isinstance(model, str) or MODEL_NAME_RE.fullmatch(model) is None:
+        raise ValueError("fallback provider file requires valid baseUrl and model")
+    normalized_base = validate_provider_base_url(base_url, "providerFile.baseUrl")
+    loopback = is_loopback_base_url(normalized_base)
+    resolved_key: str | None = None
+    if api_key is not None:
+        if not isinstance(api_key, str):
+            raise ValueError("fallback provider apiKey must be a string")
+        resolved_key = api_key.strip() or None
+    if resolved_key is None and not loopback:
+        raise ValueError("remote fallback provider file requires non-empty apiKey")
+    resolved_thinking: ThinkingControl = thinking_control or (
+        file_thinking if file_thinking in ("top_level", "chat_template_kwargs", "both", "none") else "top_level"
+    )
+    if file_thinking is not None and file_thinking not in ("top_level", "chat_template_kwargs", "both", "none"):
+        raise ValueError("fallback provider thinkingControl is invalid")
+    return ModelRoute(
+        base_url=normalized_base,
+        model=model,
+        api_key=resolved_key,
+        thinking_control=resolved_thinking,
+        allow_unauthenticated_loopback=(resolved_key is None and loopback),
+        label=label,
+    )
+
+
+def resolve_model_routes(settings: Any, primary_token: str | None) -> tuple[ModelRoute, ...]:
+    primary_base = settings.model_base_url.rstrip("/")
+    primary = ModelRoute(
+        base_url=primary_base,
+        model=settings.model,
+        api_key=primary_token,
+        thinking_control=settings.thinking_control,
+        allow_unauthenticated_loopback=(settings.model_auth == "none"),
+        label="primary",
+    )
+    candidates: list[ModelRoute] = [primary]
+    for index, fb_model in enumerate(settings.fallback_models, start=1):
+        candidates.append(
+            ModelRoute(
+                base_url=primary_base,
+                model=fb_model,
+                api_key=primary_token,
+                thinking_control=settings.thinking_control,
+                allow_unauthenticated_loopback=(settings.model_auth == "none"),
+                label=f"fallback-model-{index}",
+            )
+        )
+    for index, fb in enumerate(settings.fallback_providers, start=1):
+        label = f"fallback-provider-{index}"
+        if fb.provider_file is not None:
+            candidates.append(
+                load_provider_file(
+                    fb.provider_file,
+                    model_override=fb.model,
+                    thinking_control=fb.thinking_control,
+                    label=label,
+                )
+            )
+            continue
+        effective_base = (fb.base_url or primary_base).rstrip("/")
+        effective_auth: ModelAuth = fb.auth if fb.auth is not None else (settings.model_auth if fb.base_url is None else "bearer")
+        if effective_auth == "none":
+            token: str | None = None
+        elif fb.token_file is not None:
+            token = Path(fb.token_file).read_text(encoding="utf-8-sig").strip()
+            if not token or "\r" in token or "\n" in token:
+                raise ValueError("fallback tokenFile must contain a single-line token")
+        else:
+            token = primary_token
+        assert fb.model is not None
+        candidates.append(
+            ModelRoute(
+                base_url=effective_base,
+                model=fb.model,
+                api_key=token,
+                thinking_control=fb.thinking_control or settings.thinking_control,
+                allow_unauthenticated_loopback=(effective_auth == "none"),
+                label=label,
+            )
+        )
+    if settings.fallback_provider_file is not None:
+        candidates.append(load_provider_file(settings.fallback_provider_file, label="fallback-file"))
+
+    routes: list[ModelRoute] = []
+    seen_keys: set[tuple[str, str]] = set()
+    primary_family = upstream_family(primary)
+    for route in candidates:
+        if route.key in seen_keys:
+            log.warning("skipping duplicate model route %s (%s @ %s)", route.label, route.model, route.safe_endpoint)
+            continue
+        seen_keys.add(route.key)
+        if routes and primary_family is not None and upstream_family(route) == primary_family:
+            log.warning(
+                "fallback route %s (%s @ %s) shares upstream family %s with primary (%s @ %s); "
+                "it will be skipped on 429 rate-limit failover",
+                route.label,
+                route.model,
+                route.safe_endpoint,
+                primary_family,
+                primary.model,
+                primary.safe_endpoint,
+            )
+        routes.append(route)
+    return tuple(routes)
+
+
+def build_chat_payload(
+    model_name: str,
+    instructions: str,
+    facts: dict[str, Any],
+    *,
+    thinking_control: ThinkingControl = "top_level",
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": model_name,
+        "max_tokens": 280,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": instructions},
+            {"role": "user", "content": json.dumps(facts, ensure_ascii=False)},
+        ],
+    }
+    if thinking_control in ("top_level", "both"):
+        payload["enable_thinking"] = False
+    if thinking_control in ("chat_template_kwargs", "both"):
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+    return payload
+
+
 def settings_at(path: Path) -> Settings:
     settings = Settings.model_validate(strict_json(path.read_bytes()))
-    url = urlsplit(settings.model_base_url)
-    if (url.scheme, url.hostname, url.path) != ("http", "127.0.0.1", "/v1") or not url.port or url.username or url.password or url.query or url.fragment:
-        raise ValueError("modelBaseUrl must be an explicit loopback OpenAI /v1 base URL")
+    validate_model_settings(
+        model_base_url=settings.model_base_url,
+        model=settings.model,
+        model_auth=settings.model_auth,
+        model_token_file=settings.model_token_file,
+        fallback_models=settings.fallback_models,
+        fallback_provider_file=settings.fallback_provider_file,
+        fallback_providers=settings.fallback_providers,
+    )
     if len({p.resident_id for p in settings.profiles}) != len(settings.profiles) or len({p.body_uuid for p in settings.profiles}) != len(settings.profiles):
         raise ValueError("villager profile and body IDs must be unique")
     if len({p.memory_character_id for p in settings.profiles}) != len(settings.profiles):
@@ -325,8 +654,19 @@ async def village_memory(path: str | None, identity: BodyIdentity, request: Obse
             await memory.close()
 
 
-async def choose(model: ModelClient, profile: Profile, request: Observation, timeout: float, *,
-                 memory_file: str | None = None, review_reuse: bool = False) -> Reply | Continue:
+async def choose(
+    model: ModelClient,
+    profile: Profile,
+    request: Observation,
+    timeout: float,
+    *,
+    memory_file: str | None = None,
+    review_reuse: bool = False,
+    model_name: str = MODEL,
+    thinking_control: ThinkingControl = "top_level",
+    fallback_clients: Sequence[tuple[ModelRoute, ModelClient]] = (),
+    primary_route: ModelRoute | None = None,
+) -> Reply | Continue:
     body = VillagerTurnBody(request, profile)
     elapsed = time.time() - request.scene.observed_at / 1000
     deadline = min(timeout, MAX_AGE_MS / 1000 - elapsed)
@@ -372,21 +712,135 @@ async def choose(model: ModelClient, profile: Profile, request: Observation, tim
                 '且不含玩家姓名、个人信息、现场数据、位置、进度、承诺及上下文指代时才填 true；不确定填 false。'
                 '例如 {"decision":{"kind":"reply","text":"我是试炼场的管理员。","reusable":true}}。'
             )
-        payload = {
-            "model": MODEL, "max_tokens": 280, "enable_thinking": False, "response_format": {"type": "json_object"},
-            "messages": [{"role": "system", "content": instructions}, {"role": "user", "content": json.dumps(facts, ensure_ascii=False)}],
-        }
-        try:
-            output = await asyncio.wait_for(model.request("/chat/completions", payload, deadline), deadline)
-        except httpx.HTTPStatusError as error:
-            failure = ServiceError(503, "provider_unavailable", provider_status=error.response.status_code)
+        effective_primary = primary_route or ModelRoute(
+            base_url=model.base,
+            model=model_name,
+            thinking_control=thinking_control,
+            label="primary",
+        )
+        attempts: list[tuple[ModelRoute, ModelClient]] = [(effective_primary, model), *fallback_clients]
+        end_at = time.monotonic() + deadline
+        output: Any = None
+        used_route: ModelRoute | None = None
+        last_status: int | None = None
+        last_reason: str | None = None
+        rate_limited_families: set[str] = set()
+        for index, (route, client) in enumerate(attempts):
+            family = upstream_family(route)
+            if index > 0 and family is not None and family in rate_limited_families:
+                log.warning(
+                    "resident %s skipping %s (%s @ %s): shares rate-limited upstream %s",
+                    request.resident_id,
+                    route.label,
+                    route.model,
+                    route.safe_endpoint,
+                    family,
+                )
+                continue
+            remaining = end_at - time.monotonic()
+            if remaining < 0.5:
+                log.warning(
+                    "resident %s skipping %s (%s @ %s): insufficient_time_budget",
+                    request.resident_id,
+                    route.label,
+                    route.model,
+                    route.safe_endpoint,
+                )
+                if last_reason is None:
+                    last_reason = "timeout"
+                break
+            payload = build_chat_payload(route.model, instructions, facts, thinking_control=route.thinking_control)
+            try:
+                output = await asyncio.wait_for(client.request("/chat/completions", payload, remaining), remaining)
+                used_route = route
+                if index > 0:
+                    log.info(
+                        "resident %s failover succeeded via %s (%s @ %s)",
+                        request.resident_id,
+                        route.label,
+                        route.model,
+                        route.safe_endpoint,
+                    )
+                break
+            except RateLimitDecisionError:
+                log.warning(
+                    "resident %s %s (%s @ %s) unavailable: provider_cooling_down",
+                    request.resident_id,
+                    route.label,
+                    route.model,
+                    route.safe_endpoint,
+                )
+                if family is not None:
+                    rate_limited_families.add(family)
+                last_status = 429
+                last_reason = "provider_cooling_down"
+            except httpx.HTTPStatusError as error:
+                status = error.response.status_code
+                log.warning(
+                    "resident %s %s (%s @ %s) failed: HTTP %d",
+                    request.resident_id,
+                    route.label,
+                    route.model,
+                    route.safe_endpoint,
+                    status,
+                )
+                if status == 429 and family is not None:
+                    rate_limited_families.add(family)
+                last_status = status
+                last_reason = "rate_limited" if status == 429 else f"http_{status}"
+            except (TimeoutError, httpx.TimeoutException):
+                log.warning(
+                    "resident %s %s (%s @ %s) failed: timeout",
+                    request.resident_id,
+                    route.label,
+                    route.model,
+                    route.safe_endpoint,
+                )
+                last_reason = "timeout"
+            except httpx.RequestError as error:
+                log.warning(
+                    "resident %s %s (%s @ %s) failed: connection_error (%s)",
+                    request.resident_id,
+                    route.label,
+                    route.model,
+                    route.safe_endpoint,
+                    type(error).__name__,
+                )
+                last_reason = "connection_error"
+            except ValueError as error:
+                log.warning(
+                    "resident %s %s (%s @ %s) failed: invalid_provider_response (%s)",
+                    request.resident_id,
+                    route.label,
+                    route.model,
+                    route.safe_endpoint,
+                    type(error).__name__,
+                )
+                last_reason = "invalid_provider_response"
+        if output is None:
+            log.error(
+                "resident %s all %d model route(s) failed (reason=%s, providerStatus=%s)",
+                request.resident_id,
+                len(attempts),
+                last_reason or "provider_unavailable",
+                last_status if last_status is not None else "none",
+            )
+            failure = ServiceError(503, "provider_unavailable", provider_status=last_status, reason=last_reason)
             return []
-        except (httpx.RequestError, TimeoutError, ValueError):
-            failure = ServiceError(503, "provider_unavailable")
-            return []
         try:
-            choice = Chosen.model_validate(strict_json(output["choices"][0]["message"]["content"])).decision
+            raw_content = output["choices"][0]["message"]["content"]
+            if not isinstance(raw_content, str):
+                raise TypeError("non-string content")
+            cleaned = raw_content.strip()
+            if fenced := re.fullmatch(r"```(?:json)?\s*\n(.+)\n```", cleaned, flags=re.DOTALL | re.IGNORECASE):
+                cleaned = fenced[1].strip()
+            choice = Chosen.model_validate(strict_json(cleaned)).decision
         except (IndexError, KeyError, TypeError, ValueError):
+            log.warning(
+                "resident %s model %s returned invalid decision JSON",
+                request.resident_id,
+                used_route.model if used_route is not None else model_name,
+            )
             return []
         if isinstance(choice, Continue):
             return []
@@ -416,20 +870,51 @@ async def choose(model: ModelClient, profile: Profile, request: Observation, tim
 
 
 class Decisions:
-    def __init__(self, settings: Settings, model_token: str):
+    def __init__(self, settings: Settings, model_token: str | None):
         self.settings = settings
         self.model_token = model_token
+        self.model_routes = resolve_model_routes(settings, model_token)
+        self.backoff_pool = ModelBackoffPool()
         self.profiles = {profile.resident_id: profile for profile in settings.profiles}
         self.active = threading.Lock()
         self.seen: OrderedDict[str, str] = OrderedDict()
         self.last_call = float("-inf")
 
     async def evaluate(self, profile: Profile, request: Observation) -> Reply | Continue:
-        model = ModelClient(self.settings.model_base_url, self.model_token)
+        primary = self.model_routes[0]
+        clients: list[ModelClient] = []
         try:
-            return await choose(model, profile, request, self.settings.model_timeout_seconds, memory_file=self.settings.memory_file)
+            primary_client = ModelClient(
+                primary.base_url,
+                primary.api_key,
+                backoff=self.backoff_pool.for_route(primary),
+                allow_unauthenticated_loopback=primary.allow_unauthenticated_loopback,
+            )
+            clients.append(primary_client)
+            fallbacks: list[tuple[ModelRoute, ModelClient]] = []
+            for route in self.model_routes[1:]:
+                fb_client = ModelClient(
+                    route.base_url,
+                    route.api_key,
+                    backoff=self.backoff_pool.for_route(route),
+                    allow_unauthenticated_loopback=route.allow_unauthenticated_loopback,
+                )
+                clients.append(fb_client)
+                fallbacks.append((route, fb_client))
+            return await choose(
+                primary_client,
+                profile,
+                request,
+                self.settings.model_timeout_seconds,
+                memory_file=self.settings.memory_file,
+                model_name=primary.model,
+                thinking_control=primary.thinking_control,
+                fallback_clients=fallbacks,
+                primary_route=primary,
+            )
         finally:
-            await model.close()
+            for client in clients:
+                await client.close()
 
     def decide(self, request: Observation) -> dict[str, Any]:
         profile = self.profiles.get(request.resident_id)
@@ -464,7 +949,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 8
 
-    def __init__(self, settings: Settings, secret: str, model_secret: str):
+    def __init__(self, settings: Settings, secret: str, model_secret: str | None):
         self.secret = ("Bearer " + secret).encode()
         self.decisions = Decisions(settings, model_secret)
         self.slots = threading.BoundedSemaphore(4)
@@ -513,8 +998,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorize():
             self.respond(401, {"error": "unauthorized"})
         elif self.path == HEALTH:
-            self.respond(200, {"ready": True, "runtime": "agent_mc_harness", "model": MODEL, "profiles": len(self.server.decisions.profiles)},
-                         memory_contract=self.server.decisions.settings.memory_file is not None)
+            self.respond(
+                200,
+                {
+                    "ready": True,
+                    "runtime": "agent_mc_harness",
+                    "model": self.server.decisions.settings.model,
+                    "profiles": len(self.server.decisions.profiles),
+                },
+                memory_contract=self.server.decisions.settings.memory_file is not None,
+            )
         else:
             self.respond(404, {"error": "not_found"})
 
@@ -545,7 +1038,12 @@ class Handler(BaseHTTPRequestHandler):
         except ServiceError as error:
             status, body = error.status, dict(error.body)
             if error.status == 503:
-                log.warning("decision unavailable from Coding Plan (HTTP %s)", error.body.get("providerStatus", "unknown"))
+                log.warning(
+                    "decision unavailable from model %s (reason=%s, HTTP %s)",
+                    self.server.decisions.settings.model,
+                    error.body.get("reason", error.body.get("error", "unknown")),
+                    error.body.get("providerStatus", "unknown"),
+                )
         except Exception as error:
             log.error("decision could not finish (%s)", type(error).__name__)
             status, body = 503, {"error": "decision_unavailable"}
@@ -565,15 +1063,31 @@ def main() -> int:
             req = urllib.request.Request(f"http://127.0.0.1:{settings.port}{HEALTH}", headers={"Authorization": "Bearer " + secret})
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3) as response:
                 health = strict_json(response.read(4096))
-            if health != {"ready": True, "runtime": "agent_mc_harness", "model": MODEL, "profiles": len(settings.profiles)}:
+            expected = {"ready": True, "runtime": "agent_mc_harness", "model": settings.model, "profiles": len(settings.profiles)}
+            if health != expected:
+                if isinstance(health, dict) and health.get("ready") is True and health.get("runtime") == "agent_mc_harness":
+                    drifted = [k for k in ("model", "profiles") if health.get(k) != expected.get(k)]
+                    log.warning(
+                        "villager Harness health drifted on %s (live_model=%s expected_model=%s)",
+                        ",".join(drifted) or "unknown",
+                        health.get("model"),
+                        expected["model"],
+                    )
+                    return 2
                 raise ValueError("unexpected harness service")
             print(json.dumps(health))
             return 0
-        model_secret = read_token(settings.model_token_file, "VILLAGER_DIALOGUE_LLM_KEY")
+        model_secret = read_token(settings.model_token_file, "VILLAGER_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
         if settings.memory_file is None:
             settings = settings.model_copy(update={"memory_file": str(args.config.resolve().with_name("villager-memory.sqlite3"))})
         with Server(settings, secret, model_secret) as server:
-            log.info("villager Harness ready on loopback port %d for %d registered residents (%s)", settings.port, len(settings.profiles), MODEL)
+            log.info(
+                "villager Harness ready on loopback port %d for %d registered residents (model=%s, fallbacks=%d)",
+                settings.port,
+                len(settings.profiles),
+                settings.model,
+                len(server.decisions.model_routes) - 1,
+            )
             server.serve_forever()
     except KeyboardInterrupt:
         return 0

@@ -473,3 +473,274 @@ def test_journal_schema_migration_keeps_existing_reply_receipt(settings, roster)
     assert service.journal.context(event)["outcome"] == "reply_delivered"
     with sqlite3.connect(settings.journal_file) as db:
         assert db.execute("SELECT reuse_context FROM resident_turns WHERE event_id='legacy'").fetchone() == (None,)
+
+
+def test_configurable_local_model_and_thinking_control_on_health_and_chat(tmp_path: Path, roster, monkeypatch):
+    captured: list[tuple[dict[str, str], dict]] = []
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        captured.append((dict(request.headers), json.loads(request.content)))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"本地模型已响应。"}}'}}]},
+        )
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    local_settings = Settings.model_validate(
+        {
+            "port": 19148,
+            "rosterFile": str(tmp_path / "roster.json"),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "modelBaseUrl": "http://127.0.0.1:18110/v1",
+            "modelName": "qwen4-35b-a3b-nvfp4",
+            "modelAuth": "none",
+            "thinkingControl": "chat_template_kwargs",
+            "modelTimeoutSeconds": 18,
+            "workers": 2,
+        }
+    ).model_copy(update={"port": 0})
+    server = ResidentServer(local_settings, "fixture-secret", None, roster)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with httpx.Client(base_url=base, headers={"Authorization": "Bearer fixture-secret"}, timeout=4, trust_env=False) as client:
+            health = client.get(HEALTH)
+            assert health.status_code == 200
+            assert health.json()["model"] == "qwen4-35b-a3b-nvfp4"
+            res = client.post(DECIDE, json=turn("local-gpu-turn", question="今天天气如何？"))
+            assert res.status_code == 200
+            assert res.json()["decision"] == {"kind": "reply", "text": "本地模型已响应。"}
+    finally:
+        server.shutdown()
+        worker.join(5)
+        server.server_close()
+
+    assert len(captured) == 1
+    headers, payload = captured[0]
+    assert "authorization" not in {k.lower() for k in headers}
+    assert payload["model"] == "qwen4-35b-a3b-nvfp4"
+    assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "enable_thinking" not in payload
+
+
+def test_429_backoff_skips_same_upstream_and_fails_over_to_independent_local_model(
+    tmp_path: Path, roster, monkeypatch, caplog
+):
+    same_upstream_file = tmp_path / "same-upstream-provider.json"
+    same_upstream_file.write_text(
+        json.dumps(
+            {
+                "baseUrl": "https://coding.dashscope.aliyuncs.com/v1",
+                "model": "qwen3.7-plus",
+                "apiKey": "fixture-only-unused-token-1234567890",
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[tuple[str, str]] = []
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        calls.append((str(request.url), payload["model"]))
+        if payload["model"] == "codingplan-qwen3.7-plus":
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        if "coding.dashscope.aliyuncs.com" in str(request.url):
+            pytest.fail("same rate-limited upstream fallback must be skipped after primary 429")
+        assert payload["model"] == "qwen4-35b-a3b-nvfp4"
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"已切至本地兜底。"}}'}}]},
+        )
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    cfg_settings = Settings.model_validate(
+        {
+            "port": 19148,
+            "rosterFile": str(tmp_path / "roster.json"),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "modelBaseUrl": "http://127.0.0.1:4000/v1",
+            "model": "codingplan-qwen3.7-plus",
+            "fallbackProviders": [
+                {"providerFile": str(same_upstream_file)},
+                {
+                    "baseUrl": "http://127.0.0.1:18110/v1",
+                    "model": "qwen4-35b-a3b-nvfp4",
+                    "auth": "none",
+                    "thinkingControl": "chat_template_kwargs",
+                },
+            ],
+            "workers": 2,
+        }
+    )
+    with caplog.at_level("INFO"):
+        service = ResidentDecisions(cfg_settings, roster, "fixture-primary-secret-1234567890")
+        first = service.decide(Turn.model_validate(turn("failover-1", question="请问村口往哪走？")))
+        second = service.decide(Turn.model_validate(turn("failover-2", question="晚上会关门吗？")))
+
+    assert first["decision"] == {"kind": "reply", "text": "已切至本地兜底。"}
+    assert second["decision"] == {"kind": "reply", "text": "已切至本地兜底。"}
+    assert calls == [
+        ("http://127.0.0.1:4000/v1/chat/completions", "codingplan-qwen3.7-plus"),
+        ("http://127.0.0.1:18110/v1/chat/completions", "qwen4-35b-a3b-nvfp4"),
+        ("http://127.0.0.1:18110/v1/chat/completions", "qwen4-35b-a3b-nvfp4"),
+    ]
+    assert "shares rate-limited upstream" in caplog.text
+    assert "provider_cooling_down" in caplog.text
+    assert "failover succeeded" in caplog.text
+
+
+def test_all_providers_429_returns_503_with_observable_reason_and_logs(tmp_path: Path, roster, monkeypatch, caplog):
+    def transport_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "120"})
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    cfg_settings = Settings.model_validate(
+        {
+            "port": 19148,
+            "rosterFile": str(tmp_path / "roster.json"),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "workers": 2,
+        }
+    ).model_copy(update={"port": 0})
+    server = ResidentServer(cfg_settings, "fixture-secret", "fixture-model-secret", roster)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with caplog.at_level("WARNING"), httpx.Client(
+            base_url=base, headers={"Authorization": "Bearer fixture-secret"}, timeout=4, trust_env=False
+        ) as client:
+            first = client.post(DECIDE, json=turn("rate-limit-1", question="有人在吗？"))
+            second = client.post(DECIDE, json=turn("rate-limit-2", question="再问一次。"))
+    finally:
+        server.shutdown()
+        worker.join(5)
+        server.server_close()
+
+    assert first.status_code == 503
+    assert first.json()["error"] == "provider_unavailable"
+    assert first.json()["providerStatus"] == 429
+    assert first.json()["reason"] == "rate_limited"
+    assert second.status_code == 503
+    assert second.json()["providerStatus"] == 429
+    assert second.json()["reason"] == "provider_cooling_down"
+    assert "resident decision unavailable" in caplog.text
+
+
+def test_settings_validation_rejects_duplicate_and_unsafe_fallbacks(tmp_path: Path):
+    base = {
+        "rosterFile": str(tmp_path / "roster.json"),
+        "journalFile": str(tmp_path / "turns.sqlite3"),
+        "modelBaseUrl": "http://127.0.0.1:4000/v1",
+        "model": "qwen4-35b-a3b-nvfp4",
+    }
+    cases = [
+        base | {"fallbackModels": ["qwen4-35b-a3b-nvfp4"]},
+        base | {"fallbackProviders": [{"baseUrl": "https://example.invalid/v1", "model": "alt", "auth": "none"}]},
+        base | {"fallbackProviders": [{"baseUrl": "http://198.51.100.10:8000/v1", "model": "alt", "auth": "none"}]},
+        base | {"modelAuth": "none", "modelTokenFile": str(tmp_path / "tok.txt")},
+    ]
+    for index, raw in enumerate(cases):
+        path = tmp_path / f"bad-{index}.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(ValueError):
+            dialogue.settings_at(path)
+
+
+def test_cli_check_distinguishes_healthy_drifted_and_unverified(tmp_path: Path, roster, monkeypatch, caplog):
+    secret = "a" * 40
+    roster_path = tmp_path / "roster.json"
+    roster_path.write_text(roster.model_dump_json(by_alias=True), encoding="utf-8")
+    token_path = tmp_path / "service.token"
+    token_path.write_text(secret, encoding="utf-8")
+    server_settings = Settings.model_validate(
+        {
+            "port": 19148,
+            "rosterFile": str(roster_path),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "tokenFile": str(token_path),
+            "model": "qwen4-35b-a3b-nvfp4",
+            "modelAuth": "none",
+            "workers": 2,
+        }
+    ).model_copy(update={"port": 0})
+    server = ResidentServer(server_settings, secret, None, roster)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    config_path = tmp_path / "config.json"
+
+    def write_cfg(**updates):
+        payload = {
+            "port": server.server_address[1],
+            "rosterFile": str(roster_path),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "tokenFile": str(token_path),
+            "model": "qwen4-35b-a3b-nvfp4",
+            "modelAuth": "none",
+            "workers": 2,
+        } | updates
+        config_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    try:
+        write_cfg()
+        monkeypatch.setattr("sys.argv", ["resident_dialogue", "--config", str(config_path), "--check"])
+        assert dialogue.main() == 0
+
+        # Roster updated on disk while live service holds old revision -> exit code 2 (stale)
+        updated_roster = ResidentRoster.model_validate(
+            {"schema": 1, "residents": [profile(1) | {"personality": "更新后的性格"}, profile(2), profile(3)]}
+        )
+        roster_path.write_text(updated_roster.model_dump_json(by_alias=True), encoding="utf-8")
+        with caplog.at_level("WARNING"):
+            assert dialogue.main() == 2
+        assert "rosterRevision" in caplog.text
+
+        # Restore roster, change model in config -> exit code 2 (stale)
+        roster_path.write_text(roster.model_dump_json(by_alias=True), encoding="utf-8")
+        write_cfg(model="tokenplan/qwen3.8-flash")
+        assert dialogue.main() == 2
+
+        # Wrong token -> 401 -> exit code 1 (unverified)
+        bad_token = tmp_path / "wrong.token"
+        bad_token.write_text("b" * 40, encoding="utf-8")
+        write_cfg(tokenFile=str(bad_token))
+        assert dialogue.main() == 1
+    finally:
+        server.shutdown()
+        worker.join(5)
+        server.server_close()

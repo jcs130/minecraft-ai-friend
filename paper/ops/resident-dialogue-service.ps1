@@ -27,9 +27,15 @@ function Ensure-ResidentDialogue {
     $previousPath = [Environment]::GetEnvironmentVariable('PYTHONPATH','Process')
     try {
         [Environment]::SetEnvironmentVariable('PYTHONPATH',$source.FullName,'Process')
-        if (Test-ResidentDialogueHealth $python.FullName $arguments) { return }
-        if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) {
-            throw 'Resident dialogue port is occupied by an unverified process'
+        $healthState = Get-ResidentDialogueHealthStatus $python.FullName $arguments
+        if ($healthState -eq 'healthy') { return }
+        $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+        if ($listeners.Count -gt 0) {
+            $ownerPids = ($listeners | Select-Object -ExpandProperty OwningProcess -Unique) -join ','
+            if ($healthState -eq 'stale') {
+                throw "Resident dialogue port $port is occupied by a stale resident_dialogue process (PID=$ownerPids; config, model, or rosterRevision drifted); stop and restart resident dialogue during maintenance"
+            }
+            throw "Resident dialogue port is occupied by an unverified process (PID=$ownerPids)"
         }
         $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
         $parameters = @{
@@ -55,8 +61,14 @@ function Ensure-ResidentDialogue {
     }
 }
 
-function Test-ResidentDialogueHealth([string]$python,[string[]]$arguments) {
+function Get-ResidentDialogueHealthStatus([string]$python,[string[]]$arguments) {
     $ErrorActionPreference = 'Continue'
     $null = & $python @arguments --check 2>&1
-    return ($LASTEXITCODE -eq 0)
+    if ($LASTEXITCODE -eq 0) { return 'healthy' }
+    if ($LASTEXITCODE -eq 2) { return 'stale' }
+    return 'unhealthy'
+}
+
+function Test-ResidentDialogueHealth([string]$python,[string[]]$arguments) {
+    return ((Get-ResidentDialogueHealthStatus $python $arguments) -eq 'healthy')
 }

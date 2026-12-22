@@ -16,14 +16,12 @@ from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 import httpx
-from pydantic import Field, ValidationError
+from pydantic import AliasChoices, Field, ValidationError
 
 from .guide_feedback import merchant_supply_answer
 from .npc import ModelClient
-from .qwenpaw_decisions import ProviderBackoff
 from .resident_lines import Candidate, Library, may_save_reply, needs_live_facts, reusable_context, select_line, shortlist, social_reply
 from .resident_roster import Personality, ResidentRoster
 from .typed_choice import SystemOneClient
@@ -33,10 +31,15 @@ from .villager_service import (
     MAX_AGE_MS,
     MAX_BYTES,
     MODEL,
+    MODEL_NAME,
     UUID,
     Continue,
+    FallbackProviderSettings,
     Handler,
     MemoryTurn,
+    ModelAuth,
+    ModelBackoffPool,
+    ModelRoute,
     Observation,
     Profile,
     Reply,
@@ -44,11 +47,14 @@ from .villager_service import (
     Server,
     ServiceError,
     Strict,
+    ThinkingControl,
     Worksites,
     choose,
     envelope,
     read_token,
+    resolve_model_routes,
     strict_json,
+    validate_model_settings,
 )
 
 DECIDE = "/v1/resident/decide"
@@ -142,10 +148,17 @@ class Settings(Strict):
     port: int = Field(default=19122, ge=1, le=65535)
     roster_file: str = Field(alias="rosterFile")
     journal_file: str = Field(alias="journalFile")
+    memory_file: str | None = Field(default=None, alias="memoryFile")
     token_file: str | None = Field(default=None, alias="tokenFile")
     model_token_file: str | None = Field(default=None, alias="modelTokenFile")
     model_base_url: str = Field(default="http://127.0.0.1:4000/v1", alias="modelBaseUrl")
-    model_timeout_seconds: float = Field(default=11, alias="modelTimeoutSeconds", ge=1, le=13)
+    model: MODEL_NAME = Field(default=MODEL, validation_alias=AliasChoices("model", "modelName"))
+    model_auth: ModelAuth = Field(default="bearer", alias="modelAuth")
+    thinking_control: ThinkingControl = Field(default="top_level", alias="thinkingControl")
+    model_timeout_seconds: float = Field(default=11, alias="modelTimeoutSeconds", ge=1, le=22)
+    fallback_models: list[MODEL_NAME] = Field(default_factory=list, alias="fallbackModels", max_length=4)
+    fallback_provider_file: str | None = Field(default=None, alias="fallbackProviderFile")
+    fallback_providers: list[FallbackProviderSettings] = Field(default_factory=list, alias="fallbackProviders", max_length=4)
     workers: int = Field(default=3, ge=1, le=6)
     reply_library_file: str | None = Field(default=None, alias="replyLibraryFile")
     selector: SelectorSettings | None = None
@@ -153,18 +166,19 @@ class Settings(Strict):
 
 def settings_at(path: Path) -> Settings:
     settings = Settings.model_validate(strict_json(path.read_bytes()))
-    url = urlsplit(settings.model_base_url)
-    if (
-        (url.scheme, url.hostname, url.path) != ("http", "127.0.0.1", "/v1")
-        or not url.port
-        or url.username
-        or url.password
-        or url.query
-        or url.fragment
-    ):
-        raise ValueError("modelBaseUrl must be an explicit loopback OpenAI /v1 base URL")
+    validate_model_settings(
+        model_base_url=settings.model_base_url,
+        model=settings.model,
+        model_auth=settings.model_auth,
+        model_token_file=settings.model_token_file,
+        fallback_models=settings.fallback_models,
+        fallback_provider_file=settings.fallback_provider_file,
+        fallback_providers=settings.fallback_providers,
+    )
     if not all(Path(value).is_absolute() for value in (settings.roster_file, settings.journal_file)):
         raise ValueError("roster and journal require absolute local paths")
+    if settings.memory_file is not None and not Path(settings.memory_file).is_absolute():
+        raise ValueError("memoryFile must be an absolute local path")
     if (settings.reply_library_file is None) != (settings.selector is None):
         raise ValueError("replyLibraryFile and selector must be configured together")
     if settings.reply_library_file is not None and not Path(settings.reply_library_file).is_absolute():
@@ -375,11 +389,13 @@ class DialogueJournal:
 
 
 class ResidentDecisions:
-    def __init__(self, settings: Settings, roster: ResidentRoster, model_token: str):
+    def __init__(self, settings: Settings, roster: ResidentRoster, model_token: str | None):
         self.settings = settings
         self.profiles = {profile.character_id: profile for profile in roster.residents}
         self.model_token = model_token
-        self.provider_backoff = ProviderBackoff()
+        self.model_routes = resolve_model_routes(settings, model_token)
+        self.backoff_pool = ModelBackoffPool()
+        self.provider_backoff = self.backoff_pool.for_route(self.model_routes[0])
         self.library = (
             Library.read(Path(settings.reply_library_file), {row.body.resident_id for row in roster.residents})
             if settings.reply_library_file is not None
@@ -419,14 +435,51 @@ class ResidentDecisions:
                 if selected is not None and time.time() * 1000 - observation.scene.observed_at < MAX_AGE_MS:
                     return ResidentReply(kind="reply", text=selected.text, audio_scope=selected.audio_scope)
         can_reuse = library is not None and selector is not None and interchangeable
-        model = ModelClient(self.settings.model_base_url, self.model_token, backoff=self.provider_backoff)
+        primary = self.model_routes[0]
+        clients: list[ModelClient] = []
         try:
-            choice = await choose(model, profile, observation, max(0, deadline - time.monotonic()), review_reuse=can_reuse)
+            primary_client = ModelClient(
+                primary.base_url,
+                primary.api_key,
+                backoff=self.backoff_pool.for_route(primary),
+                allow_unauthenticated_loopback=primary.allow_unauthenticated_loopback,
+            )
+            clients.append(primary_client)
+            fallbacks: list[tuple[ModelRoute, ModelClient]] = []
+            for route in self.model_routes[1:]:
+                fb_client = ModelClient(
+                    route.base_url,
+                    route.api_key,
+                    backoff=self.backoff_pool.for_route(route),
+                    allow_unauthenticated_loopback=route.allow_unauthenticated_loopback,
+                )
+                clients.append(fb_client)
+                fallbacks.append((route, fb_client))
+            extra: dict[str, Any] = {}
+            if self.settings.memory_file is not None:
+                extra["memory_file"] = self.settings.memory_file
+            if primary.model != MODEL:
+                extra["model_name"] = primary.model
+            if primary.thinking_control != "top_level":
+                extra["thinking_control"] = primary.thinking_control
+            if fallbacks:
+                extra["fallback_clients"] = fallbacks
+            if primary.base_url != "http://127.0.0.1:4000/v1" or primary.model != MODEL or fallbacks:
+                extra["primary_route"] = primary
+            choice = await choose(
+                primary_client,
+                profile,
+                observation,
+                max(0, deadline - time.monotonic()),
+                review_reuse=can_reuse,
+                **extra,
+            )
             if isinstance(choice, Reply) and choice.reusable and can_reuse and may_save_reply(choice.text):
                 return ResidentReply(kind="reply", text=choice.text, audio_scope="private", reusable=True)
             return choice
         finally:
-            await model.close()
+            for client in clients:
+                await client.close()
 
     def decide(self, request: Turn) -> dict[str, Any]:
         resident = self.identity(request)
@@ -491,7 +544,7 @@ class ResidentDecisions:
 
 
 class ResidentServer(Server):
-    def __init__(self, settings: Settings, secret: str, model_token: str, roster: ResidentRoster):
+    def __init__(self, settings: Settings, secret: str, model_token: str | None, roster: ResidentRoster):
         self.secret = ("Bearer " + secret).encode()
         self.decisions = ResidentDecisions(settings, roster, model_token)
         self.roster_revision = revision(roster)
@@ -511,7 +564,7 @@ class ResidentHandler(Handler):
                 {
                     "ready": True,
                     "runtime": "resident_dialogue",
-                    "model": MODEL,
+                    "model": self.server.decisions.settings.model,
                     "residents": len(self.server.decisions.profiles),
                     "rosterRevision": self.server.roster_revision,
                 },
@@ -560,6 +613,13 @@ class ResidentHandler(Handler):
                 status, body = 404, {"error": "not_found"}
         except ServiceError as error:
             status, body = error.status, dict(error.body)
+            if error.status == 503:
+                logger.warning(
+                    "resident decision unavailable (model=%s, reason=%s, providerStatus=%s)",
+                    decisions.settings.model,
+                    error.body.get("reason", error.body.get("error", "unknown")),
+                    error.body.get("providerStatus", "unknown"),
+                )
         except (UnicodeError, ValueError, ValidationError, TimeoutError):
             status, body = 422, {"error": "invalid_observation"}
         except Exception as error:
@@ -609,17 +669,33 @@ def main() -> int:
             expected = {
                 "ready": True,
                 "runtime": "resident_dialogue",
-                "model": MODEL,
+                "model": settings.model,
                 "residents": len(roster.residents),
                 "rosterRevision": revision(roster),
             }
             if health != expected:
+                if isinstance(health, dict) and health.get("ready") is True and health.get("runtime") == "resident_dialogue":
+                    drifted = [k for k in ("model", "residents", "rosterRevision") if health.get(k) != expected.get(k)]
+                    logger.warning(
+                        "Resident dialogue health drifted on %s (live_model=%s expected_model=%s live_residents=%s expected_residents=%s)",
+                        ",".join(drifted) or "unknown",
+                        health.get("model"),
+                        expected["model"],
+                        health.get("residents"),
+                        expected["residents"],
+                    )
+                    return 2
                 raise ValueError("unexpected resident service")
             print(json.dumps(health))
             return 0
-        model_token = read_token(settings.model_token_file, "RESIDENT_DIALOGUE_LLM_KEY")
+        model_token = read_token(settings.model_token_file, "RESIDENT_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
         with ResidentServer(settings, secret, model_token, roster) as server:
-            logger.info("Resident dialogue ready for %d identities", len(roster.residents))
+            logger.info(
+                "Resident dialogue ready for %d identities (model=%s, fallbacks=%d)",
+                len(roster.residents),
+                settings.model,
+                len(server.decisions.model_routes) - 1,
+            )
             server.serve_forever()
     except KeyboardInterrupt:
         return 0

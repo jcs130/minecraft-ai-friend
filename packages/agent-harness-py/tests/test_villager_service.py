@@ -235,3 +235,77 @@ def test_actual_http_ingress_identity_freshness_and_replay(monkeypatch):
         finally:
             server.shutdown()
             thread.join(timeout=4)
+
+
+def test_villager_settings_custom_model_thinking_control_and_failover(tmp_path):
+    settings = Settings.model_validate(
+        {
+            "profiles": [{"residentId": "qinghe", "bodyUuid": RESIDENT}],
+            "modelBaseUrl": "http://127.0.0.1:4000/v1",
+            "modelName": "qwen4-35b-a3b-nvfp4",
+            "thinkingControl": "both",
+            "fallbackModels": ["tokenplan/qwen3.8-flash"],
+            "modelTimeoutSeconds": 18,
+        }
+    )
+    assert settings.model == "qwen4-35b-a3b-nvfp4"
+    assert settings.fallback_models == ["tokenplan/qwen3.8-flash"]
+
+    seen_models: list[str] = []
+
+    def primary_handler(call: httpx.Request) -> httpx.Response:
+        payload = json.loads(call.content)
+        seen_models.append(payload["model"])
+        assert payload["enable_thinking"] is False
+        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+        return httpx.Response(429)
+
+    def fallback_handler(call: httpx.Request) -> httpx.Response:
+        payload = json.loads(call.content)
+        seen_models.append(payload["model"])
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": '```json\n{"decision":{"kind":"reply","text":"委托板就在广场边。"}}\n```'}}
+                ]
+            },
+        )
+
+    async def run():
+        from agent_mc_harness.villager_service import ModelRoute
+
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(primary_handler)) as t1,
+            httpx.AsyncClient(transport=httpx.MockTransport(fallback_handler)) as t2,
+        ):
+            primary_route = ModelRoute(
+                base_url="http://127.0.0.1:4000/v1",
+                model="qwen4-35b-a3b-nvfp4",
+                api_key=KEY,
+                thinking_control="both",
+                label="primary",
+            )
+            fb_route = ModelRoute(
+                base_url="http://127.0.0.1:4000/v1",
+                model="tokenplan/qwen3.8-flash",
+                api_key=KEY,
+                thinking_control="top_level",
+                label="fallback-model-1",
+            )
+            c1 = ModelClient(primary_route.base_url, KEY, http=t1)
+            c2 = ModelClient(fb_route.base_url, KEY, http=t2)
+            result = await choose(
+                c1,
+                settings.profiles[0],
+                Observation.model_validate(data()),
+                4,
+                model_name=primary_route.model,
+                thinking_control=primary_route.thinking_control,
+                primary_route=primary_route,
+                fallback_clients=[(fb_route, c2)],
+            )
+            assert result == Reply(kind="reply", text="委托板就在广场边。")
+
+    asyncio.run(run())
+    assert seen_models == ["qwen4-35b-a3b-nvfp4", "tokenplan/qwen3.8-flash"]
