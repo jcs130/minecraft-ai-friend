@@ -757,8 +757,9 @@ async def choose(
         return Continue()
     # Cap memory recall wait against the unified deadline while leaving >0.5s margin for model execution.
     recall_cap = min(3.0, memory_budget * 0.4, max(0.05, memory_budget - 0.6))
+    sql_timeout = max(0.05, recall_cap - 0.05)
     try:
-        recalled = await asyncio.wait_for(village_memory(memory_file, body.identity(), request, timeout=recall_cap), recall_cap)
+        recalled = await asyncio.wait_for(village_memory(memory_file, body.identity(), request, timeout=sql_timeout), recall_cap)
     except TimeoutError:
         log.warning("resident %s village memory recall timed out after %.2fs", request.resident_id, recall_cap)
         recalled = []

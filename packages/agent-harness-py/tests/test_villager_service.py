@@ -325,19 +325,20 @@ def test_unified_deadline_bounds_hanging_memory_recall_and_preserves_model_budge
     assert elapsed < 1.0
 
 
-def test_real_sqlite_write_lock_on_village_memory_degrades_within_budget_without_blocking_model(tmp_path):
+def test_real_sqlite_write_lock_on_village_memory_degrades_within_budget_without_blocking_model(tmp_path, caplog):
+    from agent_mc_harness.memory.local import LocalMemory
+
     mem_path = tmp_path / "locked-memory.sqlite3"
-    # Pre-initialize database file so an external connection can hold a real EXCLUSIVE write lock.
-    with sqlite3.connect(mem_path) as init_db:
-        init_db.execute("PRAGMA journal_mode=WAL")
-        init_db.execute("CREATE TABLE IF NOT EXISTS sentinel (x INT)")
+    # Pre-initialize the real episodes table via LocalMemory so the lock hits INSERT/query directly.
+    init_mem = LocalMemory(mem_path)
+    asyncio.run(init_mem.close())
 
     lock_acquired = threading.Event()
     release_lock = threading.Event()
 
     def hold_exclusive_lock():
         with sqlite3.connect(mem_path, isolation_level=None) as locker:
-            locker.execute("BEGIN EXCLUSIVE")
+            locker.execute("BEGIN IMMEDIATE")
             lock_acquired.set()
             release_lock.wait(10)
             locker.execute("COMMIT")
@@ -347,27 +348,41 @@ def test_real_sqlite_write_lock_on_village_memory_degrades_within_budget_without
     assert lock_acquired.wait(4)
 
     profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
-    called = []
+    asked: list[dict] = []
 
-    def respond(_call):
-        called.append(True)
+    def respond(call):
+        asked.append(json.loads(json.loads(call.content)["messages"][1]["content"]))
         return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"记忆库锁定时已快速降级回复。"}}'}}]})
 
-    async def run():
+    async def run_locked():
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
             client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
             event = Observation.model_validate(data() | {"completedCommissions": ["vq_lock_check"]})
-            started = time.monotonic()
-            result = await choose(client, profile, event, 1.0, memory_file=str(mem_path))
-            return result, time.monotonic() - started
+            return await choose(client, profile, event, 1.0, memory_file=str(mem_path))
 
-    try:
-        result, elapsed = asyncio.run(run())
-    finally:
-        release_lock.set()
-        holder.join(4)
+    async def run_unlocked():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            event = Observation.model_validate(
+                data() | {"eventId": "voice:after-unlock", "completedCommissions": ["vq_after_unlock"], "utterance": "vq_after_unlock 完成了吗？"}
+            )
+            return await choose(client, profile, event, 2.0, memory_file=str(mem_path))
 
-    assert result == Reply(kind="reply", text="记忆库锁定时已快速降级回复。")
-    assert called == [True]
-    # Must fail fast within recall_cap (~0.4s) and finish well below SQLite's 5s default and our 1.0s turn budget.
-    assert elapsed < 1.0
+    with caplog.at_level("WARNING"):
+        started_outer = time.monotonic()
+        try:
+            locked_result = asyncio.run(run_locked())
+        finally:
+            release_lock.set()
+            holder.join(4)
+        elapsed_outer = time.monotonic() - started_outer
+
+        # Subsequent normal memory write/recall after lock release must succeed with zero ProgrammingError.
+        unlocked_result = asyncio.run(run_unlocked())
+
+    assert locked_result == Reply(kind="reply", text="记忆库锁定时已快速降级回复。")
+    assert unlocked_result == Reply(kind="reply", text="记忆库锁定时已快速降级回复。")
+    assert elapsed_outer < 1.0
+    assert "ProgrammingError" not in caplog.text
+    assert asked[0]["memories"] == []
+    assert any("vq_after_unlock" in fact for fact in asked[1]["memories"])
