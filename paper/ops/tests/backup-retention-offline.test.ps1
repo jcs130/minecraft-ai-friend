@@ -10,7 +10,8 @@ $script:taskMessages=@()
 function Log([string]$message){$script:taskMessages+=$message}
 function Listener { return $true }
 function CompleteSnapshots([string]$path){throw 'An online native backup root must not even be enumerated.'}
-$backupRoot=Join-Path $env:TEMP ('retention-offline-fixture-'+[guid]::NewGuid().ToString('N'))
+$taskTemp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$backupRoot=Join-Path $taskTemp ('retention-offline-fixture-'+[guid]::NewGuid().ToString('N'))
 PruneSnapshots $backupRoot
 PruneReleaseSnapshots $backupRoot
 Check ($script:taskMessages.Count -eq 2) 'Both online cleanup paths must defer'

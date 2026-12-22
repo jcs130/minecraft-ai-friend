@@ -98,8 +98,15 @@ function Invoke-ReleaseSnapshotRetention([string]$BackupRoot,[datetimeoffset]$As
  if(Test-Path -LiteralPath $journalRoot){if((Get-Item -LiteralPath $journalRoot -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){throw 'Linked retention journal'}}
  else{New-Item -ItemType Directory -Path $journalRoot -ErrorAction Stop|Out-Null}
  $result=@()
- foreach($old in $plan.Expired){
-  if($result.Count -ge $MaxAttempts){break}
+ # Rotate bounded runs daily so a persistent failure cannot monopolize a stable queue.
+ $queue=$plan.Expired
+ $offset=0
+ if($queue.Count -gt $MaxAttempts -and $queue.Count -gt 0){
+  $queue=@($queue | Sort-Object Name)
+  $offset=($AsOf.Date.Ticks / [TimeSpan]::TicksPerDay) % $queue.Count
+ }
+ for($i=0; $i -lt $queue.Count -and $i -lt $MaxAttempts; $i++){
+  $old=$queue[($offset+$i) % $queue.Count]
   try{
    Relocation-AssertCold
    $target=[IO.Path]::GetFullPath($old.Path).TrimEnd('\')

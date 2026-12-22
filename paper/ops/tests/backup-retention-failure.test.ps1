@@ -3,7 +3,8 @@ $taskText=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../manage-server.ps
 $taskStart=$taskText.IndexOf('function CompleteSnapshots(')
 $taskEnd=$taskText.IndexOf('function Backup-CopyBytes(',$taskStart)
 Invoke-Expression $taskText.Substring($taskStart,$taskEnd-$taskStart)
-$taskRoot=Join-Path $env:TEMP ('retention-fixture-'+[guid]::NewGuid().ToString('N'))
+$taskTemp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$taskRoot=Join-Path $taskTemp ('retention-fixture-'+[guid]::NewGuid().ToString('N'))
 function Listener { return $false }
 New-Item -ItemType Directory -Path $taskRoot | Out-Null
 foreach($taskIndex in 1..16){$taskFolder=Join-Path $taskRoot ('20260101-0100{0:d2}' -f $taskIndex);New-Item -ItemType Directory -Path $taskFolder | Out-Null;New-Item -ItemType File -Path (Join-Path $taskFolder '.complete') | Out-Null}

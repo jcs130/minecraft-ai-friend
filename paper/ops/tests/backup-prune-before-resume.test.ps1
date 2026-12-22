@@ -49,7 +49,7 @@ foreach ($case in @(
     $startedAgain = $false
     $copyFails = $case.copy
     $startFails = $case.start
-    $opsDir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+    $opsDir = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')) ([guid]::NewGuid().ToString('N'))
     $pausedFile = Join-Path $opsDir 'auto-start.paused'
     $backupRoot = Join-Path $opsDir 'mock-backups'
     $errorText = ''
