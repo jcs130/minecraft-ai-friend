@@ -554,3 +554,34 @@ it('keeps a paused owner and blocked aliases parked without silencing independen
     expect(w.sceneGoals(null,now,[{...board[0],...change},...board.slice(1)]).inactiveMixGoals).toBeUndefined();
   }
 });
+
+it('routes only independent activity while all runnable goals are deferred by the pack', async()=>{
+  const {describeIdleWork}=await import('../src/client/idle-work.ts');
+  const {IdleReadinessWakePolicy}=await import('../src/client/idle-readiness-wake.ts');
+  const r=setup(), w=r.world as any, now=Date.now();
+  w.setGoal({add:{text:'project',plan}});
+  const saved=w.goalTable().list[0].plan;
+  const board=[{slot:1,text:'project',plan:saved,revision:7,evidenceScope:'test:1',status:'active'},
+    {slot:3,text:'old',plan,revision:5,status:'blocked',blockerReason:'old proof',blockedSince:now-100}];
+  const copy=structuredClone(board);
+  w.extensionGoalDeferral=(g:any,t:number)=>g.slot===1 && t<=now?'untrusted report':undefined;
+  w.extensionGoalAdmission=(g:any)=>g.slot===3?'unrelated old order':null;
+  const view=w.sceneGoals(null,now,board);
+  expect(view.admissionReview).toBeUndefined();
+  expect(view.first).toBeFalsy();
+  const idleWork=w.idleWorkFacts({dimension:'overworld',position:r.bot.entity.position},board,now,view);
+  expect(idleWork.independentWhileDeferred).toEqual([1]);
+  const note=describeIdleWork(idleWork).join(' ');
+  expect(note).toContain('保留暂缓目标 #1');
+  expect(note).not.toMatch(/untrusted|old proof|#3|resume/);
+  const policy=new IdleReadinessWakePolicy({initialIdleMs:10_000,retryAfterCueMs:20_000,recheckAfterRetryMs:25_000});
+  for(const nowMs of [now-120_000,now-110_000,now-90_000]) policy.sample({nowMs,ready:true,busy:false});
+  const facts:any={idleWork,world:{key:'a'},performanceActivity:{mode:'idle',observedAt:now,scopeId:'one'},
+    readiness:{at:now,gates:[]},liveQueue:{observedAt:now,running:null,hold:null,waiting:[]}};
+  expect(policy.takeIdleRecovery({...facts,readiness:{...facts.readiness,submerged:true}},now)).toBeUndefined();
+  expect(policy.takeIdleRecovery(facts,now,true)?.attempt).toBe(1);
+  expect(w.sceneGoals(null,now+1,board).first?.slot).toBe(1);
+  for(const extra of [{slot:2,text:'fresh',plan:saved},{slot:2,text:'pending',status:'blocked',recheckHold:true,plan:saved}])
+    expect(w.sceneGoals(null,now,[...board,extra]).independentWhileDeferred).toBeUndefined();
+  expect(board).toEqual(copy);
+});

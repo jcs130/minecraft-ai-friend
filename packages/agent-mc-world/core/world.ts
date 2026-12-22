@@ -2840,6 +2840,7 @@ export class MinecraftWorld implements World {
     const held: MinecraftGoal[] = [];
     const deferred: string[] = [];
     const conflicts = new Set<number>();
+    const deferredSlots: number[] = [];
     const considered: MinecraftGoal[] = [];
     // An older paused or deferred commitment still owns its identity. Resolve
     // drafts against all bound records even when the save order is reversed.
@@ -2853,6 +2854,7 @@ export class MinecraftWorld implements World {
       const reason = conflict || ((!goal.status || goal.status === 'active') && !goal.recheckHold
         ? this.extensionGoalDeferral?.(goal, now) : undefined);
       if (reason) {
+        if (!conflict) deferredSlots.push(goal.slot);
         deferred.push('#' + goal.slot + ' ' + reason);
         held.push({ ...goal, status: 'blocked', blockerReason: reason });
       } else {
@@ -2917,7 +2919,13 @@ export class MinecraftWorld implements World {
       ? this.reviewableGoals(goals).filter(g => conflicts.has(g.slot))
         .map(({slot,revision}) => ({slot,revision:revision ?? 1})) : [];
     const admissionReview = reviews.length ? reviews : undefined;
-    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, excludedSlots: conflicts, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    // A pack's scheduling hold is not a human pause or a request for proof.
+    // Project only slot identities, and only when every active row is parked
+    // by the pack. Never reinterpret a pending team or recheck as free time.
+    const independentWhileDeferred = deferredSlots.length && !need && !view.first && !admissionReview
+      && goals.every(g => !g.recheckHold && (g.status==='paused' || g.status==='blocked' || deferredSlots.includes(g.slot)))
+      ? deferredSlots : undefined;
+    return {...view, adjustment, collaboration, independentWhileDeferred, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, excludedSlots: conflicts, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -3207,6 +3215,8 @@ export class MinecraftWorld implements World {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
         admissionReview: idleAndFree && !readiness.submerged && !readiness.engaging ? attention.admissionReview : undefined,
         inactiveMixGoals: idleAndFree ? readiness.inactiveMixGoals : undefined,
+        independentWhileDeferred: idleAndFree && !readiness.submerged && !readiness.engaging
+          ? attention.independentWhileDeferred : undefined,
         collaboration: idleAndFree ? readiness.collaboration : undefined,
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
         project: projects.length === 1 ? projects[0] : undefined,
@@ -3265,7 +3275,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {excludedSlots?: ReadonlySet<number>; admissionReview?: ActionReadiness['admissionReview']; blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {excludedSlots?: ReadonlySet<number>; independentWhileDeferred?: readonly number[]; admissionReview?: ActionReadiness['admissionReview']; blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -3365,10 +3375,13 @@ export class MinecraftWorld implements World {
         }
       : undefined;
     const admissionReview = !goal && !meal && !collaborationWait && attention.admissionReview;
-    return goal || admissionReview || blockedBuild || obstacle || furnace || meal || parked || check || inactiveMix || collaborationWait
+    const independent = !goal && !admissionReview && !blockedBuild && !obstacle && !furnace && !meal
+      && !parked && !check && !inactiveMix && !collaborationWait && attention.independentWhileDeferred;
+    return goal || admissionReview || independent || blockedBuild || obstacle || furnace || meal || parked || check || inactiveMix || collaborationWait
       ? {
         sampledAtMs: now,
         ...(admissionReview ? {admissionReview} : {}),
+        ...(independent ? {independentWhileDeferred:independent} : {}),
         ...(parked ? {parked} : {}),
         ...(check ? {recheck: check} : {}),
         ...(inactiveMix ? {inactiveMix} : {}),
