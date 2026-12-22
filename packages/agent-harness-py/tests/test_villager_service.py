@@ -237,32 +237,34 @@ def test_actual_http_ingress_identity_freshness_and_replay(monkeypatch):
             thread.join(timeout=4)
 
 
-def test_villager_settings_custom_model_thinking_control_and_failover(tmp_path):
-    settings = Settings.model_validate(
-        {
-            "profiles": [{"residentId": "qinghe", "bodyUuid": RESIDENT}],
-            "modelBaseUrl": "http://127.0.0.1:4000/v1",
-            "modelName": "qwen4-35b-a3b-nvfp4",
-            "thinkingControl": "both",
-            "fallbackModels": ["tokenplan/qwen3.8-flash"],
-            "modelTimeoutSeconds": 18,
-        }
+def test_villager_settings_custom_model_thinking_control_and_failover(tmp_path, monkeypatch):
+    import agent_mc_harness.villager_service as vs
+
+    cfg_path = tmp_path / "villager-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "profiles": [{"residentId": "qinghe", "bodyUuid": RESIDENT}],
+                "modelBaseUrl": "http://127.0.0.1:4000/v1",
+                "modelName": "qwen4-35b-a3b-nvfp4",
+                "thinkingControl": "chat_template_kwargs",
+                "fallbackModels": ["tokenplan/qwen3.8-flash"],
+                "modelTimeoutSeconds": 11,
+            }
+        ),
+        encoding="utf-8",
     )
+    settings = vs.settings_at(cfg_path)
     assert settings.model == "qwen4-35b-a3b-nvfp4"
     assert settings.fallback_models == ["tokenplan/qwen3.8-flash"]
 
-    seen_models: list[str] = []
+    seen_payloads: list[dict] = []
 
-    def primary_handler(call: httpx.Request) -> httpx.Response:
+    def transport_handler(call: httpx.Request) -> httpx.Response:
         payload = json.loads(call.content)
-        seen_models.append(payload["model"])
-        assert payload["enable_thinking"] is False
-        assert payload["chat_template_kwargs"] == {"enable_thinking": False}
-        return httpx.Response(429)
-
-    def fallback_handler(call: httpx.Request) -> httpx.Response:
-        payload = json.loads(call.content)
-        seen_models.append(payload["model"])
+        seen_payloads.append(payload)
+        if payload["model"] == "qwen4-35b-a3b-nvfp4":
+            return httpx.Response(429)
         return httpx.Response(
             200,
             json={
@@ -272,40 +274,50 @@ def test_villager_settings_custom_model_thinking_control_and_failover(tmp_path):
             },
         )
 
+    real_model_client = vs.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(vs, "ModelClient", mock_model_client)
+    decisions = vs.Decisions(settings, KEY)
+    result = asyncio.run(decisions.evaluate(settings.profiles[0], Observation.model_validate(data())))
+    assert result == Reply(kind="reply", text="委托板就在广场边。")
+    assert [p["model"] for p in seen_payloads] == ["qwen4-35b-a3b-nvfp4", "tokenplan/qwen3.8-flash"]
+    # Primary uses chat_template_kwargs only; fallback does NOT inherit chat_template_kwargs
+    assert seen_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "enable_thinking" not in seen_payloads[0]
+    assert seen_payloads[1]["enable_thinking"] is False
+    assert "chat_template_kwargs" not in seen_payloads[1]
+
+
+def test_unified_deadline_accounts_for_memory_recall_time(monkeypatch):
+    import agent_mc_harness.villager_service as vs
+
+    async def slow_memory(_path, _identity, _request):
+        await asyncio.sleep(0.45)
+        return []
+
+    monkeypatch.setattr(vs, "village_memory", slow_memory)
+    profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+    called = []
+
+    def respond(_call):
+        called.append(True)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"不应调用"}}'}}]})
+
     async def run():
-        from agent_mc_harness.villager_service import ModelRoute
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            # Total timeout is 0.8s; memory recall consumes 0.45s, leaving <0.5s -> must return Continue without calling model.
+            return await choose(client, profile, Observation.model_validate(data()), 0.8)
 
-        async with (
-            httpx.AsyncClient(transport=httpx.MockTransport(primary_handler)) as t1,
-            httpx.AsyncClient(transport=httpx.MockTransport(fallback_handler)) as t2,
-        ):
-            primary_route = ModelRoute(
-                base_url="http://127.0.0.1:4000/v1",
-                model="qwen4-35b-a3b-nvfp4",
-                api_key=KEY,
-                thinking_control="both",
-                label="primary",
-            )
-            fb_route = ModelRoute(
-                base_url="http://127.0.0.1:4000/v1",
-                model="tokenplan/qwen3.8-flash",
-                api_key=KEY,
-                thinking_control="top_level",
-                label="fallback-model-1",
-            )
-            c1 = ModelClient(primary_route.base_url, KEY, http=t1)
-            c2 = ModelClient(fb_route.base_url, KEY, http=t2)
-            result = await choose(
-                c1,
-                settings.profiles[0],
-                Observation.model_validate(data()),
-                4,
-                model_name=primary_route.model,
-                thinking_control=primary_route.thinking_control,
-                primary_route=primary_route,
-                fallback_clients=[(fb_route, c2)],
-            )
-            assert result == Reply(kind="reply", text="委托板就在广场边。")
-
-    asyncio.run(run())
-    assert seen_models == ["qwen4-35b-a3b-nvfp4", "tokenplan/qwen3.8-flash"]
+    result = asyncio.run(run())
+    assert result.kind == "continue"
+    assert called == []

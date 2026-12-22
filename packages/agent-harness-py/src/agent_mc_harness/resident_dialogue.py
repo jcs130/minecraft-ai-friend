@@ -26,6 +26,7 @@ from .resident_lines import Candidate, Library, may_save_reply, needs_live_facts
 from .resident_roster import Personality, ResidentRoster
 from .typed_choice import SystemOneClient
 from .villager_service import (
+    DECISION_HTTP_WINDOW_SECONDS,
     EVENT_ID,
     KEY,
     MAX_AGE_MS,
@@ -155,7 +156,7 @@ class Settings(Strict):
     model: MODEL_NAME = Field(default=MODEL, validation_alias=AliasChoices("model", "modelName"))
     model_auth: ModelAuth = Field(default="bearer", alias="modelAuth")
     thinking_control: ThinkingControl = Field(default="top_level", alias="thinkingControl")
-    model_timeout_seconds: float = Field(default=11, alias="modelTimeoutSeconds", ge=1, le=22)
+    model_timeout_seconds: float = Field(default=11, alias="modelTimeoutSeconds", ge=1, le=13)
     fallback_models: list[MODEL_NAME] = Field(default_factory=list, alias="fallbackModels", max_length=4)
     fallback_provider_file: str | None = Field(default=None, alias="fallbackProviderFile")
     fallback_providers: list[FallbackProviderSettings] = Field(default_factory=list, alias="fallbackProviders", max_length=4)
@@ -412,7 +413,11 @@ class ResidentDecisions:
         return resident
 
     async def evaluate(self, profile: Profile, observation: Observation) -> Reply | Continue:
-        deadline = time.monotonic() + self.settings.model_timeout_seconds
+        # Establish one unified absolute deadline aligned with the game server's 12s HTTP decision timeout.
+        now_mono = time.monotonic()
+        age_budget = MAX_AGE_MS / 1000 - (time.time() - observation.scene.observed_at / 1000)
+        total_budget = min(self.settings.model_timeout_seconds, DECISION_HTTP_WINDOW_SECONDS, age_budget)
+        deadline = now_mono + max(0.0, total_budget)
         resident = self.profiles[profile.memory_character_id]
         directions = merchant_supply_answer(resident.body.resident_id, observation.utterance)
         if directions and not observation.scene.sleeping:
@@ -429,10 +434,9 @@ class ResidentDecisions:
             historical = self.journal.reusable(observation, resident.character_id, context, int(time.time() * 1000))
             candidates = shortlist(observation, authored, historical)
             if candidates:
-                time_left = MAX_AGE_MS / 1000 - (time.time() - observation.scene.observed_at / 1000)
-                timeout = min(selector.timeout_seconds, time_left - 0.5, deadline - time.monotonic() - 0.5)
+                timeout = min(selector.timeout_seconds, deadline - time.monotonic() - 0.5)
                 selected = await pick_candidate(selector, observation, candidates, timeout)
-                if selected is not None and time.time() * 1000 - observation.scene.observed_at < MAX_AGE_MS:
+                if selected is not None and time.monotonic() < deadline:
                     return ResidentReply(kind="reply", text=selected.text, audio_scope=selected.audio_scope)
         can_reuse = library is not None and selector is not None and interchangeable
         primary = self.model_routes[0]
@@ -470,7 +474,7 @@ class ResidentDecisions:
                 primary_client,
                 profile,
                 observation,
-                max(0, deadline - time.monotonic()),
+                max(0.0, deadline - time.monotonic()),
                 review_reuse=can_reuse,
                 **extra,
             )

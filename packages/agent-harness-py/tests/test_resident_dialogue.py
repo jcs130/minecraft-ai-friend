@@ -506,7 +506,7 @@ def test_configurable_local_model_and_thinking_control_on_health_and_chat(tmp_pa
             "modelName": "qwen4-35b-a3b-nvfp4",
             "modelAuth": "none",
             "thinkingControl": "chat_template_kwargs",
-            "modelTimeoutSeconds": 18,
+            "modelTimeoutSeconds": 11,
             "workers": 2,
         }
     ).model_copy(update={"port": 0})
@@ -744,3 +744,269 @@ def test_cli_check_distinguishes_healthy_drifted_and_unverified(tmp_path: Path, 
         server.shutdown()
         worker.join(5)
         server.server_close()
+
+
+def test_fallback_never_inherits_primary_thinking_control_via_real_config_parsing(tmp_path: Path, roster, monkeypatch):
+    roster_path = tmp_path / "roster.json"
+    roster_path.write_text(roster.model_dump_json(by_alias=True), encoding="utf-8")
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "port": 19148,
+                "rosterFile": str(roster_path),
+                "journalFile": str(tmp_path / "turns.sqlite3"),
+                "modelBaseUrl": "http://127.0.0.1:4000/v1",
+                "model": "qwen4-35b-a3b-nvfp4",
+                "thinkingControl": "chat_template_kwargs",
+                "modelTimeoutSeconds": 11,
+                "fallbackModels": ["tokenplan/qwen3.8-flash"],
+                "fallbackProviders": [{"model": "alt-strict-model", "thinkingControl": "none"}],
+                "workers": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = dialogue.settings_at(cfg_path)
+    seen: list[dict] = []
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen.append(payload)
+        if payload["model"] == "qwen4-35b-a3b-nvfp4":
+            return httpx.Response(429)
+        if payload["model"] == "tokenplan/qwen3.8-flash":
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"第三路兜底已回复。"}}'}}]},
+        )
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    service = ResidentDecisions(parsed, roster, "fixture-primary-secret-1234567890")
+    result = service.decide(Turn.model_validate(turn("thinking-isolation", question="附近有什么商店？")))
+    assert result["decision"] == {"kind": "reply", "text": "第三路兜底已回复。"}
+    assert [entry["model"] for entry in seen] == ["qwen4-35b-a3b-nvfp4", "tokenplan/qwen3.8-flash", "alt-strict-model"]
+    # Primary uses chat_template_kwargs only
+    assert seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "enable_thinking" not in seen[0]
+    # Cloud fallbackModels NEVER inherits chat_template_kwargs
+    assert seen[1]["enable_thinking"] is False
+    assert "chat_template_kwargs" not in seen[1]
+    # Explicit thinkingControl="none" sends neither flag
+    assert "enable_thinking" not in seen[2]
+    assert "chat_template_kwargs" not in seen[2]
+
+
+def test_slow_primary_uses_reserved_budget_so_fallback_succeeds_before_deadline(tmp_path: Path, roster, monkeypatch):
+    roster_path = tmp_path / "roster.json"
+    roster_path.write_text(roster.model_dump_json(by_alias=True), encoding="utf-8")
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "port": 19148,
+                "rosterFile": str(roster_path),
+                "journalFile": str(tmp_path / "turns.sqlite3"),
+                "modelBaseUrl": "http://127.0.0.1:4000/v1",
+                "model": "qwen4-35b-a3b-nvfp4",
+                "thinkingControl": "chat_template_kwargs",
+                "modelTimeoutSeconds": 2.0,
+                "fallbackModels": ["tokenplan/qwen3.8-flash"],
+                "workers": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = dialogue.settings_at(cfg_path)
+    seen: list[str] = []
+
+    async def transport_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen.append(payload["model"])
+        if payload["model"] == "qwen4-35b-a3b-nvfp4":
+            await asyncio.sleep(5.0)
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"too late"}}'}}]})
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"超时切换兜底成功。"}}'}}]},
+        )
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    service = ResidentDecisions(parsed, roster, "fixture-primary-secret-1234567890")
+    started = time.monotonic()
+    result = service.decide(Turn.model_validate(turn("slow-primary", question="现在几点了？")))
+    elapsed = time.monotonic() - started
+    assert result["decision"] == {"kind": "reply", "text": "超时切换兜底成功。"}
+    assert seen == ["qwen4-35b-a3b-nvfp4", "tokenplan/qwen3.8-flash"]
+    assert elapsed < 2.0
+
+
+def test_concurrent_residents_share_primary_backoff_and_failover_independently(tmp_path: Path, roster, monkeypatch):
+    cfg_settings = Settings.model_validate(
+        {
+            "port": 19148,
+            "rosterFile": str(tmp_path / "roster.json"),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "modelBaseUrl": "http://127.0.0.1:4000/v1",
+            "model": "codingplan-qwen3.7-plus",
+            "fallbackProviders": [
+                {
+                    "baseUrl": "http://127.0.0.1:18110/v1",
+                    "model": "qwen4-35b-a3b-nvfp4",
+                    "auth": "none",
+                    "thinkingControl": "chat_template_kwargs",
+                }
+            ],
+            "workers": 2,
+        }
+    )
+    lock = threading.Lock()
+    primary_hits = 0
+    fallback_hits = 0
+    first_429_done = threading.Event()
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal primary_hits, fallback_hits
+        payload = json.loads(request.content)
+        if payload["model"] == "codingplan-qwen3.7-plus":
+            with lock:
+                primary_hits += 1
+            first_429_done.set()
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        with lock:
+            fallback_hits += 1
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"并发兜底正常。"}}'}}]},
+        )
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    service = ResidentDecisions(cfg_settings, roster, "fixture-primary-secret-1234567890")
+
+    def run_second():
+        assert first_429_done.wait(4)
+        return service.decide(Turn.model_validate(turn("concurrent-2", actor=2, question="广场怎么走？")))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(service.decide, Turn.model_validate(turn("concurrent-1", actor=1, question="你好呀？")))
+        f2 = pool.submit(run_second)
+        r1, r2 = f1.result(timeout=5), f2.result(timeout=5)
+    assert r1["decision"] == {"kind": "reply", "text": "并发兜底正常。"}
+    assert r2["decision"] == {"kind": "reply", "text": "并发兜底正常。"}
+    assert primary_hits == 1
+    assert fallback_hits == 2
+    assert service.backoff_pool.for_route(service.model_routes[0]).failures == 1
+    assert service.backoff_pool.for_route(service.model_routes[1]).failures == 0
+
+
+def test_non_http_final_failure_clears_stale_provider_status_and_canonical_dedup(tmp_path: Path, roster, monkeypatch):
+    # Canonical URL dedup: case + default port + trailing slash normalize to identical key
+    token_file = tmp_path / "tok.txt"
+    token_file.write_text("x" * 40, encoding="utf-8")
+    dup_cfg = tmp_path / "dup-canonical.json"
+    dup_cfg.write_text(
+        json.dumps(
+            {
+                "rosterFile": str(tmp_path / "roster.json"),
+                "journalFile": str(tmp_path / "turns.sqlite3"),
+                "modelBaseUrl": "http://127.0.0.1:4000/v1",
+                "model": "qwen4-35b-a3b-nvfp4",
+                "fallbackProviders": [
+                    {"baseUrl": "https://Example.COM/v1/", "model": "alt", "tokenFile": str(token_file)},
+                    {"baseUrl": "https://example.com:443/v1", "model": "alt", "tokenFile": str(token_file)},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        dialogue.settings_at(dup_cfg)
+
+    # Distinct ports on loopback remain distinct routes
+    distinct_cfg = tmp_path / "distinct-ports.json"
+    distinct_cfg.write_text(
+        json.dumps(
+            {
+                "rosterFile": str(tmp_path / "roster.json"),
+                "journalFile": str(tmp_path / "turns.sqlite3"),
+                "modelBaseUrl": "http://127.0.0.1:4000/v1",
+                "model": "qwen4-35b-a3b-nvfp4",
+                "fallbackProviders": [
+                    {"baseUrl": "http://127.0.0.1:18110/v1", "model": "qwen4-35b-a3b-nvfp4", "auth": "none"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = dialogue.settings_at(distinct_cfg).model_copy(update={"port": 0})
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.port == 4000:
+            return httpx.Response(429)
+        raise httpx.ConnectError("connection refused", request=request)
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    server = ResidentServer(parsed, "fixture-secret", "fixture-model-secret", roster)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        with httpx.Client(
+            base_url=base, headers={"Authorization": "Bearer fixture-secret"}, timeout=4, trust_env=False
+        ) as client:
+            res = client.post(DECIDE, json=turn("stale-status-cleared", question="有人在吗？"))
+    finally:
+        server.shutdown()
+        worker.join(5)
+        server.server_close()
+
+    assert res.status_code == 503
+    body = res.json()
+    assert body["error"] == "provider_unavailable"
+    assert body["reason"] == "connection_error"
+    assert "providerStatus" not in body
