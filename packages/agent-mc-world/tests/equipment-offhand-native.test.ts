@@ -222,3 +222,22 @@ it('stops a refused number-key swap without a cursor stack, retry, drop or false
   expect(inventoryClickState(r.bot).phase).toBe('ready'); // Failure is terminal; no second identical snapshot is required.
   await vi.runAllTimersAsync(); expect(r.clicks).toHaveLength(1);
 });
+
+it('learns a rejected hotbar destination without replaying the click or touching a profile shortcut', async () => {
+  vi.useFakeTimers();
+  const r = nativeServer('1.21.1', false, false, 1);
+  r.seed(9,'cooked_beef'); r.seed(36,'player_head',true);
+  r.seed(37,'stone'); r.seed(38,'player_head'); r.seed(39,'dirt');
+  for(let i=40;i<45;i++) r.seed(i,'bread');
+  r.full();
+  const call=()=>equipHandConfirmed(r.bot,r.bot.inventory.slots[9]!);
+  const first=expect(call()).rejects.toMatchObject({code:'inventory-click-sync'});
+  await vi.runAllTimersAsync(); await first;
+  expect(r.clicks.map(c=>c.mouseButton)).toEqual([1]);
+  expect(r.bot.quickBarSlot).toBe(0);
+  const second=call(); await vi.runAllTimersAsync(); await second;
+  expect(r.clicks.map(c=>c.mouseButton)).toEqual([1,3]);
+  expect(r.bot.heldItem?.name).toBe('cooked_beef');
+  expect(r.server.slots[37].name).toBe('stone');
+  expect(r.server.slots[38].name).toBe('player_head');
+});

@@ -54,6 +54,41 @@ export class IdleReadinessWakePolicy {
   }
 
   private preparationIssued = false;
+  private recoveryIndex = 0;
+  /**
+   * Optional autonomous host escalation after routine reminders stop. Spend a
+   * bounded budget on the *body* clock, not on changing prompts or goal edits.
+   * Caller must respect operator stops, exclusive waits and worker ownership.
+   */
+  takeIdleRecovery(facts: WorldRequestFacts | null | undefined, now: number, canExplore = false) {
+    const delay = [120_000, 300_000, 600_000][this.recoveryIndex];
+    const b=facts?.performanceActivity, w=facts?.idleWork, r=facts?.readiness, q=facts?.liveQueue;
+    if (!delay || !this.retryIssued || this.recheckAfterRetryMs===undefined || this.maxRechecks===0 ||
+        this.idleSinceMs==null || this.lastCueAtMs==null || !Number.isFinite(now) ||
+        !facts?.world?.key || !b?.scopeId || b.mode!=='idle' || b.inventoryRecovery || b.parkedBoatId!=null ||
+        !Number.isFinite(b.observedAt) || now<b.observedAt || now-b.observedAt>10_000 ||
+        b.observedAt-this.idleSinceMs<delay || b.observedAt-this.lastCueAtMs<60_000 ||
+        !w || w.sampledAtMs!==b.observedAt || w.furnace || w.meal ||
+        !r || r.at!==b.observedAt || r.engaging || r.escaping || r.commandBusy || r.submerged ||
+        r.meal || r.windowId!=null || r.gates?.some(g=>g.tool==='mc_do' && (g.busy || g.occupied)) ||
+        !q || q.observedAt!==b.observedAt || q.running!==null || q.hold!==null || q.waiting?.length!==0) return;
+    const partner=w.collaborationWait ?? r.collaboration;
+    if (partner && partner.phase!=='defer') return;
+    if (!w.goal && !w.project && !w.obstacle && !w.inactiveMix && !w.preparation && !w.parked &&
+        !w.admissionReview?.length && !w.blockedBuild && !partner && !w.bodyReady) return;
+    const prep=w.preparation;
+    const steps=prep?.steps.slice(0,2);
+    const focus=partner?'队友尚未就绪，保留约定，不重发邀请。':
+      w.goal?'保留 #'+w.goal.slot+'，同一步没有身体进展。':'保留暂缓事项，未见变化不重复验收。';
+    const option=steps?.length && !partner && !r.pausedGoalsOnly
+      ? '按当前库存可选 mc_do '+JSON.stringify({steps})+'。'
+      : w.parked?.item==='fishing_rod'?'有钓竿，可在安全水边补一份口粮。'
+      : canExplore && this.recoveryIndex!==1
+        ? '可选 mc_do {"explore":{"distance":24,"goal":"核实一条安全返程路线"}}，按实到位置验收。'
+        : '从最近确认的安全地标选一个，按 walkOnly 实走一段或就近补齐一项缺料。';
+    this.lastCueAtMs=b.observedAt;
+    return {attempt:++this.recoveryIndex, note:focus+'若有持续自主权限且无停手或原地等候约定，换一件可独立验收的事。'+option};
+  }
   private workSample?: {key:string;at:number;count:number;measurement?:string};
   private idleStreak?: {scope:string;at:number;count:number;goalCompleted?:string;measurement?:string};
 
@@ -160,6 +195,7 @@ export class IdleReadinessWakePolicy {
     this.retryIssued = false;
     this.rechecks = 0;
     this.preparationIssued = false;
+    this.recoveryIndex = 0;
     this.clearRefusals();
     this.lastRecovery = null;
   }

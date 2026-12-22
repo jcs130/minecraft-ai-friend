@@ -2811,11 +2811,14 @@ export class MinecraftWorld implements World {
   private goalConflict(goal: GoalCandidate, existing: readonly MinecraftGoal[], slot?: number, markPackRejection?:()=>void): string | null {
     const issue = this.extensionGoalAdmission?.(goal, existing, slot);
     if (issue) { markPackRejection?.(); return issue; }
-    const key = this.extensionGoalIdentity?.(goal);
+    // Compare stable attempt identities even if the current goal text no longer
+    // names the source. A planning key alone must never attest completion.
+    const identity = (g: GoalCandidate) => this.extensionGoalIdentity?.(g) || g.evidenceScope;
+    const key = identity(goal);
     const fields = ['kind','target','projectId','blueprint','siteId','structureId'] as const;
     const duplicate = existing.find(other => key
-      ? key === this.extensionGoalIdentity?.(other)
-      : !this.extensionGoalIdentity?.(other) && goal.text.trim() === other.text.trim()
+      ? key === identity(other) && !(slot != null && goal.evidenceScope && !other.evidenceScope)
+      : !identity(other) && goal.text.trim() === other.text.trim()
         && fields.every(k => (goal[k] ?? null) === (other[k] ?? null)));
     if (duplicate && key) markPackRejection?.();
     return duplicate ? '已挂同类目标 #' + duplicate.slot + ' v' + (duplicate.revision ?? 1)
@@ -2838,8 +2841,14 @@ export class MinecraftWorld implements World {
     const deferred: string[] = [];
     const conflicts = new Set<number>();
     const considered: MinecraftGoal[] = [];
+    // An older paused or deferred commitment still owns its identity. Resolve
+    // drafts against all bound records even when the save order is reversed.
+    const bound = goals.filter(g => g.evidenceScope);
+    const owners: MinecraftGoal[] = [];
     for (const goal of goals) {
-      const conflict = this.goalConflict?.(goal, considered, goal.slot);
+      const peers = goal.evidenceScope ? owners : [...bound, ...owners.filter(g => !g.evidenceScope)];
+      const conflict = this.goalConflict?.(goal, peers, goal.slot);
+      if (!conflict || goal.evidenceScope) owners.push(goal);
       if (conflict) conflicts.add(goal.slot);
       const reason = conflict || ((!goal.status || goal.status === 'active') && !goal.recheckHold
         ? this.extensionGoalDeferral?.(goal, now) : undefined);
@@ -9469,7 +9478,7 @@ export class MinecraftWorld implements World {
     for (const goal of table.list) {
       if (goal.evidenceScope || goal.status === 'paused') continue;
       const attempt = this.extensionGoalScope(goal);
-      if (!attempt || attempt.length > 160) continue;
+      if (!attempt || attempt.length > 160 || table.list.some(other => other !== goal && other.evidenceScope === attempt)) continue;
       goal.evidenceScope = attempt;
       changed = true;
     }

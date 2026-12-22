@@ -544,6 +544,21 @@ function restoreUnsentInventoryClick(bot: Bot, state: SyncState, pending: Pendin
     windowId: window.id, windowSerial: windowSerial(state, window) });
 }
 
+// Learn only from an authoritative *unchanged* number-key exchange. This is a
+// destination preference for the next operation, never permission to retry.
+const refusedDestinations = new WeakMap<Window, Map<number, { stack: string; until: number }>>();
+function destinationKey(w: Window, slot: number) {
+  const item = w.slots[slot];
+  return item ? inventoryStackKind(item) + ':' + item.count : 'empty';
+}
+export function refusedHotbarDestination(window: Window, slot: number, now = Date.now()) {
+  const cache = refusedDestinations.get(window), entry = cache?.get(slot);
+  if (!entry) return false;
+  if (entry.until > now && entry.stack === destinationKey(window, slot)) return true;
+  cache!.delete(slot);
+  return false;
+}
+
 export async function clickInventoryConfirmed(bot: Bot, slot: number, button: number, mode: number,
   expectedWindow?: Window, beforeDispatch?: () => void): Promise<void> {
   installInventoryClickSync(bot);
@@ -578,6 +593,17 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
       // a new explicit operation. Never replay the sent click or report success.
       applyAuthoritativeFrame(state,window,frame!);
       state.phase='ready';state.reason=undefined;state.pending=null;
+      const dest = window.hotbarStart + button;
+      if (window === bot.inventory && mode === 2 && button >= 0 && button < 9 &&
+          slot >= window.inventoryStart && slot < window.hotbarStart &&
+          cursorMatches && pending.expectedCursor === 'null' && pending.beforeCursor === 'null' &&
+          mismatchedSlots.includes(dest) && mismatchedSlots.includes(slot) &&
+          [slot,dest].every(i => pending.beforeSlots.get(i) === stackKey(frame!.items[i]))) {
+        let denied = refusedDestinations.get(window);
+        if (!denied) refusedDestinations.set(window, denied = new Map());
+        denied.set(dest, {stack: destinationKey(window, dest), until: Date.now()+120_000});
+        record(state,'swap-destination-held',{slot:dest,windowId:window.id,holdMs:120_000});
+      }
       record(state,'click-reconciled',{packetSeq:state.packetSeq,sentSeq:pending.sentSeq,slot,windowId:window.id,
         fullSnapshotSeq:frame!.fullSeq,mismatchedSlots,cursorMatches,...mismatchDetails(pending,frame!,mismatchedSlots,cursorMatches!)});
       complete(new InventoryClickSyncError('服务端已返回完整库存状态，但与本次点击预测不同；本次操作未确认成功，已同步服务端状态并恢复后续库存访问，未重试','rollback','server'));

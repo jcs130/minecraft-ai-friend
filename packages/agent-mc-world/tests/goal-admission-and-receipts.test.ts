@@ -507,3 +507,21 @@ it('surfaces only an inspection for a unique revised bound attempt on a blocked 
   expect(sample(board.map(g=>({...g,evidenceScope:undefined})))?.recheck).toBeUndefined();
   r.exec.shutdown();
 });
+
+it('keeps a parked attempt authoritative over a reordered draft without transferring its evidence', () => {
+  const w = setup().world as any;
+  w.setGoal({add:{text:'核对新线路',plan}});
+  w.setGoal({add:{text:'老工程',plan}});
+  const table=w.goalTable();
+  const [draft,owner]=table.list;
+  owner.evidenceScope='work:7';
+  owner.status='paused';
+  w.extensionGoalIdentity=(g:any)=>g.text.includes('线路')?'work:7':undefined;
+  w.extensionGoalScope=w.extensionGoalIdentity;
+  w.bindGoalAttempts(table);
+  expect(draft.evidenceScope).toBeUndefined();
+  expect(w.sceneGoals(null,Date.now()).first).toBeFalsy();
+  expect(w.goalClosure({add:{text:'再核线路',plan}})).toMatchObject({failed:true});
+  expect(owner.status).toBe('paused');
+  expect(table.list).toHaveLength(2);
+});

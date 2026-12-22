@@ -283,3 +283,23 @@ describe('independent choices while a project is paused', () => {
     expect(p.parkedOpportunity(f,at)).toBeUndefined();
   });
 });
+
+it('bounds autonomous recovery separately from read-only retries and respects current ownership', () => {
+  const policy=new IdleReadinessWakePolicy({initialIdleMs:10_000,retryAfterCueMs:20_000,recheckAfterRetryMs:25_000});
+  for (const nowMs of [0,10_000,30_000]) policy.sample({nowMs,ready:true,busy:false});
+  const f=(at:number):any=>({world:{key:'world'},performanceActivity:{mode:'idle',scopeId:'body',observedAt:at},
+    liveQueue:{observedAt:at,running:null,hold:null,waiting:[]},readiness:{at,gates:[]},
+    idleWork:{sampledAtMs:at,obstacle:{slot:1,reason:'blocked',revision:1}}});
+  const held=f(120_000); held.liveQueue.hold='external';
+  expect(policy.takeIdleRecovery(held,120_000)).toBeUndefined();
+  expect(policy.takeIdleRecovery(f(120_000),140_000)).toBeUndefined();
+  const active=f(120_000);active.readiness.collaboration={phase:'waiting'};
+  expect(policy.takeIdleRecovery(active,120_000)).toBeUndefined();
+  for(const [n,t] of [120_000,300_000,600_000].entries()){
+    expect(policy.takeIdleRecovery(f(t),t,true)?.attempt).toBe(n+1);
+    expect(policy.takeIdleRecovery(f(t),t)).toBeUndefined();
+  }
+  expect(policy.takeIdleRecovery(f(1_200_000),1_200_000)).toBeUndefined();
+  policy.reset();
+  expect(policy.takeIdleRecovery(f(1_300_000),1_300_000)).toBeUndefined();
+});
