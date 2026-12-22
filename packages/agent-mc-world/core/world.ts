@@ -2886,7 +2886,10 @@ export class MinecraftWorld implements World {
       ? goals.map(g=>g.slot) : undefined;
     // Mixed paused + blocked board with zero active goals: preserve pausedGoalsOnly
     // and blockedGoalsOnly contracts while avoiding a silent idle dead zone.
-    const inactiveMixGoals = !need && !held.length && goals.length > 0 && !pausedGoalsOnly && !blockedGoalsOnly
+    // Stored states determine whether the board is inactive. Admission holds
+    // only decide which rows can supply a next step. A stale blocked alias
+    // must neither cancel independent work nor offer itself for a retry.
+    const inactiveMixGoals = !need && !pausedGoalsOnly && goals.some(g => g.status==='paused')
       && goals.every(g => (g.status === 'paused' || g.status === 'blocked') && !g.recheckHold)
       ? {
           paused: goals.filter(g => g.status === 'paused').map(g => g.slot),
@@ -2914,7 +2917,7 @@ export class MinecraftWorld implements World {
       ? this.reviewableGoals(goals).filter(g => conflicts.has(g.slot))
         .map(({slot,revision}) => ({slot,revision:revision ?? 1})) : [];
     const admissionReview = reviews.length ? reviews : undefined;
-    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    return {...view, adjustment, collaboration, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, excludedSlots: conflicts, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -3262,7 +3265,7 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {admissionReview?: ActionReadiness['admissionReview']; blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {excludedSlots?: ReadonlySet<number>; admissionReview?: ActionReadiness['admissionReview']; blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
@@ -3295,7 +3298,7 @@ export class MinecraftWorld implements World {
         && g.status === 'blocked' && !g.recheckHold && (g.revision ?? 1) === attention.project!.revision)
       : undefined;
     const blockedBuild = !goal && !projectHold ? goals.flatMap(g => {
-      if (g.status !== 'blocked' || g.recheckHold) return [];
+      if (g.status !== 'blocked' || g.recheckHold || attention.excludedSlots?.has(g.slot)) return [];
       const bpKey = g.blueprint ?? (g.kind === 'build' ? g.target : null);
       if (!bpKey || !/缺|羊毛|材料|蓝图/u.test(g.blockerReason ?? '')) return [];
       const design = this.blueprints.get(bpKey);
@@ -3335,7 +3338,7 @@ export class MinecraftWorld implements World {
     const check = held && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked
       ? {slot:held.slot, revision:held.revision ?? 1} : undefined;
     const mix = attention.inactiveMixGoals;
-    const mixLastBlocked = mix ? goals.filter(g => mix.blocked.includes(g.slot) && g.status === 'blocked'
+    const mixLastBlocked = mix ? goals.filter(g => mix.blocked.includes(g.slot) && !attention.excludedSlots?.has(g.slot) && g.status === 'blocked'
       && !g.recheckHold && g.blockerReason && g.blockedSince && g.blockedSince <= now)
       .sort((a, b) => b.blockedSince! - a.blockedSince!)[0] : undefined;
     const inactiveMix = mix && !goal && !blockedBuild && !obstacle && !furnace && !meal && !parked && !check
