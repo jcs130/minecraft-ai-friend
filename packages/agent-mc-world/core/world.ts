@@ -2922,9 +2922,13 @@ export class MinecraftWorld implements World {
     // A pack's scheduling hold is not a human pause or a request for proof.
     // Project only slot identities, and only when every active row is parked
     // by the pack. Never reinterpret a pending team or recheck as free time.
-    const independentWhileDeferred = deferredSlots.length && !need && !view.first && !admissionReview
+    // Admission can reject a *different* blocked slot, suppressing the normal
+    // blocked-only projection. Use stored lifecycle states for the fallback and
+    // never import a stale slot's old reason as a recommended action.
+    const independentWhileDeferred = !need && !view.first && !admissionReview && goals.length>0
       && goals.every(g => !g.recheckHold && (g.status==='paused' || g.status==='blocked' || deferredSlots.includes(g.slot)))
-      ? deferredSlots : undefined;
+      && (deferredSlots.length>0 || goals.every(g=>g.status==='blocked'))
+      ? (deferredSlots.length ? deferredSlots : goals.map(g=>g.slot)) : undefined;
     return {...view, adjustment, collaboration, independentWhileDeferred, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, excludedSlots: conflicts, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 

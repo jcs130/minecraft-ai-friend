@@ -585,3 +585,27 @@ it('routes only independent activity while all runnable goals are deferred by th
     expect(w.sceneGoals(null,now,[...board,extra]).independentWhileDeferred).toBeUndefined();
   expect(board).toEqual(copy);
 });
+
+it('keeps a safe alternative across stored state transitions and unrelated admission failures',async()=>{
+  const {describeIdleWork}=await import('../src/client/idle-work.ts');
+  const r=setup(), w=r.world as any, now=Date.now();
+  w.setGoal({add:{text:'project',plan}});
+  const saved=w.goalTable().list[0].plan;
+  w.extensionGoalDeferral=(g:any)=>g.slot===1?'scheduling':undefined;
+  for(const status of ['active','paused','blocked']) for(const rejects of [false,true]){
+    w.extensionGoalAdmission=(g:any)=>rejects&&g.slot===3?'expired':null;
+    const goals=[{slot:1,text:'project',status,evidenceScope:'job:7',plan:saved,blockerReason:'pending',blockedSince:now-900},
+      {slot:3,text:'old',status:'blocked',blockerReason:'obsolete',blockedSince:now-100,plan:saved}];
+    const project=(board:any[])=>w.idleWorkFacts({dimension:'overworld',position:r.bot.entity.position},board,now,w.sceneGoals(null,now,board));
+    const work=project(goals);
+    const hint=describeIdleWork(work).join(' ');
+    expect(hint.length).toBeGreaterThan(0);
+    expect(work?.goal).toBeUndefined();
+    if(rejects)expect(hint).not.toContain('obsolete');
+    if(status==='blocked'&&rejects){
+      expect(work.independentWhileDeferred).toEqual([1,3]);
+      expect(project([{...goals[0],recheckHold:true},goals[1]])?.independentWhileDeferred).toBeUndefined();
+      expect(project([{...goals[0],status:'blocked',blockerReason:undefined}])?.independentWhileDeferred).toEqual([1]);
+    }
+  }
+});
