@@ -75,7 +75,7 @@ export class IdleReadinessWakePolicy {
     const partner=w.collaborationWait ?? r.collaboration;
     if (partner && partner.phase!=='defer') return;
     if (!w.goal && !w.project && !w.obstacle && !w.inactiveMix && !w.preparation && !w.parked &&
-        !w.admissionReview?.length && !w.blockedBuild && !partner && !w.bodyReady) return;
+        !w.admissionReview?.length && !w.independentWhileDeferred?.length && !w.blockedBuild && !partner && !w.bodyReady) return;
     const prep=w.preparation;
     const steps=prep?.steps.slice(0,2);
     const focus=partner?'队友尚未就绪，保留约定，不重发邀请。':

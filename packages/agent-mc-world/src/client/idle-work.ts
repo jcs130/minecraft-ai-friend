@@ -6,6 +6,8 @@ const nonProgressBodyVerbs = new Set(['observe', 'inventory', 'look', 'chat', 'w
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
   sampledAtMs: number;
+  /** Only slot numbers. A scheduling hold never authorizes work on those slots. */
+  independentWhileDeferred?: readonly number[];
   /** Active in storage but not cleared for execution. Keep the board intact. */
   admissionReview?: NonNullable<WorldRequestFacts['readiness']>['admissionReview'];
   /** Inventory-derived options only. No pre-authorized clicks, transfers, or work. */
@@ -162,6 +164,11 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   }
   const choice = work && constructionChoice(work);
   if (choice) return [choice];
+  const deferred = work?.independentWhileDeferred;
+  if (deferred?.length && deferred.length<=5 && deferred.every(n=>Number.isSafeInteger(n) && n>0 && n<=5)
+      && !work?.goal && !work?.meal && !work?.furnace && !work?.collaborationWait) {
+    lines.push('保留暂缓目标 '+deferred.map(n=>'#'+n).join('/')+'。没有新证据，不再原地复查、验收或另建同一目标。若已获自主游玩授权且无停手或等候约定，先选一件无关的小事直接做，如取一份确实缺少的补给或实走一条新路线，以实收或实到为准。');
+  }
   const review = work?.admissionReview;
   if (review && !work.goal && !work.parked && !work.collaborationWait &&
       review.length > 0 && review.length <= 5 && review.every(r =>
