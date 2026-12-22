@@ -302,28 +302,50 @@ class VoiceService:
         try:
             deadline = time.monotonic() + TTS_TIMEOUT
             response = self.opener(request, timeout=TTS_TIMEOUT)
+            timer = None
+            timed_out = threading.Event()
             try:
+                raw_sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+                def _abort_on_deadline():
+                    timed_out.set()
+                    if raw_sock is not None:
+                        try:
+                            raw_sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise UpstreamTimeoutError("UPSTREAM_TOTAL_DEADLINE")
+                timer = threading.Timer(remaining, _abort_on_deadline)
+                timer.daemon = True
+                timer.start()
+                reader = getattr(response, "read1", response.read)
                 chunks = []
                 total = 0
                 while total <= MAX_AUDIO:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0 or timed_out.is_set():
                         raise UpstreamTimeoutError("UPSTREAM_TOTAL_DEADLINE")
-                    raw_sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
                     if raw_sock is not None:
                         try:
-                            raw_sock.settimeout(max(0.05, remaining))
+                            raw_sock.settimeout(max(0.01, rem))
                         except OSError:
                             pass
-                    part = response.read(min(65536, MAX_AUDIO + 1 - total))
+                    part = reader(min(65536, MAX_AUDIO + 1 - total))
+                    if timed_out.is_set() or time.monotonic() >= deadline:
+                        raise UpstreamTimeoutError("UPSTREAM_TOTAL_DEADLINE")
                     if not part:
                         break
                     chunks.append(part)
                     total += len(part)
-                    if time.monotonic() >= deadline:
-                        raise UpstreamTimeoutError("UPSTREAM_TOTAL_DEADLINE")
                 return b"".join(chunks)
+            except Exception:
+                if timed_out.is_set() or time.monotonic() >= deadline:
+                    raise UpstreamTimeoutError("UPSTREAM_TOTAL_DEADLINE")
+                raise
             finally:
+                if timer is not None:
+                    timer.cancel()
                 response.close()
         except urllib.error.HTTPError as error:
             if error.code in (429, 503):

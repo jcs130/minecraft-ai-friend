@@ -1,6 +1,7 @@
 import io
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 import time
@@ -487,6 +488,75 @@ class ResidentAudioTests(unittest.TestCase):
                 server.cpu_asr_capacity.release()
                 server.cpu_asr_capacity.release()
             finally:
+                server.shutdown()
+                worker.join()
+
+    def test_real_socket_trickle_response_hits_504_at_deadline_and_releases_locks(self):
+        stop_trickle = threading.Event()
+        self.addCleanup(stop_trickle.set)
+
+        class TrickleUpstream(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", "4096")
+                self.end_headers()
+                try:
+                    for _ in range(4096):
+                        if stop_trickle.is_set():
+                            return
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        stop_trickle.wait(0.025)
+                except OSError:
+                    pass
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), TrickleUpstream)
+        upstream.daemon_threads = True
+        upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        upstream_thread.start()
+        self.addCleanup(lambda: (stop_trickle.set(), upstream.shutdown(), upstream.server_close(), upstream_thread.join(2)))
+
+        old_timeout = voice_service.TTS_TIMEOUT
+        voice_service.TTS_TIMEOUT = 0.15
+        self.addCleanup(setattr, voice_service, "TTS_TIMEOUT", old_timeout)
+
+        cfg = {
+            "state_directory": self.config["state_directory"],
+            "tts_endpoint": f"http://127.0.0.1:{upstream.server_port}/v1/audio/speech",
+        }
+        service = VoiceService(cfg)
+        self.addCleanup(service.store.close)
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.token, server.service = "synthetic-test-secret", service
+            server.capacity = threading.BoundedSemaphore(8)
+            server.gpu_tts_capacity = threading.BoundedSemaphore(2)
+            server.cpu_asr_capacity = threading.BoundedSemaphore(2)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            auth = {"Authorization": "Bearer synthetic-test-secret"}
+            payload = json.dumps({
+                "actor": self.actor, "requestId": str(uuid.uuid4()),
+                "voice": "resident-test", "text": "真实套接字滴流超时测试。",
+            }).encode()
+            try:
+                started = time.monotonic()
+                with self.assertRaises(error.HTTPError) as timed_out:
+                    request.urlopen(request.Request(f"http://127.0.0.1:{server.server_port}/v1/tts", data=payload, headers=auth), timeout=3)
+                elapsed = time.monotonic() - started
+                self.assertEqual(timed_out.exception.code, 504)
+                timed_out.exception.close()
+                self.assertLess(elapsed, 0.35, f"trickle exceeded strict total deadline: {elapsed:.3f}s")
+                self.assertFalse(service.tts_lock.locked())
+                self.assertTrue(server.gpu_tts_capacity.acquire(blocking=False))
+                self.assertTrue(server.gpu_tts_capacity.acquire(blocking=False))
+                server.gpu_tts_capacity.release()
+                server.gpu_tts_capacity.release()
+            finally:
+                stop_trickle.set()
                 server.shutdown()
                 worker.join()
 
