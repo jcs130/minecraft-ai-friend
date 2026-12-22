@@ -634,11 +634,11 @@ function RetainedSnapshots([array]$completed, [datetime]$asOf = (Get-Date), [int
     return @($recent + $daily + $pinned | ForEach-Object { $_.FullName } | Select-Object -Unique)
 }
 
-function PruneSnapshots([string]$path, [datetime]$asOf = (Get-Date)) {
+function PruneSnapshots([string]$path, [datetime]$asOf = (Get-Date), [int]$maxAttempts = 2) {
     $root = [IO.Path]::GetFullPath($path).TrimEnd('\')
     # Millions of dependency files can stall world/auth database writes on the
     # same host. Bulk retention belongs inside the existing cold maintenance.
-    if ($root -ceq $backupRoot -and (Listener)) {
+    if (Listener) {
         Log "WARN backup cleanup deferred until Paper is stopped: $root"
         return
     }
@@ -646,15 +646,23 @@ function PruneSnapshots([string]$path, [datetime]$asOf = (Get-Date)) {
     $keep = @(RetainedSnapshots $completed $asOf)
     # Only a previous native prune's explicit marker permits resuming an
     # interrupted deletion. Unmarked partial backups remain for inspection.
-    $resuming = @(Get-ChildItem -LiteralPath $root -Directory | Where-Object {
-        $_.Name -match '^\d{8}-\d{6}$' -and
-        (Test-Path -LiteralPath (Join-Path $_.FullName '.pruning')) -and
-        -not (Test-Path -LiteralPath (Join-Path $_.FullName '.complete')) -and
-        -not (Test-Path -LiteralPath (Join-Path $_.FullName '.keep')) -and
-        -not (Test-Path -LiteralPath (Join-Path $_.FullName '.pinned'))
+    $cutoff = $asOf.Date.AddDays(-6).ToString('yyyyMMdd')
+    $resuming = @(foreach ($item in Get-ChildItem -LiteralPath $root -Directory -ErrorAction Stop) {
+        if ($item.Name -notmatch '^\d{8}-\d{6}$' -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+            (Test-Path -LiteralPath (Join-Path $item.FullName '.complete'))) { continue }
+        if (Test-Path -LiteralPath (Join-Path $item.FullName '.pruning') -PathType Leaf) {
+            if (-not (Test-Path -LiteralPath (Join-Path $item.FullName '.keep')) -and
+                -not (Test-Path -LiteralPath (Join-Path $item.FullName '.pinned'))) { $item }
+        } elseif ($item.Name.Substring(0,8) -lt $cutoff) {
+            Log "WARN stale incomplete backup preserved for inspection (no .complete or .pruning): $($item.FullName)" | Out-Host
+        }
     })
-    $expired = @($completed | Where-Object { $keep -notcontains $_.FullName })
-    foreach ($old in @($expired + $resuming)) {
+    $expired = @($completed | Where-Object { $keep -notcontains $_.FullName } | Sort-Object Name)
+    # Reserve one slot for new expirations even if an interrupted delete keeps failing.
+    $queue = @($expired | Select-Object -First 1) + $resuming + @($expired | Select-Object -Skip 1)
+    if ($queue.Count -gt $maxAttempts) { Log "WARN backup cleanup backlog: $($queue.Count) candidates, limit $maxAttempts" }
+    foreach ($old in ($queue | Select-Object -First $maxAttempts)) {
+        if (Listener) { Log "WARN backup cleanup deferred until Paper is stopped: $root"; return }
         $resolved = [IO.Path]::GetFullPath($old.FullName).TrimEnd('\')
         if ([IO.Path]::GetDirectoryName($resolved) -cne $root -or
             (Resolve-Path -LiteralPath $resolved).ProviderPath -cne $resolved -or
@@ -667,9 +675,9 @@ function PruneSnapshots([string]$path, [datetime]$asOf = (Get-Date)) {
             # Never advertise a partly deleted snapshot as a recovery point.
             # Preserve the validated absolute root before adding Win32's long-
             # path prefix for bundled client dependencies.
-            if (Test-Path -LiteralPath (Join-Path $resolved '.complete')) {
+            if (Test-Path -LiteralPath (Join-Path $resolved '.complete') -PathType Leaf) {
                 Rename-Item -LiteralPath (Join-Path $resolved '.complete') -NewName '.pruning' -ErrorAction Stop
-            } elseif (-not (Test-Path -LiteralPath (Join-Path $resolved '.pruning'))) {
+            } elseif (-not (Test-Path -LiteralPath (Join-Path $resolved '.pruning') -PathType Leaf)) {
                 throw 'Backup pruning marker changed; inspect before retrying.'
             }
             Remove-Item -LiteralPath ('\\?\' + $resolved) -Recurse -Force -ErrorAction Stop
@@ -687,7 +695,11 @@ function PruneReleaseSnapshots([string]$scheduledRoot, [datetime]$asOf = (Get-Da
     if (Listener) { Log 'WARN release snapshot cleanup deferred until Paper is stopped'; return }
     try {
         . (Join-Path $opsDir 'release-snapshot-retention.ps1')
-        $result = Invoke-ReleaseSnapshotRetention -BackupRoot ([IO.Path]::GetDirectoryName($scheduledRoot)) -AsOf $asOf
+        if (-not (Get-Command Invoke-ReleaseSnapshotRetention).Parameters.ContainsKey('MaxAttempts')) {
+            throw 'Release retention helper needs bounded cleanup support'
+        }
+        $result = Invoke-ReleaseSnapshotRetention -BackupRoot ([IO.Path]::GetDirectoryName($scheduledRoot)) -AsOf $asOf -MaxAttempts 1
+        if ($result.Deferred) { Log "WARN release snapshot cleanup backlog: $($result.Deferred) deferred" }
         foreach ($row in $result.Results) { Log ("Release snapshot retention {0}: removed={1}" -f $row.name,$row.removed) }
     } catch { Log ('WARN release snapshot retention deferred: ' + $_.Exception.GetType().Name) }
 }
@@ -1082,6 +1094,11 @@ function Backup-Server($HostedProfile) {
         Deploy-PendingAgentFriend
         Deploy-PendingEyeMirror
         Deploy-PendingGeyser
+        # Synchronous under the maintenance lock: never leave a delete running after startup.
+        try { PruneSnapshots $backupRoot }
+        catch { Log ('WARN backup cleanup deferred: ' + $_.Exception.GetType().Name) }
+        try { PruneReleaseSnapshots $backupRoot }
+        catch { Log ('WARN release snapshot cleanup deferred: ' + $_.Exception.GetType().Name) }
     }
     finally {
         if ($wasRunning -and ($script:coreUpgradeRecoveryBlocked -or $script:contentRecoveryBlocked -or
@@ -1104,9 +1121,6 @@ function Backup-Server($HostedProfile) {
         }
         if ($hostedBackup) { Resume-HostedBackup $hostedBackup $startedAgain }
     }
-    # Retention can take minutes. Finish the verified backup and any required restart first.
-    PruneReleaseSnapshots $backupRoot
-    PruneSnapshots $backupRoot
 }
 
 if ($Action -eq 'Status') {
