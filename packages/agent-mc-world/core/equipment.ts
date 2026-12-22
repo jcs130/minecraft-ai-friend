@@ -1,6 +1,6 @@
 /** Equipment slot moves wait for server inventory snapshots before reporting success. */
 import type { Bot } from 'mineflayer';
-import { assertInventoryClicksReady, clickInventoryConfirmed, isInventoryClickError, resumeInventoryCursor,
+import { refusedHotbarDestination, assertInventoryClicksReady, clickInventoryConfirmed, isInventoryClickError, resumeInventoryCursor,
   sameInventoryStack, waitForPendingInventoryClick } from './inventory-click-sync.ts';
 import { onConnectionEnd } from './connection-end.ts';
 import { itemCustomName } from './item-display.ts';
@@ -112,17 +112,18 @@ export async function equipHandConfirmed(bot: Bot, item: Item, checkActive?: () 
     bot.setQuickBarSlot(item.slot - start);
   } else {
     const window = bot.inventory, selected = bot.getEquipmentDestSlot('hand');
-    const empty = window.slots[selected] ? window.slots.findIndex((entry, slot) =>
-      slot >= start && slot < start + 9 && !entry) : -1;
-    // Named server shortcuts are often immovable. With a full hotbar, prefer
-    // exchanging an ordinary stack rather than moving that selected shortcut.
-    // This is only destination selection: the server still confirms one swap,
-    // and a rejection must never trigger attempts against the remaining slots.
-    const ordinary = empty < 0 && itemCustomName(window.slots[selected] ?? {})
-      ? window.slots.findIndex((entry, slot) => slot >= start && slot < start + 9
-        && entry && !itemCustomName(entry)) : -1;
+    // Never move an apparent menu shortcut when a normal stack is available.
+    // A full hotbar can contain custom items without a display name.
+    const usable = (slot: number) => slot >= start && slot < start + 9 && !refusedHotbarDestination(window,slot);
+    const shortcut = (entry: Item | null) => !!entry && (entry.name === 'player_head' || !!itemCustomName(entry));
+    const selectedDenied = !usable(selected);
+    const empty = window.slots[selected] || selectedDenied
+      ? window.slots.findIndex((entry,slot) => usable(slot) && !entry) : -1;
+    const ordinary = empty < 0 && (selectedDenied || shortcut(window.slots[selected]))
+      ? window.slots.findIndex((entry,slot) => usable(slot) && !!entry && !shortcut(entry)) : -1;
     const destination = empty >= 0 ? empty : ordinary;
     if (destination < 0) {
+      if (selectedDenied) throw new SkillBlocked('快捷栏交换被服务端退回，尚无其他可用普通格。保留原物品，直接选用已有快捷栏物品或腾出一格。', [], 'server', 'inventory-click-sync');
       await equipSlotConfirmed(bot, item, 'hand', checkActive);
     } else {
       // Keep the old selection until both stacks and the empty cursor are
