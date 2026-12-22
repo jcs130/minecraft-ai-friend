@@ -14,6 +14,8 @@ import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import socket
+import urllib.error
 import urllib.request
 from urllib.parse import urlsplit, urlunsplit
 import uuid
@@ -21,6 +23,8 @@ import wave
 
 MAX_AUDIO = 4 * 1024 * 1024
 MAX_SECONDS = 30
+TTS_TIMEOUT = 30
+TTS_LOCK_TIMEOUT = 15
 RESIDENT_AUDIO_MAX_AGE = 30 * 24 * 60 * 60
 RESIDENT_AUDIO_MAX_FILES = 512
 RESIDENT_AUDIO_MAX_BYTES = 256 * 1024 * 1024
@@ -37,6 +41,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class MediaError(ValueError):
+    pass
+
+
+class UpstreamBusyError(RuntimeError):
+    pass
+
+
+class UpstreamTimeoutError(TimeoutError):
     pass
 
 
@@ -285,8 +297,25 @@ class VoiceService:
     def synthesize_tts(self, content):
         request = urllib.request.Request(self.config["tts_endpoint"], data=json.dumps(content, ensure_ascii=False).encode(),
                                          headers={"Content-Type": "application/json"}, method="POST")
-        with self.tts_lock, self.opener(request, timeout=90) as response:
-            return response.read(MAX_AUDIO + 1)
+        if not self.tts_lock.acquire(timeout=TTS_LOCK_TIMEOUT):
+            raise UpstreamBusyError("TTS_LOCK_TIMEOUT")
+        try:
+            with self.opener(request, timeout=TTS_TIMEOUT) as response:
+                return response.read(MAX_AUDIO + 1)
+        except urllib.error.HTTPError as error:
+            if error.code in (429, 503):
+                raise UpstreamBusyError(f"UPSTREAM_HTTP_{error.code}") from error
+            if error.code == 504:
+                raise UpstreamTimeoutError("UPSTREAM_HTTP_504") from error
+            raise
+        except urllib.error.URLError as error:
+            if isinstance(error.reason, (TimeoutError, socket.timeout)):
+                raise UpstreamTimeoutError("UPSTREAM_TIMEOUT") from error
+            raise
+        except (TimeoutError, socket.timeout) as error:
+            raise UpstreamTimeoutError("UPSTREAM_TIMEOUT") from error
+        finally:
+            self.tts_lock.release()
 
     def resident_wav(self, content, audience):
         identity = self.resident_identity(content, audience)
@@ -439,10 +468,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(502, {"error": "VOICE_CATALOG_UNAVAILABLE"})
         self.answer(404, {"error": "NOT_FOUND"})
 
+    def _capacity_pool(self):
+        if self.path == "/v1/tts":
+            return getattr(self.server, "gpu_tts_capacity", self.server.capacity)
+        if self.path in ("/v1/asr", "/v1/normalize"):
+            return getattr(self.server, "cpu_asr_capacity", self.server.capacity)
+        return self.server.capacity
+
     def do_POST(self):
         if self.headers.get("Origin") or not hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + self.server.token):
             return self.answer(403, {"error": "BRIDGE_AUTH_REQUIRED"})
-        if not self.server.capacity.acquire(blocking=False):
+        pool = self._capacity_pool()
+        if not pool.acquire(blocking=False):
             return self.answer(429, {"error": "VOICE_BACKEND_BUSY"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -467,10 +504,14 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(400, {"error": code if re.fullmatch(r"[A-Z0-9_]{1,96}", code) else "INVALID_REQUEST"})
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except UpstreamBusyError:
+            self.answer(503, {"error": "VOICE_BACKEND_BUSY"})
+        except (UpstreamTimeoutError, TimeoutError, socket.timeout):
+            self.answer(504, {"error": "VOICE_BACKEND_TIMEOUT"})
         except Exception:
             self.answer(502, {"error": "VOICE_BACKEND_FAILED_QUERY_ORIGINAL_REQUEST"})
         finally:
-            self.server.capacity.release()
+            pool.release()
 
 
 def main():
@@ -489,6 +530,8 @@ def main():
     server.daemon_threads = True
     server.service, server.token = service, token
     server.capacity = threading.BoundedSemaphore(8)
+    server.gpu_tts_capacity = threading.BoundedSemaphore(3)
+    server.cpu_asr_capacity = threading.BoundedSemaphore(4)
     print(json.dumps({"ready": True, "port": server.server_port, "asrDevice": "cpu"}), flush=True)
     try:
         server.serve_forever()

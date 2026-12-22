@@ -13,6 +13,7 @@ import uuid
 import wave
 
 import numpy as np
+import voice_service
 from voice_service import Handler, MediaError, ReceiptStore, ThreadingHTTPServer, VoiceService, normalized_wav, read_wav
 
 
@@ -131,7 +132,7 @@ class VoiceServiceTests(unittest.TestCase):
         calls = []
         def opener(request, timeout):
             calls.append(json.loads(request.data))
-            self.assertEqual(timeout, 90)
+            self.assertEqual(timeout, 30)
             return io.BytesIO(wav())
         service = VoiceService(self.config, opener=opener)
         request = {"actor": self.actor, "requestId": self.request, "voice": "existing-voice", "text": "去公会拿装备"}
@@ -292,6 +293,81 @@ class ResidentAudioTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join()
+
+    def test_gpu_tts_saturation_does_not_block_cpu_asr_and_status_codes_propagate(self):
+        release = threading.Event()
+        entered = threading.Event()
+        mode = {"behavior": "block"}
+
+        def opener(packet, timeout):
+            if mode["behavior"] == "block":
+                entered.set()
+                release.wait(5)
+                return io.BytesIO(wav())
+            if mode["behavior"] == "503":
+                raise error.HTTPError(packet.full_url, 503, "Busy", {}, io.BytesIO(b'{"error":"Speech queue timeout"}'))
+            if mode["behavior"] == "timeout":
+                raise TimeoutError("upstream timed out")
+            return io.BytesIO(wav())
+
+        service = VoiceService(self.config, recognizer=FakeRecognizer(), opener=opener)
+        self.addCleanup(service.store.close)
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.token, server.service = "synthetic-test-secret", service
+            server.capacity = threading.BoundedSemaphore(8)
+            server.gpu_tts_capacity = threading.BoundedSemaphore(1)
+            server.cpu_asr_capacity = threading.BoundedSemaphore(2)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            auth = {"Authorization": "Bearer synthetic-test-secret"}
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                payload = lambda: json.dumps({
+                    "actor": self.actor, "requestId": str(uuid.uuid4()),
+                    "voice": "resident-test", "text": "测试池隔离。",
+                }).encode()
+                t = threading.Thread(target=lambda: request.urlopen(request.Request(base + "/v1/tts", data=payload(), headers=auth), timeout=5).read())
+                t.start()
+                self.assertTrue(entered.wait(2))
+                # Second GPU TTS hits 429 on gpu_tts_capacity(1), while CPU ASR still returns 200.
+                with self.assertRaises(error.HTTPError) as busy_tts:
+                    request.urlopen(request.Request(base + "/v1/tts", data=payload(), headers=auth), timeout=2)
+                self.assertEqual(busy_tts.exception.code, 429)
+                busy_tts.exception.close()
+
+                asr_headers = {**auth, "Content-Type": "audio/wav", "X-Actor": self.actor, "X-Request-Id": str(uuid.uuid4())}
+                with request.urlopen(request.Request(base + "/v1/asr", data=wav(), headers=asr_headers), timeout=2) as asr_resp:
+                    self.assertEqual(asr_resp.status, 200)
+                    self.assertEqual(json.loads(asr_resp.read())["text"], "去公会拿装备")
+
+                release.set()
+                t.join(3)
+
+                mode["behavior"] = "503"
+                with self.assertRaises(error.HTTPError) as upstream_busy:
+                    request.urlopen(request.Request(base + "/v1/tts", data=payload(), headers=auth), timeout=2)
+                self.assertEqual(upstream_busy.exception.code, 503)
+                upstream_busy.exception.close()
+
+                mode["behavior"] = "timeout"
+                with self.assertRaises(error.HTTPError) as upstream_to:
+                    request.urlopen(request.Request(base + "/v1/tts", data=payload(), headers=auth), timeout=2)
+                self.assertEqual(upstream_to.exception.code, 504)
+                upstream_to.exception.close()
+            finally:
+                release.set()
+                server.shutdown()
+                worker.join()
+
+    def test_tts_lock_timeout_returns_503_without_hanging(self):
+        service = self.service()
+        old_lock_timeout = voice_service.TTS_LOCK_TIMEOUT
+        voice_service.TTS_LOCK_TIMEOUT = 0.05
+        self.addCleanup(setattr, voice_service, "TTS_LOCK_TIMEOUT", old_lock_timeout)
+        service.tts_lock.acquire()
+        self.addCleanup(service.tts_lock.release)
+        with self.assertRaises(voice_service.UpstreamBusyError):
+            service.synthesize_tts({"input": "你好", "voice": "v"})
 
 
 if __name__ == "__main__":
