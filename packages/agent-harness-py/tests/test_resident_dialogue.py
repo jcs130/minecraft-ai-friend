@@ -886,7 +886,7 @@ def test_concurrent_residents_share_primary_backoff_and_failover_independently(t
     lock = threading.Lock()
     primary_hits = 0
     fallback_hits = 0
-    first_429_done = threading.Event()
+    first_429_recorded = threading.Event()
 
     def transport_handler(request: httpx.Request) -> httpx.Response:
         nonlocal primary_hits, fallback_hits
@@ -894,7 +894,6 @@ def test_concurrent_residents_share_primary_backoff_and_failover_independently(t
         if payload["model"] == "codingplan-qwen3.7-plus":
             with lock:
                 primary_hits += 1
-            first_429_done.set()
             return httpx.Response(429, headers={"Retry-After": "60"})
         with lock:
             fallback_hits += 1
@@ -916,9 +915,20 @@ def test_concurrent_residents_share_primary_backoff_and_failover_independently(t
 
     monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
     service = ResidentDecisions(cfg_settings, roster, "fixture-primary-secret-1234567890")
+    primary_gate = service.backoff_pool.for_route(service.model_routes[0])
+    original_finish = primary_gate.finish
+
+    def tracked_finish(probe, *, limited=False, delay=0.0, success=False):
+        try:
+            return original_finish(probe, limited=limited, delay=delay, success=success)
+        finally:
+            if limited:
+                first_429_recorded.set()
+
+    monkeypatch.setattr(primary_gate, "finish", tracked_finish)
 
     def run_second():
-        assert first_429_done.wait(4)
+        assert first_429_recorded.wait(4)
         return service.decide(Turn.model_validate(turn("concurrent-2", actor=2, question="广场怎么走？")))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -1010,3 +1020,106 @@ def test_non_http_final_failure_clears_stale_provider_status_and_canonical_dedup
     assert body["error"] == "provider_unavailable"
     assert body["reason"] == "connection_error"
     assert "providerStatus" not in body
+
+
+def test_pre_model_sqlite_lock_delay_reduces_remaining_model_budget(tmp_path: Path, roster, monkeypatch):
+    cfg_settings = Settings.model_validate(
+        {
+            "port": 19148,
+            "rosterFile": str(tmp_path / "roster.json"),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "modelTimeoutSeconds": 1.6,
+            "workers": 2,
+        }
+    )
+    service = ResidentDecisions(cfg_settings, roster, "fixture-primary-secret-1234567890")
+    observed_budgets: list[float] = []
+
+    async def capture_choose(_model, _profile, _observation, timeout, **_kwargs):
+        observed_budgets.append(timeout)
+        return Reply(kind="reply", text="锁释放后正常响应。")
+
+    monkeypatch.setattr(dialogue, "choose", capture_choose)
+
+    lock_acquired = threading.Event()
+
+    def hold_sqlite_write_lock():
+        with sqlite3.connect(cfg_settings.journal_file, isolation_level=None) as locker:
+            locker.execute("BEGIN EXCLUSIVE")
+            lock_acquired.set()
+            time.sleep(0.45)
+            locker.execute("COMMIT")
+
+    holder = threading.Thread(target=hold_sqlite_write_lock, daemon=True)
+    holder.start()
+    assert lock_acquired.wait(4)
+    started = time.monotonic()
+    result = service.decide(Turn.model_validate(turn("sqlite-lock-delay", question="有人在吗？")))
+    total_elapsed = time.monotonic() - started
+    holder.join(4)
+
+    assert result["decision"] == {"kind": "reply", "text": "锁释放后正常响应。"}
+    assert len(observed_budgets) == 1
+    # Budget passed to choose() must reflect the ~0.45s spent waiting on the SQLite lock during claim().
+    assert 0.5 <= observed_budgets[0] <= 1.25
+    assert total_elapsed < cfg_settings.model_timeout_seconds
+
+
+def test_distinct_loopback_ports_never_false_skip_after_429(tmp_path: Path, roster, monkeypatch):
+    from agent_mc_harness.villager_service import upstream_family
+
+    cfg_path = tmp_path / "loopback-ports.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "port": 19148,
+                "rosterFile": str(tmp_path / "roster.json"),
+                "journalFile": str(tmp_path / "turns.sqlite3"),
+                "modelBaseUrl": "http://127.0.0.1:18110/v1",
+                "model": "codingplan-qwen3.7-plus",
+                "modelAuth": "none",
+                "thinkingControl": "chat_template_kwargs",
+                "fallbackProviders": [
+                    {
+                        "baseUrl": "http://127.0.0.1:4000/v1",
+                        "model": "codingplan-qwen3.7-plus",
+                        "auth": "none",
+                    }
+                ],
+                "workers": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = dialogue.settings_at(cfg_path)
+    seen_ports: list[int | None] = []
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        seen_ports.append(request.url.port)
+        if request.url.port == 18110:
+            return httpx.Response(429)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"4000 端口未被误跳。"}}'}}]},
+        )
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    service = ResidentDecisions(parsed, roster, None)
+    assert ":18110/" in (upstream_family(service.model_routes[0]) or "")
+    assert ":4000/" in (upstream_family(service.model_routes[1]) or "")
+    assert upstream_family(service.model_routes[0]) != upstream_family(service.model_routes[1])
+
+    result = service.decide(Turn.model_validate(turn("distinct-loopback", question="你好？")))
+    assert result["decision"] == {"kind": "reply", "text": "4000 端口未被误跳。"}
+    assert seen_ports == [18110, 4000]

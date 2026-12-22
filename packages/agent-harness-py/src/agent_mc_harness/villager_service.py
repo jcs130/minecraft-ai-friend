@@ -351,8 +351,12 @@ def validate_provider_base_url(value: str, field_name: str = "baseUrl") -> str:
     return value.rstrip("/")
 
 
-def upstream_family(route: ModelRoute) -> str | None:
-    """Identify known cloud upstream families so 429 failovers skip the same rate-limited pool."""
+def _is_loopback_host(host: str) -> bool:
+    return host.lower() in ("127.0.0.1", "localhost", "::1")
+
+
+def _cloud_upstream_pool(route: ModelRoute) -> tuple[bool, str | None]:
+    """Return (is_loopback, cloud_pool_id) for known cloud upstream families."""
     url = urlsplit(route.base_url.strip())
     scheme = url.scheme.lower()
     host = (url.hostname or "").lower()
@@ -360,20 +364,59 @@ def upstream_family(route: ModelRoute) -> str | None:
     path = url.path.rstrip("/") or "/"
     model = route.model.lower()
     if scheme == "https" and host == "coding.dashscope.aliyuncs.com" and port == 443 and path == "/v1":
-        return f"dashscope-codingplan:{model}"
-    if scheme == "http" and host == "127.0.0.1" and path == "/v1" and model.startswith("codingplan-"):
-        return f"dashscope-codingplan:{model.removeprefix('codingplan-')}"
+        return (False, f"dashscope-codingplan:{model}")
     if scheme == "https" and host == "token-plan.cn-beijing.maas.aliyuncs.com" and port == 443 and path in ("/v1", "/compatible-mode/v1"):
-        return f"aliyun-tokenplan:{model}"
-    if scheme == "http" and host == "127.0.0.1" and path == "/v1":
-        if model.startswith("tokenplan/"):
-            return f"aliyun-tokenplan:{model.removeprefix('tokenplan/')}"
-        if model.startswith("tokenplan-"):
-            return f"aliyun-tokenplan:{model.removeprefix('tokenplan-')}"
+        return (False, f"aliyun-tokenplan:{model}")
     if scheme == "https" and host == "open.bigmodel.cn" and port == 443 and path == "/api/coding/paas/v4":
-        return f"bigmodel-codingplan:{model}"
-    if scheme == "http" and host == "127.0.0.1" and path == "/v1" and model.startswith("glm-codingplan-"):
-        return f"bigmodel-codingplan:{model.removeprefix('glm-codingplan-')}"
+        return (False, f"bigmodel-codingplan:{model}")
+    if scheme == "http" and _is_loopback_host(host) and path == "/v1":
+        if model.startswith("codingplan-"):
+            return (True, f"dashscope-codingplan:{model.removeprefix('codingplan-')}")
+        if model.startswith("tokenplan/"):
+            return (True, f"aliyun-tokenplan:{model.removeprefix('tokenplan/')}")
+        if model.startswith("tokenplan-"):
+            return (True, f"aliyun-tokenplan:{model.removeprefix('tokenplan-')}")
+        if model.startswith("glm-codingplan-"):
+            return (True, f"bigmodel-codingplan:{model.removeprefix('glm-codingplan-')}")
+        return (True, None)
+    return (_is_loopback_host(host), None)
+
+
+def upstream_family(route: ModelRoute) -> str | None:
+    """Return a canonical upstream family key; loopback keys always include host and port."""
+    url = urlsplit(route.base_url.strip())
+    scheme = url.scheme.lower()
+    host = (url.hostname or "").lower()
+    port = url.port if url.port is not None else (443 if scheme == "https" else (80 if scheme == "http" else None))
+    path = url.path.rstrip("/") or "/"
+    is_loopback, cloud_pool = _cloud_upstream_pool(route)
+    if is_loopback:
+        port_part = f":{port}" if port is not None else ""
+        if cloud_pool is not None:
+            return f"loopback:{host}{port_part}{path}->{cloud_pool}"
+        return f"loopback:{host}{port_part}{path}:{route.model.lower()}"
+    return cloud_pool
+
+
+def shares_rate_limited_upstream(failed: ModelRoute, candidate: ModelRoute) -> str | None:
+    """Return shared upstream label if candidate shares a rate-limited pool with failed.
+
+    Distinct loopback ports (e.g. local GPU sglang vs LiteLLM proxy) are never treated
+    as sharing the same upstream, while a loopback gateway cloud-prefix alias and its
+    corresponding direct cloud HTTPS endpoint are detected as the same rate-limited pool.
+    """
+    if failed.key == candidate.key:
+        return upstream_family(candidate) or candidate.model
+    failed_loopback, failed_pool = _cloud_upstream_pool(failed)
+    cand_loopback, cand_pool = _cloud_upstream_pool(candidate)
+    if failed_loopback and cand_loopback:
+        if canonical_base_url(failed.base_url) != canonical_base_url(candidate.base_url):
+            return None
+        if failed_pool is not None and failed_pool == cand_pool:
+            return upstream_family(candidate)
+        return None
+    if failed_pool is not None and failed_pool == cand_pool:
+        return failed_pool
     return None
 
 
@@ -520,20 +563,20 @@ def resolve_model_routes(settings: Any, primary_token: str | None) -> tuple[Mode
 
     routes: list[ModelRoute] = []
     seen_keys: set[tuple[str, str]] = set()
-    primary_family = upstream_family(primary)
     for route in candidates:
         if route.key in seen_keys:
             log.warning("skipping duplicate model route %s (%s @ %s)", route.label, route.model, route.safe_endpoint)
             continue
         seen_keys.add(route.key)
-        if routes and primary_family is not None and upstream_family(route) == primary_family:
+        shared_pool = shares_rate_limited_upstream(primary, route) if routes else None
+        if shared_pool is not None:
             log.warning(
                 "fallback route %s (%s @ %s) shares upstream family %s with primary (%s @ %s); "
                 "it will be skipped on 429 rate-limit failover",
                 route.label,
                 route.model,
                 route.safe_endpoint,
-                primary_family,
+                shared_pool,
                 primary.model,
                 primary.safe_endpoint,
             )
@@ -708,7 +751,16 @@ async def choose(
     persona = profile.persona if profile.persona is not None else request.persona
     failure: ServiceError | None = None
     reusable = False
-    recalled = await village_memory(memory_file, body.identity(), request)
+    memory_budget = end_at - time.monotonic()
+    if memory_budget < 0.5:
+        return Continue()
+    # Cap memory recall wait against the unified deadline while leaving >0.5s margin for model execution.
+    recall_cap = min(3.0, memory_budget * 0.4, max(0.05, memory_budget - 0.6))
+    try:
+        recalled = await asyncio.wait_for(village_memory(memory_file, body.identity(), request), recall_cap)
+    except TimeoutError:
+        log.warning("resident %s village memory recall timed out after %.2fs", request.resident_id, recall_cap)
+        recalled = []
     if end_at - time.monotonic() < 0.5:
         return Continue()
 
@@ -755,17 +807,20 @@ async def choose(
         used_route: ModelRoute | None = None
         last_status: int | None = None
         last_reason: str | None = None
-        rate_limited_families: set[str] = set()
+        rate_limited_routes: list[ModelRoute] = []
         for index, (route, client) in enumerate(attempts):
-            family = upstream_family(route)
-            if index > 0 and family is not None and family in rate_limited_families:
+            shared_pool = next(
+                (pool for prior in rate_limited_routes if (pool := shares_rate_limited_upstream(prior, route)) is not None),
+                None,
+            )
+            if index > 0 and shared_pool is not None:
                 log.warning(
                     "resident %s skipping %s (%s @ %s): shares rate-limited upstream %s",
                     request.resident_id,
                     route.label,
                     route.model,
                     route.safe_endpoint,
-                    family,
+                    shared_pool,
                 )
                 continue
             remaining = end_at - time.monotonic()
@@ -784,7 +839,7 @@ async def choose(
             remaining_fallbacks = sum(
                 1
                 for next_route, _ in attempts[index + 1 :]
-                if (nf := upstream_family(next_route)) is None or nf not in rate_limited_families
+                if not any(shares_rate_limited_upstream(prior, next_route) is not None for prior in rate_limited_routes)
             )
             attempt_timeout = _attempt_budget(remaining, remaining_fallbacks)
             payload = build_chat_payload(route.model, instructions, facts, thinking_control=route.thinking_control)
@@ -808,8 +863,7 @@ async def choose(
                     route.model,
                     route.safe_endpoint,
                 )
-                if family is not None:
-                    rate_limited_families.add(family)
+                rate_limited_routes.append(route)
                 last_status = 429
                 last_reason = "provider_cooling_down"
             except httpx.HTTPStatusError as error:
@@ -822,8 +876,8 @@ async def choose(
                     route.safe_endpoint,
                     status,
                 )
-                if status == 429 and family is not None:
-                    rate_limited_families.add(family)
+                if status == 429:
+                    rate_limited_routes.append(route)
                 last_status = status
                 last_reason = "rate_limited" if status == 429 else f"http_{status}"
             except (TimeoutError, httpx.TimeoutException):

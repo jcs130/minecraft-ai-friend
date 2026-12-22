@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal
@@ -200,6 +200,7 @@ class DialogueJournal:
 
     def __init__(self, path: str):
         self.path = path
+        self._deadline = threading.local()
         with closing(self.connection()) as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -224,8 +225,21 @@ class DialogueJournal:
                     WHERE reuse_context IS NOT NULL AND outcome='reply_delivered'
                 """)
 
+    @contextmanager
+    def deadline_scope(self, deadline: float):
+        previous = getattr(self._deadline, "value", None)
+        self._deadline.value = deadline
+        try:
+            yield
+        finally:
+            self._deadline.value = previous
+
     def connection(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=3)
+        timeout = 3.0
+        active_deadline = getattr(self._deadline, "value", None)
+        if active_deadline is not None:
+            timeout = min(3.0, max(0.05, active_deadline - time.monotonic() - 0.25))
+        db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         return db
 
@@ -403,8 +417,15 @@ class ResidentDecisions:
             else None
         )
         self.journal = DialogueJournal(settings.journal_file)
+        self._turn_deadline = threading.local()
         self.lanes = {key: threading.Lock() for key in self.profiles}
         self.slots = threading.BoundedSemaphore(settings.workers)
+
+    def _deadline_for(self, observed_at_ms: int) -> float:
+        now_mono = time.monotonic()
+        age_budget = MAX_AGE_MS / 1000 - (time.time() - observed_at_ms / 1000)
+        total_budget = min(self.settings.model_timeout_seconds, DECISION_HTTP_WINDOW_SECONDS, age_budget)
+        return now_mono + max(0.0, total_budget)
 
     def identity(self, request: EventKey):
         resident = self.profiles.get(request.character_id)
@@ -413,11 +434,10 @@ class ResidentDecisions:
         return resident
 
     async def evaluate(self, profile: Profile, observation: Observation) -> Reply | Continue:
-        # Establish one unified absolute deadline aligned with the game server's 12s HTTP decision timeout.
-        now_mono = time.monotonic()
-        age_budget = MAX_AGE_MS / 1000 - (time.time() - observation.scene.observed_at / 1000)
-        total_budget = min(self.settings.model_timeout_seconds, DECISION_HTTP_WINDOW_SECONDS, age_budget)
-        deadline = now_mono + max(0.0, total_budget)
+        # Use the end-to-end absolute deadline established at decide() entry (before claim/recent).
+        deadline = getattr(self._turn_deadline, "value", None)
+        if deadline is None:
+            deadline = self._deadline_for(observation.scene.observed_at)
         resident = self.profiles[profile.memory_character_id]
         directions = merchant_supply_answer(resident.body.resident_id, observation.utterance)
         if directions and not observation.scene.sleeping:
@@ -496,6 +516,8 @@ class ResidentDecisions:
             raise ServiceError(403, "resident_cannot_speak")
         if request.worksites is not None and resident.driver != "folkways_native":
             raise ServiceError(422, "invalid_worksites_source")
+        # Establish the unified end-to-end deadline before SQLite claim/recent and model execution.
+        deadline = self._deadline_for(request.observed_at)
         scene = Scene(
             name=resident.display_name,
             profession=request.profession,
@@ -514,33 +536,39 @@ class ResidentDecisions:
             if not self.slots.acquire(blocking=False):
                 raise ServiceError(429, "resident_service_busy")
             try:
-                self.journal.claim(request, now)
-                profile = ResidentProfile(
-                    residentId=resident.body.resident_id,
-                    bodyUuid=request.body_uuid,
-                    characterId=request.character_id,
-                    persona=resident.personality,
-                )
-                observation = Observation(
-                    schemaVersion=1,
-                    residentId=profile.resident_id,
-                    bodyUuid=request.body_uuid,
-                    speakerUuid=request.speaker_uuid,
-                    eventId=request.event_id,
-                    channel=request.channel,
-                    persona="",
-                    scene=scene,
-                    utterance=request.utterance,
-                    conciseMemory=self.journal.recent(request, now),
-                )
-                choice = asyncio.run(self.evaluate(profile, observation))
-                context = reusable_context(resident, observation) if isinstance(choice, ResidentReply) and choice.reusable else None
-                if not self.journal.decision(request, choice, context):
-                    raise ServiceError(409, "event_already_finished")
-                result = envelope(request.event_id, choice)
-                if isinstance(choice, ResidentReply):
-                    result["decision"]["reuseAudio"] = choice.audio_scope
-                return result
+                with self.journal.deadline_scope(deadline):
+                    self.journal.claim(request, now)
+                    profile = ResidentProfile(
+                        residentId=resident.body.resident_id,
+                        bodyUuid=request.body_uuid,
+                        characterId=request.character_id,
+                        persona=resident.personality,
+                    )
+                    observation = Observation(
+                        schemaVersion=1,
+                        residentId=profile.resident_id,
+                        bodyUuid=request.body_uuid,
+                        speakerUuid=request.speaker_uuid,
+                        eventId=request.event_id,
+                        channel=request.channel,
+                        persona="",
+                        scene=scene,
+                        utterance=request.utterance,
+                        conciseMemory=self.journal.recent(request, now),
+                    )
+                    previous_deadline = getattr(self._turn_deadline, "value", None)
+                    self._turn_deadline.value = deadline
+                    try:
+                        choice = asyncio.run(self.evaluate(profile, observation))
+                    finally:
+                        self._turn_deadline.value = previous_deadline
+                    context = reusable_context(resident, observation) if isinstance(choice, ResidentReply) and choice.reusable else None
+                    if not self.journal.decision(request, choice, context):
+                        raise ServiceError(409, "event_already_finished")
+                    result = envelope(request.event_id, choice)
+                    if isinstance(choice, ResidentReply):
+                        result["decision"]["reuseAudio"] = choice.audio_scope
+                    return result
             finally:
                 self.slots.release()
         finally:

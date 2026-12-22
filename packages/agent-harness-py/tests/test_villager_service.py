@@ -297,27 +297,29 @@ def test_villager_settings_custom_model_thinking_control_and_failover(tmp_path, 
     assert "chat_template_kwargs" not in seen_payloads[1]
 
 
-def test_unified_deadline_accounts_for_memory_recall_time(monkeypatch):
+def test_unified_deadline_bounds_hanging_memory_recall_and_preserves_model_budget(monkeypatch):
     import agent_mc_harness.villager_service as vs
 
-    async def slow_memory(_path, _identity, _request):
-        await asyncio.sleep(0.45)
-        return []
+    async def hanging_memory(_path, _identity, _request):
+        await asyncio.sleep(5.0)
+        return ["should never finish"]
 
-    monkeypatch.setattr(vs, "village_memory", slow_memory)
+    monkeypatch.setattr(vs, "village_memory", hanging_memory)
     profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
     called = []
 
     def respond(_call):
         called.append(True)
-        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"不应调用"}}'}}]})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"记忆超时后仍按时回复。"}}'}}]})
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
             client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
-            # Total timeout is 0.8s; memory recall consumes 0.45s, leaving <0.5s -> must return Continue without calling model.
-            return await choose(client, profile, Observation.model_validate(data()), 0.8)
+            started = time.monotonic()
+            result = await choose(client, profile, Observation.model_validate(data()), 1.0)
+            return result, time.monotonic() - started
 
-    result = asyncio.run(run())
-    assert result.kind == "continue"
-    assert called == []
+    result, elapsed = asyncio.run(run())
+    assert result == Reply(kind="reply", text="记忆超时后仍按时回复。")
+    assert called == [True]
+    assert elapsed < 1.0
