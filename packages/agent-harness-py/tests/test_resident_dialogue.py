@@ -1196,7 +1196,147 @@ def test_cli_check_fails_when_model_token_or_fallback_provider_file_is_missing_o
         # 4. Valid modelTokenFile + valid fallbackProviders[].providerFile -> exits 0
         write_cfg(fallbackProviders=[{"providerFile": str(good_provider)}])
         assert dialogue.main() == 0
+
+        # 5. Nonexistent pluginsDir -> must exit 1; existing pluginsDir -> exits 0
+        write_cfg(pluginsDir=str(tmp_path / "missing-plugins"))
+        assert dialogue.main() == 1
+        existing_plugins = tmp_path / "plugins"
+        existing_plugins.mkdir()
+        write_cfg(pluginsDir=str(existing_plugins))
+        assert dialogue.main() == 0
     finally:
         server.shutdown()
         worker.join(5)
         server.server_close()
+
+
+def test_option_a_config_with_plugins_dir_tool_call_and_remember_dialogue_turn(tmp_path: Path, monkeypatch):
+    from agent_mc_harness import resident_tools
+
+    resident_tools.clear_cache()
+    plugins_dir = tmp_path / "plugins"
+    docs_dir = plugins_dir / "QiandengVoice" / "resident-docs"
+    docs_dir.mkdir(parents=True)
+    (docs_dir / "dossiers.json").write_text(
+        json.dumps(
+            {
+                "residents": {
+                    "spawn-skill-guide": {
+                        "zone": "千灯新村广场",
+                        "duties": ["介绍职业与技能点规则"],
+                        "keyFacts": ["骑士拥有 fortify 技能"],
+                    }
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    skill_guide = profile(1)
+    skill_guide["body"]["residentId"] = "spawn-skill-guide"
+    roster_obj = ResidentRoster.model_validate({"schema": 1, "residents": [skill_guide]})
+    roster_path = tmp_path / "roster.json"
+    roster_path.write_text(roster_obj.model_dump_json(by_alias=True), encoding="utf-8")
+
+    cloud_fallback = tmp_path / "tokenplan-provider.json"
+    cloud_fallback.write_text(
+        json.dumps(
+            {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "model": "qwen3.8-flash",
+                "apiKey": "fixture-only-unused-token-1234567890",
+            }
+        ),
+        encoding="utf-8",
+    )
+    mem_path = tmp_path / "resident-memory.sqlite3"
+    cfg_path = tmp_path / "option-a.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "port": 19148,
+                "rosterFile": str(roster_path),
+                "journalFile": str(tmp_path / "turns.sqlite3"),
+                "memoryFile": str(mem_path),
+                "pluginsDir": str(plugins_dir),
+                "modelBaseUrl": "http://127.0.0.1:18110/v1",
+                "model": "qwen4-35b-a3b-nvfp4",
+                "modelAuth": "none",
+                "thinkingControl": "chat_template_kwargs",
+                "modelTimeoutSeconds": 11,
+                "fallbackProviders": [{"providerFile": str(cloud_fallback)}],
+                "workers": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+    parsed = dialogue.settings_at(cfg_path)
+    seen_payloads: list[dict] = []
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        seen_payloads.append(payload)
+        # Round 0: model invokes authorized read-only tool
+        if len(seen_payloads) == 1:
+            assert "tools" in payload and payload["tool_choice"] == "auto"
+            assert payload["chat_template_kwargs"] == {"enable_thinking": False}
+            assert "千灯新村广场" in payload["messages"][0]["content"]
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_skill_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "lookup_classes_and_skills",
+                                            "arguments": json.dumps({"query": "knight"}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        # Round 1: final JSON decision using verified tool output
+        assert payload["response_format"] == {"type": "json_object"}
+        tool_msgs = [m for m in payload["messages"] if m.get("role") == "tool"]
+        assert len(tool_msgs) == 1 and "fortify" in tool_msgs[0]["content"]
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"骑士可学习 fortify、war_stomp 等技能。"}}'}}]},
+        )
+
+    real_model_client = dialogue.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(dialogue, "ModelClient", mock_model_client)
+    service = ResidentDecisions(parsed, roster_obj, None)
+    result = service.decide(Turn.model_validate(turn("option-a-tool-1", question="骑士有哪些技能？")))
+    assert result["decision"] == {"kind": "reply", "text": "骑士可学习 fortify、war_stomp 等技能。"}
+    assert len(seen_payloads) == 2
+
+    # Verify remember_dialogue_turn persisted the turn into memoryFile
+    with sqlite3.connect(mem_path) as db:
+        rows = db.execute("SELECT kind, body FROM episodes").fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == "resident_dialogue"
+    assert "骑士有哪些技能" in rows[0][1] and "fortify" in rows[0][1]
+
+    # Unauthorized tool must be rejected by role scope
+    denied = json.loads(resident_tools.execute_tool("spawn-skill-guide", "lookup_waypoints", "{}", plugins_dir=plugins_dir))
+    assert denied["error"] == "tool_not_authorized_for_role"

@@ -63,7 +63,7 @@ OUTCOME = "/v1/resident/outcome"
 STATUS = "/v1/resident/status"
 HEALTH = "/v1/resident/health"
 WINDOW_MS = 7 * 24 * 60 * 60 * 1000
-RECENT_LIMIT = 4
+RECENT_LIMIT = 6
 REUSABLE_LIMIT = 12
 Outcome = Literal[
     "reply_delivered",
@@ -150,6 +150,7 @@ class Settings(Strict):
     roster_file: str = Field(alias="rosterFile")
     journal_file: str = Field(alias="journalFile")
     memory_file: str | None = Field(default=None, alias="memoryFile")
+    plugins_dir: str | None = Field(default=None, alias="pluginsDir")
     token_file: str | None = Field(default=None, alias="tokenFile")
     model_token_file: str | None = Field(default=None, alias="modelTokenFile")
     model_base_url: str = Field(default="http://127.0.0.1:4000/v1", alias="modelBaseUrl")
@@ -180,6 +181,8 @@ def settings_at(path: Path) -> Settings:
         raise ValueError("roster and journal require absolute local paths")
     if settings.memory_file is not None and not Path(settings.memory_file).is_absolute():
         raise ValueError("memoryFile must be an absolute local path")
+    if settings.plugins_dir is not None and not Path(settings.plugins_dir).is_absolute():
+        raise ValueError("pluginsDir must be an absolute local directory path")
     if (settings.reply_library_file is None) != (settings.selector is None):
         raise ValueError("replyLibraryFile and selector must be configured together")
     if settings.reply_library_file is not None and not Path(settings.reply_library_file).is_absolute():
@@ -482,6 +485,9 @@ class ResidentDecisions:
             extra: dict[str, Any] = {}
             if self.settings.memory_file is not None:
                 extra["memory_file"] = self.settings.memory_file
+                extra["remember_turns"] = True
+            if self.settings.plugins_dir is not None:
+                extra["plugins_dir"] = self.settings.plugins_dir
             if primary.model != MODEL:
                 extra["model_name"] = primary.model
             if primary.thinking_control != "top_level":
@@ -694,9 +700,11 @@ def main() -> int:
         settings = settings_at(args.config)
         roster = ResidentRoster.model_validate(strict_json(Path(settings.roster_file).read_bytes()))
         secret = read_token(settings.token_file, "RESIDENT_DIALOGUE_KEY")
-        # Validate primary model credentials and all referenced fallback provider/token files before --check returns.
+        # Validate primary model credentials, pluginsDir, and all referenced fallback provider/token files before --check returns.
         model_token = read_token(settings.model_token_file, "RESIDENT_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
         resolve_model_routes(settings, model_token)
+        if settings.plugins_dir is not None and not Path(settings.plugins_dir).is_dir():
+            raise ValueError("pluginsDir must be an existing directory")
         if args.check:
             request = urllib.request.Request(f"http://127.0.0.1:{settings.port}{HEALTH}", headers={"Authorization": "Bearer " + secret})
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3) as response:

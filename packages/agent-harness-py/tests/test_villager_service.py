@@ -386,3 +386,55 @@ def test_real_sqlite_write_lock_on_village_memory_degrades_within_budget_without
     assert "ProgrammingError" not in caplog.text
     assert asked[0]["memories"] == []
     assert any("vq_after_unlock" in fact for fact in asked[1]["memories"])
+
+
+def test_remember_dialogue_turn_persists_and_degrades_cleanly_under_lock(tmp_path):
+    from agent_mc_harness.memory.local import LocalMemory
+
+    mem_path = tmp_path / "turn-memory.sqlite3"
+    init_mem = LocalMemory(mem_path)
+    asyncio.run(init_mem.close())
+    profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+
+    def respond(_call):
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"记得按时来领委托。"}}'}}]})
+
+    # 1. Normal write persists episode and keeps reply intact
+    async def run_ok():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            return await choose(client, profile, Observation.model_validate(data()), 3.0, memory_file=str(mem_path), remember_turns=True)
+
+    assert asyncio.run(run_ok()) == Reply(kind="reply", text="记得按时来领委托。")
+    with sqlite3.connect(mem_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM episodes WHERE kind='resident_dialogue'").fetchone() == (1,)
+
+    # 2. Under active write lock, remember_dialogue_turn degrades within budget without dropping the reply
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_lock():
+        with sqlite3.connect(mem_path, isolation_level=None) as locker:
+            locker.execute("BEGIN IMMEDIATE")
+            lock_acquired.set()
+            release_lock.wait(10)
+            locker.execute("COMMIT")
+
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    assert lock_acquired.wait(4)
+
+    async def run_locked_write():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            event = Observation.model_validate(data() | {"eventId": "voice:locked-write"})
+            return await choose(client, profile, event, 1.2, memory_file=str(mem_path), remember_turns=True)
+
+    started = time.monotonic()
+    try:
+        res = asyncio.run(run_locked_write())
+    finally:
+        release_lock.set()
+        holder.join(4)
+    assert res == Reply(kind="reply", text="记得按时来领委托。")
+    assert time.monotonic() - started < 1.3
