@@ -300,8 +300,31 @@ class VoiceService:
         if not self.tts_lock.acquire(timeout=TTS_LOCK_TIMEOUT):
             raise UpstreamBusyError("TTS_LOCK_TIMEOUT")
         try:
-            with self.opener(request, timeout=TTS_TIMEOUT) as response:
-                return response.read(MAX_AUDIO + 1)
+            deadline = time.monotonic() + TTS_TIMEOUT
+            response = self.opener(request, timeout=TTS_TIMEOUT)
+            try:
+                chunks = []
+                total = 0
+                while total <= MAX_AUDIO:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise UpstreamTimeoutError("UPSTREAM_TOTAL_DEADLINE")
+                    raw_sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+                    if raw_sock is not None:
+                        try:
+                            raw_sock.settimeout(max(0.05, remaining))
+                        except OSError:
+                            pass
+                    part = response.read(min(65536, MAX_AUDIO + 1 - total))
+                    if not part:
+                        break
+                    chunks.append(part)
+                    total += len(part)
+                    if time.monotonic() >= deadline:
+                        raise UpstreamTimeoutError("UPSTREAM_TOTAL_DEADLINE")
+                return b"".join(chunks)
+            finally:
+                response.close()
         except urllib.error.HTTPError as error:
             if error.code in (429, 503):
                 raise UpstreamBusyError(f"UPSTREAM_HTTP_{error.code}") from error

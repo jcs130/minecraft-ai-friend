@@ -369,6 +369,127 @@ class ResidentAudioTests(unittest.TestCase):
         with self.assertRaises(voice_service.UpstreamBusyError):
             service.synthesize_tts({"input": "你好", "voice": "v"})
 
+    def test_response_close_exception_still_releases_tts_lock(self):
+        state = {"fail_close": True}
+        sample = wav()
+
+        class FailingCloseResponse:
+            def __init__(self, data):
+                self._buf = io.BytesIO(data)
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                self.close()
+            def read(self, n=-1):
+                return self._buf.read(n)
+            def close(self):
+                if state["fail_close"]:
+                    raise OSError("simulated close error")
+
+        service = VoiceService(self.config, opener=lambda *_a, **_kw: FailingCloseResponse(sample))
+        self.addCleanup(service.store.close)
+        with self.assertRaises(OSError):
+            service.synthesize_tts({"input": "你好", "voice": "v"})
+        self.assertFalse(service.tts_lock.locked())
+        state["fail_close"] = False
+        self.assertEqual(service.synthesize_tts({"input": "第二句", "voice": "v"}), sample)
+
+    def test_real_queue_contention_returns_http_503_and_no_pool_leak(self):
+        entered = threading.Event()
+        release = threading.Event()
+        old_lock_timeout = voice_service.TTS_LOCK_TIMEOUT
+        voice_service.TTS_LOCK_TIMEOUT = 0.08
+        self.addCleanup(setattr, voice_service, "TTS_LOCK_TIMEOUT", old_lock_timeout)
+
+        def slow_opener(_packet, timeout):
+            entered.set()
+            release.wait(5)
+            return io.BytesIO(wav())
+
+        service = VoiceService(self.config, opener=slow_opener)
+        self.addCleanup(service.store.close)
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.token, server.service = "synthetic-test-secret", service
+            server.capacity = threading.BoundedSemaphore(8)
+            server.gpu_tts_capacity = threading.BoundedSemaphore(2)
+            server.cpu_asr_capacity = threading.BoundedSemaphore(2)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            auth = {"Authorization": "Bearer synthetic-test-secret"}
+            base = f"http://127.0.0.1:{server.server_port}"
+            payload = lambda: json.dumps({
+                "actor": self.actor, "requestId": str(uuid.uuid4()),
+                "voice": "resident-test", "text": "真实排队测试。",
+            }).encode()
+            try:
+                t = threading.Thread(target=lambda: request.urlopen(request.Request(base + "/v1/tts", data=payload(), headers=auth), timeout=5).read())
+                t.start()
+                self.assertTrue(entered.wait(2))
+                with self.assertRaises(error.HTTPError) as queued_busy:
+                    request.urlopen(request.Request(base + "/v1/tts", data=payload(), headers=auth), timeout=2)
+                self.assertEqual(queued_busy.exception.code, 503)
+                queued_busy.exception.close()
+                release.set()
+                t.join(3)
+                # Verify zero semaphore leak: both GPU permits can be acquired immediately.
+                self.assertTrue(server.gpu_tts_capacity.acquire(blocking=False))
+                self.assertTrue(server.gpu_tts_capacity.acquire(blocking=False))
+                server.gpu_tts_capacity.release()
+                server.gpu_tts_capacity.release()
+            finally:
+                release.set()
+                server.shutdown()
+                worker.join()
+
+    def test_total_deadline_returns_http_504_and_releases_all_pools(self):
+        old_timeout = voice_service.TTS_TIMEOUT
+        voice_service.TTS_TIMEOUT = 0.08
+        self.addCleanup(setattr, voice_service, "TTS_TIMEOUT", old_timeout)
+
+        class TrickleResponse:
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                self.close()
+            def read(self, _n=-1):
+                time.sleep(0.04)
+                return b"abcd"
+            def close(self):
+                pass
+
+        service = VoiceService(self.config, opener=lambda *_a, **_kw: TrickleResponse())
+        self.addCleanup(service.store.close)
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            server.token, server.service = "synthetic-test-secret", service
+            server.capacity = threading.BoundedSemaphore(8)
+            server.gpu_tts_capacity = threading.BoundedSemaphore(2)
+            server.cpu_asr_capacity = threading.BoundedSemaphore(2)
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            auth = {"Authorization": "Bearer synthetic-test-secret"}
+            base = f"http://127.0.0.1:{server.server_port}"
+            payload = json.dumps({
+                "actor": self.actor, "requestId": str(uuid.uuid4()),
+                "voice": "resident-test", "text": "慢滴流超时测试。",
+            }).encode()
+            try:
+                with self.assertRaises(error.HTTPError) as timed_out:
+                    request.urlopen(request.Request(base + "/v1/tts", data=payload, headers=auth), timeout=2)
+                self.assertEqual(timed_out.exception.code, 504)
+                timed_out.exception.close()
+                self.assertFalse(service.tts_lock.locked())
+                self.assertTrue(server.gpu_tts_capacity.acquire(blocking=False))
+                self.assertTrue(server.gpu_tts_capacity.acquire(blocking=False))
+                server.gpu_tts_capacity.release()
+                server.gpu_tts_capacity.release()
+                self.assertTrue(server.cpu_asr_capacity.acquire(blocking=False))
+                self.assertTrue(server.cpu_asr_capacity.acquire(blocking=False))
+                server.cpu_asr_capacity.release()
+                server.cpu_asr_capacity.release()
+            finally:
+                server.shutdown()
+                worker.join()
+
 
 if __name__ == "__main__":
     unittest.main()
