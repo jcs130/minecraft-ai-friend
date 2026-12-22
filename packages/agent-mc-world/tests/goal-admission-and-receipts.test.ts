@@ -525,3 +525,32 @@ it('keeps a parked attempt authoritative over a reordered draft without transfer
   expect(owner.status).toBe('paused');
   expect(table.list).toHaveLength(2);
 });
+
+it('keeps a paused owner and blocked aliases parked without silencing independent recovery',async()=>{
+  const { IdleReadinessWakePolicy }=await import('../src/client/idle-readiness-wake.ts');
+  const r=setup(), w=r.world as any, now=Date.now();
+  const board=[
+    {slot:4,text:'draft',status:'blocked',revision:3,plan,blockerReason:'stale alias',blockedSince:now-50},
+    {slot:1,text:'bound',status:'paused',revision:9,plan,evidenceScope:'project:9'},
+    {slot:3,text:'errand',status:'blocked',revision:2,plan,blockerReason:'no stock',blockedSince:now-200},
+  ];
+  const copy=structuredClone(board);
+  w.extensionGoalIdentity=(g:any)=>g.text==='draft'?'project:9':undefined;
+  const view=w.sceneGoals(null,now,board);
+  expect(view.first).toBeFalsy();
+  expect(view.deferred).toContain('#4');
+  expect(view.inactiveMixGoals).toEqual({paused:[1],blocked:[4,3]});
+  const work=w.idleWorkFacts({dimension:'overworld',position:r.bot.entity.position},board,now,view);
+  expect(work.inactiveMix.obstacle?.slot).toBe(3);
+  expect(JSON.stringify(work)).not.toContain('stale alias');
+  const facts:any={idleWork:work,world:{key:'world'},performanceActivity:{mode:'idle',scopeId:'one',observedAt:now},
+    readiness:{at:now,gates:[],inactiveMixGoals:view.inactiveMixGoals},liveQueue:{observedAt:now,running:null,hold:null,waiting:[]}};
+  const p=new IdleReadinessWakePolicy({initialIdleMs:10_000,retryAfterCueMs:20_000,recheckAfterRetryMs:25_000});
+  for(const nowMs of [now-120_000,now-110_000,now-90_000]) p.sample({nowMs,ready:true,busy:false});
+  expect(p.parkedOpportunity(facts,now)?.due).toBe(true);
+  expect(p.takeIdleRecovery(facts,now)?.attempt).toBe(1);
+  expect(board).toEqual(copy);
+  for (const change of [{status:'active'},{recheckHold:true}]) {
+    expect(w.sceneGoals(null,now,[{...board[0],...change},...board.slice(1)]).inactiveMixGoals).toBeUndefined();
+  }
+});
