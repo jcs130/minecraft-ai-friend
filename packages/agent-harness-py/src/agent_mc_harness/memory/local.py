@@ -30,35 +30,59 @@ def features(text: str) -> set[str]:
 class LocalMemory:
     name = "local"
 
-    def __init__(self, path: str | Path = ":memory:") -> None:
+    def __init__(self, path: str | Path = ":memory:", *, timeout: float = 5.0) -> None:
         if str(path) != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS episodes (group_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT, name TEXT, body TEXT,
-                           reference_time TEXT, actors TEXT, PRIMARY KEY (group_id, id))""")
-        columns = {row[1] for row in self.db.execute("PRAGMA table_info(episodes)")}
-        if "provenance" not in columns:
-            self.db.execute("ALTER TABLE episodes ADD COLUMN provenance TEXT")
+        bounded = max(0.05, float(timeout))
+        self.db = sqlite3.connect(str(path), timeout=bounded, check_same_thread=False)
+        try:
+            self.db.execute(f"PRAGMA busy_timeout={max(50, int(bounded * 1000))}")
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=FULL")
+            self.db.execute("""CREATE TABLE IF NOT EXISTS episodes (group_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT, name TEXT, body TEXT,
+                               reference_time TEXT, actors TEXT, PRIMARY KEY (group_id, id))""")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(episodes)")}
+            if "provenance" not in columns:
+                self.db.execute("ALTER TABLE episodes ADD COLUMN provenance TEXT")
+        except Exception:
+            self.db.close()
+            raise
         self.lock = asyncio.Lock()
+
+    def _add_sync(self, group_id: str, episode: MemoryEpisode) -> bool:
+        with self.db:
+            cursor = self.db.execute(
+                "INSERT INTO episodes (group_id, id, kind, name, body, reference_time, actors, provenance)"
+                " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (group_id,id) DO NOTHING",
+                (
+                    group_id,
+                    episode.id,
+                    episode.kind,
+                    episode.name,
+                    episode.body,
+                    episode.reference_time.astimezone(UTC).isoformat(),
+                    json.dumps(episode.actors, ensure_ascii=False),
+                    json.dumps(episode.provenance, ensure_ascii=False),
+                ),
+            )
+            inserted = cursor.rowcount == 1
+            if not inserted:
+                previous = self.db.execute(
+                    "SELECT kind,name,body FROM episodes WHERE group_id=? AND id=?",
+                    (group_id, episode.id),
+                ).fetchone()
+                if previous != (episode.kind, episode.name, episode.body):
+                    raise ValueError("memory_episode_id_conflict")
+            return inserted
 
     async def add(self, group_id: str, episode: MemoryEpisode, hints: list[str] | None = None) -> dict[str, Any]:
         check_group(group_id)
         async with self.lock:
-            with self.db:
-                cursor = self.db.execute("INSERT INTO episodes (group_id, id, kind, name, body, reference_time, actors, provenance)"
-                                         " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (group_id,id) DO NOTHING",
-                                         (group_id, episode.id, episode.kind, episode.name, episode.body,
-                                          episode.reference_time.astimezone(UTC).isoformat(), json.dumps(episode.actors, ensure_ascii=False),
-                                          json.dumps(episode.provenance, ensure_ascii=False)))
-                inserted = cursor.rowcount == 1
-                if not inserted:
-                    previous = self.db.execute("SELECT kind,name,body FROM episodes WHERE group_id=? AND id=?",
-                                               (group_id, episode.id)).fetchone()
-                    if previous != (episode.kind, episode.name, episode.body):
-                        raise ValueError("memory_episode_id_conflict")
+            inserted = await asyncio.to_thread(self._add_sync, group_id, episode)
         return {"stored": "local", "episode": episode.id, "inserted": inserted}
+
+    def _search_sync(self, sql: str, params: list[Any]) -> list[tuple[Any, ...]]:
+        return self.db.execute(sql + " ORDER BY reference_time DESC LIMIT 2000", params).fetchall()
 
     async def search(self, group_id: str, query: str, limit: int = 8, at: datetime | None = None) -> list[Fact]:
         check_group(group_id)
@@ -68,7 +92,7 @@ class LocalMemory:
             sql += " AND reference_time <= ?"
             params.append(at.astimezone(UTC).isoformat())
         async with self.lock:
-            rows = self.db.execute(sql + " ORDER BY reference_time DESC LIMIT 2000", params).fetchall()
+            rows = await asyncio.to_thread(self._search_sync, sql, params)
         scored = []
         for rid, kind, name, body, when, prov in rows:
             have = features(body + " " + name)
@@ -80,4 +104,4 @@ class LocalMemory:
         return scored[:limit]
 
     async def close(self) -> None:
-        self.db.close()
+        await asyncio.to_thread(self.db.close)

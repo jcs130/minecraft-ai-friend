@@ -694,6 +694,9 @@ def main() -> int:
         settings = settings_at(args.config)
         roster = ResidentRoster.model_validate(strict_json(Path(settings.roster_file).read_bytes()))
         secret = read_token(settings.token_file, "RESIDENT_DIALOGUE_KEY")
+        # Validate primary model credentials and all referenced fallback provider/token files before --check returns.
+        model_token = read_token(settings.model_token_file, "RESIDENT_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
+        resolve_model_routes(settings, model_token)
         if args.check:
             request = urllib.request.Request(f"http://127.0.0.1:{settings.port}{HEALTH}", headers={"Authorization": "Bearer " + secret})
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3) as response:
@@ -720,7 +723,6 @@ def main() -> int:
                 raise ValueError("unexpected resident service")
             print(json.dumps(health))
             return 0
-        model_token = read_token(settings.model_token_file, "RESIDENT_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
         with ResidentServer(settings, secret, model_token, roster) as server:
             logger.info(
                 "Resident dialogue ready for %d identities (model=%s, fallbacks=%d)",

@@ -1123,3 +1123,80 @@ def test_distinct_loopback_ports_never_false_skip_after_429(tmp_path: Path, rost
     result = service.decide(Turn.model_validate(turn("distinct-loopback", question="你好？")))
     assert result["decision"] == {"kind": "reply", "text": "4000 端口未被误跳。"}
     assert seen_ports == [18110, 4000]
+
+
+def test_cli_check_fails_when_model_token_or_fallback_provider_file_is_missing_or_invalid(
+    tmp_path: Path, roster, monkeypatch
+):
+    secret = "a" * 40
+    model_secret = "m" * 40
+    roster_path = tmp_path / "roster.json"
+    roster_path.write_text(roster.model_dump_json(by_alias=True), encoding="utf-8")
+    token_path = tmp_path / "service.token"
+    token_path.write_text(secret, encoding="utf-8")
+    model_token_path = tmp_path / "model.token"
+    model_token_path.write_text(model_secret, encoding="utf-8")
+    good_provider = tmp_path / "good-provider.json"
+    good_provider.write_text(
+        json.dumps(
+            {
+                "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+                "model": "qwen3.8-flash",
+                "apiKey": "fixture-only-unused-token-1234567890",
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_provider = tmp_path / "bad-provider.json"
+    bad_provider.write_text("{not-valid-json", encoding="utf-8")
+
+    server_settings = Settings.model_validate(
+        {
+            "port": 19148,
+            "rosterFile": str(roster_path),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "tokenFile": str(token_path),
+            "modelTokenFile": str(model_token_path),
+            "model": "qwen4-35b-a3b-nvfp4",
+            "workers": 2,
+        }
+    ).model_copy(update={"port": 0})
+    server = ResidentServer(server_settings, secret, model_secret, roster)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    config_path = tmp_path / "candidate.json"
+    monkeypatch.delenv("RESIDENT_DIALOGUE_LLM_KEY", raising=False)
+    monkeypatch.setattr("sys.argv", ["resident_dialogue", "--config", str(config_path), "--check"])
+
+    def write_cfg(**updates):
+        base = {
+            "port": server.server_address[1],
+            "rosterFile": str(roster_path),
+            "journalFile": str(tmp_path / "turns.sqlite3"),
+            "tokenFile": str(token_path),
+            "modelTokenFile": str(model_token_path),
+            "model": "qwen4-35b-a3b-nvfp4",
+            "workers": 2,
+        } | updates
+        config_path.write_text(json.dumps(base), encoding="utf-8")
+
+    try:
+        # 1. Missing modelTokenFile -> must exit 1 (never 0 or 2)
+        write_cfg(modelTokenFile=str(tmp_path / "nonexistent-model.token"))
+        assert dialogue.main() == 1
+
+        # 2. Missing fallbackProviderFile -> must exit 1
+        write_cfg(fallbackProviderFile=str(tmp_path / "nonexistent-provider.json"))
+        assert dialogue.main() == 1
+
+        # 3. Corrupt fallbackProviders[].providerFile -> must exit 1
+        write_cfg(fallbackProviders=[{"providerFile": str(bad_provider)}])
+        assert dialogue.main() == 1
+
+        # 4. Valid modelTokenFile + valid fallbackProviders[].providerFile -> exits 0
+        write_cfg(fallbackProviders=[{"providerFile": str(good_provider)}])
+        assert dialogue.main() == 0
+    finally:
+        server.shutdown()
+        worker.join(5)
+        server.server_close()

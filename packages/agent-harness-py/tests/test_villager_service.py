@@ -300,7 +300,7 @@ def test_villager_settings_custom_model_thinking_control_and_failover(tmp_path, 
 def test_unified_deadline_bounds_hanging_memory_recall_and_preserves_model_budget(monkeypatch):
     import agent_mc_harness.villager_service as vs
 
-    async def hanging_memory(_path, _identity, _request):
+    async def hanging_memory(_path, _identity, _request, *, timeout=3.0):
         await asyncio.sleep(5.0)
         return ["should never finish"]
 
@@ -322,4 +322,52 @@ def test_unified_deadline_bounds_hanging_memory_recall_and_preserves_model_budge
     result, elapsed = asyncio.run(run())
     assert result == Reply(kind="reply", text="记忆超时后仍按时回复。")
     assert called == [True]
+    assert elapsed < 1.0
+
+
+def test_real_sqlite_write_lock_on_village_memory_degrades_within_budget_without_blocking_model(tmp_path):
+    mem_path = tmp_path / "locked-memory.sqlite3"
+    # Pre-initialize database file so an external connection can hold a real EXCLUSIVE write lock.
+    with sqlite3.connect(mem_path) as init_db:
+        init_db.execute("PRAGMA journal_mode=WAL")
+        init_db.execute("CREATE TABLE IF NOT EXISTS sentinel (x INT)")
+
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_exclusive_lock():
+        with sqlite3.connect(mem_path, isolation_level=None) as locker:
+            locker.execute("BEGIN EXCLUSIVE")
+            lock_acquired.set()
+            release_lock.wait(10)
+            locker.execute("COMMIT")
+
+    holder = threading.Thread(target=hold_exclusive_lock, daemon=True)
+    holder.start()
+    assert lock_acquired.wait(4)
+
+    profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+    called = []
+
+    def respond(_call):
+        called.append(True)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"记忆库锁定时已快速降级回复。"}}'}}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            event = Observation.model_validate(data() | {"completedCommissions": ["vq_lock_check"]})
+            started = time.monotonic()
+            result = await choose(client, profile, event, 1.0, memory_file=str(mem_path))
+            return result, time.monotonic() - started
+
+    try:
+        result, elapsed = asyncio.run(run())
+    finally:
+        release_lock.set()
+        holder.join(4)
+
+    assert result == Reply(kind="reply", text="记忆库锁定时已快速降级回复。")
+    assert called == [True]
+    # Must fail fast within recall_cap (~0.4s) and finish well below SQLite's 5s default and our 1.0s turn budget.
     assert elapsed < 1.0

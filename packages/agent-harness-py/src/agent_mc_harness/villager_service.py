@@ -697,12 +697,13 @@ class VillagerTurnBody(BaseBody):
         return self.receipt(request_id, action.verb, "completed", data={"eventId": self.event_id, "text": text})
 
 
-async def village_memory(path: str | None, identity: BodyIdentity, request: Observation) -> list[str]:
+async def village_memory(path: str | None, identity: BodyIdentity, request: Observation, *, timeout: float = 3.0) -> list[str]:
     if path is None:
         return []
     memory = None
     try:
-        memory = MemoryRouter(LocalMemory(path))
+        local = await asyncio.to_thread(LocalMemory, path, timeout=timeout)
+        memory = MemoryRouter(local)
         scope = identity.group_id()
         observed = datetime.fromtimestamp(request.scene.observed_at / 1000, UTC)
         for quest in dict.fromkeys(request.completed_commissions):
@@ -757,7 +758,7 @@ async def choose(
     # Cap memory recall wait against the unified deadline while leaving >0.5s margin for model execution.
     recall_cap = min(3.0, memory_budget * 0.4, max(0.05, memory_budget - 0.6))
     try:
-        recalled = await asyncio.wait_for(village_memory(memory_file, body.identity(), request), recall_cap)
+        recalled = await asyncio.wait_for(village_memory(memory_file, body.identity(), request, timeout=recall_cap), recall_cap)
     except TimeoutError:
         log.warning("resident %s village memory recall timed out after %.2fs", request.resident_id, recall_cap)
         recalled = []
@@ -1155,6 +1156,8 @@ def main() -> int:
     try:
         settings = settings_at(args.config)
         secret = read_token(settings.token_file, "VILLAGER_HARNESS_KEY")
+        model_secret = read_token(settings.model_token_file, "VILLAGER_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
+        resolve_model_routes(settings, model_secret)
         if args.check:
             req = urllib.request.Request(f"http://127.0.0.1:{settings.port}{HEALTH}", headers={"Authorization": "Bearer " + secret})
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=3) as response:
@@ -1173,7 +1176,6 @@ def main() -> int:
                 raise ValueError("unexpected harness service")
             print(json.dumps(health))
             return 0
-        model_secret = read_token(settings.model_token_file, "VILLAGER_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
         if settings.memory_file is None:
             settings = settings.model_copy(update={"memory_file": str(args.config.resolve().with_name("villager-memory.sqlite3"))})
         with Server(settings, secret, model_secret) as server:
