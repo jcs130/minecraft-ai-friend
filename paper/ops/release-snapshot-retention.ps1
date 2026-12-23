@@ -84,7 +84,7 @@ function Write-ReleaseRetentionJournal([string]$Path,$Value) {
  try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
 }
 
-function Invoke-ReleaseSnapshotRetention([string]$BackupRoot,[datetimeoffset]$AsOf=[datetimeoffset]::Now,[switch]$PlanOnly) {
+function Invoke-ReleaseSnapshotRetention([string]$BackupRoot,[datetimeoffset]$AsOf=[datetimeoffset]::Now,[switch]$PlanOnly,[int]$MaxAttempts=[int]::MaxValue) {
  $full=[IO.Path]::GetFullPath($BackupRoot).TrimEnd('\')
  if($full-cne'F:\MC-backups'){throw 'Unreviewed release backup root'}
  if((Get-Item -LiteralPath $full -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){throw 'Linked backup root'}
@@ -98,7 +98,15 @@ function Invoke-ReleaseSnapshotRetention([string]$BackupRoot,[datetimeoffset]$As
  if(Test-Path -LiteralPath $journalRoot){if((Get-Item -LiteralPath $journalRoot -Force).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){throw 'Linked retention journal'}}
  else{New-Item -ItemType Directory -Path $journalRoot -ErrorAction Stop|Out-Null}
  $result=@()
- foreach($old in $plan.Expired){
+ # Rotate bounded runs daily so a persistent failure cannot monopolize a stable queue.
+ $queue=$plan.Expired
+ $offset=0
+ if($queue.Count -gt $MaxAttempts -and $queue.Count -gt 0){
+  $queue=@($queue | Sort-Object Name)
+  $offset=($AsOf.Date.Ticks / [TimeSpan]::TicksPerDay) % $queue.Count
+ }
+ for($i=0; $i -lt $queue.Count -and $i -lt $MaxAttempts; $i++){
+  $old=$queue[($offset+$i) % $queue.Count]
   try{
    Relocation-AssertCold
    $target=[IO.Path]::GetFullPath($old.Path).TrimEnd('\')
@@ -117,5 +125,5 @@ function Invoke-ReleaseSnapshotRetention([string]$BackupRoot,[datetimeoffset]$As
    $result+=,@{name=$old.Name;removed=$true}
   }catch{$result+=,@{name=$old.Name;removed=$false;error=$_.Exception.Message}}
  }
- return [pscustomobject]@{Root=$full;RecoveryPair=$pair;Kept=$plan.Keep.Count;Results=$result;Ignored=$plan.Ignored}
+ return [pscustomobject]@{Root=$full;RecoveryPair=$pair;Kept=$plan.Keep.Count;Results=$result;Ignored=$plan.Ignored;Deferred=($plan.Expired.Count-$result.Count)}
 }

@@ -15,7 +15,8 @@ Check 'calendar cutoff expires' ($kept-notcontains'old')
 Check 'exact recovery window' ($kept.Count-eq 6)
 Check 'empty plans work' (@(Select-ReleaseSnapshotKeep @() $asOf).Count-eq 0)
 
-$temp=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ('qd-release-retention-'+[guid]::NewGuid().ToString('N'))))
+$tempRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$temp=Join-Path $tempRoot ('qd-release-retention-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp|Out-Null
 [IO.File]::WriteAllText((Join-Path $temp 'FIXTURE_ONLY'),'isolated retention test')
 try{
@@ -44,7 +45,7 @@ try{
  $rejected=$false;try{Invoke-ReleaseSnapshotRetention -BackupRoot $temp}catch{$rejected=$_.Exception.Message-eq'Unreviewed release backup root'}
  Check 'executor refuses nonproduction roots before touching contents' $rejected
 }finally{
- if([IO.Path]::GetDirectoryName($temp)-cne[IO.Path]::GetTempPath().TrimEnd('\')-or-not(Test-Path -LiteralPath (Join-Path $temp 'FIXTURE_ONLY'))){throw 'Unsafe test cleanup'}
+ if([IO.Path]::GetDirectoryName($temp)-cne$tempRoot-or-not(Test-Path -LiteralPath (Join-Path $temp 'FIXTURE_ONLY'))){throw 'Unsafe test cleanup'}
  Remove-Item -LiteralPath $temp -Recurse -Force
 }
 
@@ -64,7 +65,10 @@ try{
  $fake=[pscustomobject]@{Name=$fakeName;Path=('F:\MC-backups\'+$fakeName);CreatedAt=$asOf.AddDays(-30);Pinned=$false;Resume=$false;MetadataSha256=('A'*64);Journal=('F:\MC-backups\.release-retention\'+$fakeName+'.json')}
  $events=[Collections.Generic.List[string]]::new();$fault=''
  function Get-Item {return [pscustomobject]@{Attributes=[IO.FileAttributes]::Directory}}
- function Get-ReleaseSnapshotPlan {return [pscustomobject]@{Expired=@($fake);Keep=@('retained');Ignored=@()}}
+ $other=$fake.PSObject.Copy()
+ foreach($field in 'Name','Path','Journal'){$other.$field=$other.$field.Replace('-r1','-r2')}
+ $candidates=@($fake,$other)
+ function Get-ReleaseSnapshotPlan {return [pscustomobject]@{Expired=$candidates;Keep=@('retained');Ignored=@()}}
  function Relocation-AssertCold {$events.Add('cold')}
  function Assert-ReleaseRecoverySnapshot {if($fault-eq'pair'){throw 'BAD_PAIR'};return '20261107-040000'}
  function Resolve-Path {param($LiteralPath)return [pscustomobject]@{ProviderPath=$LiteralPath}}
@@ -75,9 +79,18 @@ try{
  function Rename-Item {$events.Add('withdraw-complete')}
  function Remove-Item {$events.Add('delete');if($fault-eq'delete'){throw 'DELETE_FAILURE'}}
  function New-Item {throw 'Unexpected directory write in virtual fixture'}
- $r=Invoke-ReleaseSnapshotRetention -BackupRoot 'F:\MC-backups' -AsOf $asOf
+ $r=Invoke-ReleaseSnapshotRetention -BackupRoot ([IO.Path]::GetDirectoryName($fake.Path)) -AsOf $asOf -MaxAttempts 1
+ Check 'bounded release cleanup reports remaining work' ($r.Results.Count -eq 1 -and $r.Deferred -eq 1)
  Check 'normal cleanup commits completion after deletion' ($r.Results[0].removed-and$events.IndexOf('journal-removed')-gt$events.IndexOf('delete'))
  Check 'durable intent precedes withdrawing complete marker and deletion' ($events.IndexOf('journal-pruning')-lt$events.IndexOf('withdraw-complete')-and$events.IndexOf('withdraw-complete')-lt$events.IndexOf('delete'))
+ $root=[IO.Path]::GetDirectoryName($fake.Path)
+ $fault='delete';$events.Clear()
+ $failed=Invoke-ReleaseSnapshotRetention -BackupRoot $root -AsOf $asOf -MaxAttempts 1
+ Check 'failed deletion consumes the only attempt' ($failed.Results.Count -eq 1 -and -not $failed.Results[0].removed -and $failed.Deferred -eq 1 -and @($events -eq 'delete').Count -eq 1)
+ $fault='';$candidates=@($other,$fake)
+ $next=Invoke-ReleaseSnapshotRetention -BackupRoot $root -AsOf $asOf.AddDays(1) -MaxAttempts 1
+ Check 'next day tries another snapshot regardless of enumeration order' ($next.Results.Count -eq 1 -and $next.Results[0].removed -and $next.Results[0].name -ne $failed.Results[0].name)
+ $candidates=@($fake)
  foreach($mode in @('journal','metadata','pin','link')){
   $fault=$mode;$events.Clear();$r=Invoke-ReleaseSnapshotRetention -BackupRoot 'F:\MC-backups' -AsOf $asOf
   Check ($mode+' failure prevents deletion') (-not$r.Results[0].removed-and-not$events.Contains('delete'))

@@ -10,21 +10,25 @@ $script:taskMessages=@()
 function Log([string]$message){$script:taskMessages+=$message}
 function Listener { return $true }
 function CompleteSnapshots([string]$path){throw 'An online native backup root must not even be enumerated.'}
-$backupRoot='F:\MC-backups\scheduled'
+$taskTemp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+$backupRoot=Join-Path $taskTemp ('retention-offline-fixture-'+[guid]::NewGuid().ToString('N'))
 PruneSnapshots $backupRoot
-Check ($script:taskMessages.Count -eq 1) 'Online F: pruning was not deferred'
+PruneReleaseSnapshots $backupRoot
+Check ($script:taskMessages.Count -eq 2) 'Both online cleanup paths must defer'
 Check (@($script:taskMessages | Where-Object {$_ -notlike '*deferred until Paper is stopped*'}).Count -eq 0) 'Missing clear deferral receipt'
 
 # Restore native selection, then exercise only a private fixture. Actual
 # removal is mocked so a failure leaves the explicit interrupted marker.
 Invoke-Expression $taskFunctions
-$taskRoot=Join-Path 'E:\MC\ops\repairs' ('retention-offline-fixture-'+[guid]::NewGuid().ToString('N'))
+function Listener { return $false }
+$taskRoot=$backupRoot
 New-Item -ItemType Directory -Path $taskRoot | Out-Null
 $taskFixtures=@{
  '20261029-010000'=@('.complete');'20261028-230739'=@('.complete');'20261028-152444'=@('.complete');
  '20261015-030000'=@('.complete');'20261018-030000'=@('.pruning');
  '20261019-030000'=@('.pruning','.keep');'20261020-030000'=@('.pruning','.pinned');
- '20261017-030000'=@();'not-a-snapshot'=@('.pruning')
+ '20261017-030000'=@();'not-a-snapshot'=@('.pruning');'20261023-020000'=@();
+ '20261012-030000'=@('.complete','.keep');'20261013-030000'=@('.complete','.pinned')
 }
 foreach($taskName in $taskFixtures.Keys){
  $taskFolder=Join-Path $taskRoot $taskName;New-Item -ItemType Directory -Path $taskFolder | Out-Null
@@ -40,8 +44,20 @@ PruneSnapshots $taskRoot ([datetime]'2026-10-29T01:00:00')
 Check ($script:taskRemovals.Count -eq 2) 'Expected only one expired snapshot and one interrupted prune'
 Check ($script:taskRemovals -contains ('\\?\'+(Join-Path $taskRoot '20261018-030000'))) 'Interrupted native prune was not resumed'
 Check (Test-Path -LiteralPath (Join-Path $taskRoot '20261015-030000/.pruning')) 'Expired backup still advertised as complete'
-Check (@(CompleteSnapshots $taskRoot).Count -eq 3) 'Newest three complete recovery points changed'
-Check (@(Get-ChildItem -LiteralPath $taskRoot -Directory).Count -eq 9) 'Fixture removal should be fully mocked'
+Check (@(CompleteSnapshots $taskRoot).Count -eq 5) 'Newest three and two pins must survive'
+Check (@(Get-ChildItem -LiteralPath $taskRoot -Directory).Count -eq 12) 'Fixture removal should be fully mocked'
+$warnings=@($script:taskMessages -like 'WARN stale incomplete*')
+Check ($warnings.Count -eq 1 -and $warnings[0] -like '*20261017-030000') 'Only stale unmarked partials should warn'
+# Resume both simulated interruptions with real deletion inside the temporary fixture only.
+Microsoft.PowerShell.Management\Remove-Item -LiteralPath Function:\Remove-Item
+PruneSnapshots $taskRoot ([datetime]'2026-10-29T01:00:00')
+Check (@(Get-ChildItem -LiteralPath $taskRoot -Directory).Count -eq 10) 'Two interrupted snapshots should be gone'
+foreach($name in $taskFixtures.Keys){
+ if($name -notin @('20261015-030000','20261018-030000')){
+  Check (Test-Path -LiteralPath (Join-Path $taskRoot $name)) ('Unexpected removal: '+$name)
+ }
+}
+Microsoft.PowerShell.Management\Remove-Item -LiteralPath $taskRoot -Recurse -Force
 
 $taskTokens=$null;$taskErrors=$null
 $taskAst=[System.Management.Automation.Language.Parser]::ParseInput($taskText,[ref]$taskTokens,[ref]$taskErrors)
