@@ -12,31 +12,37 @@ import sqlite3
 import threading
 import time
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 import httpx
-from pydantic import Field, ValidationError
+from pydantic import AliasChoices, Field, ValidationError
 
 from .guide_feedback import merchant_supply_answer
+from .models import BodyIdentity, Scope, WorldRef
 from .npc import ModelClient
-from .qwenpaw_decisions import ProviderBackoff
 from .resident_lines import Candidate, Library, may_save_reply, needs_live_facts, reusable_context, select_line, shortlist, social_reply
 from .resident_roster import Personality, ResidentRoster
+from .resident_tools import validate_local_plugins_dir
 from .typed_choice import SystemOneClient
 from .villager_service import (
+    DECISION_HTTP_WINDOW_SECONDS,
     EVENT_ID,
     KEY,
     MAX_AGE_MS,
     MAX_BYTES,
     MODEL,
+    MODEL_NAME,
     UUID,
     Continue,
+    FallbackProviderSettings,
     Handler,
     MemoryTurn,
+    ModelAuth,
+    ModelBackoffPool,
+    ModelRoute,
     Observation,
     Profile,
     Reply,
@@ -44,11 +50,15 @@ from .villager_service import (
     Server,
     ServiceError,
     Strict,
+    ThinkingControl,
     Worksites,
     choose,
     envelope,
     read_token,
+    remember_dialogue_turn,
+    resolve_model_routes,
     strict_json,
+    validate_model_settings,
 )
 
 DECIDE = "/v1/resident/decide"
@@ -56,7 +66,7 @@ OUTCOME = "/v1/resident/outcome"
 STATUS = "/v1/resident/status"
 HEALTH = "/v1/resident/health"
 WINDOW_MS = 7 * 24 * 60 * 60 * 1000
-RECENT_LIMIT = 4
+RECENT_LIMIT = 6
 REUSABLE_LIMIT = 12
 Outcome = Literal[
     "reply_delivered",
@@ -142,10 +152,18 @@ class Settings(Strict):
     port: int = Field(default=19122, ge=1, le=65535)
     roster_file: str = Field(alias="rosterFile")
     journal_file: str = Field(alias="journalFile")
+    memory_file: str | None = Field(default=None, alias="memoryFile")
+    plugins_dir: str | None = Field(default=None, alias="pluginsDir")
     token_file: str | None = Field(default=None, alias="tokenFile")
     model_token_file: str | None = Field(default=None, alias="modelTokenFile")
     model_base_url: str = Field(default="http://127.0.0.1:4000/v1", alias="modelBaseUrl")
+    model: MODEL_NAME = Field(default=MODEL, validation_alias=AliasChoices("model", "modelName"))
+    model_auth: ModelAuth = Field(default="bearer", alias="modelAuth")
+    thinking_control: ThinkingControl = Field(default="top_level", alias="thinkingControl")
     model_timeout_seconds: float = Field(default=11, alias="modelTimeoutSeconds", ge=1, le=13)
+    fallback_models: list[MODEL_NAME] = Field(default_factory=list, alias="fallbackModels", max_length=4)
+    fallback_provider_file: str | None = Field(default=None, alias="fallbackProviderFile")
+    fallback_providers: list[FallbackProviderSettings] = Field(default_factory=list, alias="fallbackProviders", max_length=4)
     workers: int = Field(default=3, ge=1, le=6)
     reply_library_file: str | None = Field(default=None, alias="replyLibraryFile")
     selector: SelectorSettings | None = None
@@ -153,18 +171,21 @@ class Settings(Strict):
 
 def settings_at(path: Path) -> Settings:
     settings = Settings.model_validate(strict_json(path.read_bytes()))
-    url = urlsplit(settings.model_base_url)
-    if (
-        (url.scheme, url.hostname, url.path) != ("http", "127.0.0.1", "/v1")
-        or not url.port
-        or url.username
-        or url.password
-        or url.query
-        or url.fragment
-    ):
-        raise ValueError("modelBaseUrl must be an explicit loopback OpenAI /v1 base URL")
+    validate_model_settings(
+        model_base_url=settings.model_base_url,
+        model=settings.model,
+        model_auth=settings.model_auth,
+        model_token_file=settings.model_token_file,
+        fallback_models=settings.fallback_models,
+        fallback_provider_file=settings.fallback_provider_file,
+        fallback_providers=settings.fallback_providers,
+    )
     if not all(Path(value).is_absolute() for value in (settings.roster_file, settings.journal_file)):
         raise ValueError("roster and journal require absolute local paths")
+    if settings.memory_file is not None and not Path(settings.memory_file).is_absolute():
+        raise ValueError("memoryFile must be an absolute local path")
+    if settings.plugins_dir is not None:
+        validate_local_plugins_dir(settings.plugins_dir)
     if (settings.reply_library_file is None) != (settings.selector is None):
         raise ValueError("replyLibraryFile and selector must be configured together")
     if settings.reply_library_file is not None and not Path(settings.reply_library_file).is_absolute():
@@ -185,6 +206,7 @@ class DialogueJournal:
 
     def __init__(self, path: str):
         self.path = path
+        self._deadline = threading.local()
         with closing(self.connection()) as db:
             db.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -209,8 +231,21 @@ class DialogueJournal:
                     WHERE reuse_context IS NOT NULL AND outcome='reply_delivered'
                 """)
 
+    @contextmanager
+    def deadline_scope(self, deadline: float):
+        previous = getattr(self._deadline, "value", None)
+        self._deadline.value = deadline
+        try:
+            yield
+        finally:
+            self._deadline.value = previous
+
     def connection(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=3)
+        timeout = 3.0
+        active_deadline = getattr(self._deadline, "value", None)
+        if active_deadline is not None:
+            timeout = min(3.0, max(0.05, active_deadline - time.monotonic() - 0.25))
+        db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         return db
 
@@ -310,7 +345,7 @@ class DialogueJournal:
                 "receivedAt": row["received_at"],
             }
 
-    def finish(self, delivery: Delivery) -> None:
+    def finish(self, delivery: Delivery) -> tuple[str, str, int] | None:
         with closing(self.connection()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             row = self.original(db, delivery)
@@ -332,11 +367,11 @@ class DialogueJournal:
                         delivery.outcome,
                     ),
                 )
-                return
+                return None
             if row["outcome"] is not None:
                 if row["outcome"] != delivery.outcome:
                     raise ServiceError(409, "event_already_finished")
-                return
+                return None
             if delivery.outcome == "reply_delivered" and row["received_at"] < int(time.time() * 1000) - MAX_AGE_MS:
                 raise ServiceError(409, "event_timed_out")
             if (
@@ -347,6 +382,9 @@ class DialogueJournal:
             ):
                 raise ServiceError(409, "decision_outcome_mismatch")
             if delivery.outcome == "reply_delivered":
+                question = row["question"]
+                answer = row["answer"]
+                received_at = int(row["received_at"])
                 db.execute("UPDATE resident_turns SET outcome=? WHERE event_id=?", (delivery.outcome, delivery.event_id))
                 db.execute(
                     """
@@ -368,26 +406,39 @@ class DialogueJournal:
                 """,
                     (delivery.character_id, delivery.speaker_uuid, RECENT_LIMIT),
                 )
+                if isinstance(question, str) and isinstance(answer, str) and question and answer:
+                    return (question, answer, received_at)
+                return None
             else:
                 db.execute(
                     "UPDATE resident_turns SET outcome=?,question=NULL,answer=NULL WHERE event_id=?", (delivery.outcome, delivery.event_id)
                 )
+                return None
 
 
 class ResidentDecisions:
-    def __init__(self, settings: Settings, roster: ResidentRoster, model_token: str):
+    def __init__(self, settings: Settings, roster: ResidentRoster, model_token: str | None):
         self.settings = settings
         self.profiles = {profile.character_id: profile for profile in roster.residents}
         self.model_token = model_token
-        self.provider_backoff = ProviderBackoff()
+        self.model_routes = resolve_model_routes(settings, model_token)
+        self.backoff_pool = ModelBackoffPool()
+        self.provider_backoff = self.backoff_pool.for_route(self.model_routes[0])
         self.library = (
             Library.read(Path(settings.reply_library_file), {row.body.resident_id for row in roster.residents})
             if settings.reply_library_file is not None
             else None
         )
         self.journal = DialogueJournal(settings.journal_file)
+        self._turn_deadline = threading.local()
         self.lanes = {key: threading.Lock() for key in self.profiles}
         self.slots = threading.BoundedSemaphore(settings.workers)
+
+    def _deadline_for(self, observed_at_ms: int) -> float:
+        now_mono = time.monotonic()
+        age_budget = MAX_AGE_MS / 1000 - (time.time() - observed_at_ms / 1000)
+        total_budget = min(self.settings.model_timeout_seconds, DECISION_HTTP_WINDOW_SECONDS, age_budget)
+        return now_mono + max(0.0, total_budget)
 
     def identity(self, request: EventKey):
         resident = self.profiles.get(request.character_id)
@@ -395,8 +446,41 @@ class ResidentDecisions:
             raise ServiceError(403, "resident_identity_mismatch")
         return resident
 
+    def record_outcome(self, delivery: Delivery) -> None:
+        resident = self.identity(delivery)
+        delivered = self.journal.finish(delivery)
+        if delivered is None or self.settings.memory_file is None:
+            return
+        question, answer, received_at = delivered
+        body_identity = BodyIdentity(
+            kind="villager",
+            body_id=delivery.body_uuid,
+            name=resident.display_name,
+            world=WorldRef(server_id="qiandengji", dimension=resident.body.world or "minecraft:overworld"),
+            scope=Scope(
+                realm="qiandengji",
+                account=delivery.speaker_uuid,
+                agent=resident.body.resident_id,
+                character=delivery.character_id,
+            ),
+        )
+        asyncio.run(
+            remember_dialogue_turn(
+                self.settings.memory_file,
+                body_identity,
+                delivery.event_id,
+                question,
+                answer,
+                received_at,
+                timeout=1.0,
+            )
+        )
+
     async def evaluate(self, profile: Profile, observation: Observation) -> Reply | Continue:
-        deadline = time.monotonic() + self.settings.model_timeout_seconds
+        # Use the end-to-end absolute deadline established at decide() entry (before claim/recent).
+        deadline = getattr(self._turn_deadline, "value", None)
+        if deadline is None:
+            deadline = self._deadline_for(observation.scene.observed_at)
         resident = self.profiles[profile.memory_character_id]
         directions = merchant_supply_answer(resident.body.resident_id, observation.utterance)
         if directions and not observation.scene.sleeping:
@@ -413,20 +497,58 @@ class ResidentDecisions:
             historical = self.journal.reusable(observation, resident.character_id, context, int(time.time() * 1000))
             candidates = shortlist(observation, authored, historical)
             if candidates:
-                time_left = MAX_AGE_MS / 1000 - (time.time() - observation.scene.observed_at / 1000)
-                timeout = min(selector.timeout_seconds, time_left - 0.5, deadline - time.monotonic() - 0.5)
+                timeout = min(selector.timeout_seconds, deadline - time.monotonic() - 0.5)
                 selected = await pick_candidate(selector, observation, candidates, timeout)
-                if selected is not None and time.time() * 1000 - observation.scene.observed_at < MAX_AGE_MS:
+                if selected is not None and time.monotonic() < deadline:
                     return ResidentReply(kind="reply", text=selected.text, audio_scope=selected.audio_scope)
         can_reuse = library is not None and selector is not None and interchangeable
-        model = ModelClient(self.settings.model_base_url, self.model_token, backoff=self.provider_backoff)
+        primary = self.model_routes[0]
+        clients: list[ModelClient] = []
         try:
-            choice = await choose(model, profile, observation, max(0, deadline - time.monotonic()), review_reuse=can_reuse)
+            primary_client = ModelClient(
+                primary.base_url,
+                primary.api_key,
+                backoff=self.backoff_pool.for_route(primary),
+                allow_unauthenticated_loopback=primary.allow_unauthenticated_loopback,
+            )
+            clients.append(primary_client)
+            fallbacks: list[tuple[ModelRoute, ModelClient]] = []
+            for route in self.model_routes[1:]:
+                fb_client = ModelClient(
+                    route.base_url,
+                    route.api_key,
+                    backoff=self.backoff_pool.for_route(route),
+                    allow_unauthenticated_loopback=route.allow_unauthenticated_loopback,
+                )
+                clients.append(fb_client)
+                fallbacks.append((route, fb_client))
+            extra: dict[str, Any] = {}
+            if self.settings.memory_file is not None:
+                extra["memory_file"] = self.settings.memory_file
+            if self.settings.plugins_dir is not None:
+                extra["plugins_dir"] = self.settings.plugins_dir
+            if primary.model != MODEL:
+                extra["model_name"] = primary.model
+            if primary.thinking_control != "top_level":
+                extra["thinking_control"] = primary.thinking_control
+            if fallbacks:
+                extra["fallback_clients"] = fallbacks
+            if primary.base_url != "http://127.0.0.1:4000/v1" or primary.model != MODEL or fallbacks:
+                extra["primary_route"] = primary
+            choice = await choose(
+                primary_client,
+                profile,
+                observation,
+                max(0.0, deadline - time.monotonic()),
+                review_reuse=can_reuse,
+                **extra,
+            )
             if isinstance(choice, Reply) and choice.reusable and can_reuse and may_save_reply(choice.text):
                 return ResidentReply(kind="reply", text=choice.text, audio_scope="private", reusable=True)
             return choice
         finally:
-            await model.close()
+            for client in clients:
+                await client.close()
 
     def decide(self, request: Turn) -> dict[str, Any]:
         resident = self.identity(request)
@@ -439,6 +561,8 @@ class ResidentDecisions:
             raise ServiceError(403, "resident_cannot_speak")
         if request.worksites is not None and resident.driver != "folkways_native":
             raise ServiceError(422, "invalid_worksites_source")
+        # Establish the unified end-to-end deadline before SQLite claim/recent and model execution.
+        deadline = self._deadline_for(request.observed_at)
         scene = Scene(
             name=resident.display_name,
             profession=request.profession,
@@ -457,33 +581,39 @@ class ResidentDecisions:
             if not self.slots.acquire(blocking=False):
                 raise ServiceError(429, "resident_service_busy")
             try:
-                self.journal.claim(request, now)
-                profile = ResidentProfile(
-                    residentId=resident.body.resident_id,
-                    bodyUuid=request.body_uuid,
-                    characterId=request.character_id,
-                    persona=resident.personality,
-                )
-                observation = Observation(
-                    schemaVersion=1,
-                    residentId=profile.resident_id,
-                    bodyUuid=request.body_uuid,
-                    speakerUuid=request.speaker_uuid,
-                    eventId=request.event_id,
-                    channel=request.channel,
-                    persona="",
-                    scene=scene,
-                    utterance=request.utterance,
-                    conciseMemory=self.journal.recent(request, now),
-                )
-                choice = asyncio.run(self.evaluate(profile, observation))
-                context = reusable_context(resident, observation) if isinstance(choice, ResidentReply) and choice.reusable else None
-                if not self.journal.decision(request, choice, context):
-                    raise ServiceError(409, "event_already_finished")
-                result = envelope(request.event_id, choice)
-                if isinstance(choice, ResidentReply):
-                    result["decision"]["reuseAudio"] = choice.audio_scope
-                return result
+                with self.journal.deadline_scope(deadline):
+                    self.journal.claim(request, now)
+                    profile = ResidentProfile(
+                        residentId=resident.body.resident_id,
+                        bodyUuid=request.body_uuid,
+                        characterId=request.character_id,
+                        persona=resident.personality,
+                    )
+                    observation = Observation(
+                        schemaVersion=1,
+                        residentId=profile.resident_id,
+                        bodyUuid=request.body_uuid,
+                        speakerUuid=request.speaker_uuid,
+                        eventId=request.event_id,
+                        channel=request.channel,
+                        persona="",
+                        scene=scene,
+                        utterance=request.utterance,
+                        conciseMemory=self.journal.recent(request, now),
+                    )
+                    previous_deadline = getattr(self._turn_deadline, "value", None)
+                    self._turn_deadline.value = deadline
+                    try:
+                        choice = asyncio.run(self.evaluate(profile, observation))
+                    finally:
+                        self._turn_deadline.value = previous_deadline
+                    context = reusable_context(resident, observation) if isinstance(choice, ResidentReply) and choice.reusable else None
+                    if not self.journal.decision(request, choice, context):
+                        raise ServiceError(409, "event_already_finished")
+                    result = envelope(request.event_id, choice)
+                    if isinstance(choice, ResidentReply):
+                        result["decision"]["reuseAudio"] = choice.audio_scope
+                    return result
             finally:
                 self.slots.release()
         finally:
@@ -491,7 +621,7 @@ class ResidentDecisions:
 
 
 class ResidentServer(Server):
-    def __init__(self, settings: Settings, secret: str, model_token: str, roster: ResidentRoster):
+    def __init__(self, settings: Settings, secret: str, model_token: str | None, roster: ResidentRoster):
         self.secret = ("Bearer " + secret).encode()
         self.decisions = ResidentDecisions(settings, roster, model_token)
         self.roster_revision = revision(roster)
@@ -511,7 +641,7 @@ class ResidentHandler(Handler):
                 {
                     "ready": True,
                     "runtime": "resident_dialogue",
-                    "model": MODEL,
+                    "model": self.server.decisions.settings.model,
                     "residents": len(self.server.decisions.profiles),
                     "rosterRevision": self.server.roster_revision,
                 },
@@ -549,8 +679,7 @@ class ResidentHandler(Handler):
                 body = decisions.decide(request)
             elif self.path == OUTCOME:
                 request = Delivery.model_validate(self.input())
-                decisions.identity(request)
-                decisions.journal.finish(request)
+                decisions.record_outcome(request)
                 body = {"schemaVersion": 1, "eventId": request.event_id, "outcome": request.outcome}
             elif self.path == STATUS:
                 request = EventKey.model_validate(self.input())
@@ -560,6 +689,13 @@ class ResidentHandler(Handler):
                 status, body = 404, {"error": "not_found"}
         except ServiceError as error:
             status, body = error.status, dict(error.body)
+            if error.status == 503:
+                logger.warning(
+                    "resident decision unavailable (model=%s, reason=%s, providerStatus=%s)",
+                    decisions.settings.model,
+                    error.body.get("reason", error.body.get("error", "unknown")),
+                    error.body.get("providerStatus", "unknown"),
+                )
         except (UnicodeError, ValueError, ValidationError, TimeoutError):
             status, body = 422, {"error": "invalid_observation"}
         except Exception as error:
@@ -596,12 +732,32 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--validate-config", action="store_true", help="Validate config, roster, credentials, routes, and pluginsDir offline")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     try:
         settings = settings_at(args.config)
         roster = ResidentRoster.model_validate(strict_json(Path(settings.roster_file).read_bytes()))
         secret = read_token(settings.token_file, "RESIDENT_DIALOGUE_KEY")
+        # Validate primary model credentials, pluginsDir, and all referenced fallback provider/token files offline.
+        model_token = read_token(settings.model_token_file, "RESIDENT_DIALOGUE_LLM_KEY") if settings.model_auth == "bearer" else None
+        routes = resolve_model_routes(settings, model_token)
+        if settings.plugins_dir is not None:
+            validate_local_plugins_dir(settings.plugins_dir, require_exists=True)
+        if args.validate_config:
+            print(
+                json.dumps(
+                    {
+                        "valid": True,
+                        "runtime": "resident_dialogue",
+                        "model": settings.model,
+                        "fallbacks": len(routes) - 1,
+                        "residents": len(roster.residents),
+                        "rosterRevision": revision(roster),
+                    }
+                )
+            )
+            return 0
         if args.check:
             request = urllib.request.Request(f"http://127.0.0.1:{settings.port}{HEALTH}", headers={"Authorization": "Bearer " + secret})
             with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=3) as response:
@@ -609,17 +765,32 @@ def main() -> int:
             expected = {
                 "ready": True,
                 "runtime": "resident_dialogue",
-                "model": MODEL,
+                "model": settings.model,
                 "residents": len(roster.residents),
                 "rosterRevision": revision(roster),
             }
             if health != expected:
+                if isinstance(health, dict) and health.get("ready") is True and health.get("runtime") == "resident_dialogue":
+                    drifted = [k for k in ("model", "residents", "rosterRevision") if health.get(k) != expected.get(k)]
+                    logger.warning(
+                        "Resident dialogue health drifted on %s (live_model=%s expected_model=%s live_residents=%s expected_residents=%s)",
+                        ",".join(drifted) or "unknown",
+                        health.get("model"),
+                        expected["model"],
+                        health.get("residents"),
+                        expected["residents"],
+                    )
+                    return 2
                 raise ValueError("unexpected resident service")
             print(json.dumps(health))
             return 0
-        model_token = read_token(settings.model_token_file, "RESIDENT_DIALOGUE_LLM_KEY")
         with ResidentServer(settings, secret, model_token, roster) as server:
-            logger.info("Resident dialogue ready for %d identities", len(roster.residents))
+            logger.info(
+                "Resident dialogue ready for %d identities (model=%s, fallbacks=%d)",
+                len(roster.residents),
+                settings.model,
+                len(server.decisions.model_routes) - 1,
+            )
             server.serve_forever()
     except KeyboardInterrupt:
         return 0

@@ -793,14 +793,16 @@ def reviewed_steps(role: NpcRole, context: PlanContext, values: Any, *, enforce_
 
 class ModelClient:
     """Provider connection, not a second harness or a tool executor."""
-    def __init__(self, base_url: str, api_key: str, *, http=None, backoff=None):
+    def __init__(self, base_url: str, api_key: str | None, *, http=None, backoff=None, allow_unauthenticated_loopback: bool = False):
         url = urlsplit(base_url)
         loopback = url.scheme == "http" and url.hostname == "127.0.0.1"
-        if not (loopback or url.scheme == "https") or url.username or url.query or url.fragment or not api_key:
+        if not (loopback or url.scheme == "https") or url.username or url.password or url.query or url.fragment:
+            raise ValueError("reviewed_provider_endpoint_required")
+        if not api_key and not (loopback and allow_unauthenticated_loopback):
             raise ValueError("reviewed_provider_endpoint_required")
         self.backoff = backoff or ProviderBackoff()
         self.base = base_url.rstrip("/")
-        self.headers = {"Authorization": "Bearer " + api_key}
+        self.headers = {"Authorization": "Bearer " + api_key} if api_key else {}
         self.http = http or httpx.AsyncClient(trust_env=False, follow_redirects=False)
 
     async def request(self, route: str, payload: dict, timeout: float):

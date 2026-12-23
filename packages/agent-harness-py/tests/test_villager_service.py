@@ -235,3 +235,281 @@ def test_actual_http_ingress_identity_freshness_and_replay(monkeypatch):
         finally:
             server.shutdown()
             thread.join(timeout=4)
+
+
+def test_villager_settings_custom_model_thinking_control_and_failover(tmp_path, monkeypatch):
+    import agent_mc_harness.villager_service as vs
+
+    cfg_path = tmp_path / "villager-config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "profiles": [{"residentId": "qinghe", "bodyUuid": RESIDENT}],
+                "modelBaseUrl": "http://127.0.0.1:4000/v1",
+                "modelName": "qwen4-35b-a3b-nvfp4",
+                "thinkingControl": "chat_template_kwargs",
+                "fallbackModels": ["tokenplan/qwen3.8-flash"],
+                "modelTimeoutSeconds": 11,
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = vs.settings_at(cfg_path)
+    assert settings.model == "qwen4-35b-a3b-nvfp4"
+    assert settings.fallback_models == ["tokenplan/qwen3.8-flash"]
+
+    seen_payloads: list[dict] = []
+
+    def transport_handler(call: httpx.Request) -> httpx.Response:
+        payload = json.loads(call.content)
+        seen_payloads.append(payload)
+        if payload["model"] == "qwen4-35b-a3b-nvfp4":
+            return httpx.Response(429)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": '```json\n{"decision":{"kind":"reply","text":"委托板就在广场边。"}}\n```'}}
+                ]
+            },
+        )
+
+    real_model_client = vs.ModelClient
+
+    def mock_model_client(base_url, api_key, *, http=None, backoff=None, allow_unauthenticated_loopback=False):
+        return real_model_client(
+            base_url,
+            api_key,
+            http=httpx.AsyncClient(transport=httpx.MockTransport(transport_handler)),
+            backoff=backoff,
+            allow_unauthenticated_loopback=allow_unauthenticated_loopback,
+        )
+
+    monkeypatch.setattr(vs, "ModelClient", mock_model_client)
+    decisions = vs.Decisions(settings, KEY)
+    result = asyncio.run(decisions.evaluate(settings.profiles[0], Observation.model_validate(data())))
+    assert result == Reply(kind="reply", text="委托板就在广场边。")
+    assert [p["model"] for p in seen_payloads] == ["qwen4-35b-a3b-nvfp4", "tokenplan/qwen3.8-flash"]
+    # Primary uses chat_template_kwargs only; fallback does NOT inherit chat_template_kwargs
+    assert seen_payloads[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "enable_thinking" not in seen_payloads[0]
+    assert seen_payloads[1]["enable_thinking"] is False
+    assert "chat_template_kwargs" not in seen_payloads[1]
+
+
+def test_unified_deadline_bounds_hanging_memory_recall_and_preserves_model_budget(monkeypatch):
+    import agent_mc_harness.villager_service as vs
+
+    async def hanging_memory(_path, _identity, _request, *, timeout=3.0):
+        await asyncio.sleep(5.0)
+        return ["should never finish"]
+
+    monkeypatch.setattr(vs, "village_memory", hanging_memory)
+    profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+    called = []
+
+    def respond(_call):
+        called.append(True)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"记忆超时后仍按时回复。"}}'}}]})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            started = time.monotonic()
+            result = await choose(client, profile, Observation.model_validate(data()), 1.0)
+            return result, time.monotonic() - started
+
+    result, elapsed = asyncio.run(run())
+    assert result == Reply(kind="reply", text="记忆超时后仍按时回复。")
+    assert called == [True]
+    assert elapsed < 1.0
+
+
+def test_real_sqlite_write_lock_on_village_memory_degrades_within_budget_without_blocking_model(tmp_path, caplog):
+    from agent_mc_harness.memory.local import LocalMemory
+
+    mem_path = tmp_path / "locked-memory.sqlite3"
+    # Pre-initialize the real episodes table via LocalMemory so the lock hits INSERT/query directly.
+    init_mem = LocalMemory(mem_path)
+    asyncio.run(init_mem.close())
+
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_exclusive_lock():
+        with sqlite3.connect(mem_path, isolation_level=None) as locker:
+            locker.execute("BEGIN IMMEDIATE")
+            lock_acquired.set()
+            release_lock.wait(10)
+            locker.execute("COMMIT")
+
+    holder = threading.Thread(target=hold_exclusive_lock, daemon=True)
+    holder.start()
+    assert lock_acquired.wait(4)
+
+    profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+    asked: list[dict] = []
+
+    def respond(call):
+        asked.append(json.loads(json.loads(call.content)["messages"][1]["content"]))
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"记忆库锁定时已快速降级回复。"}}'}}]})
+
+    async def run_locked():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            event = Observation.model_validate(data() | {"completedCommissions": ["vq_lock_check"]})
+            return await choose(client, profile, event, 1.0, memory_file=str(mem_path))
+
+    async def run_unlocked():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            event = Observation.model_validate(
+                data() | {"eventId": "voice:after-unlock", "completedCommissions": ["vq_after_unlock"], "utterance": "vq_after_unlock 完成了吗？"}
+            )
+            return await choose(client, profile, event, 2.0, memory_file=str(mem_path))
+
+    with caplog.at_level("WARNING"):
+        started_outer = time.monotonic()
+        try:
+            locked_result = asyncio.run(run_locked())
+        finally:
+            release_lock.set()
+            holder.join(4)
+        elapsed_outer = time.monotonic() - started_outer
+
+        # Subsequent normal memory write/recall after lock release must succeed with zero ProgrammingError.
+        unlocked_result = asyncio.run(run_unlocked())
+
+    assert locked_result == Reply(kind="reply", text="记忆库锁定时已快速降级回复。")
+    assert unlocked_result == Reply(kind="reply", text="记忆库锁定时已快速降级回复。")
+    assert elapsed_outer < 1.0
+    assert "ProgrammingError" not in caplog.text
+    assert asked[0]["memories"] == []
+    assert any("vq_after_unlock" in fact for fact in asked[1]["memories"])
+
+
+def test_remember_dialogue_turn_is_idempotent_and_degrades_under_lock(tmp_path):
+    from agent_mc_harness.memory.local import LocalMemory
+    from agent_mc_harness.villager_service import remember_dialogue_turn
+
+    mem_path = tmp_path / "turn-memory.sqlite3"
+    init_mem = LocalMemory(mem_path)
+    asyncio.run(init_mem.close())
+    profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+    obs = Observation.model_validate(data())
+    identity = VillagerTurnBody(obs, profile).identity()
+
+    # 1. Idempotent by event_id
+    asyncio.run(remember_dialogue_turn(str(mem_path), identity, "evt-1", "有委托吗？", "记得按时来领委托。", obs.scene.observed_at, timeout=1.0))
+    asyncio.run(remember_dialogue_turn(str(mem_path), identity, "evt-1", "有委托吗？", "记得按时来领委托。", obs.scene.observed_at, timeout=1.0))
+    with sqlite3.connect(mem_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM episodes WHERE kind='resident_dialogue'").fetchone() == (1,)
+
+    # 2. Under active write lock, remember_dialogue_turn fails fast within bounded timeout without raising
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+
+    def hold_lock():
+        with sqlite3.connect(mem_path, isolation_level=None) as locker:
+            locker.execute("BEGIN IMMEDIATE")
+            lock_acquired.set()
+            release_lock.wait(10)
+            locker.execute("COMMIT")
+
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    assert lock_acquired.wait(4)
+    started = time.monotonic()
+    try:
+        asyncio.run(remember_dialogue_turn(str(mem_path), identity, "evt-2", "锁测试", "锁测试回复", obs.scene.observed_at, timeout=0.25))
+    finally:
+        release_lock.set()
+        holder.join(4)
+    assert time.monotonic() - started < 0.9
+
+
+def test_slow_tool_does_not_stall_asyncio_run_and_fallback_re_evaluates_use_tools(monkeypatch):
+    import agent_mc_harness.villager_service as vs
+
+    # 1. Slow synchronous tool (5s sleep) must be cancelled by daemon pool without blocking asyncio.run() teardown
+    def slow_tool(*_args, **_kwargs):
+        time.sleep(5.0)
+        return '{"ok":true}'
+
+    monkeypatch.setattr(vs, "execute_tool", slow_tool)
+    monkeypatch.setattr(vs, "load_character_dossier_prompt", lambda *a, **kw: "")
+    profile = Profile.model_validate({"residentId": "qinghe", "bodyUuid": RESIDENT})
+    rounds: list[dict] = []
+
+    def respond_slow_tool(call: httpx.Request) -> httpx.Response:
+        payload = json.loads(call.content)
+        rounds.append(payload)
+        if len(rounds) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "",
+                                "tool_calls": [
+                                    {"id": "tc_slow", "type": "function", "function": {"name": "lookup_waypoints", "arguments": "{}"}}
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        tool_msgs = [m for m in payload["messages"] if m.get("role") == "tool"]
+        assert tool_msgs and "tool_unavailable" in tool_msgs[0]["content"]
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"工具超时后已按时答复。"}}'}}]})
+
+    async def run_slow_tool():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond_slow_tool)) as transport:
+            client = ModelClient("http://127.0.0.1:4000/v1", KEY, http=transport)
+            return await choose(client, profile, Observation.model_validate(data()), 5.0, enable_tools=True)
+
+    started = time.monotonic()
+    res = asyncio.run(run_slow_tool())
+    elapsed_outer = time.monotonic() - started
+    assert res == Reply(kind="reply", text="工具超时后已按时答复。")
+    # Outer asyncio.run() must return immediately after tool_cap (~1.0s), NOT wait 5.0s for the background thread.
+    assert elapsed_outer < 2.5
+
+    # 2. When primary stalls and leaves < 4.0s for fallback, fallback attempt must re-evaluate use_tools -> False
+    fb_payloads: list[dict] = []
+
+    async def primary_stall(_call: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5.0)
+        return httpx.Response(200, json={})
+
+    def fallback_direct(call: httpx.Request) -> httpx.Response:
+        payload = json.loads(call.content)
+        fb_payloads.append(payload)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"decision":{"kind":"reply","text":"兜底直出 JSON。"}}'}}]})
+
+    async def run_re_eval():
+        p_route = vs.ModelRoute(base_url="http://127.0.0.1:4000/v1", model="primary-m", api_key=KEY, label="primary")
+        f_route = vs.ModelRoute(base_url="http://127.0.0.1:4000/v1", model="fallback-m", api_key=KEY, label="fallback-1")
+        async with (
+            httpx.AsyncClient(transport=httpx.MockTransport(primary_stall)) as t1,
+            httpx.AsyncClient(transport=httpx.MockTransport(fallback_direct)) as t2,
+        ):
+            c1 = ModelClient(p_route.base_url, KEY, http=t1)
+            c2 = ModelClient(f_route.base_url, KEY, http=t2)
+            # Total timeout 4.5s: primary starts with >=4.0s (tools on, capped at ~2.5s), leaving ~2.0s (<4.0s) for fallback -> tools OFF.
+            return await choose(
+                c1,
+                profile,
+                Observation.model_validate(data()),
+                4.5,
+                enable_tools=True,
+                primary_route=p_route,
+                fallback_clients=[(f_route, c2)],
+            )
+
+    assert asyncio.run(run_re_eval()) == Reply(kind="reply", text="兜底直出 JSON。")
+    assert len(fb_payloads) == 1
+    assert "tools" not in fb_payloads[0]
+    assert fb_payloads[0]["response_format"] == {"type": "json_object"}

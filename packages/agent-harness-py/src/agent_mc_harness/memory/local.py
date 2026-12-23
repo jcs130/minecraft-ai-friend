@@ -9,6 +9,8 @@ import asyncio
 import json
 import re
 import sqlite3
+import threading
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,35 +32,109 @@ def features(text: str) -> set[str]:
 class LocalMemory:
     name = "local"
 
-    def __init__(self, path: str | Path = ":memory:") -> None:
-        if str(path) != ":memory:":
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA synchronous=FULL")
-        self.db.execute("""CREATE TABLE IF NOT EXISTS episodes (group_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT, name TEXT, body TEXT,
-                           reference_time TEXT, actors TEXT, PRIMARY KEY (group_id, id))""")
-        columns = {row[1] for row in self.db.execute("PRAGMA table_info(episodes)")}
+    def __init__(self, path: str | Path = ":memory:", *, timeout: float = 5.0) -> None:
+        self.path = str(path)
+        self.timeout = max(0.05, float(timeout))
+        self._busy_ms = max(50, int(self.timeout * 1000))
+        self._is_memory = self.path == ":memory:"
+        self._lock = threading.Lock()
+        self._closed = False
+        self._memory_db: sqlite3.Connection | None = None
+        if not self._is_memory:
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            if self._is_memory:
+                self._memory_db = self._connect()
+                try:
+                    self._ensure_schema(self._memory_db)
+                except Exception:
+                    self._memory_db.close()
+                    self._memory_db = None
+                    raise
+            else:
+                conn = self._connect()
+                try:
+                    self._ensure_schema(conn)
+                finally:
+                    conn.close()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=self.timeout, check_same_thread=False)
+        try:
+            conn.execute(f"PRAGMA busy_timeout={self._busy_ms}")
+            if not self._is_memory:
+                mode = conn.execute("PRAGMA journal_mode").fetchone()
+                if not mode or str(mode[0]).lower() != "wal":
+                    conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=FULL")
+        except Exception:
+            conn.close()
+            raise
+        return conn
+
+    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(episodes)")}
+        if not columns:
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS episodes (group_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT, name TEXT, body TEXT,
+                   reference_time TEXT, actors TEXT, provenance TEXT, PRIMARY KEY (group_id, id))"""
+            )
+            return
         if "provenance" not in columns:
-            self.db.execute("ALTER TABLE episodes ADD COLUMN provenance TEXT")
-        self.lock = asyncio.Lock()
+            conn.execute("ALTER TABLE episodes ADD COLUMN provenance TEXT")
+
+    @contextmanager
+    def _session(self):
+        if self._is_memory:
+            with self._lock:
+                if self._closed or self._memory_db is None:
+                    raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+                yield self._memory_db
+            return
+        with self._lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        conn = self._connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def _add_sync(self, group_id: str, episode: MemoryEpisode) -> bool:
+        with self._session() as conn:
+            with conn:
+                cursor = conn.execute(
+                    "INSERT INTO episodes (group_id, id, kind, name, body, reference_time, actors, provenance)"
+                    " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (group_id,id) DO NOTHING",
+                    (
+                        group_id,
+                        episode.id,
+                        episode.kind,
+                        episode.name,
+                        episode.body,
+                        episode.reference_time.astimezone(UTC).isoformat(),
+                        json.dumps(episode.actors, ensure_ascii=False),
+                        json.dumps(episode.provenance, ensure_ascii=False),
+                    ),
+                )
+                inserted = cursor.rowcount == 1
+                if not inserted:
+                    previous = conn.execute(
+                        "SELECT kind,name,body FROM episodes WHERE group_id=? AND id=?",
+                        (group_id, episode.id),
+                    ).fetchone()
+                    if previous != (episode.kind, episode.name, episode.body):
+                        raise ValueError("memory_episode_id_conflict")
+                return inserted
 
     async def add(self, group_id: str, episode: MemoryEpisode, hints: list[str] | None = None) -> dict[str, Any]:
         check_group(group_id)
-        async with self.lock:
-            with self.db:
-                cursor = self.db.execute("INSERT INTO episodes (group_id, id, kind, name, body, reference_time, actors, provenance)"
-                                         " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT (group_id,id) DO NOTHING",
-                                         (group_id, episode.id, episode.kind, episode.name, episode.body,
-                                          episode.reference_time.astimezone(UTC).isoformat(), json.dumps(episode.actors, ensure_ascii=False),
-                                          json.dumps(episode.provenance, ensure_ascii=False)))
-                inserted = cursor.rowcount == 1
-                if not inserted:
-                    previous = self.db.execute("SELECT kind,name,body FROM episodes WHERE group_id=? AND id=?",
-                                               (group_id, episode.id)).fetchone()
-                    if previous != (episode.kind, episode.name, episode.body):
-                        raise ValueError("memory_episode_id_conflict")
+        inserted = await asyncio.to_thread(self._add_sync, group_id, episode)
         return {"stored": "local", "episode": episode.id, "inserted": inserted}
+
+    def _search_sync(self, sql: str, params: list[Any]) -> list[tuple[Any, ...]]:
+        with self._session() as conn:
+            return conn.execute(sql + " ORDER BY reference_time DESC LIMIT 2000", params).fetchall()
 
     async def search(self, group_id: str, query: str, limit: int = 8, at: datetime | None = None) -> list[Fact]:
         check_group(group_id)
@@ -67,8 +143,7 @@ class LocalMemory:
         if at is not None:
             sql += " AND reference_time <= ?"
             params.append(at.astimezone(UTC).isoformat())
-        async with self.lock:
-            rows = self.db.execute(sql + " ORDER BY reference_time DESC LIMIT 2000", params).fetchall()
+        rows = await asyncio.to_thread(self._search_sync, sql, params)
         scored = []
         for rid, kind, name, body, when, prov in rows:
             have = features(body + " " + name)
@@ -79,5 +154,12 @@ class LocalMemory:
         scored.sort(key=lambda f: (f.score, f.valid_at or ""), reverse=True)
         return scored[:limit]
 
+    def _close_sync(self) -> None:
+        with self._lock:
+            self._closed = True
+            if self._memory_db is not None:
+                self._memory_db.close()
+                self._memory_db = None
+
     async def close(self) -> None:
-        self.db.close()
+        await asyncio.to_thread(self._close_sync)
