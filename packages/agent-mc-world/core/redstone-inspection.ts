@@ -15,13 +15,24 @@ export interface CircuitSurvey {
   wireSites:Cell[];
   /** Installed dust resting on moving supports. It may pop when the piston extends. */
   fragileDust:Cell[];
+  /** A direct wall mount on an immobile face only. */
   controls:{ref:Cell;face:Side;at:Cell;back:boolean}[];
+  /** Button on top of an independent, conducting block beside or above the
+   * output. supportName is null when a solid block must be installed first. */
+  fixedControls?:{ref:Cell;at:Cell;support:Cell;supportName:string|null;face:Side|'up'}[];
+  /** A non-rear mount may pop on extension. Never tell the caller to replace it. */
+  unstableControls?:{ref:Cell;at:Cell}[];
+  /** Visible swept cells. Do not obstruct them during a repair. */
+  strokes?:Cell[];
   switches:{at:Cell;ref:Cell}[];
 }
 const offsets = {east:[1,0,0],west:[-1,0,0],south:[0,0,1],north:[0,0,-1],up:[0,1,0],down:[0,-1,0]} as const;
 const faces=Object.keys(offsets) as (keyof typeof offsets)[];
 const air=(s?:Sample)=>s?.name==='air'||s?.name==='cave_air';
 const piston=(s?:Sample)=>s?.name==='piston'||s?.name==='sticky_piston';
+// Whitelist common full redstone conductors. A collision shape alone does
+// not establish conduction (glass), nor does a name prove attachment.
+const stable=(s?:Sample)=>s?.fullTop===true&&/^(?:[a-z_]+_planks|stone|(?:mossy_)?stone_bricks|cobblestone|dirt|redstone_lamp|(?:polished_)?(?:andesite|diorite|granite))$/.test(s.name);
 const moves=(s?:Sample)=>piston(s)||s?.name==='moving_piston'||s?.name==='piston_head';
 function valid(p:Cell){return Array.isArray(p)&&p.length===3&&p.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<30_000_000);}
 function plus(p:Cell,d:Cell):Cell{return [p[0]+d[0],p[1]+d[1],p[2]+d[2]];}
@@ -44,8 +55,11 @@ export function surveyCircuit(area:CircuitArea, read:(at:Cell)=>Sample|undefined
   for(const p of outputs){
     const part=get(p);
     if(!piston(part))continue;
-    if(part?.facing && Object.hasOwn(offsets,part.facing))
-      excluded.add(plus(p,offsets[part.facing as keyof typeof offsets]).join());
+    if(part?.facing && Object.hasOwn(offsets,part.facing)) {
+      const to=plus(p,offsets[part.facing as keyof typeof offsets]);
+      excluded.add(to.join());
+      if (inside(to)) (out.strokes??=[]).push(to);
+    }
     else for(const face of faces)excluded.add(plus(p,offsets[face]).join());
     const above=plus(p,offsets.up);
     if(inside(above)&&get(above)?.name==='redstone_wire')out.fragileDust.push(above);
@@ -56,22 +70,43 @@ export function surveyCircuit(area:CircuitArea, read:(at:Cell)=>Sample|undefined
     const isPiston=piston(part);
     if(isPiston&&(!part.facing||!Object.hasOwn(offsets,part.facing)||part.extended!==false))continue;
     const candidates:CircuitSurvey['controls']=[];
+    const fixed:NonNullable<CircuitSurvey['fixedControls']>=[];
     let hasControl=false;
     for(const face of faces){
       const d=offsets[face],at=plus(ref,d);
       if(!inside(at)||excluded.has(at.join()))continue;
       const site=get(at);
-      if(site?.name.endsWith('_button')){
-        out.switches.push({ref,at});hasControl=true;
-      }
-      if(face==='up'||face==='down'||!air(site))continue;
-      // Prefer the back, which remains a full face on extension.
       const back=isPiston&&offsets[part.facing as keyof typeof offsets].every((v,i)=>v===-d[i]!);
-      candidates.push({ref,at,face,back});
+      if(site?.name.endsWith('_button')){
+        if(isPiston&&!back) (out.unstableControls??=[]).push({ref,at});
+        else {out.switches.push({ref,at});hasControl=true;}
+      }
+      if(face==='down')continue;
+      if(face!=='up'&&air(site)&&(!isPiston||back))candidates.push({ref,at,face,back});
+      if(!isPiston||(!air(site)&&!stable(site)))continue;
+      // A retracting piston still has a full back, but the top and sides
+      // lose support as soon as it extends. A fixed conductor doesn't move.
+      const top=plus(at,offsets.up);
+      if(!inside(top)||excluded.has(top.join()))continue;
+      const button=get(top);
+      if(stable(site)&&button?.name.endsWith('_button')){
+        out.switches.push({ref,at:top});
+        hasControl=true;
+      }else if(air(button)){
+        fixed.push({ref,support:at,supportName:air(site)?null:site!.name,face,at:top});
+      }
     }
-    if(!hasControl&&candidates.length){
-      const best=candidates.find(c=>c.back)??candidates[0]!;
-      out.controls.push(best);
+    if(hasControl)continue;
+    const direct=candidates.find(c=>c.back)??candidates[0];
+    const existing=fixed.find(c=>c.supportName!==null);
+    if(direct&&!existing){
+      out.controls.push(direct);
+      excluded.add(direct.at.join());
+    }else{
+      const best=existing??fixed[0];
+      if(!best)continue;
+      (out.fixedControls??=[]).push(best);
+      excluded.add(best.support.join());
       excluded.add(best.at.join());
     }
   }

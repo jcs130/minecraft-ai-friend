@@ -1,4 +1,4 @@
-import {deliveryTarget, outstandingDelivery, stockLabels} from './goal-delivery.ts';
+import {deliveryTarget, outstandingDelivery, pendingHandoffStock, stockLabels} from './goal-delivery.ts';
 import {zhName} from './names.ts';
 
 /** Recognize an explicit missing item only. Never turn a narrative into a
@@ -59,7 +59,8 @@ function handoffFloor(step:MinecraftGoal['plan']['steps'][number], registry?:Rea
 
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
 export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill, activeProjects:readonly string[] = [],
-  remaining:readonly {item:string; need:number}[] = [], registry?:Readonly<Record<string,unknown>>) {
+  remaining:readonly {item:string; need:number}[] = [], registry?:Readonly<Record<string,unknown>>,
+  projection:'supply'|'reserve'='supply') {
   const needs = new Map<string,{slots:number[]; floor:number; planned:number}>();
   const projects = new Set<string>();
   function add(item:string, n:number, project:boolean, slot?:number) {
@@ -78,6 +79,9 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
     // pause/removal or explicit rescope releases the committed quantity.
     const delivery = outstandingDelivery(g,registry);
     if (delivery) add(delivery.item,delivery.required,false,g.slot);
+    else if (projection==='reserve' && registry) {
+      for (const hold of pendingHandoffStock(g,registry)) add(hold.item,hold.required,false,g.slot);
+    }
     if (!pending.length) continue;
     const include=(item:string,n:number,project=false)=>add(item,n,project,g.slot);
     // Older procurement goals can have a literal design key but no binding. Resolve
@@ -304,7 +308,7 @@ export function currentSupplySummary(rows:readonly GoalMaterialRow[], verified:R
   // A bigger bill must never be hidden by a smaller, already checked threshold.
   const live=verified.filter(r=>!rows.some(b=>b.item===r.item && b.required>r.required)).slice(0,3);
   const header=live.length ? '当前已满足 '+live.map(r=>zhName(r.item)+' '+r.carried+'/'+r.required).join('、')+
-    '。勿再为此求料，旧缺口不作数。' : '';
+    '。本步够用，勿重复求料；待交付的仍须保留、核收。' : '';
   return header+goalMaterialsText(rows.filter(b=>!live.some(r=>r.item===b.item)),8);
 }
 

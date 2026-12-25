@@ -5,6 +5,8 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { clearOffHandConfirmed, equipHandConfirmed, equipSlotConfirmed, unequipSlotConfirmed } from '../core/equipment.ts';
 import { skillEquip } from '../core/skills-craft.ts';
+import { playerCommandTool } from '../core/player-command.ts';
+import { actionFeedback } from '../core/action-feedback.ts';
 import { CommandInventoryArrival } from '../core/command-inventory-arrival.ts';
 import { takeWornItem, wornItemNamed } from '../src/equipment-access.ts';
 import { invItemNamed } from '../core/inventory.ts';
@@ -514,4 +516,75 @@ describe('equipment server confirmation', () => {
     await expect(equipSlotConfirmed(rig.bot, rig.inventory.slots[9], 'head')).rejects.toMatchObject({ source: 'server' });
     expect(rig.server.slots[5]).toBeNull();
   });
+});
+
+function personalStore(){
+  const rig=equipmentServer({version:'1.21.1'});
+  const {bot}=rig;
+  Object.assign(bot._client,{state:'play'});
+  const send=vi.fn();
+  bot.chat=send;
+  const lane=new CommandInventoryArrival();
+  const match=Object.assign((s:string)=>s==='STORE feather 1'?{item:'feather',moved:1}:null,{transferKey:'personal:3:1'});
+  const {handler}=playerCommandTool({
+    currentBot:()=>bot,policyInstalled:true,busy:()=>false,rules:()=>({commands:{mode:'allowlist',allow:['store'],minIntervalMs:0}}),
+    inventoryDuplicate:b=>lane.duplicate(b,match),
+    inventoryCommand:(b,_text,dispatch,signal)=>lane.send(b,match,7,dispatch,signal),
+  });
+  const run=(signal?:AbortSignal)=>handler({action:'run',command:'/store get 3 1'},{signal} as never);
+  return {rig,bot,send,lane,match,run};
+}
+
+it.each([true,false])('waits for both inventory and receipt via the direct command tool (bag first: %s)',async bagFirst=>{
+  vi.useFakeTimers();
+  const {rig,bot,send,lane,match,run}=personalStore();
+  const before=transferListenerCounts(bot);
+  const give=()=>rig.seed(23,'feather');
+  const feedback=()=>lane.observe(bot,8,'STORE feather 1');
+  let done=false;
+  const first=Promise.resolve(run()).then(result=>{done=true;return result;});
+  lane.observe(bot,7,'STORE feather 1');
+  (bagFirst?give:feedback)();
+  await vi.advanceTimersByTimeAsync(40);
+  expect(done).toBe(false);
+  (bagFirst?feedback:give)();
+  expect(await first).toMatchObject({data:{status:'inventory_confirmed',effect:'verified',sent:true}});
+  expect(transferListenerCounts(bot)).toEqual(before);
+  await vi.advanceTimersByTimeAsync(820);
+  const second=await run();
+  expect(second).toMatchObject({failed:true,data:{code:'inventory.duplicate',sent:false}});
+  expect(actionFeedback(second as never)).toMatchObject({outcomeKind:'fail_duplicate',terminalNoRetry:true});
+  await expect(lane.send(bot,match,9,send)).rejects.toThrow('未重发');
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(lane.duplicate(equipmentServer({version:'1.21.1'}).bot,match)).toBeUndefined();
+  expect(lane.duplicate(bot,Object.assign(()=>null,{transferKey:'personal:5:1'}))).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(11_150);
+  expect(lane.duplicate(bot,match)).toBeUndefined();
+});
+
+it.each(['timeout','aborted'])('an unconfirmed transfer is never evidence or a retry request (%s)',async mode=>{
+  vi.useFakeTimers();
+  const {bot,send,lane,run}=personalStore();
+  const before=transferListenerCounts(bot);
+  const controller=new AbortController();
+  const first=run(controller.signal);
+  lane.observe(bot,8,'STORE feather 1');
+  if(mode==='aborted')controller.abort();
+  else await vi.advanceTimersByTimeAsync(3100);
+  const result=await first;
+  expect(result).toMatchObject({failed:true,data:{code:'inventory.unconfirmed',sent:true}});
+  expect(actionFeedback(result as never)).toMatchObject({terminalNoRetry:true});
+  expect(await run()).toMatchObject({failed:true,data:{code:'inventory.duplicate',sent:false}});
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(transferListenerCounts(bot)).toEqual(before);
+});
+
+it('does not spend a transfer guard on a pre-send refusal', async()=>{
+  const {send,run}=personalStore();
+  send.mockImplementationOnce(()=>{throw Error('LOCAL_COMMAND_PACING: denied');});
+  expect(await run()).toMatchObject({failed:true,data:{sent:false}});
+  const c=new AbortController(),next=run(c.signal);
+  c.abort();
+  expect(await next).toMatchObject({failed:true,data:{sent:true}});
+  expect(send).toHaveBeenCalledTimes(2);
 });

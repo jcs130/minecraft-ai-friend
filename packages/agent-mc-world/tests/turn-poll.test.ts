@@ -444,3 +444,36 @@ test('full reads can suggest a decision, but only unchanged complete live scans 
     for(let i=0;i<7;i++)assert.notEqual(read(wave++,patch),'yield');
   for(let r=wave;r<wave+7;r++)assert.notEqual(read(r,{}, {}, {},{...facts,readiness:{at:200,engaging:true}}),'yield');
 });
+
+test('vertical progress uses only a precise goal and a measured height, avoiding progress on metric changes',()=>{
+  const climb=(y:number|undefined,destination=[0,70,0],x=1)=>poll({...q,running:{
+    ...q.running,travel:{dimension:'custom',destination},pos:{x,y,z:0}
+  }});
+  const base=climb(50)!, next=climb(53)!;
+  assert.ok(base && next && base.key===next.key && next.progress>base.progress);
+  assert.ok(climb(51)!.progress<=next.progress);
+  assert.equal(climb(undefined),undefined);
+  assert.equal(climb(52,[0,0]),undefined);
+  assert.equal(climb(69),undefined);
+  assert.equal(climb(NaN,undefined,20),undefined);
+  assert.notEqual(climb(undefined,undefined,20)!.key,climb(52,undefined,20)!.key);
+});
+
+test('interleaved live survey views must both repeat, with no intervening changes, before yielding',()=>{
+  const sample=(change:number,unsafe=false)=>{
+    const g=new ObservationDisclosure();
+    const facts={liveQueue:{running:null,hold:null,waiting:[],observedAt:200},readiness:{at:200}};
+    const out:string[]=[];
+    for(let round=1;round<=6;round++){
+      const mode=round%2?'voxels':'sites',selection=(round%2?'a':'b').repeat(64);
+      const readout={protocol:'agent-mc-spatial-read/v1',historical:false,scanComplete:true,continuationAvailable:false,
+        worldKey:'example:mine',selection,revision:(round===change?'f':'c').repeat(64)};
+      const f=unsafe && round===5?{...facts,readiness:{at:200,submerged:true}}:facts;
+      out.push(g.reviewRead(g.epoch,'same',round,'mc_observe',{mode,detail:'full'},{data:{readout}},f,false,205+round));
+    }
+    return out;
+  };
+  assert.deepEqual(sample(0),['normal','normal','normal','decide','normal','yield']);
+  for(const r of [3,4,5,6]) assert.equal(sample(r).includes('yield'),false);
+  assert.equal(sample(0,true).includes('yield'),false);
+});

@@ -4,6 +4,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { remainingTravelDistance } from '../src/contracts/travel-distance.ts';
 import { VOXEL_BUDGET, SPATIAL_QUERY_LIMITS } from './voxel-query-contract.ts';
 
 /** Only broad, fully accounted terrain fans can share combat cadence with a
@@ -75,8 +76,9 @@ export class TravelSummaryCadence {
       this.reset();
       return false;
     }
-    const distance = Math.hypot(sample.anchor[0]-dest[0], sample.anchor[2]-dest[dest.length-1]);
-    if (distance <= 6) { this.reset(); return false; }
+    const measure=remainingTravelDistance(dest,sample.anchor[0]!,sample.anchor[1],sample.anchor[2]!);
+    if (!measure || measure.distance <= 6 || !Number.isFinite(measure.distance)) { this.reset(); return false; }
+    const {distance}=measure;
     const key = JSON.stringify([sample.task,sample.step,sample.dimension,dest]);
     const prev = this.previous;
     const advancing = prev && key === prev.key && now >= prev.at && now-prev.first <= 12_000

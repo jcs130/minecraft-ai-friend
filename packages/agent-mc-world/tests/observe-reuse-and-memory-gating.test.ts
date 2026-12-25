@@ -604,3 +604,30 @@ it('surfaces measured project context early in a stationary survey without hidin
   expect(full.text).not.toContain('Current measured');
   expect(hook).toHaveBeenCalledTimes(1);
 });
+
+it('counts a verified ascent to a 3D goal, never bobbing at a 2D arrival or suffering damage',()=>{
+  const c=new TravelSummaryCadence();
+  const steps=(dest:number[],ys:number[],hurt=false)=>ys.map((y,i)=>c.record(i*1000,hurt&&i===2?15:20,
+      {task:1,step:0,dimension:'a',destination:dest,anchor:[0,y,1]}));
+  expect(steps([0,80,0],[60,61,62])).toEqual([false,false,true]);
+  expect(steps([0,0],[60,61,62])).toEqual([false,false,false]);
+  expect(steps([0,80,0],[60,61,60,61])).not.toContain(true);
+  c.reset();
+  expect(steps([0,80,0],[60,61,62],true)).not.toContain(true);
+});
+
+it('full site surveys can include project evidence without changing the SDK observation',async()=>{
+  const {r,world}=fixture();
+  const read=world.tools().find(t=>t.name==='mc_observe')!;
+  const ctx={role:'main',log:r.host.log,turnId:'complete-survey'};
+  const hook=vi.fn(()=> 'Measured remaining output');
+  Object.assign(world,{extensionProjectDecision:hook});
+  const survey=(x:number)=>read.handler({mode:'sites',sites:[[x,64,0]],detail:'full'},ctx) as Promise<any>;
+  expect((await survey(1)).text).not.toContain('Measured remaining');
+  const second=await survey(2);
+  expect(JSON.parse(second.text).project).toBe('Measured remaining output');
+  expect(second.data).not.toHaveProperty('project');
+  expect(second.data.sites[0].at).toEqual([2,64,0]);
+  expect(second.meta.observation).toEqual(second.data.readout);
+  expect(hook).toHaveBeenCalledTimes(1);
+});

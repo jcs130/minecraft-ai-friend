@@ -2,6 +2,8 @@ import type { Bot } from 'mineflayer';
 import type { ToolDef, ToolOutcome } from './support/host-contract.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
 import { installServerChatPolicy, needsCommandPacingWait, withCommandPacing, type ServerSafetyRules } from './server-profiles.ts';
+import type { InventoryCommandDispatch } from './command-inventory-arrival.ts';
+import { SkillBlocked } from './skill-context.ts';
 import { armSingleSale, quoteSingleSale } from './single-sale.ts';
 
 const COMMAND_ROOT = /^[a-z0-9_-]+(?::[a-z0-9_-]+)?$/i;
@@ -30,6 +32,8 @@ export function playerCommandTool(options: {
   /** Standalone Minecraft world has already applied the active profile on bot.chat. */
   policyInstalled?: boolean;
   commandAdmission?(command:string):string|null;
+  inventoryCommand?: InventoryCommandDispatch;
+  inventoryDuplicate?(bot:Bot,command:string):string|undefined;
   suggestReads?(command: string): string[];
   routeRead?(command: string, signal?: AbortSignal): Promise<ToolOutcome> | null;
 }): ToolDef {
@@ -100,20 +104,36 @@ export function playerCommandTool(options: {
         commandSenders.set(bot, entry);
       }
       const pacingTarget: object = options.policyInstalled ? bot : entry!.sender;
-      const submitCommand = () => {
+      const submitCommand = ():ToolOutcome|Promise<ToolOutcome> => {
         if (options.currentBot() !== bot || bot._client?.state !== 'play' || ctx?.signal?.aborted) {
           return fail('等待命令间隔期间连接或请求已变更，命令未发送。');
         }
         const changed = checkBusy(); if (changed) return changed;
+        const repeated=options.inventoryDuplicate?.(bot,command);
+        if(repeated)return {...fail(repeated), data:{status:'blocked',code:'inventory.duplicate',sent:false}};
         const denied = options.commandAdmission?.(command);
         if (denied) return { ...fail(denied), data:{status:'blocked',reason:'command_admission',sent:false} };
         const disarm = armSingleSale(bot, command, options);
         try {
-          if (options.policyInstalled) {
-            bot.chat(command);
-          } else {
-            entry!.send(command);
-          }
+          let sent=false;
+          const send=()=>{
+            if (options.policyInstalled) bot.chat(command);
+            else entry!.send(command);
+            sent=true;
+          };
+          // Only the dispatch is serialized. The receipt and inventory may
+          // arrive in either order while unrelated server reads continue.
+          const pending=options.inventoryCommand?.(bot,command,send,ctx?.signal);
+          if (pending) return pending.then(text=>({
+            text, data:{command:'/'+root,status:'inventory_confirmed',effect:'verified',sent:true}
+          }), (error:unknown)=>{
+            if(!sent)disarm?.();
+            const local=error instanceof Error&&/^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message);
+            const message=error instanceof SkillBlocked || (error instanceof Error && local)
+              ? error.message : '本次转入未核实。先查本人背包与来源库存，不自动重发。';
+            return {...fail(message),data:{status:'blocked',code:'inventory.unconfirmed',sent:sent?true:local?false:undefined}};
+          });
+          send();
         } catch (error) {
           disarm?.();
           if (error instanceof Error && /^LOCAL_(COMMAND|PRIVATE_MESSAGE)_/.test(error.message))

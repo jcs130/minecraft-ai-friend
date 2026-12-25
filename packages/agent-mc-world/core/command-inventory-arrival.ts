@@ -3,14 +3,38 @@ import { playerInvIn } from './inventory.ts';
 import { Aborted, SkillBlocked } from './skill-context.ts';
 
 /** A server pack parses its own authenticated command reply. Item uses the registry name. */
-export type InventoryArrivalMatcher = (text: string) =>
-  { item: string; moved: number } | { rejected: string } | null;
+export type InventoryArrivalMatcher = {
+  (text:string): { item:string; moved:number } | { rejected:string } | null;
+  /** Normalized, non-secret identity from the pack, e.g. source slot and limit.
+   * Optional for transports that already have idempotent request IDs. */
+  readonly transferKey?:string;
+};
 
 /** The caller owns dispatch once the command matches. Unmatched commands use normal chat. */
 export type InventoryCommandDispatch = (bot: Bot, text: string, send: () => void, signal?: AbortSignal) =>
   Promise<string> | undefined;
 
 export class CommandInventoryArrival {
+  private readonly submitted=new WeakMap<Bot,Map<string,number>>();
+  // Shared by typed commands, queued actions and direct chat. Only a real
+  // dispatch starts the guard. A denial or identical probe never extends it.
+  noteSubmitted(bot:Bot,match:InventoryArrivalMatcher|undefined,now=Date.now()):void {
+    const key=match?.transferKey;
+    if(!key||key.length>180)return;
+    const rows=this.submitted.get(bot)??new Map<string,number>();
+    rows.delete(key);
+    rows.set(key,now);
+    if(rows.size>32)rows.delete(rows.keys().next().value!);
+    this.submitted.set(bot,rows);
+  }
+
+  duplicate(bot:Bot, match:InventoryArrivalMatcher|undefined, now=Date.now()):string|undefined {
+    const key=match?.transferKey;
+    const at=key?this.submitted.get(bot)?.get(key):undefined;
+    if(at!==undefined&&now>=at&&now-at<12_000)
+      return '同一来源和数量刚发过取物命令，本次未重发。先核随身增量和来源剩余量，按实际缺口决定，不重复扣取。';
+  }
+
   private pending?: { bot: Bot; afterSequence: number; receive: (text: string) => void };
 
   observe(bot: Bot, sequence: number, text: string): void {
@@ -20,6 +44,8 @@ export class CommandInventoryArrival {
   async send(bot: Bot, match: InventoryArrivalMatcher, afterSequence: number, send: () => void,
     signal?: AbortSignal): Promise<string> {
     if (signal?.aborted) throw new Aborted();
+    const previous=this.duplicate(bot,match);
+    if(previous)throw new SkillBlocked(previous);
     if (this.pending) throw new SkillBlocked('上一条取物命令仍在核对回执，本次未发送。');
     const window = bot.currentWindow ?? bot.inventory;
     const before = new Map<string, number>();
@@ -69,6 +95,7 @@ export class CommandInventoryArrival {
         bot.on('windowClose', switchedWindow);
         signal?.addEventListener('abort', interrupted, { once: true });
         send();
+        this.noteSubmitted(bot,match);
         sent = true;
         check();
       });

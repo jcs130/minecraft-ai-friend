@@ -70,3 +70,44 @@ describe('an explicit delivery is independent of the current travel subplan',()=
     expect(()=>restoreGoalCheckpoint(cp,scope)).toThrow();
   });
 });
+
+describe('checked stock while waiting for a handoff',()=>{
+  function reserve(action:string, item='feather') {
+    const {table}=flow(null);
+    const g=table.list[0]!;
+    g.status='blocked';
+    const checked=(id:string,n:number)=>({do:'核对库存',state:'verified',verify:[{source:'inventory',item:id,count:{op:'>=',n}}],
+      evidence:{verdict:'ok'},completedAt:100,judgment:null});
+    g.plan.steps=[checked(item,40),checked('stone',30),{...give,do:action,state:'pending',verify:null,evidence:null,completedAt:null}] as typeof g.plan.steps;
+    const floor=(view:'supply'|'reserve'='reserve')=>goalRequirements([g],id=>Object.hasOwn(registry,id),()=>undefined,[],[],registry,view);
+    return {floor,g};
+  }
+  it('protects only the named item during an offline wait, without soliciting another harvest',()=>{
+    const {floor,g}=reserve('与 旅人 确认羽毛交接');
+    expect(floor()).toEqual([{item:'feather',required:40,slots:[1]}]);
+    expect(floor('supply')).toEqual([]);
+    g.status='paused';
+    expect(floor()).toEqual([]);
+    g.status='active';
+    Object.assign(g.plan.steps[2]!,{state:'judged',evidence:{note:'旅人已当面签收40根羽毛，交付完成'}});
+    expect(floor()).toEqual([]);
+  });
+  it.each(['交付羽毛','deliver minecraft:feather','hand over feather'])('matches an exact item in %s',action=>{
+    expect(reserve(action).floor()).toMatchObject([{item:'feather',required:40}]);
+  });
+  it.each(['不交付羽毛','取消羽毛交接','是否交付羽毛','羽毛箱交接','让旅人确认铁羽毛交接','交付羽毛笔','交付地图','deliver feather_book','等旅人上线'])('does not infer a binding from %s',action=>{
+    expect(reserve(action).floor()).toEqual([]);
+  });
+  it('requires the preceding verified inventory result; a title, an upper bound and a future check do not count',()=>{
+    const {floor,g}=reserve('交付羽毛');
+    const t=g.plan.steps[0]!;
+    t.evidence=null;
+    expect(floor()).toEqual([]);
+    const prior=reserve('交付羽毛');
+    Object.assign(prior.g.plan.steps[0]!.verify![0]!,{count:{op:'<=',n:25}});
+    expect(prior.floor()).toEqual([]);
+    const future=reserve('交付羽毛');
+    future.g.plan.steps.reverse();
+    expect(future.floor()).toEqual([]);
+  });
+});

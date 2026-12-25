@@ -13,8 +13,9 @@ const seen=(p:readonly number[])=>{
 it('separates fragile dust, switch reference faces and supported wire cells',()=>{
   const s=surveyCircuit(area,seen);
   expect(s.fragileDust).toEqual([[3,11,1]]);
-  expect(s.controls).toEqual([{ref:[3,10,1],face:'east',at:[4,10,1],back:false},
-    {ref:[3,10,2],face:'east',at:[4,10,2],back:true}]);
+  expect(s.controls).toEqual([{ref:[3,10,2],face:'east',at:[4,10,2],back:true}]);
+  expect(s.fixedControls).toEqual([{ref:[3,10,1],support:[4,10,1],supportName:null,at:[4,11,1],face:'east'}]);
+  expect(s.strokes).toEqual([[3,10,0],[2,10,2]]);
   expect(s.wireSites).toContainEqual([0,10,2]);
   for(const p of [[3,10,0],[2,10,2],[1,10,1],[4,10,2],[4,10,3]])expect(s.wireSites).not.toContainEqual(p);
 });
@@ -33,4 +34,23 @@ it('requires bounded sites, a visible world, and never treats an absent sample a
   for(const patch of [{min:[-20000,10,0]},{min:[2,20,2]},{outputs:[[4,10,4]]},{outputs:[]}])
     expect(surveyCircuit({...area,...patch} as CircuitArea,fail).controls).toHaveLength(0);
   expect(visibleCircuitSurvey({} as never,area)).toEqual({wireSites:[],controls:[],switches:[],fragileDust:[]});
+});
+
+it('prefers a visible independent conductor, not a piston cheek or the other stroke',()=>{
+  const read=(p:readonly number[])=>p.join()==='2,10,1'?{name:'redstone_lamp',fullTop:true}:
+    p.join()==='4,10,1'?{name:'stone_button'}:seen(p);
+  const plan=surveyCircuit(area,read);
+  expect(plan.unstableControls).toEqual([{ref:[3,10,1],at:[4,10,1]}]);
+  expect(plan.fixedControls).toEqual([{ref:[3,10,1],support:[2,10,1],supportName:'redstone_lamp',at:[2,11,1],face:'west'}]);
+  const built=surveyCircuit(area,p=>p.join()==='2,11,1'?{name:'stone_button'}:read(p));
+  expect(built.switches).toContainEqual({ref:[3,10,1],at:[2,11,1]});
+  expect(built.fixedControls).toBeUndefined();
+});
+it('never proposes hidden supports, occupied tops, glass or the front of any specified piston',()=>{
+  const view=(p:readonly number[])=>p.join()==='4,10,1'?{name:'glass',fullTop:true}:p.join()==='2,11,1'?undefined:seen(p);
+  const s=surveyCircuit(area,view);
+  expect(s.fixedControls).toBeUndefined();
+  expect(s.controls.every(c=>c.back)).toBe(true);
+  const all=surveyCircuit(area,p=>p.join()==='3,11,1'?{name:'air'}:view(p));
+  expect(all.fixedControls).toEqual([{ref:[3,10,1],support:[3,11,1],supportName:null,at:[3,12,1],face:'up'}]);
 });

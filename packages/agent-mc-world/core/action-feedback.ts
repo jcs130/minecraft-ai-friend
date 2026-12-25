@@ -89,6 +89,8 @@ export function actionFeedback(outcome: ToolOutcome): ActionFeedback {
   // precondition (stock, permission, landing). It is not a schema rejection.
   if (status === 'invalid_arguments' || (kind === 'correction' && !status && !code) || data?.validationErrors ||
     /^(?:arguments\.|invalid_(?:arguments|spatial_query|parameters)|BAD_ARGUMENTS|SCHEMA_)/.test(code)) return flag('fail_schema');
+  if (code === 'inventory.duplicate') return { ...flag('fail_duplicate'), terminalNoRetry:true };
+  if (code === 'inventory.unconfirmed') return { ...flag('fail_precondition'), terminalNoRetry:true };
   if (code === 'LOCAL_COMMAND_TIMEOUT') return { ...flag('fail_cooldown'), terminalNoRetry:true };
   if ((code === 'CHAT_RATE_LIMITED' || code === 'PUBLIC_CHAT_SUPPRESSED')
     && data?.terminal === true && data.retryable === false) return { ...flag('fail_cooldown'), terminalNoRetry: true };
