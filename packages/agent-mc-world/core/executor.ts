@@ -166,7 +166,7 @@ import {
 } from './cell-facts.ts';
 import {
   CRAFT_SETTLE_MS, INVENTORY_SLOTS, PICKUP_SETTLE_MS, askedLabel, awaitCraftGain, awaitInvConfirm,
-  dropNamesOf, invCount, invCountById, invCountIn, invGains, invGainsSplit, invItemNamed,
+  dropNamesOf, invCount, invCountIn, invGains, invGainsSplit, invItemNamed,
   invLosses, invSnapshot, itemAsked, itemPredOf, itemsInReach, lootNote, moveExactSlot, namedLike, noSuchItem,
   playerInvIn, probabilisticDropsOf, type InvItem, type InvPred,
 } from './inventory.ts';
@@ -235,7 +235,7 @@ import {
   slotStack, smeltPerItemMs, stationItemFacts, type GenericWindow,
 } from './containers.ts';
 import {
-  consumeHeldFood, craftItemDef, craftNeeds, stationInBag, equipNamed, missingCraftRecipeText, skillCraft, skillEat, skillEquip, smithingInputs,
+  consumeHeldFood, craftItemDef, craftNeeds, craftShortageWithStock, stationInBag, equipNamed, missingCraftRecipeText, skillCraft, skillEat, skillEquip, smithingInputs,
   type CraftRecipeLike,
 } from './skills-craft.ts';
 import { registeredCraftItem } from './craft-product.ts';
@@ -3094,7 +3094,7 @@ export class Executor {
       ?? refusal(this.missingStowItemNote(task.steps), 'stow.missingItem', 'correction')
       ?? refusal(this.missingUseItemNote(task.steps), 'use.missingItem', 'correction')
       ?? refusal(this.missingBuildMaterialNote(task.steps, mode), 'build.missingMaterial', 'correction')
-      ?? this.impossibleCraftStartNote(task.steps)
+      ?? this.impossibleCraftStartNote(task.steps, mode)
       ?? refusal(this.fullInventoryGridCraftNote(task.steps), 'craft.capacity', 'correction')
       ?? refusal(this.fullInventoryTakeNote(task.steps), 'take.capacity', 'correction');
     const echo = echoDiff(task.steps, wrote);
@@ -3722,7 +3722,7 @@ export class Executor {
   }
 
   /** Only reject proven recipe/identity errors throughout a batch; stock may change before execution. */
-  private impossibleCraftStartNote(steps: readonly SkillCall[]): CraftCheckFailure | null {
+  private impossibleCraftStartNote(steps: readonly SkillCall[], mode: QueueMode): CraftCheckFailure | null {
     const bot = this.opts.getBot();
     for (const [index, step] of steps.entries()) {
       if (bot && step.skill === 'eat' && step.item && this.opts.precheck?.() !== false
@@ -3754,10 +3754,12 @@ export class Executor {
         }
       }
     }
-    return this.craftStockStartNote(steps, false);
+    const waitsForPriorTask = mode !== 'now' && !!(this.task || this.frozen ||
+      (mode === 'append' && this.queue.length) || this.checkpointDrain);
+    return this.craftStockStartNote(steps, waitsForPriorTask);
   }
 
-  private craftStockStartNote(steps: readonly SkillCall[], atDispatch: boolean): CraftCheckFailure | null {
+  private craftStockStartNote(steps: readonly SkillCall[], waitsForPriorTask: boolean): CraftCheckFailure | null {
     const bot = this.opts.getBot();
     // Discarding cannot supply a missing ingredient. Check the dependent craft before
     // starting irreversible discards. Other prefixes may acquire materials.
@@ -3766,13 +3768,13 @@ export class Executor {
     if (!bot || first?.skill !== 'craft' || this.opts.precheck?.() === false) return null;
     const afterDiscard = index > 0;
     if (afterDiscard && steps.slice(0, index).some(step => step.skill === 'toss' && (step.target || step.at))) return null;
-    if (afterDiscard && ((!atDispatch && (this.task || this.queue.length || this.frozen)) ||
+    if (afterDiscard && (waitsForPriorTask ||
       !inventoryReadConfirmed(bot) || (bot.currentWindow ?? bot.inventory).selectedItem)) return null;
     const position = afterDiscard ? `第 ${index + 1} 步（前面的丢弃未执行）` : '第一步';
     if (first.grid) {
       if (!inventoryReadConfirmed(bot) || (bot.currentWindow ?? bot.inventory).selectedItem) return null;
       // A queued task may still supply ingredients before this task starts.
-      if (!atDispatch && (this.task || this.queue.length > 0 || this.frozen)) return null;
+      if (waitsForPriorTask) return null;
       if (afterDiscard && recentlyEmptyCraftGrid(bot, first.grid)) {
         return craftCheckFailure(index,'craft.emptyGrid',`${position}自摆合成：这个摆法刚才在本世界的产出槽没有返回物品。换一种丢弃物不会改变摆法；先查配方，若有新依据也可以单独试摆。原队列保留`);
       }
@@ -3792,9 +3794,15 @@ export class Executor {
     }
     const hit = precheckSteps(bot, [first], this.precheckDeps(bot))[0]?.note;
     if (hit?.level !== 'hard' || !['craft.short', 'craft.unknownItem'].includes(hit.rule)) return null;
-    const product = first.item ? registeredCraftItem(bot, first.item) : null;
-    if (!afterDiscard && product && invCountById(bot, product.id) >= first.count) return null;
-    return craftCheckFailure(index, hit.rule === 'craft.short' ? 'craft.short' : 'craft.unknownItem',`${position}合成当前做不了：${hit.text}。先取得材料或换配方，再提交整单；原队列保留`);
+    const product = first.item ? craftItemDef(bot, first.item) : null;
+    if (hit.rule === 'craft.short' && product) {
+      // A preceding job may still supply missing inputs. Do not let ownership
+      // of the output bypass the check for an immediate replacement.
+      if (waitsForPriorTask) return null;
+      const why = craftShortageWithStock(bot, this.opts, product, first.count, hit.text);
+      return craftCheckFailure(index, 'craft.short', `${position}合成当前做不了：${why.replace(/[。；]$/u, '')}。原队列保留`);
+    }
+    return craftCheckFailure(index, hit.rule === 'craft.short' ? 'craft.short' : 'craft.unknownItem', `${position}合成当前做不了：${hit.text}。先取得材料或换配方，再提交整单；原队列保留`);
   }
 
   /** 账本合并了同类槽位；仅计入能保证腾出的格数，再扣除本单先前存物。 */
@@ -6425,7 +6433,7 @@ export class Executor {
     // Queued producers may finish with fewer materials than planned. Recheck
     // once the body becomes ours, before the first disposal has happened.
     if (!task.program && !task.resumeFrom && !task.stepLog.length && task.steps[0]?.skill === 'toss') {
-      const correction = this.craftStockStartNote(task.steps, true);
+      const correction = this.craftStockStartNote(task.steps, false);
       if (correction) {
         this.finish(flag, {kind:'blocked', taskId:id, text:`${span()}${label()}开工前受阻：${correction.text}`});
         return;

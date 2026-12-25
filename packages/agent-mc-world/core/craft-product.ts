@@ -23,3 +23,26 @@ export function craftItemDef(bot: Bot, item: string): { id: number; name: string
   return def;
 }
 
+/** Inputs consumed by one recipe application. Use physical cells when
+ * available and the negative inventory deltas for delta-only providers. */
+export interface RecipeInputs {
+  inShape?: ReadonlyArray<ReadonlyArray<{ id: number } | null>> | null;
+  ingredients?: ReadonlyArray<{ id: number }> | null;
+  delta?: ReadonlyArray<{ id: number; count: number }>;
+  result?: { count: number };
+}
+
+export function craftNeeds(recipe: RecipeInputs): Map<number, number> {
+  const need = new Map<number, number>();
+  const add = (id: number, n = 1): void => {
+    if (id >= 0) need.set(id, (need.get(id) ?? 0) + n);
+  };
+  if (recipe.inShape) {
+    for (const row of recipe.inShape) for (const cell of row) if (cell) add(cell.id);
+  } else if (recipe.ingredients) {
+    for (const item of recipe.ingredients) add(item.id);
+  } else {
+    for (const d of recipe.delta ?? []) if (d.count < 0) add(d.id, -d.count);
+  }
+  return need;
+}
