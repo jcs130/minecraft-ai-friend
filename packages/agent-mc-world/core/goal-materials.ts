@@ -1,3 +1,4 @@
+import {deliveryTarget, outstandingDelivery, stockLabels} from './goal-delivery.ts';
 import {zhName} from './names.ts';
 
 /** Recognize an explicit missing item only. Never turn a narrative into a
@@ -52,11 +53,8 @@ export function pickupRequirement(step: MinecraftGoal['plan']['steps'][number], 
  * items should already be gone. Require both halves and an exact name. */
 function handoffFloor(step:MinecraftGoal['plan']['steps'][number], registry?:Readonly<Record<string,unknown>>) {
   if (!registry || !step.judgment || !/交付|交接|签收/u.test(step.judgment)) return;
-  const hit=/^(?:凑足|凑齐|备齐|集齐|备足|攒够|收集)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:后|再|并|，)\s*(.{1,64})$/u.exec(step.do?.trim()??'');
-  if(!hit || !/交付|交接|交给|递交|移交/iu.test(hit[3]!) || /(?:无需|不必|不用|是否|能否|取消|暂不|失败|拒绝|箱|仓库)/u.test(hit[3]!)) return;
-  const label=hit[2]!;
-  const item=Object.hasOwn(registry,label)?label:stockLabels(registry).get(label);
-  if(item && (step.judgment.includes(label) || step.judgment.includes(zhName(item)))) return {item,required:Number(hit[1])};
+  const line=deliveryTarget(step.do,registry);
+  if(line&&(step.judgment.includes(line.item)||step.judgment.includes(zhName(line.item))))return line;
 }
 
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
@@ -76,6 +74,10 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
   for (const g of goals) {
     if (g.status === 'paused') continue;
     const pending = g.plan?.steps?.filter(s=>s.state === 'pending' || judgmentNeedsReview(s)) ?? [];
+    // An intermediate route is not the delivery. Only a matching handover,
+    // pause/removal or explicit rescope releases the committed quantity.
+    const delivery = outstandingDelivery(g,registry);
+    if (delivery) add(delivery.item,delivery.required,false,g.slot);
     if (!pending.length) continue;
     const include=(item:string,n:number,project=false)=>add(item,n,project,g.slot);
     // Older procurement goals can have a literal design key but no binding. Resolve
@@ -307,23 +309,6 @@ export function currentSupplySummary(rows:readonly GoalMaterialRow[], verified:R
 }
 
 export interface GoalStockReading { item: string; carried: number; slots: number[] }
-const lexicons = new WeakMap<object, Map<string,string|null>>();
-
-/** Index registry translations once. A mention selects a *read*, never a
- * threshold, a reservation or credit for delivery. Ambiguous labels are ignored. */
-function stockLabels(registry:Readonly<Record<string,unknown>>) {
-  let ids = lexicons.get(registry);
-  if (ids) return ids;
-  ids = new Map();
-  for (const id of Object.keys(registry)) {
-    if (!/^[a-z0-9_]{2,64}$/u.test(id)) continue;
-    const label = zhName(id);
-    if (!/^[\u3400-\u9fff]{1,20}$/u.test(label)) continue;
-    ids.set(label, ids.has(label) ? null : id);
-  }
-  lexicons.set(registry, ids);
-  return ids;
-}
 
 export function goalStockReadings(
   goals: readonly Pick<MinecraftGoal,'slot'|'status'|'text'|'target'|'plan'>[],

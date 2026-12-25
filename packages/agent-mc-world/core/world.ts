@@ -2260,6 +2260,7 @@ export class MinecraftWorld implements World {
   private readonly recentObserveHistory: ObserveHistoryEntry[] = [];
   /** 避免 60 秒内同一技能参数连续报错时反复把数千字符的 actionContract 塞爆上下文。 */
   private readonly recentActionContracts = new Map<string, number>();
+  private lastFullMeal?: { key: string; at: number };
 
   constructor(opts: MinecraftWorldOptions) {
     this.cfg = opts.cfg;
@@ -4514,6 +4515,7 @@ export class MinecraftWorld implements World {
     this.shoreTracker.clear();
     this.waterFailureGuard.clear();
     this.recentActionContracts.clear();
+    this.lastFullMeal = undefined;
     this.resetFocusWindow();
     this.visualInFlight?.controller.abort(new Error('Minecraft World 已停止'));
     this.ambientVisualController?.abort(new Error('Minecraft World 已停止'));
@@ -6132,7 +6134,13 @@ export class MinecraftWorld implements World {
     return null;
   }
 
+  /** Short read-only project evidence for server packs. Never a write grant
+   * or a replacement for the current spatial/goal readout. */
+  protected extensionProjectDecision(): string | undefined { return undefined; }
+
   private projectDecisionLine() {
+    const scoped=this.extensionProjectDecision?.();
+    if(scoped)return scoped;
     const selected=this.scopedConstruction();
     if (!selected) return this.goalJourney ? this.accessReview() || undefined : undefined;
     const {key,goal}=selected,live=this.billSurvey(key,'read');
@@ -6785,12 +6793,19 @@ export class MinecraftWorld implements World {
               data = { ...data, summaryPoll: progressing ? 'advancing_travel' : 'active_combat', ...(travelSample ? {travelSample} : {}) };
             }
           }
+          // Different nearby cells are useful evidence, not identical polls.
+          // Offer an existing project reading beside the second survey, then
+          // only periodically. A cursor or explicit full inspection wins.
+          const surveying=(args.mode==='sites'||args.mode==='voxels') && (args.detail??'summary')==='summary'
+            && !args.cursor && args.format!=='dense';
+          const due=surveying ? this.consecutiveObserveCount % 5 === 2 : this.consecutiveObserveCount % 5 === 3;
           if (!failed && !scan && !rotateSummary && !progressing && !data.next_safe_read && !data.next_cursor &&
-              this.consecutiveObserveCount >= 3 && this.consecutiveObserveCount % 5 === 3 &&
-              !this.executor?.status?.()?.running && this.bridge?.bot?.entity && typeof this.bridge.bot.blockAt==='function'
+              due && this.consecutiveObserveCount >= 2 && (!args.detail||args.detail==='summary') && !args.cursor
+              && !this.executor?.status?.()?.running && this.bridge?.bot?.entity && typeof this.bridge.bot.blockAt==='function'
+              && !this.combat?.active && !this.reflexes?.environmentOwnerKind
               && !bodyInWater(this.bridge.bot) && !headInWater(this.bridge.bot)) {
             const project=this.projectDecisionLine();
-            const display=project && { ...(textData ?? data), project };
+            const display=project && { project, ...(textData ?? data) };
             if (display && JSON.stringify(display).length <= SPATIAL_TOOL_TEXT_CAP) textData=display;
           }
           let text = JSON.stringify(textData ?? data);
@@ -9894,7 +9909,8 @@ export class MinecraftWorld implements World {
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       return this.placementSupply(remaining).text;
-    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined, () => { applied = true; onAccepted?.(); });
+    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined, () => { applied = true; onAccepted?.(); },
+      this.bridge?.bot?.registry?.itemsByName);
     // Inferred shortages still require a measured deficit on this exact revision.
     // Never clear a mixed access, party, safety or placement hold on stock alone.
     if (applied && op.kind === 'block' && (op.blockerKind === 'material_shortage' ||
@@ -12589,21 +12605,33 @@ export class MinecraftWorld implements World {
       };
     }
     const only = parsed.steps.length === 1 ? parsed.steps[0] : null;
-    if (name === 'mc_do' && only?.skill === 'eat') {
+    if (name === 'mc_do') {
       const bot = this.bridge?.bot;
-      if (bot && ordinaryFullMeal(only.item, bot.food, bot.registry.foodsByName, bot.game?.gameMode)) {
-        const {running, waiting, hold} = this.executor.status();
-        // A meal queued after another activity may be needed by the time it runs.
-        const idle = !running && !waiting.length && !hold;
-        if (idle || args.queue === 'now') return {
-          text: this.toolLog(name, args, '饱食度已满 20/20，普通食物现在吃不下。未换手，'+
-            (running ? '原任务 #' + running.id + ' 继续，' : '')+'不要重复提交。'),
-          failed: true,
-          data: { status: 'blocked', reason: 'already_full', executed: false, retryable: false,
-            ...(running ? {runningTaskId: running.id} : {}) },
-          meta: { admission: { accepted: false, dispatched: false, rule: 'eat.full' } },
-        };
+      if (bot && parsed.steps.length && parsed.steps.every(step => step.skill === 'eat'
+          && ordinaryFullMeal(step.item, bot.food, bot.registry.foodsByName ?? {}, bot.game?.gameMode, step.confirm))) {
+        const { running, waiting, hold } = this.executor.status();
+        // An appended meal may be needed by the time the current task ends.
+        if ((!running && !waiting.length && !hold) || mode.mode === 'now') {
+          const now = Date.now();
+          const { key: world, revision } = readWorldIdentity(bot);
+          const key = callContext?.turnId && JSON.stringify([callContext.turnId, role, controller, world, revision]);
+          const previous = this.lastFullMeal;
+          const repeated = !!key && previous?.key === key && now >= previous.at && now - previous.at < 12_000;
+          this.lastFullMeal = key ? { key, at: now } : undefined;
+          const text = this.toolLog(name, args, '饱食度已满 20/20，换普通食物也吃不下。未换手、未进食。'
+            + (running ? '原任务 #' + running.id + ' 继续。' : '继续手头其他事。') + '饱食度下降后再考虑吃。');
+          methodAdmission?.({ accepted: false, receipt: text });
+          return {
+            text, failed: true,
+            feedback: { outcomeKind: 'fail_precondition', code: 'already_full',
+              ...(repeated ? {terminalNoRetry: true as const} : {}) },
+            data: { status: 'blocked', reason: 'already_full', executed: false, retryable: false,
+              ...(running ? {runningTaskId: running.id} : {}) },
+            meta: { admission: { accepted: false, dispatched: false, rule: 'eat.full' } },
+          };
+        }
       }
+      this.lastFullMeal = undefined;
     }
     if (name === 'mc_do' && only?.skill === 'use' && args.queue == null && this.cfg.precheck) {
       const status = this.executor.status();
@@ -12969,6 +12997,7 @@ export class MinecraftWorld implements World {
     this.shoreTracker.clear();
     this.waterFailureGuard.clear();
     this.recentActionContracts.clear();
+    this.lastFullMeal = undefined;
     this.resetFocusWindow();
     this.idleContext.clear();
 

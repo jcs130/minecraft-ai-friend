@@ -195,3 +195,16 @@ it('requires boolean per-step consent and keeps non-poison food and foreign ids 
   for(const name of ['other:pufferfish','cod','rotten_flesh','chicken','bread','milk_bucket'])
     expect(poisonMealWarning(name)).toBeUndefined();
 });
+
+it('skips a full meal without equipping or consuming, and continues the same job',async()=>{
+  const r=rig();
+  r.bot.food=20; r.bot.health=20;
+  try{
+    r.exec.submit([{skill:'eat',item:'beef'},{skill:'chat',text:'/after'}],'append');
+    await vi.advanceTimersByTimeAsync(800);
+    expect(r.bot.equip).not.toHaveBeenCalled();
+    expect(r.bot.consume).not.toHaveBeenCalled();
+    expect(r.bot.chat).toHaveBeenCalledWith('/after');
+    expect(JSON.stringify(r.reports)).toContain('noop');
+  }finally {r.exec.shutdown();}
+});

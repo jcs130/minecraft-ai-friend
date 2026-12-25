@@ -1,3 +1,4 @@
+import { deliveryTarget, outstandingDelivery, type Delivery } from './goal-delivery.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
@@ -57,6 +58,8 @@ export interface MinecraftGoal {
   recheckHold?: boolean;
   /** Set when a revision removed or relaxed a mechanical verification criterion. */
   criteriaWeakened?: boolean;
+  /** Quantity promised in a target, independent of the route and current stock. */
+  delivery?: Delivery;
   /** 登记那一刻的游戏内天数;拿不到(没连上/服务端没给)为 null */
   day: number | null;
   /** 登记那一刻的现实时刻(部署时区的 nowIso 串) */
@@ -125,6 +128,7 @@ function goalBody(g: MinecraftGoal): string {
         + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
       : '',
     `里程碑:${plan.completed}/${plan.total}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
+    g.delivery && outstandingDelivery(g) ? '待交付:'+g.delivery.item+'×'+g.delivery.required : '',
     g.criteriaWeakened ? '原核验已放宽' : '',
     review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开` : '',
   ].filter(Boolean);
@@ -744,6 +748,7 @@ export function applyGoal(
   confirmedNewAttempt?: string,
   ctx?: GoalProbeContext,
   onAccepted?: () => void,
+  items?: Readonly<Record<string,unknown>>,
 ): string {
   // A successful read or idempotent request is accepted. Any refusal, including
   // a preflight exit in the world, leaves this signal unset.
@@ -776,6 +781,8 @@ export function applyGoal(
       plan: op.plan,
       ...stamp,
     };
+    const delivery=!goal.blueprint && deliveryTarget(goal.target,items);
+    if(delivery)goal.delivery=delivery;
     table.list.push(goal);
     onAccepted?.();
     table.list.sort((a, b) => a.slot - b.slot);
@@ -809,6 +816,7 @@ export function applyGoal(
         next:'当前计划已登记，原进度、验收与阻塞记录保留。不要重复修订。按现有步骤行动或核实阻碍，有新依据再调整。'});
     }
     const before=structuredClone({text:hit.text,plan:hit.plan,progress:hit.progress??null,revision});
+    const carried=outstandingDelivery(hit,items);
     if(op.restartAttempt){
       hit.evidenceScope=confirmedNewAttempt;
       hit.progress=null;
@@ -824,10 +832,17 @@ export function applyGoal(
       if (op.blueprint) hit.progress = null;
     }
     if (op.target !== undefined) hit.target = op.target;
+    // Revising a route is not consent to discard a quantified promise. An
+    // explicit null, another contract/run or a new quantified target is.
+    const delivery=hit.blueprint||op.target===null ? undefined :
+      deliveryTarget(op.target,items) ?? (op.restartAttempt ? undefined : carried);
+    if(delivery)hit.delivery=delivery;
+    else delete hit.delivery;
     if (op.projectId !== undefined) hit.projectId = op.projectId;
     if (op.siteId !== undefined) hit.siteId = op.siteId;
     if (op.structureId !== undefined) hit.structureId = op.structureId;
-    const criteriaWeakened = didWeakenCriteria(before.plan.steps, op.plan.steps);
+    const criteriaWeakened = didWeakenCriteria(before.plan.steps, op.plan.steps)
+      || !!carried && !op.restartAttempt && (!delivery || delivery.item!==carried.item || delivery.required<carried.required);
     if (criteriaWeakened) hit.criteriaWeakened = true;
     hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
     if (hit.status === 'blocked') hit.recheckHold = true;
@@ -838,6 +853,7 @@ export function applyGoal(
         next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
       ...(criteriaWeakened ? { criteriaWeakened: true,
         verificationNote: '原机械核验条件已移除或放宽；后续完成仅代表修订后范围，不代表原计划已全部达成。' } : {}),
+      ...(delivery?{delivery}:{}),
       ...(op.restartAttempt?{attemptRestarted:true}:{}),hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
   }
   if (op.kind === 'block') {
@@ -945,6 +961,8 @@ export function applyGoal(
   if (op.kind === 'done') {
     const issue = goalPlanDoneIssue(hit.plan);
     if (issue) return `#${op.slot} 还不能结案：${issue}。`;
+    const debt=outstandingDelivery(hit,items);
+    if(debt)return '#'+op.slot+' 还不能结案：待交付 '+debt.item+'×'+debt.required+'。准备完毕、等待联络不是交付。确已交接时用交接步骤记录收方确认实收的数量与物品；约定取消才用 revise.target:null 注明原因。';
     for (const [index, step] of hit.plan.steps.entries()) {
       if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
       const conflict = reducedQuota(hit, index, step.evidence.note);

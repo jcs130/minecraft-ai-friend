@@ -81,6 +81,10 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
     if (goal.lastProgressAt !== undefined && !finite(goal.lastProgressAt)) throw Error('Invalid goal checkpoint lastProgressAt');
     if (goal.resumedAt !== undefined && !finite(goal.resumedAt)) throw Error('Invalid goal checkpoint resumedAt');
     if (goal.recheckHold !== undefined && typeof goal.recheckHold !== 'boolean') throw Error('Invalid goal hold');
+    const delivery=goal.delivery;
+    if (delivery!==undefined && (!delivery||typeof delivery.item!=='string'||!/^[a-z][a-z0-9_]{1,63}$/.test(delivery.item)
+      ||!Number.isSafeInteger(delivery.required)||delivery.required<1||delivery.required>999999||goal.blueprint))
+      throw Error('Invalid goal delivery');
     if (goal.criteriaWeakened !== undefined && typeof goal.criteriaWeakened !== 'boolean') throw Error('Invalid goal criteriaWeakened');
     if (goal.signAnchor !== undefined && goal.signAnchor !== null) {
       const a = goal.signAnchor;
@@ -136,6 +140,7 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
       ...(goal.lastProgressAt !== undefined ? { lastProgressAt: goal.lastProgressAt } : {}),
       ...(goal.resumedAt !== undefined ? { resumedAt: goal.resumedAt } : {}),
       ...(goal.recheckHold && goal.status === 'blocked' ? { recheckHold: true } : {}),
+      ...(delivery ? {delivery:{item:delivery.item,required:delivery.required}} : {}),
       ...(goal.criteriaWeakened ? { criteriaWeakened: true } : {}),
       day: goal.day, realTime: goal.realTime, at: goal.at, plan, recoveredAt: saved.savedAt };
   });
