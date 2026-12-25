@@ -1,9 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { routineMeal } from '../core/auto-meal.ts';
+import { registerMealExclusion, routineMeal } from '../core/auto-meal.ts';
+import { edibleInBag } from '../core/precheck.ts';
+import { containerStacks } from '../core/containers.ts';
+import { findNearbyFoodChests } from '../core/chests.ts';
 import { emergencyRations, emergencyTakeGuard } from '../core/emergency-supply.ts';
 import { mealStillNeeded } from '../core/auto-meal.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { recordLocalStall } from '../core/travel.ts';
+import { dropCapacityIssue } from '../core/placement.ts';
+import { skillPickup } from '../core/skills-container.ts';
 import { methodHarness } from './method-harness.ts';
 
 const closes: (()=>void)[]=[];
@@ -266,4 +271,88 @@ it('uses one count per stack and rejects a miscount presented as measured progre
   expect(report.data.unmetInventory).toEqual([{item:'bone',carried:398,required:500,missing:102}]);
   await propose('上次清点随身骨头399根，这次要先补到399根');
   expect(w.goalTable().list[0].revision).toBe(2);
+});
+
+it('refuses a non-food variant before replacing a task, but a plain same-id stack is edible',()=>{
+  const {bot,bag,exec}=rig();
+  bot.food=13;
+  const trophy={name:'cod',count:3,tag:'collectible'};
+  registerMealExclusion(bot,x=>x===trophy);
+  bag.push(trophy);
+  const eat={skill:'eat',item:'cod'} as const;
+  for (const confirm of [false,true]) {
+    const result=exec.submitDetailed([{...eat,confirm}],'now');
+    expect(result.accepted).toBe(false);
+    expect(result.rejection?.rule).toBe('eat.unavailable');
+    expect(result.receipt).not.toMatch(/已知附近容器|可直接同批/);
+  }
+  expect(exec.status().running).toBeNull();
+  expect(edibleInBag(bot)).toContain('不可食用');
+  expect((exec as any).impossibleMealNote([{skill:'take',item:'cod'},eat],'now')).toBeNull();
+  bag.push({name:'cod',count:1});
+  expect((exec as any).impossibleMealNote([eat],'now')).toBeNull();
+  expect(edibleInBag(bot)).toContain('能吃的有:生鳕鱼(cod)×1');
+  expect(routineMeal(bot)).toBe('cod');
+});
+
+it('preserves ordinary food and suppresses trophy-only or unclassified named chest leads and rescue takes',()=>{
+  const {bot}=rig(),now=Date.now();
+  const trophy={name:'cod',count:3,tag:'collectible'},plain={name:'cod',count:1};
+  registerMealExclusion(bot,x=>x===trophy);
+  const snapshot=containerStacks({containerItems:()=>[plain,trophy]},null,bot);
+  expect(snapshot.items).toHaveLength(2);
+  expect(JSON.stringify(snapshot)).not.toContain('collectible');
+  const row={owner:'self',name:'chest',realm:'a',dimension:'overworld',slots:27,x:0,y:64,z:2,
+    placedAt:now-200,observedAt:now,usedSlots:2,items:snapshot.items};
+  const historical=(items:any[])=>findNearbyFoodChests([{...row,items} as any],bot.registry.foodsByName,bot.entity.position).texts.join('');
+  const rescue=(items:any[])=>emergencyRations([{...row,items} as any],'a','overworld',now,
+    bot.entity.position,bot.registry.foodsByName,new Set());
+  expect(historical(row.items)).toContain('cod×1');
+  expect(rescue(row.items)).toEqual([]);
+  for(const item of [snapshot.items[1],{...plain,displayName:'Prize'}]){
+    expect(historical([item])).toBe('');
+    expect(rescue([item])).toEqual([]);
+  }
+  expect(rescue([plain])).toHaveLength(1);
+});
+
+it('checks actual stack room before admission, without rejecting stow then collect or uncertain inventory',()=>{
+  const {exec,bag,bot}=rig();
+  const collect={skill:'collect',block:'oak_log',count:1} as const;
+  const pickup={skill:'pickup',item:'oak_log'} as const;
+  bag.push(...Array.from({length:36},()=>({name:'dirt',count:64})));
+  for (const move of [collect,pickup]) {
+    const result=exec.submitDetailed([move],'now');
+    expect(result.accepted).toBe(false);
+    expect(result.rejection?.rule).toBe('inventory.drop-capacity');
+    expect(result.receipt).toContain('36/36');
+    expect((exec as any).impossibleDropNote([{skill:'stow',item:'dirt'},move],'now')).toBeNull();
+  }
+  expect(exec.status().running).toBeNull();
+  expect(dropCapacityIssue(bot,['oak_log'],()=>false)).toBeNull();
+  bag[1]={name:'ender_pearl',count:16};
+  expect(dropCapacityIssue(bot,['ender_pearl'])).toContain('36/36');
+  bag[2]={name:'oak_log',count:63};
+  expect((exec as any).impossibleDropNote([collect],'now')).toBeNull();
+  expect((exec as any).impossibleDropNote([pickup],'now')).toBeNull();
+  expect((exec as any).impossibleDropNote([{...collect,block:'log'}],'now')).toBeNull();
+  expect(dropCapacityIssue(bot,['birch_log'])).toContain('36/36');
+  bag.pop();
+  expect(dropCapacityIssue(bot,['birch_log'])).toBeNull();
+});
+
+it('does not chase a dropped item which the pack cannot receive',async()=>{
+  const {bag,bot}=rig();
+  bag.push(...Array.from({length:36},()=>({name:'dirt',count:64})));
+  bot.entities[8]={name:'item',position:bot.entity.position.offset(2,0,0),getDroppedItem:()=>({name:'oak_log',count:1})};
+  await expect(skillPickup(bot,{aborted:()=>false} as any)).rejects.toThrow('36/36');
+});
+
+it('reports the exact missing judgment without auto-completing it or restarting the task',async()=>{
+  const {goal,w}=rig();
+  await goal({add:{text:'核对成品',plan:[{do:'复核装置',judgment:'现场输出回读'}]}});
+  const result=await goal({done:1});
+  expect(result.text).toContain('现场输出回读');
+  expect(result.text).toContain('milestone(slot=1,step=1');
+  expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
 });

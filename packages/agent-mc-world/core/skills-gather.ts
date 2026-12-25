@@ -22,7 +22,7 @@ import {
 import {
   INVENTORY_SLOTS, PICKUP_SETTLE_MS, dropNamesOf, invCount, invGains, invSnapshot,
 } from './inventory.ts';
-import { Upkeep, canInventoryAcceptDrops, pushPocketLine, standableCell } from './placement.ts';
+import { Upkeep, canInventoryAcceptDrops, dropCapacityIssue, pushPocketLine, standableCell } from './placement.ts';
 import { zhEntity, zhName } from './names.ts';
 import { entityCustomName, metaOf } from './entity-facts.ts';
 import { equipToolFor, harvestFact, miningToolPlan } from './tools.ts';
@@ -425,6 +425,9 @@ export async function skillCollect(
     wheat: 'wheat', carrots: 'carrot', potatoes: 'potato', beetroots: 'beetroot',
   };
   const countedDrops = cropProduce[block] ? new Set([cropProduce[block]]) : gains;
+  const initialCapacity = dropCapacityIssue(bot, countedDrops, ctx.inventorySynced);
+  if (initialCapacity) throw new SkillBlocked(initialCapacity);
+  let capacityStop: string | null = null;
   const countGains = (): number => invCount(bot, (n) => countedDrops.has(n));
   const before = countGains();
   const inventoryBefore = invSnapshot(bot);
@@ -708,6 +711,14 @@ export async function skillCollect(
       if (liveStructure !== null) { rememberStructure(pos, liveStructure); i--; continue; }
       const preservedBeforeDig = preservedReason(pos);
       if (preservedBeforeDig !== null) { rememberPreserved(pos, preservedBeforeDig); i--; continue; }
+      // Recheck at the cut, including the actual variant of a category such as
+      // log. Pickup en route or an earlier cut may have filled the last slot.
+      capacityStop = dropCapacityIssue(bot, cropProduce[live.name] ? [cropProduce[live.name]] :
+        ids.length > 1 ? dropNamesOf(bot, [live.type]) : countedDrops, ctx.inventorySynced);
+      if (capacityStop) {
+        if (!dug) throw new SkillBlocked(capacityStop);
+        break;
+      }
       const mark = countGains();
       checkAbort(ctx);
       await digBlock(bot, live, ctx);
@@ -770,7 +781,7 @@ export async function skillCollect(
     }
     // 部分完成必须显式报告,防止后续步骤误判所需库存已经到齐。
     if (dug < count) {
-      const why = ranOutStructure > 0
+      const why = capacityStop ? capacityStop : ranOutStructure > 0
         ? `剩下看见的 ${ranOutStructure} 处是登记蓝图结构材料`
         : ranOutPreserved > 0
         ? `剩下看见的 ${ranOutPreserved} 处是疑似建筑或关联构件`

@@ -201,7 +201,7 @@ import {
   noteWork, placeMarksOf, placedLedgerOf, placedNote,
 } from './placed-ledger.ts';
 import {
-  CRAFTING_STATION, FURNACE_STATION, Upkeep, buildSpots, ensureHolding, ensureStation, footprintOf,
+  CRAFTING_STATION, FURNACE_STATION, Upkeep, buildSpots, dropCapacityIssue, ensureHolding, ensureStation, footprintOf,
   footprintScene, gotoPlaceable, hitboxBlocks, inBox, jumpPlaceBelow, matchPlacedMaterialName,
   materialCollides, nearestBoat, occupantOf, occupantText, occupiedByMe, permitPlacement,
   permittedStockFor, placeIntoCell, placeReferenceFace, pushPocketLine, scaffoldNames,
@@ -3080,7 +3080,8 @@ export class Executor {
       ?? refusal(this.knownEmptyLanding(task.steps[0], botForInspection), 'flight.unsupported-target', 'correction')
       ?? refusal(this.duplicateEscapeNote(task.steps), 'combat.already-escaping', 'wait')
       ?? refusal(this.immediateDepartureNote(task.steps,mode), 'navigation.stalled-departure', 'repeat')
-      ?? refusal(this.impossibleMealNote(task.steps,mode), 'eat.missingItem','correction')
+      ?? refusal(this.impossibleDropNote(task.steps, mode), 'inventory.drop-capacity', 'correction')
+      ?? this.impossibleMealNote(task.steps,mode)
       ?? refusal(this.repeatedShoreDeparture(task.steps, mode, at), 'navigation.shore-supplies', 'correction')
       ?? refusal(this.repeatedBlockedTargetNote(task.steps, at), 'navigation.repeated-blocked-target', 'repeat')
       ?? refusal(this.duplicateActiveCombatAttackNote(task.steps), 'combat.already-engaging', 'wait')
@@ -4798,14 +4799,35 @@ export class Executor {
     return stalledDeparture(bot,target);
   }
 
-  private impossibleMealNote(steps:readonly SkillCall[],mode:QueueMode):string|null {
+  private impossibleDropNote(steps: readonly SkillCall[], mode: QueueMode): string | null {
+    const first = steps[0];
+    if (first?.skill !== 'collect' && first?.skill !== 'pickup') return null;
+    // A previous step/queued task may make room. Its successor rechecks at execution.
+    if (mode !== 'now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain)) return null;
+    const bot = this.opts.getBot();
+    if (!bot?.inventory?.items || !bot.registry || bot.inventory.items().length < INVENTORY_SLOTS) return null;
+    if (first.skill === 'pickup') {
+      const item = first.item;
+      if (!item || !bot.registry.itemsByName?.[item]) return null;
+      return dropCapacityIssue(bot, [item], this.opts.inventorySynced);
+    }
+    if (!bot.registry.blocksByName || !bot.registry.blocks || !bot.registry.items) return null;
+    const ids = matchBlockIds(bot, first.block);
+    return dropCapacityIssue(bot, dropNamesOf(bot, ids), this.opts.inventorySynced);
+  }
+
+  private impossibleMealNote(steps:readonly SkillCall[], mode:QueueMode): (TaskAdmissionRejection & {text:string}) | null {
     const first=steps[0];
     if (first?.skill!=='eat' || (mode!=='now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain))) return null;
     const bot=this.opts.getBot();
     if (!bot?.inventory || bot.currentWindow || !inventoryReadConfirmed(bot)) return null;
     const note=precheckSteps(bot,[first],this.precheckDeps(bot))[0]?.note;
-    if (!note || !['eat.noStock','eat.none'].includes(note.rule)) return null;
-    return note.text+'。口粮尚未到手，不打断当前动作；先脱险或找安全食物，可在同一单先取再吃。';
+    if (!note || note.level !== 'hard') return null;
+    if (note.rule === 'eat.unavailable' || note.rule === 'eat.namedUnconfirmed')
+      return {rule:note.rule,kind:'correction',text:note.text+' 本单未入队，不打断当前动作。'};
+    if (!['eat.noStock','eat.none'].includes(note.rule)) return null;
+    return {rule:'eat.missingItem',kind:'correction',
+      text:note.text+'。口粮尚未到手，不打断当前动作；先脱险或找安全食物，可在同一单先取再吃。'};
   }
 
   /** Remember only that a check is worthwhile. Re-probe the actual new route,
@@ -6572,7 +6594,8 @@ export class Executor {
       // Successful lifecycle completion can still mean "command not sent" or
       // "arrived in water". Keep the native qualification beside its outcome.
       // Spatial reads already have typed coverage; never copy their bulk payload.
-      const detail = why ?? (observation && observation.kind !== 'build' ? undefined : result);
+      const detail = outcome === 'partial' && steps[i].skill === 'craft' && decision?.unit === 'items' && result
+        ? result : why ?? (observation && observation.kind !== 'build' ? undefined : result);
       const readDecision: Partial<StepDecision> = observation?.kind === 'voxels' ? {
         status: observation.unobserved_count === 0 ? 'completed' : 'partial',
         reason: typeof observation.partial_reason === 'string' ? observation.partial_reason : null,
@@ -7111,7 +7134,11 @@ export class Executor {
             + placedNote(bot, placedMark, call.skill, intended)
             + toolAndReserve() + wetNote(bot);
           // 期望在场时它才是裁决:技能报成也可能被期望落空推翻。她没声明就由执行器推
-          const expect = call.expect ?? deriveExpect(bot, call);
+          // Item crafts report their exact net production, measured after the
+          // preceding steps and cursor settlement. A derived bag-total check
+          // must not overwrite this delta. Explicit conditions still apply.
+          const measuredCraft = call.skill === 'craft' && skillDecision.unit === 'items';
+          const expect = call.expect ?? (measuredCraft ? null : deriveExpect(bot, call));
           const verdict = expect ? evaluateExpect(bot, expect, gainBase) : null;
           // 核验与这一步同一刻跑,句子却随终态回执一起重放:读数时刻要跟着句子走
           const readAt = verdict ? this.clock(Date.now()) : undefined;
@@ -7123,7 +7150,8 @@ export class Executor {
             });
             const note = verdictNote(expect!, verdict, readAt);
             const line = `${stepHead(i, startedAt)}: ${describeSkill(call)}没做成(技能报「${result}」);${note}`;
-            land(i, 'fail', note, line);
+            land(i, 'fail', measuredCraft ? result+'；'+note : note, line, undefined,
+              measuredCraft ? { ...skillDecision, status:'blocked' } : undefined);
             bagDue ||= blockedOnItems(note);
             blockedSteps.push(line);
             if (call.skill === 'transit' || call.skill === 'server_travel') transitBoundary = i + 1;

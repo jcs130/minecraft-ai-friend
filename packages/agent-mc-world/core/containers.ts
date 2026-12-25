@@ -18,6 +18,7 @@ import { isStorageBlock } from './storage-removal.ts';
 import { equipToolFor } from './tools.ts';
 import { zhName } from './names.ts';
 import { moveExactSlot, playerInvIn, type InvPred } from './inventory.ts';
+import { mealExcluded } from './auto-meal.ts';
 import { readDurability, readEnchants, readPotionName, type EnchantRegistry, type ItemLike } from './item-facts.ts';
 import { itemCustomName } from './item-display.ts';
 import {
@@ -202,7 +203,7 @@ export function containerStacks(win: {
   containerItems?: () => Array<ItemLike & { count: number }>;
   slots?: Array<(ItemLike & { count: number }) | null>;
   inventoryStart?: number;
-}, registry?: EnchantRegistry | null): { items: ItemStack[]; usedSlots: number; slots: number } {
+}, registry?: EnchantRegistry | null, bot?: Bot): { items: ItemStack[]; usedSlots: number; slots: number } {
   const raw = typeof win.containerItems === 'function'
     ? win.containerItems()
     : (win.slots ?? []).slice(0, win.inventoryStart ?? 27).filter((s): s is ItemLike & { count: number } => s != null);
@@ -212,12 +213,14 @@ export function containerStacks(win: {
     const potion = readPotionName(it as never);
     const displayName = itemCustomName(it);
     const durability = readDurability(it);
-    const key = JSON.stringify([it.name, displayName, ench, potion, durability]);
+    // Classify native stacks before the inventory book drops custom components.
+    const excluded = !!bot && mealExcluded(bot, it);
+    const key = JSON.stringify([it.name, displayName, ench, potion, durability, excluded]);
     const cur = merged.get(key);
     if (cur) cur.count += it.count;
     else {
       merged.set(key, {
-        name: it.name, count: it.count,
+        name: it.name, count: it.count, ...(excluded ? { mealExcluded: true as const } : {}),
         ...(displayName ? { displayName } : {}), ...(durability ? { durability } : {}),
         ...(ench.length > 0 ? { enchantments: ench } : {}), ...(potion ? { potion } : {}),
       });
@@ -235,7 +238,7 @@ const observedWindows = new WeakMap<object,{book:ChestBook;dimension:string;at:{
 export function refreshObservedWindow(bot:Bot,win:Parameters<typeof containerStacks>[0]) {
   const binding=observedWindows.get(win);
   if(!binding || dimensionOf(bot)!==binding.dimension || bot.currentWindow!==win) return;
-  const contents=containerStacks(win,bot.registry as never);
+  const contents=containerStacks(win, bot.registry as never, bot);
   binding.book.remember(binding.dimension,binding.at,contents.items,contents.usedSlots,contents.slots,binding.kind);
   return binding;
 }
@@ -246,7 +249,7 @@ export function rememberChest(
   pos: { x: number; y: number; z: number },
   win: Parameters<typeof containerStacks>[0],
 ): { items: ItemStack[]; usedSlots: number; slots: number } {
-  const snap = containerStacks(win, bot.registry as never);
+  const snap = containerStacks(win, bot.registry as never, bot);
   const route = storageObservations.get(bot)?.get(containerKey(bot, pos));
   if (route) {
     route.access = undefined;

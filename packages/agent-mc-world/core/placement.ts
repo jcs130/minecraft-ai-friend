@@ -346,7 +346,16 @@ export function canInventoryAcceptDrops(bot: Bot, itemNames?: Iterable<string>):
   if (!itemNames) return false;
   const targets = new Set(itemNames);
   if (targets.size === 0) return false;
-  return items.some((item) => targets.has(item.name) && item.count < (item.stackSize ?? 64));
+  return items.some((item) => targets.has(item.name) && item.count < (item.stackSize ?? bot.registry?.itemsByName?.[item.name]?.stackSize ?? 64));
+}
+
+// A full bag alone proves nothing. A partially filled compatible stack can
+// receive the drop, and a pending inventory update cannot establish absence.
+export function dropCapacityIssue(bot: Bot, names: Iterable<string>, synced?: () => boolean): string | null {
+  if (!bot.inventory?.items || bot.currentWindow || !inventoryReadConfirmed(bot) || synced?.() === false) return null;
+  const candidates = new Set(names);
+  if (!candidates.size || canInventoryAcceptDrops(bot, candidates)) return null;
+  return '背包 36/36，目标掉落没有能合并的余量。先把一整格非预留物资存入自己的容器，腾格后再采集或拾取；不要空捡。';
 }
 
 /** 扫掉落物的范围:脚边这一坑,不是半个区块 */
