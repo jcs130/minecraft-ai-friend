@@ -390,3 +390,29 @@ export function goalDropLead(rows:readonly GoalMaterialRow[],
   return '近处看见所需 '+item+(near.item.count==null?'':'×'+near.item.count)+'，未入包。'
     +(threat?'先避险，安全后重看。':'')+'确认可取再 pickup item:'+item+'，按背包净增核对。';
 }
+
+/**
+ * A registered target may be any future quantity. Only contradict a claim
+ * when it purports to be a measurement and the same number is being promoted
+ * to a mechanical stock check. Never derive a goal, debit or grant from prose.
+ */
+export function measuredStockConflict(text:string,plan:MinecraftGoal['plan'],
+  registry:Readonly<Record<string,unknown>>,stock:ReadonlyMap<string,number>) {
+  const checked=plan.steps[0]?.verify;
+  if(!checked?.length || !/(?:清点|实测|核实|现有|当前背包|当前随身)/u.test(text))return;
+  for(const v of checked) {
+    if(v.source!=='inventory'||v.count.op!=='>=')continue;
+    const item=v.item.replace(/^minecraft:/u,''),expected=v.count.n;
+    if(!Object.hasOwn(registry,item))continue;
+    const current=stock.get(item)??0;
+    if(!Number.isSafeInteger(current)||current<0||current===expected)continue;
+    for(const clause of text.slice(0,640).split(/[，,。；;！!\n]+/u)){
+      if(/上次|之前|此前|曾经|历史|当时|昨天|昨晚|上回|回忆|预计|计划|目标是|打算|若|希望|至少|至多|不超过|别人|队友|同伴|箱中|箱内|仓库/u.test(clause))continue;
+      const hit=/(?:^|[：:\s])(?:刚刚?|已)?(?:清点|实测|核实|现有|当前)(?:了|确认)?\s*(?:自己(?:的)?|我的)?(?:背包(?:里|内|中)?|随身|身上)\s*(?:已有|现有|合计|有)?\s*(?:minecraft:)?([a-z0-9_]+|[\u3400-\u9fff]{2,20})\s*(?:[×x=：:]\s*)?([1-9]\d{0,5})(?:\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本))?\s*(?=$|[（(])/iu.exec(clause);
+      if(!hit||Number(hit[2])!==expected)continue;
+      const label=hit[1]!.toLowerCase();
+      if(label!==item && stockLabels(registry).get(label)!==item)continue;
+      return {item,carried:current,claimed:expected};
+    }
+  }
+}

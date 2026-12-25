@@ -242,3 +242,28 @@ it('shows current carried numbers in compact handoff and a denied closure withou
   expect(w.displayGoals(table.list)[0].text).toBe(label);
   expect((await goal({done:1})).data.unmetInventory).toBeUndefined();
 });
+
+it('uses one count per stack and rejects a miscount presented as measured progress, not future targets',async()=>{
+  const {w,bot,bag,goal}=rig();
+  const pieces=[64,64,64,64,64,64,14];
+  const slots:any[]=Array(46).fill(null);
+  for(const [index,count] of pieces.entries()){
+    const it={name:'bone',count};bag.push(it);slots[index===6?36:index+9]=it;
+  }
+  slots[8]=slots[45]={name:'bone',count:12};
+  const {inventorySlotReadout}=await import('../core/readouts.ts');
+  const read=inventorySlotReadout(slots,undefined,bot.registry);
+  expect(read.multiStackTotals).toEqual({bone:{count:398,stacks:7}});
+  expect(inventorySlotReadout(slots,'apple',bot.registry)).not.toHaveProperty('multiStackTotals');
+  const plan=(n:number)=>[{do:'清点骨头',verify:{source:'inventory',item:'bone',count:'>='+n}}];
+  await goal({add:{kind:'gather',text:'需要骨头500根',plan:plan(500)}});
+  const propose=(text:string)=>goal({revise:{slot:1,expectedRevision:1,text,plan:plan(399),reason:'重新清点'}});
+  const conflict=await propose('供料：20:25 清点随身骨头 399 根（6组各64+14=399），距500差101。');
+  expect(conflict.feedback.code).toBe('stock_claim_mismatch');
+  expect(conflict.data).toMatchObject({changed:false,stock:{item:'bone',carried:398,claimed:399}});
+  expect(w.goalTable().list[0].revision).toBe(1);
+  const report=await goal({milestone:{slot:1,step:1,judgment:'够了'}});
+  expect(report.data.unmetInventory).toEqual([{item:'bone',carried:398,required:500,missing:102}]);
+  await propose('上次清点随身骨头399根，这次要先补到399根');
+  expect(w.goalTable().list[0].revision).toBe(2);
+});

@@ -5,7 +5,7 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
-import { goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage } from './goal-materials.ts';
+import { goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -7453,6 +7453,11 @@ export class MinecraftWorld implements World {
       },
       mc_goal: async (args) => {
         const op = this.parseGoalRequest(args, this.goalTable());
+        if ('error' in op && op.code==='stock_claim_mismatch') return {
+          text:this.toolLog('mc_goal',args,op.error), failed:true,
+          data:{status:'rejected',changed:false,goalCompleted:false,stock:op.stock},
+          feedback:{outcomeKind:'fail_precondition',code:op.code}
+        };
         if ('error' in op) return { text: this.toolLog('mc_goal', args, `[mc_goal 失败] ${op.error}`
           + (args.revise ? ' 修订格式 revise:{slot,expectedRevision,text,plan:[{do,judgment}],reason?}，填真实依据。' : '')), failed: true,
           feedback:op.code ? {outcomeKind:'fail_precondition',code:op.code} : {outcomeKind:'fail_schema',code:'goal_arguments'},
@@ -7510,7 +7515,7 @@ export class MinecraftWorld implements World {
           const pending=g&&goalPlanSummary(g.plan).next;
           // Use only the next step's own predicates. A different slot, blueprint,
           // or cached chest cannot certify the carried amount for a handoff.
-          const stock=g&&op.kind==='done'&&pending?.verify?.some(v=>v.source==='inventory') ? this.liveGoalStock([g]) : [];
+          const stock=g&&(op.kind==='done'||op.kind==='milestone')&&pending?.verify?.some(v=>v.source==='inventory') ? this.liveGoalStock([g]) : [];
           const unmet=(pending?.verify??[]).flatMap(v=>{
             if (v.source!=='inventory' || v.count.op!=='>=') return [];
             const row=stock.find(r=>r.item===v.item.replace(/^minecraft:/u,''));
@@ -9594,11 +9599,23 @@ export class MinecraftWorld implements World {
     return '目标 #'+goal.slot+' 仍暂停，随身 '+hold.item+' 仍为 0。查任务不会补货。可直接取料、交易、采集，实收后再恢复；也可修订方案或推进其他目标。';
   }
 
-  private parseGoalRequest(args: Record<string, unknown>, table: GoalTable): ReturnType<typeof parseGoal> {
+  private parseGoalRequest(args: Record<string, unknown>, table: GoalTable): ReturnType<typeof parseGoal> |
+    {error:string;code:'stock_claim_mismatch';stock:{item:string;carried:number;claimed:number}} {
     const op = parseGoal(args, table);
     if (!('error' in op) && (op.kind==='add' || op.kind==='revise')) {
       const issue=goalBlockTypeIssue(op.plan,this.bridge?.bot?.registry);
       if (issue) return {error:issue};
+      const prior=op.kind==='revise'?table.list.find(x=>x.slot===op.slot):undefined;
+      if ((op.kind==='add'||prior&&op.expectedRevision===(prior.revision??1)&&prior.text!==op.text)
+        && op.plan.steps[0]?.verify?.some(v=>v.source==='inventory')) {
+        const ctx=this.goalInventoryContext(), registry=this.bridge?.bot?.registry?.itemsByName;
+        if(registry&&ctx?.inventoryReady?.()===true&&ctx.world.inventoryReady?.()!==false){
+          const stock=measuredStockConflict(op.text,op.plan,registry,ctx.world.inventory());
+          if(stock)return {code:'stock_claim_mismatch',stock,
+            error:'本次未登记。随身 '+stock.item+' 实测合计 '+stock.carried+'，与所写清点值 '+stock.claimed+
+              ' 不符。不要逐堆心算。保留原计划，用真正要备齐的数量作核验条件，当前数量由背包提供。'};
+        }
+      }
     }
     // Keep capacity authoritative, including malformed adds. A valid proposal
     // can still point to its existing slot without running any goal mutation.

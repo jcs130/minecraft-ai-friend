@@ -211,3 +211,14 @@ it('only surfaces a visible nearby drop for a current shortage and never credits
   expect(goalDropLead(rows,scene,[goal({slot:2,status:'blocked'})])).toBe('');
   expect(goalDropLead([{...rows[0],carried:80}],scene,board)).toBe('');
 });
+
+it('keeps past stock, other inventories, stacked units, thresholds and independent plans outside the exact-count guard',async()=>{
+  const {measuredStockConflict}=await import('../core/goal-materials.ts');
+  const check=(text:string,n=24)=>measuredStockConflict(text,{steps:[{verify:[{source:'inventory',item:'bone',count:{op:'>=',n}}]}]} as any,
+    {bone:{}},new Map([['bone',22]]));
+  expect(check('当前背包 bone×24')).toEqual({item:'bone',carried:22,claimed:24});
+  for(const text of ['需要24根骨头','上次清点随身骨头24根','实测箱内骨头24根','队友当前随身骨头24根',
+    '核实背包骨头24组','计划清点随身骨头24根','清点随身骨头24根以上','实测随身骨粉24份'])
+    expect(check(text)).toBeUndefined();
+  expect(check('清点随身骨头24根',30)).toBeUndefined();
+});
