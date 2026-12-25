@@ -14,7 +14,9 @@ export const INVENTORY_CLICK_CONFIRM_MS = 4_500;
 type Packet = Record<string, unknown>;
 type Window = NonNullable<Bot['currentWindow']>;
 type Phase = 'ready' | 'pending' | 'quarantined';
+type HandSelection = { readonly requested: number; confirmed?: number };
 interface PendingClick {
+  handSelection?: HandSelection;
   beforeDispatch?: () => void;
   window: Window;
   sent: boolean;
@@ -271,6 +273,33 @@ function reconcileClosedContainerClick(bot: Bot, state: SyncState, pending: Pend
   return true;
 }
 
+/** A pickup can join the newly selected stack between prediction and
+ * acknowledgement. This only proves a hand selection, never acquisition,
+ * consumption, deposit, delivery, or the cause of the increased count. */
+function selectedStackGrowth(bot:Bot, click:PendingClick, items:unknown[], differences:number[]) {
+  const w=click.window, src=click.slot, dest=w.hotbarStart+click.button;
+  if (!click.handSelection || click.mode!==2 || click.button<0 || click.button>8 ||
+      w!==bot.inventory || bot.currentWindow || w.selectedItem || w.id!==0 ||
+      !(src>=w.inventoryStart && src<w.hotbarStart) ||
+      click.expectedSlots.size!==2 || click.beforeSlots.size!==2 ||
+      differences.length!==1 || differences[0]!==dest ||
+      click.expectedCursor!=='null' || click.beforeCursor!=='null') return;
+  const key=click.expectedSlots.get(dest), fromHand=click.beforeSlots.get(dest);
+  if (!key || key==='null' || !fromHand || click.beforeSlots.get(src)!==key ||
+      click.expectedSlots.get(src)!==fromHand || stackKey(items[src])!==fromHand) return;
+  const expected=JSON.parse(key) as {id:number;count:number};
+  // Same-kind stacks make a refused swap plus a concurrent pickup ambiguous.
+  if (!Number.isSafeInteger(expected.id) || expected.count!==click.handSelection.requested ||
+      (fromHand!=='null' && JSON.parse(fromHand).id===expected.id)) return;
+  const actual=items[dest] as {itemCount?:number}|null, local=w.slots[dest];
+  const limit=bot.registry?.items?.[expected.id]?.stackSize;
+  if (!actual || !local || !Number.isSafeInteger(limit) || !limit || limit<=1 ||
+      !Number.isSafeInteger(actual.itemCount) || local.type!==expected.id || local.count!==actual.itemCount ||
+      !(local.count>expected.count && local.count<=limit) ||
+      stackKey({...actual,itemCount:expected.count})!==key) return;
+  return local.count;
+}
+
 /** A complete authoritative frame may be finished by later slot/cursor packets. */
 function confirmPendingClick(bot: Bot, state: SyncState, source: 'window_items' | 'set_slot', stateId: unknown): void {
   const pending = state.pending, window = activeWindow(bot), frame = state.authority.get(window);
@@ -279,7 +308,13 @@ function confirmPendingClick(bot: Bot, state: SyncState, source: 'window_items' 
   const mismatchedSlots = [...pending.expectedSlots].filter(([slot, key]) => stackKey(frame.items[slot]) !== key)
     .map(([slot]) => slot);
   const cursorMatches = stackKey(frame.cursor) === pending.expectedCursor;
-  if (mismatchedSlots.length || !cursorMatches) {
+  const grew=cursorMatches && source==='window_items' && frame.fullSeq===frame.seq && pending.handSelection
+    && mismatchedSlots.length ? selectedStackGrowth(bot,pending,frame.items,mismatchedSlots) : undefined;
+  if (grew!==undefined && pending.handSelection) {
+    pending.handSelection.confirmed=grew;
+    record(state,'hand-selection-count-increase',{slot:pending.slot,destination:window.hotbarStart+pending.button,
+      expected:pending.handSelection.requested,observed:grew,packetSeq:frame.seq,sentSeq:pending.sentSeq});
+  } else if (mismatchedSlots.length || !cursorMatches) {
     if (source === 'window_items') record(state, 'click-snapshot-mismatch', { packetSeq: frame.seq,
       sentSeq: pending.sentSeq, windowId: window.id, windowSerial: windowSerial(state, window),
       slot: pending.slot, stateId, mismatchedSlots, cursorMatches,
@@ -560,7 +595,7 @@ export function refusedHotbarDestination(window: Window, slot: number, now = Dat
 }
 
 export async function clickInventoryConfirmed(bot: Bot, slot: number, button: number, mode: number,
-  expectedWindow?: Window, beforeDispatch?: () => void): Promise<void> {
+  expectedWindow?: Window, beforeDispatch?: () => void, handSelection?: HandSelection): Promise<void> {
   installInventoryClickSync(bot);
   const state = states.get(bot);
   if (!state) { await bot.clickWindow(slot, button, mode); return; }
@@ -573,7 +608,7 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
   const confirmation = new Promise<void>((resolve, reject) => {
     complete = (error): void => { if (error) reject(error); else resolve(); };
   });
-  const pending: PendingClick = { window, sent: false, sentSeq: 0, slot, button, mode, beforeDispatch,
+  const pending: PendingClick = { window, sent: false, sentSeq: 0, slot, button, mode, beforeDispatch, handSelection,
     nativeSettled: false, createdSeq: state.packetSeq, expectedSlots: new Map(), beforeSlots: new Map(),
     expectedCursor: 'null', complete };
   if (canUndoPlacement(bot, state, pending)) pending.localPlacement = 'inline';

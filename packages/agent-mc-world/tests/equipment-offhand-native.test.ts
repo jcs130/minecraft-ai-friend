@@ -241,3 +241,69 @@ it('learns a rejected hotbar destination without replaying the click or touching
   expect(r.server.slots[37].name).toBe('stone');
   expect(r.server.slots[38].name).toBe('player_head');
 });
+
+// Inject a second event between the native prediction and the full server
+// snapshot. This must not weaken proof for exact-quantity inventory actions.
+async function afterSwap(r:ReturnType<typeof nativeServer>, adjust:()=>void) {
+  for(let i=0;i<25&&!r.clicks.length;i++) await vi.advanceTimersByTimeAsync(5);
+  expect(r.clicks).toHaveLength(1);
+  expect(r.clicks[0].mode).toBe(2);
+  adjust();
+}
+it.each(['1.20.6','1.21.1','1.21.11'])('keeps the full server count when a picked-up block joins a hand swap on %s',async version=>{
+  vi.useFakeTimers();
+  const r=nativeServer(version);
+  for(let i=36;i<45;i++) r.seed(i,'dirt');
+  r.bot.quickBarSlot=4;
+  r.seed(40,'stone_pickaxe'); r.seed(34,'cobblestone'); r.server.slots[34].count=45; r.full();
+  const start=Date.now(), selection=equipHandConfirmed(r.bot,r.bot.inventory.slots[34]!);
+  await afterSwap(r,()=>r.server.slots[40].count++);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(inventoryClickState(r.bot).phase).toBe('ready');
+  await selection;
+  expect(Date.now()-start).toBeLessThan(400);
+  expect(r.clicks).toHaveLength(1);
+  expect(r.bot.heldItem).toMatchObject({name:'cobblestone',count:46});
+  expect(r.bot.inventory.slots[34]?.name).toBe('stone_pickaxe');
+  expect(r.notes.some(x=>x.event==='hand-selection-count-increase')).toBe(true);
+});
+it('keeps selection unchanged until the spare hotbar destination has an authoritative grown stack',async()=>{
+  vi.useFakeTimers();
+  const r=nativeServer('1.21.11');
+  r.seed(36,'shield');r.seed(34,'cobblestone');r.full();
+  const selection=equipHandConfirmed(r.bot,r.bot.inventory.slots[34]!);
+  await afterSwap(r,()=>r.server.slots[37].count++);
+  expect(r.bot.quickBarSlot).toBe(0);
+  await vi.runAllTimersAsync();await selection;
+  expect(r.bot.inventory.slots[34]).toBeNull();
+  expect(r.bot.heldItem).toMatchObject({name:'cobblestone',count:2});
+  expect(r.bot.quickBarSlot).toBe(1);
+});
+it.each(['exact','wrong-item','component','loss','other-slot','overflow','cursor','same-kind','non-stackable'])(
+  'requires strict two-sided evidence despite a concurrent count change: %s',async scenario=>{
+  vi.useFakeTimers();const r=nativeServer('1.21.11');
+  for(let i=36;i<45;i++)r.seed(i,'dirt');
+  r.seed(36,scenario==='same-kind'?'cobblestone':'stone_pickaxe');
+  r.seed(34,scenario==='non-stackable'?'iron_axe':'cobblestone');
+  if(scenario!=='non-stackable') r.server.slots[34].count=7;
+  r.full();
+  const trial=scenario==='exact' ? clickInventoryConfirmed(r.bot,34,0,2,r.bot.inventory)
+    :equipHandConfirmed(r.bot,r.bot.inventory.slots[34]!);
+  const rejected=expect(trial).rejects.toThrow();
+  await afterSwap(r,()=>{
+    const held=r.server.slots[36];
+    held.count++;
+    if(scenario==='wrong-item'){r.seed(36,'andesite');r.server.slots[36].count=8;}
+    if(scenario==='component') {
+      held.components=[{type:'custom_name',data:{type:'string',value:'Distinct'}}];
+      expect(r.raw()[36].components).toEqual(held.components);
+    }
+    if(scenario==='loss')held.count=6;
+    if(scenario==='overflow')held.count=65;
+    if(scenario==='other-slot')r.seed(34,'dirt');
+    if(scenario==='cursor')r.server.selectedItem=r.server.slots[44];
+  });
+  await vi.runAllTimersAsync();await rejected;
+  expect(r.clicks).toHaveLength(1);
+  expect(r.notes.some(x=>x.event==='hand-selection-count-increase')).toBe(false);
+});
