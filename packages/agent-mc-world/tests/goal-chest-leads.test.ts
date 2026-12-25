@@ -2,9 +2,11 @@ import { expect, it } from 'vitest';
 import type { Bot } from 'mineflayer';
 import { CampStockBook } from '../core/camp-stock.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
+import { MinecraftWorld } from '../core/world.ts';
+import { MINECRAFT_CLIENT_DEFAULTS } from '../src/client/config.ts';
 import { methodHarness } from './method-harness.ts';
 import { ChestBook, type ChestRecord } from '../core/chests.ts';
-import { goalChestLeads, goalMaterialRows, goalMaterialsText, goalStockSamples } from '../core/goal-materials.ts';
+import { personalDepositHints, goalChestLeads, goalMaterialRows, goalMaterialsText, goalStockSamples } from '../core/goal-materials.ts';
 
 const scope = {realm:'server/alpha', dimension:'overworld', now:100_000_000, position:{x:10,y:60,z:1}};
 const chest = (patch: Partial<ChestRecord> = {}): ChestRecord => ({
@@ -140,4 +142,76 @@ it('ranks actual transfer amounts before distance and does not count pre-existin
     expect(result.lead?.anotherDeposit?.at).not.toEqual(result.lead?.at);
   }
   expect(read(4).lead?.at[0]).toBe(10);
+});
+
+it('rechecks personal transfers for a named but unquantified source without inventing a bill or availability', () => {
+  const record=chest({items:[{name:'flint',count:22}],observedAt:scope.now-2*60*60_000});
+  const item='flint', zero=[{item,carried:0}];
+  const when=record.observedAt!;
+  const stored={at:when-1500,count:16};
+  const reader={...scope,lastDeposit:(p:{x:number},id:string,ts:number)=>
+    p.x===record.x && ts===when && id===item ? stored : undefined};
+  const expected=[{item,at:[10,60,5],deposited:16,depositedAt:stored.at}];
+  const read=(boxes:ChestRecord[],a=zero)=>personalDepositHints(a,boxes,reader);
+  expect(read([record])).toEqual(expected);
+  expect(read([chest({x:9,items:record.items}),record])).toEqual(expected);
+  expect(read([record], [{item,carried:1}])).toEqual([]);
+  expect(personalDepositHints(zero,[record],scope)).toEqual([]);
+  for(const patch of [
+    {owner:'other_player' as const},{owner:'protected' as const},{dimension:'other'},{realm:'server/elsewhere'},
+    {items:[{name:item,count:2}]},{items:[]},{observedAt:when+1},{furnace:true},
+  ]) expect(read([{...record,...patch}])).toEqual([]);
+  expect(read([record,{...record,observedAt:when+10,items:[]}])).toEqual([]);
+  expect(personalDepositHints(zero,[record],{...reader,now:when+7*3600_000})).toEqual([]);
+  expect(personalDepositHints(zero,[record],{...reader,now:when-1})).toEqual([]);
+  const owned=chest({owner:'self',items:record.items});
+  expect(personalDepositHints(zero,[owned],{...scope,lastDeposit:()=>({at:owned.observedAt!,count:5})})[0]?.deposited).toBe(5);
+  expect(read([record,record])).toEqual(expected);
+  expect(zero).toEqual([{item,carried:0}]);
+});
+
+it('shows an empty-bag source on the scene, goal and bag channels only while current and scoped',async()=>{
+  const cfg={...structuredClone(MINECRAFT_CLIENT_DEFAULTS),username:'fixture'};
+  const r=methodHarness('1.21.1',()=>new MinecraftWorld({cfg}));
+  const detach=installWorldIdentity(r.bot as unknown as Bot);
+  try{
+    r.bot._client.emit('login',{worldState:{name:'test:alpha'}});
+    const tool=(name:string,args:Record<string,unknown>={})=>r.world.tools().find(t=>t.name===name)!
+      .handler(args,{role:'test',log:r.host.log});
+    await tool('mc_goal',{add:{text:'补充材料',plan:[
+      {do:'找燧石来源：沿河寻找',judgment:'到场确认是否有来源'},
+      {do:'返回据点',judgment:'确认抵达'}]}});
+    const w=r.world as unknown as {chestBook():ChestBook;campStock:CampStockBook;campScope():string;goalTable():unknown};
+    const place={x:12,y:64,z:20},book=w.chestBook();
+    book.remember('overworld',place,[{name:'flint',count:22}],1,27,'chest');
+    const summary=()=>r.world.requestFacts()?.parts?.find(x=>x.key==='goalMaterials')?.text??'';
+    expect(summary()).not.toContain('[12,64,20]');
+    const t=Date.now(),args={item:'flint',at:[12,64,20],deposited:16,depositedAt:t};
+    expect(w.campScope()).toBeTruthy();
+    w.campStock.recordDeposit('other-actor',place,'flint',16,t);
+    expect(summary()).not.toContain('[12,64,20]');
+    w.campStock.recordDeposit(w.campScope(),place,'flint',16,t);
+    const before=JSON.stringify(w.goalTable());
+    expect(summary()).toMatch(/燧石×0.*曾存.*燧石×16.*12,64,20.*核/);
+    const viewed=await tool('mc_goal');
+    expect(viewed).toMatchObject({data:{goalMaterials:[],personalDepositHints:[args]}});
+    expect(await tool('mc_bag')).toMatchObject({data:{personalDepositHints:[args]}});
+    expect(await tool('mc_bag',{item:'flint'})).toMatchObject({data:{personalDepositHints:[args]}});
+    expect(await tool('mc_bag',{item:'stick'})).not.toHaveProperty('data.personalDepositHints');
+    expect(JSON.stringify(w.goalTable())).toBe(before);
+    const active=r.bot as unknown as {currentWindow:unknown};
+    const oldWindow=active.currentWindow;
+    active.currentWindow={items:()=>[]};
+    expect(await tool('mc_goal')).not.toHaveProperty('data.personalDepositHints');
+    active.currentWindow=oldWindow;
+    const supply=r.bot.inventory.items;
+    r.bot.inventory.items=() => [{name:'flint',type:r.bot.registry.itemsByName.flint!.id,count:1}] as never;
+    expect(summary()).not.toContain('[12,64,20]');
+    r.bot.inventory.items=supply;
+    expect(summary()).toContain('[12,64,20]');
+    r.bot._client.emit('respawn',{worldState:{name:'test:beta'}});
+    expect(summary()).not.toContain('[12,64,20]');
+    expect(await tool('mc_bag',{item:'flint'})).not.toHaveProperty('data.personalDepositHints');
+    expect(r.exec.status().running).toBeNull(); expect(r.said).toEqual([]);
+  } finally {detach();r.close();}
 });

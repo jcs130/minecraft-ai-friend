@@ -185,15 +185,15 @@ export function goalStockSamples(chests:readonly ChestRecord[], personal:readonl
   return out.filter(s=>s.checkedAt <= now && now - s.checkedAt <= SAMPLE_LIFETIME && Number.isSafeInteger(s.count) && s.count > 0);
 }
 
-/** Join current shortages to the best historical window reading. The realm
- * includes the native world key: equal protocol dimensions do not imply that
- * two chests at the same coordinates are the same storage. */
-export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly ChestRecord[], scope:{
+interface StorageScope {
   realm:string; dimension:string; now:number; position?:{x:number;y:number;z:number};
   lastDeposit?:(cell:{x:number;y:number;z:number},item:string,checkedAt:number)=>{at:number;count:number}|undefined;
-}):GoalMaterialRow[] {
+}
+
+/** Null demand means a location lookup only. It needs a matching personal
+ * transfer and must not turn an unquantified source into a material bill. */
+function rankChestLeads(missing:ReadonlyMap<string,number|null>, chests:readonly ChestRecord[], scope:StorageScope) {
   const {realm,dimension,now,position}=scope;
-  const missing=new Map(rows.filter(r=>r.missing>0).map(r=>[r.item,r.missing]));
   type Candidate={lead:GoalChestLead;distance:number;coverage:number};
   const best=new Map<string,Candidate>();
   const alternatives=new Map<string,Candidate>();
@@ -213,7 +213,6 @@ export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly 
     const age=now-checkedAt;
     if (age<0 || age>LEAD_LIFETIME || c.owner==='other_player' || c.owner==='protected') continue;
     const stale=age>SAMPLE_LIFETIME, self=ownStorage(c);
-    if (self && !stale) continue; // already accounted for by goalStockSamples
     const distance=position ? Math.hypot(c.x-position.x,c.y-position.y,c.z-position.z) : 0;
     const seen=new Map<string,number>();
     for (const it of c.items) {
@@ -221,15 +220,20 @@ export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly 
         seen.set(it.name,(seen.get(it.name)??0)+it.count);
     }
     for (const [item,seenCount] of seen) {
+      const demand=missing.get(item);
+      if (demand===undefined) continue;
+      // Current owned stock is already accounted for on a formal bill.
+      if (demand!==null && self && !stale) continue;
       // Match the actual window at transfer time. A later reading of the
       // same coordinates, the other half of an invalidated chest, or a new
       // account is not evidence that our old transfer is still present.
       const d=scope.lastDeposit?.(c,item,checkedAt)??(c.slots===54&&c.partner?scope.lastDeposit?.(c.partner,item,checkedAt):undefined);
       const lastDeposit=d&&Number.isSafeInteger(d.at)&&d.at<=now&&now-d.at<=LEAD_LIFETIME&&Math.abs(checkedAt-d.at)<=2000
         &&Number.isSafeInteger(d.count)&&d.count>0&&d.count<=seenCount?d:undefined;
+      if (demand===null&&!lastDeposit) continue;
       const lead:GoalChestLead={at:[c.x,c.y,c.z],seenCount,checkedAt,stale,ownership:self?'self':'unverified',
         ...(lastDeposit?{lastDeposit}:{})};
-      const candidate={lead,distance,coverage:Math.min(missing.get(item)!,lastDeposit?.count??0)};
+      const candidate={lead,distance,coverage:Math.min(demand??Infinity,lastDeposit?.count??0)};
       const prior=best.get(item);
       if(prior){
         const prefer=better(candidate,prior);
@@ -240,6 +244,13 @@ export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly 
       best.set(item,candidate);
     }
   }
+  return {best,alternatives};
+}
+
+/** Actual realm plus protocol dimension scope both storage observations and transfers. */
+export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly ChestRecord[], scope:StorageScope):GoalMaterialRow[] {
+  const missing=new Map(rows.filter(r=>r.missing>0).map(r=>[r.item,r.missing]));
+  const {best,alternatives}=rankChestLeads(missing,chests,scope);
   return rows.map(({lead:_,...row})=>{
     const hit=best.get(row.item);
     const lead=hit?.lead,other=alternatives.get(row.item)?.lead;
@@ -247,6 +258,29 @@ export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly 
       lead.anotherDeposit={at:other.at,count:other.lastDeposit.count};
     return lead?{...row,lead}:row;
   });
+}
+
+/** Historical transfer, not ownership, current stock, or permission to take. */
+export interface PersonalDepositHint {
+  item:string; at:[number,number,number]; deposited:number; depositedAt:number;
+}
+export function personalDepositHints(readings:readonly {item:string;carried:number}[], chests:readonly ChestRecord[],
+  scope:StorageScope): PersonalDepositHint[] {
+  if (!scope.lastDeposit) return [];
+  const empty=new Map(readings.filter(r=>r.carried===0).map(r=>[r.item,null] as const));
+  const {best}=rankChestLeads(empty,chests,scope);
+  const hints:PersonalDepositHint[]=[];
+  for (const item of empty.keys()) {
+    const lead=best.get(item)?.lead;
+    if (lead?.lastDeposit) hints.push({item,at:lead.at,deposited:lead.lastDeposit.count,depositedAt:lead.lastDeposit.at});
+  }
+  return hints;
+}
+
+export function personalDepositText(hints:readonly PersonalDepositHint[]):string {
+  if (!hints.length) return '';
+  const text=hints.slice(0,2).map(h=>zhName(h.item)+'×'+h.deposited+'@['+h.at.join(',')+']').join('、');
+  return '本人曾存'+text+'。先核箱内现量和权限，未计入库存。';
 }
 
 /** Share verified inventory with the recipe planner. Remote slots have no
@@ -420,6 +454,11 @@ export function goalStockReadings(
       for (const v of step.verify ?? []) if (v.source === 'inventory') include(v.item);
       const pickup=pickupRequirement(step,registry);
       if(pickup) include(pickup.item);
+      // Exact sourcing labels are read-only selectors, never quantities.
+      if (step.state==='pending' && !step.verify?.length && step.do) {
+        const label=/^(?:寻找|找)\s*(?:minecraft:)?([a-z0-9_]{2,64}|[\u3400-\u9fff]{1,20})\s*来源(?:[：:，,。；;]|$)/u.exec(step.do.trim())?.[1];
+        if (label) include(Object.hasOwn(registry,label)?label:labels.get(label));
+      }
     }
     // Legacy textual cards often disagree about current stock. Only exact
     // registry ids or an unambiguous quantity-adjacent name identify a read.

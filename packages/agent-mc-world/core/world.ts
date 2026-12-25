@@ -103,7 +103,7 @@ import { projectSupplyClaim } from './project-claims.ts';
 import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
-import { blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -2960,6 +2960,7 @@ export class MinecraftWorld implements World {
       goalDropLead(supply,snap,goals),
       currentSupplySummary(supply,verified,heldInventory) + pendingBillNote(pendingBills),
       goalStockText(readings, [...supply, ...verified]),
+      personalDepositText(this.goalDepositHints(readings,supply)),
     ].filter(Boolean).join('。') : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
@@ -6256,14 +6257,28 @@ export class MinecraftWorld implements World {
     }
     const rows = goalMaterialRows(needs, stacks, stock);
     if (!withStorage || !this.chests || !rows.some(r=>r.missing>0)) return rows;
-    const dimension = String(bot.game.dimension);
+    const scope=this.goalStorageScope(bot,this.goalLoadedRealm);
+    return goalChestLeads(rows,this.chestBook().chestsIn(scope.dimension),scope);
+  }
+
+  private goalStorageScope(bot:Bot,realm:string) {
     const now=Date.now(),scope=this.campScope();
     let deposits:ReturnType<CampStockBook['recentDeposits']>;
-    if(scope&&rows.some(r=>r.missing>0))try{deposits=this.campStock.recentDeposits(scope,now);}
-    catch(error){this.campObservationError=String(error);}
-    return goalChestLeads(rows, this.chestBook().chestsIn(dimension), {
-      realm:this.goalLoadedRealm,dimension,now,position:bot.entity?.position,lastDeposit:deposits,
-    });
+    if (scope) try { deposits=this.campStock.recentDeposits(scope,now); }
+    catch(error) { this.campObservationError=String(error); }
+    return {realm,dimension:String(bot.game.dimension),now,position:bot.entity?.position,lastDeposit:deposits};
+  }
+
+  /** Zero is meaningful only after reading a synchronized personal inventory.
+   * Quantified requirements already have their own retrieval and lead rows. */
+  private goalDepositHints(readings:readonly {item:string;carried:number}[], accounted:readonly GoalMaterialRow[]) {
+    const bot=this.bridge?.bot;
+    if (!readings.length || !bot || !this.chests || !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey()) return [];
+    const empty=readings.filter(r=>r.carried===0&&!accounted.some(a=>a.item===r.item));
+    if (!empty.length) return [];
+    const scope=this.goalStorageScope(bot,this.goalLoadedRealm);
+    if (!scope.lastDeposit) return [];
+    return personalDepositHints(empty,this.chestBook().chestsIn(scope.dimension),scope);
   }
 
   /** A worker can already be building while the goal board still holds only
@@ -7540,9 +7555,10 @@ export class MinecraftWorld implements World {
             // including when a host delivers only the first part of a long receipt.
             const summary = current ? '施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'
               : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
-            const stock = [goalStockText(readings,rows,8),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
+            const hints=this.goalDepositHints(readings,rows);
+            const stock = [goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
             return {...out,text:summary + (stock ? stock + '\n' : '') + out.text,
-              data:{...out.data,goalMaterials:rows,...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+              data:{...out.data,goalMaterials:rows,...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
           if (current) {
             const out=typeof result==='string' ? {text:result} : result;
@@ -7742,6 +7758,8 @@ export class MinecraftWorld implements World {
             readout.text += pendingBillNote(pending);
             readout.stamp += '|pending:'+JSON.stringify([...pending]);
           }
+          let readings: Array<{item:string;carried:number}>=[];
+          if (!itemArg) readings=this.liveGoalStock(this.goalTable().list);
           if (rows.length) {
             readout.text += '\n以当前目标及蓝图余料为准，旧清单勿重复采。' + goalMaterialsText(rows,12);
             readout.stamp += '|materials:'+JSON.stringify(rows);
@@ -7756,7 +7774,18 @@ export class MinecraftWorld implements World {
               readout.text += '\n个人储物上次实测 '+item+'：'+brief+'。取前复核，未计入随身。';
               readout.stamp += '|stock:'+JSON.stringify(stock);
               readout.data = {...readout.data, storedSamples:stock};
+            } else {
+              const context=this.goalInventoryContext();
+              if (context?.inventoryReady?.()===true && context.world.inventoryReady?.()!==false) {
+                readings=[{item,carried:context.world.inventory().get(item)??0}];
+              }
             }
+          }
+          const hints=this.goalDepositHints(readings,rows);
+          if (hints.length) {
+            readout.text += '\n'+personalDepositText(hints);
+            readout.stamp += '|personalDeposits:'+JSON.stringify(hints);
+            readout.data={...readout.data,personalDepositHints:hints};
           }
         }
         const result=this.readOnce('mc_bag',ctx,()=>readout);
