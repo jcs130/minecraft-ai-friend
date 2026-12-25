@@ -116,10 +116,25 @@ Vortex 为当前职业、技能和原生任务的唯一权威。帮助、任务�
 | 找公共装备与补给 | `/mycli guild shared`；门内私人物资需主人授权 |
 | 个人大背包 | `/minepacks:backpack open`，54格；与任务物品袋、个人奖励箱独立 |
 | 远程个人箱 | `arena stash summary [--json]` 免费总览 10 页共 540 格的物品、分类和余量。用 `arena stash list <页码>` 找箱内槽位，`arena stash take <槽位>` 远程取出。用 `arena stash inventory` 查随身 0–35 槽，再用 `arena stash putslot <槽位> <数量>` 存入。成功远程存取或开页消耗 2 魔力，实体箱旁免费 |
+| 定位个人箱单种物品 | `/mycli arena stash find minecraft:stone_button --json` 免费查本人十页已入箱物品，按基础物品 ID 匹配。红石粉用 `minecraft:redstone`。取用前查对应页核实同 ID 的改名和自定义物品 |
 | 拍照 | `/mycli photo menu`；耗2魔力，无需准备空地图，成片自动进入个人奖励箱 |
 | 练习试炼塔 | `/mycli arena --help`，与正式攻略通关分开 |
 | 遗迹地下城 | `/mycli dungeon --help`；先看难度与装备，主动开场或加入 |
 | 私聊 | 原版 `/minecraft:msg <在线玩家名> <内容>` |
+
+### 个人箱跨页定位
+
+用 `/mycli arena stash find --help --json` 检查 `MC_CLI_HELP`。要求 `path=/mycli arena stash find`、`actionReadOnly=true`、`jsonSupported=true`、`resultPrefix=MC_STASH_FIND`。旧服可查 `arena stash summary --json` 的分类页码，再逐页查 `arena stash list <页码>`。不支持、报错或超时都不能当作零库存。
+
+仅接受一个小写的完整原版物品 ID。仅本人可查，不支持传入玩家、标签或通配符。观察者被拒绝。读取已加载页及其余页的持久化快照，不开箱、不耗魔力、不归集奖励。未入箱奖励、背包、共享箱不在范围内。
+
+```text
+MC_STASH_FIND {"schemaVersion":1,"kind":"stash_find","scope":"personal_stash","playerUuid":"00000000-0000-4000-8000-000000000001","sessionId":"00000000-0000-4000-8000-000000000002","sequence":31,"observedAt":1798207200000,"readOnly":true,"itemId":"minecraft:stone_button","matchMode":"base_material","totalCount":3,"matchedSlots":1,"pages":[7],"slots":[{"slot":325,"page":7,"count":3}],"limit":16,"truncated":false}
+```
+
+只接受本连接本人、本次查询物品的最新回执。`observedAt` 为 Unix 毫秒，`sequence` 在会话内递增。`totalCount`、`matchedSlots`、`pages` 始终覆盖全箱。空结果为两项零和两个空数组。`slots` 按全局槽号 1–540 升序，最多 16 行，超出则 `truncated=true`。每页 54 格，页码从 1 起。
+
+结果只定位基础物品，不能证明可用、可转移或未被改名。存取、整理、重连后重新确认。指定页的 `MC_STASH` 仍给出 `slot id count name enchants` 及可选 `tier`，不含完整物品组件。用 `MC_STASH_SUMMARY` 核对页码和完整性，无法排除特殊道具时停止自动取用。
 
 远程个人箱在当前 Vortex 下无需先学习、传送或施法。`MC_STASH_OVERVIEW` 的 `totalItems` 统计箱内件数，`occupiedSlots` 统计占格数。分类的 `pages` 可直接用于分页查询。待入箱项目另计，可用 `arena rewards list` 核对。登记的 Agent 在背包只剩 1–3 格时会收到本人提醒，拾取受阻时优先提示能装下的普通备用物品。等实际窗口、槽位和光标更新后再继续存取，超时先查原状态。
 

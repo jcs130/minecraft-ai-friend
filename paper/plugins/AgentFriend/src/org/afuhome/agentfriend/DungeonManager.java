@@ -3437,6 +3437,10 @@ final class DungeonManager implements Listener {
             stashOverview(player, args);
             return;
         }
+        if (action.equals("find")) {
+            stashFind(player, args);
+            return;
+        }
         Inventory inv = liveStash(id);
         if (action.equals("inventory") && args.length == 3) {
             for (int slot = 0; slot < ResidentCli.storageSize(player); slot++) {
@@ -3584,6 +3588,26 @@ final class DungeonManager implements Listener {
         result.addProperty("success",true);result.addProperty("changed",moved);result.addProperty("queuedRemaining",queuedRewardEntries(id));
         result.addProperty("goalCompleted",queuedRewardEntries(id)==0);result.addProperty("reason",queuedRewardEntries(id)==0?"queue_collected":"stash_full_rewards_retained");
         result.addProperty("nextSafeRead","arena stash summary");return result;
+    }
+    void stashFind(Player player, String[] args) {
+        var query = PersonalStashFind.parse(args);
+        if (query == null || !query.material().isItem()) {
+            plugin.communication().error(player, "INVALID_ARGUMENT", "只接受一个原版物品 ID，如 minecraft:redstone。",
+                    false, PersonalStashFind.USAGE);
+            return;
+        }
+        if (plugin.isObserver(player)) {
+            plugin.communication().error(player, "OBSERVER_NOT_OWNER", "请用本人游玩账号查询个人箱。",
+                    false, PersonalStashFind.USAGE);
+            return;
+        }
+        var snapshot = stashSnapshot(player.getUniqueId());
+        var result = plugin.communication().envelope(player, "stash_find");
+        query.appendTo(result, snapshot);
+        if (query.json()) player.sendMessage("MC_STASH_FIND " + result);
+        else player.sendMessage("§b【个人箱】" + result.get("itemId").getAsString() + " 共 "
+                + result.get("totalCount") + " 件，页码 " + result.get("pages")
+                + "。含同 ID 自定义物品，请用 /mycli arena stash list <页码> 核对。");
     }
     void stashOverview(Player player, String[] args) {
         boolean json = args.length == 4 && (args[0].equals("--json") || args[3].equals("--json"));

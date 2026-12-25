@@ -1842,9 +1842,12 @@ public final class AgentFriendPlugin extends JavaPlugin implements Listener, Com
             agentEntry.journal(player,args);
             return true;
         }
-        if (sender instanceof Player player && PersonalStashOverview.matchesCommand(args)) {
+        if (sender instanceof Player player && (PersonalStashOverview.matchesCommand(args)
+                || PersonalStashFind.matchesCommand(args))) {
             if (java.util.Arrays.stream(args).anyMatch(s -> s.equals("--help") || s.equals("-h"))) {
                 AgentCliCatalog.commandHelp(player, args);
+            } else if (PersonalStashFind.matchesCommand(args)) {
+                dungeon.stashFind(player, args);
             } else {
                 dungeon.stashOverview(player, args);
             }
