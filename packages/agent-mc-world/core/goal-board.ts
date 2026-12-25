@@ -78,8 +78,19 @@ export interface GoalTable {
  * registered wording on the board and never infer a release from a hold. */
 export function goalInventoryView(goals: MinecraftGoal[], ctx?: GoalProbeContext): MinecraftGoal[] {
   if (!ctx) return goals;
+  let space: number | null | undefined;
   return goals.map(goal => {
-    if (goal.status === 'paused' || goal.status === 'blocked' || goal.recheckHold) return goal;
+    if (goal.status === 'paused' || goal.status === 'blocked' || goal.recheckHold) {
+      // A full bag at the time of a hold is historical. Put the current reading
+      // before the clipped reason, never clear a hold or modify a saved plan.
+      const reason = goal.blockerReason;
+      if (!reason || !/背包|满包|包满|腾格|清包|\b(?:bag|inventory)\b/iu.test(reason)) return goal;
+      if (space === undefined) space = ctx.inventoryReady?.() === true && ctx.world.inventoryReady?.() !== false
+        ? ctx.freeInventorySlots?.() ?? null : null;
+      if (space === null || !Number.isInteger(space) || space < 0 || space > 36) return goal;
+      const prefix = '现空' + space + '格；' + (goal.status === 'paused' ? '暂停时' : '受阻时') + '：';
+      return { ...goal, blockerReason: prefix + reason };
+    }
     const plan = goalInventoryPlan(goal.plan, ctx);
     return plan === goal.plan ? goal : { ...goal, plan };
   });

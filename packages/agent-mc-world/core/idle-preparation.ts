@@ -1,4 +1,5 @@
 import type { Bot } from 'mineflayer';
+import { recentMissedCasts } from './fishing.ts';
 import type { IdleWorkFacts } from '../src/client/idle-work.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { planInventoryOrganization, type OrganizationStack } from './inventory-organization.ts';
@@ -91,4 +92,15 @@ export function idlePreparation(bot: Bot, snap: Pick<WorldSnapshot,'invSynced'|'
       (canCraft?'手头木板够用；若无可用工作台，先只做一个 crafting_table，核对入包。'
         :'随身无可用工作台。就近找已有工作台，或在安全处备齐 4 块可用木板；已查无台就先补给或换地点。')+need};
 
+}
+
+/** Project one optional pastime from current gear. A covered cast can run for
+ * a minute; after a real local miss give the other items a turn instead. */
+export function leisureItem(bot: Bot | undefined, snap: Pick<WorldSnapshot,'invSynced'|'inventory'>, now:number) {
+  if (!snap.invSynced) return;
+  const p=bot?.entity?.position;
+  const recent=p && recentMissedCasts(bot,now).some(({landing})=>Math.hypot(
+    landing.x+.5-p.x, landing.z+.5-p.z, landing.y-p.y)<=16);
+  return (['fishing_rod','filled_map','writable_book'] as const)
+    .find(id=>(id!=='fishing_rod' || !recent) && snap.inventory?.some(s=>s.name===id && s.count>0));
 }

@@ -33,14 +33,14 @@ import { dryIdleSurface } from './hazard-geometry.ts';
 import {
   AIR_NAMES, LIQUIDS, PROBE_CELLWISE_MAX, PROBE_CELL_CAP, PROBE_WHERE_CELL_CAP, SHAPE_ZH,
   blockAtCell, blockNamesOf, blockProp, cellKeyOf, cellText, cropAgeOfCell, dimensionOf, feetOf, fnv32,
-  readRegion, resolveAt, shapeCells, skyBlocked,
+  readRegion, resolveAt, shapeCells, skyBlocked, skyVisibleAt,
 } from './cell-facts.ts';
 import {
   FIND_STATIC_MAX, PROBE_WHERE_SHOWN, UNTIL_CATEGORIES, UNTIL_CATEGORY_DOC, type SkillCall,
 } from './skills.ts';
 import { compositionText, zhErrorText, zhThing } from './receipt.ts';
 import { UNTIL_TRAVEL_RADIUS, type UntilHit, untilBlockIds, untilHit, untilUnknownNote } from './until.ts';
-import { cancelOwnedFishing, ownedFishingBobber } from './fishing.ts';
+import { cancelOwnedFishing, ownedFishingBobber, recentMissedCasts, nearCast, noteCastResult } from './fishing.ts';
 import { confirmFishingLoot } from './fishing-loot.ts';
 import { flushActionAim } from './action-orientation.ts';
 import { minecraftTextComponent } from './text-component.ts';
@@ -1459,8 +1459,16 @@ export function findFishingSpot(bot: Bot, maxDistance: number): FishingSpot | nu
   const visible = found.filter((p) => seen.has(key(p)));
   if (visible.length === 0) return null;
   const nearest = (list: Vec3[]): Vec3 => list.reduce((a, b) => (b.distanceTo(me) < a.distanceTo(me) ? b : a));
-  const open = visible.filter((p) => isOpenFishingWater(bot, { x: p.x, y: p.y, z: p.z }));
-  const pick = open.length > 0 ? nearest(open) : nearest(visible);
+  // Keep the normal fast path. After a confirmed miss prefer a different
+  // water cell, not merely a different place to stand. Cap sky probes.
+  const misses = recentMissedCasts(bot, Date.now());
+  const fresh = misses.length ? visible.filter(p=>!misses.some(m=>nearCast(m,p))) : [];
+  const pool = fresh.length ? fresh : visible;
+  const open = pool.filter(p=>isOpenFishingWater(bot,p));
+  const candidates = open.length ? open : pool;
+  const clear = fresh.length ? candidates.slice().sort((a,b)=>a.distanceTo(me)-b.distanceTo(me))
+    .slice(0,6).find(p=>skyVisibleAt(bot,p.x,p.y+1,p.z)===true) : undefined;
+  const pick = clear ?? nearest(candidates);
   return { cell: { x: pick.x, y: pick.y, z: pick.z }, open: open.length > 0 };
 }
 
@@ -1779,6 +1787,8 @@ export async function skillFish(bot: Bot, call: Extract<SkillCall, { skill: 'fis
   let unseen = '';
   /** 浮标头顶到世界顶之间有实心遮盖:原版倒计时减半,等待上限随之放宽 */
   let covered = false;
+  const castWorld = readWorldIdentity(bot);
+  let contact: Cell | undefined;
   let waitMs = FISH_WAIT_MS;
   let casts = 0;
   for (const plan of plans.slice(0, FISH_CAST_TRIES)) {
@@ -1843,6 +1853,7 @@ export async function skillFish(bot: Bot, call: Extract<SkillCall, { skill: 'fis
             now - seen.movedAt >= BOBBER_SYNC_TICKS * TICK_MS,
           );
           if (landing?.kind === 'water') {
+            contact = {x:landing.x, y:landing.y, z:landing.z};
             covered = skyBlocked(bot, landing.x, landing.y + 1, landing.z);
             waitMs = fishWaitMs(covered);
           }
@@ -1875,16 +1886,24 @@ export async function skillFish(bot: Bot, call: Extract<SkillCall, { skill: 'fis
       : `浮标都落在 (${stray.x}, ${stray.y}, ${stray.z}) 的${zhName(stray.name)}上`;
     throw new SkillBlocked(`抛了 ${casts} 竿,${where}、没进水里;换个站位或指一片更开阔的水面`);
   }
-  const notes = `${standNote}${covered ? ';这里浮标头顶看不到天,咬钩慢' : ''}${openNote}`;
+  if (contact && outcome==='timeout') noteCastResult(bot,castWorld,water,contact,'timeout',Date.now());
+  if (contact) openNote = isOpenFishingWater(bot,contact) ? '' : ';该落点未证实满足开阔水域要求';
+  const landingNote = contact ? ';实测浮标入水 '+cellText(contact) : ';浮标落点未核实';
+  const notes = `${landingNote}${standNote}${covered ? ';这里浮标头顶看不到天,咬钩慢' : ''}${openNote}`;
   if (outcome === 'caught') {
-    try { return `钓上来${await confirmFishingLoot(bot, ctx)}；已核对本人拾取与背包稳定净增${notes}`; }
-    catch (error) {
+    try {
+      const loot = await confirmFishingLoot(bot, ctx);
+      if (contact) noteCastResult(bot,castWorld,water,contact,'landed-loot',Date.now());
+      return `钓上来${loot}；已核对本人拾取与背包稳定净增${notes}`;
+    } catch (error) {
+      if (contact && error instanceof SkillBlocked && error.code==='fishing-loot-unconfirmed')
+        noteCastResult(bot,castWorld,water,contact,'loot-unconfirmed',Date.now());
       if (error instanceof SkillBlocked) throw new SkillBlocked(`${error.message}${notes}`, error.scene, error.source, error.code, error.decision);
       throw error;
     }
   }
   if (outcome === 'timeout') {
-    throw new SkillBlocked(`在 ${cellText(water)} 抛竿等了 ${Math.round(waitMs / 1000)} 秒没鱼咬钩,收竿了${unseen}${notes}`,
+    throw new SkillBlocked(`瞄准 ${cellText(water)} 抛竿等了 ${Math.round(waitMs / 1000)} 秒没鱼咬钩,收竿了${unseen}${notes}`,
       ['没有咬钩与收线后未入包是不同结果；本次没有观察到咬钩，不证明水域没有鱼'], 'server', 'fishing-no-bite');
   }
   throw new SkillBlocked(`这竿没钓成: ${zhErrorText(outcome.replace(/^失败:/, ''))}`);

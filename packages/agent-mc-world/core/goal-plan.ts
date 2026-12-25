@@ -90,6 +90,8 @@ export interface GoalProbeContext {
   dimension: string;
   world: CheckWorld;
   inventoryReady?(): boolean;
+  /** Confirmed empty main and hotbar slots only. Not a promise that any particular stack fits. */
+  freeInventorySlots?(): number | null;
   equipment?(): EquipmentSample;
   position(): readonly [number, number, number];
   status(): Readonly<{

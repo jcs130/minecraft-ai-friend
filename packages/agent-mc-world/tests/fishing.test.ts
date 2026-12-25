@@ -4,7 +4,10 @@ import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installOwnedFishing, ownedFishingBobber, lastFishingReel, FISH_LOOT_WAIT_MS } from '../core/fishing.ts';
 import { confirmFishingLoot } from '../core/fishing-loot.ts';
-import { skillFish } from '../core/skills-gather.ts';
+import { skillFish, findFishingSpot } from '../core/skills-gather.ts';
+import { installWorldIdentity, readWorldIdentity } from '../core/world-scope.ts';
+import { recentMissedCasts, noteCastResult } from '../core/fishing.ts';
+import { leisureItem } from '../core/idle-preparation.ts';
 
 const require = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
 const registry = require('prismarine-registry')('1.20.6');
@@ -224,5 +227,65 @@ describe('owned fishing and observable harvest', () => {
     await vi.advanceTimersByTimeAsync(FISH_LOOT_WAIT_MS); await checked;
     expect(path.pf.goal).toBe(reflex); expect(path.pf.setGoal).not.toHaveBeenCalledWith(null);
     expect(path.moves.canDig).toBe(true);
+  });
+});
+
+describe('nearby fishing decisions follow actual water contact',()=>{
+  it('distinguishes an aimed cell from a covered landing and rotates the next automatic pick',async()=>{
+    vi.useFakeTimers();
+    const r=rig(), bot=r.bot;
+    const detach=installWorldIdentity(bot);
+    try {
+      r.client.emit('login',{worldState:{name:'minecraft:overworld'}});
+      bot.findBlocks=()=>[new Vec3(2,63,0),new Vec3(2,63,3)];
+      const read=bot.blockAt;
+      bot.blockAt=(p:Vec3)=>p.x===3 && p.z===0 && p.y===67
+        ? {name:'stone',boundingBox:'block',position:p} : read(p);
+      const snap:any={invSynced:true,inventory:[{name:'fishing_rod',count:1},{name:'filled_map',count:1}]};
+      const item=()=>leisureItem(bot,snap,Date.now());
+      expect(item()).toBe('fishing_rod');
+      expect(findFishingSpot(bot,12)?.cell.z).toBe(0);
+      const failed=expect(skillFish(bot,{skill:'fish',at:[2,63,0]},ctx)).rejects.toMatchObject({
+        code:'fishing-no-bite',message:expect.stringMatching(/瞄准 \(2, 63, 0\).*实测浮标入水 \(3, 63, 0\).*看不到天/u),
+      });
+      await vi.advanceTimersByTimeAsync(62_000); await failed;
+      expect(r.uses()).toBe(2);
+      expect(findFishingSpot(bot,12)?.cell.z).toBe(3);
+      expect(item()).toBe('filled_map');
+      expect(leisureItem(bot,{...snap,invSynced:false},Date.now())).toBeUndefined();
+      bot.entity.position.z+=25;
+      expect(item()).toBe('fishing_rod');
+      bot.entity.position.z-=25;
+      expect(recentMissedCasts(bot,Date.now()+600_000)).toHaveLength(0);
+      const old=readWorldIdentity(bot);
+      r.client.emit('respawn',{worldState:{name:'minecraft:river'}});
+      expect(item()).toBe('fishing_rod');
+      const a={x:2,y:63,z:0},b={...a,x:3};
+      noteCastResult(bot,old,a,b,'timeout',Date.now());
+      expect(recentMissedCasts(bot,Date.now())).toHaveLength(0);
+      const current=readWorldIdentity(bot);
+      noteCastResult(bot,current,a,b,'timeout',Date.now());
+      expect(item()).toBe('filled_map');
+      noteCastResult(bot,current,a,b,'loot-unconfirmed',Date.now());
+      expect(item()).toBe('filled_map');
+      noteCastResult(bot,current,a,b,'landed-loot',Date.now());
+      expect(item()).toBe('fishing_rod');
+    } finally { detach(); }
+  });
+
+  it('does not invent a landing or blacklist a pond when the owned hook never entered view',async()=>{
+    vi.useFakeTimers();
+    const r=rig(), bot=r.bot;
+    const detach=installWorldIdentity(bot);
+    try {
+      r.client.emit('login',{worldState:{name:'minecraft:overworld'}});
+      const activate=bot.activateItem;
+      bot.activateItem=()=>{activate();delete bot.entities[10];};
+      const failed=expect(skillFish(bot,{skill:'fish',at:[3,63,0]},ctx)).rejects.toMatchObject({
+        code:'fishing-no-bite',message:expect.stringContaining('浮标落点未核实'),
+      });
+      await vi.advanceTimersByTimeAsync(48_000); await failed;
+      expect(recentMissedCasts(bot,Date.now())).toHaveLength(0);
+    } finally { detach(); }
   });
 });

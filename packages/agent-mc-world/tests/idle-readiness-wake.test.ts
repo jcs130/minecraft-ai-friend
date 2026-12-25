@@ -331,3 +331,17 @@ it('keeps a low-rate autonomous choice after three idle attempts without overrid
   policy.reset();
   expect(policy.continuingChoice(f(t),t)).toBeUndefined();
 });
+
+it('uses the available alternative and respects night even on the first recovery cue',()=>{
+  for(const [night,item,advice] of [[false,'filled_map','补绘'],[false,'writable_book','亲自走通'],[true,'fishing_rod','先睡']] as const){
+    const policy=new IdleReadinessWakePolicy({initialIdleMs:10_000,retryAfterCueMs:20_000,recheckAfterRetryMs:25_000});
+    for(const nowMs of [0,10_000,30_000]) policy.sample({nowMs,ready:true,busy:false});
+    const at=120_000;
+    const facts:any={world:{key:'world'},performanceActivity:{mode:'idle',scopeId:'body',observedAt:at},
+      liveQueue:{observedAt:at,running:null,hold:null,waiting:[]},readiness:{at,gates:[]},
+      idleWork:{sampledAtMs:at,inactiveMix:{paused:[1],blocked:[2]},solo:{item,night}}};
+    const cue=policy.takeIdleRecovery(facts,at,true,true);
+    expect(cue?.note).toContain(advice);
+    expect(cue?.note).not.toContain('有钓竿');
+  }
+});

@@ -1,4 +1,5 @@
 import type { Bot } from 'mineflayer';
+import { readWorldIdentity } from './world-scope.ts';
 import { invSnapshot } from './inventory.ts';
 import { droppedStackOf } from './terrain.ts';
 
@@ -22,8 +23,40 @@ interface FishingTask {
   reject: (error: Error) => void;
 }
 
-interface FishingState { task: FishingTask | null; reel: FishingReel | null; }
+interface FishingState { task: FishingTask | null; reel: FishingReel | null; misses?: MissedCast[] }
 const connections = new WeakMap<Bot, FishingState>();
+
+type WaterCell = Readonly<{ x: number; y: number; z: number }>;
+type MissedCast = { aim: WaterCell; landing: WaterCell; key: string; revision: number; at: number };
+
+/** A failed cast is not evidence that a pond is empty. Prefer a different
+ * spot briefly in this body and world only. Direct requests stay available. */
+export function recentMissedCasts(bot: Bot | undefined, now: number): readonly MissedCast[] {
+  const list = bot && connections.get(bot)?.misses;
+  if (!list?.length) return [];
+  const world = readWorldIdentity(bot);
+  return list.filter(m => m.key === world.key && m.revision === world.revision
+    && m.at <= now && now - m.at < 600_000);
+}
+
+export function noteCastResult(
+  bot: Bot, started: ReturnType<typeof readWorldIdentity>, aim: WaterCell, landing: WaterCell,
+  outcome: 'landed-loot' | 'timeout' | 'loot-unconfirmed', now: number,
+): void {
+  const state = connections.get(bot);
+  if (!state || !started.key) return;
+  const world = readWorldIdentity(bot);
+  if (world.key !== started.key || world.revision !== started.revision) return;
+  const keep = recentMissedCasts(bot, now).filter(m => !nearCast(m, landing) && !nearCast(m, aim));
+  if (outcome !== 'landed-loot') {
+    keep.push({ aim: { ...aim }, landing: { ...landing }, key: started.key, revision: started.revision, at: now });
+  }
+  state.misses = keep.slice(-4);
+}
+
+export function nearCast(miss: MissedCast, cell: WaterCell): boolean {
+  return [miss.aim, miss.landing].some(p => p.y === cell.y && Math.max(Math.abs(p.x - cell.x), Math.abs(p.z - cell.z)) <= 1);
+}
 
 /** Only a spawn packet naming this player can establish ownership of a fishing hook. */
 export function ownedFishingBobber(bot: Bot): Bot['entity'] | null {

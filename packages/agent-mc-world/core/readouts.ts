@@ -24,6 +24,10 @@ import { carriedItemVariant } from './carried-inventory.ts';
 import { nativeFoodId, type FoodValue } from './nutrition.ts';
 import { readDurability, readEnchants, type ItemLike, type EnchantRegistry } from './item-facts.ts';
 
+export function emptyPlayerSlots(slots:readonly ({count:number}|null|undefined)[]):number[] {
+  return Array.from({ length: 36 }, (_, i) => i + 9).filter(i => !slots[i] || slots[i]!.count <= 0);
+}
+
 /** Both Java numbering schemes refer to the same stack in the player's own inventory. */
 export function inventorySlotReadout(
   slots: readonly ((ItemLike & { count: number }) | null | undefined)[],
@@ -64,7 +68,7 @@ export function inventorySlotReadout(
   }
   const multiStackTotals=Object.fromEntries([...groups].filter(([,line])=>line.stacks>1&&Number.isSafeInteger(line.count)));
   const totals=Object.keys(multiStackTotals).length?{multiStackTotals}:{};
-  const emptyWindowSlots = Array.from({ length: 36 }, (_, i) => i + 9).filter(i => !slots[i] || slots[i]!.count <= 0);
+  const emptyWindowSlots = emptyPlayerSlots(slots);
   return { protocol: 'agent-mc/inventory-slots/v1', scope: 'self', slotSpace: 'player-window',
     range: [9, 44], filter: query?.trim() || null, ...(category ? { category } : {}), ...totals, occupied,
     emptyWindowSlots, freeSlots: emptyWindowSlots.length,
