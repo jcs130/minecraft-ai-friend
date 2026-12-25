@@ -849,7 +849,10 @@ export function applyGoal(
     delete hit.exploration;
     onAccepted?.();
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
-      ...(hit.recheckHold ? { status: 'blocked', previousBlocker: hit.blockerReason ?? null,
+      slot:hit.slot,revision:hit.revision,status:hit.status??'active',
+      ...(hit.status==='paused' ? {
+        next:'只更新了计划，#'+hit.slot+' 仍暂停，未投入执行。要继续原目标请用 mc_goal {"resume":'+hit.slot+'}，不必再修订。'
+      } : hit.recheckHold ? { previousBlocker: hit.blockerReason ?? null,
         next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
       ...(criteriaWeakened ? { criteriaWeakened: true,
         verificationNote: '原机械核验条件已移除或放宽；后续完成仅代表修订后范围，不代表原计划已全部达成。' } : {}),

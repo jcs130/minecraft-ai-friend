@@ -59,7 +59,8 @@ export class CampStockBook {
           CREATE TABLE IF NOT EXISTS camps(scope TEXT NOT NULL,name TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,radius INTEGER NOT NULL,registeredAt INTEGER NOT NULL,PRIMARY KEY(scope,name)) WITHOUT ROWID;
           CREATE TABLE IF NOT EXISTS sites(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,kind TEXT NOT NULL,seenAt INTEGER NOT NULL,source TEXT NOT NULL,openedAt INTEGER,contents TEXT,PRIMARY KEY(scope,x,y,z)) WITHOUT ROWID;
           CREATE TABLE IF NOT EXISTS storage_changes(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,changedAt INTEGER NOT NULL,reason TEXT NOT NULL,previous TEXT,PRIMARY KEY(scope,x,y,z)) WITHOUT ROWID;
-          CREATE TABLE IF NOT EXISTS deposits(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,item TEXT NOT NULL,count INTEGER NOT NULL,observedAt INTEGER NOT NULL,PRIMARY KEY(scope,x,y,z,item)) WITHOUT ROWID;`);
+          CREATE TABLE IF NOT EXISTS deposits(scope TEXT NOT NULL,x INTEGER NOT NULL,y INTEGER NOT NULL,z INTEGER NOT NULL,item TEXT NOT NULL,count INTEGER NOT NULL,observedAt INTEGER NOT NULL,PRIMARY KEY(scope,x,y,z,item)) WITHOUT ROWID;
+          CREATE INDEX IF NOT EXISTS deposits_by_scope_time ON deposits(scope,observedAt DESC,x,y,z,item);`);
         const campCols = new Set(
           (db.prepare('PRAGMA table_info(camps)').all() as Array<{ name?: unknown }>).map(c => String(c.name)),
         );
@@ -73,7 +74,32 @@ export class CampStockBook {
     if(!q){q=this.db.prepare(sql);this.queries.set(sql,q);}
     return q;
   }
-  close(){this.queries.clear();this.db?.close();this.db=undefined;}
+  close(){this.depositView=undefined;this.queries.clear();this.db?.close();this.db=undefined;}
+
+  // Last successful transfers are history, never a stock balance. One bounded
+  // index per active account/world, shared by the goal and inventory views.
+  private depositView?:{scope:string; at:number; entries:Map<string,{at:number;count:number;openedAt:number}>};
+  recentDeposits(scope:string,now:number){
+    if(!scope||!Number.isSafeInteger(now))return;
+    let view=this.depositView;
+    if(!view||view.scope!==scope||now<view.at||now-view.at>=60_000){
+      const rows=this.query(`SELECT d.x,d.y,d.z,d.item,d.observedAt,d.count,s.openedAt FROM deposits d
+        JOIN sites s USING(scope,x,y,z)
+        WHERE d.scope=? AND d.observedAt BETWEEN ? AND ? AND s.kind<>''
+        AND s.openedAt BETWEEN d.observedAt-2000 AND d.observedAt+2000
+        AND NOT EXISTS(SELECT 1 FROM storage_changes c WHERE c.scope=d.scope AND
+          c.x=d.x AND c.y=d.y AND c.z=d.z AND c.changedAt>=d.observedAt)
+        ORDER BY d.observedAt DESC,d.x,d.y,d.z,d.item LIMIT 64`).all(scope,now-6*60*60_000,now);
+      const entries=new Map<string,{at:number;count:number;openedAt:number}>();
+      for(const d of rows)entries.set([d.x,d.y,d.z,d.item].join(),{at:Number(d.observedAt),count:Number(d.count),openedAt:Number(d.openedAt)});
+      this.depositView=view={scope,at:now,entries};
+    }
+    const entries=view.entries;
+    return (p:Cell,item:string,checkedAt:number)=>{
+      const d=entries.get([p.x,p.y,p.z,item].join());
+      if(d && d.openedAt===checkedAt)return {at:d.at,count:d.count};
+    };
+  }
   register(scope: string,name: string,p: Cell,radius=24,at=Date.now()) {
     const label=name.trim();
     if (!scope || !label || label.length>64 || /[\x00-\x1f]/.test(label) || !validCell(p) || !Number.isInteger(radius) || radius<1 || radius>128) throw new Error('营地需要名称、整数坐标和 1–128 格范围。');
@@ -132,6 +158,7 @@ export class CampStockBook {
   observe(scope: string,p: Cell,kind: string,source: string,at=Date.now(),items?: ItemStack[]) {
     if (!validCell(p) || !scope || !Number.isSafeInteger(at)) throw new Error('Invalid camp observation');
     const id=isCampFacility(kind)?kind:'';
+    if(!id||items!==undefined)this.depositView=undefined;
     const contents=id && items!==undefined?JSON.stringify(items):null;
     // Keep absence as a dated tombstone so a late read cannot resurrect a removed facility.
     this.query(`INSERT INTO sites VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(scope,x,y,z) DO UPDATE SET
@@ -144,11 +171,13 @@ export class CampStockBook {
   /** Local evidence only. Keep adjacent elevations separate and retain unknown vs. observed empty. */
   recordDeposit(scope:string, p:Cell, item:string, count:number, time:number) {
     if(!scope || !validCell(p) || !/^[a-z0-9_:.\/-]+$/.test(item) || !Number.isSafeInteger(count) || count<1 || !Number.isSafeInteger(time)) return;
+    this.depositView=undefined;
     this.query(`INSERT INTO deposits VALUES(?,?,?,?,?,?,?) ON CONFLICT(scope,x,y,z,item) DO UPDATE SET count=excluded.count,observedAt=excluded.observedAt WHERE excluded.observedAt>=deposits.observedAt`).run(scope,p.x,p.y,p.z,item,count,time);
   }
   /** Retire obsolete stock without inventing a destination or losing the last window evidence. */
   removedStorage(scope: string, cell: Cell, partner: Cell | null, time: number) {
     if (!scope || !validCell(cell) || (partner && !validCell(partner)) || !Number.isSafeInteger(time)) throw new Error('Invalid storage removal');
+    this.depositView=undefined;
     this.query('BEGIN IMMEDIATE').run();
     try {
       for (const p of partner ? [cell, partner] : [cell]) {

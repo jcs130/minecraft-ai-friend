@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import type { Bot } from 'mineflayer';
 import { MinecraftWorld } from '../core/world.ts';
+import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import type { ServerQueryDefinition } from '../core/server-query.ts';
 import type { ToolCallContext, ToolOutcome } from '../core/support/host-contract.ts';
@@ -312,4 +313,31 @@ describe('independent server query through the public World tool',()=>{
     if(phase!=='cancelled')await read({query:'self'});
     expect(r.host.events.filter(e=>(e.meta?.serverQuery as Record<string,unknown> | undefined)?.requestId===requestId)).toHaveLength(1);
   });
+});
+
+it('queues a requested background read behind the spawn burst and rechecks the original need before any send',async()=>{
+  vi.useFakeTimers();
+  const r=rig(), sent:string[]=[];
+  const bot=r.bot as any;
+  bot.chat=(text:string)=>sent.push(text);
+  installServerChatPolicy(bot,{commands:{minIntervalMs:3200}});
+  const world=r.world as any;
+  for(const stale of [true,false]){
+    bot.chat('/fixture initial');
+    let needed=true;
+    const work=world.queryServer({query:'self'},undefined,{maxWaitMs:6000,stillNeeded:()=>needed});
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(sent).toEqual(['/fixture initial']);
+    needed=!stale;
+    await vi.advanceTimersByTimeAsync(310);
+    if(stale){
+      expect(await work).toMatchObject({failed:true,data:{sent:false,reason:'stale_read_plan'}});
+      expect(sent).toEqual(['/fixture initial']);
+      sent.length=0;
+    }else{
+      expect(sent).toEqual(['/fixture initial','/fixture state']);
+      await vi.advanceTimersByTimeAsync(910);
+      await work;
+    }
+  }
 });

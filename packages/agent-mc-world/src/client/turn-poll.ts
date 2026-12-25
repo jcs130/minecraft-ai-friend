@@ -60,6 +60,10 @@ function validScope(run: string, scope?: TurnPollScope): scope is TurnPollScope 
 }
 
 export function createTurnPoll(sha256: (data:string) => string) {
+  return createPollChecks(sha256).ports;
+}
+
+function createPollChecks(sha256:(data:string)=>string) {
   const keyOf = (parts: unknown[]) => sha256(JSON.stringify(parts));
 
   function observationKey(run: string, scope: TurnPollScope, args: Dict, anchor: unknown) {
@@ -179,9 +183,14 @@ export function createTurnPoll(sha256: (data:string) => string) {
   function movingSummaryPoll(run:string, args:Dict, reply:{failed?:boolean;data?:unknown},
     facts:unknown, now=Date.now()) {
     if (!run || reply.failed || Object.keys(args).some(k=>!['mode','detail'].includes(k) || args[k]!=='summary')) return;
-    const d=object(reply.data), read=object(d?.readout), anchor=d?.query_anchor;
-    if (!d || d.mode!=='summary' || d.detail!=='summary' || !['complete','partial','unchanged'].includes(String(d.status))
-        || d.next_safe_read || d.next_cursor || read?.scanComplete!==true || read.remainingCount!==0
+    const d=object(reply.data);
+    if (!d || d.mode!=='summary' || d.detail!=='summary' || !['complete','partial','unchanged'].includes(String(d.status))) return;
+    return movingRead(run,d,facts,now);
+  }
+
+  function movingRead(run:string,d:Dict,facts:unknown,now:number) {
+    const read=object(d.readout), anchor=d.query_anchor;
+    if (d.next_safe_read || d.next_cursor || read?.scanComplete!==true || read.remainingCount!==0
         || !Array.isArray(anchor) || anchor.length!==3 || !anchor.every(Number.isSafeInteger)) return;
     const f=object(facts), world=object(f?.world), q=object(f?.liveQueue), a=object(q?.running);
     const decision=object(f?.decision), state=object(decision?.state), danger=object(state?.danger);
@@ -221,23 +230,52 @@ export function createTurnPoll(sha256: (data:string) => string) {
     return subscription(run, scope, step, q.waiting, d.last);
   }
 
-  return {observationKey, runningTaskPoll, travelPoll, repeatReadKey, pendingEventKey,
-    movingSummaryPoll, runningQueueSubscription};
+  return {ports:{observationKey, runningTaskPoll, travelPoll, repeatReadKey, pendingEventKey,
+    movingSummaryPoll, runningQueueSubscription},movingRead};
 }
 
 // The key does not escape this predicate; the actual host subscriptions
 // still use a host-supplied digest in createTurnPoll.
-const verifiedTravel=createTurnPoll(()=>'local').movingSummaryPoll;
+const checks=createPollChecks(key=>key);
+const verifiedTravel=checks.ports.movingSummaryPoll;
+
+// The server may stream a different origin every frame. Compare remaining
+// distance on one healthy route, never the content or apparent similarity of
+// pictures. Only an identical broad terrain sweep qualifies. In particular
+// a new target, entities, unknown columns or a page break are not polls.
+function travelRays(run:string,args:Dict,d:Dict,facts:unknown,now:number){
+  if(args.mode!=='rays'||args.detail!=='full'||Object.keys(args).some(k=>!['mode','detail','rays'].includes(k))
+      ||!Array.isArray(args.rays)||args.rays.length<3||args.rays.length>16
+      ||(d.mode!=null&&d.mode!=='rays')||d.kind!=='rays'||d.status!=='complete'||d.complete!==true
+      ||!Array.isArray(d.unreadEntityIds)||d.unreadEntityIds.length!==0
+      ||!Array.isArray(d.rays)||d.rays.length!==args.rays.length
+      ||!d.rays.every(hit=>!hit?.entity&&(hit?.first==='clear'||hit?.first==='block')))return;
+  const read=object(d.readout),q=object(object(facts)?.liveQueue),task=object(q?.running);
+  if(!read||read.historical!==false||read.continuationAvailable!==false||task?.skill!=='goto'||
+     !Array.isArray(q?.waiting)||q.waiting.length!==0)return;
+  const angles=new Set<string>();
+  for(const v of args.rays){
+    if(!Array.isArray(v)||v.length!==3||!v.every(Number.isFinite)||v[2]<6)return;
+    angles.add(Math.round(v[0]/30)+','+Math.round(v[1]/30));
+  }
+  if(angles.size<3)return;
+  // Full observations report frame.feet, summaries use query_anchor.
+  // Normalize only in the predicate, leaving SDK evidence untouched.
+  const anchor=d.query_anchor??object(d.frame)?.feet;
+  const motion=checks.movingRead(run,{...d,query_anchor:anchor},facts,now);
+  if(motion&&motion.key.length<=1024)return {key:JSON.stringify([motion.key,args.rays]),progress:motion.progress};
+}
 
 // This governs the next model request only. The SDK still serves every read,
 // including any other calls already issued in the same batch.
 export class ObservationDisclosure {
   private evidence?: {scope:string;at:number;round:number;reads:number;keys:Map<string,number>};
+  private travelReads?:{key:string;progress:number;start:number;at:number;round:number;hits:number;hp:number};
   private scans?: {scope:string;world:string;views:Map<string,{revision:string;round:number;hits:number}>};
 
   private board?: {scope:string;at:number;round:number;key:string;hits:number};
 
-  finishEvidence() { this.evidence=undefined; this.board=undefined; this.scans=undefined; }
+  finishEvidence() { this.evidence=undefined; this.board=undefined; this.scans=undefined; this.travelReads=undefined; }
 
   /** Called immediately after reviewRead in a foreground turn. The query must
    * have completed every time. Never suppress the first delivery, a changed
@@ -321,6 +359,22 @@ export class ObservationDisclosure {
     e.at=now;
     const f=object(facts), q=object(f?.liveQueue), task=object(q?.running);
     const sample=object(d?.travelSample);
+    const older=this.travelReads;
+    this.travelReads=undefined;
+    if(firstInRound&&observed&&d&&detailed&&!page&&task?.skill==='goto'&&scope.length<=1024){
+      const sample=travelRays(scope,args,d,facts,now);
+      const hp=object(object(f?.decision)?.state)?.health;
+      if(sample&&typeof hp==='number'&&Number.isFinite(hp)){
+        const prev=current===e&&older?.key===sample.key&&older.round+1===round&&now>=older.at&&
+          now-older.at<=12_000&&hp>=older.hp&&sample.progress>=older.progress?older:undefined;
+        const start=prev?.start??sample.progress,hits=(prev?.hits??0)+1;
+        this.travelReads={...sample,start,at:prev?.at??now,round,hits,hp};
+        if(prev&&hits>=4&&sample.progress>=start+2&&sample.progress>prev.progress){
+          this.scans=undefined;
+          return 'yield';
+        }
+      }
+    }
     if (observed && (detailed||page)) {
       const ready=object(f?.readiness);
       const safe=q && ready && fresh(q.observedAt,now) && ready.at===q.observedAt && !q.hold
