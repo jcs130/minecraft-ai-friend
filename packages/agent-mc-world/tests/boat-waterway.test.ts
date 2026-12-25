@@ -12,6 +12,22 @@ import pathfinder from 'mineflayer-pathfinder';
 
 afterEach(() => vi.useRealTimers());
 
+it('does not approach a boat before discovering a confirmed full hand and bag',async()=>{
+  const h=methodHarness('1.21.11'),bot=h.bot as unknown as Bot;
+  try {
+    Object.assign(bot.world,{raycast:()=>null});
+    bot.entities[19]={id:19,name:'oak_boat',type:'other',isValid:true,position:new Vec3(6.5,64,.5),width:1.4,height:.6,passengers:[]} as never;
+    const stack={name:'lead',count:1,type:bot.registry.itemsByName.lead!.id};
+    bot.inventory.slots.fill(stack as never,9,45);
+    const approach=vi.fn(),unequip=vi.fn(),mount=vi.fn();
+    Object.assign(bot,{heldItem:stack,unequip,mount,pathfinder:{goto:approach,setGoal:approach}});
+    await expect(skillRide(bot,{skill:'ride',target:'boat',entityId:19},{aborted:()=>false} as never)).rejects.toThrow(/背包已满.*未靠近/u);
+    expect(approach).not.toHaveBeenCalled();
+    expect(unequip).not.toHaveBeenCalled();
+    expect(mount).not.toHaveBeenCalled();
+  } finally { h.close(); }
+});
+
 it.each([true,false])('uses the native passenger acknowledgement before driving a chosen boat: acknowledged=%s',async acknowledge=>{
   vi.useFakeTimers();const h=methodHarness('1.21.1'),bot=h.bot as unknown as Bot;
   for(let x=-2;x<=10;x++)for(let z=-2;z<=2;z++)h.set(x,63,z,'water');

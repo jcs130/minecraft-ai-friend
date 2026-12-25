@@ -1,4 +1,5 @@
 import { deliveryTarget, outstandingDelivery, type Delivery } from './goal-delivery.ts';
+import { heldInventoryChecks, heldInventoryText } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
@@ -84,11 +85,17 @@ export function goalInventoryView(goals: MinecraftGoal[], ctx?: GoalProbeContext
       // A full bag at the time of a hold is historical. Put the current reading
       // before the clipped reason, never clear a hold or modify a saved plan.
       const reason = goal.blockerReason;
-      if (!reason || !/背包|满包|包满|腾格|清包|\b(?:bag|inventory)\b/iu.test(reason)) return goal;
-      if (space === undefined) space = ctx.inventoryReady?.() === true && ctx.world.inventoryReady?.() !== false
-        ? ctx.freeInventorySlots?.() ?? null : null;
-      if (space === null || !Number.isInteger(space) || space < 0 || space > 36) return goal;
-      const prefix = '现空' + space + '格；' + (goal.status === 'paused' ? '暂停时' : '受阻时') + '：';
+      if (!reason) return goal;
+      const parts:string[]=[];
+      if (/背包|满包|包满|腾格|清包|\b(?:bag|inventory)\b/iu.test(reason)) {
+        if (space === undefined) space = ctx.inventoryReady?.() === true && ctx.world.inventoryReady?.() !== false
+          ? ctx.freeInventorySlots?.() ?? null : null;
+        if (space !== null && Number.isInteger(space) && space >= 0 && space <= 36) parts.push('现空'+space+'格');
+      }
+      const held=heldInventoryText(heldInventoryChecks([goal],ctx));
+      if (held) parts.push('随身'+held);
+      if (!parts.length) return goal;
+      const prefix = parts.join('，')+'；'+(goal.status==='paused'?'暂停时':'受阻时')+'：';
       return { ...goal, blockerReason: prefix + reason };
     }
     const plan = goalInventoryPlan(goal.plan, ctx);
@@ -956,6 +963,7 @@ export function applyGoal(
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
       const probe=hit.plan.steps[op.step-1]?.verify;
       if (probe?.some(p=>p.source==='equipment')) return `#${op.slot} 判断没登记：${result.error}。核对 mc_bag 的 equipment，整套需逐槽核验。`;
+      if (!probe?.some(p=>p.source==='inventory')) return '#'+op.slot+' 判断没登记：'+result.error.replace(/。?$/u,'。');
       return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;
     }
     hit.lastProgressAt = stamp.at;

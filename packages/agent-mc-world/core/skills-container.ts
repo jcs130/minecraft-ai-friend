@@ -46,6 +46,8 @@ import { FURNACE_STATION, dropCapacityIssue, ensureStation, type Station, type S
 import { readEnchants, type ItemEnchant } from './item-facts.ts';
 import { classifyItem } from './item-categories.ts';
 import { itemCustomName } from './item-display.ts';
+import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
+import { portableStorageAdvice } from './storage-relief.ts';
 import { meleeWeaponScore } from './item-categories.ts';
 import { normalizeDimension } from './escape.ts';
 import { consumesOpenWindow, entityStorageKind, selectionMenuTitle } from './window-semantics.ts';
@@ -159,7 +161,12 @@ export const TOSS_YAW_STEP = 30;
 export const TOSS_AIM_MAX = 8;
 /** 等服务端结算掉落与紧接着的自动拾取后，再核对背包净变化 */
 const TOSS_SETTLE_MS = 4000;
-const recentTosses = new WeakMap<Bot, Map<string, { at: number; after: number; x: number; y: number; z: number }>>();
+interface LocalDiscard {
+  at:number; after:number; x:number; y:number; z:number; scope:string;
+  // Number of observed large rebounds, never the number of click packets.
+  rebounds:number;
+}
+const recentTosses = new WeakMap<Bot, Map<string, LocalDiscard>>();
 const recentDiscards = new WeakMap<Bot, Map<Bot['entity'], number>>();
 const TOSS_MEMORY_MS = 120_000;
 
@@ -389,7 +396,6 @@ export async function skillToss(
   }
   const protectedItem = protectedTossItem(bot, item, pick, count);
   if (protectedItem) throw new SkillBlocked(protectedItem);
-  const pickedBack = reacquiredTossNote(bot, item);
   const pred = itemPredOf(bot, item, pick);
   const matched = typeof bot.inventory?.items === 'function' ? bot.inventory.items().filter((stack) => pred(stack.name, stack)) : [];
   if (!call.target && !pick) {
@@ -404,6 +410,20 @@ export async function skillToss(
   if (have === 0) throw missingTossItem(bot, item, pick);
   const want = Math.min(count, have);
   if (!call.target) assertGoalSurplus(matched, want, ctx);
+  // A player handoff or an aimed/picked throw is a distinct intention.
+  const blind = !call.target && call.at===undefined && !pick && !call.cursor;
+  const prior = blind ? recentDiscardStock(bot,registryName) : undefined;
+  const pickedBack = prior && prior.gain>0 ? reboundText(registryName,prior.gain) : null;
+  const rebounds = prior ? prior.rebounds + Number(prior.gain>=16) : 0;
+  const body=bot.entity as Bot['entity'] & {isInWater?:boolean; isInLava?:boolean};
+  if (rebounds>=2 && prior && prior.gain>=16 && want>=16 && body.onGround && !body.isInWater && !body.isInLava &&
+      bot.health>8 &&
+      !bot.currentWindow && inventoryReadConfirmed(bot) && Array.isArray(bot.inventory?.slots) &&
+      bot.inventory.slots.slice(9,45).filter(s=>s && s.count>0).length>=33) {
+    const spare = portableStorageAdvice(bot,ctx,registryName);
+    if (spare) throw new SkillBlocked('连续清包后'+zhName(registryName)+'同类库存又增，来源未确认。未再次抛物。'+spare+
+      '确需换地点丢弃可指定 toss.at。', [], 'local', 'inventory-discard-loop');
+  }
   if (call.target && call.at !== undefined) throw new SkillBlocked('toss 的 target 与 at 只能选一个');
   const recipient = call.target ? Object.values(bot.entities).find(entity =>
     entity.username === call.target && entity !== bot.entity && observedEntity(bot, entity)) : null;
@@ -487,7 +507,7 @@ export async function skillToss(
     left -= moved;
     // Remember the actual low-water mark, including attempts reacquired during
     // settlement; previously those failures never entered the repeat guard.
-    rememberToss(bot, registryName);
+    if (blind && it.name===registryName) rememberToss(bot, registryName, rebounds);
     if (pick !== undefined) picked.push(pickTargetOf(it, bot.registry as never));
   }
   if (tossed === 0) throw new SkillBlocked(`${zhName(item)}没扔出去`);
@@ -504,33 +524,45 @@ export async function skillToss(
   const delivery = recipient ? (seenPickup ? `；${call.target}拾取过同类掉落物，本次交付数量未确认，不自动重投`
     : '；对方领取未确认，先查回执/询问，不自动重投') : '；走近仍可能捡回';
   const stillFullNote = !recipient && typeof bot.inventory?.items === 'function' && bot.inventory.items().length >= 36
-    ? '；背包空位仍为 0，如需腾格须整组丢完该格'
+    ? '；背包空位仍为 0。'+(invCount(bot,pred)>0?'仍有同类，先核对剩余堆叠。':'该类已清空，检查新增物资。')+
+      portableStorageAdvice(bot,ctx,registryName)
     : '';
   return `${pickedBack ? `上次记录：${pickedBack}。` : ''}抛出${picked.length ? pickedText(picked) : zhName(item)}×${tossed}；4秒后净少${netAway}${selfCollected}${delivery}${anchor}${stillFullNote}。${retreat}。${where}`;
   } finally { bot.off('entitySpawn', track); bot.off('entityUpdate', track); bot.off('playerCollect', collect); }
 }
 
-/** 抛出后又自动捡回的同种物品，不能继续当作腾格手段。 */
+// A count increase can come from mining, a box, or a pickup. It cannot
+// identify an entity. A world switch or respawn invalidates old evidence.
+function discardScope(bot:Bot) {
+  return worldDimensionOf(bot)+'/'+readWorldIdentity(bot).revision;
+}
+function recentDiscardStock(bot:Bot,name:string) {
+  const prior=recentTosses.get(bot)?.get(name);
+  const pos=bot.entity?.position;
+  if (!prior || !pos || prior.scope!==discardScope(bot) || Date.now()<prior.at ||
+      Date.now()-prior.at>=TOSS_MEMORY_MS || !inventoryReadConfirmed(bot) || bot.currentWindow) return;
+  const gain=invCount(bot,n=>n===name)-prior.after;
+  const distance=Math.hypot(pos.x-prior.x,pos.y-prior.y,pos.z-prior.z);
+  if (distance>64 || (gain>0 && gain<16 && distance>8)) return;
+  return { gain, rebounds:prior.rebounds };
+}
+function reboundText(name:string,gain:number) {
+  return zhName(name)+'抛出后同类又增'+gain+'，来源未确认，不能认定是原物又回到背包。考虑换位或存箱';
+}
 export function reacquiredTossNote(bot: Bot, item: string): string | null {
   if (typeof bot.inventory?.items !== 'function') return null;
   const stack = bot.inventory.items().find((candidate) => matchItemName(item, candidate.name, bot?.registry));
-  if (!stack) return null;
-  const prior = recentTosses.get(bot)?.get(stack.name);
-  if (!prior || Date.now() - prior.at >= TOSS_MEMORY_MS) return null;
-  const pos = bot.entity?.position;
-  if (!pos || Math.hypot(pos.x - prior.x, pos.y - prior.y, pos.z - prior.z) > 8) return null;
-  const now = invCount(bot, (name) => name === stack.name);
-  return now > prior.after
-    ? `${zhName(stack.name)}刚抛出又回到背包；原地重复 toss 腾不出稳定空格，请换储物或回收方式`
-    : null;
+  const prior=stack && recentDiscardStock(bot,stack.name);
+  return stack && prior && prior.gain>0 ? reboundText(stack.name,prior.gain) : null;
 }
-
-function rememberToss(bot: Bot, name: string): void {
+function rememberToss(bot: Bot, name: string, rebounds:number): void {
   const pos = bot.entity.position;
   let map = recentTosses.get(bot);
   if (!map) { map = new Map(); recentTosses.set(bot, map); }
-  map.set(name, { at: Date.now(), after: invCount(bot, (candidate) => candidate === name),
-    x: pos.x, y: pos.y, z: pos.z });
+  map.delete(name);
+  map.set(name, { at: Date.now(), after: invCount(bot, candidate=>candidate===name),
+    x: pos.x, y: pos.y, z: pos.z, scope:discardScope(bot), rebounds });
+  while (map.size>64) map.delete(map.keys().next().value!);
 }
 
 /** Type-based partial toss must not select a stack excluded by the caller's pick. */
@@ -977,7 +1009,13 @@ export async function skillStow(
     assertGoalSurplus(playerInvIn(bot,bot.currentWindow??bot.inventory).items().filter(s=>selected(s.name,s)),count,ctx);
   }
   if (call.into === 'open') return stowIntoOpenWindow(bot, call, ctx);
-  if (invCountIn(playerInvIn(bot, bot.currentWindow ?? bot.inventory), itemPredOf(bot, item, pick)) === 0) throw noSuchItem(bot, item, pick);
+  if (invCountIn(playerInvIn(bot, bot.currentWindow ?? bot.inventory), itemPredOf(bot, item, pick)) === 0) {
+    if (!pick && !bot.currentWindow && !heldInventoryCursor(bot) && inventoryReadConfirmed(bot) &&
+        Object.hasOwn(bot.registry?.itemsByName??{},item) && !isAnyBoatEntityName(item)) {
+      throw new SkillBlocked('包里没有'+zhName(item)+'，当前随身可存数量为 0。未存入，旧清单和箱内数量不算随身。若只为腾格，跳过此物，不必重新取来存。', [], 'local','inventory-selector-unmatched');
+    }
+    throw noSuchItem(bot, item, pick);
+  }
   const found = call.at === undefined ? findContainers(bot, 32) : (() => {
     const cell = resolveAt(bot, call.at!);
     const block = bot.blockAt(new Vec3(cell.x, cell.y, cell.z));
@@ -991,7 +1029,12 @@ export async function skillStow(
     if (d > 32) throw new SkillBlocked(`指定储物箱距离 ${Math.round(d)} 格;先走到 32 格内再存`);
     return [{ x: cell.x, y: cell.y, z: cell.z, name: block.name, d }];
   })();
-  if (found.length === 0) throw noContainerNearby(bot, ctx);
+  if (found.length === 0) {
+    const miss=noContainerNearby(bot,ctx);
+    const spare=portableStorageAdvice(bot,ctx,item);
+    if (!spare) throw miss;
+    throw new SkillBlocked(spare+miss.message,miss.scene,miss.source,miss.code,miss.decision);
+  }
   const pred = itemPredOf(bot, item, pick);
   const bestCarriedWeaponScoreBefore = typeof bot.inventory?.items === 'function'
     ? bot.inventory.items().reduce((best, s) => Math.max(best, meleeWeaponScore(s, bot.registry as never)), 0)
@@ -1069,6 +1112,7 @@ export async function skillStow(
   if (!anyOk) {
     const code = commonAccessFailure(accessFailures, lines.length);
     if (code) text += '。没能走到箱边，箱内物资和空位未知；先核对高度和入口，或指定能靠近的箱子。';
+    if (call.at===undefined && (code || stoppedForRoute)) text=portableStorageAdvice(bot,ctx,item)+text;
     throw new SkillBlocked(text || '附近没有当前可存物的容器', [], 'local', code);
   }
   if (waterBlocked) {

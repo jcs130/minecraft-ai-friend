@@ -5,6 +5,7 @@ import { Aborted, SkillBlocked, sleep } from './skill-context.ts';
 import { itemCustomName } from './item-display.ts';
 import { CHEST_BLOCKS } from './chests.ts';
 import { onConnectionEnd } from './connection-end.ts';
+import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 
 const MECHANISM = /(^|_)(?:door|trapdoor|fence_gate|button)$/;
 const BED = /(^|_)bed$/;
@@ -58,6 +59,19 @@ export async function clearHandForBlockInteraction(bot: Bot, requireEmpty = fals
   await bot.unequip('hand');
   if (bot.heldItem) throw new SkillBlocked('尝试腾空主手后仍拿着物品；这次没有继续右键', [], 'local', 'interaction-hand-unavailable');
   return true;
+}
+
+// The approach itself can put the player in the water. Reject only when
+// all 36 main slots are known occupied; recheck at actual interaction time.
+export function checkBoatBoardingSpace(bot: Bot): void {
+  if (!bot.heldItem || bot.currentWindow || !inventoryReadConfirmed(bot)) return;
+  const slots=bot.inventory?.slots;
+  if (!Array.isArray(slots) || slots.length<45) return;
+  for (let i=9; i<45; i++) if (!slots[i] || !(slots[i]!.count>0)) return;
+  throw new SkillBlocked(
+    '主手有物品且背包已满，无法安全腾空主手。未靠近船或尝试上船，未丢物。先安全存放一组非预留物资，再上船。',
+    [], 'local', 'interaction-hand-unavailable',
+  );
 }
 
 /** 切到空快捷栏或在有背包空格时 unequip；绝不在满包时直接调 unequip 扔掉主手物品。 */

@@ -90,6 +90,8 @@ export interface GoalProbeContext {
   dimension: string;
   world: CheckWorld;
   inventoryReady?(): boolean;
+  /** Resolve literal item labels for display. Never a source of counts. */
+  inventoryRegistry?: Readonly<Record<string,unknown>>;
   /** Confirmed empty main and hotbar slots only. Not a promise that any particular stack fits. */
   freeInventorySlots?(): number | null;
   equipment?(): EquipmentSample;
@@ -1102,12 +1104,21 @@ function shortageContradictsStep(step: GoalPlanStep, note: string): boolean {
   return state === 'short';
 }
 
+const INVENTORY_MINIMUM=/^(?:(?:自己(?:的)?|我的)?(随身|身上|背包(?:中|内|里)?)\s*)?(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:的?数量|总数|实收数)?\s*(?:达到|至少|>=|≥|不少于)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?[.。]?$/u;
+
+/** A standalone personal threshold is useful even if the proposed route
+ * involves a chest. This only supplies display data, never a pickup check. */
+export function personalCountHint(judgment: string | null) {
+  const m = typeof judgment==='string' && INVENTORY_MINIMUM.exec(judgment.trim());
+  if (m && m[1]) return { label:m[2]!, required:Number(m[3]) };
+}
+
 /** Narrow bridge for old judgment-only collection steps. The quantity must
  * be the whole success condition, never a number copied from a title, stock
  * report, container, transfer, NPC objective, stack count or coordinate. */
 export function pickupThreshold(step:Pick<GoalPlanStep,'do'|'judgment'>) {
   if (!step.judgment || typeof step.do!=='string') return;
-  const hit=/^(?:(?:自己(?:的)?|我的)?(随身|身上|背包(?:中|内|里)?)\s*)?(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:的?数量|总数|实收数)?\s*(?:达到|至少|>=|≥|不少于)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?[.。]?$/u.exec(step.judgment.trim());
+  const hit=INVENTORY_MINIMUM.exec(step.judgment.trim());
   if (!hit || /他人|别人|同伴|队友|公会|箱|存储|仓库|仓储|领地|统计|估算|累计|合计|历史|交付|上交|递交|交易|提交|已用|消耗|放置|不需要|无需|不用|是否|记下|记录|如果|若|(?<![a-z])(?:total|deliver|deposit|store|trade|check)(?![a-z])/iu.test(step.do)) return;
   const label=hit[2]!;
   if(!hit[1] && !(step.do.includes(label) && /拾取|捡到|捡起|集齐|凑齐|凑足|收集|攒够|采集|拿到|备齐|备足|搜集|捡够/u.test(step.do))) return;

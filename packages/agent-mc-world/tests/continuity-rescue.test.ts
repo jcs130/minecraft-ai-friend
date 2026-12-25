@@ -356,3 +356,102 @@ it('reports the exact missing judgment without auto-completing it or restarting 
   expect(result.text).toContain('milestone(slot=1,step=1');
   expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
 });
+
+it('matches a held personal minimum independently of a chest alternative and a smaller sibling plan',async()=>{
+  const {goal,bag,w,bot,exec}=rig();
+  await goal({add:{text:'补充行装',target:'minecraft:overworld',plan:[
+    {do:'寻找来源',judgment:'看见来源'},
+    {do:'采集或从自己的箱子取出',judgment:'背包羽毛 ≥12'},
+    {do:'腾格并合成',judgment:'背包箭 ≥59'},
+  ]}});
+  await goal({block:{slot:1,reason:'羽毛来源受阻',kind:'other',step:1}});
+  await goal({add:{text:'另一项计划',plan:[
+    {do:'带一根羽毛',verify:{source:'inventory',item:'feather',count:'>=1'}},
+    {do:'检查现场',judgment:'已确认'},
+  ]}});
+  const original=structuredClone(w.goalTable().list[0]);
+  bag.push({name:'feather',count:1},{name:'arrow',count:45});
+  w.coordinateGoalPlans(false);
+  const query=await goal({});
+  expect(query.text).toContain('羽毛1/12');
+  expect(query.text).toContain('箭45/59');
+  expect(query.data.heldInventory).toEqual([
+    {slot:1,step:2,item:'feather',carried:1,required:12,missing:11},
+    {slot:1,step:3,item:'arrow',carried:45,required:59,missing:14},
+  ]);
+  const text=w.requestFacts().parts.map((p:any)=>p.text).join('\n');
+  expect(text).toContain('羽毛1/12');
+  expect(text).not.toContain('当前已满足 羽毛 1/1');
+  const edge=()=>w.coordinateGoalPlans(true).filter((n:string)=>n.includes('原阻碍'));
+  expect(edge().join()).toContain('羽毛1/12');
+  expect(edge()).toEqual([]);
+  w.bridge.invSynced=false;
+  expect(edge()).toEqual([]);
+  w.bridge.invSynced=true;
+  bot.currentWindow={id:8};
+  expect(edge()).toEqual([]);
+  bot.currentWindow=null;
+  bag[0].count=2;
+  expect(edge()).toEqual([]);
+  bag[0].count=12;
+  expect(edge().join()).toContain('羽毛12/12');
+  expect(edge()).toEqual([]);
+  expect((await goal({})).data.heldInventory[0].missing).toBe(0);
+  expect(w.goalTable().list[0]).toEqual(original);
+  expect(exec.status().running).toBeNull();
+  expect(w.reservedGoalMaterials().some((x:any)=>x.item==='arrow')).toBe(false);
+  w.bridge.invSynced=false;
+  expect((await goal({})).data?.heldInventory).toBeUndefined();
+  w.bridge.invSynced=true;
+  bot.currentWindow={id:8};
+  expect((await goal({})).data?.heldInventory).toBeUndefined();
+});
+
+it('does not suggest replacing inventory probes when a completed judgment is repeated',async()=>{
+  const {goal}=rig();
+  await goal({add:{text:'记录所见',plan:[{do:'看树',judgment:'见到树木'}]}});
+  const claim={milestone:{slot:1,step:1,judgment:'实地见到树木'}};
+  expect((await goal(claim)).failed).not.toBe(true);
+  const same=await goal(claim);
+  expect(same.text).toContain('保留原证据');
+  const retry=await goal({milestone:{...claim.milestone, judgment:'另一次观察也见到树木'}});
+  expect(retry.text).toContain('均已有里程碑记录');
+  expect(retry.text).not.toContain('把该步 verify');
+});
+
+it('does not contradict the continuation-only paging instruction or echo a supplied token',async()=>{
+  const {call}=rig();
+  const cursor='opaque.'+'q'.repeat(43);
+  const reply=await call('mc_observe',{mode:'voxels',bounds:[-3,-1,-3,3,2,3],format:'visible',cursor});
+  expect(reply.failed).toBe(true);
+  const message=JSON.parse(reply.text);
+  expect(message.errors[0].problem).toContain('不带 bounds');
+  expect(message.minimal_legal_example?.bounds).toBeUndefined();
+  expect(reply.text).not.toContain(cursor);
+  expect(reply.data.executed).toBe(false);
+  expect(reply.data.next_safe_read).toBeNull();
+});
+
+it('offers only free plain storage from synchronized main slots, with no cross-purpose reuse', async()=>{
+  const { portableStorageAdvice }=await import('../core/storage-relief.ts');
+  const {bot}=rig();
+  const slots=Array(46).fill(null);
+  Object.assign(bot.inventory,{slots});
+  const hint=(floor=0,excluded?:string)=>portableStorageAdvice(bot,{materialFloor:()=>floor},excluded);
+  slots[45]={name:'chest',count:64};
+  expect(hint()).toBe('');
+  slots[9]={name:'chest',count:1};
+  expect(hint()).toMatch(/chest.*build.*stow/u);
+  expect(hint(1)).toBe('');
+  expect(hint(0,'chest')).toBe('');
+  expect(portableStorageAdvice(bot,{deliveryStock:()=>new Map([['chest',1]])})).toBe('');
+  slots[9].customName='not ordinary';
+  expect(hint()).toBe('');
+  slots[9]={name:'barrel',count:2};
+  expect(hint(1)).toContain('barrel');
+  bot.currentWindow={id:3};
+  expect(hint()).toBe('');
+  bot.currentWindow=null;
+  bot.inventory.selectedItem={name:'stone',count:2};
+  expect(hint()).toBe('');
+});

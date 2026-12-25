@@ -24,6 +24,59 @@ function rig(blocked = false, version = '1.20.6') {
   return { bot, clock, count: (n: number) => { count = n; } };
 }
 describe('toss receipt and aim', () => {
+  it('recognizes two large stock rebounds even after walking beyond the drop radius and offers a spare container', async()=>{
+    vi.useFakeTimers();
+    const {bot,count}=rig(false,'1.21.11');
+    bot.game={dimension:'world_new'};
+    bot.health=20;bot.entity.onGround=true;
+    const items=bot.inventory.items;
+    const slots=Array(46).fill(null);
+    const stack=(name:string,slot:number)=>({name,count:1,slot,type:bot.registry.itemsByName[name].id});
+    for(let i=9;i<45;i++)slots[i]=stack(i===9?'chest':'stone',i);
+    bot.inventory.slots=slots;
+    bot.inventory.items=()=>[...items(),...slots.slice(9,44)];
+    const discard=async(at?:[number,number,number])=>{
+      const op=skillToss(bot,{skill:'toss',item:'cobblestone',count:32,...(at?{at}:{})},ctx);
+      await vi.advanceTimersByTimeAsync(4100);
+      return op;
+    };
+    await discard();
+    bot.entity.position.x+=15;count(32);
+    expect(await discard()).toContain('同类又增');
+    bot.entity.position.x+=16;count(32);
+    const repeat=()=>skillToss(bot,{skill:'toss',item:'cobblestone',count:32},ctx);
+    await expect(repeat()).rejects.toThrow(/连续.*同类.*来源未确认.*chest.*stow/u);
+    expect(bot.toss).toHaveBeenCalledTimes(2);
+    expect(bot.listenerCount('playerCollect')).toBe(0);
+    // A targeted throw does not inherit the automated pressure
+    // decision; the player and range checks for delivery still run.
+    await expect(skillToss(bot,{skill:'toss',item:'cobblestone',target:'Other',count:32},ctx))
+      .rejects.toThrow(/看不见玩家/u);
+    // A different world does not inherit the warning.
+    bot.game.dimension='overworld';
+    expect(reacquiredTossNote(bot,'cobblestone')).toBeNull();
+    bot.game.dimension='world_new';
+    await expect(discard([32,64,0])).resolves.toContain('净少32');
+    expect(bot.toss).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not conflate a second partial stack or expired sample with another discard cycle with another discard cycle',async()=>{
+    vi.useFakeTimers();
+    const {bot,count}=rig();
+    bot.game={dimension:'overworld'};
+    const discard=async(n:number)=>{
+      const op=skillToss(bot,{skill:'toss',item:'cobblestone',count:n},ctx);
+      await vi.advanceTimersByTimeAsync(4100);
+      return op;
+    };
+    count(95);await discard(64);
+    expect(reacquiredTossNote(bot,'cobblestone')).toBeNull();
+    await discard(31);count(95);
+    expect(reacquiredTossNote(bot,'cobblestone')).toContain('同类又增');
+    await vi.advanceTimersByTimeAsync(121_000);
+    expect(reacquiredTossNote(bot,'cobblestone')).toBeNull();
+    expect(await discard(64)).toContain('净少64');
+  });
   it.each(['clear','ledge','fire','busy','cancel'])('owns only its bounded retreat after the drop on %s', async scene => {
     vi.useFakeTimers();
     const { bot } = rig(false, '1.21.11');
@@ -123,6 +176,7 @@ describe('toss receipt and aim', () => {
     await vi.advanceTimersByTimeAsync(2000); r.count(32);
     await vi.advanceTimersByTimeAsync(2100); await checked;
     expect(reacquiredTossNote(r.bot, 'cobblestone')).toContain('又回到背包');
+    expect(reacquiredTossNote(r.bot, 'cobblestone')).toContain('来源未确认');
     expect(r.bot.listenerCount('playerCollect')).toBe(0);
   });
   it('does not toss toward unknown/occluded players', async () => {

@@ -2,6 +2,7 @@ import {createRequire} from 'node:module';
 import {EventEmitter} from 'node:events';
 import {afterEach, expect, it, vi} from 'vitest';
 import {skillCraft} from '../core/skills-craft.ts';
+import {skillStow} from '../core/skills-container.ts';
 import {precheckStep} from '../core/precheck.ts';
 import {Executor, type TaskReport} from '../core/executor.ts';
 import {Vec3} from 'vec3';
@@ -132,4 +133,17 @@ it.each([12,56])('keeps partial production separate from pre-existing stock, req
     expect(step?.detail?.text).toContain('羽毛×1');
     expect(r.bot.craft).toHaveBeenCalledTimes(2);
   } finally {exec.shutdown();}
+});
+
+it('reads a real Java chest stack when crafting or finding storage fails, with no implicit placement', async () => {
+  const {bot,slots}=rig({chest:1,cobblestone:64});
+  const before=slots.slice();
+  const request={skill:'craft',item:'chest',count:1} as const;
+  await expect(skillCraft(bot as never,request,ctx as never)).rejects.toThrow(/未现场合成.*chest.*build.*stow/u);
+  await expect(skillCraft(bot as never,request,{...ctx,materialFloor:()=>1} as never)).rejects.not.toThrow(/无需再造/u);
+  await expect(skillStow(bot as never,{skill:'stow',item:'cobblestone',count:64},ctx as never)).rejects.toThrow(/chest.*build.*stow/u);
+  await expect(skillStow(bot as never,{skill:'stow',item:'dirt',count:26},ctx as never))
+    .rejects.toThrow(/包里没有泥土.*随身.*0.*存/u);
+  expect(bot.craft).not.toHaveBeenCalled();
+  expect(slots).toEqual(before);
 });

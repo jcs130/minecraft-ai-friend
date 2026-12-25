@@ -47,9 +47,9 @@ describe('offline task and step attribution', () => {
   it('keeps missing measurements separate from common resource and traversal constraints',()=>{
     const {submitted,terminal,event}=receipt();
     for (const [code, bucket] of [['swim-water-unknown','runtime'],['swim-oxygen-unknown','runtime'],
-      ['swim-no-loaded-route','common'],['swim-low-oxygen','common'],['craft-ingredients-short','common'],
+      ['swim-no-loaded-route','common'],['swim-low-oxygen','common'],['craft-ingredients-short','common'],['inventory-discard-loop','common'],
       ['unrecognized-water-error','unknown']] as const) {
-      const skill=code.startsWith('craft-')?'craft':'swim';
+      const skill=code.startsWith('craft-')?'craft':code.startsWith('inventory-')?'toss':'swim';
       submitted.args.steps[2].skill=event.execution.evidence.steps[2].skill=skill;
       Object.assign(event.execution.evidence.steps[2],{decision:{reason:code,status:'blocked'}});
       const row=review(submitted,{...terminal,code},event);

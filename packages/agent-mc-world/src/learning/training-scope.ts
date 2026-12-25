@@ -164,7 +164,7 @@ export type MinecraftTerminalReview =
   | { status: 'blocked' | 'failed'; decision: MinecraftTraceAttribution; failure: MinecraftTraceAttribution };
 
 const executionCodes = new Set([
-  'inventory-selector-unmatched', 'container-selector-unmatched', 'no-loaded-container', 'container-full', 'craft-grid-shortage', 'book-not-writable',
+  'inventory-discard-loop', 'inventory-selector-unmatched', 'container-selector-unmatched', 'no-loaded-container', 'container-full', 'craft-grid-shortage', 'book-not-writable',
   'craft-ingredients-short', 'swim-low-oxygen', 'swim-no-loaded-route', 'swim-left-water',
   'noSupport', 'noStand', 'sealed', 'pathfinder-no-path', 'pathfinder-planning-stalled',
   'target-not-ready', 'target-not-visible', 'route-obstructed', 'route-timeout', 'control-no-progress',

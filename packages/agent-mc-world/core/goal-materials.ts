@@ -13,7 +13,7 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
   const ids=Object.keys(registry).filter(id=>zhName(id)===label);
   return ids.length===1?ids[0]:undefined;
 }
-import { pickupThreshold, judgmentNeedsReview, type GoalProbeContext } from './goal-plan.ts';
+import { personalCountHint, pickupThreshold, judgmentNeedsReview, type GoalProbeContext } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
@@ -335,12 +335,62 @@ export function verifiedStock(goals:readonly MinecraftGoal[], ctx?:GoalProbeCont
     .filter(r=>Number.isSafeInteger(r.carried)&&r.carried>=r.required);
 }
 
-export function currentSupplySummary(rows:readonly GoalMaterialRow[], verified:ReturnType<typeof verifiedStock>) {
+export function currentSupplySummary(rows:readonly GoalMaterialRow[], verified:ReturnType<typeof verifiedStock>, held:readonly HeldInventoryCheck[]=[]) {
   // A bigger bill must never be hidden by a smaller, already checked threshold.
-  const live=verified.filter(r=>!rows.some(b=>b.item===r.item && b.required>r.required)).slice(0,3);
+  const live=verified.filter(r=>!rows.some(b=>b.item===r.item && b.required>r.required)
+    && !held.some(b=>b.item===r.item && b.missing>0)).slice(0,3);
   const header=live.length ? '当前已满足 '+live.map(r=>zhName(r.item)+' '+r.carried+'/'+r.required).join('、')+
     '。本步够用，勿重复求料；待交付的仍须保留、核收。' : '';
   return header+goalMaterialsText(rows.filter(b=>!live.some(r=>r.item===b.item)),8);
+}
+
+/** One per held step. These are comparisons only: they neither reserve
+ * materials nor certify how an item was acquired or what it was used for. */
+export interface HeldInventoryCheck {
+  slot:number; step:number; item:string; carried:number; required:number; missing:number;
+}
+
+export function heldInventoryChecks(goals: readonly MinecraftGoal[], ctx?: GoalProbeContext): HeldInventoryCheck[] {
+  const registry=ctx?.inventoryRegistry;
+  if (!registry || !ctx?.realm || !ctx.dimension || ctx.inventoryReady?.()!==true || ctx.world.inventoryReady?.()===false) return [];
+  const result:HeldInventoryCheck[]=[];
+  let carried: ReadonlyMap<string,number> | undefined;
+  for (const goal of goals) {
+    if (goal.status!=='blocked' || goal.recheckHold || goal.evidenceScope || goal.materialHold
+      || goal.blueprint || goal.projectId || goal.siteId || goal.structureId) continue;
+    if (goal.target?.includes(':') && goal.target!==ctx.dimension &&
+      !Object.hasOwn(registry,goal.target.replace(/^minecraft:/u,''))) continue;
+    for (const [index,step] of goal.plan.steps.entries()) {
+      if (step.state!=='pending' || step.verify?.length) continue;
+      const threshold=personalCountHint(step.judgment);
+      if (!threshold) continue;
+      const {label,required}=threshold;
+      const item=Object.hasOwn(registry,label) ? label : stockLabels(registry).get(label);
+      if (!item) continue;
+      carried ??= ctx.world.inventory();
+      const n=carried.get(item) ?? 0;
+      if (!Number.isSafeInteger(n) || n<0) continue;
+      result.push({slot:goal.slot,step:index+1,item,carried:n,required,missing:Math.max(0,required-n)});
+    }
+  }
+  return result;
+}
+
+export function heldInventoryText(rows:readonly HeldInventoryCheck[]):string {
+  return rows.slice(0,3).map(r=>zhName(r.item)+r.carried+'/'+r.required+(r.missing?'差'+r.missing:'')).join('、');
+}
+
+/** Only nudge on an explicitly named sourcing obstacle. The item could
+ * have come from a different route, and possession cannot reopen a hold. */
+export function heldSourceReview(goal:MinecraftGoal, checks: readonly HeldInventoryCheck[]) {
+  if (goal.status!=='blocked' || goal.blockerKind!=='other' || !goal.blockerReason) return;
+  const labels=new Set<string>();
+  for (const part of goal.blockerReason.split(/[,，。;；、\n]/u)) {
+    const label=/^(?:(?:还没找到|没找到|找不到|缺少|缺)\s*(.+?)(?:来源)?|(.+?)来源(?:受阻|未找到|不明|不足))$/u.exec(part.trim());
+    if (label) labels.add((label[1] ?? label[2]).replace(/^minecraft:/u,'').trim());
+  }
+  return checks.find(row=>row.slot===goal.slot && row.carried>0 &&
+    (labels.has(row.item)||labels.has(zhName(row.item))));
 }
 
 export interface GoalStockReading { item: string; carried: number; slots: number[] }

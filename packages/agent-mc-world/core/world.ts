@@ -5,7 +5,7 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
-import { goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict } from './goal-materials.ts';
+import { heldInventoryChecks, heldInventoryText, heldSourceReview, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -2951,12 +2951,14 @@ export class MinecraftWorld implements World {
     const goals = attention.ordered;
     const pendingBills = new Set<string>();
     const supply = snap.invSynced ? this.currentGoalMaterials(true,goals,pendingBills) : [];
-    const verified = snap.invSynced ? verifiedStock(goals,this.goalInventoryContext()) : [];
+    const inventoryContext = snap.invSynced ? this.goalInventoryContext() : undefined;
+    const verified = snap.invSynced ? verifiedStock(goals,inventoryContext) : [];
+    const heldInventory = heldInventoryChecks(goals,inventoryContext);
     const readings = snap.invSynced ? this.liveGoalStock(goals) : [];
     const displayGoal = stockTitleView(goals,readings);
     const materials = snap.invSynced ? [
       goalDropLead(supply,snap,goals),
-      currentSupplySummary(supply,verified) + pendingBillNote(pendingBills),
+      currentSupplySummary(supply,verified,heldInventory) + pendingBillNote(pendingBills),
       goalStockText(readings, [...supply, ...verified]),
     ].filter(Boolean).join('。') : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
@@ -6937,7 +6939,10 @@ export class MinecraftWorld implements World {
           // bad height. Keep the schema and actual values on the SDK response.
           const error = diagnostic.errors[0];
           if (error?.path === '/bounds' && args.mode === 'voxels') {
+            // A first-page example with bounds contradicts a continuation
+            // repair. Keep the full diagnostic on the structured API only.
             return reply(diagnostic, true, undefined, { ...diagnostic,
+              ...(args.cursor !== undefined ? {minimal_legal_example:undefined} : {}),
               errors: [{ path: error.path, problem: error.problem }] });
           }
           return reply(diagnostic, true);
@@ -7527,7 +7532,8 @@ export class MinecraftWorld implements World {
           const rows = this.currentGoalMaterials(true,undefined,pending);
           const current = this.projectDecisionLine();
           const readings = this.liveGoalStock(this.goalTable().list);
-          if (rows.length || pending.size || readings.length) {
+          const heldInventory=heldInventoryChecks(this.goalTable().list,this.goalInventoryContext());
+          if (rows.length || pending.size || readings.length || heldInventory.length) {
             const out = typeof result === 'string' ? {text:result} : result;
             const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
             // Keep the user's original goals, but precede the old plan with live evidence,
@@ -7536,7 +7542,7 @@ export class MinecraftWorld implements World {
               : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
             const stock = [goalStockText(readings,rows,8),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
             return {...out,text:summary + (stock ? stock + '\n' : '') + out.text,
-              data:{...out.data,goalMaterials:rows,...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+              data:{...out.data,goalMaterials:rows,...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
           if (current) {
             const out=typeof result==='string' ? {text:result} : result;
@@ -10353,6 +10359,7 @@ export class MinecraftWorld implements World {
       realm: this.realmKey(),
       dimension,
       world: this.checkWorld(bot),
+      inventoryRegistry: bot.registry?.itemsByName,
       inventoryReady: () => this.bridge?.invSynced!==false && !bot.currentWindow && inventoryReadConfirmed(bot),
       freeInventorySlots: () => {
         const slots=bot.inventory?.slots;
@@ -10396,6 +10403,7 @@ export class MinecraftWorld implements World {
   }
 
   private readonly satisfiedHold = new WeakMap<MinecraftGoal, string>();
+  private readonly reviewedSupply = new WeakMap<MinecraftGoal, string>();
 
   /** 同一份现读依次协调全部 plan；返回的只是状态边沿，不周期复述。 */
   protected coordinateGoalPlans(notifyHeld = false): string[] {
@@ -10404,6 +10412,8 @@ export class MinecraftWorld implements World {
     const bot = this.bridge?.bot;
     if (!bot?.entity) return [];
     const ctx = this.goalProbeContext(bot);
+    const bagContext = notifyHeld && list.some(g=>g.status==='blocked') ? this.goalInventoryContext() : undefined;
+    const held = heldInventoryChecks(list,bagContext);
     const notices: string[] = [];
     let moved = false;
     for (const goal of list) {
@@ -10412,6 +10422,19 @@ export class MinecraftWorld implements World {
       if (notifyHeld && goal.status === 'blocked' && !nativeBodyBlockedReason(bot)) {
         const step = heldGoalCheck(goal.plan, ctx);
         const key = [goal.revision, goal.resumedAt, step, goal.blockerReason].join('/');
+        // A change in supply invites one recheck, not a transition. An open
+        // window or a stale read is not evidence that the stack disappeared.
+        if (!step && bagContext?.inventoryReady?.() && bagContext.world.inventoryReady?.()!==false) {
+          const review=!this.extensionGoalIdentity?.(goal) && heldSourceReview(goal,held);
+          if (!review) this.reviewedSupply.delete(goal);
+          else {
+            const token = [key,review.step,review.item,review.missing===0].join('/');
+            if (this.reviewedSupply.get(goal)!==token) {
+              this.reviewedSupply.set(goal,token);
+              notices.push('#'+goal.slot+' 随身'+heldInventoryText([review])+'，请复核原阻碍。来源未确认，解除后 resume 原目标，未推进。');
+            }
+          }
+        }
         if (!step) this.satisfiedHold.delete(goal);
         else if (this.satisfiedHold.get(goal) !== key) {
           this.satisfiedHold.set(goal,key);
