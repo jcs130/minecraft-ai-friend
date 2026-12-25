@@ -1,5 +1,5 @@
 import { ShowPacer, withShowPacer } from './show.ts';
-import { nativeFoodId, poisonMealWarning } from './nutrition.ts';
+import { nativeFoodId, ordinaryFullMeal, poisonMealWarning } from './nutrition.ts';
 import { confirmMeal, mealScope, mealVariant, mealExcluded, reservedFoodOnly, namedMealBlocked, namedMealKey, namedMealRetryMs, noteMealTrial, pauseAutomaticMeal, usableMealStacks } from './auto-meal.ts';
 /**
  * 合成、吃喝与换装:craft、eat、equip。
@@ -10,7 +10,7 @@ import type { Bot } from 'mineflayer';
 import { craftItemDef, registeredCraftItem } from './craft-product.ts';
 export { craftItemDef } from './craft-product.ts';
 import { worldDimensionOf } from './world-scope.ts';
-import { Aborted, SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
+import { Aborted, SkillBlocked, SkillNoop, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import { type SkillCall } from './skills.ts';
 import { zhEffect, zhName } from './names.ts';
 import { gridText, zhErrorText } from './receipt.ts';
@@ -705,7 +705,7 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     } catch (err) {
       checkState();
       const message = (err as Error).message;
-      if (message === 'Food is full' && bot.food === 20) return `饥饿已经是 ${bot.food}/20,吃不下,没吃`;
+      if (message === 'Food is full' && bot.food === 20) throw new SkillNoop('饱食度已满 20/20，未进食。');
       if (!drink) pauseAutomaticMeal(bot, foodName);
       throw new SkillBlocked(`吃不下去: ${zhErrorText(message)}`);
     }
@@ -795,6 +795,11 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
   itemName = nativeFoodId(itemName);
   guardPoisonMeal(itemName, confirm);
   checkActive?.();
+  // The previous step (or a checkpoint meal) may have fed us. A no-op
+  // neither closes a container nor changes hands, nor blocks later steps.
+  if (ordinaryFullMeal(itemName, bot.food, bot.registry.foodsByName ?? {}, bot.game?.gameMode, confirm)) {
+    throw new SkillNoop('饱食度已满 20/20，跳过这一步，未换手、未进食。');
+  }
   const foods = (bot.registry.foodsByName ?? {}) as Record<string, unknown>;
   if (!foods[itemName] && !DRINKABLES[itemName]) {
     throw new SkillBlocked(notFoodText(bot, itemName));

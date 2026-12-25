@@ -1032,6 +1032,10 @@ function unconfirmedDelivery(step:GoalPlanStep,note:string) {
   if (!/(?:当面交接|确认(?:接收|收到).{0,8}交付|确认并交接|本人签收|完成交付|交付完成|交接完成|confirm(?:ed)? delivery|handed over in person)/iu.test(criterion)
     || !/交付|交接|递交|送给|交给|移交|hand (?:over|off)|deliver/iu.test(step.do)
     || /是否|能否|询问|确认需求|记录(?:结果|状态)|或(?:等待|登记|取消|暂存)|whether/iu.test(criterion)) return false;
+  return !confirmsDelivery(note);
+}
+
+export function confirmsDelivery(note:string){
   let confirmed=false;
   for (const part of note.split(/[，,。;；!！\n]/u)) {
     if (/离线|不在线|未上线|不在场|等.{0,20}上线|拒收|未收到|没有收到|没收到|尚未领取|未领取|未接收|没能接收|未签收|(?:不能|未能|无法|未|没有|没法|尚未|还没|待).{0,8}(?:交付|交接|签收|收货|接收|确认)|(?:交付|交接|签收|接收).{0,6}(?:失败|未成|不了|不明|待确认)|\boffline\b|\b(?:not|cannot|unable to|failed to) (?:deliver|hand|receive)/iu.test(part)) {
@@ -1041,7 +1045,7 @@ function unconfirmedDelivery(step:GoalPlanStep,note:string) {
     if (/计划|拟|准备|打算|需要|尝试|等候|等待|还需|可用|预计|如果|能否|是否|明天|稍后|再交|届时|到时|未证实|待核|不代表|不确定|没有|不能|未确认|还没|未完成|pending|intend/iu.test(part)) continue;
     if (/(?:交接|交付|移交)(?:已|确认)?(?:完毕|完成|成功)|(?:已经?)(?:向.{1,20})?(?:当面)?(?:完成(?:了)?)?(?:交接|交付|移交|交给)|(?:确认|已)(?:收到|签收|收货|接收)|confirmed delivery|handed over in person/iu.test(part)) confirmed=true;
   }
-  return !confirmed;
+  return confirmed;
 }
 
 // Arrival, sending an invite, getting a reply and actually setting off are

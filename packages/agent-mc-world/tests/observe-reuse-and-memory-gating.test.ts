@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { MinecraftWorld } from '../core/world.ts';
@@ -549,4 +549,58 @@ it('fails closed on a remembered ID from a different world, even when the dimens
   r.bot._client.emit('respawn',{worldName:'minecraft:overworld'});
   const again=await mem.handler({action:'get',id:entry.id},ctx);
   expect(JSON.parse(again.text).entry).toMatchObject({id:entry.id,revision:entry.revision,content:'original-local-value'});
+});
+
+it('treats repeated nutrition at full hunger as one intent, across items but never turns or worlds', async () => {
+  const {world,r}=fixture();
+  const act=world.tools().find(t=>t.name==='mc_do')!;
+  const run=(turnId:string, ...items:string[])=>act.handler({steps:items.map(item=>({skill:'eat',item}))},
+    {role:'test',log:r.host.log,turnId}) as Promise<any>;
+  r.bot.food=20;
+  const first=await run('one','golden_carrot','bread');
+  expect(first.data).toMatchObject({reason:'already_full',executed:false,retryable:false});
+  expect(first.feedback?.terminalNoRetry).not.toBe(true);
+  expect((await run('one','rotten_flesh')).feedback?.terminalNoRetry).toBe(true);
+  expect((await run('two','bread')).feedback?.terminalNoRetry).not.toBe(true);
+  r.bot._client.emit('respawn',{worldName:'minecraft:another'});
+  expect((await run('two','minecraft:bread')).feedback?.terminalNoRetry).not.toBe(true);
+  r.bot.food=17;
+  expect((await run('two','bread')).data?.reason).not.toBe('already_full');
+});
+
+it('keeps the immediate admission guard off drinks, special uses, mixed batches and later meals', async()=>{
+  const {world,r}=fixture();
+  const act=world.tools().find(t=>t.name==='mc_do')!;
+  const exec=(world as any).executor, before=exec.status;
+  r.bot.food=20;
+  try {
+    exec.status=()=>({running:{id:71,skill:'build'},waiting:[],hold:null});
+    const check=async(steps:unknown[],queue='now')=>(await act.handler({steps,queue},{role:'test',log:r.host.log}) as any).data;
+    const meal={skill:'eat',item:'bread'};
+    expect(await check([meal,{skill:'eat',item:'rotten_flesh'}])).toMatchObject({reason:'already_full',runningTaskId:71});
+    for(const item of ['milk_bucket','golden_apple','honey_bottle','chorus_fruit']){
+      expect((await check([meal,{skill:'eat',item}]))?.reason).not.toBe('already_full');
+    }
+    expect((await check([meal,{skill:'look',yaw:12,pitch:0}]))?.reason).not.toBe('already_full');
+    expect((await check([meal,meal],'append'))?.reason).not.toBe('already_full');
+  }finally{exec.status=before;}
+});
+
+it('surfaces measured project context early in a stationary survey without hiding distinct reads or changing SDK data',async()=>{
+  const {r,world}=fixture();
+  const read=world.tools().find(t=>t.name==='mc_observe')!;
+  const ctx={role:'main',log:r.host.log,turnId:'survey'};
+  const hook=vi.fn(()=> 'Current measured work area, exact remaining output');
+  Object.assign(world,{extensionProjectDecision:hook});
+  const sample=(x:number,extra={})=>read.handler({mode:'sites',sites:[[x,64,0]],...extra},ctx) as Promise<any>;
+  const first=await sample(1),second=await sample(2);
+  expect(first.text).not.toContain('Current measured');
+  expect(JSON.parse(second.text).project).toContain('Current measured');
+  expect(second.data).not.toHaveProperty('project');
+  expect(second.data.summary?.sites?.[0]?.at??JSON.parse(second.text).summary.sites[0].at).toEqual([2,64,0]);
+  expect(second.feedback?.terminalNoRetry).not.toBe(true);
+  expect(hook).toHaveBeenCalledTimes(1);
+  const full=await sample(2,{detail:'full'});
+  expect(full.text).not.toContain('Current measured');
+  expect(hook).toHaveBeenCalledTimes(1);
 });

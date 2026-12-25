@@ -1,0 +1,55 @@
+import type {MinecraftGoal} from './goal-board.ts';
+import {confirmsDelivery} from './goal-plan.ts';
+import {zhName} from './names.ts';
+
+const lexicons = new WeakMap<object, Map<string,string|null>>();
+
+/** Index exact translations once per registry. Ambiguous labels are never usable. */
+export function stockLabels(registry:Readonly<Record<string,unknown>>) {
+  let ids = lexicons.get(registry);
+  if (ids) return ids;
+  ids = new Map();
+  for (const id of Object.keys(registry)) {
+    if (!/^[a-z0-9_]{2,64}$/u.test(id)) continue;
+    const label = zhName(id);
+    if (!/^[\u3400-\u9fff]{1,20}$/u.test(label)) continue;
+    ids.set(label, ids.has(label) ? null : id);
+  }
+  lexicons.set(registry, ids);
+  return ids;
+}
+
+export type Delivery = { item:string; required:number };
+
+/** Only an explicit quantified collect-then-deliver target, never a title,
+ * observation, shortage, chat quote or proximity to the recipient. */
+export function deliveryTarget(text:string|null|undefined, registry?:Readonly<Record<string,unknown>>):Delivery|undefined {
+  if(!registry||!text)return;
+  const hit=/^(?:凑足|凑齐|备齐|集齐|备足|攒够|收集)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:后|再|并|，)\s*(.{1,64})$/u.exec(text?.trim()??'');
+  if(!hit || !/交付|交接|交给|递交|移交/iu.test(hit[3]!) || /(?:无需|不必|不用|是否|能否|取消|暂不|不再|不交|失败|拒绝|箱|仓库|若|如果|[?？])/u.test(hit[3]!)) return;
+  const label=hit[2]!;
+  const item=/^[a-z][a-z0-9_]{1,63}$/u.test(label)&&Object.hasOwn(registry,label)?label:stockLabels(registry).get(label);
+  if(item && /^[a-z][a-z0-9_]{1,63}$/u.test(item)) return {item,required:Number(hit[1])};
+}
+
+export function outstandingDelivery(goal:MinecraftGoal,registry?:Readonly<Record<string,unknown>>):Delivery|undefined {
+  if(goal.blueprint)return;
+  const line=goal.delivery??deliveryTarget(goal.target,registry);
+  if(!line)return;
+  const matches=goal.plan.steps.some(step=>{
+    if(step.state!=='judged'||!step.evidence||!('note' in step.evidence)||
+        !/交付|交接|交给|移交|递交|签收|hand over|deliver/iu.test(step.do+' '+(step.judgment??'')))return false;
+    const note=step.evidence.note;
+    if(!confirmsDelivery(note))return false;
+    // Do not let a separate count from the inventory or a different item
+    // prove the handoff. Only a judged receipt can release this floor.
+    const qty=/(?<![\d.])([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20})/gu;
+    return note.split(/[，,。;；!！\n]/u).some(part=>{
+      if(!confirmsDelivery(part)||/仍缺|少了|并非|并未|还差|只收到|没有|未收到|尚未|背包|箱里|仓库/u.test(part))return false;
+      const clause=part.replace(/(?:已(?:经)?(?:确认)?(?:收到|签收|接收|收货|交接|交付)|确认(?:收到|签收|收货|接收)|交付完成|交接完成|交接成功)(?:了)?$/u,'');
+      return [...clause.matchAll(qty)].some(m=>Number(m[1])===line.required
+        && (m[2]===line.item||m[2]===zhName(line.item)));
+    });
+  });
+  if(!matches)return line;
+}
