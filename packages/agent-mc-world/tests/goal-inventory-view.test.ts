@@ -133,3 +133,70 @@ it('uses the same live count for request facts, idle work and the worker view wi
     expect(r.said).toEqual([]);
   } finally { detach(); r.close(); }
 });
+
+it('adds live free space before an old full-bag complaint on held cards without resuming other blockers', () => {
+  const g: MinecraftGoal = { ...goal(), status:'blocked', blockerReason:'还没找到材料，背包满。另需同伴到场。' };
+  const ctx=live(8);
+  const original=structuredClone(g);
+  let n=4;
+  ctx.freeInventorySlots=()=>n;
+  const view=goalInventoryView([g],ctx);
+  const attention=goalAttention(view,ctx.observedAt);
+  expect(attention.first).toBeUndefined();
+  const read=applyGoal({list:[g]},{kind:'query'},stamp,undefined,undefined,undefined,undefined,undefined,ctx);
+  for (const line of [goalSnapshotLine(view),goalContinuityLine(attention),read]) {
+    expect(line).toContain('现空4格；受阻时');
+    expect(line).not.toContain('已解除');
+  }
+  expect(read).toContain('另需同伴到场');
+  expect(view[0].status).toBe('blocked');
+  expect(view[0].plan).toBe(g.plan);
+  n=0;
+  expect(goalSnapshotLine(goalInventoryView([g],ctx))).toContain('现空0格；受阻时');
+  expect(goalSnapshotLine(view)).toContain('现空4格');
+  expect(g).toEqual(original);
+});
+
+it('never infers bag space from missing, stale, malformed or container counts', () => {
+  const g: MinecraftGoal={...goal(),status:'paused',blockerReason:'满包，先解决补给'};
+  const ctx=live(7);
+  ctx.freeInventorySlots=()=>3;
+  expect(goalSnapshotLine(goalInventoryView([g],ctx))).toContain('现空3格；暂停时');
+  for (const sample of [undefined,live(7),{...ctx,inventoryReady:()=>false},
+    {...ctx,world:{...ctx.world,inventoryReady:()=>false}},
+    ...[NaN,37,-1,4.5,null].map(n=>({...ctx,freeInventorySlots:()=>n}))])
+    expect(goalInventoryView([g],sample)[0]).toBe(g);
+  expect(goalInventoryView([{...g,blockerReason:'Inventory is full'}],ctx)[0].blockerReason).toContain('现空3格');
+  const other={...g,blockerReason:'箱子满，找其他容器'};
+  expect(goalInventoryView([other],ctx)[0]).toBe(other);
+});
+
+it('counts only synced personal slots across goal reads, facts and an open container', async()=>{
+  const r=methodHarness('1.21.1');
+  const detach=installWorldIdentity(r.bot as unknown as Bot);
+  try {
+    r.bot._client.emit('login',{worldState:{name:'minecraft:overworld'}});
+    const slots=r.bot.inventory.slots;
+    // 32 occupied player slots plus a helmet and shield, neither belongs in the count.
+    for (const i of [5,45,...Array.from({length:32},(_,i)=>9+i)])
+      slots[i]={name:'cobblestone',slot:i,count:64};
+    Object.assign(r.bot.inventory,{items:()=>slots.slice(9,45).filter(Boolean)});
+    const tool=r.world.tools().find(t=>t.name==='mc_goal')!;
+    const exec=(args:Record<string,unknown>)=>tool.handler(args,{role:'test',log:r.host.log});
+    await exec({add:{text,plan:steps}});
+    await exec({block:{slot:1,reason:'仍需许可，背包已满'}});
+    const read=async()=> {const value=await exec({}); return typeof value==='string' ? value : value.text;};
+    const facts=()=>r.world.requestFacts()!.parts!.find(p=>p.key==='goals')!.text;
+    const bridge=Reflect.get(r.world,'bridge');
+    expect(await read()).toContain('现空4格；受阻时');
+    expect(facts()).toContain('现空4格；受阻时');
+    slots[11]=null;
+    expect(await read()).toContain('现空5格；受阻时');
+    Object.assign(r.bot,{currentWindow:{id:18}});
+    expect(await read()).not.toContain('现空');
+    Object.assign(r.bot,{currentWindow:null});
+    bridge.invSynced=false;
+    expect(await read()).not.toContain('现空');
+    expect(r.exec.status().running).toBeNull();
+  } finally { detach(); r.close(); }
+});

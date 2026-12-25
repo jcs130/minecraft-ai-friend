@@ -187,7 +187,7 @@ import {
 import {
   bagStamp, blockedStamp, queueStamp, liveQueueSample, renderQueueProgress, TASK_DELIVERY_HINT,
   renderBagReadout, renderBlockedReadout, renderLastTaskReadout, renderQueueReadout, renderStorageReadout,
-  renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, strongerStoredWeaponHint,
+  renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, emptyPlayerSlots, strongerStoredWeaponHint,
 } from './readouts.ts';
 import { LayoutReadWindow, sceneTextView, slotTextView } from './readout-projection.ts';
 import { parseItemCategory, type ItemCategory } from './item-categories.ts';
@@ -10355,6 +10355,10 @@ export class MinecraftWorld implements World {
       dimension,
       world: this.checkWorld(bot),
       inventoryReady: () => this.bridge?.invSynced!==false && !bot.currentWindow && inventoryReadConfirmed(bot),
+      freeInventorySlots: () => {
+        const slots=bot.inventory?.slots;
+        return slots && slots.length >= 45 ? emptyPlayerSlots(slots).length : null;
+      },
       equipment: () => this.bridge?.invSynced===true ? readGearIds(bot.inventory?.slots) : {},
       position: () => {
         const p = bot.entity.position;
