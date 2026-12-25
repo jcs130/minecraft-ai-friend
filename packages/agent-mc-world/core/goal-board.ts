@@ -963,7 +963,14 @@ export function applyGoal(
   }
   if (op.kind === 'done') {
     const issue = goalPlanDoneIssue(hit.plan);
-    if (issue) return `#${op.slot} 还不能结案：${issue}。`;
+    if (issue) {
+      const {next}=goalPlanSummary(hit.plan);
+      const step=next ? hit.plan.steps.indexOf(next)+1 : 0;
+      const guidance=step && next?.judgment && !next.blocker && !hit.plan.steps.some(judgmentNeedsReview)
+        ? ' 对照「'+next.judgment.slice(0,72)+'」核实，有实证再用 mc_goal milestone(slot='+op.slot+',step='+step+',judgment) 登记，勿重复执行已完成动作。'
+        : '';
+      return '#'+op.slot+' 还不能结案：'+issue+'。'+guidance;
+    }
     const debt=outstandingDelivery(hit,items);
     if(debt)return '#'+op.slot+' 还不能结案：待交付 '+debt.item+'×'+debt.required+'。准备完毕、等待联络不是交付。确已交接时用交接步骤记录收方确认实收的数量与物品；约定取消才用 revise.target:null 注明原因。';
     for (const [index, step] of hit.plan.steps.entries()) {

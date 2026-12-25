@@ -436,6 +436,20 @@ export async function skillCraft(
         if (next && next.result.id === recipe.result.id && next.result.count === recipe.result.count
             && next.requiresTable === recipe.requiresTable) recipe = next;
       }
+      // Stop before another click when earlier rounds already yielded items
+      // and a confirmed bag no longer covers this recipe. Custom grids and
+      // tagged substitutions use their normal path.
+      if (n > 0 && confirmedTargetGain > 0 && !call.grid && !taggedProduct && !bot.currentWindow
+          && inventoryReadConfirmed(bot) && !bot.inventory.selectedItem) {
+        const missing = [...craftNeeds(recipe)].flatMap(([id, per]) => {
+          const have = invCountById(bot, id);
+          return have < per ? [nameOf(id)+'×'+(per-have)] : [];
+        });
+        if (missing.length) {
+          blockedRound = '按当前配方再做一轮还缺' + missing.join('、') + '，补齐后只做差额';
+          break;
+        }
+      }
       const beforeOne = targetId === null ? null : invCountById(bot, targetId);
       try {
         await withShowPacer(bot, show, () => {
@@ -515,7 +529,16 @@ export async function skillCraft(
     }
     if(targetId!==null && targetGain>0)recordStationGain(bot,nameOfId(bot,targetId),targetBefore+targetGain);
     // 合成出来的手持工具和武器立即拿上;运输用的方块不动。
-    if (blockedRound) ctx.partial?.(blockedRound);
+    // count in item mode requests *new* units. A partial production is
+    // neither an empty craft nor a match against pre-owned stock.
+    const measured = targetId !== null && !call.grid && targetGain > 0;
+    const remaining = measured ? Math.max(0, call.count - targetGain) : 0;
+    if (measured) {
+      ctx.recordDecision?.({unit:'items', completed:targetGain, remaining,
+        status:remaining ? 'partial' : 'completed', retryable:false,
+        ...(remaining && blockedRound ? {continue_when:blockedRound} : {})});
+    }
+    if (blockedRound || remaining) ctx.partial?.(blockedRound ?? '新增产物还差 '+remaining+' 个');
     const held = !blockedRound && targetId !== null ? await equipIfHandheld(bot, nameOfId(bot, targetId)) : false;
     // Returning old grid materials is an inventory gain, not a crafted product.
     const product = targetId === null ? gains : [`${zhName(nameOfId(bot, targetId))}×${targetGain}`];
@@ -527,6 +550,8 @@ export async function skillCraft(
       (station ? '。放置成品用 build 的 material="'+station+'" 和 anchors，勿放配方原料' : '') +
       (otherGains.length ? `;此外库存净增:${otherGains.join('、')}(不计作本次产物)` : '') +
       (targetId !== null && targetGain < call.count ? `(要 ${call.count} 个,只多出 ${targetGain} 个)${late}` : '') +
+      (remaining ? '；随身'+targetBefore+'→'+(targetBefore+targetGain)+'，本次新增还差'+remaining+' 个'
+        + (blockedRound ? '；'+blockedRound : '') : '') +
       (held ? ',已经拿在手上' : '');
   } finally {
     finishViewerInteraction(bot, view, 'unconfirmed');

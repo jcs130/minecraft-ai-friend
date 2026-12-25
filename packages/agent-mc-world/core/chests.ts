@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { dirname } from 'node:path';
 import type { OwnershipKind } from './spatial-contracts.ts';
 import type { ItemStack } from './terrain.ts';
-import { RISKY_FOODS, SPECIAL_FOODS, type FoodValue } from './nutrition.ts';
+import { isStoredMealCandidate, RISKY_FOODS, SPECIAL_FOODS, type FoodValue } from './nutrition.ts';
 
 /** 炉子族方块名(原版三种炉子;槽位名照原版 input/fuel/output) */
 export const FURNACE_BLOCKS = ['furnace', 'smoker', 'blast_furnace'] as const;
@@ -533,7 +533,7 @@ export function findNearbyFoodChests(
     for (const item of rec.items) {
       if (!item || !Number.isSafeInteger(item.count) || item.count <= 0) continue;
       if (!((foods[item.name]?.foodPoints ?? 0) > 0) || item.name === 'ominous_bottle') continue;
-      if (RISKY_FOODS.has(item.name)) continue;
+      if (RISKY_FOODS.has(item.name) || !isStoredMealCandidate(item)) continue;
       if (SPECIAL_FOODS.has(item.name)) specialMap.set(item.name, (specialMap.get(item.name) ?? 0) + item.count);
       else routineMap.set(item.name, (routineMap.get(item.name) ?? 0) + item.count);
     }
@@ -560,7 +560,10 @@ export function findNearbyFoodChests(
   const texts = picked.map((lead) => {
     const items = (lead.routine.length ? lead.routine : lead.special)
       .slice(0, 3)
-      .map(i => `${nameOf(i.name)}(${i.name})×${i.count}`)
+      .map(i => {
+        const label = nameOf(i.name);
+        return (label === i.name ? i.name : label + '(' + i.name + ')') + '×' + i.count;
+      })
       .join('、');
     return `(${lead.x},${lead.y},${lead.z})[约${Math.round(lead.distance)}格,${ownerTag(lead.owner)}] ${items}`;
   });

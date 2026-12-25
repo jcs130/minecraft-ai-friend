@@ -19,7 +19,7 @@ import { botMaxHealth } from './entity-threat.ts';
 import { equipDestOf, equippedAlready } from './tools.ts';
 import { itemsInReach, offHandItem, playerInvIn, wornItemNamed } from './inventory.ts';
 import { DRINKABLES } from './item-facts.ts';
-import { reservedFoodOnly, namedMealBlocked, namedMealRetryMs, pausedMeals } from './auto-meal.ts';
+import { mealExcluded, reservedFoodOnly, namedMealBlocked, namedMealRetryMs, pausedMeals } from './auto-meal.ts';
 import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId, poisonMealWarning } from './nutrition.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
@@ -170,7 +170,7 @@ function nearbyFoodStorageNote(bot: Bot, deps: PrecheckDeps): string {
       maxDistance: 64, limit: 3, nameOf: zhName,
     });
     return texts.length > 0
-      ? `；已知附近容器曾记录口粮：${texts.join('、')}（历史读数，核对归属与权限后可直接同批 take+eat）`
+      ? `；已知附近容器曾记录口粮：${texts.join('、')}（历史读数，核对归属与权限、当前存量及变体后再 take+eat）`
       : '';
   } catch {
     return '';
@@ -244,9 +244,10 @@ export function edibleInBag(bot: Bot): string | null {
   // Registry food IDs can also back special server items. Keep plain and
   // named stacks separate even when their base ID is the same.
   const counts = new Map<string, number>(), variants = new Map<string, number>();
+  const excluded = new Map<string, number>();
   for (const it of bag) {
     if (!(it.count > 0 && foods[it.name])) continue;
-    const group = itemCustomName(it) ? variants : counts;
+    const group = mealExcluded(bot,it) ? excluded : itemCustomName(it) ? variants : counts;
     group.set(it.name, (group.get(it.name) ?? 0) + it.count);
   }
   // eat takes exact registry IDs. Recovery feedback must expose those IDs,
@@ -269,7 +270,11 @@ export function edibleInBag(bot: Bot): string | null {
   };
   describe('包里', counts);
   describe('包里', variants, true);
-  if (off && off.count > 0 && foods[off.name]) describe('副手', [[off.name, off.count]], !!itemCustomName(off));
+  if (off && off.count > 0 && foods[off.name]) {
+    if (mealExcluded(bot,off)) excluded.set(off.name,(excluded.get(off.name) ?? 0) + off.count);
+    else describe('副手', [[off.name, off.count]], !!itemCustomName(off));
+  }
+  if (excluded.size) parts.push('本服不可食用：' + [...excluded].map(([name,n]) => label(name)+'×'+n).join('、'));
   if (other.length) parts.push(`不建议作常规口粮：${other.join('、')}`);
   return parts.length > 0 ? parts.join(';') : null;
 }

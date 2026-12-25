@@ -101,3 +101,35 @@ it('rechecks a newly committed supply immediately before crafting',async()=>{
   await expect(skillCraft(r.bot as never,{skill:'craft',item:'bone_meal',count:3},c as never)).rejects.toThrow(/待交付/);
   expect(r.bot.craft).not.toHaveBeenCalled();
 });
+
+it.each([12,56])('keeps partial production separate from pre-existing stock, request %i',async count=>{
+  vi.useFakeTimers();
+  const r=rig({arrow:31,feather:2,stick:14,flint:16}), reports: TaskReport[]=[];
+  Object.assign(r.bot, {entity: {id: 1, position: new Vec3(.5, 64, .5), onGround: true},
+    health: 20, food: 20, entities: {}, players: {},
+    blockAt: (position: Vec3) => ({name: 'air', stateId: 0, position, boundingBox: 'empty', getProperties: () => ({})}),
+    setControlState: vi.fn(), pathfinder: {stop: vi.fn(), setGoal: vi.fn(), isMoving: () => false}});
+  const log = {child() {return this;}, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {}};
+  const exec = new Executor({getBot: () => r.bot as never, report: report => reports.push(report),
+    nextId: () => 1, fleeHealth: () => 0, log: log as never});
+  const table = new Vec3(.5,64,1.5);
+  Object.assign(r.bot,{findBlocks:()=>[table], blockAt:(pos:Vec3)=>pos.equals(table)
+    ? {name:'crafting_table',type:registry.blocksByName.crafting_table.id,stateId:1,position:pos,boundingBox:'block',getProperties:()=>({})}
+    : {name:'air',stateId:0,position:pos,boundingBox:'empty',getProperties:()=>({})}});
+  r.bot.craft.mockImplementation(async()=>{
+    if (!r.slots[10]) throw new Error('redundant attempt');
+    r.slots[9].count+=4;
+    if (--r.slots[10].count===0) r.slots[10]=null;
+    r.slots[11].count--;
+    r.slots[12].count--;
+  });
+  try {
+    expect(exec.submitDetailed([{skill:'craft',item:'arrow',count}], 'append').accepted).toBe(true);
+    await vi.runAllTimersAsync();
+    const step=reports.at(-1)?.steps?.[0];
+    expect(step,step?.line).toMatchObject({outcome:'partial',decision:{status:'partial',completed:8,remaining:count-8,unit:'items',retryable:false}});
+    expect(step?.detail?.text).toContain('31→39');
+    expect(step?.detail?.text).toContain('羽毛×1');
+    expect(r.bot.craft).toHaveBeenCalledTimes(2);
+  } finally {exec.shutdown();}
+});

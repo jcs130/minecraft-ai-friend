@@ -2,7 +2,7 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import type { ChestRecord } from './chests.ts';
 import type { SkillCall } from './skills.ts';
-import { isRoutineFoodStack, type FoodValue } from './nutrition.ts';
+import { isRoutineFoodStack, isStoredMealCandidate, type FoodValue } from './nutrition.ts';
 import { interactionBlockVisible } from './perception-sight.ts';
 
 type Store = ChestRecord & { name: 'chest'|'barrel'; observedAt: number; placedAt: number };
@@ -22,7 +22,10 @@ export function emergencyRations(records: readonly ChestRecord[], realm:string, 
     const distance = Math.hypot(c.x+.5-origin.x,c.y+.5-origin.y,c.z+.5-origin.z);
     if (!(distance<=3.5)) continue;
     for (const item of c.items) {
-      if (reserved.has(item.name) || !isRoutineFoodStack(item,foods)) continue;
+      // The withdrawal selects by base id. Never fetch a named or excluded
+      // variant, even if another stack of that id is an ordinary food.
+      if (reserved.has(item.name) || !isRoutineFoodStack(item,foods) ||
+          c.items.some(s => s.name === item.name && !isStoredMealCandidate(s))) continue;
       out.push({store:c as Store,item:item.name,distance});
     }
   }

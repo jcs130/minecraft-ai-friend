@@ -4,6 +4,7 @@
  * 每一次存取都以回读槽位为准;开窗与账本在 containers.ts。
  */
 import type { Bot } from 'mineflayer';
+import { mealExcluded } from './auto-meal.ts';
 import { emergencyTakeGuard } from './emergency-supply.ts';
 import { carriedItemVariant } from './carried-inventory.ts';
 import { transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
@@ -41,7 +42,7 @@ import { openEntityStorageWindow, StorageOpenError } from './storage-window.ts';
 import { contentsText, zhErrorText } from './receipt.ts';
 import { ShowPacer } from './show.ts';
 import { type Anchor, type Cell } from './geometry.ts';
-import { FURNACE_STATION, ensureStation, type Station, type StationAt } from './placement.ts';
+import { FURNACE_STATION, dropCapacityIssue, ensureStation, type Station, type StationAt } from './placement.ts';
 import { readEnchants, type ItemEnchant } from './item-facts.ts';
 import { classifyItem } from './item-categories.ts';
 import { itemCustomName } from './item-display.ts';
@@ -87,6 +88,7 @@ export async function skillPickup(bot: Bot, ctx: SkillContext, item?: string): P
   // 刚打死的东西掉落物实体还没生成:先等一小会儿再判"附近有没有"
   await sleep(500);
   let walked = 0;
+  let capacityStop: string | null = null;
   const attempted = new Set<string>();
   for (let i = 0; i < 8; i++) {
     checkAbort(ctx);
@@ -103,7 +105,10 @@ export async function skillPickup(bot: Bot, ctx: SkillContext, item?: string): P
       // loot sweep must not walk straight back to our own recent discard.
       if (!item && isRecentDiscard(bot, e)) continue;
       const d = e.position.distanceTo(me);
-      if (d <= 24 && (!nearest || d < nearest.d)) nearest = { id, pos: e.position, d };
+      if (d > 24 || (nearest && d >= nearest.d)) continue;
+      const issue = dropCapacityIssue(bot, [stack.name], ctx.inventorySynced);
+      if (issue) { capacityStop = issue; continue; }
+      nearest = { id, pos: e.position, d };
     }
     if (!nearest) break;
     attempted.add(nearest.id);
@@ -127,6 +132,7 @@ export async function skillPickup(bot: Bot, ctx: SkillContext, item?: string): P
   }
   const gains = invGains(before, bot);
   if (gains.length > 0) return `捡了 ${gains.join('、')}${anchorNote}`;
+  if (capacityStop && !walked) throw new SkillBlocked(capacityStop);
   const boat = !item || isAnyBoatEntityName(item) ? localBoatHint(bot) : '';
   const hint = boat ? `；${boat}` : '';
   if (walked > 0) {
@@ -1579,7 +1585,7 @@ export async function takeFromChestAt(
       .filter((i: InvItem) => pred(i.name, i));
     const rescue=emergencyTakeGuard(call);
     if (rescue && (!rescue() || chest.inventoryStart !== 27 || detectNestedContainerMenu(chest)
-      || !matches.length || matches.some(it => carriedItemVariant(it,itemCustomName(it))))) {
+      || !matches.length || matches.some(it => mealExcluded(bot,it) || carriedItemVariant(it,itemCustomName(it))))) {
       throw new SkillBlocked('应急口粮未能在本人单箱中确认，未取物');
     }
     if (matches.length === 0 && call.item) {

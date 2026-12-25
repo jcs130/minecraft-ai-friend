@@ -123,6 +123,8 @@ interface EntityInfo {
 }
 
 export interface ItemStack {
+  /** Container observation only. Preserve the pack verdict, never raw item data. */
+  mealExcluded?: true;
   name: string;
   count: number;
   displayName?: string;

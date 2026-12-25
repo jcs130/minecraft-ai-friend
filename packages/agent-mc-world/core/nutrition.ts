@@ -122,7 +122,7 @@ export function nutritionNeedText(need:NutritionNeed):string {
     +(need.pausedRoutineUnits ? `另有 ${need.pausedRoutineUnits} 个进食未确认，已暂停自动使用，不计入储备。` : '')
     +(need.urgency==='reserve' ? '远行前先预留路粮，按取出后随身净增核对。' : '')
     +`有风险食物 ${need.riskyUnits} 个，特殊补给 ${need.specialUnits} 个，未分类 ${need.unclassifiedUnits} 个（不代表不可吃）。`
-    +(need.nearbyStorageLeads?.length ? `已知附近容器曾记录口粮：${need.nearbyStorageLeads.join('；')}（历史读数，取用前核对归属与权限；可直接同批 take+eat）。` : '')
+    +(need.nearbyStorageLeads?.length ? `已知附近容器曾记录口粮：${need.nearbyStorageLeads.join('；')}（历史读数，核对归属与权限、当前存量及变体后再 take+eat）。` : '')
     +(need.nearbyWildLeads?.length ? `附近可见潜在食物来源：${need.nearbyWildLeads.join('、')}。` : '')
     +(need.urgency === 'starving' ? '已饿到 0/20，暂停非紧急查询与重复寻路，优先立刻取得并吃下安全食物恢复饱食。' : '')
     +'原料和未知物品不算现成口粮；没有自动代选危险或特殊食物。请结合当前任务、食物帮助与现场选择进食或补给。'
@@ -207,6 +207,12 @@ export function renderFoodReserveReadout(
     + (special.length ? `特殊食物：${special.join('、')}。` : '')
     + '括号为原版基础饥饿/饱和点，非当前饱和或直接回血；风险参考不证明服务器或物品组件没有覆盖。优先已有安全熟食，危急时可先用安全生食。'
     + '仅计已同步的随身物品，未计仓库或食物原料；当前不饿不表示已有储备。';
+}
+
+/** The storage book cannot prove a named item is edible. Keep it available
+ * for manual inspection and ordinary transfer without offering it as food. */
+export function isStoredMealCandidate(item: FoodStack & {displayName?: string; mealExcluded?: true}): boolean {
+  return !item.displayName && !item.mealExcluded && !item.unconfirmedFood;
 }
 
 /** Only an ordinary meal is a substitute for a previously unconfirmed one. */
