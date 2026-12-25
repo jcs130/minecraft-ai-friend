@@ -234,7 +234,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, judgmentNeedsReview, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, judgmentNeedsReview, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -2957,6 +2957,7 @@ export class MinecraftWorld implements World {
     const readings = snap.invSynced ? this.liveGoalStock(goals) : [];
     const displayGoal = stockTitleView(goals,readings);
     const materials = snap.invSynced ? [
+      goalSpaceText(goalSpaceGaps(goals,inventoryContext)),
       goalDropLead(supply,snap,goals),
       currentSupplySummary(supply,verified,heldInventory) + pendingBillNote(pendingBills),
       goalStockText(readings, [...supply, ...verified]),
@@ -7547,8 +7548,10 @@ export class MinecraftWorld implements World {
           const rows = this.currentGoalMaterials(true,undefined,pending);
           const current = this.projectDecisionLine();
           const readings = this.liveGoalStock(this.goalTable().list);
-          const heldInventory=heldInventoryChecks(this.goalTable().list,this.goalInventoryContext());
-          if (rows.length || pending.size || readings.length || heldInventory.length) {
+          const context=this.goalInventoryContext();
+          const heldInventory=heldInventoryChecks(this.goalTable().list,context);
+          const gaps=goalSpaceGaps(this.goalTable().list,context);
+          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length) {
             const out = typeof result === 'string' ? {text:result} : result;
             const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
             // Keep the user's original goals, but precede the old plan with live evidence,
@@ -7556,9 +7559,9 @@ export class MinecraftWorld implements World {
             const summary = current ? '施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'
               : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
             const hints=this.goalDepositHints(readings,rows);
-            const stock = [goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
+            const stock = [goalSpaceText(gaps),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
             return {...out,text:summary + (stock ? stock + '\n' : '') + out.text,
-              data:{...out.data,goalMaterials:rows,...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+              data:{...out.data,goalMaterials:rows,...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
           if (current) {
             const out=typeof result==='string' ? {text:result} : result;
@@ -9878,6 +9881,12 @@ export class MinecraftWorld implements World {
         // Pass the registered acceptance criterion separately from the model's
         // claim. Keep the legacy summary intact for existing server packs.
         const registered = op.kind === 'milestone' ? goal.plan.steps[op.step - 1] : undefined;
+        // Slot availability is an instantaneous prerequisite, not a permanent
+        // hold. A later pickup must not undo a real, earlier milestone.
+        if (registered && carriedSpaceCriterion(registered)) {
+          const gap = carriedSpaceGap(registered,this.goalInventoryContext());
+          if (gap) return '#' + goal.slot + ' 验收未通过：' + spaceGapText(gap);
+        }
         const checks = registered ? [registered] : op.kind === 'done' && /^(gather|collect|采集|收集)$/iu.test(goal.kind ?? '') ? goal.plan.steps : [];
         for (const check of checks) {
           // Recheck ownership at collection, never require a second copy
@@ -10392,7 +10401,7 @@ export class MinecraftWorld implements World {
       inventoryReady: () => this.bridge?.invSynced!==false && !bot.currentWindow && inventoryReadConfirmed(bot),
       freeInventorySlots: () => {
         const slots=bot.inventory?.slots;
-        return slots && slots.length >= 45 ? emptyPlayerSlots(slots).length : null;
+        return slots && slots.length >= 45 && !bot.inventory.selectedItem ? emptyPlayerSlots(slots).length : null;
       },
       equipment: () => this.bridge?.invSynced===true ? readGearIds(bot.inventory?.slots) : {},
       position: () => {

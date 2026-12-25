@@ -1113,12 +1113,65 @@ export function personalCountHint(judgment: string | null) {
   if (m && m[1]) return { label:m[2]!, required:Number(m[3]) };
 }
 
-/** Narrow bridge for old judgment-only collection steps. The quantity must
- * be the whole success condition, never a number copied from a title, stock
- * report, container, transfer, NPC objective, stack count or coordinate. */
+/** Single read contract for held goals, active checkpoints and completion. */
+export function confirmedFreeSlots(ctx?: GoalProbeContext): number | null {
+  if (ctx?.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return null;
+  const n = ctx.freeInventorySlots?.();
+  return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 36 ? n : null;
+}
+
+/** A personal slot minimum is separate from the quantity of an item.
+ * Only accept a complete registered criterion, never a count in a title,
+ * handoff or model response. "Enough" requires at least one physical slot.
+ * Passing that lower bound doesn't prove that a particular pickup fits. */
+export function carriedSpaceCriterion(step: Pick<GoalPlanStep,'judgment'> & Partial<Pick<GoalPlanStep,'verify'>>) {
+  if (step.verify?.length || !step.judgment || !/空[位格]/u.test(step.judgment)) return;
+  const parts = step.judgment.trim().replace(/[。.]$/u,'').split(/\s*[,，;；]\s*/u);
+  if (parts.length > 2) return;
+  const head = /^((?:自己(?:的)?|我的)?(?:背包[里中内]?|身上|随身))\s*(?:实测)?\s*/u.exec(parts[0]!);
+  if (!head) return;
+  const body = parts[0]!.slice(head[0].length);
+  const item = parts.length === 2 ? head[1]! + body : undefined;
+  if (item !== undefined && !personalCountHint(item)) return;
+  const slot = parts[1] ?? body;
+  const m = /^(?:空位|空格)\s*(?:(?:至少|不少于|>=|≥)\s*([1-9]\d?)\s*(?:格|个)?|充足|足够)$/u.exec(slot)
+    ?? /^(?:至少|不少于)\s*([1-9]\d?)\s*个?空[格位]$/u.exec(slot);
+  if (m) return { minimum: Number(m[1] ?? 1), item };
+}
+
+export function carriedSpaceGap(step: GoalPlanStep, ctx?: GoalProbeContext) {
+  const need = carriedSpaceCriterion(step);
+  if (!need) return;
+  const free = confirmedFreeSlots(ctx);
+  if (free === null || free < need.minimum) return { required: need.minimum, free };
+}
+
+export function goalSpaceGaps(goals: readonly {slot: number; status?: string; plan: GoalPlan}[], ctx?: GoalProbeContext) {
+  return goals.flatMap(goal => {
+    if ((goal.status && goal.status !== 'active')
+      || !goal.plan?.steps?.some(s => s.state === 'pending' && /空[位格]/u.test(s.judgment ?? ''))) return [];
+    const step = goalPlanSummary(goal.plan).next;
+    const gap = step?.state === 'pending' && !step.blocker ? carriedSpaceGap(step, ctx) : undefined;
+    return gap ? [{slot: goal.slot, ...gap}] : [];
+  });
+}
+
+export function spaceGapText(gap: {required: number; free: number | null}) {
+  const advice = gap.required > 36 ? '随身仅 36 格，修订所需格数。'
+    : gap.free === null ? '等容器关闭、光标和背包同步。' : '先腾出 ' + (gap.required-gap.free) + ' 格，能叠放不等于有空格。';
+  return '背包空格实测 ' + (gap.free ?? '未同步') + '/' + gap.required + '。' + advice;
+}
+
+export function goalSpaceText(gaps: ReturnType<typeof goalSpaceGaps>) {
+  return gaps.map(g => '#' + g.slot + ' ' + spaceGapText(g)).join(' ');
+}
+
+/** Narrow bridge for old judgment-only collection steps. The quantity
+ * must stand alone or be paired only with a personal slot requirement.
+ * Never infer it from a title, transfer, NPC objective or past report. */
 export function pickupThreshold(step:Pick<GoalPlanStep,'do'|'judgment'>) {
   if (!step.judgment || typeof step.do!=='string') return;
-  const hit=INVENTORY_MINIMUM.exec(step.judgment.trim());
+  const hit = INVENTORY_MINIMUM.exec(carriedSpaceCriterion(step)?.item ?? step.judgment.trim());
   if (!hit || /他人|别人|同伴|队友|公会|箱|存储|仓库|仓储|领地|统计|估算|累计|合计|历史|交付|上交|递交|交易|提交|已用|消耗|放置|不需要|无需|不用|是否|记下|记录|如果|若|(?<![a-z])(?:total|deliver|deposit|store|trade|check)(?![a-z])/iu.test(step.do)) return;
   const label=hit[2]!;
   if(!hit[1] && !(step.do.includes(label) && /拾取|捡到|捡起|集齐|凑齐|凑足|收集|攒够|采集|拿到|备齐|备足|搜集|捡够/u.test(step.do))) return;

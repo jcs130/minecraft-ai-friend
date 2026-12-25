@@ -5,7 +5,7 @@ import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
-  goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -88,9 +88,8 @@ export function goalInventoryView(goals: MinecraftGoal[], ctx?: GoalProbeContext
       if (!reason) return goal;
       const parts:string[]=[];
       if (/背包|满包|包满|腾格|清包|\b(?:bag|inventory)\b/iu.test(reason)) {
-        if (space === undefined) space = ctx.inventoryReady?.() === true && ctx.world.inventoryReady?.() !== false
-          ? ctx.freeInventorySlots?.() ?? null : null;
-        if (space !== null && Number.isInteger(space) && space >= 0 && space <= 36) parts.push('现空'+space+'格');
+        if (space === undefined) space = confirmedFreeSlots(ctx);
+        if (space !== null) parts.push('现空'+space+'格');
       }
       const held=heldInventoryText(heldInventoryChecks([goal],ctx));
       if (held) parts.push('随身'+held);
