@@ -1,5 +1,5 @@
 import type {MinecraftGoal} from './goal-board.ts';
-import {confirmsDelivery, judgmentNeedsReview} from './goal-plan.ts';
+import {confirmsDelivery, goalPlanSummary, judgmentNeedsReview} from './goal-plan.ts';
 import {zhName} from './names.ts';
 
 const lexicons = new WeakMap<object, Map<string,string|null>>();
@@ -62,7 +62,11 @@ export function pendingHandoffStock(goal:MinecraftGoal,registry:Readonly<Record<
   const measured=new Map<string,number>();
   const holds=new Map<string,number>();
   for(const step of goal.plan.steps){
-    if(step.state==='verified'&&!step.blocker&&step.evidence&&'verdict' in step.evidence&&step.evidence.verdict==='ok'){
+    // An outstanding threshold can revert to pending on recheck or on
+    // reconnect. Reserve just the carried share, never infer possession.
+    // An invalidated completed check still needs its original evidence.
+    if ((step.state==='pending' && step.verify?.length) ||
+        (step.state==='verified'&&!step.blocker&&step.evidence&&'verdict' in step.evidence&&step.evidence.verdict==='ok')) {
       for(const v of step.verify??[]){
         if(v.source!=='inventory'||v.count.op==='<='||!Number.isSafeInteger(v.count.n)||v.count.n<=0)continue;
         const id=v.item.replace(/^minecraft:/u,'');
@@ -83,4 +87,29 @@ export function pendingHandoffStock(goal:MinecraftGoal,registry:Readonly<Record<
     }
   }
   return [...holds].map(([item,required])=>({item,required}));
+}
+
+/** A final, in-person transfer can be unready even at 100% stock.
+ * Use a positive plan condition and the current player list only for
+ * choosing the next activity. Never infer "offline", completion, identity
+ * or permission to hand goods to a name. No writes to the board. */
+export function pendingRecipientHold(goal:MinecraftGoal, registry:Readonly<Record<string,unknown>>,
+  stacks:readonly {name:string;count:number}[], listed:Readonly<Record<string,unknown>>,
+  visible:readonly {kind:string;visible?:boolean;name?:string}[]) {
+  if (goal.blueprint || goal.evidenceScope || goal.recheckHold || !goal.plan?.steps?.length ||
+      (goal.status && goal.status!=='active')) return;
+  const {next,total,completed}=goalPlanSummary(goal.plan);
+  if (!next || next.blocker || next.state!=='pending' || total!==completed+1 || next.verify?.length) return;
+  const match=/^(?:与|和|等|等待)\s*([a-zA-Z0-9_]{3,16})\s*(?:上线|到场)(?:后)?(?:确认)?(?:并|再|，)?(?:当面)?(?:交付|递交|移交)\s*[a-zA-Z0-9_:\u3400-\u9fff]+[。.]?$/u.exec(next.do.trim());
+  if (!match || /原地|等在|留在|守在|不要离开|不许离开|别走|别离开|stay here|wait here/iu.test(goal.text)) return;
+  const account=match[1].toLowerCase();
+  if (Object.keys(listed).some(name=>name.toLowerCase()===account) ||
+      visible.some(e=>e.kind==='player' && e.visible && e.name?.toLowerCase()===account)) return;
+  const supply=outstandingDelivery(goal,registry);
+  const lines=supply?[supply]:pendingHandoffStock(goal,registry);
+  if (lines.length!==1) return;
+  const {item,required}=lines[0];
+  const carried=stacks.reduce((n,s)=>n+(s.name===item?s.count:0),0);
+  if (!Number.isSafeInteger(carried) || carried<required) return;
+  return '随身已备齐，未见约定收件人。保留物资，等对方出现再确认交接，勿结单。';
 }

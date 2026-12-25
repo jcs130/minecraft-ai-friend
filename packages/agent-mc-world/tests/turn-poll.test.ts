@@ -508,3 +508,21 @@ test('a repeated full terrain fan yields only as the same safe journey actually 
     (s:any)=>s.facts.decision.state.danger.hostileCount++, (s:any)=>s.route.risks.push('lava'),
     (s:any)=>s.running.pos.z=50,(s:any)=>s.data.frame.feet[1]=33,(s:any)=>s.running.travel.destination=[12,62,1]])assert.notEqual(run(patch),'yield');
 });
+
+test('yield identical read-only completions only across safe consecutive rounds',()=>{
+  const menu=new ObservationDisclosure();
+  const ask=(r:number,revision='a',action='suggest',world='w',danger=false,failed=false)=>menu.reviewRead(
+    menu.epoch,world,r,'mc_command',{action,command:'/help x'},
+    {failed,data:{protocol:'agent-mc-command-suggestion/v1',executes:false,revision:revision.repeat(64)}},
+    {liveQueue:{running:null,waiting:[],observedAt:100},readiness:{at:100,engaging:danger}},false,100+r);
+  assert.deepEqual([ask(1),ask(2),ask(3)],['normal','decide','yield']);
+  assert.equal(ask(4,'b'),'normal');
+  assert.equal(ask(5,'b','run'),'normal');
+  assert.equal(ask(6,'b'),'normal');
+  assert.equal(ask(7,'b','suggest','other'),'normal');
+  assert.equal(ask(8,'b','suggest','other',true),'normal');
+  assert.equal(ask(9,'b','suggest','other'),'normal');
+  assert.equal(ask(10,'b','suggest','other',false,true),'normal');
+  assert.equal(ask(11,'b','suggest','other'),'normal');
+  assert.equal(ask(11,'b','suggest','other'),'normal');
+});

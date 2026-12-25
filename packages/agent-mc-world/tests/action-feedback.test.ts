@@ -1094,3 +1094,18 @@ it('reports a recent setback and an independent open slot without creating a wak
     actionStateText(q,ready,now+11_000),
   ]) expect(line??'').not.toContain('上次受阻');
 });
+
+it('tags matching completions without storing command arguments in the poll receipt',async()=>{
+  const bot={_client:{state:'play'},chat:vi.fn(),tabComplete:vi.fn().mockResolvedValue(['go'])};
+  const tool=playerCommandTool({currentBot:()=>bot as never,rules:()=>undefined,busy:()=>false});
+  const read=async(command:string)=>(await tool.handler({action:'suggest',command},{} as never)).data;
+  const first=await read('/demo g');
+  expect(first).toMatchObject({protocol:'agent-mc-command-suggestion/v1',revision:expect.stringMatching(/^[a-f0-9]{64}$/),executes:false});
+  expect(JSON.stringify(first)).not.toContain('/demo');
+  expect(await read('/demo g')).toEqual(first);
+  expect(await read('/other g')).not.toEqual(first);
+  bot.tabComplete.mockResolvedValueOnce(['give']);
+  expect(await read('/demo g')).not.toEqual(first);
+  expect(await read('/login')).toBeUndefined();
+  expect(bot.chat).not.toHaveBeenCalled();
+});

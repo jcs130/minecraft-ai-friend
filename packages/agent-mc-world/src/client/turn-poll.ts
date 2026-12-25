@@ -270,12 +270,13 @@ function travelRays(run:string,args:Dict,d:Dict,facts:unknown,now:number){
 // including any other calls already issued in the same batch.
 export class ObservationDisclosure {
   private evidence?: {scope:string;at:number;round:number;reads:number;keys:Map<string,number>};
+  private completion?: {revision:string;round:number;hits:number};
   private travelReads?:{key:string;progress:number;start:number;at:number;round:number;hits:number;hp:number};
   private scans?: {scope:string;world:string;views:Map<string,{revision:string;round:number;hits:number}>};
 
   private board?: {scope:string;at:number;round:number;key:string;hits:number};
 
-  finishEvidence() { this.evidence=undefined; this.board=undefined; this.scans=undefined; this.travelReads=undefined; }
+  finishEvidence() { this.evidence=undefined; this.completion=undefined; this.board=undefined; this.scans=undefined; this.travelReads=undefined; }
 
   /** Called immediately after reviewRead in a foreground turn. The query must
    * have completed every time. Never suppress the first delivery, a changed
@@ -336,7 +337,10 @@ export class ObservationDisclosure {
     if (epoch!==this.epoch || typeof round!=='number' || !Number.isSafeInteger(round)) return 'normal';
     const d=object(reply.data),read=object(d?.readout);
     const observed=name==='mc_observe';
-    const readOnly=observed || name==='mc_bag' || name==='mc_queue' || name==='mc_options'
+    const completion=name==='mc_command' && args.action==='suggest' && typeof args.command==='string'
+      && d?.protocol==='agent-mc-command-suggestion/v1' && d.executes===false
+      && typeof d.revision==='string' && /^[0-9a-f]{64}$/u.test(d.revision) ? d.revision : undefined;
+    const readOnly=observed || !!completion || name==='mc_bag' || name==='mc_queue' || name==='mc_options'
       || name==='mc_guide' || name==='mc_help' || name==='mc_tool_help' || name==='mc_knowledge'
       || (name==='mc_goal' && !Object.keys(args).length)
       || (name==='mc_query' && Object.keys(args).every(k=>k==='requestId'))
@@ -375,11 +379,22 @@ export class ObservationDisclosure {
         }
       }
     }
+    const ready=object(f?.readiness);
+    const safe=q && ready && fresh(q.observedAt,now) && ready.at===q.observedAt && !q.hold
+      && q.running===null && Array.isArray(q.waiting) && !q.waiting.length && !ready.engaging
+      && !ready.escaping && !ready.submerged && !ready.meal && !ready.commandBusy && ready.windowId==null;
+    const lastCompletion=this.completion;
+    this.completion=undefined;
+    if (completion) {
+      this.scans=undefined;
+      if (!firstInRound || !safe) return 'normal';
+      const hits=current===e && lastCompletion?.revision===completion && lastCompletion.round+1===round
+        ? lastCompletion.hits+1 : 1;
+      this.completion={revision:completion,round,hits};
+      // Suggestions are not actions. Always deliver the full fresh result.
+      return hits>=3 ? 'yield' : hits===2 ? 'decide' : 'normal';
+    }
     if (observed && (detailed||page)) {
-      const ready=object(f?.readiness);
-      const safe=q && ready && fresh(q.observedAt,now) && ready.at===q.observedAt && !q.hold
-        && q.running===null && Array.isArray(q.waiting) && !q.waiting.length && !ready.engaging
-        && !ready.escaping && !ready.submerged && !ready.meal && !ready.commandBusy && ready.windowId==null;
       // Compare at most two interleaved complete surveys (e.g. exact cells
       // and a volume). The selection digest includes the origin and bounds.
       // A changed revision, world, pagination or unsafe state breaks the

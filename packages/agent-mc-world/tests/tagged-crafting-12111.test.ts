@@ -114,3 +114,12 @@ it('can realize every tagged output in the exact version from its own declared s
     }
   }
 });
+
+it('resolves interchangeable ingredients against carried amounts outside a delivery hold', () => {
+  const bot = rig({oak_planks:8,pale_oak_planks:8});
+  const keep = new Map([['oak_planks',8]]);
+  const choice = taggedCraftChoice(bot as never,'chest',1,keep);
+  expect([...craftNeeds(choice!.recipe!)]).toEqual([[id('pale_oak_planks'),8]]);
+  keep.set('pale_oak_planks',1);
+  expect(taggedCraftChoice(bot as never,'chest',1,keep)?.recipe).toBeNull();
+});
