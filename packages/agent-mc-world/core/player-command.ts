@@ -1,4 +1,5 @@
 import type { Bot } from 'mineflayer';
+import { createHash } from 'node:crypto';
 import type { ToolDef, ToolOutcome } from './support/host-contract.ts';
 import { readOpenWindow, renderWindowReadout } from './window-readout.ts';
 import { installServerChatPolicy, needsCommandPacingWait, withCommandPacing, type ServerSafetyRules } from './server-profiles.ts';
@@ -68,7 +69,12 @@ export function playerCommandTool(options: {
           }
           const suggestions = Array.isArray(rows) ? rows.map(item => typeof item === 'string' ? item : item?.match)
             .filter((item): item is string => typeof item === 'string').slice(0, 32) : [];
-          return { text: JSON.stringify({ command, suggestions, source: 'server-completion', executes: false }) };
+          const text = JSON.stringify({ command, suggestions, source: 'server-completion', executes: false });
+          if (AUTH_COMMANDS.has(root.split(':').at(-1)!.toLowerCase())) return {text};
+          // The poll guard needs to compare the exact input and completion,
+          // not keep command arguments or infer anything about execution.
+          return {text, data:{protocol:'agent-mc-command-suggestion/v1',executes:false,
+            revision:createHash('sha256').update(text).digest('hex')} };
         } catch {
           if (options.currentBot() !== bot || bot._client.state !== 'play' || ctx?.signal?.aborted) {
             return fail('查询期间连接或请求已变更。');

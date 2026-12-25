@@ -222,6 +222,25 @@ export function stationInBag(bot:Bot,name:string,now=Date.now()):string|null {
   return '刚已合成'+zhName(name)+'，背包核实共 '+stock+' 个。放置用 build 的 material="'+name+'" 和目标 anchors。';
 }
 
+/** Check the selected input grid. Never spend a promised item on evidence
+ * that its output might later restore it. The player inventory excludes the
+ * other side of an open container. */
+function deliveryConflict(bot: Bot, recipe: CraftRecipeLike, keep?: ReadonlyMap<string,number>, repetitions=1) {
+  if (!keep?.size) return;
+  for (const [id, units] of craftNeeds(recipe)) {
+    const item = bot.registry.items[id]?.name;
+    if (!item) continue;
+    const floor = keep.get(item);
+    if (!floor) continue;
+    const carried = invCountById(bot,id);
+    const free = Math.max(0,carried-floor);
+    if (units*repetitions > free) {
+      return '待交付 '+item+' 要留 '+floor+'，随身 '+carried+'，可用 '+free+'，本配方要消耗 '+units*repetitions+
+        '。换原料或先核对交付计划；仓库线索不算随身余量。';
+    }
+  }
+}
+
 export async function skillCraft(
   bot: Bot, call: Extract<SkillCall, { skill: 'craft' }>, ctx: SkillContext,
 ): Promise<string> {
@@ -238,6 +257,7 @@ export async function skillCraft(
   };
   const registry = bot.registry;
 
+  const keep = ctx.deliveryStock?.();
   let recipe: CraftRecipeLike;
   let taggedProduct: string | undefined;
   let label: string;
@@ -286,7 +306,9 @@ export async function skillCraft(
     const shortage = (message: string) => inventoryReadConfirmed(bot) && !(bot.currentWindow ?? bot.inventory).selectedItem
       ? new SkillBlocked(message, [], 'local', 'craft-ingredients-short')
       : new SkillBlocked('背包尚未确认，无法判定配方缺料。等同步后核对库存。', [], 'server', 'inventory-read-unconfirmed');
-    const tagged = taggedCraftChoice(bot, def.name, call.count);
+    const freeChoice = taggedCraftChoice(bot, def.name, call.count, keep);
+    const tagged = keep?.size && freeChoice && !freeChoice.recipe
+      ? taggedCraftChoice(bot, def.name, call.count) : freeChoice;
     if (tagged?.recipe) {
       taggedProduct = def.name;
       recipe = tagged.recipe;
@@ -306,7 +328,9 @@ export async function skillCraft(
       if (all.length === 0) throw new SkillBlocked(missingCraftRecipeText(def.name));
       const have = new Map<number, number>();
       for (const it of playerInvIn(bot, bot.currentWindow).items()) have.set(it.type, (have.get(it.type) ?? 0) + it.count);
-      const ready = all.find((r) => [...craftNeeds(r)].every(([id, n]) => (have.get(id) ?? 0) >= n));
+      const available = (r: CraftRecipeLike) => [...craftNeeds(r)].every(([id, n]) => (have.get(id) ?? 0) >= n);
+      const ready = (keep?.size && all.find(r=>available(r) &&
+        !deliveryConflict(bot,r,keep,Math.ceil(call.count/Math.max(1,r.result.count))))) || all.find(available);
       if (!ready) {
         const options = all.map((r) => [...craftNeeds(r)]
           .map(([id, n]) => `${nameOf(id)}×${n}`).join(' + ')).join('  或  ');
@@ -345,6 +369,8 @@ export async function skillCraft(
   const times = call.grid
     ? call.count
     : Math.ceil(call.count / Math.max(1, recipe.result.count));
+  const conflict = deliveryConflict(bot,recipe,keep,taggedProduct ? 1 : times);
+  if (conflict) throw new SkillBlocked(conflict);
   ctx.diag?.write({
     lane: 'craft', event: call.grid ? 'grid' : 'recipe', taskId: ctx.taskId,
     msg: `合成 ${label} ${times} 次` +
@@ -406,13 +432,17 @@ export async function skillCraft(
       // satisfy the very same recipe. Never change yield or table mid-plan.
       if (n > 0 && taggedProduct && inventoryReadConfirmed(bot)
           && !(bot.currentWindow ?? bot.inventory).selectedItem) {
-        const next = taggedCraftChoice(bot, taggedProduct)?.recipe;
+        const next = taggedCraftChoice(bot, taggedProduct, 1, ctx.deliveryStock?.())?.recipe;
         if (next && next.result.id === recipe.result.id && next.result.count === recipe.result.count
             && next.requiresTable === recipe.requiresTable) recipe = next;
       }
       const beforeOne = targetId === null ? null : invCountById(bot, targetId);
       try {
         await withShowPacer(bot, show, () => {
+          // A table approach, the previous craft or viewer pacing can all
+          // change the available stock or the active goal before this send.
+          const blocked = deliveryConflict(bot, recipe, ctx.deliveryStock?.());
+          if (blocked) throw new SkillBlocked(blocked);
           if (table) assertBlockVisibleForInteraction(bot, table.position, '使用工作台');
           return bot.craft(recipe as never, 1, recipe.requiresTable ? table ?? undefined : undefined);
         });

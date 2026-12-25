@@ -1841,6 +1841,9 @@ export interface SiteGradeResult {
   filled: number;
   remainingShave: number;
   remainingFill: number;
+  /** Only cells still outstanding on the post-action scan. */
+  nextFill?: Cell;
+  nextShave?: Cell;
   missingFill: number;
   unreachable: number;
   usedMaterials: string[];
@@ -2242,6 +2245,8 @@ export async function gradeSiteArea(
     filled,
     remainingShave: after.shaveCells.length,
     remainingFill: after.fillCells.length,
+    ...(after.fillCells.length ? {nextFill:after.fillCells[0]} : {}),
+    ...(after.shaveCells.length ? {nextShave:after.shaveCells[0]!.cell} : {}),
     missingFill,
     unreachable,
     usedMaterials: [...usedMaterials],
@@ -2377,7 +2382,7 @@ export async function skillLevelSite(
   }
   if (plan.shaveCells.length === 0 && plan.fillCells.length > 0 && stock.total === 0) {
     throw new SkillBlocked(
-      `${scopeLabel}还有 ${plan.fillCells.length} 格坑洼/地基悬空待填，但${stock.text}；先备点泥土或圆石再整平`,
+      `待填${cellText(plan.fillCells[0]!)}；${scopeLabel}还有 ${plan.fillCells.length} 格坑洼/地基悬空待填，但${stock.text}；先备点泥土或圆石再整平`,
       [`待填样本：${plan.fillCells.slice(0, 4).map(cellText).join('、')}`],
       'local',
       'resource-unavailable',
@@ -2385,17 +2390,23 @@ export async function skillLevelSite(
   }
 
   const res = await gradeSiteArea(bot, spec, ctx);
+  // The compact receipt may only retain the first 120 characters of
+  // detail. Put the exact outstanding work before the general guidance.
+  const outstanding = [
+    res.nextFill && '待填'+cellText(res.nextFill), res.nextShave && '待削'+cellText(res.nextShave),
+  ].filter(Boolean).join('、');
+  const sample = outstanding ? outstanding+'；' : '';
   if (res.shaved === 0 && res.filled === 0) {
     if (res.missingFill > 0) {
       throw new SkillBlocked(
-        `${scopeLabel}需要填方 ${res.missingFill} 格，但${carriedGradingFillSummary(bot, spec.material).text}`,
+        `${sample}${scopeLabel}需要填方 ${res.missingFill} 格，但${carriedGradingFillSummary(bot, spec.material).text}`,
         [],
         'local',
         'resource-unavailable',
       );
     }
     throw new SkillBlocked(
-      `整平${scopeLabel}没能推进（待削 ${plan.shaveCells.length} 格、待填 ${plan.fillCells.length} 格，有 ${res.unreachable} 处够不到或贴不住）；`
+      `${sample}整平${scopeLabel}没能推进（待削 ${res.remainingShave} 格、待填 ${res.remainingFill} 格，有 ${res.unreachable} 处够不到或贴不住）；`
       + `若是悬崖边深坑或墙内封闭底洞，请先走近坑边低处或换边整平，不要在原地重复重试同一 level`,
       plan.fillCells.slice(0, 4).map((c) => `待填样本 ${cellText(c)}`),
     );
@@ -2412,7 +2423,9 @@ export async function skillLevelSite(
   if (res.remainingFill > 0) remainBits.push(`剩坑洼/地基 ${res.remainingFill} 格`);
   if (res.missingFill > 0) remainBits.push(`填料用完（${carriedGradingFillSummary(bot, spec.material).text}）`);
   if (remainBits.length > 0) {
-    const why = `整平${scopeLabel}本趟已${doneBits.join('、')}，${remainBits.join('、')}；可再跑一次 level 续完。`;
+    const next = res.missingFill ? '先备填料。' : res.unreachable
+      ? '先用 sites 核对待处理格，换可达面或改范围，勿原样重试。' : '先核对剩余格再续作。';
+    const why = `${sample}整平${scopeLabel}本趟已${doneBits.join('、')}，${remainBits.join('、')}；${next}`;
     ctx.partial?.(why);
     return why;
   }

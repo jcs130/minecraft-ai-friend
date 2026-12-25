@@ -2540,6 +2540,7 @@ interface ExecutorOptions {
   /** A frozen world-scoped view for each precheck or operation. */
   getChests?: () => ChestBook;
   materialFloor?: SkillContext['materialFloor'];
+  deliveryStock?: SkillContext['deliveryStock'];
   /** Persist completed empty directional routes across World restarts. */
   directionalSweeps?: DirectionalSweepBook;
   /** 成果登记(World 持久化) */
@@ -6483,6 +6484,7 @@ export class Executor {
       scaffolds: this.opts.scaffolds,
       getChests: this.opts.getChests,
       materialFloor: this.opts.materialFloor,
+      deliveryStock: this.opts.deliveryStock,
       probeMemo: this.probeMemo,
       explored: this.opts.explored,
       search: {

@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {applyGoal,type GoalOp,type GoalTable,parseGoal} from '../core/goal-board.ts';
+import {pendingRecipientHold} from '../core/goal-delivery.ts';
 import {goalRequirements} from '../core/goal-materials.ts';
 import {createGoalCheckpoint,restoreGoalCheckpoint} from '../core/goal-checkpoint.ts';
 
@@ -98,7 +99,45 @@ describe('checked stock while waiting for a handoff',()=>{
   it.each(['不交付羽毛','取消羽毛交接','是否交付羽毛','羽毛箱交接','让旅人确认铁羽毛交接','交付羽毛笔','交付地图','deliver feather_book','等旅人上线'])('does not infer a binding from %s',action=>{
     expect(reserve(action).floor()).toEqual([]);
   });
-  it('requires the preceding verified inventory result; a title, an upper bound and a future check do not count',()=>{
+  it('waits for a specific absent recipient only with the final measured stock in the bag',()=>{
+    const {g}=reserve('与 Example_2 上线确认并当面交付羽毛');
+    g.status='active';
+    const hold=(count=40,online={},seen: {kind:string;name:string;visible:boolean}[]=[]) =>
+      pendingRecipientHold(g,registry,[{name:'feather',count}],online,seen);
+    const before=JSON.stringify(g);
+    expect(hold()).toContain('保留物资');
+    expect(hold(40,{Example_21:{}})).toBeTruthy();
+    expect(hold(40,{example_2:{}})).toBeUndefined();
+    expect(hold(40,{},[{kind:'player',visible:true,name:'Example_2'}])).toBeUndefined();
+    expect(hold(39)).toBeUndefined();
+    expect(JSON.stringify(g)).toBe(before);
+    g.text='留在这里原地等';
+    expect(hold()).toBeUndefined();
+    g.text='保留原单';
+    g.plan.steps[2]!.do='与 Example_2 商量交付羽毛';
+    expect(hold()).toBeUndefined();
+    g.plan.steps[2]!.do='与 Example_2 上线确认并当面交付羽毛';
+    g.plan.steps[1]!.state='pending';
+    expect(hold()).toBeUndefined();
+  });
+  it('keeps a pending measured delivery through a block and recheck, without claiming any quantity',()=>{
+    const {floor,g}=reserve('与旅人上线确认并当面交付羽毛');
+    Object.assign(g.plan.steps[0]!,{state:'pending',evidence:{verdict:'bad'},completedAt:null});
+    const hold=()=>goalRequirements([g],id=>Object.hasOwn(registry,id),()=>[],['hut'],
+      [{item:'stone',need:8}],registry,'handoff');
+    expect(floor()).toEqual([{item:'feather',required:40,slots:[1]}]);
+    expect(hold()).toEqual(floor());
+    expect(floor('supply')).toEqual([]);
+    g.status='active';
+    g.plan.steps[0]!.evidence=null;
+    expect(hold()).toMatchObject([{item:'feather',required:40}]);
+    g.status='paused';
+    expect(hold()).toEqual([]);
+    g.status='active';
+    g.blueprint='hut';
+    expect(hold()).toEqual([]);
+  });
+  it('requires evidence for a verified check; a title, an upper bound and a future check do not count',()=>{
     const {floor,g}=reserve('交付羽毛');
     const t=g.plan.steps[0]!;
     t.evidence=null;

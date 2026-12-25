@@ -210,6 +210,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
   type GameChatMessage, type GameChatOutcome } from './game-chat-lane.ts';
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
+import { pendingRecipientHold } from './goal-delivery.ts';
 import { daytimeNocturnalGoalCue, goalAttention, goalContinuityLine, GoalProofReader } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
@@ -2855,7 +2856,10 @@ export class MinecraftWorld implements World {
       if (!conflict || goal.evidenceScope) owners.push(goal);
       if (conflict) conflicts.add(goal.slot);
       const reason = conflict || ((!goal.status || goal.status === 'active') && !goal.recheckHold
-        ? this.extensionGoalDeferral?.(goal, now) : undefined);
+        ? this.extensionGoalDeferral?.(goal, now) ?? (!need && snap?.invSynced && bot?.players &&
+          bot.players[bot.username] && bot.registry?.itemsByName && !bot.currentWindow
+          ? pendingRecipientHold(goal,bot.registry.itemsByName,snap.inventory,bot.players,snap.entities) : undefined)
+        : undefined);
       if (reason) {
         if (!conflict) deferredSlots.push(goal.slot);
         deferred.push('#' + goal.slot + ' ' + reason);
@@ -3241,7 +3245,7 @@ export class MinecraftWorld implements World {
       if (preparation) idleWork = {sampledAtMs:observedAt,...idleWork,preparation};
     }
     if (idleWork && idleAndFree && snap.invSynced && !idleWork.goal && !idleWork.meal &&
-        !idleWork.furnace && !idleWork.collaborationWait && (idleWork.inactiveMix || idleWork.obstacle)) {
+        !idleWork.furnace && !idleWork.collaborationWait && (idleWork.inactiveMix || idleWork.obstacle || idleWork.independentWhileDeferred?.length)) {
       const item = (['fishing_rod','filled_map','writable_book'] as const)
         .find(id => snap.inventory.some(stack=>stack.name===id && stack.count>0));
       idleWork = {...idleWork, solo:{night:isNight(snap.timeOfDay), ...(item ? {item} : {})}};
@@ -4132,6 +4136,7 @@ export class MinecraftWorld implements World {
       activeRetreat: () => this.combat?.ownsRetreat() ?? false,
       getChests: () => this.chestBook(),
       materialFloor: item => this.reservedGoalMaterials().find(row=>row.item===item)?.required ?? 0,
+      deliveryStock: () => this.deliveryStock(),
       directionalSweeps: this.directionalSweeps,
       works: this.works,
       scaffolds: this.scaffolds,
@@ -5915,6 +5920,15 @@ export class MinecraftWorld implements World {
   protected roomLayoutHint(key: string): string | null {
     const binding = this.blueprints?.binding?.(key), design = this.blueprints?.get?.(key);
     return binding && design ? roomLayout(design.blueprint, binding.anchor) : null;
+  }
+
+  private deliveryStock(): ReadonlyMap<string,number> {
+    const bot = this.bridge?.bot;
+    const items = bot?.registry?.itemsByName;
+    if (!bot || !items || !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey()
+        || !readWorldIdentity(bot).key) return new Map();
+    const rows = goalRequirements(this.goals().list, id=>Object.hasOwn(items,id), ()=>undefined, [], [], items, 'handoff');
+    return new Map(rows.map(({item,required})=>[item,required]));
   }
 
   protected reservedGoalMaterials(): readonly GoalMaterialRow[] {

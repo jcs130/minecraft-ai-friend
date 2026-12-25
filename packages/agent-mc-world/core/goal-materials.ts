@@ -62,7 +62,7 @@ function handoffFloor(step:MinecraftGoal['plan']['steps'][number], registry?:Rea
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
 export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill, activeProjects:readonly string[] = [],
   remaining:readonly {item:string; need:number}[] = [], registry?:Readonly<Record<string,unknown>>,
-  projection:'supply'|'reserve'='supply') {
+  projection:'supply'|'reserve'|'handoff'='supply') {
   const needs = new Map<string,{slots:number[]; floor:number; planned:number}>();
   const projects = new Set<string>();
   function add(item:string, n:number, project:boolean, slot?:number) {
@@ -81,10 +81,12 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
     // pause/removal or explicit rescope releases the committed quantity.
     const delivery = outstandingDelivery(g,registry);
     if (delivery) add(delivery.item,delivery.required,false,g.slot);
-    else if (projection==='reserve' && registry) {
+    else if (projection!=='supply' && registry) {
       for (const hold of pendingHandoffStock(g,registry)) add(hold.item,hold.required,false,g.slot);
     }
-    if (!pending.length) continue;
+    // Ingredients held for a build can be spent on the build itself.
+    // Only a pending delivery is a restriction on converting the item.
+    if (projection==='handoff' || !pending.length) continue;
     const include=(item:string,n:number,project=false)=>add(item,n,project,g.slot);
     // Older procurement goals can have a literal design key but no binding. Resolve
     // only one exact local design, never a substring, nickname or another world's plan.
@@ -116,6 +118,7 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
   }
   // A current application may select a design before the persona creates or
   // revises a goal. Count that project once, never infer a slot or modify a goal.
+  if (projection==='handoff') return [...needs].map(([item,n])=>({item,slots:n.slots,required:n.floor}));
   for (const key of activeProjects) {
     if (!key || projects.has(key)) continue;
     projects.add(key);

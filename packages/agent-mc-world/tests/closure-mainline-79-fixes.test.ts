@@ -538,3 +538,20 @@ describe('closure-mainline-79 site grading, foundation underpinning & yard prote
     expect(sim.get(11, 64, 10)).toBe('air');
   });
 });
+
+it('keeps the remaining grade target in a compact receipt and leaves the workbench intact',async()=>{
+  const sim=createSimWorld([10.5,64,10.5]);
+  sim.give('dirt',1);
+  sim.set(10,63,10,'crafting_table');
+  sim.set(10,63,11,'air');
+  sim.set(12,63,12,'air');
+  const ctx=sim.makeCtx(new Map());
+  const call={skill:'level',anchors:[[10,63,10],[12,63,12]]} as const;
+  const first=await skillLevelSite(sim.bot,call as never,ctx);
+  const remaining=sim.get(10,63,11)==='air'?[10,63,11]:[12,63,12];
+  expect(first).toContain('填平坑洼/地基 1 格');
+  expect(first.slice(0,120).replaceAll(' ','')).toContain(remaining.join(','));
+  expect(first).not.toContain('可再跑一次');
+  await expect(skillLevelSite(sim.bot,call as never,ctx)).rejects.toThrow(/待填/);
+  expect(sim.get(10,63,10)).toBe('crafting_table');
+});

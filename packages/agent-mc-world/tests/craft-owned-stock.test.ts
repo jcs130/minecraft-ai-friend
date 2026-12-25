@@ -71,3 +71,33 @@ it('a craft call with no new output remains blocked even if stock already satisf
   await vi.runAllTimersAsync(); await result;
   expect(r.bot.craft).toHaveBeenCalledOnce(); expect(r.slots[9].count).toBe(8);
 });
+
+it.each([false,true])('protects a pending delivery against ingredient conversion (grid %s)',async grid=>{
+  const r=rig({bone:20});
+  const call=grid ? {skill:'craft' as const,grid:[['bone']],count:1}
+    : {skill:'craft' as const,item:'bone_meal',count:3};
+  await expect(skillCraft(r.bot as never,call,{...ctx,deliveryStock:()=>new Map([['bone',33]])} as never))
+    .rejects.toThrow(/待交付 bone.*随身 20.*可用 0/);
+  expect(r.bot.craft).not.toHaveBeenCalled();
+  expect(r.slots[9].count).toBe(20);
+});
+it('spends only a surplus and keeps non-delivery project inputs usable',async()=>{
+  const r=rig({bone:21,bone_meal:2});
+  r.bot.craft.mockImplementation(async()=>{r.slots[9].count--;r.slots[10].count+=3;});
+  const c={...ctx,deliveryStock:()=>new Map([['bone',20]]),materialFloor:()=>56};
+  const call={skill:'craft' as const,item:'bone_meal',count:3};
+  await skillCraft(r.bot as never,call,c as never);
+  await expect(skillCraft(r.bot as never,call,c as never)).rejects.toThrow(/待交付/);
+  expect(r.bot.craft).toHaveBeenCalledTimes(1);
+  expect(r.slots[9].count).toBe(20);
+  c.deliveryStock=()=>new Map();
+  await skillCraft(r.bot as never,call,c as never);
+  expect(r.slots[9].count).toBe(19);
+});
+it('rechecks a newly committed supply immediately before crafting',async()=>{
+  const r=rig({bone:2});
+  let held=0;
+  const c={...ctx,deliveryStock:()=>new Map([['bone',++held===1?1:2]])};
+  await expect(skillCraft(r.bot as never,{skill:'craft',item:'bone_meal',count:3},c as never)).rejects.toThrow(/待交付/);
+  expect(r.bot.craft).not.toHaveBeenCalled();
+});

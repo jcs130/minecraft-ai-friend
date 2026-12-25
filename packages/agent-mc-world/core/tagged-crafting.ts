@@ -100,7 +100,7 @@ function plankHint(bot: Bot, data: TaggedData, have: ReadonlyMap<number, number>
 }
 
 /** null:此版本/物品没有带标签的官方配方，应使用通常的 recipesAll。 */
-export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1): TaggedCraftChoice | null {
+export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, keep?: ReadonlyMap<string, number>): TaggedCraftChoice | null {
   const version = (bot.registry.version as { minecraftVersion?: string } | undefined)?.minecraftVersion;
   const vanilla = version ? versions[version] : undefined;
   if (!vanilla || !Object.hasOwn(vanilla.recipes,item) || !bot.registry.itemsByName[item]) return null;
@@ -109,6 +109,12 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1): 
   const have = new Map<number, number>();
   for (const stack of playerInvIn(bot, bot.currentWindow).items()) have.set(stack.type, (have.get(stack.type) ?? 0) + stack.count);
   const itemDefs = bot.registry.itemsByName as Record<string, { id: number } | undefined>;
+  // Resolve interchangeable tags against the spendable share of each
+  // stack type. Do not turn a held ingredient into a fake shortage.
+  if (keep) for (const [name, n] of keep) {
+    const id = itemDefs[name]?.id;
+    if (id !== undefined && n > 0) have.set(id, Math.max(0, (have.get(id) ?? 0) - n));
+  }
   let fallbackNeeds = '';
   let shortfall: string | undefined;
   for (const source of recipes) {
