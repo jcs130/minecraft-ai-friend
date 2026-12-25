@@ -1,5 +1,6 @@
 package org.afuhome.agentfriend;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.sk89q.worldedit.bukkit.BukkitAdapter;
 import com.sk89q.worldguard.WorldGuard;
@@ -85,7 +86,7 @@ final class EngineeringSites implements Listener {
     }
     record Result(boolean ready, int progress, String reason, JsonObject evidence) { }
     private record Registered(Site site, UUID worldId, Material[] baseline) { }
-    private record Cell(Material material, boolean passable, boolean support) { }
+    record Cell(Material material, boolean passable, boolean support) { }
     private record Scan(Site site, Cell[] cells, long revision, Consumer<Scan> finish,
             Consumer<String> failure, boolean registration) { }
 
@@ -257,7 +258,8 @@ final class EngineeringSites implements Listener {
             if (!player.isOnline() || requireNear && !near(player, row.site) || !lockedBy(row.site.id, player, run)) {
                 answer.accept(failure("site_or_player_changed")); return;
             }
-            answer.accept(evaluate(row, current.cells, contract));
+            answer.accept(evaluate(row.site, row.baseline, current.cells, contract,
+                    contract.goal() == GuildManager.Goal.REDSTONE ? signals(row.site.id) : Map.of()));
         }, reason -> answer.accept(failure(reason)));
     }
     private boolean near(Player player, Site site) {
@@ -316,15 +318,16 @@ final class EngineeringSites implements Listener {
                 || !protection.testBuild(BukkitAdapter.adapt(block.getLocation()), PUBLIC_BUILDER, Flags.BLOCK_BREAK, Flags.BLOCK_PLACE);
     }
 
-    private Result evaluate(Registered row, Cell[] cells, GuildManager.Contract contract) {
-        Site site = row.site; Map<Material, Integer> added = new HashMap<>();
+    static Result evaluate(Site site, Material[] baseline, Cell[] cells, GuildManager.Contract contract,
+            Map<Pos, Integer> observed) {
+        Map<Material, Integer> added = new HashMap<>();
         Map<Material, Integer> net = new HashMap<>(), construction = new HashMap<>(), paving = new HashMap<>();
         int newBlocks = 0, roadColumns = 0;
         Set<Pos> walk = new HashSet<>();
         for (int i = 0; i < cells.length; i++) {
             Cell cell = cells[i]; Pos at = site.box.pos(i);
-            boolean delta = cell.material != row.baseline[i];
-            net.merge(cell.material, 1, Integer::sum); net.merge(row.baseline[i], -1, Integer::sum);
+            boolean delta = cell.material != baseline[i];
+            net.merge(cell.material, 1, Integer::sum); net.merge(baseline[i], -1, Integer::sum);
             if (delta) added.merge(cell.material, 1, Integer::sum);
             boolean deck = at.y >= site.deckY && at.y <= site.deckY + 4;
             if (site.materials.contains(cell.material) && delta
@@ -360,12 +363,35 @@ final class EngineeringSites implements Listener {
                 if (need > 0) missing.addProperty(part.getKey().name(), need);
             }
             evidence.add("missingComponents", missing);
-            int flipped = 0; Map<Pos, Integer> observed = signals(site.id);
-            for (Map.Entry<Pos, Material> output : site.outputs.entrySet()) {
-                int i = site.box.index(output.getKey());
-                if (cells[i].material == output.getValue() && row.baseline[i] != output.getValue()
-                        && observed.getOrDefault(output.getKey(), 0) == 3) flipped++;
+            int flipped = 0;
+            JsonArray outputs = new JsonArray();
+            // Only report the contract's public targets, never arbitrary cells from the scan.
+            for (var output : site.outputs.entrySet().stream().sorted(Map.Entry.comparingByKey(
+                    java.util.Comparator.comparing(Pos::key))).toList()) {
+                Pos at = output.getKey();
+                int i = site.box.index(at), mask = observed.getOrDefault(at, 0);
+                Material expected = output.getValue();
+                boolean matches = cells[i].material == expected;
+                boolean placed = matches && baseline[i] != expected;
+                String state = !matches ? "wrong_material" : !placed ? "unchanged_baseline" : switch (mask) {
+                    case 0 -> "not_sampled";
+                    case 1 -> "missing_on";
+                    case 2 -> "missing_off";
+                    case 3 -> "verified";
+                    default -> "invalid_sample";
+                };
+                boolean verified = placed && mask == 3;
+                if (verified) flipped++;
+                JsonObject item = new JsonObject();
+                item.addProperty("at", at.key());
+                item.addProperty("material", expected.name());
+                item.addProperty("seenOff", placed && (mask == 1 || mask == 3));
+                item.addProperty("seenOn", placed && (mask == 2 || mask == 3));
+                item.addProperty("verified", verified);
+                item.addProperty("reason", state);
+                outputs.add(item);
             }
+            evidence.add("signalOutputs", outputs);
             evidence.addProperty("signalOutputsVerified", flipped);
             evidence.addProperty("signalOutputsRequired", site.outputs.size());
             progress = missing.isEmpty() && flipped == site.outputs.size() ? contract.target() : 0;

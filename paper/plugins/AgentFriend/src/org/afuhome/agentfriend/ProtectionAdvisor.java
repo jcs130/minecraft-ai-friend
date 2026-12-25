@@ -98,11 +98,13 @@ final class ProtectionAdvisor implements Listener {
                 error.addProperty("readOnly", true); error.addProperty("complete", false); error.addProperty("status", "unknown");
                 error.add("allowed", com.google.gson.JsonNull.INSTANCE); error.addProperty("reason", "unknown_rate_limited");
                 error.addProperty("retryAfterMs", next - now); error.addProperty("nextAction", "查询太快，等待retryAfterMs后再查询；没有执行任何方块操作。");
+                error.addProperty("subjectUuid", player.getUniqueId().toString());
                 emitBatch(player, error, query.json(), false); return;
             }
             List<JsonObject> results = new ArrayList<>();
             for (ProtectionQuery.Point point : query.points()) results.add(evaluate(player, query.action(), point.x(), point.y(), point.z(), null));
             JsonObject result = ProtectionQuery.batch(query, player.getWorld().getKey().toString(), results);
+            result.addProperty("subjectUuid", player.getUniqueId().toString());
             plugin.communication().stamp(player, result);
             // Unusual overlapping regions can make even 64 verdicts large. Reuse the
             // existing lossless private page transport instead of cutting valid JSON.
@@ -120,6 +122,7 @@ final class ProtectionAdvisor implements Listener {
         }
         ProtectionQuery.Point point = query.points().getFirst();
         JsonObject result = evaluate(player, query.action(), point.x(), point.y(), point.z(), limited ? "unknown_rate_limited" : null);
+        result.addProperty("subjectUuid", player.getUniqueId().toString());
         if (limited) result.addProperty("retryAfterMs", next - now);
         plugin.communication().stamp(player, result);
         if (!machine(player, query.json())) queryText(player, result, query.verbose());

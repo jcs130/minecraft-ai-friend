@@ -28,7 +28,7 @@ def main():
              "AgentCliRecoveryTest", "GuildAdventureGuideTest", "GuildRankPointsTest", "GuildPromotionLedgerTest",
              "AdventureChoiceTest", "AtomicConfigFileTest",
              "DurableConfigFilesTest", "EconomyPresentationTest", "StashGuidanceCatalogTest", "DungeonEnchantmentsTest",
-             "WeaponSkillRollsTest", "EchoCitadelTest", "CryptBuildingRulesTest", "TaskJournalModelTest", "GuildContractRunsTest", "PublicStructureGuardsTest",
+             "WeaponSkillRollsTest", "EchoCitadelTest", "CryptBuildingRulesTest", "TaskJournalModelTest", "GuildContractRunsTest", "EngineeringReceiptTest", "PublicStructureGuardsTest",
              "TrialGuideTest", "DownedCompanionsTest", "DownedCompanionProjectionTest", "CompanionTrialTest", "CompanionFieldsTest",
              "TrialMobRecoveryTest", "StoryContactTest", "RuinExitPathTest", "DungeonBoundariesTest",
              "DungeonPieceInteriorTest", "ProtectionQueryTest", "DungeonProtectionGuidanceTest",
