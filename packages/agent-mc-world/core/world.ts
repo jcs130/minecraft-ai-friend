@@ -5,7 +5,7 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
-import { goalStockReadings, goalStockText, namedPauseShortage } from './goal-materials.ts';
+import { goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -2734,7 +2734,7 @@ export class MinecraftWorld implements World {
         return (this.executor?.current ?? '(手上没有在做的事)')
           + (method ? `；自主方法#${method.id}「${method.name}」仍在运行，包含自己的后续动作；mc_script可查终态或取消` : '');
       } catch { return '(读取当前任务失败)'; } })(),
-      'minecraft.goals': (() => { try { return goalSnapshotLine(goalInventoryView(this.goalTable().list,this.goalInventoryContext()), (k) => this.blueprintNoteOf(k), this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
+      'minecraft.goals': (() => { try { return goalSnapshotLine(this.displayGoals(goalInventoryView(this.goalTable().list,this.goalInventoryContext())), (k) => this.blueprintNoteOf(k), this.goalWorld()); } catch { return '(读取目标表失败)'; } })(),
     };
   }
 
@@ -2947,16 +2947,19 @@ export class MinecraftWorld implements World {
     const pendingBills = new Set<string>();
     const supply = snap.invSynced ? this.currentGoalMaterials(true,goals,pendingBills) : [];
     const verified = snap.invSynced ? verifiedStock(goals,this.goalInventoryContext()) : [];
+    const readings = snap.invSynced ? this.liveGoalStock(goals) : [];
+    const displayGoal = stockTitleView(goals,readings);
     const materials = snap.invSynced ? [
+      goalDropLead(supply,snap,goals),
       currentSupplySummary(supply,verified) + pendingBillNote(pendingBills),
-      goalStockText(this.liveGoalStock(goals), [...supply, ...verified]),
+      goalStockText(readings, [...supply, ...verified]),
     ].filter(Boolean).join('。') : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'taskProgress', text: this.taskProgressReading.read(this.executor?.status() ?? { running: null, waiting: [] }) },
       { key: 'goals', text: (attention.adjustment ? attention.adjustment.cue+'\n' : '') + (attention.deferred || attention.adjustment || goals.length > 1 || goals.some(g => g.recheckHold)
-        ? goalContinuityLine(attention) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals, (k) => this.blueprintNoteOf(k), this.goalWorld())) },
+        ? goalContinuityLine(attention,displayGoal) + (attention.deferred ? '\n' + attention.deferred : '') : goalSnapshotLine(goals.map(displayGoal), (k) => this.blueprintNoteOf(k), this.goalWorld())) },
       { key: 'foodReserve', text: this.currentFoodReserve(snap, true) }];
     const returnTrip = [this.localDetour(observedAt),this.currentBearing?.()?.text,this.returnHint(observedAt)].filter(Boolean).join('\n');
     const goalPart = parts.find(p => p.key === 'goals');
@@ -3229,7 +3232,7 @@ export class MinecraftWorld implements World {
         collaboration: idleAndFree ? readiness.collaboration : undefined,
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
         project: projects.length === 1 ? projects[0] : undefined,
-      }, readiness.meal) : undefined;
+      }, readiness.meal, displayGoal) : undefined;
     if (bot && idleAndFree && !readiness.submerged && !readiness.engaging && !attention.deferred
         && !attention.cue && !attention.collaboration && !idleWork?.project && !idleWork?.blockedBuild
         && !idleWork?.furnace && !idleWork?.parked && !readiness.meal?.pending && !pendingBills.size) {
@@ -3290,11 +3293,12 @@ export class MinecraftWorld implements World {
   }
 
   private idleWorkFacts(snap: WorldSnapshot, goals: ReturnType<MinecraftWorld['goalTable']>['list'],
-    now: number, attention: ReturnType<typeof goalAttention> & {excludedSlots?: ReadonlySet<number>; independentWhileDeferred?: readonly number[]; admissionReview?: ActionReadiness['admissionReview']; blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal']): WorldRequestFacts['idleWork'] {
+    now: number, attention: ReturnType<typeof goalAttention> & {excludedSlots?: ReadonlySet<number>; independentWhileDeferred?: readonly number[]; admissionReview?: ActionReadiness['admissionReview']; blockedGoalsOnly?: readonly number[]; pausedGoalsOnly?: boolean; inactiveMixGoals?: { paused: readonly number[]; blocked: readonly number[] }; collaboration?: { slot: number; other?: number; phase: 'invite'|'waiting'|'defer'; expiresAt: number }; recheckSlot?: number; project?: ReturnType<typeof projectReading>} = goalAttention(goals, now), meal?: NonNullable<WorldRequestFacts['readiness']>['meal'],
+    display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g): WorldRequestFacts['idleWork'] {
     const g = attention.first;
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
-      slot: g.slot, revision: g.revision ?? 1, text: g.text.slice(0, 120),
+      slot: g.slot, revision: g.revision ?? 1, text: display(g).text.slice(0, 120),
       next: progress.next.do.slice(0, 120), completed: progress.completed, total: progress.total,
       ...(g.kind === 'build' || g.kind === '建造' || g.blueprint ? { isBuild: true } : {}),
       ...(Number.isFinite(g.at) && now >= g.at ? { ageMinutes: Math.floor((now - g.at) / 60_000) } : {}),
@@ -5881,6 +5885,10 @@ export class MinecraftWorld implements World {
   /** Outstanding item units from a scoped, current server receipt. No guesses from goal prose. */
   protected extensionMaterialNeeds(): readonly {item:string; need:number}[] { return []; }
 
+  private displayGoals(goals: MinecraftGoal[]) {
+    return goals.map(stockTitleView(goals,this.liveGoalStock(goals)));
+  }
+
   private liveGoalStock(goals: readonly MinecraftGoal[]) {
     if (!goals.length) return [];
     const registry = this.bridge?.bot?.registry?.itemsByName;
@@ -7500,11 +7508,22 @@ export class MinecraftWorld implements World {
           // completion proof is not a defect in the proposed argument schema.
           const g='slot' in op?this.goalTable().list.find(row=>row.slot===op.slot):undefined;
           const pending=g&&goalPlanSummary(g.plan).next;
+          // Use only the next step's own predicates. A different slot, blueprint,
+          // or cached chest cannot certify the carried amount for a handoff.
+          const stock=g&&op.kind==='done'&&pending?.verify?.some(v=>v.source==='inventory') ? this.liveGoalStock([g]) : [];
+          const unmet=(pending?.verify??[]).flatMap(v=>{
+            if (v.source!=='inventory' || v.count.op!=='>=') return [];
+            const row=stock.find(r=>r.item===v.item.replace(/^minecraft:/u,''));
+            return row && row.carried<v.count.n
+              ? [{item:row.item,carried:row.carried,required:v.count.n,missing:v.count.n-row.carried}] : [];
+          });
+          const shortage=unmet.length?'。本步随身实测 '+unmet.slice(0,3)
+            .map(r=>r.item+' '+r.carried+'/'+r.required+' 缺'+r.missing).join('、')+'，先核取或补足，库存变化前勿重交。':'';
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
-            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96),
-            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false}}:{}),
+            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96)+shortage,
+            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(unmet.length?{unmetInventory:unmet}:{})}}:{}),
             feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind,
               ...(result.data?.status==='waiting_for_task'?{terminalNoRetry:true as const}:{}) } };
         }
@@ -7566,6 +7585,13 @@ export class MinecraftWorld implements World {
           const at=args.at as [number,number,number]|undefined;
           const needle=[args.item,args.query].filter(Boolean).join(' ');
           const data=this.campStock.recallStorage(scope,needle,at?{x:at[0],y:at[1],z:at[2]}:undefined);
+          if (at && data.lookup) {
+            const {matchedInLastWindow:count,openedAt}=data.lookup;
+            const note=count===null?'没有这格的开箱读数，数量未知。'
+              :'上次开箱 '+(openedAt!==null && Number.isFinite(new Date(openedAt).getTime()) ? new Date(openedAt).toISOString() : '时间未核')+' 匹配 '+count+' 件。';
+            return {text:'[箱子历史 '+at.join(',')+'] '+JSON.stringify(needle.trim().slice(0,100))+' '+note
+              +'不计入随身。上下层箱子、旧存入记录不能作现存证明。仅在内容可能变化时重新打开。',data};
+          }
           if (!at && needle.trim()) {
             const query=needle.trim().toLowerCase().replace(/^minecraft:/,'');
             const recent=this.recentMaterialStock().filter(r=>r.item.includes(query) || zhName(r.item).includes(query));
@@ -8266,8 +8292,9 @@ export class MinecraftWorld implements World {
           + (this.billSurvey(activeBp.key,'refresh')?.summary ?? '。当前缺格未核实，不能按游标猜落点。')
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
+      const display=stockTitleView(focus.ordered,this.liveGoalStock(focus.ordered));
       const goalsLine = (this.returnHint(Date.now())+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
-        ? goalContinuityLine(focus) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered, (k) => this.blueprintNoteOf(k), this.goalWorld()))).slice(0, 600);
+        ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld()))).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
       const last = this.lastFinishedTask;
       const lastTaskLine = renderLastTaskReadout(last
@@ -12542,14 +12569,18 @@ export class MinecraftWorld implements World {
       };
     }
     const only = parsed.steps.length === 1 ? parsed.steps[0] : null;
-    if (name === 'mc_do' && only?.skill === 'eat' && args.queue === 'now') {
+    if (name === 'mc_do' && only?.skill === 'eat') {
       const bot = this.bridge?.bot;
       if (bot && ordinaryFullMeal(only.item, bot.food, bot.registry.foodsByName, bot.game?.gameMode)) {
-        const running = this.executor.status().running;
-        if (running) return {
-          text: this.toolLog(name, args, '饱食度已满 20/20，普通食物现在吃不下。未换手，原任务 #' + running.id + ' 继续，不要重复提交。'),
+        const {running, waiting, hold} = this.executor.status();
+        // A meal queued after another activity may be needed by the time it runs.
+        const idle = !running && !waiting.length && !hold;
+        if (idle || args.queue === 'now') return {
+          text: this.toolLog(name, args, '饱食度已满 20/20，普通食物现在吃不下。未换手，'+
+            (running ? '原任务 #' + running.id + ' 继续，' : '')+'不要重复提交。'),
           failed: true,
-          data: { status: 'blocked', reason: 'already_full', executed: false, retryable: false, runningTaskId: running.id },
+          data: { status: 'blocked', reason: 'already_full', executed: false, retryable: false,
+            ...(running ? {runningTaskId: running.id} : {}) },
           meta: { admission: { accepted: false, dispatched: false, rule: 'eat.full' } },
         };
       }
@@ -17009,7 +17040,7 @@ export class MinecraftWorld implements World {
     // 目标与路标两行:空表也报一行事实(表空着是有信息的,静默 = 那张表不存在)。
     // 它们是暂态的机械投影,不是世界读数,所以进不了 WorldSnapshot —— 与重生点
     // 同一个待遇,由持有它们的 World 自己拼进段表与比对键
-    const goals = [this.returnHint(now),goalSnapshotLine(this.sceneGoals(snap, now).ordered, (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n');
+    const goals = [this.returnHint(now),goalSnapshotLine(this.displayGoals(this.sceneGoals(snap, now).ordered), (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n');
     const marks = mapSnapshotLine(this.markTable().list);
     const blueprints = this.blueprints.siteFacts();
     const foodReserve = this.currentFoodReserve(snap);
@@ -17082,7 +17113,7 @@ export class MinecraftWorld implements World {
     const segs = segsInput ?? [
       ...this.currentWorldSegments(snap),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
-      { key: 'goals', text: [this.returnHint(now), goalSnapshotLine(this.sceneGoals(snap, now).ordered, (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n') },
+      { key: 'goals', text: [this.returnHint(now), goalSnapshotLine(this.displayGoals(this.sceneGoals(snap, now).ordered), (k) => this.blueprintNoteOf(k), this.goalWorld())].filter(Boolean).join('\n') },
     ];
     const fullText = segs.map((g) => g.text).filter(Boolean).join('\n');
     if (!fullText.trim()) return null;

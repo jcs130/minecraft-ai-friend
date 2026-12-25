@@ -14,6 +14,7 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
 }
 import type {GoalProbeContext} from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
+import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
 
 export interface MaterialStockSample { item:string; count:number; source:string; checkedAt:number; at?:[number,number,number] }
@@ -245,7 +246,7 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
   const lines = shown.map(r=>r.item+' '+r.carried+'/'+r.required+
     (r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
     (r.lead ? ' 缺'+r.missing+'，'+(r.lead.stale?'旧':'')+'箱['+r.lead.at.join(',')+']曾见×'+r.lead.seenCount
-      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'));
+      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'+(r.carried>r.required?' 余'+(r.carried-r.required):'')));
   return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')
     +(shown.some(r=>r.lead)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')
     +(rows.length>limit?'，其余见 mc_bag':'');
@@ -352,4 +353,40 @@ export function goalStockText(readings: readonly GoalStockReading[], accounted: 
   const names = new Set(accounted.map(r => r.item));
   const shown = readings.filter(r => !names.has(r.item)).slice(0,limit);
   return shown.length ? '当前背包（目标原文为旧记录）'+shown.map(r=>zhName(r.item)+'×'+r.carried).join('、') : '';
+}
+
+/** Numeric stock in an old title is not an observation. Only project it for
+ * display, leaving goal identity, wording, checks and all authority unchanged.
+ * Never turn a threshold from another slot into this goal's requirement. */
+export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonly GoalStockReading[]) {
+  const titles=new Map<number,string>();
+  for (const g of goals) {
+    if (!/\d/u.test(g.text)) continue;
+    const seen=readings.filter(r=>r.slots.includes(g.slot) && [zhName(r.item),r.item].some(n => g.text.includes(n)));
+    if (!seen.length) continue;
+    const compact=seen.slice(0,3).map(r=>zhName(r.item)+'×'+r.carried).join('、');
+    // Mark the *whole* narrative as historical. It may also mention chest
+    // contents, recipients, deadlines or prior gaps that are not measurable.
+    titles.set(g.slot,'随身'+compact+'；登记时：'+g.text);
+  }
+  return (g:MinecraftGoal)=>titles.has(g.slot)?{...g,text:titles.get(g.slot)!}:g;
+}
+
+/** A visible drop can be investigated, but it is neither a credit, a source
+ * of ownership nor permission to interrupt a task. Do not expose hidden loot. */
+export function goalDropLead(rows:readonly GoalMaterialRow[],
+  scene:Pick<WorldSnapshot,'entities'|'invSynced'|'cursorItem'>,
+  goals:readonly MinecraftGoal[]):string {
+  if (!scene.invSynced || !rows.length || scene.cursorItem || !scene.entities?.length) return '';
+  const needed=rows.filter(r=>r.carried<r.required && r.slots.some(slot=>goals.some(g=>g.slot===slot
+    && (!g.status || g.status==='active') && !g.recheckHold)));
+  if(!needed.length) return '';
+  const near=scene.entities.filter(e=>e.visible===true && e.distance>=0 && e.distance<=8 && Math.abs(e.dy)<=3
+    && e.item && !e.item.displayName && (e.item.count==null || e.item.count>0)
+    && needed.some(r=>r.item===e.item!.name)).sort((a,b)=>a.distance-b.distance)[0];
+  if(!near?.item) return '';
+  const item=near.item.name;
+  const threat=scene.entities.some(e=>e.kind==='hostile' && e.distance<=10);
+  return '近处看见所需 '+item+(near.item.count==null?'':'×'+near.item.count)+'，未入包。'
+    +(threat?'先避险，安全后重看。':'')+'确认可取再 pickup item:'+item+'，按背包净增核对。';
 }

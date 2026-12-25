@@ -162,3 +162,5 @@ export { GoalFeasibility, type GoalAdjustment, type GoalPartner, type GoalRequir
 export { CooperationFocus, type CooperationChannel } from '../core/cooperation-focus.ts';
 
 export { ConfirmedTravelCycle } from '../core/confirmed-travel.ts';
+
+export {surveyCircuit, visibleCircuitSurvey, type CircuitArea, type CircuitSurvey} from '../core/redstone-inspection.ts';

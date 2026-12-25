@@ -510,7 +510,7 @@ export function actionStateText(
   if (ready && eating && !meal?.pending && !warned) hint('进食已受理，等结果。');
   if (q?.waiting.some(w=>w.skill==='goto'&&w.destination))hint('已排队，勿用 now 重交');
   if (ready?.recentDenial==='mc_command' && !ready.commandBusy) hint('指令未发，先用 '+prefix+'_query 查前提，勿连发');
-  if (ready?.recentDenial==='mc_goal') hint('目标未改，先查 '+prefix+'_goal {}，核对原槽与凭据');
+  if (ready?.recentDenial==='mc_goal') hint('目标未改。缺物或验收证据时先补缺口；仅在原槽或版本不明时查一次 '+prefix+'_goal {}');
   const review = ready?.admissionReview;
   const stationary = ready?.stationaryArrival;
   if (available && !review && stationary && q.observedAt===ready.at && !ready.engaging && !ready.submerged &&

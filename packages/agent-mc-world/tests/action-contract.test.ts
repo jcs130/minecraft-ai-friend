@@ -142,3 +142,18 @@ describe('item selection feedback follows the execution contract', () => {
       { skill: 'use', item: 'water_bucket', at: AT }], r.deps)).toEqual([]);
   });
 });
+
+it('rejects a block-only take before travel, preserving registered item IDs and selectors', () => {
+  const {bot,deps}=rig('redstone');
+  for(const item of ['redstone_wire','minecraft:redstone_wire']){
+    const note=precheckStep(bot,{skill:'take',item,count:17},deps);
+    expect(note).toMatchObject({level:'hard',rule:'take.blockOnly'});
+    expect(note?.text).toContain('redstone（当前随身同类 1）');
+  }
+  for(const item of ['redstone','minecraft:redstone','mod:redstone_wire','planks','stone']){
+    expect(precheckStep(bot,{skill:'take',item,count:1},deps)?.rule).not.toBe('take.blockOnly');
+  }
+  const custom=Object.create(bot);
+  custom.registry={...bot.registry,itemsByName:{...bot.registry.itemsByName,redstone_wire:{id:12345}}};
+  expect(precheckStep(custom,{skill:'take',item:'redstone_wire',count:1},deps)?.rule).not.toBe('take.blockOnly');
+});

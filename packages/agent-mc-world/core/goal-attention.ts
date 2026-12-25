@@ -85,14 +85,15 @@ function clip(value: string, size: number) {
 
 /** Put the actionable step, versioned index and any hold before the host's
  * text limit. Full evidence and coordinates stay in the scoped goal query. */
-export function goalContinuityLine(attention: ReturnType<typeof goalAttention>): string {
+export function goalContinuityLine(attention: ReturnType<typeof goalAttention>,
+  display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g): string {
   const { first, ordered } = attention;
   const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
   const index = ordered.map(g => ref(g) + (g.status === 'blocked' ? '阻' : g.status === 'paused'
     ? '停' : !goalPlanSummary(g.plan).next ? '待验' : g === first ? '当前' : '候')).join(' ');
   const plan = first && goalPlanSummary(first.plan);
   const head = first && plan?.next
-    ? '目标:' + ref(first) + ' ' + clip(first.text, 40) + ' 里程碑:' + plan.completed + '/' + plan.total
+    ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + plan.completed + '/' + plan.total
       + ' 下一步:' + clip(plan.next.do, 64)
     : '目标:暂无可执行步骤，核验待验项目或重新评估阻碍';
   const hold = ordered.find(g => g.status === 'blocked' && g.recheckHold)
@@ -106,7 +107,7 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention>):
     : '';
   const why = hold ? ' · ' + ref(hold) + (hold.recheckHold ? '已改计划，旧阻塞待核实:' : hold.status === 'paused' ? '暂停:' : '阻塞:')
     + clip(hold.blockerReason ?? '查原目标', 24) + '，条件变化核实后 resume' + otherRecheckTag : '';
-  const rest = ordered.filter(g => g !== first).map(g => ref(g) + ' ' + clip(g.text, 25));
+  const rest = ordered.filter(g => g !== first).map(g => ref(g) + ' ' + clip(display(g).text, 33));
   return [clip(head + ' · ' + index + why, 265), ...rest].join(' · ');
 }
 

@@ -174,3 +174,71 @@ it('rejects a missing meal at ordinary hunger, allowing a supply step first',()=
   expect(exec.submitDetailed([{skill:'eat',item:'bread'}] as any,'now').rejection?.rule).toBe('eat.missingItem');
   expect((exec as any).impossibleMealNote([{skill:'take',item:'bread'},{skill:'eat',item:'bread'}],'now')).toBeNull();
 });
+
+it('refuses the very first approach/open if the requested deposit would consume a live goal reserve', async()=>{
+  const {exec,bag,goal,w}=rig();
+  (exec as any).opts.materialFloor=(item:string)=>w.reservedGoalMaterials().find((r:any)=>r.item===item)?.required??0;
+  bag.push({name:'oak_planks',count:9});
+  const submit=await goal({add:{...add.add,plan:[{do:'选址',judgment:'确认空地'},...add.add.plan]}});
+  expect(submit.failed).not.toBe(true);
+  expect(w.reservedGoalMaterials()[0],JSON.stringify(w.goalTable().list)).toMatchObject({item:'oak_planks',required:8});
+  const stow={skill:'stow',item:'oak_planks',count:2};
+  const open={skill:'use',at:[10,66,3]};
+  const travel={skill:'goto',at:[8,66,3]};
+  for (const route of [[stow],[open,stow],[travel,stow],[travel,open,stow]]) {
+    const res=exec.submitDetailed(route as any,'now');
+    expect(res.rejection?.rule,res.receipt).toBe('stow.goalReserve');
+    expect(res.receipt).toMatch(/最多移出 1 个/);
+    expect(exec.status().running).toBeNull();
+  }
+  bag[0].count=8;
+  expect(exec.submitDetailed([open,stow] as any,'now').receipt).toContain('全部保留');
+  bag[0].count=10;
+  expect(exec.submitDetailed([open,stow] as any,'now').accepted).toBe(true);
+});
+
+it('defers reserve checks if a producer, change of realm, pending cursor or a selective operation can change what is available',()=>{
+  const {exec,bag,bot}=rig();
+  bag.push({name:'oak_planks',count:8});
+  const e=exec as any;
+  e.opts.materialFloor=()=>8;
+  const stow={skill:'stow',item:'oak_planks',count:1};
+  const issue=(...steps:any[])=>e.reservedStowNote(steps,'now');
+  expect(issue(stow)).toMatch(/全部保留/);
+  expect(issue({skill:'take',count:8,item:'oak_planks'},stow)).toBeNull();
+  expect(issue({skill:'server_travel'},stow)).toBeNull();
+  expect(issue({skill:'use',at:[10,66,3],item:'bundle'},stow)).toBeNull();
+  expect(issue({...stow,pick:'named'})).toBeNull();
+  bot.inventory.selectedItem={name:'oak_planks',count:12};
+  expect(issue(stow)).toBeNull();
+});
+
+it('does not book a completed action for a full, idle player asking for a normal meal',async()=>{
+  const {exec,bag,bot,call}=rig();
+  bot.food=20;
+  bag.push({name:'bread',count:3});
+  for(const queue of [undefined,'now']) {
+    const result=await call('mc_do',{steps:[{skill:'eat',item:'bread'}],...(queue?{queue}:{})});
+    expect(result.data).toMatchObject({reason:'already_full',executed:false,retryable:false});
+    expect(result.meta.admission.dispatched).toBe(false);
+    expect(exec.status().running).toBeNull();
+  }
+});
+
+it('shows current carried numbers in compact handoff and a denied closure without changing the saved title',async()=>{
+  const {w,bag,goal}=rig();
+  bag.push({name:'oak_planks',count:2});
+  const label='交付木板，身上橡木木板6块，差2';
+  await goal({add:{...add.add,text:label}});
+  const table=w.goalTable();
+  expect(w.displayGoals(table.list)[0].text).toContain('随身橡木木板×2');
+  const refused=await goal({done:1});
+  expect(refused.text).toContain('oak_planks 2/8 缺6');
+  expect(refused.data.unmetInventory).toEqual([{item:'oak_planks',carried:2,required:8,missing:6}]);
+  expect(table.list[0].text).toBe(label);
+  bag[0].count=3;
+  expect(w.displayGoals(table.list)[0].text).toContain('随身橡木木板×3');
+  w.bridge.invSynced=false;
+  expect(w.displayGoals(table.list)[0].text).toBe(label);
+  expect((await goal({done:1})).data.unmetInventory).toBeUndefined();
+});

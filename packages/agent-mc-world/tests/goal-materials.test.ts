@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText } from '../core/goal-materials.ts';
+import { goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, goalDropLead } from '../core/goal-materials.ts';
 import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
 import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { playerCommandTool } from '../core/player-command.ts';
@@ -194,4 +194,20 @@ it('uses the signed remaining bill once and never adds it twice to the plan',()=
   const lines = [{item,need:5},{item,need:5},{item:'unknown',need:1},{item:'glass',need:-1}];
   expect(goalRequirements([],allow,bill,[],lines)).toEqual([{item,required:5,slots:[]}]);
   expect(goalRequirements([gather],allow,bill,[],lines)[0].required).toBe(53);
+});
+
+it('only surfaces a visible nearby drop for a current shortage and never credits or assigns it',()=>{
+  const board=[goal({slot:2,status:'active'})], rows=goalMaterialRows(
+    [{item:'bone',slots:[2],required:80}],[{name:'bone',count:76}],[]);
+  const drop={name:'item',item:{name:'bone',count:4},visible:true,distance:4,dy:1};
+  const scene:any={entities:[drop,{kind:'hostile',visible:true,distance:6}],invSynced:true};
+  expect(goalDropLead(rows,scene,board)).toMatch(/bone×4，未入包.*先避险.*确认可取.*pickup/);
+  expect(rows[0]).toMatchObject({carried:76,missing:4});
+  for(const diff of [{visible:false},{distance:10},{dy:5},{item:{name:'dirt',count:4}},
+      {item:{name:'bone',count:4,displayName:'Named item'}}]){
+    expect(goalDropLead(rows,{...scene,entities:[{...drop,...diff}]},board)).toBe('');
+  }
+  expect(goalDropLead(rows,{...scene,invSynced:false},board)).toBe('');
+  expect(goalDropLead(rows,scene,[goal({slot:2,status:'blocked'})])).toBe('');
+  expect(goalDropLead([{...rows[0],carried:80}],scene,board)).toBe('');
 });
