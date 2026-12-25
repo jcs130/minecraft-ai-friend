@@ -9,7 +9,41 @@ public final class TaskJournalModelTest {
     static JsonObject source(String state) { var out=new JsonObject();out.addProperty("state",state);out.addProperty("runId","same-original-run");out.addProperty("nextCommand","/mycli guild exam status");return out; }
     static JsonObject item(String group, String id, String state) { return TaskJournalModel.item(group,"assessment",id,id,source(state),"/mycli guild exam status","/mycli guild exam submit"); }
     static void rejects(Runnable operation) { boolean rejected=false;try{operation.run();}catch(IllegalArgumentException expected){rejected=true;}check(rejected,"must reject"); }
+    private static void checkReceipt() {
+        UUID subject = UUID.randomUUID();
+        String run = UUID.randomUUID().toString(), id = "tm_test";
+        JsonObject row = source("completed");
+        row.addProperty("id", id);
+        row.addProperty("runId", run);
+        row.addProperty("endedAt", 12345L);
+        var history = List.of(row);
+        var out = TaskJournalModel.receipt(subject, id, run, history, false);
+        check(out.get("readOnly").getAsBoolean() && out.get("historical").getAsBoolean()
+                && !out.has("committed") && !out.has("goalCompleted") && !out.has("nextCommand"), "no new claim");
+        check(out.get("subjectUuid").getAsString().equals(subject.toString()) && out.get("scope").getAsString().equals("self")
+                && out.get("taskKey").getAsString().equals("contract:" + id + ":" + run)
+                && out.get("state").getAsString().equals("completed") && out.get("endedAt").getAsLong() == 12345L,
+                "complete original identity");
+        var item = TaskJournalModel.item("guild", "contract_history", id, "test", row, "/mycli journal history", "");
+        var page = TaskJournalModel.page(List.of(item), "history", 1);
+        var hit = page.getAsJsonArray("items").get(0).getAsJsonObject();
+        check(hit.get("taskKey").equals(out.get("taskKey")) && hit.get("journalState").equals(out.get("state"))
+                && hit.get("state").getAsString().equals("complete") && hit.get("sourceId").equals(out.get("contractId"))
+                && hit.get("runId").equals(out.get("runId")), "legacy page reconciliation");
+        for (JsonObject result : List.of(TaskJournalModel.receipt(subject, id, run, List.of(), false),
+                TaskJournalModel.receipt(subject, id, UUID.randomUUID().toString(), history, false),
+                TaskJournalModel.receipt(subject, "tm_other", run, history, false),
+                TaskJournalModel.receipt(subject, id, run, List.of(row, row), false),
+                TaskJournalModel.receipt(subject, id, run, history, true)))
+            check(result.get("state").getAsString().equals("unknown") && !result.has("endedAt"), "fail closed");
+        check(!TaskJournalModel.marketKey("tm_test.other", run) && !TaskJournalModel.marketKey("tm_test", run.substring(0, 8))
+                && !TaskJournalModel.marketKey("not_market", run), "reject non-market and abbreviated identifiers");
+        row.addProperty("state", "cancelled");
+        check(TaskJournalModel.receipt(subject, id, run, history, false).get("state").getAsString().equals("cancelled"),
+                "abandonment cannot resolve as a completion");
+    }
     public static void main(String[] ignored) {
+        checkReceipt();
         for(String state:List.of("submitted","completed","claimed","complete","won")) check(TaskJournalModel.state(state).equals("complete"),"confirmed terminal mapping "+state);
         for(String state:List.of("active","paused","needs_verification","sampling")) check(TaskJournalModel.state(state).equals("active"),"live phase retains active "+state);
         for(String state:List.of("unknown","unavailable"))check(TaskJournalModel.state(state).equals("unavailable"),"unknown never complete");

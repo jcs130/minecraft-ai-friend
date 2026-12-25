@@ -71,6 +71,10 @@ public final class AgentCliContractTest {
         for(String line:List.of("list --page 0","list --page","list --page 2 --page 3","list --bogus","create 书|文 --page 2","create 书|文 --version 1","status --request-id stable","info a --version -1"))invalidArchive(line);
         String unicode="字".repeat(599)+"📖"+"故事".repeat(500);var unicodePages=PublicArchives.splitText(unicode,600);
         check("diary page boundaries retain emoji and complete text",String.join("",unicodePages).equals(unicode)&&unicodePages.stream().allMatch(p->p.length()<=600&&!Character.isHighSurrogate(p.charAt(p.length()-1))));
+        var receiptHelp = AgentCliCatalog.helpData(new String[]{"journal", "receipt", "--help", "--json"}, List.of());
+        check("historical receipt has its own read-only capability", receiptHelp.get("jsonSupported").getAsBoolean()
+                && receiptHelp.get("actionReadOnly").getAsBoolean()
+                && receiptHelp.get("resultPrefix").getAsString().equals("MC_JOURNAL_RECEIPT"));
         System.out.println("PASS "+checks+" CLI contract checks");
     }
 }

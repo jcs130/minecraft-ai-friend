@@ -17,6 +17,7 @@ final class DurableConfigStore {
     private static final class State {
         final DurableConfigFiles files;final JavaPlugin owner;
         BukkitTask retry;boolean loaded,failed,reportedPending;int delay=20;
+        boolean unconfirmedSave;
         State(JavaPlugin plugin)throws IOException {
             owner=plugin;Files.createDirectories(plugin.getDataFolder().toPath());
             files=new DurableConfigFiles(plugin.getDataFolder().toPath().resolve("config.yml"));
@@ -80,16 +81,25 @@ final class DurableConfigStore {
     static void persist(JavaPlugin plugin)throws IOException {
         if(!Bukkit.isPrimaryThread())throw new IOException("state_write_requires_server_thread");
         var config=plugin.getConfig();State state=state(plugin);
+        // Even a definite pre-commit failure can leave a new history row in memory.
+        // Readers must wait for a successful durable image before treating it as a receipt.
+        state.unconfirmedSave=true;
         long previous=config.getLong(REVISION,0),next=state.files.revision()+1;
         if(previous!=state.files.revision())throw new IOException("state_memory_revision_conflict");
         config.set(REVISION,next);
         try{state.files.commit(config.saveToString().getBytes(StandardCharsets.UTF_8),next);}
         catch(IOException failure){config.set(REVISION,previous);throw failure;}
+        state.unconfirmedSave=false;
         if(state.files.pending()&&!state.reportedPending){
             state.reportedPending=true;
             plugin.getLogger().warning("MC_AGENT_STATE_PROJECTION_DELAYED durable=true "+state.files.audit());
         }
         state.arm();
+    }
+    static synchronized boolean historyUncertain(JavaPlugin plugin) {
+        State state = STATES.get(plugin);
+        return state == null || !state.loaded || state.failed || state.unconfirmedSave
+                || !Boolean.FALSE.equals(state.files.audit().get("commitUnknown"));
     }
     static Map<String,Object> audit(JavaPlugin plugin){
         synchronized(DurableConfigStore.class){State state=STATES.get(plugin);return state==null?Map.of("initialized",false):state.files.audit();}

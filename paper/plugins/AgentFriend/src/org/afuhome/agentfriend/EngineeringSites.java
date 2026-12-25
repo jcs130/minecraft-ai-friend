@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -88,7 +89,7 @@ final class EngineeringSites implements Listener {
     private record Registered(Site site, UUID worldId, Material[] baseline) { }
     record Cell(Material material, boolean passable, boolean support) { }
     private record Scan(Site site, Cell[] cells, long revision, Consumer<Scan> finish,
-            Consumer<String> failure, boolean registration) { }
+            Consumer<String> failure, boolean registration, BooleanSupplier previewValid) { }
 
     private final AgentFriendPlugin plugin;
     private final Map<String, Registered> sites = new LinkedHashMap<>();
@@ -272,10 +273,40 @@ final class EngineeringSites implements Listener {
     }
     private Result failure(String reason) { return new Result(false, 0, reason.split("：", 2)[0], new JsonObject()); }
     private void begin(Site site, boolean registration, Consumer<Scan> finish, Consumer<String> failure) {
+        // Explicit verification and registration always take precedence over a detail lookup.
+        if (scan != null && scan.previewValid != null) {
+            Scan preview = scan;
+            scan = null;
+            try { preview.failure.accept("scan_busy"); }
+            catch (RuntimeException | LinkageError error) {
+                plugin.getLogger().warning("Could not notify superseded site preview: " + error.getClass().getSimpleName());
+            }
+        }
         if (scan != null) { failure.accept("scan_busy：稍后再试。"); return; }
         if (loadedWorld(site) == null) { failure.accept("area_unloaded：须到场加载整个场地，服务器不会强加载。"); return; }
         cursor = 0;
-        scan = new Scan(site, new Cell[site.box.volume()], revisions.getOrDefault(site.id, 0L), finish, failure, registration);
+        scan = new Scan(site, new Cell[site.box.volume()], revisions.getOrDefault(site.id, 0L), finish, failure, registration, null);
+    }
+
+    /** Read the loaded site and the existing input ledger. Never take a redstone sample or run a check. */
+    void observe(Player player, GuildManager.Contract contract, String run, Consumer<JsonObject> reply) {
+        Registered row = sites.get(contract.siteId());
+        if (row == null || run.isBlank() || !lockedBy(row.site.id, player, run) || retired(row.site.id)) {
+            reply.accept(EngineeringEvidence.unknown("site_not_reserved")); return;
+        }
+        Site site = row.site;
+        if (!near(player, site)) { reply.accept(EngineeringEvidence.unknown("not_at_site")); return; }
+        if (scan != null) { reply.accept(EngineeringEvidence.unknown("scan_busy")); return; }
+        cursor = 0;
+        scan = new Scan(site, new Cell[site.box.volume()], revisions.getOrDefault(site.id, 0L), current -> {
+            Map<Pos, Integer> observed = contract.goal() == GuildManager.Goal.REDSTONE ? readSignals(site.id) : Map.of();
+            if (observed.values().stream().anyMatch(mask -> mask < 0 || mask > 3)) {
+                reply.accept(EngineeringEvidence.unknown("invalid_sample")); return;
+            }
+            Result result = evaluate(site, row.baseline, current.cells, contract, observed);
+            reply.accept(EngineeringEvidence.observed(result.evidence(), System.currentTimeMillis()));
+        }, reason -> reply.accept(EngineeringEvidence.unknown(reason.split("：", 2)[0])), false,
+                () -> player.isOnline() && near(player, site) && lockedBy(site.id, player, run) && !retired(site.id));
     }
     private void pump() {
         Scan current = scan;
@@ -288,6 +319,9 @@ final class EngineeringSites implements Listener {
         }
     }
     private void scanTick(Scan current) {
+        if (current.previewValid != null && !current.previewValid.getAsBoolean()) {
+            scan = null; current.failure.accept("site_or_player_changed"); return;
+        }
         World world = loadedWorld(current.site);
         if (world == null) { scan = null; current.failure.accept("area_unloaded"); return; }
         int end = Math.min(cursor + CELLS_PER_TICK, current.cells.length);
@@ -436,12 +470,13 @@ final class EngineeringSites implements Listener {
         if (offset != size) throw new IllegalArgumentException("incomplete snapshot"); return result;
     }
     private Map<Pos, Integer> signals(String id) {
-        return signals.computeIfAbsent(id, key -> {
-            Map<Pos, Integer> result = new HashMap<>(); Site site = site(id);
-            if (site != null) for (Pos at : site.outputs.keySet())
-                result.put(at, plugin.getConfig().getInt(ROOT + "." + id + ".signals." + at.key(), 0));
-            return result;
-        });
+        return signals.computeIfAbsent(id, this::readSignals);
+    }
+    private Map<Pos, Integer> readSignals(String id) {
+        Map<Pos, Integer> result = new HashMap<>(); Site site = site(id);
+        if (site != null) for (Pos at : site.outputs.keySet())
+            result.put(at, plugin.getConfig().getInt(ROOT + "." + id + ".signals." + at.key(), 0));
+        return result;
     }
     private void clearSignals(String id) {
         signals.remove(id); inputWindows.remove(id);

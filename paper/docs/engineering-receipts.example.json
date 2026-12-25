@@ -1,0 +1,224 @@
+[
+  {
+    "id": "tm_fixture",
+    "title": "test",
+    "description": "test",
+    "scope": "project",
+    "repeat": "once",
+    "stepCount": 1,
+    "fame": 0,
+    "emeralds": 0,
+    "minRank": 0,
+    "route": "",
+    "beginner": false,
+    "construction": {
+      "acceptState": "in_progress",
+      "role": "contractor",
+      "runId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "statusCommand": "/mycli guild status",
+      "blockPermissionQuery": "/mycli protect place <x> <y> <z>",
+      "verificationPolicy": "contractor_on_site",
+      "creditPolicy": "verified_completing_contractor",
+      "projectMembership": false,
+      "projectMaterialLedger": false,
+      "projectContributionCredit": false
+    },
+    "skillRewards": [],
+    "subjectUuid": "11111111-2222-4333-8444-555555555555",
+    "runId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "step": 1,
+    "steps": [
+      {
+        "index": 1,
+        "title": "test",
+        "description": "test",
+        "goal": "redstone",
+        "target": 1,
+        "floor": 0,
+        "site": "fixture",
+        "chest": -1,
+        "siteState": "reserved_self",
+        "area": {
+          "world": "world",
+          "min": "0,1,0",
+          "max": "12,1,0",
+          "deckY": 1,
+          "materials": [
+            "PISTON",
+            "REDSTONE_LAMP",
+            "REDSTONE_WIRE",
+            "STONE_BUTTON"
+          ],
+          "components": {
+            "REDSTONE_WIRE": 8,
+            "STONE_BUTTON": 1,
+            "REDSTONE_LAMP": 2,
+            "PISTON": 2
+          },
+          "outputs": [
+            {
+              "at": "3,1,0",
+              "material": "REDSTONE_LAMP"
+            },
+            {
+              "at": "2,1,0",
+              "material": "REDSTONE_LAMP"
+            },
+            {
+              "at": "1,1,0",
+              "material": "PISTON"
+            },
+            {
+              "at": "0,1,0",
+              "material": "PISTON"
+            }
+          ],
+          "worldKey": "minecraft:overworld"
+        },
+        "verifyCommand": "/mycli guild verify",
+        "claimCommand": "/mycli guild claim"
+      }
+    ],
+    "beneficiary": "test",
+    "currentStep": 1,
+    "engineeringEvidence": {
+      "schemaVersion": 1,
+      "readOnly": true,
+      "scope": "current_step",
+      "task": "tm_fixture",
+      "runId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      "step": 1,
+      "site": "fixture",
+      "lastCheck": {
+        "checkedAt": 2000,
+        "reason": "signal_not_observed",
+        "evidence": {
+          "site": "fixture",
+          "newBlocks": 13,
+          "newWalkableColumns": 0,
+          "coveragePercent": 0,
+          "connected": false,
+          "added": {
+            "PISTON": 2,
+            "REDSTONE_LAMP": 2,
+            "STONE_BUTTON": 1,
+            "REDSTONE_WIRE": 8
+          },
+          "missingComponents": {},
+          "signalOutputs": [
+            {
+              "at": "0,1,0",
+              "material": "PISTON",
+              "seenOff": true,
+              "seenOn": true,
+              "verified": true,
+              "reason": "verified"
+            },
+            {
+              "at": "1,1,0",
+              "material": "PISTON",
+              "seenOff": true,
+              "seenOn": false,
+              "verified": false,
+              "reason": "missing_on"
+            },
+            {
+              "at": "2,1,0",
+              "material": "REDSTONE_LAMP",
+              "seenOff": true,
+              "seenOn": false,
+              "verified": false,
+              "reason": "missing_on"
+            },
+            {
+              "at": "3,1,0",
+              "material": "REDSTONE_LAMP",
+              "seenOff": true,
+              "seenOn": false,
+              "verified": false,
+              "reason": "missing_on"
+            }
+          ],
+          "signalOutputsVerified": 1,
+          "signalOutputsRequired": 4
+        }
+      },
+      "current": {
+        "status": "observed",
+        "observedAt": 1798219770234,
+        "evidence": {
+          "site": "fixture",
+          "newBlocks": 13,
+          "newWalkableColumns": 0,
+          "coveragePercent": 0,
+          "connected": false,
+          "added": {
+            "PISTON": 2,
+            "REDSTONE_LAMP": 2,
+            "STONE_BUTTON": 1,
+            "REDSTONE_WIRE": 8
+          },
+          "missingComponents": {},
+          "signalOutputs": [
+            {
+              "at": "0,1,0",
+              "material": "PISTON",
+              "seenOff": true,
+              "seenOn": true,
+              "verified": true,
+              "reason": "verified"
+            },
+            {
+              "at": "1,1,0",
+              "material": "PISTON",
+              "seenOff": true,
+              "seenOn": false,
+              "verified": false,
+              "reason": "missing_on"
+            },
+            {
+              "at": "2,1,0",
+              "material": "REDSTONE_LAMP",
+              "seenOff": true,
+              "seenOn": true,
+              "verified": true,
+              "reason": "verified"
+            },
+            {
+              "at": "3,1,0",
+              "material": "REDSTONE_LAMP",
+              "seenOff": true,
+              "seenOn": true,
+              "verified": true,
+              "reason": "verified"
+            }
+          ],
+          "signalOutputsVerified": 3,
+          "signalOutputsRequired": 4
+        }
+      }
+    },
+    "schemaVersion": 1,
+    "type": "MC_MARKET_DETAIL",
+    "sessionId": "a3b13dc0-9f3c-4073-886e-58631afc61ed",
+    "sequence": 1,
+    "observedAt": 1798219770253
+  },
+  {
+    "schemaVersion": 1,
+    "type": "MC_JOURNAL_RECEIPT",
+    "subjectUuid": "11111111-2222-4333-8444-555555555555",
+    "scope": "self",
+    "contractId": "tm_fixture",
+    "runId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "taskKey": "contract:tm_fixture:aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "readOnly": true,
+    "historical": true,
+    "storageUncertain": false,
+    "state": "completed",
+    "endedAt": 7000,
+    "sessionId": "a3b13dc0-9f3c-4073-886e-58631afc61ed",
+    "sequence": 8,
+    "observedAt": 1798219770685
+  }
+]

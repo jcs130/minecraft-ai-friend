@@ -251,6 +251,40 @@ final class TaskJournalModel {
         return header;
     }
 
+    static boolean marketKey(String id, String run) {
+        return id.matches("tm_[a-z0-9_]{1,60}") && run.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    }
+
+    /** A projection of one original personal history row, never an acknowledgement of a new claim. */
+    static JsonObject receipt(UUID subject, String id, String run, List<JsonObject> history, boolean uncertain) {
+        if (!marketKey(id, run)) throw new IllegalArgumentException("market_receipt_identity");
+        JsonObject out = new JsonObject();
+        out.addProperty("schemaVersion", 1);
+        out.addProperty("type", "MC_JOURNAL_RECEIPT");
+        out.addProperty("subjectUuid", subject.toString());
+        out.addProperty("scope", "self");
+        out.addProperty("contractId", id);
+        out.addProperty("runId", run);
+        out.addProperty("taskKey", "contract:" + id + ":" + run);
+        out.addProperty("readOnly", true);
+        out.addProperty("historical", true);
+        out.addProperty("storageUncertain", uncertain);
+        out.addProperty("state", "unknown");
+        if (uncertain) return out;
+        JsonObject hit = null;
+        for (JsonObject row : history) {
+            if (!run.equals(text(row, "runId", ""))) continue;
+            if (hit != null || !id.equals(text(row, "id", ""))) return out;
+            hit = row;
+        }
+        if (hit != null && Set.of("completed", "cancelled").contains(text(hit, "state", ""))
+                && hit.has("endedAt") && hit.get("endedAt").getAsLong() > 0) {
+            out.add("state", hit.get("state"));
+            out.add("endedAt", hit.get("endedAt"));
+        }
+        return out;
+    }
+
     static JsonObject page(List<JsonObject> rows, String filter, int page) {
         if (!FILTERS.contains(filter)) throw new IllegalArgumentException("journal_group");
         List<JsonObject> owned = tasks(unique(rows));

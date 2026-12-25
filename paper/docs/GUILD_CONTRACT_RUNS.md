@@ -10,6 +10,14 @@
 | `/mycli journal history 1 --json` | `sourceSystem=contract_history` 和同一 `taskKey`，历史行按批次区分。状态为 `completed`、`cancelled` 或 `expired`。冒险委托保留最近 100 次终态，市场和生活委托仍使用各自原记录。历史未列出不能推出已完成。 |
 | 原有动态及常驻委托保存成功 | 使用紧凑回执的客户端会收到本人 `MC_GUILD_RECEIPT`，含 `contractId`、`runId`、`taskKey`、`state`、`goalCompleted`、`committed` 及原会话时序。未获交付回执时先查历史，禁止自动重放。 |
 
+## 本人市场委托的精确对账
+
+新服可用 `/mycli journal receipt --help --json` 探测 `MC_CLI_HELP` 的 `actionReadOnly=true`、`jsonSupported=true`、`resultPrefix=MC_JOURNAL_RECEIPT`。执行 `/mycli journal receipt <contractId> <runId> --json` 时，只接受 `tm_` 市场委托和完整小写原场次 UUID，不接收其他玩家参数。读取本人最近 50 条市场历史，沿用原记录，无新账本。[命令回包样例](engineering-receipts.example.json) 使用隔离测试编号。
+
+私有文本前缀为 `MC_JOURNAL_RECEIPT `。校验本人、会话及序号、合同和原始场次后，只有 `storageUncertain=false` 且 `state=completed` 才证明这份原单已完成。`cancelled` 表示放弃。命中带原终态时间 `endedAt`，`observedAt` 是本次读取时间，单位均为 Unix 毫秒。无记录、已滚出历史、批次不符、重复冲突或存储待核均回 `unknown`，省略 `endedAt`。查询不会产生 `committed`、`goalCompleted` 或新的交付回执。未查到不得自动重交。
+
+旧服用 `/mycli journal history <页码> --json`，逐页核对 `MC_JOURNAL` 的当前会话、本人 `subjectUuid`、`scope=self`、`readOnly=true`、`filter=history`、`storageUncertain=false`。在 `items[]` 中同时匹配 `sourceSystem=contract_history`、`sourceId=<合同ID>`、`runId=<原场次>`、`taskKey=contract:<合同ID>:<原场次>` 和 `journalState=completed`。完成行的归一化 `state=complete`，`sourceState=completed`。紧凑行可能省略时间，不能只按标题、累计单数或声望关联。
+
 同一玩家、服务和批次内按任务键修订进度。单独保存采样时间和时序，不把时间拼成批次。以下为虚构的个人在办行节选。
 
 ```json

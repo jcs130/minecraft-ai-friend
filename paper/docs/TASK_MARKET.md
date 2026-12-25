@@ -168,6 +168,24 @@ mycli admin market retire example_site    # 无人在办时撤下；不清除快
 
 用本人当前连接的 `/mycli guild market <任务ID>` 读取 `MC_MARKET_DETAIL`。仅在当前阶段、本人项目预留与场地锁都匹配时，详情顶层给出 `subjectUuid`、`runId`、`step`（从 1 开始）。同时核对 `construction.role=contractor`、`construction.acceptState=in_progress`、`construction.runId`、对应步骤的 `siteState=reserved_self`、`area.worldKey` 和含端点的 `min/max`。旧版场次取 `construction.runId`。换服、换世界、重连或换单后重新读取。
 
+#### 本阶段的只读工程证据
+
+[完整脱敏样例](engineering-receipts.example.json) 包含两次独立的隔离测试结果。第一项是私有详情包，历史验收 1/4，现场已到 3/4。第二项是另行准备的历史查询回包，前缀为 `MC_JOURNAL_RECEIPT `。示例使用测试身份、虚构工地和人工设置的历史时刻，两者不代表同一条连续交付记录。
+
+`/mycli guild engineering <任务ID>` 和 `/mycli guild market <任务ID>` 共用私有详情。仅在本人承包的当前工程阶段，`MC_MARKET_DETAIL` 才可能带 `engineeringEvidence`。范围沿用同包 `steps[]` 中 `index=step` 的 `site` 和 `area`。登录看板、未接单、已交付和旁观场景均无此扩展。旧服或超出 32,768 字节预算时可能缺失，按未核处理。
+
+| 字段 | 客户端处理 |
+|---|---|
+| `schemaVersion=1`、`readOnly=true`、`scope=current_step` | 检查同包的本人、会话、递增序号和预留条件。 |
+| `task`、`runId`、`step`、`site` | 分别匹配顶层 `id`、原始完整场次、从 1 开始的当前阶段，以及该阶段场地。 |
+| `lastCheck` | 同阶段最后一次检查的 `checkedAt`、`reason`、`evidence`。检查未完成扫描时证据可能为空。缺少可靠历史或指向其他阶段时为 `null`。 |
+| `current.status=observed` | `observedAt` 为现场读取结束时刻。仅用 `current.evidence` 指导本次施工。建造、道路、桥梁和红石共用验收的净新增 `added`、`newBlocks`、`newWalkableColumns`、`coveragePercent`、`connected`。红石另有 `missingComponents`、`signalOutputs[]`、`signalOutputsVerified` 和 `signalOutputsRequired`。 |
+| `current.status=unknown` | 仅给 `reason`，例如 `not_at_site`、`area_unloaded`、`scan_busy`、`site_changed_during_scan`。不得以历史值补空或按零缺料推断。 |
+
+时间统一使用 Unix 毫秒。现场读取沿用生存到场和已加载区块限制，正式验收优先。详情只读已有的通断记录，不开启输入窗口、不追加样本、不改变进度或失败次数。施工、换场、换阶段、重连后丢弃缓存并重查，扫描期间失去身份或预留匹配会丢弃旧响应。即使四路已齐也不能据此认定已验收或交单。交单后查[本人原场次历史](GUILD_CONTRACT_RUNS.md)。
+
+#### 施工权限与验收
+
 施工前在现场用 `/mycli protect place <x> <y> <z> --json` 查实际落点。拆除用 `break`，交互用 `use`。单点和批量查询带本人 `subjectUuid`。批量结果需完整，`groups[].indices` 指向去重后的目标，区间从 0 开始且含两端。仅对本次查询世界、动作和坐标匹配的 `allow_likely` 尝试操作。未知、拒绝或限频时停止。场地预留和保护预查均不授予地权，最终由实际事件裁决。
 
 工程 `MC_MARKET_CHECK` 与忙碌或限频时的 `MC_MARKET_VERIFY` 也带本人、场次和当前阶段。按会话、序号、任务、本人、场次、阶段关联完整私有包。拒绝通知和 `summaryOnly` 聊天摘要不可代替验收。复核前一阶段失败时，以 `evidence.failedEarlierStep` 识别证据对应阶段。

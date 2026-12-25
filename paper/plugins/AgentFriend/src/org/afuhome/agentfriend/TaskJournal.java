@@ -160,6 +160,23 @@ final class TaskJournal implements Listener {
         boolean json = Arrays.asList(raw).contains("--json");
         List<String> args = new ArrayList<>(Arrays.stream(raw).filter(s -> !s.equals("--json")).toList());
         if (!args.isEmpty() && args.getFirst().equalsIgnoreCase("tasks")) args.remove(1);
+        if (args.size() > 1 && args.getFirst().equalsIgnoreCase("journal") && args.get(1).equalsIgnoreCase("receipt")) {
+            if (args.contains("--help") || args.contains("-h")) {
+                AgentCliCatalog.commandHelp(p, raw);
+                return;
+            }
+            if (!json || raw.length != 5 || args.size() != 4 || !TaskJournalModel.marketKey(args.get(2), args.get(3))) {
+                plugin.communication().error(p, "INVALID_ARGUMENT", "请指定本人市场委托 ID 和完整原场次。",
+                        false, "/mycli journal receipt --help --json");
+                return;
+            }
+            boolean uncertain = DurableConfigStore.historyUncertain(plugin);
+            JsonObject receipt = TaskJournalModel.receipt(p.getUniqueId(), args.get(2), args.get(3),
+                    plugin.taskMarket().journalHistory(p), uncertain);
+            plugin.communication().stamp(p, receipt);
+            p.sendMessage("MC_JOURNAL_RECEIPT " + receipt);
+            return;
+        }
         if (Arrays.stream(raw).anyMatch(s -> s.equals("--help") || s.equals("-h"))) {
             p.sendMessage("/mycli journal [mine|ready|available|history|story|all|guild|skills] [页码] [--json]；journal menu；提交请用当前条目的 journalSubmitCommand。查询不接单、不领奖。");
             return;
@@ -183,7 +200,7 @@ final class TaskJournal implements Listener {
             out.addProperty("subjectUuid", p.getUniqueId().toString()); out.addProperty("scope", "self");
             out.addProperty("availableScope", "mainline_and_eligible_market");
             out.addProperty("historyScope", "native_records_in_journal");
-            out.addProperty("storageUncertain", Boolean.TRUE.equals(DurableConfigStore.audit(plugin).get("commitUnknown")));
+            out.addProperty("storageUncertain", DurableConfigStore.historyUncertain(plugin));
             plugin.communication().stamp(p, out);
             if (gui) { menu(p, out, filter, page); return; }
             if (json) {
