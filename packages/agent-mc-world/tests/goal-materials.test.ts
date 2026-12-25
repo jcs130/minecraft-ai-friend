@@ -275,3 +275,37 @@ it('does not infer a carried floor from other actors, storage, title text, group
   expect(pickupRequirement({...step,do:'补齐物资',judgment:'背包中 minecraft:feather >= 50'},registry)).toEqual({item:'feather',required:50});
   expect(pickupRequirement({...step,do:'拾取羽毛'},{})).toBeUndefined();
 });
+
+it('separates a handoff floor from the earlier inventory check, then releases it after delivery',async()=>{
+  const {recordGoalJudgment,goalPlanSummary,goalPlanDoneIssue}=await import('../core/goal-plan.ts');
+  const registry={feather:{}};
+  const g=goal({kind:null,text:'交货，之前缺8根'},'羽毛达到约定数量并当面交接');
+  const s=g.plan.steps[0]!;
+  s.do='凑足50根羽毛后与 旅人 确认交付';
+  const earlier=goal({slot:2},'背包中 feather >= 35');
+  const needs=()=>goalRequirements([earlier,g],i=>i==='feather',()=>undefined,[],[],registry);
+  expect(needs()).toMatchObject([{item:'feather',required:50}]);
+  const wrong='仓库还有十六根。旅人离线，无法当面交接羽毛。改天再来。';
+  expect(recordGoalJudgment(g.plan,1,wrong,110)).toMatchObject({ok:false,incomplete:true});
+  const clone=structuredClone(g);
+  Object.assign(clone.plan.steps[0]!,{state:'judged',completedAt:111,evidence:{judgedAt:111,note:wrong}});
+  expect(goalPlanDoneIssue(clone.plan)).toContain('reopen');
+  expect(goalPlanSummary(clone.plan).completed).toBe(0);
+  expect(recordGoalJudgment(g.plan,1,'对方之前离线，回来后已当面交接，旅人确认收到50根羽毛。',120)).toMatchObject({ok:true});
+  expect(needs()).toMatchObject([{item:'feather',required:35}]);
+  expect(goalPlanDoneIssue(g.plan)).toBeNull();
+});
+it('never accepts an offline or merely attempted physical handover as a receipt',async()=>{
+  const {recordGoalJudgment}=await import('../core/goal-plan.ts');
+  for(const criterion of ['对方确认接收并交付完成','旅人确认并交接羽毛','羽毛已当面交接']) {
+    const g=goal({kind:null},criterion);
+    g.plan.steps[0]!.do='与旅人确认是否仍需羽毛并当面交接';
+    for(const note of ['人不在线，无法当面交接','已丢在地上，未确认收到','等对方上线后再交付','已备齐，准备当面交付','对方尚未确认收到，等上线','我已发消息，等他来取','已交付，但对方没有收到']) {
+      expect(recordGoalJudgment(g.plan,1,note,117),note).toMatchObject({ok:false,incomplete:true});
+    }
+    expect(recordGoalJudgment(g.plan,1,'亲自送达，旅人已签收',119)).toMatchObject({ok:true});
+  }
+  const survey=goal({kind:null},'询问能否当面交接并记录状态');
+  survey.plan.steps[0]!.do='询问对方能否当面交接';
+  expect(recordGoalJudgment(survey.plan,1,'当面交接须等下次上线，已记录',112)).toMatchObject({ok:true});
+});

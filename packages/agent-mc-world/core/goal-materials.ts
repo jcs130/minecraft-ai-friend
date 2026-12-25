@@ -47,6 +47,18 @@ export function pickupRequirement(step: MinecraftGoal['plan']['steps'][number], 
   if(item) return {item,required:target.required};
 }
 
+/** A collection-then-handoff instruction reserves a floor only while
+ * pending. It is not an inventory check at handoff time: after delivery the
+ * items should already be gone. Require both halves and an exact name. */
+function handoffFloor(step:MinecraftGoal['plan']['steps'][number], registry?:Readonly<Record<string,unknown>>) {
+  if (!registry || !step.judgment || !/交付|交接|签收/u.test(step.judgment)) return;
+  const hit=/^(?:凑足|凑齐|备齐|集齐|备足|攒够|收集)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:后|再|并|，)\s*(.{1,64})$/u.exec(step.do?.trim()??'');
+  if(!hit || !/交付|交接|交给|递交|移交/iu.test(hit[3]!) || /(?:无需|不必|不用|是否|能否|取消|暂不|失败|拒绝|箱|仓库)/u.test(hit[3]!)) return;
+  const label=hit[2]!;
+  const item=Object.hasOwn(registry,label)?label:stockLabels(registry).get(label);
+  if(item && (step.judgment.includes(label) || step.judgment.includes(zhName(item)))) return {item,required:Number(hit[1])};
+}
+
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
 export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill, activeProjects:readonly string[] = [],
   remaining:readonly {item:string; need:number}[] = [], registry?:Readonly<Record<string,unknown>>) {
@@ -90,7 +102,7 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
       // Narrow migration for old unstructured goals. Never parse narrative, coordinates,
       // previous stock, or arbitrary numbers as requirements.
       if (lines || step.verify?.length || !step.judgment) continue;
-      const m = (gathering ? carriedCriterion(step.judgment) : null) ?? pickupRequirement(step,registry);
+      const m = (gathering ? carriedCriterion(step.judgment) : null) ?? pickupRequirement(step,registry) ?? handoffFloor(step,registry);
       if (m) include(m.item,m.required);
     }
   }
