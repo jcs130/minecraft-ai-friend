@@ -4,6 +4,7 @@ import { itemsInReach } from './inventory.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { itemCustomName } from './item-display.ts';
 import { chooseRoutineFood, isRoutineFoodStack, type FoodStack } from './nutrition.ts';
+import { readWorldIdentity } from './world-scope.ts';
 import type { SkillCall } from './skills.ts';
 
 // The same native action serves explicit meals, combat and routine checkpoints.
@@ -11,7 +12,96 @@ import type { SkillCall } from './skills.ts';
 // change alone does not make a previously refused custom stack usable.
 type Reading = { stock: string; hunger: number; hungerChanged?: boolean;
   namedNoDebit?: { attempts: number; at: number } };
-const unconfirmed = new WeakMap<Bot, Map<string, Reading | null>>();
+// A count delta, hand swap, hunger tick or a different item with the same
+// base id does not change the outcome of a particular component variant.
+type Trial = 'ate' | 'unchanged';
+interface Meals {
+  scope: string;
+  pending: Map<string, Reading | null>;
+  trials: Map<string, Trial>;
+}
+const sessions = new WeakMap<Bot, Meals>();
+const exclusions = new WeakMap<Bot, (stack:FoodStack)=>boolean>();
+/** A pack can exclude a positively identified collectible on this connection.
+ * No display string is interpreted as a server rule by the generic client. */
+export function registerMealExclusion(bot:Bot, excludes:(stack:FoodStack)=>boolean) {
+  exclusions.set(bot,excludes);
+}
+export function mealExcluded(bot:Bot, stack:FoodStack):boolean {
+  return exclusions.get(bot)?.(stack)===true;
+}
+export function reservedFoodOnly(bot:Bot, name:string, stacks:readonly FoodStack[]):boolean {
+  if(!exclusions.has(bot))return false;
+  const matches=stacks.filter(s=>s.name===name&&s.count>0);
+  return matches.length>0&&matches.every(s=>mealExcluded(bot,s));
+}
+export function mealScope(bot: Bot): string {
+  const w = readWorldIdentity(bot);
+  return JSON.stringify([w.key ?? w.dimensionType, w.revision, bot.username]);
+}
+function history(bot: Bot, write: true): Meals;
+function history(bot: Bot, write?: false): Meals | undefined;
+function history(bot: Bot, write = false): Meals | undefined {
+  const h = sessions.get(bot);
+  if (!h && !write) return;
+  const scope = mealScope(bot);
+  if (h?.scope === scope) return h;
+  if (!write) return;
+  const next: Meals = { scope, pending: new Map(), trials: new Map() };
+  sessions.set(bot, next);
+  return next;
+}
+
+export function namedMealKey(stack: FoodStack): string | undefined {
+  const name = itemCustomName(stack);
+  return name ? stack.name + '/' + carriedItemVariant(stack, name) : undefined;
+}
+
+/** Called only after checking both the same hand and synchronized server totals. */
+export function noteMealTrial(bot: Bot, key: string | undefined, result: Trial): void {
+  if (!key || !canRead(bot)) return;
+  const { trials } = history(bot, true);
+  trials.delete(key);
+  if (trials.size >= 96) trials.delete(trials.keys().next().value!);
+  trials.set(key, result);
+}
+
+export function mealVariant(bot: Bot, stack: FoodStack): 'plain' | 'unknown' | Trial {
+  const key = namedMealKey(stack);
+  if (!key) return 'plain';
+  return history(bot)?.trials.get(key) ?? 'unknown';
+}
+
+/** A modded stack sharing a vanilla id is a possible probe, not a food reserve.
+ * Keep per-stack evidence so one failed variant cannot hide an ordinary stack. */
+export function mealReserveStock(bot: Bot, stacks: readonly FoodStack[]): FoodStack[] {
+  const foods = bot.registry?.foodsByName ?? {};
+  return stacks.map(stack => {
+    if (!foods[stack.name] || (!mealExcluded(bot,stack) && (!itemCustomName(stack) || mealVariant(bot, stack) === 'ate'))) return stack;
+    return { name: stack.name, count: stack.count, unconfirmedFood: true };
+  });
+}
+
+export function namedMealBlocked(bot: Bot, item: string, stacks: readonly FoodStack[]): boolean {
+  const matching = stacks.filter(s => s.name === item && s.count > 0);
+  return !!matching.length && matching.every(s => mealVariant(bot, s) === 'unchanged');
+}
+
+/** Prefer ordinary stock, then a proven variant. Only an intentional explicit
+ * probe may retry the same variant after an observed zero-effect use. */
+export function usableMealStacks<T extends FoodStack>(bot: Bot, stacks: readonly T[], explicitProbe = false): T[] {
+  const plain: T[] = [], proven: T[] = [], unknown: T[] = [], unchanged: T[] = [];
+  for (const s of stacks) {
+    if (s.count <= 0 || mealExcluded(bot,s)) continue;
+    switch (mealVariant(bot, s)) {
+      case 'plain': plain.push(s); break;
+      case 'ate': proven.push(s); break;
+      case 'unknown': unknown.push(s); break;
+      case 'unchanged': if (explicitProbe) unchanged.push(s); break;
+    }
+  }
+  return [...plain, ...proven, ...unknown, ...unchanged];
+}
 
 // A different component variant is new evidence even at the same total count.
 // Splitting stacks or moving them between hands is not.
@@ -31,7 +121,7 @@ function canRead(bot: Bot): boolean {
 }
 
 export function pauseAutomaticMeal(bot: Bot, item: string, noDebit = false): void {
-  const held = unconfirmed.get(bot) ?? new Map<string, Reading | null>();
+  const held = history(bot, true).pending;
   // Use the final synchronized totals, including offhand. Ambiguous loss itself
   // must not unlock the next use, and moving a stack between slots changes nothing.
   if (canRead(bot)) {
@@ -44,25 +134,35 @@ export function pauseAutomaticMeal(bot: Bot, item: string, noDebit = false): voi
       ? { attempts: 1 + (refusal?.attempts ?? 0), at: Date.now() } : refusal;
     held.set(item, { stock, hunger: bot.food, ...(namedNoDebit ? { namedNoDebit } : {}) });
   } else held.set(item, null);
-  unconfirmed.set(bot, held);
 }
 
 /** A new explicit attempt is possible after a short backoff. Never infer
  * permanent inedibility. A new stock fingerprint opens it immediately. */
 export function namedMealRetryMs(bot: Bot, item: string, stacks: readonly FoodStack[], now = Date.now()): number {
-  const read = unconfirmed.get(bot)?.get(item);
+  const read = history(bot)?.pending.get(item);
   if (!read?.namedNoDebit || read.namedNoDebit.attempts < 2 || now < read.namedNoDebit.at ||
       !canRead(bot) || read.stock !== stockOf(stacks, item)) return 0;
   return Math.max(0, read.namedNoDebit.at + 60_000 - now);
 }
 
 export function confirmMeal(bot: Bot, item: string): void {
-  unconfirmed.get(bot)?.delete(item);
+  history(bot)?.pending.delete(item);
 }
 
 export function pausedMeals(bot: Bot, stacks: readonly FoodStack[], options?: { readOnly: boolean }): Set<string> {
-  const saved = unconfirmed.get(bot);
-  if (!saved?.size) return new Set();
+  const record = history(bot);
+  if (!record && !exclusions.has(bot)) return new Set();
+  const saved = record?.pending;
+  const excluded = new Set<string>();
+  if (record?.trials.size || exclusions.has(bot)) {
+    const usable = new Set<string>();
+    for (const s of stacks) if (s.count > 0) {
+      if (bot.registry?.foodsByName?.[s.name] && (mealExcluded(bot,s) || mealVariant(bot, s) === 'unchanged')) excluded.add(s.name);
+      else usable.add(s.name);
+    }
+    for (const id of usable) excluded.delete(id);
+  }
+  if (!saved?.size) return excluded;
   // A dry run can describe the current pause without committing a new baseline or clearing evidence.
   const held = options?.readOnly ? new Map(saved) : saved;
   if (canRead(bot)) {
@@ -77,15 +177,16 @@ export function pausedMeals(bot: Bot, stacks: readonly FoodStack[], options?: { 
     // behind fresh ordinary food for both routine and combat selection.
     // Special supplies such as a low-health golden apple serve a different need.
     const foods = bot.registry?.foodsByName ?? {};
-    const ordinary = new Set(stacks.filter(stack => isRoutineFoodStack(stack, foods)).map(stack => stack.name));
+    const ordinary = new Set(stacks.filter(stack => isRoutineFoodStack(stack, foods)
+      && mealVariant(bot, stack) !== 'unchanged').map(stack => stack.name));
     const alternative = [...ordinary].some(name => !held.has(name));
-    const paused = new Set<string>();
+    const paused = excluded;
     for (const [item, read] of held) {
       if (read?.namedNoDebit || !read?.hungerChanged || (alternative && ordinary.has(item))) paused.add(item);
     }
     return paused;
   }
-  return new Set(held.keys());
+  return new Set([...held.keys(), ...excluded]);
 }
 
 /** A confirmed inventory is evidence of stock only. A routine item is not a consumption receipt. */
@@ -98,10 +199,11 @@ export function mealSnapshot(bot: Bot, synced: boolean) {
   const routine: FoodStack[] = [];
   for (const stack of stacks) {
     if (!Number.isSafeInteger(stack.count) || stack.count < 1 || !isRoutineFoodStack(stack, foods)) continue;
-    if (held.has(stack.name)) paused += stack.count;
-    else {
+    const variant = mealVariant(bot, stack);
+    if (held.has(stack.name) || mealExcluded(bot,stack) || variant === 'unchanged') paused += stack.count;
+    else if (variant !== 'unknown') {
       candidates += stack.count;
-      if (/^[a-z_]{1,26}$/.test(stack.name) && !itemCustomName(stack)) routine.push(stack);
+      if (/^[a-z_]{1,26}$/.test(stack.name)) routine.push(stack);
     }
   }
   // Never ask the emergency selector to pick from the full inventory here.
@@ -121,7 +223,12 @@ export function routineMeal(bot: Bot, recovering = false, reserve?: ReadonlyMap<
   const stacks = itemsInReach(bot);
   const held = pausedMeals(bot, stacks);
   const foods = bot.registry?.foodsByName ?? {};
-  const available=stacks.filter(s=>!held.has(s.name));
+  const available = usableMealStacks(bot, stacks.filter(s => !held.has(s.name) && !!foods[s.name]));
+  const pick = (list: readonly FoodStack[]) => {
+    // A server collectible can have a better vanilla score than real food.
+    const ordinary = list.filter(s => isRoutineFoodStack(s, foods) && mealVariant(bot,s) !== 'unknown');
+    return chooseRoutineFood(hunger, ordinary.length ? ordinary : list, foods);
+  };
   // At 17/20 an injured player still cannot regenerate naturally. Prefer
   // spare food, but a goal must not prevent a life-saving meal.
   const hunger = recovering && bot.food===17 ? 16 : bot.food;
@@ -129,11 +236,11 @@ export function routineMeal(bot: Bot, recovering = false, reserve?: ReadonlyMap<
     const counts = new Map<string, number>();
     for (const s of available) counts.set(s.name,(counts.get(s.name)??0)+s.count);
     const spare=available.filter(s=>isRoutineFoodStack(s,foods) && counts.get(s.name)!>(reserve.get(s.name)??0));
-    const preferred = chooseRoutineFood(hunger,spare,foods);
+    const preferred = pick(spare);
     if (preferred) return preferred;
     if (bot.food>6 && !recovering) return null;
   }
-  return chooseRoutineFood(hunger,available,foods);
+  return pick(available);
 }
 
 /**
@@ -148,7 +255,7 @@ export function emergencyStarvationMeal(bot: Bot): string | null {
   const stacks = itemsInReach(bot);
   const held = pausedMeals(bot, stacks);
   if (held.has('golden_apple')) return null;
-  const apple = stacks.find(s => s.name === 'golden_apple' && s.count > 0 && !itemCustomName(s));
+  const apple = stacks.find(s => s.name === 'golden_apple' && s.count > 0 && !mealExcluded(bot,s) && !itemCustomName(s));
   return apple ? 'golden_apple' : null;
 }
 

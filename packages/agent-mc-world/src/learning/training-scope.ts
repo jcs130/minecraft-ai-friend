@@ -168,7 +168,7 @@ const executionCodes = new Set([
   'craft-ingredients-short', 'swim-low-oxygen', 'swim-no-loaded-route', 'swim-left-water',
   'noSupport', 'noStand', 'sealed', 'pathfinder-no-path', 'pathfinder-planning-stalled',
   'target-not-ready', 'target-not-visible', 'route-obstructed', 'route-timeout', 'control-no-progress',
-  'food-consumption-unconfirmed', 'interaction-hand-unavailable',
+  'food-not-consumable', 'food-consumption-unconfirmed', 'interaction-hand-unavailable',
   'attack-target-unconfirmed', 'shore-boat-prep-required', 'water-open-sea-no-boat', 'fishing-no-bite',
 ]);
 const runtimeCodes = new Set(['swim-oxygen-unknown','swim-water-unknown','inventory-read-unconfirmed','inventory-click-sync',

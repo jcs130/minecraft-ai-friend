@@ -229,7 +229,7 @@ import { skillHarvest, REPLANT_SEEDS } from './skills-harvest.ts';
 import { reachCell, withMovementPosture } from './travel.ts';
 import {
   ANVIL_BLOCKS, STATION_FIND_R, WINDOW_SETTLE_MS, containerStacks, findContainers, findStationCell,
-  furnaceDoneAt, knownChestNote, noContainerNearby, openNearbyContainer, openStationWindow,
+  furnaceDoneAt, knownChestNote, takeMissRemaining, takeShortageText, noContainerNearby, openNearbyContainer, openStationWindow,
   openWindowGuarded, orderForStow, orderForTake, putIntoStation, rememberChest, rememberWindow,
   recentStorageRouteFailure, storageHistoryNote,
   slotStack, smeltPerItemMs, stationItemFacts, type GenericWindow,
@@ -2647,7 +2647,7 @@ export class Executor {
     count: number; at: number; why: string;
     from: { x: number; y: number; z: number; dimension: string } | null;
     inventoryStamp: string | null;
-    takeProof?: 'not-container' | 'missing-item';
+    takeProof?: 'not-container' | 'missing-item' | 'recent-miss';
     admissionRule?: string;
     admissionInventoryStamp?: string | null;
     admissionTargetBlock?: string | null;
@@ -3071,6 +3071,7 @@ export class Executor {
     const refused = refusal(tunnelPrecheckHold?.text, tunnelPrecheckHold?.rule ?? 'tunnel.geometry', 'correction')
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')
+      ?? refusal(takeEvidenceHold?.proof === 'recent-miss' ? takeEvidenceHold.text : null, 'take.recent-miss', 'wait')
       ?? refusal(duplicate?.text, 'queue.pending')
       // A queued landing may follow a future flight. Only preflight an immediate takeover.
       ?? refusal(mode === 'now' && task.steps[0]?.skill === 'land' && botForInspection
@@ -3671,7 +3672,7 @@ export class Executor {
   /** A named take target must agree with loaded block data and a fresh window read. */
   private takeEvidenceNote(steps: readonly SkillCall[], now: number): {
     text: string; retryAfterMs: number; step: Extract<SkillCall, { skill: 'take' }>;
-    proof: 'not-container' | 'missing-item';
+    proof: 'not-container' | 'missing-item' | 'recent-miss';
   } | null {
     const bot = this.opts.getBot();
     if (!bot?.entity?.position || typeof bot.blockAt !== 'function') return null;
@@ -3699,7 +3700,16 @@ export class Executor {
           retryAfterMs: 8_000, step, proof: 'not-container' };
       }
       if (!step.item) continue;
-      const rec = this.chestBook()?.get(dimensionOf(bot), target);
+      const book = this.chestBook();
+      const rec = book?.latestContents?.(dimensionOf(bot),target) ?? book?.get(dimensionOf(bot),target);
+      const explicitSourceOnly = !step.pick && !bot.currentWindow && steps.slice(0,index).every(s=>s.skill==='goto')
+        && Array.isArray(step.at) && step.at.length === 3 && step.at.every(Number.isSafeInteger);
+      const remaining = explicitSourceOnly && rec?.name === block.name ? takeMissRemaining(bot,rec,step.item,now) : 0;
+      if (remaining) return {
+        proof:'recent-miss', retryAfterMs:remaining, step,
+        text:'刚开窗核对过该箱，未取到 '+step.item+'。未重走或重开，原队列保留。'
+          +takeShortageText(bot,book,step.item,now)+'若已补货，可单独 use 开箱复查；窗口更新即可取。'
+      };
       if (!rec?.observedAt || now - rec.observedAt > 30_000 || hasItem(rec, step.item, bot?.registry)) continue;
       return { text: `容器 (${target.x},${target.y},${target.z}) 上次开窗未见${zhName(step.item)}；这不是当前内容的确认，本次开窗会重新核验`,
         retryAfterMs: 8_000, step, proof: 'missing-item' };

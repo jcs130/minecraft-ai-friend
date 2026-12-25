@@ -102,6 +102,19 @@ test('ordinary moving summaries compare confirmed travel progress without anchor
   }
   const read=(s:ReturnType<typeof sample>,args:Record<string,unknown>={mode:'summary'})=>
     movingSummaryPoll('run',args,s.reply,s.facts,1100);
+  const disclosure=new ObservationDisclosure();
+  const verified=(s:ReturnType<typeof sample>, step=0, at=1100, args={})=>disclosure.reviewRead(
+    disclosure.epoch,'world',3,'mc_observe',args,
+    {data:{...s.reply.data,summaryPoll:'advancing_travel',travelSample:{task:146,step}}},s.facts,false,at);
+  assert.equal(verified(sample(460)),'yield');
+  assert.equal(verified(sample(460),1),'normal');
+  assert.equal(verified(sample(460),0,9800),'normal');
+  assert.equal(verified(sample(460),0,1100,{cursor:'next'}),'normal');
+  for (const change of [(s:any)=>s.facts.decision.state.food=5,(s:any)=>s.facts.decision.state.danger.hostileCount++,
+    (s:any)=>s.facts.decisionStability.route.journeyReason='cue',(s:any)=>s.facts.liveQueue.running.id++,
+    (s:any)=>s.reply.data.readout.remainingCount=3,(s:any)=>s.reply.data.next_safe_read={}]) {
+    const unsafe=sample(460); change(unsafe); assert.equal(verified(unsafe),'normal');
+  }
   const first=read(sample(460))!;
   assert.equal(first.key.length,64);
   for(const z of [457,455,453,451,449,447,445,443]){
@@ -338,4 +351,33 @@ test('the alternative only applies to a successful plain summary in the same epo
   assert.equal(g.recordForTurn(g.epoch,'another',{},repeatHere,f,1500),'normal');
   assert.equal(g.recordForTurn(g.epoch,'another',{}, {...repeatHere,next_safe_read:{}},f,1600),'normal');
   assert.equal(g.available(1601),true);
+});
+
+test('mixed reads count once per decision wave; fresh, paged, delayed and intervening writes never retire a turn',()=>{
+  const g=new ObservationDisclosure(), facts={liveQueue:{running:null,hold:null,waiting:[],observedAt:100},readiness:{at:100}};
+  const data={mode:'summary',status:'reused',changed:false,query_anchor:[0,1,2]};
+  const review=(r:number,tool='mc_observe',args={},out:unknown=data,scope='id',epoch=g.epoch)=>
+    g.reviewRead(epoch,scope,r,tool,args,{data:out},facts,true,100);
+  const warm=()=>{
+    g.finishEvidence();
+    for(let i=0;i<8;i++) assert.equal(review(1),'normal');
+    assert.equal(review(2,'mc_bag'),'normal');
+    assert.equal(review(3,'mc_goal'),'normal');
+    assert.equal(review(4,'mc_knowledge'),'decide');
+    assert.equal(review(4,'mc_options'),'normal');
+    assert.equal(review(5,'mc_options'),'normal');
+  };
+  warm();assert.equal(review(6),'yield');
+  for(const args of [{cursor:'next'},{detail:'full'},{format:'dense'}]) {
+    warm();assert.equal(review(6,'mc_observe',args),'normal');
+  }
+  for(const other of [{...data,changed:true},{...data,next_safe_read:{}},{...data,query_anchor:[4,1,2]}]) {
+    warm(); assert.equal(review(6,'mc_observe',{},other),'normal');
+  }
+  for(const tool of ['mc_goal','mc_command','mc_memory','mc_do','mc_chat']){
+    warm();assert.equal(review(6,tool,{revise:{}}),'normal');
+    assert.equal(review(7),'normal');
+  }
+  warm();assert.equal(review(6,'mc_observe',{},data,'new'),'normal');
+  warm();const first=g.epoch;g.reset();assert.equal(review(6,'mc_observe',{},data,'id',first),'normal');
 });

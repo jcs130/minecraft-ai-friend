@@ -5,7 +5,7 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
-import { namedPauseShortage } from './goal-materials.ts';
+import { goalStockReadings, goalStockText, namedPauseShortage } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -304,7 +304,7 @@ import { CombatSession } from './combat.ts';
 
 import { ordinaryFullMeal, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
 import { emergencyRations, emergencyTake, inReach as rationInReach } from './emergency-supply.ts';
-import { automaticMealStep, emergencyStarvationMeal, mealSnapshot, pausedMeals, routineMeal } from './auto-meal.ts';
+import { registerMealExclusion, automaticMealStep, emergencyStarvationMeal, mealReserveStock, mealSnapshot, pausedMeals, routineMeal } from './auto-meal.ts';
 
 import {
   BowController,
@@ -2752,8 +2752,10 @@ export class MinecraftWorld implements World {
     const stacks = [...snap.inventory,
       ...(offhand?.count === undefined ? [] : [{ name: offhand.name, count: offhand.count }])];
     const bot = this.bridge?.bot;
-    const paused = bot?.inventory && snap.invSynced ? pausedMeals(bot, itemsInReach(bot), { readOnly: true }) : undefined;
-    return renderFoodReserveReadout(stacks, bot?.registry?.foodsByName ?? {}, snap.invSynced,
+    const live = typeof bot?.inventory?.items==='function' && snap.invSynced && inventoryReadConfirmed(bot) ? itemsInReach(bot) : undefined;
+    const paused = live && bot ? pausedMeals(bot, live, { readOnly: true }) : undefined;
+    return renderFoodReserveReadout(bot && live ? mealReserveStock(bot, live) : stacks,
+      bot?.registry?.foodsByName ?? {}, snap.invSynced,
       includeIds ? name => `${zhName(name)} (${name})` : zhName, bot?.registry?.itemsByName ?? {}, paused);
   }
 
@@ -2944,8 +2946,11 @@ export class MinecraftWorld implements World {
     const goals = attention.ordered;
     const pendingBills = new Set<string>();
     const supply = snap.invSynced ? this.currentGoalMaterials(true,goals,pendingBills) : [];
-    const materials = snap.invSynced ? currentSupplySummary(supply,
-      verifiedStock(goals,this.goalInventoryContext())) + pendingBillNote(pendingBills) : '';
+    const verified = snap.invSynced ? verifiedStock(goals,this.goalInventoryContext()) : [];
+    const materials = snap.invSynced ? [
+      currentSupplySummary(supply,verified) + pendingBillNote(pendingBills),
+      goalStockText(this.liveGoalStock(goals), [...supply, ...verified]),
+    ].filter(Boolean).join('。') : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
       ...this.currentWorldSegments(snap).map(({key,text})=>({key,text})),
       { key: 'queue', text: renderQueue(this.executor?.status() ?? { running: null, waiting: [] }) },
@@ -3230,6 +3235,12 @@ export class MinecraftWorld implements World {
         && !idleWork?.furnace && !idleWork?.parked && !readiness.meal?.pending && !pendingBills.size) {
       const preparation = idlePreparation(bot, snap, supply);
       if (preparation) idleWork = {sampledAtMs:observedAt,...idleWork,preparation};
+    }
+    if (idleWork && idleAndFree && snap.invSynced && !idleWork.goal && !idleWork.meal &&
+        !idleWork.furnace && !idleWork.collaborationWait && (idleWork.inactiveMix || idleWork.obstacle)) {
+      const item = (['fishing_rod','filled_map','writable_book'] as const)
+        .find(id => snap.inventory.some(stack=>stack.name===id && stack.count>0));
+      idleWork = {...idleWork, solo:{night:isNight(snap.timeOfDay), ...(item ? {item} : {})}};
     }
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
@@ -5825,6 +5836,7 @@ export class MinecraftWorld implements World {
       ...(audience.radius === undefined ? {} : { chatRadius: audience.radius }), ...(audience.observedAt ? { chatPolicyObservedAt: audience.observedAt } : {}) } : {};
   }
   protected extensionImportantMessage(_text: string): boolean { return false; }
+  protected extensionMealExcluded?(stack:{name:string;count:number}):boolean;
   protected attachExtension(_bot: Bot): void {}
   /**
    * Server packs may hold native Simple Voice Chat until the body reaches the backend that owns
@@ -5856,12 +5868,26 @@ export class MinecraftWorld implements World {
   protected extensionMemoryConflict(_args: Record<string, unknown>): string | null { return null; }
 
   protected extensionAdmissionNote(_steps: readonly SkillCall[]): string | null { return null; }
+  /** A pack may satisfy a repeated, strictly read-only question from a
+   * scoped server reply. Never feed such a sample to action/ACL validation. */
+  protected extensionReadReplay(_command:string):ToolOutcome|undefined { return; }
   protected extensionCommandAdmission(_command:string):string|null { return null; }
   protected extensionStorageLookupHint():string { return ''; }
   protected extensionMaterialStock():readonly MaterialStockSample[] { return []; }
 
   /** Confirmed, scoped, live design choices only. No discovery, side effects or old receipts. */
   protected extensionMaterialProjects(): readonly string[] { return []; }
+
+  /** Outstanding item units from a scoped, current server receipt. No guesses from goal prose. */
+  protected extensionMaterialNeeds(): readonly {item:string; need:number}[] { return []; }
+
+  private liveGoalStock(goals: readonly MinecraftGoal[]) {
+    if (!goals.length) return [];
+    const registry = this.bridge?.bot?.registry?.itemsByName;
+    const ctx = this.goalInventoryContext();
+    if (!registry || !ctx || ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return [];
+    return goalStockReadings(goals, registry, ctx.world.inventory());
+  }
 
   /** One available item per alternative group, supplied by scoped live requirements. */
   protected extensionMaterialAlternatives(): readonly (readonly string[])[] { return []; }
@@ -6175,7 +6201,7 @@ export class MinecraftWorld implements World {
         memo.set(key,billForSteps(steps ?? []).lines);
       }
       return memo.get(key);
-    },active.length ? active : this.recentBuildForSupplies(all));
+    },active.length ? active : this.recentBuildForSupplies(all),this.extensionMaterialNeeds());
     const groups = this.extensionMaterialAlternatives();
     if (!needs.length && !groups.length) return [];
     // ChestBook keys are scoped by actual realm and then the protocol dimension.
@@ -6429,6 +6455,8 @@ export class MinecraftWorld implements World {
       commandAdmission: command => this.extensionCommandAdmission(command),
       suggestReads: prefix => matchingReadIds(prefix, this.serverQueryDefinitions()),
       routeRead: (command, signal) => {
+        const observed = this.extensionReadReplay(command);
+        if (observed) return Promise.resolve(observed);
         const read = exactServerRead(command, this.serverQueryDefinitions());
         if (!read) return null;
         const denied = this.extensionCommandAdmission(command);
@@ -6734,6 +6762,7 @@ export class MinecraftWorld implements World {
           this.travelSummaryCadence.reset();
         }
         let rotateSummary = false, progressing = false;
+        let travelSample: {task:number;step:number}|undefined;
         let scan: ReturnType<typeof denseScanPlan>;
         const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>): ToolOutcome => {
           if ((rotateSummary || progressing) && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
@@ -6745,7 +6774,7 @@ export class MinecraftWorld implements World {
             const display = { note: note ? next+' '+String(note) : next, ...visible };
             if (JSON.stringify(display).length <= SPATIAL_TOOL_TEXT_CAP) {
               textData = display;
-              data = { ...data, summaryPoll: progressing ? 'advancing_travel' : 'active_combat' };
+              data = { ...data, summaryPoll: progressing ? 'advancing_travel' : 'active_combat', ...(travelSample ? {travelSample} : {}) };
             }
           }
           if (!failed && !scan && !rotateSummary && !progressing && !data.next_safe_read && !data.next_cursor &&
@@ -6959,6 +6988,7 @@ export class MinecraftWorld implements World {
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
             ? { task:currentTask.id,step:currentTask.stepIndex,anchor:currentBotAnchor,...currentTask.travel }
             : undefined);
+          if (progressing && currentTask) travelSample={task:currentTask.id,step:currentTask.stepIndex};
           const surveyCandidate = (parsed.mode === 'sites' || parsed.mode === 'voxels') && !hasCursor && detail === 'summary'
             && !wet && !runningTask && !observationQueue?.hold && !this.combat?.active && !this.reflexes?.environmentOwnerKind
             && Number.isFinite(bot.health) && bot.health > 10 && !bot.currentWindow && !bot.inventory?.selectedItem;
@@ -7440,15 +7470,17 @@ export class MinecraftWorld implements World {
           const pending = new Set<string>();
           const rows = this.currentGoalMaterials(true,undefined,pending);
           const current = this.projectDecisionLine();
-          if (rows.length || pending.size) {
+          const readings = this.liveGoalStock(this.goalTable().list);
+          if (rows.length || pending.size || readings.length) {
             const out = typeof result === 'string' ? {text:result} : result;
             const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
             // Keep the user's original goals, but precede the old plan with live evidence,
             // including when a host delivers only the first part of a long receipt.
             const summary = current ? '施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'
               : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
-            return {...out,text:summary + out.text + '\n' + goalMaterialsText(rows,12) + pendingBillNote(pending),
-              data:{...out.data,goalMaterials:rows,...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+            const stock = [goalStockText(readings,rows,8),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
+            return {...out,text:summary + (stock ? stock + '\n' : '') + out.text,
+              data:{...out.data,goalMaterials:rows,...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
           if (current) {
             const out=typeof result==='string' ? {text:result} : result;
@@ -7631,7 +7663,7 @@ export class MinecraftWorld implements World {
             readout.stamp += '|pending:'+JSON.stringify([...pending]);
           }
           if (rows.length) {
-            readout.text += '\n以当前蓝图余料为准，旧清单勿重复采。' + goalMaterialsText(rows,12);
+            readout.text += '\n以当前目标及蓝图余料为准，旧清单勿重复采。' + goalMaterialsText(rows,12);
             readout.stamp += '|materials:'+JSON.stringify(rows);
             readout.data = {...readout.data, goalMaterials:rows};
           } else if (itemArg) {
@@ -9180,10 +9212,13 @@ export class MinecraftWorld implements World {
         const scope = this.campScope();
         if (scope && this.campStock) {
           try {
-            const known = this.campStock.read(scope,undefined,this.campItem(item),0,4);
-            if (known.records.length) {
-              const trail = known.records.map(({camp,x,y,z,kind,seenAt,openedAt,items})=>({camp,x,y,z,kind,seenAt,openedAt,
-                ...(items ? {itemStacks:items.filter(s=>s.name===this.campItem(item)||s.displayName===item||s.name.endsWith('_'+this.campItem(item)))}:{})}));
+            const id = this.campItem(item);
+            const known = this.campStock.read(scope,undefined,id,0,4);
+            const records = known.records.filter(s => !s.items || !this.chests
+              || (this.chestBook().latestContents?.(snap.dimension,s)?.observedAt ?? 0) <= (s.openedAt ?? 0));
+            if (records.length) {
+              const trail = records.map(({camp,x,y,z,kind,seenAt,openedAt,items})=>({camp,x,y,z,kind,seenAt,openedAt,
+                ...(items ? {itemStacks:items.filter(s=>s.name===id||s.displayName===item||s.name.endsWith('_'+id))}:{})}));
               const facts={...data,campEvidence:trail,more:known.nextOffset!==null};
               return {stamp:JSON.stringify(facts),text:text+riskText+'\n营地上次实测（不计入随身）：'+JSON.stringify(trail),data:facts};
             }
@@ -13163,18 +13198,27 @@ export class MinecraftWorld implements World {
   }
 
   protected mergedStorageRecords(dimension: string): ChestRecord[] {
-    const chestRecs = this.chestBook().uniqueChestsIn(dimension);
+    // The native world is part of the realm key; chest rows use the physics
+    // dimension. Callers may supply either key for the *current* world only.
+    const bot = this.bridge?.bot;
+    const physical = bot?.game?.dimension ? String(bot.game.dimension) : null;
+    const native = bot && physical ? worldDimensionOf(bot) : null;
+    if (physical && dimension !== physical && dimension !== native) return [];
+    const book = this.chestBook();
+    const chestRecs = book.uniqueChestsIn(physical ?? dimension);
     const byPos = new Map<string, ChestRecord>();
     const keyOf = (x: number, y: number, z: number) => `${x},${y},${z}`;
-    for (const r of chestRecs) byPos.set(keyOf(r.x, r.y, r.z), r);
+    for (const r of chestRecs) byPos.set(keyOf(r.x, r.y, r.z), r.dimension === dimension ? r : {...r,dimension});
     const scope = this.campScope();
-    const curDim = this.bridge?.bot?.game?.dimension ? worldDimensionOf(this.bridge.bot) : null;
-    if (scope && this.campStock && (!curDim || curDim === dimension)) {
+    if (scope && this.campStock) {
       try {
         for (const s of this.campStock.openedStorageSites(scope)) {
           if (!s.items || s.openedAt === null) continue;
           const k = keyOf(s.x, s.y, s.z);
           const existing = byPos.get(k);
+          // Do not reintroduce a stale partner of an emptied double chest.
+          const latest = book.latestContents?.(physical ?? dimension,s);
+          if (latest && (latest.observedAt ?? 0) >= s.openedAt) continue;
           if (!existing || (existing.observedAt ?? 0) < s.openedAt) {
             byPos.set(k, {
               x: s.x, y: s.y, z: s.z, dimension,
@@ -14277,6 +14321,7 @@ export class MinecraftWorld implements World {
     });
     installServerChatPolicy(bot, serverSafety, Date.now, command=>this.extensionCommandAdmission(command),
       command=>this.extensionCommandSubmitted(command));
+    if (this.extensionMealExcluded) registerMealExclusion(bot, stack=>this.extensionMealExcluded!(stack));
     this.attachExtension(bot);
     this.hookMessageEvents(bot);
     const detachUses = this.serverActionWait.observeUses(bot._client, (at) =>
@@ -15574,7 +15619,8 @@ export class MinecraftWorld implements World {
     const queue=this.executor?.status(),food=typeof bot.food==='number'?bot.food:null;
     const stacks = itemsInReach(bot), synced = this.bridge?.invSynced === true;
     const need=(this.nutritionNeeds??=new NutritionNeedObserver()).observe({scope:this.journeyScope(),generation:String(this.connectionGeneration),
-      atMs:Date.now(),food,health:typeof bot.health==='number'?bot.health:null,synced,stacks,paused: synced ? pausedMeals(bot, stacks) : undefined,
+      atMs:Date.now(),food,health:typeof bot.health==='number'?bot.health:null,synced,stacks: synced ? mealReserveStock(bot, stacks) : stacks,
+      paused: synced ? pausedMeals(bot, stacks) : undefined,
       foods:bot.registry?.foodsByName??{},knownItems:bot.registry?.itemsByName??{},travelling:!!queue?.running?.travel,pendingMeal:this.executor?.hasPendingEat()??false,
     });
     if(!need)return;

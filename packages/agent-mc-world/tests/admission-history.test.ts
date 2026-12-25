@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { Executor } from '../core/executor.ts';
 import { ServerActionWait } from '../core/server-action-wait.ts';
 import { orderForStow, orderForTake, rememberStorageAccessFailure, rememberStorageWriteFailure } from '../core/containers.ts';
+import { ChestBook } from '../core/chests.ts';
+import { rememberTakeMiss, takeMissRemaining } from '../core/containers.ts';
 import { parseSteps, type SkillCall } from '../core/skills.ts';
 import { methodHarness } from './method-harness.ts';
 
@@ -232,4 +234,44 @@ it('does not end the host turn when a queue is busy or a screenshot is unavailab
     expect(visual).toHaveProperty('failed', true);
     expect(visual).not.toHaveProperty('endsTurn', true);
   } finally { r.close(); }
+});
+
+it('suppresses only a proved empty take until new evidence and prefers the actual stocked source', () => {
+  const r = rig(), bot = r.bot as never;
+  const book = new ChestBook(null).forRealm('a');
+  const dim = 'overworld', a = {x:1,y:64,z:0,name:'chest',d:1}, b = {...a,x:11,d:11}, other = {...a,x:2,d:2};
+  const ctx = {chests:book} as never;
+  const steps = parsed({skill:'take',at:[1,64,0],item:'redstone',count:2});
+  try {
+    (r.exec as any).chestBook = () => book;
+    book.remember(dim,a,[],0,27,'chest');
+    book.remember(dim,b,[{name:'redstone',count:8}],1,27,'chest',{owner:'self'});
+    const now = Date.now();
+    expect(takeMissRemaining(bot,book.get(dim,a),'redstone')).toBe(0);
+    rememberTakeMiss(bot,book,a,'redstone',now);
+    expect(takeMissRemaining(bot,book.get(dim,a),'redstone',now+90_000)).toBe(0);
+    expect(takeMissRemaining(bot,book.get(dim,a),'dirt',now)).toBe(0);
+    const refusal = r.exec.submitDetailed(steps,'append');
+    expect(refusal.rejection?.rule).toBe('take.recent-miss');
+    expect(refusal.receipt).toContain('11,64,0');
+    expect(orderForTake([a,other,b],ctx,bot,'redstone')).toEqual([b,other]);
+    r.bot.game.dimension='the_nether';
+    expect(takeMissRemaining(bot,book.get(dim,a),'redstone',now)).toBe(0);
+    r.bot.game.dimension=dim;
+    book.remember(dim,a,[{name:'redstone',count:2}],1,27,'chest');
+    expect(r.exec.submitDetailed(steps,'append').accepted).toBe(true);
+  } finally { r.exec.shutdown(); }
+});
+
+it('credits only the newer half of a paired container even when the other half used to contain the item', () => {
+  vi.useFakeTimers();
+  try {
+    const book = new ChestBook(null).forRealm('a');
+    const a = {x:1,y:64,z:0}, b = {...a,x:2};
+    book.remember('overworld',a,[{name:'redstone',count:8}],1,54,'chest',{partner:b});
+    vi.setSystemTime(Date.now()+1000);
+    book.remember('overworld',b,[],0,54,'chest',{partner:a});
+    expect(book.latestContents('overworld',a)?.items).toEqual([]);
+    expect(book.forRealm('b').latestContents('overworld',a)).toBeUndefined();
+  } finally { vi.useRealTimers(); }
 });

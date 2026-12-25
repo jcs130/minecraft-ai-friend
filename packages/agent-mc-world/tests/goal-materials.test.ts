@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText } from '../core/goal-materials.ts';
+import { goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText } from '../core/goal-materials.ts';
 import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
 import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { playerCommandTool } from '../core/player-command.ts';
@@ -169,4 +169,29 @@ it('protects a single live construction without guessing across old, ambiguous, 
   expect(w.recentBuildForSupplies([])).toEqual(['shed']);
   sites[0].updatedAt=Date.now()-31*60_000;
   expect(w.recentBuildForSupplies([])).toEqual([]);
+});
+
+it('reconciles conflicting legacy cards from one inventory, without creating a bill, progress or delivery',()=>{
+  const first = goal({slot:1, kind:null, text:'整备箭矢与补给：骨头398已够，羽毛缺16。',plan:{steps:[]}});
+  const second = goal({slot:4, kind:null, text:'身上骨头395根，需等回信',plan:{steps:[]}});
+  const goals = [first,second];
+  const registry = {bone:{},feather:{},oak_log:{}};
+  const bag = new Map([['bone',401]]);
+  const before = JSON.stringify(goals);
+  const current = goalStockReadings(goals,registry,bag);
+  expect(current).toEqual([{item:'bone',carried:401,slots:[1,4]},{item:'feather',carried:0,slots:[1]}]);
+  expect(goalStockText(current,[{item:'feather'}])).toContain('骨头×401');
+  expect(goalStockText(current,[{item:'feather'}])).not.toContain('羽毛');
+  expect(goalRequirements(goals,()=>true,()=>undefined)).toEqual([]);
+  bag.set('bone',8);
+  expect(goalStockReadings(goals,registry,bag)[0].carried).toBe(8);
+  expect(goalStockReadings(goals,registry,undefined)).toEqual([]);
+  expect(goalStockReadings([goal({text:'神秘骨头99',plan:{steps:[]}})],registry,bag)).toEqual([]);
+  expect(JSON.stringify(goals)).toBe(before);
+});
+
+it('uses the signed remaining bill once and never adds it twice to the plan',()=>{
+  const lines = [{item,need:5},{item,need:5},{item:'unknown',need:1},{item:'glass',need:-1}];
+  expect(goalRequirements([],allow,bill,[],lines)).toEqual([{item,required:5,slots:[]}]);
+  expect(goalRequirements([gather],allow,bill,[],lines)[0].required).toBe(53);
 });
