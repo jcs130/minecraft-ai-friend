@@ -1,7 +1,7 @@
 export * from './client/index.ts';
 export { residentialAnchor, type ResidentialGrade } from '../core/blueprint-ground.ts';
 export { roomLayout } from '../core/room-layout.ts';
-export { goalRequirements, goalStockSamples, goalMaterialRows, goalChestLeads, goalMaterialsText, type GoalChestLead, type GoalMaterialRow, type MaterialStockSample } from '../core/goal-materials.ts';
+export { goalRequirements, goalStockReadings, goalStockText, type GoalStockReading, goalStockSamples, goalMaterialRows, goalChestLeads, goalMaterialsText, type GoalChestLead, type GoalMaterialRow, type MaterialStockSample } from '../core/goal-materials.ts';
 export { CampStockBook, campScopeKey, bedFoot, type AssetScope } from '../core/camp-stock.ts';
 export * from './contracts/protocol.ts';
 export { getResourceActionContract } from './collect-contract.ts';

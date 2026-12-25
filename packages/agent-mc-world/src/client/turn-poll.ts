@@ -193,7 +193,7 @@ export function createTurnPoll(sha256: (data:string) => string) {
         || typeof state.health!=='number' || !(state.health>10) || typeof state.food!=='number' || !(state.food>6)
         || typeof route.speedBlocksPerSec!=='number' || !(route.speedBlocksPerSec>0)) return;
     // Core exposes swim.travel only on a verified breathable, horizontal leg.
-    const foot=object(d.footing);
+    const foot=object(d.footing ?? object(d.focus)?.footing);
     if (a.skill==='goto') {
       if (danger.water!==false || foot?.kind!=='support' || foot.grounded!==true || object(route.task)?.id!==a.id) return;
     } else if (a.skill!=='swim' || route.surfaceWater!==true) return;
@@ -221,9 +221,74 @@ export function createTurnPoll(sha256: (data:string) => string) {
     movingSummaryPoll, runningQueueSubscription};
 }
 
+// The key does not escape this predicate; the actual host subscriptions
+// still use a host-supplied digest in createTurnPoll.
+const verifiedTravel=createTurnPoll(()=>'local').movingSummaryPoll;
+
 // This governs the next model request only. The SDK still serves every read,
 // including any other calls already issued in the same batch.
 export class ObservationDisclosure {
+  private evidence?: {scope:string;at:number;round:number;reads:number;keys:Map<string,number>};
+
+  finishEvidence() { this.evidence=undefined; }
+
+  /**
+   * Called after delivering a main-decision read. Count read-only rounds, not
+   * calls in a parallel wave. The cue is advisory; only end a poll with typed
+   * evidence of the same reading or measurable safe travel on this very task.
+   * Neither a network error nor a write can serve as such evidence.
+   */
+  reviewRead(epoch:number, scope:string|undefined, round:number|undefined, name:string, args:Dict,
+    reply:{data?:unknown;failed?:boolean;execution?:unknown}, facts:unknown, reused=false,
+    now=Date.now()):'normal'|'decide'|'yield' {
+    if (epoch!==this.epoch || typeof round!=='number' || !Number.isSafeInteger(round)) return 'normal';
+    const d=object(reply.data),read=object(d?.readout);
+    const observed=name==='mc_observe';
+    const readOnly=observed || name==='mc_bag' || name==='mc_queue' || name==='mc_options'
+      || name==='mc_guide' || name==='mc_help' || name==='mc_tool_help' || name==='mc_knowledge'
+      || (name==='mc_goal' && !Object.keys(args).length)
+      || (name==='mc_query' && Object.keys(args).every(k=>k==='requestId'))
+      || (name==='mc_memory' && ['get','search','list'].includes(String(args.action)));
+    if (!scope || !readOnly || reply.failed || reply.execution || args.cursor!=null || args.format==='dense'
+        || args.detail==='full' || args.full || d?.next_safe_read!=null || d?.next_cursor!=null
+        || read?.continuationAvailable===true || !Number.isFinite(now)) {
+      this.finishEvidence(); return 'normal';
+    }
+    const current=this.evidence;
+    if (current?.scope===scope && round<current.round) return 'normal';
+    const e=current && current.scope===scope && now>=current.at && now-current.at<=30_000
+      ? current : {scope,at:now,round:-1,reads:0,keys:new Map<string,number>()};
+    this.evidence=e;
+    const firstInRound=round!==e.round;
+    if (firstInRound) { e.round=round; e.reads++; }
+    e.at=now;
+    const f=object(facts), q=object(f?.liveQueue), task=object(q?.running);
+    const sample=object(d?.travelSample);
+    if (observed && d?.summaryPoll==='advancing_travel' && task?.skill==='goto' && sample
+        && sample.task===task.id && sample.step===task.stepIndex && d.changed===true
+        && verifiedTravel(scope,args,reply,facts,now)) return 'yield';
+    // No player text, commands or memory contents are retained. A repeated
+    // request alone is not sufficient. The engine must also confirm reuse.
+    if (observed && d && Array.isArray(d.query_anchor) && d.query_anchor.length===3
+        && d.query_anchor.every(Number.isSafeInteger) && (d.detail??'summary')==='summary'
+        && ['summary','sites','rays','voxels'].includes(String(d.mode))
+        && Object.keys(args).every(k=>['mode','detail','at','rays','radius','sites'].includes(k))) {
+      const key=JSON.stringify([d.mode,d.query_anchor,canonical(args)]);
+      const last=e.keys.get(key);
+      if (key.length<=2048 && (last!==undefined || e.keys.size<16)) e.keys.set(key,e.round);
+      const unchanged=d.changed===false && ['unchanged','throttled','reused'].includes(String(d.status));
+      const repeat=unchanged || (read?.scanComplete===true &&
+        (d.summaryPoll==='same_ray_hits' || d.summaryPoll==='same_site_samples'));
+      const ready=object(f?.readiness);
+      if (last!==undefined && last<e.round && e.reads>=6 && repeat &&
+          (reused || d.redundantPoll===true || d.status==='throttled')
+          && q && ready && fresh(q.observedAt,now) && ready.at===q.observedAt && !q.hold
+          && !ready.engaging && !ready.escaping && !ready.submerged && !ready.meal
+          && !ready.commandBusy && ready.windowId==null && !task) return 'yield';
+    }
+    return firstInRound && e.reads===4 && !object(f?.readiness)?.engaging ? 'decide' : 'normal';
+  }
+
   private key = '';
   private samples: { at: number; same: boolean }[] = [];
   private until = 0;
@@ -234,6 +299,7 @@ export class ObservationDisclosure {
 
   reset() {
     this.epoch++;
+    this.finishEvidence();
     this.key = '';
     this.pausedForRepeat = false;
     this.until = 0;

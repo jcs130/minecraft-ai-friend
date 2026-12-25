@@ -37,7 +37,8 @@ export function carriedCriterion(judgment:string|null) {
 }
 
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
-export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill, activeProjects:readonly string[] = []) {
+export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill, activeProjects:readonly string[] = [],
+  remaining:readonly {item:string; need:number}[] = []) {
   const needs = new Map<string,{slots:number[]; floor:number; planned:number}>();
   const projects = new Set<string>();
   function add(item:string, n:number, project:boolean, slot?:number) {
@@ -89,6 +90,9 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
     projects.add(key);
     for (const line of bill(key) ?? []) add(line.item,line.need,true);
   }
+  // A pack may contribute server-confirmed outstanding items. These are a
+  // floor, not another charge for the same plan or permission to spend.
+  for (const line of remaining) add(line.item, line.need, false);
   return [...needs].map(([item,n])=>({item,slots:n.slots,required:Math.max(n.floor,n.planned)}));
 }
 
@@ -277,4 +281,75 @@ export function currentSupplySummary(rows:readonly GoalMaterialRow[], verified:R
   const header=live.length ? '当前已满足 '+live.map(r=>zhName(r.item)+' '+r.carried+'/'+r.required).join('、')+
     '。勿再为此求料，旧缺口不作数。' : '';
   return header+goalMaterialsText(rows.filter(b=>!live.some(r=>r.item===b.item)),8);
+}
+
+export interface GoalStockReading { item: string; carried: number; slots: number[] }
+const lexicons = new WeakMap<object, Map<string,string|null>>();
+
+/** Index registry translations once. A mention selects a *read*, never a
+ * threshold, a reservation or credit for delivery. Ambiguous labels are ignored. */
+function stockLabels(registry:Readonly<Record<string,unknown>>) {
+  let ids = lexicons.get(registry);
+  if (ids) return ids;
+  ids = new Map();
+  for (const id of Object.keys(registry)) {
+    if (!/^[a-z0-9_]{2,64}$/u.test(id)) continue;
+    const label = zhName(id);
+    if (!/^[\u3400-\u9fff]{1,20}$/u.test(label)) continue;
+    ids.set(label, ids.has(label) ? null : id);
+  }
+  lexicons.set(registry, ids);
+  return ids;
+}
+
+export function goalStockReadings(
+  goals: readonly Pick<MinecraftGoal,'slot'|'status'|'text'|'target'|'plan'>[],
+  registry: Readonly<Record<string,unknown>>,
+  // Absence means no usable observation. Only a confirmed empty map means zero.
+  carried: ReadonlyMap<string,number> | undefined,
+): GoalStockReading[] {
+  if (!carried || !goals.length) return [];
+  const rows = new Map<string,GoalStockReading>();
+  const labels = stockLabels(registry);
+  for (const goal of goals) {
+    if (goal.status === 'paused') continue;
+    const include = (id?: string | null) => {
+      const item = id?.replace(/^minecraft:/u,'');
+      if (!item || !Object.hasOwn(registry,item)) return;
+      const count = carried.get(item) ?? 0;
+      if (!Number.isSafeInteger(count) || count < 0) return;
+      const row = rows.get(item) ?? { item, carried:count, slots:[] as number[] };
+      if (!row.slots.includes(goal.slot)) row.slots.push(goal.slot);
+      rows.set(item,row);
+    };
+    include(goal.target);
+    for (const step of goal.plan?.steps ?? []) {
+      for (const v of step.verify ?? []) if (v.source === 'inventory') include(v.item);
+    }
+    // Legacy textual cards often disagree about current stock. Only exact
+    // registry ids or an unambiguous quantity-adjacent name identify a read.
+    // No number in these strings is copied into the structured projection.
+    for (const part of [goal.text, goal.target]) {
+      if (!part) continue;
+      for (const m of part.slice(0,640).matchAll(/(?:^|[^a-z0-9_])(?:minecraft:)?([a-z][a-z0-9_]{1,63})(?![a-z0-9_])/gu))
+        include(m[1]);
+      for (const m of part.slice(0,640).matchAll(/([\u3400-\u9fff]{1,32})\s*(?:[≥≤=×x:+：]|>=|<=)?\s*\d+/gu)) {
+        const name = m[1]!.replace(/(?:还缺|缺少|现有|缺|还差|剩余|剩|约有|共|需|约)$/u,'');
+        for (let i = Math.max(0,name.length-20); i < name.length; ++i) {
+          const suffix = name.slice(i);
+          if (!labels.has(suffix)) continue;
+          if (i === 0 || /(?:随身|背包|包中|身上|带有|手上|现有|收集|需|还差|缺|有|补|带|留|余|备|取|存|剩|凑齐|备足)$/u.test(name.slice(0,i)))
+            include(labels.get(suffix));
+          break; // never fall back to a shorter ambiguous suffix
+        }
+      }
+    }
+  }
+  return [...rows.values()].slice(0,24);
+}
+
+export function goalStockText(readings: readonly GoalStockReading[], accounted: readonly { item:string }[], limit=5): string {
+  const names = new Set(accounted.map(r => r.item));
+  const shown = readings.filter(r => !names.has(r.item)).slice(0,limit);
+  return shown.length ? '当前背包（目标原文为旧记录）'+shown.map(r=>zhName(r.item)+'×'+r.carried).join('、') : '';
 }

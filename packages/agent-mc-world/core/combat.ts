@@ -63,7 +63,7 @@ import { SkillBlocked } from './skill-context.ts';
 import { heldInventoryCursor, itemsInReach } from './inventory.ts';
 import { inventoryStackKind } from './inventory-click-sync.ts';
 import { RISKY_FOODS } from './nutrition.ts';
-import { pausedMeals } from './auto-meal.ts';
+import { mealVariant, pausedMeals, usableMealStacks } from './auto-meal.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import {
   RANGED_EXIT_RANGE,
@@ -2382,7 +2382,7 @@ export class CombatSession {
     if (bot.currentWindow || bot.inventory.selectedItem || !inventoryReadConfirmed(bot)) return null;
     const carried = itemsInReach(bot);
     const held = pausedMeals(bot, carried);
-    const items = carried.filter(item => !held.has(item.name));
+    const items = usableMealStacks(bot, carried.filter(item => !held.has(item.name) && (item.name === 'golden_apple' || !!bot.registry?.foodsByName?.[item.name])));
     if ((bot.health ?? 20) <= 10) {
       const apple = items.find((item) => item.name === 'golden_apple' && item.count > 0);
       if (apple) return apple;
@@ -2392,7 +2392,8 @@ export class CombatSession {
     return items.filter((item) => item.count > 0 && foods[item.name]
       && !RISKY_FOODS.has(item.name) && item.name !== 'golden_apple'
       && item.name !== 'enchanted_golden_apple')
-      .sort((a, b) => (foods[b.name]?.foodPoints ?? 0) - (foods[a.name]?.foodPoints ?? 0))[0] ?? null;
+      .sort((a, b) => Number(mealVariant(bot,a)==='unknown') - Number(mealVariant(bot,b)==='unknown')
+        || (foods[b.name]?.foodPoints ?? 0) - (foods[a.name]?.foodPoints ?? 0))[0] ?? null;
   }
 
   private cancelCombatFood(bot: Bot): void {

@@ -26,6 +26,7 @@ export function stepDecision(outcome: 'ok'|'noop'|'partial'|'fail'|'skip'|'cut',
     'pathfinder-planning-stalled': 'No native movement was issued during this interval. Inspect current height, support and route entrances or choose an observed waypoint. This does not prove physical immobilization, a frozen server, or that all routes are unreachable.',
     'navigation-location-changed': 'The server relocated the player or changed worlds. The old physical route was released. Read the current world and landing before choosing a new route for the original goal; do not replay old coordinates as a retry or infer a collision failure.',
     'protection-denied': 'If server-protected, use another target and do not bypass; if locally preserved as an unverified built block or workstation you intentionally want to remove, use excavate with built:"remove" (or storage:"remove" for a single container) on that cell.',
+    'food-not-consumable': 'This server item is not a food supply. Use a different, edible stack.',
     'food-consumption-unconfirmed': 'Read current inventory, hand and nutrition after synchronization; do not replay an unconfirmed consumption.',
     'attack-target-unconfirmed': 'Read the original attack receipt and fresh entity observations. Lost tracking does not establish death or kill credit; do not replay an unknown attack.',
   };
@@ -37,5 +38,5 @@ export function stepDecision(outcome: 'ok'|'noop'|'partial'|'fail'|'skip'|'cut',
     retryable: false, retry_after: null, continue_when: code?.startsWith('protection.rule.')
       ? 'The server refused this placement. Choose a permitted site or verify changed permissions before trying again.'
       : code ? conditions[code] ?? null : null,
-    next_safe_read: { tool: code === 'food-consumption-unconfirmed' || code === 'inventory-click-sync' ? 'mc_bag' : 'mc_queue', arguments: {} }, ...details };
+    next_safe_read: { tool: code === 'food-not-consumable' || code === 'food-consumption-unconfirmed' || code === 'inventory-click-sync' ? 'mc_bag' : 'mc_queue', arguments: {} }, ...details };
 }

@@ -1,8 +1,8 @@
 import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CombatSession } from '../core/combat.ts';
-import { automaticMealStep, pauseAutomaticMeal, routineMeal } from '../core/auto-meal.ts';
-import { mealReadiness, mealSnapshot, namedMealRetryMs, pausedMeals } from '../core/auto-meal.ts';
+import { registerMealExclusion, usableMealStacks, automaticMealStep, pauseAutomaticMeal, routineMeal } from '../core/auto-meal.ts';
+import { mealReadiness, mealReserveStock, mealSnapshot, namedMealRetryMs, pausedMeals } from '../core/auto-meal.ts';
 import { precheckStep, type PrecheckDeps } from '../core/precheck.ts';
 import { renderFoodReserveReadout } from '../core/nutrition.ts';
 import { consumeHeldFood, skillEat } from '../core/skills-craft.ts';
@@ -98,11 +98,12 @@ it('keeps the same unconfirmed cod behind fresh food after another meal and late
   const r = rig(16);
   r.cod.count = 1;
   Object.assign(r.cod, { customName: 'Eel' });
-  r.bag.push(r.stack('cooked_beef', 2));
-  expect(routineMeal(r.bot)).toBe('cod'); // Lower overflow would normally win.
+  // A named catch remains a possible probe when nothing else is available.
+  expect(routineMeal(r.bot)).toBe('cod');
   r.tick();
   await vi.advanceTimersByTimeAsync(5_000);
   expect(r.consume).toHaveBeenCalledTimes(1);
+  r.bag.push(r.stack('cooked_beef', 2));
   expect(routineMeal(r.bot)).toBe('cooked_beef');
   r.bot.food = 20;
   r.observe();
@@ -336,4 +337,95 @@ it.each(['confirmed', 'no debit', 'no nutrition'] as const)('uses offhand food w
   expect(equip).not.toHaveBeenCalled();
   expect(r.consume).not.toHaveBeenCalled();
   if (mode !== 'confirmed') expect(pausedMeals(r.bot, [beef])).toContain(beef.name);
+});
+
+it('keeps a zero-effect component variant on hold across quantity changes, including in combat',async()=>{
+  const r=rig(8);
+  Object.assign(r.cod,{customName:'Prize catch'});
+  const p=expect(skillEat(r.bot,'cod')).rejects.toMatchObject({code:'food-consumption-unconfirmed'});
+  await vi.advanceTimersByTimeAsync(3500);
+  await p;
+  r.cod.count=4;
+  vi.setSystemTime(Date.now()+900_000);
+  r.bot.food=5;
+  expect(routineMeal(r.bot)).toBeNull();
+  const combat=Object.create(CombatSession.prototype) as {combatFood(bot:Bot):{name:string}|null};
+  expect(combat.combatFood(r.bot)).toBeNull();
+  expect(precheckStep(r.bot,{skill:'eat',item:'cod'},{} as PrecheckDeps)).toMatchObject({level:'hard'});
+  await expect(skillEat(r.bot,'cod')).rejects.toThrow('未重试');
+  expect(r.consume).toHaveBeenCalledTimes(1);
+  const ordinary=r.stack('cod');
+  r.bag.push(ordinary);
+  expect(routineMeal(r.bot)).toBe('cod');
+  expect(combat.combatFood(r.bot)).toBe(ordinary);
+  r.consume.mockImplementationOnce(async()=>{ordinary.count--;r.bot.food+=2});
+  const next=skillEat(r.bot,'cod');
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(await next).toContain('5 → 7');
+  expect(routineMeal(r.bot)).toBeNull();
+  Object.assign(r.cod,{customName:'Other recipe'});
+  expect(routineMeal(r.bot)).toBe('cod');
+});
+
+it('prefers ordinary rations and accepts a separately confirmed renamed recipe', async()=>{
+  const r=rig(13);
+  const stew=Object.assign(r.stack('cooked_beef',2),{customName:'Special meal'});
+  r.bag.push(stew);
+  expect(routineMeal(r.bot)).toBe('cod');
+  const combat=Object.create(CombatSession.prototype) as {combatFood(bot:Bot):{name:string}|null};
+  expect(combat.combatFood(r.bot)).toBe(r.cod);
+  r.consume.mockImplementationOnce(async()=>{stew.count--;r.bot.food=20});
+  const next=skillEat(r.bot,'cooked_beef');
+  await vi.advanceTimersByTimeAsync(3500);
+  expect(await next).toContain('13 → 20');
+  r.bot.food=10;
+  expect(routineMeal(r.bot)).toBe('cooked_beef');
+});
+
+it('reports a mixed supply by actual stack and never carries a rejection into another world', async () => {
+  const r = rig(16);
+  Object.assign(r.cod, { customName: 'Eel', count: 4 });
+  const steak = r.stack('cooked_beef', 2);
+  r.bag.push(steak);
+  expect(routineMeal(r.bot)).toBe('cooked_beef');
+  const failed = expect(skillEat(r.bot, 'cod')).rejects.toMatchObject({code:'food-consumption-unconfirmed'});
+  await vi.advanceTimersByTimeAsync(5_000);
+  await failed;
+  r.bag.pop();
+  r.bag.push(r.stack('cod', 2));
+  const view = renderFoodReserveReadout(mealReserveStock(r.bot, r.bag), r.bot.registry.foodsByName, true);
+  expect(view).toContain('常规 2 个');
+  expect(view).toContain('未确认');
+  r.bag.pop();
+  expect(routineMeal(r.bot)).toBeNull();
+  Object.assign(r.bot, { game: { dimension: 'the_nether' } });
+  expect(routineMeal(r.bot)).toBe('cod');
+});
+
+it('ignores a zero-debit observation when the world changed before the receipt', async () => {
+  const r = rig(9);
+  Object.assign(r.cod, { customName: 'Eel' });
+  r.consume.mockImplementationOnce(async () => { Object.assign(r.bot, { game: { dimension: 'another' } }); });
+  const failed = expect(skillEat(r.bot, 'cod')).rejects.toThrow('切换世界');
+  await vi.advanceTimersByTimeAsync(5_000);
+  await failed;
+  expect(routineMeal(r.bot)).toBe('cod');
+});
+
+it('isolates pack-declared collectibles from food on every path, including mixed stacks with the same id', async()=>{
+  const {bot,cod,stack,bag,consume}=rig(4);
+  registerMealExclusion(bot,x=>x===cod);
+  expect(routineMeal(bot)).toBeNull();
+  expect(mealSnapshot(bot,true)?.candidates).toBe(0);
+  expect(mealReserveStock(bot,bag)[0]?.unconfirmedFood).toBe(true);
+  expect(usableMealStacks(bot,[cod],true)).toEqual([]);
+  await expect(skillEat(bot,'cod')).rejects.toThrow(/本服不能/);
+  expect(consume).not.toHaveBeenCalled();
+  const other=stack('cod',3);
+  bag.push(other);
+  expect(usableMealStacks(bot,bag.filter(x=>x.name==='cod'))).toEqual([other]);
+  expect(pausedMeals(bot,bag).has('cod')).toBe(false);
+  expect(mealSnapshot(bot,true)?.candidates).toBe(3);
+  expect(routineMeal(bot)).toBe('cod');
+  const plain=rig(5);expect(routineMeal(plain.bot)).toBe('cod');
 });

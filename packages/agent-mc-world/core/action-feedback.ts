@@ -288,7 +288,7 @@ export function breathingCue(state: ActionReadiness['submerged']): string | unde
 export function actionStateText(
   sample: LiveQueueSample | undefined, readiness: ActionReadiness | undefined, now = Date.now(), prefix = 'mc',
   activePlan?: {stepCount:number},
-  menu?: { observationPaused?: boolean },
+  menu?: { observationPaused?: boolean; continuingChoice?: string },
 ): string | null {
   const live = (at: number) => now >= at && now - at < 10_000;
   const q = sample && live(sample.observedAt) ? sample : undefined;
@@ -447,9 +447,25 @@ export function actionStateText(
   const group = ready?.collaboration;
   const available = q && !running && !q.waiting.length && !q.hold && !urgent && steps===undefined
     && ready?.windowId==null && !ready?.commandBusy && !ready?.escaping && !menu?.observationPaused;
-  if (available && ready?.pausedGoalsOnly) {
+  // This replaces, rather than appends to, generic parked-goal text. Do not
+  // interpolate model/player text or offer actions while another owner holds.
+  const choice = menu?.continuingChoice;
+  const next = choice==='fish' ? '就近安全水边钓一份口粮'
+    : choice==='map' ? '用随身地图补绘一处空白'
+    : choice==='book' ? '把走通的路记到随身书里'
+    : choice==='night' ? '能睡则睡，或在安全处补给'
+    : choice==='prepare' ? '用已有物资准备下一步'
+    : choice==='progress' ? '续当前目标或补一个前提'
+    : choice==='independent' ? '先单独补给或实地探路' : undefined;
+  if (available && next && ready && q.observedAt===ready.at && !ready.engaging && !ready.meal
+      && (!group || group.phase==='defer') && !ready.gates?.some(g=>(g.tool==='do'||g.tool==='mc_do')
+        && (g.busy || g.occupied || (g.until??0)>now))) {
+    const keep = choice==='progress'||choice==='prepare' ? '' : '保留挂起事项。';
+    groupShown = hint(keep+'已空闲多轮。允许自主且无停等约定时，本轮用 '+prefix+'_do '+next+'。');
+  }
+  if (!groupShown && available && ready?.pausedGoalsOnly) {
     groupShown = hint('表内目标均暂停。遵守停手或等待约定；无约定且可自主游玩时，本轮开始一件独立短事，按实效验收。') || hint('表内目标均暂停，保留约定。');
-  } else if (group && available && now<group.expiresAt
+  } else if (!groupShown && group && available && now<group.expiresAt
       && Number.isSafeInteger(group.slot) && group.slot>0 && group.slot<100) {
     const other = group.other;
     const wait = group.phase==='waiting' ? '邀约待答' : '协作条件待核';
@@ -460,14 +476,14 @@ export function actionStateText(
       hint(head+'，未约定等时'+task) || hint(head+'，'+task) || hint(head);
   }
   const blocked = ready?.blockedGoalsOnly;
-  if (available && !ready?.pausedGoalsOnly && !group && blocked?.length && blocked.length<=5
+  if (!groupShown && available && !ready?.pausedGoalsOnly && !group && blocked?.length && blocked.length<=5
       && blocked.every(id=>Number.isSafeInteger(id) && id>0 && id<100)) {
     const head=blocked.map(id=>'#'+id).join('/')+' 受阻';
     groupShown = hint(head+'。换办法补前提，仍无解可做独立事项。遵守等候约定。') ||
       hint(head+'，先补前提，遵守等候约定。') || hint(head);
   }
   const mix = ready?.inactiveMixGoals;
-  if (available && !ready?.pausedGoalsOnly && !blocked?.length && !group
+  if (!groupShown && available && !ready?.pausedGoalsOnly && !blocked?.length && !group
       && mix && mix.paused.length && mix.blocked.length
       && mix.paused.length + mix.blocked.length <= 5
       && [...mix.paused, ...mix.blocked].every(id => Number.isSafeInteger(id) && id > 0 && id < 100)) {
@@ -478,7 +494,7 @@ export function actionStateText(
   const prior = ready?.afterBlock;
   // A quiet body after a failure is not necessarily waiting on the original
   // action. Preserve all explicit waits and let the owner decide if/when to act.
-  if (available && prior && q.observedAt===ready.at && !breath && !group && !blocked?.length
+  if (!groupShown && available && prior && q.observedAt===ready.at && !breath && !group && !blocked?.length
       && !ready.pausedGoalsOnly && !ready.meal?.pending && Number.isSafeInteger(prior.slot)
       && prior.slot>=1 && prior.slot<=99 && ready.at-prior.at>=60_000 && now-prior.at<15*60_000) {
     groupShown = hint('上次受阻已'+Math.floor((now-prior.at)/60_000)+'分。#'+prior.slot+' 未完。无停等约定时可换办法补前提。');

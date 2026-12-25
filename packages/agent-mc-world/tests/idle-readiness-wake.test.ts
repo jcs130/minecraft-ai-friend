@@ -303,3 +303,31 @@ it('bounds autonomous recovery separately from read-only retries and respects cu
   policy.reset();
   expect(policy.takeIdleRecovery(f(1_300_000),1_300_000)).toBeUndefined();
 });
+
+it('keeps a low-rate autonomous choice after three idle attempts without overriding waits or crossing worlds', () => {
+  const policy=new IdleReadinessWakePolicy({initialIdleMs:10_000,retryAfterCueMs:20_000,recheckAfterRetryMs:25_000});
+  for(const nowMs of [0,10_000,30_000]) policy.sample({nowMs,ready:true,busy:false});
+  const f=(at:number):any=>({world:{key:'world'},performanceActivity:{mode:'idle',scopeId:'body',observedAt:at},
+    liveQueue:{observedAt:at,running:null,hold:null,waiting:[]},readiness:{at,gates:[]},
+    idleWork:{sampledAtMs:at,inactiveMix:{paused:[1],blocked:[2]},solo:{item:'fishing_rod'}}});
+  for(const t of [120_000,300_000,600_000]) expect(policy.takeIdleRecovery(f(t),t,true,true)).toBeDefined();
+  expect(policy.continuingChoice(f(650_000),650_000)).toBe('fish');
+  expect(policy.takeIdleRecovery(f(1_319_999),1_319_999,true,true)).toBeUndefined();
+  const t=1_320_000;
+  for (const hold of [
+    (x:any)=>{x.world.key='elsewhere';},(x:any)=>{x.readiness.gates=[{tool:'do',busy:true}];},
+    (x:any)=>{x.readiness.submerged=true;},(x:any)=>{x.idleWork.meal={};},
+    (x:any)=>{x.liveQueue.hold='owner';},(x:any)=>{x.readiness.collaboration={phase:'waiting'};},
+    (x:any)=>{x.liveQueue.running={};},(x:any)=>{x.idleWork.sampledAtMs--;},
+  ]) {
+    const x=f(t); hold(x);
+    expect(policy.continuingChoice(x,t)).toBeUndefined();
+    expect(policy.takeIdleRecovery(x,t,true,true)).toBeUndefined();
+  }
+  expect(policy.takeIdleRecovery(f(t),t,true)).toBeUndefined();
+  expect(policy.takeIdleRecovery(f(t),t,true,true)?.note).toContain('钓竿');
+  expect(policy.takeIdleRecovery(f(t),t,true,true)).toBeUndefined();
+  expect(policy.takeIdleRecovery(f(54_000_000),54_000_000,true,true)?.attempt).toBe(5);
+  policy.reset();
+  expect(policy.continuingChoice(f(t),t)).toBeUndefined();
+});

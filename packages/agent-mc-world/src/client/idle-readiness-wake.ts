@@ -55,22 +55,53 @@ export class IdleReadinessWakePolicy {
 
   private preparationIssued = false;
   private recoveryIndex = 0;
+  private recoveryScope?:string;
+  /**
+   * Use an existing host decision, including a regular tick, without starting
+   * another timer, another model call or any body action. Time spent with an
+   * explicit hold does not count. Only return a closed, non-executable hint.
+   */
+  continuingChoice(facts: WorldRequestFacts | null | undefined, now=Date.now()) {
+    const b = facts?.performanceActivity, w = facts?.idleWork, q = facts?.liveQueue, r = facts?.readiness;
+    if (!this.retryIssued || this.idleSinceMs == null || this.recoveryIndex < 1 || !b || !w || !r || !q
+        || !this.recoveryScope || this.recoveryScope !== JSON.stringify([facts?.world?.key,b.scopeId])
+        || b.mode!=='idle' || b.inventoryRecovery || b.parkedBoatId!=null || !Number.isFinite(now-b.observedAt)
+        || now<b.observedAt || now-b.observedAt>10_000 || b.observedAt-this.idleSinceMs<120_000
+        || b.observedAt!==r.at || r.at!==w.sampledAtMs || r.at!==q.observedAt
+        || r.windowId!=null || r.engaging || r.escaping || r.commandBusy || r.meal || r.submerged
+        || r.gates?.some(g=>(g.tool==='mc_do'||g.tool==='do')&&(g.busy||g.occupied||(g.until??0)>now))
+        || q.hold!==null || q.running!==null || q.waiting?.length!==0 || w.furnace || w.meal
+        || w.admissionReview?.length || w.projectHold || w.recheck) return;
+    const partner = w.collaborationWait ?? r.collaboration;
+    if (partner && partner.phase!=='defer') return;
+    if (w.goal && !r.pausedGoalsOnly && !partner) return w.preparation ? 'prepare' as const : 'progress' as const;
+    if (!w.inactiveMix && !w.parked && !w.obstacle && !partner && !w.independentWhileDeferred?.length) return;
+    const solo = w.parked ?? w.solo;
+    if (solo?.night) return 'night' as const;
+    if (solo?.item==='fishing_rod') return 'fish' as const;
+    if (solo?.item==='filled_map') return 'map' as const;
+    if (solo?.item==='writable_book') return 'book' as const;
+    return 'independent' as const;
+  }
   /**
    * Optional autonomous host escalation after routine reminders stop. Spend a
    * bounded budget on the *body* clock, not on changing prompts or goal edits.
    * Caller must respect operator stops, exclusive waits and worker ownership.
    */
-  takeIdleRecovery(facts: WorldRequestFacts | null | undefined, now: number, canExplore = false) {
-    const delay = [120_000, 300_000, 600_000][this.recoveryIndex];
+  takeIdleRecovery(facts: WorldRequestFacts | null | undefined, now: number, canExplore = false, continuous = false) {
+    // One-shot consumers keep the original three attempts. Persistent owners
+    // may re-evaluate on an existing heartbeat, at most once per 12 minutes.
+    const renewal = this.recoveryIndex >= 3 && continuous ? this.continuingChoice(facts,now) : undefined;
+    const delay = renewal ? 720_000 : [120_000, 300_000, 600_000][this.recoveryIndex];
     const b=facts?.performanceActivity, w=facts?.idleWork, r=facts?.readiness, q=facts?.liveQueue;
     if (!delay || !this.retryIssued || this.recheckAfterRetryMs===undefined || this.maxRechecks===0 ||
         this.idleSinceMs==null || this.lastCueAtMs==null || !Number.isFinite(now) ||
         !facts?.world?.key || !b?.scopeId || b.mode!=='idle' || b.inventoryRecovery || b.parkedBoatId!=null ||
         !Number.isFinite(b.observedAt) || now<b.observedAt || now-b.observedAt>10_000 ||
-        b.observedAt-this.idleSinceMs<delay || b.observedAt-this.lastCueAtMs<60_000 ||
+        b.observedAt-this.idleSinceMs<delay || b.observedAt-this.lastCueAtMs<(renewal ? delay : 60_000) ||
         !w || w.sampledAtMs!==b.observedAt || w.furnace || w.meal ||
         !r || r.at!==b.observedAt || r.engaging || r.escaping || r.commandBusy || r.submerged ||
-        r.meal || r.windowId!=null || r.gates?.some(g=>g.tool==='mc_do' && (g.busy || g.occupied)) ||
+        r.meal || r.windowId!=null || r.gates?.some(g=>(g.tool==='mc_do'||g.tool==='do') && (g.busy || g.occupied || (g.until??0)>now)) ||
         !q || q.observedAt!==b.observedAt || q.running!==null || q.hold!==null || q.waiting?.length!==0) return;
     const partner=w.collaborationWait ?? r.collaboration;
     if (partner && partner.phase!=='defer') return;
@@ -82,11 +113,16 @@ export class IdleReadinessWakePolicy {
       w.goal?'保留 #'+w.goal.slot+'，同一步没有身体进展。':'保留暂缓事项，未见变化不重复验收。';
     const option=steps?.length && !partner && !r.pausedGoalsOnly
       ? '按当前库存可选 mc_do '+JSON.stringify({steps})+'。'
-      : w.parked?.item==='fishing_rod'?'有钓竿，可在安全水边补一份口粮。'
-      : canExplore && this.recoveryIndex!==1
+      : renewal==='night'?'天黑了，若有可用床先睡，或在安全处整理补给。'
+      : renewal==='map'?'手边有地图，补绘一处空白，按实际新增像素验收。'
+      : renewal==='book'?'手边有书与笔，记一条亲自走通的路，保留原页。'
+      : renewal==='progress'?'先做当前目标下一步；前提不符就解决一个前提，不重登记。'
+      : (w.parked??w.solo)?.item==='fishing_rod'?'有钓竿，可在安全水边补一份口粮。'
+      : canExplore && this.recoveryIndex%2===0
         ? '可选 mc_do {"explore":{"distance":24,"goal":"核实一条安全返程路线"}}，按实到位置验收。'
         : '从最近确认的安全地标选一个，按 walkOnly 实走一段或就近补齐一项缺料。';
     this.lastCueAtMs=b.observedAt;
+    this.recoveryScope=JSON.stringify([facts.world.key,b.scopeId]);
     return {attempt:++this.recoveryIndex, note:focus+'若有持续自主权限且无停手或原地等候约定，换一件可独立验收的事。'+option};
   }
   private workSample?: {key:string;at:number;count:number;measurement?:string};
@@ -196,6 +232,7 @@ export class IdleReadinessWakePolicy {
     this.rechecks = 0;
     this.preparationIssued = false;
     this.recoveryIndex = 0;
+    this.recoveryScope = undefined;
     this.clearRefusals();
     this.lastRecovery = null;
   }

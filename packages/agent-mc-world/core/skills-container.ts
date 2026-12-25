@@ -31,7 +31,7 @@ import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarge
 import {
   AUTO_CONTAINER_OPEN_LIMIT, clearStorageMenu, clearStorageWriteFailure, containerStacks,
   findContainers, furnaceDoneAt, furnaceReadings, noContainerNearby, openContainerBlock, openNearbyContainer, reachStorageCell,
-  openWindowGuarded, orderForStow, orderForTake, rememberChest, refreshObservedWindow, rememberNonStorageMenu,
+  openWindowGuarded, orderForStow, orderForTake, rememberTakeMiss, takeShortageText, rememberChest, refreshObservedWindow, rememberNonStorageMenu,
   rememberStorageAccessFailure, rememberStorageWriteFailure, slotStack, smeltPerItemMs,
   BREW_BOTTLE_SLOTS, BREW_FUEL_SLOT, BREW_INPUT_SLOT, BREW_PROP_FUEL, BREW_PROP_TIME,
   brewStandText, potionText, windowProp, WINDOW_SETTLE_MS,
@@ -1681,8 +1681,10 @@ export async function takeFromChestAt(
     if (attempted) throw unverifiedWithdrawal(failure ? `${where}（${failure}）` : where);
     if (!missing) throw new SkillBlocked('容器槽位未完整确认，无法判断是否有目标物品。请重新核对窗口',
       [], 'local', 'inventory-read-unconfirmed');
+    if (call.item && !call.pick) rememberTakeMiss(bot,ctx.chests,cell,call.item);
+    const alternative = call.item && !call.pick ? takeShortageText(bot,ctx.chests,call.item) : '';
     throw new SkillBlocked(call.item
-      ? `${where}里没取到${itemAsked(call.item, call.pick)}。${inside}` : `${where}是空的,没东西可取`,
+      ? `${where}里没取到${itemAsked(call.item, call.pick)}。${alternative}${inside}` : `${where}是空的,没东西可取`,
       [], 'local', 'container-selector-unmatched', { status: 'blocked', completed: 0,
         remaining: Number.isFinite(want) ? want : null, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: {} } });
   }
@@ -1989,6 +1991,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         notes.push(`${at} 的源槽位不完整，不能判断是否有目标物`);
         continue;
       }
+      if (!target.entity && !call.pick) rememberTakeMiss(bot,ctx.chests,target,item);
       missing++;
       // 有同 id 的几件而挑选词一件没中:摆出箱里那几件各自是什么,别只说「没有」
       const same = beforeOpen!.items.filter((i) => matchItemName(item, i.name, bot?.registry));

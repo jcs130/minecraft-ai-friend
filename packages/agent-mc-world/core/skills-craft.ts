@@ -1,6 +1,6 @@
 import { ShowPacer, withShowPacer } from './show.ts';
 import { nativeFoodId, poisonMealWarning } from './nutrition.ts';
-import { confirmMeal, namedMealRetryMs, pauseAutomaticMeal } from './auto-meal.ts';
+import { confirmMeal, mealScope, mealVariant, mealExcluded, reservedFoodOnly, namedMealBlocked, namedMealKey, namedMealRetryMs, noteMealTrial, pauseAutomaticMeal, usableMealStacks } from './auto-meal.ts';
 /**
  * 合成、吃喝与换装:craft、eat、equip。
  *
@@ -664,6 +664,7 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
   const held = () => off ? offHandItem(bot) : bot.heldItem;
   const count = (name: string) => itemsInReach(bot).reduce((n, s) => n + (s.name === name ? s.count : 0), 0);
   const bagBefore = count(foodName);
+  const scope = mealScope(bot);
   let namedNoDebit = false;
   const emptyBefore = drink ? count(drink.empty) : 0;
   const entityBefore = bot.entity;
@@ -673,6 +674,7 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     [], 'server', 'food-consumption-unconfirmed');
   const checkState = (): void => {
     checkActive?.();
+    if (mealScope(bot) !== scope) throw unconfirmed('期间已切换世界');
     if (windowChanged || bot.currentWindow || !inventoryReadConfirmed(bot)) {
       throw unconfirmed('期间打开了容器或背包读数尚未同步');
     }
@@ -683,6 +685,11 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     || (off && (off !== offHandItem(bot) || bot.usingHeldItem || bot.inventory.selectedItem))) {
     throw new SkillBlocked(`进食前${off ? '副手' : '主手'}没有确认拿着${zhName(foodName)}，未使用物品`, [], 'server', 'use-hand-changed');
   }
+  if (!drink && held() && mealExcluded(bot,held()!))
+    throw new SkillBlocked('当前堆叠在本服不能作为口粮，未使用。请换普通食物。', [], 'local', 'food-not-consumable');
+  const mealKey = !drink && held() ? namedMealKey(held()!) : undefined;
+  if (mealKey && !confirm && mealVariant(bot, held()!) === 'unchanged')
+    throw unconfirmed('此命名变体上次未扣减且无进食信号，本次未使用；换普通口粮');
   // Native consume also resolves on heldItemChanged. Only the matching own
   // consume status, nutrition or returned drink container can corroborate loss.
   const onStatus = (packet: { entityId: number; entityStatus: number }): void => {
@@ -718,6 +725,9 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
     if (removed !== 1) {
       const remaining = held();
       namedNoDebit = removed === 0 && remaining?.name === foodName && !!itemCustomName(remaining);
+      if (namedNoDebit && remaining && mealKey && namedMealKey(remaining) === mealKey
+          && !confirmed() && bot.food === before && bot.foodSaturation === saturationBefore)
+        noteMealTrial(bot, mealKey, 'unchanged');
       const qualifier = namedNoDebit ? '命名变体未扣减，原版 ID 不能证明可食；换其他口粮或补给。' : '';
       throw unconfirmed(`${qualifier}${zhName(foodName)}随身数量 ${bagBefore} → ${bagAfter}，一次应只消耗一个；饥饿 ${before} → ${bot.food}/20`);
     }
@@ -730,12 +740,13 @@ export async function consumeHeldFood(bot: Bot, foodName: string, checkActive?: 
         : `,但包里的${zhName(drink.empty)}还是 ${emptyAfter} 个`;
       return `喝了${drink.label},${drink.effect}${back}`;
     }
+    noteMealTrial(bot, mealKey, 'ate');
     confirmMeal(bot, foodName);
     noteAte(bot);
     return `吃了一个${zhName(foodName)},饥饿 ${before} → ${bot.food}/20${newEffectText(bot, effectsBefore)}`;
   } catch (error) {
     if (!drink && error instanceof SkillBlocked && error.code === 'food-consumption-unconfirmed'
-      && bot.entity === entityBefore && !(bot.health <= 0)) pauseAutomaticMeal(bot, foodName, namedNoDebit);
+      && bot.entity === entityBefore && !(bot.health <= 0) && mealScope(bot) === scope) pauseAutomaticMeal(bot, foodName, namedNoDebit);
     throw error;
   } finally {
     bot._client?.removeListener('entity_status', onStatus);
@@ -804,10 +815,15 @@ export async function skillEat(bot: Bot, itemName: string, checkActive?: () => v
   }
   // eat 的 item 是完整物品 id。这里不做后缀或模糊匹配，避免把另一样食物替换进来。
   const stacks = itemsInReach(bot);
+  if (!DRINKABLES[itemName] && reservedFoodOnly(bot,itemName,stacks))
+    throw new SkillBlocked('此物品在本服不能作为口粮，未使用。请换普通食物。', [], 'local', 'food-not-consumable');
+  if (!confirm && !DRINKABLES[itemName] && namedMealBlocked(bot, itemName, stacks))
+    throw new SkillBlocked('该命名变体上次未扣减且无进食信号，未重试；换普通口粮。'+(edibleInBag(bot)??''),
+      [], 'local', 'food-consumption-unconfirmed');
   const retryMs = namedMealRetryMs(bot, itemName, stacks);
   if (retryMs) throw new SkillBlocked(`命名 ${itemName} 连续未扣减，未再次使用；换其他口粮或补给。相同存量冷却 ${Math.ceil(retryMs / 1000)} 秒`,
     [], 'server', 'food-consumption-unconfirmed');
-  const matching = stacks.filter(item => item.name === itemName && item.count > 0);
+  const matching = usableMealStacks(bot, stacks.filter(item => item.name === itemName && item.count > 0), confirm);
   const plain = matching.filter(item => !itemCustomName(item));
   const food = plain.find(item => item === bot.heldItem) ?? plain.find(item => item === offHandItem(bot))
     ?? plain[0] ?? matching[0];

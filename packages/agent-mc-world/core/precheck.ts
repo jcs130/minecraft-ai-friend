@@ -19,7 +19,7 @@ import { botMaxHealth } from './entity-threat.ts';
 import { equipDestOf, equippedAlready } from './tools.ts';
 import { itemsInReach, offHandItem, playerInvIn, wornItemNamed } from './inventory.ts';
 import { DRINKABLES } from './item-facts.ts';
-import { namedMealRetryMs, pausedMeals } from './auto-meal.ts';
+import { reservedFoodOnly, namedMealBlocked, namedMealRetryMs, pausedMeals } from './auto-meal.ts';
 import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId, poisonMealWarning } from './nutrition.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
@@ -203,6 +203,12 @@ function precheckEat(
   if (DRINKABLES[call.item]) return null;
   if (bot.food >= 20) return null;
   const paused = pausedMeals(bot, stacks, { readOnly: true });
+  if (reservedFoodOnly(bot,call.item,stacks))
+    return { level:'hard',rule:'eat.unavailable',text:'此物品在本服不能作为口粮。请换普通食物。'+nearbyFoodStorageNote(bot,deps) };
+  if (!call.confirm && namedMealBlocked(bot, call.item, stacks))
+    return { level:'hard',rule:'eat.namedUnconfirmed',
+      text:'同一命名变体未扣减且无进食信号；数量变化不证明可食。换普通口粮，不必关闭自动进食。'
+        + (edibleInBag(bot) ?? '') + nearbyFoodStorageNote(bot,deps) };
   const retryMs = namedMealRetryMs(bot, call.item, stacks);
   if (retryMs > 0) return { level: 'hard', rule: 'eat.namedUnconfirmed',
     text: `命名 ${call.item} 连续未扣减，未再次使用；优先换其他口粮或补给。相同存量冷却 ${Math.ceil(retryMs / 1000)} 秒。` + (edibleInBag(bot) ?? '') };

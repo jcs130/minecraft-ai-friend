@@ -11,6 +11,7 @@ import { assertBlockVisibleForInteraction, blockedBlueprintExit, breakPermission
 import { firstBlockingBlock, interactionBlockVisible } from './perception-sight.ts';
 import { LIQUIDS, PLACE_REACH, blockAtCell, cellText, dimensionOf, nearLavaAt } from './cell-facts.ts';
 import { readWorldIdentity } from './world-scope.ts';
+import { goalStockSamples } from './goal-materials.ts';
 import { isProtectedBuiltBlock, structureProtectionEvidence } from './navigation-stewardship.ts';
 import { isGravityBlock, isSpawnAnchorBlock } from './policy.ts';
 import { isStorageBlock } from './storage-removal.ts';
@@ -483,7 +484,8 @@ export const AUTO_CONTAINER_OPEN_LIMIT = 3;
 const storageObservations = new WeakMap<Bot, Map<string, StorageObservation>>();
 
 function containerKey(bot: Bot, spot: { x: number; y: number; z: number }): string {
-  return `${dimensionOf(bot)}:${spot.x},${spot.y},${spot.z}`;
+  const world = readWorldIdentity(bot);
+  return JSON.stringify([world.key ?? dimensionOf(bot),world.revision,spot.x,spot.y,spot.z]);
 }
 
 function storageRecord(bot: Bot, spot: { x: number; y: number; z: number }): StorageObservation {
@@ -496,6 +498,7 @@ function storageRecord(bot: Bot, spot: { x: number; y: number; z: number }): Sto
   let rec = map.get(key);
   if (!rec) {
     rec = {};
+    if (map.size >= 512) map.delete(map.keys().next().value!);
     map.set(key, rec);
   }
   return rec;
@@ -568,6 +571,37 @@ export function clearStorageWriteFailure(bot: Bot, spot: { x: number; y: number;
   storageObservations.get(bot)?.get(containerKey(bot, spot))?.write?.delete(item);
 }
 
+// A completed, empty selector is stronger evidence than an old chest note.
+// Key by the actual immutable window reading: any new observation (even in
+// the same millisecond) replaces the record and immediately allows a retry.
+const emptyTakeReads = new WeakMap<Bot, WeakMap<ChestRecord, {item:string; scope:string; at:number}>>();
+export function rememberTakeMiss(bot:Bot, book:ChestBook|undefined, cell:Cell, item:string, now=Date.now()):void {
+  const row = book?.get(dimensionOf(bot),cell);
+  if (!row?.observedAt || row.furnace || row.slots !== 27 && row.slots !== 54
+    || !bot.registry?.itemsByName?.[item] || hasItem(row,item,bot.registry)
+    || now < row.observedAt || now-row.observedAt > 5_000) return;
+  let reads = emptyTakeReads.get(bot);
+  if (!reads) { reads = new WeakMap(); emptyTakeReads.set(bot,reads); }
+  reads.set(row,{item,scope:containerKey(bot,row),at:now});
+}
+
+export function takeMissRemaining(bot:Bot, row:ChestRecord | undefined, item:string, now=Date.now()):number {
+  const miss = row && emptyTakeReads.get(bot)?.get(row);
+  if (!row || !miss || miss.item !== item || miss.scope !== containerKey(bot,row)
+    || now < miss.at || hasItem(row,item,bot.registry)) return 0;
+  return Math.max(0,90_000 - (now-miss.at));
+}
+
+/** Give the agent a concrete alternative, not a dump of unrelated slots.
+ * Only confirmed personal stock is suggested for retrieval. */
+export function takeShortageText(bot: Bot, book: ChestBook | undefined, item: string, now=Date.now()): string {
+  if (!book || !bot.registry?.itemsByName?.[item]) return '';
+  const seen = goalStockSamples(book.uniqueChestsIn(dimensionOf(bot)),[],now)
+    .filter(s=>s.item===item).sort((a,b)=>b.checkedAt-a.checkedAt)[0];
+  return seen ? '本人'+seen.source+'上次有 '+item+'×'+seen.count+'，核实再取。'
+    : '暂无已确认的个人存量线索，先看随身差额，换来源或查配方。';
+}
+
 export function orderForTake(
   found: Array<{ x: number; y: number; z: number; name: string; d: number }>,
   ctx: SkillContext,
@@ -583,14 +617,18 @@ export function orderForTake(
   const recentFailures: typeof found = [];
   for (const s of found) {
     if (storageOpenBackoff(bot, s)) continue;
+    const rec = ctx.chests?.latestContents?.(dim, s) ?? ctx.chests?.get(dim, s);
+    if (takeMissRemaining(bot,rec,item)) continue;
     if (chestLidBlocker(bot, s)) { recentFailures.push(s); continue; }
     if (storageHistoryNote(bot, s)) { recentFailures.push(s); continue; }
-    const rec = ctx.chests?.get(dim, s);
-    if (rec && hasItem(rec, item, bot?.registry)) (s.d <= 8 ? nearbyStocked : fartherStocked).push(s);
+    if (rec && hasItem(rec, item, bot?.registry)) {
+      const fresh = rec.observedAt && rec.observedAt <= Date.now() && Date.now()-rec.observedAt <= 30*60_000;
+      (s.d <= 8 ? nearbyStocked : fresh && rec.owner === 'self' ? fartherStocked : fartherUnseen).push(s);
+    }
     else if (!rec) (s.d <= 8 ? nearbyUnseen : fartherUnseen).push(s);
     else knownEmpty.push(s);
   }
-  return uniqueStorage(bot, [...nearbyStocked, ...nearbyUnseen, ...fartherStocked, ...fartherUnseen, ...knownEmpty, ...recentFailures]);
+  return uniqueStorage(bot, [...nearbyStocked, ...fartherStocked, ...nearbyUnseen, ...fartherUnseen, ...knownEmpty, ...recentFailures]);
 }
 
 /** mineflayer 拿错窗口身份时抛的话:「Non-container window used as a container」一族 */

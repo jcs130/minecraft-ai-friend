@@ -6,7 +6,7 @@ export const RISKY_FOODS = new Set([
   'chorus_fruit', 'suspicious_stew', 'ominous_bottle',
 ]);
 
-export interface FoodStack { name: string; count: number }
+export interface FoodStack { name: string; count: number; unconfirmedFood?: boolean }
 export interface FoodValue { foodPoints?: number; saturation?: number }
 /** Vanilla's namespace is optional in Mineflayer registry keys; other namespaces remain distinct. */
 export const nativeFoodId = (id: string): string => id.startsWith('minecraft:') ? id.slice(10) : id;
@@ -65,6 +65,7 @@ export class NutritionNeedObserver {
     this.lastFood=input.food;
     for(const stack of input.stacks){
       if(!Number.isSafeInteger(stack.count)||stack.count<=0)continue;
+      if (stack.unconfirmedFood) { unclassifiedUnits += stack.count; continue; }
       if(!((input.foods[stack.name]?.foodPoints??0)>0)){
         if(!Object.hasOwn(input.knownItems??{},stack.name))unclassifiedUnits+=stack.count;
         continue;
@@ -161,7 +162,7 @@ export function renderFoodReserveReadout(
     if (!Number.isSafeInteger(stack.count) || stack.count <= 0) continue;
     carriedCounts.set(stack.name, (carriedCounts.get(stack.name) ?? 0) + stack.count);
     if (Object.hasOwn(foods, stack.name) && (foods[stack.name]?.foodPoints ?? 0) > 0) {
-      if (paused?.has(stack.name)) { unconfirmed.add(stack.name); continue; }
+      if (stack.unconfirmedFood || paused?.has(stack.name)) { unconfirmed.add(stack.name); continue; }
       totals.set(stack.name, (totals.get(stack.name) ?? 0) + stack.count);
     } else if (Object.hasOwn(knownItems, stack.name)) nonfoods.add(stack.name);
     else unknown.add(stack.name);

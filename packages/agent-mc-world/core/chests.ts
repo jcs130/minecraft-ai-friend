@@ -224,6 +224,18 @@ export class ChestBook {
     return this.map.get(this.key(dimension, p));
   }
 
+  /** A verified 54-slot pair has one inventory. Use the latest complete
+   * observation on either half, never inherit ownership by mere adjacency. */
+  latestContents(dimension: string, p: Cell): ChestRecord | undefined {
+    const rec = this.get(dimension,p);
+    if (rec?.slots !== 54 || !rec.partner) return rec;
+    const other = this.get(dimension,rec.partner);
+    return other?.slots === 54 && sameBlockPos(other.partner,p)
+      && chestBlockName(other) === chestBlockName(rec)
+      && (other.observedAt ?? 0) > (rec.observedAt ?? 0)
+      && (other.observedAt ?? 0) >= (rec.placedAt ?? 0) ? other : rec;
+  }
+
   remember(
     dimension: string,
     p: { x: number; y: number; z: number },
