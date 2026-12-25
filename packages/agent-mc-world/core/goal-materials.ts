@@ -190,9 +190,19 @@ export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly 
   lastDeposit?:(cell:{x:number;y:number;z:number},item:string,checkedAt:number)=>{at:number;count:number}|undefined;
 }):GoalMaterialRow[] {
   const {realm,dimension,now,position}=scope;
-  const missing=new Set(rows.filter(r=>r.missing>0).map(r=>r.item));
-  const best=new Map<string,{lead:GoalChestLead;distance:number}>();
-  const alternatives=new Map<string,GoalChestLead>();
+  const missing=new Map(rows.filter(r=>r.missing>0).map(r=>[r.item,r.missing]));
+  type Candidate={lead:GoalChestLead;distance:number;coverage:number};
+  const best=new Map<string,Candidate>();
+  const alternatives=new Map<string,Candidate>();
+  // If more than one box has transfer evidence, don't send a player to
+  // recheck a few units when another box can cover most of the deficit.
+  // Cap at the need so nearby sufficient boxes still win. No accounting
+  // uses this ranking: even a perfect match remains an unconfirmed lead.
+  const better=(a:Candidate,b:Candidate)=>a.lead.stale!==b.lead.stale?!a.lead.stale:
+    a.coverage!==b.coverage?a.coverage>b.coverage:
+    a.distance!==b.distance?a.distance<b.distance:
+    a.lead.checkedAt!==b.lead.checkedAt?a.lead.checkedAt>b.lead.checkedAt:
+    a.lead.at.join(',')<b.lead.at.join(',');
   const local=realm && dimension && missing.size && Number.isFinite(now)
     ? chests.filter(c=>c.realm===realm && c.dimension===dimension) : [];
   for (const c of observedStorage(local)) {
@@ -216,22 +226,20 @@ export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly 
         &&Number.isSafeInteger(d.count)&&d.count>0&&d.count<=seenCount?d:undefined;
       const lead:GoalChestLead={at:[c.x,c.y,c.z],seenCount,checkedAt,stale,ownership:self?'self':'unverified',
         ...(lastDeposit?{lastDeposit}:{})};
+      const candidate={lead,distance,coverage:Math.min(missing.get(item)!,lastDeposit?.count??0)};
       const prior=best.get(item);
       if(prior){
-        const prefer=prior.lead.stale!==stale?!stale:
-          !!prior.lead.lastDeposit!==!!lastDeposit?!!lastDeposit:
-          prior.distance!==distance?distance<prior.distance:checkedAt>prior.lead.checkedAt;
-        const other=prefer?prior.lead:lead;
-        if(other.lastDeposit&&other.lastDeposit.at>(alternatives.get(item)?.lastDeposit?.at??0))
-          alternatives.set(item,other);
+        const prefer=better(candidate,prior);
+        const other=prefer?prior:candidate,second=alternatives.get(item);
+        if(other.lead.lastDeposit&&(!second||better(other,second)))alternatives.set(item,other);
         if(!prefer)continue;
       }
-      best.set(item,{distance,lead});
+      best.set(item,candidate);
     }
   }
   return rows.map(({lead:_,...row})=>{
     const hit=best.get(row.item);
-    const lead=hit?.lead,other=alternatives.get(row.item);
+    const lead=hit?.lead,other=alternatives.get(row.item)?.lead;
     if(lead?.lastDeposit&&other?.lastDeposit&&row.missing>lead.lastDeposit.count)
       lead.anotherDeposit={at:other.at,count:other.lastDeposit.count};
     return lead?{...row,lead}:row;

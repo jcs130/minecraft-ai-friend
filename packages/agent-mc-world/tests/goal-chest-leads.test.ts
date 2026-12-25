@@ -124,3 +124,20 @@ it('locates the two actual deposits before unrelated contents without consuming,
     expect(leads([near,west,east])[0].lead?.seenCount).toBe(11);
   } finally {db.close();}
 });
+
+it('ranks actual transfer amounts before distance and does not count pre-existing shared stock',()=>{
+  const item='bone',near=chest({x:10}),a=chest({x:18}),b=chest({x:21});
+  const deposits=new Map([[10,5],[18,64],[21,64]]);
+  const containers=[near,a,b].map(c=>({...c,items:[{name:item,count:c===near?45:96}]}));
+  const read=(required:number,boxes=containers)=>goalChestLeads(
+    goalMaterialRows([{item,required,slots:[4]}],[],[]),boxes,
+    {...scope,lastDeposit:(pos,_item,at)=>({count:deposits.get(pos.x)!,at})})[0];
+  for(const boxes of [containers,[...containers].reverse(),[containers[2],containers[0],containers[1]]]){
+    const result=read(111,boxes);
+    expect(result.missing).toBe(111);
+    expect(result.lead?.lastDeposit?.count).toBe(64);
+    expect(result.lead?.anotherDeposit?.count).toBe(64);
+    expect(result.lead?.anotherDeposit?.at).not.toEqual(result.lead?.at);
+  }
+  expect(read(4).lead?.at[0]).toBe(10);
+});
