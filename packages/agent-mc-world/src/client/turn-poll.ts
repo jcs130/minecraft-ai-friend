@@ -5,9 +5,11 @@
  *
  * The agent-mc/v1 projections below are shared with the original client
  * travel-poll contract. Other bodies map their evidence onto the same
- * observation, subscription and horizontal-distance primitives. The caller
+ * observation, subscription and distance primitives. The caller
  * supplies a SHA-256 function so the rules have no host runtime dependencies.
  */
+import {remainingTravelDistance} from '../contracts/travel-distance.ts';
+
 export interface TurnPollSignals {
   backgroundPoll?: {key: string; progress: number};
   repeatReadKey?: string;
@@ -34,7 +36,7 @@ export interface RunningTaskRead {
   context: unknown;
   travel?: {
     destination: readonly number[];
-    position?: {x:number; z:number};
+    position?: {x:number; y?:number; z:number};
   };
 }
 
@@ -74,9 +76,10 @@ export function createTurnPoll(sha256: (data:string) => string) {
 
   function distancePoll(identity: unknown[], target: unknown, pos?: Dict) {
     if (!validTarget(target) || typeof pos?.x !== 'number' || typeof pos.z !== 'number') return;
-    const distance = Math.hypot(pos.x - target[0], pos.z - target[target.length - 1]);
-    if (!Number.isFinite(distance) || distance < 8) return;
-    return {key: keyOf(identity), progress: -Math.floor(distance / 2)};
+    const sample=remainingTravelDistance(target,pos.x,pos.y,pos.z);
+    if (!sample || !Number.isFinite(sample.distance) || sample.distance < 8) return;
+    const key=keyOf(sample.metric==='xz' ? identity : [...identity,'xyz']);
+    return {key, progress: -Math.floor(sample.distance / 2)};
   }
 
   function validTarget(target: unknown): target is number[] {
@@ -95,7 +98,8 @@ export function createTurnPoll(sha256: (data:string) => string) {
     const step = {id, stepIndex, skill, context, destination: travel?.destination};
     const key = subscription(run, scope, step, [], null);
     if (travel?.position) {
-      if (!Number.isFinite(travel.position.x) || !Number.isFinite(travel.position.z)) return;
+      if (!Number.isFinite(travel.position.x) || !Number.isFinite(travel.position.z)
+          || (travel.position.y!==undefined&&!Number.isFinite(travel.position.y))) return;
       const backgroundPoll = distancePoll([key, 'distance'], travel.destination, travel.position);
       if (backgroundPoll) return {backgroundPoll};
     }
@@ -229,7 +233,7 @@ const verifiedTravel=createTurnPoll(()=>'local').movingSummaryPoll;
 // including any other calls already issued in the same batch.
 export class ObservationDisclosure {
   private evidence?: {scope:string;at:number;round:number;reads:number;keys:Map<string,number>};
-  private scans?: {scope:string;key:string;round:number;hits:number};
+  private scans?: {scope:string;world:string;views:Map<string,{revision:string;round:number;hits:number}>};
 
   private board?: {scope:string;at:number;round:number;key:string;hits:number};
 
@@ -322,18 +326,24 @@ export class ObservationDisclosure {
       const safe=q && ready && fresh(q.observedAt,now) && ready.at===q.observedAt && !q.hold
         && q.running===null && Array.isArray(q.waiting) && !q.waiting.length && !ready.engaging
         && !ready.escaping && !ready.submerged && !ready.meal && !ready.commandBusy && ready.windowId==null;
-      // A new pose, selection, world or content revision breaks the streak.
-      // Keep the actual detailed payload and every cursor intact.
-      const hash=(x:unknown)=>typeof x==='string' && /^[a-f0-9]{64}$/u.test(x);
+      // Compare at most two interleaved complete surveys (e.g. exact cells
+      // and a volume). The selection digest includes the origin and bounds.
+      // A changed revision, world, pagination or unsafe state breaks the
+      // evidence. No scan payloads are retained or suppressed.
+      const hash=(x:unknown):x is string=>typeof x==='string' && /^[a-f0-9]{64}$/u.test(x);
       if (!page && safe && read?.protocol==='agent-mc-spatial-read/v1' && read.historical===false
           && read.scanComplete===true && read.continuationAvailable===false
           && typeof read.worldKey==='string' && read.worldKey && hash(read.selection) && hash(read.revision)) {
-        const key=JSON.stringify([read.worldKey,read.selection,read.revision]);
         const old=this.scans;
-        const hits=old?.scope===scope && old.key===key && current===e
-          ? old.hits+Number(old.round<round) : 1;
-        this.scans={scope,key,round,hits};
-        if (firstInRound && hits>=3 && e.reads>=6) return 'yield';
+        const views=old?.scope===scope && old.world===read.worldKey && current===e
+          ? old.views : new Map<string,{revision:string;round:number;hits:number}>();
+        const previous=views.get(read.selection);
+        const same=previous?.revision===read.revision;
+        if (!same && (previous || views.size>=2)) views.clear();
+        const hits=same ? previous.hits+Number(previous.round<round) : 1;
+        views.set(read.selection,{revision:read.revision,round,hits});
+        this.scans={scope,world:read.worldKey,views};
+        if (firstInRound && hits>=3 && e.reads>=6 && [...views.values()].every(v=>v.hits>=2)) return 'yield';
       } else this.scans=undefined;
       return firstInRound && (e.reads===4 || e.reads===8) && safe ? 'decide':'normal';
     }

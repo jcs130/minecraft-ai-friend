@@ -1,5 +1,5 @@
 import type {MinecraftGoal} from './goal-board.ts';
-import {confirmsDelivery} from './goal-plan.ts';
+import {confirmsDelivery, judgmentNeedsReview} from './goal-plan.ts';
 import {zhName} from './names.ts';
 
 const lexicons = new WeakMap<object, Map<string,string|null>>();
@@ -52,4 +52,35 @@ export function outstandingDelivery(goal:MinecraftGoal,registry?:Readonly<Record
     });
   });
   if(!matches)return line;
+}
+
+/** Old plans can have a measured stock check followed by a separate handoff,
+ * without a formal delivery target. Protect what is still carried. This is
+ * never a procurement request, an amount owed or proof of a delivery. */
+export function pendingHandoffStock(goal:MinecraftGoal,registry:Readonly<Record<string,unknown>>):Delivery[] {
+  if(goal.status==='paused'||goal.blueprint||goal.delivery||!goal.plan?.steps)return [];
+  const measured=new Map<string,number>();
+  const holds=new Map<string,number>();
+  for(const step of goal.plan.steps){
+    if(step.state==='verified'&&!step.blocker&&step.evidence&&'verdict' in step.evidence&&step.evidence.verdict==='ok'){
+      for(const v of step.verify??[]){
+        if(v.source!=='inventory'||v.count.op==='<='||!Number.isSafeInteger(v.count.n)||v.count.n<=0)continue;
+        const id=v.item.replace(/^minecraft:/u,'');
+        if(/^[a-z][a-z0-9_]{1,63}$/u.test(id)&&Object.hasOwn(registry,id))measured.set(id,v.count.n);
+      }
+      continue;
+    }
+    if(!measured.size||step.verify?.length||!(step.state==='pending'||judgmentNeedsReview(step)))continue;
+    const action=step.do.trim();
+    if(!action||/取消|放弃|拒绝|无需|不必|不用|不要|不再|不交|暂不|(?:能|是)否|如果|若|备选|改为|箱|仓库|[?？]|\b(?:cancel|not|skip|instead|if|without|storage)\b/iu.test(action))continue;
+    for(const [item,required] of measured){
+      const label=zhName(item);
+      // Keep the item adjacent to the handoff verb. Do not classify
+      // other inventory checks, names inside longer items or titles.
+      const zh=stockLabels(registry).get(label)===item ? '|'+label : '';
+      const noun='(?:(?:minecraft:)?'+item+'(?![a-z0-9_])'+zh+')';
+      if(new RegExp('(?:^|确认|当面|等待|安排|完成|进行|准备|把|将|[\\s，,：:])'+noun+'\\s*(?:的)?(?:当面)?(?:交接|交付|移交|交给|递交|签收)|(?:交接|交付|移交|交给|递交|签收|\\bdeliver\\s+|\\bhand\\s+over\\s+)\\s*'+noun+'(?=$|给|并|后|[\\s，。,:;；])','iu').test(action))holds.set(item,required);
+    }
+  }
+  return [...holds].map(([item,required])=>({item,required}));
 }

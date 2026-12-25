@@ -4059,10 +4059,7 @@ export class MinecraftWorld implements World {
     this.executor = new Executor({
       getBot: () => this.bridge?.bot ?? null,
       chatDispatch: (text, send, context) => this.dispatchServerChat(text, send, context),
-      inventoryCommand: (bot, command, send, signal) => {
-        const match = this.extensionInventoryArrival(command);
-        if (match) return this.commandInventoryArrival.send(bot, match, this.serverQueryMessageSequence, send, signal);
-      },
+      inventoryCommand: (bot, command, send, signal) => this.dispatchInventoryCommand(bot,command,send,signal),
       admissionCheck: steps => this.restrictedWorld() ?? this.extensionAdmission(steps),
       report: (r) => this.onTaskReport(r),
       log,
@@ -5830,6 +5827,10 @@ export class MinecraftWorld implements World {
   protected extensionMessage(_text: string): boolean { return false; }
   /** Server-position feedback after player/private chat provenance exclusions. */
   protected extensionServerFeedback(_text: string): void {}
+  private dispatchInventoryCommand(bot:Bot,command:string,send:()=>void,signal?:AbortSignal) {
+    const match=this.extensionInventoryArrival(command);
+    if(match)return this.commandInventoryArrival.send(bot,match,this.serverQueryMessageSequence,send,signal);
+  }
   /** A server pack can opt exact transfer commands into receipt and inventory verification. */
   protected extensionInventoryArrival(_command: string): InventoryArrivalMatcher | undefined { return undefined; }
   /** Only opt in known detached storage commands and their native window titles. */
@@ -6217,7 +6218,8 @@ export class MinecraftWorld implements World {
         memo.set(key,billForSteps(steps ?? []).lines);
       }
       return memo.get(key);
-    },active.length ? active : this.recentBuildForSupplies(all),this.extensionMaterialNeeds(),bot.registry.itemsByName);
+    },active.length ? active : this.recentBuildForSupplies(all),this.extensionMaterialNeeds(),bot.registry.itemsByName,
+      mode==='reserve'?'reserve':'supply');
     const groups = this.extensionMaterialAlternatives();
     if (!needs.length && !groups.length) return [];
     // ChestBook keys are scoped by actual realm and then the protocol dimension.
@@ -6469,6 +6471,8 @@ export class MinecraftWorld implements World {
       rules: () => this.cfg.serverSafety,
       policyInstalled: true,
       commandAdmission: command => this.extensionCommandAdmission(command),
+      inventoryDuplicate: (bot,command) => this.commandInventoryArrival?.duplicate(bot,this.extensionInventoryArrival(command)),
+      inventoryCommand: (bot,command,send,signal) => this.dispatchInventoryCommand(bot,command,send,signal),
       suggestReads: prefix => matchingReadIds(prefix, this.serverQueryDefinitions()),
       routeRead: (command, signal) => {
         const observed = this.extensionReadReplay(command);
@@ -6795,12 +6799,12 @@ export class MinecraftWorld implements World {
           }
           // Different nearby cells are useful evidence, not identical polls.
           // Offer an existing project reading beside the second survey, then
-          // only periodically. A cursor or explicit full inspection wins.
-          const surveying=(args.mode==='sites'||args.mode==='voxels') && (args.detail??'summary')==='summary'
-            && !args.cursor && args.format!=='dense';
+          // only periodically, including full surveys. Never displace a
+          // continuation, change raw observations or exceed the text budget.
+          const surveying=args.mode==='sites'||args.mode==='voxels';
           const due=surveying ? this.consecutiveObserveCount % 5 === 2 : this.consecutiveObserveCount % 5 === 3;
           if (!failed && !scan && !rotateSummary && !progressing && !data.next_safe_read && !data.next_cursor &&
-              due && this.consecutiveObserveCount >= 2 && (!args.detail||args.detail==='summary') && !args.cursor
+              due && this.consecutiveObserveCount >= 2 && (surveying||!args.detail||args.detail==='summary') && !args.cursor
               && !this.executor?.status?.()?.running && this.bridge?.bot?.entity && typeof this.bridge.bot.blockAt==='function'
               && !this.combat?.active && !this.reflexes?.environmentOwnerKind
               && !bodyInWater(this.bridge.bot) && !headInWater(this.bridge.bot)) {
@@ -14201,7 +14205,7 @@ export class MinecraftWorld implements World {
               independentQueryReply = wireReply !== null && this.serverQueries.receive(wireReply, queryGeneration, bot.username || this.chatName(), querySequence);
               if (!independentQueryReply && !extensionConsumed) unchangedQueryFeedback = this.serverActionWait.noteFeedback(reply);
               if (wireReply !== null) this.extensionServerFeedback(wireReply);
-              this.commandInventoryArrival.observe(bot, querySequence, reply);
+              if(isServerNotice(jsonMsg,position,sender)) this.commandInventoryArrival.observe(bot, querySequence, reply);
             }
             // A correlated read result belongs to its query receipt, not to the
             // unrelated body task that happened to be running at arrival.
@@ -14399,8 +14403,12 @@ export class MinecraftWorld implements World {
       cortiServerSafety: serverSafety,
       cortiWorldKey: () => readWorldIdentity(bot).key,
     });
-    installServerChatPolicy(bot, serverSafety, Date.now, command=>this.extensionCommandAdmission(command),
-      command=>this.extensionCommandSubmitted(command));
+    installServerChatPolicy(bot, serverSafety, Date.now,
+      command=>this.commandInventoryArrival.duplicate(bot,this.extensionInventoryArrival(command))??this.extensionCommandAdmission(command),
+      command=>{
+        this.commandInventoryArrival.noteSubmitted(bot,this.extensionInventoryArrival(command));
+        this.extensionCommandSubmitted(command);
+      });
     if (this.extensionMealExcluded) registerMealExclusion(bot, stack=>this.extensionMealExcluded!(stack));
     this.attachExtension(bot);
     this.hookMessageEvents(bot);
