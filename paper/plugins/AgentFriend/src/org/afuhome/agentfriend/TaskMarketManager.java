@@ -696,9 +696,9 @@ final class TaskMarketManager implements Listener {
             player.sendMessage("§c任务状态无效；未交付或领奖。停止重交，/mycli guild status 保留当前记录并把任务ID和时间告知服主。"); finish.accept(false); return;
         }
         long now = System.currentTimeMillis();
-        if (!checking.add(player.getUniqueId())) { player.sendMessage("§e正在验收，请等待当前结果。"); verificationRefused(player,"verification_in_progress",1000,finish); return; }
+        if (!checking.add(player.getUniqueId())) { player.sendMessage("§e正在验收，请等待当前结果。"); verificationRefused(player,task,"verification_in_progress",1000,finish); return; }
         if (now - lastCheck.getOrDefault(player.getUniqueId(), 0L) < 1000) {
-            checking.remove(player.getUniqueId()); player.sendMessage("§e请等待一秒再验收。"); verificationRefused(player,"verification_throttled",1000-(now-lastCheck.get(player.getUniqueId())),finish); return;
+            checking.remove(player.getUniqueId()); player.sendMessage("§e请等待一秒再验收。"); verificationRefused(player,task,"verification_throttled",1000-(now-lastCheck.get(player.getUniqueId())),finish); return;
         }
         lastCheck.put(player.getUniqueId(), now);
         String run = run(player); int step = index(player);
@@ -729,10 +729,22 @@ final class TaskMarketManager implements Listener {
             else checked(player, task, run, step, result, finish);
         });
     }
-    private void verificationRefused(Player player,String reason,long retryAfter,Consumer<Boolean> finish) {
+    // Private receipt correlation only. It never grants building rights or replaces a site check.
+    static void bindEngineeringReceipt(JsonObject data, UUID subject, String run, int step) {
+        if (run == null || run.isBlank() || step < 1) return;
+        data.addProperty("subjectUuid", subject.toString());
+        data.addProperty("runId", run);
+        data.addProperty("step", step);
+    }
+    private void verificationRefused(Player player,Task task,String reason,long retryAfter,Consumer<Boolean> finish) {
         JsonObject data=new JsonObject();data.addProperty("success",false);data.addProperty("reason",reason);
         data.addProperty("completed",false);data.addProperty("changed",false);data.addProperty("retryable",true);
         data.addProperty("retryAfterMs",retryAfter);data.addProperty("nextSafeRead","/mycli guild status");
+        int step = index(player);
+        if (step >= 0 && step < task.steps.size() && engineering(task.contract(step))) {
+            data.addProperty("task", task.id());
+            bindEngineeringReceipt(data, player.getUniqueId(), run(player), step + 1);
+        }
         send(player,"MC_MARKET_VERIFY",data);finish.accept(false);
     }
     private void recheckEarlier(Player player, Task task, String run, int currentStep, int earlier,
@@ -781,6 +793,8 @@ final class TaskMarketManager implements Listener {
         }
         plugin.saveConfig();
         JsonObject data = new JsonObject(); data.addProperty("task", task.id()); data.addProperty("step", step + 1);
+        if (engineering(task.contract(step)) || result.evidence().has("failedEarlierStep"))
+            bindEngineeringReceipt(data, player.getUniqueId(), run, step + 1);
         data.addProperty("ready", result.ready()); data.addProperty("progress", result.progress());
         data.addProperty("target", task.steps.get(step).target); data.addProperty("reason", result.reason());
         data.add("evidence", result.evidence());
@@ -1267,7 +1281,8 @@ final class TaskMarketManager implements Listener {
             if (site != null) {
                 if (!row.has("area")) row.add("area", siteArea(site));
                 if (construction != null && "reserved_self".equals(row.get("siteState").getAsString())) {
-                    if (i + 1 == construction.currentStep()) data.addProperty("subjectUuid", player.getUniqueId().toString());
+                    if (i + 1 == construction.currentStep())
+                        bindEngineeringReceipt(data, player.getUniqueId(), construction.heldRun(), i + 1);
                     String worldKey = engineering.registeredWorldKey(site);
                     if (worldKey != null) row.getAsJsonObject("area").addProperty("worldKey", worldKey);
                 }
@@ -1402,6 +1417,11 @@ final class TaskMarketManager implements Listener {
         shortNotice.addProperty("command",command);shortNotice.addProperty("nextCommand",command);
         if (data.has("task")) shortNotice.add("task", data.get("task"));
         if (data.has("ready")) shortNotice.add("ready", data.get("ready"));
+        if ((type.equals("MC_MARKET_CHECK") || type.equals("MC_MARKET_VERIFY")) && data.has("subjectUuid")) {
+            shortNotice.addProperty("summaryOnly", true);
+            for (String field : List.of("subjectUuid", "runId", "step", "retryAfterMs"))
+                if (data.has(field)) shortNotice.add(field, data.get(field));
+        }
         if (data.has("reason")) shortNotice.add("reason", data.get("reason"));
         for (String key : List.of("status", "stage", "previousProgress", "progress", "target", "remaining", "observedAtMs"))
             if (data.has(key)) shortNotice.add(key, data.get(key));

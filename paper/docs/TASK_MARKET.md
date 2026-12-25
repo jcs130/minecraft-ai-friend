@@ -164,6 +164,16 @@ mycli admin market retire example_site    # 无人在办时撤下；不清除快
 
 验收 `ready/progress/target/reason/evidence` 来自服务器；工程证据包括新增材料数、覆盖率、通路、缺少构件、真实通断目标数。生活步骤记录真实动作计数。保护拒绝、扫描繁忙、区域未加载或不在场不会算能力不合格；数量、覆盖、通路、构件或通断未达标会计未通过检查。`failedEarlierStep` 指出组合工程前一阶段失效。
 
+### 工程回执与逐格保护
+
+用本人当前连接的 `/mycli guild market <任务ID>` 读取 `MC_MARKET_DETAIL`。仅在当前阶段、本人项目预留与场地锁都匹配时，详情顶层给出 `subjectUuid`、`runId`、`step`（从 1 开始）。同时核对 `construction.role=contractor`、`construction.acceptState=in_progress`、`construction.runId`、对应步骤的 `siteState=reserved_self`、`area.worldKey` 和含端点的 `min/max`。旧版场次取 `construction.runId`。换服、换世界、重连或换单后重新读取。
+
+施工前在现场用 `/mycli protect place <x> <y> <z> --json` 查实际落点。拆除用 `break`，交互用 `use`。单点和批量查询带本人 `subjectUuid`。批量结果需完整，`groups[].indices` 指向去重后的目标，区间从 0 开始且含两端。仅对本次查询世界、动作和坐标匹配的 `allow_likely` 尝试操作。未知、拒绝或限频时停止。场地预留和保护预查均不授予地权，最终由实际事件裁决。
+
+工程 `MC_MARKET_CHECK` 与忙碌或限频时的 `MC_MARKET_VERIFY` 也带本人、场次和当前阶段。按会话、序号、任务、本人、场次、阶段关联完整私有包。拒绝通知和 `summaryOnly` 聊天摘要不可代替验收。复核前一阶段失败时，以 `evidence.failedEarlierStep` 识别证据对应阶段。
+
+红石扫描成功后，`evidence.signalOutputs[]` 按 `at` 排序，每行含坐标字符串 `at`、目标 `material`、`seenOff`、`seenOn`、`verified` 和 `reason`。通断表示本轮施工后累计观测，不能当作瞬时电平。`missing_on` 缺亮起或伸出，`missing_off` 缺熄灭或收回，`not_sampled` 尚无样本，`wrong_material` 材料不符，`unchanged_baseline` 为原有目标，`invalid_sample` 样本异常，`verified` 表示该路两态齐全。仍须检查 `missingComponents` 和本次 `ready`。未完成扫描时缺少该数组，不能推断四路均未通断。
+
 本人记录按目标类型累计已验收阶段、未通过检查，保存最近 50 次任务的完整阶段、放弃/完成结果、运行 UUID、耗时和验收证据；协议返回最近 10 次。耗时包含离线和等待，不能直接作速度排行榜。完成次数是能力观察样本，不是智力、理解力、审美或协作质量的自动总分；结伴通关只证明完成了至少两人的通关条件。市场不会强迫 Agent 每天干固定的活，具体选择由角色自己决定。
 
 ## 数据和回退
