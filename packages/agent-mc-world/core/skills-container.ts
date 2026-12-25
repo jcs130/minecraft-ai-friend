@@ -582,7 +582,14 @@ function goalHold(item:string) {
  * partial side effects for a request that would consume the reserved portion. */
 export function assertGoalSurplus(stacks:readonly {name:string;count:number}[], wanted:number,
   ctx:Pick<SkillContext,'materialFloor'>) {
-  if (!ctx.materialFloor) return;
+  const issue = goalSurplusIssue(stacks, wanted, ctx);
+  if (issue) throw new SkillBlocked(issue);
+}
+
+/** Re-evaluate at execution even when we have a snapshot at admission. */
+export function goalSurplusIssue(stacks:readonly {name:string;count:number}[], wanted:number,
+  ctx:Pick<SkillContext,'materialFloor'>): string | null {
+  if (!ctx.materialFloor) return null;
   const counts = new Map<string,number>();
   for (const s of stacks) counts.set(s.name,(counts.get(s.name)??0)+s.count);
   for (const s of stacks) {
@@ -592,13 +599,14 @@ export function assertGoalSurplus(stacks:readonly {name:string;count:number}[], 
     const floor = ctx.materialFloor(s.name);
     if (left<floor) {
       const carried = stacks.reduce((total, stack) => total + (stack.name === s.name ? stack.count : 0), 0);
-      throw new SkillBlocked(goalHold(s.name) + (carried <= floor
+      return goalHold(s.name) + (carried <= floor
         ? '这批 '+carried+' 个全部保留，改选非预留物品腾格。保护数量不代表缺口，不据此补采。'
-        : '这批最多移出 '+(carried-floor)+' 个，需保留 '+floor+'。'));
+        : '这批最多移出 '+(carried-floor)+' 个，需保留 '+floor+'。');
     }
     counts.set(s.name,left);
     wanted-=move;
   }
+  return null;
 }
 
 /** 相邻 stow 指向同一箱子时共用窗口，不改变每一步的存放目标。 */

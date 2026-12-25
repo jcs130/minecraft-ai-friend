@@ -146,6 +146,8 @@ export function carriedBoatWoodSummary(bot: Bot): {
   needsCraftingTable: boolean;
   freeSlots: number | null;
   summary: string;
+  /** Minimum plank equivalents; the same-species shortage is part of the total. */
+  shortage?:{same:number;total:number;species:string|null};
 } {
   const items = typeof bot.inventory?.items === 'function' ? itemsInReach(bot) : [];
   const counts = new Map<string, number>();
@@ -202,6 +204,8 @@ export function carriedBoatWoodSummary(bot: Bot): {
     needsCraftingTable,
     freeSlots,
     summary: parts.slice(0, 4).join('、') || '无足够同木种木料',
+    ...(!canCraftBoat ? {shortage:{same:Math.max(0,5-bestPlanksTotal),
+      total:Math.max(0,5-bestPlanksTotal,(needsCraftingTable?9:5)-anyPlanksTotal),species:bestSpecies}} : {}),
   };
 }
 
@@ -466,13 +470,17 @@ export function assessShoreEmbarkation(
         + `请先留在当前干燥岸点 ${shoreCell} 完成出海准备：${spaceHint}${stepHint}，然后放船下水；切勿下水后再造船。`,
     };
   }
+  const shortage=wood.shortage;
+  const required=shortage ? '按木板折算至少还需 '+shortage.total+' 块'
+    +(wood.needsCraftingTable?'（含工作台）':'')
+    +(shortage.same ? '，其中 '+shortage.same+' 块'+(shortage.species?'补'+zhName(shortage.species+'_planks'):'须同种'):'')+'。' : '';
   const openSeaWarning = crossing.openEnded && crossing.oppositeBank === null
     ? '不要空身用 goto 下海硬游，请先沿陆路寻找木材造船、改沿干岸绕行；如确需下水涉险请显式使用 swim。'
     : '建议先在岸上备木造船或沿陆路绕行。';
   return {
     action: 'warn_no_wood',
     crossing,
-    message: `前方为长距离水路（已观测连续水面约 ${crossing.waterBlocks} 格${crossing.openEnded ? '且延伸至视野边缘' : ''}），当前无船且随身木料不足（${wood.summary}）；${openSeaWarning}`,
+    message: `前方为长距离水路（已观测连续水面约 ${crossing.waterBlocks} 格${crossing.openEnded ? '且延伸至视野边缘' : ''}），当前无船且随身木料不足（${wood.summary}）；${required}${openSeaWarning}`,
   };
 }
 

@@ -376,3 +376,37 @@ describe('open-water swim guards, journey cues, bobbing tolerance & goal focus',
     }
   });
 });
+
+it('rechecks the actual coast and wood shortfall before another empty-handed dispatch', async()=>{
+  const h=methodHarness('1.21.11');
+  try {
+    fillOpenSeaWorld(h,{waterFromX:2,waterToX:38,bankAfter:false,halfWidthZ:9});
+    h.bot.physicsEnabled=false;
+    h.bot.entity.position=new Vec3(0.5,64,0.5);
+    h.bot.entity.onGround=true;
+    const bag=[{name:'oak_planks',count:2}];
+    h.bot.inventory.items=(()=>bag) as never;
+    const route=(x:number,z:number)=>({skill:'goto' as const,at:[x,0,z] as [number,number,number],groundY:true as const});
+    const e=h.exec as any;
+    const outcomes:any[]=[];
+    e.opts.report=(report:any)=>outcomes.push(report);
+    expect(h.exec.submitDetailed([route(30,0)],'now').accepted).toBe(true);
+    await vi.waitFor(()=>expect(outcomes.some(r=>r.kind==='blocked')).toBe(true),{timeout:3500});
+    expect(outcomes.at(-1).steps[0].code).toBe('shore-boat-prep-required');
+    const next=route(31,2);
+    const short=assessShoreEmbarkation(h.bot as unknown as Bot,{x:31,y:64,z:2});
+    expect([!!e.shoreRecheck.get(h.bot),short.action,short.crossing.openEnded,shouldBlockShoreEmbarkation(short)]).toEqual([true,'warn_no_wood',true,true]);
+    expect(e.repeatedShoreDeparture([next],'now',Date.now())).toContain('至少还需 7 块');
+    const refusal=h.exec.submitDetailed([next],'now');
+    expect(refusal.rejection?.rule).toBe('navigation.shore-supplies');
+    expect(refusal.receipt).toContain('至少还需 7 块');
+    expect(e.repeatedShoreDeparture([route(-2,0)],'now',Date.now())).toBeNull();
+    expect(e.repeatedShoreDeparture([{...next,walkOnly:true}],'now',Date.now())).toBeNull();
+    expect(e.repeatedShoreDeparture([{...next,dryRun:true}],'now',Date.now())).toBeNull();
+    expect(e.repeatedShoreDeparture([next],'now',Date.now()+31_000)).toBeNull();
+    bag.push({name:'crafting_table',count:1});
+    expect(e.repeatedShoreDeparture([next],'now',Date.now())).toContain('至少还需 3 块');
+    bag.push({name:'oak_boat',count:1});
+    expect(e.repeatedShoreDeparture([next],'now',Date.now())).toBeNull();
+  } finally {h.close()}
+});

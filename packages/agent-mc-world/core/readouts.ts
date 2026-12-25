@@ -52,11 +52,23 @@ export function inventorySlotReadout(
       enchantments: readEnchants(it, registry ?? undefined),
       ...itemEvidenceFields(it) }];
   });
+  // Window slots and inventory slots name the same physical stack. Sum each
+  // displayed stack once, by base id, before the compact table is projected.
+  // A total is not proof that custom variants are interchangeable or expendable.
+  const groups = new Map<string,{count:number;stacks:number}>();
+  for (const {name,count} of occupied) {
+    if (!name || !Number.isSafeInteger(count) || count<=0) continue;
+    const line=groups.get(name)??{count:0,stacks:0};
+    line.count+=count;line.stacks++;
+    groups.set(name,line);
+  }
+  const multiStackTotals=Object.fromEntries([...groups].filter(([,line])=>line.stacks>1&&Number.isSafeInteger(line.count)));
+  const totals=Object.keys(multiStackTotals).length?{multiStackTotals}:{};
   const emptyWindowSlots = Array.from({ length: 36 }, (_, i) => i + 9).filter(i => !slots[i] || slots[i]!.count <= 0);
   return { protocol: 'agent-mc/inventory-slots/v1', scope: 'self', slotSpace: 'player-window',
-    range: [9, 44], filter: query?.trim() || null, ...(category ? { category } : {}), occupied,
+    range: [9, 44], filter: query?.trim() || null, ...(category ? { category } : {}), ...totals, occupied,
     emptyWindowSlots, freeSlots: emptyWindowSlots.length,
-    note: '同一堆有两种编号。要本人随身槽 0–35 用 inventorySlot；要本人窗口槽 9–44 用 windowSlot。容器内槽另查。count 是这堆的实数；若要腾格，移走整堆后复查 freeSlots。'
+    note: (totals.multiStackTotals?'multiStackTotals 是本次列出多堆的按物品 ID 合计，含变体，不需再加槽位。':'')+'同一堆有两种编号。要本人随身槽 0–35 用 inventorySlot；要本人窗口槽 9–44 用 windowSlot。容器内槽另查。count 是这堆的实数；若要腾格，移走整堆后复查 freeSlots。'
       + (category === 'food' ? '按当前注册表筛选，含风险食物，未核实服务器组件覆盖。' : '') };
 }
 

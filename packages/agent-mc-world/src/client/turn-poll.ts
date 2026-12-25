@@ -229,8 +229,58 @@ const verifiedTravel=createTurnPoll(()=>'local').movingSummaryPoll;
 // including any other calls already issued in the same batch.
 export class ObservationDisclosure {
   private evidence?: {scope:string;at:number;round:number;reads:number;keys:Map<string,number>};
+  private scans?: {scope:string;key:string;round:number;hits:number};
 
-  finishEvidence() { this.evidence=undefined; }
+  private board?: {scope:string;at:number;round:number;key:string;hits:number};
+
+  finishEvidence() { this.evidence=undefined; this.board=undefined; this.scans=undefined; }
+
+  /** Called immediately after reviewRead in a foreground turn. The query must
+   * have completed every time. Never suppress the first delivery, a changed
+   * receipt, another turn or an urgent body state. Keep only the digest. */
+  goalReadback(epoch:number, scope:string|undefined, round:number|undefined, args:Dict,
+    reply:{text?:string;data?:unknown;failed?:boolean;execution?:unknown}, facts:unknown,
+    digest:(payload:string)=>string, now=Date.now()):{text:string;terminalNoRetry?:true}|undefined {
+    const e=this.evidence;
+    if (!e || epoch!==this.epoch || !scope || e.scope!==scope || e.round!==round
+        || !Number.isSafeInteger(round) || typeof round!=='number') return;
+    const data=object(reply.data), f=object(facts), q=object(f?.liveQueue), ready=object(f?.readiness);
+    const running=object(q?.running);
+    if (Object.keys(args).length || !reply.text?.trim() || reply.execution || reply.failed
+        || data?.next_cursor!=null || data?.next_safe_read!=null
+        || !q || !ready || !fresh(q.observedAt,now) || ready.at!==q.observedAt || q.hold
+        || !Array.isArray(q.waiting) || q.waiting.length || ready.engaging || ready.escaping
+        || ready.submerged || ready.meal || ready.windowId!=null
+        || (running ? running.skill!=='goto' || !Number.isSafeInteger(running.stepIndex)
+          || !(typeof running.id==='string' && running.id || Number.isSafeInteger(running.id))
+          : q.running!=null || ready.commandBusy)) {
+      this.board=undefined;
+      return;
+    }
+    const previous=this.board;
+    const key=digest(JSON.stringify([scope,reply.text,data??null,running?.id,running?.stepIndex]));
+    if (!key) { this.board=undefined; return; }
+    const same=previous?.key===key && previous.scope===scope && now>=previous.at && now-previous.at<=12000;
+    if (same && previous.round===round) return;
+    const hits=same ? previous.hits+1 : 1;
+    this.board={scope,at:now,round,key,hits};
+    if (hits===1) return;
+    const rows=Array.isArray(data?.goalMaterials) ? data.goalMaterials.flatMap(v=>{
+      const r=object(v);
+      if (!r || typeof r.item!=='string' || !/^[a-z0-9_]{1,64}$/u.test(r.item)
+          || !Number.isSafeInteger(r.carried) || Number(r.carried)<0 ||
+          !Number.isSafeInteger(r.required) || Number(r.required)<=0) return [];
+      return [r.item+' '+r.carried+'/'+r.required];
+    }).slice(0,3) : [];
+    const stock=rows.length ? '随身/需 '+rows.join('、')+'。':'';
+    // Hand back the turn only for active travel. A free body still needs a
+    // chance to act; stop sterile polling there only after six read rounds.
+    const yieldNow=hits>=3 && (!!running || e.reads>=6);
+    return {text:'已重查，目标板与上次相同。'+stock+(running
+      ? '正在赶路，等动作回执，不重复查板或交单。'
+      : '以最近实测为准，推进未满足的前提。进度变化前勿反复结案。'),
+      ...(yieldNow?{terminalNoRetry:true as const}:{})};
+  }
 
   /**
    * Called after delivering a main-decision read. Count read-only rounds, not
@@ -249,9 +299,12 @@ export class ObservationDisclosure {
       || (name==='mc_goal' && !Object.keys(args).length)
       || (name==='mc_query' && Object.keys(args).every(k=>k==='requestId'))
       || (name==='mc_memory' && ['get','search','list'].includes(String(args.action)));
-    if (!scope || !readOnly || reply.failed || reply.execution || args.cursor!=null || args.format==='dense'
-        || args.detail==='full' || args.full || d?.next_safe_read!=null || d?.next_cursor!=null
-        || read?.continuationAvailable===true || !Number.isFinite(now)) {
+    const page=d?.next_safe_read!=null || d?.next_cursor!=null || read?.continuationAvailable===true;
+    const detailed=args.format==='dense' || args.detail==='full' || !!args.full;
+    // A deliberate continuation is progress. Starting another detailed scan
+    // still consumes a planning round, even if its result offers more pages.
+    if (!scope || !readOnly || reply.failed || reply.execution || args.cursor!=null
+        || ((detailed||page)&&!observed) || !Number.isFinite(now)) {
       this.finishEvidence(); return 'normal';
     }
     const current=this.evidence;
@@ -264,6 +317,27 @@ export class ObservationDisclosure {
     e.at=now;
     const f=object(facts), q=object(f?.liveQueue), task=object(q?.running);
     const sample=object(d?.travelSample);
+    if (observed && (detailed||page)) {
+      const ready=object(f?.readiness);
+      const safe=q && ready && fresh(q.observedAt,now) && ready.at===q.observedAt && !q.hold
+        && q.running===null && Array.isArray(q.waiting) && !q.waiting.length && !ready.engaging
+        && !ready.escaping && !ready.submerged && !ready.meal && !ready.commandBusy && ready.windowId==null;
+      // A new pose, selection, world or content revision breaks the streak.
+      // Keep the actual detailed payload and every cursor intact.
+      const hash=(x:unknown)=>typeof x==='string' && /^[a-f0-9]{64}$/u.test(x);
+      if (!page && safe && read?.protocol==='agent-mc-spatial-read/v1' && read.historical===false
+          && read.scanComplete===true && read.continuationAvailable===false
+          && typeof read.worldKey==='string' && read.worldKey && hash(read.selection) && hash(read.revision)) {
+        const key=JSON.stringify([read.worldKey,read.selection,read.revision]);
+        const old=this.scans;
+        const hits=old?.scope===scope && old.key===key && current===e
+          ? old.hits+Number(old.round<round) : 1;
+        this.scans={scope,key,round,hits};
+        if (firstInRound && hits>=3 && e.reads>=6) return 'yield';
+      } else this.scans=undefined;
+      return firstInRound && (e.reads===4 || e.reads===8) && safe ? 'decide':'normal';
+    }
+    if(observed)this.scans=undefined;
     if (observed && d?.summaryPoll==='advancing_travel' && task?.skill==='goto' && sample
         && sample.task===task.id && sample.step===task.stepIndex && d.changed===true
         && verifiedTravel(scope,args,reply,facts,now)) return 'yield';
@@ -286,7 +360,7 @@ export class ObservationDisclosure {
           && !ready.engaging && !ready.escaping && !ready.submerged && !ready.meal
           && !ready.commandBusy && ready.windowId==null && !task) return 'yield';
     }
-    return firstInRound && e.reads===4 && !object(f?.readiness)?.engaging ? 'decide' : 'normal';
+    return firstInRound && (e.reads===4 || e.reads===8) && !object(f?.readiness)?.engaging ? 'decide' : 'normal';
   }
 
   private key = '';

@@ -63,7 +63,7 @@ export async function equipSlotConfirmed(bot: Bot, item: Item, dest: EquipmentDe
         || source === bot.getEquipmentDestSlot('off-hand'))) {
       // A number-key swap preserves both complete stacks and an empty cursor,
       // even with a full bag or compatible stacks already in the selected hand.
-      await clickInventoryConfirmed(bot, source, slot - window.hotbarStart, 2, window, checkActive);
+      await clickInventoryConfirmed(bot, source, slot - window.hotbarStart, 2, window, checkActive, {requested:found.count});
       return;
     }
     if (dest === 'off-hand' && source >= window.inventoryStart && source < window.inventoryEnd) {
@@ -129,6 +129,7 @@ export async function equipHandConfirmed(bot: Bot, item: Item, checkActive?: () 
       // Keep the old selection until both stacks and the empty cursor are
       // confirmed, including cancellation during the ACK. No item is dropped.
       const source = item.slot, displaced = window.slots[destination];
+      const selection: {requested:number;confirmed?:number} = {requested:item.count};
       const sourceMatches = (): boolean => displaced
         ? Boolean(window.slots[source] && sameInventoryStack(window.slots[source], displaced)
           && window.slots[source]!.count === displaced.count)
@@ -140,10 +141,10 @@ export async function equipHandConfirmed(bot: Bot, item: Item, checkActive?: () 
           || window.selectedItem) {
           throw new SkillBlocked('备用快捷栏或来源在派发前变化，换装未发送');
         }
-      }));
+      }, selection));
       checkActive?.();
       if (!sourceMatches() || !window.slots[destination] || !sameInventoryStack(window.slots[destination], item)
-        || window.slots[destination]!.count !== item.count || window.selectedItem) {
+        || window.slots[destination]!.count !== (selection.confirmed ?? selection.requested) || window.selectedItem) {
         throw new SkillBlocked('备用快捷栏未确认收到点名物品，未切换主手', [], 'server');
       }
       bot.setQuickBarSlot(destination - start);

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText } from '../core/goal-materials.ts';
+import { goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, goalDropLead } from '../core/goal-materials.ts';
 import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
 import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { playerCommandTool } from '../core/player-command.ts';
@@ -194,4 +194,118 @@ it('uses the signed remaining bill once and never adds it twice to the plan',()=
   const lines = [{item,need:5},{item,need:5},{item:'unknown',need:1},{item:'glass',need:-1}];
   expect(goalRequirements([],allow,bill,[],lines)).toEqual([{item,required:5,slots:[]}]);
   expect(goalRequirements([gather],allow,bill,[],lines)[0].required).toBe(53);
+});
+
+it('only surfaces a visible nearby drop for a current shortage and never credits or assigns it',()=>{
+  const board=[goal({slot:2,status:'active'})], rows=goalMaterialRows(
+    [{item:'bone',slots:[2],required:80}],[{name:'bone',count:76}],[]);
+  const drop={name:'item',item:{name:'bone',count:4},visible:true,distance:4,dy:1};
+  const scene:any={entities:[drop,{kind:'hostile',visible:true,distance:6}],invSynced:true};
+  expect(goalDropLead(rows,scene,board)).toMatch(/bone×4，未入包.*先避险.*确认可取.*pickup/);
+  expect(rows[0]).toMatchObject({carried:76,missing:4});
+  for(const diff of [{visible:false},{distance:10},{dy:5},{item:{name:'dirt',count:4}},
+      {item:{name:'bone',count:4,displayName:'Named item'}}]){
+    expect(goalDropLead(rows,{...scene,entities:[{...drop,...diff}]},board)).toBe('');
+  }
+  expect(goalDropLead(rows,{...scene,invSynced:false},board)).toBe('');
+  expect(goalDropLead(rows,scene,[goal({slot:2,status:'blocked'})])).toBe('');
+  expect(goalDropLead([{...rows[0],carried:80}],scene,board)).toBe('');
+});
+
+it('keeps past stock, other inventories, stacked units, thresholds and independent plans outside the exact-count guard',async()=>{
+  const {measuredStockConflict}=await import('../core/goal-materials.ts');
+  const check=(text:string,n=24)=>measuredStockConflict(text,{steps:[{verify:[{source:'inventory',item:'bone',count:{op:'>=',n}}]}]} as any,
+    {bone:{}},new Map([['bone',22]]));
+  expect(check('当前背包 bone×24')).toEqual({item:'bone',carried:22,claimed:24});
+  for(const text of ['需要24根骨头','上次清点随身骨头24根','实测箱内骨头24根','队友当前随身骨头24根',
+    '核实背包骨头24组','计划清点随身骨头24根','清点随身骨头24根以上','实测随身骨粉24份'])
+    expect(check(text)).toBeUndefined();
+  expect(check('清点随身骨头24根',30)).toBeUndefined();
+});
+
+it('checks a quantified pickup judgment against carried items, including untyped plans',async()=>{
+  const {pickupRequirement}=await import('../core/goal-materials.ts');
+  const plan=goal({kind:null,text:'收集后交接'},'羽毛数量达到50');
+  const step=plan.plan.steps[0]!;
+  step.do='搜集并实际拾取羽毛至50根';
+  const itemsByName={feather:{},flint:{}};
+  expect(pickupRequirement(step,itemsByName)).toEqual({item:'feather',required:50});
+  const old=goal({slot:3,text:'路上备料'},'背包中 feather >= 35');
+  const bill=goalRequirements([old,plan],id=>Object.hasOwn(itemsByName,id),()=>undefined,[],[],itemsByName);
+  const [row]=goalMaterialRows(bill,[{name:'feather',count:41}],[]);
+  expect(row).toMatchObject({item:'feather',required:50,reserved:41,carried:41});
+  const bot={inventory:{items:()=>[{name:'flint',count:70},{name:'feather',count:41}]},registry:{itemsByName}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{bridge:{bot,invSynced:true},
+    blueprints:{list:()=>[]},goalTable:()=>({list:[plan]})});
+  expect(w.setGoal({milestone:{slot:1,step:1,judgment:'数量已齐'}})).toContain('feather 随身实收 41/50');
+  expect(step.state).toBe('pending');
+  w.bridge.invSynced=false;
+  expect(w.setGoal({milestone:{slot:1,step:1,judgment:'够了'}})).toContain('未同步/50');
+});
+it('preserves a contradictory historical claim, excludes it from progress and reopens the correct prerequisite',async()=>{
+  const {recordGoalJudgment,goalPlanSummary,goalPlanDoneIssue,reopenGoalJudgment}=await import('../core/goal-plan.ts');
+  const g=goal({kind:null,text:'物资'},'羽毛数量达到50');
+  const s=g.plan.steps[0]!;s.do='实际拾取羽毛至50根';
+  g.plan.steps.push({...s,do:'与委托人当面交接',judgment:'对方确认收到'});
+  const note='羽毛41根，距离50根差9根。已找到入口，需修理工具。';
+  expect(recordGoalJudgment(g.plan,1,note,102)).toMatchObject({ok:false,incomplete:true});
+  Object.assign(s,{state:'judged',evidence:{judgedAt:101,note},completedAt:101});
+  expect(goalPlanSummary(g.plan)).toMatchObject({completed:0,next:s});
+  expect(goalPlanDoneIssue(g.plan)).toContain('reopen');
+  const registry={feather:{}};
+  expect(goalRequirements([g],i=>i==='feather',()=>undefined,[],[],registry)).toMatchObject([{item:'feather',required:50}]);
+  expect(s.evidence).toEqual({judgedAt:101,note});
+  expect(reopenGoalJudgment(g.plan,1)).toMatchObject({ok:true});
+  expect(recordGoalJudgment(g.plan,1,'羽毛41根，距离50根差9根。现已补齐羽毛50根',202)).toMatchObject({ok:true});
+  expect(goalPlanSummary(g.plan)).toMatchObject({completed:1,next:{do:'与委托人当面交接'}});
+  expect(goalRequirements([g],i=>i==='feather',()=>undefined,[],[],registry)).toEqual([]);
+  expect(recordGoalJudgment(g.plan,2,'交接完毕，对方确认收到，背包为零',204)).toMatchObject({ok:true});
+  expect(goalPlanDoneIssue(g.plan)).toBeNull();
+});
+it('does not infer a carried floor from other actors, storage, title text, groups or server counters',async()=>{
+  const {pickupRequirement}=await import('../core/goal-materials.ts');
+  const registry={feather:{}};
+  const step=goal({},'羽毛数量达到50').plan.steps[0]!;
+  for(const what of ['累计收集羽毛','采集队友缺少的羽毛','记录羽毛','仓库里凑齐羽毛','交付羽毛','拿到铁锭','收集羽毛并存箱']) {
+    expect(pickupRequirement({...step,do:what},registry)).toBeUndefined();
+  }
+  for(const judgment of ['羽毛数量达到50组','羽毛50根', '羽毛数量达到50并交货','箱中羽毛数量达到50','任务进度≥50','羽毛≥0']) {
+    expect(pickupRequirement({...step,do:'收集羽毛',judgment},registry)).toBeUndefined();
+  }
+  expect(pickupRequirement({...step,do:'补齐物资',judgment:'背包中 minecraft:feather >= 50'},registry)).toEqual({item:'feather',required:50});
+  expect(pickupRequirement({...step,do:'拾取羽毛'},{})).toBeUndefined();
+});
+
+it('separates a handoff floor from the earlier inventory check, then releases it after delivery',async()=>{
+  const {recordGoalJudgment,goalPlanSummary,goalPlanDoneIssue}=await import('../core/goal-plan.ts');
+  const registry={feather:{}};
+  const g=goal({kind:null,text:'交货，之前缺8根'},'羽毛达到约定数量并当面交接');
+  const s=g.plan.steps[0]!;
+  s.do='凑足50根羽毛后与 旅人 确认交付';
+  const earlier=goal({slot:2},'背包中 feather >= 35');
+  const needs=()=>goalRequirements([earlier,g],i=>i==='feather',()=>undefined,[],[],registry);
+  expect(needs()).toMatchObject([{item:'feather',required:50}]);
+  const wrong='仓库还有十六根。旅人离线，无法当面交接羽毛。改天再来。';
+  expect(recordGoalJudgment(g.plan,1,wrong,110)).toMatchObject({ok:false,incomplete:true});
+  const clone=structuredClone(g);
+  Object.assign(clone.plan.steps[0]!,{state:'judged',completedAt:111,evidence:{judgedAt:111,note:wrong}});
+  expect(goalPlanDoneIssue(clone.plan)).toContain('reopen');
+  expect(goalPlanSummary(clone.plan).completed).toBe(0);
+  expect(recordGoalJudgment(g.plan,1,'对方之前离线，回来后已当面交接，旅人确认收到50根羽毛。',120)).toMatchObject({ok:true});
+  expect(needs()).toMatchObject([{item:'feather',required:35}]);
+  expect(goalPlanDoneIssue(g.plan)).toBeNull();
+});
+it('never accepts an offline or merely attempted physical handover as a receipt',async()=>{
+  const {recordGoalJudgment}=await import('../core/goal-plan.ts');
+  for(const criterion of ['对方确认接收并交付完成','旅人确认并交接羽毛','羽毛已当面交接']) {
+    const g=goal({kind:null},criterion);
+    g.plan.steps[0]!.do='与旅人确认是否仍需羽毛并当面交接';
+    for(const note of ['人不在线，无法当面交接','已丢在地上，未确认收到','等对方上线后再交付','已备齐，准备当面交付','对方尚未确认收到，等上线','我已发消息，等他来取','已交付，但对方没有收到']) {
+      expect(recordGoalJudgment(g.plan,1,note,117),note).toMatchObject({ok:false,incomplete:true});
+    }
+    expect(recordGoalJudgment(g.plan,1,'亲自送达，旅人已签收',119)).toMatchObject({ok:true});
+  }
+  const survey=goal({kind:null},'询问能否当面交接并记录状态');
+  survey.plan.steps[0]!.do='询问对方能否当面交接';
+  expect(recordGoalJudgment(survey.plan,1,'当面交接须等下次上线，已记录',112)).toMatchObject({ok:true});
 });

@@ -247,7 +247,7 @@ import {
 } from './skills-interact.ts';
 import { skillOrganize } from './skills-organize.ts';
 import {
-  LAPIS, cursorTossIssue, protectedTossItem, reacquiredTossNote, skillBrew, skillCompact, skillEnchant, skillPickup, skillSmelt, skillStow, skillTake, skillToss,
+  LAPIS, cursorTossIssue, goalSurplusIssue, protectedTossItem, reacquiredTossNote, skillBrew, skillCompact, skillEnchant, skillPickup, skillSmelt, skillStow, skillTake, skillToss,
   skillTransit, PORTAL_BLOCKS,
 } from './skills-container.ts';
 import {
@@ -3080,6 +3080,7 @@ export class Executor {
       ?? refusal(this.duplicateEscapeNote(task.steps), 'combat.already-escaping', 'wait')
       ?? refusal(this.immediateDepartureNote(task.steps,mode), 'navigation.stalled-departure', 'repeat')
       ?? refusal(this.impossibleMealNote(task.steps,mode), 'eat.missingItem','correction')
+      ?? refusal(this.repeatedShoreDeparture(task.steps, mode, at), 'navigation.shore-supplies', 'correction')
       ?? refusal(this.repeatedBlockedTargetNote(task.steps, at), 'navigation.repeated-blocked-target', 'repeat')
       ?? refusal(this.duplicateActiveCombatAttackNote(task.steps), 'combat.already-engaging', 'wait')
       ?? refusal(this.immediateAttackTargetNote(task.steps, mode), 'attack.noTarget', 'correction')
@@ -3087,6 +3088,7 @@ export class Executor {
       ?? refusal(this.opts.admissionCheck?.(task.steps) ?? null, 'extension.admission', 'correction')
       ?? refusal(this.immediateCursorTossNote(task.steps, mode), 'toss.cursor', 'correction')
       ?? refusal(this.protectedTossNote(task.steps), 'toss.protected')
+      ?? refusal(this.reservedStowNote(task.steps, mode), 'stow.goalReserve', 'correction')
       ?? refusal(this.missingStowItemNote(task.steps), 'stow.missingItem', 'correction')
       ?? refusal(this.missingUseItemNote(task.steps), 'use.missingItem', 'correction')
       ?? refusal(this.missingBuildMaterialNote(task.steps, mode), 'build.missingMaterial', 'correction')
@@ -4145,6 +4147,26 @@ export class Executor {
     return `包里没有${first.item}，第一步无法使用；原队列保留。先核对背包，改用仍在身上的物品`;
   }
 
+  /** Stock, not the selected chest, determines what can leave the bag.
+   * Only reason over an immediate, single transfer with a navigation/open
+   * prefix. A producer, dimension change or pending task can change the bill. */
+  private reservedStowNote(steps: readonly SkillCall[], mode: QueueMode): string | null {
+    const stow = steps.at(-1);
+    if (!this.opts.materialFloor || stow?.skill !== 'stow' || stow.pick || stow.into === 'open') return null;
+    if (mode !== 'now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain)) return null;
+    const prefix = steps.slice(0,-1);
+    if (!prefix.every((s,i) => s.skill === 'goto' ? !s.dryRun && !s.dimension
+      : i === prefix.length - 1 && s.skill === 'use' && s.at != null && !s.item && !s.target
+        && s.entityId == null && s.index == null && (s.times ?? 1) === 1)) return null;
+    const bot = this.opts.getBot();
+    if (!bot?.inventory?.items || bot.currentWindow || bot.inventory.selectedItem || !inventoryReadConfirmed(bot)) return null;
+    const matches = itemPredOf(bot, stow.item);
+    const stack = bot.inventory.items().filter(s => matches(s.name,s));
+    if (!stack.length || stack.some(s => s.name !== stack[0].name)) return null;
+    const issue = goalSurplusIssue(stack, stow.count, this.opts);
+    return issue && '存入 '+stow.count+' 个超出可动用量，换箱无效。'+issue+'未执行本单，原队列保留。';
+  }
+
   /** 没有点名包里物品的存物计划在受理时驳回。 */
   private missingStowItemNote(steps: readonly SkillCall[]): string | null {
     const stow = steps.length === 1 && steps[0].skill === 'stow' ? steps[0]
@@ -4783,6 +4805,23 @@ export class Executor {
     const note=precheckSteps(bot,[first],this.precheckDeps(bot))[0]?.note;
     if (!note || !['eat.noStock','eat.none'].includes(note.rule)) return null;
     return note.text+'。口粮尚未到手，不打断当前动作；先脱险或找安全食物，可在同一单先取再吃。';
+  }
+
+  /** Remember only that a check is worthwhile. Re-probe the actual new route,
+   * shoreline, inventory and boats; a failure on one heading never bans another. */
+  private readonly shoreRecheck = new WeakMap<Bot,{world:string;at:number}>();
+  private repeatedShoreDeparture(steps:readonly SkillCall[],mode:QueueMode,now:number):string|null {
+    const move=steps[0];
+    if (move?.skill!=='goto' || move.walkOnly || move.dryRun || move.dimension || !this.shoreRecheck
+      || (mode!=='now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain))) return null;
+    const bot=this.opts.getBot(), target=firstAbsoluteGoto(steps);
+    const previous=bot && this.shoreRecheck.get(bot);
+    if (!previous || !bot?.entity?.position || !target || now<previous.at || now-previous.at>30_000
+        || bot.currentWindow || !inventoryReadConfirmed(bot) || previous.world!==worldDimensionOf(bot)
+        || flightState(bot).flying) return null;
+    const departure=assessShoreEmbarkation(bot,move.groundY ? {...target,y:feetOf(bot).y} : target);
+    if(departure.action!=='warn_no_wood' || !shouldBlockShoreEmbarkation(departure)) return null;
+    return '已重查新路线，仍须备船。本单未派发，原队列保留。'+departure.message;
   }
 
   private repeatedBlockedTargetNote(steps: readonly SkillCall[], now: number): string | null {
@@ -7623,6 +7662,8 @@ export class Executor {
     if (bot && t && !t.scout) {
       const blocked = report.kind==='blocked' && lastLanding?.outcome==='fail'
         ? t.steps[lastLanding.step-1] : undefined;
+      if(blocked?.skill==='goto' && lastLanding?.code==='shore-boat-prep-required')
+        this.shoreRecheck.set(bot,{world:worldDimensionOf(bot),at:Date.now()});
       this.recordBlockedPoint(bot,blocked);
     }
     this.opts.report({ ...report, text,

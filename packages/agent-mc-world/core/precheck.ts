@@ -32,7 +32,7 @@ import { attackTargetRadius, bestWeapon } from './melee.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { inventoryIdentityText } from './item-identities.ts';
-import { HOE_TILLED } from './blueprint-registry.ts';
+import { blockStateItem, HOE_TILLED } from './blueprint-registry.ts';
 import { farmingClickCell, floodedCropSpace, isHoeUseItem } from './farming-target.ts';
 import { SEED_CROP } from './placed-ledger.ts';
 import { AIR_NAMES, LIQUIDS, PLACE_REACH, cellText } from './cell-facts.ts';
@@ -940,7 +940,24 @@ export function precheckStep(bot: Bot, call: SkillCall, deps: PrecheckDeps,
       case 'stow': return precheckStow(bot, call, deps);
       case 'anvil': return precheckItemStep(bot, call, '用');
       case 'grindstone': return precheckItemStep(bot, call, '磨');
-      case 'take': return precheckSlots(bot, call);
+      case 'take': {
+        // Exact block-only identifiers cannot select an inventory stack. Never
+        // silently withdraw an alternative (especially from shared storage).
+        const item=call.item?.replace(/^minecraft:/u,'');
+        const items=bot.registry?.itemsByName,blocks=bot.registry?.blocksByName;
+        if (item && /^[a-z0-9_]+$/u.test(item) && items && blocks
+            && Object.hasOwn(blocks,item) && !Object.hasOwn(items,item)
+            && !Object.hasOwn(items,call.item!)) {
+          const alt=blockStateItem('minecraft:'+item).item;
+          if (alt && alt!==item && Object.hasOwn(items,alt)) {
+            const count=hasItem(bot,alt);
+            return {level:'hard',rule:'take.blockOnly',
+              text:item+' 是方块标识，不能从箱子拿。对应物品 '+alt+'（当前随身同类 '+count+'）。'
+                +'先核对所需数量，只有实际不足时再取差额。'};
+          }
+        }
+        return precheckSlots(bot,call);
+      }
       case 'collect': return precheckSlots(bot, call) ?? precheckDeepKit(bot, call, deps);
       case 'harvest': return precheckSlots(bot, call);
       case 'pickup': return precheckSlots(bot, call);

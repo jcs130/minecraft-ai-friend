@@ -22,6 +22,8 @@ describe('scoped camp supplies',()=>{
       expect(db.recallStorage(k,'腐肉',below)).toMatchObject({containers:[
         {at:[1,63,2],relation:'exact',items:null},
         {at:[1,64,2],relation:'same-column',openedAt:102,items:[{id:'rotten_flesh',total:192}]}]});
+      expect(db.recallStorage(k,'腐肉',below).lookup).toMatchObject({matchedInLastWindow:null,openedAt:null});
+      expect(db.recallStorage(k,'腐肉',at).lookup).toMatchObject({matchedInLastWindow:192,openedAt:102,historical:true});
       expect(db.recallStorage(k,'腐肉在哪里').containers).toHaveLength(1);
       expect(db.recallStorage(k,'箱子')).toMatchObject({requestedAt:null,containers:[]});
       expect(db.recallStorage(k,'腐肉',west).containers[0].items).toMatchObject([{id:'cobblestone',total:32}]);
@@ -31,6 +33,9 @@ describe('scoped camp supplies',()=>{
       db.recordDeposit(k,at,'rotten_flesh',32,100);
       expect(db.recallStorage(k,'腐肉').lastSelfDeposits).toEqual([{at:[at.x,at.y,at.z],item:'rotten_flesh',count:12,observedAt:104}]);
       expect(db.recallStorage(k,'腐肉',west).lastSelfDeposits).toEqual([]);
+      expect(db.recallStorage(k,'piston',at).lastSelfDeposits).toEqual([]);
+      expect(db.recallStorage(k,'',at).lastSelfDeposits).toHaveLength(1);
+      expect(db.recallStorage(k,'腐肉',at).lookup).toMatchObject({matchedInLastWindow:0,openedAt:110});
       expect(db.recallStorage(k,'腐肉').containers).toEqual([]);
       expect(db.recallStorage(k,'腐肉',at).containers[0]).toMatchObject({items:[],openedAt:110});
       expect(db.recallStorage(k,'腐肉',{...at,x:99}).containers).toEqual([]);
@@ -85,6 +90,11 @@ describe('scoped camp supplies',()=>{
       const direct=await tool('mc_bag',{at:coords});
       expect(direct).toEqual(await tool('mc_bag',{detail:'storage',at:coords}));
       expect(direct).toMatchObject({data:{containers:[{kind:'chest'}]}});
+      const target=await tool('mc_bag',{detail:'storage',at:coords,item:'piston'});
+      expect(target).toMatchObject({data:{lookup:{query:'piston',matchedInLastWindow:0,historical:true}}});
+      expect(target.text).toContain('匹配 0 件');
+      expect(target.text).not.toContain('coal');
+      expect(await tool('mc_bag',{detail:'storage',at:coords,item:'coal'})).toMatchObject({data:{lookup:{matchedInLastWindow:3}}});
       const filtered=await tool('mc_bag',{detail:'slots',query:'coal'});
       expect(filtered.failed).not.toBe(true);
       expect(filtered.data).toEqual((await tool('mc_bag',{detail:'slots',item:'coal'})).data);

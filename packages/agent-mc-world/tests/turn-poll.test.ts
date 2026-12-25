@@ -381,3 +381,66 @@ test('mixed reads count once per decision wave; fresh, paged, delayed and interv
   warm();assert.equal(review(6,'mc_observe',{},data,'new'),'normal');
   warm();const first=g.epoch;g.reset();assert.equal(review(6,'mc_observe',{},data,'id',first),'normal');
 });
+
+test('goal reads retain complete fresh results, and only identical safe polls in the same turn can yield',()=>{
+  const menu=new ObservationDisclosure();
+  const q={running:{id:9,stepIndex:0,skill:'goto'},observedAt:200,waiting:[],hold:null};
+  const data={goalMaterials:[{item:'bone',carried:16,required:32}]};
+  const run=(r:number,text='v1',options:Record<string,unknown>={},scope='world',info:unknown=data,at=200)=>{
+    const facts={liveQueue:q, readiness:{at:200,...options}};
+    const receipt={text,data:info};
+    menu.reviewRead(menu.epoch,scope,r,'mc_goal',{},receipt,facts,false,at);
+    return menu.goalReadback(menu.epoch,scope,r,{},receipt,facts,s=>s,at);
+  };
+  assert.equal(run(1),undefined);
+  assert.equal(run(1),undefined);
+  const next=run(2);
+  assert.match(next!.text,/bone 16\/32/u);
+  assert.equal(next?.terminalNoRetry,undefined);
+  assert.equal(run(3)?.terminalNoRetry,true);
+  assert.equal(run(4,'v1',{},'world',{goalMaterials:[{item:'bone',carried:17,required:32}]}),undefined);
+  assert.equal(run(5),undefined);
+  assert.equal(run(6,'v2'),undefined);
+  assert.equal(run(7,'v2',{},'another'),undefined);
+  assert.equal(run(8,'v2',{engaging:true},'another'),undefined);
+  assert.equal(run(9,'v2',{},'another'),undefined);
+  menu.finishEvidence();
+  assert.equal(run(10,'v2',{},'another'),undefined);
+  assert.equal(run(11,'v2',{},'another',data,10000),undefined);
+  assert.equal(run(12),undefined);
+  q.running.id=10;
+  assert.equal(run(13),undefined);
+  menu.reviewRead(menu.epoch,'world',14,'mc_goal',{done:1},{failed:true},{},false,200);
+  assert.equal(run(15),undefined);
+  assert.equal(menu.goalReadback(menu.epoch,'world',15,{done:1},{text:'v1',data},{},s=>s,200),undefined);
+  assert.deepEqual(data.goalMaterials[0],{item:'bone',carried:16,required:32});
+});
+test('safe idle repeated goal polls leave room to act but do not burn the full twelve rounds',()=>{
+  const menu=new ObservationDisclosure(), facts={liveQueue:{running:null,observedAt:200,waiting:[],hold:null},readiness:{at:200}};
+  for (let round=1;round<=6;round++){
+    menu.reviewRead(menu.epoch,'world',round,'mc_goal',{},{},facts,false,200);
+    const reply=menu.goalReadback(menu.epoch,'world',round,{},{text:'v1'},facts,s=>s,200);
+    assert.equal(reply?.terminalNoRetry,round===6?true:undefined);
+  }
+});
+
+test('full reads can suggest a decision, but only unchanged complete live scans yield',()=>{
+  const g=new ObservationDisclosure();
+  const facts={liveQueue:{running:null,hold:null,waiting:[],observedAt:200},readiness:{at:200}};
+  const proof={protocol:'agent-mc-spatial-read/v1',historical:false,scanComplete:true,continuationAvailable:false,
+    worldKey:'example:one',revision:'a'.repeat(64),selection:'b'.repeat(64)};
+  const read=(r:number,patch={},args={},more={},f:unknown=facts)=>g.reviewRead(g.epoch,'s',r,'mc_observe',
+    {mode:'voxels',detail:'full',...args},{data:{readout:{...proof,...patch},...more}},f,false,200+r);
+  for(let i=1;i<=5;i++)assert.equal(read(i),i===4?'decide':'normal');
+  assert.equal(read(6),'yield');
+  assert.equal(read(7,{revision:'c'.repeat(64)}),'normal');
+  assert.equal(read(8),'decide');
+  assert.equal(read(9,{worldKey:'example:two'}),'normal');
+  for(let i=10;i<=14;i++)assert.equal(read(i,{}, {}, {next_safe_read:{cursor:'next'}}),'normal');
+  assert.equal(read(15,{}, {cursor:'next'}),'normal');
+  assert.equal(read(16),'normal');
+  let wave=17;
+  for(const patch of [{historical:true},{worldKey:null},{continuationAvailable:true},{scanComplete:false},{revision:null}])
+    for(let i=0;i<7;i++)assert.notEqual(read(wave++,patch),'yield');
+  for(let r=wave;r<wave+7;r++)assert.notEqual(read(r,{}, {}, {},{...facts,readiness:{at:200,engaging:true}}),'yield');
+});

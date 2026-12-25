@@ -12,8 +12,9 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
   const ids=Object.keys(registry).filter(id=>zhName(id)===label);
   return ids.length===1?ids[0]:undefined;
 }
-import type {GoalProbeContext} from './goal-plan.ts';
+import { pickupThreshold, judgmentNeedsReview, type GoalProbeContext } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
+import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
 
 export interface MaterialStockSample { item:string; count:number; source:string; checkedAt:number; at?:[number,number,number] }
@@ -36,9 +37,31 @@ export function carriedCriterion(judgment:string|null) {
   return m && Number(m[2])>0 ? {item:m[1],required:Number(m[2])} : null;
 }
 
+/** Resolve only against the current client's registry. No approximate
+ * matches, groups or container quantities may satisfy a collection step. */
+export function pickupRequirement(step: MinecraftGoal['plan']['steps'][number], registry?:Readonly<Record<string,unknown>>) {
+  if (!registry || step.verify?.length) return;
+  const target=pickupThreshold(step);
+  if (!target) return;
+  const item=Object.hasOwn(registry,target.label) ? target.label : stockLabels(registry).get(target.label);
+  if(item) return {item,required:target.required};
+}
+
+/** A collection-then-handoff instruction reserves a floor only while
+ * pending. It is not an inventory check at handoff time: after delivery the
+ * items should already be gone. Require both halves and an exact name. */
+function handoffFloor(step:MinecraftGoal['plan']['steps'][number], registry?:Readonly<Record<string,unknown>>) {
+  if (!registry || !step.judgment || !/交付|交接|签收/u.test(step.judgment)) return;
+  const hit=/^(?:凑足|凑齐|备齐|集齐|备足|攒够|收集)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:后|再|并|，)\s*(.{1,64})$/u.exec(step.do?.trim()??'');
+  if(!hit || !/交付|交接|交给|递交|移交/iu.test(hit[3]!) || /(?:无需|不必|不用|是否|能否|取消|暂不|失败|拒绝|箱|仓库)/u.test(hit[3]!)) return;
+  const label=hit[2]!;
+  const item=Object.hasOwn(registry,label)?label:stockLabels(registry).get(label);
+  if(item && (step.judgment.includes(label) || step.judgment.includes(zhName(item)))) return {item,required:Number(hit[1])};
+}
+
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
 export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill, activeProjects:readonly string[] = [],
-  remaining:readonly {item:string; need:number}[] = []) {
+  remaining:readonly {item:string; need:number}[] = [], registry?:Readonly<Record<string,unknown>>) {
   const needs = new Map<string,{slots:number[]; floor:number; planned:number}>();
   const projects = new Set<string>();
   function add(item:string, n:number, project:boolean, slot?:number) {
@@ -52,7 +75,7 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
   }
   for (const g of goals) {
     if (g.status === 'paused') continue;
-    const pending = g.plan?.steps?.filter(s=>s.state === 'pending') ?? [];
+    const pending = g.plan?.steps?.filter(s=>s.state === 'pending' || judgmentNeedsReview(s)) ?? [];
     if (!pending.length) continue;
     const include=(item:string,n:number,project=false)=>add(item,n,project,g.slot);
     // Older procurement goals can have a literal design key but no binding. Resolve
@@ -78,8 +101,8 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
       }
       // Narrow migration for old unstructured goals. Never parse narrative, coordinates,
       // previous stock, or arbitrary numbers as requirements.
-      if (lines || step.verify?.length || !step.judgment || !gathering) continue;
-      const m = carriedCriterion(step.judgment);
+      if (lines || step.verify?.length || !step.judgment) continue;
+      const m = (gathering ? carriedCriterion(step.judgment) : null) ?? pickupRequirement(step,registry) ?? handoffFloor(step,registry);
       if (m) include(m.item,m.required);
     }
   }
@@ -245,7 +268,7 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
   const lines = shown.map(r=>r.item+' '+r.carried+'/'+r.required+
     (r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
     (r.lead ? ' 缺'+r.missing+'，'+(r.lead.stale?'旧':'')+'箱['+r.lead.at.join(',')+']曾见×'+r.lead.seenCount
-      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'));
+      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'+(r.carried>r.required?' 余'+(r.carried-r.required):'')));
   return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')
     +(shown.some(r=>r.lead)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')
     +(rows.length>limit?'，其余见 mc_bag':'');
@@ -325,6 +348,8 @@ export function goalStockReadings(
     include(goal.target);
     for (const step of goal.plan?.steps ?? []) {
       for (const v of step.verify ?? []) if (v.source === 'inventory') include(v.item);
+      const pickup=pickupRequirement(step,registry);
+      if(pickup) include(pickup.item);
     }
     // Legacy textual cards often disagree about current stock. Only exact
     // registry ids or an unambiguous quantity-adjacent name identify a read.
@@ -352,4 +377,66 @@ export function goalStockText(readings: readonly GoalStockReading[], accounted: 
   const names = new Set(accounted.map(r => r.item));
   const shown = readings.filter(r => !names.has(r.item)).slice(0,limit);
   return shown.length ? '当前背包（目标原文为旧记录）'+shown.map(r=>zhName(r.item)+'×'+r.carried).join('、') : '';
+}
+
+/** Numeric stock in an old title is not an observation. Only project it for
+ * display, leaving goal identity, wording, checks and all authority unchanged.
+ * Never turn a threshold from another slot into this goal's requirement. */
+export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonly GoalStockReading[]) {
+  const titles=new Map<number,string>();
+  for (const g of goals) {
+    if (!/\d/u.test(g.text)) continue;
+    const seen=readings.filter(r=>r.slots.includes(g.slot) && [zhName(r.item),r.item].some(n => g.text.includes(n)));
+    if (!seen.length) continue;
+    const compact=seen.slice(0,3).map(r=>zhName(r.item)+'×'+r.carried).join('、');
+    // Mark the *whole* narrative as historical. It may also mention chest
+    // contents, recipients, deadlines or prior gaps that are not measurable.
+    titles.set(g.slot,'随身'+compact+'；登记时：'+g.text);
+  }
+  return (g:MinecraftGoal)=>titles.has(g.slot)?{...g,text:titles.get(g.slot)!}:g;
+}
+
+/** A visible drop can be investigated, but it is neither a credit, a source
+ * of ownership nor permission to interrupt a task. Do not expose hidden loot. */
+export function goalDropLead(rows:readonly GoalMaterialRow[],
+  scene:Pick<WorldSnapshot,'entities'|'invSynced'|'cursorItem'>,
+  goals:readonly MinecraftGoal[]):string {
+  if (!scene.invSynced || !rows.length || scene.cursorItem || !scene.entities?.length) return '';
+  const needed=rows.filter(r=>r.carried<r.required && r.slots.some(slot=>goals.some(g=>g.slot===slot
+    && (!g.status || g.status==='active') && !g.recheckHold)));
+  if(!needed.length) return '';
+  const near=scene.entities.filter(e=>e.visible===true && e.distance>=0 && e.distance<=8 && Math.abs(e.dy)<=3
+    && e.item && !e.item.displayName && (e.item.count==null || e.item.count>0)
+    && needed.some(r=>r.item===e.item!.name)).sort((a,b)=>a.distance-b.distance)[0];
+  if(!near?.item) return '';
+  const item=near.item.name;
+  const threat=scene.entities.some(e=>e.kind==='hostile' && e.distance<=10);
+  return '近处看见所需 '+item+(near.item.count==null?'':'×'+near.item.count)+'，未入包。'
+    +(threat?'先避险，安全后重看。':'')+'确认可取再 pickup item:'+item+'，按背包净增核对。';
+}
+
+/**
+ * A registered target may be any future quantity. Only contradict a claim
+ * when it purports to be a measurement and the same number is being promoted
+ * to a mechanical stock check. Never derive a goal, debit or grant from prose.
+ */
+export function measuredStockConflict(text:string,plan:MinecraftGoal['plan'],
+  registry:Readonly<Record<string,unknown>>,stock:ReadonlyMap<string,number>) {
+  const checked=plan.steps[0]?.verify;
+  if(!checked?.length || !/(?:清点|实测|核实|现有|当前背包|当前随身)/u.test(text))return;
+  for(const v of checked) {
+    if(v.source!=='inventory'||v.count.op!=='>=')continue;
+    const item=v.item.replace(/^minecraft:/u,''),expected=v.count.n;
+    if(!Object.hasOwn(registry,item))continue;
+    const current=stock.get(item)??0;
+    if(!Number.isSafeInteger(current)||current<0||current===expected)continue;
+    for(const clause of text.slice(0,640).split(/[，,。；;！!\n]+/u)){
+      if(/上次|之前|此前|曾经|历史|当时|昨天|昨晚|上回|回忆|预计|计划|目标是|打算|若|希望|至少|至多|不超过|别人|队友|同伴|箱中|箱内|仓库/u.test(clause))continue;
+      const hit=/(?:^|[：:\s])(?:刚刚?|已)?(?:清点|实测|核实|现有|当前)(?:了|确认)?\s*(?:自己(?:的)?|我的)?(?:背包(?:里|内|中)?|随身|身上)\s*(?:已有|现有|合计|有)?\s*(?:minecraft:)?([a-z0-9_]+|[\u3400-\u9fff]{2,20})\s*(?:[×x=：:]\s*)?([1-9]\d{0,5})(?:\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本))?\s*(?=$|[（(])/iu.exec(clause);
+      if(!hit||Number(hit[2])!==expected)continue;
+      const label=hit[1]!.toLowerCase();
+      if(label!==item && stockLabels(registry).get(label)!==item)continue;
+      return {item,carried:current,claimed:expected};
+    }
+  }
 }

@@ -179,28 +179,38 @@ export class CampStockBook {
         .all({...args,$x:at.x,$y:at.y,$z:at.z})
       : this.query(fields+' AND EXISTS (SELECT 1 FROM json_each(contents) j WHERE '+match+') ORDER BY openedAt DESC,x,y,z LIMIT 7')
         .all({...args,$query:query});
+    // A location can match a second container one block above or below.
+    // Never count that row (or a deposit) as evidence for the requested cell.
+    const lookup = at && query.trim() ? { query: query.trim(), matchedInLastWindow: null as number|null,
+      openedAt: null as number|null, historical: true as const } : undefined;
     const containers = rows.slice(0,6).map(row=>{
       const items: ItemStack[] | null = typeof row.contents==='string'?JSON.parse(row.contents):null;
       const counts=new Map<string,number>();
       for(const item of items??[]) counts.set(item.name,(counts.get(item.name)??0)+item.count);
-      const matches=new Set(items?.filter(i=>mentionsStock(i.name,i.displayName,query)).map(i=>i.name));
+      const matching=items?.filter(i=>mentionsStock(i.name,i.displayName,query));
+      const matches=new Set(matching?.map(i=>i.name));
+      if (lookup && at?.y===row.y && matching && typeof row.openedAt==='number') {
+        lookup.matchedInLastWindow=matching.reduce((n,i)=>n+i.count,0);
+        lookup.openedAt=row.openedAt;
+      }
       const sorted=[...counts].sort(([a,na],[b,nb])=>Number(matches.has(b))-Number(matches.has(a))||nb-na||a.localeCompare(b));
       return {at:[row.x,row.y,row.z],relation:at?(at.y===row.y?'exact':'same-column'):'item-match',
         kind:row.kind,openedAt:row.openedAt,items:items===null?null:sorted.slice(0,8).map(([id,total])=>({id,label:zhName(id),total})),omittedItems:Math.max(0,sorted.length-8)};
     });
-    const location=at ? ' AND x=$x AND z=$z AND y BETWEEN $y-1 AND $y+1' : ' AND stock_mentions(item,NULL,$query)';
+    const location=(at ? ' AND x=$x AND z=$z AND y BETWEEN $y-1 AND $y+1' : '')
+      + (!at||lookup?' AND stock_mentions(item,NULL,$query)':'');
     const deposits=this.query(`SELECT x,y,z,item,count,observedAt,
       COALESCE(
         (SELECT changedAt FROM storage_changes c WHERE c.scope=d.scope AND c.x=d.x AND c.y=d.y AND c.z=d.z AND c.changedAt>=d.observedAt),
         (SELECT seenAt FROM sites s WHERE s.scope=d.scope AND s.x=d.x AND s.y=d.y AND s.z=d.z AND s.kind='' AND s.seenAt>=d.observedAt)
       ) AS invalidatedAt
-      FROM deposits d WHERE scope=$scope`+location+' ORDER BY observedAt DESC,x,y,z,item LIMIT 7').all(at?{$scope:scope,$x:at.x,$y:at.y,$z:at.z}:{$scope:scope,$query:query});
+      FROM deposits d WHERE scope=$scope`+location+' ORDER BY observedAt DESC,x,y,z,item LIMIT 7').all({$scope:scope,...(at?{$x:at.x,$y:at.y,$z:at.z}:{}),...(!at||lookup?{$query:query}:{})});
     const lastSelfDeposits=deposits.slice(0,6).map(d=>({at:[d.x,d.y,d.z],item:d.item,count:d.count,observedAt:d.observedAt,...(d.invalidatedAt===null?{}:{invalidatedAt:d.invalidatedAt})}));
     const changes = this.query('SELECT x,y,z,changedAt,reason FROM storage_changes WHERE scope=$scope AND ' +
       (at ? 'x=$x AND z=$z AND y BETWEEN $y-1 AND $y+1' : 'EXISTS (SELECT 1 FROM json_each(previous) j WHERE '+match+')') +
       ' ORDER BY changedAt DESC,x,y,z LIMIT 6').all(at ? {$scope:scope,$x:at.x,$y:at.y,$z:at.z} : {$scope:scope,$query:query});
     const invalidatedReadings = changes.map(c => ({at:[c.x,c.y,c.z],changedAt:c.changedAt,reason:c.reason}));
-    return {...(invalidatedReadings.length ? { invalidatedReadings } : {}),lastSelfDeposits,moreDeposits:deposits.length>6,protocol:'agent-mc/storage-recall/v1',historical:true,requestedAt:at?[at.x,at.y,at.z]:null,containers,moreContainers:rows.length>6};
+    return {...(lookup?{lookup}:{}),...(invalidatedReadings.length ? { invalidatedReadings } : {}),lastSelfDeposits,moreDeposits:deposits.length>6,protocol:'agent-mc/storage-recall/v1',historical:true,requestedAt:at?[at.x,at.y,at.z]:null,containers,moreContainers:rows.length>6};
   }
   read(scope: string, name?: string, item?: string, offset=0, limit=24) {
     if (!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>64) throw new Error('Invalid camp result page');

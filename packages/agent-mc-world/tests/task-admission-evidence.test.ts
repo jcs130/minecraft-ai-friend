@@ -159,6 +159,8 @@ it('checks stock again when previously queued work releases the body', async () 
 it('preserves task identity and distinguishes normalized arguments from exact positive examples', async () => {
   const r=methodHarness();
   try {
+    // Exercise accepted meals, independently of the full-hunger no-op guard.
+    r.bot.food=14;
     let serial=100;
     vi.spyOn(r.exec,'submit').mockImplementation((_s,_mode,_wrote,onDecision)=>{
       onDecision?.(true,undefined,undefined,undefined,++serial,1); return 'accepted';

@@ -1024,6 +1024,26 @@ function accessUnresolved(step: GoalPlanStep, note: string): boolean {
   return result === 'outside';
 }
 
+/** Reporting an attempted handoff is not the same as reporting receipt.
+ * Check actual delivery judgments only. Asking if someone wants the items,
+ * leaving a parcel for later and recording an absent player are distinct. */
+function unconfirmedDelivery(step:GoalPlanStep,note:string) {
+  const criterion=step.judgment?.trim()??'';
+  if (!/(?:当面交接|确认(?:接收|收到).{0,8}交付|确认并交接|本人签收|完成交付|交付完成|交接完成|confirm(?:ed)? delivery|handed over in person)/iu.test(criterion)
+    || !/交付|交接|递交|送给|交给|移交|hand (?:over|off)|deliver/iu.test(step.do)
+    || /是否|能否|询问|确认需求|记录(?:结果|状态)|或(?:等待|登记|取消|暂存)|whether/iu.test(criterion)) return false;
+  let confirmed=false;
+  for (const part of note.split(/[，,。;；!！\n]/u)) {
+    if (/离线|不在线|未上线|不在场|等.{0,20}上线|拒收|未收到|没有收到|没收到|尚未领取|未领取|未接收|没能接收|未签收|(?:不能|未能|无法|未|没有|没法|尚未|还没|待).{0,8}(?:交付|交接|签收|收货|接收|确认)|(?:交付|交接|签收|接收).{0,6}(?:失败|未成|不了|不明|待确认)|\boffline\b|\b(?:not|cannot|unable to|failed to) (?:deliver|hand|receive)/iu.test(part)) {
+      confirmed=false;
+      continue;
+    }
+    if (/计划|拟|准备|打算|需要|尝试|等候|等待|还需|可用|预计|如果|能否|是否|明天|稍后|再交|届时|到时|未证实|待核|不代表|不确定|没有|不能|未确认|还没|未完成|pending|intend/iu.test(part)) continue;
+    if (/(?:交接|交付|移交)(?:已|确认)?(?:完毕|完成|成功)|(?:已经?)(?:向.{1,20})?(?:当面)?(?:完成(?:了)?)?(?:交接|交付|移交|交给)|(?:确认|已)(?:收到|签收|收货|接收)|confirmed delivery|handed over in person/iu.test(part)) confirmed=true;
+  }
+  return !confirmed;
+}
+
 // Arrival, sending an invite, getting a reply and actually setting off are
 // separate milestones. Reject an explicit mismatch, never infer consent.
 function missingSocialResult(step: GoalPlanStep, note: string): string | null {
@@ -1076,11 +1096,45 @@ function shortageContradictsStep(step: GoalPlanStep, note: string): boolean {
   return state === 'short';
 }
 
+/** Narrow bridge for old judgment-only collection steps. The quantity must
+ * be the whole success condition, never a number copied from a title, stock
+ * report, container, transfer, NPC objective, stack count or coordinate. */
+export function pickupThreshold(step:Pick<GoalPlanStep,'do'|'judgment'>) {
+  if (!step.judgment || typeof step.do!=='string') return;
+  const hit=/^(?:(?:自己(?:的)?|我的)?(随身|身上|背包(?:中|内|里)?)\s*)?(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:的?数量|总数|实收数)?\s*(?:达到|至少|>=|≥|不少于)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?[.。]?$/u.exec(step.judgment.trim());
+  if (!hit || /他人|别人|同伴|队友|公会|箱|存储|仓库|仓储|领地|统计|估算|累计|合计|历史|交付|上交|递交|交易|提交|已用|消耗|放置|不需要|无需|不用|是否|记下|记录|如果|若|(?<![a-z])(?:total|deliver|deposit|store|trade|check)(?![a-z])/iu.test(step.do)) return;
+  const label=hit[2]!;
+  if(!hit[1] && !(step.do.includes(label) && /拾取|捡到|捡起|集齐|凑齐|凑足|收集|攒够|采集|拿到|备齐|备足|搜集|捡够/u.test(step.do))) return;
+  return {label,required:Number(hit[3])};
+}
+
+/** An admission of a numeric gap cannot be positive evidence. A newer
+ * success report may supersede an earlier shortfall, never the reverse. */
+function pickupShortfall(step:GoalPlanStep,note:string):boolean {
+  if (!/(?:还[缺差]|仍[缺差]|距|差\s*[1-9])/u.test(note)) return false;
+  const target=pickupThreshold(step);
+  if(!target) return false;
+  let missing=false, own=false;
+  for(const clause of note.split(/[，,。!！;；\n]/u)) {
+    if(!clause.trim()) continue;
+    if(clause.includes(target.label)) {
+      own=true;
+      if(/已达(?:到|标)?|补齐|已够|已凑齐|已实收/u.test(clause)) missing=false;
+    }
+    if(!own) continue;
+    const gap=/(?:距离?|离|目标)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?\s*(?:还|仍)?[差缺]\s*([1-9]\d{0,5})/u.exec(clause);
+    if(gap && Number(gap[1])===target.required && Number(gap[2])<=target.required) missing=true;
+    else if(/^(?:还|仍)[差缺]\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?\s*$/u.test(clause.trim())) missing=true;
+    if(!clause.includes(target.label)) own=false;
+  }
+  return missing;
+}
+
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (reportsUnfinishedOutcome(note) || accessUnresolved(step, note) || shortageContradictsStep(step, note));
+  return typeof note === 'string' && (reportsUnfinishedOutcome(note) || accessUnresolved(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note));
 }
 
 export function recordGoalJudgment(
@@ -1140,9 +1194,13 @@ export function recordGoalJudgment(
   if (accessUnresolved(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };
   }
+  if (pickupShortfall(step,trimmed)) return {ok:false, incomplete:true, error:
+    '第 '+stepNumber+' 步回执仍有数量缺口，保留待办，补齐随身数量再核验。'};
   if (shortageContradictsStep(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执说明当前材料仍缺，未满足「够用/足够」条件；保留待办，先用 block 记录缺料阻碍并核对随身与已观察箱子库存（取用箱内物品前须确认归属），补齐后再登记` };
   }
+  if (unconfirmedDelivery(step,trimmed)) return {ok:false,incomplete:true,error:
+    '第 '+stepNumber+' 步缺实际交接结果。离线、备齐、发出消息或只见物品丢出均不能当作签收。保留约定，先补足剩余用料，等对方在场再核实，期间可做其他事。'};
   const missing = missingSocialResult(step, trimmed);
   if (missing) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步还缺${missing}。保留待办，按真实反馈登记，无需重复邀约` };
