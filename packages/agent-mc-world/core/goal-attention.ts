@@ -1,5 +1,5 @@
 import type { MinecraftGoal } from './goal-board.ts';
-import { goalPlanSummary } from './goal-plan.ts';
+import { goalPlanSummary, judgmentNeedsReview } from './goal-plan.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
 
@@ -94,7 +94,9 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention>,
   const plan = first && goalPlanSummary(first.plan);
   const head = first && plan?.next
     ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + plan.completed + '/' + plan.total
-      + ' 下一步:' + clip(plan.next.do, 64)
+      + (judgmentNeedsReview(plan.next) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
+        reopen:{slot:first.slot,step:first.plan.steps.indexOf(plan.next)+1,reason:'原判断回执与验收条件不符'},
+      }) : '') + ' 下一步:' + clip(plan.next.do, 64)
     : '目标:暂无可执行步骤，核验待验项目或重新评估阻碍';
   const hold = ordered.find(g => g.status === 'blocked' && g.recheckHold)
     ?? ordered.find(g => g.status === 'blocked')

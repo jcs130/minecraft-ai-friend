@@ -12,7 +12,7 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
   const ids=Object.keys(registry).filter(id=>zhName(id)===label);
   return ids.length===1?ids[0]:undefined;
 }
-import type {GoalProbeContext} from './goal-plan.ts';
+import { pickupThreshold, judgmentNeedsReview, type GoalProbeContext } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
@@ -37,9 +37,19 @@ export function carriedCriterion(judgment:string|null) {
   return m && Number(m[2])>0 ? {item:m[1],required:Number(m[2])} : null;
 }
 
+/** Resolve only against the current client's registry. No approximate
+ * matches, groups or container quantities may satisfy a collection step. */
+export function pickupRequirement(step: MinecraftGoal['plan']['steps'][number], registry?:Readonly<Record<string,unknown>>) {
+  if (!registry || step.verify?.length) return;
+  const target=pickupThreshold(step);
+  if (!target) return;
+  const item=Object.hasOwn(registry,target.label) ? target.label : stockLabels(registry).get(target.label);
+  if(item) return {item,required:target.required};
+}
+
 /** The bill is a projection. It never edits goals or confuses a storage sample with receipt of a delivery. */
 export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:string)=>boolean, bill:Bill, activeProjects:readonly string[] = [],
-  remaining:readonly {item:string; need:number}[] = []) {
+  remaining:readonly {item:string; need:number}[] = [], registry?:Readonly<Record<string,unknown>>) {
   const needs = new Map<string,{slots:number[]; floor:number; planned:number}>();
   const projects = new Set<string>();
   function add(item:string, n:number, project:boolean, slot?:number) {
@@ -53,7 +63,7 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
   }
   for (const g of goals) {
     if (g.status === 'paused') continue;
-    const pending = g.plan?.steps?.filter(s=>s.state === 'pending') ?? [];
+    const pending = g.plan?.steps?.filter(s=>s.state === 'pending' || judgmentNeedsReview(s)) ?? [];
     if (!pending.length) continue;
     const include=(item:string,n:number,project=false)=>add(item,n,project,g.slot);
     // Older procurement goals can have a literal design key but no binding. Resolve
@@ -79,8 +89,8 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
       }
       // Narrow migration for old unstructured goals. Never parse narrative, coordinates,
       // previous stock, or arbitrary numbers as requirements.
-      if (lines || step.verify?.length || !step.judgment || !gathering) continue;
-      const m = carriedCriterion(step.judgment);
+      if (lines || step.verify?.length || !step.judgment) continue;
+      const m = (gathering ? carriedCriterion(step.judgment) : null) ?? pickupRequirement(step,registry);
       if (m) include(m.item,m.required);
     }
   }
@@ -326,6 +336,8 @@ export function goalStockReadings(
     include(goal.target);
     for (const step of goal.plan?.steps ?? []) {
       for (const v of step.verify ?? []) if (v.source === 'inventory') include(v.item);
+      const pickup=pickupRequirement(step,registry);
+      if(pickup) include(pickup.item);
     }
     // Legacy textual cards often disagree about current stock. Only exact
     // registry ids or an unambiguous quantity-adjacent name identify a read.

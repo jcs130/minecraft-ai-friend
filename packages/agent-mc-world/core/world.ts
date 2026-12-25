@@ -103,7 +103,7 @@ import { projectSupplyClaim } from './project-claims.ts';
 import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
-import { blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -233,7 +233,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, judgmentNeedsReview, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -6209,7 +6209,7 @@ export class MinecraftWorld implements World {
         memo.set(key,billForSteps(steps ?? []).lines);
       }
       return memo.get(key);
-    },active.length ? active : this.recentBuildForSupplies(all),this.extensionMaterialNeeds());
+    },active.length ? active : this.recentBuildForSupplies(all),this.extensionMaterialNeeds(),bot.registry.itemsByName);
     const groups = this.extensionMaterialAlternatives();
     if (!needs.length && !groups.length) return [];
     // ChestBook keys are scoped by actual realm and then the protocol dimension.
@@ -7468,7 +7468,7 @@ export class MinecraftWorld implements World {
         if(op.kind==='milestone'&&!op.evidenceId){
           const entry=this.goalTable().list.find(g=>g.slot===op.slot);
           const step=entry?.plan.steps[op.step-1];
-          if(entry&&step?.state==='judged'&&!step.blocker&&step.evidence&&'note' in step.evidence
+          if(entry&&step?.state==='judged'&&!judgmentNeedsReview(step)&&!step.blocker&&step.evidence&&'note' in step.evidence
             &&step.evidence.note===op.judgment&&(!entry.status||entry.status==='active')){
             const next=goalPlanSummary(entry.plan).next;
             return {text:this.toolLog('mc_goal',args,'原步骤已登记，无新进展，保留原证据。'+
@@ -9802,7 +9802,10 @@ export class MinecraftWorld implements World {
         const registered = op.kind === 'milestone' ? goal.plan.steps[op.step - 1] : undefined;
         const checks = registered ? [registered] : op.kind === 'done' && /^(gather|collect|采集|收集)$/iu.test(goal.kind ?? '') ? goal.plan.steps : [];
         for (const check of checks) {
-          const threshold = carriedCriterion(check.judgment);
+          // Recheck ownership at collection, never require a second copy
+          // after a later step legitimately hands the item over.
+          const threshold = carriedCriterion(check.judgment)
+            ?? (registered ? pickupRequirement(check,this.bridge?.bot?.registry?.itemsByName) : undefined);
           if (!threshold || check.verify?.length) continue;
           const [reading] = readMaterialBudget(this.bridge?.bot ?? undefined,this.bridge?.invSynced === true,[threshold]).rows;
           if (reading.missing !== 0) return '#' + goal.slot + ' 验收未通过：' + threshold.item + ' 随身实收 '

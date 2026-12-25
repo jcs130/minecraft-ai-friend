@@ -222,3 +222,56 @@ it('keeps past stock, other inventories, stacked units, thresholds and independe
     expect(check(text)).toBeUndefined();
   expect(check('清点随身骨头24根',30)).toBeUndefined();
 });
+
+it('checks a quantified pickup judgment against carried items, including untyped plans',async()=>{
+  const {pickupRequirement}=await import('../core/goal-materials.ts');
+  const plan=goal({kind:null,text:'收集后交接'},'羽毛数量达到50');
+  const step=plan.plan.steps[0]!;
+  step.do='搜集并实际拾取羽毛至50根';
+  const itemsByName={feather:{},flint:{}};
+  expect(pickupRequirement(step,itemsByName)).toEqual({item:'feather',required:50});
+  const old=goal({slot:3,text:'路上备料'},'背包中 feather >= 35');
+  const bill=goalRequirements([old,plan],id=>Object.hasOwn(itemsByName,id),()=>undefined,[],[],itemsByName);
+  const [row]=goalMaterialRows(bill,[{name:'feather',count:41}],[]);
+  expect(row).toMatchObject({item:'feather',required:50,reserved:41,carried:41});
+  const bot={inventory:{items:()=>[{name:'flint',count:70},{name:'feather',count:41}]},registry:{itemsByName}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{bridge:{bot,invSynced:true},
+    blueprints:{list:()=>[]},goalTable:()=>({list:[plan]})});
+  expect(w.setGoal({milestone:{slot:1,step:1,judgment:'数量已齐'}})).toContain('feather 随身实收 41/50');
+  expect(step.state).toBe('pending');
+  w.bridge.invSynced=false;
+  expect(w.setGoal({milestone:{slot:1,step:1,judgment:'够了'}})).toContain('未同步/50');
+});
+it('preserves a contradictory historical claim, excludes it from progress and reopens the correct prerequisite',async()=>{
+  const {recordGoalJudgment,goalPlanSummary,goalPlanDoneIssue,reopenGoalJudgment}=await import('../core/goal-plan.ts');
+  const g=goal({kind:null,text:'物资'},'羽毛数量达到50');
+  const s=g.plan.steps[0]!;s.do='实际拾取羽毛至50根';
+  g.plan.steps.push({...s,do:'与委托人当面交接',judgment:'对方确认收到'});
+  const note='羽毛41根，距离50根差9根。已找到入口，需修理工具。';
+  expect(recordGoalJudgment(g.plan,1,note,102)).toMatchObject({ok:false,incomplete:true});
+  Object.assign(s,{state:'judged',evidence:{judgedAt:101,note},completedAt:101});
+  expect(goalPlanSummary(g.plan)).toMatchObject({completed:0,next:s});
+  expect(goalPlanDoneIssue(g.plan)).toContain('reopen');
+  const registry={feather:{}};
+  expect(goalRequirements([g],i=>i==='feather',()=>undefined,[],[],registry)).toMatchObject([{item:'feather',required:50}]);
+  expect(s.evidence).toEqual({judgedAt:101,note});
+  expect(reopenGoalJudgment(g.plan,1)).toMatchObject({ok:true});
+  expect(recordGoalJudgment(g.plan,1,'羽毛41根，距离50根差9根。现已补齐羽毛50根',202)).toMatchObject({ok:true});
+  expect(goalPlanSummary(g.plan)).toMatchObject({completed:1,next:{do:'与委托人当面交接'}});
+  expect(goalRequirements([g],i=>i==='feather',()=>undefined,[],[],registry)).toEqual([]);
+  expect(recordGoalJudgment(g.plan,2,'交接完毕，对方确认收到，背包为零',204)).toMatchObject({ok:true});
+  expect(goalPlanDoneIssue(g.plan)).toBeNull();
+});
+it('does not infer a carried floor from other actors, storage, title text, groups or server counters',async()=>{
+  const {pickupRequirement}=await import('../core/goal-materials.ts');
+  const registry={feather:{}};
+  const step=goal({},'羽毛数量达到50').plan.steps[0]!;
+  for(const what of ['累计收集羽毛','采集队友缺少的羽毛','记录羽毛','仓库里凑齐羽毛','交付羽毛','拿到铁锭','收集羽毛并存箱']) {
+    expect(pickupRequirement({...step,do:what},registry)).toBeUndefined();
+  }
+  for(const judgment of ['羽毛数量达到50组','羽毛50根', '羽毛数量达到50并交货','箱中羽毛数量达到50','任务进度≥50','羽毛≥0']) {
+    expect(pickupRequirement({...step,do:'收集羽毛',judgment},registry)).toBeUndefined();
+  }
+  expect(pickupRequirement({...step,do:'补齐物资',judgment:'背包中 minecraft:feather >= 50'},registry)).toEqual({item:'feather',required:50});
+  expect(pickupRequirement({...step,do:'拾取羽毛'},{})).toBeUndefined();
+});
