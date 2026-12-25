@@ -631,3 +631,14 @@ it('full site surveys can include project evidence without changing the SDK obse
   expect(second.meta.observation).toEqual(second.data.readout);
   expect(hook).toHaveBeenCalledTimes(1);
 });
+
+it('preserves the complete typed terrain fan on a moving detailed read',async()=>{
+  const {r,world}=fixture(), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  r.bot.health=20;
+  const args={mode:'rays',detail:'full',rays:[[0,0,16],[0,90,12],[0,-90,12]]};
+  r.bot.entity.position=new Vec3(3,64,0);
+  const fresh=await tool.handler(args,{role:'main',log:r.host.log}) as any;
+  expect(fresh.data.readout).toEqual(fresh.meta.observation);
+  expect(fresh.data).toMatchObject({kind:'rays',status:'complete',complete:true,unreadEntityIds:[],
+    readout:{historical:false,scanComplete:true,remainingCount:0,continuationAvailable:false},frame:{feet:[3,64,0]}});
+});

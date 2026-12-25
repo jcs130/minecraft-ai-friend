@@ -87,3 +87,17 @@ it('marks a stale revision as failed on the real goal tool boundary',()=>{
     expect(w.goalTable().list[0].revision).toBe(1);
   }finally {h.close();}
 });
+
+it('announces retained pause at the front of a revision without changing focus until resume',()=>{
+  const t:GoalTable={list:[]};
+  send(t,{add:{text,plan}},1000);
+  send(t,{pause:1},1010);
+  send(t,{add:{text:'检查河边小屋',plan}},1020);
+  const change=send(t,{revise:{slot:1,expectedRevision:1,text:'沿原路线送到仓库',plan,reason:'收到位置'}},1030);
+  expect(JSON.parse(change)).toMatchObject({slot:1,revision:2,status:'paused',goalCompleted:false});
+  expect(JSON.parse(change).next).toContain('{"resume":1}');
+  expect(change.slice(0,250)).toContain('仍暂停');
+  expect(goalAttention(t.list,1031).first?.slot).toBe(2);
+  send(t,{resume:1},1040);
+  expect(goalAttention(t.list,1041).first?.slot).toBe(1);
+});

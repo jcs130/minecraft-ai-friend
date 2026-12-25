@@ -5638,7 +5638,10 @@ export class MinecraftWorld implements World {
     }
   }
 
-  protected queryServer(args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolOutcome> {
+  // A multi-page background read can queue behind login sync. Revalidate
+  // its original need at the actual send boundary, not just on admission.
+  protected queryServer(args: Record<string, unknown>, signal?: AbortSignal,
+    pending?: { stillNeeded:()=>boolean; maxWaitMs:number }): Promise<ToolOutcome> {
     const bot = this.bridge?.bot;
     const restricted = this.restrictedWorld(bot);
     if (restricted) return Promise.resolve({ text: restricted, failed: true });
@@ -5648,6 +5651,8 @@ export class MinecraftWorld implements World {
       const liveRestricted = this.restrictedWorld(liveBot);
       if (liveRestricted) return Promise.resolve({ text: liveRestricted, failed: true as const });
       const liveConnected = liveBot && this.bridge?.connected && this.bridge.connectionState?.ready !== false;
+      if(isFreshQuery&&pending&&!pending.stillNeeded())return Promise.resolve({failed:true,
+        text:'查询依据已变化，未发送。',data:{reason:'stale_read_plan',sent:false}});
       return this.serverQueries.callAndWait(args, this.serverQueryDefinitions(), liveConnected ? {
         generation: this.queryGeneration(), username: liveBot.username || this.chatName(),
         afterSequence: this.serverQueryMessageSequence,
@@ -5658,11 +5663,13 @@ export class MinecraftWorld implements World {
     };
     const isFreshQuery = typeof args.query === 'string' && !('requestId' in args);
     if (connected && isFreshQuery && needsCommandPacingWait(bot)) {
-      return this.paceConnectedCommand(bot, signal, dispatch);
+      const budget=pending&&Number.isFinite(pending.maxWaitMs)?Math.min(8000,Math.max(0,pending.maxWaitMs)):undefined;
+      return this.paceConnectedCommand(bot, signal, dispatch,budget);
     }
     return dispatch();
   }
-  protected async paceConnectedCommand<T>(bot: Bot, signal: AbortSignal | undefined, send: () => T | Promise<T>): Promise<T | ToolOutcome> {
+  protected async paceConnectedCommand<T>(bot: Bot, signal: AbortSignal | undefined, send: () => T | Promise<T>,
+    waitMs?:number): Promise<T | ToolOutcome> {
     const generation = this.queryGeneration();
     const revision = readWorldIdentity(bot).revision;
     try {
@@ -5672,7 +5679,7 @@ export class MinecraftWorld implements World {
           return { failed: true, text: '等待期间游戏连接或世界已变化，命令未发送。' };
         }
         return send();
-      });
+      }, waitMs);
     } catch (error) {
       if (error instanceof Error && error.message.startsWith('LOCAL_COMMAND_TIMEOUT:'))
         return { failed: true, text: error.message, data: {status:'blocked',reason:'LOCAL_COMMAND_TIMEOUT',sent:false} };
@@ -6235,8 +6242,12 @@ export class MinecraftWorld implements World {
     const rows = goalMaterialRows(needs, stacks, stock);
     if (!withStorage || !this.chests || !rows.some(r=>r.missing>0)) return rows;
     const dimension = String(bot.game.dimension);
+    const now=Date.now(),scope=this.campScope();
+    let deposits:ReturnType<CampStockBook['recentDeposits']>;
+    if(scope&&rows.some(r=>r.missing>0))try{deposits=this.campStock.recentDeposits(scope,now);}
+    catch(error){this.campObservationError=String(error);}
     return goalChestLeads(rows, this.chestBook().chestsIn(dimension), {
-      realm:this.goalLoadedRealm, dimension, now:Date.now(), position:bot.entity?.position,
+      realm:this.goalLoadedRealm,dimension,now,position:bot.entity?.position,lastDeposit:deposits,
     });
   }
 

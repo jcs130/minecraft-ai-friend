@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Bot } from 'mineflayer';
+import { CampStockBook } from '../core/camp-stock.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { methodHarness } from './method-harness.ts';
 import { ChestBook, type ChestRecord } from '../core/chests.ts';
@@ -93,4 +94,33 @@ it('projects a single shared ledger through goal, bag and scene without dispatch
     detach();
     r.close();
   }
+});
+
+it('locates the two actual deposits before unrelated contents without consuming, assigning ownership or counting a transfer twice',()=>{
+  const db=new CampStockBook(null),key='realm/u/w',when=scope.now-4100;
+  const item='bone', requested=goalMaterialRows([{item,required:111,slots:[4]}],[],[]);
+  const container=(x:number,count:number)=>chest({x,items:[{name:item,count}],observedAt:when});
+  const near=container(10,11),west=container(18,64),east=container(20,96);
+  const leads=(chests:ChestRecord[],s=key,qty=requested)=>goalChestLeads(qty,chests,{...scope,lastDeposit:db.recentDeposits(s,scope.now)});
+  try{
+    for(const c of [west,east]){
+      db.observe(key,c,'chest','container-window',when,c.items);
+      db.recordDeposit(key,c,item,64,when+11);
+    }
+    const result=leads([near,west,east]);
+    expect(result).toEqual(leads([east,near,west]));
+    expect(result[0]).toMatchObject({missing:111,stored:0,retrieve:0,lead:{ownership:'unverified',at:[18,60,5],
+      seenCount:64,lastDeposit:{count:64},anotherDeposit:{at:[20,60,5],count:64}}});
+    expect(goalMaterialsText(result,4)).toMatch(/本人当次存×64.*另曾存×64.*未授权勿取/u);
+    expect(leads([near,west,east],'realm/other/w')[0].lead?.seenCount).toBe(11);
+    expect(leads([near,west,east],'realm/u/other')[0].lead?.lastDeposit).toBeUndefined();
+    expect(leads([near,{...west,owner:'protected'},{...east,owner:'other_player'}])[0].lead?.seenCount).toBe(11);
+    expect(leads([near,west,east],key,goalMaterialRows([{item,required:32,slots:[4]}],[],[]))[0].lead?.anotherDeposit).toBeUndefined();
+    db.removedStorage(key,west,null,when+50);
+    expect(leads([near,west,east])[0].lead).toMatchObject({seenCount:96,lastDeposit:{count:64}});
+    expect(leads([near,west,east])[0].lead?.anotherDeposit).toBeUndefined();
+    expect(leads([{...east,observedAt:when+30}])[0].lead?.lastDeposit).toBeUndefined();
+    db.observe(key,east,'chest','container-window',when+2400,[]);
+    expect(leads([near,west,east])[0].lead?.seenCount).toBe(11);
+  } finally {db.close();}
 });

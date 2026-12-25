@@ -477,3 +477,34 @@ test('interleaved live survey views must both repeat, with no intervening change
   for(const r of [3,4,5,6]) assert.equal(sample(r).includes('yield'),false);
   assert.equal(sample(0,true).includes('yield'),false);
 });
+
+test('a repeated full terrain fan yields only as the same safe journey actually advances',()=>{
+  const run=(override?:(s:any)=>void)=>{
+    const g=new ObservationDisclosure();
+    const reads=[54,52,51,48].map((z,i)=>{
+      const rays=[[0,0,16],[0,90,12],[0,-90,12]];
+      const travel={dimension:'overworld',destination:[0,62,0]};
+      const running={id:33,stepIndex:0,skill:'goto',pos:{x:0,y:62,z},travel};
+      const route={generation:1,positionEpoch:1,risks:[],fighting:false,environment:null,windowOpen:false,
+        cursorOccupied:false,hold:null,speedBlocksPerSec:4,task:{id:33}};
+      const data={kind:'rays',complete:true,status:'complete',frame:{feet:[0,62,z]},
+        unreadEntityIds:[],rays:rays.map(()=>({first:'block'})),
+        readout:{worldKey:'overworld',scanComplete:true,remainingCount:0,historical:false,continuationAvailable:false},
+        focus:{footing:{kind:'support',grounded:true}}};
+      const facts={world:{key:'overworld'},liveQueue:{observedAt:1000,running,hold:null,waiting:[]},
+        decision:{sampledAtMs:1000,state:{connection:{ready:true},constraints:{body:null},danger:{hostileCount:0,water:false},health:20,food:19}},
+        decisionStability:{sampledAtMs:1000,route}};
+      const args={mode:'rays',detail:'full',rays};
+      if(i===3)override?.({running,data,facts,args,route});
+      return g.reviewRead(g.epoch,'scope',i+1,'mc_observe',args,{data},facts,false,1000+i*500);
+    });
+    return reads.at(-1);
+  };
+  assert.equal(run(),'yield');
+  for(const patch of [(s:any)=>s.running.id++, (s:any)=>s.data.rays[1].first='unknown',
+    (s:any)=>s.data.unreadEntityIds.push(4),(s:any)=>s.data.next_safe_read={cursor:'later'},
+    (s:any)=>s.data.focus.footing.grounded=false,(s:any)=>s.route.journeyReason='cue',
+    (s:any)=>s.args.rays[0][0]=90,(s:any)=>s.route.positionEpoch++,(s:any)=>s.facts.decision.state.health--,
+    (s:any)=>s.facts.decision.state.danger.hostileCount++, (s:any)=>s.route.risks.push('lava'),
+    (s:any)=>s.running.pos.z=50,(s:any)=>s.data.frame.feet[1]=33,(s:any)=>s.running.travel.destination=[12,62,1]])assert.notEqual(run(patch),'yield');
+});

@@ -172,3 +172,24 @@ describe('scoped camp supplies',()=>{
     } finally {db.close();}
   });
 });
+
+it('rebuilds a bounded transfer lookup after restart and invalidates same-tick removals and replacements',()=>{
+  const root=mkdtempSync(join(tmpdir(),'camp-deposit-'));
+  const file=join(root,'stock.sqlite'),k='a/w',t=80_000_000,p={x:2,y:64,z:4},item='log';
+  const db=new CampStockBook(file);
+  try{
+    const get=(k0=k,now=t+5000)=>db.recentDeposits(k0,now)?.(p,item,t);
+    db.observe(k,p,'barrel','container-window',t,[{name:item,count:20}]);
+    expect(get()).toBeUndefined();
+    db.recordDeposit(k,p,item,11,t+20);
+    expect(get()?.count).toBe(11);
+    db.close();
+    expect(get()?.count).toBe(11);
+    expect(get('a/b')).toBeUndefined();
+    expect(get(k,t)).toBeUndefined();
+    expect(get(k,t+6*60*60_000+21)).toBeUndefined();
+    db.removedStorage(k,p,null,t+20);
+    db.observe(k,p,'barrel','container-window',t+20,[{name:item,count:11}]);
+    expect(db.recentDeposits(k,t+400)?.(p,item,t+20)).toBeUndefined();
+  } finally{db.close();rmSync(root,{recursive:true,force:true});}
+});

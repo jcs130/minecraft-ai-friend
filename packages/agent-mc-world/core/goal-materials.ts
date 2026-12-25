@@ -23,6 +23,8 @@ export interface MaterialStockSample { item:string; count:number; source:string;
 export interface GoalChestLead {
   at:[number,number,number]; seenCount:number; checkedAt:number;
   stale:boolean; ownership:'self'|'unverified';
+  lastDeposit?:{at:number;count:number};
+  anotherDeposit?:{at:[number,number,number];count:number};
 }
 export interface GoalMaterialRow {
   item:string; slots:number[]; required:number; carried:number; reserved:number;
@@ -185,10 +187,12 @@ export function goalStockSamples(chests:readonly ChestRecord[], personal:readonl
  * two chests at the same coordinates are the same storage. */
 export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly ChestRecord[], scope:{
   realm:string; dimension:string; now:number; position?:{x:number;y:number;z:number};
+  lastDeposit?:(cell:{x:number;y:number;z:number},item:string,checkedAt:number)=>{at:number;count:number}|undefined;
 }):GoalMaterialRow[] {
   const {realm,dimension,now,position}=scope;
   const missing=new Set(rows.filter(r=>r.missing>0).map(r=>r.item));
   const best=new Map<string,{lead:GoalChestLead;distance:number}>();
+  const alternatives=new Map<string,GoalChestLead>();
   const local=realm && dimension && missing.size && Number.isFinite(now)
     ? chests.filter(c=>c.realm===realm && c.dimension===dimension) : [];
   for (const c of observedStorage(local)) {
@@ -204,19 +208,33 @@ export function goalChestLeads(rows:readonly GoalMaterialRow[], chests:readonly 
         seen.set(it.name,(seen.get(it.name)??0)+it.count);
     }
     for (const [item,seenCount] of seen) {
+      // Match the actual window at transfer time. A later reading of the
+      // same coordinates, the other half of an invalidated chest, or a new
+      // account is not evidence that our old transfer is still present.
+      const d=scope.lastDeposit?.(c,item,checkedAt)??(c.slots===54&&c.partner?scope.lastDeposit?.(c.partner,item,checkedAt):undefined);
+      const lastDeposit=d&&Number.isSafeInteger(d.at)&&d.at<=now&&now-d.at<=LEAD_LIFETIME&&Math.abs(checkedAt-d.at)<=2000
+        &&Number.isSafeInteger(d.count)&&d.count>0&&d.count<=seenCount?d:undefined;
+      const lead:GoalChestLead={at:[c.x,c.y,c.z],seenCount,checkedAt,stale,ownership:self?'self':'unverified',
+        ...(lastDeposit?{lastDeposit}:{})};
       const prior=best.get(item);
-      if (prior) {
-        // Prefer recent observations, then the nearer source, then the latest reading.
-        if (prior.lead.stale!==stale) { if (stale) continue; }
-        else if (prior.distance!==distance) { if (prior.distance<distance) continue; }
-        else if (prior.lead.checkedAt>=checkedAt) continue;
+      if(prior){
+        const prefer=prior.lead.stale!==stale?!stale:
+          !!prior.lead.lastDeposit!==!!lastDeposit?!!lastDeposit:
+          prior.distance!==distance?distance<prior.distance:checkedAt>prior.lead.checkedAt;
+        const other=prefer?prior.lead:lead;
+        if(other.lastDeposit&&other.lastDeposit.at>(alternatives.get(item)?.lastDeposit?.at??0))
+          alternatives.set(item,other);
+        if(!prefer)continue;
       }
-      best.set(item,{distance,lead:{at:[c.x,c.y,c.z],seenCount,checkedAt,stale,ownership:self?'self':'unverified'}});
+      best.set(item,{distance,lead});
     }
   }
   return rows.map(({lead:_,...row})=>{
     const hit=best.get(row.item);
-    return hit ? {...row,lead:hit.lead} : row;
+    const lead=hit?.lead,other=alternatives.get(row.item);
+    if(lead?.lastDeposit&&other?.lastDeposit&&row.missing>lead.lastDeposit.count)
+      lead.anotherDeposit={at:other.at,count:other.lastDeposit.count};
+    return lead?{...row,lead}:row;
   });
 }
 
@@ -274,6 +292,8 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
   const lines = shown.map(r=>r.item+' '+r.carried+'/'+r.required+
     (r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
     (r.lead ? ' 缺'+r.missing+'，'+(r.lead.stale?'旧':'')+'箱['+r.lead.at.join(',')+']曾见×'+r.lead.seenCount
+      +(r.lead.lastDeposit?'（本人当次存×'+r.lead.lastDeposit.count+'）':'')
+      +(r.lead.anotherDeposit?'，另曾存×'+r.lead.anotherDeposit.count+'到['+r.lead.anotherDeposit.at+']':'')
       : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'+(r.carried>r.required?' 余'+(r.carried-r.required):'')));
   return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')
     +(shown.some(r=>r.lead)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')
