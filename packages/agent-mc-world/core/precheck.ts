@@ -11,7 +11,7 @@
  */
 import { isAnyBoatEntityName, isChestBoatEntityName } from './boat-entities.ts';
 import type { Bot } from 'mineflayer';
-import { craftItemDef, registeredCraftItem } from './craft-product.ts';
+import { craftItemDef, craftNeeds, type RecipeInputs, registeredCraftItem } from './craft-product.ts';
 import type { SkillCall } from './skills.ts';
 import type { BlockFace, Cell } from './geometry.ts';
 import { findNearbyFoodChests, matchItemName, type ChestBook } from './chests.ts';
@@ -120,7 +120,7 @@ export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft
     if (tagged.recipe) return null;
     return { level: 'hard', text: `做${label}需要 ${tagged.needs},包里凑不齐${tagged.shortfall ? '；' + tagged.shortfall : ''}`, rule: 'craft.short' };
   }
-  let all: Array<{ result?: { count: number }; delta?: Array<{ id: number; count: number }> }> = [];
+  let all: RecipeInputs[] = [];
   try {
     all = (bot.recipesAll?.(def.id, null, true as never) ?? []) as never;
   } catch { return null; }
@@ -128,17 +128,18 @@ export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft
   const have = new Map<number, number>();
   const stacks = playerInvIn(bot, bot.currentWindow).items();
   for (const it of stacks) have.set(it.type, (have.get(it.type) ?? 0) + it.count);
-  const needsOf = (r: { delta?: Array<{ id: number; count: number }> }): Map<number, number> => {
-    const need = new Map<number, number>();
-    for (const d of r.delta ?? []) if (d.count < 0) need.set(d.id, (need.get(d.id) ?? 0) + -d.count);
-    return need;
-  };
-  const ready = all.find((r) => [...needsOf(r)].every(([id, n]) => (have.get(id) ?? 0) >= n));
-  if (ready) return null;
+  if (all.some(r => [...craftNeeds(r)].every(([id, n]) => (have.get(id) ?? 0) >= n))) return null;
+  return { level: 'hard', text: recipeShortageText(bot, label, call.count, all, stacks, have), rule: 'craft.short' };
+}
+
+/** Render the same deficit at admission and execution from the inventory at that point.
+ * Precondition: recipes exist and none can complete even a single batch. */
+export function recipeShortageText(bot: Bot, label: string, count: number, all: readonly RecipeInputs[],
+  stacks: Array<{ name: string; count: number }>, have: ReadonlyMap<number, number>): string {
   const options = all.map((r) => {
-    const need = needsOf(r);
+    const need = craftNeeds(r);
     // Keep the old one-batch bound for providers that omit their output yield.
-    const batches = r.result && r.result.count > 0 ? Math.ceil(call.count / r.result.count) : 1;
+    const batches = r.result && r.result.count > 0 ? Math.ceil(count / r.result.count) : 1;
     const miss = [...need]
       .map(([id, n]) => ({ id, gap: n * batches - (have.get(id) ?? 0) }))
       .filter((x) => x.gap > 0);
@@ -155,9 +156,9 @@ export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft
   const gaps = tied.slice(0, CRAFT_TIED_MAX).join(' 或 ');
   const mentionsPlanks = /木板|_planks/.test(gaps);
   const logHint = mentionsPlanks ? plankSourceHint(stacks, (n) => zhName(n)) : '';
-  const scope = call.count <= 1 ? '' : all.every(r => r.result && r.result.count > 0)
-    ? `×${call.count}` : '（至少）';
-  return { level: 'hard', text: `做${label}${scope}还差 ${gaps}${more}${logHint}`, rule: 'craft.short' };
+  const scope = count <= 1 ? '' : all.every(r => r.result && r.result.count > 0)
+    ? `×${count}` : '（至少）';
+  return `做${label}${scope}还差 ${gaps}${more}${logHint}`;
 }
 
 function nearbyFoodStorageNote(bot: Bot, deps: PrecheckDeps): string {

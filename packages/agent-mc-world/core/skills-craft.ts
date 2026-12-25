@@ -8,8 +8,8 @@ import { confirmMeal, mealScope, mealVariant, mealExcluded, reservedFoodOnly, na
  * 配方只认服务端给的那一份;吃喝与换装都等服务端回话再报。
  */
 import type { Bot } from 'mineflayer';
-import { craftItemDef, registeredCraftItem } from './craft-product.ts';
-export { craftItemDef } from './craft-product.ts';
+import { craftItemDef, craftNeeds, registeredCraftItem } from './craft-product.ts';
+export { craftItemDef, craftNeeds } from './craft-product.ts';
 import { worldDimensionOf } from './world-scope.ts';
 import { Aborted, SkillBlocked, SkillNoop, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import { type SkillCall } from './skills.ts';
@@ -30,7 +30,7 @@ import {
 import { HANDHELD_SUFFIXES, equipDestOf, equippedAlready } from './tools.ts';
 import { DRINKABLES, maxDurabilityOf, readDamage, readEnchants } from './item-facts.ts';
 import { noteAte } from './placed-ledger.ts';
-import { edibleInBag, notFoodText, precheckCraft, unknownCraftItemText } from './precheck.ts';
+import { edibleInBag, notFoodText, recipeShortageText, unknownCraftItemText } from './precheck.ts';
 import { pickLabel, pickTargetOf } from './item-pick.ts';
 import { itemCustomName } from './item-display.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
@@ -55,18 +55,6 @@ export interface CraftRecipeLike {
   requiresTable: boolean;
   /** Optional ordered inventory slots to draw ingredients from (e.g. most-damaged plain tools for 2x2 repair). */
   preferredSlots?: Map<number, number[]>;
-}
-
-/** 一份配方一次要吃掉的材料(按 id 计数) */
-export function craftNeeds(r: CraftRecipeLike): Map<number, number> {
-  const need = new Map<number, number>();
-  const bump = (id: number): void => { need.set(id, (need.get(id) ?? 0) + 1); };
-  if (r.inShape) {
-    for (const row of r.inShape) for (const cell of row) if (cell && cell.id >= 0) bump(cell.id);
-  } else if (r.ingredients) {
-    for (const ing of r.ingredients) if (ing.id >= 0) bump(ing.id);
-  }
-  return need;
 }
 
 /** A missing crafting recipe is independent of inventory or earlier queued work. */
@@ -242,6 +230,14 @@ function deliveryConflict(bot: Bot, recipe: CraftRecipeLike, keep?: ReadonlyMap<
   }
 }
 
+export function craftShortageWithStock(bot: Bot, ctx: Pick<SkillContext, 'materialFloor' | 'deliveryStock'>,
+  product: { id: number; name: string }, count: number, gap: string): string {
+  const held = invCountById(bot, product.id);
+  if (held < count) return gap;
+  const storage = product.name === 'chest' || product.name === 'barrel' ? portableStorageAdvice(bot, ctx) : '';
+  return gap + '；包里虽有 ' + held + ' 个成品，但未现场合成。持有≠任务制作进度。' + storage;
+}
+
 export async function skillCraft(
   bot: Bot, call: Extract<SkillCall, { skill: 'craft' }>, ctx: SkillContext,
 ): Promise<string> {
@@ -307,10 +303,6 @@ export async function skillCraft(
     const shortage = (message: string) => inventoryReadConfirmed(bot) && !(bot.currentWindow ?? bot.inventory).selectedItem
       ? new SkillBlocked(message, [], 'local', 'craft-ingredients-short')
       : new SkillBlocked('背包尚未确认，无法判定配方缺料。等同步后核对库存。', [], 'server', 'inventory-read-unconfirmed');
-    const existingOutput=(stock:number)=>{
-      const tip=(def.name==='chest' || def.name==='barrel') ? portableStorageAdvice(bot,ctx) : '';
-      return '包里虽有 '+stock+' 个成品，但未现场合成。持有≠任务制作进度。'+tip+'确需新制时先凑齐材料再 craft';
-    };
     const freeChoice = taggedCraftChoice(bot, def.name, call.count, keep);
     const tagged = keep?.size && freeChoice && !freeChoice.recipe
       ? taggedCraftChoice(bot, def.name, call.count) : freeChoice;
@@ -318,37 +310,20 @@ export async function skillCraft(
       taggedProduct = def.name;
       recipe = tagged.recipe;
     } else if (tagged) {
-      const stock = invCountById(bot, def.id);
       const needed = `${label}的官方配方需要 ${tagged.needs};包里凑不齐${tagged.shortfall ? '；' + tagged.shortfall : ''}`;
-      if (stock >= call.count) {
-        // Existing output is not evidence that this requested crafting action ran.
-        throw shortage(
-          needed + ';'
-          + existingOutput(stock),
-        );
-      }
-      throw shortage(needed);
+      throw shortage(craftShortageWithStock(bot, ctx, def, call.count, needed));
     } else {
       const all = bot.recipesAll(def.id, null, true as never) as unknown as CraftRecipeLike[];
       if (all.length === 0) throw new SkillBlocked(missingCraftRecipeText(def.name));
       const have = new Map<number, number>();
-      for (const it of playerInvIn(bot, bot.currentWindow).items()) have.set(it.type, (have.get(it.type) ?? 0) + it.count);
+      const stacks = playerInvIn(bot, bot.currentWindow).items();
+      for (const it of stacks) have.set(it.type, (have.get(it.type) ?? 0) + it.count);
       const available = (r: CraftRecipeLike) => [...craftNeeds(r)].every(([id, n]) => (have.get(id) ?? 0) >= n);
       const ready = (keep?.size && all.find(r=>available(r) &&
         !deliveryConflict(bot,r,keep,Math.ceil(call.count/Math.max(1,r.result.count))))) || all.find(available);
       if (!ready) {
-        const options = all.map((r) => [...craftNeeds(r)]
-          .map(([id, n]) => `${nameOf(id)}×${n}`).join(' + ')).join('  或  ');
-        // Keep actual crafting distinct from merely owning its output.
-        const stock = invCountById(bot, def.id);
-        if (stock >= call.count) {
-          throw shortage(
-            `${label}的配方要:${options};包里凑不齐;` +
-            existingOutput(stock),
-          );
-        }
-        const gap = precheckCraft(bot, call);
-        throw shortage(gap?.rule === 'craft.short' ? gap.text : `${label}的配方要:${options};包里凑不齐`);
+        const gap = recipeShortageText(bot, label, call.count, all, stacks, have);
+        throw shortage(craftShortageWithStock(bot, ctx, def, call.count, gap));
       }
       recipe = ready;
     }

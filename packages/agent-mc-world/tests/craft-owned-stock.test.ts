@@ -33,16 +33,20 @@ it.each(['crafting_table', 'iron_ingot', 'netherite_pickaxe'])('owned %s is not 
   await expect(skillCraft(r.bot as never, {skill: 'craft', item, count: 1}, ctx as never)).rejects.toThrow(/未现场/);
   expect(r.bot.craft).not.toHaveBeenCalled(); expect(r.slots).toEqual(before);
 });
-it('an explicit has expectation cannot turn an unperformed craft into executor success', async () => {
-  vi.useFakeTimers();
-  const r = rig({netherite_pickaxe: 1}), reports: TaskReport[] = [];
+function makeStockExecutor(r:ReturnType<typeof rig>,reports:TaskReport[]) {
   Object.assign(r.bot, {entity: {id: 1, position: new Vec3(.5, 64, .5), onGround: true},
     health: 20, food: 20, entities: {}, players: {},
     blockAt: (position: Vec3) => ({name: 'air', stateId: 0, position, boundingBox: 'empty', getProperties: () => ({})}),
     setControlState: vi.fn(), pathfinder: {stop: vi.fn(), setGoal: vi.fn(), isMoving: () => false}});
   const log = {child() {return this;}, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {}};
-  const exec = new Executor({getBot: () => r.bot as never, report: report => reports.push(report),
-    nextId: () => 1, fleeHealth: () => 0, log: log as never});
+  let id=0;
+  return new Executor({getBot: () => r.bot as never, report: report => reports.push(report),
+    nextId: () => ++id, fleeHealth: () => 0, log: log as never});
+}
+it('an explicit has expectation cannot turn an unperformed craft into executor success', async () => {
+  vi.useFakeTimers();
+  const r = rig({netherite_pickaxe: 1}), reports: TaskReport[] = [];
+  const exec = makeStockExecutor(r,reports);
   try {
     expect(exec.submitDetailed([{skill: 'craft', item: 'netherite_pickaxe', count: 1,
       expect: {has: {item: 'netherite_pickaxe', count: 1}}}], 'append').accepted).toBe(true);
@@ -146,4 +150,85 @@ it('reads a real Java chest stack when crafting or finding storage fails, with n
     .rejects.toThrow(/包里没有泥土.*随身.*0.*存/u);
   expect(bot.craft).not.toHaveBeenCalled();
   expect(slots).toEqual(before);
+});
+
+it.each([3, 8])('reports just ingredients still missing, independent of held outputs (%i)', async count => {
+  const {bot,slots}=rig({arrow:43,feather:1,flint:1});
+  const before=slots.slice();
+  const call={skill:'craft',item:'arrow',count} as const;
+  const note=precheckStep(bot as never,call,{resolve:()=>null,blockAt:()=>null,cellsOf:()=>null});
+  expect(note).toMatchObject({rule:'craft.short'});
+  expect(note?.text).toContain('木棍×'+Math.ceil(count/4));
+  if(count===3) expect(note?.text).not.toMatch(/羽毛|燧石/);
+  else for(const name of ['燧石','羽毛']) expect(note?.text).toContain(name+'×1');
+  await expect(skillCraft(bot as never,call,ctx as never)).rejects.toMatchObject({
+    code:'craft-ingredients-short',message:expect.stringContaining(note!.text),
+  });
+  await expect(skillCraft(bot as never,call,ctx as never)).rejects.toThrow(/43.*未现场合成/);
+  expect(bot.craft).not.toHaveBeenCalled();
+  expect(slots).toEqual(before);
+});
+it('rejects a known missing ingredient before queuing even if finished items are already held', async()=>{
+  vi.useFakeTimers();
+  const r=rig({arrow:43,feather:1,flint:1}), reports:TaskReport[]=[];
+  const exec=makeStockExecutor(r,reports);
+  try {
+    const result=exec.submitDetailed([{skill:'craft',item:'arrow',count:3}], 'replace');
+    expect(result.accepted).toBe(false);
+    expect(result.receipt).toMatch(/木棍×1.*43.*未现场合成/);
+    expect(result.receipt).not.toMatch(/羽毛×|燧石×/);
+    await vi.runAllTimersAsync();
+    expect(r.bot.craft).not.toHaveBeenCalled();expect(reports).toHaveLength(0);
+  } finally {exec.shutdown();}
+});
+it('defers a stock decision after a producer, and does not queue a duplicate chest just to store surplus', async()=>{
+  vi.useFakeTimers();
+  const r=rig({arrow:43,feather:1,flint:1,chest:1}),reports:TaskReport[]=[];
+  const exec=makeStockExecutor(r,reports);
+  try {
+    const chest=exec.submitDetailed([{skill:'craft',item:'chest',count:1}], 'replace');
+    expect(chest.accepted).toBe(false);
+    expect(chest.receipt).toMatch(/chest.*build.*stow/);
+    const read=(r.bot as unknown as {blockAt:(pos:Vec3)=>object}).blockAt;
+    Object.assign(r.bot,{blockAt:(pos:Vec3)=>pos.equals(new Vec3(0,64,1))
+      ? {...read(pos),name:'chest',boundingBox:'block',stateId:registry.blocksByName.chest.defaultState}
+      : read(pos)});
+    const plan=exec.submitDetailed([{skill:'take',item:'stick',count:1,at:[0,64,1]},
+      {skill:'craft',item:'arrow',count:3}],'append');
+    expect(plan.accepted,plan.receipt).toBe(true);
+  } finally {exec.shutdown();}
+});
+
+it('a shortage cannot interrupt an active job via now, but an append can wait for materials', async () => {
+  vi.useFakeTimers();
+  const r=rig({arrow:43,feather:1,flint:1}), reports:TaskReport[]=[];
+  const exec=makeStockExecutor(r,reports);
+  try {
+    const first=exec.submitDetailed([{skill:'wait',ticks:3}],'append');
+    expect(first.accepted).toBe(true);
+    const request=[{skill:'craft',item:'arrow',count:3}] as const;
+    const now=exec.submitDetailed([...request],'now');
+    expect(now.accepted).toBe(false);
+    expect(now.receipt).toContain('木棍×1');
+    expect(exec.submitDetailed([...request],'append').accepted).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(reports.some(r=>r.kind==='cancelled')).toBe(false);
+    expect(reports.at(-1)?.kind).toBe('blocked');
+    expect(r.bot.craft).not.toHaveBeenCalled();
+  } finally {exec.shutdown();}
+});
+
+it.each(['layout','delta'])('preflight and direct execution share %s-only ingredient counts', async source => {
+  const {bot}=rig({arrow:43,flint:1,feather:1});
+  const parts = ['flint','stick','feather'].map(key=>({id:registry.itemsByName[key].id}));
+  const output = {id:registry.itemsByName.arrow.id, count:4};
+  Object.assign(bot,{recipesAll:()=>[{result:output,...(source==='layout'
+    ? {inShape:parts.map(part=>[part])}
+    : {delta:[...parts.map(p=>({...p,count:-1})),output]})}]});
+  const call={skill:'craft',item:'arrow',count:3} as const;
+  const note=precheckStep(bot as never,call,{resolve:()=>null,blockAt:()=>null,cellsOf:()=>null});
+  expect(note?.text).toContain('木棍×1');
+  expect(note?.text).not.toMatch(/羽毛|燧石/);
+  await expect(skillCraft(bot as never,call,ctx as never)).rejects.toThrow(/木棍×1.*未现场合成/);
+  expect(bot.craft).not.toHaveBeenCalled();
 });
