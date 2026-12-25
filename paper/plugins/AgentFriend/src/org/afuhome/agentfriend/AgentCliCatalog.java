@@ -277,6 +277,7 @@ final class AgentCliCatalog {
         add(specs,"arena.rewards.list","storage","read","/mycli arena rewards list [head|chest|legs|feet|ammo]","查看待入箱奖励；加装备部位或弹药可从本人整条队列定位首件匹配奖励","在线玩家","MC_REWARD、MC_REWARD_SUMMARY；额外装备含 slot 和本次 ref");
         add(specs,"arena.rewards.take","storage","item","/mycli arena rewards take <槽位|all> [ref]","单领筛选出的装备时带上 slot 与 ref；箱内物品用 stash take","未带 ref 可领 0–17 槽或 all；背包有空位，远程成功领取 2 魔力，实体箱旁免费","领取结果与远程 MC_STORAGE_MAGIC");
         add(specs,"arena.stash","storage","gui","/mycli arena stash","本人540格个人箱；Agent可直接putslot存、list查、take取，无需开界面","基础远程存箱已可用；成功远程开页2魔力，实体箱旁免费，无需学习或先传送","原版箱子菜单与远程 MC_STORAGE_MAGIC");
+        add(specs,"arena.stash.find","storage","read",PersonalStashFind.USAGE,"免费跨页查本人个人箱单个原版物品 ID 的总数和全局槽号","含同 ID 自定义道具，取用前查对应页核实，不含待入箱奖励","MC_STASH_FIND 含 itemId、totalCount、matchedSlots、pages、slots（最多16格）、truncated");
         add(specs,"arena.stash.summary","storage","read",PersonalStashOverview.COMMAND+" [--json]","免费总览十页个人箱的剩余格数、物品件数、武器防具、消耗品与所在页","仅本人；随时远程查询；未入箱的奖励另计","MC_STASH_OVERVIEW 含 categories、freeSlots、pendingRewardEntries、nextCommand");
         add(specs,"arena.stash.pages","storage","gui","/mycli arena stash pages","原版菜单选择10页个人箱","每页54格；无需学习，成功远程开页2魔力","原版分页选择菜单");
         add(specs,"arena.stash.page","storage","gui","/mycli arena stash page <1–10>","打开个人箱指定页","原槽位1–54保留，全局最大540","原版54格箱子");
@@ -557,6 +558,7 @@ final class AgentCliCatalog {
                 if(page<pages)out.addProperty("nextCommand",path+" --help --page "+(page+1)+(json?" --json":""));
             }else{
                 if(page!=1)throw new IllegalArgumentException("具体命令帮助只有1页");Spec spec=specs.get(id);if(spec==null)throw new IllegalArgumentException("未知命令");
+                if (id.equals("arena.stash.find")) out.addProperty("resultPrefix", "MC_STASH_FIND");
                 out.addProperty("usage",spec.usage());out.addProperty("summary",spec.summary());JsonObject semantic=semantics(spec);
                 if(nativeRpg&&nativeEntry(id))nativeSemantics(spec,semantic);
                 for(String key:List.of("operation","parameters","permission","requirements","consumption","resultQuery"))out.add(key,semantic.get(key));
@@ -581,7 +583,7 @@ final class AgentCliCatalog {
         String key=prefix.isEmpty()?id:id.substring(prefix.length());
         return order.contains(key)?order.indexOf(key):order.size();
     }
-    private static boolean jsonSupported(String id){return Set.of("waypoint","waypoint.list","waypoint.shared").contains(id)||id.equals("goto.result")||id.equals("journal")||id.equals("tasks.overview")||id.equals("story")||Set.of("help.find","locate.list","locate.info","locate.tp","inventory.clean","inventory.store","inventory.donate").contains(id)||id.equals("arena.stash.summary")||id.startsWith("inventory.tidy")||Set.of("arena.wallet","arena.loot","arena.shop.list","arena.shop.buy","arena.recycle","arena.recycle.list","arena.recycle.quote","arena.recycle.sell","arena.recycle.status").contains(id)|| id.startsWith("trade.auction")||id.startsWith("trade.shop")||id.startsWith("trade.recycle")||(id.startsWith("dungeon")&&!id.equals("dungeon.menu"))||(id.startsWith("world.story")&&!id.endsWith(".menu"))||id.startsWith("admin.blockaccess.")||id.startsWith("archive")||id.startsWith("challenge")||id.startsWith("tasks")||id.equals("status")||id.equals("progress")||id.equals("skills.status")||Set.of("page","capabilities","rules","intro","trade.wallet","trade.auction","world.board","world.list","world.status","arena.status","arena.entrance","coach.next","coach.guide","guild.exam.status","guild.exam.promotion","guild.exam.info","guild.exam.guide").contains(id)||id.startsWith("protect")||id.startsWith("guild.exam.supplies.");}
+    private static boolean jsonSupported(String id){return Set.of("waypoint","waypoint.list","waypoint.shared").contains(id)||id.equals("goto.result")||id.equals("journal")||id.equals("tasks.overview")||id.equals("story")||Set.of("help.find","locate.list","locate.info","locate.tp","inventory.clean","inventory.store","inventory.donate").contains(id)||id.equals("arena.stash.summary")||id.equals("arena.stash.find")||id.startsWith("inventory.tidy")||Set.of("arena.wallet","arena.loot","arena.shop.list","arena.shop.buy","arena.recycle","arena.recycle.list","arena.recycle.quote","arena.recycle.sell","arena.recycle.status").contains(id)|| id.startsWith("trade.auction")||id.startsWith("trade.shop")||id.startsWith("trade.recycle")||(id.startsWith("dungeon")&&!id.equals("dungeon.menu"))||(id.startsWith("world.story")&&!id.endsWith(".menu"))||id.startsWith("admin.blockaccess.")||id.startsWith("archive")||id.startsWith("challenge")||id.startsWith("tasks")||id.equals("status")||id.equals("progress")||id.equals("skills.status")||Set.of("page","capabilities","rules","intro","trade.wallet","trade.auction","world.board","world.list","world.status","arena.status","arena.entrance","coach.next","coach.guide","guild.exam.status","guild.exam.promotion","guild.exam.info","guild.exam.guide").contains(id)||id.startsWith("protect")||id.startsWith("guild.exam.supplies.");}
 
     static void list(Player player, String[] args) {
         list(player,args,true);
@@ -693,6 +695,7 @@ final class AgentCliCatalog {
         if(id.equals("goto")||id.equals("goto.result"))query="/mycli goto result <原请求UUID>；未知结果不要重新派发";
         if(id.startsWith("challenge"))query="/mycli challenge status；/mycli challenge result [场次UUID]";
         if(id.equals("arena.stash.summary"))query=PersonalStashOverview.QUERY;
+        if(id.equals("arena.stash.find"))query=PersonalStashFind.COMMAND+" <minecraft:item> --json";
         if(id.startsWith("admin.blockaccess."))query="mycli admin blockaccess status --json";
         if(id.startsWith("locate."))query="/mycli locate info <目标UUID> --json；核对本人和目标的实际维度及位置";
         if(id.startsWith("protect"))query="原命令重新查询当前权限；详情在原命令后加 --verbose；查询不代表操作完成";

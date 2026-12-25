@@ -27,7 +27,7 @@ def main():
     tests = ["AgentCliContractTest", "AgentCliTextTest", "JourneyCatalogTest", "NativeCliCatalogTest",
              "AgentCliRecoveryTest", "GuildAdventureGuideTest", "GuildRankPointsTest", "GuildPromotionLedgerTest",
              "AdventureChoiceTest", "AtomicConfigFileTest",
-             "DurableConfigFilesTest", "EconomyPresentationTest", "StashGuidanceCatalogTest", "DungeonEnchantmentsTest",
+             "DurableConfigFilesTest", "EconomyPresentationTest", "StashGuidanceCatalogTest", "PersonalStashFindTest", "DungeonEnchantmentsTest",
              "WeaponSkillRollsTest", "EchoCitadelTest", "CryptBuildingRulesTest", "TaskJournalModelTest", "GuildContractRunsTest", "EngineeringReceiptTest", "PublicStructureGuardsTest",
              "TrialGuideTest", "DownedCompanionsTest", "DownedCompanionProjectionTest", "CompanionTrialTest", "CompanionFieldsTest",
              "TrialMobRecoveryTest", "StoryContactTest", "RuinExitPathTest", "DungeonBoundariesTest",

@@ -413,6 +413,7 @@ final class TrialRescueManager implements Listener {
     }
     boolean readCommand(String[] args) {
         if(Arrays.stream(args).anyMatch(s->s.equals("--help")||s.equals("-h")))return true;
+        if (PersonalStashFind.matchesCommand(args)) return PersonalStashFind.parse(args) != null;
         args=Arrays.stream(args).filter(s->!s.equals("--json")).toArray(String[]::new);
         if (args.length == 0) return true;
         String root = args[0].toLowerCase(Locale.ROOT);
