@@ -291,7 +291,7 @@ import { bedsWorkHere } from './world-scope.ts';
 import { CampStockBook, campScopeKey, bedFoot, isCampFacility, type Cell } from './camp-stock.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
 import { containerStacks } from './containers.ts';
-import { idlePreparation } from './idle-preparation.ts';
+import { idlePreparation, leisureItem } from './idle-preparation.ts';
 import { invItemNamed, itemsInReach } from './inventory.ts';
 import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
 import { readOpenWindow, renderWindowReadout, type WindowReadout } from './window-readout.ts';
@@ -3246,8 +3246,7 @@ export class MinecraftWorld implements World {
     }
     if (idleWork && idleAndFree && snap.invSynced && !idleWork.goal && !idleWork.meal &&
         !idleWork.furnace && !idleWork.collaborationWait && (idleWork.inactiveMix || idleWork.obstacle || idleWork.independentWhileDeferred?.length)) {
-      const item = (['fishing_rod','filled_map','writable_book'] as const)
-        .find(id => snap.inventory.some(stack=>stack.name===id && stack.count>0));
+      const item = leisureItem(this.bridge?.bot ?? undefined, snap, observedAt);
       idleWork = {...idleWork, solo:{night:isNight(snap.timeOfDay), ...(item ? {item} : {})}};
     }
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
@@ -3365,7 +3364,7 @@ export class MinecraftWorld implements World {
     const parked = attention.pausedGoalsOnly && !goal && !blockedBuild && !obstacle && !furnace && !meal
       && goals.length && goals.every(g=>g.status==='paused'&&!g.recheckHold)
       ? { slots:goals.map(g=>g.slot), ...(isNight(snap.timeOfDay) ? {night:true as const} : {}), ...(snap.invSynced ? { item:
-        (['fishing_rod','filled_map','writable_book'] as const).find(name=>(snap.inventory??[]).some(it=>it.name===name&&it.count>0))
+        leisureItem(this.bridge?.bot ?? undefined, snap, now)
       } : {}) } : undefined;
     const held = attention.recheckSlot == null ? undefined :
       goals.find(g=>g.slot===attention.recheckSlot && g.status==='blocked' && g.recheckHold===true);

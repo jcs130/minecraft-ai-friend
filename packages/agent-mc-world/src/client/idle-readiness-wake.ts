@@ -4,6 +4,15 @@ import type { WorldRequestFacts } from './contracts.ts';
 const INITIAL_IDLE_MS = 90_000;
 const RETRY_AFTER_CUE_MS = 180_000;
 
+function leisureChoice(w: NonNullable<WorldRequestFacts['idleWork']>) {
+  const solo = w.parked ?? w.solo;
+  if (solo?.night) return 'night' as const;
+  if (solo?.item==='fishing_rod') return 'fish' as const;
+  if (solo?.item==='filled_map') return 'map' as const;
+  if (solo?.item==='writable_book') return 'book' as const;
+  return 'independent' as const;
+}
+
 export interface IdleReadinessSample {
   nowMs: number;
   /** This connection can receive normal body work. */
@@ -76,12 +85,7 @@ export class IdleReadinessWakePolicy {
     if (partner && partner.phase!=='defer') return;
     if (w.goal && !r.pausedGoalsOnly && !partner) return w.preparation ? 'prepare' as const : 'progress' as const;
     if (!w.inactiveMix && !w.parked && !w.obstacle && !partner && !w.independentWhileDeferred?.length) return;
-    const solo = w.parked ?? w.solo;
-    if (solo?.night) return 'night' as const;
-    if (solo?.item==='fishing_rod') return 'fish' as const;
-    if (solo?.item==='filled_map') return 'map' as const;
-    if (solo?.item==='writable_book') return 'book' as const;
-    return 'independent' as const;
+    return leisureChoice(w);
   }
   /**
    * Optional autonomous host escalation after routine reminders stop. Spend a
@@ -111,13 +115,14 @@ export class IdleReadinessWakePolicy {
     const steps=prep?.steps.slice(0,2);
     const focus=partner?'队友尚未就绪，保留约定，不重发邀请。':
       w.goal?'保留 #'+w.goal.slot+'，同一步没有身体进展。':'保留暂缓事项，未见变化不重复验收。';
+    const choice = renewal ?? (!w.goal && !partner ? leisureChoice(w) : undefined);
     const option=steps?.length && !partner && !r.pausedGoalsOnly
       ? '按当前库存可选 mc_do '+JSON.stringify({steps})+'。'
-      : renewal==='night'?'天黑了，若有可用床先睡，或在安全处整理补给。'
-      : renewal==='map'?'手边有地图，补绘一处空白，按实际新增像素验收。'
-      : renewal==='book'?'手边有书与笔，记一条亲自走通的路，保留原页。'
-      : renewal==='progress'?'先做当前目标下一步；前提不符就解决一个前提，不重登记。'
-      : (w.parked??w.solo)?.item==='fishing_rod'?'有钓竿，可在安全水边补一份口粮。'
+      : choice==='night'?'天黑了，若有可用床先睡，或在安全处整理补给。'
+      : choice==='map'?'手边有地图，补绘一处空白，按实际新增像素验收。'
+      : choice==='book'?'手边有书与笔，记一条亲自走通的路，保留原页。'
+      : choice==='progress'?'先做当前目标下一步；前提不符就解决一个前提，不重登记。'
+      : choice==='fish'?'有钓竿，可在安全水边补一份口粮。'
       : canExplore && this.recoveryIndex%2===0
         ? '可选 mc_do {"explore":{"distance":24,"goal":"核实一条安全返程路线"}}，按实到位置验收。'
         : '从最近确认的安全地标选一个，按 walkOnly 实走一段或就近补齐一项缺料。';
