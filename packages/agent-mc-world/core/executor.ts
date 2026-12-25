@@ -3927,7 +3927,7 @@ export class Executor {
     const bot = this.opts.getBot();
     if (!bot) return null;
     for (const step of steps) {
-      if (step.skill !== 'toss') continue;
+      if (step.skill !== 'toss' || step.target || step.at!==undefined || step.pick || step.cursor) continue;
       const note = reacquiredTossNote(bot, step.item);
       if (note) return `${note}；原队列保留`;
     }

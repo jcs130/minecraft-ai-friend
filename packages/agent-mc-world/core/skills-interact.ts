@@ -63,7 +63,7 @@ import { windowSnapshot } from './viewer-state.ts';
 import { minecraftTextComponent } from './text-component.ts';
 import { consumesOpenWindow, consumesStorageWindow, entityStorageKind, selectionMenuTitle, storageWindow } from './window-semantics.ts';
 import { openEntityStorageWindow } from './storage-window.ts';
-import { clearHandForBlockInteraction, needsBareHandToInteract, safeEmptyHand, withPreparedInteractionHand } from './hand-interaction.ts';
+import { checkBoatBoardingSpace, clearHandForBlockInteraction, needsBareHandToInteract, safeEmptyHand, withPreparedInteractionHand } from './hand-interaction.ts';
 import { farmingClickCell, floodedCropSpace } from './farming-target.ts';
 import { cellTarget, type BowShotResult } from './ranged.ts';
 import { rangedBlockedText } from './melee.ts';
@@ -2104,6 +2104,8 @@ async function mountEntityOnce(
   targetName: string,
   ctx: SkillContext,
 ): Promise<void> {
+  checkAbort(ctx);
+  if (isPlainBoatEntityName(entity.name)) checkBoatBoardingSpace(bot);
   await gotoGoal(bot, new goals.GoalFollow(entity, 2), ctx).catch(() => undefined);
   const requireReach = (): void => {
     checkAbort(ctx);

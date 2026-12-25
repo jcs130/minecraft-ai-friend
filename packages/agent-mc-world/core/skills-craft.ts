@@ -1,5 +1,6 @@
 import { ShowPacer, withShowPacer } from './show.ts';
 import { nativeFoodId, ordinaryFullMeal, poisonMealWarning } from './nutrition.ts';
+import { portableStorageAdvice } from './storage-relief.ts';
 import { confirmMeal, mealScope, mealVariant, mealExcluded, reservedFoodOnly, namedMealBlocked, namedMealKey, namedMealRetryMs, noteMealTrial, pauseAutomaticMeal, usableMealStacks } from './auto-meal.ts';
 /**
  * 合成、吃喝与换装:craft、eat、equip。
@@ -306,6 +307,10 @@ export async function skillCraft(
     const shortage = (message: string) => inventoryReadConfirmed(bot) && !(bot.currentWindow ?? bot.inventory).selectedItem
       ? new SkillBlocked(message, [], 'local', 'craft-ingredients-short')
       : new SkillBlocked('背包尚未确认，无法判定配方缺料。等同步后核对库存。', [], 'server', 'inventory-read-unconfirmed');
+    const existingOutput=(stock:number)=>{
+      const tip=(def.name==='chest' || def.name==='barrel') ? portableStorageAdvice(bot,ctx) : '';
+      return '包里虽有 '+stock+' 个成品，但未现场合成。持有≠任务制作进度。'+tip+'确需新制时先凑齐材料再 craft';
+    };
     const freeChoice = taggedCraftChoice(bot, def.name, call.count, keep);
     const tagged = keep?.size && freeChoice && !freeChoice.recipe
       ? taggedCraftChoice(bot, def.name, call.count) : freeChoice;
@@ -319,7 +324,7 @@ export async function skillCraft(
         // Existing output is not evidence that this requested crafting action ran.
         throw shortage(
           needed + ';'
-          + `包里虽有 ${stock} 个成品，但未现场合成。持有≠任务制作进度，请凑齐材料后重试 craft`,
+          + existingOutput(stock),
         );
       }
       throw shortage(needed);
@@ -339,7 +344,7 @@ export async function skillCraft(
         if (stock >= call.count) {
           throw shortage(
             `${label}的配方要:${options};包里凑不齐;` +
-            `包里虽有 ${stock} 个成品，但未现场合成。持有≠任务制作进度，请凑齐材料后重试 craft`,
+            existingOutput(stock),
           );
         }
         const gap = precheckCraft(bot, call);

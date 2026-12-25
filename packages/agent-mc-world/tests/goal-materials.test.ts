@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, goalDropLead } from '../core/goal-materials.ts';
+import { heldInventoryChecks, heldSourceReview, goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, goalDropLead } from '../core/goal-materials.ts';
 import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
 import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { playerCommandTool } from '../core/player-command.ts';
@@ -308,4 +308,24 @@ it('never accepts an offline or merely attempted physical handover as a receipt'
   const survey=goal({kind:null},'询问能否当面交接并记录状态');
   survey.plan.steps[0]!.do='询问对方能否当面交接';
   expect(recordGoalJudgment(survey.plan,1,'当面交接须等下次上线，已记录',112)).toMatchObject({ok:true});
+});
+
+it('keeps historical personal totals separate from provenance and permits no cross-scope or fuzzy source nudge',()=>{
+  const registry={torch:{},soul_torch:{}};
+  const base=goal({status:'blocked',target:'minecraft:overworld',kind:null,blockerKind:'other',blockerReason:'尚未到达，火把来源受阻'},'背包火把 ≥12');
+  const ctx:any={inventoryRegistry:registry,realm:'a',dimension:'minecraft:overworld',inventoryReady:()=>true,
+    world:{inventory:()=>new Map([['torch',2]])}};
+  const checks=heldInventoryChecks([base],ctx);
+  expect(checks).toEqual([{slot:1,step:1,item:'torch',carried:2,required:12,missing:10}]);
+  expect(heldSourceReview(base,checks)).toBe(checks[0]);
+  for (const blockerReason of ['灵魂火把来源受阻','队友的火把来源受阻','不缺火把','火把已够','需要许可'])
+    expect(heldSourceReview({...base,blockerReason},checks)).toBeUndefined();
+  expect(heldSourceReview({...base,blockerKind:'access'},checks)).toBeUndefined();
+  for (const other of [{status:'paused' as const},{target:'minecraft:alternate'},{evidenceScope:'attempt'},{blueprint:'design'}])
+    expect(heldInventoryChecks([{...base,...other}],ctx)).toEqual([]);
+  for(const judgment of ['箱中火把 >=12','队友背包火把 >=12','背包火把 >=12 或点亮四处','累计制作火把 ≥12','背包火把花 >=12','火把 >=12']) {
+    const plan={steps:[{...base.plan.steps[0],judgment}]};
+    expect(heldInventoryChecks([{...base,plan}],ctx)).toEqual([]);
+  }
+  expect(heldInventoryChecks([base],{...ctx,world:{inventory:()=>new Map(),inventoryReady:()=>false}})).toEqual([]);
 });

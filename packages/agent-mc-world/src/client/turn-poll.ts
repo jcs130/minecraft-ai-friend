@@ -308,14 +308,20 @@ export class ObservationDisclosure {
     const hits=same ? previous.hits+1 : 1;
     this.board={scope,at:now,round,key,hits};
     if (hits===1) return;
-    const rows=Array.isArray(data?.goalMaterials) ? data.goalMaterials.flatMap(v=>{
+
+    // A held comparison is not a reservation or proof of completion. Keep
+    // its goal number even in a short, repeated readback.
+    const counts=(values:unknown,held=false)=>Array.isArray(values)?values.flatMap(v=>{
       const r=object(v);
       if (!r || typeof r.item!=='string' || !/^[a-z0-9_]{1,64}$/u.test(r.item)
           || !Number.isSafeInteger(r.carried) || Number(r.carried)<0 ||
-          !Number.isSafeInteger(r.required) || Number(r.required)<=0) return [];
-      return [r.item+' '+r.carried+'/'+r.required];
-    }).slice(0,3) : [];
-    const stock=rows.length ? '随身/需 '+rows.join('、')+'。':'';
+          !Number.isSafeInteger(r.required) || Number(r.required)<=0 ||
+          (held && (!Number.isSafeInteger(r.slot) || Number(r.slot)<=0))) return [];
+      return [(held?'#'+r.slot+' ':'')+r.item+' '+r.carried+'/'+r.required];
+    }).slice(0,held?2:3):[];
+    const rows=counts(data?.goalMaterials), checks=counts(data?.heldInventory,true);
+    const stock=(rows.length ? '随身/需 '+rows.join('、')+'。':'')+
+      (checks.length ? '受阻待复核 '+checks.join('、')+'。':'');
     // Hand back the turn only for active travel. A free body still needs a
     // chance to act; stop sterile polling there only after six read rounds.
     const yieldNow=hits>=3 && (!!running || e.reads>=6);

@@ -385,7 +385,12 @@ test('mixed reads count once per decision wave; fresh, paged, delayed and interv
 test('goal reads retain complete fresh results, and only identical safe polls in the same turn can yield',()=>{
   const menu=new ObservationDisclosure();
   const q={running:{id:9,stepIndex:0,skill:'goto'},observedAt:200,waiting:[],hold:null};
-  const data={goalMaterials:[{item:'bone',carried:16,required:32}]};
+  const data={goalMaterials:[{item:'bone',carried:16,required:32}], heldInventory:[
+    {slot:2,step:1,item:'feather',carried:1,required:12,missing:11},
+    {slot:'stray',step:1,item:'bone',carried:5,required:8},
+    {slot:2,step:2,item:'invalid!',carried:1,required:10},
+    {slot:2,step:3,item:'arrow',carried:45,required:59,missing:14},
+  ]};
   const run=(r:number,text='v1',options:Record<string,unknown>={},scope='world',info:unknown=data,at=200)=>{
     const facts={liveQueue:q, readiness:{at:200,...options}};
     const receipt={text,data:info};
@@ -396,6 +401,8 @@ test('goal reads retain complete fresh results, and only identical safe polls in
   assert.equal(run(1),undefined);
   const next=run(2);
   assert.match(next!.text,/bone 16\/32/u);
+  assert.match(next!.text,/#2 feather 1\/12、#2 arrow 45\/59/u);
+  assert.doesNotMatch(next!.text,/stray|invalid!|5\/8/u);
   assert.equal(next?.terminalNoRetry,undefined);
   assert.equal(run(3)?.terminalNoRetry,true);
   assert.equal(run(4,'v1',{},'world',{goalMaterials:[{item:'bone',carried:17,required:32}]}),undefined);
