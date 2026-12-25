@@ -23,6 +23,50 @@ public final class EngineeringReceiptTest {
             if (value.getAsJsonObject().get("at").getAsString().equals(pos.key())) return value.getAsJsonObject();
         throw new AssertionError("missing output " + pos.key());
     }
+    private static void checkPreview(Site site, Result one, Result three, Result all, Result reset, Result incomplete) {
+        String run = UUID.randomUUID().toString();
+        var detail = EngineeringEvidence.detail("tm_fixture", run, 1, site.id(),
+                EngineeringEvidence.observed(three.evidence(), 30), 10, 20, one.reason(), one.evidence());
+        check(detail.get("schemaVersion").getAsInt() == 1 && detail.get("readOnly").getAsBoolean()
+                && detail.get("scope").getAsString().equals("current_step") && detail.get("site").getAsString().equals(site.id())
+                && detail.get("step").getAsInt() == 1 && detail.get("task").getAsString().equals("tm_fixture")
+                && detail.get("runId").getAsString().equals(run), "scope matches detail");
+        var last = detail.getAsJsonObject("lastCheck");
+        var current = detail.getAsJsonObject("current");
+        check(last.get("checkedAt").getAsLong() == 20 && last.getAsJsonObject("evidence")
+                .get("signalOutputsVerified").getAsInt() == 1, "last check kept separate");
+        check(current.get("observedAt").getAsLong() == 30 && current.get("status").getAsString().equals("observed")
+                && current.getAsJsonObject("evidence").get("signalOutputsVerified").getAsInt() == 3, "live 3/4");
+        var four = EngineeringEvidence.observed(all.evidence(), 40);
+        check(four.getAsJsonObject("evidence").get("signalOutputsVerified").getAsInt() == 4
+                && !four.has("ready") && !four.has("progress") && !four.has("committed"), "4/4 never submits");
+        var edited = EngineeringEvidence.detail("tm_fixture", run, 1, site.id(),
+                EngineeringEvidence.observed(reset.evidence(), 50), 10, 40, all.reason(), all.evidence());
+        check(edited.getAsJsonObject("current").getAsJsonObject("evidence").get("signalOutputsVerified").getAsInt() == 0,
+                "layout edit cannot reuse last check");
+        var missing = EngineeringEvidence.observed(incomplete.evidence(), 60).getAsJsonObject("evidence");
+        check(missing.getAsJsonObject("added").get("REDSTONE_WIRE").getAsInt() == 6
+                && missing.getAsJsonObject("missingComponents").get("REDSTONE_WIRE").getAsInt() == 2, "real shortages");
+        var unknown = EngineeringEvidence.unknown("area_unloaded");
+        check(unknown.get("status").getAsString().equals("unknown") && !unknown.has("evidence")
+                && !unknown.has("observedAt"), "no current sample, no progress");
+        check(EngineeringEvidence.detail("tm_fixture", "new", 1, site.id(), unknown, 50, 40, all.reason(),
+                all.evidence()).get("lastCheck").isJsonNull(), "before run/step start");
+        check(EngineeringEvidence.detail("tm_fixture", run, 2, "other", unknown, 5, 10, one.reason(),
+                one.evidence()).get("lastCheck").isJsonNull(), "different site");
+        var previous = one.evidence().deepCopy();
+        previous.addProperty("failedEarlierStep", 1);
+        check(EngineeringEvidence.detail("tm_fixture", run, 2, site.id(), unknown, 5, 10, one.reason(),
+                previous).get("lastCheck").isJsonNull(), "recheck of previous step");
+        check(EngineeringEvidence.detail("tm_fixture", run, 2, site.id(), unknown, 5, 10, "",
+                new JsonObject()).get("lastCheck").isJsonNull(), "no prior check");
+        var packet = new JsonObject();
+        packet.add("engineeringEvidence", detail);
+        check(EngineeringEvidence.encodeDetail(packet).length < 32_768 && packet.has("engineeringEvidence"), "normal preview");
+        packet.addProperty("description", "桥".repeat(10_900));
+        check(EngineeringEvidence.encodeDetail(packet).length <= 32_768 && packet.has("description")
+                && !packet.has("engineeringEvidence"), "legacy UTF-8 detail survives packet budget");
+    }
     public static void main(String[] args) {
         var a = new Pos(0, 1, 0);
         var b = new Pos(1, 1, 0);
@@ -66,6 +110,9 @@ public final class EngineeringReceiptTest {
         var all = Map.of(a, 3, b, 3, c, 3, d, 3);
         var ok = EngineeringSites.evaluate(site, baseline, cells, task, all);
         check(ok.ready() && ok.progress() == 1 && output(ok, d).get("verified").getAsBoolean(), "completed");
+        var one = EngineeringSites.evaluate(site, baseline, cells, task, Map.of(a, 1, b, 1, c, 3, d, 1));
+        var three = EngineeringSites.evaluate(site, baseline, cells, task, Map.of(a, 3, b, 3, c, 3, d, 1));
+        checkPreview(site, one, three, ok, reset, incomplete);
         var bad = EngineeringSites.evaluate(site, baseline, cells, task, Map.of(a, 3, b, 3, c, 3, d, 7));
         check(!bad.ready() && output(bad, d).get("reason").getAsString().equals("invalid_sample"), "invalid bits");
         baseline[15] = Material.REDSTONE_WIRE;

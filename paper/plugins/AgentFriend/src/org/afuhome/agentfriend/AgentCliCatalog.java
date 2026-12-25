@@ -31,6 +31,7 @@ final class AgentCliCatalog {
     private static Map<String, Spec> createSpecs() {
         Map<String, Spec> specs = new LinkedHashMap<>();
         add(specs,"journal","info","read","/mycli journal [mine|ready|available|history|story|all|guild|skills] [页码] [--json]","查询本人任务数、主线树、在办、待提交和历史","只读本人原进度；可接事项不计入已接数量；以回执页数为准","MC_JOURNAL 的 counts、taskKey、原场次和下一步");
+        add(specs,"journal.receipt","info","read","/mycli journal receipt <contractId> <runId> --json","按本人市场委托和原场次核对历史终态","仅 tm_ 委托与完整原场次 UUID，未查到时不可重提","MC_JOURNAL_RECEIPT 只读历史，不能作为新交单回执");
         add(specs,"journal.menu","info","gui","/mycli journal menu [mine|ready|available|history|story|all|guild|skills] [页码]","打开原版任务中心并切换任务列表；点击提交仍走原生验收","只打开菜单；不会自动接单、晋级或领奖","原版菜单");
         add(specs,"journal.submit","info","write","/mycli journal submit <当前提交键>","按当前本人事项进入原生验收并交付","原样使用journalSubmitCommand；缺项/未知不当作成功，不重放旧动作；不支持--json","沿用原领域持久化回执，完成后journal复查");
         add(specs,"tasks.overview","info","read","/mycli tasks overview [all|guild|skills] [页码] [--json]","journal兼容别名，汇总两组本人事项","只读、每页最多7项","MC_JOURNAL");
@@ -308,7 +309,7 @@ final class AgentCliCatalog {
         add(specs,"arena.leave","adventure","teleport","/mycli arena leave","退出试炼返回入口","正在试炼区域内","传送或拒绝原因");
         add(specs,"guild.hall","adventure","teleport","/mycli guild hall","前往公会大厅","安全落点可用；6 魔力","成功后 MC_TRAVEL 或失败原因");
         add(specs,"guild.board","adventure","read","/mycli guild board [页码 --json]","列出 05:00 更新的今日动态委托与常驻任务 ID","在线玩家","本人任务、MC_GUILD_BOARD 和 mcagent:board 今日数据");
-        add(specs,"guild.engineering","adventure","read","/mycli guild engineering [list|menu|任务ID]","查看可配置的远征、工程和生活任务；market 是同义入口","在线玩家；mcagent:market 单播","MC_MARKET_BOARD / MC_MARKET_DETAIL；repeat 区分每日/本人一次");
+        add(specs,"guild.engineering","adventure","read","/mycli guild engineering [list|menu|任务ID]","查看可配置的远征、工程和生活任务；market 是同义入口","在线玩家；mcagent:market 单播","MC_MARKET_BOARD / MC_MARKET_DETAIL，承包人当前阶段可查 engineeringEvidence，repeat 区分每日/本人一次");
         add(specs,"guild.market","adventure","read","/mycli guild market [list|menu|任务ID]","查看千灯纪委托；探索要求真实路线，现有藏宝图/遗迹地图可接寻宝委托","探索见 exploration；寻宝见 mapHunt，不能只到坐标","MC_MARKET_BOARD / MC_MARKET_DETAIL；MC_MARKET_SURVEY 记录探索阶段达成");
         add(specs,"guild.map","adventure","read","/mycli guild map","读取主手目标地图或在途寻宝地图的真实标记与返程坐标","藏宝图/探险家/遗迹地图；普通地图无目标则明确拒绝；读取不消耗地图","MC_TREASURE_MAP / MC_TREASURE_TARGET / MC_TREASURE_RETURN；只提供原图X/Z，不揭示藏宝深度，不传送");
         add(specs,"guild.verify","adventure","read","/mycli guild verify","验收本人市场阶段的真实工程、动作、探索或地图寻宝证据","已接单；寻宝需真实探索/新开天然藏宝箱并返接单点；传送不增加路线","MC_MARKET_CHECK 的 ready/progress/reason/evidence；未通过不领奖");
@@ -559,6 +560,7 @@ final class AgentCliCatalog {
             }else{
                 if(page!=1)throw new IllegalArgumentException("具体命令帮助只有1页");Spec spec=specs.get(id);if(spec==null)throw new IllegalArgumentException("未知命令");
                 if (id.equals("arena.stash.find")) out.addProperty("resultPrefix", "MC_STASH_FIND");
+                if (id.equals("journal.receipt")) out.addProperty("resultPrefix", "MC_JOURNAL_RECEIPT");
                 out.addProperty("usage",spec.usage());out.addProperty("summary",spec.summary());JsonObject semantic=semantics(spec);
                 if(nativeRpg&&nativeEntry(id))nativeSemantics(spec,semantic);
                 for(String key:List.of("operation","parameters","permission","requirements","consumption","resultQuery"))out.add(key,semantic.get(key));
@@ -583,7 +585,7 @@ final class AgentCliCatalog {
         String key=prefix.isEmpty()?id:id.substring(prefix.length());
         return order.contains(key)?order.indexOf(key):order.size();
     }
-    private static boolean jsonSupported(String id){return Set.of("waypoint","waypoint.list","waypoint.shared").contains(id)||id.equals("goto.result")||id.equals("journal")||id.equals("tasks.overview")||id.equals("story")||Set.of("help.find","locate.list","locate.info","locate.tp","inventory.clean","inventory.store","inventory.donate").contains(id)||id.equals("arena.stash.summary")||id.equals("arena.stash.find")||id.startsWith("inventory.tidy")||Set.of("arena.wallet","arena.loot","arena.shop.list","arena.shop.buy","arena.recycle","arena.recycle.list","arena.recycle.quote","arena.recycle.sell","arena.recycle.status").contains(id)|| id.startsWith("trade.auction")||id.startsWith("trade.shop")||id.startsWith("trade.recycle")||(id.startsWith("dungeon")&&!id.equals("dungeon.menu"))||(id.startsWith("world.story")&&!id.endsWith(".menu"))||id.startsWith("admin.blockaccess.")||id.startsWith("archive")||id.startsWith("challenge")||id.startsWith("tasks")||id.equals("status")||id.equals("progress")||id.equals("skills.status")||Set.of("page","capabilities","rules","intro","trade.wallet","trade.auction","world.board","world.list","world.status","arena.status","arena.entrance","coach.next","coach.guide","guild.exam.status","guild.exam.promotion","guild.exam.info","guild.exam.guide").contains(id)||id.startsWith("protect")||id.startsWith("guild.exam.supplies.");}
+    private static boolean jsonSupported(String id){return Set.of("waypoint","waypoint.list","waypoint.shared").contains(id)||id.equals("goto.result")||id.equals("journal")||id.equals("journal.receipt")||id.equals("tasks.overview")||id.equals("story")||Set.of("help.find","locate.list","locate.info","locate.tp","inventory.clean","inventory.store","inventory.donate").contains(id)||id.equals("arena.stash.summary")||id.equals("arena.stash.find")||id.startsWith("inventory.tidy")||Set.of("arena.wallet","arena.loot","arena.shop.list","arena.shop.buy","arena.recycle","arena.recycle.list","arena.recycle.quote","arena.recycle.sell","arena.recycle.status").contains(id)|| id.startsWith("trade.auction")||id.startsWith("trade.shop")||id.startsWith("trade.recycle")||(id.startsWith("dungeon")&&!id.equals("dungeon.menu"))||(id.startsWith("world.story")&&!id.endsWith(".menu"))||id.startsWith("admin.blockaccess.")||id.startsWith("archive")||id.startsWith("challenge")||id.startsWith("tasks")||id.equals("status")||id.equals("progress")||id.equals("skills.status")||Set.of("page","capabilities","rules","intro","trade.wallet","trade.auction","world.board","world.list","world.status","arena.status","arena.entrance","coach.next","coach.guide","guild.exam.status","guild.exam.promotion","guild.exam.info","guild.exam.guide").contains(id)||id.startsWith("protect")||id.startsWith("guild.exam.supplies.");}
 
     static void list(Player player, String[] args) {
         list(player,args,true);

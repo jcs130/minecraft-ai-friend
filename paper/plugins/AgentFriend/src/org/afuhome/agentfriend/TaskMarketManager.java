@@ -1142,8 +1142,8 @@ final class TaskMarketManager implements Listener {
         String path = ROOT + ".assessments." + player.getUniqueId() + ".history";
         List<JsonObject> result = new ArrayList<>();
         for (Map<?, ?> receipt : plugin.getConfig().getMapList(path)) {
-            if (!(receipt.get("run") instanceof String run) || !run.matches("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}") ||
-                    !(receipt.get("task") instanceof String id) || !id.matches("tm_[a-z0-9_]{1,60}") ||
+            if (!(receipt.get("run") instanceof String run) || !(receipt.get("task") instanceof String id)
+                    || !TaskJournalModel.marketKey(id, run) ||
                     !(receipt.get("at") instanceof Number time) || time.longValue() <= 0) continue;
             String ending = Objects.toString(receipt.get("outcome"), "");
             if (!Set.of("completed", "abandoned").contains(ending)) continue;
@@ -1303,8 +1303,30 @@ final class TaskMarketManager implements Listener {
         data.add("steps", steps); data.addProperty("beneficiary", task.beneficiary);
         if(task.steps.size()>3)player.sendMessage("§7这里只预览前三阶段；接取后 /mycli guild status 按当前阶段继续，阶段交付不会跳过后续目标。");
         if (task.id().equals(plugin.getConfig().getString(activePath(player) + ".id"))) data.addProperty("currentStep", index(player) + 1);
-        send(player, "MC_MARKET_DETAIL", data);
+        if (construction != null && data.has("subjectUuid") && !plugin.isObserver(player)) {
+            sendEngineeringDetail(player, task, construction, data);
+        } else send(player, "MC_MARKET_DETAIL", data);
         player.sendMessage("§7备料可用公会门口公共箱 /mycli guild shared；公共设施内补给箱可取放，个人箱仍归本人。每阶段 guild claim 交付，末阶段统一领奖。");
+    }
+    private void sendEngineeringDetail(Player player, Task task, ConstructionAccess access, JsonObject data) {
+        int step = access.currentStep();
+        String heldRun = access.heldRun();
+        GuildManager.Contract contract = task.contract(step - 1);
+        String site = contract.siteId();
+        engineering.observe(player, contract, heldRun, observation -> {
+            // A bounded scan can span multiple ticks. Never publish the old authority to a new session or stage.
+            if (!player.isOnline() || Bukkit.getPlayer(player.getUniqueId()) != player || plugin.isObserver(player)
+                    || !task.id().equals(plugin.getConfig().getString(activePath(player) + ".id", ""))
+                    || index(player) != step - 1 || !task.equals(frozen(player))
+                    || !heldRun.equals(reservedProjectRun(player, task))
+                    || !"reserved_self".equals(constructionSiteState(player, site, heldRun))) return;
+            String path = marketPath(player);
+            data.add("engineeringEvidence", EngineeringEvidence.detail(task.id(), heldRun, step, site, observation,
+                    plugin.getConfig().getLong(path + ".step-started-at"),
+                    plugin.getConfig().getLong(path + ".last-verified-at"),
+                    plugin.getConfig().getString(path + ".last-reason", ""), savedSurvey(player, step - 1)));
+            send(player, "MC_MARKET_DETAIL", data);
+        });
     }
     ConstructionAccess constructionAccess(Player player, Task task, JsonObject current) {
         if (!task.project() || task.sites().isEmpty()) return null;
@@ -1398,7 +1420,8 @@ final class TaskMarketManager implements Listener {
     private void send(Player player, String type, JsonObject data) {
         data.addProperty("schemaVersion", 1); data.addProperty("type", type);
         plugin.communication().stamp(player, data);
-        byte[] bytes = data.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = type.equals("MC_MARKET_DETAIL") ? EngineeringEvidence.encodeDetail(data)
+                : data.toString().getBytes(StandardCharsets.UTF_8);
         if (bytes.length <= 32_768) plugin.communication().privatePayload(player, CHANNEL, bytes);
         // Detail already emitted short private text. Keep the original data channel, without an empty JSON echo.
         if(type.equals("MC_MARKET_DETAIL"))return;
