@@ -462,3 +462,29 @@ it.each(['short-source','uncertain-next','reverted'] as const)('separates a know
     }));
   }
 });
+
+it.each(['1.21.1','1.21.11'])('keeps the confirmed balance distinct from one withdrawal and its shortfall on %s',async version=>{
+  const {bot,ctx}=rig(false,0,version);
+  const cell=new Vec3(1,64,0),open=bot.openContainer;
+  const Item=mf('prismarine-item')(bot.registry);
+  const stack=(n:number)=>new Item(bot.registry.itemsByName.raw_copper.id,n);
+  ctx.partial=vi.fn();ctx.recordDecision=vi.fn();
+  for(const [held,left] of [[0,8],[3,5],[6,2],[8,0]]){
+    bot.inventory.updateSlot(9,held?stack(held):null);
+    bot.openContainer=async()=>{
+      const win=await open();
+      if(held)win.updateSlot(win.inventoryStart,stack(held));
+      if(left)win.updateSlot(0,stack(left));
+      return win;
+    };
+    const result=await settled(takeFromChestAt(bot,{skill:'take',item:'raw_copper',count:3},cell,bot.blockAt(cell),ctx));
+    if(left===0){
+      expect(result).toMatchObject({error:{code:'container-selector-unmatched',message:expect.stringContaining('raw_copper×8')}});
+    }else{
+      expect(result).toMatchObject({value:expect.stringContaining('raw_copper×'+(held+Math.min(3,left)))});
+    }
+  }
+  expect(ctx.partial).toHaveBeenCalledTimes(1);
+  expect(ctx.partial).toHaveBeenCalledWith(expect.stringMatching(/实际取出 2\/3.*raw_copper×8/));
+  expect(ctx.recordDecision).toHaveBeenLastCalledWith(expect.objectContaining({completed:2,remaining:1,retryable:false}));
+});

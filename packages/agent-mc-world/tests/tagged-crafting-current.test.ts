@@ -54,3 +54,16 @@ describe('versioned ingredient tags in real registry crafting', () => {
     expect(taggedCraftChoice(rig('1.21.1',{ bricks:8 }) as never,'furnace')?.recipe).toBeNull();
   });
 });
+
+it.each(['1.20.6','1.21.1','1.21.11'])('lists registered stone-tool options without demanding ordinary stone in %s',version=>{
+  const bot=rig(version,{stick:2,cobblestone:1,blackstone:1,stone:3});
+  const miss=taggedCraftChoice(bot as never,'stone_pickaxe');
+  expect(miss?.recipe).toBeNull();
+  expect(miss?.shortfall).toContain('随身2、至少差1');
+  expect(miss?.shortfall).toContain('cobblestone');
+  expect(miss?.shortfall).toContain('blackstone');
+  expect(miss?.shortfall).toContain('cobbled_deepslate');
+  const enough=rig(version,{stick:2,cobblestone:1,blackstone:1,cobbled_deepslate:1});
+  expect(taggedCraftChoice(enough as never,'stone_pickaxe')?.recipe).toBeTruthy();
+  if(version!=='1.21.11')expect(taggedCraftChoice(bot as never,'copper_pickaxe')).toBeNull();
+});

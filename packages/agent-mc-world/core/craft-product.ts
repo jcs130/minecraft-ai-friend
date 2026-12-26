@@ -46,3 +46,27 @@ export function craftNeeds(recipe: RecipeInputs): Map<number, number> {
   }
   return need;
 }
+
+/** Vanilla conversions used by both the furnace and missing-ingredient hints.
+ * One unit of any listed input can yield one unit of the output. */
+const SMELT_OUTPUT_TO_INPUTS: Readonly<Record<string, readonly string[]>> = {
+  glass: ['sand', 'red_sand'],
+  iron_ingot: ['raw_iron', 'iron_ore', 'deepslate_iron_ore'],
+  gold_ingot: ['raw_gold', 'gold_ore', 'deepslate_gold_ore'],
+  copper_ingot: ['raw_copper', 'copper_ore', 'deepslate_copper_ore'],
+  stone: ['cobblestone'],
+  smooth_stone: ['stone'],
+  brick: ['clay_ball'],
+  terracotta: ['clay'],
+  charcoal: ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log'],
+  cooked_beef: ['beef'],
+  cooked_porkchop: ['porkchop'],
+  cooked_mutton: ['mutton'],
+  cooked_chicken: ['chicken'],
+  baked_potato: ['potato'],
+  dried_kelp: ['kelp'],
+};
+
+export function furnaceSources(product: string): readonly string[] {
+  return Object.hasOwn(SMELT_OUTPUT_TO_INPUTS, product) ? SMELT_OUTPUT_TO_INPUTS[product]! : [];
+}

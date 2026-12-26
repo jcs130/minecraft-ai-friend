@@ -123,3 +123,56 @@ it('resolves interchangeable ingredients against carried amounts outside a deliv
   keep.set('pale_oak_planks',1);
   expect(taggedCraftChoice(bot as never,'chest',1,keep)?.recipe).toBeNull();
 });
+
+it.each([3,6,8])('names the accepted metal and carried furnace input without spending it (%i)', async n => {
+  const bot=rig({stick:2,raw_copper:n});
+  const request={skill:'craft' as const,item:'copper_pickaxe',count:1};
+  const note=precheckStep(bot as never,request,deps);
+  expect(note?.rule).toBe('craft.short');
+  const detail=taggedCraftChoice(bot as never,request.item)?.shortfall;
+  expect(detail).toContain('#minecraft:copper_tool_materials需3、随身0、至少差3');
+  expect(detail).toContain('copper_ingot');
+  expect(detail).toContain('raw_copper×'+n);
+  expect(detail).toContain('smelt');
+  expect(detail).toContain('不必再取');
+  expect(note?.text).toContain(detail);
+  await expect(skillCraft(bot as never,request,{aborted:()=>false} as never)).rejects.toThrow(detail);
+  expect(bot.craft).not.toHaveBeenCalled();
+  expect(bot.inventory.items().map(x=>x.count)).toEqual([2,n]);
+});
+
+it('checks only the missing share and never credits raw ore, unknown items or reservations', () => {
+  const bot=rig({raw_copper:5,copper_ingot:1,stick:2});
+  const before=taggedCraftChoice(bot as never,'copper_pickaxe',2);
+  expect(before?.shortfall).toContain('需6、随身1、至少差5');
+  expect(before?.shortfall).toContain('raw_copper×5');
+  expect(before?.shortfall).toContain('不必再取');
+  const held=taggedCraftChoice(bot as never,'copper_pickaxe',2,new Map([['raw_copper',3]]));
+  expect(held?.shortfall).toContain('raw_copper×2');
+  expect(held?.shortfall).not.toContain('不必再取');
+  const all=taggedCraftChoice(bot as never,'copper_pickaxe',1,new Map([['raw_copper',5]]));
+  expect(all?.shortfall).not.toContain('raw_copper');
+  expect(all?.recipe).toBeNull();
+  const enough=taggedCraftChoice(rig({copper_ingot:3,stick:2,raw_copper:9}) as never,'copper_pickaxe');
+  expect(enough?.recipe).toBeTruthy();
+  expect(enough?.shortfall).toBeUndefined();
+  const none=taggedCraftChoice(rig({raw_gold:8,stick:2}) as never,'copper_pickaxe');
+  expect(none?.shortfall).toContain('copper_ingot');
+  expect(none?.shortfall).not.toContain('smelt');
+});
+
+it('uses the live tags for wooden tools and permits only a real one-step log conversion', () => {
+  const choice=taggedCraftChoice(rig({stick:2,oak_planks:1,spruce_log:1}) as never,'wooden_pickaxe');
+  expect(choice?.recipe).toBeNull();
+  expect(choice?.shortfall).toContain('任意木板');
+  expect(choice?.shortfall).toContain('"item":"spruce_planks","count":4');
+  const unrelated=taggedCraftChoice(rig({stick:2}) as never,'wooden_pickaxe');
+  expect(unrelated?.shortfall).not.toContain('spruce_log');
+});
+
+it('offers an already held durable item for use only, never as credit for a failed craft',async()=>{
+  const bot=rig({stone_pickaxe:1,stick:2,raw_copper:3});
+  await expect(skillCraft(bot as never,{skill:'craft',item:'stone_pickaxe',count:1},{aborted:()=>false} as never))
+    .rejects.toThrow(/未现场合成.*耐久/);
+  expect(bot.craft).not.toHaveBeenCalled();
+});

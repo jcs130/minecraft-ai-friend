@@ -4,6 +4,7 @@
  * 每一次存取都以回读槽位为准;开窗与账本在 containers.ts。
  */
 import type { Bot } from 'mineflayer';
+import { furnaceSources } from './craft-product.ts';
 import { mealExcluded } from './auto-meal.ts';
 import { emergencyTakeGuard } from './emergency-supply.ts';
 import { carriedItemVariant } from './carried-inventory.ts';
@@ -1804,8 +1805,9 @@ export async function takeFromChestAt(
     const what = [...taken].map(([n, c]) => `${zhName(n)}×${c}`).join('、');
     const short = call.item && took < (call.count ?? 1) ? `(要 ${call.count ?? 1} 个,嵌套子箱里就取到这么多)` : '';
     ctx.progress?.(took, want);
-    if (took < want) ctx.partial?.(`实际取出 ${took}/${want}；其余未取`);
-    return `从${where}的嵌套子箱（${nestedVisited.join('、')}）取出${what}${short}`;
+    const balance = takeBalance(bot, call.item, call.pick);
+    if (took < want) ctx.partial?.(`实际取出 ${took}/${want}；其余未取${balance}`);
+    return `从${where}的嵌套子箱（${nestedVisited.join('、')}）取出${what}${short}${balance}`;
   }
   const inside = `箱里现在:${contentsText(snap.items, took === 0 && !!call.item)}`;
   if (took === 0) {
@@ -1821,7 +1823,7 @@ export async function takeFromChestAt(
     if (!identity && call.item && !call.pick) rememberTakeMiss(bot,ctx.chests,cell,call.item);
     const alternative = identity || (call.item && !call.pick ? takeShortageText(bot,ctx.chests,call.item) : '');
     throw new SkillBlocked(call.item
-      ? `${where}里没取到${itemAsked(call.item, call.pick)}。${alternative}${inside}` : `${where}是空的,没东西可取`,
+      ? `${where}里没取到${itemAsked(call.item, call.pick)}。${carriedTakeNote(bot, call.item, call.pick)}${alternative}${inside}` : `${where}是空的,没东西可取`,
       [], 'local', 'container-selector-unmatched', { status: 'blocked', completed: 0,
         remaining: want, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: {} } });
   }
@@ -1834,6 +1836,7 @@ export async function takeFromChestAt(
   ctx.progress?.(took, want);
   const incomplete = took < want;
   const uncertain = incomplete && Boolean(failure && !noRoom);
+  const balance = uncertain ? '' : takeBalance(bot, call.item, call.pick);
   ctx.recordDecision?.({
     status: uncertain ? 'unknown' : incomplete ? 'partial' : 'completed',
     completed: took, remaining: uncertain ? null : Math.max(0, want - took), unit: 'items', retryable: false,
@@ -1841,9 +1844,9 @@ export async function takeFromChestAt(
   });
   if (incomplete) {
     const reason = noRoom ? '背包空间不足' : call.all || uncertain ? '其余未确认，先核对背包和原箱' : '来源不足';
-    ctx.partial?.(`实际取出 ${took}/${want}；${reason}`);
+    ctx.partial?.(`实际取出 ${took}/${want}；${reason}${balance}`);
   }
-  return `${head}。${inside}`;
+  return `${head}${balance}。${inside}`;
 }
 
 /** 当前已打开的容器窗口是取物来源；不走世界里的箱子搜索与寻路。 */
@@ -2017,13 +2020,26 @@ async function openChestMinecart(
   return openEntityStorageWindow(bot, cart, ctx);
 }
 
-export function carriedTakeNote(bot: Bot, item?: string, pick?: string): string {
+function exactCarriedCount(bot: Bot, item: string, pick?: string): number | undefined {
   // Never infer carried stock from a container, aliases or the cursor. The
   // requested transfer is still allowed when room exists for another item.
-  if (!item || bot.currentWindow || heldInventoryCursor(bot) || !inventoryReadConfirmed(bot)
-    || !Object.hasOwn(bot.registry?.itemsByName ?? {}, item)) return '';
+  if (bot.currentWindow || heldInventoryCursor(bot) || !inventoryReadConfirmed(bot)
+    || !Object.hasOwn(bot.registry?.itemsByName ?? {}, item)) return undefined;
   const matches = itemPredOf(bot, item, pick);
-  const n = invCount(bot, (name, stack) => name === item && matches(name, stack));
+  return invCount(bot, (name, stack) => name === item && matches(name, stack));
+}
+
+// The transfer delta belongs to this request. The balance is a separate
+// reading after close, never the old count plus a forecast or a chest count.
+function takeBalance(bot: Bot, item?: string, pick?: string): string {
+  if (!item || pick) return '';
+  const n = exactCarriedCount(bot, item);
+  return n ? '；现随身 ' + item + '×' + n : '';
+}
+
+export function carriedTakeNote(bot: Bot, item?: string, pick?: string): string {
+  if (!item) return '';
+  const n = exactCarriedCount(bot, item, pick);
   return n ? '随身已有 ' + item + '×' + n + '，take 是从容器另取。' + carriedBoatUseHint(item) : '';
 }
 
@@ -2195,14 +2211,15 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     if (routeCode) throw new SkillBlocked(`${lead}。没能走到容器边，里面的物资未知；先核对高度和入口。${notes.join('；')}`, [], 'local', routeCode);
     const code = noRoom ? 'container-full' : missing === inspected.length ? 'container-selector-unmatched' : undefined;
     if (noRoom) identity = '';
-    throw new SkillBlocked(`${lead}。${identity}${notes.join('；')}`, [], 'local', code, { status: 'blocked',
+    throw new SkillBlocked(`${lead}。${carriedTakeNote(bot, item, call.pick)}${identity}${notes.join('；')}`, [], 'local', code, { status: 'blocked',
       completed: 0, remaining: count, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: identity ? {} : { item } } });
   }
   // 差多少说多少:`取出了×4` 对一句「要 16 个」是半截事实,她会当成到齐了往下走
   const short = got < count ? `(要 ${count} 个,${waterBlocked ? '已暂停继续找箱' : noRoom ? '背包满了,没处放' : '附近箱子里就取到这些'})` : '';
-  const head = `从箱子取出了${zhName(item)}×${got}${short}`;
+  const balance = takeBalance(bot, item, call.pick);
+  const head = `从箱子取出了${zhName(item)}×${got}${short}${balance}`;
   if (got < count) {
-    ctx.partial?.(waterBlocked ? '上岸后核对已经取出的数量，再补剩余物品' : `只确认取出 ${got}/${count}，其余未取`);
+    ctx.partial?.(waterBlocked ? '上岸后核对已经取出的数量，再补剩余物品' : `只确认取出 ${got}/${count}，其余未取${balance}`);
     ctx.recordDecision?.({ ...waterBlocked?.decision, status: 'partial', unit: 'items',
       completed: got, remaining: count - got });
   }
@@ -2266,28 +2283,10 @@ function nearbyFurnaceHints(bot: Bot, ctx: SkillContext, skipKey?: string): stri
   return coords.length > 0 ? `；附近炉子:${coords.join('、')}` : '；附近16格未见炉子,可省略at自动找/放';
 }
 
-const SMELT_OUTPUT_TO_INPUTS: Readonly<Record<string, readonly string[]>> = {
-  glass: ['sand', 'red_sand'],
-  iron_ingot: ['raw_iron', 'iron_ore', 'deepslate_iron_ore'],
-  gold_ingot: ['raw_gold', 'gold_ore', 'deepslate_gold_ore'],
-  copper_ingot: ['raw_copper', 'copper_ore', 'deepslate_copper_ore'],
-  stone: ['cobblestone'],
-  smooth_stone: ['stone'],
-  brick: ['clay_ball'],
-  terracotta: ['clay'],
-  charcoal: ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log'],
-  cooked_beef: ['beef'],
-  cooked_porkchop: ['porkchop'],
-  cooked_mutton: ['mutton'],
-  cooked_chicken: ['chicken'],
-  baked_potato: ['potato'],
-  dried_kelp: ['kelp'],
-};
-
 function smeltOutputInputHint(bot: Bot, requested: string): string {
   const key = requested.trim().toLowerCase().replace(/^minecraft:/u, '');
-  const rawCandidates = SMELT_OUTPUT_TO_INPUTS[key];
-  if (!rawCandidates) return '';
+  const rawCandidates = furnaceSources(key);
+  if (!rawCandidates.length) return '';
   const held = rawCandidates
     .map((name) => ({ name, count: invCount(bot, (n) => n === name) }))
     .filter((entry) => entry.count > 0);
