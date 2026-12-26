@@ -1,5 +1,6 @@
 import { CARDINAL_VECTORS, parseBlockState, type Cardinal } from './blueprint.ts';
 import { FACE_TRY_ORDER } from './cell-facts.ts';
+import { isTorchItem } from './torch-material.ts';
 import type { BlockFace } from './geometry.ts';
 
 export interface PlacementGuidance {
@@ -48,12 +49,11 @@ function isFrontFacingBlock(name: string): boolean {
 }
 
 const WALL_MOUNTED_BLOCKS = new Set([
-  'wall_torch', 'soul_wall_torch', 'redstone_wall_torch',
+  'wall_torch', 'soul_wall_torch', 'redstone_wall_torch', 'copper_wall_torch',
   'ladder', 'lever', 'tripwire_hook',
 ]);
 
 /** 火把类物品只能立于顶面(up)或贴于四个侧面(wall_torch)，绝不能倒贴天花板底面(down)。 */
-const TORCH_LIKE_ITEMS = new Set(['torch', 'soul_torch', 'redstone_torch']);
 const TORCH_FACES: readonly BlockFace[] = ['up', 'north', 'south', 'west', 'east'];
 
 function isCardinal(value: string | undefined): value is Cardinal {
@@ -223,7 +223,7 @@ export function orderedPlacementFaces(
   material?: string,
 ): BlockFace[] {
   const cleanMat = material?.replace(/^minecraft:/u, '');
-  const defaultFaces = cleanMat && TORCH_LIKE_ITEMS.has(cleanMat) ? TORCH_FACES : FACE_TRY_ORDER;
+  const defaultFaces = cleanMat && isTorchItem(cleanMat) ? TORCH_FACES : FACE_TRY_ORDER;
   const faces = guidance?.preferredFaces ?? defaultFaces;
   if (explicitFace) return faces.includes(explicitFace) ? [explicitFace] : [];
   return [...faces];

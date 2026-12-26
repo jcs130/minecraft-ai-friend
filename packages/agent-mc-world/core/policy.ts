@@ -12,6 +12,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { isTorchItem, torchList } from './torch-material.ts';
 import { zhName } from './names.ts';
 import type { Bot } from 'mineflayer';
 import { assessScaffoldMaterials } from './scaffold-material.ts';
@@ -158,7 +159,7 @@ interface PolicyField {
   schema: Record<string, unknown>;
   /** 工具说明里的那一行 */
   doc: string;
-  parse(v: unknown): { value: PolicyValue } | { why: string };
+  parse(v: unknown, registry?: Bot['registry']): { value: PolicyValue } | { why: string };
 }
 
 /**
@@ -180,8 +181,13 @@ function listField(
     key,
     schema: { type: 'array', items: { type: 'string' }, description },
     doc,
-    parse: (v) => {
+    parse: (v, registry) => {
       const list = listOf(v);
+      if (key === 'light' && list) {
+        const invalid = list.find(id => !isTorchItem(id.replace(/^minecraft:/u, ''), registry));
+        if (invalid !== undefined) return { why: 'light 只接收本版本可在脚边放置的火把物品（如 torch），垫脚材料请用 scaffold。原照明名单不变' };
+        return { value: torchList(list, registry) };
+      }
       return list ? { value: list } : { why: '要一串英文 id(数组),空数组是关掉这一条' };
     },
   };
@@ -282,8 +288,8 @@ const POLICY_FIELDS: readonly PolicyField[] = [
   ),
   listField(
     'light',
-    '插一根用哪些;[] = 不插',
-    'light     ["torch"]                周身黑下来插一根用哪些。[] = 不插',
+    '脚边自动插的火把物品 ID，如 torch，垫脚方块用 scaffold。[] 关闭',
+    'light     ["torch"]                只填当前版本的火把物品 ID。[] = 不插，垫脚料填 scaffold',
   ),
   enumField(
     'lightWhen', LIGHT_WHENS,
@@ -417,11 +423,11 @@ export function policyNoteText(n: PolicyNote): string {
 /**
  * 入参 → 补丁。**给哪个字段就改哪个,没给的一个字都不动**;`{}` 合法,只回读。
  *
- * 名字不校验存在性:她写 `stone_pickaxe` 还是 `stone_pick` 由包里找不找得到说了算
+ * 自动照明在脚格操作，只接受火把。其他名单不校验存在性:她写 `stone_pickaxe` 还是 `stone_pick` 由包里找不找得到说了算
  * (与 `smelt.input` 同一条规矩)。
  */
 export function parsePolicy(
-  args: Record<string, unknown>,
+  args: Record<string, unknown>, registry?: Bot['registry'],
 ): { patch: Partial<PolicySettings>; notes: PolicyNote[] } {
   const patch: Partial<PolicySettings> = {};
   const notes: PolicyNote[] = [];
@@ -429,7 +435,7 @@ export function parsePolicy(
     const v = args[f.key];
     // null 不算「她想说什么」:模型照 schema 把用不上的字段填成 null 是常态
     if (v === undefined || v === null) continue;
-    const r = f.parse(v);
+    const r = f.parse(v, registry);
     if ('why' in r) notes.push({ field: f.key, given: v, why: r.why });
     else (patch as Record<string, unknown>)[f.key] = r.value;
   }
@@ -717,6 +723,12 @@ export function loadPolicyReport(file: string | null): PolicyLoad {
     // Older ledgers persisted emergency flight even after fight reset to armed.
     if (f.key === 'onHurt' && v === 'flee') continue;
     if (v === undefined || v === null) continue;
+    if (f.key === 'light') {
+      // Legacy lists can mix torches and scaffolding. Salvage the torches only,
+      // without silently spending default items if none were requested.
+      out.light = torchList(listOf(v) ?? []);
+      continue;
+    }
     const r = f.parse(v);
     if (!('why' in r)) (out as unknown as Record<string, unknown>)[f.key] = r.value;
   }
@@ -799,6 +811,13 @@ export class PolicyBook {
 
   /** 给哪一格就改哪一格;没给的一个字都不动 */
   set(patch: Partial<PolicySettings>): void {
+    if (patch.light) {
+      const parsed = parsePolicy({ light: patch.light }).patch.light;
+      patch = { ...patch };
+      if (parsed === undefined) delete patch.light;
+      else patch.light = parsed;
+      if (!Object.keys(patch).length) return;
+    }
     if (patch.onHurt !== undefined) this.fleeUntil = patch.onHurt === 'flee' ? Date.now() + 90_000 : 0;
     this.s = { ...this.s, ...patch, onHurt: patch.onHurt === 'flee' ? this.s.onHurt : patch.onHurt ?? this.s.onHurt };
     this.restoredFromDisk = false;

@@ -262,6 +262,7 @@ import {
 import { visibleUndergroundDiscoveries } from './underground-discovery.ts';
 
 import { readToolHelp } from '../src/client/tool-help.ts';
+import { torchList } from './torch-material.ts';
 import {
   DEFAULT_NO_FIGHT, DEFAULT_REPORT_ONLY, isEnvironmentReflexPolicy, parsePolicy, policyNoteText,
   renderFightRollback, renderPolicy, renderPolicyChange, renderPolicyEnv, PolicyBook, type TravelPrefer,
@@ -9520,7 +9521,7 @@ export class MinecraftWorld implements World {
 
   /** mc_policy 同步修改常驻设置，不进队列或产生任务事件；回执报告实际变更和未收下的字段。 */
   protected setPolicy(args: Record<string, unknown>): string {
-    const { patch, notes } = parsePolicy(args);
+    const { patch, notes } = parsePolicy(args, this.bridge?.bot?.registry);
     // 修改前留快照，供回执计算实际 diff。
     const before = this.policy.get();
     const keys = Object.keys(patch);
@@ -11349,7 +11350,7 @@ export class MinecraftWorld implements World {
 
   /** 当下生效的照明名单;与垫脚名单同路豁免蓝图 reserve(见 ledger 的 scaffoldExempt) */
   protected lightWanted(): string[] {
-    return this.policy.get().light ?? this.policyDefaults().light;
+    return torchList(this.policy.get().light ?? this.policyDefaults().light, this.bridge?.bot?.registry);
   }
 
   /**
