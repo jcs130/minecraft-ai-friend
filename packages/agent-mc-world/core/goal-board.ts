@@ -1,11 +1,11 @@
 import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
-import { heldInventoryChecks, heldInventoryText } from './goal-materials.ts';
+import { heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, matchesExplorationReceipt, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
-  confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  GOAL_PLAN_SCHEMA, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -727,6 +727,24 @@ export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind
   return '原步骤已登记，无新进展，保留原证据。' + (next ? '下一步 ' + next.do : '需另核验目标。');
 }
 
+/** Moving a route checkpoint must not silently turn a pending, measured
+ * collection into a sighting. Reuse the actual probe, never a guessed ID or
+ * quantity. New scope, explicit replacement checks and projects stay opt-in. */
+function carriedRouteCheck(goal: MinecraftGoal, edit: Extract<GoalOp,{kind:'revise'}>, items?:Readonly<Record<string,unknown>>) {
+  if (!items || edit.restartAttempt || edit.target===null || goal.evidenceScope || goal.delivery
+    || (edit.target!==undefined && edit.target!==goal.target)
+    || goal.blueprint || edit.blueprint || goal.siteId || edit.siteId || goal.projectId || edit.projectId
+    || goal.structureId || edit.structureId || edit.plan.steps.some(step=>step.verify?.length || step.dependsOn?.length)) return;
+  const label=namedCollection(goal.text,items);
+  if (!label || !isDeepStrictEqual(namedCollection(edit.text,items),label)) return;
+  if (goal.target && goal.target!==label.item && !isDeepStrictEqual(namedCollection(goal.target,items),label)) return;
+  const measured=goal.plan.steps.filter(s=>s.verify?.length);
+  if (measured.length!==1 || measured[0].state!=='pending' || measured[0].verify?.length!==1) return;
+  const check=measured[0].verify[0];
+  if (check.source!=='inventory' || check.item!==label.item || check.count.op!=='>=' || check.count.n!==label.required) return;
+  return {item:check.item,required:check.count.n,check};
+}
+
 // Compare the requested plan, not runtime observations attached to it. A
 // changed rationale or current revision is not a new step or a new attempt.
 function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
@@ -884,7 +902,16 @@ export function applyGoal(
     if(op.restartAttempt && (hit.blueprint || !confirmedNewAttempt?.trim() || confirmedNewAttempt.length>160
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
-    if (sameGoalIntent(hit, op)) {
+    const retained=carriedRouteCheck(hit,op,items);
+    let plan=op.plan;
+    if (retained) {
+      const action='确认随身 '+retained.item+' 至少 '+retained.required+' 个';
+      if (plan.steps.length>=GOAL_PLAN_SCHEMA.maxItems)
+        return '#'+op.slot+' 未修订：请为原核验保留一步「'+action+'」，或明确更改目标。';
+      plan={...plan,steps:[...plan.steps,{do:action,verify:[structuredClone(retained.check)],
+        judgment:null,state:'pending',evidence:null,completedAt:null}]};
+    }
+    if (sameGoalIntent(hit, {...op,plan})) {
       onAccepted?.();
       return JSON.stringify({protocol:'agent-mc/v1', kind:'goal-unchanged', slot:hit.slot,
         goalId:`${hit.slot}:${hit.at}:${hit.realTime}`, revision, changed:false, goalCompleted:false,
@@ -897,7 +924,7 @@ export function applyGoal(
     if (items && !op.restartAttempt && op.target !== null && !deliveryTarget(op.target,items)) {
       const prior = pendingHandoffStock({...hit,status:'active'},items);
       if (prior.length) {
-        const proposed = pendingHandoffStock({...hit,status:'active',plan:op.plan,blueprint:op.blueprint ?? hit.blueprint},items);
+        const proposed = pendingHandoffStock({...hit,status:'active',plan,blueprint:op.blueprint ?? hit.blueprint},items);
         const lost = prior.find(old => !proposed.some(next => next.item===old.item && next.required>=old.required));
         if (lost) return `#${op.slot} 未修订：原计划为交付预留 ${lost.item}×${lost.required}。保留 inventory 核验和对应的交接步骤；等人可先暂停。确已另约才明确改交付目标，解除约定用 revise.target:null 说明原因。`;
       }
@@ -928,10 +955,10 @@ export function applyGoal(
     if (op.projectId !== undefined) hit.projectId = op.projectId;
     if (op.siteId !== undefined) hit.siteId = op.siteId;
     if (op.structureId !== undefined) hit.structureId = op.structureId;
-    const criteriaWeakened = didWeakenCriteria(before.plan.steps, op.plan.steps)
+    const criteriaWeakened = (!retained && didWeakenCriteria(before.plan.steps, plan.steps))
       || !!carried && !op.restartAttempt && (!delivery || delivery.item!==carried.item || delivery.required<carried.required);
     if (criteriaWeakened) hit.criteriaWeakened = true;
-    hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
+    hit.text=op.text;hit.plan=plan;hit.revision=revision+1;
     hit.revisionStartedAt=stamp.at;
     if (hit.status === 'blocked') hit.recheckHold = true;
     delete hit.exploration;
@@ -942,6 +969,8 @@ export function applyGoal(
         next:'只更新了计划，#'+hit.slot+' 仍暂停，未投入执行。要继续原目标请用 mc_goal {"resume":'+hit.slot+'}，不必再修订。'
       } : hit.recheckHold ? { previousBlocker: hit.blockerReason ?? null,
         next: '仅修订计划，未解除旧阻塞。核实当前条件已恢复后用 mc_goal {"resume":' + hit.slot + '}，不用重建目标。' } : {}),
+      ...(retained ? {retainedInventory:{item:retained.item,required:retained.required},
+        inventoryNote:'路线已更新，原随身数量核验保留在最后一步。发现位置还需采集入包。若改为仅探路，请明确更改目标。'} : {}),
       ...(criteriaWeakened ? { criteriaWeakened: true,
         verificationNote: '原机械核验条件已移除或放宽；后续完成仅代表修订后范围，不代表原计划已全部达成。' } : {}),
       ...(delivery?{delivery}:{}),

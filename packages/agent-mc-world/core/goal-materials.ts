@@ -572,6 +572,17 @@ export function revisedStockCheck(goals: readonly MinecraftGoal[], readings: rea
   return {slot:g.slot, revision:g.revision!, stock:{item, carried:row.carried, required:probe.count.n}};
 }
 
+/** A single, unambiguous collection label is a lookup key. A number from the
+ * title can only corroborate an existing probe, never create stock or a bill. */
+export function namedCollection(text:string, registry:Readonly<Record<string,unknown>>) {
+  const clause=text.trim().split(/[：:](?![a-z0-9_]+[。.]?$)/u).at(-1)!;
+  if (/不用|不要|无需|不必|停止|取消|放弃|是否|能否|尝试|如果|假如|计划改为|交付|他人|别人|队友|同伴|仓库|箱子/u.test(clause)) return;
+  const match=/^\s*(?:沿(?:着)?[\u3400-\u9fff]{1,24}?\s*)?(?:收集|寻找|找|采集|凑齐|集齐|备齐|补齐|备足|攒够)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20})[。.]?$/u.exec(clause);
+  if (!match) return;
+  const item=Object.hasOwn(registry,match[2]) ? match[2] : stockLabels(registry).get(match[2]);
+  if (item) return {item, required:Number(match[1])};
+}
+
 export function goalStockReadings(
   goals: readonly Pick<MinecraftGoal,'slot'|'status'|'text'|'target'|'plan'>[],
   registry: Readonly<Record<string,unknown>>,
@@ -608,6 +619,7 @@ export function goalStockReadings(
     // No number in these strings is copied into the structured projection.
     for (const part of [goal.text, goal.target]) {
       if (!part) continue;
+      include(namedCollection(part,registry)?.item);
       for (const m of part.slice(0,640).matchAll(/(?:^|[^a-z0-9_])(?:minecraft:)?([a-z][a-z0-9_]{1,63})(?![a-z0-9_])/gu))
         include(m[1]);
       for (const m of part.slice(0,640).matchAll(/([\u3400-\u9fff]{1,32})\s*(?:[≥≤=×x:+：]|>=|<=)?\s*\d+/gu)) {

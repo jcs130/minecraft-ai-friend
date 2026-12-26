@@ -406,3 +406,48 @@ describe('temporary material shortage goal preservation', () => {
     expect(acceptedIdleWork('mc_body', { op: 'stop' }, acceptedReceipt)).toBe(false);
   });
 });
+
+it.each([['找3根甘蔗','找3根甘蔗'], ['沿北岸找3根甘蔗','沿河边找并采集3根甘蔗']])(
+  'retains measured %s → %s across a route edit, duplicate submission and restore', (title,nextTitle) => {
+  const t:GoalTable={list:[]}, items={sugar_cane:{}, wheat:{}};
+  const apply=(input:Record<string,unknown>)=>{
+    const op=parseGoal(input,t);
+    if('error' in op) throw Error(op.error);
+    return applyGoal(t,op,{day:1,at:1000,realTime:'2026-01-01T00:00:00Z'},
+      undefined,undefined,undefined,undefined,undefined,undefined,undefined,items);
+  };
+  const text='补制图材料：'+title;
+  const verify={source:'inventory',item:'sugar_cane',count:'>=3'};
+  apply({add:{text,target:'补制图材料：找3根甘蔗',plan:[{do:'沿岸寻找',verify},{do:'核对收获',judgment:'已入包'}]}});
+  const route={text:'补制图材料：'+nextTitle,reason:'改走另一条河岸',slot:1,expectedRevision:1,
+    plan:[{do:'找到河岸',judgment:'河流可见'},{do:'沿岸寻找',judgment:'找到甘蔗'}]};
+  const receipt=JSON.parse(apply({revise:route}));
+  expect(receipt.retainedInventory).toEqual({item:'sugar_cane',required:3});
+  expect(receipt.after.plan.steps[2].verify).toEqual([{...verify,count:{op:'>=',n:3}}]);
+  expect(route.plan).toHaveLength(2);
+  t.list=restoreGoalCheckpoint(createGoalCheckpoint(scope,t.list),scope);
+  expect(t.list[0].plan.steps[2].state).toBe('pending');
+  const duplicate=JSON.parse(apply({revise:{...route,expectedRevision:2}}));
+  expect(duplicate.kind).toBe('goal-unchanged');
+  expect(t.list[0].revision).toBe(2);
+  for(const step of [1,2])apply({milestone:{slot:1,step,judgment:'现场已见'}});
+  expect(apply({done:1})).toContain('还不能结案');
+  expect(t.list).toHaveLength(1);
+  const released=JSON.parse(apply({revise:{...route,expectedRevision:2,target:null,reason:'取消材料要求，只查分布'}}));
+  expect(released.retainedInventory).toBeUndefined();
+  expect(released.after.plan.steps).toHaveLength(2);
+});
+
+it.each(['制图路线','核对3根甘蔗','做3张纸','找4根甘蔗','找3根甘蔗后做纸','找3根未知甘蔗','沿路不用找3根甘蔗'])('does not invent an end stock check for %s', text=>{
+  const t:GoalTable={list:[]};
+  const apply=(input:Record<string,unknown>)=>{
+    const op=parseGoal(input,t);
+    if('error' in op) throw Error(op.error);
+    return applyGoal(t,op,{day:1,at:1000,realTime:'2026-01-01T00:00:00Z'},
+      undefined,undefined,undefined,undefined,undefined,undefined,undefined,{sugar_cane:{},paper:{}});
+  };
+  apply({add:{text,plan:[{do:'备料',verify:{source:'inventory',item:'sugar_cane',count:'>=3'}}]}});
+  const receipt=JSON.parse(apply({revise:{text,slot:1,expectedRevision:1,reason:'改走其他路线',plan:[{do:'记录',judgment:'标注位置'}]}}));
+  expect(receipt.retainedInventory).toBeUndefined();
+  expect(receipt.after.plan.steps).toHaveLength(1);
+});

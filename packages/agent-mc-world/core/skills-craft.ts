@@ -43,7 +43,7 @@ import { CraftResultSlotTimeout, observeCraftGrid } from './craft-grid-observati
 import { beginViewerInteraction, finishViewerInteraction } from './viewer-interaction.ts';
 import { bodyInWater } from './terrain.ts';
 import { isAnyBoatEntityName } from './boat-entities.ts';
-import { carriedBoatItems, isPlainBoatItemName, visibleEmptyBoatsNear } from './water-voyage.ts';
+import { carriedBoatItems, carriedBoatUseHint, isPlainBoatItemName, visibleEmptyBoatsNear } from './water-voyage.ts';
 
 /**
  * `bot.craft` 吃的配方数据面(见 mineflayer-fixes 的覆写版):
@@ -534,7 +534,13 @@ export async function skillCraft(
     finishViewerInteraction(bot, view, 'confirmed', targetId === null ? '库存净增 ' + product.join('、') : product.join('、'));
     const otherGains = targetId === null ? [] : gains.filter((gain) => !product.includes(gain));
     const station = targetId !== null && stations.get(bot)?.has(nameOfId(bot,targetId)) ? nameOfId(bot,targetId) : undefined;
-    return `${made.length > 0 ? `${made.join('、')};` : ''}合成出来:${product.join('、')}` +
+    // A recipe count is a gain, not the total held. Recheck after any equipment change.
+    const stock = producedItem && !remaining && targetId !== null && !bot.currentWindow
+      && !bot.inventory.selectedItem && inventoryReadConfirmed(bot)
+      && invCountById(bot, targetId) === targetBefore + targetGain
+      ? '；随身 ' + producedItem + ' ' + targetBefore + '→' + (targetBefore + targetGain) + '。' + carriedBoatUseHint(producedItem)
+      : '';
+    return `${made.length > 0 ? `${made.join('、')};` : ''}合成出来:${product.join('、')}` + stock +
       (station ? '。放置成品用 build 的 material="'+station+'" 和 anchors，勿放配方原料' : '') +
       (otherGains.length ? `;此外库存净增:${otherGains.join('、')}(不计作本次产物)` : '') +
       (targetId !== null && targetGain < call.count ? `(要 ${call.count} 个,只多出 ${targetGain} 个)${late}` : '') +

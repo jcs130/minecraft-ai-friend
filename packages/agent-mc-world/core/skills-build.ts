@@ -456,6 +456,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     try { return context?.note(call.temporary ? undefined : call.material) ?? ''; }
     catch { return ''; } // A failed recheck must not turn a completed placement into a retry.
   };
+  const unconfirmed = (placed: number) => Math.max(0, cells.length - first.already - placed);
   const report = (effect: BuildObservation['effect'], placedCells?: number) => {
     if (context && guard && effect === 'blocked' && !first.todo.length && occupiedTargets.length) {
       try {
@@ -465,6 +466,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     if (!options) recordBuild(ctx, {
       kind: 'build', mode: call.temporary ? 'temporary' : 'manual', effect,
       alreadyCells: first.already, ...(placedCells !== undefined ? { placedCells } : {}),
+      ...(effect === 'placed' && placedCells !== undefined
+        ? { requestedCells: cells.length, unconfirmedCells: unconfirmed(placedCells) } : {}),
       ...(context ? { project: context.project } : {}),
     });
   };
@@ -1121,21 +1124,30 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   }
   // 缺口以 remaining 中计划放置但未完成的格计；原已存在的目标方块不计缺口。
   const gap = [...remaining.values()].map((s) => cellText(s.cell));
-  if (gap.length > 0 || skipped.size) {
-    ctx.partial?.([gap.length ? `${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})` : '',skippedNote].filter(Boolean).join('；'));
+  // Occupied and unloaded cells never entered the placement queue, so an
+  // empty queue alone cannot certify completion of a mixed request.
+  if (gap.length || skipped.size || first.occupied || first.unloaded) {
+    ctx.partial?.([
+      gap.length ? `${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})` : '',
+      first.occupied ? `${first.occupied} 格占格或状态不符` : '',
+      first.unloaded ? `${first.unloaded} 格未加载` : '',
+      skippedNote,
+    ].filter(Boolean).join('；'));
   }
   report('placed', placed);
   // Read the final balance after placement. Matching cells, failed sends,
   // concurrent pickups and creative mode can all invalidate subtraction.
   const balance = inventoryReadConfirmed(bot) && !bot.currentWindow && !bot.inventory.selectedItem
     ? `包里还有 ${stock()} 个` : '余量待背包同步';
-  if (listed) return `放上了 ${placed}/${cells.length} 处:${spotLines.join(';')};${label}${balance}${tail}`;
+  const progress = `（已有${first.already}格，新增${placed}格，未确认${unconfirmed(placed)}格）`;
+  if (listed) return `放上了 ${placed}/${cells.length} 处${progress};${label}${balance};${spotLines.join(';')}${tail}`;
   const along = shape ? `沿${SHAPE_ZH[shape]}` : '';
-  if (halt) return `${one ? '' : along}放了 ${placed}/${total} 块${label},停在:${halt};${balance}${tail}`;
+  if (halt) return `${one ? '' : along}放了 ${placed}/${total} 块${label}${one ? '' : progress},停在:${halt};${balance}${tail}`;
+  if (!one && unconfirmed(placed)) return `${along}放了 ${placed} 块${label}${progress};${balance}${tail}`;
   const how = stuck.get(cellKeyOf(cells[0]));
   return one
     ? `${cellText(cells[0])} 放下了${label}${how ? `,${how}` : ''};${balance}${tail}`
-    : `${along}放好了 ${total} 块${label};${balance}${tail}`;
+    : `${along}放好了 ${total} 块${label}${first.already ? progress : ''};${balance}${tail}`;
 }
 
 /**

@@ -2,7 +2,7 @@ import {createRequire} from 'node:module';
 import {EventEmitter} from 'node:events';
 import {afterEach, expect, it, vi} from 'vitest';
 import {skillCraft} from '../core/skills-craft.ts';
-import {skillStow} from '../core/skills-container.ts';
+import {skillStow,skillTake} from '../core/skills-container.ts';
 import {precheckStep} from '../core/precheck.ts';
 import {Executor, type TaskReport} from '../core/executor.ts';
 import {Vec3} from 'vec3';
@@ -66,7 +66,7 @@ it('existing stock plus a real inventory gain succeeds and consumes ingredients'
   r.bot.craft.mockImplementation(async () => {r.slots[9].count += 4; r.slots[10] = null;});
   const result = await skillCraft(r.bot as never, {skill: 'craft', item: 'oak_planks', count: 4}, ctx as never);
   expect(r.bot.craft).toHaveBeenCalledOnce(); expect(r.slots[9].count).toBe(12);
-  expect(result).toContain('4'); expect(r.slots[10]).toBeNull();
+  expect(result).toContain('随身 oak_planks 8→12'); expect(r.slots[10]).toBeNull();
 });
 it('a craft call with no new output remains blocked even if stock already satisfies has', async () => {
   vi.useFakeTimers();
@@ -303,5 +303,77 @@ it('retains separate bag observations across three combat interruptions without 
     expect(final?.steps?.map(s => s.decision?.interruptedStock)).toEqual(tools.map((item,i) =>
       ({item, before: i === 2 ? 1 : 0, held: i === 2 ? 2 : 1, delta:1})));
     expect(final?.steps?.every(s => s.outcome==='fail' && s.decision?.completed===null && !s.decision?.producedItem)).toBe(true);
+  } finally { exec.shutdown(); }
+});
+
+it('reports the confirmed carried total when a full-bag take asks for another item already in hand', () => {
+  const r=rig({oak_boat:1}), exec=makeStockExecutor(r,[]);
+  try {
+    for(let i=10;i<45;i++)r.slots[i]=new Item(registry.itemsByName.dirt.id,64);
+    const take={skill:'take',item:'oak_boat',count:1} as const;
+    const refusal=exec.submitDetailed([take,{skill:'ride',target:'boat'}] as any,'now');
+    expect(refusal.rejection?.rule).toBe('take.capacity');
+    expect(refusal.receipt).toContain('随身已有 oak_boat×1');
+    expect(refusal.receipt).toContain('另取');
+    expect(refusal.receipt).toContain('水面');
+    expect(refusal.receipt).toContain('"skill":"use"');
+    expect(refusal.receipt).not.toContain('丢弃');
+    expect(exec.status().running).toBeNull();
+    expect(exec.submitDetailed([{...take,pick:'unmatched'}],'now').receipt).not.toContain('随身已有');
+    expect(exec.submitDetailed([{...take,item:'birch_boat'}],'now').receipt).not.toContain('随身已有');
+    expect(exec.submitDetailed([{...take,item:'dirt',count:4}],'now').receipt).toContain('随身已有 dirt×2240');
+    // Room is available for the explicit request. Carrying one isn't a reason to suppress another.
+    r.slots[44]=null;
+    expect(exec.submitDetailed([take],'append').accepted).toBe(true);
+  } finally {exec.shutdown();}
+});
+
+it('keeps storage failure truthful while pointing to an existing carried item, not an unverified second one',async()=>{
+  const r=rig({bamboo_raft:1}), exec=makeStockExecutor(r,[]);
+  try {
+    const take={skill:'take',item:'bamboo_raft',count:1} as const;
+    const run=()=>skillTake(r.bot as never,take,ctx as never).catch(e=>e);
+    const err=await run();
+    expect(err.code).toBe('no-loaded-container');
+    expect(err.message).toContain('随身已有 bamboo_raft×1');
+    expect(err.message).toContain('另取');
+    expect(err.message).toContain('32 格');
+    r.slots[9]=null;
+    expect((await run()).message).not.toContain('随身已有');
+    r.slots[9]=new Item(registry.itemsByName.bamboo_raft.id,1);
+    Object.assign(r.bot.inventory,{selectedItem:r.slots[9]});
+    expect((await run()).message).not.toContain('随身已有');
+    Object.assign(r.bot.inventory,{selectedItem:null});
+    Object.assign(r.bot,{currentWindow:{selectedItem:null,items:()=>[]}});
+    expect((await run()).message).not.toContain('随身已有');
+  } finally {exec.shutdown();}
+});
+
+it('makes a full bag forecast explicitly contingent on the inventory after crafting',()=>{
+  const r=rig({oak_planks:8,crafting_table:1});
+  for(let i=11;i<45;i++)r.slots[i]=new Item(registry.itemsByName.dirt.id,64);
+  const warning=precheckStep(r.bot as never,{skill:'craft',item:'oak_boat',count:1},{} as never);
+  expect(warning?.level).toBe('soft');
+  expect(warning?.text).toContain('合成前');
+  expect(warning?.text).toContain('结算');
+  expect(warning?.text).not.toContain('须整组');
+});
+
+it('offers use of the boat only after a gain into a confirmed carried slot', async () => {
+  const r = rig({oak_planks: 8}), exec = makeStockExecutor(r, []);
+  const table = new Vec3(.5,64,1.5);
+  Object.assign(r.bot,{findBlocks:()=>[table], blockAt:(pos:Vec3)=>pos.equals(table)
+    ? {name:'crafting_table',type:registry.blocksByName.crafting_table.id,stateId:1,position:pos,boundingBox:'block',getProperties:()=>({})}
+    : {name:'air',stateId:0,position:pos,boundingBox:'empty',getProperties:()=>({})}});
+  r.bot.craft.mockImplementation(async () => {
+    r.slots[9].count -= 5;
+    r.slots[10] = new Item(registry.itemsByName.oak_boat.id, 1);
+  });
+  try {
+    const result = await skillCraft(r.bot as never, {skill:'craft',item:'oak_boat',count:1}, ctx as never);
+    expect(result).toContain('随身 oak_boat 0→1');
+    expect(result).toContain('{"skill":"use","item":"oak_boat"}');
+    expect(r.slots[9].count).toBe(3);
+    expect(r.bot.craft).toHaveBeenCalledTimes(1);
   } finally { exec.shutdown(); }
 });

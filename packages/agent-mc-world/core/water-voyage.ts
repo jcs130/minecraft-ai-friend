@@ -95,6 +95,12 @@ export function isAnyBoatItemName(name: string): boolean {
   return /(?:^|_)(?:boat|chest_boat|raft|chest_raft)$/i.test(String(name ?? ''));
 }
 
+/** Only suggest placement for an identified, carried boat. No action is sent. */
+export function carriedBoatUseHint(name: string): string {
+  if (!isAnyBoatItemName(name)) return '';
+  return '若要乘这艘，无需 take，靠近开阔水面用 ' + JSON.stringify({skill:'use',item:name}) + ' 放船，确认入水后再 ride。';
+}
+
 export function carriedBoatItems(bot: Bot, plainOnly = false): Array<{ name: string; count: number }> {
   const items = typeof bot.inventory?.items === 'function' ? itemsInReach(bot) : [];
   const counts = new Map<string, number>();
