@@ -18,6 +18,12 @@ export function poisonMealWarning(item: string, confirm?: boolean): string | und
 }
 export const SPECIAL_FOODS: ReadonlySet<string> = new Set(['golden_apple', 'enchanted_golden_apple']);
 
+/** Advice and execution share the measured hunger threshold. Drinks,
+ * effects and deliberate experiments still use their own item rules. */
+export function routineHungerFull(food: number, gameMode?: string): boolean {
+  return food === 20 && gameMode !== 'creative';
+}
+
 /** Ordinary nutrition cannot justify interrupting active work at full hunger.
  * Never infer use semantics for drinks, status foods or custom items. */
 export function ordinaryFullMeal(item: string, food: number, foods: Record<string, FoodValue | undefined>, gameMode?: string, confirm?: boolean): boolean {
@@ -25,7 +31,7 @@ export function ordinaryFullMeal(item: string, food: number, foods: Record<strin
   // Hunger risk is not permission to eat at full hunger. Keep explicit
   // experiments, effects, medicines and non-vanilla IDs on their own path.
   const riskyRation = !confirm && (id === 'rotten_flesh' || id === 'chicken');
-  return food === 20 && gameMode !== 'creative' && !SPECIAL_FOODS.has(id) && (!RISKY_FOODS.has(id) || riskyRation)
+  return routineHungerFull(food, gameMode) && !SPECIAL_FOODS.has(id) && (!RISKY_FOODS.has(id) || riskyRation)
     && !id.includes(':') && id !== 'honey_bottle' && (foods[id]?.foodPoints ?? 0) > 0;
 }
 

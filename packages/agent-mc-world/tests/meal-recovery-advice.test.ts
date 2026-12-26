@@ -2,6 +2,7 @@ import type { Bot } from 'mineflayer';
 import { afterEach, expect, it } from 'vitest';
 import { pauseAutomaticMeal, routineMeal } from '../core/auto-meal.ts';
 import { edibleInBag, notFoodText, precheckStep, type PrecheckDeps } from '../core/precheck.ts';
+import { ChestBook } from '../core/chests.ts';
 import { methodHarness } from './method-harness.ts';
 
 const close: Array<() => void> = [];
@@ -83,4 +84,49 @@ it('does not count named variants as proven routine meals, including in the offh
   expect(special).toContain('副手生鳕鱼(cod)×1（命名变体');
   // Presentation must not disable an explicitly selected item.
   expect(r.exec.submitDetailed([{ skill: 'eat', item: 'cod' }], 'append').accepted).toBe(true);
+});
+
+it.each(['wheat','minecraft:wheat','unknown_ingredient'])('does not suggest a second meal after rejecting %s at full hunger', item => {
+  const r=rig(['wheat','carrot','beef','spider_eye','rotten_flesh']);
+  r.bot.food=20;
+  const note=r.check(item);
+  expect(note?.rule).toBe('eat.notFood');
+  expect(note?.text).toContain('饱食度已满 20/20');
+  expect(note?.text).not.toMatch(/能吃的有|carrot|beef|spider_eye|rotten_flesh|take\+eat/);
+  expect(edibleInBag(r.bot)).toContain('胡萝卜(carrot)');
+  if(item!=='unknown_ingredient'){
+    const refused=r.exec.submitDetailed([{skill:'eat',item}],'replace');
+    expect(refused.accepted).toBe(false);
+    expect(refused.receipt).toContain('不是可进食物品');
+    expect(refused.receipt).toContain('饱食度已满 20/20');
+    expect(refused.receipt).not.toMatch(/carrot|beef/);
+  }
+  r.bot.food=16;
+  expect(r.check(item)?.text).toContain('胡萝卜(carrot)');
+});
+
+it('does not route invalid meals to recorded chest supplies when full',()=>{
+  const r=rig([]);
+  const book=new ChestBook(null);
+  const {x,y,z}=r.bot.entity.position;
+  book.remember('overworld',{x:Math.floor(x)+1,y:Math.floor(y),z:Math.floor(z)},[{name:'bread',count:2}],1,27,'chest',{owner:'self'});
+  const deps={chests:book} as unknown as PrecheckDeps;
+  const check=(item:string)=>precheckStep(r.bot,{skill:'eat',item},deps);
+  r.bot.food=20;
+  for(const name of ['wheat','bread']){
+    expect(check(name)?.text).toContain('饱食度已满 20/20');
+    expect(check(name)?.text).not.toMatch(/take\+eat|附近容器|能吃的有/);
+  }
+  expect(check('milk_bucket')?.text).not.toContain('饱食度已满');
+  expect(check('golden_apple')?.text).not.toContain('饱食度已满');
+  r.bot.food=15;
+  expect(check('wheat')?.text).toContain('take+eat');
+});
+
+it('preserves ID corrections and creative mode semantics when explaining invalid food',()=>{
+  const r=rig(['carrot']);
+  r.bot.food=20;
+  expect(notFoodText(r.bot,'胡萝卜')).toContain('对应 carrot');
+  r.bot.game.gameMode='creative';
+  expect(notFoodText(r.bot,'wheat')).toContain('胡萝卜(carrot)');
 });
