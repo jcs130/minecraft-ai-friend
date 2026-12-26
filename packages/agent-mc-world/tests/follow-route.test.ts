@@ -75,3 +75,15 @@ it('executes an agent-authored route through the real isolated JavaScript worker
   expect(Object.values(h.keys).some(Boolean)).toBe(false);
  }finally{h.close();}
 });
+
+it('describes a walk-only alternative when exact route geometry is blocked without changing the route',async()=>{
+  const h=methodHarness('1.21.1');
+  try {
+    const start=h.bot.entity.position.clone();
+    h.set(2,64,0,'stone');
+    const req=parsed({waypoints:[{at:[3.5,64,0.5]}]});
+    await expect(followRoute(h.bot as unknown as Bot,req,context())).rejects.toThrow(/未执行路线.*goto.*walkOnly/);
+    expect(h.bot.entity.position).toEqual(start);
+    expect(Object.values(h.keys).some(Boolean)).toBe(false);
+  }finally{h.close();}
+});

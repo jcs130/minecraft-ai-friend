@@ -1601,6 +1601,9 @@ export async function takeFromChestAt(
 ): Promise<string> {
   const where = `(${cell.x}, ${cell.y}, ${cell.z}) 的${zhName(block.name)}`;
   assertBlockVisibleForInteraction(bot, cell, `打开${zhName(block.name)}`);
+  // Read player slots before opening. A goal can never add a selection to a
+  // withdrawal. It can only influence the order of an explicit all:true.
+  const preferred = call.all && !call.item && !call.pick ? ctx.missingGoalStock?.() : undefined;
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   await show.openGap();
   let chest: Awaited<ReturnType<Bot['openContainer']>>;
@@ -1659,6 +1662,23 @@ export async function takeFromChestAt(
     if (!nestedMenu) {
       missing = matches.length === 0 && containerSelectorMissing(bot, chest, pred);
       const view = playerInvIn(bot, chest);
+      if (preferred?.length && matches.length>1 && !detectNestedContainerMenu(chest)) {
+        const slots=chest.slots.slice(chest.inventoryStart,chest.inventoryEnd);
+        const free=slots.filter(it=>it===null).length;
+        if (slots.length===INVENTORY_SLOTS && free>0 && free<matches.length) {
+          // A pickup on approach can invalidate an earlier zero. Move just
+          // one plain stack per still missing item to the front, stably.
+          const need=new Set(preferred);
+          for (const item of slots) if (item) need.delete(item.name);
+          const first = new Set<(typeof matches)[number]>();
+          for (const item of matches) {
+            if (!need.has(item.name) || carriedItemVariant(item, itemCustomName(item))) continue;
+            first.add(item);
+            need.delete(item.name);
+          }
+          matches.sort((a,b) => Number(first.has(b)) - Number(first.has(a)));
+        }
+      }
       for (const it of matches) {
         if (took >= want) break;
         checkAbort(ctx);

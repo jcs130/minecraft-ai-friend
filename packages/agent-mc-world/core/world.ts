@@ -4140,6 +4140,7 @@ export class MinecraftWorld implements World {
       getChests: () => this.chestBook(),
       materialFloor: item => this.reservedGoalMaterials().find(row=>row.item===item)?.required ?? 0,
       deliveryStock: () => this.deliveryStock(),
+      missingGoalStock: () => this.missingGoalStock(),
       directionalSweeps: this.directionalSweeps,
       works: this.works,
       scaffolds: this.scaffolds,
@@ -5907,6 +5908,10 @@ export class MinecraftWorld implements World {
     return goals.map(stockTitleView(goals,this.liveGoalStock(goals)));
   }
 
+  private missingGoalStock(): string[] {
+    return this.liveGoalStock(this.goals().list).filter(row => row.carried === 0).map(row => row.item);
+  }
+
   private liveGoalStock(goals: readonly MinecraftGoal[]) {
     if (!goals.length) return [];
     const registry = this.bridge?.bot?.registry?.itemsByName;
@@ -6819,14 +6824,15 @@ export class MinecraftWorld implements World {
         const plainSummary = (args.mode ?? 'summary') === 'summary' && (args.detail ?? 'summary') === 'summary'
           && Object.keys(args).every(k => k === 'mode' || k === 'detail');
         const fan = terrainFan(args);
-        if (!plainSummary) {
-          if (!fan) this.combatSummaryCadence.reset();
+        if (!plainSummary && !fan) {
+          this.combatSummaryCadence.reset();
           this.travelSummaryCadence.reset();
         }
         let rotateSummary = false, progressing = false;
         let travelSample: {task:number;step:number}|undefined;
         let scan: ReturnType<typeof denseScanPlan>;
         const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>): ToolOutcome => {
+          if (failed) this.travelSummaryCadence.reset();
           if ((rotateSummary || progressing) && !failed && data.changed === true && !data.next_safe_read && !data.next_cursor
               && (data.status === 'partial' || data.status === 'complete')) {
             // Advice for tool discovery only. Preserve all facts and SDK reads.
@@ -7045,20 +7051,23 @@ export class MinecraftWorld implements World {
               });
             }
           }
-          const fanRisk = fan && this.combat?.active && !wet && completeTerrainFan(data) ? hazardTouch(bot) : null;
+          const fanRisk = fan && (this.combat?.active || currentTask?.skill==='goto') && !wet
+            && completeTerrainFan(data) ? hazardTouch(bot) : null;
+          const safeFan = fanRisk && !fanRisk.touching && !fanRisk.onFire && !fanRisk.submerged;
           const standardScan = plainSummary && parsed.mode === 'summary' && historyEntry;
           rotateSummary = this.combatSummaryCadence.record(nowMs, bot.health, Boolean(
-            (standardScan || (fanRisk && !fanRisk.touching && !fanRisk.onFire && !fanRisk.submerged))
+            (standardScan || safeFan)
             && this.combat?.active && !this.reflexes?.environmentOwnerKind
             && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
           ), observationQueue?.hold ? observationQueue.waiting?.[0]?.id : undefined, fan);
           progressing = this.travelSummaryCadence.record(nowMs,bot.health,
-            plainSummary && parsed.mode === 'summary' && currentTask?.skill === 'goto' && currentTask.travel
+            (standardScan || safeFan) && currentTask?.skill === 'goto' && currentTask.travel
             && !this.combat?.active && !this.reflexes?.environmentOwnerKind && !observationQueue?.hold
-            && !unchanged && historyEntry && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
+            && !unchanged && !data.next_safe_read && !data.next_cursor && readout?.scanComplete
             && !readout?.continuationAvailable && !bot.currentWindow && !bot.inventory?.selectedItem
-            ? { task:currentTask.id,step:currentTask.stepIndex,anchor:currentBotAnchor,...currentTask.travel }
+            ? { task:currentTask.id,step:currentTask.stepIndex,anchor:currentBotAnchor,...currentTask.travel,
+              ...(safeFan ? {survey:true as const} : {}) }
             : undefined);
           if (progressing && currentTask) travelSample={task:currentTask.id,step:currentTask.stepIndex};
           const surveyCandidate = (parsed.mode === 'sites' || parsed.mode === 'voxels') && !hasCursor && detail === 'summary'

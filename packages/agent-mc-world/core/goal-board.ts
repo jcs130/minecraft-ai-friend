@@ -1,4 +1,4 @@
-import { deliveryTarget, outstandingDelivery, type Delivery } from './goal-delivery.ts';
+import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
 import { heldInventoryChecks, heldInventoryText } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
@@ -717,6 +717,28 @@ function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise
   });
 }
 
+/** A lower bound on aggregate stock applies to the total, never to one
+ * inventory or one chest. Reject a contradictory claim only. No prose can
+ * establish ownership, add to a stack or count as a transfer receipt. */
+function combinedStockShortfall(goal:MinecraftGoal, index:number, evidence:string) {
+  const action=goal.plan.steps[index]!.do.normalize('NFKC');
+  if (!/(?:清点|核对|核实|确认|盘点)/u.test(action) || !/(?:仓库|箱内|箱子|库存)/u.test(action)) return;
+  const combined=(s:string)=>/(?:随身|背包)/u.test(s) && /(?:仓库|箱内|箱子|库存)/u.test(s);
+  const title=goal.text.normalize('NFKC');
+  // A step with its own aggregate check takes precedence over a headline.
+  // The headline can constrain a final stock review, never an early subtask.
+  const source=combined(action) && /总数|合计/u.test(action) ? action
+    : index===goal.plan.steps.length-1 && combined(title) && /目标(?:总数|合计)/u.test(title) ? title : '';
+  if (!source || /(?:能否|是否|调查|历史|往期|原目标|上次|此前|预计|如果|假如|分别|各自|各需|[?])/u.test(source+' '+action)) return;
+  const limits=[...source.matchAll(/(?:总数|合计)\s*(?:≥|>=|不少于|至少)\s*([1-9]\d{0,6})\s*(根|个|块|件|枚|份|张|颗|支|条|只|本|组)/gu)];
+  if (limits.length!==1) return;
+  const [,amount,unit]=limits[0]!;
+  const totals=[...evidence.matchAll(/(?:^|[,。;!\n:])\s*(?:(?:本次|现|实测|实际|两处|二者|当前)\s*)?(?:合计|总计|总数(?:为|是)?)\s*[:=]?\s*(\d{1,7})\s*(根|个|块|件|枚|份|张|颗|支|条|只|本|组)(?=\s*(?:[,。;!≥><=]|$))/gu)];
+  if (totals.length!==1 || totals[0]![2]!==unit) return;
+  const actual=Number(totals[0]![1]);
+  if (actual<Number(amount)) return '第 '+(index+1)+' 步报告合计 '+actual+'/'+amount+unit+'，还差 '+(Number(amount)-actual)+unit+'。按当前版本补齐并核对归属；约定确有变化先用 revise 说明依据';
+}
+
 // This is a contradiction check, never proof of completion. A saved current
 // count is historical and cannot override a live verify or a later observation.
 function reducedQuota(goal: MinecraftGoal, index: number, note: string): string | null {
@@ -725,6 +747,8 @@ function reducedQuota(goal: MinecraftGoal, index: number, note: string): string 
   // Read only an explicit closing clause. A "last batch" count, date,
   // coordinate, or earlier partial result is not the final total.
   const conclusion = note.normalize('NFKC').trim().replace(/[。，,;!\s]+$/u, '');
+  const mismatch = combinedStockShortfall(goal,index,conclusion);
+  if (mismatch) return mismatch;
   const claim = /(?:^|[，,。;!\n])\s*(?:本步|本目标|合计|总计)?(?:改按(?:实际|实做|实测)?|仅完成了?|只完成了?|实做|最终完成|实际完成|(?:完成)?进度:?)\s*(\d{1,7}|[零一二三四五六七八九十两])(?:\s*\/\s*(\d{1,7}))?\s*([\p{L}]{0,16}?)(?:收口|结案|算完成|完成)?$/u.exec(conclusion);
   if (!claim) return null;
   const integer = (s: string) => /^\d+$/u.test(s) ? Number(s) : '零一二三四五六七八九十'.indexOf(s.replace('两', '二'));
@@ -832,6 +856,17 @@ export function applyGoal(
         status:hit.status ?? 'active', reason:'same-plan',
         next:'当前计划已登记，原进度、验收与阻塞记录保留。不要重复修订。按现有步骤行动或核实阻碍，有新依据再调整。'});
     }
+    // An active measured handoff can lack a formal delivery target. Editing
+    // the route must not silently discard its inventory floor. Pausing still
+    // suspends reservation; an edit while paused must be safe on resume.
+    if (items && !op.restartAttempt && op.target !== null && !deliveryTarget(op.target,items)) {
+      const prior = pendingHandoffStock({...hit,status:'active'},items);
+      if (prior.length) {
+        const proposed = pendingHandoffStock({...hit,status:'active',plan:op.plan,blueprint:op.blueprint ?? hit.blueprint},items);
+        const lost = prior.find(old => !proposed.some(next => next.item===old.item && next.required>=old.required));
+        if (lost) return `#${op.slot} 未修订：原计划为交付预留 ${lost.item}×${lost.required}。保留 inventory 核验和对应的交接步骤；等人可先暂停。确已另约才明确改交付目标，解除约定用 revise.target:null 说明原因。`;
+      }
+    }
     const before=structuredClone({text:hit.text,plan:hit.plan,progress:hit.progress??null,revision});
     const carried=outstandingDelivery(hit,items);
     if(op.restartAttempt){
@@ -877,6 +912,12 @@ export function applyGoal(
       ...(op.restartAttempt?{attemptRestarted:true}:{}),hostAuthored:true,reason:op.reason,before,after:{text:hit.text,plan:hit.plan,progress:hit.progress??null,revision:hit.revision},goalCompleted:false});
   }
   if (op.kind === 'block') {
+    const blockerKind = op.blockerKind ?? (isMaterialShortageReason(op.reason) ? 'material_shortage' : 'other');
+    if (op.step === undefined && hit.status === 'blocked' && hit.blockerReason === op.reason
+        && hit.blockerKind === blockerKind && !hit.recheckHold && !hit.materialHold) {
+      onAccepted?.();
+      return `#${op.slot} 已因同一原因阻塞，未更改。核实条件恢复后用 {"resume":${op.slot}}。`;
+    }
     if (op.step !== undefined) {
       const targetStep = hit.plan.steps[op.step - 1];
       if (!targetStep) return `#${op.slot} 未标记阻塞：没有第 ${op.step} 步。`;
@@ -891,11 +932,15 @@ export function applyGoal(
     delete hit.recheckHold;
     hit.blockerReason = op.reason;
     delete hit.materialHold;
-    hit.blockerKind = op.blockerKind ?? (isMaterialShortageReason(op.reason) ? 'material_shortage' : 'other');
+    hit.blockerKind = blockerKind;
     onAccepted?.();
     return `已将 #${op.slot}${op.step ? ' 第' + op.step + '步' : ''} 标记为阻塞（${op.reason}）。先排障或换方法，暂时无解可做别的；条件变化后核实再用 {"resume":${op.slot}}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'pause') {
+    if (hit.status === 'paused' && !hit.recheckHold && !hit.materialHold && (op.reason === undefined || hit.blockerReason)) {
+      onAccepted?.();
+      return `#${op.slot} 已暂停，未更改。`;
+    }
     delete hit.materialHold;
     hit.status = 'paused';
     onAccepted?.();

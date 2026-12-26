@@ -60,7 +60,7 @@ it('paces interleaved broad terrain scans only after bringing back each real rea
     r.bot.entity.position=new Vec3(++x*3,64,0);
     return await tool.handler({mode:'summary',...args},{role:'main',log:r.host.log}) as any;
   };
-  const fan={mode:'rays',rays:[[0,0,12],[0,90,12],[-90,0,12],[90,0,12]]};
+  const fan={mode:'rays',rays:[[0,0,12],[0,90,12],[0,-90,12],[0,180,12]]};
   for(const args of [fan,{},fan])expect((await sample(args)).data.summaryPoll).toBeUndefined();
   const fresh=await sample(fan);
   expect(fresh.data).toMatchObject({summaryPoll:'active_combat',mode:'rays',changed:true,query_anchor:[12,64,0],
@@ -87,9 +87,11 @@ it('does not retain a previous fan across a pause or a completed window',()=>{
 
 it('excludes targeted, unread, unsafe and changed fan scans from rotation',()=>{
   const c=new CombatSummaryCadence();
-  const fan={mode:'rays',rays:[[0,0,24],[90,0,24],[-90,0,24]]};
+  const fan={mode:'rays',rays:[[0,0,24],[0,90,24],[0,-90,24]]};
   const pattern=terrainFan(fan);
   expect(pattern).toBeTruthy();
+  expect(terrainFan({mode:'rays',rays:[[0,0,24],[90,0,24],[-90,0,24]]})).toBeUndefined();
+  expect(terrainFan({mode:'rays',rays:[[0,0,24],[0,90,24],[0,-90,2]]})).toBeUndefined();
   for(const args of [{...fan,cursor:'page'},{...fan,detail:'full'},{...fan,rays:[[0,0,4],[5,0,4],[0,90,4]]}])expect(terrainFan(args)).toBeUndefined();
   const clear={first:'clear'}, data={kind:'rays',complete:true,status:'complete',unreadEntityIds:[],rays:[clear,clear,clear]};
   expect(completeTerrainFan(data)).toBe(true);
@@ -106,11 +108,11 @@ it('excludes targeted, unread, unsafe and changed fan scans from rotation',()=>{
   expect(c.record(4500,17,true,3,'other')).toBe(false);
 });
 
-function fixture() {
+function fixture(version='1.21.1') {
   const dir = mkdtempSync(join(tmpdir(), 'mc-obs-mem-gate-'));
   dirs.push(dir);
   const world = new MinecraftWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: dir });
-  const r = methodHarness('1.21.1', () => world);
+  const r = methodHarness(version, () => world);
   rigs.push(r);
   installWorldIdentity(r.bot);
   r.bot._client.emit('login', { worldName: 'minecraft:overworld' });
@@ -641,4 +643,37 @@ it('preserves the complete typed terrain fan on a moving detailed read',async()=
   expect(fresh.data.readout).toEqual(fresh.meta.observation);
   expect(fresh.data).toMatchObject({kind:'rays',status:'complete',complete:true,unreadEntityIds:[],
     readout:{historical:false,scanComplete:true,remainingCount:0,continuationAvailable:false},frame:{feet:[3,64,0]}});
+});
+
+it.each(['1.21.1','1.21.11'])('counts a measured horizontal survey between fresh travel summaries without suppressing its result (%s)',async version=>{
+  const {r,world}=fixture(version), tool=world.tools().find(t=>t.name==='mc_observe')!;
+  const exec=(world as any).executor, real=exec.status.bind(exec);
+  let task=13;
+  r.bot.health=20;
+  exec.status=()=>({...real(),running:{skill:'goto',id:task,stepIndex:0,travel:{destination:[180,0],dimension:'minecraft:overworld'}}});
+  const fan={mode:'rays',rays:[[0,0,32],[-30,0,24],[30,0,24],[0,90,24],[0,-90,24]]};
+  let x=0;
+  const scan=async(args:Record<string,unknown>={})=>{
+    r.bot.entity.position=new Vec3(x+=3,64,0);
+    return await tool.handler({mode:'summary',...args},{role:'main',log:r.host.log}) as any;
+  };
+  try {
+    expect((await scan()).data.summaryPoll).toBeUndefined();
+    const fresh=await scan(fan);
+    expect(fresh.data).toMatchObject({mode:'rays',changed:true,summary:{checked:5,entityHits:0,unknownRays:0}});
+    expect(fresh.data.readout).toEqual(fresh.meta.observation);
+    expect(fresh.data.summaryPoll).toBeUndefined();
+    expect((await scan()).data.summaryPoll).toBe('advancing_travel');
+    for (const probe of [{mode:'rays',rays:[[0,0,12]]},{...fan,detail:'full'},{mode:'rays',rays:[[0,0,22],[90,0,22],[-90,0,22]]}]) {
+      task++;
+      await scan();await scan(probe);
+      expect((await scan()).data.summaryPoll).toBeUndefined();
+    }
+    task++;await scan();await scan(fan);task++;
+    expect((await scan()).data.summaryPoll).toBeUndefined();
+    await scan(fan); r.bot.health=17;
+    expect((await scan()).data.summaryPoll).toBeUndefined();
+    task++;await scan(); await scan();
+    expect((await scan(fan)).data.summaryPoll).toBeUndefined();
+  } finally {exec.status=real;}
 });
