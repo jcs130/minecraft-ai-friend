@@ -1,4 +1,5 @@
 /** Bounded discovery from the current snapshot and the scoped exploration ledger. */
+import type { TaskReport } from './executor.ts';
 import type { ExploreMap } from './explored.ts';
 import type { MinecraftServerGuide } from './server-guide.ts';
 import type { WorldSnapshot } from './terrain.ts';
@@ -101,7 +102,48 @@ export class ExplorationLoopTracker {
   }
 }
 
+type RouteSample = {
+  now: number;
+  world: string;
+  canEscape: boolean;
+  reports: ReadonlyMap<number, { at: number; kind: string; steps?: TaskReport['steps'] }>;
+};
+type Feet = [number, number, number];
+const known = (p: Feet | null | undefined): p is Feet => p?.length === 3 && p.every(Number.isFinite);
+const dist = (p: Feet, q: Feet) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+
+/** Read the current session's terminal receipts, not the requested destinations.
+ * A walk can fail after making substantial progress. Look for a stationary
+ * suffix or a genuine return, and stop at the first gap, success or other task. */
+function blockedWalks(route: RouteSample, snapshot: WorldSnapshot): number {
+  const { now, reports, world } = route;
+  if (!world || !Number.isFinite(now) || reports.size < 3 || snapshot.inWater || snapshot.vehicle
+      || snapshot.health === null || snapshot.health <= Math.max(6, (snapshot.maxHealth ?? 20) * .3)) return 0;
+  const { x, y, z } = snapshot.position;
+  const here: Feet = [x, y, z];
+  if (!known(here)) return 0;
+  let last = here, later = now, distance = 0, count = 0;
+  for (const row of [...reports.values()].reverse()) {
+    if (row.kind !== 'blocked' || row.steps?.length !== 1 || !Number.isFinite(row.at)
+        || row.at > later || later - row.at > 75_000 || now - row.at > 180_000) break;
+    const step = row.steps[0]!, effect = step.observedEffect;
+    if (step.skill !== 'goto' || step.outcome !== 'fail'
+        || (step.code !== 'pathfinder-no-path' && step.code !== 'pathfinder-planning-stalled')
+        || effect?.skill !== 'goto' || effect.dimension !== world) break;
+    const a = effect.before.position, b = effect.after.position;
+    if (!known(a) || !known(b) || dist(last, b) > 2 || dist(a, b) > 72) break;
+    distance += dist(a, b);
+    later = row.at;
+    last = a;
+    const net = dist(here, a);
+    if (++count >= 3 && ((distance <= 2 && net <= 1) ||
+        (distance >= 12 && net <= Math.min(8, distance * .25)))) return count;
+  }
+  return 0;
+}
+
 export interface ExplorationPulseInput {
+  route?: RouteSample;
   snapshot: WorldSnapshot;
   exploredMap?: ExploreMap;
   activeGoalsCount: number;
@@ -111,6 +153,7 @@ export interface ExplorationPulseInput {
 }
 
 export interface ExplorationPulse {
+  recovery?: string;
   gearTier: 'basic' | 'iron' | 'diamond+';
   shallowDirections: string[];
   exploredDirections: number;
@@ -140,6 +183,15 @@ export function buildExplorationPulse(input: ExplorationPulseInput): Exploration
     : hasAny(/iron_(?:pickaxe|sword|chestplate)/)
       ? 'iron'
       : 'basic';
+
+  const failures = !input.working && input.route ? blockedWalks(input.route, input.snapshot) : 0;
+  let recovery: string | undefined;
+  if (failures) {
+    const tool = invSynced && !hasAny(/(?:^|_)pickaxe$/)
+      ? '随身未见镐，' + (hasAny(/^crafting_table$/) ? '有工作台可核对制镐材料。' : '需要开挖先找可用工具或工作台。') : '';
+    recovery = `最近 ${failures} 次步行寻路受阻，仍在原处附近。${tool}保留目标，先沿来路找已走通的出口，别连续换方向盲走。`
+      + (input.route?.canEscape ? '确实无路且本服允许才考虑 mc_escape，先核对落点，勿反复传送。' : '');
+  }
 
   const missingMilestones: string[] = [];
   if (input.snapshot.invSynced) {
@@ -183,6 +235,7 @@ export function buildExplorationPulse(input: ExplorationPulseInput): Exploration
   };
 
   return {
+    ...(recovery ? { recovery } : {}),
     gearTier,
     shallowDirections: shallowDirections.sort((a, b) => a.distance - b.distance)
       .map(({ direction, distance }) => distance > 0 ? `${direction}(${distance}格)` : direction),
@@ -206,6 +259,7 @@ export function summarizeExplorationFrontier(pulse: Pick<ExplorationPulse, 'shal
 
 /** Bounded present-tense factual summary encouraging exploration, clean vertical tools, and RSI self-evolution. */
 export function renderExplorationPulse(pulse: ExplorationPulse): string {
+  if (pulse.recovery) return '[探索与成长脉搏] ' + pulse.recovery;
   const parts = [summarizeExplorationFrontier(pulse)];
   if (pulse.pacingLoop) {
     const loop = pulse.pacingLoop;

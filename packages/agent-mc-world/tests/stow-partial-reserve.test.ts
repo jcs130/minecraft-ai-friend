@@ -376,3 +376,82 @@ it('does not redirect an exact selection, suffix family, mod ID, block, or ambig
   expect(storageSelectorHint({} as any,'beef_cooked')).toBe('');
   expect(storageSelectorHint(bot,'minecraft:boat_spruce')).toContain('spruce_boat');
 });
+
+// Full window_items acknowledgements can update the player slots before the
+// next deposit. Every step still compares against the same opening balance.
+for (const version of ['1.21.1', '1.21.11']) {
+  it.each([
+    { carried: 108, second: 44, balance: 0, remaining: 1 },
+    { carried: 127, second: 45, balance: 18, remaining: 0 },
+  ])('reconciles repeated stacks in one '+version+' window (carried $carried)', async ({ carried, second, balance, remaining }) => {
+    const r = rig(44, version), Item = mf('prismarine-item')(r.bot.registry);
+    const seeds = (n: number) => new Item(r.bot.registry.itemsByName.wheat_seeds.id, n);
+    r.bot.inventory.updateSlot(10, seeds(carried - 64));
+    r.bot.inventory.updateSlot(11, null);
+    const steps = [64, 45].map(count => ({
+      skill: 'stow' as const, at: [2,64,0] as [number,number,number], item: 'wheat_seeds', count,
+    }));
+    const absorb = vi.fn();
+    r.ctx.batch = { index: 0, steps, absorb };
+    const first = await skillStow(r.bot, steps[0]!, r.ctx);
+    expect(r.opens).toEqual([2]);
+    expect(r.deposits).toEqual([[2,64],[2,second]]);
+    expect(r.stock()).toBe(balance);
+    expect(r.notes.filter(n => n.event === 'stow-done').map(n => n.data)).toMatchObject([
+      { confirmed: 64, windowTotal: 64 + second, windowMoved: 64 + second },
+      { confirmed: second, windowTotal: 64 + second, windowMoved: 64 + second },
+    ]);
+    expect(r.cursorOnClose).toEqual([]);
+    expect(absorb).toHaveBeenCalledTimes(1);
+    expect(absorb).toHaveBeenCalledWith(1, expect.any(String), true, expect.objectContaining({
+      status: remaining ? 'partial' : 'completed', completed: second, remaining, retryable: false,
+    }));
+    const text = absorb.mock.calls[0]![1] as string;
+    expect(first + text).not.toContain('本次开窗合计');
+    if (remaining) expect(text.slice(0, 119)).toMatch(/请求存入 45.*已确认 44.*请求差额 1.*随身匹配余量 0/);
+    else expect(text).not.toContain('请求差额');
+  });
+}
+
+it('keeps a short same-window transfer unconfirmed when the player balance changes again on close', async () => {
+  const r = rig(), open = r.bot.openContainer;
+  r.bot.openContainer = async (block: unknown) => {
+    const win = await open(block), close = win.close;
+    win.close = () => {
+      close();
+      const Item = mf('prismarine-item')(r.bot.registry);
+      r.bot.inventory.updateSlot(25, new Item(r.bot.registry.itemsByName.wheat_seeds.id, 1));
+    };
+    return win;
+  };
+  const steps = [64, 64, 12].map(count => ({
+    skill: 'stow' as const, at: [2,64,0] as [number,number,number], item: 'wheat_seeds', count,
+  }));
+  const absorb = vi.fn();
+  r.ctx.batch = { index: 0, steps, absorb };
+  await expect(skillStow(r.bot, steps[0]!, r.ctx)).rejects.toMatchObject({code:'container-transfer-unconfirmed'});
+  expect(r.stock()).toBe(1);
+  expect(r.opens).toEqual([2]);
+  expect(absorb).toHaveBeenCalledTimes(2);
+  for (const [,text,,decision] of absorb.mock.calls) {
+    expect(decision).toMatchObject({status:'unknown',completed:null,remaining:null,retryable:false});
+    expect(text.slice(0,119)).toContain('待核实');
+    expect(text).not.toContain('随身匹配余量');
+  }
+});
+
+it('does not blame a full chest when an earlier click exhausted shared slots', async () => {
+  const r = rig();
+  r.bot.inventory.updateSlot(10, null);
+  r.bot.inventory.updateSlot(11, null);
+  const steps = [64, 4].map(count => ({
+    skill: 'stow' as const, at: [2,64,0] as [number,number,number], item: 'wheat_seeds', count,
+  }));
+  const absorb = vi.fn();
+  r.ctx.batch = { index: 0, steps, absorb };
+  await skillStow(r.bot, steps[0]!, r.ctx);
+  expect(r.deposits).toEqual([[2, 64]]);
+  expect(r.stock()).toBe(0);
+  expect(absorb).toHaveBeenCalledWith(1, expect.stringContaining('已无匹配物品'), false);
+  expect(absorb.mock.calls[0]![1]).not.toContain('箱子满');
+});

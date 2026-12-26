@@ -597,7 +597,7 @@ export interface StowEntry {
   pred: InvPred;
   /** 真正点走的那几件各自是什么。只在写了挑选词时记:回执要点名挑中的是哪几件 */
   picked: PickTarget[];
-  /** 开窗前那本账(开着窗 bot.inventory 是冻的),关窗后拿它对账 */
+  /** 本次窗口首次点击前的匹配数量，关窗后按同一口径对账 */
   invBefore: number;
   deposited: number;
   /** 每步前后箱内同类物品的增量；库存回灌缺失时用它裁决。 */
@@ -842,17 +842,25 @@ async function stowIntoOne(
   }
   clearStorageMenu(bot, target);
   const entries: StowEntry[] = [];
+  // Each selector can match a different subset of the same item (pick, tag, etc.).
+  const totals = new Map<InvPred, number>();
   /** 抢占落在半路:已经点进去的那几样照样要关窗对账、照样要落回执,不能当没发生过 */
   let aborted: Aborted | null = null;
   try {
     await show.beat('open');
     // 进度只能照窗口自己的账读(见 playerInvIn);每轮重取,别拿旧数组接着走
     const view = playerInvIn(bot, chest);
-    for (const p of plan) {
+    // Full slot acknowledgements may refresh bot.inventory between two deposits.
+    // Freeze the opening balance once, but size each click from the live window.
+    const opening = plan.map(p => {
       const pred = itemPredOf(bot, p.item, p.pick);
+      totals.set(pred, 0);
+      return { p, pred, invBefore: invCountIn(view, pred) };
+    });
+    for (const { p, pred, invBefore } of opening) {
       const e: StowEntry = {
         stepIndex: p.stepIndex, item: p.item, count: p.count, pick: p.pick, pred, picked: [],
-        invBefore: invCount(bot, pred), deposited: 0, failure: null,
+        invBefore, deposited: 0, failure: null,
         chestBefore: containerStacks(chest, bot.registry as never).items
           .filter((stack) => matchItemName(p.item, stack.name, bot?.registry)).reduce((sum, stack) => sum + stack.count, 0),
         chestDelta: 0,
@@ -860,6 +868,7 @@ async function stowIntoOne(
       };
       entries.push(e);
       const want = Math.min(p.count, invCountIn(view, pred));
+      if (!want) e.failure = '窗口内随身已无匹配物品，未再点击';
       try {
         while (e.deposited < want) {
           checkAbort(ctx);
@@ -883,6 +892,12 @@ async function stowIntoOne(
             e.failure = '箱子里没有空格了,点名的那件放不进去';
             break;
           }
+          // Resolve against the actual stack before the click mutates its slot.
+          const matches = opening.filter(row => row.pred(it.name, it));
+          const credit = (moved: number) => {
+            e.deposited += moved;
+            for (const { pred } of matches) totals.set(pred, totals.get(pred)! + moved);
+          };
           try {
             if ((e.pick !== undefined || plan.exact) && typeof bot.clickWindow === 'function')
               await transferInventoryStackConfirmed(bot, chest, it.slot, 0, chest.inventoryStart, n, ctx);
@@ -900,14 +915,14 @@ async function stowIntoOne(
               const gained = containerStacks(chest, bot.registry as never).items
                 .filter(stack => stack.name === it.name).reduce((sum, stack) => sum + stack.count, 0) - storedBefore;
               const moved = Math.max(0, Math.min(n, lost, gained));
-              e.deposited += moved;
+              credit(moved);
               if (moved > 0 && e.pick !== undefined) e.picked.push(pickTargetOf(it, bot.registry as never));
             }
             break;
           }
           const moved = before - invCountIn(view, (name) => name === it.name);
           if (moved <= 0) break;
-          e.deposited += moved;
+          credit(moved);
           if (e.pick !== undefined) e.picked.push(pickTargetOf(it, bot.registry as never));
           await show.beat('click');
         }
@@ -936,8 +951,7 @@ async function stowIntoOne(
     show.closeWindow(chest as never, () => chest.close());
   }
 
-  // close() 里的 copyInventory() 才把窗口那本账灌回 bot.inventory,这时才对得上。
-  // 并窗只并开关窗,不并对账:一样东西一笔 before/after,双记账一格不少。
+  // 每步按箱内实际增量核对；背包按这个选择器在整次开窗的累计出账核对。
   const done: StowResult[] = [];
   for (const e of entries) {
     let conf: Awaited<ReturnType<typeof awaitInvConfirm>> | null = null;
@@ -949,30 +963,28 @@ async function stowIntoOne(
         aborted ??= err; // 对账途中被抢占:回执降级成「没来得及对账」,不假装确认过
       }
     }
+    const windowTotal = totals.get(e.pred)!;
+    const r = stowReceipt(where, e, conf, windowTotal);
+    const exact = e.item.replace(/^minecraft:/,'');
+    const verified = conf?.status === 'confirmed' && r.ok && e.deposited > 0
+      && conf.moved === windowTotal && e.chestDelta === e.deposited;
     ctx.diag?.write({
       lane: 'skill', event: e.deposited === 0 ? 'stow-none' : 'stow-done', taskId: ctx.taskId,
       msg: `${where}:窗口里点走${zhName(e.item)} ${e.deposited} 个,${conf ? '关窗后包里少了 ' + conf.moved + ' 个' : '未做关窗后对账'}`,
       data: {
         at: target, item: e.item, want: Math.min(e.count, e.invBefore), deposited: e.deposited,
-        confirmed: conf?.moved ?? 0, chestDelta: e.chestDelta,
-        status: conf?.status ?? 'none', failure: e.failure,
+        confirmed: verified ? e.deposited : 0, chestDelta: e.chestDelta, windowTotal, windowMoved: conf?.moved ?? null,
+        status: conf?.status === 'confirmed' && !verified ? 'unknown' : conf?.status ?? 'none', failure: e.failure,
         batchedInto: e.stepIndex === null ? null : (ctx.batch?.index ?? null),
       },
     });
-    // 同物品的拆堆和并窗数量累计到整个窗口，再与窗口库存变化比较。
-    const windowTotal = entries
-      .filter((x) => matchItemName(e.item, x.item, bot?.registry) || matchItemName(x.item, e.item, bot?.registry))
-      .reduce((n, x) => n + x.deposited, 0);
-    const r = stowReceipt(where, e, conf, windowTotal);
-    const exact = e.item.replace(/^minecraft:/,'');
-    const verified = conf?.status === 'confirmed' && r.ok && e.deposited > 0
-      && conf.moved === windowTotal && e.chestDelta === e.deposited;
     if (verified
       && e.snap.items.filter(s=>matchItemName(e.item,s.name,bot.registry)).every(s=>s.name===exact)
       && e.snap.items.some(s=>s.name===exact))
       ctx.chests?.confirmedDeposit?.(target,exact,e.deposited,Date.now());
     if (verified) clearStorageWriteFailure(bot, target, e.item);
-    else if (!r.ok) rememberStorageWriteFailure(bot, target, e.item, e.failure ?? r.text);
+    else if (!r.ok && (e.deposited > 0 || invCount(bot, e.pred) > 0))
+      rememberStorageWriteFailure(bot, target, e.item, e.failure ?? r.text);
     // An attempted click and the pre-close chest contents alone do not prove a transfer.
     const decision = conf && e.deposited > 0 ? stowDecision(e.item, e.count, verified ? e.deposited : null) : undefined;
     if (conf?.status === 'rolled-back' && decision) decision.reason = 'container-window-rollback';
@@ -1102,7 +1114,10 @@ export async function skillStow(
     // 同窗失败也登记，下一步不立即重开同一扇服务端窗口。
     for (const d of batched) {
       if (d.e.stepIndex === null) continue;
-      const receipt = `(跟第 ${(ctx.batch?.index ?? 0) + 1} 步同一次开窗)${d.text}`;
+      const reconciliation = d.decision?.status === 'partial'
+        ? partialStowReceipt(bot, d.e.pred, d.e.count, d.e.deposited) + '。'
+        : d.decision?.status === 'unknown' ? '数量待核实，勿重发。' : '';
+      const receipt = `(跟第 ${(ctx.batch?.index ?? 0) + 1} 步同一次开窗)${reconciliation}${d.text}`;
       if (d.decision) ctx.batch?.absorb(d.e.stepIndex, receipt, d.ok, d.decision);
       else ctx.batch?.absorb(d.e.stepIndex, receipt, d.ok);
     }

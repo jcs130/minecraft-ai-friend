@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { TaskReport } from '../core/executor.ts';
+import { worldDimensionOf } from '../core/world-scope.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { ExploreBook } from '../core/explored.ts';
 import { buildExplorationPulse, ExplorationLoopTracker, renderExplorationPulse } from '../core/exploration-pulse.ts';
@@ -392,5 +394,98 @@ it('keeps disconnected notebook edits usable without forcing a game login', asyn
       if (typeof out === 'string') throw Error('Expected structured result');
       expect(JSON.parse(out.text).saved).toBe(true);
     }
+  } finally { r.close(); }
+});
+
+// These are sampled feet at dispatch/settlement, never requested destinations.
+function routeFixture(xs = [0, 23, 38, 1]) {
+  const now = 1_800_000_000_000;
+  const world = 'minecraft:custom';
+  const reports = new Map(xs.slice(1).map((x, i) => [i, {
+    at: now - (xs.length - 2 - i) * 20_000, kind: 'blocked',
+    steps: [{ skill: 'goto', outcome: 'fail', code: i === 0 ? 'pathfinder-planning-stalled' : 'pathfinder-no-path',
+      observedEffect: { dimension: world, skill: 'goto', before: { position: [xs[i], 64, 0] }, after: { position: [x, 64, 0] } } }],
+  }]));
+  const snapshot = { invSynced: true, inventory: [{ name: 'diamond_sword', count: 1 }], equipment: [],
+    inWater: false, health: 20, position: { x: xs.at(-1)!, y: 64, z: 0 }, realTime: new Date(now).toISOString() };
+  return { route: { world, now, reports, canEscape: true }, snapshot, activeGoalsCount: 1, working: false,
+    pacingLoop: { pathBlocks: 170, spanBlocks: 60, minutes: 4, netBlocks: 1 } };
+}
+type Example = ReturnType<typeof routeFixture>;
+function routeText(f: Example) {
+  return renderExplorationPulse(buildExplorationPulse(f as unknown as Parameters<typeof buildExplorationPulse>[0]));
+}
+
+it('prioritizes grounded recovery over a map or more headings after repeated failed walks that return', () => {
+  const f = routeFixture(), before = structuredClone(f);
+  const hint = routeText(f);
+  expect(hint).toMatch(/3 次步行寻路受阻.*随身未见镐.*保留目标.*mc_escape/);
+  expect(hint).not.toMatch(/开图|换方向突破|diamond\+/);
+  expect(routeText(f)).toBe(hint);
+  expect(f).toEqual(before);
+  f.snapshot.inventory.push({ name: 'stone_pickaxe', count: 1 });
+  f.route.canEscape = false;
+  expect(routeText(f)).not.toMatch(/未见镐|mc_escape/);
+  f.snapshot.inventory.length = 0;
+  f.snapshot.invSynced = false;
+  expect(routeText(f)).not.toContain('未见镐');
+});
+
+it('catches stationary failures but does not penalize forward progress, climbing, or a broken chain', () => {
+  expect(routeText(routeFixture([0, .1, .2, 0]))).toContain('寻路受阻');
+  expect(routeText(routeFixture([0, 9, 19, 32]))).not.toContain('寻路受阻');
+  expect(routeText(routeFixture([0, 100, 110, 0]))).not.toContain('寻路受阻');
+  const up = routeFixture([0, 0, 0, 0]);
+  for (const [i, r] of up.route.reports) {
+    r.steps[0]!.observedEffect.before.position[1] = 64 + i * 5;
+    r.steps[0]!.observedEffect.after.position[1] = 69 + i * 5;
+  }
+  up.snapshot.position.y = 79;
+  expect(routeText(up)).not.toContain('寻路受阻');
+  for (const change of [
+    (f: Example) => { f.route.reports.get(1)!.kind = 'done'; },
+    (f: Example) => { f.route.reports.get(1)!.steps[0]!.observedEffect.dimension = 'minecraft:overworld'; },
+    (f: Example) => { f.route.reports.get(1)!.steps[0]!.observedEffect.before.position[0] = 17; },
+    (f: Example) => { f.route.reports.get(1)!.steps[0]!.code = 'resource-unavailable'; },
+    (f: Example) => { f.route.reports.get(1)!.steps[0]!.observedEffect.after.position = []; },
+    (f: Example) => { f.route.now += 80_000; },
+    (f: Example) => { f.snapshot.position.x += 8; },
+    (f: Example) => { f.snapshot.health = 2; },
+    (f: Example) => { f.snapshot.inWater = true; },
+    (f: Example) => { f.working = true; },
+  ]) {
+    const f = routeFixture();
+    change(f);
+    expect(routeText(f)).not.toContain('寻路受阻');
+  }
+});
+
+it('exposes recovery only on idle dry ground in the current world, with no movement or forced command', () => {
+  class FixtureWorld extends MinecraftWorld {
+    supply(reports: Example['route']['reports'], dim: string) {
+      for (const [id, row] of reports) {
+        row.steps[0]!.observedEffect.dimension = dim;
+        this.taskReadouts.set(id, { ...row, at: Date.now() - (2 - id) * 15_000, text: '', taskId:id,
+          steps: row.steps as unknown as TaskReport['steps'] });
+      }
+    }
+    recover() { this.taskReadouts.set(4, { kind: 'done', text: '', at: Date.now() }); }
+  }
+  const world = new FixtureWorld({ cfg: structuredClone(MINECRAFT_DEFAULTS), dataDir: fixtureDir() });
+  const r = methodHarness('1.21.1', () => world);
+  const read = () => world.requestFacts()?.parts?.find(p => p.key === 'explorationPulse')?.text;
+  try {
+    read();
+    const before = r.exec.status();
+    world.supply(routeFixture().route.reports, worldDimensionOf(r.bot));
+    expect(read()).toContain('寻路受阻');
+    expect(read()).not.toContain('mc_escape');
+    r.bot.entity.onGround = false;
+    expect(read()).not.toContain('寻路受阻');
+    r.bot.entity.onGround = true;
+    world.recover();
+    expect(read()).not.toContain('寻路受阻');
+    expect(r.said).toEqual([]);
+    expect(r.exec.status()).toEqual(before);
   } finally { r.close(); }
 });

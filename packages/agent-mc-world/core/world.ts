@@ -157,6 +157,7 @@ import { nativeInvocation } from './mineflayer-call.ts';
 import { methodCapabilities } from './method-capabilities.ts';
 import { flightState } from './flight.ts';
 import { recentParkedBoat } from './boat-docking.ts';
+import { parkedLanding } from './skills-interact.ts';
 import { movementReadout } from './skills-control.ts';
 import { planSwim, lastSwimResult, activeSurfaceSwim } from './swim-route.ts';
 import { attachHearing, hearingReadout } from './perception-hearing.ts';
@@ -3085,7 +3086,11 @@ export class MinecraftWorld implements World {
       working: !!(running || activityQueue?.waiting.length || activityQueue?.hold || this.bodyInhibitReason
         || this.combat?.active || this.reflexes?.environmentOwnerKind),
       serverGuideEntries: this.activeGuide()?.entries,
-      pacingLoop: this.explorationLoop.assess(Date.now(), this.explorationScope(bot)),
+      pacingLoop: this.explorationLoop.assess(observedAt, this.explorationScope(bot)),
+      route: this.taskReadouts?.size >= 3 && bot.entity?.onGround && !bot.currentWindow
+        && typeof bot.blockAt === 'function' && !bodyInWater(bot)
+        ? { now: observedAt, world: worldDimensionOf(bot), reports: this.taskReadouts,
+            canEscape: Boolean(this.cfg.escapeCommand) } : undefined,
     }) : undefined;
     const waterScope = this.journeyScope();
     const waterGen = String(this.connectionGeneration);
@@ -3131,7 +3136,7 @@ export class MinecraftWorld implements World {
       ...(confirmedShore ? { confirmedShore } : {}),
       ...(parkedBoat ? { parkedBoat } : {}),
     });
-    parts.splice(1, 0, { key: 'options', text: renderMinecraftOptionIndex(options) });
+    parts.splice(1, 0, { key: 'options', text: renderMinecraftOptionIndex(options, Boolean(frontier?.recovery)) });
     const travelOptions = renderMinecraftTravelOptions(options);
     if (travelOptions) parts.push({ key: 'travelOptions', text: travelOptions });
     const mountOptions = renderMinecraftMountOptions(options);
@@ -3252,6 +3257,12 @@ export class MinecraftWorld implements World {
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
         project: projects.length === 1 ? projects[0] : undefined,
       }, readiness.meal, displayGoal) : undefined;
+    if (bot && performanceActivity?.parkedBoatId !== undefined && !readiness.submerged &&
+        !readiness.commandBusy && !readiness.escaping && !readiness.engaging && !attention.deferred &&
+        !attention.collaboration && !readiness.meal?.pending && !bot.inventory?.selectedItem) {
+      const id = performanceActivity.parkedBoatId, bank = parkedLanding(bot, id);
+      if (bank) idleWork = { ...idleWork, sampledAtMs:observedAt, boatLanding:{ id, bank } };
+    }
     // A sole revised inventory step on an otherwise blocked board can lose
     // both the active and the blocked-only projections. It is still observable.
     // Reuse this sample; do not poll containers, restart a task or clear a hold.
@@ -6456,13 +6467,13 @@ export class MinecraftWorld implements World {
       const window = this.actionWindow ??= new ActionWindow();
       const scope = this.actionScope();
       let key = name;
-      let live: boolean | undefined;
+      let live: boolean | { queueOccupied: boolean } | undefined;
       if (name === 'mc_do' || name === 'mc_command' || name === 'mc_query') {
         key += operationActionHash(name, args);
         const q = this.executor?.status?.();
         if (name === 'mc_do') {
           key += ':' + queueStamp(q ?? { running:null,waiting:[] }, this.lastFinishedTask?.at ?? null);
-          live = Boolean(q?.running || q?.waiting.length);
+          live = { queueOccupied: Boolean(q?.running || q?.waiting.length) };
         }
         if (name === 'mc_command') live = Boolean(q?.running || this.bridge?.bot?.currentWindow);
       } else if (name === 'mc_voice') {

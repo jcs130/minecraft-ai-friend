@@ -137,10 +137,14 @@ export class ActionWindow {
     for (const [id, entry] of this.blocks) if (now < entry.first || now >= entry.until) this.blocks.delete(id);
   }
 
-  check(scope: string, key: string, stillBlocked: boolean, now = Date.now()): ToolOutcome | null {
+  check(scope: string, key: string, evidence: boolean | { queueOccupied: boolean }, now = Date.now()): ToolOutcome | null {
     this.prune(scope, now);
-    if (!stillBlocked) { this.blocks.delete(key); return null; }
     const prior = this.blocks.get(key);
+    // Queue occupancy cannot prove or clear a physical precondition. Always let
+    // the executor recheck stock, geometry and policy. Only count actual denials.
+    if (typeof evidence !== 'boolean' && prior?.feedback.repeatedAdmission) return null;
+    const stillBlocked = typeof evidence === 'boolean' ? evidence : evidence.queueOccupied;
+    if (!stillBlocked) { this.blocks.delete(key); return null; }
     if (!prior || prior.strikes < 2) return null;
     return {
       text: '相同请求连续受阻，本次未再次发送或排队。原任务保留，等新状态或继续其他行动。',
@@ -175,7 +179,11 @@ export class ActionWindow {
   }
 
   private strike(key:string, value:ToolOutcome, feedback:ActionFeedback, now:number): ActionFeedback {
-    const first = this.blocks.get(key);
+    const prior = this.blocks.get(key);
+    // The same arguments can hit a different gate on the next dispatch.
+    const same = prior?.feedback.repeatedAdmission === feedback.repeatedAdmission
+      && (!feedback.repeatedAdmission || prior?.feedback.code === feedback.code);
+    const first = same ? prior : undefined;
     const strikes = (first?.strikes ?? 0) + 1;
     this.blocks.set(key, { first: first?.first ?? now, strikes, until: (first?.first ?? now) + WINDOW_MS,
       feedback, failed: value.failed === true });

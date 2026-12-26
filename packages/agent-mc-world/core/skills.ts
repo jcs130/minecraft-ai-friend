@@ -1154,7 +1154,7 @@ function parseRide(c: Record<string, unknown>, at: string, marks?: MarkLookup): 
   const to = c.to === undefined || c.to === null ? null : anchorOf(c.to, marks);
   const within = c.within;
   if (within !== undefined && (!to || typeof within !== 'number' || !Number.isFinite(within) || within < .6 || within > 2.5))
-    return { error: `${at} ride.within 仅配合 to，水平到达半径为 0.6–2.5 格（默认 2.5）` };
+    return { error: `${at} ride.within 仅配合 to，水平到达半径为 0.6–2.5 格（普通船近距低岸水格默认 0.6，其余 2.5）` };
   if (recover && (off || to || allowLand || tame || equip !== undefined || jump !== undefined || target !== 'boat' || !Number.isSafeInteger(entityId)))
     return { error: `${at} 收船用 ride target:boat,entityId:当前空船编号,recover:true；不能同时上船、驾驶或下船，箱船需先处理内容物` };
   if (c.to !== undefined && c.to !== null && !to) {
@@ -2115,7 +2115,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
       { key: 'jump', kind: 'int', lo: 1, hi: 100, def: 80, doc: '已骑在马/驴/骡/骆驼上时触发坐骑跳跃的蓄力值（1–100）' },
       { key: 'off', kind: 'flag', doc: '下坐骑;与 target/to 互斥' },
       { key: 'within', kind: 'opaque', schema: { type: 'number', minimum: .6, maximum: 2.5 },
-        doc: '仅配合 to，离目标格中心的水平到达半径，默认 2.5 格，精准靠岸可用 0.7 格；不会放宽碰撞检查' },
+        doc: '仅配合 to，离目标格中心的水平到达半径，默认 2.5 格，普通船在 2.5 格内对准低岸相邻水格时默认 0.6 格；不会放宽碰撞检查' },
       { key: 'keepBoat', kind: 'flag', doc: '仅配合 off:true，靠岸后明确留船' },
       { key: 'leaveInWater', kind: 'flag', doc: '仅配合 off:true，明确选择主动下水（如潜水），同时保留船' },
       { key: 'recover', kind: 'flag', doc: '下船后回收点名空普通船；须 target:boat 和 entityId，与 off/to 互斥' },

@@ -2945,6 +2945,17 @@ function adjacentBoatBank(bot: Bot, pos: Vec3): Cell | undefined {
   return candidates.sort((a,b)=>distance(a)-distance(b))[0];
 }
 
+/** Read-only companion to the dismount check. No historical berth, input
+ * packets, reservations, or change in custody if this sample is incomplete. */
+export function parkedLanding(bot: Bot, id: number): [number, number, number] | undefined {
+  const v = vehicleOf(bot);
+  if (!v || v.id !== id || !verifiedBoatPlacement(bot, v, true) || !v.position
+      || boatSurfaceSupport(bot, v.position.x, v.position.y, v.position.z).kind !== 'water') return;
+  const bank = adjacentBoatBank(bot, v.position);
+  if (bank) return [bank.x, bank.y, bank.z];
+}
+
+const DOCK_RADIUS = .6;
 /** Scan a bounded loaded neighborhood for a nearby low dry bank and adjacent water stop cell. */
 function nearestBoatDockHint(bot: Bot, pos: Vec3, radius = 10): string {
   const cx = Math.floor(pos.x), cz = Math.floor(pos.z), ySurf = Math.floor(pos.y), yBank = Math.ceil(pos.y);
@@ -2956,11 +2967,17 @@ function nearestBoatDockHint(bot: Bot, pos: Vec3, radius = 10): string {
       if (best && dist >= best.dist) continue;
       const bank: Cell = { x: cx + dx, y: yBank, z: cz + dz };
       if (!lowBoatBank(bot, bank, pos.y)) continue;
-      for (const [wx, wz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      // Approach from the boat-facing side. The first cardinal water cell
+      // in a fixed order can be on the other side of the bank itself.
+      const stops: [number, number][] = [[1,0],[-1,0],[0,1],[0,-1]];
+      const gap = ([x,z]: [number, number]) => Math.hypot(bank.x+.5+x-pos.x, bank.z+.5+z-pos.z);
+      for (const [wx, wz] of stops.sort((a,b) => gap(a)-gap(b))) {
+        if ((pos.x-bank.x-.5)*wx + (pos.z-bank.z-.5)*wz <= 0) continue;
         const wc: Cell = { x: bank.x + wx, y: ySurf, z: bank.z + wz };
         const wb = blockAtCell(bot, wc);
         const wa = blockAtCell(bot, { ...wc, y: wc.y + 1 });
-        if (wb && boatWaterBlock(wb) && wa && AIR_NAMES.has(wa.name)) {
+        const eye = blockAtCell(bot, { ...wc, y: Math.floor(pos.y + RIDER_OVER_VEHICLE + PLAYER_EYE) });
+        if (wb && boatWaterBlock(wb) && wa && AIR_NAMES.has(wa.name) && eye && AIR_NAMES.has(eye.name)) {
           best = { bank, water: wc, dist };
           break;
         }
@@ -2968,7 +2985,7 @@ function nearestBoatDockHint(bot: Bot, pos: Vec3, radius = 10): string {
     }
   }
   return best
-    ? `附近低岸参考 ${cellText(best.bank)}，可先 ride.to [${best.water.x},${best.water.y},${best.water.z}] 靠岸再下船`
+    ? `低岸候选 ${cellText(best.bank)}，先核对水路再试 {"skill":"ride","to":[${best.water.x},${best.water.y},${best.water.z}],"within":${DOCK_RADIUS}}`
     : '';
 }
 
@@ -3068,7 +3085,7 @@ export async function rideDrive(
   to: Cell,
   options?: { allowLand?: boolean; within?: number },
 ): Promise<string> {
-  const radius = options?.within === undefined ? RIDE_ARRIVE_R : options.within;
+  let radius = options?.within === undefined ? RIDE_ARRIVE_R : options.within;
   if (!Number.isFinite(radius) || radius < .6 || radius > RIDE_ARRIVE_R)
     throw new SkillBlocked('ride.within 要 0.6–2.5 格的水平半径');
   const vehicle = vehicleOf(bot);
@@ -3122,6 +3139,16 @@ export async function rideDrive(
   const observed = vehicle.position.clone();
   const start = { x: pos.x, z: pos.z };
   const initialSurface = isBoatVehicle ? boatSurfaceSupport(bot, pos.x, pos.y, pos.z) : null;
+  // A normal waypoint has a generous pass radius. For the specific water
+  // approach next to a low bank the same radius can stop *before* docking.
+  // Respect explicit radii, avoid altering other vehicles and land travel.
+  if (initialSurface?.kind === 'water' && options?.within === undefined && !allowLand
+      && isPlainBoatEntityName(vname) && to.y === Math.floor(pos.y)
+      && Math.hypot(to.x + .5 - pos.x, to.z + .5 - pos.z) <= RIDE_ARRIVE_R
+      && boatWaterBlock(blockAtCell(bot, { ...to, y: Math.floor(pos.y) }))
+      && adjacentBoatBank(bot, new Vec3(to.x + .5, pos.y, to.z + .5))) {
+    radius = DOCK_RADIUS;
+  }
   const pacingStep = isBoatVehicle && allowLand && initialSurface?.kind === 'land' ? BOAT_LAND_STEP : step;
   let corrections = 0;
   let detour: BoatPoint[] = [], detours = 0;
@@ -3280,6 +3307,10 @@ export async function rideDrive(
             }
           }
         }
+        if (!contact && currentSurface?.kind === 'water' && blocked.some(hit => hit.kind === 'head')) {
+          const hint = nearestBoatDockHint(bot, pos);
+          if (hint) dockLead = '头顶受阻，' + hint + '，未确认上岸。';
+        }
         if (landBlocked) {
           const alreadyOnLand = currentSurface?.kind === 'land';
           stalledWhy = alreadyOnLand
@@ -3350,11 +3381,15 @@ export async function rideDrive(
   const bank = endSurface?.kind === 'water' && isPlainBoatEntityName(vname)
     ? adjacentBoatBank(bot, vehicle.position) : undefined;
   if (bank) noteBoatDock(bot, vehicle, bank);
-  const exitNote = bank ? `；相邻干岸候选 ${cellText(bank)}，下船站稳后可顺手收自己的船，要留船加 keepBoat:true` : '';
+  // The host may only forward the first part of a long step receipt.
+  if (bank) return `相邻干岸候选 ${cellText(bank)}，核对安全后可用 {"skill":"ride","off":true}，留船加 keepBoat:true。人还骑着${zhV}，未上岸，停在 ${where}，走了 ${ridden} 格。${fixNote}`;
+  if (endSurface?.kind === 'water' && Math.hypot(confirmedPos.x-start.x, confirmedPos.z-start.z) < .05) {
+    return `已在目标半径内，未移动，未确认靠岸。${radius > DOCK_RADIUS ? '精确靠岸用水面 to 加 within:0.6' : '已在精确半径内，核对相邻干岸，别重复同一航点'}。仍在${zhV}上 ${where}。${fixNote}`;
+  }
   const endLandNote = endSurface?.kind === 'land'
     ? `；船停在陆地上，下船不用后建议${!isChestBoatEntityName(vname) && boatId !== undefined ? ` recover:true(entityId=${boatId}) ` : '及时'}收船，免得空船挡住步行寻路`
     : '';
-  return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;${isBoatVehicle && endSurface?.kind !== 'land' ? '继续水路直接 ride.to（开阔水面单次可直接航行 60–120 格，勿 10 格一停），无需再放船。' : ''}下来用 {"skill":"ride","off":true}${endLandNote}${exitNote}${fixNote}`;
+  return `骑着${zhV}到了 ${where}(走了 ${ridden} 格、${secs}s,离目标 ${left} 格),人还骑着;${isBoatVehicle && endSurface?.kind !== 'land' ? '继续水路直接 ride.to（开阔水面单次可直接航行 60–120 格，勿 10 格一停），无需再放船。' : ''}下来用 {"skill":"ride","off":true}${endLandNote}${fixNote}`;
 }
 
 // ======================== anvil / grindstone:通用窗口协议 ========================

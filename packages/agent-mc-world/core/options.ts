@@ -404,8 +404,9 @@ export function renderMinecraftAnimalOptions(s: MinecraftOptionsSnapshot): strin
   const skills = fishing ? '["use","lead","fish"]' : '["use","lead"]';
   return `[动物互动候选] ${clues}。按需读：mc_options {"intent":"explore"}、mc_help {"skills":${skills}}、mc_script {"api":"animals"} 或 routine list category:"animals"。`.slice(0, 420);
 }
-export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string {
-  const intents = relevantMinecraftOptionIntents(s);
+export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot, recovering = false): string {
+  // Keep explicit searches available. Pause incidental exploration prompts during recovery.
+  const intents = relevantMinecraftOptionIntents(s).filter(intent => !recovering || intent !== 'explore');
   const mountScene = hasMountScene(s.context);
   const animalScene = hasAnimalScene(s.context);
   const mapScene = Boolean(s.context.pacingLoop || (s.context.carriedMaps?.filled ?? 0) > 0 || (s.context.carriedMaps?.empty ?? 0) > 0);
@@ -427,7 +428,7 @@ export function renderMinecraftOptionIndex(s: MinecraftOptionsSnapshot): string 
     const horse = s.options.find(o => o.id === 'core.horse-travel');
     if (horse) selected.push(formatLine('travel', horse));
   }
-  if (animalScene && !intents.includes(animalIntent)) {
+  if (!recovering && animalScene && !intents.includes(animalIntent)) {
     const animal = s.options.find(o => o.id === 'core.animal-husbandry');
     if (animal) selected.push(formatLine(animalIntent, animal));
   }
