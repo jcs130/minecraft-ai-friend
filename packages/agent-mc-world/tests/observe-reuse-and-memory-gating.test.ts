@@ -570,6 +570,60 @@ it('treats repeated nutrition at full hunger as one intent, across items but nev
   expect((await run('two','bread')).data?.reason).not.toBe('already_full');
 });
 
+it('does not replace suspended work or queued supplies with an impossible ordinary meal', async () => {
+  const {world, r} = fixture();
+  const act = world.tools().find(t => t.name === 'mc_do')!;
+  const exec = (world as any).executor;
+  const current = {id: 71, skill: 'goto'};
+  const pending = [{id: 72, skill: 'take'}];
+  const state = vi.spyOn(exec, 'status').mockReturnValue({running: current, waiting: pending, hold: null});
+  const dispatch = vi.spyOn(exec, 'submitDetailed');
+  const meal = (queue?: string) => act.handler({
+    steps: [{skill: 'eat', item: 'cooked_chicken', count: 1}], ...(queue ? {queue} : {}),
+  }, {role: 'test', log: r.host.log, turnId: 'recovery'}) as Promise<any>;
+  r.bot.food = 20;
+  r.bot.health = 5;
+  Object.assign(r.bot.inventory, {items: () => [{name: 'cooked_chicken', count: 2, slot: 37}]});
+  try {
+    expect((await meal()).data).toMatchObject({reason: 'already_full', executed: false, runningTaskId: 71});
+    expect((await meal('replace')).feedback).toMatchObject({code: 'already_full', terminalNoRetry: true});
+    state.mockReturnValue({running: null, waiting: pending, hold: null});
+    expect((await meal()).data?.reason).toBe('already_full');
+    state.mockReturnValue({running: null, waiting: [], hold: 'retreating'});
+    expect((await meal('append')).data?.reason).toBe('already_full');
+    expect(dispatch).not.toHaveBeenCalled();
+  } finally {
+    state.mockRestore();
+    dispatch.mockRestore();
+  }
+});
+
+it('reports usable recovery options instead of ordinary rations at full hunger', () => {
+  const {world, r} = fixture();
+  const bridge = (world as any).bridge;
+  const fact = () => (world as any).recoveryFoodFact(r.bot);
+  r.bot.health = 5;
+  r.bot.food = 20;
+  bridge.invSynced = true;
+  Object.assign(r.bot.inventory, {items: () => [
+    {name: 'spider_eye', count: 30}, {name: 'rotten_flesh', count: 63},
+    {name: 'cooked_chicken', count: 2}, {name: 'golden_apple', count: 1},
+  ]});
+  expect(fact()).toMatch(/已满 20\/20.*普通食物吃不下/);
+  expect(fact()).not.toMatch(/spider_eye|rotten_flesh|cooked_chicken/);
+  expect(fact()).toContain('golden_apple');
+  bridge.invSynced = false;
+  expect(fact()).not.toContain('golden_apple');
+  bridge.invSynced = true;
+  Object.assign(r.bot.inventory, {selectedItem: {name: 'sand', count: 1}});
+  expect(fact()).not.toContain('golden_apple');
+  Object.assign(r.bot.inventory, {selectedItem: null});
+  r.bot.food = 16;
+  expect(fact()).toContain('cooked_chicken');
+  Object.assign(r.bot, {food: undefined});
+  expect(fact()).not.toMatch(/已满|20\/20/);
+});
+
 it('keeps the immediate admission guard off drinks, special uses, mixed batches and later meals', async()=>{
   const {world,r}=fixture();
   const act=world.tools().find(t=>t.name==='mc_do')!;
@@ -584,7 +638,9 @@ it('keeps the immediate admission guard off drinks, special uses, mixed batches 
       expect((await check([meal,{skill:'eat',item}]))?.reason).not.toBe('already_full');
     }
     expect((await check([meal,{skill:'look',yaw:12,pitch:0}]))?.reason).not.toBe('already_full');
-    expect((await check([meal,meal],'append'))?.reason).not.toBe('already_full');
+    for (const queue of ['append', 'afterCheckpoint']) {
+      expect((await check([meal,meal],queue))?.reason).not.toBe('already_full');
+    }
   }finally{exec.status=before;}
 });
 
