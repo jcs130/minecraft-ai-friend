@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { Executor, type TaskReport } from '../core/executor.ts';
-import type { SkillCall } from '../core/skills.ts';
+import { parseSteps, type SkillCall } from '../core/skills.ts';
 import { SkillBlocked, type SkillContext } from '../core/skill-context.ts';
 import { skillTunnel } from '../core/skills-dig.ts';
 import { Upkeep } from '../core/placement.ts';
@@ -321,3 +321,102 @@ it.each(['one-step','escape','stock','harvestable'] as const)('leaves the normal
     expect(r.bot.dig).toHaveBeenCalledOnce();
   } finally {r.exec.shutdown();}
 });
+
+/** Simulate actual removal, including canHarvest. Movement still has to finish
+ * at the next foot position before another cross section becomes reachable. */
+function bore(stock: Record<string, number> = { cobblestone: 96, stick: 8, oak_planks: 4 }, rock = 'stone') {
+  const r = rig();
+  const ctx = { aborted: () => false, escape: { active: false } } as SkillContext;
+  const bag = Object.entries(stock).map(([name, count]) => ({ name, count, type: registry.itemsByName[name].id }));
+  vi.spyOn(r.bot.inventory, 'items').mockReturnValue(bag as any);
+  r.cells.delete('1,63,0');
+  for (let x = 1; x <= 4; x++) for (const y of [64, 65]) r.cells.set([x, y, 0].join(','), rock);
+  const at = r.bot.blockAt;
+  r.bot.blockAt = ((...args: Parameters<Bot['blockAt']>) => {
+    const block = at(...args)!;
+    block.canHarvest = (id: number | null) => {
+      const tools = registry.blocksByName[block.name]?.harvestTools;
+      return !tools || (id !== null && !!tools[id]);
+    };
+    return block;
+  }) as Bot['blockAt'];
+  r.bot.canDigBlock = () => true;
+  r.bot.digTime = () => 8_000;
+  vi.mocked(r.bot.dig).mockImplementation(async block => {
+    const { x, y, z } = block.position;
+    r.cells.set([x, y, z].join(','), 'air');
+  });
+  const call: Extract<SkillCall, { skill: 'tunnel' }> = { skill: 'tunnel', at: [4,64,0], tool: 'hand' };
+  return { ...r, ctx, call, bag };
+}
+
+it('stops long unproductive hand cutting at a reached step and accounts for the actual recipe and table', async () => {
+  const r = bore();
+  try {
+    await expect(skillTunnel(r.bot, r.call, r.ctx)).rejects.toMatchObject({
+      code: 'resource-unavailable', decision: { completed: 1, remaining: 3, retryable: false },
+      message: expect.stringMatching(/cobblestone 96\/3.*stick 8\/2.*crafting_table.*craft stone_pickaxe/),
+    });
+    expect(r.bot.moves).toEqual([[1,64,0]]);
+    expect(r.bot.dig).toHaveBeenCalledTimes(2);
+    expect(r.bot.equip).not.toHaveBeenCalled();
+    expect(r.bot.placeBlock).not.toHaveBeenCalled();
+  } finally { r.exec.shutdown(); }
+});
+
+it('uses the same supply proof for missing equipment without breaking the first block', async () => {
+  const r = bore({ cobbled_deepslate: 3, stick: 2 });
+  try {
+    await expect(skillTunnel(r.bot, { ...r.call, tool: undefined }, r.ctx)).rejects.toMatchObject({
+      code: 'resource-unavailable', decision: { completed: 0, remaining: 4 },
+      message: expect.stringMatching(/cobbled_deepslate 3\/3.*找可用工作台.*stone_pickaxe/),
+    });
+    expect(r.bot.dig).not.toHaveBeenCalled();
+  } finally { r.exec.shutdown(); }
+});
+
+it.each(['goal', 'delivery', 'reserved', 'cursor', 'initial', 'named', 'tier', 'missing'] as const)(
+  'does not recommend a pick using unavailable materials or the wrong harvest tier (%s)', async mode => {
+    const r = bore({ cobblestone: 3, stick: mode === 'missing' ? 1 : 2 },
+      mode === 'tier' ? 'diamond_ore' : 'stone');
+    if (mode === 'goal') r.ctx.materialFloor = item => +(item === 'cobblestone');
+    if (mode === 'delivery') r.ctx.deliveryStock = () => new Map([['stick', 1]]);
+    if (mode === 'reserved') r.ctx.policy = { get: () => ({ reserve: ['cobblestone'] }) } as any;
+    if (mode === 'cursor') (r.bot.inventory as any).selectedItem = r.bag[0];
+    if (mode === 'initial') r.ctx.inventorySynced = () => false;
+    if (mode === 'named') Object.assign(r.bag[1], { customName: 'souvenir' });
+    try {
+      await expect(skillTunnel(r.bot, { ...r.call, tool: undefined }, r.ctx)).rejects.toMatchObject({
+        code: 'resource-unavailable', message: expect.not.stringMatching(/craft .*pickaxe|随身可用/),
+      });
+      expect(r.bot.dig).not.toHaveBeenCalled();
+    } finally { r.exec.shutdown(); }
+  },
+);
+
+it('does not count planks for the same pick and its table twice', async () => {
+  const r = bore({ oak_planks: 4, stick: 2 });
+  try {
+    await expect(skillTunnel(r.bot, r.call, r.ctx)).rejects.toThrow(/先找可用工作台.*wooden_pickaxe/);
+  } finally { r.exec.shutdown(); }
+});
+
+it.each(['short', 'escape', 'creative', 'confirmed', 'soft', 'gap'] as const)(
+  'preserves safe passage for %s without inventing hidden rock', async mode => {
+    const r = bore({}, mode === 'soft' ? 'dirt' : 'stone');
+    if (mode === 'short') r.call.at = [2,64,0];
+    if (mode === 'escape') Object.assign(r.ctx.escape, { active: true });
+    if (mode === 'creative') r.bot.game.gameMode = 'creative';
+    if (mode === 'gap') for (const key of r.cells.keys()) if (!key.startsWith('1,')) r.cells.delete(key);
+    if (mode === 'confirmed') {
+      const parsed = parseSteps([{ ...r.call, confirm: true }]);
+      if ('error' in parsed) throw new Error(parsed.error);
+      expect(parsed.steps[0]).toMatchObject({ skill: 'tunnel', confirm: true });
+      r.call.confirm = true;
+    }
+    try {
+      await expect(skillTunnel(r.bot, r.call, r.ctx)).resolves.toContain(mode === 'short' ? '2/2' : '4/4');
+      expect(r.bot.moves).toHaveLength(mode === 'short' ? 2 : 4);
+    } finally { r.exec.shutdown(); }
+  },
+);

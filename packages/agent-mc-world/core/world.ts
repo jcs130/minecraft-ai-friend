@@ -5,7 +5,7 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
-import { heldInventoryChecks, heldInventoryText, heldSourceReview, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict } from './goal-materials.ts';
+import { heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -228,6 +228,7 @@ import {
 import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-blueprint.ts';
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
+import { placementJudgmentIssue } from './goal-placement.ts';
 
 import {
   blueprintCheckText, parseChecks, checkReport, type CheckMarkProbe, type CheckSite,
@@ -3238,7 +3239,7 @@ export class MinecraftWorld implements World {
           : !readiness.afterBlock && attention.blockedGoalsOnly?.length
             ? goals.map(g => this.projectEvidence(g, supply, pendingBills)).filter(p=>p!==undefined) : []
       : [];
-    let idleWork = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
+    let idleWork: WorldRequestFacts['idleWork'] = performanceActivity?.mode === 'idle' || performanceActivity?.parkedBoatId !== undefined || !!performanceActivity?.inventoryRecovery
       ? this.idleWorkFacts(snap, goals, observedAt, {
         ...attention, pausedGoalsOnly:!!readiness.pausedGoalsOnly && idleAndFree,
         admissionReview: idleAndFree && !readiness.submerged && !readiness.engaging ? attention.admissionReview : undefined,
@@ -3249,7 +3250,19 @@ export class MinecraftWorld implements World {
         recheckSlot: idleAndFree && !readiness.submerged ? attention.recheckSlot : undefined,
         project: projects.length === 1 ? projects[0] : undefined,
       }, readiness.meal, displayGoal) : undefined;
-    if (bot && idleAndFree && !readiness.submerged && !readiness.engaging && !attention.deferred
+    // A sole revised inventory step on an otherwise blocked board can lose
+    // both the active and the blocked-only projections. It is still observable.
+    // Reuse this sample; do not poll containers, restart a task or clear a hold.
+    if (idleAndFree && !readiness.submerged && !readiness.engaging && !attention.deferred
+        && !attention.cue && !attention.collaboration && !attention.excludedSlots?.size
+        && !attention.admissionReview && !readiness.meal && !pendingBills.size && !projects.length
+        && (!idleWork || idleWork.recheck)) {
+      const check = revisedStockCheck(goals, readings);
+      if (check && !this.extensionGoalIdentity?.(goals.find(g => g.slot === check.slot)!)) {
+        idleWork = { ...idleWork, sampledAtMs:observedAt, recheck:check };
+      }
+    }
+    if (bot && idleAndFree && !idleWork?.recheck?.stock && !readiness.submerged && !readiness.engaging && !attention.deferred
         && !attention.cue && !attention.collaboration && !idleWork?.project && !idleWork?.blockedBuild
         && !idleWork?.furnace && !idleWork?.parked && !readiness.meal?.pending && !pendingBills.size) {
       const preparation = idlePreparation(bot, snap, supply);
@@ -9894,6 +9907,10 @@ export class MinecraftWorld implements World {
         // Pass the registered acceptance criterion separately from the model's
         // claim. Keep the legacy summary intact for existing server packs.
         const registered = op.kind === 'milestone' ? goal.plan.steps[op.step - 1] : undefined;
+        if (registered && op.kind === 'milestone') {
+          const gap = placementJudgmentIssue(this.bridge?.bot, registered, op.judgment);
+          if (gap) return '#' + goal.slot + ' 验收未通过：' + gap;
+        }
         // Slot availability is an instantaneous prerequisite, not a permanent
         // hold. A later pickup must not undo a real, earlier milestone.
         if (registered && carriedSpaceCriterion(registered)) {

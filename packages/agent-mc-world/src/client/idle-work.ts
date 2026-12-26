@@ -37,7 +37,7 @@ export interface IdleWorkFacts {
   /** Parked slots on this board only. Never a grant to act or evidence of a global stop. */
   parked?: {slots: readonly number[]; night?: true; item?: 'fishing_rod'|'filled_map'|'writable_book'};
   /** Sole revised, still blocked goal. No old evidence, eligibility or authorization. */
-  recheck?: {slot: number; revision: number};
+  recheck?: {slot: number; revision: number; stock?: {item:string; carried:number; required:number}};
   /** Last recorded blocker. Neither a new task nor evidence that the prerequisite has cleared. */
   obstacle?: {slot:number; revision:number; reason:string};
   /** On a fully blocked board, the unique site can differ from the latest obstacle. */
@@ -150,6 +150,21 @@ export function prerequisiteAdvice(reason: string): string {
   return '选一个尚未试过的办法补齐前提，用实际回执核对是否可继续。';
 }
 
+/** Closed, read-only inventory comparison. No raw goal or blocker prose. */
+export function stockRecheckNote(work: IdleWorkFacts): string | undefined {
+  const check = work.recheck, stock = check?.stock;
+  if (!check || !stock || !Number.isSafeInteger(check.slot) || check.slot < 1 || check.slot > 5
+      || !Number.isSafeInteger(check.revision) || check.revision < 2
+      || typeof stock.item !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(stock.item)
+      || !Number.isSafeInteger(stock.carried) || stock.carried < 0
+      || !Number.isSafeInteger(stock.required) || stock.required < 1) return;
+  const diff = stock.required - stock.carried;
+  return '#'+check.slot+' v'+check.revision+' 改计划后仍受阻，随身 '+stock.item+' '+stock.carried+'/'+stock.required+
+    (diff > 0 ? '，还缺 '+diff+'。不要反复查包或重试原落点。先解决回程或补给的一步。'
+      : '，数量已足，别重复采集。仍须核实原阻碍与取得来源。')+
+    '仅在安全且获准行动时推进，确认条件改变再 resume；未自动恢复或结案。';
+}
+
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const lines: string[] = [];
   const meal = work?.meal;
@@ -215,7 +230,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
     }
   } else if (work?.recheck && !work.parked && !work.obstacle && !work.furnace && !work.intention && !work.bodyReady) {
     const {slot, revision} = work.recheck;
-    lines.push(`#${slot} v${revision} 已改计划，仍受阻。遵守停手与等待约定。若获准自主行动且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
+    lines.push(stockRecheckNote(work) ?? `#${slot} v${revision} 已改计划，仍受阻。遵守停手与等待约定。若获准自主行动且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
   } else if (work?.obstacle) {
     const b=work.obstacle;
     const note=blockerNote(b.reason);

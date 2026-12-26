@@ -1286,6 +1286,20 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
       return typeof result === 'string' ? result : result.text;
     };
 
+    const bot = {
+      entity: { position: new Vec3(0.5, 64, 0.5), height: 1.8 },
+      blockAt(position: Vec3) {
+        if (!position.equals(new Vec3(2, 64, 0))) {
+          return { position, name: 'air', boundingBox: 'empty', shapes: [] };
+        }
+        return {
+          position, name: 'oak_sign', boundingBox: 'block', shapes: [[0, 0, 0, 1, 1, 1]],
+          entity: { value: Object.fromEntries(['Welcome', '', '', ''].map((text, i) =>
+            ['Text' + (i + 1), { type: 'string', value: JSON.stringify({ text }) }])) },
+        };
+      },
+    };
+    Object.assign(world, { bridge: { bot, invSynced: true } });
     await call({
       add: {
         text: '立门口告示牌',
@@ -1293,7 +1307,10 @@ describe('smart building & survival fixes (closure-mainline-52)', () => {
         plan: [{ do: '在入口立告示牌并写字', judgment: '入口告示牌已放置并读牌面确认' }],
       },
     });
-    await call({ milestone: { slot: 1, step: 1, judgment: '已写字' } });
+    const bare = await call({ milestone: { slot: 1, step: 1, judgment: '已写字' } });
+    expect(bare).toContain('验收未通过');
+    const seen = await call({ milestone: { slot: 1, step: 1, judgment: '已写字 [2,64,0]' } });
+    expect(seen).toContain('1/1');
 
     // Simulate active mutating task still running in executor
     let mockStatus: { running: { id: number; label: string; skill: string } | null; waiting: Array<{ id: number; label: string }> } = {

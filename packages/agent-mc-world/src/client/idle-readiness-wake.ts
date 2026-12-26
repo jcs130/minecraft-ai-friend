@@ -1,4 +1,4 @@
-import { constructionChoice, prerequisiteAdvice } from './idle-work.ts';
+import { constructionChoice, prerequisiteAdvice, stockRecheckNote } from './idle-work.ts';
 import type { WorldRequestFacts } from './contracts.ts';
 
 const INITIAL_IDLE_MS = 90_000;
@@ -109,6 +109,18 @@ export class IdleReadinessWakePolicy {
         !q || q.observedAt!==b.observedAt || q.running!==null || q.hold!==null || q.waiting?.length!==0) return;
     const partner=w.collaborationWait ?? r.collaboration;
     if (partner && partner.phase!=='defer') return;
+    // A verified comparison can inform the existing bounded recovery pulses
+    // without equating a revised, still-blocked goal with free time.
+    if (w.recheck?.stock && !w.project) {
+      const note = stockRecheckNote(w);
+      if (!note || partner || r.pausedGoalsOnly || w.parked || w.goal || w.admissionReview?.length
+        || w.intention || w.bodyReady || w.blockedBuild || w.projectHold || w.obstacle || w.inactiveMix
+        || w.independentWhileDeferred?.length || w.preparation) return;
+      this.lastCueAtMs=b.observedAt;
+      this.recoveryScope=JSON.stringify([facts.world.key,b.scopeId]);
+      return {attempt:++this.recoveryIndex, note:'遵守停手和等候约定。'+note+
+        '若被困，先换路线或核实本服允许的返程方式，按实际位移确认。'};
+    }
     if (!w.goal && !w.project && !w.obstacle && !w.inactiveMix && !w.preparation && !w.parked &&
         !w.admissionReview?.length && !w.independentWhileDeferred?.length && !w.blockedBuild && !partner && !w.bodyReady) return;
     const prep=w.preparation;
