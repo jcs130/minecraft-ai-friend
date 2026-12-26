@@ -20,7 +20,7 @@ import { equipDestOf, equippedAlready } from './tools.ts';
 import { itemsInReach, offHandItem, playerInvIn, wornItemNamed } from './inventory.ts';
 import { DRINKABLES } from './item-facts.ts';
 import { mealExcluded, reservedFoodOnly, namedMealBlocked, namedMealRetryMs, pausedMeals } from './auto-meal.ts';
-import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId, poisonMealWarning } from './nutrition.ts';
+import { RISKY_FOODS, SPECIAL_FOODS, foodRiskReference, nativeFoodId, ordinaryFullMeal, poisonMealWarning, routineHungerFull } from './nutrition.ts';
 import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
 import { entityCustomName } from './entity-facts.ts';
@@ -165,7 +165,10 @@ export function recipeShortageText(bot: Bot, label: string, count: number, all: 
   return `做${label}${scope}还差 ${gaps}${more}${logHint}`;
 }
 
+const FULL_RATION_ADVICE = '饱食度已满 20/20，不用改吃其他普通口粮或去取食物。';
+
 function nearbyFoodStorageNote(bot: Bot, deps: PrecheckDeps): string {
+  if (routineHungerFull(bot.food, bot.game?.gameMode)) return '';
   const pos = bot.entity?.position;
   const foods = (bot.registry?.foodsByName ?? {}) as Record<string, { foodPoints?: number } | undefined>;
   if (!deps?.chests || !pos || !Object.keys(foods).length) return '';
@@ -198,6 +201,9 @@ function precheckEat(
   if (!stacks.some((i) => i.name === call.item && i.count > 0)) {
     if (DRINKABLES[call.item]) {
       return { level: 'hard', text: `包里没有点名的${zhName(call.item)}（${call.item}）`, rule: 'eat.noStock' };
+    }
+    if (ordinaryFullMeal(call.item, bot.food, bot.registry?.foodsByName ?? {}, bot.game?.gameMode, call.confirm)) {
+      return { level: 'hard', text: '包里没有点名的' + zhName(call.item) + '。' + FULL_RATION_ADVICE, rule: 'eat.noStock' };
     }
     const edible = edibleInBag(bot);
     return edible
@@ -298,6 +304,9 @@ export function notFoodText(bot: Bot, item: string): string {
     : Object.keys(known).length === 0 || known[item]
       ? `${zhName(item)}不是可进食物品`
       : `没有 ${item} 这样的物品`;
+  // A wheat error must not turn into an immediately impossible carrot
+  // request. Keep the ID diagnostic and all normal bag inspection APIs.
+  if (routineHungerFull(bot.food, bot.game?.gameMode)) return head + '。' + FULL_RATION_ADVICE;
   // Similar names are not edible substitutes (wheat -> wheat_seeds caused a
   // repeated failed meal queue). Only offer registry-confirmed carried food.
   const food = edibleInBag(bot);

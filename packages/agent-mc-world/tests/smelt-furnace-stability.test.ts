@@ -445,3 +445,75 @@ describe('exact furnace item selectors and early pickup evidence',()=>{
     expect(rig.furnaceWindow.close).toHaveBeenCalledOnce();
   });
 });
+
+describe('authorized reuse of fuel in a named furnace', () => {
+  it.each(['oak_planks','minecraft:oak_planks'])('does not require a second stack of %s in the bag', async fuel => {
+    const rig=makeFurnaceRig([['beef',2],['jungle_planks',2],['stick',19]],{
+      fuel:{name:'oak_planks',count:2}, fuelProp:0.9, progressProp:0.02,
+    });
+    const text=await skillSmelt(rig.bot as never,'beef',2,fuel,rig.ctx as never,rig.at);
+    expect(rig.putInput).toHaveBeenCalledTimes(1);
+    expect(rig.putFuel).not.toHaveBeenCalled();
+    expect(text).toContain('燃料槽已有橡木木板×2未再补料');
+    expect(text).not.toContain('已烧好');
+    expect(rig.ctx.diag.write).toHaveBeenCalledWith(expect.objectContaining({
+      event:'smelt-loaded',data:expect.objectContaining({confirmed:{input:2,fuel:0}}),
+    }));
+    expect(rig.furnaceWindow.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not seek or place a furnace for a missing stack without an explicit destination',async()=>{
+    const rig=makeFurnaceRig([['beef',2]],{fuel:{name:'oak_planks',count:2}});
+    await expect(skillSmelt(rig.bot as never,'beef',2,'oak_planks',rig.ctx as never)).rejects.toThrow(/包里没有.*at/);
+    expect(rig.bot.openFurnace).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['empty',null,null,null],
+    ['different fuel',{name:'stick',count:1},null,null],
+    ['other product',{name:'oak_planks',count:1},null,{name:'glass',count:1}],
+    ['other input',{name:'oak_planks',count:1},{name:'sand',count:1},null],
+    ['stale output with no fuel',null,null,{name:'glass',count:1}],
+  ] as const)('leaves the station untouched on %s',async(_,fuel,input,output)=>{
+    const rig=makeFurnaceRig([['beef',2],['stick',3]],{fuel,input,output,fuelProp:0.8});
+    await expect(skillSmelt(rig.bot as never,'beef',2,'oak_planks',rig.ctx as never,rig.at)).rejects.toBeInstanceOf(SkillBlocked);
+    expect(rig.putFuel).not.toHaveBeenCalled();
+    expect(rig.putInput).not.toHaveBeenCalled();
+    expect(rig.furnaceWindow.takeOutput).not.toHaveBeenCalled();
+    expect(rig.furnaceWindow.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a usable station and exact alternate choice instead of silently spending another fuel',async()=>{
+    const rig=makeFurnaceRig([['beef',2],['charcoal',4]],{fuel:{name:'oak_planks',count:2}});
+    await expect(skillSmelt(rig.bot as never,'beef',2,'charcoal',rig.ctx as never,rig.at))
+      .rejects.toThrow(/at:\[-683,63,430\].*fuel:"oak_planks".*沿用/);
+    expect(rig.putInput).not.toHaveBeenCalled();
+    expect(rig.putFuel).not.toHaveBeenCalled();
+  });
+
+  it('requires an immediate fuel re-read, including while swapping between two loaded stacks',async()=>{
+    const rig=makeFurnaceRig([['beef',2]],{fuel:{name:'oak_planks',count:2}});
+    let reads=0;
+    const fuelRead=rig.furnaceWindow.fuelItem;
+    rig.furnaceWindow.fuelItem=()=>++reads===1 ? fuelRead() : makeItem('charcoal',1);
+    await expect(skillSmelt(rig.bot as never,'beef',2,'oak_planks',rig.ctx as never,rig.at)).rejects.toBeInstanceOf(SkillBlocked);
+    expect(reads).toBeGreaterThan(1);
+    expect(rig.putInput).not.toHaveBeenCalled();
+    expect(rig.putFuel).not.toHaveBeenCalled();
+  });
+});
+
+it('does not offer a spent bucket as a fuel source',async()=>{
+  const rig=makeFurnaceRig([['beef',2]],{fuel:{name:'bucket',count:1}});
+  await expect(skillSmelt(rig.bot as never,'beef',2,'bucket',rig.ctx as never,rig.at)).rejects.toBeInstanceOf(SkillBlocked);
+  expect(rig.putInput).not.toHaveBeenCalled();
+  expect(rig.putFuel).not.toHaveBeenCalled();
+});
+
+it('still accepts confirmed ignition with an empty bucket returned by the supplied lava',async()=>{
+  const rig=makeFurnaceRig([['beef',2],['lava_bucket',1]],{progressProp:0.1, fuelProp:0.9,
+    onPutFuel:()=>{rig.setCurFuel('bucket',1);rig.changeCarried('lava_bucket',-1);}});
+  const text=await skillSmelt(rig.bot as never,'beef',2,'lava_bucket',rig.ctx as never,rig.at);
+  expect(text).toContain('核实投入');
+  expect(rig.putInput).toHaveBeenCalledTimes(1);
+});

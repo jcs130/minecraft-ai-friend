@@ -103,7 +103,7 @@ import { projectSupplyClaim } from './project-claims.ts';
 import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
-import { inventoryOutput, naturalSightingTarget, blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { recipeStockChange, recipeStockText, inventoryOutput, naturalSightingTarget, blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -6296,6 +6296,14 @@ export class MinecraftWorld implements World {
       if (item && !needs.some(n => n.item === item)) needs.push({ item, required: 1, slots: [] });
     }
     const rows = goalMaterialRows(needs, stacks, stock);
+    if (withStorage && !bot.currentWindow && this.taskReadouts?.size) {
+      for (const row of rows) {
+        if (row.slots.length!==1 || row.carried>=row.required) continue;
+        const change=recipeStockChange(all,row.item,row.required,row.carried,this.taskReadouts,
+          worldDimensionOf(bot),Date.now(),bot.registry.itemsByName);
+        if (change) row.recipeChange=change;
+      }
+    }
     if (!withStorage || !this.chests || !rows.some(r=>r.missing>0)) return rows;
     const scope=this.goalStorageScope(bot,this.goalLoadedRealm);
     return goalChestLeads(rows,this.chestBook().chestsIn(scope.dimension),scope);
@@ -7627,11 +7635,16 @@ export class MinecraftWorld implements World {
           const unmet=(pending?.verify??[]).flatMap(v=>{
             if (v.source!=='inventory' || v.count.op!=='>=') return [];
             const row=stock.find(r=>r.item===v.item.replace(/^minecraft:/u,''));
-            return row && row.carried<v.count.n
-              ? [{item:row.item,carried:row.carried,required:v.count.n,missing:v.count.n-row.carried}] : [];
+            if (!row || row.carried>=v.count.n) return [];
+            const bot=this.bridge?.bot;
+            const recipeChange=bot?.registry?.itemsByName && recipeStockChange(this.goalTable().list,row.item,v.count.n,
+              row.carried,this.taskReadouts,worldDimensionOf(bot),Date.now(),bot.registry.itemsByName);
+            return [{item:row.item,carried:row.carried,required:v.count.n,missing:v.count.n-row.carried,...(recipeChange?{recipeChange}:{})}];
           });
+          const change=unmet[0]?.recipeChange;
           const shortage=unmet.length?'。本步随身实测 '+unmet.slice(0,3)
-            .map(r=>r.item+' '+r.carried+'/'+r.required+' 缺'+r.missing).join('、')+'，先核取或补足，库存变化前勿重交。':'';
+            .map(r=>r.item+' '+r.carried+'/'+r.required+' 缺'+r.missing).join('、')+
+            (change?'。'+recipeStockText(change):'，先核取或补足，库存变化前勿重交。'):'';
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+

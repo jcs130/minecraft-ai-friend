@@ -2175,7 +2175,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'smelt',
     doc: `{"skill":"smelt","input":"raw_iron","count":8,"fuel":"charcoal"}
                                                  走到炉边下料点火就走,input 与 fuel 都必写。炉子自己烧
-                                                 input 与 fuel 是从背包放入炉槽的物品；use 只查看炉子，take 取出炉中已有物品。
+                                                 input 取自背包。包里缺 fuel 时，指定有权使用的炉子 at 和燃料槽的准确物品 id 可沿用。use 查槽，take 取物。
                                                  先确认燃料槽有物品或炉火仍在烧，再放入本次原料；未确认燃料时保留原料并报告指定物品。
                                                  入槽后等待短暂回读；有烧炼进度或新产物才确认启动，未启动则受阻并保留炉中物品。
                                                  (熔炉一件约 10 秒),烧好会有事件提醒;输出槽有成品时用 take 的 at 指着炉子取货。

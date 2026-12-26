@@ -378,7 +378,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'A verify condition must directly establish its milestone result. The evaluator only tests '
       + 'the supplied predicate; it does not check its semantic relevance. Use judgment with actual '
       + 'evidence for understood information, conversation and server command results. '
-      + 'For position, bag stock, equipment or entities, use verify. inventory excludes worn and offhand slots. equipment uses slot and item. A failed observation or a scan without a hit does not establish absence or safety. '
+      + 'Use verify for current position, stock, equipment or entities. inventory excludes gear and offhand. For materials to be consumed use judgment with the actual receipt. equipment uses slot and item. A failed observation or a scan without a hit does not establish absence or safety. '
       + 'Judgment registration records the host claim; it is not independent world verification. '
       + 'Call with no fields to read them all back. Scoped to world, account and Agent. When dataDir is configured, '
       + 'intentions and historical judgments survive restarts; mechanical conditions are rechecked and no actions are replayed. '

@@ -15,7 +15,7 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
   const ids=Object.keys(registry).filter(id=>zhName(id)===label);
   return ids.length===1?ids[0]:undefined;
 }
-import { personalCountHint, pickupThreshold, judgmentNeedsReview, type GoalProbeContext } from './goal-plan.ts';
+import { personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, type GoalProbeContext } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
@@ -32,7 +32,75 @@ export interface GoalMaterialRow {
   item:string; slots:number[]; required:number; carried:number; reserved:number;
   stored:number; retrieve:number; missing:number; sources:MaterialStockSample[];
   lead?:GoalChestLead;
+  recipeChange?:RecipeStockChange;
 }
+export interface RecipeStockChange {
+  taskId:number; before:number; after:number; product:string; produced:number;
+}
+type Receipt = Pick<import('./executor.ts').TaskReport, 'steps'|'taskId'> & { at:number; kind:string };
+
+/** A stock level before a confirmed recipe isn't stock on hand. Show both
+ * measurements when an intermediate check would otherwise send the owner
+ * back for materials. Do not infer a recipe from names, credit a delivery,
+ * mutate a reservation or convert a live predicate to a historical one. */
+export function recipeStockChange(
+  goals:readonly MinecraftGoal[], item:string, required:number, carried:number,
+  reports:ReadonlyMap<number,Receipt>, dimension:string, now:number,
+  registry:Readonly<Record<string,unknown>>,
+):RecipeStockChange|undefined {
+  if (!reports?.size || !dimension || !Number.isSafeInteger(carried) || carried<0 || carried>=required) return;
+  const owners=goals.filter(g=>g.status!=='paused' && g.plan?.steps.some(s=>s.verify?.some(
+    p=>p.source==='inventory' && p.item.replace(/^minecraft:/u,'')===item)));
+  if (owners.length!==1) return;
+  const g=owners[0]!;
+  if ((g.status && g.status!=='active') || g.target || g.blueprint || g.projectId || g.siteId || g.structureId || g.evidenceScope ||
+      g.recheckHold || g.materialHold || g.delivery || g.progress ||
+      goals.some(o=>outstandingDelivery(o,registry)?.item===item || pendingHandoffStock(o,registry).some(d=>d.item===item))) return;
+  const next=goalPlanSummary(g.plan).next;
+  if (!next || next.blocker || next.verify?.length!==1 || next.state!=='pending' ||
+      next===g.plan.steps.at(-1) || g.plan.steps.some(s=>s.dependsOn?.length ||
+        s.state==='pending' && /交付|交接|递交|送给|交给|移交|签收|留存|保留|hand (?:over|off)|deliver|reserve/iu.test(s.do+' '+(s.judgment??'')))) return;
+  const p=next.verify[0]!;
+  if (p.source!=='inventory' || p.item.replace(/^minecraft:/u,'')!==item ||
+      p.count.op!=='>=' || p.count.n!==required) return;
+  const since=Math.max(g.at,g.revisionStartedAt??0,g.resumedAt??0,g.recoveredAt??0,now-15*60_000);
+  // The execution-scoped terminal cache is capped at 64. Newer changes,
+  // including a stow or loss bringing us back to the same number, win.
+  for (const [taskId,r] of [...reports].reverse()) {
+    if (r.at<since) return;
+    const steps=r.steps??[];
+    for (let k=steps.length-1;k>=0;k--) {
+      const s=steps[k]!, e=s.observedEffect;
+      if (!e) continue;
+      if (e.dimension!==dimension) return;
+      const a=e.before.inventory, b=e.after.inventory;
+      if (!a || !b) return;
+      const before=a[item]??0, after=b[item]??0;
+      if (before===after) {
+        if (after!==carried) return;
+        continue;
+      }
+      const d=s.decision, product=d?.producedItem;
+      if (r.taskId!==taskId || !(r.at<=now) || !['done','partial','blocked'].includes(r.kind) ||
+          !Number.isSafeInteger(taskId) || !(taskId>0) || !Number.isSafeInteger(before) || before<required || after!==carried ||
+          !['ok','partial'].includes(s.outcome) || s.skill!=='craft' || e.skill!==s.skill ||
+          e.schema!=='agent-mc-observed-effect/v1' || e.changed.inventory!==true ||
+          !d || d.interruptedStock || !['completed','partial'].includes(d.status) || d.unit!=='items' ||
+          !product || product===item || !Object.hasOwn(registry,product) ||
+          !Number.isSafeInteger(d.completed) || !d.completed || d.completed<1 ||
+          (b[product]??0)-(a[product]??0)!==d.completed) return;
+      const start=Date.parse(e.before.at), end=Date.parse(e.after.at);
+      if (!(since<=start && start<=end && end<=r.at)) return;
+      return {taskId,before,after,product,produced:d.completed};
+    }
+  }
+}
+
+export function recipeStockText(change:RecipeStockChange) {
+  return '#'+change.taskId+' 合成 '+change.product+'×'+change.produced+' 时随身 '+change.before+'→'+change.after+
+    '。留存才需补足。若只需曾备齐，核实后用 revise 改为 judgment，勿重复采。';
+}
+
 type Bill = (key:string) => readonly {item:string; need:number}[] | undefined;
 
 /** Only a literal inventory threshold can be checked this way. A storage
@@ -383,14 +451,17 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
   if (!rows.length) return '';
   const rank=(r:GoalMaterialRow)=>r.retrieve ? 0 : r.lead ? 1 : r.missing ? 2 : 3;
   const shown=[...rows].sort((a,b)=>rank(a)-rank(b)).slice(0,limit);
-  const lines = shown.map(r=>r.item+' '+r.carried+'/'+r.required+
-    (r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
+  const lines = shown.map(r=>{
+    const counts=r.item+' '+r.carried+'/'+r.required;
+    if (r.recipeChange) return counts+' '+recipeStockText(r.recipeChange);
+    return counts+(r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
     (r.lead ? ' 缺'+r.missing+'，'+(r.lead.stale?'旧':'')+'箱['+r.lead.at.join(',')+']曾见×'+r.lead.seenCount
       +(r.lead.lastDeposit?'（本人当次存×'+r.lead.lastDeposit.count+'）':'')
       +(r.lead.anotherDeposit?'，另曾存×'+r.lead.anotherDeposit.count+'到['+r.lead.anotherDeposit.at+']':'')
-      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'+(r.carried>r.required?' 余'+(r.carried-r.required):'')));
+      : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'+(r.carried>r.required?' 余'+(r.carried-r.required):''));
+  });
   return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')
-    +(shown.some(r=>r.lead)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')
+    +(shown.some(r=>r.lead && !r.recipeChange)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')
     +(rows.length>limit?'，其余见 mc_bag':'');
 }
 
