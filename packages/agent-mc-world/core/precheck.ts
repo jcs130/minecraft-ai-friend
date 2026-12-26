@@ -36,7 +36,7 @@ import { inventoryIdentityText } from './item-identities.ts';
 import { blockStateItem, HOE_TILLED } from './blueprint-registry.ts';
 import { farmingClickCell, floodedCropSpace, isHoeUseItem } from './farming-target.ts';
 import { SEED_CROP } from './placed-ledger.ts';
-import { AIR_NAMES, LIQUIDS, PLACE_REACH, cellText } from './cell-facts.ts';
+import { AIR_NAMES, LIQUIDS, PLACE_REACH, cellText, floorCoverIssue, isFloorCover } from './cell-facts.ts';
 import { openSkyTowerIssue, spiralAlignmentError } from './tunnel-alignment.ts';
 
 type PrecheckLevel = 'hard' | 'soft';
@@ -689,17 +689,31 @@ function precheckBuild(
     // 只数还需要动手的格(已经是该方块/被占的不算)
     let todo = 0;
     let unloaded = 0;
+    let supportIssue: string | null = null;
+    const cover = isFloorCover(mat);
     for (const c of cells) {
       const b = deps.blockAt(c) as BlockLike;
       if (!b) { unloaded++; continue; }
-      if (b.name === mat) continue;
+      if (b.name === mat || (cover && b.name === 'leaf_litter')) continue;
       if (b.boundingBox === 'block') continue;
+      if (cover) {
+        const base = deps.blockAt({ x: c.x, y: c.y - 1, z: c.z });
+        if (!base) { unloaded++; continue; }
+        const issue = floorCoverIssue(c, base);
+        if (issue) { supportIssue ??= issue; continue; }
+      }
       todo++;
+    }
+    // An impossible cell must not consume stock needed by a valid sibling.
+    // Unknown support is not a proven failure, and mixed plans can make progress.
+    if (supportIssue && !todo && !unloaded) {
+      return { level: 'hard', text: supportIssue, rule: 'build.missingSupport' };
     }
     if (todo > have) {
       return { level: 'hard', text: `要放 ${todo} 块${zhName(mat)},包里只有 ${have} 个,差 ${todo - have}`, rule: 'build.short' };
     }
     if (unloaded > 0) return { level: 'soft', text: `${unloaded} 格区块没加载,读不到`, rule: 'build.unloaded' };
+    if (supportIssue) return { level: 'soft', text: supportIssue, rule: 'build.missingSupport' };
   }
   return null;
 }
