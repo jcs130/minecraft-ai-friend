@@ -15,7 +15,11 @@ function stackIdentity(item: Stack): unknown {
 export async function withdrawStack(
   bot: Bot, window: Container, item: Stack, count: number, ctx: SkillContext,
 ): Promise<void> {
-  if (bot.inventory.emptySlotCount?.() !== 0) {
+  // The standalone inventory is only refreshed on close. Within the same
+  // window a previous withdrawal can have filled its last free slot. Native
+  // transfer picks up the source *before* it checks for a destination.
+  if (bot.inventory.emptySlotCount?.() !== 0
+    && window.slots.slice(window.inventoryStart, window.inventoryEnd).includes(null)) {
     await window.withdraw(item.type, item.metadata ?? null, count);
     return;
   }
@@ -24,7 +28,7 @@ export async function withdrawStack(
   for (let slot = window.inventoryStart; slot < window.inventoryEnd; slot++) {
     const target = window.slots[slot];
     if (target === null) compatible.push({ slot, capacity: item.stackSize });
-    else if (target.count < target.stackSize && isDeepStrictEqual(stackIdentity(target), identity)) {
+    else if (target && target.count < target.stackSize && isDeepStrictEqual(stackIdentity(target), identity)) {
       compatible.push({ slot, capacity: target.stackSize - target.count });
     }
   }
