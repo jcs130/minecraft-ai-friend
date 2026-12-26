@@ -150,3 +150,68 @@ describe('checked stock while waiting for a handoff',()=>{
     expect(future.floor()).toEqual([]);
   });
 });
+
+describe('inventory revisions and aggregate evidence',()=>{
+  const verify=(n:number)=>({do:'核对随身羽毛',verify:{source:'inventory',item:'feather',count:'>='+n}});
+  const stock={do:'核对仓库羽毛及归属，未核实前不计入交付数量',judgment:'按已确认的随身与箱内读数核对'};
+  const title='核对随身羽毛及已确认归属的仓库羽毛，目标总数不少于52根；取得对方确认后再当面交付。';
+  const evidence='仓库羽毛×41，随身羽毛×10，合计51根。仅完成数量核对，最终按原记录50根核对。';
+  it('cannot silently release a measured handoff floor by replacing the plan with a weaker stock check',()=>{
+    const {table,change,edit}=flow(null);
+    change({plan:[verify(50),give]});
+    const reserve=()=>goalRequirements(table.list,()=>true,()=>undefined,[],[],registry,'handoff');
+    expect(reserve()).toMatchObject([{item:'feather',required:50}]);
+    const before=structuredClone(table);
+    expect(change({plan:[prep,give]})).toContain('预留');
+    expect(change({plan:[verify(1),stock]})).toContain('预留');
+    expect(change({plan:[verify(1),give]})).toContain('预留');
+    expect(table).toEqual(before);
+    change({plan:[prep,verify(50),give]});
+    expect(table.list[0]?.revision).toBe(3);
+    expect(reserve()).toMatchObject([{item:'feather',required:50}]);
+    edit({pause:{slot:1,reason:'暂缓'}});
+    expect(reserve()).toEqual([]);
+    expect(change({plan:[prep]})).toContain('预留');
+    change({target:null,reason:'明确解除这项约定',plan:[prep]});
+    expect(table.list[0]?.revision).toBe(4);
+    expect(reserve()).toEqual([]);
+  });
+  it('keeps the explicit new commitment independent of the older measured reserve',()=>{
+    const {table,change,needs}=flow(null);
+    change({plan:[verify(50),give]});
+    change({target:'备齐30根羽毛并交给旅人',plan:[give]});
+    expect(table.list[0]?.revision).toBe(3);
+    expect(needs()).toMatchObject([{item:'feather',required:30}]);
+  });
+  it('rejects a short combined stock total at both the milestone and a restored legacy closure',()=>{
+    const {table,change,edit}=flow(null);
+    change({text:title,plan:[verify(1),stock]});
+    const steps=table.list[0]!.plan.steps;
+    Object.assign(steps[0]!,{state:'verified',completedAt:100,evidence:{at:100,verdict:'ok',detail:'羽毛10'}});
+    expect(edit({milestone:{slot:1,step:2,judgment:evidence}})).toContain('51/52');
+    expect(steps[1]!.state).toBe('pending');
+    Object.assign(steps[1]!,{state:'judged',completedAt:130,evidence:{judgedAt:130,note:evidence}});
+    const before=structuredClone(table);
+    expect(edit({done:1})).toContain('51/52');
+    expect(table).toEqual(before);
+  });
+  it('does not accept a comparison to an older minimum in the check step',()=>{
+    const {change,edit}=flow(null);
+    change({text:'整理交货用的羽毛',plan:[{...stock,do:'核对随身与仓库羽毛总数≥52根'},give]});
+    expect(edit({milestone:{slot:1,step:1,judgment:'随身10根加已核验库存41根，合计51根≥50，达标。'}})).toContain('51/52');
+  });
+  it('does not turn a sub-count, another unit, a survey or an earlier total into a hard quota',()=>{
+    for (const [text,note] of [
+      [title,'已核对随身与仓库，合计52根。'],
+      [title,'先前合计51根，现已复核，合计53根。'],
+      [title,'核查库存，第一批合计25根。'],
+      [title,'核查库存，合计3箱。'],
+      ['调查随身与仓库羽毛的总数是否不少于52根',evidence],
+      ['查看仓库，历史目标总数不少于52根',evidence],
+    ] as const) {
+      const {change,edit}=flow(null);
+      change({text,plan:[stock]});
+      expect(edit({milestone:{slot:1,step:1,judgment:note}})).toContain('这次登记');
+    }
+  });
+});

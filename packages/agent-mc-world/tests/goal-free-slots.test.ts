@@ -24,10 +24,29 @@ function scene(version:string) {
     {do:'实地复查',judgment:'亲自确认现场'}]}});
   const report=()=>goal({milestone:{slot:1,step:1,judgment:'背包实测石锄×1，箭×1，空位充足'}});
   const facts=()=>run.world.requestFacts()?.parts?.find(p=>p.key==='goalMaterials')?.text??'';
-  return {goal,bot,put,add,report,facts,close(){detach();run.close();}};
+  return {goal,bot,put,add,report,facts,missing:()=>run.world['missingGoalStock'](),close(){detach();run.close();}};
 }
 
 for (const version of ['1.21.1','1.21.11']) {
+  it('derives take-all priorities from a confirmed live bag, never from the last goal read '+version,async()=>{
+    const r=scene(version);
+    try {
+      r.put(44,null);
+      expect(await r.goal({add:{text:'储备箭矢',target:'arrow',plan:[
+        {do:'取一组箭',judgment:'核对随身箭数'},{do:'检查装备',judgment:'确认能使用弓箭'},
+      ]}})).not.toMatchObject({failed:true});
+      expect(r.missing()).toContain('arrow');
+      r.put(44,'arrow');
+      expect(r.missing()).not.toContain('arrow');
+      r.put(44,null);
+      const handle=r.bot as unknown as {currentWindow:unknown};
+      handle.currentWindow={};
+      expect(r.missing()).toEqual([]);
+      handle.currentWindow=null;
+      expect(r.missing()).toContain('arrow');
+    } finally { r.close(); }
+  });
+
   it('checks the actual last slot at milestone time, not a cached bag or stack headroom '+version,async()=>{
     const r=scene(version);
     try {

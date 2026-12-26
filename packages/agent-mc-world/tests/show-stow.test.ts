@@ -332,3 +332,31 @@ it.each([true, false])('preserves click uncertainty without trying another chest
   expect(bot.openContainer).toHaveBeenCalledOnce();
   expect(withdraw).toHaveBeenCalledOnce();
 });
+
+it.each(['last-slot','ample','no-goal','pinned'] as const)('scopes chest priority to bulk pickup under slot pressure (%s)',async mode=>{
+  const {bot,ctx}=rig(false);
+  const cell=new Vec3(1,64,0),open=bot.openContainer;
+  const Item=mf('prismarine-item')(bot.registry);
+  const item=(name:string,n:number)=>new Item(bot.registry.itemsByName[name].id,n);
+  const order:string[]=[];
+  ctx.missingGoalStock=()=>{expect(bot.currentWindow).toBeFalsy();return mode==='no-goal'?[]:['arrow'];};
+  bot.openContainer=async()=>{
+    const win=await open();
+    win.updateSlot(0,item('stone',2));
+    win.updateSlot(1,item('arrow',6));
+    if(mode!=='ample')for(let s=win.inventoryStart;s<win.inventoryEnd-1;s++)win.updateSlot(s,item('dirt',64));
+    win.withdraw=async(type:number)=>{
+      const src=win.slots.findIndex((stack:any,i:number)=>i<win.inventoryStart&&stack?.type===type);
+      const dest=win.slots.findIndex((stack:any,i:number)=>i>=win.inventoryStart&&i<win.inventoryEnd&&!stack);
+      if(dest<0)throw new Error('inventory is full');
+      const stack=win.slots[src];
+      order.push(stack.name);
+      win.updateSlot(src,null);win.updateSlot(dest,stack);
+    };
+    return win;
+  };
+  const call=mode==='pinned'?{skill:'take' as const,item:'stone',count:2}:{skill:'take' as const,all:true as const};
+  const result=await settled(takeFromChestAt(bot,call,cell,bot.blockAt(cell),ctx));
+  expect(order).toEqual(mode==='last-slot'?['arrow']:mode==='ample'?['stone','arrow']:['stone']);
+  expect(result).toHaveProperty('value');
+});

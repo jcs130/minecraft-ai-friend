@@ -49,7 +49,7 @@ export async function followRoute(bot:Bot,call:WalkRoute,ctx:SkillContext):Promi
  previous=start;
  for(const [i,p]of points.entries()){
   const issue=lineIssue(bot,previous,p,call,call.radius);
-  if(issue)throw new SkillBlocked(`路线第${i+1}段预检受阻：${issue}；未执行路线，不自动绕行`,[],'local','route-obstructed');
+  if(issue)throw new SkillBlocked(`路线第${i+1}段预检受阻：${issue}；未执行路线，不自动绕行。若只需接近终点且无需严格贴线或避开指定格，可改 goto 并设 walkOnly:true，先用 dryRun 核对`,[],'local','route-obstructed');
   previous=p;
  }
  if(call.dryRun)return JSON.stringify({schema:'minecraft-walk-route/v1',dryRun:true,moved:false,goalCompleted:false,from:start,waypoints:call.waypoints,length,geometry:'loaded-client-collision',safeFuture:false});

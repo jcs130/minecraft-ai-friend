@@ -305,6 +305,8 @@ export interface SkillContext {
   materialFloor?: (item:string)=>number;
   /** Still owed in this world. Does not include project inputs or equipment. */
   deliveryStock?: () => ReadonlyMap<string, number>;
+  /** Confirmed zero counts in the current goal view. Only orders an explicit bulk withdrawal. */
+  missingGoalStock?: () => readonly string[];
   /**
    * 成果登记(World 持有,跨任务跨场次):她做成的蓝图格、耕地、作物。
    * 技能只往里记与读事实,不据此阻断任何动作。

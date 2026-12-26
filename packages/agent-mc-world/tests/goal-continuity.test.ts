@@ -101,3 +101,17 @@ it('announces retained pause at the front of a revision without changing focus u
   send(t,{resume:1},1040);
   expect(goalAttention(t.list,1041).first?.slot).toBe(1);
 });
+
+it('does not call an unchanged hold a newly registered, temporary goal',()=>{
+  const table:GoalTable={list:[]};
+  send(table,{add:{text,plan}},1000);
+  for(const [op,reason] of [['block','原料未找到'],['pause','暂缓']] as const) {
+    const args={[op]:{slot:1,reason}};
+    send(table,args,1050);
+    const previous=structuredClone(table.list);
+    const again=send(table,args,3100);
+    expect(again).toContain('未更改');
+    expect(again).not.toContain('临时登记');
+    expect(table.list).toEqual(previous);
+  }
+});

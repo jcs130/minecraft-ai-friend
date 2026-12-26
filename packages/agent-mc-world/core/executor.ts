@@ -2541,6 +2541,7 @@ interface ExecutorOptions {
   getChests?: () => ChestBook;
   materialFloor?: SkillContext['materialFloor'];
   deliveryStock?: SkillContext['deliveryStock'];
+  missingGoalStock?: SkillContext['missingGoalStock'];
   /** Persist completed empty directional routes across World restarts. */
   directionalSweeps?: DirectionalSweepBook;
   /** 成果登记(World 持久化) */
@@ -6515,6 +6516,7 @@ export class Executor {
       getChests: this.opts.getChests,
       materialFloor: this.opts.materialFloor,
       deliveryStock: this.opts.deliveryStock,
+      missingGoalStock: this.opts.missingGoalStock,
       probeMemo: this.probeMemo,
       explored: this.opts.explored,
       search: {

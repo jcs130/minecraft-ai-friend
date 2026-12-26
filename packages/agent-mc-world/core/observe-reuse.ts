@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { remainingTravelDistance } from '../src/contracts/travel-distance.ts';
 import { VOXEL_BUDGET, SPATIAL_QUERY_LIMITS } from './voxel-query-contract.ts';
 
-/** Only broad, fully accounted terrain fans can share combat cadence with a
+/** Only broad, fully accounted terrain fans can share a cadence with a
  * default summary. Keep targeted rays, entity hits and unknowns independent.
  * This key describes the request geometry, NEVER the result of a scan. */
 export function terrainFan(args:Record<string,unknown>):string|undefined {
@@ -17,7 +17,11 @@ export function terrainFan(args:Record<string,unknown>):string|undefined {
   const sectors = new Set<number>();
   for (const v of args.rays) {
     if (!Array.isArray(v) || v.length!==3 || !v.every(Number.isFinite)) return;
-    if (Math.abs(v[1])<=45) sectors.add((Math.round(v[0]/90)%4+4)%4);
+    // Tuple order is [relative pitch, relative yaw, range]. Looking straight
+    // up and down from one heading is not a horizontal terrain survey.
+    const [pitch,yaw,range]=v;
+    if (Math.abs(pitch)>90 || Math.abs(yaw)>180 || range<=0 || range>SPATIAL_QUERY_LIMITS.range) return;
+    if (Math.abs(pitch)<=45 && range>=6) sectors.add((Math.round(yaw/90)%4+4)%4);
   }
   if (sectors.size>=3) return JSON.stringify(args.rays);
 }
@@ -68,7 +72,7 @@ export class CombatSummaryCadence {
 export class TravelSummaryCadence {
   private previous?: { key:string; distance:number; at:number; first:number; health:number; count:number };
   reset() { this.previous = undefined; }
-  record(now:number, health:number, sample?:{ task:number; step:number; dimension:string; destination:number[]; anchor:number[] }) {
+  record(now:number, health:number, sample?:{ task:number; step:number; dimension:string; destination:number[]; anchor:number[]; survey?:true }) {
     const dest = sample?.destination;
     if (!sample || !dest || !sample.dimension || ![2,3].includes(dest.length) || sample.anchor.length !== 3
         || ![now,health,sample.task,sample.step,...dest,...sample.anchor].every(Number.isFinite)
@@ -83,6 +87,9 @@ export class TravelSummaryCadence {
     const prev = this.previous;
     const advancing = prev && key === prev.key && now >= prev.at && now-prev.first <= 12_000
       && prev.distance-distance >= 0.75;
+    // A fan may only bridge two plain summaries. It neither starts nor
+    // ends a poll, and consecutive fans may be inspecting a feature.
+    if (sample.survey && (!advancing || prev.count !== 1)) { this.reset(); return false; }
     const count = advancing ? prev.count + 1 : 1;
     this.previous = {key,distance,at:now,first:advancing ? prev.first : now,health,count};
     if (count < 3) return false;
