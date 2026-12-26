@@ -10,11 +10,36 @@ export function materialOutput(step:Step): MaterialOutput | undefined {
   if (!step.judgment || step.verify?.length) return;
   const check=step.judgment.normalize('NFKC').trim().replace(/[。.]$/u,'').trim();
   const m=/^(?:实际|亲自|成功)?(取得|获得|拿到|拾取|合成|制作)\s*(?:minecraft:)?([a-z][a-z0-9_]{0,63}|[\u3400-\u9fff]{1,20}?)\s*(?:并|后|,|、)\s*(?:核对|核实|检查|确认)(?:随身|背包)?(?:库存|数量|入包|背包)$/iu.exec(check)
+    ?? /^背包(?:中)?(获得|取得|拿到|拾取)\s*(?:minecraft:)?([a-z][a-z0-9_]{0,63})$/iu.exec(check)
     ?? /^(acquire|obtain|collect|craft|make)\s+(?:minecraft:)?([a-z][a-z0-9_]{0,63})\s+(?:and|then)\s+(?:check|verify)\s+(?:my |the )?inventory$/iu.exec(check);
   if (!m || /或|若|如果|任意|任选|替代|是否|能否|他人|队友|交付|上交|转交|归还|预演|测试配方|(?:^|\s)(?:or|if|deliver|test|preview)\b/iu.test(step.do)) return;
   const label=m[2]!.toLowerCase();
   if (/以及|或者|[并与和或]|再去|库存|材料清单/u.test(label)) return;
   return {action:/^(?:合成|制作|craft|make)$/iu.test(m[1]!)?'craft':'acquire',label};
+}
+
+/** A terse sighting check can omit the species when the search action
+ * names exactly one. A route, an alternative or an absence survey is not
+ * a requirement to see a particular block. */
+export function naturalSearchLabel(step: Step): string | undefined {
+  if (step.verify?.length || !/^(?:确认|找到|看见|看到|发现|见到|定位)天然(?:原木|树干)[。.]?$/u.test(step.judgment?.trim() ?? '')) return;
+  const target = /(?:寻找|查找|搜寻|搜索|定位)天然([\u3400-\u9fff]{1,12}?)(?:树干|原木)[。.]?$/u.exec(step.do.trim());
+  if (!target || /或|是否|若|任意|任选|能否|无需|不要求|[与及和、]/u.test(step.do)) return;
+  return target[1];
+}
+
+/** A reported miss remains a miss after restoring a saved plan. Only look
+ * at sightings of the requested species, not progress on the next pickup. */
+export function sightingDenied(step:Step,note:string): boolean {
+  const label = naturalSearchLabel(step);
+  if (!label) return false;
+  let missing=false;
+  for(const clause of note.normalize('NFKC').split(/[,。;!?\n]|(?:但是?|不过|后来|随后|最终)/u)) {
+    const sight = /(未能|未|没有|没能|没|已|确实)?(?:成功)?(?:见到|见|发现|看到|看见|找到|定位到)(?:了)?(?:可采集的?)?(?:天然(?:生成的?)?)?([\u3400-\u9fff]{1,20})/u.exec(clause);
+    if (!sight || !(sight[2]===label || sight[2]!.startsWith(label+'原木') || sight[2]!.startsWith(label+'树干'))) continue;
+    missing = /^(未|没)/u.test(sight[1] ?? '');
+  }
+  return missing;
 }
 
 /** Explicit counterevidence also invalidates an old, persisted judgment.

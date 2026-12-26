@@ -3,7 +3,8 @@ import { expect, it } from 'vitest';
 import { Executor } from '../core/executor.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
-import { naturalSightingTarget } from '../core/goal-materials.ts';
+import { inventoryOutput, naturalSightingTarget } from '../core/goal-materials.ts';
+import { judgmentNeedsReview, recordGoalJudgment } from '../core/goal-plan.ts';
 import { FindObservationCache } from '../core/search-observation.ts';
 
 function setup() {
@@ -79,4 +80,59 @@ it('keeps the gate on a harvestable natural-log sighting when the plan has earli
   expect(naturalSightingTarget(r.plan,1)).toBe('spruce_log');
   r.plan.steps[1].judgment='找到可砍伐的天然深色橡木原木';
   expect(naturalSightingTarget(r.plan,1)).toBeUndefined();
+});
+
+function textualPlan() {
+  const r=setup();
+  const [sighting, pickup]=r.plan.steps;
+  sighting.judgment='确认天然原木';
+  Object.assign(pickup,{do:'采集天然云杉原木',judgment:'背包获得 spruce_log',verify:null});
+  return {...r,sighting,pickup};
+}
+
+it('retains the exact sighting and stock requirements across a rewritten text-only plan',()=>{
+  const r=textualPlan();
+  expect(r.check()).toMatch(/验收未通过.*spruce_log/);
+  r.add('jungle_log');
+  expect(r.check()).toMatch(/验收未通过.*spruce_log/);
+  r.add();
+  expect(r.check()).toContain('verified-path');
+  r.pickup.judgment='背包获得 minecraft:oak_log';
+  expect(naturalSightingTarget(r.plan,0)).toBeUndefined();
+  r.pickup.judgment='背包获得 spruce_log 或 oak_log';
+  expect(naturalSightingTarget(r.plan,0)).toBeUndefined();
+});
+
+it('rejects negative finds on entry and when restoring a judgment without mutating history',()=>{
+  const r=textualPlan();
+  const note='多条线路均未发现天然云杉；云杉原木仍为0。北线也未见。继续探索。';
+  expect(recordGoalJudgment(r.plan,1,note,10)).toMatchObject({ok:false,incomplete:true});
+  const old={...r.sighting,state:'judged',completedAt:10,evidence:{note,judgedAt:10}};
+  expect(judgmentNeedsReview(old)).toBe(true);
+  expect(old.evidence.note).toBe(note);
+  expect(old.state).toBe('judged');
+  expect(recordGoalJudgment(r.plan,1,note+'后来找到天然云杉原木，尚未采集。',11).ok).toBe(true);
+});
+
+it('leaves surveys, ambiguous searches, other species and later progress independent',()=>{
+  const r=textualPlan();
+  const note='东侧未发现天然云杉，准备向北。';
+  r.sighting.judgment='确认是否有天然原木';
+  expect(naturalSightingTarget(r.plan,0)).toBeUndefined();
+  expect(recordGoalJudgment(r.plan,1,note,10).ok).toBe(true);
+  const b=textualPlan();
+  b.sighting.do='寻找天然橡木原木或云杉原木';
+  expect(naturalSightingTarget(b.plan,0)).toBeUndefined();
+  expect(recordGoalJudgment(b.plan,1,note,10).ok).toBe(true);
+  const c=textualPlan();
+  expect(recordGoalJudgment(c.plan,1,'未发现天然深色橡木，看到天然云杉原木。',11).ok).toBe(true);
+});
+
+it('only projects a single named acquisition with a known item and a matching receipt',()=>{
+  const {pickup}=textualPlan();
+  const registry={spruce_log:{}};
+  expect(inventoryOutput(pickup,registry)).toEqual({action:'acquire',item:'spruce_log'});
+  expect(inventoryOutput(pickup,{})).toBeUndefined();
+  expect(inventoryOutput({...pickup,do:'代队友取得后交付'},registry)).toBeUndefined();
+  expect(inventoryOutput({...pickup,judgment:'查看背包获得 spruce_log 的记录'},registry)).toBeUndefined();
 });

@@ -1,5 +1,5 @@
 import {deliveryTarget, outstandingDelivery, pendingHandoffStock, stockLabels} from './goal-delivery.ts';
-import {materialOutput} from './goal-output.ts';
+import {materialOutput, naturalSearchLabel} from './goal-output.ts';
 import {zhName} from './names.ts';
 import {isNaturalLogName} from './navigation-stewardship.ts';
 
@@ -68,12 +68,21 @@ export function inventoryOutput(step: MinecraftGoal['plan']['steps'][number], re
 /** Bind only explicit sightings tied to a single, positive material check.
  * A general survey, a choice of materials, or a stock check alone is free-form. */
 export function naturalSightingTarget(plan: MinecraftGoal['plan'], index: number): string | undefined {
-  const step = plan.steps[index], checks = plan.steps[index + 1]?.verify;
-  if (step?.state !== 'pending' || !step.judgment || step.verify?.length || checks?.length !== 1) return;
-  const check = checks[0];
-  if (check?.source !== 'inventory' || check.count.op === '<=' || check.count.n < 1) return;
-  const id = check.item.replace(/^minecraft:/, '');
+  const step = plan.steps[index], next = plan.steps[index + 1];
+  if (step?.state !== 'pending' || !step.judgment || step.verify?.length || !next) return;
+  let id: string;
+  if (next.verify?.length) {
+    const check=next.verify[0];
+    if (next.verify.length !== 1 || check?.source !== 'inventory' || check.count.op === '<=' || check.count.n < 1) return;
+    id=check.item.replace(/^minecraft:/, '');
+  } else {
+    const output=materialOutput(next);
+    if (output?.action !== 'acquire') return;
+    id=output.label;
+  }
   if (!isNaturalLogName(id)) return;
+  const species=naturalSearchLabel(step);
+  if (species) return zhName(id) === species + '原木' ? id : undefined;
   const rule = step.judgment.normalize('NFKC').trim().toLowerCase();
   if (!/天然|自然生成|\bnatural(?:ly)?\b/u.test(rule) || /或|是否|能否|若|无需|不要求|任选|\b(?:or|if|whether)\b/u.test(rule)) return;
   // Match the stated target exactly (oak and dark oak are different).
