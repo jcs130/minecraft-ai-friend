@@ -1,5 +1,6 @@
 /** Scaffold materials must retain a full collision cube in every block state. */
 import type { Bot } from 'mineflayer';
+import { isGroundedFacilityBlock } from './block-facilities.ts';
 
 /**
  * 建造模式下专用的轻量可清理垫脚方块：仅限泥土类或竹脚手架，
@@ -38,6 +39,7 @@ export function assessScaffoldMaterials(names: readonly string[], registry?: Bot
   for (const raw of names) {
     const name = raw.replace(/^minecraft:/, '');
     const reason = isGravityBlock(name) ? '重力方块失去支撑会下落'
+      : isGroundedFacilityBlock(name) ? '设施不作临时垫脚，需建造时单独放置'
       : registry && !isStableScaffoldMaterial(registry, name) ? '当前执行器不支持作为完整稳定垫脚支撑' : null;
     if (reason) rejected.push({ name, reason });
     else if (!accepted.includes(name)) accepted.push(name);

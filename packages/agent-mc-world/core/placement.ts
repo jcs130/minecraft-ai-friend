@@ -29,13 +29,14 @@ import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { forgetPlaced } from './placed-ledger.ts';
 import { contentsText, type PlaceCall, zhErrorText } from './receipt.ts';
 import { isTorchItem, torchList } from './torch-material.ts';
-import { FALLBACK_DEFAULTS, isSpawnAnchorBlock } from './policy.ts';
+import { FALLBACK_DEFAULTS } from './policy.ts';
 import { type PositionXYZ } from './blueprint.ts';
-import { assessScaffoldMaterials, BUILD_MODE_PATH_SCAFFOLDS, isBuildModePathScaffold, isStableScaffoldMaterial } from './scaffold-material.ts';
+import { assessScaffoldMaterials, BUILD_MODE_PATH_SCAFFOLDS, isBuildModePathScaffold } from './scaffold-material.ts';
 import { isBuildModePathGuardActive } from './pathfinder-perf.ts';
 import { captureTemporaryScaffoldScope, isAnyTemporaryScaffoldCell, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
 import { canClickBlockFace, currentEyeHeight, interactionBlockVisible } from './perception-sight.ts';
-import { isStorageBlock } from './storage-removal.ts';
+import { isGroundedFacilityBlock } from './block-facilities.ts';
+export { GROUNDED_FACILITY_BLOCKS, isGroundedFacilityBlock } from './block-facilities.ts';
 import { flightState } from './flight.ts';
 import { equipHandConfirmed } from './equipment.ts';
 import { PlacementRetryDeferred } from './placement-miss-state.ts';
@@ -449,7 +450,7 @@ export function permittedStockFor(
         const check = assessScaffoldMaterials(configured, bot.registry);
         const alternatives = synced() ? carriedScaffoldCandidates(bot, bot.inventory.items()) : [];
         return { why: `垫脚名单已配置但没有可执行材料：${check.rejected.map(r => `${r.name}: ${r.reason}`).join('；')}`
-          + `。这不是地形不可达或设置关闭；${alternatives.length ? `当前背包可支持候选 ${alternatives.join('、')}，可用 mc_policy 修改 scaffold` : '可用 mc_bag {detail:"slots"} 核对随身材料，或选择其他路线'}` };
+          + `。这不是地形不可达或设置关闭；${alternatives.length ? `当前背包可支持候选 ${alternatives.join('、')}，${scaffoldChangeHint(alternatives)}` : '可用 mc_bag {detail:"slots"} 核对随身材料，或选择其他路线'}` };
       }
     }
     return { why: `${label}名单是空的(设置里关了)` };
@@ -469,15 +470,20 @@ export function permittedStockFor(
   if (!scaffold) return { why: missing };
   const alternatives = carriedScaffoldCandidates(bot, items);
   const next = alternatives.length
-    ? `随身另有可垫候选 ${alternatives.join('、')}，可自行选择是否调整 mc_policy 的 scaffold 名单`
+    ? `随身另有可垫候选 ${alternatives.join('、')}，${scaffoldChangeHint(alternatives)}`
     : '可用 mc_bag {detail:"slots"} 核对随身槽位；若材料在随身容器里，先开容器并取到随身槽再用。存取步骤见 mc_help {skill:"take"}';
   return { why: `${missing}；本处未发起放置，区域放置权限未由此核实。${next}` };
 }
 
+function scaffoldChangeHint(candidates: readonly string[]): string {
+  // Example only. Never implicitly replace the player's material policy.
+  return `确认可消耗后可自行选择是否替换名单，示例 mc_policy ${JSON.stringify({ scaffold: [candidates[0]] })}`;
+}
+
 function carriedScaffoldCandidates(bot: Bot, items: readonly InvItem[]): string[] {
   if (!bot.registry?.blocksByName) return [];
-  return [...new Set(items.filter(item => item.count > 0).map(item => item.name))]
-    .filter(name => isStableScaffoldMaterial(bot.registry, name)).slice(0, 4);
+  const carried = items.filter(item => item.count > 0).map(item => item.name);
+  return assessScaffoldMaterials(carried, bot.registry).accepted.slice(0, 4);
 }
 
 /**
@@ -1322,19 +1328,6 @@ export async function padAdjacent(bot: Bot, ctx: SkillContext, block: string, st
  * 由调用方在回执里点名报出来(craft 的 `made`、smelt 的自备工作站一句)。
  * 台账剩下的才是寻路器垫脚/搭路的耗材。
  */
-export const GROUNDED_FACILITY_BLOCKS = new Set([
-  'crafting_table', 'furnace', 'blast_furnace', 'smoker', 'chest', 'trapped_chest', 'ender_chest',
-  'barrel', 'anvil', 'chipped_anvil', 'damaged_anvil', 'brewing_stand', 'enchanting_table',
-  'smithing_table', 'stonecutter', 'grindstone', 'loom', 'cartography_table', 'lectern',
-  'campfire', 'soul_campfire', 'composter', 'cauldron', 'beacon', 'jukebox', 'note_block',
-]);
-
-export function isGroundedFacilityBlock(name: string): boolean {
-  const short = name.replace(/^minecraft:/u, '');
-  return GROUNDED_FACILITY_BLOCKS.has(short) || isStorageBlock(short) || isSpawnAnchorBlock(short)
-    || short.endsWith('_bed') || short.endsWith('_shulker_box');
-}
-
 export function isGroundedStationSupport(
   bot: Bot,
   below: ReturnType<Bot['blockAt']>,

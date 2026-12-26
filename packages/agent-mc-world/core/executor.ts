@@ -739,6 +739,22 @@ export function sendChat(bot: Bot, text: string, dispatch?: ChatDispatch, contex
   if (!result.sent) throw new SkillNoop(`相同接收范围和内容已于 ${new Date(result.previousAt!).toISOString()} 发送；期间没有新的对方消息，本次未重复发送。去重窗口 ${result.windowMs} 毫秒，可由 chatDuplicateWindowMs 配置。`);
 }
 
+/** Check the dimension supplied by this connection, never assume vanilla heights.
+ * Feet may stand on the upper face of the highest block. Near goals also
+ * accept the adjacent cell. Flying and horizontal travel have no such limit. */
+function gotoHeightIssue(bot: Bot, call: Extract<SkillCall, { skill: 'goto' }>, y: number): string | null {
+  if (call.groundY || !Number.isSafeInteger(y)) return null;
+  const game = bot.game as { minY?: number; height?: number; gameMode?: string } | undefined;
+  const { minY, height } = game ?? {};
+  if (typeof minY !== 'number' || !Number.isSafeInteger(minY)
+    || typeof height !== 'number' || !Number.isSafeInteger(height) || height <= 0) return null;
+  const top = minY + height, margin = call.exact ? 0 : 1;
+  if (y + margin >= minY && y - margin <= top) return null;
+  if (game?.gameMode === 'spectator' || flightState(bot).flying) return null;
+  return `步行目标 Y=${y} 超出当前世界的落脚高度 ${minY}…${top}（含顶层方块上表面）。`
+    + '请核对 [x,y,z] 的顺序与高度，只需水平接近时用 [x,z]。';
+}
+
 function gotoArrivalGoal(call: Extract<SkillCall, { skill: 'goto' }>, target: Cell): InstanceType<typeof goals.Goal> {
   return call.groundY
     ? levelTravelGoal(target.x, target.z)
@@ -791,6 +807,8 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         );
       }
       const resolved = resolveAt(bot, call.at);
+      const heightIssue = gotoHeightIssue(bot, call, resolved.y);
+      if (heightIssue) throw new SkillBlocked(heightIssue, [], 'local', 'target-not-ready');
       // Horizontal goals have no destination height. The current feet Y is only
       // a diagnostic reference; unloaded destination columns do not prevent travel.
       const target = call.groundY ? { ...resolved, y: feetOf(bot).y } : resolved;
@@ -3110,7 +3128,16 @@ export class Executor {
     const refusal = (text: string | null | undefined, rule: string,
       kind: TaskAdmissionRejection['kind'] = 'wait'): (TaskAdmissionRejection & {text:string}) | null => text ? { text, rule, kind } : null;
     const duplicate=this.duplicatePendingNote(task.steps,mode);
-    const refused = refusal(tunnelPrecheckHold?.text, tunnelPrecheckHold?.rule ?? 'tunnel.geometry', 'correction')
+    // Only reject a definite error in the immediate first step. A queued
+    // predecessor may cross dimensions. Resolve relative Y when the step runs.
+    const firstMove = task.steps[0];
+    const heightHold = firstMove?.skill === 'goto' && typeof firstMove.at[1] === 'number'
+      && botForInspection && this.opts.precheck?.() !== false
+      && (mode === 'now' || (!this.task && !this.frozen && !this.queue.length && !this.checkpointDrain))
+      && (!firstMove.dimension || normalizeDimension(firstMove.dimension) === worldDimensionOf(botForInspection))
+      ? gotoHeightIssue(botForInspection, firstMove, firstMove.at[1]) : null;
+    const refused = refusal(heightHold, 'goto.height', 'correction')
+      ?? refusal(tunnelPrecheckHold?.text, tunnelPrecheckHold?.rule ?? 'tunnel.geometry', 'correction')
       ?? refusal(soilPrecheckHold?.text, 'farm.soil', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'not-container' ? takeEvidenceHold.text : null, 'take.not-container', 'correction')
       ?? refusal(takeEvidenceHold?.proof === 'recent-miss' ? takeEvidenceHold.text : null, 'take.recent-miss', 'wait')

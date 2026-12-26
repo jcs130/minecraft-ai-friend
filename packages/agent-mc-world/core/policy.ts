@@ -132,15 +132,7 @@ export function defaultPolicy(): PolicySettings {
 /** 没接 World 时(测试台架)的兜底名单;真 World 一律从 `cfg.scaffoldBlocks` 来 */
 export const FALLBACK_DEFAULTS: PolicyDefaults = { scaffold: ['dirt', 'cobblestone'], light: ['torch'] };
 
-/**
- * 重生点的物理载体:床(16 色)与重生锚。
- *
- * 它是**资产**不是耗材——寻路器挖路、几何形状顺带覆盖、顺手捡走这三条间接破坏
- * 一律不许碰它;要搬要拆走她显式指名那一格的路(见执行器的重生锚闸)。
- */
-export function isSpawnAnchorBlock(name: string): boolean {
-  return name === 'respawn_anchor' || /(^|_)bed$/.test(name);
-}
+export { isSpawnAnchorBlock } from './block-facilities.ts';
 
 /**
  * 失去支撑会下落的 FallingBlock 方块族，含三种砧形态。
