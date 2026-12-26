@@ -1556,7 +1556,7 @@ export async function runSkill(bot: Bot, call: SkillCall, ctx: SkillContext, cha
         if (menu) windowNote = `；服务端打开的是${menu}选择菜单，不能当储物箱`;
         else if (win) {
           const snap = containerStacks(win);
-          windowNote = `；服务端已打开容器窗口，${snap.usedSlots}/${snap.slots} 格占用，内容:${contentsText(snap.items.slice(0, 12))}`
+          windowNote = `；服务端已打开容器窗口，${snap.usedSlots}/${snap.slots} 格占用，内容:${contentsText(snap.items.slice(0, 12), true)}`
             + (snap.items.length > 12 ? `等 ${snap.items.length} 类` : '');
         } else windowNote = '；2 秒内未打开窗口';
       }

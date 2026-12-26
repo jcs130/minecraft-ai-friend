@@ -440,7 +440,7 @@ export function rememberWindow(
     }
     clearStorageMenu(bot, cell);
     const snap = rememberChest(ctx, bot, cell, win as Parameters<typeof containerStacks>[0]);
-    return `。箱里:${contentsText(snap.items)}`;
+    return `。箱里:${contentsText(snap.items, true)}`;
   }
   if (FURNACE_KINDS.has(blockName)) {
     const state = { input: slotStack(win, 0), fuel: slotStack(win, 1), output: slotStack(win, 2) };

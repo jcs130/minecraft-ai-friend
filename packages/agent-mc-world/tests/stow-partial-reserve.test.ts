@@ -9,7 +9,9 @@ import { rememberWindow, refreshObservedWindow } from '../core/containers.ts';
 import { ChestBook } from '../core/chests.ts';
 import { skillMenuClick } from '../core/skills-menu.ts';
 import { planStowTransfer } from '../core/inventory-transfer.ts';
-import { skillStow } from '../core/skills-container.ts';
+import { skillStow, skillTake } from '../core/skills-container.ts';
+import { precheckStep } from '../core/precheck.ts';
+import { storageSelectorHint } from '../core/inventory.ts';
 import { skillOrganize } from '../core/skills-organize.ts';
 import { installInventoryClickSync, inventoryClickState } from '../core/inventory-click-sync.ts';
 import { installInventoryWindowSyncGuard } from '../core/inventory-window-sync.ts';
@@ -281,3 +283,62 @@ it('rejects a stale physical window after a native world switch with the same di
   expect(win.slots[5]?.name).toBe('feather');
   expect(count()).toBe(1);
 }, 10000);
+
+it.each(['1.21.1','1.21.11'])('preserves copyable chest IDs and distinguishes a wrong ID from a shortage (%s)', async version => {
+  const {bot,ctx,opens} = rig(0,version);
+  bot.entities = {};
+  const pos = {x:1,y:64,z:0};
+  const book = new ChestBook(null).forRealm('test/shard');
+  ctx.chests = book;
+  const Item = mf('prismarine-item')(bot.registry);
+  const open = bot.openContainer;
+  bot.openContainer = async (block: any) => {
+    const win = await open(block);
+    for (let i = 0; i < win.inventoryStart; i++) win.updateSlot(i, null);
+    if (block.position.x === 1) {
+      win.updateSlot(0, new Item(bot.registry.itemsByName.cooked_beef.id, 5));
+      win.updateSlot(1, new Item(bot.registry.itemsByName.cod.id, 2));
+    }
+    return win;
+  };
+  const win = await bot.openContainer({position:pos});
+  const line = rememberWindow(bot,ctx,pos,'chest',win);
+  expect(line).toContain('牛排(cooked_beef)×5');
+  expect(line).toContain('(cod)×2');
+  win.close();
+  const remaining = () => book.latestContents('overworld',pos)?.items.find(i => i.name === 'cooked_beef')?.count;
+  const qty = () => bot.inventory.items().find((it: any) => it.name === 'cooked_beef')?.count ?? 0;
+  const deps = {resolve:()=>null,blockAt:()=>null,chests:book} as any;
+  const typo = {skill:'take',item:'beef_cooked',count:3} as const;
+  expect(precheckStep(bot,typo,deps)).toMatchObject({level:'soft',text:expect.stringContaining('cooked_beef')});
+  expect(precheckStep(bot,{...typo,skill:'stow'},deps)).toMatchObject({level:'hard',text:expect.stringContaining('cooked_beef')});
+  expect(opens).toEqual([1]);
+  await expect(skillTake(bot,typo,ctx)).rejects.toThrow('cooked_beef');
+  const menu = await bot.openContainer({position:pos});
+  const invalid = await skillTake(bot,{...typo,from:'open'},ctx).catch((e: Error) => e);
+  expect(invalid).toBeInstanceOf(Error);
+  expect((invalid as Error).message).toContain('cooked_beef');
+  expect((invalid as Error).message).not.toContain('包里已有该物品×0');
+  if (bot.currentWindow === menu) menu.close();
+  expect(qty()).toBe(0);
+  expect(remaining()).toBe(5);
+  expect(bot.currentWindow).toBeNull();
+  await skillTake(bot,{...typo,item:'cooked_beef'},ctx);
+  expect(qty()).toBe(3);
+  expect(remaining()).toBe(2);
+});
+
+it('does not redirect an exact selection, suffix family, mod ID, block, or ambiguous transposition', () => {
+  const withIds = (...names: string[]) => ({
+    registry: { itemsByName:Object.fromEntries(names.map(name=>[name,{}])), blocksByName:{stone_wall:{}} },
+  }) as any;
+  const bot = withIds('cooked_beef','wall_stone','red_wool','wool_red','small_red_wool',
+    'red_oak_log','oak_red_log','dark_oak_fence','fence_oak','spruce_boat','oak_fence');
+  for (const key of ['cooked_beef','mod:beef_cooked','stone_wall','red_wool','log_red_oak','minecraft:oak_fence','']) {
+    expect(storageSelectorHint(bot,key)).toBe('');
+  }
+  expect(storageSelectorHint(withIds('oak_fence','oak_dark_fence','fence_dark'),'dark_fence')).toBe('');
+  expect(storageSelectorHint(withIds('red_carpet','red_red_carpet'),'red_carpet')).toBe('');
+  expect(storageSelectorHint({} as any,'beef_cooked')).toBe('');
+  expect(storageSelectorHint(bot,'minecraft:boat_spruce')).toContain('spruce_boat');
+});

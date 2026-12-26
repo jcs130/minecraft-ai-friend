@@ -229,6 +229,7 @@ import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-bluep
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
 import { observedOutput, unresolvedOutput } from './goal-output.ts';
+import { GoalTaskReviews } from './goal-task-review.ts';
 import { placementJudgmentIssue } from './goal-placement.ts';
 
 import {
@@ -4528,6 +4529,7 @@ export class MinecraftWorld implements World {
     this.methods.stop('Minecraft World 已停止');
     this.methodTerminals.clear();
     this.taskReadouts.clear();
+    this.goalReviews = undefined;
     this.projectExecutions=undefined;
     this.routeLegs?.clear();
     this.clearLocalRoute();
@@ -9996,7 +9998,13 @@ export class MinecraftWorld implements World {
           ...waitingTasks.slice(0, 2).map((w) => `排队任务#${w.id}「${w.label}」`),
         ];
         const task=activeMutating ?? waitingTasks[0];
-        if(task)onPending?.(task.id);
+        if (task) {
+          onPending?.(task.id);
+          const bot = this.bridge?.bot;
+          if (bot?.entity && this.bridge?.connected && this.goalLoadedRealm === this.realmKey() && this.goalWorld()) {
+            (this.goalReviews ??= new GoalTaskReviews()).wait(targetGoal, op.step, task.id, this.goalProbeContext(bot));
+          }
+        }
         return `#${op.slot} 第 ${op.step} 步暂不能登记完成判断：身体队列还有未完成动作（${pending.join('、')}）。请先等待终态回执并核验现场结果后再登记 milestone，禁止在行动未落地前提前勾选完成。`;
       }
     }
@@ -10035,6 +10043,21 @@ export class MinecraftWorld implements World {
       return this.placementSupply(remaining).text;
     }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined, () => { applied = true; onAccepted?.(); },
       this.bridge?.bot?.registry?.itemsByName);
+    if (this.goalReviews) {
+      if (applied && 'slot' in op) {
+        const goal = table.list.find(g => g.slot === op.slot);
+        if (goal) this.goalReviews.forget(goal);
+      }
+      // A second proposal can otherwise hide an unrecorded earlier result.
+      // Show it under its own slot without guessing whether the goals coincide.
+      if (op.kind === 'query' || (op.kind === 'done' && !applied) || (op.kind === 'add' && applied)) {
+        for (const goal of table.list) {
+          if (op.kind === 'done' && op.slot !== goal.slot) continue;
+          const review = this.taskReview(goal);
+          if (review) receipt += '\n' + review;
+        }
+      }
+    }
     // Inferred shortages still require a measured deficit on this exact revision.
     // Never clear a mixed access, party, safety or placement hold on stock alone.
     if (applied && op.kind === 'block' && (op.blockerKind === 'material_shortage' ||
@@ -10492,6 +10515,17 @@ export class MinecraftWorld implements World {
     };
   }
 
+  private goalReviews?: GoalTaskReviews;
+  private taskReview(goal: MinecraftGoal, notifyContext?: GoalProbeContext) {
+    if (!this.goalReviews?.has(goal) || !this.executor || !this.bridge?.connected || !this.goalWorld()) return;
+    // A waiting successor can consume the products. Let the queue settle
+    // before presenting current stock next to the original terminal deltas.
+    const q = this.executor.status();
+    if (q.running || q.waiting?.length) return;
+    const ctx = notifyContext ?? this.goalInventoryContext();
+    if (ctx) return this.goalReviews.read(goal, ctx, this.taskReadouts, !!notifyContext);
+  }
+
   private readonly satisfiedHold = new WeakMap<MinecraftGoal, string>();
   private readonly reviewedSupply = new WeakMap<MinecraftGoal, string>();
 
@@ -10533,6 +10567,10 @@ export class MinecraftWorld implements World {
       }
       if (goal.status === 'paused' || (goal.status === 'blocked' && !goal.plan.steps.some(s => s.blocker))) continue;
       const coordinated = coordinateGoalPlan(goal.plan, ctx);
+      if (notifyHeld && this.goalReviews) {
+        const review = this.taskReview(goal, ctx);
+        if (review) notices.push(review);
+      }
       if (coordinated.transitions.some(transition => transition.kind === 'advance')) goal.lastProgressAt = ctx.observedAt;
       if (coordinated.transitions.some((transition) => transition.kind === 'advance' || transition.kind === 'regress')) {
         moved = true;
@@ -13627,6 +13665,7 @@ export class MinecraftWorld implements World {
     this.unresolvedFailure = undefined;
     this.proofReader = undefined;
     this.taskReadouts?.clear();
+    this.goalReviews = undefined;
     this.lastSummaryTerminal = undefined;
     this.taskProgressReading?.clear();
     this.taskProgressStallState = null;
