@@ -88,3 +88,39 @@ it.each(['throws-before-write', 'socket-closed', 'unrelated-face'] as const)(
     expect(error.message).not.toContain('已发送放置');
   },
 );
+
+it('front-loads already correct, new and unresolved counts before a long per-cell list',async()=>{
+  vi.useFakeTimers(); const r=rig();
+  const anchors:[number,number,number][]=[];
+  for(let x=-1;x<=1;x++)for(let z=-2;z<=0;z++){
+    anchors.push([x,70,z]);
+    r.set(new Vec3(x,69,z),'stone');
+    if(x!==0||z===-2)r.set(new Vec3(x,70,z),'dirt');
+  }
+  const record=vi.fn();
+  const run=skillBuild(r.bot,{skill:'build',anchors,material:'dirt'}, {...r.ctx,recordObservation:record});
+  await vi.runAllTimersAsync();
+  const text=await run;
+  expect(text.slice(0,96)).toContain('已有7格，新增2格，未确认0格');
+  expect(record.mock.lastCall?.[0]).toMatchObject({placedCells:2,alreadyCells:7,requestedCells:9,unconfirmedCells:0});
+  expect(r.bot.placeBlock).toHaveBeenCalledTimes(2);
+  expect(r.ctx.partial).not.toHaveBeenCalled();
+});
+
+it.each(['occupied','unknown'] as const)('keeps a mixed %s cell out of completion when all other placements succeeded',async problem=>{
+  vi.useFakeTimers(); const r=rig();
+  const at=new Vec3(-1,70,0);
+  r.set(at,'bedrock');r.set(new Vec3(1,69,0),'stone');
+  if(problem==='unknown'){
+    const blockAt=r.bot.blockAt.bind(r.bot);
+    r.bot.blockAt=(p:Vec3)=>p.equals(at)?null:blockAt(p);
+  }
+  const record=vi.fn();
+  const run=skillBuild(r.bot,{skill:'build',anchors:[[-1,70,0],[1,70,0]],material:'dirt'},{...r.ctx,recordObservation:record});
+  await vi.runAllTimersAsync();
+  const text=await run;
+  expect(text.slice(0,96)).toContain('已有0格，新增1格，未确认1格');
+  expect(record.mock.lastCall?.[0]).toMatchObject({placedCells:1,alreadyCells:0,requestedCells:2,unconfirmedCells:1});
+  expect(r.ctx.partial).toHaveBeenCalledWith(expect.stringContaining(problem==='unknown'?'未加载':'占格'));
+  expect(r.bot.placeBlock).toHaveBeenCalledTimes(1);
+});

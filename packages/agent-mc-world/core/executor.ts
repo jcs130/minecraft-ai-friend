@@ -247,7 +247,7 @@ import {
 } from './skills-interact.ts';
 import { skillOrganize } from './skills-organize.ts';
 import {
-  LAPIS, cursorTossIssue, goalSurplusIssue, protectedTossItem, reacquiredTossNote, skillBrew, skillCompact, skillEnchant, skillPickup, skillSmelt, skillStow, skillTake, skillToss,
+  LAPIS, carriedTakeNote, cursorTossIssue, goalSurplusIssue, protectedTossItem, reacquiredTossNote, skillBrew, skillCompact, skillEnchant, skillPickup, skillSmelt, skillStow, skillTake, skillToss,
   skillTransit, PORTAL_BLOCKS,
 } from './skills-container.ts';
 import {
@@ -3785,7 +3785,7 @@ export class Executor {
         const pos = bot.entity.position;
         const feet = target.x === Math.floor(pos.x) && target.y === Math.floor(pos.y) && target.z === Math.floor(pos.z);
         const cue = feet ? '这里是自己脚下的格子。query_anchor 是观察原点，不能据此认定箱位。' : '';
-        return { text: `目标格 (${target.x},${target.y},${target.z}) 当前是${zhName(block.name)}，不是可取物容器。${cue}${this.storageAlternativeNote(bot, target, 'take')}；本单不入队，原队列保留`,
+        return { text: `目标格 (${target.x},${target.y},${target.z}) 当前是${zhName(block.name)}，不是可取物容器。${index === 0 ? carriedTakeNote(bot, step.item, step.pick) : ''}${cue}${this.storageAlternativeNote(bot, target, 'take')}；本单不入队，原队列保留`,
           retryAfterMs: 8_000, step, proof: 'not-container' };
       }
       if (!step.item) continue;
@@ -4283,7 +4283,7 @@ export class Executor {
     if (this.task || this.queue.length > 0 || this.frozen) return null;
     const bot = this.opts.getBot();
     const held = bot?.inventory?.items();
-    if (!held || held.length < 36) return null;
+    if (!bot || !held || held.length < 36 || bot.currentWindow || bot.inventory.selectedItem || !inventoryReadConfirmed(bot)) return null;
     const preservesCapacity = (part: SkillCall): boolean => {
       if ('dryRun' in part && part.dryRun) return true;
       if (part.skill === 'chat') return !part.text.trimStart().startsWith('/');
@@ -4294,9 +4294,11 @@ export class Executor {
       // A consuming, moving or custom-item operation makes later capacity unknown.
       // Its success does not promise a free slot; the actual transfer checks the window.
       if (steps.slice(0, index).some((part) => !preservesCapacity(part))) continue;
-      const canMerge = held.some((item) => item.name === step.item
-        && item.count < (item.stackSize ?? 1));
+      const canMerge = held.some((item) => matchItemName(step.item!, item.name, bot.registry)
+        && item.count < (item.stackSize ?? bot.registry?.itemsByName?.[item.name]?.stackSize ?? 1));
       if (!canMerge) {
+        const carried = carriedTakeNote(bot, step.item, step.pick);
+        if (carried) return `随身 36/36 格已满，${carried}若确定还要另取，先存放或用完一格。第 ${index + 1} 步没有可合并的堆，本单不入队，原队列保留。`;
         return `随身 36/36 格已满，${zhName(step.item)}没有可合并的现有堆；第 ${index + 1} 步取物一定放不进背包。先存放、用完或整堆丢弃一格低价值物品，确认出现空格后再单独开窗取物；只丢一件堆叠物不会腾格。原队列保留`;
       }
     }

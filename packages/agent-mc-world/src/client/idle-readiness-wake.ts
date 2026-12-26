@@ -109,6 +109,18 @@ export class IdleReadinessWakePolicy {
         !q || q.observedAt!==b.observedAt || q.running!==null || q.hold!==null || q.waiting?.length!==0) return;
     const partner=w.collaborationWait ?? r.collaboration;
     if (partner && partner.phase!=='defer') return;
+    // Absence of a goal in filtered facts proves nothing. Only a positive
+    // same-sample empty-board reading can extend continuous play. Share the
+    // existing 120/300 s budget. No polling, no dispatch, no renewal.
+    const after=w.solo?.afterTask;
+    const free=after!==undefined;
+    if (free && (!continuous || !Number.isSafeInteger(after) || after<=0 || this.recoveryIndex>=2
+        || (this.recoveryScope && this.recoveryScope!==JSON.stringify([facts.world.key,b.scopeId]))
+        || partner || w.goal || w.preparation || w.recheck || w.intention || w.project || w.bodyReady
+        || w.blockedBuild || w.projectHold || w.parked || w.obstacle || w.inactiveMix
+        || w.admissionReview?.length || w.independentWhileDeferred?.length || r.afterBlock
+        || r.goalBoardFull || r.pausedGoalsOnly || r.blockedGoalsOnly?.length
+        || r.admissionReview?.length || r.inactiveMixGoals)) return;
     // A verified comparison can inform the existing bounded recovery pulses
     // without equating a revised, still-blocked goal with free time.
     if (w.recheck?.stock && !w.project) {
@@ -121,11 +133,12 @@ export class IdleReadinessWakePolicy {
       return {attempt:++this.recoveryIndex, note:'遵守停手和等候约定。'+note+
         '若被困，先换路线或核实本服允许的返程方式，按实际位移确认。'};
     }
-    if (!w.goal && !w.project && !w.obstacle && !w.inactiveMix && !w.preparation && !w.parked &&
+    if (!free && !w.goal && !w.project && !w.obstacle && !w.inactiveMix && !w.preparation && !w.parked &&
         !w.admissionReview?.length && !w.independentWhileDeferred?.length && !w.blockedBuild && !partner && !w.bodyReady) return;
     const prep=w.preparation;
     const steps=prep?.steps.slice(0,2);
-    const focus=partner?'队友尚未就绪，保留约定，不重发邀请。':
+    const focus=free?'任务 #'+after+' 已结束，当前目标板为空，不自动恢复已撤销目标。':
+      partner?'队友尚未就绪，保留约定，不重发邀请。':
       w.goal?'保留 #'+w.goal.slot+'，同一步没有身体进展。':'保留暂缓事项，未见变化不重复验收。';
     const choice = renewal ?? (!w.goal && !partner ? leisureChoice(w) : undefined);
     const option=steps?.length && !partner && !r.pausedGoalsOnly

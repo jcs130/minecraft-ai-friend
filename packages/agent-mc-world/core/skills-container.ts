@@ -55,6 +55,7 @@ import {
   detectNestedContainerMenu, formatNestedContainerMenuHint, stowToNestedContainerMenu, takeFromNestedContainerMenu,
   type NestedContainerMenu, type NestedSightedMatch,
 } from './nested-container-menu.ts';
+import { carriedBoatUseHint } from './water-voyage.ts';
 import { containerReadConfirmed, inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { withdrawStack } from './container-withdraw.ts';
 import { observedEntity } from './perception-sight.ts';
@@ -2016,6 +2017,16 @@ async function openChestMinecart(
   return openEntityStorageWindow(bot, cart, ctx);
 }
 
+export function carriedTakeNote(bot: Bot, item?: string, pick?: string): string {
+  // Never infer carried stock from a container, aliases or the cursor. The
+  // requested transfer is still allowed when room exists for another item.
+  if (!item || bot.currentWindow || heldInventoryCursor(bot) || !inventoryReadConfirmed(bot)
+    || !Object.hasOwn(bot.registry?.itemsByName ?? {}, item)) return '';
+  const matches = itemPredOf(bot, item, pick);
+  const n = invCount(bot, (name, stack) => name === item && matches(name, stack));
+  return n ? '随身已有 ' + item + '×' + n + '，take 是从容器另取。' + carriedBoatUseHint(item) : '';
+}
+
 export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'take' }>, ctx: SkillContext): Promise<string> {
   if (call.from === 'open') return takeFromOpenWindow(bot, call, ctx);
   if (call.at) return skillTakeAt(bot, call, ctx);
@@ -2024,7 +2035,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
   const pred = itemPredOf(bot, item, call.pick);
   const found = findContainers(bot, 32);
   const carts = findChestMinecarts(bot, 32);
-  if (found.length === 0 && carts.length === 0) throw noContainerNearby(bot, ctx);
+  if (found.length === 0 && carts.length === 0) throw noContainerNearby(bot, ctx, carriedTakeNote(bot, item, call.pick));
   // 运输矿车会动,不进容器账本,排在箱子后面
   const ordered: Array<(typeof found)[number] & { entity?: BotEntity }> = [
     ...orderForTake(found, ctx, bot, item), ...carts,

@@ -5,7 +5,7 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
-import { heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict } from './goal-materials.ts';
+import { heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -3285,6 +3285,22 @@ export class MinecraftWorld implements World {
         !idleWork.furnace && !idleWork.collaborationWait && (idleWork.inactiveMix || idleWork.obstacle || idleWork.independentWhileDeferred?.length)) {
       const item = leisureItem(this.bridge?.bot ?? undefined, snap, observedAt);
       idleWork = {...idleWork, solo:{night:isNight(snap.timeOfDay), ...(item ? {item} : {})}};
+    }
+    // An empty board is different from work hidden by a hold or a missing
+    // snapshot. Expose it only after a recent successful body task, never
+    // on login, cancellation, during another commitment, or across worlds.
+    if (bot && idleAndFree && !idleWork && !goals.length && !this.goals().list.length &&
+        !pendingBills.size && !projects.length && !attention.cue && !attention.deferred &&
+        !attention.collaboration && !parts.some(p=>p.key==='commitments'||p.key==='projectRecovery') &&
+        !readiness.meal && !readiness.engaging && !readiness.submerged &&
+        !snap.cursorItem && !bot.currentWindow && !bot.inventory?.selectedItem &&
+        snap.invSynced && inventoryReadConfirmed(bot) && readWorldIdentity(bot).key &&
+        this.goalLoadedRealm===this.realmKey() &&
+        last?.kind==='done' && last.taskId && observedAt>=last.at && observedAt-last.at<=600_000) {
+      const item=leisureItem(bot,snap,observedAt);
+      idleWork={sampledAtMs:observedAt,solo:{
+        afterTask:last.taskId,night:isNight(snap.timeOfDay),...(item?{item}:{}),
+      }};
     }
     const observedJourney = this.journeyObserver.reading(this.journeyScope(), String(this.connectionGeneration));
     const journey = observedJourney && running?.travel && observedJourney.journey.taskId === running.id
@@ -7645,11 +7661,14 @@ export class MinecraftWorld implements World {
           const shortage=unmet.length?'。本步随身实测 '+unmet.slice(0,3)
             .map(r=>r.item+' '+r.carried+'/'+r.required+' 缺'+r.missing).join('、')+
             (change?'。'+recipeStockText(change):'，先核取或补足，库存变化前勿重交。'):'';
+          const point=g && !rejectedByPack && !this.bridge?.bot?.inventory?.selectedItem &&
+            (op.kind==='done'||op.kind==='milestone') && result.data?.status!=='waiting_for_task' &&
+            pending?.verify?.[0]?.source==='block' ? pendingPlacementReading(g,this.goalInventoryContext()) : undefined;
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
-            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96)+shortage,
-            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(unmet.length?{unmetInventory:unmet}:{})}}:{}),
+            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96)+shortage+(point?.text??''),
+            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(unmet.length?{unmetInventory:unmet}:{}),...(point?{placementReading:point.data}:{})}}:{}),
             feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind,
               ...(result.data?.status==='waiting_for_task'?{terminalNoRetry:true as const}:{}) } };
         }

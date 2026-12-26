@@ -361,7 +361,7 @@ function precheckSlots(bot: Bot, call: SkillCall): PrecheckNote | null {
     const need = slotsNeeded(bot, item, count);
     if (need <= free) return null;
     const craftFullHint = free === 0 && call.skill === 'craft'
-      ? '；只丢部分数量不会腾格，须整组丢弃至少 1 格杂物或先 stow 进箱子'
+      ? '；这是合成前估计，放工作台或用尽原料也能腾格，等结算后再核对。若仍缺格先 stow，确需丢时整组丢弃至少 1 格杂物'
       : '';
     return {
       level: 'soft',

@@ -391,3 +391,15 @@ it('keeps historical personal totals separate from provenance and permits no cro
   }
   expect(heldInventoryChecks([base],{...ctx,world:{inventory:()=>new Map(),inventoryReady:()=>false}})).toEqual([]);
 });
+
+it('reads exact quantity-first material names without inferring demand or bag count from the title',()=>{
+  const goals=[goal({text:'补制图材料：找3根甘蔗',plan:{steps:[],readyAnnounced:false}})];
+  const registry={sugar_cane:{},wheat:{}};
+  for(const n of [0,2,7]){
+    expect(goalStockReadings(goals,registry,new Map([['sugar_cane',n],['wheat',12]])))
+      .toEqual([{item:'sugar_cane',carried:n,slots:[1]}]);
+  }
+  expect(goalStockReadings(goals,registry,undefined)).toEqual([]);
+  expect(goalStockReadings(goals,{wheat:{}},new Map())).toEqual([]);
+  expect(goalRequirements(goals,()=>true,()=>undefined)).toEqual([]);
+});

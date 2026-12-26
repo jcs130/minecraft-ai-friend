@@ -406,3 +406,120 @@ describe('temporary material shortage goal preservation', () => {
     expect(acceptedIdleWork('mc_body', { op: 'stop' }, acceptedReceipt)).toBe(false);
   });
 });
+
+it.each([['找3根甘蔗','找3根甘蔗'], ['沿北岸找3根甘蔗','沿河边找并采集3根甘蔗']])(
+  'retains measured %s → %s across a route edit, duplicate submission and restore', (title,nextTitle) => {
+  const t:GoalTable={list:[]}, items={sugar_cane:{}, wheat:{}};
+  const apply=(input:Record<string,unknown>)=>{
+    const op=parseGoal(input,t);
+    if('error' in op) throw Error(op.error);
+    return applyGoal(t,op,{day:1,at:1000,realTime:'2026-01-01T00:00:00Z'},
+      undefined,undefined,undefined,undefined,undefined,undefined,undefined,items);
+  };
+  const text='补制图材料：'+title;
+  const verify={source:'inventory',item:'sugar_cane',count:'>=3'};
+  apply({add:{text,target:'补制图材料：找3根甘蔗',plan:[{do:'沿岸寻找',verify},{do:'核对收获',judgment:'已入包'}]}});
+  const route={text:'补制图材料：'+nextTitle,reason:'改走另一条河岸',slot:1,expectedRevision:1,
+    plan:[{do:'找到河岸',judgment:'河流可见'},{do:'沿岸寻找',judgment:'找到甘蔗'}]};
+  const receipt=JSON.parse(apply({revise:route}));
+  expect(receipt.retainedInventory).toEqual({item:'sugar_cane',required:3});
+  expect(receipt.after.plan.steps[2].verify).toEqual([{...verify,count:{op:'>=',n:3}}]);
+  expect(route.plan).toHaveLength(2);
+  t.list=restoreGoalCheckpoint(createGoalCheckpoint(scope,t.list),scope);
+  expect(t.list[0].plan.steps[2].state).toBe('pending');
+  const duplicate=JSON.parse(apply({revise:{...route,expectedRevision:2}}));
+  expect(duplicate.kind).toBe('goal-unchanged');
+  expect(t.list[0].revision).toBe(2);
+  for(const step of [1,2])apply({milestone:{slot:1,step,judgment:'现场已见'}});
+  expect(apply({done:1})).toContain('还不能结案');
+  expect(t.list).toHaveLength(1);
+  const released=JSON.parse(apply({revise:{...route,expectedRevision:2,target:null,reason:'取消材料要求，只查分布'}}));
+  expect(released.retainedInventory).toBeUndefined();
+  expect(released.after.plan.steps).toHaveLength(2);
+});
+
+it.each(['制图路线','核对3根甘蔗','做3张纸','找4根甘蔗','找3根甘蔗后做纸','找3根未知甘蔗','沿路不用找3根甘蔗'])('does not invent an end stock check for %s', text=>{
+  const t:GoalTable={list:[]};
+  const apply=(input:Record<string,unknown>)=>{
+    const op=parseGoal(input,t);
+    if('error' in op) throw Error(op.error);
+    return applyGoal(t,op,{day:1,at:1000,realTime:'2026-01-01T00:00:00Z'},
+      undefined,undefined,undefined,undefined,undefined,undefined,undefined,{sugar_cane:{},paper:{}});
+  };
+  apply({add:{text,plan:[{do:'备料',verify:{source:'inventory',item:'sugar_cane',count:'>=3'}}]}});
+  const receipt=JSON.parse(apply({revise:{text,slot:1,expectedRevision:1,reason:'改走其他路线',plan:[{do:'记录',judgment:'标注位置'}]}}));
+  expect(receipt.retainedInventory).toBeUndefined();
+  expect(receipt.after.plan.steps).toHaveLength(1);
+});
+
+describe('visible pending placement on an unsuccessful goal check', () => {
+  async function withCell(
+    version: string,
+    run: (h: ReturnType<typeof methodHarness>, w: any, call: (args: Record<string,unknown>)=>Promise<any>)=>Promise<void>,
+  ) {
+    const h = methodHarness(version);
+    try {
+      const w = h.world as any;
+      installWorldIdentity(h.bot as never);
+      (h.bot._client as any).emit('login',{worldName:'minecraft:overworld'});
+      w.goalLoadedRealm = w.realmKey();
+      w.bridge.invSynced = true;
+      h.bot.inventory.items = (()=>[{name:'oak_planks',count:1},{name:'oak_planks',count:2}]) as never;
+      h.set(1,64,0,'oak_log');
+      const mcGoal = w.tools().find((t:any)=>t.name==='mc_goal');
+      const call=(args:Record<string,unknown>)=>mcGoal.handler(args,{} as never);
+      const added=await call({add:{text:'补齐小路',plan:[
+        {do:'铺木板',verify:{source:'block',at:[1,64,0],is:'oak_planks'}},
+        {do:'核实通行',judgment:'确认通路可走'},
+      ]}});
+      expect(added.failed).not.toBe(true);
+      await run(h,w,call);
+    } finally { h.close(); }
+  }
+
+  const claim={milestone:{slot:1,step:1,judgment:'已经铺好木板'}};
+  it.each(['1.21.1','1.21.11'])('pairs current visible cell with confirmed stock on %s without accepting a claim', async version=>{
+    await withCell(version,async (h,w,call)=>{
+      const result=await call(claim);
+      expect(result.failed).toBe(true);
+      expect(result.data).toMatchObject({goalCompleted:false,changed:false,placementReading:{
+        at:[1,64,0],actual:'oak_log',expected:'oak_planks',carried:3,
+      }});
+      expect(result.text).toContain('当前格 (1,64,0) 是 oak_log');
+      expect(result.text).toContain('随身 oak_planks 3');
+      expect(result.text).not.toMatch(/挖掉|拆掉/);
+      h.bot.inventory.items=(()=>[]) as never;
+      h.set(1,64,0,'air');
+      const check=await call({done:1});
+      expect(check.data).toMatchObject({goalCompleted:false,placementReading:{actual:'air',carried:0}});
+      expect(check.text).toContain('随身 oak_planks 0');
+      expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+    });
+  });
+
+  it('withholds the paired reading across a blind cell, cursor, unsynced bag, and different realm', async ()=>{
+    await withCell('1.21.11',async (h,w,call)=>{
+      const read=async()=> (await call(claim)).data?.placementReading;
+      expect(await read()).toMatchObject({carried:3});
+      const pos=h.bot.entity.position;
+      const originalX=pos.x;
+      pos.x=-2.5;
+      for (const y of [64,65,66]) h.set(0,y,0,'stone');
+      expect(await read()).toBeUndefined();
+      for (const y of [64,65,66]) h.set(0,y,0,'air');
+      pos.x=originalX;
+      expect(await read()).toMatchObject({actual:'oak_log',carried:3});
+      const inv=h.bot.inventory as any;
+      inv.selectedItem={name:'oak_planks',count:64};
+      expect(await read()).toBeUndefined();
+      inv.selectedItem=null;
+      w.bridge.invSynced=false;
+      expect(await read()).toBeUndefined();
+      w.bridge.invSynced=true;
+      expect(await read()).toMatchObject({carried:3});
+      (h.bot._client as any).emit('respawn',{worldState:{name:'test:beta'}});
+      expect(await read()).toBeUndefined();
+      expect(w.goalTable().list).toHaveLength(0);
+    });
+  });
+});
