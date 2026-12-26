@@ -77,7 +77,7 @@ export function naturalSightingTarget(plan: MinecraftGoal['plan'], index: number
   const rule = step.judgment.normalize('NFKC').trim().toLowerCase();
   if (!/天然|自然生成|\bnatural(?:ly)?\b/u.test(rule) || /或|是否|能否|若|无需|不要求|任选|\b(?:or|if|whether)\b/u.test(rule)) return;
   // Match the stated target exactly (oak and dark oak are different).
-  const target = /^(?:亲眼|现场|实际)?(?:看到|见到|看见|发现|目击|找到|定位)(?:了)?(?:天然(?:生成的?)?|自然生成的?)?(?:的)?\s*(?:minecraft:)?([\u3400-\u9fff]{1,20}?)(?=并|[,。;、\s]|$)/u.exec(rule)?.[1];
+  const target = /^(?:亲眼|现场|实际)?(?:看到|见到|看见|发现|目击|找到|定位)(?:了)?(?:可(?:采集|砍伐)的?)?(?:天然(?:生成的?)?|自然生成的?)?(?:的)?\s*(?:minecraft:)?([\u3400-\u9fff]{1,20}?)(?=并|[,。;、\s]|$)/u.exec(rule)?.[1];
   const display = zhName(id);
   if (target && (target === display || target === display.replace(/原木$/u, '树干'))) return id;
   if (/^(?:亲眼|现场|实际)?(?:看到|见到|看见|发现|目击|找到|定位)|^(?:see|spot|find|locate)\b/u.test(rule)

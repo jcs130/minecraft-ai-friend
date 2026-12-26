@@ -67,3 +67,16 @@ it('leaves ambiguous surveys, alternatives and non-positive bag probes alone',()
   second.verify[0].count.n=0;
   expect(naturalSightingTarget(plan,0)).toBeUndefined();
 });
+
+it('keeps the gate on a harvestable natural-log sighting when the plan has earlier supply steps',()=>{
+  const r=setup();
+  r.plan.steps[0].judgment='找到可采集的天然云杉原木';
+  expect(naturalSightingTarget(r.plan,0)).toBe('spruce_log');
+  expect(r.check()).toContain('验收未通过');
+  r.add();
+  expect(r.check()).toContain('verified-path');
+  r.plan.steps.unshift({...r.plan.steps[0],judgment:'核实空位'});
+  expect(naturalSightingTarget(r.plan,1)).toBe('spruce_log');
+  r.plan.steps[1].judgment='找到可砍伐的天然深色橡木原木';
+  expect(naturalSightingTarget(r.plan,1)).toBeUndefined();
+});
