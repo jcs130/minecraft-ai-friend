@@ -879,8 +879,10 @@ export class Bridge {
         const p = bot.entity?.position;
         if (!p || ![p.x, p.y, p.z].every(Number.isFinite)) return;
         this._spawnPositionPending = false;
+        // Match the death and inventory scope at this boundary. Several worlds
+        // can share the same dimension type, and confirmation is deferred.
         if (this.spawnedBot === bot) this.opts.onSpawnPosition?.({ x: p.x, y: p.y, z: p.z,
-          dimension: String(bot.game?.dimension ?? 'overworld') });
+          dimension: worldDimensionOf(bot) });
       });
     });
     const syncClientChatEnabled = () => {
