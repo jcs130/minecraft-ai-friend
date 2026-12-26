@@ -2,7 +2,7 @@ import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery
 import { heldInventoryChecks, heldInventoryText } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
-import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
+import { currentExploration, explorationSummary, matchesExplorationReceipt, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
   confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
@@ -709,6 +709,22 @@ function restText(list: readonly MinecraftGoal[]): string {
   return list.length === 0 ? '别的没有了' : `其余 ${list.length} 条没动`;
 }
 
+// After the first acceptance, currentExploration has already advanced. Use
+// only the saved receipt for a read-only replay, never as fresh evidence.
+export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind:'milestone'}>,
+  world?: string | null): string | undefined {
+  if (goal.slot !== op.slot || (goal.status && goal.status !== 'active')) return;
+  const step = goal.plan.steps[op.step - 1];
+  if (step?.state !== 'judged' || !step.judgment || step.blocker || judgmentNeedsReview(step)) return;
+  const evidence = step.evidence;
+  if (!evidence || !('note' in evidence) || evidence.note !== op.judgment) return;
+  if (evidence.observation) {
+    if (!matchesExplorationReceipt(goal, evidence.observation, world, op.step, op.evidenceId)) return;
+  } else if (op.evidenceId !== undefined) return;
+  const next = goalPlanSummary(goal.plan).next;
+  return '原步骤已登记，无新进展，保留原证据。' + (next ? '下一步 ' + next.do : '需另核验目标。');
+}
+
 // Compare the requested plan, not runtime observations attached to it. A
 // changed rationale or current revision is not a new step or a new attempt.
 function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
@@ -1007,6 +1023,8 @@ export function applyGoal(
     return `#${op.slot} ${op.kind === 'done' ? '还不能结案' : '判断没登记'}：仍有阻塞记录，解除后用 resume 恢复再核验。`;
   }
   if (op.kind === 'milestone') {
+    const prior = recordedMilestone(hit, op, world);
+    if (prior) return prior;
     const sightings = op.evidenceId ? currentExploration(hit, world).filter(e => e.step === op.step) : [];
     const evidence = op.evidenceId && sightings.find(e => e.id === op.evidenceId);
     if (op.evidenceId && !evidence) {

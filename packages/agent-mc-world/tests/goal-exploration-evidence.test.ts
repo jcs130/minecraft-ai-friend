@@ -145,3 +145,28 @@ it('only offers a recorded landmark for the active world and revision after a ma
   goal.revision = (goal.revision ?? 1) + 1;
   expect(call(table, wrong)).not.toContain(milestone.evidenceId);
 });
+
+it('reads back an exact accepted observation after advancing, but never reuses its authority', () => {
+  const { table, goal, milestone } = fixture();
+  expect(call(table, { milestone })).toContain('这次登记');
+  const restored = { list: restoreGoalCheckpoint(createGoalCheckpoint(scope, [goal]), scope) };
+  const before = structuredClone(restored);
+  const op = parseGoal({ milestone }, restored);
+  if ('error' in op) throw Error(op.error);
+  const accepted = vi.fn();
+  const read = applyGoal(restored, op, {at:600, day:null, realTime:'replay'}, undefined, undefined, world, undefined, undefined, undefined, accepted);
+  expect(read).toContain('保留原证据');
+  expect(accepted).not.toHaveBeenCalled();
+  expect(restored).toStrictEqual(before);
+  expect(call(restored, { milestone }, other)).toContain('未登记');
+  expect(call(restored, { milestone:{...milestone, judgment:'A second bell'} })).toContain('未登记');
+  expect(call(restored, { milestone:{...milestone, evidenceId:'1111111111111111'} })).toContain('未登记');
+  expect(restored).toStrictEqual(before);
+  for (const patch of [{revision:4},{realTime:'another goal'},{at:50}]) {
+    const changed = structuredClone(restored);
+    Object.assign(changed.list[0],patch);
+    expect(call(changed, { milestone })).toContain('未登记');
+  }
+  call(restored, {reopen:{slot:1,step:1,reason:'Check again'}});
+  expect(call(restored, { milestone })).toContain('未登记');
+});
