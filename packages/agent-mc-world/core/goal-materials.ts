@@ -15,7 +15,7 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
   const ids=Object.keys(registry).filter(id=>zhName(id)===label);
   return ids.length===1?ids[0]:undefined;
 }
-import { personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, type GoalProbeContext } from './goal-plan.ts';
+import { personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, goalRegionIssue, isStepReady, type GoalProbeContext } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
@@ -703,4 +703,28 @@ export function measuredStockConflict(text:string,plan:MinecraftGoal['plan'],
       return {item,carried:current,claimed:expected};
     }
   }
+}
+
+/** Explain one rejected placement check from the same filtered view used
+ * by the goal verifier. A matching item count is descriptive only: block
+ * states are not recipes and an occupied cell is not permission to dig. */
+export function pendingPlacementReading(goal: MinecraftGoal, ctx?: GoalProbeContext) {
+  if (!ctx?.inventoryRegistry || ctx.inventoryReady?.()!==true || ctx.world.inventoryReady?.()===false ||
+      (goal.status && goal.status!=='active') || goal.recheckHold || goal.evidenceScope ||
+      goal.delivery || goal.projectId || goal.siteId || goal.structureId || goal.blueprint ||
+      goalRegionIssue(goal.plan,ctx.dimension,true)) return;
+  const next=goalPlanSummary(goal.plan).next;
+  if (next?.verify?.length!==1 || !isStepReady(goal.plan,goal.plan.steps.indexOf(next))) return;
+  const p=next.verify[0];
+  if (p.source!=='block' || !Object.hasOwn(ctx.inventoryRegistry,p.is)) return;
+  const cell=ctx.world.cell(...p.at);
+  if (!cell) return;
+  const actual=cell.state.split('[',1)[0];
+  const carried=ctx.world.inventory().get(p.is)??0;
+  if (!actual || !Number.isSafeInteger(carried) || carried<0) return;
+  const data={at:[...p.at],expected:p.is,actual,carried};
+  const hint=actual===p.is ? '此格已相符，不代表整项完工'
+    : !/^(?:(?:cave|void)_)?air$/.test(actual) ? '先核对占格和目标位置'
+    : carried===0 ? '先备料或换方案' : '此格尚未达标';
+  return {data,text:'。当前格 ('+p.at.join(',')+') 是 '+actual+'，要求 '+p.is+'，随身 '+p.is+' '+carried+'。'+hint+'。'};
 }

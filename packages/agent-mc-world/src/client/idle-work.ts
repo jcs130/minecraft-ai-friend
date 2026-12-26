@@ -50,8 +50,9 @@ export interface IdleWorkFacts {
     blocked: readonly number[];
     obstacle?: { slot: number; revision: number; reason: string };
   };
-  /** Fresh carried tools while all current goals are held. No inferred permissions. */
-  solo?: {night:boolean; item?: 'fishing_rod'|'filled_map'|'writable_book'};
+  /** Fresh carried tools for optional work. afterTask is present only on a
+   * confirmed empty board following a completed task. Never grants permission. */
+  solo?: {night:boolean; item?: 'fishing_rod'|'filled_map'|'writable_book'; afterTask?:number};
   /** Sole active goal is temporarily held waiting on a co-op partner with zero solo active goals. */
   collaborationWait?: {
     slot: number;

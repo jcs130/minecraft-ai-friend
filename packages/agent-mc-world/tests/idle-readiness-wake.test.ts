@@ -345,3 +345,93 @@ it('uses the available alternative and respects night even on the first recovery
     expect(cue?.note).not.toContain('有钓竿');
   }
 });
+
+describe('continuous autonomy after the last goal closes',()=>{
+  function started() {
+    const p=new IdleReadinessWakePolicy({initialIdleMs:10_000,retryAfterCueMs:20_000,recheckAfterRetryMs:25_000});
+    expect([0,10_000,30_000].map(nowMs=>p.sample({nowMs,ready:true,busy:false}))).toEqual([null,'initial','retry']);
+    return p;
+  }
+  function reading(at:number):any {
+    return {world:{key:'test:river'},performanceActivity:{mode:'idle',scopeId:'player',observedAt:at},
+      liveQueue:{observedAt:at,running:null,hold:null,waiting:[]},readiness:{at,gates:[]},
+      idleWork:{sampledAtMs:at,solo:{night:false,item:'fishing_rod',afterTask:43}}};
+  }
+  it('allows two advisory decisions on existing samples and never auto-repeats a dropped goal',()=>{
+    const p=started();
+    const pulse=(at:number)=>p.takeIdleRecovery(reading(at),at,true,true);
+    expect(pulse(119_999)).toBeUndefined();
+    expect(p.takeIdleRecovery(reading(120_000),120_000,true)).toBeUndefined();
+    const first=pulse(120_000);
+    expect(first?.attempt).toBe(1);
+    expect(first?.note).toContain('目标板为空');
+    expect(first?.note).toContain('钓竿');
+    expect(first?.note).toContain('停手');
+    expect(pulse(299_999)).toBeUndefined();
+    const second=reading(300_000);
+    second.idleWork.solo={afterTask:43,night:true};
+    const again=p.takeIdleRecovery(second,300_000,true,true);
+    expect(again?.note).toContain('天黑');
+    expect(again?.attempt).toBe(2);
+    expect(pulse(600_000)).toBeUndefined();
+    expect(pulse(1_400_000)).toBeUndefined();
+    p.reset();
+    expect(pulse(2_000_000)).toBeUndefined();
+  });
+
+  it('does not infer permission from a missing board, mixed controls, stale readings, or holds',()=>{
+    const p=started(), at=120_000;
+    for(const patch of [
+      {idleWork:{sampledAtMs:at}}, {idleWork:{sampledAtMs:at,solo:{night:false}}},
+      {idleWork:{sampledAtMs:at,solo:{afterTask:-3}}},
+      {idleWork:{...reading(at).idleWork,projectHold:{slot:2,revision:1}}},
+      {idleWork:{...reading(at).idleWork,goal:{slot:2}}},
+      {idleWork:{...reading(at).idleWork,sampledAtMs:at-1}},
+      {performanceActivity:{...reading(at).performanceActivity,mode:'travel'}},
+      {liveQueue:{...reading(at).liveQueue,waiting:[3]}},
+      ...[{collaboration:{phase:'defer'}},{submerged:true},{windowId:0},{engaging:'mob'},{escaping:true},
+        {pausedGoalsOnly:true},{blockedGoalsOnly:[2]},{meal:{pending:true}},{gates:[{tool:'mc_do',busy:true}]}]
+        .map(value=>({readiness:{at,...value}})),
+    ]) expect(p.takeIdleRecovery({...reading(at),...patch},at,false,true)).toBeUndefined();
+    expect(p.takeIdleRecovery(reading(at),at+11_000,true,true)).toBeUndefined();
+    expect(p.takeIdleRecovery(reading(at),at,false,true)?.attempt).toBe(1);
+    const changed=reading(300_000);
+    changed.world.key='test:lake';
+    expect(p.takeIdleRecovery(changed,300_000,false,true)).toBeUndefined();
+  });
+
+  it.each(['1.21.1','1.21.11'])('exposes the confirmed empty board from the native %s body only after completed work',async version=>{
+    const {methodHarness}=await import('./method-harness.ts');
+    const {installWorldIdentity}=await import('../core/world-scope.ts');
+    const h=methodHarness(version);
+    const detach=installWorldIdentity(h.bot as never);
+    try {
+      const w=h.world as any;
+      h.bot._client.emit('login',{worldState:{name:'test:river'},worldName:'test:river'});
+      const solo=()=>w.requestFacts().idleWork?.solo;
+      expect(solo()).toBeUndefined();
+      const at=Date.now();
+      for (const kind of ['blocked','cancelled','partial']) {
+        w.lastFinishedTask={at,kind,text:'not completed',taskId:43};
+        expect(solo()).toBeUndefined();
+      }
+      w.lastFinishedTask={at:at-601_000,kind:'done',text:'old',taskId:43};
+      expect(solo()).toBeUndefined();
+      w.lastFinishedTask={at,kind:'done',text:'done',taskId:43};
+      const facts=w.requestFacts(), stamp=facts.performanceActivity.observedAt;
+      expect(facts.idleWork?.solo).toMatchObject({afterTask:43});
+      const policy=new IdleReadinessWakePolicy({initialIdleMs:10_000,retryAfterCueMs:20_000,recheckAfterRetryMs:25_000});
+      for(const delta of [120_000,110_000,90_000]) policy.sample({nowMs:stamp-delta,ready:true,busy:false});
+      expect(policy.takeIdleRecovery(facts,stamp,true,true)?.attempt).toBe(1);
+      w.bridge.invSynced=false;
+      expect(solo()).toBeUndefined();
+      w.bridge.invSynced=true;
+      const goal=w.tools().find((t:any)=>t.name==='mc_goal');
+      await goal.handler({add:{text:'看一看河岸',plan:[{do:'实地走至岸边',judgment:'看到河流'}]}},{role:'test',log:h.host.log});
+      expect(w.goalTable().list).toHaveLength(1);
+      expect(solo()?.afterTask).toBeUndefined();
+      h.bot._client.emit('respawn',{worldState:{name:'test:lake'},worldName:'test:lake'});
+      expect(solo()?.afterTask).toBeUndefined();
+    }finally{detach();h.close();}
+  });
+});

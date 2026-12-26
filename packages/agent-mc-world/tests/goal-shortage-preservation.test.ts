@@ -451,3 +451,75 @@ it.each(['制图路线','核对3根甘蔗','做3张纸','找4根甘蔗','找3根
   expect(receipt.retainedInventory).toBeUndefined();
   expect(receipt.after.plan.steps).toHaveLength(1);
 });
+
+describe('visible pending placement on an unsuccessful goal check', () => {
+  async function withCell(
+    version: string,
+    run: (h: ReturnType<typeof methodHarness>, w: any, call: (args: Record<string,unknown>)=>Promise<any>)=>Promise<void>,
+  ) {
+    const h = methodHarness(version);
+    try {
+      const w = h.world as any;
+      installWorldIdentity(h.bot as never);
+      (h.bot._client as any).emit('login',{worldName:'minecraft:overworld'});
+      w.goalLoadedRealm = w.realmKey();
+      w.bridge.invSynced = true;
+      h.bot.inventory.items = (()=>[{name:'oak_planks',count:1},{name:'oak_planks',count:2}]) as never;
+      h.set(1,64,0,'oak_log');
+      const mcGoal = w.tools().find((t:any)=>t.name==='mc_goal');
+      const call=(args:Record<string,unknown>)=>mcGoal.handler(args,{} as never);
+      const added=await call({add:{text:'补齐小路',plan:[
+        {do:'铺木板',verify:{source:'block',at:[1,64,0],is:'oak_planks'}},
+        {do:'核实通行',judgment:'确认通路可走'},
+      ]}});
+      expect(added.failed).not.toBe(true);
+      await run(h,w,call);
+    } finally { h.close(); }
+  }
+
+  const claim={milestone:{slot:1,step:1,judgment:'已经铺好木板'}};
+  it.each(['1.21.1','1.21.11'])('pairs current visible cell with confirmed stock on %s without accepting a claim', async version=>{
+    await withCell(version,async (h,w,call)=>{
+      const result=await call(claim);
+      expect(result.failed).toBe(true);
+      expect(result.data).toMatchObject({goalCompleted:false,changed:false,placementReading:{
+        at:[1,64,0],actual:'oak_log',expected:'oak_planks',carried:3,
+      }});
+      expect(result.text).toContain('当前格 (1,64,0) 是 oak_log');
+      expect(result.text).toContain('随身 oak_planks 3');
+      expect(result.text).not.toMatch(/挖掉|拆掉/);
+      h.bot.inventory.items=(()=>[]) as never;
+      h.set(1,64,0,'air');
+      const check=await call({done:1});
+      expect(check.data).toMatchObject({goalCompleted:false,placementReading:{actual:'air',carried:0}});
+      expect(check.text).toContain('随身 oak_planks 0');
+      expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+    });
+  });
+
+  it('withholds the paired reading across a blind cell, cursor, unsynced bag, and different realm', async ()=>{
+    await withCell('1.21.11',async (h,w,call)=>{
+      const read=async()=> (await call(claim)).data?.placementReading;
+      expect(await read()).toMatchObject({carried:3});
+      const pos=h.bot.entity.position;
+      const originalX=pos.x;
+      pos.x=-2.5;
+      for (const y of [64,65,66]) h.set(0,y,0,'stone');
+      expect(await read()).toBeUndefined();
+      for (const y of [64,65,66]) h.set(0,y,0,'air');
+      pos.x=originalX;
+      expect(await read()).toMatchObject({actual:'oak_log',carried:3});
+      const inv=h.bot.inventory as any;
+      inv.selectedItem={name:'oak_planks',count:64};
+      expect(await read()).toBeUndefined();
+      inv.selectedItem=null;
+      w.bridge.invSynced=false;
+      expect(await read()).toBeUndefined();
+      w.bridge.invSynced=true;
+      expect(await read()).toMatchObject({carried:3});
+      (h.bot._client as any).emit('respawn',{worldState:{name:'test:beta'}});
+      expect(await read()).toBeUndefined();
+      expect(w.goalTable().list).toHaveLength(0);
+    });
+  });
+});
