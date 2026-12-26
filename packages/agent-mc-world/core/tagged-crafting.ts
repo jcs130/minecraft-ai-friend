@@ -9,6 +9,7 @@ import current from './data/crafting-tags-1.21.1.json' with { type: 'json' };
 import modern from './data/crafting-tags-1.21.11.json' with { type: 'json' };
 import type { CraftRecipeLike } from './skills-craft.ts';
 import { zhName } from './names.ts';
+import { furnaceSources } from './craft-product.ts';
 import { playerInvIn } from './inventory.ts';
 
 type Ingredient = { item?: string; tag?: string } | Array<{ item?: string; tag?: string }>;
@@ -99,6 +100,24 @@ function plankHint(bot: Bot, data: TaggedData, have: ReadonlyMap<number, number>
   return '';
 }
 
+// Show concrete alternatives only on a shortage. A furnace input is not a
+// member of the requested tag and must never affect ingredient allocation.
+function toolInputHint(bot: Bot, have: ReadonlyMap<number, number>, names: readonly string[], gap: number): string {
+  if (!names.length) return '';
+  if (names.length > 1) return '（可用 ' + names.slice(0, 3).join(' / ') + (names.length > 3 ? ' 等' : '') + '）';
+  const product = names[0]!;
+  const hint = '（需 ' + product + '）';
+  for (const input of furnaceSources(product)) {
+    const source = bot.registry.itemsByName[input];
+    const count = source && have.get(source.id);
+    if (!count) continue;
+    const enough = count >= gap ? '，仅补这项不必再取原料' : '';
+    return hint + `；${input}×${count} 是原料，不计作${zhName(product)}${enough}`
+      + `。核对预留、炉子和燃料后可用 smelt 先烧 ${Math.min(gap, count, 64)} 个，取出再核对`;
+  }
+  return hint;
+}
+
 /** null:此版本/物品没有带标签的官方配方，应使用通常的 recipesAll。 */
 export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, keep?: ReadonlyMap<string, number>): TaggedCraftChoice | null {
   const version = (bot.registry.version as { minecraftVersion?: string } | undefined)?.minecraftVersion;
@@ -122,7 +141,7 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
     const width = Math.max(0, ...rows.map((row) => row.length));
     const options = rows.flat().map((spec) => spec === null ? [null] : expand(spec, vanilla.tags)
       .map((name) => itemDefs[name]?.id).filter((id): id is number => id !== undefined));
-    const required = new Map<string, { count: number; ids: ReadonlyArray<number | null>; planks: boolean }>();
+    const required = new Map<string, { count: number; ids: ReadonlyArray<number | null>; tag?: string }>();
     for (const [index, spec] of rows.flat().entries()) {
       if (!spec) continue;
       const parts = Array.isArray(spec) ? spec : [spec];
@@ -131,7 +150,7 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
       const group = required.get(label);
       if (group) group.count++;
       else required.set(label, { count: 1, ids: options[index]!,
-        planks: parts.length === 1 && parts[0]?.tag === 'minecraft:planks' });
+        tag: parts.length === 1 ? parts[0]?.tag : undefined });
     }
     fallbackNeeds = [...required].map(([name, group]) => `${name}×${group.count}`).join(' + ');
     const selected: Array<number | null> = [];
@@ -160,8 +179,21 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
       const missing = [...required].flatMap(([label, group]) => {
         const held = group.ids.reduce<number>((sum, id) => sum + (id === null ? 0 : have.get(id) ?? 0), 0);
         const need = group.count * batches;
-        if (group.planks && held < need) plankGap = need - held;
-        return held < need ? [`${label}需${need}、随身${held}、至少差${need - held}`] : [];
+        if (held >= need) return [];
+        const gap = need - held;
+        const tag = group.tag;
+        // Some versions refer to planks through a second tag. Only accept
+        // that equivalence when this version declares the exact alias.
+        const alias = tag ? vanilla.tags[tag] : undefined;
+        const planks = tag === 'minecraft:planks' || (alias?.length === 1 && alias[0] === '#minecraft:planks');
+        if (planks) plankGap = gap;
+        let optionsText = '';
+        if (planks && tag !== 'minecraft:planks') optionsText = '（任意木板）';
+        else if (tag?.endsWith('_tool_materials')) {
+          const names = expand({tag}, vanilla.tags).filter(name => Object.hasOwn(itemDefs, name));
+          optionsText = toolInputHint(bot, have, names, gap);
+        }
+        return [`${label}需${need}、随身${held}、至少差${gap}${optionsText}`];
       });
       shortfall = missing.length ? `${recipes.length > 1 ? '本配方示例，' : ''}目标产物×${requestedOutput}：${missing.join('；')}` : undefined;
       if (shortfall) shortfall += plankHint(bot, vanilla, have, item, plankGap);

@@ -236,7 +236,9 @@ export function craftShortageWithStock(bot: Bot, ctx: Pick<SkillContext, 'materi
   const held = invCountById(bot, product.id);
   if (held < count) return gap;
   const storage = product.name === 'chest' || product.name === 'barrel' ? portableStorageAdvice(bot, ctx) : '';
-  return gap + '；包里虽有 ' + held + ' 个成品，但未现场合成。持有≠任务制作进度。' + storage;
+  const reuse = maxDurabilityOf(product.name)
+    ? '若只为使用，先核对耐久和预留再用现有装备。' : '';
+  return gap + '；包里虽有 ' + held + ' 个成品，但未现场合成。持有≠任务制作进度。' + reuse + storage;
 }
 
 export async function skillCraft(
