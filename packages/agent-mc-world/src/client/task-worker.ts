@@ -210,6 +210,7 @@ export class MinecraftTaskWorker {
     const pauseController = new AbortController();
     const signal = this.options.signal ? AbortSignal.any([controller.signal, this.options.signal]) : controller.signal;
     const steering: string[] = [...(entry.steering ?? [])];
+    const resumedSteering = isResume ? [...steering] : undefined;
     const revision = this.body.currentFacts()?.world?.revision;
     const owner = {};
     const release = this.options.cooperative ? undefined : this.body.reserveTaskBody?.(owner);
@@ -241,7 +242,7 @@ export class MinecraftTaskWorker {
         },
       } : {}),
     }, {
-      id, owner, level: entry.level, revision,
+      id, owner, level: entry.level, revision, resumedSteering,
       onBefore: facts => { entry.before = facts; entry.level ??= taskLevel(facts?.world); this.store.save(entry); },
       onStep: (stage, step) => {
         if (step.execution) this.trackOwnedExecution(step.execution.kind, step.execution.id);

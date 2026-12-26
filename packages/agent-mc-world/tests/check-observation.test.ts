@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Vec3 } from 'vec3';
-import { renderChecks, type CheckWorld } from '../core/check.ts';
+import { CHECK_MAX_ASSERTS, checkReport, parseAssert, parseChecks, renderChecks, type CheckWorld } from '../core/check.ts';
+import { MINECRAFT_TOOL_DECLS } from '../core/world-declarations.ts';
+import { compactToolSchema } from '../src/client/context-budget.ts';
 import { observationView } from '../core/perception-sight.ts';
 
 describe('check unknown observations', () => {
@@ -58,5 +60,40 @@ describe('check unknown observations', () => {
     expect(result).toContain('格未观察');
     expect(result).toContain('别的维度');
     expect(result).not.toContain('没加载');
+  });
+});
+
+describe('bounded block assertions on compact tools', () => {
+  const at=[1,64,2];
+  const known=(value:string)=>value==='oak_leaves'||value==='stone';
+  it('retains the canonical single-cell form and batch bound in both compact catalogues', () => {
+    const tool=MINECRAFT_TOOL_DECLS.find(t=>t.name==='mc_check')!;
+    for(const parameterChars of [80,220]){
+      const packed=compactToolSchema(tool,tool.parameters,{parameterChars}).schema as {
+        properties:{checks:{description:string;items:{type:string}}};
+      };
+      expect(packed.properties.checks.description).toContain('"is":"stone"');
+      expect(packed.properties.checks.description).toContain(String(CHECK_MAX_ASSERTS));
+      expect(packed.properties.checks.items.type).toBe('object');
+    }
+  });
+  it('accepts only unambiguous block spellings and never silently approves a conflicting assertion', () => {
+    const ref=parseAssert({at,is:'oak_leaves'},known);
+    for(const entry of [{at,block:'oak_leaves'},{at,kind:'block',block:'minecraft:oak_leaves'},
+      {at,is:'minecraft:oak_leaves',block:'oak_leaves'}])expect(parseAssert(entry,known)).toEqual(ref);
+    for(const entry of [{at,block:'unknown_block'},{at,block:'stone',is:'oak_leaves'},
+      {at,kind:'other',block:'oak_leaves'},{at,inv:{stick:1},block:'stone'},{at,block:'stone',state:'up'},
+      {at,block:'stone',is:null},{at,block:[]},{at}]){
+      expect(parseAssert(entry,known)).toMatchObject({ok:false});
+    }
+    expect(parseChecks({checks:Array.from({length:17},()=>({at,block:'stone'}))})).toHaveProperty('error');
+  });
+  it('keeps unseen blocks unknown, independent of the input spelling or other invalid assertions', () => {
+    const world:CheckWorld={cell:x=>x===1?null:{state:'stone',solid:true},inventory:()=>new Map(),
+      site:()=>null,mark:()=>null};
+    const report=checkReport([parseAssert({at,block:'stone'}),parseAssert({at:[3,64,1],block:'stone'}),
+      parseAssert({at,block:'stone',is:'oak_leaves'})],world);
+    expect(report.verified).toBeNull();
+    expect(report.verdicts).toEqual(['unknown','ok','error']);
   });
 });

@@ -198,6 +198,8 @@ interface TaskCheckpoint {
   revision?: number;
   id: string;
   owner: object;
+  /** Snapshot before the launch microtask. Resume guidance is already on the wire. */
+  resumedSteering?: readonly string[];
   onBefore(facts: MinecraftTaskVerificationInput['before']): void;
   onStep(stage: 'dispatch' | 'returned' | 'terminal', step: MinecraftTaskStep): void;
   onState?(state: { scratchpad?: string; conversation: readonly WorkerConversationItem[] }): void;
@@ -290,15 +292,45 @@ function buildCompactTurnDelta(
   };
 }
 
+const STEERING_PREFIX = '[Coordinator Steering] ';
+
 function trimConversationWindow(items: WorkerConversationItem[], maxItems = 26): WorkerConversationItem[] {
   if (items.length <= maxItems) return items;
-  // Preserve item 0 (immutable Ticket brief) + the most recent call/output pairs without splitting a pair.
-  const head = items[0];
-  let tail = items.slice(-(maxItems - 1));
-  while (tail.length > 0 && tail[0].type === 'function_call_output') {
-    tail = tail.slice(1);
+  // Keep the immutable task, latest resume notice and subsequent course correction.
+  // Carry instructions, never pin the old facts/bag that accompanied a resume.
+  let resume = -1;
+  let steer = -1;
+  for (let i = items.length - 1; i > 0; i--) {
+    const item = items[i];
+    if (item.type !== 'user') continue;
+    if (item.content.startsWith('{"resumed":true,')) { resume = i; break; }
+    if (steer < 0 && item.content.startsWith(STEERING_PREFIX)) steer = i;
   }
-  return [head, ...tail];
+  const head = [items[0]];
+  let start = items.length - maxItems + 1;
+  for (const index of [resume, steer]) {
+    if (index < 1 || index >= start) continue;
+    const item = items[index];
+    if (item.type !== 'user') continue;
+    if (index === resume) {
+      try {
+        const { notice } = JSON.parse(item.content);
+        if (typeof notice !== 'string') continue;
+        head.push({ type: 'user', content: JSON.stringify({ resumed: true, notice }) });
+      } catch { continue; } // Ignore malformed legacy checkpoints.
+    } else head.push(item);
+    start++;
+  }
+  while (items[start]?.type === 'function_call_output') start++;
+  return [...head, ...items.slice(start)];
+}
+
+/** The worker's six-entry steering ring shifts without changing length. */
+function steeringDelta(previous: readonly string[], current: readonly string[]): readonly string[] {
+  for (let n = Math.min(previous.length, current.length); n > 0; n--) {
+    if (previous.slice(-n).every((item, i) => item === current[i])) return current.slice(n);
+  }
+  return current;
 }
 
 export async function awaitTaskRead<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -549,7 +581,22 @@ export async function runMinecraftTask(
   const watchdog = new TaskWatchdog(watchdogLimit);
   for (const prior of steps) watchdog.record(prior.watchdog);
   let lastQueueRead: string | undefined;
-  let deliveredSteeringCount = 0;
+  let deliveredSteering: readonly string[] = checkpoint?.resumedSteering ?? [];
+  function appendSteering(): readonly string[] {
+    const current = [...(options.readSteering?.() ?? [])];
+    const fresh = steeringDelta(deliveredSteering, current);
+    deliveredSteering = current;
+    if (fresh.length) {
+      conversation.push({ type: 'user', content: STEERING_PREFIX + fresh.join(' | ') });
+      conversation = trimConversationWindow(conversation);
+    }
+    return current;
+  }
+  const countReads = options.windowed && (options.role === 'builder' || options.role === 'gatherer' || options.role === 'maintenance');
+  const inspectionTools = countReads
+    ? new Set(['observe', 'bag', 'check', 'queue', 'help', 'tool_help', 'review_view'].map(key => client.toolPrefix + '_' + key))
+    : undefined;
+  let readStreak = 0;
   const callerContext = typeof options.context === 'string' && options.context.trim() ? options.context.trim().slice(0, 1500) : undefined;
   const callerDoneCriteria = typeof options.doneCriteria === 'string' && options.doneCriteria.trim() ? options.doneCriteria.trim().slice(0, 400) : undefined;
   const doneChecks = checks.length ? checks : undefined;
@@ -616,7 +663,8 @@ export async function runMinecraftTask(
       });
       conversation.push({ type: 'user', content: ticketBrief });
       checkpoint?.onState?.({ scratchpad, conversation });
-    } else if (options.initialState?.resumeNotice || stepBaseOffset > 0) {
+    }
+    if (options.initialState?.resumeNotice || stepBaseOffset > 0) {
       conversation.push({
         type: 'user',
         content: JSON.stringify({
@@ -647,15 +695,7 @@ export async function runMinecraftTask(
         lastSupply = supplies;
         conversation = trimConversationWindow(conversation);
       }
-      const steering = options.readSteering?.() ?? [];
-      const newSteering = steering.slice(deliveredSteeringCount);
-      if (newSteering.length > 0) {
-        deliveredSteeringCount = steering.length;
-        // Only append an explicit steering user turn if the previous turn wasn't already folded into tool output.
-        if (conversation.length > 0 && conversation[conversation.length - 1].type !== 'user') {
-          conversation.push({ type: 'user', content: `[Coordinator Steering] ${newSteering.join(' | ')}` });
-        }
-      }
+      const steering = appendSteering();
       const activeGoals = options.cooperative ? extractGoalsPart(facts, 500) : undefined;
       const briefing: MinecraftTaskBriefing | undefined = (options.role || callerContext || callerDoneCriteria || doneChecks || activeGoals)
         ? {
@@ -859,8 +899,10 @@ export async function runMinecraftTask(
 
       // Append tool call & receipt + fresh compact delta to multi-turn KV-cached conversation.
       const freshAfterStep = (() => { try { return client.currentFacts(); } catch { return facts; } })();
-      const freshSteering = (options.readSteering?.() ?? []).slice(deliveredSteeringCount);
-      if (freshSteering.length > 0) deliveredSteeringCount = (options.readSteering?.() ?? []).length;
+      // Count distinct inspections too. Preserve every read and the caller's budget.
+      readStreak = inspectionTools?.has(decision.tool) ? readStreak + 1 : 0;
+      const remainingTurns = maxTurns - turn;
+      const surfacePressure = readStreak >= 3 && remainingTurns > 0 && (readStreak % 3 === 0 || remainingTurns <= 2);
       const live = buildCompactTurnDelta(freshAfterStep);
       const nextSupply = supplyReading(freshAfterStep);
       if (nextSupply !== lastSupply) {
@@ -875,12 +917,16 @@ export async function runMinecraftTask(
         receipt: capModelText(step.text ?? '', 2400),
         ...(preexisting ? { verificationFeedback: preexisting } : {}),
         live,
-        ...(freshSteering.length > 0 ? { steering: freshSteering } : {}),
+        ...(surfacePressure ? { windowProgress: {
+          readStreak, remainingTurns,
+          hint: '若证据足够就推进可验证的一步。够不到先换安全站位，缺料先核实来源。无安全方案就报告具体阻碍和续做条件，勿凭观察结案。',
+        } } : {}),
       };
       conversation.push(
         { type: 'function_call', callId, name: decision.tool, arguments: decision.rawArguments ?? JSON.stringify(args) },
         { type: 'function_call_output', callId, output: JSON.stringify(outputPayload) },
       );
+      appendSteering();
       conversation = trimConversationWindow(conversation);
       checkpoint?.onState?.({ scratchpad, conversation });
 
@@ -892,7 +938,8 @@ export async function runMinecraftTask(
       }
     }
     if (options.windowed) {
-      return finalize('waiting_window', `本执行窗口（${maxTurns} 轮）已达上限，断点已保存，可随时调用 resume 继续推进。`);
+      const pressure = readStreak >= 3 ? `末段连续核对 ${readStreak} 次。续做前请明确可操作的一步或等待条件。` : '';
+      return finalize('waiting_window', `本执行窗口（${maxTurns} 轮）已达上限，断点已保存，可随时调用 resume 继续推进。${pressure}`);
     }
     return finalize('limit', 'Decision budget exhausted before the goal was verified.');
   } catch (error) {
