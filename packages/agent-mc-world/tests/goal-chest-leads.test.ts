@@ -171,6 +171,50 @@ it('rechecks personal transfers for a named but unquantified source without inve
   expect(zero).toEqual([{item,carried:0}]);
 });
 
+it.each(['1.21.1','1.21.11'])('answers item polls from live slots and one window per site (%s)',async version=>{
+  const r=methodHarness(version,()=>new MinecraftWorld({cfg:{...structuredClone(MINECRAFT_CLIENT_DEFAULTS),username:'fixture'}}));
+  const detach=installWorldIdentity(r.bot as unknown as Bot);
+  try {
+    r.bot._client.emit('login',{worldState:{name:'test:alpha'}});
+    const w=r.world as unknown as {campStock:CampStockBook;campScope():string};
+    const place={x:12,y:65,z:22}, k=w.campScope();
+    for (const name of ['main','garden']) w.campStock.register(k,name,place,8,100);
+    const item='sugar_cane',slots=r.bot.inventory.slots as any[];
+    slots[9]={name:item,count:2};
+    w.campStock.observe(k,place,'chest','window',101,[{name:item,count:1}]);
+    const read=async()=>await r.world.tools().find(t=>t.name==='mc_bag')!
+      .handler({item},{role:'test',round:3,log:r.host.log}) as any;
+    const first=await read();
+    expect(first.data).toMatchObject({count:2,campEvidence:[{...place,openedAt:101,itemStacks:[{name:item,count:1}]}]});
+    expect(first.text).toContain('不计入随身');
+    expect(first.text).not.toContain('"seenAt"');
+    const task=Object.getOwnPropertyDescriptor(r.exec,'currentTask');
+    Object.defineProperty(r.exec,'currentTask',{configurable:true,get:()=>({id:19,label:'walk',elapsedMs:40})});
+    try {
+      w.campStock.observe(k,place,'chest','visible',65000);
+      const repeated=await read();
+      expect(repeated.data.campEvidence[0].seenAt).toBe(65000);
+      expect(repeated.text).toContain('sugar_cane ×2');
+      expect(repeated.text).toContain('#19');
+      expect(repeated.text).toContain('未变');
+    } finally {
+      if (task) Object.defineProperty(r.exec,'currentTask',task);
+      else Reflect.deleteProperty(r.exec,'currentTask');
+    }
+    expect((await read()).text).not.toContain('#19');
+    w.campStock.observe(k,place,'chest','window',66000,[{name:item,count:3}]);
+    const fresh=await read();
+    expect(fresh.text).toContain('不计入随身');
+    expect(fresh.data.campEvidence[0].itemStacks[0].count).toBe(3);
+    slots[9].count=3;
+    const moved=await read();
+    expect(moved.text).toContain('本人随身 sugar_cane ×3');
+    expect(moved.text).not.toContain('未变');
+    w.campStock.observe(k,place,'chest','window',67000,[]);
+    expect((await read()).data).not.toHaveProperty('campEvidence');
+  } finally {detach();r.close();}
+});
+
 it('shows an empty-bag source on the scene, goal and bag channels only while current and scoped',async()=>{
   const cfg={...structuredClone(MINECRAFT_CLIENT_DEFAULTS),username:'fixture'};
   const r=methodHarness('1.21.1',()=>new MinecraftWorld({cfg}));

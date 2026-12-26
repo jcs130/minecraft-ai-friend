@@ -7864,7 +7864,14 @@ export class MinecraftWorld implements World {
             readout.data={...readout.data,personalDepositHints:hints};
           }
         }
-        const result=this.readOnce('mc_bag',ctx,()=>readout);
+        const result=this.readOnce('mc_bag',ctx,()=>readout,()=>{
+          const reading=readout.data;
+          if (reading?.protocol!=='agent-mc/carried-item/v1' || !reading.synced || !itemArg) return REPEATED_QUERY_RECEIPT;
+          const task=this.executor?.currentTask;
+          const next=task ? `任务 #${task.id} 执行中，等回执或物品变化再查。`
+            : reading.campEvidence ? '营地旧记录需现场复核。' : '数量变化后再查。';
+          return `本人随身 ${itemArg} ×${reading.count} 未变。${next}`;
+        });
         return readout.data ? {text:typeof result==='string'?result:result.text,data:readout.data} : result;
       },
       mc_view_map: async (args) => this.viewMap(args),
@@ -9343,12 +9350,13 @@ export class MinecraftWorld implements World {
     name: string,
     ctx: ToolCallContext | undefined,
     compute: () => { stamp: string; text: string },
+    repeat?: () => string,
   ): string | ToolOutcome {
     const { stamp, text } = compute();
     const round = roundTokenOf(ctx);
     return this.readGate.answered(name, round, stamp)
       ? this.toolLog(name, {}, text)
-      : this.toolLog(name, {}, REPEATED_QUERY_RECEIPT);
+      : this.toolLog(name, {}, repeat?.() ?? REPEATED_QUERY_RECEIPT);
   }
 
   protected viewMap(args: Record<string, unknown>): string | ToolOutcome {
@@ -9411,7 +9419,15 @@ export class MinecraftWorld implements World {
               const trail = records.map(({camp,x,y,z,kind,seenAt,openedAt,items})=>({camp,x,y,z,kind,seenAt,openedAt,
                 ...(items ? {itemStacks:items.filter(s=>s.name===id||s.displayName===item||s.name.endsWith('_'+id))}:{})}));
               const facts={...data,campEvidence:trail,more:known.nextOffset!==null};
-              return {stamp:JSON.stringify(facts),text:text+riskText+'\n营地上次实测（不计入随身）：'+JSON.stringify(trail),data:facts};
+              // Seeing the outside again does not refresh the contents. Keep both
+              // observation times for consumers, and key repeat reads on actual windows.
+              const stamp=JSON.stringify(facts,(key,value)=>key==='seenAt' ? undefined : value);
+              const locations=trail.map(s=>{
+                const amount=s.itemStacks?.reduce((n,stack)=>n+stack.count,0);
+                return `[${s.x},${s.y},${s.z}] ${s.kind}`+(amount ? ` 内匹配×${amount}` : '');
+              });
+              return {stamp,text:text+riskText+'\n营地上次实测（不计入随身）：'+locations.join('、')+
+                (facts.more?' 等':'')+(trail.some(s=>s.itemStacks?.length)?'。取用前开箱复核。':'。'),data:facts};
             }
           } catch(error) {this.campObservationError=String(error);}
         }
