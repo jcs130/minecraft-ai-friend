@@ -1109,3 +1109,43 @@ it('tags matching completions without storing command arguments in the poll rece
   expect(await read('/login')).toBeUndefined();
   expect(bot.chat).not.toHaveBeenCalled();
 });
+
+it.each([false, true])('post-checks repeated stow failures even when queue occupied = %s', async busy => {
+  vi.useFakeTimers();
+  const r = rig();
+  const slots = r.bot.inventory.slots;
+  const setItem = (name: string) => {
+    slots[9] = { slot: 9, name, count: 2, type: r.bot.registry.itemsByName[name].id, metadata: 0 };
+  };
+  r.bot.inventory.items = () => slots.filter(Boolean);
+  setItem('dirt');
+  r.set(1, 64, 0, 'chest');
+  if (busy) await r.call('mc_do', { steps: [{ skill: 'control', keys: ['sneak'], durationMs: 2000, mode: 'ground' }] });
+  expect(Boolean(r.exec.status().running)).toBe(busy);
+  const attempt = () => r.call('mc_do', { queue: 'replace', steps: [
+    { skill: 'use', at: [1, 64, 0] }, { skill: 'stow', item: 'cobblestone', count: 64, into: 'open' },
+  ] });
+  const first = await attempt();
+  expect(first.data).toMatchObject({ status: 'blocked', reason: 'stow.missingItem' });
+  expect(actionFeedback(first).terminalNoRetry).not.toBe(true);
+  await attempt();
+  const last = await attempt();
+  expect(actionFeedback(last)).toMatchObject({
+    code: 'stow.missingItem', outcomeKind: 'fail_precondition', repeatedAdmission: true, terminalNoRetry: true,
+  });
+  expect(r.exec.status().waiting).toHaveLength(0);
+  // A new live stack must be usable immediately, including behind another task.
+  setItem('cobblestone');
+  const ready = await attempt();
+  expect(ready.data.status).toBe('accepted');
+  expect(actionFeedback(ready).terminalNoRetry).not.toBe(true);
+});
+
+it('does not pool independent admission failures against the same arguments', () => {
+  const win = new ActionWindow();
+  const reject = (rule: string) => ({ failed: true as const, text: '', meta: { admission: { kind: 'repeat', rule } } });
+  win.note('world', 'content', reject('stow.missingItem'), 0);
+  expect(win.note('world', 'content', reject('stow.goalReserve'), 1).terminalNoRetry).not.toBe(true);
+  expect(win.note('world', 'content', reject('stow.goalReserve'), 2).terminalNoRetry).toBe(true);
+  expect(win.note('other', 'content', reject('stow.goalReserve'), 3).terminalNoRetry).not.toBe(true);
+});

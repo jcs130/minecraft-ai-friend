@@ -6467,13 +6467,13 @@ export class MinecraftWorld implements World {
       const window = this.actionWindow ??= new ActionWindow();
       const scope = this.actionScope();
       let key = name;
-      let live: boolean | undefined;
+      let live: boolean | { queueOccupied: boolean } | undefined;
       if (name === 'mc_do' || name === 'mc_command' || name === 'mc_query') {
         key += operationActionHash(name, args);
         const q = this.executor?.status?.();
         if (name === 'mc_do') {
           key += ':' + queueStamp(q ?? { running:null,waiting:[] }, this.lastFinishedTask?.at ?? null);
-          live = Boolean(q?.running || q?.waiting.length);
+          live = { queueOccupied: Boolean(q?.running || q?.waiting.length) };
         }
         if (name === 'mc_command') live = Boolean(q?.running || this.bridge?.bot?.currentWindow);
       } else if (name === 'mc_voice') {
