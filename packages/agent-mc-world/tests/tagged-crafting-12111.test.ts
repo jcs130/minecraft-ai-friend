@@ -23,6 +23,33 @@ function rig(stock: Record<string,number>) {
 }
 const deps = {resolve:()=>null,blockAt:()=>null,cellsOf:()=>null};
 
+it('pairs the cheapest unmet recipe with its own quantities and respects reserved stock', async () => {
+  const bot = rig({oak_planks:1});
+  const stock = taggedCraftChoice(bot as never,'stick',4)!;
+  expect(stock.recipe).toBeNull();
+  expect(stock.needs).toContain('任意木板×2');
+  expect(stock.shortfall).toContain('任意木板需2、随身1、至少差1');
+  const call = { skill:'craft' as const, item:'stick', count:4 };
+  expect(precheckStep(bot as never,call,deps)?.text).toContain(stock.shortfall);
+  await expect(skillCraft(bot as never,call,{aborted:()=>false} as never)).rejects.toThrow(stock.shortfall);
+  expect(bot.craft).not.toHaveBeenCalled();
+  const withLog = taggedCraftChoice(rig({oak_planks:1,spruce_log:1}) as never,'stick',4)!;
+  expect(withLog.shortfall).toContain('spruce_log×1');
+  const raw = rig({bamboo:1,oak_log:1});
+  expect(taggedCraftChoice(raw as never,'stick',1)?.shortfall).toContain('oak_log×1');
+  expect(taggedCraftChoice(raw as never,'stick',1,new Map([['oak_log',1]]))?.needs).toBe('竹子×2');
+  const reserved = new Map([['spruce_log',1],['birch_planks',1]]);
+  const alternatives = rig({oak_planks:1,birch_planks:1,spruce_log:1});
+  const keep = taggedCraftChoice(alternatives as never,'stick',4,reserved)!;
+  expect(keep.shortfall).toBe(stock.shortfall);
+  expect(taggedCraftChoice(alternatives as never,'stick',4)?.recipe?.result.count).toBe(4);
+  expect(taggedCraftChoice(rig({bamboo:1}) as never,'stick',1)).toMatchObject({
+    needs:'竹子×2',shortfall:expect.stringContaining('竹子需2、随身1、至少差1'),
+  });
+  expect(taggedCraftChoice(rig({bamboo:2}) as never,'stick',4)?.recipe?.result.count).toBe(1);
+  expect(taggedCraftChoice(rig({oak_planks:1}) as never,'stick',5)?.shortfall).toContain('任意木板需4、随身1、至少差3');
+});
+
 it.each(['oak_log','oak_wood','stripped_oak_log','stripped_oak_wood'])('resolves oak planks from %s before and during craft', name => {
   const bot = rig({[name]:5});
   expect(precheckStep(bot as never, {skill:'craft',item:'oak_planks',count:8}, deps)).toBeNull();

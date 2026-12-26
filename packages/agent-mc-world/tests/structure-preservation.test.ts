@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { expect, it, vi } from 'vitest';
+import { installWorldIdentity } from '../core/world-scope.ts';
 import { dimensionOf } from '../core/cell-facts.ts';
 import { connectedNaturalTreeCells, structureProtectionEvidence } from '../core/navigation-stewardship.ts';
 import { configureObservationPolicy } from '../core/perception-sight.ts';
@@ -138,6 +139,65 @@ function spruce(h: ReturnType<typeof fixture>, x: number, z: number) {
   for (let y = 64; y <= 66; y++) h.set(x, y, z, 'spruce_log');
   h.set(x, 67, z, h.stateId('spruce_leaves', { persistent: false }));
 }
+
+function failedTreeWalk() {
+  const h = fixture();
+  const dispose = installWorldIdentity(h.bot);
+  h.bot._client.emit('login', { worldName:'minecraft:first' });
+  spruce(h, 7, 0);
+  const go = vi.fn(async (goal: unknown) => {
+    Object.assign(h.bot.pathfinder, { goal });
+    throw Object.assign(new Error('blocked approach'), { name:'NoPath' });
+  });
+  Object.assign(h.bot.pathfinder, { movements:{canDig:true,scafoldingBlocks:[2]}, goto:go,
+    setGoal(goal:unknown) { Object.assign(h.bot.pathfinder, { goal }); } });
+  Object.assign(h.bot, { canDigBlock:(b: { position:Vec3 })=>b.position.distanceTo(h.bot.entity.position)<4.5 });
+  return { ...h, go, close:()=>{ dispose();h.close(); } };
+}
+
+it('does not re-walk a failed trunk from the same side or offer the same target through find', async () => {
+  const h = failedTreeWalk();
+  try {
+    await expect(skillCollect(h.bot,'log',1,h.ctx)).rejects.toMatchObject({code:'pathfinder-no-path'});
+    await expect(skillCollect(h.bot,'spruce_log',1,h.ctx)).rejects.toThrow(/刚才.*未走到/);
+    expect(h.go).toHaveBeenCalledOnce();
+    const found = await skillFind(h.bot,'spruce_log',undefined,12,h.ctx);
+    expect(found).not.toContain('blockAt=(7,');
+    expect(found).toContain('未走到');
+    expect(h.dig).not.toHaveBeenCalled();
+    // A different natural source is still eligible and permissions still apply.
+    spruce(h, 0, 3);
+    expect(await skillFind(h.bot,'log',undefined,12,h.ctx)).toContain('blockAt=(0, 64, 3)');
+    await expect(skillCollect(h.bot,'log',1,h.ctx)).resolves.toContain('实际入包 1 个');
+    expect(h.dig.mock.calls[0]?.[0].position).toEqual(new Vec3(0,64,3));
+    expect(h.go).toHaveBeenCalledOnce();
+  } finally { h.close(); }
+});
+
+it.each(['world','viewpoint','expiry','inReach','protection'] as const)('rechecks a tree walk after %s changes',async change=>{
+  const h=failedTreeWalk();
+  try {
+    await expect(skillCollect(h.bot,'log',1,h.ctx)).rejects.toMatchObject({code:'pathfinder-no-path'});
+    if(change==='world') h.bot._client.emit('respawn',{worldName:'minecraft:second'});
+    if(change==='viewpoint') h.bot.entity.position=new Vec3(0.5,64,7.5);
+    if(change==='expiry') vi.spyOn(Date,'now').mockReturnValue(Date.now()+60_000);
+    if(change==='inReach'||change==='protection') {
+      h.bot.entity.position=new Vec3(3.5,64,.5);
+      if(change==='protection'){
+        Object.assign(h.bot,{cortiBreakVerdict:()=> 'protected'});
+        await expect(skillCollect(h.bot,'log',1,h.ctx)).rejects.toThrow(/受保护/);
+        expect(h.dig).not.toHaveBeenCalled();
+      }else{
+        await expect(skillCollect(h.bot,'log',1,h.ctx)).resolves.toContain('实际入包 1 个');
+        expect(h.dig).toHaveBeenCalledOnce();
+      }
+      expect(h.go).toHaveBeenCalledOnce();
+    }else{
+      await expect(skillCollect(h.bot,'log',1,h.ctx)).rejects.toMatchObject({code:'pathfinder-no-path'});
+      expect(h.go).toHaveBeenCalledTimes(2);
+    }
+  } finally { vi.restoreAllMocks(); h.close(); }
+});
 
 /** Only the high log is visible in the initial index search. The path ends
  * alongside the trunk, six blocks below that original target. */

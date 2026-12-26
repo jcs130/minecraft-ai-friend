@@ -78,10 +78,11 @@ export interface TaggedCraftChoice {
 }
 
 /** Offer one real conversion without changing the requested output or spending any input. */
-function plankHint(bot: Bot, data: TaggedData, have: ReadonlyMap<number, number>, item: string, gap: number): string {
-  if (!gap && !item.endsWith('_planks')) return '';
+function plankHint(bot: Bot, data: TaggedData, have: ReadonlyMap<number, number>, item: string, gap: number):
+  { text: string; yieldCount: number } | undefined {
+  if (!gap && !item.endsWith('_planks')) return;
   const planks = expand({ tag: 'minecraft:planks' }, data.tags);
-  if (!gap && !planks.includes(item)) return '';
+  if (!gap && !planks.includes(item)) return;
   const defs = bot.registry.itemsByName;
   for (const product of planks) {
     if (product === item || !defs[product]) continue;
@@ -92,12 +93,12 @@ function plankHint(bot: Bot, data: TaggedData, have: ReadonlyMap<number, number>
         if (!held) continue;
         const batches = gap ? Math.min(held, Math.ceil(gap / output), Math.floor(64 / output)) : 1;
         const condition = gap ? '可先' : `其他木板不能替代指定的 ${item}。若只需任意木板（如做箱子），可另`;
-        return `；${condition}用随身 ${source}×${batches} 合成 `
-          + JSON.stringify({ skill: 'craft', item: product, count: batches * output }) + '，入包后再核对。';
+        const yieldCount = batches * output;
+        return { yieldCount, text: `；${condition}用随身 ${source}×${batches} 合成 `
+          + JSON.stringify({ skill: 'craft', item: product, count: yieldCount }) + '，入包后再核对。' };
       }
     }
   }
-  return '';
 }
 
 // Show concrete alternatives only on a shortage. A furnace input is not a
@@ -134,8 +135,7 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
     const id = itemDefs[name]?.id;
     if (id !== undefined && n > 0) have.set(id, Math.max(0, (have.get(id) ?? 0) - n));
   }
-  let fallbackNeeds = '';
-  let shortfall: string | undefined;
+  let fallback: { score: number; needs: string; shortfall?: string } | undefined;
   for (const source of recipes) {
     const { rows, shaped } = cellsOf(source);
     const width = Math.max(0, ...rows.map((row) => row.length));
@@ -152,7 +152,7 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
       else required.set(label, { count: 1, ids: options[index]!,
         tag: parts.length === 1 ? parts[0]?.tag : undefined });
     }
-    fallbackNeeds = [...required].map(([name, group]) => `${name}×${group.count}`).join(' + ');
+    const needs = [...required].map(([name, group]) => `${name}×${group.count}`).join(' + ');
     const selected: Array<number | null> = [];
     const choose = (index: number): boolean => {
       if (index === options.length) return true;
@@ -175,12 +175,13 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
       const batches = Math.ceil(requestedOutput / source.result.count);
       // A tag can overlap another ingredient. Per-group shortfalls are lower bounds,
       // never a claim that independently counted groups can all spend the same stack.
-      let plankGap = 0;
+      let plankGap = 0, gaps = 0;
       const missing = [...required].flatMap(([label, group]) => {
         const held = group.ids.reduce<number>((sum, id) => sum + (id === null ? 0 : have.get(id) ?? 0), 0);
         const need = group.count * batches;
         if (held >= need) return [];
         const gap = need - held;
+        gaps += gap;
         const tag = group.tag;
         // Some versions refer to planks through a second tag. Only accept
         // that equivalence when this version declares the exact alias.
@@ -195,8 +196,20 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
         }
         return [`${label}需${need}、随身${held}、至少差${gap}${optionsText}`];
       });
-      shortfall = missing.length ? `${recipes.length > 1 ? '本配方示例，' : ''}目标产物×${requestedOutput}：${missing.join('；')}` : undefined;
-      if (shortfall) shortfall += plankHint(bot, vanilla, have, item, plankGap);
+      // Pick one complete explanation, not the last recipe in registry order.
+      // Compare missing units for the requested output, not units per craft.
+      // An unsatisfied overlapping allocation may have no measurable gap.
+      const convert = plankHint(bot, vanilla, have, item, plankGap);
+      // A direct plank conversion can cover the only missing input. Its
+      // ingredients are not themselves planks; still report the live gap.
+      const score = gaps === 0 ? Infinity : (gaps === plankGap && convert && plankGap <= convert.yieldCount ? 0 : gaps);
+      if (!fallback || score < fallback.score) {
+        const shortfall = missing.length
+          ? `${recipes.length > 1 ? '本配方示例，' : ''}目标产物×${requestedOutput}：${missing.join('；')}`
+            + (convert?.text ?? '')
+          : undefined;
+        fallback = { score, needs, shortfall };
+      }
       continue;
     }
     const needsTable = shaped ? rows.length > 2 || width > 2 : selected.length > 4;
@@ -210,7 +223,7 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
         })) }
         : { ingredients: selected.filter((id): id is number => id !== null).map((id) => ({ id })) }),
     };
-    return { recipe, needs: fallbackNeeds };
+    return { recipe, needs };
   }
-  return { recipe: null, needs: fallbackNeeds, shortfall };
+  return { recipe: null, needs: fallback?.needs ?? '', shortfall: fallback?.shortfall };
 }

@@ -1,5 +1,5 @@
 import { currentEyeHeight, interactionBlockVisible, observationTransparent, observationView, observedBlock } from './perception-sight.ts';
-import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
+import { nativeWorldEpoch, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { CHEST_BLOCKS } from './chests.ts';
 import { registryTargetName } from './registry-target.ts';
 import { observedEntityLabel } from './entity-identity.ts';
@@ -330,6 +330,38 @@ function naturalTreeSource(bot: Bot, block: { name: string; position: Cell }, ve
 
 type TreeLog = NonNullable<ReturnType<Bot['blockAt']>>;
 
+// A failed walk is local evidence about an approach, not a ban on harvesting
+// the resource. Never retain it across a body/world transition or a relog.
+interface TreeWalkMiss { at: Vec3; from: Vec3; stopped: Vec3; name: string; until: number }
+const treeWalks = new WeakMap<Bot, { epoch: string; body: Bot['entity']; misses: TreeWalkMiss[] }>();
+
+function rememberTreeWalkMiss(bot: Bot, block: TreeLog, from: Vec3): void {
+  const epoch = nativeWorldEpoch(bot);
+  if (!epoch) return;
+  const last = treeWalks.get(bot);
+  const now = Date.now();
+  const recent = last?.epoch === epoch && last.body === bot.entity
+    ? last.misses.filter(m => m.until > now && !m.at.equals(block.position)).slice(-11) : [];
+  recent.push({ at: block.position.clone(), name: block.name, from, stopped: bot.entity.position.clone(), until: now + 45_000 });
+  treeWalks.set(bot, { epoch, body: bot.entity, misses: recent });
+}
+
+/** Selecting another block of the same upright trunk often repeats exactly
+ * the same walk. Never suppress a directly usable face or an exact request. */
+function deferredTreeWalk(bot: Bot, block: TreeLog): boolean {
+  const recent = treeWalks.get(bot);
+  if (!recent || recent.body !== bot.entity || recent.epoch !== nativeWorldEpoch(bot)) return false;
+  const p = block.position, here = bot.entity.position, now = Date.now();
+  if (!recent.misses.some(m => m.until > now && m.name === block.name && m.at.x === p.x
+      && m.at.z === p.z && Math.abs(m.at.y-p.y) <= 4
+      && (here.distanceTo(m.from) <= 5 || here.distanceTo(m.stopped) <= 5))) return false;
+  return !(bot.canDigBlock(block) && interactionBlockVisible(bot,p));
+}
+
+function treeWalkHint(at: Cell): string {
+  return `刚才未走到 ${cellText(at)} 一带的树干，暂不重复这条路。可以换个方向找树，或从另一侧靠近再采`;
+}
+
 /** A lower cut must still belong to this upright column. Re-read after approach
  * and after equipping: a previously verified canopy is not a current permit. */
 function canCutLowerTrunk(bot: Bot, ctx: SkillContext, high: TreeLog, at: Vec3): boolean {
@@ -355,7 +387,8 @@ function canCutLowerTrunk(bot: Bot, ctx: SkillContext, high: TreeLog, at: Vec3):
 async function approachTreeLog(bot: Bot, ctx: SkillContext, high: TreeLog, allowLower: boolean): Promise<Vec3> {
   const at = high.position;
   const goal = new goals.GoalLookAtBlock(at, bot.world, { reach: 4 });
-  const start = bot.entity.position.clone();
+  const body = bot.entity;
+  const start = body.position.clone();
   const world = readWorldIdentity(bot);
   const release = walkOnlyPath(bot);
   try {
@@ -365,9 +398,13 @@ async function approachTreeLog(bot: Bot, ctx: SkillContext, high: TreeLog, allow
     checkAbort(ctx);
     const err = failure instanceof Wedged ? stallBlocked(bot, failure.stall) : failure;
     if (!(err instanceof SkillBlocked) || err.source !== 'local'
-      || (err.code && !['pathfinder-no-path', 'pathfinder-planning-stalled', 'route-obstructed', 'route-timeout'].includes(err.code))) throw err;
+      || (err.code && !['pathfinder-no-path', 'pathfinder-planning-stalled', 'route-obstructed', 'route-timeout', 'control-no-progress'].includes(err.code))) throw err;
     const now = readWorldIdentity(bot);
-    if (world.revision !== now.revision || world.dimensionType !== now.dimensionType || bot.pathfinder.goal) throw err;
+    if (bot.entity !== body || world.revision !== now.revision || world.dimensionType !== now.dimensionType || bot.pathfinder.goal) throw err;
+    if (err.code === 'control-no-progress') {
+      rememberTreeWalkMiss(bot,high,start);
+      throw err;
+    }
     const feet = feetOf(bot);
     const dy = at.y - feet.y;
     if (allowLower && dy > 2 && start.distanceTo(bot.entity.position) >= 1
@@ -377,6 +414,7 @@ async function approachTreeLog(bot: Bot, ctx: SkillContext, high: TreeLog, allow
         if (canCutLowerTrunk(bot, ctx, high, low)) return low;
       }
     }
+    if (err.code) rememberTreeWalkMiss(bot,high,start);
     const height = dy > 0 ? `高出脚下 ${dy} 格` : `与脚下高差 ${-dy} 格`;
     const hint = `${zhName(high.name)}${cellText(at)}${height}，未走到可采位置，未垫脚。换观察点后可用 `
       + JSON.stringify({ skill: 'find', target: high.name, distance: 48 });
@@ -439,6 +477,8 @@ export async function skillCollect(
   let dug = 0;
   let lowerCut: { name: string; at: Vec3 } | undefined;
   let ranOut = false;
+  const autoTree = !exact && treeSearchTarget(block);
+  let deferred: Vec3 | undefined;
   let ranOutProtected = 0;
   let ranOutStructure = 0;
   let ranOutPreserved = 0;
@@ -522,13 +562,21 @@ export async function skillCollect(
       // 常规 collect 禁止优先直挖自己脚下正下方的支撑块，避免在原地越挖越深把自己困进 1×1 竖井。
       const feet = feetOf(bot);
       const isDirectUnderfoot = (p: Vec3): boolean => !exact && p.x === feet.x && p.z === feet.z && p.y <= feet.y - 1;
+      deferred = undefined;
+      const skipWalk = (q: Vec3) => {
+        if (!autoTree) return false;
+        const log = bot.blockAt(q);
+        if (!log || !deferredTreeWalk(bot, log)) return false;
+        deferred ??= q;
+        return true;
+      };
       const near = !exact && !onlyMature ? bot.findBlocks({matching:ids, maxDistance:5, count:Infinity}).find(p => {
         const candidate = bot.blockAt(p);
         if (!candidate || !bot.canDigBlock(candidate) || !collectVisible(bot,p)) return false;
         if (isSupport(candidate) || isDirectUnderfoot(p)) return false;
         if (isBlueprintYardApronGround(bot, p, ctx)) return false;
         return !knownProtectedBreakTarget(bot,p)
-          && blueprintCollectSource(bot,p,ctx) === null && preservedReason(p) === null;
+          && blueprintCollectSource(bot,p,ctx) === null && preservedReason(p) === null && !skipWalk(p);
       }) : undefined;
       const direct = exact ? new Vec3(exact.x,exact.y,exact.z) : near;
       const found: Vec3[] = [];
@@ -542,6 +590,7 @@ export async function skillCollect(
         const preserved = preservedReason(q);
         if (preserved !== null) { preservedVisible++; rememberPreserved(q, preserved); return false; }
         if (knownProtectedBreakTarget(bot, q)) { protectedVisible++; return false; }
+        if (skipWalk(q)) return false;
         found.push(q);
         return true;
       };
@@ -586,6 +635,7 @@ export async function skillCollect(
       }
       if (!pos) {
         if (dug === 0) {
+          if (deferred) throw new SkillBlocked(treeWalkHint(deferred), [], 'local', 'route-obstructed');
           const treeHint = () => !exact && treeSearchTarget(block) ? `。${findEmptyHint(bot, ctx, block, false)}` : '';
           if (structureVisible > 0) {
             throw new SkillBlocked(`${structureNote()}；附近没有可用的采集来源`
@@ -811,7 +861,7 @@ export async function skillCollect(
     }
     // 部分完成必须显式报告,防止后续步骤误判所需库存已经到齐。
     if (dug < count) {
-      const why = capacityStop ? capacityStop : ranOutStructure > 0
+      const why = capacityStop ? capacityStop : deferred ? treeWalkHint(deferred) : ranOutStructure > 0
         ? `剩下看见的 ${ranOutStructure} 处是登记蓝图结构材料`
         : ranOutPreserved > 0
         ? `剩下看见的 ${ranOutPreserved} 处是疑似建筑或关联构件`
@@ -1081,6 +1131,8 @@ export async function skillFind(
   const deniedSeen = new Set<string>();
   const structureSeen = new Map<string, string>();
   const unverifiedWood = new Set<string>();
+  const deferredWood = new Set<string>();
+  let failedTree: Vec3 | undefined;
   const verifiedTrees = new Set<string>();
   const structureSource = (p: { x: number; y: number; z: number }): string | null =>
     blueprintCollectSource(bot, new Vec3(p.x, p.y, p.z), ctx);
@@ -1108,12 +1160,18 @@ export async function skillFind(
         unverifiedWood.add(cellKeyOf(p));
         return false;
       }
+      if (deferredTreeWalk(bot, block)) {
+        deferredWood.add(cellKeyOf(p));
+        failedTree ??= p;
+        return false;
+      }
     }
     return true;
   };
   const excludedStructure = (p: Vec3): boolean => structureSearch && structureSource(p) !== null;
   const deniedNote = (): string => (deniedSeen.size > 0
     ? `;另看见 ${deniedSeen.size} 处同类方块已知受保护，没有列为采集目标` : '')
+    + (failedTree ? ';' + treeWalkHint(failedTree) : '')
     + (unverifiedWood.size > 0
       ? `;另看见 ${unverifiedWood.size} 格木料疑似建筑或未核实天然树冠，collect 会保留` : '')
     + (structureSeen.size > 0
@@ -1123,7 +1181,7 @@ export async function skillFind(
     const past = ctx.search.history.recall(ctx.search.scope(), target, kind);
     if (past?.kind === 'block') {
       const point = new Vec3(...past.at);
-      if (treeSearch && (unverifiedWood.has(cellKeyOf(point)) || deniedSeen.has(cellKeyOf(point))
+      if (treeSearch && (deferredWood.has(cellKeyOf(point)) || unverifiedWood.has(cellKeyOf(point)) || deniedSeen.has(cellKeyOf(point))
         || structureSeen.has(cellKeyOf(point)))) return '';
       if ((resourceSearch && knownProtectedBreakTarget(bot, point)) || excludedStructure(point)) return '';
     }
@@ -1151,7 +1209,8 @@ export async function skillFind(
   // find resolves exact entity IDs before item names (chicken is also food).
   const targetName = entityName ? zhEntity(entityName) : zhThing(target);
   const searchedName = harvestSearch ? `成熟${targetName}` : targetName;
-  const noFindText = (): string => treeSearch ? `没看见符合天然树采集条件的${searchedName}`
+  const noFindText = (): string => failedTree ? `没看见其他符合采集条件的${searchedName}`
+    : treeSearch ? `没看见符合天然树采集条件的${searchedName}`
     : structureSeen.size > 0
     ? `没看见可作为批量采集来源的${searchedName}`
     : deniedSeen.size > 0 ? `没找到未被标记保护的${searchedName}` : `没看见${searchedName}`;
