@@ -2326,9 +2326,15 @@ export async function skillSmelt(
   const fuelItem = bot.inventory.items()
     .filter((i) => i.name !== input.name && matchMaterialName(bot.registry, fuelName, i.name))
     .sort((a, b) => b.count - a.count)[0];
-  if (!fuelItem) throw new SkillBlocked(`包里没有${zhName(fuelName)}${availableFuelHints(bot, input.name)}`);
+  // Only an explicit station and a literal fuel id can reuse its live slot.
+  // A missing bag item must never cause automatic station placement or a
+  // search for someone else's furnace.
+  const fuelId = fuelItem?.name ?? fuelName.replace(/^minecraft:/u, '');
+  if (!fuelItem && (!pinAt || fuelId === 'bucket' || !Object.hasOwn(bot.registry.itemsByName, fuelId))) {
+    throw new SkillBlocked(`包里没有${zhName(fuelName)}${availableFuelHints(bot, input.name)}。若自己的炉子里已有燃料，指定 at 和槽内燃料的准确 id。`);
+  }
   const want = Math.min(count, invCount(bot, (n) => n === input.name));
-  const fuelUse = plannedSmeltFuelCount(fuelItem.name, want, invCount(bot, (n) => n === fuelItem.name));
+  const fuelUse = fuelItem ? plannedSmeltFuelCount(fuelId, want, invCount(bot, (n) => n === fuelId)) : 0;
 
   let at: StationAt;
   if (pinAt) {
@@ -2388,8 +2394,26 @@ export async function skillSmelt(
     const progress = readings.progress > 0 ? `烧炼进度读数 ${Math.round(readings.progress * 100)}%` : '未确认烧炼进度';
     return { slots, burning, progress, fuelLevel: readings.fuel, progressLevel: readings.progress };
   };
+  const confirmFuelSlot = () => {
+    const existingFuel = furnace.fuelItem() ?? null;
+    if (existingFuel?.name === 'bucket') {
+      throw new SkillBlocked(`${station}${where}燃料槽内是空桶，不能当燃料。请先核对炉火和归属，有权收取再取走空桶，或另选炉子。`);
+    }
+    if (existingFuel && existingFuel.name !== fuelId) {
+      const cur = describeFurnaceState();
+      throw new SkillBlocked(
+        `${station}${where}燃料槽已有${zhName(existingFuel.name)}×${existingFuel.count}，不能直接混放${zhName(fuelId)}`
+        + `（当前${cur.slots}，${cur.burning}）。`
+        + `有权使用时可指定 at:[${at.x},${at.y},${at.z}] 和 fuel:"${existingFuel.name}" 沿用槽内燃料，或先用 {"skill":"take","at":[${at.x},${at.y},${at.z}],"item":"${existingFuel.name}","count":${existingFuel.count}} 取出原有燃料`,
+      );
+    }
+    if (!fuelItem && (!existingFuel || !Number.isSafeInteger(existingFuel.count) || existingFuel.count < 1)) {
+      throw new SkillBlocked(`${station}包里没有${zhName(fuelId)}，指定炉的燃料槽也未确认有该燃料。本次未投入原料${availableFuelHints(bot,input.name)}`);
+    }
+    return existingFuel;
+  };
   const inputMatches: InvPred = (name) => name === input.name;
-  const fuelMatches: InvPred = (name) => name === fuelItem.name;
+  const fuelMatches: InvPred = (name) => name === fuelId;
   let staleNote = '';
   let inputBefore = 0;
   let inputCarriedBefore = 0;
@@ -2428,6 +2452,8 @@ export async function skillSmelt(
       // 上一炉的残留:成品先收走,否则新产物挤不进输出槽;还烧着别的就不硬塞
       const stale = furnace.outputItem();
       if (stale) {
+        confirmFuelSlot();
+        if (!fuelItem) throw new SkillBlocked(`${station}沿用炉内燃料前先核对输出槽${slot(stale)}，有权取走才用 take。本次未收取成品或投入原料。`);
         const staleName = stale.name;
         const staleCount = stale.count;
         await furnace.takeOutput().catch(() => undefined);
@@ -2457,24 +2483,16 @@ export async function skillSmelt(
       }
       inputToPut = Math.min(want, inputRoom);
 
-      const existingFuel = furnace.fuelItem() ?? null;
-      if (existingFuel && existingFuel.name !== fuelItem.name) {
-        const cur = describeFurnaceState();
-        throw new SkillBlocked(
-          `${station}${where}燃料槽已有${zhName(existingFuel.name)}×${existingFuel.count}，不能直接混放${zhName(fuelItem.name)}`
-          + `（当前${cur.slots}，${cur.burning}）。`
-          + `可改用 fuel:"${existingFuel.name}" 续料，或先用 {"skill":"take","at":[${at.x},${at.y},${at.z}],"item":"${existingFuel.name}","count":${existingFuel.count}} 取出原有燃料`,
-        );
-      }
+      const existingFuel = confirmFuelSlot();
       fuelBefore = existingFuel?.count ?? 0;
-      const fuelStackSize = Math.max(1, fuelItem.stackSize ?? 64);
+      const fuelStackSize = Math.max(1, fuelItem?.stackSize ?? 64);
       const fuelRoom = Math.max(0, fuelStackSize - fuelBefore);
       fuelToPut = Math.min(fuelUse, fuelRoom);
 
       try {
         requireSameWindow(bot, furnace);
         fuelCarriedBefore = invCountIn(carried, fuelMatches);
-        if (fuelToPut > 0) {
+        if (fuelItem && fuelToPut > 0) {
           await furnace.putFuel(fuelItem.type, fuelItem.metadata ?? null, fuelToPut);
           await show.beat('click');
           // Mineflayer may expose a predicted fuel slot before the server rolls it back.
@@ -2489,14 +2507,17 @@ export async function skillSmelt(
         }
         requireSameWindow(bot, furnace);
         const fuelAfterPut = furnaceReadings(bot, furnace, at.name).fuel;
-        if (!furnace.fuelItem() && !(fuelAfterPut > 0)) {
+        // An ignited lava bucket can already have become an empty bucket.
+        // Recheck the exact type only for resident fuel we haven't supplied.
+        const fuelAtTransfer = fuelItem ? furnace.fuelItem() : confirmFuelSlot();
+        if (!fuelAtTransfer && !(fuelAfterPut > 0)) {
           ctx.diag?.write({
             lane: 'craft', event: 'smelt-fuel-unconfirmed', taskId: ctx.taskId,
-            msg: `${where}:未确认燃料${zhName(fuelItem.name)}入槽，本次原料未投入`,
-            data: { at: atLog, requestedFuel: fuelItem.name, fuelUse: fuelToPut,
+            msg: `${where}:未确认燃料${zhName(fuelId)}入槽，本次原料未投入`,
+            data: { at: atLog, requestedFuel: fuelId, fuelUse: fuelToPut,
               input: furnace.inputItem() ?? null, fuel: furnace.fuelItem() ?? null, fuelLevel: fuelAfterPut },
           });
-          throw new SkillBlocked(`${station}${where}燃料槽未读到指定的${zhName(fuelItem.name)}，炉火未起。`
+          throw new SkillBlocked(`${station}${where}燃料槽未读到指定的${zhName(fuelId)}，炉火未起。`
             + `本次未放入${zhName(input.name)}，原有炉内物品保留。`
             + '先核对该物品能否作为这座炉子的燃料及窗口回执，再选择下一步；没有证据表明只是燃料数量不够',
           [], 'server', 'target-not-ready');
@@ -2549,7 +2570,7 @@ export async function skillSmelt(
       || loaded.output.count > outputBefore.count);
   // An existing batch can finish during our click. It supplies no evidence of a new deposit.
   const inputSlotGain = loaded.input?.name === input.name ? loaded.input.count - inputBefore : 0;
-  const fuelSlotGain = loaded.fuel?.name === fuelItem.name ? loaded.fuel.count - fuelBefore : 0;
+  const fuelSlotGain = loaded.fuel?.name === fuelId ? loaded.fuel.count - fuelBefore : 0;
   const reconcileDecrease = (before: number, matches: InvPred) => awaitInvConfirm(
     () => !bot.currentWindow && inventoryReadConfirmed(bot) ? invCount(bot, matches) : before, before, -1, ctx,
   );
@@ -2563,7 +2584,7 @@ export async function skillSmelt(
     lane: 'craft', event: 'smelt-loaded', taskId: ctx.taskId,
     msg: `${where}:${slots};${burning},${progress}`,
     data: {
-      at: atLog, requested: { input: input.name, want: inputToPut, fuel: fuelItem.name, fuelUse: fuelToPut },
+      at: atLog, requested: { input: input.name, want: inputToPut, fuel: fuelId, fuelUse: fuelToPut },
       confirmed: { input: inputPlaced, fuel: fuelPlaced },
       ...loaded, expectedDoneAt: loaded.doneAt,
     },
@@ -2575,7 +2596,7 @@ export async function skillSmelt(
   }
   if (!loaded.fuel && !(loaded.fuelLevel > 0) && !outputAdvanced) {
     throw new SkillBlocked(`${station}往${where}下料后读到:${slots}。燃料槽为空且炉火未起,没有新产物;未点火。`
-      + `指定燃料${zhName(fuelItem.name)}未确认生效，先核对燃料用法和窗口回执。原料仍在炉里,可点名 take 的 item+count 收回`,
+      + `指定燃料${zhName(fuelId)}未确认生效，先核对燃料用法和窗口回执。原料仍在炉里,可点名 take 的 item+count 收回`,
     [], 'server', 'target-not-ready');
   }
   if (!(loaded.progress > 0) && !outputAdvanced) {
@@ -2589,9 +2610,9 @@ export async function skillSmelt(
     : `若燃料持续足够,预计 ${etaClock}${Math.max(0, Math.round((loaded.doneAt - Date.now()) / 1000))} 秒后出完,到时提醒查看。`;
   const byCategory = input.name === item ? '' : `(按类别名「${item}」挑中的)`;
   const fuelSummary = fuelToPut === 0
-    ? `燃料槽已有${zhName(fuelItem.name)}×${fuelBefore}未再补料`
-    : fuelPlaced === fuelToPut ? `燃料${zhName(fuelItem.name)}×${fuelPlaced}`
-      : `新增燃料${zhName(fuelItem.name)}${fuelPlaced > 0 ? `核实了×${fuelPlaced}` : '数量未确认'}`;
+    ? `燃料槽已有${zhName(fuelId)}×${fuelBefore}未再补料`
+    : fuelPlaced === fuelToPut ? `燃料${zhName(fuelId)}×${fuelPlaced}`
+      : `新增燃料${zhName(fuelId)}${fuelPlaced > 0 ? `核实了×${fuelPlaced}` : '数量未确认'}`;
   const remaining = count - inputPlaced;
   if (remaining > 0) {
     ctx.recordDecision?.({ status: 'partial', unit: 'items', completed: inputPlaced, remaining, retryable: false });
