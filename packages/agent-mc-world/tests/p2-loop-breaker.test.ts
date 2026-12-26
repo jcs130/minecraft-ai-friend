@@ -136,6 +136,8 @@ describe('P2-A cross-turn blocked-target loop breaker & goal pivot', () => {
       expect(refused.accepted).toBe(false);
       expect(refused.rejection).toMatchObject({ kind: 'repeat', rule: 'navigation.repeated-blocked-target' });
       expect(refused.receipt).toContain('过去 60 分钟内 goto 已连续受阻 3 次');
+      expect(refused.receipt).toContain('换入口');
+      expect(refused.receipt).not.toMatch(/清出背包空位|直接调用 mc_escape/);
 
       // Escape hatch 1: multi-step task starting with a non-goto recovery action is allowed
       const recovery = r.exec.submitDetailed([{ skill: 'use', at: [1, 64, 0] }, ...blockedStep], 'append');

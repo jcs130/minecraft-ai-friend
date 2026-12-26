@@ -429,6 +429,29 @@ export function heldSourceReview(goal:MinecraftGoal, checks: readonly HeldInvent
 
 export interface GoalStockReading { item: string; carried: number; slots: number[] }
 
+/** A revised material wait still belongs to its author. Offer one comparison
+ * even when other goals are also blocked. Do not infer supply from prose, use
+ * later steps, claim a source or release the hold. Inputs are the current
+ * scoped board and the same confirmed player-slot projection used by the HUD. */
+export function revisedStockCheck(goals: readonly MinecraftGoal[], readings: readonly GoalStockReading[]) {
+  if (!readings.length || !goals.length || goals.some(g => g.status !== 'blocked')) return;
+  const holds = goals.filter(g => g.recheckHold);
+  if (holds.length !== 1) return;
+  const g = holds[0];
+  if (g.recheckHold !== true || g.blockerKind !== 'material_shortage' || !Number.isSafeInteger(g.revision)
+    || (g.revision ?? 0) < 2 || g.blueprint || g.projectId || g.siteId || g.structureId
+    || g.evidenceScope || g.delivery || g.materialHold || g.target?.includes(':')) return;
+  const next = g.plan.steps.find(s => s.state === 'pending');
+  if (!next || next.verify?.length !== 1) return;
+  const probe = next.verify[0];
+  if (probe.source !== 'inventory' || probe.count.op !== '>=' || !Number.isSafeInteger(probe.count.n)
+    || probe.count.n < 1) return;
+  const item = probe.item.replace(/^minecraft:/u, '');
+  const row = readings.find(r => r.item === item && r.slots.includes(g.slot));
+  if (!row || !Number.isSafeInteger(row.carried) || row.carried < 0) return;
+  return {slot:g.slot, revision:g.revision!, stock:{item, carried:row.carried, required:probe.count.n}};
+}
+
 export function goalStockReadings(
   goals: readonly Pick<MinecraftGoal,'slot'|'status'|'text'|'target'|'plan'>[],
   registry: Readonly<Record<string,unknown>>,

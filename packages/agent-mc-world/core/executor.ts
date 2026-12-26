@@ -4891,7 +4891,7 @@ export class Executor {
     if (!entry || entry.count < limit) return null;
     const destination = groundY ? `[${target.x},${target.z}]` : `(${target.x},${target.y},${target.z})`;
     return `目标区域 ${destination} 附近在过去 60 分钟内 ${skill} 已连续受阻 ${entry.count} 次（最近卡在：${entry.lastWhy}），本单不再重复派发。`
-      + '请换做法或换目标：例如先核对落脚与地面坐标、清出背包空位，或改用 mc_observe {mode:"scene_graph"} / mc_goal 调整计划；若人困在高空柱顶或死角无路可走，直接调用 mc_escape 返回安全地面。';
+      + '勿在同一片区域微调坐标重试。先沿已走过的安全落脚点退回，或换入口；若困在地下，确认能安全施工才考虑 surface，或核实本服允许的返程方式。按实际高度与位移验收。';
   }
 
   private recordSpatialOutcome(steps: readonly SkillCall[], failed: boolean, why: string): void {

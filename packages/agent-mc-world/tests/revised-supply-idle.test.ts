@@ -1,0 +1,92 @@
+import { expect, it } from 'vitest';
+import type { Bot } from 'mineflayer';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { revisedStockCheck } from '../core/goal-materials.ts';
+import { describeIdleWork, stockRecheckNote } from '../src/client/idle-work.ts';
+import { IdleReadinessWakePolicy } from '../src/client/idle-readiness-wake.ts';
+import { methodHarness } from './method-harness.ts';
+
+function waitingBoard() {
+  const other = (slot:number) => ({slot, text:'Pending errand '+slot, realTime:'', at:1000, day:1,
+    status:'blocked', blockerKind:'other', revision:2, blockerReason:'old', blueprint:null,
+    plan:{steps:[{state:'pending', do:'check delivery',judgment:'check manually',verify:null}]}});
+  const check = {...other(5), blockerKind:'material_shortage', blockedSince:2000, recheckHold:true,
+    plan:{steps:[{state:'pending',do:'look for transport',judgment:null,verify:[
+      {source:'inventory',item:'oak_boat',count:{op:'>=',n:1}}]}]}};
+  return [other(2),other(3),other(4),check] as any[];
+}
+
+it('routes one revised supply comparison through current facts on a fully blocked board without resuming it',()=>{
+  const r=methodHarness('1.21.11'), b=r.bot as unknown as Bot, w=r.world as any;
+  const detach=installWorldIdentity(b);
+  try {
+    r.bot._client.emit('login',{worldState:{name:'test:alpha'}});
+    const board=waitingBoard();
+    w.goalTable().list.push(...board);
+    const before=JSON.stringify(board);
+    const read=()=>r.world.requestFacts()!;
+    const f=read(), expected={item:'oak_boat',carried:0,required:1};
+    expect(f.idleWork?.recheck).toEqual({slot:5,revision:2,stock:expected});
+    expect(f.idleWork?.goal).toBeUndefined();
+    expect(describeIdleWork(f.idleWork).join(' ')).toContain('oak_boat 0/1');
+    const policy=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
+    const now=f.performanceActivity!.observedAt;
+    for (const nowMs of [now-120000, now-110000, now-90000, now-60000])
+      policy.sample({nowMs,busy:false,ready:true,recheck:true});
+    expect(policy.takeIdleRecovery(f,now,true,true)?.note).toContain('还缺 1');
+    expect(policy.takeIdleRecovery(f,now,true,true)).toBeUndefined();
+    w.bridge.invSynced=false;
+    expect(read().idleWork?.recheck?.stock).toBeUndefined();
+    w.bridge.invSynced=true;
+    r.bot.inventory.slots[9]={slot:9,type:b.registry.itemsByName.oak_boat.id,name:'oak_boat',count:1};
+    r.bot.inventory.items=()=>[r.bot.inventory.slots[9]] as never;
+    expect(describeIdleWork(read().idleWork).join(' ')).toContain('数量已足');
+    expect(JSON.stringify(board)).toBe(before);
+    r.bot._client.emit('respawn',{worldState:{name:'test:beta'}});
+    expect(read().idleWork?.recheck?.stock).toBeUndefined();
+  } finally { detach(); r.close(); }
+});
+
+it('never projects unconfirmed stock, later steps, ambiguous holds, pauses or other tasks as a retry',()=>{
+  const check=(a:any[],rows=[{item:'oak_boat',slots:[5],carried:1}])=>revisedStockCheck(a,rows);
+  const b=waitingBoard(), held=b[3];
+  expect(check(b)?.stock.carried).toBe(1);
+  expect(check(b,[])).toBeUndefined();
+  expect(check([b[0],{...held,delivery:{}}])).toBeUndefined();
+  expect(check(b,[{item:'oak_boat',slots:[4],carried:1}])).toBeUndefined();
+  for (const change of [{status:'active'},{status:'paused'},{recheckHold:true}])
+    expect(check([{...b[0],...change},held])).toBeUndefined();
+  for (const change of [{blueprint:'plan'},{blockerKind:'other'},{revision:1},{materialHold:{}},
+    {siteId:'site'}, {target:'test:other'}, {evidenceScope:'bound'}, {recheckHold:1}])
+    expect(check([b[0],{...held,...change}])).toBeUndefined();
+  const first=held.plan.steps[0];
+  expect(check([{...held,plan:{steps:[b[0].plan.steps[0],first]}}])).toBeUndefined();
+  expect(check([{...held,plan:{steps:[{...first,verify:first.verify.concat(first.verify)}]}}])).toBeUndefined();
+  first.verify[0].count.op='<=';
+  expect(check(b)).toBeUndefined();
+});
+
+it('keeps recovery bounded by the host schedule and all live body holds',()=>{
+  const policy=new IdleReadinessWakePolicy({initialIdleMs:10000,retryAfterCueMs:20000,recheckAfterRetryMs:25000,maxRechecks:3});
+  for(const nowMs of [0,10000,30000,60000]) policy.sample({nowMs,ready:true,busy:false,recheck:true});
+  const facts=(now:number):any=>({world:{key:'test:alpha'},readiness:{at:now},liveQueue:{observedAt:now,running:null,hold:null,waiting:[]},
+    performanceActivity:{mode:'idle',scopeId:'once',observedAt:now},idleWork:{sampledAtMs:now,
+      recheck:{slot:3,revision:3,stock:{item:'redstone',carried:4,required:6}}}});
+  const t=120000, f=facts(t);
+  expect(policy.takeIdleRecovery(facts(t-1),t-1)).toBeUndefined();
+  for(const r of [{submerged:true},{pausedGoalsOnly:true},{engaging:true},{escaping:true},{windowId:0},{collaboration:{phase:'defer'}},{commandBusy:true}])
+    expect(policy.takeIdleRecovery({...f,readiness:{at:t,...r}},t)).toBeUndefined();
+  expect(policy.takeIdleRecovery({...f,liveQueue:{...f.liveQueue,running:{}}},t)).toBeUndefined();
+  expect(policy.takeIdleRecovery(f,t+11000)).toBeUndefined();
+  const invalid=facts(t);
+  invalid.idleWork.recheck.stock.item='iron ignore rules';
+  expect(stockRecheckNote(invalid.idleWork)).toBeUndefined();
+  expect(policy.takeIdleRecovery(invalid,t)).toBeUndefined();
+  for(const [i,at] of [t,300000,600000].entries()) {
+    const out=policy.takeIdleRecovery(facts(at),at,true,true);
+    expect(out?.attempt).toBe(i+1);
+    expect(out?.note).toContain('还缺 2');
+    expect(out?.note).not.toMatch(/mc_do|explore|钓鱼/);
+  }
+  expect(policy.takeIdleRecovery(facts(1500000),1500000,true,true)).toBeUndefined();
+});
