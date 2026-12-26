@@ -224,7 +224,7 @@ export function chooseTool(
       pick: null,
       canDrop: false,
       need,
-      error: `包里没有能保住${zhName(block.name)}掉落的工具${need ? `,要${zhName(need)}及以上` : ''};没动方块（徒手挖硬块耗时较长且无掉落；可自备工具、换其他方式，或确需无视掉落强挖时传 tool:"hand"）`,
+      error: `包里没有能保住${zhName(block.name)}掉落的工具${need ? `,要${zhName(need)}及以上` : ''};没动方块（先备工具或绕行。仅应急短距清障可用 tool:"hand"，徒手挖硬块慢且无掉落）`,
     };
   }
   const usable = plan.mode === 'economy' ? capable.filter((item) => nearBreak(item) === null) : capable;

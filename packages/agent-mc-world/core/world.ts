@@ -228,6 +228,7 @@ import {
 import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-blueprint.ts';
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
+import { placementJudgmentIssue } from './goal-placement.ts';
 
 import {
   blueprintCheckText, parseChecks, checkReport, type CheckMarkProbe, type CheckSite,
@@ -9894,6 +9895,10 @@ export class MinecraftWorld implements World {
         // Pass the registered acceptance criterion separately from the model's
         // claim. Keep the legacy summary intact for existing server packs.
         const registered = op.kind === 'milestone' ? goal.plan.steps[op.step - 1] : undefined;
+        if (registered && op.kind === 'milestone') {
+          const gap = placementJudgmentIssue(this.bridge?.bot, registered, op.judgment);
+          if (gap) return '#' + goal.slot + ' 验收未通过：' + gap;
+        }
         // Slot availability is an instantaneous prerequisite, not a permanent
         // hold. A later pickup must not undo a real, earlier milestone.
         if (registered && carriedSpaceCriterion(registered)) {

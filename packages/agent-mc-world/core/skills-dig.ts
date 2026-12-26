@@ -18,13 +18,17 @@ import {
 } from './placement.ts';
 import { worksNote } from './works.ts';
 import { zhName } from './names.ts';
-import { invCount, invSnapshot, itemsInReach, lootNote } from './inventory.ts';
+import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { craftNeeds } from './craft-product.ts';
+import { itemCustomName } from './item-display.ts';
+import { taggedCraftChoice, taggedRecipeIngredients } from './tagged-crafting.ts';
+import { heldInventoryCursor, invCount, invSnapshot, itemsInReach, lootNote } from './inventory.ts';
 import { rasterize, type Cell } from './geometry.ts';
 import { breakPermissionNote, digBlock, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath } from './travel.ts';
 import { corridorSafe } from './idle-actions.ts';
 import { LEDGER_GUARD_BLOCKS, ledgerBlockFact } from './placed-ledger.ts';
 import { CONTAINER_FIND, FURNACE_KINDS } from './chests.ts';
-import { blockToolData, chooseTool, equipToolFor, miningToolPlan, nearBreak, reservedBy } from './tools.ts';
+import { blockToolData, chooseTool, equipToolFor, harvestToolNames, miningToolPlan, nearBreak, reservedBy } from './tools.ts';
 import { skillCraft } from './skills-craft.ts';
 import {
   UNTIL_DIG_RADIUS, type UntilHit, formatUntilVeinSummary, summarizeUntilHits,
@@ -774,6 +778,76 @@ function previewTunnelFooting(bot: Bot, floor: readonly Cell[], ctx: SkillContex
   return parts.join('。') + '。';
 }
 
+/** A recommendation, never permission to spend stock. Resolve a real recipe
+ * against confirmed player slots, including substitutes and reserved units.
+ * Check the station separately: materials for a pick do not imply a table. */
+function tunnelPickAdvice(bot: Bot, ctx: SkillContext, block: NonNullable<ReturnType<Bot['blockAt']>>): string | null {
+  if (ctx.inventorySynced?.() === false || !inventoryReadConfirmed(bot) || bot.currentWindow || heldInventoryCursor(bot)) return null;
+  const usable = harvestToolNames(bot, blockToolData(bot, block.name));
+  if (!usable.some(name => name.endsWith('_pickaxe'))) return null;
+  const pick = chooseTool(bot, block, ctx, { mode: 'economy' });
+  if (pick.pick && pick.canDrop && !pick.reserve) return '随身有可用 ' + pick.pick.name + '，去掉 tool 再按需施工。';
+
+  const held = new Map<string, number>();
+  const keep = new Map(ctx.deliveryStock?.());
+  for (const item of bot.inventory.items()) {
+    held.set(item.name, (held.get(item.name) ?? 0) + item.count);
+    // A recipe consumes by item ID, not by stack. Do not recommend it if
+    // selecting an ordinary stack over a named keepsake is not guaranteed.
+    if (itemCustomName(item) || reservedBy(ctx, item.name)) keep.set(item.name, Infinity);
+  }
+  const checked = new Set<string>();
+  const free = (name: string) => {
+    if (!held.has(name)) return 0;
+    if (!checked.has(name)) {
+      const floor = Math.max(keep.get(name) ?? 0, ctx.materialFloor?.(name) ?? 0);
+      if (floor) keep.set(name, floor);
+      checked.add(name);
+    }
+    return Math.max(0, held.get(name)! - (keep.get(name) ?? 0));
+  };
+  // Mirror skillCraft's version-specific tag resolution and registry fallback.
+  const available = (name: string) => {
+    const product = bot.registry.itemsByName[name];
+    if (!product) return null;
+    for (const group of taggedRecipeIngredients(bot, name)) {
+      for (const names of group.slots) for (const input of names) free(input);
+    }
+    const tagged = taggedCraftChoice(bot, name, 1, keep);
+    const recipes = tagged ? (tagged.recipe ? [tagged.recipe] : [])
+      : bot.recipesAll?.(product.id, null, true as never) ?? [];
+    for (const recipe of recipes) {
+      const needs = craftNeeds(recipe);
+      const inputs: string[] = [];
+      for (const [id, count] of needs) {
+        const input = bot.registry.items[id]?.name;
+        if (!input || count <= 0 || free(input) < count) break;
+        inputs.push(input + ' ' + free(input) + '/' + count);
+      }
+      if (needs.size && needs.size === inputs.length) return { needs, inputs };
+    }
+    return null;
+  };
+  // Prefer a common stone tool over metal. Never suggest a lower mining
+  // tier just because it can be crafted.
+  for (const name of ['stone_pickaxe', 'wooden_pickaxe', 'iron_pickaxe']) {
+    const id = bot.registry.itemsByName[name]?.id;
+    if (id == null || !usable.includes(name) || reservedBy(ctx, name)
+      || (typeof block.canHarvest === 'function' && !block.canHarvest(id))) continue;
+    const recipe = available(name);
+    if (!recipe) continue;
+    for (const [id, count] of recipe.needs) {
+      const material = bot.registry.items[id]!.name;
+      keep.set(material, (keep.get(material) ?? 0) + count);
+    }
+    const station = free('crafting_table') ? '随身有工作台' : available('crafting_table')
+      ? '回已有工作台，或余料可先做 crafting_table' : '先找可用工作台';
+    return '随身可用/配方需 ' + recipe.inputs.join('、') + '。' + station
+      + '，按需 craft ' + name + ' ×1，进包后去掉 tool 再施工。';
+  }
+  return null;
+}
+
 export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 'tunnel' }>, ctx: SkillContext): Promise<string> {
   let start = feetOf(bot);
   const target = resolveAt(bot, call.at);
@@ -887,6 +961,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
   const keep = new Upkeep(bot, ctx);
   const invBefore = invSnapshot(bot);
   let steps = 0;
+  let lastLossStep = -1;
   let noDrop = 0;
   let noDropSample = '';
   const explicitUntil = call.until !== undefined && call.until.length > 0;
@@ -953,6 +1028,17 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
         await support.permit.finish(false);
       }
     }
+    // Only the currently reachable face counts. Do not infer a whole wall
+    // from the route, stop halfway through cutting a step, or limit escape.
+    if (toolPlan.mode === 'hand' && planned > 2 && noDrop >= 2 && lastLossStep < steps
+      && call.confirm !== true && !ctx.escape?.active && bot.game?.gameMode !== 'creative'
+      && typeof b.canHarvest === 'function' && !b.canHarvest(null)
+      && chooseTool(bot, b, ctx, toolPlan).need?.endsWith('_pickaxe')) {
+      const remedy = tunnelPickAdvice(bot, ctx, b) ?? '优先原路退出或绕行，继续挖前先备合适的镐。';
+      return stop(`已徒手挖掉 ${noDrop} 块无掉落，下一处 ${cellText(c)} ${zhName(b.name)} 仍需镐，停在已走通的位置。`
+        + remedy + '应急可短挖或用本服允许的 mc_escape。确需长距离无掉落施工才加 confirm:true。',
+        'resource-unavailable', undefined, { retryable: false, continue_when: remedy });
+    }
     try {
       await equipToolFor(bot, b, ctx, toolPlan);
     } catch (error) {
@@ -960,9 +1046,10 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       const tool = chooseTool(bot, b, ctx, toolPlan);
       if (!tool.error || tool.error !== error.message) throw error;
       const required = toolPlan.mode === 'exact' ? toolPlan.item : tool.need;
-      const remedy = required
+      const alternative = toolPlan.mode === 'exact' ? null : tunnelPickAdvice(bot, ctx, b);
+      const remedy = alternative ?? (required
         ? `先到安全落脚点补充 ${required}${toolPlan.mode === 'exact' ? '' : ' 或能保住掉落的更高等级工具'}；需合成时核对工作台及材料。`
-        : '先到安全落脚点检查工具耐久和装备。';
+        : '先到安全落脚点检查工具耐久和装备。');
       return stop(`${cellText(c)}：${error.message}；${remedy}`, 'resource-unavailable', undefined, {
         continue_when: remedy,
         next_safe_read: { tool: 'mc_bag', arguments: { detail: 'slots' } },
@@ -970,6 +1057,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     }
     if (typeof b.canHarvest === 'function' && !b.canHarvest(bot.heldItem?.type ?? null)) {
       noDrop++;
+      lastLossStep = steps;
       noDropSample = b.name;
     }
     const dugName = b.name;
@@ -1006,7 +1094,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     if (discovery) notes.push(discovery);
     if (steps > 0) notes.push(lootNote(invBefore, bot));
     if (noDrop > 0) notes.push(`其中 ${noDrop} 块(如${zhName(noDropSample)})挖了不掉东西`);
-    if (toolPlan.mode === 'hand' && noDrop > 1 && !ctx.escape?.active)
+    if (toolPlan.mode === 'hand' && noDrop > 1 && !ctx.escape?.active && call.confirm !== true)
       notes.push('徒手清出的路程不代表补到材料或找到出口。续挖前核对退路和镐，若本服支持可用 mc_escape 脱困');
     if (includeOreSightings && dugOres.length > 0) {
       notes.push(`沿途挖过矿石:${formatUntilVeinSummary(summarizeUntilHits(bot, dugOres))}`);
