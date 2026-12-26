@@ -63,3 +63,16 @@ describe('task-bound mechanical progress',()=>{
     expect(taskMilestoneProgress([{slot:1,plan}],[put],ctx).advanced).toBe(false);
   });
 });
+
+it('matches the arrival edge to the exact foot cell without re-crediting movement inside it', () => {
+  const plan = parseGoalPlan([{ do:'reach', verify:{ source:'position', region:[[5,6,7],[5,6,7]], dimension } }]);
+  if ('error' in plan) throw Error(plan.error);
+  const end: [number,number,number] = [5.8,6,7.5];
+  const here = { ...ctx, position: () => end };
+  coordinateGoalPlan(plan, here);
+  const edge = (x: number) => ({ outcome:'ok', skill:'goto', observedEffect:observedEffect('goto', dimension, null,
+    { ...cell(500), position:[x,6,7.5] }, { ...cell(995), position:end }) });
+  const goal = { slot:1, revision:1, plan };
+  expect(taskMilestoneProgress([goal], [edge(4.99)], here).advanced).toBe(true);
+  expect(taskMilestoneProgress([goal], [edge(5.01)], here).advanced).toBe(false);
+});
