@@ -13664,6 +13664,14 @@ export class MinecraftWorld implements World {
     } : undefined,scope ? (cell,partner,time)=>{
       try {this.campStock.removedStorage(scope,cell,partner,time);}
       catch(error){this.campObservationError=String(error);}
+    } : undefined,scope ? (item, dimension) => {
+      const bot = this.bridge?.bot;
+      if (!bot || bot.inventory?.selectedItem || String(bot.game?.dimension) !== dimension
+          || this.realmKey() !== realm || this.campScope() !== scope || inventoryClickState(bot).phase !== 'ready') return;
+      const context = this.goalInventoryContext();
+      if (context?.inventoryReady?.() !== true || context.world.inventoryReady?.() === false) return;
+      const carried = context.world.inventory().get(item) ?? 0;
+      return this.goalDepositHints([{ item, carried }], [])[0];
     } : undefined);
   }
 

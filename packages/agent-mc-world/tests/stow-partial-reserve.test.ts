@@ -157,7 +157,10 @@ it('retains a partial receipt with a single explicitly selected full chest', asy
 
 it('can continue past a completely full chest without inventing a partial transfer', async () => {
   const r = rig(0);
-  await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
+  const text = await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
+  expect(text.slice(0,88)).toContain('实际存入1处：[2,64,0]×98');
+  expect(text).not.toContain('分 2 口箱子');
+  expect(text.indexOf('[2,64,0]')).toBeLessThan(text.indexOf('(1, 64, 0)'));
   expect(r.stock()).toBe(32);
   expect(r.notes.find(n => n.event === 'stow-none').data).toMatchObject({ deposited: 0, confirmed: 0, chestDelta: 0 });
 });
@@ -166,12 +169,28 @@ it('counts the two compatible chests as one verified transfer, not two full succ
   const r = rig();
   r.ctx.partial = vi.fn();
   r.ctx.recordDecision = vi.fn();
-  await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
+  const text = await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
+  expect(text.slice(0,88)).toContain('实际存入2处：[1,64,0]×44、[2,64,0]×54');
   expect(r.ctx.partial).not.toHaveBeenCalled();
   expect(r.ctx.recordDecision).toHaveBeenCalledOnce();
   expect(r.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
     status: 'completed', unit: 'items', completed: 98, remaining: 0,
   }));
+});
+
+
+it('names the confirmed destination before a long failed access message in the short task receipt', async () => {
+  const r = rig(0);
+  const open = r.bot.openContainer;
+  r.bot.openContainer = async (b: any) => {
+    if (b.position.x === 1) throw new Error('unavailable first window ' + 'x'.repeat(180));
+    return open(b);
+  };
+  const text = await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
+  expect(text.slice(0,100)).toContain('实际存入1处：[2,64,0]×98');
+  expect(text).toContain('unavailable first window');
+  expect(r.stock()).toBe(32);
+  expect(r.opens).toEqual([2]);
 });
 
 it('does not attribute a child transfer to an entire organization plan', async () => {

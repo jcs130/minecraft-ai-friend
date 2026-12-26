@@ -1,3 +1,4 @@
+import { takeShortageText } from '../core/containers.ts';
 import { expect, it } from 'vitest';
 import type { Bot } from 'mineflayer';
 import { CampStockBook } from '../core/camp-stock.ts';
@@ -184,13 +185,17 @@ it('shows an empty-bag source on the scene, goal and bag channels only while cur
     const w=r.world as unknown as {chestBook():ChestBook;campStock:CampStockBook;campScope():string;goalTable():unknown};
     const place={x:12,y:64,z:20},book=w.chestBook();
     book.remember('overworld',place,[{name:'flint',count:22}],1,27,'chest');
+    const afterMiss=()=>takeShortageText(r.bot as unknown as Bot,book,'flint');
     const summary=()=>r.world.requestFacts()?.parts?.find(x=>x.key==='goalMaterials')?.text??'';
     expect(summary()).not.toContain('[12,64,20]');
     const t=Date.now(),args={item:'flint',at:[12,64,20],deposited:16,depositedAt:t};
     expect(w.campScope()).toBeTruthy();
     w.campStock.recordDeposit('other-actor',place,'flint',16,t);
     expect(summary()).not.toContain('[12,64,20]');
+    expect(afterMiss()).not.toContain('[12,64,20]');
     w.campStock.recordDeposit(w.campScope(),place,'flint',16,t);
+    expect(afterMiss()).toMatch(/本人曾存.*燧石×16.*12,64,20.*权限.*未计入库存/);
+    expect(takeShortageText(r.bot as unknown as Bot,book,'stick')).not.toContain('[12,64,20]');
     const before=JSON.stringify(w.goalTable());
     expect(summary()).toMatch(/燧石×0.*曾存.*燧石×16.*12,64,20.*核/);
     const viewed=await tool('mc_goal');
@@ -203,14 +208,17 @@ it('shows an empty-bag source on the scene, goal and bag channels only while cur
     const oldWindow=active.currentWindow;
     active.currentWindow={items:()=>[]};
     expect(await tool('mc_goal')).not.toHaveProperty('data.personalDepositHints');
+    expect(afterMiss()).not.toContain('[12,64,20]');
     active.currentWindow=oldWindow;
     const supply=r.bot.inventory.items;
     r.bot.inventory.items=() => [{name:'flint',type:r.bot.registry.itemsByName.flint!.id,count:1}] as never;
     expect(summary()).not.toContain('[12,64,20]');
+    expect(afterMiss()).not.toContain('[12,64,20]');
     r.bot.inventory.items=supply;
     expect(summary()).toContain('[12,64,20]');
     r.bot._client.emit('respawn',{worldState:{name:'test:beta'}});
     expect(summary()).not.toContain('[12,64,20]');
+    expect(afterMiss()).not.toContain('[12,64,20]');
     expect(await tool('mc_bag',{item:'flint'})).not.toHaveProperty('data.personalDepositHints');
     expect(r.exec.status().running).toBeNull(); expect(r.said).toEqual([]);
   } finally {detach();r.close();}
