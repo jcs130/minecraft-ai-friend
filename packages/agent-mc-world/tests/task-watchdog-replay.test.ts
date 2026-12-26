@@ -132,3 +132,108 @@ it('refuses an unrelated or still active terminal while reconciling a parked tic
   await expect(worker.reconcile('test','trial')).rejects.toThrow(/Unconfirmed/);
   expect(worker.status('test','trial')?.status).toBe('interrupted');
 });
+
+it('keeps the active resume instruction through a 14-turn window without pinning old supply readings or splitting pairs',async()=>{
+  const inputs: import('../src/client/task-agent.ts').MinecraftTaskInput[]=[];
+  const port=body(async()=>({text:'check position'}));
+  const result=await runMinecraftTask(port,'build',{windowed:true,cooperative:true,role:'builder',maxTurns:14,
+    initialState:{conversation:[{type:'user',content:'original brief'}],resumeNotice:'correct the north wall only'},
+    decide:async input=>{
+      inputs.push(input);
+      return {type:'call',tool:'mc_observe',args:{sites:[[inputs.length,64,0]]}};
+    }});
+  expect(result.status).toBe('waiting_window');
+  expect(result.steps).toHaveLength(14);
+  for(const input of inputs){
+    const items=input.conversation!;
+    expect(items[0]).toEqual({type:'user',content:'original brief'});
+    expect(items.length).toBeLessThanOrEqual(26);
+    expect(items.filter(i=>i.type==='user'&&i.content.includes('correct the north wall only'))).toHaveLength(1);
+    for(const [i,item] of items.entries()){
+      if(item.type==='function_call_output')expect(items[i-1]).toMatchObject({type:'function_call',callId:item.callId});
+      if(item.type==='function_call')expect(items[i+1]).toMatchObject({type:'function_call_output',callId:item.callId});
+    }
+  }
+  expect(JSON.stringify(inputs.at(-1)!.conversation)).not.toContain('freshFacts');
+  expect(result.summary).toContain('连续核对 14');
+});
+
+it('delivers the seventh steering entry after rollover once, even after a user turn, on the actual decision wire',async()=>{
+  const frames:string[]=[];
+  const ring=['one','two','three','four','five','six'];
+  const port=body(async()=>({text:'reading'}));
+  const result=await runMinecraftTask(port,'inspect',{windowed:true,cooperative:true,maxTurns:14,
+    readSteering:()=>ring,
+    decide:async input=>{
+      frames.push(JSON.stringify(input.conversation));
+      if(frames.length===1){ring.shift();ring.push('seventh-revision');}
+      if(frames.length===2)expect(input.steering).toEqual(ring);
+      return look;
+    }});
+  expect(result.status).toBe('waiting_window');
+  expect(frames[0]).toContain('six');
+  for(const frame of frames.slice(1))expect(frame.split('seventh-revision')).toHaveLength(2);
+});
+
+it('distinguishes pre-resume guidance from a synchronous steer before launch and survives an empty checkpoint',async()=>{
+  const frames:string[]=[];
+  const port=body(async()=>({text:'next'}));
+  const worker=new MinecraftTaskWorker(port,{windowed:true,cooperative:true,maxTurns:1,decide:async input=>{
+    frames.push(JSON.stringify(input.conversation));
+    return look;
+  }});
+  worker.start('wall','trial','house',{role:'builder'});
+  worker.steer('wall','trial','first-steer');
+  await worker.settled('wall','trial');
+  worker.resume('wall','trial','recheck-west');
+  worker.steer('wall','trial','use-safe-approach');
+  await worker.settled('wall','trial');
+  expect(frames[0]).toContain('first-steer');
+  expect(frames[1].split('recheck-west')).toHaveLength(2);
+  expect(frames[1].split('use-safe-approach')).toHaveLength(2);
+  expect(frames[1].split('first-steer')).toHaveLength(2);
+  await runMinecraftTask(port,'resume',{initialState:{conversation:[],resumeNotice:'avoid-old-write'},
+    maxTurns:1,decide:async input=>{frames.push(JSON.stringify(input.conversation));return look;}});
+  expect(frames[2]).toContain('avoid-old-write');
+});
+
+it('counts different reads without blocking them, resets on dispatch and leaves unwindowed and exploration calls alone', async()=>{
+  for(const [role,windowed] of [['builder',true],['gatherer',true],['maintenance',true],['explorer',true],['builder',false]] as const){
+    const pressures:unknown[]=[];
+    const port=body(async()=>({text:'fact'}));
+    let i=0;
+    const result=await runMinecraftTask(port,'trial',{windowed,role,maxTurns:9,
+      decide:async input=>{
+        const last=input.conversation!.at(-1);
+        pressures.push(last?.type==='function_call_output'?JSON.parse(last.output).windowProgress:undefined);
+        i++;
+        return i===4?place(1):{type:'call',tool:i%2?'mc_observe':'mc_bag',args:{index:i}};
+      }});
+    expect(result.steps).toHaveLength(9);
+    if(!windowed||role==='explorer'){expect(pressures.every(p=>p===undefined)).toBe(true);continue;}
+    expect(pressures[3]).toMatchObject({readStreak:3,remainingTurns:6});
+    expect(pressures[4]).toBeUndefined();
+    expect(pressures[5]).toBeUndefined();
+    expect(pressures[8]).toMatchObject({readStreak:4,remainingTurns:1});
+  }
+});
+
+it('drops superseded guidance at the rolling boundary without pinning historical controller messages',async()=>{
+  const port=body(async()=>({text:'check again'}));
+  const frames:string[]=[];
+  const worker=new MinecraftTaskWorker(port,{windowed:true,cooperative:true,maxTurns:14,
+    decide:async input=>{frames.push(JSON.stringify(input.conversation));return look;}});
+  worker.start('tower','trial','build',{role:'builder'});
+  await worker.settled('tower','trial');
+  worker.resume('tower','trial','obsolete-instruction');
+  await worker.settled('tower','trial');
+  worker.resume('tower','trial','current-instruction');
+  worker.steer('tower','trial','last-correction');
+  await worker.settled('tower','trial');
+  expect(frames).toHaveLength(42);
+  const last=frames.at(-1)!;
+  expect(last).not.toContain('obsolete-instruction');
+  expect(last.split('current-instruction')).toHaveLength(2);
+  expect(last.split('last-correction')).toHaveLength(2);
+  expect(JSON.parse(last).length).toBeLessThanOrEqual(26);
+});

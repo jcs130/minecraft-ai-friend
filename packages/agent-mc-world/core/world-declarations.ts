@@ -73,7 +73,7 @@ const MARK_SCHEMA = {
  * 不另立一套写法。
  */
 const CHECK_DOC = [
-  `一次最多 ${CHECK_MAX_ASSERTS} 条断言,写成 checks 数组。回执只报差异:符合的合并一句带过。`,
+  `一次最多 ${CHECK_MAX_ASSERTS} 条断言,写成 checks 数组。按序逐条给出符合、不符、未观察或格式错误。`,
   '· {"at":[x,y,z],"is":"chest"} —— 这一格该是什么。只比方块种类,朝向、连接面不算数;'
     + '"is":"air" = 这格该空着。',
   '· {"box":[[x1,y1,z1],[x2,y2,z2]],"count":{"chest":4,"torch":">=8"}} —— 区域里各有几个。'
@@ -844,7 +844,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       properties: {
         checks: {
           type: 'array',
-          description: '一组断言;每条一个对象,形状见上。',
+          description: `1–${CHECK_MAX_ASSERTS} 条。单格 {"at":[x,y,z],"is":"stone"}，背包 {"inv":{"torch":">=8"}}。更多格式见工具帮助。`,
           items: { type: 'object' },
         },
       },

@@ -206,8 +206,18 @@ export function parseAssert(raw: unknown, knowsBlock?: (id: string) => boolean):
   if (body.at !== undefined) {
     const at = parsePos(body.at, 'at');
     if ('error' in at) return { ok: false, error: at.error };
-    const is = parseBlockId(body.is, 'is');
+    // Accept the common spelling only for a plain single-cell check. Never
+    // convert competing predicates or conflicting block names into success.
+    const hasBlock = body.block !== undefined;
+    if (hasBlock && ((body.kind !== undefined && body.kind !== 'block')
+        || Object.keys(body).some(key => !['at', 'is', 'kind', 'block'].includes(key)))) {
+      return { ok: false, error: '单格核验只写 {"at":[x,y,z],"is":"stone"}，其余核验另列。' };
+    }
+    const is = parseBlockId(body.is === undefined && hasBlock ? body.block : body.is, 'is');
     if (typeof is === 'object') return { ok: false, error: is.error };
+    if (hasBlock && body.is !== undefined && parseBlockId(body.block, 'block') !== is) {
+      return { ok: false, error: 'is 与 block 冲突，只保留一个明确的方块名。' };
+    }
     const bad = unknownName(is);
     if (bad) return { ok: false, error: bad };
     return { ok: true, assert: { kind: 'at', at, is } };
