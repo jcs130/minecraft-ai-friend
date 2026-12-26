@@ -164,6 +164,29 @@ it('holds only spatial comparison when positive health arrives before the author
   expect(r.texts().some(text => text.includes('走了 8 格'))).toBe(true);
 });
 
+it.each([
+  ['sample:highland', 'sample:highland', true],
+  ['sample:highland', 'minecraft:overworld', false],
+  ['minecraft:overworld', 'sample:highland', false],
+  ['sample:highland', 'sample:lowland', false],
+] as const)('bases recovery on the packet world %s → %s even when both use the overworld type', async (from, to, same) => {
+  const r = rig();
+  r.bot._client.emit('login', {worldState: {name: from}});
+  r.die();
+  r.bot._client.emit('respawn', {worldState: {name: to}});
+  r.full(1);
+  r.health(20);
+  r.position(121);
+  expect(r.world.lastReported.dimension).toBe(to);
+  await vi.advanceTimersByTimeAsync(3000);
+  const reports = r.texts().filter(t => t.includes('实际落在'));
+  expect(reports).toHaveLength(1);
+  expect(reports[0].includes('离死亡点 121 格')).toBe(same);
+  expect(reports[0].includes('与死亡点不在同一个维度')).toBe(!same);
+  if (to.startsWith('sample:')) expect(reports[0]).toContain(to);
+  expect(r.bot.game.dimension).toBe('overworld');
+});
+
 it('keeps the first landing for delayed confirmation and does not erase accumulated walking', async () => {
   const r = rig(); r.die(); r.bot._client.emit('respawn', {}); r.position(121); r.full(); r.health(20);
   r.bot.entity.position.x = 124; // Less than move threshold; must accumulate across the 3s timer.

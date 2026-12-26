@@ -307,7 +307,7 @@ import { claimsShelter, shelterIssue } from './shelter-survey.ts';
 import { WorksBook } from './works.ts';
 import { CombatSession } from './combat.ts';
 
-import { ordinaryFullMeal, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
+import { ordinaryFullMeal, SPECIAL_FOODS, nativeFoodId, renderFoodReserveReadout, foodRiskReference, NutritionNeedObserver, nutritionNeedText } from './nutrition.ts';
 import { emergencyRations, emergencyTake, inReach as rationInReach } from './emergency-supply.ts';
 import { registerMealExclusion, automaticMealStep, emergencyStarvationMeal, mealReserveStock, mealSnapshot, pausedMeals, routineMeal } from './auto-meal.ts';
 
@@ -9261,20 +9261,25 @@ export class MinecraftWorld implements World {
   }
 
   protected recoveryFoodFact(bot: Bot): string {
-    const hunger = Math.ceil(bot.food ?? 20);
-    if (this.bridge?.invSynced === false) return `饥饿 ${hunger}/20，背包还没同步`;
+    const full = bot.food === 20 && bot.game?.gameMode !== 'creative';
+    const level = full ? '饱食度已满 20/20，普通食物吃不下，先脱险'
+      : Number.isFinite(bot.food) && bot.food >= 0 && bot.food <= 20 ? `饥饿 ${bot.food}/20` : '饱食度未知';
+    if (this.bridge?.invSynced === false || bot.currentWindow || bot.inventory?.selectedItem || !inventoryReadConfirmed(bot)) {
+      return `${level}，背包还没同步`;
+    }
     const foods = (bot.registry?.foodsByName ?? {}) as Record<string, unknown>;
     const stacks = bot.inventory?.items() ?? [];
     const available = new Map<string, number>();
     for (const item of stacks) {
-      if (item.count > 0 && foods[item.name]) {
-        available.set(item.name, (available.get(item.name) ?? 0) + item.count);
+      const id = nativeFoodId(item.name);
+      if (item.count > 0 && foods[id] && (!full || SPECIAL_FOODS.has(id))) {
+        available.set(id, (available.get(id) ?? 0) + item.count);
       }
     }
-    if (available.size === 0) return `饥饿 ${hunger}/20，包里没看到食物`;
+    if (available.size === 0) return full ? level : `${level}，包里没看到食物`;
     const entries = [...available];
     const allToxic = entries.every(([name]) => Boolean(foodRiskReference(name)?.effects.some(ef => ef.effect === 'poison')));
-    return `饥饿 ${hunger}/20，包里的食物：${entries
+    return `${level}，${full ? '特殊食物' : '包里的食物'}：${entries
       .map(([name, count]) => {
         const risk = foodRiskReference(name);
         return `${zhName(name)}(${name})×${count}` + (risk ? `（1.21.1原版风险参考：${risk.caution}）` : '');
@@ -12798,16 +12803,18 @@ export class MinecraftWorld implements World {
       const bot = this.bridge?.bot;
       if (bot && parsed.steps.length && parsed.steps.every(step => step.skill === 'eat'
           && ordinaryFullMeal(step.item, bot.food, bot.registry.foodsByName ?? {}, bot.game?.gameMode, step.confirm))) {
-        const { running, waiting, hold } = this.executor.status();
-        // An appended meal may be needed by the time the current task ends.
-        if ((!running && !waiting.length && !hold) || mode.mode === 'now') {
+        const { running, waiting } = this.executor.status();
+        // Only explicit deferred work has a predecessor that could change hunger.
+        // Default replace discards pending work even while combat holds the body.
+        const later = (mode.mode === 'append' || mode.mode === 'afterCheckpoint') && (!!running || waiting.length > 0);
+        if (!later) {
           const now = Date.now();
           const { key: world, revision } = readWorldIdentity(bot);
           const key = callContext?.turnId && JSON.stringify([callContext.turnId, role, controller, world, revision]);
           const previous = this.lastFullMeal;
           const repeated = !!key && previous?.key === key && now >= previous.at && now - previous.at < 12_000;
           this.lastFullMeal = key ? { key, at: now } : undefined;
-          const text = this.toolLog(name, args, '饱食度已满 20/20，换普通食物也吃不下。未换手、未进食。'
+          const text = this.toolLog(name, args, '饱食度已满 20/20，换普通食物也吃不下。未排队、未换手、未进食。'
             + (running ? '原任务 #' + running.id + ' 继续。' : '继续手头其他事。') + '饱食度下降后再考虑吃。');
           methodAdmission?.({ accepted: false, receipt: text });
           return {
