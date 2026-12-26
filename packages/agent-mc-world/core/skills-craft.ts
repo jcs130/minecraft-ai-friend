@@ -438,6 +438,11 @@ export async function skillCraft(
           const blocked = deliveryConflict(bot, recipe, ctx.deliveryStock?.());
           if (blocked) throw new SkillBlocked(blocked);
           if (table) assertBlockVisibleForInteraction(bot, table.position, '使用工作台');
+          if (n === 0 && ctx.noteCraftAttempt && targetId !== null && recipe.result.id === targetId
+              && !call.grid && !bot.currentWindow && !bot.inventory.selectedItem && inventoryReadConfirmed(bot)) {
+            checkAbort(ctx);
+            ctx.noteCraftAttempt(nameOfId(bot, targetId), invCountById(bot, targetId));
+          }
           return bot.craft(recipe as never, 1, recipe.requiresTable ? table ?? undefined : undefined);
         });
       } catch (err) {
@@ -511,10 +516,10 @@ export async function skillCraft(
     // 合成出来的手持工具和武器立即拿上;运输用的方块不动。
     // count in item mode requests *new* units. A partial production is
     // neither an empty craft nor a match against pre-owned stock.
-    const measured = targetId !== null && !call.grid && targetGain > 0;
-    const remaining = measured ? Math.max(0, call.count - targetGain) : 0;
-    if (measured) {
-      ctx.recordDecision?.({unit:'items', completed:targetGain, remaining,
+    const producedItem = targetId !== null && !call.grid && targetGain > 0 ? nameOfId(bot, targetId) : null;
+    const remaining = producedItem !== null ? Math.max(0, call.count - targetGain) : 0;
+    if (producedItem !== null) {
+      ctx.recordDecision?.({unit:'items', completed:targetGain, remaining, producedItem,
         status:remaining ? 'partial' : 'completed', retryable:false,
         ...(remaining && blockedRound ? {continue_when:blockedRound} : {})});
     }

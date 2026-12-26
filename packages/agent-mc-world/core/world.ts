@@ -103,7 +103,7 @@ import { projectSupplyClaim } from './project-claims.ts';
 import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
-import { blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { inventoryOutput, blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -228,6 +228,7 @@ import {
 import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-blueprint.ts';
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
+import { observedOutput, unresolvedOutput } from './goal-output.ts';
 import { placementJudgmentIssue } from './goal-placement.ts';
 
 import {
@@ -9908,7 +9909,28 @@ export class MinecraftWorld implements World {
         // claim. Keep the legacy summary intact for existing server packs.
         const registered = op.kind === 'milestone' ? goal.plan.steps[op.step - 1] : undefined;
         if (registered && op.kind === 'milestone') {
-          const gap = placementJudgmentIssue(this.bridge?.bot, registered, op.judgment);
+          const bot = this.bridge?.bot;
+          const output = registered.state === 'pending' && inventoryOutput(registered, bot?.registry?.itemsByName);
+          if (output) {
+            const {item,action} = output;
+            const prefix = '#' + goal.slot + ' 验收未通过：' + item;
+            if (unresolvedOutput(registered, op.judgment)) return prefix + ' 的记录仍有缺口。未取得成果时用 block 保留阻碍，别改写措辞结案。';
+            const [bag] = readMaterialBudget(bot ?? undefined, this.bridge?.invSynced === true, [{item, required:1}]).rows;
+            if (bag.missing !== 0) return prefix + ' 随身实收 ' + (bag.held ?? '未同步') + '。库存待核实，存箱或原料不等于成品。';
+            // Never spend a single receipt twice across repeated output checkpoints.
+            // Unrelated intervening milestones do not invalidate a real earlier gain.
+            let since = Math.max(goal.at, goal.revisionStartedAt ?? 0);
+            for (const other of goal.plan.steps) {
+              if (other.state !== 'judged' || other.completedAt == null) continue;
+              const prior = inventoryOutput(other,bot?.registry?.itemsByName);
+              if (prior?.item === item && prior.action === action) since = Math.max(since, other.completedAt + 1);
+            }
+            if (!observedOutput(this.taskReadouts?.values() ?? [], since, worldDimensionOf(bot), item, action)) {
+              return prefix + ' 现有 ' + bag.held + '，缺少本次计划同世界的' + (action==='craft' ? '合成产物' : '实际取得')
+                + '增量回执。先核对原记录，勿重复制作或取物。若只要求持有，改用 inventory 核验；若需历史动作，按原回执登记历史事实。';
+            }
+          }
+          const gap = placementJudgmentIssue(bot, registered, op.judgment);
           if (gap) return '#' + goal.slot + ' 验收未通过：' + gap;
         }
         // Slot availability is an instantaneous prerequisite, not a permanent

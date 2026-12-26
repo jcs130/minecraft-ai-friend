@@ -1700,6 +1700,26 @@ function isObservationStep(step: SkillCall): boolean {
   return step.skill === 'probe' || step.skill === 'observe' || ('dryRun' in step && step.dryRun === true);
 }
 
+/** Local to an unresolved, named recipe on the same player inventory. */
+interface CraftBaseline {
+  index: number;
+  item: string;
+  before: number;
+  inventory: WeakRef<object>;
+  epoch: number;
+  dimension: string;
+  revision: number;
+}
+
+function resumeCraftStock(bot: Bot, start: CraftBaseline | undefined, index: number, epoch: number): StepDecision['interruptedStock'] {
+  if (!start || start.index !== index || start.epoch !== epoch || start.inventory.deref() !== bot.inventory
+      || start.revision !== readWorldIdentity(bot).revision || !start.dimension || start.dimension !== worldDimensionOf(bot)
+      || bot.currentWindow || bot.inventory.selectedItem || !inventoryReadConfirmed(bot)) return;
+  const {item, before} = start;
+  const held = invCount(bot, name => name === item);
+  return {item, before, held, delta: held - before};
+}
+
 /** 排着队还没轮到的一件事 */
 interface QueuedTask {
   id: number;
@@ -1731,6 +1751,8 @@ interface QueuedTask {
   resumeFrom?: number;
   /** 做到一半被打断且不可重跑的那一步(craft/smelt 这类);恢复时按没做成算 */
   interrupted?: number | null;
+  /** Only the most recent, in-flight recipe. No bot reference or inferred achievement. */
+  craftBaseline?: CraftBaseline;
   /**
    * 挂起那一刻正在跑的那一步(1 起)与它的计数进度。只有 `suspend()` 冻的断点有,
    * 步边界冻结时没有步在跑。续做的 collect 按它扣掉已挖的数(见 resumedCollect),
@@ -5618,6 +5640,7 @@ export class Executor {
       id: t.id, steps: t.steps, scout: t.scout, enqueuedAt: t.enqueuedAt, startedAt: t.startedAt,
       resumeFrom: boundary ?? (idem ? t.stepIndex : t.stepIndex + 1),
       interrupted: boundary !== null || idem ? null : t.stepIndex,
+      craftBaseline: t.craftBaseline?.index === t.stepIndex ? t.craftBaseline : undefined,
       progress: boundary !== null ? t.progress : { step: t.stepIndex + 1, count: t.count },
       // 已经做掉的步跟着任务走:重建 ctx 会丢,重跑会报假失败
       absorbed: t.absorbed,
@@ -6701,6 +6724,22 @@ export class Executor {
         // 战斗挂起后的续做:被打断的非幂等步不重跑(重跑会重复扣料),按没做成算;
         // 更早的步战前已做完,按做成计入闸门,结局回执不重述
         if (i === task.interrupted) {
+          // The server may have delivered the output before combat took the body.
+          // Keep the dependency closed: even a gain may instead be a drop picked up in combat.
+          if (call.skill === 'craft') {
+            const stock = resumeCraftStock(bot, task.craftBaseline, i, flag.epoch);
+            const change = stock ? (stock.delta > 0 ? '净增' + stock.delta : stock.delta < 0 ? '净少' + -stock.delta : '无净增') : '';
+            const why = (stock ? zhName(stock.item) + '随身 ' + stock.before + '→' + stock.held + '（' + change + '），'
+              : '库存变化未核实，') + '合成被打断，未重做。无法确认产出，按现存量补缺，别整单重做。';
+            const line = stepLabel(i) + ' ' + why;
+            land(i, 'fail', why, line, undefined, {
+              status: 'unknown', reason: 'craft-interrupted', retryable: false, completed: null, remaining: null,
+              unit: null, next_safe_read: {tool: 'mc_bag', arguments: {}},
+              ...(stock ? {interruptedStock: stock} : {}),
+            });
+            blockedSteps.push(line);
+            continue;
+          }
           const why = call.skill === 'control' ? '按键做到一半被打断，没重放（会重复移动），需重新观察'
             : '做到一半被打断,没重做(重做会重复扣料)';
           const line = call.skill === 'control' ? `${stepLabel(i)} ${why}`
@@ -7059,7 +7098,12 @@ export class Executor {
           let skillResult: string;
           try {
             siteChecks.delete(i);
-            const runContext: SkillContext = run.skill==='build' && 'blueprint' in run
+            const runContext: SkillContext = run.skill === 'craft'
+              ? {...ctx, noteCraftAttempt: (item, before) => {
+                  task.craftBaseline = {index: i, item, before, inventory: new WeakRef(bot.inventory),
+                    epoch: flag.epoch, dimension: worldDimensionOf(bot), revision: readWorldIdentity(bot).revision};
+                }}
+              : run.skill==='build' && 'blueprint' in run
               ? {...ctx,reportSiteCheck:check=>{siteChecks.set(i,check);}}
               : run.skill === 'chat' ? { ...ctx, aborted: () => ctx.aborted() || this.opts.getBot() !== bot } : ctx;
             skillResult = await runSkill(bot, run, runContext, this.opts.chatDispatch, this.opts.inventoryCommand).finally(() => releaseTread?.());

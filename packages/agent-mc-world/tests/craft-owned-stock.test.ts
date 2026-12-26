@@ -132,7 +132,7 @@ it.each([12,56])('keeps partial production separate from pre-existing stock, req
     expect(exec.submitDetailed([{skill:'craft',item:'arrow',count}], 'append').accepted).toBe(true);
     await vi.runAllTimersAsync();
     const step=reports.at(-1)?.steps?.[0];
-    expect(step,step?.line).toMatchObject({outcome:'partial',decision:{status:'partial',completed:8,remaining:count-8,unit:'items',retryable:false}});
+    expect(step,step?.line).toMatchObject({outcome:'partial',decision:{status:'partial',producedItem:'arrow',completed:8,remaining:count-8,unit:'items',retryable:false}});
     expect(step?.detail?.text).toContain('31→39');
     expect(step?.detail?.text).toContain('羽毛×1');
     expect(r.bot.craft).toHaveBeenCalledTimes(2);
@@ -231,4 +231,77 @@ it.each(['layout','delta'])('preflight and direct execution share %s-only ingred
   expect(note?.text).not.toMatch(/羽毛|燧石/);
   await expect(skillCraft(bot as never,call,ctx as never)).rejects.toThrow(/木棍×1.*未现场合成/);
   expect(bot.craft).not.toHaveBeenCalled();
+});
+
+it.each(['gain', 'same', 'spent', 'cursor', 'world', 'rejoin', 'window'] as const)(
+  'reports live stock but never retries or credits an interrupted recipe (%s)', async mode => {
+    vi.useFakeTimers();
+    const r = rig({oak_planks: 5, oak_log: 1}), reports:TaskReport[] = [];
+    const exec = makeStockExecutor(r, reports);
+    r.bot.craft.mockImplementation(async () => {
+      r.slots[10] = null;
+      exec.suspend('combat');
+      r.slots[9].count += mode === 'spent' ? -1 : mode === 'same' ? 0 : 4;
+    });
+    try {
+      expect(exec.submitDetailed([{skill: 'craft', item: 'oak_planks', count: 4}], 'append').accepted).toBe(true);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(r.bot.craft).toHaveBeenCalledTimes(1);
+      if (mode === 'world') r.bot.game.dimension = 'the_nether';
+      if (mode === 'rejoin') r.bot.inventory = {...r.bot.inventory};
+      if (mode === 'cursor') Object.assign(r.bot.inventory, {selectedItem: r.slots[9]});
+      if (mode === 'window') Object.assign(r.bot, {currentWindow: {id: 7}});
+      exec.resume();
+      await vi.runAllTimersAsync();
+      const report = reports.at(-1), step = report?.steps?.[0];
+      expect(report?.kind, report?.text).toBe('blocked');
+      expect(step).toMatchObject({outcome:'fail', decision:{status:'unknown', reason:'craft-interrupted',
+        retryable:false, completed:null, remaining:null, next_safe_read:{tool:'mc_bag'}}});
+      expect(step?.decision?.producedItem).toBeUndefined();
+      expect(step?.observedEffect).toBeUndefined();
+      expect(r.bot.craft).toHaveBeenCalledTimes(1);
+      if (mode === 'gain' || mode === 'spent' || mode === 'same') {
+        const delta = mode === 'gain' ? 4 : mode === 'spent' ? -1 : 0;
+        expect(step?.decision?.interruptedStock).toEqual({item:'oak_planks', before:5, held:5 + delta, delta});
+        expect(report?.text).toContain('5→'+(5+delta));
+      } else {
+        expect(step?.decision?.interruptedStock).toBeUndefined();
+        expect(report?.text).toContain('库存变化未核实');
+      }
+    } finally { exec.shutdown(); }
+  }
+);
+
+it('retains separate bag observations across three combat interruptions without replaying the tools', async () => {
+  vi.useFakeTimers();
+  const r = rig({oak_planks: 16, stick: 8, wooden_sword: 1}), reports:TaskReport[] = [];
+  const exec = makeStockExecutor(r, reports);
+  const table = new Vec3(.5,64,1.5), tools = ['wooden_pickaxe', 'wooden_axe', 'wooden_sword'];
+  Object.assign(r.bot,{findBlocks:()=>[table], blockAt:(pos:Vec3)=>pos.equals(table)
+    ? {name:'crafting_table',type:registry.blocksByName.crafting_table.id,stateId:1,position:pos,boundingBox:'block',getProperties:()=>({})}
+    : {name:'air',stateId:0,position:pos,boundingBox:'empty',getProperties:()=>({})}});
+  let round = 0;
+  r.bot.craft.mockImplementation(async () => {
+    const i = round++;
+    exec.suspend('combat');
+    setTimeout(() => {
+      r.slots[9].count -= i < 2 ? 3 : 2;
+      r.slots[10].count -= i < 2 ? 2 : 1;
+      r.slots[12+i] = new Item(registry.itemsByName[tools[i]].id, 1);
+    }, 50);
+  });
+  try {
+    expect(exec.submitDetailed(tools.map(item => ({skill:'craft' as const,item,count:1})), 'append').accepted).toBe(true);
+    for (const _item of tools) {
+      await vi.advanceTimersByTimeAsync(800);
+      exec.resume();
+    }
+    await vi.runAllTimersAsync();
+    expect(r.bot.craft).toHaveBeenCalledTimes(3);
+    const final = reports.at(-1);
+    expect(final?.kind).toBe('blocked');
+    expect(final?.steps?.map(s => s.decision?.interruptedStock)).toEqual(tools.map((item,i) =>
+      ({item, before: i === 2 ? 1 : 0, held: i === 2 ? 2 : 1, delta:1})));
+    expect(final?.steps?.every(s => s.outcome==='fail' && s.decision?.completed===null && !s.decision?.producedItem)).toBe(true);
+  } finally { exec.shutdown(); }
 });

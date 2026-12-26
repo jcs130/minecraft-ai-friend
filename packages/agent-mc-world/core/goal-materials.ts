@@ -1,4 +1,5 @@
 import {deliveryTarget, outstandingDelivery, pendingHandoffStock, stockLabels} from './goal-delivery.ts';
+import {materialOutput} from './goal-output.ts';
 import {zhName} from './names.ts';
 
 /** Recognize an explicit missing item only. Never turn a narrative into a
@@ -48,6 +49,19 @@ export function pickupRequirement(step: MinecraftGoal['plan']['steps'][number], 
   if (!target) return;
   const item=Object.hasOwn(registry,target.label) ? target.label : stockLabels(registry).get(target.label);
   if(item) return {item,required:target.required};
+}
+
+/** A positive bag count is necessary but not sufficient for 'acquire/craft X
+ * and check inventory'. Only match a single material in the local registry. */
+export function inventoryOutput(step: MinecraftGoal['plan']['steps'][number], registry?:Readonly<Record<string,unknown>>) {
+  if (!registry || step.verify?.length) return;
+  const output=materialOutput(step);
+  if (!output) return;
+  const name=output.label;
+  const labels=stockLabels(registry);
+  const item=Object.hasOwn(registry,name) ? name : labels.has(name) ? labels.get(name)
+    : name==='箭矢' && Object.hasOwn(registry,'arrow') ? 'arrow' : undefined;
+  if (item) return {action:output.action,item};
 }
 
 /** A collection-then-handoff instruction reserves a floor only while
@@ -114,6 +128,12 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
       if (lines || step.verify?.length || !step.judgment) continue;
       const m = (gathering ? carriedCriterion(step.judgment) : null) ?? pickupRequirement(step,registry) ?? handoffFloor(step,registry);
       if (m) include(m.item,m.required);
+      else {
+        // Protect the last acquired item until the explicit inventory check.
+        // A crafted output belongs to the recipe, not a shopping list.
+        const output=inventoryOutput(step,registry);
+        if (output?.action==='acquire') include(output.item,1);
+      }
     }
   }
   // A current application may select a design before the persona creates or

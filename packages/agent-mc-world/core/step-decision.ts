@@ -3,6 +3,10 @@ export interface StepDecision {
   status: 'completed' | 'partial' | 'blocked' | 'noop' | 'skipped' | 'cancelled' | 'unknown';
   reason: string | null;
   completed: number | null;
+  /** Canonical target of a measured item recipe, never inferred from a bag delta. */
+  producedItem?: string;
+  /** Inventory observations across a suspended recipe. The source of any delta is unknown. */
+  interruptedStock?: { item: string; before: number; held: number; delta: number };
   remaining: number | null;
   unit: 'steps' | 'items' | 'cells' | null;
   retryable: boolean;
