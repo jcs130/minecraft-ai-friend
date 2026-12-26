@@ -25,6 +25,8 @@ export interface MinecraftGoal {
   /** Saved intention checkpoint time; never the time of a current observation. */
   recoveredAt?: number;
   revision?: number;
+  /** Earliest receipt that can establish fresh production for the current plan. */
+  revisionStartedAt?: number;
   slot: number;
   text: string;
   /** 可选的追踪分类；自由文本，常见值如收集、击杀、捕获、探索、建造、种植。 */
@@ -930,6 +932,7 @@ export function applyGoal(
       || !!carried && !op.restartAttempt && (!delivery || delivery.item!==carried.item || delivery.required<carried.required);
     if (criteriaWeakened) hit.criteriaWeakened = true;
     hit.text=op.text;hit.plan=op.plan;hit.revision=revision+1;
+    hit.revisionStartedAt=stamp.at;
     if (hit.status === 'blocked') hit.recheckHold = true;
     delete hit.exploration;
     onAccepted?.();

@@ -132,7 +132,7 @@ it.each([12,56])('keeps partial production separate from pre-existing stock, req
     expect(exec.submitDetailed([{skill:'craft',item:'arrow',count}], 'append').accepted).toBe(true);
     await vi.runAllTimersAsync();
     const step=reports.at(-1)?.steps?.[0];
-    expect(step,step?.line).toMatchObject({outcome:'partial',decision:{status:'partial',completed:8,remaining:count-8,unit:'items',retryable:false}});
+    expect(step,step?.line).toMatchObject({outcome:'partial',decision:{status:'partial',producedItem:'arrow',completed:8,remaining:count-8,unit:'items',retryable:false}});
     expect(step?.detail?.text).toContain('31→39');
     expect(step?.detail?.text).toContain('羽毛×1');
     expect(r.bot.craft).toHaveBeenCalledTimes(2);
