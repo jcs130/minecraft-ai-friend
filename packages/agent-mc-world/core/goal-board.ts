@@ -1,5 +1,5 @@
 import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
-import { heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
+import { heldBlockerView, heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, matchesExplorationReceipt, sighting, type ExplorationEvidence } from './goal-exploration.ts';
@@ -93,11 +93,14 @@ export function goalInventoryView(goals: MinecraftGoal[], ctx?: GoalProbeContext
         if (space === undefined) space = confirmedFreeSlots(ctx);
         if (space !== null) parts.push('现空'+space+'格');
       }
-      const held=heldInventoryText(heldInventoryChecks([goal],ctx));
+      const rows=heldInventoryChecks([goal],ctx).slice(0,3);
+      const held=heldInventoryText(rows);
       if (held) parts.push('随身'+held);
       if (!parts.length) return goal;
-      const prefix = parts.join('，')+'；'+(goal.status==='paused'?'暂停时':'受阻时')+'：';
-      return { ...goal, blockerReason: prefix + reason };
+      const current = parts.join('，');
+      const prefix = current+'；'+(goal.status==='paused'?'暂停时':'受阻时')+'：';
+      return { ...goal, blockerReason: prefix + reason,
+        [heldBlockerView]: { reason, current, items:rows.map(row=>row.item) } };
     }
     const plan = goalInventoryPlan(goal.plan, ctx);
     return plan === goal.plan ? goal : { ...goal, plan };

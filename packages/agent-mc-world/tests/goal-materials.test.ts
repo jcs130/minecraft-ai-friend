@@ -3,7 +3,7 @@ import { heldInventoryChecks, heldSourceReview, stockTitleView, goalStockReading
 import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
 import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { playerCommandTool } from '../core/player-command.ts';
-import type { MinecraftGoal } from '../core/goal-board.ts';
+import { goalInventoryView, type MinecraftGoal } from '../core/goal-board.ts';
 import type { ChestRecord } from '../core/chests.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { EventEmitter } from 'node:events';
@@ -459,4 +459,20 @@ it('never borrows a shorter material name or a count from another slot in a bloc
   const view = stockTitleView([a,b], rows);
   expect(view(a).blockerReason).toBe('随身圆石×0；受阻时：cobblestone × 4');
   expect(view(b).blockerReason).toBe('随身石头×7；受阻时：stone × 5');
+});
+
+it('keeps verified fractions ahead of old counts and never parses them as historic stock', () => {
+  const registry={ feather:{},dirt:{} };
+  const carried=new Map([['feather',1],['dirt',4]]);
+  const ctx={realm:'home',dimension:'minecraft:overworld',inventoryRegistry:registry,
+    inventoryReady:()=>true,world:{inventoryReady:()=>true,inventory:()=>carried}};
+  for (const reason of ['羽毛来源受阻','羽毛仅剩3，泥土仅剩8']) {
+    const g=goal({kind:null,text:'补充行装',status:'blocked',blockerReason:reason},'背包羽毛 ≥12');
+    const projected=goalInventoryView([g],ctx as any);
+    const rows=goalStockReadings(projected,registry,carried,'display');
+    const line=stockTitleView(projected,rows)(projected[0]!).blockerReason;
+    expect(line).toBe('随身羽毛1/12差11'+(reason.includes('泥土')?'，随身泥土×4':'')+'；受阻时：'+reason);
+    if (!reason.includes('泥土')) expect(rows.some(r=>r.blockerSlots?.length)).toBe(false);
+    expect(g.blockerReason).toBe(reason);
+  }
 });

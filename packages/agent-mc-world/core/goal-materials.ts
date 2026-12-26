@@ -555,6 +555,13 @@ export interface GoalStockReading {
   blockerSlots?: number[];
 }
 
+/** View-only metadata. Do not parse a current inventory fraction as a
+ * historical shortage when composing the short multi-goal line. */
+export const heldBlockerView = Symbol('heldBlockerView');
+type StockGoal = Pick<MinecraftGoal,'slot'|'status'|'text'|'target'|'plan'|'blockerReason'> & {
+  [heldBlockerView]?: {reason: string; current: string; items: readonly string[]};
+};
+
 /** A revised material wait still belongs to its author. Offer one comparison
  * even when other goals are also blocked. Do not infer supply from prose, use
  * later steps, claim a source or release the hold. Inputs are the current
@@ -590,7 +597,7 @@ export function namedCollection(text:string, registry:Readonly<Record<string,unk
 }
 
 export function goalStockReadings(
-  goals: readonly Pick<MinecraftGoal,'slot'|'status'|'text'|'target'|'plan'|'blockerReason'>[],
+  goals: readonly StockGoal[],
   registry: Readonly<Record<string,unknown>>,
   // Absence means no usable observation. Only a confirmed empty map means zero.
   carried: ReadonlyMap<string,number> | undefined,
@@ -627,21 +634,21 @@ export function goalStockReadings(
     // No number in these strings is copied into the structured projection.
     // A stale blocker can identify a read for the UI, never an objective, a
     // missing-item signal, a reservation or a condition to resume the goal.
-    const old = purpose === 'display' && goal.status === 'blocked' && /\d/u.test(goal.blockerReason ?? '')
-      ? goal.blockerReason : undefined;
-    for (const part of [goal.text, goal.target, old]) {
+    const reason = goal[heldBlockerView]?.reason ?? goal.blockerReason;
+    const old = purpose === 'display' && goal.status === 'blocked' && /\d/u.test(reason ?? '') ? reason : undefined;
+    for (const [part,fromBlocker] of [[goal.text,false],[goal.target,false],[old,true]] as const) {
       if (!part) continue;
-      include(namedCollection(part,registry)?.item, part === old);
+      include(namedCollection(part,registry)?.item, fromBlocker);
       for (const m of part.slice(0,640).matchAll(/(?:^|[^a-z0-9_])(?:minecraft:)?([a-z][a-z0-9_]{1,63})(?![a-z0-9_])/gu))
-        include(m[1], part === old);
+        include(m[1], fromBlocker);
       for (const m of part.slice(0,640).matchAll(/([\u3400-\u9fff]{1,32})\s*(?:[≥≤=×x:+：]|>=|<=)?\s*\d+/gu)) {
-        const label = part === old ? m[1]!.replace(/(?:仅剩|只剩)$/u, '') : m[1]!;
+        const label = fromBlocker ? m[1]!.replace(/(?:仅剩|只剩)$/u, '') : m[1]!;
         const name = label.replace(/(?:还缺|缺少|现有|缺|还差|剩余|剩|约有|共|需|约)$/u,'');
         for (let i = Math.max(0,name.length-20); i < name.length; ++i) {
           const suffix = name.slice(i);
           if (!labels.has(suffix)) continue;
           if (i === 0 || /(?:随身|背包|包中|身上|带有|手上|现有|收集|需|还差|缺|有|补|带|留|余|备|取|存|剩|凑齐|备足)$/u.test(name.slice(0,i)))
-            include(labels.get(suffix), part === old);
+            include(labels.get(suffix), fromBlocker);
           break; // never fall back to a shorter ambiguous suffix
         }
       }
@@ -663,11 +670,13 @@ export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonl
   const titles=new Map<number,string>();
   const reasons=new Map<number,string>();
   for (const g of goals) {
-    const reason = g.blockerReason;
+    const held = (g as StockGoal)[heldBlockerView];
+    const reason = held?.reason ?? g.blockerReason;
     if (g.status === 'blocked' && reason && /\d/u.test(reason)) {
-      const live = readings.filter(r=>r.blockerSlots?.includes(g.slot)).slice(0,2);
+      const live = readings.filter(r=>r.blockerSlots?.includes(g.slot) && !held?.items.includes(r.item)).slice(0,2);
       const now = live.map(r=>zhName(r.item)+'×'+r.carried).join('、');
-      reasons.set(g.slot, (now ? '随身'+now+'；' : '') + '受阻时：' + reason);
+      const prefix = [held?.current, now && '随身'+now].filter(Boolean).join('，');
+      reasons.set(g.slot, (prefix ? prefix+'；' : '') + '受阻时：' + reason);
     }
     if (!/\d/u.test(g.text)) continue;
     const seen=readings.filter(r=>r.slots.includes(g.slot) && [zhName(r.item),r.item].some(n => g.text.includes(n)));
