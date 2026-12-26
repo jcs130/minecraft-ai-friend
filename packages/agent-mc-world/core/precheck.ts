@@ -30,6 +30,7 @@ import { itemCustomName } from './item-display.ts';
 import { hasRangedLos, hasReadyRangedWeapon, selectRangedWeapon, type RangedTarget } from './ranged.ts';
 import { attackTargetRadius, bestWeapon } from './melee.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
+import { personalCraftReturn } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { inventoryIdentityText } from './item-identities.ts';
 import { blockStateItem, HOE_TILLED } from './blueprint-registry.ts';
@@ -114,6 +115,9 @@ export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft
   if (!inventoryReadConfirmed(bot) || (bot.currentWindow ?? bot.inventory).selectedItem) {
     return { level: 'soft', text: '背包快照仍在同步中，暂略过合成材料预检；同步完成后自动恢复正常。', rule: 'craft.inventorySync' };
   }
+  const grid = personalCraftReturn(bot);
+  if (grid) return { level: grid.canStart ? 'soft' : 'hard', text: grid.text,
+    rule: grid.canStart ? 'craft.gridReturn' : 'craft.gridSpace' };
   const label = zhName(def.name);
   const tagged = taggedCraftChoice(bot, def.name, call.count);
   if (tagged) {

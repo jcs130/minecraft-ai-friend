@@ -38,6 +38,7 @@ import { isInventoryClickError, resumeInventoryCursor } from './inventory-click-
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { clearOffHandConfirmed, equipHandConfirmed, equipSlotConfirmed } from './equipment.ts';
 import { takeWornItem } from './equipment-access.ts';
+import { restorePersonalCraftInputs } from './mineflayer-fixes.ts';
 import { CraftResultSlotTimeout, observeCraftGrid } from './craft-grid-observation.ts';
 import { beginViewerInteraction, finishViewerInteraction } from './viewer-interaction.ts';
 import { bodyInWater } from './terrain.ts';
@@ -243,10 +244,12 @@ export async function skillCraft(
 ): Promise<string> {
   // A late authoritative snapshot can leave materials on the cursor. Restore
   // them before selecting a recipe, rather than misdiagnosing them as missing.
-  try { await resumeInventoryCursor(bot); }
-  catch (err) {
+  try {
+    await resumeInventoryCursor(bot, typeof ctx.aborted === 'function' ? () => checkAbort(ctx) : undefined);
+    await restorePersonalCraftInputs(bot, ctx);
+  } catch (err) {
     if (!isInventoryClickError(err)) throw err;
-    throw new SkillBlocked(`合成前归还游标物品未完成: ${(err as Error).message}`, [], 'server', 'inventory-click-sync');
+    throw new SkillBlocked(`合成前归还游标物品未完成，合成格或游标仍待确认: ${(err as Error).message}`, [], 'server', 'inventory-click-sync');
   }
   const nameOf = (id: number): string => {
     const raw = (bot.registry.items as Record<number, { name: string }>)[id]?.name;
