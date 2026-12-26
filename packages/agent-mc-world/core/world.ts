@@ -234,7 +234,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, judgmentNeedsReview, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -359,7 +359,7 @@ export { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.t
 import { PwsrTables, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 export { PwsrTables } from './realm-tables.ts';
 import {
-  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalRegionReview, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
+  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalRegionReview, goalSnapshotLine, parseGoal, applyGoal, recordedMilestone, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
   GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, expiredHoldNotice,
   goalTableStatus, GOAL_TABLE_DECL, isExplicitPermanentCancel, materialShortageDropError,
@@ -7545,16 +7545,13 @@ export class MinecraftWorld implements World {
         const goal = op.kind === 'done' ? this.goalTable().list.find(value => value.slot === op.slot) : null;
         // Read the actual step, never close or rewrite an existing assessment
         // on replay. A changed claim still goes through the complete validator.
-        if(op.kind==='milestone'&&!op.evidenceId){
-          const entry=this.goalTable().list.find(g=>g.slot===op.slot);
-          const step=entry?.plan.steps[op.step-1];
-          if(entry&&step?.state==='judged'&&!judgmentNeedsReview(step)&&!step.blocker&&step.evidence&&'note' in step.evidence
-            &&step.evidence.note===op.judgment&&(!entry.status||entry.status==='active')){
-            const next=goalPlanSummary(entry.plan).next;
-            return {text:this.toolLog('mc_goal',args,'原步骤已登记，无新进展，保留原证据。'+
-              (next?'下一步 '+next.do:'需另核验目标。')),data:{status:'unchanged',changed:false,
-                revision:entry.revision??1,slot:entry.slot,step:op.step,goalCompleted:false}};
-          }
+        if (op.kind === 'milestone') {
+          const entry = this.goalTable().list.find(g => g.slot === op.slot);
+          const prior = entry && recordedMilestone(entry, op, this.goalWorld());
+          if (entry && prior) return {
+            text: this.toolLog('mc_goal',args,prior),
+            data: {status:'unchanged',changed:false,revision:entry.revision??1,slot:entry.slot,step:op.step,goalCompleted:false}
+          };
         }
         // Attribute the actual rejecting hook, not the label, text or current server.
         let rejectedByPack=false;

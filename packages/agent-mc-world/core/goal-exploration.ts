@@ -40,6 +40,13 @@ function idOf(g: MinecraftGoal, e: Omit<ExplorationEvidence, 'id'>): string {
     e.source, e.label, e.at, e.observer, e.seenAt])).digest('hex').slice(0, 16);
 }
 
+/** Check the identity of a stored observation without making it eligible for a new step. */
+export function matchesExplorationReceipt(g: MinecraftGoal, e: ExplorationEvidence, world: string | null | undefined,
+  step: number, reference?: string): boolean {
+  return valid(e) && e.world === world && e.seenAt >= g.at && e.step === step && e.revision === (g.revision ?? 1)
+    && (reference === undefined || reference === e.id) && e.id === idOf(g, e);
+}
+
 // Evidence belongs to this goal revision. A sighting is neither arrival at the block nor proof of novelty.
 export function validateExploration(g: MinecraftGoal): void {
   const list = g.exploration;

@@ -766,6 +766,44 @@ export function noteOffTable(ctx: SkillContext, item: string | null, target: str
 export const BED_WAKE_MS = 60_000;
 export const BED_WAKE_POLL_MS = 250;
 
+// Mineflayer starts its three-second timer before activating the bed. On a
+// slow server the self-only sleep event can arrive after that promise rejects.
+// Observe the original click briefly, never issue another one or use public chat.
+async function confirmBedSleep(bot: Bot, bed: Parameters<Bot['sleep']>[0], ctx: SkillContext): Promise<void> {
+  const entity = bot.entity, world = readWorldIdentity(bot).key;
+  let changed = false, slept = false;
+  const invalidate = () => { changed = true; };
+  const onSleep = () => { slept = true; };
+  const current = () => {
+    checkAbort(ctx);
+    if (changed || bot.entity !== entity || readWorldIdentity(bot).key !== world) {
+      throw new SkillBlocked('等待入睡期间身体或世界发生变化，原床位不再核验', [], 'local', 'execution-context-changed');
+    }
+  };
+  bot.on('sleep', onSleep);
+  bot.on('respawn', invalidate);
+  bot.on('end', invalidate);
+  try {
+    try {
+      await bot.sleep(bed);
+    } catch (err) {
+      if (!(err instanceof Error) || err.message !== 'bot is not sleeping') throw err;
+      const deadline = Date.now() + 6000;
+      while (!slept && Date.now() < deadline) {
+        current();
+        await sleep(BED_WAKE_POLL_MS);
+      }
+      current();
+      if (!slept) throw new SkillBlocked('未收到本人入睡确认，已停止等待。先看当前状态，勿连续点击床。', [], 'server', 'bed-sleep-unconfirmed');
+    }
+    current();
+  } finally {
+    bot.off('sleep', onSleep);
+    bot.off('respawn', invalidate);
+    bot.off('end', invalidate);
+  }
+}
+
 /**
  * 躺下之后不返回,等到醒 —— 这一步还没结束,后面那一步的寻路就动不了身。
  * 被抢占(战斗/mc_stop/World 停机)当场收工:那些抢占本来就该把人从床上叫起来。
@@ -1068,7 +1106,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     const cell = resolveAt(bot,call.at);
     const bed = observationView(bot).blockAt(new Vec3(cell.x,cell.y,cell.z));
     if (!bed?.name.endsWith('_bed')) throw new SkillBlocked('这格没有可见的床，未点击');
-    await bot.sleep(bed);
+    await confirmBedSleep(bot, bed, ctx);
     // Mineflayer resolves sleep only on this player's native sleep event; wake may already follow it.
     return '已在 '+cellText(cell)+' 的'+zhName(bed.name)+'入睡'+await waitForWake(bot,ctx);
   }

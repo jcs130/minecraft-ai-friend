@@ -63,3 +63,43 @@ describe('nearby camp rest',()=>{
     expect(bot.sleep).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each(['late', 'none', 'aborted', 'respawn', 'other-error'])('settles a single bed request on self events only (%s)',async mode=>{
+  vi.useFakeTimers();
+  const {bot}=fixture();
+  const counts=()=>['sleep','respawn','end'].map(name=>bot.listenerCount(name));
+  const before=counts();
+  const aborted=()=>mode==='aborted' && Date.now()-start>=3500;
+  const start=Date.now();
+  const ctx:any={aborted};
+  const error=new Error(mode==='other-error'?'unexpected transport failure':'bot is not sleeping');
+  bot.sleep.mockImplementationOnce(async()=>{
+    await new Promise(r=>setTimeout(r,3000));
+    throw error;
+  });
+  try {
+    const result=useOnce(bot,{skill:'use',sleep:true,at:[1,64,0]} as any,ctx)
+      .then(text=>({text,error:null}),error=>({text:null,error}));
+    await vi.advanceTimersByTimeAsync(3100);
+    bot.emit('entitySleep',{id:25}); // Another player's update is not our sleep event.
+    bot.emit('messagestr','Sleeping through this night');
+    if(mode==='respawn')bot.emit('respawn');
+    await vi.advanceTimersByTimeAsync(3700);
+    if(mode==='late'||mode==='respawn'){
+      bot.isSleeping=true;
+      bot.emit('sleep');
+      bot.isSleeping=false;
+      bot.emit('wake');
+    }
+    await vi.advanceTimersByTimeAsync(2400);
+    const out=await result;
+    if(mode==='late')expect(out.text).toContain('入睡');
+    if(mode==='none')expect(out.error).toMatchObject({code:'bed-sleep-unconfirmed'});
+    if(mode==='respawn')expect(out.error).toMatchObject({code:'execution-context-changed'});
+    if(mode==='aborted')expect(out.error?.constructor.name).toBe('Aborted');
+    if(mode==='other-error')expect(out.error).toBe(error);
+    expect(bot.sleep).toHaveBeenCalledTimes(1);
+    expect(counts()).toEqual(before);
+    expect(vi.getTimerCount()).toBe(0);
+  }finally{vi.useRealTimers()}
+});

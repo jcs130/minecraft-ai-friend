@@ -455,3 +455,31 @@ it('offers only free plain storage from synchronized main slots, with no cross-p
   bot.inventory.selectedItem={name:'stone',count:2};
   expect(hint()).toBe('');
 });
+
+it('coalesces a replay with a consumed observation id while preserving the next supply step',async()=>{
+  const {goal,w}=rig();
+  const {recordExploration}=await import('../core/goal-exploration.ts');
+  await goal({add:{text:'探索森林备料',plan:[
+    {do:'到达森林',judgment:'记录现场地貌'},
+    {do:'收集羽毛',verify:{source:'inventory',item:'feather',count:'>=1'}}
+  ]}});
+  const g=w.goalTable().list[0];
+  const [e]=recordExploration(g,[{world:w.goalWorld(),seenAt:g.at,source:'native-biome',
+    label:'forest',observer:[5,64,6],at:[5,64,6]}]);
+  const arg={milestone:{slot:1,step:1,judgment:'实地到达森林并确认地形',evidenceId:e.id}};
+  expect((await goal(arg)).failed).not.toBe(true);
+  const before=structuredClone(w.goalTable().list);
+  const same=await goal(structuredClone(arg));
+  expect(same.failed).not.toBe(true);
+  expect(same.data).toMatchObject({status:'unchanged',changed:false,slot:1,step:1,goalCompleted:false});
+  expect(same.text).toContain('收集羽毛');
+  expect(w.goalTable().list).toStrictEqual(before);
+  const wrong=await goal({milestone:{...arg.milestone,evidenceId:'1111111111111111'}});
+  expect(wrong.failed).toBe(true);
+  // A rejected (non-replay) operation still refreshes the inventory probe.
+  // It must not replace the judgment or advance the pending supply step.
+  const after = w.goalTable().list[0];
+  expect(after.plan.steps[0]).toStrictEqual(before[0].plan.steps[0]);
+  expect(after.lastProgressAt).toEqual(before[0].lastProgressAt);
+  expect(after.plan.steps[1].state).toEqual('pending');
+});
