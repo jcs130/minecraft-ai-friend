@@ -1096,13 +1096,19 @@ export async function skillFind(
     }
     return findHistoryNote(ctx, target, kind);
   };
-  ctx.search.history.sync(ctx.search.scope());
+  const originScope = ctx.search.scope();
+  ctx.search.history.sync(originScope);
   const continuation = direction === undefined ? undefined : ctx.findContinuation;
   const start = continuation?.origin ?? { x: bot.entity.position.x, z: bot.entity.position.z };
   const startWorld = readWorldIdentity(bot);
   const startDimension = worldDimensionOf(bot);
   const finish = (text: string, hit: ExploreHit | null): string => {
-    if (hit) rememberFindHit(ctx, target, hit);
+    if (hit) {
+      const here = ctx.search.scope();
+      if (here.realm === originScope.realm && here.connectionGeneration === originScope.connectionGeneration
+        && here.dimension === originScope.dimension && readWorldIdentity(bot).revision === startWorld.revision
+        && worldDimensionOf(bot) === startDimension) rememberFindHit(ctx, target, hit);
+    }
     return text;
   };
 

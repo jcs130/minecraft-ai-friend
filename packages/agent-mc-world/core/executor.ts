@@ -2865,6 +2865,24 @@ export class Executor {
     return isDeepStrictEqual(call, task.steps[0]) ? task.id : null;
   }
 
+  private findScope(bot: Bot): SearchScope {
+    const external = this.opts.searchContext?.();
+    return {
+      connectionGeneration: external?.connectionGeneration ?? this.executionEpoch,
+      realm: external?.realm ?? 'current',
+      dimension: worldDimensionOf(bot),
+    };
+  }
+
+  /** Only a positive, in-scope find. An empty scan also completes normally. */
+  observedBlockSince(target: string, since: number): boolean {
+    const bot = this.opts.getBot();
+    if (!bot || !Number.isFinite(since)) return false;
+    const now = Date.now();
+    const hit = this.findHistory.recall(this.findScope(bot), target, 'block', now);
+    return !!hit && hit.observedAt >= since && hit.observedAt <= now;
+  }
+
   status(): QueueStatus {
     const t = this.task;
     const bot=this.opts.getBot(),p=bot?.entity?.position,call=t?.steps[t.stepIndex];
@@ -6474,7 +6492,7 @@ export class Executor {
     };
     const windows = new ContainerWindowOwnership(bot, {
       valid: () => !flag.aborted && !this.stopped && flag.epoch === this.executionEpoch && this.opts.getBot() === bot,
-      scope: () => JSON.stringify([normalizeDimension(dimensionOf(bot)), this.opts.searchContext?.().realm ?? 'current']),
+      scope: () => JSON.stringify([worldDimensionOf(bot), this.opts.searchContext?.().realm ?? 'current']),
       onEvent: ({ kind, window, source, heldWindow, candidateWindow, changedFields }) => {
         const event = `hold-window-${kind}`;
         this.opts.diag?.write({ lane: 'skill', event, taskId: id,
@@ -6544,14 +6562,7 @@ export class Executor {
       explored: this.opts.explored,
       search: {
         history: this.findHistory,
-        scope: () => {
-          const external = this.opts.searchContext?.();
-          return {
-            connectionGeneration: external?.connectionGeneration ?? this.executionEpoch,
-            realm: external?.realm ?? 'current',
-            dimension: normalizeDimension(dimensionOf(bot)),
-          };
-        },
+        scope: () => this.findScope(bot),
       },
       showTempo: this.opts.showTempo,
       holdWindow: (window) => windows.retain(window, 'skill'),

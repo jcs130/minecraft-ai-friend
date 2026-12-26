@@ -1,6 +1,7 @@
 import {deliveryTarget, outstandingDelivery, pendingHandoffStock, stockLabels} from './goal-delivery.ts';
 import {materialOutput} from './goal-output.ts';
 import {zhName} from './names.ts';
+import {isNaturalLogName} from './navigation-stewardship.ts';
 
 /** Recognize an explicit missing item only. Never turn a narrative into a
  * bill of materials, inferred quantity, automatic resume or completion. */
@@ -62,6 +63,25 @@ export function inventoryOutput(step: MinecraftGoal['plan']['steps'][number], re
   const item=Object.hasOwn(registry,name) ? name : labels.has(name) ? labels.get(name)
     : name==='箭矢' && Object.hasOwn(registry,'arrow') ? 'arrow' : undefined;
   if (item) return {action:output.action,item};
+}
+
+/** Bind only explicit sightings tied to a single, positive material check.
+ * A general survey, a choice of materials, or a stock check alone is free-form. */
+export function naturalSightingTarget(plan: MinecraftGoal['plan'], index: number): string | undefined {
+  const step = plan.steps[index], checks = plan.steps[index + 1]?.verify;
+  if (step?.state !== 'pending' || !step.judgment || step.verify?.length || checks?.length !== 1) return;
+  const check = checks[0];
+  if (check?.source !== 'inventory' || check.count.op === '<=' || check.count.n < 1) return;
+  const id = check.item.replace(/^minecraft:/, '');
+  if (!isNaturalLogName(id)) return;
+  const rule = step.judgment.normalize('NFKC').trim().toLowerCase();
+  if (!/天然|自然生成|\bnatural(?:ly)?\b/u.test(rule) || /或|是否|能否|若|无需|不要求|任选|\b(?:or|if|whether)\b/u.test(rule)) return;
+  // Match the stated target exactly (oak and dark oak are different).
+  const target = /^(?:亲眼|现场|实际)?(?:看到|见到|看见|发现|目击|找到|定位)(?:了)?(?:天然(?:生成的?)?|自然生成的?)?(?:的)?\s*(?:minecraft:)?([\u3400-\u9fff]{1,20}?)(?=并|[,。;、\s]|$)/u.exec(rule)?.[1];
+  const display = zhName(id);
+  if (target && (target === display || target === display.replace(/原木$/u, '树干'))) return id;
+  if (/^(?:亲眼|现场|实际)?(?:看到|见到|看见|发现|目击|找到|定位)|^(?:see|spot|find|locate)\b/u.test(rule)
+    && rule.split(/[^a-z0-9_]+/u).includes(id)) return id;
 }
 
 /** A collection-then-handoff instruction reserves a floor only while
