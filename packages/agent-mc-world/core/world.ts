@@ -103,7 +103,7 @@ import { projectSupplyClaim } from './project-claims.ts';
 import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
-import { inventoryOutput, blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { inventoryOutput, naturalSightingTarget, blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -9912,6 +9912,12 @@ export class MinecraftWorld implements World {
         const registered = op.kind === 'milestone' ? goal.plan.steps[op.step - 1] : undefined;
         if (registered && op.kind === 'milestone') {
           const bot = this.bridge?.bot;
+          const sight = naturalSightingTarget(goal.plan, op.step - 1);
+          if (sight && !this.executor?.observedBlockSince?.(sight, Math.max(goal.at, goal.revisionStartedAt ?? 0))) {
+            return '#' + goal.slot + ' 验收未通过：缺少本次计划、当前世界的天然 ' + sight
+              + ' 目击。出发或查找结束都不代表发现。到候选林地后用 find target=' + sight
+              + ' 核实。当前未见时换地点或记录受阻，勿在原地反复搜。';
+          }
           const output = registered.state === 'pending' && inventoryOutput(registered, bot?.registry?.itemsByName);
           if (output) {
             const {item,action} = output;

@@ -1236,16 +1236,22 @@ function noOpenTransfer(item: string, count: number, text: string): OpenTransfer
 }
 
 // Check every indexed slot: Array.every skips holes in a partial inventory.
-function containerSelectorMissing(bot: Bot, win: NonNullable<Bot['currentWindow']>, pred: InvPred): boolean {
+function confirmedContainerCount(bot: Bot, win: NonNullable<Bot['currentWindow']>, pred: InvPred): number | null {
   if (!containerReadConfirmed(bot, win) || !Number.isSafeInteger(win.inventoryStart)
-    || win.inventoryStart <= 0 || win.slots.length < win.inventoryStart) return false;
+    || win.inventoryStart <= 0 || win.slots.length < win.inventoryStart) return null;
+  let count = 0;
   for (let i = 0; i < win.inventoryStart; i++) {
     const item = win.slots[i];
     if (item === null) continue;
     if (!item || typeof item.name !== 'string' || !item.name
-      || !Number.isSafeInteger(item.count) || item.count <= 0 || pred(item.name, item)) return false;
+      || !Number.isSafeInteger(item.count) || item.count <= 0) return null;
+    if (pred(item.name, item)) count += item.count;
   }
-  return true;
+  return count;
+}
+
+function containerSelectorMissing(bot: Bot, win: NonNullable<Bot['currentWindow']>, pred: InvPred): boolean {
+  return confirmedContainerCount(bot, win, pred) === 0;
 }
 
 function containerCount(win: NonNullable<Bot['currentWindow']>, pred: InvPred): number {
@@ -1623,7 +1629,7 @@ export async function takeFromChestAt(
   }
   const before = invSnapshot(bot);
   const pred: InvPred = call.item ? itemPredOf(bot, call.item, call.pick) : (): boolean => true;
-  const want = call.item ? call.count ?? 1 : Infinity;
+  let want = call.count ?? 1;
   const taken = new Map<string, number>();
   let took = 0;
   let failure: string | null = null;
@@ -1636,6 +1642,14 @@ export async function takeFromChestAt(
   let snap: ReturnType<typeof rememberChest> = { items: [], usedSlots: 0, slots: 27 };
   try {
     await show.beat('open');
+    // Freeze the denominator before any click. A late deposit is not part
+    // of this request and freeing a slot does not mean the box is empty.
+    if (call.all) {
+      const initial = confirmedContainerCount(bot, chest, pred);
+      if (initial === null) throw new SkillBlocked('容器槽位未完整确认，未开始整箱取物。请先核对窗口',
+        [], 'local', 'inventory-read-unconfirmed');
+      want = initial;
+    }
     const matches = (typeof chest.containerItems === 'function' ? chest.containerItems() : [])
       .filter((i: InvItem) => pred(i.name, i));
     const rescue=emergencyTakeGuard(call);
@@ -1722,7 +1736,7 @@ export async function takeFromChestAt(
   ctx.diag?.write({
     lane: 'skill', event: took === 0 ? 'take-none' : 'take-done', taskId: ctx.taskId,
     msg: `${where}:窗口里点出 ${took} 个`,
-    data: { at: cell, item: call.item ?? null, took, failure, noRoom, nested: Boolean(nestedMenu) },
+    data: { at: cell, item: call.item ?? null, requested: want, took, failure, noRoom, nested: Boolean(nestedMenu) },
   });
   if (nestedMenu) {
     if (took === 0) {
@@ -1737,7 +1751,7 @@ export async function takeFromChestAt(
           `已在${where}的嵌套子箱中找到目标物品（${hitText}），但该服务端分页子界面拦截了直接拖拽取物（只读展示面板）；`
             + '请按该服仓库取物命令（用对应页码与全局槽号核实取出）或菜单按钮操作，无需再盲猜地面箱。',
           [], 'server', 'nested-container-readonly', {
-            status: 'blocked', completed: 0, remaining: Number.isFinite(want) ? want : null, unit: 'items',
+            status: 'blocked', completed: 0, remaining: want, unit: 'items',
             next_safe_read: { tool: 'mc_bag', arguments: {} },
           },
         );
@@ -1745,7 +1759,7 @@ export async function takeFromChestAt(
       throw new SkillBlocked(
         `${where}的嵌套子箱（已翻查 ${nestedVisited.join('、') || '0 个非空子箱'}）里没找到${itemAsked(call.item!, call.pick)}。${hint}`,
         [], 'local', 'container-selector-unmatched', {
-          status: 'blocked', completed: 0, remaining: Number.isFinite(want) ? want : null, unit: 'items',
+          status: 'blocked', completed: 0, remaining: want, unit: 'items',
           next_safe_read: { tool: 'mc_bag', arguments: {} },
         },
       );
@@ -1753,15 +1767,15 @@ export async function takeFromChestAt(
     await confirmWithdrawals(bot, ctx, before, taken, where);
     const what = [...taken].map(([n, c]) => `${zhName(n)}×${c}`).join('、');
     const short = call.item && took < (call.count ?? 1) ? `(要 ${call.count ?? 1} 个,嵌套子箱里就取到这么多)` : '';
-    ctx.progress?.(took, Number.isFinite(want) ? want : took);
-    if (Number.isFinite(want) && took < want) ctx.partial?.(`实际取出 ${took}/${want}；其余未取`);
+    ctx.progress?.(took, want);
+    if (took < want) ctx.partial?.(`实际取出 ${took}/${want}；其余未取`);
     return `从${where}的嵌套子箱（${nestedVisited.join('、')}）取出${what}${short}`;
   }
   const inside = `箱里现在:${contentsText(snap.items, took === 0 && !!call.item)}`;
   if (took === 0) {
     if (noRoom) {
       throw new SkillBlocked(`背包 ${INVENTORY_SLOTS} 格全满了,${where}的东西取不出来。${inside}`,
-        [], 'local', 'container-full', { completed: 0, remaining: Number.isFinite(want) ? want : null, unit: 'items',
+        [], 'local', 'container-full', { completed: 0, remaining: want, unit: 'items',
           next_safe_read: { tool: 'mc_bag', arguments: {} } });
     }
     if (attempted) throw unverifiedWithdrawal(failure ? `${where}（${failure}）` : where);
@@ -1773,16 +1787,26 @@ export async function takeFromChestAt(
     throw new SkillBlocked(call.item
       ? `${where}里没取到${itemAsked(call.item, call.pick)}。${alternative}${inside}` : `${where}是空的,没东西可取`,
       [], 'local', 'container-selector-unmatched', { status: 'blocked', completed: 0,
-        remaining: Number.isFinite(want) ? want : null, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: {} } });
+        remaining: want, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: {} } });
   }
   await confirmWithdrawals(bot, ctx, before, taken, where);
   const what = [...taken].map(([n, c]) => `${zhName(n)}×${c}`).join('、');
-  const short = call.item && took < (call.count ?? 1)
-    ? `(要 ${call.count ?? 1} 个,${noRoom ? '背包满了,没处放' : '箱里就这么多'})`
+  const short = call.item && took < want
+    ? `(要 ${want} 个,${noRoom ? '背包空间不足' : failure ? '其余未确认' : '箱里就这么多'})`
     : '';
   const head = `从${where}取出${what}${short}${failure && !short ? `(没取完:${failure})` : ''}`;
-  ctx.progress?.(took, Number.isFinite(want) ? want : took);
-  if (Number.isFinite(want) && took < want) ctx.partial?.(`实际取出 ${took}/${want}；${noRoom ? '背包已满' : '来源不足'}，其余未取`);
+  ctx.progress?.(took, want);
+  const incomplete = took < want;
+  const uncertain = incomplete && Boolean(failure && !noRoom);
+  ctx.recordDecision?.({
+    status: uncertain ? 'unknown' : incomplete ? 'partial' : 'completed',
+    completed: took, remaining: uncertain ? null : Math.max(0, want - took), unit: 'items', retryable: false,
+    ...(incomplete ? { next_safe_read: { tool: 'mc_bag', arguments: { detail: 'slots' } } } : {}),
+  });
+  if (incomplete) {
+    const reason = noRoom ? '背包空间不足' : call.all || uncertain ? '其余未确认，先核对背包和原箱' : '来源不足';
+    ctx.partial?.(`实际取出 ${took}/${want}；${reason}`);
+  }
   return `${head}。${inside}`;
 }
 

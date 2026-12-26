@@ -16,9 +16,9 @@ afterEach(() => vi.useRealTimers());
 
 // Real Mineflayer windows/deposit/close and production stow/batch/accounting.
 // Only the server packets, nearby container port and task context are fake.
-function rig(enabled = true, count = 3) {
+function rig(enabled = true, count = 3, version = '1.21.1') {
   vi.useFakeTimers(); vi.setSystemTime(100000);
-  const registry = mf('prismarine-registry')('1.21.1'), Item = mf('prismarine-item')(registry);
+  const registry = mf('prismarine-registry')(version), Item = mf('prismarine-item')(registry);
   const controller = new AbortController(), notes: any[] = [], events: string[] = [];
   const clicks: any[] = [], closes: number[] = [], deposits: number[] = [];
   let stateId = 0, afterDeposit: (() => void) | undefined, secondFailure: Error | undefined;
@@ -32,7 +32,7 @@ function rig(enabled = true, count = 3) {
         items: win.slots.map((item: any) => Item.toNotch(item)), carriedItem: packet.cursorItem });
     });
   } });
-  const bot: any = Object.assign(new EventEmitter(), { registry, version: '1.21.1', _client: client,
+  const bot: any = Object.assign(new EventEmitter(), { registry, version, _client: client,
     QUICK_BAR_START: 36, supportFeature: (name: string) => registry.supportFeature(name),
     entity: { id: 1, position: new Vec3(0, 64, 0) }, game: { dimension: 'overworld' },
     blockAt: fixtureTerrain(registry, [[new Vec3(1, 64, 0), 'chest']]),
@@ -359,4 +359,106 @@ it.each(['last-slot','ample','no-goal','pinned'] as const)('scopes chest priorit
   const result=await settled(takeFromChestAt(bot,call,cell,bot.blockAt(cell),ctx));
   expect(order).toEqual(mode==='last-slot'?['arrow']:mode==='ample'?['stone','arrow']:['stone']);
   expect(result).toHaveProperty('value');
+});
+
+it.each(['1.21.1', '1.21.11'])('stops before a stranded cursor and reports only verified bulk gains on %s', async version => {
+  const { bot, ctx, clicks } = rig(false, 0, version);
+  const cell = new Vec3(1, 64, 0), open = bot.openContainer;
+  const Item = mf('prismarine-item')(bot.registry);
+  const item = (name: string, n: number) => new Item(bot.registry.itemsByName[name].id, n);
+  const sources = [['jungle_wood',1], ['stone',1], ['granite',5], ['sand',13]] as const;
+  let closedWithCursor: string | undefined;
+  bot.openContainer = async () => {
+    const win = await open();
+    sources.forEach(([name,n],i) => win.updateSlot(i, item(name,n)));
+    for (let i = win.inventoryStart; i < win.inventoryEnd - 3; i++) win.updateSlot(i, item('dirt',64));
+    const close = win.close.bind(win);
+    win.close = () => { closedWithCursor = win.selectedItem?.name; close(); };
+    return win;
+  };
+  ctx.progress = vi.fn(); ctx.partial = vi.fn(); ctx.recordDecision = vi.fn();
+  const result = await settled(takeFromChestAt(bot, {skill:'take', all:true}, cell, bot.blockAt(cell), ctx));
+  expect(result).toHaveProperty('value');
+  expect(closedWithCursor).toBeUndefined();
+  expect(clicks.filter(c => c.slot < 27).map(c => c.slot)).toEqual([0,1,2]);
+  expect(ctx.progress).toHaveBeenCalledWith(7,20);
+  expect(ctx.partial).toHaveBeenCalledWith(expect.stringContaining('7/20'));
+  expect(ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
+    status: 'partial', unit:'items', completed:7, remaining:13, retryable:false
+  }));
+  for (const [name,n] of sources) {
+    expect(bot.inventory.count(bot.registry.itemsByName[name].id,null)).toBe(name==='sand'?0:n);
+  }
+});
+
+it.each(['empty-slot','merge-full','incompatible','short-read','late-arrival'] as const)(
+  'anchors take-all to the source window at open with %s', async variant => {
+    const {bot,ctx,clicks} = rig(false,0);
+    const cell = new Vec3(1,64,0), open = bot.openContainer;
+    const Item = mf('prismarine-item')(bot.registry);
+    const item = (name:string, n:number) => new Item(bot.registry.itemsByName[name].id, n);
+    bot.openContainer = async () => {
+      const win = await open();
+      win.updateSlot(0, item('sand',3));
+      if (variant==='short-read') delete win.slots[4];
+      if (variant==='merge-full'||variant==='incompatible') {
+        for (let i=win.inventoryStart;i<win.inventoryEnd;i++) win.updateSlot(i,item('dirt',64));
+        win.updateSlot(win.inventoryStart,item('sand',variant==='merge-full'?61:62));
+      }
+      if (variant==='late-arrival') {
+        const withdraw = win.withdraw.bind(win);
+        win.withdraw = async (...args: any[]) => { await withdraw(...args); win.updateSlot(1,item('apple',7)); };
+      }
+      return win;
+    };
+    ctx.recordDecision=vi.fn(); ctx.partial=vi.fn();
+    const result=await settled(takeFromChestAt(bot,{skill:'take',all:true},cell,bot.blockAt(cell),ctx));
+    if (variant==='short-read'||variant==='incompatible') {
+      expect(result).toMatchObject({error:{code:variant==='short-read'?'inventory-read-unconfirmed':'container-full'}});
+      expect(clicks).toHaveLength(0);
+      expect(ctx.recordDecision).not.toHaveBeenCalled();
+    } else {
+      expect(result).toHaveProperty('value');
+      expect(ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
+        status:'completed',unit:'items',completed:3,remaining:0
+      }));
+      expect(bot.inventory.count(bot.registry.itemsByName.sand.id,null)).toBe(variant==='merge-full'?64:3);
+      expect(bot.inventory.count(bot.registry.itemsByName.apple.id,null)).toBe(0);
+    }
+    expect(ctx.partial).not.toHaveBeenCalled();
+  });
+
+it.each(['short-source','uncertain-next','reverted'] as const)('separates a known gap from an uncertain click after a real gain (%s)', async mode => {
+  const {bot,ctx} = rig(false,0);
+  const cell = new Vec3(1,64,0), open = bot.openContainer;
+  const Item = mf('prismarine-item')(bot.registry);
+  let attempts = 0;
+  bot.openContainer = async () => {
+    const win = await open();
+    win.updateSlot(0, new Item(bot.registry.itemsByName.sand.id,3));
+    if (mode==='uncertain-next') win.updateSlot(1,new Item(bot.registry.itemsByName.apple.id,1));
+    const withdraw=win.withdraw.bind(win), close=win.close.bind(win);
+    win.withdraw=async (...args:any[])=>{
+      if (++attempts===2) throw new Error('connection interrupted');
+      await withdraw(...args);
+    };
+    if (mode==='reverted') win.close=()=>{ close(); for (let i=9;i<45;i++) bot.inventory.updateSlot(i,null); };
+    return win;
+  };
+  ctx.partial=vi.fn(); ctx.recordDecision=vi.fn();
+  const call = mode==='short-source' ? {skill:'take' as const,item:'sand',count:5} : {skill:'take' as const,all:true as const};
+  const result = await settled(takeFromChestAt(bot,call,cell,bot.blockAt(cell),ctx));
+  expect(attempts).toBe(mode==='uncertain-next'?2:1);
+  if (mode==='reverted') {
+    expect(result).toMatchObject({error:{code:'container-transfer-unconfirmed'}});
+    expect(ctx.recordDecision).not.toHaveBeenCalled();
+    expect(ctx.partial).not.toHaveBeenCalled();
+  } else {
+    expect(result).toHaveProperty('value');
+    expect(ctx.partial).toHaveBeenCalledOnce();
+    expect(ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
+      status:mode==='short-source'?'partial':'unknown',completed:3,remaining:mode==='short-source'?2:null,
+      unit:'items',retryable:false,next_safe_read:{tool:'mc_bag',arguments:{detail:'slots'}}
+    }));
+  }
 });

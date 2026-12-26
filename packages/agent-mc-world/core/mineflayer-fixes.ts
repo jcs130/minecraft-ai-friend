@@ -27,7 +27,7 @@ import type { PlacementGuidance } from './block-orientation.ts';
 import { ShowPacer, currentShowPacer, withShowPacer, type ShowTempo } from './show.ts';
 import { dropOwnedGoal } from './executor.ts';
 import { SkillBlocked, type SkillContext } from './skill-context.ts';
-import { CraftResultSlotTimeout } from './craft-grid-observation.ts';
+import { CraftResultSlotTimeout, inventoryRoomFor, personalCraftReturn } from './craft-grid-observation.ts';
 import { installInventoryWindowSyncGuard, inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { assertStorageDigAllowed } from './storage-removal.ts';
 import { enableScopedStorageWindows } from './storage-window.ts';
@@ -1667,16 +1667,23 @@ async function craftOnce(
   await stashCursor(bot, window, null);
 }
 
-/** Capacity in the confirmed player slots; grid/cursor contents are not storage. */
-function inventoryRoomFor(bot: Bot, window: WindowLike, stack: NonNullable<WindowLike['selectedItem']>): number {
-  let room = 0;
-  const max = stack.stackSize ?? bot.registry.items[stack.type]?.stackSize ?? 64;
-  for (let slot = window.inventoryStart; slot < window.inventoryEnd; slot++) {
-    const item = window.slots[slot];
-    if (!item) room += max;
-    else if (sameInventoryStack(item, stack)) room += Math.max(0, (item.stackSize ?? max) - item.count);
-  }
-  return room;
+// Run only as part of a new explicit craft, under the same cancellation,
+// window and click guards as normal crafting. Never click a result here.
+export async function restorePersonalCraftInputs(bot: Bot, ctx: SkillContext): Promise<void> {
+  const grid = personalCraftReturn(bot);
+  if (!grid) return;
+  if (!grid.canStart) throw new SkillBlocked(grid.text, [], 'local', 'craft-grid-space');
+  const show = new ShowPacer(() => null, { bot, ctx });
+  show.bindWindow(bot.inventory as NonNullable<Bot['currentWindow']>);
+  try {
+    await withShowPacer(bot, show, () => clearGrid(bot, bot.inventory as unknown as WindowLike, (event, msg, data) => {
+      ctx.diag?.write({ lane: 'craft', event, msg, data });
+    }));
+    show.assertActive();
+    if (!inventoryReadConfirmed(bot) || bot.inventory.selectedItem || personalCraftReturn(bot)) {
+      throw new SkillBlocked('合成格归还尚未确认，未开始下一次合成', [], 'server', 'inventory-read-unconfirmed');
+    }
+  } finally { show.releaseWindow(); }
 }
 
 /**

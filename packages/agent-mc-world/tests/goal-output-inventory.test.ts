@@ -107,3 +107,12 @@ it('retains revision time and contradictory historical evidence across save/load
   expect(judgmentNeedsReview(result!.plan.steps[0]!)).toBe(true);
   expect(doc.goals[0]!.plan.steps[0]!.state).toBe('judged');
 });
+
+it('requires actual receipt and current stock for a short text inventory acquisition',()=>{
+  const claim={do:'拾取箭',judgment:'背包获得 arrow'};
+  const check=(count:number, rows:ReturnType<typeof report>[])=>running(
+    [{name:'arrow',count}],true,claim,rows).check('确认背包已得到 arrow');
+  expect(check(0,[report('take')])).toContain('随身实收 0');
+  expect(check(1,[])).toContain('增量回执');
+  expect(check(1,[report('take','arrow',0,1)])).toContain('verified-path');
+});
