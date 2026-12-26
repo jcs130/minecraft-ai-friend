@@ -553,6 +553,8 @@ export interface GoalStockReading {
   slots: number[];
   /** Read-only provenance. Never infer one item's ID from a substring of another. */
   blockerSlots?: number[];
+  /** Read-only match for a placement title, scoped to its own slot. */
+  placementSlots?: number[];
 }
 
 /** View-only metadata. Do not parse a current inventory fraction as a
@@ -596,6 +598,22 @@ export function namedCollection(text:string, registry:Readonly<Record<string,unk
   if (item) return {item, required:Number(match[1])};
 }
 
+/** A placement phrase can select a bag reading for display. The number is
+ * intentionally discarded: it may describe the entire build, not a shortfall. */
+function placementNames(title:string, labels:ReadonlyMap<string,string|null>):string[] {
+  if (!title || title.length > 640 || /队友|同伴|别人|他人|如果|假如|是否|能否|[?？]/u.test(title)) return [];
+  const ids=new Set<string>();
+  for (const part of title.split(/[，,。；;：:、]/u)) {
+    const label=/^(?:先|再|然后|接着)?(?:铺设|铺上|铺|放置|放|摆放|插上|插|补齐|补上)\s*[1-9]\d{0,5}\s*(?:块|个|支|根|片|盏|张|扇)\s*([\u3400-\u9fff]{1,20})$/u.exec(part.trim())?.[1];
+    if (!label) continue;
+    // Some versions have no translation for ground litter. Never map it
+    // to tree leaves or override an ambiguous registry translation.
+    const id=labels.has(label) ? labels.get(label) : /^(?:枯叶|落叶)$/u.test(label) ? 'leaf_litter' : undefined;
+    if (id) ids.add(id);
+  }
+  return [...ids];
+}
+
 export function goalStockReadings(
   goals: readonly StockGoal[],
   registry: Readonly<Record<string,unknown>>,
@@ -618,6 +636,13 @@ export function goalStockReadings(
       if (fromBlocker && !row.blockerSlots?.includes(goal.slot)) (row.blockerSlots ??= []).push(goal.slot);
       rows.set(item,row);
     };
+    if (purpose === 'display') {
+      for (const id of placementNames(goal.text,labels)) {
+        include(id);
+        const row = rows.get(id);
+        if (row?.slots.includes(goal.slot)) (row.placementSlots ??= []).push(goal.slot);
+      }
+    }
     include(goal.target);
     for (const step of goal.plan?.steps ?? []) {
       for (const v of step.verify ?? []) if (v.source === 'inventory') include(v.item);
@@ -679,7 +704,8 @@ export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonl
       reasons.set(g.slot, (prefix ? prefix+'；' : '') + '受阻时：' + reason);
     }
     if (!/\d/u.test(g.text)) continue;
-    const seen=readings.filter(r=>r.slots.includes(g.slot) && [zhName(r.item),r.item].some(n => g.text.includes(n)));
+    const seen=readings.filter(r=>r.slots.includes(g.slot) &&
+      (r.placementSlots?.includes(g.slot) || [zhName(r.item),r.item].some(n => g.text.includes(n))));
     if (!seen.length) continue;
     const compact=seen.slice(0,3).map(r=>zhName(r.item)+'×'+r.carried).join('、');
     // Mark the *whole* narrative as historical. It may also mention chest

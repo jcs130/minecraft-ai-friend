@@ -476,3 +476,39 @@ it('keeps verified fractions ahead of old counts and never parses them as histor
     expect(g.blockerReason).toBe(reason);
   }
 });
+
+it('shows live carried stock before a placement claim, without treating its quantity as a requirement',()=>{
+  const g=goal({text:'材料已备齐，先补边线，再铺37块枯叶，最后核对净空',status:'active',kind:null,plan:{steps:[]}});
+  const copy=structuredClone(g), reg={leaf_litter:{},oak_leaves:{},dirt:{}};
+  for (const n of [0,17,42,0]) {
+    const bag=new Map([['oak_leaves',4],['dirt',119]]);
+    if(n)bag.set('leaf_litter',n);
+    const readings=goalStockReadings([g],reg,bag,'display');
+    expect(readings).toMatchObject([{item:'leaf_litter',carried:n,slots:[1]}]);
+    expect(stockTitleView([g],readings)(g).text).toBe('随身leaf_litter×'+n+'；登记时：'+g.text);
+    expect(goalStockReadings([g],reg,bag)).toEqual([]);
+    expect(goalRequirements([g],()=>true,()=>undefined)).toEqual([]);
+    expect(g).toEqual(copy);
+  }
+});
+
+it('restricts quantity-first placement labels to the exact registry item and its own goal',()=>{
+  const a=goal({text:'屋面：再铺 37 块落叶',plan:{steps:[]}}), b=goal({slot:2,text:'院落：放置2支火把，铺3块圆石',plan:{steps:[]}});
+  const reg={leaf_litter:{},oak_leaves:{},torch:{},soul_torch:{},cobblestone:{}};
+  const bag=new Map([['leaf_litter',2],['oak_leaves',18],['soul_torch',4],['cobblestone',8]]);
+  const goals=[a,b],rows=goalStockReadings(goals,reg,bag,'display'),view=stockTitleView(goals,rows);
+  expect(view(a).text).toBe('随身leaf_litter×2；登记时：'+a.text);
+  expect(view(b).text).toBe('随身火把×0、圆石×8；登记时：'+b.text);
+  expect(goalStockReadings([a],{oak_leaves:{}},bag,'display')).toEqual([]);
+  expect(goalStockReadings(goals,reg,undefined,'display')).toEqual([]);
+  expect(goalStockReadings([{...a,status:'paused'}],reg,bag,'display')).toEqual([]);
+  expect(goalStockReadings([a],reg,new Map([['leaf_litter',-1]]),'display')).toEqual([]);
+});
+
+it('does not turn dimensions, speculation, third party or partial labels into placement stock',()=>{
+  const reg={leaf_litter:{},oak_leaves:{},torch:{},dirt:{}};
+  for(const text of ['铺7×8层枯叶','铺37块枯叶堆','不铺37块枯叶','帮手铺37块枯叶','队友：放2支火把','如果有空，再放2支火把','放2支火把？','上次放了2支火把','铺37块枯树叶','箱里有3块泥土','再铺37块枯叶或泥土','小径：'.padStart(634,'路')+'铺37块枯叶堆']) {
+    const g=goal({text,kind:null,plan:{steps:[]}});
+    expect(goalStockReadings([g],reg,new Map(),'display'),text).toEqual([]);
+  }
+});
