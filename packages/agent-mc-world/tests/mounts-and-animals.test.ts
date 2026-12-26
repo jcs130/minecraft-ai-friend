@@ -222,7 +222,7 @@ describe('P0 + P1 mounts, minecarts, and animal husbandry', () => {
       await vi.advanceTimersByTimeAsync(1_000);
       const res = await pending;
       expect(res).toContain('开出了它的箱子窗口');
-      expect(res).toContain('橡木木板×4');
+      expect(res).toContain('橡木木板(oak_planks)×4');
       expect(res).not.toContain('这是交互界面');
     } finally {
       h.close();

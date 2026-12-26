@@ -1186,7 +1186,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
       const window = await openEntityStorageWindow(bot, entity, ctx);
       let retained = false;
       try {
-        const contents = contentsText(containerStacks(window, bot.registry as never).items);
+        const contents = contentsText(containerStacks(window, bot.registry as never).items, true);
         if ((call.times ?? 1) === 1 && consumesOpenWindow(ctx.batch?.steps[ctx.batch.index + 1])) {
           ctx.holdWindow?.(window);
           retained = true;
@@ -1260,7 +1260,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
         && storageWindow(win);
       const title = minecraftTextComponent(win.title).slice(0, 160) || String(win.type);
       boxNote = knownStorage
-        ? `。开出了它的箱子窗口,里面:${contentsText(containerStacks(win as never, bot.registry as never).items)};窗口已关,要取东西用 take`
+        ? `。开出了它的箱子窗口,里面:${contentsText(containerStacks(win as never, bot.registry as never).items, true)};窗口已关,要取东西用 take`
         : `。打开了界面「${title}」；这是交互界面，槽位图标尚未确认是可取物品，不能据此记成实体背包或已获得装备；窗口已关，请查询服务端该界面的控制/装备入口`;
       bot.closeWindow(win);
     } else if (win && win !== beforeWindow && String(win.type) === 'minecraft:merchant') {

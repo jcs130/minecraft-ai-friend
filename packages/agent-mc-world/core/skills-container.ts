@@ -16,7 +16,7 @@ import { localBoatHint } from './boat-recovery.ts';
 import { isAnyBoatEntityName } from './boat-entities.ts';
 import {
   INVENTORY_SLOTS, awaitInvConfirm, invCount, invCountIn, invGains, invGainsSplit, invSnapshot,
-  heldInventoryCursor, itemAsked, itemIdHint, itemPredOf, lootNote, missingTossItem, moveExactSlot, noSuchItem, playerInvIn, type InvItem,
+  heldInventoryCursor, itemAsked, itemIdHint, itemPredOf, lootNote, storageSelectorHint, missingTossItem, moveExactSlot, noSuchItem, playerInvIn, type InvItem,
   type InvPred,
 } from './inventory.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
@@ -1757,7 +1757,7 @@ export async function takeFromChestAt(
     if (Number.isFinite(want) && took < want) ctx.partial?.(`实际取出 ${took}/${want}；其余未取`);
     return `从${where}的嵌套子箱（${nestedVisited.join('、')}）取出${what}${short}`;
   }
-  const inside = `箱里现在:${contentsText(snap.items)}`;
+  const inside = `箱里现在:${contentsText(snap.items, took === 0 && !!call.item)}`;
   if (took === 0) {
     if (noRoom) {
       throw new SkillBlocked(`背包 ${INVENTORY_SLOTS} 格全满了,${where}的东西取不出来。${inside}`,
@@ -1767,8 +1767,9 @@ export async function takeFromChestAt(
     if (attempted) throw unverifiedWithdrawal(failure ? `${where}（${failure}）` : where);
     if (!missing) throw new SkillBlocked('容器槽位未完整确认，无法判断是否有目标物品。请重新核对窗口',
       [], 'local', 'inventory-read-unconfirmed');
-    if (call.item && !call.pick) rememberTakeMiss(bot,ctx.chests,cell,call.item);
-    const alternative = call.item && !call.pick ? takeShortageText(bot,ctx.chests,call.item) : '';
+    const identity = call.item ? storageSelectorHint(bot, call.item) : '';
+    if (!identity && call.item && !call.pick) rememberTakeMiss(bot,ctx.chests,cell,call.item);
+    const alternative = identity || (call.item && !call.pick ? takeShortageText(bot,ctx.chests,call.item) : '');
     throw new SkillBlocked(call.item
       ? `${where}里没取到${itemAsked(call.item, call.pick)}。${alternative}${inside}` : `${where}是空的,没东西可取`,
       [], 'local', 'container-selector-unmatched', { status: 'blocked', completed: 0,
@@ -1890,12 +1891,13 @@ export async function takeFromOpenWindow(
       let result: OpenTransferReceipt;
       if (entry.attempted === 0) {
         const bagKnown = inventoryReadConfirmed(bot);
+        const identity = entry.sourceMissing ? storageSelectorHint(bot, entry.item) : '';
         result = noOpenTransfer(entry.item, entry.wanted,
             `当前窗口没取到${itemAsked(entry.item, entry.pick)}${entry.failure ? `:${entry.failure}` : ''}`
               + itemIdHint(bot, entry.item, entry.observed.items)
               + `;实际容器里有:${contentsText(entry.observed.items, true).split('、').slice(0, 8).join('、')}`
               + `${entry.observed.items.length > 8 ? '等' : ''}`
-              + (bagKnown
+              + (identity ? '；' + identity : bagKnown
                 ? `;包里已有该物品×${entry.before}。以当前开窗和背包为准，别据旧公告重复取；改取窗口现有物品或做别的事`
                 : '；背包玩家槽未完整同步，已有数量待核对；先以当前窗口内容为准'));
         if (!entry.failure) {
@@ -1979,6 +1981,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
   const show = new ShowPacer(() => ctx.showTempo?.() ?? null, { bot, ctx });
   const inspected = ordered.slice(0, AUTO_CONTAINER_OPEN_LIMIT);
   const accessFailures: SkillBlocked[] = [];
+  let identity = '';
   for (const target of inspected) {
     if (got >= count) break;
     checkAbort(ctx);
@@ -2077,13 +2080,14 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
         notes.push(`${at} 的源槽位不完整，不能判断是否有目标物`);
         continue;
       }
-      if (!target.entity && !call.pick) rememberTakeMiss(bot,ctx.chests,target,item);
+      identity ||= storageSelectorHint(bot, item);
+      if (!identity && !target.entity && !call.pick) rememberTakeMiss(bot,ctx.chests,target,item);
       missing++;
       // 有同 id 的几件而挑选词一件没中:摆出箱里那几件各自是什么,别只说「没有」
       const same = beforeOpen!.items.filter((i) => matchItemName(item, i.name, bot?.registry));
       notes.push(call.pick && same.length > 0
         ? pickMissText(`${at} `, item, call.pick, same)
-        : `${at} 没有${zhName(item)}`);
+        : `${at} 未匹配${zhName(item)}${itemIdHint(bot, item, beforeOpen!.items)}`);
       continue;
     }
     // close() 里的 copyInventory() 才把窗口那本账灌回 bot.inventory
@@ -2120,8 +2124,9 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
     const routeCode = commonAccessFailure(accessFailures, inspected.length);
     if (routeCode) throw new SkillBlocked(`${lead}。没能走到容器边，里面的物资未知；先核对高度和入口。${notes.join('；')}`, [], 'local', routeCode);
     const code = noRoom ? 'container-full' : missing === inspected.length ? 'container-selector-unmatched' : undefined;
-    throw new SkillBlocked(`${lead}。${notes.join('；')}`, [], 'local', code, { status: 'blocked',
-      completed: 0, remaining: count, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: { item } } });
+    if (noRoom) identity = '';
+    throw new SkillBlocked(`${lead}。${identity}${notes.join('；')}`, [], 'local', code, { status: 'blocked',
+      completed: 0, remaining: count, unit: 'items', next_safe_read: { tool: 'mc_bag', arguments: identity ? {} : { item } } });
   }
   // 差多少说多少:`取出了×4` 对一句「要 16 个」是半截事实,她会当成到齐了往下走
   const short = got < count ? `(要 ${count} 个,${waterBlocked ? '已暂停继续找箱' : noRoom ? '背包满了,没处放' : '附近箱子里就取到这些'})` : '';

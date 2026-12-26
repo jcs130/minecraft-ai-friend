@@ -123,6 +123,30 @@ export function heldInventoryCursor(bot: Bot): InvItem | null {
   return (bot.currentWindow ?? bot.inventory)?.selectedItem ?? null;
 }
 
+/**
+ * Copyable correction for a transposed storage ID. Never used for matching.
+ * Check the connected registry, including suffix families. No inference about
+ * counts, no translation of another namespace or of a valid selector.
+ */
+export function storageSelectorHint(bot: Bot, query: string): string {
+  if (!query || query.length > 128 || !/^(?:minecraft:)?[a-z0-9]+(?:_[a-z0-9]+)+$/u.test(query)) return '';
+  const ids = bot.registry?.itemsByName;
+  const bare = query.replace(/^minecraft:/u, '');
+  if (!ids || Object.hasOwn(ids, query) || Object.hasOwn(ids, bare)
+    || Object.hasOwn(bot.registry?.blocksByName ?? {}, bare)) return '';
+  const sameWords = bare.split('_').sort().join('_');
+  let candidate: string | undefined;
+  for (const id of Object.keys(ids)) {
+    if (matchItemName(query, id, bot.registry)) return '';
+    if (id.length !== bare.length || id.includes(':') || id.split('_').sort().join('_') !== sameWords) continue;
+    if (candidate) return '';
+    candidate = id;
+  }
+  return candidate
+    ? `本服物品表未匹配「${query}」，请核对词序：${candidate}（${zhName(candidate)}）。未替换目标，不能据此判断库存。`
+    : '';
+}
+
 /** 显示名未命中工具选择器时，报告实际库存中对应的注册表 ID，不自动改写选择器。 */
 export function itemIdHint(bot: Bot, query: string, candidates: readonly { name: string }[]): string {
   const label = query.trim().toLowerCase();
@@ -175,7 +199,7 @@ export function noSuchItem(
     return unmatched(pickMissText('包里', item, pick, targets));
   }
   const stock = itemsInReach(bot);
-  const hint = itemIdHint(bot, item, stock);
+  const hint = itemIdHint(bot, item, stock) || storageSelectorHint(bot, item);
   const missing = hint ? `物品选择器「${item}」未命中当前库存${hint}` : `包里没有${zhName(item)}`;
   if (isAnyBoatEntityName(item.replace(/^minecraft:/, ''))) {
     const boat = localBoatHint(bot);

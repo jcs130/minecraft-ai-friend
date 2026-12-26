@@ -25,7 +25,7 @@ import { FOOD_COOKING } from './vanilla-food.ts';
 import { itemMatchesPick, pickMissText, pickTargetOf } from './item-pick.ts';
 import { entityCustomName } from './entity-facts.ts';
 import { zhDimension, zhEntity, zhName } from './names.ts';
-import { heldInventoryCursor, invItemNamed, missingTossItem, noSuchItem } from './inventory.ts';
+import { heldInventoryCursor, invItemNamed, missingTossItem, noSuchItem, storageSelectorHint } from './inventory.ts';
 import { itemCustomName } from './item-display.ts';
 import { hasRangedLos, hasReadyRangedWeapon, selectRangedWeapon, type RangedTarget } from './ranged.ts';
 import { attackTargetRadius, bestWeapon } from './melee.ts';
@@ -823,6 +823,10 @@ export interface PrecheckDeps {
 
 function precheckStow(bot: Bot, call: Extract<SkillCall, { skill: 'stow' }>, deps: PrecheckDeps): PrecheckNote | null {
   const stock = precheckItemStep(bot, call, '存');
+  if (stock?.rule === 'stow.noStock') {
+    const hint = storageSelectorHint(bot, call.item);
+    if (hint) return { ...stock, text: hint };
+  }
   if (stock || !call.at || !deps.chests) return stock;
   const cell = deps.resolve(call.at);
   if (!cell) return null;
@@ -962,7 +966,10 @@ export function precheckStep(bot: Bot, call: SkillCall, deps: PrecheckDeps,
                 +'先核对所需数量，只有实际不足时再取差额。'};
           }
         }
-        return precheckSlots(bot,call);
+        const capacity = precheckSlots(bot,call);
+        if (capacity || !call.item) return capacity;
+        const hint = storageSelectorHint(bot, call.item);
+        return hint ? { level: 'soft', rule: 'take.itemId', text: hint } : null;
       }
       case 'collect': return precheckSlots(bot, call) ?? precheckDeepKit(bot, call, deps);
       case 'harvest': return precheckSlots(bot, call);
