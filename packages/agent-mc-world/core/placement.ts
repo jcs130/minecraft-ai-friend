@@ -28,6 +28,7 @@ import { INVENTORY_SLOTS, invCount, type InvItem } from './inventory.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { forgetPlaced } from './placed-ledger.ts';
 import { contentsText, type PlaceCall, zhErrorText } from './receipt.ts';
+import { isTorchItem, torchList } from './torch-material.ts';
 import { FALLBACK_DEFAULTS, isSpawnAnchorBlock } from './policy.ts';
 import { type PositionXYZ } from './blueprint.ts';
 import { assessScaffoldMaterials, BUILD_MODE_PATH_SCAFFOLDS, isBuildModePathScaffold, isStableScaffoldMaterial } from './scaffold-material.ts';
@@ -187,7 +188,6 @@ export function padFailure(bot: Bot): string {
   return `${at}:那一格仍是空气,未确认垫脚方块`;
 }
 
-const TORCH_LIKE_MATERIALS = new Set(['torch', 'soul_torch', 'redstone_torch']);
 /** 原版无法在其顶面立放火把的常见非整顶方块（箱子 0.875 高、耕地/土径 0.9375 高、附魔台 0.75 高等）。 */
 const NON_TORCH_TOP_SUPPORTS = new Set([
   'chest', 'trapped_chest', 'ender_chest', 'farmland', 'dirt_path',
@@ -212,7 +212,7 @@ export function usableReferenceForMaterial(
     // Prefer top support. Never imply a side click makes floating wire valid.
     if (ref.name !== 'hopper' && ref.shapes?.length && ref.shapes.every(s => (s[4] ?? 0) < 0.99)) return null;
   }
-  if (TORCH_LIKE_MATERIALS.has(clean)) {
+  if (isTorchItem(clean)) {
     if (face === 'down') return null;
     if (face === 'up') {
       if (NON_TORCH_TOP_SUPPORTS.has(ref.name) || ref.name.endsWith('_bed')) return null;
@@ -588,7 +588,7 @@ export class Upkeep {
   async light(avoid?: (c: Cell) => boolean, occasion: LightOccasion = 'dig'): Promise<void> {
     if (this.ctx.noLight) return;
     if (occasion === 'travel' && (this.ctx.policy?.get().lightWhen ?? 'dig') !== 'anywhere') return;
-    const names = lightNames(this.ctx);
+    const names = lightNames(this.ctx, this.bot.registry);
     if (!names) return;
     const now = Date.now();
     if (now - this.lastLightCheck < LIGHT_CHECK_MS) return;
@@ -608,6 +608,9 @@ export class Upkeep {
       this.missed.set('light', `我站的这一格 ${occupantText(this.bot, feet)},火把插不进去`);
       return;
     }
+    const synced = () => !this.bot.currentWindow && !this.bot.inventory?.selectedItem
+      && inventoryReadConfirmed(this.bot) && this.ctx.inventorySynced?.() !== false;
+    if (!synced()) return;
     const stock = permittedStockFor(this.bot, names, '照明', this.ctx);
     if ('why' in stock) {
       this.missed.set('light', stock.why);
@@ -617,6 +620,10 @@ export class Upkeep {
     try {
       await this.bot.equip(stock.item, 'hand');
       for (const f of TORCH_FACES) {
+        if (!synced() || this.bot.heldItem?.name !== stock.item.name) {
+          this.missed.set('light', '主手未确认拿稳火把，停止补光');
+          return;
+        }
         if (avoid?.(refCellOf(feet, f))) continue;
         on = await placeIntoCell(this.bot, feet, stock.item.name, this.ctx, f);
         if (on) break;
@@ -1250,10 +1257,10 @@ export function siteRefusalText(site: BlueprintSite, cell: { x: number; y: numbe
 }
 
 /** 插一根用哪些;`null` = 这条关着 */
-export function lightNames(ctx: SkillContext): string[] | null {
-  const listed = ctx.policy?.get().light;
-  if (listed && listed.length === 0) return null;
-  return listed ?? (ctx.policy?.defaults() ?? FALLBACK_DEFAULTS).light;
+export function lightNames(ctx: SkillContext, registry?: Bot['registry']): string[] | null {
+  const wanted = ctx.policy?.get().light ?? (ctx.policy?.defaults() ?? FALLBACK_DEFAULTS).light;
+  const filtered = torchList(wanted, registry);
+  return filtered.length ? filtered : null;
 }
 
 /**

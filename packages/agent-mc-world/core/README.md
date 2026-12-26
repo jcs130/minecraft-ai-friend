@@ -1112,7 +1112,7 @@ World 真的做完了 `GOAL_STALE_TASKS`（3）件活——三条都成立才发
 | 格 | 值域（默认） | 谁读它 | 层 |
 |---|---|---|---|
 | `scaffold` | 名单（`worlds.minecraft.scaffoldBlocks`） | `Upkeep.footing`/`climb`、寻路器 `scafoldingBlocks` | TASK |
-| `light` | 名单（火把） | `Upkeep.light` | TASK |
+| `light` | 仅限本版本火把物品，默认 `torch`。用 `[]` 关闭。旧名单仅保留火把，全无效时停用，垫脚料填 `scaffold` | `Upkeep.light` | TASK |
 | `lightWhen` | `dig`（默认）/ `anywhere` | 哪些技能挂 `keep.light()` | TASK |
 | `travel` | `auto`（默认）/ `dig` / `place` | `TRAVEL_COSTS` → 寻路代价 | TASK |
 | `reserve` | 名单（空） | `equipToolFor` | TASK |
