@@ -438,6 +438,11 @@ export async function skillCraft(
           const blocked = deliveryConflict(bot, recipe, ctx.deliveryStock?.());
           if (blocked) throw new SkillBlocked(blocked);
           if (table) assertBlockVisibleForInteraction(bot, table.position, '使用工作台');
+          if (n === 0 && ctx.noteCraftAttempt && targetId !== null && recipe.result.id === targetId
+              && !call.grid && !bot.currentWindow && !bot.inventory.selectedItem && inventoryReadConfirmed(bot)) {
+            checkAbort(ctx);
+            ctx.noteCraftAttempt(nameOfId(bot, targetId), invCountById(bot, targetId));
+          }
           return bot.craft(recipe as never, 1, recipe.requiresTable ? table ?? undefined : undefined);
         });
       } catch (err) {

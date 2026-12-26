@@ -202,6 +202,8 @@ export type ResourcePlacementGate = (item: string, intent?: BlueprintPlacementIn
 export type ResourcePlacementPreview = (item: string) => { ok: boolean; reason?: string };
 
 export interface SkillContext {
+  /** Immediately before a resolved recipe's first attempt, never a proof of output. */
+  noteCraftAttempt?: (item: string, before: number) => void;
   /** Step-local only, never persisted as a building permission. */
   reportSiteCheck?: (check: import('./recovery-input.ts').SiteReadback)=>void;
   /** A completed, non-exact absolute goto immediately preceding a spiral in this task. */
