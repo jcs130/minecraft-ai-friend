@@ -483,3 +483,20 @@ it('coalesces a replay with a consumed observation id while preserving the next 
   expect(after.lastProgressAt).toEqual(before[0].lastProgressAt);
   expect(after.plan.steps[1].state).toEqual('pending');
 });
+
+it('does not reserve capacity in random byproducts for a shearing task',()=>{
+  const {exec,bag}=rig();
+  const clip={skill:'collect',block:'oak_leaves',count:64,tool:'shears'} as const;
+  bag.push(...Array.from({length:32},()=>({name:'dirt',count:64})),
+    {name:'stick',count:1},{name:'apple',count:1},{name:'oak_sapling',count:1},{name:'shears',count:1});
+  const result=exec.submitDetailed([clip],'now');
+  expect(result.accepted).toBe(false);
+  expect(result.rejection?.rule).toBe('inventory.drop-capacity');
+  expect(result.receipt).toContain('36/36');
+  expect((exec as any).impossibleDropNote([{skill:'stow',item:'dirt'},clip],'now')).toBeNull();
+  expect((exec as any).impossibleDropNote([{...clip,tool:'hand'}],'now')).toBeNull();
+  bag[0]={name:'oak_leaves',count:63};
+  expect((exec as any).impossibleDropNote([clip],'now')).toBeNull();
+  bag[0]!.count=64;
+  expect((exec as any).impossibleDropNote([clip],'now')).toContain('36/36');
+});

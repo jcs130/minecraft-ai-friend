@@ -4908,7 +4908,7 @@ export class Executor {
     }
     if (!bot.registry.blocksByName || !bot.registry.blocks || !bot.registry.items) return null;
     const ids = matchBlockIds(bot, first.block);
-    return dropCapacityIssue(bot, dropNamesOf(bot, ids), this.opts.inventorySynced);
+    return dropCapacityIssue(bot, dropNamesOf(bot, ids, first.tool), this.opts.inventorySynced);
   }
 
   private impossibleMealNote(steps:readonly SkillCall[], mode:QueueMode): (TaskAdmissionRejection & {text:string}) | null {
