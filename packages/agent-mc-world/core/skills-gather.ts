@@ -101,6 +101,8 @@ export function assertExactCollectTarget(bot: Bot, cell: Cell, block: string): v
   if (actual.name !== block) throw new SkillBlocked(
     `采集目标类型不符：本次指定采集 ${block}，${cellText(cell)} 实际是 ${actual.name}，未挖掘；没有改采别处` +
       (storageTargets.has(actual.name) ? '。'+takeHint : '') +
+      (AIR_NAMES.has(actual.name) && !storageTargets.has(block)
+        ? '。query_anchor 是观察原点；同名材料的 seenAt 才是可见样本，需核对来源和采掘权限' : '') +
       (actual.name === 'farmland' && Object.hasOwn(CROP_MAX_AGE, block)
         ? `。这是耕地，请先核对上一格 [${cell.x},${cell.y + 1},${cell.z}] 的作物和成熟度` : ''),
     [], 'local', 'target-not-ready',

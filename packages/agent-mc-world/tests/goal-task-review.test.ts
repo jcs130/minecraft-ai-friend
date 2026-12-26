@@ -57,9 +57,11 @@ it.each(['1.21.1','1.21.11'])('rechecks the exact pending step after crafting co
     f.tick();
     expect(f.output).toEqual([]);
     expect(f.get(request)).toContain('任务#25');
-    const products=row(25,'crafting_table',1,'craft');
-    products.steps.push(...row(25,'stone_pickaxe',1,'craft').steps);
-    f.put(products);
+    // The terminal is recorded after both effects. A timestamp from the
+    // first recipe could make the second one look like a future event.
+    const table=row(25,'crafting_table',1,'craft');
+    const pick=row(25,'stone_pickaxe',1,'craft');
+    f.put({...pick,steps:[...table.steps,...pick.steps]});
     f.busy(null);
     const check=f.get({});
     expect(check).toContain('0/2');
@@ -81,6 +83,21 @@ it.each(['1.21.1','1.21.11'])('rechecks the exact pending step after crafting co
     f.tick();
     expect(f.output).toHaveLength(1);
   }finally{f.close();}
+});
+
+it('ignores effects measured after the terminal without dropping earlier steps',()=>{
+  const f=fixture();
+  try {
+    f.get(request);
+    const table=row(24,'crafting_table',1,'craft');
+    const future=row(24,'stone_pickaxe',1,'craft');
+    future.steps[0]!.observedEffect.after.at=new Date(table.at+1).toISOString();
+    f.put({...table,steps:[...table.steps,...future.steps]});
+    f.busy(null);
+    const review=f.get({});
+    expect(review).toContain('#24 craft crafting_table+1(现0)');
+    expect(review).not.toContain('stone_pickaxe+1');
+  } finally { f.close(); }
 });
 
 it.each(['revision','connection','realm','task','world','pause','drop','attempt','age','other step','suspension'] as const)

@@ -649,6 +649,9 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
   const kind = String(data.kind ?? '');
   if (kind === 'voxels') {
     const counts = new Map<string, number>();
+    // Only this visible page carries absolute, line-of-sight-checked surface cells.
+    // query_anchor is a scan origin, never an implied location for a material.
+    const seen = new Map<string, Point>();
     const existing = data.summary as { materials?: Array<{ name?: string; cells?: number }>; omittedMaterials?: number;
       observedCells?: number; unknownCells?: number; headLayerIncluded?: boolean; landmarks?: Array<{ at: unknown; name: string }> } | undefined;
     if (Array.isArray(existing?.materials)) {
@@ -659,13 +662,22 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       const palette = data.palette as Array<{ name?: string }>;
       for (const entry of data.blocks as Array<[number, number, number, number]>) {
         const name = palette[entry[3]]?.name;
-        if (name) counts.set(name, (counts.get(name) ?? 0) + 1);
+        if (!name) continue;
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+        if (data.format === 'visible' && !seen.has(name) && entry.length === 4
+            && entry.every(Number.isSafeInteger)) {
+          // Visible pages are ordered by distance to the original scan anchor.
+          seen.set(name, [entry[0], entry[1], entry[2]]);
+        }
       }
     }
     const materials = [...counts.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, 8)
-      .map(([name, cells]) => ({ name, cells }));
+      .map(([name, cells], rank) => {
+        const seenAt = rank < 4 ? seen.get(name) : undefined;
+        return seenAt ? { name, cells, seenAt } : { name, cells };
+      });
     const landmarks = Array.isArray(existing?.landmarks)
       ? existing.landmarks.slice(0, 4).map(l => ({ at: l.at, name: l.name }))
       : [];

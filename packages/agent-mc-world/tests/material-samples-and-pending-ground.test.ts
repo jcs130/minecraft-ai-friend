@@ -1,0 +1,118 @@
+import type { Bot } from 'mineflayer';
+import { Vec3 } from 'vec3';
+import { afterEach, describe, expect, it } from 'vitest';
+import { methodHarness } from './method-harness.ts';
+import { assertExactCollectTarget } from '../core/skills-gather.ts';
+import { summarizeSpatialObservation } from '../core/spatial-observation.ts';
+import type { SkillCall } from '../core/skills.ts';
+import { installWorldIdentity } from '../core/world-scope.ts';
+
+const close: Array<() => void> = [];
+afterEach(() => { for (const f of close.splice(0).reverse()) f(); });
+function fixture(version: string) {
+  const r = methodHarness(version);
+  close.push(r.close);
+  const b = r.bot as unknown as Bot;
+  close.push(installWorldIdentity(b));
+  const enter = (name: string) => r.bot._client.emit('respawn', { worldState: { name, dimension: 0 } });
+  return { ...r, b, enter };
+}
+
+const current = 'minecraft:example_b';
+const ground = (dimension?: string): SkillCall => ({
+  skill:'goto', at:[24, 0, -16], groundY:true, ...(dimension ? {dimension} : {}),
+});
+
+describe.each(['1.21.1','1.21.11'])('material evidence and movement, %s', version => {
+  it('keeps one actual visible coordinate per material distinct from the query anchor', async () => {
+    const r = fixture(version);
+    r.enter(current);
+    r.set(1,64,0,'spruce_log');
+    r.set(1,65,0,'spruce_log');
+    const observe = r.world.tools().find(t => t.name === 'mc_observe')!;
+    const ctx = { role:'test', log:r.host.log };
+    const get = async () => await observe.handler({mode:'summary'}, ctx) as any;
+    const first = await get();
+    expect(first.failed).not.toBe(true);
+    const row = (data: any) => data.summary.materials.find((m:any) => m.name === 'spruce_log');
+    expect(row(first.data)).toMatchObject({ seenAt:[1,64,0] });
+    const visible = JSON.parse(first.text.slice(first.text.indexOf('{')));
+    expect(row(visible)).toEqual(row(first.data));
+    expect(row(visible).seenAt).not.toEqual(visible.query_anchor);
+    expect(r.bot.blockAt(new Vec3(...row(visible).seenAt)).name).toBe('spruce_log');
+    expect(first.text.length).toBeLessThan(2000);
+    expect(() => assertExactCollectTarget(r.b, {x:0,y:64,z:0}, 'spruce_log')).toThrow(/query_anchor.*seenAt/);
+    expect(r.bot.blockAt(new Vec3(1,64,0)).name).toBe('spruce_log');
+    expect((await get()).data.status).toBe('unchanged');
+    r.set(1,64,0,'air');
+    r.set(-1,64,0,'spruce_log');
+    const moved = await get();
+    expect(moved.data.changed).toBe(true);
+    expect(row(moved.data).seenAt).toEqual([-1,64,0]);
+    expect(row(first.data).seenAt).toEqual([1,64,0]);
+  });
+
+  it('does not interrupt the active walk when the caller omits the known world', () => {
+    const r = fixture(version);
+    r.enter(current);
+    const first = r.exec.submitDetailed([ground(current)], 'replace');
+    expect(first.accepted).toBe(true);
+    const next = r.exec.submitDetailed([ground()], 'now');
+    expect(next.accepted).toBe(false);
+    expect(next.rejection).toMatchObject({
+      rule: 'queue.pending', sameAction: true, existingTask: {id:first.taskId, phase:'running'},
+    });
+    expect(r.exec.status().waiting).toHaveLength(0);
+  });
+
+  it.each([true,false])('reuses the same pending walk (explicit scope first = %s)', explicitFirst => {
+    const r=fixture(version);
+    r.enter(current);
+    r.exec.pauseForExternal('test');
+    const first=r.exec.submitDetailed([ground(explicitFirst ? current : undefined)], 'replace');
+    expect(first.accepted).toBe(true);
+    const id=r.exec.status().waiting[0]!.id;
+    const next=r.exec.submitDetailed([ground(explicitFirst ? undefined : current)], 'append');
+    expect(next.accepted).toBe(false);
+    expect(next.rejection).toMatchObject({rule:'queue.pending',sameAction:true,existingTask:{id}});
+    expect(r.exec.status().waiting.map(t=>t.id)).toEqual([id]);
+  });
+
+  it('does not fold a walk across a native world epoch or a different movement constraint', () => {
+    const r=fixture(version);
+    r.enter(current);
+    r.exec.pauseForExternal('test');
+    expect(r.exec.submitDetailed([ground(current)], 'replace').accepted).toBe(true);
+    const different = (c:SkillCall) => {
+      const next=r.exec.submitDetailed([c], 'append');
+      expect(next.rejection?.sameAction).not.toBe(true);
+    };
+    different({...ground(),walkOnly:true} as SkillCall);
+    different({skill:'goto',at:[24,64,-16]});
+    different(ground('minecraft:overworld'));
+    r.enter('minecraft:example_a');
+    r.enter(current);
+    different(ground());
+  });
+
+  it('does not infer the native world from a dimension type alone', () => {
+    const r=fixture(version);
+    r.exec.pauseForExternal('test');
+    expect(r.exec.submitDetailed([ground('minecraft:overworld')], 'replace').accepted).toBe(true);
+    expect(r.exec.submitDetailed([ground()], 'append').rejection?.sameAction).not.toBe(true);
+  });
+});
+
+it('uses only current visible rows, never a palette entry alone, and keeps summaries small', () => {
+  const palette=Array.from({length:10},(_,i)=>({name:'material_'+i}));
+  const blocks=palette.slice(0,9).map((_,i)=>[21-i,40,-18,i]);
+  const data={kind:'voxels',format:'visible',blocks,palette};
+  const rows=(d:object)=>summarizeSpatialObservation(d).materials as Array<{name:string;seenAt?:number[]}>;
+  const a=rows(data);
+  expect(a.filter(x=>x.seenAt)).toHaveLength(4);
+  expect(a.some(x=>x.name==='material_9')).toBe(false);
+  for (const row of a) if (row.seenAt)
+    expect(blocks.some(([x,y,z,i])=>palette[i]!.name===row.name&&String(row.seenAt)===String([x,y,z]))).toBe(true);
+  expect(rows({...data, format:'dense',summary:{materials:[{name:'material_9',cells:10}]}})[0]?.seenAt).toBeUndefined();
+  expect(rows({...data,blocks:[[NaN,0,3,0]]})[0]?.seenAt).toBeUndefined();
+});
