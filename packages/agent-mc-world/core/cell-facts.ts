@@ -173,6 +173,19 @@ export function readRegion(bot: Bot, cells: Cell[]): RegionReading {
 export const PROBE_CELLWISE_MAX = 27;
 export const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 
+export function isFloorCover(material: string): boolean {
+  return material === 'leaf_litter' || material === 'minecraft:leaf_litter';
+}
+
+// A side face is a possible click target, not support for a floor decoration.
+// Only exclude certain failures. Partial shapes and modified blocks still get
+// normal placement and server verification. Do not reveal a hidden block ID.
+export function floorCoverIssue(cell: Cell, below: { name: string } | null | undefined): string | null {
+  if (!below) return `${cellText(cell)} 下方未加载，无法确认落叶所需的完整顶面`;
+  if (!AIR_NAMES.has(below.name) && !LIQUIDS.has(below.name) && below.name !== 'leaf_litter') return null;
+  return `${cellText(cell)} 缺完整顶面。落叶仅作装饰，不能悬空，也不能支撑上方的另一格落叶。封顶先用实心材料做屋面，再在上面装饰`;
+}
+
 /** 地表可替换杂物（落叶、矮草、干草丛、野花等）；工地清场与直接建块可安全清掉，不视作正式结构。 */
 export const REPLACEABLE_CLUTTER = new Set<string>([
   'short_grass', 'tall_grass', 'grass', 'fern', 'large_fern', 'dead_bush', 'snow',

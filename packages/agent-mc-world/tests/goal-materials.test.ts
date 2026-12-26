@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
-import { heldInventoryChecks, heldSourceReview, goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, goalDropLead } from '../core/goal-materials.ts';
+import { heldInventoryChecks, heldSourceReview, stockTitleView, goalStockReadings, goalStockText, materialPrepStock, personalWithdrawals, goalRequirements, goalStockSamples, goalMaterialRows, goalMaterialsText, goalDropLead } from '../core/goal-materials.ts';
 import { assertGoalSurplus, skillStow, skillToss } from '../core/skills-container.ts';
 import { installServerChatPolicy } from '../core/server-profiles.ts';
 import { playerCommandTool } from '../core/player-command.ts';
-import type { MinecraftGoal } from '../core/goal-board.ts';
+import { goalInventoryView, type MinecraftGoal } from '../core/goal-board.ts';
 import type { ChestRecord } from '../core/chests.ts';
 import { MinecraftWorld } from '../core/world.ts';
 import { EventEmitter } from 'node:events';
@@ -402,4 +402,77 @@ it('reads exact quantity-first material names without inferring demand or bag co
   expect(goalStockReadings(goals,registry,undefined)).toEqual([]);
   expect(goalStockReadings(goals,{wheat:{}},new Map())).toEqual([]);
   expect(goalRequirements(goals,()=>true,()=>undefined)).toEqual([]);
+});
+
+it('renders a blocked stock claim from the bag without changing goals or material requirements', () => {
+  const blocked = goal({ kind: null, text: '修补小径', status:'blocked', blockerReason:'泥土仅剩10个，先清包', plan:{steps:[]} });
+  const other = goal({ slot:2, kind:null, text:'整理院子', status:'active', plan:{steps:[]} });
+  const goals = [blocked, other];
+  const saved = JSON.stringify(goals);
+  const registry = { dirt:{}, stone:{} };
+  for (const n of [10, 0, 4]) {
+    const bag = new Map(n === 0 ? [] : [['dirt',n] as [string,number]]);
+    const rows = goalStockReadings(goals, registry, bag, 'display');
+    expect(rows).toEqual([{ item:'dirt', carried:n, slots:[1], blockerSlots:[1] }]);
+    const view = stockTitleView(goals, rows);
+    expect(view(blocked).blockerReason).toBe(`随身泥土×${n}；受阻时：泥土仅剩10个，先清包`);
+    expect(view(other)).toBe(other);
+    expect(goalStockReadings(goals, registry, bag)).toEqual([]);
+    expect(goalRequirements(goals, () => true, () => undefined)).toEqual([]);
+  }
+  expect(JSON.stringify(goals)).toBe(saved);
+});
+
+it('keeps a numeric blocker historical if inventory is unknown, and never fabricates a missing count', () => {
+  const g = goal({kind:null, text:'修补小径', status:'blocked', blockerReason:'dirt × 12', plan:{steps:[]}});
+  const scope={ dirt:{} };
+  expect(goalStockReadings([g],scope,undefined,'display')).toEqual([]);
+  expect(stockTitleView([g],[])(g).blockerReason).toBe('受阻时：dirt × 12');
+  expect(goalStockReadings([{...g,status:'paused'}],scope,new Map(),'display')).toEqual([]);
+  expect(goalStockReadings([{...g,status:'active'}],scope,new Map(),'display')).toEqual([]);
+  expect(goalStockReadings([{...g,blockerReason:'神秘泥土99'}],scope,new Map(),'display')).toEqual([]);
+  expect(goalStockReadings([{...g,blockerReason:'在 Y=76 等候'}],scope,new Map(),'display')).toEqual([]);
+});
+
+it('uses fresh stock in read-only goal views while refusing to drive gathering from a narrative', () => {
+  const g=goal({kind:null, text:'修补小径', status:'blocked', blockerReason:'泥土只剩8个', plan:{steps:[]}});
+  let ready = true;
+  const world = Object.assign(Object.create(MinecraftWorld.prototype), {
+    bridge:{bot:{registry:{itemsByName:{dirt:{}}},inventory:{selectedItem:null}}},
+    goals:()=>({list:[g]}),
+    goalInventoryContext:()=>({inventoryReady:()=>ready,world:{inventoryReady:()=>ready,inventory:()=>new Map()}}),
+  });
+  expect(world.displayGoals([g])[0].blockerReason).toContain('随身泥土×0');
+  expect(world.missingGoalStock()).toEqual([]);
+  world.bridge.bot.inventory.selectedItem={name:'dirt',count:2};
+  expect(world.displayGoals([g])[0].blockerReason).not.toContain('随身');
+  world.bridge.bot.inventory.selectedItem=null;
+  ready=false;
+  expect(world.displayGoals([g])[0].blockerReason).not.toContain('随身');
+  expect(g.blockerReason).toBe('泥土只剩8个');
+});
+
+it('never borrows a shorter material name or a count from another slot in a blocker', () => {
+  const a = goal({slot:1, text:'stone × 2', status:'blocked', blockerReason:'cobblestone × 4', plan:{steps:[]}});
+  const b = goal({slot:2, text:'修路', status:'blocked', blockerReason:'stone × 5', plan:{steps:[]}});
+  const rows = goalStockReadings([a,b],{stone:{},cobblestone:{}},new Map([['stone',7]]),'display');
+  const view = stockTitleView([a,b], rows);
+  expect(view(a).blockerReason).toBe('随身圆石×0；受阻时：cobblestone × 4');
+  expect(view(b).blockerReason).toBe('随身石头×7；受阻时：stone × 5');
+});
+
+it('keeps verified fractions ahead of old counts and never parses them as historic stock', () => {
+  const registry={ feather:{},dirt:{} };
+  const carried=new Map([['feather',1],['dirt',4]]);
+  const ctx={realm:'home',dimension:'minecraft:overworld',inventoryRegistry:registry,
+    inventoryReady:()=>true,world:{inventoryReady:()=>true,inventory:()=>carried}};
+  for (const reason of ['羽毛来源受阻','羽毛仅剩3，泥土仅剩8']) {
+    const g=goal({kind:null,text:'补充行装',status:'blocked',blockerReason:reason},'背包羽毛 ≥12');
+    const projected=goalInventoryView([g],ctx as any);
+    const rows=goalStockReadings(projected,registry,carried,'display');
+    const line=stockTitleView(projected,rows)(projected[0]!).blockerReason;
+    expect(line).toBe('随身羽毛1/12差11'+(reason.includes('泥土')?'，随身泥土×4':'')+'；受阻时：'+reason);
+    if (!reason.includes('泥土')) expect(rows.some(r=>r.blockerSlots?.length)).toBe(false);
+    expect(g.blockerReason).toBe(reason);
+  }
 });

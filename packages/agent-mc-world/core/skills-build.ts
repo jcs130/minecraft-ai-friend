@@ -16,7 +16,7 @@ import {
 import {
   AIR_NAMES, EXCAVATE_CELL_CAP, FACE_TRY_ORDER, FACE_ZH, LIQUIDS, NEIGHBORS6, NO_PLACE_REFERENCE, PLACE_REACH,
   SHAPE_ZH, blockAtCell, cellKeyOf, cellText, dimensionOf, faceText, feetOf, isReplaceableClutter,
-  isVanillaPlaceReplaceable, nearLavaAt, refCellOf, resolveAt, skyVisibleAt, solidAt,
+  floorCoverIssue, isFloorCover, isVanillaPlaceReplaceable, nearLavaAt, refCellOf, resolveAt, skyVisibleAt, solidAt,
 } from './cell-facts.ts';
 import {
   Upkeep, buildSpots, ensureHolding, footprintOf, footprintScene, gotoPlaceable, hitboxBlocks,
@@ -362,6 +362,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   const spanText = one ? cellText(cells[0])
     : shape ? `${SHAPE_ZH[shape]}那 ${cells.length} 格` : `这 ${cells.length} 格`;
   const label = zhName(call.material);
+  const coverSupportFailure = (cell: Cell) =>
+    floorCoverIssue(cell, blockAtCell(bot, { x: cell.x, y: cell.y - 1, z: cell.z }));
   const stationSupportFailure = (cell: Cell): string | null => {
     const below = blockAtCell(bot, { x: cell.x, y: cell.y - 1, z: cell.z });
     if (isGroundedStationSupport(bot, below, ctx)) return null;
@@ -481,6 +483,12 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       have >= first.todo.length ? `包里${label}有 ${have} 个,够` : `包里${label}只有 ${have} 个,差 ${first.todo.length - have}`,
     ];
     // 贴面形态的"贴得住不"在出发前就读得出来:参照方块不是实心的,那一处根本贴不上
+    if (isFloorCover(call.material)) {
+      for (const spot of first.todo) {
+        const reason = coverSupportFailure(spot.cell);
+        if (reason) { bits.push(reason); break; }
+      }
+    }
     const noRef = spots.filter((s) => s.face !== null && !solidAt(bot, refCellOf(s.cell, s.face)));
     if (noRef.length > 0) {
       bits.push(`${noRef.length} 处贴不住(${noRef.slice(0, 3).map((s) => cellText(refCellOf(s.cell, s.face as BlockFace))).join('、')} 不是实心方块)`);
@@ -559,7 +567,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     if (!(await ensureHolding(bot, call.material))) {
       halt = `${label}用完了`; haltCode = 'resource-unavailable'; break;
     }
-    const requiresGroundSupport = !options?.inBlueprint && isGroundedFacilityBlock(bot.heldItem?.name ?? item.name);
+    const materialName = bot.heldItem?.name ?? item.name;
+    const floorDecoration = isFloorCover(materialName);
+    const requiresGroundSupport = !options?.inBlueprint && isGroundedFacilityBlock(materialName);
     const me = bot.entity.position;
     let feet = feetOf(bot);
     // 边界:贴得住的那些格才放得上。指名了面就只认那一面的参照方块,没指名就看六个面里有没有实心的;
@@ -567,6 +577,13 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     const groundUnsupported = new Map<string, string>();
     const frontier = [...remaining.values()]
       .filter((s) => {
+        if (floorDecoration) {
+          const reason = coverSupportFailure(s.cell);
+          if (reason) {
+            groundUnsupported.set(cellKeyOf(s.cell), reason);
+            return false;
+          }
+        }
         if (requiresGroundSupport) {
           const reason = stationSupportFailure(s.cell);
           if (reason) {
@@ -587,13 +604,13 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     if (frontier.length === 0) {
       if (groundUnsupported.size > 0) {
         for (const [k, reason] of groundUnsupported) deferredPlacements.set(k, reason);
-        halt = [...groundUnsupported.values()].slice(0, 2).join('；');
-        haltCode = 'placement-retry-cached';
+        halt = [...groundUnsupported.values()].slice(0, floorDecoration ? 1 : 2).join('；');
+        haltCode = floorDecoration ? 'target-not-ready' : 'placement-retry-cached';
         break;
       }
       // 蓝图斜坡屋顶/挑檐常见「与下层斜对角相邻、六邻全空」的悬空步：
       // 仅使用专用轻量可清理垫脚方块（泥土类或竹脚手架，绝不拿圆石/木板等建材当垫脚）在相邻空位搭 1 格临时参照桥，完工后自动回收。
-      if (options?.inBlueprint && !call.temporary && !requiresGroundSupport
+      if (options?.inBlueprint && !call.temporary && !requiresGroundSupport && !floorDecoration
         && tempBridgesPlaced < MAX_TEMP_BRIDGES && triedTempBridges.size < MAX_TEMP_BRIDGE_ATTEMPTS) {
         const rawNames = scaffoldNames(ctx, bot);
         const dedicatedNames = rawNames
@@ -687,7 +704,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       if (missCachedCells.has(key)) continue;
       let unsealedCap: { cell: Cell; material: string; state?: string } | null = null;
       try {
-        if (!options?.restoring && !call.temporary && isSealedCavity(bot, c)) {
+        if (!floorDecoration && !options?.restoring && !call.temporary && isSealedCavity(bot, c)) {
           // 封闭空腔高度最多 2 格（isSealedCavity 允许 cur.y < cell.y + 2），真正封顶块可能在 y+1 或 y+2，
           // 若正上方受阻也可尝试临时拆开一块外侧紧邻的蓝图实心墙块，补填完立即复原。
           // The top plug may itself be roofed. An open two-high side corridor
@@ -856,7 +873,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
         }
         if (occupiedByMe(bot, c)) {
           if (c.y === feet.y + 1) { headOnly++; continue; }
-          if (permitsJumpPlacement && !requiresGroundSupport && (s.face === null || s.face === 'up')) {
+          if (permitsJumpPlacement && !requiresGroundSupport && !floorDecoration && (s.face === null || s.face === 'up')) {
             // 挪不开的脚下格才跳起来垫;贴的永远是脚下那一块的上面,指名了别的面时这条路不适用
             if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
             const permit = permitPlacement(ctx, bot.heldItem?.name ?? item.name, false, c);
@@ -930,6 +947,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
                 await digWithTemporaryScaffoldGuard(bot, expected, ctx, () => {
                   if (!stillInScope()) return '当前世界或连接已变化';
                   if (guard && !guard.current()) return '施工期间工程绑定已变化';
+                  const unsupported = floorDecoration && coverSupportFailure(c);
+                  if (unsupported) return unsupported;
                   const actual = blockAtCell(bot, c);
                   const actualClearable = actual != null && (isReplaceableClutter(actual.name)
                     || (!call.temporary && isAutoClearableBuildCell(bot, ctx, c, actual, options)));
@@ -982,6 +1001,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
             () => sentPlacements.add(key), call.state,
             () => {
               verifyPlacementScope();
+              const unsupported = floorDecoration && coverSupportFailure(c);
+              if (unsupported) throw new SkillBlocked(unsupported, [], 'local', 'target-not-ready');
               if (options?.inBlueprint) return;
               assertProject(c, bot.heldItem?.name ?? item.name);
               if (isGroundedFacilityBlock(bot.heldItem?.name ?? item.name)) {
@@ -1122,12 +1143,21 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       haltCode === 'resource-unavailable' || haltCode === 'placement-retry-cached' || sentPlacements.size === 0
         ? 'local' : 'server', haltCode);
   }
+  // Read the final balance after placement. Matching cells, failed sends,
+  // concurrent pickups and creative mode can all invalidate subtraction.
+  const balance = inventoryReadConfirmed(bot) && !bot.currentWindow && !bot.inventory.selectedItem
+    ? `包里还有 ${stock()} 个` : '余量待背包同步';
+  const progress = `（已有${first.already}格，新增${placed}格，未确认${unconfirmed(placed)}格）`;
   // 缺口以 remaining 中计划放置但未完成的格计；原已存在的目标方块不计缺口。
   const gap = [...remaining.values()].map((s) => cellText(s.cell));
   // Occupied and unloaded cells never entered the placement queue, so an
   // empty queue alone cannot certify completion of a mixed request.
   if (gap.length || skipped.size || first.occupied || first.unloaded) {
+    // The event projector can deliver just this note, without the raw result.
+    // Keep measured additions separate from pre-existing cells in both views.
     ctx.partial?.([
+      `${label}${progress}，${balance}`,
+      haltCode === 'target-not-ready' ? halt : '',
       gap.length ? `${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})` : '',
       first.occupied ? `${first.occupied} 格占格或状态不符` : '',
       first.unloaded ? `${first.unloaded} 格未加载` : '',
@@ -1135,11 +1165,6 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     ].filter(Boolean).join('；'));
   }
   report('placed', placed);
-  // Read the final balance after placement. Matching cells, failed sends,
-  // concurrent pickups and creative mode can all invalidate subtraction.
-  const balance = inventoryReadConfirmed(bot) && !bot.currentWindow && !bot.inventory.selectedItem
-    ? `包里还有 ${stock()} 个` : '余量待背包同步';
-  const progress = `（已有${first.already}格，新增${placed}格，未确认${unconfirmed(placed)}格）`;
   if (listed) return `放上了 ${placed}/${cells.length} 处${progress};${label}${balance};${spotLines.join(';')}${tail}`;
   const along = shape ? `沿${SHAPE_ZH[shape]}` : '';
   if (halt) return `${one ? '' : along}放了 ${placed}/${total} 块${label}${one ? '' : progress},停在:${halt};${balance}${tail}`;

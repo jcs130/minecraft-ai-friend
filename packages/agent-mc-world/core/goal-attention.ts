@@ -112,7 +112,7 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
   const why = hold && attention.regionReviewSlots?.includes(hold.slot)
     ? ' · ' + ref(hold) + ' 区域待核对，确认后 revise' + otherRecheckTag
     : hold ? ' · ' + ref(hold) + (hold.recheckHold ? '已改计划，旧阻塞待核实:' : hold.status === 'paused' ? '暂停:' : '阻塞:')
-    + clip(hold.blockerReason ?? '查原目标', 24) + '，条件变化核实后 resume' + otherRecheckTag : '';
+    + clip(display(hold).blockerReason ?? '查原目标', 24) + '，条件变化核实后 resume' + otherRecheckTag : '';
   const rest = ordered.filter(g => g !== first).map(g => ref(g) + ' ' + clip(display(g).text, 33));
   return [clip(head + ' · ' + index + why, 265), ...rest].join(' · ');
 }

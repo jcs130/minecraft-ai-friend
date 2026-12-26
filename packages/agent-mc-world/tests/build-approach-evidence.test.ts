@@ -5,13 +5,14 @@ import { Vec3 } from 'vec3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { skillBuild } from '../core/skills-build.ts';
 import { Aborted, SkillBlocked, type SkillContext } from '../core/skill-context.ts';
+import { precheckStep } from '../core/precheck.ts';
 import { gotoGoal } from '../core/travel.ts';
 
 vi.mock('../core/travel.ts', async original => ({ ...await original<typeof import('../core/travel.ts')>(), gotoGoal: vi.fn() }));
 const require = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
-const registry = require('prismarine-registry')('1.21.1');
-const Block = require('prismarine-block')(registry);
-function rig() {
+function rig(material = 'dirt', version = '1.21.1') {
+  const registry = require('prismarine-registry')(version);
+  const Block = require('prismarine-block')(registry);
   const blocks = new Map<string, any>();
   const set = (p: Vec3, name: string) => {
     const b = Block.fromProperties(registry.blocksByName[name].id, {}); b.position = p;
@@ -21,12 +22,12 @@ function rig() {
     const b = Block.fromProperties(registry.blocksByName.air.id, {}); b.position = p; return b;
   })();
   const target = new Vec3(0, 96, 0); set(target.offset(0, -1, 0), 'dirt');
-  const item = { name: 'dirt', type: registry.itemsByName.dirt.id, count: 10 };
+  const item = { name: material, type: registry.itemsByName[material].id, count: 10 };
   const bot = Object.assign(new EventEmitter(), {
     registry, entity: { id: 1, position: new Vec3(.5, 70, 2.5), onGround: true, height: 1.8, width: .6 },
     game: { dimension: 'overworld' }, heldItem: item, inventory: { items: () => [item] },
     blockAt: at, world: { getBlock: at }, setControlState: vi.fn(), lookAt: vi.fn(async () => undefined),
-    placeBlock: vi.fn(async (ref: any, face: Vec3) => { set(ref.position.plus(face), 'dirt'); item.count--; }),
+    placeBlock: vi.fn(async (ref: any, face: Vec3) => { set(ref.position.plus(face), material); item.count--; }),
   }) as unknown as Bot;
   const ctx = { aborted: () => false, taskId: 1, partial: vi.fn() } as unknown as SkillContext;
   return { bot, ctx, target, set, item };
@@ -123,4 +124,106 @@ it.each(['occupied','unknown'] as const)('keeps a mixed %s cell out of completio
   expect(record.mock.lastCall?.[0]).toMatchObject({placedCells:1,alreadyCells:0,requestedCells:2,unconfirmedCells:1});
   expect(r.ctx.partial).toHaveBeenCalledWith(expect.stringContaining(problem==='unknown'?'未加载':'占格'));
   expect(r.bot.placeBlock).toHaveBeenCalledTimes(1);
+});
+
+it.each(['air', 'cave_air', 'water', 'leaf_litter'])(
+  'does not walk, dig or click a side face to float litter above %s', async below => {
+    const material = 'leaf_litter';
+    const r = rig(material, '1.21.11');
+    const floor = new Vec3(1, 69, 0);
+    r.set(floor, below);
+    r.set(new Vec3(2, 70, 0), 'stone');
+    r.bot.dig = vi.fn();
+    const step = { skill: 'build' as const, material, anchors: [[1, 70, 0] as [number, number, number]] };
+    const trial = await skillBuild(r.bot, { ...step, dryRun: true }, r.ctx);
+    expect(trial).toContain('完整顶面');
+    const error = await skillBuild(r.bot, step, r.ctx).catch(e => e);
+    expect(error).toMatchObject({ code: 'target-not-ready', source: 'local' });
+    expect(error.message).toContain('实心材料');
+    expect(error.message).not.toMatch(/缓存|服务端拒绝|[0-9]+ 秒/);
+    expect(r.bot.placeBlock).not.toHaveBeenCalled();
+    expect(r.bot.dig).not.toHaveBeenCalled();
+    expect(gotoGoal).not.toHaveBeenCalled();
+    expect(r.item.count).toBe(10);
+  },
+);
+
+it('keeps supported spots and sends measured stock and deficit through the partial-only event', async () => {
+  vi.useFakeTimers();
+  const r = rig('leaf_litter', '1.21.11');
+  r.set(new Vec3(1, 69, 0), 'stone');
+  r.set(new Vec3(-1, 69, 0), 'leaf_litter');
+  r.set(new Vec3(-2, 70, 0), 'stone');
+  r.set(new Vec3(0, 70, 0), 'leaf_litter');
+  r.set(new Vec3(0, 69, 0), 'stone');
+  const record = vi.fn();
+  const work = skillBuild(r.bot, { skill: 'build', material: 'leaf_litter', shape: 'line',
+    anchors: [[-1, 70, 0], [1, 70, 0]] }, { ...r.ctx, recordObservation: record });
+  await vi.runAllTimersAsync();
+  const result = await work;
+  const [gap] = vi.mocked(r.ctx.partial!).mock.lastCall!;
+  for (const note of [gap, result]) {
+    expect(note).toContain('已有1格，新增1格，未确认1格');
+    expect(note).toContain('完整顶面');
+    expect(note).toContain('包里还有 9 个');
+  }
+  expect(record.mock.lastCall?.[0]).toMatchObject({ placedCells: 1, alreadyCells: 1, unconfirmedCells: 1 });
+  expect(r.bot.placeBlock).toHaveBeenCalledTimes(1);
+  expect(r.bot.blockAt(new Vec3(-1, 70, 0))?.name).toBe('air');
+  // A real support added afterwards is enough. No negative placement cache.
+  r.set(new Vec3(-1, 69, 0), 'stone');
+  const retry = skillBuild(r.bot, { skill: 'build', material: 'leaf_litter', anchors: [[-1, 70, 0]] }, r.ctx);
+  await vi.runAllTimersAsync();
+  await expect(retry).resolves.toContain('包里还有 8 个');
+  expect(r.bot.placeBlock).toHaveBeenCalledTimes(2);
+});
+
+it('rechecks a disappearing floor at the packet boundary, including blueprint work', async () => {
+  const r = rig('leaf_litter', '1.21.11');
+  const floor = new Vec3(1, 69, 0);
+  r.set(floor, 'stone');
+  const send = vi.fn();
+  const client = { write: send, serializer: { writable: true } };
+  Object.assign(r.bot, { _client: client });
+  vi.mocked(r.bot.placeBlock).mockImplementation(async () => {
+    r.set(floor, 'air');
+    client.write('block_place', { location: floor, direction: 1, hand: 0 });
+  });
+  const step = { skill: 'build' as const, material: 'leaf_litter', anchors: [[1, 70, 0] as [number, number, number]] };
+  await expect(skillBuild(r.bot, step, r.ctx, undefined, { inBlueprint: true }))
+    .rejects.toMatchObject({ code: 'target-not-ready', source: 'local' });
+  expect(r.bot.placeBlock).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
+  expect(r.item.count).toBe(10);
+});
+
+it('does not diagnose unloaded support as air or make a temporary bridge for a decoration', async () => {
+  const r = rig('leaf_litter', '1.21.11');
+  const below = new Vec3(1, 69, 0);
+  const at = r.bot.blockAt.bind(r.bot);
+  r.bot.blockAt = (p: Vec3) => p.equals(below) ? null : at(p);
+  r.set(new Vec3(2, 70, 0), 'stone');
+  const error = await skillBuild(r.bot, { skill: 'build', material: 'leaf_litter', anchors: [[1, 70, 0]] },
+    r.ctx, undefined, { inBlueprint: true }).catch(e => e);
+  expect(error.message).toContain('下方未加载');
+  expect(error.message).not.toContain('空气');
+  expect(gotoGoal).not.toHaveBeenCalled();
+  expect(r.bot.placeBlock).not.toHaveBeenCalled();
+});
+
+it('does not reserve floor cover for impossible targets or override a valid sibling', () => {
+  const r = rig('leaf_litter', '1.21.11');
+  const cells = [new Vec3(-1, 70, 0), new Vec3(1, 70, 0)];
+  const deps = { resolve: () => null, cellsOf: () => cells, blockAt: ({ x, y, z }: { x: number; y: number; z: number }) => r.bot.blockAt(new Vec3(x, y, z)) };
+  const check = () => precheckStep(r.bot, {
+    skill: 'build', material: 'leaf_litter', anchors: [[-1, 70, 0], [1, 70, 0]],
+  }, deps);
+  r.item.count = 1;
+  expect(check()).toMatchObject({ level: 'hard', rule: 'build.missingSupport' });
+  r.set(new Vec3(1, 69, 0), 'stone');
+  expect(check()).toMatchObject({ level: 'soft', rule: 'build.missingSupport' });
+  r.set(new Vec3(-1, 69, 0), 'stone');
+  expect(check()).toMatchObject({ level: 'hard', rule: 'build.short' });
+  r.item.count = 2;
+  expect(check()).toBeNull();
 });
