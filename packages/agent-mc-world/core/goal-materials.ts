@@ -547,7 +547,13 @@ export function heldSourceReview(goal:MinecraftGoal, checks: readonly HeldInvent
     (labels.has(row.item)||labels.has(zhName(row.item))));
 }
 
-export interface GoalStockReading { item: string; carried: number; slots: number[] }
+export interface GoalStockReading {
+  item: string;
+  carried: number;
+  slots: number[];
+  /** Read-only provenance. Never infer one item's ID from a substring of another. */
+  blockerSlots?: number[];
+}
 
 /** A revised material wait still belongs to its author. Offer one comparison
  * even when other goals are also blocked. Do not infer supply from prose, use
@@ -584,23 +590,25 @@ export function namedCollection(text:string, registry:Readonly<Record<string,unk
 }
 
 export function goalStockReadings(
-  goals: readonly Pick<MinecraftGoal,'slot'|'status'|'text'|'target'|'plan'>[],
+  goals: readonly Pick<MinecraftGoal,'slot'|'status'|'text'|'target'|'plan'|'blockerReason'>[],
   registry: Readonly<Record<string,unknown>>,
   // Absence means no usable observation. Only a confirmed empty map means zero.
   carried: ReadonlyMap<string,number> | undefined,
+  purpose: 'plan' | 'display' = 'plan',
 ): GoalStockReading[] {
   if (!carried || !goals.length) return [];
   const rows = new Map<string,GoalStockReading>();
   const labels = stockLabels(registry);
   for (const goal of goals) {
     if (goal.status === 'paused') continue;
-    const include = (id?: string | null) => {
+    const include = (id?: string | null, fromBlocker = false) => {
       const item = id?.replace(/^minecraft:/u,'');
       if (!item || !Object.hasOwn(registry,item)) return;
       const count = carried.get(item) ?? 0;
       if (!Number.isSafeInteger(count) || count < 0) return;
-      const row = rows.get(item) ?? { item, carried:count, slots:[] as number[] };
+      const row: GoalStockReading = rows.get(item) ?? { item, carried:count, slots:[] };
       if (!row.slots.includes(goal.slot)) row.slots.push(goal.slot);
+      if (fromBlocker && !row.blockerSlots?.includes(goal.slot)) (row.blockerSlots ??= []).push(goal.slot);
       rows.set(item,row);
     };
     include(goal.target);
@@ -617,18 +625,23 @@ export function goalStockReadings(
     // Legacy textual cards often disagree about current stock. Only exact
     // registry ids or an unambiguous quantity-adjacent name identify a read.
     // No number in these strings is copied into the structured projection.
-    for (const part of [goal.text, goal.target]) {
+    // A stale blocker can identify a read for the UI, never an objective, a
+    // missing-item signal, a reservation or a condition to resume the goal.
+    const old = purpose === 'display' && goal.status === 'blocked' && /\d/u.test(goal.blockerReason ?? '')
+      ? goal.blockerReason : undefined;
+    for (const part of [goal.text, goal.target, old]) {
       if (!part) continue;
-      include(namedCollection(part,registry)?.item);
+      include(namedCollection(part,registry)?.item, part === old);
       for (const m of part.slice(0,640).matchAll(/(?:^|[^a-z0-9_])(?:minecraft:)?([a-z][a-z0-9_]{1,63})(?![a-z0-9_])/gu))
-        include(m[1]);
+        include(m[1], part === old);
       for (const m of part.slice(0,640).matchAll(/([\u3400-\u9fff]{1,32})\s*(?:[≥≤=×x:+：]|>=|<=)?\s*\d+/gu)) {
-        const name = m[1]!.replace(/(?:还缺|缺少|现有|缺|还差|剩余|剩|约有|共|需|约)$/u,'');
+        const label = part === old ? m[1]!.replace(/(?:仅剩|只剩)$/u, '') : m[1]!;
+        const name = label.replace(/(?:还缺|缺少|现有|缺|还差|剩余|剩|约有|共|需|约)$/u,'');
         for (let i = Math.max(0,name.length-20); i < name.length; ++i) {
           const suffix = name.slice(i);
           if (!labels.has(suffix)) continue;
           if (i === 0 || /(?:随身|背包|包中|身上|带有|手上|现有|收集|需|还差|缺|有|补|带|留|余|备|取|存|剩|凑齐|备足)$/u.test(name.slice(0,i)))
-            include(labels.get(suffix));
+            include(labels.get(suffix), part === old);
           break; // never fall back to a shorter ambiguous suffix
         }
       }
@@ -648,7 +661,14 @@ export function goalStockText(readings: readonly GoalStockReading[], accounted: 
  * Never turn a threshold from another slot into this goal's requirement. */
 export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonly GoalStockReading[]) {
   const titles=new Map<number,string>();
+  const reasons=new Map<number,string>();
   for (const g of goals) {
+    const reason = g.blockerReason;
+    if (g.status === 'blocked' && reason && /\d/u.test(reason)) {
+      const live = readings.filter(r=>r.blockerSlots?.includes(g.slot)).slice(0,2);
+      const now = live.map(r=>zhName(r.item)+'×'+r.carried).join('、');
+      reasons.set(g.slot, (now ? '随身'+now+'；' : '') + '受阻时：' + reason);
+    }
     if (!/\d/u.test(g.text)) continue;
     const seen=readings.filter(r=>r.slots.includes(g.slot) && [zhName(r.item),r.item].some(n => g.text.includes(n)));
     if (!seen.length) continue;
@@ -657,7 +677,8 @@ export function stockTitleView(goals: readonly MinecraftGoal[], readings:readonl
     // contents, recipients, deadlines or prior gaps that are not measurable.
     titles.set(g.slot,'随身'+compact+'；登记时：'+g.text);
   }
-  return (g:MinecraftGoal)=>titles.has(g.slot)?{...g,text:titles.get(g.slot)!}:g;
+  return (g:MinecraftGoal)=>titles.has(g.slot) || reasons.has(g.slot)
+    ? {...g, text:titles.get(g.slot) ?? g.text, blockerReason:reasons.get(g.slot) ?? g.blockerReason} : g;
 }
 
 /** A visible drop can be investigated, but it is neither a credit, a source

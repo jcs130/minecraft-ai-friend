@@ -2965,7 +2965,7 @@ export class MinecraftWorld implements World {
     const inventoryContext = snap.invSynced ? this.goalInventoryContext() : undefined;
     const verified = snap.invSynced ? verifiedStock(goals,inventoryContext) : [];
     const heldInventory = heldInventoryChecks(goals,inventoryContext);
-    const readings = snap.invSynced ? this.liveGoalStock(goals) : [];
+    const readings = snap.invSynced ? this.liveGoalStock(goals, 'display') : [];
     const displayGoal = stockTitleView(goals,readings);
     const materials = snap.invSynced ? [
       goalSpaceText(goalSpaceGaps(goals,inventoryContext)),
@@ -5955,19 +5955,20 @@ export class MinecraftWorld implements World {
   protected extensionMaterialNeeds(): readonly {item:string; need:number}[] { return []; }
 
   private displayGoals(goals: MinecraftGoal[]) {
-    return goals.map(stockTitleView(goals,this.liveGoalStock(goals)));
+    return goals.map(stockTitleView(goals,this.liveGoalStock(goals,'display')));
   }
 
   private missingGoalStock(): string[] {
     return this.liveGoalStock(this.goals().list).filter(row => row.carried === 0).map(row => row.item);
   }
 
-  private liveGoalStock(goals: readonly MinecraftGoal[]) {
+  private liveGoalStock(goals: readonly MinecraftGoal[], purpose: 'plan' | 'display' = 'plan') {
     if (!goals.length) return [];
     const registry = this.bridge?.bot?.registry?.itemsByName;
     const ctx = this.goalInventoryContext();
     if (!registry || !ctx || ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return [];
-    return goalStockReadings(goals, registry, ctx.world.inventory());
+    if (purpose === 'display' && this.bridge?.bot?.inventory?.selectedItem) return [];
+    return goalStockReadings(goals, registry, ctx.world.inventory(), purpose);
   }
 
   /** One available item per alternative group, supplied by scoped live requirements. */
@@ -7611,7 +7612,7 @@ export class MinecraftWorld implements World {
           const pending = new Set<string>();
           const rows = this.currentGoalMaterials(true,undefined,pending);
           const current = this.projectDecisionLine();
-          const readings = this.liveGoalStock(this.goalTable().list);
+          const readings = this.liveGoalStock(this.goalTable().list,'display');
           const context=this.goalInventoryContext();
           const heldInventory=heldInventoryChecks(this.goalTable().list,context);
           const gaps=goalSpaceGaps(this.goalTable().list,context);
@@ -7834,7 +7835,7 @@ export class MinecraftWorld implements World {
             readout.stamp += '|pending:'+JSON.stringify([...pending]);
           }
           let readings: Array<{item:string;carried:number}>=[];
-          if (!itemArg) readings=this.liveGoalStock(this.goalTable().list);
+          if (!itemArg) readings=this.liveGoalStock(this.goalTable().list,'display');
           if (rows.length) {
             readout.text += '\n以当前目标及蓝图余料为准，旧清单勿重复采。' + goalMaterialsText(rows,12);
             readout.stamp += '|materials:'+JSON.stringify(rows);
@@ -8450,7 +8451,7 @@ export class MinecraftWorld implements World {
           + (this.billSurvey(activeBp.key,'refresh')?.summary ?? '。当前缺格未核实，不能按游标猜落点。')
         : '无活跃绑定蓝图';
       const focus = this.sceneGoals(null, Date.now());
-      const display=stockTitleView(focus.ordered,this.liveGoalStock(focus.ordered));
+      const display=stockTitleView(focus.ordered,this.liveGoalStock(focus.ordered,'display'));
       const goalsLine = (this.returnHint(Date.now())+(focus.adjustment ? focus.adjustment.cue+'\n' : '')+(focus.deferred || focus.adjustment || focus.ordered.length > 1 || focus.ordered.some(g => g.recheckHold)
         ? goalContinuityLine(focus,display) + (focus.deferred ? '\n' + focus.deferred : '') : goalSnapshotLine(focus.ordered.map(display), (k) => this.blueprintNoteOf(k), this.goalWorld()))).slice(0, 600);
       const queueLine = renderQueue(this.executor?.status() ?? { running: null, waiting: [] }).slice(0, 400);
