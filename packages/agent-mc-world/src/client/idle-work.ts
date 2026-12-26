@@ -6,6 +6,8 @@ const nonProgressBodyVerbs = new Set(['observe', 'inventory', 'look', 'chat', 'w
 /** Small, current facts for idle cues. Simulator estimates never hold the body. */
 export interface IdleWorkFacts {
   sampledAtMs: number;
+  /** Native passenger, ownership and dry feet observed together. Not a request to dismount. */
+  boatLanding?: { id: number; bank: [number, number, number] };
   /** Only slot numbers. A scheduling hold never authorizes work on those slots. */
   independentWhileDeferred?: readonly number[];
   /** Active in storage but not cleared for execution. Keep the board intact. */
@@ -178,6 +180,11 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
       : meal.optionsChecked ? '补给办法已查过，勿循环查询或重吃未确认的同一份。按已知条件取用可用口粮、就近安全补给或向同伴求援；有危险先避险。'
       : '用 mc_options {"intent":"food"} 比较可行补给，已查过就先做安全的一步并核实结果。';
     return [`饥饿 ${meal.food}/20，常规口粮候选 ${meal.candidates} 件${meal.paused ? '，另有 ' + meal.paused + ' 件暂停尝试' : ''}。${action}${keep}仍须遵守授权、暂停和等待条件。`];
+  }
+  const landing = work?.boatLanding;
+  if (landing && !meal?.pending && Number.isSafeInteger(landing.id) && landing.id >= 0
+      && Array.isArray(landing.bank) && landing.bank.length === 3 && landing.bank.every(Number.isSafeInteger)) {
+    return [`本人放置的船 #${landing.id} 旁有干岸候选 [${landing.bank.join(',')}]，与停船水格不同。若要上岸且允许行动，确认安全后可用 mc_do {"steps":[{"skill":"ride","off":true}]}，以落脚和入包回执为准。`];
   }
   const choice = work && constructionChoice(work);
   if (choice) return [choice];

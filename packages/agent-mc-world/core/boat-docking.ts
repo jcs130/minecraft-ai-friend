@@ -86,14 +86,14 @@ export function recordPlacedBoat(bot: Bot, boat: object): void {
     world: world.key, revision: world.revision });
 }
 
-function custody(bot: Bot, hull: Boat): Proof | undefined {
+function custody(bot: Bot, hull: Boat, readOnly = false): Proof | undefined {
   const book = books.get(bot), proof = book?.placed.get(hull);
   if (!book || !proof) return;
   const world = readWorldIdentity(bot);
   if (proof.player !== bot.entity || proof.world !== world.key || proof.revision !== world.revision
     || !hull.isValid || bot.entities[proof.id] !== hull || hull.id !== proof.id
     || hull.uuid !== proof.uuid || hull.name !== proof.name || shared(bot, hull)) {
-    book.placed.delete(hull);
+    if (!readOnly) book.placed.delete(hull);
     return;
   }
   return proof;
@@ -169,8 +169,8 @@ export function recentParkedBoat(bot: Bot, maxDistance = 160): ParkedBoatSummary
   };
 }
 
-export function verifiedBoatPlacement(bot: Bot, boat: object): boolean {
-  return custody(bot, boat as Boat) !== undefined;
+export function verifiedBoatPlacement(bot: Bot, boat: object, readOnly = false): boolean {
+  return custody(bot, boat as Boat, readOnly) !== undefined;
 }
 
 export function verifiedBoatDock(bot: Bot, boat: object): boolean {

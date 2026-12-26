@@ -761,11 +761,26 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
     const sites = pages.map(s => {
       const targetBlock = s.target?.block ?? null;
       if (targetBlock === null) unknownTargets++;
-      const clear = s.body?.unknown === 0 && Array.isArray(s.body?.hits) && s.body.hits.length === 0;
+      // A partially observed collision collar is not evidence of a blocker.
+      // Conversely a clear body volume can still contain water.
+      const body = s.body;
+      const hits = Array.isArray(body?.hits) ? body.hits : undefined;
+      const clear = hits?.length || body?.blockers > 0 || body?.clear === false ? false
+        : hits && body.unknown === 0 && body.clear !== null ? true : null;
       if (clear) bodyClearCount++;
-      return { at: s.at, target: targetBlock, clear, ...(s.landing?.next ? { next: s.landing.next } : {}) };
+      const fluid = body?.fluidHits?.[0]?.block;
+      return {
+        at: s.at, target: targetBlock, clear,
+        ...(s.below?.block ? { below: s.below.block } : {}),
+        ...(hits?.[0]?.block ? { blocker: hits[0].block } : {}),
+        ...(fluid ? { fluid } : {}),
+        ...(s.landing?.next ? { next: s.landing.next } : {}),
+      };
     });
-    return { kind: 'sites', status: data.status ?? 'complete', total: sites.length, unknownTargets, bodyClearCount, sites };
+    return { kind: 'sites', status: data.status ?? 'complete', total: sites.length, unknownTargets, bodyClearCount,
+      ...(sites.some(s => s.clear === null || s.fluid)
+        ? { clearanceRule: 'clear 只判断身体碰撞，null 表示净空未核实；有水不算干岸。' } : {}),
+      sites };
   }
   return { kind, status: data.status ?? 'unknown' };
 }
