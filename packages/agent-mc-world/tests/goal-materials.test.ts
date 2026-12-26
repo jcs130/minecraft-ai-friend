@@ -242,6 +242,68 @@ it('checks a quantified pickup judgment against carried items, including untyped
   w.bridge.invSynced=false;
   expect(w.setGoal({milestone:{slot:1,step:1,judgment:'够了'}})).toContain('未同步/50');
 });
+it('grounds an explicit current possession threshold without counting a past pickup or another inventory',async()=>{
+  const {pickupRequirement}=await import('../core/goal-materials.ts');
+  const registry={feather:{},arrow:{}};
+  const g=goal({kind:null,text:'采集材料'},'背包有feather≥1');
+  const step=g.plan.steps[0]!;
+  step.do='击杀或收集羽毛';
+  for(const judgment of ['背包有feather≥1','我的背包里现有 minecraft:feather >= 1','背包有羽毛至少1根','随身有 feather≥1']) {
+    expect(pickupRequirement({...step,judgment},registry)).toEqual({item:'feather',required:1});
+  }
+  for(const judgment of ['背包曾有feather≥1','队友背包有feather≥1','仓库有feather≥1','背包没有feather≥1','背包有feather≥1或arrow≥1','背包有unknown_item≥1']) {
+    expect(pickupRequirement({...step,judgment},registry)).toBeUndefined();
+  }
+  const needs=goalRequirements([g],id=>Object.hasOwn(registry,id),()=>undefined,[],[],registry);
+  const stacks=[{name:'arrow',count:4}];
+  expect(goalMaterialRows(needs,stacks,[])).toMatchObject([{item:'feather',required:1,carried:0,reserved:0}]);
+  const bot={inventory:{items:()=>stacks},registry:{itemsByName:registry}};
+  const w:any=Object.assign(Object.create(MinecraftWorld.prototype),{bridge:{bot,invSynced:true},
+    blueprints:{list:()=>[]},goalTable:()=>({list:[g]})});
+  const milestone={slot:1,step:1,judgment:'已经备齐'};
+  expect(w.setGoal({milestone})).toContain('feather 随身实收 0/1');
+  expect(step.state).toBe('pending');
+  stacks.push({name:'feather',count:1});
+  expect(goalMaterialRows(needs,stacks,[])).toMatchObject([{carried:1,reserved:1}]);
+  w.bridge.invSynced=false;
+  expect(w.setGoal({milestone})).toContain('未同步/1');
+  expect(step.state).toBe('pending');
+});
+
+it('does not credit a stock receipt with box coordinates to a new-site visit',async()=>{
+  const {recordGoalJudgment,goalPlanSummary,goalPlanDoneIssue,judgmentNeedsReview,reopenGoalJudgment}=await import('../core/goal-plan.ts');
+  const visit=goal({kind:null,text:'survey'},'实到至少一处新地点并记录坐标；若有矿石记录位置').plan;
+  visit.steps[0]!.do='探索河岸';
+  visit.steps.push({...visit.steps[0]!,do:'取得纸张',judgment:'有取得物品的回执'});
+  const receipt='从仓库大箱 [1,65,2] 实际取走纸×1，背包出现 paper×1';
+  expect(recordGoalJudgment(visit,1,receipt,100)).toMatchObject({ok:false,incomplete:true,error:expect.stringContaining('取物')});
+  expect(visit.steps[0]!.state).toBe('pending');
+  const travel='抵达新地点 (12,65,9) 看见河滩，随后回到营地。';
+  expect(recordGoalJudgment(visit,1,travel+receipt,101)).toMatchObject({ok:true});
+  expect(recordGoalJudgment(visit,2,receipt,102)).toMatchObject({ok:true});
+  // Rehydrate an older judgment without changing the evidence or losing later work.
+  const old={...visit.steps[0]!,evidence:{judgedAt:100,note:receipt}};
+  visit.steps[0]=old;
+  const copy=structuredClone(visit);
+  expect(judgmentNeedsReview(old)).toBe(true);
+  expect(goalPlanSummary(visit).next).toBe(old);
+  expect(goalPlanDoneIssue(visit)).toContain('reopen');
+  expect(visit).toEqual(copy);
+  expect(reopenGoalJudgment(visit,1)).toMatchObject({ok:true});
+  expect(recordGoalJudgment(visit,1,travel,103)).toMatchObject({ok:true});
+  expect(visit.steps[1]).toEqual(copy.steps[1]);
+});
+
+it('treats a storage checkpoint and visiting a newly found cache as distinct claims',async()=>{
+  const {recordGoalJudgment}=await import('../core/goal-plan.ts');
+  const stock=goal({},'坐标与存放位置明确，核对箱中物资').plan;
+  expect(recordGoalJudgment(stock,1,'箱子 (4,64,6) 取出纸，背包新增 paper×1',1)).toMatchObject({ok:true});
+  const visit=goal({},'到访新地点，记下坐标').plan;
+  expect(recordGoalJudgment(visit,1,'发现新的遗迹并到访 (5,70,4)，从遗迹箱子取出纸',1)).toMatchObject({ok:true});
+  const en=goal({},'Visit a new location and record its coordinates').plan;
+  expect(recordGoalJudgment(en,1,'Withdrew one paper from chest (4,64,6)',1)).toMatchObject({ok:false,incomplete:true});
+});
+
 it('preserves a contradictory historical claim, excludes it from progress and reopens the correct prerequisite',async()=>{
   const {recordGoalJudgment,goalPlanSummary,goalPlanDoneIssue,reopenGoalJudgment}=await import('../core/goal-plan.ts');
   const g=goal({kind:null,text:'物资'},'羽毛数量达到50');

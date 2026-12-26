@@ -159,7 +159,7 @@ const GOAL_PROBE_SCHEMA = {
     loaded: { type: 'boolean', description: 'blueprint 是否已装载。' },
     matched: COMPARE_SCHEMA,
     region: REGION_SCHEMA,
-    dimension: { type: 'string', description: 'region 所在维度，如 minecraft:overworld。' },
+    dimension: { type: 'string', description: 'region 取当前实际的世界键，原样复制现场世界，不用维度类型代替。' },
     field: { type: 'string', enum: ['health', 'food', 'oxygen', 'burning'], description: 'status 只支持这四项；装备、任务或副本状态不在此字段中。' },
     equals: {
       anyOf: [{ type: 'number' }, { type: 'string' }, { type: 'boolean' }],
@@ -366,27 +366,32 @@ function parseProbe(value: unknown, path: string): GoalProbe | { error: string }
     : { source: 'status', field: field as 'health' | 'food' | 'oxygen', equals };
 }
 
-function probeRepairHint(value: unknown): string {
+function probeRepairHint(value: unknown, world?: string | null): string {
+  // A server can host several independent worlds with the same dimension type.
+  // Offline parsers have no live key. Keep their example explicitly a placeholder.
+  const key = JSON.stringify(world === undefined ? 'minecraft:overworld' : world || '<当前世界键>');
+  const regionHint = world ? '用当前世界键，坐标须重新核实。' : '';
   const source = objectOf(value)?.source;
   if (typeof source !== 'string' || !Object.hasOwn(GOAL_PROBE_FIELDS, source)) {
     return `source 只收 ${Object.keys(GOAL_PROBE_FIELDS).join('/')}。`;
   }
   let hint = `${source} 只收 ${GOAL_PROBE_FIELDS[source].join(', ')}。`;
+  if (source === 'position' || source === 'item' || source === 'entity') hint += regionHint;
   if (source === 'blueprint') hint+='loaded 仅表示已加载，matched 检查现场匹配格数。加载记录不能证明竣工。';
   if (source === 'equipment') hint+='主手持用需用本步 judgment 核对实际持物回执。穿戴按 mc_bag 所示槽名填写，例 {"source":"equipment","slot":"head","item":"iron_helmet"}。';
   if (source === 'entity') {
     hint += 'type、region、dimension、count 全部必填；type 是实体注册 id，不是玩家或同伴显示名。'
       + '结构示例（请替换占位值）：'
-      + '{"source":"entity","type":"zombie","region":[[0,63,0],[2,66,2]],"dimension":"minecraft:overworld","count":">=1"}。'
+      + '{"source":"entity","type":"zombie","region":[[0,63,0],[2,66,2]],"dimension":' + key + ',"count":">=1"}。'
       + '最多 4096 格；按种类计数不能证明某个特定同伴到达。';
   }
   if (source === 'position') {
-    hint += '结构示例（坐标和维度是占位值，请按实际目标填写）：'
-      + '{"source":"position","region":[[0,63,0],[2,66,2]],"dimension":"minecraft:overworld"}。';
+    hint += '结构示例（请按实际目标替换占位值）：'
+      + '{"source":"position","region":[[0,63,0],[2,66,2]],"dimension":' + key + '}。';
   }
   if (source === 'item') {
     hint += 'item 统计区域内的掉落物；结构示例（请替换占位值）：'
-      + '{"source":"item","item":"arrow","region":[[0,63,0],[2,66,2]],"dimension":"minecraft:overworld","count":">=1"}。';
+      + '{"source":"item","item":"arrow","region":[[0,63,0],[2,66,2]],"dimension":' + key + ',"count":">=1"}。';
     hint += '最多 4096 格且须完整加载；地上的物品或当前背包数量都不能证明领取奖励的历史动作。';
   }
   if (source === 'status') {
@@ -397,7 +402,8 @@ function probeRepairHint(value: unknown): string {
   return hint;
 }
 
-export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan | { error: string } {
+/** Scope is optional only for offline parsing, e.g. when restoring an existing checkpoint. */
+export function parseGoalPlan(value: unknown, planPath = 'add.plan', world?: string | null): GoalPlan | { error: string } {
   if (!Array.isArray(value) || value.length === 0) return { error: `${planPath} 至少要一步` };
   if (value.length > GOAL_PLAN_MAX_STEPS) {
     return { error: `${planPath} 一次最多 ${GOAL_PLAN_MAX_STEPS} 步` };
@@ -408,7 +414,7 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
   const reject = (error: string, probe?: unknown) => {
     issues.push(error);
     // Report a compact contract once per source, not once per bad probe.
-    if (probe !== undefined && issues.length <= GOAL_PLAN_MAX_REPORTED_ERRORS) hints.add(probeRepairHint(probe));
+    if (probe !== undefined && issues.length <= GOAL_PLAN_MAX_REPORTED_ERRORS) hints.add(probeRepairHint(probe, world));
   };
   let probeCount = 0;
   const rawStepIds: Array<string | undefined> = [];
@@ -556,7 +562,23 @@ export function parseGoalPlan(value: unknown, planPath = 'add.plan'): GoalPlan |
       ...(issues.length > 1 ? ['本次计划未采用任何部分；请一次修正这些独立问题，保持原目标成果与证据要求。'] : []),
     ].join('\n') };
   }
-  return { steps, readyAnnounced: false };
+  const plan = { steps, readyAnnounced: false };
+  const problem = goalRegionIssue(plan, world);
+  return problem ? { error: problem } : plan;
+}
+
+/** A region is evidence in one concrete world. Never rebase coordinates from
+ * a stored plan, even if the other world has the same dimension type. */
+export function goalRegionIssue(plan: GoalPlan, world?: string | null, nextOnly = false): string | undefined {
+  if (!world) return;
+  const next = nextOnly ? goalPlanSummary(plan).next : undefined;
+  for (const [i, step] of plan.steps.entries()) {
+    if (nextOnly && step !== next) continue;
+    const foreign = step.verify?.find(p => 'region' in p && p.region.dimension !== world);
+    if (!foreign || !('region' in foreign)) continue;
+    const other = JSON.stringify(foreign.region.dimension.slice(0, 80));
+    return `第${i+1}步区域属于${other}，本表只核验当前世界 "dimension":${JSON.stringify(world)}。不能沿用异界坐标，先核实地点。`;
+  }
 }
 
 function compare(actual: number, wanted: GoalCompare): boolean {
@@ -1104,7 +1126,7 @@ function shortageContradictsStep(step: GoalPlanStep, note: string): boolean {
   return state === 'short';
 }
 
-const INVENTORY_MINIMUM=/^(?:(?:自己(?:的)?|我的)?(随身|身上|背包(?:中|内|里)?)\s*)?(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:的?数量|总数|实收数)?\s*(?:达到|至少|>=|≥|不少于)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?[.。]?$/u;
+const INVENTORY_MINIMUM=/^(?:(?:自己(?:的)?|我的)?(随身|身上|背包(?:中|内|里)?)\s*(?:现?有\s*)?)?(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:的?数量|总数|实收数)?\s*(?:达到|至少|>=|≥|不少于)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?[.。]?$/u;
 
 /** A standalone personal threshold is useful even if the proposed route
  * involves a chest. This only supplies display data, never a pickup check. */
@@ -1200,11 +1222,25 @@ function pickupShortfall(step:GoalPlanStep,note:string):boolean {
   return missing;
 }
 
+// Coordinates embedded in a transfer receipt locate a container. They do not
+// establish that a new place was visited. Only rule out the clear conflict:
+// mixed reports, a visit to a newly found cache and ordinary stock goals
+// retain the existing judgment contract.
+function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
+  const criterion = step.judgment;
+  if (!criterion || !/(?:新(?:的)?(?:地点|位置|区域|地标)|\bnew (?:site|location|area|landmark)\b)/iu.test(criterion)
+    || !/(?:坐标|\bcoordinates?\b)/iu.test(criterion)
+    || !/(?:实到|到达|抵达|到访|走到|探访|前往|\b(?:visit|reach|arrive)\b)/iu.test(criterion)) return false;
+  if (!/(?:取走|取出|存入|取回|拿出|背包(?:中|里)?(?:出现|新增)|\b(?:withdrew|withdrawn|deposited|took .{1,48} from)\b)/iu.test(note)) return false;
+  const affirmative = note.replace(/(?:尚未|没有|未能|未|没)(?:实际)?(?:实到|到达|抵达|到访|走到|探访)|\b(?:did not|could not|never) (?:visit|reach|arrive)\b/giu, '');
+  return !/(?:实到|抵达|到达|到访|来到|走到|探访|首次发现|新发现|发现了?新|\b(?:visited|reached|arrived|discovered)\b)/iu.test(affirmative);
+}
+
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (reportsUnfinishedOutcome(note) || accessUnresolved(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note));
+  return typeof note === 'string' && (reportsUnfinishedOutcome(note) || accessUnresolved(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note));
 }
 
 export function recordGoalJudgment(
@@ -1264,6 +1300,8 @@ export function recordGoalJudgment(
   if (accessUnresolved(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };
   }
+  if (stockReceiptForVisit(step, trimmed)) return {ok:false, incomplete:true, error:
+    '第 '+stepNumber+' 步要核对新到访地点。箱子坐标和取物回执只能说明物资变动，不能证明探索。请核对实际到访地点和坐标，取物步骤可引用原回执，无需重取。'};
   if (pickupShortfall(step,trimmed)) return {ok:false, incomplete:true, error:
     '第 '+stepNumber+' 步回执仍有数量缺口，保留待办，补齐随身数量再核验。'};
   if (shortageContradictsStep(step, trimmed)) {

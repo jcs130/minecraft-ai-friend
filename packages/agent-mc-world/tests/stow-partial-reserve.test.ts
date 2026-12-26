@@ -4,6 +4,11 @@ import { createRequire } from 'node:module';
 import { Vec3 } from 'vec3';
 import { fixtureTerrain } from './fixture-terrain.ts';
 import { expect, it, vi } from 'vitest';
+import { installWorldIdentity } from '../core/world-scope.ts';
+import { rememberWindow, refreshObservedWindow } from '../core/containers.ts';
+import { ChestBook } from '../core/chests.ts';
+import { skillMenuClick } from '../core/skills-menu.ts';
+import { planStowTransfer } from '../core/inventory-transfer.ts';
 import { skillStow } from '../core/skills-container.ts';
 import { skillOrganize } from '../core/skills-organize.ts';
 import { installInventoryClickSync, inventoryClickState } from '../core/inventory-click-sync.ts';
@@ -13,8 +18,9 @@ const mf = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
 
 // Actual Mineflayer deposit/close, complete native slot/cursor acknowledgements,
 // and production stow/organize. Only server packets and nearby chests are fake.
-function rig(capacity = 44) {
-  const registry = mf('prismarine-registry')('1.21.1'), Item = mf('prismarine-item')(registry);
+function rig(capacity = 44, version = '1.21.1') {
+  const cursorOnClose:string[]=[];
+  const registry = mf('prismarine-registry')(version), Item = mf('prismarine-item')(registry);
   const notes: any[] = [], opens: number[] = [], deposits: number[][] = [];
   let stateId = 0, windowId = 0;
   const item = (name: string, count: number) => new Item(registry.itemsByName[name].id, count);
@@ -28,7 +34,7 @@ function rig(capacity = 44) {
       full(win);
     });
   } });
-  const bot: any = Object.assign(new EventEmitter(), { registry, version: '1.21.1', _client: client,
+  const bot: any = Object.assign(new EventEmitter(), { registry, version, _client: client,
     QUICK_BAR_START: 36, supportFeature: (name: string) => registry.supportFeature(name),
     entity: { id: 1, position: new Vec3(0, 64, 0) }, game: { dimension: 'overworld' },
     blockAt: fixtureTerrain(registry, [[new Vec3(1, 64, 0), 'chest'], [new Vec3(2, 64, 0), 'chest']]),
@@ -59,6 +65,7 @@ function rig(capacity = 44) {
       // it on close and acknowledges all slots; the fixture never loses items.
       const held = win.selectedItem;
       if (held) {
+        cursorOnClose.push(held.name);
         let left = held.count;
         for (let slot = win.inventoryStart; slot < win.inventoryEnd && left; slot++) {
           const stack = win.slots[slot];
@@ -75,7 +82,7 @@ function rig(capacity = 44) {
   const controller = new AbortController();
   const ctx: any = { taskId: 'partial-stow', aborted: () => false, signal: controller.signal,
     diag: { write: (note: any) => notes.push(note) } };
-  return { bot, ctx, stock, notes, opens, deposits };
+  return { bot, ctx, stock, notes, opens, deposits, cursorOnClose };
 }
 
 it.each(['stow', 'organize'] as const)('preserves the explicit reserve through %s after a partially committed full destination', async mode => {
@@ -85,7 +92,8 @@ it.each(['stow', 'organize'] as const)('preserves the explicit reserve through %
     : await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
   expect(r.stock()).toBe(32);
   expect(r.opens).toEqual([1, 2]);
-  expect(r.deposits[0]).toEqual([1, 64]);
+  expect(r.deposits[0]).toEqual([1, 44]);
+  expect(r.cursorOnClose).toEqual([]);
   expect(r.deposits.filter(([chest]) => chest === 2).reduce((sum, [, count]) => sum + count, 0)).toBe(54);
   expect(r.notes.filter(n => n.event === 'stow-done').map(n => n.data))
     .toMatchObject([{ deposited: 44, confirmed: 44, chestDelta: 44, status: 'confirmed' },
@@ -155,3 +163,121 @@ it('stops without opening a second chest when the returned bag disagrees with th
   expect(r.opens).toEqual([1]);
   expect(r.stock()).toBe(87);
 });
+
+it.each(['1.21.1','1.21.11'])('leaves the source slot alone when a %s chest has no destination',async version=>{
+  const r=rig(0,version);
+  const job=skillStow(r.bot,{skill:'stow',item:'wheat_seeds',count:3,at:[1,64,0]},r.ctx);
+  await expect(job).rejects.toThrow(/空格|空位|已满/);
+  expect(r.opens).toEqual([1]);
+  expect(r.deposits).toEqual([]);
+  expect(r.cursorOnClose).toEqual([]);
+  expect(r.stock()).toBe(130);
+  expect(r.bot.inventory.selectedItem).toBeNull();
+});
+
+it('checks each new destination in a shared window and still permits a later compatible stack',async()=>{
+  const r=rig(2),open=r.bot.openContainer;
+  const Item=mf('prismarine-item')(r.bot.registry);
+  const item=(name:string,count:number)=>new Item(r.bot.registry.itemsByName[name].id,count);
+  r.bot.inventory.updateSlot(12,item('cooked_chicken',3));
+  r.bot.inventory.updateSlot(13,item('cooked_cod',2));
+  r.bot.openContainer=async(block:unknown)=>{
+    const win=await open(block);
+    win.updateSlot(1,item('cooked_cod',62));
+    return win;
+  };
+  const steps=['wheat_seeds','cooked_chicken','cooked_cod'].map((item,i)=>({skill:'stow' as const,
+    item,count:i===1?3:2,at:[1,64,0] as [number,number,number]}));
+  const absorb=vi.fn();
+  r.ctx.batch={index:0,steps,absorb};
+  await skillStow(r.bot,steps[0]!,r.ctx);
+  expect(r.opens).toEqual([1]);
+  expect(r.cursorOnClose).toEqual([]);
+  expect(r.deposits).toEqual([[1,2],[1,2]]);
+  expect(r.notes.filter(e=>e.event.startsWith('stow-')).map(e=>[e.data.item,e.data.deposited]))
+    .toEqual([['wheat_seeds',2],['cooked_chicken',0],['cooked_cod',2]]);
+  expect(r.bot.inventory.items().filter((i:any)=>i.name==='cooked_chicken')).toMatchObject([{count:3}]);
+  expect(r.bot.inventory.items().some((i:any)=>i.name==='cooked_cod')).toBe(false);
+  expect(r.stock()).toBe(128);
+});
+
+it('accounts for stack patches and never treats a different variant or a player slot as free space', () => {
+  const source = { name: 'paper', type: 5, count: 8, stackSize: 64,
+    components: [{ type: 'minecraft:max_stack_size', data: 8 }] };
+  const named = { ...source, count: 1, nbt: { name: 'keep' } };
+  const slots = [named, { ...source, count: 6 }, null];
+  expect(planStowTransfer({ slots, inventoryStart: 2 }, source, 8)).toMatchObject({ count: 2, exact: true });
+  expect(planStowTransfer({ slots, inventoryStart: 1 }, source, 8).count).toBe(0);
+  expect(planStowTransfer({ slots, inventoryStart: 3, selectedItem: named }, source, 8).count).toBe(0);
+});
+
+it('still accounts for a partial server transfer if the last free slot fills after preflight', async () => {
+  const r = rig(), open = r.bot.openContainer;
+  r.bot.openContainer = async (block: unknown) => {
+    const win = await open(block);
+    if (win.id === 1) {
+      const deposit = win.deposit.bind(win), other = win.slots[1];
+      win.updateSlot(1, null);
+      win.deposit = async (...args: unknown[]) => {
+        win.updateSlot(1, other);
+        return deposit(...args);
+      };
+    }
+    return win;
+  };
+  await skillStow(r.bot, { skill: 'stow', item: 'wheat_seeds', count: 98 }, r.ctx);
+  expect(r.deposits[0]).toEqual([1, 64]);
+  expect(r.notes.filter(n => n.event === 'stow-done').map(n => n.data))
+    .toMatchObject([{ confirmed: 44 }, { confirmed: 54 }]);
+  expect(r.stock()).toBe(32);
+});
+
+async function loadedChest(version: string) {
+  const r = rig(44, version), pos = { x: 1, y: 64, z: 0 };
+  const book = new ChestBook(null).forRealm('test/shard');
+  r.ctx.chests = book;
+  const win = await r.bot.openContainer({ position: pos });
+  const Item = mf('prismarine-item')(r.bot.registry);
+  win.updateSlot(5, new Item(r.bot.registry.itemsByName.feather.id, 1));
+  rememberWindow(r.bot, r.ctx, pos, 'chest', win);
+  const count = () => book.latestContents('overworld', pos)?.items.find(it => it.name === 'feather')?.count ?? 0;
+  expect(count()).toBe(1);
+  return { r, pos, book, win, count };
+}
+
+it.each(['1.21.1', '1.21.11'])('refreshes only the observed %s chest after a menu withdrawal', async version => {
+  const { r, win, count } = await loadedChest(version);
+  await skillMenuClick(r.bot, { skill: 'menu_click', slot: 5 }, r.ctx);
+  expect(win.selectedItem?.name).toBe('feather');
+  expect(count()).toBe(0);
+  // A cursor is not a personal inventory receipt.
+  expect(r.bot.inventory.items().some((i: any) => i.name === 'feather')).toBe(false);
+  win.close();
+  expect(r.bot.inventory.items().find((i: any) => i.name === 'feather')?.count).toBe(1);
+  expect(count()).toBe(0);
+}, 10000);
+
+it('never charges the prior chest for a replacement window, even with the same numeric id', async () => {
+  const { r, win, count } = await loadedChest('1.21.11');
+  const replacement = Object.assign(Object.create(Object.getPrototypeOf(win)), win);
+  replacement.slots = win.slots.slice();
+  replacement.slots[5] = null;
+  r.bot.currentWindow = replacement;
+  expect(refreshObservedWindow(r.bot, replacement)).toBeUndefined();
+  expect(refreshObservedWindow(r.bot, win)).toBeUndefined();
+  expect(count()).toBe(1);
+});
+
+it('rejects a stale physical window after a native world switch with the same dimension type', async () => {
+  const { r, win, pos, count } = await loadedChest('1.21.11');
+  installWorldIdentity(r.bot);
+  const native = (event: string, name: string) => r.bot._client.emit(event, { worldState: { name, dimension: 0, gamemode: 0 } });
+  native('login', 'test:hill');
+  rememberWindow(r.bot, r.ctx, pos, 'chest', win);
+  native('respawn', 'test:lake');
+  // Simulate an adapter retaining a stale reference across a same-type respawn.
+  r.bot.currentWindow = win;
+  await expect(skillMenuClick(r.bot, { skill: 'menu_click', slot: 5 }, r.ctx)).rejects.toThrow(/窗口.*失效|世界.*变化/);
+  expect(win.slots[5]?.name).toBe('feather');
+  expect(count()).toBe(1);
+}, 10000);

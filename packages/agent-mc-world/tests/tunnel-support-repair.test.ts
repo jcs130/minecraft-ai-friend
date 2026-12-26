@@ -279,3 +279,45 @@ it.each([
     expect((r.exec as any).tunnelSupportStops).toEqual(r.stops);
   } finally { r.exec.shutdown(); }
 });
+
+// A single-use mining decision is separate from having a way to get back out.
+// The block currently in reach is real, nothing beyond the face is inspected.
+it.each([
+  {rise:10,tool:'hand'}, {rise:-10,tool:'hand'}, {rise:5,tool:undefined},
+])('checks return material before breaking a non-yielding shaft face ($rise, $tool)', async ({rise,tool}) => {
+  const r = rig();
+  const ctx = { aborted:()=>false, escape:{active:false},
+    policy:{ get:()=>({scaffold:['netherrack']}) } } as SkillContext;
+  r.cells.set('0,66,0','deepslate');
+  vi.spyOn(r.bot.inventory,'items').mockReturnValue([]);
+  r.bot.canDigBlock = () => true;
+  r.bot.digTime = () => 15_000;
+  vi.mocked(r.bot.dig).mockRejectedValue(new Error('dig-dispatched'));
+  try {
+    const result = skillTunnel(r.bot,{skill:'tunnel',at:[0,64+rise,0],tool},ctx);
+    await expect(result).rejects.toMatchObject({ code:'resource-unavailable',
+      decision:{ completed:0, remaining: Math.abs(rise), retryable:false },
+      message:expect.stringMatching(/垫脚.+mc_escape/),
+    });
+    expect(r.bot.dig).not.toHaveBeenCalled();
+    expect(r.bot.equip).not.toHaveBeenCalled();
+    expect(r.bot.placeBlock).not.toHaveBeenCalled();
+  } finally { r.exec.shutdown(); }
+});
+
+it.each(['one-step','escape','stock','harvestable'] as const)('leaves the normal shaft path available for %s', async mode => {
+  const r=rig();
+  const ctx={aborted:()=>false,escape:{active:mode==='escape'},
+    policy:{get:()=>({scaffold:['netherrack']})}} as SkillContext;
+  if(mode!=='stock') vi.spyOn(r.bot.inventory,'items').mockReturnValue([]);
+  if(mode==='harvestable') r.cells.set('0,63,0','dirt');
+  r.bot.canDigBlock = () => true;
+  r.bot.digTime = () => 15_000;
+  const gate = new Error('dig-dispatched');
+  vi.mocked(r.bot.dig).mockRejectedValue(gate);
+  try {
+    const result=skillTunnel(r.bot,{skill:'tunnel',at:[0,mode==='one-step'?63:61,0],tool:'hand'},ctx);
+    await expect(result).rejects.toThrow('dig-dispatched');
+    expect(r.bot.dig).toHaveBeenCalledOnce();
+  } finally {r.exec.shutdown();}
+});

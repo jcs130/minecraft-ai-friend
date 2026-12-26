@@ -2,6 +2,9 @@ import type { Bot } from 'mineflayer';
 import type { SkillCall } from './skills.ts';
 import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-context.ts';
 import { readOpenWindow, spendingRisk, type WindowReadout } from './window-readout.ts';
+import { isObservedStorageWindow, refreshObservedWindow } from './containers.ts';
+import { containerReadConfirmed } from './inventory-window-sync.ts';
+import { clickInventoryConfirmed } from './inventory-click-sync.ts';
 import { consumesOpenWindow } from './window-semantics.ts';
 import { detectNestedContainerMenu, formatNestedContainerMenuHint } from './nested-container-menu.ts';
 import { submitSingleSale } from './single-sale.ts';
@@ -107,10 +110,23 @@ export async function skillMenuClick(bot: Bot, call: MenuClick, ctx: MenuAbort):
   checkAbort(ctx);
   const win = bot.currentWindow!;
   const pos0 = bot.entity?.position?.clone?.();
-  await bot.clickWindow(target.slot, call.button === 'right' ? 1 : 0, 0);
-  // Plugin menus answer by reopening, closing, teleporting or messaging.
-  const until = Date.now() + 2_500;
-  while (Date.now() < until && bot.currentWindow === win) { checkAbort(ctx); await sleep(100); }
+  const button = call.button === 'right' ? 1 : 0;
+  if (isObservedStorageWindow(bot, win)) {
+    if (!containerReadConfirmed(bot, win))
+      throw new SkillBlocked('储物窗口未同步，未点击，请等完整的箱内读数', [], 'local', 'target-not-ready');
+    // A confirmed slot change updates the box only. A held cursor is not
+    // evidence of an inventory gain or a personal deposit.
+    await clickInventoryConfirmed(bot, target.slot, button, 0, win, () => {
+      checkAbort(ctx);
+      isObservedStorageWindow(bot, win);
+    });
+    refreshObservedWindow(bot, win);
+  } else {
+    await bot.clickWindow(target.slot, button, 0);
+    // Plugin menus answer by reopening, closing, teleporting or messaging.
+    const until = Date.now() + 2_500;
+    while (Date.now() < until && bot.currentWindow === win) { checkAbort(ctx); await sleep(100); }
+  }
   if (bot.currentWindow && bot.currentWindow !== win) {
     const fillUntil = Date.now() + 400;
     while (Date.now() < fillUntil && readOpenWindow(bot).slots.length === 0) {

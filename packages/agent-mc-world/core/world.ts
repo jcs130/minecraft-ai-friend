@@ -359,7 +359,7 @@ export { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.t
 import { PwsrTables, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 export { PwsrTables } from './realm-tables.ts';
 import {
-  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
+  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalRegionReview, goalSnapshotLine, parseGoal, applyGoal, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
   GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, expiredHoldNotice,
   goalTableStatus, GOAL_TABLE_DECL, isExplicitPermanentCancel, materialShortageDropError,
@@ -2846,7 +2846,9 @@ export class MinecraftWorld implements World {
     const deferred: string[] = [];
     const conflicts = new Set<number>();
     const deferredSlots: number[] = [];
+    const regionReviewSlots: number[] = [];
     const considered: MinecraftGoal[] = [];
+    const world = this.goalWorld();
     // An older paused or deferred commitment still owns its identity. Resolve
     // drafts against all bound records even when the save order is reversed.
     const bound = goals.filter(g => g.evidenceScope);
@@ -2856,14 +2858,18 @@ export class MinecraftWorld implements World {
       const conflict = this.goalConflict?.(goal, peers, goal.slot);
       if (!conflict || goal.evidenceScope) owners.push(goal);
       if (conflict) conflicts.add(goal.slot);
-      const reason = conflict || ((!goal.status || goal.status === 'active') && !goal.recheckHold
+      const review = goalRegionReview(goal, world);
+      const reason = conflict || review || ((!goal.status || goal.status === 'active') && !goal.recheckHold
         ? this.extensionGoalDeferral?.(goal, now) ?? (!need && snap?.invSynced && bot?.players &&
           bot.players[bot.username] && bot.registry?.itemsByName && !bot.currentWindow
           ? pendingRecipientHold(goal,bot.registry.itemsByName,snap.inventory,bot.players,snap.entities) : undefined)
         : undefined);
       if (reason) {
         if (!conflict) deferredSlots.push(goal.slot);
-        deferred.push('#' + goal.slot + ' ' + reason);
+        if (review && !conflict) {
+          regionReviewSlots.push(goal.slot);
+          deferred.unshift(review);
+        } else deferred.push('#' + goal.slot + ' ' + reason);
         held.push({ ...goal, status: 'blocked', blockerReason: reason });
       } else {
         considered.push(goal);
@@ -2937,7 +2943,7 @@ export class MinecraftWorld implements World {
       && goals.every(g => !g.recheckHold && (g.status==='paused' || g.status==='blocked' || deferredSlots.includes(g.slot)))
       && (deferredSlots.length>0 || goals.every(g=>g.status==='blocked'))
       ? (deferredSlots.length ? deferredSlots : goals.map(g=>g.slot)) : undefined;
-    return {...view, adjustment, collaboration, independentWhileDeferred, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, excludedSlots: conflicts, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
+    return {...view, regionReviewSlots, adjustment, collaboration, independentWhileDeferred, pausedGoalsOnly, blockedGoalsOnly, inactiveMixGoals, excludedSlots: conflicts, recheckSlot, admissionReview, deferred: deferred.length ? '暂缓 ' + deferred.join('；').slice(0, 140) : ''};
   }
 
   requestFacts(): WorldRequestFacts | null {
@@ -9692,7 +9698,7 @@ export class MinecraftWorld implements World {
 
   private parseGoalRequest(args: Record<string, unknown>, table: GoalTable): ReturnType<typeof parseGoal> |
     {error:string;code:'stock_claim_mismatch';stock:{item:string;carried:number;claimed:number}} {
-    const op = parseGoal(args, table);
+    const op = parseGoal(args, table, this.goalWorld());
     if (!('error' in op) && (op.kind==='add' || op.kind==='revise')) {
       const issue=goalBlockTypeIssue(op.plan,this.bridge?.bot?.registry);
       if (issue) return {error:issue};

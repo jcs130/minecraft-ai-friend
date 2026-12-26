@@ -85,7 +85,7 @@ function clip(value: string, size: number) {
 
 /** Put the actionable step, versioned index and any hold before the host's
  * text limit. Full evidence and coordinates stay in the scoped goal query. */
-export function goalContinuityLine(attention: ReturnType<typeof goalAttention>,
+export function goalContinuityLine(attention: ReturnType<typeof goalAttention> & { regionReviewSlots?: readonly number[] },
   display: (goal:MinecraftGoal)=>MinecraftGoal = g=>g): string {
   const { first, ordered } = attention;
   const ref = (g: MinecraftGoal) => '#' + g.slot + ' v' + (g.revision ?? 1);
@@ -107,7 +107,11 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention>,
   const otherRecheckTag = otherRechecks.length
     ? '；另 ' + otherRechecks.map(g => ref(g)).join('/') + ' 亦待核实 resume'
     : '';
-  const why = hold ? ' · ' + ref(hold) + (hold.recheckHold ? '已改计划，旧阻塞待核实:' : hold.status === 'paused' ? '暂停:' : '阻塞:')
+  // A region review is a projection. The stored slot is still active, so a
+  // resume would be rejected and cannot make its coordinates verifiable.
+  const why = hold && attention.regionReviewSlots?.includes(hold.slot)
+    ? ' · ' + ref(hold) + ' 区域待核对，确认后 revise' + otherRecheckTag
+    : hold ? ' · ' + ref(hold) + (hold.recheckHold ? '已改计划，旧阻塞待核实:' : hold.status === 'paused' ? '暂停:' : '阻塞:')
     + clip(hold.blockerReason ?? '查原目标', 24) + '，条件变化核实后 resume' + otherRecheckTag : '';
   const rest = ordered.filter(g => g !== first).map(g => ref(g) + ' ' + clip(display(g).text, 33));
   return [clip(head + ' · ' + index + why, 265), ...rest].join(' · ');

@@ -10,6 +10,7 @@ import { SkillBlocked, checkAbort, sleep, type SkillContext } from './skill-cont
 import { assertBlockVisibleForInteraction, blockedBlueprintExit, breakPermissionNote, canObserveCellFromFeet, digBlock, reachCell, tryAlternateEntryStaging } from './travel.ts';
 import { firstBlockingBlock, interactionBlockVisible } from './perception-sight.ts';
 import { LIQUIDS, PLACE_REACH, blockAtCell, cellText, dimensionOf, nearLavaAt } from './cell-facts.ts';
+import { containerReadConfirmed } from './inventory-window-sync.ts';
 import { readWorldIdentity } from './world-scope.ts';
 import { goalStockSamples } from './goal-materials.ts';
 import { isProtectedBuiltBlock, structureProtectionEvidence } from './navigation-stewardship.ts';
@@ -234,10 +235,28 @@ export function containerStacks(win: {
 }
 
 // A window id can be reused after close. Only a real block opening binds this window object.
-const observedWindows = new WeakMap<object,{book:ChestBook;dimension:string;at:{x:number;y:number;z:number};kind:string}>();
+const observedWindows = new WeakMap<object, {
+  book: ChestBook; body: Bot; scope: string; dimension: string; at: Cell; kind: string;
+}>();
+function currentStorageBinding(bot: Bot, win: Parameters<typeof containerStacks>[0]) {
+  const binding = observedWindows.get(win);
+  if (!binding || bot !== binding.body || bot.currentWindow !== win || dimensionOf(bot) !== binding.dimension
+    || binding.scope !== containerKey(bot, binding.at)) return;
+  return binding;
+}
+
+/** Only a bound physical container may update the chest book. A reused menu
+ * number, an arbitrary GUI or a same-type respawn is not such evidence. */
+export function isObservedStorageWindow(bot: Bot, win: NonNullable<Bot['currentWindow']>): boolean {
+  if (!observedWindows.has(win)) return false;
+  if (!currentStorageBinding(bot, win))
+    throw new SkillBlocked('储物窗口已失效，未点击，请重新打开确认', [], 'local', 'container-window-changed');
+  return true;
+}
+
 export function refreshObservedWindow(bot:Bot,win:Parameters<typeof containerStacks>[0]) {
-  const binding=observedWindows.get(win);
-  if(!binding || dimensionOf(bot)!==binding.dimension || bot.currentWindow!==win) return;
+  const binding = currentStorageBinding(bot, win);
+  if (!binding || !bot.currentWindow || !containerReadConfirmed(bot, bot.currentWindow)) return;
   const contents=containerStacks(win, bot.registry as never, bot);
   binding.book.remember(binding.dimension,binding.at,contents.items,contents.usedSlots,contents.slots,binding.kind);
   return binding;
@@ -264,7 +283,10 @@ export function rememberChest(
   }
   const kind=bot.blockAt?.(new Vec3(pos.x,pos.y,pos.z))?.name;
   ctx.chests?.remember(dimensionOf(bot), pos, snap.items, snap.usedSlots, snap.slots,kind);
-  if(ctx.chests && kind && CONTAINER_FIND.includes(kind)) observedWindows.set(win,{book:ctx.chests,dimension:dimensionOf(bot),at:{x:pos.x,y:pos.y,z:pos.z},kind});
+  if(ctx.chests && kind && CONTAINER_FIND.includes(kind)) observedWindows.set(win, {
+    book: ctx.chests, body: bot, scope: containerKey(bot, pos), dimension: dimensionOf(bot),
+    at: { x: pos.x, y: pos.y, z: pos.z }, kind,
+  });
   return snap;
 }
 
