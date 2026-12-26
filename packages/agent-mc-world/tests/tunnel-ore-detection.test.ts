@@ -5,7 +5,7 @@ import { causalNeeds, type TaskReport } from '../core/executor.ts';
 import { describeSkill } from '../core/receipt.ts';
 import type { SkillContext } from '../core/skill-context.ts';
 import { parseSteps, type SkillCall } from '../core/skills.ts';
-import { skillTunnel } from '../core/skills-dig.ts';
+import { skillTunnel, spiralCells, spiralFoot, SPIRAL_CORNERS } from '../core/skills-dig.ts';
 import { collectVisible } from '../core/skills-gather.ts';
 import { methodHarness } from './method-harness.ts';
 import { summarizeUntilHits } from '../core/until.ts';
@@ -25,8 +25,8 @@ vi.mock('../core/travel.ts', async (original) => ({
 
 afterEach(() => vi.restoreAllMocks());
 
-function tunnelOreRig(items: Array<{ name: string; count: number }> = [{ name: 'stone_pickaxe', count: 1 }]) {
-  const h = methodHarness('1.21.1');
+function tunnelOreRig(items: Array<{ name: string; count: number }> = [{ name: 'stone_pickaxe', count: 1 }], version = '1.21.1') {
+  const h = methodHarness(version);
   h.bot.physicsEnabled = false;
   const bot = h.bot as unknown as Bot;
   const dug: string[] = [];
@@ -82,6 +82,59 @@ function tunnelOreRig(items: Array<{ name: string; count: number }> = [{ name: '
   const ctx: SkillContext = { aborted: () => false, escape: { active: false }, noLight: true };
   return { ...h, bot, dug, ctx };
 }
+
+it.each(['1.21.1', '1.21.11'])('ascends a two-high spiral entry without cutting the terminal roof in %s', async version => {
+  const r = tunnelOreRig(undefined, version);
+  try {
+    // The starting cell has exactly two free blocks. A one-block jump needs
+    // clearance above it, not a third block above the final landing.
+    r.set(0, 66, 0, 'deepslate');
+    r.set(1, 64, 0, 'stone');
+    r.set(1, 65, 0, 'deepslate');
+    r.set(1, 66, 0, 'deepslate');
+    r.set(1, 67, 0, 'stone');
+    const call = { skill: 'tunnel' as const, at: [0, 65, 0] as [number, number, number], spiral: true };
+    expect(await skillTunnel(r.bot, { ...call, dryRun: true }, r.ctx)).toContain('要挖 3 格');
+    expect(r.dug).toEqual([]);
+    const report = await skillTunnel(r.bot, call, r.ctx);
+    expect(r.dug.slice().sort()).toEqual(['0,66,0:deepslate', '1,65,0:deepslate', '1,66,0:deepslate']);
+    expect(r.bot.entity.position).toEqual(new Vec3(1.5, 65, 0.5));
+    expect(report).toContain('螺旋楼梯挖了 1/1 格');
+  } finally { r.close(); }
+});
+
+it.each(['water', 'bedrock', 'chest'])('refuses a protected or unsafe %s above the launch before cutting the stair', async name => {
+  const r = tunnelOreRig();
+  try {
+    r.set(0, 66, 0, name);
+    for (const [x,z] of [[1,0],[0,1],[-1,0],[0,-1]]) {
+      r.set(x, 64, z, 'stone');
+      r.set(x, 65, z, 'stone');
+    }
+    await expect(skillTunnel(r.bot, { skill: 'tunnel', at: [0, 65, 0], spiral: true }, r.ctx)).rejects.toThrow(/0, 66, 0/);
+    expect(r.dug).toEqual([]);
+    expect(r.bot.entity.position).toEqual(new Vec3(0.5, 64, 0.5));
+  } finally { r.close(); }
+});
+
+it('accounts for the complete head sweep once per step in all four spiral orientations', () => {
+  const from = { x: 0, y: -5, z: 0 };
+  for (const corner of SPIRAL_CORNERS) {
+    for (const up of [false, true]) {
+      const path = spiralCells(from, 9, up, corner);
+      const key = (cell: typeof from) => [cell.x, cell.y, cell.z].join(',');
+      const all = new Set(path.map(key));
+      expect(all.size).toBe(27);
+      for (let i = 1; i <= 9; i++) {
+        const to = spiralFoot(from, i, up, corner);
+        const lower = up ? spiralFoot(from, i - 1, up, corner) : to;
+        expect(path.slice(3*i-3,3*i).map(key).sort()).toEqual(
+          [to, {...to,y:to.y+1}, {...lower,y:lower.y+2}].map(key).sort());
+        expect(all.has(key({...to,y:to.y-1}))).toBe(false);
+      }
+    }
+  }
+});
 
 it('uses one walk-only lateral step to expose a spiral face and finishes at the original height', async () => {
   const r = tunnelOreRig();

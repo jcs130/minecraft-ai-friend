@@ -67,6 +67,7 @@ describe('build reports cached placement attempts without resending them', () =>
     const result = skillBuild(r.bot, { skill: 'build', material: 'torch', anchors: [[2,64,0],[-2,64,0]] }, r.ctx);
     await vi.runAllTimersAsync(); const text = await result;
     expect(text).toContain('放上了 1/2 处'); expect(text).toContain('本次未发包');
+    expect(text).toContain('包里还有 3 个');
     expect(r.sends.filter(x => x === target.toString())).toHaveLength(3);
     expect(r.sends.filter(x => x === other.toString())).toHaveLength(1);
     expect(r.bot.blockAt(other)?.name).toBe('torch'); expect(r.bot.heldItem?.count).toBe(3);
@@ -108,4 +109,15 @@ describe('build reports cached placement attempts without resending them', () =>
     await vi.runAllTimersAsync(); await expect(result).resolves.toContain('放下了');
     expect(r.sends).toHaveLength(4); expect(r.bot.blockAt(target)?.name).toBe('torch');
   });
+});
+
+it('reports final inventory for a batch, even when the last item was consumed', async () => {
+  vi.useFakeTimers();
+  const r = rig();
+  r.bot.heldItem!.count = 2;
+  r.accepted.add(target.toString()); r.accepted.add(other.toString());
+  const result = skillBuild(r.bot, { skill: 'build', material: 'torch', anchors: [[2,64,0],[-2,64,0]] }, r.ctx);
+  await vi.runAllTimersAsync();
+  expect(await result).toContain('包里还有 0 个');
+  expect(r.bot.heldItem?.count).toBe(0);
 });

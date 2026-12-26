@@ -133,7 +133,7 @@ const REGION_SCHEMA = {
   minItems: 2,
   maxItems: 2,
   items: VEC3_SCHEMA,
-  description: '两个角 [[x1,y1,z1],[x2,y2,z2]]；必须同时给 dimension。position 仅比较当前位置，不扫描区域；entity/item 的计数区域最多 4096 格并须完整加载。',
+  description: '两角格均含 [[x1,y1,z1],[x2,y2,z2]]，须给 dimension。position 比脚下所在格，坐标向下取整，不扫描区域。entity/item 最多 4096 格并须完整加载。',
 };
 
 const COMPARE_SCHEMA = {
@@ -327,7 +327,7 @@ function parseProbe(value: unknown, path: string): GoalProbe | { error: string }
     return { source, key, loaded, matched };
   }
   if (source === 'position') {
-    // Point containment reads no cells; only counting probes need the observable-volume budget.
+    // A foot-cell check reads no blocks. Counting probes still require an observable volume.
     const region = parseRegion(body, path, null);
     return 'error' in region ? region : { source, region };
   }
@@ -600,7 +600,12 @@ function intervalVerdict(min: number, max: number, wanted: GoalCompare): CheckVe
 }
 
 function inRegion(position: readonly [number, number, number], region: Region): boolean {
-  return position.every((part, axis) => part >= region.min[axis] && part <= region.max[axis]);
+  // Regions include both endpoint cells. Navigation, positions, drops and
+  // task movement edges must agree even on a one-cell goal at negative X/Z.
+  return position.length === 3 && position.every((part, axis) => {
+    const cell = Math.floor(part);
+    return Number.isFinite(part) && cell >= region.min[axis] && cell <= region.max[axis];
+  });
 }
 
 /** A task label, never a completion claim. Match the executor's own readback
@@ -714,7 +719,7 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
     }
     const position = ctx.position();
     const hit = inRegion(position, probe.region);
-    return evidenceResult(hit ? 'ok' : 'bad', `位置 (${position.map((n) => Math.round(n)).join(', ')}) ${hit ? '在' : '不在'}指定区域`);
+    return evidenceResult(hit ? 'ok' : 'bad', `位置 (${position.map(Math.floor).join(', ')}) ${hit ? '在' : '不在'}指定区域`);
   }
   if (probe.source === 'status') {
     const actual = ctx.status()[probe.field];

@@ -580,9 +580,8 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
  */
 /**
  * 螺旋楼梯第 i 步(1 起)的落脚格:绕「脚下这格 + 它的 +x/+z 邻格」组成的 2×2
- * 井筒转,每步升降 1。四步一圈,同一根角柱两次落脚差 4 格 —— 每步挖落脚、头顶、
- * 再上一格共 3 格,圈与圈之间正好剩一格实心当上一圈的地板,上下都走得通
- * (下行是普通台阶,上行是 1 格跳,跳跃余量就是那第 3 格)。
+ * 井筒转,每步升降 1。四步一圈,同一根角柱两次落脚差 4 格。落脚和头部
+ * 各需一格,跳跃/下阶的第三格在较低的一侧。两圈之间留一格实心地板。
  */
 /** 2×2 井筒的四种摆法:脚下这一格当井筒的哪个角(井筒最小角相对脚下的偏移) */
 export type SpiralCorner = readonly [number, number];
@@ -601,12 +600,20 @@ export function spiralFoot(start: Cell, i: number, up: boolean, corner: SpiralCo
   return { x: col.x, y: start.y + (up ? i : -i), z: col.z };
 }
 
+/** A one-block ascent needs space above the take-off, not above the far landing. */
+function spiralStepCells(start: Cell, i: number, up: boolean, corner: SpiralCorner): Cell[] {
+  const next = spiralFoot(start, i, up, corner);
+  const head = { ...next, y: next.y + 1 };
+  const lower = up ? spiralFoot(start, i - 1, up, corner) : next;
+  const clearance = { ...lower, y: lower.y + 2 };
+  return up ? [clearance, next, head] : [next, head, clearance];
+}
+
 /** 螺旋楼梯全程要挖的格子(每步 3 格),供试算与「接下来要挖的格子」名单用 */
 export function spiralCells(start: Cell, steps: number, up: boolean, corner: SpiralCorner): Cell[] {
   const out: Cell[] = [];
   for (let i = 1; i <= steps; i++) {
-    const f = spiralFoot(start, i, up, corner);
-    out.push(f, { x: f.x, y: f.y + 1, z: f.z }, { x: f.x, y: f.y + 2, z: f.z });
+    out.push(...spiralStepCells(start, i, up, corner));
   }
   return out;
 }
@@ -618,7 +625,7 @@ export function pickSpiralCorner(bot: Bot, start: Cell, up: boolean, steps: numb
     let s = 0;
     for (let i = 1; i <= turn; i++) {
       const f = spiralFoot(start, i, up, corner);
-      for (const c of [f, { x: f.x, y: f.y + 1, z: f.z }, { x: f.x, y: f.y + 2, z: f.z }]) {
+      for (const c of spiralStepCells(start, i, up, corner)) {
         const b = blockAtCell(bot, c);
         if (!b) s -= 2;
         else if (LIQUIDS.has(b.name)) s -= 4;
@@ -1265,7 +1272,7 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       checkAbort(ctx);
       const i = steps + 1;
       const next = spiralFoot(start, i, up, corner);
-      const carve: Cell[] = [next, { x: next.x, y: next.y + 1, z: next.z }, { x: next.x, y: next.y + 2, z: next.z }];
+      const carve = all.slice(steps * 3, i * 3);
       for (const cc of carve) {
         const b = blockAtCell(bot, cc);
         if (!b) return stop(`(${cc.x}, ${cc.y}, ${cc.z}) 的区块还没加载出来。`);

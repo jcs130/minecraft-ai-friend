@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Bot } from 'mineflayer';
-import { CHEST_BLOCKS, FURNACE_BLOCKS, type ChestRecord } from './chests.ts';
+import type { ChestRecord } from './chests.ts';
+import { isStorageBlock } from './block-facilities.ts';
+export { isStorageBlock } from './block-facilities.ts';
 import { zhName } from './names.ts';
 import { SkillBlocked, checkAbort } from './skill-context.ts';
 import { readWorldIdentity } from './world-scope.ts';
@@ -9,13 +11,6 @@ import { droppedStackOf } from './terrain.ts';
 type Block = NonNullable<ReturnType<Bot['blockAt']>>;
 type Cell = { x: number; y: number; z: number };
 type ActionContext = { aborted(): boolean; abortedBy?(): string | null };
-const storageNames = new Set<string>([
-  ...CHEST_BLOCKS, ...FURNACE_BLOCKS, 'hopper', 'dispenser', 'dropper', 'brewing_stand',
-  'crafter', 'chiseled_bookshelf', 'decorated_pot', 'lectern', 'jukebox',
-]);
-
-export function isStorageBlock(name: string): boolean { return storageNames.has(name.replace(/^minecraft:/, '')); }
-
 interface Intent {
   bot: Bot;
   block: Block;

@@ -43,6 +43,31 @@ it('offers actual stable carried alternatives without changing policy or reservi
   expect(permit).not.toHaveBeenCalled();
   expect(settings.scaffold).toEqual(['netherrack', 'cobblestone']);
 });
+it('keeps portable facilities out of the carried scaffold suggestions and shows a legal policy shape', () => {
+  const { ctx, bot, settings } = rig(['netherrack']);
+  const stock = ['crafting_table','barrel','furnace','smithing_table','cobbled_deepslate'].map(name=>({name,count:1}));
+  vi.spyOn(bot.inventory,'items').mockReturnValue(stock as never);
+  const answer = permittedStockFor(bot, scaffoldNames(ctx, bot), '垫脚', ctx);
+  expect(answer.why).toContain('随身另有可垫候选 cobbled_deepslate');
+  expect(answer.why).toContain('{"scaffold":["cobbled_deepslate"]}');
+  expect(answer.why).not.toMatch(/crafting_table|barrel|furnace|smithing_table/);
+  expect(settings.scaffold).toEqual(['netherrack']);
+  expect(stock.every(item => item.count === 1)).toBe(true);
+});
+it('does not spend a station from old scaffold policies after the expendable stack runs out', () => {
+  const configured = ['cobbled_deepslate', 'minecraft:crafting_table'];
+  const { ctx, bot, settings } = rig(configured);
+  vi.spyOn(bot.inventory, 'items').mockReturnValue([{name:'crafting_table', count:1}] as never);
+  const names = scaffoldNames(ctx, bot);
+  expect(names).toEqual(['cobbled_deepslate']);
+  const stock = permittedStockFor(bot, names, '垫脚', ctx);
+  expect(stock.why).toContain('名单里的方块包里都没有');
+  expect(stock.why).not.toContain('crafting_table');
+  expect(settings.scaffold).toEqual(configured);
+  expect(assessScaffoldMaterials(
+    ['crafting_table', 'crafter', 'white_shulker_box', 'respawn_anchor', 'chest', 'barrel', 'furnace', 'stone'], registry,
+  ).accepted).toEqual(['stone']);
+});
 it('keeps an unsynced inventory and a resource denial distinct from missing stock', () => {
   const { ctx, bot } = rig(['dirt']);
   const permit = vi.fn(() => ({ok:false as const, reason:'已为在建蓝图保留'}));

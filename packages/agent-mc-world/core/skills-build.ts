@@ -4,6 +4,7 @@
  * 落脚、贴面与补光在 placement.ts;这里管的是放什么、放成什么形状、放到第几步。
  */
 import type { Bot } from 'mineflayer';
+import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { soilConflictEvidence } from './recovery-input.ts';
 import { blueprintEvidence, manualBuildContext, recordBuild, type BuildObservation } from './build-evidence.ts';
 import { approachPour, checkChannel, sameObstruction, sourceAt, waterDisplacement } from './blueprint-irrigation.ts';
@@ -1124,13 +1125,17 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     ctx.partial?.([gap.length ? `${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})` : '',skippedNote].filter(Boolean).join('；'));
   }
   report('placed', placed);
-  if (listed) return `放上了 ${placed}/${cells.length} 处:${spotLines.join(';')}${tail}`;
+  // Read the final balance after placement. Matching cells, failed sends,
+  // concurrent pickups and creative mode can all invalidate subtraction.
+  const balance = inventoryReadConfirmed(bot) && !bot.currentWindow && !bot.inventory.selectedItem
+    ? `包里还有 ${stock()} 个` : '余量待背包同步';
+  if (listed) return `放上了 ${placed}/${cells.length} 处:${spotLines.join(';')};${label}${balance}${tail}`;
   const along = shape ? `沿${SHAPE_ZH[shape]}` : '';
-  if (halt) return `${one ? '' : along}放了 ${placed}/${total} 块${label},停在:${halt}${tail}`;
+  if (halt) return `${one ? '' : along}放了 ${placed}/${total} 块${label},停在:${halt};${balance}${tail}`;
   const how = stuck.get(cellKeyOf(cells[0]));
   return one
-    ? `${cellText(cells[0])} 放下了${label}${how ? `,${how}` : ''};包里还有 ${stock()} 个${tail}`
-    : `${along}放好了 ${total} 块${label}${tail}`;
+    ? `${cellText(cells[0])} 放下了${label}${how ? `,${how}` : ''};${balance}${tail}`
+    : `${along}放好了 ${total} 块${label};${balance}${tail}`;
 }
 
 /**
