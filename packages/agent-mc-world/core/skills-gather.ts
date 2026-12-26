@@ -421,17 +421,20 @@ export async function skillCollect(
   const onlyMature = mature || CROP_MAX_AGE[block] !== undefined;
   const sourceHint = DROP_SOURCE_HINT[block];
   const isTarget = (n: string) => ids.some((id) => (bot.registry.blocks as Record<number, { name: string }>)[id]?.name === n);
-  const gains = dropNamesOf(bot, ids);
+  const gains = dropNamesOf(bot, ids, tool);
+  const leafTarget = ids.every(id => bot.registry.blocks[id]?.name.endsWith('_leaves'));
+  let clipping = leafTarget && tool === 'shears';
+  let missedClips = 0;
   // 作物会同时掉种子和食材。委托要的是食材，种子增加不能算作「小麦入包」。
   const cropProduce: Record<string, string> = {
     wheat: 'wheat', carrots: 'carrot', potatoes: 'potato', beetroots: 'beetroot',
   };
-  const countedDrops = cropProduce[block] ? new Set([cropProduce[block]]) : gains;
+  let countedDrops = cropProduce[block] ? new Set([cropProduce[block]]) : gains;
   const initialCapacity = dropCapacityIssue(bot, countedDrops, ctx.inventorySynced);
   if (initialCapacity) throw new SkillBlocked(initialCapacity);
   let capacityStop: string | null = null;
   const countGains = (): number => invCount(bot, (n) => countedDrops.has(n));
-  const before = countGains();
+  let before = countGains();
   const inventoryBefore = invSnapshot(bot);
   let dug = 0;
   let lowerCut: { name: string; at: Vec3 } | undefined;
@@ -713,10 +716,18 @@ export async function skillCollect(
       if (liveStructure !== null) { rememberStructure(pos, liveStructure); i--; continue; }
       const preservedBeforeDig = preservedReason(pos);
       if (preservedBeforeDig !== null) { rememberPreserved(pos, preservedBeforeDig); i--; continue; }
+      // Automatic tool selection is known only after equip. Freeze the actual
+      // product before the first cut and keep the original bag as baseline.
+      if (!dug && leafTarget && !clipping && bot.heldItem?.name === 'shears') {
+        clipping = true;
+        countedDrops = dropNamesOf(bot, ids, 'shears');
+        before = 0;
+        for (const id of countedDrops) before += inventoryBefore.get(id) ?? 0;
+      }
       // Recheck at the cut, including the actual variant of a category such as
       // log. Pickup en route or an earlier cut may have filled the last slot.
       capacityStop = dropCapacityIssue(bot, cropProduce[live.name] ? [cropProduce[live.name]] :
-        ids.length > 1 ? dropNamesOf(bot, [live.type]) : countedDrops, ctx.inventorySynced);
+        ids.length > 1 ? dropNamesOf(bot, [live.type], clipping ? 'shears' : bot.heldItem?.name) : countedDrops, ctx.inventorySynced);
       if (capacityStop) {
         if (!dug) throw new SkillBlocked(capacityStop);
         break;
@@ -739,6 +750,19 @@ export async function skillCollect(
       }
       ctx.progress?.(dug, count);
       await collectDrops(bot, pos, countedDrops, countGains, mark, ctx);
+      if (clipping) {
+        if (dug < count) {
+          capacityStop = dropCapacityIssue(bot, countedDrops, ctx.inventorySynced);
+          if (capacityStop) break;
+        }
+        // One late pickup may arrive with the next stack update. Repeated
+        // unconfirmed cuts must not multiply a pickup wait by the batch size.
+        missedClips = countGains() > mark ? 0 : missedClips + 1;
+        if (missedClips >= 2) {
+          capacityStop = '连续两次剪叶未确认入包，先核对背包和脚边掉落，暂停继续剪取';
+          break;
+        }
+      }
       // 挖完一块后仍零入包且背包无任何可容纳目标掉落的空位，立刻停止继续把剩余方块挖落在地。
       if (countGains() === before && !canInventoryAcceptDrops(bot, countedDrops)) break;
       if (!exact) await keep.light(undefined, 'travel');
@@ -753,6 +777,10 @@ export async function skillCollect(
       // 挖掉方块与物品入包分别报告；collect 入包为零时不能算完成。
       if (dug <= 0) {
         throw new SkillBlocked(`一块${zhName(block)}都没挖到,入包 0 个`, toolFact ? [toolFact] : [], 'server');
+      }
+      if (clipping) {
+        const reason = dropCapacityIssue(bot, countedDrops, ctx.inventorySynced) ?? capacityStop ?? '核对背包和附近可见掉落';
+        throw new SkillBlocked(`剪了 ${dug} 块${zhName(block)}，未确认入包；${reason}${toolTail}`, [], 'server');
       }
       // 某些服务端或新版方块的掉落表缺项。不能在背包确有净增时断言「一个都没掉」；
       // 也不能把顺路拾取的物品冒充为目标掉落，因此只报告本步可观察的库存事实。
@@ -795,8 +823,11 @@ export async function skillCollect(
       const spent = ranOut && treeSearchTarget(block) ? `。${findEmptyHint(bot, ctx, block, false)}`
         : ranOut && ranOutImmature === 0 && ranOutStructure === 0 && ranOutPreserved === 0
         ? exhaustedMarkNote(bot, ctx, block) : '';
-      ctx.partial?.(`要 ${count} 块只挖到 ${dug} 块`);
+      ctx.partial?.(clipping ? `剪了 ${dug}/${count} 块，实际入包 ${gained} 个；${why}` : `要 ${count} 块只挖到 ${dug} 块`);
       return await finish(`挖了 ${dug} 块${zhName(block)}(要 ${count} 块),入包 ${gained} 个;${why}${spent}${toolTail}${litTail()}`);
+    }
+    if (clipping && gained < count) {
+      ctx.partial?.(`剪了 ${dug} 块，实际入包 ${gained} 个；先核对背包和附近掉落`);
     }
     return await finish(`挖了 ${dug} 块${zhName(block)},实际入包 ${gained} 个${toolTail}${litTail()}`);
   } catch (err) {

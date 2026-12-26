@@ -253,7 +253,7 @@ export function probabilisticDropsOf(name: string): string[] {
  * 挖这些方块会掉出什么物品。核对入包数要认掉落物:挖 coal_ore 进包的是 coal,
  * 挖 stone 进包的是 cobblestone,按方块名去数永远数出 0。
  */
-export function dropNamesOf(bot: Bot, blockIds: number[]): Set<string> {
+export function dropNamesOf(bot: Bot, blockIds: number[], tool?: string): Set<string> {
   const blocks = bot.registry.blocks as unknown as Record<number, { name: string; drops?: unknown[] }>;
   const items = bot.registry.items as unknown as Record<number, { name: string }>;
   const names = new Set<string>();
@@ -261,6 +261,9 @@ export function dropNamesOf(bot: Bot, blockIds: number[]): Set<string> {
     const b = blocks[id];
     if (!b) continue;
     names.add(b.name);
+    // A spare stick slot cannot receive a sheared leaf. Keep probabilistic
+    // byproducts for ordinary harvesting, not the shears material contract.
+    if (tool === 'shears' && b.name.endsWith('_leaves')) continue;
     for (const d of b.drops ?? []) {
       const itemId = typeof d === 'number' ? d : (d as { drop?: number } | null)?.drop;
       if (itemId !== undefined && items[itemId]) names.add(items[itemId].name);

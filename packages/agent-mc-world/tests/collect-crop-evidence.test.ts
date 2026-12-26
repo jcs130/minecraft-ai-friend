@@ -30,7 +30,7 @@ const require = createRequire(createRequire(import.meta.url).resolve('mineflayer
 const registry = require('prismarine-registry')('1.20.6');
 const Block = require('prismarine-block')(registry);
 
-function rig(cells: Array<[number, number, number]>, pickup = true, failAt = -1, age = 7) {
+function rig(cells: Array<[number, number, number]>, pickup = true, failAt = -1, age = 7, source = 'carrots') {
   const world = new Map<string, any>();
   const item = { name: 'carrot', type: registry.itemsByName.carrot.id, count: 1 };
   const set = (at: Vec3, name: string) => {
@@ -38,14 +38,14 @@ function rig(cells: Array<[number, number, number]>, pickup = true, failAt = -1,
     b.position = at; world.set(at.toString(), b); return b;
   };
   const air = set(new Vec3(0, 0, 0), 'air');
-  cells.forEach(p => set(new Vec3(...p), 'carrots'));
+  cells.forEach(p => set(new Vec3(...p), source));
   let digs = 0;
   const bot = Object.assign(new EventEmitter(), {
     registry, entity: { position: new Vec3(-8.5, 64, 3.5), onGround: true },
     game: { dimension: 'overworld' }, entities: {},
     inventory: { items: () => [item] },
     blockAt: (at: Vec3) => world.get(at.toString()) ?? air,
-    findBlocks: () => [...world.values()].filter(b => b.name === 'carrots').map(b => b.position),
+    findBlocks: () => [...world.values()].filter(b => b.name === source).map(b => b.position),
     canDigBlock: () => true, digTime: () => 1, stopDigging: vi.fn(),
     dig: vi.fn(async (b: any) => {
       if (digs++ === failAt) throw new Error('server denied');
@@ -99,5 +99,68 @@ describe('crop collection retains original executed cells', () => {
     expect(receipt.match(/carrots@/g)).toHaveLength(16);
     expect(r.write).toHaveBeenCalledTimes(20);
     expect(r.write.mock.calls[19][0].data.at.x).toBe(19);
+  });
+});
+
+describe('shearing measures the target stack, not nearby byproducts',()=>{
+  function leaves(start:number,full:boolean,pickups:number[]) {
+    const cells=Array.from({length:6},(_,i)=>[i,64,0] as [number,number,number]);
+    const r=rig(cells,false,-1,0,'oak_leaves');
+    const stack={name:'oak_leaves',count:start,stackSize:64};
+    const stick={name:'stick',count:8,stackSize:64};
+    const shears={name:'shears',count:1,stackSize:1};
+    const items=[stick,shears];
+    if(start>0||!full)items.push(stack);
+    if(full)while(items.length<36)items.push({name:'dirt',count:64,stackSize:64});
+    Object.assign(r.bot,{heldItem:shears,inventory:{items:()=>items}});
+    const dig=r.bot.dig;
+    let i=0;
+    r.bot.dig=vi.fn(async b=>{await dig(b); stick.count++;stack.count+=pickups[i++]??0;});
+    const partial=vi.fn();
+    r.ctx.partial=partial;
+    return {...r,stack,partial};
+  }
+  it.each([undefined,'shears'])('does not cut when no leaf stack fits (%s)',async tool=>{
+    const r=leaves(0,true,[]);
+    await expect(skillCollect(r.bot,'oak_leaves',6,r.ctx,false,false,tool)).rejects.toThrow('36/36');
+    expect(r.bot.dig).not.toHaveBeenCalled();
+  });
+  it('stops at the last mergeable leaf slot and reports only one gain',async()=>{
+    const r=leaves(63,true,[1]);
+    const receipt=await skillCollect(r.bot,'oak_leaves',6,r.ctx,false,false,'shears');
+    expect(r.bot.dig).toHaveBeenCalledTimes(1);
+    expect(receipt).toContain('入包 1 个');
+    expect(receipt).toContain('36/36');
+    expect(r.partial).toHaveBeenCalled();
+    expect(r.stack.count).toBe(64);
+  });
+  it.each(['oak_leaves','leaves'])('does not keep cutting %s after two missed target pickups, even with stick gains',async target=>{
+    vi.useFakeTimers();
+    const r=leaves(3,false,[]);
+    const result=skillCollect(r.bot,target,6,r.ctx,false,false,'shears').catch(e=>e);
+    await vi.runAllTimersAsync();
+    const err=await result;
+    expect(err).toBeInstanceOf(SkillBlocked);
+    expect(err.message).toContain('未确认入包');
+    expect(r.bot.dig).toHaveBeenCalledTimes(2);
+  });
+  it('resets a missed pickup after a delayed stack gain and reports a real shortfall',async()=>{
+    vi.useFakeTimers();
+    const r=leaves(3,false,[0,2,0,0,0]);
+    const result=skillCollect(r.bot,'oak_leaves',6,r.ctx,false,false,'shears');
+    await vi.runAllTimersAsync();
+    const receipt=await result;
+    expect(r.bot.dig).toHaveBeenCalledTimes(4);
+    expect(receipt).toContain('入包 2 个');
+    expect(r.partial).toHaveBeenCalled();
+  });
+  it('keeps cut count separate from carried count on the last cut',async()=>{
+    vi.useFakeTimers();
+    const r=leaves(3,false,[1,0]);
+    const result=skillCollect(r.bot,'oak_leaves',2,r.ctx,false,false,'shears');
+    await vi.runAllTimersAsync();
+    const receipt=await result;
+    expect(receipt).toContain('入包 1 个');
+    expect(r.partial).toHaveBeenCalledWith(expect.stringContaining('入包'));
   });
 });
