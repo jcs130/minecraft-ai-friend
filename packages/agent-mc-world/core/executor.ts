@@ -68,7 +68,7 @@ import {
   PLAYER_SLOTS, edibleInBag, notFoodText, precheckSteps, renderPrecheckNotes, unknownCraftItemText, type PrecheckDeps,
 } from './precheck.ts';
 import { normalizeDimension } from './escape.ts';
-import { readWorldIdentity, worldDimensionOf } from './world-scope.ts';
+import { nativeWorldEpoch, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { InspectionGuard } from './inspection-guard.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
 import { farmingClickCell, isHoeUseItem } from './farming-target.ts';
@@ -1741,6 +1741,8 @@ function resumeCraftStock(bot: Bot, start: CraftBaseline | undefined, index: num
 /** 排着队还没轮到的一件事 */
 interface QueuedTask {
   id: number;
+  /** Extra comparison key, never applied to the original call or persisted. */
+  groundWalkKey?: string;
   steps: SkillCall[];
   /** A queued mc_scout job can observe while another controller owns game input. */
   scout?: true;
@@ -2027,6 +2029,18 @@ function navigationIntentKey(steps: readonly SkillCall[]): string {
 function exactTaskKey(steps: readonly SkillCall[]): string {
   return JSON.stringify(steps.map((step) =>
     Object.keys(step).sort().map((key) => [key, (step as unknown as Record<string, unknown>)[key]])));
+}
+
+// explore emits a world-pinned horizontal goto. A plain goto to that same
+// absolute destination can omit the world. Never equate different tactics,
+// scripts, relative targets, or coordinates from a previous connection/visit.
+function groundWalkKey(bot: Bot | null, steps: readonly SkillCall[]): string | undefined {
+  const call = steps[0];
+  if (!bot || steps.length !== 1 || call?.skill !== 'goto' || !call.groundY || call.dryRun
+      || !Array.isArray(call.at) || call.at.length !== 3 || !call.at.every(Number.isSafeInteger)) return;
+  const epoch = nativeWorldEpoch(bot);
+  if (!epoch || (call.dimension && normalizeDimension(call.dimension) !== worldDimensionOf(bot))) return;
+  return JSON.stringify([epoch, actionSemanticKey([{ ...call, dimension: worldDimensionOf(bot) }])]);
 }
 
 const READ_ONLY_TRAILING_SKILLS = new Set(['observe', 'look', 'probe']);
@@ -3090,6 +3104,7 @@ export class Executor {
     }
     const id = this.opts.nextId();
     const task: QueuedTask = { id, steps: [...calls], enqueuedAt: at, ...(scout ? {scout: true} : {}),
+      groundWalkKey: groundWalkKey(this.opts.getBot(), calls),
       priorContext: this.priorOutcomeContext(calls) ?? undefined };
     const emptyFindHold = this.emptyFindNote(task.steps, at);
     const directionalSweep = this.directionalSweepNote(task.steps, at);
@@ -3127,7 +3142,7 @@ export class Executor {
     // 受理刻驳回排在入队之前：队列一个字都不动；前置试算只报现场否定，不改变执行。
     const refusal = (text: string | null | undefined, rule: string,
       kind: TaskAdmissionRejection['kind'] = 'wait'): (TaskAdmissionRejection & {text:string}) | null => text ? { text, rule, kind } : null;
-    const duplicate=this.duplicatePendingNote(task.steps,mode);
+    const duplicate=this.duplicatePendingNote(task.steps, mode, task.groundWalkKey);
     // Only reject a definite error in the immediate first step. A queued
     // predecessor may cross dimensions. Resolve relative Y when the step runs.
     const firstMove = task.steps[0];
@@ -3304,7 +3319,7 @@ export class Executor {
     return '未排队。飞行落点正下方可见为空气。若只需到附近，用 goto [x,z] 自动找地面，已有同向行程就等它到达。落地需先核实支撑，确需悬停才用 land:false。';
   }
 
-  private duplicatePendingNote(steps: readonly SkillCall[], mode: QueueMode) {
+  private duplicatePendingNote(steps: readonly SkillCall[], mode: QueueMode, groundKey?: string) {
     const keep=(id:number,text:string,sameAction=false)=>({text:text+'。终态由事件流送达，无新需求可结束本轮，无需轮询或重交。',
       ...(sameAction ? {sameAction:true as const} : {}),
       existingTask:{id,phase:this.task?.id===id?'running' as const:'waiting' as const}});
@@ -3323,13 +3338,15 @@ export class Executor {
     if (semKey !== null) {
       // A new read tail cannot preempt the same live effects, even with "now".
       // A handoff often resubmits just the uncompleted suffix of a batch.
-      if (active && !active.program && !active.flag.aborted && (actionSemanticKey(active.steps) === semKey
+      if (active && !active.program && !active.flag.aborted && ((groundKey && active.groundWalkKey === groundKey)
+        || actionSemanticKey(active.steps) === semKey
         || (active.stepIndex > 0 && actionSemanticKey(active.steps.slice(active.stepIndex)) === semKey))) {
         return keep(active.id,`任务#${active.id} 正在执行相同的实际行动步骤；原任务与队列保留，未重复入队。观察范围可另查，勿用 mc_stop 叫停`,true);
       }
       if (mode !== 'now') {
         const waiting = [this.frozen, this.checkpointDrain?.continuation, ...this.queue]
-          .find(t=>t && !t.program && actionSemanticKey(t.steps)===semKey);
+          .find(t => t && !t.program && ((groundKey && t.groundWalkKey === groundKey)
+            || actionSemanticKey(t.steps) === semKey));
         if (waiting) return keep(waiting.id,`任务#${waiting.id} 已排入相同的实际行动步骤；未重复入队`,true);
       }
     }
@@ -7263,7 +7280,7 @@ export class Executor {
           // 达成也回显:她拿不到正向确认时,重发是唯一可用的确认手段
           const line = `${stepHead(i, startedAt)}: ${result}${ranFree}${carriedNote}`
             + `${verdict ? `;${verdictNote(expect!, verdict, readAt)}` : ''}`
-            + `${gap ? `;${gap}` : ''}`;
+            + `${gap && !result.includes(gap) ? `;${gap}` : ''}`;
           land(i, gap ? 'partial' : 'ok', gap, line, undefined, skillDecision, result);
           if (gap) firstWhy ??= gap;
           if (call.skill === 'tunnel' && !call.spiral && at && bot.entity?.position) {

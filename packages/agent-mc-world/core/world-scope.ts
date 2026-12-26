@@ -112,6 +112,12 @@ export function readWorldIdentity(bot: Bot | null | undefined): WorldIdentityObs
     source: state?.source ?? 'unknown', revision: state?.revision ?? 0, observedAt: state?.observedAt ?? null };
 }
 
+/** In-flight work only. Never alias unpinned coordinates by a dimension type alone. */
+export function nativeWorldEpoch(bot: Bot): string | null {
+  const state = stateOf(bot);
+  return state.key === null ? null : JSON.stringify([state.connection, state.key, state.revision]);
+}
+
 /** Authoritative world/dimension identifier for multi-world servers (prefers world.key over dimensionType). */
 export function worldDimensionOf(bot: Bot | null | undefined): string {
   return normalizeDimension(readWorldIdentity(bot).key ?? bot?.game?.dimension);

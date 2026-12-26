@@ -105,6 +105,39 @@ it.each(['stow', 'organize'] as const)('preserves the explicit reserve through %
   expect(inventoryClickState(r.bot).phase).toBe('ready');
 });
 
+it.each(['1.21.1', '1.21.11'])('distinguishes a short request from real remaining stock on %s', async version => {
+  const r = rig(48, version);
+  const Item = mf('prismarine-item')(r.bot.registry);
+  r.bot.inventory.updateSlot(9, new Item(r.bot.registry.itemsByName.wheat_seeds.id, 45));
+  r.bot.inventory.updateSlot(10, null);
+  r.bot.inventory.updateSlot(11, null);
+  r.ctx.partial = vi.fn();
+  r.ctx.recordDecision = vi.fn();
+  const text = await skillStow(r.bot, { skill:'stow', item:'wheat_seeds', count:64, at:[1,64,0] }, r.ctx);
+  expect(r.stock()).toBe(0);
+  expect(r.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
+    status:'partial', completed:45, remaining:19, retryable:false,
+  }));
+  expect(r.ctx.partial).toHaveBeenCalledWith(expect.stringMatching(/请求差额 19.*随身匹配余量 0/));
+  expect(text).toContain('随身匹配余量 0');
+  expect(r.opens).toEqual([1]);
+});
+
+it.each(['1.21.1', '1.21.11'])('reconciles a partial stow in an already open window on %s', async version => {
+  const r = rig(44, version);
+  await r.bot.openContainer({ position: new Vec3(2, 64, 0) });
+  r.ctx.partial = vi.fn();
+  r.ctx.recordDecision = vi.fn();
+  const text = await skillStow(r.bot, { skill:'stow', item:'wheat_seeds', count:140, into:'open' }, r.ctx);
+  expect(r.stock()).toBe(0);
+  expect(r.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
+    status:'partial', completed:130, remaining:10, retryable:false,
+  }));
+  expect(r.ctx.partial).toHaveBeenCalledWith(expect.stringMatching(/请求差额 10.*随身匹配余量 0/));
+  expect(text).toContain('随身匹配余量 0');
+  expect(r.opens).toEqual([2]);
+});
+
 it('retains a partial receipt with a single explicitly selected full chest', async () => {
   const r = rig();
   r.ctx.partial = vi.fn();
@@ -115,6 +148,7 @@ it('retains a partial receipt with a single explicitly selected full chest', asy
     status: 'partial', unit: 'items', completed: 44, remaining: 54, retryable: false,
   }));
   expect(r.stock()).toBe(86);
+  expect(r.ctx.partial).toHaveBeenCalledWith(expect.stringMatching(/请求差额 54.*随身匹配余量 86/));
   expect(r.opens).toEqual([1]);
   expect(text).toContain('小麦种子×44');
   expect(text).toContain('剩下的没存进去');

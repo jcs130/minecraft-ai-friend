@@ -726,6 +726,16 @@ export function stowReceipt(
   return { ok: true, text: `${head}${tail}` };
 }
 
+// A short transfer and the stock still carried are independent facts. The bag
+// may have held less than requested, changed concurrently, or retained a reserve.
+function partialStowReceipt(bot: Bot, pred: InvPred, requested: number, confirmed: number): string {
+  const basis = `请求存入 ${requested} 个，已确认 ${confirmed} 个，请求差额 ${requested - confirmed} 个`;
+  if (bot.currentWindow || heldInventoryCursor(bot) || !inventoryReadConfirmed(bot)
+      || inventoryClickState(bot).phase !== 'ready') return basis + '；随身余量待核实，不要重发';
+  const left = invCount(bot, pred);
+  return basis + `；随身匹配余量 ${left} 个` + (left === 0 ? '，本次已无可续存物品' : '');
+}
+
 type StowPlanStep = { stepIndex: number | null; item: string; count: number; pick?: string };
 
 type StowResult = { e: StowEntry; text: string; ok: boolean; decision?: Partial<StepDecision> };
@@ -1123,7 +1133,11 @@ export async function skillStow(
     ctx.partial?.('已有存物回执，仍有未完成的存物；上岸后核对箱内和背包再继续');
     ctx.recordDecision?.({ ...waterBlocked.decision, status: 'partial', unit: 'items', completed: null, remaining: null });
   } else {
-    if (stored < count) ctx.partial?.(`请求存入 ${count} 个，已确认 ${stored} 个，还差 ${count - stored} 个`);
+    if (stored < count) {
+      const partial = partialStowReceipt(bot, pred, count, stored);
+      ctx.partial?.(partial);
+      text = partial + '。' + text;
+    }
     ctx.recordDecision?.(stowDecision(item, count, stored));
   }
   const anchor = isSpawnAnchorBlock(item) ? anchorInHandNote(bot, ctx, [zhName(item)], '存走') : '';
@@ -1225,6 +1239,7 @@ export async function skillCompact(bot: Bot, ctx: SkillContext): Promise<string>
 
 interface OpenTransferReceipt {
   ok: boolean;
+  partial?: string;
   text: string;
   decision?: Partial<StepDecision>;
   code?: SkillBlocked['code'];
@@ -1266,6 +1281,7 @@ const retainedTransfers = new WeakMap<NonNullable<Bot['currentWindow']>, Array<{
 function openTransferReceipt(
   item: string, requested: number, attempted: number, containerDelta: number, carriedDelta: number | null,
   direction: TransferDirection, retained: boolean, failure: string | null, bot: Bot, win: NonNullable<Bot['currentWindow']>,
+  stowMatch?: InvPred,
 ): OpenTransferReceipt {
   const verb = direction === 'take' ? '取出' : '存入';
   const next = { tool: 'mc_bag', arguments: { item, detail: 'slots' } };
@@ -1296,9 +1312,13 @@ function openTransferReceipt(
   const remaining = requested - moved;
   const text = direction === 'take' ? `从当前窗口取出${zhName(item)}×${moved}` : `往当前打开的容器存了${zhName(item)}×${moved}`;
   const source = direction === 'take' ? `包里多了 ${moved} 个` : '关窗后已核对随身减少';
+  const partial = remaining && direction === 'stow' && stowMatch
+    ? partialStowReceipt(bot, stowMatch, requested, moved) : undefined;
   return {
     ok: true,
-    text: text + (remaining ? `（请求 ${requested}，已确认 ${moved}，差 ${remaining}）` : '') + '；' + source,
+    ...(partial ? { partial } : {}),
+    text: partial ? text + '；' + partial
+      : text + (remaining ? `（请求 ${requested}，已确认 ${moved}，差 ${remaining}）` : '') + '；' + source,
     decision: {
       status: remaining ? 'partial' : 'completed', completed: moved, remaining,
       unit: 'items', retryable: false, next_safe_read: next,
@@ -1310,7 +1330,7 @@ function finishOpenTransfer(first: OpenTransferReceipt, ctx: SkillContext): void
   if (!first.ok) throw new SkillBlocked(first.text, [], 'local', first.code, first.decision);
   if (first.decision) ctx.recordDecision?.(first.decision);
   if (first.decision?.status === 'partial') {
-    ctx.partial?.(`已确认 ${first.decision.completed} 个，还差 ${first.decision.remaining} 个；先核对再补足`);
+    ctx.partial?.(first.partial ?? `已确认 ${first.decision.completed} 个，还差 ${first.decision.remaining} 个；先核对再补足`);
   }
   if (first.decision?.status === 'unknown') ctx.partial?.('当前为留窗读数，本步的最终数量待关窗核对');
 }
@@ -1434,7 +1454,7 @@ export async function stowIntoOpenWindow(
           return invCountIn(view, entry.pred);
         }, entry.before, -1, ctx, retained ? WINDOW_SETTLE_MS : 0);
         result = openTransferReceipt(entry.item, entry.requested, entry.attempted, entry.containerDelta,
-          conf.status === 'confirmed' ? conf.moved : null, 'stow', retained, entry.failure, bot, win);
+          conf.status === 'confirmed' ? conf.moved : null, 'stow', retained, entry.failure, bot, win, entry.pred);
         if(boundWindow && conf.status==='confirmed' && result.ok && conf.moved===entry.containerDelta && conf.moved===entry.moved && conf.moved>0 && entry.ids.size===1)
           boundWindow.book.confirmedDeposit?.(boundWindow.at,[...entry.ids][0],conf.moved,Date.now());
       }
