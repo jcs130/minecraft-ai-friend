@@ -7,7 +7,7 @@ import type { Bot } from 'mineflayer';
 import { mealExcluded } from './auto-meal.ts';
 import { emergencyTakeGuard } from './emergency-supply.ts';
 import { carriedItemVariant } from './carried-inventory.ts';
-import { transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
+import { planStowTransfer, transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
 import { assertInventoryClicksReady, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
   isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
@@ -855,10 +855,14 @@ async function stowIntoOne(
           checkAbort(ctx);
           const it = view.items().find((i) => pred(i.name, i));
           if (!it) break;
-          const n = Math.min(it.count, want - e.deposited);
+          const requested = Math.min(it.count, want - e.deposited);
           const before = invCountIn(view, (name) => name === it.name);
           const floor = ctx.materialFloor?.(it.name) ?? 0;
-          if (floor && before-n<floor) { e.goalHeld=true; e.failure=goalHold(it.name); break; }
+          if (floor && before - requested < floor) { e.goalHeld=true; e.failure=goalHold(it.name); break; }
+          const plan = planStowTransfer(chest, it, requested);
+          const n = plan.count;
+          if (!n) { e.failure = plan.failure!; break; }
+          if (plan.exact && typeof bot.clickWindow !== 'function') { e.failure = '无法安全区分同类物品，未搬动'; break; }
           const storedBefore = containerStacks(chest, bot.registry as never).items
             .filter(stack => stack.name === it.name).reduce((sum, stack) => sum + stack.count, 0);
           const heldBefore = chest.selectedItem?.name === it.name ? chest.selectedItem.count : 0;
@@ -870,7 +874,7 @@ async function stowIntoOne(
             break;
           }
           try {
-            if (e.pick !== undefined && typeof bot.clickWindow === 'function')
+            if ((e.pick !== undefined || plan.exact) && typeof bot.clickWindow === 'function')
               await transferInventoryStackConfirmed(bot, chest, it.slot, 0, chest.inventoryStart, n, ctx);
             else if (into === undefined) await chest.deposit(it.type, it.metadata ?? null, n);
             else await moveExactSlot(bot, it.slot, into);
@@ -937,7 +941,7 @@ async function stowIntoOne(
     }
     ctx.diag?.write({
       lane: 'skill', event: e.deposited === 0 ? 'stow-none' : 'stow-done', taskId: ctx.taskId,
-      msg: `${where}:窗口里点走${zhName(e.item)} ${e.deposited} 个,关窗后包里少了 ${conf?.moved ?? 0} 个`,
+      msg: `${where}:窗口里点走${zhName(e.item)} ${e.deposited} 个,${conf ? '关窗后包里少了 ' + conf.moved + ' 个' : '未做关窗后对账'}`,
       data: {
         at: target, item: e.item, want: Math.min(e.count, e.invBefore), deposited: e.deposited,
         confirmed: conf?.moved ?? 0, chestDelta: e.chestDelta,
@@ -1358,15 +1362,19 @@ export async function stowIntoOpenWindow(
         requireSameWindow(bot, win);
         const next = view.items().find((it) => pred(it.name, it));
         if (!next) break;
-        const amount = Math.min(next.count, entry.wanted - entry.moved);
+        const requested = Math.min(next.count, entry.wanted - entry.moved);
         const floor = ctx.materialFloor?.(next.name) ?? 0;
-        if (floor && invCountIn(view,name=>name===next.name)-amount<floor) {
+        if (floor && invCountIn(view,name=>name===next.name) - requested < floor) {
           entry.failure=goalHold(next.name);
           break;
         }
+        const plan = planStowTransfer(win, next, requested);
+        const amount = plan.count;
+        if (!amount) { entry.failure = plan.failure!; break; }
+        if (plan.exact && typeof bot.clickWindow !== 'function') { entry.failure = '无法安全区分同类物品，未搬动'; break; }
         const old = invCountIn(view, pred);
         try {
-          if (entry.pick && typeof bot.clickWindow === 'function') {
+          if ((entry.pick || plan.exact) && typeof bot.clickWindow === 'function') {
             entry.attempted = entry.moved + amount;
             await transferInventoryStackConfirmed(bot, win, next.slot, 0, win.inventoryStart, amount, ctx);
           } else if (entry.pick && next.count === 1) {

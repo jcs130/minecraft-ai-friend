@@ -936,6 +936,23 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     }
     // 挖开前检查六个正邻格的岩浆，覆盖侧面和后方。
     if (nearLavaAt(bot, c)) stop(`(${c.x}, ${c.y}, ${c.z}) 紧贴着岩浆,不敢挖,停在这。`);
+    // A straight shaft relies on a block underfoot for each step back up.
+    // Probe only the face already in reach. Digging a harvestable ceiling can
+    // itself produce footing. Previewing this decision consumes no permit.
+    if (vertical && !spiral && (rise > 0 || (planned > 1 && steps === 0))
+      && !ctx.escape?.active && toolPlan.mode !== 'exact' && bot.game?.gameMode !== 'creative') {
+      const cut = chooseTool(bot, b, ctx, toolPlan);
+      if (!cut.canDrop && !cut.pick) {
+        const support = permittedStockFor(bot, scaffoldNames(ctx, bot), '垫脚', ctx, true);
+        if ('why' in support) {
+          const route = rise > 0 ? '向上每格都要垫脚，先不凿顶' : '向下直挖超过一格会失去原路，先不挖脚下';
+          const remedy = '换到能走的出口，或先备镐和可垫材料。被困且本服允许时可用 mc_escape 脱困';
+          return stop(`${route}。${zhName(b.name)}按当前工具方案无掉落。${support.why}。${remedy}`,
+            'resource-unavailable', undefined, { retryable: false, continue_when: remedy });
+        }
+        await support.permit.finish(false);
+      }
+    }
     try {
       await equipToolFor(bot, b, ctx, toolPlan);
     } catch (error) {
@@ -989,6 +1006,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     if (discovery) notes.push(discovery);
     if (steps > 0) notes.push(lootNote(invBefore, bot));
     if (noDrop > 0) notes.push(`其中 ${noDrop} 块(如${zhName(noDropSample)})挖了不掉东西`);
+    if (toolPlan.mode === 'hand' && noDrop > 1 && !ctx.escape?.active)
+      notes.push('徒手清出的路程不代表补到材料或找到出口。续挖前核对退路和镐，若本服支持可用 mc_escape 脱困');
     if (includeOreSightings && dugOres.length > 0) {
       notes.push(`沿途挖过矿石:${formatUntilVeinSummary(summarizeUntilHits(bot, dugOres))}`);
     }

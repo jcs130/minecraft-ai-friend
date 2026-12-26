@@ -646,7 +646,7 @@ export function renderPolicyEnv(
   if (s.light !== null) {
     parts.push(s.light.length === 0 ? '不插火把' : `插一根只用${namesText(s.light)}`);
   }
-  if (s.lightWhen !== 'dig') parts.push(LIGHT_WHEN_ZH[s.lightWhen]);
+  if (s.lightWhen !== 'dig' && s.light?.length !== 0) parts.push(LIGHT_WHEN_ZH[s.lightWhen]);
   if (s.travel !== 'auto') parts.push(`赶路遇坎${TRAVEL_ZH[s.travel]}`);
   if (s.reserve.length > 0) parts.push(`${namesText(s.reserve)}收着不主动拿`);
   if (s.fight !== DEFAULT_FIGHT) parts.push(FIGHT_ZH[s.fight]);

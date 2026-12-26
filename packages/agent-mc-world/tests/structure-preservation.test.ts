@@ -414,6 +414,7 @@ it('detects sealed self-enclosure (1x1 and 2x2 rooms) while ignoring rooms with 
     expect(enclosed).toContain('圆石');
     expect(enclosed).toContain('built:"remove"');
     expect(enclosed).toContain('tool:"hand"');
+    expect(enclosed).toContain('mc_escape');
 
     // Add an oak door on east side -> no longer sealed
     h.set(1, 64, 0, 'oak_door');

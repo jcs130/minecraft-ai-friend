@@ -5,7 +5,7 @@ import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
-  confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -170,10 +170,21 @@ export function goalAge(g: MinecraftGoal, now: number): string {
   return `从现实 ${clock} 挂到现在,挂了 ${span}${inGame}`;
 }
 
+/** Display only. A legacy goal remains in its original slot until the owner
+ * explicitly revises or pauses it. No waypoint or action is inferred. */
+export function goalRegionReview(g: MinecraftGoal, world?: string | null): string | undefined {
+  if (g.status === 'paused' || g.status === 'blocked') return;
+  const issue = goalRegionIssue(g.plan, world, true);
+  if (issue) return `#${g.slot} v${g.revision ?? 1} 用 mc_goal revise 核对原计划。${issue}`;
+}
+
 /** 世界快照的目标尾行；空表也渲染，其内容参与快照指纹。 */
 export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: BlueprintNote, world?: string | null): string {
   if (list.length === 0) return `目标:0 条(${GOAL_SLOTS} 格全空,用 mc_goal 挂)`;
-  const rendered = list.map((g) => [goalLine(g, note), explorationSummary(g, world)].filter(Boolean).join(' ')).join(' · ');
+  const rendered = list.map((g) => {
+    const issue = goalRegionReview(g, world);
+    return issue || [goalLine(g, note), explorationSummary(g, world)].filter(Boolean).join(' ');
+  }).join(' · ');
   const allStalled = list.every((g) => g.status === 'blocked' || g.status === 'paused');
   const stalledBuildWithMaterial = allStalled && list.some((g) =>
     (g.kind === 'build' || Boolean(g.blueprint))
@@ -365,7 +376,7 @@ function didWeakenCriteria(before: GoalPlan['steps'], after: GoalPlan['steps']):
 }
 
 /** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
-export function parseGoal(args: Record<string, unknown>, table?: GoalTable): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' | 'MATERIAL_SHORTAGE_DROP' } {
+export function parseGoal(args: Record<string, unknown>, table?: GoalTable, world?: string | null): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' | 'MATERIAL_SHORTAGE_DROP' } {
   args=scalarPausePair('mc_goal',args)??args;
   const operations = ['add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
   const extras = Object.keys(args).filter((key) => !operations.some((operation) => operation === key));
@@ -425,7 +436,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     const totalNumber = total === undefined || total === null ? null : nonNegativeNumber(total);
     if (currentNumber === null) return { error: 'add.current 要一个非负数' };
     if (total !== undefined && total !== null && totalNumber === null) return { error: 'add.total 要一个非负数' };
-    const parsedPlan = parseGoalPlan(plan);
+    const parsedPlan = parseGoalPlan(plan, 'add.plan', world);
     if ('error' in parsedPlan) return parsedPlan;
     const proposal: Extract<GoalOp, {kind:'add'}> = {
       kind: 'add',
@@ -495,7 +506,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable): Goa
     if (parsedProjectId && typeof parsedProjectId === 'object') return { error: 'revise.projectId 要字符串或 null' };
     if (parsedSiteId && typeof parsedSiteId === 'object') return { error: 'revise.siteId 要字符串或 null' };
     if (parsedStructureId && typeof parsedStructureId === 'object') return { error: 'revise.structureId 要字符串或 null' };
-    const plan=parseGoalPlan(r.plan,'revise.plan');if('error' in plan)return plan;
+    const plan=parseGoalPlan(r.plan,'revise.plan',world);if('error' in plan)return plan;
     return {kind:'revise',...(r.restartAttempt===true?{restartAttempt:true}:{}),slot:Number(r.slot),expectedRevision:Number(r.expectedRevision),text:normalizeLegacyMcZhText((r.text as string).trim()),plan,reason:r.reason === undefined ? '修订计划，未提供原因' : normalizeLegacyMcZhText((r.reason as string).trim()),
       ...(progress !== undefined ? {progress} : {}),
       ...(parsedBlueprint !== undefined ? { blueprint: parsedBlueprint } : {}),
@@ -648,7 +659,8 @@ function renderGoalQuery(
   return [
     `挂着 ${list.length} 条(共 ${GOAL_SLOTS} 格):`,
     ...list.flatMap((g) => {
-      const head = `${goalLine(g, note)} —— ${goalAge(g, now)}`;
+      const region = goalRegionReview(g, world);
+      const head = region ? region + ' 原意：' + g.text : `${goalLine(g, note)} —— ${goalAge(g, now)}`;
       const refs = [
         g.projectId ? `project:${g.projectId}` : '',
         g.siteId ? `site:${g.siteId}` : '',
@@ -796,6 +808,11 @@ export function applyGoal(
   if (op.kind === 'query') {
     onAccepted?.();
     return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary);
+  }
+  if (op.kind === 'add' || op.kind === 'revise') {
+    // Standalone consumers can parse a request before a respawn.
+    const issue = goalRegionIssue(op.plan, world);
+    if (issue) return '[mc_goal 失败] ' + issue;
   }
   if (op.kind === 'add') {
     const repeated = repeatedSupplyGoal(table.list, op);

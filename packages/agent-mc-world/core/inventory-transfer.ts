@@ -11,6 +11,35 @@ function same(bot: Bot, win: Window): void {
   if (current(bot) !== win) throw new SkillBlocked('精确搬物窗口已关闭或被替换；剩余物品未操作', [], 'local', 'container-window-changed');
 }
 
+/** Mineflayer picks up the source before looking for space. Limit the first
+ * click to what fits right now, even halfway through a shared-window batch.
+ * Server confirmation remains authoritative if another player edits the chest. */
+export function planStowTransfer(win: {
+  slots: readonly (OrganizationStack | null | undefined)[];
+  selectedItem?: OrganizationStack | null;
+  inventoryStart: number;
+},
+  source: OrganizationStack, requested: number): { count: number; exact: boolean; failure?: string } {
+  if (win.selectedItem) return { count: 0, exact: false, failure: '光标仍有物品，未拿起新物品' };
+  if (!Array.isArray(win.slots) || !Number.isSafeInteger(win.inventoryStart))
+    return { count: requested, exact: false }; // high-level adapters without raw slots
+  const key = inventoryOrganizationKey(source), limit = inventoryOrganizationLimit(source);
+  let capacity = 0, exact = limit !== undefined && source.stackSize !== undefined && limit !== source.stackSize;
+  for (let i = 0; i < Math.min(win.inventoryStart, win.slots.length); i++) {
+    const dest = win.slots[i];
+    if (!dest) { capacity += limit ?? source.count; continue; }
+    if (dest.type !== source.type || (dest.metadata ?? 0) !== (source.metadata ?? 0)) continue;
+    // Native deposit only matches type and metadata. A same-type named or
+    // custom stack may steal the click even when a free slot exists later.
+    const max = inventoryOrganizationLimit(dest) ?? limit;
+    if (inventoryOrganizationKey(dest) !== key) { exact = true; continue; }
+    if (max === undefined || dest.count >= max) continue;
+    capacity += max - dest.count;
+  }
+  if (capacity <= 0) return { count: 0, exact, failure: '容器没有可合并的同类堆叠或空格，未拿起物品，请换箱或整理空间' };
+  return { count: Math.min(requested, capacity), exact };
+}
+
 /** Exact source slot and component-compatible destinations; neither type-wide lookup nor variant guessing. */
 export async function transferInventoryStackConfirmed(bot: Bot, win: Window, from: number,
   start: number, end: number, count: number, ctx: SkillContext): Promise<number> {
