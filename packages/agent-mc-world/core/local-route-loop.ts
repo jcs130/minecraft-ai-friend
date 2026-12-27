@@ -79,17 +79,24 @@ export class LocalRouteLoop {
   }
 }
 
+export type UnarmedInterruption = 'unarmed-hit' | 'unarmed-contact';
+
 /** One sample per distinct walk dispatch or passive unarmed engagement.
  * The owner only carries the walk trace across a confirmed unarmed suspend.
  * A hit packet or an ordinary combat tick never increments the counter. */
 export class LocalRetreatSeries {
-  private entries: Array<{from:Point;at:number;remaining?:number}> = [];
+  private entries: Array<{from:Point;at:number;remaining?:number;contact?:boolean}> = [];
   private entity?: WeakRef<object>;
   private scope?: string;
   clear(): void {
     this.entries.length=0;
     this.scope=undefined;
     this.entity=undefined;
+  }
+  /** Mark the interrupted dispatch once. More damage packets do not add samples. */
+  markContact(): void {
+    const last = this.entries.at(-1);
+    if (last?.remaining !== undefined) last.contact = true;
   }
   record(entity:object, scope:string|null, p:Point, now:number, remaining?:number) {
     if (!scope || !valid(p) || !Number.isFinite(now) ||
@@ -111,6 +118,18 @@ export class LocalRetreatSeries {
     if (this.entries.some(e=>distance(p,e.from)>8 || Math.abs(p.y-e.from.y)>3) ||
         (remaining!==undefined && this.entries[0]?.remaining!==undefined &&
         remaining<=this.entries[0].remaining-2)) this.entries.length=0;
+    // A close-range defence loses sight and hands back the body every few
+    // seconds. Count completed interruptions of this same short stretch only.
+    if (remaining !== undefined && this.entries.length >= 4) {
+      const recent = this.entries.slice(-4);
+      const elapsed = now - recent[0]!.at;
+      if (elapsed >= 12_000 && elapsed <= 30_000 && recent.every(e =>
+          e.contact && distance(p,e.from) <= 3 && Math.abs(p.y-e.from.y) <= 1 &&
+          e.remaining !== undefined && remaining > e.remaining - 1)) {
+        this.clear();
+        return { repeats: recent.length, seconds: Math.floor(elapsed/1000), contact: true };
+      }
+    }
     const first=this.entries[0];
     const repeats=this.entries.length;
     if (first && repeats>=4 && now-first.at>=60_000) {

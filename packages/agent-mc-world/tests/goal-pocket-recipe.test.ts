@@ -227,3 +227,48 @@ it('prefers a current in-hand option over a box even when the first goal has a t
   set(10,'oak_log',1);
   expect((await goal()).data.goalCraftOption).toMatchObject({status:'candidate',item:'oak_planks',skillCall:{count:3}});
 });
+
+it.each(['1.21.1', '1.21.11'])('does not replenish wool for a parked search after a bed was crafted (%s)', async version => {
+  const { w, set, g, goal, facts, bag } = await setup(version);
+  const current = structuredClone(g);
+  current.slot = 2;
+  current.status = 'active';
+  delete current.blockerKind;
+  current.text = '在工作台制作一张床';
+  current.plan.steps = [{ ...current.plan.steps[0], do: '合成三块羊毛', judgment: '随身white_wool≥3' }];
+  w.goalTable().list.push(current);
+  set(9, 'string', 17);
+  set(10, 'white_wool', 3);
+  expect((await goal()).data.goalCraftOption).toBeUndefined();
+  // Now the wool has been consumed by the active order. The older
+  // exploration plan still has an unrelated mechanical inventory test.
+  set(10, 'white_wool', 0);
+  set(11, 'white_bed', 1);
+  expect((await goal()).data.goalCraftOption).toBeUndefined();
+  expect((await bag({item: 'white_wool'})).data.goalCraftOption).toBeUndefined();
+  expect(facts()).not.toContain('随身合成备选');
+  expect(g.status).toBe('blocked');
+  expect(current.plan.steps[0].state).toBe('pending');
+  current.status = 'paused';
+  expect((await goal()).data.goalCraftOption).toMatchObject({slot: 1, output: 3});
+});
+
+it.each(['1.21.1', '1.21.11'])('uses the active shortage before a parked request in either slot order (%s)', async version => {
+  const { w, set, g, goal, facts } = await setup(version);
+  const current = structuredClone(g);
+  current.slot = 2;
+  current.status = 'active';
+  delete current.blockerKind;
+  current.text = '用一块羊毛做装饰';
+  current.plan.steps[1].verify[0].count.n = 1;
+  w.goalTable().list.push(current);
+  set(9, 'string', 12);
+  for (let i = 0; i < 2; i++) {
+    expect((await goal()).data.goalCraftOption).toMatchObject({slot: 2, required: 1, output: 1});
+    expect(facts()).toContain('随身合成备选 #2');
+    set(10, 'white_wool', 1);
+    expect((await goal()).data.goalCraftOption).toBeUndefined();
+    set(10, 'white_wool', 0);
+    w.goalTable().list.reverse();
+  }
+});

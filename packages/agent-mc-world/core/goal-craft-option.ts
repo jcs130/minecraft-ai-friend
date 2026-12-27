@@ -52,7 +52,12 @@ export function goalCraftOption(
   const tried = new Set<string>();
   const deferred: (RecipeBalance & { shortBy: number })[] = [];
   let bag: ReadonlyMap<string, number> | undefined, limits: Holds | undefined;
+  // A route may leave several old plans blocked. Their inventory predicates
+  // must not propose recreating ingredients spent by the current plan.
+  // When no active plan exists the parked goals can still offer a way out.
+  const hasActive = goals.some(g => g.status === 'active');
   for (const goal of goals) {
+    if (hasActive && goal.status !== 'active') continue;
     if (!goal.plan?.steps?.length || goal.status === 'paused' || goal.recheckHold ||
         goal.materialHold || goal.evidenceScope ||
         goal.blueprint || goal.projectId || goal.siteId || goal.structureId) continue;
