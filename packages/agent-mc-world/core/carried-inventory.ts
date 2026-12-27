@@ -21,14 +21,16 @@ type Frame = { stock: Map<string, Entry>; used: number; conditions: Map<string, 
 // Capture immutable values, not live slot references. Exact variant keys
 // remain unchanged in the public ledger and in the paged slot readout.
 function slotCondition(item: NonNullable<Slots[number]> & ItemLike & {removedComponents?: unknown[]}, slot: number): SlotCondition | null {
-  if (item.count !== 1 || item.nbt != null) return null;
+  if (item.count !== 1) return null;
   const value = readDurability(item);
   if (!value || !Number.isSafeInteger(value.left) || value.left <= 0 || value.left > value.max) return null;
   const components = item.components ?? [];
   if (components.some(c => c.type === 'max_damage' || c.type === 'minecraft:max_damage')) return null;
   const other = components.filter(c => c.type !== 'damage' && c.type !== 'minecraft:damage');
   if (other.length + 1 < components.length) return null;
-  const key = inventoryStackKind({ type:item.type, metadata:item.metadata, components:other,
+  // Modern decoded tools may also carry a synthetic legacy Damage: 0 tag.
+  // Compare the entire NBT payload; only the component damage can differ.
+  const key = inventoryStackKind({ type:item.type, metadata:item.metadata, nbt:item.nbt, components:other,
     removedComponents:item.removedComponents });
   return { slot, normalized:createHash('sha256').update(key).digest('hex'), ...value };
 }
