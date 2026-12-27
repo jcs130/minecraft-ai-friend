@@ -90,6 +90,7 @@ import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { ManualBuildApproach } from './build-evidence.ts';
+import { LocalRetreatSeries } from './local-route-loop.ts';
 import { mealStillNeeded } from './auto-meal.ts';
 import { nativeFoodId, poisonMealWarning, SPECIAL_FOODS } from './nutrition.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
@@ -1747,6 +1748,7 @@ interface QueuedTask {
   rescueMeal?: true;
   /** Extra comparison key, never applied to the original call or persisted. */
   groundWalkKey?: string;
+  unarmedWalk?: LocalRetreatSeries;
   steps: SkillCall[];
   /** A queued mc_scout job can observe while another controller owns game input. */
   scout?: true;
@@ -5780,6 +5782,7 @@ export class Executor {
       interrupted: boundary !== null || idem ? null : t.stepIndex,
       craftBaseline: t.craftBaseline?.index === t.stepIndex ? t.craftBaseline : undefined,
       buildBaseline: t.buildBaseline?.index === t.stepIndex ? t.buildBaseline : undefined,
+      unarmedWalk: owner === 'combat' && cause === 'unarmed-hit' && boundary === null && idem ? t.unarmedWalk : undefined,
       progress: boundary !== null ? t.progress : { step: t.stepIndex + 1, count: t.count },
       // 已经做掉的步跟着任务走:重建 ctx 会丢,重跑会报假失败
       absorbed: t.absorbed,
@@ -7122,12 +7125,12 @@ export class Executor {
         const gotoTarget = call.skill === 'goto' ? lastAbsoluteGoto([call]) : null;
         task.goalProgressAt = gotoTarget ? startedAt : undefined;
         task.bestGoalDistance = gotoTarget && at
-          ? Math.hypot(at.x - gotoTarget.x, at.y - gotoTarget.y, at.z - gotoTarget.z) : undefined;
+          ? Math.hypot(at.x - gotoTarget.x, call.skill === 'goto' && call.groundY ? 0 : at.y - gotoTarget.y, at.z - gotoTarget.z) : undefined;
         const trackGoalProgress = (): void => {
           if (!gotoTarget || task.goalProgressAt === undefined) return;
           const pos = bot.entity?.position;
           if (!pos) return;
-          const distance = Math.hypot(pos.x - gotoTarget.x, pos.y - gotoTarget.y, pos.z - gotoTarget.z);
+          const distance = Math.hypot(pos.x - gotoTarget.x, call.skill === 'goto' && call.groundY ? 0 : pos.y - gotoTarget.y, pos.z - gotoTarget.z);
           if (task.bestGoalDistance === undefined || distance <= task.bestGoalDistance - 1) {
             task.bestGoalDistance = distance;
             task.goalProgressAt = Date.now();
@@ -7221,6 +7224,34 @@ export class Executor {
             if (history) this.opts.diag?.write({ lane: 'skill', event: 'collect-history-advice', taskId: id,
               msg: history, data: { call: run } });
           }
+          // A fresh single walk has no debt. Only suspend() can transfer the
+          // previous attempt, and only for a genuine unarmed combat retreat.
+          if (gotoTarget && run.skill==='goto' && !run.dryRun && steps.length===1 &&
+              !task.scout && !task.program && !task.checkpointRequest && !task.checkpointContinuation &&
+              (!run.dimension || worldDimensionOf(bot)===normalizeDimension(run.dimension))) {
+            const series = task.unarmedWalk ??= new LocalRetreatSeries();
+            const p=bot.entity.position;
+            const remaining=Math.hypot(p.x-gotoTarget.x-.5,p.z-gotoTarget.z-.5,
+              run.groundY?0:p.y-gotoTarget.y);
+            const world=nativeWorldEpoch(bot);
+            const repeat=series.record(bot.entity,world && JSON.stringify([world,flag.epoch]),p,Date.now(),remaining);
+            if (repeat && !travelGoalReached(bot,gotoArrivalGoal(run,gotoTarget)) &&
+                bot.entity.onGround && !vehicleOf(bot) && !flightState(bot).flying &&
+                Number.isFinite(bot.health) && bot.health>Math.max(0,ctx.fleeHealth()) &&
+                !bodyInWater(bot) && !headInWater(bot) && !task.escape.active &&
+                ctx.inventorySynced?.()===true && inventoryReadConfirmed(bot) &&
+                !bot.currentWindow && !bot.inventory.selectedItem && ctx.attack?.ranged?.ready(bot)===false &&
+                !bestWeapon(bot)) {
+              const hazard=hazardTouch(bot);
+              if (!hazard.touching && !hazard.onFire && !hazard.submerged) {
+                throw new SkillBlocked(
+                  '原路反复受阻：'+repeat.seconds+'秒内空手撤退打断同一路段'+repeat.repeats+'次，仍在附近，未确认到达。'+
+                  '保留原目标，先脱离近敌、补装备或换安全入口；不要续派同一落点。',
+                  [],'local','route-obstructed');
+              }
+            }
+          }
+
           const tread = task.scout ? null : stepTargetCell(bot, call);
           const releaseTread = tread ? holdTreadWater(bot, tread) : null;
           // Keep readback separate from the skill verdict. A right-click may complete while
