@@ -133,3 +133,81 @@ it('permits the same wording when the scoped transfer is the independent evidenc
   expect(g.plan.steps[1]!.evidence).toMatchObject({ note: milestone.judgment, depositId: evidenceId });
   expect(run({ milestone })).toContain('原步骤已登记');
 });
+
+// This is a manual judgment with no evidenceId. The same item may be
+// deposited twice, and the destination may already have some in stock.
+function multiDeposit() {
+  const fx=fixture();
+  const {table,ctx,run}=fx;
+  const plan=[{do:'存进补给箱',judgment:'核对搬入数量'}];
+  run({add:{text:'整理补给箱',plan}},65);
+  const deliver=(item:string,n:number,opening:number,total:number,at:number,loc=cell)=>{
+    const b={before:opening,after:opening-n,openedAt:at-1,chestAfter:total};
+    linkDeposit(table.list,ctx,loc,item,n,at,b);
+  };
+  deliver(item,16,22,70,101);
+  deliver('dirt',5,8,11,103);
+  deliver(item,6,6,76,111);
+  deliver('dirt',3,3,14,113);
+  const judge=(judgment:string)=>run({milestone:{slot:2,step:1,judgment}});
+  return {...fx,deliver,judge};
+}
+it('rejects copied cumulative stock, keeps the goal pending and lets an accurate delta close it',()=>{
+  const {judge,table}=multiDeposit();
+  const prior=structuredClone(table);
+  const msg=judge('本人存了圆石76块、泥土14块到补给箱 (8,65,-3)，背包腾出了空位。');
+  expect(msg).toContain('判断没登记');
+  expect(msg).toContain('圆石×22');
+  expect(msg).toContain('泥土×8');
+  expect(table).toEqual(prior);
+  expect(judge('本人存了圆石22块、泥土8块，箱内现有圆石76块、泥土14块。')).toContain('这次登记');
+});
+it.each(['本次存入76个圆石','存入了 cobblestone×76','本次存了泥土8块、圆石×76。','stowed 76 cobblestone'])('catches the explicit transfer %s',text=>{
+  expect(multiDeposit().judge(text)).toContain('判断没登记');
+});
+it.each(['箱中现有圆石76块','箱子里现在存了圆石76块','上次存了圆石76块','准备存入76块圆石','此前多次累计存了圆石76块','往另一处存了圆石76块到(8,64,-3)','存了苔圆石76块','存入6个圆石，现有圆石76块','存了泥土8块，箱里存有圆石76块'])('does not reinterpret %s',text=>{
+  expect(multiDeposit().judge(text)).toContain('这次登记');
+});
+it('never reuses a numerical coincidence across scope, plan, TTL or connection',()=>{
+  for(const kind of ['realm','dimension','connection','plan','revision','time','future','other box']){
+    const {ctx,table,judge,deliver}=multiDeposit();
+    const goal=table.list[1]!;
+    if(kind==='realm')ctx.realm='other';
+    if(kind==='dimension')ctx.dimension='minecraft:overworld';
+    if(kind==='connection')ctx.connectionGeneration++;
+    if(kind==='plan')goal.plan=structuredClone(goal.plan);
+    if(kind==='revision')goal.revision=9;
+    if(kind==='time')ctx.observedAt+=240_000;
+    if(kind==='future')ctx.observedAt=100;
+    if(kind==='other box')deliver(item,5,5,76,122,{...cell,x:2});
+    expect(judge('本次存了圆石76块'),kind).toContain('这次登记');
+  }
+});
+it('keeps separate boxes separate and restores the guard for an unambiguous coordinate',()=>{
+  const {judge,deliver}=multiDeposit();
+  deliver(item,1,1,8,135,{...cell,x:2});
+  expect(judge('本人存了圆石76块到(8,65,-3)')).toContain('圆石×22');
+  expect(judge('本人存了圆石76块到(2,65,-3)')).toContain('这次登记');
+});
+it('drops an interrupted series, omits speculative quantities, and never substitutes them for a live probe',()=>{
+  const {judge,deliver,ctx,table}=multiDeposit();
+  deliver(item,7,9,88,136);
+  expect(judge('存入圆石88块')).toContain('圆石×7');
+  linkDeposit(table.list,ctx,cell,item,5,144,{before:7,after:2,openedAt:143});
+  expect(judge('存入圆石88块')).toContain('这次登记');
+});
+it.each(['1.21.1','1.21.11'])('checks plain %s milestones against stock through the world port',version=>{
+  const cfg={...structuredClone(MINECRAFT_CLIENT_DEFAULTS),username:'fixture'};
+  const h=methodHarness(version,()=>new MinecraftWorld({cfg}));
+  const detach=installWorldIdentity(h.bot as unknown as Bot);
+  try{
+    h.bot._client.emit('login',{worldState:{name:'test:alpha'}});
+    const w=h.world as any;
+    expect(w.setGoal({add:{text:'整理物资',plan:[{do:'存进补给箱',judgment:'核对搬入数量'}]}})).toContain('这次挂上');
+    const t=Date.now();
+    w.chestBook().confirmedDeposit(cell,item,14,t,{before:14,after:0,openedAt:t,chestAfter:79});
+    const judge=(judgment:string)=>w.setGoal({milestone:{slot:1,step:1,judgment}});
+    expect(judge('存入圆石79块')).toContain('判断没登记');
+    expect(judge('存入圆石14块，原来有65块。')).toContain('这次登记');
+  }finally{detach();h.close();}
+});

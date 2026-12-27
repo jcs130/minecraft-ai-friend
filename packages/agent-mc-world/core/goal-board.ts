@@ -1,4 +1,4 @@
-import { prepareDepositJudgment } from './goal-deposit.ts';
+import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
 import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
 import { heldBlockerView, heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -1074,7 +1074,8 @@ export function applyGoal(
       return '判断未登记：观察编号不属于当前世界、目标版本或步骤。#' + op.slot + ' v' +
         (hit.revision ?? 1) + ' 第' + op.step + '步。' + correction;
     }
-    const conflict = reducedQuota(hit, op.step - 1, op.judgment);
+    const conflict = reducedQuota(hit, op.step - 1, op.judgment)
+      ?? (ctx && ctx.dimension===world ? depositDiscrepancy(hit,ctx,op.judgment) : undefined);
     if (conflict) return `#${op.slot} 判断没登记：${conflict}。`;
     const link = evidence ? { observation: structuredClone(evidence) }
       : deposit ? { depositId: op.evidenceId }

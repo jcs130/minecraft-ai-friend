@@ -181,7 +181,7 @@ export function hasItem(rec: ChestRecord, item: string, reg?: NameRegistry | nul
 }
 
 /** Exact opening balance, reconciled with the container gain and the closed player window. */
-export interface DepositWindowBalance { openedAt:number; before:number; after:number }
+export interface DepositWindowBalance { openedAt:number; before:number; after:number; chestAfter?:number }
 type DepositObserver = (at:{x:number;y:number;z:number}, item:string, count:number, observedAt:number,
   balance?:DepositWindowBalance)=>string|void;
 

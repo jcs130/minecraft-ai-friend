@@ -10144,8 +10144,8 @@ export class MinecraftWorld implements World {
         }
       }
     }
-    const depositContext=op.kind==='milestone' && op.step===2 && op.evidenceId ? this.goalInventoryContext() : undefined;
-    if (op.kind === 'milestone' && (!op.evidenceId || (depositContext &&
+    const depositContext=op.kind==='milestone' ? this.goalInventoryContext() : undefined;
+    if (op.kind === 'milestone' && (!op.evidenceId || (op.step===2 && depositContext &&
       table.list.some(g=>g.slot===op.slot && depositHint(g,depositContext))))) {
       const judgmentText = typeof op.judgment === 'string' ? op.judgment.trim() : '';
       if (
