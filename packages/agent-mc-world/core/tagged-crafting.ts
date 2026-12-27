@@ -36,6 +36,15 @@ function expand(spec: Ingredient, tags: TaggedData['tags'], seen = new Set<strin
     ? expand({ tag: entry.slice(1) }, tags, next) : [unnamespace(entry)]))];
 }
 
+/** Prefer actual registry ids to legacy aliases, and only expose members
+ * of the matching Java version's vanilla plank tag. */
+export function registeredPlanks(bot: Bot): readonly string[] | undefined {
+  const items = bot.registry?.itemsByName;
+  const version = bot.registry?.version?.minecraftVersion;
+  if (!version || !items || Object.hasOwn(items,'planks') || !Object.hasOwn(versions,version)) return;
+  return expand({tag:'minecraft:planks'},versions[version]!.tags).filter(id=>Object.hasOwn(items,id));
+}
+
 function cellsOf(recipe: TaggedRecipe): { rows: Array<Array<Ingredient | null>>; shaped: boolean } {
   if (recipe.type === 'minecraft:crafting_shaped' && recipe.pattern && recipe.key) {
     return { rows: recipe.pattern.map((row) => [...row].map((char) => char === ' ' ? null : recipe.key?.[char] ?? null)), shaped: true };

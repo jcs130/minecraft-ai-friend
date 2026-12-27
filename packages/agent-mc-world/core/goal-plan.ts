@@ -95,6 +95,9 @@ export interface GoalProbeContext {
   inventoryReady?(): boolean;
   /** Resolve literal item labels for display. Never a source of counts. */
   inventoryRegistry?: Readonly<Record<string,unknown>>;
+  cursorClear?(): boolean;
+  /** Validated plank tag for this game version, never chest contents or logs. */
+  plankItems?(): readonly string[] | undefined;
   /** Confirmed empty main and hotbar slots only. Not a promise that any particular stack fits. */
   freeInventorySlots?(): number | null;
   equipment?(): EquipmentSample;
@@ -154,7 +157,7 @@ const GOAL_PROBE_SCHEMA = {
     },
     at: VEC3_SCHEMA,
     is: { type: 'string', description: 'block 只收物理方块 id；mc_map 登记用 judgment。' },
-    item: { type: 'string', description: '精确物品 id。inventory 只数包内，equipment 核验指定穿戴槽或副手，item 查区域掉落。均不证明曾领取。' },
+    item: { type: 'string', description: '精确物品 id。仅 inventory 支持 planks 合计木板、free_slots 数背包空格。equipment 查穿戴或副手，item 查掉落，均不证明曾领取。' },
     slot: { type: 'string', enum: gearSlots, description: 'equipment 按 mc_bag 槽名。整套逐槽列条件。' },
     type: { type: 'string', description: 'entity 的精确实体 id。' },
     count: COMPARE_SCHEMA,
@@ -398,6 +401,8 @@ function probeRepairHint(value: unknown, world?: string | null): string {
     hint += '最多 4096 格且须完整加载；地上的物品或当前背包数量都不能证明领取奖励的历史动作。';
   }
   if (source === 'status') {
+    if (Object.hasOwn(objectOf(value)!, 'item') || Object.hasOwn(objectOf(value)!, 'count'))
+      hint += '背包数量用 {"source":"inventory","item":"torch","count":">=1"}，物品按实替换，木板合计填 planks，空格填 free_slots。';
     hint += 'field 只支持 health/food/oxygen/burning；前三项 equals 用非负数或比较式，burning 用布尔值。'
       + 'status 没有装备、任务或副本状态字段。穿戴用 source:"equipment" 和 slot、item。';
   }
@@ -682,6 +687,106 @@ function evidenceResult(verdict: CheckVerdict, text: string): CheckResult {
   return { verdict, text };
 }
 
+/** Two explicit goal-level readings. Neither is an item that can be
+ * transferred. A real registry id (e.g. legacy planks) always takes priority. */
+function inventoryMeasure(ctx: GoalProbeContext, item: string) {
+  if ((item !== 'planks' && item !== 'free_slots') || Object.hasOwn(ctx.inventoryRegistry ?? {}, item)) return;
+  if (item === 'free_slots') return {label:'背包空格', measured:confirmedFreeSlots(ctx)};
+  const label = '随身木板合计';
+  if (ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false || ctx.cursorClear?.() === false) return {label, measured:null};
+  const ids = ctx.plankItems?.();
+  if (!ids?.length) return {label, measured:null};
+  const held = ctx.world.inventory();
+  let total = 0;
+  for (const id of new Set(ids)) {
+    const n = held.get(id) ?? 0;
+    if (!Number.isSafeInteger(n) || n < 0) return {label, measured:null};
+    total += n;
+  }
+  return {label, measured:total};
+}
+
+/** A later holding can survive the consumption of its inputs. This is
+ * current stock, not a claim that it came from any particular recipe.
+ * Only describe the adjacent exact reading, never skip an earlier step. */
+function nextHeldReading(plan: GoalPlan, index: number, ctx: GoalProbeContext) {
+  const step = plan.steps[index+1];
+  if (!step || step.state!=='pending' || step.verify?.length!==1 || step.dependsOn?.length
+      || !ctx.inventoryRegistry || ctx.inventoryReady?.()!==true
+      || ctx.cursorClear?.()===false || ctx.world.inventoryReady?.()===false) return;
+  const p=step.verify[0];
+  if (p?.source!=='inventory' || p.count.op!=='>=' || p.count.n<=0) return;
+  const item=p.item.replace(/^minecraft:/u,'');
+  if (!Object.hasOwn(ctx.inventoryRegistry,item)) return;
+  const carried=ctx.world.inventory().get(item);
+  if (carried===undefined || !Number.isSafeInteger(carried) || carried<p.count.n) return;
+  return {step:index+2,item,carried,required:p.count.n};
+}
+
+/** Report the same observation as the checkpoint, including for a blocked
+ * goal. A lower bound is not a demand to manufacture a concrete species. */
+export function goalInventoryMeasures(goals: readonly {slot:number; status?:string; plan:GoalPlan}[], ctx?:GoalProbeContext) {
+  const readings: {slot:number; step:number; item:string; label:string; measured:number|null;
+    test:string; satisfied:boolean; short?:number; nextHeld?: ReturnType<typeof nextHeldReading>}[] = [];
+  if (!ctx) return readings;
+  for (const g of goals) {
+    if (g.status === 'paused') continue;
+    for (const [i,s] of (g.plan?.steps ?? []).entries()) {
+      if (s.state !== 'pending') continue;
+      for (const p of s.verify ?? []) {
+        if (p.source !== 'inventory') continue;
+        const row = inventoryMeasure(ctx,p.item);
+        if (!row) continue;
+        const nextHeld = row.measured!==null && p.count.op==='>=' && row.measured<p.count.n
+          && !s.dependsOn?.length && s.verify?.length===1
+          ? nextHeldReading(g.plan,i,ctx) : undefined;
+        readings.push({slot:g.slot, step:i+1, item:p.item, ...row, test:compareText(p.count),
+          ...(nextHeld ? {nextHeld} : {}),
+          satisfied:row.measured!==null && compare(row.measured,p.count),
+          ...(row.measured !== null && p.count.op !== '<=' ? {short:Math.max(0,p.count.n-row.measured)} : {})});
+      }
+    }
+  }
+  return readings;
+}
+
+export function goalMeasuresText(rows: ReturnType<typeof goalInventoryMeasures>) {
+  return rows.slice(0,4).map(r => '#' + r.slot + ' 第' + r.step + '步' + r.label + ' ' +
+    (r.measured ?? '未确认') + '（要' + r.test + (r.short ? '，还差' + r.short : '') + '）' +
+    (r.nextHeld ? '。第'+r.nextHeld.step+'步已有 '+r.nextHeld.item+' '+r.nextHeld.carried+'/'+r.nextHeld.required+
+      '。若本步只为它做准备，核实后用 revise 调整前置步骤，保留原地点和验收要求，勿重复采集。留存、交付仍按实核验。' : '')).join('、');
+}
+
+/** An alternative is a lead for replanning, never proof of an exact item
+ * (in particular for a promise to deliver a specific tool). */
+export function heldToolAlternatives(goals: readonly {slot:number;status?:string;plan:GoalPlan}[], ctx?:GoalProbeContext) {
+  const rows:{slot:number;requested:string;held:string[]}[]=[];
+  if (!ctx?.inventoryRegistry || ctx.cursorClear?.() === false || ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return rows;
+  let inv:ReadonlyMap<string,number> | undefined;
+  const family = (name:string) => /^(?:wooden|golden|stone|iron|diamond|netherite|copper)_(pickaxe|axe|hoe|shovel|sword)$/u.exec(name)?.[1];
+  for (const g of goals) {
+    if (g.status !== 'blocked') continue;
+    for (const step of g.plan?.steps ?? []) for (const p of step.verify ?? []) {
+      if (step.state !== 'pending' || p.source !== 'inventory' || p.count.op === '<=' || p.count.n <= 0) continue;
+      const kind=family(p.item);
+      if (!kind || !Object.hasOwn(ctx.inventoryRegistry,p.item)) continue;
+      inv ??=ctx.world.inventory();
+      if ((inv.get(p.item) ?? 0) > 0) continue;
+      const held=[...inv].filter(([id,n]) => n>0 && Object.hasOwn(ctx.inventoryRegistry!,id)
+        && id !== p.item && family(id)===kind).map(([id])=>id).slice(0,3);
+      if (held.length) rows.push({slot:g.slot,requested:p.item,held});
+      if (rows.length===2) return rows;
+    }
+  }
+  return rows;
+}
+
+export function toolAlternativeText(rows:ReturnType<typeof heldToolAlternatives>) {
+  if (!rows.length) return '';
+  return rows.map(r=>'#'+r.slot+' 缺'+r.requested+'，随身同类 '+r.held.join('/')).join('；')
+    +'。自用先核实适用性，可 revise 保留原地点和成果要求；指定交付不可替代。';
+}
+
 function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
   if (probe.source === 'block') return evalAssert({ kind: 'at', at: probe.at, is: probe.is }, ctx.world);
   if ((probe.source==='inventory' || probe.source==='equipment') && ctx.inventoryReady?.()===false)
@@ -692,6 +797,11 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
     return evidenceResult(id===probe.item ? 'ok' : 'bad',`${probe.slot}=${id??'空'}（要 ${probe.item}）`);
   }
   if (probe.source === 'inventory') {
+    const measure = inventoryMeasure(ctx,probe.item);
+    if (measure) return measure.measured === null
+      ? evidenceResult('unknown',measure.label + '未确认，等待背包或物品表同步')
+      : evidenceResult(compare(measure.measured, probe.count) ? 'ok' : 'bad',
+          measure.label + ' ' + measure.measured + '（要 ' + compareText(probe.count) + '）');
     return evalAssert({ kind: 'inv', want: [{ item: probe.item, ...probe.count }] }, ctx.world);
   }
   if (probe.source === 'blueprint') {
@@ -1230,6 +1340,38 @@ function pickupShortfall(step:GoalPlanStep,note:string):boolean {
   return missing;
 }
 
+// A manual assessment can include route quality. Only disprove an explicit
+// exact arrival, never turn a matching coordinate into proof of the work.
+// Use the destination of the step, not its origin, a chest, or the headline.
+export function exactArrivalIssue(step: GoalPlanStep, note: string,
+  feet?: { x:number; y:number; z:number }): string | undefined {
+  if (!step.judgment || step.verify) return;
+  const canonical = (s:string) => s.normalize('NFKC').replace(/−/gu,'-');
+  const criterion=canonical(step.judgment), action=canonical(step.do);
+  if (!/(?:到达|抵达|站在|走到)(?:指定|目标|确切|精确)(?:的)?(?:坐标|格子|格)|\b(?:reach|at) (?:the )?exact (?:coordinates?|cell)\b/iu.test(criterion)
+    || /附近|周边|周围|接近|邻域|误差|半径|范围|是否|能否|不必|无需|不要求|任选|或|任一|[?~]|\b(?:near|within|around|either|whether|optional|or)\b/iu.test(criterion+' '+action)) return;
+  const triples=(s:string) => [...s.matchAll(/[\[(]\s*([+-]?\d{1,8})\s*,\s*([+-]?\d{1,5})\s*,\s*([+-]?\d{1,8})\s*[\])]/gu)];
+  const points=triples(action);
+  const targets=points.filter(m=>/(?:到达|到|至|抵达|前往|站在|\b(?:to|reach|arrive at))\s*(?:目标|指定)?\s*(?:坐标)?\s*$/iu.test(action.slice(0,m.index)));
+  if (targets.length!==1 || targets[0]!==points.at(-1)) return;
+  const destination=targets[0]!.slice(1).map(Number);
+  if (triples(criterion).some(t=>t.slice(1).some((v,i)=>Number(v)!==destination[i]))) return;
+  const claim=canonical(note), coords=triples(claim);
+  if (coords.length!==1) return;
+  const prefix=claim.slice(0,coords[0]!.index).trim();
+  const current=/(?:^|[,;。!\n])\s*(?:(?:目前|当前|现在|此刻)?(?:我人|我|本人|人)?(?:位于|在|站在|所在位置|位置)|I am at|currently at)\s*[:=]?\s*$/iu.test(prefix);
+  if (!current && !/(?:^|[,;。!\n])\s*(?:已经?|最终|实际|成功)?(?:抵达|到达|走到|到达了|实到|终点|最终位置|\b(?:reached|arrived at))\s*(?:坐标)?\s*[:=]?\s*$/iu.test(prefix)) return;
+  const actual=coords[0]!.slice(1).map(Number);
+  const live=current && feet ? [feet.x,feet.y,feet.z].map(Math.floor) : undefined;
+  const wrong=(point:number[])=>point.some((v,i)=>v!==destination[i]);
+  const discrepancy=wrong(actual) ? actual : live?.every(Number.isFinite) && wrong(live) ? live : undefined;
+  if (!discrepancy) return;
+  const dy=destination[1]!-discrepancy[1]!;
+  return '本步终点 ('+destination.join(',')+')，'+(discrepancy===actual?'登记落点':'当前脚下')+' ('+discrepancy.join(',')+') 不符。'
+    +(dy?'目标比落点'+(dy>0?'高':'低')+Math.abs(dy)+' 格，核对 Y 的正负和路线方向。':'')
+    +'保留进度，检查路径和落脚点，受阻用 block。先用 position 核验终点，再单独核对工程质量。';
+}
+
 // Coordinates embedded in a transfer receipt locate a container. They do not
 // establish that a new place was visited. Only rule out the clear conflict:
 // mixed reports, a visit to a newly found cache and ordinary stock goals
@@ -1259,7 +1401,7 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (invalidMiningJudgment(step, note, step.evidence.observation) || repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
+  return typeof note === 'string' && (invalidMiningJudgment(step, note, step.evidence.observation) || repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || !!exactArrivalIssue(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
 }
 
 export function recordGoalJudgment(
@@ -1320,6 +1462,8 @@ export function recordGoalJudgment(
   if (reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
   }
+  const missed=exactArrivalIssue(step,trimmed);
+  if (missed) return {ok:false, incomplete:true, error:missed};
   if (accessUnresolved(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };
   }

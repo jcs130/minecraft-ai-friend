@@ -23,6 +23,7 @@ import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { eyeObstruction } from './eye-obstruction.ts';
+import { botMaxHealth } from './entity-threat.ts';
 import { readFallRecoverySurface } from './fall-recovery.ts';
 import { clearNavigationDrop, hasApprovedNavigationDrop } from './navigation-fall.ts';
 import type { Logger } from './support/host-contract.ts';
@@ -89,7 +90,7 @@ import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { mealStillNeeded } from './auto-meal.ts';
-import { nativeFoodId, poisonMealWarning } from './nutrition.ts';
+import { nativeFoodId, poisonMealWarning, SPECIAL_FOODS } from './nutrition.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
 import { taskEffectProgress, type TaskEffectProgress } from './task-effect-progress.ts';
 import { NoEffectPlanBook, type NoEffectPlanReview } from './no-effect-plans.ts';
@@ -1741,6 +1742,8 @@ function resumeCraftStock(bot: Bot, start: CraftBaseline | undefined, index: num
 /** 排着队还没轮到的一件事 */
 interface QueuedTask {
   id: number;
+  /** An original, explicit one-step request, never an appended future meal. */
+  rescueMeal?: true;
   /** Extra comparison key, never applied to the original call or persisted. */
   groundWalkKey?: string;
   steps: SkillCall[];
@@ -3104,6 +3107,8 @@ export class Executor {
     }
     const id = this.opts.nextId();
     const task: QueuedTask = { id, steps: [...calls], enqueuedAt: at, ...(scout ? {scout: true} : {}),
+      ...(mode !== 'append' && mode !== 'afterCheckpoint' && !scout && calls.length === 1
+        && calls[0]?.skill === 'eat' && SPECIAL_FOODS.has(nativeFoodId(calls[0].item)) ? {rescueMeal:true as const} : {}),
       groundWalkKey: groundWalkKey(this.opts.getBot(), calls),
       priorContext: this.priorOutcomeContext(calls) ?? undefined };
     const emptyFindHold = this.emptyFindNote(task.steps, at);
@@ -5631,6 +5636,44 @@ export class Executor {
     return notes.join(';');
   }
 
+  get rescueMealQueued(): boolean {
+    return this.queue[0]?.rescueMeal === true && this.queue[0]?.startedAt === undefined;
+  }
+
+  /** First aid explicitly requested as a one-step replacement, not an
+   * automatic decision to spend a rare item. Borrow only the landed fall
+   * hold, for the original task. Movement and every other lease stay held. */
+  wakeRescueMeal(bot: Bot, release: (step: SkillCall) => boolean): boolean {
+    const head = this.queue[0];
+    if (!head?.rescueMeal || this.task || this.stopped || this.checkpointDrain || head.startedAt !== undefined
+        || this.queueHolds.external || this.queueHolds.environment || this.opts.getBot() !== bot) return false;
+    const fall = this.queueHolds.fall?.token;
+    const body = this.opts.bodyState?.();
+    if ((!fall && !body?.combatActive) || body?.environmentOwnerKind || !(bot.health > 0)
+        || bot.health > botMaxHealth(bot) / 2 || bot._client?.state !== 'play'
+        || (bot as Bot & {isAlive?:boolean}).isAlive === false || nativeBodyBlockedReason(bot)
+        || bot.currentWindow || bot.inventory.selectedItem || !inventoryReadConfirmed(bot)
+        || !bot.entity?.onGround || readFallRecoverySurface(bot) !== 'dry'
+        || this.queue.some(q => q.checkpointRequest || q.checkpointContinuation)
+        || [...this.runningInstances.values()].includes(bot)) return false;
+    const step = head.steps[0];
+    if (step?.skill !== 'eat' || head.steps.length !== 1 || head.scout || head.program
+        || !SPECIAL_FOODS.has(nativeFoodId(step.item))
+        || !itemsInReach(bot).some(s => s.name === nativeFoodId(step.item) && s.count > 0)) return false;
+    if (body?.combatActive && !release(step)) return false;
+    // The owner may have synchronously invalidated the bot or cancelled work.
+    if (this.opts.getBot() !== bot || this.queue[0] !== head || this.queueHolds.fall?.token !== fall
+        || this.holdReason(fall) !== null || this.opts.busyWith?.()) return false;
+    this.opts.diag?.write({lane:'task',event:'queued-rescue-meal',taskId:head.id,
+      msg:'已落脚，原单先吃救急食物，保留其他动作的安全限制',
+      data:{health:bot.health,fall:!!fall,combat:!!body?.combatActive,waitedMs:Date.now()-head.enqueuedAt}});
+    this.pump(fall);
+    // standDown(preempt) intentionally leaves the old suspended owner alone.
+    // Requeue that checkpoint behind the meal without cancelling its identity.
+    if (body?.combatActive && this.frozen?.frozenBy === 'combat') this.resume('combat');
+    return true;
+  }
+
   /** A transient movement owner released the body without holding a queue token. */
   wakeCheckpointQueue(bot: Bot): void {
     if (this.opts.getBot() !== bot || bot._client.state !== 'play' || (bot as Bot & { isAlive?: boolean }).isAlive === false
@@ -5639,12 +5682,12 @@ export class Executor {
   }
 
   /** 队列空着且没在做事就开下一件;身体被战斗占着时闸住(resume 时再泵) */
-  private pump(): void {
+  private pump(mealFall?: QueueHoldToken): void {
     const bot = this.opts.getBot();
     // A disconnected native promise may never return. Its finally belongs to the old Bot,
     // while same-Bot abort/death must still drain before sharing that body's controls.
     if (this.checkpointDrain && this.checkpointDrain.bot !== bot) this.checkpointDrain = null;
-    if (this.stopped || this.task || this.checkpointDrain || this.holdReason() !== null) return;
+    if (this.stopped || this.task || this.checkpointDrain || this.holdReason(mealFall) !== null) return;
     if (this.opts.busyWith?.()) return;
     if (this.queue.some((queued) => queued.checkpointRequest || queued.checkpointContinuation)) {
       const body = this.opts.bodyState?.();
@@ -5683,7 +5726,7 @@ export class Executor {
         data: { resumeFrom: next.resumeFrom, count: next.progress?.count ?? null } });
     }
     this.runningInstances.set(running, bot);
-    void this.run(running, flag).finally(() => {
+    void this.run(running, flag, mealFall).finally(() => {
       this.runningInstances.delete(running);
       this.completeCheckpointDrain(running);
       if (!this.task && this.queue.some((queued) => queued.checkpointRequest || queued.checkpointContinuation)) this.pump();
@@ -5889,8 +5932,9 @@ export class Executor {
   }
 
   /** 各槽合起来的一句冻结理由；都空着为 null。 */
-  private holdReason(): string | null {
-    const bits = Object.values(this.queueHolds).map(hold => hold?.reason).filter(Boolean);
+  private holdReason(mealFall?: QueueHoldToken): string | null {
+    const {environment, fall, external} = this.queueHolds;
+    const bits = [environment?.reason, fall?.token === mealFall ? null : fall?.reason, external?.reason].filter(Boolean);
     return bits.length > 0 ? bits.join('、') : null;
   }
 
@@ -6485,7 +6529,7 @@ export class Executor {
     releaseBody(this.opts.getBot(), 'World 停止', this.opts.diag, 'link');
   }
 
-  private async run(task: RunningTask, flag: AbortFlag): Promise<void> {
+  private async run(task: RunningTask, flag: AbortFlag, mealFall?: QueueHoldToken): Promise<void> {
     const { id } = task;
     // 单步任务的标签就是它的回执:"任务#1「用剪刀右键羊」完成: 剪刀右键了羊"
     // 把同一件事说了两遍。多步任务才需要标签列出全程,好让"受阻于第几件"有参照。
@@ -6724,7 +6768,7 @@ export class Executor {
         if ('dryRun' in call && call.dryRun) trialOrigins.set(i, cellText(bot.entity.position));
         if (ctx.aborted()) return;
         // 环境冻结在步骤边界生效：当前自救步骤可完成，后续步骤等待 resumeAfterEnvironment。
-        const heldBefore = this.holdReason();
+        const heldBefore = this.holdReason(i === 0 && task.rescueMeal ? mealFall : undefined);
         if (heldBefore !== null && this.freezeBeforeStep(task, i, `环境冻结:${heldBefore}`)) return;
         if (staleCommand !== null) {
           const why = `第 ${staleCommand} 步等待命令时执行环境已变化，须重新核对现场`;

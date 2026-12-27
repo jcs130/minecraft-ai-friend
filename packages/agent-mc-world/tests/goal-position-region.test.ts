@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { coordinateGoalPlan, parseGoalPlan, recordGoalJudgment, type GoalProbeContext } from '../core/goal-plan.ts';
+import { coordinateGoalPlan, exactArrivalIssue, goalPlanDoneIssue, parseGoalPlan, recordGoalJudgment, type GoalProbeContext } from '../core/goal-plan.ts';
 
 const dimension = 'minecraft:overworld';
 // A travel destination recorded in live play: 51 x 33 x 61 cells, no block scan.
@@ -109,4 +109,43 @@ it.each(['entity', 'item'])('counts only %s in the complete voxel including its 
   ctx.items = () => [{ item: 'stick', count: 2, position: [-4.01,64.1,7.9] }, { item: 'stick', count: 9, position: [-4,64.1,7.9] }];
   ctx.entities = () => [{ type: 'cow', position: [-4.9,64.5,7.5] }, { type: 'cow', position: [-5.01,64.5,7.5] }];
   expect(coordinateGoalPlan(plan, ctx)).toMatchObject({ ready: true });
+});
+
+describe('exact arrival claims alongside manual inspection', () => {
+  const target='从 (6,-8,5) 螺旋挖到 (-4,21,7)';
+  const arrival='到达指定坐标且通道连续';
+  function manual(action=target, judgment=arrival) {
+    const plan=parseGoalPlan([{do:action, judgment}]);
+    if ('error' in plan) throw Error(plan.error);
+    return plan;
+  }
+  it('keeps the signed destination instead of the start and does not accept its reflection',()=>{
+    const plan=manual();
+    const rejected=recordGoalJudgment(plan,1,'人在（-4，−21，7）岩层上，已打通',100);
+    expect(rejected).toMatchObject({ok:false,incomplete:true,error:expect.stringContaining('高42 格')});
+    expect(plan.steps[0]).toMatchObject({state:'pending',evidence:null});
+    expect(recordGoalJudgment(plan,1,'抵达 (-4,21,7)，现场通道连续',200)).toMatchObject({ok:true});
+    expect(goalPlanDoneIssue(plan)).toBeNull();
+    plan.steps[0]!.evidence={judgedAt:200,note:'人站在 (-4,-21,7) 通道底'};
+    expect(goalPlanDoneIssue(plan)).toContain('reopen');
+  });
+  it('checks a present-tense assertion against the feet cell but never a historical arrival',()=>{
+    const step=manual().steps[0]!;
+    const feet={x:-3.3,y:-20.1,z:7.6};
+    expect(exactArrivalIssue(step,'现在我在[-4,21,7]',feet)).toContain('当前脚下 (-4,-21,7)');
+    expect(exactArrivalIssue(step,'现在我在[-4,21,7]',{...feet,y:21.9})).toBeUndefined();
+    expect(exactArrivalIssue(step,'已抵达 (-4,21,7)，随后离开',feet)).toBeUndefined();
+    expect(exactArrivalIssue(step,'人在 (-3,21,7)')).toContain('不符');
+  });
+  it('leaves approximate destinations, references, multiple places and alternative routes alone',()=>{
+    for (const [action,criterion,note] of [
+      [target,'到达指定坐标附近','人在(-3,21,7)'],
+      [target,'确认矿脉和箱子位置','人在(-3,21,7)'],
+      [target,arrival,'箱子位于(-3,21,7)'],
+      [target,arrival,'原先人在(-3,21,7)，后来抵达指定点'],
+      [target,arrival,'先到(-3,21,7)，已抵达(-4,21,7)'],
+      ['先到 (1,2,3) 再到 (4,5,6)',arrival,'人在(1,2,3)'],
+      ['到 (1,2,3) 或 (4,5,6)',arrival,'人在(4,5,6)'],
+    ] as const) expect(exactArrivalIssue(manual(action,criterion).steps[0]!,note)).toBeUndefined();
+  });
 });

@@ -435,3 +435,21 @@ describe('continuous autonomy after the last goal closes',()=>{
     }finally{detach();h.close();}
   });
 });
+
+it('uses existing cues to expose a confirmed clear board without waking earlier or restoring work', () => {
+  const policy = new IdleReadinessWakePolicy({ initialIdleMs:10_000, retryAfterCueMs:20_000 });
+  const work = { sampledAtMs:10_000, solo:{night:false,afterTask:38} };
+  expect(policy.sample({nowMs:0,ready:true,busy:false})).toBeNull();
+  expect(policy.sample({nowMs:10_000,ready:true,busy:false})).toBe('initial');
+  const line=describeIdleWork(currentIdleWork({idleWork:work},10_000)).join('');
+  expect(line).toContain('#38 已结束，当前目标板为空');
+  expect(line).toContain('单次委托');
+  expect(line).toContain('获准持续自主');
+  expect(policy.sample({nowMs:12_000,ready:true,busy:false})).toBeNull();
+  expect(policy.sample({nowMs:30_000,ready:true,busy:false})).toBe('retry');
+  expect(describeIdleWork(currentIdleWork({idleWork:work},30_000))).toEqual([]);
+  expect(describeIdleWork({sampledAtMs:1,solo:{night:true}})).toEqual([]);
+  expect(describeIdleWork({sampledAtMs:1,solo:{night:true,afterTask:0}})).toEqual([]);
+  const other={...work,parked:{slots:[1],night:true as const}};
+  expect(describeIdleWork(other).join('')).not.toContain('目标板为空');
+});
