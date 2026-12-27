@@ -33,7 +33,7 @@ import { itemMatchesPick, pickMissText, pickTargetOf, pickedText, type PickTarge
 import {
   AUTO_CONTAINER_OPEN_LIMIT, clearStorageMenu, clearStorageWriteFailure, containerStacks,
   findContainers, furnaceDoneAt, furnaceReadings, noContainerNearby, openContainerBlock, openNearbyContainer, reachStorageCell,
-  openWindowGuarded, orderForStow, orderForTake, rememberTakeMiss, takeShortageText, rememberChest, refreshObservedWindow, rememberNonStorageMenu,
+  openWindowGuarded, orderForStow, orderForTake, rememberTakeMiss, takeShortageText, rememberChest, refreshObservedWindow, rememberNonStorageMenu, nextFurnaceOutputWaitMs,
   rememberStorageAccessFailure, rememberStorageWriteFailure, slotStack, smeltPerItemMs,
   BREW_BOTTLE_SLOTS, BREW_FUEL_SLOT, BREW_INPUT_SLOT, BREW_PROP_FUEL, BREW_PROP_TIME,
   brewStandText, potionText, windowProp, WINDOW_SETTLE_MS,
@@ -1679,11 +1679,13 @@ export async function takeFromFurnace(
     const doneAt = furnaceDoneAt(furnace, state.input, block.name, now, bot);
     ctx.chests?.rememberFurnace(dimensionOf(bot), cell, block.name, state, now, doneAt);
     if (!parts.length && state.input && !state.output) {
+      if (call.item && !call.pick && !call.all && doneAt !== null) {
+        rememberTakeMiss(bot, ctx.chests, cell, call.item, now);
+      }
       // One item can be ready long before the whole input stack. Never
       // infer production from occupied slots, or re-submit the smelt.
-      const per = smeltPerItemMs(block.name);
-      const remaining = doneAt === null ? null : doneAt - now - per * (state.input.count - 1);
-      emptyOutput = remaining !== null && remaining > 0 && remaining <= per
+      const remaining = nextFurnaceOutputWaitMs(block.name, state.input.count, doneAt, now);
+      emptyOutput = remaining > 0
         ? `。输出槽空，已读到炉火和进度，按当前速度约 ${Math.ceil(remaining / 1000)} 秒后再核对下一件，不用重复投料`
         : '。输出槽空，未同时确认有效炉火和进度。不要反复取货，先核对配方和燃料';
     }

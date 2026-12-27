@@ -334,6 +334,15 @@ export function furnaceReadings(
   return { fuel, progress, fuelTicks, progressTicks };
 }
 
+/** Derive the next single unit from a measured batch estimate. Never use the
+ * whole batch duration to suppress a read, even with many inputs remaining. */
+export function nextFurnaceOutputWaitMs(block: string, count: number, doneAt: number | null, now: number): number {
+  if (doneAt === null || !Number.isSafeInteger(count) || count < 1) return 0;
+  const per = smeltPerItemMs(block);
+  const remaining = doneAt - now - per * (count - 1);
+  return remaining > 0 && remaining <= per ? remaining : 0;
+}
+
 /** 槽位有料不能证明正在烧炼;估时需要炉火和进度读数同时确认。 */
 export function furnaceDoneAt(
   win: unknown,
@@ -599,22 +608,35 @@ export function clearStorageWriteFailure(bot: Bot, spot: { x: number; y: number;
 // A completed, empty selector is stronger evidence than an old chest note.
 // Key by the actual immutable window reading: any new observation (even in
 // the same millisecond) replaces the record and immediately allows a retry.
-const emptyTakeReads = new WeakMap<Bot, WeakMap<ChestRecord, {item:string; scope:string; at:number}>>();
+const emptyTakeReads = new WeakMap<Bot, WeakMap<ChestRecord, {item:string; scope:string; at:number; until:number}>>();
 export function rememberTakeMiss(bot:Bot, book:ChestBook|undefined, cell:Cell, item:string, now=Date.now()):void {
-  const row = book?.get(dimensionOf(bot),cell);
-  if (!row?.observedAt || row.furnace || row.slots !== 27 && row.slots !== 54
-    || !bot.registry?.itemsByName?.[item] || hasItem(row,item,bot.registry)
+  const row = book?.get?.(dimensionOf(bot),cell);
+  if (!row?.observedAt || !bot.registry?.itemsByName?.[item] || hasItem(row,item,bot.registry)
     || now < row.observedAt || now-row.observedAt > 5_000) return;
+  let until: number;
+  if (row.furnace) {
+    // Only an actual failed withdrawal at this reading starts the wait. A
+    // load reminder for the whole stack is not evidence the output is empty.
+    const {input,output,expectedDoneAt} = row.furnace;
+    if (row.observedAt !== now || !row.name || !FURNACE_KINDS.has(row.name)
+      || !input || output || expectedDoneAt === null) return;
+    const wait = nextFurnaceOutputWaitMs(row.name, input.count, expectedDoneAt, now);
+    if (!wait) return;
+    until = now + wait;
+  } else {
+    if (row.slots !== 27 && row.slots !== 54) return;
+    until = now + 90_000;
+  }
   let reads = emptyTakeReads.get(bot);
   if (!reads) { reads = new WeakMap(); emptyTakeReads.set(bot,reads); }
-  reads.set(row,{item,scope:containerKey(bot,row),at:now});
+  reads.set(row,{item,scope:containerKey(bot,row),at:now,until});
 }
 
 export function takeMissRemaining(bot:Bot, row:ChestRecord | undefined, item:string, now=Date.now()):number {
   const miss = row && emptyTakeReads.get(bot)?.get(row);
   if (!row || !miss || miss.item !== item || miss.scope !== containerKey(bot,row)
     || now < miss.at || hasItem(row,item,bot.registry)) return 0;
-  return Math.max(0,90_000 - (now-miss.at));
+  return Math.max(0,miss.until - now);
 }
 
 /** Give the agent a concrete alternative, not a dump of unrelated slots.

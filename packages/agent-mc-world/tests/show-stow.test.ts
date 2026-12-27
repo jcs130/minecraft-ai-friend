@@ -4,6 +4,7 @@ import { Vec3 } from 'vec3';
 import { fixtureTerrain } from './fixture-terrain.ts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChestBook } from '../core/chests.ts';
+import { takeMissRemaining } from '../core/containers.ts';
 import { skillStow, skillTake, takeFromChestAt, takeFromOpenWindow, takeFromBrewingStand, takeFromFurnace } from '../core/skills-container.ts';
 import { containerReadConfirmed, installInventoryWindowSyncGuard } from '../core/inventory-window-sync.ts';
 import { skillEat } from '../core/skills-craft.ts';
@@ -487,6 +488,28 @@ it.each(['1.21.1','1.21.11'])('keeps the confirmed balance distinct from one wit
   expect(ctx.partial).toHaveBeenCalledTimes(1);
   expect(ctx.partial).toHaveBeenCalledWith(expect.stringMatching(/实际取出 2\/3.*raw_copper×8/));
   expect(ctx.recordDecision).toHaveBeenLastCalledWith(expect.objectContaining({completed:2,remaining:1,retryable:false}));
+});
+
+it.each(['1.21.1', '1.21.11'])('shares a measured empty furnace read only until the next unit on %s', async version => {
+  const s = stockStation(version, [['birch_log', 6], ['coal', 3], null]);
+  const open = s.bot.openFurnace.bind(s.bot);
+  s.bot.openFurnace = async (b: any) => Object.assign(await open(b), {fuel: 0.75, progress: 0.2});
+  const response = await s.run('charcoal', 6);
+  expect(response.error?.message).toContain('8 秒');
+  const row = s.ctx.chests.get('overworld', new Vec3(1,64,0));
+  expect(row.furnace.expectedDoneAt - row.observedAt).toBe(58_000);
+  expect(takeMissRemaining(s.bot, row, 'charcoal', row.observedAt + 6000)).toBe(2000);
+  expect(takeMissRemaining(s.bot, row, 'charcoal', row.observedAt + 8000)).toBe(0);
+  expect(takeMissRemaining(s.bot, row, 'birch_log', row.observedAt)).toBe(0);
+  expect(s.clicks).toHaveLength(0);
+  expect(s.closes).toHaveLength(1);
+});
+
+it('does not turn idle input slots into a withdrawal lock', async () => {
+  const s = stockStation('1.21.11', [['birch_log', 6], ['coal', 3], null]);
+  expect((await s.run('charcoal', 6)).error?.message).toContain('未同时确认');
+  const row = s.ctx.chests.get('overworld', new Vec3(1,64,0));
+  expect(takeMissRemaining(s.bot, row, 'charcoal', row.observedAt)).toBe(0);
 });
 
 // Use real furnace / brewing layouts and Mineflayer's click, echo and close path.
