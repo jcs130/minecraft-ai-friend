@@ -72,7 +72,7 @@ import { normalizeDimension } from './escape.ts';
 import { nativeWorldEpoch, readWorldIdentity, worldDimensionOf } from './world-scope.ts';
 import { InspectionGuard } from './inspection-guard.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
-import { farmingClickCell, isHoeUseItem } from './farming-target.ts';
+import { adjacentFarmFaceHint, farmingClickCell, isHoeUseItem } from './farming-target.ts';
 import { publishViewerCastCommand } from './command-events.ts';
 import { skillGesture } from './skills-social.ts';
 import { skillMenuClick, skillMenuClose, skillSwapHands } from './skills-menu.ts';
@@ -5487,16 +5487,25 @@ export class Executor {
     const bot = this.opts.getBot();
     if (!bot) return null;
     try {
-      const hit = precheckSteps(bot, [...steps], this.precheckDeps(bot)).find(({ index, note }) =>
+      const deps = this.precheckDeps(bot);
+      const hit = precheckSteps(bot, [...steps], deps).find(({ index, note }) =>
         ['use.hoeWrongBlock', 'use.hoeCovered', 'use.seedWrongBlock', 'use.seedFlooded', 'use.soilCell'].includes(note.rule)
         // 之前若已有挖掘、放置等动作，目标方块可能改变，仍交给执行刻判定。
         && steps.slice(0, index).every((step) => step.skill === 'goto'
           || (note.rule === 'use.seedWrongBlock' && step.skill === 'use' && !!step.item
             && isHoeUseItem(step.item))));
       if (!hit) return null;
+      const step = steps[hit.index];
+      let hint = '';
+      if (hit.index === 0 && step.skill === 'use' && step.item && step.at !== undefined
+        && (!step.face || step.face === 'up')) {
+        const cell = deps.resolve(step.at);
+        if (cell) hint = adjacentFarmFaceHint(bot, cell, step.item, deps.protectedRegion);
+      }
       return {
-        text: `第 ${hit.index + 1} 步的目标格已确认不适合耕种：${hit.note.text}。这单未入队；按现场读数修正后可立即提交，不需要等待`,
-        step: steps[hit.index],
+        text: `第 ${hit.index + 1} 步的目标格已确认不适合耕种：${hit.note.text}。这单未入队；`
+          + (hint || '按现场读数修正后可立即提交，不需要等待'),
+        step,
       };
     } catch { return null; }
   }
