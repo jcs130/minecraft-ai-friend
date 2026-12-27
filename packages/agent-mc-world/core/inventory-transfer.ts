@@ -40,6 +40,26 @@ export function planStowTransfer(win: {
   return { count: Math.min(requested, capacity), exact };
 }
 
+function compatibleRoom(target: OrganizationStack | null, stack: OrganizationStack, key: string): number {
+  const limit = inventoryOrganizationLimit(target ?? stack);
+  if (limit === undefined || (target && inventoryOrganizationKey(target) !== key)) return 0;
+  return Math.max(0, limit - (target?.count ?? 0));
+}
+
+/** Station contents can be read-only. Check the live player section before
+ * picking anything up, using exactly the compatibility rule used for clicks. */
+export function stationBagRoom(win: Window, from: number): number {
+  const stack = win.slots[from];
+  if (!stack || win.selectedItem || !(from < win.inventoryStart && win.inventoryEnd <= win.slots.length)) return 0;
+  const key = inventoryOrganizationKey(stack);
+  let room = 0;
+  for (let i = win.inventoryStart; i < win.inventoryEnd; i++) {
+    const dest = win.slots[i];
+    if (dest !== undefined) room += compatibleRoom(dest, stack, key);
+  }
+  return room;
+}
+
 /** Exact source slot and component-compatible destinations; neither type-wide lookup nor variant guessing. */
 export async function transferInventoryStackConfirmed(bot: Bot, win: Window, from: number,
   start: number, end: number, count: number, ctx: SkillContext): Promise<number> {
@@ -65,11 +85,10 @@ export async function transferInventoryStackConfirmed(bot: Bot, win: Window, fro
       if (!cursor || inventoryOrganizationKey(cursor) !== key) throw new SkillBlocked('搬物光标已变化，后续操作停止');
       let into = -1, capacity = 0;
       for (let i = start; i < end; i++) {
-        const target = win.slots[i], limit = inventoryOrganizationLimit(target ?? cursor);
-        if (limit === undefined) continue;
-        if ((!target || inventoryOrganizationKey(target) === key) && limit - (target?.count ?? 0) > 0) {
-          into = i; capacity = limit - (target?.count ?? 0); break;
-        }
+        const target = win.slots[i];
+        if (target === undefined) continue;
+        capacity = compatibleRoom(target, cursor, key);
+        if (capacity > 0) { into = i; break; }
       }
       if (into < 0) throw new SkillBlocked(`目标范围没有兼容空位；已确认移入 ${moved}，剩余未移`, [], 'local',
         'container-full', { status: moved ? 'partial' : 'blocked', completed: moved, remaining: count-moved, unit: 'items' });

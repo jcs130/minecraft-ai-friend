@@ -8,7 +8,7 @@ import { furnaceSources } from './craft-product.ts';
 import { mealExcluded } from './auto-meal.ts';
 import { emergencyTakeGuard } from './emergency-supply.ts';
 import { carriedItemVariant } from './carried-inventory.ts';
-import { planStowTransfer, transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
+import { planStowTransfer, stationBagRoom, transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
 import { assertInventoryClicksReady, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
   isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
@@ -1545,6 +1545,73 @@ function unverifiedWithdrawal(where: string, status?: 'rolled-back' | 'timeout',
       next_safe_read: { tool: 'mc_bag', arguments: {} } });
 }
 
+type StationItem = { name: string; count: number };
+type TakeCall = Extract<SkillCall, { skill: 'take' }>;
+
+function stationTakeLimit(where: string, raw: Bot['currentWindow'], slot: number, source: StationItem,
+  amount: number, output: boolean): SkillBlocked | undefined {
+  const { name, count } = source;
+  if (output && amount < count)
+    return new SkillBlocked(`${where}输出槽有 ${name}×${count}，只要 ${amount} 件，余量无法放回，未取。确需整槽再指定 item:"${name}",count:${count}`,
+      [], 'local', 'target-not-ready');
+  if (raw && stationBagRoom(raw, slot) < amount)
+    return new SkillBlocked(`${where}取 ${name}×${amount} 前背包兼容空间不足或光标非空，未拿起该槽`, [], 'local', 'container-full');
+  return undefined;
+}
+
+/** Native takeInput/takeFuel/takeOutput and putAway consume an entire slot.
+ * Hold one shared budget across all station slots. Only the real window can
+ * split a stack; furnace outputs reject returning a cursor remainder. */
+function stationTake(bot: Bot, ctx: SkillContext, call: TakeCall, window: object, where: string) {
+  const expected = new Map<string, number>();
+  let taken = 0;
+  let limit: SkillBlocked | undefined;
+  const remaining = () => call.all ? Infinity : (call.count ?? 1) - taken;
+  const active = () => !limit && remaining() > 0;
+  const grab = async (slot: number, source: StationItem, read: () => StationItem | null, whole: () => Promise<unknown>,
+    output = false): Promise<number> => {
+    checkAbort(ctx);
+    if (!active()) return 0;
+    const { name, count } = source;
+    const amount = Math.min(count, remaining());
+    const current = bot.currentWindow;
+    const raw = current === window && Array.isArray(current.slots) && Number.isInteger(current.inventoryStart) ? current : null;
+    if (raw ? raw.slots[slot] !== source : amount < count || (current && current !== window) || 'inventoryStart' in window)
+      throw new SkillBlocked('未锁定工作站窗口和槽位，无法安全定量取物，未点击', [], 'local', 'container-window-changed');
+    limit = stationTakeLimit(where, raw, slot, source, amount, output);
+    if (limit) return 0;
+    try {
+      if (raw) await transferInventoryStackConfirmed(bot, raw, slot, raw.inventoryStart, raw.inventoryEnd, amount, ctx);
+      else await whole(); // high-level station adapters without raw slots, whole stack only
+    } catch (error) {
+      if (error instanceof Aborted || isInventoryClickError(error)) throw error;
+      throw unverifiedWithdrawal(where);
+    }
+    const after = read();
+    if (after ? after.name !== name || after.count !== count - amount : amount !== count)
+      throw unverifiedWithdrawal(where);
+    taken += amount;
+    expected.set(name, (expected.get(name) ?? 0) + amount);
+    return amount;
+  };
+  const confirm = async (before: ReadonlyMap<string, number>): Promise<string> => {
+    if (!taken && limit) throw limit;
+    if (!taken) return '';
+    await confirmWithdrawals(bot, ctx, before, expected, where);
+    const short = !!limit || (!call.all && remaining() > 0);
+    const want = call.all ? (limit ? null : taken) : (call.count ?? 1);
+    if (want !== null) ctx.progress?.(taken, want);
+    ctx.recordDecision?.({ status: short ? 'partial' : 'completed', completed: taken,
+      remaining: want === null ? null : want - taken, unit: 'items', retryable: false,
+      ...(short ? { next_safe_read: { tool: 'mc_bag', arguments: { detail: 'slots' } } } : {}) });
+    if (!short) return '';
+    const note = `实际取出 ${taken}${want === null ? '' : '/' + want}；${limit?.message ?? '槽内符合的物品不足'}`;
+    ctx.partial?.(note);
+    return '；' + note;
+  };
+  return { active, grab, confirm };
+}
+
 export async function takeFromFurnace(
   bot: Bot,
   call: Extract<SkillCall, { skill: 'take' }>,
@@ -1571,42 +1638,36 @@ export async function takeFromFurnace(
       && itemMatchesPick(call.pick, stack, bot.registry as never)
     : null;
   const parts: string[] = [];
-  const expected = new Map<string, number>();
+  const transfer = stationTake(bot, ctx, call, furnace, where);
   let leftBehind: string | null = null;
   let pendingInput: string | null = null;
   let emptyOutput = '';
   try {
     await show.beat('open');
     const grab = async (
-      label: string,
-      read: () => { name: string; count: number } | null,
-      out: () => Promise<unknown>,
+      slot: number, label: string, read: () => StationItem | null, out: () => Promise<unknown>,
     ): Promise<void> => {
+      if (!transfer.active()) return;
       const s = read();
       if (!s) return;
       if (pred && !pred(s.name, s as never)) {
         leftBehind = leftBehind ?? `${zhName(s.name)}×${s.count} 不是要取的,留在炉里`;
         return;
       }
-      checkAbort(ctx);
-      const amount = s.count;
-      try { await out(); } catch (error) {
-        if (error instanceof Aborted) throw error;
-        throw unverifiedWithdrawal(where);
-      }
-      if (read()) throw unverifiedWithdrawal(where);
-      parts.push(`${label}${zhName(s.name)}×${amount}`);
-      expected.set(s.name, (expected.get(s.name) ?? 0) + amount);
+      const amount = await transfer.grab(slot, s, read, out, slot === 2);
+      if (!amount) return;
+      const left = read()?.count ?? 0;
+      parts.push(`${label}${zhName(s.name)}×${amount}${left ? `（该槽余${left}）` : ''}`);
       await show.beat('click');
     };
-    await grab('输出槽的', () => furnace.outputItem() ?? null, () => furnace.takeOutput());
+    await grab(2, '输出槽的', () => furnace.outputItem() ?? null, () => furnace.takeOutput());
     const input = furnace.inputItem();
     if (call.all && input) {
       pendingInput = `${zhName(input.name)}×${input.count}`;
       leftBehind = `输入槽还有${pendingInput},原料和燃料留在炉里;要收回请用 take 的 item+count 点名`;
     } else {
-      await grab('没烧完的', () => furnace.inputItem() ?? null, () => furnace.takeInput());
-      await grab('没烧掉的燃料', () => furnace.fuelItem() ?? null, () => furnace.takeFuel());
+      await grab(0, '没烧完的', () => furnace.inputItem() ?? null, () => furnace.takeInput());
+      await grab(1, '没烧掉的燃料', () => furnace.fuelItem() ?? null, () => furnace.takeFuel());
     }
     // 槽位剩什么重新入账;估时还需确认炉火与进度。
     const state = {
@@ -1630,6 +1691,7 @@ export async function takeFromFurnace(
   } finally {
     show.closeWindow(furnace as never, () => furnace.close());
   }
+  const short = await transfer.confirm(before);
   ctx.diag?.write({
     lane: 'skill', event: parts.length === 0 ? 'take-none' : 'take-done', taskId: ctx.taskId,
     msg: `${where}:取走 ${parts.length} 个槽(${parts.join('、') || '空'})`,
@@ -1644,9 +1706,8 @@ export async function takeFromFurnace(
         : `${where}三个槽都是空的,没东西可取`,
     );
   }
-  await confirmWithdrawals(bot, ctx, before, expected, where);
   const head = `从${where}取了:${parts.join('、')}${leftBehind ? `;${leftBehind}` : ''}`;
-  return `${head};包里多了 ${invGains(before, bot).join('、') || '(没读出增量)'}`;
+  return `${head};包里多了 ${invGains(before, bot).join('、') || '(没读出增量)'}${short}`;
 }
 
 export async function takeFromChestAt(
@@ -1916,7 +1977,12 @@ export async function takeFromOpenWindow(
         const amount = Math.min(stack.count, entry.wanted - entry.moved);
         const old = invCountIn(view, pred);
         try {
-          if (entry.pick && stack.count === 1) {
+          if (typeof win.type === 'string' && /^(?:minecraft:)?(?:furnace|smoker|blast_furnace|brewing_stand)$/.test(win.type)) {
+            const limit = stationTakeLimit('当前窗口', win, source, stack, amount, source === 2 && !win.type.endsWith('brewing_stand'));
+            if (limit) { entry.failure = limit.message; break; }
+            entry.attempted = entry.moved + amount;
+            await transferInventoryStackConfirmed(bot, win, source, win.inventoryStart, win.inventoryEnd, amount, ctx);
+          } else if (entry.pick && stack.count === 1) {
             const destination = win.slots.findIndex((it, i) => i >= win.inventoryStart && i < win.inventoryEnd && it === null);
             if (destination < 0) { entry.failure = '背包里没有空格了'; break; }
             entry.attempted = entry.moved + 1;
@@ -2376,7 +2442,7 @@ export async function skillSmelt(
       const f = r.furnace;
       if (!f?.input || f.input.name === input.name) continue;
       if (f.expectedDoneAt !== null && f.expectedDoneAt <= now) continue;
-      busy.set(`${r.x},${r.y},${r.z}`, `(${r.x}, ${r.y}, ${r.z}) 那座输入槽还留着${zhName(f.input.name)}`);
+      busy.set(`${r.x},${r.y},${r.z}`, `(${r.x}, ${r.y}, ${r.z}) 输入槽上次见${zhName(f.input.name)}×${f.input.count}`);
     }
     at = await ensureStation(bot, FURNACE_STATION, ctx, {
       skip: (c) => busy.get(`${c.x},${c.y},${c.z}`) ?? null,
@@ -2962,7 +3028,7 @@ export async function skillBrew(
     + `取货:{"skill":"take","at":[${cell.x},${cell.y},${cell.z}],"all":true}`;
 }
 
-/** 酿造台取货:三个瓶位 + 剩下的材料与燃料,一律 shift 回包里 */
+/** 酿造台取货:三个瓶位、材料与燃料共用同一数量上限 */
 export async function takeFromBrewingStand(
   bot: Bot,
   call: Extract<SkillCall, { skill: 'take' }>,
@@ -2983,27 +3049,22 @@ export async function takeFromBrewingStand(
   const before = invSnapshot(bot);
   const pred: InvPred | null = call.item ? itemPredOf(bot, call.item, call.pick) : null;
   const took: string[] = [];
-  const expected = new Map<string, number>();
+  const transfer = stationTake(bot, ctx, call, win, where);
   let leftBehind: string | null = null;
   try {
     await show.beat('open');
     for (const slot of [...BREW_BOTTLE_SLOTS, BREW_INPUT_SLOT, BREW_FUEL_SLOT]) {
+      if (!transfer.active()) break;
       const s = win.slots[slot];
       if (!s) continue;
       if (pred && !pred(s.name, s as never)) {
         leftBehind = leftBehind ?? `${zhName(s.name)}×${s.count} 不是要取的,留在台里`;
         continue;
       }
-      checkAbort(ctx);
-      const label = potionText(s);
-      const amount = s.count;
-      try { await bot.putAway(s.slot); } catch (error) {
-        if (error instanceof Aborted) throw error;
-        throw unverifiedWithdrawal(where);
-      }
-      if (win.slots[slot]) throw unverifiedWithdrawal(where);
-      expected.set(s.name, (expected.get(s.name) ?? 0) + amount);
-      took.push(label);
+      const amount = await transfer.grab(slot, s, () => win.slots[slot], () => bot.putAway(slot));
+      if (!amount) break;
+      const left = win.slots[slot]?.count ?? 0;
+      took.push(potionText({ ...s, count: amount }) + (left ? `（该槽余${left}）` : ''));
       await show.beat('click');
     }
     const state = {
@@ -3015,11 +3076,11 @@ export async function takeFromBrewingStand(
   } finally {
     show.closeWindow(win as never, () => win.close());
   }
+  const short = await transfer.confirm(before);
   if (took.length === 0) {
     throw new SkillBlocked(`${where}里没有取到东西${leftBehind ? `(${leftBehind})` : '(五个槽都空着)'}`);
   }
-  await confirmWithdrawals(bot, ctx, before, expected, where);
-  return `从${where}取了 ${took.join('、')}${leftBehind ? `;${leftBehind}` : ''}。${lootNote(before, bot)}`;
+  return `从${where}取了 ${took.join('、')}${leftBehind ? `;${leftBehind}` : ''}。${lootNote(before, bot)}${short}`;
 }
 
 /**
