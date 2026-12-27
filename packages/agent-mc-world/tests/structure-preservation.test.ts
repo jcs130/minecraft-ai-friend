@@ -11,14 +11,16 @@ import { skillExcavate, skillTunnel } from '../core/skills-dig.ts';
 import { describeSelfEnclosure } from '../core/travel.ts';
 import { FindObservationCache } from '../core/search-observation.ts';
 import { parseSteps } from '../core/skills.ts';
+import * as tools from '../core/tools.ts';
+import { skillHarvest } from '../core/skills-harvest.ts';
 import { skillCollect, skillFind } from '../core/skills-gather.ts';
 import { WorksBook } from '../core/works.ts';
 import { methodHarness } from './method-harness.ts';
 
 const req = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
 
-function fixture() {
-  const world = methodHarness('1.21.1');
+function fixture(version = '1.21.1') {
+  const world = methodHarness(version);
   const bot = world.bot as unknown as Bot;
   const Blocks = req('prismarine-block')(bot.registry);
   const bag: Array<{ name: string; count: number; type: number; slot: number }> = [];
@@ -69,6 +71,89 @@ function fixture() {
   } as SkillContext;
   return { ...world, bot, ctx, dig, stateId };
 }
+
+it.each(['1.21.1','1.21.11'])('preserves a planted cane root and only harvests the exact upper segment (%s)',async version=>{
+  const h=fixture(version);
+  try {
+    h.set(2,63,0,'sand');
+    h.set(2,63,1,'water');
+    h.set(2,64,0,h.stateId('sugar_cane',{age:15}));
+    const cut=(y:number)=>skillHarvest(h.bot,{skill:'harvest',block:'sugar_cane',at:[2,y,0]},h.ctx);
+    await expect(cut(64)).rejects.toMatchObject({code:'target-not-ready',message:expect.stringContaining('留根')});
+    h.set(2,65,0,h.stateId('sugar_cane',{age:0}));
+    await expect(cut(64)).rejects.toMatchObject({code:'target-not-ready'});
+    expect(h.dig).not.toHaveBeenCalled();
+    expect(await cut(65)).toContain('实际入包 1 个');
+    expect(h.bot.blockAt(new Vec3(2,64,0))?.name).toBe('sugar_cane');
+    expect(h.dig).toHaveBeenCalledTimes(1);
+  } finally { h.close(); }
+});
+
+it.each([false,true])('collects only surplus cane, even with mature=%s',async mature=>{
+  const h=fixture();
+  try {
+    for (const x of [1,3]) h.set(x,64,0,'sugar_cane');
+    h.set(3,65,0,'sugar_cane');
+    const partial=vi.fn();
+    const result=await skillCollect(h.bot,'minecraft:sugar_cane',2,{...h.ctx,partial},false,mature);
+    expect(result).toContain('入包 1 个');
+    expect(result).toContain('留根');
+    expect(partial).toHaveBeenCalledTimes(1);
+    expect(h.dig.mock.calls.map(([b])=>b.position.toArray())).toEqual([[3,65,0]]);
+    await expect(skillCollect(h.bot,'sugar_cane',1,h.ctx)).rejects.toMatchObject({code:'target-not-ready'});
+    expect(h.dig).toHaveBeenCalledTimes(1);
+  } finally {h.close();}
+});
+
+it('distinguishes planted cane roots from protected construction above them', async () => {
+  const h = fixture();
+  const detach = installWorldIdentity(h.bot);
+  try {
+    h.bot._client.emit('login', {worldState: {name: 'test:farm'}});
+    const note = (y: number) => h.ctx.works!.note('overworld', 2, y, 0,
+      {kind: 'built', block: 'sugar_cane', site: null, world: 'test:farm'});
+    const cut = (y: number) => skillHarvest(h.bot, {skill: 'harvest', block: 'sugar_cane', at: [2,y,0]}, h.ctx);
+    h.set(2,64,0,'sugar_cane');
+    note(64);
+    await expect(cut(64)).rejects.toMatchObject({code: 'target-not-ready', message: expect.stringContaining('留根')});
+    expect(await skillFind(h.bot,'sugar_cane',undefined,8,h.ctx)).toContain('留根');
+    h.set(2,65,0,'sugar_cane');
+    expect(await cut(65)).toContain('实际入包 1 个');
+    h.set(2,65,0,'sugar_cane');
+    note(65);
+    await expect(cut(65)).rejects.toMatchObject({code: 'protection-denied'});
+    expect(h.dig).toHaveBeenCalledTimes(1);
+  } finally { detach(); h.close(); }
+});
+
+it('does not mistake a lone cane root for a harvestable source in find',async()=>{
+  const h=fixture();
+  try {
+    h.set(2,64,0,'sugar_cane');
+    const base=await skillFind(h.bot,'sugar_cane',undefined,8,h.ctx);
+    expect(base).toContain('留根');
+    expect(base).toContain('(2, 64, 0)');
+    expect(base).not.toContain('blockAt=');
+    h.set(2,65,0,'sugar_cane');
+    const upper=await skillFind(h.bot,'sugar_cane',undefined,8,h.ctx);
+    expect(upper).toContain('blockAt=(2, 65, 0)');
+    expect(upper).not.toContain('blockAt=(2, 64, 0)');
+  } finally {h.close();}
+});
+
+it('does not cut when support disappears during tool selection',async()=>{
+  const h=fixture();
+  try {
+    h.set(2,64,0,'sugar_cane'); h.set(2,65,0,'sugar_cane');
+    const equip=vi.spyOn(tools,'equipToolFor').mockImplementationOnce(async()=>{
+      h.set(2,64,0,'air');
+    });
+    await expect(skillHarvest(h.bot,{skill:'harvest',block:'sugar_cane',at:[2,65,0]},h.ctx))
+      .rejects.toMatchObject({code:'target-not-ready'});
+    expect(equip).toHaveBeenCalled();
+    expect(h.dig).not.toHaveBeenCalled();
+  } finally {vi.restoreAllMocks();h.close();}
+});
 
 it('shows only visible structural evidence, even with mineral vision deliberately enabled', () => {
   const h = fixture();

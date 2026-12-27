@@ -83,6 +83,14 @@ export function collectVisible(bot: Bot, p: { x: number; y: number; z: number })
   return !hit || ('position' in hit && b.position.equals(hit.position as Vec3));
 }
 
+// Cane grows by adding a segment, not by ripening its base. A single
+// visible segment is not sufficient evidence that a harvest leaves a root.
+function hasVisibleCaneBelow(bot: Bot, p: Vec3): boolean {
+  const below = p.offset(0, -1, 0);
+  return bot.blockAt(below)?.name === 'sugar_cane' && observedBlock(bot, below);
+}
+const keepCane = '甘蔗留根，只采下方能确认还有甘蔗的上节。等长高或另找一丛';
+
 const storageTargets = new Set<string>(CHEST_BLOCKS);
 const takeHint = '这次是采掘，未尝试打开容器。获准取物时用 take 指定 at、item 和 count';
 export function assertExactCollectTarget(bot: Bot, cell: Cell, block: string): void {
@@ -456,7 +464,8 @@ export async function skillCollect(
   if (ids.length === 0) throw new SkillBlocked(categoryScopeText(block) ?? `不认识「${block}」这种方块`);
   // 作物采集默认只收成熟的。模型省略 mature 时也不能把刚长出的幼苗挖掉；
   // 要清除未成熟作物应显式使用精确坐标的 dig，而不是批量 collect。
-  const onlyMature = mature || CROP_MAX_AGE[block] !== undefined;
+  const cane = block === 'sugar_cane';
+  const onlyMature = !cane && (mature || CROP_MAX_AGE[block] !== undefined);
   const sourceHint = DROP_SOURCE_HINT[block];
   const isTarget = (n: string) => ids.some((id) => (bot.registry.blocks as Record<number, { name: string }>)[id]?.name === n);
   const gains = dropNamesOf(bot, ids, tool);
@@ -482,6 +491,7 @@ export async function skillCollect(
   let ranOutProtected = 0;
   let ranOutStructure = 0;
   let ranOutPreserved = 0;
+  let keptCane = false;
   const skippedStructures = new Map<string, string>();
   const rememberStructure = (position: Vec3, key: string): void => {
     skippedStructures.set(`${position.x},${position.y},${position.z}`, key);
@@ -573,6 +583,7 @@ export async function skillCollect(
       const near = !exact && !onlyMature ? bot.findBlocks({matching:ids, maxDistance:5, count:Infinity}).find(p => {
         const candidate = bot.blockAt(p);
         if (!candidate || !bot.canDigBlock(candidate) || !collectVisible(bot,p)) return false;
+        if (cane && !hasVisibleCaneBelow(bot, p)) return false;
         if (isSupport(candidate) || isDirectUnderfoot(p)) return false;
         if (isBlueprintYardApronGround(bot, p, ctx)) return false;
         return !knownProtectedBreakTarget(bot,p)
@@ -583,10 +594,12 @@ export async function skillCollect(
       let protectedVisible = 0;
       let structureVisible = 0;
       let preservedVisible = 0;
+      keptCane = false;
       const retain = (q:Vec3) => {
         if (isSupport(bot.blockAt(q))) return false;
         const structure = blueprintCollectSource(bot, q, ctx);
         if (structure !== null) { structureVisible++; rememberStructure(q, structure); return false; }
+        if (cane && !hasVisibleCaneBelow(bot, q)) { keptCane = true; return false; }
         const preserved = preservedReason(q);
         if (preserved !== null) { preservedVisible++; rememberPreserved(q, preserved); return false; }
         if (knownProtectedBreakTarget(bot, q)) { protectedVisible++; return false; }
@@ -657,6 +670,7 @@ export async function skillCollect(
               [], 'local', 'target-not-ready',
             );
           }
+          if (keptCane) throw new SkillBlocked(keepCane, [], 'local', 'target-not-ready');
           if (onlyMature && noAge > 0) {
             throw new SkillBlocked(`${zhName(block)}没有 age 状态,"只收熟的"用不上;去掉 mature 就照常挖`);
           }
@@ -782,6 +796,12 @@ export async function skillCollect(
         if (!dug) throw new SkillBlocked(capacityStop);
         break;
       }
+      // A neighbour may have removed or obscured the supporting segment while we approached.
+      if (live.name === 'sugar_cane' && !hasVisibleCaneBelow(bot, pos)) {
+        if (!dug) throw new SkillBlocked(keepCane, [], 'local', 'target-not-ready');
+        keptCane = true;
+        break;
+      }
       const mark = countGains();
       checkAbort(ctx);
       await digBlock(bot, live, ctx);
@@ -861,7 +881,7 @@ export async function skillCollect(
     }
     // 部分完成必须显式报告,防止后续步骤误判所需库存已经到齐。
     if (dug < count) {
-      const why = capacityStop ? capacityStop : deferred ? treeWalkHint(deferred) : ranOutStructure > 0
+      const why = capacityStop ? capacityStop : deferred ? treeWalkHint(deferred) : keptCane ? keepCane : ranOutStructure > 0
         ? `剩下看见的 ${ranOutStructure} 处是登记蓝图结构材料`
         : ranOutPreserved > 0
         ? `剩下看见的 ${ranOutPreserved} 处是疑似建筑或关联构件`
@@ -871,7 +891,7 @@ export async function skillCollect(
         ? `熟着的就这些,还有 ${ranOutImmature} 格没长成的留在地里`
         : ranOut ? '近处再没有看得见的了' : '有几块走到跟前就不在了';
       const spent = ranOut && treeSearchTarget(block) ? `。${findEmptyHint(bot, ctx, block, false)}`
-        : ranOut && ranOutImmature === 0 && ranOutStructure === 0 && ranOutPreserved === 0
+        : ranOut && !keptCane && ranOutImmature === 0 && ranOutStructure === 0 && ranOutPreserved === 0
         ? exhaustedMarkNote(bot, ctx, block) : '';
       ctx.partial?.(clipping ? `剪了 ${dug}/${count} 块，实际入包 ${gained} 个；${why}` : `要 ${count} 块只挖到 ${dug} 块`);
       return await finish(`挖了 ${dug} 块${zhName(block)}(要 ${count} 块),入包 ${gained} 个;${why}${spent}${toolTail}${litTail()}`);
@@ -1128,6 +1148,7 @@ export async function skillFind(
   const treeSearch = entityName === null && treeSearchTarget(target);
   const resourceSearch = treeSearch || (entityName === null && resourceFindTarget(bot, ids));
   const structureSearch = resourceSearch && (treeSearch || direction !== undefined);
+  let retainedCane: Vec3 | undefined;
   const deniedSeen = new Set<string>();
   const structureSeen = new Map<string, string>();
   const unverifiedWood = new Set<string>();
@@ -1139,6 +1160,10 @@ export async function skillFind(
   const candidate = (p: Vec3): boolean => {
     if (resourceSearch && knownProtectedBreakTarget(bot, p)) {
       deniedSeen.add(`${p.x},${p.y},${p.z}`);
+      return false;
+    }
+    if (target === 'sugar_cane' && !hasVisibleCaneBelow(bot, p)) {
+      retainedCane ??= p;
       return false;
     }
     if (resourceSearch && ctx.works) {
@@ -1171,6 +1196,7 @@ export async function skillFind(
   const excludedStructure = (p: Vec3): boolean => structureSearch && structureSource(p) !== null;
   const deniedNote = (): string => (deniedSeen.size > 0
     ? `;另看见 ${deniedSeen.size} 处同类方块已知受保护，没有列为采集目标` : '')
+    + (retainedCane ? `;另见甘蔗${cellText(retainedCane)}，未确认下方还有甘蔗，留根不采这格` : '')
     + (failedTree ? ';' + treeWalkHint(failedTree) : '')
     + (unverifiedWood.size > 0
       ? `;另看见 ${unverifiedWood.size} 格木料疑似建筑或未核实天然树冠，collect 会保留` : '')
@@ -1183,6 +1209,7 @@ export async function skillFind(
       const point = new Vec3(...past.at);
       if (treeSearch && (deferredWood.has(cellKeyOf(point)) || unverifiedWood.has(cellKeyOf(point)) || deniedSeen.has(cellKeyOf(point))
         || structureSeen.has(cellKeyOf(point)))) return '';
+      if (target === 'sugar_cane' && retainedCane) return '';
       if ((resourceSearch && knownProtectedBreakTarget(bot, point)) || excludedStructure(point)) return '';
     }
     return findHistoryNote(ctx, target, kind);
@@ -1209,7 +1236,7 @@ export async function skillFind(
   // find resolves exact entity IDs before item names (chicken is also food).
   const targetName = entityName ? zhEntity(entityName) : zhThing(target);
   const searchedName = harvestSearch ? `成熟${targetName}` : targetName;
-  const noFindText = (): string => failedTree ? `没看见其他符合采集条件的${searchedName}`
+  const noFindText = (): string => retainedCane ? '没找到可留根采收的甘蔗' : failedTree ? `没看见其他符合采集条件的${searchedName}`
     : treeSearch ? `没看见符合天然树采集条件的${searchedName}`
     : structureSeen.size > 0
     ? `没看见可作为批量采集来源的${searchedName}`
@@ -1300,7 +1327,7 @@ export async function skillFind(
     if (hits.length === 0) {
       const kind = findKind(null, entityName);
       return finish(
-        `当前观察:在周围 ${radius} 格内${treeSearch ? noFindText() : `没看见${deniedSeen.size > 0 ? '未被标记保护的' : ''}${targetName}`}${capped}${deniedNote()};` +
+        `当前观察:在周围 ${radius} 格内${treeSearch || retainedCane ? noFindText() : `没看见${deniedSeen.size > 0 ? '未被标记保护的' : ''}${targetName}`}${capped}${deniedNote()};` +
           `这只说明当前已加载且视线可达的观察面没有命中,不表示目标不存在` +
           `${historyNote(kind)}。${findEmptyHint(bot, ctx, target, entityName !== null, radius)}`,
         null,

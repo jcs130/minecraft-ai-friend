@@ -1759,7 +1759,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     name: 'collect', target: getResourceActionContract('block'),
     doc: `{"skill":"collect","block":"oak_log","count":3}  采集方块,只挖看得见的——埋在石头里的看不见,得先挖开或者找暴露的。
                                                  加 "buried":true = 看得见但走不过去时,允许挖条路过去(最多 4 次)。
-                                                 作物默认只收 age 到顶的,没长成的留着；mature:true 也可显式写出。
+                                                 有成熟度的作物只收成熟株。甘蔗留根，只采下方仍有甘蔗的上节。
                                                  已开工蓝图中材质已对上的非作物格不作为采集来源。疑似结构先保留，再核对归属和权限。
                                                  collect 不支持 at，带指定坐标时整单拒绝。普通方块精确挖掘用 excavate，单格用 shape:"box" 加两个相同坐标。
                                                  tool 不写=节约耐久;"fastest"=本步最快;物品 id=本步精确指定,都不改长期设置`,
@@ -1777,7 +1777,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     doc: `{"skill":"harvest","block":"wheat","at":[10,64,20],"replant":true} 精确收割这一个成熟作物格并补种；at 是作物格，不是土格。
                                                  补种支持 wheat/carrots/potatoes/beetroots，须事先预留一个种子或对应作物。实际核验成熟度、土壤、掉落与 age=0。
 {"skill":"harvest","block":"oak_log","at":[12,64,20]} 指定格采木或采集；只用步行通路，不挖路，不改采附近同类。
-                                                 未加载、不可见、目标变化、登记建筑或受保护时受阻；不拆登记建筑材料。未成熟作物保留。
+                                                 未加载、不可见、目标变化、登记建筑或受保护时受阻；不拆登记建筑材料。未成熟作物保留。甘蔗指定上节，底节留根。
                                                  取消可能已收割但尚未补种，须读现场后继续，不自动重放。tool 与 collect 相同。`,
     fields: [
       { key: 'block', kind: 'string', required: true, hint: '精确方块英文 id；不接受类别' },
