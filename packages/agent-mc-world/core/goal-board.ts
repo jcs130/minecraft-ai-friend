@@ -1075,7 +1075,8 @@ export function applyGoal(
     }
     const conflict = reducedQuota(hit, op.step - 1, op.judgment);
     if (conflict) return `#${op.slot} 判断没登记：${conflict}。`;
-    const result = recordGoalJudgment(deposit?.plan??hit.plan, op.step, op.judgment, stamp.at);
+    const link = evidence ? { observation: structuredClone(evidence) } : deposit ? { depositId: op.evidenceId } : undefined;
+    const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, op.judgment, stamp.at, link);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
       const probe=hit.plan.steps[op.step-1]?.verify;
@@ -1085,10 +1086,7 @@ export function applyGoal(
     }
     deposit?.commit();
     hit.lastProgressAt = stamp.at;
-    const judgment = hit.plan.steps[op.step - 1].evidence;
-    if (deposit && judgment && 'note' in judgment) judgment.depositId=op.evidenceId;
     onAccepted?.();
-    if (evidence && judgment && 'note' in judgment) judgment.observation = structuredClone(evidence);
     const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';
     return (deposit?'第1步用入箱前随身实测，非当前持有或新采凭证。':'')+`这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${op.judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
   }

@@ -1244,10 +1244,21 @@ function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
 }
 
 /** Old checkpoints retain the original text and can be repaired with reopen. */
+// A criterion belongs to the plan. Repeating it is not a measurement.
+// Only the board can attach a scoped receipt from a validated observation or transfer.
+type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId'>;
+
+function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceiptLink): boolean {
+  if (!step.judgment || receipt?.observation || receipt?.depositId) return false;
+  const key = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '')
+    .replace(/≥/gu, '>=').replace(/≤/gu, '<=').replace(/[.。!]+$/u, '');
+  return key(note) === key(step.judgment);
+}
+
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note));
+  return typeof note === 'string' && (repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note));
 }
 
 export function recordGoalJudgment(
@@ -1255,6 +1266,7 @@ export function recordGoalJudgment(
   stepNumber: number,
   note: string,
   at: number,
+  receipt?: GoalReceiptLink,
 ): { ok: true; completed: number; total: number; next: GoalPlanStep | null } | { ok: false; error: string; incomplete?: true } {
   const index = stepNumber - 1;
   const step = plan.steps[index];
@@ -1320,8 +1332,12 @@ export function recordGoalJudgment(
   if (missing) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步还缺${missing}。保留待办，按真实反馈登记，无需重复邀约` };
   }
+  if (repeatsCriterion(step, trimmed, receipt)) {
+    return { ok: false, incomplete: true, error: '第 ' + stepNumber
+      + ' 步只重复了验收条件，未登记。先核对实际数量或现场结果，有缺口继续做，受阻用 block，不要改写条件重试' };
+  }
   step.state = 'judged';
-  step.evidence = { judgedAt: at, note: trimmed };
+  step.evidence = { ...receipt, judgedAt: at, note: trimmed };
   step.completedAt = at;
   plan.readyAnnounced = false;
   return { ok: true, ...goalPlanSummary(plan) };

@@ -173,3 +173,39 @@ it('does not close an old shortage note or reject a later verified correction', 
   expect(reopenGoalJudgment(plan, 1).ok).toBe(true);
   expect(recordGoalJudgment(plan, 1, '箱子和营火已放置，清点了背包（还差木板×3）', 9).ok).toBe(true);
 });
+
+describe('judgment requires a result separate from the acceptance criterion', () => {
+  const expected = '实际放置至少 8 个方块且高度≥2';
+  const fixture = () => {
+    const plan = parseGoalPlan([
+      { do: '搭平台和柱子', judgment: expected },
+      { do: '插火把', judgment: '该位置出现火把方块' },
+    ]);
+    if ('error' in plan) throw Error(plan.error);
+    return plan;
+  };
+
+  it('rejects a copied requirement without advancing, then allows a measured result', () => {
+    const plan = fixture();
+    for (const note of [expected, ' 实际放置至少８个方块且高度 >= 2。 ']) {
+      expect(recordGoalJudgment(plan, 1, note, 1)).toMatchObject({
+        ok: false, incomplete: true, error: expect.stringContaining('验收条件'),
+      });
+      expect(plan).toEqual(fixture());
+    }
+    expect(recordGoalJudgment(plan, 2, '已看到火把', 2).ok).toBe(false);
+    expect(recordGoalJudgment(plan, 1, '完成 9 格平台，柱高 2 格，已复查', 3)).toMatchObject({ ok: true, completed: 1 });
+    expect(recordGoalJudgment(plan, 2, '该位置出现火把方块', 4)).toMatchObject({ ok: false, incomplete: true });
+    expect(recordGoalJudgment(plan, 2, '现场看到西北角石面有火把', 5)).toMatchObject({ ok: true, completed: 2 });
+  });
+
+  it('does not silently close old copied judgments, or erase their history', () => {
+    const plan = fixture();
+    Object.assign(plan.steps[0], { state: 'judged', completedAt: 1, evidence: { judgedAt: 1, note: expected } });
+    const before = structuredClone(plan);
+    expect(goalPlanDoneIssue(plan)).toContain('reopen');
+    expect(recordGoalJudgment(plan, 2, '实测已点亮', 2).ok).toBe(false);
+    expect(plan).toEqual(before);
+    expect(reopenGoalJudgment(plan, 1)).toMatchObject({ ok: true, completed: 0 });
+  });
+});

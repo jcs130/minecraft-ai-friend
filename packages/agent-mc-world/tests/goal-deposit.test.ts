@@ -123,3 +123,13 @@ it.each(['1.21.1','1.21.11'])('routes %s receipts through the live chest and boa
     expect(w.goalTable().list).toEqual([]);
   } finally { detach(); h.close(); }
 });
+
+it('permits the same wording when the scoped transfer is the independent evidence', () => {
+  const { g, run, send } = fixture();
+  const evidenceId = idOf(send());
+  const milestone = { slot: 1, step: 2, judgment: g.plan.steps[1]!.judgment, evidenceId };
+  expect(run({ milestone: { ...milestone, evidenceId: '0000000000000000' } })).not.toContain('这次登记');
+  expect(run({ milestone })).toContain('这次登记');
+  expect(g.plan.steps[1]!.evidence).toMatchObject({ note: milestone.judgment, depositId: evidenceId });
+  expect(run({ milestone })).toContain('原步骤已登记');
+});
