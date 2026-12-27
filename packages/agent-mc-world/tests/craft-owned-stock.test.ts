@@ -1,6 +1,6 @@
 import {createRequire} from 'node:module';
 import {EventEmitter} from 'node:events';
-import {afterEach, expect, it, vi} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {skillCraft} from '../core/skills-craft.ts';
 import {skillStow,skillTake} from '../core/skills-container.ts';
 import {precheckStep, recipeShortageText} from '../core/precheck.ts';
@@ -456,4 +456,106 @@ it.each([true,false])('carries confirmed batch stock separately from intermediat
     if (synced) expect(report!.text).toContain('oak_planks×0、stick×8');
     else expect(report!.text).not.toContain('oak_planks×0');
   } finally {exec.shutdown();}
+});
+
+describe('named craft after a confirmed reusable item entered the bag', () => {
+  const item = 'crafting_table';
+  const step = {skill:'craft' as const, item, count:1};
+  function equipment(interrupt=false) {
+    const r=rig({oak_planks:8}), reports:TaskReport[]=[];
+    const exec=makeStockExecutor(r,reports);
+    const opts=(exec as any).opts;
+    opts.inventorySynced=()=>true;
+    r.bot.craft.mockImplementation(async()=>{
+      r.slots[9].count -= 4;
+      if (interrupt) exec.suspend('combat');
+      r.slots[10]=new Item(registry.itemsByName.crafting_table.id, (r.slots[10]?.count ?? 0) + 1);
+    });
+    return {...r,reports,exec,opts};
+  }
+
+  it.each([true,false])('blocks a blind second workbench but honors an explicit spare (interrupted=%s)',async interrupted=>{
+    vi.useFakeTimers();
+    const r=equipment(interrupted);
+    try {
+      expect(r.exec.submitDetailed([step],'append').accepted).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      if (interrupted) r.exec.resume();
+      await vi.runAllTimersAsync();
+      expect(r.reports.at(-1)?.kind,r.reports.at(-1)?.text).toBe(interrupted ? 'blocked' : 'done');
+      if(interrupted) expect(r.reports.at(-1)?.steps?.[0].decision).toMatchObject({
+        status:'unknown',completed:null,interruptedStock:{item,before:0,held:1,delta:1}});
+      await vi.advanceTimersByTimeAsync(75_000);
+      const refused=r.exec.submitDetailed([step],'now');
+      expect(refused.accepted,refused.receipt).toBe(false);
+      expect(refused.receipt).toContain('先用现成的');
+      expect(refused.receipt).toContain('"count":2');
+      expect(r.bot.craft).toHaveBeenCalledTimes(1);
+      expect(r.slots[9].count).toBe(4);
+      const extra=r.exec.submitDetailed([{...step,expect:{has:{item,count:2}}}],'append');
+      expect(extra.accepted,extra.receipt).toBe(true);
+    }finally{r.exec.shutdown();}
+  });
+
+  it.each(['consumed','other world','reconnect','expired','reserved','delivery','ledger offline','unsynced'])('does not treat %s stock as available',async mode=>{
+    vi.useFakeTimers();
+    const r=equipment();
+    try{
+      expect(r.exec.submitDetailed([step],'append').accepted).toBe(true);
+      await vi.runAllTimersAsync();
+      expect(r.bot.craft).toHaveBeenCalledTimes(1);
+      if(mode==='consumed') r.slots[10]=null;
+      if(mode==='other world') r.bot.game.dimension='the_nether';
+      if(mode==='reconnect') r.bot.inventory={...r.bot.inventory};
+      if(mode==='expired') await vi.advanceTimersByTimeAsync(181_000);
+      if(mode==='ledger offline') r.opts.deliveryStock=()=>{ throw new Error('unavailable'); };
+      if(mode==='reserved') r.opts.materialFloor=()=>1;
+      if(mode==='delivery') r.opts.deliveryStock=()=>new Map([[item,1]]);
+      if(mode==='unsynced') r.opts.inventorySynced=()=>false;
+      const next=r.exec.submitDetailed([step],'append');
+      expect(next.receipt).not.toContain('先用现成的');
+    }finally{r.exec.shutdown();}
+  });
+  it('rechecks a duplicate queued before the first output arrived and never consumes twice',async()=>{
+    vi.useFakeTimers();
+    const r=equipment();
+    try {
+      expect(r.exec.submitDetailed([step],'append').accepted).toBe(true);
+      const queued=r.exec.submitDetailed([step],'append');
+      await vi.runAllTimersAsync();
+      expect(r.bot.craft).toHaveBeenCalledTimes(1);
+      expect(r.slots[9].count).toBe(4);
+      if(queued.accepted) {
+        expect(r.reports.at(-1)?.kind).toBe('blocked');
+        expect(r.reports.at(-1)?.text).toContain('先用现成的');
+      }
+    } finally{r.exec.shutdown();}
+  });
+
+  it('checks remaining durability before redirecting a repeat sword craft',async()=>{
+    vi.useFakeTimers();
+    const r=rig({cobblestone:4,stick:2}), reports:TaskReport[]=[];
+    const exec=makeStockExecutor(r,reports);
+    Object.assign((exec as any).opts,{inventorySynced:()=>true});
+    const table=new Vec3(.5,64,1.5);
+    Object.assign(r.bot,{findBlocks:()=>[table], blockAt:(pos:Vec3)=>pos.equals(table)
+      ? {name:'crafting_table',type:registry.blocksByName.crafting_table.id,stateId:1,position:pos,boundingBox:'block',getProperties:()=>({})}
+      : {name:'air',stateId:0,position:pos,boundingBox:'empty',getProperties:()=>({})}});
+    const craft={skill:'craft' as const,item:'stone_sword',count:1};
+    r.bot.craft.mockImplementation(async()=>{
+      r.slots[9].count-=2;r.slots[10].count--;
+      r.slots[11]=new Item(registry.itemsByName.stone_sword.id,1);
+    });
+    try{
+      const admission=exec.submitDetailed([craft],'append');
+      expect(admission.accepted,admission.receipt).toBe(true);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(r.bot.craft).toHaveBeenCalledTimes(1);
+      const repeat=exec.submitDetailed([craft],'append');
+      expect(repeat.receipt).toContain('先用现成的');
+      r.slots[11].nbt={type:'compound',value:{Damage:{type:'int',value:130}}};
+      const worn=exec.submitDetailed([craft],'append');
+      expect(worn.accepted,worn.receipt).toBe(true);
+    } finally{exec.shutdown();}
+  });
 });

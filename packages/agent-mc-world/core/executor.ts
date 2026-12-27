@@ -39,7 +39,7 @@ import {
 } from './chests.ts';
 import { worksNote, WorksBook, type WorkHit } from './works.ts';
 import {
-  DRINKABLES, readDurability, readEnchants, readPotionId,
+  DRINKABLES, maxDurabilityOf, readDurability, readEnchants, readPotionId,
   type EnchantRegistry, type ItemEnchant, type ItemLike,
 } from './item-facts.ts';
 import {
@@ -2489,7 +2489,7 @@ interface CraftCheckFailure {
   kind: 'correction';
   rule: 'craft.invalid';
   cause: {
-    code: 'craft.short' | 'craft.unknownItem' | 'craft.conflict' | 'craft.emptyGrid' | 'craft.recipeMissing' | 'eat.notFood';
+    code: 'craft.recentStock' | 'craft.short' | 'craft.unknownItem' | 'craft.conflict' | 'craft.emptyGrid' | 'craft.recipeMissing' | 'eat.notFood';
     /** Zero-based index into the checked steps, not a count of executed steps. */
     step: number;
   };
@@ -2758,6 +2758,7 @@ export class Executor {
   }>();
   /** 位置与移动状态未变时，重复提交同一个单步 goto 的短窗口。 */
   private readonly recentGotoRequests = new Map<string, number>();
+  private readonly recentGear = new Map<string, { start: CraftBaseline; held: number; at: number }>();
   // Only the last failed body action can explain a lossy XYZ -> XY projection.
   // Keep evidence locally, never infer a destination from the wording of a receipt.
   private blockedPoint?: {bot:WeakRef<Bot>; dimension:string; revision:number; time:number; x:number; y:number; z:number};
@@ -3860,7 +3861,59 @@ export class Executor {
     }
     const waitsForPriorTask = mode !== 'now' && !!(this.task || this.frozen ||
       (mode === 'append' && this.queue.length) || this.checkpointDrain);
+    if (!waitsForPriorTask) {
+      const reuse = this.recentGearNote(steps);
+      if (reuse) return craftCheckFailure(0, 'craft.recentStock', reuse);
+    }
     return this.craftStockStartNote(steps, waitsForPriorTask);
+  }
+
+  // A positive bag delta can satisfy a need without proving who crafted
+  // anything. Keep that distinction even across a combat interruption.
+  private rememberReusableCraft(bot: Bot, start: CraftBaseline | undefined, index: number, step: SkillCall): void {
+    if (step.skill !== 'craft' || step.grid || !step.item || step.count !== 1 || !start
+        || this.opts.inventorySynced?.() !== true || this.opts.getBot() !== bot) return;
+    const stock = resumeCraftStock(bot, start, index, this.executionEpoch);
+    if (!stock || stock.delta < 1 || (stock.item !== 'crafting_table' && !maxDurabilityOf(stock.item))) return;
+    this.recentGear.delete(stock.item);
+    this.recentGear.set(stock.item, { start, held: stock.held, at: Date.now() });
+    if (this.recentGear.size > 8) this.recentGear.delete(this.recentGear.keys().next().value!);
+  }
+
+  private recentGearNote(steps: readonly SkillCall[]): string | null {
+    const step = steps[0];
+    if (!this.recentGear.size || steps.length !== 1 || step?.skill !== 'craft' || !step.item || step.grid
+        || step.count !== 1 || this.opts.precheck?.() === false) return null;
+    const bot = this.opts.getBot();
+    if (!bot?.inventory || this.opts.inventorySynced?.() !== true) return null;
+    const name = craftItemDef(bot, step.item)?.name;
+    if (!name) return null;
+    const prior = this.recentGear.get(name);
+    if (!prior) return null;
+    const elapsed = Date.now() - prior.at;
+    const stock = resumeCraftStock(bot, prior.start, prior.start.index, this.executionEpoch);
+    if (elapsed < 0 || elapsed > 180_000 || (stock && stock.held < prior.held)) {
+      this.recentGear.delete(name);
+      return null;
+    }
+    if (!stock) return null;
+    if (step.expect && 'has' in step.expect && step.expect.has.count > stock.held
+        && craftItemDef(bot, step.expect.has.item)?.name === name) return null;
+    let reserved: number;
+    try {
+      // The goal floor may already include the delivery requirement.
+      reserved = Math.max(0, this.opts.materialFloor?.(name) ?? 0, this.opts.deliveryStock?.().get(name) ?? 0);
+    } catch { return null; } // an optional ledger cannot establish free stock
+    const available = bot.inventory.items().reduce((n, stack) => {
+      if (stack.name !== name) return n;
+      const d = readDurability(stack);
+      return n + (d && d.left <= d.max / 4 ? 0 : stack.count);
+    }, 0);
+    if (!(available > reserved)) return null;
+    const need = JSON.stringify({ has: { item: name, count: stock.held + 1 } });
+    return zhName(name) + '（' + name + '）刚有入包记录，当前随身 ' + stock.held
+      + '，扣除预留及低耐久后可用 ' + (available - reserved)
+      + '。先用现成的，未再扣料或记制作进度。若确要另外做一件，在 craft 步里加 expect:' + need + '。';
   }
 
   private craftStockStartNote(steps: readonly SkillCall[], waitsForPriorTask: boolean): CraftCheckFailure | null {
@@ -6609,6 +6662,14 @@ export class Executor {
       this.finish(flag, { kind: 'blocked', text: `${span()}${label()}执行不了:当前没连上服务器。`, taskId: id });
       return;
     }
+    // An accepted duplicate may have waited for the output of a preceding job.
+    if (!task.program && !task.resumeFrom && !task.stepLog.length) {
+      const reuse = this.recentGearNote(task.steps);
+      if (reuse) {
+        this.finish(flag, { kind:'blocked', taskId:id, text: span() + label() + '开工前受阻：' + reuse });
+        return;
+      }
+    }
     // Queued producers may finish with fewer materials than planned. Recheck
     // once the body becomes ours, before the first disposal has happened.
     if (!task.program && !task.resumeFrom && !task.stepLog.length && task.steps[0]?.skill === 'toss') {
@@ -6770,6 +6831,9 @@ export class Executor {
      * `line` 是这一步进结局回执的那一行,断点续做时原样摆回去。
      */
     const land = (i: number, outcome: StepOutcome, why: string | null, line: string, code?: SkillBlocked['code'], decision?: Partial<StepDecision>, result?: string): void => {
+      if (steps[i].skill === 'craft' && (outcome === 'ok' || decision?.interruptedStock)) {
+        this.rememberReusableCraft(bot, task.craftBaseline, i, steps[i]);
+      }
       outcomes.push(outcome);
       const observation = observations.get(i);
       // Successful lifecycle completion can still mean "command not sent" or
@@ -6878,7 +6942,7 @@ export class Executor {
             const stock = resumeCraftStock(bot, task.craftBaseline, i, flag.epoch);
             const change = stock ? (stock.delta > 0 ? '净增' + stock.delta : stock.delta < 0 ? '净少' + -stock.delta : '无净增') : '';
             const why = (stock ? zhName(stock.item) + '随身 ' + stock.before + '→' + stock.held + '（' + change + '），'
-              : '库存变化未核实，') + '合成被打断，未重做。无法确认产出，按现存量补缺，别整单重做。';
+              : '库存变化未核实，') + '合成被打断，未重做。不能确认是谁产出的；先扣预留，现有够用就不再合成，只补差额。';
             const line = stepLabel(i) + ' ' + why;
             land(i, 'fail', why, line, undefined, {
               status: 'unknown', reason: 'craft-interrupted', retryable: false, completed: null, remaining: null,
