@@ -1,7 +1,45 @@
 import { describe, expect, it, vi } from 'vitest';
 import { coordinateGoalPlan, exactArrivalIssue, goalPlanDoneIssue, parseGoalPlan, recordGoalJudgment, type GoalProbeContext } from '../core/goal-plan.ts';
 
+import { applyGoal, parseGoal, type GoalTable } from '../core/goal-board.ts';
+
 const dimension = 'minecraft:overworld';
+describe('revising block evidence to a position', () => {
+  const site={source:'position',dimension,region:[[5,63,8],[9,66,10]]};
+  const first={do:'放置工作台',verify:{source:'block',is:'crafting_table',at:[6,64,9]}};
+  const build={do:'在工作台旁边放一张床',verify:{source:'block',is:'white_bed',at:[7,64,9]}};
+  const position={do:build.do,verify:site};
+  function board() {
+    const state:GoalTable={list:[]};
+    const act=(args:Record<string,unknown>)=>{
+      const op=parseGoal(args,state,dimension);
+      if ('error' in op) throw Error(op.error);
+      return applyGoal(state,op,{at:40,day:1,realTime:'test'});
+    };
+    const text='布置营地';
+    act({add:{text,plan:[first,build]}});
+    const change=(plan:unknown[],label=text)=>act({revise:{
+      slot:1,expectedRevision:1,text:label,plan,reason:'调整落点',
+    }});
+    return {state,change};
+  }
+  it('retains the original proof without mutating the goal even when steps move',()=>{
+    const {state,change}=board(),before=structuredClone(state);
+    for (const steps of [[first,position],[position,first]]) {
+      expect(change(steps)).toMatch(/未修订.*white_bed.*position.*本人.*block/);
+      expect(state).toEqual(before);
+    }
+  });
+  it.each(['relocate','split','travel','new subject'])('allows a real %s change',mode=>{
+    const {state,change}=board();
+    if (mode==='relocate') change([first,{...build,verify:{...build.verify,at:[8,64,9]}}]);
+    if (mode==='split') change([first,position,{...build,do:'复查白床'}]);
+    if (mode==='travel') change([first,{do:'去工作台旁',verify:site}]);
+    if (mode==='new subject') change([position],'确认能走到这个位置');
+    expect(state.list[0].revision).toBe(2);
+  });
+});
+
 // A travel destination recorded in live play: 51 x 33 x 61 cells, no block scan.
 const region = [[-610, 40, -510], [-560, 72, -450]];
 

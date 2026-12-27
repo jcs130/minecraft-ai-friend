@@ -59,6 +59,22 @@ describe('nearby camp rest',()=>{
     expect(bot.sleep).toHaveBeenCalledOnce();
     expect(bot.listenerCount('sleep')).toBe(before);
   });
+  it.each([
+    ["it's not night and it's not a thunderstorm",'夜间'],
+    ['the bed is occupied','占用'],
+    ['there are monsters nearby','怪物'],
+    ["there's only half bed",'朝向'],
+    ['wrong block : not a bed block','目标格'],
+    ['already sleeping','醒来'],
+  ])('keeps pre-click refusals local (%s)',async(message,detail)=>{
+    const {bot}=fixture();
+    bot.sleep.mockRejectedValueOnce(new Error(message));
+    const error=await useOnce(bot,{skill:'use',sleep:true,at:[1,64,0]},{aborted:()=>false} as any).catch(e=>e);
+    expect(error).toMatchObject({code:'target-not-ready'});
+    expect(error.message).toContain(detail);
+    expect(error.message).toContain('未点击');
+    expect(bot.sleep).toHaveBeenCalledOnce();
+  });
   it('honors a server override and never clicks a replaced block',async()=>{
     const {bot,wire,bed}=fixture();
     const call={skill:'use',sleep:true,at:[1,64,0]} as const;

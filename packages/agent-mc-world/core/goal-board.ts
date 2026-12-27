@@ -750,13 +750,35 @@ function carriedRouteCheck(goal: MinecraftGoal, edit: Extract<GoalOp,{kind:'revi
   return {item:check.item,required:check.count.n,check};
 }
 
-// Compare the requested plan, not runtime observations attached to it. A
-// changed rationale or current revision is not a new step or a new attempt.
-function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
+function sameSubject(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
   if (edit.restartAttempt || goal.text !== edit.text) return false;
   for (const field of ['blueprint','target','projectId','siteId','structureId'] as const) {
     if (edit[field] !== undefined && edit[field] !== (goal[field] ?? null)) return false;
   }
+  return true;
+}
+
+// A location check measures the character. It cannot replace a measured
+// block in an otherwise identical step. Retargeting a block, splitting off
+// a travel step, and explicitly changing the objective remain possible.
+function lostBlockCheck(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>) {
+  if (!sameSubject(goal, edit)) return;
+  for (const [index, step] of edit.plan.steps.entries()) {
+    if (!step.verify?.length || !step.verify.every(p => p.source === 'position')) continue;
+    const original = goal.plan.steps.filter(s => s.do === step.do);
+    if (original.length !== 1) continue;
+    const block = original[0].verify?.find(p => p.source === 'block');
+    if (block?.source !== 'block') continue;
+    const targetKept = edit.plan.steps.some(s => s.verify?.some(p =>
+      p.source === 'block' && p.is === block.is && p.at.every((n,i)=>n===block.at[i])));
+    if (!targetKept) return { step: index + 1, block };
+  }
+}
+
+// Compare the requested plan, not runtime observations attached to it. A
+// changed rationale or current revision is not a new step or a new attempt.
+function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
+  if (!sameSubject(goal, edit)) return false;
   if (edit.progress === null && goal.progress != null) return false;
   if (edit.progress && (edit.progress.current !== goal.progress?.current ||
       edit.progress.total !== undefined && edit.progress.total !== (goal.progress?.total ?? null) ||
@@ -909,6 +931,8 @@ export function applyGoal(
     if(op.restartAttempt && (hit.blueprint || !confirmedNewAttempt?.trim() || confirmedNewAttempt.length>160
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
+    const lost=lostBlockCheck(hit,op);
+    if (lost) return `#${op.slot} 未修订：第${lost.step}步仍需核对 ${lost.block.is}。position 只核对本人到达，不能证明方块。换位置请保留 source:"block" 和 is，用实测格更新 at。若只改为赶路，请同步改写步骤。`;
     const retained=carriedRouteCheck(hit,op,items);
     let plan=op.plan;
     if (retained) {
