@@ -230,7 +230,7 @@ import {
 import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-blueprint.ts';
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
-import { observedOutput, unresolvedOutput } from './goal-output.ts';
+import { netYieldAction, observedNetYield, observedOutput, reportedNetYield, unresolvedOutput } from './goal-output.ts';
 import { GoalTaskReviews } from './goal-task-review.ts';
 import { placementJudgmentIssue } from './goal-placement.ts';
 
@@ -9997,6 +9997,20 @@ export class MinecraftWorld implements World {
             return '#' + goal.slot + ' 验收未通过：缺少本次计划、当前世界的天然 ' + sight
               + ' 目击。出发或查找结束都不代表发现。到候选林地后用 find target=' + sight
               + ' 核实。当前未见时换地点或记录受阻，勿在原地反复搜。';
+          }
+          const yieldAction = registered.state === 'pending' && netYieldAction(registered);
+          if (yieldAction) {
+            const amount = reportedNetYield(op.judgment);
+            let since = Math.max(goal.at, goal.revisionStartedAt ?? 0);
+            for (const other of goal.plan.steps) {
+              if (other.state === 'judged' && other.completedAt != null && netYieldAction(other) === yieldAction)
+                since = Math.max(since, other.completedAt + 1);
+            }
+            if (!amount || !bot || !observedNetYield(this.taskReadouts?.values() ?? [], since, Date.now(),
+                worldDimensionOf(bot), yieldAction, amount)) {
+              return '#' + goal.slot + ' 验收未通过：本步要求' + (yieldAction === 'fish' ? '钓获' : '收割')
+                + '净增，缺少本次同世界对应动作的实收数量。旧库存、取箱和尝试不算。无收获先用 block 保留进度，有收获按实际净增核对。';
+            }
           }
           const output = registered.state === 'pending' && inventoryOutput(registered, bot?.registry?.itemsByName);
           if (output) {

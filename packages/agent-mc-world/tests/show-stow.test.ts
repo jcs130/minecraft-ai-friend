@@ -5,7 +5,7 @@ import { fixtureTerrain } from './fixture-terrain.ts';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChestBook } from '../core/chests.ts';
 import { takeMissRemaining } from '../core/containers.ts';
-import { skillStow, skillTake, takeFromChestAt, takeFromOpenWindow, takeFromBrewingStand, takeFromFurnace } from '../core/skills-container.ts';
+import { skillSmelt, skillStow, skillTake, takeFromChestAt, takeFromOpenWindow, takeFromBrewingStand, takeFromFurnace } from '../core/skills-container.ts';
 import { containerReadConfirmed, installInventoryWindowSyncGuard } from '../core/inventory-window-sync.ts';
 import { skillEat } from '../core/skills-craft.ts';
 import { Aborted } from '../core/skill-context.ts';
@@ -561,6 +561,55 @@ function stockStation(version: string, slots: Array<[string, number] | null>, br
   return { bot, ctx, clicks, closes, run, slot: (i: number) => win.slots[i]?.count ?? 0,
     bag: (item: string) => bot.inventory.count(bot.registry.itemsByName[item].id, null) };
 }
+
+it.each(['1.21.1', '1.21.11'])('keeps both sides of a short furnace take and names the recoverable input on %s', async version => {
+  const s = stockStation(version, [['salmon',1], null, ['cooked_salmon',1]]);
+  const result = await s.run('cooked_salmon',2);
+  expect(result.value).toContain('实际取出 1/2');
+  const brief = s.ctx.partial.mock.calls[0][0] as string;
+  expect(brief).toContain('cooked_salmon×1');
+  expect(brief).toContain('输入槽 salmon×1');
+  expect(brief).toContain('燃料槽空');
+  expect(brief).toContain('"skill":"take","at":[1,64,0],"item":"salmon","count":1');
+  expect([s.slot(0),s.bag('salmon'),s.bag('cooked_salmon')]).toEqual([1,0,1]);
+  expect(s.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({completed:1,remaining:1,retryable:false}));
+  const before = s.clicks.length;
+  const tryNext = (at?: [number,number,number],item='salmon') => settled(skillSmelt(s.bot,item,1,'stick',s.ctx,at));
+  const again = await tryNext([1,64,0]);
+  expect(again.error?.message).toContain('上次见输入槽 salmon×1');
+  expect(again.error?.message).toContain('有权');
+  expect((await tryNext([2,64,0])).error?.message).not.toContain('上次见输入槽');
+  expect((await tryNext([1,64,0],'cod')).error?.message).not.toContain('上次见输入槽');
+  expect((await tryNext()).error?.message).not.toContain('上次见输入槽');
+  s.bot.game.dimension = 'the_nether';
+  expect((await tryNext([1,64,0])).error?.message).not.toContain('上次见输入槽');
+  expect(s.clicks).toHaveLength(before);
+  expect(s.closes).toEqual([12]);
+});
+
+it.each(['1.21.1','1.21.11'])('uses the next unit, not an early withdrawal, for a hot short take on %s', async version => {
+  const s = stockStation(version, [['salmon',2], null, ['cooked_salmon',1]]);
+  const open = s.bot.openFurnace.bind(s.bot);
+  s.bot.openFurnace = async (b: any) => Object.assign(await open(b), {fuel:0.9,progress:0.2});
+  await s.run('cooked_salmon',3);
+  const brief = s.ctx.partial.mock.calls[0][0] as string;
+  expect(brief).toContain('实际取出 1/3');
+  expect(brief).toContain('输入槽 salmon×2');
+  expect(brief).toContain('8 秒');
+  expect(brief).not.toContain('"skill":"take"');
+  expect([s.slot(0),s.bag('salmon'),s.bag('cooked_salmon')]).toEqual([2,0,1]);
+});
+
+it('does not advise withdrawing raw goods on a missing fire reading with fuel still in the furnace', async () => {
+  const s = stockStation('1.21.11', [['salmon',1], ['coal',5], ['cooked_salmon',1]]);
+  const result = await s.run('cooked_salmon',2);
+  expect(result.value).toContain('实际取出 1/2');
+  const brief = s.ctx.partial.mock.calls[0][0] as string;
+  expect(brief).toContain('输入槽 salmon×1');
+  expect(brief).not.toContain('"skill":"take"');
+  expect(brief).not.toContain('燃料槽空');
+  expect(s.slot(1)).toBe(5);
+});
 
 it.each(['1.21.1', '1.21.11'])('quantitative take caps station inputs and leaves other slots alone on %s', async version => {
   for (const [item, count] of [['cobblestone', 2], ['rotten_flesh', 8]] as const) {

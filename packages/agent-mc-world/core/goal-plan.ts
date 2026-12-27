@@ -1,4 +1,4 @@
-import { sightingDenied, unresolvedOutput } from './goal-output.ts';
+import { netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, unresolvedOutput } from './goal-output.ts';
 import { diffBlueprint } from './blueprint-plan.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
 import { GEAR_SLOT_INDEX } from './gear-slots.ts';
@@ -1259,7 +1259,7 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note));
+  return typeof note === 'string' && (repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
 }
 
 export function recordGoalJudgment(
@@ -1326,6 +1326,14 @@ export function recordGoalJudgment(
     '第 '+stepNumber+' 步回执仍有数量缺口，保留待办，补齐随身数量再核验。'};
   if (shortageContradictsStep(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执说明当前材料仍缺，未满足「够用/足够」条件；保留待办，先用 block 记录缺料阻碍并核对随身与已观察箱子库存（取用箱内物品前须确认归属），补齐后再登记` };
+  }
+  if (netYieldAction(step) && !reportedNetYield(trimmed)) {
+    return { ok: false, incomplete: true, error: '第 ' + stepNumber
+      + ' 步要求实收净增，请按实际新增数量核实。有阻碍先用 block 保留进度，不能用一次尝试或旧库存结案' };
+  }
+  if (pendingSiteDelivery(step, trimmed)) {
+    return { ok: false, incomplete: true, error: '第 ' + stepNumber
+      + ' 步要求在目的地安放。途中暂存不算送达；保留物品位置，受阻用 block，抵达后按实际放置位置核验' };
   }
   if (unconfirmedDelivery(step,trimmed)) return {ok:false,incomplete:true,error:
     '第 '+stepNumber+' 步缺实际交接结果。离线、备齐、发出消息或只见物品丢出均不能当作签收。保留约定，先补足剩余用料，等对方在场再核实，期间可做其他事。'};
