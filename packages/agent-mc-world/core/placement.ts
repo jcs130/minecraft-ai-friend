@@ -11,7 +11,7 @@ import { Vec3 } from 'vec3';
 import { chestBlockName, matchItemName, matchMaterialName } from './chests.ts';
 import { blockStateItem, cropPlantingItem } from './blueprint-registry.ts';
 import { BLOCK_FACES, FACE_NAMES, cellOnFace, resolveAnchors, type BlockFace, type Cell } from './geometry.ts';
-import { bodyInWater, droppedStackOf, isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
+import { bodyInWater, droppedStackOf, hazardTouch, isDark, isNight, pocketScan, sampleLight } from './terrain.ts';
 import {
   AIR_NAMES, BUILD_CELL_CAP, FACE_TRY_ORDER, LIQUIDS, NO_PLACE_REFERENCE, PLACE_REACH, blockAtCell, cellKeyOf,
   cellText, chebyshev, dimensionOf, feetOf, isReplaceableClutter, isVanillaPlaceReplaceable, nearLavaAt, refCellOf, shapeCells, skyBlocked, solidAt,
@@ -24,7 +24,8 @@ import { zhName } from './names.ts';
 import { breakPermissionNote, digBlock, dryLanding, gotoGoal, gotoGoalOnce, GoalVisibleBlockReach, reachCell, walkOnlyPath, Wedged, withParkourSuspended } from './travel.ts';
 import { placementApproach, PlacementRouteBlocked } from './placement-approach.ts';
 import { approachContainer, ContainerWaterApproachBlocked } from './container-water-footing.ts';
-import { INVENTORY_SLOTS, invCount, type InvItem } from './inventory.ts';
+import { INVENTORY_SLOTS, heldInventoryCursor, invCount, type InvItem } from './inventory.ts';
+import type { ItemLike } from './item-facts.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { forgetPlaced } from './placed-ledger.ts';
 import { contentsText, type PlaceCall, zhErrorText } from './receipt.ts';
@@ -34,7 +35,7 @@ import { type PositionXYZ } from './blueprint.ts';
 import { assessScaffoldMaterials, BUILD_MODE_PATH_SCAFFOLDS, isBuildModePathScaffold } from './scaffold-material.ts';
 import { isBuildModePathGuardActive } from './pathfinder-perf.ts';
 import { captureTemporaryScaffoldScope, isAnyTemporaryScaffoldCell, prepareTemporaryScaffoldPlacement, recordTemporaryScaffold } from './temporary-scaffold.ts';
-import { canClickBlockFace, currentEyeHeight, interactionBlockVisible } from './perception-sight.ts';
+import { canClickBlockFace, currentEyeHeight, interactionBlockVisible, observedBlock } from './perception-sight.ts';
 import { isGroundedFacilityBlock } from './block-facilities.ts';
 export { GROUNDED_FACILITY_BLOCKS, isGroundedFacilityBlock } from './block-facilities.ts';
 import { flightState } from './flight.ts';
@@ -473,6 +474,54 @@ export function permittedStockFor(
     ? `随身另有可垫候选 ${alternatives.join('、')}，${scaffoldChangeHint(alternatives)}`
     : '可用 mc_bag {detail:"slots"} 核对随身槽位；若材料在随身容器里，先开容器并取到随身槽再用。存取步骤见 mc_help {skill:"take"}';
   return { why: `${missing}；本处未发起放置，区域放置权限未由此核实。${next}` };
+}
+
+/** A straight tower consumes one block per step. Only reject a known deficit
+ * over visible air. A nearer ceiling may drop new support on the way up. */
+export function towerStockGap(bot: Bot, ctx: SkillContext, feet: Cell, remaining: number): string | undefined {
+  if (!Number.isSafeInteger(remaining) || remaining < 2 || ctx.escape?.active
+      || bot.game?.gameMode === 'creative' || bot.entity?.onGround !== true
+      || bot.currentWindow || !bot.inventory?.items || bot.health <= 10 || !bot.registry?.blocksByName
+      || !inventoryReadConfirmed(bot) || ctx.inventorySynced?.() === false || heldInventoryCursor(bot)
+      || siteAtCell(ctx, feet)) return;
+  const names = scaffoldNames(ctx, bot);
+  if (!names?.length) return;
+  const amounts = new Map<string, number>();
+  const custom = new Set<string>();
+  for (const item of bot.inventory.items()) {
+    const variant = item as ItemLike;
+    if (variant.nbt || variant.componentMap?.size || variant.components?.length) custom.add(item.name);
+    if (!Number.isSafeInteger(item.count) || item.count < 0) return;
+    if (item.count) amounts.set(item.name, (amounts.get(item.name) ?? 0) + item.count);
+  }
+  const selected = names.filter(n => amounts.has(n));
+  const count = (n: string) => amounts.get(n) ?? 0;
+  const available = selected.reduce((sum, n) => sum + count(n), 0);
+  // Bound ray work for long shafts. Fall back to the existing stepwise
+  // checks whenever movement or new drops could materially change the result.
+  if (available >= remaining || available >= 16 || bodyInWater(bot)) return;
+  const danger = hazardTouch(bot);
+  if (danger.touching || danger.submerged || danger.onFire) return;
+  for (let dy = 1; dy <= available + 2; dy++) {
+    const p = { ...feet, y: feet.y + dy };
+    if (!observedBlock(bot, p) || !AIR_NAMES.has(blockAtCell(bot, p)?.name ?? '')) return;
+  }
+  // Preserve the specific reservation error. Never acquire a placement permit.
+  const allowed = (n: string) => ctx.previewResourcePlacement?.(n)?.ok !== false;
+  if (selected.some(n => !allowed(n))) return;
+  const extra = isBuildModePathGuardActive(bot) ? [] :
+    assessScaffoldMaterials([...amounts.keys()], bot.registry).accepted
+      .filter(n => !names.includes(n) && !custom.has(n) && allowed(n)).sort((a,b) => count(b) - count(a)).slice(0,4);
+  const missing = remaining - available;
+  const short = missing - extra.reduce((sum,n) => sum + count(n), 0);
+  const other = extra.length
+    ? '名单外 ' + extra.map(n => n + '×' + count(n)).join('、')
+      + (short > 0 ? '，连这些也用上仍差 ' + short + '。' : '，确认可消耗才考虑追加，别覆盖原名单。')
+    : '';
+  return '还需垫 ' + remaining + ' 格，名单内随身 ' + available + '，至少差 ' + missing + '。' + other
+    + '仅按现有库存，未计途中掉落。'
+    + '原地重试不会补料。先补材料或找出口，只需部分高度就缩短目标。'
+    + (!available && !extra.length ? '可查 mc_bag {"detail":"storage"}；若材料在随身容器里，先开容器并取到随身槽再用。' : '');
 }
 
 function scaffoldChangeHint(candidates: readonly string[]): string {

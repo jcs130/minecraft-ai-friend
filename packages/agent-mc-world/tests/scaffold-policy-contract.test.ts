@@ -3,7 +3,9 @@ import { expect, it, vi } from 'vitest';
 import type { Bot } from 'mineflayer';
 import type { SkillContext } from '../core/skill-context.ts';
 import { assessScaffoldMaterials } from '../core/scaffold-material.ts';
-import { scaffoldNames, permittedStockFor } from '../core/placement.ts';
+import { Vec3 } from 'vec3';
+import { skillTunnel } from '../core/skills-dig.ts';
+import { scaffoldNames, permittedStockFor, towerStockGap } from '../core/placement.ts';
 import { defaultPolicy, FALLBACK_DEFAULTS, renderPolicy, renderPolicyEnv } from '../core/policy.ts';
 
 const require = createRequire(import.meta.url);
@@ -92,4 +94,89 @@ it('links the take guide only when carried scaffold materials are actually missi
   expect(permittedStockFor(bot, ['cobblestone'], '垫脚', ctx).why).toContain('mc_help {skill:"take"}');
   expect(permittedStockFor(bot, ['cobblestone'], '垫脚', { ...ctx, inventorySynced: () => false }).why)
     .not.toContain('mc_help');
+});
+
+function ascent(version: string, allowed: string[], items: Array<[string, number]>) {
+  const r = createRequire(require.resolve('mineflayer'))('prismarine-registry')(version);
+  const { bot, ctx, settings } = rig(allowed);
+  const stock = items.map(([name,count])=>({name,count,type:r.itemsByName[name].id}));
+  const at = vi.fn((p: Vec3) => {
+    const name = p.y < 64 || p.y === 75 ? 'stone' : 'air';
+    return {...r.blocksByName[name], type:r.blocksByName[name].id, position:p, getProperties:()=>({})};
+  });
+  const effect = vi.fn(()=>{throw new Error('unexpected side effect');});
+  Object.assign(bot,{registry:r,entity:{position:new Vec3(.5,64,.5),onGround:true,height:1.8},
+    game:{dimension:'overworld', gameMode:'survival'}, health:20, food:20, entities:{}, players:{},
+    inventory:{items:()=>stock,slots:Array(46).fill(null)},blockAt:at,equip:effect,dig:effect,placeBlock:effect,setControlState:effect});
+  Object.assign(ctx,{aborted:()=>false,escape:{active:false},permitResourcePlacement:effect});
+  return {bot,ctx,settings,stock,at,effect};
+}
+
+it.each(['1.21.1','1.21.11'])('a short stack must not replace the entire list or strand a tower climb (%s)', async version=>{
+  const r=ascent(version,['dirt','cobblestone','oak_planks'],[['white_wool',3]]);
+  const call={skill:'tunnel' as const,at:[0,78,0] as [number,number,number]};
+  const pre=await skillTunnel(r.bot,{...call,dryRun:true},r.ctx);
+  expect(pre).toContain('还需垫 14 格');
+  expect(pre).toContain('white_wool×3');
+  expect(pre).toContain('仍差 11');
+  expect(pre).not.toContain('示例 mc_policy');
+  await expect(skillTunnel(r.bot,call,r.ctx)).rejects.toMatchObject({code:'resource-unavailable',
+    message:expect.stringContaining('仍差 11')});
+  expect(r.settings.scaffold).toEqual(['dirt','cobblestone','oak_planks']);
+  r.settings.scaffold=['white_wool'];
+  await expect(skillTunnel(r.bot,call,r.ctx)).rejects.toMatchObject({code:'resource-unavailable',
+    message:expect.stringContaining('名单内随身 3，至少差 11')});
+  expect(r.effect).not.toHaveBeenCalled();
+  expect(r.stock[0].count).toBe(3);
+});
+
+it('counts mixed types across stacks once, permits a shorter explicit climb, and rechecks stock',()=>{
+  const r=ascent('1.21.11',['dirt','minecraft:dirt','cobblestone'],[['dirt',1],['dirt',2],['cobblestone',2]]);
+  const from={x:0,y:64,z:0};
+  expect(towerStockGap(r.bot,r.ctx,from,7)).toContain('名单内随身 5，至少差 2');
+  expect(towerStockGap(r.bot,r.ctx,from,5)).toBeUndefined();
+  r.stock[0].count=3;
+  expect(towerStockGap(r.bot,r.ctx,from,7)).toBeUndefined();
+  expect(r.effect).not.toHaveBeenCalled();
+});
+
+it('does not invent supplies, suppress salvage, or override emergency and unknown states',()=>{
+  const r=ascent('1.21.1',['dirt'],[['dirt',3],['sand',25],['chest',14]]);
+  const from={x:0,y:64,z:0};
+  const gap=(patch={})=>towerStockGap(r.bot,{...r.ctx,...patch},from,14);
+  expect(gap()).toContain('至少差 11');
+  expect(gap()).not.toMatch(/sand|chest|示例 mc_policy/);
+  expect(gap({inventorySynced:()=>false})).toBeUndefined();
+  expect(gap({escape:{active:true}})).toBeUndefined();
+  Object.assign(r.bot.entity,{isInWater:true});
+  expect(gap()).toBeUndefined();
+  Object.assign(r.bot.entity,{isInWater:false});
+  r.bot.health=6;
+  expect(gap()).toBeUndefined();
+  r.bot.health=20;
+  expect(gap({previewResourcePlacement:()=>({ok:false})})).toBeUndefined();
+  Object.assign(r.bot.game,{gameMode:'creative'});
+  expect(gap()).toBeUndefined();
+  Object.assign(r.bot.game,{gameMode:'survival'});
+  Object.assign(r.bot.entity,{onGround:false});
+  expect(gap()).toBeUndefined();
+  Object.assign(r.bot.entity,{onGround:true});
+  const original=r.bot.blockAt.bind(r.bot);
+  r.bot.blockAt=p=>p.y===69?null:original(p);
+  expect(gap()).toBeUndefined();
+  r.bot.blockAt=p=>p.y===69?original(new Vec3(0,75,0)):original(p);
+  expect(gap()).toBeUndefined();
+  expect(r.effect).not.toHaveBeenCalled();
+});
+
+it('a different material is evidence for a decision, not permission to use it',()=>{
+  const r=ascent('1.21.1',['dirt'],[['cobblestone',16],['white_wool',1]]);
+  const gap=(patch={})=>towerStockGap(r.bot,{...r.ctx,...patch},{x:0,y:64,z:0},14);
+  expect(gap()).toContain('cobblestone×16');
+  expect(gap()).not.toContain('仍差');
+  expect(gap({previewResourcePlacement:()=>({ok:false})})).not.toMatch(/cobblestone|white_wool/);
+  Object.assign(r.stock[0],{componentMap:new Map([['custom_name','example']])});
+  expect(gap()).not.toContain('cobblestone');
+  expect(r.effect).not.toHaveBeenCalled();
+  expect(r.settings.scaffold).toEqual(['dirt']);
 });
