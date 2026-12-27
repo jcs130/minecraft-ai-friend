@@ -6,6 +6,7 @@ import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
 import { registeredPlanks } from './tagged-crafting.ts';
+import { goalCraftOption, goalCraftText } from './goal-craft-option.ts';
 import { reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
@@ -106,7 +107,7 @@ import { resolveConstructionLink, unavailableBuildKey } from './construction-lin
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
 import { depositHint, linkDeposit } from './goal-deposit.ts';
-import { recipeStockChange, recipeStockText, inventoryOutput, naturalSightingTarget, blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
+import { recipeStockChange, recipeStockText, inventoryOutput, naturalSightingTarget, blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalTransferHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
 import { Bridge } from './bridge.ts';
@@ -332,7 +333,7 @@ import { isOwnDeathTranslation } from './death-cause.ts';
 import { ExploreBook } from './explored.ts';
 import { ServerActionWait } from './server-action-wait.ts';
 import { CommandInventoryArrival, type InventoryArrivalMatcher } from './command-inventory-arrival.ts';
-import { CarriedInventoryObserver, carriedInventoryText } from './carried-inventory.ts';
+import { CarriedInventoryObserver, carriedInventoryText, routineWear } from './carried-inventory.ts';
 import { zhDimension, zhEntity, zhLegacyItemId, zhName } from './names.ts';
 import { respawnBlockTarget } from './respawn-block.ts';
 import {
@@ -1756,7 +1757,7 @@ export class MinecraftWorld implements World {
 
   /** One current reading for both request facts and snapshot events. */
   private currentWorldSegments(snap: WorldSnapshot) {
-    const text = carriedInventoryText(this.inventoryReading(snap)?.reading);
+    const text = carriedInventoryText(this.inventoryReading(snap)?.reading, true);
     const reading = this.personalSpawnReading;
     const current = reading && reading.scope === this.spawnScope();
     const spawn = current ? this.personalSpawn : undefined;
@@ -2839,6 +2840,21 @@ export class MinecraftWorld implements World {
       + '，不要重建。查原槽位，条件变化时用 revise 更新。' : null;
   }
 
+  private pocketRecipe(goals: readonly MinecraftGoal[], ctx?: GoalProbeContext, item?: string) {
+    if (!ctx || !goals.length) return;
+    return goalCraftOption(this.bridge?.bot, ctx, goals, () => ({
+      delivery: this.deliveryStock(),
+      reservedStock: () => this.reservedGoalMaterials(),
+      protectedNames: this.policy?.get().reserve ?? [],
+      sources: items => {
+        const bot = this.bridge?.bot;
+        if (!bot || !this.chests || !this.goalLoadedRealm || this.goalLoadedRealm !== this.realmKey()) return [];
+        const scope = this.goalStorageScope(bot,this.goalLoadedRealm);
+        return scope.lastDeposit ? personalTransferHints(items,this.chestBook().chestsIn(scope.dimension),scope) : [];
+      },
+    }), item);
+  }
+
   private goalInventoryContext() {
     const bot = this.bridge?.bot;
     return this.bridge?.connected && this.bridge.invSynced === true && bot?.inventory && !bot.currentWindow
@@ -2992,6 +3008,7 @@ export class MinecraftWorld implements World {
       goalDropLead(supply,snap,goals),
       currentSupplySummary(supply,verified,heldInventory) + pendingBillNote(pendingBills),
       goalStockText(readings, [...supply, ...verified]),
+      goalCraftText(this.pocketRecipe(goals, inventoryContext)),
       personalDepositText(this.goalDepositHints(readings,supply)),
     ].filter(Boolean).join('。') : '';
     const parts: FactPart[] = [{ key: 'sample', text: `[Minecraft 当前读数；采样 ${snap.realTime}]` },
@@ -7684,7 +7701,8 @@ export class MinecraftWorld implements World {
           const alternatives=heldToolAlternatives(this.goalTable().list,context);
           const corrections=pendingBlockCorrections(this.goalTable().list,context);
           const timber=this.timberSearch(this.goalTable().list,context);
-          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length || measures.length || alternatives.length || corrections.length || timber) {
+          const option = this.pocketRecipe(this.goalTable().list,context);
+          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length || measures.length || alternatives.length || corrections.length || timber || option) {
             const out = typeof result === 'string' ? {text:result} : result;
             const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
             // Keep the user's original goals, but precede the old plan with live evidence,
@@ -7692,9 +7710,9 @@ export class MinecraftWorld implements World {
             const summary = current ? '施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'
               : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
             const hints=this.goalDepositHints(readings,rows);
-            const stock = [blockCorrectionText(corrections),timberSearchText(timber),goalSpaceText(gaps),goalMeasuresText(measures),toolAlternativeText(alternatives),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
+            const stock = [blockCorrectionText(corrections),timberSearchText(timber),goalSpaceText(gaps),goalMeasuresText(measures),toolAlternativeText(alternatives),goalCraftText(option),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
             return {...out,text:summary + (stock ? stock + '\n' : '') + out.text,
-              data:{...out.data,goalMaterials:rows,...(corrections.length?{blockCorrections:corrections}:{}),...(timber?{timberSearch:timber}:{}),...(alternatives.length?{heldToolAlternatives:alternatives}:{}),...(measures.length?{goalInventoryMeasures:measures}:{}),...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+              data:{...out.data,goalMaterials:rows,...(option ? {goalCraftOption:option} : {}),...(corrections.length?{blockCorrections:corrections}:{}),...(timber?{timberSearch:timber}:{}),...(alternatives.length?{heldToolAlternatives:alternatives}:{}),...(measures.length?{goalInventoryMeasures:measures}:{}),...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
           if (current) {
             const out=typeof result==='string' ? {text:result} : result;
@@ -7946,6 +7964,12 @@ export class MinecraftWorld implements World {
                 readings=[{item,carried:context.world.inventory().get(item)??0}];
               }
             }
+          }
+          const option = this.pocketRecipe(this.goalTable().list,this.goalInventoryContext(),itemArg ? this.campItem(itemArg) : undefined);
+          if (option) {
+            readout.text += '\n' + goalCraftText(option);
+            readout.stamp += '|craft:' + JSON.stringify(option);
+            readout.data = {...readout.data,goalCraftOption:option};
           }
           const hints=this.goalDepositHints(readings,rows);
           if (hints.length) {
@@ -16637,7 +16661,7 @@ export class MinecraftWorld implements World {
     );
     if (notes.length === 0) {
       if (inventory?.changed && inventory.reading.kind === 'delta') this.emit('minecraft.world', '[Minecraft] ' + carriedInventoryText(inventory.reading), false,
-        {trigger:'piggyback',meta:{carriedInventory:inventory.reading}});
+        {trigger:'piggyback', ...(routineWear(inventory.reading) ? {deliver:false} : {}), meta:{carriedInventory:inventory.reading}});
       // 首份身体、经验读数只建立基线；位置仍从上次已报告的落点累计。
       this.lastReported = {
         ...this.lastReported,

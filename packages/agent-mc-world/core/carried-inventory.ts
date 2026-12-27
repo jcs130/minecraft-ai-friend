@@ -2,18 +2,52 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Bot } from 'mineflayer';
 import { inventoryStackKind } from './inventory-click-sync.ts';
 import { itemCustomName } from './item-display.ts';
-import type { ItemLike } from './item-facts.ts';
+import { readDurability, type ItemLike } from './item-facts.ts';
 
 type Slots = Bot['inventory']['slots'];
 type Change = { name: string; variant?: string; displayName?: string; before: number; after: number };
 export interface CarriedInventoryReading {
   protocol: 'agent-mc-carried-inventory/v1'; kind: 'baseline' | 'delta'; observedAt: string;
+  durabilityOnly?: Wear;
   previousAt: string | null; usedSlots: number; freeSlots: number; changes: Change[]; omittedChanges: number;
   revision: string; offset: number; totalChanges: number;
   next_safe_read: { tool: 'mc_bag'; arguments: { detail: 'slots' } | {detail:'changes';offset:number;revision:string} };
 }
 type Entry = Omit<Change, 'before' | 'after'> & { count: number };
-type Frame = { stock: Map<string, Entry>; used: number };
+type Wear = { name: string; before: number; after: number; max: number };
+type SlotCondition = { slot: number; normalized: string; left: number; max: number };
+type Frame = { stock: Map<string, Entry>; used: number; conditions: Map<string, SlotCondition | null> };
+
+// Capture immutable values, not live slot references. Exact variant keys
+// remain unchanged in the public ledger and in the paged slot readout.
+function slotCondition(item: NonNullable<Slots[number]> & ItemLike & {removedComponents?: unknown[]}, slot: number): SlotCondition | null {
+  if (item.count !== 1 || item.nbt != null) return null;
+  const value = readDurability(item);
+  if (!value || !Number.isSafeInteger(value.left) || value.left <= 0 || value.left > value.max) return null;
+  const components = item.components ?? [];
+  if (components.some(c => c.type === 'max_damage' || c.type === 'minecraft:max_damage')) return null;
+  const other = components.filter(c => c.type !== 'damage' && c.type !== 'minecraft:damage');
+  if (other.length + 1 < components.length) return null;
+  const key = inventoryStackKind({ type:item.type, metadata:item.metadata, components:other,
+    removedComponents:item.removedComponents });
+  return { slot, normalized:createHash('sha256').update(key).digest('hex'), ...value };
+}
+
+function durabilityDelta(previous: Frame | undefined, next: Frame, changes: Change[]): Wear | undefined {
+  if (!previous || previous.used !== next.used || changes.length !== 2) return;
+  const [a,b] = changes;
+  if (!a || !b || a.name !== b.name || a.displayName !== b.displayName ||
+      a.before !== b.after || b.before !== a.after || a.before + b.before !== 1) return;
+  const first = previous.conditions.get(a.name), last = next.conditions.get(a.name);
+  if (!first || !last || first.slot !== last.slot || first.normalized !== last.normalized ||
+      first.max !== last.max || first.left === last.left) return;
+  return { name:a.name, before:first.left, after:last.left, max:last.max };
+}
+
+export function routineWear(reading: CarriedInventoryReading): boolean {
+  const d = reading.durabilityOnly;
+  return !!d && d.after < d.before && d.after > Math.max(3, Math.ceil(d.max * 0.05));
+}
 
 /** Links component-patched stacks to the exact slot read without emitting their raw payload. */
 export function carriedItemVariant(item: ItemLike, displayName: string | null): string | undefined {
@@ -26,10 +60,13 @@ export function carriedItemVariant(item: ItemLike, displayName: string | null): 
 /** Sample only the native player's main and hotbar slots, after inventory sync. */
 function capture(slots: Slots): Frame {
   const stock = new Map<string, Entry>();
+  const conditions: Frame['conditions'] = new Map();
   let used = 0;
-  for (const item of slots.slice(9,45)) {
+  for (let i=9; i<45; i++) {
+    const item = slots[i];
     if (!item || item.count <= 0) continue;
     used++;
+    conditions.set(item.name, conditions.has(item.name) ? null : slotCondition(item,i));
     const displayName = itemCustomName(item);
     const variant = carriedItemVariant(item, displayName);
     const key = item.name + '/' + (variant ?? '');
@@ -37,7 +74,7 @@ function capture(slots: Slots): Frame {
     if (entry) entry.count += item.count;
     else stock.set(key, { name:item.name, ...(variant ? {variant} : {}), ...(displayName ? {displayName} : {}), count:item.count });
   }
-  return { stock, used };
+  return { stock, used, conditions };
 }
 
 /** One published comparison frame per body. Queries cannot consume a pending event. */
@@ -67,10 +104,12 @@ export class CarriedInventoryObserver {
     }
     changes.sort((a,b) => Math.abs(b.after-b.before)-Math.abs(a.after-a.before)
       || a.name.localeCompare(b.name) || (a.variant ?? '').localeCompare(b.variant ?? ''));
-    const signature = JSON.stringify([next.used,changes]);
+    const durabilityOnly = durabilityDelta(this.frame, next, changes);
+    const signature = JSON.stringify([next.used,changes,durabilityOnly]);
     const revision = this.pending?.signature === signature ? this.pending.reading.revision : randomUUID();
     const reading: CarriedInventoryReading = this.pending?.signature === signature ? this.pending.reading : { protocol:'agent-mc-carried-inventory/v1',
       kind:this.frame ? 'delta' : 'baseline', observedAt:at, previousAt:this.last?.observedAt ?? null,
+      ...(durabilityOnly ? {durabilityOnly} : {}),
       usedSlots:next.used, freeSlots:36-next.used, revision, ...pageOf(changes,0,revision) };
     if (publish || !this.frame) {
       this.frame = next; this.last = reading; this.rows = changes; this.published = publish; this.pending = undefined;
@@ -94,8 +133,13 @@ function pageOf(rows: Change[], offset: number, revision: string) {
   return {changes,offset,omittedChanges,totalChanges:rows.length,next_safe_read:{tool:'mc_bag' as const,arguments:args}};
 }
 
-export function carriedInventoryText(reading: CarriedInventoryReading | undefined): string {
+export function carriedInventoryText(reading: CarriedInventoryReading | undefined, passive = false): string {
   if (!reading) return '本人随身库存未同步，数量与空格未知。';
+  const d = reading.durabilityOnly;
+  if (d) {
+    const change = passive && routineWear(reading) ? '仅耐久变化' : '耐久 ' + d.before + '→' + d.after + '/' + d.max;
+    return '随身 ' + reading.usedSlots + '/36 格，空 ' + reading.freeSlots + '。' + d.name + ' 总数未变，' + change + '。';
+  }
   const entries = reading.changes.map(row => (row.displayName ?? row.name) + (row.variant ? '#' + row.variant.slice(0,8) : '')
     + ' ' + row.before + '→' + row.after);
   const suffix = reading.omittedChanges ? '，另有' + reading.omittedChanges + '类变化' : '';
