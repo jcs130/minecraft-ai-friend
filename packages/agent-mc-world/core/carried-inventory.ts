@@ -101,7 +101,12 @@ export class CarriedInventoryObserver {
     if (!different && this.last) {
       this.pending = undefined;
       const changed = !this.published;
-      if (publish) this.published = true;
+      if (publish) {
+        // A confirmed slot move changes the baseline for later durability packets,
+        // but not this revision, its timestamp, or its paged count deltas.
+        this.frame = next;
+        this.published = true;
+      }
       return { reading:this.last, changed };
     }
     changes.sort((a,b) => Math.abs(b.after-b.before)-Math.abs(a.after-a.before)
@@ -142,10 +147,15 @@ export function carriedInventoryText(reading: CarriedInventoryReading | undefine
     const change = passive && routineWear(reading) ? '仅耐久变化' : '耐久 ' + d.before + '→' + d.after + '/' + d.max;
     return '随身 ' + reading.usedSlots + '/36 格，空 ' + reading.freeSlots + '。' + d.name + ' 总数未变，' + change + '。';
   }
+  const [a,b] = reading.changes;
+  const balanced = reading.kind === 'delta' && reading.offset === 0 && reading.omittedChanges === 0
+    && reading.totalChanges === 2 && reading.changes.length === 2 && a && b
+    && a.name === b.name && a.before + b.before === a.after + b.after;
   const entries = reading.changes.map(row => (row.displayName ?? row.name) + (row.variant ? '#' + row.variant.slice(0,8) : '')
     + ' ' + row.before + '→' + row.after);
   const suffix = reading.omittedChanges ? '，另有' + reading.omittedChanges + '类变化' : '';
   const delta = reading.kind === 'baseline' ? '已同步基线 ' + reading.observedAt
-    : '上次观察变化 ' + reading.observedAt + '：' + (entries.join('、') || '仅占格数变化') + suffix;
+    : '上次观察变化 ' + reading.observedAt + '：' + (balanced ? a.name + ' 同类净变化 0，变体明细 ' : '')
+      + (entries.join('、') || '仅占格数变化') + suffix;
   return '随身 ' + reading.usedSlots + '/36 格，空 ' + reading.freeSlots + '。' + delta + '。';
 }
