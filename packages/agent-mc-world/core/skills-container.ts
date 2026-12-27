@@ -1968,7 +1968,18 @@ export async function takeFromChestAt(
   });
   if (incomplete) {
     const reason = noRoom ? '背包空间不足' : call.all || uncertain ? '其余未确认，先核对背包和原箱' : '来源不足';
-    ctx.partial?.(`实际取出 ${took}/${want}；${reason}${balance}`);
+    // Only partial() reaches some hosts. Keep the source and a bounded
+    // transfer/holding split there too, especially when juggling full bags.
+    let bulk = '';
+    if (noRoom && call.all && !call.item && !call.pick) {
+      const samples = [...taken].slice(0, 4).map(([name, delta]) => {
+        const now = exactCarriedCount(bot, name);
+        return (name.length > 36 ? name.slice(0, 35) + '…' : name) + '+' + delta + (now == null ? '' : '(现' + now + ')');
+      });
+      bulk = `；从${where}已取 ${samples.join('、')}${taken.size > samples.length ? '等' + taken.size + '种' : ''}` +
+        '。存回原箱再取 all 可能又取回刚存的物品；搬空请换存放处，只取所需用 item/count';
+    }
+    ctx.partial?.(`实际取出 ${took}/${want}；${reason}${balance}${bulk}`);
   }
   return `${head}${balance}。${inside}`;
 }

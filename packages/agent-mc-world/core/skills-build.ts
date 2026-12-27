@@ -42,7 +42,7 @@ import { isBoat, skillUse } from './skills-interact.ts';
 import { invCount, invSnapshot } from './inventory.ts';
 import { matchMaterialName, type ChestBook } from './chests.ts';
 import { type BlockFace, type Cell } from './geometry.ts';
-import { orderedPlacementFaces, placementGeometryMatches, planBlockPlacement } from './block-orientation.ts';
+import { oppositeCardinal, orderedPlacementFaces, placementGeometryMatches, planBlockPlacement } from './block-orientation.ts';
 import {
   BLUEPRINT_MATERIAL_NOTE, billForSteps, blueprintProgress, blueprintStepStateMatches, diffBlueprint,
   remainingPlacementBillSteps, renderBlueprintAdvisories, stepCountThroughLayer, stepToBuildCall, summarizeReadback, toWorld,
@@ -340,6 +340,20 @@ function isAutoClearableBuildCell(
   return breakPermissionNote(bot, block) === null;
 }
 
+/** A bed item places the foot and its neighbor with a single click. Only
+ * credit the second requested cell after both block states agree. */
+function readBedPair(bot: Bot, foot: Cell, material: string) {
+  const base = blockAtCell(bot, foot);
+  if (!base || !base.name.endsWith('_bed') || !matchPlacedMaterialName(bot, material, base.name)) return;
+  const p = base.getProperties?.();
+  const facing = p?.facing;
+  if (p?.part !== 'foot' || (facing !== 'west' && facing !== 'east' && facing !== 'north' && facing !== 'south')) return;
+  const head = refCellOf(foot, oppositeCardinal(facing));
+  const neighbor = blockAtCell(bot, head);
+  const state = neighbor?.getProperties?.();
+  return { head, paired: neighbor?.name === base.name && state?.part === 'head' && state?.facing === facing };
+}
+
 export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string }, ctx: SkillContext,
   approaches = new PlacementApproaches(),
   options?: { inBlueprint?: boolean; cultivationBase?: boolean; site?: string; confirmedClearCells?: ReadonlySet<string>; noPathScaffold?: boolean; restoring?: boolean; independentUnit?: boolean }): Promise<string> {
@@ -455,6 +469,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     return { todo, already, prior, occupied, unloaded, settled };
   };
   const first = classify();
+  const possibleBed = !options && !call.temporary && !call.state && /_bed$/.test(call.material)
+    && cells.length === 2 && first.todo.length === 2 && !clearFirstCells.size
+    && cells[0].y === cells[1].y && Math.abs(cells[0].x - cells[1].x) + Math.abs(cells[0].z - cells[1].z) === 1;
+  let bedNote = '';
   const skippedNote = skipped.size
     ? keptEntry ? `保留门洞和通道，跳过 ${skipped.size} 格：${[...skipped.values()].slice(0,3).join('、')}。改入口先更新原蓝图`
     : `蓝图「${context!.project.key}」跳过不符主体的 ${skipped.size} 格：${[...skipped.values()].slice(0,3).join('、')}。按蓝图缺格续建；独立改造先调整设计或暂停施工目标`
@@ -489,8 +507,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       `共 ${cells.length} 格`,
       `${first.already} 格已经是${label}`,
       `${first.occupied} 格被别的方块占着`,
-      `要放 ${first.todo.length} 块`,
-      have >= first.todo.length ? `包里${label}有 ${have} 个,够` : `包里${label}只有 ${have} 个,差 ${first.todo.length - have}`,
+      possibleBed ? '一张床占两格，需核对朝向' : `要放 ${first.todo.length} 块`,
+      possibleBed ? `包里${label}有 ${have} 个，两格能否合用一张看实际落点` :
+        have >= first.todo.length ? `包里${label}有 ${have} 个,够` : `包里${label}只有 ${have} 个,差 ${first.todo.length - have}`,
     ];
     // 贴面形态的"贴得住不"在出发前就读得出来:参照方块不是实心的,那一处根本贴不上
     if (isFloorCover(call.material)) {
@@ -1092,7 +1111,35 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     if (halt) break;
     if (progressed) {
       placed++;
+      if (possibleBed && placed === 1) {
+        const foot = first.todo.find(s => stuck.has(cellKeyOf(s.cell)))?.cell;
+        if (foot) {
+          const pair = () => readBedPair(bot, foot, call.material);
+          let read = pair();
+          // Neighbor block changes can arrive in the following server tick.
+          for (let i = 0; read && !read.paired && i < 2; i++) {
+            await sleep(60);
+            verifyPlacementScope();
+            read = pair();
+          }
+          if (read?.paired) {
+            const headKey = cellKeyOf(read.head);
+            if (remaining.delete(headKey)) {
+              stuck.set(headKey, '床头随床尾同步');
+              receipts?.add(headKey);
+              placed++;
+              bedNote = '一张床的床头和床尾均已核实';
+            } else {
+              bedNote = `已核实一张床，床头在目标外 ${cellText(read.head)}`;
+            }
+          } else {
+            bedNote = '床头未核实，先复查两格朝向，勿据此补做第二张床';
+            if (!read || remaining.has(cellKeyOf(read.head))) halt = bedNote;
+          }
+        }
+      }
       ctx.progress?.(placed, total);
+      if (halt) break;
       if (remaining.size > 0) {
         await ctx.checkpoint?.(() => settleOnGround(bot, ctx, 1_500));
       }
@@ -1159,6 +1206,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       occupantOf(bot, s.cell);
   };
   const notes: string[] = [];
+  if (bedNote) notes.push(bedNote);
   if (call.temporary) notes.push('临时支撑：只登记本次有放置证据的实心方块；用完移到稳定地面后 cleanup，已有方块不接管');
   if (first.already > 0 && !first.prior) notes.push(`${first.already} 格本来就是${label},跳过`);
   if (first.occupied > 0) notes.push(`${first.occupied} 格被别的方块占着,跳过`);
@@ -1198,6 +1246,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     ctx.partial?.([
       `${label}${progress}，${balance}`,
       haltCode === 'target-not-ready' ? halt : '',
+      gap.length && bedNote ? `${bedNote}，目标格 ${gap[0]} 仍未确认` :
       gap.length ? `${label}还差 ${gap.length} 处没放上(${gap.slice(0, 6).join('、')}${gap.length > 6 ? '…' : ''})` : '',
       first.occupied ? `${first.occupied} 格占格或状态不符` : '',
       first.unloaded ? `${first.unloaded} 格未加载` : '',

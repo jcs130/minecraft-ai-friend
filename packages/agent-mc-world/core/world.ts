@@ -233,7 +233,8 @@ import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-bluep
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
 import { miningOutputIssue } from './goal-mining.ts';
-import { netYieldAction, observedNetYield, observedOutput, reportedNetYield, unresolvedOutput } from './goal-output.ts';
+import { harvestScope, harvestWindow } from './goal-harvest.ts';
+import { harvestReadbackIssue, harvestReportHint, netYieldAction, observedNetYield, observedOutput, reportedNetYield, unresolvedOutput } from './goal-output.ts';
 import { GoalTaskReviews } from './goal-task-review.ts';
 import { placementJudgmentIssue } from './goal-placement.ts';
 
@@ -10076,16 +10077,23 @@ export class MinecraftWorld implements World {
           const miningIssue = miningOutputIssue(bot, goal, registered, op.judgment, bot ? worldDimensionOf(bot) : '',
             this.taskReadouts?.values() ?? [], Date.now());
           if (miningIssue) return '#' + goal.slot + ' 验收未通过：' + miningIssue;
+          const harvest = registered.state === 'pending' ? harvestScope(goal.target,registered) : undefined;
+          const scopeStart = harvestWindow(goal);
+          if (harvest?.plot && bot) {
+            const issue = harvestReadbackIssue(harvest, this.taskReadouts?.values() ?? [], scopeStart,
+              Date.now(),worldDimensionOf(bot));
+            if (issue) return '#' + goal.slot + ' 验收未通过：' + issue;
+          }
           const yieldAction = registered.state === 'pending' && netYieldAction(registered);
           if (yieldAction) {
             const amount = reportedNetYield(op.judgment);
-            let since = Math.max(goal.at, goal.revisionStartedAt ?? 0);
+            let since = harvest?.plot ? scopeStart : Math.max(goal.at, goal.revisionStartedAt ?? 0);
             for (const other of goal.plan.steps) {
               if (other.state === 'judged' && other.completedAt != null && netYieldAction(other) === yieldAction)
                 since = Math.max(since, other.completedAt + 1);
             }
             if (!amount || !bot || !observedNetYield(this.taskReadouts?.values() ?? [], since, Date.now(),
-                worldDimensionOf(bot), yieldAction, amount)) {
+                worldDimensionOf(bot), yieldAction, amount, harvest)) {
               return '#' + goal.slot + ' 验收未通过：本步要求' + (yieldAction === 'fish' ? '钓获' : '收割')
                 + '净增，缺少本次同世界对应动作的实收数量。旧库存、取箱和尝试不算。无收获先用 block 保留进度，有收获按实际净增核对。';
             }
@@ -17185,6 +17193,12 @@ export class MinecraftWorld implements World {
         const hint=timberSearchText(this.timberSearch(this.goalTable().list,this.goalInventoryContext()),walked.from.y);
         if (hint) routeHint=[hint,routeHint].filter(Boolean).join('\n');
       }
+    }
+    if (r.taskId!==undefined && !this.taskReadouts.has(r.taskId) && this.bridge?.bot &&
+        (r.kind==='done' || r.kind==='partial' || r.kind==='blocked') &&
+        r.steps?.some(s=>(s.skill==='harvest' || s.skill==='collect') && s.observedEffect?.changed.inventory)) {
+      const crop=harvestReportHint(this.goalTable().list,{at:Date.now(),steps:r.steps},worldDimensionOf(this.bridge.bot));
+      if (crop) routeHint=[crop,routeHint].filter(Boolean).join('\n');
     }
     const localDetour=this.finishLocalLeg(r);
     if(localDetour)routeHint=[localDetour,routeHint].filter(Boolean).join('\n');

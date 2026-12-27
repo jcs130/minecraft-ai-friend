@@ -766,6 +766,17 @@ export function noteOffTable(ctx: SkillContext, item: string | null, target: str
 export const BED_WAKE_MS = 60_000;
 export const BED_WAKE_POLL_MS = 250;
 
+const BED_LOCAL_CHECKS = new Map<string, string>([
+  ['cant click the bed','床未通过本地触及检查，先靠近床边并确认视线'],
+  ['the bed is too far','距离太远，先到床边的安全落脚格'],
+  ["it's not night and it's not a thunderstorm",'目前不满足夜间或雷暴入睡条件，先做别的，条件变化再试'],
+  ['the bed is occupied','床已被占用，换空床或等待腾空'],
+  ['there are monsters nearby','附近有怪物，先确保周围安全'],
+  ["there's only half bed",'本地未配对床头与床尾，先复查实际两格和朝向'],
+  ['wrong block : not a bed block','目标格已无法确认是床，先复查位置'],
+  ['already sleeping','已经在睡眠状态，等待醒来'],
+]);
+
 // Mineflayer starts its three-second timer before activating the bed. On a
 // slow server the self-only sleep event can arrive after that promise rejects.
 // Observe the original click briefly, never issue another one or use public chat.
@@ -787,6 +798,14 @@ async function confirmBedSleep(bot: Bot, bed: Parameters<Bot['sleep']>[0], ctx: 
     try {
       await bot.sleep(bed);
     } catch (err) {
+      const reason = err instanceof Error && BED_LOCAL_CHECKS.get(err.message);
+      if (reason) {
+        // Only known native checks before activateBlock. An unrelated
+        // transport failure must still propagate with its original cause.
+        current();
+        throw new SkillBlocked(cellText(bed.position) + ' 的床未点击。' + reason + '。',
+          [], 'local', 'target-not-ready');
+      }
       if (!(err instanceof Error) || err.message !== 'bot is not sleeping') throw err;
       const deadline = Date.now() + 6000;
       while (!slept && Date.now() < deadline) {

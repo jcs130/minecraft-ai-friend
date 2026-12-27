@@ -1,3 +1,4 @@
+import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
 import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
 import { heldBlockerView, heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
@@ -749,13 +750,35 @@ function carriedRouteCheck(goal: MinecraftGoal, edit: Extract<GoalOp,{kind:'revi
   return {item:check.item,required:check.count.n,check};
 }
 
-// Compare the requested plan, not runtime observations attached to it. A
-// changed rationale or current revision is not a new step or a new attempt.
-function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
+function sameSubject(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
   if (edit.restartAttempt || goal.text !== edit.text) return false;
   for (const field of ['blueprint','target','projectId','siteId','structureId'] as const) {
     if (edit[field] !== undefined && edit[field] !== (goal[field] ?? null)) return false;
   }
+  return true;
+}
+
+// A location check measures the character. It cannot replace a measured
+// block in an otherwise identical step. Retargeting a block, splitting off
+// a travel step, and explicitly changing the objective remain possible.
+function lostBlockCheck(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>) {
+  if (!sameSubject(goal, edit)) return;
+  for (const [index, step] of edit.plan.steps.entries()) {
+    if (!step.verify?.length || !step.verify.every(p => p.source === 'position')) continue;
+    const original = goal.plan.steps.filter(s => s.do === step.do);
+    if (original.length !== 1) continue;
+    const block = original[0].verify?.find(p => p.source === 'block');
+    if (block?.source !== 'block') continue;
+    const targetKept = edit.plan.steps.some(s => s.verify?.some(p =>
+      p.source === 'block' && p.is === block.is && p.at.every((n,i)=>n===block.at[i])));
+    if (!targetKept) return { step: index + 1, block };
+  }
+}
+
+// Compare the requested plan, not runtime observations attached to it. A
+// changed rationale or current revision is not a new step or a new attempt.
+function sameGoalIntent(goal: MinecraftGoal, edit: Extract<GoalOp, {kind:'revise'}>): boolean {
+  if (!sameSubject(goal, edit)) return false;
   if (edit.progress === null && goal.progress != null) return false;
   if (edit.progress && (edit.progress.current !== goal.progress?.current ||
       edit.progress.total !== undefined && edit.progress.total !== (goal.progress?.total ?? null) ||
@@ -793,13 +816,14 @@ function combinedStockShortfall(goal:MinecraftGoal, index:number, evidence:strin
 
 // This is a contradiction check, never proof of completion. A saved current
 // count is historical and cannot override a live verify or a later observation.
-function reducedQuota(goal: MinecraftGoal, index: number, note: string): string | null {
+function judgmentDiscrepancy(goal: MinecraftGoal, index: number, note: string): string | null {
   const step = goal.plan.steps[index];
   if (!step?.judgment || step.verify) return null;
   // Read only an explicit closing clause. A "last batch" count, date,
   // coordinate, or earlier partial result is not the final total.
   const conclusion = note.normalize('NFKC').trim().replace(/[。，,;!\s]+$/u, '');
-  const mismatch = combinedStockShortfall(goal,index,conclusion);
+  const mismatch = harvestClaimIssue(harvestScope(goal.target,step),note)
+    ?? combinedStockShortfall(goal,index,conclusion);
   if (mismatch) return mismatch;
   const claim = /(?:^|[，,。;!\n])\s*(?:本步|本目标|合计|总计)?(?:改按(?:实际|实做|实测)?|仅完成了?|只完成了?|实做|最终完成|实际完成|(?:完成)?进度:?)\s*(\d{1,7}|[零一二三四五六七八九十两])(?:\s*\/\s*(\d{1,7}))?\s*([\p{L}]{0,16}?)(?:收口|结案|算完成|完成)?$/u.exec(conclusion);
   if (!claim) return null;
@@ -907,6 +931,8 @@ export function applyGoal(
     if(op.restartAttempt && (hit.blueprint || !confirmedNewAttempt?.trim() || confirmedNewAttempt.length>160
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
+    const lost=lostBlockCheck(hit,op);
+    if (lost) return `#${op.slot} 未修订：第${lost.step}步仍需核对 ${lost.block.is}。position 只核对本人到达，不能证明方块。换位置请保留 source:"block" 和 is，用实测格更新 at。若只改为赶路，请同步改写步骤。`;
     const retained=carriedRouteCheck(hit,op,items);
     let plan=op.plan;
     if (retained) {
@@ -1074,7 +1100,7 @@ export function applyGoal(
       return '判断未登记：观察编号不属于当前世界、目标版本或步骤。#' + op.slot + ' v' +
         (hit.revision ?? 1) + ' 第' + op.step + '步。' + correction;
     }
-    const conflict = reducedQuota(hit, op.step - 1, op.judgment)
+    const conflict = judgmentDiscrepancy(hit, op.step - 1, op.judgment)
       ?? (ctx && ctx.dimension===world ? depositDiscrepancy(hit,ctx,op.judgment) : undefined);
     if (conflict) return `#${op.slot} 判断没登记：${conflict}。`;
     const link = evidence ? { observation: structuredClone(evidence) }
@@ -1115,7 +1141,7 @@ export function applyGoal(
     if(debt)return '#'+op.slot+' 还不能结案：待交付 '+debt.item+'×'+debt.required+'。准备完毕、等待联络不是交付。确已交接时用交接步骤记录收方确认实收的数量与物品；约定取消才用 revise.target:null 注明原因。';
     for (const [index, step] of hit.plan.steps.entries()) {
       if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
-      const conflict = reducedQuota(hit, index, step.evidence.note);
+      const conflict = judgmentDiscrepancy(hit, index, step.evidence.note);
       if (conflict) return `#${op.slot} 还不能结案：${conflict}。可用 reopen 重开该步。`;
     }
   }

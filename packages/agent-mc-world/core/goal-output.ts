@@ -1,3 +1,5 @@
+import type { MinecraftGoal } from './goal-board.ts';
+import { harvestScope, harvestWindow, matchesHarvest, offsiteHarvest, type HarvestScope } from './goal-harvest.ts';
 import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
 import type { StepDecision } from './step-decision.ts';
 
@@ -155,16 +157,12 @@ export function reportedNetYield(note: string): number {
   return Math.max(0, gain);
 }
 
-/** Bind the amount to a confirmed skill in the current plan. Cooking,
- * chest transfers and unrelated pickups cannot prove fishing or harvest. */
-export function observedNetYield(
+function* confirmedYields(
   reports: Iterable<Readback>, since: number, now: number, dimension: string,
-  action: 'fish' | 'harvest', required: number,
-): boolean {
-  if (!Number.isSafeInteger(required) || required <= 0) return false;
-  const totals = new Map<string, number>();
+  action:'fish'|'harvest',
+) {
   for (const report of reports) {
-    if (report.at < since || report.at > now) continue;
+    if (!Number.isFinite(report.at) || report.at < since || report.at > now) continue;
     for (const step of report.steps ?? []) {
       if (step.skill !== action && !(action === 'harvest' && step.skill === 'collect')) continue;
       const effect = step.observedEffect;
@@ -173,11 +171,49 @@ export function observedNetYield(
         const delta = count - (effect.before.inventory[item] ?? 0);
         if (!Number.isSafeInteger(delta) || delta <= 0) continue;
         if (!observedOutput([{ at: report.at, steps: [step] }], since, dimension, item, 'acquire')) continue;
-        const total = (totals.get(item) ?? 0) + delta;
-        if (total >= required) return true;
-        totals.set(item, total);
+        yield {effect,item,delta};
       }
     }
+  }
+}
+
+export function harvestReadbackIssue(
+  scope:HarvestScope, reports:Iterable<Readback>, since:number, now:number, dimension:string,
+):string|undefined {
+  if (!scope.plot) return;
+  const crops:ObservedEffect[]=[];
+  for (const {effect,item} of confirmedYields(reports,since,now,dimension,'harvest')) {
+    if (item===scope.item) crops.push(effect);
+  }
+  return offsiteHarvest(scope,crops,now);
+}
+
+// Warn on the actual harvest receipt. Never infer a goal owner when two
+// independent projects are active, and never change inventory or goal state.
+export function harvestReportHint(goals:readonly MinecraftGoal[],report:Readback,world:string):string|undefined {
+  const active=goals.filter(g=>(!g.status||g.status==='active') && !g.projectId && !g.evidenceScope && !g.blueprint);
+  if (active.length!==1) return;
+  const goal=active[0]!;
+  const next=goal.plan.steps.find(s=>s.state==='pending');
+  const scope=next && !next.blocker ? harvestScope(goal.target,next) : undefined;
+  if (!scope?.plot) return;
+  const issue=harvestReadbackIssue(scope,[report],harvestWindow(goal),report.at,world);
+  if (issue) return '目标 #'+goal.slot+'：'+issue;
+}
+
+/** Bind the amount to a confirmed skill in the current plan. Cooking,
+ * chest transfers and unrelated pickups cannot prove fishing or harvest. */
+export function observedNetYield(
+  reports: Iterable<Readback>, since: number, now: number, dimension: string,
+  action: 'fish' | 'harvest', required: number, harvest?:HarvestScope,
+): boolean {
+  if (!Number.isSafeInteger(required) || required <= 0) return false;
+  const totals = new Map<string, number>();
+  for (const {item,effect,delta} of confirmedYields(reports,since,now,dimension,action)) {
+    if (action==='harvest' && harvest && !matchesHarvest(harvest,item,effect)) continue;
+    const total = (totals.get(item) ?? 0) + delta;
+    if (total >= required) return true;
+    totals.set(item, total);
   }
   return false;
 }

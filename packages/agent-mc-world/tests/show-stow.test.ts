@@ -396,6 +396,14 @@ it.each(['1.21.1', '1.21.11'])('stops before a stranded cursor and reports only 
   expect(clicks.filter(c => c.slot < 27).map(c => c.slot)).toEqual([0,1,2]);
   expect(ctx.progress).toHaveBeenCalledWith(7,20);
   expect(ctx.partial).toHaveBeenCalledWith(expect.stringContaining('7/20'));
+  // The task stream may include only partial(), not the longer method result.
+  const brief=ctx.partial.mock.lastCall[0];
+  expect(brief).toContain('(1, 64, 0)');
+  expect(brief).toContain('granite+5(现5)');
+  expect(brief).toContain('stone+1(现1)');
+  expect(brief).not.toContain('sand+');
+  expect(brief).toMatch(/原箱.*all.*取回/u);
+  expect(brief.length).toBeLessThan(200);
   expect(ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
     status: 'partial', unit:'items', completed:7, remaining:13, retryable:false
   }));
@@ -469,6 +477,7 @@ it.each(['short-source','uncertain-next','reverted'] as const)('separates a know
   } else {
     expect(result).toHaveProperty('value');
     expect(ctx.partial).toHaveBeenCalledOnce();
+    expect(ctx.partial.mock.lastCall[0]).not.toContain('原箱再取');
     expect(ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({
       status:mode==='short-source'?'partial':'unknown',completed:3,remaining:mode==='short-source'?2:null,
       unit:'items',retryable:false,next_safe_read:{tool:'mc_bag',arguments:{detail:'slots'}}

@@ -14,8 +14,8 @@ function rig(material = 'dirt', version = '1.21.1') {
   const registry = require('prismarine-registry')(version);
   const Block = require('prismarine-block')(registry);
   const blocks = new Map<string, any>();
-  const set = (p: Vec3, name: string) => {
-    const b = Block.fromProperties(registry.blocksByName[name].id, {}); b.position = p;
+  const set = (p: Vec3, name: string, props: Record<string,string> = {}) => {
+    const b = Block.fromProperties(registry.blocksByName[name].id, props); b.position = p;
     blocks.set(p.toString(), b); return b;
   };
   const at = (p: Vec3) => blocks.get(p.toString()) ?? (() => {
@@ -33,6 +33,84 @@ function rig(material = 'dirt', version = '1.21.1') {
   return { bot, ctx, target, set, item };
 }
 afterEach(() => { vi.useRealTimers(); vi.mocked(gotoGoal).mockReset(); });
+
+it.each(['1.21.1', '1.21.11'])('does not budget one bed per target cell in a %s trial', async version=>{
+  const r=rig('white_bed',version);
+  r.item.count=1;
+  const text=await skillBuild(r.bot,{skill:'build',material:'white_bed',dryRun:true,anchors:[[1,70,0],[1,70,-1]]},r.ctx);
+  expect(text).toContain('一张床占两格');
+  expect(text).not.toContain('差 1');
+  expect(r.bot.placeBlock).not.toHaveBeenCalled();
+  const separate=await skillBuild(r.bot,{skill:'build',material:'white_bed',dryRun:true,anchors:[[1,70,0],[1,70,-2]]},r.ctx);
+  expect(separate).toContain('差 1');
+});
+
+it.each(['paired', 'delayed', 'other-direction', 'missing', 'same-part', 'wrong-color', 'wrong-facing'] as const)(
+  'reads the bed footprint separately from the two requested cells (%s)',async mode=>{
+    vi.useFakeTimers();
+    const r=rig('white_bed',mode==='paired' ? '1.21.1' : '1.21.11');
+    const anchors:[number,number,number][]=[[1,70,0],[1,70,-1]];
+    for(const z of [0,-1]) for(const x of [1,2]) r.set(new Vec3(x,69,z),'stone');
+    r.item.count=mode==='missing'?2:1;
+    r.bot.inventory.items=()=>r.item.count>0 ? [r.item as any] : [];
+    vi.mocked(r.bot.placeBlock).mockImplementation(async (ref, face)=>{
+      const base=ref.position.plus(face);
+      expect(r.bot.placeBlock).toHaveBeenCalledTimes(1);
+      const dir=mode==='other-direction'?'east':base.z===0?'north':'south';
+      const head=dir==='east'?base.offset(1,0,0):base.offset(0,0,base.z===0?-1:1);
+      r.set(base,'white_bed',{part:'foot',facing:dir});
+      const companion=()=>r.set(head,mode==='wrong-color'?'red_bed':'white_bed',
+        {part:mode==='same-part'?'foot':'head',facing:mode==='wrong-facing'?'west':dir});
+      if(mode==='delayed') setTimeout(companion,50);
+      else if(mode!=='missing') companion();
+      r.item.count--;
+    });
+    const record=vi.fn();
+    const run=skillBuild(r.bot,{skill:'build',material:'white_bed',anchors},{...r.ctx,recordObservation:record});
+    await vi.runAllTimersAsync();
+    const text=await run;
+    expect(r.bot.placeBlock).toHaveBeenCalledTimes(1);
+    if(mode==='paired'||mode==='delayed'){
+      expect(text).toContain('一张床');
+      expect(text).toContain('新增2格，未确认0格');
+      expect(record.mock.lastCall?.[0]).toMatchObject({placedCells:2,requestedCells:2,unconfirmedCells:0});
+      expect(r.ctx.partial).not.toHaveBeenCalled();
+    }else{
+      expect(record.mock.lastCall?.[0]).toMatchObject({placedCells:1,requestedCells:2,unconfirmedCells:1});
+      const note=vi.mocked(r.ctx.partial!).mock.lastCall?.[0];
+      expect(note).toContain(mode==='other-direction'?'床头在目标外':'床头未核实');
+      expect(note).not.toContain('还差 1 处没放上');
+      if(mode!=='other-direction') expect(note).not.toContain('已核实一张床');
+    }
+  },
+);
+
+
+it('does not credit a delayed bed half after the action is cancelled', async () => {
+  vi.useFakeTimers();
+  const r=rig('red_bed','1.21.11');
+  const record=vi.fn();
+  const receipt=new Set<string>();
+  let stopped=false;
+  r.set(new Vec3(1,69,0),'stone');
+  r.set(new Vec3(1,69,-1),'stone');
+  vi.mocked(r.bot.placeBlock).mockImplementation(async(ref,face)=>{
+    const base=ref.position.plus(face);
+    const facing=base.z===0?'north':'south';
+    r.set(base,'red_bed',{part:'foot',facing});
+    setTimeout(()=>{
+      stopped=true;
+      r.set(base.offset(0,0,base.z===0?-1:1),'red_bed',{part:'head',facing});
+    },25);
+  });
+  const outcome=skillBuild(r.bot,{skill:'build',material:'red_bed',anchors:[[1,70,0],[1,70,-1]]},
+    {...r.ctx,aborted:()=>stopped,manualBuildCells:receipt,recordObservation:record}).catch(error=>error);
+  await vi.runAllTimersAsync();
+  expect(await outcome).toBeInstanceOf(Aborted);
+  expect(r.bot.placeBlock).toHaveBeenCalledTimes(1);
+  expect(receipt.size).toBeLessThan(2);
+  expect(record.mock.calls.some(([o])=>o.placedCells===2)).toBe(false);
+});
 
 it('preserves the failed approach and measured height without claiming a target placement was sent', async () => {
   const r = rig();
