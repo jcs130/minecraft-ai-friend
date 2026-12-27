@@ -50,6 +50,7 @@ interface GoalEvidence {
 }
 
 interface GoalJudgmentEvidence {
+  depositId?: string;
   observation?: import('./goal-exploration.ts').ExplorationEvidence;
   judgedAt: number;
   note: string;

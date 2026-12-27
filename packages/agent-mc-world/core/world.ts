@@ -103,6 +103,7 @@ import { projectSupplyClaim } from './project-claims.ts';
 import { resolveConstructionLink, unavailableBuildKey } from './construction-link.ts';
 import { describeGapPage, projectGapPage } from './project-execution.ts';
 import { ProjectExecutions, checkedBlockerReason, conflictLine, executionReference, remainingCandidates, selectConstruction } from './project-execution.ts';
+import { depositHint, linkDeposit } from './goal-deposit.ts';
 import { recipeStockChange, recipeStockText, inventoryOutput, naturalSightingTarget, blockedSupplyBill, carriedSupplyReady, goalSupplyRows, currentSupplySummary, goalChestLeads, personalDepositHints, personalDepositText, verifiedStock, carriedCriterion, pickupRequirement, goalRequirements, goalMaterialRows, goalMaterialsText, goalStockSamples, materialPrepStock, personalWithdrawals, type MaterialStockSample, type GoalMaterialRow } from './goal-materials.ts';
 import { nowIso, SYSTEM_TIMEZONE } from './support/runtime.mjs';
 import { observeStatusEffects } from './status-effects.ts';
@@ -6313,6 +6314,17 @@ export class MinecraftWorld implements World {
       if (item && !needs.some(n => n.item === item)) needs.push({ item, required: 1, slots: [] });
     }
     const rows = goalMaterialRows(needs, stacks, stock);
+    if (withStorage && !bot.currentWindow && rows.some(row=>row.slots.length && row.carried<row.required)) {
+      const ctx=this.goalInventoryContext();
+      for (const row of rows) {
+        if (!ctx || !row.slots.length || row.carried>=row.required) continue;
+        const reviews=row.slots.map(slot=>{
+          const g=all.find(goal=>goal.slot===slot);
+          return g && depositHint(g,ctx,row.item);
+        });
+        if (reviews.every(Boolean)) row.depositReview=reviews[0];
+      }
+    }
     if (withStorage && !bot.currentWindow && this.taskReadouts?.size) {
       for (const row of rows) {
         if (row.slots.length!==1 || row.carried>=row.required) continue;
@@ -7659,7 +7671,9 @@ export class MinecraftWorld implements World {
             return [{item:row.item,carried:row.carried,required:v.count.n,missing:v.count.n-row.carried,...(recipeChange?{recipeChange}:{})}];
           });
           const change=unmet[0]?.recipeChange;
-          const shortage=unmet.length?'。本步随身实测 '+unmet.slice(0,3)
+          const bagCtx=g && unmet.length && !rejectedByPack ? this.goalInventoryContext() : undefined;
+          const transfer=g && bagCtx && depositHint(g,bagCtx,unmet[0]?.item);
+          const shortage=transfer?'。'+transfer:unmet.length?'。本步随身实测 '+unmet.slice(0,3)
             .map(r=>r.item+' '+r.carried+'/'+r.required+' 缺'+r.missing).join('、')+
             (change?'。'+recipeStockText(change):'，先核取或补足，库存变化前勿重交。'):'';
           const point=g && !rejectedByPack && !this.bridge?.bot?.inventory?.selectedItem &&
@@ -10049,7 +10063,9 @@ export class MinecraftWorld implements World {
         }
       }
     }
-    if (op.kind === 'milestone' && !op.evidenceId) {
+    const depositContext=op.kind==='milestone' && op.step===2 && op.evidenceId ? this.goalInventoryContext() : undefined;
+    if (op.kind === 'milestone' && (!op.evidenceId || (depositContext &&
+      table.list.some(g=>g.slot===op.slot && depositHint(g,depositContext))))) {
       const judgmentText = typeof op.judgment === 'string' ? op.judgment.trim() : '';
       if (
         judgmentText
@@ -10112,7 +10128,7 @@ export class MinecraftWorld implements World {
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       return this.placementSupply(remaining).text;
-    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : undefined, () => { applied = true; onAccepted?.(); },
+    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : depositContext, () => { applied = true; onAccepted?.(); },
       this.bridge?.bot?.registry?.itemsByName);
     if (this.goalReviews) {
       if (applied && 'slot' in op) {
@@ -10194,6 +10210,8 @@ export class MinecraftWorld implements World {
         for (const goal of table.list) {
           if ((goal.status && goal.status!=='active') || (op.kind==='add' ? goal.plan!==op.plan :
             op.kind!=='query' && goal.slot!==op.slot)) continue;
+          const transfer=depositHint(goal,ctx);
+          if (transfer) notices.unshift(transfer);
           const hint=equippedGoalHint(goal.plan,ctx);
           if (hint) {notices.unshift(`#${goal.slot} v${goal.revision??1} ${hint}`);break;}
         }
@@ -13668,14 +13686,23 @@ export class MinecraftWorld implements World {
   }
 
   protected chestBook(): ChestBook {
-    const realm=this.realmKey();
+    const realm=this.realmKey(), generation=this.connectionGeneration;
     const scope=this.campScope();
     return this.chests.forRealm(realm,scope ? (record:ChestRecord)=>{
       if (!record.observedAt || !record.name || !isCampFacility(record.name)) return;
       try { this.campStock.observe(scope,record,record.name,'container-window',record.observedAt,record.items); }
       catch(error){this.campObservationError=String(error);}
-    } : undefined,scope ? (at,item,count,time)=>{
-      try {this.campStock.recordDeposit(scope,at,item,count,time);}
+    } : undefined,scope ? (at,item,count,time,balance)=>{
+      try {
+        this.campStock.recordDeposit(scope,at,item,count,time);
+        const bot=this.bridge?.bot;
+        if (balance && bot?.entity && generation===this.connectionGeneration && this.goalLoadedRealm===realm &&
+            this.realmKey()===realm && scope===this.campScope() && this.bridge?.connected && this.bridge.invSynced===true &&
+            !bot.currentWindow && !bot.inventory?.selectedItem && inventoryReadConfirmed(bot)) {
+          return linkDeposit(this.goalTable().list.filter(g=>!this.extensionGoalIdentity?.(g)),
+            {realm,connectionGeneration:generation,dimension:worldDimensionOf(bot)},at,item,count,time,balance);
+        }
+      }
       catch(error){this.campObservationError=String(error);}
     } : undefined,scope ? (cell,partner,time)=>{
       try {this.campStock.removedStorage(scope,cell,partner,time);}

@@ -1,3 +1,4 @@
+import { prepareDepositJudgment } from './goal-deposit.ts';
 import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
 import { heldBlockerView, heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -594,7 +595,7 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable, worl
       return { error: `${which}.${which === 'milestone' ? 'judgment' : 'reason'} 要一句说明` };
     }
     const id = record.evidenceId;
-    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 仅用于本步地标观察的 16 位编号。仅限小写十六进制。普通判断省略该字段，查询回执写入 judgment，仍须核验实际结果。' };
+    if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id))) return { error: 'evidenceId 仅用于本步地标观察或转存的 16 位编号。仅限小写十六进制。普通判断省略该字段，查询回执写入 judgment，仍须核验实际结果。' };
     const normalizedNote = normalizeLegacyMcZhText(note);
     return which === 'milestone'
       ? { kind: which, slot, step: resolvedStep, judgment: normalizedNote, ...(typeof id === 'string' ? { evidenceId: id } : {}) }
@@ -725,7 +726,7 @@ export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind
   if (!evidence || !('note' in evidence) || evidence.note !== op.judgment) return;
   if (evidence.observation) {
     if (!matchesExplorationReceipt(goal, evidence.observation, world, op.step, op.evidenceId)) return;
-  } else if (op.evidenceId !== undefined) return;
+  } else if (op.evidenceId !== evidence.depositId) return;
   const next = goalPlanSummary(goal.plan).next;
   return '原步骤已登记，无新进展，保留原证据。' + (next ? '下一步 ' + next.do : '需另核验目标。');
 }
@@ -1062,17 +1063,19 @@ export function applyGoal(
     if (prior) return prior;
     const sightings = op.evidenceId ? currentExploration(hit, world).filter(e => e.step === op.step) : [];
     const evidence = op.evidenceId && sightings.find(e => e.id === op.evidenceId);
-    if (op.evidenceId && !evidence) {
+    const deposit=op.step===2 && op.evidenceId && ctx && ctx.dimension===world && !evidence
+      ? prepareDepositJudgment(hit,op.evidenceId,ctx,op.judgment):undefined;
+    if (op.evidenceId && !evidence && !deposit) {
       const last = sightings.at(-1);
       const correction = last
         ? '用 mc_goal {} 对照观察记录，仅在确实相符时引用。最近一条 ' + sighting(last)
-        : '本步无可引用的地标编号。不要猜 evidenceId。普通判断有实据时省略此字段，写入 judgment；未核实则继续。';
+        : '先核对本步地标或入箱回执、目标和数量。不要猜 evidenceId。普通判断有实据时省略此字段，写入 judgment；未核实则继续。';
       return '判断未登记：观察编号不属于当前世界、目标版本或步骤。#' + op.slot + ' v' +
         (hit.revision ?? 1) + ' 第' + op.step + '步。' + correction;
     }
     const conflict = reducedQuota(hit, op.step - 1, op.judgment);
     if (conflict) return `#${op.slot} 判断没登记：${conflict}。`;
-    const result = recordGoalJudgment(hit.plan, op.step, op.judgment, stamp.at);
+    const result = recordGoalJudgment(deposit?.plan??hit.plan, op.step, op.judgment, stamp.at);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
       const probe=hit.plan.steps[op.step-1]?.verify;
@@ -1080,12 +1083,14 @@ export function applyGoal(
       if (!probe?.some(p=>p.source==='inventory')) return '#'+op.slot+' 判断没登记：'+result.error.replace(/。?$/u,'。');
       return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;
     }
+    deposit?.commit();
     hit.lastProgressAt = stamp.at;
     const judgment = hit.plan.steps[op.step - 1].evidence;
+    if (deposit && judgment && 'note' in judgment) judgment.depositId=op.evidenceId;
     onAccepted?.();
     if (evidence && judgment && 'note' in judgment) judgment.observation = structuredClone(evidence);
     const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';
-    return `这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${op.judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
+    return (deposit?'第1步用入箱前随身实测，非当前持有或新采凭证。':'')+`这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${op.judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'reopen') {
     const result = reopenGoalJudgment(hit.plan, op.step);

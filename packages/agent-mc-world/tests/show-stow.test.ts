@@ -17,7 +17,7 @@ afterEach(() => vi.useRealTimers());
 
 // Real Mineflayer windows/deposit/close and production stow/batch/accounting.
 // Only the server packets, nearby container port and task context are fake.
-function rig(enabled = true, count = 3, version = '1.21.1') {
+function rig(enabled = true, count = 3, version = '1.21.1', split?:number[]) {
   vi.useFakeTimers(); vi.setSystemTime(100000);
   const registry = mf('prismarine-registry')(version), Item = mf('prismarine-item')(registry);
   const controller = new AbortController(), notes: any[] = [], events: string[] = [];
@@ -39,11 +39,11 @@ function rig(enabled = true, count = 3, version = '1.21.1') {
     blockAt: fixtureTerrain(registry, [[new Vec3(1, 64, 0), 'chest']]),
   });
   mf('mineflayer/lib/plugins/inventory.js')(bot, { hideErrors: true });
-  const names = ['oak_log', 'cobblestone', 'dirt'].slice(0, count);
-  const raw = (name: string) => Item.toNotch(new Item(registry.itemsByName[name].id, 1));
+  const names = split ? split.map(()=>'cobblestone') : ['oak_log', 'cobblestone', 'dirt'].slice(0, count);
+  const raw = (name: string, n=1) => Item.toNotch(new Item(registry.itemsByName[name].id, n));
   const full = (win: any, stock = true) => client.emit('window_items', { windowId: win.id, stateId: ++stateId,
     items: Array.from({ length: win.slots.length }, (_, i) => stock && names[i - win.inventoryStart]
-      ? raw(names[i - win.inventoryStart]) : Item.toNotch(null)), carriedItem: Item.toNotch(null) });
+      ? raw(names[i - win.inventoryStart],split?.[i-win.inventoryStart]) : Item.toNotch(null)), carriedItem: Item.toNotch(null) });
   full(bot.inventory);
   bot.openContainer = async () => {
     client.emit('open_window', { windowId: 1, inventoryType: 2, windowTitle: '{"text":"Chest"}' });
@@ -57,7 +57,7 @@ function rig(enabled = true, count = 3, version = '1.21.1') {
     };
     return win;
   };
-  const steps = names.map(item => ({ skill: 'stow' as const, item, count: 1, at: [1, 64, 0] }));
+  const steps = names.map((item,i) => ({ skill: 'stow' as const, item, count: split?.[i]??1, at: [1, 64, 0] }));
   const absorb = vi.fn((_index: number, _text: string, _ok: boolean) => { events.push('absorb'); });
   const ownDeposits=vi.fn();
   const ctx: any = { chests:new ChestBook(null).forRealm('fixture',undefined,ownDeposits), aborted: () => controller.signal.aborted, abortedBy: () => 'stow-test-stop',
@@ -84,6 +84,18 @@ it('records genuinely confirmed stow batch entries in the uninterrupted path', a
   expect(r.absorb.mock.calls.map(c => [c[0], c[2]])).toEqual([[1, true], [2, true]]);
   expect(r.ownDeposits.mock.calls.map(([at,item,n])=>[at.x,at.y,at.z,item,n])).toEqual(r.ctx.batch.steps.map((s:any)=>[1,64,0,s.item,1]));
   expect(r.closes).toEqual([1]);
+});
+
+it.each([['1.21.1',14],['1.21.11',14],['1.21.1',11],['1.21.11',11]] as const)(
+  'accounts for a split stack as one confirmed transfer on %s with remainder %i', async (v, n) => {
+  const r=rig(false,2,v,[64,n]);
+  const action=r.start();
+  await vi.runAllTimersAsync(); await action;
+  expect(r.closes).toEqual([1]);
+  expect(r.notes.filter(n=>n.event==='stow-done').map(n=>n.data.confirmed)).toEqual([64,n]);
+  expect(r.ownDeposits).toHaveBeenCalledTimes(1);
+  expect(r.ownDeposits.mock.calls[0].slice(1,3)).toEqual(['cobblestone',64+n]);
+  expect(r.ownDeposits.mock.calls[0][4]).toMatchObject({before:64+n,after:0});
 });
 
 it.each(['click', 'close', 'disabled'] as const)('retains observed batch receipts before propagating %s cancellation', async phase => {
