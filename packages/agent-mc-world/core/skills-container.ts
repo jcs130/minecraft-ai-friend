@@ -1072,6 +1072,9 @@ export async function skillStow(
   const ordered = call.at === undefined ? orderForStow(found, ctx, bot, item) : found;
   if (!ordered.length) throw new SkillBlocked('候选箱子最近未能打开，内容未知；稍后再试或用 stow.at 指定需要核对的箱子');
   const lines: Array<{ ok: boolean; text: string }> = [];
+  // Only completed deposits are destinations. Failed candidates still belong
+  // in diagnostics but may take up the entire short task preview.
+  const destinations: string[] = [];
   const opened: Cell[] = [];
   let waterBlocked: ContainerWaterApproachBlocked | null = null;
   let stored = 0;
@@ -1130,15 +1133,18 @@ export async function skillStow(
       throw new SkillBlocked(lines.map(l => l.text).join(';') + '。本次存物未完整核对，已停止换箱，勿直接重发。',
         [], 'server', code, { ...mine.decision, completed: stored || null });
     }
-    if (mine.ok) stored += mine.e.deposited;
+    if (mine.ok && mine.e.deposited > 0) {
+      stored += mine.e.deposited;
+      destinations.push(`[${target.x},${target.y},${target.z}]×${mine.e.deposited}`);
+    }
     if (mine.e.goalHeld) break;
   }
   const anyOk = lines.some((l) => l.ok);
   let text = lines.map((l) => l.text).join(';');
-  if (lines.length > 1) {
+  if (lines.length > 1 && destinations.length) {
     const left = Math.min(want - stored, invCount(bot, pred));
     const tail = left > 0 ? `;还有${zhName(item)}×${left}没放下,${waterBlocked || stoppedForRoute ? '已暂停继续找箱' : '本次候选箱子已试完'}` : '';
-    text = `分 ${lines.length} 口箱子存,共存进${zhName(item)}×${stored}${tail}。${text}`;
+    text = `共存进${zhName(item)}×${stored}，实际存入${destinations.length}处：${destinations.join('、')}${tail}。${text}`;
   }
   if (!anyOk) {
     const code = commonAccessFailure(accessFailures, lines.length);

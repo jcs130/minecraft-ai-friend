@@ -245,10 +245,12 @@ export class CampStockBook {
     if (!Number.isSafeInteger(offset)||offset<0||!Number.isInteger(limit)||limit<1||limit>64) throw new Error('Invalid camp result page');
     const key=item?.trim().replace(/^minecraft:/,'')||'';
     const matches=(field:string)=>'('+field+'=$item OR substr('+field+',-length($item)-1)=\'_\'||$item)';
-    const rows=this.query(`SELECT c.name AS camp,s.* FROM camps c JOIN sites s ON c.scope=s.scope AND ${inCamp}
+    // A single site may belong to several camps. Page sites, not memberships.
+    // The explicit name filter still resolves every individual camp.
+    const rows=this.query(`SELECT MIN(c.name) AS camp,s.* FROM camps c JOIN sites s ON c.scope=s.scope AND ${inCamp}
       WHERE c.scope=$scope AND c.archivedAt IS NULL AND ($camp='' OR c.name=$camp) AND s.kind<>'' AND
       ($item='' OR ${matches('s.kind')} OR EXISTS (SELECT 1 FROM json_each(s.contents) j WHERE ${matches("json_extract(j.value,'$.name')")} OR json_extract(j.value,'$.displayName')=$item))
-      ORDER BY c.name,s.x,s.y,s.z LIMIT $limit OFFSET $offset`).all({$scope:scope,$camp:name??'',$item:key,$limit:limit+1,$offset:offset});
+      GROUP BY s.scope,s.x,s.y,s.z ORDER BY camp,s.x,s.y,s.z LIMIT $limit OFFSET $offset`).all({$scope:scope,$camp:name??'',$item:key,$limit:limit+1,$offset:offset});
     return { records:rows.slice(0,limit).map(row=>({camp:String(row.camp),...site(row)})),nextOffset:rows.length>limit?offset+limit:null };
   }
 }

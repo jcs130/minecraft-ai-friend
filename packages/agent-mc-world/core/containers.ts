@@ -12,7 +12,7 @@ import { firstBlockingBlock, interactionBlockVisible } from './perception-sight.
 import { LIQUIDS, PLACE_REACH, blockAtCell, cellText, dimensionOf, nearLavaAt } from './cell-facts.ts';
 import { containerReadConfirmed } from './inventory-window-sync.ts';
 import { readWorldIdentity } from './world-scope.ts';
-import { goalStockSamples } from './goal-materials.ts';
+import { goalStockSamples, personalDepositText } from './goal-materials.ts';
 import { isProtectedBuiltBlock, structureProtectionEvidence } from './navigation-stewardship.ts';
 import { isGravityBlock, isSpawnAnchorBlock } from './policy.ts';
 import { isStorageBlock } from './storage-removal.ts';
@@ -623,8 +623,11 @@ export function takeShortageText(bot: Bot, book: ChestBook | undefined, item: st
   if (!book || !bot.registry?.itemsByName?.[item]) return '';
   const seen = goalStockSamples(book.uniqueChestsIn(dimensionOf(bot)),[],now)
     .filter(s=>s.item===item).sort((a,b)=>b.checkedAt-a.checkedAt)[0];
-  return seen ? '本人'+seen.source+'上次有 '+item+'×'+seen.count+'，核实再取。'
-    : '暂无已确认的个人存量线索，先看随身差额，换来源或查配方。';
+  if (seen) return '本人'+seen.source+'上次有 '+item+'×'+seen.count+'，核实再取。';
+  // A recent personal deposit in shared storage is a clue only. It never
+  // offsets a shortage or authorizes automatic retrieval.
+  const hint = book.depositHint?.(item, dimensionOf(bot));
+  return hint ? personalDepositText([hint]) : '暂无已确认的个人存量线索，先看随身差额，换来源或查配方。';
 }
 
 export function orderForTake(

@@ -4,6 +4,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { PersonalDepositHint } from './goal-materials.ts';
 import type { OwnershipKind } from './spatial-contracts.ts';
 import type { ItemStack } from './terrain.ts';
 import { isStoredMealCandidate, RISKY_FOODS, SPECIAL_FOODS, type FoodValue } from './nutrition.ts';
@@ -182,21 +183,22 @@ export function hasItem(rec: ChestRecord, item: string, reg?: NameRegistry | nul
 type DepositObserver = (at:{x:number;y:number;z:number}, item:string, count:number, observedAt:number)=>void;
 
 type Cell = { x: number; y: number; z: number };
+type DepositHintLookup = (item: string, dimension: string) => PersonalDepositHint | undefined;
 type RemovalObserver = (cell: Cell, partner: Cell | null, at: number) => void;
 
 export class ChestBook {
   private readonly map: Map<string, ChestRecord>;
   private readonly realm: string | null;
 
-  constructor(private readonly file: string | null, shared?: { records: Map<string, ChestRecord>; realm: string }, private readonly onContents?: (record: ChestRecord)=>void, readonly confirmedDeposit?:DepositObserver, private readonly onRemoval?:RemovalObserver) {
+  constructor(private readonly file: string | null, shared?: { records: Map<string, ChestRecord>; realm: string }, private readonly onContents?: (record: ChestRecord)=>void, readonly confirmedDeposit?:DepositObserver, private readonly onRemoval?:RemovalObserver, readonly depositHint?:DepositHintLookup) {
     this.map = shared?.records ?? new Map();
     this.realm = shared?.realm ?? null;
     if (!shared) this.load();
   }
 
   /** Frozen operation view: a late result keeps its original world, even after a world switch. */
-  forRealm(realm: string, onContents?: (record:ChestRecord)=>void, onDeposit?:DepositObserver, onRemoval?:RemovalObserver): ChestBook {
-    return new ChestBook(this.file, { records: this.map, realm },onContents,onDeposit,onRemoval);
+  forRealm(realm: string, onContents?: (record:ChestRecord)=>void, onDeposit?:DepositObserver, onRemoval?:RemovalObserver, depositHint?:DepositHintLookup): ChestBook {
+    return new ChestBook(this.file, { records: this.map, realm },onContents,onDeposit,onRemoval,depositHint);
   }
 
   private belongs(rec: ChestRecord): boolean {

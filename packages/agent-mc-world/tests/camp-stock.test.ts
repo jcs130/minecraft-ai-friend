@@ -12,6 +12,22 @@ import { installWorldIdentity } from '../core/world-scope.ts';
 describe('scoped camp supplies',()=>{
   const at={x:1,y:64,z:2};
   const scope=(world='w',account='alice')=>campScopeKey({realm:world,dimension:'overworld',account,agent:'agent'});
+  it('pages physical sites once across overlapping camps without discarding named camp lookups',()=>{
+    const db=new CampStockBook(null),k=scope(),below={...at,y:63};
+    try {
+      for (const name of ['east','west','yard']) db.register(k,name,at,12,100);
+      for (const p of [at,below]) db.observe(k,p,'chest','window',120,[{name:'paper',count:1}]);
+      db.observe(scope('other'),at,'chest','window',121,[{name:'paper',count:60}]);
+      const page=(offset:number)=>db.read(k,undefined,'paper',offset,1);
+      expect(page(0)).toMatchObject({records:[{...below,camp:'east'}],nextOffset:1});
+      expect(page(1)).toMatchObject({records:[{...at,camp:'east'}],nextOffset:null});
+      expect(db.read(k,'west','paper').records.map(r=>r.camp)).toEqual(['west','west']);
+      db.archiveCamp(k,'east',122);
+      expect(db.read(k,undefined,'paper').records.map(r=>r.camp)).toEqual(['west','west']);
+      db.observe(k,at,'chest','window',123,[]);
+      expect(db.read(k,undefined,'paper').records).toMatchObject([{...below}]);
+    } finally { db.close(); }
+  });
   it('recalls distinct containers, exact window totals, and unknowns in the current scope',()=>{
     const db=new CampStockBook(null),k=scope(),west={...at,x:-3},below={...at,y:63};
     try {
