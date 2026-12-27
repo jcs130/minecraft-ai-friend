@@ -95,6 +95,7 @@ export interface GoalProbeContext {
   inventoryReady?(): boolean;
   /** Resolve literal item labels for display. Never a source of counts. */
   inventoryRegistry?: Readonly<Record<string,unknown>>;
+  blockRegistry?: Readonly<Record<string,unknown>>;
   cursorClear?(): boolean;
   /** Validated plank tag for this game version, never chest contents or logs. */
   plankItems?(): readonly string[] | undefined;
@@ -268,7 +269,16 @@ function parseRegion(body: Record<string, unknown>, path: string, cellCap: numbe
   return { min, max, dimension };
 }
 
-/** Reject a known type mismatch on admission only. An incomplete registry
+/** Exact block IDs are not item aliases. Only suggest a stem if both
+ * registries agree it exists, and preserve modded and real *_block IDs. */
+export function alternateBlockId(id: string, blocks?: object, items?: object): string | undefined {
+  if (!blocks || !items || !Object.hasOwn(blocks,'air') || !Object.hasOwn(blocks,'stone') ||
+      !/^[a-z0-9_]+_block$/u.test(id) || Object.hasOwn(blocks,id) || Object.hasOwn(items,id)) return;
+  const stem = id.slice(0,-'_block'.length);
+  if (Object.hasOwn(blocks,stem) && Object.hasOwn(items,stem)) return stem;
+}
+
+/** Reject a known type or spelling mismatch on admission only. An incomplete registry
  * cannot exclude a modded block. Stored plans must remain readable/editable. */
 export function goalBlockTypeIssue(plan:GoalPlan, registry?:{
   blocksByName?: object; itemsByName?: object; entitiesByName?: object;
@@ -284,6 +294,8 @@ export function goalBlockTypeIssue(plan:GoalPlan, registry?:{
       if (kind) return '第 '+(index+1)+' 步的 '+id+' 是当前注册表的'+kind+'，不能用作方块核验。'
         +(id==='marker' ? 'mc_map 登记地标用 judgment 引用写入回执，证明到访另用 position。'
           : '请按实际条件用 inventory、entity 或物理方块 id。');
+      const candidate=alternateBlockId(id,blocks,registry?.itemsByName);
+      if (candidate) return '第 '+(index+1)+' 步当前版本没有方块 '+id+'，可核对 '+candidate+'。确认实际材料与地点后重新提交。';
     }
   }
 }

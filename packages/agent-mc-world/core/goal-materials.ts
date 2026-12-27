@@ -15,7 +15,7 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
   const ids=Object.keys(registry).filter(id=>zhName(id)===label);
   return ids.length===1?ids[0]:undefined;
 }
-import { personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, goalRegionIssue, isStepReady, type GoalProbeContext } from './goal-plan.ts';
+import { alternateBlockId, personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, goalRegionIssue, isStepReady, type GoalProbeContext } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
@@ -817,6 +817,39 @@ export function measuredStockConflict(text:string,plan:MinecraftGoal['plan'],
       return {item,carried:current,claimed:expected};
     }
   }
+}
+
+/** An old plan can be readable and still be impossible to verify. Offer
+ * a spelling to check on the next step, never changing the predicate or
+ * treating the candidate's stock as placement evidence. */
+export function pendingBlockCorrections(goals: readonly MinecraftGoal[], ctx?: GoalProbeContext) {
+  const rows: {slot:number;revision:number;step:number;requested:string;candidate:string;carried:number}[]=[];
+  if (!ctx?.blockRegistry || !ctx.inventoryRegistry || ctx.cursorClear?.() === false ||
+      ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return rows;
+  let bag: ReadonlyMap<string,number> | undefined;
+  for (const goal of goals) {
+    if (goal.recheckHold || goal.evidenceScope || goal.delivery || goal.projectId || goal.siteId ||
+        goal.structureId || goal.blueprint || goalRegionIssue(goal.plan,ctx.dimension,true)) continue;
+    const step=goalPlanSummary(goal.plan).next;
+    if (!step?.verify || !isStepReady(goal.plan,goal.plan.steps.indexOf(step))) continue;
+    for (const p of step.verify) {
+      if (p.source!=='block') continue;
+      const candidate=alternateBlockId(p.is,ctx.blockRegistry,ctx.inventoryRegistry);
+      if (!candidate) continue;
+      bag??=ctx.world.inventory();
+      const carried=bag.get(candidate)??0;
+      if (!Number.isSafeInteger(carried) || carried<0) continue;
+      rows.push({slot:goal.slot,revision:goal.revision??1,step:goal.plan.steps.indexOf(step)+1,
+        requested:p.is,candidate,carried});
+      break;
+    }
+  }
+  return rows;
+}
+
+export function blockCorrectionText(rows: ReturnType<typeof pendingBlockCorrections>) {
+  return rows.map(r=>'#'+r.slot+' v'+r.revision+' 第'+r.step+'步：当前没有方块 '+r.requested+
+    '，可核对 '+r.candidate+'（随身 '+r.carried+'）。确认原意后用 revise 修订核验名，保留地点和实际要求。').join('\n');
 }
 
 /** Explain one rejected placement check from the same filtered view used

@@ -70,6 +70,54 @@ it.each([false,true])('records directional searches against the actual world onl
   } finally {dispose();}
 });
 
+// A combat controller that yields to a hazard ends with "env". It will
+// never call the ordinary combat resume callback for this suspension.
+it.each(['environment', 'fall-first', 'environment-first', 'cancelled'] as const)(
+  'hands the combat checkpoint to the remaining body holds exactly once (%s)', async order => {
+    const h = rig(); rigs.push(h); h.bot.food = 20;
+    let fighting = true;
+    h.internals.opts.busyWith = () => fighting ? 'combat' : null;
+    h.exec.submit([{skill:'goto',at:[40,64,0],walkOnly:true}], 'append');
+    const original = h.exec.status().waiting[0].id;
+    fighting = false;
+    h.exec.resume();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.exec.status().running?.id).toBe(original);
+    fighting = true;
+    h.exec.suspend('combat');
+    await vi.advanceTimersByTimeAsync(250);
+    fighting = false; // CombatSession.yieldToEnv() consumes the combat callback.
+    const hold = h.exec.pauseForEnvironment('find dry footing');
+    const fall = order.endsWith('first') ? h.exec.stopCurrent('long fall') : null;
+    await vi.advanceTimersByTimeAsync(700);
+    expect(h.exec.status().running).toBeNull();
+    expect(h.exec.status().waiting.map(s => s.id)).toEqual([original]);
+    if (order === 'cancelled') {
+      h.exec.clear();
+      expect(h.exec.resumeAfterEnvironment(hold).released).toBe(false);
+      expect(h.exec.status().waiting).toEqual([]);
+      expect(h.reports.filter(r => r.kind === 'cancelled' && r.taskId === original)).toHaveLength(1);
+      return;
+    }
+    if (order === 'fall-first') {
+      expect(h.exec.resumeQueue(fall!)).toBe(true);
+      expect(h.exec.status().running).toBeNull();
+    }
+    expect(h.exec.resumeAfterEnvironment(hold).released).toBe(true);
+    if (order === 'environment-first') {
+      expect(h.exec.status().running).toBeNull();
+      expect(h.exec.resumeQueue(fall!)).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.exec.status().running?.id).toBe(original);
+    expect(h.exec.resumeAfterEnvironment(hold).released).toBe(false);
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(h.reports.filter(r => r.kind === 'done' && r.taskId === original)).toHaveLength(1);
+    expect(h.exec.status().waiting).toEqual([]);
+    expect(h.bot.entity.position.x).toBeGreaterThan(38);
+  },
+);
+
 it('directional find keeps its original 64-block route through repeated combat suspension', async () => {
   const h=rig();rigs.push(h);h.bot.food=20;
   const origin=h.bot.entity.position.clone();

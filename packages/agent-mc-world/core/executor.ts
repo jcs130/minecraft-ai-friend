@@ -1816,7 +1816,7 @@ export interface ExecutorProgram {
  * `queue` = 环境危机与深坠:两者各持**自己**的 queueHold 槽(见 QueueHoldSlot),
  * 但断点只有一个,归组不归槽 —— 谁先把当前任务挂起,断点就是这一组的,另一槽
  * 的释放不会替它解冻(队列要两槽都空才开闸,所以先后并不改变结果)。
- * `combat` = 战斗:它不持 queueHold,走 busyWith 闸,与上面那一组互不相干。
+ * `combat` = 战斗:它不持 queueHold,走 busyWith 闸。环境接管或身体受限终止战斗时，旧断点随之移交给 queue。
  */
 export type QueueFreezeOwner = 'combat' | 'queue';
 
@@ -3180,7 +3180,7 @@ export class Executor {
       ?? refusal(this.protectedTossNote(task.steps), 'toss.protected')
       ?? refusal(this.reservedStowNote(task.steps, mode), 'stow.goalReserve', 'correction')
       ?? refusal(this.missingStowItemNote(task.steps), 'stow.missingItem', 'correction')
-      ?? refusal(this.missingUseItemNote(task.steps), 'use.missingItem', 'correction')
+      ?? refusal(this.missingUseItemNote(task.steps, mode), 'use.missingItem', 'correction')
       ?? refusal(this.missingBuildMaterialNote(task.steps, mode), 'build.missingMaterial', 'correction')
       ?? this.impossibleCraftStartNote(task.steps, mode)
       ?? refusal(this.fullInventoryGridCraftNote(task.steps), 'craft.capacity', 'correction')
@@ -4245,13 +4245,30 @@ export class Executor {
     return `包里没有${zhName(planned.material)}，无法放置；原任务与队列保留。请先从箱子取料、合成或换现有材料后再提交`;
   }
 
-  /** 没有点名包里物品的存物计划在受理时驳回。 */
-  private missingUseItemNote(steps: readonly SkillCall[]): string | null {
+  /** Resolve the same item as equipNamed, before a failed use can preempt work or leave a half-built support. */
+  private missingUseItemNote(steps: readonly SkillCall[], mode: QueueMode): string | null {
     const first = steps[0];
-    if (first?.skill !== 'use' || !first.item || first.at || first.target) return null;
+    const paired = steps.length === 2 && first?.skill === 'build' && !('blueprint' in first) && !first.dryRun && !first.temporary;
+    const use = paired ? steps[1] : first;
+    if (use?.skill !== 'use' || !use.item || use.target || use.entityId !== undefined) return null;
+    if (mode !== 'now' && (this.task || this.frozen || this.queue.length || this.checkpointDrain)) return null;
     const bot = this.opts.getBot();
-    if (!bot?.inventory?.items || invItemNamed(bot, first.item)) return null;
-    return `包里没有${first.item}，第一步无法使用；原队列保留。先核对背包，改用仍在身上的物品`;
+    if (!bot?.inventory?.items || bot.currentWindow || bot.inventory.selectedItem || !inventoryReadConfirmed(bot)
+      || invItemNamed(bot, use.item)) return null;
+
+    if (!use.at) return paired ? null : `包里没有${use.item}，第一步无法使用；原队列保留。先核对背包，改用仍在身上的物品`;
+    // Keep boat recovery hints and broader batches on their own execution paths.
+    if (isAnyBoatEntityName(use.item.replace(/^minecraft:/, '')) || (!paired && steps.length !== 1)) return null;
+    if (paired) {
+      const cell = targetCellOf(bot, use);
+      if (!cell) return null;
+      // The existing build→use dependency covers the same cell. A relative click
+      // may move with the builder. Explicitly independent steps must still run.
+      if (use.needs?.length === 0 || !Array.isArray(use.at) || !use.at.every(Number.isInteger)
+        || !shapeFootprint(bot, first)?.some(placed => cellKeyOf(placed) === cellKeyOf(cell))) return null;
+      return `第 2 步要在同一格使用${zhName(use.item)}，包里没有，第一步未放置，原队列保留。先取料或合成；若只想先搭底座，可单独提交建造`;
+    }
+    return `包里没有${zhName(use.item)}，未点击，原队列保留。先取料或改用随身物品；若只想空手右键已有方块，不用带 item`;
   }
 
   /** Stock, not the selected chest, determines what can leave the bag.
@@ -5980,12 +5997,24 @@ export class Executor {
     return token;
   }
 
+  /** Environment and external holds end combat without its normal resume callback.
+   * Transfer the existing checkpoint in place. A release of only one hold must
+   * neither start this work nor allow later work to jump ahead of it. */
+  private suspendForBodyHold(reason: string): void {
+    this.suspend(reason, 'queue');
+    if (this.frozen?.frozenBy === 'combat') {
+      this.frozen.frozenBy = 'queue';
+      this.opts.diag?.write({ lane: 'task', event: 'combat-checkpoint-transfer', taskId: this.frozen.id,
+        msg: '战斗断点已移交，等待身体安全后按原单恢复', data: { reason, resumeFrom: this.frozen.resumeFrom } });
+    }
+  }
+
   /** 环境危机冻结当前断点和整条队列；逃逸技能本身继续完成脱身。 */
   pauseForEnvironment(reason: string): QueueHoldToken {
     const token: QueueHoldToken = { owner: Symbol('environment-hold') };
     this.queueHolds.environment = { token, reason };
     const task = this.task;
-    if (!task?.escape.active) this.suspend(`环境:${reason}`, 'queue');
+    if (!task?.escape.active) this.suspendForBodyHold(`环境:${reason}`);
     const selfRescue = task?.escape.active === true;
     const msg = task && selfRescue
       ? `环境危机接管(${reason}),任务#${task.id}正在自救,后续队列冻结到安全落脚`
@@ -6017,9 +6046,7 @@ export class Executor {
   pauseForExternal(reason: string, pose: 'downed' | null = null): QueueHoldToken {
     const token: QueueHoldToken = { owner: Symbol('external-hold') };
     this.queueHolds.external = { token, reason };
-    this.suspend(reason, 'queue');
-    // The combat controller cannot release a checkpoint while another body owner inhibits it.
-    if (this.frozen) this.frozen.frozenBy = 'queue';
+    this.suspendForBodyHold(reason);
     if (pose === 'downed') {
       // Escape is tied to the threat and position before incapacitation. Do not replay
       // a delayed escape into a new encounter (or move away from a pending rescue).

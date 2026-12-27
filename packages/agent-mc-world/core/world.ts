@@ -6,7 +6,7 @@ import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
 import { registeredPlanks } from './tagged-crafting.ts';
-import { reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading } from './goal-materials.ts';
+import { reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -2972,6 +2972,7 @@ export class MinecraftWorld implements World {
     const displayGoal = stockTitleView(goals,readings);
     const materials = snap.invSynced ? [
       goalSpaceText(goalSpaceGaps(goals,inventoryContext)),
+      blockCorrectionText(pendingBlockCorrections(goals,inventoryContext)),
       goalMeasuresText(goalInventoryMeasures(goals,inventoryContext)),
       toolAlternativeText(heldToolAlternatives(goals,inventoryContext)),
       goalDropLead(supply,snap,goals),
@@ -7640,7 +7641,8 @@ export class MinecraftWorld implements World {
           const gaps=goalSpaceGaps(this.goalTable().list,context);
           const measures=goalInventoryMeasures(this.goalTable().list,context);
           const alternatives=heldToolAlternatives(this.goalTable().list,context);
-          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length || measures.length || alternatives.length) {
+          const corrections=pendingBlockCorrections(this.goalTable().list,context);
+          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length || measures.length || alternatives.length || corrections.length) {
             const out = typeof result === 'string' ? {text:result} : result;
             const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
             // Keep the user's original goals, but precede the old plan with live evidence,
@@ -7648,9 +7650,9 @@ export class MinecraftWorld implements World {
             const summary = current ? '施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'
               : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
             const hints=this.goalDepositHints(readings,rows);
-            const stock = [goalSpaceText(gaps),goalMeasuresText(measures),toolAlternativeText(alternatives),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
+            const stock = [blockCorrectionText(corrections),goalSpaceText(gaps),goalMeasuresText(measures),toolAlternativeText(alternatives),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
             return {...out,text:summary + (stock ? stock + '\n' : '') + out.text,
-              data:{...out.data,goalMaterials:rows,...(alternatives.length?{heldToolAlternatives:alternatives}:{}),...(measures.length?{goalInventoryMeasures:measures}:{}),...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+              data:{...out.data,goalMaterials:rows,...(corrections.length?{blockCorrections:corrections}:{}),...(alternatives.length?{heldToolAlternatives:alternatives}:{}),...(measures.length?{goalInventoryMeasures:measures}:{}),...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
           if (current) {
             const out=typeof result==='string' ? {text:result} : result;
@@ -7694,15 +7696,18 @@ export class MinecraftWorld implements World {
           const shortage=transfer?'。'+transfer:unmet.length?'。本步随身实测 '+unmet.slice(0,3)
             .map(r=>r.item+' '+r.carried+'/'+r.required+' 缺'+r.missing).join('、')+
             (change?'。'+recipeStockText(change):'，先核取或补足，库存变化前勿重交。'):'';
-          const point=g && !rejectedByPack && !this.bridge?.bot?.inventory?.selectedItem &&
+          const placement=g && !rejectedByPack && !this.bridge?.bot?.inventory?.selectedItem &&
             (op.kind==='done'||op.kind==='milestone') && result.data?.status!=='waiting_for_task' &&
-            pending?.verify?.[0]?.source==='block' ? pendingPlacementReading(g,this.goalInventoryContext()) : undefined;
+            pending?.verify?.some(p=>p.source==='block') ? this.goalInventoryContext() : undefined;
+          const point=g && placement ? pendingPlacementReading(g,placement) : undefined;
+          const corrections=g && placement ? pendingBlockCorrections([g],placement) : [];
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
             ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96)+shortage+(point?.text??'')+
+            (corrections.length?'\n'+blockCorrectionText(corrections):'')+
             (pendingMeasures.length?'\n'+goalMeasuresText(pendingMeasures):''),
-            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(pendingMeasures.length?{goalInventoryMeasures:pendingMeasures}:{}),...(unmet.length?{unmetInventory:unmet}:{}),...(point?{placementReading:point.data}:{})}}:{}),
+            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(pendingMeasures.length?{goalInventoryMeasures:pendingMeasures}:{}),...(unmet.length?{unmetInventory:unmet}:{}),...(point?{placementReading:point.data}:{}),...(corrections.length?{blockCorrections:corrections}:{})}}:{}),
             feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind,
               ...(result.data?.status==='waiting_for_task'?{terminalNoRetry:true as const}:{}) } };
         }
@@ -10611,6 +10616,7 @@ export class MinecraftWorld implements World {
       dimension,
       world: this.checkWorld(bot),
       inventoryRegistry: bot.registry?.itemsByName,
+      blockRegistry: bot.registry?.blocksByName,
       cursorClear: () => !bot.inventory.selectedItem,
       plankItems: () => registeredPlanks(bot),
       inventoryReady: () => this.bridge?.invSynced!==false && !bot.currentWindow && inventoryReadConfirmed(bot),
