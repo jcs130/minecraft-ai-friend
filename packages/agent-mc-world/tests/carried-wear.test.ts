@@ -1,5 +1,6 @@
+import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
-import { CarriedInventoryObserver, carriedInventoryText } from '../core/carried-inventory.ts';
+import { CarriedInventoryObserver, carriedInventoryText, routineWear } from '../core/carried-inventory.ts';
 import { methodHarness } from './method-harness.ts';
 
 function pick(damage?:number, name='stone_pickaxe') {
@@ -69,3 +70,45 @@ it.each(['move','rename','enchant','other','also food','trade','repair data','re
     expect(after.reading.durabilityOnly).toBeUndefined();
     expect(carriedInventoryText(after.reading)).not.toContain('总数未变');
   });
+
+const dep = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
+
+it.each(['1.21.1', '1.21.11'])('recognizes ordinary wear after decoding real set_slot packets (%s)', version => {
+  const registry = dep('prismarine-registry')(version);
+  const Item = dep('prismarine-item')(registry);
+  const protocol = dep('minecraft-protocol');
+  const writer = protocol.createSerializer({ state: 'play', isServer: true, version });
+  const reader = protocol.createDeserializer({ state: 'play', isServer: false, version });
+  const slots = Array(46).fill(null);
+  const observer = new CarriedInventoryObserver();
+  function update(damage?: number, custom = false) {
+    const item = Item.toNotch(new Item(registry.itemsByName.stone_pickaxe.id, 1));
+    if (damage != null) {
+      item.components = [{ type: 'damage', data: damage }];
+      item.addedComponentCount = 1;
+    }
+    const packet = writer.createPacketBuffer({
+      name: 'set_slot', params: { windowId: 0, stateId: 1, slot: 9, item },
+    });
+    const decoded = reader.parsePacketBuffer(packet).data.params;
+    const stack = Item.fromNotch(decoded.item);
+    // Mineflayer can retain legacy NBT alongside the modern component patch.
+    if (custom) stack.nbt = { type: 'compound', name: '', value: {
+      ...stack.nbt?.value, owner: { type: 'string', value: 'changed' }
+    } };
+    slots[decoded.slot] = stack;
+    return observer.read(slots, new Date().toISOString(), true).reading;
+  }
+  update();
+  const first = update(1);
+  expect(first.durabilityOnly).toMatchObject({ before: 131, after: 130 });
+  expect(routineWear(first)).toBe(true);
+  expect(routineWear(update(9))).toBe(true);
+  expect(routineWear(update(130))).toBe(false);
+  const repair = update(7);
+  expect(repair.durabilityOnly).toMatchObject({ before: 1, after: 124 });
+  expect(routineWear(repair)).toBe(false);
+  const variant = update(8, true);
+  expect(variant.durabilityOnly).toBeUndefined();
+  expect(variant.changes).toHaveLength(2);
+});
