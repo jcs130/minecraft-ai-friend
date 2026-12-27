@@ -241,7 +241,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -7682,6 +7682,12 @@ export class MinecraftWorld implements World {
               row.carried,this.taskReadouts,worldDimensionOf(bot),Date.now(),bot.registry.itemsByName);
             return [{item:row.item,carried:row.carried,required:v.count.n,missing:v.count.n-row.carried,...(recipeChange?{recipeChange}:{})}];
           });
+          // The same measured deficit and later product shown in the board
+          // must accompany a failed submission, without another polling round.
+          const pendingMeasures=g && pending && !rejectedByPack &&
+            (op.kind==='done'||op.kind==='milestone') && result.data?.status!=='waiting_for_task'
+            && pending.verify?.some(v=>v.source==='inventory' && (v.item==='planks' || v.item==='free_slots'))
+            ? goalInventoryMeasures([g],this.goalInventoryContext()).filter(r=>r.step===g.plan.steps.indexOf(pending)+1) : [];
           const change=unmet[0]?.recipeChange;
           const bagCtx=g && unmet.length && !rejectedByPack ? this.goalInventoryContext() : undefined;
           const transfer=g && bagCtx && depositHint(g,bagCtx,unmet[0]?.item);
@@ -7694,8 +7700,9 @@ export class MinecraftWorld implements World {
           const next=g&&pending?{slot:g.slot,revision:g.revision??1,status:g.status??'active',
             step:g.plan.steps.indexOf(pending)+1,do:pending.do,automatic:!!pending.verify}:undefined;
           return { ...result,...(next?{text:result.text+'\n'+(next.status==='active'?'当前待办':'暂缓，先核对阻碍')+
-            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96)+shortage+(point?.text??''),
-            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(unmet.length?{unmetInventory:unmet}:{}),...(point?{placementReading:point.data}:{})}}:{}),
+            ' #'+next.slot+' v'+next.revision+' 第'+next.step+'步 '+next.do.slice(0,96)+shortage+(point?.text??'')+
+            (pendingMeasures.length?'\n'+goalMeasuresText(pendingMeasures):''),
+            data:{...result.data,goalCursor:next,changed:false,goalCompleted:false,...(pendingMeasures.length?{goalInventoryMeasures:pendingMeasures}:{}),...(unmet.length?{unmetInventory:unmet}:{}),...(point?{placementReading:point.data}:{})}}:{}),
             feedback: { outcomeKind: 'fail_precondition' as const, code: (rejectedByPack?'goal.pack.':'goal.') + op.kind,
               ...(result.data?.status==='waiting_for_task'?{terminalNoRetry:true as const}:{}) } };
         }
@@ -10046,6 +10053,10 @@ export class MinecraftWorld implements World {
               return prefix + ' 现有 ' + bag.held + '，缺少本次计划同世界的' + (action==='craft' ? '合成产物' : '实际取得')
                 + '增量回执。先核对原记录，勿重复制作或取物。若只要求持有，改用 inventory 核验；若需历史动作，按原回执登记历史事实。';
             }
+          }
+          if (registered.state==='pending' && bot?.entity?.position) {
+            const mismatch=exactArrivalIssue(registered,op.judgment,bot.entity.position);
+            if (mismatch) return '#' + goal.slot + ' 验收未通过：' + mismatch;
           }
           const gap = placementJudgmentIssue(bot, registered, op.judgment);
           if (gap) return '#' + goal.slot + ' 验收未通过：' + gap;

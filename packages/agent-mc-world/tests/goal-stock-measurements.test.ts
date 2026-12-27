@@ -124,6 +124,38 @@ describe('current goal measurements', () => {
       expect(w.goalTable().list[0].status).toBe('blocked');
     } finally {h.close();}
   });
+  it.each(['1.21.1','1.21.11'])('keeps mixed inputs and a held tool distinct after crafting on %s',async version=>{
+    const {h,bag,bot}=sample(version);
+    try {
+      const w=h.world as any;
+      installWorldIdentity(bot as never);
+      (bot as any)._client.emit('login',{worldName:'minecraft:overworld'});
+      w.goalLoadedRealm=w.realmKey();
+      const call=(args:Record<string,unknown>)=>w.tools().find((t:any)=>t.name==='mc_goal').handler(args,{role:'test',log:h.host.log,round:1});
+      // The last plank was acquired and spent between observations. On
+      // reconnect there is no surviving measurement of the ingredient.
+      bag[0]!.count=1;
+      const added=await call({add:{text:'备工具再施工',plan:[
+        {do:'先备木板',verify:{source:'inventory',item:'planks',count:'>=3'}},
+        {do:'备工具',verify:{source:'inventory',item:'wooden_pickaxe',count:'>=1'}},
+        {do:'完成阶梯',judgment:'核对位置和高度'},
+      ]}});
+      expect(added.failed,added.text).not.toBe(true);
+      bag.splice(0,bag.length,{name:'wooden_pickaxe',count:1});
+      const check={slot:1,step:1,measured:0,short:3,satisfied:false,
+        nextHeld:{step:2,item:'wooden_pickaxe',carried:1,required:1}};
+      const listed=await call({});
+      expect(listed.data.goalInventoryMeasures,listed.text).toMatchObject([check]);
+      expect(listed.text).toContain('第2步已有 wooden_pickaxe 1/1');
+      const rejected=await call({done:1});
+      expect(rejected.data.goalCompleted).toBe(false);
+      expect(rejected.data.goalInventoryMeasures).toMatchObject([check]);
+      expect(rejected.text).toContain('留存、交付仍按实核验');
+      expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+      bag.length=0;
+      expect((await call({})).data.goalInventoryMeasures[0].nextHeld).toBeUndefined();
+    } finally {h.close();}
+  });
   it('explains the inventory probe when a status query tries to name an item',()=>{
     const plan=parseGoalPlan([{do:'备料',verify:{source:'status',item:'torch',count:'>=2'}}]);
     expect(plan).toHaveProperty('error',expect.stringContaining('"source":"inventory"'));
