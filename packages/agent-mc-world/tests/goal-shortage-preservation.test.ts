@@ -521,6 +521,49 @@ describe('visible pending placement on an unsuccessful goal check', () => {
     });
   });
 
+  it.each(['1.21.1','1.21.11'])('diagnoses a held step without resuming it or treating its proposed name as a match on %s',async version=>{
+    await withCell(version,async(h,w,call)=>{
+      const goal=w.goalTable().list[0];
+      goal.plan.steps[0].verify[0].is='oak_planks_block';
+      h.set(1,64,0,'oak_planks');
+      const hold=await call({block:{slot:1,step:1,reason:'现场和登记无法对上'}});
+      expect(hold.failed).not.toBe(true);
+      const held=structuredClone(goal.plan.steps[0].blocker);
+      expect(held?.reason).toContain('现场');
+      const second=await call({add:{text:'收集照明材料',plan:[
+        {do:'找煤',verify:{source:'inventory',item:'coal',count:'>=2'}},
+      ]}});
+      expect(second.failed).not.toBe(true);
+      const {isStepReady}=await import('../core/goal-plan.ts');
+      const facts=()=>h.world.requestFacts()?.parts?.find(p=>p.key==='goalMaterials')?.text??'';
+      for(const out of [await call({}),await call(claim),await call({done:1})]){
+        expect(out.data?.blockCorrections).toEqual([
+          {slot:1,revision:1,step:1,requested:'oak_planks_block',candidate:'oak_planks',carried:3}
+        ]);
+        expect(out.text).toMatch(/oak_planks_block.*oak_planks.*随身 3.*revise/u);
+        expect(out.data?.placementReading).toBeUndefined();
+      }
+      expect(facts()).toMatch(/oak_planks_block.*oak_planks.*随身 3.*revise/u);
+      expect(isStepReady(goal.plan,0)).toBe(false);
+      expect(w.goalTable().list[0]).toMatchObject({status:'blocked',revision:1});
+      expect(goal.plan.steps[0]).toMatchObject({state:'pending',blocker:held,verify:[{is:'oak_planks_block'}]});
+      w.bridge.invSynced=false;
+      expect((await call({})).data?.blockCorrections).toBeUndefined();
+      expect(facts()).not.toContain('oak_planks_block');
+      w.bridge.invSynced=true;
+      const revise=(expectedRevision:number)=>call({revise:{slot:1,expectedRevision,text:'补齐小路',
+        reason:'核对方块名，保持施工格及验收要求',plan:[
+          {do:'铺木板',verify:{source:'block',at:[1,64,0],is:'oak_planks'}},
+          {do:'核实通行',judgment:'确认通路可走'},
+        ]}});
+      expect((await revise(2)).failed).toBe(true);
+      expect(goal.plan.steps[0].blocker).toEqual(held);
+      expect((await revise(1)).failed).not.toBe(true);
+      expect(w.goalTable().list[0].revision).toBe(2);
+      expect(facts()).not.toContain('oak_planks_block');
+    });
+  });
+
   it('offers a verified spelling and stock for a saved plan without turning a suggestion into proof', async ()=>{
     await withCell('1.21.11',async(h,w,call)=>{
       const goal=w.goalTable().list[0];

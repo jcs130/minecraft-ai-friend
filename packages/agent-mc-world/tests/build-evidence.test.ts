@@ -3,8 +3,8 @@ import { blueprintCheckText } from '../core/check.ts';
 import { createRequire } from 'node:module';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
-import { expect, it, vi } from 'vitest';
-import { blueprintEvidence, manualBuildContext } from '../core/build-evidence.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { blueprintEvidence, manualBuildContext, ManualBuildApproach } from '../core/build-evidence.ts';
 import { compileBlueprint, diffBlueprint } from '../core/blueprint-plan.ts';
 import type { NormalizedBlueprint, PositionXYZ } from '../core/blueprint.ts';
 import type { BlueprintSite, SkillContext } from '../core/skill-context.ts';
@@ -89,6 +89,72 @@ it('does not carry credit past a changed cell or into a dry run or temporary pla
     await skillBuild(next.bot,{...call,...extra},{...next.ctx,manualBuildCells:new Set(['-670,64,0'])});
     expect(next.record.mock.lastCall?.[0]).not.toHaveProperty('priorMatchedCells');
   }
+});
+
+
+describe('manual approach after retreat', () => {
+  const prepare = (now: number, todo=3) => {
+    const progress = new ManualBuildApproach();
+    const noGear = () => true;
+    for (const [distance, age] of [[24,81_000],[47,47_000],[28,13_000]]) {
+      expect(progress.begin(distance, todo, 1, now-age, noGear)).toBe(0);
+      progress.interruptedUnarmed(now-age+1);
+      progress.interruptedUnarmed(now-age+2); // More packets in the same fight.
+    }
+    return progress;
+  };
+
+  it('asks for another approach only after distinct missed runs without current gear',()=>{
+    const t=Date.now();
+    const progress=prepare(t);
+    expect(progress.begin(33,3,1,t,()=>true)).toBe(3);
+    expect(prepare(t).begin(33,3,1,t,()=>false)).toBe(0);
+    expect(prepare(t).begin(33,3,1,t+120_000,()=>true)).toBe(0);
+    const flicker = new ManualBuildApproach();
+    for (let i=0;i<6;i++){
+      expect(flicker.begin(32+i,3,1,t+i*1000,()=>true)).toBe(0);
+      flicker.interruptedUnarmed(t+i*1000+50);
+    }
+  });
+
+  it.each([[7,3,1],[19,3,1],[32,2,1],[32,3,2]])('preserves progress at distance=%d, todo=%d, confirmed=%d',(d,n,p)=>{
+    const t=Date.now(),progress=prepare(t);
+    const read=vi.fn(()=>true);
+    expect(progress.begin(d,n,p,t,read)).toBe(0);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the server inventory and the unfinished frontier before walking back',async()=>{
+    const {bot,ctx,record}=rig();
+    const require=createRequire(createRequire(import.meta.url).resolve('mineflayer'));
+    const registry=require('prismarine-registry')('1.21.11');
+    const Block=require('prismarine-block')(registry);
+    const item={name:'cobblestone',type:registry.itemsByName.cobblestone.id,count:4,slot:9};
+    let finished=false;
+    const blockAt=(p:Vec3)=>{
+      const name=p.y<64 || finished?'cobblestone':'air';
+      const b=Block.fromProperties(registry.blocksByName[name].id,{});
+      b.position=p;
+      return b;
+    };
+    const slots=Array(46).fill(null);
+    slots[9]=item;
+    Object.assign(bot,{registry,blockAt,inventory:{items:()=>[item],slots},
+      entity:{id:9,position:new Vec3(-635.5,64,0.5),onGround:true,height:1.8,eyeHeight:1.62},
+      entities:{},world:{getBlock:blockAt}});
+    const ready=vi.fn(()=>false);
+    const start=()=>skillBuild(bot,{skill:'build',material:'cobblestone',anchors:[[-670,64,0]]},
+      {...ctx,attack:{ranged:{ready}} as unknown as SkillContext['attack'],
+       inventorySynced:()=>true,manualBuildCells:new Set(['-669,64,0']),manualApproach:prepare(Date.now(),1)});
+    await expect(start()).rejects.toMatchObject({source:'local',code:'route-obstructed',message:expect.stringContaining('撤退 3 次')});
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(record.mock.lastCall?.[0]).toMatchObject({effect:'blocked',placedCells:0});
+    finished=true;
+    expect(await start()).toContain('新增 0 格');
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(bot.placeBlock).not.toHaveBeenCalled();
+    expect(bot.dig).not.toHaveBeenCalled();
+  });
 });
 
 it('identifies grass after a material edit, preserving review and clearance barriers', async () => {

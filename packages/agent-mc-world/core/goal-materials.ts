@@ -15,7 +15,7 @@ export function namedPauseShortage(reason:string, registry:Readonly<Record<strin
   const ids=Object.keys(registry).filter(id=>zhName(id)===label);
   return ids.length===1?ids[0]:undefined;
 }
-import { alternateBlockId, personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, goalRegionIssue, isStepReady, type GoalProbeContext } from './goal-plan.ts';
+import { alternateBlockId, personalCountHint, pickupThreshold, goalPlanSummary, judgmentNeedsReview, goalRegionIssue, isPendingStepWithMetDependencies, isStepReady, type GoalProbeContext } from './goal-plan.ts';
 import type { MinecraftGoal } from './goal-board.ts';
 import type { WorldSnapshot } from './terrain.ts';
 import { CHEST_BLOCKS, deduplicateDoubleChests, type ChestRecord } from './chests.ts';
@@ -831,7 +831,9 @@ export function pendingBlockCorrections(goals: readonly MinecraftGoal[], ctx?: G
     if (goal.recheckHold || goal.evidenceScope || goal.delivery || goal.projectId || goal.siteId ||
         goal.structureId || goal.blueprint || goalRegionIssue(goal.plan,ctx.dimension,true)) continue;
     const step=goalPlanSummary(goal.plan).next;
-    if (!step?.verify || !isStepReady(goal.plan,goal.plan.steps.indexOf(step))) continue;
+    // The saved predicate itself may have caused the hold. Explaining
+    // its registry ID never grants permission to resume or claim the step.
+    if (!step?.verify || !isPendingStepWithMetDependencies(goal.plan,goal.plan.steps.indexOf(step))) continue;
     for (const p of step.verify) {
       if (p.source!=='block') continue;
       const candidate=alternateBlockId(p.is,ctx.blockRegistry,ctx.inventoryRegistry);
@@ -849,7 +851,7 @@ export function pendingBlockCorrections(goals: readonly MinecraftGoal[], ctx?: G
 
 export function blockCorrectionText(rows: ReturnType<typeof pendingBlockCorrections>) {
   return rows.map(r=>'#'+r.slot+' v'+r.revision+' 第'+r.step+'步：当前没有方块 '+r.requested+
-    '，可核对 '+r.candidate+'（随身 '+r.carried+'）。确认原意后用 revise 修订核验名，保留地点和实际要求。').join('\n');
+    '，可核对 '+r.candidate+'（随身 '+r.carried+'）。重复施工或登记不能修正名称。核实原意后用 revise（slot='+r.slot+'、expectedRevision='+r.revision+'，附 text 和完整 plan）修订核验名，保留地点和实际要求。').join('\n');
 }
 
 /** Explain one rejected placement check from the same filtered view used

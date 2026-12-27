@@ -292,7 +292,7 @@ interface CombatSessionOptions {
    * 夺手:冻结任务执行器(当前任务断点挂起,队列原样保留,新任务只收不跑)。
    * `by` 是记进 `skill/aborted` 日志的抢占方,写清是哪一只怪触发的。
    */
-  suspendTasks: (by: string) => void;
+  suspendTasks: (by: string, cause?: 'unarmed-hit') => void;
   /** 还手:解冻并从断点续做;返回一句"接着做"的说明(没有挂起任务则 null) */
   resumeTasks: () => string | null;
   /**
@@ -933,7 +933,7 @@ export class CombatSession {
       }
       this.bot = bot;
       recordProvocation();
-      this.opts.suspendTasks(`战斗:空手受击,撤退`);
+      this.opts.suspendTasks(`战斗:空手受击,撤退`, 'unarmed-hit');
       this.hook(bot);
       this.retreatUnarmed();
       return true;
