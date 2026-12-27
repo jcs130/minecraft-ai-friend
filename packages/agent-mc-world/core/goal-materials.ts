@@ -440,11 +440,18 @@ export interface PersonalDepositHint {
 }
 export function personalDepositHints(readings:readonly {item:string;carried:number}[], chests:readonly ChestRecord[],
   scope:StorageScope): PersonalDepositHint[] {
-  if (!scope.lastDeposit) return [];
-  const empty=new Map(readings.filter(r=>r.carried===0).map(r=>[r.item,null] as const));
-  const {best}=rankChestLeads(empty,chests,scope);
+  return personalTransferHints(readings.filter(r=>r.carried===0).map(r=>r.item),chests,scope);
+}
+
+/** Resolve only personal transfer evidence, including a partially held input.
+ * No caller may add it to carried quantities without a fresh withdrawal. */
+export function personalTransferHints(items:readonly string[], chests:readonly ChestRecord[],
+  scope:StorageScope): PersonalDepositHint[] {
+  if (!scope.lastDeposit || !items.length) return [];
+  const lookup=new Map(items.map(item=>[item,null] as const));
+  const {best}=rankChestLeads(lookup,chests,scope);
   const hints:PersonalDepositHint[]=[];
-  for (const item of empty.keys()) {
+  for (const item of lookup.keys()) {
     const lead=best.get(item)?.lead;
     if (lead?.lastDeposit) hints.push({item,at:lead.at,deposited:lead.lastDeposit.count,depositedAt:lead.lastDeposit.at});
   }
