@@ -624,3 +624,111 @@ describe('visible pending placement on an unsuccessful goal check', () => {
     });
   });
 });
+
+describe('search inventory and local cover', () => {
+  it.each(['1.21.1','1.21.11'])('keeps movement separate from the next inventory predicate (%s)',async version=>{
+    const h=methodHarness(version);
+    const detach=installWorldIdentity(h.bot as never);
+    try {
+      const w=h.world as any;
+      (h.bot._client as any).emit('login',{worldName:'minecraft:valley'});
+      w.goalLoadedRealm=w.realmKey();
+      h.set(0,67,0,'stone');
+      let owned=1;
+      h.bot.inventory.items=(()=>[{name:'oak_log',count:owned},{name:'dark_oak_log',count:8}]) as never;
+      const tool=w.tools().find((t:any)=>t.name==='mc_goal');
+      const call=(args:Record<string,unknown>)=>tool.handler(args,{} as never);
+      expect((await call({add:{text:'找天然原木',plan:[
+        {do:'找天然原木并收集',verify:{source:'inventory',item:'oak_log',count:'>=4'}},
+        {do:'制作工具',judgment:'确认工具入包'},
+      ]}})).failed).not.toBe(true);
+      const id=w.goalTable().list[0].slot;
+      const reading=(await call({})).data?.timberSearch;
+      expect(reading).toEqual({slot:id,revision:1,item:'oak_log',carried:1,required:4,
+        missing:3,feetY:64,ceilingY:67,find:{skill:'find',target:'oak_log'}});
+      const facts=()=>w.requestFacts().parts.find((p:any)=>p.key==='goalMaterials')?.text??'';
+      expect(facts()).toContain('水平赶路不保证出洞');
+      expect(facts()).toContain('"target":"oak_log"');
+      const step=w.goalTable().list[0].plan.steps[0];
+      const current=()=>w.timberSearch(w.goalTable().list,w.goalInventoryContext());
+      const leg=(taskId:number,drop:number,scope=w.localFooting().scope)=>{
+        w.localLeg={id:taskId,scope,from:{x:25,y:64+drop,z:0}};
+        w.onTaskReport({kind:'done',taskId,text:'到达水平坐标',steps:[{skill:'goto',outcome:'ok'}]});
+        return w.taskReadouts.get(taskId)?.text;
+      };
+      expect(leg(101,12)).toContain('这段低了12格');
+      expect(leg(102,3)).not.toContain('这段低了');
+      expect(leg(103,12,'old')).not.toContain('这段低了');
+      expect(step.state).toBe('pending');
+      expect(w.executor.status().running).toBeNull();
+      w.bridge.invSynced=false;
+      expect(current()).toBeUndefined();
+      w.bridge.invSynced=true;
+      (h.bot.inventory as any).selectedItem={} as never;
+      expect(current()).toBeUndefined();
+      (h.bot.inventory as any).selectedItem=null as never;
+      h.bot.entity.onGround=false;
+      expect(current()).toBeUndefined();
+      h.bot.entity.onGround=true;
+      h.set(0,67,0,'air');
+      expect(current().ceilingY).toBeUndefined();
+      expect(facts()).not.toContain('出洞');
+      owned=4;
+      expect(current()).toBeUndefined();
+      expect(facts()).not.toContain('找天然树');
+      owned=0;
+      expect(current().missing).toBe(4);
+      expect((await call({block:{slot:id,step:1,reason:'先停工'}})).failed).not.toBe(true);
+      expect(current()).toBeUndefined();
+      expect((await call({})).data?.timberSearch).toBeUndefined();
+    } finally { detach?.(); h.close(); }
+  });
+
+  it('never turns a delivery, a foreign world or an unreadable column into a forest route',async()=>{
+    const {timberSearchReading}=await import('../core/goal-materials.ts');
+    const h=methodHarness('1.21.11');
+    const detach=installWorldIdentity(h.bot as never);
+    try{
+      const w=h.world as any;
+      (h.bot._client as any).emit('login',{worldName:'minecraft:basin'});
+      w.goalLoadedRealm=w.realmKey();
+      const goal=w.tools().find((t:any)=>t.name==='mc_goal');
+      await goal.handler({add:{text:'Chop a tree',plan:[{do:'Look for natural trees',verify:{
+        source:'inventory',item:'birch_log',count:'>=2'}}]}},{});
+      const ctx=w.goalInventoryContext();
+      let probes=0;
+      ctx.world.cell=()=>{probes++;return null;};
+      const g=w.goalTable().list[0];
+      const check=()=>timberSearchReading([g],ctx);
+      expect(check()).toMatchObject({item:'birch_log',missing:2});
+      expect(check()?.ceilingY).toBeUndefined();
+      expect(probes).toBe(2);
+      ctx.world.cell=()=>{throw Error('column unloaded');};
+      const {timberSearchText}=await import('../core/goal-materials.ts');
+      const reading=check()!;
+      expect(reading.ceilingY).toBeUndefined();
+      const deep=timberSearchText({...reading,feetY:-13});
+      expect(deep).toContain('脚下Y=-13');
+      expect(deep).toContain('若在地下');
+      expect(deep).not.toContain('有遮挡');
+      g.status='paused';
+      expect(check()).toBeUndefined();
+      g.status='active';
+      g.delivery={};
+      expect(check()).toBeUndefined();
+      delete g.delivery;
+      g.plan.steps[0].do='从仓库取天然木材';
+      expect(check()).toBeUndefined();
+      g.plan.steps[0].do='Look for natural trees';
+      g.plan.steps[0].verify[0].item='crimson_stem';
+      expect(check()).toBeUndefined();
+      g.plan.steps[0].verify[0].item='birch_log';
+      h.bot.game.dimension='the_nether';
+      expect(w.timberSearch([g],ctx)).toBeUndefined();
+      h.bot.game.dimension='overworld';
+      (h.bot._client as any).emit('respawn',{worldName:'minecraft:other'});
+      expect(w.goalInventoryContext()).toBeUndefined();
+      expect(probes).toBe(2);
+    }finally{detach?.();h.close();}
+  });
+});

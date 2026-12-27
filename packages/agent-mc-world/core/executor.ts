@@ -5274,6 +5274,7 @@ export class Executor {
       blockAt: (cell) => blockAtCell(bot, cell),
       lastAte: () => lastAteOf(bot),
       chests: this.chestBook(),
+      deliveryStock: this.opts.deliveryStock,
       protectedRegion: this.opts.protectedRegion,
     };
   }

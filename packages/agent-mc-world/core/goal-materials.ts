@@ -819,6 +819,56 @@ export function measuredStockConflict(text:string,plan:MinecraftGoal['plan'],
   }
 }
 
+/** A 2-D waypoint may finish lower than it started. It cannot establish
+ * access to a resource, much less credit it to the bag. Derive one reading
+ * from the active predicate and the visible first obstruction only. */
+export function timberSearchReading(goals: readonly MinecraftGoal[], ctx: GoalProbeContext | undefined) {
+  if (!ctx?.blockRegistry || !ctx.inventoryRegistry || ctx.cursorClear?.() !== true ||
+      ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return;
+  for (const goal of goals) {
+    if ((goal.status && goal.status !== 'active') || goal.recheckHold || goal.evidenceScope ||
+        goal.delivery || goal.projectId || goal.siteId || goal.structureId || goal.blueprint ||
+        goalRegionIssue(goal.plan,ctx.dimension,true)) continue;
+    const next=goalPlanSummary(goal.plan).next;
+    if (next?.verify?.length!==1 || !isStepReady(goal.plan,goal.plan.steps.indexOf(next))) continue;
+    const p=next.verify[0];
+    if (p.source!=='inventory' || p.count.op!=='>=' || p.count.n<1) continue;
+    const item=p.item.replace(/^minecraft:/,'');
+    if (!item.endsWith('_log') || !isNaturalLogName(item) ||
+        !Object.hasOwn(ctx.inventoryRegistry,item) || !Object.hasOwn(ctx.blockRegistry,item)) continue;
+    // A supply receipt or permission to draw from a container is a different
+    // activity. Do not turn its inventory criterion into harvesting advice.
+    if (!/(?:天然|伐木|砍树|砍伐|树木|森林|\b(?:natural|trees?|fell|forest)\b)/iu.test(next.do)
+        || /箱|仓库|领取|转存|交付|禁止|不要砍|\b(?:chest|withdraw|deposit|deliver)\b/iu.test(next.do)) continue;
+    const bag=ctx.world.inventory(),carried=bag.get(item)??0;
+    if (!Number.isSafeInteger(carried) || carried<0 || carried>=p.count.n) continue;
+    const [x,y,z]=ctx.position().map(Math.floor);
+    if (![x,y,z].every(Number.isSafeInteger)) return;
+    let ceilingY: number | undefined;
+    for (let dy=2;dy<=7;dy++) {
+      let cell;
+      try { cell=ctx.world.cell(x,y+dy,z); }
+      catch { break; } // An unavailable overhead cell must never swallow the task receipt.
+      if (!cell) break;
+      if (cell.solid) { ceilingY=y+dy; break; }
+      if (!/^(?:air|cave_air|void_air)$/u.test(cell.state)) break;
+    }
+    return {slot:goal.slot,revision:goal.revision??1,item,carried,required:p.count.n,
+      missing:p.count.n-carried,feetY:y,...(ceilingY===undefined?{}:{ceilingY}),
+      find:{skill:'find' as const,target:item}};
+  }
+}
+
+export function timberSearchText(r: ReturnType<typeof timberSearchReading>, fromY?:number) {
+  if (!r) return '';
+  const drop=Number.isFinite(fromY) ? Math.floor(fromY!)-r.feetY : 0;
+  const delta=drop>=4 ? '这段低了'+drop+'格，' : '';
+  const cover=r.ceilingY===undefined ? '' : '上方Y='+r.ceilingY+'有遮挡，';
+  const route=delta||cover||r.feetY<0 ? '脚下Y='+r.feetY+'，'+delta+cover+'水平赶路不保证出洞。若在地下先沿来路找上坡，确认安全且可开挖垫脚才考虑 surface。' : '';
+  return '#'+r.slot+' '+r.item+' 随身'+r.carried+'/'+r.required+'，还缺'+r.missing+'。'+route+
+    '找天然树用 '+JSON.stringify(r.find)+'，可加 direction 边走边找。走到不算采到。';
+}
+
 /** An old plan can be readable and still be impossible to verify. Offer
  * a spelling to check on the next step, never changing the predicate or
  * treating the candidate's stock as placement evidence. */

@@ -33,7 +33,7 @@ import { noteAte } from './placed-ledger.ts';
 import { edibleInBag, notFoodText, recipeShortageText, unknownCraftItemText } from './precheck.ts';
 import { pickLabel, pickTargetOf } from './item-pick.ts';
 import { itemCustomName } from './item-display.ts';
-import { taggedCraftChoice } from './tagged-crafting.ts';
+import { planTaggedCraft, taggedCraftChoice } from './tagged-crafting.ts';
 import { isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { clearOffHandConfirmed, equipHandConfirmed, equipSlotConfirmed } from './equipment.ts';
@@ -308,9 +308,7 @@ export async function skillCraft(
     const shortage = (message: string) => inventoryReadConfirmed(bot) && !(bot.currentWindow ?? bot.inventory).selectedItem
       ? new SkillBlocked(message, [], 'local', 'craft-ingredients-short')
       : new SkillBlocked('背包尚未确认，无法判定配方缺料。等同步后核对库存。', [], 'server', 'inventory-read-unconfirmed');
-    const freeChoice = taggedCraftChoice(bot, def.name, call.count, keep);
-    const tagged = keep?.size && freeChoice && !freeChoice.recipe
-      ? taggedCraftChoice(bot, def.name, call.count) : freeChoice;
+    const tagged = planTaggedCraft(bot, def.name, call.count, keep);
     if (tagged?.recipe) {
       taggedProduct = def.name;
       recipe = tagged.recipe;
