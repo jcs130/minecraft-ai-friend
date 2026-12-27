@@ -327,7 +327,7 @@ export async function skillCraft(
       const ready = (keep?.size && all.find(r=>available(r) &&
         !deliveryConflict(bot,r,keep,Math.ceil(call.count/Math.max(1,r.result.count))))) || all.find(available);
       if (!ready) {
-        const gap = recipeShortageText(bot, label, call.count, all, stacks, have);
+        const gap = recipeShortageText(bot, label, call.count, all, stacks, have, ctx.chests);
         throw shortage(craftShortageWithStock(bot, ctx, def, call.count, gap));
       }
       recipe = ready;

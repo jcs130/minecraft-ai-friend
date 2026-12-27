@@ -32,6 +32,7 @@ import { attackTargetRadius, bestWeapon } from './melee.ts';
 import { taggedCraftChoice } from './tagged-crafting.ts';
 import { personalCraftReturn } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { personalDepositText, type PersonalDepositHint } from './goal-materials.ts';
 import { inventoryIdentityText } from './item-identities.ts';
 import { blockStateItem, HOE_TILLED } from './blueprint-registry.ts';
 import { farmingClickCell, floodedCropSpace, isHoeUseItem } from './farming-target.ts';
@@ -103,7 +104,8 @@ export function plankSourceHint(items: Array<{ name: string; count: number }>, n
  * craft:配方齐不齐。与 skillCraft 问的是同一份数据(标签配方或 recipesAll + 背包),
  * 所以它说凑不齐,真跑也一定凑不齐 —— 台架 `bench-precheck.ts` 锁死这条蕴含。
  */
-export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft' }>): PrecheckNote | null {
+export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft' }>,
+  chests?: ChestBook): PrecheckNote | null {
   if (!bot.registry?.itemsByName) return null;
   if (call.grid) {
     const unknown = call.grid.flat().find(name => name && !registeredCraftItem(bot, name));
@@ -133,13 +135,13 @@ export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft
   const stacks = playerInvIn(bot, bot.currentWindow).items();
   for (const it of stacks) have.set(it.type, (have.get(it.type) ?? 0) + it.count);
   if (all.some(r => [...craftNeeds(r)].every(([id, n]) => (have.get(id) ?? 0) >= n))) return null;
-  return { level: 'hard', text: recipeShortageText(bot, label, call.count, all, stacks, have), rule: 'craft.short' };
+  return { level: 'hard', text: recipeShortageText(bot, label, call.count, all, stacks, have, chests), rule: 'craft.short' };
 }
 
 /** Render the same deficit at admission and execution from the inventory at that point.
  * Precondition: recipes exist and none can complete even a single batch. */
 export function recipeShortageText(bot: Bot, label: string, count: number, all: readonly RecipeInputs[],
-  stacks: Array<{ name: string; count: number }>, have: ReadonlyMap<number, number>): string {
+  stacks: Array<{ name: string; count: number }>, have: ReadonlyMap<number, number>, chests?: ChestBook): string {
   const options = all.map((r) => {
     const need = craftNeeds(r);
     // Keep the old one-batch bound for providers that omit their output yield.
@@ -154,7 +156,8 @@ export function recipeShortageText(bot: Bot, label: string, count: number, all: 
     .join('、');
   // 最小缺口并列时列出所有并列配方，与 skillCraft 使用相同的“或”连接语义。
   const min = Math.min(...options.map((o) => o.total));
-  const tied = [...new Set(options.filter((o) => o.total === min).map(gapsOf))];
+  const closest = options.filter((o) => o.total === min);
+  const tied = [...new Set(closest.map(gapsOf))];
   const more = tied.length > CRAFT_TIED_MAX
     ? `;这些只是缺口并列的配方示例，不是仅允许这些材料；还有 ${tied.length - CRAFT_TIED_MAX} 条配方缺口一样多` : '';
   const gaps = tied.slice(0, CRAFT_TIED_MAX).join(' 或 ');
@@ -162,7 +165,26 @@ export function recipeShortageText(bot: Bot, label: string, count: number, all: 
   const logHint = mentionsPlanks ? plankSourceHint(stacks, (n) => zhName(n)) : '';
   const scope = count <= 1 ? '' : all.every(r => r.result && r.result.count > 0)
     ? `×${count}` : '（至少）';
-  return `做${label}${scope}还差 ${gaps}${more}${logHint}`;
+  const shortage = `做${label}${scope}还差 ${gaps}${more}${logHint}`;
+  if (!chests?.depositHint || bot.currentWindow || bot.inventory?.selectedItem || !inventoryReadConfirmed(bot)) {
+    return shortage;
+  }
+  // A deposit is only a place to check. Never subtract it from the deficit or
+  // choose a recipe for the caller when equally close alternatives disagree.
+  const missing = (closest[0]?.miss ?? []).filter(({id}) => !have.get(id)
+    && closest.every(o => o.miss.some(m => m.id === id)));
+  const hints: PersonalDepositHint[] = [];
+  try {
+    for (const {id} of missing.slice(0, 2)) {
+      const item = bot.registry.items[id]?.name;
+      if (!item) continue;
+      const hint = chests.depositHint(item, dimensionOf(bot));
+      if (hint?.item === item) hints.push(hint);
+    }
+    return hints.length ? shortage + '。' + personalDepositText(hints) : shortage;
+  } catch {
+    return shortage; // An unavailable storage index must not bypass craft.short.
+  }
 }
 
 const FULL_RATION_ADVICE = '饱食度已满 20/20，不用改吃其他普通口粮或去取食物。';
@@ -964,7 +986,7 @@ export function precheckStep(bot: Bot, call: SkillCall, deps: PrecheckDeps,
     const tool = precheckMiningTool(bot, call, deps);
     if (tool) return tool;
     switch (call.skill) {
-      case 'craft': return precheckCraft(bot, call as never) ?? precheckSlots(bot, call);
+      case 'craft': return precheckCraft(bot, call as never, deps.chests) ?? precheckSlots(bot, call);
       case 'eat': return precheckEat(bot, call, deps);
       case 'build': return precheckBuild(bot, call as never, deps);
       case 'tunnel': return precheckTunnel(bot, call as never, deps.resolve, projectedStart) ?? precheckDeepKit(bot, call, deps);
