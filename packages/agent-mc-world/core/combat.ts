@@ -422,6 +422,7 @@ export class CombatSession {
   private retreatSafeSince = 0;
   /** 撤退净位移最近一次取得进展的时刻与位置 */
   private retreatProgressAt = 0;
+  private retreatWindow: { x: number; y: number; z: number; since: number; at: number; peak: number; lastHurt: number } | null = null;
   private retreatProgressPos: { x: number; y: number; z: number } | null = null;
   /** 非可战目标/明确收手在超时后继续撤，只记一次策略升级 */
   private retreatEscalated = false;
@@ -2653,6 +2654,7 @@ export class CombatSession {
     this.retreatFromEquipFailure = fromEquipFailure;
     const now = Date.now();
     this.retreatStartedAt = now;
+    this.retreatWindow = null;
     this.retreatDirection = null;
     this.swingPhase = 'idle';
     if (this.pathing) { this.pathing = false; this.pathTargetId = -1; dropOwnedGoal(bot, 'combat', '转撤退', this.opts.diag); }
@@ -2690,6 +2692,33 @@ export class CombatSession {
         data: { bank: b },
       });
     }
+  }
+
+  // The short stall timer only sees the last one-block move. At a bank a
+  // sidestep or a bob can refresh it indefinitely without opening an exit.
+  // Measure returns to one fixed point, separately from the combat steering
+  // signal. Losing evidence starts a fresh window, never a successful escape.
+  private repeatedLocalRetreat(bot: Bot, now: number, foes: readonly Foe[], clearAir: boolean): boolean {
+    const p = bot.entity.position;
+    const lava = (bot.entity as { isInLava?: boolean }).isInLava;
+    if (this.retreatWhy !== 'flee' || !clearAir || lava || (bot.oxygenLevel >= 0 && bot.oxygenLevel < 10)
+        || !(bot.health >= Math.max(12, engageFloor(this.opts.tuning().fleeHealth)))
+        || foes.some(f => !(f.flat >= RANGED_PRESSURE_FLAT_MAX) || f.name === 'creeper' || f.name === 'player'
+          || f.ent?.type === 'player' || this.isRangedThreat(f)
+          || f.name === 'warden' || f.name === 'guardian' || f.name === 'elder_guardian' || f.name === 'wither')) {
+      this.retreatWindow = null;
+      return false;
+    }
+    const w = this.retreatWindow;
+    const distance = w ? Math.hypot(p.x - w.x, p.y - w.y, p.z - w.z) : Infinity;
+    if (!w || !Number.isFinite(distance) || distance > 2.5 || now - w.at > 1_000 || now < w.at
+        || w.lastHurt !== this.retreatLastHurtAt) {
+      this.retreatWindow = { x: p.x, y: p.y, z: p.z, since: now, at: now, peak: 0, lastHurt: this.retreatLastHurtAt };
+      return false;
+    }
+    w.at = now;
+    w.peak = Math.max(w.peak, distance);
+    return now - w.since >= RETREAT_IDLE_MS && w.peak >= 1 && distance <= 1.25 && w.peak - distance >= 0.5;
   }
 
   /** 撤退:背对怪群疾跑;距离安全并守住无伤时窗才收,到时仍危险就升级策略 */
@@ -2832,6 +2861,19 @@ export class CombatSession {
         false, false,
       );
       this.end(doneWhy === 'mc_stop' ? 'mc_stop' : 'flee');
+      return;
+    }
+    if (this.repeatedLocalRetreat(bot, now, foes, breathingClear)
+        && timedOut && !distanceSafe && now - this.retreatLastHurtAt >= RETREAT_IDLE_MS
+        && (inWater || bot.entity.onGround)) {
+      this.opts.diag?.write({
+        lane: 'combat', event: 'retreat-local-loop',
+        msg: '撤退反复折返，仍有远处威胁，按受阻交还身体',
+        data: { nearest, hits: this.retreatHits, why: this.retreatWhy,
+          windowMs: now - this.retreatWindow!.since, peak: this.retreatWindow!.peak },
+      });
+      this.opts.emit('退路在原地打转，远处仍有威胁，先换条路。', true, false);
+      this.end('stuck');
       return;
     }
     if (!heading) {

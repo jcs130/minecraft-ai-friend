@@ -2828,6 +2828,74 @@ describe('撤退:安全结束与失败升级', () => {
     session.stop();
   }, 10_000);
 
+  // A bank one block wide lets the feet move every tick but keeps the
+  // original route suspended. Drive combat ticks directly, without sleeping.
+  function bankRig() {
+    const enemy = foe(7, 'spider', 15.25);
+    const diag = new MinecraftLog();
+    const { bot } = combatRigBot([enemy]);
+    const body = bot as Bot;
+    Object.assign(body, { health: 5, oxygenLevel: 20 });
+    const { session, events, calls } = rig(body, {}, diag);
+    session.onHurtBy(7, 'spider');
+    Object.assign(body, { health: 20 });
+    const internal = session as any;
+    const start = internal.retreatStartedAt as number;
+    expect(internal.state).toBe('retreating');
+    const tick = (i: number, x = 0.5, z = i % 2 ? 1.7 : 0.5) => {
+      body.entity.position.set(x, 64, z);
+      internal.retreatTick(body, start + i * 250);
+    };
+    return { enemy, body, session, calls, events, internal, diag, tick, start };
+  }
+
+  it('returns the body once when a healthy retreat circles a bank without creating a safe exit', () => {
+    const r = bankRig();
+    try {
+      for (let i = 0; i < 40; i++) r.tick(i);
+      expect(r.session.active).toBe(true);
+      r.tick(40);
+      expect(r.session.active).toBe(false);
+      expect(r.calls.resumed).toBe(1);
+      expect(r.diag.after(0).filter(e => e.event === 'retreat-local-loop')).toHaveLength(1);
+      expect(r.diag.after(0).find(e => e.event === 'end')?.data).toMatchObject({ reason: 'stuck' });
+      expect(r.events.some(e => e.text.includes('跑开了'))).toBe(false);
+      r.session.onHurtBy(7, 'spider');
+      expect(r.session.active).toBe(true);
+    } finally { r.session.stop(); }
+  });
+
+  it.each(['low-health', 'close', 'hurt', 'unknown', 'submerged', 'lava', 'oxygen', 'ranged', 'creeper',
+    'no-fight', 'gap', 'moving', 'slow', 'new-retreat'])('does not mistake %s for harmless backtracking', mode => {
+    const r = bankRig();
+    try {
+      for (let i = 0; i <= 40; i++) {
+        if (i === 36) {
+          if (mode === 'low-health') Object.assign(r.body, { health: 4 });
+          if (mode === 'close') r.enemy.position.x = 6;
+          if (mode === 'hurt') r.internal.retreatLastHurtAt = r.start + i * 250;
+          if (mode === 'unknown') Object.assign(r.body, { blockAt: () => null });
+          if (mode === 'submerged') Object.assign(r.body, { blockAt: () => ({ name: 'water', boundingBox: 'empty', getProperties: () => ({level: 0}) }) });
+          if (mode === 'lava') Object.assign(r.body.entity, { isInLava: true });
+          if (mode === 'oxygen') Object.assign(r.body, { oxygenLevel: 4 });
+          if (mode === 'ranged') r.internal.provokedRanged.add(7);
+          if (mode === 'creeper') r.enemy.name = 'creeper';
+          if (mode === 'no-fight') r.internal.retreatWhy = 'no-fight';
+          if (mode === 'new-retreat') r.internal.beginRetreat('flee');
+        }
+        if (mode === 'gap' && i >= 34 && i < 39) continue;
+        if (mode === 'moving' || mode === 'slow') {
+          const x = 0.5 + i * (mode === 'moving' ? 0.22 : 0.025);
+          r.enemy.position.x = x + 14.75;
+          r.tick(i, x, mode === 'slow' ? 0.5 : undefined);
+        } else r.tick(i);
+      }
+      expect(r.diag.after(0).some(e => e.event === 'retreat-local-loop')).toBe(false);
+      expect(r.session.active).toBe(true);
+      expect(r.calls.resumed).toBe(0);
+    } finally { r.session.stop(); }
+  });
+
   it('跑不动也没人打:撤退到时收工还身体,不再无限持有', () => {
     // 近战低血进入撤退后卡住且久未再受伤:应收工还身体(不用近距骷髅——会走 pressure)。
     const diag = new MinecraftLog();
