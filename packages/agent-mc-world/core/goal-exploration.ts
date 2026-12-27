@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { MinecraftGoal } from './goal-board.ts';
+import { materialOutput, miningOutcome, netYieldAction } from './goal-output.ts';
 import { goalPlanSummary } from './goal-plan.ts';
 
 type Point = [number, number, number];
@@ -25,14 +26,16 @@ const limit = 16;
 
 export function wantsExploration(g: MinecraftGoal): boolean {
   const step = goalPlanSummary(g.plan).next;
-  if (!step?.judgment) return false;
+  if (!step?.judgment || miningOutcome(step) || materialOutput(step) || netYieldAction(step)) return false;
   // A broad "explore" category is also used for progression goals. A biome
   // sighting cannot verify a server status check, delivery or clearance.
   const criterion = step.do + ' ' + step.judgment;
   if (/(?:\b[\w.-]+\.status\b|\b(?:runId|partySize|journal|contract|floor)\b|交付|已提交|已受理|达标|结算|通关|清层|委托回执|领取奖励|任务回执)/iu.test(criterion)
     && !/(?:地标|群系|地形|发现地点|地貌|探路|\b(?:landmarks?|biomes?|scout)\b)/iu.test(criterion)) return false;
-  return /探索|探险|地标|探路|\b(?:explor\w*|landmarks?|scout)\b/iu.test(
-    [g.kind, g.text, step.do, step.judgment].join(' '));
+  // The title describes the whole trip. After a survey the same trip
+  // can include unrelated production, storage or construction steps.
+  const search = /探索|探险|地标|探路|群系|地形|发现地点|新地点|地貌|\b(?:explor\w*|landmarks?|scout|biomes?)\b/iu;
+  return search.test(criterion) || (g.plan.steps.length === 1 && search.test([g.kind, g.text].join(' ')));
 }
 
 function idOf(g: MinecraftGoal, e: Omit<ExplorationEvidence, 'id'>): string {

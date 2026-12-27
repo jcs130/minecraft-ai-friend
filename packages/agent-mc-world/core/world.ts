@@ -230,6 +230,7 @@ import {
 import { MAX_BLUEPRINT_PREVIEW_VOLUME, previewBlueprint } from './analysis-blueprint.ts';
 import { decodeBlueprintSubmission } from './blueprint-compact.ts';
 import { currentEyeHeight, observedBlock } from './perception-sight.ts';
+import { miningOutputIssue } from './goal-mining.ts';
 import { netYieldAction, observedNetYield, observedOutput, reportedNetYield, unresolvedOutput } from './goal-output.ts';
 import { GoalTaskReviews } from './goal-task-review.ts';
 import { placementJudgmentIssue } from './goal-placement.ts';
@@ -9998,6 +9999,9 @@ export class MinecraftWorld implements World {
               + ' 目击。出发或查找结束都不代表发现。到候选林地后用 find target=' + sight
               + ' 核实。当前未见时换地点或记录受阻，勿在原地反复搜。';
           }
+          const miningIssue = miningOutputIssue(bot, goal, registered, op.judgment, bot ? worldDimensionOf(bot) : '',
+            this.taskReadouts?.values() ?? [], Date.now());
+          if (miningIssue) return '#' + goal.slot + ' 验收未通过：' + miningIssue;
           const yieldAction = registered.state === 'pending' && netYieldAction(registered);
           if (yieldAction) {
             const amount = reportedNetYield(op.judgment);

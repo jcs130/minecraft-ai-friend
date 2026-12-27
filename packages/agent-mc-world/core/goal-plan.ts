@@ -1,4 +1,4 @@
-import { netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, unresolvedOutput } from './goal-output.ts';
+import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, unresolvedOutput } from './goal-output.ts';
 import { diffBlueprint } from './blueprint-plan.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
 import { GEAR_SLOT_INDEX } from './gear-slots.ts';
@@ -1259,7 +1259,7 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
+  return typeof note === 'string' && (invalidMiningJudgment(step, note, step.evidence.observation) || repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
 }
 
 export function recordGoalJudgment(
@@ -1313,6 +1313,9 @@ export function recordGoalJudgment(
         + (blocker ? `；第 ${completed + 1} 步是「${blocker.do}」`
           + `(${blocker.judgment ? '判断型，核对成果后登记' : `机械核验:${describeProbes(blocker.verify)}`})` : ''),
     };
+  }
+  if (invalidMiningJudgment(step, trimmed, receipt?.observation)) {
+    return { ok: false, incomplete: true, error: '第 ' + stepNumber + ' 步没登记，需本步实际产物，不能以地标或自行放宽条件替代' };
   }
   if (reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };

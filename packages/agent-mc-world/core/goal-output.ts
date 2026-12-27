@@ -6,6 +6,33 @@ import type { StepDecision } from './step-decision.ts';
 type Step = { do:string; judgment:string|null; verify?:readonly unknown[]|null };
 export type MaterialOutput = { action:'acquire'|'craft'; label:string };
 
+/** Only an explicit ore extraction, optionally with one concrete recipe as
+ * an alternative. Surveys, counts, conditional and multi-item criteria stay
+ * with their existing verifiers. Never infer the ore from a broad title. */
+export function miningOutcome(step: Step): { ore: string; product?: string } | undefined {
+  if (!step.judgment || step.verify?.length) return;
+  const text = step.judgment.normalize('NFKC').trim().toLowerCase().replace(/[。.]$/u, '').trim();
+  const branches = text.split(/\s*,?\s*(?:或者?|\bor\b)\s*/u);
+  if (branches.length > 2 || branches.some(b => !b)) return;
+  let ore: string | undefined, product: string | undefined;
+  for (const b of branches) {
+    const target = /^(?:找到|发现)\s*(?:minecraft:)?([a-z][a-z0-9_]*_ore|[\u3400-\u9fff]{1,15}矿石?)\s*(?:并|后)(?:采集|采掘|开采|挖取)$/u.exec(b)
+      ?? /^(?:采集|开采|挖取|(?:find and )?mine\s+)\s*(?:minecraft:)?([a-z][a-z0-9_]*_ore|[\u3400-\u9fff]{1,15}矿石?)$/u.exec(b);
+    if (target && !ore) { ore = target[1]; continue; }
+    const craft = /^(?:合成|制作|craft\s+)\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20})$/u.exec(b);
+    if (!craft || product) return;
+    product = craft[1];
+  }
+  if (ore) return product ? { ore, product } : { ore };
+}
+
+/** Do not grandfather a biome as a mining receipt, or let a statement
+ * that the model has relaxed the test stand in for an actual revision. */
+export function invalidMiningJudgment(step: Step, note: string, observation?: unknown): boolean {
+  return !!miningOutcome(step) && (!!observation ||
+    /(?:放宽|降[级低]|降低了|改用其他|替代)(?:后的?)?(?:核验|验收|标准|条件|目标)|\b(?:waived|relaxed) (?:criterion|criteria|requirement)\b/iu.test(note));
+}
+
 export function materialOutput(step:Step): MaterialOutput | undefined {
   if (!step.judgment || step.verify?.length) return;
   const check=step.judgment.normalize('NFKC').trim().replace(/[。.]$/u,'').trim();
