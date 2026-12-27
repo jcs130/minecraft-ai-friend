@@ -215,6 +215,73 @@ it.each(['1.21.1','1.21.11'])('answers item polls from live slots and one window
   } finally {detach();r.close();}
 });
 
+it.each(['1.21.1','1.21.11'])('pairs an exact storage read with current player stacks, not historical deposits or adjacent chests (%s)',async version=>{
+  const r=methodHarness(version,()=>new MinecraftWorld({cfg:{...structuredClone(MINECRAFT_CLIENT_DEFAULTS),username:'fixture'}}));
+  const detach=installWorldIdentity(r.bot as unknown as Bot);
+  try {
+    r.bot._client.emit('login',{worldState:{name:'test:one'}});
+    const w=r.world as any;
+    const at={x:13,y:65,z:22},scope=w.campScope(),bank:CampStockBook=w.campStock;
+    const read=async (pick:Record<string,unknown>={})=>await r.world.tools().find(t=>t.name==='mc_bag')!
+      .handler({detail:'storage',at:[13,65,22],...pick},{role:'test',round:3,log:r.host.log}) as any;
+    bank.observe(scope,at,'chest','window',110,[{name:'cobblestone',count:64},{name:'cobblestone',count:64}]);
+    bank.observe(scope,{...at,y:66},'chest','window',111,[{name:'iron_ingot',count:18}]);
+    bank.recordDeposit(scope,at,'stick',14,104);
+    const bag=r.bot.inventory as any;
+    bag.slots[9]={name:'cobblestone',count:64};
+    bag.slots[44]={name:'cobblestone',count:41};
+    bag.slots[45]={name:'stick',count:1};
+    bag.slots[4]={name:'cobblestone',count:7};
+    bag.slots[14]={name:'iron_ingot',count:2};
+    const report=await read();
+    expect(report.data.carriedNow).toEqual({scope:'self',freeSlots:33,byId:{cobblestone:105,stick:0}});
+    expect(JSON.parse(report.text).carriedNow).toEqual(report.data.carriedNow);
+    expect(report.text).toContain('take.count');
+    expect(report.data.containers[0].items[0].total).toBe(128);
+    expect(report.data.lastSelfDeposits[0].count).toBe(14);
+    bag.slots[44].count=35;
+    const one=await read({item:'圆石'});
+    expect(one.data.carriedNow.byId).toEqual({cobblestone:99});
+    expect(one.data.lookup.matchedInLastWindow).toBe(128);
+    expect(one.text).toContain('cobblestone ×99');
+    expect((await read({item:'minecraft:stick'})).data.carriedNow.byId).toEqual({stick:0});
+    expect((await read({query:'自定义物品'})).data).not.toHaveProperty('carriedNow');
+    expect((await read({at:[13,64,22]})).data).not.toHaveProperty('carriedNow');
+    r.bot._client.emit('respawn',{worldState:{name:'test:two'}});
+    expect((await read()).data).not.toHaveProperty('carriedNow');
+  } finally {detach();r.close();}
+});
+
+it('withholds personal quantities for ambiguous live inventory without dropping the chest history',async()=>{
+  const r=methodHarness('1.21.11',()=>new MinecraftWorld({cfg:{...structuredClone(MINECRAFT_CLIENT_DEFAULTS),username:'fixture'}}));
+  const detach=installWorldIdentity(r.bot as unknown as Bot);
+  try {
+    r.bot._client.emit('login',{worldState:{name:'test:one'}});
+    const w=r.world as any, bot=r.bot as any;
+    const caller=r.world.tools().find(t=>t.name==='mc_bag')!;
+    const read=async()=>await caller.handler({detail:'storage',at:[13,65,22],item:'stick'},
+      {role:'test',round:1,log:r.host.log}) as any;
+    w.campStock.observe(w.campScope(),{x:13,y:65,z:22},'chest','window',134,[{name:'stick',count:8}]);
+    const unknown=async()=>{
+      const report=await read();
+      expect(report.data.carriedNow).toBeNull();
+      expect(report.data.lookup.matchedInLastWindow).toBe(8);
+      expect(report.text).toContain('随身数量未知');
+      expect(report.text).not.toContain('stick ×0');
+    };
+    w.bridge.invSynced=false;
+    await unknown();
+    w.bridge.invSynced=true;
+    bot.currentWindow={id:1};await unknown();
+    bot.currentWindow=null;bot.inventory.selectedItem={name:'stick',count:3};await unknown();
+    bot.inventory.selectedItem=null;
+    expect((await read()).data.carriedNow.byId.stick).toBe(0);
+    bot.inventory.slots[9]={name:'stick',count:3};
+    expect((await read()).data.carriedNow.byId.stick).toBe(3);
+    bot.inventory.slots.length=43;await unknown();
+  } finally {detach();r.close();}
+});
+
 it('shows an empty-bag source on the scene, goal and bag channels only while current and scoped',async()=>{
   const cfg={...structuredClone(MINECRAFT_CLIENT_DEFAULTS),username:'fixture'};
   const r=methodHarness('1.21.1',()=>new MinecraftWorld({cfg}));

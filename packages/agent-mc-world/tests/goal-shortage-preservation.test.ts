@@ -497,6 +497,64 @@ describe('visible pending placement on an unsuccessful goal check', () => {
     });
   });
 
+  it.each(['1.21.1','1.21.11'])('checks a surplus _block suffix against the active registry on %s', async version => {
+    await withCell(version,async (h,w,call)=>{
+      const proposal=(is:string)=>({slot:1,expectedRevision:1,text:'补齐小路',plan:[
+        {do:'核对路面',verify:{source:'block',at:[1,64,0],is}},
+      ]});
+      for (const id of ['dirt_block','minecraft:dirt_block','oak_planks_block']) {
+        const refused=await call({revise:proposal(id)});
+        expect(refused.failed).toBe(true);
+        expect(refused.text).toContain('当前版本没有方块');
+        expect(refused.text).toContain('可核对 '+id.replace(/^minecraft:/,'').replace(/_block$/,''));
+        expect(w.goalTable().list[0].revision).toBe(1);
+      }
+      const {goalBlockTypeIssue}=await import('../core/goal-plan.ts');
+      const issue=(is:string,registry:any=h.bot.registry)=>goalBlockTypeIssue({
+        ...w.goalTable().list[0].plan,steps:[{verify:[{source:'block',is}]}],
+      },registry);
+      for (const valid of ['grass_block','gold_block','coal_block','dirt','custom:dirt_block','unknown_block'])
+        expect(issue(valid)).toBeUndefined();
+      expect(issue('dirt_block',{itemsByName:{dirt:{}},blocksByName:{dirt:{}}})).toBeUndefined();
+      expect(issue('dirt_block',{itemsByName:{dirt:{}},blocksByName:{air:{},stone:{},dirt:{},dirt_block:{}}})).toBeUndefined();
+      expect((await call({revise:proposal('dirt')})).failed).not.toBe(true);
+    });
+  });
+
+  it('offers a verified spelling and stock for a saved plan without turning a suggestion into proof', async ()=>{
+    await withCell('1.21.11',async(h,w,call)=>{
+      const goal=w.goalTable().list[0];
+      const probe=goal.plan.steps[0].verify[0];
+      probe.is='oak_planks_block'; // Saved before block-ID admission checks.
+      h.set(1,64,0,'oak_planks');
+      const sample={slot:1,revision:1,step:1,requested:'oak_planks_block',candidate:'oak_planks',carried:3};
+      const facts=()=>h.world.requestFacts()?.parts?.find(p=>p.key==='goalMaterials')?.text??'';
+      expect(facts()).toMatch(/oak_planks_block.*oak_planks.*随身 3.*revise/u);
+      for(const args of [{},claim,{done:1}]){
+        const out=await call(args);
+        expect(out.data?.blockCorrections).toEqual([sample]);
+        expect(out.text).toMatch(/oak_planks_block.*oak_planks.*随身 3.*revise/u);
+        expect(out.data?.placementReading).toBeUndefined();
+        expect(probe.is).toBe('oak_planks_block');
+        expect(goal.plan.steps[0].state).toBe('pending');
+        expect(goal.revision).toBe(1);
+      }
+      h.bot.inventory.items=(()=>[]) as never;
+      expect((await call({})).data.blockCorrections[0].carried).toBe(0);
+      expect(facts()).toMatch(/oak_planks_block.*随身 0/u);
+      w.bridge.invSynced=false;
+      expect((await call({})).data?.blockCorrections).toBeUndefined();
+      w.bridge.invSynced=true;
+      const inv=h.bot.inventory as any;
+      inv.selectedItem={name:'oak_planks',count:5};
+      expect((await call(claim)).data?.blockCorrections).toBeUndefined();
+      inv.selectedItem=null;
+      probe.is='oak_planks';
+      expect(facts()).not.toContain('oak_planks_block');
+      expect((await call({})).data?.blockCorrections).toBeUndefined();
+    });
+  });
+
   it('withholds the paired reading across a blind cell, cursor, unsynced bag, and different realm', async ()=>{
     await withCell('1.21.11',async (h,w,call)=>{
       const read=async()=> (await call(claim)).data?.placementReading;

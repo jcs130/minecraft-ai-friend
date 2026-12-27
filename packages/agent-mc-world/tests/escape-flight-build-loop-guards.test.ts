@@ -3,6 +3,8 @@ import { EventEmitter } from 'node:events';
 import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as inventorySync from '../core/inventory-window-sync.ts';
+import type { SkillCall } from '../core/skills.ts';
 import { runEscape } from '../core/escape.ts';
 import { Executor, type TaskReport } from '../core/executor.ts';
 import { flyToPosition, watchFlightAbilities } from '../core/flight.ts';
@@ -142,6 +144,9 @@ describe('executor missingBuildMaterialNote guard', () => {
     vi.useFakeTimers();
     let id = 0;
     const reports: TaskReport[] = [];
+    const slots = Array(46).fill(null);
+    const stacks = items.map((it, i) => ({ ...it, type: registry.itemsByName[it.name].id, slot: 36 + i }));
+    for (const stack of stacks) slots[stack.slot] = stack;
     const bot = Object.assign(new EventEmitter(), {
       registry,
       entity: { id: 1, position: new Vec3(0.5, 64, 0.5), onGround: true },
@@ -150,7 +155,7 @@ describe('executor missingBuildMaterialNote guard', () => {
       food: 20,
       entities: {},
       players: {},
-      inventory: { items: () => items, slots: Array(46).fill(null) },
+      inventory: { items: () => stacks, slots, inventoryStart: 9, inventoryEnd: 45 },
       currentWindow: null,
       blockAt: (position: Vec3) => ({
         name: blockName,
@@ -166,6 +171,98 @@ describe('executor missingBuildMaterialNote guard', () => {
     const exec = new Executor({ getBot: () => bot, report: (r) => reports.push(r), log: log as never, nextId: () => ++id, fleeHealth: () => 0 });
     return { bot, exec, reports };
   }
+
+  const foundation: Extract<SkillCall, { skill: 'build'; anchors: unknown }> = {
+    skill: 'build', material: 'dirt', anchors: [[1, 64, 0], [1, 65, 0]],
+  };
+  const light: Extract<SkillCall, { skill: 'use' }> = {
+    skill: 'use', at: [1, 65, 0], face: 'up', item: 'torch',
+  };
+  const dirt = { name: 'dirt', count: 10 };
+
+  it.each(['1.21.1', '1.21.11'])('holds a same-cell build + use with missing stock before disturbing an active task (%s)', version => {
+    const { bot, exec, reports } = rig([dirt]);
+    try {
+      Object.assign(bot, { registry: require('minecraft-data')(version) });
+      const original = exec.submitDetailed([{ skill: 'goto', at: [12, 64, 0] }], 'append');
+      expect(original.accepted).toBe(true);
+      const before = exec.status();
+      const held = exec.submitDetailed([foundation, light], 'now');
+      expect(held.accepted).toBe(false);
+      expect(held.rejection).toMatchObject({ rule: 'use.missingItem', kind: 'correction' });
+      expect(held.receipt).toMatch(/第 2 步.*火把.*未放置/);
+      expect(exec.status()).toEqual(before);
+      expect(reports).toHaveLength(0);
+      expect(bot.pathfinder.stop).not.toHaveBeenCalled();
+    } finally { exec.shutdown(); }
+  });
+
+  it('holds an explicit same-cell dependency, then admits it immediately after the item arrives in the offhand', () => {
+    const { bot, exec } = rig([dirt]);
+    try {
+      const pair: SkillCall[] = [foundation, { ...light, needs: [1], item: 'minecraft:torch' }];
+      expect(exec.submitDetailed(pair, 'append').rejection?.rule).toBe('use.missingItem');
+      bot.inventory.slots[45] = { name: 'torch', count: 1 } as never;
+      expect(exec.submitDetailed(pair, 'append').accepted).toBe(true);
+    } finally { exec.shutdown(); }
+  });
+
+  it('does not reject a stocked pair, an independent or unrelated click, a bare hand, or a producer', () => {
+    const cases: SkillCall[][] = [
+      [foundation, { ...light, needs: [] }],
+      [foundation, { ...light, at: ['~', '~', '~'] }],
+      [{ ...foundation, temporary: true }, light],
+      [foundation, { ...light, at: [2, 64, 0] }],
+      [foundation, { ...light, item: undefined }],
+      [{ ...foundation, dryRun: true }, light],
+      [{ skill: 'craft', item: 'stick', count: 1 }, foundation, { ...light, item: 'stick' }],
+      [{ skill: 'take', at: [0, 64, 1], item: 'torch', count: 1 }, foundation, light],
+    ];
+    for (const steps of cases) {
+      const { exec } = rig([dirt, { name: 'oak_planks', count: 2 }], steps[0].skill === 'take' ? 'chest' : 'air');
+      try {
+        const result = exec.submitDetailed(steps, 'append');
+        expect(result.accepted, result.receipt).toBe(true);
+      }
+      finally { exec.shutdown(); }
+    }
+    const { exec } = rig([dirt, { name: 'torch', count: 1 }]);
+    try { expect(exec.submitDetailed([foundation, light], 'now').accepted).toBe(true); }
+    finally { exec.shutdown(); }
+  });
+
+  it('does not assume a missing item while the cursor or an earlier task could supply it', () => {
+    const { bot, exec } = rig([dirt]);
+    try {
+      bot.inventory.selectedItem = { name: 'torch', count: 1 } as never;
+      expect(exec.submitDetailed([foundation, light], 'now').accepted).toBe(true);
+      bot.inventory.selectedItem = null;
+    } finally { exec.shutdown(); }
+    const prior = rig([dirt], 'chest').exec;
+    try {
+      expect(prior.submitDetailed([{ skill: 'take', item: 'torch', count: 1, at: [0, 64, 1] }], 'append').accepted).toBe(true);
+      expect(prior.submitDetailed([foundation, light], 'append').accepted).toBe(true);
+    } finally { prior.shutdown(); }
+  });
+
+  it('keeps an uncertain inventory distinct from zero stock', () => {
+    const { exec } = rig([dirt]);
+    try {
+      vi.spyOn(inventorySync, 'inventoryReadConfirmed').mockReturnValue(false);
+      expect(exec.submitDetailed([foundation, light], 'now').accepted).toBe(true);
+    } finally { exec.shutdown(); }
+  });
+
+  it('corrects a missing single targeted use and preserves the existing-block hint', () => {
+    const { exec } = rig([dirt], 'chest');
+    try {
+      const blocked = exec.submitDetailed([light], 'now');
+      expect(blocked.rejection?.rule).toBe('use.missingItem');
+      expect(blocked.receipt).toContain('火把');
+      const existing = exec.submitDetailed([{ ...light, item: 'chest' }], 'now');
+      expect(existing.receipt).toMatch(/不用带 item/);
+    } finally { exec.shutdown(); }
+  });
 
   it('rejects missing-material build at admission without cancelling an active task on queue:"now"', async () => {
     const { exec } = rig([]);

@@ -18,6 +18,8 @@ export interface BuildObservation {
   effect: 'trial' | 'already_matched' | 'placed' | 'readback' | 'blocked';
   placedCells?: number;
   alreadyCells?: number;
+  /** Subset of alreadyCells rechecked after the same step confirmed their placement before suspension. */
+  priorMatchedCells?: number;
   /** Distinct cells on this call, never a whole-project completion certificate. */
   requestedCells?: number;
   /** Includes occupied, unloaded, protected and unplaced cells. */
