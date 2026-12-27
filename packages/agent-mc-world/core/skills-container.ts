@@ -2721,7 +2721,15 @@ export async function skillSmelt(
     ctx.partial?.('先核对炉槽和随身物品，再决定是否续料');
   }
   const inputSummary = remaining > 0 ? `（请求 ${count}，其余 ${remaining} 件未核实入炉）` : '';
-  const putIn = `核实投入${zhName(input.name)}×${inputPlaced}${byCategory}${inputSummary},${fuelSummary};`;
+  // The short task receipt is often all the planner sees. Keep the confirmed
+  // balance of this exact input ahead of furnace details and the ETA. Fuel
+  // confirmation can finish later, so recheck the closed inventory first.
+  const carriedNow = !bot.currentWindow && inventoryReadConfirmed(bot) ? invCount(bot, inputMatches) : undefined;
+  const balance = carriedNow === undefined || inputBag?.status !== 'confirmed' || inputCarriedBefore - carriedNow !== inputBag.moved
+    ? '随身余量待核对'
+    : carriedNow === 0 ? '随身余0，勿续投，出成品后用 take 指定本炉 at'
+      : `随身余${carriedNow}${count === 1 && carriedNow > 1 ? '，多件可用 count' : ''}`;
+  const putIn = `核实投入${zhName(input.name)}×${inputPlaced}${byCategory}${inputSummary}，${balance},${fuelSummary};`;
   const mode = alreadySmelting ? '沿用原炉续料；' : '';
   return `${station}${putIn}${mode}在${where}下料后读到:${staleNote}${slots}。${burning},${progress}。` +
     `${zhName(at.name)}烧一件约 ${perS} 秒。${estimate}` +
