@@ -117,6 +117,11 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         && finite(previous.evidence.judgedAt)) {
         step.state = 'judged';
         step.evidence = { note: normalizeLegacyMcZhText(previous.evidence.note), judgedAt: previous.evidence.judgedAt };
+        // Retain the provenance of an accepted status only on the same bound goal.
+        // A new close still has to pass the live extension checks.
+        if (goal.evidenceScope && previous.evidence.verifiedAttempt === goal.evidenceScope) {
+          step.evidence.verifiedAttempt = goal.evidenceScope;
+        }
         if (previous.evidence.observation) {
           const observed = previous.evidence.observation;
           validateExploration({ ...goal, exploration: [observed] });

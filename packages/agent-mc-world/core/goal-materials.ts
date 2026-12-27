@@ -33,6 +33,8 @@ export interface GoalMaterialRow {
   stored:number; retrieve:number; missing:number; sources:MaterialStockSample[];
   lead?:GoalChestLead;
   recipeChange?:RecipeStockChange;
+  /** Display only, never counted as available stock. */
+  depositReview?:string;
 }
 export interface RecipeStockChange {
   taskId:number; before:number; after:number; product:string; produced:number;
@@ -453,6 +455,7 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
   const shown=[...rows].sort((a,b)=>rank(a)-rank(b)).slice(0,limit);
   const lines = shown.map(r=>{
     const counts=r.item+' '+r.carried+'/'+r.required;
+    if (r.depositReview) return counts+' '+r.depositReview;
     if (r.recipeChange) return counts+' '+recipeStockText(r.recipeChange);
     return counts+(r.retrieve ? ' 箱'+r.stored+' 先核取'+Math.min(r.retrieve,r.sources[0].count,64)+'@'+r.sources[0].source : '')+
     (r.lead ? ' 缺'+r.missing+'，'+(r.lead.stale?'旧':'')+'箱['+r.lead.at.join(',')+']曾见×'+r.lead.seenCount
@@ -461,7 +464,7 @@ export function goalMaterialsText(rows:readonly GoalMaterialRow[], limit=4):stri
       : r.missing ? ' 再补'+r.missing : r.retrieve ? '' : ' 已够'+(r.carried>r.required?' 余'+(r.carried-r.required):''));
   });
   return '当前用料(随身/需，箱为上次实测，优先于旧清单，勿存走) '+lines.join('；')
-    +(shown.some(r=>r.lead && !r.recipeChange)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')
+    +(shown.some(r=>r.lead && !r.recipeChange && !r.depositReview)?'。曾见未计入，先核归属和余量，未授权勿取，只补差额':'')
     +(rows.length>limit?'，其余见 mc_bag':'');
 }
 

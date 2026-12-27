@@ -180,7 +180,10 @@ export function hasItem(rec: ChestRecord, item: string, reg?: NameRegistry | nul
   return rec.items.some((i) => matchItemName(item, i.name, reg) && i.count > 0);
 }
 
-type DepositObserver = (at:{x:number;y:number;z:number}, item:string, count:number, observedAt:number)=>void;
+/** Exact opening balance, reconciled with the container gain and the closed player window. */
+export interface DepositWindowBalance { openedAt:number; before:number; after:number }
+type DepositObserver = (at:{x:number;y:number;z:number}, item:string, count:number, observedAt:number,
+  balance?:DepositWindowBalance)=>string|void;
 
 type Cell = { x: number; y: number; z: number };
 type DepositHintLookup = (item: string, dimension: string) => PersonalDepositHint | undefined;

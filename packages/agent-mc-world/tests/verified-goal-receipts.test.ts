@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest';
+import { createGoalCheckpoint, restoreGoalCheckpoint } from '../core/goal-checkpoint.ts';
+import { goalPlanDoneIssue } from '../core/goal-plan.ts';
 import { methodHarness } from './method-harness.ts';
 
 it('exposes the original checkpoint independently of a later claim to the pack', () => {
@@ -15,6 +17,34 @@ it('exposes the original checkpoint independently of a later claim to the pack',
     expect(w.setGoal({milestone:{slot:1,step:1,judgment:'工具已带齐'}})).toContain('缺当前场次回执');
     expect(checkpoint).toEqual({do:'准备',judgment:criterion,claim:'工具已带齐'});
     expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+  } finally { h.close(); }
+});
+
+it('only treats a repeated status as independent when the bound attempt passed its live gate', () => {
+  const h = methodHarness('1.21.1');
+  const w = h.world as any;
+  try {
+    let active = 'attempt-a';
+    w.extensionGoalScope = () => active;
+    const judgment = '验收条件由当前场次确认';
+    w.setGoal({ add: { text: '测试核验', plan: [{ do: '检查项目', judgment }] } });
+    const mark = { milestone: { slot: 1, step: 1, judgment } };
+    const goal = w.goalTable().list[0];
+    expect(goal.evidenceScope).toBe(active);
+    expect(w.setGoal(mark)).toContain('只重复了验收条件');
+    expect(goal.plan.steps[0].state).toBe('pending');
+    w.extensionGoalRejection = () => null;
+    active = 'attempt-b';
+    expect(w.setGoal(mark)).toContain('只重复了验收条件');
+    active = 'attempt-a';
+    expect(w.setGoal(mark)).toContain('这次登记');
+    const scope = { realm: 'example', account: 'fixture', agent: 'sample' };
+    const saved = createGoalCheckpoint(scope, w.goalTable().list);
+    const restored = restoreGoalCheckpoint(saved, scope);
+    expect(goalPlanDoneIssue(restored[0]!.plan)).toBeNull();
+    const other = structuredClone(saved);
+    other.goals[0]!.evidenceScope = 'attempt-b';
+    expect(goalPlanDoneIssue(restoreGoalCheckpoint(other, scope)[0]!.plan)).toContain('reopen');
   } finally { h.close(); }
 });
 

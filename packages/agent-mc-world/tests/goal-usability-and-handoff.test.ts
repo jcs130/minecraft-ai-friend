@@ -282,3 +282,13 @@ it('separates a board read from a player status check on full and deferred menus
     expect(outline.validate({status:true})?.data).toMatchObject({executed:false, minimal_legal_example:{}});
   }
 });
+
+it('keeps receipt scope and the real milestone input in the deferred goal guide', () => {
+  const original = MINECRAFT_TOOL_DECLS.find(t => t.name === 'mc_goal')!;
+  const outline = deferToolParameters({ ...original, description: GOAL_PLAN_OUTLINE })!;
+  expect(outline.description).toMatch(/milestone:.*写实测.*evidenceId.*本步地标或转存.*16位小写十六进制/);
+  expect(outline.description).not.toContain('仅本步地标的');
+  const milestone = { slot: 1, step: 2, judgment: '入箱后箱内增加 32 个圆石', evidenceId: '0123456789abcdef' };
+  expect(outline.validate({ milestone })).toBeUndefined();
+  expect(outline.validate({ milestone, evidenceId: milestone.evidenceId })).toBeDefined();
+});

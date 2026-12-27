@@ -328,6 +328,25 @@ describe('furnaceReadings and skillSmelt stability', () => {
       .rejects.toMatchObject({ code: 'container-transfer-unconfirmed' });
   });
 
+  it('distinguishes each carried input balance from the rising furnace stack in a short receipt', async () => {
+    const rig = makeFurnaceRig([['cod', 4], ['salmon', 1]], {
+      fuel: { name: 'oak_planks', count: 2 }, fuelProp: 0.9, progressProp: 0.1,
+    });
+    for (const left of [3, 2, 1, 0]) {
+      const text = await skillSmelt(rig.bot as never, 'cod', 1, 'oak_planks', rig.ctx as never, rig.at);
+      const short = text.slice(0, 96);
+      expect(short).toContain(`核实投入生鳕鱼×1，随身余${left}`);
+      expect(short.includes('多件可用 count')).toBe(left > 1);
+      expect(short.includes('勿续投，出成品后用 take 指定本炉 at')).toBe(left === 0);
+      expect(rig.furnaceWindow.inputItem()?.count).toBe(4 - left);
+    }
+    expect(rig.putInput).toHaveBeenCalledTimes(4);
+    expect(rig.putFuel).not.toHaveBeenCalled();
+    await expect(skillSmelt(rig.bot as never, 'cod', 1, 'oak_planks', rig.ctx as never, rig.at))
+      .rejects.toThrow('包里没有生鳕鱼');
+    expect(rig.bot.openFurnace).toHaveBeenCalledTimes(4);
+  });
+
   it('reports only the confirmed part of newly deposited input and fuel on an active furnace', async () => {
     const rig = makeFurnaceRig([['cobblestone', 8], ['charcoal', 4]], {
       input: { name: 'cobblestone', count: 5 }, fuel: { name: 'charcoal', count: 6 },
@@ -345,6 +364,7 @@ describe('furnaceReadings and skillSmelt stability', () => {
     const receipt = await skillSmelt(rig.bot as never, 'cobblestone', 8, 'charcoal', rig.ctx as never, rig.at);
     expect(receipt).toContain('核实投入圆石×2（请求 8，其余 6 件未核实入炉）');
     expect(receipt).toContain('新增燃料木炭核实了×1');
+    expect(receipt.slice(0, 96)).toContain('随身余6');
     expect(receipt).toContain('沿用原炉续料');
     expect(rig.ctx.recordDecision).toHaveBeenCalledWith({
       status: 'partial', unit: 'items', completed: 2, remaining: 6, retryable: false,

@@ -844,6 +844,8 @@ async function stowIntoOne(
   }
   clearStorageMenu(bot, target);
   const entries: StowEntry[] = [];
+  const openingCounts=new Map<string,number>();
+  let openedAt=0;
   // Each selector can match a different subset of the same item (pick, tag, etc.).
   const totals = new Map<InvPred, number>();
   /** 抢占落在半路:已经点进去的那几样照样要关窗对账、照样要落回执,不能当没发生过 */
@@ -854,6 +856,8 @@ async function stowIntoOne(
     const view = playerInvIn(bot, chest);
     // Full slot acknowledgements may refresh bot.inventory between two deposits.
     // Freeze the opening balance once, but size each click from the live window.
+    openedAt=Date.now();
+    for (const it of view.items()) openingCounts.set(it.name,(openingCounts.get(it.name)??0)+it.count);
     const opening = plan.map(p => {
       const pred = itemPredOf(bot, p.item, p.pick);
       totals.set(pred, 0);
@@ -955,6 +959,7 @@ async function stowIntoOne(
 
   // 每步按箱内实际增量核对；背包按这个选择器在整次开窗的累计出账核对。
   const done: StowResult[] = [];
+  const confirmed=new Map<string,{count:number;index:number}>();
   for (const e of entries) {
     let conf: Awaited<ReturnType<typeof awaitInvConfirm>> | null = null;
     if (e.deposited > 0) {
@@ -982,8 +987,11 @@ async function stowIntoOne(
     });
     if (verified
       && e.snap.items.filter(s=>matchItemName(e.item,s.name,bot.registry)).every(s=>s.name===exact)
-      && e.snap.items.some(s=>s.name===exact))
-      ctx.chests?.confirmedDeposit?.(target,exact,e.deposited,Date.now());
+      && e.snap.items.some(s=>s.name===exact)) {
+      const entry=confirmed.get(exact);
+      if (entry) entry.count+=e.deposited;
+      else confirmed.set(exact,{count:e.deposited,index:done.length});
+    }
     if (verified) clearStorageWriteFailure(bot, target, e.item);
     else if (!r.ok && (e.deposited > 0 || invCount(bot, e.pred) > 0))
       rememberStorageWriteFailure(bot, target, e.item, e.failure ?? r.text);
@@ -993,6 +1001,16 @@ async function stowIntoOne(
     done.push({ e, ...r, decision });
   }
 
+  // Step receipts stay separate. The latest deposit ledger has one row per
+  // item and cell, so publish exactly one sum for this opening, never across
+  // two openings. Selectors, partial ACKs and unrelated items cannot supply
+  // a pre-transfer inventory proof unless the exact item also reconciles.
+  for (const [item,{count,index}] of confirmed) {
+    const before=openingCounts.get(item)??0, after=invCount(bot,name=>name===item);
+    const balance=!aborted && before-after===count ? {openedAt,before,after}:undefined;
+    const hint=ctx.chests?.confirmedDeposit?.(target,item,count,Date.now(),balance);
+    if (typeof hint==='string' && hint) done[index]!.text+='；'+hint;
+  }
   return { done, aborted };
 }
 
@@ -2703,7 +2721,15 @@ export async function skillSmelt(
     ctx.partial?.('先核对炉槽和随身物品，再决定是否续料');
   }
   const inputSummary = remaining > 0 ? `（请求 ${count}，其余 ${remaining} 件未核实入炉）` : '';
-  const putIn = `核实投入${zhName(input.name)}×${inputPlaced}${byCategory}${inputSummary},${fuelSummary};`;
+  // The short task receipt is often all the planner sees. Keep the confirmed
+  // balance of this exact input ahead of furnace details and the ETA. Fuel
+  // confirmation can finish later, so recheck the closed inventory first.
+  const carriedNow = !bot.currentWindow && inventoryReadConfirmed(bot) ? invCount(bot, inputMatches) : undefined;
+  const balance = carriedNow === undefined || inputBag?.status !== 'confirmed' || inputCarriedBefore - carriedNow !== inputBag.moved
+    ? '随身余量待核对'
+    : carriedNow === 0 ? '随身余0，勿续投，出成品后用 take 指定本炉 at'
+      : `随身余${carriedNow}${count === 1 && carriedNow > 1 ? '，多件可用 count' : ''}`;
+  const putIn = `核实投入${zhName(input.name)}×${inputPlaced}${byCategory}${inputSummary}，${balance},${fuelSummary};`;
   const mode = alreadySmelting ? '沿用原炉续料；' : '';
   return `${station}${putIn}${mode}在${where}下料后读到:${staleNote}${slots}。${burning},${progress}。` +
     `${zhName(at.name)}烧一件约 ${perS} 秒。${estimate}` +
