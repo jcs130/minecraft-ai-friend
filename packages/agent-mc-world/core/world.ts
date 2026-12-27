@@ -9978,6 +9978,7 @@ export class MinecraftWorld implements World {
       }
     }
     let verifiedSite: string | null = null;
+    let verifiedAttempt: string | undefined;
     if (op.kind === 'milestone' || op.kind === 'done') {
       const goal = table.list.find(g => g.slot === op.slot);
       if (goal) {
@@ -10041,6 +10042,14 @@ export class MinecraftWorld implements World {
           ? { do: registered.do, judgment: registered.judgment, claim: op.judgment } : undefined;
         const issue = this.extensionGoalRejection(goal, op.kind, step, goal.evidenceScope, checkpoint);
         if (issue) { markPackRejection?.(); return '#' + goal.slot + ' 验收未通过：' + issue; }
+        // A server may legitimately return the exact status named in the plan.
+        // A saved binding alone is insufficient. Recheck the active attempt here,
+        // after the pack's evidence gate, and keep the proof out of tool inputs.
+        if (op.kind === 'milestone' && goal.evidenceScope
+          && this.extensionGoalRejection !== MinecraftWorld.prototype.extensionGoalRejection
+          && this.extensionGoalScope?.(goal) === goal.evidenceScope) {
+          verifiedAttempt = goal.evidenceScope;
+        }
         const criterion = [step, registered?.judgment].filter(Boolean).join(' ');
         const fullCount = /(?:^|\D)([1-9]\d{0,6})\s*\/\s*\1(?!\d)/u.exec(criterion);
         const finalBuild = op.kind === 'done' || (goal.blueprint && fullCount &&
@@ -10129,7 +10138,7 @@ export class MinecraftWorld implements World {
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       return this.placementSupply(remaining).text;
     }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : depositContext, () => { applied = true; onAccepted?.(); },
-      this.bridge?.bot?.registry?.itemsByName);
+      this.bridge?.bot?.registry?.itemsByName, verifiedAttempt);
     if (this.goalReviews) {
       if (applied && 'slot' in op) {
         const goal = table.list.find(g => g.slot === op.slot);

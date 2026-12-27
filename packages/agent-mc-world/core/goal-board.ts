@@ -842,6 +842,7 @@ export function applyGoal(
   ctx?: GoalProbeContext,
   onAccepted?: () => void,
   items?: Readonly<Record<string,unknown>>,
+  verifiedAttempt?: string,
 ): string {
   // A successful read or idempotent request is accepted. Any refusal, including
   // a preflight exit in the world, leaves this signal unset.
@@ -1075,7 +1076,9 @@ export function applyGoal(
     }
     const conflict = reducedQuota(hit, op.step - 1, op.judgment);
     if (conflict) return `#${op.slot} 判断没登记：${conflict}。`;
-    const link = evidence ? { observation: structuredClone(evidence) } : deposit ? { depositId: op.evidenceId } : undefined;
+    const link = evidence ? { observation: structuredClone(evidence) }
+      : deposit ? { depositId: op.evidenceId }
+      : verifiedAttempt && verifiedAttempt === hit.evidenceScope ? { verifiedAttempt } : undefined;
     const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, op.judgment, stamp.at, link);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;

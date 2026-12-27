@@ -51,6 +51,7 @@ interface GoalEvidence {
 
 interface GoalJudgmentEvidence {
   depositId?: string;
+  verifiedAttempt?: string;
   observation?: import('./goal-exploration.ts').ExplorationEvidence;
   judgedAt: number;
   note: string;
@@ -1245,11 +1246,11 @@ function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
 
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 // A criterion belongs to the plan. Repeating it is not a measurement.
-// Only the board can attach a scoped receipt from a validated observation or transfer.
-type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId'>;
+// The board can attach independent evidence from a scoped transfer, observation or server attempt.
+type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt'>;
 
 function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceiptLink): boolean {
-  if (!step.judgment || receipt?.observation || receipt?.depositId) return false;
+  if (!step.judgment || receipt?.observation || receipt?.depositId || receipt?.verifiedAttempt) return false;
   const key = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '')
     .replace(/≥/gu, '>=').replace(/≤/gu, '<=').replace(/[.。!]+$/u, '');
   return key(note) === key(step.judgment);
