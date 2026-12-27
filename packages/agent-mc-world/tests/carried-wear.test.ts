@@ -112,3 +112,55 @@ it.each(['1.21.1', '1.21.11'])('recognizes ordinary wear after decoding real set
   expect(variant.durabilityOnly).toBeUndefined();
   expect(variant.changes).toHaveLength(2);
 });
+
+it.each(['1.21.1','1.21.11'])('remembers a published hotbar move before a later wear packet (%s)', version => {
+  const load = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
+  const registry = load('prismarine-registry')(version);
+  const Item = load('prismarine-item')(registry);
+  const protocol = load('minecraft-protocol');
+  const writer = protocol.createSerializer({ state: 'play', isServer: true, version });
+  const reader = protocol.createDeserializer({ state: 'play', isServer: false, version });
+  const o = new CarriedInventoryObserver(), slots = Array(46).fill(null);
+  function at(slot: number, damage: number, publish = true) {
+    const item = Item.toNotch(new Item(registry.itemsByName.wooden_hoe.id, 1));
+    item.components = [{ type: 'damage', data: damage }];
+    item.addedComponentCount = 1;
+    const packet = writer.createPacketBuffer({ name:'set_slot', params:{ windowId:0, stateId:1, slot, item } });
+    const update = reader.parsePacketBuffer(packet).data.params;
+    slots.fill(null);
+    slots[update.slot] = Item.fromNotch(update.item);
+    return o.read(slots, 'slot-' + slot + '-' + damage, publish);
+  }
+  const baseline = at(9, 2);
+  const moved = at(36, 2);
+  expect(moved.changed).toBe(false);
+  expect(moved.reading.revision).toBe(baseline.reading.revision);
+  const wear = at(36, 3);
+  expect(wear.reading.durabilityOnly).toMatchObject({ name:'wooden_hoe', before:57, after:56 });
+  expect(routineWear(wear.reading)).toBe(true);
+  const preview = at(9, 3, false);
+  expect(preview.changed).toBe(false);
+  const ambiguous = at(9, 4);
+  expect(ambiguous.reading.durabilityOnly).toBeUndefined();
+  expect(routineWear(ambiguous.reading)).toBe(false);
+  expect(carriedInventoryText(ambiguous.reading)).toContain('同类净变化 0');
+  expect(ambiguous.reading.changes).toHaveLength(2);
+});
+
+it('distinguishes a simultaneous slot and variant change from stock loss without muting the event', () => {
+  const o = new CarriedInventoryObserver(), slots = Array(46).fill(null);
+  slots[9] = pick(1);
+  o.read(slots, 'before', true);
+  slots[9] = null;
+  slots[36] = pick(2);
+  const { reading } = o.read(slots, 'after', true);
+  expect(routineWear(reading)).toBe(false);
+  expect(carriedInventoryText(reading)).toContain('同类净变化 0');
+  expect(carriedInventoryText(reading)).not.toContain('仅耐久');
+  expect(carriedInventoryText({ ...reading, omittedChanges: 1 })).not.toContain('同类净变化 0');
+  expect(carriedInventoryText({ ...reading, offset: 2 })).not.toContain('同类净变化 0');
+  slots[36] = null;
+  const lost = o.read(slots, 'lost', true).reading;
+  expect(carriedInventoryText(lost)).not.toContain('同类净变化 0');
+  expect(carriedInventoryText(lost)).toContain('1→0');
+});

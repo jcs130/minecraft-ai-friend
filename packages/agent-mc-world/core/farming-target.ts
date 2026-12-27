@@ -8,6 +8,8 @@ import { AIR_NAMES, LIQUIDS, blockAtCell, cellText } from './cell-facts.ts';
 import { HOE_TILLED } from './blueprint-registry.ts';
 import { SEED_CROP } from './placed-ledger.ts';
 import { zhName } from './names.ts';
+import { canClickBlockFace } from './perception-sight.ts';
+import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 
 export const isHoeUseItem = (item: string): boolean => item === 'hoe' || item.endsWith('_hoe');
 
@@ -35,4 +37,38 @@ export function farmingClickCell(bot: Bot, requested: Cell, item: string, face?:
   if (SEED_CROP[item] !== undefined && soil.name === 'farmland') return below;
   if (item === 'nether_wart' && soil.name === 'soul_sand') return below;
   return null;
+}
+
+/** A rejected click may need a different cell. Offer one verified face, never retarget the action. */
+export function adjacentFarmFaceHint(
+  bot: Bot, cell: Cell, item: string, protectedRegion?: (target: Cell) => string | null,
+): string {
+  // Advisory only. A missing chunk, stale inventory or a failing extension must never undo the rejection.
+  try {
+    if (!inventoryReadConfirmed(bot) || bot.currentWindow || bot.inventory.selectedItem
+      || !bot.inventory.items().some(it => it.name === item && it.count > 0)) return '';
+    const hoe = isHoeUseItem(item);
+    const soil = item === 'nether_wart' ? 'soul_sand' : SEED_CROP[item] ? 'farmland' : null;
+    if (!hoe && !soil) return '';
+    const pos = bot.entity.position;
+    if (Math.hypot(pos.x - cell.x - 0.5, pos.z - cell.z - 0.5) > 5 || Math.abs(pos.y - cell.y) > 4) return '';
+    // Only the requested column and its eight neighbours. Check the likely floor first.
+    for (const dy of [0, -1, 1, -2]) {
+      for (const [dx, dz] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        if (dx === 0 && dy === 0 && dz === 0) continue;
+        const at = { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz };
+        const block = blockAtCell(bot, at);
+        if (!block || (hoe
+          ? block.name === 'farmland' || HOE_TILLED[block.name] !== 'farmland'
+          : block.name !== soil)) continue;
+        const above = { ...at, y: at.y + 1 };
+        if (!AIR_NAMES.has(blockAtCell(bot, above)?.name ?? '')) continue;
+        if (!canClickBlockFace(bot, at, { x: 0, y: 1, z: 0 }, 4.25)) continue;
+        if (protectedRegion?.(at) || protectedRegion?.(above)) continue;
+        const step = { skill: 'use', item, at: [at.x, at.y, at.z], face: 'up' };
+        return `邻格${zhName(block.name)}上表面可见，确认地块和权限后可选 ${JSON.stringify(step)}；未代点`;
+      }
+    }
+  } catch { /* Keep the original failure when a live read is interrupted. */ }
+  return '';
 }

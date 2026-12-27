@@ -78,6 +78,20 @@ const CRAFT_TIED_MAX = 3;
 
 /** An unknown registry identity is not a zero quantity of a known ingredient. */
 export function unknownCraftItemText(bot: Bot, name: string): string {
+  // Tool families are valid search terms but are not necessarily registered outputs.
+  if (['hoe', 'pickaxe', 'axe', 'shovel', 'sword'].includes(name)) {
+    const ids = ['wooden', 'stone', 'iron', 'diamond', 'golden', 'copper']
+      .map(material => material + '_' + name)
+      .filter(id => bot.registry?.itemsByName?.[id]?.name === id);
+    if (ids.length) {
+      const carried = inventoryReadConfirmed(bot) && !bot.currentWindow && !bot.inventory.selectedItem
+        ? bot.inventory.items().find(it => it.count > 0 && it.name.endsWith('_' + name)
+          && bot.registry.itemsByName[it.name]?.name === it.name) : undefined;
+      return `未知物品 ID「${name}」。${carried ? '随身已有 ' + carried.name + '，先核对是否还要制作。' : ''}`
+        + `当前物品表可查 ${ids.slice(0,3).join('、')}，名称不证明有材料。用 mc_knowledge `
+        + JSON.stringify({ kind: 'recipe', query: ids[0] }) + ' 查配方。';
+    }
+  }
   const current = inventoryReadConfirmed(bot)
     ? inventoryIdentityText(bot.inventory.items()) : '';
   return `未知物品 ID「${name}」：当前连接的物品表没有此 ID，不能据此判断已知物品的库存为零。`

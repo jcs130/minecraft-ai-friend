@@ -13,7 +13,7 @@ import {
 } from './cell-facts.ts';
 import { compositionText, noDropMaterials } from './receipt.ts';
 import {
-  Upkeep, hitboxBlocks, permittedStockFor, placeReferenceFace, scaffoldNames, stationNotes,
+  Upkeep, hitboxBlocks, permittedStockFor, placeReferenceFace, scaffoldNames, stationNotes, towerStockGap,
   standableCell, stepOffCandidates, sweepDrops,
 } from './placement.ts';
 import { worksNote } from './works.ts';
@@ -950,12 +950,16 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     const permission = firstProtectedBreak(bot, carve);
     if (permission) lines.push(`${permission}。`);
     if (rise > 0 && vertical) {
-      const stock = permittedStockFor(bot, scaffoldNames(ctx, bot), '垫脚', ctx, true);
-      if ('why' in stock) {
-        lines.push(`要垫 ${planned} 格,${stock.why}。`);
-      } else {
-        await stock.permit.finish(false);
-        lines.push(`要垫 ${planned} 格,包里有 ${invCount(bot, (n) => n === stock.item.name)} 个${zhName(stock.item.name)}。`);
+      const gap = towerStockGap(bot, ctx, start, planned);
+      if (gap) lines.push(gap);
+      else {
+        const stock = permittedStockFor(bot, scaffoldNames(ctx, bot), '垫脚', ctx, true);
+        if ('why' in stock) {
+          lines.push(`要垫 ${planned} 格,${stock.why}。`);
+        } else {
+          await stock.permit.finish(false);
+          lines.push(`要垫 ${planned} 格,包里有 ${invCount(bot, (n) => n === stock.item.name)} 个${zhName(stock.item.name)}。`);
+        }
       }
     }
     const noDrop = noDropMaterials(bot, reading);
@@ -1345,6 +1349,12 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
       }
       const permission = firstProtectedBreak(bot, carve);
       if (permission) return stop(permission);
+      if (up) {
+        const gap = towerStockGap(bot, ctx, here, target.y - here.y);
+        if (gap) return stop(gap, 'resource-unavailable', undefined, {
+          retryable:false, continue_when:'补齐垫脚材料，改走出口或明确缩短上升目标',
+        });
+      }
       if (!up) {
         const under = { x: next.x, y: next.y - 1, z: next.z };
         const below = blockAtCell(bot, under);
