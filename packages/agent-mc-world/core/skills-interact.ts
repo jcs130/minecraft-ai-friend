@@ -1502,15 +1502,14 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     // 否则这一步只负责查看，仍在回执前关窗。
     let seen = '';
     if (bot.currentWindow && bot.currentWindow !== beforeWindow) {
-      seen = rememberWindow(bot, ctx, cell, target.name, bot.currentWindow);
       const next = ctx.batch?.steps[(ctx.batch.index ?? 0) + 1];
       const nextMenu = (call.times ?? 1) === 1 && (next?.skill === 'menu_click' || next?.skill === 'menu_close');
       const nextStorage = (call.times ?? 1) === 1 && consumesStorageWindow(next);
-      if (nextMenu || (nextStorage && storageWindow(bot.currentWindow))) {
-        ctx.holdWindow?.(bot.currentWindow);
-      } else {
-        bot.closeWindow(bot.currentWindow);
-      }
+      const observed = bot.currentWindow;
+      const handoff = nextMenu || (nextStorage && storageWindow(observed));
+      seen = rememberWindow(bot, ctx, cell, target.name, observed, handoff ? 'handoff' : 'closing');
+      if (handoff) ctx.holdWindow?.(observed);
+      else if (bot.currentWindow === observed) bot.closeWindow(observed);
     }
     // 床只在主世界能睡:下界与末地点它当场爆炸。不拦她(打龙就是拿这个当伤害手段),
     // 只把这件事说清 —— 现有回执只有「躺下了/没躺下」,读不出人是被自己炸的

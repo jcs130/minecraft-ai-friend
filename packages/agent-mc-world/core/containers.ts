@@ -434,6 +434,7 @@ export function rememberWindow(
   cell: Cell,
   blockName: string,
   win: NonNullable<Bot['currentWindow']>,
+  disposition?: 'closing' | 'handoff',
 ): string {
   const menu = selectionMenuTitle(win.title);
   if (menu) {
@@ -449,7 +450,12 @@ export function rememberWindow(
     }
     clearStorageMenu(bot, cell);
     const snap = rememberChest(ctx, bot, cell, win as Parameters<typeof containerStacks>[0]);
-    return `。箱里:${contentsText(snap.items, true)}`;
+    // Say how this window was consumed before a long list can hide it.
+    // Only real storage gets this hint. Selection and nested menus are separate.
+    const hint = disposition === 'closing'
+      ? '。本次只读后自动关窗，勿抢点菜单。取存直接用 take 或 stow，at:['+cell.x+','+cell.y+','+cell.z+']'
+      : '';
+    return hint+`。箱里:${contentsText(snap.items, true)}`;
   }
   if (FURNACE_KINDS.has(blockName)) {
     const state = { input: slotStack(win, 0), fuel: slotStack(win, 1), output: slotStack(win, 2) };

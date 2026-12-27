@@ -170,6 +170,15 @@ export function stockRecheckNote(work: IdleWorkFacts): string | undefined {
 
 export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
   const lines: string[] = [];
+  // Reuse the already scheduled cue. Only a positive reading from this
+  // sample proves free time. A hidden/paused board or a carry item does not.
+  const after = work?.solo?.afterTask;
+  if (work && after !== undefined && Number.isSafeInteger(after) && after > 0
+      && Number.isFinite(work.sampledAtMs)
+      && Object.keys(work).every(key => key === 'sampledAtMs' || key === 'solo')) {
+    return ['任务 #'+after+' 已结束，当前目标板为空。单次委托或有停手、等待约定就收住。'
+      + '获准持续自主时，按现场选一件能核对结果的小事，先做安全的一步。开箱查看、重复记笔记都不算新进展，勿重开旧单。'];
+  }
   const meal = work?.meal;
   if (meal && Number.isInteger(meal.food) && meal.food >= 0 && meal.food <= 6
     && [meal.candidates, meal.paused].every(n => Number.isSafeInteger(n) && n >= 0)) {
