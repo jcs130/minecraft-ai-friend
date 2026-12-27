@@ -52,3 +52,28 @@ export const VANILLA_GUIDES = [
       + 'charcoal 是 logs_that_burn 标签原木的 smelt 产物，不可 craft；木炭可用于火把与后续燃料。'
       + '先核实当前原料、炉子、燃料与安全站位，使用 mc_help skill:smelt 查看原生参数。估计烧完不等于取到成品，需 take 后核对库存。' },
 ] as const;
+
+/** Guidance for real input slots only. Do not infer a server recipe from a
+ * vanilla rule, and never reject a custom input or claim a finished product. */
+export function foodPreparation(input: string): string | undefined {
+  if (input === 'wheat') return '原版面包用工作台横排3小麦合成 bread，小麦不入炉';
+  if (input === 'rotten_flesh') return '原版腐肉不能烧成熟肉';
+  return undefined;
+}
+
+export function coldFoodInput(input: {name: string; count: number} | null | undefined,
+    at: {x: number; y: number; z: number}): string | undefined {
+  if (!input || !Number.isSafeInteger(input.count) || input.count < 1) return;
+  const guide = foodPreparation(input.name);
+  if (!guide) return;
+  const recover = {skill:'take', at:[at.x, at.y, at.z], item:input.name, count:input.count};
+  return guide+'。先核对本服配方，勿反复添料点火。确认停炉且有权收回时用 '+JSON.stringify(recover);
+}
+
+/** Confirmed carried stock only. Reserved units are not spare ingredients. */
+export function spareWheat(count: number, reserved: number) {
+  if (![count,reserved].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+  const free = Math.max(0, count-reserved);
+  const stock = '随身小麦'+count+(reserved ? '，目标预留'+reserved : '');
+  return { free, stock, gap:free<3 ? '另做一份还差'+(3-free) : '余量够一份原料' };
+}

@@ -1,3 +1,4 @@
+import { coldFoodInput } from './vanilla-food.ts';
 /**
  * 容器与工作站的窗口:找到哪一个、开得稳、槽位怎么排、这一次看见了什么记进账本。
  *
@@ -463,8 +464,14 @@ export function rememberWindow(
     const expected = furnaceDoneAt(win, state.input, blockName, now, bot);
     ctx.chests?.rememberFurnace(dimensionOf(bot), cell, blockName, state, now, expected);
     const slot = (s: ItemStack | null): string => (s ? `${s.displayName ?? zhName(s.name)}×${s.count}` : '空');
-    return `。炉里:输入${slot(state.input)},燃料${slot(state.fuel)},输出${slot(state.output)}`
-      + `。装料点火用 smelt 的 input、fuel 和 at:[${cell.x},${cell.y},${cell.z}]；`
+    const slots = `。炉里:输入${slot(state.input)},燃料${slot(state.fuel)},输出${slot(state.output)}。`;
+    const readings = furnaceReadings(bot, win, blockName);
+    if (state.input && readings.progress > 0) {
+      return slots+'烧炼进度读数 '+Math.round(readings.progress*100)+'%，核对炉火和输出再取，不要重复投料。';
+    }
+    const recipe = !state.output && !(readings.fuel > 0) && coldFoodInput(state.input,cell);
+    if (recipe) return slots+'未确认火候或进度。'+recipe;
+    return slots + `装料点火用 smelt 的 input、fuel 和 at:[${cell.x},${cell.y},${cell.z}]；`
       + '手持材料右键是打开窗口，不是写入输入槽或燃料槽。'
       + `取货用 take 的 at:[${cell.x},${cell.y},${cell.z}]。烧炼是否启动以炉火与进度读数为准，产物以输出槽为准`;
   }

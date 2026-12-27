@@ -1,3 +1,4 @@
+import { coldFoodInput, foodPreparation, spareWheat } from './vanilla-food.ts';
 /**
  * 进出容器与工作站:pickup、toss、stow、take、smelt、enchant、brew、transit。
  *
@@ -1666,6 +1667,7 @@ export async function takeFromFurnace(
     : null;
   const parts: string[] = [];
   const transfer = stationTake(bot, ctx, call, furnace, where);
+  let recoveredRawWheat = 0;
   let leftBehind: string | null = null;
   let partialBalance = '';
   let pendingInput: string | null = null;
@@ -1683,6 +1685,7 @@ export async function takeFromFurnace(
         return;
       }
       const amount = await transfer.grab(slot, s, read, out, slot === 2);
+      if (slot === 0 && s.name === 'wheat' && amount > 0) recoveredRawWheat = amount;
       if (!amount) return;
       const left = read()?.count ?? 0;
       parts.push(`${label}${zhName(s.name)}×${amount}${left ? `（该槽余${left}）` : ''}`);
@@ -1750,7 +1753,18 @@ export async function takeFromFurnace(
     );
   }
   const head = `从${where}取了:${parts.join('、')}${leftBehind ? `;${leftBehind}` : ''}`;
-  return `${head};包里多了 ${invGains(before, bot).join('、') || '(没读出增量)'}${short}`;
+  let preparation = '';
+  if (recoveredRawWheat && !bot.currentWindow && inventoryReadConfirmed(bot) && !heldInventoryCursor(bot)) {
+    const carried = invSnapshot(bot).get('wheat') ?? 0;
+    const balance = spareWheat(carried, ctx.materialFloor?.('wheat') ?? 0);
+    if (balance && carried >= (before.get('wheat') ?? 0) + recoveredRawWheat) {
+      const next = balance.free >= 3
+        ? '可用'+balance.free+'，做一份用 {"skill":"craft","item":"bread","count":1}'
+        : balance.gap;
+      preparation = '。小麦仅取回原料。'+balance.stock+'，'+next+'。'+foodPreparation('wheat')+'，以本服配方为准。';
+    }
+  }
+  return `${head};包里多了 ${invGains(before, bot).join('、') || '(没读出增量)'}${short}${preparation}`;
 }
 
 export async function takeFromChestAt(
@@ -2601,7 +2615,8 @@ export async function skillSmelt(
         const cur = describeFurnaceState();
         throw new SkillBlocked(
           `${station}${where}输入槽还留着${zhName(leftover.name)}×${leftover.count}（当前${cur.slots}，${cur.burning}），`
-          + `先处理已有原料，或用 {"skill":"take","at":[${at.x},${at.y},${at.z}],"item":"${leftover.name}","count":${leftover.count}} 收回`,
+          + ((!cur.fuelLevel && !cur.progressLevel && !furnace.outputItem() && coldFoodInput(leftover,at))
+            || `先处理已有原料，或用 ${furnaceInputTake(at,leftover)} 收回`),
         );
       }
       inputBefore = leftover?.count ?? 0;
@@ -2732,9 +2747,10 @@ export async function skillSmelt(
     [], 'server', 'target-not-ready');
   }
   if (!(loaded.progress > 0) && !outputAdvanced) {
+    const recovery = !loaded.output && !(loaded.fuelLevel > 0) && coldFoodInput(loaded.input, at);
     throw new SkillBlocked(`${station}在${where}下料后读到:${staleNote}${slots}。${burning},${progress}。`
       + '观察期内没有烧炼进度或新产物，未确认烧炼启动；槽位有物品不证明配方有效。'
-      + '原料和剩余燃料留在炉里，可点名 take 的 item+count 收回。先核对配方、燃料或输出槽再决定下一步',
+      + (recovery || '原料和剩余燃料留在炉里，可点名 take 的 item+count 收回。先核对配方、燃料或输出槽再决定下一步'),
     [], 'server', 'target-not-ready');
   }
   const etaClock = loaded.doneAt !== null && ctx.clock ? `${ctx.clock(loaded.doneAt)} 左右,` : '';

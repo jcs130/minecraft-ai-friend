@@ -1,4 +1,5 @@
 import {expect,it} from 'vitest';
+import {createTurnPoll} from '../src/client/turn-poll.ts';
 import {methodHarness} from './method-harness.ts';
 import {installWorldIdentity} from '../core/world-scope.ts';
 import {noteTilled} from '../core/placed-ledger.ts';
@@ -97,4 +98,29 @@ it.each(['dirt','grass_block','farmland'])('identifies %s as soil only and does 
     expect(act).toThrow(/核对上一格 \[2,64,0\]/);
     expect(act).toThrow(/没有改采别处/);
   }finally{h.close()}
+});
+
+it.each(['1.21.1','1.21.11'])('explains blind full site scans without altering the observation in %s',async version=>{
+  const h=methodHarness(version);
+  const detach=installWorldIdentity(h.bot as never);
+  try {
+    (h.bot as any)._client.emit('login',{worldState:{name:'test:first'}});
+    const observe=(h.world as any).tools().find((t:any)=>t.name==='mc_observe');
+    const read=(sites:number[][])=>observe.handler({mode:'sites',sites,detail:'full'},{role:'main',log:h.host.log});
+    h.set(1,65,0,'stone');
+    h.set(2,65,0,'stone');
+    for (let i=0;i<2;i++) {
+      const out=await read([[4,65,0]]);
+      expect(out.data.sites[0].target).toBeNull();
+      expect(out.data).not.toHaveProperty('siteCheck');
+      expect(JSON.parse(out.text).siteCheck).toMatch(/未看清.*空气.*侧移/);
+      expect(out.meta.observation).toEqual(out.data.readout);
+      const {repeatReadKey}=createTurnPoll(key=>key);
+      expect(repeatReadKey('run','mc_observe',{mode:'sites',sites:[[4,65,0]],detail:'full'},out,
+        {world:out.data.world.key,scope:'connection'})).toBeTruthy();
+    }
+    const visible=await read([[1,65,0]]);
+    expect(visible.data.sites[0].target.block).toBe('stone');
+    expect(JSON.parse(visible.text)).not.toHaveProperty('siteCheck');
+  } finally {detach();h.close()}
 });
