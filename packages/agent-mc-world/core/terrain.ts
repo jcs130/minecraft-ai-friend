@@ -8,6 +8,7 @@
  */
 import { Vec3 } from 'vec3';
 import { GEAR_SLOT_INDEX } from './gear-slots.ts';
+import { CROP_MAX_AGE, observedCropAge } from './crop-evidence.ts';
 import { headWaterObservation } from './water-observation.ts';
 import { entityAwareness, observationView, entityObservationScope, type EntityAwareness } from './perception-sight.ts';
 import { spatialSites } from './spatial-site.ts';
@@ -1121,7 +1122,7 @@ function reportableIds(blocksByName: Record<string, { id: number }>): Set<number
 }
 
 /** 农作物的满龄:age 达到即可收割。beetroots 只有 0–3。 */
-export const CROP_MAX_AGE: Record<string, number> = { wheat: 7, carrots: 7, potatoes: 7, beetroots: 3 };
+export { CROP_MAX_AGE };
 
 /** 耕地 moisture 的满值:四格内有水就置 7,没水每次随机刻掉一档 */
 const FARMLAND_MAX_MOISTURE = 7;
@@ -1825,13 +1826,13 @@ function blockState(
     const moisture = Number(props?.moisture);
     return Number.isFinite(moisture) ? { moisture: { value: moisture, max: FARMLAND_MAX_MOISTURE } } : {};
   }
-  const age = Number(props?.age);
+  const age = observedCropAge(name,props?.age);
   const underAt = new Vec3(p.x, p.y - 1, p.z);
   const under = bot.blockAt(underAt);
   const moisture = farmlandMoistureAt(bot, underAt);
   const soil = under ? { name: under.name, x: underAt.x, y: underAt.y, z: underAt.z,
     ...(moisture ? { moisture } : {}) } : null;
-  return { ...(Number.isFinite(age) ? { age: { value: age, max } } : {}), soil };
+  return { ...(age ? { age } : {}), soil };
 }
 
 /** 单格耕地的服务端 moisture 原值；未加载、非耕地或属性未读到时返回 null。 */
@@ -1852,11 +1853,8 @@ export function cropAgeAt(
 ): { value: number; max: number } | null {
   const b = bot.blockAt(new Vec3(p.x, p.y, p.z));
   if (!b) return null;
-  const max = CROP_MAX_AGE[b.name as string];
-  if (max === undefined) return null;
-  const props = typeof b.getProperties === 'function' ? b.getProperties() : undefined;
-  const age = Number(props?.age);
-  return Number.isFinite(age) ? { value: age, max } : null;
+  if (!Object.hasOwn(CROP_MAX_AGE,b.name)) return null;
+  return observedCropAge(b.name,b.getProperties?.()?.age);
 }
 
 /**

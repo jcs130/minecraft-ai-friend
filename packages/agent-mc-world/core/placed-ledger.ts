@@ -24,8 +24,7 @@ export function placedLedgerOf(bot: Bot): Array<{ name: string; x: number; y: nu
 /**
  * 这一场锄成过耕地的那些格(内存,换 bot 实例即清)。
  *
- * 同一格再锄一次成功 = 那块耕地已经被踩回泥土:站在耕地上跳一下 60% 踩坏,
- * 落差 ≥2 格必坏。它是「反复重锄」的成因,不是掉墒。
+ * 重锄只证明这一格现在需要翻土。无从区分踩踏、干涸、换块等成因。
  */
 export function tilledOf(bot: Bot): Set<string> {
   const b = bot as unknown as { tilledCells?: Set<string> };
@@ -61,13 +60,15 @@ export function noteAte(bot: Bot): void {
 
 /** 记下这一格锄成了耕地;记过一次的补一句事实,不拦 */
 export function noteTilled(bot: Bot, cell: Cell): string {
-  const key = `${dimensionOf(bot)}:${cellKeyOf(cell)}`;
+  const world=readWorldIdentity(bot).key;
+  if (!world) return '';
+  const key = `${world}:${cellKeyOf(cell)}`;
   const seen = tilledOf(bot);
   if (!seen.has(key)) {
     seen.add(key);
     return '';
   }
-  return ';这格之前翻过,是被踩回泥土的;种上作物或别在上面跳';
+  return '；这格之前翻过，变回原因未核实。检查水源，在田边操作，别在作物上跳。';
 }
 
 /** 放了三次回读还是老样子的那些格(mineflayer-fixes 记的另一半台账) */
