@@ -58,6 +58,7 @@ import { PlayerMemoryRecall, requestsCurrentFact, requestsSharedHistory } from '
 import { GameMemoryService } from './game-memory-service.ts';
 import { RsiDistiller } from './rsi-loop.ts';
 import { buildExplorationPulse, ExplorationLoopTracker, renderExplorationPulse } from './exploration-pulse.ts';
+import { CROP_SCAN_DISTANCE, cropDecision } from './crop-evidence.ts';
 import { INVENTORY_CLICK_CONFIRM_MS, inventoryClickState } from './inventory-click-sync.ts';
 import { attachTemporaryScaffoldBook, temporaryScaffoldReadout } from './temporary-scaffold.ts';
 import { ScaffoldBook } from './scaffold-book.ts';
@@ -6923,6 +6924,7 @@ export class MinecraftWorld implements World {
           this.travelSummaryCadence.reset();
         }
         let rotateSummary = false, progressing = false;
+        let cropCheck:string|undefined;
         let travelSample: {task:number;step:number}|undefined;
         let scan: ReturnType<typeof denseScanPlan>;
         const reply = (data: Record<string, unknown>, failed = false, observation?: unknown, textData?: Record<string, unknown>): ToolOutcome => {
@@ -6953,6 +6955,10 @@ export class MinecraftWorld implements World {
             const project=this.projectDecisionLine();
             const display=project && { project, ...(textData ?? data) };
             if (display && JSON.stringify(display).length <= SPATIAL_TOOL_TEXT_CAP) textData=display;
+          }
+          if (cropCheck && !failed && !data.next_safe_read && !data.next_cursor) {
+            const withCrop={cropCheck,...(textData??data)};
+            if (JSON.stringify(withCrop).length<=SPATIAL_TOOL_TEXT_CAP) textData=withCrop;
           }
           let text = JSON.stringify(textData ?? data);
           if (scan && !failed) {
@@ -7105,6 +7111,16 @@ export class MinecraftWorld implements World {
           const data: Record<string, unknown> = sample;
           const readout = sample.readout;
           const summary = summarizeSpatialObservation(data);
+          if (!hasCursor && !this.combat?.active && !this.reflexes?.environmentOwnerKind) {
+            cropCheck=cropDecision(summary,()=>{
+              if (!this.bridge?.invSynced || !this.bridge.connected || bot!==this.bridge.bot || bot.currentWindow ||
+                  bot.inventory?.selectedItem || typeof bot.inventory?.items!=='function' ||
+                  !inventoryReadConfirmed(bot) || inventoryClickState(bot).phase!=='ready') return;
+              const count=bot.inventory.items().reduce((n,i)=>n+(i.name==='wheat'?i.count:0),0);
+              const reserved=this.reservedGoalMaterials().find(r=>r.item==='wheat')?.required??0;
+              return {count,reserved};
+            });
+          }
           const observedAt = sample.observedAt;
           const observedAtMs = Date.parse(observedAt);
           const nowMs = Number.isFinite(observedAtMs) ? observedAtMs : Date.now();
@@ -16131,7 +16147,7 @@ export class MinecraftWorld implements World {
    * 同一格持续可见时不重报；离开后重新观察到可再报。
    */
   protected cropTick(bot: unknown): void {
-    const mature = scanMatureCrops(bot, 16);
+    const mature = scanMatureCrops(bot, CROP_SCAN_DISTANCE);
     const seen = new Set(mature.map((c) => `${c.name}:${c.x},${c.y},${c.z}`));
     const fresh = mature.filter((c) => !this.matureAnnounced.has(`${c.name}:${c.x},${c.y},${c.z}`));
     this.matureAnnounced.clear();

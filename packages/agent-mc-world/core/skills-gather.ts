@@ -111,8 +111,8 @@ export function assertExactCollectTarget(bot: Bot, cell: Cell, block: string): v
       (storageTargets.has(actual.name) ? '。'+takeHint : '') +
       (AIR_NAMES.has(actual.name) && !storageTargets.has(block)
         ? '。query_anchor 是观察原点；同名材料的 seenAt 才是可见样本，需核对来源和采掘权限' : '') +
-      (actual.name === 'farmland' && Object.hasOwn(CROP_MAX_AGE, block)
-        ? `。这是耕地，请先核对上一格 [${cell.x},${cell.y + 1},${cell.z}] 的作物和成熟度` : ''),
+      (['farmland','dirt','grass_block'].includes(actual.name) && Object.hasOwn(CROP_MAX_AGE, block)
+        ? `。这是${actual.name==='farmland'?'耕地':'土格'}，请先核对上一格 [${cell.x},${cell.y + 1},${cell.z}] 的作物和成熟度；没有实测成熟作物就别换土格试挖` : ''),
     [], 'local', 'target-not-ready',
   );
 }

@@ -1,5 +1,6 @@
 /** Compact geometry facts for a few candidate build/standing cells. No actions. */
 import { BLOCK_FACES } from './geometry.ts';
+import { observedCrop } from './crop-evidence.ts';
 
 type Point = [number, number, number];
 type Box = [number, number, number, number, number, number];
@@ -87,12 +88,17 @@ export function spatialSites(read: Read, sites: Point[]) {
     const bodyBox: Box = [at[0] + .2, at[1], at[2] + .2, at[0] + .8, at[1] + 1.8, at[2] + .8];
     const blockers: { at: Point; block: string }[] = [], fluids: { at: Point; block: string }[] = [];
     let unknown = 0;
+    // Reuse the collar sample. Querying soil never authorizes a hidden plant lookup.
+    let crop='material' in target
+      ? observedCrop(at,target.material.name,target.material.properties?.age) : undefined;
     // Owner-cell collar includes fences/walls protruding above their own cell.
     for (let x = at[0] - 1; x <= at[0] + 1; x++) for (let y = at[1] - 1; y <= at[1] + 2; y++) for (let z = at[2] - 1; z <= at[2] + 1; z++) {
       const cell: Point = [x, y, z], sample = read(cell), shapes = shapesOf(sample);
       if (shapes === null) unknown++;
       if (!('material' in sample)) continue;
       const block = sample.material;
+      if (x===at[0] && z===at[2] && y===at[1]+1 && 'material' in target && target.material.name==='farmland')
+        crop=observedCrop(cell,block.name,block.properties?.age);
       if (shapes?.some(s => overlaps(bodyBox, s.map((n, i) => n + cell[i % 3]) as Box))) blockers.push({ at: cell, block: block.name });
       if ((block.liquid || block.properties?.waterlogged === true || block.properties?.waterlogged === 'true')
         && overlaps(bodyBox, [x, y, z, x + 1, y + 1, z + 1])) fluids.push({ at: cell, block: block.name });
@@ -110,6 +116,7 @@ export function spatialSites(read: Read, sites: Point[]) {
       body: { clear: blockers.length ? false : unknown ? null : true,
         blockers: blockers.length, hits: blockers.slice(0, 3), unknown,
         fluids: fluids.length, fluidHits: fluids.slice(0, 3) },
+      ...(crop ? {crop} : {}),
       ...(landing ? { landing } : {}),
     };
   });

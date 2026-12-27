@@ -1546,7 +1546,7 @@ export async function useOnce(bot: Bot, call: Extract<SkillCall, { skill: 'use' 
     }
     // 入睡后等待醒来再结束本步，避免后续寻路在睡眠期间取得身体。
     const slept = isSpawnAnchorBlock(target.name) ? await waitForWake(bot, ctx) : '';
-    // 锄成耕地的那一格记一笔;再锄同一格说明它被踩回去过(见 tilledOf)
+    // 仅记录重复翻土，无法从地块变化反推出踩踏者或成因。
     const retilled = held?.endsWith('_hoe') && target.name !== 'farmland' && HOE_TILLED[target.name] === 'farmland'
       ? noteTilled(bot, cell)
       : '';

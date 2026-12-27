@@ -771,6 +771,7 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       const fluid = body?.fluidHits?.[0]?.block;
       return {
         at: s.at, target: targetBlock, clear,
+        ...(s.crop ? {crop:s.crop} : {}),
         ...(s.below?.block ? { below: s.below.block } : {}),
         ...(hits?.[0]?.block ? { blocker: hits[0].block } : {}),
         ...(fluid ? { fluid } : {}),
