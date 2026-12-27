@@ -47,6 +47,18 @@ describe('nearby camp rest',()=>{
     world.campRestTick(bot);
     expect(world.executor.submitDetailed).not.toHaveBeenCalled();
   });
+  it.each(['cant click the bed','the bed is too far'])('reports local bed interaction range separately from materials (%s)',async message=>{
+    const {bot}=fixture();
+    bot.sleep.mockRejectedValueOnce(new Error(message));
+    const before=bot.listenerCount('sleep');
+    const error=await useOnce(bot,{skill:'use',sleep:true,at:[1,64,0]},{aborted:()=>false} as any).catch(e=>e);
+    expect(error).toMatchObject({code:'target-not-ready'});
+    expect(error.message).toContain('床边');
+    expect(error.message).toContain('未点击');
+    expect(error.message).not.toMatch(/羊毛|缺床|已入睡/);
+    expect(bot.sleep).toHaveBeenCalledOnce();
+    expect(bot.listenerCount('sleep')).toBe(before);
+  });
   it('honors a server override and never clicks a replaced block',async()=>{
     const {bot,wire,bed}=fixture();
     const call={skill:'use',sleep:true,at:[1,64,0]} as const;

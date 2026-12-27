@@ -787,6 +787,13 @@ async function confirmBedSleep(bot: Bot, bed: Parameters<Bot['sleep']>[0], ctx: 
     try {
       await bot.sleep(bed);
     } catch (err) {
+      if (err instanceof Error && (err.message === 'cant click the bed' || err.message === 'the bed is too far')) {
+        // Both errors originate in Mineflayer before activateBlock. The
+        // client's distance/click check says nothing about missing materials.
+        current();
+        throw new SkillBlocked(cellText(bed.position) + ' 的床未通过本地触及检查，未点击。先到床边可站且看得见床的位置，再核对夜间与占用状态。',
+          [], 'local', 'target-not-ready');
+      }
       if (!(err instanceof Error) || err.message !== 'bot is not sleeping') throw err;
       const deadline = Date.now() + 6000;
       while (!slept && Date.now() < deadline) {
