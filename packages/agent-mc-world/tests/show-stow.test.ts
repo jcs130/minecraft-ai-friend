@@ -488,3 +488,132 @@ it.each(['1.21.1','1.21.11'])('keeps the confirmed balance distinct from one wit
   expect(ctx.partial).toHaveBeenCalledWith(expect.stringMatching(/实际取出 2\/3.*raw_copper×8/));
   expect(ctx.recordDecision).toHaveBeenLastCalledWith(expect.objectContaining({completed:2,remaining:1,retryable:false}));
 });
+
+// Use real furnace / brewing layouts and Mineflayer's click, echo and close path.
+// A bare takeInput/takeFuel/takeOutput or putAway would take an entire slot.
+function stockStation(version: string, slots: Array<[string, number] | null>, brewing = false,
+  capacity: 'empty' | 'full' | 'merge' = 'empty') {
+  const { bot, ctx, clicks, closes } = rig(false, 0, version);
+  const kind = brewing ? 'brewing_stand' : 'furnace';
+  const cell = new Vec3(1, 64, 0);
+  bot.blockAt = fixtureTerrain(bot.registry, [[cell, kind]]);
+  const Item = mf('prismarine-item')(bot.registry);
+  const type = mf('prismarine-windows')(version).windows['minecraft:' + kind].type;
+  const raw = (pair?: [string, number] | null) => Item.toNotch(pair ? new Item(bot.registry.itemsByName[pair[0]].id, pair[1]) : null);
+  const player = (i: number): [string, number] | null => capacity === 'empty' ? null
+    : capacity === 'merge' && i === 0 ? ['cobblestone', 63] : ['dirt', 64];
+  let win: any;
+  const populate = (window: any) => bot._client.emit('window_items', {
+    windowId: window.id, stateId: 0, carriedItem: raw(),
+    items: Array.from({ length: window.slots.length }, (_, i) => i < window.inventoryStart
+      ? raw(window === bot.inventory ? null : slots[i]) : raw(i < window.inventoryEnd ? player(i - window.inventoryStart) : null)),
+  });
+  populate(bot.inventory);
+  mf('mineflayer/lib/plugins/furnace.js')(bot);
+  bot.openBlock = async () => {
+    bot._client.emit('open_window', { windowId: 12, inventoryType: type, windowTitle: '{"text":"Station"}' });
+    win = bot.currentWindow;
+    populate(win);
+    return win;
+  };
+  ctx.recordDecision = vi.fn(); ctx.partial = vi.fn();
+  const run = async (item?: string, count = 1, fromOpen = false) => {
+    const call = item ? { skill: 'take' as const, item, count } : { skill: 'take' as const, all: true as const };
+    if (fromOpen) { await bot.openBlock(); return settled(takeFromOpenWindow(bot, { ...call, from: 'open' } as never, ctx)); }
+    const fn = brewing ? takeFromBrewingStand : takeFromFurnace;
+    return settled(fn(bot, call, cell, bot.blockAt(cell), ctx));
+  };
+  return { bot, ctx, clicks, closes, run, slot: (i: number) => win.slots[i]?.count ?? 0,
+    bag: (item: string) => bot.inventory.count(bot.registry.itemsByName[item].id, null) };
+}
+
+it.each(['1.21.1', '1.21.11'])('quantitative take caps station inputs and leaves other slots alone on %s', async version => {
+  for (const [item, count] of [['cobblestone', 2], ['rotten_flesh', 8]] as const) {
+    const s = stockStation(version, [[item, count], ['coal', 7], ['stone', 5]]);
+    const remembered = vi.spyOn(s.ctx.chests, 'rememberFurnace');
+    expect(await s.run(item)).toMatchObject({ value: expect.stringContaining(`该槽余${count - 1}`) });
+    expect(remembered.mock.calls[0]?.[3]).toMatchObject({ input: { name: item, count: count - 1 } });
+    expect([s.slot(0), s.slot(1), s.slot(2), s.bag(item)]).toEqual([count - 1, 7, 5, 1]);
+    expect(s.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed', completed: 1, remaining: 0 }));
+    expect(s.closes).toEqual([12]);
+  }
+});
+
+it('spends one budget across matching input and fuel slots, without touching output', async () => {
+  const s = stockStation('1.21.11', [['oak_log', 2], ['oak_log', 16], ['charcoal', 5]]);
+  expect(await s.run('oak_log', 3)).toHaveProperty('value');
+  expect([s.slot(0), s.slot(1), s.slot(2), s.bag('oak_log')]).toEqual([0, 15, 5, 3]);
+});
+
+it.each([false, true])('does not lift an oversized read-only output even through an already open window (%s)', async open => {
+  const s = stockStation('1.21.1', [null, ['coal', 4], ['iron_ingot', 5]]);
+  const result = await s.run('iron_ingot', 1, open);
+  expect(result).toMatchObject({ error: { message: expect.stringContaining('count:5') } });
+  expect(s.clicks).toHaveLength(0);
+  expect(s.bag('iron_ingot')).toBe(0);
+});
+
+it.each(['empty', 'full', 'merge'] as const)('preflights actual player slots before station clicks (%s)', async capacity => {
+  const s = stockStation('1.21.11', [['cobblestone', 8]], false, capacity);
+  const result = await s.run('cobblestone', 1);
+  if (capacity === 'full') {
+    expect(result).toMatchObject({ error: { code: 'container-full' } });
+    expect(s.clicks).toHaveLength(0);
+    expect(s.slot(0)).toBe(8);
+  } else {
+    expect(result).toHaveProperty('value');
+    expect([s.slot(0), s.bag('cobblestone')]).toEqual([7, capacity === 'merge' ? 64 : 1]);
+  }
+});
+
+it('reports only the actual gain and shortage when the station has too little', async () => {
+  const s = stockStation('1.21.1', [null, ['coal', 3], ['iron_ingot', 2]]);
+  expect(await s.run('iron_ingot', 5)).toHaveProperty('value');
+  expect([s.bag('iron_ingot'), s.slot(1)]).toEqual([2, 3]);
+  expect(s.ctx.partial).toHaveBeenCalledWith(expect.stringContaining('2/5'));
+  expect(s.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({ status: 'partial', completed: 2, remaining: 3 }));
+});
+
+it('keeps all:true furnace input protection while taking complete output only', async () => {
+  const s = stockStation('1.21.11', [['raw_iron', 3], ['coal', 5], ['iron_ingot', 4]]);
+  expect(await s.run()).toHaveProperty('value');
+  expect([s.bag('iron_ingot'), s.slot(0), s.slot(1), s.slot(2)]).toEqual([4, 3, 5, 0]);
+});
+
+it('limits both multi-bottle and ingredient withdrawals from brewing stands', async () => {
+  for (const name of ['glass_bottle', 'nether_wart']) {
+    const s = stockStation('1.21.11', [['glass_bottle', 1], ['glass_bottle', 1], null, ['nether_wart', 6]], true);
+    expect(await s.run(name, 1)).toHaveProperty('value');
+    expect(s.bag(name)).toBe(1);
+    expect([s.slot(0), s.slot(1), s.slot(3)]).toEqual(name === 'glass_bottle' ? [0, 1, 6] : [1, 1, 5]);
+  }
+});
+
+it('does not claim or repeat a station transfer rolled back after the close', async () => {
+  const s = stockStation('1.21.11', [['cobblestone', 2]]);
+  const open = s.bot.openBlock;
+  s.bot.openBlock = async () => {
+    const win = await open();
+    const close = win.close.bind(win);
+    win.close = () => { close(); setTimeout(() => s.bot.inventory.updateSlot(s.bot.inventory.inventoryStart, null), 40); };
+    return win;
+  };
+  expect(await s.run('cobblestone')).toMatchObject({ error: {
+    code: 'container-window-rollback', decision: { status: 'unknown', retryable: false },
+  } });
+  expect(s.ctx.recordDecision).not.toHaveBeenCalled();
+  expect([s.bag('cobblestone'), s.closes.length]).toEqual([0, 1]);
+});
+
+it('a station reached via from:open also respects the exact selected source', async () => {
+  const s = stockStation('1.21.1', [['cobblestone', 8], ['coal', 2], ['stone', 1]]);
+  expect(await s.run('cobblestone', 1, true)).toHaveProperty('value');
+  expect([s.slot(0), s.slot(1), s.slot(2), s.bag('cobblestone')]).toEqual([7, 2, 1, 1]);
+});
+
+it('reports partial, not full success if a second station slot no longer fits', async () => {
+  const s = stockStation('1.21.11', [['cobblestone', 1], ['cobblestone', 2]], false, 'merge');
+  expect(await s.run('cobblestone', 2)).toHaveProperty('value');
+  expect([s.slot(0), s.slot(1), s.bag('cobblestone')]).toEqual([0, 2, 64]);
+  expect(s.ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({ status: 'partial', completed: 1, remaining: 1 }));
+});

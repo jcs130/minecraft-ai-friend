@@ -3,7 +3,8 @@ import {EventEmitter} from 'node:events';
 import {afterEach, expect, it, vi} from 'vitest';
 import {skillCraft} from '../core/skills-craft.ts';
 import {skillStow,skillTake} from '../core/skills-container.ts';
-import {precheckStep} from '../core/precheck.ts';
+import {precheckStep, recipeShortageText} from '../core/precheck.ts';
+import {ChestBook} from '../core/chests.ts';
 import {Executor, type TaskReport} from '../core/executor.ts';
 import {Vec3} from 'vec3';
 
@@ -22,6 +23,54 @@ function rig(stock: Record<string, number>) {
   return {bot, slots};
 }
 const ctx = {aborted: () => false};
+
+const mapCall = {skill: 'craft', item: 'map', count: 1} as const;
+function depositFixture() {
+  const lookup = vi.fn((item: string, dimension: string) => item === 'paper' && dimension === 'overworld'
+    ? {item, at: [4, 64, 1] as [number, number, number], deposited: 6, depositedAt: 1000} : undefined);
+  const chests = new ChestBook(null).forRealm('fixture', undefined, undefined, undefined, lookup);
+  return {lookup, chests, deps: {resolve: () => null, blockAt: () => null, cellsOf: () => null, chests}};
+}
+it('reports a past personal deposit without counting it as recipe stock at either boundary', async () => {
+  const {bot, slots} = rig({compass: 1});
+  const before = [...slots];
+  const {lookup, chests, deps} = depositFixture();
+  const note = precheckStep(bot as never, mapCall, deps);
+  expect(note?.rule).toBe('craft.short');
+  expect(note?.text).toContain('纸×8');
+  expect(note?.text).toContain('本人曾存纸×6@[4,64,1]');
+  expect(note?.text).toContain('先核箱内现量和权限，未计入库存');
+  await expect(skillCraft(bot as never, mapCall, {...ctx, chests} as never)).rejects.toThrow(note!.text);
+  expect(lookup.mock.calls).toEqual([['paper', 'overworld'], ['paper', 'overworld']]);
+  expect(bot.craft).not.toHaveBeenCalled();
+  expect(slots).toEqual(before);
+});
+it('does not repeat deposit history after ingredients have reached the bag', () => {
+  const {bot} = rig({compass: 1, paper: 6});
+  const {lookup, deps} = depositFixture();
+  const note = precheckStep(bot as never, mapCall, deps);
+  expect(note?.text).toContain('纸×2');
+  expect(note?.text).not.toContain('本人曾存');
+  expect(lookup).not.toHaveBeenCalled();
+});
+it('does not pick a chest for one of several equally good ingredient alternatives', () => {
+  const {bot} = rig({});
+  const {lookup, chests} = depositFixture();
+  const alternatives = ['paper', 'book'].map(name => ({ingredients: [{id: registry.itemsByName[name].id}]}));
+  const gap = recipeShortageText(bot as never, '产物', 1, alternatives, [], new Map(), chests);
+  expect(gap).toContain(' 或 ');
+  expect(lookup).not.toHaveBeenCalled();
+});
+it('keeps the real shortage if an optional storage lookup fails', () => {
+  const {bot} = rig({compass: 1});
+  const {lookup, deps} = depositFixture();
+  lookup.mockImplementation(() => { throw new Error('offline'); });
+  const note = precheckStep(bot as never, mapCall, deps);
+  expect(lookup).toHaveBeenCalledOnce();
+  expect(note?.rule).toBe('craft.short');
+  expect(note?.text).toContain('纸×8');
+  expect(note?.text).not.toContain('本人曾存');
+});
 it.each(['crafting_table', 'iron_pickaxe'])('labels confirmed recipe gaps for %s without claiming a craft', async item => {
   const r=rig({});
   await expect(skillCraft(r.bot as never,{skill:'craft',item,count:1},ctx as never))
