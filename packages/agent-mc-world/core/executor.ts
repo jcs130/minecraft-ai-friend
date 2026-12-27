@@ -90,6 +90,7 @@ import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { ManualBuildApproach } from './build-evidence.ts';
+import { LocalRetreatSeries } from './local-route-loop.ts';
 import { mealStillNeeded } from './auto-meal.ts';
 import { nativeFoodId, poisonMealWarning, SPECIAL_FOODS } from './nutrition.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
@@ -1594,6 +1595,8 @@ function isTemporaryBuild(s:SkillCall|undefined) {
 
 /** 执行器 → World 的汇报。text 已渲染好,World 包成 minecraft.task 事件。 */
 export interface TaskReport {
+  /** Current inventory when a chain ended. Never a source or acquisition claim. */
+  craftStock?: { state: 'confirmed'; carried: Record<string, number> } | { state: 'unconfirmed' };
   [WATER_RETRY_KEY]?: string | null;
   /** partial 表示动作已有成果，但声明的量未完成。 */
   /** cancelled 表示被叫停、顶替或停机取消，未经过正常 finish 的任务终态。 */
@@ -1747,6 +1750,7 @@ interface QueuedTask {
   rescueMeal?: true;
   /** Extra comparison key, never applied to the original call or persisted. */
   groundWalkKey?: string;
+  unarmedWalk?: LocalRetreatSeries;
   steps: SkillCall[];
   /** A queued mc_scout job can observe while another controller owns game input. */
   scout?: true;
@@ -5274,6 +5278,7 @@ export class Executor {
       blockAt: (cell) => blockAtCell(bot, cell),
       lastAte: () => lastAteOf(bot),
       chests: this.chestBook(),
+      deliveryStock: this.opts.deliveryStock,
       protectedRegion: this.opts.protectedRegion,
     };
   }
@@ -5779,6 +5784,7 @@ export class Executor {
       interrupted: boundary !== null || idem ? null : t.stepIndex,
       craftBaseline: t.craftBaseline?.index === t.stepIndex ? t.craftBaseline : undefined,
       buildBaseline: t.buildBaseline?.index === t.stepIndex ? t.buildBaseline : undefined,
+      unarmedWalk: owner === 'combat' && cause === 'unarmed-hit' && boundary === null && idem ? t.unarmedWalk : undefined,
       progress: boundary !== null ? t.progress : { step: t.stepIndex + 1, count: t.count },
       // 已经做掉的步跟着任务走:重建 ctx 会丢,重跑会报假失败
       absorbed: t.absorbed,
@@ -7121,12 +7127,12 @@ export class Executor {
         const gotoTarget = call.skill === 'goto' ? lastAbsoluteGoto([call]) : null;
         task.goalProgressAt = gotoTarget ? startedAt : undefined;
         task.bestGoalDistance = gotoTarget && at
-          ? Math.hypot(at.x - gotoTarget.x, at.y - gotoTarget.y, at.z - gotoTarget.z) : undefined;
+          ? Math.hypot(at.x - gotoTarget.x, call.skill === 'goto' && call.groundY ? 0 : at.y - gotoTarget.y, at.z - gotoTarget.z) : undefined;
         const trackGoalProgress = (): void => {
           if (!gotoTarget || task.goalProgressAt === undefined) return;
           const pos = bot.entity?.position;
           if (!pos) return;
-          const distance = Math.hypot(pos.x - gotoTarget.x, pos.y - gotoTarget.y, pos.z - gotoTarget.z);
+          const distance = Math.hypot(pos.x - gotoTarget.x, call.skill === 'goto' && call.groundY ? 0 : pos.y - gotoTarget.y, pos.z - gotoTarget.z);
           if (task.bestGoalDistance === undefined || distance <= task.bestGoalDistance - 1) {
             task.bestGoalDistance = distance;
             task.goalProgressAt = Date.now();
@@ -7220,6 +7226,34 @@ export class Executor {
             if (history) this.opts.diag?.write({ lane: 'skill', event: 'collect-history-advice', taskId: id,
               msg: history, data: { call: run } });
           }
+          // A fresh single walk has no debt. Only suspend() can transfer the
+          // previous attempt, and only for a genuine unarmed combat retreat.
+          if (gotoTarget && run.skill==='goto' && !run.dryRun && steps.length===1 &&
+              !task.scout && !task.program && !task.checkpointRequest && !task.checkpointContinuation &&
+              (!run.dimension || worldDimensionOf(bot)===normalizeDimension(run.dimension))) {
+            const series = task.unarmedWalk ??= new LocalRetreatSeries();
+            const p=bot.entity.position;
+            const remaining=Math.hypot(p.x-gotoTarget.x-.5,p.z-gotoTarget.z-.5,
+              run.groundY?0:p.y-gotoTarget.y);
+            const world=nativeWorldEpoch(bot);
+            const repeat=series.record(bot.entity,world && JSON.stringify([world,flag.epoch]),p,Date.now(),remaining);
+            if (repeat && !travelGoalReached(bot,gotoArrivalGoal(run,gotoTarget)) &&
+                bot.entity.onGround && !vehicleOf(bot) && !flightState(bot).flying &&
+                Number.isFinite(bot.health) && bot.health>Math.max(0,ctx.fleeHealth()) &&
+                !bodyInWater(bot) && !headInWater(bot) && !task.escape.active &&
+                ctx.inventorySynced?.()===true && inventoryReadConfirmed(bot) &&
+                !bot.currentWindow && !bot.inventory.selectedItem && ctx.attack?.ranged?.ready(bot)===false &&
+                !bestWeapon(bot)) {
+              const hazard=hazardTouch(bot);
+              if (!hazard.touching && !hazard.onFire && !hazard.submerged) {
+                throw new SkillBlocked(
+                  '原路反复受阻：'+repeat.seconds+'秒内空手撤退打断同一路段'+repeat.repeats+'次，仍在附近，未确认到达。'+
+                  '保留原目标，先脱离近敌、补装备或换安全入口；不要续派同一落点。',
+                  [],'local','route-obstructed');
+              }
+            }
+          }
+
           const tread = task.scout ? null : stepTargetCell(bot, call);
           const releaseTread = tread ? holdTreadWater(bot, tread) : null;
           // Keep readback separate from the skill verdict. A right-click may complete while
@@ -7880,6 +7914,32 @@ export class Executor {
   }
 
   /** 任务终结后继续队列，受阻不自动撤销后续任务；撤单由 mc_stop 决定。 */
+  /** The step delta is correct at its timestamp. A later step may spend it
+   * again before the host receives the batch. Never synthesize a balance from
+   * a recipe, a per-step gain, a historical measurement, or a pending window. */
+  private closingCraftStock(bot: Bot, task: RunningTask): TaskReport['craftStock'] {
+    if (task.scout || task.program || task.steps.length < 2 || this.runningInstances.get(task) !== bot) return;
+    const made = new Set<string>();
+    let priorOutput = false;
+    for (const landed of task.stepLog) {
+      const call = task.steps[landed.step-1];
+      if (call?.skill !== 'craft' || !call.item || (landed.outcome !== 'ok' && landed.outcome !== 'partial')) continue;
+      const item = call.item.replace(/^minecraft:/u, '');
+      if (!Object.hasOwn(bot.registry?.itemsByName ?? {}, item)) continue;
+      made.add(item);
+      if (landed.step < task.steps.length) priorOutput = true;
+    }
+    if (!priorOutput || !made.size) return;
+    if (!bot.inventory || bot.currentWindow || bot.inventory.selectedItem || this.opts.inventorySynced?.() !== true
+      || !inventoryReadConfirmed(bot)) return { state: 'unconfirmed' };
+    const totals = new Map([...made].map(item => [item, 0]));
+    for (const stack of bot.inventory.items()) {
+      if (!Number.isSafeInteger(stack.count) || stack.count <= 0) return { state: 'unconfirmed' };
+      if (totals.has(stack.name)) totals.set(stack.name, totals.get(stack.name)! + stack.count);
+    }
+    return { state: 'confirmed', carried: Object.fromEntries(totals) };
+  }
+
   private finish(flag: AbortFlag, report: TaskReport): void {
     if (this.stopped || flag.aborted || flag.epoch !== this.executionEpoch) return;
     const t = this.task?.flag === flag ? this.task : null;
@@ -7891,7 +7951,17 @@ export class Executor {
     const bagLow = bot && (report.kind === 'done' || report.kind === 'partial' || report.kind === 'blocked')
       ? this.bagLowNote(bot)
       : '';
-    const text = `${report.text}${bagLow}`;
+    let craftStock: TaskReport['craftStock'];
+    if (bot && t && (report.kind === 'done' || report.kind === 'partial' || report.kind === 'blocked')) {
+      try { craftStock = this.closingCraftStock(bot, t); }
+      catch { craftStock = {state: 'unconfirmed'}; } // never lose the original terminal
+    }
+    const finalStock = !craftStock ? '' : craftStock.state === 'unconfirmed'
+      ? '\n合成分步数是当时读数，收尾余量待同步。'
+      : '\n本单结束随身（分步产出可能已用掉）：' +
+        Object.entries(craftStock.carried).slice(0, 8).map(([id,n]) => id+'×'+n).join('、') +
+        (Object.keys(craftStock.carried).length > 8 ? '等' : '');
+    const text = `${report.text}${finalStock}${bagLow}`;
     this.opts.diag?.write({
       lane: 'task', event: report.kind, taskId: report.taskId, msg: text,
     });
@@ -7905,7 +7975,7 @@ export class Executor {
         this.shoreRecheck.set(bot,{world:worldDimensionOf(bot),at:Date.now()});
       this.recordBlockedPoint(bot,blocked);
     }
-    this.opts.report({ ...report, text,
+    this.opts.report({ ...report, text, ...(craftStock ? {craftStock} : {}),
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
       ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck, rideEvidence, code }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
         ...(rideEvidence ? {rideEvidence} : {}),

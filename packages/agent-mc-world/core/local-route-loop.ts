@@ -78,3 +78,46 @@ export class LocalRouteLoop {
     return warning.text;
   }
 }
+
+/** One sample per distinct walk dispatch or passive unarmed engagement.
+ * The owner only carries the walk trace across a confirmed unarmed suspend.
+ * A hit packet or an ordinary combat tick never increments the counter. */
+export class LocalRetreatSeries {
+  private entries: Array<{from:Point;at:number;remaining?:number}> = [];
+  private entity?: WeakRef<object>;
+  private scope?: string;
+  clear(): void {
+    this.entries.length=0;
+    this.scope=undefined;
+    this.entity=undefined;
+  }
+  record(entity:object, scope:string|null, p:Point, now:number, remaining?:number) {
+    if (!scope || !valid(p) || !Number.isFinite(now) ||
+        (remaining!==undefined && (!Number.isFinite(remaining) || remaining<0))) {
+      this.clear();
+      return;
+    }
+    if (this.entity?.deref()!==entity || this.scope!==scope) {
+      this.clear();
+      this.entity=new WeakRef(entity);
+      this.scope=scope;
+    }
+    const last=this.entries.at(-1);
+    if (last && (now<last.at || now-last.at>60_000 ||
+        (remaining===undefined)!==(last.remaining===undefined))) this.entries.length=0;
+    // Only a continuous local suffix counts. A real departure, climbing out,
+    // or closing the remaining distance starts a fresh period of observation.
+    while (this.entries.length && now-this.entries[0]!.at>150_000) this.entries.shift();
+    if (this.entries.some(e=>distance(p,e.from)>8 || Math.abs(p.y-e.from.y)>3) ||
+        (remaining!==undefined && this.entries[0]?.remaining!==undefined &&
+        remaining<=this.entries[0].remaining-2)) this.entries.length=0;
+    const first=this.entries[0];
+    const repeats=this.entries.length;
+    if (first && repeats>=4 && now-first.at>=60_000) {
+      this.clear();
+      return {repeats,seconds:Math.floor((now-first.at)/1000)};
+    }
+    this.entries.push({from:copy(p),at:now,remaining});
+    if (this.entries.length>32) this.entries.shift();
+  }
+}

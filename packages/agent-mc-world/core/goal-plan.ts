@@ -699,6 +699,39 @@ function evidenceResult(verdict: CheckVerdict, text: string): CheckResult {
   return { verdict, text };
 }
 
+/** A subjective milestone may describe a completed craft. That is not a
+ * license to claim its intermediate output is still carried. Only compare
+ * an explicit present bag list; a matching count NEVER verifies a step. */
+export function carriedJudgmentConflict(note: string, ctx?: GoalProbeContext): string | undefined {
+  if (!note || !ctx?.inventoryRegistry || ctx.inventoryReady?.() !== true || ctx.cursorClear?.() !== true
+      || ctx.world.inventoryReady?.() === false) return;
+  const statement = note.normalize('NFKC').trim();
+  if (!/[×xX]/u.test(statement) ||
+      /[?]|曾经|刚才|当时|之前|此前|当初|原本|上次|最初|历史|预期|计划|预计|如果|假如|是否|还需|目标是|并非|不是|例如|示例|原来|先前|那时|记录显示|上回|拿到时|原先|当日|昨[天日]|以往|以后|随后|要有|不在包|后续/u.test(statement)) return;
+  for (const clause of statement.split(/[,。;!\n]/u)) {
+    const list = /^(?:现在|当前|目前)?(?:背包里?|包里|随身)(?:现有|有|剩余|剩|:)?\s*(.+)$/u.exec(clause.trim())?.[1]
+      ?? /^(.+?)\s*在(?:背)?包(?:里|中)?$/u.exec(clause.trim())?.[1];
+    if (!list) continue;
+    const entries = list.split('、').map(s =>
+      /^((?:minecraft:)?[a-z][a-z0-9_]*|[\p{Script=Han}]{1,24})\s*[×xX]\s*([1-9]\d{0,5})$/u.exec(s.trim()));
+    if (entries.some(e => !e)) continue;
+    for (const entry of entries) {
+      if (!entry) continue;
+      const label = entry[1]!;
+      const item = label === '木板' ? 'planks' : label.replace(/^minecraft:/u, '');
+      // Use the existing version-specific plank set, never a guessed suffix.
+      let count: number | null | undefined;
+      if (Object.hasOwn(ctx.inventoryRegistry, item)) count = ctx.world.inventory().get(item) ?? 0;
+      else if (item === 'planks' && !label.includes(':')) count = inventoryMeasure(ctx, item)?.measured;
+      const claimed = Number(entry[2]);
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count < claimed) {
+        return '随身' + label + '实测' + count + '，少于写的' + claimed +
+          '。分步产出可能已被后续消耗。已做成的东西不必重做，按实收成果修正判断，不要把过程数量写成余量。';
+      }
+    }
+  }
+}
+
 /** Two explicit goal-level readings. Neither is an item that can be
  * transferred. A real registry id (e.g. legacy planks) always takes priority. */
 function inventoryMeasure(ctx: GoalProbeContext, item: string) {
@@ -1358,6 +1391,32 @@ function pickupShortfall(step:GoalPlanStep,note:string):boolean {
   return missing;
 }
 
+/** Only reject a direct contradiction of a single explicit upper bound.
+ * No inference from arbitrary coordinates, walking distance, old attempts,
+ * or reports comparing several pairs. Passing this check proves nothing. */
+function distanceJudgmentIssue(step: GoalPlanStep, note: string): string | undefined {
+  if (!step.judgment || step.verify) return;
+  const criterion = step.judgment.normalize('NFKC');
+  if (/[?或]|是否|能否|无需|不要求|不限|任选|分别|\b(?:whether|or|optional)\b/iu.test(criterion)) return;
+  const limits = [...criterion.matchAll(/(?:距离|相距|间距|\bdistance)\s*(?:≤|<=|不超过|至多|at most)\s*(\d{1,5}(?:\.\d{1,3})?)\s*(?:格|blocks?\b)/giu)];
+  if (limits.length !== 1) return;
+  const max = Number(limits[0]![1]);
+  const current = note.normalize('NFKC').trim();
+  if (/[?]|上次|曾经|起初|当时|原先|此前|历史|之前|若是|假如|如果|是否|预计|可能|原来|最初|修正前|移动前|\b(?:was|previously|before|if|would)\b/iu.test(current)) return;
+  const measurements = [...current.matchAll(/(?:距离|相距|间距|\bdistance)\s*(?:仍为|为|约|实测|是|[:=]|is|of)?\s*(\d{1,5}(?:\.\d{1,3})?)\s*(?:格|blocks?\b)/giu)];
+  if (measurements.length > 1) return;
+  const distance = measurements.length ? Number(measurements[0]![1]) : undefined;
+  const violation = /(?:^|[,;。\n])\s*(?:两点|实测|实际|仍)?超过\s*(\d{1,5}(?:\.\d{1,3})?)\s*格(?:阈值|上限|限制)/u.exec(current);
+  const breached = violation && Number(violation[1]) === max;
+  if (distance === undefined ? !breached : distance <= max) return;
+  if (distance !== undefined && !breached) {
+    const preceding = current.slice(0, measurements[0]!.index).split(/[,;。!\n]/u).at(-1)!.trim();
+    if (!/^(?:实测|测得|直线|两点|两者|复测|最终|目前|当前|actual|measured)?$/iu.test(preceding)) return;
+  }
+  return '本步距离上限为' + max + '格，' + (distance !== undefined ? '回报距离约' + distance + '格' : '回执明确超限') +
+    '。先调整位置并复测，未满足时保留本步，别直接结案。';
+}
+
 // A manual assessment can include route quality. Only disprove an explicit
 // exact arrival, never turn a matching coordinate into proof of the work.
 // Use the destination of the step, not its origin, a chest, or the headline.
@@ -1419,7 +1478,7 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (invalidMiningJudgment(step, note, step.evidence.observation) || repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || !!exactArrivalIssue(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
+  return typeof note === 'string' && (invalidMiningJudgment(step, note, step.evidence.observation) || repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || !!distanceJudgmentIssue(step, note) || !!exactArrivalIssue(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
 }
 
 export function recordGoalJudgment(
@@ -1480,7 +1539,7 @@ export function recordGoalJudgment(
   if (reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
   }
-  const missed=exactArrivalIssue(step,trimmed);
+  const missed=distanceJudgmentIssue(step,trimmed) ?? exactArrivalIssue(step,trimmed);
   if (missed) return {ok:false, incomplete:true, error:missed};
   if (accessUnresolved(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };

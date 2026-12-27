@@ -426,3 +426,34 @@ it('offers use of the boat only after a gain into a confirmed carried slot', asy
     expect(r.bot.craft).toHaveBeenCalledTimes(1);
   } finally { exec.shutdown(); }
 });
+
+it.each([true,false])('carries confirmed batch stock separately from intermediate output (sync=%s)', async synced=>{
+  vi.useFakeTimers();
+  const r=rig({oak_log:1}), reports: TaskReport[]=[];
+  const exec=makeStockExecutor(r,reports);
+  Object.assign((exec as any).opts,{inventorySynced:()=>synced});
+  r.bot.craft.mockImplementationOnce(async()=>{
+    r.slots[9]=new Item(registry.itemsByName.oak_planks.id,4);
+  }).mockImplementationOnce(async()=>{
+    r.slots[9].count=2;
+    r.slots[10]=new Item(registry.itemsByName.stick.id,4);
+  }).mockImplementationOnce(async()=>{
+    r.slots[9]=null;
+    r.slots[10].count=8;
+  });
+  try {
+    const plan=exec.submitDetailed([
+      {skill:'craft',item:'oak_planks',count:4},
+      {skill:'craft',item:'stick',count:8},
+    ],'append');
+    expect(plan.accepted,plan.receipt).toBe(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    const report=reports.at(-1);
+    expect(report?.kind,report?.text).toBe('done');
+    expect(report?.steps?.[0].detail?.text).toContain('oak_planks 0→4');
+    expect(r.bot.craft).toHaveBeenCalledTimes(3);
+    expect(report?.craftStock).toEqual(synced ? {state:'confirmed',carried:{oak_planks:0,stick:8}} : {state:'unconfirmed'});
+    if (synced) expect(report!.text).toContain('oak_planks×0、stick×8');
+    else expect(report!.text).not.toContain('oak_planks×0');
+  } finally {exec.shutdown();}
+});

@@ -2153,6 +2153,40 @@ describe('空手低血:挨打的默认反应改成脱离', () => {
     return r;
   }
 
+  it.each(['progress','stall','reversed','elapsed','low-hp','reconnected'])(
+    'repeated passive unarmed encounters only preserve an active exit (%s)', mode => {
+      const mob = foe(7, 'stray', 1.3);
+      const { bot } = bareHanded([mob], 20);
+      const b = Object.assign(bot as any, {_client:new EventEmitter(),game:{dimension:'overworld'}});
+      const dispose = installWorldIdentity(b);
+      b._client.emit('login',{worldState:{name:'minecraft:forest'}});
+      const { session, events } = rig(bot,{cooldownSec:0});
+      const s = session as any;
+      try {
+        for (let i = 0; i < 5; i++) {
+          if (i===4 && mode==='reconnected') s.onConnectionLost();
+          expect(session.onHurtBy(7,'stray',true)).toBe(true);
+          for (let n=0;n<4;n++) session.onHurtBy(7,'stray',true);
+          if (i===4) break;
+          expect(events.some(e=>e.text.includes('沿通路拉远'))).toBe(false);
+          s.end(i%2?'timeout':'stuck');
+          vi.setSystemTime(Date.now()+21_000);
+        }
+        const prompts = events.filter(e=>e.text.includes('沿通路拉远'));
+        expect(prompts,JSON.stringify(events.map(e=>e.text.slice(0,45)))).toHaveLength(mode==='reconnected'?0:1);
+        s.retreatHits = 2;
+        const now = Date.now()+(mode==='elapsed'?4500:1800);
+        s.retreatLastHurtAt = now-100;
+        if (mode==='low-hp') b.health=5;
+        if (mode!=='stall') b.entity.position.x=-1.1;
+        else {s.retreatProgressPos={x:0.5,y:64,z:0.5};s.retreatProgressAt=now-1800;}
+        const turn = vi.spyOn(s,'turnAndFight').mockReturnValue(true);
+        vi.spyOn(s,'retreatHeading').mockReturnValue({x:mode==='reversed'?1:-1,z:0});
+        s.retreatTick(b,now);
+        expect(turn).toHaveBeenCalledTimes(mode==='progress'?0:1);
+      } finally { session.stop(); dispose(); }
+    });
+
   it('空手 + 血低于入场线:不还手,当场撤,并说明为什么', () => {
     const diag = new MinecraftLog();
     // 11 落在「挨打还手线 10」与「主动进场线 13」之间:有家伙就照打,空手就不打

@@ -29,7 +29,7 @@ import { heldInventoryCursor, invItemNamed, missingTossItem, noSuchItem, storage
 import { itemCustomName } from './item-display.ts';
 import { hasRangedLos, hasReadyRangedWeapon, selectRangedWeapon, type RangedTarget } from './ranged.ts';
 import { attackTargetRadius, bestWeapon } from './melee.ts';
-import { taggedCraftChoice } from './tagged-crafting.ts';
+import { planTaggedCraft } from './tagged-crafting.ts';
 import { personalCraftReturn } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { personalDepositText, type PersonalDepositHint } from './goal-materials.ts';
@@ -105,7 +105,7 @@ export function plankSourceHint(items: Array<{ name: string; count: number }>, n
  * 所以它说凑不齐,真跑也一定凑不齐 —— 台架 `bench-precheck.ts` 锁死这条蕴含。
  */
 export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft' }>,
-  chests?: ChestBook): PrecheckNote | null {
+  chests?: ChestBook, deliveryStock?: PrecheckDeps['deliveryStock']): PrecheckNote | null {
   if (!bot.registry?.itemsByName) return null;
   if (call.grid) {
     const unknown = call.grid.flat().find(name => name && !registeredCraftItem(bot, name));
@@ -121,7 +121,7 @@ export function precheckCraft(bot: Bot, call: Extract<SkillCall, { skill: 'craft
   if (grid) return { level: grid.canStart ? 'soft' : 'hard', text: grid.text,
     rule: grid.canStart ? 'craft.gridReturn' : 'craft.gridSpace' };
   const label = zhName(def.name);
-  const tagged = taggedCraftChoice(bot, def.name, call.count);
+  const tagged = planTaggedCraft(bot, def.name, call.count, deliveryStock?.());
   if (tagged) {
     if (tagged.recipe) return null;
     return { level: 'hard', text: `做${label}需要 ${tagged.needs},包里凑不齐${tagged.shortfall ? '；' + tagged.shortfall : ''}`, rule: 'craft.short' };
@@ -856,6 +856,8 @@ function precheckAttack(bot: Bot, call: Extract<SkillCall, { skill: 'attack' }>)
 }
 
 export interface PrecheckDeps {
+  /** Read only for a confirmed craft. Do not spend a delivery reservation in a hint. */
+  deliveryStock?: () => ReadonlyMap<string,number>;
   /** 锚点 → 绝对格(执行器的 resolveAt) */
   resolve: (a: unknown) => Cell | null;
   /** 形状 → 格清单(执行器的 shapeCells);拿不到就返回 null,那一条判据跳过 */
@@ -986,7 +988,7 @@ export function precheckStep(bot: Bot, call: SkillCall, deps: PrecheckDeps,
     const tool = precheckMiningTool(bot, call, deps);
     if (tool) return tool;
     switch (call.skill) {
-      case 'craft': return precheckCraft(bot, call as never, deps.chests) ?? precheckSlots(bot, call);
+      case 'craft': return precheckCraft(bot, call as never, deps.chests, deps.deliveryStock) ?? precheckSlots(bot, call);
       case 'eat': return precheckEat(bot, call, deps);
       case 'build': return precheckBuild(bot, call as never, deps);
       case 'tunnel': return precheckTunnel(bot, call as never, deps.resolve, projectedStart) ?? precheckDeepKit(bot, call, deps);

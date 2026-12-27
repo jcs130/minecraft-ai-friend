@@ -65,6 +65,9 @@ import { inventoryStackKind } from './inventory-click-sync.ts';
 import { RISKY_FOODS } from './nutrition.ts';
 import { mealVariant, pausedMeals, usableMealStacks } from './auto-meal.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { nativeWorldEpoch } from './world-scope.ts';
+import { LocalRetreatSeries } from './local-route-loop.ts';
+import { vehicleOf } from './skills-interact.ts';
 import {
   RANGED_EXIT_RANGE,
   RANGED_ENTER_RANGE,
@@ -367,6 +370,8 @@ export class CombatSession {
   private state: 'idle' | 'fighting' | 'retreating' | 'tracking' = 'idle';
   private trackingLease: { targetId: number; uuid: string | null; minDistance: number; maxDistance: number; expiresAt: number } | null = null;
   private bot: Bot | null = null;
+  private readonly localRetreats = new LocalRetreatSeries();
+  private exiting?: { x: number; z: number; until: number };
   private releaseWalkOnly: (() => void) | null = null;
   private controlSummary: CombatControlSummary = { schemaVersion: 1, finalMode: 'fighting', enteredDesperate: false, retreat: null };
   private retreatSamplePosition: { x: number; z: number } | null = null;
@@ -766,6 +771,7 @@ export class CombatSession {
   }
 
   onConnectionLost(): void {
+    this.localRetreats.clear();
     this.deferredHit = null;
     this.provokedPlayers.clear();
     this.provokedRanged.clear();
@@ -776,6 +782,7 @@ export class CombatSession {
 
   /** An observed inability to act is neither a navigation failure nor a lost battle. */
   inhibit(): void {
+    this.localRetreats.clear();
     this.deferredHit = null;
     this.provokedPlayers.clear();
     this.provokedRanged.clear();
@@ -935,7 +942,7 @@ export class CombatSession {
       recordProvocation();
       this.opts.suspendTasks(`战斗:空手受击,撤退`, 'unarmed-hit');
       this.hook(bot);
-      this.retreatUnarmed();
+      this.retreatUnarmed(!!attacker && !isPlayerAttacker && HOSTILE.has(name));
       return true;
     }
     // A hit can arrive through a wall or after the attacker leaves the loaded
@@ -980,11 +987,24 @@ export class CombatSession {
     return near.length === 1 && near[0]?.ent === attacker;
   }
 
-  private retreatUnarmed(): void {
-    this.opts.emit(`空手,没有可用武器,这架不还手了,先撤。(生命 ${this.hp()}/${this.maxHp()}) 自动撤离已接管，别叠加 flee；安全后核对 mc_bag 和补给。`, true, true);
+  private retreatUnarmed(freshMobHit = false): void {
+    const bot = this.bot;
+    const p = bot?.entity?.position;
+    // Only a new passive engagement counts. Hit packets during a retreat,
+    // revoked equipment, players and emergencies cannot create an exit hint.
+    const eligible = freshMobHit && bot && p && bot.entity.onGround && !vehicleOf(bot)
+      && bot.health > this.opts.tuning().fleeHealth && !bodyInWater(bot)
+      && !bot.currentWindow && !bot.inventory.selectedItem && inventoryReadConfirmed(bot);
+    if (!eligible) this.localRetreats.clear();
+    const repeat = eligible ? this.localRetreats.record(bot.entity, nativeWorldEpoch(bot), p, Date.now()) : undefined;
+    const next = repeat
+      ? `这${repeat.seconds}秒内已在附近空手撤退${repeat.repeats}次，又遭袭。若仍受困，可换一次 mc_do {"queue":"now","steps":[{"skill":"flee","distance":32}]} 沿通路拉远，脱险后再看原目标。`
+      : '自动撤离已接管，别叠加 flee；安全后核对 mc_bag 和补给。';
+    this.opts.emit(`空手,没有可用武器,这架不还手了,先撤。(生命 ${this.hp()}/${this.maxHp()}) ${next}`, true, true);
     this.opts.diag?.write({ lane: 'combat', event: 'barehand-flee',
-      msg: '受击或交战中失去可用武器,撤退', data: { health: this.bot?.health } });
+      msg: '受击或交战中失去可用武器,撤退', data: { health: this.bot?.health, repeat } });
     this.beginRetreat('flee');
+    if (repeat && p && this.state === 'retreating') this.exiting = { x: p.x, z: p.z, until: this.retreatStartedAt + 4_000 };
   }
 
   /** One check on the first free tick. Neither fabricate a new hit nor reset an active deadline. */
@@ -2601,6 +2621,7 @@ export class CombatSession {
   // —— 撤退与收尾 ————————————————————————————————————————————
 
   private beginRetreat(why: 'flee' | 'mc_stop' | 'no-fight' | 'creeper-fuse', fromEquipFailure = false): void {
+    this.exiting = undefined;
     this.defensiveContact = null;
     this.cancelRanged();
     const bot = this.bot;
@@ -2708,7 +2729,15 @@ export class CombatSession {
     const noFight = this.noFightSet();
     const fightable = foes.filter((f) => f.visible && !noFight.has(f.name)).sort((a, b) => a.reach - b.reach);
     const counterable = fightable.filter((f) => !(f.name === 'creeper' && creeperFuseActive(bot, f.ent)));
-    if (this.retreatWhy !== 'no-fight' && counterable.length > 0) {
+    // In an established loop, don't turn back to punch while already leaving
+    // through a safe exit. A stalled, reversing or unsafe escape still defends.
+    const exit = this.exiting;
+    const makingHeadway = exit && now < exit.until && !stalled && !inWater && heading
+      && bot.health > this.opts.tuning().fleeHealth && !this.bestMeleeWeapon(bot) && !this.rangedReady(bot)
+      && Math.hypot(p.x - exit.x, p.z - exit.z) >= 1.5
+      && (p.x - exit.x) * heading.x + (p.z - exit.z) * heading.z > 0
+      && this.movementSafe(bot, heading.x, heading.z, false, 2.1);
+    if (!makingHeadway && this.retreatWhy !== 'no-fight' && counterable.length > 0) {
       const threat = counterable[0];
       // 刚挨过打且 1.5 秒净位移仍为零，说明“看似可走”的侧路也未让身体脱险。
       // 不再等第二、第三次命中才回身；低血时那往往已经是致命一击。
@@ -3019,6 +3048,8 @@ export class CombatSession {
   }
 
   private end(reason: EndReason): void {
+    this.exiting = undefined;
+    if (reason !== 'stuck' && reason !== 'timeout' && reason !== 'lost-sight') this.localRetreats.clear();
     this.deferredHit = null;
     if (this.state === 'idle') return;
     if (this.bot && this.bodyEnded(this.bot)) reason = 'death';

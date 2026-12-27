@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { LocalRouteLoop } from '../core/local-route-loop.ts';
+import { describe, expect, it, vi } from 'vitest';
+import type { Bot } from 'mineflayer';
+import type { TaskReport } from '../core/executor.ts';
+import { methodHarness } from './method-harness.ts';
+import { installWorldIdentity, nativeWorldEpoch } from '../core/world-scope.ts';
+import { LocalRouteLoop, LocalRetreatSeries } from '../core/local-route-loop.ts';
 
 const point = (x:number,z=0,y=64) => ({x,y,z});
 const scope = 'realm/actor/world/connection';
@@ -59,4 +63,76 @@ describe('cross-task local walking loop', () => {
     expect(loop.hint(reason==='new connection'?'other':scope,p,time)).toBe('');
     expect(loop.hint(scope,point(0),time+1)).toBe('');
   });
+});
+
+describe('unarmed local retreat evidence', () => {
+  it('requires four restarts and at least a minute in one area', () => {
+    const series = new LocalRetreatSeries(), actor = {};
+    const times = [0,16,55,85,102];
+    const hits = times.map((t,i) => series.record(actor,scope,point([0,0,-2,1,0][i]),t*1000,[5,6,6,7,4][i]));
+    expect(hits).toEqual([undefined,undefined,undefined,undefined,{repeats:4,seconds:102}]);
+    expect(series.record(actor,scope,point(0),103000,5)).toBeUndefined();
+    for (let i = 0; i < 40; i++) expect(series.record(actor,scope,point(0),104000+i*1000,5)).toBeUndefined();
+  });
+
+  it.each(['actor','world','lost','expiry','clock','moved','progress','climbed','invalid'])(
+    'drops evidence on %s', reason => {
+      const s = new LocalRetreatSeries(), actor = {};
+      for (const t of [0,16,55,85]) s.record(actor,scope,point(0),t*1000,6);
+      const next = reason==='moved' ? point(9) : reason==='climbed' ? point(1,1,68) : point(0);
+      expect(s.record(reason==='actor'?{}:actor,reason==='world'?'other':reason==='lost'?null:scope,
+        next, reason==='expiry'?151000:reason==='clock'?80000:102000,
+        reason==='progress'?4:reason==='invalid'?NaN:6)).toBeUndefined();
+      expect(s.record(actor,scope,point(0),105000,6)).toBeUndefined();
+    });
+
+  it.each(['unarmed','arrival','weapon','armed-interrupt','inventory','low-hp'])(
+    'checks a single interrupted walk after the combat owner releases it (%s)', async mode => {
+      vi.useFakeTimers();
+      const h = methodHarness('1.21.11');
+      const b = h.bot as unknown as Bot;
+      const dispose = installWorldIdentity(b);
+      try {
+        h.bot._client.emit('login',{worldState:{name:'minecraft:valley'}});
+        const exec = h.exec as any, reports: TaskReport[] = [];
+        let held = true;
+        const walk = vi.fn(async () => {
+          if (mode!=='arrival') throw new Error('expected dispatch, movement omitted');
+        });
+        Object.assign(h.bot.pathfinder, {goto:walk});
+        Object.assign(exec.opts, {
+          busyWith:()=>held?'combat':null, inventorySynced:()=>mode!=='inventory', fleeHealth:()=>10,
+          report:(r:TaskReport)=>reports.push(r), ranged:{ready:()=>false,abort(){}},
+        });
+        expect(h.exec.submitDetailed([{skill:'goto',at:[0,0,6],groundY:true}], 'append').accepted).toBe(true);
+        const q = exec.queue[0];
+        const history = q.unarmedWalk = new LocalRetreatSeries();
+        const epoch = JSON.stringify([nativeWorldEpoch(b),exec.executionEpoch]);
+        for (const t of [0,16,55]) history.record(b.entity,epoch,b.entity.position,Date.now()-85000+t*1000,6);
+        held = false;
+        h.exec.resume();
+        expect(exec.task?.unarmedWalk,JSON.stringify(reports.map(r=>r.text))).toBe(history);
+        held = true;
+        h.exec.suspend('unarmed', 'combat',mode==='armed-interrupt'?undefined:'unarmed-hit');
+        await vi.advanceTimersByTimeAsync(100);
+        expect(exec.frozen?.unarmedWalk).toBe(mode==='armed-interrupt'?undefined:history);
+        vi.setSystemTime(Date.now()+17000);
+        if (mode==='arrival') h.bot.entity.position.z = 6.5;
+        if (mode==='weapon') Object.assign(b.inventory,{items:()=>[{name:'iron_sword',count:1}]});
+        if (mode==='low-hp') h.bot.health = 3;
+        held = false;
+        h.exec.resume();
+        await vi.advanceTimersByTimeAsync(350);
+        const stopped = reports.filter(r=>r.kind==='blocked' && r.text.includes('空手撤退'));
+        expect(stopped.length, JSON.stringify(reports.map(r=>r.text.slice(0,180)))).toBe(mode==='unarmed'?1:0);
+        if (mode==='unarmed') expect(walk).not.toHaveBeenCalled();
+        else expect(walk).toHaveBeenCalled();
+        if (mode==='arrival') expect(reports.some(r=>r.kind==='done'), JSON.stringify(reports)).toBe(true);
+        if (mode==='unarmed') {
+          expect(stopped[0].steps?.at(-1)?.code).toBe('route-obstructed');
+          expect(exec.queue).toHaveLength(0);
+          expect(exec.task).toBeNull();
+        }
+      } finally { dispose(); h.close(); vi.useRealTimers(); }
+    });
 });

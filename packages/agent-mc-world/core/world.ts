@@ -6,7 +6,7 @@ import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
 import { registeredPlanks } from './tagged-crafting.ts';
-import { reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText } from './goal-materials.ts';
+import { reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -241,7 +241,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { carriedJudgmentConflict, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -2844,6 +2844,17 @@ export class MinecraftWorld implements World {
       ? this.goalProbeContext(bot) : undefined;
   }
 
+  /** Only report a grounded, current search. Unknown dimension types,
+   * combat and escape have priority over any resource advice. */
+  private timberSearch(goals: readonly MinecraftGoal[], ctx: GoalProbeContext | undefined) {
+    const bot=this.bridge?.bot;
+    if (!ctx || !bot?.entity?.onGround || !['overworld','minecraft:overworld'].includes(String(bot.game?.dimension)) ||
+        this.combat?.active || this.reflexes?.environmentOwnerKind || this.executor?.escaping ||
+        (bot as Bot & {vehicle?:unknown}).vehicle || bot.entity.vehicle ||
+        bodyInWater(bot) || headInWater(bot) || (bot.entity as {isInLava?:boolean}).isInLava) return;
+    return timberSearchReading(goals,ctx);
+  }
+
   private sceneGoals(snap: WorldSnapshot | null, now: number, goals = this.goalTable().list) {
     const bot = this.bridge?.bot;
     const need = this.extensionGoalRequirement?.(now);
@@ -2973,6 +2984,7 @@ export class MinecraftWorld implements World {
     const materials = snap.invSynced ? [
       goalSpaceText(goalSpaceGaps(goals,inventoryContext)),
       blockCorrectionText(pendingBlockCorrections(goals,inventoryContext)),
+      timberSearchText(this.timberSearch(goals,inventoryContext)),
       goalMeasuresText(goalInventoryMeasures(goals,inventoryContext)),
       toolAlternativeText(heldToolAlternatives(goals,inventoryContext)),
       goalDropLead(supply,snap,goals),
@@ -7642,7 +7654,8 @@ export class MinecraftWorld implements World {
           const measures=goalInventoryMeasures(this.goalTable().list,context);
           const alternatives=heldToolAlternatives(this.goalTable().list,context);
           const corrections=pendingBlockCorrections(this.goalTable().list,context);
-          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length || measures.length || alternatives.length || corrections.length) {
+          const timber=this.timberSearch(this.goalTable().list,context);
+          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length || measures.length || alternatives.length || corrections.length || timber) {
             const out = typeof result === 'string' ? {text:result} : result;
             const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
             // Keep the user's original goals, but precede the old plan with live evidence,
@@ -7650,9 +7663,9 @@ export class MinecraftWorld implements World {
             const summary = current ? '施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'
               : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
             const hints=this.goalDepositHints(readings,rows);
-            const stock = [blockCorrectionText(corrections),goalSpaceText(gaps),goalMeasuresText(measures),toolAlternativeText(alternatives),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
+            const stock = [blockCorrectionText(corrections),timberSearchText(timber),goalSpaceText(gaps),goalMeasuresText(measures),toolAlternativeText(alternatives),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
             return {...out,text:summary + (stock ? stock + '\n' : '') + out.text,
-              data:{...out.data,goalMaterials:rows,...(corrections.length?{blockCorrections:corrections}:{}),...(alternatives.length?{heldToolAlternatives:alternatives}:{}),...(measures.length?{goalInventoryMeasures:measures}:{}),...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+              data:{...out.data,goalMaterials:rows,...(corrections.length?{blockCorrections:corrections}:{}),...(timber?{timberSearch:timber}:{}),...(alternatives.length?{heldToolAlternatives:alternatives}:{}),...(measures.length?{goalInventoryMeasures:measures}:{}),...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
           if (current) {
             const out=typeof result==='string' ? {text:result} : result;
@@ -10068,6 +10081,10 @@ export class MinecraftWorld implements World {
               return prefix + ' 现有 ' + bag.held + '，缺少本次计划同世界的' + (action==='craft' ? '合成产物' : '实际取得')
                 + '增量回执。先核对原记录，勿重复制作或取物。若只要求持有，改用 inventory 核验；若需历史动作，按原回执登记历史事实。';
             }
+          }
+          if (registered.state === 'pending' && registered.judgment && !op.evidenceId && op.judgment) {
+            const conflict = carriedJudgmentConflict(op.judgment, this.goalInventoryContext());
+            if (conflict) return '#' + goal.slot + ' 判断未登记：' + conflict;
           }
           if (registered.state==='pending' && bot?.entity?.position) {
             const mismatch=exactArrivalIssue(registered,op.judgment,bot.entity.position);
@@ -17129,6 +17146,18 @@ export class MinecraftWorld implements World {
       const delta=this.routeLegs.finish(r.taskId, r.kind==='cancelled'||r.kind==='superseded'?undefined:this.currentBearing());
       if(delta) routeHint=[delta,routeHint].filter(Boolean).join('\n');
     }
+    // Only the original leg can establish the height change. No accounting
+    // across a queue, cancellation, rescue or handover to a different realm.
+    const walked=this.localLeg;
+    if (walked && walked.id===r.taskId && !r.hurt && !this.taskReadouts.has(walked.id) &&
+        (r.kind==='done' || r.kind==='partial' || r.kind==='blocked') &&
+        r.steps?.length===1 && r.steps[0]?.skill==='goto') {
+      const end=this.localFooting();
+      if (end?.scope===walked.scope && Math.floor(walked.from.y)-Math.floor(end.from.y)>=4) {
+        const hint=timberSearchText(this.timberSearch(this.goalTable().list,this.goalInventoryContext()),walked.from.y);
+        if (hint) routeHint=[hint,routeHint].filter(Boolean).join('\n');
+      }
+    }
     const localDetour=this.finishLocalLeg(r);
     if(localDetour)routeHint=[localDetour,routeHint].filter(Boolean).join('\n');
     const temporaryOnly=r.steps?.length && r.steps.some(s=>s.temporaryBuild)
@@ -17245,6 +17274,7 @@ export class MinecraftWorld implements World {
       } catch { /* A missing world binding must never swallow a terminal. */ }
     }
     const taskMeta: Record<string, unknown> = {
+      ...(r.craftStock ? {craftStock:r.craftStock} : {}),
       ...(projectReceipt ? {projectReceipt} : {}),
       taskPhase,
       ...(taskSkills.length ? { taskSkills } : {}),

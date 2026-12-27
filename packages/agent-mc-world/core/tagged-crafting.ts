@@ -128,6 +128,54 @@ function toolInputHint(bot: Bot, have: ReadonlyMap<number, number>, names: reado
   return hint;
 }
 
+/** Explain one independently craftable prerequisite after the selected
+ * recipe fails. Keep all possible outer inputs out of this calculation.
+ * Never change eligibility or assume anything will be crafted successfully. */
+function componentHint(bot: Bot, data: TaggedData, have: ReadonlyMap<number,number>, id: number,
+  excluded: ReadonlySet<number>): string {
+  const part=bot.registry.items?.[id]?.name;
+  if (!part) return '';
+  const defs=bot.registry.itemsByName;
+  const recipes=taggedRecipeIngredients(bot,part);
+  if (!recipes.length) return '';
+  // Limit the advice to a single homogeneous input (e.g. sticks made
+  // from two planks). Overlapping ingredients need a full allocation.
+  const free=new Map([...have].filter(([key])=>!excluded.has(key)));
+  let plan='';
+  const planks=registeredPlanks(bot);
+  for (const {slots,output} of recipes) {
+    const options=slots[0];
+    if (!options?.length || output<1 || output>64 || slots.some(s=>s.length!==options.length ||
+        s.some((name,i)=>name!==options[i]))) continue;
+    const ids=[...new Set(options.map(name=>defs[name]?.id).filter((n):n is number=>n!==undefined))];
+    if (!ids.length || ids.some(n=>excluded.has(n))) continue;
+    const count=ids.reduce((n,k)=>n+(free.get(k)??0),0);
+    if (count>=slots.length) {
+      return '；可先单做一批 '+JSON.stringify({skill:'craft',item:part,count:output})+'，入包后再核对';
+    }
+    if (planks?.length && planks.length===ids.length && planks.every(name=>options.includes(name))) {
+      const convert=plankHint(bot,data,free,part,slots.length-count);
+      plan='；单做一批'+zhName(part)+'×'+output+'的木板配方需'+slots.length+'块，随身可用'+count+
+        (convert?.text??'。先补木料或查其他配方');
+    }
+  }
+  return plan;
+}
+
+/** Admission and execution share the same shortage explanation. If only
+ * reserved ingredients can complete the outer recipe, keep that recipe for
+ * the execution-time delivery guard to identify the exact held stack.
+ * Never offer a conversion calculated from the full physical inventory. */
+export function planTaggedCraft(bot:Bot, item:string, count:number, keep?:ReadonlyMap<string,number>) {
+  const free=taggedCraftChoice(bot,item,count,keep);
+  if (!keep?.size || !free || free.recipe) return free;
+  const physical=taggedCraftChoice(bot,item,count);
+  if (physical?.recipe) return physical;
+  return free.shortfall && free.shortfall!==physical?.shortfall
+    ? {...free,shortfall:'扣除待交付预留后的可用量，'+free.shortfall}
+    : free;
+}
+
 /** null:此版本/物品没有带标签的官方配方，应使用通常的 recipesAll。 */
 export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, keep?: ReadonlyMap<string, number>): TaggedCraftChoice | null {
   const version = (bot.registry.version as { minecraftVersion?: string } | undefined)?.minecraftVersion;
@@ -144,7 +192,7 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
     const id = itemDefs[name]?.id;
     if (id !== undefined && n > 0) have.set(id, Math.max(0, (have.get(id) ?? 0) - n));
   }
-  let fallback: { score: number; needs: string; shortfall?: string } | undefined;
+  let fallback: { score: number; needs: string; shortfall?: string; component?: () => string } | undefined;
   for (const source of recipes) {
     const { rows, shaped } = cellsOf(source);
     const width = Math.max(0, ...rows.map((row) => row.length));
@@ -185,12 +233,14 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
       // A tag can overlap another ingredient. Per-group shortfalls are lower bounds,
       // never a claim that independently counted groups can all spend the same stack.
       let plankGap = 0, gaps = 0;
+      let soleId: number | undefined;
       const missing = [...required].flatMap(([label, group]) => {
         const held = group.ids.reduce<number>((sum, id) => sum + (id === null ? 0 : have.get(id) ?? 0), 0);
         const need = group.count * batches;
         if (held >= need) return [];
         const gap = need - held;
         gaps += gap;
+        if (!group.tag && group.ids.length===1 && group.ids[0]!=null) soleId=group.ids[0];
         const tag = group.tag;
         // Some versions refer to planks through a second tag. Only accept
         // that equivalence when this version declares the exact alias.
@@ -217,7 +267,12 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
           ? `${recipes.length > 1 ? '本配方示例，' : ''}目标产物×${requestedOutput}：${missing.join('；')}`
             + (convert?.text ?? '')
           : undefined;
-        fallback = { score, needs, shortfall };
+        const id=soleId;
+        const component = missing.length===1 && id!==undefined && id!==itemDefs[item]?.id
+          ? () => componentHint(bot,vanilla,have,id,new Set([...required.values()].flatMap(g =>
+            g.ids.filter((n): n is number => n!==null))))
+          : undefined;
+        fallback = { score, needs, shortfall, component };
       }
       continue;
     }
@@ -234,5 +289,6 @@ export function taggedCraftChoice(bot: Bot, item: string, requestedOutput = 1, k
     };
     return { recipe, needs };
   }
+  if (fallback?.shortfall && fallback.component) fallback.shortfall+=fallback.component();
   return { recipe: null, needs: fallback?.needs ?? '', shortfall: fallback?.shortfall };
 }

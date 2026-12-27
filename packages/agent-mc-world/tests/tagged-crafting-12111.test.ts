@@ -203,3 +203,58 @@ it('offers an already held durable item for use only, never as credit for a fail
     .rejects.toThrow(/未现场合成.*耐久/);
   expect(bot.craft).not.toHaveBeenCalled();
 });
+
+it('uses a spendable inner batch for a missing component without crediting the outer recipe',()=>{
+  const select=(extra:Record<string,number>,keep?:Map<string,number>)=>
+    taggedCraftChoice(rig({cobblestone:2,...extra}) as never,'stone_sword',1,keep)!;
+  const miss=select({});
+  expect(miss.recipe).toBeNull();
+  expect(miss.shortfall).toMatch(/木棍需1、随身0、至少差1.*木板配方需2块，随身可用0/);
+  const mixed=select({birch_planks:1,spruce_planks:1});
+  expect(mixed.recipe).toBeNull();
+  expect(mixed.shortfall).toContain('{"skill":"craft","item":"stick","count":4}');
+  expect(select({bamboo:2}).shortfall).toContain('{"skill":"craft","item":"stick","count":1}');
+  const held=select({birch_planks:1,spruce_planks:1},new Map([['birch_planks',1]]));
+  expect(held.shortfall).toContain('随身可用1');
+  expect(held.shortfall).not.toContain('可先单做');
+  expect(select({dark_oak_log:1}).shortfall).toContain('dark_oak_planks');
+  expect(select({dark_oak_log:1},new Map([['dark_oak_log',1]])).shortfall).not.toContain('dark_oak_planks');
+  expect(select({stick:1}).recipe).not.toBeNull();
+  expect(select({stick:1}).shortfall).toBeUndefined();
+  // Two planks reserved by the sword itself cannot also be spent on a handle.
+  expect(taggedCraftChoice(rig({birch_planks:2}) as never,'wooden_sword')?.shortfall).not.toContain('可先单做');
+  expect(taggedCraftChoice(rig({birch_planks:2}) as never,'stone_sword')?.shortfall).not.toContain('可先单做');
+});
+
+it('excludes supplies reserved for handoff from both admission and execution hints',async()=>{
+  const bot=rig({cobblestone:2,birch_planks:1,jungle_planks:1});
+  const call={skill:'craft' as const,item:'stone_sword',count:1};
+  let held=new Map([['birch_planks',1]]);
+  const context={...deps,aborted:()=>false,deliveryStock:()=>held};
+  const check=async(yes:RegExp,no:RegExp)=>{
+    const note=precheckStep(bot as never,call,context);
+    expect(note?.rule).toBe('craft.short');
+    expect(note?.text).toMatch(yes);
+    expect(note?.text).not.toMatch(no);
+    const action=skillCraft(bot as never,call,context as never);
+    await expect(action).rejects.toThrow(yes);
+    await expect(action).rejects.not.toThrow(no);
+  };
+  await check(/扣除待交付预留.*木板配方需2块，随身可用1/,/可先单做/);
+  held.clear();
+  await check(/"item":"stick","count":4/,/扣除待交付预留/);
+  bot.inventory.slots[10]=new Item(id('oak_log'),1);
+  held=new Map([['oak_log',1]]);
+  await check(/扣除待交付预留.*随身可用1/,/oak_planks/);
+  held.clear();
+  await check(/"item":"oak_planks","count":4/,/扣除待交付预留/);
+  expect(bot.craft).not.toHaveBeenCalled();
+});
+
+it('keeps the precise handoff conflict when the outer recipe itself is reserved',async()=>{
+  const bot=rig({cobblestone:2,stick:1});
+  const ctx={aborted:()=>false,deliveryStock:()=>new Map([['stick',1]])};
+  await expect(skillCraft(bot as never,{skill:'craft',item:'stone_sword',count:1},ctx as never))
+    .rejects.toThrow(/待交付 stick.*随身 1.*可用 0/);
+  expect(bot.craft).not.toHaveBeenCalled();
+});
