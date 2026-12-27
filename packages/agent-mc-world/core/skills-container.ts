@@ -725,7 +725,9 @@ export function stowReceipt(
       text: `${head};本次开窗合计:点走 ${windowTotal},关窗后包里少了 ${conf.moved}${tail}`,
     };
   }
-  return { ok: true, text: `${head}${tail}` };
+  // A verified transfer receipt reports only movement. The observed chest
+  // contents stay available through the container/stock APIs.
+  return { ok: true, text: e.chestDelta === e.deposited ? head : head + tail };
 }
 
 // A short transfer and the stock still carried are independent facts. The bag
@@ -1007,7 +1009,10 @@ async function stowIntoOne(
   // a pre-transfer inventory proof unless the exact item also reconciles.
   for (const [item,{count,index}] of confirmed) {
     const before=openingCounts.get(item)??0, after=invCount(bot,name=>name===item);
-    const balance=!aborted && before-after===count ? {openedAt,before,after}:undefined;
+    const last=entries.at(-1)!.snap.items;
+    const chestAfter=last.reduce((n,s)=>n+(s.name===item?s.count:0),0);
+    const balance=!aborted && before-after===count ? {openedAt,before,after,chestAfter}:undefined;
+    if (balance) done[index]!.text+='；关窗后随身余'+after;
     const hint=ctx.chests?.confirmedDeposit?.(target,item,count,Date.now(),balance);
     if (typeof hint==='string' && hint) done[index]!.text+='；'+hint;
   }

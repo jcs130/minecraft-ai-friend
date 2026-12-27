@@ -503,3 +503,15 @@ it.each(['1.21.1','1.21.11'])('distinguishes an inspected chest from an open tra
   expect(holdWindow).toHaveBeenCalledWith(bot.currentWindow);
   bot.currentWindow.close();
 });
+
+it.each(['1.21.1','1.21.11'])('keeps %s prior stock out of the transfer receipt and records it separately',async version=>{
+  const r=rig(44,version),onDeposit=vi.fn();
+  r.ctx.chests=new ChestBook(null).forRealm('fixture',undefined,onDeposit);
+  const text=await skillStow(r.bot,{skill:'stow',item:'wheat_seeds',count:12,at:[1,64,0]},r.ctx);
+  expect(r.stock()).toBe(118);
+  expect(onDeposit.mock.calls[0]?.[4]).toMatchObject({before:130,after:118,chestAfter:32});
+  expect(text).toContain('存了小麦种子×12');
+  expect(text).not.toContain('小麦种子×32');
+  expect(text).not.toContain('圆石×');
+  expect(text).toContain('随身余118');
+});

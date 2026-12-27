@@ -18,6 +18,70 @@ type Link = { receipt:Transfer; plan:GoalPlan; revision:number };
 const pending=new WeakMap<MinecraftGoal,Link>();
 const excluded=/继续持有|保留|留下|维持|留在背包|携带|预留|新采|新挖|指定|至少另|不要|不许|不得|给他人|交付|交接|上交|签收|交易|出售|禁止|不能存|不要存|\b(?:keep|reserve|carry|retain|deliver|handoff|trade)\b/iu;
 
+
+// The confirmed change differs from the total if a box already held other
+// people's stock. Keep a small, ephemeral contradiction check per goal;
+// it never contributes inventory or satisfies a milestone on its own.
+const transferWindowMs=120_000;
+type DepositSeries={
+  plan: GoalPlan; revision:number; last:Transfer; total:number; startedAt:number;
+};
+const recentTransfers=new WeakMap<MinecraftGoal,Map<string,DepositSeries>>();
+
+function belongs(series:DepositSeries,g:MinecraftGoal,scope:Scope,now:number) {
+  const r=series.last;
+  return series.plan===g.plan && series.revision===(g.revision??1) &&
+    scope.realm===r.realm && scope.dimension===r.dimension && scope.connectionGeneration===r.connectionGeneration &&
+    Math.max(g.at,g.resumedAt??0,g.recoveredAt??0,g.revisionStartedAt??0)<=series.startedAt &&
+    now>=r.confirmedAt && now-series.startedAt<=transferWindowMs;
+}
+
+function rememberTransfer(g:MinecraftGoal,r:Transfer) {
+  const rows=recentTransfers.get(g)??new Map<string,DepositSeries>();
+  const key=r.at.join(',')+'/'+r.item;
+  const prior=rows.get(key);
+  if (prior && belongs(prior,g,r,prior.last.confirmedAt) && prior.last.confirmedAt>r.confirmedAt) return;
+  rows.delete(key);
+  if ((g.status && g.status!=='active') || r.chestAfter===undefined ||
+      !Number.isSafeInteger(r.chestAfter) || r.chestAfter<r.count) return;
+  // Aggregate only adjacent openings at the same box where BOTH sides
+  // reconcile. A removal, a pickup or another depositor breaks the chain.
+  const prev=prior && belongs(prior,g,r,r.confirmedAt) &&
+    prior.last.after===r.before && prior.last.chestAfter===r.chestAfter-r.count &&
+    prior.last.confirmedAt<=r.openedAt ? prior : undefined;
+  rows.set(key,{plan:g.plan,revision:g.revision??1,last:r,total:(prev?.total??0)+r.count,
+    startedAt:prev?.startedAt??r.openedAt});
+  if (rows.size>48) rows.delete(rows.keys().next().value!);
+  recentTransfers.set(g,rows);
+}
+
+/** Only flag explicit personal transfer quantities that exactly copy the
+ * observed destination total. A stock observation or historical total is OK. */
+export function depositDiscrepancy(g:MinecraftGoal,ctx:GoalProbeContext,note:string):string|undefined {
+  const rows=recentTransfers.get(g);
+  if (!rows?.size || /累计|总共|此前|历史|先前|过去|以前|以往|一共|上次|计划|准备|目标|打算|未能|并非|还需|还要|previously|in total/iu.test(note)) return;
+  const locations=[...note.matchAll(/(-?\d+)\s*[,，]\s*(-?\d+)\s*[,，]\s*(-?\d+)/gu)];
+  if (locations.length>1) return;
+  const at=locations[0]?.slice(1).join(',');
+  const matching=[...rows.values()].filter(s=>belongs(s,g,ctx,ctx.observedAt) && (!at || s.last.at.join(',')===at));
+  const conflicts=new Set<string>();
+  for (const m of note.matchAll(/(?:存了|存入了?|转存了?|放入了?|入箱了?|\b(?:stowed|deposited)\s+)\s*([^。；;，,\n]+)/giu)) {
+    // “箱里存了…” describes holdings, possibly including somebody else's.
+    const prefix=note.slice(0,m.index).trimEnd();
+    if (/(?:箱(?:子)?|库|桶)(?:里|中|内|目前|现在|现有|现已|已|还|共|有|总)*$/u.test(prefix)) continue;
+    for (const part of m[1]!.split('、')) {
+      const token=part.trim().match(/^(?:([a-z_\p{Script=Han}]+?)\s*[×x*]?\s*(\d+)(?!\d)|(\d+)\s*[个块份]?\s*([a-z_\p{Script=Han}]+))/iu);
+      if (!token) continue;
+      const name=(token[1]??token[4])!.toLowerCase(), n=Number(token[2]??token[3]);
+      const hits=matching.filter(({last:r})=>name===r.item || name===zhName(r.item));
+      if (hits.length!==1) continue;
+      const {last:r,total}=hits[0]!;
+      if (n===r.chestAfter && n>total) conflicts.add(zhName(r.item)+'×'+total+'（箱内合计 '+n+'）');
+    }
+  }
+  if (conflicts.size) return '箱内合计包含原库存。近期同箱连续对账确认存入'+[...conflicts].join('、')+'。只更正本次存入量，勿重存';
+}
+
 function applicable(g:MinecraftGoal,r:Transfer):boolean {
   if (g.status && g.status!=='active' || g.target || g.blueprint || g.siteId || g.projectId || g.structureId
       || g.evidenceScope || g.delivery || g.progress || g.materialHold || g.recheckHold || g.signAnchor
@@ -54,6 +118,7 @@ export function linkDeposit(goals:readonly MinecraftGoal[], scope:Scope, cell:{x
     ...balance,item,count,confirmedAt,at,id:randomBytes(8).toString('hex'),claimed:false};
   const matches: MinecraftGoal[]=[];
   for (const g of goals) {
+    rememberTransfer(g,receipt);
     if (pending.get(g)?.receipt.item===item) pending.delete(g);
     if (!applicable(g,receipt)) continue;
     pending.set(g,{receipt,plan:g.plan,revision:g.revision??1});
