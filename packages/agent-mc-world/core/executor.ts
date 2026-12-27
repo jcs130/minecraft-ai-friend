@@ -1595,6 +1595,8 @@ function isTemporaryBuild(s:SkillCall|undefined) {
 
 /** 执行器 → World 的汇报。text 已渲染好,World 包成 minecraft.task 事件。 */
 export interface TaskReport {
+  /** Current inventory when a chain ended. Never a source or acquisition claim. */
+  craftStock?: { state: 'confirmed'; carried: Record<string, number> } | { state: 'unconfirmed' };
   [WATER_RETRY_KEY]?: string | null;
   /** partial 表示动作已有成果，但声明的量未完成。 */
   /** cancelled 表示被叫停、顶替或停机取消，未经过正常 finish 的任务终态。 */
@@ -7912,6 +7914,32 @@ export class Executor {
   }
 
   /** 任务终结后继续队列，受阻不自动撤销后续任务；撤单由 mc_stop 决定。 */
+  /** The step delta is correct at its timestamp. A later step may spend it
+   * again before the host receives the batch. Never synthesize a balance from
+   * a recipe, a per-step gain, a historical measurement, or a pending window. */
+  private closingCraftStock(bot: Bot, task: RunningTask): TaskReport['craftStock'] {
+    if (task.scout || task.program || task.steps.length < 2 || this.runningInstances.get(task) !== bot) return;
+    const made = new Set<string>();
+    let priorOutput = false;
+    for (const landed of task.stepLog) {
+      const call = task.steps[landed.step-1];
+      if (call?.skill !== 'craft' || !call.item || (landed.outcome !== 'ok' && landed.outcome !== 'partial')) continue;
+      const item = call.item.replace(/^minecraft:/u, '');
+      if (!Object.hasOwn(bot.registry?.itemsByName ?? {}, item)) continue;
+      made.add(item);
+      if (landed.step < task.steps.length) priorOutput = true;
+    }
+    if (!priorOutput || !made.size) return;
+    if (!bot.inventory || bot.currentWindow || bot.inventory.selectedItem || this.opts.inventorySynced?.() !== true
+      || !inventoryReadConfirmed(bot)) return { state: 'unconfirmed' };
+    const totals = new Map([...made].map(item => [item, 0]));
+    for (const stack of bot.inventory.items()) {
+      if (!Number.isSafeInteger(stack.count) || stack.count <= 0) return { state: 'unconfirmed' };
+      if (totals.has(stack.name)) totals.set(stack.name, totals.get(stack.name)! + stack.count);
+    }
+    return { state: 'confirmed', carried: Object.fromEntries(totals) };
+  }
+
   private finish(flag: AbortFlag, report: TaskReport): void {
     if (this.stopped || flag.aborted || flag.epoch !== this.executionEpoch) return;
     const t = this.task?.flag === flag ? this.task : null;
@@ -7923,7 +7951,17 @@ export class Executor {
     const bagLow = bot && (report.kind === 'done' || report.kind === 'partial' || report.kind === 'blocked')
       ? this.bagLowNote(bot)
       : '';
-    const text = `${report.text}${bagLow}`;
+    let craftStock: TaskReport['craftStock'];
+    if (bot && t && (report.kind === 'done' || report.kind === 'partial' || report.kind === 'blocked')) {
+      try { craftStock = this.closingCraftStock(bot, t); }
+      catch { craftStock = {state: 'unconfirmed'}; } // never lose the original terminal
+    }
+    const finalStock = !craftStock ? '' : craftStock.state === 'unconfirmed'
+      ? '\n合成分步数是当时读数，收尾余量待同步。'
+      : '\n本单结束随身（分步产出可能已用掉）：' +
+        Object.entries(craftStock.carried).slice(0, 8).map(([id,n]) => id+'×'+n).join('、') +
+        (Object.keys(craftStock.carried).length > 8 ? '等' : '');
+    const text = `${report.text}${finalStock}${bagLow}`;
     this.opts.diag?.write({
       lane: 'task', event: report.kind, taskId: report.taskId, msg: text,
     });
@@ -7937,7 +7975,7 @@ export class Executor {
         this.shoreRecheck.set(bot,{world:worldDimensionOf(bot),at:Date.now()});
       this.recordBlockedPoint(bot,blocked);
     }
-    this.opts.report({ ...report, text,
+    this.opts.report({ ...report, text, ...(craftStock ? {craftStock} : {}),
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),
       ...(t ? { steps: t.stepLog.map(({ step, what, outcome, why, detail, observedEffect, decision, observation, siteCheck, rideEvidence, code }) => ({ step, what, skill:t.steps[step-1]?.skill, outcome, why,
         ...(rideEvidence ? {rideEvidence} : {}),

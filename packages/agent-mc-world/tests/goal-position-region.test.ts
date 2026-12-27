@@ -149,3 +149,44 @@ describe('exact arrival claims alongside manual inspection', () => {
     ] as const) expect(exactArrivalIssue(manual(action,criterion).steps[0]!,note)).toBeUndefined();
   });
 });
+
+describe('an explicit upper distance limit is not satisfied by an over-limit report',()=>{
+  const planFor=(criterion='平台与路标距离≤2格')=>{
+    const plan=parseGoalPlan([{do:'核对两个位置相邻',judgment:criterion}]);
+    if ('error' in plan) throw Error(plan.error);
+    return plan;
+  };
+  const failure='路标已记在(-3,64,1)，最近(0,64,5)直线距离约5格，超过2格阈值。需把路标改记到平台旁或再补一格。';
+  it.each([failure,'相距 2.5 格','测得距离仍为 4 格','两点超过2格阈值，尚需移位'])(
+    'leaves a contradicted measurement pending (%s)',note=>{
+      const p=planFor();
+      const r=recordGoalJudgment(p,1,note,12);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toContain('距离');
+      expect(p.steps[0].state).toBe('pending');
+      expect(recordGoalJudgment(p,1,'移动后复测，两者距离为2格',13).ok).toBe(true);
+    });
+  it('flags an old contradicted judgment without modifying the original checkpoint',()=>{
+    const p=planFor();
+    expect(recordGoalJudgment(p,1,'复测距离为1格',11).ok).toBe(true);
+    Object.assign(p.steps[0].evidence!,{note:failure});
+    expect(goalPlanDoneIssue(p)).toContain('重开');
+    expect(p.steps[0].state).toBe('judged');
+  });
+  it.each([
+    ['相距≤2格','起初相距5格，移动后复测相距2格'],
+    ['平台与路标距离≤2格','上次距离5格。这次复测满足要求'],
+    ['距离≤2格','距离1格，未超过2格阈值'],
+    ['距离是否超过2格','两点距离为7格，已记下'],
+    ['距离≥2格','相距5格'],
+    ['距离≤2格或另有安全通道','相距5格，另有独立通道'],
+    ['距离≤2格','路标与平台相距1格，距家门12格'],
+    ['距离≤2格','两点相邻，敌人距离5格'],
+    ['distance <= 2 blocks','previously the distance was 5 blocks, corrected now'],
+    ['距离≤2格','复测两点相距1格，另一处相距5格'],
+    ['距离≤2格','绕过一处5格宽的坑，复测两点相距1格'],
+  ])('does not interpolate a target for %s and %s',(criterion,note)=>{
+    const p=planFor(criterion);
+    expect(recordGoalJudgment(p,1,note,12)).toMatchObject({ok:true});
+  });
+});

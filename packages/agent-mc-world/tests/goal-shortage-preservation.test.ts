@@ -1,3 +1,4 @@
+import { carriedJudgmentConflict } from '../core/goal-plan.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -730,5 +731,48 @@ describe('search inventory and local cover', () => {
       expect(w.goalInventoryContext()).toBeUndefined();
       expect(probes).toBe(2);
     }finally{detach?.();h.close();}
+  });
+});
+
+describe('intermediate products are not carried stock',()=>{
+  it.each(['1.21.1','1.21.11'])('only rejects explicit current stock contradicted by a confirmed read (%s)',async version=>{
+    const h=methodHarness(version);
+    const detach=installWorldIdentity(h.bot as never);
+    try {
+      const w=h.world as any;
+      h.bot._client.emit('login',{worldName:'minecraft:forest'});
+      w.goalLoadedRealm=w.realmKey();
+      let planks=0;
+      h.bot.inventory.items=(()=>[
+        {name:'stick',count:3},{name:'oak_log',count:4},{name:'wooden_sword',count:1},
+        ...(planks ? [{name:'oak_planks',count:1},{name:'birch_planks',count:planks-1}] : []),
+      ]) as never;
+      const tool=w.tools().find((t:any)=>t.name==='mc_goal');
+      const call=(args:Record<string,unknown>)=>tool.handler(args,{} as never);
+      await call({add:{text:'制作工具',plan:[{do:'做一把武器',judgment:'已制作且核对随身工具'}]}});
+      const slot=w.goalTable().list[0].slot;
+      const stock='制成木剑×1已拿在手上，木棍×3、木板×4、原木×4在包';
+      const check=(judgment:string)=>call({milestone:{slot,step:1,judgment}});
+      const result=await check(stock);
+      expect(result.text).toContain('随身木板实测0');
+      expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+      const read=()=>w.goalInventoryContext();
+      expect(carriedJudgmentConflict('背包里有oak_log×5',read())).toContain('实测4');
+      for (const text of ['合成木板×4，后来全用掉了','箱中木板×4','当时木板×4在包','背包里有未知×3','木板×4在包吗？','minecraft:planks×4在包']) {
+        expect(carriedJudgmentConflict(text,read())).toBeUndefined();
+      }
+      w.bridge.invSynced=false;
+      expect(carriedJudgmentConflict(stock,read())).toBeUndefined();
+      w.bridge.invSynced=true;
+      Object.assign(h.bot.inventory,{selectedItem:{name:'oak_planks'}});
+      expect(carriedJudgmentConflict(stock,read())).toBeUndefined();
+      Object.assign(h.bot.inventory,{selectedItem:null});
+      planks=4;
+      expect(carriedJudgmentConflict(stock,read())).toBeUndefined();
+      expect(w.goalTable().list[0].plan.steps[0].state).toBe('pending');
+      planks=0;
+      const ok=await check('做出木剑并拿在手上。合成木板×4，中间已用完。');
+      expect(w.goalTable().list[0].plan.steps[0].state,ok.text).toBe('judged');
+    } finally {detach();h.close();}
   });
 });

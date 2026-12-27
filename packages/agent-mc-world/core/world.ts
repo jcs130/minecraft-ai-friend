@@ -241,7 +241,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { carriedJudgmentConflict, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -10082,6 +10082,10 @@ export class MinecraftWorld implements World {
                 + '增量回执。先核对原记录，勿重复制作或取物。若只要求持有，改用 inventory 核验；若需历史动作，按原回执登记历史事实。';
             }
           }
+          if (registered.state === 'pending' && registered.judgment && !op.evidenceId && op.judgment) {
+            const conflict = carriedJudgmentConflict(op.judgment, this.goalInventoryContext());
+            if (conflict) return '#' + goal.slot + ' 判断未登记：' + conflict;
+          }
           if (registered.state==='pending' && bot?.entity?.position) {
             const mismatch=exactArrivalIssue(registered,op.judgment,bot.entity.position);
             if (mismatch) return '#' + goal.slot + ' 验收未通过：' + mismatch;
@@ -17270,6 +17274,7 @@ export class MinecraftWorld implements World {
       } catch { /* A missing world binding must never swallow a terminal. */ }
     }
     const taskMeta: Record<string, unknown> = {
+      ...(r.craftStock ? {craftStock:r.craftStock} : {}),
       ...(projectReceipt ? {projectReceipt} : {}),
       taskPhase,
       ...(taskSkills.length ? { taskSkills } : {}),
