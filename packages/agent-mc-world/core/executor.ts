@@ -89,6 +89,7 @@ import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambo
 import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { ManualBuildApproach } from './build-evidence.ts';
 import { mealStillNeeded } from './auto-meal.ts';
 import { nativeFoodId, poisonMealWarning, SPECIAL_FOODS } from './nutrition.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
@@ -1777,7 +1778,7 @@ interface QueuedTask {
   /** Only the most recent, in-flight recipe. No bot reference or inferred achievement. */
   craftBaseline?: CraftBaseline;
   /** One interrupted manual build step. Resume still reads each target in the current world. */
-  buildBaseline?: Omit<CraftBaseline, 'item' | 'before'> & { cells: Set<string> };
+  buildBaseline?: Omit<CraftBaseline, 'item' | 'before'> & { cells: Set<string>; approach: ManualBuildApproach };
   /**
    * 挂起那一刻正在跑的那一步(1 起)与它的计数进度。只有 `suspend()` 冻的断点有,
    * 步边界冻结时没有步在跑。续做的 collect 按它扣掉已挖的数(见 resumedCollect),
@@ -5757,7 +5758,7 @@ export class Executor {
    * checkAbort 通道中止;不可重跑的步(reRunnable)恢复时按没做成算。战斗由 busyWith
    * 闸住，环境危机另持 queueHold，二者都在安全交还后续做。
    */
-  suspend(by = '战斗', owner: QueueFreezeOwner = 'combat'): void {
+  suspend(by = '战斗', owner: QueueFreezeOwner = 'combat', cause?: 'unarmed-hit'): void {
     if (this.stopped || this.frozen) return;
     const t = this.task;
     if (!t) return;
@@ -5769,6 +5770,9 @@ export class Executor {
     this.abortTask(t, by);
     if (t.program) { this.reportCancelled(t, by, null); return; }
     const idem = reRunnable(t.steps[t.stepIndex]);
+    if (owner === 'combat' && cause === 'unarmed-hit' && boundary === null && idem && t.buildBaseline?.index === t.stepIndex) {
+      t.buildBaseline.approach.interruptedUnarmed(Date.now());
+    }
     this.frozen = {
       id: t.id, steps: t.steps, scout: t.scout, enqueuedAt: t.enqueuedAt, startedAt: t.startedAt,
       resumeFrom: boundary ?? (idem ? t.stepIndex : t.stepIndex + 1),
@@ -7244,11 +7248,11 @@ export class Executor {
                   prior.inventory.deref() !== bot.inventory || prior.revision !== revision ||
                   !effectDimension || prior.dimension !== effectDimension) {
                 task.buildBaseline = {index:i, epoch:flag.epoch, inventory:new WeakRef(bot.inventory),
-                  dimension:effectDimension, revision, cells:new Set()};
+                  dimension:effectDimension, revision, cells:new Set(), approach:new ManualBuildApproach()};
               }
               buildCells = task.buildBaseline?.cells;
             }
-            const runContext: SkillContext = buildCells ? {...ctx, manualBuildCells:buildCells}
+            const runContext: SkillContext = buildCells ? {...ctx, manualBuildCells:buildCells, manualApproach:task.buildBaseline?.approach}
               : run.skill === 'craft'
               ? {...ctx, noteCraftAttempt: (item, before) => {
                   task.craftBaseline = {index: i, item, before, inventory: new WeakRef(bot.inventory),

@@ -4282,9 +4282,9 @@ export class MinecraftWorld implements World {
       rescueMealQueued: () => this.executor?.rescueMealQueued ?? false,
       taskEquipping: () => this.executor?.equipping ?? false,
       taskFighting: () => this.executor?.attacking ?? false,
-      suspendTasks: (by) => {
+      suspendTasks: (by, cause) => {
         this.interruptIdle('combat');
-        return this.executor?.suspend(by);
+        return this.executor?.suspend(by, 'combat', cause);
       },
       resumeTasks: () => this.executor?.resume() ?? null,
       emit: (text, urgent, hurtNote) => {

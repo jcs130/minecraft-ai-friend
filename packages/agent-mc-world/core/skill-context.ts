@@ -252,6 +252,7 @@ export interface SkillContext {
   recordObservation?: (value: Record<string, unknown>) => void;
   /** Confirmed positions of this manual build step only. Never a placement shortcut. */
   manualBuildCells?: Set<string>;
+  manualApproach?: import('./build-evidence.ts').ManualBuildApproach;
   /** 常驻规矩(mc_policy;World 持有并落盘)。技能只读它,改由工具面走 */
   policy?: {
     get(): PolicySettings;

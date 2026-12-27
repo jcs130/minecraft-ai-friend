@@ -927,8 +927,14 @@ function resolveDependencyIndex(plan: GoalPlan, dep: string): number {
 
 /** True when step `stepIndex` can be worked on (pending, not blocked, dependencies satisfied). */
 export function isStepReady(plan: GoalPlan, stepIndex: number): boolean {
+  return !plan.steps[stepIndex]?.blocker && isPendingStepWithMetDependencies(plan, stepIndex);
+}
+
+/** Read-only diagnostics can explain the current blocker. Execution and
+ * evidence checks must still use isStepReady, including the hold itself. */
+export function isPendingStepWithMetDependencies(plan: GoalPlan, stepIndex: number): boolean {
   const step = plan.steps[stepIndex];
-  if (!step || step.state !== 'pending' || step.blocker) return false;
+  if (!step || step.state !== 'pending') return false;
   if (step.dependsOn?.length) {
     return step.dependsOn.every((dep) => {
       const idx = resolveDependencyIndex(plan, dep);

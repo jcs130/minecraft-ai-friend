@@ -5,6 +5,7 @@
  */
 import type { Bot } from 'mineflayer';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { bestWeapon } from './melee.ts';
 import { soilConflictEvidence } from './recovery-input.ts';
 import { blueprintEvidence, manualBuildContext, recordBuild, type BuildObservation } from './build-evidence.ts';
 import { approachPour, checkChannel, sameObstruction, sourceAt, waterDisplacement } from './blueprint-irrigation.ts';
@@ -546,6 +547,27 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   if (stock() === 0) {
     if (first.prior) report('blocked', 0);
     throw new SkillBlocked(`包里没有${label}${first.prior ? progressNote(0) : ''}`, [], 'local', 'resource-unavailable');
+  }
+
+  // Only manual work with a pending, loaded placement. A shelter within
+  // reach, urgent self-rescue, normal travel and a successful build run on.
+  if (receipts && ctx.manualApproach && !first.unloaded) {
+    const feet = bot.entity.position;
+    const distance = first.todo.reduce((d, {cell}) =>
+      Math.min(d, Math.hypot(feet.x-cell.x-0.5, feet.z-cell.z-0.5)), Infinity);
+    const interruptions = ctx.manualApproach.begin(distance, first.todo.length, receipts.size, Date.now(), () =>
+      Number.isFinite(distance) && bot.entity.onGround === true && !bodyInWater(bot) && !headInWater(bot)
+      && ctx.inventorySynced?.() === true && inventoryReadConfirmed(bot)
+      && !bot.currentWindow && !bot.inventory.selectedItem
+      && ctx.attack?.ranged?.ready(bot) === false && !bestWeapon(bot));
+    if (interruptions) {
+      report('blocked', 0);
+      throw new SkillBlocked(
+        `反复接近工地受阻：空手受击撤退 ${interruptions} 次，未确认新增格，最近待放格仍距约 ${Math.round(distance)} 格。` +
+        `${label}随身还有 ${stock()}，当前无可用近战或远程武器。${first.prior ? progressNote(0) : ''}` +
+        '先补武器或弹药、换安全入口，或等危险解除再续原工程；不要反复走回原路。',
+        [], 'local', 'route-obstructed');
+    }
   }
 
   const total = first.todo.length;

@@ -10,6 +10,45 @@ import { readWorldIdentity } from './world-scope.ts';
 import { observedBlock } from './perception-sight.ts';
 import { blockAtCell } from './cell-facts.ts';
 
+/** Scoped to one manual build checkpoint. Count lost approaches, never hits
+ * within a fight. A new confirmed cell (including a late reply), a smaller
+ * remaining set, or closing four blocks resets the unarmed retreat history. */
+export class ManualBuildApproach {
+  private last?: { distance: number; todo: number; confirmed: number };
+  private since?: number;
+  private retreats = 0;
+  private started = false;
+
+  interruptedUnarmed(now: number): void {
+    if (!this.started) return;
+    this.started = false;
+    if (this.since === undefined || now < this.since || now - this.since > 120_000) {
+      this.since = now;
+      this.retreats = 0;
+    }
+    this.retreats++;
+  }
+
+  /** No stop on the basis of an interruption count alone. Require three
+   * separate retreats, time to make progress and a fresh equipment check. */
+  begin(distance: number, todo: number, confirmed: number, now: number, stillUnarmed: () => boolean): number {
+    const prior = this.last;
+    if (!prior || distance <= 16 || distance <= prior.distance - 4 ||
+        todo < prior.todo || confirmed > prior.confirmed ||
+        (this.since !== undefined && (now < this.since || now - this.since > 120_000))) {
+      this.last = { distance, todo, confirmed };
+      this.retreats = 0;
+      this.since = undefined;
+    }
+    this.started = Number.isFinite(distance) && distance > 16;
+    if (this.retreats < 3 || this.since === undefined || now - this.since < 45_000) return 0;
+    if (stillUnarmed()) return this.retreats;
+    this.since = undefined;
+    this.retreats = 0;
+    return 0;
+  }
+}
+
 /** Step-local facts only. The bounding box doesn't prove a design match, and
  * a net change doesn't attribute a placement to a particular builder. */
 export interface BuildObservation {
