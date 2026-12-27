@@ -91,7 +91,7 @@ function rig(
 ) {
   const events: Array<{ text: string; urgent: boolean }> = [];
   const combatReports: CombatResult[] = [];
-  const calls = { suspended: 0, resumed: 0, suspendedBy: [] as string[] };
+  const calls = { suspended: 0, resumed: 0, suspendedBy: [] as string[], causes: [] as (string | undefined)[] };
   let envBusy = false;
   let taskEscaping = false;
   let taskFighting = false;
@@ -107,7 +107,7 @@ function rig(
     taskEscaping: () => taskEscaping,
     taskFighting: () => taskFighting,
     taskEquipping: () => taskEquipping,
-    suspendTasks: (by) => { calls.suspended++; calls.suspendedBy.push(by); },
+    suspendTasks: (by, cause) => { calls.suspended++; calls.suspendedBy.push(by); calls.causes.push(cause); },
     resumeTasks: () => { calls.resumed++; return '刚才做到一半的任务#1 接着做(第 1 步:去坐标)'; },
     emit: (text, urgent) => events.push({ text, urgent }),
     onLowHealth,
@@ -1820,6 +1820,7 @@ describe('战斗:抢占方与出手记账', () => {
     const { session, calls } = rig(bot);
     session.onHurtBy(7, 'zombie');
     expect(calls.suspendedBy).toEqual(['战斗:被僵尸打了']);
+    expect(calls.causes).toEqual([undefined]);
     session.stop();
   });
 
@@ -2199,6 +2200,7 @@ describe('空手低血:挨打的默认反应改成脱离', () => {
     expect(events[0].text).toContain('不还手');
     expect(events[0].text).not.toContain('抄家伙');
     expect(diag.after(0).some((e) => e.event === 'barehand-flee')).toBe(true);
+    expect(calls.causes).toEqual(['unarmed-hit']);
     session.stop();
   });
 
@@ -2213,6 +2215,7 @@ describe('空手低血:挨打的默认反应改成脱离', () => {
       expect(session.onHurtBy(7, 'zombie')).toBe(true);
       expect(session.fighting).toBe(true);
       expect(events[0].text).toContain('就近还手');
+      expect(calls.causes).toEqual(['unarmed-contact']);
       (bot as Bot).entity.velocity.y = -0.1; // Mock physics has no jump descent.
       await drive(bot, 700);
       session.onHurtBy(7, 'zombie');

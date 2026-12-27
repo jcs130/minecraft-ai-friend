@@ -86,7 +86,27 @@ describe('unarmed local retreat evidence', () => {
       expect(s.record(actor,scope,point(0),105000,6)).toBeUndefined();
     });
 
-  it.each(['unarmed','arrival','weapon','armed-interrupt','inventory','low-hp'])(
+
+  it.each(['burst','not close','hit packets','ordinary retreat','mixed','progress','new body','different world','too fast'])(
+    'bounds repeated unarmed defence only on the same interrupted walk (%s)', mode => {
+      const history = new LocalRetreatSeries();
+      const actor = {};
+      for (let i = 0; i < 4; i++) {
+        if (mode !== 'hit packets' || !i) {
+          expect(history.record(actor, scope, point(0), i * (mode === 'too fast' ? 100 : 4000), 6)).toBeUndefined();
+        }
+        if (mode !== 'ordinary retreat' && !(mode === 'mixed' && i === 1)) history.markContact();
+      }
+      const outcome = history.record(mode === 'new body' ? {} : actor,
+        mode === 'different world' ? 'elsewhere' : scope, point(mode === 'not close' ? 5 : 1),
+        mode === 'too fast' ? 400 : 16000, mode === 'progress' ? 4.8 : 6);
+      if (mode === 'burst') {
+        expect(outcome).toMatchObject({ repeats: 4, seconds: 16 });
+        expect(history.record(actor, scope, point(0), 17500, 6)).toBeUndefined();
+      } else expect(outcome).toBeUndefined();
+    });
+
+  it.each(['unarmed','contact','arrival','weapon','armed-interrupt','inventory','low-hp'])(
     'checks a single interrupted walk after the combat owner releases it (%s)', async mode => {
       vi.useFakeTimers();
       const h = methodHarness('1.21.11');
@@ -108,27 +128,33 @@ describe('unarmed local retreat evidence', () => {
         const q = exec.queue[0];
         const history = q.unarmedWalk = new LocalRetreatSeries();
         const epoch = JSON.stringify([nativeWorldEpoch(b),exec.executionEpoch]);
-        for (const t of [0,16,55]) history.record(b.entity,epoch,b.entity.position,Date.now()-85000+t*1000,6);
+        if (mode==='contact') {
+          for (const age of [12000,8000,4000]) {
+            history.record(b.entity,epoch,b.entity.position,Date.now()-age,6);
+            history.markContact();
+          }
+        } else for (const t of [0,16,55]) history.record(b.entity,epoch,b.entity.position,Date.now()-85000+t*1000,6);
         held = false;
         h.exec.resume();
         expect(exec.task?.unarmedWalk,JSON.stringify(reports.map(r=>r.text))).toBe(history);
         held = true;
-        h.exec.suspend('unarmed', 'combat',mode==='armed-interrupt'?undefined:'unarmed-hit');
+        h.exec.suspend('unarmed', 'combat',mode==='armed-interrupt'?undefined:mode==='contact'?'unarmed-contact':'unarmed-hit');
         await vi.advanceTimersByTimeAsync(100);
         expect(exec.frozen?.unarmedWalk).toBe(mode==='armed-interrupt'?undefined:history);
-        vi.setSystemTime(Date.now()+17000);
+        vi.setSystemTime(Date.now()+(mode==='contact'?4000:17000));
         if (mode==='arrival') h.bot.entity.position.z = 6.5;
         if (mode==='weapon') Object.assign(b.inventory,{items:()=>[{name:'iron_sword',count:1}]});
         if (mode==='low-hp') h.bot.health = 3;
         held = false;
         h.exec.resume();
         await vi.advanceTimersByTimeAsync(350);
-        const stopped = reports.filter(r=>r.kind==='blocked' && r.text.includes('空手撤退'));
-        expect(stopped.length, JSON.stringify(reports.map(r=>r.text.slice(0,180)))).toBe(mode==='unarmed'?1:0);
-        if (mode==='unarmed') expect(walk).not.toHaveBeenCalled();
+        const blocked = mode==='unarmed' || mode==='contact';
+        const stopped = reports.filter(r=>r.kind==='blocked' && r.text.includes(mode==='contact'?'空手防御':'空手撤退'));
+        expect(stopped.length, JSON.stringify(reports.map(r=>r.text.slice(0,180)))).toBe(blocked?1:0);
+        if (blocked) expect(walk).not.toHaveBeenCalled();
         else expect(walk).toHaveBeenCalled();
         if (mode==='arrival') expect(reports.some(r=>r.kind==='done'), JSON.stringify(reports)).toBe(true);
-        if (mode==='unarmed') {
+        if (blocked) {
           expect(stopped[0].steps?.at(-1)?.code).toBe('route-obstructed');
           expect(exec.queue).toHaveLength(0);
           expect(exec.task).toBeNull();

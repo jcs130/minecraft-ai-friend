@@ -90,7 +90,7 @@ import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { ManualBuildApproach } from './build-evidence.ts';
-import { LocalRetreatSeries } from './local-route-loop.ts';
+import { LocalRetreatSeries, type UnarmedInterruption } from './local-route-loop.ts';
 import { mealStillNeeded } from './auto-meal.ts';
 import { nativeFoodId, poisonMealWarning, SPECIAL_FOODS } from './nutrition.ts';
 import { sampleEffect, observedEffect } from './observed-effect.ts';
@@ -1751,6 +1751,7 @@ interface QueuedTask {
   /** Extra comparison key, never applied to the original call or persisted. */
   groundWalkKey?: string;
   unarmedWalk?: LocalRetreatSeries;
+  unarmedContactResume?: true;
   steps: SkillCall[];
   /** A queued mc_scout job can observe while another controller owns game input. */
   scout?: true;
@@ -5816,7 +5817,7 @@ export class Executor {
    * checkAbort 通道中止;不可重跑的步(reRunnable)恢复时按没做成算。战斗由 busyWith
    * 闸住，环境危机另持 queueHold，二者都在安全交还后续做。
    */
-  suspend(by = '战斗', owner: QueueFreezeOwner = 'combat', cause?: 'unarmed-hit'): void {
+  suspend(by = '战斗', owner: QueueFreezeOwner = 'combat', cause?: UnarmedInterruption): void {
     if (this.stopped || this.frozen) return;
     const t = this.task;
     if (!t) return;
@@ -5831,13 +5832,18 @@ export class Executor {
     if (owner === 'combat' && cause === 'unarmed-hit' && boundary === null && idem && t.buildBaseline?.index === t.stepIndex) {
       t.buildBaseline.approach.interruptedUnarmed(Date.now());
     }
+    // Unarmed retaliation and retreat both suspend a walk. Contact alone
+    // is not a retreat from a build site or a reason to interrupt a checkpoint.
+    const unarmedWalk = owner === 'combat' && (cause === 'unarmed-hit' || cause === 'unarmed-contact') && boundary === null && idem
+      ? t.unarmedWalk : undefined;
     this.frozen = {
       id: t.id, steps: t.steps, scout: t.scout, enqueuedAt: t.enqueuedAt, startedAt: t.startedAt,
       resumeFrom: boundary ?? (idem ? t.stepIndex : t.stepIndex + 1),
       interrupted: boundary !== null || idem ? null : t.stepIndex,
       craftBaseline: t.craftBaseline?.index === t.stepIndex ? t.craftBaseline : undefined,
       buildBaseline: t.buildBaseline?.index === t.stepIndex ? t.buildBaseline : undefined,
-      unarmedWalk: owner === 'combat' && cause === 'unarmed-hit' && boundary === null && idem ? t.unarmedWalk : undefined,
+      unarmedWalk,
+      unarmedContactResume: unarmedWalk && cause === 'unarmed-contact' ? true : undefined,
       progress: boundary !== null ? t.progress : { step: t.stepIndex + 1, count: t.count },
       // 已经做掉的步跟着任务走:重建 ctx 会丢,重跑会报假失败
       absorbed: t.absorbed,
@@ -7291,11 +7297,17 @@ export class Executor {
               msg: history, data: { call: run } });
           }
           // A fresh single walk has no debt. Only suspend() can transfer the
-          // previous attempt, and only for a genuine unarmed combat retreat.
+          // previous attempt, and only for an actual unarmed combat interruption.
           if (gotoTarget && run.skill==='goto' && !run.dryRun && steps.length===1 &&
               !task.scout && !task.program && !task.checkpointRequest && !task.checkpointContinuation &&
               (!run.dimension || worldDimensionOf(bot)===normalizeDimension(run.dimension))) {
             const series = task.unarmedWalk ??= new LocalRetreatSeries();
+            // The interrupted tick may finish recording its origin after suspend().
+            // Attribute that dispatch on actual resumption, once the old owner drained.
+            if (task.unarmedContactResume) {
+              series.markContact();
+              delete task.unarmedContactResume;
+            }
             const p=bot.entity.position;
             const remaining=Math.hypot(p.x-gotoTarget.x-.5,p.z-gotoTarget.z-.5,
               run.groundY?0:p.y-gotoTarget.y);
@@ -7311,7 +7323,8 @@ export class Executor {
               const hazard=hazardTouch(bot);
               if (!hazard.touching && !hazard.onFire && !hazard.submerged) {
                 throw new SkillBlocked(
-                  '原路反复受阻：'+repeat.seconds+'秒内空手撤退打断同一路段'+repeat.repeats+'次，仍在附近，未确认到达。'+
+                  '原路反复受阻：'+repeat.seconds+'秒内'+(repeat.contact?'空手防御':'空手撤退或近身防御')+
+                  '打断同一路段'+repeat.repeats+'次，仍在附近，未确认到达。'+
                   '保留原目标，先脱离近敌、补装备或换安全入口；不要续派同一落点。',
                   [],'local','route-obstructed');
               }
