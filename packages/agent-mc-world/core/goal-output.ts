@@ -95,3 +95,108 @@ export function observedOutput(
   }
   return false;
 }
+
+/** Only checkpoints explicitly requiring a positive bag or catch delta.
+ * A trial, survey or optional branch is allowed to report a zero yield. */
+export function netYieldAction(step: Step): 'fish' | 'harvest' | undefined {
+  if (!step.judgment || step.verify?.length) return;
+  const check = step.judgment.normalize('NFKC');
+  if (!/(?:背包|随身|鱼获|收获|库存)(?:物品|数量)?净增|\bnet (?:inventory |catch )?gain\b/iu.test(check)) return;
+  if (/是否|能否|无需|不要求|可选|若有|不必|允许.{0,6}(?:零|为0)|\b(?:whether|optional|if any|no need|not required)\b/iu.test(check)) return;
+  const action = step.do.normalize('NFKC').replace(/钓鱼竿|钓竿|\bfishing rod\b/giu, '');
+  if (/是否|能否|任选|或者|若有|不必|\b(?:whether|optional|or)\b/iu.test(action)) return;
+  const fishing = /钓|抛竿|\bfish(?:ing)?\b/iu.test(action);
+  const harvesting = /收割|收获|采收|\bharvest(?:ing)?\b/iu.test(action);
+  if (fishing === harvesting) return;
+  return fishing ? 'fish' : 'harvest';
+}
+
+/** A coordinate, duration or old stack count is not a measured gain.
+ * Used for both live claims and old checkpoints without access to a bot. */
+export function reportedNetYield(note: string): number {
+  let gain = 0;
+  for (const part of note.normalize('NFKC').split(/[,。;!?\n]|后来|随后|最终|\bthen\b/iu)) {
+    if (/(?:没|未|无)(?:有|能)?(?:收获|收割|成熟|鱼获|钓到|咬钩|净增|实收)|\b(?:no (?:bites?|catch|gain)|not ripe)\b/iu.test(part)) {
+      gain = 0;
+      continue;
+    }
+    const change = /(?:随身|背包|库存|鱼获|\b(?:inventory|catch)\b)[^0-9]{0,18}(\d{1,6})\s*(?:→|->|到|至|to)\s*(\d{1,6})(?!\d)/iu.exec(part);
+    const total = /(?:净增(?:加)?|实收|钓上(?:来)?|入包|背包\s*\+|\bnet (?:inventory |catch )?gain)\s*(?:了|为|:)?\s*(?:(?:[a-z_]+|[\u3400-\u9fff]{1,12})\s*[×x+]|\+)?\s*(\d{1,6})(?!\d|秒|分钟|格)/iu.exec(part);
+    if (change) gain = Number(change[2]) - Number(change[1]);
+    else if (total) gain = Number(total[1]);
+  }
+  return Math.max(0, gain);
+}
+
+/** Bind the amount to a confirmed skill in the current plan. Cooking,
+ * chest transfers and unrelated pickups cannot prove fishing or harvest. */
+export function observedNetYield(
+  reports: Iterable<Readback>, since: number, now: number, dimension: string,
+  action: 'fish' | 'harvest', required: number,
+): boolean {
+  if (!Number.isSafeInteger(required) || required <= 0) return false;
+  const totals = new Map<string, number>();
+  for (const report of reports) {
+    if (report.at < since || report.at > now) continue;
+    for (const step of report.steps ?? []) {
+      if (step.skill !== action && !(action === 'harvest' && step.skill === 'collect')) continue;
+      const effect = step.observedEffect;
+      if (!effect?.before.inventory || !effect.after.inventory) continue;
+      for (const [item, count] of Object.entries(effect.after.inventory)) {
+        const delta = count - (effect.before.inventory[item] ?? 0);
+        if (!Number.isSafeInteger(delta) || delta <= 0) continue;
+        if (!observedOutput([{ at: report.at, steps: [step] }], since, dimension, item, 'acquire')) continue;
+        const total = (totals.get(item) ?? 0) + delta;
+        if (total >= required) return true;
+        totals.set(item, total);
+      }
+    }
+  }
+  return false;
+}
+
+/** A temporary placement is a real inventory change but not arrival at a
+ * requested site. Only reject an explicit contradiction. In particular,
+ * two coordinates alone can describe the origin and a successful arrival.
+ * Re-evaluate the same evidence on restore without reading today's world. */
+export function pendingSiteDelivery(step: Step, note: string): boolean {
+  if (!step.judgment || step.verify?.length) return false;
+  const instruction = step.do.normalize('NFKC');
+  if (!/(?:送|运|搬|带|移)(?:送|回)?(?:至|到|往|回)|\b(?:carry|bring|deliver|move|transport)\b.{0,70}\bto\b/iu.test(instruction)
+    || !/放置|摆放|安放|安置|安装|放好|架设|\b(?:place|install|set up)\b/iu.test(instruction)) return false;
+  if (/调查|规划|勘察|是否|能否|不必|无需|任选|或|替代|\b(?:whether|or|optional|survey|plan)\b/iu.test(instruction + ' ' + step.judgment)) return false;
+
+  const text = note.normalize('NFKC');
+  // A later explicit delivery supersedes an earlier detour. Do not accept
+  // "尚未送到", "准备送达" or a new trip to retrieve it as a correction.
+  const delivered = /(?:已(?:经)?|终于|成功)(?:绕路|绕行)?(?:送达|送到|送至|运抵|搬到|带到)|\b(?:finally|successfully) delivered\b/giu;
+  const last = [...text.matchAll(delivered)].at(-1);
+  const remaining = last ? text.slice(last.index! + last[0].length) : text;
+  if (!last && /(?:还没|未|没有|没能|无法|待)(?:能|成功)?(?:送达|送到|送至|运到|运抵|搬到)|\b(?:not yet delivered|delivery still pending)\b/iu.test(remaining)) return true;
+  if (!/(?:仍?需|还要|还得|尚待|得先).{0,10}(?:找.{0,4}路|绕路|绕行|另寻路线|再运送)|\bstill needs? (?:a |another )?(?:route|path)\b/iu.test(remaining)) return false;
+
+  const targetText = (instruction + ' ' + step.judgment).toLowerCase();
+  const stages = new Set<string>();
+  const destinations = new Set<string>();
+  // Split between clauses, leaving the commas inside XYZ triples intact.
+  for (const clause of remaining.split(/[,。;!?\n.](?!\s*-?\d)/u)) {
+    const at = /[\[(]\s*(-?\d{1,8})\s*,\s*(-?\d{1,4})\s*,\s*(-?\d{1,8})\s*[\])]/u.exec(clause);
+    if (!at) continue;
+    const label = clause.slice(0, at.index).trim();
+    const pos = at.slice(1).map(Number).join(',');
+    if (/留在|暂放|暂存|寄放|中转|临时放|\b(?:left at|staged at|stored at)\b/iu.test(label)) {
+      stages.add(pos);
+      continue;
+    }
+    if (/返程|回程|另一个|下一站|支撑|脚下|\b(?:return|next|another)\b/iu.test(label)) continue;
+    const named = label.toLowerCase().match(/[\u3400-\u9fff]{2,}|[a-z]{3,}/gu)?.some(word => {
+      const name = word.replace(/(?:坐标|位于|在)$/u, '');
+      if (/^(?:the|near|there|for|and)$/u.test(name)) return false;
+      return name.length >= 2 && targetText.includes(name);
+    });
+    if (named || /目的地|目标点|目标位置|\bdestination\b/iu.test(label)) destinations.add(pos);
+  }
+  // Ambiguous lists, a matching position or a single point don't establish
+  // a conflict. The order the two positions were reported in is irrelevant.
+  return stages.size === 1 && destinations.size === 1 && !stages.has([...destinations][0]!);
+}

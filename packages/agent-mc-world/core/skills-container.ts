@@ -1612,7 +1612,7 @@ function stationTake(bot: Bot, ctx: SkillContext, call: TakeCall, window: object
     expected.set(name, (expected.get(name) ?? 0) + amount);
     return amount;
   };
-  const confirm = async (before: ReadonlyMap<string, number>): Promise<string> => {
+  const confirm = async (before: ReadonlyMap<string, number>, balance = ''): Promise<string> => {
     if (!taken && limit) throw limit;
     if (!taken) return '';
     await confirmWithdrawals(bot, ctx, before, expected, where);
@@ -1623,11 +1623,15 @@ function stationTake(bot: Bot, ctx: SkillContext, call: TakeCall, window: object
       remaining: want === null ? null : want - taken, unit: 'items', retryable: false,
       ...(short ? { next_safe_read: { tool: 'mc_bag', arguments: { detail: 'slots' } } } : {}) });
     if (!short) return '';
-    const note = `实际取出 ${taken}${want === null ? '' : '/' + want}；${limit?.message ?? '槽内符合的物品不足'}`;
+    const note = `实际取出 ${taken}${want === null ? '' : '/' + want}；${limit?.message ?? (balance || '槽内符合的物品不足')}`;
     ctx.partial?.(note);
     return '；' + note;
   };
-  return { active, grab, confirm };
+  return { active, grab, confirm, expected };
+}
+
+function furnaceInputTake(cell: Cell, input: { name: string; count: number }): string {
+  return JSON.stringify({ skill: 'take', at: [cell.x, cell.y, cell.z], item: input.name, count: input.count });
 }
 
 export async function takeFromFurnace(
@@ -1658,6 +1662,7 @@ export async function takeFromFurnace(
   const parts: string[] = [];
   const transfer = stationTake(bot, ctx, call, furnace, where);
   let leftBehind: string | null = null;
+  let partialBalance = '';
   let pendingInput: string | null = null;
   let emptyOutput = '';
   try {
@@ -1679,6 +1684,7 @@ export async function takeFromFurnace(
       await show.beat('click');
     };
     await grab(2, '输出槽的', () => furnace.outputItem() ?? null, () => furnace.takeOutput());
+    const tookOutput = parts.length > 0;
     const input = furnace.inputItem();
     if (call.all && input) {
       pendingInput = `${zhName(input.name)}×${input.count}`;
@@ -1696,6 +1702,18 @@ export async function takeFromFurnace(
     const now = Date.now();
     const doneAt = furnaceDoneAt(furnace, state.input, block.name, now, bot);
     ctx.chests?.rememberFurnace(dimensionOf(bot), cell, block.name, state, now, doneAt);
+    // Report both sides of a short transfer only after confirming the inventory
+    // delta. A raw stack is not an output, nor proof the next item is cooking.
+    if (tookOutput && state.input && !state.output && call.item && !call.all) {
+      const remaining = nextFurnaceOutputWaitMs(block.name, state.input.count, doneAt, now);
+      const next = remaining > 0
+        ? `按当前进度约 ${Math.ceil(remaining / 1000)} 秒后核对下一件，不用重复投料`
+        : !state.fuel && !(furnaceReadings(bot, furnace, block.name).fuel > 0)
+          ? `燃料槽空，未确认炉火；确认停炉且有权收回原料再用 ${furnaceInputTake(cell, state.input)}`
+          : '先核对炉火与进度，不用重复投料';
+      const gained = [...transfer.expected].map(([name, n]) => name + '×' + n).join('、');
+      partialBalance = `入包 ${gained}；输入槽 ${state.input.name}×${state.input.count}；${next}`;
+    }
     if (!parts.length && state.input && !state.output) {
       if (call.item && !call.pick && !call.all && doneAt !== null) {
         rememberTakeMiss(bot, ctx.chests, cell, call.item, now);
@@ -1711,7 +1729,7 @@ export async function takeFromFurnace(
   } finally {
     show.closeWindow(furnace as never, () => furnace.close());
   }
-  const short = await transfer.confirm(before);
+  const short = await transfer.confirm(before, partialBalance);
   ctx.diag?.write({
     lane: 'skill', event: parts.length === 0 ? 'take-none' : 'take-done', taskId: ctx.taskId,
     msg: `${where}:取走 ${parts.length} 个槽(${parts.join('、') || '空'})`,
@@ -2419,7 +2437,14 @@ export async function skillSmelt(
   pinAt?: Anchor,
 ): Promise<string> {
   const input = pickSmeltInput(bot, item);
-  if (!input) throw new SkillBlocked(`包里没有${zhName(item)}${smeltOutputInputHint(bot, item)}`);
+  if (!input) {
+    const cell = pinAt === undefined ? null : resolveAt(bot, pinAt);
+    const seen = cell && ctx.chests?.get?.(dimensionOf(bot), cell)?.furnace?.input;
+    const hint = cell && seen && seen.name === item.replace(/^minecraft:/, '')
+      ? `；上次见输入槽 ${seen.name}×${seen.count}，并非随身；先核对，已停炉且有权收回才用 ${furnaceInputTake(cell, seen)}`
+      : '';
+    throw new SkillBlocked(`包里没有${zhName(item)}${smeltOutputInputHint(bot, item)}${hint}`);
+  }
   // 要烧的那样东西自己不当燃料:同一摞既进输入槽又进燃料槽,账对不上,
   // 而且一句 smelt log 能把要烧的原木先烧光
   if (matchMaterialName(bot.registry, fuelName, input.name)) {

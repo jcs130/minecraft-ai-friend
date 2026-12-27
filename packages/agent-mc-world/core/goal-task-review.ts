@@ -27,7 +27,7 @@ function changes(reports: ReadonlyMap<number, Readback>, review: Review, since: 
     if (id > review.task || report.taskId !== id || report.at > ctx.observedAt || report.at < since
         || !['done', 'partial', 'blocked'].includes(report.kind)) continue;
     for (const step of report.steps ?? []) {
-      if (!step.skill || !['collect','pickup','harvest','take','craft'].includes(step.skill)) continue;
+      if (!step.skill || !['collect','pickup','harvest','fish','take','craft'].includes(step.skill)) continue;
       const effect = step.observedEffect;
       if (!effect?.after.inventory || !effect.before.inventory) continue;
       const craft = step.skill === 'craft';
