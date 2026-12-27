@@ -190,7 +190,7 @@ import {
 import {
   bagStamp, blockedStamp, queueStamp, liveQueueSample, renderQueueProgress, TASK_DELIVERY_HINT,
   renderBagReadout, renderBlockedReadout, renderLastTaskReadout, renderQueueReadout, renderStorageReadout,
-  renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, emptyPlayerSlots, strongerStoredWeaponHint,
+  renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, storageCarryReadout, emptyPlayerSlots, strongerStoredWeaponHint,
 } from './readouts.ts';
 import { LayoutReadWindow, sceneTextView, slotTextView } from './readout-projection.ts';
 import { parseItemCategory, type ItemCategory } from './item-categories.ts';
@@ -7768,13 +7768,23 @@ export class MinecraftWorld implements World {
             feedback:{outcomeKind:'fail_auth_guard',code:'storage_scope_unavailable'}};
           const at=args.at as [number,number,number]|undefined;
           const needle=[args.item,args.query].filter(Boolean).join(' ');
-          const data=this.campStock.recallStorage(scope,needle,at?{x:at[0],y:at[1],z:at[2]}:undefined);
+          const history=this.campStock.recallStorage(scope,needle,at?{x:at[0],y:at[1],z:at[2]}:undefined);
+          const bot=this.bridge.bot;
+          const key=history.lookup && this.campItem(needle);
+          const exactId=key && Object.hasOwn(bot?.registry?.itemsByName??{},key) ? key : undefined;
+          const slots=at && bot && this.bridge.invSynced===true && bot.health>0 && !bot.currentWindow &&
+            !bot.inventory?.selectedItem && inventoryReadConfirmed(bot) ? bot.inventory?.slots : undefined;
+          const carriedNow=storageCarryReadout(history,slots,exactId);
+          const takeHint=carriedNow===null ? '随身数量未知，等背包同步、关窗且光标清空后再核对。'
+            : '随身按物品 ID 合计，含变体。take.count 是追加量，备料只取缺口，够用不取。';
+          const data=carriedNow===undefined ? history : {carriedNow,takeHint,...history};
           if (at && data.lookup) {
             const {matchedInLastWindow:count,openedAt}=data.lookup;
             const note=count===null?'没有这格的开箱读数，数量未知。'
               :'上次开箱 '+(openedAt!==null && Number.isFinite(new Date(openedAt).getTime()) ? new Date(openedAt).toISOString() : '时间未核')+' 匹配 '+count+' 件。';
             return {text:'[箱子历史 '+at.join(',')+'] '+JSON.stringify(needle.trim().slice(0,100))+' '+note
-              +'不计入随身。上下层箱子、旧存入记录不能作现存证明。仅在内容可能变化时重新打开。',data};
+              +'不计入随身。上下层箱子、旧存入记录不能作现存证明。仅在内容可能变化时重新打开。'
+              +(carriedNow===null ? takeHint : carriedNow && exactId ? '本人随身 '+exactId+' ×'+carriedNow.byId[exactId]+'。'+takeHint : ''),data};
           }
           if (!at && needle.trim()) {
             const query=needle.trim().toLowerCase().replace(/^minecraft:/,'');

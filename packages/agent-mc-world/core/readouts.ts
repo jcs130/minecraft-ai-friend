@@ -8,6 +8,7 @@
  * 同一件事两处措辞不同,读起来就像两件事(README「一件事只说一遍」)。
  */
 import type { QueueStatus, BlockedRecord } from './executor.ts';
+import type { CampStockBook } from './camp-stock.ts';
 import { matchItemName, type ChestRecord, type NameRegistry } from './chests.ts';
 import {
   classifyItem, ITEM_CATEGORIES, ITEM_CATEGORY_LABELS, meleeWeaponScore, type ItemCategory,
@@ -26,6 +27,42 @@ import { readDurability, readEnchants, type ItemLike, type EnchantRegistry } fro
 
 export function emptyPlayerSlots(slots:readonly ({count:number}|null|undefined)[]):number[] {
   return Array.from({ length: 36 }, (_, i) => i + 9).filter(i => !slots[i] || slots[i]!.count <= 0);
+}
+
+/** Only the requested cell provides candidate IDs. Never add the old chest,
+ * other floors, deposits, equipment or cursor stack to the current bag. */
+export function storageCarryReadout(
+  history: ReturnType<CampStockBook['recallStorage']>,
+  slots: readonly ({ name: string; count: number } | null | undefined)[] | undefined,
+  exactId?: string,
+) {
+  const at = history.requestedAt;
+  if (!at) return;
+  const ids = new Set<string>();
+  if (history.lookup) {
+    // A fuzzy phrase or custom display name need not be a material ID.
+    if (exactId) ids.add(exactId);
+  } else {
+    const exact = history.containers.find(r => r.relation === 'exact');
+    for (const item of exact?.items ?? []) ids.add(item.id);
+    for (const sample of history.lastSelfDeposits) {
+      if (typeof sample.item === 'string' && sample.invalidatedAt == null &&
+          sample.at.every((n, i) => n === at[i])) ids.add(sample.item);
+    }
+  }
+  if (!ids.size) return;
+  if (!slots || slots.length < 45) return null;
+  const counts = new Map([...ids].map(id => [id, 0]));
+  for (const stack of slots.slice(9, 45)) {
+    if (!stack || stack.count === 0) continue;
+    if (!stack.name || !Number.isSafeInteger(stack.count) || stack.count < 0) return null;
+    if (counts.has(stack.name)) {
+      const total = counts.get(stack.name)! + stack.count;
+      if (!Number.isSafeInteger(total)) return null;
+      counts.set(stack.name, total);
+    }
+  }
+  return {scope:'self' as const, freeSlots:emptyPlayerSlots(slots).length, byId:Object.fromEntries(counts)};
 }
 
 /** Both Java numbering schemes refer to the same stack in the player's own inventory. */
