@@ -282,6 +282,8 @@ interface CombatSessionOptions {
   taskEscaping?: () => boolean;
   /** 已开始的进食占用主手；受击不另起战斗打断消费。 */
   taskEating?: () => boolean;
+  /** Do not start another automatic apple use ahead of the same explicit request. */
+  rescueMealQueued?: () => boolean;
   /** Explicit equipment transaction; release on its own terminal, not on a hit. */
   taskEquipping?: () => boolean;
   /** 主动 attack 已持有身体；被动三格巡检不得把同一场再接管一遍。 */
@@ -539,6 +541,20 @@ export class CombatSession {
   /** 正在打(或正在撤)。执行器的受理回执与 World 的播报口径都看它 */
   get active(): boolean {
     return this.state !== 'idle';
+  }
+
+  /** A pending meal is not carte blanche to abandon a dodge or a hand already
+   * being used. Only an executor-owned emergency request may use this path. */
+  yieldToRescueMeal(bot: Bot, step: SkillCall): boolean {
+    const failedRetreat = this.state === 'retreating'
+      && this.retreatWhy !== 'creeper-fuse' && this.retreatWhy !== 'mc_stop'
+      && (this.retreatHits >= 2 || Date.now() - this.retreatProgressAt >= RETREAT_STALL_MS);
+    if (this.bot !== bot || (this.state !== 'fighting' && !failedRetreat) || this.eating || this.offhandEquipping
+        || (this.meleeEquip && !this.meleeEquip.failed) || step.skill !== 'eat'
+        || this.opts.envBusy() || this.bodyEnded(bot)) return false;
+    const foes = this.scan(bot, this.opts.tuning(), CREEPER_FUSE_ESCAPE_RADIUS + 2);
+    if (this.swellingCreepers(bot, foes).length) return false;
+    return this.standDown(step) !== null;
   }
 
   /** 只在实际交战时允许进攻法术；撤退和 mc_stop 不主动施放。 */
@@ -2418,7 +2434,9 @@ export class CombatSession {
       || now - this.lastSelfHurtAt < 2_500
       || foes.some((foe) => foe.reach < 8 || (RANGED.has(foe.name) && foe.flat < 18))) return false;
     const food = this.combatFood(bot);
-    if (!food) return false;
+    // Ownership is a dispatch decision. Leave the food selector independent
+    // of the executor and keep ordinary hunger recovery available.
+    if (!food || (food.name === 'golden_apple' && this.opts.rescueMealQueued?.())) return false;
     this.lastFoodAttemptAt = now;
     this.eating = true;
     const generation = ++this.supplyGeneration;

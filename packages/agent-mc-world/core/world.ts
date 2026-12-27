@@ -5,7 +5,8 @@ import { installMovementPace, resolveMovementPace } from './movement-pace.ts';
 import { installMiningLimiter, resolveMiningLimits } from './mining-limiter.ts';
 import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts';
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
-import { heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading } from './goal-materials.ts';
+import { registeredPlanks } from './tagged-crafting.ts';
+import { reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -240,7 +241,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -2971,6 +2972,8 @@ export class MinecraftWorld implements World {
     const displayGoal = stockTitleView(goals,readings);
     const materials = snap.invSynced ? [
       goalSpaceText(goalSpaceGaps(goals,inventoryContext)),
+      goalMeasuresText(goalInventoryMeasures(goals,inventoryContext)),
+      toolAlternativeText(heldToolAlternatives(goals,inventoryContext)),
       goalDropLead(supply,snap,goals),
       currentSupplySummary(supply,verified,heldInventory) + pendingBillNote(pendingBills),
       goalStockText(readings, [...supply, ...verified]),
@@ -4275,6 +4278,7 @@ export class MinecraftWorld implements World {
       envBusy: () => this.bodyInhibitReason !== null || (this.reflexes?.envActive ?? false) || Date.now() < this.escapeHoldUntil,
       taskEscaping: () => this.executor?.escaping ?? false,
       taskEating: () => this.executor?.eating ?? false,
+      rescueMealQueued: () => this.executor?.rescueMealQueued ?? false,
       taskEquipping: () => this.executor?.equipping ?? false,
       taskFighting: () => this.executor?.attacking ?? false,
       suspendTasks: (by) => {
@@ -6303,11 +6307,16 @@ export class MinecraftWorld implements World {
     },active.length ? active : this.recentBuildForSupplies(all),this.extensionMaterialNeeds(),bot.registry.itemsByName,
       mode==='reserve'?'reserve':'supply');
     const groups = this.extensionMaterialAlternatives();
-    if (!needs.length && !groups.length) return [];
+    // Dynamic species allocations are for retrieval and protecting real
+    // stacks. Never freeze today's wood species into the revision's bill.
+    const hasPlankCheck=(withStorage || mode==='reserve') && goals.some(g=>g.status!=='paused' && g.plan?.steps.some(s=>s.state==='pending'
+      && s.verify?.some(p=>p.source==='inventory' && p.item==='planks' && p.count.op!=='<=')));
+    if (!needs.length && !groups.length && !hasPlankCheck) return [];
     // ChestBook keys are scoped by actual realm and then the protocol dimension.
     // No disk reads or container opens on this path.
     const stacks = win.items();
     const stock = withStorage ? this.recentMaterialStock() : [];
+    if (hasPlankCheck) reserveMeasuredPlanks(needs,goals,registeredPlanks(bot),stacks,stock);
     for (const ids of groups) {
       const valid = ids.filter(id => Object.hasOwn(bot.registry.itemsByName, id));
       const item = valid.find(id => stacks.some(s => s.name === id && s.count > 0))
@@ -7629,7 +7638,9 @@ export class MinecraftWorld implements World {
           const context=this.goalInventoryContext();
           const heldInventory=heldInventoryChecks(this.goalTable().list,context);
           const gaps=goalSpaceGaps(this.goalTable().list,context);
-          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length) {
+          const measures=goalInventoryMeasures(this.goalTable().list,context);
+          const alternatives=heldToolAlternatives(this.goalTable().list,context);
+          if (rows.length || pending.size || readings.length || heldInventory.length || gaps.length || measures.length || alternatives.length) {
             const out = typeof result === 'string' ? {text:result} : result;
             const projects = this.goalTable().list.flatMap(g=>this.projectEvidence(g, rows, pending) ?? []);
             // Keep the user's original goals, but precede the old plan with live evidence,
@@ -7637,9 +7648,9 @@ export class MinecraftWorld implements World {
             const summary = current ? '施工核对（优先于原计划及受阻时的旧数量）\n'+current+'\n'
               : projects.length ? '施工核对（优先于原计划及受阻时的旧数量）\n' + projects.map(p=>p.summary).join('\n') + '\n' : '';
             const hints=this.goalDepositHints(readings,rows);
-            const stock = [goalSpaceText(gaps),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
+            const stock = [goalSpaceText(gaps),goalMeasuresText(measures),toolAlternativeText(alternatives),goalStockText(readings,rows,8),personalDepositText(hints),goalMaterialsText(rows,12) + pendingBillNote(pending)].filter(Boolean).join('\n');
             return {...out,text:summary + (stock ? stock + '\n' : '') + out.text,
-              data:{...out.data,goalMaterials:rows,...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
+              data:{...out.data,goalMaterials:rows,...(alternatives.length?{heldToolAlternatives:alternatives}:{}),...(measures.length?{goalInventoryMeasures:measures}:{}),...(gaps.length?{goalSpaceGaps:gaps}:{}),...(hints.length?{personalDepositHints:hints}:{}),...(heldInventory.length ? {heldInventory} : {}),...(readings.length ? {goalInventory:readings} : {}),...(projects.length ? {projectReadings:projects.map(({slot,revision,summary})=>({slot,revision,summary}))} : {})}};
           }
           if (current) {
             const out=typeof result==='string' ? {text:result} : result;
@@ -10589,6 +10600,8 @@ export class MinecraftWorld implements World {
       dimension,
       world: this.checkWorld(bot),
       inventoryRegistry: bot.registry?.itemsByName,
+      cursorClear: () => !bot.inventory.selectedItem,
+      plankItems: () => registeredPlanks(bot),
       inventoryReady: () => this.bridge?.invSynced!==false && !bot.currentWindow && inventoryReadConfirmed(bot),
       freeInventorySlots: () => {
         const slots=bot.inventory?.slots;
@@ -10739,7 +10752,8 @@ export class MinecraftWorld implements World {
       if (this.extensionGoalIdentity?.(goal)) continue;
       const pending = new Set<string>();
       const rows = this.currentGoalMaterials(false, [goal], pending);
-      if (pending.size || !carriedSupplyReady(goal,rows)) continue;
+      if (pending.size || !carriedSupplyReady(goal,rows)
+          || goalInventoryMeasures([goal],this.goalInventoryContext()).some(r=>!r.satisfied)) continue;
       // Same synchronous mutation and durable checkpoint as an explicit resume.
       // Do not replay movement, claim a delivery or preempt the active task.
       this.setGoal({resume:goal.slot},undefined,()=>{
@@ -15832,6 +15846,11 @@ export class MinecraftWorld implements World {
         }
       }
     }
+    // A requested recovery item keeps its original task ID. This is not
+    // permission for automatic eating to choose or spend rare supplies.
+    if (this.bridge?.invSynced === true && !this.bodyInhibitReason && !this.reflexes?.envActive
+        && !this.shuttingDown && Date.now() >= this.escapeHoldUntil && !this.restrictedWorld())
+      this.executor?.wakeRescueMeal?.(bot, step => this.combat?.yieldToRescueMeal(bot,step) === true);
     this.autoEatTick(bot);
     this.nutritionTick(bot);
     if(this.cooperationFocus?.pending){

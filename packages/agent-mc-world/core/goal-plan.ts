@@ -95,6 +95,9 @@ export interface GoalProbeContext {
   inventoryReady?(): boolean;
   /** Resolve literal item labels for display. Never a source of counts. */
   inventoryRegistry?: Readonly<Record<string,unknown>>;
+  cursorClear?(): boolean;
+  /** Validated plank tag for this game version, never chest contents or logs. */
+  plankItems?(): readonly string[] | undefined;
   /** Confirmed empty main and hotbar slots only. Not a promise that any particular stack fits. */
   freeInventorySlots?(): number | null;
   equipment?(): EquipmentSample;
@@ -154,7 +157,7 @@ const GOAL_PROBE_SCHEMA = {
     },
     at: VEC3_SCHEMA,
     is: { type: 'string', description: 'block 只收物理方块 id；mc_map 登记用 judgment。' },
-    item: { type: 'string', description: '精确物品 id。inventory 只数包内，equipment 核验指定穿戴槽或副手，item 查区域掉落。均不证明曾领取。' },
+    item: { type: 'string', description: '精确物品 id。仅 inventory 支持 planks 合计木板、free_slots 数背包空格。equipment 查穿戴或副手，item 查掉落，均不证明曾领取。' },
     slot: { type: 'string', enum: gearSlots, description: 'equipment 按 mc_bag 槽名。整套逐槽列条件。' },
     type: { type: 'string', description: 'entity 的精确实体 id。' },
     count: COMPARE_SCHEMA,
@@ -398,6 +401,8 @@ function probeRepairHint(value: unknown, world?: string | null): string {
     hint += '最多 4096 格且须完整加载；地上的物品或当前背包数量都不能证明领取奖励的历史动作。';
   }
   if (source === 'status') {
+    if (Object.hasOwn(objectOf(value)!, 'item') || Object.hasOwn(objectOf(value)!, 'count'))
+      hint += '背包数量用 {"source":"inventory","item":"torch","count":">=1"}，物品按实替换，木板合计填 planks，空格填 free_slots。';
     hint += 'field 只支持 health/food/oxygen/burning；前三项 equals 用非负数或比较式，burning 用布尔值。'
       + 'status 没有装备、任务或副本状态字段。穿戴用 source:"equipment" 和 slot、item。';
   }
@@ -682,6 +687,83 @@ function evidenceResult(verdict: CheckVerdict, text: string): CheckResult {
   return { verdict, text };
 }
 
+/** Two explicit goal-level readings. Neither is an item that can be
+ * transferred. A real registry id (e.g. legacy planks) always takes priority. */
+function inventoryMeasure(ctx: GoalProbeContext, item: string) {
+  if ((item !== 'planks' && item !== 'free_slots') || Object.hasOwn(ctx.inventoryRegistry ?? {}, item)) return;
+  if (item === 'free_slots') return {label:'背包空格', measured:confirmedFreeSlots(ctx)};
+  const label = '随身木板合计';
+  if (ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false || ctx.cursorClear?.() === false) return {label, measured:null};
+  const ids = ctx.plankItems?.();
+  if (!ids?.length) return {label, measured:null};
+  const held = ctx.world.inventory();
+  let total = 0;
+  for (const id of new Set(ids)) {
+    const n = held.get(id) ?? 0;
+    if (!Number.isSafeInteger(n) || n < 0) return {label, measured:null};
+    total += n;
+  }
+  return {label, measured:total};
+}
+
+/** Report the same observation as the checkpoint, including for a blocked
+ * goal. A lower bound is not a demand to manufacture a concrete species. */
+export function goalInventoryMeasures(goals: readonly {slot:number; status?:string; plan:GoalPlan}[], ctx?:GoalProbeContext) {
+  const readings: {slot:number; step:number; item:string; label:string; measured:number|null;
+    test:string; satisfied:boolean; short?:number}[] = [];
+  if (!ctx) return readings;
+  for (const g of goals) {
+    if (g.status === 'paused') continue;
+    for (const [i,s] of (g.plan?.steps ?? []).entries()) {
+      if (s.state !== 'pending') continue;
+      for (const p of s.verify ?? []) {
+        if (p.source !== 'inventory') continue;
+        const row = inventoryMeasure(ctx,p.item);
+        if (!row) continue;
+        readings.push({slot:g.slot, step:i+1, item:p.item, ...row, test:compareText(p.count),
+          satisfied:row.measured!==null && compare(row.measured,p.count),
+          ...(row.measured !== null && p.count.op !== '<=' ? {short:Math.max(0,p.count.n-row.measured)} : {})});
+      }
+    }
+  }
+  return readings;
+}
+
+export function goalMeasuresText(rows: ReturnType<typeof goalInventoryMeasures>) {
+  return rows.slice(0,4).map(r => '#' + r.slot + ' 第' + r.step + '步' + r.label + ' ' +
+    (r.measured ?? '未确认') + '（要' + r.test + (r.short ? '，还差' + r.short : '') + '）').join('、');
+}
+
+/** An alternative is a lead for replanning, never proof of an exact item
+ * (in particular for a promise to deliver a specific tool). */
+export function heldToolAlternatives(goals: readonly {slot:number;status?:string;plan:GoalPlan}[], ctx?:GoalProbeContext) {
+  const rows:{slot:number;requested:string;held:string[]}[]=[];
+  if (!ctx?.inventoryRegistry || ctx.cursorClear?.() === false || ctx.inventoryReady?.() !== true || ctx.world.inventoryReady?.() === false) return rows;
+  let inv:ReadonlyMap<string,number> | undefined;
+  const family = (name:string) => /^(?:wooden|golden|stone|iron|diamond|netherite|copper)_(pickaxe|axe|hoe|shovel|sword)$/u.exec(name)?.[1];
+  for (const g of goals) {
+    if (g.status !== 'blocked') continue;
+    for (const step of g.plan?.steps ?? []) for (const p of step.verify ?? []) {
+      if (step.state !== 'pending' || p.source !== 'inventory' || p.count.op === '<=' || p.count.n <= 0) continue;
+      const kind=family(p.item);
+      if (!kind || !Object.hasOwn(ctx.inventoryRegistry,p.item)) continue;
+      inv ??=ctx.world.inventory();
+      if ((inv.get(p.item) ?? 0) > 0) continue;
+      const held=[...inv].filter(([id,n]) => n>0 && Object.hasOwn(ctx.inventoryRegistry!,id)
+        && id !== p.item && family(id)===kind).map(([id])=>id).slice(0,3);
+      if (held.length) rows.push({slot:g.slot,requested:p.item,held});
+      if (rows.length===2) return rows;
+    }
+  }
+  return rows;
+}
+
+export function toolAlternativeText(rows:ReturnType<typeof heldToolAlternatives>) {
+  if (!rows.length) return '';
+  return rows.map(r=>'#'+r.slot+' 缺'+r.requested+'，随身同类 '+r.held.join('/')).join('；')
+    +'。自用先核实适用性，可 revise 保留原地点和成果要求；指定交付不可替代。';
+}
+
 function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
   if (probe.source === 'block') return evalAssert({ kind: 'at', at: probe.at, is: probe.is }, ctx.world);
   if ((probe.source==='inventory' || probe.source==='equipment') && ctx.inventoryReady?.()===false)
@@ -692,6 +774,11 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
     return evidenceResult(id===probe.item ? 'ok' : 'bad',`${probe.slot}=${id??'空'}（要 ${probe.item}）`);
   }
   if (probe.source === 'inventory') {
+    const measure = inventoryMeasure(ctx,probe.item);
+    if (measure) return measure.measured === null
+      ? evidenceResult('unknown',measure.label + '未确认，等待背包或物品表同步')
+      : evidenceResult(compare(measure.measured, probe.count) ? 'ok' : 'bad',
+          measure.label + ' ' + measure.measured + '（要 ' + compareText(probe.count) + '）');
     return evalAssert({ kind: 'inv', want: [{ item: probe.item, ...probe.count }] }, ctx.world);
   }
   if (probe.source === 'blueprint') {

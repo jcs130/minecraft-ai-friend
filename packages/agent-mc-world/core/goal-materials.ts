@@ -249,6 +249,61 @@ export function goalRequirements(goals: readonly MinecraftGoal[], known:(id:stri
   return [...needs].map(([item,n])=>({item,slots:n.slots,required:Math.max(n.floor,n.planned)}));
 }
 
+/** A plank threshold describes a floor across interchangeable items. Bind
+ * it to real carried stacks first, then known supply leads. Never create
+ * phantom "planks" stacks or charge a specific reservation twice. */
+export function reserveMeasuredPlanks(
+  needs: ReturnType<typeof goalRequirements>, goals: readonly Pick<MinecraftGoal,'slot'|'status'|'plan'>[],
+  ids: readonly string[] | undefined, stacks: readonly {name:string;count:number}[],
+  stock: readonly {item:string;count:number}[],
+) {
+  if (!ids?.length) return;
+  const floors = new Map<number,number>();
+  for (const g of goals) {
+    if (g.status === 'paused') continue;
+    for (const s of g.plan?.steps ?? []) {
+      if (s.state !== 'pending') continue;
+      for (const p of s.verify ?? []) {
+        if (p.source === 'inventory' && p.item === 'planks' && p.count.op !== '<=' && p.count.n > 0)
+          floors.set(g.slot,Math.max(floors.get(g.slot) ?? 0,p.count.n));
+      }
+    }
+  }
+  if (!floors.size) return;
+  const allowed = new Set(ids);
+  const held = new Map<string,number>();
+  const seen = new Map<string,number>();
+  const add = (table:Map<string,number>, id:string, n:number) => {
+    if (allowed.has(id) && Number.isSafeInteger(n) && n>0) table.set(id,(table.get(id) ?? 0)+n);
+  };
+  for (const s of stacks) add(held,s.name,s.count);
+  for (const s of stock) add(seen,s.item,s.count);
+  const assigned = new Map<string,number>();
+  let used=0;
+  const allocate = (id:string,available:number) => {
+    const take=Math.min(available,Math.max(...floors.values())-used);
+    if (take<=0) return;
+    let row=needs.find(n=>n.item===id);
+    if (!row) {row={item:id,required:0,slots:[]}; needs.push(row);}
+    const total=(assigned.get(id) ?? 0)+take;
+    assigned.set(id,total);
+    row.required=Math.max(row.required,total);
+    for (const [slot,n] of floors) if (n>used && !row.slots.includes(slot)) row.slots.push(slot);
+    used+=take;
+  };
+  for (const source of [held,seen]) {
+    // Prefer stacks another exact minimum already protects. Allocate a
+    // shortfall only once, even if the same species also exists in a chest.
+    for (const row of needs) {
+      const n = Math.min(source.get(row.item) ?? 0, row.required - (assigned.get(row.item) ?? 0));
+      if (n<=0) continue;
+      allocate(row.item,n);
+      source.set(row.item,(source.get(row.item) ?? 0)-n);
+    }
+    for (const [name,n] of source) allocate(name,n);
+  }
+}
+
 /** Scope a wait to its own slot. A different pending construction or an extension's
  * preferred material is not evidence for this goal. Stored units are leads, not carried. */
 export function goalSupplyRows(rows: readonly GoalMaterialRow[], slot: number) {
