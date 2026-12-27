@@ -3793,7 +3793,14 @@ export class Executor {
       const rec = book?.latestContents?.(dimensionOf(bot),target) ?? book?.get(dimensionOf(bot),target);
       const explicitSourceOnly = !step.pick && !bot.currentWindow && steps.slice(0,index).every(s=>s.skill==='goto')
         && Array.isArray(step.at) && step.at.length === 3 && step.at.every(Number.isSafeInteger);
+      // An earlier step in a plan can outlast the next furnace unit.
+      if (rec?.furnace && index > 0) continue;
       const remaining = explicitSourceOnly && rec?.name === block.name ? takeMissRemaining(bot,rec,step.item,now) : 0;
+      if (remaining && rec?.furnace) return {
+        proof:'recent-miss', retryAfterMs:remaining, step,
+        text:`刚核对过炉子 (${target.x},${target.y},${target.z})，当时输出槽空。按当时炉火和进度，约 ${Math.ceil(remaining / 1000)} 秒后再核对下一件。`
+          + '未重开、未取物，保留原队列。先做别的，不要重复投料；已有新情况可用 use（不加 open）复查。'
+      };
       if (remaining) return {
         proof:'recent-miss', retryAfterMs:remaining, step,
         text:'刚开窗核对过该箱，未取到 '+step.item+'。未重走或重开，原队列保留。'

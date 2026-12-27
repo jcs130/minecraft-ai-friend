@@ -263,6 +263,46 @@ it('suppresses only a proved empty take until new evidence and prefers the actua
   } finally { r.exec.shutdown(); }
 });
 
+it.each(['furnace', 'smoker', 'blast_furnace'])('coalesces empty takes at a working %s without resetting the clock', name => {
+  vi.useFakeTimers();
+  vi.setSystemTime(100000);
+  const r = rig(), bot = r.bot as never;
+  const book = new ChestBook(null).forRealm('a');
+  const dim = 'overworld', cell = new Vec3(1,64,0);
+  const call = parsed({skill:'take',at:[1,64,0],item:'charcoal',count:6});
+  const now = Date.now(), per = name === 'furnace' ? 10000 : 5000;
+  const state = {input:{name:'birch_log',count:6},fuel:{name:'coal',count:3},output:null};
+  const remember = () => book.rememberFurnace(dim,cell,name,state,now,now+6*per-2000);
+  try {
+    r.bot.blockAt = position => ({name, stateId: registry.blocksByName[name].defaultState, position, boundingBox:'block'});
+    (r.exec as any).chestBook = () => book;
+    remember();
+    const row = book.get(dim,cell);
+    expect(takeMissRemaining(bot,row,'charcoal',now)).toBe(0);
+    rememberTakeMiss(bot,book,cell,'charcoal',now);
+    expect(takeMissRemaining(bot,row,'charcoal',now + 500)).toBe(per - 2500);
+    expect(takeMissRemaining(bot,row,'coal',now)).toBe(0);
+    expect(takeMissRemaining(({...r.bot} as never),row,'charcoal',now)).toBe(0);
+    const approach = parsed({skill:'goto', at:[1,64,1]});
+    expect((r.exec as any).takeEvidenceNote([...approach,...call],now)).toBeNull();
+    for (let n = 1; n <= 3; n++) {
+      vi.setSystemTime(now+n*500);
+      const held = r.exec.submitDetailed(call,'now');
+      expect(held.rejection).toMatchObject({kind:'wait',rule:'take.recent-miss'});
+      expect(held.receipt).toContain('下一件');
+    }
+    expect(takeMissRemaining(bot,row,'charcoal',now+per-2000)).toBe(0);
+    r.bot.game.dimension = 'the_nether';
+    expect(takeMissRemaining(bot,row,'charcoal',now)).toBe(0);
+    r.bot.game.dimension = dim;
+    remember(); // a new window in the same millisecond replaces the old read
+    expect(takeMissRemaining(bot,book.get(dim,cell),'charcoal',now)).toBe(0);
+    rememberTakeMiss(bot,book,cell,'charcoal',now);
+    vi.setSystemTime(now+per-2000);
+    expect(r.exec.submitDetailed(call,'append').accepted).toBe(true);
+  } finally { r.exec.shutdown(); vi.useRealTimers(); }
+});
+
 it('credits only the newer half of a paired container even when the other half used to contain the item', () => {
   vi.useFakeTimers();
   try {
