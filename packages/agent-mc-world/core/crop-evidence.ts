@@ -1,3 +1,5 @@
+import { spareWheat } from './vanilla-food.ts';
+
 /** Pure projections. Read only a visible target (or visible plant above
  * the requested farmland), never estimate readiness from elapsed time. */
 export const CROP_MAX_AGE: Record<string,number>={wheat:7,carrots:7,potatoes:7,beetroots:3};
@@ -31,11 +33,7 @@ export function cropDecision(summary:Record<string,unknown>,heldWheat:()=>{count
     : '未熟。先做附近别的事，别踩跳。'+CROP_SCAN_DISTANCE+'格内成熟会随下一批报告，再核对';
   if (sample.block!=='wheat') return stage+'，'+action+'。';
   const stock=heldWheat();
-  let bag='';
-  if (stock && [stock.count,stock.reserved].every(n=>Number.isSafeInteger(n)&&n>=0)) {
-    const free=Math.max(0,stock.count-stock.reserved);
-    bag='随身小麦'+stock.count+(stock.reserved?'，目标预留'+stock.reserved:'')+
-      (free<3?'，另做一份还差'+(3-free):'，余量够一份原料')+'。';
-  }
+  const balance=stock && spareWheat(stock.count,stock.reserved);
+  const bag=balance ? balance.stock+'，'+balance.gap+'。' : '';
   return stage+'，'+action+'。'+bag+'原版面包用3小麦 craft，勿烧小麦；以本服配方为准。';
 }

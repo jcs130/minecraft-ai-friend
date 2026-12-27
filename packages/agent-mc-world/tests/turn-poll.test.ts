@@ -533,3 +533,43 @@ test('yield identical read-only completions only across safe consecutive rounds'
   assert.equal(ask(11,'b','suggest','other'),'normal');
   assert.equal(ask(11,'b','suggest','other'),'normal');
 });
+
+test('a completed full page of blind sites is a repeatable read scope, never a declaration of empty blocks',()=>{
+  const scope={scope:'session',world:'custom'}, at=[1,70,0], args={mode:'sites',detail:'full',sites:[at]};
+  const data={kind:'sites',source:'client-visible-world',status:'partial',world:{key:'custom'},frame:{feet:[40,72,0]},
+    coverage:{requestedSites:1,unknownTargets:1,observedTargets:0,remainingCount:0},sites:[{at,target:null}]};
+  const read=(extra={},request={})=>repeatReadKey('r','mc_observe',{...args,...request},{data:{...data,...extra}},scope);
+  const key=read();
+  assert.ok(key);
+  assert.equal(key,read({observedAt:'different'}));
+  assert.notEqual(key,read({frame:{feet:[41,72,0]}}));
+  for(const extra of [{status:'complete'},{sites:[]},{sites:[{at,target:{block:'air'}}]},{sites:[{at:[0,0,0],target:null}]},
+    {world:{key:'second'}},{coverage:{...data.coverage,remainingCount:1}},{frame:null},{next_safe_read:{}},{next_cursor:'x'}])
+    assert.equal(read(extra),undefined);
+  assert.equal(read({},{cursor:'c'}),undefined);
+  assert.equal(read({},{mode:'summary'}),undefined);
+  assert.equal(repeatReadKey('r','mc_observe',args,{data,failed:true},scope),undefined);
+});
+
+test('a blind full site check can measure travel only on the same live approach',()=>{
+  const at=[1,70,0], args={mode:'sites',detail:'full',sites:[at]};
+  const data={kind:'sites',source:'client-visible-world',status:'partial',observedAt:new Date(10000).toISOString(),
+    world:{key:'custom'},frame:{feet:[40,72,0]},coverage:{requestedSites:1,unknownTargets:1,observedTargets:0,remainingCount:0},
+    sites:[{at,target:null}]};
+  const sample=(x:number,opts={},queue={},active={},patch={})=>travelPoll('r','mc_observe',{...args,...patch},
+    {data:{...data,frame:{feet:[x,72,0]},...opts}},
+    ()=>({...q,...queue,running:{...q.running,skill:'goto',pos:{x,y:72,z:0},...active}}),10000);
+  const a=sample(40), b=sample(29);
+  assert.ok(a && b);
+  assert.equal(a.key,b.key);
+  assert.ok(b.progress>a.progress);
+  assert.equal(sample(41)?.progress,a.progress);
+  assert.notEqual(a.key,sample(40,{},{},{id:2})?.key);
+  for(const extra of [{world:{key:'other'}},{next_safe_read:{}},{sites:[{at,target:{block:'grass_block'}}]},
+    {observedAt:new Date(0).toISOString()},{frame:{feet:[-120,72,40]}}])assert.equal(sample(40,extra),undefined);
+  assert.equal(sample(40,{},{hold:'combat'}),undefined);
+  assert.equal(sample(40,{},{},{skill:'flee'}),undefined);
+  assert.equal(sample(40,{},{},{travel:{dimension:'custom',destination:[10,70,30]}}),undefined);
+  assert.equal(sample(40,{},{},{},{cursor:'a'}),undefined);
+  assert.equal(sample(4),undefined);
+});

@@ -7235,8 +7235,15 @@ export class MinecraftWorld implements World {
               this.lastObserveAnchor = anchorTuple ?? currentBotAnchor;
             }
             const fullData = next ? { ...data, next_safe_read: { ...next, detail } } : data;
+            // Completion of a read is different from visibility of the targets.
+            // Keep all neighbour/footing evidence, even when every target is null.
+            const sites = parsed.mode === 'sites' && Array.isArray(data.sites) ? data.sites : [];
+            const siteCheck = !hasCursor && !next && !data.next_cursor && sites.length && sites.every(site=>site?.target===null)
+              ? '这'+sites.length+'个目标都未看清，未知不等于空气或不可达。原地重查无益。安全时侧移取得视线；若已在赶路，等回执后再查。'
+              : undefined;
             if (!hasCursor && unchanged && previous && nextFullRepeat >= 2) {
               const compactText = {
+                ...(siteCheck ? {siteCheck} : {}),
                 status: 'reused',
                 reused: true,
                 mode: parsed.mode,
@@ -7271,7 +7278,12 @@ export class MinecraftWorld implements World {
               };
               return reply(fullData, false, readout, compactBlind);
             }
-            return reply(fullData, false, readout, compactFullObserveForText(fullData, compactReadout));
+            const presented = compactFullObserveForText(fullData, compactReadout);
+            if (siteCheck) {
+              const visible = {siteCheck,...presented};
+              if (JSON.stringify(visible).length <= SPATIAL_TOOL_TEXT_CAP) return reply(fullData,false,readout,visible);
+            }
+            return reply(fullData,false,readout,presented);
           }
           if (!hasCursor) {
             this.consecutiveObserveCount = nextTotal;

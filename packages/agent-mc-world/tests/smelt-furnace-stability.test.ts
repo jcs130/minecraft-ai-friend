@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { Vec3 } from 'vec3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { furnaceDoneAt, furnaceReadings, trackWindowProps } from '../core/containers.ts';
+import { rememberWindow, furnaceDoneAt, furnaceReadings, trackWindowProps } from '../core/containers.ts';
 import { pickSmeltInput, skillSmelt, skillTakeAt } from '../core/skills-container.ts';
 import { matchMaterialName } from '../core/chests.ts';
 import { skillUse } from '../core/skills-interact.ts';
@@ -536,4 +536,54 @@ it('still accepts confirmed ignition with an empty bucket returned by the suppli
   const text=await skillSmelt(rig.bot as never,'beef',2,'lava_bucket',rig.ctx as never,rig.at);
   expect(text).toContain('核实投入');
   expect(rig.putInput).toHaveBeenCalledTimes(1);
+});
+
+describe('food recovery without silently choosing a server recipe', () => {
+  it.each(['wheat','rotten_flesh'])('reports unconfirmed %s from occupied slots without another ignition instruction', input => {
+    const rig=makeFurnaceRig([]);
+    const win={ id:31, title:'Furnace', slots:[makeItem(input,3),makeItem('coal',12),null], fuel:0, progress:0 };
+    const receipt=rememberWindow(rig.bot as never,rig.ctx as never,{x:1,y:64,z:3},'furnace',win as never);
+    expect(receipt).toContain('原版');
+    expect(receipt).toContain('"item":"'+input+'"');
+    expect(receipt).toContain('煤炭×12');
+    expect(receipt).not.toContain('装料点火');
+    expect(receipt).toMatch(input==='wheat'?/工作台.*bread/:/腐肉.*熟肉/);
+    expect(rig.putInput).not.toHaveBeenCalled();
+    expect(rig.putFuel).not.toHaveBeenCalled();
+  });
+
+  it.each(['wheat','rotten_flesh'])('reports a recipe mismatch only after a real no-progress trial with %s',async item=>{
+    const rig=makeFurnaceRig([[item,3],['coal',2]]);
+    const request=skillSmelt(rig.bot as never,item,3,'coal',rig.ctx as never,rig.at);
+    await expect(request).rejects.toThrow(/原版.*本服/);
+    expect(rig.putInput).toHaveBeenCalledOnce();
+    expect(rig.furnaceWindow.inputItem()?.name).toBe(item);
+  });
+
+  it.each(['cod','wheat'])('respects live positive progress for %s, including custom recipes', input=>{
+    const rig=makeFurnaceRig([]);
+    const win={id:44,title:'Furnace',slots:[makeItem(input,2),makeItem('coal',7),null],fuel:0.86,progress:0.51};
+    const text=rememberWindow(rig.bot as never,rig.ctx as never,{x:1,y:64,z:3},'furnace',win as never);
+    expect(text).not.toMatch(/原版|装料点火|收回/);
+    expect(text).toContain('进度');
+  });
+
+  it('leaves an empty furnace eligible for loading',()=>{
+    const rig=makeFurnaceRig([]);
+    const text=rememberWindow(rig.bot as never,rig.ctx as never,{x:1,y:64,z:3},'furnace',
+      {id:45,title:'Furnace',slots:[null,null,null]} as never);
+    expect(text).toContain('装料点火');
+  });
+  it.each([[0,3,'可用3'],[2,3,'还差2'],[0,1,'还差2']] as const)(
+    'uses the confirmed post-close total less %s reserved units when recovering %s raw wheat',async(floor,n,expected)=>{
+      const rig=makeFurnaceRig([],{input:{name:'wheat',count:n}});
+      const takeInput=vi.fn(async()=>{rig.setCurInput(null);rig.changeCarried('wheat',n)});
+      Object.assign(rig.furnaceWindow,{takeInput});
+      const result=await skillTakeAt(rig.bot as never,{skill:'take',at:rig.at,item:'wheat',count:n},
+        {...rig.ctx,materialFloor:()=>floor} as never);
+      expect(takeInput).toHaveBeenCalledOnce();
+      expect(result).toContain('仅取回原料');
+      expect(result).toContain(expected);
+      expect(result.includes('"item":"bread"')).toBe(n-floor>=3);
+    });
 });

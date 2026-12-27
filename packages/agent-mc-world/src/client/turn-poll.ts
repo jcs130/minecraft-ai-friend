@@ -55,6 +55,29 @@ function fresh(at: unknown, now: number) {
   return Number.isFinite(now) && typeof at === 'number' && at <= now + 1000 && at >= now - 5000;
 }
 
+// A complete page can have zero visible targets. Keep this narrow exception
+// separate from ordinary full reads: neighbouring cells can still be useful,
+// and a poll key never suppresses or replaces the original observation.
+function blindPage(args: Dict, data?: Dict) {
+  if (args.mode !== 'sites' || args.detail !== 'full' || args.cursor != null
+    || data?.source !== 'client-visible-world' || data.kind !== 'sites' || data.status !== 'partial'
+    || data.next_safe_read != null || data.next_cursor != null) return;
+  const coverage = object(data.coverage), world = object(data.world)?.key;
+  const feet = object(data.frame)?.feet;
+  const requested = args.sites, sites = data.sites;
+  if (typeof world !== 'string' || !world.trim() || !Array.isArray(feet) || feet.length !== 3
+    || !feet.every(Number.isSafeInteger) || !Array.isArray(requested) || requested.length === 0
+    || !Array.isArray(sites) || sites.length !== requested.length
+    || coverage?.requestedSites !== sites.length || coverage.unknownTargets !== sites.length
+    || coverage.observedTargets !== 0 || coverage.remainingCount !== 0) return;
+  for (let i=0;i<sites.length;i++) {
+    const target = object(sites[i]), at = target?.at, cell = requested[i];
+    if (target?.target !== null || !Array.isArray(at) || !Array.isArray(cell) || cell.length !== 3 || at.length !== 3
+      || !at.every((n,j)=>Number.isSafeInteger(n) && n===cell[j])) return;
+  }
+  return {world, feet, requested};
+}
+
 function validScope(run: string, scope?: TurnPollScope): scope is TurnPollScope & {world:string} {
   return [run, scope?.scope, scope?.world].every(v => typeof v === 'string' && v.trim().length > 0);
 }
@@ -115,12 +138,16 @@ function createPollChecks(sha256:(data:string)=>string) {
   function travelPoll(run: string, name: string, args: Dict, reply: {
     failed?: boolean; data?: unknown; meta?: unknown;
   }, readQueue: () => unknown, now = Date.now()) {
-    if (!run || reply.failed || args.detail === 'full' || args.cursor != null) return;
+    if (!run || reply.failed || args.cursor != null) return;
     const data = object(reply.data);
+    const blind = name === 'mc_observe' ? blindPage(args, data) : undefined;
+    if (args.detail === 'full' && !blind) return;
     let fingerprint: unknown;
     if (name === 'mc_queue') {
       if (args.taskId != null || data?.protocol !== 'agent-mc/task-queue-read/v1') return;
       fingerprint = data.last;
+    } else if (blind) {
+      fingerprint = ['blind-sites', canonical(args)];
     } else if (name === 'mc_observe') {
       if (data?.changed !== false || data.next_safe_read || data.next_cursor || data.status === 'invalid_arguments') return;
       fingerprint = [args, data.query_anchor];
@@ -151,6 +178,17 @@ function createPollChecks(sha256:(data:string)=>string) {
       return { key, progress: count.done };
     }
     if (!travel?.dimension) return;
+    if (blind) {
+      // Do not treat a distant, unrelated order or a stale position as
+      // progress towards the inspected cells. The host still needs two
+      // samples of this exact step and an improvement in distance.
+      if (active.skill !== 'goto' || travel.dimension !== blind.world || !validTarget(target)
+        || typeof data?.observedAt !== 'string' || !fresh(Date.parse(data.observedAt), now)
+        || !pos || typeof pos.x !== 'number' || typeof pos.z !== 'number'
+        || Math.hypot(pos.x-blind.feet[0],pos.z-blind.feet[2]) > 3
+        || !blind.requested.every(at=>Math.hypot(at[0]-target[0]!,at[2]-target[target.length-1]!)<=3
+          && (target.length===2 || Math.abs(at[1]-target[1]!)<=3))) return;
+    }
     return distancePoll([run, active.id, active.stepIndex, travel.dimension, target, queue.waiting, fingerprint], target, pos);
   }
 
@@ -158,9 +196,11 @@ function createPollChecks(sha256:(data:string)=>string) {
   // original observations and every changed field remain available to the host.
   function repeatReadKey(run:string,name:string,args:Dict,reply:{failed?:boolean;data?:unknown},
     scope?:TurnPollScope) {
-    if (!run || name!=='mc_observe' || reply.failed || !scope?.world?.trim() || !scope.scope
-      || (args.detail ?? 'summary')!=='summary' || args.cursor!=null) return;
+    if (!run || name!=='mc_observe' || reply.failed || !scope?.world?.trim() || !scope.scope || args.cursor!=null) return;
     const data=object(reply.data), anchor=data?.query_anchor;
+    const blind=blindPage(args,data);
+    if (blind && blind.world===scope.world) return observationKey(run,scope,args,blind.feet);
+    if ((args.detail ?? 'summary')!=='summary') return;
     if (!data || (data.detail ?? 'summary')!=='summary' || data.next_safe_read!=null || data.next_cursor!=null
       || !['complete','partial','unchanged','throttled','reused','ok'].includes(String(data.status))
       || !Array.isArray(anchor) || anchor.length!==3 || !anchor.every(Number.isSafeInteger)) return;
