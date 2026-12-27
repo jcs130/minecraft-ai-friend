@@ -250,6 +250,8 @@ export interface SkillContext {
   progressDetail?: () => string;
   /** Structured evidence for the current step; observations never certify the Agent's goal. */
   recordObservation?: (value: Record<string, unknown>) => void;
+  /** Confirmed positions of this manual build step only. Never a placement shortcut. */
+  manualBuildCells?: Set<string>;
   /** 常驻规矩(mc_policy;World 持有并落盘)。技能只读它,改由工具面走 */
   policy?: {
     get(): PolicySettings;

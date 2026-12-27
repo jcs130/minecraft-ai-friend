@@ -409,12 +409,14 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     const reason = guard.mismatch(cell, material);
     if (reason) throw new SkillBlocked(`${cellText(cell)} ${reason}，未用当前手持物施工`, [], 'local', 'target-not-ready');
   };
+  const receipts = !options && !call.temporary && !call.dryRun ? ctx.manualBuildCells : undefined;
   const classify = () => {
     const todo: BuildSpot[] = [];
     /** 开工前就定了局的那些格:一处一句,给逐处回报用 */
     const settled = new Map<string, string>();
     // 已经是目标方块（且状态几何匹配）的格计为已完成；同材质但朝向/半砖形态不符的不算已完成。
     let already = 0;
+    let prior = 0;
     let occupied = 0;
     let unloaded = 0;
     for (const s of spots) {
@@ -431,7 +433,10 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       if (!b) { unloaded++; settled.set(cellKeyOf(s.cell), '区块没加载'); }
       else if (matchesExistingTarget(s.cell, b)) {
         already++;
-        settled.set(cellKeyOf(s.cell), `本来就是${label}`);
+        const key = cellKeyOf(s.cell);
+        const verified = receipts?.has(key);
+        if (verified) prior++;
+        settled.set(key, verified ? `本步前段已确认${label}` : `本来就是${label}`);
       }
       else if (!call.dryRun && (isReplaceableClutter(b.name) || (!call.temporary && isAutoClearableBuildCell(bot, ctx, s.cell, b, options)))) {
         clearFirstCells.add(cellKeyOf(s.cell));
@@ -446,7 +451,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
       }
       else todo.push(s);
     }
-    return { todo, already, occupied, unloaded, settled };
+    return { todo, already, prior, occupied, unloaded, settled };
   };
   const first = classify();
   const skippedNote = skipped.size
@@ -459,6 +464,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     catch { return ''; } // A failed recheck must not turn a completed placement into a retry.
   };
   const unconfirmed = (placed: number) => Math.max(0, cells.length - first.already - placed);
+  const progressNote = (placed: number) => first.prior
+    ? `（其余已有${first.already - first.prior}格，前段确认${first.prior}格，本段新增${placed}格，本步确认${first.prior + placed}格，未确认${unconfirmed(placed)}格）`
+    : `（已有${first.already}格，新增${placed}格，未确认${unconfirmed(placed)}格）`;
   const report = (effect: BuildObservation['effect'], placedCells?: number) => {
     if (context && guard && effect === 'blocked' && !first.todo.length && occupiedTargets.length) {
       try {
@@ -468,6 +476,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     if (!options) recordBuild(ctx, {
       kind: 'build', mode: call.temporary ? 'temporary' : 'manual', effect,
       alreadyCells: first.already, ...(placedCells !== undefined ? { placedCells } : {}),
+      ...(first.prior ? { priorMatchedCells: first.prior } : {}),
       ...(effect === 'placed' && placedCells !== undefined
         ? { requestedCells: cells.length, unconfirmedCells: unconfirmed(placedCells) } : {}),
       ...(context ? { project: context.project } : {}),
@@ -512,6 +521,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     if (first.already === eligible.length) {
       if (skipped.size) ctx.partial?.(skippedNote);
       report('already_matched', 0);
+      if (first.prior) return `${label}复查${progressNote(0)}${projectNote()}`;
       if (skipped.size) return `符合设计的 ${first.already} 格已有${label}，本次新增 0 格${projectNote()}`;
       return (one ? `${cellText(cells[0])} 本来就是${label}` : `${spanText}已经都是${label}了`) + `，本次新增 0 格${projectNote()}`;
     }
@@ -528,12 +538,15 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     // 标出回读时刻，便于区分稍后核验得到的新读数。
     report('blocked', 0);
     throw new SkillBlocked(
-      `一块都没放上:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})${projectNote()}`,
+      `${first.prior ? `本段未放置${progressNote(0)}` : '一块都没放上'}:${spanText}没有一格空着(${bits.join(',')}${occupiedBrief};读于 ${ctx.clock?.(Date.now()) ?? new Date().toISOString().slice(11, 19)})${projectNote()}`,
       one && first.occupied > 0
         ? [...blockers, ...singlePlaceScene(bot, cells[0], call.material)] : blockers,
     );
   }
-  if (stock() === 0) throw new SkillBlocked(`包里没有${label}`, [], 'local', 'resource-unavailable');
+  if (stock() === 0) {
+    if (first.prior) report('blocked', 0);
+    throw new SkillBlocked(`包里没有${label}${first.prior ? progressNote(0) : ''}`, [], 'local', 'resource-unavailable');
+  }
 
   const total = first.todo.length;
   const remaining = new Map(first.todo.map((s) => [cellKeyOf(s.cell), s]));
@@ -885,6 +898,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
                   verifyPlacementScope();
                   if (guard) assertProject(c, bot.heldItem?.name ?? item.name);
                 });
+              if (landed && receipts && stillInScope()) receipts.add(key);
             } finally {
               await permit.finish(landed);
             }
@@ -1010,6 +1024,9 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
                 if (reason) throw new SkillBlocked(reason);
               }
             });
+          // A sent click can be confirmed after suspension. Remember only the scoped readback;
+          // cancellation still blocks every subsequent action, and resume checks the live cell again.
+          if (landed && receipts && stillInScope()) receipts.add(key);
           const actual = landed && temporaryProof ? blockAtCell(bot, c) : null;
           if (actual) recordTemporaryScaffold(bot, temporaryProof, actual);
         } finally {
@@ -1121,7 +1138,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   };
   const notes: string[] = [];
   if (call.temporary) notes.push('临时支撑：只登记本次有放置证据的实心方块；用完移到稳定地面后 cleanup，已有方块不接管');
-  if (first.already > 0) notes.push(`${first.already} 格本来就是${label},跳过`);
+  if (first.already > 0 && !first.prior) notes.push(`${first.already} 格本来就是${label},跳过`);
   if (first.occupied > 0) notes.push(`${first.occupied} 格被别的方块占着,跳过`);
   if (first.unloaded > 0) notes.push(`${first.unloaded} 格区块没加载`);
   const frame = portalFrameTally(bot, call.material, [...stuck.keys()]);
@@ -1139,7 +1156,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     // 床/门这类占两格的:她从快照里看不到"哪儿有连续两格空位",把附近够用的位置报出来
     const fp = footprintOf(bot, call.material);
     const scene = fp === 'single' ? [] : footprintScene(bot, first.todo[0].cell, call.material, fp);
-    throw new SkillBlocked(`一块都没放上:${halt}${tail}`, [...spotLines, ...scene],
+    const stopped = first.prior ? `本段未确认新放置${progressNote(0)}` : '一块都没放上';
+    throw new SkillBlocked(`${stopped}:${halt}${tail}`, [...spotLines, ...scene],
       haltCode === 'resource-unavailable' || haltCode === 'placement-retry-cached' || sentPlacements.size === 0
         ? 'local' : 'server', haltCode);
   }
@@ -1147,7 +1165,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
   // concurrent pickups and creative mode can all invalidate subtraction.
   const balance = inventoryReadConfirmed(bot) && !bot.currentWindow && !bot.inventory.selectedItem
     ? `包里还有 ${stock()} 个` : '余量待背包同步';
-  const progress = `（已有${first.already}格，新增${placed}格，未确认${unconfirmed(placed)}格）`;
+  const progress = progressNote(placed);
   // 缺口以 remaining 中计划放置但未完成的格计；原已存在的目标方块不计缺口。
   const gap = [...remaining.values()].map((s) => cellText(s.cell));
   // Occupied and unloaded cells never entered the placement queue, so an
@@ -1165,7 +1183,7 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
     ].filter(Boolean).join('；'));
   }
   report('placed', placed);
-  if (listed) return `放上了 ${placed}/${cells.length} 处${progress};${label}${balance};${spotLines.join(';')}${tail}`;
+  if (listed) return `${first.prior ? '续建' : `放上了 ${placed}/${cells.length} 处`}${progress};${label}${balance};${spotLines.join(';')}${tail}`;
   const along = shape ? `沿${SHAPE_ZH[shape]}` : '';
   if (halt) return `${one ? '' : along}放了 ${placed}/${total} 块${label}${one ? '' : progress},停在:${halt};${balance}${tail}`;
   if (!one && unconfirmed(placed)) return `${along}放了 ${placed} 块${label}${progress};${balance}${tail}`;

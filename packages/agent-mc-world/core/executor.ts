@@ -1776,6 +1776,8 @@ interface QueuedTask {
   interrupted?: number | null;
   /** Only the most recent, in-flight recipe. No bot reference or inferred achievement. */
   craftBaseline?: CraftBaseline;
+  /** One interrupted manual build step. Resume still reads each target in the current world. */
+  buildBaseline?: Omit<CraftBaseline, 'item' | 'before'> & { cells: Set<string> };
   /**
    * 挂起那一刻正在跑的那一步(1 起)与它的计数进度。只有 `suspend()` 冻的断点有,
    * 步边界冻结时没有步在跑。续做的 collect 按它扣掉已挖的数(见 resumedCollect),
@@ -5772,6 +5774,7 @@ export class Executor {
       resumeFrom: boundary ?? (idem ? t.stepIndex : t.stepIndex + 1),
       interrupted: boundary !== null || idem ? null : t.stepIndex,
       craftBaseline: t.craftBaseline?.index === t.stepIndex ? t.craftBaseline : undefined,
+      buildBaseline: t.buildBaseline?.index === t.stepIndex ? t.buildBaseline : undefined,
       progress: boundary !== null ? t.progress : { step: t.stepIndex + 1, count: t.count },
       // 已经做掉的步跟着任务走:重建 ctx 会丢,重跑会报假失败
       absorbed: t.absorbed,
@@ -7233,7 +7236,20 @@ export class Executor {
           let skillResult: string;
           try {
             siteChecks.delete(i);
-            const runContext: SkillContext = run.skill === 'craft'
+            let buildCells: Set<string> | undefined;
+            if (run.skill === 'build' && !('blueprint' in run) && !run.dryRun && !run.temporary) {
+              const prior = task.buildBaseline;
+              const revision = readWorldIdentity(bot).revision;
+              if (!prior || prior.index !== i || prior.epoch !== flag.epoch ||
+                  prior.inventory.deref() !== bot.inventory || prior.revision !== revision ||
+                  !effectDimension || prior.dimension !== effectDimension) {
+                task.buildBaseline = {index:i, epoch:flag.epoch, inventory:new WeakRef(bot.inventory),
+                  dimension:effectDimension, revision, cells:new Set()};
+              }
+              buildCells = task.buildBaseline?.cells;
+            }
+            const runContext: SkillContext = buildCells ? {...ctx, manualBuildCells:buildCells}
+              : run.skill === 'craft'
               ? {...ctx, noteCraftAttempt: (item, before) => {
                   task.craftBaseline = {index: i, item, before, inventory: new WeakRef(bot.inventory),
                     epoch: flag.epoch, dimension: worldDimensionOf(bot), revision: readWorldIdentity(bot).revision};

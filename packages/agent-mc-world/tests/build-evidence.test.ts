@@ -64,6 +64,33 @@ it('measures the expanded line and skips dormant or remote sites without denying
   expect(record.mock.lastCall?.[0]).not.toHaveProperty('project');
 });
 
+it('reconciles a resumed placement as a subset of matching cells without crediting unrelated blocks', async () => {
+  const {bot,ctx,record} = rig();
+  const call = {skill:'build' as const,material:'cobblestone',anchors:[[-670,64,0],[-669,64,0]] as PositionXYZ[]};
+  const resumed = {...ctx,manualBuildCells:new Set(['-670,64,0','-668,64,0'])};
+  const result = await skillBuild(bot, call, resumed);
+  expect(result).toContain('其余已有1格，前段确认1格，本段新增0格，本步确认1格，未确认0格');
+  expect(record.mock.lastCall?.[0]).toMatchObject({alreadyCells:2,priorMatchedCells:1,placedCells:0});
+  expect(bot.placeBlock).not.toHaveBeenCalled();
+  const fresh = await skillBuild(bot,call,ctx);
+  expect(fresh).not.toContain('前段确认');
+  expect(record.mock.lastCall?.[0]).not.toHaveProperty('priorMatchedCells');
+});
+
+it('does not carry credit past a changed cell or into a dry run or temporary placement', async () => {
+  const {bot,ctx,record} = rig('stone');
+  const resumed = {...ctx,manualBuildCells:new Set(['-670,64,0'])};
+  const call = {skill:'build' as const, material:'cobblestone',anchors:[[-670,64,0]] as PositionXYZ[]};
+  await expect(skillBuild(bot,call,resumed)).rejects.toThrow(/占格|一块都没放/);
+  expect(record.mock.lastCall?.[0]).toMatchObject({alreadyCells:0});
+  expect(record.mock.lastCall?.[0]).not.toHaveProperty('priorMatchedCells');
+  const next = rig();
+  for (const extra of [{dryRun:true},{temporary:true}]) {
+    await skillBuild(next.bot,{...call,...extra},{...next.ctx,manualBuildCells:new Set(['-670,64,0'])});
+    expect(next.record.mock.lastCall?.[0]).not.toHaveProperty('priorMatchedCells');
+  }
+});
+
 it('identifies grass after a material edit, preserving review and clearance barriers', async () => {
   const {bot,ctx,record} = rig('grass_block');
   await expect(skillBuildBlueprint(bot,{skill:'build',blueprint:'tower'},ctx)).rejects.toThrow(/版本 v1.*先核实原地改造权限/);
@@ -72,8 +99,9 @@ it('identifies grass after a material edit, preserving review and clearance barr
   expect(bot.placeBlock).not.toHaveBeenCalled();
 });
 
-it.each(['adjacent','different design','unavailable readback','mixed project'])('allows manual placement and reports only the new cell (%s)', async scenario => {
-  const {bot,ctx,record,desk,site} = rig();
+it.each(['adjacent','different design','unavailable readback','mixed project','suspended in flight','world changed'])('allows manual placement and reports only the new cell (%s)', async scenario => {
+  const {bot,ctx,record,desk,site,client} = rig();
+  let suspended = false;
   if (scenario !== 'adjacent') {
     Object.assign(desk, {recentBuildKey: () => site.key});
     site.anchor = [-682,64,0];
@@ -100,9 +128,27 @@ it.each(['adjacent','different design','unavailable readback','mixed project'])(
       expect(ref.position.plus(face)).toEqual(target);
       item.count--;
       if (scenario === 'unavailable readback') desk.get = () => { throw new Error('desk unavailable'); };
+      if (scenario === 'world changed') client.emit('respawn', {worldName:'test:next'});
+      suspended = scenario === 'suspended in flight' || scenario === 'world changed';
     }),
   });
-  const text = await skillBuild(bot, {skill:'build',material:'cobblestone',shape:'line',anchors:[[-671,64,0],[-670,64,0]]},ctx);
+  const manualBuildCells = new Set<string>();
+  const perform = () => skillBuild(bot, {skill:'build',material:'cobblestone',shape:'line',anchors:[[-671,64,0],[-670,64,0]]},
+    {...ctx,manualBuildCells,aborted:() => suspended});
+  if (scenario === 'suspended in flight' || scenario === 'world changed') {
+    await expect(perform()).rejects.toThrow('aborted');
+    expect([...manualBuildCells]).toEqual(scenario === 'world changed' ? [] : ['-670,64,0']);
+    expect(record).not.toHaveBeenCalled();
+    if (scenario === 'suspended in flight') {
+      suspended = false;
+      expect(await perform()).toContain('前段确认1格，本段新增0格');
+      expect(record.mock.lastCall?.[0]).toMatchObject({alreadyCells:2,priorMatchedCells:1,placedCells:0});
+    }
+    expect(bot.placeBlock).toHaveBeenCalledTimes(1);
+    return;
+  }
+  const text = await perform();
+  expect([...manualBuildCells]).toEqual(['-670,64,0']);
   expect(text.includes('[-670,64,0] 设计为 minecraft:torch')).toBe(scenario === 'different design');
   if (scenario === 'mixed project') expect(text).toContain('跳过不符主体的 1 格');
   expect(bot.placeBlock).toHaveBeenCalledTimes(1);
