@@ -2,6 +2,7 @@ import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
 import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, sourceStillMissing, unresolvedOutput } from './goal-output.ts';
 import { diffBlueprint } from './blueprint-plan.ts';
+import { matchesObservedBlock } from './block-evidence.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
 import { GEAR_SLOT_INDEX } from './gear-slots.ts';
 import { normalizeLegacyMcZhText, zhName } from './names.ts';
@@ -702,9 +703,9 @@ export function taskMilestoneProgress(
             return !compare(from,probe.count)&&compare(to,probe.count);
           }
           if (probe.source==='block') {
-            const key=probe.is.replace(/^minecraft:/,'');
+            const before=e.before.target?.name, after=e.after.target?.name;
             return e.changed.target===true && !!e.at && e.at.every((v,i)=>v===probe.at[i]) &&
-              !!e.before.target && e.before.target.name!==key && e.after.target?.name===key;
+              !!before && !!after && !matchesObservedBlock(probe.is,before) && matchesObservedBlock(probe.is,after);
           }
           return false;
         }))continue;
@@ -1069,7 +1070,7 @@ export function milestoneLabel(plan: GoalPlan, summary=goalPlanSummary(plan)): s
   if (!reported) return summary.completed+'/'+summary.total;
   const checked=summary.completed-reported;
   return summary.completed===summary.total
-    ? '实测'+checked+' 自评'+reported+' 共'+summary.total+'（待结案核验）'
+    ? '实测'+checked+' 自评'+reported+' 共'+summary.total
     : summary.completed+'/'+summary.total+'（含自评'+reported+'）';
 }
 

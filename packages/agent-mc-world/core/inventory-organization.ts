@@ -21,6 +21,9 @@ export interface InventoryDisposition {
   pick?: string;
 }
 
+// A capacity hint should not silently suggest a full sort after repairing two tools.
+export const REPAIR_FOR_SPACE = 'organize {"repair":true,"sort":false}';
+
 export interface InventoryOrganization {
   target?: 'inventory' | 'open';
   includeHotbar?: boolean;

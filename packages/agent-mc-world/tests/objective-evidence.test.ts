@@ -109,3 +109,14 @@ it('keeps a dedicated walk independent from an inherited mixed prerequisite thro
   expect(table.list[2]!.revision).toBe(1);
   expect(table.list[0]).toEqual(older);
 });
+
+it.each(['done','drop'])('never mixes a %s receipt with a pending closure cue', kind=>{
+  const g=board(), table:GoalTable={list:[g]};
+  expect(recordGoalJudgment(g.plan,2,'羊毛来源已确认，圈里有两只羊',3).ok).toBe(true);
+  const op=parseGoal({[kind]:g.slot},table);
+  if ('error' in op) throw Error(op.error);
+  const receipt=applyGoal(table,op,{at:10000,day:null,realTime:'2026-01-01T00:00:00Z'});
+  expect(table.list).toHaveLength(0);
+  expect(receipt).toContain('实测0 自评2 共2');
+  expect(receipt).not.toMatch(/待结案核验|2\/2/);
+});

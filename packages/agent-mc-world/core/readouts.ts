@@ -7,6 +7,7 @@
  * 措辞与别处同一份来源:背包清单走 `narrateInventory`,队列走 `renderQueue` ——
  * 同一件事两处措辞不同,读起来就像两件事(README「一件事只说一遍」)。
  */
+import { REPAIR_FOR_SPACE } from './inventory-organization.ts';
 import type { QueueStatus, BlockedRecord } from './executor.ts';
 import type { CampStockBook } from './camp-stock.ts';
 import { matchItemName, type ChestRecord, type NameRegistry } from './chests.ts';
@@ -162,7 +163,7 @@ export function renderBagReadout(s: WorldSnapshot): string {
     narrateCursor(s),
     used > 0 ? `包里:${narrateInventory(s.inventory)}。\n工具物品名:${[...new Set(s.inventory.map((i) => i.name))].join('、')}。` : '包里什么都没有。',
     ...(repairable.length > 0
-      ? [`可徒手合修受损重复件:${repairable.map((r) => `${zhName(r.name)}(${r.name})×${r.damagedCount}`).join('、')}（可用 organize {"repair":true} 合并修复腾格，或 craft 2×2 合并）。`]
+      ? [`可徒手合修受损重复件:${repairable.map((r) => `${zhName(r.name)}(${r.name})×${r.damagedCount}`).join('、')}（腾格可用 ${REPAIR_FOR_SPACE}，不重排）。`]
       : []),
   ];
   return lines.join('\n');

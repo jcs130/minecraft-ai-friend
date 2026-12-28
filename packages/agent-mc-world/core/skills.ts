@@ -2395,7 +2395,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
     doc: `{"skill":"organize"} 自动合堆并按物品 id 和数据排序随身背包；默认不动快捷栏、装备、副手及合成格，不丢东西。
 {"skill":"organize","returnCursor":true} 只把已确认的光标物品放回随身空格；不排序、不交换、不丢弃。
 {"skill":"organize","sort":false,"includeHotbar":true} 只合堆，包含快捷栏。
-{"skill":"organize","repair":true} 先将同种受损无附魔无命名的重复工具徒手 2×2 合并修复腾格，再整理背包。
+{"skill":"organize","repair":true,"sort":false} 同种受损无附魔无命名的重复工具徒手 2×2 合修后合堆腾格，不重排；排序本身不增加空位。
 {"skill":"organize","rules":[{"item":"cobblestone","keep":64,"action":"stow"},{"category":"misc","keep":0,"action":"toss"}],"at":[103,63,-31]}
                                                  按给出顺序处理指定物品或分类（weapon_gear/tool/consumable/material/misc/special）的多余库存；keep 是保留数量。分类 rule 自动跳过附魔/命名/稀有/装备等受保护物品（weapon_gear 存箱则按战力保留最强前 keep 件）。存放默认附近箱子，可给 at 点名箱子，或在同一单 use 后 into:open 存进自定义背包。
                                                  带 rules 还要合堆须显式 sort:false；还要合堆并排序须显式 sort:true。服务器可能固定入口道具的位置，不应为一次取舍附带整包排序。

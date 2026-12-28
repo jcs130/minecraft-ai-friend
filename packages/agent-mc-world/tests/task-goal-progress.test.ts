@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { coordinateGoalPlan, parseGoalPlan, taskMilestoneProgress, type GoalPlan, type GoalProbeContext } from '../core/goal-plan.ts';
+import { evalAssert, type CheckWorld } from '../core/check.ts';
 import { observedEffect } from '../core/observed-effect.ts';
 import type { EffectSample } from '../src/contracts/observed-effect.ts';
 
@@ -75,4 +76,25 @@ it('matches the arrival edge to the exact foot cell without re-crediting movemen
   const goal = { slot:1, revision:1, plan };
   expect(taskMilestoneProgress([goal], [edge(4.99)], here).advanced).toBe(true);
   expect(taskMilestoneProgress([goal], [edge(5.01)], here).advanced).toBe(false);
+});
+
+it('distinguishes a clear location from clearing it across air variants',()=>{
+  const {plan}=route();
+  plan.steps[0].verify=[{source:'block',at:position,is:'air'}];
+  const action=(before:string,after:string)=>({skill:'excavate',outcome:'ok',observedEffect:observedEffect('excavate',dimension,position,
+    {...cell(500),target:{name:before,stateId:1}},{...cell(900),target:{name:after,stateId:2}})});
+  const changed=(before:string,after:string)=>taskMilestoneProgress([{slot:1,plan}],[action(before,after)],ctx).advanced;
+  const box={min:position,max:position};
+  for(const state of ['air','cave_air','void_air','water','lava','structure_void','other:air','mod_air',null]) {
+    const clear=state==='air'||state==='cave_air'||state==='void_air';
+    const world={cell:()=>state ? {state:state.includes(':')?state:'minecraft:'+state} : null} as CheckWorld;
+    const verdict=state===null?'unknown':clear?'ok':'bad';
+    expect(evalAssert({kind:'at',at:position,is:'air'},world).verdict).toBe(verdict);
+    expect(evalAssert({kind:'all',box,is:'air'},world).verdict).toBe(verdict);
+    if(state){
+      expect(changed('stone',state)).toBe(clear);
+      expect(changed(state,'air')).toBe(!clear);
+    }
+  }
+  expect(changed('minecraft:cave_air','void_air')).toBe(false);
 });
