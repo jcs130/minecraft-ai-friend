@@ -228,3 +228,61 @@ it('a terminal arrival feeds the current scoped project and estimate once; never
     expect(saved.scope).not.toBe(w.explorationScope(bot));
   }finally{release();r.close()}
 });
+
+it('resume of a live slot selects that intention without progress or a second edit',()=>{
+  const r=methodHarness('1.21.11'), w:any=r.world, bot:any=r.bot;
+  const release=installWorldIdentity(bot);
+  try {
+    bot._client.emit('respawn',{worldName:dim});
+    w.goalLoadedRealm=w.realmKey();
+    const t=board();
+    t.list[0]!.resumedAt=Date.now()-1000;
+    w.goalTable().list=t.list;
+    w.persistGoals=()=>{};
+    // A fresh inventory read can update evidence for other slots.
+    const snapshot=JSON.stringify(t.list[1]);
+    const read=()=>goalContinuityLine(w.sceneGoals(null,Date.now()));
+    expect(read()).toContain('目标:#1');
+    expect(w.setGoal({resume:2})).toContain('未更改进度');
+    expect(read()).toContain('目标:#2');
+    expect(read()).toContain('cobblestone');
+    expect(read()).toContain('随身同材×0');
+    w.bridge.invSynced=false;
+    expect(read()).toContain('库存待确认');
+    expect(JSON.stringify(t.list[1])).toBe(snapshot);
+    const chosen=w.goalChoice;
+    w.setGoal({resume:2});
+    expect(w.goalChoice).toBe(chosen);
+    expect(goalAttention(t.list,Date.now(),{choice:chosen,scope:'other',recent:[],players:{},entities:[]}).first?.slot).toBe(1);
+    t.list[1]!.revision=23;
+    expect(read()).toContain('目标:#1');
+  } finally {release();r.close();}
+});
+
+it('recalls only the exact scoped design at the approved anchor; a model handoff cannot mint copies',()=>{
+  const r=methodHarness('1.21.11'), w:any=r.world, bot:any=r.bot;
+  const release=installWorldIdentity(bot);
+  try {
+    bot._client.emit('respawn',{worldName:dim});
+    w.goalLoadedRealm=w.realmKey();
+    w.blueprints.useRealm(w.goalLoadedRealm,'minecraft:overworld');
+    w.goalTable().list=board().list;
+    w.setGoal({resume:2});
+    w.makeLandscapeSampler=()=>({surfaceAt:()=>null,blockNameAt:(x:number,y:number,z:number)=>
+      (x===0&&z===0&&y===60)||(x===7&&z===2&&y===64)?'cobblestone':y<Math.min(64,60+Math.max(0,x))?'dirt':'air'});
+    const plan={key:'hill',kind:'road',width:1,from:path.at,to:path.to};
+    const a=w.blueprintPlan(plan);
+    expect(a.meta?.blueprintPlan?.key,a.text).toBe('hill');
+    const same=w.blueprintPlan({...plan,key:'hill-again'});
+    expect(same.meta.blueprintPlan).toMatchObject({key:'hill',reused:true});
+    expect(w.blueprints.get('hill-again')).toBeFalsy();
+    const read=()=>goalContinuityLine(w.sceneGoals(null,Date.now()));
+    expect(read()).toContain('沿用蓝图 hill');
+    expect(read()).not.toContain('mc_blueprint plan');
+    w.plannedAnchors.set('hill',[0,2,4]);
+    expect(read()).not.toContain('沿用蓝图');
+    w.plannedAnchors.set('hill',a.meta.blueprintPlan.recommendedAnchor);
+    bot._client.emit('respawn',{worldName:'test:new'});
+    expect(read()).not.toContain('沿用蓝图');
+  } finally { release(); r.close(); }
+});

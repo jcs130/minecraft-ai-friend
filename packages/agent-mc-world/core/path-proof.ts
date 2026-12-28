@@ -9,6 +9,7 @@ export interface PathProbe {
   is: string;
   dimension: string;
   minCells: number;
+  walk?: true;
 }
 
 type Cell = CheckCell & { cube?: boolean };
@@ -53,11 +54,39 @@ export class PathSurvey {
   private scope = '';
   private seen = new Map<string, Surface>();
 
+  private walks: {material:string; keys:string[]; at:number}[]=[];
+  private switchScope(scope:string) {
+    this.scope=scope;
+    this.seen.clear();
+    this.walks=[];
+  }
+
+  /** Called only after the ground controller observed every consecutive
+   * landing. No pathfinder "arrived", position sample pair or plan is proof. */
+  recordWalk(scope:string, cells:PositionXYZ[], material:string, read:Reader, now=Date.now()) {
+    if (!scope || cells.length<2 || cells.length>128 || !Number.isFinite(now)) return;
+    if (scope!==this.scope) this.switchScope(scope);
+    const landed: Surface[]=[];
+    for (const p of cells) {
+      const s=surface(p,material,read);
+      if (!s) return;
+      const prev=landed.at(-1);
+      if (prev && (Math.abs(prev.at[0]-p[0])+Math.abs(prev.at[2]-p[2])!==1 ||
+          Math.abs(prev.at[1]-p[1])>1 || (prev.at[1]<p[1]&&!prev.jump) || (prev.at[1]>p[1]&&!s.jump))) return;
+      landed.push(s);
+    }
+    for (const s of landed) {
+      this.seen.delete(key(s.at));
+      this.seen.set(key(s.at),s);
+    }
+    this.walks=[{material,keys:cells.map(key),at:now},...this.walks].slice(0,4);
+    while (this.seen.size>768) this.seen.delete(this.seen.keys().next().value!);
+  }
+
   verify(probe: PathProbe, scope: string, foot: PositionXYZ, visible: Reader,
     unchanged?: (p: PositionXYZ, material: string, jump: boolean)=>boolean): CheckResult {
     if (!scope || scope !== this.scope || !unchanged) {
-      this.seen.clear();
-      this.scope=scope;
+      this.switchScope(scope);
     }
     const {at,to,is}=probe;
     const start=key(at), end=key(to);
@@ -98,6 +127,13 @@ export class PathSurvey {
     for (let i=0; i<queue.length && sampled.size<192; i++) adjacent(queue[i]!, take);
     while (this.seen.size>768) this.seen.delete(this.seen.keys().next().value!);
 
+    // Never revive an earlier walk after a material, clearance or connection
+    // change. A recent traversal is stronger than two endpoint sightings.
+    const now=Date.now();
+    this.walks=this.walks.filter(w=>w.at<=now && now-w.at<15*60_000 &&
+      (w.material!==is||w.keys.every(k=>known.has(k)&&!invalid.has(k))));
+    const walked=probe.walk && this.walks.some(w=>w.material===is &&
+      w.keys[0]===start && w.keys.at(-1)===end);
     const prefix=is+' 路面 '+start+' → '+end+'：';
     const blocked=invalid.has(start) ? start : invalid.has(end) ? end : null;
     if (blocked) return {verdict:'bad',text:prefix+blocked+' 处铺材或两格净空不符'};
@@ -109,7 +145,9 @@ export class PathSurvey {
       const pos=todo[i]!, current=known.get(key(pos))!, n=reached.get(key(pos))!;
       if (key(pos)===end) return n<probe.minCells
         ? {verdict:'bad',text:prefix+'最短路仅 '+n+' 格，要求至少 '+probe.minCells+' 格'}
-        : {verdict:'ok', text:prefix+'连通 '+n+' 格，逐格净空与高差通过'};
+        : probe.walk&&!walked
+          ? {verdict:'unknown',text:prefix+'铺面已通，但没有同向全程踩格证据。站到起点后用 follow_route {blueprint:已绑定窄路键,to:终点路面}。'}
+          : {verdict:'ok', text:prefix+'连通 '+n+' 格，逐格净空与高差通过'+(walked?'，已沿铺面走完全程':'')};
       const d=Math.hypot(to[0]-pos[0],to[1]-pos[1],to[2]-pos[2]);
       if (d<distance) {distance=d; closest=pos;}
       adjacent(pos,p=>{

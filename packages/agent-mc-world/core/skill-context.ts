@@ -133,6 +133,8 @@ export interface BlueprintSurvey {
  */
 export interface BlueprintDesk {
   get(key: string): BlueprintSite | null;
+  /** The body has traversed every consecutive surface cell with feet on it. */
+  walkedTrail?(cells: PositionXYZ[], material: string): void;
   keys(): string[];
   /** 采集搭车认的那一张:被目标点名的,或者一共就装载了一张;说不清时 null */
   activeKey(): string | null;

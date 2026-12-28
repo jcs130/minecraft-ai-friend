@@ -25,7 +25,8 @@ function sameEndpoints(a:PathProbe,b:PathProbe) {
 }
 export function lostPathProbe(previous:GoalPlan,next:GoalPlan) {
   const requested=pathProbes(next);
-  return pathProbes(previous).find(p=>!requested.some(n=>sameEndpoints(n,p) && n.is===p.is && n.minCells>=p.minCells));
+  return pathProbes(previous).find(p=>!requested.some(n=>sameEndpoints(n,p) && n.is===p.is && n.minCells>=p.minCells &&
+      (!p.walk || (n.walk && n.at.join(',')===p.at.join(',')))));
 }
 export function overlapsPath(a:GoalPlan,b:GoalPlan) {
   return pathProbes(a).some(p=>pathProbes(b).some(n=>sameEndpoints(p,n)));
@@ -45,6 +46,23 @@ export function incompleteBlockCheck(step:GoalPlanStep):boolean {
 function commitsConstruction(text: string): boolean {
   return text.split(/[，,。；;！!\n]|\band then\b/iu).some(clause =>
     construct.test(clause) && !question.test(clause));
+}
+
+/** Do not let a progress narrative move either endpoint of a registered road.
+ * Only the title may carry an appended historical report. Require both exact
+ * anchors together before it; steps and explicit new promises remain strict. */
+function pastCheckpoint(title:string, offset:number, paths:PathProbe[]) {
+  const start=title.lastIndexOf('。',offset)+1;
+  if (!start) return false;
+  const clause=title.slice(start,offset);
+  if (/(?:目标|起点|终点|新路|支线|另|准备|计划|继续|接下来|再|将|要|应|需|须|务必|请|从|到达)/u.test(clause)) return false;
+  const sentence=title.slice(start).split(/[。；;！!\n]/u,1)[0]!;
+  if (!/(?:已经|已铺|铺完|已到|实测|进度|目前|曾经|已修|有踏点|已走)/u.test(sentence)) return false;
+  return title.slice(0,start).split(/[。；;！!\n]/u).some(s=>{
+    const coords=new Set(Array.from(s.matchAll(/[（(\[]\s*(-?\d+)[，,\s]+(-?\d+)[，,\s]+(-?\d+)\s*[）)\]]/gu),
+      m=>m.slice(1).map(Number).join(',')));
+    return paths.some(p=>coords.has(p.at.join(',')) && coords.has(p.to.join(',')));
+  });
 }
 
 export function roadPlanIssue(title:string, plan:GoalPlan):string|undefined {
@@ -83,8 +101,9 @@ export function roadPlanIssue(title:string, plan:GoalPlan):string|undefined {
     const min=Math.max(...words.map(s=>Number(quota.exec(s)?.[1]??0)));
     if (min>0 && !paths.some(p=>span(p)>=min)) return '单段验收不足 '+min+' 格。'+fieldGuide;
     // A supplied surface anchor cannot be exchanged for a parallel route on another floor.
-    for (const s of words) {
+    for (const [index,s] of words.entries()) {
       for (const m of s.matchAll(/(?:从|起点|终点|铺到|铺至|接到|通到)\s*[:：]?\s*[（(\[]\s*(-?\d+)[，,\s]+(-?\d+)[，,\s]+(-?\d+)\s*[）)\]]/gu)) {
+        if (index===0 && /^铺[至到]/u.test(m[0]) && pastCheckpoint(title,m.index,paths)) continue;
         if (!paths.some(p=>[p.at,p.to].some(end=>end.every((n,i)=>n===Number(m[1+i])))))
           return '声明的路面端点 '+m[0]+' 与实际核验坐标不符。'+fieldGuide;
       }
@@ -109,7 +128,7 @@ export function unresolvedConnection(step:GoalPlanStep,note:string):boolean {
 
 /** Same binding on reads and handoffs. The text of a step is not its proof. */
 export function pathContract(p: PathProbe) {
-  return 'path ' + p.dimension + ' [' + p.at.join(',') + ']→[' + p.to.join(',') + '] ' + p.is + ' ≥' + p.minCells + '格';
+  return 'path ' + p.dimension + ' [' + p.at.join(',') + ']→[' + p.to.join(',') + '] ' + p.is + ' ≥' + p.minCells + '格' + (p.walk?'，需沿铺面验走':'');
 }
 
 /** A deliberate trip to a registered endpoint changes which project is

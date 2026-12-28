@@ -11,7 +11,7 @@ const SDK_API = Object.freeze({
     + '用 build 放告示牌，再 use{at,text,back?} 写指定面；用 anvil{op:"rename",item:"name_tag",name:"团子"} 改牌名，再 use{item:"团子",target:已观察类型,entityId:已观察ID} 给目标命名。'
     + '署名、写牌和命名均等待服务端状态；结果不明先重新观察，不重放。',
   routes:'模型可以自行观察、选择路点、避开具体机关，并写 JavaScript 在同一脚本中连续执行。'
-    +'同脚高精确地面路线用 await mc.do([{skill:"follow_route",waypoints:[{at:[x,y,z],posture:"sneak"}],avoid:[[trapX,trapY,trapZ]],avoidBlocks:["tripwire","stone_pressure_plate"]}])。mc_help {skills:["follow_route"]} 按需取完整契约。'
+    +'同脚高精确地面路线用 await mc.do([{skill:"follow_route",waypoints:[{at:[x,y,z],posture:"sneak"}],avoid:[[trapX,trapY,trapZ]],avoidBlocks:["tripwire","stone_pressure_plate"]}])。验走已绑定的窄路用 {skill:"follow_route",blueprint:"trail",to:[x,y,z]} 从脚下沿成品走到终点路面，支持一格高差。mc_help {skills:["follow_route"]} 按需取完整契约。'
     +'路点是绝对脚位置，保留小数；按顺序走并在转角前减速，不自动改道。先 dryRun 检查身体净空/支撑与已声明禁入格，执行仍重验；未知或新的障碍会停止并给已抵达索引。'
     +'这是Mineflayer地面控制器，不是跳跃/爬行/水路规划器。蹲行不能保证不触发压力板/绊线；脚本必须自行选择身体不接触的路径，不把未知方块或被遮挡区域当安全。'
     +'原生 bot.setControlState/look/waitForTicks 仍可用于自己编写不同姿态和控制方法；遵守原身体租约、取消和现场读数。mc.do 后按返回steps/receipt/state核验，再记录或修改方法；不要因等待重放旧段。'

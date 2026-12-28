@@ -34,8 +34,8 @@ import { readGearIds } from './gear-slots.ts';
 import { readBodyPerformance } from './body-performance.ts';
 import { unarmedSupplyNote } from './combat-resupply.ts';
 import { bindPathVisit, type PathVisit } from './goal-path.ts';
-import { PathSupplySurvey } from './path-supply.ts';
-import { inspectGoalPath } from './path-sight.ts';
+import { PathSupplySurvey, pathStockLine, RecentTrail } from './path-supply.ts';
+import { inspectGoalPath, loadedSurfaceReader } from './path-sight.ts';
 import { PathSurvey } from './path-proof.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
@@ -221,7 +221,7 @@ import { gameChatAddress, isNamedCheckIn, GameChatLane, requestsGameIdentity, tr
 import { SocialInvitationBook, isMeetingClaim, type SocialInvitationRecord } from './social-invitations.ts';
 import { claimsGroupArrival, GoalFeasibility, type GoalRequirement } from './goal-feasibility.ts';
 import { pendingRecipientHold } from './goal-delivery.ts';
-import { daytimeNocturnalGoalCue, goalAttention, goalContinuityLine, GoalProofReader } from './goal-attention.ts';
+import { daytimeNocturnalGoalCue, goalAttention, goalContinuityLine, GoalProofReader, chooseGoal, type GoalChoice } from './goal-attention.ts';
 type GoalCandidate = Pick<MinecraftGoal, 'kind'|'text'|'target'|'projectId'|'siteId'|'structureId'|'evidenceScope'> &
   Partial<Pick<MinecraftGoal, 'at'|'blueprint'>>;
 import type { ChatReplyEligibility, ChatRoutingBinding, ChatRoutingRejection } from '../src/contracts/communication.ts';
@@ -2933,11 +2933,17 @@ export class MinecraftWorld implements World {
         if (waiting && need.slots.includes(goal.slot)) held.push(goal);
       }
     }
-    const presented = goalInventoryView(held.length ? considered.filter(g=>!held.includes(g)) : goals,
-      snap?.invSynced === false ? undefined : this.goalInventoryContext());
+    const inv=snap?.invSynced === false ? undefined : this.goalInventoryContext();
+    const presented = goalInventoryView(held.length ? considered.filter(g=>!held.includes(g)) : goals,inv);
+    const scope=bot?.players && (this.routeVisit || this.goalChoice || this.recentTrail) ? this.explorationScope(bot) : undefined;
     const view = goalAttention(presented, now, bot?.players && readWorldIdentity(bot).key ? {
+      scope, choice:this.goalChoice,
+      pathSupply:(probe,visit,selected)=>{
+        const draft=scope && this.recentTrail ? this.recentTrail.find(probe,scope,this.blueprints,this.plannedAnchors,now) : undefined;
+        if (draft || selected || visit) return pathStockLine(probe,inv,visit && this.pathSupply?.estimate(visit,now),draft);
+      },
       recent: this.playerObservations?.recentEncounters?.(bot, now) ?? [],
-      ...(this.routeVisit && this.routeVisit.scope===this.explorationScope(bot) ? {visit:this.routeVisit} : {}),
+      ...(this.routeVisit && this.routeVisit.scope===scope ? {visit:this.routeVisit} : {}),
       players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
     if (held.length) view.ordered=[...view.ordered,...held];
@@ -10291,6 +10297,13 @@ export class MinecraftWorld implements World {
       op.kind==='done' && this.bridge?.bot?.entity && closingGoal?.plan.steps.some(s=>s.verify?.some(p=>p.source==='path'))
         ? this.goalProbeContext(this.bridge.bot) : depositContext, () => { applied = true; onAccepted?.(); },
       this.bridge?.bot?.registry?.itemsByName, verifiedAttempt);
+    // resume(active) used to leave the old foreground intention in the
+    // handoff. Selection is local to this connection, not a goal write.
+    if (applied && op.kind==='resume' && this.bridge?.connected && this.bridge.bot?.players &&
+        this.goalLoadedRealm && this.goalLoadedRealm===this.realmKey()) {
+      const g=table.list.find(a=>a.slot===op.slot);
+      if(g) this.goalChoice=chooseGoal(this.goalChoice,g,this.explorationScope(this.bridge.bot),Date.now());
+    }
     if (this.goalReviews) {
       if (applied && 'slot' in op) {
         const goal = table.list.find(g => g.slot === op.slot);
@@ -10715,8 +10728,10 @@ export class MinecraftWorld implements World {
   }
 
   private pathSurvey?: PathSurvey;
+  private goalChoice?:GoalChoice;
   private routeVisit?: PathVisit;
   private pathSupply?: PathSupplySurvey;
+  private recentTrail?:RecentTrail;
 
   protected goalProbeContext(bot: NonNullable<Bridge['bot']>): GoalProbeContext {
     const dimension = worldDimensionOf(bot);
@@ -11002,9 +11017,29 @@ export class MinecraftWorld implements World {
     const label: BlueprintLabel = { key: req.key, name: planned.submission.name };
     const prepared = this.blueprintPrepare(label, planned.submission, null);
     if (!prepared.ok) return { text: prepared.receipt, failed: true };
+    const anchor=planned.recommendedAnchor;
+    const scope=req.kind==='road' && req.width===1 && bot?.entity && this.blueprints.realm &&
+      readWorldIdentity(bot).key && this.blueprints.realm===this.realmKey() ? this.explorationScope(bot) : '';
+    const remember=(key:string, versionId:string)=>{
+      if (scope) (this.recentTrail??=new RecentTrail()).remember(req,scope,key,versionId,
+        anchor,planned.stats.estimatedMissing,Date.now());
+    };
+    // A model handoff may ask for the identical trail under another name.
+    // Reuse only a scoped, byte-equivalent plan at this exact anchor.
+    if (scope) for (const key of this.blueprints.keys()) {
+      const old=this.blueprints.get(key);
+      if (!old || old.contentHash!==prepared.draft.contentHash ||
+          (this.blueprints.binding(key)?.anchor??this.plannedAnchors.get(key))?.join(',')!==anchor.join(',')) continue;
+      remember(old.key,old.versionId);
+      return {
+        text:'该位置已有同图「'+old.key+'」锚点 ['+anchor.join(',')+']，请沿用原键。未新增「'+req.key+'」。进度以现场核验为准。',
+        meta:{blueprintPlan:{...planned.stats,key:old.key,recommendedAnchor:anchor,reused:true}},
+      };
+    }
     const promoted = this.blueprintPromote(prepared.draft);
     if (!promoted.ok) return { text: promoted.receipt, failed: true };
-    this.plannedAnchors.set(req.key, [...planned.recommendedAnchor]);
+    remember(promoted.design.key,promoted.design.versionId);
+    this.plannedAnchors.set(req.key, [...anchor]);
     const prepPlan = buildBlueprintPrepPlan({
       key: promoted.design.key,
       name: promoted.design.name,
@@ -11801,6 +11836,11 @@ export class MinecraftWorld implements World {
         };
       },
       keys: () => this.blueprints.keys(),
+      walkedTrail:(cells,material)=>{
+        const bot=this.bridge?.bot;
+        if (current() && realm && bot && this.bridge?.connected)
+          (this.pathSurvey??=new PathSurvey()).recordWalk(this.explorationScope(bot),cells,material,loadedSurfaceReader(bot));
+      },
       activeKey: () => this.activeBlueprintKey(),
       recentBuildKey: () => current() ? this.activeBuildingBlueprintKey : null,
       projectBuildKey: () => current() ? this.projectReference()?.blueprint ?? null : null,
@@ -13914,6 +13954,10 @@ export class MinecraftWorld implements World {
       this.blueprintStreams.clear();
       this.blueprintReadyDrafts.clear();
       this.plannedAnchors.clear();
+      this.goalChoice=undefined;
+      this.recentTrail=undefined;
+      this.routeVisit=undefined;
+      this.pathSupply=undefined;
       this.activeBuildingBlueprintKey = null;
       this.blueprintResourceReadings.clear();
       this.billSurveys?.clear();
@@ -17267,6 +17311,8 @@ export class MinecraftWorld implements World {
     }
     // 「最近一单是什么下场」的单槽:mc_queue 现读它(见 lastFinishedTask)
     const firstTerminal = r.taskId !== undefined && !this.taskReadouts.has(r.taskId);
+    if(firstTerminal && r.steps?.some(s=>s.observedEffect?.changed?.target===true ||
+        ['build','place','dig','excavate','tunnel','cleanup','harvest'].includes(s.skill??''))) this.pathSupply?.clearEstimate();
     const visitor = this.bridge?.bot;
     if (firstTerminal && visitor && (r.kind==='done'||r.kind==='partial') &&
         r.steps?.some(s=>s.skill==='goto' && s.observedEffect?.at) && this.goalLoadedRealm &&

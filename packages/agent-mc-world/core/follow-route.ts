@@ -4,7 +4,8 @@ import {normalizeDimension} from './escape.ts';
 import {worldDimensionOf} from './world-scope.ts';
 import {SkillBlocked,checkAbort,sleep,type SkillContext} from './skill-context.ts';
 import {groundInputSequence} from './skills-control.ts';
-import type {WalkRoute} from './route-contract.ts';
+import type {PavedWalk,WalkRoute} from './route-contract.ts';
+import {walkPavement} from './paved-route.ts';
 
 /** Navigation uses loaded collision geometry; unknown is never free space. */
 function corridorIssue(bot:Bot,p:Vec3,call:WalkRoute,padding=0):string|null{
@@ -34,8 +35,9 @@ function lineIssue(bot:Bot,from:Vec3,to:Vec3,call:WalkRoute,padding=0):string|nu
 
 /** Follow the model's polyline in order, braking before each corner.
  * No implicit A*, jumping, block edits, trap activation or corner cutting. */
-export async function followRoute(bot:Bot,call:WalkRoute,ctx:SkillContext):Promise<string>{
+export async function followRoute(bot:Bot,call:WalkRoute|PavedWalk,ctx:SkillContext):Promise<string>{
  checkAbort(ctx);
+ if('blueprint' in call)return walkPavement(bot,call,ctx);
  const start=bot.entity?.position?.clone();
  if(!start)throw new SkillBlocked('尚未进入世界');
  if(call.dimension&&normalizeDimension(call.dimension)!==worldDimensionOf(bot))throw new SkillBlocked(`路线dimension(${call.dimension})与当前世界(${worldDimensionOf(bot)})不符`);
