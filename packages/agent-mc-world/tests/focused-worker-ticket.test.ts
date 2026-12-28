@@ -514,6 +514,47 @@ describe('Focused Super-Agent Ticket Worker', () => {
   });
 });
 
+it('returns immediately on subscribed waits and delivers one terminal result without shortcutting another reader', async () => {
+  const { client, close } = await createWorkerFixture();
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const run = client.journal.run, id = 'owned-wait';
+  const settled = vi.fn();
+  const worker = new MinecraftTaskWorker(client, { tools: ['mc_do'], verify: createMinecraftTaskVerifier(client),
+    decide: async () => { await gate; return { type: 'finish', summary: 'reported' }; } });
+  const owner = createMinecraftTaskAgentTool(worker, { currentRun: () => run, onSettled: settled });
+  const reader = createMinecraftTaskAgentTool(worker, { currentRun: () => run });
+  const ctx = { role: 'main', log: nullLogger() };
+  const wait = { action: 'wait', id, run, waitMs: 30000 };
+  try {
+    await owner.handler({ action: 'start', goal: 'explore', id }, ctx);
+    const otherRole = owner.handler(wait, { ...ctx, role: 'observer' });
+    const otherTool = reader.handler(wait, ctx);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1500);
+    try {
+      const pending = await owner.handler(wait, { ...ctx, signal: controller.signal });
+      expect(pending).toMatchObject({ data: { status: 'running', id, run }, text: expect.stringContaining('Do not poll') });
+      expect(await owner.handler(wait, { ...ctx, signal: controller.signal })).toMatchObject({
+        feedback: { redundantPoll: true, terminalNoRetry: true, code: 'worker_status_unchanged' },
+      });
+    } finally { clearTimeout(timeout); }
+    expect(await owner.handler({ ...wait, waitMs: 30001 }, ctx)).toMatchObject({ failed: true });
+    expect(await owner.handler({ ...wait, run: 'wrong-run' }, ctx)).toMatchObject({ failed: true });
+    expect(settled).not.toHaveBeenCalled();
+    finish();
+    const outcome = await worker.settled(id, run);
+    for (const result of await Promise.all([otherTool, otherRole, owner.handler(wait, ctx)])) {
+      expect(result).toMatchObject({ data: { id, run, result: outcome } });
+    }
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(settled).toHaveBeenCalledWith(id, outcome);
+  } finally {
+    finish();
+    await close();
+  }
+});
+
 it('marks only unchanged same-subscription reads, preserving new progress and terminal status',async()=>{
   const { client, close } = await createWorkerFixture();
   let finish!:()=>void;
