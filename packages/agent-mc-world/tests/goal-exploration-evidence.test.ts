@@ -89,12 +89,15 @@ it('samples the actual map on heartbeat, never promotes failed saves, ignores st
     w.collectGoalExploration(now + 62_000);
     expect(w.setGoal({})).toContain('bell');
     const n = save.mock.calls.length;
+    expect(w.setGoal({sightings:1})).toContain('bell');
+    expect(save).toHaveBeenCalledTimes(n);
     stage(now + 63_000);
     w.collectGoalExploration(now + 63_000);
     expect(save).toHaveBeenCalledTimes(n);
     stage(now + 64_000);
     r.bot._client.emit('respawn', { worldName: other });
     w.collectGoalExploration(now + 64_000);
+    expect(w.setGoal({sightings:1})).not.toContain('bell');
     expect(w.setGoal({})).not.toContain('bell');
   } finally { detach(); r.close(); }
 });
@@ -169,4 +172,24 @@ it('reads back an exact accepted observation after advancing, but never reuses i
   }
   call(restored, {reopen:{slot:1,step:1,reason:'Check again'}});
   expect(call(restored, { milestone })).toContain('未登记');
+});
+
+it('budgets the board but preserves exact on-demand sightings in the current world and step',()=>{
+  const {table,goal,e}=fixture();
+  for(let i=1;i<8;i++) recordExploration(goal,[{...seen,label:'landmark_'+i,at:[i*12,64,0],seenAt:200+i}]);
+  expect(goal.exploration).toHaveLength(8);
+  const saved=JSON.stringify(table);
+  const listing=call(table,{}),detail=call(table,{sightings:1});
+  expect(listing).toContain('mc_goal {"sightings":1}');
+  expect(listing).not.toContain(e.id);
+  expect(listing).toContain('landmark_7');
+  expect(listing.length).toBeLessThan(detail.length/2);
+  for(const row of goal.exploration!) expect(detail).toContain(row.id);
+  expect(detail).toContain('从 (0,64,0)');
+  expect(detail).toContain(world);
+  expect(call(table,{sightings:1},other)).not.toContain('bell');
+  expect(call(table,{sightings:2})).not.toContain(e.id);
+  for(const op of [{sightings:0},{sightings:'1'},{sightings:null},{sightings:6},{sightings:1,done:1}])
+    expect(parseGoal(op,table)).toHaveProperty('error');
+  expect(JSON.stringify(table)).toBe(saved);
 });

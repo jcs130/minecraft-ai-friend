@@ -100,3 +100,21 @@ describe('narrow connected road planning and acceptance',()=>{
     } finally {detach();r.close();}
   });
 });
+
+it('keeps passable lighting above paving, without treating lamps as replaceable terrain',()=>{
+  const {cells,sampler}=ground();
+  cells.set('0,64,0',material); cells.set('0,65,0','torch');
+  cells.set('4,65,0','wall_torch'); cells.set('8,65,0','fern');
+  const route=routePavedTrail(from,to,material,sampler);
+  if ('error' in route) throw Error(route.error);
+  expect(route.path).toHaveLength(9);
+  expect(route.missing).not.toContainEqual(from);
+  expect(route.cells).not.toContainEqual([0,65,0]);
+  cells.set('0,64,0','torch');
+  expect(routePavedTrail(from,to,material,sampler)).toHaveProperty('error');
+  cells.set('0,64,0',material);
+  for (const state of ['water','lava','fire','tripwire','chest',null]) {
+    cells.set('0,65,0',state);
+    expect(routePavedTrail(from,to,material,sampler)).toHaveProperty('error');
+  }
+});

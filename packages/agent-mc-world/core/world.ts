@@ -372,7 +372,7 @@ export { MINECRAFT_PANEL_DECLS, MINECRAFT_STORAGE_DECLS } from './world-panels.t
 import { PwsrTables, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
 export { PwsrTables } from './realm-tables.ts';
 import {
-  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalRegionReview, goalSnapshotLine, parseGoal, applyGoal, recordedMilestone, GOAL_STALE_MS,
+  GOAL_SLOTS, type GoalTable, type MinecraftGoal, goalInventoryView, goalRegionReview, goalSnapshotLine, goalSightings, parseGoal, applyGoal, recordedMilestone, GOAL_STALE_MS,
   GOAL_STALE_TASKS, GOAL_STALE_COOLDOWN_MS, GOAL_HIGH_CHURN_MS, GOAL_HIGH_CHURN_TASKS,
   GOAL_HIGH_CHURN_COOLDOWN_MS, GOAL_NOTICE_HOURLY_CAP, isGoalBoardStale, staleGoalNotice, expiredHoldNotice,
   goalTableStatus, GOAL_TABLE_DECL, isExplicitPermanentCancel, materialShortageDropError,
@@ -6605,7 +6605,7 @@ export class MinecraftWorld implements World {
       }else this.observationWave=undefined;
       const result = await pending;
       if (scope !== this.actionScope()) return result;
-      const change = name==='mc_command' && args.action==='run' || (name==='mc_goal' && Object.keys(args).length>0);
+      const change = name==='mc_command' && args.action==='run' || (name==='mc_goal' && Object.keys(args).some(key=>key!=='sightings'));
       const denial = change ? window.noteChange(scope,name,typeof result==='string'?{text:result}:result) : undefined;
       const readArgumentsOnly = name==='mc_bag' || name==='mc_help' || name==='mc_script';
       if (readArgumentsOnly || name==='mc_observe' || name==='mc_do' || name==='mc_goal') {
@@ -7701,6 +7701,7 @@ export class MinecraftWorld implements World {
         // Attribute the actual rejecting hook, not the label, text or current server.
         let rejectedByPack=false;
         const result = this.goalClosure(args,()=>{rejectedByPack=true;});
+        if (op.kind === 'query' && op.sightings!=null) return result;
         if (op.kind === 'query') {
           const pending = new Set<string>();
           const rows = this.currentGoalMaterials(true,undefined,pending);
@@ -9969,6 +9970,10 @@ export class MinecraftWorld implements World {
     const table = this.goalTable();
     const op = this.parseGoalRequest(args, table);
     if ('error' in op) return `[mc_goal 失败] ${op.error}`;
+    if (op.kind==='query' && op.sightings!=null) {
+      onAccepted?.();
+      return goalSightings(table,op.sightings,this.goalWorld());
+    }
     if (op.kind==='block' && this.projectExecutions) {
       const receipt=this.projectExecutions.current(this.projectReference(),Date.now());
       if (receipt && receipt.reference.slot===op.slot && (!op.step || receipt.reference.step===op.step)) {

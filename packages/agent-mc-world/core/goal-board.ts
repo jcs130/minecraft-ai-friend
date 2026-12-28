@@ -137,6 +137,7 @@ type BlueprintNote = (key: string) => string | null;
 /** 一条目标怎么念,不带蓝图尾巴(蓝图事实自己占一句的地方用它) */
 function goalBody(g: MinecraftGoal): string {
   const plan = goalPlanSummary(g.plan);
+  const missingProof = roadPlanIssue(g.text,g.plan);
   const compactReason = g.blockerReason
     ? (g.blockerReason.length > 48 ? `${g.blockerReason.slice(0, 48)}…` : g.blockerReason)
     : '';
@@ -152,7 +153,8 @@ function goalBody(g: MinecraftGoal): string {
       ? `登记进度:${g.progress.current}${g.progress.total === null ? '' : `/${g.progress.total}`}`
         + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
       : '',
-    `里程碑:${plan.completed}/${plan.total}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
+    missingProof ? '里程碑待复核；用 revise 补验收。'+missingProof :
+      `里程碑:${plan.completed}/${plan.total}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
     g.delivery && outstandingDelivery(g) ? '待交付:'+g.delivery.item+'×'+g.delivery.required : '',
     g.criteriaWeakened ? '原核验已放宽' : '',
     review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开` : '',
@@ -210,7 +212,7 @@ export function goalSnapshotLine(list: readonly MinecraftGoal[], note?: Blueprin
 type GoalProgressRevision = { current: number; total?: number | null; unit?: string | null };
 
 type GoalOp =
-  | { kind: 'query' }
+  | { kind: 'query'; sightings?: number }
   | {
       kind: 'add';
       text: string;
@@ -385,6 +387,12 @@ function didWeakenCriteria(before: GoalPlan['steps'], after: GoalPlan['steps']):
 
 /** `{}` = 查询；add/milestone/reopen/done/drop 一次只受理一个。 */
 export function parseGoal(args: Record<string, unknown>, table?: GoalTable, world?: string | null): GoalOp | { error: string; code?: 'GOAL_BOARD_FULL' | 'MATERIAL_SHORTAGE_DROP' } {
+  if (Object.hasOwn(args,'sightings')) {
+    const slot=args.sightings;
+    if (Object.keys(args).length!==1 || typeof slot!=='number' || !Number.isSafeInteger(slot) || slot<1 || slot>GOAL_SLOTS)
+      return {error:'sightings 单独传 1..'+GOAL_SLOTS+' 的槽位号，只读取历史观察。'};
+    return {kind:'query',sightings:slot};
+  }
   args=scalarPausePair('mc_goal',args)??args;
   const operations = ['add', 'revise', 'milestone', 'reopen', 'block', 'pause', 'resume', 'anchorSign', 'done', 'drop'] as const;
   const extras = Object.keys(args).filter((key) => !operations.some((operation) => operation === key));
@@ -652,6 +660,13 @@ export function parseGoal(args: Record<string, unknown>, table?: GoalTable, worl
   return { kind: which, slot: n };
 }
 
+/** Detail reads never refresh world facts, reconcile stock or advance a plan. */
+export function goalSightings(table: GoalTable, slot: number, world?: string | null): string {
+  const g = table.list.find(item => item.slot === slot);
+  if (!g || !world || !currentExploration(g, world).length) return '#'+slot+' 本世界当前步骤暂无可引用的历史观察。';
+  return '#'+slot+' v'+(g.revision ?? 1)+' '+explorationSummary(g, world, true);
+}
+
 /** 查询那一份:列全,每条带登记时长。不带过夜提醒 —— 看一眼不是写 */
 function renderGoalQuery(
   list: readonly MinecraftGoal[],
@@ -683,7 +698,7 @@ function renderGoalQuery(
         ...(refs.length ? [`  归属标识: ${refs.join(', ')}`] : []),
         ...(anchorLine ? [anchorLine] : []),
         ...(matLine ? [`  ${matLine}`] : []),
-        ...[explorationSummary(g, world, true)].filter(Boolean),
+        ...[explorationSummary(g, world, 'board')].filter(Boolean),
         ...(g.recoveredAt === undefined ? [] : [`  意图恢复自 ${new Date(g.recoveredAt).toISOString()}；历史判断保留，机械条件重新现读，未重放动作。`]),
         ...g.plan.steps.map((step, index) => {
           const path=step.verify?.find(p=>p.source==='path');
@@ -724,7 +739,7 @@ function restText(list: readonly MinecraftGoal[]): string {
 // only the saved receipt for a read-only replay, never as fresh evidence.
 export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind:'milestone'}>,
   world?: string | null): string | undefined {
-  if (goal.slot !== op.slot || (goal.status && goal.status !== 'active')) return;
+  if (goal.slot !== op.slot || (goal.status && goal.status !== 'active') || roadPlanIssue(goal.text,goal.plan)) return;
   const step = goal.plan.steps[op.step - 1];
   if (step?.state !== 'judged' || !step.judgment || step.blocker || judgmentNeedsReview(step)) return;
   const evidence = step.evidence;
@@ -876,6 +891,7 @@ export function applyGoal(
   // a preflight exit in the world, leaves this signal unset.
   if (op.kind === 'query') {
     onAccepted?.();
+    if (op.sightings!=null) return goalSightings(table,op.sightings,world);
     return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary);
   }
   if (op.kind === 'add' || op.kind === 'revise') {
@@ -1094,6 +1110,10 @@ export function applyGoal(
     return `#${op.slot} ${op.kind === 'done' ? '还不能结案' : '判断没登记'}：仍有阻塞记录，解除后用 resume 恢复再核验。`;
   }
   if (op.kind === 'milestone') {
+    // Restored plans may predate physical checks. Do not award subjective
+    // credit and only discover the missing verification on the final close.
+    const missingProof = roadPlanIssue(hit.text,hit.plan);
+    if (missingProof) return '判断未登记：先用 revise 修订原槽。'+missingProof;
     const prior = recordedMilestone(hit, op, world);
     if (prior) return prior;
     const sightings = op.evidenceId ? currentExploration(hit, world).filter(e => e.step === op.step) : [];

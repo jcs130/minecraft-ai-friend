@@ -93,10 +93,16 @@ export function sighting(e: ExplorationEvidence): string {
   return e.id + ' ' + new Date(e.seenAt).toISOString() + ' ' + e.world + ' '
     + (e.source === 'native-biome' ? '到访群系 ' : '从 (' + e.observer + ') 看见方块 ') + e.label + ' (' + e.at + ')';
 }
-export function explorationSummary(g: MinecraftGoal, world?: string | null, full = false): string {
+export function explorationSummary(g: MinecraftGoal, world?: string | null, full: boolean | 'board' = false): string {
   const entries = currentExploration(g, world);
   if (!entries.length) return wantsExploration(g) ? '本世界本步暂无自动旁证；请核对具体地点、时间与所见，单凭赶路不能结案。' : '';
   const step = entries[0].step;
+  if (full === 'board' && entries.length > 2) {
+    // The journal, IDs and observation timestamps stay intact. A board refresh
+    // should not send every old landmark for every open project on each turn.
+    return '历史观察待判断（非进度）：'+sighting(entries.at(-1)!)
+      +'。共 '+entries.length+' 条，按需 mc_goal {"sightings":'+g.slot+'} 核对本步全部旁证。';
+  }
   if (!full) return '待判断的历史观察 ' + sighting(entries.at(-1)!)
     + '（非完成证明，mc_goal {} 查看，符合才用 milestone.evidenceId 引用）';
   return '历史观察待判断（不证明当前仍在场、首次发现或目标完成）：' + entries.map(sighting).join('；')

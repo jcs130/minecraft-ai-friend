@@ -148,3 +148,53 @@ it('keeps participation in a joint project separate from certifying its physical
   expect(run(tables(),{add:{text:'共同搭桥',plan:[{do:'核对交付',judgment:'合作记录已结算'}]}})).not.toContain('失败');
   expect(run(tables(),{add:{text:'共同搭桥',plan:[{do:'铺设桥面',judgment:'两岸已经连通'}]}})).toContain('source:"path"');
 });
+
+describe('distinguish local tapping from a promised through path', () => {
+  it.each(['下一格草坡', '只有一格补过', '已有 1 格', '上一格有火把', '第一格'])('does not waive span checks for a mention of %s', phrase => {
+    const t=tables();
+    const title='修通林间小径。勘察记录：'+phrase+'。';
+    const step={do:'绕开建筑，分段铺补连续路面',judgment:'端点可站，逐段可走'};
+    expect(run(t,{add:{text:title,plan:[step]}})).toContain('source:"path"');
+    expect(t.list).toEqual([]);
+    run(t,{add:{text:'测量',plan:[{do:'看地图',judgment:'已看'}]}});
+    const legacy=parseGoalPlan([step]);
+    if ('error' in legacy) throw Error(legacy.error);
+    Object.assign(t.list[0],{text:title,plan:legacy});
+    expect(run(t,{})).toContain('里程碑待复核');
+    expect(run(t,{milestone:{slot:1,step:1,judgment:'已经走到了'}})).toContain('判断未登记');
+    expect(legacy.steps[0].state).toBe('pending');
+    expect(run(t,{done:1})).toContain('source:"path"');
+  });
+  it('does not turn construction into a survey through an incidental question',()=>{
+    const t=tables();
+    expect(run(t,{add:{text:'修通小路，确认是否通到工坊',plan:[check]}})).toContain('source:"path"');
+    expect(t.list).toHaveLength(0);
+  });
+  it('permits an explicitly scoped single repair or a survey alone',()=>{
+    const t=tables();
+    run(t,{add:{text:'在石路上补一格',plan:[{do:'补洞', verify:bare.verify}]}});
+    expect(t.list).toHaveLength(1);
+    const s=tables();
+    run(s,{add:{text:'勘察能否铺路',plan:[{do:'勘察道路两端',judgment:'确定沿途保护范围'}]}});
+    expect(s.list).toHaveLength(1);
+  });
+  it('keeps a lit road traversable, including cached uphill clearance, and rejects unsafe cells',()=>{
+    const m=map();
+    const read=(x:number,y:number,z:number)=> {
+      const cell=m.read(x,y,z);
+      return {...cell,solid:cell.state===road.is};
+    };
+    m.blocks.set('0,61,0','torch');
+    m.blocks.set('1,63,0','minecraft:soul_wall_torch[facing=west]');
+    m.blocks.set('4,63,0','short_grass');
+    const survey=new PathSurvey(), check=()=>survey.verify(road,'w',at,read,(p,is,jump)=>surfaceUnchanged(read,p,is,jump));
+    expect(check().verdict).toBe('ok');
+    for (const id of ['water','lava','fire','powder_snow','tripwire','torch[waterlogged=true]','cobweb','vine','wall_torch_extra']) {
+      m.blocks.set('1,63,0',id);
+      expect(check().verdict,id).not.toBe('ok');
+    }
+    m.blocks.set('1,63,0','torch');
+    expect(check().verdict).toBe('ok');
+    expect(m.verify().verdict).not.toBe('ok'); // solid even when its name is torch
+  });
+});
