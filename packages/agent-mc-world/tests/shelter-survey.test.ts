@@ -60,3 +60,23 @@ it('repairs a stale exploration kind only for a unique sited project and explici
   expect(link('参观 bay-hut 小屋').blueprint).toBeNull();
   expect(link('完成 bay-hut 或 bay-hut-v2').blueprint).toBeNull();
 });
+
+it('selects shelter verification by the work being delivered, not a route landmark', () => {
+  const requiresShell = (text:string, work:string[]=[]) => claimsShelter({
+    text, plan:{steps:work.map(line=>({do:line}))},
+  } as Parameters<typeof claimsShelter>[0]);
+  for (const text of [
+    '短探：到自建小屋北侧草地实地看一次并安全返回',
+    '到自建小屋看一眼，不含建设或扩建',
+    '自建小屋验收复查：实地核验两格高净空，确认现状，不含扩建',
+    '把小径修好，走到自建木屋门口', '修建一条通往庇护所的石路',
+    '从木屋到井边，建一段木桥', '回住所，把采集的木头做成建材',
+    'Build a path to the cabin', 'Walk back to the self-built shelter', 'Build a warehouse',
+  ]) expect(requiresShell(text),text).toBe(false);
+  for (const text of [
+    '用原木搭简易庇护所', '林边小屋完工', '新建木屋', '自建小屋', '搭一间路边小屋',
+    '扩建自建木屋', '修路后在营地盖小屋', '铺路，随后建一座小屋', 'Build a small cabin',
+  ]) expect(requiresShell(text),text).toBe(true);
+  expect(requiresShell('营地工程', ['铺完小径', '搭起一座木屋'])).toBe(true);
+  expect(requiresShell('修建一条小路', ['沿着旧路回自建小屋', '检查路面'])).toBe(false);
+});
