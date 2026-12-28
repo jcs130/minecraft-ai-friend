@@ -521,7 +521,7 @@ export class ObservationDisclosure {
   }
 
   private key = '';
-  private samples: { at: number; same: boolean }[] = [];
+  private samples: { at: number; same: boolean; freshSummary: boolean }[] = [];
   private until = 0;
   private pausedForRepeat = false;
   epoch = 0;
@@ -548,17 +548,33 @@ export class ObservationDisclosure {
   recordForTurn(epoch:number, scope:string|undefined, args:Dict, result:unknown, facts:unknown,
                 now=Date.now()): 'normal'|'yield'|'alternative' {
     const visible=this.available(now);
-    if (!this.record(epoch,scope,args,result,now)) return 'normal';
+    const rotated = this.record(epoch,scope,args,result,now);
+    const fallback = rotated ? 'yield' : 'normal';
     const d=object(result);
-    if (!visible || d?.mode!=='summary' || d.changed!==false || d.summaryPoll==='active_combat'
-        || (d.status!=='unchanged' && d.status!=='reused')
-        || Object.keys(args).some(k=>(k!=='mode' && k!=='detail') || args[k]!=='summary')) return 'yield';
+    if (epoch!==this.epoch || !scope || !visible || d?.mode!=='summary' || d.changed!==false
+        || d.summaryPoll==='active_combat' || (d.status!=='unchanged' && d.status!=='reused')
+        || Object.keys(args).some(k=>(k!=='mode' && k!=='detail') || args[k]!=='summary')) return fallback;
+    // Two observations suffice only for a fully read baseline followed immediately by
+    // verified reuse at the same anchor. Never infer reuse from the arguments alone.
+    if (!rotated) {
+      const baseline = this.samples.at(-2);
+      if (!baseline?.freshSummary || now-baseline.at > 5000 || !this.samples.at(-1)?.same
+          || d.next_safe_read!=null || d.next_cursor!=null || object(d.readout)?.continuationAvailable===true) return 'normal';
+    }
     const f=object(facts), q=object(f?.liveQueue), ready=object(f?.readiness), body=object(f?.performanceActivity);
     const at=q?.observedAt;
     if (!q || !ready || !body || typeof at!=='number' || !Number.isFinite(now-at)
         || now<at || now-at>2000 || body.observedAt!==at || ready.at!==at || body.mode!=='idle'
         || q.running!==null || q.hold!==null || !Array.isArray(q.waiting) || q.waiting.length
-        || ready.commandBusy || ready.escaping || ready.windowId!=null) return 'yield';
+        || ready.commandBusy || ready.escaping || ready.engaging || ready.submerged || ready.meal
+        || ready.windowId!=null) return fallback;
+    if (!rotated) {
+      // Offer one decision, never end this turn for the first duplicate. Keep the short
+      // rotation distinct from the longer backoff for repeated polling.
+      this.pausedForRepeat=true;
+      this.until=now+3000;
+      this.samples=[];
+    }
     return 'alternative';
   }
 
@@ -593,7 +609,10 @@ export class ObservationDisclosure {
       || (data.mode==='sites' && data.summaryPoll==='same_site_samples'
         && (data.status==='complete'||data.status==='partial') && object(data.readout)?.scanComplete===true);
     this.samples=this.samples.filter(s=>now>=s.at && now-s.at<=30000).slice(-15);
-    this.samples.push({at:now,same:repeated});
+    const freshSummary=plain && data.status==='complete' && data.changed===true
+      && data.summaryPoll!=='active_combat' && data.next_safe_read==null && data.next_cursor==null
+      && object(data.readout)?.scanComplete!==false && object(data.readout)?.continuationAvailable!==true;
+    this.samples.push({at:now,same:repeated,freshSummary});
     // Never retire the tool on a page boundary or on fresh evidence.
     if (data.next_safe_read!=null || data.next_cursor!=null || object(data.readout)?.continuationAvailable===true
         || !repeated) {
