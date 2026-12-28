@@ -934,3 +934,37 @@ export function pendingPlacementReading(goal: MinecraftGoal, ctx?: GoalProbeCont
     : carried===0 ? '先备料或换方案' : '此格尚未达标';
   return {data,text:'。当前格 ('+p.at.join(',')+') 是 '+actual+'，要求 '+p.is+'，随身 '+p.is+' '+carried+'。'+hint+'。'};
 }
+
+/** A pending surface proof names a paving material but is not a bill. Hold
+ * at most one carried working stack, bounded by the planned span. Never ask
+ * to mine its length or infer the number of absent blocks. A linked design
+ * already has a measured bill. A hold does not prevent construction. */
+export function reserveCarriedPathMaterials(
+  needs: ReturnType<typeof goalRequirements>,
+  goals: readonly Pick<MinecraftGoal,'slot'|'status'|'plan'|'blueprint'>[],
+  world: string,
+  registry: Readonly<Record<string,{stackSize?:number}>>,
+  stacks: readonly {name:string;count:number}[],
+): void {
+  if (!world) return;
+  for (const g of goals) {
+    if (g.blueprint || g.status === 'paused' || g.status === 'blocked') continue;
+    for (const step of g.plan?.steps ?? []) {
+      if (step.state !== 'pending' || step.blocker) continue;
+      for (const p of step.verify ?? []) {
+        if (p.source !== 'path' || p.dimension !== world || !Object.hasOwn(registry,p.is)) continue;
+        const held = stacks.reduce((n,s)=>s.name === p.is ? n+s.count : n,0);
+        const cap = registry[p.is]?.stackSize ?? 64;
+        const span = 1+Math.max(Math.abs(p.at[0]-p.to[0])+Math.abs(p.at[2]-p.to[2]),Math.abs(p.at[1]-p.to[1]));
+        const required = Math.min(held,cap,Math.max(span,p.minCells));
+        if (!Number.isSafeInteger(required) || required<=0) continue;
+        const existing = needs.find(n=>n.item === p.is);
+        if (!existing) needs.push({item:p.is,required,slots:[g.slot]});
+        else {
+          existing.required = Math.max(existing.required,required);
+          if (!existing.slots.includes(g.slot)) existing.slots.push(g.slot);
+        }
+      }
+    }
+  }
+}

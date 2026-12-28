@@ -95,6 +95,17 @@ describe('269 closure regressions: ambient VLM sight, daytime nocturnal-mob cue 
       expect(visualSight).not.toContain('**');
       expect(visualSight).toContain('mc_review_view');
       expect(visualSight.length).toBeLessThanOrEqual(218);
+      const sample = w.lastVisualSummary;
+      expect(sample.dimension).toBe('minecraft:world_new');
+      const near = (dx: number, dy: number, dt: number) => w.visualSightCue({
+        position: { x: sample.pos.x + dx, y: sample.pos.y + dy, z: sample.pos.z },
+        dimension: bot.game.dimension,
+      },sample.at+dt,false);
+      expect(near(0,0,30_000)).toBe(visualSight);
+      expect(near(12,0,3_000)).toBeNull();
+      expect(near(0,5,3_000)).toBeNull();
+      expect(near(0,0,65_000)).toBeNull();
+      expect(gallery.list()[0]?.reviewText).toContain('雪原视野');
 
       // Within cooldown / minimal movement: does NOT fire again
       w.maybeRunAmbientVisualReview(baseNow + 30_000);

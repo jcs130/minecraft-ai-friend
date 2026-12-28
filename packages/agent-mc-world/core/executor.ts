@@ -2838,6 +2838,20 @@ export class Executor {
     return step?.skill === 'build' && 'blueprint' in step && step.blueprint === key;
   }
 
+  /** A snapshot taken in this step is valid as a count, not a transfer
+   * outcome. Don't turn a proposal, held queue or old-world task into a lock. */
+  inventoryInFlight() {
+    const t=this.task;
+    if (!t || t.program || this.stopped || t.flag.aborted || t.flag.epoch!==this.executionEpoch ||
+        this.frozen===t || !Number.isSafeInteger(t.id)) return;
+    const call=t.steps[t.stepIndex];
+    if (!call || ('dryRun' in call && call.dryRun)) return;
+    switch (call.skill) {
+      case 'take': case 'stow': case 'toss': case 'pickup': case 'collect': case 'harvest': case 'craft':
+        return {taskId:t.id, step:t.stepIndex+1, skill:call.skill};
+    }
+  }
+
   /** A future acquisition is only an intention. Never infer an item from a
    * route label, another queued task, an old world or a running interaction. */
   pendingSupply(): string | undefined {

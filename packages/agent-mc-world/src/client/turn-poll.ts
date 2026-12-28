@@ -300,12 +300,19 @@ function broadTravel(run:string,args:Dict,d:Dict,facts:unknown,now:number) {
     if (Object.keys(args).some(k=>!['mode','rays','detail'].includes(k)) || d.status!=='complete' ||
         !Array.isArray(args.rays) || args.rays.length<3 || args.rays.length>16 ||
         summary.entityHits!==0 || summary.unknownRays!==0 || summary.checked!==args.rays.length) return;
-    const directions=new Set<number>();
+    // Count distinct bearings, not rounded quadrants. Rounding used to
+    // merge -45° with forward, yet split two rays straddling a sector edge.
+    // Find any sufficiently wide triple, independent of order and wrap.
+    const bearings:number[]=[];
     for (const r of args.rays) {
       if (!Array.isArray(r)||r.length!==3||!r.every(Number.isFinite)) return;
-      if (Math.abs(r[0])<=45 && r[2]>=6) directions.add((Math.round(r[1]/90)%4+4)%4);
+      if (Math.abs(r[0])<=45 && Math.abs(r[1])<=180 && r[2]>=6) bearings.push((r[1]+360)%360);
     }
-    if (directions.size<3) return;
+    bearings.sort((a,b)=>a-b);
+    if (!bearings.some((a,i)=> {
+      const j=bearings.findIndex((b,n)=>n>i && b-a>=45);
+      return j!==-1 && bearings.some((c,k)=>k>j && c-bearings[j]!>=45 && a+360-c>=45);
+    })) return;
   } else if (d.mode!=='summary'||(args.mode??'summary')!=='summary'||
     Object.keys(args).some(k=>k!=='mode'&&k!=='detail')) return;
   if (task.skill==='swim') {

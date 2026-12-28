@@ -7,7 +7,7 @@ import { onServerScreen, renderScreen, serverScreen } from './server-screens.ts'
 import { compactWorkExecutionEvidence } from '../src/contracts/continuation-evidence.ts';
 import { registeredPlanks } from './tagged-crafting.ts';
 import { goalCraftOption, goalCraftText } from './goal-craft-option.ts';
-import { reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
+import { reserveCarriedPathMaterials, reserveMeasuredPlanks, heldInventoryChecks, heldInventoryText, heldSourceReview, revisedStockCheck, goalStockReadings, goalStockText, stockTitleView, goalDropLead, namedPauseShortage, measuredStockConflict, pendingPlacementReading, pendingBlockCorrections, blockCorrectionText, timberSearchReading, timberSearchText } from './goal-materials.ts';
 import { nativeBodyBlockedReason, nativeBodyReadiness, setNativeBodyRestriction } from './body-readiness.ts';
 import { WorldReturnGuard, worldRestrictionReason } from './world-restriction.ts';
 import { isMindcraftProgram } from '../src/learning/method-capability.ts';
@@ -33,6 +33,8 @@ import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { readGearIds } from './gear-slots.ts';
 import { readBodyPerformance } from './body-performance.ts';
 import { unarmedSupplyNote } from './combat-resupply.ts';
+import { bindPathVisit, type PathVisit } from './goal-path.ts';
+import { PathSupplySurvey } from './path-supply.ts';
 import { inspectGoalPath } from './path-sight.ts';
 import { PathSurvey } from './path-proof.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
@@ -424,6 +426,22 @@ const EXECUTION_FACT_KEYS = ['sample', 'identity', 'place', 'body', 'queue', 'ta
 export const BLUEPRINT_PLACEMENT_SETTLE_MS = 1_500;
 /** 单笔未决施工扣料锁的最长保留时长：若放置同刻捡起同类掉落物把总数补回，超时后自动释放，避免该材料被永久锁死。 */
 export const BLUEPRINT_PENDING_CONSUMPTION_TTL_MS = 5_000;
+
+function duringInventoryStep(read: string|ToolOutcome, inventoryInFlight: NonNullable<ReturnType<Executor['inventoryInFlight']>>): ToolOutcome {
+  const out=typeof read==='string' ? {text:read} : read;
+  if (out.failed || out.execution) return out;
+  const notice='读数采于任务 #'+inventoryInFlight.taskId+' 第'+inventoryInFlight.step+'步 '+inventoryInFlight.skill+
+    ' 执行中。以原回执核对增减，勿重复取存。';
+  let text=notice+'\n'+out.text;
+  // A slots/storage receipt is itself JSON, including in text-only hosts.
+  if (out.text.trimStart().startsWith('{')) {
+    try {
+      const view=JSON.parse(out.text);
+      text=JSON.stringify({...view,inventoryInFlight,settlementNote:notice});
+    } catch { /* a text summary beginning with a partial object */ }
+  }
+  return {...out,text,data:{...out.data,inventoryInFlight}};
+}
 
 function pendingBillNote(keys: ReadonlySet<string>): string {
   return keys.size ? '\n在建图纸 ' + [...keys].slice(0,2).join('、') + ' 余料待原址复测，保留手头建材，勿按旧清单或游标补采。' : '';
@@ -2919,6 +2937,7 @@ export class MinecraftWorld implements World {
       snap?.invSynced === false ? undefined : this.goalInventoryContext());
     const view = goalAttention(presented, now, bot?.players && readWorldIdentity(bot).key ? {
       recent: this.playerObservations?.recentEncounters?.(bot, now) ?? [],
+      ...(this.routeVisit && this.routeVisit.scope===this.explorationScope(bot) ? {visit:this.routeVisit} : {}),
       players: bot.players, entities: snap?.entities ?? [],
     } : undefined);
     if (held.length) view.ordered=[...view.ordered,...held];
@@ -3396,7 +3415,9 @@ export class MinecraftWorld implements World {
     const progress = g && goalPlanSummary(g.plan);
     const goal = g && progress?.next ? {
       slot: g.slot, revision: g.revision ?? 1, text: display(g).text.slice(0, 120),
-      next: progress.next.do.slice(0, 120), completed: progress.completed, total: progress.total,
+      next: attention.route
+        ? progress.next.do.slice(0,45)+'；'+attention.route.slice(0,72)
+        : progress.next.do.slice(0,120), completed: progress.completed, total: progress.total,
       ...(g.kind === 'build' || g.kind === '建造' || g.blueprint ? { isBuild: true } : {}),
       ...(Number.isFinite(g.at) && now >= g.at ? { ageMinutes: Math.floor((now - g.at) / 60_000) } : {}),
     } : undefined;
@@ -6113,7 +6134,7 @@ export class MinecraftWorld implements World {
     if (now - this.ambientVisualAttemptAt < 60_000) return;
 
     const scope = this.realmKey();
-    const dim = normalizeDimension(bot.game?.dimension);
+    const dim = worldDimensionOf(bot);
     const pos = bot.entity.position;
     const prev = this.lastVisualCapture;
     const nearBp = this.prioritizedUnfinishedBlueprints(pos)
@@ -6147,18 +6168,21 @@ export class MinecraftWorld implements World {
     timeout.unref?.();
 
     const generation = this.connectionGeneration;
-    const worldKey = readWorldIdentity(bot).key;
+    const world = readWorldIdentity(bot);
     const worldDim = worldDimensionOf(bot);
     const sceneCurrent = () => !this.shuttingDown
       && this.bridge?.bot === bot
       && !!bot.entity
       && this.connectionGeneration === generation
-      && readWorldIdentity(bot).key === worldKey
+      && readWorldIdentity(bot).key === world.key && readWorldIdentity(bot).revision === world.revision
       && worldDimensionOf(bot) === worldDim;
 
     void (async () => {
       try {
         const callId = `ambient-sight-${now}`;
+        // Freeze the camera origin *before* either the capture or model can
+        // yield. A later position must never inherit the old image.
+        const observed = { at:Date.now(), pos:{x:pos.x,y:pos.y,z:pos.z}, dimension:dim, scope };
         const { outcome: capture, structureEvidence } = await this.captureSceneReview(
           { mode: 'third', focus },
           { role: 'ambient', log: host.log, callId, signal: controller.signal },
@@ -6183,26 +6207,10 @@ export class MinecraftWorld implements World {
         }
         if (!sceneCurrent() || controller.signal.aborted) return;
         frame?.gallery.setReview(frame.id, { status: 'completed', text: summary });
-        const curPos = this.bridge?.bot?.entity?.position ?? pos;
-        const doneAt = Date.now();
-        const curDim = normalizeDimension(this.bridge?.bot?.game?.dimension);
-        this.lastVisualCapture = {
-          at: doneAt,
-          pos: { x: curPos.x, y: curPos.y, z: curPos.z },
-          dimension: curDim,
-          scope,
-        };
-        const compact = MinecraftWorld.compactVisualSummary(summary, 160);
-        if (compact) {
-          this.lastVisualSummary = {
-            at: doneAt,
-            pos: { x: curPos.x, y: curPos.y, z: curPos.z },
-            dimension: curDim,
-            scope,
-            mode: 'third',
-            summary: compact,
-          };
-        }
+        if (this.lastVisualCapture && this.lastVisualCapture.at>observed.at) return;
+        this.lastVisualCapture = observed;
+        const compact = MinecraftWorld.compactVisualSummary(summary, 112);
+        this.lastVisualSummary = compact ? {...observed,mode:'third',summary:compact} : null;
         this.diag.write({
           lane: 'world',
           event: 'ambient-visual-review',
@@ -6233,18 +6241,16 @@ export class MinecraftWorld implements World {
     if (this.visualInFlight || this.analysisJobs.hasActive('view')) return null;
     if (this.combat?.active || this.reflexes?.environmentOwnerKind || this.bodyInhibitReason) return null;
     const scope = this.realmKey();
-    const dim = normalizeDimension(snap.dimension);
+    const dim = this.bridge.bot ? worldDimensionOf(this.bridge.bot) : normalizeDimension(snap.dimension);
     const cached = this.lastVisualSummary;
     if (cached && cached.scope === scope && cached.dimension === dim) {
-      const ageMs = now - cached.at;
-      if (ageMs <= 360_000) {
-        const ageLabel = ageMs < 60_000 ? '刚刚' : `${Math.max(1, Math.round(ageMs / 60_000))}分前`;
-        const moved = Math.round(Math.hypot(snap.position.x - cached.pos.x, snap.position.z - cached.pos.z));
-        const moveTag = moved >= 12 ? `·移${moved}格` : '';
-        const prefix = `[实景视野 ${ageLabel}${moveTag}] `;
-        const suffix = hasSiteConflict && ageMs >= 120_000
+      const ageMs=now-cached.at;
+      const moved=Math.hypot(snap.position.x-cached.pos.x,snap.position.z-cached.pos.z);
+      if (ageMs>=0 && ageMs<60_000 && moved<12 && Math.abs(snap.position.y-cached.pos.y)<5) {
+        const prefix = '[实景视野·近一分钟画面推测] ';
+        const suffix = hasSiteConflict
           ? '（工地冲突可用 mc_review_view godview 核对）'
-          : '（画面参考，坐标以读数为准；详看用 mc_review_view）';
+          : '（以现场读数为准，详看 mc_review_view）';
         const bodyMax = Math.max(40, 215 - prefix.length - suffix.length);
         return prefix + MinecraftWorld.compactVisualSummary(cached.summary, bodyMax) + suffix;
       }
@@ -6358,12 +6364,14 @@ export class MinecraftWorld implements World {
     // stacks. Never freeze today's wood species into the revision's bill.
     const hasPlankCheck=(withStorage || mode==='reserve') && goals.some(g=>g.status!=='paused' && g.plan?.steps.some(s=>s.state==='pending'
       && s.verify?.some(p=>p.source==='inventory' && p.item==='planks' && p.count.op!=='<=')));
-    if (!needs.length && !groups.length && !hasPlankCheck) return [];
+    const holdPath=mode==='reserve' && goals.some(g=>g.plan?.steps.some(s=>s.verify?.some(p=>p.source==='path')));
+    if (!needs.length && !groups.length && !hasPlankCheck && !holdPath) return [];
     // ChestBook keys are scoped by actual realm and then the protocol dimension.
     // No disk reads or container opens on this path.
     const stacks = win.items();
     const stock = withStorage ? this.recentMaterialStock() : [];
     if (hasPlankCheck) reserveMeasuredPlanks(needs,goals,registeredPlanks(bot),stacks,stock);
+    if (holdPath) reserveCarriedPathMaterials(needs,goals,worldDimensionOf(bot),bot.registry.itemsByName,stacks);
     for (const ids of groups) {
       const valid = ids.filter(id => Object.hasOwn(bot.registry.itemsByName, id));
       const item = valid.find(id => stacks.some(s => s.name === id && s.count > 0))
@@ -6598,13 +6606,18 @@ export class MinecraftWorld implements World {
         ctx.signal?.throwIfAborted();
         return typeof shared==='string'?shared:{...shared};
       }
+      const inFlight = name==='mc_bag' || (name==='mc_goal' && !Object.keys(args).length)
+        ? this.executor?.inventoryInFlight?.() : undefined;
       const pending=tool.handler(args, ctx);
       if(waveKey){
         const entry=this.observationWave={key:waveKey,ctx,result:pending};
         queueMicrotask(()=>{if(this.observationWave===entry)this.observationWave=undefined;});
       }else this.observationWave=undefined;
-      const result = await pending;
-      if (scope !== this.actionScope()) return result;
+      const raw = await pending;
+      if (scope !== this.actionScope()) return raw;
+      // The holder can finish as the read is delivered. Tie the warning to
+      // the time of the sample, not to a new step or the next transaction.
+      const result = inFlight ? duringInventoryStep(raw,inFlight) : raw;
       const change = name==='mc_command' && args.action==='run' || (name==='mc_goal' && Object.keys(args).some(key=>key!=='sightings'));
       const denial = change ? window.noteChange(scope,name,typeof result==='string'?{text:result}:result) : undefined;
       const readArgumentsOnly = name==='mc_bag' || name==='mc_help' || name==='mc_script';
@@ -8504,6 +8517,9 @@ export class MinecraftWorld implements World {
       work = { kind: op, scope, current: sceneCurrent, subject: JSON.stringify([question, request.force_image ?? false, resolvedMode, purpose ?? 'general', request.godview ?? null]),
         run: async signal => {
           if (battle) return '取自提交时的战况。\n' + await review({ kind: 'battle', facts: battle, focus: question }, signal);
+          const origin=bot.entity?.position;
+          const observed=origin && {at:Date.now(),pos:{x:origin.x,y:origin.y,z:origin.z},
+            dimension:worldDimensionOf(bot),scope:this.realmKey()};
           const { outcome: capture, structureEvidence } = await this.captureSceneReview(request, { ...ctx, signal });
           if (!sceneCurrent()) throw new Error('视图所属的世界已变化。');
           if (capture.failed) throw new Error(capture.text);
@@ -8529,27 +8545,12 @@ export class MinecraftWorld implements World {
             throw err;
           }
           frame?.gallery.setReview(frame.id, { status: 'completed', text: summary });
-          const curPos = this.bridge?.bot?.entity?.position;
-          if (curPos) {
-            const doneAt = Date.now();
-            const curDim = normalizeDimension(this.bridge?.bot?.game?.dimension);
-            this.lastVisualCapture = {
-              at: doneAt,
-              pos: { x: curPos.x, y: curPos.y, z: curPos.z },
-              dimension: curDim,
-              scope,
-            };
-            const compact = MinecraftWorld.compactVisualSummary(summary, 160);
-            if (compact) {
-              this.lastVisualSummary = {
-                at: doneAt,
-                pos: { x: curPos.x, y: curPos.y, z: curPos.z },
-                dimension: curDim,
-                scope,
-                mode: resolvedMode,
-                summary: compact,
-              };
-            }
+          if (!sceneCurrent()) throw new Error('视图所属的世界已变化。');
+          // The analysis delivers its own result. Don't repeat it as sight, or
+          // present an aerial design review as an eyewitness observation.
+          if (observed && resolvedMode!=='godview' && (!this.lastVisualCapture || this.lastVisualCapture.at<=observed.at)) {
+            this.lastVisualCapture=observed;
+            this.lastVisualSummary=null;
           }
           const evidence = purpose === 'structure_survey' ? capture.text.split('\n').at(-1) : undefined;
           const finalText = [capture.text.split('\n')[0], evidence, summary].filter(Boolean).join('\n');
@@ -10714,6 +10715,8 @@ export class MinecraftWorld implements World {
   }
 
   private pathSurvey?: PathSurvey;
+  private routeVisit?: PathVisit;
+  private pathSupply?: PathSupplySurvey;
 
   protected goalProbeContext(bot: NonNullable<Bridge['bot']>): GoalProbeContext {
     const dimension = worldDimensionOf(bot);
@@ -10723,6 +10726,7 @@ export class MinecraftWorld implements World {
       realm: this.realmKey(),
       dimension,
       world: this.checkWorld(bot),
+      inventoryInFlight: this.executor?.inventoryInFlight?.(),
       pathProof: probe=>inspectGoalPath(this.pathSurvey ??= new PathSurvey(),this.explorationScope(bot),bot,probe),
       inventoryRegistry: bot.registry?.itemsByName,
       blockRegistry: bot.registry?.blocksByName,
@@ -17261,9 +17265,28 @@ export class MinecraftWorld implements World {
       const review=this.goalJourney ? this.accessReview(undefined,'refresh') : '';
       routeHint=[routeHint,'临时搭路回执，不证明蓝图补格或完工。',review].filter(Boolean).join(' ');
     }
-    const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}${waterFallbackText}`+(routeHint?'\n'+routeHint:'');
     // 「最近一单是什么下场」的单槽:mc_queue 现读它(见 lastFinishedTask)
     const firstTerminal = r.taskId !== undefined && !this.taskReadouts.has(r.taskId);
+    const visitor = this.bridge?.bot;
+    if (firstTerminal && visitor && (r.kind==='done'||r.kind==='partial') &&
+        r.steps?.some(s=>s.skill==='goto' && s.observedEffect?.at) && this.goalLoadedRealm &&
+        this.goalLoadedRealm===this.realmKey()) {
+      const previous=this.routeVisit;
+      const goals=this.goalTable().list;
+      const visit=bindPathVisit(previous,goals,r.steps,this.explorationScope(visitor),worldDimensionOf(visitor),Date.now());
+      this.routeVisit=visit;
+      if (visit && visit!==previous && !goals.find(g=>g.slot===visit.slot)?.blueprint &&
+          !this.combat?.active && !this.reflexes?.environmentOwnerKind && !this.bodyInhibitReason) {
+        try {
+          const ctx=this.goalInventoryContext();
+          const hint=ctx && (this.pathSupply??=new PathSupplySurvey()).brief(visit,ctx,()=>this.makeLandscapeSampler(visitor));
+          if (hint) routeHint=[routeHint,hint].filter(Boolean).join('\n');
+        } catch {
+          this.diag?.write({lane:'task',event:'path-supply-unavailable',taskId:r.taskId,msg:'路面试算不可用，保留原任务回执。'});
+        }
+      }
+    }
+    const reportText = `${r.text}${repeatEvidence}${feedback}${recoveryText}${rsiHintText}${waterFallbackText}`+(routeHint?'\n'+routeHint:'');
     this.lastFinishedTask = { at: Date.now(), kind: r.kind, taskId: r.taskId, text: reportText, steps: r.steps };
     if (r.taskId !== undefined) {
       this.taskReadouts.set(r.taskId, this.lastFinishedTask);
