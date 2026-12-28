@@ -194,7 +194,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_do',
     tags: ['act'],
     description:
-      'Task ID=acceptance. Await terminal minecraft.task. queue顶层勿轮询。goto:at[x,z]/[x,y,z]；goto_player/follow:name；look/swim/tunnel:at[x,y,z]；server_travel:command+at；eat/equip/grindstone:item；harvest:block+at；collect:block 勿填 at；smelt:input+fuel；take:item+count（at、from互斥）或at+all:true；stow/toss:item+count≤64；build:material+anchors:[[x,y,z]]|blueprint+at。方块at；实体不写 at，use/find/attack:target。entityId整数 never UUID。anvil combine/repair:item+with。craft:item；line锚点2个。stow禁slot。use:方块at。build 也可 material+on:[{at,face}]。实体填类型/玩家名，跟随只认在线。示例 {"steps":[{"skill":"menu_close"}]}。server_travel:command+at[x,y,z]. observe:sites/voxels/rays，勿填 radius。No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
+      'Task ID=acceptance. Await terminal minecraft.task. queue顶层勿轮询。goto:at[x,z]/[x,y,z]；goto_player/follow:name；look/swim/tunnel:at[x,y,z]；server_travel:command+at；eat/equip/grindstone:item；harvest:block+at；collect:block 勿填 at；smelt:input+fuel；take:item+count（at、from互斥）或at+all:true；stow/toss:item+count≤64；build:material+anchors:[[x,y,z]]|blueprint+at。实体不写 at，use/find/attack:target。entityId整数 never UUID。anvil combine/repair:item+with。craft:item；line锚点2个。查箱use只填at，禁open。关箱用at勿from。取物勿harvest。stow禁slot。方块at，open仅门。build 也可 material+on:[{at,face}]。实体填类型/玩家名，跟随只认在线。示例 {"steps":[{"skill":"menu_close"}]}。server_travel:command+at[x,y,z]. observe:sites/voxels/rays，勿填 radius。No goto direction, look yaw or attack selectors. menu_close not window. needs:prior steps. flight:at. chat:text. Use only skill enum. ride: board {target:"boat"}, steer {to:[x,y,z]}, dismount {off:true}. keepBoat:true only with off. recover:true separately. '
       + 'Submit known steps together. Queued work continues in the background. Link a timed permission command and its movement with needs in one group. Flight waits up to 2 seconds for the server to confirm permission after sending the command. '
       + 'Default submission waits for combat and replaces pending tasks. Use queue:"now" for immediate food or escape. Start with eat, flee or surface to take control during low-health combat. Environmental rescue still has priority. '
       + 'Use queue:"append" to add work, or queue:"afterCheckpoint" for a safe detour that resumes the original task. Container and transaction groups finish their operation first. A blocked task leaves later tasks queued. '
@@ -879,9 +879,9 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     name: 'mc_bag',
     tags: ['read', 'snapshot'],
     description:
-      'Read inventory. detail:"slots" is personal (no at). Use at:[x,y,z] only with detail:"storage" for prior chest counts. item filters stacks by name. windowSlot/pages only for detail:"book". Or compare requirements (required = total needed, keep = amount you choose to retain) to current stock. Shows how many of the 36 slots are used, what is in them, '
-      + 'what is in your hand, and what armour you are wearing. Read-only and instant — '
-      + 'it never moves you, never touches the world and never touches the work queue. '
+      'Read-only. detail:"slots" is personal (no at). Use at:[x,y,z] only with detail:"storage" for prior chest counts. For a live chest view use mc_do steps:[{skill:"use",at:[x,y,z]}] without open. item filters stacks by name. windowSlot/pages only for detail:"book". Compare requirements (required = total needed, keep = amount you choose to retain) to stock. Shows 36 slots, '
+      + 'hand and armour. '
+      + 'No movement or queue change. '
       + 'Use detail:"camp" to list durable camps, then pass camp by name for last-observed facilities and storage, optional item and offset. These positions are not proof of ownership or live stock. '
       + 'Set item to a material ID, Chinese material name, or exact custom display name to count current carried stock. Use detail:"storage" with item to also locate equipment, open container and historical chest records, or detail:"storage" (optionally with category:"weapon_gear"|"tool"|"consumable"|"material"|"misc"|"special") without item for a structured warehouse overview. '
       + 'To recall a specific chest or look for items mentioned in a question, use detail:"storage" with at:[x,y,z] and/or query. Counts are the last window totals, not trade amounts. '
@@ -932,38 +932,31 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
       + 'or detail:"full" expands the latest receipt. Task terminal events arrive automatically; queued work continues without polling or another model turn. '
       + 'Once per turn: asking again in the same turn returns a one-line pointer to the answer above.',
     parameters: { type: 'object', properties: {
-      taskId: { type: 'integer', minimum: 1, description: 'Optional task identity for its complete historical terminal receipt.' },
-      detail: { type: 'string', enum: ['summary', 'full'], description: 'Default summary; full expands the latest terminal receipt.' },
+      taskId: { type: 'integer', minimum: 1, description: 'Full terminal by ID.' },
+      detail: { type: 'string', enum: ['summary', 'full'], description: 'Full: latest receipt.' },
     }, required: [] },
   },
   {
     name: 'mc_blocked',
     tags: ['read', 'snapshot'],
     description:
-      'Read the last few steps that did not work out: when, which task, which step, and the '
-      + 'verbatim reason each one reported. Read-only and instant. Ask this instead of re-submitting '
-      + 'a task to find out why it failed. '
-      + 'Once per turn: asking again in the same turn returns a one-line pointer to the answer above.',
+      'Read-only once per turn. Recent failed steps with time, task, step and exact reason. Check before resubmitting. Repeats point to the first result.',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
     name: 'mc_stop',
     tags: ['act'],
     description:
-      'Clear the Minecraft work queue: stop what is being done right now and drop everything waiting behind it. '
-      + 'Death recovery continues on this connection; stopping the World or disconnecting cancels it.',
+      'Cancel current and queued work. Death recovery continues until World stop or disconnect.',
     parameters: { type: 'object', properties: {}, required: [] }
   },
   {
     name: 'mc_escape',
     tags: ['act'],
     description:
-      'Cheat: teleport to the NEAREST safe anchor (your respawn bed/anchor, the world spawn, '
-      + 'or a place you marked as 家/床 on mc_map) keeping all items, and clear the work queue. '
-      + 'ONLY for getting genuinely unstuck — when movement or the task truly cannot make progress. '
-      + 'It is NOT a way to travel: do not use it to get somewhere you could walk to. '
-      + 'Say something to the audience first. The nearest anchor may still be far from here; '
-      + 'the receipt lists every candidate with its distance and says which one it used.',
+      'Cheat ONLY for getting genuinely unstuck. Never for travel. Tell the audience first. '
+      + 'Teleport to NEAREST safe bed/anchor, spawn or mc_map 家/床. Keeps items, clears queue. '
+      + 'Even the nearest may be far. Receipt shows choice and distances.',
     parameters: { type: 'object', properties: {}, required: [] }
   },
 ];

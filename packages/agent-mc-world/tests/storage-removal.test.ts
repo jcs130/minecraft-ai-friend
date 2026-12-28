@@ -68,3 +68,15 @@ it('does not count the chest shell, preowned stacks or sealed contents as recove
   expect(storageRecoveryNote('shulker_box',record,null,before,after)).toContain('重放');
   expect(storageRecoveryNote('ender_chest',record,null,before,after)).toContain('账号共享');
 });
+
+it('does not mine a selected chest then transfer from a different nearby container by accident', () => {
+  const dig={ skill:'harvest',at,block:'chest' };
+  const take={skill:'take',item:'arrow',count:8};
+  const elsewhere={...take,at:[7,63,5]};
+  for(const transfer of [take,{...take,skill:'stow'},{...take,at},{...take,from:'open'}]){
+    expect(parseSteps([dig,transfer])).toMatchObject({error:expect.stringMatching(/harvest.*未拆.*"at":\[3,63,5\]/)});
+  }
+  for(const steps of [[dig],[dig,elsewhere],[dig,{skill:'stow',item:'chest',count:1}],[{...dig,block:'oak_log'},take],[take]]){
+    expect(parseSteps(steps)).toHaveProperty('steps');
+  }
+});

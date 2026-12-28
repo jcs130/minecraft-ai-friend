@@ -17,6 +17,7 @@ import {
 import { DIRECTIONS, type Direction } from './terrain.ts';
 import { collectTargetError, getResourceActionContract } from '../src/collect-contract.ts';
 import { normalizeDimension } from './escape.ts';
+import { CHEST_BLOCKS, FURNACE_BLOCKS } from './block-facilities.ts';
 import type { PositionXYZ } from './blueprint.ts';
 import { PROBE_SLICE_CELL_CAP, SPATIAL_SLICE_AXES, type SpatialSliceAxis } from './spatial-slices.ts';
 import { parseSpatialObservation, SPATIAL_OBSERVATION_LIMITS, SPATIAL_QUERY_SCHEMA, type SpatialObserveInput } from './spatial-observation.ts';
@@ -3076,7 +3077,32 @@ export function parseSteps(
     error: errors[0], ...(errors.length > 1 ? { additionalErrors: errors.slice(1) } : {}),
     ...(uncheckedSteps > 0 ? { uncheckedSteps } : {}),
   };
+  const error = storageTransferConflict(steps);
+  if (error) return { error };
   return notes.length > 0 ? { steps, notes } : { steps };
+}
+
+const storageSources = new Set<string>([...CHEST_BLOCKS, ...FURNACE_BLOCKS]);
+
+/** Mining a box does not select it for a transfer. Reject ambiguous batches
+ * before any effect, without implicitly authorizing a different source. */
+export function storageTransferConflict(steps: readonly SkillCall[]): string | null {
+  for (let i = 0; i + 1 < steps.length; i++) {
+    const dig = steps[i], move = steps[i + 1];
+    if (dig.skill !== 'harvest' || (move.skill !== 'take' && move.skill !== 'stow')) continue;
+    const name = dig.block.replace(/^minecraft:/, '');
+    if (!storageSources.has(name) || move.needs !== undefined) continue;
+    if (move.at !== undefined && JSON.stringify(move.at) !== JSON.stringify(dig.at)) continue;
+    // Removing a box and depositing the recovered box elsewhere is separate work.
+    if (move.skill === 'stow' && move.at === undefined && !move.into && move.item.replace(/^minecraft:/, '') === name) continue;
+    const at = JSON.stringify(dig.at);
+    const example = JSON.stringify({ skill: move.skill, at: dig.at, item: move.item, count: move.count,
+      pick: move.pick, all: move.skill === 'take' ? move.all : undefined });
+    return '第 ' + (i + 1) + ' 步 harvest 是拆容器，不能用它选中存取来源。未拆、未开箱、不另找箱。'
+      + '只查看用 use{at:' + at + '}，不写 open。获准存取且目标确是该容器时删除 harvest，直接用 '
+      + example + '。若需拆除并另存取，请给另一容器的实际 at。';
+  }
+  return null;
 }
 
 function locateStepProblem(value: unknown, error: string) {

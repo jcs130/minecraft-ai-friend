@@ -1322,6 +1322,24 @@ function containerCount(win: NonNullable<Bot['currentWindow']>, pred: InvPred): 
 }
 
 type TransferDirection = 'take' | 'stow';
+
+// A trailing unconditional menu_close is the settlement boundary of a grouped
+// transfer. Closing *after* the receipt would freeze provisional slot counts
+// into an unknown outcome even though this very batch owns the final close.
+function transferWindowPlan(batch: SkillContext['batch'], lastIndex: number | undefined) {
+  const index = lastIndex === undefined ? -1 : lastIndex + 1;
+  const next = batch?.steps[index];
+  const close = next?.skill === 'menu_close' && next.needs === undefined && next.expect === undefined;
+  return {
+    retain: !close && consumesOpenWindow(next),
+    close(bot: Bot, win: NonNullable<Bot['currentWindow']>) {
+      if (bot.currentWindow !== win || inventoryClickState(bot).phase !== 'ready') return false;
+      bot.closeWindow(win);
+      if (close && !bot.currentWindow) batch!.absorb(index, '存取后已关闭原容器 #' + win.id);
+      return true;
+    },
+  };
+}
 // Only provisional transfers in this exact window can affect its later reconciliation.
 const retainedTransfers = new WeakMap<NonNullable<Bot['currentWindow']>, Array<{ item: string; direction: TransferDirection }>>();
 
@@ -1416,7 +1434,8 @@ export async function stowIntoOpenWindow(
     ids:Set<string>; before: number; wanted: number; requested: number; attempted: number; containerDelta: number; moved: number; failure: string | null;
   }> = [];
   const lastIndex = plan.at(-1)?.stepIndex ?? batch?.index;
-  let retained = lastIndex !== undefined && consumesOpenWindow(batch?.steps[lastIndex + 1]);
+  const windowPlan = transferWindowPlan(batch, lastIndex);
+  let retained = windowPlan.retain;
   let boundWindow: ReturnType<typeof refreshObservedWindow>;
   let transfersCompleted = false;
   try {
@@ -1481,7 +1500,7 @@ export async function stowIntoOpenWindow(
   } finally {
     retained &&= transfersCompleted && !ctx.aborted()
       && entries.every((entry) => entry.moved > 0 && entry.failure === null);
-    if (bot.currentWindow === win && !retained && inventoryClickState(bot).phase === 'ready') bot.closeWindow(win);
+    if (!retained) windowPlan.close(bot, win);
   }
   let first: OpenTransferReceipt | null = null;
   let completed = false;
@@ -2020,7 +2039,8 @@ export async function takeFromOpenWindow(
     observed: ReturnType<typeof containerStacks>; sourceMissing: boolean;
   }> = [];
   const lastIndex = plan.at(-1)?.stepIndex ?? batch?.index;
-  let retained = lastIndex !== undefined && consumesOpenWindow(batch?.steps[lastIndex + 1]);
+  const windowPlan = transferWindowPlan(batch, lastIndex);
+  let retained = windowPlan.retain;
   let transfersCompleted = false;
   try {
     for (const step of plan) {
@@ -2079,8 +2099,7 @@ export async function takeFromOpenWindow(
   } finally {
     retained &&= transfersCompleted && !ctx.aborted()
       && entries.every((entry) => entry.moved > 0 && entry.failure === null);
-    if (bot.currentWindow === win && !retained && inventoryClickState(bot).phase === 'ready') {
-      bot.closeWindow(win);
+    if (!retained && windowPlan.close(bot, win)) {
       // 服务端自定义大背包关窗后若立即打开地面箱，后一窗口偶发超时。
       // 等关窗同步过一拍，再让同一任务后续的 stow 开下一个容器。
       await sleep(WINDOW_SETTLE_MS);

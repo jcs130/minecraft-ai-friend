@@ -17,3 +17,12 @@ describe('plankSourceHint', () => {
     expect(hint).toContain('可先 craft 成对应木板');
   });
 });
+
+it('matches only the species accepted by the missing recipe input', () => {
+  const bag = [{name:'jungle_log',count:1},{name:'stripped_dark_oak_log',count:2},{name:'warped_stem',count:1}];
+  const hint = (name:string) => plankSourceHint(bag, x=>x, new Set([name]));
+  expect(hint('oak_planks')).toBe('');
+  expect(hint('dark_oak_planks')).toContain('stripped_dark_oak_log×2');
+  expect(hint('jungle_planks')).not.toContain('warped');
+  expect(hint('warped_planks')).toContain('warped_stem');
+});
