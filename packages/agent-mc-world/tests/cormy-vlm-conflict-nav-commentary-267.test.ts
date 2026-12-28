@@ -230,13 +230,15 @@ describe('267 closure regressions: VLM sight cue, retrofit blueprint conflicts, 
       const firstCue = w.requestFacts().parts.find((p: any) => p.key === 'visualSight')?.text ?? '';
       expect(firstCue).toContain('mc_review_view');
 
-      // Right after a capture: quiet again
+      // A recent capture in another world of the same type cannot suppress this world's cue.
       w.lastVisualCapture = {
         at: Date.now() - 5_000,
         pos: { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z },
         dimension: 'minecraft:overworld',
         scope: w.realmKey(),
       };
+      expect(w.requestFacts().parts.find((p: any) => p.key === 'visualSight')?.text).toContain('mc_review_view');
+      w.lastVisualCapture.dimension = 'minecraft:test';
       expect(w.requestFacts().parts.find((p: any) => p.key === 'visualSight')).toBeUndefined();
 
       // After 7 minutes: reminds again

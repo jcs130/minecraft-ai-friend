@@ -97,6 +97,7 @@ export interface GoalProbeContext {
   dimension: string;
   world: CheckWorld;
   pathProof?(probe: PathProbe): CheckResult;
+  inventoryInFlight?: {taskId:number; step:number; skill:string};
   inventoryReady?(): boolean;
   /** Resolve literal item labels for display. Never a source of counts. */
   inventoryRegistry?: Readonly<Record<string,unknown>>;
@@ -877,6 +878,8 @@ function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
     return evidenceResult(id===probe.item ? 'ok' : 'bad',`${probe.slot}=${id??'空'}（要 ${probe.item}）`);
   }
   if (probe.source === 'inventory') {
+    if (ctx.inventoryInFlight) return evidenceResult('unknown',
+      '任务 #'+ctx.inventoryInFlight.taskId+' 尚在变动库存，等原回执后再验收');
     const measure = inventoryMeasure(ctx,probe.item);
     if (measure) return measure.measured === null
       ? evidenceResult('unknown',measure.label + '未确认，等待背包或物品表同步')
@@ -955,8 +958,28 @@ export function equippedGoalHint(plan: GoalPlan, ctx: GoalProbeContext): string 
   }
 }
 
+/** An item upper bound can hold with every slot still occupied. Recognise
+ * only explicit space-making steps, never stocking, delivery or a reason in
+ * another step. Do not turn the text into an implicit numeric threshold. */
+export function inventorySpaceProofIssue(step: Pick<GoalPlanStep,'do'|'verify'>): string | undefined {
+  const checks=step.verify;
+  if (!checks?.length || !checks.some(p=>p.source==='inventory' && p.item!=='free_slots'
+      && (p.count.op==='<=' || p.count.op==='='))) return;
+  if (!/(?:腾出?|空出|清出|留出|预留)(?:背包|随身)?(?:里|中|的)?(?:至少|不少于)?\s*(?:\d+|[一二三四五六七八九十几])?\s*(?:个)?(?:空[槽格位]|背包[槽格位]|格(?:背包)?空[位槽])|\b(?:free(?: up)?|make|clear|leave)\s+(?:at least )?(?:\d+ |a |an? extra )?(?:empty )?(?:inventory )?slots?\b/iu.test(step.do)) return;
+  if (checks.some(p=>p.source==='inventory' && p.item==='free_slots' && p.count.op!=='<=' && p.count.n>0)) return;
+  return '减少物品数未必腾格，整叠移走才空出一格。用 verify:{source:"inventory",item:"free_slots",count:">=1"}，需新增空位时按当前空槽数加需求量填写。';
+}
+
+export function planSpaceProofIssue(plan: GoalPlan) {
+  for (const [i,step] of plan.steps.entries()) {
+    const issue=inventorySpaceProofIssue(step);
+    if (issue) return '第 '+(i+1)+' 步'+issue;
+  }
+}
+
 function evaluateGoalStep(step: GoalPlanStep, ctx: GoalProbeContext): GoalEvidence {
-  const results = incompleteBlockCheck(step)
+  const slots = inventorySpaceProofIssue(step);
+  const results = slots ? [evidenceResult('bad',slots)] : incompleteBlockCheck(step)
     ? [evidenceResult('bad','核验格数少于施工要求，修订为相应数量的方块读数或 path 连通核验')]
     : step.verify?.map((probe) => evaluateProbe(probe, ctx)) ?? [];
   const verdict: CheckVerdict = results.some((result) => result.verdict === 'error') ? 'error'
@@ -1019,7 +1042,7 @@ export function isPendingStepWithMetDependencies(plan: GoalPlan, stepIndex: numb
 }
 
 function countsAsProgress(step: GoalPlanStep) {
-  return step.state !== 'pending' && !incompleteBlockCheck(step) && !judgmentNeedsReview(step);
+  return step.state !== 'pending' && !incompleteBlockCheck(step) && !inventorySpaceProofIssue(step) && !judgmentNeedsReview(step);
 }
 
 export function completedGoalSteps(plan: GoalPlan): number {
@@ -1645,6 +1668,8 @@ export function reopenGoalJudgment(
 }
 
 export function goalPlanDoneIssue(plan: GoalPlan): string | null {
+  const issue=planSpaceProofIssue(plan);
+  if (issue) return issue;
   // Older persisted plans may already have an incomplete judgment. Do not
   // rewrite history or silently discard the outstanding work at close.
   const blocked = plan.steps.findIndex(s => s.blocker);

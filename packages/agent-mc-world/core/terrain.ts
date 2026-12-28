@@ -590,9 +590,8 @@ export function narrateWorldSegments(
         if (entry.kind === 'single') return formatVisibleEntity(entry.entity);
         const nearest = entry.list[0]!;
         const farthest = entry.list[entry.list.length - 1]!;
-        const span = farthest.distance > nearest.distance
-          ? `${nearest.distance}–${farthest.distance} 格`
-          : `${nearest.distance} 格`;
+        const a=fmt(nearest.distance), b=fmt(farthest.distance);
+        const span = a===b ? `${a} 格` : `${a}–${b} 格`;
         return `${formatVisibleEntity(nearest)}等共 ${entry.list.length} 只（${span}）`;
       }).join('、') + '。');
     }

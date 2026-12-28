@@ -2,11 +2,14 @@ import type { Bot } from 'mineflayer';
 import { Vec3 } from 'vec3';
 import { spawnAt, type SpawnTarget } from './escape.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
+import { worldDimensionOf } from './world-scope.ts';
 
 /** Resolve only the block actually used. Vanilla stores the head of a bed even on a foot click. */
 export function respawnBlockTarget(bot: Bot, at: readonly number[]): SpawnTarget | undefined {
-  const dimension = bot.game?.dimension;
-  if (!dimension) return;
+  if (!bot.game?.dimension) return;
+  // The dimension type decides bed mechanics. A confirmed physical bed
+  // belongs to the actual world, including custom worlds of the same type.
+  const dimension = worldDimensionOf(bot);
   const position = new Vec3(at[0], at[1], at[2]);
   const block = bot.blockAt(position);
   if (!block || !isSpawnAnchorBlock(block.name)) return;

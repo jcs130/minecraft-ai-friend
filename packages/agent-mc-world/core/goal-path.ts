@@ -1,3 +1,5 @@
+import type { ObservedEffect } from '../src/contracts/observed-effect.ts';
+import type { MinecraftGoal } from './goal-board.ts';
 import type { GoalPlan } from './goal-plan.ts';
 import type { PathProbe } from './path-proof.ts';
 
@@ -21,8 +23,9 @@ function sameEndpoints(a:PathProbe,b:PathProbe) {
   const eq=(x:number[],y:number[])=>x.every((v,i)=>v===y[i]);
   return a.dimension===b.dimension && ((eq(a.at,b.at)&&eq(a.to,b.to)) || (eq(a.at,b.to)&&eq(a.to,b.at)));
 }
-export function retainsPaths(previous:GoalPlan,next:GoalPlan) {
-  return pathProbes(previous).every(p=>pathProbes(next).some(n=>sameEndpoints(n,p) && span(n)>=span(p)));
+export function lostPathProbe(previous:GoalPlan,next:GoalPlan) {
+  const requested=pathProbes(next);
+  return pathProbes(previous).find(p=>!requested.some(n=>sameEndpoints(n,p) && n.is===p.is && n.minCells>=p.minCells));
 }
 export function overlapsPath(a:GoalPlan,b:GoalPlan) {
   return pathProbes(a).some(p=>pathProbes(b).some(n=>sameEndpoints(p,n)));
@@ -102,4 +105,74 @@ export function unresolvedConnection(step:GoalPlanStep,note:string):boolean {
     else if (/(?:现已|已经|已|成功|终于)(?:经|完全|顺利)?(?:连通|连接|接通|贯通|铺通|修通|打通|接上|通到)|\bnow connected\b/iu.test(part)) open=false;
   }
   return open;
+}
+
+/** Same binding on reads and handoffs. The text of a step is not its proof. */
+export function pathContract(p: PathProbe) {
+  return 'path ' + p.dimension + ' [' + p.at.join(',') + ']→[' + p.to.join(',') + '] ' + p.is + ' ≥' + p.minCells + '格';
+}
+
+/** A deliberate trip to a registered endpoint changes which project is
+ * in focus. It never verifies a route or advances a milestone. Keep at most
+ * one recent visit; ambiguous anchors, provisional targets and other worlds
+ * cannot take focus. */
+export type PathVisit = {
+  scope:string; at:number; slot:number; revision:number; created:number;
+  path:PathProbe; end:0|1; crossed:boolean;
+};
+type Arrival = {skill?:string; outcome:string; observedEffect?:ObservedEffect};
+
+export function bindPathVisit(
+  previous:PathVisit|undefined, goals:readonly MinecraftGoal[], steps:readonly Arrival[],
+  scope:string, dimension:string, now:number,
+): PathVisit|undefined {
+  if (!scope || !dimension || !Number.isFinite(now)) return;
+  let last=previous && previous.scope===scope && now>=previous.at && now-previous.at<600_000 ? previous : undefined;
+  for(const step of steps) {
+    const e=step.observedEffect;
+    if (!e || step.skill!=='goto' || step.outcome!=='ok' || e.skill!==step.skill ||
+        e.schema!=='agent-mc-observed-effect/v1' || e.dimension!==dimension || !e.at ||
+        !e.changed.position || e.status!=='changed' || !e.after.position) continue;
+    const destination=e.at, feet=e.after.position;
+    const matches:PathVisit[]=[];
+    for (const g of goals) {
+      if (g.status==='blocked'||g.status==='paused' || !g.plan?.steps.length) continue;
+      for (const s of g.plan.steps) {
+        if (s.state!=='pending'||s.blocker) continue;
+        for (const p of s.verify ?? []) {
+          if (p.source!=='path'||p.dimension!==dimension) continue;
+          for (const i of [0,1] as const) {
+            const [x,y,z]=i===0?p.at:p.to;
+            if (x!==destination[0] || z!==destination[2] || ![y,y+1].includes(destination[1]) ||
+               !(Math.hypot(feet[0]-x-.5,feet[1]-y-1,feet[2]-z-.5)<=2.5)) continue;
+            const revision=g.revision ?? 1;
+            const same=last && last.slot===g.slot && last.created===g.at && last.revision===revision &&
+              last.path.is===p.is && sameEndpoints(last.path,p);
+            matches.push({scope,at:now,slot:g.slot,created:g.at,revision,path:p,end:i,
+              crossed:!!(same && last && (last.crossed||last.end!==i))});
+          }
+        }
+      }
+    }
+    if (matches.length) last=matches.length===1 ? matches[0] : undefined;
+  }
+  return last;
+}
+
+export function matchingVisit(g:MinecraftGoal, visit:PathVisit|undefined, now:number) {
+  if (!visit || visit.slot!==g.slot || visit.revision!==(g.revision??1) || visit.created!==g.at ||
+      !(now>=visit.at && now-visit.at<600_000) || g.status==='blocked'||g.status==='paused') return;
+  return g.plan.steps.some(s=>s.state==='pending' && !s.blocker && s.verify?.some(p=>p.source==='path' &&
+    p.is===visit.path.is && sameEndpoints(p,visit.path))) ? visit : undefined;
+}
+
+/** Only offer a narrow road on surfaces the planner knows how to emit. */
+export function trailStyle(p: PathProbe) {
+  if (p.at.some((v,i)=>Math.abs(v-p.to[i]!)>48)) return null;
+  return p.is==='cobblestone' ? 'cobble' : p.is==='stone_bricks' ? 'stone' : p.is==='spruce_planks' ? 'wood' : null;
+}
+export function trailPlanHint(p: PathProbe) {
+  const style=trailStyle(p);
+  if (!style) return '';
+  return '；可用 mc_blueprint plan(kind=road,width=1,style='+style+',key=新键,from/to=上述路面端点)勘测';
 }

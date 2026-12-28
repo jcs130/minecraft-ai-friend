@@ -1,4 +1,5 @@
 import type { MinecraftGoal } from './goal-board.ts';
+import { matchingVisit, pathContract, type PathVisit } from './goal-path.ts';
 import { goalPlanSummary, judgmentNeedsReview } from './goal-plan.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
@@ -31,6 +32,7 @@ export class GoalProofReader {
   }
 }
 type Scene = {
+  visit?: PathVisit;
   recent: readonly Encounter[];
   players: Record<string, { uuid?: string } | undefined>;
   entities: WorldSnapshot['entities'];
@@ -49,7 +51,8 @@ export function goalAttention(goals: MinecraftGoal[], now: number, scene?: Scene
     const activity = Math.max(goal.at || 0, goal.lastProgressAt || 0, settled);
     // A freshly added side note shouldn't displace a task with recent
     // progress. Explicit resume is also a choice. Neither is a permanent lock.
-    const engaged = Math.max(settled, goal.resumedAt ?? 0);
+    const visit=matchingVisit(goal,scene?.visit,now);
+    const engaged = Math.max(settled, goal.resumedAt ?? 0, visit?.at ?? 0);
     return [{ goal, activity, engaged: engaged > 0 && engaged <= now && now - engaged < 15 * 60_000 ? engaged : 0 }];
   }).sort((a, b) => b.engaged - a.engaged || b.activity - a.activity || a.goal.slot - b.goal.slot);
   let first = active[0]?.goal;
@@ -75,7 +78,9 @@ export function goalAttention(goals: MinecraftGoal[], now: number, scene?: Scene
   }
   const live = active.map(a => a.goal);
   const ordered = first ? [first, ...live.filter(g => g !== first), ...goals.filter(g => !live.includes(g))] : goals;
-  return { first, ordered, cue };
+  const visit=first && matchingVisit(first,scene?.visit,now);
+  const route=visit && (pathContract(visit.path) + (visit.crossed ? '，两端已到过，通行不等于铺通。' : '。'));
+  return { first, ordered, cue, ...(route ? {route} : {}) };
 }
 
 function clip(value: string, size: number) {
@@ -114,7 +119,8 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
     : hold ? ' · ' + ref(hold) + (hold.recheckHold ? '已改计划，旧阻塞待核实:' : hold.status === 'paused' ? '暂停:' : '阻塞:')
     + clip(display(hold).blockerReason ?? '查原目标', 24) + '，条件变化核实后 resume' + otherRecheckTag : '';
   const rest = ordered.filter(g => g !== first).map(g => ref(g) + ' ' + clip(display(g).text, 33));
-  return [clip(head + ' · ' + index + why, 265), ...rest].join(' · ');
+  return [clip(head + ' · ' + index + why, 265),
+    ...(attention.route ? [attention.route] : []), ...rest].join(' · ');
 }
 
 const NOCTURNAL_MOB_GOAL_RE = /(?:骷髅(?!马)|skeleton(?!_horse)|僵尸(?!村民|猪灵)|zombie(?!_villager|_piglin)|苦力怕|爬行者|creeper|幻翼|phantom|夜怪|刷夜怪|(?:刷|打|猎|狩猎|收集|获取|攒|交付).{0,14}(?:骨头|bones?|腐肉|火药|gunpowder))/iu;

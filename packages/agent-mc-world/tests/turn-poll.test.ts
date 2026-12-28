@@ -615,10 +615,10 @@ test('a blind full site check can measure travel only on the same live approach'
 });
 
 test('wide summary polls yield only after three safe forward rounds with the same task and sample',()=>{
-  const run=(fan:boolean,patch?:(s:any)=>void)=>{
+  const run=(fan:boolean,patch?:(s:any)=>void,yaw=[0,90,-90])=>{
     const g=new ObservationDisclosure();
     return [52,50,48].map((z,i)=>{
-      const rays=[[0,0,16],[0,90,12],[0,-90,12]];
+      const rays=yaw.map((v,n)=>[0,v,n?12:16]);
       const travel={dimension:'w',destination:[0,62,0]};
       const running={id:33,stepIndex:0,skill:'goto',pos:{x:0,y:62,z},travel};
       const route={generation:1,positionEpoch:1,risks:[],fighting:false,environment:null,windowOpen:false,
@@ -635,6 +635,13 @@ test('wide summary polls yield only after three safe forward rounds with the sam
       return g.reviewRead(g.epoch,'scope',i+1,'mc_observe',args,{data},facts,false,1000+i*500);
     });
   };
+  for(const yaw of [[0,45,-45],[135,-135,180],[-45,0,45]]) {
+    assert.deepEqual(run(true,undefined,yaw),['normal','normal','yield']);
+    assert.notEqual(run(true,s=>s.route.risks.push('lava'),yaw).at(-1),'yield');
+    assert.notEqual(run(true,s=>s.data.summary.entityHits++,yaw).at(-1),'yield');
+  }
+  for(const yaw of [[0,44,-44],[0,44,46],[180,-180,0],[90,135,135]])
+    assert.notEqual(run(true,undefined,yaw).at(-1),'yield');
   for(const fan of [true,false]){
     assert.deepEqual(run(fan),['normal','normal','yield']);
     for(const patch of [(s:any)=>s.running.id++,(s:any)=>s.data.summary.entities=[{}],(s:any)=>s.route.positionEpoch++,
