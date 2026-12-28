@@ -32,6 +32,7 @@ describe('storage rejection scheduling', () => {
     expect(first).toMatchObject({ failed: true });
     expect(first).not.toHaveProperty('endsTurn');
     expect((first as { text: string }).text).toContain('当前没有打开容器窗口');
+    expect((first as { text: string }).text).toContain('take/stow 加 at，省略 from/into');
     const repeated = await r.call(steps);
     expect(repeated).toMatchObject({ failed: true });
     expect(repeated).not.toHaveProperty('endsTurn');

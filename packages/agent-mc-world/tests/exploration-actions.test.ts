@@ -253,6 +253,6 @@ it('keeps the stricter per-skill bounds visible when the shared count field allo
   const wire=compactToolSchema({...native,description:EXPLORATION_ACTION_OUTLINE+native.description},
     decorated.parameters,{descriptionChars:620,parameterChars:0,collapseProperties:Infinity,nestedCollapseProperties:Infinity});
   expect(wire.schema).toMatchObject({properties:{steps:{minItems:1,items:{properties:{count:{minimum:1,maximum:1728}}}}}});
-  for(const term of ['stow/toss:item+count≤64','craft:item','line锚点2个','steps非空','never UUID','anvil combine/repair:item+with'])
+  for(const term of ['stow/toss:item+count≤64','craft:item','line锚点2个','steps非空','查箱use只填at，禁open','关箱用at勿from','never UUID','anvil combine/repair:item+with'])
     expect(wire.description).toContain(term);
 });

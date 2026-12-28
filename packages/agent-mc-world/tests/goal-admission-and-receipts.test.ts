@@ -609,3 +609,18 @@ it('keeps a safe alternative across stored state transitions and unrelated admis
     }
   }
 });
+
+it('closes a verified walk past an existing shelter without accepting unbuilt housing', () => {
+  const w=setup().world as any;
+  const check=vi.spyOn(w,'checkManualShelter').mockReturnValue({cells:[],defect:'NO_NEW_WALLS'});
+  const visit={do:'实地核对草地',judgment:'记录草地区域可见物'};
+  w.setGoal({add:{text:'到自建木屋北侧草地短探并返回',plan:[visit]}});
+  w.setGoal({milestone:{slot:1,step:1,judgment:'实测北侧地表为草方块，路边有两朵蒲公英，已原路返回。'}});
+  const walk=w.setGoal({done:1});
+  expect(w.goalTable().list,walk).toHaveLength(0);
+  expect(check).not.toHaveBeenCalled();
+  w.setGoal({add:{text:'在林地新建一座木屋',plan:[{do:'搭完木屋',judgment:'实地检查房体'}]}});
+  const home=w.setGoal({milestone:{slot:1,step:1,judgment:'实地检查确认小屋已经建好，墙面和屋顶齐全。'}});
+  expect(home).toContain('NO_NEW_WALLS');
+  expect(w.goalTable().list).toHaveLength(1);
+});

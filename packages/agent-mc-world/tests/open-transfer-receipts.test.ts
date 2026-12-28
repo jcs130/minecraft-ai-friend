@@ -126,3 +126,40 @@ it('records zero performed actions when the item is absent from this window', as
     expect(client.transfer).not.toHaveBeenCalled();
   }
 });
+
+it.each(['stow','take'] as const)('settles %s before reporting the next unconditional menu_close', async skill => {
+  const stow = skill === 'stow';
+  const {bot,ctx,client} = fixture(stow ? 0 : 8, stow ? 8 : 0);
+  const step = stow ? {skill:'stow', into:'open', item, count:2} as const
+    : {skill:'take', from:'open', item, count:2} as const;
+  const absorb=vi.fn();
+  const batch: SkillContext = {...ctx, batch:{steps:[step,{skill:'menu_close'}], index:0, absorb}};
+  const answer=await terminal(step.skill==='stow' ? stowIntoOpenWindow(bot, step, batch) : takeFromOpenWindow(bot,step,batch));
+  expect(answer).toEqual(expect.any(String));
+  expect(ctx.recordDecision).toHaveBeenCalledWith(expect.objectContaining({status:'completed',completed:2}));
+  expect(client.closeWindow).toHaveBeenCalledOnce();
+  expect(absorb).toHaveBeenCalledWith(1,expect.stringContaining('#3'));
+  expect(ctx.partial).not.toHaveBeenCalled();
+});
+
+it('does not turn a post-close rollback into delivered items', async () => {
+  const {bot,ctx,client}=fixture(64,0,0);
+  const step={skill:'take',from:'open',item,count:6} as const;
+  const absorb=vi.fn();
+  const result=await terminal(takeFromOpenWindow(bot, step, {...ctx,batch:{steps:[step,{skill:'menu_close'}],index:0,absorb}}));
+  expect(result).toBeInstanceOf(SkillBlocked);
+  expect((result as SkillBlocked).decision).toMatchObject({status:'unknown', completed:null});
+  expect(client.transfer).toHaveBeenCalledOnce();
+  expect(client.closeWindow).toHaveBeenCalledOnce();
+});
+
+it('does not absorb a conditional close or report its provisional change as delivered', async () => {
+  const {bot,ctx,client}=fixture(64,0);
+  const step={skill:'take',from:'open',item,count:6} as const;
+  const absorb=vi.fn();
+  const result=await terminal(takeFromOpenWindow(bot,step,{...ctx,batch:{
+    steps:[step,{ skill:'menu_close',needs:[1] }], index:0, absorb}}));
+  expect(result).toContain('暂见');
+  expect(client.closeWindow).not.toHaveBeenCalled();
+  expect(absorb).not.toHaveBeenCalled();
+});

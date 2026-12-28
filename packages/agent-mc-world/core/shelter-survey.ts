@@ -3,17 +3,41 @@ import type { MinecraftGoal } from './goal-board.ts';
 type Cell = [number,number,number];
 type Peek = (at: Cell) => string | null;
 const directions = [[1,0],[-1,0],[0,1],[0,-1]] as const;
-const indoors = /(?:庇护所|避难所|小屋|木屋|房子|住所|shelter|cabin|house)/iu;
+const indoors = /(?:庇护所|避难所|小屋|木屋|房子|住所|\b(?:shelter|cabin|(?:tree|farm)?house)\b)/iu;
 const open = (n:string|null) => !!n && /^(?:(?:cave_|void_)?air|(?:soul_)?(?:wall_)?torch|short_grass|carpet|[a-z_]+_carpet)$/u.test(n);
 const door = (n:string|null) => !!n && n.endsWith('_door');
 const solid = (n:string|null) => !!n && !open(n) && !door(n) && !/(?:water|lava|leaves|fence|sign|lantern|sand_layer|ladder|trapdoor|sapling|vine|grass|flower|snow|tall_grass|fire|cactus|scaffolding|glass_pane)$/u.test(n);
+
+// A destination is not a deliverable. Bind the construction verb and
+// its object in ONE declared action. "自建" is an adjective in a place
+// name, but can also start an instruction to build a new shelter.
+const shelterNames = new RegExp(indoors.source, 'giu');
+const buildVerb = /(?:搭|造|建|盖|修好|完工|修复|\b(?:build|rebuild|finish|construct|expand)\b)/giu;
+function buildsShelter(text: string): boolean {
+  for (const part of text.split(/[。；;，,\n]/u)) {
+    const clause = part.trim().replace(/已建(?:成|好)?的|已搭好的|self[- ]built|newly built/giu, '')
+      .replace(/自建/gu, (word, offset) => offset === 0 && !/(?:复查|查验|核查|核验|附近|旁|侧|周边|入口|门口)/u.test(part) ? word : '');
+    for (const match of clause.matchAll(shelterNames)) {
+      const left = clause.slice(0, match.index), right = clause.slice(left.length + match[0].length);
+      if (/^\s*(?:的)?(?:已|需|待|要|重新|继续|即将)?(?:竣工|完工|搭好|建成|建好|盖好|扩建|重建|修好|建造|验收通过)/u.test(right)) return true;
+      const verb = [...left.matchAll(buildVerb)].at(-1);
+      if (!verb) continue;
+      const between = left.slice(verb.index! + verb[0].length);
+      if (/(?:道路|小路|小径|路面|桥|通往|前往|连到|从|到达|通向|回到|至|不含|\b(?:path|road|bridge|to|from|near)\b)/iu.test(between)) continue;
+      if (/^\s*(?:的)?(?:附近|旁|周边|周围|外的|[东南西北]侧|方向)/u.test(right)) continue;
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Conservative check for a newly built, unbound small shelter. Never infer
  * interior clearance from the amount of material spent or from a map label. */
 export function claimsShelter(goal: MinecraftGoal, step?: string): boolean {
   if (goal.blueprint || /^(?:exploration|explore|gather|探索|采集)$/iu.test(goal.kind ?? '')) return false;
-  const title = goal.text + ' ' + (goal.target ?? '');
-  if (!indoors.test(title) || !/(?:搭|造|建|盖|修好|完工|build|finish|construct)/iu.test(title)) return false;
+  const title = goal.text + (goal.kind === 'build' && goal.target ? ' ' + goal.target : '');
+  const work = goal.plan?.steps ?? [];
+  if (!buildsShelter(title) && !work.some(s => buildsShelter(s.do))) return false;
   if (/(?:选址|备料|设计|只做|只建|只搭|仅做|仅建|拆除|拆掉|拆改|寻找|找一处|材料清单|规划图)/u.test(goal.text)
     && !/(?:建成|完工|盖好|搭好|交付)/u.test(goal.text)) return false;
   if (step !== undefined) return indoors.test(step) && /(?:建成|搭好|建好|盖好|搭完|竣工|完工|完成|验收通过|搭了|built|finished)/iu.test(step)

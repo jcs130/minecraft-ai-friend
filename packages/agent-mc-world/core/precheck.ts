@@ -103,11 +103,13 @@ export function unknownCraftItemText(bot: Bot, name: string): string {
  * If a craft is only short on planks but the bag already has matching logs or stems,
  * tell the agent to craft those planks first instead of listing unrelated wood types.
  */
-export function plankSourceHint(items: Array<{ name: string; count: number }>, nameOf: (n: string) => string = zhName): string {
+export function plankSourceHint(items: Array<{ name: string; count: number }>, nameOf: (n: string) => string = zhName,
+  requiredPlanks?: ReadonlySet<string>): string {
   const logs = new Map<string, number>();
   for (const it of items) {
-    const m = /^(.*_)(log|stem)$/.exec(it.name);
-    if (m && it.count > 0) logs.set(it.name, (logs.get(it.name) ?? 0) + it.count);
+    const m = /^(?:stripped_)?(.+)_(?:log|stem|wood|hyphae)$/.exec(it.name);
+    if (!m || it.count <= 0 || (requiredPlanks && !requiredPlanks.has(m[1] + '_planks'))) continue;
+    logs.set(it.name, (logs.get(it.name) ?? 0) + it.count);
   }
   if (!logs.size) return '';
   const list = [...logs.entries()].map(([n, c]) => `${nameOf(n)}×${c}`).join('、');
@@ -175,8 +177,9 @@ export function recipeShortageText(bot: Bot, label: string, count: number, all: 
   const more = tied.length > CRAFT_TIED_MAX
     ? `;这些只是缺口并列的配方示例，不是仅允许这些材料；还有 ${tied.length - CRAFT_TIED_MAX} 条配方缺口一样多` : '';
   const gaps = tied.slice(0, CRAFT_TIED_MAX).join(' 或 ');
-  const mentionsPlanks = /木板|_planks/.test(gaps);
-  const logHint = mentionsPlanks ? plankSourceHint(stacks, (n) => zhName(n)) : '';
+  const planks = new Set(closest.flatMap(o => o.miss.map(x => bot.registry.items[x.id]?.name)
+    .filter((name): name is string => !!name && name.endsWith('_planks'))));
+  const logHint = planks.size ? plankSourceHint(stacks, zhName, planks) : '';
   const scope = count <= 1 ? '' : all.every(r => r.result && r.result.count > 0)
     ? `×${count}` : '（至少）';
   const shortage = `做${label}${scope}还差 ${gaps}${more}${logHint}`;

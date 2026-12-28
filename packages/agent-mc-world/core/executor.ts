@@ -56,7 +56,7 @@ import {
   type Direction, type HazardCell, type ItemStack,
 } from './terrain.ts';
 import {
-  chatInputError, FIND_STATIC_MAX, NEAR_DEFAULT, PROBE_WHERE_SHOWN, UNTIL_CATEGORIES, UNTIL_CATEGORY_DOC,
+  chatInputError, storageTransferConflict, FIND_STATIC_MAX, NEAR_DEFAULT, PROBE_WHERE_SHOWN, UNTIL_CATEGORIES, UNTIL_CATEGORY_DOC,
   type AttackMode, type Expectation, type QueueMode, type SkillCall,
 } from './skills.ts';
 import {
@@ -3029,6 +3029,9 @@ export class Executor {
       return { receipt: 'mc_scout 仅接受加入队尾的观察或试算。', accepted: false,
         rejection: { kind: 'correction', rule: 'scout.observations' } };
     }
+    const ambiguousStorage = storageTransferConflict(steps);
+    if (ambiguousStorage) return { receipt: ambiguousStorage, accepted: false,
+      rejection: { kind: 'correction', rule: 'storage.ambiguous-transfer' } };
     // Check every step before queue:now can cancel a retreat or a safe meal.
     for (const [index, step] of steps.entries()) {
       if (step.skill !== 'eat') continue;
@@ -3655,7 +3658,7 @@ export class Executor {
         || (step.skill === 'organize' && (step.target === 'open' || step.into === 'open'))
         || (step.skill === 'stow' && step.into === 'open')
         || (step.skill === 'take' && step.from === 'open')) && !canHaveOpenWindow) {
-        return '当前没有打开容器窗口；单独 use 查看的窗口会在任务结束时自动关闭。请把 use 和 take/stow/compact/organize 写在同一单连续步骤里，再操作 into/from/target:"open"；原队列保留';
+        return '当前没有打开容器窗口；关箱按坐标直接 take/stow 加 at，省略 from/into。单独 use 后窗口会关闭；要用 "open" 则在同一单连续 use 和存取/整理；原队列保留';
       }
       if (step.skill === 'use' || (step.skill === 'chat' && step.text.startsWith('/'))) {
         canHaveOpenWindow = true;
