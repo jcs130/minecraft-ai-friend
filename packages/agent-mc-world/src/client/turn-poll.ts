@@ -230,13 +230,17 @@ function createPollChecks(sha256:(data:string)=>string) {
 
   function movingRead(run:string,d:Dict,facts:unknown,now:number) {
     const read=object(d.readout), anchor=d.query_anchor;
-    if (d.next_safe_read || d.next_cursor || read?.scanComplete!==true || read.remainingCount!==0
-        || !Array.isArray(anchor) || anchor.length!==3 || !anchor.every(Number.isSafeInteger)) return;
+    if (d.next_safe_read || d.next_cursor || read?.scanComplete!==true || read.remainingCount!==0) return;
+    return travelMotion(run,read.worldKey,anchor,object(d.footing ?? object(d.focus)?.footing),facts,now);
+  }
+
+  function travelMotion(run:string,worldKey:unknown,anchor:unknown,foot:Dict|undefined,facts:unknown,now:number) {
+    if (!Array.isArray(anchor) || anchor.length!==3 || !anchor.every(Number.isSafeInteger)) return;
     const f=object(facts), world=object(f?.world), q=object(f?.liveQueue), a=object(q?.running);
     const decision=object(f?.decision), state=object(decision?.state), danger=object(state?.danger);
     const stability=object(f?.decisionStability), route=object(stability?.route), travel=object(a?.travel), pos=object(a?.pos);
     const fresh=(t:unknown)=>typeof t==='number' && t<=now+1000 && t>=now-2500;
-    if (!world?.key || world.key!==read.worldKey || !fresh(q?.observedAt) || !fresh(decision?.sampledAtMs)
+    if (!world?.key || world.key!==worldKey || !fresh(q?.observedAt) || !fresh(decision?.sampledAtMs)
         || !fresh(stability?.sampledAtMs) || !route || !q || !a || !travel || !pos || !state || !danger
         || q.hold || !Array.isArray(q.waiting) || !Number.isSafeInteger(a.id) || !Number.isSafeInteger(a.stepIndex)
         || !Number.isSafeInteger(route.generation) || !Number.isSafeInteger(route.positionEpoch)
@@ -246,7 +250,6 @@ function createPollChecks(sha256:(data:string)=>string) {
         || typeof state.health!=='number' || !(state.health>10) || typeof state.food!=='number' || !(state.food>6)
         || typeof route.speedBlocksPerSec!=='number' || !(route.speedBlocksPerSec>0)) return;
     // Core exposes swim.travel only on a verified breathable, horizontal leg.
-    const foot=object(d.footing ?? object(d.focus)?.footing);
     if (a.skill==='goto') {
       if (danger.water!==false || foot?.kind!=='support' || foot.grounded!==true || object(route.task)?.id!==a.id) return;
     } else if (a.skill!=='swim' || route.surfaceWater!==true) return;
@@ -271,7 +274,7 @@ function createPollChecks(sha256:(data:string)=>string) {
   }
 
   return {ports:{observationKey, runningTaskPoll, travelPoll, repeatReadKey, pendingEventKey,
-    movingSummaryPoll, runningQueueSubscription},movingRead};
+    movingSummaryPoll, runningQueueSubscription},movingRead,travelMotion};
 }
 
 // The key does not escape this predicate; the actual host subscriptions
@@ -321,6 +324,30 @@ function broadTravel(run:string,args:Dict,d:Dict,facts:unknown,now:number) {
   }
   const motion=checks.movingRead(run,d,facts,now);
   if (motion && motion.key.length<=1024) return {...motion,key:JSON.stringify([motion.key,fan?args.rays:'summary'])};
+}
+
+// A moving layout survey is never a cache hit. Let the caller see every
+// fresh pad and origin. Only yield further polls on an advancing, empty
+// stretch of the same walk. Any entity, facility or discovery breaks it.
+function travelLayout(run:string,args:Dict,d:Dict,facts:unknown,now:number) {
+  if (d.protocol!=='agent-mc-scene-graph/v1' || (args.detail??'summary')!=='summary'
+      || Object.keys(args).some(k=>!['mode','radius','detail'].includes(k))
+      || typeof d.observedAt!=='string' || !fresh(Date.parse(d.observedAt),now)
+      || typeof d.radius!=='number' || !Number.isInteger(d.radius) || d.radius<8 || d.radius>28
+      || (args.radius!=null && args.radius!==d.radius)) return;
+  const f=object(facts), q=object(f?.liveQueue), route=object(object(f?.decisionStability)?.route);
+  const danger=object(object(object(f?.decision)?.state)?.danger);
+  const coverage=object(d.coverage), facilities=object(d.facilities), light=object(d.lighting);
+  if (!route || !Array.isArray(q?.waiting) || q.waiting.length || object(q.running)?.skill!=='goto'
+      || danger?.unreportedEntities!==0 || !Array.isArray(route.entities) || route.entities.length
+      || !Array.isArray(d.structures) || d.structures.length || !Array.isArray(d.relations) || d.relations.length
+      || !Array.isArray(d.buildablePads) || object(d.storage)?.total!==0 || light?.countWithin12!==0
+      || coverage?.unloadedColumns!==0 || typeof coverage.loadedBlocks!=='number' || !(coverage.loadedBlocks>0)
+      || !facilities || !['beds','workstations','doors','signs','visibleContainers'].every(k=>k in facilities)
+      || Object.values(facilities).some(v=>object(v)?.total!==0)) return;
+  const motion=checks.travelMotion(run,object(d.world)?.worldKey,d.origin,object(route.footing),facts,now);
+  if (motion && motion.key.length<=1024)
+    return {...motion,key:JSON.stringify(['layout',motion.key,route.worldRevision,route.journeyId,d.radius])};
 }
 
 function travelRays(run:string,args:Dict,d:Dict,facts:unknown,now:number){
@@ -452,7 +479,8 @@ export class ObservationDisclosure {
     const older=this.travelReads;
     this.travelReads=undefined;
     if(firstInRound&&observed&&d&&!page&&scope.length<=1024&&(task?.skill==='goto'||task?.skill==='swim')){
-      const sample=detailed ? travelRays(scope,args,d,facts,now) : broadTravel(scope,args,d,facts,now);
+      const sample=detailed ? travelRays(scope,args,d,facts,now)
+        : args.mode==='scene_graph' ? travelLayout(scope,args,d,facts,now) : broadTravel(scope,args,d,facts,now);
       const hp=object(object(f?.decision)?.state)?.health;
       if(sample&&typeof hp==='number'&&Number.isFinite(hp)){
         const prev=current===e&&older?.key===sample.key&&older.round+1===round&&now>=older.at&&

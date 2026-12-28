@@ -1,7 +1,8 @@
 import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
-import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, unresolvedOutput } from './goal-output.ts';
+import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, sourceStillMissing, unresolvedOutput } from './goal-output.ts';
 import { diffBlueprint } from './blueprint-plan.ts';
+import { matchesObservedBlock } from './block-evidence.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
 import { GEAR_SLOT_INDEX } from './gear-slots.ts';
 import { normalizeLegacyMcZhText, zhName } from './names.ts';
@@ -702,9 +703,9 @@ export function taskMilestoneProgress(
             return !compare(from,probe.count)&&compare(to,probe.count);
           }
           if (probe.source==='block') {
-            const key=probe.is.replace(/^minecraft:/,'');
+            const before=e.before.target?.name, after=e.after.target?.name;
             return e.changed.target===true && !!e.at && e.at.every((v,i)=>v===probe.at[i]) &&
-              !!e.before.target && e.before.target.name!==key && e.after.target?.name===key;
+              !!before && !!after && !matchesObservedBlock(probe.is,before) && matchesObservedBlock(probe.is,after);
           }
           return false;
         }))continue;
@@ -1059,6 +1060,18 @@ export function goalPlanSummary(plan: GoalPlan): { completed: number; total: num
   const readyIdx = plan.steps.findIndex((_, idx) => isStepReady(plan, idx));
   const next = readyIdx >= 0 ? plan.steps[readyIdx]! : (plan.steps.find(s => !countsAsProgress(s)) ?? null);
   return { completed, total: plan.steps.length, next };
+}
+
+/** Count valid milestones exactly as the planner does, but distinguish a
+ * narrative acknowledgment from a measured result on both board surfaces. */
+export function milestoneLabel(plan: GoalPlan, summary=goalPlanSummary(plan)): string {
+  const credited=hasDag(plan) ? plan.steps.filter(countsAsProgress) : plan.steps.slice(0,summary.completed);
+  const reported=credited.filter(step=>step.state==='judged').length;
+  if (!reported) return summary.completed+'/'+summary.total;
+  const checked=summary.completed-reported;
+  return summary.completed===summary.total
+    ? '实测'+checked+' 自评'+reported+' 共'+summary.total
+    : summary.completed+'/'+summary.total+'（含自评'+reported+'）';
 }
 
 function latestMechanicalFrontier(plan: GoalPlan): number | null {
@@ -1551,10 +1564,55 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
   return key(note) === key(step.judgment);
 }
 
+// Every write and every projection of a restored judgment must apply
+// the same rules. In particular a replay cannot turn a refusal into credit.
+function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, receipt?: GoalReceiptLink):
+  {ok:false; incomplete:true; error:string} | undefined {
+  if (invalidMiningJudgment(step, trimmed, receipt?.observation)) {
+    return { ok: false, incomplete: true, error: '第 ' + stepNumber + ' 步没登记，需本步实际产物，不能以地标或自行放宽条件替代' };
+  }
+  if (unresolvedConnection(step,trimmed))
+    return {ok:false,incomplete:true,error:'回执明确仍未连通，保留原目标。沿已确认的端点补齐缺口后再验收'};
+  if (reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed) || sourceStillMissing(step,trimmed)) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
+  }
+  const missed=distanceJudgmentIssue(step,trimmed) ?? exactArrivalIssue(step,trimmed);
+  if (missed) return {ok:false, incomplete:true, error:missed};
+  if (accessUnresolved(step, trimmed)) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };
+  }
+  if (stockReceiptForVisit(step, trimmed)) return {ok:false, incomplete:true, error:
+    '第 '+stepNumber+' 步要核对新到访地点。箱子坐标和取物回执只能说明物资变动，不能证明探索。请核对实际到访地点和坐标，取物步骤可引用原回执，无需重取。'};
+  if (pickupShortfall(step,trimmed)) return {ok:false, incomplete:true, error:
+    '第 '+stepNumber+' 步回执仍有数量缺口，保留待办，补齐随身数量再核验。'};
+  if (shortageContradictsStep(step, trimmed)) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执说明当前材料仍缺，未满足「够用/足够」条件；保留待办，先用 block 记录缺料阻碍并核对随身与已观察箱子库存（取用箱内物品前须确认归属），补齐后再登记` };
+  }
+  if (netYieldAction(step) && !reportedNetYield(trimmed)) {
+    return { ok: false, incomplete: true, error: '第 ' + stepNumber
+      + ' 步要求实收净增，请按实际新增数量核实。有阻碍先用 block 保留进度，不能用一次尝试或旧库存结案' };
+  }
+  if (pendingSiteDelivery(step, trimmed)) {
+    return { ok: false, incomplete: true, error: '第 ' + stepNumber
+      + ' 步要求在目的地安放。途中暂存不算送达；保留物品位置，受阻用 block，抵达后按实际放置位置核验' };
+  }
+  if (unconfirmedDelivery(step,trimmed)) return {ok:false,incomplete:true,error:
+    '第 '+stepNumber+' 步缺实际交接结果。离线、备齐、发出消息或只见物品丢出均不能当作签收。保留约定，先补足剩余用料，等对方在场再核实，期间可做其他事。'};
+  const missing = missingSocialResult(step, trimmed);
+  if (missing) {
+    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步还缺${missing}。保留待办，按真实反馈登记，无需重复邀约` };
+  }
+  if (repeatsCriterion(step, trimmed, receipt)) {
+    return { ok: false, incomplete: true, error: '第 ' + stepNumber
+      + ' 步只重复了验收条件，未登记。先核对实际数量或现场结果，有缺口继续做，受阻用 block，不要改写条件重试' };
+  }
+}
+
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
-  if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
-  const note = step.evidence.note;
-  return typeof note === 'string' && (invalidMiningJudgment(step, note, step.evidence.observation) || repeatsCriterion(step, note, step.evidence) || unresolvedConnection(step,note) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || !!distanceJudgmentIssue(step, note) || !!exactArrivalIssue(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
+  if (step.state !== 'judged') return false;
+  const evidence=step.evidence;
+  return !step.judgment || !evidence || !('note' in evidence) || typeof evidence.note !== 'string'
+    || !evidence.note.trim() || !!judgmentIssue(step, 1, evidence.note, evidence);
 }
 
 export function recordGoalJudgment(
@@ -1609,44 +1667,8 @@ export function recordGoalJudgment(
           + `(${blocker.judgment ? '判断型，核对成果后登记' : `机械核验:${describeProbes(blocker.verify)}`})` : ''),
     };
   }
-  if (invalidMiningJudgment(step, trimmed, receipt?.observation)) {
-    return { ok: false, incomplete: true, error: '第 ' + stepNumber + ' 步没登记，需本步实际产物，不能以地标或自行放宽条件替代' };
-  }
-  if (unresolvedConnection(step,trimmed))
-    return {ok:false,incomplete:true,error:'回执明确仍未连通，保留原目标。沿已确认的端点补齐缺口后再验收'};
-  if (reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed)) {
-    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
-  }
-  const missed=distanceJudgmentIssue(step,trimmed) ?? exactArrivalIssue(step,trimmed);
-  if (missed) return {ok:false, incomplete:true, error:missed};
-  if (accessUnresolved(step, trimmed)) {
-    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };
-  }
-  if (stockReceiptForVisit(step, trimmed)) return {ok:false, incomplete:true, error:
-    '第 '+stepNumber+' 步要核对新到访地点。箱子坐标和取物回执只能说明物资变动，不能证明探索。请核对实际到访地点和坐标，取物步骤可引用原回执，无需重取。'};
-  if (pickupShortfall(step,trimmed)) return {ok:false, incomplete:true, error:
-    '第 '+stepNumber+' 步回执仍有数量缺口，保留待办，补齐随身数量再核验。'};
-  if (shortageContradictsStep(step, trimmed)) {
-    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执说明当前材料仍缺，未满足「够用/足够」条件；保留待办，先用 block 记录缺料阻碍并核对随身与已观察箱子库存（取用箱内物品前须确认归属），补齐后再登记` };
-  }
-  if (netYieldAction(step) && !reportedNetYield(trimmed)) {
-    return { ok: false, incomplete: true, error: '第 ' + stepNumber
-      + ' 步要求实收净增，请按实际新增数量核实。有阻碍先用 block 保留进度，不能用一次尝试或旧库存结案' };
-  }
-  if (pendingSiteDelivery(step, trimmed)) {
-    return { ok: false, incomplete: true, error: '第 ' + stepNumber
-      + ' 步要求在目的地安放。途中暂存不算送达；保留物品位置，受阻用 block，抵达后按实际放置位置核验' };
-  }
-  if (unconfirmedDelivery(step,trimmed)) return {ok:false,incomplete:true,error:
-    '第 '+stepNumber+' 步缺实际交接结果。离线、备齐、发出消息或只见物品丢出均不能当作签收。保留约定，先补足剩余用料，等对方在场再核实，期间可做其他事。'};
-  const missing = missingSocialResult(step, trimmed);
-  if (missing) {
-    return { ok: false, incomplete: true, error: `第 ${stepNumber} 步还缺${missing}。保留待办，按真实反馈登记，无需重复邀约` };
-  }
-  if (repeatsCriterion(step, trimmed, receipt)) {
-    return { ok: false, incomplete: true, error: '第 ' + stepNumber
-      + ' 步只重复了验收条件，未登记。先核对实际数量或现场结果，有缺口继续做，受阻用 block，不要改写条件重试' };
-  }
+  const issue=judgmentIssue(step,stepNumber,trimmed,receipt);
+  if (issue) return issue;
   step.state = 'judged';
   step.evidence = { ...receipt, judgedAt: at, note: trimmed };
   step.completedAt = at;

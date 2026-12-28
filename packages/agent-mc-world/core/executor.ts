@@ -219,6 +219,7 @@ import {
   UNTIL_DIG_RADIUS, UNTIL_TRAVEL_RADIUS, type UntilHit, untilBlockIds, untilHit, untilUnknownNote,
 } from './until.ts';
 import { blockProp } from './cell-facts.ts';
+import { isObservedAir } from './block-evidence.ts';
 import { compositionText, noDropMaterials } from './receipt.ts';
 import { settleOnGround } from './travel.ts';
 import {
@@ -303,7 +304,8 @@ function evaluateExpect(bot: Bot, e: Expectation, gainBase?: number): ExpectVerd
   const block = blockAtCell(bot, cell);
   if (!block) return { met: false, actual: `${cellText(cell)} 那里区块没加载`, measured: '区块未加载' };
   return {
-    met: matchPlacedMaterialName(bot, e.block, block.name),
+    // A clear-cell postcondition concerns terrain, not a placeable item.
+    met: isObservedAir(e.block) ? isObservedAir(block.name) : matchPlacedMaterialName(bot, e.block, block.name),
     actual: `${cellText(cell)} 那一格是${zhName(block.name)}`,
     measured: zhName(block.name),
   };

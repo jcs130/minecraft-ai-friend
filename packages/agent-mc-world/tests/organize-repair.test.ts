@@ -82,7 +82,7 @@ describe('low-durability duplicate repair & organize({ repair: true })', () => {
 
     const readout = renderBagReadout(makeSnapshot(inventory));
     expect(readout).toContain('可徒手合修受损重复件:木镐(wooden_pickaxe)×2');
-    expect(readout).toContain('organize {"repair":true}');
+    expect(readout).toContain('organize {"repair":true,"sort":false}');
   });
 
   it('parseSteps accepts repair boolean and rejects invalid repair values', () => {
@@ -94,7 +94,7 @@ describe('low-durability duplicate repair & organize({ repair: true })', () => {
     expect(badTarget.error).toMatch(/不支持 repair/);
   });
 
-  it('skillOrganize with repair:true merges damaged plain duplicates while keeping enchanted, named, and full-durability copies', async () => {
+  it.each([undefined, false])('combines only plain damaged duplicates, sort=%s', async sort => {
     vi.useFakeTimers();
     vi.setSystemTime(100_000);
     const version = '1.21.1';
@@ -175,12 +175,16 @@ describe('low-durability duplicate repair & organize({ repair: true })', () => {
       diag: { write: (entry: any) => notes.push(entry) },
     };
 
-    const run = skillOrganize(bot, { skill: 'organize', repair: true }, ctx);
+    const run = skillOrganize(bot, { skill: 'organize', repair: true, ...(sort === false ? {sort} : {}) }, ctx);
     await vi.runAllTimersAsync();
     const receipt = await run;
 
     expect(craftCalls.length).toBe(3); // 4 damaged wooden_pickaxe -> 3 merges -> 1 merged pickaxe
     expect(receipt).toContain('徒手 2×2 合并修复 3 次（木镐×3）');
+    const outcome = notes.find((e: any) => e.event === 'inventory-organize')?.data;
+    expect(outcome).toBeDefined();
+    if (sort === false) expect(outcome.swaps).toBe(0);
+    else expect(outcome.swaps).toBeGreaterThan(0);
     const finalItems = bot.inventory.items();
     const woodPicks = finalItems.filter((i: any) => i.name === 'wooden_pickaxe');
     expect(woodPicks).toHaveLength(2); // 1 merged + 1 full durability untouched

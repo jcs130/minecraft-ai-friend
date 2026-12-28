@@ -12,6 +12,8 @@ import {
 import { SkillBlocked } from './skill-context.ts';
 import { WATER_BLOCKS, cropAgeAt } from './terrain.ts';
 import { spatialBoxBudgetNote } from './spatial-slices.ts';
+import { AIR_NAMES } from './block-evidence.ts';
+export { AIR_NAMES } from './block-evidence.ts';
 
 /** 竖井遇到这些方块时停止下挖。 */
 export const LIQUIDS = new Set(['water', 'lava', 'bubble_column']);
@@ -171,7 +173,6 @@ export function readRegion(bot: Bot, cells: Cell[]): RegionReading {
 
 /** 这个体积以内逐格报「(x,y,z):方块」,再大只报聚合构成 */
 export const PROBE_CELLWISE_MAX = 27;
-export const AIR_NAMES = new Set(['air', 'cave_air', 'void_air']);
 
 export function isFloorCover(material: string): boolean {
   return material === 'leaf_litter' || material === 'minecraft:leaf_litter';

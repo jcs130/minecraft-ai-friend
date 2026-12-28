@@ -1,6 +1,6 @@
 import type { MinecraftGoal } from './goal-board.ts';
-import { matchingVisit, pathContract, type PathVisit } from './goal-path.ts';
-import { goalPlanSummary, judgmentNeedsReview } from './goal-plan.ts';
+import { matchingVisit, pathContract, separateWalkCheck, walkCheckHint, type PathVisit } from './goal-path.ts';
+import { goalPlanSummary, judgmentNeedsReview, milestoneLabel } from './goal-plan.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
 
@@ -106,8 +106,10 @@ export function goalAttention(goals: MinecraftGoal[], now: number, scene?: Scene
   const paths=first && first.plan.steps.flatMap(step=>step.state==='pending'&&!step.blocker
     ? step.verify?.filter(p=>p.source==='path')??[] : []);
   const path=visit?.path ?? (paths?.length===1 ? paths[0] : undefined);
-  const budget=path && scene?.pathSupply?.(path,visit,!!chosen);
-  const route=path && (visit || chosen || budget) && (pathContract(path) + (budget?'；'+budget:'') +
+  const inspection=path?.walk && first && separateWalkCheck(first.text,first.plan);
+  const budget=path && !inspection && scene?.pathSupply?.(path,visit,!!chosen);
+  const route=inspection ? pathContract(inspection)+'；'+walkCheckHint(inspection)
+    : path && (visit || chosen || budget) && (pathContract(path) + (budget?'；'+budget:'') +
     (visit?.crossed ? '，两端已到过，通行不等于铺通。' : '。'));
   return { first, ordered, cue, ...(route ? {route} : {}) };
 }
@@ -127,7 +129,7 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
     ? '停' : !goalPlanSummary(g.plan).next ? '待验' : g === first ? '当前' : '候')).join(' ');
   const plan = first && goalPlanSummary(first.plan);
   const head = first && plan?.next
-    ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + plan.completed + '/' + plan.total
+    ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + milestoneLabel(first.plan,plan)
       + (judgmentNeedsReview(plan.next) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
         reopen:{slot:first.slot,step:first.plan.steps.indexOf(plan.next)+1,reason:'原判断回执与验收条件不符'},
       }) : '') + ' 下一步:' + clip(plan.next.do, 64)

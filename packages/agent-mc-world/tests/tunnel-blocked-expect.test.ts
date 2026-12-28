@@ -8,15 +8,15 @@ import { SkillBlocked, type SkillContext } from '../core/skill-context.ts';
 import { skillTunnel } from '../core/skills-dig.ts';
 
 const req = createRequire(createRequire(import.meta.url).resolve('mineflayer'));
-const registry = req('prismarine-registry')('1.21.1');
-const Blocks = req('prismarine-block')(registry);
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
-function createBedrockWallBot() {
+function createBedrockWallBot(version = '1.21.1') {
+  const registry = req('prismarine-registry')(version);
+  const Blocks = req('prismarine-block')(registry);
   const cells = new Map<string, string>();
   const blockAt = (at: Vec3) => {
     const pos = at.floored();
@@ -34,7 +34,7 @@ function createBedrockWallBot() {
   const bot = Object.assign(new EventEmitter(), {
     _client: Object.assign(new EventEmitter(), { state: 'play', write() {} }),
     registry,
-    version: '1.21.1',
+    version,
     world: { getBlock: blockAt, raycast: () => null },
     game: { dimension: 'overworld', gameMode: 'survival' },
     entities: {},
@@ -146,4 +146,30 @@ it('settles a 1-block blocked tunnel as blocked/fail (never completed/ok) and em
   } finally {
     exec.shutdown();
   }
+});
+
+it.each(['1.21.1', '1.21.11'])('accepts loaded cave air as already clear without digging on %s', async version => {
+  vi.useFakeTimers();
+  const { bot, set } = createBedrockWallBot(version);
+  const reports: TaskReport[] = [];
+  let id = 0;
+  const log = { child() { return this; }, info() {}, warn() {}, error() {}, debug() {}, trace() {}, emit() {} };
+  const exec = new Executor({ getBot: () => bot, report: r => reports.push(r), log: log as never,
+    nextId: () => ++id, fleeHealth: () => 0 });
+  try {
+    const at: [number, number, number] = [0, 64, -1];
+    for (const name of ['cave_air', 'void_air', 'air', 'water']) {
+      set(...at, name);
+      const admission = exec.submitDetailed([{skill:'excavate', shape:'box', anchors:[at, at]}], 'now');
+      expect(admission.accepted).toBe(true);
+      await vi.runAllTimersAsync();
+      const report = reports.find(r => r.taskId === id && (r.kind === 'blocked' || r.kind === 'done'));
+      expect(report?.kind, name).toBe(name === 'water' ? 'blocked' : 'done');
+      if (name !== 'water') {
+        expect(JSON.stringify(report)).toContain('本来就是空的');
+        expect(JSON.stringify(report)).not.toContain('核验:落空');
+      }
+    }
+    expect(bot.dig).not.toHaveBeenCalled();
+  } finally { exec.shutdown(); }
 });

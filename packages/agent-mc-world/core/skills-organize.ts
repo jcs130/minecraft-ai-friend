@@ -11,7 +11,7 @@ import { listBotRepairableDuplicates, skillCraft } from './skills-craft.ts';
 import { skillStow, skillToss } from './skills-container.ts';
 import { consumesOpenWindow, selectionMenuTitle } from './window-semantics.ts';
 import { classifyItem, ITEM_CATEGORY_LABELS, meleeWeaponScore } from './item-categories.ts';
-import { inventoryOrganizationKey, inventoryOrganizationLimit, inventoryOrganizationTotals, organizationSlotState,
+import { REPAIR_FOR_SPACE, inventoryOrganizationKey, inventoryOrganizationLimit, inventoryOrganizationTotals, organizationSlotState,
   planInventoryOrganization, inventoryOrganizationPlanView, planInventoryShortcutExchange,
   type InventoryDisposition, type OrganizationMove, type OrganizationStack } from './inventory-organization.ts';
 
@@ -413,7 +413,7 @@ export async function skillOrganize(bot: Bot, call: Call, ctx: SkillContext): Pr
     ? listBotRepairableDuplicates(bot)
     : [];
   const repairHint = remainingRepairable.length > 0
-    ? `；包内有可徒手合修的受损重复工具：${remainingRepairable.map(r => `${zhName(r.itemName)}×${r.damagedCount}`).join('、')}（可用 organize {"repair":true} 合并修复腾格）`
+    ? `；包内有可徒手合修的受损重复工具：${remainingRepairable.map(r => `${zhName(r.itemName)}×${r.damagedCount}`).join('、')}（腾格可用 ${REPAIR_FOR_SPACE}，不重排）`
     : '';
   const result = `${(call.target ?? 'inventory') === 'inventory' ? '随身背包' : '当前容器'}整理完成：合堆 ${merges} 次、换位 ${swaps} 次，空格 ${plan.beforeFree}→${afterFree}；物品数据和总量已核对`
     + ((call.target ?? 'inventory') === 'inventory' && !call.includeHotbar ? '；快捷栏保持原位' : '')

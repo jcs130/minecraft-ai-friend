@@ -28,8 +28,26 @@ export function lostPathProbe(previous:GoalPlan,next:GoalPlan) {
   return pathProbes(previous).find(p=>!requested.some(n=>sameEndpoints(n,p) && n.is===p.is && n.minCells>=p.minCells &&
       (!p.walk || (n.walk && n.at.join(',')===p.at.join(',')))));
 }
-export function overlapsPath(a:GoalPlan,b:GoalPlan) {
-  return pathProbes(a).some(p=>pathProbes(b).some(n=>sameEndpoints(p,n)));
+export function overlapsPath(a:GoalPlan,b:GoalPlan,previous?:GoalPlan) {
+  const old=previous ? pathProbes(previous) : [];
+  const added=pathProbes(b).filter(n=>!old.some(p=>sameEndpoints(p,n)));
+  return added.length>0 && pathProbes(a).some(p=>added.some(n=>sameEndpoints(p,n)));
+}
+
+// Checking whether a span exists is not a personal traversal. Permit
+// a strictly stronger, stand-alone inspection next to a physical check
+// embedded in another job. Both retain their own evidence and revision.
+export function separateWalkCheck(title:string, plan:GoalPlan) {
+  const step=plan.steps[0], p=step?.verify?.[0];
+  return plan.steps.length===1 && step?.verify?.length===1 && p?.source==='path' && p.walk &&
+    !commitsConstruction(objectiveTitle(title)) && !commitsConstruction(step.do) ? p : undefined;
+}
+
+export function pathConflict(existing:GoalPlan, incoming:GoalPlan, walk?:PathProbe) {
+  if (!overlapsPath(existing,incoming)) return false;
+  if (!walk || existing.steps.length===1 || !existing.steps.some(step=>!step.verify?.some(p=>p.source==='path'))) return true;
+  return pathProbes(existing).some(p=>sameEndpoints(p,walk) &&
+    (p.walk || p.is!==walk.is || walk.minCells<p.minCells));
 }
 
 // Historical boards can contain a verified single cell for a multi-cell build.
@@ -65,7 +83,22 @@ function pastCheckpoint(title:string, offset:number, paths:PathProbe[]) {
   });
 }
 
+// A separate, closed aside following a non-construction objective does
+// not create a second project. Never drop an actual step or a registered
+// path probe. Standalone claims and mixed/new commitments still need proof.
+const closedRoadAside = /^(?:原有?|旧|此前的?|之前的?|上次的?)?(?:修路|铺路|(?:圆石|石砖|木板)?(?:小径|道路|小路|石路|步道|栈道|路面|路))已(?:经)?(?:验收(?:通过)?并?)?(?:完成|完工|结案|收尾|验收通过)$/u;
+function objectiveTitle(title:string):string {
+  const clauses=title.split(/[。；;！!\n]/u);
+  const primary=clauses[0]!.trim();
+  if (!primary || route.test(primary) || construct.test(primary) || connection.test(primary)) return title;
+  const current=clauses.filter((c,i)=>i===0 || !closedRoadAside.test(c.trim()));
+  if (current.length===clauses.length) return title;
+  const stripped=current.join('。');
+  return route.test(stripped) || construct.test(stripped) ? title : stripped;
+}
+
 export function roadPlanIssue(title:string, plan:GoalPlan):string|undefined {
+  title=objectiveTitle(title);
   const paths=pathProbes(plan);
   const steps=plan.steps.map(s=>s.do+' '+(s.judgment??''));
   // "Stepped onto the next block" is route history, not a one-block
@@ -189,6 +222,9 @@ export function matchingVisit(g:MinecraftGoal, visit:PathVisit|undefined, now:nu
 export function trailStyle(p: PathProbe) {
   if (p.at.some((v,i)=>Math.abs(v-p.to[i]!)>48)) return null;
   return p.is==='cobblestone' ? 'cobble' : p.is==='stone_bricks' ? 'stone' : p.is==='spruce_planks' ? 'wood' : null;
+}
+export function walkCheckHint(p:PathProbe) {
+  return '先抵达起点脚位 ['+[p.at[0],p.at[1]+1,p.at[2]].join(',')+']，再用 follow_route 传已绑定的 blueprint 和 to 路面坐标；普通赶路不能证明验走。';
 }
 export function trailPlanHint(p: PathProbe) {
   const style=trailStyle(p);

@@ -3,6 +3,7 @@
  * 方块按 ID 比较；未观察单独报告；sealed 将水和岩浆视为通路。
  */
 
+import { AIR_NAMES as AIR_IDS, matchesObservedBlock } from './block-evidence.ts';
 import { blueprintStepStateMatches, diffBlueprint, type BlueprintPlan } from './blueprint-plan.ts';
 import { blockIdOf, isAirState, type NormalizedBlueprint, type PositionXYZ } from './blueprint.ts';
 import type { ItemEnchant } from './item-facts.ts';
@@ -13,8 +14,6 @@ export const CHECK_BOX_CELL_CAP = 4096;
 export const CHECK_SEALED_VOLUME_CAP = 32 * 32 * 32;
 const CHECK_SAMPLE_CAP = 6;
 const CHECK_LEAK_SAMPLE_CAP = 3;
-
-const AIR_IDS = new Set(['air', 'cave_air', 'void_air']);
 
 const LIQUID_IDS = new Set(['water', 'lava', 'bubble_column']);
 
@@ -338,7 +337,7 @@ function evalAt(a: Extract<CheckAssert, { kind: 'at' }>, world: CheckWorld): Che
   const cell = world.cell(a.at[0], a.at[1], a.at[2]);
   if (!cell) return { verdict: 'unknown', text: `${posText(a.at)} 尚未观察（遮挡、超距、未加载或读取失败），核对视线和距离后再对` };
   const actual = idOf(cell.state);
-  const hit = AIR_IDS.has(a.is) ? AIR_IDS.has(actual) : actual === a.is;
+  const hit = matchesObservedBlock(a.is, actual);
   if (hit) return { verdict: 'ok', text: `${posText(a.at)} 是${zhName(a.is)}` };
   return { verdict: 'bad', text: `${posText(a.at)} 该是${zhName(a.is)},现在是${zhName(actual)}` };
 }
@@ -387,7 +386,7 @@ function evalUniform(
     const cell = world.cell(x, y, z);
     if (!cell) { unloaded++; return; }
     const id = idOf(cell.state);
-    if (wantAir ? AIR_IDS.has(id) : id === wantId) return;
+    if (matchesObservedBlock(wantId, id)) return;
     bad++;
     if (offenders.length < CHECK_SAMPLE_CAP) offenders.push(`${posText([x, y, z])} 是${zhName(id)}`);
   });
