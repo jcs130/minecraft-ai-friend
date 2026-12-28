@@ -31,7 +31,29 @@ export class GoalProofReader {
     catch { finish(true); }
   }
 }
+/** One cursor per live body. Choosing an already-active project must not
+ * falsify its status, progress times, proof history or recovery counters. */
+export type GoalChoice={scope:string;slot:number;created:number;revision:number;at:number};
+
+export function currentChoice(selection:GoalChoice|undefined, goal:MinecraftGoal, scope:string, now:number) {
+  return selection && scope && selection.scope===scope && selection.slot===goal.slot &&
+    selection.created===goal.at && selection.revision===(goal.revision??1) &&
+    now>=selection.at && now-selection.at<15*60_000 && (goal.status??'active')==='active'
+    ? selection : undefined;
+}
+
+export function chooseGoal(selection:GoalChoice|undefined, goal:MinecraftGoal, scope:string, now:number) {
+  if (!scope || !Number.isFinite(now) || (goal.status??'active')!=='active' || goal.recheckHold) return selection;
+  const next=goalPlanSummary(goal.plan).next;
+  if (!next || next.blocker) return selection;
+  return currentChoice(selection,goal,scope,now) ??
+    {scope,slot:goal.slot,created:goal.at,revision:goal.revision??1,at:now};
+}
+
 type Scene = {
+  scope?:string;
+  choice?:GoalChoice;
+  pathSupply?:(probe:PathVisit['path'], visit?:PathVisit, selected?:boolean)=>string|undefined;
   visit?: PathVisit;
   recent: readonly Encounter[];
   players: Record<string, { uuid?: string } | undefined>;
@@ -52,7 +74,8 @@ export function goalAttention(goals: MinecraftGoal[], now: number, scene?: Scene
     // A freshly added side note shouldn't displace a task with recent
     // progress. Explicit resume is also a choice. Neither is a permanent lock.
     const visit=matchingVisit(goal,scene?.visit,now);
-    const engaged = Math.max(settled, goal.resumedAt ?? 0, visit?.at ?? 0);
+    const preferred=currentChoice(scene?.choice,goal,scene?.scope??'',now);
+    const engaged = Math.max(settled, goal.resumedAt ?? 0, visit?.at ?? 0,preferred?.at??0);
     return [{ goal, activity, engaged: engaged > 0 && engaged <= now && now - engaged < 15 * 60_000 ? engaged : 0 }];
   }).sort((a, b) => b.engaged - a.engaged || b.activity - a.activity || a.goal.slot - b.goal.slot);
   let first = active[0]?.goal;
@@ -79,7 +102,13 @@ export function goalAttention(goals: MinecraftGoal[], now: number, scene?: Scene
   const live = active.map(a => a.goal);
   const ordered = first ? [first, ...live.filter(g => g !== first), ...goals.filter(g => !live.includes(g))] : goals;
   const visit=first && matchingVisit(first,scene?.visit,now);
-  const route=visit && (pathContract(visit.path) + (visit.crossed ? '，两端已到过，通行不等于铺通。' : '。'));
+  const chosen=first && currentChoice(scene?.choice,first,scene?.scope??'',now);
+  const paths=first && first.plan.steps.flatMap(step=>step.state==='pending'&&!step.blocker
+    ? step.verify?.filter(p=>p.source==='path')??[] : []);
+  const path=visit?.path ?? (paths?.length===1 ? paths[0] : undefined);
+  const budget=path && scene?.pathSupply?.(path,visit,!!chosen);
+  const route=path && (visit || chosen || budget) && (pathContract(path) + (budget?'；'+budget:'') +
+    (visit?.crossed ? '，两端已到过，通行不等于铺通。' : '。'));
   return { first, ordered, cue, ...(route ? {route} : {}) };
 }
 

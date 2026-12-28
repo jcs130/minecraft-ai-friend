@@ -23,7 +23,7 @@ const GOAL_PROBE_FIELDS: Record<string, readonly string[]> = {
   item: ['source', 'item', 'region', 'dimension', 'count'],
   status: ['source', 'field', 'equals'],
   equipment: ['source', 'slot', 'item'],
-  path: ['source', 'at', 'to', 'is', 'dimension', 'minCells'],
+  path: ['source', 'at', 'to', 'is', 'dimension', 'minCells', 'walk'],
 };
 
 export type GoalCompare = { op: '=' | '>=' | '<='; n: number };
@@ -164,6 +164,7 @@ const GOAL_PROBE_SCHEMA = {
     },
     at: VEC3_SCHEMA,
     to: VEC3_SCHEMA,
+    walk: {type:'boolean',description:'path 设置 true 还须用 follow_route 的 blueprint 从 at 沿成品验走到 to。'},
     minCells: {type:'integer', minimum:2, maximum:256, description:'path 最短路格数下限。at/to 均为路面方块，不是脚坐标。'},
     is: { type: 'string', description: 'block 只收物理方块 id；mc_map 登记用 judgment。' },
     item: { type: 'string', description: '精确物品 id。仅 inventory 支持 planks 合计木板、free_slots 数背包空格。equipment 查穿戴或副手，item 查掉落，均不证明曾领取。' },
@@ -333,7 +334,8 @@ function parseProbe(value: unknown, path: string): GoalProbe | { error: string }
       return {error:path+' 的 at/to 要两个不同水平位置的路面整格坐标，每轴跨度≤128，长路分段核实'};
     if (typeof minCells!=='number' || !Number.isInteger(minCells) || minCells<2 || minCells>256)
       return {error:path+'.minCells 应为 2–256 的整数'};
-    return { source, at, to, is, dimension, minCells };
+    if (body.walk!==undefined && typeof body.walk!=='boolean') return {error:path+'.walk 要布尔值'};
+    return { source, at, to, is, dimension, minCells, ...(body.walk===true?{walk:true as const}:{}) };
   }
   if (source === 'block') {
     const at = parsePos(body.at, `${path}.at`);

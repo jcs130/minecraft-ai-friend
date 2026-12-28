@@ -83,6 +83,7 @@ export interface LandscapePlanResult {
     /** Road: centerline length; Paddy: farmland cells; Plaza: paved area. */
     primaryMetric: number;
     clippedByExisting?: number;
+    estimatedMissing?: number;
   };
 }
 
@@ -360,7 +361,7 @@ export function planRoadBlueprint(
     return {submission:built.submission,recommendedAnchor:built.anchor,
       summary:'窄路设计 ['+start.join(',')+'] → ['+end.join(',')+']，路面 '+trail.path.length+' 格，含支撑预计还需 '+
         material+' ×'+trail.missing.length+'。未施工。先按锚点勘测，保护设施，有冲突改线。成路用 mc_goal 的 path 逐格验收。',
-      stats:{kind:'road',blocks:built.blocks,sizeXYZ:built.submission.size_xyz,primaryMetric:trail.path.length}};
+      stats:{kind:'road',blocks:built.blocks,sizeXYZ:built.submission.size_xyz,primaryMetric:trail.path.length,estimatedMissing:trail.missing.length}};
   }
 
   const width = req.width === 5 ? 5 : 3;

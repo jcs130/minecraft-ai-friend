@@ -198,3 +198,24 @@ describe('distinguish local tapping from a promised through path', () => {
     expect(m.verify().verdict).not.toBe('ok'); // solid even when its name is torch
   });
 });
+
+it('separates a previous workface from declared endpoints, without relaxing new promises',()=>{
+  const base='修通山间小路。低端 (0,60,0)，高端 (4,62,0)。';
+  const previous='山边铺至 (3,62,1)，坡上已有踏点。';
+  const add=(text:string,work=physical.do)=>run(tables(),{add:{text,plan:[{...physical,do:work},finish]}});
+  expect(add(base+previous)).not.toContain('不符');
+  expect(add(base+'终点 (3,62,1)，已有踏点。')).toContain('不符');
+  expect(add(base+'继续铺至 (3,62,1)，已有踏点。')).toContain('不符');
+  expect(add('修通高架路。'+previous)).toContain('不符');
+  expect(add(base,previous)).toContain('不符');
+});
+
+it('retains an explicitly requested walk and its direction on revision',()=>{
+  const t=tables(), strict={...road,walk:true};
+  expect(run(t,{add:{text,plan:[{...physical,verify:strict},finish]}})).not.toContain('失败');
+  const change=(verify:unknown)=>run(t,{revise:{slot:1,expectedRevision:1,text,plan:[{...physical,verify},finish]}});
+  expect(change(road)).toContain('保留原世界');
+  expect(change({...strict,at:to,to:at})).toContain('保留原世界');
+  expect(t.list[0]!.plan.steps[0]!.verify?.[0]).toMatchObject({walk:true,at,to});
+  expect(parseGoal({add:{text,plan:[{...physical,verify:{...strict,walk:'yes'}},finish]}},tables())).toHaveProperty('error');
+});

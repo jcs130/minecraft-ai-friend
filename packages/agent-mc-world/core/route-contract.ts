@@ -30,3 +30,29 @@ export function parseWalkRoute(c:Record<string,unknown>):WalkRoute|{error:string
  return {waypoints,avoid:avoid.map(p=>[...p] as [number,number,number]),avoidBlocks:[...new Set(avoidBlocks.map(s=>s.replace(/^minecraft:/,'')))],radius,timeoutMs:Number(timeoutMs),
   ...(typeof c.dimension==='string'?{dimension:c.dimension}:{}),...(c.dryRun===true?{dryRun:true}:{})};
 }
+
+/** Follow the actual deck cells of a bound narrow road. An ordinary polyline
+ * keeps its existing same-height, no-jump semantics. */
+export interface PavedWalk {
+  blueprint:string;
+  to:[number,number,number];
+  dimension?:string;
+  timeoutMs:number;
+  dryRun?:true;
+}
+
+export function parsePavedWalk(c:Record<string,unknown>):PavedWalk|{error:string} {
+  if (typeof c.blueprint!=='string' || !c.blueprint.trim() || c.blueprint.length>128 ||
+      !Array.isArray(c.to)||c.to.length!==3||!c.to.every(v=>Number.isSafeInteger(v)&&Math.abs(v)<=30_000_000))
+    return {error:'验走已绑定的窄路用 blueprint:键 和 to:[x,y,z] 终点路面整数坐标'};
+  if (['from','at','waypoints','avoid','avoidBlocks','radius','posture'].some(k=>c[k]!==undefined))
+    return {error:'验走窄路从脚下铺面出发，不能混传折线、避让或另一个起终点'};
+  if (c.dimension!==undefined && (typeof c.dimension!=='string'||!c.dimension.trim()))
+    return {error:'dimension 要当前世界键'};
+  if (c.dryRun!==undefined && typeof c.dryRun!=='boolean') return {error:'dryRun 要布尔值'};
+  const timeoutMs=c.timeoutMs===undefined?90_000:c.timeoutMs;
+  if (typeof timeoutMs!=='number'||!Number.isSafeInteger(timeoutMs)||timeoutMs<500||timeoutMs>120_000)
+    return {error:'timeoutMs 要 500–120000 的整数'};
+  return {blueprint:c.blueprint.trim(),to:[c.to[0],c.to[1],c.to[2]],timeoutMs,
+    ...(typeof c.dimension==='string'?{dimension:c.dimension}:{}),...(c.dryRun===true?{dryRun:true}:{})};
+}

@@ -957,7 +957,7 @@ export function applyGoal(
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
     const lostPath=lostPathProbe(hit.plan,op.plan);
-    if (lostPath) return '#'+op.slot+' 未修订：须保留原世界、两端、铺材和最低格数的连通核验。原步骤 verify='
+    if (lostPath) return '#'+op.slot+' 未修订：须保留原世界、两端、铺材和最低格数的连通核验，约定验走时保留方向和 walk。原步骤 verify='
       +JSON.stringify(lostPath)+'。可直接按原计划施工；延长路段另加一步，勿替换原段。';
     const lost=lostBlockCheck(hit,op);
     if (lost) return `#${op.slot} 未修订：第${lost.step}步仍需核对 ${lost.block.is}。position 只核对本人到达，不能证明方块。换位置请保留 source:"block" 和 is，用实测格更新 at。若只改为赶路，请同步改写步骤。`;
