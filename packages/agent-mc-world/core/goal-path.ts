@@ -3,7 +3,7 @@ import type { PathProbe } from './path-proof.ts';
 
 type GoalPlanStep=GoalPlan['steps'][number];
 
-const connection=/(?:连通|连接|接通|贯通|通往|铺通|修通|打通|接到|通到|直达|\bconnect(?:ed|ing|s)?\b)/iu;
+const connection=/(?:连通|连接|接通|贯通|通往|铺通|修通|打通|接到|通到|直达|连续(?:可走的?|的?)?(?:路面|步道|小径)|\bconnect(?:ed|ing|s)?\b)/iu;
 const route=/(?:小径|步道|步行道|栈道|道路|路面|通路|通道|小路|石路|桥面|铺路|修路|筑路|\b(?:road|path|walkway|trail)\b)/iu;
 const construct=/(?:铺设?|修建|修通|建造|搭建|修筑|铺砌|修好|修路|筑路|搭桥|\b(?:build|pave|construct|lay)\b)/iu;
 const question=/(?:是否|能否|可否|能不能|有没有|勘测|勘察|选址|可行性|\b(?:whether|survey|check if)\b)/iu;
@@ -37,15 +37,31 @@ export function incompleteBlockCheck(step:GoalPlanStep):boolean {
   return n>new Set(checks.map(p=>p.at.join(','))).size;
 }
 
+// A survey qualifies only the work in its own clause. Otherwise adding
+// "check whether ..." after a construction commitment silently waives proof.
+function commitsConstruction(text: string): boolean {
+  return text.split(/[，,。；;！!\n]|\band then\b/iu).some(clause =>
+    construct.test(clause) && !question.test(clause));
+}
+
 export function roadPlanIssue(title:string, plan:GoalPlan):string|undefined {
   const paths=pathProbes(plan);
   const steps=plan.steps.map(s=>s.do+' '+(s.judgment??''));
-  const built=route.test(title) && construct.test(title) && !question.test(title) && !/(?:一|单|\b1)格/u.test(title);
+  // "Stepped onto the next block" is route history, not a one-block
+  // construction contract. An exception must be the actual one-cell job.
+  const single=plan.steps.length===1 && !connection.test(title) && !connection.test(steps[0]!) &&
+    /(?:补|铺|修|放置|铺设|修补|替换|修复)(?:好|齐|上|最后)?\s*(?:一|单|1)\s*格/u.test(title);
+  const built=route.test(title) && commitsConstruction(title) && !single;
   // A collaboration title such as “共同搭桥” alone describes no specific
   // span. Checking a settlement receipt is distinct from certifying a road.
   const roadTask=route.test(title) || /(?:搭桥|桥梁|\bbridge\b)/iu.test(title);
-  const required=built || (roadTask && steps.some(s=>construct.test(s)&&!question.test(s)) && steps.some(s=>connection.test(s))) ||
-    steps.some(s=>route.test(s) && construct.test(s) && connection.test(s) && !question.test(s));
+  // Classify the work separately from its narrative or later survey.
+  // A diagnostic subtask ("check whether...") cannot downgrade a build.
+  const spanWork = plan.steps.some(s => commitsConstruction(s.do)
+    && (route.test(s.do) || roadTask) && !single && (connection.test(s.do) || connection.test(title) ||
+      /(?:分段|两端|整段|全段|沿途|起点|终点|折返|连续铺)/u.test(s.do)));
+  const required=built || spanWork || (roadTask && steps.some(commitsConstruction) && steps.some(s=>connection.test(s))) ||
+    steps.some(s=>route.test(s) && commitsConstruction(s) && connection.test(s));
   const weak=plan.steps.find(incompleteBlockCheck);
   if (weak) return '一处读数不能证明整段或多格成果。'+(required ? fieldGuide : '逐格 verify，或以实际施工回执核对数量。');
   if (required && !paths.length) return fieldGuide;

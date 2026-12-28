@@ -1,6 +1,7 @@
 import type { PositionXYZ } from './blueprint.ts';
 import type { LandscapeTerrainSampler } from './blueprint-landscape.ts';
 import { MinHeap } from './blueprint-road-astar.ts';
+import { pathClearance } from './path-proof.ts';
 
 type Site = { at: PositionXYZ; fill: number; jump: boolean };
 type Node = { site: Site; prev: number; cost: number };
@@ -46,7 +47,7 @@ export function routePavedTrail(start:PositionXYZ, end:PositionXYZ, material:str
     tested.set(k,null);
     const n=block(x,y,z);
     if (n!==material&&!free(n)) return null;
-    if (!air(block(x,y+1,z))||!air(block(x,y+2,z))) return null;
+    if (!pathClearance(block(x,y+1,z))||!pathClearance(block(x,y+2,z))) return null;
     let fill=0;
     if (n!==material) {
       for (let d=1;d<=3;d++) {
@@ -58,7 +59,7 @@ export function routePavedTrail(start:PositionXYZ, end:PositionXYZ, material:str
     }
     if (sampler.boundSites?.some(s=>x>=s.min[0]&&x<=s.max[0]&&z>=s.min[2]&&z<=s.max[2]&&
       y+2>=s.min[1]&&y-fill<=s.max[1])) return null;
-    const hit={at,fill,jump:air(block(x,y+3,z))};
+    const hit={at,fill,jump:pathClearance(block(x,y+3,z))};
     tested.set(k,hit);
     return hit;
   }

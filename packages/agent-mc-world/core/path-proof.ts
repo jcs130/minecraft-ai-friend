@@ -16,10 +16,16 @@ type Reader = (x: number, y: number, z: number) => Cell | null;
 type Surface = { at: PositionXYZ; material: string; jump: boolean };
 const key = (p: PositionXYZ) => p.join(',');
 const steps = [[1,0],[-1,0],[0,1],[0,-1]] as const;
-const air = (c: Cell) => !c.solid && /^(?:minecraft:)?(?:air|void_air|cave_air)$/.test(c.state);
+// Clearance is different from permission to replace a block. Keep markers
+// intact. "Not solid" alone would also admit water, fire and tripwire.
+export function pathClearance(state: string | null): boolean {
+  return !!state && !state.includes('waterlogged=true') &&
+    /^(?:minecraft:)?(?:air|void_air|cave_air|(?:soul_)?(?:wall_)?torch|short_grass|fern|leaf_litter)(?:\[[^\]]*\])?$/.test(state);
+}
+const clear = (c: Cell) => c.solid === false && pathClearance(c.state);
 const near = (a: PositionXYZ, b: PositionXYZ, r: number) => a.every((n,i)=>Math.abs(n-b[i]!)<=r);
 
-/** A solid support plus two empty cells. A step up also needs jumping room
+/** A solid support plus two passable cells. A step up also needs jumping room
  * above the lower cell. Reject partial/hazardous surfaces conservatively. */
 function surface(at: PositionXYZ, material: string, read: Reader): Surface | null | false {
   const [x,y,z] = at;
@@ -30,10 +36,10 @@ function surface(at: PositionXYZ, material: string, read: Reader): Surface | nul
   for (let i=1; i<=2; i++) {
     const cell=read(x,y+i,z);
     if (!cell) return null;
-    if (!air(cell)) return false;
+    if (!clear(cell)) return false;
   }
   const top=read(x,y+3,z);
-  return { at, material, jump: !!top && air(top) };
+  return { at, material, jump: !!top && clear(top) };
 }
 
 function adjacent(at: PositionXYZ, visit: (p:PositionXYZ)=>void) {

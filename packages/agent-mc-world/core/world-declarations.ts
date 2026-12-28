@@ -407,6 +407,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
         { milestone: { slot: 1, step: 1, judgment: 'Verified from live observation' } },
       ],
       properties: {
+        sightings: { type:'integer', minimum:1, maximum:GOAL_SLOTS, description:'单独传槽位号，查本世界该步全部探索旁证。' },
         add: {
           type: 'object',
           description: '挂一条新目标并给出可核验的实施计划,落在最小的空格上;五格全占着就不挂。',
