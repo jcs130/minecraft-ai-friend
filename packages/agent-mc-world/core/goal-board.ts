@@ -1,4 +1,4 @@
-import { overlapsPath, pathContract, pathProbes, lostPathProbe, roadPlanIssue, trailPlanHint } from './goal-path.ts';
+import { overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, roadPlanIssue, trailPlanHint } from './goal-path.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
 import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
@@ -8,7 +8,7 @@ import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, matchesExplorationReceipt, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
-  GOAL_PLAN_SCHEMA, evaluateGoalPath, planSpaceProofIssue, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  GOAL_PLAN_SCHEMA, evaluateGoalPath, planSpaceProofIssue, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -154,7 +154,7 @@ function goalBody(g: MinecraftGoal): string {
         + `${g.progress.unit ? ` ${g.progress.unit}` : ''}（非实时观测）`
       : '',
     missingProof ? '里程碑待复核；用 revise 补验收。'+missingProof :
-      `里程碑:${plan.completed}/${plan.total}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
+      `里程碑:${milestoneLabel(g.plan,plan)}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
     g.delivery && outstandingDelivery(g) ? '待交付:'+g.delivery.item+'×'+g.delivery.required : '',
     g.criteriaWeakened ? '原核验已放宽' : '',
     review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开` : '',
@@ -704,7 +704,7 @@ function renderGoalQuery(
           const paths=step.verify?.filter(p=>p.source==='path') ?? [];
           const path=paths[0];
           const binding=path ? ' · '+paths.map(pathContract).join('；') +
-            (step.state==='pending' && !g.blueprint && path.dimension===world && (g.status??'active')==='active' ? trailPlanHint(path) : '') : '';
+            (step.state==='pending' && !g.blueprint && path.dimension===world && (g.status??'active')==='active' ? (separateWalkCheck(g.text,g.plan) ? '；'+walkCheckHint(path) : trailPlanHint(path)) : '') : '';
           const routeEvidence=path && step.evidence && 'results' in step.evidence
             ? step.evidence.results.find(r=>r.text.startsWith(path.is+' 路面 '))?.text : undefined;
           const state = step.state === 'verified' ? '机械旁证符合'
@@ -903,7 +903,9 @@ export function applyGoal(
     if (issue) return '[mc_goal 失败] ' + issue;
   }
   if (op.kind === 'add') {
-    const road=table.list.find(g=>overlapsPath(g.plan,op.plan));
+    const inspection=!op.blueprint && !op.progress && !op.projectId && !op.siteId && !op.structureId && op.trackingKind!=='build' && op.trackingKind!=='建造'
+      ? separateWalkCheck(op.text,op.plan) : undefined;
+    const road=table.list.find(g=>pathConflict(g.plan,op.plan,inspection));
     if (road) return '[mc_goal 失败] 两端已在 #'+road.slot+' 登记，沿原目标继续，勿重复建项。';
     const repeated = repeatedSupplyGoal(table.list, op);
     if (repeated) return '[mc_goal 失败] ' + repeated;
@@ -959,6 +961,8 @@ export function applyGoal(
     const lostPath=lostPathProbe(hit.plan,op.plan);
     if (lostPath) return '#'+op.slot+' 未修订：须保留原世界、两端、铺材和最低格数的连通核验，约定验走时保留方向和 walk。原步骤 verify='
       +JSON.stringify(lostPath)+'。可直接按原计划施工；延长路段另加一步，勿替换原段。';
+    const conflict=table.list.find(g=>g!==hit && overlapsPath(g.plan,op.plan,hit.plan));
+    if (conflict) return '#'+op.slot+' 未修订：两端已在 #'+conflict.slot+' 登记，别把另一项目的路段加进来。';
     const lost=lostBlockCheck(hit,op);
     if (lost) return `#${op.slot} 未修订：第${lost.step}步仍需核对 ${lost.block.is}。position 只核对本人到达，不能证明方块。换位置请保留 source:"block" 和 is，用实测格更新 at。若只改为赶路，请同步改写步骤。`;
     const retained=carriedRouteCheck(hit,op,items);

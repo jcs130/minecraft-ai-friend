@@ -263,3 +263,36 @@ export function pendingSiteDelivery(step: Step, note: string): boolean {
   // a conflict. The order the two positions were reported in is irrelevant.
   return stages.size === 1 && destinations.size === 1 && !stages.has([...destinations][0]!);
 }
+
+/** Only a positive requirement to locate a specific supply source. An
+ * absence survey can succeed, and the source of a different item is not
+ * evidence either way. Look at the final explicit result for this subject. */
+export function sourceStillMissing(step:Step, note:string):boolean {
+  if (!step.judgment || step.verify?.length) return false;
+  const check=step.judgment.normalize('NFKC').toLowerCase();
+  if (!/来源|产地|补给点|采集点/u.test(check)
+      || /(?:是否|有无|有没有|能否|不要求|不必|未见也|未找到也|即使没找到|允许无)/u.test(check)) return false;
+  const claims=Array.from(check.matchAll(/(?:找到|取得|发现|确定|确认|定位|观察到|看见|看到|拿到)(?:了|可用的?|可靠的?|其他的?)*\s*([\p{Script=Han}a-z0-9_]{1,24}?)(来源|产地|补给点|采集点)/gu));
+  if (claims.length!==1) return false;
+  const [,label,kind]=claims[0]!;
+  if (!label || /(?:或|与|以及|其他|附近|不能|有无|能否)/u.test(label)) return false;
+  const subject=label+kind;
+  let missing=false;
+  for(const part of note.normalize('NFKC').toLowerCase().split(/[,。;!?\n]|但是?|不过|后来|随后|最终/u)) {
+    const c=part.trim();
+    if (!c || /^(?:如果|假如|若|上次|过去|曾经|之前|此前|原本|原来)/u.test(c)) continue;
+    const pos=c.indexOf(subject);
+    if (pos>=0) {
+      const before=c.slice(0,pos), after=c.slice(pos+subject.length);
+      if (/(?:仍|还|尚|暂|依然|仍然)?(?:缺少?|没能?|没有|尚未|未)(?:能|确认|找到|发现|观察到|见到|定位到|获得|落实|可用的?)*$/u.test(before)
+          || /^(?:仍然?|还|尚|暂|依然)?(?:缺少?|没找到|未找到|没发现|未发现|未确定|未确认|待确认|未落实|不明|未知|未解决)/u.test(after)) missing=true;
+      else if (/(?:已|实际|成功)(?:找到|确认|发现|观察到|定位到)(?:了|可用的?)*$/u.test(before)
+          || /^(?:已找到|已确认|已解决|已落实)/u.test(after)) missing=false;
+    }
+    // A reported pickup is also valid for an explicit either/or objective.
+    if (missing && /(?:拾取|实收|取得|拿到|获得).{0,8}或/u.test(check) &&
+        /^(?:现已|已|成功|实际)(?:拾取|取得|获得|拿到|收集)(?:了|[0-9]+个)?$/u.test(c.split(label)[0]!) &&
+        c.includes(label) && pos<0) missing=false;
+  }
+  return missing;
+}

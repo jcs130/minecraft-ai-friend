@@ -238,7 +238,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
   {
     name: 'mc_observe', tags: ['read', 'snapshot'],
-    description: 'summary 无过滤。原始页加 detail:"full"。仅 {"mode":"scene_graph","radius":16} 收 radius (8..28)。{"mode":"rays"} 前方扇扫 15 条，24 格。水平环视只改第2项 {"mode":"rays","rays":[[0,0,24],[0,90,24],[0,180,24],[0,-90,24]]} 1..' + SPATIAL_QUERY_LIMITS.rays + ' [pitch,yaw,range] 相对， pitch ±90°, yaw ±180° (left +90, right -90), 0<range<=64。query_anchor=脚位，非容器。{"mode":"sites","sites":[[1,64,2]]} 绝对坐标，至多4格. voxels: bounds=[-2,-1,-2,2,2,2], 脚位相对偏移，6个整数 -16..16，Y 也相对。dense 自最低 Y 排列；续页仅用 next_safe_read 的 cursor，不带 bounds/format。 modes: summary/voxels/rays/sites/camp/scene_graph. '
+    description: '仅营地布局 {"mode":"scene_graph","radius":16} 收 radius(8..28)；找动物用 mc_do 的 find。summary 无过滤，原始页 detail:"full"。{"mode":"rays"} 前方15条×24格。水平环视只改第2项 {"mode":"rays","rays":[[0,0,24],[0,90,24],[0,180,24],[0,-90,24]]} 1..' + SPATIAL_QUERY_LIMITS.rays + ' [pitch,yaw,range] 相对±90°,±180°(left +90, right -90),0<range<=64。query_anchor=脚位，非容器。查动物用 mc_do {"steps":[{"skill":"find","target":"pig"}]}，替换目标，沿途找加 direction 和 distance。{"mode":"sites","sites":[[1,64,2]]} 绝对坐标，至多4格. voxels: bounds=[-2,-1,-2,2,2,2], 脚位相对偏移，6个整数 -16..16，Y 也相对。dense 自最低 Y 排列；续页仅用 next_safe_read 的 cursor，不带 bounds/format。 '
       + VOXEL_QUERY_DOC,
     parameters: IMMEDIATE_SPATIAL_SCHEMA,
   },
