@@ -653,6 +653,9 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
   return {
     ...MINECRAFT_TASK_AGENT_TOOL,
     name: options.name ?? MINECRAFT_TASK_AGENT_TOOL.name,
+    ...(options.onSettled ? {
+      description: MINECRAFT_TASK_AGENT_TOOL.description + ' Your running ticket reports completion automatically. Wait returns immediately. Do not poll.',
+    } : {}),
     readOnlyCall: args => args.action === 'status' || args.action === 'wait' || args.action === 'list',
     handler: async (args, context) => {
       context.signal?.throwIfAborted();
@@ -701,6 +704,10 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
             .then(result => options.onSettled!(id, result))
             .catch(error => context.log.warn('Minecraft task result delivery failed', { id, error: String(error) }));
         };
+        // A subscriber already has a delivery path. Never occupy its foreground turn waiting for
+        // that same attempt. Other roles, runs and SDK consumers retain the bounded wait contract.
+        const ownSubscription = options.onSettled && subscribed?.id === id && subscribed.run === run
+          && subscribed.role === context.role && active?.id === id && active.run === run;
         let snapshot;
         switch (action) {
           case 'start': {
@@ -726,21 +733,27 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
             break;
           }
           case 'cancel': snapshot = worker.cancel(id, run); break;
-          case 'wait': snapshot = await worker.wait(id, run, Number(args.waitMs ?? 30000), context.signal); break;
+          case 'wait':
+            snapshot = ownSubscription ? worker.status(id, run)
+              : await worker.wait(id, run, Number(args.waitMs ?? 30000), context.signal);
+            break;
           case 'reconcile': snapshot = await worker.reconcile(id, run, context.signal); break;
           default: snapshot = worker.status(id, run) ?? (args.run === undefined ? worker.inspectTicket(id) : null);
         }
         if (!snapshot) return missingTicket();
-        if (snapshot.status==='running' && action==='status' && options.onSettled && subscribed?.id===snapshot.id
-          && subscribed.run===snapshot.run && subscribed.role===context.role && worker.activeTask()?.id===snapshot.id) {
+        if (snapshot.status === 'running' && ownSubscription && (action === 'status' || action === 'wait')) {
           // Only a second identical read on the same subscribed attempt is
           // redundant. A new step (including a failed one) reopens the read.
           const now=Date.now(), version=worker.activityRevision;
           const repeated=prior && prior.revision===version && prior.at<=now && now-prior.at<5000;
           if (!repeated) prior={revision:version,at:now};
-          if (repeated) return {text:JSON.stringify(snapshot),data:snapshot,
+          const text = action === 'wait'
+            ? JSON.stringify({ ...snapshot, delivery: 'Completion will be reported. Handle new input or end the turn. Do not poll.' })
+            : JSON.stringify(snapshot);
+          if (repeated) return {text,data:snapshot,
             feedback:{outcomeKind:'ok_reused' as const,code:'worker_status_unchanged',redundantPoll:true as const,
               terminalNoRetry:true as const}};
+          return {text,data:snapshot};
         }
         return { text: JSON.stringify(snapshot), data: snapshot };
       } catch (error) {

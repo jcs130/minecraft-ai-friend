@@ -316,6 +316,46 @@ test('idle repeated summaries offer a different tool exactly once without reopen
   assert.equal(g.available(29001),true);
 });
 
+test('immediate verified reuse after a complete idle baseline offers one decision without a long cooldown',()=>{
+  const g=new ObservationDisclosure();
+  const args={mode:'summary'};
+  const baseline={...repeatHere,status:'complete',changed:true};
+  assert.equal(g.recordForTurn(g.epoch,'r',args,baseline,undefined,1000),'normal');
+  assert.equal(g.recordForTurn(g.epoch,'r',args,repeatHere,rested(2000),2000),'alternative');
+  assert.equal(g.available(2001),false);
+  assert.equal(g.available(5000),true);
+  g.reset();
+  assert.equal(g.recordForTurn(g.epoch,'r',args,baseline,undefined,6000),'normal');
+  assert.equal(g.recordForTurn(g.epoch,'r',args,repeatHere,rested(7000),7000),'alternative');
+  g.reset();
+  assert.equal(g.available(7001),true);
+});
+
+test('one repeat never rotates on active work, hazards, paging, changed samples, stale or mismatched facts',()=>{
+  const baseline={...repeatHere,status:'complete',changed:true};
+  const idle=rested(2000);
+  const take=(base:object=baseline,sample:object=repeatHere,facts:unknown=idle,at=2000,scope='r')=>{
+    const g=new ObservationDisclosure();
+    g.recordForTurn(g.epoch,'r',{},base,undefined,1000);
+    assert.equal(g.recordForTurn(g.epoch,scope,{},sample,facts,at),'normal');
+    assert.equal(g.available(at+1),true);
+  };
+  for(const patch of [{submerged:true},{engaging:true},{escaping:true},{meal:true},{commandBusy:true},{windowId:1}])
+    take(baseline,repeatHere,{...idle,readiness:{...idle.readiness,...patch}});
+  for(const patch of [{running:{id:1}},{waiting:[{}]},{hold:'cast'}])
+    take(baseline,repeatHere,{...idle,liveQueue:{...idle.liveQueue,...patch}});
+  take(baseline,repeatHere,rested(7001),7001);
+  take(baseline,repeatHere,rested(-1000));
+  take(baseline,repeatHere,null);
+  take(baseline,repeatHere,idle,2000,'r2');
+  take(baseline,{...repeatHere,query_anchor:[3,70,0]});
+  take(baseline,baseline);
+  take(baseline,{...repeatHere,next_cursor:'more'});
+  take({...baseline,status:'partial'});
+  take({...baseline,readout:{scanComplete:false}});
+  take({...baseline,next_safe_read:{}});
+});
+
 test('a hold, motion, stale snapshots and a live owner never get the optional decision',()=>{
   const idle=rested(),f=(patch:object)=>({...idle,...patch});
   for(const facts of [null,{},rested(-1200),rested(2300),
