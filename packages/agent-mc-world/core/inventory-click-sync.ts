@@ -17,6 +17,9 @@ type Phase = 'ready' | 'pending' | 'quarantined';
 type HandSelection = { readonly requested: number; confirmed?: number };
 interface PendingClick {
   handSelection?: HandSelection;
+  /** Native deposit/withdraw performs several internal clicks before returning. */
+  transfer?: { clicks: number; previousStateId?: number };
+  settleConflict?: (seq: number) => void;
   beforeDispatch?: () => void;
   window: Window;
   sent: boolean;
@@ -259,7 +262,8 @@ function applyAuthoritativeFrame(state: SyncState, window: Window, frame: {items
 
 /** A fresh player snapshot after dispatch can restore access, never prove a closed container click. */
 function reconcileClosedContainerClick(bot: Bot, state: SyncState, pending: PendingClick): boolean {
-  if (!pending.sent || pending.window === bot.inventory || activeWindow(bot) !== bot.inventory || !state.decode) return false;
+  if (!pending.sent || (pending.transfer && !pending.nativeSettled) ||
+      pending.window === bot.inventory || activeWindow(bot) !== bot.inventory || !state.decode) return false;
   const frame = state.authority.get(bot.inventory);
   if (!frame || frame.fullSeq <= pending.sentSeq) return false;
   applyAuthoritativeFrame(state, bot.inventory, frame);
@@ -303,7 +307,8 @@ function selectedStackGrowth(bot:Bot, click:PendingClick, items:unknown[], diffe
 /** A complete authoritative frame may be finished by later slot/cursor packets. */
 function confirmPendingClick(bot: Bot, state: SyncState, source: 'window_items' | 'set_slot', stateId: unknown): void {
   const pending = state.pending, window = activeWindow(bot), frame = state.authority.get(window);
-  if (state.phase !== 'pending' || !pending?.sent || pending.window !== window || !frame
+  if (state.phase !== 'pending' || !pending?.sent || (pending.transfer && !pending.nativeSettled)
+    || pending.window !== window || !frame
     || frame.fullSeq <= pending.sentSeq) return;
   const mismatchedSlots = [...pending.expectedSlots].filter(([slot, key]) => stackKey(frame.items[slot]) !== key)
     .map(([slot]) => slot);
@@ -319,6 +324,13 @@ function confirmPendingClick(bot: Bot, state: SyncState, source: 'window_items' 
       sentSeq: pending.sentSeq, windowId: window.id, windowSerial: windowSerial(state, window),
       slot: pending.slot, stateId, mismatchedSlots, cursorMatches,
       ...mismatchDetails(pending, frame, mismatchedSlots, cursorMatches) });
+    // An empty, matching cursor after a full reply can be a declined move.
+    // Allow late slot corrections before reconciling as *not confirmed*.
+    if (cursorMatches && pending.expectedCursor === 'null' && mismatchedSlots.length
+      && (pending.transfer || (window === bot.inventory && pending.slot >= window.inventoryStart
+        && pending.slot < window.inventoryEnd && [0, 2, 4].includes(pending.mode)))) {
+      pending.settleConflict?.(frame.seq);
+    }
     return;
   }
   state.phase = 'ready'; state.reason = undefined; state.pending = null;
@@ -368,7 +380,29 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
     const seq = ++state.packetSeq;
     const pending = state.pending;
     if (name === 'window_click' && state.phase === 'quarantined') assertInventoryClicksReady(bot);
-    if (name === 'window_click' && pending) {
+    if (name === 'window_click' && pending?.transfer && !pending.nativeSettled) {
+      // Mineflayer's deposit/withdraw closes over its private clickWindow. Its
+      // promise alone only proves prediction. Capture the last write per slot,
+      // including the source and any return of untransferred items.
+      if (state.phase !== 'pending' || activeWindow(bot) !== pending.window ||
+          packet.windowId !== pending.window.id || packet.mode !== 0 || !Array.isArray(packet.changedSlots)
+          || !Number.isInteger(packet.slot) || (packet.slot as number) < 0 || packet.cursorItem === undefined)
+        throw new InventoryClickSyncError('搬物期间窗口或点击类型变化，停止余下操作', 'window-replaced');
+      const frame = state.authority.get(pending.window);
+      for (const change of packet.changedSlots as Array<{ location: number; item: unknown }>) {
+        if (!pending.beforeSlots.has(change.location) && frame)
+          pending.beforeSlots.set(change.location, stackKey(frame.items[change.location]));
+        pending.expectedSlots.set(change.location, stackKey(change.item));
+      }
+      pending.transfer.clicks++;
+      pending.transfer.previousStateId = packet.stateId as number | undefined;
+      pending.slot = packet.slot as number;
+      pending.button = packet.mouseButton as number;
+      pending.sent = true; pending.sentSeq = seq;
+      pending.expectedCursor = stackKey(packet.cursorItem);
+      // Request the complete result on the existing final click, never add a click.
+      if (pending.expectedCursor === 'null') packet.stateId = -1;
+    } else if (name === 'window_click' && pending) {
       // A native click can wait (for example after digging) before writing.
       // Revalidate the originating operation at this actual dispatch boundary.
       const matchesClick = () => !pending.sent && activeWindow(bot) === pending.window && packet.windowId === pending.window.id
@@ -493,7 +527,7 @@ export function installInventoryClickSync(bot: Bot, diag?: MinecraftLog): void {
     // promise pending forever. It cannot send a second click. A fresh complete
     // server frame therefore releases this failed operation even if that passive
     // wait remains pending. Unsent delayed clicks keep the stricter guard above.
-    if (state.phase === 'quarantined' && pending?.sent) {
+    if (state.phase === 'quarantined' && pending?.sent && (!pending.transfer || pending.nativeSettled)) {
       state.phase = 'ready'; state.reason = undefined; state.pending = null;
       record(state, 'click-recovered', { packetSeq: seq, windowId: window.id,
         windowSerial: windowSerial(state, window), failedSentSeq: pending.sentSeq });
@@ -599,6 +633,22 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
   installInventoryClickSync(bot);
   const state = states.get(bot);
   if (!state) { await bot.clickWindow(slot, button, mode); return; }
+  return dispatchConfirmed(bot, state, slot, button, mode, expectedWindow, beforeDispatch, handSelection);
+}
+
+/** Retain the native transfer strategy, but do not close or credit a chest
+ * until the actual touched slots and cursor have a post-dispatch witness. */
+export async function confirmContainerTransfer(bot: Bot, window: Window, transfer: () => Promise<void>): Promise<void> {
+  const state = states.get(bot);
+  if (!state) return transfer();
+  if (window !== bot.currentWindow || !window.id)
+    throw new InventoryClickSyncError('搬物窗口已被替换，未发出点击', 'window-replaced');
+  return dispatchConfirmed(bot, state, -1, 0, 0, window, undefined, undefined, transfer);
+}
+
+async function dispatchConfirmed(bot: Bot, state: SyncState, slot: number, button: number, mode: number,
+  expectedWindow?: Window, beforeDispatch?: () => void, handSelection?: HandSelection,
+  transfer?: () => Promise<void>): Promise<void> {
   assertInventoryClicksReady(bot);
   const window = activeWindow(bot);
   if (expectedWindow && expectedWindow !== window) throw new InventoryClickSyncError('合成期间窗口实例被替换，停止后续点击', 'window-replaced');
@@ -611,17 +661,22 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
   const pending: PendingClick = { window, sent: false, sentSeq: 0, slot, button, mode, beforeDispatch, handSelection,
     nativeSettled: false, createdSeq: state.packetSeq, expectedSlots: new Map(), beforeSlots: new Map(),
     expectedCursor: 'null', complete };
+  if (transfer) pending.transfer = { clicks: 0 };
   if (canUndoPlacement(bot, state, pending)) pending.localPlacement = 'inline';
   state.phase = 'pending'; state.pending = pending;
-  const timer = setTimeout(() => {
-    if (state.pending !== pending) return;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  const expire = (stableSeq?: number) => {
+    if (state.pending !== pending || state.phase !== 'pending') return;
+    const { slot, button, mode } = pending;
+    if (stableSeq !== undefined && (!pending.nativeSettled || activeWindow(bot) !== window
+      || state.authority.get(window)?.seq !== stableSeq || !state.decode)) return;
     if (reconcileClosedContainerClick(bot, state, pending)) return;
     const frame = state.authority.get(window);
     const fullAfterDispatch = pending.sent && !!frame && frame.fullSeq > pending.sentSeq;
     const mismatchedSlots = fullAfterDispatch
       ? [...pending.expectedSlots].filter(([index, key]) => stackKey(frame!.items[index]) !== key).map(([index]) => index) : [];
     const cursorMatches = fullAfterDispatch ? stackKey(frame!.cursor) === pending.expectedCursor : null;
-    if (fullAfterDispatch && activeWindow(bot)===window && state.decode) {
+    if (fullAfterDispatch && activeWindow(bot)===window && state.decode && (!transfer || pending.nativeSettled)) {
       // A denied/modified click can return its complete authoritative frame
       // before this deadline. It need not push a second identical frame later.
       // Finish this operation as failed, reconcile local prediction and permit
@@ -640,7 +695,7 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
         record(state,'swap-destination-held',{slot:dest,windowId:window.id,holdMs:120_000});
       }
       record(state,'click-reconciled',{packetSeq:state.packetSeq,sentSeq:pending.sentSeq,slot,windowId:window.id,
-        fullSnapshotSeq:frame!.fullSeq,mismatchedSlots,cursorMatches,...mismatchDetails(pending,frame!,mismatchedSlots,cursorMatches!)});
+        early:stableSeq!==undefined,fullSnapshotSeq:frame!.fullSeq,mismatchedSlots,cursorMatches,...mismatchDetails(pending,frame!,mismatchedSlots,cursorMatches!)});
       complete(new InventoryClickSyncError('服务端已返回完整库存状态，但与本次点击预测不同；本次操作未确认成功，已同步服务端状态并恢复后续库存访问，未重试','rollback','server'));
       return;
     }
@@ -651,12 +706,55 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
       fullAfterDispatch, fullSnapshotSeq: frame?.fullSeq ?? null, mismatchedSlots, cursorMatches,
       ...(fullAfterDispatch ? mismatchDetails(pending, frame!, mismatchedSlots, cursorMatches!) : {}) });
     complete(new InventoryClickSyncError(`${state.reason}，暂停库存点击并保留材料游标`, 'quarantined'));
-  }, INVENTORY_CLICK_CONFIRM_MS);
+  };
+  const timer = setTimeout(expire, INVENTORY_CLICK_CONFIRM_MS);
+  pending.settleConflict = (seq) => {
+    clearTimeout(settleTimer);
+    // Wait at least seven game ticks, or two measured round trips plus
+    // scheduling margin. No full response or uncertain cursor keeps the
+    // original deadline. Every relevant update supersedes the earlier one.
+    const ping = bot.player?.ping;
+    const wait = Math.max(350, Math.min(1500, 150 + 2 * (Number.isFinite(ping) && ping > 0 ? ping : 150)));
+    settleTimer = setTimeout(() => expire(seq), wait);
+  };
   // Mineflayer can resolve optimistically or keep waiting for an unchanged result slot.
   // Neither determines the result of this server snapshot barrier.
-  const native = state.click(slot, button, mode);
+  let native: Promise<void>;
+  try { native = transfer ? transfer() : state.click(slot, button, mode); }
+  catch (error) { native = Promise.reject(error); }
   if (pending.localPlacement === 'inline') pending.localPlacement = undefined;
+  const finishTransfer = (nativeError?: unknown) => {
+    pending.nativeSettled = true;
+    if (state.pending !== pending) return;
+    if (state.phase !== 'pending') {
+      // Only a settled native transfer can no longer dispatch another click.
+      if (!pending.sent) restoreUnsentInventoryClick(bot, state, pending);
+      else if (!reconcileClosedContainerClick(bot, state, pending) && state.decode && activeWindow(bot) === window) {
+        const frame = state.authority.get(window);
+        if (frame && frame.fullSeq > pending.sentSeq) {
+          applyAuthoritativeFrame(state, window, frame);
+          state.pending = null; state.phase = 'ready'; state.reason = undefined;
+        }
+      }
+      return;
+    }
+    if (!pending.sent) {
+      state.phase = 'ready'; state.pending = null;
+      complete(nativeError instanceof Error ? nativeError :
+        new InventoryClickSyncError('窗口搬物未发出点击，未确认物品变化', 'rollback'));
+      return;
+    }
+    record(state,'click-barrier',{packetSeq:pending.sentSeq,windowId:window.id,windowSerial:windowSerial(state,window),
+      slot:pending.slot,mode:pending.mode,button:pending.button,touchedSlots:[...pending.expectedSlots.keys()],
+      previousStateId:pending.transfer?.previousStateId,nativeClicks:pending.transfer?.clicks});
+    // A partial transfer can throw after the last synchronous prediction.
+    // Keep that error, but first recover the authoritative result.
+    if (nativeError !== undefined) pending.complete = error => complete(error ??
+      (nativeError instanceof Error ? nativeError : new Error(String(nativeError))));
+    confirmPendingClick(bot,state,'window_items',undefined);
+  };
   void native.then(() => {
+    if (transfer) return finishTransfer();
     pending.nativeSettled = true;
     if (!pending.sent) {
       state.phase = 'quarantined'; state.reason = '原生点击尚未发出，保留库存同步屏障';
@@ -664,13 +762,14 @@ export async function clickInventoryConfirmed(bot: Bot, slot: number, button: nu
       restoreUnsentInventoryClick(bot, state, pending);
     }
   }).catch((error: unknown) => {
+    if (transfer) return finishTransfer(error);
     pending.nativeSettled = true;
     if (state.pending !== pending) return;
     state.phase = 'quarantined'; state.reason = String(error);
     complete(error instanceof Error ? error : new Error(String(error)));
     restoreUnsentInventoryClick(bot, state, pending);
   });
-  try { await confirmation; } finally { clearTimeout(timer); }
+  try { await confirmation; } finally { clearTimeout(timer); clearTimeout(settleTimer); }
 }
 
 /** Restore a server-confirmed cursor before recipe admission counts the player inventory. */

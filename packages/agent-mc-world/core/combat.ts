@@ -274,6 +274,7 @@ export interface CombatTuning {
 }
 
 interface CombatSessionOptions {
+  unarmedSupply?: (bot: Bot) => string | undefined;
   meleeWeapons?: () => readonly string[];
   getBot: () => Bot | null;
   tuning: () => CombatTuning;
@@ -1001,7 +1002,8 @@ export class CombatSession {
     const next = repeat
       ? `这${repeat.seconds}秒内已在附近空手撤退${repeat.repeats}次，又遭袭。若仍受困，可换一次 mc_do {"queue":"now","steps":[{"skill":"flee","distance":32}]} 沿通路拉远，脱险后再看原目标。`
       : '自动撤离已接管，别叠加 flee；安全后核对 mc_bag 和补给。';
-    this.opts.emit(`空手,没有可用武器,这架不还手了,先撤。(生命 ${this.hp()}/${this.maxHp()}) ${next}`, true, true);
+    const supply=eligible && !repeat ? this.opts.unarmedSupply?.(bot) : undefined;
+    this.opts.emit(`空手,没有可用武器,这架不还手了,先撤。(生命 ${this.hp()}/${this.maxHp()}) ${next}${supply??''}`, true, true);
     this.opts.diag?.write({ lane: 'combat', event: 'barehand-flee',
       msg: '受击或交战中失去可用武器,撤退', data: { health: this.bot?.health, repeat } });
     this.beginRetreat('flee');

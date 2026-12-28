@@ -658,6 +658,27 @@ export function summarizeSpatialObservation(data: Record<string, unknown>): Reco
       for (const m of existing.materials) {
         if (typeof m?.name === 'string' && typeof m.cells === 'number') counts.set(m.name, (counts.get(m.name) ?? 0) + m.cells);
       }
+      // Only index evidence returned on this exact dense page. No extra
+      // world reads, no inference from aggregate counts or unknown cells.
+      const {bounds:b,cells,palette,order}=data;
+      if (data.format==='dense' && order==='y,z,x; x fastest' && Array.isArray(cells)
+          && Array.isArray(palette) && Array.isArray(b) && b.length===6 && b.every(Number.isSafeInteger)) {
+        const dx=b[3]-b[0]+1,dy=b[4]-b[1]+1,dz=b[5]-b[2]+1;
+        if (dx>0 && dy>0 && dz>0 && cells.length===dx*dy*dz && cells.length<=SPATIAL_OBSERVATION_LIMITS.cells) {
+          const feet=(data.frame as {feet?:Point}|undefined)?.feet;
+          const dist=(p:Point)=>Array.isArray(feet)&&feet.every(Number.isFinite)
+            ? Math.hypot(p[0]-feet[0],p[1]-feet[1],p[2]-feet[2]) : 0;
+          for (let i=0;i<cells.length;i++) {
+            const id=cells[i];
+            if (!Number.isSafeInteger(id)||id<0||id>=palette.length) continue;
+            const name=palette[id]?.name;
+            if (!counts.has(name)||!name||/^(?:air|cave_air|void_air)$/.test(name)) continue;
+            const p:Point=[b[0]+i%dx,b[1]+Math.floor(i/(dx*dz)),b[2]+Math.floor(i/dx)%dz];
+            const old=seen.get(name);
+            if (!old||dist(p)<dist(old)) seen.set(name,p);
+          }
+        }
+      }
     } else if (Array.isArray(data.palette) && Array.isArray(data.blocks)) {
       const palette = data.palette as Array<{ name?: string }>;
       for (const entry of data.blocks as Array<[number, number, number, number]>) {

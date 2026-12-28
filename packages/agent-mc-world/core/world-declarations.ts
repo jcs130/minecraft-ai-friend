@@ -589,7 +589,7 @@ export const MINECRAFT_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
             from: {},
             to: {},
             at: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
-            width: { type: 'integer', enum: [3, 5] },
+            width: { type: 'integer', enum: [1, 3, 5], description:'1: narrow road. Exact XYZ deck blocks from/to, auto routing.' },
             margin: { type: 'integer', minimum: 2, maximum: 6 },
             routing: { type: 'string', enum: ['auto', 'organic', 'straight'] },
             size: { type: 'array', items: { type: 'integer', minimum: 5, maximum: 24 }, minItems: 2, maxItems: 2 },

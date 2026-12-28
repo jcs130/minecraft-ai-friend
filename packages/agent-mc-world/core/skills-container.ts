@@ -11,7 +11,7 @@ import { emergencyTakeGuard } from './emergency-supply.ts';
 import { carriedItemVariant } from './carried-inventory.ts';
 import { planStowTransfer, stationBagRoom, transferInventoryStackConfirmed, discardCursorConfirmed, discardInventorySlotConfirmed } from './inventory-transfer.ts';
 import { assertInventoryClicksReady, clickInventoryConfirmed, inventoryClickState, inventoryCursorRecoveryHint,
-  isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
+  confirmContainerTransfer, isInventoryClickError, resumeInventoryCursor } from './inventory-click-sync.ts';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { Vec3 } from 'vec3';
 import { localBoatHint } from './boat-recovery.ts';
@@ -910,8 +910,8 @@ async function stowIntoOne(
           try {
             if ((e.pick !== undefined || plan.exact) && typeof bot.clickWindow === 'function')
               await transferInventoryStackConfirmed(bot, chest, it.slot, 0, chest.inventoryStart, n, ctx);
-            else if (into === undefined) await chest.deposit(it.type, it.metadata ?? null, n);
-            else await moveExactSlot(bot, it.slot, into);
+            else if (into === undefined) await confirmContainerTransfer(bot, chest, () => chest.deposit(it.type, it.metadata ?? null, n));
+            else await confirmContainerTransfer(bot, chest, () => moveExactSlot(bot, it.slot, into));
           } catch (err) {
             if (err instanceof Aborted || (isInventoryClickError(err) && !ctx.aborted())) throw err;
             e.failure = zhErrorText((err as Error).message);
@@ -1454,13 +1454,13 @@ export async function stowIntoOpenWindow(
             const empty = win.slots.slice(0, win.inventoryStart).findIndex((it) => it === null);
             if (empty < 0) { entry.failure = '容器没有空格了'; break; }
             entry.attempted = entry.moved + 1;
-            await moveExactSlot(bot, next.slot, empty);
+            await confirmContainerTransfer(bot, win, () => moveExactSlot(bot, next.slot, empty));
           } else {
             entry.attempted = entry.moved + amount;
-            await bot.transfer({ window: win, itemType: next.type, metadata: next.metadata ?? null,
+            await confirmContainerTransfer(bot, win, () => bot.transfer({ window: win, itemType: next.type, metadata: next.metadata ?? null,
               count: amount, sourceStart: entry.pick ? next.slot : win.inventoryStart,
               sourceEnd: entry.pick ? next.slot + 1 : win.inventoryEnd,
-              destStart: 0, destEnd: win.inventoryStart });
+              destStart: 0, destEnd: win.inventoryStart }));
           }
         } catch (err) {
           if (err instanceof Aborted || isInventoryClickError(err) || (err instanceof SkillBlocked && err.code === 'container-window-changed')) throw err;
@@ -2054,12 +2054,12 @@ export async function takeFromOpenWindow(
             const destination = win.slots.findIndex((it, i) => i >= win.inventoryStart && i < win.inventoryEnd && it === null);
             if (destination < 0) { entry.failure = '背包里没有空格了'; break; }
             entry.attempted = entry.moved + 1;
-            await moveExactSlot(bot, source, destination);
+            await confirmContainerTransfer(bot, win, () => moveExactSlot(bot, source, destination));
           } else {
             entry.attempted = entry.moved + amount;
-            await bot.transfer({ window: win, itemType: stack.type, metadata: stack.metadata ?? null,
+            await confirmContainerTransfer(bot, win, () => bot.transfer({ window: win, itemType: stack.type, metadata: stack.metadata ?? null,
               count: amount, sourceStart: entry.pick ? source : 0, sourceEnd: entry.pick ? source + 1 : win.inventoryStart,
-              destStart: win.inventoryStart, destEnd: win.inventoryEnd });
+              destStart: win.inventoryStart, destEnd: win.inventoryEnd }));
           }
         } catch (err) {
           if (err instanceof Aborted || isInventoryClickError(err) || (err instanceof SkillBlocked && err.code === 'container-window-changed')) throw err;
@@ -2282,7 +2282,7 @@ export async function skillTake(bot: Bot, call: Extract<SkillCall, { skill: 'tak
           }
           try {
             if (into === undefined) await withdrawStack(bot, chest, it, n, ctx);
-            else await moveExactSlot(bot, it.slot, into);
+            else await confirmContainerTransfer(bot, chest, () => moveExactSlot(bot, it.slot, into));
           } catch (err) {
             if (err instanceof Aborted || isInventoryClickError(err)) throw err;
             if (/inventory is full/i.test((err as Error).message)) noRoom = true;

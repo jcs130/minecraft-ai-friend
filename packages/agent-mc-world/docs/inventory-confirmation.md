@@ -102,3 +102,19 @@ slots, counts, selected hotbar and empty cursor matched the pre-test snapshot.
 The old unknown operation was not replayed. This validates the new exchange
 path on that live connection, not the exact cause of earlier unrecorded stack
 mismatches, autonomous decision quality or long-term survival.
+
+## Container transfers and stable conflicts
+
+When using native deposit and withdrawal helpers, hold the window open
+through the last click. Compare the expected final contents of every
+touched slot and the cursor with the latest server frame. A native error
+still fails the transfer even if part of the move reached the server.
+Read back both inventories before planning any remainder.
+
+For an eligible move with a settled native call, a fresh full frame in the
+same window and a matching empty cursor, a persistent slot disagreement
+can settle early. Each relevant update restarts the quiet interval, bounded
+between 350 and 1500 ms based on ping. Reconciliation returns `rollback`,
+credits no success and sends no retry. Missing full frames or uncertain
+cursor contents retain the full confirmation deadline. A late matching
+update within the interval can still confirm the original operation.

@@ -20,7 +20,7 @@ interface HeapNode {
   f: number;
 }
 
-class MinHeap {
+export class MinHeap {
   private readonly items: HeapNode[] = [];
   get size(): number { return this.items.length; }
 

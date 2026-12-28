@@ -116,3 +116,15 @@ it('uses only current visible rows, never a palette entry alone, and keeps summa
   expect(rows({...data, format:'dense',summary:{materials:[{name:'material_9',cells:10}]}})[0]?.seenAt).toBeUndefined();
   expect(rows({...data,blocks:[[NaN,0,3,0]]})[0]?.seenAt).toBeUndefined();
 });
+
+it('dense XYZ uses only reported visible cells from the exact page (x fastest)',()=>{
+  const data={kind:'voxels',format:'dense',order:'y,z,x; x fastest',frame:{feet:[-2,10,8]},
+    bounds:[-4,9,7,-2,10,8],cells:[1,0,-1,0,0,0,0,0,0,0,1,-1],
+    summary:{materials:[{name:'air',cells:8},{name:'cobblestone',cells:2}]},
+    palette:[{name:'air'},{name:'cobblestone'}]};
+  const read=(p:object)=>summarizeSpatialObservation(p).materials as Array<{seenAt?:number[]}>;
+  expect(read(data)[0]?.seenAt).toBeUndefined();
+  expect(read(data)[1]?.seenAt).toEqual([-3,10,8]);
+  expect(read({...data,order:'other'})[1]?.seenAt).toBeUndefined();
+  expect(read({...data,cells:[1]})[1]?.seenAt).toBeUndefined();
+});

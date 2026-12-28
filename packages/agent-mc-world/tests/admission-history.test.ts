@@ -61,13 +61,13 @@ it.each(['explicit','relative','near','farOrigin','expired','world','succeeded',
       {skill:'excavate',at:[3,y,-2]},variant!=='succeeded');
     if (variant==='farOrigin') r.bot.entity.position=new Vec3(50,65,0);
     if (variant==='world') r.bot.game.dimension='the_nether';
-    if (variant==='expired') (r.exec as any).blockedPoint.time-=31_000;
+    if (variant==='expired') vi.spyOn(Date,'now').mockReturnValue(Date.now()+31_000);
     if (variant==='newBot') (r.exec as any).opts.getBot=()=>({...r.bot});
     const at=variant==='explicit'?[3,64,y]:variant==='relative'?['~3','~73']:
       variant==='differentX'?[4,y]:variant==='differentZ'?[3,y+1]:[3,y];
     const out=r.exec.submitDetailed(parsed({skill:'goto',at,...(variant==='dryRun'?{dryRun:true}:{})}),'append');
     expect(out.rejection?.rule).not.toBe('navigation.height-as-z');
-  } finally {r.exec.shutdown();}
+  } finally {if (variant==='expired') vi.restoreAllMocks(); r.exec.shutdown();}
 });
 
 it('keeps the original route when an append repeats it, allows a new tail and a revised queued plan', () => {
@@ -314,4 +314,40 @@ it('credits only the newer half of a paired container even when the other half u
     expect(book.latestContents('overworld',a)?.items).toEqual([]);
     expect(book.forRealm('b').latestContents('overworld',a)).toBeUndefined();
   } finally { vi.useRealTimers(); }
+});
+
+it.each([true,false])('retains a nearby XYZ destination over other work without inferring a new Z (blocked=%s)',failed=>{
+  const r=rig(), before=vi.fn();
+  try {
+    finishPoint(r,{skill:'goto',at:[2,67,-5]},failed);
+    finishPoint(r,{skill:'goto',at:[2,66,-7]});
+    finishPoint(r,{skill:'goto',at:[1,-5]},false);
+    vi.spyOn(Date,'now').mockReturnValue(Date.now()+65_000);
+    const held=r.exec.submitDetailed(parsed({skill:'goto',at:[2,67]}),'now',undefined,before);
+    expect(held.rejection?.rule).toBe('navigation.height-as-z');
+    expect(held.receipt).toContain('[2,-5]');
+    expect(before).not.toHaveBeenCalled();
+  } finally {vi.restoreAllMocks(); r.exec.shutdown();}
+});
+
+it.each(['matched','expired','dimension','respawn','departed','dry-run','explicit','relative','validXZ'])(
+  'retains only local, recent movement evidence through a different attempt (%s)',variant=>{
+    const r=rig(), before=vi.fn();
+    try {
+      finishPoint(r,{skill:'goto',at:[2,67,-5]},false);
+      finishPoint(r,{skill:'goto',at:[2,69,-7]});
+      const time=Date.now();
+      vi.spyOn(Date,'now').mockReturnValue(time+(variant==='expired'?91_000:65_000));
+      if (variant==='dimension') r.bot.game.dimension='the_nether';
+      if (variant==='respawn') r.exec.cancelForDeath();
+      if (variant==='departed') r.bot.entity.position=new Vec3(55,64,10);
+      const at=variant==='explicit'?[2,66,67]:variant==='relative'?['~2','~67']:variant==='validXZ'?[2,-5]:[2,67];
+      const out=r.exec.submitDetailed(parsed({skill:'goto',at,...(variant==='dry-run'?{dryRun:true}:{})}),'now',undefined,before);
+      if (variant==='matched') {
+        expect(out.rejection?.rule).toBe('navigation.height-as-z');
+        expect(out.receipt).toContain('[2,-5]');
+        expect(before).not.toHaveBeenCalled();
+        expect(r.exec.status().waiting).toHaveLength(0);
+      } else expect(out.rejection?.rule).not.toBe('navigation.height-as-z');
+    } finally {vi.restoreAllMocks();r.exec.shutdown();}
 });

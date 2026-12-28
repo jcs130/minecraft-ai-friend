@@ -283,6 +283,39 @@ const verifiedTravel=checks.ports.movingSummaryPoll;
 // distance on one healthy route, never the content or apparent similarity of
 // pictures. Only an identical broad terrain sweep qualifies. In particular
 // a new target, entities, unknown columns or a page break are not polls.
+// Repeated wide scans use the *task* as identity, not the moving feet
+// coordinate. Never label newly sampled terrain "unchanged". A yield only
+// subscribes to an already advancing task, after the current result was sent.
+function broadTravel(run:string,args:Dict,d:Dict,facts:unknown,now:number) {
+  const read=object(d.readout), f=object(facts), q=object(f?.liveQueue), task=object(q?.running);
+  if ((args.detail??'summary')!=='summary' || d.detail!=='summary' ||
+    !['complete','partial','unchanged','reused'].includes(String(d.status)) ||
+    !read || read.historical!==false || read.continuationAvailable!==false || d.headWet===true ||
+    !Array.isArray(q?.waiting) || q.waiting.length || (task?.skill!=='goto' && task?.skill!=='swim')) return;
+  const summary=object(d.summary);
+  if (!summary || (Array.isArray(summary.entities)&&summary.entities.length) ||
+    (Array.isArray(summary.landmarks)&&summary.landmarks.length)) return;
+  const fan=args.mode==='rays' && d.mode==='rays';
+  if (fan) {
+    if (Object.keys(args).some(k=>!['mode','rays','detail'].includes(k)) || d.status!=='complete' ||
+        !Array.isArray(args.rays) || args.rays.length<3 || args.rays.length>16 ||
+        summary.entityHits!==0 || summary.unknownRays!==0 || summary.checked!==args.rays.length) return;
+    const directions=new Set<number>();
+    for (const r of args.rays) {
+      if (!Array.isArray(r)||r.length!==3||!r.every(Number.isFinite)) return;
+      if (Math.abs(r[0])<=45 && r[2]>=6) directions.add((Math.round(r[1]/90)%4+4)%4);
+    }
+    if (directions.size<3) return;
+  } else if (d.mode!=='summary'||(args.mode??'summary')!=='summary'||
+    Object.keys(args).some(k=>k!=='mode'&&k!=='detail')) return;
+  if (task.skill==='swim') {
+    const air=object(object(f?.decision)?.state)?.air;
+    if (typeof air!=='number'||!Number.isFinite(air)||air<15) return;
+  }
+  const motion=checks.movingRead(run,d,facts,now);
+  if (motion && motion.key.length<=1024) return {...motion,key:JSON.stringify([motion.key,fan?args.rays:'summary'])};
+}
+
 function travelRays(run:string,args:Dict,d:Dict,facts:unknown,now:number){
   if(args.mode!=='rays'||args.detail!=='full'||Object.keys(args).some(k=>!['mode','detail','rays'].includes(k))
       ||!Array.isArray(args.rays)||args.rays.length<3||args.rays.length>16
@@ -411,15 +444,15 @@ export class ObservationDisclosure {
     const sample=object(d?.travelSample);
     const older=this.travelReads;
     this.travelReads=undefined;
-    if(firstInRound&&observed&&d&&detailed&&!page&&task?.skill==='goto'&&scope.length<=1024){
-      const sample=travelRays(scope,args,d,facts,now);
+    if(firstInRound&&observed&&d&&!page&&scope.length<=1024&&(task?.skill==='goto'||task?.skill==='swim')){
+      const sample=detailed ? travelRays(scope,args,d,facts,now) : broadTravel(scope,args,d,facts,now);
       const hp=object(object(f?.decision)?.state)?.health;
       if(sample&&typeof hp==='number'&&Number.isFinite(hp)){
         const prev=current===e&&older?.key===sample.key&&older.round+1===round&&now>=older.at&&
           now-older.at<=12_000&&hp>=older.hp&&sample.progress>=older.progress?older:undefined;
         const start=prev?.start??sample.progress,hits=(prev?.hits??0)+1;
         this.travelReads={...sample,start,at:prev?.at??now,round,hits,hp};
-        if(prev&&hits>=4&&sample.progress>=start+2&&sample.progress>prev.progress){
+        if(prev&&hits>=(detailed?4:3)&&sample.progress>=start+2&&sample.progress>prev.progress){
           this.scans=undefined;
           return 'yield';
         }
@@ -440,8 +473,8 @@ export class ObservationDisclosure {
       // Suggestions are not actions. Always deliver the full fresh result.
       return hits>=3 ? 'yield' : hits===2 ? 'decide' : 'normal';
     }
-    if (observed && (detailed||page)) {
-      // Compare at most two interleaved complete surveys (e.g. exact cells
+    if (observed) {
+      // Compare at most three interleaved complete surveys (e.g. exact cells
       // and a volume). The selection digest includes the origin and bounds.
       // A changed revision, world, pagination or unsafe state breaks the
       // evidence. No scan payloads are retained or suppressed.
@@ -454,15 +487,14 @@ export class ObservationDisclosure {
           ? old.views : new Map<string,{revision:string;round:number;hits:number}>();
         const previous=views.get(read.selection);
         const same=previous?.revision===read.revision;
-        if (!same && (previous || views.size>=2)) views.clear();
+        if (!same && (previous || views.size>=3)) views.clear();
         const hits=same ? previous.hits+Number(previous.round<round) : 1;
         views.set(read.selection,{revision:read.revision,round,hits});
         this.scans={scope,world:read.worldKey,views};
         if (firstInRound && hits>=3 && e.reads>=6 && [...views.values()].every(v=>v.hits>=2)) return 'yield';
       } else this.scans=undefined;
-      return firstInRound && (e.reads===4 || e.reads===8) && safe ? 'decide':'normal';
+      if(detailed||page)return firstInRound && (e.reads===4 || e.reads===8) && safe ? 'decide':'normal';
     }
-    if(observed)this.scans=undefined;
     if (observed && d?.summaryPoll==='advancing_travel' && task?.skill==='goto' && sample
         && sample.task===task.id && sample.step===task.stepIndex && d.changed===true
         && verifiedTravel(scope,args,reply,facts,now)) return 'yield';
@@ -499,6 +531,10 @@ export class ObservationDisclosure {
   reset() {
     this.epoch++;
     this.finishEvidence();
+    this.resetMenu();
+  }
+
+  private resetMenu() {
     this.key = '';
     this.pausedForRepeat = false;
     this.until = 0;
@@ -532,7 +568,10 @@ export class ObservationDisclosure {
     if (!data || args.cursor!=null || args.format==='dense' || (args.detail??'summary')!=='summary'
         || (data.detail??'summary')!=='summary' || !Array.isArray(anchor) || anchor.length!==3
         || !anchor.every(Number.isSafeInteger)) {
-      this.reset();
+      // A detail read rotates the menu but does not mean a new decision
+      // turn. Its fresh selection/revision has already reached reviewRead.
+      // Only reset() on an external event may invalidate the whole epoch.
+      this.resetMenu();
       return false;
     }
     const key=JSON.stringify([scope,anchor]);

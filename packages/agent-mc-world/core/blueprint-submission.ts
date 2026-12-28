@@ -28,7 +28,7 @@ export const BLUEPRINT_CATALOG_QUERY_MAX = 160;
 export const BLUEPRINT_DOC = [
   '一次只受理一项操作（先选模板或零开销 plan；开工前建议 rehearse 虚拟沙盒预演或 prebuild_review 3D 验收）：',
   '· catalog:{query?} 24套模板 | import_template:{id,key} | import_file:{list:true|path,key,rotate?} 导 .litematic/.schem/.nbt。',
-  '· plan:{kind:"road|paddy|plaza|grade",key,...} 零开销地形现算：road(from,to,width?:3|5,routing?:auto|straight)、paddy、plaza、grade(from:"<蓝图键>",margin?:2..6)。',
+  '· plan:{kind:"road|paddy|plaza|grade",key,...} 零开销地形现算：road(from,to,width?:1|3|5,routing?:auto|straight，1=两端三维路面，沿坡绕行)、paddy、plaza、grade(from:"<蓝图键>",margin?:2..6)。',
   '· rehearse:{key,at?:[x,y,z]} 虚拟空间四阶段施工预演(清场/托底/退场施工与脚手架/零残留拆架)并推 3D 播放器。',
   '· prep:{key|targets} 备料依赖树 | design:{key,brief,at?,size?} 定制(≤2800格) | save/patch/accept/inspect/replace_material/{}/unload。',
   '施工：mc_do {"skill":"build","blueprint":"<key>","at":[x,y,z]}。',
@@ -380,8 +380,8 @@ export function parseBlueprintArgs(args: Record<string, unknown>, allowDesign = 
       sizePair = [body.size[0] as number, body.size[1] as number];
     }
     const width = body.width === undefined ? undefined : body.width;
-    if (width !== undefined && width !== 3 && width !== 5) {
-      return { error: 'plan.width 只支持 3 或 5' };
+    if (width !== undefined && width !== 3 && width !== 5 && !(kind==='road' && width===1)) {
+      return { error: 'plan.width 只支持 3 或 5，road 也可用 1' };
     }
     const terraces = body.terraces === undefined ? undefined : body.terraces;
     if (terraces !== undefined && terraces !== 1 && terraces !== 2) {

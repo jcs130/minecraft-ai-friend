@@ -1,3 +1,4 @@
+import { overlapsPath, pathProbes, retainsPaths, roadPlanIssue } from './goal-path.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
 import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
@@ -7,7 +8,7 @@ import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, matchesExplorationReceipt, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
 import {
-  GOAL_PLAN_SCHEMA, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  GOAL_PLAN_SCHEMA, evaluateGoalPath, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -685,6 +686,9 @@ function renderGoalQuery(
         ...[explorationSummary(g, world, true)].filter(Boolean),
         ...(g.recoveredAt === undefined ? [] : [`  意图恢复自 ${new Date(g.recoveredAt).toISOString()}；历史判断保留，机械条件重新现读，未重放动作。`]),
         ...g.plan.steps.map((step, index) => {
+          const path=step.verify?.find(p=>p.source==='path');
+          const routeEvidence=path && step.evidence && 'results' in step.evidence
+            ? step.evidence.results.find(r=>r.text.startsWith(path.is+' 路面 '))?.text : undefined;
           const state = step.state === 'verified' ? '机械旁证符合'
             : judgmentNeedsReview(step) ? '原判断待重开'
             : step.state === 'judged' ? '已判断'
@@ -692,7 +696,7 @@ function renderGoalQuery(
           const stepIdTag = step.id ? `#${step.id} ` : '';
           const depTag = step.dependsOn?.length ? ` [依赖:${step.dependsOn.join(',')}]` : '';
           const observed = step.evidence && 'note' in step.evidence && step.evidence.observation;
-          return `  ${index + 1}. ${stepIdTag}[${state}] ${step.do}${depTag}` + (observed && observed.world === world ? ' · ' + sighting(observed) : '');
+          return `  ${index + 1}. ${stepIdTag}[${state}] ${step.do}${depTag}` + (routeEvidence ? ' · '+routeEvidence : '') + (observed && observed.world === world ? ' · ' + sighting(observed) : '');
         }),
       ];
     }),
@@ -876,10 +880,12 @@ export function applyGoal(
   }
   if (op.kind === 'add' || op.kind === 'revise') {
     // Standalone consumers can parse a request before a respawn.
-    const issue = goalRegionIssue(op.plan, world);
+    const issue = goalRegionIssue(op.plan, world) ?? roadPlanIssue(op.text,op.plan);
     if (issue) return '[mc_goal 失败] ' + issue;
   }
   if (op.kind === 'add') {
+    const road=table.list.find(g=>overlapsPath(g.plan,op.plan));
+    if (road) return '[mc_goal 失败] 两端已在 #'+road.slot+' 登记，沿原目标继续，勿重复建项。';
     const repeated = repeatedSupplyGoal(table.list, op);
     if (repeated) return '[mc_goal 失败] ' + repeated;
     const slot = nextGoalSlot(table);
@@ -931,6 +937,8 @@ export function applyGoal(
     if(op.restartAttempt && (hit.blueprint || !confirmedNewAttempt?.trim() || confirmedNewAttempt.length>160
       || hit.evidenceScope===confirmedNewAttempt || op.progress!=null || !op.target || op.blueprint))
       return `#${op.slot} 未修订：须确认本人新的有效场次，旧计划与凭证保留。`;
+    if (!retainsPaths(hit.plan,op.plan))
+      return '#'+op.slot+' 未修订：须保留原世界与两端连通核验。可改道、换施工顺序，改变目的地则先说明原项目未完成。';
     const lost=lostBlockCheck(hit,op);
     if (lost) return `#${op.slot} 未修订：第${lost.step}步仍需核对 ${lost.block.is}。position 只核对本人到达，不能证明方块。换位置请保留 source:"block" 和 is，用实测格更新 at。若只改为赶路，请同步改写步骤。`;
     const retained=carriedRouteCheck(hit,op,items);
@@ -1128,6 +1136,14 @@ export function applyGoal(
     return `这次重开 #${op.slot} 第 ${op.step}/${result.total} 项判断（${op.reason}）；进度回到 ${result.completed}/${result.total}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'done') {
+    const pathIssue=roadPlanIssue(hit.text,hit.plan);
+    if (pathIssue) return '#'+op.slot+' 还不能结案：'+pathIssue;
+    for (const path of pathProbes(hit.plan)) {
+      if (!world || !ctx || ctx.dimension!==world || path.dimension!==world)
+        return '#'+op.slot+' 还不能结案：需要本世界当前的路面连通实证。';
+      const proof=evaluateGoalPath(path,ctx);
+      if (proof.verdict!=='ok') return '#'+op.slot+' 还不能结案：'+proof.text;
+    }
     const issue = goalPlanDoneIssue(hit.plan);
     if (issue) {
       const {next}=goalPlanSummary(hit.plan);

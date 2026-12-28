@@ -135,3 +135,26 @@ it.each(['lease changes', 'feedback expires', 'observer stops'])('discards pendi
   expect(attention).toHaveBeenCalledTimes(1);
   loop.stop();
 });
+
+it('samples duplicates only in passive shadow and reacts to new danger, damage and control changes', async()=>{
+  vi.useFakeTimers();
+  const f=frame(), request=vi.fn(async()=>({answers:{tactic:{type:'choice',choice:'keep',confidence:1,
+    probabilities:{option_0:0,option_1:0,keep:1}}}})), report=vi.fn(), apply=vi.fn();
+  let mode:'act'|'shadow'='shadow';
+  const driver=new CombatDecisionLoop({config:()=>({...COMBAT_DECISION_DEFAULTS,enabled:true,mode,
+    connection:'host' as const,minIntervalMs:750}),sample:()=>f,request,report,apply});
+  const tick=async(n=1)=>{for(let i=0;i<n;i++){f.battlefield.sampledAtMs=Date.now(); driver.tick();await vi.advanceTimersByTimeAsync(800);}};
+  try {
+    await tick(15);expect(request).toHaveBeenCalledTimes(1);
+    await tick();expect(request).toHaveBeenCalledTimes(2);
+    expect(report.mock.calls.some(([event,d])=>event==='requested' && d.shadowSamplesSkipped===14)).toBe(true);
+    f.battlefield.self.health.current=15;await tick();
+    f.battlefield.actors[0]!.distance=2;await tick();
+    f.battlefield.actors[0]!.entityId=3;await tick();
+    f.battlefield.connectionGeneration++;await tick();
+    expect(request).toHaveBeenCalledTimes(6);
+    expect(apply).not.toHaveBeenCalled();
+    mode='act';await tick(2);
+    expect(request).toHaveBeenCalledTimes(8);
+  } finally {driver.stop();}
+});

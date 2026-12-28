@@ -8,7 +8,7 @@ import { noSuchItem } from '../core/inventory.ts';
 import { installInventoryWindowSyncGuard, inventoryReadConfirmed } from '../core/inventory-window-sync.ts';
 import { canonicalStorageTargetKey, enableScopedStorageWindows, openStorageWindow, storageOpenBackoff } from '../core/storage-window.ts';
 import { installBorrowedCraftTransactions } from '../core/mineflayer-fixes.ts';
-import { clickInventoryConfirmed, installInventoryClickSync, inventoryClickState,
+import { clickInventoryConfirmed, confirmContainerTransfer, installInventoryClickSync, inventoryClickState,
   INVENTORY_CLICK_CONFIRM_MS } from '../core/inventory-click-sync.ts';
 import { snapshotFromBot, narrateWorld, snapshotFingerprint } from '../core/terrain.ts';
 import { bagStamp, renderBagReadout, renderStorageReadout, renderStoredItemReadout } from '../core/readouts.ts';
@@ -433,6 +433,100 @@ describe('failed inventory click recovery', () => {
     expect(r.write.mock.calls.some(([name]) => name === 'window_click')).toBe(false);
     expect(inventoryClickState(r.bot).phase).toBe('ready');
     expect(r.bot.inventory.slots[36]?.name).toBe('stone_pickaxe');
+  });
+});
+
+describe('confirmed native storage and bounded disagreement', () => {
+  function openTransfer(r: ReturnType<typeof rig>) {
+    const w = r.open(7);
+    const from = w.inventoryStart;
+    const logs = r.raw('oak_log', 8);
+    r.full(7, w.slots.length, { [from]: logs });
+    const send = () => confirmContainerTransfer(r.bot, w, () => r.bot.transfer({
+      window: w, itemType: r.bot.registry.itemsByName.oak_log!.id, count: 8,
+      sourceStart: from, sourceEnd: from + 1, destStart: 0, destEnd: from,
+    }));
+    return { w, from, logs, send };
+  }
+
+  it.each(['1.21.1','1.21.11'])('retains the %s container until both sides of a native deposit settle', async version => {
+    vi.useFakeTimers();
+    const r = rig(version), {w, from, logs, send} = openTransfer(r);
+    const op = send();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(r.write.mock.calls.map(([, packet]) => packet.slot)).toEqual([from, 0]);
+    expect(r.write.mock.calls[1]![1].stateId).toBe(-1);
+    await expect(send()).rejects.toMatchObject({reason:'pending'});
+    // A packet that only agrees on the destination cannot release the transfer.
+    r.full(7, w.slots.length, { [from]:logs, 0:logs });
+    await vi.advanceTimersByTimeAsync(95);
+    expect(inventoryClickState(r.bot).phase).toBe('pending');
+    r.slot(7, from);
+    await op;
+    expect(w.selectedItem).toBeNull();
+    r.bot.closeWindow(w);
+    expect(r.bot.inventory.slots[9]).toBeNull();
+    expect(r.bot.inventory.selectedItem).toBeNull();
+    expect(r.write.mock.calls.filter(([name])=>name==='window_click')).toHaveLength(2);
+  });
+
+  it('does not return a stale cursor or credit a refused native transfer', async () => {
+    vi.useFakeTimers();
+    const r=rig('1.21.11'), {w,from,logs,send}=openTransfer(r);
+    const result=expect(send()).rejects.toMatchObject({reason:'rollback',source:'server'});
+    await vi.advanceTimersByTimeAsync(0);
+    r.full(7,w.slots.length,{[from]:logs});
+    await vi.advanceTimersByTimeAsync(600);
+    await result;
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+    expect(w.slots[0]).toBeNull();
+    expect(w.slots[from]?.count).toBe(8);
+    expect(r.write).toHaveBeenCalledTimes(2);
+  });
+
+  it('will not turn silence into denial or success and never replays a native transfer', async () => {
+    vi.useFakeTimers();
+    const r=rig('1.21.11'), {w,send}=openTransfer(r);
+    const error=expect(send()).rejects.toMatchObject({reason:'quarantined'});
+    await vi.advanceTimersByTimeAsync(INVENTORY_CLICK_CONFIRM_MS);
+    await error;
+    expect(r.write).toHaveBeenCalledTimes(2);
+    expect(inventoryClickState(r.bot).phase).toBe('quarantined');
+    r.full(7,w.slots.length,{0:r.raw('oak_log',8)});
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+    expect(r.write).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles an unchanged full player denial early but never reports a drop', async () => {
+    vi.useFakeTimers();
+    const r=rig('1.21.11');
+    const error=expect(clickInventoryConfirmed(r.bot,9,0,4)).rejects.toMatchObject({reason:'rollback',source:'server'});
+    await vi.advanceTimersByTimeAsync(51);
+    r.full(0,46,{9:r.raw('oak_log',8)});
+    await vi.advanceTimersByTimeAsync(550);
+    await error;
+    expect(r.write).toHaveBeenCalledTimes(1);
+    expect(r.bot.inventory.slots[9]?.count).toBe(8);
+    expect(inventoryClickState(r.bot).phase).toBe('ready');
+  });
+
+  it('accepts a late correction, invalidates a conflicting timer and keeps cursor disagreement guarded', async () => {
+    vi.useFakeTimers();
+    const r=rig('1.21.11');
+    const ok=clickInventoryConfirmed(r.bot,9,0,4);
+    r.full(0,46,{9:r.raw('oak_log',8)});
+    await vi.advanceTimersByTimeAsync(95);
+    r.slot(0,9,r.raw('oak_log',7));
+    await ok;
+    const next=clickInventoryConfirmed(r.bot,9,0,4);
+    r.full(0,46,{9:r.raw('oak_log',7)});
+    await vi.advanceTimersByTimeAsync(120);
+    r.full(0,46,{9:r.raw('oak_log',7)},r.raw('stone_pickaxe'));
+    await vi.advanceTimersByTimeAsync(1400);
+    expect(inventoryClickState(r.bot).phase).toBe('pending');
+    r.full(0,46,{9:r.raw('oak_log',6)});
+    await next;
+    expect(r.write).toHaveBeenCalledTimes(2);
   });
 });
 

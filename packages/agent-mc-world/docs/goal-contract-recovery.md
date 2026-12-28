@@ -30,3 +30,34 @@ an unrelated predicate merely to make the plan parse.
 The repair hints address repeated argument guessing. They do not establish that
 a model will follow the hint or that live request latency has improved. Test the
 packaged SDK/MCP rejection and repaired submission before adopting an update.
+
+## Verifying a paved connection
+
+A road goal needs evidence at both ends and along the route. Use surface
+block coordinates, one block below the traveler's feet. Survey both ends
+before committing to a route. Replace this example with the observed
+world key, surface IDs and positions.
+
+```json
+{"add":{"text":"Connect the two gates with a cobblestone path","plan":[{"do":"Pave the path between gates","verify":{"source":"path","dimension":"minecraft:overworld","at":[0,64,0],"to":[8,66,0],"is":"cobblestone","minCells":9}}]}}
+```
+
+The check counts both ends of the shortest connected route. It requires
+a full solid block of the specified material, two blocks of headroom,
+cardinal steps with at most one block of height change, and room to jump
+above the lower block. A single block cannot certify a multi-cell build.
+An observation that a connection is missing may answer a survey question.
+It leaves a construction goal open.
+
+For a one-block-wide proposal, use `mc_blueprint` with
+`{"plan":{"kind":"road","key":"gate-path","width":1,"from":[0,64,0],"to":[8,66,0]}}`.
+The proposal authorizes no work. Inspect the anchor, materials, access and
+conflicts before building. Walk the finished route within loaded chunks.
+The survey can accumulate visible surfaces around bends in the current
+connection and world. Subsequent changes or missing chunks can invalidate
+the proof before closure. Split long routes at shared endpoints.
+
+For a horizontal retry of `goto`, pass `[x,z]`. A recent local target can
+make the same X and Y look like an unintended long-distance detour. In
+that case the executor keeps the existing task and asks for correction.
+Use a verified three-coordinate destination to disambiguate the move.

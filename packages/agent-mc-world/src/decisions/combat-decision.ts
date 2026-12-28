@@ -1,4 +1,5 @@
 /** Optional HOST-side selector. The game engine never imports or starts this loop. */
+import { ShadowSampling } from './shadow-sampling.ts';
 import { parseTypedChoice } from '../../core/support/typed-decision.ts';
 import { randomUUID } from 'node:crypto';
 import { sameCombatSearch } from '../../core/combat-decision-types.ts';
@@ -172,6 +173,7 @@ export class CombatDecisionLoop {
   private attentionInFlight = false;
   private lastCheckedAtMs = -Infinity;
   private lastEligible = false;
+  private readonly passive = new ShadowSampling();
   private serial = 0;
   private readonly decisions: Array<Record<string, unknown>> = [];
   constructor(private readonly options: CombatDecisionOptions) {}
@@ -186,13 +188,13 @@ export class CombatDecisionLoop {
     if (this.stopped) return false;
     const cfg = { ...this.options.config() };
     const now = this.options.now?.() ?? Date.now();
-    if (!cfg.enabled || (!usesHostDecision(cfg) && !cfg.endpoint)) { this.abstention.clear(); this.pendingRetarget=undefined; return false; }
+    if (!cfg.enabled || (!usesHostDecision(cfg) && !cfg.endpoint)) { this.passive.reset(); this.abstention.clear(); this.pendingRetarget=undefined; return false; }
     if (this.inFlight) return true;
     if (now - this.lastCheckedAtMs < cfg.minIntervalMs) return this.lastEligible;
     this.lastCheckedAtMs = now;
     const frame = this.options.sample();
     this.lastEligible = !!frame && !frame.battlefield.action.emergency && (frame.candidates.length > 0 || !!frame.program);
-    if (!frame || !this.lastEligible) { this.abstention.clear(); this.pendingRetarget=undefined; return false; }
+    if (!frame || !this.lastEligible) { this.passive.reset(); this.abstention.clear(); this.pendingRetarget=undefined; return false; }
     const observesAttention = cfg.mode === 'shadow' && this.options.attentionInShadow;
     if (observesAttention) {
       if (this.abstention.context(frame, now, true)?.ownerReviewRequested) return false;
@@ -202,8 +204,14 @@ export class CombatDecisionLoop {
         return false;
       }
     } else if (cfg.mode === 'shadow') this.abstention.clear();
+    let skipped=0;
+    if (cfg.mode==='shadow' && !observesAttention) {
+      const n=this.passive.sample(frame,JSON.stringify([cfg.model,cfg.decisionProvider,cfg.connection,cfg.selectionMode]),now);
+      if (n===null) return true;
+      skipped=n;
+    } else this.passive.reset();
     this.inFlight = true;
-    void this.choose(frame, cfg, now).finally(() => { this.inFlight = false; });
+    void this.choose(frame, cfg, now, skipped).finally(() => { this.inFlight = false; });
     return true;
   }
 
@@ -220,7 +228,7 @@ export class CombatDecisionLoop {
     }
   }
 
-  private async choose(frame: CombatDecisionFrame, cfg: CombatDecisionConfig, startedAtMs: number): Promise<void> {
+  private async choose(frame: CombatDecisionFrame, cfg: CombatDecisionConfig, startedAtMs: number, skipped: number): Promise<void> {
     const now = () => this.options.now?.() ?? Date.now();
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -250,7 +258,7 @@ export class CombatDecisionLoop {
       sampledAtMs: frame.battlefield.sampledAtMs, tacticRevision: frame.tacticRevision,
       program: frame.policy ? { name: frame.policy.name, sourceHash: frame.policy.sourceHash } : null };
     Object.assign(entry, scope, { frame: publicFrame });
-    this.options.report('requested', { ...scope, mode: cfg.mode, frame: publicFrame,
+    this.options.report('requested', { ...scope, mode: cfg.mode, ...(skipped ? {shadowSamplesSkipped:skipped} : {}), frame: publicFrame,
       timeoutMs: cfg.timeoutMs, inputFormat: 'combat-compact-v3',choiceBindings:bindings,request:compact,requestBytes: Buffer.byteLength(body) });
     let dispatchAttempted = false;
     let transportElapsedMs: number | undefined;

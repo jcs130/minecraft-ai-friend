@@ -12,6 +12,7 @@
  *   and 4 cardinal approaches ready for roads to connect.
  */
 import { AXIS_ORDER, type PositionXYZ, type SizeXYZ } from './blueprint.ts';
+import { routePavedTrail } from './blueprint-trail.ts';
 import { routeTerrainRoadAStar } from './blueprint-road-astar.ts';
 
 export type LandscapeKind = 'road' | 'paddy' | 'plaza' | 'grade';
@@ -45,7 +46,7 @@ export interface LandscapePlanRequest {
   to?: LandscapePointInput;
   /** Paddy / plaza anchor [x,y,z] or [x,z]. */
   at?: [number, number, number] | [number, number];
-  /** Road width (3 or 5; default 3). */
+  /** Road width (1 for a precise surface trail, 3 or 5 for avenues; default 3). */
   width?: number;
   /** Paddy or plaza footprint [sx, sz]. */
   size?: [number, number];
@@ -329,7 +330,7 @@ export function planRoadBlueprint(
 
   const spanX = Math.abs(end[0] - start[0]);
   const spanZ = Math.abs(end[2] - start[2]);
-  if (spanX + spanZ < 3) {
+  if (spanX + spanZ < 3 && req.width!==1) {
     return { error: `起终点 (${start.join(',')}) 与 (${end.join(',')}) 间距过短（仅 ${spanX + spanZ} 格），无需生成道路蓝图` };
   }
   if (spanX > MAX_ROAD_SPAN || spanZ > MAX_ROAD_SPAN) {
@@ -341,6 +342,25 @@ export function planRoadBlueprint(
     return {
       error: `道路跨度 X=${spanX}、Z=${spanZ} 超过单段上限 ${MAX_ROAD_SPAN} 格；建议先以中点 [${mid.join(',')}] 拆为两段连续规划，以便逐段 VLM 验收与施工`,
     };
+  }
+
+  if (req.width===1) {
+    if (!Array.isArray(req.from)||req.from.length!==3||!Array.isArray(req.to)||req.to.length!==3||
+        ![...req.from,...req.to].every(Number.isSafeInteger))
+      return {error:'窄路须给 from 和 to 两端实际路面方块 [x,y,z]，不接受二维猜高'};
+    if (req.routing==='straight'||req.lanterns===true || !['cobble','stone','wood'].includes(req.style??'cobble'))
+      return {error:'窄路仅支持自动绕行、不带灯，style 用 cobble/stone/wood'};
+    const material=roadPaletteFor((req.style??'cobble') as RoadStyle).deck;
+    const trail=routePavedTrail(start,end,material,sampler);
+    if ('error' in trail) return trail;
+    const grid=new SparseVoxelBuilder();
+    for(const [x,y,z] of trail.cells) grid.set(x,y,z,material);
+    const built=grid.build(req.key,req.name?.trim()||'沿坡小径','retrofit');
+    if ('error' in built) return built;
+    return {submission:built.submission,recommendedAnchor:built.anchor,
+      summary:'窄路设计 ['+start.join(',')+'] → ['+end.join(',')+']，路面 '+trail.path.length+' 格，含支撑预计还需 '+
+        material+' ×'+trail.missing.length+'。未施工。先按锚点勘测，保护设施，有冲突改线。成路用 mc_goal 的 path 逐格验收。',
+      stats:{kind:'road',blocks:built.blocks,sizeXYZ:built.submission.size_xyz,primaryMetric:trail.path.length}};
   }
 
   const width = req.width === 5 ? 5 : 3;
