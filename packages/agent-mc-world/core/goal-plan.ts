@@ -1,3 +1,5 @@
+import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
+import { PathSurvey, type PathProbe } from './path-proof.ts';
 import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, unresolvedOutput } from './goal-output.ts';
 import { diffBlueprint } from './blueprint-plan.ts';
 import { CHECK_BOX_CELL_CAP, evalAssert, type CheckResult, type CheckWorld, type CheckVerdict } from './check.ts';
@@ -21,12 +23,14 @@ const GOAL_PROBE_FIELDS: Record<string, readonly string[]> = {
   item: ['source', 'item', 'region', 'dimension', 'count'],
   status: ['source', 'field', 'equals'],
   equipment: ['source', 'slot', 'item'],
+  path: ['source', 'at', 'to', 'is', 'dimension', 'minCells'],
 };
 
 export type GoalCompare = { op: '=' | '>=' | '<='; n: number };
 type Region = { min: PositionXYZ; max: PositionXYZ; dimension: string };
 
 export type GoalProbe =
+  | PathProbe
   | { source: 'block'; at: PositionXYZ; is: string }
   | { source: 'inventory'; item: string; count: GoalCompare }
   | { source: 'equipment'; slot: keyof EquipmentSample; item: string }
@@ -92,6 +96,7 @@ export interface GoalProbeContext {
   realm: string;
   dimension: string;
   world: CheckWorld;
+  pathProof?(probe: PathProbe): CheckResult;
   inventoryReady?(): boolean;
   /** Resolve literal item labels for display. Never a source of counts. */
   inventoryRegistry?: Readonly<Record<string,unknown>>;
@@ -150,13 +155,15 @@ const COMPARE_SCHEMA = {
 /** Flat fields stay visible to tool decoders that discard fields nested under oneOf. */
 const GOAL_PROBE_SCHEMA = {
   type: 'object',
-  description: '现读你指定的条件。它必须直接证明本步成果；读数符合不核验条件与步骤的语义关系。source 决定字段：block(at,is)；inventory(item,count)；equipment(slot,item)；blueprint(key,loaded?/matched?)；position(region,dimension)；entity(type,region,dimension,count)；item(item,region,dimension,count)；status(field,equals)。',
+  description: '现读你指定的条件。它必须直接证明本步成果；读数符合不核验条件与步骤的语义关系。source 决定字段：block(at,is)；path(at,to,is,dimension,minCells?) 实心路面两端逐格连通；inventory(item,count)；equipment(slot,item)；blueprint(key,loaded?/matched?)；position(region,dimension)；entity(type,region,dimension,count)；item(item,region,dimension,count)；status(field,equals)。',
   properties: {
     source: {
       type: 'string',
-      enum: ['block', 'inventory', 'blueprint', 'position', 'entity', 'item', 'status', 'equipment'],
+      enum: ['block', 'path', 'inventory', 'blueprint', 'position', 'entity', 'item', 'status', 'equipment'],
     },
     at: VEC3_SCHEMA,
+    to: VEC3_SCHEMA,
+    minCells: {type:'integer', minimum:2, maximum:256, description:'path 最短路格数下限。at/to 均为路面方块，不是脚坐标。'},
     is: { type: 'string', description: 'block 只收物理方块 id；mc_map 登记用 judgment。' },
     item: { type: 'string', description: '精确物品 id。仅 inventory 支持 planks 合计木板、free_slots 数背包空格。equipment 查穿戴或副手，item 查掉落，均不证明曾领取。' },
     slot: { type: 'string', enum: gearSlots, description: 'equipment 按 mc_bag 槽名。整套逐槽列条件。' },
@@ -287,8 +294,9 @@ export function goalBlockTypeIssue(plan:GoalPlan, registry?:{
   if (!blocks || !Object.hasOwn(blocks,'air') || !Object.hasOwn(blocks,'stone')) return;
   for (const [index,step] of plan.steps.entries()) {
     for (const probe of step.verify??[]) {
-      if (probe.source!=='block' || Object.hasOwn(blocks,probe.is)) continue;
+      if ((probe.source!=='block' && probe.source!=='path') || Object.hasOwn(blocks,probe.is)) continue;
       const id=probe.is;
+      if (probe.source==='path') return '第 '+(index+1)+' 步的路面 '+id+' 不是本版注册方块。';
       const kind=registry?.entitiesByName && Object.hasOwn(registry.entitiesByName,id) ? '实体'
         : registry?.itemsByName && Object.hasOwn(registry.itemsByName,id) ? '物品' : undefined;
       if (kind) return '第 '+(index+1)+' 步的 '+id+' 是当前注册表的'+kind+'，不能用作方块核验。'
@@ -310,6 +318,22 @@ function parseProbe(value: unknown, path: string): GoalProbe | { error: string }
   const extras = unknownFields(body, allowed);
   if (extras.length > 0) return { error: `${path} 有不属于 ${source} 的字段: ${extras.join(', ')}` };
 
+  if (source === 'path') {
+    const at=parsePos(body.at,path+'.at'), to=parsePos(body.to,path+'.to');
+    if ('error' in at) return at;
+    if ('error' in to) return to;
+    const is=exactId(body.is), dimension=text(body.dimension);
+    const minCells=body.minCells===undefined ? 2 : body.minCells;
+    if (!is || !/^(?:[a-z0-9_.-]+:)?[a-z0-9_./-]{1,128}$/.test(is) || /^(?:air|cave_air|void_air|water|lava)$/.test(is))
+      return {error:path+'.is 要一种实心路面方块 id'};
+    if (!dimension || dimension.length>160) return {error:path+'.dimension 要当前世界键'};
+    if (!(body.at as number[]).every(Number.isSafeInteger) || !(body.to as number[]).every(Number.isSafeInteger)
+      || (at[0]===to[0] && at[2]===to[2]) || at.some((n,i)=>Math.abs(n-to[i]!)>128))
+      return {error:path+' 的 at/to 要两个不同水平位置的路面整格坐标，每轴跨度≤128，长路分段核实'};
+    if (typeof minCells!=='number' || !Number.isInteger(minCells) || minCells<2 || minCells>256)
+      return {error:path+'.minCells 应为 2–256 的整数'};
+    return { source, at, to, is, dimension, minCells };
+  }
   if (source === 'block') {
     const at = parsePos(body.at, `${path}.at`);
     if ('error' in at) return at;
@@ -394,6 +418,7 @@ function probeRepairHint(value: unknown, world?: string | null): string {
     return `source 只收 ${Object.keys(GOAL_PROBE_FIELDS).join('/')}。`;
   }
   let hint = `${source} 只收 ${GOAL_PROBE_FIELDS[source].join(', ')}。`;
+  if (source === 'path') return hint+'at/to 是两端路面 [x,y,z]，is 为铺材 id，dimension 用当前世界键 '+key+'。';
   if (source === 'position' || source === 'item' || source === 'entity') hint += regionHint;
   if (source === 'blueprint') hint+='loaded 仅表示已加载，matched 检查现场匹配格数。加载记录不能证明竣工。';
   if (source === 'equipment') hint+='主手持用需用本步 judgment 核对实际持物回执。穿戴按 mc_bag 所示槽名填写，例 {"source":"equipment","slot":"head","item":"iron_helmet"}。';
@@ -594,6 +619,8 @@ export function goalRegionIssue(plan: GoalPlan, world?: string | null, nextOnly 
   const next = nextOnly ? goalPlanSummary(plan).next : undefined;
   for (const [i, step] of plan.steps.entries()) {
     if (nextOnly && step !== next) continue;
+    if (step.verify?.some(p=>p.source==='path' && p.dimension!==world))
+      return '第 '+(i+1)+' 步道路跨世界，须在 '+JSON.stringify(world)+' 重新核实两端。';
     const foreign = step.verify?.find(p => 'region' in p && p.region.dimension !== world);
     if (!foreign || !('region' in foreign)) continue;
     const other = JSON.stringify(foreign.region.dimension.slice(0, 80));
@@ -832,7 +859,15 @@ export function toolAlternativeText(rows:ReturnType<typeof heldToolAlternatives>
     +'。自用先核实适用性，可 revise 保留原地点和成果要求；指定交付不可替代。';
 }
 
+export function evaluateGoalPath(probe:PathProbe, ctx:GoalProbeContext): CheckResult {
+  if (ctx.dimension!==probe.dimension) return evidenceResult('unknown','道路不在当前世界');
+  if (ctx.pathProof) return ctx.pathProof(probe);
+  const [x,y,z]=ctx.position().map(Math.floor) as PositionXYZ;
+  return new PathSurvey().verify(probe,'',[x,y-1,z],(a,b,c)=>ctx.world.cell(a,b,c));
+}
+
 function evaluateProbe(probe: GoalProbe, ctx: GoalProbeContext): CheckResult {
+  if (probe.source==='path') return evaluateGoalPath(probe,ctx);
   if (probe.source === 'block') return evalAssert({ kind: 'at', at: probe.at, is: probe.is }, ctx.world);
   if ((probe.source==='inventory' || probe.source==='equipment') && ctx.inventoryReady?.()===false)
     return evidenceResult('unknown','物品栏未同步，等待服务端读数');
@@ -921,7 +956,9 @@ export function equippedGoalHint(plan: GoalPlan, ctx: GoalProbeContext): string 
 }
 
 function evaluateGoalStep(step: GoalPlanStep, ctx: GoalProbeContext): GoalEvidence {
-  const results = step.verify?.map((probe) => evaluateProbe(probe, ctx)) ?? [];
+  const results = incompleteBlockCheck(step)
+    ? [evidenceResult('bad','核验格数少于施工要求，修订为相应数量的方块读数或 path 连通核验')]
+    : step.verify?.map((probe) => evaluateProbe(probe, ctx)) ?? [];
   const verdict: CheckVerdict = results.some((result) => result.verdict === 'error') ? 'error'
     : results.some((result) => result.verdict === 'bad') ? 'bad'
       : results.some((result) => result.verdict === 'unknown') ? 'unknown'
@@ -982,7 +1019,7 @@ export function isPendingStepWithMetDependencies(plan: GoalPlan, stepIndex: numb
 }
 
 function countsAsProgress(step: GoalPlanStep) {
-  return step.state !== 'pending' && !judgmentNeedsReview(step);
+  return step.state !== 'pending' && !incompleteBlockCheck(step) && !judgmentNeedsReview(step);
 }
 
 export function completedGoalSteps(plan: GoalPlan): number {
@@ -1058,7 +1095,20 @@ export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalP
   const before = completedGoalSteps(plan);
   const sampled = new Map<number, GoalEvidence>();
   const dagMode = hasDag(plan);
-  if (!dagMode) {
+  // Recheck persistent structures before emitting ANY advance. A newly
+  // satisfied later step must not transiently advertise 2/2 on a broken road.
+  // Earlier resource and position checks remain historical evidence.
+  let lostPath:number|null=null;
+  for (let i=0;i<plan.steps.length;i++) {
+    const prior=plan.steps[i]!;
+    if (prior.state!=='verified') continue;
+    const paths=prior.verify?.filter(p=>p.source==='path');
+    if (!paths?.length) continue;
+    const proof=evaluateGoalStep({...prior,verify:paths},ctx);
+    if (proof.verdict!=='ok') { sampled.set(i,proof); lostPath=i; break; }
+    if (paths.length===prior.verify!.length) sampled.set(i,proof);
+  }
+  if (lostPath===null && !dagMode) {
     let cursor = before;
     while (cursor < plan.steps.length) {
       const step = plan.steps[cursor];
@@ -1071,7 +1121,7 @@ export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalP
       step.completedAt = ctx.observedAt;
       cursor++;
     }
-  } else {
+  } else if (lostPath===null) {
     let progressed = true;
     while (progressed) {
       progressed = false;
@@ -1104,12 +1154,12 @@ export function coordinateGoalPlan(plan: GoalPlan, ctx: GoalProbeContext): GoalP
   }
 
   let blocker: GoalEvidence | null = null;
-  const frontier = latestMechanicalFrontier(plan);
+  const frontier = lostPath ?? latestMechanicalFrontier(plan);
   if (frontier !== null) {
     const step = plan.steps[frontier];
     const evidence = sampled.get(frontier) ?? evaluateGoalStep(step, ctx);
     step.evidence = evidence;
-    if (evidence.verdict === 'bad') {
+    if (evidence.verdict === 'bad' || (evidence.verdict!=='ok' && step.verify?.some(p=>p.source==='path'))) {
       const from = completedGoalSteps(plan);
       step.state = 'pending';
       step.completedAt = null;
@@ -1163,6 +1213,7 @@ function describeProbes(probes: GoalProbe[] | null): string {
   if (!probes || probes.length === 0) return '没有登记旁证';
   return probes.map((p) => {
     switch (p.source) {
+      case 'path': return p.at.join(',')+'→'+p.to.join(',')+' '+p.is+' 连通至少 '+p.minCells+' 格';
       case 'block': return `${p.at.join(',')} 那一格是 ${p.is}`;
       case 'inventory': return `包里 ${p.item} ${compareText(p.count)}（不含穿戴与副手）`;
       case 'equipment': return `装备槽 ${p.slot}=${p.item}`;
@@ -1478,7 +1529,7 @@ function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceip
 export function judgmentNeedsReview(step: GoalPlanStep): boolean {
   if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) return false;
   const note = step.evidence.note;
-  return typeof note === 'string' && (invalidMiningJudgment(step, note, step.evidence.observation) || repeatsCriterion(step, note, step.evidence) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || !!distanceJudgmentIssue(step, note) || !!exactArrivalIssue(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
+  return typeof note === 'string' && (invalidMiningJudgment(step, note, step.evidence.observation) || repeatsCriterion(step, note, step.evidence) || unresolvedConnection(step,note) || reportsUnfinishedOutcome(note) || unresolvedOutput(step, note) || sightingDenied(step, note) || accessUnresolved(step, note) || !!distanceJudgmentIssue(step, note) || !!exactArrivalIssue(step, note) || stockReceiptForVisit(step, note) || shortageContradictsStep(step, note) || pickupShortfall(step,note) || unconfirmedDelivery(step,note) || pendingSiteDelivery(step, note) || (!!netYieldAction(step) && !reportedNetYield(note)));
 }
 
 export function recordGoalJudgment(
@@ -1536,6 +1587,8 @@ export function recordGoalJudgment(
   if (invalidMiningJudgment(step, trimmed, receipt?.observation)) {
     return { ok: false, incomplete: true, error: '第 ' + stepNumber + ' 步没登记，需本步实际产物，不能以地标或自行放宽条件替代' };
   }
+  if (unresolvedConnection(step,trimmed))
+    return {ok:false,incomplete:true,error:'回执明确仍未连通，保留原目标。沿已确认的端点补齐缺口后再验收'};
   if (reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
   }

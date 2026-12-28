@@ -32,6 +32,9 @@ import { serverLoginFailureText } from './server-login.mjs';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
 import { readGearIds } from './gear-slots.ts';
 import { readBodyPerformance } from './body-performance.ts';
+import { unarmedSupplyNote } from './combat-resupply.ts';
+import { inspectGoalPath } from './path-sight.ts';
+import { PathSurvey } from './path-proof.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
 import {
@@ -194,7 +197,7 @@ import {
   renderBagReadout, renderBlockedReadout, renderLastTaskReadout, renderQueueReadout, renderStorageReadout,
   renderStorageOverviewReadout, renderStoredItemReadout, inventorySlotReadout, storageCarryReadout, emptyPlayerSlots, strongerStoredWeaponHint,
 } from './readouts.ts';
-import { LayoutReadWindow, sceneTextView, slotTextView } from './readout-projection.ts';
+import { LayoutReadWindow, sceneBrief, observationBrief, slotTextView } from './readout-projection.ts';
 import { parseItemCategory, type ItemCategory } from './item-categories.ts';
 import type { SiteZone } from './pathfinder-perf.ts';
 import { AXIS_ORDER, blockIdOf, isAirState, normalizeBlockName, type BlueprintLabel, type PositionXYZ } from './blueprint.ts';
@@ -4285,6 +4288,7 @@ export class MinecraftWorld implements World {
     // 环境反射夺权时会话静默让位(yieldToEnv + envBusy 双保险),会话在场时
     // 执行器由 busyWith 闸住(受理照收,不开跑)。
     this.combat = new CombatSession({
+      unarmedSupply: bot=>this.weaponSupplyNote(bot),
       getBot: () => this.bridge?.bot ?? null,
       meleeWeapons: () => this.preferredMeleeWeapons(),
       tuning: () => ({
@@ -6019,6 +6023,17 @@ export class MinecraftWorld implements World {
     return binding && design ? roomLayout(design.blueprint, binding.anchor) : null;
   }
 
+  private weaponSupplyNote(bot: Bot) {
+    try {
+      return unarmedSupplyNote(bot,()=>{
+        const keep=new Map(this.deliveryStock());
+        for (const {item,required} of this.reservedGoalMaterials())
+          keep.set(item,Math.max(keep.get(item)??0,required));
+        return keep;
+      });
+    } catch { return undefined; } // Missing optional inventory data must not delay an escape.
+  }
+
   private deliveryStock(): ReadonlyMap<string,number> {
     const bot = this.bridge?.bot;
     const items = bot?.registry?.itemsByName;
@@ -7013,7 +7028,7 @@ export class MinecraftWorld implements World {
             const {realm: _realm,...world}=data.world;
             visible={...data,world};
           }
-          const fresh=reply(data,false,undefined,args.detail==='full' ? visible : sceneTextView(visible));
+          const fresh=reply(data,false,undefined,args.detail==='full' ? visible : sceneBrief(visible));
           const radius=typeof data.radius==='number'?data.radius:0;
           if (fresh.failed || !(this.layoutReads??=new LayoutReadWindow()).same(reader,radius,digest,Date.now(),args.detail==='full')) return fresh;
           const brief={protocol:data.protocol,status:'unchanged',mode:args.mode,origin:data.origin,
@@ -7390,15 +7405,12 @@ export class MinecraftWorld implements World {
             };
             const reusedText = {
               status: 'reused',
-              reused: true,
               mode: parsed.mode,
-              detail,
-              changed: false,
               query_anchor: anchor,
-              reused_from: reusedFrom,
+              reused_from: {query_anchor:reusedFrom.query_anchor,mode:reusedFrom.mode,age_ms:reusedFrom.age_ms},
               ...(compactFoot ? { footing: compactFoot } : {}),
               ...(next ? { next_safe_read: next } : {}),
-              note: reusedNote,
+              note: runningTask ? '已重查，无关键新增。'+TASK_DELIVERY_HINT : '已重查，无关键新增。明细用 detail:"full"。',
             };
             return reply(reusedData, false, readout, reusedText);
           }
@@ -7512,7 +7524,7 @@ export class MinecraftWorld implements World {
           }
           const textOut = JSON.stringify(textBase).length <= SPATIAL_TOOL_TEXT_CAP ? textBase
             : { ...textBase, delta: undefined, summary: undefined, note: '摘要较大，请缩小范围或分页读取。' };
-          return reply(dataOut, false, readout, textOut);
+          return reply(dataOut, false, readout, observationBrief(textOut));
         } catch (error) {
           if (!(error instanceof SkillBlocked)) throw error;
           const data = { status: 'blocked', reason: error.message, completed: 0, remaining: null,
@@ -10269,7 +10281,9 @@ export class MinecraftWorld implements World {
       if (verifiedDesigns.has(g.blueprint)) return '实测蓝图齐备，无需补料。';
       const remaining = this.currentIrrigation(g.blueprint)?.remaining ?? this.blueprintRemainingBill(g.blueprint, 'confirmed');
       return this.placementSupply(remaining).text;
-    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() : depositContext, () => { applied = true; onAccepted?.(); },
+    }, confirmedNewAttempt, op.kind === 'query' ? this.goalInventoryContext() :
+      op.kind==='done' && this.bridge?.bot?.entity && closingGoal?.plan.steps.some(s=>s.verify?.some(p=>p.source==='path'))
+        ? this.goalProbeContext(this.bridge.bot) : depositContext, () => { applied = true; onAccepted?.(); },
       this.bridge?.bot?.registry?.itemsByName, verifiedAttempt);
     if (this.goalReviews) {
       if (applied && 'slot' in op) {
@@ -10694,6 +10708,8 @@ export class MinecraftWorld implements World {
     return bot && readWorldIdentity(bot).key ? worldDimensionOf(bot) : null;
   }
 
+  private pathSurvey?: PathSurvey;
+
   protected goalProbeContext(bot: NonNullable<Bridge['bot']>): GoalProbeContext {
     const dimension = worldDimensionOf(bot);
     return {
@@ -10702,6 +10718,7 @@ export class MinecraftWorld implements World {
       realm: this.realmKey(),
       dimension,
       world: this.checkWorld(bot),
+      pathProof: probe=>inspectGoalPath(this.pathSurvey ??= new PathSurvey(),this.explorationScope(bot),bot,probe),
       inventoryRegistry: bot.registry?.itemsByName,
       blockRegistry: bot.registry?.blocksByName,
       cursorClear: () => !bot.inventory.selectedItem,
@@ -13154,6 +13171,13 @@ export class MinecraftWorld implements World {
     }
     // 解析结果与她写的不一致就明说:被静默吃掉的参数是这条链上最贵的一类失败
     const notes = parsed.notes?.map(parseNoteText) ?? [];
+    const firstAction=parsed.steps[0];
+    if (name==='mc_do' && !methodAdmission && this.bridge?.bot && firstAction &&
+        ((firstAction.skill==='equip' && (firstAction.item==='bow'||firstAction.item==='crossbow')) ||
+         (firstAction.skill==='craft' && firstAction.item==='arrow'))) {
+      const note=this.weaponSupplyNote(this.bridge.bot);
+      if (note) notes.push(note);
+    }
     const leg = name==='mc_do' && !methodAdmission && parsed.steps.length===1 && parsed.steps[0]?.skill==='goto'
       ? parsed.steps[0] : undefined;
     const bearing = leg && this.currentBearing?.();

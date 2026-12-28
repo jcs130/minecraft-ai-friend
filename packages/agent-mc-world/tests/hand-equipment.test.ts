@@ -141,8 +141,10 @@ describe('hand material server confirmation', () => {
     const result = bow.shoot({ id: 7, position: new Vec3(9.8, 64, 0), height: 1.95 });
     await vi.advanceTimersByTimeAsync(165);
     expect(activated).toEqual([]);
-    await vi.runAllTimersAsync();
-    expect(await result).toMatchObject(denied ? { kind: 'blocked', cause: 'equip_timeout' } : { kind: 'released' });
+    // The complete denial arrived. It should settle before the 3s drawing timeout.
+    if (denied) await vi.advanceTimersByTimeAsync(900);
+    else await vi.runAllTimersAsync();
+    expect(await result).toMatchObject(denied ? { kind: 'blocked', cause: 'equip' } : { kind: 'released' });
     expect(activated).toEqual(denied ? [] : ['bow']);
     expect(released).toEqual(denied ? [] : ['bow']);
     expect(r.server.selectedItem).toBeNull();

@@ -1,3 +1,4 @@
+import { confirmContainerTransfer } from './inventory-click-sync.ts';
 import type { Bot } from 'mineflayer';
 import { isDeepStrictEqual } from 'node:util';
 import { checkAbort, type SkillContext } from './skill-context.ts';
@@ -20,7 +21,7 @@ export async function withdrawStack(
   // transfer picks up the source *before* it checks for a destination.
   if (bot.inventory.emptySlotCount?.() !== 0
     && window.slots.slice(window.inventoryStart, window.inventoryEnd).includes(null)) {
-    await window.withdraw(item.type, item.metadata ?? null, count);
+    await confirmContainerTransfer(bot, window, () => window.withdraw(item.type, item.metadata ?? null, count));
     return;
   }
   const identity = stackIdentity(item);
@@ -39,9 +40,9 @@ export async function withdrawStack(
   for (const destination of compatible) {
     checkAbort(ctx);
     const amount = Math.min(remaining, destination.capacity);
-    await bot.transfer({ window, itemType: item.type, metadata: item.metadata, count: amount,
+    await confirmContainerTransfer(bot, window, () => bot.transfer({ window, itemType: item.type, metadata: item.metadata, count: amount,
       sourceStart: item.slot, sourceEnd: item.slot + 1,
-      destStart: destination.slot, destEnd: destination.slot + 1 });
+      destStart: destination.slot, destEnd: destination.slot + 1 }));
     remaining -= amount;
     if (remaining === 0) return;
   }

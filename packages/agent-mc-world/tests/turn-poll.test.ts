@@ -573,3 +573,58 @@ test('a blind full site check can measure travel only on the same live approach'
   assert.equal(sample(40,{},{},{},{cursor:'a'}),undefined);
   assert.equal(sample(4),undefined);
 });
+
+test('wide summary polls yield only after three safe forward rounds with the same task and sample',()=>{
+  const run=(fan:boolean,patch?:(s:any)=>void)=>{
+    const g=new ObservationDisclosure();
+    return [52,50,48].map((z,i)=>{
+      const rays=[[0,0,16],[0,90,12],[0,-90,12]];
+      const travel={dimension:'w',destination:[0,62,0]};
+      const running={id:33,stepIndex:0,skill:'goto',pos:{x:0,y:62,z},travel};
+      const route={generation:1,positionEpoch:1,risks:[],fighting:false,environment:null,windowOpen:false,
+        cursorOccupied:false,hold:null,speedBlocksPerSec:4,task:{id:33}};
+      const args=fan?{mode:'rays',rays}:{mode:'summary'};
+      const data={mode:args.mode,detail:'summary',status:'complete',query_anchor:[0,62,z],
+        summary:fan?{checked:3,unknownRays:0,entityHits:0}:{},
+        readout:{worldKey:'w',scanComplete:true,remainingCount:0,historical:false,continuationAvailable:false},
+        footing:{kind:'support',grounded:true}};
+      const facts={world:{key:'w'},liveQueue:{observedAt:1000,running,hold:null,waiting:[]},
+        decision:{sampledAtMs:1000,state:{connection:{ready:true},constraints:{body:null},danger:{hostileCount:0,water:false},health:20,food:19}},
+        decisionStability:{sampledAtMs:1000,route}};
+      if(i===2)patch?.({running,data,facts,args,route});
+      return g.reviewRead(g.epoch,'scope',i+1,'mc_observe',args,{data},facts,false,1000+i*500);
+    });
+  };
+  for(const fan of [true,false]){
+    assert.deepEqual(run(fan),['normal','normal','yield']);
+    for(const patch of [(s:any)=>s.running.id++,(s:any)=>s.data.summary.entities=[{}],(s:any)=>s.route.positionEpoch++,
+      (s:any)=>s.facts.decision.state.health--,(s:any)=>s.route.risks.push('lava'),(s:any)=>s.data.next_safe_read={},
+      (s:any)=>s.running.pos.z=50,(s:any)=>s.data.readout.worldKey='other',(s:any)=>s.facts.liveQueue.waiting.push({})])
+      assert.notEqual(run(fan,patch).at(-1),'yield');
+  }
+  for (const p of [(s:any)=>s.data.summary.entityHits++, (s:any)=>s.data.summary.unknownRays++,
+    (s:any)=>s.args.rays[0][0]=90,(s:any)=>s.args.rays[0][1]=23]) assert.notEqual(run(true,p).at(-1),'yield');
+});
+
+test('real adapter ordering keeps one decision history across summary, visible and dense reads',()=>{
+  const f={liveQueue:{running:null,hold:null,waiting:[],observedAt:500},readiness:{at:500}};
+  function waves(mutate?:(r:number,g:ObservationDisclosure,s:any)=>void) {
+    const g=new ObservationDisclosure(),views:string[]=[];
+    for (let r=1;r<=9;r++) {
+      const args=[{mode:'summary'},{mode:'voxels',format:'dense',detail:'full'},{mode:'sites'}][r%3]!;
+      const readout={protocol:'agent-mc-spatial-read/v1',historical:false,scanComplete:true,continuationAvailable:false,
+        worldKey:'example:w',revision:'a'.repeat(64),selection:String(r%3).repeat(64)};
+      const data={mode:args.mode,detail:args.detail??'summary',status:'partial',readout,query_anchor:[1,2,3]};
+      mutate?.(r,g,data);
+      const epoch=g.epoch;
+      views.push(g.reviewRead(epoch,'s',r,'mc_observe',args,{data},f,false,500+r));
+      g.recordForTurn(epoch,'s',args,data,f,500+r);
+    }
+    return views;
+  }
+  assert.equal(waves().indexOf('yield'),6);
+  assert.equal(waves((r,g)=>{if(r===6)g.reset()}).includes('yield'),false);
+  assert.equal(waves((r,_,d)=>{if(r===6)d.readout.revision='f'.repeat(64)}).includes('yield'),false);
+  assert.equal(waves((r,_,d)=>{if(r===6)d.next_safe_read={cursor:'next'}}).includes('yield'),false);
+  assert.equal(waves((r,_,d)=>{if(r===6)d.readout.worldKey='other'}).includes('yield'),false);
+});

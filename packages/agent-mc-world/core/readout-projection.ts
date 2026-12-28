@@ -78,3 +78,80 @@ export class LayoutReadWindow {
     return false;
   }
 }
+
+/** A layout is a map of nearby affordances, not a dump of every relationship
+ * and viewpoint. Keep ownership, project keys, progress and bounds; a caller
+ * can still request detail=full to inspect the graph. */
+export function sceneBrief(data:Row):Row {
+  if (data.protocol!=='agent-mc-scene-graph/v1' || !record(data.facilities)
+    || !record(data.storage) || !record(data.lighting) || !Array.isArray(data.structures)
+    || !Array.isArray(data.buildablePads)) return sceneTextView(data);
+  const examples=(g:Row,n:number,store=false)=>{
+    const source=Array.isArray(g.examples)?g.examples.filter(record):[];
+    const selected:Row[]=[];
+    // Prefer different facility types to ten examples of the nearest one.
+    for (const v of source) if (!selected.some(other=>v.block===other.block)) selected.push(v);
+    for (const v of source) if (!selected.includes(v)) selected.push(v);
+    const rows=selected.slice(0,n).map(v=>({at:v.at,block:v.block,
+      ...(v.structureKey ? {structureKey:v.structureKey,relation:v.relation}:{}),
+      ...(store?{ownership:v.ownership,itemKinds:v.itemKinds}:{})}));
+    return {total:g.total,...(rows.length ? {examples:rows}: {})};
+  };
+  const facilities:Row={};
+  for (const [key,g] of Object.entries(data.facilities)) {
+    if (record(g) && g.total!==0) facilities[key]=examples(g,3);
+  }
+  const all=data.structures.filter(record);
+  const ordered=[...all.filter(s=>s.source==='blueprint'),...all.filter(s=>s.source!=='blueprint')];
+  const structures=ordered.slice(0,4).map(s=>({
+    key:s.key,source:s.source,ownership:s.ownership,
+    ...(s.name?{name:s.name}:{}),...(s.progress?{progress:s.progress,completed:s.completed}:{}),
+    ...(s.cellCount===1 ? {at:s.center} : {bbox:s.bbox,cellCount:s.cellCount,kinds:s.kinds}),
+  }));
+  const pads=data.buildablePads.filter(record);
+  const shown=pads.slice(0,2).map(p=>({anchor:p.anchor,size:p.size,surface:p.surface,maxSlope:p.maxSlope}));
+  const view={
+    protocol:data.protocol,world:data.world,observedAt:data.observedAt,origin:data.origin,radius:data.radius,coverage:data.coverage,
+    lighting:{countWithin12:data.lighting.countWithin12,level:data.lighting.level},
+    storage:examples(data.storage,3,true),facilities,structures,buildablePads:shown,
+    ...(all.length>structures.length ? {moreStructures:all.length-structures.length}:{}),
+    ...(pads.length>shown.length ? {morePads:pads.length-shown.length}:{}),
+    note:'已加载区摘要，设施只列非零项与样例。候选地、容器及物权须实地核实。完整关系用 detail:"full"。',
+  };
+  const folded=sceneTextView(view);
+  return JSON.stringify(folded).length<JSON.stringify(data).length?folded:sceneTextView(data);
+}
+
+/** Remove only duplicated fields in the text projection. Never change the
+ * machine readout, material samples, timestamp or paging contract. */
+export function observationBrief(input: Row):Row {
+  if (input.detail!=='summary' || !record(input.summary)) return input;
+  const result={...input}, summary={...input.summary};
+  // changed distinguishes new coverage from replay, including paged reads.
+  if (summary.status===input.status) delete summary.status;
+  if (summary.kind===input.mode || (input.mode==='summary' && summary.kind==='voxels')) delete summary.kind;
+  if (input.mode==='summary' && summary.format==='visible') delete summary.format;
+  if (result.note==='仅摘要；明细传 detail:"full"。') delete result.note;
+  if (record(result.readout)) {
+    const view={...result.readout};
+    if (view.unknownCount===summary.unknownCells) delete view.unknownCount;
+    if (view.knownComplete===false && Number(summary.unknownCells)>0) delete view.knownComplete;
+    result.readout=view;
+  }
+  if (record(result.frame) && (input.mode==='sites'||input.mode==='voxels')) {
+    const {eye:_,...pose}=result.frame;
+    result.frame=pose;
+  }
+  if (Array.isArray(summary.materials) && summary.materials.length>=4 &&
+    summary.materials.every(m=>record(m)&&typeof m.name==='string' && Number.isInteger(m.cells)
+      && Object.keys(m).every(k=>['name','cells'].includes(k)))) {
+    const counts=Object.fromEntries(summary.materials.map(m=>[m.name,m.cells]));
+    if (Object.keys(counts).length===summary.materials.length) {
+      summary.cellsByMaterial=counts;
+      delete summary.materials;
+    }
+  }
+  result.summary=summary;
+  delete result.detail;
+  return result;
+}

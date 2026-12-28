@@ -1,0 +1,123 @@
+import type { PositionXYZ } from './blueprint.ts';
+import type { CheckCell, CheckResult } from './check.ts';
+
+/** Both ends are surface blocks, not the coordinates of a player's feet. */
+export interface PathProbe {
+  source: 'path';
+  at: PositionXYZ;
+  to: PositionXYZ;
+  is: string;
+  dimension: string;
+  minCells: number;
+}
+
+type Cell = CheckCell & { cube?: boolean };
+type Reader = (x: number, y: number, z: number) => Cell | null;
+type Surface = { at: PositionXYZ; material: string; jump: boolean };
+const key = (p: PositionXYZ) => p.join(',');
+const steps = [[1,0],[-1,0],[0,1],[0,-1]] as const;
+const air = (c: Cell) => !c.solid && /^(?:minecraft:)?(?:air|void_air|cave_air)$/.test(c.state);
+const near = (a: PositionXYZ, b: PositionXYZ, r: number) => a.every((n,i)=>Math.abs(n-b[i]!)<=r);
+
+/** A solid support plus two empty cells. A step up also needs jumping room
+ * above the lower cell. Reject partial/hazardous surfaces conservatively. */
+function surface(at: PositionXYZ, material: string, read: Reader): Surface | null | false {
+  const [x,y,z] = at;
+  const floor = read(x,y,z);
+  if (!floor) return null;
+  if (!floor.solid || floor.cube === false || floor.state.split('[')[0]!.replace(/^minecraft:/,'') !== material ||
+      /waterlogged=true/.test(floor.state) || /^(?:magma_block|cactus|campfire|soul_campfire|powder_snow)$/.test(material)) return false;
+  for (let i=1; i<=2; i++) {
+    const cell=read(x,y+i,z);
+    if (!cell) return null;
+    if (!air(cell)) return false;
+  }
+  const top=read(x,y+3,z);
+  return { at, material, jump: !!top && air(top) };
+}
+
+function adjacent(at: PositionXYZ, visit: (p:PositionXYZ)=>void) {
+  for (const [dx,dz] of steps) for (const dy of [0,1,-1]) visit([at[0]+dx,at[1]+dy,at[2]+dz]);
+}
+
+/** Positive witness cache. Discovery only sees visible cells. The optional
+ * equality check can invalidate an already seen surface in loaded chunks,
+ * never discover, repair or reveal a hidden block. No stale/offline pass. */
+export class PathSurvey {
+  private scope = '';
+  private seen = new Map<string, Surface>();
+
+  verify(probe: PathProbe, scope: string, foot: PositionXYZ, visible: Reader,
+    unchanged?: (p: PositionXYZ, material: string, jump: boolean)=>boolean): CheckResult {
+    if (!scope || scope !== this.scope || !unchanged) {
+      this.seen.clear();
+      this.scope=scope;
+    }
+    const {at,to,is}=probe;
+    const start=key(at), end=key(to);
+    const known=new Map<string,Surface>();
+    for (const [k,s] of this.seen) {
+      if (s.material !== is) continue;
+      if (!unchanged?.(s.at,is,s.jump)) this.seen.delete(k);
+      else known.set(k,s);
+    }
+    // Bounded flood from visible anchors and the current survey position.
+    // Walk a long or winding road in sections, without scanning a cuboid.
+    const sampled=new Set<string>();
+    const invalid=new Set<string>();
+    const queue:PositionXYZ[]=[];
+    const take=(p:PositionXYZ) => {
+      const k=key(p);
+      if (sampled.has(k) || sampled.size>=192 || !near(p,foot,16)) return;
+      sampled.add(k);
+      const hit=surface(p,is,visible);
+      if (hit===false) {
+        invalid.add(k);
+        known.delete(k);
+        this.seen.delete(k);
+      } else if (hit) {
+        const prior=known.get(k);
+        if (prior?.jump) hit.jump=true; // unchanged() verified the extra headroom
+        known.set(k,hit);
+        this.seen.set(k,hit);
+      }
+      if (known.has(k)) queue.push(p);
+    };
+    take(at);
+    take(to);
+    take(foot);
+    adjacent(foot,take);
+    for (const [dx,dz] of steps) for (const dy of [0,1,-1,2,-2])
+      take([foot[0]+2*dx,foot[1]+dy,foot[2]+2*dz]);
+    for (let i=0; i<queue.length && sampled.size<192; i++) adjacent(queue[i]!, take);
+    while (this.seen.size>768) this.seen.delete(this.seen.keys().next().value!);
+
+    const prefix=is+' 路面 '+start+' → '+end+'：';
+    const blocked=invalid.has(start) ? start : invalid.has(end) ? end : null;
+    if (blocked) return {verdict:'bad',text:prefix+blocked+' 处铺材或两格净空不符'};
+    if (!known.has(start)) return {verdict:'unknown',text:prefix+'先到起点核实铺材和净空'};
+    const reached=new Map([[start,1]]);
+    const todo=[at];
+    let closest=at, distance=Infinity;
+    for (let i=0; i<todo.length; i++) {
+      const pos=todo[i]!, current=known.get(key(pos))!, n=reached.get(key(pos))!;
+      if (key(pos)===end) return n<probe.minCells
+        ? {verdict:'bad',text:prefix+'最短路仅 '+n+' 格，要求至少 '+probe.minCells+' 格'}
+        : {verdict:'ok', text:prefix+'连通 '+n+' 格，逐格净空与高差通过'};
+      const d=Math.hypot(to[0]-pos[0],to[1]-pos[1],to[2]-pos[2]);
+      if (d<distance) {distance=d; closest=pos;}
+      adjacent(pos,p=>{
+        const k=key(p), next=known.get(k);
+        if (!next || reached.has(k) || (p[1]>pos[1] && !current.jump) || (p[1]<pos[1] && !next.jump)) return;
+        reached.set(k,n+1);
+        todo.push(p);
+      });
+    }
+    return {verdict:'unknown',text:prefix+'从起点连到 '+key(closest)+'，尚未证实全通。沿路核查断点，邻格高差≤1，上坡低端留三格净空'};
+  }
+}
+
+export function surfaceUnchanged(read: Reader, at:PositionXYZ, material:string, jump:boolean): boolean {
+  const cell=surface(at,material,read);
+  return !!cell && (!jump || cell.jump);
+}

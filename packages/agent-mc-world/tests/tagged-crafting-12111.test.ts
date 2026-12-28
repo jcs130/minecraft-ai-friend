@@ -258,3 +258,18 @@ it('keeps the precise handoff conflict when the outer recipe itself is reserved'
     .rejects.toThrow(/待交付 stick.*随身 1.*可用 0/);
   expect(bot.craft).not.toHaveBeenCalled();
 });
+
+it('links an unloaded ranged kit to an unreserved actual recipe, never auto-crafting or spending committed stock', async()=>{
+  const {unarmedSupplyNote}=await import('../core/combat-resupply.ts');
+  const b=rig({cobbled_deepslate:36,stick:8,crossbow:1,bow:3});
+  const note=(p:Record<string,number>={})=>unarmedSupplyNote(b as never,()=>new Map(Object.entries(p)));
+  expect(note()).toContain('cobbled_deepslate×2');
+  expect(note()).toContain('stone_sword');
+  expect(note({cobbled_deepslate:35})).not.toContain('stone_sword');
+  expect(note({stick:8})).not.toContain('stone_sword');
+  expect(b.craft).not.toHaveBeenCalled();
+  for (const stack of [{bow:1,arrow:2},{iron_sword:1,bow:1},{oak_planks:3}])
+    expect(unarmedSupplyNote(rig(stack as Record<string,number>) as never,()=>new Map())).toBeUndefined();
+  b.inventory.selectedItem=new Item(id('stick'),1);
+  expect(note()).toBeUndefined();
+});
