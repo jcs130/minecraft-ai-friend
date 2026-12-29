@@ -305,7 +305,7 @@ import {
 import { ensureOps, loadProperties, readProperty, settingsFrom, worldEnvLine, worldIdentityOf, type WorldIdentity } from './server-config.ts';
 import { createWorldConsole, createAccessConsole } from './server-console.ts';
 export type { MinecraftWorldState, MinecraftAccessMember, MinecraftAccessState } from './server-console.ts';
-import { ChestBook, deduplicateDoubleChests, findNearbyFoodChests, type ChestRecord } from './chests.ts';
+import { CHEST_BLOCKS, ChestBook, deduplicateDoubleChests, findNearbyFoodChests, type ChestRecord } from './chests.ts';
 import { bedsWorkHere } from './world-scope.ts';
 import { CampStockBook, campScopeKey, bedFoot, isCampFacility, type Cell } from './camp-stock.ts';
 import { DirectionalSweepBook } from './directional-sweeps.ts';
@@ -481,6 +481,17 @@ const SPAWN_FAR_BLOCKS = 256;
 const RESPAWN_OFF_BLOCKS = 8;
 /** set_spawn 系统消息落地后这段时间内的床回执,捎带一句「重生点已经记在这张床上了」 */
 const SPAWN_NOTE_MS = 5_000;
+
+function visibleStorageSite(bot: Bot, at: [number,number,number]) {
+  const p = new Vec3(...at);
+  if (!observedBlock(bot, p)) return undefined;
+  const block = bot.blockAt(p, false)?.name;
+  if (!block) return undefined;
+  const storage = CHEST_BLOCKS.some(name => name === block);
+  return { at, block, storage, ...(!storage ? {
+    hint: `这格当前可见为 ${block}，不属于箱子账本的容器。勿按旧址盲点，先核对可见容器坐标或用 mc_observe 查现场。`,
+  } : {}) };
+}
 
 interface DimensionPoint extends Vec3like {
   dimension: string;
@@ -7882,13 +7893,21 @@ export class MinecraftWorld implements World {
           const carriedNow=storageCarryReadout(history,slots,exactId);
           const takeHint=carriedNow===null ? '随身数量未知，等背包同步、关窗且光标清空后再核对。'
             : '随身按物品 ID 合计，含变体。take.count 是追加量，备料只取缺口，够用不取。';
-          const data=carriedNow===undefined ? history : {carriedNow,takeHint,...history};
+          // A coordinate can point to a torch, air, or a replaced chest. Empty
+          // history never establishes what is there now, even in the same world.
+          const visibleSite = at && bot ? visibleStorageSite(bot, at) : undefined;
+          const data={
+            ...(visibleSite ? {visibleSite} : {}),
+            ...(carriedNow === undefined ? {} : {carriedNow, takeHint}),
+            ...history,
+          };
           if (at && data.lookup) {
             const {matchedInLastWindow:count,openedAt}=data.lookup;
             const note=count===null?'没有这格的开箱读数，数量未知。'
               :'上次开箱 '+(openedAt!==null && Number.isFinite(new Date(openedAt).getTime()) ? new Date(openedAt).toISOString() : '时间未核')+' 匹配 '+count+' 件。';
             return {text:'[箱子历史 '+at.join(',')+'] '+JSON.stringify(needle.trim().slice(0,100))+' '+note
-              +'不计入随身。上下层箱子、旧存入记录不能作现存证明。仅在内容可能变化时重新打开。'
+              +'不计入随身。上下层箱子、旧存入记录不能作现存证明。'
+              +(visibleSite?.hint ?? '仅在内容可能变化时重新打开。')
               +(carriedNow===null ? takeHint : carriedNow && exactId ? '本人随身 '+exactId+' ×'+carriedNow.byId[exactId]+'。'+takeHint : ''),data};
           }
           if (!at && needle.trim()) {
