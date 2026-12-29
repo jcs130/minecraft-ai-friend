@@ -29,6 +29,34 @@ function planScope(bot:Bot, site:BlueprintSite) {
   return epoch && site.anchor && site.versionId && site.startedAt!=null
     ? JSON.stringify([epoch,site.key,site.versionId,site.anchor,site.startedAt]) : undefined;
 }
+// Keep the last directly observed mismatch separate from reservation
+// accounting. Resolving a shortage releases supplies, not the observation.
+type SeenDefect=Shortfall & {offset:number; state:string};
+const defects=new WeakMap<Bot,Map<string,SeenDefect>>();
+function rememberDefect(bot:Bot, site:BlueprintSite, at:PositionXYZ, offset:number, state:string) {
+  const plan=planScope(bot,site);
+  if (!plan) return;
+  const rows=defects.get(bot)??new Map<string,SeenDefect>();
+  const id=key(at)+'+'+offset;
+  rows.delete(id);
+  rows.set(id,{plan,at:[...at],offset,state,time:Date.now()});
+  while(rows.size>16) rows.delete(rows.keys().next().value!);
+  defects.set(bot,rows);
+}
+
+/** Describes only earlier observations. No inference about the cause,
+ * author, current state or completion. Rebinding and world changes isolate them. */
+export function trailHistory(bot:Bot, desk:Pick<BlueprintDesk,'get'|'keys'>, p:PathProbe):string {
+  const rows=defects.get(bot);
+  if (!rows?.size || worldDimensionOf(bot)!==p.dimension) return '';
+  const site=matchingPavement(desk,p);
+  if (!site) return '';
+  const plan=planScope(bot,site), now=Date.now();
+  const changes=[...rows.values()].filter(v=>v.plan===plan && now>=v.time && now-v.time<15*60_000)
+    .slice(-3).map(({at:[x,y,z],offset,state})=>'['+[x,y+offset,z]+'] '+state);
+  return changes.length?' 此前曾见 '+changes.join('、')+'。保留前后区别。':'';
+}
+
 function rememberOpening(bot:Bot, site:BlueprintSite, at:PositionXYZ) {
   const plan=planScope(bot,site);
   if (!plan) return;
@@ -71,8 +99,10 @@ function explainStep(bot:Bot, read:ReturnType<typeof loadedSurfaceReader>, p:Pos
     if (h ? (!cell.solid && pathClearance(cell.state)) :
         (cell.solid && cell.cube && cell.state.replace(/^minecraft:/,'')===material)) continue;
     if (!observedBlock(bot,{x,y:y+h,z})) continue;
-    if (h===0 && isAir(cell.state) && Math.hypot(bot.entity.position.x-x-.5,bot.entity.position.y-y-1,bot.entity.position.z-z-.5)<=6)
-      rememberOpening(bot,site,p);
+    if (Math.hypot(bot.entity.position.x-x-.5,bot.entity.position.y-y-1,bot.entity.position.z-z-.5)<=6) {
+      rememberDefect(bot,site,p,h,cell.state);
+      if (h===0 && isAir(cell.state)) rememberOpening(bot,site,p);
+    }
     return h ? '路面 ['+p+'] 上方'+(h===3?'起跳':'通行')+'净空 ['+[x,y+h,z]+'] 有 '+cell.state+'，先核实归属。'
       : '路面 ['+p+'] 现为 '+cell.state+'，应为 '+material+'；下层 ['+[x,y-1,z]+'] 是支撑位，补下层不算补路。';
   }
@@ -117,6 +147,10 @@ export function reviewPavementPatch(bot:Bot, desk:Pick<BlueprintDesk,'get'|'keys
   const jump=[path[i-1],path[i+1]].some(n=>n && n[1]>at[1]);
   const problem=explainStep(bot,loadedSurfaceReader(bot),at,material,jump,site);
   if (problem) return warn(problem);
+}
+
+function shouldBrake(distance:number, speed:number, grounded:boolean) {
+  return distance < .09+speed*(grounded?1.5:3.3);
 }
 
 /** Land and brake within every deck cell. Check just the current and next
@@ -168,7 +202,20 @@ export async function walkPavement(bot:Bot, call:PavedWalk, ctx:SkillContext):Pr
         Math.floor(p.x)===q[0] && Math.floor(p.z)===q[2] &&
         p.y>=q[1]+.85 && p.y<=q[1]+3.35)) off=true;
     };
-    bot.on('physicsTick',track);
+    // During a lag spike Mineflayer advances several physics ticks before
+    // sleep(50) resumes. A held forward input can carry the body across
+    // the next *lower* edge. Only release on tick; the ordinary controller
+    // retains turn, jump, checks, and all decisions about landing.
+    const tick=()=>{
+      track();
+      if (off) { input.brake(); return; }
+      const next=path[i], prev=path[i-1];
+      if (!next || !prev || prev[1]<=next[1]) return;
+      const {position:p,velocity:v,onGround}=bot.entity;
+      const dx=next[0]+.5-p.x, dz=next[2]+.5-p.z;
+      if (shouldBrake(Math.hypot(dx,dz),Math.hypot(v.x,v.z),onGround)) input.brake();
+    };
+    bot.on('physicsTick',tick);
     try {
       for(;i<path.length;i++) {
         const prev=path[Math.max(i-1,0)]!, next=path[i]!;
@@ -189,7 +236,7 @@ export async function walkPavement(bot:Bot, call:PavedWalk, ctx:SkillContext):Pr
             break;
           }
           const climb=onGround && prev[1]<y && !level;
-          const brake=d<.09+speed*(onGround?1.5:3.3);
+          const brake=shouldBrake(d,speed,onGround);
           if(!brake) await bot.look(Math.atan2(-dx,-dz),0,true);
           input.keys(brake?[]:climb?['forward','jump']:['forward']);
           await sleep(50);
@@ -201,7 +248,7 @@ export async function walkPavement(bot:Bot, call:PavedWalk, ctx:SkillContext):Pr
       desk.walkedTrail?.(path,material);
       return JSON.stringify({...report,landed:i,arrived:true,goalCompleted:false});
     } finally {
-      bot.off('physicsTick',track);
+      bot.off('physicsTick',tick);
       ctx.diag?.write({lane:'body',event:'paved-walk-ended',taskId:ctx.taskId,
         msg:JSON.stringify({...report,landed:i,elapsedMs:Date.now()-started})});
     }

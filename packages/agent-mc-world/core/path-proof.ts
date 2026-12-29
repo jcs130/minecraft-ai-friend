@@ -17,6 +17,7 @@ type Reader = (x: number, y: number, z: number) => Cell | null;
 type Surface = { at: PositionXYZ; material: string; jump: boolean };
 const key = (p: PositionXYZ) => p.join(',');
 const steps = [[1,0],[-1,0],[0,1],[0,-1]] as const;
+const walkLifetime=15*60_000;
 // Clearance is different from permission to replace a block. Keep markers
 // intact. "Not solid" alone would also admit water, fire and tripwire.
 export function pathClearance(state: string | null): boolean {
@@ -83,6 +84,25 @@ export class PathSurvey {
     while (this.seen.size>768) this.seen.delete(this.seen.keys().next().value!);
   }
 
+  /**
+   * Read-only projection for handoff and recovery before a manual prerequisite
+   * is settled. Only recheck previously landed cells; never discover or credit
+   * a cell here. A separate verify() still checks the shortest span and all
+   * live conditions before work can count.
+   */
+  recentWalk(probe:PathProbe, scope:string, read:Reader, now=Date.now()): string|undefined {
+    if (!probe.walk || !scope || scope!==this.scope || !Number.isFinite(now)) return;
+    const start=key(probe.at), end=key(probe.to);
+    for (const w of this.walks) {
+      if (w.material!==probe.is || now<w.at || now-w.at>=walkLifetime ||
+          w.keys[0]!==start || w.keys.at(-1)!==end || w.keys.length<probe.minCells) continue;
+      if (w.keys.every(k=>{
+        const s=this.seen.get(k);
+        return s && s.material===w.material && surfaceUnchanged(read,s.at,s.material,s.jump);
+      })) return '已有同向实走 '+w.keys.length+' 格回执，铺面复核未变。无需重走、重铺；按顺序核对其余步骤。';
+    }
+  }
+
   verify(probe: PathProbe, scope: string, foot: PositionXYZ, visible: Reader,
     unchanged?: (p: PositionXYZ, material: string, jump: boolean)=>boolean): CheckResult {
     if (!scope || scope !== this.scope || !unchanged) {
@@ -130,7 +150,7 @@ export class PathSurvey {
     // Never revive an earlier walk after a material, clearance or connection
     // change. A recent traversal is stronger than two endpoint sightings.
     const now=Date.now();
-    this.walks=this.walks.filter(w=>w.at<=now && now-w.at<15*60_000 &&
+    this.walks=this.walks.filter(w=>w.at<=now && now-w.at<walkLifetime &&
       (w.material!==is||w.keys.every(k=>known.has(k)&&!invalid.has(k))));
     const walked=probe.walk && this.walks.some(w=>w.material===is &&
       w.keys[0]===start && w.keys.at(-1)===end);

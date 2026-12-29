@@ -1,7 +1,7 @@
 import { roadNoteConflict } from '../core/path-claims.ts';
 import { reserveCarriedPathMaterials } from '../core/goal-materials.ts';
 import { goalSurplusIssue } from '../core/skills-container.ts';
-import { boundTrailHint, measuredPavingGaps, reviewPavementPatch } from '../core/paved-route.ts';
+import { boundTrailHint, measuredPavingGaps, reviewPavementPatch, trailHistory } from '../core/paved-route.ts';
 import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { installWorldIdentity } from '../core/world-scope.ts';
@@ -49,6 +49,26 @@ function hill(cells:PositionXYZ[]=slope) {
   };
   return {h,bot,probe,check,site,run,ctx,walkedTrail,close:()=>{detach();h.close();}};
 }
+
+it.each([3,5])('brakes a descent inside a catch-up burst of %i physics frames',async burst=>{
+  const route:PositionXYZ[]=[[0,67,0],[0,66,1],[0,65,2],[0,64,3],[1,64,3]];
+  const t=hill(route);
+  let injected=false;
+  const inject=()=>{
+    const pos=t.bot.entity.position;
+    if (!injected && pos.z>=1 && pos.z<1.25) {
+      injected=true;
+      for(let n=1;n<burst;n++) t.h.physicsFrame();
+    }
+  };
+  try {
+    t.bot.on('physicsTick',inject);
+    expect(await t.run()).toMatchObject({arrived:true,landed:route.length});
+    expect(injected).toBe(true);
+    expect(t.check().verdict).toBe('ok');
+    expect(Object.values(t.h.keys).some(Boolean)).toBe(false);
+  } finally {t.bot.off('physicsTick',inject);t.close();}
+});
 
 it('requires a bound design with an integral destination, separate from a polyline',()=>{
   const step={skill:'follow_route',blueprint:'trail',to:slope.at(-1)};
@@ -159,6 +179,11 @@ it('holds only witnessed holes on a blocked path and releases the stock after re
     t.bot.blockAt=read;
     t.h.set(1,64,0,material);
     expect(rows()).toEqual([]);
+    expect(trailHistory(t.bot,desk,t.probe)).toContain('[1,64,0] air');
+    expect(trailHistory(t.bot,desk,{...t.probe,dimension:'test:other'})).toBe('');
+    t.site.versionId='v2';
+    expect(trailHistory(t.bot,desk,t.probe)).toBe('');
+    t.site.versionId='v1';
     t.bot.entity.position.set(.5,64,.5);
     t.h.set(1,64,0,'air');
     expect(rows()).toEqual([]);

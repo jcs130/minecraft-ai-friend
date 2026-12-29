@@ -5,7 +5,7 @@ import type { Bot } from 'mineflayer';
 import { expect, it } from 'vitest';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
 import { BlueprintBook } from '../core/blueprint-book.ts';
-import { installPavedSpace, matchingPavement, matchesPavement, pavedRepairIssue, pavingConflict } from '../core/paved-space.ts';
+import { boundPavingLength, installPavedSpace, matchingPavement, matchesPavement, pavedRepairIssue, pavingConflict } from '../core/paved-space.ts';
 import type { PathProbe } from '../core/path-proof.ts';
 import type { BlueprintSite } from '../core/skill-context.ts';
 
@@ -105,6 +105,16 @@ it('checks claimed gap approaches against the bound surface without rejecting di
       do:action,judgment:null,state:'pending',completedAt:null,evidence:null,
       verify:[{source:'position',region:{dimension,min:[x,y,z],max:[x+1,y+1,z+1]}}],
     }]});
+  expect(boundPavingLength(desk,path)).toBe(3);
+  expect(boundPavingLength({keys:()=>['lane','other'],get:()=>desk.get()},path)).toBeUndefined();
+  const manual=(action:string)=>pavedRepairIssue(desk,path,{readyAnnounced:false,steps:[{
+    do:action,judgment:'核对缺口',state:'pending',completedAt:null,evidence:null,verify:null,
+  }]});
+  expect(manual('天亮后先采集木料，再回 (-15,63,400) 断点')).toContain('断点区域');
+  expect(manual('修复缺口坐标：［15，63，400］')).toContain('断点区域');
+  expect(manual('先去营地 (-15,63,400) 备料，再回 (1,61,0) 断点')).toBeUndefined();
+  expect(manual('在箱子 (-15,63,400) 领取缺口需要的石料')).toBeUndefined();
+  expect(manual('并非 (-15,63,400) 断点，另核对原图')).toBeUndefined();
   expect(check(80,61,290)).toContain('断点区域');
   expect(check(0,87,0)).toContain('断点区域');
   expect(check(-2,61,0)).toBeUndefined();

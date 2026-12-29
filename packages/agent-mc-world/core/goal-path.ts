@@ -23,7 +23,7 @@ export function pathProbes(plan:GoalPlan):PathProbe[] {
 function span(p:PathProbe) {
   return Math.max(p.minCells,1+Math.abs(p.at[0]-p.to[0])+Math.abs(p.at[2]-p.to[2]));
 }
-function sameEndpoints(a:PathProbe,b:PathProbe) {
+export function sameEndpoints(a:PathProbe,b:PathProbe) {
   const eq=(x:number[],y:number[])=>x.every((v,i)=>v===y[i]);
   return a.dimension===b.dimension && ((eq(a.at,b.at)&&eq(a.to,b.to)) || (eq(a.at,b.to)&&eq(a.to,b.at)));
 }
@@ -81,6 +81,33 @@ export function separateWalkCheck(title:string, plan:GoalPlan) {
   const step=plan.steps[0], p=step?.verify?.[0];
   return plan.steps.length===1 && step?.verify?.length===1 && p?.source==='path' && p.walk &&
     !commitsConstruction(objectiveTitle(title)) && !commitsConstruction(step.do) ? p : undefined;
+}
+
+/**
+ * A walk can require preparation. Admit it alongside a legacy mixed job
+ * only when the caller commits to the entire unique existing deck, in
+ * order, and cannot gain construction or delivery credit. Never copy the
+ * survey's status or weaken either contract.
+ */
+export function maintenanceWalk(existing: readonly MinecraftGoal[], plan: GoalPlan, dimension: string,
+  length: (p:PathProbe)=>number|undefined): PathProbe|undefined {
+  const terminal=plan.steps.at(-1);
+  const p=terminal?.verify?.[0];
+  if (plan.steps.length<2 || terminal?.verify?.length!==1 || p?.source!=='path' || !p.walk ||
+      p.dimension!==dimension || plan.steps.some(s=>s.id || s.dependsOn?.length ||
+        (s!==terminal && (!s.judgment || s.verify?.length)))) return;
+  const overlaps=existing.filter(g=>overlapsPath(g.plan,plan));
+  if (overlaps.length!==1) return;
+  const job=overlaps[0]!;
+  if (job.blueprint || job.projectId || job.siteId || job.structureId || job.evidenceScope ||
+      job.delivery || job.progress || job.kind==='build' || job.kind==='建造' ||
+      job.plan.steps.length===1 || !job.plan.steps.some(s=>!s.verify?.length) ||
+      !roadPlanIssue(job.text,job.plan)) return;
+  const previous=pathProbes(job.plan);
+  const prior=previous[0];
+  if (previous.length!==1 || !prior || prior.walk || prior.is!==p.is || prior.minCells>p.minCells ||
+      prior.at.join()!==p.at.join() || length(p)!==p.minCells) return;
+  return p;
 }
 
 // Older boards may have a declaration-only walk and a connectivity
