@@ -3,6 +3,7 @@ import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisi
 import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
+import { passageContract, passageHint, validPassage } from './goal-passage.ts';
 import { stockLabels, deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
 import { heldBlockerView, heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
@@ -160,7 +161,7 @@ function goalBody(g: MinecraftGoal): string {
       `里程碑:${milestoneLabel(g.plan,plan)}${showNext && plan.next ? `;下一步:${plan.next.do}` : ''}`,
     g.delivery && outstandingDelivery(g) ? '待交付:'+g.delivery.item+'×'+g.delivery.required : '',
     g.criteriaWeakened ? '原核验已放宽' : '',
-    review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开` : '',
+    review >= 0 ? `第${review + 1}步原判断未达标，用 reopen 重开`+passageHint(g.plan.steps[review]!) : '',
   ].filter(Boolean);
   return `#${g.slot} v${g.revision??1}${statusTag} ${g.text}[${facts.join(';')}]`;
 }
@@ -763,6 +764,7 @@ export function recordedMilestone(goal: MinecraftGoal, op: Extract<GoalOp, {kind
   if (step?.state !== 'judged' || !step.judgment || step.blocker || judgmentNeedsReview(step)) return;
   const evidence = step.evidence;
   if (!evidence || !('note' in evidence) || evidence.note !== op.judgment) return;
+  if (evidence.passage && evidence.passage.dimension!==world) return;
   if (evidence.observation) {
     if (!matchesExplorationReceipt(goal, evidence.observation, world, op.step, op.evidenceId)) return;
   } else if (op.evidenceId !== evidence.depositId) return;
@@ -1256,8 +1258,14 @@ export function applyGoal(
       }
     }
     const judgment=acquisition ? acquisitionSummary(acquisition) : op.judgment;
+    const target=step?.state==='pending' && passageContract(step);
+    const trip=target && target.to && world && ctx?.dimension===world ? ctx.passage?.(step!) : undefined;
+    const proof=acquisition ? {acquisition} : production ? {production} : link;
+    const passage=trip && target && trip.dimension===world && validPassage(target,trip)
+      && trip.startedAt>=Math.max(hit.at,hit.revisionStartedAt??0,hit.recoveredAt??0,hit.resumedAt??0)
+      && trip.arrivedAt<=stamp.at ? trip : undefined;
     const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, judgment, stamp.at,
-      acquisition ? {acquisition} : production ? {production} : link);
+      passage ? {...proof,passage} : proof);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
       const support = footingCorrection(hit,world,ctx);
@@ -1273,7 +1281,8 @@ export function applyGoal(
     hit.lastProgressAt = stamp.at;
     onAccepted?.();
     const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';
-    return (deposit?'第1步用入箱前随身实测，非当前持有或新采凭证。':'')+`这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
+    const travel=passage ? '实走脚位 ['+passage.from+'] '+passage.originBlock+' → ['+passage.to+'] '+passage.landingBlock+'。' : '';
+    return travel+(deposit?'第1步用入箱前随身实测，非当前持有或新采凭证。':'')+`这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'reopen') {
     const result = reopenGoalJudgment(hit.plan, op.step);
@@ -1309,6 +1318,8 @@ export function applyGoal(
       if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
       if (step.evidence.acquisition && step.evidence.acquisition.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的物资回执来自其他世界。';
+      if (step.evidence.passage && step.evidence.passage.dimension!==world)
+        return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的实走回执不属于当前世界。';
       if (step.evidence.production && step.evidence.production.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的成品回执来自其他世界。';
       const conflict = judgmentDiscrepancy(hit, index, step.evidence.note);

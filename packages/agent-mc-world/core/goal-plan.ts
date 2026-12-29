@@ -1,5 +1,6 @@
 import { inventoryMinimum, acquisitionValid, acquisitionPending, acquisitionRequest, type AcquisitionReceipt } from './goal-acquisition.ts';
 import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
+import { passageIssue, type PassageReceipt } from './goal-passage.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
 import { attestedChange, type ProductionChange, type ProductionReport } from './goal-production.ts';
 import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, sourceStillMissing, unresolvedOutput } from './goal-output.ts';
@@ -57,6 +58,7 @@ interface GoalEvidence {
 }
 
 interface GoalJudgmentEvidence {
+  passage?: PassageReceipt;
   production?: ProductionChange;
   acquisition?: AcquisitionReceipt;
   depositId?: string;
@@ -106,6 +108,8 @@ export interface GoalProbeContext {
   /** A delayed pickup may only close the last observation while the same body is at rest. */
   mayReadLatePickup?():boolean;
   pathProof?(probe: PathProbe): CheckResult;
+  /** A step-bound observation of the body, never sourced from a tool argument. */
+  passage?(step: GoalPlanStep): PassageReceipt | undefined;
   inventoryInFlight?: {taskId:number; step:number; skill:string};
   inventoryReady?(): boolean;
   /** Resolve literal item labels for display. Never a source of counts. */
@@ -1594,7 +1598,7 @@ function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 // A criterion belongs to the plan. Repeating it is not a measurement.
 // The board can attach independent evidence from a scoped transfer, observation or server attempt.
-type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition'>;
+type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production' | 'acquisition' | 'passage'>;
 
 function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceiptLink): boolean {
   if (!step.judgment || receipt?.observation || receipt?.depositId || receipt?.verifiedAttempt) return false;
@@ -1638,7 +1642,7 @@ function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, 
   if (reportsUnfinishedOutcome(trimmed) || unresolvedOutput(step, trimmed) || sightingDenied(step, trimmed) || sourceStillMissing(step,trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步回执明确说明仍有未完成项；保留待办。先补齐并核验，有阻碍用 block 记录，不要改写措辞重试` };
   }
-  const missed=distanceJudgmentIssue(step,trimmed) ?? exactArrivalIssue(step,trimmed);
+  const missed=passageIssue(step,trimmed,receipt?.passage) ?? distanceJudgmentIssue(step,trimmed) ?? exactArrivalIssue(step,trimmed);
   if (missed) return {ok:false, incomplete:true, error:missed};
   if (accessUnresolved(step, trimmed)) {
     return { ok: false, incomplete: true, error: `第 ${stepNumber} 步要求实际进入或通过，当前只说明到达入口或通行受阻。保留待办，受阻用 block 记录，进入后按所见核验` };

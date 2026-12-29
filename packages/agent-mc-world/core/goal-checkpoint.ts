@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquisitionValid } from './goal-acquisition.ts';
+import { passageContract, validPassage } from './goal-passage.ts';
 import { attestedChange } from './goal-production.ts';
 import { parseGoalPlan, type GoalPlan } from './goal-plan.ts';
 import { validateExploration } from './goal-exploration.ts';
@@ -120,6 +121,13 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         && finite(previous.evidence.judgedAt)) {
         step.state = 'judged';
         step.evidence = { note: normalizeLegacyMcZhText(previous.evidence.note), judgedAt: previous.evidence.judgedAt };
+        const trip=previous.evidence.passage;
+        const target=trip && passageContract(step);
+        if (target && validPassage(target,trip) && trip.startedAt>=Math.max(goal.at,goal.revisionStartedAt??0)
+            && trip.arrivedAt<=previous.evidence.judgedAt && previous.evidence.judgedAt<=saved.savedAt) {
+          const {dimension,from,to,ticks,startedAt,arrivedAt,originBlock,landingBlock}=trip;
+          step.evidence.passage={dimension,from:[...from],to:[...to],ticks,startedAt,arrivedAt,originBlock,landingBlock};
+        }
         // Retain the provenance of an accepted status only on the same bound goal.
         // A new close still has to pass the live extension checks.
         if (goal.evidenceScope && previous.evidence.verifiedAttempt === goal.evidenceScope) {
