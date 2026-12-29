@@ -467,14 +467,18 @@ export function actionStateText(
     : choice==='prepare' ? '用已有物资准备下一步'
     : choice==='progress' ? '续当前目标或补一个前提'
     : choice==='independent' ? '先单独补给或实地探路' : undefined;
-  if (available && next && ready && q.observedAt===ready.at && !ready.engaging && !ready.meal
-      && (!group || group.phase==='defer') && !ready.gates?.some(g=>(g.tool==='do'||g.tool==='mc_do')
-        && (g.busy || g.occupied || (g.until??0)>now))) {
+  // An inactive slot records project status only. The caller owns permission
+  // to act or wait. Under pressure drop the whole suggestion, never its condition.
+  const canSuggest = available && ready && q.observedAt===ready.at && !ready.engaging && !ready.meal
+    && !ready.submerged && !ready.gates?.some(g=>(g.tool==='do'||g.tool==='mc_do'||g.tool===prefix+'_do')
+        && (g.busy || g.occupied || (g.until??0)>now));
+  if (canSuggest && next && (!group || group.phase==='defer')) {
     const keep = choice==='progress'||choice==='prepare' ? '' : '保留挂起事项。';
     groupShown = hint(keep+'已空闲多轮。允许自主且无停等约定时，本轮用 '+prefix+'_do '+next+'。');
   }
   if (!groupShown && available && ready?.pausedGoalsOnly) {
-    groupShown = hint('表内目标均暂停。遵守停手或等待约定；无约定且可自主游玩时，本轮开始一件独立短事，按实效验收。') || hint('表内目标均暂停，保留约定。');
+    const head = '表内目标均暂停。';
+    groupShown = (canSuggest && hint(head+'获准自主且无停等约定，可做独立短事。')) || hint(head);
   } else if (!groupShown && group && available && now<group.expiresAt
       && Number.isSafeInteger(group.slot) && group.slot>0 && group.slot<100) {
     const other = group.other;
@@ -489,8 +493,7 @@ export function actionStateText(
   if (!groupShown && available && !ready?.pausedGoalsOnly && !group && blocked?.length && blocked.length<=5
       && blocked.every(id=>Number.isSafeInteger(id) && id>0 && id<100)) {
     const head=blocked.map(id=>'#'+id).join('/')+' 受阻';
-    groupShown = hint(head+'。换办法补前提，仍无解可做独立事项。遵守等候约定。') ||
-      hint(head+'，先补前提，遵守等候约定。') || hint(head);
+    groupShown = (canSuggest && hint(head+'。可补前提或做独立事项，须获准自主且无停等约定。')) || hint(head);
   }
   const mix = ready?.inactiveMixGoals;
   if (!groupShown && available && !ready?.pausedGoalsOnly && !blocked?.length && !group
@@ -498,8 +501,8 @@ export function actionStateText(
       && mix.paused.length + mix.blocked.length <= 5
       && [...mix.paused, ...mix.blocked].every(id => Number.isSafeInteger(id) && id > 0 && id < 100)) {
     const head = `${mix.paused.map(id => '#' + id).join('/')} 暂停、${mix.blocked.map(id => '#' + id).join('/')} 受阻`;
-    groupShown = hint(head + '，当前无进行中目标。遵守停手或等候约定；无约定且可自主游玩时，可先做独立可验收的小事。')
-      || hint(head + '，无进行中目标，遵守等候约定。') || hint(head);
+    groupShown = (canSuggest && hint(head+'。获准自主且无停等约定，用 '+prefix+'_do 做独立小事。'))
+      || hint(head);
   }
   const prior = ready?.afterBlock;
   // A quiet body after a failure is not necessarily waiting on the original

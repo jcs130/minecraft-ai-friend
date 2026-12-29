@@ -234,7 +234,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
     lines.push(
       `目标 #${b.slot} v${b.revision} 受阻。蓝图「${b.blueprintKey}」${where}估缺 ${b.missingItem}×${b.missingCount}。`
       + `可先找料。若允许换料，核对用途、库存和验收要求后再考虑 replace_material（候选 ${b.suggestedTo}）。`
-      + `确认阻碍解除后才用 mc_goal {"resume":${b.slot}}。可先做独立事项，遵守等候约定。`,
+      + `确认阻碍解除后才用 mc_goal {"resume":${b.slot}}。获准自主且无停等约定，可先做独立事项。`,
     );
   } else if (work?.parked && !work.obstacle && !work.intention && !work.bodyReady && !work.furnace) {
     const {slots,item}=work.parked;
@@ -247,7 +247,7 @@ export function describeIdleWork(work: IdleWorkFacts | undefined): string[] {
     }
   } else if (work?.recheck && !work.parked && !work.obstacle && !work.furnace && !work.intention && !work.bodyReady) {
     const {slot, revision} = work.recheck;
-    lines.push(stockRecheckNote(work) ?? `#${slot} v${revision} 已改计划，仍受阻。遵守停手与等待约定。若获准自主行动且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
+    lines.push(stockRecheckNote(work) ?? `#${slot} v${revision} 已改计划，仍受阻。若获准自主、无停等约定且安全，可到能看清的位置核验一处关键条件；仍不明就保留目标，先做一件独立可验收的小事。`);
   } else if (work?.obstacle) {
     const b=work.obstacle;
     const note=blockerNote(b.reason);
