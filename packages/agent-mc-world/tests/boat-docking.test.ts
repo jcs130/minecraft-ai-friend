@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { Vec3 } from 'vec3';
-import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, trackBoatPassengers } from '../core/boat-docking.ts';
+import { clearBoatDock, finishBoatDock, noteBoatDock, recordPlacedBoat, recordParkedBoat, recentParkedBoat, trackBoatPassengers } from '../core/boat-docking.ts';
 import { boatRecoveryHold } from '../core/boat-recovery.ts';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { skillRide } from '../core/skills-interact.ts';
@@ -35,6 +35,84 @@ function setup() {
   const finish = () => finishBoatDock(b, hull, { aborted: () => cancel } as never);
   return { h, b, hull, dock, finish, abort: () => { cancel = true; } };
 }
+
+it.each(['gone', 'invalid', 'replaced', 'credited', 'kept', 'unsafe'] as const)(
+  'records berth availability independently of pickup when the hull is %s', async mode => {
+    vi.useFakeTimers();
+    const { b, hull } = setup();
+    recordPlacedBoat(b, hull);
+    b.vehicle = hull;
+    b.dismount = () => { b.vehicle = null; };
+    if (mode === 'unsafe') b.inventory.emptySlotCount = () => 0;
+    if (mode !== 'credited') b.attack = vi.fn(() => {
+      if (mode === 'gone') delete b.entities[hull.id];
+      else if (mode === 'replaced') b.entities[hull.id] = { ...hull, uuid: 'new-boat' };
+      else hull.isValid = false;
+    });
+    const result = skillRide(b, { skill: 'ride', off: true, ...(mode === 'kept' ? { keepBoat: true } : {}) },
+      { aborted: () => false } as never);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const receipt = await result;
+    const intact = mode === 'kept' || mode === 'unsafe';
+    expect(b.attack).toHaveBeenCalledTimes(intact ? 0 : 1);
+    if (intact) {
+      expect(recentParkedBoat(b)).toMatchObject({ loaded: true, entityId: hull.id });
+      return;
+    }
+    expect(receipt).toContain(mode === 'credited' ? '已核实对应船物品入包' : '尚未确认收进背包');
+    expect(recentParkedBoat(b)).toBeNull();
+    expect(b.pathfinder.goto).not.toHaveBeenCalled();
+  },
+);
+
+it('does not restore a removed boat when cancellation wins the pickup race', async () => {
+  const { b, hull, dock, finish, abort } = setup();
+  recordPlacedBoat(b, hull);
+  dock();
+  recordParkedBoat(b, hull);
+  b.attack = vi.fn(() => { delete b.entities[hull.id]; abort(); });
+  await expect(finish()).rejects.toThrow();
+  expect(b.attack).toHaveBeenCalledTimes(1);
+  b.entity.position.x += 50;
+  expect(recentParkedBoat(b)).toBeNull();
+});
+
+it('does not create a berth when the world changes during dismount', async () => {
+  vi.useFakeTimers();
+  const { b, hull } = setup();
+  recordPlacedBoat(b, hull);
+  b.vehicle = hull;
+  b.dismount = () => {
+    b.vehicle = null;
+    b._client.emit('respawn', { worldName: 'minecraft:other' });
+  };
+  const result = skillRide(b, { skill: 'ride', off: true }, { aborted: () => false } as never);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(await result).toContain('未登记泊位');
+  expect(recentParkedBoat(b)).toBeNull();
+  expect(b.attack).not.toHaveBeenCalled();
+});
+
+it('does not transfer a berth to another hull reusing its network id', () => {
+  const { b, hull } = setup();
+  recordParkedBoat(b, hull);
+  b.entities[hull.id] = { ...hull, uuid: 'different' };
+  expect(recentParkedBoat(b)).toBeNull();
+  delete b.entities[hull.id];
+  expect(recentParkedBoat(b)).toBeNull();
+});
+
+it('keeps a berth as a distant clue but stops recommending a missing boat on arrival', () => {
+  const { b, hull } = setup();
+  recordParkedBoat(b, hull);
+  delete b.entities[hull.id];
+  b.entity.position.x += 50;
+  expect(recentParkedBoat(b)).toMatchObject({ loaded: false });
+  b.entity.position.x -= 50;
+  expect(recentParkedBoat(b)).toBeNull();
+  b.entities[hull.id] = hull;
+  expect(recentParkedBoat(b)).toMatchObject({ loaded: true });
+});
 
 it('recovers a proven plain boat at the marked bank once, without walking or changing slots', async () => {
   vi.useFakeTimers();

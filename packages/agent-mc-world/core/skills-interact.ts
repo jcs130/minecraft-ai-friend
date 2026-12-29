@@ -2346,27 +2346,34 @@ export async function skillRide(bot: Bot, call: Extract<SkillCall, { skill: 'rid
         }
       }
     }
+    const berthScope = isAnyBoatEntityName(v.name) ? readWorldIdentity(bot) : null;
+    const rider = bot.entity;
     await sendDismount(bot);
     const t0 = Date.now();
     while (vehicleOf(bot) && Date.now() - t0 < 3000) {checkAbort(ctx);await sleep(100);}
     if (vehicleOf(bot)) throw new SkillBlocked(`从${name}上下不来:发了下坐骑的包,3 秒后人还在上面`, [], 'server');
     await sleep(300); // 等服务端把人摆到下车点
     checkAbort(ctx);
+    if (berthScope) {
+      const now = readWorldIdentity(bot);
+      const live = v.id === undefined ? undefined : bot.entities?.[v.id];
+      if (bot.entity !== rider || now.revision !== berthScope.revision || now.key !== berthScope.key
+        || !live || live !== v || live.isValid === false) {
+        return '已下船，原船或所在世界已变，未登记泊位或确认入包。';
+      }
+      // Record the live hull once. Recovery retires the berth upon removal,
+      // independently of whether the corresponding item ever enters inventory.
+      recordParkedBoat(bot, v);
+    }
     if (isPlainBoatEntityName(v.name)) {
       if (call.keepBoat || call.leaveInWater) {
         clearBoatDock(bot, v);
-        recordParkedBoat(bot, v);
         const berth = v.position ? `，停在 ${cellText(cellOfVec(v.position))}` : '';
         return `已从${name}下船，保留原船 #${v.id}${berth}；人在 ${cellText(feetOf(bot))}。`;
       }
       const dock = await finishBoatDock(bot, v, ctx);
-      if (dock) {
-        if (dock.includes('已核实对应船物品入包')) clearParkedBoat(bot, v.id);
-        else recordParkedBoat(bot, v);
-        return `${dock}；已下船，人在 ${cellText(feetOf(bot))}。`;
-      }
+      if (dock) return `${dock}；已下船，人在 ${cellText(feetOf(bot))}。`;
     }
-    if (isAnyBoatEntityName(v.name)) recordParkedBoat(bot, v);
     const berthText = isAnyBoatEntityName(v.name) && v.position ? `（停在 ${cellText(cellOfVec(v.position))}）` : '';
     const boatNote = isAnyBoatEntityName(v.name)
       ? `；原船 #${v.id}${berthText} 未回收。${isPlainBoatEntityName(v.name) && verifiedBoatPlacement(bot, v)
@@ -3310,10 +3317,12 @@ export async function rideDrive(
           const feet = lowBoatBank(bot, contactFeet, pos.y) ? contactFeet : adjacentBoatBank(bot, pos);
           const low = Boolean(feet);
           const dockHint = !low ? nearestBoatDockHint(bot, pos) : '';
+          // Compact receipts can stop before a second obstacle description.
+          // Preserve the safe alternative before the collision details.
+          if (!low) dockLead = '碰撞处未核实可上岸。' + (dockHint || '沿岸另选开阔水面航点，找低岸和两格净空再下船') + '。';
           landing = low && feet
             ? '；碰撞格上方 ' + cellText(feet) + ' 有支撑和两格净空，仅是上岸候选。核对下船落点，站稳后步行到原目标'
-            : '；碰撞处未核实可上岸。别反复朝墙或岸上坐标划，沿岸另选开阔水面航点，找低岸和两格净空再下船'
-              + (dockHint ? `（${dockHint}）` : '');
+            : '';
           if (low && feet && boatId !== undefined && isPlainBoatEntityName(vname)) {
             noteBoatDock(bot, vehicle, feet);
             dockLead = `原船 #${boatId} 靠岸，候选 ${cellText(feet)}。离船用 {"skill":"ride","off":true}，本人放置且站稳会顺手回收。`;

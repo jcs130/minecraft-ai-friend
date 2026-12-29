@@ -23,6 +23,7 @@ export interface ParkedBoatSummary {
 }
 type ParkedBoatBerth = {
   entityId: number;
+  uuid?: string;
   name: string;
   at: [number, number, number];
   world: string;
@@ -115,8 +116,10 @@ export function recordParkedBoat(bot: Bot, boat: object): void {
   const hull = boat as Boat;
   if (!hull?.position || !Number.isSafeInteger(hull.id) || !isAnyBoatEntityName(hull.name)) return;
   const world = readWorldIdentity(bot);
+  if (hull.isValid === false || book.shared.has(hull) || (bot.entities?.[hull.id] && bot.entities[hull.id] !== hull)) return;
   book.parked = {
     entityId: hull.id,
+    uuid: hull.uuid,
     name: hull.name!,
     at: [Math.floor(hull.position.x), Math.floor(hull.position.y), Math.floor(hull.position.z)],
     world: world.key ?? '',
@@ -150,7 +153,12 @@ export function recentParkedBoat(bot: Bot, maxDistance = 160): ParkedBoatSummary
   const live = bot.entities?.[parked.entityId];
   let at = parked.at;
   let loaded = false;
-  if (live && live.isValid !== false && live.position && isAnyBoatEntityName(live.name)) {
+  if (live && (live.name !== parked.name || (parked.uuid && live.uuid && parked.uuid !== live.uuid))) {
+    // Network ids can be reassigned even within the same world.
+    book.parked = null;
+    return null;
+  }
+  if (live && live.isValid !== false && live.position && (!parked.uuid || live.uuid === parked.uuid)) {
     const occupied = (Array.isArray(live.passengers) && live.passengers.some(p => p !== bot.entity))
       || Object.values(bot.entities ?? {}).some(e => e && e !== bot.entity && e.vehicle === live);
     if (occupied) return null;
@@ -159,7 +167,9 @@ export function recentParkedBoat(bot: Bot, maxDistance = 160): ParkedBoatSummary
     loaded = true;
   }
   const dist = Math.hypot(at[0] + 0.5 - bot.entity.position.x, at[2] + 0.5 - bot.entity.position.z);
-  if (!Number.isFinite(dist) || dist > maxDistance) return null;
+  // A distant unloaded berth is a search clue. At boarding range the
+  // actual entity must be present; a late spawn can still restore the clue.
+  if (!Number.isFinite(dist) || dist > maxDistance || (!loaded && dist <= 6)) return null;
   return {
     entityId: parked.entityId,
     name: parked.name,

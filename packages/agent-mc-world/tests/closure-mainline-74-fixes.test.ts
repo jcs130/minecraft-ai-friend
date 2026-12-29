@@ -75,6 +75,8 @@ describe('closure-mainline-74 boat, swim, seated-look, cliff-drop & mc.state fix
         expect(embark.boat.entityId).toBe(1255856);
         expect(embark.message).toContain('[-50, 62, 0]');
         expect(embark.message).toContain('不要在无树岛上盲目找木头造船');
+        expect(embark.message).toContain('未加载');
+        expect(embark.message).not.toContain('"skill":"ride"');
       }
 
       // Walking back toward the parked boat is allowed
@@ -95,6 +97,7 @@ describe('closure-mainline-74 boat, swim, seated-look, cliff-drop & mc.state fix
       const banner = renderMinecraftTravelOptions(opts);
       expect(banner).toContain('oak_boat#1255856');
       expect(banner).toContain('[-50, 62, 0]');
+      expect(banner).toContain('未加载');
 
       clearParkedBoat(bot, 1255856);
       expect(recentParkedBoat(bot, 160)).toBeNull();

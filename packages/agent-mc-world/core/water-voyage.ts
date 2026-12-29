@@ -456,8 +456,10 @@ export function assessShoreEmbarkation(
       action: 'use_nearby_boat',
       boat,
       crossing,
-      message: `前方为长距离水路（连续水面约 ${crossing.waterBlocks} 格），你不久前在 [${parked.at.join(', ')}]（距当前约 ${parked.distance} 格）停靠过原船 ${parked.name}#${parked.entityId}。`
-        + `请先沿陆路走回 [${parked.at.join(', ')}] 重新上船 {"skill":"ride","target":"boat","entityId":${parked.entityId}} 继续航行，不要在无树岛上盲目找木头造船或空身下海。`,
+      message: `前方长水路约 ${crossing.waterBlocks} 格。原船泊位 [${parked.at.join(', ')}]（约 ${parked.distance} 格）。`
+        + (parked.loaded ? `沿岸靠近，核实空座再上船 {"skill":"ride","target":"boat","entityId":${parked.entityId}}。`
+          : '原船未加载，只是历史位置。沿岸靠近复查，不要按旧编号上船。')
+        + '不要在无树岛上盲目找木头造船或空身下海。',
     };
   }
   const wood = carriedBoatWoodSummary(bot);
