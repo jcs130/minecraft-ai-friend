@@ -10811,6 +10811,8 @@ export class MinecraftWorld implements World {
       inventoryInFlight: this.executor?.inventoryInFlight?.(),
       visibleCell: (x,y,z) => observedBlock(bot, {x,y,z}),
       productionReports: () => this.taskReadouts.values(),
+      mayReadLatePickup: () => !!this.executor && !this.executor.status().running && !this.methods?.current
+        && !this.combat?.active && !this.reflexes?.environmentOwnerKind,
       pathProof: probe=>inspectGoalPath(this.pathSurvey ??= new PathSurvey(),this.explorationScope(bot),bot,probe),
       inventoryRegistry: bot.registry?.itemsByName,
       blockRegistry: bot.registry?.blocksByName,

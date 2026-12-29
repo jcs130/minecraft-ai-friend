@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { acquisitionValid } from './goal-acquisition.ts';
 import { attestedChange } from './goal-production.ts';
 import { parseGoalPlan, type GoalPlan } from './goal-plan.ts';
 import { validateExploration } from './goal-exploration.ts';
@@ -125,6 +126,15 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         }
         // Keep only the small historical sample bound to the claim. Never
         // restore held items or a live verification from a checkpoint.
+        const acq=previous.evidence.acquisition;
+        if (acq && acq.observedAt>=goal.at && acq.observedAt<=previous.evidence.judgedAt
+            && acquisitionValid(step,previous.evidence.note,acq)) {
+          const {dimension,observedAt,via}=acq;
+          if (via==='item') step.evidence.acquisition={via,dimension,observedAt,item:acq.item,count:acq.count};
+          else if (via==='block') step.evidence.acquisition={via,dimension,observedAt,block:acq.block,at:[...acq.at]};
+          else if (acq.startedAt>=goal.at) step.evidence.acquisition={via,dimension,observedAt,
+            startedAt:acq.startedAt,items:acq.items.map(({item,before,after})=>({item,before,after}))};
+        }
         const change=previous.evidence.production;
         if (change && change.observedAt>=goal.at && change.observedAt<=previous.evidence.judgedAt
             && attestedChange(step,previous.evidence.note,change)) {

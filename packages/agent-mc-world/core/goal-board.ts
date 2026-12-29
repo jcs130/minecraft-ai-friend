@@ -1,8 +1,9 @@
 import { overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
+import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisition } from './goal-acquisition.ts';
 import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
-import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
+import { stockLabels, deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
 import { heldBlockerView, heldInventoryChecks, heldInventoryText, namedCollection } from './goal-materials.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
@@ -1193,7 +1194,24 @@ export function applyGoal(
           '，请核对是否符合本步，不要重复制作。';
       }
     }
-    const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, op.judgment, stamp.at, production ? {production} : link);
+    // For concrete inventory comparisons record the measured result, not
+    // inferred quantities from narration. Never use a bare kill as a pickup.
+    const request=step?.state==='pending' && !link && acquisitionRequest(step);
+    let acquisition;
+    if (request && ctx && world && ctx.dimension===world) {
+      let since=Math.max(hit.at, hit.revisionStartedAt??0, hit.recoveredAt??0, hit.resumedAt??0);
+      if (request.via==='drop') for (const prior of hit.plan.steps) {
+        const proof=prior.evidence && 'acquisition' in prior.evidence && prior.evidence.acquisition;
+        if (proof && proof.via==='drop') since=Math.max(since,proof.observedAt+1);
+      }
+      acquisition=readAcquisition(step,request,op.judgment,ctx,since,stamp.at,stockLabels);
+      if (acquisition && acquisitionPending(step,op.judgment)) {
+        return '#'+op.slot+' 判断没登记，原文仍待核对。'+acquisitionSummary(acquisition)+'，请按读数核对，不要重复行动。';
+      }
+    }
+    const judgment=acquisition ? acquisitionSummary(acquisition) : op.judgment;
+    const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, judgment, stamp.at,
+      acquisition ? {acquisition} : production ? {production} : link);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
       const support = footingCorrection(hit,world,ctx);
@@ -1209,7 +1227,7 @@ export function applyGoal(
     hit.lastProgressAt = stamp.at;
     onAccepted?.();
     const next = result.next ? `；下一步 #${result.completed + 1} ${result.next.do}` : '；全部步骤已登记，仍要现读机械旁证后才能 done';
-    return (deposit?'第1步用入箱前随身实测，非当前持有或新采凭证。':'')+`这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${op.judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
+    return (deposit?'第1步用入箱前随身实测，非当前持有或新采凭证。':'')+`这次登记 #${op.slot} 第 ${op.step}/${result.total} 项现场判断：${judgment}${next}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'reopen') {
     const result = reopenGoalJudgment(hit.plan, op.step);
@@ -1242,6 +1260,8 @@ export function applyGoal(
     if(debt)return '#'+op.slot+' 还不能结案：待交付 '+debt.item+'×'+debt.required+'。准备完毕、等待联络不是交付。确已交接时用交接步骤记录收方确认实收的数量与物品；约定取消才用 revise.target:null 注明原因。';
     for (const [index, step] of hit.plan.steps.entries()) {
       if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
+      if (step.evidence.acquisition && step.evidence.acquisition.dimension!==world)
+        return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的物资回执来自其他世界。';
       if (step.evidence.production && step.evidence.production.dimension!==world)
         return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的成品回执来自其他世界。';
       const conflict = judgmentDiscrepancy(hit, index, step.evidence.note);
