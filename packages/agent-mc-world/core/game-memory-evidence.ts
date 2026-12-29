@@ -123,3 +123,58 @@ export function taskReceiptCorrection(r:TaskReceipts, dimension:string, now:numb
     }
   }
 }
+
+export type StorageSiteReader = (cell: Point) => { block: string; storage: boolean } | undefined;
+
+interface SiteNote {
+  kind: string;
+  summary: string;
+  content: string;
+  source: { kind: string; observedAt?: string };
+  archived: boolean;
+  supersededBy?: string | null;
+  validFrom?: string | null;
+  validUntil?: string | null;
+}
+
+// Deliberately narrow: a labelled integer cell or an explicit predicate at
+// that cell. A route past a chest, a planned move or a negative correction
+// is not a claim about the block occupying the address now.
+const storageLabel = /(?:^|[：:，,、])\s*(?:箱子|储物箱|木箱|木桶|(?:storage )?chest|barrel)(?:\s*(?:位于|在|at))?\s*$/iu;
+const storageAt = /^\s*(?:是|有|为|is (?:a )?)(?:箱子|储物箱|木箱|木桶|chest|barrel)(?:可开|可用)?\s*(?:$|[，,、])/iu;
+const conditional = /曾|此前|先前|以前|之前|原来|历史|过去|旧址|搬走|拆除|改成|变成|计划|准备|打算|想把|待核|待查|误记|误以为|可能|如果|假如|若是|听说|[?？]|\b(?:if|was|were|planned|formerly|possibly|maybe|previously|not)\b/iu;
+const address = /[\[(（]\s*(-?\d{1,8})\s*[,，]\s*(-?\d{1,8})\s*[,，]\s*(-?\d{1,8})\s*[\])）]/gu;
+
+function* storageCells(note: SiteNote): Generator<Point> {
+  for (const body of [note.summary, note.content]) {
+    for (const line of body.split(/[。；;\n!！]/u)) {
+      if (conditional.test(line)) continue;
+      for (const match of line.matchAll(address)) {
+        const after = line.slice(match.index + match[0].length);
+        const before = line.slice(0, match.index);
+        if (storageAt.test(after) || (storageLabel.test(before) && /^\s*(?:$|[，,、])/u.test(after))) {
+          yield [Number(match[1]), Number(match[2]), Number(match[3])];
+        }
+      }
+    }
+  }
+}
+
+/** Compare an agent's exact storage claim with a presently visible cell.
+ * No inference about its contents, the past, or absent/unloaded cells. */
+export function storageNoteCorrection(note: SiteNote, read: StorageSiteReader, now: number, writing: boolean) {
+  if ((note.kind !== 'place' && note.kind !== 'resource') || note.source.kind !== 'agent_note'
+      || note.archived || note.supersededBy || note.validFrom || note.validUntil) return;
+  if (writing && note.source.observedAt && now - Date.parse(note.source.observedAt) > 300_000) return;
+  const seen = new Set<string>();
+  for (const cell of storageCells(note)) {
+    const key = cell.join(',');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const site = read(cell);
+    if (site?.storage === false) return '(' + key + ') 现在可见为 ' + site.block +
+      '，不能按箱子取物。只核实了此刻的方块，未判断过去。' +
+      (writing ? '请改正地点或注明历史时间后再记。' : '需要取物时查当前可见容器。');
+    if (seen.size >= 8) return; // Bound even a host-provided reader.
+  }
+}

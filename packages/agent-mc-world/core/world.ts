@@ -6806,6 +6806,7 @@ export class MinecraftWorld implements World {
                     serviceScope: { realm: this.serverRealmKey(), account: `${this.cfg.auth ?? 'offline'}:${this.cfg.username}`, agent: this.cfg.memoryAgentId ?? this.botName },
                     dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
                     roadNoteReview: this.roadNoteReview(bot),
+                    storageSiteAt: this.storageSiteReader(bot),
                   },
                   { mode: 'local-vector' },
                   ctx.signal,
@@ -7671,6 +7672,7 @@ export class MinecraftWorld implements World {
             dimension: bot?.entity && bot.game?.dimension ? worldDimensionOf(bot) : null, dimensionType: bot?.game?.dimension,
             taskReceipts: { epoch:this.executionEpoch, versions:this.taskReportVersions, reports:this.taskReadouts },
             roadNoteReview: this.roadNoteReview(bot),
+            storageSiteAt: this.storageSiteReader(bot),
             knownPlayers: rosterProfiles,
             observation: () => this.requestFacts()?.experience?.observation ?? null,
             capture: () => {
@@ -10779,6 +10781,23 @@ export class MinecraftWorld implements World {
         !readWorldIdentity(bot).key || worldDimensionOf(bot)!==probe.dimension) return walkCheckHint(probe);
     const p=bot.entity.position, feet=bot.entity.onGround ? [Math.floor(p.x),Math.floor(p.y),Math.floor(p.z)] : undefined;
     return walkingPlanHint(goal,probe,this.blueprintDesk(),feet);
+  }
+
+  /** One read-only, bounded set of site checks per memory call. An old
+   * recall settling after a reconnect or map transition cannot inspect a new map. */
+  private storageSiteReader(bot:Bot|null|undefined) {
+    if (!bot?.entity || !this.bridge?.connected || this.bridge.bot !== bot) return;
+    const scope = this.explorationScope(bot);
+    if (!scope) return;
+    let budget = 8;
+    return (cell:[number,number,number]) => {
+      if (!this.bridge?.connected || this.bridge.bot !== bot || !bot.entity?.position || budget <= 0) return;
+      if (this.explorationScope(bot) !== scope) return;
+      const p = bot.entity.position;
+      if (Math.hypot(p.x-cell[0]-.5,p.y-cell[1]-.5,p.z-cell[2]-.5) > 16) return;
+      budget--;
+      return visibleStorageSite(bot,cell);
+    };
   }
 
   private roadNoteReview(bot:Bot|null|undefined):RoadNoteReview|undefined {

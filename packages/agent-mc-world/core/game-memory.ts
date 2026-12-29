@@ -4,7 +4,7 @@ import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, ope
 import { join } from 'node:path';
 import { normalizeDimension } from './escape.ts';
 import { normalizeLegacyMcZhText } from './names.ts';
-import { taskReceiptCorrection, MemoryReceiptConflict, type TaskReceipts } from './game-memory-evidence.ts';
+import { taskReceiptCorrection, storageNoteCorrection, MemoryReceiptConflict, type TaskReceipts, type StorageSiteReader } from './game-memory-evidence.ts';
 export { MemoryReceiptConflict } from './game-memory-evidence.ts';
 import { LEARNING_OPERATIONS } from './game-memory-learning-contract.ts';
 import { TRAJECTORY_OPERATIONS, TRAJECTORY_READ_OPERATIONS } from './jitrl-trajectory.ts';
@@ -79,6 +79,7 @@ export function memoryDimension(context: GameMemoryContext, value: string): stri
 export interface GameMemoryContext {
   /** Bound by the runtime to the current world and connection, never supplied by tool arguments. */
   taskReceipts?: TaskReceipts;
+  storageSiteAt?: StorageSiteReader;
   roadNoteReview?: import('./path-claims.ts').RoadNoteReview;
   dimensionType?: string | null;
   scope: GameMemoryScope;
@@ -606,7 +607,8 @@ export class GameMemoryBook {
       const dim = context.dimension && normalizeDimension(context.dimension);
       if (!dim || (v.dimension && memoryDimension(context,v.dimension)!==dim)) return;
       return (context.taskReceipts && taskReceiptCorrection(context.taskReceipts,dim,now,v)) ??
-        context.roadNoteReview?.(v,writing);
+        context.roadNoteReview?.(v,writing) ??
+        (v.dimension && context.storageSiteAt ? storageNoteCorrection(v, context.storageSiteAt, now, writing) : undefined);
     };
     const view = (e: Entry, v: Revision, full = false, cold?: { rotatedAt: string | null }) => {
       const endMs = validUntilMs(v);
