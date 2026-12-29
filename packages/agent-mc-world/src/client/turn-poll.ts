@@ -282,6 +282,19 @@ function createPollChecks(sha256:(data:string)=>string) {
 const checks=createPollChecks(key=>key);
 const verifiedTravel=checks.ports.movingSummaryPoll;
 
+// A pending follow-up should not force polling throughout a long walk.
+// Accept only one simple navigation/search request behind this goto.
+// travelMotion binds the entire queue to the series. A replacement, hold,
+// new task, stale reading, risk or absence of progress breaks continuity.
+function simpleTravelTail(queue:unknown,task:Dict|undefined):boolean {
+  if(!Array.isArray(queue)) return false;
+  if(!queue.length) return true;
+  const next=object(queue[0]);
+  return queue.length===1 && task?.skill==='goto' && !!next && Number.isSafeInteger(next.id)
+    && typeof task.id==='number' && Number(next.id)>task.id && !next.nextSkill
+    && (next.skill==='find'||next.skill==='goto'||next.skill==='follow_route');
+}
+
 // The server may stream a different origin every frame. Compare remaining
 // distance on one healthy route, never the content or apparent similarity of
 // pictures. Only an identical broad terrain sweep qualifies. In particular
@@ -294,7 +307,7 @@ function broadTravel(run:string,args:Dict,d:Dict,facts:unknown,now:number) {
   if ((args.detail??'summary')!=='summary' || d.detail!=='summary' ||
     !['complete','partial','unchanged','reused'].includes(String(d.status)) ||
     !read || read.historical!==false || read.continuationAvailable!==false || d.headWet===true ||
-    !Array.isArray(q?.waiting) || q.waiting.length || (task?.skill!=='goto' && task?.skill!=='swim')) return;
+    !simpleTravelTail(q?.waiting,task) || (task?.skill!=='goto' && task?.skill!=='swim')) return;
   const summary=object(d.summary);
   if (!summary || (Array.isArray(summary.entities)&&summary.entities.length) ||
     (Array.isArray(summary.landmarks)&&summary.landmarks.length)) return;

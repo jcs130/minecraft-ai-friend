@@ -2294,12 +2294,12 @@ export class MinecraftWorld implements World {
   // Only a short-lived fingerprint. Neither the sample nor a bot reference
   // survives in this projection, and every read resamples the visible world.
   private layoutReads?: LayoutReadWindow;
+  private latestRaySample?: {at:number; since:string; key:string; activity:string};
   private readonly readEvidence = new Map<string,{at:number; hash:string;count:number}>();
   private readonly observeCache = new Map<string, {
     observedAt: string;
     revision: string;
     summary: Record<string, unknown>;
-    raySample?: { at: number; health: number; key: string };
     lastFullObservedAtMs?: number;
     fullRepeatCount?: number;
   }>();
@@ -7152,6 +7152,7 @@ export class MinecraftWorld implements World {
           const scope = JSON.stringify([this.connectionGeneration, world.key, world.revision, bot.game?.dimension]);
           if (this.observeScope !== scope) {
             this.observeCache.clear();
+            this.latestRaySample=undefined;
             this.readEvidence?.clear();
             this.recentObserveHistory.length = 0;
             this.resetObserveCounters();
@@ -7232,7 +7233,8 @@ export class MinecraftWorld implements World {
               });
             }
           }
-          const fanRisk = fan && (this.combat?.active || currentTask?.skill==='goto') && !wet
+          const walkingFan = currentTask?.skill==='goto' || currentTask?.skill==='find';
+          const fanRisk = fan && (this.combat?.active || walkingFan) && !wet
             && completeTerrainFan(data) ? hazardTouch(bot) : null;
           const safeFan = fanRisk && !fanRisk.touching && !fanRisk.onFire && !fanRisk.submerged;
           const standardScan = plainSummary && parsed.mode === 'summary' && historyEntry;
@@ -7264,9 +7266,15 @@ export class MinecraftWorld implements World {
           const danger = rayCandidate && hazardTouch(bot);
           const rayKey = rayCandidate && danger && !danger.touching && !danger.onFire && !danger.submerged
             ? raySummaryKey(data) : undefined;
-          const priorRay = previous?.raySample;
+          // The normal revision cache includes request range (required for
+          // pagination and typed results). Compare only freshly measured
+          // adjacent samples here; never search past a different observation.
+          const priorRay = this.latestRaySample;
+          const activity=rayKey ? JSON.stringify([ctx?.role,anchor,bot.health,bot.food,air,this.taskReportVersion]) : '';
           const repeatRays = !unchanged && rayKey && priorRay && rayKey === priorRay.key
-            && priorRay.health === bot.health && nowMs >= priorRay.at && nowMs - priorRay.at < 10_000;
+            && !observationQueue?.hold && activity===priorRay.activity && nowMs >= priorRay.at && nowMs - priorRay.at < 10_000;
+          this.latestRaySample=rayKey && !observationQueue?.hold && readout
+            ? (repeatRays ? priorRay : {at:nowMs,since:observedAt,key:rayKey,activity}) : undefined;
           const withinFullBurst = detail === 'full' && !hasCursor
             && unchanged
             && previous?.lastFullObservedAtMs !== undefined
@@ -7282,7 +7290,6 @@ export class MinecraftWorld implements World {
               observedAt: unchanged ? previous.observedAt : observedAt,
               revision: readout.revision,
               summary,
-              ...(rayKey ? {raySample:{key:rayKey, health:bot.health, at:repeatRays ? priorRay.at : nowMs}} : {}),
               ...(detail === 'full' && !hasCursor
                 ? { lastFullObservedAtMs: nowMs, fullRepeatCount: nextFullRepeat }
                 : unchanged && previous?.lastFullObservedAtMs !== undefined
@@ -7479,12 +7486,12 @@ export class MinecraftWorld implements World {
                 : '仅摘要；明细传 detail:"full"。'),
           };
           if (repeatRays) {
-            // The origin moved vertically. Preserve the measured frame and
-            // revision. Reuse only the unchanged summary of verified hits.
-            const note = '视点有变化，逐条射线命中与距离未变。已复用摘要，可据此行动。';
+            // Preserve the new frame and revision even when the requested
+            // length changed behind an already measured solid surface.
+            const note = '逐条重测，命中与距离未变。沿用摘要，增大距离看不到遮挡后方。';
             return reply({ ...baseDigest, summaryPoll:'same_ray_hits', note }, false, readout, {
               status:baseDigest.status, mode:'rays', detail, changed:true, summaryPoll:'same_ray_hits',
-              query_anchor:anchor, observed_at:observedAt, since:previous!.observedAt,
+              query_anchor:anchor, observed_at:observedAt, since:priorRay.since,
               frame:compactFrameForText(data.frame, parsed.mode, anchor), note,
             });
           }
@@ -7501,6 +7508,19 @@ export class MinecraftWorld implements World {
             delete compactReadout.interpretation;
             delete compactReadout.continuationAvailable;
           }
+          // A broad terrain sample may change at every footstep. Report
+          // ownership, never assert progress on the basis of running alone.
+          // Keep new directions, hits, pose and ground in this same receipt.
+          const travelHint=walkingFan && currentTask && Number.isSafeInteger(currentTask.id)
+            && safeFan && !progressing && !unchanged && !hasCursor && !next && !pageNote && !activeSubmap
+            && !this.combat?.active && !this.reflexes?.environmentOwnerKind && !observationQueue?.hold
+            && Number.isFinite(bot.health) && bot.health>10 && bot.food>6 && bot.entity.onGround
+            && footing!=null && typeof footing==='object' && 'kind' in footing && footing.kind==='support'
+            && 'grounded' in footing && footing.grounded===true && !bot.currentWindow && !bot.inventory?.selectedItem
+            && readout?.scanComplete && !readout.continuationAvailable && dataOut.status==='complete'
+            ? '#'+currentTask.id+' '+currentTask.skill+' 执行中。若无新危险或指令，现在调用 end_turn 等回执，动作会继续。不要重发或轮询。'
+            : undefined;
+          if (travelHint && compactReadout?.interpretation==='扫描已读完') delete compactReadout.interpretation;
           const repeatedSitesHere = survey === 'same_site_samples';
           const unknownSite = parsed.mode === 'sites' && !next && Number(summary?.unknownTargets) > 0;
           const unknownHint = '目标有未看清的格子，未知≠空气。原地连查无益，先换位置或视角。';
@@ -7528,6 +7548,7 @@ export class MinecraftWorld implements World {
                 mode: dataOut.mode,
                 detail: dataOut.detail,
                 changed: dataOut.changed,
+                ...(travelHint ? {hint:travelHint} : {}),
                 ...(compactReadout ? { readout: compactReadout } : {}),
                 query_anchor: anchor,
                 observed_at: observedAt,

@@ -425,7 +425,13 @@ export function raySummaryKey(data: Record<string,unknown>): string | undefined 
     // A change in eye Y is harmless here only if both lateral components,
     // the actual distance and the entire collision surface stayed the same.
     if (!Array.isArray(point) || point.length !== 3) return;
-    outputs.push({ ...rest, terrain:surface, x:point[0], z:point[2] });
+    // If the first collision is inside both limits, the unused distance
+    // beyond that face carries no observation. A clear ray above keeps its
+    // full range; an unknown, changed collision or any actor cannot match.
+    const { range, ...aim }=rest as Record<string,unknown>;
+    if (typeof range!=='number' || !Number.isFinite(range) ||
+        (terrain.distance as number)<0 || (terrain.distance as number)>=range) return;
+    outputs.push({ ...aim, terrain:surface, x:point[0], z:point[2] });
   }
   return createHash('sha256').update(JSON.stringify([frame.position, frame.yawDeg, frame.pitchDeg, focus, outputs])).digest('hex');
 }
