@@ -140,3 +140,107 @@ it('keeps optional surveys and unrelated conditions independent',()=>{
   expect(acquisitionRequest(step({do:'Locate a supply',judgment:'have flint in inventory or locate gravel'}))).toEqual({via:'source',item:'flint',block:'gravel'});
   expect(recordGoalJudgment(plan({do:'先回地面',judgment:'回到地表且楼梯可走'}),1,'先垫柱脱困，后来实走楼梯回地面',123).ok).toBe(true);
 });
+
+const minimum={do:'在河岸寻找燧石或砂砾，采集后核对随身数量',judgment:'背包出现 flint ≥1'};
+
+it.each(['1.21.1','1.21.11'])('credits only a synchronized sample of the named item, keeps it after use on %s',version=>{
+  const f=fixture(version,minimum);
+  const {goal,w,write,stock}=f;
+  try {
+    stock({bone:6,gravel:4});
+    expect(write('骨头已到手，但燧石未取得')).toContain('flint 随身实收 0/1');
+    expect(write('燧石已经集齐')).toContain('flint 随身实收 0/1');
+    stock({flint:2});
+    w.bridge.invSynced=false;
+    expect(write('已经集齐')).toContain('未同步/1');
+    w.bridge.invSynced=true;
+    expect(goalPlanSummary(goal.plan).completed).toBe(0);
+    expect(write('实收数量以背包为准')).toContain('实测随身 flint ×2');
+    stock({});
+    const saved=createGoalCheckpoint(scope,[goal]);
+    const replay=()=>restoreGoalCheckpoint(saved,scope)[0]!.plan;
+    expect(goalPlanSummary(replay()).completed).toBe(1);
+    const evidence=saved.goals[0]!.plan.steps[0]!.evidence as any;
+    expect(evidence.acquisition).toMatchObject({via:'item',item:'flint',count:2,dimension:world});
+    evidence.acquisition.item='bone';
+    evidence.note='实测随身 bone ×2';
+    expect(goalPlanSummary(replay()).completed).toBe(0);
+    expect(goalPlanDoneIssue(replay())).toContain('reopen');
+  } finally { f.close(); }
+});
+
+it('uses the same single-item floor for holds, material reservation and current reads',async()=>{
+  const {heldInventoryChecks,goalRequirements}=await import('../core/goal-materials.ts');
+  const {inventoryMinimum}=await import('../core/goal-acquisition.ts');
+  const f=fixture('1.21.11',minimum);
+  try {
+    f.stock({flint:2,gravel:9});
+    const ctx=f.w.goalInventoryContext();
+    for (const judgment of ['背包里已有燧石至少3颗','我的背包中出现了 minecraft:flint ＞＝ ３','mc_bag 中 flint 实收数达到 3','inventory has flint >= 3']) {
+      const s=step({...minimum,judgment});
+      const goal={...f.goal,plan:{steps:[s]}};
+      const req=acquisitionRequest(s)!;
+      expect(req).toMatchObject({via:'minimum',required:3});
+      expect(goalRequirements([goal],id=>id==='flint',()=>undefined,[],[],ctx.inventoryRegistry)).toMatchObject([{item:'flint',required:3}]);
+      expect(heldInventoryChecks([{...goal,status:'blocked'}],ctx)).toMatchObject([{item:'flint',carried:2,missing:1}]);
+      const read=(facts:typeof ctx)=>readAcquisition(s,req,'河边 [2,64,8]',facts,0,ctx.observedAt,stockLabels);
+      expect(read(ctx)).toBeUndefined();
+      const enough={...ctx,world:{...ctx.world,inventory:()=>new Map([['flint',3]])}};
+      expect(read({...enough,inventoryInFlight:true})).toBeUndefined();
+      expect(read({...enough,cursorClear:()=>false})).toBeUndefined();
+      expect(read({...enough,inventoryRegistry:{}})).toBeUndefined();
+      expect(read({...enough,observedAt:ctx.observedAt+1})).toBeUndefined();
+      const proof=read(enough)!;
+      expect(proof).toMatchObject({via:'item',item:'flint',count:3});
+      expect(acquisitionValid(s,acquisitionSummary(proof),proof)).toBe(true);
+      expect(acquisitionValid(s,'实测随身 flint ×2',{via:'item',item:'flint',count:2,observedAt:1,dimension:world})).toBe(false);
+    }
+    for (const judgment of ['队友背包出现 flint ≥1','背包曾有燧石≥3','背包里没有燧石≥1','箱里有 flint≥2','背包里有燧石或羽毛≥1',
+      '背包空格≥2','背包出现 flint ≥1 或定位砂砾','背包中 flint >= 2 组','背包现有 flint≥0']) {
+      expect(inventoryMinimum(judgment)?.personal).not.toBe(true);
+      expect(acquisitionRequest(step({...minimum,judgment}))).toBeUndefined();
+    }
+    expect(acquisitionRequest({...step(minimum),verify:[{source:'inventory',item:'flint',count:{op:'>=',n:3}}]})).toBeUndefined();
+  } finally { f.close(); }
+});
+
+it('does not promote a legacy self-report or an unrelated pickup into a measured minimum',()=>{
+  const p=plan(minimum);
+  const note='只取得了其他材料，燧石仍未取得';
+  expect(recordGoalJudgment(p,1,note,25)).toMatchObject({ok:false,incomplete:true});
+  Object.assign(p.steps[0]!,{state:'judged',evidence:{note,judgedAt:25},completedAt:25});
+  expect(goalPlanSummary(p).completed).toBe(0);
+  expect(goalPlanDoneIssue(p)).toContain('reopen');
+  expect(p.steps[0]!.evidence).toMatchObject({note});
+});
+
+it.each([
+  ['背包内出现甘蔗且≥3根','sugar_cane'],['背包羽毛实收 ≥3','feather'],
+  ['随身箭矢≥3','arrow'],['背包箭矢达到3','arrow'],['背包里砂砾不少于3块','gravel'],
+])('checks localized quantity %s against the registry and carries the same id into evidence',async (judgment,item)=>{
+  const {pickupRequirement,heldInventoryChecks}=await import('../core/goal-materials.ts');
+  const f=fixture('1.21.11',{...minimum,judgment});
+  try {
+    f.stock({[item]:2});
+    const ctx=f.w.goalInventoryContext();
+    expect(pickupRequirement(f.goal.plan.steps[0],ctx.inventoryRegistry)).toEqual({item,required:3});
+    expect(heldInventoryChecks([{...f.goal,status:'blocked'}],ctx))
+      .toMatchObject([1,2].map(step=>({step,item,carried:2,required:3,missing:1})));
+    expect(f.write('物资已齐')).toContain(item+' 随身实收 2/3');
+    f.stock({[item]:3});
+    expect(f.write('已核对')).toContain('实测随身 '+item+' ×3');
+    const saved=createGoalCheckpoint(scope,[f.goal]);
+    expect(goalPlanSummary(restoreGoalCheckpoint(saved,scope)[0]!.plan).completed).toBe(1);
+  } finally { f.close(); }
+});
+
+it('rejects ambiguous aliases and never substitutes a similar item for an unknown one',async()=>{
+  const {resolveInventoryLabel}=await import('../core/goal-acquisition.ts');
+  expect(resolveInventoryLabel({arrow:{}},new Map([['箭矢',null]]),'箭矢')).toBeNull();
+  const f=fixture('1.21.11',{...minimum,judgment:'背包制图纸 ≥ 8'});
+  try {
+    f.stock({paper:12});
+    expect(f.write('纸够了')).toContain('无法唯一识别');
+    expect(goalPlanSummary(f.goal.plan).completed).toBe(0);
+  } finally { f.close(); }
+});
