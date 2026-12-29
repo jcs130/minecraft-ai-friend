@@ -351,3 +351,61 @@ it.each(['matched','expired','dimension','respawn','departed','dry-run','explici
       } else expect(out.rejection?.rule).not.toBe('navigation.height-as-z');
     } finally {vi.restoreAllMocks();r.exec.shutdown();}
 });
+
+function bankRig() {
+  const r = rig();
+  const {bot} = r;
+  const state = { paved:false };
+  Object.assign(bot, {health:20, blockAt(p:Vec3) {
+    const {x,y,z} = p.floored();
+    const channel = x >= 1 && x <= 4 && Math.abs(z) <= 1;
+    const name = y < 61 || (!channel || state.paved) && y < 64 ? 'stone'
+      : channel && y < 64 ? 'water' : 'air';
+    return {name, stateId:registry.blocksByName[name].defaultState, position:p.floored(),
+      boundingBox:name === 'stone' ? 'block' : 'empty'};
+  }});
+  const roundTrip = (z:number) => {
+    Object.assign(bot.entity,{position:new Vec3(1.15,63.2,.5+z),onGround:false,isInWater:true});
+    finishPoint(r, {skill:'goto',at:[3,z]},false);
+    Object.assign(bot.entity,{position:new Vec3(.5,64,.5),onGround:true,isInWater:false});
+    finishPoint(r, {skill:'goto',at:[0,64,0]},false);
+  };
+  const attempt = (at:number[], mode:'now'|'replace'='replace', extra={}) =>
+    r.exec.submitDetailed(parsed({skill:'goto',at,...extra}),mode);
+  return {...r, state, roundTrip, attempt};
+}
+
+it('protects a recovered shore after two consecutive horizontal arrivals in the same water', () => {
+  const r=bankRig();
+  try {
+    r.roundTrip(-1);
+    r.roundTrip(0);
+    const out=r.attempt([3,0]);
+    expect(out).toMatchObject({accepted:false,rejection:{kind:'correction',rule:'navigation.repeated-water-landing'}});
+    expect(out.receipt).toContain('两次');
+    expect(out.receipt).toContain('swim');
+    expect(r.bot.entity.position).toEqual(new Vec3(.5,64,.5));
+    r.state.paved=true;
+    expect(r.attempt([3,0]).rejection?.rule).not.toBe('navigation.repeated-water-landing');
+  } finally {r.exec.shutdown();}
+});
+
+it.each(['once','work','wet','changed','xyz','urgent','health','other-bank','route','walk','expired','different-bot'])(
+  'keeps ordinary navigation when the evidence or intent changes (%s)', kind=>{
+    vi.useFakeTimers();
+    const r=bankRig();
+    try {
+      r.roundTrip(0);
+      if (kind !== 'once') r.roundTrip(0);
+      if (kind === 'work') finishPoint(r,{skill:'chat',text:'ok'},false);
+      if (kind === 'wet') Object.assign(r.bot.entity,{isInWater:true});
+      if (kind === 'changed') r.bot.game.dimension='the_nether';
+      if (kind === 'health') Object.assign(r.bot, {health:5});
+      if (kind === 'expired') vi.setSystemTime(Date.now()+61_000);
+      if (kind === 'different-bot') (r.exec as any).opts.getBot = () => ({...r.bot});
+      const at = kind === 'xyz' ? [3,63,0] : kind === 'other-bank' ? [5,0] : kind === 'route' ? [3,8] : [3,0];
+      const out=r.attempt(at, kind === 'urgent' ? 'now' : 'replace', kind === 'walk' ? {walkOnly:true} : {});
+      expect(out.rejection?.rule).not.toBe('navigation.repeated-water-landing');
+    } finally {r.exec.shutdown();vi.useRealTimers();}
+  },
+);

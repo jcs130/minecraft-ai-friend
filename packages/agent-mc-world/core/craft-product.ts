@@ -60,12 +60,17 @@ const SMELT_OUTPUT_TO_INPUTS: Readonly<Record<string, readonly string[]>> = {
   terracotta: ['clay'],
   charcoal: ['oak_log', 'spruce_log', 'birch_log', 'jungle_log', 'acacia_log', 'dark_oak_log', 'mangrove_log', 'cherry_log'],
   cooked_beef: ['beef'],
+  cooked_cod: ['cod'],
+  cooked_salmon: ['salmon'],
+  cooked_rabbit: ['rabbit'],
   cooked_porkchop: ['porkchop'],
   cooked_mutton: ['mutton'],
   cooked_chicken: ['chicken'],
   baked_potato: ['potato'],
   dried_kelp: ['kelp'],
 };
+
+export const furnaceProducts: readonly string[] = Object.freeze(Object.keys(SMELT_OUTPUT_TO_INPUTS));
 
 export function furnaceSources(product: string): readonly string[] {
   return Object.hasOwn(SMELT_OUTPUT_TO_INPUTS, product) ? SMELT_OUTPUT_TO_INPUTS[product]! : [];

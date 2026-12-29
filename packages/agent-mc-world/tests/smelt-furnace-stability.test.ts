@@ -450,7 +450,9 @@ describe('exact furnace item selectors and early pickup evidence',()=>{
       rig.setCurOutput(null);
       rig.changeCarried('cooked_cod',1);
     });
-    const receipt=await skillTakeAt(rig.bot as never,{skill:'take',at:rig.at,item:'minecraft:cooked_cod',count:1},rig.ctx as never);
+    const recordDecision=vi.fn();
+    const receipt=await skillTakeAt(rig.bot as never,{skill:'take',at:rig.at,item:'minecraft:cooked_cod',count:1},{...rig.ctx,recordDecision} as never);
+    expect(recordDecision).toHaveBeenCalledWith({furnaceOutput:{item:'cooked_cod',count:1}});
     expect(receipt).toContain('熟鳕鱼');
     expect(rig.furnaceWindow.takeOutput).toHaveBeenCalledOnce();
     expect(rig.furnaceWindow.inputItem()?.count).toBe(2);

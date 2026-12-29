@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { attestedChange } from './goal-production.ts';
 import { parseGoalPlan, type GoalPlan } from './goal-plan.ts';
 import { validateExploration } from './goal-exploration.ts';
 import { normalizeLegacyMcZhText } from './names.ts';
@@ -121,6 +122,14 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
         // A new close still has to pass the live extension checks.
         if (goal.evidenceScope && previous.evidence.verifiedAttempt === goal.evidenceScope) {
           step.evidence.verifiedAttempt = goal.evidenceScope;
+        }
+        // Keep only the small historical sample bound to the claim. Never
+        // restore held items or a live verification from a checkpoint.
+        const change=previous.evidence.production;
+        if (change && change.observedAt>=goal.at && change.observedAt<=previous.evidence.judgedAt
+            && attestedChange(step,previous.evidence.note,change)) {
+          const {operation,item,before,after,dimension,observedAt}=change;
+          step.evidence.production={operation,item,before,after,dimension,observedAt};
         }
         if (previous.evidence.observation) {
           const observed = previous.evidence.observation;

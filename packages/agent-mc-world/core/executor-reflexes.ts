@@ -7,7 +7,7 @@ import pathfinderPkg from 'mineflayer-pathfinder';
 import { nativeBodyReadiness } from './body-readiness.ts';
 import { localHazardExit } from './hazard-exit.ts';
 import { progressingSwim } from './swim-route.ts';
-import { findWaterReflexBankCell, findWaterReflexBreathingCell } from './water-reflex-route.ts';
+import { ascentShoulderOffset, findWaterReflexBankCell, findWaterReflexBreathingCell } from './water-reflex-route.ts';
 import { breathingReadout } from './breathing.ts';
 import { headWaterObservation } from './water-observation.ts';
 import { observeDamage, type DamageEvidence } from './damage-evidence.ts';
@@ -21,7 +21,7 @@ import { type Cell } from './geometry.ts';
 import { zhEntity, zhName } from './names.ts';
 import { canSeeEntity, ESCAPE_SAFE_GAP, bodyInWater, findEscapeCell, hazardTouch, hazardsWithin, headInWater, nearestHazard, WATER_BLOCKS, type HazardCell } from './terrain.ts';
 import { isGravityBlock, type OnHurtMode } from './policy.ts';
-import { waterControlActive } from './skills-control.ts';
+import { nudgeWaterCenter, waterControlActive } from './skills-control.ts';
 import { fireRoutes, fireRouteGeometryCurrent, intentionalFireCrossing, type FireRoute } from './fire-route.ts';
 import { sleep } from './skill-context.ts';
 import { LIQUIDS, blockAtCell, cellKeyOf, cellText, feetOf } from './cell-facts.ts';
@@ -139,6 +139,9 @@ const ESCAPE_STALL_MOVE = 0.08;
 const DROWN_STALL_MOVE = 0.5;
 /** A looping route must expire even when repeated sideways motion resets its progress clock. */
 const DROWN_ROUTE_MAX_MS = 45_000;
+// More than a normal bank hop. A landing below a rising water column
+// must not keep steering a swimmer back over the same drop.
+const DROWN_BANK_OVERSHOOT = 2.5;
 const WATER_TRAP_MS = 90_000;
 // A confirmed pair of drowning hits must not wait out the slow no-damage
 // keepalive. Re-scan the escape routes before escalating even in this case.
@@ -231,6 +234,9 @@ export class Reflexes {
 
   stop(): void {
     this.stopped = true;
+    this.endCentering?.();
+    this.endCentering = undefined;
+    this.lastCentering = -Infinity;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     // 停在逃跑中途:方向键留在按下状态,人会一直朝那边走
@@ -334,28 +340,37 @@ export class Reflexes {
     const p = bot.entity.position;
     const moved = Math.hypot(p.x - esc.at.x, p.y - esc.at.y, p.z - esc.at.z);
     const expired = esc.kind === 'drown' && now - esc.startedAt >= DROWN_ROUTE_MAX_MS;
-    if (!expired && moved > (esc.kind === 'drown' ? DROWN_STALL_MOVE : ESCAPE_STALL_MOVE)) {
+    const bank = esc.kind === 'drown' && esc.drownPhase === 'landing' ? esc.target : undefined;
+    const aboveBank = !!bank && p.y > bank.y + DROWN_BANK_OVERSHOOT && bodyInWater(bot);
+    const distance = (v: { x: number; y: number; z: number }) => bank
+      ? Math.hypot(v.x - bank.x - 0.5, v.y - bank.y, v.z - bank.z - 0.5) : 0;
+    // Vertical oscillation is movement but not progress toward a bank.
+    // Leave air pockets, fire, lava and combat escapes on their own clocks.
+    const progress = bank ? distance(esc.at) - distance(p) : moved;
+    if (!expired && !aboveBank && progress > (esc.kind === 'drown' ? DROWN_STALL_MOVE : ESCAPE_STALL_MOVE)) {
       esc.since = now;
       esc.at = { x: p.x, y: p.y, z: p.z };
       return;
     }
-    if (!expired && now - esc.since < ESCAPE_STALL_MS) return;
+    if (!expired && !aboveBank && now - esc.since < ESCAPE_STALL_MS) return;
     this.escapeGoal = null;
-    const failure = expired ? '超过单条路线时限仍未脱离水体' : '零推进';
+    const failure = aboveBank ? '已上浮越过原岸点' : expired ? '超过单条路线时限仍未脱离水体' : '零推进';
     dropGoal(bot, 'escape', `${escapeIntent(esc.kind)}${failure},撤了重下`, this.opts.diag);
+    if (aboveBank) bot.setControlState('jump', true);
     const what = escapeIntent(esc.kind);
     this.opts.diag?.write({
       lane: 'reflex', event: 'escape-goal-stalled',
       msg: `${what}的逃生目标${failure},已撤销重下`,
       data: {
         kind: esc.kind, stallMs: now - esc.since, routeMs: now - esc.startedAt, expired,
+        ...(bank ? { bank, aboveBank, remaining: distance(p) } : {}),
         position: bot.entity.position, health: bot.health,
       },
     });
     this.opts.report({
       kind: 'reflex',
       text: `[反射] ${what}的寻路${esc.target ? `(去 ${cellText(esc.target)})` : ''}`
-        + `${expired ? fmtDur(now - esc.startedAt) + '仍未脱离水体' : fmtDur(now - esc.since) + '没有实质推进'},人在 ${cellText(feetOf(bot))},已撤掉目标`
+        + `${aboveBank ? '已在水中上浮越过原岸点' : expired ? fmtDur(now - esc.startedAt) + '仍未脱离水体' : fmtDur(now - esc.since) + '没有实质推进'},人在 ${cellText(feetOf(bot))},已撤掉目标`
         + (esc.kind === 'flee' ? ',原地重下同一个目标。' : esc.kind === 'lava' ? ',改回手动冲刺。' : ',换一个目标重找。'),
     });
     if (esc.kind === 'drown') {
@@ -1584,6 +1599,8 @@ export class Reflexes {
   }
 
   private endDrown(bot: Bot): void {
+    this.endCentering?.();
+    this.endCentering = undefined;
     const active = this.drowning;
     this.rescuedSurfaceBot = null;
     const escape = this.escapeGoal;
@@ -1606,7 +1623,33 @@ export class Reflexes {
       data: { position: bot.entity.position, oxygen: bot.oxygenLevel ?? null } });
   }
 
+  private endCentering?: () => void;
+  private lastCentering = -Infinity;
+  private centeringAttempts = 0;
+
+  private clearShoulder(bot: Bot, now: number): boolean {
+    if (this.environmentOwnerKind !== 'drown' || this.environmentHold === null || this.buried
+        || this.centeringAttempts >= 3
+        || bot.physicsEnabled !== true || waterControlActive(bot) || bot.entity.vehicle
+        || (bot as Bot & {vehicle?:unknown}).vehicle || now-this.lastCentering < 390
+        || (bot.pathfinder?.goal && this.escapeGoal?.goal !== bot.pathfinder.goal)) return false;
+    const offset = ascentShoulderOffset(bot);
+    if (!offset) return false;
+    this.clearDrownRoute(bot,'侧边碰到悬挑底面，先在水柱中回正');
+    const release = nudgeWaterCenter(bot,offset.dx,offset.dz);
+    if (!release) return false;
+    this.endCentering = release;
+    this.lastCentering = now;
+    this.centeringAttempts++;
+    this.drownProbe = null;
+    this.opts.diag?.write({lane:'reflex',event:'drown-center',
+      msg:'上浮时肩部触到旁格底面，短暂移回水柱中间',data:{...offset,position:bot.entity.position.clone()}});
+    return true;
+  }
+
   private async antiDrown(bot: Bot): Promise<void> {
+    this.endCentering?.();
+    this.endCentering = undefined;
     const now = Date.now();
     const headWet = headInWater(bot);
     const rawOxygen = bot.oxygenLevel ?? null;
@@ -1720,6 +1763,7 @@ export class Reflexes {
       });
       this.rescuedSurfaceBot = null;
       this.drowning = true;
+      this.centeringAttempts = 0;
       this.drownExcluded.clear();
       this.drownRouteTold = null;
       if (now - this.lastDrownReportAt > 20_000) {
@@ -1736,7 +1780,7 @@ export class Reflexes {
     const explicitEscape = this.opts.escapeActive?.() ?? false;
     if (!explicitEscape) {
       this.beginEnvironment('防溺水上浮找岸');
-      this.routeDrownToLand(bot, now, oxygen);
+      if (!this.clearShoulder(bot, now)) this.routeDrownToLand(bot, now, oxygen);
     }
     bot.setControlState('jump', true);
   }

@@ -239,3 +239,42 @@ export async function skillControl(bot: Bot, call: Extract<SkillCall, { skill: '
     bot.off('forcedMove', onForcedMove);
   }
 }
+
+/** Small lateral correction owned by emergency ascent. No yaw control, no
+ * second pathfinder goal. Release only our own directions, never jump. */
+export function nudgeWaterCenter(bot: Bot, dx: number, dz: number): (() => void) | null {
+  if (inputs.has(bot) || waterControlActive(bot) || bot.physicsEnabled !== true ||
+      bot.pathfinder?.goal || !Number.isFinite(bot.entity.yaw) ||
+      !Number.isFinite(dx) || !Number.isFinite(dz) || !Math.hypot(dx,dz)) return null;
+  const sin = Math.sin(bot.entity.yaw), cos = Math.cos(bot.entity.yaw);
+  const threshold = Math.hypot(dx,dz) * Math.sin(Math.PI/8);
+  const f = -dx*sin - dz*cos, l = -dx*cos + dz*sin;
+  const keys: ControlKey[] = [];
+  if (Math.abs(f) >= threshold) keys.push(f > 0 ? 'forward' : 'back');
+  if (Math.abs(l) >= threshold) keys.push(l > 0 ? 'left' : 'right');
+  const start=bot.entity.position.clone();
+  const release = () => {
+    if (inputs.get(bot) === lease) cancelControlInput(bot,'上浮侧移结束');
+  };
+  const tick = () => {
+    const p=bot.entity?.position;
+    if (!p || p.y-start.y>.09 || Math.hypot(p.x-start.x,p.z-start.z)>=.18 || bot.pathfinder?.goal) release();
+  };
+  const timer = setTimeout(release,180);
+  const detach = onConnectionEnd(bot,release);
+  const lease: InputLease = {keys,mode:'water',finish() {
+    clearTimeout(timer);
+    detach();
+    bot.off('physicsTick',tick);
+    bot.off('death',release);
+    bot.off('respawn',release);
+    bot.off('forcedMove',release);
+  }};
+  inputs.set(bot,lease);
+  bot.on('physicsTick',tick);
+  bot.on('death',release);
+  bot.on('respawn',release);
+  bot.on('forcedMove',release);
+  for (const key of keys) bot.setControlState(key,true);
+  return release;
+}

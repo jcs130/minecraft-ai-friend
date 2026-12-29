@@ -505,7 +505,7 @@ export function denseScanPlan(data: Record<string, unknown>) {
     absoluteBounds: c.requestedBounds, pageBounds: c.returnedBounds,
     minimumMorePages: Math.ceil(c.remainingCount / VOXEL_BUDGET),
     hint: (c.observedCount === 0 ? '本页全未知，先换可见位置。' : '')
-      + '范围外翻页也看不到。核对已知格用 sites（1–' + SPATIAL_QUERY_LIMITS.sites + ' 格），仅需遍历全区才续页。',
+      + '核对用 sites（1–' + SPATIAL_QUERY_LIMITS.sites + ' 格）。续页限原范围。',
   };
 }
 
@@ -515,9 +515,9 @@ export function densePageHint(data: Record<string, unknown>, cursor: boolean) {
   const box = coverage?.returnedBounds, y = coverage?.origin?.[1];
   if (!box || y === undefined) return '';
   const layer = box[1] === box[4] ? box[1] : box[1] + '…' + box[4];
-  const first = '本页仅含绝对 Y=' + layer + ' 的采样，未返回处未知。';
+  const first = '本页绝对 Y=' + layer + '，未列处未知。';
   if (cursor || !coverage?.requestedBounds || coverage.requestedBounds[4] < y || box[4] >= y + 1) return first;
   const missed = box[4] < y ? '脚部层 Y=' + y : '头部层 Y=' + (y + 1);
   if (coverage.requestedBounds[4] < y + 1 && box[4] >= y) return first;
-  return first + '尚未扫到' + missed + '。从底层分页，扩大范围会重扫底层；看身边用 summary 或 bounds:[-2,-1,-2,2,2,2]。';
+  return first + '未到' + missed + '。扩框重扫底层；看身边用 summary。';
 }

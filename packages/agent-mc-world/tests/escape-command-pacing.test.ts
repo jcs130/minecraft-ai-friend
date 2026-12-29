@@ -8,9 +8,9 @@ import type { ToolOutcome } from '../src/contracts/host.ts';
 const rigs: ReturnType<typeof methodHarness>[] = [];
 afterEach(() => { rigs.splice(0).forEach(r => r.close()); vi.restoreAllMocks(); vi.useRealTimers(); });
 
-function setup(ms = 1000) {
+function setup(ms = 1000, version = '1.21.11') {
   vi.useFakeTimers({ now: 10000 });
-  const r = methodHarness('1.21.11');
+  const r = methodHarness(version);
   rigs.push(r);
   const w = r.world as any;
   w.cfg.escapeCommand = '/escape';
@@ -147,4 +147,38 @@ it('does not report unforced drift as an acknowledged short command movement', a
   const out = await pending;
   expect(out).toMatchObject({failed:true,data:{status:'unconfirmed',movement:{forced:false,distance:3}}});
   expect(out.text).not.toContain('服务器调整');
+});
+
+it.each(['1.21.1','1.21.11'])('reserves a confirmed exit, safely discounts repeat sends and reopens after a real change (%s)', async version=>{
+  const r=setup(0,version);
+  const { installWorldIdentity } = await import('../core/world-scope.ts');
+  const { recentLanding } = await import('../core/escape-landing.ts');
+  const { placementExitRisk } = await import('../core/travel.ts');
+  installWorldIdentity(r.bot as any);
+  r.bot._client.emit('login',{worldName:'minecraft:one'});
+  (r.bot as any).health=20;
+  r.bot.entity.position.set(0.5,64,0.5);
+  const escape=async (dx=0)=>{
+    const reply=r.run();
+    r.bot.entity.position.x+=dx;
+    r.bot.emit('forcedMove');
+    return await reply;
+  };
+  expect((await escape(15)).data).toMatchObject({sent:true,status:'arrived'});
+  expect(recentLanding(r.bot as any)).toEqual({x:15,y:64,z:0});
+  expect((await escape()).data).toMatchObject({sent:true,status:'unconfirmed'});
+  expect((await escape()).data).toMatchObject({sent:true,status:'unconfirmed'});
+  const before=r.clear.mock.calls.length;
+  expect((await r.run()).data).toMatchObject({sent:false,reason:'escape-no-displacement'});
+  expect(r.clear).toHaveBeenCalledTimes(before);
+  expect(r.said).toHaveLength(3);
+  (r.bot as any).health=5;
+  expect((await escape()).data).toMatchObject({sent:true});
+  (r.bot as any).health=20;
+  r.bot.entity.position.x+=6;
+  expect(placementExitRisk(r.bot as any,{x:15,y:65,z:0})).toContain('落点');
+  expect((await escape()).data).toMatchObject({sent:true});
+  r.bot._client.emit('respawn',{worldName:'minecraft:two'});
+  expect(recentLanding(r.bot as any)).toBeNull();
+  expect((await escape()).data).toMatchObject({sent:true});
 });

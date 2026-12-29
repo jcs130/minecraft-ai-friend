@@ -1,4 +1,5 @@
 import { overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, roadPlanIssue, trailPlanHint } from './goal-path.ts';
+import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
 import { deliveryTarget, outstandingDelivery, pendingHandoffStock, type Delivery } from './goal-delivery.ts';
@@ -7,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { scalarPausePair } from '../src/contracts/tool-diagnostics.ts';
 import { currentExploration, explorationSummary, matchesExplorationReceipt, sighting, type ExplorationEvidence } from './goal-exploration.ts';
 import { goalAttention } from './goal-attention.ts';
+import { isObservedAir, matchesObservedBlock } from './block-evidence.ts';
 import {
   GOAL_PLAN_SCHEMA, evaluateGoalPath, planSpaceProofIssue, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
@@ -872,6 +874,32 @@ function judgmentDiscrepancy(goal: MinecraftGoal, index: number, note: string): 
   return `第 ${index + 1} 步只报告 ${actual}/${quota.total} ${quota.unit}。保留原定额，补齐并核实；确需调整范围请用 revise 写明依据`;
 }
 
+/** Diagnose a standing cell used as a block coordinate. Never substitute
+ * the support for the specified material check, or award credit for it. */
+function footingCorrection(goal: MinecraftGoal, dimension?: string | null, ctx?: GoalProbeContext): string {
+  if (!ctx || !dimension || dimension !== ctx.dimension) return '';
+  const step = goalPlanSummary(goal.plan).next;
+  if (step?.verify?.length !== 1 || step.verify[0].source !== 'block') return '';
+  const probe = step.verify[0];
+  if (isObservedAir(probe.is)) return '';
+  const [x,y,z] = probe.at;
+  try {
+    const pos = ctx.position();
+    const atFeet = Math.floor(pos[0]) === x && Math.floor(pos[2]) === z && Math.abs(pos[1]-y) < 0.04;
+    if (!atFeet && (!/(?:脚下|支撑|落脚|站位|站立|footing|underfoot|beneath)/iu.test(step.do) ||
+        Math.hypot(x+.5-pos[0],y-pos[1],z+.5-pos[2]) > 4.5 || !ctx.visibleCell?.(x,y-1,z))) return '';
+    const here = ctx.world.cell(x,y,z);
+    if (!here || !isObservedAir(here.state.split('[')[0])) return '';
+    const below = ctx.world.cell(x,y-1,z);
+    if (!below?.solid || !matchesObservedBlock(probe.is,below.state.split('[')[0])) return '';
+    return '现场 ['+probe.at+'] 是空气，正下方 ['+[x,y-1,z]+'] 才是 '+probe.is+
+      '。若核对脚下支撑，用 revise 修订 #'+goal.slot+' 的 block.at；站位保留原高度。未代改或计完成。';
+  } catch {
+    // The site may have left the loaded area. The original condition remains binding.
+    return '';
+  }
+}
+
 /**
  * 就地更新目标表并以 diff 回执；done 与 drop 分别表示完成和放弃。
  * 仅成功写入时附过夜提醒。
@@ -945,7 +973,7 @@ export function applyGoal(
     const bpHint = (op.trackingKind === 'build' || op.trackingKind === '建造') && !op.blueprint
       ? ' 建造目标建议先用 mc_blueprint 查看/设计蓝图并绑定 blueprint，再用 mc_do build {blueprint, at} 施工。'
       : '';
-    return `这次挂上 ${goalLine(goal, note)}${dropped};${restText(rest)}。${PWSR_OVERNIGHT_NOTE}${dupNote}${bpHint}`;
+    return `这次挂上 ${goalLine(goal, note)}${dropped};${restText(rest)}。${PWSR_OVERNIGHT_NOTE}${dupNote}${bpHint}${footingCorrection(goal,world,ctx)}`;
   }
   const hit = table.list.find((g) => g.slot === op.slot);
   if (!hit) {
@@ -1028,6 +1056,7 @@ export function applyGoal(
     onAccepted?.();
     return JSON.stringify({protocol:'agent-mc/v1',kind:'goal-revision',goalId:`${hit.slot}:${hit.at}:${hit.realTime}`,
       slot:hit.slot,revision:hit.revision,status:hit.status??'active',
+      footingHint:footingCorrection(hit,world,ctx) || undefined,
       ...(hit.status==='paused' ? {
         next:'只更新了计划，#'+hit.slot+' 仍暂停，未投入执行。要继续原目标请用 mc_goal {"resume":'+hit.slot+'}，不必再修订。'
       } : hit.recheckHold ? { previousBlocker: hit.blockerReason ?? null,
@@ -1142,10 +1171,29 @@ export function applyGoal(
     const link = evidence ? { observation: structuredClone(evidence) }
       : deposit ? { depositId: op.evidenceId }
       : verifiedAttempt && verifiedAttempt === hit.evidenceScope ? { verifiedAttempt } : undefined;
-    const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, op.judgment, stamp.at, link);
+    const step = hit.plan.steps[op.step - 1];
+    let production;
+    if (step?.state==='pending' && !link && world && ctx?.dimension===world && ctx.productionReports
+        && productionRequest(step)) {
+      let since=Math.max(hit.at, hit.revisionStartedAt ?? 0);
+      for(const previous of hit.plan.steps) {
+        if (previous.evidence && 'production' in previous.evidence && previous.evidence.production && productionRequest(previous)===productionRequest(step))
+          since=Math.max(since,previous.evidence.production.observedAt+1);
+      }
+      production=observedProduction(step,ctx.productionReports(),world,since,stamp.at,op.judgment);
+      if (production && !attestedChange(step,op.judgment,production)) {
+        return '#'+op.slot+' 判断没登记。本次实测成品入包 '+production.item+' '+production.before+'→'+production.after+
+          '，请核对是否符合本步，不要重复制作。';
+      }
+    }
+    const result = recordGoalJudgment(deposit?.plan ?? hit.plan, op.step, op.judgment, stamp.at, production ? {production} : link);
     if (!result.ok) {
       if (result.incomplete) return `#${op.slot} 判断没登记：${result.error}。`;
+      const support = footingCorrection(hit,world,ctx);
+      if (support) return '#'+op.slot+' 判断没登记。'+support;
       const probe=hit.plan.steps[op.step-1]?.verify;
+      const walk = probe?.find(p=>p.source==='path' && p.walk);
+      if (walk?.source==='path') return '#'+op.slot+' 判断没登记：'+result.error+'。'+walkCheckHint(walk);
       if (probe?.some(p=>p.source==='equipment')) return `#${op.slot} 判断没登记：${result.error}。核对 mc_bag 的 equipment，整套需逐槽核验。`;
       if (!probe?.some(p=>p.source==='inventory')) return '#'+op.slot+' 判断没登记：'+result.error.replace(/。?$/u,'。');
       return `#${op.slot} 判断没登记：${result.error}。（若是放下/消耗物品类步骤，勿用 inventory 数量核验；可改用 mc_goal {"revise":{"slot":${hit.slot},"expectedRevision":${hit.revision ?? 1},...}} 把该步 verify 改为 judgment 说明，勿重复提交 milestone）`;
@@ -1174,6 +1222,8 @@ export function applyGoal(
     }
     const issue = goalPlanDoneIssue(hit.plan);
     if (issue) {
+      const support = footingCorrection(hit,world,ctx);
+      if (support) return '#'+op.slot+' 还不能结案。'+support;
       const {next}=goalPlanSummary(hit.plan);
       const step=next ? hit.plan.steps.indexOf(next)+1 : 0;
       const guidance=step && next?.judgment && !next.blocker && !hit.plan.steps.some(judgmentNeedsReview)
@@ -1185,6 +1235,8 @@ export function applyGoal(
     if(debt)return '#'+op.slot+' 还不能结案：待交付 '+debt.item+'×'+debt.required+'。准备完毕、等待联络不是交付。确已交接时用交接步骤记录收方确认实收的数量与物品；约定取消才用 revise.target:null 注明原因。';
     for (const [index, step] of hit.plan.steps.entries()) {
       if (step.state !== 'judged' || !step.evidence || !('note' in step.evidence)) continue;
+      if (step.evidence.production && step.evidence.production.dimension!==world)
+        return '#'+op.slot+' 还不能结案。第 '+(index+1)+' 步的成品回执来自其他世界。';
       const conflict = judgmentDiscrepancy(hit, index, step.evidence.note);
       if (conflict) return `#${op.slot} 还不能结案：${conflict}。可用 reopen 重开该步。`;
     }

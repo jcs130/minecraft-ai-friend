@@ -27,7 +27,7 @@ import {
   placementReadback, stepOffCell, usableReference, usableReferenceForMaterial, usableVisibleReference, type BuildSpot,
 } from './placement.ts';
 import { blocksPlannedEntry } from './blueprint-entry.ts';
-import { breakPermissionNote, describeSelfEnclosure, digBlock, goals, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath, wouldSelfEncloseOnPlace } from './travel.ts';
+import { breakPermissionNote, describeSelfEnclosure, digBlock, goals, GoalVisibleDigReach, gotoGoal, gotoGoalOnce, settleOnGround, walkOnlyPath, placementExitRisk } from './travel.ts';
 import { readWorldIdentity } from './world-scope.ts';
 import { isStorageBlock } from './storage-removal.ts';
 import { isSpawnAnchorBlock } from './policy.ts';
@@ -1038,9 +1038,11 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
           continue;
         }
         // 放置实心方块前防自封（含蓝图施工）：若放上这一格会把人物封死在封闭坑/室内，先暂缓该格，避免把自己封在里面。
-        if (!call.temporary && materialCollides(bot, call.material)
-          && wouldSelfEncloseOnPlace(bot, c)) {
-          approachFailures.set(key, `${cellText(c)} 放上${label}会把自身封死在封闭空间内，已避开；先移到外侧或更高处再放`);
+        const checkExit = () => materialCollides(bot, call.material)
+          && !/_(?:door|fence_gate|trapdoor)$/.test(call.material) ? placementExitRisk(bot, c) : null;
+        const risk = checkExit();
+        if (risk) {
+          approachFailures.set(key, `${cellText(c)} 放上${label}${risk}`);
           continue;
         }
         if (!(await ensureHolding(bot, call.material))) { halt = `${label}用完了`; haltCode = 'resource-unavailable'; break; }
@@ -1056,6 +1058,8 @@ export async function skillBuild(bot: Bot, call: PlaceCall & { state?: string },
             () => sentPlacements.add(key), call.state,
             () => {
               verifyPlacementScope();
+              const newRisk = checkExit();
+              if (newRisk) throw new SkillBlocked(newRisk, [], 'local', 'target-not-ready');
               const unsupported = floorDecoration && coverSupportFailure(c);
               if (unsupported) throw new SkillBlocked(unsupported, [], 'local', 'target-not-ready');
               if (options?.inBlueprint) return;

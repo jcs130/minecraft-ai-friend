@@ -10,6 +10,7 @@ import type { TaskReport } from '../core/executor.ts';
 import type { EffectSample } from '../src/contracts/observed-effect.ts';
 import { MINECRAFT_DEFAULTS } from '../core/config.ts';
 import { MinecraftWorld } from '../core/world.ts';
+import { roadNoteConflict } from '../core/path-claims.ts';
 import { methodHarness } from './method-harness.ts';
 
 const root: string[]=[];
@@ -191,4 +192,32 @@ it('captures a native recovery operand before the entity disappears, plus ground
       rideEvidence:{entityId:7,operation:'recover',dryAfter:true},
       observedEffect:{after:{inventory:{spruce_boat:1}},changed:{inventory:true}}}]});
   } finally { r.close(); }
+});
+
+it('checks walking and connectivity separately even when the same path is referenced by two goals',()=>{
+  const {ctx,book,write}=setup();
+  const dim='minecraft:overworld', at=[1,60,3],to=[25,66,9];
+  const goals=[true,false].map((walk,i)=>({slot:i+1,plan:{steps:[{verify:[{
+    source:'path',at,to,dimension:dim,is:'stone',minCells:20,walk,
+  }]}]}})) as any;
+  const road={summary:'石路连通核验通过',content:'从 (1,60,3) 附近沿石路实走到 (25,66,9)，全程脚下石头'};
+  const old:any=write(road);
+  let walked=false, paved=true;
+  ctx.roadNoteReview=(note,writing)=>roadNoteConflict(note,writing,goals,dim,
+    p=>({verdict:(p.walk?walked:paved)?'ok':'unknown',text:'surface only'}));
+  expect(()=>write(road)).toThrow(MemoryReceiptConflict);
+  expect(()=>write({action:'revise',id:old.entry.id,expectedRevision:1,...road})).toThrow('follow_route');
+  const read=()=>book.execute({action:'get',id:old.entry.id},ctx) as any;
+  expect(read().entry.newerReceipt).toContain('连续实走');
+  expect((book.execute({action:'get',id:old.entry.id,revision:1},ctx) as any).entry.newerReceipt).toBeUndefined();
+  expect(read().entry.revision).toBe(1);
+  expect(()=>write({...road,content:'石路 (1,60,3) 连通核验通过，但未走完全程'})).not.toThrow();
+  expect(()=>write({summary:'现场更正',content:'误将走到附近写成“全程实走”，尚未实走到 (25,66,9)'})).not.toThrow();
+  expect(()=>write({...road,content:'另一处 (4,55,20) 实走到 (18,60,15)'})).not.toThrow();
+  expect(()=>write({...road,dimension:'the_nether'})).not.toThrow(MemoryReceiptConflict);
+  expect(()=>write({summary:'Wheat harvested',content:'I walked the trail (1,60,3)'})).toThrow(MemoryReceiptConflict);
+  walked=true;
+  expect(()=>write({...road,content:road.content+'，有新回执'})).not.toThrow();
+  paved=false;
+  expect(()=>write({...road,content:'小径 (1,60,3) 已连通。'})).toThrow('逐格连通');
 });

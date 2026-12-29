@@ -5,6 +5,8 @@ export interface StepDecision {
   completed: number | null;
   /** Canonical target of a measured item recipe, never inferred from a bag delta. */
   producedItem?: string;
+  /** Only confirmed, newly received items from output slot 2. */
+  furnaceOutput?: { item: string; count: number };
   /** Inventory observations across a suspended recipe. The source of any delta is unknown. */
   interruptedStock?: { item: string; before: number; held: number; delta: number };
   remaining: number | null;

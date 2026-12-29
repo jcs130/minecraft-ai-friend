@@ -90,6 +90,7 @@ import { promoteTemporaryScaffold, reclaimPendingTemporaryScaffold, reclaimBambo
 import type { ScaffoldBook } from './scaffold-book.ts';
 import { recentlyEmptyCraftGrid } from './craft-grid-observation.ts';
 import { inventoryReadConfirmed } from './inventory-window-sync.ts';
+import { missingStationStep } from './station-dependency.ts';
 import { ManualBuildApproach } from './build-evidence.ts';
 import { LocalRetreatSeries, type UnarmedInterruption } from './local-route-loop.ts';
 import { mealStillNeeded } from './auto-meal.ts';
@@ -3076,6 +3077,11 @@ export class Executor {
     }
     // 首步的相对锚点按受理位置冻结；后续步骤仍按各自执行时的位置解析。
     if (bot && !scout && steps.length===1 && first?.skill==='goto' && first.groundY) {
+      const repeated = mode !== 'now' && !this.task && !this.frozen && !this.queue.length
+        && !this.checkpointDrain && bot.health > 12 && !flightState(bot).flying
+        && this.destinations.waterReentry(bot, first, at);
+      if (repeated) return { receipt: repeated, accepted: false,
+        rejection: { kind: 'correction', rule: 'navigation.repeated-water-landing' } };
       const correction=this.destinations.correction(bot,first,at);
       if (correction) return {receipt:correction,accepted:false,
         rejection:{kind:'correction',rule:'navigation.height-as-z'}};
@@ -7081,8 +7087,11 @@ export class Executor {
           playerInvIn(bot, bot.currentWindow).items().some((it) => it.count > 0
             && (matchItemName(n, it.name, bot?.registry) || matchItemName(it.name, n, bot?.registry))));
         const upstreamFailed = (n: number): boolean => outcomes[n - 1] !== 'ok' && outcomes[n - 1] !== 'partial';
-        const unmet = needs.find((n) =>
+        const missing = needs.find((n) =>
           upstreamFailed(n) && !causal?.some((c) => c.step === n && inBag(c.items)));
+        const station = missing === undefined ? missingStationStep(bot, steps, i, outcomes) : undefined;
+        if (station) needs.push(station.step);
+        const unmet = missing ?? station?.step;
         /** 上游没成但入料在包里、因而照跑的那条边 */
         const stocked = unmet === undefined
           ? causal?.find((c) => upstreamFailed(c.step) && inBag(c.items)) ?? null
@@ -7095,7 +7104,9 @@ export class Executor {
           const upstream = outcomes[root - 1] === 'noop' ? '那一步没什么可做的'
             : outcomes[root - 1] === 'skip' ? '那一步没跑' : '那一步没做成';
           const chained = root === unmet ? upstream : `那一步没跑(卡在第 ${root} 步)`;
-          const why = buildNeed === unmet
+          const why = station
+            ? `第 ${unmet} 步未备好${station.label}，包内和附近均无可用替代，${chained}`
+            : buildNeed === unmet
             ? `依赖的第 ${unmet} 步没有在同一格完成建造，${chained}`
             : spatialNeed === unmet
             ? `依赖的第 ${unmet} 步没到场,当前仍够不着目标`
@@ -8052,7 +8063,8 @@ export class Executor {
         this.shoreRecheck.set(bot,{world:worldDimensionOf(bot),at:Date.now()});
       const reached=report.kind==='done' && (lastLanding?.outcome==='ok'||lastLanding?.outcome==='noop')
         ? t.steps[lastLanding.step-1] : undefined;
-      this.destinations.record(bot,blocked??reached,!!blocked);
+      this.destinations.record(bot, blocked ?? reached, !!blocked, Date.now(),
+        t.steps.length === 1 && lastLanding?.outcome === 'ok');
     }
     this.opts.report({ ...report, text, ...(craftStock ? {craftStock} : {}),
       ...(retryKey !== undefined ? { [WATER_RETRY_KEY]: retryKey } : {}),

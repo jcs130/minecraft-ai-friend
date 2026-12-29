@@ -1,4 +1,8 @@
 import type { Bot } from 'mineflayer';
+import type { BlueprintDesk } from './skill-context.ts';
+import type { MinecraftGoal } from './goal-board.ts';
+import { walkCheckHint } from './goal-path.ts';
+import type { PathProbe } from './path-proof.ts';
 import type { PositionXYZ } from './blueprint.ts';
 import type { PavedWalk } from './route-contract.ts';
 import { SkillBlocked, checkAbort, sleep, type BlueprintSite, type SkillContext } from './skill-context.ts';
@@ -70,6 +74,10 @@ export async function walkPavement(bot:Bot, call:PavedWalk, ctx:SkillContext):Pr
   const start=bot.entity?.position?.floored();
   if(!start || !bot.entity.onGround) return reject('请在窄路上站稳后验走');
   const from:PositionXYZ=[start.x,start.y-1,start.z];
+  if (call.at && key(from)!==key(call.at)) {
+    const [x,y,z]=call.at;
+    return reject('当前脚下 ['+from+'] 与约定起点 ['+call.at+'] 不同，未开走。先 goto exact:true 到脚位 ['+[x,y+1,z]+']');
+  }
   const {path,material}=deckRoute(site,from,call.to);
   const read=loadedSurfaceReader(bot);
   const checkStep=(p:PositionXYZ,q:PositionXYZ)=>{
@@ -132,4 +140,27 @@ export async function walkPavement(bot:Bot, call:PavedWalk, ctx:SkillContext):Pr
         msg:JSON.stringify({...report,landed:i,elapsedMs:Date.now()-started})});
     }
   });
+}
+
+/** Offer an executable check only for an existing, explicitly referenced plan
+ * that matches both endpoints and the requested material. No movement on read. */
+export function walkingPlanHint(goal:MinecraftGoal, p:PathProbe,
+  desk:Pick<BlueprintDesk,'get'|'keys'>, standing?:readonly number[]):string {
+  const named = new Set([goal.blueprint,...desk.keys().filter(key=>goal.text.includes(key) ||
+    goal.plan.steps.some(s=>s.do.includes(key)))]);
+  for (const key of named) {
+    if (!key) continue;
+    const site=desk.get(key);
+    if (!site?.anchor) continue;
+    try {
+      const { path,material }=deckRoute(site,p.at,p.to);
+      if (material!==p.is.replace(/^minecraft:/,'') || path.length<p.minCells) continue;
+      const at = [p.at[0],p.at[1]+1,p.at[2]];
+      const here = standing && at.every((x,i)=>standing[i]===x);
+      const steps=[...(!here ? [{skill:'goto',at,exact:true,walkOnly:true}]:[]),
+                   {skill:'follow_route',blueprint:key,at:p.at,to:p.to}];
+      return '验走 #'+goal.slot+' 要从起点脚位沿铺面连续走，普通赶路不算。mc_do '+JSON.stringify({steps});
+    } catch { /* A changed or invalid site must not produce an action example. */ }
+  }
+  return walkCheckHint(p);
 }

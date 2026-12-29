@@ -1,5 +1,6 @@
 import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
+import { attestedChange, type ProductionChange, type ProductionReport } from './goal-production.ts';
 import { invalidMiningJudgment, netYieldAction, pendingSiteDelivery, reportedNetYield, sightingDenied, sourceStillMissing, unresolvedOutput } from './goal-output.ts';
 import { diffBlueprint } from './blueprint-plan.ts';
 import { matchesObservedBlock } from './block-evidence.ts';
@@ -55,6 +56,7 @@ interface GoalEvidence {
 }
 
 interface GoalJudgmentEvidence {
+  production?: ProductionChange;
   depositId?: string;
   verifiedAttempt?: string;
   observation?: import('./goal-exploration.ts').ExplorationEvidence;
@@ -97,6 +99,8 @@ export interface GoalProbeContext {
   realm: string;
   dimension: string;
   world: CheckWorld;
+  visibleCell?(x:number, y:number, z:number): boolean;
+  productionReports?():Iterable<ProductionReport>;
   pathProof?(probe: PathProbe): CheckResult;
   inventoryInFlight?: {taskId:number; step:number; skill:string};
   inventoryReady?(): boolean;
@@ -1555,13 +1559,19 @@ function stockReceiptForVisit(step: GoalPlanStep, note: string): boolean {
 /** Old checkpoints retain the original text and can be repaired with reopen. */
 // A criterion belongs to the plan. Repeating it is not a measurement.
 // The board can attach independent evidence from a scoped transfer, observation or server attempt.
-type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt'>;
+type GoalReceiptLink = Pick<GoalJudgmentEvidence, 'observation' | 'depositId' | 'verifiedAttempt' | 'production'>;
 
 function repeatsCriterion(step: GoalPlanStep, note: string, receipt?: GoalReceiptLink): boolean {
   if (!step.judgment || receipt?.observation || receipt?.depositId || receipt?.verifiedAttempt) return false;
   const key = (text: string) => text.normalize('NFKC').replace(/\s+/gu, '')
     .replace(/≥/gu, '>=').replace(/≤/gu, '<=').replace(/[.。!]+$/u, '');
-  return key(note) === key(step.judgment);
+  // A model can also copy the action, or concatenate action + criterion.
+  // Keep numbers, IDs and comparator semantics. A genuinely new fact is a different claim.
+  const form = (s:string) => key(s).toLowerCase()
+    .replace(/^(?:结果|判断|验收结果|完成情况|步骤|result|outcome):/u,'')
+    .replace(/[。,;!、"'“”‘’「」]+/gu,'');
+  const claim = form(note), action = form(step.do), check = form(step.judgment);
+  return !claim || claim===check || claim===action || claim===action+check || claim===check+action;
 }
 
 // Every write and every projection of a restored judgment must apply
@@ -1604,7 +1614,11 @@ function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, 
   }
   if (repeatsCriterion(step, trimmed, receipt)) {
     return { ok: false, incomplete: true, error: '第 ' + stepNumber
-      + ' 步只重复了验收条件，未登记。先核对实际数量或现场结果，有缺口继续做，受阻用 block，不要改写条件重试' };
+      + ' 步只重复了验收条件或步骤说明，未登记。核对实际数量或现场结果，受阻用 block，不要改写条件重试' };
+  }
+  if (!receipt?.verifiedAttempt && !attestedChange(step,trimmed,receipt?.production)) {
+    return {ok:false,incomplete:true,error:'第 '+stepNumber+
+      ' 步要求本次成品入包的实际变化。核对同世界制作或取出成品的回执，按“成品ID 前数→后数”登记；已有库存和投料不能证明产出。受阻用 block，勿重做或猜数'};
   }
 }
 

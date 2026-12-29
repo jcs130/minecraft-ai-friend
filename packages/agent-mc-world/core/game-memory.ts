@@ -79,6 +79,7 @@ export function memoryDimension(context: GameMemoryContext, value: string): stri
 export interface GameMemoryContext {
   /** Bound by the runtime to the current world and connection, never supplied by tool arguments. */
   taskReceipts?: TaskReceipts;
+  roadNoteReview?: import('./path-claims.ts').RoadNoteReview;
   dimensionType?: string | null;
   scope: GameMemoryScope;
   /** Host-owned stable service identity; local historical records can still be partitioned by native map. */
@@ -601,10 +602,11 @@ export class GameMemoryBook {
       try { writeFileSync(temp, bytes, { encoding: 'utf8', flag: 'wx', mode: 0o600 }); renameSync(temp, path); }
       finally { rmSync(temp, { force: true }); }
     };
-    const recentCorrection = (v: Revision) => {
+    const recentCorrection = (v: Revision, writing=false) => {
       const dim = context.dimension && normalizeDimension(context.dimension);
-      if (dim && context.taskReceipts && (!v.dimension || memoryDimension(context,v.dimension)===dim))
-        return taskReceiptCorrection(context.taskReceipts,dim,now,v);
+      if (!dim || (v.dimension && memoryDimension(context,v.dimension)!==dim)) return;
+      return (context.taskReceipts && taskReceiptCorrection(context.taskReceipts,dim,now,v)) ??
+        context.roadNoteReview?.(v,writing);
     };
     const view = (e: Entry, v: Revision, full = false, cold?: { rotatedAt: string | null }) => {
       const endMs = validUntilMs(v);
@@ -987,7 +989,7 @@ export class GameMemoryBook {
     // A retry of the same attributed note is not a new observation. Keep the
     // original timestamp/revision (including expiry), even across restarts.
     if (action === 'remember' || action === 'revise') {
-      const correction = recentCorrection(version);
+      const correction = recentCorrection(version,true);
       if (correction) throw new MemoryReceiptConflict(correction);
       const identity = (v: Revision) => JSON.stringify({ kind: v.kind, summary: v.summary,
         content: v.content, source: v.source, dimension: v.dimension,
