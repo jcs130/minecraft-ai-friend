@@ -271,3 +271,20 @@ it('does not impose construction on a route survey, a single loose stone or norm
     expect(t.list).toHaveLength(1);
   }
 });
+
+it('keeps a promised continuous walk distinct from a connectivity check inside a mixed task',()=>{
+  const t=tables();
+  const task=(verify:PathProbe,action='连续实走核验圆石路连通')=>({add:{text:'补给后核验圆石路连通',plan:[
+    {do:'到仓库取料',judgment:'核实材料数量'},
+    {do:action,verify},
+  ]}});
+  expect(run(t,task(road))).toContain('walk:true');
+  expect(t.list).toHaveLength(0);
+  run(t,task({...road,walk:true}));
+  expect(t.list).toHaveLength(1);
+  for (const words of ['检查圆石路连通，无需连续实走','检查小径是否可以连续实走']) {
+    const inspect=tables();
+    run(inspect,task(road,words));
+    expect(inspect.list).toHaveLength(1);
+  }
+});

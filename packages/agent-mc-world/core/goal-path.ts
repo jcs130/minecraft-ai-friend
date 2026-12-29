@@ -11,7 +11,7 @@ const construct=/(?:铺设?|修建|修通|建造|搭建|修筑|铺砌|修好|修
 // "Fix a missing span" is a delivery even if the plan avoids "build".
 // Keep partial maintenance, passive surveys and ordinary hiking separate.
 const repairSpan=/(?:修复|抢修|修补|填补|补齐|补路|补(?:上|好)?(?:圆石|石砖|木板)?路面|恢复通行|\b(?:repair|restore|reconnect)\b)/iu;
-const traverse=/(?:逐格(?:实地)?(?:走通|验走|验证通行|实走)|全程(?:步行验收|实走|验走)|沿(?:蓝图|铺面|路面)(?:逐格|连续)?(?:实走|走通|验走)|分段(?:逐格)?(?:验走|实走)|\bwalk (?:the )?(?:entire|full) (?:path|road|trail)\b)/iu;
+const traverse=/(?:逐格(?:实地)?(?:走通|验走|验证通行|实走)|全程(?:步行验收|实走|验走)|连续(?:实走|验走)|沿(?:蓝图|铺面|路面)(?:逐格|连续)?(?:实走|走通|验走)|分段(?:逐格)?(?:验走|实走)|\bwalk (?:the )?(?:entire|full) (?:path|road|trail)\b)/iu;
 const question=/(?:是否|能否|可否|能不能|有没有|勘测|勘察|选址|可行性|\b(?:whether|survey|check if)\b)/iu;
 const quota=/(?:铺|搭建|修建|放置|铺砌|搭设|建造)[^\d，。；]{0,14}(\d{1,3})\s*格/u;
 const fieldGuide='道路用 verify:{source:"path",dimension:"当前世界键",at:[x,y,z],to:[x,y,z],is:"cobblestone",minCells:5}，填实际两端路面与铺材。先勘察实际地点。窄路可用 mc_blueprint plan:{kind:"road",key:"trail",width:1,from:起点,to:终点} 沿坡规划。';

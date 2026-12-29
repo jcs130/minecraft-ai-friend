@@ -5,7 +5,7 @@ import type { Bot } from 'mineflayer';
 import { expect, it } from 'vitest';
 import { acceptBlueprint } from '../core/blueprint-plan.ts';
 import { BlueprintBook } from '../core/blueprint-book.ts';
-import { installPavedSpace, matchingPavement, matchesPavement, pavingConflict } from '../core/paved-space.ts';
+import { installPavedSpace, matchingPavement, matchesPavement, pavedRepairIssue, pavingConflict } from '../core/paved-space.ts';
 import type { PathProbe } from '../core/path-proof.ts';
 import type { BlueprintSite } from '../core/skill-context.ts';
 
@@ -96,4 +96,24 @@ it('round trips planner provenance on an intact revision, not a different realm 
   expect(open().get(key)?.pavedTrail).toBeUndefined();
   legacy.rememberPavedTrail(key,revision,[1,63,0]);
   expect(open().get(key)?.pavedTrail).toBe(true);
+});
+
+it('checks claimed gap approaches against the bound surface without rejecting distant supply or optional detours',()=>{
+  const {desk,path}=fixture();
+  const check=(x:number,y:number,z:number,action='携带圆石回到附近断点',dimension=path.dimension)=>
+    pavedRepairIssue(desk,path,{readyAnnounced:false,steps:[{
+      do:action,judgment:null,state:'pending',completedAt:null,evidence:null,
+      verify:[{source:'position',region:{dimension,min:[x,y,z],max:[x+1,y+1,z+1]}}],
+    }]});
+  expect(check(80,61,290)).toContain('断点区域');
+  expect(check(0,87,0)).toContain('断点区域');
+  expect(check(-2,61,0)).toBeUndefined();
+  expect(check(8,68,0)).toBeUndefined();
+  expect(check(80,61,290,'去箱子里为缺口取料')).toBeUndefined();
+  expect(check(80,61,290,'先到村庄找马')).toBeUndefined();
+  expect(check(80,61,290,'到断点','sandbox:other')).toBeUndefined();
+  expect(pavedRepairIssue({get:()=>undefined,keys:()=>[]},path,{readyAnnounced:false,steps:[{
+    do:'到断点',state:'pending',judgment:null,completedAt:null,evidence:null,
+    verify:[{source:'position',region:{dimension:path.dimension,min:[70,61,0],max:[70,61,0]}}],
+  }]})).toBeUndefined();
 });

@@ -1,4 +1,5 @@
 import type { Bot } from 'mineflayer';
+import type { GoalPlan } from './goal-plan.ts';
 import type { NormalizedBlueprint, PositionXYZ } from './blueprint.ts';
 import { pathClearance, type PathProbe } from './path-proof.ts';
 import { SkillBlocked, type BlueprintDesk, type BlueprintSite } from './skill-context.ts';
@@ -160,3 +161,30 @@ export function pavingConflict(bot:Bot, op:'break'|'place', cell:Cell, block:str
   }
 }
 
+
+/** A position attached to a claimed break must approach the actual
+ * trace. Remote errands, waypoints and ambiguous projects are not gaps.
+ * This checks plan consistency only and never awards a step. */
+export function pavedRepairIssue(desk:Desk, p:PathProbe, plan:GoalPlan):string|undefined {
+  let shape:Deck|undefined;
+  for (const [i,step] of plan.steps.entries()) {
+    if (!/(?:断点|断口|断路处|缺口|破损处|补路点|\b(?:road|trail|path) (?:gap|break)\b)/iu.test(step.do)) continue;
+    if (/(?:取料|补给|取回|备料|采集|仓库|箱子|途经|中转|\b(?:stock|storage|supply|via|fetch)\b)/iu.test(step.do)) continue;
+    for (const v of step.verify??[]) {
+      if (v.source!=='position' || v.region.dimension!==p.dimension) continue;
+      if (!shape) {
+        const site=matchingPavement(desk,p);
+        if (!site) return;
+        shape=layout(site);
+      }
+      const {min,max}=v.region;
+      // Allow approaches within six blocks of any planned floor or
+      // standing cell, including a switchback outside the endpoint box.
+      if (![...shape.deck.values()].some(cell=>cell.every((x,k)=>
+        x<=max[k]!+6 && x+(k===1?1:0)>=min[k]!-6))) {
+        return '第'+(i+1)+'步断点区域 ['+min+'] 至 ['+max+'] 不在已绑定路段 ['+p.at+'] → ['+p.to+'] 附近。'
+          +'回到原图复核，异地工作另立目标。';
+      }
+    }
+  }
+}

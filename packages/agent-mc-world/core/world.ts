@@ -41,7 +41,7 @@ import { passageContract, PassageTracker } from './goal-passage.ts';
 import { roadNoteConflict, type RoadNoteReview } from './path-claims.ts';
 import { boundTrailHint, hasRecentPavingGap, measuredPavingGaps, reviewPavementPatch, walkingPlanHint } from './paved-route.ts';
 import { pathProbes, walkCheckHint } from './goal-path.ts';
-import { installPavedSpace, matchingPavement } from './paved-space.ts';
+import { installPavedSpace, matchingPavement, pavedRepairIssue } from './paved-space.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
 import {
@@ -9969,6 +9969,16 @@ export class MinecraftWorld implements World {
   private parseGoalRequest(args: Record<string, unknown>, table: GoalTable): ReturnType<typeof parseGoal> |
     {error:string;code:'stock_claim_mismatch';stock:{item:string;carried:number;claimed:number}} {
     const op = parseGoal(args, table, this.goalWorld());
+    if (!('error' in op) && (op.kind==='add' || op.kind==='revise' || op.kind==='milestone' || op.kind==='done')) {
+      const plan=op.kind==='add' || op.kind==='revise' ? op.plan : table.list.find(g=>g.slot===op.slot)?.plan;
+      const paths=plan && pathProbes(plan);
+      const bot=this.bridge?.bot;
+      if (bot && plan && paths?.length===1) {
+        const desk=this.currentTrailDesk(bot,paths[0]!);
+        const conflict=desk && pavedRepairIssue(desk,paths[0]!,plan);
+        if (conflict) return {error:conflict};
+      }
+    }
     if (!('error' in op) && (op.kind==='add' || op.kind==='revise')) {
       const issue=goalBlockTypeIssue(op.plan,this.bridge?.bot?.registry);
       if (issue) return {error:issue};
@@ -10802,11 +10812,16 @@ export class MinecraftWorld implements World {
   private goalPassages?: PassageTracker;
   private lastWalkAdvice?: {key:string; until:number};
 
-  private currentTrailHint(bot:Bot, probe:PathProbe, issueOnly=false, blocked=false) {
+  private currentTrailDesk(bot:Bot, probe:PathProbe) {
     if (this.bridge?.bot!==bot || !this.bridge.connected || !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() ||
         this.blueprints?.realm!==this.goalLoadedRealm || this.blueprints.dimension!==normalizeDimension(bot.game?.dimension) ||
         !readWorldIdentity(bot).key || worldDimensionOf(bot)!==probe.dimension) return;
-    return boundTrailHint(bot,this.blueprintDesk(),probe,issueOnly,blocked);
+    return this.blueprintDesk();
+  }
+
+  private currentTrailHint(bot:Bot, probe:PathProbe, issueOnly=false, blocked=false) {
+    const desk=this.currentTrailDesk(bot,probe);
+    return desk && boundTrailHint(bot,desk,probe,issueOnly,blocked);
   }
 
   private walkAdvice(bot:Bot, goal:MinecraftGoal, probe:PathProbe):string {
