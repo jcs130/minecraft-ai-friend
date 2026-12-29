@@ -252,7 +252,7 @@ import {
   type CheckWorld,
 } from './check.ts';
 import { recordExploration, wantsExploration, type ExplorationObservation } from './goal-exploration.ts';
-import { carriedJudgmentConflict, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
+import { carriedJudgmentConflict, exactArrivalIssue, heldToolAlternatives, toolAlternativeText, goalInventoryMeasures, goalMeasuresText, carriedSpaceCriterion, carriedSpaceGap, spaceGapText, goalSpaceGaps, goalSpaceText, planEvidenceIssue, coordinateGoalPlan, equippedGoalHint, goalBlockTypeIssue, taskMilestoneProgress, goalPlanSummary, heldGoalCheck, renderGoalPlanTransition, type GoalProbeContext } from './goal-plan.ts';
 import {
   MinecraftServerManager, type MinecraftDifficultyFact, type MinecraftServerPhase, type MinecraftServerState,
 } from './server.ts';
@@ -10924,6 +10924,9 @@ export class MinecraftWorld implements World {
     const notices: string[] = [];
     let moved = false;
     for (const goal of list) {
+      // Restored slots must pass the same proof check as new plans before
+      // a bag change can release a hold or publish milestone progress.
+      if (planEvidenceIssue(goal.plan,goal.text)) continue;
       // Only the live event path consumes the edge. A successful probe isn't proof
       // of permission or completion. Never let an unrelated goal read swallow it.
       if (notifyHeld && goal.status === 'blocked' && !nativeBodyBlockedReason(bot)) {

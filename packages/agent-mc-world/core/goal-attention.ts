@@ -1,6 +1,6 @@
 import type { MinecraftGoal } from './goal-board.ts';
 import { matchingVisit, pathContract, separateWalkCheck, walkCheckHint, type PathVisit } from './goal-path.ts';
-import { goalPlanSummary, judgmentNeedsReview, milestoneLabel } from './goal-plan.ts';
+import { goalPlanSummary, judgmentNeedsReview, milestoneLabel, planEvidenceIssue } from './goal-plan.ts';
 import { trustedGameChatSender } from './game-chat-lane.ts';
 import type { WorldSnapshot } from './terrain.ts';
 
@@ -128,7 +128,10 @@ export function goalContinuityLine(attention: ReturnType<typeof goalAttention> &
   const index = ordered.map(g => ref(g) + (g.status === 'blocked' ? '阻' : g.status === 'paused'
     ? '停' : !goalPlanSummary(g.plan).next ? '待验' : g === first ? '当前' : '候')).join(' ');
   const plan = first && goalPlanSummary(first.plan);
-  const head = first && plan?.next
+  const invalid = first && planEvidenceIssue(first.plan,first.text);
+  const head = first && invalid
+    ? '目标:' + ref(first) + ' 验收待复核，先 revise。' + clip(invalid, 82)
+    : first && plan?.next
     ? '目标:' + ref(first) + ' ' + clip(display(first).text, 52) + ' 里程碑:' + milestoneLabel(first.plan,plan)
       + (judgmentNeedsReview(plan.next) ? ' 原判断未达标，先用 mc_goal '+JSON.stringify({
         reopen:{slot:first.slot,step:first.plan.steps.indexOf(plan.next)+1,reason:'原判断回执与验收条件不符'},

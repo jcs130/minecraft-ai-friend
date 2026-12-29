@@ -82,6 +82,7 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
       && !['material_shortage', 'access', 'dependency', 'other'].includes(goal.blockerKind)) throw Error('Invalid goal checkpoint blockerKind');
     if (goal.revisionStartedAt !== undefined && !finite(goal.revisionStartedAt)) throw Error('Invalid goal checkpoint revisionStartedAt');
     if (goal.lastProgressAt !== undefined && !finite(goal.lastProgressAt)) throw Error('Invalid goal checkpoint lastProgressAt');
+    if (goal.blockedSince !== undefined && !finite(goal.blockedSince)) throw Error('Invalid goal checkpoint blockedSince');
     if (goal.resumedAt !== undefined && !finite(goal.resumedAt)) throw Error('Invalid goal checkpoint resumedAt');
     if (goal.recheckHold !== undefined && typeof goal.recheckHold !== 'boolean') throw Error('Invalid goal hold');
     const delivery=goal.delivery;
@@ -164,6 +165,7 @@ export function restoreGoalCheckpoint(value: unknown, scope: GoalCheckpointScope
       ...(goal.signAnchor !== undefined ? { signAnchor: goal.signAnchor ? { ...goal.signAnchor, ...(goal.signAnchor.text ? { text: normalizeLegacyMcZhText(goal.signAnchor.text) } : {}) } : null } : {}),
       ...(goal.revisionStartedAt !== undefined ? { revisionStartedAt: goal.revisionStartedAt } : {}),
       ...(goal.lastProgressAt !== undefined ? { lastProgressAt: goal.lastProgressAt } : {}),
+      ...(goal.blockedSince !== undefined ? { blockedSince: goal.blockedSince } : {}),
       ...(goal.resumedAt !== undefined ? { resumedAt: goal.resumedAt } : {}),
       ...(goal.recheckHold && goal.status === 'blocked' ? { recheckHold: true } : {}),
       ...(delivery ? {delivery:{item:delivery.item,required:delivery.required}} : {}),

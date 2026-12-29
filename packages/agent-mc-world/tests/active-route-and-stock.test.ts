@@ -286,3 +286,59 @@ it('recalls only the exact scoped design at the approved anchor; a model handoff
     expect(read()).not.toContain('沿用蓝图');
   } finally { release(); r.close(); }
 });
+
+it('does not treat goods from a cache as proof of scouting a location',()=>{
+  const invalid={do:'从雪原落脚点(23,70,18)向周边探索',verify:{source:'inventory',item:'feather',count:'>=1'}};
+  const t:GoalTable={list:[]};
+  for (const [text,step] of [
+    ['寻找线索',invalid.do],
+    ['探索雪原周边，寻找动物和聚落','查看随身战利品'],
+    ['Scout the surrounding valley','Collect supplies'],
+    ['Gather resources','Survey the hillside'],
+    ['看一看','探查废弃矿井'],
+  ]){
+    expect(apply(t,{add:{text,plan:[{...invalid,do:step}]}}),step).toContain('现场探索');
+    expect(t.list).toHaveLength(0);
+  }
+  const plain={do:'从箱子取羽毛',verify:invalid.verify};
+  apply(t,{add:{text:'备料',plan:[plain]}});
+  const before=structuredClone(t);
+  const rejection=apply(t,{revise:{slot:1,expectedRevision:1,text:'探索荒野',reason:'新增一次考察',plan:[invalid]}});
+  expect(rejection).toContain('现场探索');
+  expect(t).toEqual(before);
+  const ctx:any={observedAt:1000,dimension:dim,realm:scope,world:{inventory:()=>new Map([['feather',4]])}};
+  const plan=t.list[0]!.plan;
+  expect(coordinateGoalPlan(plan,ctx).completed).toBe(1);
+  // A persisted, previously verified step still needs a valid predicate.
+  plan.steps[0]!.do=invalid.do;
+  expect(goalPlanSummary(plan).completed).toBe(0);
+  expect(coordinateGoalPlan(plan,ctx).ready).toBe(false);
+  expect(apply(t,{})).toContain('里程碑待复核');
+  expect(goalContinuityLine(goalAttention(t.list,2000))).toContain('先 revise');
+  expect(apply(t,{done:1})).toContain('现场探索');
+  expect(t.list).toHaveLength(1);
+  plan.steps[0]!.do=plain.do;
+  t.list[0]!.text='探索雪原';
+  expect(apply(t,{done:1})).toContain('现场探索');
+  expect(t.list).toHaveLength(1);
+});
+
+it('keeps provisioning, field sightings and site checks separate from stock evidence',()=>{
+  const supply={source:'inventory',item:'torch',count:'>=1'};
+  for(const prep of ['为探索雪原准备火把','探索前补给','取探索用物资','Prepare torches for exploring the valley','Prepare to scout',
+    '查看随身地图并选择探索方向','材料补齐（挖掘/探索矿洞/交易）','合成纸：探索仍无收获，改用库存']){
+    const t:GoalTable={list:[]};
+    apply(t,{add:{text:prep,plan:[{do:prep,verify:supply}]}});
+    expect(t.list,prep).toHaveLength(1);
+  }
+  const region=[[1,60,2],[7,64,9]];
+  for(const last of [
+    {do:'探索峡谷',verify:{source:'position',dimension:dim,region}},
+    {do:'探索峡谷',verify:[supply,{source:'entity',type:'sheep',count:'>=1',dimension:dim,region}]},
+    {do:'探索峡谷',judgment:'记下地形、地点与所见'},
+  ]){
+    const t:GoalTable={list:[]};
+    apply(t,{add:{text:'探索峡谷',plan:[{do:'带一根火把',verify:supply},last]}});
+    expect(t.list).toHaveLength(1);
+  }
+});

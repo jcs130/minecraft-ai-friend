@@ -9,6 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { MinecraftAgentClient, nullLogger } from '../src/client/index.ts';
 import { createMinecraftMcpServer } from '../src/mcp/server.ts';
+import { applyGoal } from '../core/goal-board.ts';
 import { goalAttention } from '../core/goal-attention.ts';
 
 const dirs: string[] = [];
@@ -312,6 +313,72 @@ it('does not infer deferral from a cancelled task mentioning a pause or a tempor
   for(const reason of ['重复目标，合并到其他槽位','撤销临时设施，原路线废弃','计划暂停站建设项目由委托人终止','任务不暂缓，永久撤销']){
     const w=world();await call(w,{add:{text:'Local plan',plan}});
     expect(await call(w,{drop:{slot:1,expectedRevision:1,reason}})).toContain(reason);
+    expect(w.goalsNow()).toHaveLength(0);
+  }
+});
+
+it('keeps a deferred objective and its revision across checkpoint reloads, regardless of the activity noun', async () => {
+  const dir=directory(), w=world(dir);
+  await call(w,{add:{text:'Gather supplies at the next stop',plan}});
+  await call(w,{block:{slot:1,reason:'Bridge inaccessible',kind:'other'}});
+  const before=structuredClone(w.goalsNow());
+  expect(before[0]).toMatchObject({status:'blocked',blockedSince:expect.any(Number)});
+  const scope={realm:'local', account:'test', agent:'a'};
+  const checkpoint=createGoalCheckpoint(scope,before);
+  const old=structuredClone(checkpoint);
+  delete old.goals[0]!.blockedSince;
+  expect(restoreGoalCheckpoint(old,scope)[0]?.blockedSince).toBeUndefined();
+  checkpoint.goals[0]!.blockedSince=Number.NaN;
+  expect(() => restoreGoalCheckpoint(checkpoint,scope)).toThrow('blockedSince');
+  const expectedRevision=before[0]!.revision!;
+  for (const reason of [
+    '物资采集暂缓，夜间危险，先避险',
+    '木桥修缮暂停。等队友到场',
+    '路面受阻，先转做其他事',
+    '天黑看不清，白天再探',
+    '缺少安全入口，明天再回来继续。',
+    '先不追了，以后经过附近再顺手采。',
+    '现在先搁置，之后再继续',
+    'Gathering deferred until morning.',
+    'Pause this for now and resume tomorrow.',
+  ]) {
+    const result=await call(w,{drop:{slot:1,expectedRevision,reason}});
+    expect(result,reason).toMatchObject({failed:true,text:expect.stringContaining('{"pause":1}')});
+    expect(w.goalsNow()).toEqual(before);
+  }
+  const restored=world(dir);
+  expect(restored.goalsNow()).toEqual(before.map(g=>({...g,recoveredAt:expect.any(Number)})));
+  await call(restored,{pause:{slot:1,reason:'Until the bridge is clear'}});
+  expect(restored.goalsNow()[0]?.status).toBe('paused');
+  await call(restored,{resume:1});
+  expect(restored.goalsNow()[0]?.status).not.toBe('paused');
+});
+
+it('checks the cancellation intent at mutation time even when a typed operation skips parsing', async () => {
+  const w=world();
+  await call(w,{add:{text:'Keep the crossing',plan}});
+  const table={list:w.goalsNow()};
+  const before=structuredClone(table.list);
+  const rejected=applyGoal(table, {kind:'drop',slot:1,confirmation:{expectedRevision:1,reason:'过河暂缓，先做别的'}},
+    {day:2,realTime:'2026-01-01T00:00:00Z',at:1});
+  expect(rejected).toContain('未撤销');
+  expect(table.list).toEqual(before);
+  const op={kind:'drop',slot:1,confirmation:{expectedRevision:1,reason:'Change of plans'}} as const;
+  table.list[0]!.status='blocked';
+  table.list[0]!.blockerKind='material_shortage';
+  const blocked=structuredClone(table.list);
+  const result=applyGoal(table,op,{day:2,realTime:'2026-01-01T00:00:03Z',at:3001});
+  expect(result).toContain('未撤销');
+  expect(table.list).toEqual(blocked);
+});
+
+it('still permits permanent cancellation and merging a duplicate despite earlier interruption', async () => {
+  for (const reason of ['先前采集暂停，委托人已明确取消','与 #2 重复，合并到 #2，明天再做','Previously deferred, now permanently cancelled']) {
+    const w=world();
+    await call(w,{add:{text:'A separate errand',plan}});
+    await call(w,{pause:1});
+    const expectedRevision=w.goalsNow()[0]!.revision!;
+    expect(await call(w,{drop:{slot:1,expectedRevision,reason}})).toContain(reason);
     expect(w.goalsNow()).toHaveLength(0);
   }
 });
