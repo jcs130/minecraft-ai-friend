@@ -981,16 +981,49 @@ export function inventorySpaceProofIssue(step: Pick<GoalPlanStep,'do'|'verify'>)
   return '减少物品数未必腾格，整叠移走才空出一格。用 verify:{source:"inventory",item:"free_slots",count:">=1"}，需新增空位时按当前空槽数加需求量填写。';
 }
 
-export function planSpaceProofIssue(plan: GoalPlan) {
-  for (const [i,step] of plan.steps.entries()) {
-    const issue=inventorySpaceProofIssue(step);
-    if (issue) return '第 '+(i+1)+' 步'+issue;
+type StockCheck = Pick<GoalPlanStep, 'do' | 'verify'>;
+
+const surveyMismatch = '背包或穿戴只证明持有，不能证明现场探索。到访用本世界 position + region，找生物用 entity + region；分开登记备料与探索。若只想取物，目标和步骤都写取物。';
+const onlyPersonalStock = (step: StockCheck) => !!step.verify?.length
+  && step.verify.every(p => p.source === 'inventory' || p.source === 'equipment');
+
+// Stock can come from any chest. Reject a plainly incompatible witness, but
+// never infer a destination, a species or a completed visit from prose.
+function fieldSurvey(text: string): boolean {
+  // Parenthesized alternatives describe possible ways to get the item.
+  // Preserve coordinates and a single explicit parenthesized instruction.
+  text = text.normalize('NFKC').replace(/\([^()]*\)/gu, value => /[/|]|或|任选|\bor\b/iu.test(value) ? ' ' : value);
+  const actions = /探索|探访|探查|勘察|踏勘|探路|侦察|\b(?:explor(?:e|ing)|survey(?:ing)?|scout(?:ing)?)\b/giu;
+  for (const match of text.matchAll(actions)) {
+    const before = text.slice(0, match.index).trimEnd();
+    const after = text.slice(match.index! + match[0].length).trimStart();
+    // The outing may just be the purpose of a supply or equipment step.
+    if (/(?:为|用于|以便|准备|备好|计划|无需|不必|取消|暂停|不再)(?:去|继续)?$|\b(?:for|before|prepare to|ready to|no need to)$/iu.test(before)) continue;
+    if (/^(?:前|用|所需|物资|装备|补给|准备|套装|方向|路线图|计划|建议|记录|笔记|日志|.{1,12}前(?:先|准备|备好|补充)|gear\b|supplies\b|equipment\b)/iu.test(after)) continue;
+    if (/^(?:仍|依旧|依然|后改|过但|未果)/u.test(after) || /(?:已|已经|此前|先前)$/u.test(before)) continue;
+    return true;
   }
+  return false;
 }
 
+function stockCheckIssue(step: StockCheck) {
+  return inventorySpaceProofIssue(step) ?? (onlyPersonalStock(step) && fieldSurvey(step.do) ? surveyMismatch : undefined);
+}
+
+export function planEvidenceIssue(plan: GoalPlan, title?: string): string | undefined {
+  for (const [i,step] of plan.steps.entries()) {
+    const issue=stockCheckIssue(step);
+    if (issue) return '第 '+(i+1)+' 步'+issue;
+  }
+  if (title && plan.steps.length && plan.steps.every(onlyPersonalStock) && fieldSurvey(title)) return surveyMismatch;
+}
+
+/** Compatibility for existing callers that checked the slot-space criterion. */
+export const planSpaceProofIssue = planEvidenceIssue;
+
 function evaluateGoalStep(step: GoalPlanStep, ctx: GoalProbeContext): GoalEvidence {
-  const slots = inventorySpaceProofIssue(step);
-  const results = slots ? [evidenceResult('bad',slots)] : incompleteBlockCheck(step)
+  const mismatch = stockCheckIssue(step);
+  const results = mismatch ? [evidenceResult('bad',mismatch)] : incompleteBlockCheck(step)
     ? [evidenceResult('bad','核验格数少于施工要求，修订为相应数量的方块读数或 path 连通核验')]
     : step.verify?.map((probe) => evaluateProbe(probe, ctx)) ?? [];
   const verdict: CheckVerdict = results.some((result) => result.verdict === 'error') ? 'error'
@@ -1053,7 +1086,7 @@ export function isPendingStepWithMetDependencies(plan: GoalPlan, stepIndex: numb
 }
 
 function countsAsProgress(step: GoalPlanStep) {
-  return step.state !== 'pending' && !incompleteBlockCheck(step) && !inventorySpaceProofIssue(step) && !judgmentNeedsReview(step);
+  return step.state !== 'pending' && !incompleteBlockCheck(step) && !stockCheckIssue(step) && !judgmentNeedsReview(step);
 }
 
 export function completedGoalSteps(plan: GoalPlan): number {
@@ -1725,7 +1758,7 @@ export function reopenGoalJudgment(
 }
 
 export function goalPlanDoneIssue(plan: GoalPlan): string | null {
-  const issue=planSpaceProofIssue(plan);
+  const issue=planEvidenceIssue(plan);
   if (issue) return issue;
   // Older persisted plans may already have an incomplete judgment. Do not
   // rewrite history or silently discard the outstanding work at close.

@@ -636,6 +636,8 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
 }): ToolDef {
   let subscribed: {id:string;run:string;role:string} | undefined;
   let prior: {revision:number;at:number} | undefined;
+  let owner: { id: string; run: string; role: string;
+    last?: { digest: string; revision: number; at: number; turn?: string } } | undefined;
   const resumeHint = 'Resume by ticket id. Omit run or use the top-level list run. A stored ticket run identifies the prior attempt.';
   const missingTicket = (staleResume=false) => ({
     failed: true as const,
@@ -695,6 +697,7 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
         const subscribe = (attemptRun: string) => {
           const attempt = { id, run: attemptRun, role: context.role };
           subscribed = attempt;
+          owner = attempt;
           prior = undefined;
           void worker.settled(id, attemptRun)
             .finally(() => {
@@ -755,7 +758,32 @@ export function createMinecraftTaskAgentTool(worker: MinecraftTaskWorker, option
               terminalNoRetry:true as const}};
           return {text,data:snapshot};
         }
-        return { text: JSON.stringify(snapshot), data: snapshot };
+        const text = JSON.stringify(snapshot);
+        // Only compact a second identical terminal read by the subscriber who
+        // started this attempt. A wait is always a full read. No result,
+        // request ids or evidence are discarded from the structured reply.
+        if ((action === 'status' || action === 'wait') && owner
+            && owner.id === id && owner.role === context.role && owner.run === snapshot.run
+            && owner.run === run && run === options.currentRun()) {
+          if (!snapshot.result || text.length <= 1024) {
+            owner.last = undefined;
+            return { text, data: snapshot };
+          }
+          const now = Date.now();
+          const digest = createHash('sha256').update(text).digest('hex');
+          const last = owner.last;
+          if (action === 'status' && last && last.turn === context.turnId && last.digest === digest && last.revision === worker.activityRevision
+              && last.at <= now && now - last.at < 10_000) {
+            const { summary, steps } = snapshot.result;
+            return { text: JSON.stringify({ id, run, status: snapshot.status, unchanged: true,
+              summary: capModelText(summary, 360, 'use wait for original'), stepCount: steps.length,
+              lastRequestId: steps.at(-1)?.requestId, delivery: 'Same result. Do not poll. Use wait once for full details.' }),
+              data: snapshot };
+          }
+          // Do not extend the window when the caller keeps polling.
+          owner.last = { digest, revision: worker.activityRevision, at: now, turn: context.turnId };
+        }
+        return { text, data: snapshot };
       } catch (error) {
         if(error instanceof TaskReferenceError)return missingTicket();
         if(error instanceof TaskAlreadyActiveError)return {

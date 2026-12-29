@@ -630,3 +630,49 @@ it('replaces the initial supply shortage in the decision conversation without re
     expect(turns[2].split('torch 16/4')).toHaveLength(2);
   } finally {spy.mockRestore();await close();}
 });
+
+it('compacts only repeated long terminal status text for the subscribing owner while keeping full original data',async()=>{
+  const id='scouting-trip',run='one', role='operator', ctx={role,log:nullLogger()};
+  const start={action:'start',goal:'inspect',id}, read={action:'status',id,run};
+  const active={id,run,status:'running',result:null};
+  const blocked={id,run,status:'blocked',result:{id,run,status:'blocked',summary:'A wall blocks the target',
+      steps:Array.from({length:18},(_,i)=>({tool:'look',requestId:'query-'+i,execution:{terminal:true,phase:'blocked',kind:'observation'}}))}};
+  let current:any=null;
+  const worker={activeTask:()=>current===active?current:null,status:()=>structuredClone(current),
+    start:()=>current=active,resume:()=>current=active,settled:async()=>blocked.result,
+    wait:async()=>structuredClone(current),get activityRevision(){return 1;}} as unknown as MinecraftTaskWorker;
+  const owner=createMinecraftTaskAgentTool(worker,{currentRun:()=>run,onSettled:()=>{}});
+  const reader=createMinecraftTaskAgentTool(worker,{currentRun:()=>run});
+  const invoke=async(tool=owner,who=role,action='status')=>await tool.handler({...read,action},{...ctx,role:who}) as any;
+  const clock=vi.spyOn(Date,'now').mockReturnValue(50000);
+  try{
+    await owner.handler(start,ctx);
+    current=blocked;
+    const first=await invoke(), repeated=await invoke();
+    expect(JSON.parse(first.text)).toEqual(blocked);
+    expect(repeated.data).toEqual(blocked);
+    expect(JSON.parse(repeated.text)).toMatchObject({id,run,status:'blocked',unchanged:true,
+      summary:blocked.result.summary,lastRequestId:'query-17'});
+    expect(repeated.text.length).toBeLessThan(first.text.length/2);
+    const moved = await owner.handler(read,{...ctx,turnId:'different'}) as any;
+    expect(JSON.parse(moved.text)).toEqual(blocked);
+    expect(JSON.parse((await invoke(reader)).text)).toEqual(blocked);
+    expect(JSON.parse((await invoke(owner,'someone-else')).text)).toEqual(blocked);
+    expect(JSON.parse((await invoke(owner,role,'wait')).text)).toEqual(blocked);
+    // A changed execution id with the same length must be returned immediately.
+    blocked.result.steps[0]!.requestId='other-0';
+    expect(JSON.parse((await invoke()).text)).toEqual(blocked);
+    clock.mockReturnValue(59000);
+    expect(JSON.parse((await invoke()).text).unchanged).toBe(true);
+    clock.mockReturnValue(60000);
+    expect(JSON.parse((await invoke()).text)).toEqual(blocked);
+    await owner.handler({...read,action:'resume'},ctx);
+    current=blocked;
+    expect(JSON.parse((await invoke()).text)).toEqual(blocked);
+    await owner.handler({...read,action:'resume'},ctx);
+    current=blocked;
+    expect(JSON.parse((await invoke(owner,role,'wait')).text)).toEqual(blocked);
+    expect(JSON.parse((await invoke()).text).unchanged).toBe(true);
+    expect(JSON.parse((await invoke(owner,role,'wait')).text)).toEqual(blocked);
+  }finally{clock.mockRestore();}
+});

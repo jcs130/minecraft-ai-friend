@@ -11,7 +11,7 @@ import { currentExploration, explorationSummary, matchesExplorationReceipt, sigh
 import { goalAttention } from './goal-attention.ts';
 import { isObservedAir, matchesObservedBlock } from './block-evidence.ts';
 import {
-  GOAL_PLAN_SCHEMA, evaluateGoalPath, planSpaceProofIssue, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  GOAL_PLAN_SCHEMA, evaluateGoalPath, planEvidenceIssue, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -140,7 +140,7 @@ type BlueprintNote = (key: string) => string | null;
 /** 一条目标怎么念,不带蓝图尾巴(蓝图事实自己占一句的地方用它) */
 function goalBody(g: MinecraftGoal): string {
   const plan = goalPlanSummary(g.plan);
-  const missingProof = roadPlanIssue(g.text,g.plan) ?? planSpaceProofIssue(g.plan);
+  const missingProof = roadPlanIssue(g.text,g.plan) ?? planEvidenceIssue(g.plan,g.text);
   const compactReason = g.blockerReason
     ? (g.blockerReason.length > 48 ? `${g.blockerReason.slice(0, 48)}…` : g.blockerReason)
     : '';
@@ -707,6 +707,7 @@ function renderGoalQuery(
       const anchorLine = g.signAnchor
         ? `  告示牌锚点: (${g.signAnchor.x},${g.signAnchor.y},${g.signAnchor.z}) [${g.signAnchor.dimension}]${g.signAnchor.text ? ` "${g.signAnchor.text}"` : ''}`
         : null;
+      const invalidProof = planEvidenceIssue(g.plan,g.text);
       const matLine = materialSummary?.(g) ?? null;
       return [
         head,
@@ -722,7 +723,7 @@ function renderGoalQuery(
             (step.state==='pending' && !g.blueprint && path.dimension===world && (g.status??'active')==='active' ? (separateWalkCheck(g.text,g.plan) ? '；'+walkCheckHint(path) : trailPlanHint(path)) : '') : '';
           const routeEvidence=path && step.evidence && 'results' in step.evidence
             ? step.evidence.results.find(r=>r.text.startsWith(path.is+' 路面 '))?.text : undefined;
-          const state = step.state === 'verified' ? '机械旁证符合'
+          const state = step.state === 'verified' ? (invalidProof ? '条件待复核' : '机械旁证符合')
             : judgmentNeedsReview(step) ? '原判断待重开'
             : step.state === 'judged' ? '已判断'
               : step.blocker ? `阻塞:${step.blocker.reason}` : '待完成';
@@ -940,7 +941,7 @@ export function applyGoal(
   }
   if (op.kind === 'add' || op.kind === 'revise') {
     // Standalone consumers can parse a request before a respawn.
-    const issue = goalRegionIssue(op.plan, world) ?? roadPlanIssue(op.text,op.plan) ?? planSpaceProofIssue(op.plan);
+    const issue = goalRegionIssue(op.plan, world) ?? roadPlanIssue(op.text,op.plan) ?? planEvidenceIssue(op.plan,op.text);
     if (issue) return '[mc_goal 失败] ' + issue;
   }
   if (op.kind === 'add') {
@@ -1173,7 +1174,7 @@ export function applyGoal(
   if (op.kind === 'milestone') {
     // Restored plans may predate physical checks. Do not award subjective
     // credit and only discover the missing verification on the final close.
-    const missingProof = roadPlanIssue(hit.text,hit.plan) ?? planSpaceProofIssue(hit.plan);
+    const missingProof = roadPlanIssue(hit.text,hit.plan) ?? planEvidenceIssue(hit.plan,hit.text);
     if (missingProof) return '判断未登记：先用 revise 修订原槽。'+missingProof;
     const prior = recordedMilestone(hit, op, world);
     if (prior) return prior;
@@ -1258,7 +1259,7 @@ export function applyGoal(
     return `这次重开 #${op.slot} 第 ${op.step}/${result.total} 项判断（${op.reason}）；进度回到 ${result.completed}/${result.total}。${PWSR_OVERNIGHT_NOTE}`;
   }
   if (op.kind === 'done') {
-    const pathIssue=roadPlanIssue(hit.text,hit.plan);
+    const pathIssue=roadPlanIssue(hit.text,hit.plan) ?? planEvidenceIssue(hit.plan,hit.text);
     if (pathIssue) return '#'+op.slot+' 还不能结案：'+pathIssue;
     for (const path of pathProbes(hit.plan)) {
       if (!world || !ctx || ctx.dimension!==world || path.dimension!==world)
