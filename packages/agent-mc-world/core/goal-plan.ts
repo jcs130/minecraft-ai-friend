@@ -1,4 +1,4 @@
-import { acquisitionValid, acquisitionPending, acquisitionRequest, type AcquisitionReceipt } from './goal-acquisition.ts';
+import { inventoryMinimum, acquisitionValid, acquisitionPending, acquisitionRequest, type AcquisitionReceipt } from './goal-acquisition.ts';
 import { incompleteBlockCheck, unresolvedConnection } from './goal-path.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
 import { attestedChange, type ProductionChange, type ProductionReport } from './goal-production.ts';
@@ -1392,13 +1392,11 @@ function shortageContradictsStep(step: GoalPlanStep, note: string): boolean {
   return state === 'short';
 }
 
-const INVENTORY_MINIMUM=/^(?:(?:自己(?:的)?|我的)?(随身|身上|背包(?:中|内|里)?)\s*(?:现?有\s*)?)?(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:的?数量|总数|实收数)?\s*(?:达到|至少|>=|≥|不少于)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?[.。]?$/u;
-
-/** A standalone personal threshold is useful even if the proposed route
- * involves a chest. This only supplies display data, never a pickup check. */
+/** An explicit current stock requirement can be displayed even if the route
+ * involves storage. Displaying a quantity is never proof of a pickup. */
 export function personalCountHint(judgment: string | null) {
-  const m = typeof judgment==='string' && INVENTORY_MINIMUM.exec(judgment.trim());
-  if (m && m[1]) return { label:m[2]!, required:Number(m[3]) };
+  const floor=inventoryMinimum(judgment);
+  if (floor?.personal) return {label:floor.label,required:floor.required};
 }
 
 /** Single read contract for held goals, active checkpoints and completion. */
@@ -1459,11 +1457,11 @@ export function goalSpaceText(gaps: ReturnType<typeof goalSpaceGaps>) {
  * Never infer it from a title, transfer, NPC objective or past report. */
 export function pickupThreshold(step:Pick<GoalPlanStep,'do'|'judgment'>) {
   if (!step.judgment || typeof step.do!=='string') return;
-  const hit = INVENTORY_MINIMUM.exec(carriedSpaceCriterion(step)?.item ?? step.judgment.trim());
+  const hit = inventoryMinimum(carriedSpaceCriterion(step)?.item ?? step.judgment);
   if (!hit || /他人|别人|同伴|队友|公会|箱|存储|仓库|仓储|领地|统计|估算|累计|合计|历史|交付|上交|递交|交易|提交|已用|消耗|放置|不需要|无需|不用|是否|记下|记录|如果|若|(?<![a-z])(?:total|deliver|deposit|store|trade|check)(?![a-z])/iu.test(step.do)) return;
-  const label=hit[2]!;
-  if(!hit[1] && !(step.do.includes(label) && /拾取|捡到|捡起|集齐|凑齐|凑足|收集|攒够|采集|拿到|备齐|备足|搜集|捡够/u.test(step.do))) return;
-  return {label,required:Number(hit[3])};
+  const {label,required}=hit;
+  if(!hit.personal && !(step.do.includes(label) && /拾取|捡到|捡起|集齐|凑齐|凑足|收集|攒够|采集|拿到|备齐|备足|搜集|捡够/u.test(step.do))) return;
+  return {label,required};
 }
 
 /** An admission of a numeric gap cannot be positive evidence. A newer
@@ -1587,7 +1585,8 @@ function judgmentIssue(step: GoalPlanStep, stepNumber: number, trimmed: string, 
   }
   if (!acquisitionValid(step,trimmed,receipt?.acquisition)) {
     const required=acquisitionRequest(step);
-    const missing=required?.via==='source' ? '需背包实有 '+required.item+' 或给出当前可见 '+required.block+' 的准确 [x,y,z]'
+    const missing=required?.via==='minimum' ? '需同世界已同步的随身 '+required.item+' ≥'+required.required+'。先核对物品 ID、光标和实收数量，不要重复提交说明'
+      : required?.via==='source' ? '需背包实有 '+required.item+' 或给出当前可见 '+required.block+' 的准确 [x,y,z]'
       : '需同世界本步的实测入包增量。等待同步，已有物资请直接核对库存，不要为补证重复攻击';
     return {ok:false,incomplete:true,error:'第 '+stepNumber+' 步缺实据，'+missing};
   }

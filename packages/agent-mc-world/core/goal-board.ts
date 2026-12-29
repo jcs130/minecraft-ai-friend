@@ -1,5 +1,5 @@
 import { overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
-import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisition } from './goal-acquisition.ts';
+import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisition, resolveInventoryLabel } from './goal-acquisition.ts';
 import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
 import { depositDiscrepancy, prepareDepositJudgment } from './goal-deposit.ts';
@@ -1200,6 +1200,11 @@ export function applyGoal(
     let acquisition;
     if (request && ctx && world && ctx.dimension===world) {
       let since=Math.max(hit.at, hit.revisionStartedAt??0, hit.recoveredAt??0, hit.resumedAt??0);
+      if (request.via==='minimum' && ctx.inventoryRegistry &&
+          !resolveInventoryLabel(ctx.inventoryRegistry,stockLabels(ctx.inventoryRegistry),request.item)) {
+        return '#'+op.slot+' 判断没登记。当前物品表无法唯一识别「'+request.item+
+          '」。先核对准确 ID，再用 revise 修订本步的 inventory 验收条件，不要重采或重交原说明。';
+      }
       if (request.via==='drop') for (const prior of hit.plan.steps) {
         const proof=prior.evidence && 'acquisition' in prior.evidence && prior.evidence.acquisition;
         if (proof && proof.via==='drop') since=Math.max(since,proof.observedAt+1);

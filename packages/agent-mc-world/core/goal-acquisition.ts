@@ -2,10 +2,16 @@ import type { GoalPlan, GoalProbeContext } from './goal-plan.ts';
 import type { ProductionReport } from './goal-production.ts';
 import { zhName, zhLegacyItemId } from './names.ts';
 
-function lookup(registry:Readonly<Record<string,unknown>>,labels:ReadonlyMap<string,string|null>,name:string) {
+function inventoryAlias(label:string) {
+  return label==='箭矢' ? 'arrow' : zhLegacyItemId(label);
+}
+
+/** A direct id or unique exact translation wins. Never use an alias to
+ * break a tie between registered names or infer a category of items. */
+export function resolveInventoryLabel(registry:Readonly<Record<string,unknown>>,labels:ReadonlyMap<string,string|null>,name:string) {
   if (Object.hasOwn(registry,name)) return name;
   if (labels.has(name)) return labels.get(name);
-  const alias=zhLegacyItemId(name);
+  const alias=inventoryAlias(name);
   return alias && Object.hasOwn(registry,alias) ? alias : undefined;
 }
 
@@ -45,7 +51,7 @@ function validDrop(step:Step,proof:DropReceipt|undefined):proof is DropReceipt {
   const names=dropRequest(step);
   return !!names && proof.items.length===names.length && new Set(proof.items.map(x=>x?.item)).size===names.length
     && proof.items.every((x,i)=>!!x && typeof x.item==='string' && /^[a-z][a-z0-9_]{1,63}$/u.test(x.item)
-      && (x.item===names[i] || zhName(x.item)===names[i] || zhLegacyItemId(names[i]!)===x.item)
+      && (x.item===names[i] || zhName(x.item)===names[i] || inventoryAlias(names[i]!)===x.item)
       && Number.isSafeInteger(x.before) && Number.isSafeInteger(x.after) && x.before>=0 && x.after>x.before);
 }
 
@@ -63,7 +69,7 @@ function observeDrop(step:Step, names:readonly string[], labels:ReadonlyMap<stri
   if (!registry || !ctx.productionReports || !Number.isFinite(since) || !Number.isFinite(now) || !ctx.dimension) return;
   const ids:string[]=[];
   for (const name of names) {
-    const id=lookup(registry,labels,name);
+    const id=resolveInventoryLabel(registry,labels,name);
     if (!id || ids.includes(id)) return;
     ids.push(id);
   }
@@ -95,12 +101,30 @@ function observeDrop(step:Step, names:readonly string[], labels:ReadonlyMap<stri
 
 type Source = {via:'item'; item:string; count:number} | {via:'block';block:string;at:[number,number,number]};
 export type AcquisitionReceipt = DropReceipt | (Source & { dimension:string; observedAt:number });
-type Request = {via:'drop';names:string[]} | {via:'source';item:string;block:string};
+type Request = {via:'drop';names:string[]} | {via:'source';item:string;block:string}
+  | {via:'minimum';item:string;required:number};
+
+/** One standalone personal floor, shared by the reservation, current
+ * read and receipt paths. Do not derive it from a goal title, arithmetic
+ * in a report, a container total, or a choice between two alternatives. */
+export function inventoryMinimum(judgment:string|null) {
+  if (!judgment || typeof judgment !== 'string') return;
+  const text=judgment.normalize('NFKC').trim().toLowerCase();
+  const prefix=/^(?:(?:自己(?:的)?|我的)?(?:随身|身上|背包[里中内]?)|mc_bag(?:\s*中)?|(?:my )?inventory\b)\s*(?:实测\s*)?(?:(?:现有|已有|持有|出现了?|有)\s*|(?:has|contains)\s+)?/u.exec(text);
+  const body=prefix ? text.slice(prefix[0].length) : text;
+  const match=/^(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*(?:的?数量|总数|实收数?)?\s*(?:且\s*)?(?:达到|至少|>=|≥|不少于|at least)\s*([1-9]\d{0,5})\s*(?:根|个|块|件|枚|份|张|颗|支|条|只|本)?[.。]?$/u.exec(body);
+  if (!match) return;
+  const label=match[1]!;
+  if (/^(?:空位|空格|剩余空[格位]|可用空[格位]|曾有|曾经|没有|不含|是否|上次|同伴|队友|他人|箱中|仓库|历史|累计|估算|总共|共有|至少|不需要|无需)|.[或与及和且]./u.test(label)) return;
+  return {label,required:Number(match[2]),personal:!!prefix};
+}
 
 /** Possession OR the observed position of one block. Do not equate one
  * with the other, and never infer a conversion, recipe or mining yield. */
 export function acquisitionRequest(step:Step):Request|undefined {
   if (!step.judgment || step.verify?.length) return;
+  const floor=inventoryMinimum(step.judgment);
+  if (floor?.personal) return {via:'minimum',item:floor.label,required:floor.required};
   const check=step.judgment.normalize('NFKC').trim().toLowerCase().replace(/[.。]$/u,'');
   const pair=/^(?:背包(?:中|里)?(?:出现|已有|有)|随身(?:已有|有))\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)\s*,?\s*或者?\s*(?:确认|定位|找到|记录|核实)\s*(?:minecraft:)?([a-z][a-z0-9_]{1,63}|[\u3400-\u9fff]{1,20}?)(?:的)?(?:位置|坐标)$/u.exec(check)
     ?? /^(?:have |hold )?(?:minecraft:)?([a-z][a-z0-9_]{1,63}) in (?:the )?inventory or (?:locate|confirm|record) (?:the (?:position|coordinates) of )?(?:minecraft:)?([a-z][a-z0-9_]{1,63})(?: (?:coordinates|location))?$/u.exec(check);
@@ -120,12 +144,12 @@ export function acquisitionValid(step:Step,note:string,r?:AcquisitionReceipt):bo
   if (!req) return r===undefined;
   if (!r || !Number.isSafeInteger(r.observedAt) || r.observedAt<0 || typeof r.dimension!=='string' || !r.dimension) return false;
   const named=(id:string,name:string)=>typeof id==='string' && /^[a-z][a-z0-9_]{1,63}$/u.test(id)
-    && (name===id || zhName(id)===name || zhLegacyItemId(name)===id);
+    && (name===id || zhName(id)===name || inventoryAlias(name)===id);
   if (req.via==='drop') {
     if (r.via!=='drop' || !validDrop(step,r)) return false;
   } else if (r.via==='item') {
-    if (!named(r.item,req.item) || !Number.isSafeInteger(r.count) || r.count<=0) return false;
-  } else if (r.via!=='block' || !named(r.block,req.block) || !Array.isArray(r.at) || r.at.length!==3 || !r.at.every(Number.isSafeInteger)) return false;
+    if (!named(r.item,req.item) || !Number.isSafeInteger(r.count) || r.count < (req.via==='minimum' ? req.required : 1)) return false;
+  } else if (req.via!=='source' || r.via!=='block' || !named(r.block,req.block) || !Array.isArray(r.at) || r.at.length!==3 || !r.at.every(Number.isSafeInteger)) return false;
   return note===acquisitionSummary(r);
 }
 
@@ -137,13 +161,15 @@ export function readAcquisition(step:Step,request:Request,note:string,ctx:GoalPr
     if (!items) return;
     return observeDrop(step,request.names,labels(items),ctx,since,now);
   }
-  const item=items && lookup(items,labels(items),request.item);
+  const item=items && resolveInventoryLabel(items,labels(items),request.item);
   if (item && !ctx.inventoryInFlight && ctx.cursorClear?.()===true && ctx.inventoryReady?.()===true
       && ctx.world.inventoryReady?.()!==false) {
     const count=ctx.world.inventory().get(item);
-    if (count && count>0 && Number.isSafeInteger(count)) return {via:'item',item,count,dimension,observedAt};
+    if (count && count >= (request.via==='minimum' ? request.required : 1) && Number.isSafeInteger(count))
+      return {via:'item',item,count,dimension,observedAt};
   }
-  const block=blocks && lookup(blocks,labels(blocks),request.block);
+  if (request.via==='minimum') return;
+  const block=blocks && resolveInventoryLabel(blocks,labels(blocks),request.block);
   if (!block || !ctx.visibleCell) return;
   const positions=Array.from(note.normalize('NFKC').matchAll(/(?:\[|\()\s*([+-]?\d{1,8})\s*,\s*([+-]?\d{1,5})\s*,\s*([+-]?\d{1,8})\s*(?:\]|\))/gu));
   if (positions.length!==1) return;

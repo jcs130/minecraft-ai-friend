@@ -1,4 +1,5 @@
 import {deliveryTarget, outstandingDelivery, pendingHandoffStock, stockLabels} from './goal-delivery.ts';
+import {resolveInventoryLabel} from './goal-acquisition.ts';
 import {materialOutput, naturalSearchLabel} from './goal-output.ts';
 import {zhName} from './names.ts';
 import {isNaturalLogName} from './navigation-stewardship.ts';
@@ -108,8 +109,8 @@ type Bill = (key:string) => readonly {item:string; need:number}[] | undefined;
 /** Only a literal inventory threshold can be checked this way. A storage
  * sample or an account of another action cannot prove a carried count. */
 export function carriedCriterion(judgment:string|null) {
-  const m = /^(?:背包中|mc_bag(?:\s*中)?)\s*(?:minecraft:)?([a-z][a-z0-9_]*)\s*(?:>=|≥|实收数达到)\s*(\d{1,5})[。.]?$/u.exec(judgment?.trim() ?? '');
-  return m && Number(m[2])>0 ? {item:m[1],required:Number(m[2])} : null;
+  const floor=personalCountHint(judgment);
+  return floor && /^[a-z][a-z0-9_]+$/u.test(floor.label) ? {item:floor.label,required:floor.required} : null;
 }
 
 /** Resolve only against the current client's registry. No approximate
@@ -118,15 +119,14 @@ export function pickupRequirement(step: MinecraftGoal['plan']['steps'][number], 
   if (!registry || step.verify?.length) return;
   const target=pickupThreshold(step);
   if (!target) return;
-  const item=Object.hasOwn(registry,target.label) ? target.label : stockLabels(registry).get(target.label);
+  const item=exactOutputItem(target.label,registry);
   if(item) return {item,required:target.required};
 }
 
 // Resolve the whole label once. Neither an ambiguous translation nor a
 // missing registry item is a zero count.
 function exactOutputItem(name:string, registry:Readonly<Record<string,unknown>>, labels = stockLabels(registry)) {
-  return Object.hasOwn(registry,name) ? name : labels.has(name) ? labels.get(name)
-    : name==='箭矢' && Object.hasOwn(registry,'arrow') ? 'arrow' : undefined;
+  return resolveInventoryLabel(registry,labels,name);
 }
 
 /** A positive bag count is necessary but not sufficient for 'acquire/craft X
@@ -588,7 +588,7 @@ export function heldInventoryChecks(goals: readonly MinecraftGoal[], ctx?: GoalP
       const threshold=personalCountHint(step.judgment);
       if (!threshold) continue;
       const {label,required}=threshold;
-      const item=Object.hasOwn(registry,label) ? label : stockLabels(registry).get(label);
+      const item=exactOutputItem(label,registry);
       if (!item) continue;
       carried ??= ctx.world.inventory();
       const n=carried.get(item) ?? 0;
