@@ -1,3 +1,4 @@
+import { installPavedSpace } from '../core/paved-space.ts';
 import { EventEmitter } from 'node:events';
 import { installWorldIdentity } from '../core/world-scope.ts';
 import { WorksBook } from '../core/works.ts';
@@ -134,7 +135,7 @@ describe('snow footing and workstation placement on snow/grass', () => {
     expect(standableCell(bot, { x: 1, y: 64, z: 0 })).toBe(false);
   });
 
-  it.each(['lower', 'same', 'no-floor', 'blocked', 'container', 'water'])('checks one-level recesses for a station without removing any block (%s)', async mode => {
+  it.each(['lower', 'same', 'road', 'no-floor', 'blocked', 'container', 'water'])('checks one-level recesses for a station without removing any block (%s)', async mode => {
     const blocks = new Map<string, any>();
     for (let x = -2; x <= 2; x++) for (let z = -2; z <= 2; z++) for (let y = 61; y <= 67; y++) {
       let name = x === 0 && z === 0 && y === 63 ? 'oak_planks' : 'air';
@@ -143,7 +144,7 @@ describe('snow footing and workstation placement on snow/grass', () => {
         if (y === 64 && mode === 'blocked') name = 'stone';
         if (y === 63 && mode === 'water') name = 'water';
       }
-      if (mode === 'same' && x === -1 && z === 0 && y <= 63) name = 'stone';
+      if ((mode === 'same' || mode === 'road') && x === -1 && z === 0 && y <= 63) name = 'stone';
       blocks.set(`${x},${y},${z}`, makeCell(name, x, y, z, name === "water" ? { boundingBox: "empty", shapes: [] } : undefined));
     }
     const tableItem = { name: 'crafting_table', type: 99, count: 1 };
@@ -161,9 +162,14 @@ describe('snow footing and workstation placement on snow/grass', () => {
       }),
     };
     bot.dig = vi.fn();
+    if (mode==='road') {
+      const site:any={key:'lane',versionId:'v1',startedAt:1,pavedTrail:true,anchor:[-1,63,0],
+        blueprint:{size_xyz:[1,1,2],layers:[[['cobblestone'],['cobblestone']]],site_mode:'retrofit'}};
+      installPavedSpace(bot,()=>({desk:{get:()=>site,keys:()=>['lane']},paths:[]}));
+    }
     const work = placeBlockNearby(bot, 'crafting_table', { taskId: 1, aborted: () => false } as unknown as SkillContext, false, CRAFTING_STATION);
-    if (mode === 'lower' || mode === 'same') {
-      expect(await work).toMatchObject({ name: 'crafting_table', x: mode === 'lower' ? 1 : -1, y: mode === 'lower' ? 63 : 64 });
+    if (mode === 'lower' || mode === 'road' || mode === 'same') {
+      expect(await work).toMatchObject({ name: 'crafting_table', x: mode !== 'same' ? 1 : -1, y: mode !== 'same' ? 63 : 64 });
       expect(bot.placeBlock).toHaveBeenCalledTimes(1);
     } else {
       await expect(work).rejects.toThrow(/保留地板/);

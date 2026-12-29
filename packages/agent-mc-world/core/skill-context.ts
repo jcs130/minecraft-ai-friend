@@ -114,6 +114,7 @@ export interface BlueprintSite {
   /** null 表示只完成了初探，尚未动工；旧施工面可省略。 */
   startedAt?: number | null;
   protectExisting?: boolean;
+  pavedTrail?: true;
 }
 
 export interface BlueprintSurvey {

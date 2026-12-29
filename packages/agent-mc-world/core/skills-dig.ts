@@ -3,6 +3,7 @@
  *
  * 通道以走得通为终态判据,不以挖够格数为准。
  */
+import { pavingConflict } from './paved-space.ts';
 import type { Bot } from 'mineflayer';
 import pathfinderPkg from 'mineflayer-pathfinder';
 import { type SkillCall } from './skills.ts';
@@ -201,6 +202,8 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   };
   const preserveStructure = (block: NonNullable<ReturnType<Bot['blockAt']>>) => {
     const removingStorage = call.storage === 'remove' && isStorageBlock(block.name);
+    if (pavingConflict(bot,'break',block.position,block.name))
+      return { at: block.position, name: block.name, role: 'material' as const };
     // 区域开挖不能用 built:remove 一次抹掉绑定工地；单格显式拆改仍可用。
     if (!ctx.clearing && (call.built !== 'remove' || cells.length > 1) && !removingStorage && isBoundBlueprintProtectedCell(block.position)) {
       return { at: block.position, name: block.name, role: 'material' as const };
@@ -334,11 +337,12 @@ export async function skillExcavate(bot: Bot, call: Extract<SkillCall, { skill: 
   const recordPreserved = (value: NonNullable<ReturnType<typeof preserveStructure>>, cell?: Cell) => {
     preserved++;
     if (!preservedExample) {
-      preservedExample = structureProtectionNote(value);
+      const pavement=pavingConflict(bot,'break',value.at,value.name);
+      preservedExample = pavement ?? structureProtectionNote(value);
       const isAttachedFixture = value.role === 'fixture-above' || value.role === 'fixture-attached';
       preservedCell = isAttachedFixture ? value.at : (cell ?? value.at);
       const targetName = isAttachedFixture ? value.name : (cell ? (blockAtCell(bot, cell)?.name ?? value.name) : value.name);
-      preservedCanOptIn = !isStorageBlock(targetName) && !isSpawnAnchorBlock(targetName);
+      preservedCanOptIn = !pavement && !isStorageBlock(targetName) && !isSpawnAnchorBlock(targetName);
     }
     return 'skipped' as const;
   };
@@ -1006,6 +1010,8 @@ export async function skillTunnel(bot: Bot, call: Extract<SkillCall, { skill: 't
     if (b.boundingBox !== 'block') return;
     const permission = breakPermissionNote(bot, b);
     if (permission) stop(permission);
+    const pavement=pavingConflict(bot,'break',b.position,b.name);
+    if (pavement) return stop(pavement,'protection-denied');
     const preservation = structureProtectionEvidence(bot, b);
     const ownTunnelWork = preservation !== null
       && (preservation.role === 'material' || preservation.role === 'built-log')

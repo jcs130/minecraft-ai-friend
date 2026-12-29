@@ -1,4 +1,4 @@
-import { overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
+import { legacyWalkContract, overlapsPath, pathConflict, separateWalkCheck, walkCheckHint, pathContract, pathProbes, lostPathProbe, deferredSurvey, roadPlanIssue, trailPlanHint } from './goal-path.ts';
 import { acquisitionRequest, acquisitionSummary, acquisitionPending, readAcquisition, resolveInventoryLabel } from './goal-acquisition.ts';
 import { attestedChange, observedProduction, productionRequest } from './goal-production.ts';
 import { harvestClaimIssue, harvestScope } from './goal-harvest.ts';
@@ -690,6 +690,7 @@ function renderGoalQuery(
   note?: BlueprintNote,
   world?: string | null,
   materialSummary?: (g: MinecraftGoal) => string | null,
+  boundHint?: GoalProbeContext['boundTrailHint'],
 ): string {
   if (list.length === 0) {
     return `暂态里一条目标都没有(${GOAL_SLOTS} 格全空)。`
@@ -710,18 +711,23 @@ function renderGoalQuery(
         : null;
       const invalidProof = planEvidenceIssue(g.plan,g.text);
       const matLine = materialSummary?.(g) ?? null;
+      const walk=legacyWalkContract(g,list,world);
       return [
         head,
         ...(refs.length ? [`  归属标识: ${refs.join(', ')}`] : []),
         ...(anchorLine ? [anchorLine] : []),
+        ...(walk ? ['  仅修订本项验走步骤 verify='+JSON.stringify(walk)+'，替换该步 judgment。未自动改计划或计进度。'] : []),
         ...(matLine ? [`  ${matLine}`] : []),
         ...[explorationSummary(g, world, 'board')].filter(Boolean),
         ...(g.recoveredAt === undefined ? [] : [`  意图恢复自 ${new Date(g.recoveredAt).toISOString()}；历史判断保留，机械条件重新现读，未重放动作。`]),
         ...g.plan.steps.map((step, index) => {
           const paths=step.verify?.filter(p=>p.source==='path') ?? [];
           const path=paths[0];
+          const guide=path && step.state==='pending' && !g.blueprint && path.dimension===world && g.status!=='paused';
+          const blocked=g.status==='blocked' || !!step.blocker;
+          const bound=guide ? boundHint?.(path,blocked) : undefined;
           const binding=path ? ' · '+paths.map(pathContract).join('；') +
-            (step.state==='pending' && !g.blueprint && path.dimension===world && (g.status??'active')==='active' ? (separateWalkCheck(g.text,g.plan) ? '；'+walkCheckHint(path) : trailPlanHint(path)) : '') : '';
+            (guide ? (bound ? '；'+bound : blocked ? '' : separateWalkCheck(g.text,g.plan) ? '；'+walkCheckHint(path) : trailPlanHint(path)) : '') : '';
           const routeEvidence=path && step.evidence && 'results' in step.evidence
             ? step.evidence.results.find(r=>r.text.startsWith(path.is+' 路面 '))?.text : undefined;
           const state = step.state === 'verified' ? (invalidProof ? '条件待复核' : '机械旁证符合')
@@ -963,7 +969,7 @@ export function applyGoal(
   if (op.kind === 'query') {
     onAccepted?.();
     if (op.sightings!=null) return goalSightings(table,op.sightings,world);
-    return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary);
+    return renderGoalQuery(goalInventoryView(table.list, ctx), stamp.at, note, world, materialSummary, ctx?.boundTrailHint);
   }
   if (op.kind === 'add' || op.kind === 'revise') {
     // Standalone consumers can parse a request before a respawn.
@@ -1034,7 +1040,17 @@ export function applyGoal(
       && !hit.structureId && !op.structureId ? deferredSurvey(hit, op.text, op.plan, world) : undefined;
     if (lostPath && !audit) return '#'+op.slot+' 未修订：须保留原世界、两端、铺材和最低格数的连通核验，约定验走时保留方向和 walk。原步骤 verify='
       +JSON.stringify(lostPath)+'。可直接按原计划施工；延长路段另加一步，勿替换原段。';
-    const conflict=table.list.find(g=>g!==hit && overlapsPath(g.plan,op.plan,hit.plan));
+    const paths=pathProbes(op.plan);
+    const upgrade=legacyWalkContract(hit,table.list,world);
+    const walk=paths[0];
+    const strengthens=upgrade && paths.length===1 && walk?.walk && !op.blueprint && !op.projectId && !op.siteId &&
+      !op.structureId && !op.progress && !op.restartAttempt && !op.target &&
+      walk.dimension===upgrade.dimension && walk.is===upgrade.is && walk.minCells>=upgrade.minCells &&
+      walk.at.join()===upgrade.at.join() && walk.to.join()===upgrade.to.join();
+    if (upgrade && !strengthens) return '#'+op.slot+' 未修订：旧项仍承诺逐格验走，需保留原段并补 verify='+
+      JSON.stringify(upgrade)+'。其他地点的工作另立目标，不覆盖原项。';
+    const conflict=table.list.find(g=>g!==hit && overlapsPath(g.plan,op.plan,hit.plan) &&
+      !(strengthens && !pathConflict(g.plan,op.plan,walk)));
     if (conflict) return '#'+op.slot+' 未修订：两端已在 #'+conflict.slot+' 登记，别把另一项目的路段加进来。';
     const lost=lostBlockCheck(hit,op);
     if (lost) return `#${op.slot} 未修订：第${lost.step}步仍需核对 ${lost.block.is}。position 只核对本人到达，不能证明方块。换位置请保留 source:"block" 和 is，用实测格更新 at。若只改为赶路，请同步改写步骤。`;

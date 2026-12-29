@@ -1,3 +1,7 @@
+import { roadNoteConflict } from '../core/path-claims.ts';
+import { reserveCarriedPathMaterials } from '../core/goal-materials.ts';
+import { goalSurplusIssue } from '../core/skills-container.ts';
+import { boundTrailHint, measuredPavingGaps, reviewPavementPatch } from '../core/paved-route.ts';
 import type { Bot } from 'mineflayer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { installWorldIdentity } from '../core/world-scope.ts';
@@ -118,5 +122,93 @@ it('offers the exact starting feet and binds the subsequent walk to the requeste
     expect(t.bot.entity.onGround).toBe(true);
     expect(await t.run({at:slope[0]})).toMatchObject({arrived:true,landed:slope.length});
     expect(t.check().verdict).toBe('ok');
+  } finally {t.close();}
+});
+
+it('holds only witnessed holes on a blocked path and releases the stock after repair, pause, world or plan change',async()=>{
+  const t=hill([[0,63,0],[1,64,0],[2,64,0]]);
+  try {
+    const desk={get:()=>t.site,keys:()=>['trail']};
+    t.site.startedAt=10;
+    const step={state:'pending',verify:[t.probe],blocker:{reason:'uncertain'}};
+    const g={slot:1,status:'blocked',plan:{steps:[step]}} as any;
+    const stacks=[{name:material,count:27}];
+    const measure=(probe:PathProbe)=>measuredPavingGaps(t.bot,()=>desk,probe);
+    const rows=(reserve=true)=>{
+      const list:Parameters<typeof reserveCarriedPathMaterials>[0]=[];
+      reserveCarriedPathMaterials(list,[g,{...g,slot:2}],dimension,{[material]:{stackSize:64}},reserve?stacks:[],measure,reserve);
+      return list;
+    };
+    t.h.set(1,64,0,'air');
+    expect(rows()).toEqual([]); // no clairvoyant holds
+    await expect(t.run()).rejects.toThrow(/路面/);
+    t.bot.entity.position.set(50,65,0);
+    expect(boundTrailHint(t.bot,desk,t.probe,false,true)).toContain('上次见路面 [1,64,0]');
+    expect(rows()).toEqual([{item:material,required:1,slots:[1,2]}]);
+    expect(rows(false)).toEqual(rows()); // also when there's nothing in the bag
+    const floor={materialFloor:()=>rows()[0]?.required??0};
+    expect(goalSurplusIssue(stacks,27,floor)).toBeTruthy();
+    expect(goalSurplusIssue(stacks,26,floor)).toBeNull();
+    g.status='paused';expect(rows()).toEqual([]);g.status='blocked';
+    step.state='verified';expect(rows()).toEqual([]);step.state='pending';
+    expect(measure({...t.probe,dimension:'test:other'})).toEqual([]);
+    t.site.versionId='v2';expect(rows()).toEqual([]);t.site.versionId='v1';
+    const read=t.bot.blockAt;
+    t.bot.blockAt=()=>null as never;
+    expect(rows()[0]?.required).toBe(1); // moving too far to see it is not evidence of a fix
+    t.bot.blockAt=read;
+    t.h.set(1,64,0,material);
+    expect(rows()).toEqual([]);
+    t.bot.entity.position.set(.5,64,.5);
+    t.h.set(1,64,0,'air');
+    expect(rows()).toEqual([]);
+    expect(boundTrailHint(t.bot,desk,t.probe)).toContain('应为');
+    expect(rows()).toHaveLength(1);
+    vi.setSystemTime(Date.now()+1_800_000);
+    expect(rows()).toEqual([]);
+    expect(boundTrailHint(t.bot,desk,t.probe)).toContain('应为');
+    expect(rows()).toHaveLength(1);
+    t.h.bot._client.emit('respawn',{worldName:'test:other'});
+    t.h.bot._client.emit('respawn',{worldName:dimension});
+    expect(rows()).toEqual([]);
+  } finally {t.close();}
+});
+
+it('points at missing paving above a lower block without calling it a repair or a completed walk',async()=>{
+  const t=hill([[0,63,0],[1,64,0],[2,64,0]]);
+  try {
+    t.site.startedAt=10;
+    const desk={get:()=>t.site,keys:()=>['trail']};
+    const g={slot:3,text:'repair walkway',plan:{steps:[]}} as any;
+    expect(walkingPlanHint(g,t.probe,desk)).toContain('follow_route');
+    expect(boundTrailHint(t.bot,desk,t.probe)).toContain('goto exact:true');
+    await expect(t.run({at:[0,64,0]})).rejects.toThrow(/路面 \[0,63,0\].*脚位/);
+    await vi.advanceTimersByTimeAsync(200);
+    t.h.set(1,63,0,material);
+    t.h.set(1,64,0,'air');
+    expect(boundTrailHint(t.bot,desk,t.probe)).toMatch(/第2格.*1,64,0.*支撑/);
+    const review=(content:string,writing=true)=>{
+      const note={summary:'石路缺口已补，另行核对',content,source:{kind:'observation'}};
+      return roadNoteConflict(note,writing,[{plan:{steps:[{verify:[t.probe]}]}}] as any,dimension,
+        ()=>{throw Error('unexpected inspection')},undefined,(p,coords,w)=>reviewPavementPatch(t.bot,desk,p,coords,w));
+    };
+    expect(review('补回 (1,63,0)')).toContain('未写入');
+    expect(review('材料放在 (0,64,0)，位于 (0,63,0) 上方')).toContain('脚位');
+    expect(review('放在 (0,63,0)，脚位 (0,64,0)')).toBeUndefined();
+    expect(review('补回 (1,65,0)',false)).toContain('待复核');
+    expect(review('补回 (1,64,0)')).toContain('支撑');
+    expect(review('补回 (8,64,0)')).toBeUndefined();
+    expect(boundTrailHint(t.bot,desk,t.probe,true)).toContain('路面');
+    await expect(t.run()).rejects.toThrow(/路面 \[1,64,0\].*支撑/);
+    await vi.advanceTimersByTimeAsync(200);
+    t.h.set(1,64,0,material);
+    t.h.set(1,65,0,'crafting_table');
+    await expect(t.run()).rejects.toThrow(/净空.*crafting_table/);
+    expect(t.walkedTrail).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    t.h.set(1,65,0,'air');
+    expect(review('补回 (1,64,0)')).toBeUndefined();
+    expect(boundTrailHint(t.bot,desk,t.probe,true)).toBeUndefined();
+    expect(await t.run()).toMatchObject({arrived:true,landed:3});
   } finally {t.close();}
 });

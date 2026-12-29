@@ -39,8 +39,9 @@ import { inspectGoalPath, loadedSurfaceReader } from './path-sight.ts';
 import { PathSurvey, type PathProbe } from './path-proof.ts';
 import { passageContract, PassageTracker } from './goal-passage.ts';
 import { roadNoteConflict, type RoadNoteReview } from './path-claims.ts';
-import { walkingPlanHint } from './paved-route.ts';
-import { walkCheckHint } from './goal-path.ts';
+import { boundTrailHint, hasRecentPavingGap, measuredPavingGaps, reviewPavementPatch, walkingPlanHint } from './paved-route.ts';
+import { pathProbes, walkCheckHint } from './goal-path.ts';
+import { installPavedSpace, matchingPavement } from './paved-space.ts';
 import { observationView, observedEntity, configureObservationPolicy } from './perception-sight.ts';
 import {JourneyObserver,journeyOpportunityText,type JourneyCue} from './journey.ts';
 import {
@@ -4501,7 +4502,7 @@ export class MinecraftWorld implements World {
       // 成果登记的垫脚过滤:维度在这里合上,寻路器只问「这一格算不算」
       workCell: (x, y, z) => this.works.has(this.bridge?.bot?.game?.dimension ?? 'overworld', x, y, z),
       showTempo: () => this.showTempo(),
-      onBotCreated: (bot) => { installHealthSources(bot); installEntityNativeState(bot); configureObservationPolicy(bot,()=>this.cfg.perception);
+      onBotCreated: (bot) => { this.protectPavement(bot); installHealthSources(bot); installEntityNativeState(bot); configureObservationPolicy(bot,()=>this.cfg.perception);
         if (this.cfg.serverSafety?.worldRestriction)
           setNativeBodyRestriction(bot, () => this.restrictedWorld(bot));
         configureNpcThreatPolicy(bot, `${this.cfg.fakeHost || this.cfg.host}:${this.cfg.port}`, () => this.cfg.perception?.npcThreatAnchors);
@@ -6387,14 +6388,15 @@ export class MinecraftWorld implements World {
     // stacks. Never freeze today's wood species into the revision's bill.
     const hasPlankCheck=(withStorage || mode==='reserve') && goals.some(g=>g.status!=='paused' && g.plan?.steps.some(s=>s.state==='pending'
       && s.verify?.some(p=>p.source==='inventory' && p.item==='planks' && p.count.op!=='<=')));
-    const holdPath=mode==='reserve' && goals.some(g=>g.plan?.steps.some(s=>s.verify?.some(p=>p.source==='path')));
+    const holdPath=(mode==='reserve' || hasRecentPavingGap(bot)) && goals.some(g=>g.plan?.steps.some(s=>s.verify?.some(p=>p.source==='path')));
     if (!needs.length && !groups.length && !hasPlankCheck && !holdPath) return [];
     // ChestBook keys are scoped by actual realm and then the protocol dimension.
     // No disk reads or container opens on this path.
     const stacks = win.items();
     const stock = withStorage ? this.recentMaterialStock() : [];
     if (hasPlankCheck) reserveMeasuredPlanks(needs,goals,registeredPlanks(bot),stacks,stock);
-    if (holdPath) reserveCarriedPathMaterials(needs,goals,worldDimensionOf(bot),bot.registry.itemsByName,stacks);
+    if (holdPath) reserveCarriedPathMaterials(needs,goals,worldDimensionOf(bot),bot.registry.itemsByName,stacks,
+      p=>measuredPavingGaps(bot,()=>this.blueprintDesk(),p),mode==='reserve');
     for (const ids of groups) {
       const valid = ids.filter(id => Object.hasOwn(bot.registry.itemsByName, id));
       const item = valid.find(id => stacks.some(s => s.name === id && s.count > 0))
@@ -10800,6 +10802,13 @@ export class MinecraftWorld implements World {
   private goalPassages?: PassageTracker;
   private lastWalkAdvice?: {key:string; until:number};
 
+  private currentTrailHint(bot:Bot, probe:PathProbe, issueOnly=false, blocked=false) {
+    if (this.bridge?.bot!==bot || !this.bridge.connected || !this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() ||
+        this.blueprints?.realm!==this.goalLoadedRealm || this.blueprints.dimension!==normalizeDimension(bot.game?.dimension) ||
+        !readWorldIdentity(bot).key || worldDimensionOf(bot)!==probe.dimension) return;
+    return boundTrailHint(bot,this.blueprintDesk(),probe,issueOnly,blocked);
+  }
+
   private walkAdvice(bot:Bot, goal:MinecraftGoal, probe:PathProbe):string {
     if (!this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() ||
         this.blueprints?.realm!==this.goalLoadedRealm ||
@@ -10837,24 +10846,33 @@ export class MinecraftWorld implements World {
       if (this.bridge?.bot!==bot || !this.bridge.connected || readWorldIdentity(bot).revision!==epoch ||
           this.explorationScope(bot)!==scope) return {verdict:'unknown',text:'连接或世界已变，重新核对。'};
       return inspectGoalPath(this.pathSurvey ??= new PathSurvey(),scope,bot,probe);
-    }, (goal,p)=>this.walkAdvice(bot,goal,p));
+    }, (goal,p)=>this.walkAdvice(bot,goal,p), (p,coords,writing)=>{
+      if (!this.bridge?.connected || this.bridge.bot!==bot || this.explorationScope(bot)!==scope ||
+          readWorldIdentity(bot).revision!==epoch || this.blueprints?.realm!==this.realmKey() ||
+          this.blueprints.dimension!==normalizeDimension(bot.game?.dimension)) return;
+      return reviewPavementPatch(bot,this.blueprintDesk(),p,coords,writing);
+    });
   }
 
-  private nearbyWalkAdvice(bot:Bot):string {
+  private nearbyWalkAdvice(bot:Bot, repair=false):string {
     if (!this.goalLoadedRealm || this.goalLoadedRealm!==this.realmKey() || !readWorldIdentity(bot).key ||
         this.combat?.active || this.reflexes?.environmentOwnerKind) return '';
     const at=bot.entity.position;
     for (const g of this.goalTable().list) {
-      if ((g.status??'active')!=='active' || g.recheckHold) continue;
+      if (g.recheckHold || ((g.status??'active')!=='active' && !(repair && g.status==='blocked'))) continue;
       const step=g.plan.steps.find(s=>s.state==='pending');
-      const p=step?.verify?.find(v=>v.source==='path'&&v.walk);
-      if (p?.source!=='path'||p.dimension!==worldDimensionOf(bot)||step?.blocker||
-          Math.hypot(at.x-p.at[0],at.y-p.at[1],at.z-p.at[2])>36) continue;
-      const key=JSON.stringify([this.explorationScope(bot),g.slot,g.revision,p.at,p.to]);
+      const p=repair ? pathProbes(g.plan).find(p=>p.dimension===worldDimensionOf(bot)) :
+        step?.verify?.find(v=>v.source==='path');
+      if (p?.source!=='path'||p.dimension!==worldDimensionOf(bot)||(!repair && step?.blocker)||
+          (!repair && Math.hypot(at.x-p.at[0],at.y-p.at[1],at.z-p.at[2])>36)) continue;
+      const key=JSON.stringify([this.explorationScope(bot),g.slot,g.revision,p.at,p.to,repair]);
       const now=Date.now();
       if (this.lastWalkAdvice?.key===key && now<this.lastWalkAdvice.until) return '';
+      const guide=repair ? this.currentTrailHint(bot,p,true) :
+        this.currentTrailHint(bot,p) ?? (p.walk ? this.walkAdvice(bot,g,p) : undefined);
+      if (!guide) continue;
       this.lastWalkAdvice={key,until:now+120_000};
-      return this.walkAdvice(bot,g,p);
+      return guide;
     }
     return '';
   }
@@ -10877,6 +10895,7 @@ export class MinecraftWorld implements World {
       productionReports: () => this.taskReadouts.values(),
       mayReadLatePickup: () => !!this.executor && !this.executor.status().running && !this.methods?.current
         && !this.combat?.active && !this.reflexes?.environmentOwnerKind,
+      boundTrailHint: (probe,blocked)=>this.currentTrailHint(bot,probe,false,blocked),
       pathProof: probe=>inspectGoalPath(this.pathSurvey ??= new PathSurvey(),this.explorationScope(bot),bot,probe),
       passage: step=>this.goalPassages?.read(this.explorationScope(bot),step),
       inventoryRegistry: bot.registry?.itemsByName,
@@ -11183,7 +11202,7 @@ export class MinecraftWorld implements World {
         meta:{blueprintPlan:{...planned.stats,key:old.key,recommendedAnchor:anchor,reused:true}},
       };
     }
-    const promoted = this.blueprintPromote(prepared.draft);
+    const promoted = this.blueprintPromote(prepared.draft,undefined,req.kind==='road' && req.width===1);
     if (!promoted.ok) return { text: promoted.receipt, failed: true };
     remember(promoted.design.key,promoted.design.versionId);
     this.plannedAnchors.set(req.key, [...anchor]);
@@ -11956,6 +11975,20 @@ export class MinecraftWorld implements World {
     return out;
   }
 
+  // Read loaded designs and contracts only. No disk reload, goal advance,
+  // writes or world inspection on the synchronous placement/dig hot path.
+  private protectPavement(bot:Bot) {
+    installPavedSpace(bot,()=>{
+      if (!this.bridge?.connected || this.bridge.bot!==bot || !readWorldIdentity(bot).key) return;
+      const book=this.blueprints, realm=this.realmKey();
+      if (!realm || book.realm!==realm || book.dimension!==normalizeDimension(bot.game?.dimension)) return;
+      const world=worldDimensionOf(bot);
+      const paths=this.goalLoadedRealm===realm
+        ? this.goals().list.flatMap(g=>pathProbes(g.plan).filter(p=>p.dimension===world)) : [];
+      return {desk:this.blueprintDesk(),paths};
+    });
+  }
+
   /** 执行器那一侧的蓝图取用面(照 spawnAnchor 的接法:World 持有,技能只读+写游标) */
   protected blueprintDesk(): BlueprintDesk {
     const book = this.blueprints;
@@ -11979,14 +12012,19 @@ export class MinecraftWorld implements World {
           cursor: bound?.cursor ?? 0,
           survey: bound?.survey ?? null,
           startedAt: bound?.startedAt ?? null,
+          ...(design.pavedTrail ? {pavedTrail:true as const} : {}),
           ...(bound?.protectExisting ? { protectExisting: true } : {}),
         };
       },
       keys: () => this.blueprints.keys(),
       walkedTrail:(cells,material)=>{
         const bot=this.bridge?.bot;
-        if (current() && realm && bot && this.bridge?.connected)
-          (this.pathSurvey??=new PathSurvey()).recordWalk(this.explorationScope(bot),cells,material,loadedSurfaceReader(bot));
+        if (!current() || !realm || !bot || !this.bridge?.connected || cells.length<2) return;
+        (this.pathSurvey??=new PathSurvey()).recordWalk(this.explorationScope(bot),cells,material,loadedSurfaceReader(bot));
+        const route=matchingPavement(this.blueprintDesk(),{source:'path',at:cells[0]!,to:cells.at(-1)!,
+          minCells:cells.length,is:material,dimension:worldDimensionOf(bot)});
+        if (route?.anchor && route.versionId && !route.pavedTrail)
+          book.rememberPavedTrail(route.key,route.versionId,route.anchor);
       },
       activeKey: () => this.activeBlueprintKey(),
       recentBuildKey: () => current() ? this.activeBuildingBlueprintKey : null,
@@ -12418,6 +12456,7 @@ export class MinecraftWorld implements World {
   protected blueprintPromote(
     draft: BlueprintReadyDraft,
     expected: { generation: number; versionId: string | null } | undefined = undefined,
+    pavedTrail = false,
   ): { ok: true; design: BlueprintDesign; receipt: string } | { ok: false; receipt: string } {
     const current = this.blueprints.get(draft.label.key);
     if (expected && this.blueprintMutationOf(draft.label.key) !== expected.generation) {
@@ -12441,7 +12480,7 @@ export class MinecraftWorld implements World {
       plan: draft.plan,
       metrics: draft.metrics,
     }, { versionId: draft.versionId, contentHash: draft.contentHash }, draft.sourceJobId, undefined,
-    draft.replacementBase);
+    pavedTrail ? {...draft.replacementBase,pavedTrail} : draft.replacementBase);
     this.markBlueprintMutation(draft.label.key);
     this.blueprintReadyDrafts.delete(draft.versionId);
     this.syncBlueprintResources();
@@ -17505,6 +17544,10 @@ export class MinecraftWorld implements World {
           this.diag?.write({lane:'task',event:'path-supply-unavailable',taskId:r.taskId,msg:'路面试算不可用，保留原任务回执。'});
         }
       }
+    }
+    if (reportBot?.entity && firstTerminal && r.kind==='done' && r.steps?.some(s=>s.skill==='build'||s.skill==='excavate')) {
+      const defect=this.nearbyWalkAdvice(reportBot,true);
+      if (defect) routeHint=[defect,routeHint].filter(Boolean).join(' ');
     }
     if (reportBot?.entity && (r.kind==='done'||r.kind==='blocked') && r.steps?.length===1 &&
         (r.steps[0]?.skill==='goto'||(r.steps[0]?.skill==='follow_route'&&r.kind==='blocked'))) {
