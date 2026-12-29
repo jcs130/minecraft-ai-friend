@@ -24,6 +24,41 @@ function rig(blocked = false, version = '1.20.6') {
   return { bot, clock, count: (n: number) => { count = n; } };
 }
 describe('toss receipt and aim', () => {
+  it.each(['hold','slot-free','moved','world','aim','expired','partial','not-full-before'] as const)(
+    'uses a verified full pack and a local rebound rather than a quantity cutoff (%s)',async scene=>{
+      vi.useFakeTimers();
+      const {bot,count}=rig(false,'1.21.11');
+      bot.game={dimension:'world_new'};bot.health=20;bot.entity.onGround=true;
+      const items=bot.inventory.items;
+      // One small whole stack, plus 35 other stacks. Never use armor slots for capacity.
+      const slots=Array(46).fill(null);
+      for(let i=9;i<44;i++)slots[i]={name:'stone',slot:i,count:1,type:bot.registry.itemsByName.stone.id};
+      bot.inventory.slots=slots;
+      bot.inventory.items=()=>[...slots.slice(9,44).filter(Boolean),...items()];
+      const fill=slots[9];
+      if(scene==='not-full-before')slots[9]=null;
+      count(scene==='partial'?5:3);
+      const act=(aim=false)=>skillToss(bot,{skill:'toss',item:'cobblestone',count:3,...(aim?{at:[0,64,-3] as [number,number,number]}:{})},ctx);
+      const first=act();
+      await vi.advanceTimersByTimeAsync(4200);
+      expect(await first).toContain('净少3');
+      count(scene==='partial'?5:3);
+      slots[9]=scene==='slot-free'?null:fill;
+      if(scene==='world')bot.game.dimension='overworld';
+      if(scene==='moved')bot.entity.position.x+=10;
+      if(scene==='expired')await vi.advanceTimersByTimeAsync(121000);
+      if(scene==='hold'){
+        const second=act().catch(error=>error);
+        await vi.advanceTimersByTimeAsync(4200);
+        expect(await second).toMatchObject({message:expect.stringMatching(/同类.*又增.*来源未确认.*stow/u)});
+        expect(bot.toss).toHaveBeenCalledTimes(1);
+      }else{
+        const second=act(scene==='aim');
+        await vi.advanceTimersByTimeAsync(4200);
+        expect(await second).toContain('净少3');
+        expect(bot.toss).toHaveBeenCalledTimes(2);
+      }
+    });
   it('recognizes two large stock rebounds even after walking beyond the drop radius and offers a spare container', async()=>{
     vi.useFakeTimers();
     const {bot,count}=rig(false,'1.21.11');
