@@ -15,6 +15,7 @@ import {
   type Anchor, type BlockFace, type BoxFill, type ShapeName,
 } from './geometry.ts';
 import { DIRECTIONS, type Direction } from './terrain.ts';
+import { looseTossIssue, MAX_LOOSE_TOSSES } from './discard-policy.ts';
 import { collectTargetError, getResourceActionContract } from '../src/collect-contract.ts';
 import { normalizeDimension } from './escape.ts';
 import { CHEST_BLOCKS, FURNACE_BLOCKS } from './block-facilities.ts';
@@ -2344,7 +2345,7 @@ ground 使用普通物理，飞行悬停时先 land 或改用 flight。flight �
   {
     name: 'toss',
     doc: `{"skill":"toss","item":"cobblestone","count":64} 把物品抛到地上,不会销毁。不写 at = 优先朝已测较开阔方向抛,
-                                                 由你判断保留、储存或丢弃哪些物品；可连续丢弃多类不再需要的物品，不必先存箱子。
+                                                 未指定去向的 toss 每单最多${MAX_LOOSE_TOSSES}步。腾格先选一整堆非预留物，核对 freeSlots 再决定，勿整包抛弃。
                                                  实际落点由服务端计算;走近仍可能自动捡回。用库存净减少与空槽变化核验腾格，不把抛出当销毁。
                                                  未点名玩家的主动抛物会暂时排除于未指定物品的 pickup；明确点名物品可取回。
                                                  定向抛物先用 mc_bag {"detail":"slots","item":"显示名"} 查槽；item 填注册 ID，pick 筛选变体。不接受 slot/windowSlot。
@@ -3081,7 +3082,7 @@ export function parseSteps(
     error: errors[0], ...(errors.length > 1 ? { additionalErrors: errors.slice(1) } : {}),
     ...(uncheckedSteps > 0 ? { uncheckedSteps } : {}),
   };
-  const error = storageTransferConflict(steps);
+  const error = storageTransferConflict(steps) ?? looseTossIssue(steps);
   if (error) return { error };
   return notes.length > 0 ? { steps, notes } : { steps };
 }

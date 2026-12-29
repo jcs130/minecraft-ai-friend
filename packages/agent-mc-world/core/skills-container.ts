@@ -5,6 +5,7 @@ import { coldFoodInput, foodPreparation, spareWheat } from './vanilla-food.ts';
  * 每一次存取都以回读槽位为准;开窗与账本在 containers.ts。
  */
 import type { Bot } from 'mineflayer';
+import { TOSS_SETTLE_MS } from './discard-policy.ts';
 import { furnaceSources } from './craft-product.ts';
 import { mealExcluded } from './auto-meal.ts';
 import { emergencyTakeGuard } from './emergency-supply.ts';
@@ -162,9 +163,8 @@ export const TOSS_YAW_STEP = 30;
 
 /** `toss` 带 at 时的瞄准上限:手扔的抛物线大致就到这儿,再远只是把东西丢在半路 */
 export const TOSS_AIM_MAX = 8;
-/** 等服务端结算掉落与紧接着的自动拾取后，再核对背包净变化 */
-const TOSS_SETTLE_MS = 4000;
 interface LocalDiscard {
+  fullBefore: boolean;
   at:number; after:number; x:number; y:number; z:number; scope:string;
   // Number of observed large rebounds, never the number of click packets.
   rebounds:number;
@@ -415,10 +415,20 @@ export async function skillToss(
   if (!call.target) assertGoalSurplus(matched, want, ctx);
   // A player handoff or an aimed/picked throw is a distinct intention.
   const blind = !call.target && call.at===undefined && !pick && !call.cursor;
+  const fullBefore = blind && !bot.currentWindow && inventoryReadConfirmed(bot)
+    && bot.inventory.items().length === INVENTORY_SLOTS;
   const prior = blind ? recentDiscardStock(bot,registryName) : undefined;
   const pickedBack = prior && prior.gain>0 ? reboundText(registryName,prior.gain) : null;
   const rebounds = prior ? prior.rebounds + Number(prior.gain>=16) : 0;
   const body=bot.entity as Bot['entity'] & {isInWater?:boolean; isInLava?:boolean};
+  // An entire kind was removed to make space, but it is back and the bag
+  // remains full. Repeating it in reach of the same drops risks spending
+  // another settlement cycle (including for a stack of just one item).
+  if (fullBefore && prior?.emptiedFromFullBag && prior.gain > 0 && prior.distance <= TOSS_RANGE.max
+      && body.onGround && !body.isInWater && !body.isInLava && bot.health > 8) {
+    throw new SkillBlocked(reboundText(registryName, prior.gain)
+      + '。背包仍满，未再次抛出。优先 stow，或移到新地点后核对空格。', [], 'local', 'inventory-discard-loop');
+  }
   if (rebounds>=2 && prior && prior.gain>=16 && want>=16 && body.onGround && !body.isInWater && !body.isInLava &&
       bot.health>8 &&
       !bot.currentWindow && inventoryReadConfirmed(bot) && Array.isArray(bot.inventory?.slots) &&
@@ -510,7 +520,7 @@ export async function skillToss(
     left -= moved;
     // Remember the actual low-water mark, including attempts reacquired during
     // settlement; previously those failures never entered the repeat guard.
-    if (blind && it.name===registryName) rememberToss(bot, registryName, rebounds);
+    if (blind && it.name===registryName) rememberToss(bot, registryName, rebounds, fullBefore);
     if (pick !== undefined) picked.push(pickTargetOf(it, bot.registry as never));
   }
   if (tossed === 0) throw new SkillBlocked(`${zhName(item)}没扔出去`);
@@ -547,7 +557,7 @@ function recentDiscardStock(bot:Bot,name:string) {
   const gain=invCount(bot,n=>n===name)-prior.after;
   const distance=Math.hypot(pos.x-prior.x,pos.y-prior.y,pos.z-prior.z);
   if (distance>64 || (gain>0 && gain<16 && distance>8)) return;
-  return { gain, rebounds:prior.rebounds };
+  return { gain, rebounds:prior.rebounds, distance, emptiedFromFullBag:prior.fullBefore && prior.after===0 };
 }
 function reboundText(name:string,gain:number) {
   return zhName(name)+'抛出后同类又增'+gain+'，来源未确认，不能认定是原物又回到背包。考虑换位或存箱';
@@ -558,12 +568,12 @@ export function reacquiredTossNote(bot: Bot, item: string): string | null {
   const prior=stack && recentDiscardStock(bot,stack.name);
   return stack && prior && prior.gain>0 ? reboundText(stack.name,prior.gain) : null;
 }
-function rememberToss(bot: Bot, name: string, rebounds:number): void {
+function rememberToss(bot: Bot, name: string, rebounds:number, fullBefore:boolean): void {
   const pos = bot.entity.position;
   let map = recentTosses.get(bot);
   if (!map) { map = new Map(); recentTosses.set(bot, map); }
   map.delete(name);
-  map.set(name, { at: Date.now(), after: invCount(bot, candidate=>candidate===name),
+  map.set(name, { at: Date.now(), fullBefore, after: invCount(bot, candidate=>candidate===name),
     x: pos.x, y: pos.y, z: pos.z, scope:discardScope(bot), rebounds });
   while (map.size>64) map.delete(map.keys().next().value!);
 }

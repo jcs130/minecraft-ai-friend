@@ -55,6 +55,7 @@ import {
   isDark, isNight, narrateInventory, nearestHazard, pocketScan, sampleLight, villagerNote, WATER_BLOCKS, wetNote,
   type Direction, type HazardCell, type ItemStack,
 } from './terrain.ts';
+import { looseTossIssue } from './discard-policy.ts';
 import {
   chatInputError, storageTransferConflict, FIND_STATIC_MAX, NEAR_DEFAULT, PROBE_WHERE_SHOWN, UNTIL_CATEGORIES, UNTIL_CATEGORY_DOC,
   type AttackMode, type Expectation, type QueueMode, type SkillCall,
@@ -3046,6 +3047,9 @@ export class Executor {
       return { receipt: 'mc_scout 仅接受加入队尾的观察或试算。', accepted: false,
         rejection: { kind: 'correction', rule: 'scout.observations' } };
     }
+    const looseToss = looseTossIssue(steps);
+    if (looseToss) return { receipt: looseToss, accepted: false,
+      rejection: { kind: 'correction', rule: 'toss.batch-budget' } };
     const ambiguousStorage = storageTransferConflict(steps);
     if (ambiguousStorage) return { receipt: ambiguousStorage, accepted: false,
       rejection: { kind: 'correction', rule: 'storage.ambiguous-transfer' } };

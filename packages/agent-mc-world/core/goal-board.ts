@@ -11,7 +11,7 @@ import { currentExploration, explorationSummary, matchesExplorationReceipt, sigh
 import { goalAttention } from './goal-attention.ts';
 import { isObservedAir, matchesObservedBlock } from './block-evidence.ts';
 import {
-  GOAL_PLAN_SCHEMA, evaluateGoalPath, planEvidenceIssue, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
+  GOAL_PLAN_SCHEMA, evaluateGoalPath, planEvidenceIssue, isStepReady, confirmedFreeSlots, goalInventoryPlan, goalPlanDoneIssue, goalPlanSummary, milestoneLabel, goalRegionIssue, judgmentNeedsReview, parseGoalPlan, recordGoalJudgment, reopenGoalJudgment,
   type GoalCompare, type GoalPlan, type GoalProbe, type GoalProbeContext,
 } from './goal-plan.ts';
 import { type PwsrTableDecl, PWSR_OVERNIGHT_NOTE } from './realm-tables.ts';
@@ -888,6 +888,30 @@ function judgmentDiscrepancy(goal: MinecraftGoal, index: number, note: string): 
   return `第 ${index + 1} 步只报告 ${actual}/${quota.total} ${quota.unit}。保留原定额，补齐并核实；确需调整范围请用 revise 写明依据`;
 }
 
+/** Give the model one concrete, current difference even when an earlier
+ * structural check rejected closure before the plan could advance. Never
+ * infer placement from the carried item or an older observation. */
+export function pendingBlockHint(goal: MinecraftGoal, dimension?: string | null, ctx?: GoalProbeContext): string {
+  if (!dimension || !ctx?.visibleCell || dimension !== ctx.dimension || (goal.status && goal.status !== 'active')) return '';
+  const {next} = goalPlanSummary(goal.plan);
+  if (!next?.verify || !isStepReady(goal.plan, goal.plan.steps.indexOf(next))) return '';
+  let unseen = '';
+  for (const probe of next.verify) {
+    if (probe.source !== 'block' || !/^[a-z0-9_:./-]{1,96}$/u.test(probe.is)) continue;
+    const label = '[' + probe.at.join(',') + '] 要 ' + probe.is;
+    try {
+      const cell = ctx.visibleCell(...probe.at) ? ctx.world.cell(...probe.at) : null;
+      const actual = cell?.state.split('[')[0];
+      if (!actual) {
+        unseen ||= label + '，尚未看清，不判缺失。换到能看见该格的位置再核对。';
+      } else if (!matchesObservedBlock(probe.is, actual) && /^[a-z0-9_:./-]{1,96}$/u.test(actual)) {
+        return label + '，实见 ' + actual + '。按原要求补正，若核验条件确实写错再 revise。';
+      }
+    } catch { /* A failed read cannot change the verdict or invent a fresh fact. */ }
+  }
+  return unseen;
+}
+
 /** Diagnose a standing cell used as a block coordinate. Never substitute
  * the support for the specified material check, or award credit for it. */
 function footingCorrection(goal: MinecraftGoal, dimension?: string | null, ctx?: GoalProbeContext): string {
@@ -1271,12 +1295,13 @@ export function applyGoal(
     if (issue) {
       const support = footingCorrection(hit,world,ctx);
       if (support) return '#'+op.slot+' 还不能结案。'+support;
+      const blockHint = pendingBlockHint(hit,world,ctx);
       const {next}=goalPlanSummary(hit.plan);
       const step=next ? hit.plan.steps.indexOf(next)+1 : 0;
       const guidance=step && next?.judgment && !next.blocker && !hit.plan.steps.some(judgmentNeedsReview)
         ? ' 对照「'+next.judgment.slice(0,72)+'」核实，有实证再用 mc_goal milestone(slot='+op.slot+',step='+step+',judgment) 登记，勿重复执行已完成动作。'
         : '';
-      return '#'+op.slot+' 还不能结案：'+issue+'。'+guidance;
+      return '#'+op.slot+' 还不能结案：'+issue+'。'+(blockHint || guidance);
     }
     const debt=outstandingDelivery(hit,items);
     if(debt)return '#'+op.slot+' 还不能结案：待交付 '+debt.item+'×'+debt.required+'。准备完毕、等待联络不是交付。确已交接时用交接步骤记录收方确认实收的数量与物品；约定取消才用 revise.target:null 注明原因。';
